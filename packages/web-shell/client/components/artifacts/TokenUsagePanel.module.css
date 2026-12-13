@@ -4,6 +4,7 @@
   --usage-track: color-mix(in srgb, var(--foreground) 8%, var(--card));
   --usage-cached: color-mix(in srgb, #1686ef 35%, var(--card));
   --usage-uncached: #1686ef;
+  --usage-input: color-mix(in srgb, #1686ef 68%, var(--card));
   --usage-output: #00a8e8;
   --usage-api: color-mix(in srgb, var(--foreground) 62%, var(--card));
   --usage-tool: color-mix(in srgb, var(--foreground) 28%, var(--card));
@@ -266,6 +267,9 @@
 }
 .panel [data-kind='uncached'] {
   --kind-color: var(--usage-uncached);
+}
+.panel [data-kind='input'] {
+  --kind-color: var(--usage-input);
 }
 .panel [data-kind='output'] {
   --kind-color: var(--usage-output);

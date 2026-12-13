@@ -198,7 +198,12 @@ const recent: ManagedRecentCall[] = [
     generationMs: 1_400,
     outputTokens: 1_400,
   }),
-  call('r5', KEY_O, AT - 10_000, { outputTokens: 380 }),
+  call('r5', KEY_O, AT - 10_000, {
+    durationMs: 700,
+    ttftMs: 200,
+    generationMs: 400,
+    outputTokens: 380,
+  }),
   call('r6', KEY_A, AT - 5_000, {
     outcome: 'error',
     ttftMs: null,

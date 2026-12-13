@@ -742,8 +742,19 @@ function ManagedSessionsContent({
   const restoreOutputFocus = useCallback(() => {
     const trigger = outputTriggerRef.current;
     outputTriggerRef.current = null;
-    if (trigger?.isConnected) trigger.focus();
-    else (sessionsNavRef.current ?? pageRef.current)?.focus();
+    const target = trigger?.isConnected
+      ? trigger
+      : (sessionsNavRef.current ?? pageRef.current);
+    if (!target) return;
+    // Mark programmatic focus return so triggers with focus-open popovers
+    // (such as the context-usage ring) keep focus without re-popping a card
+    // immediately after the user dismissed the panel.
+    target.dataset.focusRestore = '1';
+    try {
+      target.focus();
+    } finally {
+      delete target.dataset.focusRestore;
+    }
   }, []);
   const [outputTarget, setOutputTarget] = useState<{
     sessionId: string;
@@ -2934,10 +2945,12 @@ function ManagedSessionsContent({
                   variant="outline"
                   size="sm"
                   onClick={() => {
-                    captureOutputTrigger();
-                    setOutputTarget({
+                    openRightPanel({
                       sessionId: summary.sessionId,
-                      requestId: ++outputRequestSeq.current,
+                      kind:
+                        summary.capabilities.artifacts && provider.toolResults
+                          ? 'tool_results'
+                          : 'usage',
                     });
                   }}
                 >

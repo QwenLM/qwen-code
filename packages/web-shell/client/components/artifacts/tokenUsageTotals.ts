@@ -61,6 +61,12 @@ export interface SessionUsageModelMetrics {
   readonly generation?: SessionUsageGeneration;
   /** Display name; the record key is shown when absent (daemon behavior). */
   readonly label?: string;
+  /**
+   * True when this model bucket never reported cached token counts, so the row
+   * omits a fabricated `0.0%` cache rate and is excluded from the session hit
+   * rate denominator.
+   */
+  readonly cacheHitUnknown?: boolean;
   /** Timed, non-internal responses, oldest first; absent when unrecorded. */
   readonly timingSamples?: SessionUsageTimingSample[];
   /** Failed API calls; absent until the first failure. */
@@ -121,6 +127,12 @@ export interface SessionUsagePanelSnapshot extends SessionUsageStatsSnapshot {
   readonly timingSamplesTruncated?: boolean;
   /** Observations retained in the trimmed window, for the trend's disclosure. */
   readonly timingWindowSize?: number;
+  /**
+   * True when `generation.timedRequests` covers a wider population than the
+   * plotted `timingSamples` (e.g. Managed includes non-main and failed calls in
+   * `ttftCount`), so the trend summary counts the plotted samples instead.
+   */
+  readonly trendUsesSampleCount?: boolean;
 }
 
 /** The narrow statistics read both backends satisfy; no daemon protocol. */
@@ -203,6 +215,10 @@ export function outputSpeed(
 
 export interface SessionUsageTotals {
   prompt: number;
+  /** Prompt tokens across models that actually reported cached counts. */
+  cachedKnownPrompt: number;
+  /** True when at least one active model bucket did not report cache counts. */
+  hasUnknownCacheBucket: boolean;
   cached: number;
   output: number;
   thoughts: number;
@@ -228,6 +244,8 @@ export function summarizeSessionUsage(
 ): SessionUsageTotals {
   const totals: SessionUsageTotals = {
     prompt: 0,
+    cachedKnownPrompt: 0,
+    hasUnknownCacheBucket: false,
     cached: 0,
     output: 0,
     thoughts: 0,
@@ -247,8 +265,14 @@ export function summarizeSessionUsage(
   };
   for (const metrics of Object.values(status.models)) {
     if (metrics.api.totalRequests <= 0) continue;
-    totals.prompt += inputTokens(metrics.tokens);
-    totals.cached += metrics.tokens.cached;
+    const modelPrompt = inputTokens(metrics.tokens);
+    totals.prompt += modelPrompt;
+    if (metrics.cacheHitUnknown) {
+      totals.hasUnknownCacheBucket = true;
+    } else {
+      totals.cachedKnownPrompt += modelPrompt;
+      totals.cached += metrics.tokens.cached;
+    }
     totals.output += outputTokens(metrics.tokens);
     totals.thoughts += metrics.tokens.thoughts;
     totals.total += totalTokens(metrics.tokens);

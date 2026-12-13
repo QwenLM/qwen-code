@@ -49,6 +49,8 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
   'tokenUsage.tokenComposition': (v) =>
     `Input ${v?.input ?? 0} (cache rate: ${v?.percent ?? '0.0'}%) · Output ${v?.output ?? 0}`,
   'tokenUsage.uncachedDetail': (v) => `Uncached input: ${v?.count ?? 0}`,
+  'tokenUsage.unknownCacheInput': (v) =>
+    `Input (cache unavailable): ${v?.count ?? 0}`,
   'tokenUsage.outputDetail': (v) =>
     `Output: ${v?.count ?? 0} (reasoning ${v?.thoughts ?? 0})`,
   'tokenUsage.rowCacheRate': (v) => `cache ${v?.percent ?? '0.0'}%`,
@@ -161,6 +163,7 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
   'tokenUsage.tokenComposition': (v) =>
     `输入 ${v?.input ?? 0}（缓存率 ${v?.percent ?? '0.0'}%） · 输出 ${v?.output ?? 0}`,
   'tokenUsage.uncachedDetail': (v) => `未命中输入：${v?.count ?? 0}`,
+  'tokenUsage.unknownCacheInput': (v) => `输入（缓存未知）：${v?.count ?? 0}`,
   'tokenUsage.outputDetail': (v) =>
     `输出：${v?.count ?? 0}（思考 ${v?.thoughts ?? 0}）`,
   'tokenUsage.rowCacheRate': (v) => `缓存 ${v?.percent ?? '0.0'}%`,
@@ -265,6 +268,8 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
   'tokenUsage.tokenComposition': (v) =>
     `Ввод ${v?.input ?? 0} (доля кэша: ${v?.percent ?? '0.0'}%) · Вывод ${v?.output ?? 0}`,
   'tokenUsage.uncachedDetail': (v) => `Ввод без кэша: ${v?.count ?? 0}`,
+  'tokenUsage.unknownCacheInput': (v) =>
+    `Ввод (кэш недоступен): ${v?.count ?? 0}`,
   'tokenUsage.outputDetail': (v) =>
     `Вывод: ${v?.count ?? 0} (рассуждение ${v?.thoughts ?? 0})`,
   'tokenUsage.rowCacheRate': (v) => `кэш ${v?.percent ?? '0.0'}%`,
@@ -378,6 +383,8 @@ export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
     `الإدخال ${v?.input ?? 0} (نسبة التخزين المؤقت: ${v?.percent ?? '0.0'}%) · الإخراج ${v?.output ?? 0}`,
   'tokenUsage.uncachedDetail': (v) =>
     `الإدخال غير المخزّن مؤقتاً: ${v?.count ?? 0}`,
+  'tokenUsage.unknownCacheInput': (v) =>
+    `الإدخال (التخزين المؤقت غير متاح): ${v?.count ?? 0}`,
   'tokenUsage.outputDetail': (v) =>
     `الإخراج: ${v?.count ?? 0} (الاستدلال ${v?.thoughts ?? 0})`,
   'tokenUsage.rowCacheRate': (v) => `تخزين مؤقت ${v?.percent ?? '0.0'}%`,

@@ -61,7 +61,12 @@ export function managedDiagnosticStatsToUsageSnapshot(
       totals: {
         api: {
           totalRequests: totals.requests.total,
-          totalErrors: totals.requests.error,
+          // requests.total is the sum of success + error + cancelled + interrupted,
+          // so anything other than success counts as a non-succeeding call.
+          totalErrors: Math.max(
+            0,
+            totals.requests.total - totals.requests.success,
+          ),
           totalLatencyMs: totals.latencyMs,
         },
         tokens: {
@@ -160,10 +165,14 @@ function bucketMetrics(
   return {
     api: {
       totalRequests: bucket.requests.total,
-      totalErrors: bucket.requests.error,
+      // requests.total is the saturated sum of success + error + cancelled +
+      // interrupted; counting only requests.error would certify cancelled and
+      // interrupted calls as successes.
+      totalErrors: Math.max(0, bucket.requests.total - bucket.requests.success),
       totalLatencyMs: bucket.latencyMs,
     },
     tokens: bucketTokens(bucket),
+    ...(bucket.usageKnown.cached <= 0 ? { cacheHitUnknown: true } : {}),
     // Generation-window timing only; omitting totalOutputSpeedDurationMs
     // selects the matching legacy rate formula, as in the composer snapshot.
     // timedRequests keeps the TTFT sum's population; the generation-window
@@ -250,6 +259,7 @@ export function managedDiagnosticStatsToPanelSnapshot(
     sessionId: stats.sessionId,
     promptCount: 0,
     cacheHitUnknown: totals.usageKnown.cached <= 0,
+    trendUsesSampleCount: true,
     models,
     ...(statistics.samplesTruncated
       ? {

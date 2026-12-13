@@ -101,20 +101,40 @@ describe('ManagedUsageTab', () => {
     ).toBe('Usage is unavailable for this session.');
   });
 
-  it('surfaces a schema mismatch as a retryable error', async () => {
+  it('maps provider identity mismatch rejections to the unavailable state', async () => {
     const getStatistics = vi
       .fn()
-      .mockResolvedValueOnce({
-        ...diagnosticStats,
-        schemaVersion: 2,
-      } as unknown as ManagedDiagnosticStats)
+      .mockRejectedValue(new Error('Managed diagnostics identity mismatch'));
+    const { container } = renderTab(getStatistics);
+    await act(async () => {});
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(
+      container.querySelector('[data-testid="token-usage-panel"]')?.textContent,
+    ).toBe('Usage is unavailable for this session.');
+  });
+
+  it('maps an unsupported schema version to the unavailable state', async () => {
+    const getStatistics = vi.fn().mockResolvedValue({
+      ...diagnosticStats,
+      schemaVersion: 2,
+    } as unknown as ManagedDiagnosticStats);
+    const { container } = renderTab(getStatistics);
+    await act(async () => {});
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(
+      container.querySelector('[data-testid="token-usage-panel"]')?.textContent,
+    ).toBe('Usage is unavailable for this session.');
+  });
+
+  it('surfaces transport/server failures as a retryable error', async () => {
+    const getStatistics = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Statistics query failed (500)'))
       .mockResolvedValue(diagnosticStats);
     const { container } = renderTab(getStatistics);
     await act(async () => {});
     const alert = container.querySelector('[role="alert"]')!;
-    expect(alert.textContent).toContain(
-      'Managed statistics schema version mismatch',
-    );
+    expect(alert.textContent).toContain('Statistics query failed (500)');
     await act(async () => {
       alert.querySelector('button')!.click();
     });
@@ -122,6 +142,40 @@ describe('ManagedUsageTab', () => {
     expect(
       container.querySelector('[data-testid="token-usage-hero"]'),
     ).not.toBeNull();
+  });
+
+  it('counts cancelled calls as failures on the model performance card', async () => {
+    const bucket = diagnosticStats.statistics!.totals;
+    const cancelledBucket = {
+      ...bucket,
+      requests: {
+        total: 10,
+        success: 6,
+        error: 0,
+        cancelled: 4,
+        interrupted: 0,
+      },
+    };
+    const getStatistics = vi.fn().mockResolvedValue({
+      ...diagnosticStats,
+      statistics: {
+        ...diagnosticStats.statistics!,
+        totals: cancelledBucket,
+        models: [
+          {
+            ...diagnosticStats.statistics!.models[0]!,
+            metrics: cancelledBucket,
+          },
+        ],
+      },
+    });
+    const { container } = renderTab(getStatistics);
+    await act(async () => {});
+    const perf = container.querySelector(
+      '[data-testid="token-usage-performance"]',
+    )!;
+    expect(perf.textContent).toContain('6/10');
+    expect(perf.textContent).not.toContain('10/10');
   });
 
   it('polls at the Managed cadence, not the daemon cadence', async () => {

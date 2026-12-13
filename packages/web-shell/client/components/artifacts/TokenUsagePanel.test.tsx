@@ -2112,6 +2112,15 @@ describe('TokenUsagePanel neutral backend contract', () => {
       'Total tokens1.35MCache hitUnavailableAPI time4.4s',
     );
     const tokens = section(container, 'tokens');
+    // Accessible name must omit the fabricated "cache rate: 0.0%".
+    const bar = tokens.querySelector('summary [role="img"]')!;
+    expect(bar.getAttribute('aria-label')).toBe('Input 1M · Output 350K');
+    // Input stays proportional under its own kind instead of letting output
+    // fill 100% of the track.
+    const inputPart = bar.querySelector<HTMLElement>('[data-kind="input"]');
+    const outputPart = bar.querySelector<HTMLElement>('[data-kind="output"]');
+    expect(inputPart?.style.flexGrow).toBe('1000000');
+    expect(outputPart?.style.flexGrow).toBe('350000');
     expect(legend(tokens)).toContain('Cache: Unavailable');
     // The zeroed cache must not reappear as a fabricated uncached figure.
     expect(
@@ -2125,6 +2134,81 @@ describe('TokenUsagePanel neutral backend contract', () => {
     });
     expect(rowDetails(first!)).toContainEqual(['Input', '900K']);
     expect(rowDetails(first!)).toContainEqual(['Cache', 'Unavailable']);
+  });
+
+  it('keeps an input bar segment when unknown cache has zero output', async () => {
+    const container = await renderLoaded({
+      sessionId: 's-1',
+      promptCount: 0,
+      cacheHitUnknown: true,
+      models: {
+        m: {
+          api: { totalRequests: 1, totalErrors: 0, totalLatencyMs: 500 },
+          tokens: {
+            prompt: 900_000,
+            candidates: 0,
+            total: 900_000,
+            cached: 0,
+            thoughts: 0,
+          },
+        },
+      },
+    });
+    const bar = section(container, 'tokens').querySelector(
+      'summary [role="img"]',
+    )!;
+    expect(bar.querySelectorAll('[data-kind="input"]')).toHaveLength(1);
+    expect(bar.querySelectorAll('[data-kind="output"]')).toHaveLength(0);
+  });
+
+  it('excludes per-model unknown cache rows from cache captions and session hit rate', async () => {
+    const container = await renderLoaded({
+      sessionId: 's-1',
+      promptCount: 0,
+      cacheHitUnknown: false,
+      models: {
+        known: {
+          label: 'model-known',
+          api: { totalRequests: 2, totalErrors: 0, totalLatencyMs: 1_000 },
+          tokens: {
+            prompt: 100_000,
+            candidates: 10_000,
+            total: 110_000,
+            cached: 40_000,
+            thoughts: 0,
+          },
+        },
+        unknown: {
+          label: 'model-unknown',
+          cacheHitUnknown: true,
+          api: { totalRequests: 2, totalErrors: 0, totalLatencyMs: 1_000 },
+          tokens: {
+            prompt: 100_000,
+            candidates: 5_000,
+            total: 105_000,
+            cached: 0,
+            thoughts: 0,
+          },
+        },
+      },
+    });
+    // Session hit rate uses only the bucket that reported cache counts (40K / 100K = 40.0%).
+    expect(section(container, 'hero').textContent).toContain('Cache hit40.0%');
+    const tokens = section(container, 'tokens');
+    expect(legend(tokens)).toContain('Input (cache unavailable): 100K');
+    expect(
+      tokens.querySelectorAll('summary [role="img"] [data-kind="input"]'),
+    ).toHaveLength(1);
+    const [knownRow, unknownRow] = rows(tokens);
+    expect(rowCells(knownRow!)[0]).toBe('model-known');
+    expect(rowCells(knownRow!)[1]).toBe('cache 40.0%');
+    expect(rowCells(unknownRow!)[0]).toBe('model-unknown');
+    expect(rowCells(unknownRow!)[1]).toBeNull();
+    await act(async () => {
+      (unknownRow as HTMLDetailsElement).open = true;
+    });
+    expect(rowDetails(unknownRow!)).toContainEqual(['Input', '100K']);
+    expect(rowDetails(unknownRow!)).toContainEqual(['Cache', 'Unavailable']);
   });
 
   it('shows the model display label while keeping the key as title', async () => {
@@ -2251,7 +2335,7 @@ describe('TokenUsagePanel neutral backend contract', () => {
     ).toBe('Usage is unavailable for this session.');
   });
 
-  it('discloses a trimmed observation window in the speed summary', async () => {
+  it('discloses a trimmed observation window and counts plotted samples when requested', async () => {
     const container = await renderLoaded({
       sessionId: 's-1',
       promptCount: 0,
@@ -2265,17 +2349,26 @@ describe('TokenUsagePanel neutral backend contract', () => {
             cached: 0,
             thoughts: 0,
           },
+          generation: {
+            timedRequests: 5,
+            totalTtftMs: 750,
+            generationWindowCount: 5,
+            totalGenerationDurationMs: 4_000,
+            totalThroughputOutputTokens: 400,
+          },
           timingSamples: [
             { at: 1, ttftMs: 100, generationMs: 900, outputTokens: 90 },
             { at: 2, ttftMs: 200, generationMs: 800, outputTokens: 80 },
           ],
         },
       },
+      trendUsesSampleCount: true,
       timingSamplesTruncated: true,
       timingWindowSize: 20,
     });
     const summary = section(container, 'speed').querySelector('summary')!;
     expect(summary.textContent).toContain('2 timed requests');
+    expect(summary.textContent).not.toContain('5 timed requests');
     expect(summary.textContent).toContain('showing the last 20 observations');
   });
 });

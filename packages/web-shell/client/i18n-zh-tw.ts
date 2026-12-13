@@ -4172,6 +4172,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.tokenComposition': (v) =>
     `輸入 ${v?.input ?? 0}（快取率 ${v?.percent ?? '0.0'}%） · 輸出 ${v?.output ?? 0}`,
   'tokenUsage.uncachedDetail': (v) => `未命中輸入：${v?.count ?? 0}`,
+  'tokenUsage.unknownCacheInput': (v) => `輸入（快取未知）：${v?.count ?? 0}`,
   'tokenUsage.outputDetail': (v) =>
     `輸出：${v?.count ?? 0}（思考 ${v?.thoughts ?? 0}）`,
   'tokenUsage.rowCacheRate': (v) => `快取 ${v?.percent ?? '0.0'}%`,

@@ -274,6 +274,9 @@ function TokenUsageBody({
   const time = useTimeBreakdown(status, entries);
   const { generation } = totals;
   const speed = outputSpeed(generation, totals.legacySpeed);
+  const sessionCacheUnknown =
+    status.cacheHitUnknown === true ||
+    (totals.hasUnknownCacheBucket && totals.cachedKnownPrompt === 0);
   const figures: Array<{ label: string; value: string; wide?: true }> = [
     {
       label: t('tokenUsage.total'),
@@ -282,9 +285,9 @@ function TokenUsageBody({
     },
     {
       label: t('tokenUsage.cacheHit'),
-      value: status.cacheHitUnknown
+      value: sessionCacheUnknown
         ? t('tokenUsage.unknown')
-        : `${percentOf(Math.min(totals.cached, totals.prompt), totals.prompt).toFixed(1)}%`,
+        : `${percentOf(Math.min(totals.cached, totals.cachedKnownPrompt), totals.cachedKnownPrompt).toFixed(1)}%`,
     },
     {
       label: t(
@@ -355,6 +358,7 @@ function TokenUsageBody({
           legacySpeed={totals.legacySpeed}
           truncated={status.timingSamplesTruncated === true}
           windowSize={status.timingWindowSize ?? 0}
+          countFromSamples={status.trendUsesSampleCount === true}
         />
       </div>
     </>
@@ -632,10 +636,19 @@ function TokenSection({
   const { t } = useI18n();
   const [view, setView] = useState<'models' | 'agents'>('models');
   const grandTotal = totals.total;
-  const cached = Math.min(totals.cached, totals.prompt);
-  const uncached = totals.prompt - cached;
-  const cacheRate = percentOf(cached, totals.prompt).toFixed(1);
-  const cacheHitUnknown = status.cacheHitUnknown === true;
+  const cacheHitUnknown =
+    status.cacheHitUnknown === true ||
+    (totals.hasUnknownCacheBucket && totals.cachedKnownPrompt === 0);
+  const cached = cacheHitUnknown
+    ? 0
+    : Math.min(totals.cached, totals.cachedKnownPrompt);
+  const uncached = cacheHitUnknown
+    ? 0
+    : Math.max(0, totals.cachedKnownPrompt - cached);
+  const unknownInput = cacheHitUnknown
+    ? totals.prompt
+    : Math.max(0, totals.prompt - totals.cachedKnownPrompt);
+  const cacheRate = percentOf(cached, totals.cachedKnownPrompt).toFixed(1);
   const showAgents = view === 'agents' && status.sources !== undefined;
 
   return (
@@ -656,14 +669,22 @@ function TokenSection({
                   output: formatCompact(totals.output),
                 })
           }
-          parts={[
-            { key: 'cached', kind: 'cached', share: cached },
-            // A zeroed cache must not reappear as a fabricated uncached share.
-            ...(cacheHitUnknown
-              ? []
-              : [{ key: 'uncached', kind: 'uncached', share: uncached }]),
-            { key: 'output', kind: 'output', share: totals.output },
-          ]}
+          parts={
+            cacheHitUnknown
+              ? [
+                  // Keep input proportional without fabricating a cached/uncached split.
+                  { key: 'input', kind: 'input', share: totals.prompt },
+                  { key: 'output', kind: 'output', share: totals.output },
+                ]
+              : [
+                  { key: 'cached', kind: 'cached', share: cached },
+                  { key: 'uncached', kind: 'uncached', share: uncached },
+                  ...(unknownInput > 0
+                    ? [{ key: 'input', kind: 'input', share: unknownInput }]
+                    : []),
+                  { key: 'output', kind: 'output', share: totals.output },
+                ]
+          }
         />
       }
     >
@@ -706,6 +727,13 @@ function TokenSection({
             {t('tokenUsage.uncachedDetail', { count: formatCompact(uncached) })}
           </li>
         )}
+        {!cacheHitUnknown && unknownInput > 0 && (
+          <li data-kind="input">
+            {t('tokenUsage.unknownCacheInput', {
+              count: formatCompact(unknownInput),
+            })}
+          </li>
+        )}
         <li data-kind="output">
           {t('tokenUsage.outputDetail', {
             count: formatCompact(totals.output),
@@ -717,32 +745,36 @@ function TokenSection({
         {showAgents ? (
           <AgentRows status={status} totals={totals} />
         ) : (
-          entries.map((entry) => (
-            <UsageRow
-              key={entry.key}
-              color={entry.color}
-              name={entry.label}
-              title={entry.key}
-              caption={
-                cacheHitUnknown
-                  ? undefined
-                  : t('tokenUsage.rowCacheRate', {
-                      percent: percentOf(
-                        entry.metrics.tokens.cached,
-                        inputTokens(entry.metrics.tokens),
-                      ).toFixed(1),
-                    })
-              }
-              value={formatCompact(totalTokens(entry.metrics.tokens))}
-              share={percentOf(totalTokens(entry.metrics.tokens), grandTotal)}
-              detail={
-                <TokenDetails
-                  tokens={entry.metrics.tokens}
-                  cacheHitUnknown={cacheHitUnknown}
-                />
-              }
-            />
-          ))
+          entries.map((entry) => {
+            const rowCacheUnknown =
+              cacheHitUnknown || entry.metrics.cacheHitUnknown === true;
+            return (
+              <UsageRow
+                key={entry.key}
+                color={entry.color}
+                name={entry.label}
+                title={entry.key}
+                caption={
+                  rowCacheUnknown
+                    ? undefined
+                    : t('tokenUsage.rowCacheRate', {
+                        percent: percentOf(
+                          entry.metrics.tokens.cached,
+                          inputTokens(entry.metrics.tokens),
+                        ).toFixed(1),
+                      })
+                }
+                value={formatCompact(totalTokens(entry.metrics.tokens))}
+                share={percentOf(totalTokens(entry.metrics.tokens), grandTotal)}
+                detail={
+                  <TokenDetails
+                    tokens={entry.metrics.tokens}
+                    cacheHitUnknown={rowCacheUnknown}
+                  />
+                }
+              />
+            );
+          })
         )}
       </div>
     </Section>
@@ -1137,11 +1169,13 @@ function TrendSection({
   legacySpeed,
   truncated = false,
   windowSize = 0,
+  countFromSamples = false,
 }: {
   entries: ModelEntry[];
   legacySpeed: boolean;
   truncated?: boolean;
   windowSize?: number;
+  countFromSamples?: boolean;
 }) {
   const { t } = useI18n();
   const trendSeries: TrendSeries[] = entries
@@ -1162,6 +1196,16 @@ function TrendSection({
       s.samples.map((sample) => sampleSpeed(sample, legacySpeed) ?? 0),
     ),
   );
+  const requestCount = countFromSamples
+    ? trendSeries.reduce((sum, series) => sum + series.samples.length, 0)
+    : entries.reduce(
+        (sum, { metrics }) =>
+          sum +
+          (metrics.generation?.timedRequests ??
+            metrics.timingSamples?.length ??
+            0),
+        0,
+      );
   return (
     <Section
       id="speed"
@@ -1170,16 +1214,7 @@ function TrendSection({
       summary={
         <>
           {t('tokenUsage.timedRequests', {
-            count: formatCount(
-              entries.reduce(
-                (sum, { metrics }) =>
-                  sum +
-                  (metrics.generation?.timedRequests ??
-                    metrics.timingSamples?.length ??
-                    0),
-                0,
-              ),
-            ),
+            count: formatCount(requestCount),
           })}
           {truncated && (
             <>

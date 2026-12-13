@@ -703,4 +703,20 @@ describe('ContextUsagePopover', () => {
     await advance(350);
     expect(h.card).toBeNull();
   });
+
+  it('keeps the card closed on programmatic focus return without blocking later keyboard focus', async () => {
+    const h = await mount();
+    h.trigger.dataset.focusRestore = '1';
+    try {
+      await act(async () => h.trigger.focus());
+    } finally {
+      delete h.trigger.dataset.focusRestore;
+    }
+    expect(document.activeElement).toBe(h.trigger);
+    expect(h.card).toBeNull();
+    // Subsequent genuine keyboard focus still opens the card normally.
+    await act(async () => h.draft.focus());
+    await act(async () => h.trigger.focus());
+    expect(h.card).not.toBeNull();
+  });
 });

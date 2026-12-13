@@ -72,6 +72,7 @@ describe('ManagedRightPanel usage contribution', () => {
   async function render(
     provider: ManagedAgentProvider,
     capabilities = caps({ diagnostics: true }),
+    initialKind?: string,
   ) {
     await act(async () => {
       root.render(
@@ -83,6 +84,7 @@ describe('ManagedRightPanel usage contribution', () => {
             running={false}
             sessionId={SESSION}
             clientId="client-a"
+            initialKind={initialKind}
             onClose={vi.fn()}
           />
         </I18nProvider>,
@@ -249,5 +251,84 @@ describe('ManagedRightPanel usage contribution', () => {
       document.body.querySelector('[data-testid="token-usage-hero"]'),
     ).toBeNull();
     expect(buttons(emptyActions()!).length).toBe(0);
+  });
+
+  it('falls back to a surviving visible tab when the active tab loses its capability', async () => {
+    const reader = {
+      canDownload: false,
+      getResult: vi.fn(),
+      listArtifacts: vi.fn().mockResolvedValue({
+        data: [],
+        hasMore: false,
+        nextCursor: null,
+      }),
+      getArtifact: vi.fn(),
+      readRange: vi.fn(),
+      downloadArtifact: vi.fn(),
+    } as unknown as ManagedToolResultReader;
+    const provider = {
+      toolResults: reader,
+      diagnostics: diagnosticsProvider(),
+    } as ManagedAgentProvider;
+    // Open Usage first so it is tabs[0], then open Outputs as tabs[1] and
+    // switch back to Usage so Usage is both tabs[0] and the active tab;
+    // dropping diagnostics must activate Outputs (visibleTabs[0]) rather than
+    // resolving to the hidden tabs[0] and rendering a blank body.
+    await render(
+      provider,
+      caps({ artifacts: true, diagnostics: true }),
+      'usage',
+    );
+    const items = await openAddMenu();
+    expect(items.some((label) => label.includes('Outputs'))).toBe(true);
+    const outputsItem = [
+      ...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ].find((node) => node.textContent?.includes('Outputs'));
+    await act(async () => {
+      outputsItem!.click();
+      await flush();
+    });
+    const tabsBefore = [
+      ...document.body.querySelectorAll<HTMLElement>('[role="tab"]'),
+    ];
+    expect(tabsBefore.length).toBe(2);
+    expect(tabsBefore[0]!.textContent).toContain('Usage & Time');
+    expect(tabsBefore[1]!.textContent).toContain('Outputs');
+    // Re-select Usage so activeTabId points at tabs[0], the tab about to disappear.
+    await act(async () => {
+      tabsBefore[0]!.click();
+      await flush();
+    });
+    expect(tabsBefore[0]!.getAttribute('aria-selected')).toBe('true');
+
+    // Drop only diagnostics; artifacts stays enabled.
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedRightPanel
+            reader={reader}
+            provider={provider}
+            capabilities={caps({ artifacts: true, diagnostics: false })}
+            running={false}
+            sessionId={SESSION}
+            clientId="client-a"
+            initialKind="usage"
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+    const survivingTabs = [...document.body.querySelectorAll('[role="tab"]')];
+    expect(survivingTabs.length).toBe(1);
+    expect(survivingTabs[0]!.textContent).toContain('Outputs');
+    expect(survivingTabs[0]!.getAttribute('aria-selected')).toBe('true');
+    // The surviving Outputs tab body must actually be visible (not hidden).
+    const tabpanel = document.body.querySelector('[role="tabpanel"]');
+    expect(tabpanel).toBeTruthy();
+    const visibleBodies = [...tabpanel!.children].filter(
+      (child) => !(child as HTMLElement).hidden,
+    );
+    expect(visibleBodies.length).toBe(1);
   });
 });

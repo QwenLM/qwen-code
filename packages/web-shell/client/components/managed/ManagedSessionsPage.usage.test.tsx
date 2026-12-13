@@ -162,8 +162,9 @@ describe('ManagedSessionsPage usage & time wiring', () => {
       ...document.body.querySelectorAll<HTMLButtonElement>('button'),
     ].find(
       (node) =>
-        node.textContent?.trim() === label ||
-        node.getAttribute('aria-label') === label,
+        node.getAttribute('role') !== 'tab' &&
+        (node.textContent?.trim() === label ||
+          node.getAttribute('aria-label') === label),
     );
   }
 
@@ -214,7 +215,7 @@ describe('ManagedSessionsPage usage & time wiring', () => {
     ).toBeNull();
   });
 
-  it('keeps the usage tab mounted through a failed summary read', async () => {
+  it('keeps the usage tab reachable even when a transient session read signal is recorded', async () => {
     const getSession = vi
       .fn()
       .mockResolvedValueOnce(makeSummary('s0', DIAGNOSTICS_ONLY))
@@ -223,8 +224,9 @@ describe('ManagedSessionsPage usage & time wiring', () => {
     const provider = makeProvider(getSession);
     await render(provider, { hostSessionOnly: true });
     // Bootstrap plus the routine read that follows the completed stream:
-    // the second read fails and books the transient session signal while
-    // the last good summary stays on screen.
+    // the second read fails and books detail.signals.session while the
+    // retained summary stays on screen; rightPanelAvailable must ignore the
+    // transient signal (R1-8).
     expect(getSession).toHaveBeenCalledTimes(2);
     const toggle = buttonByText('Toggle right panel');
     expect(toggle).toBeTruthy();
@@ -239,7 +241,7 @@ describe('ManagedSessionsPage usage & time wiring', () => {
     ).toBeTruthy();
   });
 
-  it('opens usage from the embedded header when only diagnostics exist', async () => {
+  it('opens usage from the embedded header on the first click when only diagnostics exist', async () => {
     const provider = makeProvider(
       vi.fn().mockResolvedValue(makeSummary('s0', DIAGNOSTICS_ONLY)),
     );
@@ -251,74 +253,111 @@ describe('ManagedSessionsPage usage & time wiring', () => {
       opener!.click();
       await flush();
     });
-    await openUsageFromEmptyActions();
-    expect(tabs()[0]).toContain('Usage & Time');
+    // First click must land directly on the Usage & Time tab, not an empty-actions card.
+    expect(tabs()).toEqual([expect.stringContaining('Usage & Time')]);
+    expect(
+      document.body.querySelector('[data-testid="right-panel-empty-actions"]'),
+    ).toBeNull();
     expect(
       document.body.querySelector('[data-testid="token-usage-hero"]'),
     ).toBeTruthy();
   });
 
-  it('keeps the open usage tab and hides Outputs while the summary reloads', async () => {
+  it('keeps the open usage tab and hides Outputs while a page-level Refresh reloads the summary', async () => {
     let release: ((summary: ManagedAgentSessionSummary) => void) | undefined;
-    const getSession = vi
-      .fn()
-      .mockResolvedValueOnce(makeSummary('s0', DIAGNOSTICS_ONLY))
-      .mockImplementation(
-        () =>
-          new Promise<ManagedAgentSessionSummary>((resolve) => {
-            release = resolve;
-          }),
-      );
+    let holdReload = false;
+    const getSession = vi.fn().mockImplementation(() => {
+      if (holdReload) {
+        return new Promise<ManagedAgentSessionSummary>((resolve) => {
+          release = resolve;
+        });
+      }
+      return Promise.resolve(makeSummary('s0', DIAGNOSTICS_ONLY));
+    });
     const provider = makeProvider(getSession);
-    await render(provider, { hostSessionOnly: true });
-    const toggle = buttonByText('Toggle right panel');
+    // Embedded layout (no hostSessionOnly) renders the page-level Refresh button.
+    await render(provider);
     await act(async () => {
-      toggle!.click();
+      buttonByText('Usage & Time')!.click();
       await flush();
     });
-    await openUsageFromEmptyActions();
-    expect(tabs()[0]).toContain('Usage & Time');
+    expect(tabs()).toEqual([expect.stringContaining('Usage & Time')]);
+    expect(buttonByText('Usage & Time')).toBeTruthy();
 
-    // Refresh bumps the revision: the summary drops out while the read is
-    // in flight, but the panel must keep the last known capabilities.
+    // Find the page-level Refresh button by visible text (distinct from the
+    // panel's own icon-only Refresh button whose textContent is empty).
+    const pageRefresh = [
+      ...document.body.querySelectorAll<HTMLButtonElement>('button'),
+    ].find((node) => node.textContent?.trim() === 'Refresh');
+    expect(pageRefresh).toBeTruthy();
+    const callsBeforeRefresh = getSession.mock.calls.length;
+    holdReload = true;
     await act(async () => {
-      buttonByText('Refresh')!.click();
+      pageRefresh!.click();
       await flush();
     });
+    // Positive controls: the page reload actually started and dropped summary
+    // (the summary-gated embedded header opener disappears and Loading… renders).
+    expect(getSession.mock.calls.length).toBeGreaterThan(callsBeforeRefresh);
     expect(release).toBeTruthy();
-    expect(tabs()[0]).toContain('Usage & Time');
-    expect(buttonByText('Outputs')).toBeUndefined();
-    const actions = document.body.querySelector(
-      '[data-testid="right-panel-empty-actions"]',
-    );
-    expect(actions).toBeNull();
+    expect(buttonByText('Usage & Time')).toBeUndefined();
+    expect(document.body.textContent).toContain('Loading…');
+    // During the reload window, last-known capabilities must keep Usage open
+    // and never fall back to provider.toolResults (Outputs).
+    expect(tabs()).toEqual([expect.stringContaining('Usage & Time')]);
+    expect(
+      document.body.querySelector('[data-testid="token-usage-hero"]'),
+    ).toBeTruthy();
+    expect(
+      document.body.querySelector('[data-testid="right-panel-empty-actions"]'),
+    ).toBeNull();
+    expect(provider.toolResults!.listArtifacts).not.toHaveBeenCalled();
 
+    holdReload = false;
     await act(async () => {
       release!(makeSummary('s0', DIAGNOSTICS_ONLY));
       await flush();
     });
-    expect(tabs()[0]).toContain('Usage & Time');
+    expect(tabs()).toEqual([expect.stringContaining('Usage & Time')]);
   });
 
-  it('never offers the previous session capabilities while the next summary loads', async () => {
-    const getSession = vi
-      .fn()
-      .mockResolvedValueOnce(
-        makeSummary('s0', { artifacts: true, diagnostics: true }),
-      )
-      .mockImplementation(
-        () =>
-          new Promise<ManagedAgentSessionSummary>(() => {
-            // Session B's summary stays in flight for the whole window.
-          }),
-      );
-    const provider = makeProvider(getSession);
-    await render(provider, { hostSessionOnly: true });
-    expect(buttonByText('Toggle right panel')).toBeTruthy();
+  it('does not borrow another provider capabilities when switching providers during a reload window', async () => {
+    let holdReload = false;
+    const providerA = makeProvider(
+      vi.fn().mockImplementation(() => {
+        if (holdReload)
+          return new Promise<ManagedAgentSessionSummary>(() => {});
+        return Promise.resolve(makeSummary('s0', DIAGNOSTICS_ONLY));
+      }),
+    );
+    await render(providerA);
+    await act(async () => {
+      buttonByText('Usage & Time')!.click();
+      await flush();
+    });
+    expect(tabs()).toEqual([expect.stringContaining('Usage & Time')]);
 
-    // Switch to a session whose summary has not arrived: the header toggle
-    // must not flash availability from the previous session's capabilities.
-    await render(provider, { sessionId: 's1', hostSessionOnly: true });
-    expect(buttonByText('Toggle right panel')).toBeUndefined();
+    // Enter a genuine summary===undefined reload window while the Usage tab
+    // stays open, holding lastCapabilitiesRef for (providerA, 's0').
+    const pageRefresh = [
+      ...document.body.querySelectorAll<HTMLButtonElement>('button'),
+    ].find((node) => node.textContent?.trim() === 'Refresh')!;
+    holdReload = true;
+    await act(async () => {
+      pageRefresh.click();
+      await flush();
+    });
+    expect(buttonByText('Usage & Time')).toBeUndefined();
+    expect(document.body.textContent).toContain('Loading…');
+
+    // Switch to a second provider over the same sessionId while its summary
+    // is still pending: in the synchronous render frame before the cleanup
+    // effect runs, the provider key must reject providerA's cached
+    // diagnostics capability so providerB.diagnostics is never queried.
+    const providerB = makeProvider(
+      vi.fn().mockImplementation(() => new Promise(() => {})),
+    );
+    await render(providerB);
+    expect(providerB.diagnostics!.getStatistics).not.toHaveBeenCalled();
   });
 });

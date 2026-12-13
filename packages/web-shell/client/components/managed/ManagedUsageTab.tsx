@@ -8,17 +8,23 @@ import { useMemo } from 'react';
 import { useI18n } from '../../i18n';
 import { TokenUsagePanel } from '../artifacts/TokenUsagePanel';
 import type { UsageStatsReader } from '../artifacts/tokenUsageTotals';
-import type { ManagedDiagnosticsProvider } from './managed-agent-provider';
+import type {
+  ManagedDiagnosticStats,
+  ManagedDiagnosticsProvider,
+} from './managed-agent-provider';
 import { managedDiagnosticStatsToPanelSnapshot } from './managed-usage-stats';
 
 /** Managed reads are POST side-queries; poll at the diagnostics cadence. */
 const MANAGED_POLL_INTERVAL_MS = 5_000;
+/** Exact error message thrown by `requireDiagnosticSnapshot` on schema/session mismatch. */
+const DIAGNOSTICS_IDENTITY_MISMATCH = 'Managed diagnostics identity mismatch';
 
 /**
  * The Managed "Usage & Time" tab: the same panel the Daemon renders, fed by
- * a narrow reader over the session statistics side-query. A foreign-session
- * envelope keeps its own sessionId so the panel's mismatch guard renders
- * unavailable; the reader never borrows another session's data.
+ * a narrow reader over the session statistics side-query. Foreign-session
+ * envelopes and unsupported schema versions — whether rejected by the provider
+ * guard or returned directly — degrade to an unavailable snapshot so the reader
+ * never borrows another session's data or surfaces a raw mismatch alert.
  */
 export function ManagedUsageTab({
   diagnostics,
@@ -33,9 +39,20 @@ export function ManagedUsageTab({
   const reader = useMemo<UsageStatsReader>(
     () => ({
       async getStats() {
-        const stats = await diagnostics.getStatistics(sessionId, { clientId });
-        if (stats.schemaVersion !== 1) {
-          throw new Error('Managed statistics schema version mismatch');
+        let stats: ManagedDiagnosticStats;
+        try {
+          stats = await diagnostics.getStatistics(sessionId, { clientId });
+        } catch (error) {
+          if (
+            error instanceof Error &&
+            error.message === DIAGNOSTICS_IDENTITY_MISMATCH
+          ) {
+            return { sessionId, promptCount: 0, models: {}, unavailable: true };
+          }
+          throw error;
+        }
+        if (stats.schemaVersion !== 1 || stats.sessionId !== sessionId) {
+          return { sessionId, promptCount: 0, models: {}, unavailable: true };
         }
         return managedDiagnosticStatsToPanelSnapshot(stats, {
           aggregate: t('tokenUsage.allModels'),

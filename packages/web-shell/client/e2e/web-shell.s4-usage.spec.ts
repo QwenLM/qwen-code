@@ -31,6 +31,8 @@ test('Managed usage tab reuses the daemon panel with real per-model data @smoke'
   await expect(hero).toBeVisible();
   await expect(hero).toContainText('API time');
   await expect(hero).not.toContainText('Total time');
+  // Session hit rate excludes qwen-max (whose cache usage is unknown): 97K / 185K = 52.4%.
+  await expect(hero).toContainText('52.4%');
   await openBoard(page, 'time');
   await expect(
     page.locator('[data-testid="token-usage-tool-time-unavailable"]'),
@@ -43,6 +45,8 @@ test('Managed usage tab reuses the daemon panel with real per-model data @smoke'
   await expect(tokens).toContainText('qwen3-coder-plus');
   await expect(tokens).toContainText('qwen-max');
   await expect(tokens).toContainText('Other models');
+  await expect(tokens).toContainText('Input (cache unavailable): 40K');
+  await expect(tokens).not.toContainText('cache 0.0%');
   await expect(tokens).not.toContainText('a'.repeat(64));
 
   await openBoard(page, 'performance');
@@ -50,33 +54,40 @@ test('Managed usage tab reuses the daemon panel with real per-model data @smoke'
     page.locator('[data-testid="token-usage-performance"]'),
   ).toContainText('Failed: http ×1');
   // A request's TTFT plus its generation window cannot exceed its latency;
-  // pin the relation so impossible fixture numbers cannot ship as evidence.
-  const card = await page.evaluate(() => {
+  // pin the relation across every model card so impossible fixture numbers
+  // cannot ship as evidence.
+  const cards = await page.evaluate(() => {
+    const out: Array<{ name: string; values: Record<string, string> }> = [];
     const lists = document.querySelectorAll(
       '[data-testid="token-usage-performance"] dl',
     );
     for (const dl of lists) {
       const card = dl.closest('div[data-color]');
-      if (!card?.textContent?.includes('qwen3-coder-plus')) continue;
+      if (!card) continue;
       const values: Record<string, string> = {};
       for (const row of dl.querySelectorAll(':scope > div')) {
         values[row.querySelector('dt')!.textContent ?? ''] =
           row.querySelector('dd')!.textContent ?? '';
       }
-      return values;
+      out.push({ name: card.textContent ?? '', values });
     }
-    return null;
+    return out;
   });
-  expect(card).toBeTruthy();
-  expect(
-    parseDurationMs(card!['First token']!) +
-      parseDurationMs(card!['Generation']!),
-  ).toBeLessThanOrEqual(parseDurationMs(card!['Avg latency']!));
+  expect(cards).toHaveLength(3);
+  for (const card of cards) {
+    expect(
+      parseDurationMs(card.values['First token']!) +
+        parseDurationMs(card.values['Generation']!),
+    ).toBeLessThanOrEqual(parseDurationMs(card.values['Avg latency']!));
+  }
   await openBoard(page, 'speed');
   const speed = page.locator('[data-testid="token-usage-speed"]');
   await expect(
     speed.locator('[data-testid="token-usage-trend"]'),
   ).toBeVisible();
+  // Five timed main-source samples are plotted; the summary reports that count
+  // instead of the wider 8-request TTFT total.
+  await expect(speed.locator('summary')).toContainText('5 timed requests');
   // The recent-window failure projects into the trend's failure strip.
   await expect(speed).toContainText('Failed');
 });
