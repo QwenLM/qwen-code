@@ -71,7 +71,7 @@ export function getLocalCommands(
     {
       name: 'model',
       description: t('local.model'),
-      argumentHint: '[--fast|--voice|--vision] [<model>]',
+      argumentHint: '[--fast|--compaction|--voice|--vision] [<model>]',
     },
     {
       name: 'mcp',
