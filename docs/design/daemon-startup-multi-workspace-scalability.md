@@ -590,23 +590,25 @@ At executable head `e42f3a8e39bf2fd631abbf2d662dc8ca9b3d2f2c` (the same exact `c
 ### Latest Synchronized-Merge Verification
 
 For the synchronized tree containing upstream idle eviction, capacity admission,
-and housekeeping, the comparison baseline is the exact common ancestor
-`8b7c0261e223`. The before arm stays untouched, and both arms are rebuilt and
-bundled. Five alternating samples per workspace count are required to have
+and housekeeping, exact executable head `a2d9d5974c4d` is compared with its
+actual common ancestor `99c39a4a6d0`, not the earlier pre-merge `8b7c0261e223`.
+The clean before arm stays untouched, and both arms are rebuilt and bundled.
+Five alternating samples per workspace count are required to have
 complete registrations and identical deterministic counters.
 
 The measured counter deltas now include a direct lifecycle interoperability
 witness, not just the older startup-scope comparison:
 
-| Counter                                                           | N=1: before → after | N=23: before → after |
-| ----------------------------------------------------------------- | ------------------: | -------------------: |
-| Each of user, system, and system-defaults settings reads          |             37 → 33 |             257 → 34 |
-| Sum across those three global layers                              |            111 → 99 |            771 → 102 |
-| All settings reads counted by that field set (global + workspace) |             51 → 44 |            939 → 223 |
-| `session reaper started` lines                                    |               1 → 0 |               23 → 0 |
-| `.gitignore` reads during startup                                 |               2 → 0 |               24 → 0 |
-| Git spawns in the first 5 seconds                                 |               2 → 1 |               24 → 1 |
-| Home `.env` fallback reads (explicitly not O(1))                  |             40 → 44 |            260 → 222 |
+| Counter                                                  | N=1: before → after | N=23: before → after |
+| -------------------------------------------------------- | ------------------: | -------------------: |
+| Each of user, system, and system-defaults settings reads |             39 → 33 |             303 → 34 |
+| Sum across those three global layers                     |            117 → 99 |            909 → 102 |
+| Workspace-settings read counter (explicitly not O(1))    |             15 → 11 |            191 → 121 |
+| Three global layers plus the workspace-settings counter  |           132 → 110 |           1100 → 223 |
+| `session reaper started` lines                           |               1 → 0 |               23 → 0 |
+| `.gitignore` reads during startup                        |               2 → 0 |               24 → 0 |
+| Git spawns in the first 5 seconds                        |               2 → 1 |               24 → 1 |
+| Home `.env` fallback reads (explicitly not O(1))         |             42 → 44 |            306 → 222 |
 
 The startup-delay marker argument is `initialGlobalLayersSnapshot`; it is not a
 sticky settings cache. A fresh global configuration edit appears in the next
@@ -620,11 +622,15 @@ the pending-work guards. A genuine bridge with two local prompts waiting on a
 child response holds 2 pending prompts and the session through 2,000 ms of TTL
 ticks; it then releases and drains normally. No stale journal is restored on
 startup: an orphan checkout and its owner journal are cleared in the background.
-Real process scenarios cover 23-workspace lazy activation, dynamic-register
-retention isolation, and this crash recovery interrupt path. Time-to-first-candidate
-measurements for the boot fixtures are taken after the actual registration log
-(about 30.1 s / 33.3 s); an explicitly later registered repository sweeps in
-milliseconds instead of moving those boot deadlines forward.
+Real process scenarios at `a2d9d5974c4d` passed all **14/14** assertions,
+covering 23-workspace lazy activation, dynamic-register retention isolation,
+and this crash recovery interrupt path. Time-to-first-candidate measurements
+for the boot fixtures are taken after the actual registration log (30.057 s /
+30.062 s); an explicitly later registered repository swept after 60.8 ms
+instead of moving those boot deadlines forward. With every workspace opt-in
+absent, the explicitly injected process-wide collaboration override enabled
+all 23 trusted workspaces. The base/head capability comparisons were also
+executed independently against the same two exact revisions.
 
 Local root metadata gates are run in normal CI mode, not watch mode. The one
 Node 26 `MODULE_TYPELESS_PACKAGE_JSON` preflight stderr mismatch is an
