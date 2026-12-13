@@ -397,6 +397,10 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/artifacts/workspace-artifact-library-messages.transcript-stub.ts',
     ],
     [
+      './client/components/managed/managed-deliverables-messages.ts',
+      './client/components/managed/managed-deliverables-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/sidebar/archived-sessions-messages.ts',
       './client/components/sidebar/archived-sessions-messages.transcript-stub.ts',
     ],

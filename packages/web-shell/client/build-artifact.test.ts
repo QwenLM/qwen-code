@@ -882,6 +882,13 @@ describe('build artifact — transcript entry (#11031)', () => {
     expect(js.includes('managed.tasks.')).toBe(false);
   });
 
+  it('keeps Managed deliverable panel copy in the interactive entry', () => {
+    expect(readPackageJavascript()).toContain(
+      'managed.deliverables.turnHistory',
+    );
+    expect(readTranscriptBundle()).not.toContain('managed.deliverables.');
+  });
+
   it('keeps browser notification strings and lookups in the interactive entry only', () => {
     const js = readTranscriptBundle().replace(
       /^const __qwenWebShellCss=[^\n]*\n/,

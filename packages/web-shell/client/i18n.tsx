@@ -19,6 +19,7 @@ import { BROWSER_NOTIFICATION_MESSAGES_EN } from './browser-notifications/messag
 import { WORKSPACE_REGISTRATION_MESSAGES_EN } from './components/managed/managed-workspace-messages.js';
 import { ARTIFACT_LIBRARY_MESSAGES_EN } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN } from './components/artifacts/workspace-artifact-library-messages.js';
+import { MANAGED_DELIVERABLES_MESSAGES_EN } from './components/managed/managed-deliverables-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages.js';
@@ -395,25 +396,6 @@ const EN: Messages = {
   'managed.result.emptyStream': 'Empty output (0 bytes)',
   'managed.result.close': 'Close output',
   'managed.result.refresh': 'Refresh output',
-  'managed.deliverables.groupDeliverables': (v) =>
-    `Deliverables (${v?.count ?? 0})`,
-  'managed.deliverables.groupReferences': (v) =>
-    `References (${v?.count ?? 0})`,
-  'managed.deliverables.truncatedNotice': (v) =>
-    `Showing the first ${v?.count ?? 0} artifacts; older items are omitted.`,
-  'managed.deliverables.previewTooLarge':
-    'File content exceeds inline preview size limit.',
-  'managed.deliverables.noticeOversized':
-    'File content exceeds inline download size limit; metadata only.',
-  'managed.deliverables.noticeUnavailable':
-    'Artifact content is currently unavailable; metadata only.',
-  'managed.deliverables.noticeManaged':
-    'Managed logical artifact (metadata only, no downloadable binary payload).',
-  'managed.deliverables.field.id': 'ID',
-  'managed.deliverables.field.path': 'Path',
-  'managed.deliverables.field.managedId': 'Managed ID',
-  'managed.deliverables.field.turn': 'Turn',
-  'managed.deliverables.turnHistory': 'Turn History',
   'managed.phase.created': 'Created',
   'managed.creationSkillsFromSettings':
     'Enabled Skills on the Skills page are added to new Managed sessions. Existing sessions keep their original Skills.',
@@ -5765,6 +5747,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...WORKSPACE_REGISTRATION_MESSAGES_EN,
   ...ARTIFACT_LIBRARY_MESSAGES_EN,
   ...WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN,
+  ...MANAGED_DELIVERABLES_MESSAGES_EN,
   ...MANAGED_MCP_MESSAGES_EN,
   ...MANAGED_EXTENSION_MESSAGES_EN,
   ...TRAJECTORY_EXECUTION_MESSAGES_EN,
