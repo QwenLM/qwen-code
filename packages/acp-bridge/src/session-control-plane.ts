@@ -14718,23 +14718,29 @@ export function createSessionControlPlane(
           ? statusCache.withChannelContextMutation(info, run)
           : run();
       };
+      // Only a command that reaches siblings may drop their snapshots.
+      const fanOutToSiblings = (
+        primary: ChannelInfo,
+        primaryResult: unknown,
+      ) => {
+        const run = () =>
+          fanOutWorkspaceCommandToShards(
+            shardBroadcastContext(),
+            primary,
+            primaryResult,
+            method,
+            params,
+            invokeOpts?.timeoutMs ?? initTimeoutMs,
+          );
+        return isShardFanoutMethod(method)
+          ? statusCache.withAllContextMutation(run)
+          : run();
+      };
       if (startsWorkspaceChannel) {
         return await withEnsuredWorkspaceControl(async (primary) => {
           const primaryResult = await invoke(primary);
           if (shardingEnabled) {
-            const fanOut = () =>
-              fanOutWorkspaceCommandToShards(
-                shardBroadcastContext(),
-                primary,
-                primaryResult,
-                method,
-                params,
-                invokeOpts?.timeoutMs ?? initTimeoutMs,
-              );
-            // Only a command that reaches siblings may drop their snapshots.
-            return (await (isShardFanoutMethod(method)
-              ? statusCache.withAllContextMutation(fanOut)
-              : fanOut())) as T;
+            return (await fanOutToSiblings(primary, primaryResult)) as T;
           }
           return primaryResult;
         });
@@ -14755,18 +14761,7 @@ export function createSessionControlPlane(
           () => invoke(info),
         );
         if (shardingEnabled) {
-          const fanOut = () =>
-            fanOutWorkspaceCommandToShards(
-              shardBroadcastContext(),
-              info,
-              primaryResult,
-              method,
-              params,
-              invokeOpts?.timeoutMs ?? initTimeoutMs,
-            );
-          return (await (isShardFanoutMethod(method)
-            ? statusCache.withAllContextMutation(fanOut)
-            : fanOut())) as T;
+          return (await fanOutToSiblings(info, primaryResult)) as T;
         }
         return primaryResult;
       }
