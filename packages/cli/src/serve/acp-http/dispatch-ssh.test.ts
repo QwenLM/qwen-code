@@ -172,12 +172,10 @@ describe('SSH ACP HTTP dispatch', () => {
       if (method === '_qwen/workspace/tools')
         expect(service).toHaveBeenCalledWith();
       else
-        expect(service).toHaveBeenCalledWith(
-          expect.objectContaining({
-            workspaceCwd: '/local/anchor',
-            originatorClientId: 'client',
-          }),
-        );
+        expect(service.mock.calls[0]?.[0]).toMatchObject({
+          workspaceCwd: '/local/anchor',
+          originatorClientId: 'client',
+        });
       expect(sendConn).toHaveBeenCalledWith(
         expect.objectContaining({
           id: 1,
