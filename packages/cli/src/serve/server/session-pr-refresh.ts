@@ -14,18 +14,26 @@
 import type { BoundPromptLanguage } from '@qwen-code/channel-base';
 import { existsSync } from 'node:fs';
 import {
-  fetchGitHubPullRequestIssues,
-  fetchGitHubPullRequests,
-  isGhRepoUnresolvedMessage,
   readSessionPrsDetailed,
   sameSessionPrActivity,
   toSessionPrInfo,
   updateSessionPrStates,
-  type FetchGitHubPullRequestIssuesResult,
-  type FetchGitHubPullRequestsResult,
-  type SessionPrActivity,
-  type SessionPrIssue,
-  type SessionPrState,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import {
+  fetchGitHubPullRequestIssues,
+  isGhRepoUnresolvedMessage,
+} from '@qwen-code/qwen-code-core/utils/github-pr-issues.js';
+import {
+  fetchGitHubPullRequests,
+  fetchAttributionRepoKeys,
+  terminateAndReapActiveGhSubprocesses,
+} from '@qwen-code/qwen-code-core/utils/github-prs.js';
+import type {
+  FetchGitHubPullRequestIssuesResult,
+  FetchGitHubPullRequestsResult,
+  SessionPrActivity,
+  SessionPrIssue,
+  SessionPrState,
 } from '@qwen-code/qwen-code-core';
 import {
   AONE_MAX_MR_VIEW_CALLS_PER_RUN,
@@ -50,10 +58,6 @@ import {
   pullRequestRepoSelector,
   samePullRequest,
 } from './session-pr-url.js';
-import {
-  fetchAttributionRepoKeys,
-  terminateAndReapActiveGhSubprocesses,
-} from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import {
   claimPrWatchOwnership,

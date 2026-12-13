@@ -20,14 +20,14 @@ import type {
   WriteTextFileResponse,
 } from '@agentclientprotocol/sdk';
 import { RequestError } from '@agentclientprotocol/sdk';
+import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { MAX_CRON_GATE_CHARS } from '@qwen-code/qwen-code-core/services/cron-gate.js';
 import {
-  APPROVAL_MODES,
   isValidCronTaskRoutingId,
-  MAX_CRON_GATE_CHARS,
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
   MAX_SCHEDULED_TASK_DELIVERIES,
-  SESSION_PR_URL_MAX_LENGTH,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import { SESSION_PR_URL_MAX_LENGTH } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import {
   hasOwnMetaKey,
   readAndUnlinkStagedPayload,
