@@ -182,8 +182,9 @@ describe('WorkspaceDaemonClient artifactLibrary', () => {
   it.each(['application/json', 'text/plain; note="text/event-stream"'])(
     'rejects a non-SSE 200 response with content type %j',
     async (contentType) => {
+      const cancel = vi.fn();
       const fetch = vi.fn().mockResolvedValue(
-        new Response(JSON.stringify({ v: 1, sessions: [], errors: [] }), {
+        new Response(new ReadableStream<Uint8Array>({ cancel }), {
           status: 200,
           headers: { 'Content-Type': contentType },
         }),
@@ -197,6 +198,7 @@ describe('WorkspaceDaemonClient artifactLibrary', () => {
           // unreachable
         }
       }).rejects.toThrow(SseFramingError);
+      expect(cancel).toHaveBeenCalledOnce();
     },
   );
 

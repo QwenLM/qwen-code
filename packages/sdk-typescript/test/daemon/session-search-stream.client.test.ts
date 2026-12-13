@@ -65,14 +65,18 @@ describe('DaemonClient.searchSessionsStream', () => {
   it.each(['application/json', 'text/plain; note="text/event-stream"'])(
     'rejects a non-SSE 200 response with content type %j',
     async (contentType) => {
+      const cancel = vi.fn();
       const { client } = setup(
-        new Response('{}', { headers: { 'content-type': contentType } }),
+        new Response(new ReadableStream<Uint8Array>({ cancel }), {
+          headers: { 'content-type': contentType },
+        }),
       );
       await expect(async () => {
         for await (const _event of client.searchSessionsStream(request)) {
           // unreachable
         }
       }).rejects.toBeInstanceOf(SseFramingError);
+      expect(cancel).toHaveBeenCalledOnce();
     },
   );
 
