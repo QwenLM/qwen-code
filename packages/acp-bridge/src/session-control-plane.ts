@@ -2991,7 +2991,7 @@ export function createSessionControlPlane(
     isChannelCondemned: channelIsCondemned,
     isShuttingDown: () => shuttingDown || !!runtimeStop,
     isTrustedOwner: opts.isWorkflowModeWriteAllowed,
-    hasActiveWork: (entry) =>
+    hasDaemonOwnedWork: (entry) =>
       entryHasLocalWork(entry) || hasInFlightPromptActivity(entry),
     isStandaloneSourceType: isReservedStandaloneSessionSourceType,
     onDiagnostic: (line) =>

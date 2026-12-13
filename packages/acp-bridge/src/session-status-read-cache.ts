@@ -275,11 +275,16 @@ interface Dependencies<
   isShuttingDown: () => boolean;
   isTrustedOwner?: (sessionId: string) => boolean;
   /**
-   * The control plane's own busy predicate. Re-deriving a narrower flag set
-   * here would miss queued prompts, in-flight side requests and parked
-   * deferred-restore prompts, all of which load the same child pipe.
+   * Daemon-owned work only: queued or dispatched prompts, goal and background
+   * turns, side requests, agent notifications, MCP app calls and parked
+   * deferred-restore questions. Never the child's hold report, and never the
+   * control plane's health-surface `entryHasActiveWork`, whose
+   * `childWorkIsUnknown` term is true exactly for a child that negotiated
+   * reporting and then went silent — wiring that here would let a wedged idle
+   * session arm its own fallback instead of failing closed. Re-deriving a
+   * narrower prompt-flag set would miss the side work that loads the same pipe.
    */
-  hasActiveWork: (entry: E) => boolean;
+  hasDaemonOwnedWork: (entry: E) => boolean;
   isStandaloneSourceType: (sourceType: string | undefined) => boolean;
   onDiagnostic?: (line: string) => void;
   cache?: SessionStatusReadCache;
@@ -403,7 +408,7 @@ export function createSessionStatusReadCoordinator<
           return false;
         for (const sid of info.sessionIds) {
           const peer = deps.getEntry(sid);
-          if (peer?.channel === info.channel && deps.hasActiveWork(peer))
+          if (peer?.channel === info.channel && deps.hasDaemonOwnedWork(peer))
             return true;
         }
         return false;

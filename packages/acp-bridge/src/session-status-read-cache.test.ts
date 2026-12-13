@@ -661,7 +661,7 @@ describe('SessionStatusReadCache', () => {
     let shuttingDown = false;
     const coordinator = createSessionStatusReadCoordinator({
       isTrustedOwner: () => trusted,
-      hasActiveWork: () => busy,
+      hasDaemonOwnedWork: () => busy,
       getEntry: (id) => (id === entry.sessionId ? entry : undefined),
       allEntries: () => [entry],
       getChannelInfo: () => channelInfo as SessionStatusReadChannelLike,
@@ -816,7 +816,7 @@ describe('SessionStatusReadCache', () => {
       harness: { isDying: false, transportFailed: false },
     };
     const coordinator = createSessionStatusReadCoordinator({
-      hasActiveWork: () => true,
+      hasDaemonOwnedWork: () => true,
       getEntry: () => entry,
       allEntries: () => [entry],
       getChannelInfo: () => info,
