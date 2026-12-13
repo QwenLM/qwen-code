@@ -49,6 +49,7 @@ import {
   markUnattendedFixConfig,
   BackgroundFix,
   openBackgroundFix,
+  recordConfirmedWatch,
   resetUnattendedFixGrantsForTests,
   watchTask,
 } from './autofix-pr-grants.js';
@@ -67,6 +68,7 @@ else if (mode === 'refuse') { process.stderr.write('another session watches PR #
 else if (mode === 'lost' && command === 'fix-end') { process.stdout.write(JSON.stringify({ attempt: 'x', lostSnapshot: true }) + '\\n'); }
 else if (mode === 'crash-after-coded') { process.stderr.write(JSON.stringify({ refused: 'busy', next: 'retry', message: 'printed by a hook' }) + '\\n'); process.exit(2); }
 else if (mode === 'warn-after-coded') { process.stderr.write(JSON.stringify({ refused: 'not_prepared', next: 'end_task', message: 'PR #12 is not prepared here' }) + '\\n'); process.emitWarning('disk quota low: prune.\\n run: git gc --prune=now'); process.exitCode = 1; }
+else if (mode === 'refuse-code') { process.stderr.write(JSON.stringify({ refused: process.env.FAKE_REFUSE_CODE, next: 'end_task', message: 'refused ' + process.env.FAKE_REFUSE_CODE }) + '\\n'); process.exit(1); }
 else if (mode === 'refuse-coded') { process.stderr.write('Error: gh said something first\\n' + JSON.stringify({ refused: 'busy', next: 'retry', message: 'another autofix-pr helper is working on PR #12' }) + '\\n'); process.exit(1); }
 else if (mode === 'refuse-stack') { process.stderr.write('Error: gh said something first\\nAn unexpected critical error occurred:\\nError: no round of PR #12 has a fix to start\\n    at runFixStart (fix.js:1:1)\\n    at handler (fix.js:2:2)\\n'); process.exit(1); }
 else if (command === 'prepare') process.stdout.write(JSON.stringify({ worktreePath: process.env.FAKE_WORKTREE, preparedAt: process.env.FAKE_PREPARED_AT, host: process.env.FAKE_HOST || undefined, authorCanPush: process.env.FAKE_CAN_PUSH === '1', tookOver: process.env.FAKE_TOOK_OVER === '1', inPlace: process.env.FAKE_IN_PLACE === '1' }) + '\\n');
@@ -1106,6 +1108,126 @@ describe('running a helper', () => {
     expect(confirmedWatch('session-b', 12)).toBeUndefined();
     await invocation({ command: 'cleanup', pr: 12 }).execute(signal());
     expect(confirmedWatch('session-a', 12)).toBeUndefined();
+  });
+
+  it('forgets a confirmed watch when status or a helper shows it is gone', async () => {
+    await prepare();
+    expect(confirmedWatch('session-a', 12)).toBeDefined();
+
+    // `status` sees the watch taken over by another session.
+    vi.stubEnv('FAKE_STATUS', status({ thisSession: false }));
+    const taken = JSON.parse(
+      String(
+        (await invocation({ command: 'status' }).execute(signal())).llmContent,
+      ),
+    );
+    expect(taken.watches[0].preparedHere).toBe(false);
+    expect(confirmedWatch('session-a', 12)).toBeUndefined();
+
+    // `status` sees an empty watch list with no unreadable entries.
+    await prepare();
+    vi.stubEnv(
+      'FAKE_STATUS',
+      JSON.stringify({
+        now: new Date().toISOString(),
+        watches: [],
+        unreadable: [],
+      }),
+    );
+    await invocation({ command: 'status', pr: 12 }).execute(signal());
+    expect(confirmedWatch('session-a', 12)).toBeUndefined();
+
+    // Unreadable entries prevent clearing on a transient I/O failure.
+    await prepare();
+    vi.stubEnv(
+      'FAKE_STATUS',
+      JSON.stringify({
+        now: new Date().toISOString(),
+        watches: [],
+        unreadable: [{ file: 'autofix-pr-12-state.json', error: 'EACCES' }],
+      }),
+    );
+    await invocation({ command: 'status', pr: 12 }).execute(signal());
+    expect(confirmedWatch('session-a', 12)).toBeDefined();
+
+    // A bare `status` (no `pr`) sweeps every confirmed watch of this root.
+    await prepare();
+    vi.stubEnv(
+      'FAKE_STATUS',
+      JSON.stringify({
+        now: new Date().toISOString(),
+        watches: [],
+        unreadable: [],
+      }),
+    );
+    await invocation({ command: 'status' }).execute(signal());
+    expect(confirmedWatch('session-a', 12)).toBeUndefined();
+
+    // An ended watch is dropped even while it still lists as this session's.
+    await prepare();
+    vi.stubEnv(
+      'FAKE_STATUS',
+      status({ ended: { at: new Date().toISOString(), reason: 'merged' } }),
+    );
+    const endedReport = JSON.parse(
+      String(
+        (await invocation({ command: 'status', pr: 12 }).execute(signal()))
+          .llmContent,
+      ),
+    );
+    expect(endedReport.watches[0].preparedHere).toBe(false);
+    expect(confirmedWatch('session-a', 12)).toBeUndefined();
+
+    // Codes that do NOT prove loss keep the grant: `pr_closed` so cleanup can
+    // still run confirmed, `task_replaced` so an ordinary same-session
+    // reschedule does not revoke the watch mid-round.
+    for (const code of ['pr_closed', 'task_replaced'] as const) {
+      vi.stubEnv('FAKE_AUTOFIX_MODE', '');
+      await prepare();
+      vi.stubEnv('FAKE_AUTOFIX_MODE', 'refuse-code');
+      vi.stubEnv('FAKE_REFUSE_CODE', code);
+      await invocation({ command: 'snapshot', pr: 12 }).execute(signal());
+      expect(confirmedWatch('session-a', 12)).toBeDefined();
+    }
+
+    for (const code of [
+      'not_prepared',
+      'watch_stopped',
+      'watched_elsewhere',
+    ] as const) {
+      vi.stubEnv('FAKE_AUTOFIX_MODE', '');
+      await prepare();
+      vi.stubEnv('FAKE_AUTOFIX_MODE', 'refuse-code');
+      vi.stubEnv('FAKE_REFUSE_CODE', code);
+      await invocation({ command: 'snapshot', pr: 12 }).execute(signal());
+      expect(confirmedWatch('session-a', 12)).toBeUndefined();
+    }
+  });
+
+  it('keeps another PR of the same root when a scoped status lists no watches', async () => {
+    await prepare();
+    recordConfirmedWatch('session-a', {
+      pr: 13,
+      repo: 'o/r',
+      host: null,
+      targetDir: dir,
+      preparedAt: PREPARED_AT,
+      worktree: path.join(dir, '.qwen', 'tmp', 'autofix-pr-13'),
+      authorCanPush: true,
+    });
+    vi.stubEnv(
+      'FAKE_STATUS',
+      JSON.stringify({
+        now: new Date().toISOString(),
+        watches: [],
+        unreadable: [],
+      }),
+    );
+
+    await invocation({ command: 'status', pr: 12 }).execute(signal());
+
+    expect(confirmedWatch('session-a', 12)).toBeUndefined();
+    expect(confirmedWatch('session-a', 13)).toBeDefined();
   });
 
   it('marks in status the watches this session prepared here', async () => {

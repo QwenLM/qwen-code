@@ -379,6 +379,7 @@ test('@smoke mobile editing controls keep the keyboard and expand tail right ali
   await gotoHarness(page, scenario, daemon, 'default');
   const textarea = page.locator(COMPOSER_TEXTAREA);
   const keys = page.locator('[data-web-shell-mobile-editing-keys]');
+  await textarea.fill('Keep editing actions available with a draft');
   await textarea.evaluate((el) => el.blur());
   const heightByWidth = new Map<number, number>();
 
@@ -969,6 +970,7 @@ test('@smoke mobile slash key inserts a literal slash', async ({
   const daemon = await installScenario(page, scenario, testInfo);
   await gotoHarness(page, scenario, daemon, 'default');
   const textarea = page.locator(COMPOSER_TEXTAREA);
+  await textarea.tap();
   await page.locator('[data-web-shell-mobile-insert-slash]').tap();
   await expect(textarea).toHaveValue('/');
   expect(daemon.promptRequests()).toHaveLength(0);
