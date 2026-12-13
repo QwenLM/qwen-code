@@ -3882,6 +3882,13 @@ describe('Server Config (config.ts)', () => {
       expect(Object.getPrototypeOf(child)).toBe(parent);
     });
 
+    it('defaults skill listing to full and inherits the tier through deriveConfig', () => {
+      expect(makeConfig().getSkillListingMode()).toBe('full');
+      const parent = makeConfig({ skillListingMode: 'names' });
+      expect(parent.getSkillListingMode()).toBe('names');
+      expect(deriveConfig(parent, {}).getSkillListingMode()).toBe('names');
+    });
+
     it('ignores undefined getter overrides', () => {
       const parent = makeConfig();
       const child = deriveConfig(parent, { getCwd: undefined });
