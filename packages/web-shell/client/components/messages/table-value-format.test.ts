@@ -60,6 +60,24 @@ describe('parseNumericValue', () => {
     });
   });
 
+  it('normalizes signed zero to positive zero at parse time', () => {
+    for (const token of [
+      '-0',
+      '−0',
+      '-0.0',
+      '-0%',
+      '-$0',
+      '-0 ms',
+      '-0 B',
+      '-0x',
+    ]) {
+      const parsed = parseNumericValue(token)!;
+      expect(parsed).not.toBeNull();
+      expect(Object.is(parsed.value, -0)).toBe(false);
+      expect(parsed.value).toBe(0);
+    }
+  });
+
   it('parses percentages and currencies with optional signs', () => {
     expect(parseNumericValue('75%')).toEqual({
       value: 0.75,
@@ -308,6 +326,43 @@ describe('compareCellText and matchesNumberFilter', () => {
     expect(
       matchesNumberFilter('1.5 MB', { operator: 'gte', value: '500 KB' }),
     ).toBe(true);
+  });
+
+  it('keeps compareCellText a consistent total order across mixed families', () => {
+    // Regression: per-pair numeric-vs-locale mixing made the comparator
+    // non-transitive (900 ms < 1.2 s < 2 KB < 900 ms), so Array.sort order
+    // depended on the engine. A total order must leave no inversion after
+    // sorting, for every permutation of a mixed-family matrix.
+    const matrix = [
+      '900 ms',
+      '1.2 s',
+      '2 KB',
+      '1.5 MB',
+      '512 KiB',
+      '1.5x',
+      '2.3×',
+      '42',
+      '+3.5%',
+      '$10',
+      'abc',
+      '500abc',
+      'v2.0',
+    ];
+    const hasInversion = (sorted: string[]) => {
+      for (let i = 0; i < sorted.length; i++)
+        for (let j = i + 1; j < sorted.length; j++)
+          if (compareCellText(sorted[j]!, sorted[i]!) < 0) return true;
+      return false;
+    };
+    expect(hasInversion([...matrix].sort(compareCellText))).toBe(false);
+    expect(hasInversion([...matrix].reverse().sort(compareCellText))).toBe(
+      false,
+    );
+    const cycle = ['900 ms', '1.2 s', '2 KB'];
+    expect(compareCellText('900 ms', '1.2 s')).toBeLessThan(0);
+    expect(compareCellText('1.2 s', '2 KB')).toBeLessThan(0);
+    expect(compareCellText('2 KB', '900 ms')).toBeGreaterThan(0);
+    expect(hasInversion([...cycle].sort(compareCellText))).toBe(false);
   });
 
   it('identifies mostly numeric columns including unit-bearing values', () => {

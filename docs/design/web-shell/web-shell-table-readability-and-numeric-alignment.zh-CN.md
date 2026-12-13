@@ -64,7 +64,7 @@
   - `multiplier`：`x`、`X`、`×`，全选 `×` 时保留 `×` 符号。
 - **严格防误伤守卫：** 所有解析正则均整串锚定且区分大小写。非数值或歧义文本（`v2.0`、`#123`、`2026-12-14`、`10a`、`foo12ms`、单独 `s`/`B`、`10b`、`10kb`、`10Mb`、`10S`、`10m`、`10h`、`1.2.3`、`1,2`、`12 34`、`$$10`、`-$-10`、`1e5` 等）统一返回 `null`。
 - **排序、筛选与统计的量纲隔离：**
-  - `compareCellText` 与 `matchesNumberFilter` 仅在同比较族（`scalar`、`duration`、`bytes`、`multiplier`）内按换算后基准值比较，跨量纲安全退化。
+  - `compareCellText` 为字典式全序：数值单元格排在文本单元格之前，数值单元格按量纲族秩（`scalar`、`duration`、`bytes`、`multiplier`）再按换算后量值排序，locale 仅作同值 tie-break。若跨族逐对混用数值与 locale 比较会使比较器非传递（如 `900 ms < 1.2 s < 2 KB < 900 ms`），导致 `Array.sort` 顺序依赖引擎；全序保证混族列排序确定。`matchesNumberFilter` 仅在同比较族内按换算后基准值比较。
   - `getSelectionStatistics` 输出 `canAggregate`：同族选区自动聚合与自适应单位格式化（如 `900 ms + 1.2 s` → `2.1 s`、`120 KB + 1.5 MB` → `1.62 MB`、`512 KiB + 1.5 MiB` → `2 MiB`，`B` 可自然融入纯十进制或纯二进制字节选区）；不同量纲混选（如耗时 + 字节、十进制字节 + 二进制字节、耗时 + 纯数字）保留 `Selected`、`Non-empty`、`Numeric` 计数，同时置 `canAggregate = false` 安全隐藏 `Sum`/`Average`/`Min`/`Max`，避免跨量纲乱加总。
 - **排版与对齐：**
   - `.cell` 开启 `font-variant-numeric: tabular-nums`。

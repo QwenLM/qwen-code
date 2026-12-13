@@ -112,7 +112,8 @@ function parseSignedMagnitude(
   const magnitude = Number(body.replace(/,/g, ''));
   if (!Number.isFinite(magnitude)) return null;
   const isNegative = sign === '-' || sign === '\u2212';
-  return isNegative ? -magnitude : magnitude;
+  const signed = isNegative ? -magnitude : magnitude;
+  return signed === 0 ? 0 : signed;
 }
 
 export function parseNumericValue(value: string): ParsedNumericValue | null {
@@ -195,6 +196,13 @@ export function parseNumber(value: string): number | null {
 
 type CompareGroup = 'scalar' | 'duration' | 'bytes' | 'multiplier';
 
+const COMPARE_GROUP_RANK: Record<CompareGroup, number> = {
+  scalar: 0,
+  duration: 1,
+  bytes: 2,
+  multiplier: 3,
+};
+
 function compareGroup(dimension: NumericValueDimension): CompareGroup {
   if (
     dimension === 'number' ||
@@ -223,13 +231,20 @@ export function areDimensionsComparable(
 export function compareCellText(a: string, b: string): number {
   const parsedA = parseNumericValue(a);
   const parsedB = parseNumericValue(b);
-  if (
-    parsedA !== null &&
-    parsedB !== null &&
-    areDimensionsComparable(parsedA.dimension, parsedB.dimension) &&
-    parsedA.value !== parsedB.value
-  ) {
-    return parsedA.value - parsedB.value;
+  // Lexicographic total order: numeric cells sort before text cells, numeric
+  // cells order by dimension family then normalized magnitude. Mixing numeric
+  // and locale comparisons per pair would make the comparator non-transitive
+  // across families (e.g. 900 ms < 1.2 s < 2 KB < 900 ms), leaving Array.sort
+  // order engine-dependent.
+  if (parsedA !== null && parsedB !== null) {
+    const rankA = COMPARE_GROUP_RANK[compareGroup(parsedA.dimension)];
+    const rankB = COMPARE_GROUP_RANK[compareGroup(parsedB.dimension)];
+    if (rankA !== rankB) return rankA - rankB;
+    if (parsedA.value !== parsedB.value) return parsedA.value - parsedB.value;
+  } else if (parsedA !== null) {
+    return -1;
+  } else if (parsedB !== null) {
+    return 1;
   }
   return a.localeCompare(b, undefined, {
     numeric: true,

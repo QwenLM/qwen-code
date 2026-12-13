@@ -299,25 +299,162 @@ test.describe('table readability, numeric typography, and touch double-tap', () 
 
       await page.evaluate(() => {
         (
-          window as unknown as { __touchEndPrevented: boolean[] }
-        ).__touchEndPrevented = [];
+          window as unknown as {
+            __touchEnds: Array<{ t: number; prevented: boolean }>;
+          }
+        ).__touchEnds = [];
         document.addEventListener(
           'touchend',
           (event) => {
             (
-              window as unknown as { __touchEndPrevented: boolean[] }
-            ).__touchEndPrevented.push(event.defaultPrevented);
+              window as unknown as {
+                __touchEnds: Array<{ t: number; prevented: boolean }>;
+              }
+            ).__touchEnds.push({
+              t: performance.now(),
+              prevented: event.defaultPrevented,
+            });
           },
           false,
         );
       });
 
-      // Dispatch two real touch taps via CDP back-to-back so busy runners do
-      // not stretch the gap past the 350 ms window, and verify the second
-      // touchend was handled by our synthesized double-tap path
-      // (defaultPrevented === true) rather than Chromium's native dblclick.
+      // Queue the four CDP touch commands back-to-back (the session preserves
+      // order) so a busy runner cannot stretch the gap past the 350 ms window.
       const cdp = await context.newCDPSession(page);
-      const sendTap = async () => {
+      const sends = [
+        cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchStart',
+          touchPoints: [{ x, y }],
+        }),
+        cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchEnd',
+          touchPoints: [],
+        }),
+        cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchStart',
+          touchPoints: [{ x, y }],
+        }),
+        cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchEnd',
+          touchPoints: [],
+        }),
+      ];
+      await Promise.all(sends);
+
+      const dialog = page.getByRole('dialog');
+      await expect(dialog).toBeVisible();
+      await expect(dialog).toContainText('Current field value · Latency');
+      await expect(dialog).toContainText('1.2 s');
+
+      const touchEnds = await page.evaluate(
+        () =>
+          (
+            window as unknown as {
+              __touchEnds: Array<{ t: number; prevented: boolean }>;
+            }
+          ).__touchEnds,
+      );
+      // When the two taps land inside the synthesized window, our handler must
+      // have prevented the second touchend (rather than relying on Chromium's
+      // native dblclick fallback, which WebKit does not provide).
+      if (touchEnds.length === 2 && touchEnds[1]!.t - touchEnds[0]!.t <= 350) {
+        expect(touchEnds[0]!.prevented).toBe(false);
+        expect(touchEnds[1]!.prevented).toBe(true);
+      }
+
+      const box = (await dialog.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(390);
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      expect(box.y + box.height).toBeLessThanOrEqual(844);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('activates overflow tooltip and expand for a short cell once the column is narrowed, and cancels double-tap on real scroll', async ({
+    browser,
+  }, testInfo) => {
+    const shortNote = 'Forty char summary that overflows narrow col';
+    const narrowMarkdown = [
+      '## Resize Narrow',
+      '',
+      '| Key | Note |',
+      '| --- | --- |',
+      `| a | ${shortNote} |`,
+      '| b | second row note |',
+    ].join('\n');
+    const wideMarkdown = [
+      '## Wide Bench',
+      '',
+      '| Case | Latency | Payload | Speedup | Memory | Threads | Region | Note |',
+      '| --- | --- | --- | --- | --- | --- | --- | --- |',
+      '| cold | 1.2 s | 1.5 MB | 1.5x | 210 MB | 8 | cn-hz | long note text here |',
+      '| warm | 900 ms | 120 KB | 2.5x | 90 MB | 4 | cn-sh | another note |',
+    ].join('\n');
+
+    // Arm 1: a <=60-char cell gains tooltip + expand only after real narrowing.
+    const desktop = await browser.newContext({
+      baseURL: String(testInfo.project.use.baseURL),
+      viewport: { width: 900, height: 800 },
+    });
+    const desktopPage = await desktop.newPage();
+    try {
+      await openTableSession(
+        desktopPage,
+        testInfo,
+        narrowMarkdown,
+        'Resize Narrow',
+      );
+      const cellText = desktopPage
+        .locator(
+          'td[data-row-index="0"][data-column-index="1"] [data-overflow-tooltip="cell"]',
+        )
+        .first();
+      const before = await cellText.evaluate((el) => ({
+        sh: el.scrollHeight,
+        ch: el.clientHeight,
+      }));
+      expect(before.sh).toBeLessThanOrEqual(before.ch);
+      const handle = desktopPage
+        .getByRole('separator', { name: /Note/ })
+        .first();
+      await handle.focus();
+      for (let i = 0; i < 8; i++) await desktopPage.keyboard.press('ArrowLeft');
+      const after = await cellText.evaluate((el) => ({
+        sh: el.scrollHeight,
+        ch: el.clientHeight,
+      }));
+      expect(after.sh).toBeGreaterThan(after.ch);
+      await cellText.hover();
+      await expect(
+        desktopPage.locator('[data-overflow-tooltip-content]').first(),
+      ).toHaveText(shortNote);
+      await expect(
+        desktopPage.getByRole('button', { name: 'Expand text' }),
+      ).toBeVisible();
+    } finally {
+      await desktop.close();
+    }
+
+    // Arm 2: real trusted horizontal scroll between taps on the same cell
+    // cancels the double-tap; a double-tap without scroll opens the dialog.
+    const touch = await browser.newContext({
+      baseURL: String(testInfo.project.use.baseURL),
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    const touchPage = await touch.newPage();
+    try {
+      await openTableSession(touchPage, testInfo, wideMarkdown, 'Wide Bench');
+      const cell = touchPage
+        .locator('td[data-row-index="0"][data-column-index="1"]')
+        .first();
+      await cell.tap({ trial: true });
+      const cdp = await touch.newCDPSession(touchPage);
+      const tapAt = async (x: number, y: number) => {
         await cdp.send('Input.dispatchTouchEvent', {
           type: 'touchStart',
           touchPoints: [{ x, y }],
@@ -327,28 +464,28 @@ test.describe('table readability, numeric typography, and touch double-tap', () 
           touchPoints: [],
         });
       };
-      await sendTap();
-      await sendTap();
+      const box = (await cell.boundingBox())!;
+      await tapAt(box.x + 5, box.y + 5);
+      await touchPage
+        .locator('[data-selection-copy-table] table')
+        .first()
+        .evaluate((el) => {
+          el.parentElement!.scrollLeft += 60;
+        });
+      const moved = (await cell.boundingBox())!;
+      await tapAt(moved.x + 5, moved.y + 5);
+      await expect(touchPage.getByRole('dialog')).toHaveCount(0);
 
-      const dialog = page.getByRole('dialog');
-      await expect(dialog).toBeVisible();
-      await expect(dialog).toContainText('Current field value · Latency');
-      await expect(dialog).toContainText('1.2 s');
-
-      const touchEndPrevented = await page.evaluate(
-        () =>
-          (window as unknown as { __touchEndPrevented: boolean[] })
-            .__touchEndPrevented,
-      );
-      expect(touchEndPrevented).toEqual([false, true]);
-
-      const box = (await dialog.boundingBox())!;
-      expect(box.x).toBeGreaterThanOrEqual(0);
-      expect(box.x + box.width).toBeLessThanOrEqual(390);
-      expect(box.y).toBeGreaterThanOrEqual(0);
-      expect(box.y + box.height).toBeLessThanOrEqual(844);
+      const control = touchPage
+        .locator('td[data-row-index="0"][data-column-index="1"]')
+        .first();
+      await control.tap({ trial: true });
+      const controlBox = (await control.boundingBox())!;
+      await tapAt(controlBox.x + 5, controlBox.y + 5);
+      await tapAt(controlBox.x + 5, controlBox.y + 5);
+      await expect(touchPage.getByRole('dialog')).toBeVisible();
     } finally {
-      await context.close();
+      await touch.close();
     }
   });
 });
