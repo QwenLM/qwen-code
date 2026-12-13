@@ -260,7 +260,9 @@ function SessionPrDetailGroup({
         rowActions.overlayOpen ? 'true' : undefined
       }
     >
-      <div className={styles.sessionDetailsRow}>
+      <div
+        className={`${styles.sessionDetailsRow} ${styles.sessionDetailsPrRow}`}
+      >
         <SessionPrStateIcon state={pr.state} isDraft={attention.isDraft} />
         <a
           className="inline-flex items-center gap-1"
@@ -308,7 +310,7 @@ function SessionPrDetailGroup({
                 : 'sidebar.sessionPrRefreshFor',
               { number: pr.number },
             )}
-            className="shrink-0 gap-1.5 px-2 text-xs max-md:min-h-11"
+            className="shrink-0 gap-1.5 px-2 text-xs max-md:min-h-11 max-sm:min-w-10"
             data-web-shell-session-pr-refresh={pr.url}
             onClick={onRefreshClick}
           >
@@ -316,9 +318,11 @@ function SessionPrDetailGroup({
               className={refreshing ? 'animate-spin' : undefined}
               aria-hidden="true"
             />
-            {refreshing
-              ? t('sidebar.sessionPrRefreshing')
-              : t('sidebar.sessionPrRefresh')}
+            <span className="max-sm:sr-only">
+              {refreshing
+                ? t('sidebar.sessionPrRefreshing')
+                : t('sidebar.sessionPrRefresh')}
+            </span>
           </Button>
         )}
         {!readOnly && (

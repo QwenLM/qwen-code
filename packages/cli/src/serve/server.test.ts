@@ -34044,10 +34044,11 @@ describe('createServeApp', () => {
           primary: true,
           bridge,
         });
+        const daemonLog = fakeDaemonLog();
         const app = createServeApp(
           { ...baseOpts, workspace: repo },
           undefined,
-          { workspaceRegistry: createWorkspaceRegistry([runtime]) },
+          { workspaceRegistry: createWorkspaceRegistry([runtime]), daemonLog },
         );
 
         const res = await request(app)
@@ -34138,6 +34139,10 @@ describe('createServeApp', () => {
           .send({ worktree: { slug } });
         expect(duplicate.status).toBe(500);
         expect(duplicate.body.code).toBe('worktree_create_failed');
+        expect(daemonLog.warn).toHaveBeenCalledWith(
+          'worktree creation failed',
+          expect.objectContaining({ cause: 'Worktree path already exists' }),
+        );
         expect(
           await fsp.readFile(path.join(worktreePath, '.qwen-session'), 'utf8'),
         ).toBe(res.body.sessionId);

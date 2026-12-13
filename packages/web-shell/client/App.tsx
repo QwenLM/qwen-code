@@ -537,8 +537,12 @@ import {
 } from './components/messages/SettingsMessage';
 import { SecondaryWorkspaceSettingsBridge } from './settings/SecondaryWorkspaceSettingsBridge';
 import {
+  buildModelDialogCatalogs,
+  matchAuxSlashModelCommand,
   readCurrentModelSettings,
   reloadModelSettingsAfterWrite,
+  settingsKeyToModelDialogMode,
+  unsetModelSettingForTarget,
   writeModelSettingForTarget,
   type SecondarySettingsSnapshot,
 } from './settings/model-setting-target';
@@ -923,6 +927,7 @@ const HIDE_TIPS_SETTING_KEY = 'ui.hideTips';
 const MODE_TITLE_KEY: Record<ModelDialogMode, string> = {
   main: 'model.select',
   fast: 'model.setFast',
+  compaction: 'model.setCompaction',
   voice: 'model.setVoice',
   advisor: 'model.setAdvisor',
   image: 'model.setImage',
@@ -16547,7 +16552,9 @@ export function App({
   ]);
   const providersEnabled =
     projectFeaturesAvailable &&
-    (activePanel === 'settings' || modelDialogMode === 'fast');
+    (activePanel === 'settings' ||
+      modelDialogMode === 'fast' ||
+      modelDialogMode === 'compaction');
   const providersState = useProviders({
     autoLoad: providersEnabled,
     enabled: providersEnabled,
@@ -16860,6 +16867,8 @@ export function App({
     currentVoiceModel,
     currentVisionModel,
     currentFastModel,
+    currentCompactionModel,
+    compactionUserScopeSet,
     currentAdvisorModel,
     currentImageModel,
     currentModelFallbacks,
@@ -16885,107 +16894,58 @@ export function App({
       workspaceSettings,
     ],
   );
-  // The scoped catalog for the Settings-selected workspace. Fast and Vision get
-  // their own arrays: a shared one would show each role the other's stored value
-  // as a locked phantom row that arrow keys can land on.
   const scopedCatalogReady =
     scopedCatalogActive &&
     !pickerProvidersState.loading &&
     !pickerProvidersState.error &&
     pickerProvidersState.data !== undefined;
-  const scopedWorkspaceCatalog = useMemo<ModelDialogModel[]>(() => {
-    if (!scopedCatalogReady) return [];
-    return pickerProvidersState.providers.flatMap((provider) =>
-      provider.models
-        .filter(
-          (model) =>
-            !model.isRuntime && isVisibleComposerModel({ id: model.modelId }),
-        )
-        .map((model) => ({
-          id: model.modelId,
-          baseModelId: model.baseModelId,
-          label: model.name,
-          authType: provider.authType,
-          baseUrl: model.baseUrl,
-          envKey: model.envKey,
-          contextWindow: model.contextLimit,
-          modalities: model.modalities,
-        })),
-    );
-  }, [scopedCatalogReady, pickerProvidersState.providers]);
-  const withStoredValue = useCallback(
-    (current: string | undefined): ModelDialogModel[] => {
-      if (!scopedCatalogReady) return [];
-      if (
-        typeof current !== 'string' ||
-        !current ||
-        scopedWorkspaceCatalog.some((model) => model.id === current)
-      ) {
-        return scopedWorkspaceCatalog;
-      }
-      // Pin a stored value the catalog no longer offers so the dialog can show
-      // it as the current selection instead of auto-highlighting row 0.
-      return [
-        ...scopedWorkspaceCatalog,
-        {
-          id: current,
-          baseModelId: extractBareModelId(current),
-          label: current.split('\0')[0],
-          disabled: true,
-        },
-      ];
-    },
-    [scopedCatalogReady, scopedWorkspaceCatalog],
-  );
-  const fastPickerModels = useMemo(
-    () => withStoredValue(currentFastModel),
-    [withStoredValue, currentFastModel],
-  );
-  const visionPickerModels = useMemo(
-    () => withStoredValue(currentVisionModel),
-    [withStoredValue, currentVisionModel],
-  );
   const roleModelsReady =
     !modelConfigurations.loading &&
     !modelConfigurations.error &&
     modelConfigurations.data !== undefined;
-  const advisorModels: ModelDialogModel[] =
-    roleModelsReady && !providersState.loading && !providersState.error
-      ? [
-          { id: '', label: t('model.useMain') },
-          ...providersState.providers.flatMap((provider) =>
-            provider.models.flatMap((model) => {
-              if (
-                model.isRuntime ||
-                !isVisibleComposerModel({ id: model.modelId })
-              )
-                return [];
-              const configuration = modelConfigurations.models.find(
-                (entry) => entry.key === model.configurationKey,
-              );
-              const id =
-                configuration?.advisorModel ??
-                (provider.authType === 'qwen-oauth'
-                  ? `${provider.authType}:${model.baseModelId}`
-                  : undefined);
-              return id
-                ? [
-                    {
-                      id,
-                      baseModelId: model.baseModelId,
-                      label: model.name,
-                      authType: provider.authType,
-                      baseUrl: model.baseUrl,
-                      envKey: model.envKey,
-                      contextWindow: model.contextLimit,
-                      modalities: model.modalities,
-                    },
-                  ]
-                : [];
-            }),
-          ),
-        ]
-      : [];
+  const {
+    scopedWorkspaceCatalog,
+    fastPickerModels,
+    compactionPickerModels,
+    visionPickerModels,
+    advisorModels,
+  } = useMemo(
+    () =>
+      buildModelDialogCatalogs({
+        scopedCatalogActive,
+        scopedCatalogReady,
+        pickerProviders: pickerProvidersState.providers,
+        connectionModels: (connection.models ?? []) as ModelDialogModel[],
+        currentFastModel,
+        currentCompactionModel,
+        currentVisionModel,
+        compactionCanUseMain:
+          modelSettingScope === 'user' || !compactionUserScopeSet,
+        useMainLabel: t('model.useMain'),
+        roleModelsReady,
+        providers: providersState.providers,
+        providersReady: !providersState.loading && !providersState.error,
+        modelConfigurations: modelConfigurations.models,
+        isVisibleModel: isVisibleComposerModel,
+      }),
+    [
+      compactionUserScopeSet,
+      connection.models,
+      currentCompactionModel,
+      currentFastModel,
+      currentVisionModel,
+      modelConfigurations.models,
+      modelSettingScope,
+      pickerProvidersState.providers,
+      providersState.error,
+      providersState.loading,
+      providersState.providers,
+      roleModelsReady,
+      scopedCatalogActive,
+      scopedCatalogReady,
+      t,
+    ],
+  );
   useEffect(() => {
     if (modelDialogMode !== 'image') return;
     if (imageModelConfigurations.error)
@@ -22941,29 +22901,29 @@ export function App({
               );
               return true;
             }
+            const auxSlashAction = matchAuxSlashModelCommand(modelArg);
             if (
               !workspaceContextActive &&
-              /^(?:--fast|--voice|--vision)(?:\s|$)/.test(modelArg)
+              (auxSlashAction !== null ||
+                /^(?:--voice|--vision)(?:\s|$)/.test(modelArg))
             ) {
               pushToast('info', t('session.workspaceActionUnavailable'));
               return true;
             }
-            if (modelArg === '--fast') {
-              if (settingsDialogKeyRef.current === 'fastModel') {
+            if (auxSlashAction?.kind === 'open-picker') {
+              if (settingsDialogKeyRef.current === auxSlashAction.settingKey) {
                 settingsDialogKeyRef.current = undefined;
               }
-              setModelDialogMode('fast');
+              setModelDialogMode(auxSlashAction.mode);
               return true;
             }
-            if (modelArg.startsWith('--fast ')) {
-              if (commandBlocked) {
-                return enqueueBlockedCommand(text);
-              }
+            if (auxSlashAction?.kind === 'submit-prompt') {
+              if (commandBlocked) return enqueueBlockedCommand(text);
               return submitPromptFromEditor(
                 text,
                 images,
                 files,
-                'Failed to send /model --fast',
+                `Failed to send /model --${auxSlashAction.mode}`,
                 { inputAnnotations: metadata?.inputAnnotations },
               );
             }
@@ -25325,29 +25285,43 @@ export function App({
     ],
   );
 
-  const handleFastModelSelect = useCallback(
-    (modelId: string) => {
+  const handleAuxCommandModelSelect = useCallback(
+    (kind: 'fast' | 'compaction', modelId: string) => {
+      const settingKey = kind === 'fast' ? 'fastModel' : 'compactionModel';
+      const label = kind === 'fast' ? 'fast model' : 'compaction model';
+      const pickerModels =
+        kind === 'fast' ? fastPickerModels : compactionPickerModels;
       if (
         !projectFeaturesAvailable ||
-        (scopedCatalogActive &&
-          fastPickerModels.some((m) => m.id === modelId && m.disabled))
+        ((kind === 'compaction' || scopedCatalogActive) &&
+          pickerModels.some((m) => m.id === modelId && m.disabled))
       )
         return;
       if (
         !workspaceContextActive ||
         (modelSettingWorkspaceCwd && modelSettingScope === 'workspace')
       ) {
-        void writeScopedModelSetting('fastModel', modelId)
+        const write =
+          kind === 'compaction' && modelId === ''
+            ? unsetModelSettingForTarget({
+                client: workspace.client,
+                scope: modelSettingScope,
+                key: settingKey,
+                targetWorkspaceCwd: modelSettingWorkspaceCwd,
+                fallbackUnset: unsetWorkspaceSetting,
+              })
+            : writeScopedModelSetting(settingKey, modelId);
+        void write
           .then(() => {
             void reloadAfterModelWrite().catch((error: unknown) => {
               console.warn(
-                '[web-shell] failed to reload settings after fast-model save',
+                `[web-shell] failed to reload settings after ${label} save`,
                 error,
               );
             });
           })
           .catch((error: unknown) =>
-            reportError(error, 'Failed to switch fast model'),
+            reportError(error, `Failed to switch ${label}`),
           );
         return;
       }
@@ -25359,42 +25333,39 @@ export function App({
         blockCommand();
         return;
       }
-      // Close the panel before sending: unlike the vision/voice pickers (silent
-      // setWorkspaceSetting), `/model --fast` runs a real turn whose response
-      // lands in the message list.
+      // Close the panel before sending: `/model --fast` and `/model --compaction`
+      // run a real turn whose response lands in the message list.
       closePanel();
-      // Persist to the scope the picker was opened for via --global/--project.
       const scopeFlag =
         modelSettingScope === 'user' ? ' --global' : ' --project';
+      const command =
+        kind === 'compaction' && modelId === ''
+          ? `/model --compaction clear${scopeFlag}`
+          : `/model --${kind} ${modelId}${scopeFlag}`;
       const owner = { current: sessionOwnerGuard.capture() };
-      sendPrompt(`/model --fast ${modelId}${scopeFlag}`, undefined, undefined, {
+      sendPrompt(command, undefined, undefined, {
         ownerRef: owner,
         suppressSessionTitle: true,
         suppressInputHistory: true,
       })
         .then(() => {
           if (!owner.current.isCurrent()) return;
-          // sendPrompt resolves after the `/model --fast` turn completes; guard
-          // reload failures separately from sendPrompt.
           reloadWorkspaceSettings().catch((err: unknown) => {
             console.warn(
-              '[web-shell] failed to reload workspace settings after fast-model switch',
+              `[web-shell] failed to reload workspace settings after ${label} switch`,
               err,
             );
           });
-          // No secondary-snapshot reload here: closePanel() unmounts the bridge
-          // that owns it, so calling the captured reload would only setState on
-          // an unmounted resource and spend a GET. Reopening Settings remounts
-          // the bridge, whose autoLoad refetches the selected workspace.
         })
         .catch((error: unknown) => {
           if (!owner.current.isCurrent()) return;
-          reportError(error, 'Failed to switch fast model');
+          reportError(error, `Failed to switch ${label}`);
         });
     },
     [
       blockCommand,
       closePanel,
+      compactionPickerModels,
       fastPickerModels,
       sendPrompt,
       streamingState,
@@ -25407,6 +25378,8 @@ export function App({
       sessionOwnerGuard,
       isGoalGateBlocked,
       projectFeaturesAvailable,
+      unsetWorkspaceSetting,
+      workspace.client,
       writeScopedModelSetting,
       workspaceContextActive,
     ],
@@ -25532,6 +25505,7 @@ export function App({
   > = {
     voice: voiceModels,
     advisor: advisorModels,
+    compaction: compactionPickerModels,
     ...(scopedCatalogActive
       ? { fast: fastPickerModels, vision: visionPickerModels }
       : {}),
@@ -25557,6 +25531,7 @@ export function App({
     voice: currentVoiceModel,
     vision: currentVisionModel,
     fast: currentFastModel,
+    compaction: currentCompactionModel ?? '',
     advisor:
       typeof currentAdvisorModel === 'string'
         ? (advisorModels.find(
@@ -25568,7 +25543,8 @@ export function App({
 
   const modelHandlers: Record<ModelDialogMode, (id: string) => void> = {
     main: handleModelSelect,
-    fast: handleFastModelSelect,
+    fast: (id) => handleAuxCommandModelSelect('fast', id),
+    compaction: (id) => handleAuxCommandModelSelect('compaction', id),
     voice: handleVoiceModelSelect,
     vision: handleVisionModelSelect,
     advisor: (id) => handleRoleModelSelect('advisorModel', id),
@@ -25603,18 +25579,7 @@ export function App({
       } else if (key === 'builtin:model-management') {
         handleCloseAuthDialog();
       } else {
-        const ownedMode =
-          key === 'fastModel'
-            ? 'fast'
-            : key === 'visionModel'
-              ? 'vision'
-              : key === 'advisorModel'
-                ? 'advisor'
-                : key === 'imageModel'
-                  ? 'image'
-                  : key === 'voiceModel'
-                    ? 'voice'
-                    : null;
+        const ownedMode = settingsKeyToModelDialogMode(key);
         if (ownedMode) {
           setModelDialogMode((cur) => (cur === ownedMode ? null : cur));
         }
@@ -27239,9 +27204,13 @@ export function App({
                     : modelDialogMode === 'image'
                       ? imageModelConfigurations.loading
                       : scopedCatalogActive &&
-                        (modelDialogMode === 'fast' ||
-                          modelDialogMode === 'vision') &&
-                        pickerProvidersState.loading
+                          (modelDialogMode === 'fast' ||
+                            modelDialogMode === 'compaction' ||
+                            modelDialogMode === 'vision')
+                        ? pickerProvidersState.loading
+                        : modelDialogMode === 'compaction' &&
+                            (connection.models ?? []).length === 0 &&
+                            providersState.loading
                 }
                 error={
                   modelDialogMode === 'advisor'
@@ -27250,9 +27219,13 @@ export function App({
                       ? imageModelConfigurations.error
                       : scopedCatalogActive &&
                           (modelDialogMode === 'fast' ||
+                            modelDialogMode === 'compaction' ||
                             modelDialogMode === 'vision')
                         ? pickerProvidersState.error
-                        : undefined
+                        : modelDialogMode === 'compaction' &&
+                            (connection.models ?? []).length === 0
+                          ? providersState.error
+                          : undefined
                 }
                 filterModel={
                   modelDialogMode === 'main' ? mainModelFilter : undefined
