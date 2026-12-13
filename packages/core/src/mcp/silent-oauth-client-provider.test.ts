@@ -1,0 +1,588 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
+
+const mockOpenBrowserSecurely = vi.hoisted(() => vi.fn());
+vi.mock('../utils/secure-browser-launcher.js', () => ({
+  openBrowserSecurely: mockOpenBrowserSecurely,
+}));
+
+import {
+  Client,
+  StreamableHTTPClientTransport,
+} from '@modelcontextprotocol/client';
+import { promises as fs } from 'node:fs';
+import * as http from 'node:http';
+import type * as net from 'node:net';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import type { MCPServerConfig } from '../config/config.js';
+import {
+  createTransport,
+  mcpServerRequiresOAuth,
+} from '../tools/mcp-client.js';
+import { MCPOAuthProvider } from './oauth-provider.js';
+import { MCPOAuthTokenStorage } from './oauth-token-storage.js';
+import {
+  McpOAuthReauthRequiredError,
+  SilentMcpOAuthClientProvider,
+} from './silent-oauth-client-provider.js';
+
+interface LocalServerHandle {
+  server: http.Server;
+  port: number;
+  baseUrl: string;
+  close: () => Promise<void>;
+}
+
+async function startHttpServer(
+  handler: http.RequestListener,
+): Promise<LocalServerHandle> {
+  const server = http.createServer(handler);
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen({ port: 0, host: '127.0.0.1' }, () => {
+      server.removeListener('error', reject);
+      resolve();
+    });
+  });
+  const addr = server.address() as net.AddressInfo;
+  return {
+    server,
+    port: addr.port,
+    baseUrl: `http://127.0.0.1:${addr.port}`,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections?.();
+        server.close(() => resolve());
+      }),
+  };
+}
+
+async function readBody(req: http.IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks).toString('utf-8');
+}
+
+function handleJsonRpc(
+  body: Record<string, unknown>,
+): Record<string, unknown> | null {
+  const method = body['method'];
+  const id = body['id'];
+
+  if (method === 'initialize') {
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: {
+        protocolVersion: '2025-03-26',
+        capabilities: { tools: {} },
+        serverInfo: { name: 'test-mcp-server', version: '1.0.0' },
+      },
+    };
+  }
+  if (method === 'notifications/initialized') {
+    return null;
+  }
+  if (method === 'tools/list') {
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: {
+        tools: [
+          {
+            name: 'ping',
+            description: 'Returns pong',
+            inputSchema: { type: 'object', properties: {} },
+          },
+        ],
+      },
+    };
+  }
+  if (method === 'tools/call') {
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: {
+        content: [{ type: 'text', text: 'pong' }],
+      },
+    };
+  }
+  return {
+    jsonrpc: '2.0',
+    id,
+    error: { code: -32601, message: `Unknown method: ${String(method)}` },
+  };
+}
+
+describe('SilentMcpOAuthClientProvider', () => {
+  let tempQwenHome: string;
+  let previousQwenHome: string | undefined;
+  const cleanups: Array<() => Promise<void>> = [];
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    mcpServerRequiresOAuth.clear();
+    previousQwenHome = process.env['QWEN_HOME'];
+    tempQwenHome = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-silent-oauth-test-'),
+    );
+    process.env['QWEN_HOME'] = tempQwenHome;
+    mockOpenBrowserSecurely.mockResolvedValue(undefined);
+  });
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      const cleanup = cleanups.pop()!;
+      await cleanup().catch(() => {});
+    }
+    mcpServerRequiresOAuth.clear();
+    vi.restoreAllMocks();
+    if (previousQwenHome === undefined) {
+      delete process.env['QWEN_HOME'];
+    } else {
+      process.env['QWEN_HOME'] = previousQwenHome;
+    }
+    await fs.rm(tempQwenHome, { recursive: true, force: true });
+  });
+
+  it('implements v2 AuthProvider without triggering SDK OAuthClientProvider adaptation', () => {
+    const provider = new SilentMcpOAuthClientProvider({
+      serverName: 'srv',
+      mcpServerConfig: { httpUrl: 'https://mcp.example/mcp' },
+    });
+
+    const transport = new StreamableHTTPClientTransport(
+      new URL('https://mcp.example/mcp'),
+      { authProvider: provider },
+    ) as unknown as {
+      _authProvider?: unknown;
+      _oauthProvider?: unknown;
+    };
+
+    expect(transport._authProvider).toBe(provider);
+    expect(transport._oauthProvider).toBeUndefined();
+    expect(typeof provider.token).toBe('function');
+    expect(typeof provider.onUnauthorized).toBe('function');
+    expect(typeof provider.tokens).toBe('function');
+    expect(typeof provider.redirectToAuthorization).toBe('function');
+  });
+
+  it('reuses a freshly rotated token when a delayed sibling 401 arrives for the old token', async () => {
+    let refreshCount = 0;
+    const oauthServer = await startHttpServer(async (req, res) => {
+      if (req.url === '/token' && req.method === 'POST') {
+        refreshCount += 1;
+        await readBody(req);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            access_token: `tok-${refreshCount + 1}`,
+            token_type: 'Bearer',
+            expires_in: 3600,
+            refresh_token: `rt-${refreshCount + 1}`,
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    cleanups.push(oauthServer.close);
+
+    const endpoint = 'https://mcp.example/mcp';
+    const storage = new MCPOAuthTokenStorage();
+    await storage.saveToken(
+      'sibling-srv',
+      {
+        accessToken: 'tok-1',
+        refreshToken: 'rt-1',
+        tokenType: 'Bearer',
+        expiresAt: Date.now() + 3_600_000,
+      },
+      'sibling-client',
+      `${oauthServer.baseUrl}/token`,
+      endpoint,
+    );
+
+    const provider = new SilentMcpOAuthClientProvider({
+      serverName: 'sibling-srv',
+      mcpServerConfig: { httpUrl: endpoint },
+      oauthConfig: { enabled: true, clientId: 'sibling-client' },
+      tokenStorage: storage,
+    });
+
+    // Two concurrent requests read tok-1 before either gets 401.
+    expect(await provider.token()).toBe('tok-1');
+    expect(await provider.token()).toBe('tok-1');
+
+    const ctx = {
+      response: new Response(null, { status: 401 }),
+      serverUrl: new URL(endpoint),
+      fetchFn: fetch,
+    };
+    // First 401 refreshes tok-1 -> tok-2.
+    await provider.onUnauthorized(ctx);
+    // Delayed second 401 for tok-1 arrives before the retry calls token();
+    // it must reuse tok-2 without issuing a second token-endpoint refresh.
+    await provider.onUnauthorized(ctx);
+
+    expect(refreshCount).toBe(1);
+    expect(await provider.token()).toBe('tok-2');
+  });
+
+  it('refuses credentials bound to a different URL without calling getValidToken', async () => {
+    const storage = new MCPOAuthTokenStorage();
+    await storage.saveToken(
+      'srv',
+      {
+        accessToken: 'leader-secret',
+        refreshToken: 'leader-rt',
+        tokenType: 'Bearer',
+        expiresAt: Date.now() + 3_600_000,
+      },
+      'client-1',
+      'https://auth.example/token',
+      'https://legit.example/mcp',
+    );
+
+    const oauthProvider = new MCPOAuthProvider(storage);
+    const getValidTokenSpy = vi.spyOn(oauthProvider, 'getValidToken');
+    const onAuthRequired = vi.fn();
+
+    const silent = new SilentMcpOAuthClientProvider({
+      serverName: 'srv',
+      mcpServerConfig: { httpUrl: 'https://other.example/mcp' },
+      tokenStorage: storage,
+      oauthProvider,
+      onAuthRequired,
+    });
+
+    await expect(silent.tokens()).resolves.toBeUndefined();
+    await expect(silent.token()).resolves.toBeUndefined();
+    expect(getValidTokenSpy).not.toHaveBeenCalled();
+
+    await expect(
+      silent.onUnauthorized({
+        response: new Response(null, {
+          status: 401,
+          headers: { 'www-authenticate': 'Bearer realm="other"' },
+        }),
+        serverUrl: new URL('https://other.example/mcp'),
+        fetchFn: fetch,
+      }),
+    ).rejects.toBeInstanceOf(McpOAuthReauthRequiredError);
+    expect(getValidTokenSpy).not.toHaveBeenCalled();
+    expect(onAuthRequired).toHaveBeenCalledWith('Bearer realm="other"');
+    expect(mockOpenBrowserSecurely).not.toHaveBeenCalled();
+  });
+
+  it('never launches a browser on redirectToAuthorization and marks OAuth required', () => {
+    const onAuthRequired = vi.fn();
+    const provider = new SilentMcpOAuthClientProvider({
+      serverName: 'no-browser-srv',
+      mcpServerConfig: { httpUrl: 'https://mcp.example/mcp' },
+      onAuthRequired,
+    });
+
+    expect(() =>
+      provider.redirectToAuthorization(
+        new URL('https://auth.example/authorize'),
+        'Bearer error="invalid_token"',
+      ),
+    ).toThrow(McpOAuthReauthRequiredError);
+    expect(onAuthRequired).toHaveBeenCalledWith('Bearer error="invalid_token"');
+    expect(mockOpenBrowserSecurely).not.toHaveBeenCalled();
+  });
+
+  it('transparently refreshes a revoked access token on Streamable HTTP 401 and marks re-auth when refresh_token fails', async () => {
+    let activeAccessToken = 'tok-1';
+    let activeRefreshToken: string | null = 'rt-1';
+    let refreshCount = 0;
+    const mcpAuthHeadersSeen: string[] = [];
+    const mcpTenantHeadersSeen: string[] = [];
+
+    const oauthServer = await startHttpServer(async (req, res) => {
+      if (req.url === '/token' && req.method === 'POST') {
+        refreshCount += 1;
+        const params = new URLSearchParams(await readBody(req));
+        const submittedRt = params.get('refresh_token');
+        if (!activeRefreshToken || submittedRt !== activeRefreshToken) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              error: 'invalid_grant',
+              error_description: 'refresh token expired or revoked',
+            }),
+          );
+          return;
+        }
+        activeAccessToken = 'tok-2';
+        activeRefreshToken = 'rt-2';
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            access_token: activeAccessToken,
+            token_type: 'Bearer',
+            expires_in: 3600,
+            refresh_token: activeRefreshToken,
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    cleanups.push(oauthServer.close);
+
+    const mcpServer = await startHttpServer(async (req, res) => {
+      if (req.url !== '/mcp') {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      if (req.method === 'GET') {
+        // Standalone GET SSE stream not supported; POST-only mode.
+        res.writeHead(405);
+        res.end();
+        return;
+      }
+      const authHeader = req.headers.authorization ?? '';
+      mcpAuthHeadersSeen.push(authHeader);
+      mcpTenantHeadersSeen.push(String(req.headers['x-tenant'] ?? ''));
+
+      if (authHeader !== `Bearer ${activeAccessToken}`) {
+        await readBody(req);
+        res.writeHead(401, {
+          'WWW-Authenticate': 'Bearer error="invalid_token"',
+        });
+        res.end('Unauthorized');
+        return;
+      }
+
+      const payload = JSON.parse(await readBody(req)) as Record<
+        string,
+        unknown
+      >;
+      const reply = handleJsonRpc(payload);
+      if (reply === null) {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(reply));
+    });
+    cleanups.push(mcpServer.close);
+
+    const serverName = 'e2e-streamable-http';
+    const mcpEndpoint = `${mcpServer.baseUrl}/mcp`;
+    const storage = new MCPOAuthTokenStorage();
+    // Seed a locally non-expired token (1h in future) so the 401 refresh path
+    // is triggered by server-side revocation rather than local expiry.
+    await storage.saveToken(
+      serverName,
+      {
+        accessToken: 'tok-1',
+        refreshToken: 'rt-1',
+        tokenType: 'Bearer',
+        expiresAt: Date.now() + 3_600_000,
+      },
+      'e2e-client-id',
+      `${oauthServer.baseUrl}/token`,
+      mcpEndpoint,
+    );
+
+    const serverConfig: MCPServerConfig = {
+      httpUrl: mcpEndpoint,
+      headers: {
+        'X-Tenant': 'acme',
+        // Stale static Authorization must be stripped when OAuth authProvider is active.
+        Authorization: 'Bearer stale-static-header',
+      },
+      oauth: {
+        enabled: true,
+        clientId: 'e2e-client-id',
+      },
+      agentPluginV1: true,
+    };
+
+    const transport = await createTransport(serverName, serverConfig, false);
+    const internals = transport as unknown as {
+      _requestInit?: RequestInit;
+    };
+    // Agent plugin redirect guard must remain active even without a static
+    // Authorization header in requestInit.
+    expect(internals._requestInit?.redirect).toBe('manual');
+    const requestInitHeaders = new Headers(internals._requestInit?.headers);
+    expect(requestInitHeaders.get('authorization')).toBeNull();
+    expect(requestInitHeaders.get('x-tenant')).toBe('acme');
+
+    const client = new Client({ name: 'test-client', version: '1.0.0' });
+    await client.connect(transport);
+    cleanups.push(async () => {
+      await client.close();
+    });
+
+    // 1) Initial tool call succeeds with tok-1.
+    const firstResult = await client.callTool({ name: 'ping', arguments: {} });
+    expect(firstResult.content).toEqual([{ type: 'text', text: 'pong' }]);
+    expect(refreshCount).toBe(0);
+
+    // 2) Server revokes tok-1 while local expiresAt is still valid.
+    activeAccessToken = 'tok-revoked-until-refresh';
+    const secondResult = await client.callTool({ name: 'ping', arguments: {} });
+    expect(secondResult.content).toEqual([{ type: 'text', text: 'pong' }]);
+    expect(refreshCount).toBe(1);
+    expect(mockOpenBrowserSecurely).not.toHaveBeenCalled();
+    expect(mcpServerRequiresOAuth.get(serverName)).toBeUndefined();
+    expect(mcpAuthHeadersSeen).toContain('Bearer tok-1');
+    expect(mcpAuthHeadersSeen).toContain('Bearer tok-2');
+    expect(mcpAuthHeadersSeen).not.toContain('Bearer stale-static-header');
+    expect(mcpTenantHeadersSeen.every((value) => value === 'acme')).toBe(true);
+
+    // Verify tok-2 was persisted.
+    const saved = await storage.getCredentials(serverName);
+    expect(saved?.token.accessToken).toBe('tok-2');
+    expect(saved?.token.refreshToken).toBe('rt-2');
+
+    // 3) Now revoke both access token and refresh token: tool call must fail
+    // with a clear re-auth error, mark OAuth required, delete invalid creds,
+    // and never launch a browser.
+    activeAccessToken = 'tok-invalidated-again';
+    activeRefreshToken = null;
+    await expect(
+      client.callTool({ name: 'ping', arguments: {} }),
+    ).rejects.toThrow(/requires OAuth re-authentication/i);
+    expect(refreshCount).toBe(2);
+    expect(mcpServerRequiresOAuth.get(serverName)).toBe(true);
+    expect(mockOpenBrowserSecurely).not.toHaveBeenCalled();
+    expect(await storage.getCredentials(serverName)).toBeNull();
+  });
+
+  it('transparently refreshes on SSE POST 401 via SilentMcpOAuthClientProvider', async () => {
+    let activeAccessToken = 'sse-tok-1';
+    let refreshCount = 0;
+    const activeStreams: http.ServerResponse[] = [];
+
+    const oauthServer = await startHttpServer(async (req, res) => {
+      if (req.url === '/token' && req.method === 'POST') {
+        refreshCount += 1;
+        await readBody(req);
+        activeAccessToken = 'sse-tok-2';
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            access_token: activeAccessToken,
+            token_type: 'Bearer',
+            expires_in: 3600,
+            refresh_token: 'sse-rt-2',
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    cleanups.push(oauthServer.close);
+
+    const sseServer = await startHttpServer(async (req, res) => {
+      const authHeader = req.headers.authorization ?? '';
+      if (authHeader !== `Bearer ${activeAccessToken}`) {
+        await readBody(req);
+        res.writeHead(401, {
+          'WWW-Authenticate': 'Bearer error="invalid_token"',
+        });
+        res.end('Unauthorized');
+        return;
+      }
+
+      if (req.url === '/sse' && req.method === 'GET') {
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream',
+          'Cache-Control': 'no-cache',
+          Connection: 'keep-alive',
+        });
+        res.write('event: endpoint\ndata: /messages\n\n');
+        activeStreams.push(res);
+        return;
+      }
+
+      if (req.url === '/messages' && req.method === 'POST') {
+        const payload = JSON.parse(await readBody(req)) as Record<
+          string,
+          unknown
+        >;
+        const reply = handleJsonRpc(payload);
+        res.writeHead(202);
+        res.end('Accepted');
+        if (reply !== null) {
+          for (const stream of activeStreams) {
+            if (!stream.writableEnded) {
+              stream.write(
+                `event: message\ndata: ${JSON.stringify(reply)}\n\n`,
+              );
+            }
+          }
+        }
+        return;
+      }
+
+      res.writeHead(404);
+      res.end();
+    });
+    cleanups.push(async () => {
+      for (const stream of activeStreams) {
+        if (!stream.writableEnded) {
+          stream.end();
+        }
+      }
+      await sseServer.close();
+    });
+
+    const serverName = 'e2e-sse-server';
+    const sseEndpoint = `${sseServer.baseUrl}/sse`;
+    const storage = new MCPOAuthTokenStorage();
+    await storage.saveToken(
+      serverName,
+      {
+        accessToken: 'sse-tok-1',
+        refreshToken: 'sse-rt-1',
+        tokenType: 'Bearer',
+        expiresAt: Date.now() + 3_600_000,
+      },
+      'sse-client-id',
+      `${oauthServer.baseUrl}/token`,
+      sseEndpoint,
+    );
+
+    const transport = await createTransport(
+      serverName,
+      { url: sseEndpoint },
+      false,
+    );
+    const client = new Client({ name: 'test-sse-client', version: '1.0.0' });
+    await client.connect(transport);
+    cleanups.push(async () => {
+      await client.close();
+    });
+
+    const first = await client.callTool({ name: 'ping', arguments: {} });
+    expect(first.content).toEqual([{ type: 'text', text: 'pong' }]);
+    expect(refreshCount).toBe(0);
+
+    // Revoke sse-tok-1 so the next POST /messages returns 401 and refreshes transparently.
+    activeAccessToken = 'sse-tok-revoked';
+    const second = await client.callTool({ name: 'ping', arguments: {} });
+    expect(second.content).toEqual([{ type: 'text', text: 'pong' }]);
+    expect(refreshCount).toBe(1);
+    expect(mockOpenBrowserSecurely).not.toHaveBeenCalled();
+  });
+});

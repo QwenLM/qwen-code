@@ -728,10 +728,12 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       expect(connect).toHaveBeenCalledTimes(2);
       const oauthTransport = connect.mock.calls[1][0] as {
         _requestInit?: { headers?: Record<string, string> };
+        _authProvider?: { token: () => Promise<string | undefined> };
       };
-      expect(oauthTransport._requestInit?.headers).toMatchObject({
-        Authorization: 'Bearer access-token',
-      });
+      expect(oauthTransport._requestInit?.headers).toBeUndefined();
+      await expect(oauthTransport._authProvider?.token()).resolves.toBe(
+        'access-token',
+      );
     });
 
     it('falls back to base-url OAuth discovery when www-authenticate lacks resource metadata', async () => {

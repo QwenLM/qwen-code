@@ -1,0 +1,80 @@
+# MCP OAuth 回调取代、跨进程刷新文件锁与运行期静默续期设计
+
+[English](mcp-oauth-lock-and-runtime-refresh.md) | [简体中文](mcp-oauth-lock-and-runtime-refresh.zh-CN.md)
+
+**状态：** 已实现（2026-12-14）
+
+## 问题背景
+
+使用 OAuth 2.1 认证的远程 MCP 服务器在运行期存在三类稳定性缺陷：
+
+1. **被取代的回调永不结束且端口硬编码为 7777**：发起新的 `MCPOAuthProvider.authenticate()` 时仅关闭旧 `activeCallbackServer` 并清除其定时器，但未 `reject` 旧 `callbackPromise`，导致被取代的流程永久挂起。`server.on('error')` 也未清理模块级活跃引用，且 `authenticate()` 先创建 `callbackPromise` 再 `await openBrowserSecurely()`，在窗口期内被取代会触发 `unhandledRejection`。此外，回调端口硬编码为 `OAUTH_REDIRECT_PORT`（`7777`），多进程并发或端口冲突时直接 `EADDRINUSE` 失败。
+2. **缺少刷新并发控制且失败分支无条件删除凭据**：`MCPOAuthProvider.getValidToken()` 既无进程内单飞去重，也无跨进程文件锁。多个会话并发刷新旋转型 `refresh_token` 时会发生竞争；失败分支无条件执行 `deleteCredentials(serverName)`，会误删同伴刚刚刷新写入的新凭据，或在瞬时 5xx/网络抖动时误删仍然有效的 `refresh_token`。
+3. **长连接缺少运行期透明 401 续期**：`createTransport()` 和 `createTransportWithOAuth()` 仅将一次性静态 `Authorization: Bearer <token>` 写入 `StreamableHTTPClientTransport` / `SSEClientTransport` 的 `requestInit.headers`。access token 在会话中途过期或被服务端提前吊销后，后续请求直接报 HTTP 401，只能人工重连。
+
+## 目标
+
+- 被取代的回调流程立即 reject 且全程零 `unhandledRejection`，`server.on('error')` 同步清理全部活跃引用，同端口取代时等待旧监听句柄关闭后再重新绑定。
+- 采用两阶段启动回调服务（先 bind 再 DCR）；在未配置显式 `redirectUri` 且未提供预注册 `clientId`（走 DCR）时遇 `EADDRINUSE` 自动回退 `port: 0` 动态端口，并将实际 `redirect_uri` 贯穿 DCR、授权 URL 与换码请求；任何中间步骤失败均通过 `finally` 彻底关闭监听端口。
+- 使用零新增依赖的纯 Node `fs` 文件锁与进程内单飞去重串行化 token 刷新，拿锁后 double-check 存储凭据，瞬时故障保留凭据，不可恢复吊销错误执行 compare-before-delete。
+- 为 HTTP 与 SSE MCP 传输层接入运行期静默续期 `AuthProvider`，在请求前或收到 401 时透明续期且严禁在运行期启动浏览器。
+
+## 范围与边界
+
+**本次范围：**
+
+- `packages/core/src/mcp/oauth-file-lock.ts`：位于 `<Storage.getGlobalQwenDir()>/mcp-oauth-locks/` 的纯 Node `fs` 独占文件锁。
+- `packages/core/src/mcp/oauth-provider.ts`：回调取代与清理、两阶段 bind + 动态端口回退、进程内去重、跨进程文件锁、结构化错误分类与 compare-before-delete。
+- `packages/core/src/mcp/silent-oauth-client-provider.ts`：运行期静默续期 `AuthProvider` 及 `credentialsBindToConfiguredUrl`。
+- `packages/core/src/tools/mcp-client.ts`：`createTransport()` 与 `createTransportWithOAuth()` 的最小传输层接线。
+
+**非本次范围 / 后续工作：**
+
+- 远程 SSH 或移动端 Web Shell 的浏览器回调代理（作为独立 follow-up 跟进）。
+- 无关 MCP 模块（`stdio` `stderr`、`roots`、`getServerInstructions()`、`mcpJson.ts`、`mcp-client-manager.ts`）。
+
+## 设计决策与依据
+
+### 1. 纯 Node `fs` 跨进程文件锁（`oauth-file-lock.ts`）
+
+- 使用 `fs.open(lockPath, 'wx', 0o600)`（`O_CREAT | O_EXCL`）创建独占锁文件并写入 JSON 元数据 `{ ownerId, pid, hostname, createdAt }`，路径为 `path.join(Storage.getGlobalQwenDir(), 'mcp-oauth-locks', 'refresh-<sha256(serverName).slice(0,16)>.lock')`，不引入任何新 npm 依赖。
+- **心跳与所有权守卫**：持锁期间通过 `.unref()` 定时器定期 `utimes` 刷新 mtime（周期 `staleMs / 3`，默认 `staleMs = 30_000`）；心跳和 `release()` 均先核对 inode 与 `ownerId`，确保失去所有权的旧持有者绝不会误删新持有者的锁文件。
+- **无竞态僵死锁回收**：仅当锁超过 `staleMs` 或同主机已死进程（超过 200 ms 宽限期且 `process.kill(pid, 0)` 报 `ESRCH`）时，通过短生命期独占 `.reclaim` 文件二次校验 inode、`mtimeMs` 与 `ownerId` 一致后才删除，避免 ABA 竞态；刚创建的半写锁文件绝不被提前抢占。
+- **有界等待退避**：使用上限退避（`20ms`–`150ms` + 抖动）等待至多 `waitMs`（默认 `15_000`），超时抛出带 `code: 'ELOCKED'` 的 `McpOAuthLockTimeoutError`。
+
+### 2. 两阶段回调绑定、取代清理与动态端口回退（`oauth-provider.ts`）
+
+- **取代与清理**：维护 `activeCallbackServer`、`activeCallbackTimeout`、`activeCallbackReject` 及串行化关闭链 `pendingCallbackClose`。新流程启动时先清空全部模块级引用并同步 reject 旧流程，随后等待真实监听中的 `http.Server` 完成关闭再绑定端口，避免 libuv 异步关闭 fd 引发同端口 `EADDRINUSE`。`waitForCallback` 在创建处立即挂 `.catch(() => {})` 消除 DCR / `openBrowserSecurely()` 窗口的 `unhandledRejection`。`server.on('error')` 通过带所有权判断的 `clearActiveCallback(server)` 同步清理全部活跃引用。
+- **动态端口回退**：在 DCR 之前确定绑定策略：
+  - 显式配置 `config.redirectUri`：严格按其端口和路径监听，遇 `EADDRINUSE` 不回退。
+  - 未配 `redirectUri` 但有预注册 `config.clientId`：监听 `7777`，端口被占时给出清晰的 `EADDRINUSE` 报错。
+  - 未配 `redirectUri` 且无预注册 `config.clientId`（走 DCR）：先尝试 `7777`，遇 `EADDRINUSE` 自动回退 `port: 0`（RFC 8252 §7.3）；以实际端口构造 `http://localhost:<port>/oauth/callback` 贯穿 DCR、`buildAuthorizationUrl()` 与 `exchangeCodeForToken()`。
+- **无泄漏清理**：将 DCR、构造 URL、打开浏览器与 `await waitForCallback` 纳入 `try / finally { callbackServer.close(); }`，确保任何中间步骤失败都能立即关闭监听句柄并清理 5 分钟定时器。
+
+### 3. 单飞刷新、拿锁复查与 Compare-Before-Delete（`oauth-provider.ts`）
+
+- **进程内去重**：模块级 `inFlightRefreshes` Map 以 `${Storage.getMcpOAuthTokensPath()}\0${serverName}` 为键，将跨多个 `MCPOAuthProvider` 实例的并发刷新合并为 1 次 token 端点请求。
+- **跨进程加锁与 double-check**：进入 `withMcpOAuthRefreshLock(serverName, ...)` 后重新读取存储凭据；若另一进程已刷新并持久化有效 token（未过期且不等于 `forceRefreshIfTokenMatches`），直接返回新 token，不再发起重复刷新。
+- **错误分类与 compare-before-delete**：同时解析 JSON（RFC 6749 §5.2）与 `application/x-www-form-urlencoded` 错误响应并抛出 `OAuthTokenRefreshError`。仅 HTTP `400`/`401` 且 `error` 属于 `{invalid_grant, invalid_client, unauthorized_client}` 时视为不可恢复错误。瞬时错误（`5xx`、网络异常、超时、锁超时、非吊销类错误）绝不删除凭据。不可恢复错误时先重读存储：仅当当前 `refreshToken` 仍等于本次尝试消费的值时才调用 `deleteCredentials(serverName)`；若同伴已写入更新且有效的凭据，则保留并返回新 token。
+
+### 4. 运行期静默续期提供方（`silent-oauth-client-provider.ts` 与 `mcp-client.ts`）
+
+- 实现 `@modelcontextprotocol/client` v2 的 `AuthProvider`（`token()` + `onUnauthorized(ctx)`）并暴露 `tokens()` 与 `redirectToAuthorization()`；刻意不实现 `clientInformation()`，避免 v2 传输层通过 `adaptOAuthProvider()` 走 SDK 内置 `auth()` 而绕过本地文件锁、URL 绑定校验和持久化 `tokenUrl`。
+- `tokens()` 先执行 `credentialsBindToConfiguredUrl()` 校验（fail-closed），再委托 `MCPOAuthProvider.getValidToken()`。
+- `onUnauthorized(ctx)` 调用 `getValidToken(..., { forceRefreshIfTokenMatches: rejectedToken })` 处理服务端提前吊销或时钟偏移，刷新成功后调用 `onAuthRecovered()` 清除 Streamable HTTP 兼容 fetch 在 401 瞬态设置的 `setMcpOAuthRequirement`；并且仅在下一次 `token()` 真正发出新 token 时才更新 `lastIssuedAccessToken`，从而保证同持旧 token 的并发请求晚一拍到达 `onUnauthorized` 时直接复用新凭据而非二次刷新。
+- `redirectToAuthorization()` 严禁启动浏览器，而是调用 `onAuthRequired(wwwAuthenticate)`（触发 `setMcpOAuthRequirement`）并抛出 `McpOAuthReauthRequiredError`。
+- `createTransport()` 与 `createTransportWithOAuth()` 为 `StreamableHTTPClientTransport` 与 `SSEClientTransport` 统一传入 `authProvider: SilentMcpOAuthClientProvider`，剥离 `requestInit.headers` 中陈旧的静态 `Authorization` 头，保留其他自定义头与兼容 `fetch`，并保持 `agentPluginV1` 服务器的 `requestInit.redirect = 'manual'` 守卫。
+
+## 约束与风险
+
+- **锁文件目录**：派生自 `Storage.getGlobalQwenDir()`；测试中必须通过隔离 `QWEN_HOME` 保证不写入真实 `~/.qwen`。
+- **外部写者与旋转 refresh token**：同 `QWEN_HOME` 下的 Qwen Code 进程由文件锁互斥，外部进程并发旋转时由 compare-before-delete 防止误删新凭据。
+- **401 重试次数上限**：`@modelcontextprotocol/client` v2 在 `onUnauthorized()` 返回后仅自动重试一次；若刷新后的新 token 仍返回 401，传输层直接抛出 `SdkHttpError`（`401`），不会死循环。
+
+## 验证计划与验收标准
+
+- **回调取代与错误清理**：同端口两次并发 `authenticate()` 在首个挂起于 `openBrowserSecurely()` 期间立即 reject 首个且全程零 `unhandledRejection`，第二个顺利完成；`server.on('error')` 立即清除 5 分钟定时器与活跃状态。
+- **动态端口回退**：预占 `7777` 后 DCR `authenticate()` 自动绑定空闲端口，且 DCR、授权 URL 与换码请求使用同一动态 `redirect_uri`；DCR 返回 500 时立即释放绑定端口；预注册 `clientId` 或显式 `redirectUri` 撞端口拒绝回退并报清晰 `EADDRINUSE` 错误。
+- **刷新并发与凭据保护**：进程内双实例与跨进程双子进程面对旋转型 token 服务器仅发 1 次刷新请求；竞争写入新 token 后旧尝试 `invalid_grant` 保留新凭据；HTTP 503、网络异常与 `invalid_request` 保留凭据；无竞争的 `invalid_grant` / `invalid_client` / `unauthorized_client` 清理凭据。
+- **运行期 401 端到端**：面对真实本地 Streamable HTTP 与 SSE MCP 服务器及 mock OAuth token 服务器，首次 `tools/call` 使用 `tok-1` 成功；吊销 `tok-1` 后下一次 `tools/call` 自动刷新为 `tok-2` 透明成功、零浏览器启动并清除 `mcpServerRequiresOAuth`；吊销 `refresh_token` 后标记 `mcpServerRequiresOAuth`、抛出 `McpOAuthReauthRequiredError` 且零浏览器启动。
+- **仓库门禁**：`npm run build`、`npm run typecheck`、ESLint、`scripts/tests/ts-file-size-ratchet.test.js`、diff 级测试文件体积门禁及全部 MCP 单测/端到端测试均通过。
