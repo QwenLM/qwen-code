@@ -570,6 +570,9 @@ class HarnessPoolConnectorTest {
 
             verify(store).enqueue(eq(held), anyString(), argThat(exchange -> "/session".equals(exchange.path())),
                     anyLong());
+            // By default a channel client schedules no heartbeat exchanges.
+            verify(builder, atLeastOnce()).heartbeatInterval(Duration.ZERO);
+            verify(builder, never()).heartbeatInterval(argThat(interval -> !interval.isZero()));
             assertThat(outcome.get()).isInstanceOf(HttpTimeoutException.class);
         }
     }
