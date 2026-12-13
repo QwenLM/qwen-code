@@ -484,6 +484,14 @@ test.describe('table readability, numeric typography, and touch double-tap', () 
         .evaluate((el) => {
           el.parentElement!.scrollLeft += 60;
         });
+      // Scroll events dispatch at a frame boundary; let the scroller's
+      // onScroll cancel land before the second tap.
+      await touchPage.evaluate(
+        () =>
+          new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          ),
+      );
       const moved = (await cell.boundingBox())!;
       await fireTap(moved.x + 5, moved.y + 5, 1);
       await expect(touchPage.getByRole('dialog')).toHaveCount(0);
