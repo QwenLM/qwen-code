@@ -256,7 +256,7 @@ describe('reap-isolated-home selection', () => {
     { skip: process.platform !== 'linux' },
     () => {
       // The cleanup step itself runs with HOME set to this path, and the
-      // script's own `tr`/`grep` receive the path as an argument. Signalling
+      // script's own helpers inherit it. Signalling
       // either would kill the step doing the cleanup.
       withRoot((root) => {
         // The pids to exclude are the real ones: this test process and its
@@ -287,8 +287,7 @@ describe('reap-isolated-home selection', () => {
   );
 
   it('excludes its own helpers by the marker they inherit at exec', () => {
-    // The helpers hold the home path in their argv, so without this guard the
-    // reaper kills its own grep. Their pids are unguessable, hence the marker.
+    // HOME can precede the helper marker. A matching argv must not override it.
     withRoot((root) => {
       const r = run({
         root,
@@ -298,7 +297,7 @@ describe('reap-isolated-home selection', () => {
             pid: fixturePid(800),
             ppid: 1,
             argv: ['grep', '-qF', '--', HOME],
-            env: { HOME: '/root', REAP_SELF_MARKER: 'marker-under-test' },
+            env: { HOME, REAP_SELF_MARKER: 'marker-under-test' },
           },
           { pid: fixturePid(801), ppid: 1, argv: ['node', `${HOME}/d.js`] },
         ],
@@ -310,7 +309,7 @@ describe('reap-isolated-home selection', () => {
   });
 
   it('exports the marker so helpers inherit it, rather than relying on timing', () => {
-    // `carries_marker` reads the marker out of /proc/<pid>/environ, so the
+    // The scan reads the marker out of /proc/<pid>/environ, so the
     // variable has to be EXPORTED to reach the helpers this script spawns. It
     // was set and never exported, and no workflow passes REAP_SELF_MARKER, so
     // in production the marker matched nothing and self-exclusion rested only
