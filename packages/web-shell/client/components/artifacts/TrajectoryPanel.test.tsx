@@ -1274,9 +1274,13 @@ describe('TrajectoryPanel', () => {
     expect(
       text(container.querySelector('[data-testid="trajectory-row-user"]')),
     ).toContain('go');
-    expect(
-      text(container.querySelector('[data-testid="trajectory-row-tool"]')),
-    ).toBe('ReadFile: note.txt');
+    const toolRow = text(
+      container.querySelector('[data-testid="trajectory-row-tool"]'),
+    );
+    expect(toolRow.match(/ReadFile: note\.txt/g)).toHaveLength(1);
+    // The waterfall cell's missing marker names absent timing; it is not an
+    // invented duration, and the title still appears exactly once.
+    expect(toolRow).toContain('—');
     // Zero-request turns state the count and mark the unrecorded request
     // duration; the marker is not-recorded, never an invented duration.
     expect(turn.textContent).toContain('0 requests');

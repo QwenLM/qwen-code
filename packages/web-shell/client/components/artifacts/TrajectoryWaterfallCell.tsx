@@ -59,7 +59,9 @@ export function TrajectoryWaterfallCell({
           style={position(rangeStart, rangeEnd, from, length)}
         />
       )}
-      {visible ? (
+      {!span ? (
+        <span className={styles.missing}>—</span>
+      ) : visible ? (
         <span
           className={styles.bar}
           data-testid="trajectory-waterfall-span"
