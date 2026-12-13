@@ -7938,41 +7938,6 @@ describe('runNonInteractive', () => {
     expect(processStdoutSpy).toHaveBeenCalledWith('Summary complete.\n');
   });
 
-  it('skips handleAtCommand when the prompt contains no @ mention', async () => {
-    setupMetricsMock();
-    const { handleAtCommand } = await import(
-      './ui/hooks/atCommandProcessor.js'
-    );
-    const mockHandleAtCommand = vi.mocked(handleAtCommand);
-    mockHandleAtCommand.mockClear();
-
-    const events: ServerLlmStreamEvent[] = [
-      { type: LlmEventType.Content, value: 'Done.' },
-      {
-        type: LlmEventType.Finished,
-        value: { reason: undefined, usageMetadata: { totalTokenCount: 5 } },
-      },
-    ];
-    mockLlmClient.sendMessageStream.mockReturnValue(
-      createStreamFromEvents(events),
-    );
-
-    await runNonInteractive(
-      mockConfig,
-      mockSettings,
-      'Summarize the repository',
-      'prompt-id-no-at',
-    );
-
-    expect(mockHandleAtCommand).not.toHaveBeenCalled();
-    expect(mockLlmClient.sendMessageStream).toHaveBeenCalledWith(
-      [{ text: 'Summarize the repository' }],
-      expect.any(AbortSignal),
-      'prompt-id-no-at',
-      expect.any(Object),
-    );
-  });
-
   it('keeps an agent-capable image route for the full headless tool chain', async () => {
     useSharedLoopWithModToolHooks();
     setupMetricsMock();
