@@ -99,6 +99,7 @@ export function useOpenRemoteSession(
         label?: string;
       },
       toggle = false,
+      options?: { beforeOpen?: () => void },
     ) => {
       const { daemonLink, sessionId, workspaceId, workspaceGeneration } =
         request;
@@ -119,6 +120,7 @@ export function useOpenRemoteSession(
         ) {
           panelRef.current.close();
         } else {
+          options?.beforeOpen?.();
           open(resolved);
         }
       };

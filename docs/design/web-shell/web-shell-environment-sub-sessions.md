@@ -55,26 +55,34 @@ Out of scope:
 `backgroundTasks`, rendered only when the list is non-empty, like the subagent
 and background-task sections. Each row shows:
 
-- a chat icon and the launch label;
+- a chat icon and the launch label (falling back to the short session id if blank);
 - a location tag, only when the launch is not beside this session: the linked
-  daemon's link name, or the directory name of another local workspace;
+  daemon's link name, or the directory name of another local workspace (truncated
+  with ellipsis when long so it never pushes the status off the row);
 - its status, reusing the panel's existing status icon and `tasks.*` labels, with
-  `tasks.waitingForInput` taking precedence over the run status.
+  `tasks.waitingForInput` taking precedence while `status === 'running'`.
 
 Clicking a row opens the session in the right panel. A launch on a linked daemon
 goes through `useOpenRemoteSession`, which resolves the browser's own connection
-to that daemon; a local launch goes through `openSessionPanel`. A local row keeps
-the environment panel open when the right panel was closed, the same way
-`openEnvironmentTask` does for shells and monitors. A remote row does not reserve
-that: the link may resolve to nothing, and a leftover reservation would preserve
-the panel for the next artifact that does open.
+to that daemon; a local launch goes through `openSessionPanel`. Both local and
+resolved remote opens keep the environment panel open when the right panel was
+closed and the environment panel is still open for that session, via
+`useOpenRemoteSession`'s `beforeOpen` callback on the async remote path — so an
+unreachable link that resolves to nothing never leaves a stale preservation
+flag behind.
 
 App wiring:
 
 - `useSubSessionTasks` accepts `lockedWorkspaceCwd` and applies the
   locked-workspace filter once for both the composer chips and the panel, so the
   two surfaces cannot disagree.
+- `App` passes `subSessionWorkspaceCwd` (`activeWorkspaceCwd` when a workspace
+  context is active) separately from the panel's display `workspaceCwd`
+  (which points at the parent session's worktree when it runs inside one), so
+  same-workspace launches are never mislabeled with a location tag.
 - `environmentRunning` counts a running launch when the section is enabled.
+- `useOpenEnvironmentSubSession` wires local and remote row clicks through
+  `openSessionPanel` and `useOpenRemoteSession`.
 - `main.tsx` lists `subSessions` among the standalone shell's panel items.
 
 ## Design decisions and rationale
@@ -122,11 +130,18 @@ Unit tests:
 
 - `EnvironmentPanel.test.tsx`: a settled launch stays listed and opens on click;
   no section without launches or without the item; location tags for a remote
-  and a foreign-workspace launch and none for a local one; the waiting label
-  replaces the run status; rows are disabled without an opener.
+  and a foreign-workspace launch and none for a local one (including when the
+  parent runs in a worktree via `subSessionWorkspaceCwd`); the waiting label
+  replaces the run status only while running; blank labels fall back to the
+  short session id; rows are disabled without an opener.
 - `AppSubSessions.test.tsx`: the panel keeps a settled launch that produces no
   composer chip; a click opens the session tab; a locked workspace leaves out
-  foreign launches; a linked-daemon launch never opens a local tab.
+  foreign launches; a linked-daemon launch never opens a local tab; the header
+  activity dot lights only for running launches when enabled; the environment
+  panel stays open across a local launch and is not falsely preserved after an
+  unreachable remote click.
+- `use-open-remote-session.test.ts`: `beforeOpen` fires synchronously right
+  before opening a resolved remote link and never fires when unreachable.
 
 Each new assertion was checked against a mutated build (panel fed an empty list,
 locked-workspace filter removed, remote routing removed) and failed as expected.

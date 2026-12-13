@@ -620,7 +620,10 @@ import {
   useSessionScheduledTasks,
   type SessionScheduledTask,
 } from './hooks/useSessionScheduledTasks';
-import { useSubSessionTasks } from './hooks/useSubSessionTasks';
+import {
+  useOpenEnvironmentSubSession,
+  useSubSessionTasks,
+} from './hooks/useSubSessionTasks';
 import {
   extractErrorDetail,
   formatError,
@@ -21709,21 +21712,14 @@ export function App({
     },
     [handleOpenMonitorDetails, handleOpenShellDetails, openTasksPanel],
   );
-  const openEnvironmentSubSession = useCallback(
-    (task: DaemonSessionSubSessionTaskStatus) => {
-      // An unreachable link opens nothing, so it must not leave the panel
-      // preserved for the next artifact that does open.
-      if (task.daemonLink) {
-        openRemoteSession(task);
-        return;
-      }
-      if (!artifactPanelOpenRef.current) {
-        preserveEnvironmentPanelOnArtifactOpenRef.current = true;
-      }
-      openSessionPanel(task);
-    },
-    [openRemoteSession, openSessionPanel],
-  );
+  const openEnvironmentSubSession = useOpenEnvironmentSubSession({
+    logicalSessionKey,
+    artifactPanelOpenRef,
+    environmentOpenRef: environmentArtifactsOpenRef,
+    preserveEnvironmentPanelRef: preserveEnvironmentPanelOnArtifactOpenRef,
+    openLocal: openSessionPanel,
+    openRemote: openRemoteSession,
+  });
   // A workflow chip scrolls the transcript to the call that started the run
   // and opens its inline view. A run with no row in this transcript (started
   // from the runs page, a rerun, or history that is not loaded) opens in the
@@ -31053,6 +31049,9 @@ export function App({
                 tasks={sessionTasks}
                 agentTasks={environmentAgentTasks}
                 subSessions={subSessionTasks}
+                subSessionWorkspaceCwd={
+                  workspaceContextActive ? activeWorkspaceCwd : undefined
+                }
                 scheduledTasks={sessionScheduledTasks.tasks}
                 scheduledTaskBusyIds={sessionScheduledTasks.busyIds}
                 manualRunActive={sessionScheduledTasks.manualRunActive}

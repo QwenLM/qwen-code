@@ -46,23 +46,30 @@
 `EnvironmentPanel` 在 `subagents` 与 `backgroundTasks` 之间新增 `subSessions`
 分区，与子智能体、后台任务分区一样，仅在列表非空时渲染。每行展示：
 
-- 会话图标与子会话标题；
+- 会话图标与子会话标题（空白时回退为短会话 ID）；
 - 位置徽标，仅当子会话不在本会话旁边时出现：linked daemon 的链接名，或另一个
-  本地工作区的目录名；
-- 状态，复用面板既有的状态图标与 `tasks.*` 文案，其中 `tasks.waitingForInput`
-  优先于运行状态。
+  本地工作区的目录名（过长时省略号截断，避免把右侧状态挤出面板）；
+- 状态，复用面板既有的状态图标与 `tasks.*` 文案，其中在 `status === 'running'` 时
+  `tasks.waitingForInput` 优先于运行状态。
 
 点击一行即在右侧面板打开该会话。linked daemon 上的子会话走
 `useOpenRemoteSession`，由它解析本浏览器到该 daemon 的连接；本地子会话走
-`openSessionPanel`。本地行在右侧面板原本关闭时会保留环境信息面板，与
-`openEnvironmentTask` 处理 shell、监控的方式一致；远端行不预留该标记——链接可能
-解析失败而什么都不打开，留下标记会误保留下一次真正打开的产物所对应的面板。
+`openSessionPanel`。当右侧面板原本关闭且当前会话仍展开环境信息面板时，本地行与
+解析成功的远端行都会保留环境信息面板——异步远端路径通过 `useOpenRemoteSession`
+的 `beforeOpen` 回调仅在真正打开会话前触发，从而确保链接不可达、什么都不打开时
+不会残留过时的保留标记。
 
 App 接线：
 
 - `useSubSessionTasks` 接收 `lockedWorkspaceCwd`，只做一次锁定工作区过滤，同时
   喂给 composer chips 与面板，两个界面因此不会互相矛盾。
+- 当工作区上下文激活时，向面板单独传入 `subSessionWorkspaceCwd`
+  （`activeWorkspaceCwd`），与面板展示用的 `workspaceCwd`（父会话处于
+  worktree 时指向该 worktree 路径）区分，从而确保父会话在 worktree 内时不会把
+  同工作区的子会话误标位置徽标。
 - 分区启用时，`environmentRunning` 把运行中的子会话计入。
+- `useOpenEnvironmentSubSession` 将本地与远端行点击分别接入
+  `openSessionPanel` 与 `useOpenRemoteSession`。
 - `main.tsx` 把 `subSessions` 列入 standalone shell 的面板分区清单。
 
 ## 设计决策与理由
@@ -102,11 +109,16 @@ daemon 或另一个工作区时出现，且只在面板知道自己的 `workspac
 单元测试：
 
 - `EnvironmentPanel.test.tsx`：已结算的子会话仍在列表中且点击可打开；无子会话或
-  未启用该分区时不渲染；远端与跨工作区子会话有位置徽标、本地的没有；等待回答的
-  文案覆盖运行状态；没有打开回调时行被禁用。
+  未启用该分区时不渲染；远端与跨工作区子会话有位置徽标、本地的没有（含父会话
+  运行在 worktree 中并通过 `subSessionWorkspaceCwd` 传工作区根的情形）；等待
+  回答文案仅在运行态覆盖状态；空白标题回退到短会话 ID；没有打开回调时行被
+  禁用。
 - `AppSubSessions.test.tsx`：面板保留了不产生 composer chip 的已结算子会话；点击
   打开会话 tab；锁定工作区时排除异地子会话；linked daemon 的子会话绝不打开本地
-  tab。
+  tab；顶栏活动指示点仅在启用分区且有子会话运行时亮起；打开本地子会话保留
+  环境面板，而点击不可达远端行不留保留标记。
+- `use-open-remote-session.test.ts`：`beforeOpen` 仅在远端链接解析成功且准备
+  打开前触发，链接不可达时不触发。
 
 每条新断言都对照变异构建校验过（面板喂空列表、去掉锁定工作区过滤、去掉远端
 路由），均按预期失败。

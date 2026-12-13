@@ -1871,6 +1871,8 @@ describe('EnvironmentPanel sub-sessions', () => {
 
   it('names a remote or foreign-workspace launch, not a local one', () => {
     const view = mount({
+      workspaceCwd: '/work/qwen-code/.qwen/worktrees/wt-1',
+      subSessionWorkspaceCwd: '/work/qwen-code',
       subSessions: [
         launch(),
         launch({
@@ -1902,6 +1904,25 @@ describe('EnvironmentPanel sub-sessions', () => {
 
     expect(view.textContent).toContain('Needs your answer');
     expect(subSessionRows(view)[0]?.textContent).not.toContain('Running');
+  });
+
+  it('ignores a stale waiting flag once the sub-session has settled', () => {
+    const view = mount({
+      subSessions: [
+        launch({ status: 'completed', endTime: 5, waitingForInput: true }),
+      ],
+    });
+
+    expect(view.textContent).toContain('Completed');
+    expect(view.textContent).not.toContain('Needs your answer');
+  });
+
+  it('falls back to the short session id when the launch label is blank', () => {
+    const view = mount({
+      subSessions: [launch({ sessionId: 'abcdef123456', label: '   ' })],
+    });
+
+    expect(subSessionRows(view)[0]?.textContent).toContain('abcdef12');
   });
 
   it('disables rows when the host offers no way to open them', () => {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DaemonSessionSubSessionTaskStatus } from '@qwen-code/sdk/daemon';
 import {
   useActions,
@@ -75,5 +75,61 @@ export function useSubSessionTasks(
         ? tasks.filter((task) => task.workspaceCwd === lockedWorkspaceCwd)
         : tasks,
     [lockedWorkspaceCwd, tasks],
+  );
+}
+
+/**
+ * Opens a sub-session row from the environment panel, preserving the panel
+ * across an initial right-panel open only once a local or resolved remote
+ * launch actually opens a tab for the same session.
+ */
+export function useOpenEnvironmentSubSession(deps: {
+  logicalSessionKey: string | undefined;
+  artifactPanelOpenRef: { readonly current: boolean };
+  environmentOpenRef: {
+    readonly current: { readonly sessionKey?: string; readonly open: boolean };
+  };
+  preserveEnvironmentPanelRef: { current: boolean };
+  openLocal: (task: DaemonSessionSubSessionTaskStatus) => void;
+  openRemote: (
+    task: DaemonSessionSubSessionTaskStatus,
+    toggle: boolean,
+    options: { beforeOpen: () => void },
+  ) => void;
+}) {
+  const {
+    logicalSessionKey,
+    artifactPanelOpenRef,
+    environmentOpenRef,
+    preserveEnvironmentPanelRef,
+    openLocal,
+    openRemote,
+  } = deps;
+  return useCallback(
+    (task: DaemonSessionSubSessionTaskStatus) => {
+      const preserveIfEnvOpen = () => {
+        if (
+          !artifactPanelOpenRef.current &&
+          environmentOpenRef.current.open &&
+          environmentOpenRef.current.sessionKey === logicalSessionKey
+        ) {
+          preserveEnvironmentPanelRef.current = true;
+        }
+      };
+      if (task.daemonLink) {
+        openRemote(task, false, { beforeOpen: preserveIfEnvOpen });
+        return;
+      }
+      preserveIfEnvOpen();
+      openLocal(task);
+    },
+    [
+      artifactPanelOpenRef,
+      environmentOpenRef,
+      logicalSessionKey,
+      openLocal,
+      openRemote,
+      preserveEnvironmentPanelRef,
+    ],
   );
 }

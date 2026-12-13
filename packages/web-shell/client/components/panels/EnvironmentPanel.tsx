@@ -68,6 +68,7 @@ interface EnvironmentPanelProps {
   tasks: readonly DaemonSessionTaskWithWorkflowStatus[];
   agentTasks?: readonly EnvironmentAgentTask[];
   subSessions?: readonly DaemonSessionSubSessionTaskStatus[];
+  subSessionWorkspaceCwd?: string;
   scheduledTasks?: readonly SessionScheduledTask[];
   scheduledTaskBusyIds?: ReadonlySet<string>;
   manualRunActive?: boolean;
@@ -227,6 +228,7 @@ export function EnvironmentPanel({
   tasks,
   agentTasks,
   subSessions = [],
+  subSessionWorkspaceCwd,
   scheduledTasks,
   scheduledTaskBusyIds,
   manualRunActive = false,
@@ -680,7 +682,14 @@ export function EnvironmentPanel({
           {subSessionsExpanded && (
             <ul className={styles.tasks}>
               {subSessions.map((task) => {
-                const location = subSessionLocation(task, workspaceCwd);
+                const displayLabel =
+                  task.label.trim() || task.sessionId.slice(0, 8);
+                const location = subSessionLocation(
+                  task,
+                  subSessionWorkspaceCwd ?? workspaceCwd,
+                );
+                const waiting =
+                  task.status === 'running' && task.waitingForInput;
                 return (
                   <li key={task.id}>
                     <button
@@ -694,8 +703,8 @@ export function EnvironmentPanel({
                         <MessagesSquareIcon />
                       </span>
                       <span className={styles.taskLabel}>
-                        <span className={styles.taskName} title={task.label}>
-                          {task.label}
+                        <span className={styles.taskName} title={displayLabel}>
+                          {displayLabel}
                         </span>
                         {location && (
                           <span
@@ -712,7 +721,7 @@ export function EnvironmentPanel({
                         data-status={task.status}
                       >
                         {taskStatusIcon(task.status)}
-                        {task.waitingForInput
+                        {waiting
                           ? t('tasks.waitingForInput')
                           : t(taskStatusKey(task.status))}
                       </span>

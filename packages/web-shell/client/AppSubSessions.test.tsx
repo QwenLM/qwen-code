@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import type { DaemonSessionSubSessionTaskStatus } from '@qwen-code/sdk/daemon';
 import { act } from 'react';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   flush,
   mockConnection,
@@ -50,7 +50,7 @@ async function openEnvironmentPanel(
       ?.click();
   });
   await flush();
-  const panel = container.querySelector<HTMLElement>(
+  const panel = document.querySelector<HTMLElement>(
     '[data-testid="environment-panel"]:not([hidden])',
   );
   expect(panel).not.toBeNull();
@@ -65,7 +65,20 @@ function activeTab() {
 describe('App sub-sessions in the environment panel', () => {
   beforeEach(() => {
     mockConnection.capabilities.features = ['session_sub_session_send'];
+    window.localStorage.removeItem('qwen-code-web-shell-chat-width');
+    window.localStorage.removeItem(
+      'qwen-code-web-shell-environment-panel-open',
+    );
+    window.localStorage.removeItem('qwen-code-web-shell-right-panel-state');
     listed([]);
+  });
+
+  afterEach(() => {
+    window.localStorage.removeItem('qwen-code-web-shell-chat-width');
+    window.localStorage.removeItem(
+      'qwen-code-web-shell-environment-panel-open',
+    );
+    window.localStorage.removeItem('qwen-code-web-shell-right-panel-state');
   });
 
   // The chip row drops a launch the moment it settles; the panel is where it
@@ -200,5 +213,66 @@ describe('App sub-sessions in the environment panel', () => {
       ),
     ).toBeNull();
     omitted.unmount();
+  });
+
+  it('preserves the environment panel when opening a local sub-session', async () => {
+    window.localStorage.setItem('qwen-code-web-shell-chat-width', 'wide');
+
+    listed([launch({ status: 'completed', endTime: 5 })]);
+    const localView = renderApp({
+      header: { items: ['title', 'environment', 'rightPanel'] },
+    });
+    const localPanel = await openEnvironmentPanel(localView.container);
+    await act(async () => {
+      localPanel
+        .querySelector<HTMLButtonElement>(
+          'button[data-testid="environment-sub-session"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    expect(
+      document.querySelector('[data-testid="environment-panel"]:not([hidden])'),
+    ).not.toBeNull();
+    localView.unmount();
+  });
+
+  it('does not leave the environment panel preserved after an unreachable remote click', async () => {
+    window.localStorage.setItem('qwen-code-web-shell-chat-width', 'wide');
+
+    listed([
+      launch({
+        daemonLink: 'devbox',
+        workspaceCwd: '/srv/remote',
+        workspaceId: 'ws-remote',
+        workspaceGeneration: 'generation-remote',
+      }),
+    ]);
+    const remoteView = renderApp({
+      header: { items: ['title', 'environment', 'rightPanel'] },
+    });
+    const remotePanel = await openEnvironmentPanel(remoteView.container);
+    await act(async () => {
+      remotePanel
+        .querySelector<HTMLButtonElement>(
+          'button[data-testid="environment-sub-session"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    act(() => {
+      remoteView.container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Toggle right panel"]',
+        )
+        ?.click();
+    });
+    await flush();
+    expect(
+      document.querySelector('[data-testid="environment-panel"]:not([hidden])'),
+    ).toBeNull();
+    remoteView.unmount();
   });
 });
