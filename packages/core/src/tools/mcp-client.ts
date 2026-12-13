@@ -112,6 +112,7 @@ export const MCP_APP_RESOURCE_MIME_TYPE = 'text/html;profile=mcp-app';
  * Upper bound on `tools/list` round-trips for one server. The @google/genai
  * pager this walk replaced stopped after 100 tools, so a 100-page ceiling is
  * never stricter for a server that returns at least one tool per page.
+ * Also caps the prompts/list and resources/list walks.
  */
 export const MCP_MAX_TOOL_LIST_PAGES = 100;
 
@@ -2012,7 +2013,8 @@ function canUseModernTypedHelper(
 /**
  * Walks a `prompts/list` or `resources/list` cursor chain. The v2 typed
  * helpers already aggregate pages, but the raw-request path used by legacy
- * (2025-era) sessions would otherwise return only the first page.
+ * (2025-era) sessions, and by modern sessions without the capability, would
+ * otherwise return only the first page.
  */
 async function collectPages<T>(
   mcpServerName: string,
@@ -2033,10 +2035,15 @@ async function collectPages<T>(
       break;
     }
     const page = await fetchPage(cursor);
-    items.push(...page.items);
     const next = page.nextCursor;
+    // A server that ignores the cursor answers with the page it already
+    // sent; drop it instead of listing every entry twice.
+    if (cursor !== undefined && next === cursor) break;
+    items.push(...page.items);
+    // `''` is a valid opaque cursor here; tools/list treats it as terminal
+    // only because of the @google/genai pager.
     if (next === undefined) break;
-    // A server that ignores the cursor would otherwise loop here forever.
+    // A server that cycles through cursors would otherwise loop forever.
     if (seenCursors.has(next)) {
       debugLogger.warn(
         `MCP server '${mcpServerName}' repeated cursor '${next}' in ` +
