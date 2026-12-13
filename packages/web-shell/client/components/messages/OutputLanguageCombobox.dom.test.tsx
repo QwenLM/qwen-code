@@ -215,7 +215,7 @@ describe('OutputLanguageCombobox IME, Escape index, and shared option list', () 
     }
   });
 
-  it('resolves Enter through the same normalized list the listbox renders', () => {
+  it('resolves Enter through the same shared option list the listbox renders', () => {
     const onCommit = vi.fn();
     const { portalRoot, input } = mountCombo(onCommit);
     try {
