@@ -12,35 +12,40 @@ import {
   isValidCronTaskRoutingId,
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
-  APPROVAL_MODES,
-  type ApprovalMode,
-  BTW_MAX_INPUT_LENGTH,
-  createDebugLogger,
-  GROUP_COLOR_OPTIONS,
-  Storage,
-  SessionService,
-  SessionOrganizationError,
-  SessionIdCaseConflictError,
-  SESSION_WRITER_RPC_CODES,
-  type SessionGroupColor,
-  type SessionGroupPresetColor,
-  BuiltinAgentRegistry,
-  SubagentError,
   WorkspaceMemoryFileTooLargeError,
   WorkspaceMemoryWriteTimeoutError,
   writeWorkspaceContextFile,
+} from '@qwen-code/qwen-code-core/memory/writeContextFile.js';
+import { SessionIdCaseConflictError } from '@qwen-code/qwen-code-core/services/session-errors.js';
+import {
+  GROUP_COLOR_OPTIONS,
+  SessionOrganizationError,
+} from '@qwen-code/qwen-code-core/services/session-organization-service.js';
+import {
   readSessionPrs,
   toSessionPrInfo,
   upsertSessionPr,
   isSessionPrRole,
-  type SessionArchiveState,
-  type SubagentLevel,
-  IMAGE_CAPABILITY,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import { SESSION_WRITER_RPC_CODES } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { IMAGE_CAPABILITY } from '@qwen-code/qwen-code-core/services/visionBridge/image-capability.js';
+import { BuiltinAgentRegistry } from '@qwen-code/qwen-code-core/subagents/builtin-agents.js';
+import { SubagentError } from '@qwen-code/qwen-code-core/subagents/types.js';
+import { BTW_MAX_INPUT_LENGTH } from '@qwen-code/qwen-code-core/utils/btwUtils.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import type {
+  ApprovalMode,
+  SessionGroupColor,
+  SessionGroupPresetColor,
+  SessionArchiveState,
+  SubagentLevel,
 } from '@qwen-code/qwen-code-core';
-// Import the permission error classes from the same module REST's
-// `sendPermissionVoteError` uses, so `instanceof` matches the class the bridge
-// actually throws (the core re-export is a distinct identity at runtime).
+// Share REST's `sendPermissionVoteError` classes for `instanceof` matching.
+// The core re-exports are distinct runtime identities from the bridge's throws.
 import {
   CancelSentinelCollisionError,
   InvalidPermissionOptionError,
@@ -48,13 +53,8 @@ import {
   PermissionPolicyNotImplementedError,
   SessionArchivingError,
 } from '../acp-session-bridge.js';
+import type * as BridgeErrors from '../acp-session-bridge.js';
 import { runWithAsyncTranscriptTailUuid } from '../prompt-terminal-ledger.js';
-import type {
-  BridgeChannelQuarantinedError,
-  BridgeTimeoutError,
-  RestoreInProgressError,
-  SessionRestoreTimeoutError,
-} from '../acp-session-bridge.js';
 import { FsError } from '../fs/errors.js';
 import { workflowRequestErrorStatus } from '../workflow-errors.js';
 import { WorkspaceRuntimeInitializationError } from '../workspace-runtime-coordinator.js';
@@ -130,15 +130,6 @@ import {
   parseCallerSuppliedSessionId,
 } from '@qwen-code/serve/support/config/session-id.js';
 import { WorkspaceVoiceError } from '../../services/voice-service.js';
-import { SetupGithubError, setupGithub } from '../../services/setup-github.js';
-import {
-  createSetupGithubFileOps,
-  resolveSetupGithubProxy,
-  sanitizeSetupGithubMessage,
-  sanitizeSetupGithubResult,
-  setupGithubEventData,
-} from '../routes/workspace-setup-github.js';
-import { parseWorkspaceVoiceUpdateParams } from '../routes/workspace-voice.js';
 import {
   redactWorkflowModeFromConfigOptions,
   redactWorkflowModeFromSessionState,
@@ -164,11 +155,7 @@ import {
 } from '../conversations/standalone-session-service.js';
 import { collectWorkspaceMemoryStatus } from '../workspace-memory.js';
 import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js';
-import {
-  createDaemonSubagentManager,
-  toSummary as agentToSummary,
-  toDetail as agentToDetail,
-} from '../workspace-agents.js';
+import { createWorkspaceAgentsLoader } from '../workspace-agents-lazy.js';
 import {
   InvalidCursorError,
   listWorkspaceSessionsForResponse,
@@ -186,11 +173,9 @@ import {
   SessionArchiveCoordinator,
   unarchiveDaemonSessions,
 } from '../server/session-archive.js';
-import type {
-  DaemonWorkspaceService,
-  WorkspaceRequestContext,
-} from '../workspace-service/types.js';
 import {
+  type DaemonWorkspaceService,
+  type WorkspaceRequestContext,
   WorkspacePermissionRulesSessionRequiredError,
   WorkspaceSettingsPartialPersistError,
 } from '../workspace-service/types.js';
@@ -1108,7 +1093,7 @@ export function toRpcError(err: unknown): {
   const name = err instanceof Error ? err.name : '';
   switch (name) {
     case 'SessionRestoreTimeoutError': {
-      const restoreError = err as SessionRestoreTimeoutError;
+      const restoreError = err as BridgeErrors.SessionRestoreTimeoutError;
       return {
         code: RPC.INTERNAL_ERROR,
         message: restoreError.message,
@@ -1125,7 +1110,7 @@ export function toRpcError(err: unknown): {
       };
     }
     case 'BridgeTimeoutError': {
-      const timeoutError = err as BridgeTimeoutError;
+      const timeoutError = err as BridgeErrors.BridgeTimeoutError;
       if (timeoutError.label !== 'newSession') {
         return {
           code: RPC.INTERNAL_ERROR,
@@ -1153,7 +1138,7 @@ export function toRpcError(err: unknown): {
       // clients land exactly here: they cannot distinguish a retryable fence
       // from a genuine internal error, and cannot honor the longer backoff
       // the protocol reference tells them to.
-      const fenceError = err as RestoreInProgressError;
+      const fenceError = err as BridgeErrors.RestoreInProgressError;
       return {
         code: RPC.INTERNAL_ERROR,
         message: fenceError.message,
@@ -1180,17 +1165,17 @@ export function toRpcError(err: unknown): {
         data: { errorKind: 'trust_grant_ineffective', httpStatus: 409 },
       };
     case 'BridgeChannelQuarantinedError': {
-      const unavailableError = err as BridgeChannelQuarantinedError;
+      const blockedError = err as BridgeErrors.BridgeChannelQuarantinedError;
       return {
         code: RPC.INTERNAL_ERROR,
-        message: unavailableError.message,
+        message: blockedError.message,
         data: {
           code: 'acp_channel_unavailable',
           errorKind: 'acp_channel_unavailable',
           httpStatus: 503,
           retryable: true,
-          reason: unavailableError.reason,
-          retryAfterSeconds: unavailableError.retryAfterSeconds,
+          reason: blockedError.reason,
+          retryAfterSeconds: blockedError.retryAfterSeconds,
         },
       };
     }
@@ -1368,7 +1353,7 @@ function parseRequestedApprovalMode(
  * session stream (see the design doc §4 translation table).
  */
 export class AcpDispatcher {
-  private readonly agentManager;
+  private readonly loadWorkspaceAgents;
 
   constructor(
     private readonly bridge: HttpAcpBridge,
@@ -1394,7 +1379,7 @@ export class AcpDispatcher {
     }),
     private readonly standaloneSessionService?: LegacyStandaloneSessionRestorer,
   ) {
-    this.agentManager = createDaemonSubagentManager(boundWorkspace);
+    this.loadWorkspaceAgents = createWorkspaceAgentsLoader(boundWorkspace);
   }
 
   private sessionListCache() {
@@ -4086,7 +4071,8 @@ export class AcpDispatcher {
         }
 
         case `${QWEN_METHOD_NS}workspace/voice/set`: {
-          const update = parseWorkspaceVoiceUpdateParams(params);
+          const voiceRoute = await import('../routes/workspace-voice.js');
+          const update = voiceRoute.parseWorkspaceVoiceUpdateParams(params);
           if ('error' in update) {
             if (id !== undefined) {
               conn.sendConn(error(id, RPC.INVALID_PARAMS, update.error));
@@ -4124,18 +4110,22 @@ export class AcpDispatcher {
             }
             return;
           }
+          const [githubSvc, githubRoute] = await Promise.all([
+            import('../../services/setup-github.js'),
+            import('../routes/workspace-setup-github.js'),
+          ]);
           try {
-            const fileOps = createSetupGithubFileOps(
+            const fileOps = githubRoute.createSetupGithubFileOps(
               this.fsFactory,
               `ACP ${method}`,
               conn.clientId,
               assertGenerationOpen,
             );
             fileOps.assertCanWrite();
-            const result = await setupGithub({
+            const result = await githubSvc.setupGithub({
               cwd: this.boundWorkspace,
               workspaceRoot: this.boundWorkspace,
-              proxy: resolveSetupGithubProxy(
+              proxy: githubRoute.resolveSetupGithubProxy(
                 this.boundWorkspace,
                 this.getEnv(),
                 true,
@@ -4146,24 +4136,27 @@ export class AcpDispatcher {
             assertGenerationOpen?.();
             this.bridge.publishWorkspaceEvent({
               type: 'github_setup_completed',
-              data: setupGithubEventData(result),
+              data: githubRoute.setupGithubEventData(result),
               ...(conn.clientId ? { originatorClientId: conn.clientId } : {}),
             } as BridgeEvent);
             this.replyConn(conn, id, result as unknown);
           } catch (err) {
-            if (err instanceof SetupGithubError && id !== undefined) {
+            if (err instanceof githubSvc.SetupGithubError && id !== undefined) {
               conn.sendConn(
                 error(
                   id,
                   err.status >= 500 ? RPC.INTERNAL_ERROR : RPC.INVALID_PARAMS,
-                  sanitizeSetupGithubMessage(err.message, this.boundWorkspace),
+                  githubRoute.sanitizeSetupGithubMessage(
+                    err.message,
+                    this.boundWorkspace,
+                  ),
                   {
                     errorKind: err.code,
                     ...(err.partial
                       ? {
                           partial: true,
                           result: err.partialResult
-                            ? sanitizeSetupGithubResult(
+                            ? githubRoute.sanitizeSetupGithubResult(
                                 err.partialResult,
                                 this.boundWorkspace,
                               )
@@ -5728,12 +5721,13 @@ export class AcpDispatcher {
         }
 
         case `${QWEN_METHOD_NS}workspace/agents/list`: {
-          const agents = await this.agentManager.listSubagents({ force: true });
+          const { manager, toSummary } = await this.loadWorkspaceAgents();
+          const agents = await manager.listSubagents({ force: true });
           assertGenerationOpen?.();
           this.replyConn(conn, id, {
             v: 1,
             workspaceCwd: this.boundWorkspace,
-            agents: agents.map(agentToSummary),
+            agents: agents.map(toSummary),
           });
           return;
         }
@@ -5747,7 +5741,8 @@ export class AcpDispatcher {
               );
             return;
           }
-          const config = await this.agentManager.loadSubagent(agentType);
+          const { manager, toDetail } = await this.loadWorkspaceAgents();
+          const config = await manager.loadSubagent(agentType);
           assertGenerationOpen?.();
           if (!config) {
             if (id !== undefined)
@@ -5756,7 +5751,7 @@ export class AcpDispatcher {
               );
             return;
           }
-          this.replyConn(conn, id, agentToDetail(config) as unknown);
+          this.replyConn(conn, id, toDetail(config) as unknown);
           return;
         }
 
@@ -5797,7 +5792,8 @@ export class AcpDispatcher {
               );
             return;
           }
-          const collision = await this.agentManager.loadSubagent(name, level);
+          const { manager, toDetail } = await this.loadWorkspaceAgents();
+          const collision = await manager.loadSubagent(name, level);
           if (collision) {
             if (id !== undefined)
               conn.sendConn(
@@ -5806,7 +5802,7 @@ export class AcpDispatcher {
             return;
           }
           assertGenerationOpen?.();
-          await this.agentManager.createSubagent(
+          await manager.createSubagent(
             {
               name,
               level,
@@ -5829,11 +5825,11 @@ export class AcpDispatcher {
             { level, assertCanCommit: assertGenerationOpen },
           );
           assertGenerationOpen?.();
-          const created = await this.agentManager.loadSubagent(name, level);
+          const created = await manager.loadSubagent(name, level);
           assertGenerationOpen?.();
           this.replyConn(conn, id, {
             ok: true,
-            agent: created ? agentToDetail(created) : null,
+            agent: created ? toDetail(created) : null,
           } as unknown);
           try {
             this.bridge.publishWorkspaceEvent({
@@ -5861,7 +5857,8 @@ export class AcpDispatcher {
               );
             return;
           }
-          const existing = await this.agentManager.loadSubagent(agentType);
+          const { manager, toDetail } = await this.loadWorkspaceAgents();
+          const existing = await manager.loadSubagent(agentType);
           if (!existing) {
             if (id !== undefined)
               conn.sendConn(
@@ -5948,21 +5945,15 @@ export class AcpDispatcher {
             return;
           }
           assertGenerationOpen?.();
-          await this.agentManager.updateSubagent(
-            agentType,
-            updates,
-            existing.level,
-            { assertCanCommit: assertGenerationOpen },
-          );
+          await manager.updateSubagent(agentType, updates, existing.level, {
+            assertCanCommit: assertGenerationOpen,
+          });
           assertGenerationOpen?.();
-          const updated = await this.agentManager.loadSubagent(
-            agentType,
-            existing.level,
-          );
+          const updated = await manager.loadSubagent(agentType, existing.level);
           assertGenerationOpen?.();
           this.replyConn(conn, id, {
             ok: true,
-            agent: updated ? agentToDetail(updated) : null,
+            agent: updated ? toDetail(updated) : null,
           } as unknown);
           try {
             this.bridge.publishWorkspaceEvent({
@@ -5997,10 +5988,8 @@ export class AcpDispatcher {
               : scope === 'global'
                 ? 'user'
                 : undefined;
-          const existing = await this.agentManager.loadSubagent(
-            agentType,
-            level,
-          );
+          const { manager } = await this.loadWorkspaceAgents();
+          const existing = await manager.loadSubagent(agentType, level);
           if (!existing) {
             if (id !== undefined)
               conn.sendConn(
@@ -6009,12 +5998,9 @@ export class AcpDispatcher {
             return;
           }
           assertGenerationOpen?.();
-          await this.agentManager.deleteSubagent(
-            agentType,
-            existing.level,
-            undefined,
-            { assertCanCommit: assertGenerationOpen },
-          );
+          await manager.deleteSubagent(agentType, existing.level, undefined, {
+            assertCanCommit: assertGenerationOpen,
+          });
           assertGenerationOpen?.();
           this.replyConn(conn, id, { ok: true });
           try {

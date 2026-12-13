@@ -248,6 +248,7 @@ describe('no-AK integration CI wiring', () => {
       './cli/qwen-serve-scheduled-task-delete.test.ts',
       './cli/qwen-serve-session-cd.test.ts',
       './cli/qwen-serve-session-scheduled-tasks.test.ts',
+      './cli/qwen-serve-session-scan-worker.test.ts',
       './cli/qwen-serve-workspace-input-history.test.ts',
       './cli/qwen-serve-generated-ui-state.test.ts',
       './cli/qwen-serve-mod-rows.test.ts',
@@ -369,6 +370,7 @@ describe('no-AK integration CI wiring', () => {
       'cli/qwen-serve-channel-workers.test.ts': 'Runtime budget',
       'cli/qwen-serve-client-mcp.test.ts': 'Runtime budget',
       'cli/qwen-serve-live-journal-recovery.test.ts': 'Runtime budget',
+      'cli/qwen-serve-transcript-native-select.test.ts': 'Runtime budget',
       'cli/qwen-serve-web-shell-live-journal-recovery.test.ts':
         'Runtime budget',
       'cli/read_many_files.test.ts': 'Real model required',

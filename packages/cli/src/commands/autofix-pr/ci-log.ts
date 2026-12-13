@@ -13,7 +13,7 @@ import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileW
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
-import { ensureAuthenticated, gh, setGhHost } from '../review/lib/gh.js';
+import { ensureLocalAuth, gh, setGhHost } from '../review/lib/gh.js';
 import {
   assertWatching,
   NO_FOLLOW,
@@ -92,7 +92,7 @@ export function runCiLog(
   assertWatching(state, task);
   assertNoFixInFlight(paths, prNumber);
   setGhHost(state.host);
-  ensureAuthenticated();
+  ensureLocalAuth();
   // From the start: listing the jobs of a large run takes its time too.
   const deadline = Date.now() + CI_LOG_BUDGET_MS;
   const repo = `${state.owner}/${state.repo}`;
