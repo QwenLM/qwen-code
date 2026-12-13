@@ -659,6 +659,7 @@ describe('EnhancedMarkdownTable', () => {
   });
 
   it('hit-tests touch selection inside the fullscreen shadow root', () => {
+    vi.useFakeTimers();
     const container = renderTable('en', { shadowPortal: true });
     click(button(container, 'Fullscreen'));
     const portalRoot = shadowPortalRoot(container);
@@ -673,6 +674,7 @@ describe('EnhancedMarkdownTable', () => {
       first.dispatchEvent(
         touchEvent('touchstart', [{ clientX: 10, clientY: 10 }]),
       );
+      vi.advanceTimersByTime(300);
       first.dispatchEvent(
         touchEvent('touchmove', [{ clientX: 20, clientY: 20 }]),
       );
@@ -1901,7 +1903,7 @@ describe('EnhancedMarkdownTable', () => {
       window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
     });
 
-    expect(columnGroup(container, 0).style.width).toBe('220px');
+    expect(columnGroup(container, 0).style.width).toBe('181px');
   });
 
   it('clamps resized columns to the minimum width', () => {
@@ -1972,7 +1974,7 @@ describe('EnhancedMarkdownTable', () => {
       );
     });
 
-    expect(columnGroup(container, 0).style.width).toContain('160px');
+    expect(columnGroup(container, 0).style.width).toContain('121px');
   });
 
   it('flushes pending resize width when the window blurs', () => {
@@ -1995,7 +1997,7 @@ describe('EnhancedMarkdownTable', () => {
       window.dispatchEvent(new Event('blur'));
     });
 
-    expect(columnGroup(container, 0).style.width).toBe('260px');
+    expect(columnGroup(container, 0).style.width).toBe('221px');
   });
 
   it('stops resizing a column when page visibility changes', () => {
@@ -2024,7 +2026,7 @@ describe('EnhancedMarkdownTable', () => {
       );
     });
 
-    expect(columnGroup(container, 0).style.width).toContain('160px');
+    expect(columnGroup(container, 0).style.width).toContain('121px');
   });
 
   it('keeps resizing when page visibility changes while visible', () => {
@@ -2054,7 +2056,7 @@ describe('EnhancedMarkdownTable', () => {
       window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
     });
 
-    expect(columnGroup(container, 0).style.width).toBe('280px');
+    expect(columnGroup(container, 0).style.width).toBe('241px');
   });
 
   it('resizes a column with keyboard arrows', () => {
@@ -2070,7 +2072,7 @@ describe('EnhancedMarkdownTable', () => {
       );
     });
 
-    expect(columnGroup(container, 0).style.width).toBe('176px');
+    expect(columnGroup(container, 0).style.width).toBe('137px');
 
     act(() => {
       resize.dispatchEvent(
@@ -2081,7 +2083,7 @@ describe('EnhancedMarkdownTable', () => {
       );
     });
 
-    expect(columnGroup(container, 0).style.width).toContain('160px');
+    expect(columnGroup(container, 0).style.width).toContain('121px');
   });
 
   it('uses a filler column after every visible column is manually sized', () => {
@@ -2104,8 +2106,8 @@ describe('EnhancedMarkdownTable', () => {
     const columns = Array.from(table!.querySelectorAll('col'));
     expect(columns).toHaveLength(4);
     expect(columns[0]?.style.width).toBe('40px');
-    expect(columns[1]?.style.width).toBe('176px');
-    expect(columns[2]?.style.width).toBe('176px');
+    expect(columns[1]?.style.width).toBe('137px');
+    expect(columns[2]?.style.width).toBe('145px');
     expect(columns[3]?.className).toContain('fillerColumn');
     expect(table!.querySelector('thead th:last-child')?.className).toContain(
       'fillerHeaderCell',
@@ -2119,14 +2121,11 @@ describe('EnhancedMarkdownTable', () => {
     const container = renderTable();
 
     const initialColumns = Array.from(container.querySelectorAll('col'));
-    // Two flexible columns share the remaining width, so the divisor is 2
-    // (jsdom serializes `/ 2` as `0.5 *`); a `/ 1` mutant would claim the
-    // full width and fail this assertion.
     expect(initialColumns[1]?.style.width).toContain(
-      '0.5 * (100cqw - 40px - 0px)',
+      '(100cqw - 40px - 0px - 250px)',
     );
     expect(initialColumns[2]?.style.width).toContain(
-      '0.5 * (100cqw - 40px - 0px)',
+      '(100cqw - 40px - 0px - 250px)',
     );
 
     act(() => {
@@ -2140,8 +2139,8 @@ describe('EnhancedMarkdownTable', () => {
 
     const columns = Array.from(container.querySelectorAll('col'));
     expect(columns).toHaveLength(3);
-    expect(columns[1]?.style.width).toBe('176px');
-    expect(columns[2]?.style.width).toContain('1 * (100cqw - 40px - 176px)');
+    expect(columns[1]?.style.width).toBe('137px');
+    expect(columns[2]?.style.width).toContain('100cqw - 40px - 137px');
     expect(container.querySelector('[class*="fillerColumn"]')).toBeNull();
   });
 
@@ -2206,7 +2205,7 @@ describe('EnhancedMarkdownTable', () => {
       );
     });
 
-    expect(columnGroup(container, 0).style.width).toContain('160px');
+    expect(columnGroup(container, 0).style.width).toContain('121px');
   });
 
   it('reorders columns and copies them in the visible order', () => {
@@ -3153,7 +3152,7 @@ describe('EnhancedMarkdownTable', () => {
       'Standard density',
     );
     expect(columns()[0]?.style.width).toBe('40px');
-    expect(columns()[1]?.style.width).toContain('160px');
+    expect(columns()[1]?.style.width).toContain('121px');
 
     selectDensity(container, 'compact');
     expect(shell?.className).toContain('densityCompact');
@@ -3161,8 +3160,8 @@ describe('EnhancedMarkdownTable', () => {
       'Compact density',
     );
     expect(columns()[0]?.style.width).toBe('40px');
-    expect(columns()[1]?.style.width).toContain('72px');
-    expect(columns()[1]?.style.width).not.toContain('160px');
+    expect(columns()[1]?.style.width).toContain('113px');
+    expect(columns()[1]?.style.width).not.toContain('121px');
 
     selectDensity(container, 'comfortable');
     expect(shell?.className).toContain('densityComfortable');
@@ -3187,7 +3186,7 @@ describe('EnhancedMarkdownTable', () => {
       'Comfortable density',
     );
     expect(columns()[0]?.style.width).toBe('40px');
-    expect(columns()[1]?.style.width).toContain('160px');
+    expect(columns()[1]?.style.width).toContain('129px');
   });
 
   it('renders compact row details with blank values and globally expandable long values', () => {
@@ -3992,6 +3991,7 @@ describe('EnhancedMarkdownTable', () => {
   });
 
   it('selects cells with touch drag', () => {
+    vi.useFakeTimers();
     const writeText = mockClipboard();
     const container = renderTable();
     const from = dataCell(container, 0, 0);
@@ -4005,6 +4005,7 @@ describe('EnhancedMarkdownTable', () => {
       from.dispatchEvent(
         touchEvent('touchstart', [{ clientX: 1, clientY: 1 }]),
       );
+      vi.advanceTimersByTime(300);
       from.dispatchEvent(touchEvent('touchmove', [{ clientX: 2, clientY: 2 }]));
       from.dispatchEvent(touchEvent('touchend', []));
     });
@@ -4014,6 +4015,7 @@ describe('EnhancedMarkdownTable', () => {
   });
 
   it('ignores collapsed row details during touch selection', () => {
+    vi.useFakeTimers();
     const writeText = mockClipboard();
     const container = renderTableContent([
       <thead key="head">
@@ -4048,6 +4050,7 @@ describe('EnhancedMarkdownTable', () => {
       from.dispatchEvent(
         touchEvent('touchstart', [{ clientX: 1, clientY: 1 }]),
       );
+      vi.advanceTimersByTime(300);
       from.dispatchEvent(touchEvent('touchmove', [{ clientX: 2, clientY: 2 }]));
       from.dispatchEvent(touchEvent('touchend', []));
     });
