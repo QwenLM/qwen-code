@@ -155,13 +155,24 @@ describe('WebShellTranscript DOM integration', () => {
       const { container } = render(
         <WebShellTranscript
           blocks={statusBlocks(
-            [{ name: 'example-server', mcpStatus: 'connected' }],
             [
+              { name: 'example-server', mcpStatus: 'connected' },
+              { name: 'booting-server', mcpStatus: 'connecting' },
+            ],
+            // Payload order differs from panel order on purpose: the saved
+            // list must render active-first, like the live panel.
+            [
+              {
+                id: 'done',
+                kind: 'agent',
+                label: 'Finished job',
+                status: 'completed',
+              },
               {
                 id: 'job',
                 kind: 'agent',
                 label: 'Review docs',
-                status: 'completed',
+                status: 'running',
               },
             ],
           )}
@@ -171,7 +182,12 @@ describe('WebShellTranscript DOM integration', () => {
       );
       expect(
         Array.from(container.querySelectorAll('li'), (row) => row.textContent),
-      ).toEqual(['example-server — connected', 'Review docs — Completed']);
+      ).toEqual([
+        'example-server — connected',
+        'booting-server — Starting... (first startup may take longer)',
+        'Review docs — Running',
+        'Finished job — Completed',
+      ]);
     },
   );
 

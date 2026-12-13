@@ -382,7 +382,7 @@ export function TasksStatusSnapshot({
   message: SerializedTasksMessage;
 }) {
   const { t } = useI18n();
-  const tasks = message.snapshot.tasks;
+  const tasks = tasksForView(message.snapshot.tasks, 'all');
   if (!tasks.length) return <div>{t('tasks.empty')}</div>;
   return (
     <div>
