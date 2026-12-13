@@ -75,7 +75,12 @@ async function isProvableGitDir(gitDir: string): Promise<boolean> {
   try {
     const head = await fs.lstat(path.join(gitDir, 'HEAD'));
     if (!head.isFile()) return false;
-    const raw = (await fs.readFile(path.join(gitDir, 'HEAD'), 'utf8')).trim();
+    // Only the trailing newline is stripped: git reads the payload from offset
+    // zero, so trimming leading whitespace would accept a HEAD it refuses.
+    const raw = (await fs.readFile(path.join(gitDir, 'HEAD'), 'utf8')).replace(
+      /\r?\n$/,
+      '',
+    );
     if (
       !/^ref: refs\//.test(raw) &&
       !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(raw)
@@ -89,7 +94,7 @@ async function isProvableGitDir(gitDir: string): Promise<boolean> {
   try {
     const commondir = (
       await fs.readFile(path.join(gitDir, 'commondir'), 'utf8')
-    ).trim();
+    ).replace(/\r?\n$/, '');
     if (commondir) common = path.resolve(gitDir, commondir);
   } catch {
     // A main repository's gitdir has no commondir file.

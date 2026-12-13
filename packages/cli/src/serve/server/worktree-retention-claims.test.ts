@@ -1270,4 +1270,79 @@ describe('removed workspace retention claims', () => {
       fs.writeFileSync(dotGit, original);
     }
   }, 60_000);
+
+  it('refuses a HEAD payload with leading whitespace (R9-9)', async () => {
+    const base = makeRetentionRepo(root, 'head-leading-space');
+    const appA = makeRuntime(base, root, 'app-a', true);
+    const retained = await makeRetainedSession(appA, {
+      slug: 'head-leading-space',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    // The repository structure is intact, so only the payload's leading
+    // whitespace separates this from a real checkout. git reads HEAD from
+    // offset zero and refuses it; trimming before matching would accept it.
+    const gitDir = execFileSync(
+      'git',
+      ['-C', retained.worktreePath, 'rev-parse', '--absolute-git-dir'],
+      { encoding: 'utf8' },
+    ).trim();
+    const headPath = path.join(gitDir, 'HEAD');
+    const original = fs.readFileSync(headPath);
+    fs.writeFileSync(headPath, `  ${original.toString()}`);
+    try {
+      expect(() =>
+        execFileSync(
+          'git',
+          ['-C', retained.worktreePath, 'rev-parse', '--absolute-git-dir'],
+          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+        ),
+      ).toThrow();
+      await expect(
+        persistRemovedWorkspaceRetentionClaims(appA.runtime),
+      ).rejects.toThrow();
+      expect(
+        fs.existsSync(path.join(gitDir, REMOVED_WORKSPACE_CLAIM_DIR)),
+      ).toBe(false);
+    } finally {
+      fs.writeFileSync(headPath, original);
+    }
+  }, 60_000);
+
+  it('refuses a commondir with leading whitespace (R9-10)', async () => {
+    const base = makeRetentionRepo(root, 'commondir-leading-space');
+    const appA = makeRuntime(base, root, 'app-a', true);
+    const retained = await makeRetainedSession(appA, {
+      slug: 'commondir-leading-space',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    // commondir is read as a path from offset zero too; trimming it would
+    // resolve a different common gitdir than the one git uses.
+    const gitDir = execFileSync(
+      'git',
+      ['-C', retained.worktreePath, 'rev-parse', '--absolute-git-dir'],
+      { encoding: 'utf8' },
+    ).trim();
+    const commondirPath = path.join(gitDir, 'commondir');
+    const original = fs.readFileSync(commondirPath);
+    fs.writeFileSync(commondirPath, ` ${original.toString()}`);
+    try {
+      expect(() =>
+        execFileSync(
+          'git',
+          ['-C', retained.worktreePath, 'rev-parse', '--absolute-git-dir'],
+          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+        ),
+      ).toThrow();
+      await expect(
+        persistRemovedWorkspaceRetentionClaims(appA.runtime),
+      ).rejects.toThrow();
+      expect(
+        fs.existsSync(path.join(gitDir, REMOVED_WORKSPACE_CLAIM_DIR)),
+      ).toBe(false);
+    } finally {
+      fs.writeFileSync(commondirPath, original);
+    }
+  }, 60_000);
 });
