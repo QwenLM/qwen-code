@@ -350,6 +350,107 @@ describe('Voice target route adapters', () => {
     );
   });
 
+  it('coalesces concurrent in-flight reads for the same workspace and revision without cross-workspace reuse', async () => {
+    let resolvePrimary!: (value: unknown) => void;
+    let resolveSecondary!: (value: unknown) => void;
+    const primaryVoice = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolvePrimary = resolve;
+        }),
+    );
+    const secondaryVoice = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveSecondary = resolve;
+        }),
+    );
+    const client = {
+      workspaceVoice: primaryVoice,
+      workspaceById: vi.fn(() => ({ workspaceVoice: secondaryVoice })),
+    };
+    const primaryTarget = resolveVoiceWorkspaceTarget({
+      capabilities: capabilities({ workspaces: [primary, secondary] }),
+      intendedCwd: primary.cwd,
+    })!;
+    const secondaryTarget = resolveVoiceWorkspaceTarget({
+      capabilities: capabilities({ workspaces: [primary, secondary] }),
+      intendedCwd: secondary.cwd,
+    })!;
+
+    const p1 = loadVoiceStatus(client as never, primaryTarget, {
+      includeModels: false,
+      coalesceKey: 'rev-1',
+    });
+    const p2 = loadVoiceStatus(client as never, primaryTarget, {
+      includeModels: false,
+      coalesceKey: 'rev-1',
+    });
+    const s1 = loadVoiceStatus(client as never, secondaryTarget, {
+      includeModels: false,
+      coalesceKey: 'rev-1',
+    });
+    const s2 = loadVoiceStatus(client as never, secondaryTarget, {
+      includeModels: false,
+      coalesceKey: 'rev-1',
+    });
+
+    expect(primaryVoice).toHaveBeenCalledTimes(1);
+    expect(primaryVoice).toHaveBeenCalledWith(undefined, {
+      includeModels: false,
+    });
+    expect(secondaryVoice).toHaveBeenCalledTimes(1);
+    expect(secondaryVoice).toHaveBeenCalledWith(undefined, {
+      includeModels: false,
+    });
+
+    resolvePrimary({
+      v: 1,
+      workspaceCwd: primary.cwd,
+      enabled: true,
+      mode: 'tap',
+      language: 'en',
+      voiceModel: null,
+      availableVoiceModels: [],
+    });
+    resolveSecondary({
+      v: 1,
+      workspaceCwd: secondary.cwd,
+      enabled: false,
+      mode: 'hold',
+      language: '',
+      voiceModel: null,
+      availableVoiceModels: [],
+    });
+
+    await expect(Promise.all([p1, p2])).resolves.toMatchObject([
+      { workspaceCwd: primary.cwd, enabled: true, mode: 'tap' },
+      { workspaceCwd: primary.cwd, enabled: true, mode: 'tap' },
+    ]);
+    await expect(Promise.all([s1, s2])).resolves.toMatchObject([
+      { workspaceCwd: secondary.cwd, enabled: false, mode: 'hold' },
+      { workspaceCwd: secondary.cwd, enabled: false, mode: 'hold' },
+    ]);
+
+    // After settlement, a subsequent read issues a fresh call.
+    primaryVoice.mockResolvedValueOnce({
+      v: 1,
+      workspaceCwd: primary.cwd,
+      enabled: false,
+      mode: 'hold',
+      language: '',
+      voiceModel: null,
+      availableVoiceModels: [],
+    });
+    await expect(
+      loadVoiceStatus(client as never, primaryTarget, {
+        includeModels: false,
+        coalesceKey: 'rev-1',
+      }),
+    ).resolves.toMatchObject({ enabled: false });
+    expect(primaryVoice).toHaveBeenCalledTimes(2);
+  });
+
   it('routes unsetVoiceModelSetting and unsetTargetedModelSetting to the qualified workspace client for secondary workspace scope', async () => {
     const qualifiedUnset = vi.fn().mockResolvedValue({
       key: 'voiceModel',

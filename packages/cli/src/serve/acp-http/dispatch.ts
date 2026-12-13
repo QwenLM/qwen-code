@@ -4062,8 +4062,25 @@ export class AcpDispatcher {
         }
 
         case `${QWEN_METHOD_NS}workspace/voice`: {
+          const includeModels = params['includeModels'];
+          if (
+            includeModels !== undefined &&
+            typeof includeModels !== 'boolean'
+          ) {
+            if (id !== undefined) {
+              conn.sendConn(
+                error(
+                  id,
+                  RPC.INVALID_PARAMS,
+                  '`includeModels` must be a boolean',
+                ),
+              );
+            }
+            return;
+          }
           const result = await this.workspace.getWorkspaceVoiceStatus(
             this.wsCtx(conn, method),
+            includeModels === false ? { includeModels: false } : undefined,
           );
           assertGenerationOpen?.();
           this.replyConn(conn, id, result as unknown);

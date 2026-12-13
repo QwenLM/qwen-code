@@ -6483,12 +6483,14 @@ export class DaemonClient {
 
   async workspaceVoice(
     clientId?: string,
-    options?: { refreshModels?: boolean },
+    options?: { refreshModels?: boolean; includeModels?: boolean },
   ): Promise<DaemonWorkspaceVoiceStatus> {
+    const params = new URLSearchParams();
+    if (options?.refreshModels) params.set('refreshModels', 'true');
+    if (options?.includeModels === false) params.set('includeModels', 'false');
+    const qs = params.toString();
     return await this.jsonRequest<DaemonWorkspaceVoiceStatus>(
-      options?.refreshModels
-        ? '/workspace/voice?refreshModels=true'
-        : '/workspace/voice',
+      qs ? `/workspace/voice?${qs}` : '/workspace/voice',
       'GET /workspace/voice',
       { clientId },
     );
@@ -9228,11 +9230,15 @@ export class WorkspaceDaemonClient {
 
   workspaceVoice(
     clientId?: string,
-    options?: { refreshModels?: boolean },
+    options?: { refreshModels?: boolean; includeModels?: boolean },
   ): Promise<DaemonWorkspaceVoiceStatus> {
+    const params = new URLSearchParams();
+    if (options?.refreshModels) params.set('refreshModels', 'true');
+    if (options?.includeModels === false) params.set('includeModels', 'false');
+    const qs = params.toString();
     return this.client.workspaceJsonRequest<DaemonWorkspaceVoiceStatus>(
       this.workspaceSelector,
-      options?.refreshModels ? '/voice?refreshModels=true' : '/voice',
+      qs ? `/voice?${qs}` : '/voice',
       'GET /workspaces/:workspace/voice',
       { clientId, mode: 'rest' },
     );

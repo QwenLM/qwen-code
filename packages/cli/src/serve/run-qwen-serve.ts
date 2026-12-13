@@ -6003,6 +6003,13 @@ async function runQwenServeImpl(
         }
         return { outcomes, settingsChanges };
       });
+    let daemonVoiceCacheVersion = 0;
+    let getServerVoiceCacheVersion = () => 0;
+    const bumpVoiceCacheVersion = () => {
+      daemonVoiceCacheVersion += 1;
+    };
+    const getVoiceCacheVersion = () =>
+      daemonVoiceCacheVersion + getServerVoiceCacheVersion();
     const persistSettingFn = (
       workspace: string,
       scope: import('../config/settings.js').SettingScope,
@@ -6032,6 +6039,7 @@ async function runQwenServeImpl(
         } else {
           fresh.setValue(scope, key, value, assertGenerationOpen);
         }
+        bumpVoiceCacheVersion();
         return fresh;
       });
     const persistSettingsFn = (
@@ -6089,6 +6097,10 @@ async function runQwenServeImpl(
             writes.filter((write) => committedScopes.has(write.scope)),
             err,
           );
+        } finally {
+          if (committedScopes.size > 0) {
+            bumpVoiceCacheVersion();
+          }
         }
       });
     // `create_sub_session` tool: spawn a fresh top-level sub-session on request
@@ -6457,6 +6469,7 @@ async function runQwenServeImpl(
           primaryRuntimeEnv.envFilePaths.length,
           ...refreshedRuntimeEnv.envFilePaths,
         );
+        bumpVoiceCacheVersion();
         return {
           ...result,
           runtimeEnvironmentApplied: true,
@@ -6480,6 +6493,7 @@ async function runQwenServeImpl(
       persistDisabledSkillsBatch: persistDisabledSkillsBatchFn,
       persistSetting: persistSettingFn,
       persistSettings: persistSettingsFn,
+      getVoiceCacheVersion,
       preheatAcpChild: () => bridge.preheat(),
       reloadDaemonEnv: reloadPrimaryDaemonEnv,
       reloadModelProvidersDaemonEnv: (workspace, assertGenerationOpen) =>
@@ -7067,6 +7081,7 @@ async function runQwenServeImpl(
         persistDisabledSkillsBatch: persistDisabledSkillsBatchFn,
         persistSetting: persistSettingFn,
         persistSettings: persistSettingsFn,
+        getVoiceCacheVersion,
         reloadDaemonEnv: (workspace, assertGenerationOpen) =>
           withSettingsLock(workspace, async () => {
             assertGenerationOpen?.();
@@ -7148,6 +7163,7 @@ async function runQwenServeImpl(
               );
               delete secondaryEnv.metadata.fallbackReason;
               runtimeEnvironmentApplied = true;
+              bumpVoiceCacheVersion();
               return { ...result, runtimeEnvironmentApplied };
             } catch (err) {
               secondaryEnv.metadata.fallbackReason =
@@ -7852,6 +7868,7 @@ async function runQwenServeImpl(
           persistDisabledSkillsBatch: persistDisabledSkillsBatchFn,
           persistSetting: persistSettingFn,
           persistSettings: persistSettingsFn,
+          getVoiceCacheVersion,
           reloadDaemonEnv: (workspace, assertGenerationOpen) =>
             withSettingsLock(workspace, async () => {
               assertGenerationOpen?.();
@@ -7936,6 +7953,7 @@ async function runQwenServeImpl(
                 );
                 delete wsEnv.metadata.fallbackReason;
                 runtimeEnvironmentApplied = true;
+                bumpVoiceCacheVersion();
                 return { ...result, runtimeEnvironmentApplied };
               } catch (err) {
                 wsEnv.metadata.fallbackReason =
@@ -8720,6 +8738,7 @@ async function runQwenServeImpl(
       persistUserSkillsActivation: persistUserSkillsActivationFn,
       persistSetting: persistSettingFn,
       persistSettings: persistSettingsFn,
+      getVoiceCacheVersion: () => daemonVoiceCacheVersion,
       sessionArtifactsPersistenceAvailable:
         sessionArtifactsPersistenceAvailableFromSettings(
           runtimeBootSettings?.merged,
@@ -9115,6 +9134,12 @@ async function runQwenServeImpl(
           invalidateServeFeaturesCache?: () => void;
         }
       ).invalidateServeFeaturesCache ?? invalidatePrimaryServeFeaturesCache;
+    getServerVoiceCacheVersion =
+      (
+        app.locals as {
+          getVoiceCacheVersion?: () => number;
+        }
+      ).getVoiceCacheVersion ?? getServerVoiceCacheVersion;
     // Park the sub-session launcher's stop on app.locals so the close handler
     // can flip it off before tearing down the bridge it spawns into (symmetric
     // with stopScheduledTaskKeepalive). Defensive: a launch during drain would

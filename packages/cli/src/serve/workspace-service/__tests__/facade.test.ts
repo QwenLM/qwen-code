@@ -119,6 +119,7 @@ import {
   type ServeWorkspaceSkillsStatus,
 } from '@qwen-code/acp-bridge/status';
 import {
+  loadSettings,
   resetHomeEnvBootstrapForTesting,
   SettingScope,
   SETTINGS_DIRECTORY_NAME,
@@ -144,6 +145,7 @@ import type {
   InvokeWorkspaceCommandFn,
   QueryWorkspaceStatusFn,
   WorkspaceRequestContext,
+  WorkspaceSettingsWrites,
   WorkspaceSkillToggleActivation,
 } from '../types.js';
 
@@ -314,7 +316,18 @@ describe('createDaemonWorkspaceService', () => {
 
     it('persists voice settings through batch persistence and publishes events', async () => {
       await withIsolatedQwenHome(async () => {
-        const persistSettings = vi.fn(async () => {});
+        const plannedBatches: unknown[] = [];
+        const persistSettings = vi.fn(
+          async (workspace: string, writes: WorkspaceSettingsWrites) => {
+            const fresh = loadSettings(workspace, {
+              skipLoadEnvironment: true,
+              workspaceTrusted: true,
+            });
+            plannedBatches.push(
+              typeof writes === 'function' ? writes(fresh) : writes,
+            );
+          },
+        );
         const publishWorkspaceEvent = vi.fn();
         const svc = createDaemonWorkspaceService(
           makeDeps({ persistSettings, publishWorkspaceEvent }),
@@ -327,6 +340,10 @@ describe('createDaemonWorkspaceService', () => {
 
         expect(persistSettings).toHaveBeenCalledWith(
           '/workspace',
+          expect.any(Function),
+          undefined,
+        );
+        expect(plannedBatches).toEqual([
           [
             {
               scope: SettingScope.User,
@@ -344,8 +361,7 @@ describe('createDaemonWorkspaceService', () => {
               value: false,
             },
           ],
-          undefined,
-        );
+        ]);
         expect(publishWorkspaceEvent).toHaveBeenCalledTimes(3);
         expect(publishWorkspaceEvent).toHaveBeenCalledWith({
           type: 'settings_changed',
@@ -362,7 +378,18 @@ describe('createDaemonWorkspaceService', () => {
 
     it('forces qualified ACP Voice writes into the workspace scope', async () => {
       await withIsolatedQwenHome(async () => {
-        const persistSettings = vi.fn(async () => {});
+        const plannedBatches: unknown[] = [];
+        const persistSettings = vi.fn(
+          async (workspace: string, writes: WorkspaceSettingsWrites) => {
+            const fresh = loadSettings(workspace, {
+              skipLoadEnvironment: true,
+              workspaceTrusted: true,
+            });
+            plannedBatches.push(
+              typeof writes === 'function' ? writes(fresh) : writes,
+            );
+          },
+        );
         const svc = createDaemonWorkspaceService(
           makeDeps({
             persistSettings,
@@ -379,6 +406,10 @@ describe('createDaemonWorkspaceService', () => {
 
         expect(persistSettings).toHaveBeenCalledWith(
           '/workspace',
+          expect.any(Function),
+          undefined,
+        );
+        expect(plannedBatches).toEqual([
           [
             {
               scope: SettingScope.Workspace,
@@ -396,8 +427,92 @@ describe('createDaemonWorkspaceService', () => {
               value: false,
             },
           ],
-          undefined,
+        ]);
+      });
+    });
+
+    it('skips unchanged same-scope voice writes inside batch persistence and avoids spurious events', async () => {
+      await withIsolatedQwenHome(async () => {
+        await fs.writeFile(
+          path.join(process.env['QWEN_HOME']!, 'settings.json'),
+          JSON.stringify({
+            general: { voice: { enabled: false, mode: 'tap' } },
+          }),
         );
+        const plannedBatches: unknown[] = [];
+        const persistSettings = vi.fn(
+          async (workspace: string, writes: WorkspaceSettingsWrites) => {
+            const fresh = loadSettings(workspace, {
+              skipLoadEnvironment: true,
+              workspaceTrusted: true,
+            });
+            plannedBatches.push(
+              typeof writes === 'function' ? writes(fresh) : writes,
+            );
+          },
+        );
+        const publishWorkspaceEvent = vi.fn();
+        const svc = createDaemonWorkspaceService(
+          makeDeps({ persistSettings, publishWorkspaceEvent }),
+        );
+
+        const result = await svc.setWorkspaceVoiceSettings(
+          makeCtx({ originatorClientId: 'voice-client' }),
+          { enabled: false, mode: 'tap' },
+        );
+
+        expect(plannedBatches).toEqual([[]]);
+        expect(publishWorkspaceEvent).not.toHaveBeenCalled();
+        expect(result).toMatchObject({ enabled: false, mode: 'tap' });
+      });
+    });
+
+    it('supports getWorkspaceVoiceStatus with includeModels=false and invalidates cached status on disk edits', async () => {
+      await withIsolatedQwenHome(async () => {
+        const userSettingsFile = path.join(
+          process.env['QWEN_HOME']!,
+          'settings.json',
+        );
+        await fs.writeFile(
+          userSettingsFile,
+          JSON.stringify({
+            general: { voice: { enabled: true, mode: 'tap' } },
+            modelProviders: {
+              openai: [
+                {
+                  id: 'qwen3-asr-flash',
+                  baseUrl: 'https://dashscope.example/compatible-mode/v1',
+                  envKey: 'DASHSCOPE_API_KEY',
+                },
+              ],
+            },
+          }),
+        );
+        const svc = createDaemonWorkspaceService(makeDeps());
+
+        const basic = await svc.getWorkspaceVoiceStatus(makeCtx(), {
+          includeModels: false,
+        });
+        expect(basic).toMatchObject({
+          enabled: true,
+          mode: 'tap',
+          availableVoiceModels: [],
+        });
+
+        await fs.writeFile(
+          userSettingsFile,
+          JSON.stringify({
+            general: { voice: { enabled: false, mode: 'hold' } },
+          }),
+        );
+        const updated = await svc.getWorkspaceVoiceStatus(makeCtx(), {
+          includeModels: false,
+        });
+        expect(updated).toMatchObject({
+          enabled: false,
+          mode: 'hold',
+          availableVoiceModels: [],
+        });
       });
     });
 
@@ -476,34 +591,44 @@ describe('createDaemonWorkspaceService', () => {
     });
 
     it('publishes committed batch voice writes when batch persistence partially fails', async () => {
-      const publishWorkspaceEvent = vi.fn();
-      const persistSettings = vi.fn(async (_workspace, writes) => {
-        throw new WorkspaceSettingsPartialPersistError(
-          'batch failed',
-          [writes[0]!],
-          new Error('disk full'),
+      await withIsolatedQwenHome(async () => {
+        const publishWorkspaceEvent = vi.fn();
+        const persistSettings = vi.fn(
+          async (workspace: string, writes: WorkspaceSettingsWrites) => {
+            const fresh = loadSettings(workspace, {
+              skipLoadEnvironment: true,
+              workspaceTrusted: true,
+            });
+            const resolved =
+              typeof writes === 'function' ? writes(fresh) : writes;
+            throw new WorkspaceSettingsPartialPersistError(
+              'batch failed',
+              [resolved[0]!],
+              new Error('disk full'),
+            );
+          },
         );
-      });
-      const svc = createDaemonWorkspaceService(
-        makeDeps({ persistSettings, publishWorkspaceEvent }),
-      );
+        const svc = createDaemonWorkspaceService(
+          makeDeps({ persistSettings, publishWorkspaceEvent }),
+        );
 
-      await expect(
-        svc.setWorkspaceVoiceSettings(
-          makeCtx({ originatorClientId: 'voice-client' }),
-          { mode: 'tap', language: 'english' },
-        ),
-      ).rejects.toThrow(WorkspaceSettingsPartialPersistError);
+        await expect(
+          svc.setWorkspaceVoiceSettings(
+            makeCtx({ originatorClientId: 'voice-client' }),
+            { mode: 'tap', language: 'english' },
+          ),
+        ).rejects.toThrow(WorkspaceSettingsPartialPersistError);
 
-      expect(publishWorkspaceEvent).toHaveBeenCalledTimes(1);
-      expect(publishWorkspaceEvent).toHaveBeenCalledWith({
-        type: 'settings_changed',
-        data: {
-          key: 'general.voice.mode',
-          value: 'tap',
-          scope: 'user',
-        },
-        originatorClientId: 'voice-client',
+        expect(publishWorkspaceEvent).toHaveBeenCalledTimes(1);
+        expect(publishWorkspaceEvent).toHaveBeenCalledWith({
+          type: 'settings_changed',
+          data: {
+            key: 'general.voice.mode',
+            value: 'tap',
+            scope: 'user',
+          },
+          originatorClientId: 'voice-client',
+        });
       });
     });
   });

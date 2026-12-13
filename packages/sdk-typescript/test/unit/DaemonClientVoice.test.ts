@@ -61,16 +61,20 @@ describe('DaemonClient voice helpers', () => {
     const qualified = client.workspaceById('secondary id');
     await client.workspaceVoice();
     await client.workspaceVoice('client-1', { refreshModels: true });
+    await client.workspaceVoice('client-1', { includeModels: false });
     await qualified.workspaceVoice();
     await qualified.workspaceVoice('client-2', { refreshModels: true });
+    await qualified.workspaceVoice('client-2', { includeModels: false });
     expect(calls.map(({ url }) => url)).toEqual([
       'http://daemon/workspace/voice',
       'http://daemon/workspace/voice?refreshModels=true',
+      'http://daemon/workspace/voice?includeModels=false',
       'http://daemon/workspaces/secondary%20id/voice',
       'http://daemon/workspaces/secondary%20id/voice?refreshModels=true',
+      'http://daemon/workspaces/secondary%20id/voice?includeModels=false',
     ]);
     expect(calls[1]?.headers['x-qwen-client-id']).toBe('client-1');
-    expect(calls[3]?.headers['x-qwen-client-id']).toBe('client-2');
+    expect(calls[4]?.headers['x-qwen-client-id']).toBe('client-2');
   });
   it('GETs workspace voice status', async () => {
     const body = {
