@@ -55,6 +55,7 @@ const containerSandboxExcludes = isContainerSandbox
       '**/cli/qwen-serve-conversations-root.test.ts',
       '**/cli/qwen-serve-feedback.test.ts',
       '**/cli/qwen-serve-restart-recovery.test.ts',
+      '**/cli/qwen-serve-session-scan-worker.test.ts',
       '**/cli/qwen-serve-standalone-concurrency.test.ts',
       '**/cli/qwen-serve-streaming.test.ts',
       '**/cli/qwen-serve-turn-resources.test.ts',
@@ -69,6 +70,14 @@ const containerSandboxExcludes = isContainerSandbox
 export default defineConfig({
   test: {
     testTimeout: testTimeoutMs,
+    // Setup hooks spawn the bundled CLI and wait for terminal readiness; the
+    // extension installs in cli/mods-claude-332.test.ts and its siblings pass
+    // their own 120s inner timeout. Vitest's 10s default therefore kills
+    // legitimate setup on a loaded runner, and `retry` covers test bodies only,
+    // so a hook timeout fails the whole file with no retry. Give hooks the same
+    // wall-clock budget as a test body — no more, so a genuinely hung hook still
+    // fails at the ceiling the suite already enforces.
+    hookTimeout: testTimeoutMs,
     globalSetup: './globalSetup.ts',
     reporters: ['default'],
     include: ['**/*.test.ts'],

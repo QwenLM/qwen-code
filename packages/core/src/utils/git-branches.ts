@@ -17,6 +17,7 @@ const debugLogger = createDebugLogger('GIT_BRANCHES');
 const execFileAsync = promisify(execFile);
 
 const GIT_TIMEOUT_MS = 30_000;
+const GIT_MAX_BUFFER = 10 * 1024 * 1024;
 const MAX_RECENT_BRANCHES = 20;
 const MAX_REFLOG_ENTRIES = 200;
 
@@ -285,7 +286,7 @@ export function runGitCapture(
   cwd: string,
   args: string[],
   env?: Readonly<Record<string, string | undefined>>,
-  maxBuffer: number = 10 * 1024 * 1024,
+  maxBuffer: number = GIT_MAX_BUFFER,
 ): Promise<{ stdout: string; stderr: string }> {
   return execFileAsync('git', args, {
     cwd,
@@ -1135,6 +1136,111 @@ interface StashRestore {
   output: string;
 }
 
+async function applyAutoStash(
+  cwd: string,
+  sha: string,
+  env?: Readonly<Record<string, string | undefined>>,
+): Promise<void> {
+  const git = (...args: string[]) => runGit(cwd, args, env);
+  const [base, staged] = (
+    await git('rev-parse', `${sha}^1^{tree}`, `${sha}^2^{tree}`)
+  )
+    .trim()
+    .split('\n');
+  // Even with a private index, stash apply --index runs a reset that
+  // changes ORIG_HEAD and the HEAD reflog. Restore the two trees separately.
+  const apply = ['-c', 'stash.index=false', 'stash', 'apply', '--quiet', sha];
+  if (base === staged) {
+    await git(...apply);
+    return;
+  }
+
+  // Hold Git's index lock across the check and the replacement so a
+  // concurrent git add cannot be overwritten.
+  const index = (
+    await git('rev-parse', '--path-format=absolute', '--git-path', 'index')
+  ).trimEnd();
+  const lock = `${index}.lock`;
+  await fs.promises.copyFile(index, lock, fs.constants.COPYFILE_EXCL);
+  let conflict: unknown;
+  try {
+    const changed = await git(
+      'diff-index',
+      '--cached',
+      '--name-only',
+      '--ignore-submodules=none',
+      'HEAD',
+      '--',
+    );
+    if (changed) throw new Error('the index changed after the auto-stash');
+
+    const withIndex = (...args: string[]) =>
+      execFileAsync('git', args, {
+        cwd,
+        env: { ...gitEnv(env), GIT_INDEX_FILE: lock },
+        timeout: GIT_TIMEOUT_MS,
+        maxBuffer: GIT_MAX_BUFFER,
+      });
+    const mergeBase = `${sha}^1`;
+    const sides = ['HEAD', `${sha}^2`];
+    let indexTree: string;
+    try {
+      indexTree = await git(
+        'merge-tree',
+        '--write-tree',
+        `--merge-base=${mergeBase}`,
+        ...sides,
+      );
+    } catch (err) {
+      // Git before 2.40 rejects --merge-base. Only accept merges that
+      // need no file-level conflict resolution on those versions.
+      if (exitCode(err) !== 129) throw err;
+      await withIndex(
+        'read-tree',
+        '-i',
+        '-m',
+        '--trivial',
+        '--aggressive',
+        mergeBase,
+        ...sides,
+      );
+      indexTree = (await withIndex('write-tree')).stdout;
+      await fs.promises.copyFile(index, lock);
+    }
+
+    // A merge resolved to HEAD can still be waiting for its commit.
+    await refuseOperationInProgress(cwd, env, 'restore staged changes');
+    try {
+      await withIndex(...apply);
+    } catch (err) {
+      // Keep unmerged entries so commit-all cannot stage conflict markers.
+      // A quiet probe avoids buffering every conflict in a large merge.
+      const unmerged = await withIndex(
+        'diff-index',
+        '--cached',
+        '--quiet',
+        '--diff-filter=U',
+        'HEAD',
+        '--',
+      ).then(
+        () => false,
+        (probeError: unknown) => {
+          if (exitCode(probeError) !== 1) throw probeError;
+          return true;
+        },
+      );
+      if (!unmerged) throw err;
+      conflict = err;
+    }
+    if (!conflict) await withIndex('read-tree', '-i', '-m', indexTree.trim());
+    await fs.promises.rename(lock, index);
+  } catch (err) {
+    await fs.promises.rm(lock, { force: true });
+    throw err;
+  }
+  if (conflict) throw conflict;
+}
+
 /**
  * Restore and drop the auto-stash by identity. Never `stash pop`: it takes
  * whatever sits on top of `refs/stash`, which the user's terminal may have
@@ -1155,9 +1261,25 @@ async function restoreStash(
   // the pull's own output; keep the restore silent unless something is off.
   let output = '';
   try {
-    await runGit(cwd, ['stash', 'apply', sha], env);
+    await applyAutoStash(cwd, sha, env);
   } catch (err) {
-    return { restored: false, output: gitDetail(err) };
+    // --quiet also suppresses conflict messages. Both apply paths leave
+    // the unmerged entries in the real index by the time we get here.
+    output = gitDetail(err);
+    const e = err as { stdout?: string; stderr?: string };
+    if (exitCode(err) === 1 && !e.stdout && !e.stderr) {
+      try {
+        const paths = await runGit(
+          cwd,
+          ['diff', '--cached', '--name-only', '--diff-filter=U', '--'],
+          env,
+        );
+        if (paths) output = `CONFLICT: ${paths.trimEnd()}`;
+      } catch (listError) {
+        output = `stash apply failed and unmerged paths could not be listed:\n${gitDetail(listError)}`;
+      }
+    }
+    return { restored: false, output };
   }
   let entries: StashEntry[];
   try {

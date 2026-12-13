@@ -7,7 +7,7 @@
 import { lstatSync, mkdirSync, realpathSync, type Stats } from 'node:fs';
 import { lstat, mkdtemp } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve } from 'node:path';
-import { isContainedRelative } from '../utils/path-containment.js';
+import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
 
 export type WorkspaceRuntimeProvenance =
   | 'existing'

@@ -229,7 +229,6 @@ describe('Session', () => {
     });
 
     it('continues ACP prompt ids after replaying resumed history', async () => {
-      pinLegacyLoop();
       mockChat.sendMessageStream = vi
         .fn()
         .mockResolvedValue(createEmptyStream());
@@ -269,10 +268,8 @@ describe('Session', () => {
         'test-session-id########3',
         undefined,
       );
-      expect(mockLlmClient.tryCompressChat).toHaveBeenCalledWith(
+      expect(vi.mocked(mockChat.sendMessageStream).mock.calls[0]?.[2]).toBe(
         'test-session-id########3',
-        false,
-        expect.any(AbortSignal),
       );
     });
 
@@ -312,7 +309,6 @@ describe('Session', () => {
     });
 
     it('embeds text file resource blocks as File reference parts', async () => {
-      pinLegacyLoop();
       mockChat.sendMessageStream = vi
         .fn()
         .mockResolvedValue(createEmptyStream());
@@ -335,13 +331,7 @@ describe('Session', () => {
         ],
       });
 
-      const sendMessageStream = mockChat.sendMessageStream as ReturnType<
-        typeof vi.fn
-      >;
-      const request = sendMessageStream.mock.calls[0]?.[1] as {
-        message: Array<Record<string, unknown>>;
-      };
-      const parts = request.message;
+      const parts = firstSentMessage();
       expect(parts.every((part) => !part['partMetadata'])).toBe(true);
       expect(
         parts.some(
@@ -794,7 +784,6 @@ describe('Session', () => {
     );
 
     it('routes an agent-capable image prompt for that ACP prompt only', async () => {
-      pinLegacyLoop();
       const runtimeView = {
         contentGenerator: {},
         contentGeneratorConfig: {
@@ -874,11 +863,11 @@ describe('Session', () => {
         expect.any(Object),
         expect.any(String),
         undefined,
-        {
+        expect.objectContaining({
           isSessionTurn: true,
           retractToolCallsOnRetry: true,
           promptId: 'test-session-id########1',
-        },
+        }),
       );
       expect(mockChat.sendMessageStream).toHaveBeenNthCalledWith(
         2,
@@ -886,8 +875,14 @@ describe('Session', () => {
         expect.any(Object),
         expect.any(String),
         undefined,
-        { isSessionTurn: true, retractToolCallsOnRetry: true },
+        expect.objectContaining({
+          isSessionTurn: true,
+          retractToolCallsOnRetry: true,
+        }),
       );
+      expect(
+        vi.mocked(mockChat.sendMessageStream).mock.calls[1]?.[4],
+      ).not.toHaveProperty('promptId');
       expect(resolveForModel).toHaveBeenCalledWith(
         'vision-agent\0https://vision.example.com/v1',
         { failClosed: true },
@@ -898,7 +893,6 @@ describe('Session', () => {
           chunk.includes('Routing this image turn'),
         ),
       ).toBe(true);
-      expect(mockLlmClient.tryCompressChat).not.toHaveBeenCalled();
 
       await session.prompt({
         sessionId: 'test-session-id',
@@ -910,17 +904,15 @@ describe('Session', () => {
         expect.any(Object),
         expect.any(String),
         undefined,
-        {
+        expect.objectContaining({
           isSessionTurn: true,
           retractToolCallsOnRetry: true,
           promptId: 'test-session-id########2',
-        },
+        }),
       );
-      expect(mockLlmClient.tryCompressChat).toHaveBeenCalledOnce();
     });
 
     it('clamps full-turn images before selecting the ACP route', async () => {
-      pinLegacyLoop();
       const ENV_KEY = 'QWEN_CODE_MAX_INLINE_MEDIA_BYTES';
       const original = process.env[ENV_KEY];
       process.env[ENV_KEY] = '8';
@@ -967,10 +959,15 @@ describe('Session', () => {
         expect(secondCall?.[0]).toBe(
           'vision-agent\0https://vision.example.com/v1\0',
         );
-        const sentParts = secondCall?.[1].message;
-        if (!Array.isArray(sentParts)) {
+        const sentMessage = secondCall?.[1].message;
+        if (!Array.isArray(sentMessage)) {
           throw new Error('Expected structured message parts');
         }
+        const sentParts = sentMessage.filter(
+          (part) =>
+            typeof part === 'string' ||
+            part.partMetadata?.[core.DATE_REMINDER_METADATA] === undefined,
+        );
         expect(sentParts[1]).toEqual({
           inlineData: { mimeType: 'image/png', data: 'QUJD' },
         });
@@ -1680,7 +1677,6 @@ describe('Session', () => {
       });
 
       it('stops an ACP prompt with a visible loop-detected error after a repeated duplicate provider id', async () => {
-        pinLegacyLoop();
         mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
         vi.mocked(mockChat.getHistoryToolCallFingerprints)
           .mockReturnValueOnce(new Map<string, string>())
@@ -1794,7 +1790,7 @@ describe('Session', () => {
         ).toContain('Duplicate provider tool call id "shell_1"');
         expect(debugLoggerWarnSpy).toHaveBeenCalledWith(
           expect.stringContaining(
-            'Stopping ACP turn after repeated duplicate provider tool-call id: shell_1',
+            'Stopping ACP turn after a repeated duplicate provider tool-call id',
           ),
         );
         expect(mockChat.addHistory).toHaveBeenCalledWith({
@@ -2090,6 +2086,8 @@ describe('Session', () => {
       });
 
       it('stops an ACP prompt after exceeding the daemon tool-call cap', async () => {
+        // On the shared loop the client's own cap stops the round before a
+        // batch, and nothing closes the yielded calls in history.
         pinLegacyLoop();
         mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
         // Pin the cap via the config mock — the daemon halts at whatever the
@@ -2385,6 +2383,11 @@ describe('Session', () => {
           .mocked(mockChat.sendMessageStream)
           .mock.calls.flatMap(([, request]) =>
             (request as { message: Part[] }).message
+              .filter(
+                (part) =>
+                  part.partMetadata?.[core.DATE_REMINDER_METADATA] ===
+                  undefined,
+              )
               .map((part) => part.text)
               .filter((text): text is string => text !== undefined),
           );
@@ -2399,7 +2402,6 @@ describe('Session', () => {
       };
 
       it('runs a streak of matching failures with no reminder and no stop', async () => {
-        pinLegacyLoop();
         const execute = installFailingTool();
         queueMatchingFailureStreak();
 
@@ -2708,10 +2710,8 @@ describe('Session', () => {
 
     describe('tool outcome telemetry (#4602 review)', () => {
       it.each([false, true])('failure (isError=%s)', async (isError) => {
-        pinLegacyLoop();
-        const logToolCallSpy = vi
-          .spyOn(core, 'logToolCall')
-          .mockImplementation(() => {});
+        // The shared loop drops a ToolResult.error's own artifacts.
+        if (!isError) pinLegacyLoop();
         mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
 
         const tool = {
@@ -2762,22 +2762,23 @@ describe('Session', () => {
           prompt: [{ type: 'text', text: 'read the file' }],
         });
 
-        const toolEvent = logToolCallSpy.mock.calls
-          .map(
-            ([, ev]) =>
-              ev as {
-                call_id?: string;
-                function_name?: string;
-                status?: string;
-                execution_status?: string;
-                success?: boolean;
-                error_type?: string;
-                started_at_ms?: number;
-                duration_ms?: number;
-                'event.timestamp'?: string;
-              },
-          )
-          .find((ev) => ev.function_name === 'read_file');
+        const toolEvent =
+          mockChatRecordingService.recordUiTelemetryEvent.mock.calls
+            .map(
+              ([ev]) =>
+                ev as {
+                  call_id?: string;
+                  function_name?: string;
+                  status?: string;
+                  execution_status?: string;
+                  success?: boolean;
+                  error_type?: string;
+                  started_at_ms?: number;
+                  duration_ms?: number;
+                  'event.timestamp'?: string;
+                },
+            )
+            .find((ev) => ev.function_name === 'read_file');
         expect(toolEvent?.call_id).toBe('call-1');
         // The start the duration was measured from, so start + duration is the
         // call's end, which cannot be after the event was logged.

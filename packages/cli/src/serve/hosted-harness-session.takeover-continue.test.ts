@@ -896,10 +896,6 @@ describe('Hosted Harness Runtime turn takeover', () => {
         executionStatus: 'success',
         responseParts: [{ text: 'written' }],
       } as never);
-      vi.spyOn(
-        HostedWorkspaceBroker.prototype,
-        'workspaceContext',
-      ).mockResolvedValue([]);
       const { server: replacement, loaded } = await loadReplacement(
         false,
         'hosted-workspace-shell/1',

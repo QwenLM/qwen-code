@@ -75,6 +75,7 @@ interface CatalogEntry {
   waiters: Waiter[];
   retryAt?: number;
   invalidated: boolean;
+  lastCommittedSeq?: number;
   pollTimer?: ReturnType<typeof setTimeout>;
   nextPollAt?: number;
   cleanupTimer?: ReturnType<typeof setTimeout>;
@@ -257,6 +258,8 @@ export class SessionCatalogStore {
     string,
     Set<() => void>
   >();
+  private readonly workspacePageListeners = new Map<string, Set<() => void>>();
+  private commitSeq = 0;
   private activeRequests = 0;
   private activeBackgroundRequests = 0;
   private queueSequence = 0;
@@ -325,6 +328,78 @@ export class SessionCatalogStore {
       }
     }
     return displayName;
+  }
+
+  /**
+   * Reads a session summary the catalog already holds, scheduling nothing.
+   * Prefers `preferredWorkspaceCwd` and falls back across cached workspaces so
+   * cross-workspace parent lookups resolve without extra fetches. Within each
+   * bucket, pages rank by last server/metadata commit sequence first: a
+   * retained page is last-known-good even when its latest refresh failed, so
+   * neither an in-flight `stale` mark nor a retained `error` may demote a
+   * fresher commit. Health and `updatedAt` only break ties within the same
+   * commit sequence.
+   */
+  peekSessionSummary(
+    sessionId: string,
+    preferredWorkspaceCwd?: string,
+  ): DaemonSessionSummary | undefined {
+    interface Ranked {
+      summary: DaemonSessionSummary;
+      healthy: boolean;
+      commitSeq: number;
+      updatedAt: number;
+    }
+    let preferred: Ranked | undefined;
+    let fallback: Ranked | undefined;
+    const outranks = (candidate: Ranked, best: Ranked | undefined): boolean =>
+      !best ||
+      candidate.commitSeq > best.commitSeq ||
+      (candidate.commitSeq === best.commitSeq &&
+        (candidate.healthy !== best.healthy
+          ? candidate.healthy
+          : candidate.updatedAt >= best.updatedAt));
+    for (const entry of this.entries.values()) {
+      const entryCwd = entry.query.workspaceCwd;
+      const candidate = entry.snapshot.page?.sessions.find(
+        (session) =>
+          session.sessionId === sessionId &&
+          (!session.workspaceCwd || session.workspaceCwd === entryCwd),
+      );
+      if (!candidate) continue;
+      const ranked: Ranked = {
+        summary: candidate,
+        healthy: entry.snapshot.error === undefined,
+        commitSeq: entry.lastCommittedSeq ?? 0,
+        updatedAt: entry.snapshot.updatedAt ?? 0,
+      };
+      if (preferredWorkspaceCwd && entryCwd === preferredWorkspaceCwd) {
+        if (outranks(ranked, preferred)) preferred = ranked;
+      } else if (outranks(ranked, fallback)) {
+        fallback = ranked;
+      }
+    }
+    return (preferred ?? fallback)?.summary;
+  }
+
+  subscribeWorkspacePages(
+    workspaceCwd: string,
+    listener: () => void,
+  ): () => void {
+    let listeners = this.workspacePageListeners.get(workspaceCwd);
+    if (!listeners) {
+      listeners = new Set();
+      this.workspacePageListeners.set(workspaceCwd, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+      const current = this.workspacePageListeners.get(workspaceCwd);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) {
+        this.workspacePageListeners.delete(workspaceCwd);
+      }
+    };
   }
 
   getEmptySnapshot(): SessionCatalogSnapshot {
@@ -666,26 +741,44 @@ export class SessionCatalogStore {
     sessionId: string,
     patch: Partial<Omit<DaemonSessionSummary, 'sessionId' | 'workspaceCwd'>>,
   ): void {
-    for (const entry of this.entries.values()) {
-      if (entry.query.workspaceCwd !== workspaceCwd || !entry.snapshot.page) {
-        continue;
+    const notifiesSummaryMetadata =
+      'prs' in patch || 'prsUnreadable' in patch || 'displayName' in patch;
+    // Stamp each matching page with its own sequence, visited in the order of
+    // the sequence it already holds. One shared stamp would tie the pages and
+    // let the health tiebreak demote a fresher retained-error page below an
+    // older healthy one; stamping in Map order would instead let insertion
+    // order outrank freshness. Sorting first keeps both outranked by freshness.
+    const matching = [...this.entries.values()]
+      .filter(
+        (entry) =>
+          entry.query.workspaceCwd === workspaceCwd &&
+          entry.snapshot.page?.sessions.some(
+            (session) =>
+              session.workspaceCwd === workspaceCwd &&
+              session.sessionId === sessionId,
+          ),
+      )
+      .sort((a, b) => (a.lastCommittedSeq ?? 0) - (b.lastCommittedSeq ?? 0));
+    let notifiedAny = false;
+    for (const entry of matching) {
+      const page = entry.snapshot.page;
+      if (!page) continue;
+      const sessions = page.sessions.map((session) =>
+        session.workspaceCwd === workspaceCwd && session.sessionId === sessionId
+          ? { ...session, ...patch }
+          : session,
+      );
+      if (notifiesSummaryMetadata) {
+        entry.lastCommittedSeq = ++this.commitSeq;
+        notifiedAny = true;
       }
-      let changed = false;
-      const sessions = entry.snapshot.page.sessions.map((session) => {
-        if (
-          session.workspaceCwd !== workspaceCwd ||
-          session.sessionId !== sessionId
-        ) {
-          return session;
-        }
-        changed = true;
-        return { ...session, ...patch };
-      });
-      if (!changed) continue;
       this.setSnapshot(entry, {
         ...entry.snapshot,
-        page: { ...entry.snapshot.page, sessions },
+        page: { ...page, sessions },
       });
+    }
+    if (notifiedAny) {
+      this.notifyWorkspacePageListeners(workspaceCwd);
     }
   }
 
@@ -992,7 +1085,8 @@ export class SessionCatalogStore {
       if (!changed) continue;
       if (
         activityAdvanced &&
-        entry.query.options.sortBy !== 'lastUserPromptAt'
+        entry.query.options.sortBy !== 'lastUserPromptAt' &&
+        entry.query.options.sortBy !== 'createdAt'
       ) {
         sessions.sort((a, b) =>
           compareSessionsByActivity(
@@ -1195,6 +1289,7 @@ export class SessionCatalogStore {
       entry.acceptedRevision = stagedPage.revision;
       entry.invalidated = false;
       entry.retryAt = undefined;
+      entry.lastCommittedSeq = ++this.commitSeq;
       entry.snapshot = {
         page: this.applyPendingSessionTitlesToPage(
           staged.workspaceCwd,
@@ -1208,6 +1303,9 @@ export class SessionCatalogStore {
     for (const { entry, stagedPage } of entries) {
       for (const subscriber of entry.subscribers) subscriber.listener();
       this.resolveWaiters(entry, entry.snapshot.page ?? stagedPage.page);
+    }
+    if (entries.length > 0) {
+      this.notifyWorkspacePageListeners(staged.workspaceCwd);
     }
     return true;
   }
@@ -1249,6 +1347,7 @@ export class SessionCatalogStore {
     this.liveSessionsByWorkspace.clear();
     this.liveSessionListeners.clear();
     this.liveSessionObservationListeners.clear();
+    this.workspacePageListeners.clear();
     this.entries.clear();
     this.queue.length = 0;
     this.removeVisibilityListener();
@@ -1469,12 +1568,16 @@ export class SessionCatalogStore {
               entry.acceptedRevision = revision;
               entry.invalidated = false;
               entry.retryAt = undefined;
-              this.setSnapshot(entry, {
-                page,
-                loading: false,
-                stale: false,
-                updatedAt: Date.now(),
-              });
+              this.setSnapshot(
+                entry,
+                {
+                  page,
+                  loading: false,
+                  stale: false,
+                  updatedAt: Date.now(),
+                },
+                { notifyWorkspacePages: true },
+              );
               this.resolveWaiters(entry, page);
             }
           },
@@ -1616,14 +1719,28 @@ export class SessionCatalogStore {
   private setSnapshot(
     entry: CatalogEntry,
     snapshot: SessionCatalogSnapshot,
+    options: { notifyWorkspacePages?: boolean } = {},
   ): void {
     const next = this.applyPendingSessionTitles(
       entry.query.workspaceCwd,
       snapshot,
     );
     if (entry.snapshot === next) return;
+    const pageChanged = entry.snapshot.page !== next.page;
+    if (options.notifyWorkspacePages === true && pageChanged) {
+      entry.lastCommittedSeq = ++this.commitSeq;
+    }
     entry.snapshot = next;
     for (const subscriber of entry.subscribers) subscriber.listener();
+    if (options.notifyWorkspacePages === true && pageChanged) {
+      this.notifyWorkspacePageListeners(entry.query.workspaceCwd);
+    }
+  }
+
+  private notifyWorkspacePageListeners(workspaceCwd: string): void {
+    const listeners = this.workspacePageListeners.get(workspaceCwd);
+    if (!listeners || listeners.size === 0) return;
+    for (const listener of [...listeners]) listener();
   }
 
   private applyPendingSessionTitles(
@@ -1855,5 +1972,29 @@ export function peekSessionCatalogDisplayName(
   return getSessionCatalogStore(client).peekSessionDisplayName(
     sessionId,
     workspaceCwd,
+  );
+}
+
+/** Sync read of a cached session summary across workspaces; see `SessionCatalogStore.peekSessionSummary`. */
+export function peekSessionCatalogSummary(
+  client: DaemonClient,
+  sessionId: string | undefined,
+  preferredWorkspaceCwd?: string,
+): DaemonSessionSummary | undefined {
+  if (!sessionId) return undefined;
+  return getSessionCatalogStore(client).peekSessionSummary(
+    sessionId,
+    preferredWorkspaceCwd,
+  );
+}
+
+export function subscribeSessionCatalogWorkspacePages(
+  client: DaemonClient,
+  workspaceCwd: string,
+  listener: () => void,
+): () => void {
+  return getSessionCatalogStore(client).subscribeWorkspacePages(
+    workspaceCwd,
+    listener,
   );
 }

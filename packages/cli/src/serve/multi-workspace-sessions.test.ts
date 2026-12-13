@@ -59,7 +59,7 @@ import {
 } from './workspace-registry.js';
 import type { WorkspaceRuntimeProvenance } from './managed-scratch-workspace.js';
 import type { ConversationWorkspace } from './conversations/conversation-workspace.js';
-import { LIVE_SESSION_SOURCE_PREFIX } from '../runtime/live-session-source.js';
+import { LIVE_SESSION_SOURCE_PREFIX } from '@qwen-code/serve/support/runtime/live-session-source.js';
 import { createSessionOrganizationService } from './session-organization-helpers.js';
 import {
   serializeWorkspaceTranscriptResponseForTesting,
@@ -1368,7 +1368,7 @@ describe('multi-workspace session dispatch', () => {
         workflowsEnabled: false,
       },
     ]);
-    expect(res.body.limits.maxSessionsPerWorkspace).toBe(32);
+    expect(res.body.limits.maxSessionsPerWorkspace).toBe(128);
     expect(res.body.limits.maxTotalSessions).toBeNull();
   });
 
@@ -1812,13 +1812,18 @@ describe('multi-workspace session dispatch', () => {
         unknown: 404,
         untrusted: 403,
         ambiguous: 500,
-        replacing: 404,
+        replacing: 503,
       }[state];
       expect(responses.map((response) => response.status)).toEqual([
         status,
         status,
         status,
       ]);
+      if (state === 'replacing') {
+        for (const response of responses) {
+          expect(response.body.code).toBe('workspace_runtime_unavailable');
+        }
+      }
       for (const bridge of [harness.primaryBridge, harness.secondaryBridge]) {
         expect(bridge.getSessionSources).not.toHaveBeenCalled();
         expect(bridge.upsertSessionSource).not.toHaveBeenCalled();
@@ -3518,7 +3523,7 @@ describe('multi-workspace session dispatch', () => {
         unknown: [404, 'session_not_found'],
         untrusted: [403, 'untrusted_workspace'],
         ambiguous: [500, 'ambiguous_session_owner'],
-        draining: [404, 'session_not_found'],
+        draining: [503, 'workspace_runtime_unavailable'],
         closed: [503, 'workspace_runtime_unavailable'],
       }[state];
       expect([response.status, response.body.code]).toEqual(expected);
@@ -3812,10 +3817,13 @@ describe('multi-workspace session dispatch', () => {
           .send({ path: path.join(SECONDARY_CWD, 'session-a') });
 
         expect(response.status).toBe(
-          { unknown: 404, untrusted: 403, ambiguous: 500, replacing: 404 }[
+          { unknown: 404, untrusted: 403, ambiguous: 500, replacing: 503 }[
             state
           ],
         );
+        if (state === 'replacing') {
+          expect(response.body.code).toBe('workspace_runtime_unavailable');
+        }
         expect(primaryBridge.primaryOnlyMutationCalls).toEqual([]);
         expect(secondaryBridge.primaryOnlyMutationCalls).toEqual([]);
       },
@@ -4493,12 +4501,41 @@ describe('multi-workspace session dispatch', () => {
         title: 'Secondary artifact',
         url: 'https://example.com/secondary',
         retention: 'ephemeral',
+        turnId: 'turn-route-1',
       });
     expect(addArtifact.status).toBe(200);
     expect(addArtifact.body).toMatchObject({
       v: 1,
       sessionId: '22222222-2222-4222-a222-222222222222',
     });
+
+    const listSpy = vi.fn(async () => ({
+      v: 1 as const,
+      sessionId: '22222222-2222-4222-a222-222222222222',
+      artifacts: [],
+      generatedAt: new Date().toISOString(),
+      limits: { maxArtifacts: 200 },
+    }));
+    secondaryBridge.getSessionArtifacts = listSpy;
+    const filteredList = await auth(
+      request(app).get(
+        '/session/22222222-2222-4222-a222-222222222222/artifacts?turnId=turn-route-1&turnIds=turn%2C2&turnIds=turn-route-3',
+      ),
+    ).set('X-Qwen-Client-Id', 'secondary-client');
+    expect(filteredList.status).toBe(200);
+    expect(listSpy).toHaveBeenCalledWith(
+      '22222222-2222-4222-a222-222222222222',
+      { clientId: 'secondary-client' },
+      { turnId: 'turn-route-1', turnIds: ['turn,2', 'turn-route-3'] },
+    );
+
+    const invalidFilter = await auth(
+      request(app).get(
+        '/session/22222222-2222-4222-a222-222222222222/artifacts?turnId=bad%00turn',
+      ),
+    ).set('X-Qwen-Client-Id', 'secondary-client');
+    expect(invalidFilter.status).toBe(400);
+    expect(invalidFilter.body.error.code).toBe('VALIDATION_FAILED');
 
     const removeArtifact = await auth(
       request(app).delete(
@@ -4535,6 +4572,7 @@ describe('multi-workspace session dispatch', () => {
           title: 'Secondary artifact',
           url: 'https://example.com/secondary',
           retention: 'ephemeral',
+          turnId: 'turn-route-1',
         }),
         context: { clientId: 'secondary-client' },
       }),
@@ -5475,7 +5513,7 @@ describe('multi-workspace session dispatch', () => {
               { once: true },
             );
           });
-          return [];
+          return { hits: [], timedOut: false };
         });
       try {
         const { app } = makeHarness();
@@ -7164,13 +7202,17 @@ describe('multi-workspace session dispatch', () => {
         .expect(400);
       expect(filtered.body.code).toBe('invalid_session_live_only_filter');
 
-      const questionSorted = await request(trusted.app)
-        .get(
-          '/workspaces/secondary-id/sessions?liveOnly=1&sortBy=lastUserPromptAt',
-        )
+      await request(trusted.app)
+        .get('/workspaces/secondary-id/sessions?liveOnly=1&sortBy=createdAt')
         .set('Host', host())
-        .expect(400);
-      expect(questionSorted.body.code).toBe('invalid_session_live_only_filter');
+        .expect(200);
+      for (const sortBy of ['lastUserPromptAt', 'recencyAt']) {
+        const sorted = await request(trusted.app)
+          .get(`/workspaces/secondary-id/sessions?liveOnly=1&sortBy=${sortBy}`)
+          .set('Host', host())
+          .expect(400);
+        expect(sorted.body.code).toBe('invalid_session_live_only_filter');
+      }
 
       const invalid = await request(trusted.app)
         .get('/workspaces/secondary-id/sessions?liveOnly=0')

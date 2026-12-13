@@ -860,7 +860,10 @@ export async function commitWorkspaceInstallDeclaration(params: {
   }
   let snapshot = params.snapshot;
   try {
-    snapshot = await extensionStore.markDeclarationOwned(identity);
+    snapshot = await extensionStore.markDeclarationOwned(
+      identity,
+      workspacePath,
+    );
     snapshot = await extensionStore.clearWorkspaceActivation(
       identity,
       workspacePath,
@@ -899,6 +902,9 @@ export async function adoptDeclaredWorkspaceSlots<
     const policy = current.extensions[id];
     const loaded = loadedById.get(id);
     if (!policy?.versionSlot || !loaded) continue;
+    // A declaration whose resolved id belongs to a differently named artifact
+    // must not be adopted: sync rejects it with an integrity mismatch.
+    if (loaded.name.toLowerCase() !== name.toLowerCase()) continue;
     const hasWorkspaceBinding = Object.hasOwn(
       policy.workspaceOverrides,
       workspace,
@@ -908,7 +914,10 @@ export async function adoptDeclaredWorkspaceSlots<
         // A copied declaration needs cross-workspace prune protection even
         // before the user explicitly runs sync.
         if (!policy.declarationOwned) {
-          current = await params.extensionStore.markDeclarationOwned(loaded);
+          current = await params.extensionStore.markDeclarationOwned(
+            loaded,
+            params.workspacePath,
+          );
         }
         // A turn lease can block the install-time cleanup, leaving the
         // temporary workspace activation behind. Clear it on a later refresh
@@ -983,7 +992,10 @@ export async function syncWorkspaceManifestDeclarations<
     name: string,
     metadata: ExtensionInstallMetadata,
   ) => string;
-  install: (metadata: ExtensionInstallMetadata) => Promise<TExtension>;
+  install: (
+    metadata: ExtensionInstallMetadata,
+    validateIdentity: (identity: ExtensionIdentity) => void,
+  ) => Promise<TExtension>;
   extractCommittedWarnings: (error: unknown) =>
     | {
         identity: ExtensionIdentity;
@@ -1041,24 +1053,43 @@ export async function syncWorkspaceManifestDeclarations<
     const expectedId = params.resolveExpectedId(name, metadata);
     let extension = loadedById.get(expectedId);
     if (extension) {
+      if (extension.name.toLowerCase() !== name.toLowerCase()) {
+        mismatch ??= new Error(
+          `Integrity mismatch for "${name}": declared version "${declaration.versionKey}" resolved to extension "${extension.name}".`,
+        );
+        continue;
+      }
       alreadyPresent.push(name);
     } else {
+      const integrityError = new Error(
+        `Integrity mismatch for "${name}": declared version "${declaration.versionKey}" resolved to a different artifact.`,
+      );
+      const matchesDeclaration = (identity: ExtensionIdentity) =>
+        identity.id === expectedId &&
+        identity.name.toLowerCase() === name.toLowerCase();
       try {
-        extension = await params.install({
-          ...metadata,
-          versionKey: undefined,
-        });
+        extension = await params.install(
+          { ...metadata, versionKey: undefined },
+          (identity) => {
+            if (!matchesDeclaration(identity)) throw integrityError;
+          },
+        );
       } catch (error) {
-        const committed = params.extractCommittedWarnings(error);
-        if (!committed) throw error;
-        if (committed.identity.id !== expectedId) {
-          await rollbackMismatchedInstall(committed.identity);
-          mismatch ??= new Error(
-            `Integrity mismatch for "${name}": declared version "${declaration.versionKey}" resolved to a different artifact.`,
-          );
+        if (error === integrityError) {
+          mismatch ??= integrityError;
           continue;
         }
-        await params.extensionStore.markDeclarationOwned(committed.identity);
+        const committed = params.extractCommittedWarnings(error);
+        if (!committed) throw error;
+        if (!matchesDeclaration(committed.identity)) {
+          await rollbackMismatchedInstall(committed.identity);
+          mismatch ??= integrityError;
+          continue;
+        }
+        await params.extensionStore.markDeclarationOwned(
+          committed.identity,
+          cwd,
+        );
         await params.extensionStore.clearWorkspaceActivation(
           committed.identity,
           cwd,
@@ -1070,16 +1101,14 @@ export async function syncWorkspaceManifestDeclarations<
         if (committedExtension) installed.push(committedExtension);
         continue;
       }
-      if (extension.id !== expectedId) {
+      if (!matchesDeclaration(extension)) {
         await rollbackMismatchedInstall(extension);
-        mismatch ??= new Error(
-          `Integrity mismatch for "${name}": declared version "${declaration.versionKey}" resolved to a different artifact.`,
-        );
+        mismatch ??= integrityError;
         continue;
       }
       installed.push(extension);
     }
-    await params.extensionStore.markDeclarationOwned(extension);
+    await params.extensionStore.markDeclarationOwned(extension, cwd);
     await params.extensionStore.clearWorkspaceActivation(extension, cwd);
   }
   if (mismatch) throw mismatch;

@@ -107,6 +107,7 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     'no question-time sorting in Managed',
   ),
   session_recency_sort: LEGACY_ONLY('no turn-recency sorting in Managed'),
+  session_created_at_sort: LEGACY_ONLY('no creation-time sorting in Managed'),
   session_catalog_batch: LEGACY_ONLY('no batched catalog route in Managed'),
   session_info: LEGACY_ONLY('aggregate counts are a legacy disk scan'),
   session_source_metadata: NO_MANAGED_EQUIVALENT(
@@ -158,6 +159,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   ),
   session_cancel: { standing: 'managed', evidence: 'surface:TURN_CANCEL' },
   session_events: { standing: 'managed', evidence: 'surface:TAIL_EVENTS' },
+  session_events_multiplex: LEGACY_ONLY(
+    'multiplexed REST SSE stream for local daemon HTTP/1.1 clients',
+  ),
   session_artifacts: { standing: 'managed', evidence: 'surface:ARTIFACT_LIST' },
   session_artifacts_persistence: {
     standing: 'managed',
@@ -465,6 +469,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     standing: 'managed',
     evidence: 'surface:SIDE_QUERY_CREATE',
   },
+  session_title_suggestion: NO_MANAGED_EQUIVALENT(
+    'no Managed session title suggestion route',
+  ),
   session_mod_rows: NO_MANAGED_EQUIVALENT('no Managed Mod row route'),
   session_generation: NO_MANAGED_EQUIVALENT(
     'no Managed stateless generation route',
@@ -678,6 +685,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     evidence:
       'surface:SESSION_TERMINAL_TICKET,docs:docs/design/2026-11-10-managed-web-terminal.md',
   },
+  session_search_stream: LEGACY_ONLY(
+    'scans the legacy daemon local chats dir; Managed has no local transcript store to search',
+  ),
 };
 
 export interface CapabilityParityMatrix {
@@ -727,9 +737,14 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'AUTOMATION_UPDATE',
   'CHANNEL_DELIVERY_LIST',
   'RUNTIME_NODE_LIST',
-  // Loopback operator registration has no client capability.
+  // Loopback operator registration and instruction maintenance have no client
+  // capability.
   'EXTERNAL_STORAGE_REGISTER',
   'EXTERNAL_WORKSPACE_MATERIALIZE',
+  'DEFAULT_USER_INSTRUCTIONS_GET',
+  'DEFAULT_USER_INSTRUCTIONS_SET',
+  'OPERATOR_WORKSPACE_INSTRUCTIONS_GET',
+  'WORKSPACE_INSTRUCTIONS_SYNC',
   // Internal relay MCP leg the Hosted Harness connects back to, behind the
   // relay credential, never a client capability.
   'INTERNAL_CLIENT_FILES_MCP',
@@ -808,6 +823,8 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
  * `SESSION_RECOVERY_QUERY` reads a Session's recovery state and
  * `SESSION_RECOVERY_RECHECK` re-runs its recovery checks.
  * Personal MemoryStore create/list differs from Workspace memory-file CRUD.
+ * Workspace and user instructions are stored records pinned per Session, not
+ * the daemon's QWEN.md files.
  */
 export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'CLIENT_FILES_REGISTER',
@@ -839,6 +856,10 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'SIDE_QUERY_CONTEXT',
   'SIDE_QUERY_GET',
   'SIDE_QUERY_LIST',
+  'USER_INSTRUCTIONS_GET',
+  'USER_INSTRUCTIONS_SET',
+  'WORKSPACE_INSTRUCTIONS_GET',
+  'WORKSPACE_INSTRUCTIONS_SET',
 ];
 
 /**

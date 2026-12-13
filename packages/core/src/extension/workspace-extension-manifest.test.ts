@@ -9,7 +9,7 @@ import * as fsSync from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import lockfile from 'proper-lockfile';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { QWEN_DIR } from '../utils/paths.js';
 import {
   ExtensionStore,
@@ -77,7 +77,12 @@ async function createLocalSource(
   return dir;
 }
 
+beforeEach(() => {
+  vi.stubEnv('QWEN_CODE_FORCE_FILE_STORAGE', 'true');
+});
+
 afterEach(async () => {
+  vi.unstubAllEnvs();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
     await fs.rm(dir, { recursive: true, force: true });
@@ -1219,10 +1224,9 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     const policies = Object.values(
       (await mgrWorktree.getExtensionStoreSnapshot()).extensions,
     );
-    // Roll back the mismatched install, but still sync later declarations.
-    const tampered = policies.find(({ name }) => name === 'bar');
-    expect(tampered?.workspaceOverrides).toEqual({});
-    expect(tampered?.declarationOwned).toBeUndefined();
+    // The tampered `bar` artifact fails identity validation before commit, so
+    // no policy is written; the later `baz` declaration still syncs.
+    expect(policies.find(({ name }) => name === 'bar')).toBeUndefined();
     expect(policies.find(({ name }) => name === 'baz')?.declarationOwned).toBe(
       true,
     );
