@@ -13408,7 +13408,7 @@ export function createSessionControlPlane(
           }
         } finally {
           entry.branchSourceCapacityHoldCount--;
-          sessionStatsCache.invalidate(entry);
+          statusCache.invalidateContextAndStats(entry.events);
           void maybeCloseIdleSession(entry, 'side_request_settled');
         }
       });
