@@ -21,7 +21,7 @@ import type {
 } from '@google/genai';
 import { GenerateContentResponse } from '../genai-compat.js';
 import type OpenAI from 'openai';
-import { context, type Context, type Span } from '@opentelemetry/api';
+import { context, type Span } from '@opentelemetry/api';
 import {
   ApiRequestEvent,
   ApiResponseEvent,
@@ -75,6 +75,10 @@ import {
 import { hasUserVisibleContent } from './streamContentDetection.js';
 import { observeRequestDispatch } from './request-dispatch.js';
 import {
+  bindAsyncGeneratorToContext,
+  withStreamContext,
+} from './stream-context.js';
+import {
   retryContext,
   type RetryAttemptContext,
 } from '../../utils/retryContext.js';
@@ -111,34 +115,6 @@ function snapshotRetryMetadata(): {
     attempt: ctx?.attempt ?? 1,
     requestSetupMs: ctx?.requestSetupMs,
     retryTotalDelayMs: ctx?.retryTotalDelayMs,
-  };
-}
-
-function withStreamContext<T>(scopedContext: Context, run: () => T): T {
-  // Dispatch timing is settled before iteration. Clear the consumer's
-  // observer so later retries stay scoped to this stream.
-  return context.with(scopedContext, () =>
-    observeRequestDispatch(undefined, run),
-  );
-}
-
-function bindAsyncGeneratorToContext<TYield, TReturn, TNext>(
-  stream: AsyncGenerator<TYield, TReturn, TNext>,
-  scopedContext: Context,
-): AsyncGenerator<TYield, TReturn, TNext> {
-  // An async generator starts executing on next(), after context.with() around
-  // its construction has already returned. Bind every protocol operation so
-  // provider iteration and wrapper-side telemetry retain the request context.
-  return {
-    next: (...args: [] | [TNext]) =>
-      withStreamContext(scopedContext, () => stream.next(...args)),
-    return: (value: TReturn | PromiseLike<TReturn>) =>
-      withStreamContext(scopedContext, () => stream.return(value)),
-    throw: (error: unknown) =>
-      withStreamContext(scopedContext, () => stream.throw(error)),
-    [Symbol.asyncIterator]() {
-      return this;
-    },
   };
 }
 
