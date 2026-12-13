@@ -2010,6 +2010,47 @@ function canUseModernTypedHelper(
 }
 
 /**
+ * Walks a `prompts/list` or `resources/list` cursor chain. The v2 typed
+ * helpers already aggregate pages, but the raw-request path used by legacy
+ * (2025-era) sessions would otherwise return only the first page.
+ */
+async function collectPages<T>(
+  mcpServerName: string,
+  method: 'prompts/list' | 'resources/list',
+  fetchPage: (
+    cursor: string | undefined,
+  ) => Promise<{ items: T[]; nextCursor?: string }>,
+): Promise<T[]> {
+  const items: T[] = [];
+  const seenCursors = new Set<string>();
+  let cursor: string | undefined;
+  for (let pages = 0; ; pages++) {
+    if (pages >= MCP_MAX_TOOL_LIST_PAGES) {
+      debugLogger.warn(
+        `MCP server '${mcpServerName}' stopped paginating ${method} ` +
+          `after ${MCP_MAX_TOOL_LIST_PAGES} pages.`,
+      );
+      break;
+    }
+    const page = await fetchPage(cursor);
+    items.push(...page.items);
+    const next = page.nextCursor;
+    if (next === undefined) break;
+    // A server that ignores the cursor would otherwise loop here forever.
+    if (seenCursors.has(next)) {
+      debugLogger.warn(
+        `MCP server '${mcpServerName}' repeated cursor '${next}' in ` +
+          `${method}; stopping after ${items.length} entries.`,
+      );
+      break;
+    }
+    seenCursors.add(next);
+    cursor = next;
+  }
+  return items;
+}
+
+/**
  * Pure prompt listing. Asks the MCP server for its prompts and returns
  * enriched `DiscoveredMCPPrompt[]` (with `serverName` + bound `invoke`)
  * WITHOUT registering them anywhere. pool uses this so a single
@@ -2039,10 +2080,16 @@ export async function listMcpPrompts(
       () =>
         canUseModernTypedHelper(mcpClient, 'prompts')
           ? mcpClient.listPrompts()
-          : mcpClient.request(
-              { method: 'prompts/list', params: {} },
-              ListPromptsResultSchema,
-            ),
+          : collectPages(mcpServerName, 'prompts/list', async (cursor) => {
+              const page = await mcpClient.request(
+                {
+                  method: 'prompts/list',
+                  params: cursor === undefined ? {} : { cursor },
+                },
+                ListPromptsResultSchema,
+              );
+              return { items: page.prompts, nextCursor: page.nextCursor };
+            }).then((prompts) => ({ prompts })),
       `${mcpServerName}/prompts/list`,
     );
 
@@ -2147,7 +2194,7 @@ export async function invokeMcpPrompt(
  * not found`, swallowed below.
  *
  * When the capability is declared, the v2 helper also aggregates cursor
- * pagination. Legacy sessions preserve the existing first-page behavior.
+ * pagination; other sessions walk the cursor chain in `collectPages`.
  */
 export async function listMcpResources(
   mcpServerName: string,
@@ -2158,10 +2205,16 @@ export async function listMcpResources(
       () =>
         canUseModernTypedHelper(mcpClient, 'resources')
           ? mcpClient.listResources()
-          : mcpClient.request(
-              { method: 'resources/list', params: {} },
-              ListResourcesResultSchema,
-            ),
+          : collectPages(mcpServerName, 'resources/list', async (cursor) => {
+              const page = await mcpClient.request(
+                {
+                  method: 'resources/list',
+                  params: cursor === undefined ? {} : { cursor },
+                },
+                ListResourcesResultSchema,
+              );
+              return { items: page.resources, nextCursor: page.nextCursor };
+            }).then((resources) => ({ resources })),
       `${mcpServerName}/resources/list`,
     );
 

@@ -2289,6 +2289,32 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       expect(result[1].name).toBe('farewell');
     });
 
+    it('follows nextCursor across prompts/list pages on a legacy session', async () => {
+      const request = vi
+        .fn()
+        .mockResolvedValueOnce({ prompts: [{ name: 'a' }], nextCursor: '' })
+        .mockResolvedValueOnce({ prompts: [{ name: 'b' }], nextCursor: 'p3' })
+        .mockResolvedValueOnce({ prompts: [{ name: 'c' }] });
+      const mockClient = listClient(PROMPTS(), request);
+      const result = await listMcpPrompts('paged', mockClient);
+      expect(result.map((p) => p.name)).toEqual(['a', 'b', 'c']);
+      expect(request.mock.calls.map(([req]) => req.params)).toEqual([
+        {},
+        { cursor: '' },
+        { cursor: 'p3' },
+      ]);
+    });
+
+    it('stops listing prompts when the server repeats a cursor', async () => {
+      const request = vi
+        .fn()
+        .mockResolvedValue({ prompts: [{ name: 'a' }], nextCursor: 'same' });
+      const mockClient = listClient(PROMPTS(), request);
+      const result = await listMcpPrompts('looping', mockClient);
+      expect(result.map((p) => p.name)).toEqual(['a', 'a']);
+      expect(request).toHaveBeenCalledTimes(2);
+    });
+
     it('attempts prompts/list even when the prompts capability is undeclared (lenient)', async () => {
       // Regression guard: the v2 typed helper returns [] WITHOUT a request
       // when `capabilities.prompts` is absent. Modern under-declared servers
@@ -2402,6 +2428,31 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
   describe('listMcpResources', () => {
     const RESOURCES = () => ({ resources: {} });
     const fileA = () => ({ uri: 'file:///a.txt', name: 'a' });
+
+    it('follows nextCursor across resources/list pages on a legacy session', async () => {
+      const request = vi
+        .fn()
+        .mockResolvedValueOnce({ resources: [fileA()], nextCursor: 'r2' })
+        .mockResolvedValueOnce({
+          resources: [{ uri: 'file:///b.txt', name: 'b' }],
+        });
+      const mockClient = listClient(RESOURCES(), request);
+      const result = await listMcpResources('paged', mockClient);
+      expect(result.map((r) => r.name)).toEqual(['a', 'b']);
+      expect(request.mock.calls[1][0].params).toEqual({ cursor: 'r2' });
+    });
+
+    it('stops listing resources after the page limit', async () => {
+      let n = 0;
+      const request = vi.fn().mockImplementation(async () => ({
+        resources: [],
+        nextCursor: `c${n++}`,
+      }));
+      const mockClient = listClient(RESOURCES(), request);
+      const result = await listMcpResources('endless', mockClient);
+      expect(result).toEqual([]);
+      expect(request).toHaveBeenCalledTimes(MCP_MAX_TOOL_LIST_PAGES);
+    });
 
     it('returns enriched DiscoveredMCPResource[] with serverName', async () => {
       const mockClient = listClient(
