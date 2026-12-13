@@ -77,40 +77,16 @@ interface SessionSnapshot {
   base?: Ratings;
 }
 const prunedSessions = new Map<string, SessionSnapshot>();
-let revision = 0;
-const editRevisions = new Map<
-  string,
-  { initial: number; turns: Map<string, number> }
->();
 
-// A new generation belongs only to the session that entered the cache.
-// Untouched turns share that generation until an actual edit changes them.
-function sessionRevisions(sessionId: string) {
-  const entry = editRevisions.get(sessionId) ?? {
-    initial: ++revision,
-    turns: new Map<string, number>(),
-  };
-  setBoundedMapEntry(
-    editRevisions,
-    sessionId,
-    entry,
-    MAX_ASSISTANT_FEEDBACK_SESSIONS * 2,
-  );
-  return entry;
+function updateStorageListener(): void {
+  if (prunedSessions.size)
+    window.addEventListener('storage', onFeedbackStorage);
+  else window.removeEventListener('storage', onFeedbackStorage);
 }
 
 export function resetAssistantFeedbackCacheForTests(): void {
   prunedSessions.clear();
-  editRevisions.clear();
-  window.removeEventListener('storage', onFeedbackStorage);
-}
-
-export function readAssistantFeedbackEditRevision(
-  sessionId: string,
-  turnId: string,
-): number {
-  const entry = sessionRevisions(sessionId);
-  return entry.turns.get(turnId) ?? entry.initial;
+  updateStorageListener();
 }
 
 /** Replay only local changes whose baseline another tab has not replaced. */
@@ -124,21 +100,18 @@ export function readPrunedAssistantFeedbackSession(
   // A refilled session supersedes eviction history. For a failed write,
   // missing storage can mean that a different tab cleared the last mark.
   if (!base) return latest ?? intended;
-  const merged = { ...latest };
+  let merged: Ratings | undefined;
   for (const turn of new Set([
     ...Object.keys(base),
     ...Object.keys(intended),
   ])) {
     const rating = intended[turn];
     if (rating === base[turn] || latest?.[turn] !== base[turn]) continue;
+    merged ??= { ...latest };
     if (rating === undefined) delete merged[turn];
     else merged[turn] = rating;
   }
-  return merged;
-}
-
-export function forgetAssistantFeedbackSessionPruned(sessionId: string): void {
-  prunedSessions.delete(sessionId);
+  return merged ?? latest;
 }
 
 /** Characters of the turn's prompt forwarded to the host. */
@@ -221,39 +194,34 @@ function keepMostRecentSessions(
   return kept;
 }
 
-function recordEditRevisions(
-  edited: ReadonlyArray<{ sessionId: string; turnId: string }>,
-  intended: AssistantFeedbackStore,
-  kept: AssistantFeedbackStore,
-): void {
-  for (const { sessionId, turnId } of edited) {
-    // Capacity eviction retains the revision for the snapshot restored later.
-    if (intended[sessionId] && !kept[sessionId]) continue;
-    sessionRevisions(sessionId).turns.set(turnId, ++revision);
-  }
-}
-
 // Comparing just the final value misses a clear followed by a new rating
 // with the same value. Retire only the affected turns of a failed write.
 function onFeedbackStorage(event: StorageEvent): void {
   if (event.key !== ASSISTANT_FEEDBACK_STORAGE_KEY && event.key !== null)
     return;
   if (event.storageArea && event.storageArea !== window.localStorage) return;
+  if (event.key === null || event.newValue === null) {
+    prunedSessions.clear();
+    updateStorageListener();
+    return;
+  }
   const before = parseFeedbackStore(event.oldValue);
   const after = parseFeedbackStore(event.newValue);
   for (const [id, snapshot] of prunedSessions) {
-    if (!snapshot.base) continue;
+    if (!snapshot.base) {
+      if (after[id]) prunedSessions.delete(id);
+      continue;
+    }
     for (const turn of Object.keys({
       ...snapshot.base,
       ...snapshot.intended,
     })) {
-      if (event.key !== null && before[id]?.[turn] === after[id]?.[turn])
-        continue;
+      if (before[id]?.[turn] === after[id]?.[turn]) continue;
       delete snapshot.base[turn];
       delete snapshot.intended[turn];
-      sessionRevisions(id).turns.set(turn, ++revision);
     }
   }
+  updateStorageListener();
 }
 
 function discardEvictionSnapshots(): AssistantFeedbackStore {
@@ -262,6 +230,7 @@ function discardEvictionSnapshots(): AssistantFeedbackStore {
   for (const [id, snapshot] of prunedSessions) {
     if (!snapshot.base) prunedSessions.delete(id);
   }
+  updateStorageListener();
   return {};
 }
 
@@ -316,17 +285,39 @@ function parseFeedbackStore(raw: string | null): AssistantFeedbackStore {
   return store;
 }
 
-/**
- * Persists `store`. `edited` names the turns this write actually edits, so a
- * restore of an evicted session does not advance the revisions of the turns
- * it merely re-inserts and retire other panes' still-valid queued edits.
- */
+// All panes share one retry state. Start with fresh storage, replay failed
+// edits once, and apply the new click last. Only reopen an evicted session
+// when it is itself being edited.
+export function saveAssistantFeedbackRating(
+  sessionId: string,
+  turnId: string,
+  rating: AssistantFeedbackRating | null,
+): AssistantFeedbackStore | undefined {
+  const previous = readAssistantFeedbackStore();
+  const merged = { ...previous };
+  const touched = new Set<string>();
+  for (const [id, snapshot] of prunedSessions) {
+    if (id !== sessionId && !snapshot.base) continue;
+    const ratings = readPrunedAssistantFeedbackSession(id, previous[id]);
+    if (id !== sessionId) touched.add(id);
+    if (ratings === previous[id]) continue;
+    // A replayed edit is newer than untouched sessions already on disk.
+    delete merged[id];
+    if (ratings && Object.keys(ratings).length) merged[id] = ratings;
+  }
+  touched.add(sessionId);
+  const next = setAssistantFeedbackRating(merged, sessionId, turnId, rating);
+  return writeAssistantFeedbackStore(next, touched, previous)
+    ? next
+    : undefined;
+}
+
 export function writeAssistantFeedbackStore(
   store: AssistantFeedbackStore,
-  edited: ReadonlyArray<{ sessionId: string; turnId: string }> = [],
+  touched: ReadonlySet<string> = new Set(),
+  previous = readAssistantFeedbackStore(),
 ): boolean {
   if (typeof window === 'undefined') return false;
-  const previous = readAssistantFeedbackStore();
   const kept = keepMostRecentSessions(store);
   let persisted = false;
   try {
@@ -340,16 +331,16 @@ export function writeAssistantFeedbackStore(
     // happened; the mark still shows for this page.
     console.warn('[web-shell] failed to persist assistant feedback:', error);
   }
-  // Revisions only advance for persisted edits; a failed write leaves disk
-  // unchanged, so bumping them would retire other panes' queued edits.
-  if (persisted) recordEditRevisions(edited, store, kept);
   // Snapshots must track the intended state of every session whose content is
   // not on disk after this attempt — a session evicted at the cap, or one a
   // failed write left on disk with stale content (a cleared rating a sibling
   // pane would otherwise re-insert).
   const onDisk = persisted ? kept : previous;
-  const touched = new Set(edited.map((edit) => edit.sessionId));
+  // Retire the retries consumed by this edit before adding new snapshots.
+  // Repeated failures keep their edit order even when storage is at capacity.
+  for (const id of touched) prunedSessions.delete(id);
   for (const sessionId of new Set([
+    ...touched,
     ...Object.keys(previous),
     ...Object.keys(store),
   ])) {
@@ -357,7 +348,7 @@ export function writeAssistantFeedbackStore(
     const landed = onDisk[sessionId];
     if (JSON.stringify(landed ?? {}) !== JSON.stringify(intended)) {
       // Evicting a stale disk copy must not undo a sibling's failed clear.
-      const pending = !touched.has(sessionId) && prunedSessions.get(sessionId);
+      const pending = prunedSessions.get(sessionId);
       if (pending && !persisted) continue;
       const ratings = pending
         ? readPrunedAssistantFeedbackSession(sessionId, previous[sessionId])
@@ -371,15 +362,9 @@ export function writeAssistantFeedbackStore(
         },
         MAX_ASSISTANT_FEEDBACK_SESSIONS,
       );
-    } else if (touched.has(sessionId)) {
-      // Only this write's own sessions may forget a snapshot on landing; an
-      // unrelated pane's write must not drop another session's unlanded edit.
-      prunedSessions.delete(sessionId);
     }
   }
-  if (!persisted) window.addEventListener('storage', onFeedbackStorage);
-  else if (!prunedSessions.size)
-    window.removeEventListener('storage', onFeedbackStorage);
+  updateStorageListener();
   return persisted;
 }
 

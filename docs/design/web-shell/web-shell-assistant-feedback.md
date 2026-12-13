@@ -88,10 +88,15 @@ view.
   id. See "Turn identity" below for why that is the only value that survives a
   reload, and what happens when a turn has none.
 - Local storage keeps the last `MAX_ASSISTANT_FEEDBACK_SESSIONS` (10) edited
-  sessions. The page also keeps up to ten snapshots of evicted sessions or
-  failed writes. Editing that session again can restore its marks. Newer edits
-  from another tab take precedence for the turns they changed. Reloading the
-  page discards these snapshots.
+  sessions. All panes on the page share a cache of up to ten sessions.
+  - If storage evicts a session, editing it again can restore its marks.
+    A replacement session in storage supersedes the whole eviction snapshot,
+    including marks omitted from the replacement.
+  - If a write fails, the next edit retries only the changes whose stored
+    values still match their original values. An edit in another tab retires
+    the retry for that turn. A new local click takes precedence over a retry.
+  - Clearing storage or removing the feedback key in another tab invalidates
+    both kinds of snapshots. Reloading the page also drops the cache.
 - Clearing the last mark of a session removes that session's entry.
 
 Storage is best effort. A private or embedded context can refuse `localStorage`
@@ -222,8 +227,8 @@ marks on answers that still show Copy.
 | --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | `packages/web-shell/client/adapters/messageTypes.ts`                        | Declares `promptId` on rendered messages.                                                                                          |
 | `packages/web-shell/client/adapters/transcriptToMessages.ts`                | Pass that copies the id from the contributing blocks onto the messages built from them.                                            |
-| `packages/web-shell/client/utils/assistantFeedback.ts`                      | Store shape, pruning, tolerant read, best-effort write, the offer predicate, the prompt summary, and the host notification helper. |
-| `packages/web-shell/client/hooks/useAssistantFeedback.ts`                   | Owns the marks for one session and persists them.                                                                                  |
+| `packages/web-shell/client/utils/assistantFeedback.ts`                      | Saves marks, shares retries, handles eviction and cross-tab updates, checks eligibility, summarizes prompts and notifies the host. |
+| `packages/web-shell/client/hooks/useAssistantFeedback.ts`                   | Shows session marks and submits edits to the shared store. A failed write leaves the local mark visible.                           |
 | `packages/web-shell/client/components/messages/AssistantMessage.tsx`        | Renders the two marks in the answer action row.                                                                                    |
 | `packages/web-shell/client/components/messages/AssistantMessage.module.css` | Direction colour for the marked icon, and the glyph sizing that matches its neighbours.                                            |
 | `packages/web-shell/client/components/MessageItem.tsx`                      | Binds a row to its turn and prompt id.                                                                                             |
@@ -250,7 +255,8 @@ Unit tests:
   mark after a remount, and keeps marks per session. Concurrency cases preserve
   two panes and distinct turns, do not resurrect a clear, retry a failed write
   without dropping another pane's edit, and keep a mounted pane's earlier marks
-  after storage ages its session out.
+  after storage ages its session out. They also cover conflicting failed
+  updates, session replacement, and a cross-tab clear followed by a refill.
 - `components/messages/AssistantMessage.test.tsx`: no marks unless opted in,
   `aria-pressed` projection, the per-direction colour class, pointer-versus-
   keyboard focus handling, click-to-notify payloads, and the localized titles.

@@ -11,11 +11,11 @@ import { createRoot, type Root } from 'react-dom/client';
 import type { WebShellAssistantFeedbackRating } from '../customization';
 import { AssistantMessage } from '../components/messages/AssistantMessage';
 import { I18nProvider } from '../i18n';
-import * as assistantFeedback from '../utils/assistantFeedback';
 import {
   ASSISTANT_FEEDBACK_STORAGE_KEY,
   MAX_ASSISTANT_FEEDBACK_SESSIONS,
   readAssistantFeedbackStore,
+  resetAssistantFeedbackCacheForTests,
   writeAssistantFeedbackStore,
   type AssistantFeedbackStore,
 } from '../utils/assistantFeedback';
@@ -137,6 +137,27 @@ function rateInPane(pane: 'first' | 'second', label: string): void {
   act(() => control!.click());
 }
 
+function failNextWrite() {
+  return vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+    throw new Error('quota exceeded');
+  });
+}
+
+function writeFromAnotherTab(store: AssistantFeedbackStore | null) {
+  const key = ASSISTANT_FEEDBACK_STORAGE_KEY;
+  const oldValue = localStorage.getItem(key);
+  if (store === null) localStorage.clear();
+  else localStorage.setItem(key, JSON.stringify({ v: 1, ...store }));
+  window.dispatchEvent(
+    new StorageEvent('storage', {
+      storageArea: localStorage,
+      key: store === null ? null : key,
+      oldValue: store === null ? null : oldValue,
+      newValue: localStorage.getItem(key),
+    }),
+  );
+}
+
 const button = (title: string) =>
   container.querySelector<HTMLButtonElement>(`button[aria-label="${title}"]`);
 const isLit = (title: string) =>
@@ -148,7 +169,7 @@ const isLitInPane = (pane: 'first' | 'second', title: string) =>
 
 beforeEach(() => {
   window.localStorage.clear();
-  assistantFeedback.resetAssistantFeedbackCacheForTests();
+  resetAssistantFeedbackCacheForTests();
 });
 
 afterEach(() => {
@@ -310,10 +331,7 @@ describe('useAssistantFeedback through the answer footer', () => {
   it('does not overwrite a newer rating with a queued retry', () => {
     mountPair('shared-session', 'shared-session');
     try {
-      vi.spyOn(
-        assistantFeedback,
-        'writeAssistantFeedbackStore',
-      ).mockReturnValueOnce(false);
+      failNextWrite();
       rateInPane('first', 'Satisfied');
       expect(isLitInPane('first', 'Satisfied')).toBe(true);
       act(() => {
@@ -366,9 +384,7 @@ describe('useAssistantFeedback through the answer footer', () => {
         ...stored,
         'session-10': { 'turn-1': 'up' },
       });
-      const write = vi
-        .spyOn(assistantFeedback, 'writeAssistantFeedbackStore')
-        .mockReturnValueOnce(false);
+      const write = failNextWrite();
       rateInPane('first', 'Satisfied');
       expect(write).toHaveBeenCalledOnce();
 
@@ -396,11 +412,7 @@ describe('useAssistantFeedback through the answer footer', () => {
       expect(readAssistantFeedbackStore()['shared-session']).toBeUndefined();
       // A real storage failure, so the write path's own snapshot bookkeeping
       // runs — mocking the write function would skip exactly that code.
-      const setItem = vi
-        .spyOn(Storage.prototype, 'setItem')
-        .mockImplementationOnce(() => {
-          throw new Error('quota exceeded');
-        });
+      const setItem = failNextWrite();
       rateInPane('first', 'Satisfied');
       expect(setItem).toHaveBeenCalledOnce();
 
@@ -424,9 +436,7 @@ describe('useAssistantFeedback through the answer footer', () => {
     (raw) => {
       mountPair('shared-session', 'shared-session');
       try {
-        vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
-          throw new Error('quota exceeded');
-        });
+        failNextWrite();
         rateInPane('first', 'Satisfied');
         if (raw !== null)
           window.localStorage.setItem(ASSISTANT_FEEDBACK_STORAGE_KEY, raw);
@@ -454,9 +464,7 @@ describe('useAssistantFeedback through the answer footer', () => {
       writeAssistantFeedbackStore({ 'shared-session': { z: 'up' } });
       mountPair('shared-session', 'shared-session');
       try {
-        vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
-          throw new Error('quota exceeded');
-        });
+        failNextWrite();
         rateInPane('first', 'Satisfied');
         window.localStorage.setItem(
           ASSISTANT_FEEDBACK_STORAGE_KEY,
@@ -473,35 +481,112 @@ describe('useAssistantFeedback through the answer footer', () => {
     },
   );
 
+  it('keeps the last choice when two panes both fail to save the same turn', () => {
+    mountPair('shared-session', 'shared-session');
+    try {
+      renderPairTurns('shared', 'shared');
+      rateInPane('first', 'Satisfied');
+      failNextWrite();
+      rateInPane('first', 'Not satisfied');
+      failNextWrite();
+      rateInPane('second', 'Satisfied');
+      renderPairTurns('turn-c', 'shared');
+      rateInPane('first', 'Satisfied');
+      expect(readAssistantFeedbackStore()['shared-session']).toEqual({
+        shared: 'up',
+        'turn-c': 'up',
+      });
+    } finally {
+      unmount();
+    }
+  });
+
+  it.each([true, false])(
+    'honors a remote clear even after eviction and an unrelated refill (failed write: %s)',
+    (failed) => {
+      const store = atCapacity({ 'shared-session': { old: 'up' } });
+      writeAssistantFeedbackStore(store);
+      mountPair('shared-session', 'shared-session');
+      try {
+        if (failed) {
+          failNextWrite();
+          rateInPane('first', 'Not satisfied');
+        }
+        writeAssistantFeedbackStore({ ...store, extra: { turn: 'up' } });
+        expect(readAssistantFeedbackStore()['shared-session']).toBeUndefined();
+        writeFromAnotherTab(null);
+        writeFromAnotherTab({ unrelated: { turn: 'down' } });
+        renderPairTurns('turn-c', 'turn-b');
+        rateInPane('first', 'Satisfied');
+        expect(readAssistantFeedbackStore()).toEqual({
+          unrelated: { turn: 'down' },
+          'shared-session': { 'turn-c': 'up' },
+        });
+      } finally {
+        unmount();
+      }
+    },
+  );
+
+  it.each(['clear', 'remove'])(
+    'does not replay a failed mark saved by a sibling after remote %s',
+    (action) => {
+      mountPair('shared-session', 'shared-session');
+      try {
+        failNextWrite();
+        rateInPane('first', 'Not satisfied');
+        rateInPane('second', 'Satisfied');
+        expect(readAssistantFeedbackStore()['shared-session']).toEqual({
+          'turn-a': 'down',
+          'turn-b': 'up',
+        });
+        const remaining =
+          action === 'clear' ? null : { 'turn-b': 'up' as const };
+        writeFromAnotherTab(remaining && { 'shared-session': remaining });
+        renderPairTurns('turn-c', 'turn-b');
+        rateInPane('first', 'Satisfied');
+        expect(readAssistantFeedbackStore()['shared-session']).toEqual({
+          ...remaining,
+          'turn-c': 'up',
+        });
+      } finally {
+        unmount();
+      }
+    },
+  );
+
+  it('retires an eviction snapshot on a remote refill, even if removed again', () => {
+    writeAssistantFeedbackStore({
+      'shared-session': { old: 'up' },
+      ...atCapacity(),
+    });
+    mountPair('shared-session', 'shared-session');
+    try {
+      writeFromAnotherTab({ 'shared-session': { replacement: 'up' } });
+      writeFromAnotherTab({ other: { keep: 'down' } });
+      rateInPane('first', 'Satisfied');
+      expect(readAssistantFeedbackStore()['shared-session']).toEqual({
+        'turn-a': 'up',
+      });
+    } finally {
+      unmount();
+    }
+  });
+
   it.each(['first', 'second'] as const)(
     'retires a failed mark after another tab clears and restores it before the %s pane writes',
     (pane) => {
-      const key = ASSISTANT_FEEDBACK_STORAGE_KEY;
       writeAssistantFeedbackStore({
         'shared-session': { 'turn-a': 'up', keep: 'down' },
       });
       mountPair('shared-session', 'shared-session');
       try {
-        vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
-          throw new Error('quota exceeded');
-        });
+        failNextWrite();
         rateInPane('first', 'Not satisfied');
-        for (const marks of [
-          { keep: 'down' },
-          { keep: 'down', 'turn-a': 'up' },
-        ]) {
-          const oldValue = localStorage.getItem(key);
-          const newValue = JSON.stringify({ v: 1, 'shared-session': marks });
-          localStorage.setItem(key, newValue);
-          window.dispatchEvent(
-            new StorageEvent('storage', {
-              key,
-              oldValue,
-              newValue,
-              storageArea: localStorage,
-            }),
-          );
-        }
+        writeFromAnotherTab({ 'shared-session': { keep: 'down' } });
+        writeFromAnotherTab({
+          'shared-session': { keep: 'down', 'turn-a': 'up' },
+        });
         renderPairTurns('turn-c', 'turn-b');
         rateInPane(pane, 'Satisfied');
         expect(readAssistantFeedbackStore()['shared-session']?.['turn-a']).toBe(
@@ -520,11 +605,7 @@ describe('useAssistantFeedback through the answer footer', () => {
     mountPair('shared-session', 'shared-session');
     try {
       // No cap pressure: the session stays on disk through the failed clear.
-      const setItem = vi
-        .spyOn(Storage.prototype, 'setItem')
-        .mockImplementationOnce(() => {
-          throw new Error('quota exceeded');
-        });
+      const setItem = failNextWrite();
       rateInPane('first', 'Satisfied');
       expect(setItem).toHaveBeenCalledOnce();
 
@@ -542,9 +623,7 @@ describe('useAssistantFeedback through the answer footer', () => {
     writeAssistantFeedbackStore({ other: { turn: 'up' } });
     mountPair('shared-session', 'shared-session');
     try {
-      vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
-        throw new Error('quota exceeded');
-      });
+      failNextWrite();
       rateInPane('first', 'Not satisfied');
       rateInPane('second', 'Not satisfied');
       renderPairTurns('turn-a', 'turn-a');
@@ -568,13 +647,11 @@ describe('useAssistantFeedback through the answer footer', () => {
     writeAssistantFeedbackStore(stored);
     mountPair('shared-session', 'shared-session');
     try {
-      vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
-        throw new Error('quota exceeded');
-      });
+      failNextWrite();
       rateInPane('first', 'Satisfied');
       writeAssistantFeedbackStore(
         { ...readAssistantFeedbackStore(), other: { turn: 'up' } },
-        [{ sessionId: 'other', turnId: 'turn' }],
+        new Set(['other']),
       );
       expect(readAssistantFeedbackStore()['shared-session']).toBeUndefined();
       rateInPane('second', 'Satisfied');
@@ -593,11 +670,7 @@ describe('useAssistantFeedback through the answer footer', () => {
     writeAssistantFeedbackStore(stored);
     mountPair('shared-session', 'shared-session');
     try {
-      const setItem = vi
-        .spyOn(Storage.prototype, 'setItem')
-        .mockImplementationOnce(() => {
-          throw new Error('quota exceeded');
-        });
+      const setItem = failNextWrite();
       rateInPane('first', 'Not satisfied');
       expect(setItem).toHaveBeenCalledOnce();
       writeAssistantFeedbackStore({
@@ -626,9 +699,7 @@ describe('useAssistantFeedback through the answer footer', () => {
     });
     mountPair('shared-session', 'shared-session');
     try {
-      const write = vi
-        .spyOn(assistantFeedback, 'writeAssistantFeedbackStore')
-        .mockReturnValueOnce(false);
+      const write = failNextWrite();
       rateInPane('first', 'Not satisfied');
       expect(write).toHaveBeenCalledOnce();
       const evicting = { ...readAssistantFeedbackStore(), ...atCapacity() };
@@ -649,9 +720,7 @@ describe('useAssistantFeedback through the answer footer', () => {
   it('retires a queued edit superseded by a rating round trip', () => {
     mountPair('shared-session', 'shared-session');
     try {
-      const write = vi
-        .spyOn(assistantFeedback, 'writeAssistantFeedbackStore')
-        .mockReturnValueOnce(false);
+      const write = failNextWrite();
       rateInPane('first', 'Satisfied');
       expect(write).toHaveBeenCalledOnce();
       renderPairTurns('turn-a', 'turn-a');
@@ -673,9 +742,7 @@ describe('useAssistantFeedback through the answer footer', () => {
   it("retries local edits after storage becomes writable without losing another pane's changes", () => {
     mountPair('session-a', 'session-a');
     try {
-      const write = vi
-        .spyOn(assistantFeedback, 'writeAssistantFeedbackStore')
-        .mockReturnValueOnce(false);
+      const write = failNextWrite();
       rateInPane('first', 'Satisfied');
       expect(write).toHaveBeenCalledOnce();
       rateInPane('second', 'Not satisfied');

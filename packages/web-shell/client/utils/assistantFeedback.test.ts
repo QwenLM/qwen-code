@@ -15,7 +15,7 @@ import {
   readAssistantFeedbackStore,
   readPrunedAssistantFeedbackSession,
   resetAssistantFeedbackCacheForTests,
-  readAssistantFeedbackEditRevision,
+  saveAssistantFeedbackRating,
   setAssistantFeedbackRating,
   shouldOfferAssistantFeedback,
   writeAssistantFeedbackStore,
@@ -32,6 +32,12 @@ function storeOf(sessionIds: readonly string[]): AssistantFeedbackStore {
 
 function sessionIds(n: number): string[] {
   return Array.from({ length: n }, (_, index) => `session-${index}`);
+}
+
+function failNextWrite() {
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+    throw new Error('quota');
+  });
 }
 
 beforeEach(() => {
@@ -95,12 +101,8 @@ describe('readAssistantFeedbackStore', () => {
 
   it('replays only failed edits if another tab removed the last stored turn', () => {
     writeAssistantFeedbackStore({ s: { x: 'up' } });
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
-      throw new Error('quota');
-    });
-    writeAssistantFeedbackStore({ s: { x: 'up', y: 'down' } }, [
-      { sessionId: 's', turnId: 'y' },
-    ]);
+    failNextWrite();
+    saveAssistantFeedbackRating('s', 'y', 'down');
     localStorage.clear();
     expect(
       readPrunedAssistantFeedbackSession(
@@ -120,38 +122,60 @@ describe('readAssistantFeedbackStore', () => {
     });
   });
 
-  it('preserves a pending turn revision when a different session expires', () => {
-    for (const id of sessionIds(2 * MAX_ASSISTANT_FEEDBACK_SESSIONS)) {
-      writeAssistantFeedbackStore({ [id]: { x: 'up' } }, [
-        { sessionId: id, turnId: 'x' },
-      ]);
-    }
-    const sessionId = `session-${2 * MAX_ASSISTANT_FEEDBACK_SESSIONS - 1}`;
-    const token = readAssistantFeedbackEditRevision(sessionId, 'pending');
-    writeAssistantFeedbackStore({ other: { x: 'up' } }, [
-      { sessionId: 'other', turnId: 'x' },
-    ]);
-    expect(readAssistantFeedbackEditRevision(sessionId, 'pending')).toBe(token);
+  it('retries failed edits when the next click edits another session', () => {
+    failNextWrite();
+    expect(saveAssistantFeedbackRating('s', 'pending', 'up')).toBeUndefined();
+    saveAssistantFeedbackRating('other', 'new', 'down');
+    expect(readAssistantFeedbackStore()).toEqual({
+      s: { pending: 'up' },
+      other: { new: 'down' },
+    });
   });
 
-  it('bounds snapshots and expires revisions without reviving stale queued turns', () => {
-    const initial = readAssistantFeedbackEditRevision('session-0', 'turn');
-    const save = (sessionId: string) =>
-      writeAssistantFeedbackStore(
-        {
-          ...readAssistantFeedbackStore(),
-          [sessionId]: { turn: 'up' },
-        },
-        [{ sessionId, turnId: 'turn' }],
+  it('counts a retried edit as recent when a new session fills the store', () => {
+    writeAssistantFeedbackStore(
+      storeOf(sessionIds(MAX_ASSISTANT_FEEDBACK_SESSIONS)),
+    );
+    failNextWrite();
+    saveAssistantFeedbackRating('session-0', 'turn-2', 'down');
+    saveAssistantFeedbackRating('new-session', 'turn-1', 'up');
+
+    const stored = readAssistantFeedbackStore();
+    expect(stored['session-0']).toEqual({ 'turn-1': 'up', 'turn-2': 'down' });
+    expect(stored['session-1']).toBeUndefined();
+  });
+
+  it.each([null, ASSISTANT_FEEDBACK_STORAGE_KEY])(
+    'drops a pending first mark when another tab clears storage (key %s)',
+    (key) => {
+      writeAssistantFeedbackStore({ other: { turn: 'up' } });
+      failNextWrite();
+      saveAssistantFeedbackRating('s', 'uncommitted', 'up');
+      const oldValue = localStorage.getItem(ASSISTANT_FEEDBACK_STORAGE_KEY);
+      if (key === null) localStorage.clear();
+      else localStorage.removeItem(key);
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key,
+          oldValue: key === null ? null : oldValue,
+          storageArea: localStorage,
+        }),
       );
-    save('session-0');
-    const first = readAssistantFeedbackEditRevision('session-0', 'turn');
-    for (const id of sessionIds(3 * MAX_ASSISTANT_FEEDBACK_SESSIONS).slice(1))
-      save(id);
+      saveAssistantFeedbackRating('s', 'new', 'down');
+      expect(readAssistantFeedbackStore()).toEqual({ s: { new: 'down' } });
+    },
+  );
+
+  it('bounds eviction snapshots without reviving expired turns', () => {
+    for (const id of sessionIds(2 * MAX_ASSISTANT_FEEDBACK_SESSIONS + 1)) {
+      saveAssistantFeedbackRating(id, 'turn', 'up');
+    }
     expect(readPrunedAssistantFeedbackSession('session-0')).toBeUndefined();
-    const expired = readAssistantFeedbackEditRevision('session-0', 'turn');
-    expect(expired).not.toBe(initial);
-    expect(expired).not.toBe(first);
+    expect(readPrunedAssistantFeedbackSession('session-1')).toEqual({
+      turn: 'up',
+    });
+    saveAssistantFeedbackRating('session-0', 'new', 'down');
+    expect(readAssistantFeedbackStore()['session-0']).toEqual({ new: 'down' });
   });
 
   it('survives a localStorage that refuses to be read', () => {
