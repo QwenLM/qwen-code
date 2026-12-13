@@ -143,6 +143,26 @@ class ManagedToolMeasurementsTest {
         assertThat(summary.toString().getBytes(StandardCharsets.UTF_8).length).isLessThanOrEqualTo(65_536);
     }
 
+    @Test
+    void partialDecrementKeepsBothTimingCountersWhenSamplesRemain() {
+        ObjectNode summary = ManagedActivityDiagnostics.summary(json.createObjectNode(), 1, 1000);
+        ObjectNode first = timedRequest(0, "lookup", 30).put("toolKind", "mcp");
+        ObjectNode second = timedRequest(1, "lookup", 40).put("toolKind", "mcp");
+        ManagedActivityDiagnostics.contribute(summary, null, first);
+        ManagedActivityDiagnostics.contribute(summary, null, second);
+        ObjectNode origin = (ObjectNode) summary.at("/toolBuckets/0/metrics");
+        assertThat(origin.at("/timing/executionDurationMs").asText()).isEqualTo("70");
+        assertThat(origin.at("/timing/executionDurationSamples").asText()).isEqualTo("2");
+        // Resolving serverId moves the first request to a new bucket; the origin
+        // bucket keeps one sample, so both counters must decrement together.
+        ObjectNode resolved = ManagedActivityDiagnostics.merge(first, first.deepCopy().put("serverId", "server"), false);
+        ManagedActivityDiagnostics.contribute(summary, first, resolved);
+        assertThat(origin.at("/timing/executionDurationMs").asText()).isEqualTo("40");
+        assertThat(origin.at("/timing/executionDurationSamples").asText()).isEqualTo("1");
+        assertThat(summary.at("/toolBuckets/1/metrics/timing/executionDurationMs").asText()).isEqualTo("30");
+        assertThat(summary.at("/toolBuckets/1/metrics/timing/executionDurationSamples").asText()).isEqualTo("1");
+    }
+
     private ObjectNode timedRequest(int ordinal, String name, long duration) {
         ObjectNode request = ManagedActivityDiagnostics.request("tenant", "session", "a", ordinal,
                 json.createObjectNode().put("name", name), 1, 1000);

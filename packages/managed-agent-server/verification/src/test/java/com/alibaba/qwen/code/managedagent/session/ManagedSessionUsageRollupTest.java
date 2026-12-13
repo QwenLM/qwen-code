@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.ModelDiagnostics;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.TaskRow;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.TaskTarget;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -168,7 +169,10 @@ class ManagedSessionUsageRollupTest {
         assertThat(stats.at("/coverage/gaps").toString()).contains("counter_overflow");
         assertThat(result.path("availability").asText()).isEqualTo("partial");
         assertThat(stats.path("models").size()).isEqualTo(16);
-        assertThat(stats.path("modelBreakdownOmitted").asBoolean()).isFalse();
+        // Names were dropped (the omitted child and the 17th model), so the
+        // breakdown is incomplete even though named models survive the merge.
+        assertThat(stats.path("modelBreakdownOmitted").asBoolean()).isTrue();
+        assertThat(result.path("coverageReasons").toString()).contains("model_breakdown_truncated");
         assertThat(stats.at("/overflow/tokens/total").asLong()).isEqualTo(16);
         assertThat(stats.path("samplesTruncated").asBoolean()).isTrue();
         assertThat(stats.at("/recent/0/at").asInt()).isEqualTo(2);
@@ -325,6 +329,185 @@ class ManagedSessionUsageRollupTest {
         assertThat(result.path("totalCalls").asText()).isEqualTo("2");
         assertThat(result.path("totalSuccess").asText()).isEqualTo("1");
         assertThat(result.path("totalFail").asText()).isEqualTo("0");
+    }
+
+    @Test
+    void overflowedWrapperWallIsNotDroppedByUnrelatedDescendantSamples() {
+        // Root otherTools has no measured timing; the child's own overflow timing
+        // must not make the rollup drop the root wrapper's known 100ms wall.
+        ObjectNode root = activity();
+        ObjectNode otherTools = (ObjectNode) root.path("otherTools");
+        otherTools.put("requested", 1);
+        ((ObjectNode) otherTools.path("execution")).put("success", 1);
+        ((ObjectNode) otherTools.path("admission")).put("allowed", 1);
+        session("child", 20);
+        tasks("root", link("root", "child", "c", "child_agent", 1, 100L));
+        ObjectNode childActivity = activity();
+        ObjectNode childOther = (ObjectNode) childActivity.path("otherTools");
+        childOther.put("requested", 1);
+        ((ObjectNode) childOther.path("execution")).put("success", 1);
+        childOther.putObject("timing").put("executionDurationMs", "50").put("executionDurationSamples", "1");
+        when(records.findActivityStatistics("t", "child")).thenReturn(childActivity);
+        JsonNode result = tools(root);
+        assertThat(result.path("totalCalls").asText()).isEqualTo("2");
+        assertThat(result.path("totalDurationMs").asText()).isEqualTo("150");
+        assertThat(result.at("/otherTools/timingComplete").asBoolean(true)).isFalse();
+    }
+
+    @Test
+    void overflowedWrapperDurationIsExcludedFromOtherToolsTimingAtTheSource() {
+        ObjectNode summary = ManagedActivityDiagnostics.summary(JSON.createObjectNode(), 1, 1000);
+        summary.put("toolBucketsClosed", true);
+        ObjectNode wrapper = ManagedActivityDiagnostics.request("t", "root", "a", 0,
+                JSON.createObjectNode().put("name", "agent"), 1, 1000).put("toolKind", "hosted");
+        wrapper.set("measurements", measurements(2, 100));
+        ManagedActivityDiagnostics.contribute(summary, null, wrapper);
+        assertThat(summary.at("/otherTools/requested").asInt()).isEqualTo(1);
+        assertThat(summary.path("otherTools").has("timing")).isFalse();
+        ObjectNode mcp = ManagedActivityDiagnostics.request("t", "root", "a", 1,
+                JSON.createObjectNode().put("name", "query"), 1, 1000).put("toolKind", "mcp");
+        mcp.set("measurements", measurements(3, 40));
+        ManagedActivityDiagnostics.contribute(summary, null, mcp);
+        assertThat(summary.at("/otherTools/timing/executionDurationMs").asText()).isEqualTo("40");
+        assertThat(summary.at("/otherTools/timing/executionDurationSamples").asText()).isEqualTo("1");
+    }
+
+    private static ObjectNode measurements(long sequence, long duration) {
+        ObjectNode evidence = JSON.createObjectNode();
+        evidence.putObject("measurements").put("protocol", "managed-tool-measurements/1")
+                .put("executionOutcome", "success").put("executionDurationMs", duration).putNull("file");
+        return com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedToolMeasurements.publicMeasurements(evidence, sequence);
+    }
+
+    @Test
+    void timingFenceOpensWhenFirstDurationArrivesAsReplacement() {
+        ObjectNode summary = activity();
+        ObjectNode before = ManagedActivityDiagnostics.request("t", "root", "assistant", 0,
+                JSON.createObjectNode().put("name", "probe").put("id", "c1"), 1, 0)
+                .put("toolKind", "builtin").put("admission", "allowed").put("execution", "success").put("delivery", "complete");
+        before.putObject("measurements").put("sourceSequence", "1").putNull("executionDurationMs")
+                .put("availability", "partial").putNull("file");
+        ObjectNode after = before.deepCopy();
+        ((ObjectNode) after.path("measurements")).put("executionDurationMs", "50").put("availability", "available");
+        // Defensive contract at the contribute() level: if a replacement ever carries
+        // the first textual duration, the fence must open. The projection reducer
+        // currently freezes measurement evidence, so this guards the reducer contract
+        // rather than a live null-to-measured lifecycle.
+        ManagedActivityDiagnostics.contribute(summary, null, before);
+        assertThat(summary.has("toolTimingStart")).isFalse();
+        ManagedActivityDiagnostics.contribute(summary, before, after);
+        assertThat(summary.path("toolTimingStart").asText()).isEqualTo("1");
+        assertThat(summary.at("/toolBuckets/0/metrics/timing/executionDurationMs").asText()).isEqualTo("50");
+    }
+
+    @Test
+    void modelRollupAttachesAndMergesChildWhenRootSnapshotAbsent() {
+        when(records.findModelDiagnostics("t", "root")).thenReturn(read(null));
+        session("child", 20);
+        tasks("root", link("root", "child", "c", "child_agent", 1, 10L));
+        JsonNode rollup = models();
+        assertThat(rollup.path("availability").asText()).isEqualTo("partial");
+        assertThat(rollup.path("coverageReasons").toString()).contains("root_statistics_unavailable");
+        assertThat(rollup.at("/statistics/totals/tokens/total").asLong()).isEqualTo(20);
+        assertThat(rollup.path("childSessionsIncluded").asInt()).isEqualTo(1);
+    }
+
+    @Test
+    void activityRollupAttachesAndMergesChildWhenRootActivityAbsent() {
+        session("child", 20);
+        tasks("root", link("root", "child", "c", "child_agent", 1, 10L));
+        ObjectNode childActivity = activity();
+        bucket(childActivity, "k", "mcp: q", 5L);
+        when(records.findActivityStatistics("t", "child")).thenReturn(childActivity);
+        JsonNode result = tools(null);
+        assertThat(result.path("availability").asText()).isEqualTo("partial");
+        assertThat(result.path("coverageReasons").toString()).contains("root_activity_unavailable");
+        assertThat(result.path("totalCalls").asText()).isEqualTo("2");
+        assertThat(result.path("totalDurationMs").asText()).isEqualTo("15");
+    }
+
+    @Test
+    void mergedSixtyFourthToolSpillsIntoOtherToolsWithConservedTotals() {
+        ObjectNode root = activity();
+        for (int i = 0; i < 64; i++) {
+            bucket(root, "k" + i, "mcp: t" + i, 1L);
+        }
+        session("child", 20);
+        tasks("root", link("root", "child", "c", "child_agent", 1, 10L));
+        ObjectNode childActivity = activity();
+        bucket(childActivity, "disjoint", "mcp: extra", 7L);
+        when(records.findActivityStatistics("t", "child")).thenReturn(childActivity);
+        JsonNode result = tools(root);
+        assertThat(result.path("tools").size()).isEqualTo(64);
+        assertThat(result.has("otherTools")).isTrue();
+        assertThat(result.at("/otherTools/count").asText()).isEqualTo("2");
+        assertThat(result.at("/otherTools/measuredCount").asText()).isEqualTo("2");
+        // 64 root tools (1ms each) + child tool (7ms) + wrapper wall (10ms).
+        assertThat(result.path("totalDurationMs").asText()).isEqualTo("81");
+    }
+
+    @Test
+    void modelBreakdownTruncationIsReportedEvenWhenModelsSurvive() {
+        ObjectNode rootStats = session("root", 10);
+        for (int i = 0; i < 15; i++) {
+            rootStats.withArray("models").addObject().put("key", "m" + i).put("name", "n").put("nameTruncated", false)
+                    .set("metrics", rootStats.path("totals").deepCopy());
+        }
+        ObjectNode childStats = session("child", 20);
+        childStats.withArray("models").addObject().put("key", "childDistinct").put("name", "n").put("nameTruncated", false)
+                .set("metrics", childStats.path("totals").deepCopy());
+        tasks("root", link("root", "child", "c", "child_agent", 1, 10L));
+        JsonNode rollup = models();
+        assertThat(rollup.at("/statistics/models").size()).isEqualTo(16);
+        assertThat(rollup.at("/statistics/modelBreakdownOmitted").asBoolean()).isTrue();
+        assertThat(rollup.path("coverageReasons").toString()).contains("model_breakdown_truncated");
+        assertThat(rollup.path("availability").asText()).isEqualTo("partial");
+        assertThat(rollup.at("/statistics/totals/tokens/total").asLong()).isEqualTo(30);
+    }
+
+    @Test
+    void reversedTimestampsAddNoDuration() {
+        var projection = new TaskProjection("completed", "done", null, 1L, 50L, 10L);
+        TaskRow reversed = new TaskRow("task_rev", "child_agent", projection, "resource", "child_run", "rev");
+        tasks("root", reversed);
+        JsonNode result = tools(activity());
+        assertThat(result.path("totalDurationMs").asText()).isEqualTo("0");
+        assertThat(result.path("totalAttributedMs").asText()).isEqualTo("0");
+        assertThat(result.at("/tools/0/timingComplete").asBoolean(true)).isFalse();
+    }
+
+    @Test
+    void modelSourcesReportAbsentUnsupportedAndPartialChildrenWithoutClaimingZeroUsage() {
+        var notRecorded = mock(SessionRecord.class);
+        when(notRecorded.sessionId()).thenReturn("nr");
+        when(notRecorded.workspace()).thenReturn(mock(ContextBinding.class));
+        when(sessions.requireReadableSession("t", "a", "nr")).thenReturn(notRecorded);
+        when(records.findModelDiagnostics("t", "nr")).thenReturn(read(null));
+        var unsupported = mock(SessionRecord.class);
+        when(unsupported.sessionId()).thenReturn("us");
+        when(sessions.requireReadableSession("t", "a", "us")).thenReturn(unsupported);
+        when(records.findModelDiagnostics("t", "us")).thenReturn(read(null));
+        ObjectNode gapped = session("gapped", 5);
+        gapped.withObject("/coverage").withArray("gaps").add("missing_usage");
+        tasks("root", link("root", "nr", "a", "child_agent", 1, 10L),
+                link("root", "us", "b", "child_agent", 1, 10L),
+                link("root", "gapped", "c", "workflow", 1, 10L));
+        JsonNode rollup = models();
+        assertThat(source(rollup, "nr").path("availability").asText()).isEqualTo("not_recorded");
+        assertThat(source(rollup, "nr").at("/tokens/total").asLong()).isZero();
+        assertThat(source(rollup, "us").path("availability").asText()).isEqualTo("unsupported");
+        assertThat(source(rollup, "gapped").path("availability").asText()).isEqualTo("partial");
+        assertThat(rollup.path("coverageReasons").toString()).contains("child_statistics_unavailable");
+        assertThat(rollup.at("/statistics/coverage/gaps").toString()).doesNotContain("child_statistics_unavailable");
+    }
+
+    private static JsonNode source(JsonNode rollup, String sessionId) {
+        for (JsonNode candidate : rollup.path("sources")) {
+            if (sessionId.equals(candidate.path("sessionId").asText())) {
+                return candidate;
+            }
+        }
+        throw new AssertionError("no source for " + sessionId);
     }
 
     private static TaskRow terminal(String id, String state) {

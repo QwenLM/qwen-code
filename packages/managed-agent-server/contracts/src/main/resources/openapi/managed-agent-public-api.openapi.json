@@ -8262,7 +8262,7 @@
         }
       ],
       "get": {
-        "description": "Durable model statistics owned by this Session, including Hook and compression calls. Set includeChildren=true for a separate bounded rollup of readable descendants and this Session. Coverage gaps are retained. Passive persisted Session read; never starts a Runtime, Harness or MCP discovery. Requires an authenticated actor and current Session read access.",
+        "description": "Durable model statistics owned by this Session, including Hook and compression calls. Set include_children=true for a separate bounded rollup of readable descendants and this Session. Coverage gaps are retained. Passive persisted Session read; never starts a Runtime, Harness or MCP discovery. Requires an authenticated actor and current Session read access.",
         "x-qwen-implementation-status": "implemented",
         "responses": {
           "200": {
@@ -8303,7 +8303,7 @@
         "operationId": "getSessionDiagnosticModelStatistics",
         "parameters": [
           {
-            "name": "includeChildren",
+            "name": "include_children",
             "in": "query",
             "required": false,
             "schema": { "type": "boolean", "default": false }
@@ -8593,7 +8593,7 @@
         }
       ],
       "get": {
-        "description": "Persisted execution diagnostics since the recorded collection start. Set includeChildren=true for a separate bounded rollup of readable descendants and this Session. No Runtime acquisition or discovery. Requires an authenticated actor and current Session/Workspace read access.",
+        "description": "Persisted execution diagnostics since the recorded collection start. Set include_children=true for a separate bounded rollup of readable descendants and this Session. No Runtime acquisition or discovery. Requires an authenticated actor and current Session/Workspace read access.",
         "x-qwen-implementation-status": "implemented",
         "responses": {
           "200": {
@@ -8634,7 +8634,7 @@
         "operationId": "getSessionActivityStatistics",
         "parameters": [
           {
-            "name": "includeChildren",
+            "name": "include_children",
             "in": "query",
             "required": false,
             "schema": { "type": "boolean", "default": false }
@@ -21226,7 +21226,8 @@
             "maxItems": 20
           },
           "modelBreakdownOmitted": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "True when the model-name breakdown is incomplete. In a persisted self snapshot this means every model name was folded into overflow (models is empty). In a subtree rollup it also covers names dropped by the 16-key merge limit or by a descendant's own omission, even when named models survive; see the model_breakdown_truncated coverage reason. Totals remain exact either way."
           },
           "samplesTruncated": {
             "type": "boolean"

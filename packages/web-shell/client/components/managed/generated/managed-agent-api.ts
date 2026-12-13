@@ -3380,6 +3380,7 @@ export interface components {
                 statusCode: number | null;
                 backoffRetryOrdinal: number;
             }[];
+            /** @description True when the model-name breakdown is incomplete. In a persisted self snapshot this means every model name was folded into overflow (models is empty). In a subtree rollup it also covers names dropped by the 16-key merge limit or by a descendant's own omission, even when named models survive; see the model_breakdown_truncated coverage reason. Totals remain exact either way. */
             modelBreakdownOmitted: boolean;
             samplesTruncated: boolean;
         };

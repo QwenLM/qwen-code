@@ -48,7 +48,7 @@ public class ManagedDiagnosticsController {
 
     @GetMapping("/v1/agents/sessions/{sessionId}/stats")
     public ResponseEntity<JsonNode> statistics(TenantContext tenant, @PathVariable String sessionId,
-            @RequestParam(defaultValue = "false") boolean includeChildren) {
+            @RequestParam(name = "include_children", defaultValue = "false") boolean includeChildren) {
         return noStore(diagnostics.statistics(tenant.tenantId(), tenant.requireActorId(), sessionId, includeChildren));
     }
 
@@ -84,7 +84,7 @@ public class ManagedDiagnosticsController {
 
     @GetMapping("/v1/agents/sessions/{sessionId}/activity-stats")
     public ResponseEntity<JsonNode> activityStatistics(TenantContext tenant, @PathVariable String sessionId,
-            @RequestParam(defaultValue = "false") boolean includeChildren) {
+            @RequestParam(name = "include_children", defaultValue = "false") boolean includeChildren) {
         return noStore(activity.statistics(tenant.tenantId(), tenant.requireActorId(), sessionId, includeChildren));
     }
 

@@ -243,7 +243,11 @@ public final class ManagedActivityDiagnostics {
     }
 
     public static void contribute(ObjectNode summary, JsonNode before, JsonNode after) {
-        if (!summary.has("toolTimingStart") && (before == null || !before.has("measurements"))
+        // The fence opens at the first textual duration, whether it arrives on a
+        // brand-new fact or on a replacement of earlier null-duration evidence.
+        boolean beforeLacksDuration = before == null
+                || !before.path("measurements").path("executionDurationMs").isTextual();
+        if (!summary.has("toolTimingStart") && beforeLacksDuration
                 && after.path("measurements").path("executionDurationMs").isTextual()) {
             summary.set("toolTimingStart", after.path("measurements").get("sourceSequence"));
         }
@@ -286,7 +290,18 @@ public final class ManagedActivityDiagnostics {
                     .add(fact.path("toolName")).toString().getBytes(StandardCharsets.UTF_8));
             String label = fact.path("toolKind").asText() + ": " + fact.path("toolName").asText();
             ObjectNode toolMetrics = bucket(summary, "toolBuckets", "otherTools", key, label, fact, delta);
-            ManagedToolMeasurements.contributeTiming(summary, toolMetrics, fact, delta);
+            // An agent/workflow wrapper's execution duration encloses its child subtree
+            // and is attributed through the rollup's wall time. When its bucket has
+            // overflowed, keep that duration out of otherTools.timing so the rollup does
+            // not consume it as ordinary overflow tool time and then add the wall again.
+            String toolName = fact.path("toolName").asText();
+            String toolKind = fact.path("toolKind").asText();
+            boolean wrapper = ("agent".equals(toolName) || "workflow".equals(toolName))
+                    && ("hosted".equals(toolKind) || "builtin".equals(toolKind));
+            boolean overflowed = toolMetrics == summary.path("otherTools");
+            if (!(wrapper && overflowed)) {
+                ManagedToolMeasurements.contributeTiming(summary, toolMetrics, fact, delta);
+            }
         }
         if (!fact.path("file").isNull()) {
             add((ObjectNode) summary.path("files"), fact, delta);

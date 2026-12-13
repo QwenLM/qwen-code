@@ -2106,7 +2106,7 @@ class ManagedAgentApiContractTest {
             for (boolean includeChildren : List.of(false, true)) {
                 JsonNode read = json(exchange(drift, "get" + operation, 200,
                         get(path, session).header(TENANT, tenant).principal(principal)
-                                .param("includeChildren", Boolean.toString(includeChildren)), null));
+                                .param("include_children", Boolean.toString(includeChildren)), null));
                 JsonNode query = json(exchange(drift, "query" + operation, 200,
                         post(web).header(TENANT, tenant).principal(principal),
                         "{\"sessionId\":\"" + session + "\",\"includeChildren\":" + includeChildren + "}"));
@@ -2116,6 +2116,11 @@ class ManagedAgentApiContractTest {
                     assertThat(read.at("/rollup/scope").asText()).isEqualTo("subtree");
                 }
             }
+            // The published additionalProperties:false contract is enforced by
+            // WebShellDiagnosticStatsRequest.rejectUnknown on both POST routes.
+            exchange(drift, "query" + operation, 400,
+                    post(web).header(TENANT, tenant).principal(principal),
+                    "{\"sessionId\":\"" + session + "\",\"unexpected\":1}");
         }
     }
 

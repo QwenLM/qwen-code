@@ -215,6 +215,8 @@ final class ManagedSessionUsageRollup {
                 ObjectNode entry = models.get(key);
                 if (entry == null && models.size() >= 16) {
                     merge(overflow, model.path("metrics"));
+                    breakdownOmitted = true;
+                    reasons.add("model_breakdown_truncated");
                 } else if (entry == null) {
                     models.put(key, model.deepCopy());
                 } else {
@@ -252,7 +254,7 @@ final class ManagedSessionUsageRollup {
 
         ObjectNode snapshot() {
             ObjectNode result = JSON.objectNode().put("version", 1).put("snapshotRevision", revision).put("observedAt", observedAt)
-                    .put("modelBreakdownOmitted", breakdownOmitted && models.isEmpty())
+                    .put("modelBreakdownOmitted", breakdownOmitted)
                     .put("samplesTruncated", samplesTruncated || recent.size() > 20);
             ManagedModelDiagnostics.GAPS.stream().filter(reasons::contains).forEach(result.putObject("coverage").putArray("gaps")::add);
             result.set("totals", totals);
