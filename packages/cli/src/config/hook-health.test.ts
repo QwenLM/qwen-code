@@ -84,17 +84,20 @@ describe('inspectHookHealth', () => {
     ).toBe('missing_script');
   });
 
-  // win32 path.isAbsolute('/usr/bin/bash') is true and the joined script path
-  // is a drive path, so the POSIX interpreter/script semantics cannot hold there.
-  it.skipIf(process.platform === 'win32')(
-    'probes the script for an absolute interpreter path',
-    () => {
-      const script = path.join(directory, 'absent.sh');
-      expect(inspectHookHealth(command(`/usr/bin/bash ${script}`)).code).toBe(
-        'missing_script',
-      );
-    },
-  );
+  // The interpreter head is a fixture this test controls: a host path such as
+  // /usr/bin/bash does not exist on macOS, where core would report
+  // missing_executable before ever probing the script.
+  it('probes the script for an absolute interpreter path', () => {
+    const interpreter = existingFile('bash');
+    const script = path.join(directory, 'absent.sh');
+    expect(inspectHookHealth(command(`${interpreter} ${script}`)).code).toBe(
+      'missing_script',
+    );
+    fs.rmSync(interpreter);
+    expect(inspectHookHealth(command(`${interpreter} ${script}`)).code).toBe(
+      'missing_executable',
+    );
+  });
 
   it('does not treat a non-interpreter argument as a script', () => {
     const script = path.join(directory, 'absent.sh');

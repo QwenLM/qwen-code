@@ -264,12 +264,19 @@ describe('qwen hooks list', () => {
       },
     });
     expect(() => handleList({})).not.toThrow();
+    expect(state.out.join('\n')).toContain('4 hook(s)');
     state.out = [];
     handleList({ json: true });
-    for (const line of state.out) {
-      const row = JSON.parse(line) as { matcher: unknown };
-      expect(typeof row.matcher).toBe('string');
-    }
+    const rows = state.out.map(
+      (line) => JSON.parse(line) as { matcher: unknown; displayText: string },
+    );
+    expect(rows.map((row) => row.matcher)).toEqual(['Bash', '*', '123', '*']);
+    expect(rows.map((row) => row.displayText)).toEqual([
+      'echo a',
+      'echo b',
+      'echo c',
+      'echo ws',
+    ]);
   });
 
   it('still prints the untrusted footnote for an empty --broken result', () => {

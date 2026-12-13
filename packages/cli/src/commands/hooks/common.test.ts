@@ -10,9 +10,9 @@ import { commandArgument, sanitizeText, terminalSafeJson } from './common.js';
 const keyOf = (value: string) => `v1:PreToolUse:${value}:0123456789abcdef`;
 
 describe('hook command arguments', () => {
-  it('uses Unicode escapes for C1 without taking other Bash escapes away', () => {
+  it('uses octal UTF-8 escapes for C1 without taking other Bash escapes away', () => {
     expect(commandArgument(keyOf("C1\u009b'\\\x7f"), 'bash')).toBe(
-      String.raw`$'v1:PreToolUse:C1\u009b\'\\\x7f:0123456789abcdef'`,
+      String.raw`$'v1:PreToolUse:C1\302\233\'\\\x7f:0123456789abcdef'`,
     );
   });
 
@@ -68,7 +68,9 @@ describe('hook command arguments', () => {
       const character = String.fromCodePoint(separator);
       const key = keyOf(`left${character}right`);
       const bash = commandArgument(key, 'bash')!;
-      expect(bash).toContain(`\\u${separator.toString(16)}`);
+      expect(bash).toContain(
+        separator === 0x2028 ? '\\342\\200\\250' : '\\342\\200\\251',
+      );
       expect(bash).not.toContain(character);
       expect(commandArgument(key, 'powershell')).toContain(
         `$([char]0x${separator.toString(16)})`,
@@ -82,7 +84,7 @@ describe('hook command arguments', () => {
     const key = keyOf('\u202ehook\u202c\u2066');
     expect(sanitizeText('\u202ehook\u202c')).toBe('hook');
     expect(sanitizeText('\x7f')).toBe('');
-    expect(commandArgument(key, 'bash')).toContain('\\u202e');
+    expect(commandArgument(key, 'bash')).toContain('\\342\\200\\256');
     expect(commandArgument(key, 'powershell')).toContain('[char]0x202e');
     expect(commandArgument(key, 'cmd')).toBeNull();
     const json = terminalSafeJson(key);
@@ -99,11 +101,25 @@ describe('hook command arguments', () => {
 
   it('covers both boundaries of the C1 range', () => {
     const argument = commandArgument(keyOf('\u0080\u009f'), 'bash')!;
-    expect(argument).toContain('\\u0080');
-    expect(argument).toContain('\\u009f');
+    expect(argument).toContain('\\302\\200');
+    expect(argument).toContain('\\302\\237');
     expect([...argument].some((char) => char.codePointAt(0)! >= 0x7f)).toBe(
       false,
     );
+  });
+
+  it('treats invisible format controls as controls, not printable text', () => {
+    for (const char of ['\u061c', '\u200c', '\u2060', '\ufeff', '\u{e0001}']) {
+      const key = keyOf(`a${char}b`);
+      const bash = commandArgument(key, 'bash')!;
+      expect(bash).not.toContain(char);
+      expect(bash.startsWith("$'")).toBe(true);
+      expect(commandArgument(key, 'cmd')).toBeNull();
+      const json = terminalSafeJson(key);
+      expect(json).not.toContain(char);
+      expect(JSON.parse(json)).toBe(key);
+    }
+    expect(terminalSafeJson(keyOf('\u{e0001}'))).toContain('\\udb40\\udc01');
   });
 
   it('escapes Unicode smart quotes for PowerShell and fails closed on unsafe cmd quotes/backslashes', () => {

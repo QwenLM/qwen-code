@@ -291,7 +291,7 @@ describe('qwen hooks doctor', () => {
       const report = JSON.parse(state.out[0]!);
       const command = report.findings[0].disableCommand;
       expect(report.findings[0].hookKey).toBe(key);
-      expect(command).toContain('\\u009b');
+      expect(command).toContain('\\302\\233');
       expect(command).toContain("\\'");
       expect(command).toContain('\\\\');
       expect(command).toContain('\\x7f');
@@ -310,12 +310,22 @@ describe('qwen hooks doctor', () => {
         '#!/bin/sh\nprintf "%s\\n" "$@" > "$CAPTURE_FILE"\n',
         { mode: 0o755 },
       );
-      execFileSync('/bin/bash', ['-c', command], {
-        env: { ...process.env, PATH: bin, CAPTURE_FILE: capture },
-      });
-      expect(fs.readFileSync(capture, 'utf8')).toEqual(
-        ['hooks', 'disable', key].join('\n') + '\n',
-      );
+      // A non-UTF-8 locale leaves bash's \uXXXX literal, and bash 3.2 (macOS)
+      // has no \uXXXX at all: the octal UTF-8 form must replay under both.
+      for (const locale of ['C', 'C.UTF-8']) {
+        execFileSync('/bin/bash', ['-c', command], {
+          env: {
+            ...process.env,
+            PATH: bin,
+            CAPTURE_FILE: capture,
+            LC_ALL: locale,
+            LANG: locale,
+          },
+        });
+        expect(fs.readFileSync(capture, 'utf8')).toEqual(
+          ['hooks', 'disable', key].join('\n') + '\n',
+        );
+      }
     },
   );
 

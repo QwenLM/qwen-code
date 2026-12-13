@@ -764,9 +764,76 @@ describe('hook management with real settings files', () => {
     const settings = settingsOf(fixture);
     const target = collectManagedHooks(settings).hooks[0]!;
     const wsBefore = fixture.readWorkspace();
+    // Without the runtime identities a name alias may still disable an
+    // extension or session hook, so only the key form is pruned.
     removeHookFromSettings(settings, target);
+    const userHooks = fixture.readUser()['hooks'] as Record<string, unknown>;
+    expect(userHooks['Stop']).toBeUndefined();
+    expect(userHooks['disabled']).toEqual(['shared-guard']);
+    expect(fixture.readWorkspace()).toEqual(wsBefore);
+  });
+
+  it('prunes an orphaned name alias once the runtime identities are enumerated', () => {
+    const userHook = commandHook('echo my-user-hook', { name: 'shared-guard' });
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('Stop', [userHook]),
+        disabled: ['shared-guard'],
+      },
+    });
+    fixture.writeWorkspace({ hooks: { disabled: ['shared-guard'] } });
+    const settings = settingsOf(fixture);
+    const target = collectManagedHooks(settings).hooks[0]!;
+    const wsBefore = fixture.readWorkspace();
+    removeHookFromSettings(settings, target, undefined, []);
     expect(fixture.readUser()['hooks']).toBeUndefined();
     expect(fixture.readWorkspace()).toEqual(wsBefore);
+  });
+
+  it('keeps a name alias that still disables an extension hook', () => {
+    const userHook = commandHook('echo audit', { name: 'audit' });
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('Stop', [userHook]),
+        disabled: ['audit'],
+      },
+    });
+    const settings = settingsOf(fixture);
+    const target = collectManagedHooks(settings).hooks[0]!;
+    removeHookFromSettings(settings, target, undefined, [
+      { key: 'v1:Stop:*:extension000000', name: 'audit' },
+    ]);
+    const userHooks = fixture.readUser()['hooks'] as Record<string, unknown>;
+    expect(userHooks['Stop']).toBeUndefined();
+    expect(userHooks['disabled']).toEqual(['audit']);
+  });
+
+  it('reads a row state by its own name, never a same-key sibling alias', () => {
+    const userHook = commandHook('npm run lint', { name: 'lint-user' });
+    const wsHook = commandHook('npm run lint', { name: 'lint-ws' });
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('Stop', [userHook]),
+        disabled: ['lint-user'],
+      },
+    });
+    fixture.writeWorkspace({ hooks: hookBlock('Stop', [wsHook]) });
+    const settings = settingsOf(fixture);
+    const { hooks } = collectManagedHooks(settings);
+    const workspaceRow = hooks.find(
+      (hook) => hook.scope === SettingScope.Workspace,
+    )!;
+    const wsBefore = fixture.readWorkspace();
+    expect(workspaceRow.disabledByList).toBe(false);
+    expect(scopesStillDisabling(settings, workspaceRow)).toEqual([]);
+
+    expect(toggleHookDisabled(settings, workspaceRow)).toBe(true);
+    const userHooks = fixture.readUser()['hooks'] as Record<string, unknown>;
+    expect(userHooks['disabled']).toEqual(['lint-user', workspaceRow.key]);
+    expect(fixture.readWorkspace()).toEqual(wsBefore);
+    expect(scopesStillDisabling(settings, workspaceRow)).toEqual([
+      SettingScope.User,
+    ]);
   });
 
   it('protects disabled entries when one hook name equals another hook key', () => {

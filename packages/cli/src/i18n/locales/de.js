@@ -2337,7 +2337,33 @@ export default {
     'Änderungen durch den Auto-Skill-Kurator sind nur in vertrauenswürdigen Arbeitsbereichen verfügbar. Stufen Sie diesen Ordner mit `/trust` als vertrauenswürdig ein und versuchen Sie es erneut.',
   'Kept model as {{model}}': 'Modell als {{model}} beibehalten',
   'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
-    'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]',
+    'Verwendung: /hooks [list | doctor | disable <Ziel|--broken|--all> | enable <Ziel|--all> | remove <Ziel> [--scope <Bereich>]]',
+  'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.':
+    'Es ist kein aktives Hook-System zum Neuladen vorhanden. Änderungen an den Hook-Einstellungen werden nach einem Neustart dieser Sitzung wirksam.',
+  'The all-hooks switch is saved, but its value is read when a session is initialized; restart this session to apply it.':
+    'Der Schalter für alle Hooks wurde gespeichert, aber sein Wert wird beim Initialisieren einer Sitzung gelesen; starte diese Sitzung neu, um ihn anzuwenden.',
+  'Settings could not be read; the previous hooks are still active.':
+    'Die Einstellungen konnten nicht gelesen werden; die vorherigen Hooks sind weiterhin aktiv.',
+  'System settings could not be read ({{paths}}); hooks from them are unchanged, and other hook edits were applied.':
+    'Die Systemeinstellungen konnten nicht gelesen werden ({{paths}}); ihre Hooks bleiben unverändert und die übrigen Hook-Änderungen wurden angewendet.',
+  'Settings written to {{scope}} could not be reloaded.':
+    'Die in {{scope}} geschriebenen Einstellungen konnten nicht neu geladen werden.',
+  'Workspace settings are not active here; use --scope user.':
+    'Workspace-Einstellungen sind hier nicht aktiv; verwende --scope user.',
+  'No {{event}} hooks are configured in {{scope}} settings.':
+    'In den {{scope}}-Einstellungen sind keine {{event}}-Hooks konfiguriert.',
+  'The {{event}} definition no longer exists.':
+    'Die {{event}}-Definition existiert nicht mehr.',
+  'Already disabled in user settings: {{key}}.':
+    'Bereits in den Benutzereinstellungen deaktiviert: {{key}}.',
+  'All {{count}} broken hook(s) are already disabled in user settings.':
+    'Alle {{count}} defekten Hooks sind in den Benutzereinstellungen bereits deaktiviert.',
+  'No matching entry for {{key}} was found in hooks.disabled.':
+    'Kein passender Eintrag für {{key}} in hooks.disabled gefunden.',
+  'Kept the name entry {{name}} in hooks.disabled: another hook still uses it.':
+    'Der Namenseintrag {{name}} in hooks.disabled wurde beibehalten: ein anderer Hook verwendet ihn noch.',
+  'The same hook is still defined in system settings and keeps running; that file is administrator-owned.':
+    'Derselbe Hook ist weiterhin in den Systemeinstellungen definiert und läuft; diese Datei gehört dem Administrator.',
   'Remove: /hooks remove {{target}}': 'Entfernen: /hooks remove {{target}}',
   'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
     'Pro-Hook-Schalter speichern Einstellungen; sie garantieren keine sofortige Änderung in der laufenden Sitzung.',
@@ -2353,8 +2379,8 @@ export default {
   '"{{target}}" matches more than one hook: {{candidates}}':
     '"{{target}}" passt zu mehr als einem Hook: {{candidates}}',
   'No hook matches "{{target}}".': 'Kein Hook passt zu "{{target}}".',
-  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning.':
-    'Hook-Zustand: {{total}} konfiguriert, {{broken}} defekt, {{warning}} Warnung.',
+  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning(s).':
+    'Hook-Zustand: {{total}} konfiguriert, {{broken}} defekt, {{warning}} Warnung(en).',
   'No hook problems found.': 'Keine Hook-Probleme gefunden.',
   'Disable: /hooks disable {{key}}': 'Deaktivieren: /hooks disable {{key}}',
   'Disable every broken hook: /hooks disable --broken':
@@ -2376,8 +2402,6 @@ export default {
     'Ein anderer Geltungsbereich setzt weiterhin disableAllHooks: true.',
   'A target is required, or use --all.':
     'Ein Ziel ist erforderlich, oder verwenden Sie --all.',
-  'Removed {{key}} from hooks.disabled in user settings.':
-    '{{key}} aus hooks.disabled in den Benutzereinstellungen entfernt.',
   'Still disabled by hooks.disabled in: {{scopes}}.':
     'Weiterhin deaktiviert durch hooks.disabled in: {{scopes}}.',
   'Failed to update hooks: {{error}}':
@@ -2397,10 +2421,6 @@ export default {
     'Alle Hooks sind durch disableAllHooks deaktiviert.',
   'Workspace is untrusted: its hooks are listed but do not run.':
     'Der Arbeitsbereich ist nicht vertrauenswürdig: seine Hooks werden aufgelistet, aber nicht ausgeführt.',
-  'Already present in hooks.disabled in user settings: {{key}}.':
-    'Bereits in hooks.disabled der Benutzereinstellungen vorhanden: {{key}}.',
-  'No matching entry for {{key}} was found in hooks.disabled in user settings.':
-    'Kein passender Eintrag für {{key}} in hooks.disabled der Benutzereinstellungen gefunden.',
   'All hooks are still disabled by disableAllHooks: true.':
     'Alle Hooks sind weiterhin durch disableAllHooks: true deaktiviert.',
   'Failed to toggle hook: {{error}}':

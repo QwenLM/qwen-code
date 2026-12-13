@@ -2860,7 +2860,33 @@ export default {
     "Els canvis del gestor d'habilitats automàtiques només estan disponibles en espais de treball de confiança. Marca aquesta carpeta com a fiable amb `/trust` i torna-ho a provar.",
   'Kept model as {{model}}': 'Model mantingut com a {{model}}',
   'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
-    'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]',
+    'Ús: /hooks [list | doctor | disable <objectiu|--broken|--all> | enable <objectiu|--all> | remove <objectiu> [--scope <àmbit>]]',
+  'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.':
+    'No hi ha cap sistema de hooks actiu per recarregar. Els canvis a la configuració de hooks tenen efecte després de reiniciar aquesta sessió.',
+  'The all-hooks switch is saved, but its value is read when a session is initialized; restart this session to apply it.':
+    "L'interruptor de tots els hooks s'ha desat, però el seu valor es llegeix quan s'inicialitza una sessió; reinicia aquesta sessió per aplicar-lo.",
+  'Settings could not be read; the previous hooks are still active.':
+    "No s'ha pogut llegir la configuració; els hooks anteriors continuen actius.",
+  'System settings could not be read ({{paths}}); hooks from them are unchanged, and other hook edits were applied.':
+    "No s'ha pogut llegir la configuració del sistema ({{paths}}); els seus hooks no han canviat i la resta d'edicions de hooks s'han aplicat.",
+  'Settings written to {{scope}} could not be reloaded.':
+    "La configuració escrita a {{scope}} no s'ha pogut recarregar.",
+  'Workspace settings are not active here; use --scope user.':
+    "La configuració de l'espai de treball no està activa aquí; utilitza --scope user.",
+  'No {{event}} hooks are configured in {{scope}} settings.':
+    'No hi ha hooks de {{event}} configurats a la configuració de {{scope}}.',
+  'The {{event}} definition no longer exists.':
+    'La definició de {{event}} ja no existeix.',
+  'Already disabled in user settings: {{key}}.':
+    "Ja desactivat a la configuració d'usuari: {{key}}.",
+  'All {{count}} broken hook(s) are already disabled in user settings.':
+    "Tots els {{count}} hooks trencats ja estan desactivats a la configuració d'usuari.",
+  'No matching entry for {{key}} was found in hooks.disabled.':
+    "No s'ha trobat cap entrada per a {{key}} a hooks.disabled.",
+  'Kept the name entry {{name}} in hooks.disabled: another hook still uses it.':
+    "S'ha mantingut l'entrada de nom {{name}} a hooks.disabled: un altre hook encara la utilitza.",
+  'The same hook is still defined in system settings and keeps running; that file is administrator-owned.':
+    "El mateix hook continua definit a la configuració del sistema i s'executa; aquest fitxer és propietat de l'administrador.",
   'Remove: /hooks remove {{target}}': 'Elimina: /hooks remove {{target}}',
   'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
     'Els commutadors per hook deseu la configuració; no garanteixen un canvi immediat en la sessió activa.',
@@ -2876,7 +2902,7 @@ export default {
   '"{{target}}" matches more than one hook: {{candidates}}':
     '"{{target}}" coincideix amb més d\'un hook: {{candidates}}',
   'No hook matches "{{target}}".': 'Cap hook coincideix amb "{{target}}".',
-  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning.':
+  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning(s).':
     'Estat dels hooks: {{total}} configurats, {{broken}} trencats, {{warning}} avisos.',
   'No hook problems found.': "No s'han trobat problemes de hooks.",
   'Disable: /hooks disable {{key}}': 'Desactiva: /hooks disable {{key}}',
@@ -2898,8 +2924,6 @@ export default {
   'Another scope still sets disableAllHooks: true.':
     'Un altre àmbit encara estableix disableAllHooks: true.',
   'A target is required, or use --all.': 'Cal un objectiu, o utilitzeu --all.',
-  'Removed {{key}} from hooks.disabled in user settings.':
-    "S'ha eliminat {{key}} de hooks.disabled a la configuració d'usuari.",
   'Still disabled by hooks.disabled in: {{scopes}}.':
     'Encara desactivat per hooks.disabled a: {{scopes}}.',
   'Failed to update hooks: {{error}}':
@@ -2919,10 +2943,6 @@ export default {
     'Tots els hooks estan desactivats per disableAllHooks.',
   'Workspace is untrusted: its hooks are listed but do not run.':
     "L'espai de treball no és de confiança: els seus hooks es llisten però no s'executen.",
-  'Already present in hooks.disabled in user settings: {{key}}.':
-    "Ja present a hooks.disabled de la configuració d'usuari: {{key}}.",
-  'No matching entry for {{key}} was found in hooks.disabled in user settings.':
-    "No s'ha trobat cap entrada per a {{key}} a hooks.disabled de la configuració d'usuari.",
   'All hooks are still disabled by disableAllHooks: true.':
     'Tots els hooks continuen desactivats per disableAllHooks: true.',
   'Failed to toggle hook: {{error}}':
@@ -2936,9 +2956,9 @@ export default {
   'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
     'Aquest hook està desactivat per "enabled": false a la seva definició; edita settings.json per reactivar-lo.',
   'Still disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
-    'Continu desactivat per "enabled": false a la definició de l\'extensió; edita el fitxer de hooks de l\'extensió per reactivar-lo.',
+    'Continua desactivat per "enabled": false a la definició de l\'extensió; edita el fitxer de hooks de l\'extensió per reactivar-lo.',
   'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
-    'Continu desactivat per "enabled": false a la seva definició; edita settings.json per reactivar-lo.',
+    'Continua desactivat per "enabled": false a la seva definició; edita settings.json per reactivar-lo.',
   'Space or d to toggle · Enter to select · Esc to go back':
     'Espai o d per commutar · Retorn per seleccionar · Esc per tornar',
   'Health:': 'Estat:',

@@ -61,8 +61,9 @@ CLI 负责编辑磁盘 `settings.json`（不声称改变另一个已运行中的
 - 终端用户无需打开编辑器即可列出、诊断、禁用、重新启用并精确删除 hooks。
 - 对话用户通过 `/hooks` 子命令完成同样的事，并就地带起 hook 系统重载。
 - 两个弹窗都标记不健康的 hook，并让用户不离开弹窗即可切换单条 hook。
-- 每次写入都保留 settings 文件的其余部分：同组 hook、无关键、被修改事件块之外的
-  注释与格式，以及外部工具注入的条目。
+- 每次写入都保留当前 schema 版本 settings 文件的其余部分：同组 hook、无关键、被修改
+  事件块之外的注释与格式，以及外部工具注入的条目。仍需 schema 迁移的手写文件会先被
+  settings 加载器整体重写，其注释无法保留。
 
 ## 范围边界
 
@@ -228,13 +229,16 @@ SystemDefaults 绝不编辑；如果有相同的可写副本，可以选中那�
 #### 变更操作
 
 - 禁用列表编辑读取该作用域原始的 `hooks.disabled`，增删条目，再通过
-  `settings.setValue` 写回；它只把该路径合并进文件，保留被修改事件子树之外的
-  注释与格式。被编辑的事件数组本身可能按常规格式重新序列化。结果为空时
-  删除该键，而不是写 `[]`。
-- 启用只移除能够安全寻址该 hook 的 key 与 name 别名。另一个 key 也共用此 name
-  时保留它，避免静默重新启用另一份定义；没有其他 key 共用时，非 settings hook 的
-  单独 name 别名也可移除。运行中的 extension/session 候选也参与共享 name 防护，
-  但它们不会作为 settings 定义被删除。仍在禁用它的作用域会如实报告，不虚报完成启用。
+  `settings.setValue` 写回；它只把该路径合并进当前 schema 版本的文件，保留被修改
+  事件子树之外的注释与格式。被编辑的事件数组本身可能按常规格式重新序列化。结果为空时
+  删除该键，而不是写 `[]`。仍需 schema 迁移的文件会先被加载器重写，其注释会丢失。
+- 行的持久化状态严格按 core 的 `isHookDisabledByList` 读取：只看该行自身的 key 与
+  自身非空 name。同 key 兄弟行的 name 既不会让本行读作已禁用，也不会代本行被清除。
+- 启用只移除能够安全寻址该 hook 的自身 key 与 name 别名。另一个 key 也共用此 name
+  时保留它，避免静默重新启用另一份定义。运行中的 extension/session 候选也参与共享
+  name 防护，但它们不会作为 settings 定义被删除。独立的 `qwen hooks enable` 与
+  `qwen hooks remove` 无法枚举这些运行时 hook，因此只清理 key 形式条目，并如实提示
+  仍保留的 name 条目，而不是删除它。仍在禁用它的作用域会如实报告，不虚报完成启用。
 - `remove` 在记录的位置从原始定义中 splice 掉一条 hook，当其 `hooks` 数组变空
   时删除该定义，当某事件的定义列表变空时删除该事件键。同组 hook、同组定义、
   无关事件键与其他所有 settings 键都不受影响。System 作用域的 hook 会被拒绝并
@@ -342,7 +346,8 @@ detail 步切换。导航、Enter 与 Escape 行为不变。
 `hooks.disabled` 仅作用于项目 hook，与 core 的作用域隔离保持一致）。启用时仅从
 对该 hook 来源生效的可写作用域移除安全可删的 key 与 name 别名（项目 hook 为 user
 与受信任 workspace；用户、系统与扩展 hook 仅为 user），保留另一个不同 key 共用的
-name。在定义中直接设置 `"enabled": false` 的 hook 会如实标示，不会因清理
+name。`/hooks enable` 子命令清理同一组生效可写作用域，并在会话禁止写 workspace
+设置时保持该作用域不动、点名它仍在禁用。在定义中直接设置 `"enabled": false` 的 hook 会如实标示，不会因清理
 `hooks.disabled` 而误报已启用。绝不修改管理员拥有的作用域；若仍有其他作用域在禁用
 它，提示会点名剩余作用域，而不是谎报已启用。会话 hook 不可切换：它们由技能或 SDK
 在内存中注册，没有可持久化的 settings 条目。

@@ -17,15 +17,16 @@ import { SettingScope } from './settings.js';
 import type { LoadedSettings } from './settings.js';
 import { inspectHookHealth } from './hook-health.js';
 import type { HookHealthStatus } from './hook-health.js';
+import { t } from '../i18n/index.js';
 import {
   computeHookKey,
-  disabledHookEntries,
+  ownDisabledHookEntries,
   removableDisabledHookEntries,
   resolveHookTarget,
 } from './hook-key.js';
 export {
   computeHookKey,
-  disabledHookEntries,
+  ownDisabledHookEntries,
   removableDisabledHookEntries,
   resolveHookTarget,
 } from './hook-key.js';
@@ -257,16 +258,16 @@ export function disabledEntryUnion(
   return union;
 }
 
-/** Effective scopes whose disabled list still names this hook, by key or by name. */
+/**
+ * Effective scopes whose disabled list still names this hook, by its own key
+ * or its own name — the same predicate core's `isHookDisabledByList` applies,
+ * so the reported state matches the row the listing shows.
+ */
 export function scopesStillDisabling(
   settings: LoadedSettings,
   hook: Pick<ManagedHook, 'key' | 'name'> & { source?: HooksConfigSource },
-  candidates?: ReadonlyArray<Pick<ManagedHook, 'key' | 'name'>>,
 ): SettingScope[] {
-  const entriesForHook = disabledHookEntries(
-    candidates ?? collectManagedHooks(settings).candidates,
-    hook,
-  );
+  const entriesForHook = ownDisabledHookEntries(hook);
   return effectiveDisabledScopes(settings, hook.source).filter((scope) => {
     const entries = readDisabledEntries(settings, scope);
     return entriesForHook.some((entry) => entries.includes(entry));
@@ -748,7 +749,7 @@ export function removeDisabledEntries(
 /** The settings are on disk, but their resolved values could not be reread. */
 export class HookSettingsReadbackError extends Error {
   constructor(scope: SettingScope) {
-    super(`Settings written to ${scope} could not be reloaded.`);
+    super(t('Settings written to {{scope}} could not be reloaded.', { scope }));
   }
 }
 
@@ -764,7 +765,7 @@ export function writeDisabledEntries(
 ): void {
   if (scope === SettingScope.Workspace && !settings.workspaceSettingsActive) {
     throw new Error(
-      'workspace settings are not active here; use --scope user.',
+      t('Workspace settings are not active here; use --scope user.'),
     );
   }
   const deduped = dedupeEntries(entries);
@@ -822,7 +823,7 @@ export function writeDisableAllHooks(
 ): void {
   if (scope === SettingScope.Workspace && !settings.workspaceSettingsActive) {
     throw new Error(
-      'Workspace settings are not active here; use --scope user.',
+      t('Workspace settings are not active here; use --scope user.'),
     );
   }
   settings.setValue(scope, 'disableAllHooks', value, undefined, {
@@ -845,8 +846,7 @@ export function toggleHookDisabled(
   const { candidates: settingsCandidates } = collectManagedHooks(settings);
   const candidates = [...settingsCandidates, ...additionalTargets];
   const identities = removableDisabledHookEntries(candidates, target);
-  const wasDisabled =
-    scopesStillDisabling(settings, target, candidates).length > 0;
+  const wasDisabled = scopesStillDisabling(settings, target).length > 0;
   if (wasDisabled) {
     const workspaceApplies =
       (target.source === undefined ||
@@ -860,7 +860,7 @@ export function toggleHookDisabled(
         onSavedScope?.(scope),
       );
     }
-    return scopesStillDisabling(settings, target, candidates).length > 0;
+    return scopesStillDisabling(settings, target).length > 0;
   }
   writeDisabledEntries(
     settings,
@@ -888,35 +888,50 @@ export function removeHookFromSettings(
   settings: LoadedSettings,
   hook: ManagedHook,
   onSaved?: () => void,
-  additionalTargets: ReadonlyArray<Pick<ManagedHook, 'key' | 'name'>> = [],
+  /**
+   * Runtime extension/session identities. Omitting them (standalone CLI) means
+   * they are unknown, not empty: a name entry may still disable one of them, so
+   * only key-form entries are pruned. An explicit array — even empty — is a
+   * completed enumeration and allows name aliases to be cleaned up.
+   */
+  additionalTargets?: ReadonlyArray<Pick<ManagedHook, 'key' | 'name'>>,
 ): void {
   const { scope, eventName } = hook;
   const { definitionIndex, hookIndex } = hook.location;
   if (scope !== SettingScope.User && scope !== SettingScope.Workspace) {
     throw new Error(
-      'System hooks live in an administrator-owned settings file and cannot be removed here.',
+      t(
+        'System hooks live in an administrator-owned settings file and cannot be removed here.',
+      ),
     );
   }
   if (scope === SettingScope.Workspace && !settings.workspaceSettingsActive) {
     throw new Error(
-      'workspace settings are not active here; use --scope user.',
+      t('Workspace settings are not active here; use --scope user.'),
     );
   }
+  const runtimeTargets = additionalTargets ?? [];
   const identities = removableDisabledHookEntries(
-    [...collectManagedHooks(settings).candidates, ...additionalTargets],
+    [...collectManagedHooks(settings).candidates, ...runtimeTargets],
     hook,
+    additionalTargets !== undefined,
   );
   const file = settings.forScope(scope);
   const rawHooks = (file.originalSettings as Record<string, unknown>)['hooks'];
   if (!isRecord(rawHooks) || !Array.isArray(rawHooks[eventName])) {
     throw new Error(
-      `No ${eventName} hooks are configured in ${scope} settings.`,
+      t('No {{event}} hooks are configured in {{scope}} settings.', {
+        event: eventName,
+        scope,
+      }),
     );
   }
   const definitions = structuredClone(rawHooks[eventName]) as unknown[];
   const definition = definitions[definitionIndex];
   if (!isRecord(definition) || !Array.isArray(definition['hooks'])) {
-    throw new Error(`The ${eventName} definition no longer exists.`);
+    throw new Error(
+      t('The {{event}} definition no longer exists.', { event: eventName }),
+    );
   }
   const hooks = definition['hooks'] as unknown[];
   hooks.splice(hookIndex, 1);
@@ -934,7 +949,7 @@ export function removeHookFromSettings(
   }
   const remaining: ReadonlyArray<Pick<ManagedHook, 'key' | 'name'>> = [
     ...collectManagedHooks(settings).candidates,
-    ...additionalTargets,
+    ...runtimeTargets,
   ];
   const orphaned = identities.filter(
     (identity) =>

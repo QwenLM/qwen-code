@@ -3070,6 +3070,32 @@ export default {
     '(The model tried to call {{tool}} instead of answering directly. Try rephrasing or ask in the main conversation.)',
   'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
     'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]',
+  'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.':
+    'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.',
+  'The all-hooks switch is saved, but its value is read when a session is initialized; restart this session to apply it.':
+    'The all-hooks switch is saved, but its value is read when a session is initialized; restart this session to apply it.',
+  'Settings could not be read; the previous hooks are still active.':
+    'Settings could not be read; the previous hooks are still active.',
+  'System settings could not be read ({{paths}}); hooks from them are unchanged, and other hook edits were applied.':
+    'System settings could not be read ({{paths}}); hooks from them are unchanged, and other hook edits were applied.',
+  'Settings written to {{scope}} could not be reloaded.':
+    'Settings written to {{scope}} could not be reloaded.',
+  'Workspace settings are not active here; use --scope user.':
+    'Workspace settings are not active here; use --scope user.',
+  'No {{event}} hooks are configured in {{scope}} settings.':
+    'No {{event}} hooks are configured in {{scope}} settings.',
+  'The {{event}} definition no longer exists.':
+    'The {{event}} definition no longer exists.',
+  'Already disabled in user settings: {{key}}.':
+    'Already disabled in user settings: {{key}}.',
+  'All {{count}} broken hook(s) are already disabled in user settings.':
+    'All {{count}} broken hook(s) are already disabled in user settings.',
+  'No matching entry for {{key}} was found in hooks.disabled.':
+    'No matching entry for {{key}} was found in hooks.disabled.',
+  'Kept the name entry {{name}} in hooks.disabled: another hook still uses it.':
+    'Kept the name entry {{name}} in hooks.disabled: another hook still uses it.',
+  'The same hook is still defined in system settings and keeps running; that file is administrator-owned.':
+    'The same hook is still defined in system settings and keeps running; that file is administrator-owned.',
   'Remove: /hooks remove {{target}}': 'Remove: /hooks remove {{target}}',
   'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
     'Per-hook switches persist settings; they do not guarantee an immediate live-session change.',
@@ -3085,8 +3111,8 @@ export default {
   '"{{target}}" matches more than one hook: {{candidates}}':
     '"{{target}}" matches more than one hook: {{candidates}}',
   'No hook matches "{{target}}".': 'No hook matches "{{target}}".',
-  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning.':
-    'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning.',
+  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning(s).':
+    'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning(s).',
   'No hook problems found.': 'No hook problems found.',
   'Disable: /hooks disable {{key}}': 'Disable: /hooks disable {{key}}',
   'Disable every broken hook: /hooks disable --broken':
@@ -3107,8 +3133,6 @@ export default {
   'Another scope still sets disableAllHooks: true.':
     'Another scope still sets disableAllHooks: true.',
   'A target is required, or use --all.': 'A target is required, or use --all.',
-  'Removed {{key}} from hooks.disabled in user settings.':
-    'Removed {{key}} from hooks.disabled in user settings.',
   'Still disabled by hooks.disabled in: {{scopes}}.':
     'Still disabled by hooks.disabled in: {{scopes}}.',
   'Failed to update hooks: {{error}}': 'Failed to update hooks: {{error}}',
@@ -3127,10 +3151,6 @@ export default {
     'All hooks are disabled by disableAllHooks.',
   'Workspace is untrusted: its hooks are listed but do not run.':
     'Workspace is untrusted: its hooks are listed but do not run.',
-  'Already present in hooks.disabled in user settings: {{key}}.':
-    'Already present in hooks.disabled in user settings: {{key}}.',
-  'No matching entry for {{key}} was found in hooks.disabled in user settings.':
-    'No matching entry for {{key}} was found in hooks.disabled in user settings.',
   'All hooks are still disabled by disableAllHooks: true.':
     'All hooks are still disabled by disableAllHooks: true.',
   'Failed to toggle hook: {{error}}': 'Failed to toggle hook: {{error}}',

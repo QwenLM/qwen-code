@@ -10,7 +10,7 @@ import type { HookConfig } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { loadSettings, SettingScope } from './settings.js';
 import {
   computeHookKey,
-  disabledHookEntries,
+  ownDisabledHookEntries,
   removableDisabledHookEntries,
   resolveHookTarget,
 } from './hook-key.js';
@@ -85,20 +85,36 @@ describe('persistent hook identities', () => {
     expect(first).toBe('v1:Stop:*:63c100a215d19b6d');
   });
 
-  it('checks shared names differently from removable aliases', () => {
+  it('reads only the own key and name, never a same-key sibling alias', () => {
     const hooks = [
       { key: 'first', name: 'audit' },
       { key: 'first', name: 'other' },
       { key: 'second', name: 'audit' },
     ];
-    expect(disabledHookEntries(hooks, { key: 'first' })).toEqual([
+    expect(ownDisabledHookEntries({ key: 'first', name: 'audit' })).toEqual([
       'first',
       'audit',
-      'other',
     ]);
+    expect(ownDisabledHookEntries({ key: 'first' })).toEqual(['first']);
     expect(removableDisabledHookEntries(hooks, { key: 'first' })).toEqual([
       'first',
-      'other',
+    ]);
+    expect(
+      removableDisabledHookEntries(hooks, { key: 'first', name: 'audit' }),
+    ).toEqual(['first']);
+    expect(
+      removableDisabledHookEntries(hooks, { key: 'first', name: 'other' }),
+    ).toEqual(['first', 'other']);
+  });
+
+  it('prunes only the key form when runtime identities are unknown', () => {
+    const extension = { key: 'v1:SessionStart:*:extension', name: 'alias' };
+    expect(removableDisabledHookEntries([], extension, false)).toEqual([
+      extension.key,
+    ]);
+    expect(removableDisabledHookEntries([], extension)).toEqual([
+      extension.key,
+      extension.name,
     ]);
   });
 });

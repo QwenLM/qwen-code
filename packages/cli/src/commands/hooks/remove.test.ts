@@ -15,6 +15,7 @@ import {
   type HookSettingsFixture,
 } from '../../test-utils/hook-settings-fixture.js';
 import { computeHookKey } from '../../config/hook-management.js';
+import { loadSettings } from '../../config/settings.js';
 import type { HookConfig } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { handleRemove } from './remove.js';
 
@@ -200,7 +201,7 @@ describe('qwen hooks remove', () => {
     expect(err).not.toContain('--scope user');
   });
 
-  it('clears deleted identities only when no matching definition remains', () => {
+  it('prunes the key form and keeps a name alias runtime hooks may still use', () => {
     const key = keyOf('echo removed');
     fixture.writeUser({
       hooks: {
@@ -213,7 +214,41 @@ describe('qwen hooks remove', () => {
     handleRemove({ target: key });
     const raw = fixture.readUser();
     const hooks = raw['hooks'] as Record<string, unknown> | undefined;
-    expect(hooks?.['disabled']).toEqual(['keep-this']);
+    // An extension hook named 'removed' would run again if the standalone
+    // command deleted the alias it cannot enumerate.
+    expect(hooks?.['disabled']).toEqual(['removed', 'keep-this']);
+    expect(state.out.join('\n')).toContain('Kept the name entry');
+  });
+
+  it('reports that an identical system copy keeps running', () => {
+    const key = keyOf('echo same');
+    fixture.writeSystem({
+      hooks: hookBlock('Stop', [commandHook('echo same')]),
+    });
+    fixture.writeUser({ hooks: hookBlock('Stop', [commandHook('echo same')]) });
+    handleRemove({ target: key });
+    const out = state.out.join('\n');
+    expect(out).toContain('Removed');
+    expect(out).toContain('still defined in system settings');
+  });
+
+  it('reports a post-write readback failure after the definition was saved', () => {
+    const key = keyOf('echo drop');
+    const proto = Object.getPrototypeOf(loadSettings()) as {
+      reloadScopesFromDiskAtomically: (scopes: unknown[]) => boolean;
+    };
+    const readback = vi
+      .spyOn(proto, 'reloadScopesFromDiskAtomically')
+      .mockReturnValueOnce(false);
+    try {
+      expect(() => handleRemove({ target: key })).toThrow('exit:1');
+      const err = state.err.join('\n');
+      expect(err).toContain('but follow-up cleanup or reload failed');
+      expect(err).toContain('could not be reloaded');
+      expect(hooksOf(fixture.readUser(), 'Stop')[0]!['hooks']).toHaveLength(1);
+    } finally {
+      readback.mockRestore();
+    }
   });
 
   it('refuses a full key shared by differently named definitions', () => {

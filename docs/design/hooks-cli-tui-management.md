@@ -71,9 +71,11 @@ CLI and TUI and is never falsely reported as re-enabled by clearing
   hook system reloaded in place.
 - Both dialogs mark unhealthy hooks and let the user toggle one hook without
   leaving the dialog.
-- Every write preserves the rest of the settings file: sibling hooks, unrelated
-  keys, comments and formatting outside the modified event block, and entries
-  an external tool injected.
+- Every write preserves the rest of a current-schema settings file: sibling
+  hooks, unrelated keys, comments and formatting outside the modified event
+  block, and entries an external tool injected. A hand-written file that still
+  needs schema migration is rewritten by the settings loader before the hook
+  write runs, so its comments are not preserved.
 
 ## Scope boundaries
 
@@ -267,17 +269,22 @@ are never edited, and an identical writable copy can be selected when one exists
 
 - Disabled-list edits read the scope's raw `hooks.disabled`, add or remove
   entries, and write the list back through `settings.setValue`, which merges
-  only that path into the file and preserves comments and formatting outside the
-  modified event subtree. The edited event array may be re-serialized normally.
-  An empty
-  result removes the key rather than writing `[]`.
-- Enabling removes the keys and name aliases that can safely target the hook.
-  A name also used by a different key remains, since deleting it would silently
-  re-enable that other definition. A non-settings hook's sole name alias is also
-  removable when no other key shares it. Runtime extension/session candidates
+  only that path into a current-schema file and preserves comments and
+  formatting outside the modified event subtree. The edited event array may be
+  re-serialized normally. An empty
+  result removes the key rather than writing `[]`. A file that still needs
+  schema migration is rewritten by the loader first, which drops its comments.
+- A row's persisted state is read exactly as core's `isHookDisabledByList` reads
+  it: the row's own key or its own non-empty name. A same-key sibling's name
+  never makes this row read disabled and is never cleared on its behalf.
+- Enabling removes the target's own key and name aliases that can safely target
+  it. A name also used by a different key remains, since deleting it would
+  silently re-enable that other definition. Runtime extension/session candidates
   also participate in shared-name protection; they never become settings
-  definitions to delete. Any surviving scope is reported rather than claiming a
-  completed enable.
+  definitions to delete. The standalone `qwen hooks enable` and `qwen hooks
+remove` cannot enumerate those runtime hooks, so they prune only key-form
+  entries and report a surviving name entry instead of deleting it. Any
+  surviving scope is reported rather than claiming a completed enable.
 - `remove` splices one hook out of the raw definition at the recorded location,
   drops the definition when its `hooks` array becomes empty, and drops the event
   key when its definition list becomes empty. Sibling hooks, sibling definitions,
@@ -414,7 +421,10 @@ extension hooks alike (whereas workspace `hooks.disabled` applies only to
 project hooks, matching core's scope isolation). Enabling removes every safe key
 and name alias from the effective writable scopes for that hook's source (user
 and trusted workspace for project hooks; user only for user, system and
-extension hooks), preserving aliases required by another distinct key. Hooks
+extension hooks), preserving aliases required by another distinct key. The
+`/hooks enable` subcommand clears the same effective writable scopes and honors
+a session's workspace-settings-write ban by leaving that scope untouched and
+naming it as surviving. Hooks
 disabled directly via `"enabled": false` in their definition are reported as
 such and cannot be re-enabled by editing `hooks.disabled`. Administrator-owned
 scopes are never edited; if one still disables the hook, the notice names the

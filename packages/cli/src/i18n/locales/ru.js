@@ -3107,7 +3107,33 @@ export default {
   '(The model tried to call {{tool}} instead of answering directly. Try rephrasing or ask in the main conversation.)':
     '(Модель попыталась вызвать {{tool}} вместо прямого ответа. Переформулируйте вопрос или задайте его в основном разговоре.)',
   'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
-    'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]',
+    'Использование: /hooks [list | doctor | disable <цель|--broken|--all> | enable <цель|--all> | remove <цель> [--scope <область>]]',
+  'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.':
+    'Нет активной системы hooks для перезагрузки. Изменения настроек hooks вступят в силу после перезапуска этой сессии.',
+  'The all-hooks switch is saved, but its value is read when a session is initialized; restart this session to apply it.':
+    'Переключатель всех hooks сохранён, но его значение читается при инициализации сессии; перезапустите эту сессию, чтобы применить его.',
+  'Settings could not be read; the previous hooks are still active.':
+    'Не удалось прочитать настройки; предыдущие hooks остаются активными.',
+  'System settings could not be read ({{paths}}); hooks from them are unchanged, and other hook edits were applied.':
+    'Не удалось прочитать системные настройки ({{paths}}); их hooks остались без изменений, а остальные правки hooks применены.',
+  'Settings written to {{scope}} could not be reloaded.':
+    'Настройки, записанные в {{scope}}, не удалось перезагрузить.',
+  'Workspace settings are not active here; use --scope user.':
+    'Настройки рабочей области здесь не активны; используйте --scope user.',
+  'No {{event}} hooks are configured in {{scope}} settings.':
+    'В настройках {{scope}} не настроены hooks {{event}}.',
+  'The {{event}} definition no longer exists.':
+    'Определение {{event}} больше не существует.',
+  'Already disabled in user settings: {{key}}.':
+    'Уже отключено в пользовательских настройках: {{key}}.',
+  'All {{count}} broken hook(s) are already disabled in user settings.':
+    'Все {{count}} неисправных hooks уже отключены в пользовательских настройках.',
+  'No matching entry for {{key}} was found in hooks.disabled.':
+    'В hooks.disabled не найдено подходящей записи для {{key}}.',
+  'Kept the name entry {{name}} in hooks.disabled: another hook still uses it.':
+    'Запись имени {{name}} в hooks.disabled сохранена: другой hook всё ещё её использует.',
+  'The same hook is still defined in system settings and keeps running; that file is administrator-owned.':
+    'Тот же hook по-прежнему определён в системных настройках и продолжает выполняться; этот файл принадлежит администратору.',
   'Remove: /hooks remove {{target}}': 'Удалить: /hooks remove {{target}}',
   'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
     'Переключатели отдельных хуков сохраняют настройки; они не гарантируют немедленного изменения в активной сессии.',
@@ -3123,7 +3149,7 @@ export default {
   '"{{target}}" matches more than one hook: {{candidates}}':
     '"{{target}}" соответствует нескольким хукам: {{candidates}}',
   'No hook matches "{{target}}".': 'Ни один хук не соответствует "{{target}}".',
-  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning.':
+  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning(s).':
     'Состояние хуков: настроено {{total}}, сломано {{broken}}, предупреждений {{warning}}.',
   'No hook problems found.': 'Проблем с хуками не найдено.',
   'Disable: /hooks disable {{key}}': 'Отключить: /hooks disable {{key}}',
@@ -3146,8 +3172,6 @@ export default {
     'Другая область всё ещё задаёт disableAllHooks: true.',
   'A target is required, or use --all.':
     'Требуется цель, либо используйте --all.',
-  'Removed {{key}} from hooks.disabled in user settings.':
-    '{{key}} удалён из hooks.disabled в пользовательских настройках.',
   'Still disabled by hooks.disabled in: {{scopes}}.':
     'Всё ещё отключён через hooks.disabled в: {{scopes}}.',
   'Failed to update hooks: {{error}}': 'Не удалось обновить хуки: {{error}}',
@@ -3166,10 +3190,6 @@ export default {
     'Все хуки отключены переключателем disableAllHooks.',
   'Workspace is untrusted: its hooks are listed but do not run.':
     'Рабочая область не доверенная: её хуки перечислены, но не выполняются.',
-  'Already present in hooks.disabled in user settings: {{key}}.':
-    'Уже присутствует в hooks.disabled пользовательских настроек: {{key}}.',
-  'No matching entry for {{key}} was found in hooks.disabled in user settings.':
-    'Подходящая запись для {{key}} не найдена в hooks.disabled пользовательских настроек.',
   'All hooks are still disabled by disableAllHooks: true.':
     'Все хуки по-прежнему отключены через disableAllHooks: true.',
   'Failed to toggle hook: {{error}}': 'Не удалось переключить хук: {{error}}',

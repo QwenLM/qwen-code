@@ -73,6 +73,29 @@ describe('toggleHookFromDialog', () => {
       setHooksFromSettings: vi.fn(),
     }) as unknown as Config;
 
+  it('reports the all-hooks switch instead of a reload failure when every hook is paused', async () => {
+    fixture.writeUser({
+      disableAllHooks: true,
+      hooks: hookBlock('Stop', [commandHook('echo user', { name: 'named' })]),
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const paused = {
+      ...config(),
+      getHookSystem: () => undefined,
+      getDisableAllHooks: () => true,
+    } as unknown as Config;
+    const notice = await toggleHookFromDialog(paused, settings, {
+      key,
+      name: 'named',
+    });
+    expect(notice).toBe('All hooks are disabled by disableAllHooks.');
+    expect(notice).not.toContain('reloading failed');
+    expect(disabledOf(fixture.readUser())).toEqual([key]);
+  });
+
   it('reports a persisted write when scope readback fails', async () => {
     const readback = vi
       .spyOn(settings, 'reloadScopesFromDiskAtomically')
@@ -150,7 +173,7 @@ describe('toggleHookFromDialog', () => {
     expect(notice).toContain('Still disabled by hooks.disabled');
   });
 
-  it('reports remaining workspace disables through same-key extension aliases', async () => {
+  it('disables an unnamed extension row without reading a same-key sibling alias', async () => {
     fixture.writeWorkspace({
       hooks: { disabled: ['shared-extension-name', 'protected-alias'] },
     });
@@ -187,9 +210,11 @@ describe('toggleHookFromDialog', () => {
     const notice = await toggleHookFromDialog(extended, settings, {
       key: repeatedKey,
     });
-    expect(notice).toContain('Still disabled by hooks.disabled in: workspace');
-    expect(notice).not.toContain('Hook disabled in user settings');
-    expect(disabledOf(fixture.readUser())).toBeUndefined();
+    // Core disables a row only by its own key or name: 'protected-alias'
+    // belongs to the same-key sibling, so this row reads enabled and the
+    // toggle disables it instead of clearing the sibling's alias.
+    expect(notice).toBe('Hook disabled in user settings.');
+    expect(disabledOf(fixture.readUser())).toEqual([repeatedKey]);
     expect(disabledOf(fixture.readWorkspace())).toEqual([
       'shared-extension-name',
       'protected-alias',
@@ -261,7 +286,7 @@ describe('toggleHookFromDialog', () => {
     expect(disabledOf(fixture.readUser())).toBeUndefined();
   });
 
-  it('clears a named workspace alias from an unnamed user selection', async () => {
+  it('leaves a same-key workspace name alias alone when toggling the unnamed user row', async () => {
     const command = 'echo duplicate';
     const duplicateKey = computeHookKey(
       commandHook(command) as unknown as HookConfig,
@@ -284,9 +309,9 @@ describe('toggleHookFromDialog', () => {
     const notice = await toggleHookFromDialog(undefined, settings, {
       key: duplicateKey,
     });
-    expect(notice).toBe('Hook enabled in workspace settings.');
-    expect(disabledOf(fixture.readWorkspace())).toBeUndefined();
-    expect(disabledOf(fixture.readUser())).toBeUndefined();
+    expect(notice).toBe('Hook disabled in user settings.');
+    expect(disabledOf(fixture.readUser())).toEqual([duplicateKey]);
+    expect(disabledOf(fixture.readWorkspace())).toEqual(['named']);
   });
 
   it('names workspace when only the workspace entry changed', async () => {

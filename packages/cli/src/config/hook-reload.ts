@@ -14,12 +14,19 @@ import {
   getProjectHooksForApproval,
 } from './hook-approvals.js';
 import { appEvents, AppEvent } from '../utils/events.js';
+import { t } from '../i18n/index.js';
 
-const NO_ACTIVE_HOOK_SYSTEM =
-  'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.';
+// Resolved at throw time, not at import: the catalog is initialized after this
+// module loads, and these messages reach the user inside a translated wrapper.
+const noActiveHookSystem = () =>
+  t(
+    'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.',
+  );
 
-const ALL_HOOKS_DRIFT =
-  'The all-hooks switch is saved, but its value is read when a session is initialized; restart this session to apply it.';
+const allHooksDrift = () =>
+  t(
+    'The all-hooks switch is saved, but its value is read when a session is initialized; restart this session to apply it.',
+  );
 
 /**
  * Re-reads the settings files and reloads the hook registry, so hooks added,
@@ -51,11 +58,11 @@ export async function reloadHooksFromSettings(
   if (!hadHookSystem) {
     if (bareOrSafe || !requireActiveHookSystem) {
       return requireActiveHookSystem
-        ? new Error(NO_ACTIVE_HOOK_SYSTEM)
+        ? new Error(noActiveHookSystem())
         : undefined;
     }
     if (!hasHotToggle) {
-      return new Error(NO_ACTIVE_HOOK_SYSTEM);
+      return new Error(noActiveHookSystem());
     }
   }
 
@@ -71,7 +78,7 @@ export async function reloadHooksFromSettings(
     ])
   ) {
     throw new Error(
-      'Settings could not be read; the previous hooks are still active.',
+      t('Settings could not be read; the previous hooks are still active.'),
     );
   }
   // The system files are reloaded on their own: a user usually cannot repair
@@ -93,9 +100,9 @@ export async function reloadHooksFromSettings(
       if (config.getDisableAllHooks?.() === true) {
         return undefined;
       }
-      return new Error(ALL_HOOKS_DRIFT);
+      return new Error(allHooksDrift());
     }
-    return new Error(NO_ACTIVE_HOOK_SYSTEM);
+    return new Error(noActiveHookSystem());
   }
 
   const resolvedHooks = resolveHookSettingsForConfig(
@@ -200,7 +207,7 @@ export async function reloadHooksFromSettings(
     }
   } else if (requireActiveHookSystem) {
     const drift = (config.getDisableAllHooks?.() === true) !== nextAllDisabled;
-    return new Error(drift ? ALL_HOOKS_DRIFT : NO_ACTIVE_HOOK_SYSTEM);
+    return new Error(drift ? allHooksDrift() : noActiveHookSystem());
   }
 
   const errors: string[] = [];
@@ -209,14 +216,17 @@ export async function reloadHooksFromSettings(
       .map((scope) => settings.forScope(scope).path)
       .join(', ');
     errors.push(
-      `System settings could not be read (${paths}); hooks from them are unchanged, and other hook edits were applied.`,
+      t(
+        'System settings could not be read ({{paths}}); hooks from them are unchanged, and other hook edits were applied.',
+        { paths },
+      ),
     );
   }
   if (
     !bareOrSafe &&
     (config.getDisableAllHooks?.() === true) !== nextAllDisabled
   ) {
-    errors.push(ALL_HOOKS_DRIFT);
+    errors.push(allHooksDrift());
   }
   return errors.length > 0 ? new Error(errors.join(' ')) : undefined;
 }

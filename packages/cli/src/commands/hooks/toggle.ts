@@ -10,6 +10,7 @@ import { SettingScope } from '../../config/settings.js';
 import {
   addDisabledEntry,
   collectManagedHooks,
+  ownDisabledHookEntries,
   removableDisabledHookEntries,
   readDisabledEntries,
   readRawDisabledEntries,
@@ -93,11 +94,33 @@ export function handleDisable(argv: DisableArgs): void {
     }
     let next = existing;
     for (const key of brokenKeys) next = addDisabledEntry(next, key);
+    const disabledNow = readDisabledEntries(settings, scope);
+    const alreadyDisabled = new Set(
+      brokenCandidates
+        .filter((hook) =>
+          ownDisabledHookEntries(hook).some((entry) =>
+            disabledNow.includes(entry),
+          ),
+        )
+        .map((hook) => hook.key),
+    );
+    const added = brokenKeys.filter((key) => !alreadyDisabled.has(key));
+    if (added.length === 0) {
+      writeStdoutLine(
+        `All ${brokenKeys.length} broken hook(s) are already disabled in ${label} settings.`,
+      );
+      return;
+    }
     runWrite(() => writeDisabledEntries(settings, scope, next));
     writeStdoutLine(
-      `Disabled ${brokenKeys.length} broken hook(s) in ${label} settings:`,
+      `Disabled ${added.length} broken hook(s) in ${label} settings:`,
     );
-    for (const key of brokenKeys) writeStdoutLine(`  ${sanitizeText(key)}`);
+    for (const key of added) writeStdoutLine(`  ${sanitizeText(key)}`);
+    if (scope === SettingScope.Workspace && !settings.isTrusted) {
+      writeStdoutLine(
+        'Workspace is untrusted: workspace settings are saved, but they do not take effect until this folder is trusted.',
+      );
+    }
     return;
   }
 
@@ -117,9 +140,13 @@ export function handleDisable(argv: DisableArgs): void {
       'workspace hooks.disabled only applies to workspace hooks; use --scope user for user or system hooks.',
     );
   }
-  if (readDisabledEntries(settings, scope).includes(hook.key)) {
+  if (
+    ownDisabledHookEntries(hook).some((entry) =>
+      readDisabledEntries(settings, scope).includes(entry),
+    )
+  ) {
     writeStdoutLine(
-      `Already present in hooks.disabled in ${label} settings: ${sanitizeText(hook.key)}`,
+      `Already disabled in ${label} settings: ${sanitizeText(hook.key)}`,
     );
     return;
   }
@@ -157,7 +184,9 @@ export function handleEnable(argv: EnableArgs): void {
   }
   const { hooks, candidates } = collectManagedHooks(settings);
   const hook = requireTarget(hooks, argv.target);
-  const removable = removableDisabledHookEntries(candidates, hook);
+  // This command cannot enumerate extension/session hooks, so a name entry may
+  // be the only thing keeping one of them disabled: prune the key form only.
+  const removable = removableDisabledHookEntries(candidates, hook, false);
   const matched = removable.some((entry) =>
     readDisabledEntries(settings, scope).includes(entry),
   );
@@ -167,7 +196,16 @@ export function handleEnable(argv: EnableArgs): void {
       ? `Removed ${sanitizeText(hook.key)} from hooks.disabled in ${label} settings.`
       : `No matching entry for ${sanitizeText(hook.key)} was found in hooks.disabled in ${label} settings.`,
   );
-  const remaining = scopesStillDisabling(settings, hook, candidates);
+  if (
+    hook.name !== undefined &&
+    hook.name !== '' &&
+    readDisabledEntries(settings, scope).includes(hook.name)
+  ) {
+    writeStdoutLine(
+      `Kept the name entry ${sanitizeText(hook.name)} in hooks.disabled: it may also disable extension or session hooks this command cannot see.`,
+    );
+  }
+  const remaining = scopesStillDisabling(settings, hook);
   if (remaining.length > 0) {
     writeStdoutLine(
       `Still disabled by hooks.disabled in: ${remaining.map(scopeLabel).join(', ')}.`,

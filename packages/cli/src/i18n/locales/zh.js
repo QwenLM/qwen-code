@@ -2935,6 +2935,30 @@ export default {
     '（模型试图调用 {{tool}}，而没有直接回答。请换个问法，或在主对话中提问。）',
   'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
     '用法：/hooks [list | doctor | disable <目标|--broken|--all> | enable <目标|--all> | remove <目标> [--scope <作用域>]]',
+  'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.':
+    '没有可重新加载的活动 hook 系统。对 hook 设置的更改将在重启本会话后生效。',
+  'The all-hooks switch is saved, but its value is read when a session is initialized; restart this session to apply it.':
+    '全部 hook 开关已保存，但其值在会话初始化时读取；请重启本会话以应用。',
+  'Settings could not be read; the previous hooks are still active.':
+    '无法读取设置；之前的 hooks 仍处于活动状态。',
+  'System settings could not be read ({{paths}}); hooks from them are unchanged, and other hook edits were applied.':
+    '无法读取系统设置（{{paths}}）；其中的 hooks 保持不变，其他 hook 编辑已应用。',
+  'Settings written to {{scope}} could not be reloaded.':
+    '已写入 {{scope}} 的设置无法重新加载。',
+  'Workspace settings are not active here; use --scope user.':
+    '工作区设置在此处未激活；请使用 --scope user。',
+  'No {{event}} hooks are configured in {{scope}} settings.':
+    '{{scope}} 设置中未配置 {{event}} hooks。',
+  'The {{event}} definition no longer exists.': '{{event}} 定义已不存在。',
+  'Already disabled in user settings: {{key}}.': '用户设置中已禁用：{{key}}。',
+  'All {{count}} broken hook(s) are already disabled in user settings.':
+    '用户设置中已禁用全部 {{count}} 个损坏的 hook。',
+  'No matching entry for {{key}} was found in hooks.disabled.':
+    '在 hooks.disabled 中未找到 {{key}} 的匹配条目。',
+  'Kept the name entry {{name}} in hooks.disabled: another hook still uses it.':
+    '已保留 hooks.disabled 中的名称条目 {{name}}：另一个 hook 仍在使用它。',
+  'The same hook is still defined in system settings and keeps running; that file is administrator-owned.':
+    '同一个 hook 仍在系统设置中定义并继续运行；该文件归管理员所有。',
   'Remove: /hooks remove {{target}}': '删除：/hooks remove {{target}}',
   'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
     '单个 Hook 的开关会持久化到设置；不保证立即改变当前会话。',
@@ -2950,7 +2974,7 @@ export default {
   '"{{target}}" matches more than one hook: {{candidates}}':
     '"{{target}}" 匹配到多个 Hook：{{candidates}}',
   'No hook matches "{{target}}".': '没有 Hook 匹配 "{{target}}"。',
-  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning.':
+  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning(s).':
     'Hook 健康状态：已配置 {{total}} 个，失效 {{broken}} 个，告警 {{warning}} 个。',
   'No hook problems found.': '未发现 Hook 问题。',
   'Disable: /hooks disable {{key}}': '禁用：/hooks disable {{key}}',
@@ -2972,8 +2996,6 @@ export default {
   'Another scope still sets disableAllHooks: true.':
     '另一个作用域仍设置了 disableAllHooks: true。',
   'A target is required, or use --all.': '需要指定目标，或使用 --all。',
-  'Removed {{key}} from hooks.disabled in user settings.':
-    '已从用户设置的 hooks.disabled 中移除 {{key}}。',
   'Still disabled by hooks.disabled in: {{scopes}}.':
     '仍被以下作用域的 hooks.disabled 禁用：{{scopes}}。',
   'Failed to update hooks: {{error}}': '更新 Hook 失败：{{error}}',
@@ -2990,10 +3012,6 @@ export default {
     'disableAllHooks 已启用，所有 Hook 均被禁用。',
   'Workspace is untrusted: its hooks are listed but do not run.':
     '工作区未受信任：其中的 Hook 已列出但不会运行。',
-  'Already present in hooks.disabled in user settings: {{key}}.':
-    '{{key}} 已存在于用户设置的 hooks.disabled 中。',
-  'No matching entry for {{key}} was found in hooks.disabled in user settings.':
-    '在用户设置的 hooks.disabled 中未找到 {{key}} 的匹配条目。',
   'All hooks are still disabled by disableAllHooks: true.':
     '所有 Hook 仍被 disableAllHooks: true 禁用。',
   'Failed to toggle hook: {{error}}': '切换 Hook 失败：{{error}}',

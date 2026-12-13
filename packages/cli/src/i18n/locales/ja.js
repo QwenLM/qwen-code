@@ -2191,7 +2191,33 @@ export default {
     '自動スキル管理による変更は信頼済みのワークスペースでのみ利用できます。`/trust` でこのフォルダーを信頼してから、もう一度お試しください。',
   'Kept model as {{model}}': 'モデルは {{model}} のままです',
   'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
-    'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]',
+    '使用法: /hooks [list | doctor | disable <対象|--broken|--all> | enable <対象|--all> | remove <対象> [--scope <スコープ>]]',
+  'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.':
+    '再読み込みできるアクティブな hook システムがありません。hook 設定の変更は、このセッションを再起動した後に有効になります。',
+  'The all-hooks switch is saved, but its value is read when a session is initialized; restart this session to apply it.':
+    '全 hook スイッチは保存されましたが、その値はセッションの初期化時に読み込まれます。適用するにはこのセッションを再起動してください。',
+  'Settings could not be read; the previous hooks are still active.':
+    '設定を読み込めませんでした。以前の hook が引き続き有効です。',
+  'System settings could not be read ({{paths}}); hooks from them are unchanged, and other hook edits were applied.':
+    'システム設定を読み込めませんでした（{{paths}}）。それらの hook は変更されず、他の hook 編集は適用されました。',
+  'Settings written to {{scope}} could not be reloaded.':
+    '{{scope}} に書き込まれた設定を再読み込みできませんでした。',
+  'Workspace settings are not active here; use --scope user.':
+    'ワークスペース設定はここでは有効ではありません。--scope user を使用してください。',
+  'No {{event}} hooks are configured in {{scope}} settings.':
+    '{{scope}} 設定に {{event}} hook は構成されていません。',
+  'The {{event}} definition no longer exists.':
+    '{{event}} 定義はもう存在しません。',
+  'Already disabled in user settings: {{key}}.':
+    'ユーザー設定ではすでに無効です: {{key}}。',
+  'All {{count}} broken hook(s) are already disabled in user settings.':
+    '破損した {{count}} 件の hook はすべて、ユーザー設定ですでに無効です。',
+  'No matching entry for {{key}} was found in hooks.disabled.':
+    'hooks.disabled に {{key}} の一致するエントリは見つかりませんでした。',
+  'Kept the name entry {{name}} in hooks.disabled: another hook still uses it.':
+    'hooks.disabled の名前エントリ {{name}} を保持しました: 別の hook がまだ使用しています。',
+  'The same hook is still defined in system settings and keeps running; that file is administrator-owned.':
+    '同じ hook がシステム設定で引き続き定義されており、実行され続けます。そのファイルは管理者が所有しています。',
   'Remove: /hooks remove {{target}}': '削除: /hooks remove {{target}}',
   'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
     'フック単位のスイッチは設定を保存します。実行中のセッションへの即時反映は保証しません。',
@@ -2208,7 +2234,7 @@ export default {
     '"{{target}}" は複数のフックに一致します: {{candidates}}',
   'No hook matches "{{target}}".':
     '"{{target}}" に一致するフックはありません。',
-  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning.':
+  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning(s).':
     'フックの状態: 設定済み {{total}} 件、破損 {{broken}} 件、警告 {{warning}} 件。',
   'No hook problems found.': 'フックの問題は見つかりませんでした。',
   'Disable: /hooks disable {{key}}': '無効化: /hooks disable {{key}}',
@@ -2231,8 +2257,6 @@ export default {
     '別のスコープが引き続き disableAllHooks: true を設定しています。',
   'A target is required, or use --all.':
     'ターゲットを指定するか、--all を使用してください。',
-  'Removed {{key}} from hooks.disabled in user settings.':
-    '{{key}} をユーザー設定の hooks.disabled から削除しました。',
   'Still disabled by hooks.disabled in: {{scopes}}.':
     '次のスコープの hooks.disabled によって引き続き無効です: {{scopes}}。',
   'Failed to update hooks: {{error}}': 'フックの更新に失敗しました: {{error}}',
@@ -2251,10 +2275,6 @@ export default {
     'disableAllHooks により、すべてのフックが無効になっています。',
   'Workspace is untrusted: its hooks are listed but do not run.':
     'ワークスペースは信頼されていません: そのフックは一覧表示されますが実行されません。',
-  'Already present in hooks.disabled in user settings: {{key}}.':
-    'ユーザー設定の hooks.disabled に既に存在します: {{key}}。',
-  'No matching entry for {{key}} was found in hooks.disabled in user settings.':
-    'ユーザー設定の hooks.disabled に {{key}} の一致するエントリが見つかりません。',
   'All hooks are still disabled by disableAllHooks: true.':
     'すべてのフックは依然 disableAllHooks: true により無効です。',
   'Failed to toggle hook: {{error}}':

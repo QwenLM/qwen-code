@@ -6,7 +6,7 @@
 
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadSettings } from '../../config/settings.js';
+import { loadSettings, SettingScope } from '../../config/settings.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
 import { renderWithProviders } from '../../test-utils/render.js';
@@ -17,7 +17,10 @@ import {
   hookBlock,
   type HookSettingsFixture,
 } from '../../test-utils/hook-settings-fixture.js';
-import { computeHookKey } from '../../config/hook-management.js';
+import {
+  collectManagedHooks,
+  computeHookKey,
+} from '../../config/hook-management.js';
 import {
   HooksConfigSource,
   type HookConfig,
@@ -334,6 +337,31 @@ describe('/hooks management subcommands', () => {
     expect(result.content).toContain('disabled (disableAllHooks)');
     expect(result.content).toContain('disableAllHooks');
     expect(result.content).not.toContain('Disable: /hooks disable');
+
+    // The per-hook list alone must suppress the remedy too, without the
+    // whole-set switch masking it.
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('PreToolUse', [command]),
+        disabled: [key],
+      },
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const perHook = (await run('doctor')) as { content: string };
+    expect(perHook.content).toContain('disabled (hooks.disabled)');
+    expect(perHook.content).not.toContain('Disable: /hooks disable');
+
+    // Positive control: an enabled broken hook does get the remedy.
+    fixture.writeUser({ hooks: hookBlock('PreToolUse', [command]) });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const enabled = (await run('doctor')) as { content: string };
+    expect(enabled.content).toContain('Disable: /hooks disable');
   });
 
   it('doctor reports counts, findings and a disable command', async () => {
@@ -437,11 +465,13 @@ describe('/hooks management subcommands', () => {
     expect(fixture.readUser()['disableAllHooks']).toBe(false);
   });
 
-  it('enable removes the key and the name form', async () => {
+  it('enable clears the key and the name form and names the written scope', async () => {
     const key = keyOf('echo healthy');
     await run(`disable ${key}`);
     const result = await run('enable healthy');
-    expect((result as { content: string }).content).toContain('Removed');
+    expect((result as { content: string }).content).toContain(
+      'Hook enabled in user settings.',
+    );
     expect(disabledOf(fixture.readUser())).toBeUndefined();
   });
 
@@ -490,6 +520,8 @@ describe('/hooks management subcommands', () => {
     const content = (result as { content: string }).content;
     expect(result).toMatchObject({ messageType: 'info' });
     expect(content).toContain('Hooks were saved, but reloading failed');
+    expect(content).toContain('Added');
+    expect(content).toContain(key);
     expect(content).not.toContain('Failed to update hooks');
     expect(content).not.toContain('Hook definitions reloaded.');
     expect(disabledOf(fixture.readUser())).toEqual([key]);
@@ -584,7 +616,7 @@ describe('/hooks management subcommands', () => {
     const repeat = (await run(`disable ${keyOf('/Deps/dev/no-tool')}`)) as {
       content: string;
     };
-    expect(repeat.content).toContain('Already present');
+    expect(repeat.content).toContain('Already disabled');
 
     await run(`enable ${keyOf('/Deps/dev/no-tool')}`);
     reload.mockClear();
@@ -617,5 +649,135 @@ describe('/hooks management subcommands', () => {
   it('keeps the bare interactive command opening the dialog', async () => {
     const result = await hooksCommand.action!(context(), '');
     expect(result).toEqual({ type: 'dialog', dialog: 'hooks' });
+  });
+
+  it('enable clears a workspace disable for a project hook', async () => {
+    const command = commandHook('echo project');
+    const key = computeHookKey(
+      command as unknown as HookConfig,
+      'Stop',
+      undefined,
+    );
+    fixture.writeWorkspace({
+      hooks: { ...hookBlock('Stop', [command]), disabled: [key] },
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const result = await run(`enable ${JSON.stringify(key)}`);
+    const content = (result as { content: string }).content;
+    expect(content).toContain('Hook enabled in workspace settings.');
+    expect(disabledOf(fixture.readWorkspace())).toBeUndefined();
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it('enable leaves a workspace entry under a workspace-write ban and reports it', async () => {
+    const command = commandHook('echo project');
+    const key = computeHookKey(
+      command as unknown as HookConfig,
+      'Stop',
+      undefined,
+    );
+    fixture.writeWorkspace({
+      hooks: { ...hookBlock('Stop', [command]), disabled: [key] },
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const ctx = context();
+    ctx.executionPolicy = {
+      allowSessionReset: true,
+      allowWorkspaceSettingsWrite: false,
+      persistModelSelection: true,
+      blockedBuiltinCommandNames: [],
+    };
+    const request = parseHooksManagementRequest(
+      `enable ${JSON.stringify(key)}`,
+    );
+    const result = await runHooksManagementSubcommand(ctx, request!, reload);
+    const content = (result as { content: string }).content;
+    expect(content).toContain(
+      'Still disabled by hooks.disabled in: workspace.',
+    );
+    expect(disabledOf(fixture.readWorkspace())).toEqual([key]);
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it('names the scope and quotes a pasteable key for an ambiguous target', async () => {
+    const userHook = commandHook('echo user-dup', { name: 'dup' });
+    const wsHook = commandHook('echo ws-dup', { name: 'dup' });
+    const userKey = computeHookKey(
+      userHook as unknown as HookConfig,
+      'PreToolUse',
+      undefined,
+    );
+    const wsKey = computeHookKey(
+      wsHook as unknown as HookConfig,
+      'PreToolUse',
+      undefined,
+    );
+    fixture.writeUser({ hooks: hookBlock('PreToolUse', [userHook]) });
+    fixture.writeWorkspace({ hooks: hookBlock('PreToolUse', [wsHook]) });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const before = fixture.readUser();
+    const result = await run('disable dup');
+    expect(result).toMatchObject({ messageType: 'error' });
+    const content = (result as { content: string }).content;
+    expect(content).toContain('matches more than one hook');
+    expect(content).toContain(userKey);
+    expect(content).toContain(wsKey);
+    expect(content).toContain('(user)');
+    expect(content).toContain('(workspace)');
+    expect(fixture.readUser()).toEqual(before);
+  });
+
+  it('reports a surviving system copy after removing the user definition', async () => {
+    const key = computeHookKey(
+      commandHook('echo same') as unknown as HookConfig,
+      'Stop',
+      undefined,
+    );
+    fixture.writeSystem({
+      hooks: hookBlock('Stop', [commandHook('echo same')]),
+    });
+    fixture.writeUser({ hooks: hookBlock('Stop', [commandHook('echo same')]) });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const result = await run(`remove ${JSON.stringify(key)} --scope user`);
+    const content = (result as { content: string }).content;
+    expect(content).toContain('Removed');
+    expect(content).toContain('still defined in system settings');
+    expect(
+      collectManagedHooks(settings).hooks.filter(
+        (hook) => hook.key === key && hook.scope === SettingScope.System,
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('does not rewrite the disabled list when --broken finds nothing new', async () => {
+    fixture.writeUser({
+      hooks: hookBlock('PreToolUse', [commandHook('/Deps/dev/no-tool')]),
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const first = (await run('disable --broken')) as { content: string };
+    expect(first.content).toContain('Disabled 1 broken hook(s)');
+    const before = fixture.readUser();
+    reload.mockClear();
+    const second = (await run('disable --broken')) as { content: string };
+    expect(second.content).toContain(
+      'All 1 broken hook(s) are already disabled in user settings.',
+    );
+    expect(fixture.readUser()).toEqual(before);
+    expect(reload).not.toHaveBeenCalled();
   });
 });

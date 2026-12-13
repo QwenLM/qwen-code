@@ -3011,7 +3011,33 @@ export default {
   '(The model tried to call {{tool}} instead of answering directly. Try rephrasing or ask in the main conversation.)':
     '(حاول النموذج استدعاء {{tool}} بدلاً من الإجابة مباشرة. جرّب إعادة الصياغة أو اطرح السؤال في المحادثة الرئيسية.)',
   'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
-    'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]',
+    'الاستخدام: /hooks [list | doctor | disable <الهدف|--broken|--all> | enable <الهدف|--all> | remove <الهدف> [--scope <النطاق>]]',
+  'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.':
+    'لا يوجد نظام hooks نشط لإعادة تحميله. تسري التغييرات على إعدادات hooks بعد إعادة تشغيل هذه الجلسة.',
+  'The all-hooks switch is saved, but its value is read when a session is initialized; restart this session to apply it.':
+    'تم حفظ مفتاح جميع hooks، لكن تُقرأ قيمته عند تهيئة الجلسة؛ أعد تشغيل هذه الجلسة لتطبيقه.',
+  'Settings could not be read; the previous hooks are still active.':
+    'تعذّرت قراءة الإعدادات؛ لا تزال hooks السابقة نشطة.',
+  'System settings could not be read ({{paths}}); hooks from them are unchanged, and other hook edits were applied.':
+    'تعذّرت قراءة إعدادات النظام ({{paths}})؛ لم تتغير hooks الخاصة بها، وطُبّقت تعديلات hooks الأخرى.',
+  'Settings written to {{scope}} could not be reloaded.':
+    'تعذّرت إعادة تحميل الإعدادات المكتوبة في {{scope}}.',
+  'Workspace settings are not active here; use --scope user.':
+    'إعدادات مساحة العمل غير نشطة هنا؛ استخدم --scope user.',
+  'No {{event}} hooks are configured in {{scope}} settings.':
+    'لم يتم تكوين أي hooks من نوع {{event}} في إعدادات {{scope}}.',
+  'The {{event}} definition no longer exists.':
+    'لم يعد تعريف {{event}} موجودًا.',
+  'Already disabled in user settings: {{key}}.':
+    'معطل بالفعل في إعدادات المستخدم: {{key}}.',
+  'All {{count}} broken hook(s) are already disabled in user settings.':
+    'جميع hooks المعطلة البالغ عددها {{count}} معطلة بالفعل في إعدادات المستخدم.',
+  'No matching entry for {{key}} was found in hooks.disabled.':
+    'لم يتم العثور على إدخال مطابق لـ {{key}} في hooks.disabled.',
+  'Kept the name entry {{name}} in hooks.disabled: another hook still uses it.':
+    'تم الاحتفاظ بإدخال الاسم {{name}} في hooks.disabled: لا يزال hook آخر يستخدمه.',
+  'The same hook is still defined in system settings and keeps running; that file is administrator-owned.':
+    'لا يزال hook نفسه معرّفًا في إعدادات النظام ويستمر في العمل؛ هذا الملف مملوك للمسؤول.',
   'Remove: /hooks remove {{target}}': 'إزالة: /hooks remove {{target}}',
   'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
     'مفاتيح كل hook تحفظ الإعدادات؛ ولا تضمن تغييرًا فوريًا في الجلسة النشطة.',
@@ -3027,7 +3053,7 @@ export default {
   '"{{target}}" matches more than one hook: {{candidates}}':
     '"{{target}}" يطابق أكثر من خطاف: {{candidates}}',
   'No hook matches "{{target}}".': 'لا يوجد خطاف يطابق "{{target}}".',
-  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning.':
+  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning(s).':
     'حالة الخطافات: {{total}} مُهيأة، {{broken}} معطلة، {{warning}} تحذيرات.',
   'No hook problems found.': 'لم يتم العثور على مشاكل في الخطافات.',
   'Disable: /hooks disable {{key}}': 'تعطيل: /hooks disable {{key}}',
@@ -3049,8 +3075,6 @@ export default {
   'Another scope still sets disableAllHooks: true.':
     'نطاق آخر لا يزال يضبط disableAllHooks: true.',
   'A target is required, or use --all.': 'يلزم تحديد هدف، أو استخدم --all.',
-  'Removed {{key}} from hooks.disabled in user settings.':
-    'تمت إزالة {{key}} من hooks.disabled في إعدادات المستخدم.',
   'Still disabled by hooks.disabled in: {{scopes}}.':
     'لا يزال معطلاً بواسطة hooks.disabled في: {{scopes}}.',
   'Failed to update hooks: {{error}}': 'فشل تحديث الخطافات: {{error}}',
@@ -3069,10 +3093,6 @@ export default {
     'يتم تعطيل جميع الخطافات بواسطة disableAllHooks.',
   'Workspace is untrusted: its hooks are listed but do not run.':
     'مساحة العمل غير موثوقة: يتم سرد hooks الخاصة بها لكنها لا تعمل.',
-  'Already present in hooks.disabled in user settings: {{key}}.':
-    'موجود بالفعل في hooks.disabled بإعدادات المستخدم: {{key}}.',
-  'No matching entry for {{key}} was found in hooks.disabled in user settings.':
-    'لم يتم العثور على إدخال مطابق لـ {{key}} في hooks.disabled بإعدادات المستخدم.',
   'All hooks are still disabled by disableAllHooks: true.':
     'لا تزال جميع hooks معطلة بواسطة disableAllHooks: true.',
   'Failed to toggle hook: {{error}}': 'فشل تبديل الخطاف: {{error}}',

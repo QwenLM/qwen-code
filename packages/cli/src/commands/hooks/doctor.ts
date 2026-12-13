@@ -114,7 +114,7 @@ export function handleDoctor(argv: DoctorArgs): void {
   }
 
   writeStdoutLine(
-    `Hooks: ${hooks.length} configured, ${broken.length} broken, ${warning.length} warning.`,
+    `Hooks: ${hooks.length} configured, ${broken.length} broken, ${warning.length} warning(s).`,
   );
   if (disableAllHooks) {
     writeStdoutLine('All hooks are disabled by disableAllHooks.');

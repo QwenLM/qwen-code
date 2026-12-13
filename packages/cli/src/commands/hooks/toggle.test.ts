@@ -167,7 +167,7 @@ describe('qwen hooks disable/enable', () => {
       expect(candidates).toHaveLength(2);
       for (const line of candidates) {
         expect(line).toContain("$'v1:PreToolUse:C1");
-        expect(line).toContain('\\u009b');
+        expect(line).toContain('\\302\\233');
         expect(line).toContain("\\'");
         expect(line).toContain('\\\\');
         expect(
@@ -313,7 +313,7 @@ describe('qwen hooks disable/enable', () => {
     expect(disabledOf(fixture.readUser())).toBeUndefined();
   });
 
-  it('clears every name alias of an identical hook defined in two scopes', () => {
+  it('leaves a same-key sibling name alias alone when enabling the unnamed row', () => {
     const command = 'echo duplicate';
     const key = keyOf(command);
     fixture.writeUser({
@@ -327,9 +327,14 @@ describe('qwen hooks disable/enable', () => {
     });
     const beforeUser = fixture.readUser();
     handleEnable({ target: key, scope: 'workspace' });
-    expect(disabledOf(fixture.readWorkspace())).toBeUndefined();
-    expect(state.out.join('\n')).not.toContain('Still disabled');
+    expect(disabledOf(fixture.readWorkspace())).toEqual(['named']);
     expect(fixture.readUser()).toEqual(beforeUser);
+    expect(state.out.join('\n')).toContain('No matching entry');
+
+    state.out = [];
+    handleEnable({ target: 'named', scope: 'workspace' });
+    expect(disabledOf(fixture.readWorkspace())).toEqual(['named']);
+    expect(state.out.join('\n')).toContain('Kept the name entry');
   });
 
   it('does not re-enable a sibling by deleting a shared name entry', () => {
@@ -399,7 +404,7 @@ describe('qwen hooks disable/enable', () => {
     expect(state.out.join('\n')).toContain('disableAllHooks');
   });
 
-  it('enable removes the name form too and reports a surviving workspace disable on a project hook', () => {
+  it('enable prunes the key form and reports a surviving name alias and workspace disable', () => {
     const key = keyOf('echo ws-healthy');
     fixture.writeUser({
       hooks: { disabled: [key, 'ws-healthy'] },
@@ -413,10 +418,12 @@ describe('qwen hooks disable/enable', () => {
       },
     });
     handleEnable({ target: key });
-    expect(disabledOf(fixture.readUser())).toBeUndefined();
+    expect(disabledOf(fixture.readUser())).toEqual(['ws-healthy']);
     expect(disabledOf(fixture.readWorkspace())).toEqual([key]);
-    expect(state.out.join('\n')).toContain('Still disabled by hooks.disabled');
-    expect(state.out.join('\n')).toContain('workspace');
+    const out = state.out.join('\n');
+    expect(out).toContain('Kept the name entry');
+    expect(out).toContain('Still disabled by hooks.disabled');
+    expect(out).toContain('workspace');
   });
 
   it('reports when a hook remains disabled by per-hook enabled: false', () => {
@@ -481,5 +488,34 @@ describe('qwen hooks disable/enable', () => {
     expect(output).not.toContain(
       'Another scope overrides disableAllHooks with false.',
     );
+  });
+
+  it('disable --broken --scope workspace reports the untrusted caveat', () => {
+    state.trusted = false;
+    fixture.writeUser({});
+    fixture.writeWorkspace({
+      hooks: hookBlock('PreToolUse', [commandHook('/Deps/dev/ws-no-tool')]),
+    });
+    handleDisable({ broken: true, scope: 'workspace' });
+    const output = state.out.join('\n');
+    expect(output).toContain(
+      'Disabled 1 broken hook(s) in workspace settings:',
+    );
+    expect(output).toContain('Workspace is untrusted');
+  });
+
+  it('disable --broken is idempotent and does not rewrite an unchanged list', () => {
+    fixture.writeUser({
+      hooks: hookBlock('PreToolUse', [commandHook('/Deps/dev/no-tool')]),
+    });
+    fixture.writeWorkspace({});
+    handleDisable({ broken: true });
+    const before = fixture.readUser();
+    state.out = [];
+    handleDisable({ broken: true });
+    expect(state.out.join('\n')).toContain(
+      'All 1 broken hook(s) are already disabled in user settings.',
+    );
+    expect(fixture.readUser()).toEqual(before);
   });
 });

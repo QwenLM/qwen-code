@@ -8,6 +8,7 @@ import type { Argv, CommandModule } from 'yargs';
 import { SettingScope } from '../../config/settings.js';
 import {
   collectManagedHooks,
+  readDisabledEntries,
   removableDefinitionConflict,
   removeHookFromSettings,
 } from '../../config/hook-management.js';
@@ -107,6 +108,26 @@ export function handleRemove(argv: RemoveArgs): void {
   writeStdoutLine(
     `Removed ${sanitizeText(hook.key)} from ${scopeLabel(hook.scope)} settings.`,
   );
+  if (
+    hook.name !== undefined &&
+    hook.name !== '' &&
+    (readDisabledEntries(settings, SettingScope.User).includes(hook.name) ||
+      readDisabledEntries(settings, SettingScope.Workspace).includes(hook.name))
+  ) {
+    writeStdoutLine(
+      `Kept the name entry ${sanitizeText(hook.name)} in hooks.disabled: it may also disable extension or session hooks this command cannot see.`,
+    );
+  }
+  if (
+    collectManagedHooks(settings).candidates.some(
+      (candidate) =>
+        candidate.key === hook.key && candidate.scope === SettingScope.System,
+    )
+  ) {
+    writeStdoutLine(
+      'The same hook is still defined in system settings and keeps running; that file is administrator-owned.',
+    );
+  }
 }
 
 export const removeCommand: CommandModule<unknown, RemoveArgs> = {

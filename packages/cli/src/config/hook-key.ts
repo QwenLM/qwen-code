@@ -87,35 +87,41 @@ export function resolveHookTarget<T extends HookIdentityTarget>(
   return { ok: false, reason: 'not-found', candidates: [] };
 }
 
-/** All key/name aliases that can disable definitions with the same key. */
-export function disabledHookEntries(
-  hooks: readonly HookIdentityTarget[],
-  target: HookIdentityTarget,
-): string[] {
+/**
+ * The entries that disable this exact row, mirroring core's
+ * `isHookDisabledByList`: its own key or its own non-empty name. A same-key
+ * sibling's name does not disable this row at runtime, so reading or clearing
+ * it here would report a state the registry never applies and re-enable
+ * another definition.
+ */
+export function ownDisabledHookEntries(target: HookIdentityTarget): string[] {
   return [
     ...new Set([
       target.key,
-      ...hooks
-        .filter((hook) => hook.key === target.key)
-        .map((hook) => hook.name)
-        .filter((name): name is string => name !== undefined && name !== ''),
       ...(target.name !== undefined && target.name !== '' ? [target.name] : []),
     ]),
   ];
 }
 
-/** Preserve aliases that would otherwise re-enable a distinct-key sibling. */
+/**
+ * Preserve aliases that would otherwise re-enable a distinct-key sibling.
+ * `pruneNameAliases` is false when the caller cannot enumerate the runtime
+ * extension/session hooks: a name entry may be the only thing keeping one of
+ * them disabled, so only the key form is safe to delete.
+ */
 export function removableDisabledHookEntries(
   hooks: readonly HookIdentityTarget[],
   target: HookIdentityTarget,
+  pruneNameAliases = true,
 ): string[] {
-  return disabledHookEntries(hooks, target).filter(
+  return ownDisabledHookEntries(target).filter(
     (entry) =>
       entry === target.key ||
-      !hooks.some(
-        (hook) =>
-          hook.key !== target.key &&
-          (hook.name === entry || hook.key === entry),
-      ),
+      (pruneNameAliases &&
+        !hooks.some(
+          (hook) =>
+            hook.key !== target.key &&
+            (hook.name === entry || hook.key === entry),
+        )),
   );
 }

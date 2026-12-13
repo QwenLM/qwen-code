@@ -53,21 +53,19 @@ export function scopeLabel(scope: SettingScope): string {
   }
 }
 
+// Cc covers C0, DEL and C1; Cf covers the invisible format controls (bidi
+// marks such as U+061C, zero-width joiners, language tags) that can reorder or
+// hide a pasted key. U+2028/U+2029 are Zl/Zp, so they are listed explicitly.
+const TERMINAL_CONTROL_RE = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
+const TERMINAL_CONTROL_RE_GLOBAL = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
+
 function isTerminalControl(code: number): boolean {
-  return (
-    code < 0x20 ||
-    (code >= 0x7f && code <= 0x9f) ||
-    code === 0x200e ||
-    code === 0x200f ||
-    (code >= 0x202a && code <= 0x202e) ||
-    (code >= 0x2066 && code <= 0x2069) ||
-    code === 0x2028 ||
-    code === 0x2029
-  );
+  return TERMINAL_CONTROL_RE.test(String.fromCodePoint(code));
 }
 
 /** Bash $'...' quoting preserves identity without emitting terminal controls. */
 function bashAnsiCQuote(value: string): string {
+  const utf8 = new TextEncoder();
   let escaped = '';
   for (const char of value) {
     const code = char.codePointAt(0)!;
@@ -77,7 +75,11 @@ function bashAnsiCQuote(value: string): string {
     else if (code === 10) escaped += '\\n';
     else if (code === 13) escaped += '\\r';
     else if (code >= 0x80 && isTerminalControl(code)) {
-      escaped += `\\u${code.toString(16).padStart(4, '0')}`;
+      // Octal bytes of the UTF-8 encoding: bash 3.2 (macOS) has no \uXXXX, and
+      // a non-UTF-8 locale leaves \uXXXX literal even on newer bash.
+      for (const byte of utf8.encode(char)) {
+        escaped += `\\${byte.toString(8).padStart(3, '0')}`;
+      }
     } else if (code < 0x20 || code === 0x7f) {
       escaped += `\\x${code.toString(16).padStart(2, '0')}`;
     } else escaped += char;
@@ -151,11 +153,18 @@ export function commandArgument(
 export function terminalSafeJson(
   value: Record<string, unknown> | string,
 ): string {
-  return JSON.stringify(value).replace(
-    // eslint-disable-next-line no-control-regex
-    /[\u007f-\u009f\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
-    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`,
-  );
+  return JSON.stringify(value).replace(TERMINAL_CONTROL_RE_GLOBAL, (char) => {
+    const code = char.codePointAt(0)!;
+    // An astral control needs a JSON surrogate pair, not a single \u escape.
+    return code > 0xffff
+      ? char
+          .split('')
+          .map(
+            (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`,
+          )
+          .join('')
+      : `\\u${code.toString(16).padStart(4, '0')}`;
+  });
 }
 
 /**

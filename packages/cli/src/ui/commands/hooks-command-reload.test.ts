@@ -716,38 +716,45 @@ describe('/hooks reload with real settings files', () => {
     );
   });
 
-  it('does not mutate approval state or emit approval events in bare, safe, locked or inactive all-disabled sessions', async () => {
-    const { config, settings, context } = await setup();
-    fs.writeFileSync(
-      settings.workspace.path,
-      JSON.stringify({ hooks: { PostToolUse: hook('echo repo-hook') } }),
-    );
-    expect(
-      settings.reloadScopesFromDiskAtomically([SettingScope.Workspace]),
-    ).toBe(true);
+  it.each([
+    ['bare', true, false],
+    ['safe', false, true],
+    ['inactive all-disabled', false, false],
+  ])(
+    'does not mutate approval state or emit approval events in a %s session with no hook system',
+    async (_label, bare, safe) => {
+      const { config, settings, context } = await setup();
+      fs.writeFileSync(
+        settings.workspace.path,
+        JSON.stringify({ hooks: { PostToolUse: hook('echo repo-hook') } }),
+      );
+      expect(
+        settings.reloadScopesFromDiskAtomically([SettingScope.Workspace]),
+      ).toBe(true);
 
-    // Simulate an ungated bare-mode session with no active HookSystem.
-    vi.spyOn(config, 'getBareMode').mockReturnValue(true);
-    vi.spyOn(config, 'getHookSystem').mockReturnValue(undefined);
-    vi.spyOn(config, 'getDisableAllHooks').mockReturnValue(true);
-    const emitted: unknown[] = [];
-    const onPending = () => emitted.push('pending');
-    appEvents.on(AppEvent.ProjectHooksPendingApprovalChanged, onPending);
-    try {
-      const pendingBefore = config.isProjectHooksPendingApproval();
-      const res = await hooksCommand.action!(context, 'disable --all');
-      expect(res).toMatchObject({
-        type: 'message',
-        content: expect.stringContaining(
-          'Hooks were saved, but reloading failed',
-        ),
-      });
-      expect(config.isProjectHooksPendingApproval()).toBe(pendingBefore);
-      expect(emitted).toEqual([]);
-    } finally {
-      appEvents.off(AppEvent.ProjectHooksPendingApprovalChanged, onPending);
-    }
-  });
+      vi.spyOn(config, 'getBareMode').mockReturnValue(bare);
+      vi.spyOn(config, 'isSafeMode').mockReturnValue(safe);
+      vi.spyOn(config, 'getHookSystem').mockReturnValue(undefined);
+      vi.spyOn(config, 'getDisableAllHooks').mockReturnValue(true);
+      const emitted: unknown[] = [];
+      const onPending = () => emitted.push('pending');
+      appEvents.on(AppEvent.ProjectHooksPendingApprovalChanged, onPending);
+      try {
+        const pendingBefore = config.isProjectHooksPendingApproval();
+        const res = await hooksCommand.action!(context, 'disable --all');
+        expect(res).toMatchObject({
+          type: 'message',
+          content: expect.stringContaining(
+            'Hooks were saved, but reloading failed',
+          ),
+        });
+        expect(config.isProjectHooksPendingApproval()).toBe(pendingBefore);
+        expect(emitted).toEqual([]);
+      } finally {
+        appEvents.off(AppEvent.ProjectHooksPendingApprovalChanged, onPending);
+      }
+    },
+  );
 
   it('restores rejected/approved/pending project approval before lazy HookSystem init on enable --all, and suppresses prompt on disable --all', async () => {
     const repo = path.join(directory, 'repo');

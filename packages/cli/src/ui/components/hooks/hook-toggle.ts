@@ -17,7 +17,6 @@ import { SettingScope } from '../../../config/settings.js';
 import type { LoadedSettings } from '../../../config/settings.js';
 import {
   HookSettingsReadbackError,
-  collectManagedHooks,
   computeHookKey,
   readRawDisabledEntries,
   scopesStillDisabling,
@@ -130,18 +129,13 @@ export async function toggleHookFromDialog(
   const savedScopes = new Set<SettingScope>();
   try {
     const additionalTargets = nonSettingsHookTargets(config);
-    const beforeCandidates = [
-      ...collectManagedHooks(settings).candidates,
-      ...additionalTargets,
-    ];
     const targetIdentity = {
       key: target.key,
       ...(target.name !== undefined ? { name: target.name } : {}),
       ...(target.source !== undefined ? { source: target.source } : {}),
     };
     const wasDisabled =
-      scopesStillDisabling(settings, targetIdentity, beforeCandidates).length >
-      0;
+      scopesStillDisabling(settings, targetIdentity).length > 0;
     if (target.configDisabled && !wasDisabled) {
       // Extension hooks live in the extension's hooks file, not settings.json;
       // pointing at settings.json would send the user to a file with no entry.
@@ -177,12 +171,15 @@ export async function toggleHookFromDialog(
           ? 'workspace'
           : 'user';
     persisted = true;
+    // With every hook paused there is no HookSystem to reload and the switch is
+    // only read at session init, so report the persisted state rather than
+    // failing a reload that cannot succeed.
+    if (settings.merged.disableAllHooks === true) {
+      return t('All hooks are disabled by disableAllHooks.');
+    }
     if (config) {
       const reloadError = await reloadHooksFromSettings(config, settings, true);
       if (reloadError) throw reloadError;
-    }
-    if (settings.merged.disableAllHooks === true) {
-      return t('All hooks are disabled by disableAllHooks.');
     }
     if (!disabled) {
       if (target.configDisabled) {
@@ -200,10 +197,7 @@ export async function toggleHookFromDialog(
         scopes: scopeNames,
       });
     }
-    const remaining = scopesStillDisabling(settings, targetIdentity, [
-      ...collectManagedHooks(settings).candidates,
-      ...additionalTargets,
-    ]);
+    const remaining = scopesStillDisabling(settings, targetIdentity);
     const remainingMessage = t(
       'Still disabled by hooks.disabled in: {{scopes}}.',
       {

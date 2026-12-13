@@ -177,7 +177,6 @@ export function HooksManagementDialog({
   const toggleInFlightRef = useRef(false);
   const toggleViewGenerationRef = useRef(0);
   const renderedToggleViewGeneration = toggleViewGenerationRef.current;
-  const toggleGenerationRef = useRef(0);
 
   const currentStep =
     navigationStack[navigationStack.length - 1] ||
@@ -693,6 +692,12 @@ export function HooksManagementDialog({
   ]);
 
   // Capture each intent's selection, then apply queued writes one at a time.
+  // A notice belongs to the selection that produced it: leaving the hook
+  // clears it, so returning later does not resurrect a stale outcome.
+  useEffect(() => {
+    setToggleNotice(null);
+  }, [toggleTarget?.hookKey]);
+
   useEffect(() => {
     if (toggleInFlightRef.current) return;
     const target = pendingTogglesRef.current.shift();
@@ -700,7 +705,6 @@ export function HooksManagementDialog({
     toggleInFlightRef.current = true;
     const hookKey = target.hookKey;
     void (async () => {
-      const generation = ++toggleGenerationRef.current;
       try {
         const notice = await toggleHookFromDialog(config, settings, {
           key: hookKey,
@@ -711,19 +715,15 @@ export function HooksManagementDialog({
           session: target.source === HooksConfigSource.Session,
           ...(target.disabledByConfig ? { configDisabled: true } : {}),
         });
-        if (generation === toggleGenerationRef.current) {
-          setRefreshToken((prev) => prev + 1);
-          setToggleNotice({ hookKey, text: notice });
-        }
+        setRefreshToken((prev) => prev + 1);
+        setToggleNotice({ hookKey, text: notice });
       } catch (error) {
-        if (generation === toggleGenerationRef.current) {
-          setToggleNotice({
-            hookKey,
-            text: t('Failed to toggle hook: {{error}}', {
-              error: error instanceof Error ? error.message : String(error),
-            }),
-          });
-        }
+        setToggleNotice({
+          hookKey,
+          text: t('Failed to toggle hook: {{error}}', {
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        });
       } finally {
         toggleInFlightRef.current = false;
         if (pendingTogglesRef.current.length > 0) {

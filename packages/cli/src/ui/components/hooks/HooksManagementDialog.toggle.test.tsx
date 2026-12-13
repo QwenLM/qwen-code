@@ -332,11 +332,25 @@ describe('HooksManagementDialog toggling', () => {
 
   it('ignores Ctrl+D and Meta+D but still accepts a plain d', async () => {
     await openFirstHandler();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
     const handler = mockedUseKeypress.mock.calls.at(-1)?.[0];
     expect(handler).toBeDefined();
+    // One modifier press at a time: two queued toggles would flip the switch
+    // back and cancel out, hiding a wrongly accepted press.
     await act(async () => {
       handler!({ ...createKey('d'), ctrl: true });
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
+    expect(disabledOf(fixture.readUser())).toBeUndefined();
+    await act(async () => {
       handler!({ ...createKey('d'), meta: true });
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
     });
     expect(disabledOf(fixture.readUser())).toBeUndefined();
     await pressKey('d');
@@ -348,6 +362,23 @@ describe('HooksManagementDialog toggling', () => {
     await vi.waitFor(() => {
       expect(disabledOf(fixture.readUser())).toEqual([key]);
     });
+  });
+
+  it('does not resurrect a notice when returning to the same hook', async () => {
+    const { lastFrame } = await openFirstHandler();
+    await pressKey('d');
+    await vi.waitFor(() => {
+      expect(lastFrame()).toContain('no active hook system');
+    });
+    await pressKey('down');
+    await vi.waitFor(() => {
+      expect(lastFrame()).not.toContain('no active hook system');
+    });
+    await pressKey('up');
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(lastFrame()).not.toContain('no active hook system');
   });
 
   it('persists a plain Space from the hook detail step', async () => {
