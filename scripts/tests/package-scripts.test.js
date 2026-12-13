@@ -1628,6 +1628,7 @@ describe('package scripts', () => {
               // In CI this suite runs inside the side lane, whose own log
               // ci.yml names here: never write to it.
               SIDE_LANE_LOG: sideLog,
+              GITHUB_STEP_SUMMARY: '',
               // ci.yml sets it on every shard but the first, this suite's
               // own run included: the passing case needs it unset.
               QWEN_CI_SKIP_STANDALONE_RUNTIMES: skipStandalone,
@@ -2025,6 +2026,7 @@ describe('package scripts', () => {
           VITEST_MAX_FORKS: '4',
           VITEST_MAX_THREADS: '6',
           SIDE_LANE_LOG: '',
+          GITHUB_STEP_SUMMARY: '',
           QWEN_CI_SKIP_STANDALONE_RUNTIMES: '',
           STUB_CALLS: calls,
           STUB_WORKSPACES: JSON.stringify(allWorkspaces),
@@ -2056,6 +2058,34 @@ describe('package scripts', () => {
       dispose: () => rmSync(dir, { recursive: true, force: true }),
     };
   }
+
+  it.runIf(process.platform === 'linux')(
+    'summarizes workspace durations without changing a failed batch result',
+    () => {
+      const harness = laneRetryHarness();
+      const dir = mkdtempSync(path.join(tmpdir(), 'unit-times-'));
+      try {
+        const summary = path.join(dir, 'summary.md');
+        const result = harness.run('timings', {
+          report: [
+            '> @qwen-code/acp-bridge@0.29.10 test:ci',
+            '   Duration  12.34s (transform 1s, tests 45s)',
+            '> @qwen-code/web-shell@0.29.10 test:ci',
+            '   Duration  915ms (tests 400ms)',
+          ].join('\n'),
+          reportRc: '7',
+          extraEnv: { GITHUB_STEP_SUMMARY: summary },
+        });
+        expect(result.rc).toBe('7');
+        const table = readFileSync(summary, 'utf8');
+        expect(table).toContain('| `@qwen-code/acp-bridge` | 12.34s |');
+        expect(table).toContain('| `@qwen-code/web-shell` | 915ms |');
+      } finally {
+        harness.dispose();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it.runIf(process.platform === 'linux')(
     'retries a workspace whose only failure is the RPC timeout',

@@ -26,6 +26,7 @@ import {
   type AutofixPrState,
   type AutofixPrWatchOptions,
 } from './state.js';
+import { appendActivity } from './activity.js';
 import { assertNoFixInFlight } from './fix.js';
 
 /** The interval a watch uses when the user gives none (Section 10). */
@@ -216,7 +217,14 @@ export function runSchedule(
     // not one to start again.
     const task = scheduledTask(state, watch, inDaemonSession());
     const { lastWatch: _replaced, ...restState } = state;
-    writeState(paths.statePath, { ...restState, watch });
+    writeState(paths.statePath, {
+      ...restState,
+      watch,
+      activity: appendActivity(
+        state.activity,
+        args.again || state.lastWatch ? 'resumed' : 'scheduled',
+      ),
+    });
     return { ...task, ...watch };
   });
 }

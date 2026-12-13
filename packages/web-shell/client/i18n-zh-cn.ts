@@ -2295,6 +2295,28 @@ export const ZH: Messages = {
   'scheduledTasks.gate.hint':
     '每次定时触发前在模型之外、从项目目录运行。退出码 0 且有输出时唤醒会话，并把输出作为数据附上；退出码 0 且 stdout 为空则跳过本次触发、不产生回合；非零退出只报告其 stderr，且只在闸门开始失败时报告。只有在会话本身不经询问就会运行这条命令时(已保存的 Monitor(…) 或 Bash(…) 规则、只读命令，或 auto/yolo 模式)才会无人值守运行，否则每次触发都会被阻止。',
   'scheduledTasks.gate.cardPrefix': '闸门：',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'watchManagement.all': '全部',
+        'watchManagement.attention': '需关注',
+        'watchManagement.fixing': '修复中',
+        'watchManagement.normal': '正常监视',
+        'watchManagement.ended': '已结束',
+        'watchManagement.search': '搜索编号、仓库或会话标题',
+        'watchManagement.noResults': '没有匹配的监视',
+        'watchManagement.here': '本会话',
+        'watchManagement.other': '其他会话',
+        'watchManagement.interval': (v) => `每 ${v?.minutes} 分钟`,
+        'watchManagement.inPlace': '原地修复',
+        'watchManagement.worktree': '独立工作树',
+        'watchManagement.reply': '回复评论',
+        'watchManagement.resolve': '解决评审线程',
+        'watchManagement.on': '开',
+        'watchManagement.off': '关',
+        'watchManagement.passing': 'CI 通过',
+        'watchManagement.none': '无检查',
+      } satisfies Messages)),
   'autofixPrWatches.title': 'PR 监视',
   'autofixPrWatches.description':
     '各工作区的 /autofix-pr 监视：每一轮做了什么，哪些事在等你决定。',
@@ -2345,11 +2367,6 @@ export const ZH: Messages = {
     `在新会话中运行 /autofix-pr stop ${v?.pr ?? ''} 以停止该监视`,
   'autofixPrWatches.resumeFailed': '恢复监视失败',
   'autofixPrWatches.startFailed': '启动 /autofix-pr 失败',
-  'autofixPr.action.start': '自动修复',
-  'autofixPr.action.startHint': (v) =>
-    `在新会话中对 PR #${v?.number ?? ''} 启动 /autofix-pr`,
-  'autofixPr.action.startInSessionHint': (v) =>
-    `在本会话中对 PR #${v?.number ?? ''} 启动 /autofix-pr`,
   'autofixPr.action.resume': '恢复监视',
   'autofixPr.action.resumeHint': (v) =>
     `恢复对 PR #${v?.number ?? ''} 的 /autofix-pr 监视`,
@@ -2382,7 +2399,6 @@ export const ZH: Messages = {
   'autofixPr.dialog.openWatch': '查看监视',
   'autofixPr.dialog.alreadyWatched': '该拉取请求已有正在运行的监视。',
   'autofixPr.error.workspaceUnavailable': '所选工作区不可用或未受信任。',
-  'autofixPr.menu.start': (v) => `在本会话中自动修复 PR #${v?.number ?? ''}`,
   'autofixPr.menu.resume': (v) => `恢复监视 PR #${v?.number ?? ''}`,
   'autofixPr.menu.openWatch': (v) =>
     `查看 PR #${v?.number ?? ''} 监视（${v?.status ?? ''}）`,
@@ -2846,6 +2862,18 @@ export const ZH: Messages = {
   'sidebar.searchEmptyHint': '试试其他标题或会话中的文字。',
   'sidebar.searchRecentEmpty': '最近的会话会显示在这里。',
   'sidebar.searchPartialFailure': '部分会话暂时无法搜索。',
+  'sidebar.searchStageMetadata': '正在匹配标题、分支与 PR',
+  'sidebar.searchStageContent': '正在搜索会话内容',
+  'sidebar.searchWorkspaceProgress': (v) =>
+    `${v?.['completed'] ?? 0}/${v?.['total'] ?? 0} 个工作区`,
+  'sidebar.searchFileProgress': (v) =>
+    `${v?.['scanned'] ?? 0}/${v?.['total'] ?? 0} 个文件`,
+  'sidebar.searchStop': '停止',
+  'sidebar.searchStopped': '搜索已停止。',
+  'sidebar.searchTimedOut': '部分工作区搜索超时，结果不完整。',
+  'sidebar.searchTruncated': '每个工作区仅搜索最近 200 个会话。',
+  'sidebar.searchScopeAll': '全部工作区',
+  'sidebar.searchScopeCurrent': '当前工作区',
   'sidebar.searchNavigate': '选择',
   'sidebar.searchOpen': '打开',
   'sidebar.rename': '重命名',
@@ -2988,6 +3016,9 @@ export const ZH: Messages = {
   'queue.insertTip': '插入当前回合',
   'queue.insertCommandDisabled': '命令不能插入当前回合',
   'queue.sendNow': '立即发送',
+  'queue.sendAll': '全部发送',
+  'queue.thisTurn': '本轮',
+  'queue.midTurnCount': (v) => `本轮有 ${v?.count} 条消息排队中`,
   'queue.sendNowTip':
     '立即发送排队的消息。可能打断当前回复或工具调用。可转后台的 shell 命令会继续运行。',
   'queue.sendNowFailed': '立即发送排队消息失败',

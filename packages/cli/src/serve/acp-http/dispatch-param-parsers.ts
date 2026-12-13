@@ -174,6 +174,7 @@ export function pickSessionArtifactInput(
     metadata,
     retention,
     clientRetained,
+    turnId,
   } = params;
 
   return {
@@ -189,5 +190,6 @@ export function pickSessionArtifactInput(
     metadata,
     retention,
     clientRetained,
+    turnId,
   } as AddSessionArtifactInput;
 }

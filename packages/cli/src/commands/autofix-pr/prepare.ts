@@ -1117,6 +1117,7 @@ export function runPrepare(args: PrepareArgs): void {
             // `cleanup`, and what is left for a person.
             watch: existing.watch,
             lastWatch: existing.lastWatch,
+            activity: existing.activity,
             needsHuman: existing.needsHuman,
           }
         : {}),

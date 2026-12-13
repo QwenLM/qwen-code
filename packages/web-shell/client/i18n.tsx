@@ -2356,6 +2356,28 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'scheduledTasks.gate.hint':
     'Runs from the project directory before each scheduled fire, outside the model. Exit 0 with output wakes the session with that output attached as data; exit 0 with nothing on stdout skips the fire with no turn; a non-zero exit reports only its stderr, and only when the gate starts failing. It runs unattended only where the session would run the same command without asking — a saved Monitor(…) or Bash(…) rule, a read-only command, or an auto or yolo session; otherwise every fire is blocked.',
   'scheduledTasks.gate.cardPrefix': 'Gate:',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'watchManagement.all': 'All',
+        'watchManagement.attention': 'Needs attention',
+        'watchManagement.fixing': 'Fixing',
+        'watchManagement.normal': 'Watching',
+        'watchManagement.ended': 'Finished',
+        'watchManagement.search': 'Search #number, repository or session title',
+        'watchManagement.noResults': 'No matching watches',
+        'watchManagement.here': 'This session',
+        'watchManagement.other': 'Another session',
+        'watchManagement.interval': (v) => `Every ${v?.minutes} min`,
+        'watchManagement.inPlace': 'In place',
+        'watchManagement.worktree': 'Separate worktree',
+        'watchManagement.reply': 'Reply',
+        'watchManagement.resolve': 'Resolve threads',
+        'watchManagement.on': 'On',
+        'watchManagement.off': 'Off',
+        'watchManagement.passing': 'CI passing',
+        'watchManagement.none': 'No checks',
+      } satisfies Messages)),
   'autofixPrWatches.title': 'PR watches',
   'autofixPrWatches.description':
     'The /autofix-pr watches of your workspaces: what each round did, and what waits for you.',
@@ -2408,11 +2430,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `Runs /autofix-pr stop ${v?.pr ?? ''} in a new session to stop this watch`,
   'autofixPrWatches.resumeFailed': 'Could not resume the watch',
   'autofixPrWatches.startFailed': 'Could not start /autofix-pr',
-  'autofixPr.action.start': 'Autofix',
-  'autofixPr.action.startHint': (v) =>
-    `Start /autofix-pr for PR #${v?.number ?? ''} in a new session`,
-  'autofixPr.action.startInSessionHint': (v) =>
-    `Start /autofix-pr for PR #${v?.number ?? ''} in this session`,
   'autofixPr.action.resume': 'Resume',
   'autofixPr.action.resumeHint': (v) =>
     `Resume /autofix-pr watch for PR #${v?.number ?? ''}`,
@@ -2449,8 +2466,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'This pull request already has an active watch.',
   'autofixPr.error.workspaceUnavailable':
     'The selected workspace is unavailable or untrusted.',
-  'autofixPr.menu.start': (v) =>
-    `Autofix PR #${v?.number ?? ''} in this session`,
   'autofixPr.menu.resume': (v) => `Resume autofix PR #${v?.number ?? ''}`,
   'autofixPr.menu.openWatch': (v) =>
     `PR #${v?.number ?? ''} watch (${v?.status ?? ''})`,
@@ -2954,6 +2969,20 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Try a different title or a phrase from a conversation.',
   'sidebar.searchRecentEmpty': 'Your recent sessions will appear here.',
   'sidebar.searchPartialFailure': 'Some sessions could not be searched.',
+  'sidebar.searchStageMetadata': 'Matching titles, branches and PRs',
+  'sidebar.searchStageContent': 'Searching conversations',
+  'sidebar.searchWorkspaceProgress': (v) =>
+    `${v?.['completed'] ?? 0}/${v?.['total'] ?? 0} workspaces`,
+  'sidebar.searchFileProgress': (v) =>
+    `${v?.['scanned'] ?? 0}/${v?.['total'] ?? 0} files`,
+  'sidebar.searchStop': 'Stop',
+  'sidebar.searchStopped': 'Search stopped.',
+  'sidebar.searchTimedOut':
+    'Some workspaces timed out, so their results are partial.',
+  'sidebar.searchTruncated':
+    'Only the 200 most recent sessions per workspace are searched.',
+  'sidebar.searchScopeAll': 'All workspaces',
+  'sidebar.searchScopeCurrent': 'Current workspace',
   'sidebar.searchNavigate': 'Navigate',
   'sidebar.searchOpen': 'Open',
   'sidebar.rename': 'Rename',
@@ -3115,6 +3144,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'queue.insertTip': 'Insert into the current turn',
   'queue.insertCommandDisabled': 'Commands cannot be inserted mid-turn',
   'queue.sendNow': 'Send now',
+  'queue.sendAll': 'Send all now',
+  'queue.thisTurn': 'This turn',
+  'queue.midTurnCount': (v) => `${v?.count} queued for this turn`,
   'queue.sendNowTip':
     'Send queued messages now. May interrupt the current response or tools. Eligible shell commands continue in the background.',
   'queue.sendNowFailed': 'Failed to send queued messages now',

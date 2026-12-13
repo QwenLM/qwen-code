@@ -27,12 +27,14 @@ import {
 } from './session-scanner.js';
 import {
   searchSessionContentInDir,
-  type SessionContentSearchHit,
   type SessionContentSearchOptions,
+  type SessionContentSearchResult,
 } from './session-search-scanner.js';
 export type {
   SessionContentSearchHit,
   SessionContentSearchOptions,
+  SessionContentSearchProgress,
+  SessionContentSearchResult,
 } from './session-search-scanner.js';
 import {
   ARTIFACT_LIBRARY_MAX_RETAINED_ESTIMATE_BYTES,
@@ -320,6 +322,7 @@ export interface SessionListItem {
   /** Full path to the session file */
   filePath: string;
   recencyAt?: string;
+  sidecarMask?: number;
   /**
    * Number of unique-UUID user/assistant messages, when known. Listing
    * does NOT compute this — counting requires a full readline pass over
@@ -419,6 +422,7 @@ export interface ListSessionsOptions {
   excludeSourceTypes?: readonly string[];
   /** Use the bounded reader for daemon catalog scans. */
   forCatalog?: boolean;
+  includeSidecarMask?: boolean;
 }
 
 interface CatalogTranscriptMetadata {
@@ -2920,7 +2924,7 @@ export class SessionService {
   async searchSessionContent(
     query: string,
     options: SessionContentSearchOptions = {},
-  ): Promise<SessionContentSearchHit[]> {
+  ): Promise<SessionContentSearchResult> {
     return searchSessionContentInDir({
       chatsDir: this.getChatsDirForState('active'),
       query,
@@ -3181,12 +3185,10 @@ export class SessionService {
     );
     if (forCatalog && matchingNames.length >= getRustSessionScanMinFiles()) {
       const rustResult = await this.listSessionsWithRustCatalog({
+        ...options,
         chatsDir,
         isArchived,
-        cursor,
         size,
-        excludeSourceTypes,
-        signal,
       });
       if (rustResult !== undefined) {
         return rustResult;
@@ -3521,14 +3523,13 @@ export class SessionService {
     }
   }
 
-  private async listSessionsWithRustCatalog(options: {
-    chatsDir: string;
-    isArchived: boolean;
-    cursor: number | string | undefined;
-    size: number;
-    excludeSourceTypes: readonly string[] | undefined;
-    signal: AbortSignal | undefined;
-  }): Promise<ListSessionsResult | undefined> {
+  private async listSessionsWithRustCatalog(
+    options: ListSessionsOptions & {
+      chatsDir: string;
+      isArchived: boolean;
+      size: number;
+    },
+  ): Promise<ListSessionsResult | undefined> {
     const { chatsDir, isArchived, cursor, size, excludeSourceTypes, signal } =
       options;
     const bound = cursor !== undefined ? parseSessionCursor(cursor) : undefined;
@@ -3612,6 +3613,7 @@ export class SessionService {
         const fallbackTitleSource =
           entry.titleSource ??
           (sidecar && sidecar.source !== 'prompt' ? sidecar.source : undefined);
+        const mask = options.includeSidecarMask ? entry.sidecarMask : undefined;
         items.push({
           sessionId: entry.sessionId,
           cwd: entry.cwd,
@@ -3623,6 +3625,7 @@ export class SessionService {
           ...(entry.recencyAt !== undefined
             ? { recencyAt: entry.recencyAt }
             : {}),
+          ...(mask !== undefined ? { sidecarMask: mask } : {}),
           customTitle: fallbackTitle,
           goalObjective: undefined,
           titleSource: fallbackTitleSource,

@@ -59,8 +59,12 @@ import {
 } from './ModelManagementSection';
 import { WorkspaceModelPreferencesSection } from './ModelPreferencesSection';
 import { LocalControlSettingsCard } from './LocalControlSettingsCard';
+import {
+  isTightenOnlySetting,
+  isUserOnlySetting,
+} from './settings-scope-policy';
 import { OutputLanguageCombobox } from './OutputLanguageCombobox';
-import { Alert, AlertDescription } from '../ui/alert';
+import { Alert, AlertAction, AlertDescription } from '../ui/alert';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../ui/card';
@@ -75,6 +79,7 @@ import {
   Field,
   FieldContent,
   FieldDescription,
+  FieldError,
   FieldGroup,
   FieldTitle,
 } from '../ui/field';
@@ -306,11 +311,12 @@ function scopeHasValue(
 /* Mirrors the native CLI's getScopeMessageForSetting(): "(Modified in X)"
    when only the other scope has a value, "(Also modified in X)" when both
    do. Returns the i18n key; undefined when the other scope is untouched. */
+
 function scopeHintKey(
   setting: DaemonSettingDescriptor,
   scope: Scope,
 ): 'settings.modifiedIn' | 'settings.alsoModifiedIn' | undefined {
-  if (setting.key === 'general.displayLanguage') return undefined;
+  if (isUserOnlySetting(setting)) return undefined;
   const otherScope: Scope = scope === 'workspace' ? 'user' : 'workspace';
   const otherHasValue =
     isSettingHonoredInScope(setting, otherScope) &&
@@ -418,11 +424,13 @@ function CategoryIcon({ category }: { category: string }) {
 function SettingsRow({
   title,
   description,
+  error,
   metadata,
   control,
 }: {
   title: string;
   description?: string;
+  error?: string;
   metadata?: ReactNode;
   control: ReactNode;
 }) {
@@ -441,6 +449,7 @@ function SettingsRow({
             {description}
           </FieldDescription>
         )}
+        {error && <FieldError>{error}</FieldError>}
       </FieldContent>
       <div className="flex min-w-0 justify-end max-md:justify-start">
         {control}
@@ -469,41 +478,106 @@ function SettingInput({
   label,
   type,
   value,
+  minimum,
+  maximum,
   disabled,
+  invalid,
   onCommit,
-  onInvalid,
+  onValidationError,
+  onClearError,
+  onClearValidationError,
   placeholder,
   className = 'w-[min(80px,50vw)] max-md:w-full',
 }: {
   name: string;
   label: string;
-  type: 'number' | 'text';
+  type: 'number' | 'integer' | 'text';
   value: unknown;
+  minimum?: number;
+  maximum?: number;
   disabled: boolean;
+  invalid?: boolean;
   onCommit: (value: unknown) => unknown;
-  onInvalid: () => void;
+  onValidationError: (message: string) => void;
+  onClearError: () => void;
+  onClearValidationError: () => void;
   placeholder?: string;
   className?: string;
 }) {
+  const { t } = useI18n();
   const currentValue = String(value ?? '');
   const [draft, setDraft] = useState(currentValue);
+  const skipBlurCommitRef = useRef(false);
+  const prevValueRef = useRef(currentValue);
+  const clearValidationErrorRef = useRef(onClearValidationError);
+  clearValidationErrorRef.current = onClearValidationError;
 
-  useEffect(() => setDraft(currentValue), [currentValue]);
+  useEffect(() => {
+    setDraft(currentValue);
+    if (prevValueRef.current !== currentValue) {
+      prevValueRef.current = currentValue;
+      clearValidationErrorRef.current();
+    }
+  }, [currentValue]);
 
-  const commit = () => {
-    if (type === 'number') {
+  // A draft-local validation error belongs to this mounted input's edit, so
+  // unmounting the row (category/scope switch or filter change) clears it
+  // instead of annotating a fresh valid value on remount.
+  useEffect(() => () => clearValidationErrorRef.current(), []);
+
+  const commit = (event?: React.FocusEvent<HTMLInputElement>) => {
+    if (skipBlurCommitRef.current) {
+      skipBlurCommitRef.current = false;
+      return;
+    }
+    if (type !== 'text') {
+      if (event?.currentTarget.validity?.badInput) {
+        setDraft(currentValue);
+        onValidationError(t('settings.invalidNumber'));
+        return;
+      }
       const trimmed = draft.trim();
+      if (trimmed === currentValue.trim()) {
+        setDraft(currentValue);
+        onClearError();
+        return;
+      }
       const parsed = Number(trimmed);
       if (!trimmed || !Number.isFinite(parsed)) {
         setDraft(currentValue);
-        onInvalid();
+        onValidationError(t('settings.invalidNumber'));
         return;
       }
+      if (type === 'integer' && !Number.isInteger(parsed)) {
+        setDraft(currentValue);
+        onValidationError(t('settings.invalidInteger'));
+        return;
+      }
+      if (
+        (minimum !== undefined && parsed < minimum) ||
+        (maximum !== undefined && parsed > maximum)
+      ) {
+        setDraft(currentValue);
+        if (minimum !== undefined && maximum !== undefined) {
+          onValidationError(
+            t('settings.numberOutOfRange', { min: minimum, max: maximum }),
+          );
+        } else if (minimum !== undefined) {
+          onValidationError(t('settings.numberTooSmall', { min: minimum }));
+        } else if (maximum !== undefined) {
+          onValidationError(t('settings.numberTooLarge', { max: maximum }));
+        }
+        return;
+      }
+      onClearError();
       if (parsed !== value) {
         applyCommitResult(onCommit(parsed), () => setDraft(currentValue));
+      } else {
+        setDraft(currentValue);
       }
       return;
     }
+    onClearError();
     if (draft !== currentValue) {
       applyCommitResult(onCommit(draft), () => setDraft(currentValue));
     }
@@ -511,20 +585,29 @@ function SettingInput({
 
   return (
     <Input
-      type={type}
+      type={type === 'text' ? 'text' : 'number'}
       name={name}
+      min={type !== 'text' ? minimum : undefined}
+      max={type !== 'text' ? maximum : undefined}
+      step={type === 'integer' ? 1 : type === 'number' ? 'any' : undefined}
       autoComplete="off"
       aria-label={label}
+      aria-invalid={invalid || undefined}
       value={draft}
       disabled={disabled}
       placeholder={placeholder}
       className={className}
-      onChange={(event) => setDraft(event.target.value)}
+      onChange={(event) => {
+        setDraft(event.target.value);
+        onClearError();
+      }}
       onBlur={commit}
       onKeyDown={(event) => {
         if (event.key === 'Enter') event.currentTarget.blur();
         if (event.key === 'Escape') {
+          skipBlurCommitRef.current = true;
           setDraft(currentValue);
+          onClearError();
           event.currentTarget.blur();
         }
       }}
@@ -613,7 +696,13 @@ export function SettingsMessage({
   const navRef = useRef<HTMLElement | null>(null);
   const categoryButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const [navOverflow, setNavOverflow] = useState({ left: false, right: false });
-  const [message, setMessage] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<
+    Readonly<Record<string, { message: string; local?: boolean }>>
+  >({});
+  const [dismissedAlertKey, setDismissedAlertKey] = useState<string | null>(
+    null,
+  );
+  const hasManualCategorySelectionRef = useRef(false);
   const [restartPendingKeys, setRestartPendingKeys] = useState(
     () => new Set<string>(),
   );
@@ -635,14 +724,13 @@ export function SettingsMessage({
   const hasDesktopConversations = Boolean(desktopConversationsSection);
   const buildCategories = useCallback(
     (forScope: Scope): SettingsPageCategory[] => {
-      const visibleSettings = settings.filter(
+      const groupableSettings = settings.filter(
         (setting) =>
           !HIDDEN_SETTING_KEYS.has(setting.key) &&
-          !LIVE_SETTING_KEYS.has(setting.key) &&
-          (forScope === 'user' || setting.key !== 'general.displayLanguage'),
+          !LIVE_SETTING_KEYS.has(setting.key),
       );
       const groups: SettingsPageCategory[] = groupByCategory(
-        visibleSettings,
+        groupableSettings,
       ).map((group) => ({
         id: group.category,
         label: formatSettingCategory(group.category, t),
@@ -750,33 +838,51 @@ export function SettingsMessage({
           items: [{ type: 'desktop-conversations' }],
         });
       }
-      return groups
-        .map((group) => ({
-          ...group,
-          items: group.items.filter((item) => {
-            if (item.type === 'setting') {
-              return isSettingVisible(item.setting.key, presentation);
-            }
-            const id =
-              item.type === 'local'
-                ? LOCAL_SETTING_IDS[item.localKey]
-                : item.type === 'live'
-                  ? 'builtin:live-setup'
-                  : item.type === 'local-control'
-                    ? 'builtin:local-control'
-                    : item.type === 'connections'
-                      ? 'builtin:connections'
-                      : item.type === 'archived-sessions'
-                        ? 'builtin:archived-sessions'
-                        : item.type === 'workspace-directories'
-                          ? 'builtin:workspace-directories'
-                          : item.type === 'desktop-conversations'
-                            ? 'builtin:desktop-conversations'
-                            : 'builtin:model-management';
-            return isItemVisible(id, presentation);
-          }),
-        }))
-        .filter((group) => group.items.length > 0);
+      return (
+        groups
+          .map((group) => ({
+            ...group,
+            items: group.items.filter((item) => {
+              if (item.type === 'setting') {
+                return isSettingVisible(item.setting.key, presentation);
+              }
+              const id =
+                item.type === 'local'
+                  ? LOCAL_SETTING_IDS[item.localKey]
+                  : item.type === 'live'
+                    ? 'builtin:live-setup'
+                    : item.type === 'local-control'
+                      ? 'builtin:local-control'
+                      : item.type === 'connections'
+                        ? 'builtin:connections'
+                        : item.type === 'archived-sessions'
+                          ? 'builtin:archived-sessions'
+                          : item.type === 'workspace-directories'
+                            ? 'builtin:workspace-directories'
+                            : item.type === 'desktop-conversations'
+                              ? 'builtin:desktop-conversations'
+                              : 'builtin:model-management';
+              return isItemVisible(id, presentation);
+            }),
+          }))
+          .filter((group) => group.items.length > 0)
+          // Scope filtering runs after the category drop so a category whose rows
+          // are all hidden in this scope still renders with a 0 badge instead of
+          // disappearing from the nav. Badges, separators and the modified count
+          // all read these items, so the filter has to happen here, not at render.
+          .map((group) => ({
+            ...group,
+            items: group.items.filter(
+              (item) =>
+                item.type !== 'setting' ||
+                isSettingVisibleInScope(
+                  item.setting,
+                  forScope,
+                  workspaceSettingsWritable ?? false,
+                ),
+            ),
+          }))
+      );
     },
     [
       liveSetup,
@@ -791,6 +897,7 @@ export function SettingsMessage({
       hasDesktopConversations,
       presentation,
       showInitialLoading,
+      workspaceSettingsWritable,
     ],
   );
   const categories = useMemo(
@@ -808,6 +915,9 @@ export function SettingsMessage({
       // A manual click consumes any pending initialCategory so async loads
       // cannot snap the selection back to the initial deep link.
       appliedInitialCategoryRef.current = initialCategory;
+      // A manually chosen category survives a scope switch that still offers
+      // it, instead of being re-derived and re-emitted to the host.
+      hasManualCategorySelectionRef.current = true;
       setActiveCategory(categoryId);
       // A category switch leaves the cross-category filter behind, so the
       // destination shows its own rows rather than an empty filtered view.
@@ -929,20 +1039,116 @@ export function SettingsMessage({
     updateNavOverflow();
   }, [activeCategory, categoryIdsKey, updateNavOverflow]);
 
+  const globalAlert = useMemo(() => {
+    if (error) {
+      return {
+        key: `error:${error.message}`,
+        variant: 'destructive' as const,
+        text: error.message,
+        dismissible: true,
+      };
+    }
+    if (status?.warnings?.length) {
+      const text = status.warnings
+        .map((w) =>
+          t('settings.corrupted', {
+            recovered: w.recovered ? 'true' : 'false',
+          }),
+        )
+        .join('; ');
+      return {
+        key: `warning:${text}`,
+        variant: 'default' as const,
+        text,
+        dismissible: true,
+      };
+    }
+    if (showInitialLoading) {
+      return {
+        key: 'loading',
+        variant: 'default' as const,
+        text: t('settings.loading'),
+        dismissible: false,
+      };
+    }
+    return undefined;
+  }, [error, showInitialLoading, status?.warnings, t]);
+
   useEffect(() => {
-    if (error) setMessage(error.message);
-    else if (status?.warnings?.length)
-      setMessage(
-        status.warnings
-          .map((w) =>
-            t('settings.corrupted', {
-              recovered: w.recovered ? 'true' : 'false',
-            }),
-          )
-          .join('; '),
+    // Reset when the slot is taken by a different alert too: otherwise a
+    // persistent warning between a dismissal and the same error returning
+    // would keep the old key and suppress that error permanently.
+    if (dismissedAlertKey !== null && dismissedAlertKey !== globalAlert?.key) {
+      setDismissedAlertKey(null);
+    }
+  }, [dismissedAlertKey, globalAlert]);
+
+  // Busy and error state belong to the scope the write was issued for, so a
+  // failed or in-flight workspace save cannot disable or annotate the same
+  // key's User row after a scope switch. Same shape as restartPendingKeys.
+  const setFieldError = useCallback(
+    (key: string, nextError: string, local = false) => {
+      const scopedKey = `${scope}:${key}`;
+      setFieldErrors((current) =>
+        current[scopedKey]?.message === nextError &&
+        Boolean(current[scopedKey]?.local) === local
+          ? current
+          : { ...current, [scopedKey]: { message: nextError, local } },
       );
-    else if (settings.length > 0) setMessage(null);
-  }, [error, settings, status, t]);
+    },
+    [scope],
+  );
+
+  const clearFieldError = useCallback(
+    (key: string) => {
+      const scopedKey = `${scope}:${key}`;
+      setFieldErrors((current) => {
+        if (!(scopedKey in current)) return current;
+        const next = { ...current };
+        delete next[scopedKey];
+        return next;
+      });
+    },
+    [scope],
+  );
+
+  const clearLocalFieldError = useCallback((scopedKey: string) => {
+    setFieldErrors((current) => {
+      if (!current[scopedKey]?.local) return current;
+      const next = { ...current };
+      delete next[scopedKey];
+      return next;
+    });
+  }, []);
+
+  const startKeyWork = useCallback(
+    (key: string): boolean => {
+      const scopedKey = `${scope}:${key}`;
+      if (inFlightKeysRef.current.has(scopedKey)) return false;
+      inFlightKeysRef.current.add(scopedKey);
+      setBusyKeys((current) => {
+        const next = new Set(current);
+        next.add(scopedKey);
+        return next;
+      });
+      return true;
+    },
+    [scope],
+  );
+
+  const finishKeyWork = useCallback(
+    (key: string) => {
+      const scopedKey = `${scope}:${key}`;
+      inFlightKeysRef.current.delete(scopedKey);
+      setBusyKeys((current) => {
+        if (!current.has(scopedKey)) return current;
+        const next = new Set(current);
+        next.delete(scopedKey);
+        return next;
+      });
+    },
+    [scope],
+  );
 
   const updateRestartPending = useCallback(
     (key: string, result: DaemonSettingUpdateResult | undefined) => {
@@ -969,32 +1175,11 @@ export function SettingsMessage({
     [scope],
   );
 
-  const startKeyWork = useCallback((key: string): boolean => {
-    if (inFlightKeysRef.current.has(key)) return false;
-    inFlightKeysRef.current.add(key);
-    setBusyKeys((current) => {
-      const next = new Set(current);
-      next.add(key);
-      return next;
-    });
-    return true;
-  }, []);
-
-  const finishKeyWork = useCallback((key: string) => {
-    inFlightKeysRef.current.delete(key);
-    setBusyKeys((current) => {
-      if (!current.has(key)) return current;
-      const next = new Set(current);
-      next.delete(key);
-      return next;
-    });
-  }, []);
-
   const handleSetValue = useCallback(
-    (key: string, value: unknown, onSaved?: () => void) => {
-      if (!startKeyWork(key)) return;
-      if (!restartPending) setMessage(null);
-      setValue(scope, key, value)
+    (key: string, value: unknown, onSaved?: () => void): Promise<boolean> => {
+      if (!startKeyWork(key)) return Promise.resolve(false);
+      clearFieldError(key);
+      return setValue(scope, key, value)
         .then(async (result) => {
           onSaved?.();
           try {
@@ -1003,17 +1188,20 @@ export function SettingsMessage({
             // reload failure is non-fatal — the value was already saved
           }
           updateRestartPending(key, result);
+          return true;
         })
         .catch((err: unknown) => {
-          setMessage(err instanceof Error ? err.message : String(err));
+          setFieldError(key, err instanceof Error ? err.message : String(err));
+          return false;
         })
         .finally(() => finishKeyWork(key));
     },
     [
+      clearFieldError,
       finishKeyWork,
       reload,
-      restartPending,
       scope,
+      setFieldError,
       setValue,
       startKeyWork,
       updateRestartPending,
@@ -1024,7 +1212,7 @@ export function SettingsMessage({
     (key: string) => {
       if (!unsetValue || unsetUnsupported) return;
       if (!startKeyWork(key)) return;
-      if (!restartPending) setMessage(null);
+      clearFieldError(key);
       unsetValue(scope, key)
         .then(async (result) => {
           let refreshed: DaemonWorkspaceSettingsStatus | undefined;
@@ -1045,19 +1233,20 @@ export function SettingsMessage({
         .catch((err: unknown) => {
           if (isHttpUnsupportedStatus(err)) {
             setUnsetUnsupported(true);
-            setMessage(t('settings.reset.unsupported'));
+            setFieldError(key, t('settings.reset.unsupported'));
             return;
           }
-          setMessage(err instanceof Error ? err.message : String(err));
+          setFieldError(key, err instanceof Error ? err.message : String(err));
         })
         .finally(() => finishKeyWork(key));
     },
     [
+      clearFieldError,
       finishKeyWork,
       onThemeChange,
       reload,
-      restartPending,
       scope,
+      setFieldError,
       startKeyWork,
       t,
       unsetUnsupported,
@@ -1241,7 +1430,7 @@ export function SettingsMessage({
     unsetBadgeId: string | undefined,
   ) => {
     const value = resolveValue(setting, scope);
-    const isBusy = busyKeys.has(setting.key);
+    const isBusy = busyKeys.has(`${scope}:${setting.key}`);
     // User-scope settings are editable (this PR enables user-scope writes); the
     // daemon rejects disallowed keys regardless of scope.
     const disabled = isBusy;
@@ -1353,24 +1542,32 @@ export function SettingsMessage({
       );
     }
 
+    const scopedKey = `${scope}:${setting.key}`;
     return (
       <SettingInput
         name={setting.key}
         label={formatSettingLabel(setting, t)}
         type={
-          setting.type === 'number' || setting.type === 'integer'
-            ? 'number'
-            : 'text'
+          setting.type === 'integer'
+            ? 'integer'
+            : setting.type === 'number'
+              ? 'number'
+              : 'text'
         }
         value={value}
+        minimum={setting.minimum}
+        maximum={setting.maximum}
         disabled={disabled}
+        invalid={Boolean(fieldErrors[scopedKey])}
         className={
           setting.type === 'number' || setting.type === 'integer'
             ? undefined
             : 'w-[min(220px,50vw)] max-md:w-full'
         }
         onCommit={(next) => handleSetValue(setting.key, next)}
-        onInvalid={() => setMessage(t('settings.invalidNumber'))}
+        onValidationError={(err) => setFieldError(setting.key, err, true)}
+        onClearError={() => clearFieldError(setting.key)}
+        onClearValidationError={() => clearLocalFieldError(scopedKey)}
       />
     );
   };
@@ -1591,6 +1788,10 @@ export function SettingsMessage({
     const setting = item.setting;
     const label = formatSettingLabel(setting, t);
     const description = formatSettingDescription(setting, t);
+    const tightenHint =
+      scope === 'workspace' && isTightenOnlySetting(setting)
+        ? t('settings.tightenOnlyHint')
+        : undefined;
     const hintKey = scopeHintKey(setting, scope);
     const hasScopeValue =
       isSettingHonoredInScope(setting, scope) && scopeHasValue(setting, scope);
@@ -1630,7 +1831,7 @@ export function SettingsMessage({
       !unsetUnsupported &&
       hasScopeValue &&
       isSettingWritableInScope(setting, scope);
-    const isBusy = busyKeys.has(setting.key);
+    const isBusy = busyKeys.has(`${scope}:${setting.key}`);
 
     // Keep the primary scope/unset badge first so aria-describedby lookups
     // targeting the unset badge remain deterministic.
@@ -1673,14 +1874,20 @@ export function SettingsMessage({
     ) : null;
 
     return (
-      <div key={setting.key}>
+      // Scope-keyed so a scope switch remounts the row: a rollback restores the
+      // snapshot of the scope that started the write, and reusing the input
+      // across scopes would copy that value into the other scope's field.
+      // Saving alone must not remount it — that would drop the draft.
+      <div key={`${scope}:${setting.key}`}>
         {separator}
         <SettingsRow
           title={label}
           description={
-            [description, scopeHint, defaultHint].filter(Boolean).join(' · ') ||
-            undefined
+            [description, tightenHint, scopeHint, defaultHint]
+              .filter(Boolean)
+              .join(' · ') || undefined
           }
+          error={fieldErrors[`${scope}:${setting.key}`]?.message}
           metadata={
             primaryBadge || restartHintBadge ? (
               <>
@@ -1690,33 +1897,75 @@ export function SettingsMessage({
             ) : undefined
           }
           control={
-            isBusy ? (
-              <Spinner />
-            ) : (
-              <div className="flex flex-wrap items-center justify-end gap-2 max-md:justify-start">
-                {renderSettingControl(setting, unsetBadgeId)}
-                {canReset && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    disabled={isBusy}
-                    data-reset-setting={setting.key}
-                    aria-label={t('settings.reset.ariaLabel', { label })}
-                    className="gap-1 text-xs text-muted-foreground hover:text-foreground"
-                    onClick={() => handleUnsetValue(setting.key)}
-                  >
-                    <RotateCcwIcon className="size-3.5" aria-hidden="true" />
-                    {t('settings.action.reset')}
-                  </Button>
-                )}
-              </div>
-            )
+            // Keep the control mounted while saving: unmounting it would drop
+            // the draft and defeat the rollback on a rejected write.
+            <div className="flex flex-wrap items-center justify-end gap-2 max-md:justify-start">
+              {isBusy && <Spinner />}
+              {renderSettingControl(setting, unsetBadgeId)}
+              {canReset && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={isBusy}
+                  data-reset-setting={setting.key}
+                  aria-label={t('settings.reset.ariaLabel', { label })}
+                  className="gap-1 text-xs text-muted-foreground hover:text-foreground"
+                  onClick={() => handleUnsetValue(setting.key)}
+                >
+                  <RotateCcwIcon className="size-3.5" aria-hidden="true" />
+                  {t('settings.action.reset')}
+                </Button>
+              )}
+            </div>
           }
         />
       </div>
     );
   };
+
+  const handleScopeChange = useCallback(
+    (nextScope: Scope) => {
+      // Mark the user-chosen scope as applied so echoing it back through
+      // initialScope does not trigger the deep-link clamp on a deliberate
+      // manual switch (e.g. inspecting Workspace settings in standalone).
+      appliedInitialScopeRef.current = nextScope;
+      // No bulk error clear here: errors are keyed by the scope that issued
+      // the write, so they cannot bleed into the other scope's rows, and a
+      // failure that lands after the user left must still be visible when
+      // they come back rather than being silently discarded.
+      setScope(nextScope);
+      const nextCategories = buildCategories(nextScope);
+      if (
+        hasManualCategorySelectionRef.current &&
+        nextCategories.some((category) => category.id === activeCategory)
+      ) {
+        onNavigationChange?.({ scope: nextScope });
+        return;
+      }
+      // The next scope no longer offers the active category (e.g. the
+      // workspace-only Workspace group). Emit the resolved fallback
+      // category (or undefined to clear when none remain) so the URL never
+      // claims a hidden category.
+      const resolved =
+        initialCategory &&
+        nextCategories.some((category) => category.id === initialCategory)
+          ? initialCategory
+          : nextCategories[0]?.id;
+      if (resolved) setActiveCategory(resolved);
+      onNavigationChange?.({ scope: nextScope, category: resolved });
+    },
+    [activeCategory, buildCategories, initialCategory, onNavigationChange],
+  );
+
+  const hasVisibleCategoryContent =
+    activeRows.length > 0 ||
+    Boolean(modelPreferencesCwd) ||
+    Boolean(showModelManagement && modelManagementSectionProps) ||
+    Boolean(showConnections && connections) ||
+    Boolean(showArchivedSessions) ||
+    Boolean(showWorkspaceDirectories && workspaceDirectoriesSection) ||
+    Boolean(showDesktopConversations && desktopConversationsSection);
 
   return (
     <div
@@ -1744,44 +1993,30 @@ export function SettingsMessage({
         </div>
       )}
 
-      {(message || showInitialLoading) && (
-        <Alert className="mx-4 mt-3 w-auto">
-          {showInitialLoading && <Spinner />}
-          <AlertDescription>
-            {message || t('settings.loading')}
-          </AlertDescription>
+      {globalAlert && dismissedAlertKey !== globalAlert.key && (
+        <Alert variant={globalAlert.variant} className="mx-4 mt-3 w-auto">
+          {showInitialLoading && !error && <Spinner />}
+          <AlertDescription>{globalAlert.text}</AlertDescription>
+          {globalAlert.dismissible && (
+            <AlertAction>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t('common.close')}
+                onClick={() => setDismissedAlertKey(globalAlert.key)}
+              >
+                <XIcon aria-hidden="true" />
+              </Button>
+            </AlertAction>
+          )}
         </Alert>
       )}
 
       <Tabs
         value={scope}
         className="flex min-h-0 flex-1 flex-col gap-0"
-        onValueChange={(next) => {
-          const nextScope = next as Scope;
-          // Mark the user-chosen scope as applied so echoing it back through
-          // initialScope does not trigger the deep-link clamp on a deliberate
-          // manual switch (e.g. inspecting Workspace settings in standalone).
-          appliedInitialScopeRef.current = nextScope;
-          setScope(nextScope);
-          const nextCategories = buildCategories(nextScope);
-          if (
-            nextCategories.some((category) => category.id === activeCategory)
-          ) {
-            onNavigationChange?.({ scope: nextScope });
-            return;
-          }
-          // The next scope no longer offers the active category (e.g. the
-          // workspace-only Workspace group). Emit the resolved fallback
-          // category (or undefined to clear when none remain) so the URL never
-          // claims a hidden category.
-          const resolved =
-            initialCategory &&
-            nextCategories.some((category) => category.id === initialCategory)
-              ? initialCategory
-              : nextCategories[0]?.id;
-          if (resolved) setActiveCategory(resolved);
-          onNavigationChange?.({ scope: nextScope, category: resolved });
-        }}
+        onValueChange={(next) => handleScopeChange(next as Scope)}
       >
         {restartPending && !showScopeTabs && (
           <div className="border-b border-border px-3 py-2 max-md:py-1.5">
@@ -2103,6 +2338,37 @@ export function SettingsMessage({
                 )}
                 {showWorkspaceDirectories && workspaceDirectoriesSection}
                 {showDesktopConversations && desktopConversationsSection}
+                {!hasVisibleCategoryContent && (
+                  <Empty className="border border-border bg-card py-12">
+                    <EmptyHeader>
+                      <EmptyMedia variant="icon">
+                        <CategoryIcon category={activeGroup.id} />
+                      </EmptyMedia>
+                      <EmptyTitle>
+                        {t(
+                          scope === 'workspace'
+                            ? 'settings.scope.noWorkspaceSettingsInCategory'
+                            : 'settings.scope.noSettingsInCategory',
+                        )}
+                      </EmptyTitle>
+                    </EmptyHeader>
+                    {scope === 'workspace' && showScopeTabs && (
+                      <EmptyContent>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            hasManualCategorySelectionRef.current = true;
+                            handleScopeChange('user');
+                          }}
+                        >
+                          {t('settings.scope.switchToUser')}
+                        </Button>
+                      </EmptyContent>
+                    )}
+                  </Empty>
+                )}
               </div>
             )}
           </section>
