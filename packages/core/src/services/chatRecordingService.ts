@@ -3808,8 +3808,7 @@ export class ChatRecordingService {
     daemonPromptId?: string,
   ): void {
     try {
-      // A distinct user prompt bounds how long the branch cache may be reused.
-      this.cachedGitBranch = undefined;
+      this.cachedGitBranch = undefined; // a distinct user prompt bounds reuse
       const record: ChatRecord = {
         ...this.createBaseRecord('user'),
         ...(promptPayload?.mod !== undefined && {
