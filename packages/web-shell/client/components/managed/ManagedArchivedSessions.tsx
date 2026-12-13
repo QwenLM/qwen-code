@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
+import {
+  ListErrorRetry,
+  ListLoadMore,
+} from '../../sidebar-core/AsyncListFeedback';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
@@ -129,25 +133,20 @@ export function ManagedArchivedSessions({
       ))}
       {page.loading && <p role="status">{t('managed.loading')}</p>}
       {page.error && (
-        <div>
-          <p role="alert">{page.error}</p>
-          <Button
-            variant="ghost"
-            onClick={() => setAttempt((value) => value + 1)}
-          >
-            {t('managed.retry')}
-          </Button>
-        </div>
+        <ListErrorRetry
+          error={page.error}
+          retryLabel={t('managed.retry')}
+          onRetry={() => setAttempt((value) => value + 1)}
+        />
       )}
       {page.nextCursor && !page.error && (
-        <Button
-          variant="ghost"
-          disabled={page.loading}
-          aria-label={`${t('managed.more')} ${t('sidebar.archivedTitle')}`}
+        <ListLoadMore
+          ghost
+          label={t('managed.more')}
+          ariaLabel={`${t('managed.more')} ${t('sidebar.archivedTitle')}`}
+          loading={page.loading}
           onClick={() => setCursor(page.nextCursor)}
-        >
-          {t('managed.more')}
-        </Button>
+        />
       )}
     </div>
   );
