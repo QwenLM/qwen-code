@@ -111,12 +111,41 @@ describe('InputPrompt paste recall', () => {
     unmount();
   });
 
-  it('history recall tolerates a JSON-persisted paste map', async () => {
+  it('skips a newer local-only item with the same recall text', () => {
+    const body = 'a'.repeat(1200);
+    const label = '[Pasted Content 1200 chars]';
+    const sent = new Map([[label, body]]);
+    const onPendingPastesChange = vi.fn();
+    mockedUseUIState.mockReturnValue({
+      isFeedbackDialogOpen: false,
+      messageQueue: [],
+      pendingLlmHistoryItems: [],
+      history: [
+        {
+          id: 1,
+          type: 'user',
+          text: label,
+          recallText: body,
+          pasteExpansions: sent,
+        },
+        { id: 2, type: 'user', text: body, sentToModel: false },
+      ],
+    } as unknown as ReturnType<typeof useUIState>);
+    const { unmount } = renderWithProviders(
+      <InputPrompt {...props} onPendingPastesChange={onPendingPastesChange} />,
+    );
+    const history = mockedUseInputHistory.mock.calls.at(-1)?.[0];
+    if (!history) throw new Error('useInputHistory was not called');
+    act(() => history.onChange(body, 'recall'));
+    expect(props.buffer.setText).toHaveBeenLastCalledWith(label);
+    expect(onPendingPastesChange).toHaveBeenLastCalledWith(sent);
+    unmount();
+  });
+
+  it('ignores a non-empty JSON object in place of a live paste map', async () => {
     const placeholder = '[Pasted Content 1200 chars]';
     const body = 'pasted body'.padEnd(1200, 'x');
-    const persisted = JSON.parse(
-      JSON.stringify(new Map([[placeholder, body]])),
-    );
+    const persisted = { [placeholder]: body };
     props.pendingPastes = new Map();
     mockedUseUIState.mockReturnValue({
       isFeedbackDialogOpen: false,
@@ -169,9 +198,7 @@ describe('InputPrompt paste recall', () => {
             type: 'user',
             text: placeholder,
             recallText: placeholder,
-            pasteExpansions: JSON.parse(
-              JSON.stringify(new Map([[placeholder, body]])),
-            ),
+            pasteExpansions: { [placeholder]: body },
           },
         ],
       } as unknown as ReturnType<typeof useUIState>);

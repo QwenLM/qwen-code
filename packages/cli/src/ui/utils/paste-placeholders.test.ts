@@ -6,6 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   joinPasteDrafts,
+  remapPasteCursor,
   collapsePastes,
   collapseRewrite,
   expandPendingPastePlaceholders,
@@ -14,6 +15,48 @@ import {
   unframeClipboardPastes,
   CLIPBOARD_PASTE_FRAMING,
 } from './paste-placeholders.js';
+
+describe('remapPasteCursor', () => {
+  const first = '[Pasted Content 1200 chars]';
+  const second = '[Pasted Content 1300 chars]';
+  const length = (text: string) => Array.from(text).length;
+
+  it.each([
+    ['', ' #2'],
+    [' #10', ' #2'],
+    [' #2', ' #10'],
+  ])(
+    'keeps digits typed after a label separate when changing "%s" to "%s"',
+    (from, to) => {
+      const prefix = '🌱 ' + first;
+      const before = prefix + from + '56';
+      const renamed = new Map([[first + from, first + to]]);
+      for (const digits of [0, 1, 2]) {
+        expect(
+          remapPasteCursor(before, length(prefix + from) + digits, renamed),
+        ).toBe(length(prefix + to) + digits);
+      }
+    },
+  );
+
+  it('counts only renames before the cursor across lines and emoji', () => {
+    const before = `🌱 ${first}5\n${second} #107`;
+    const after = `🌱 ${first} #25\n${second} #37`;
+    const renamed = new Map([
+      [first, first + ' #2'],
+      [second + ' #10', second + ' #3'],
+    ]);
+    expect(remapPasteCursor(before, 1, renamed)).toBe(1);
+    const middle = length(`🌱 ${first}5\n`);
+    expect(remapPasteCursor(before, middle, renamed)).toBe(middle + 3);
+    expect(remapPasteCursor(before, length(before) - 1, renamed)).toBe(
+      length(after) - 1,
+    );
+    expect(remapPasteCursor(before, length(before), renamed)).toBe(
+      length(after),
+    );
+  });
+});
 
 describe('restorePasteDraft', () => {
   it('preserves edited pasted bodies and literal user-authored envelopes', () => {

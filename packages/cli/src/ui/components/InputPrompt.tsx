@@ -1248,11 +1248,14 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
             buffer.cursor[0],
             buffer.cursor[1],
           );
-          const offset = remapPasteCursor(
-            buffer.text,
-            currentText,
-            currentCursorOffset,
-          );
+          const offset =
+            typeof popped === 'string'
+              ? currentCursorOffset
+              : remapPasteCursor(
+                  buffer.text,
+                  currentCursorOffset,
+                  popped.renamed,
+                );
           buffer.setText(`${text}\n${currentText}`);
           buffer.moveToOffset(cpLen(text) + 1 + offset);
         } else {

@@ -2885,7 +2885,7 @@ export const AppContainer = (props: AppContainerProps) => {
       '\n',
       pendingPastes,
     );
-    const [text, currentText] = draft.displayTexts;
+    const [{ text }, { text: currentText, renamed }] = draft.parts;
     setPendingPastes(draft.pasteExpansions);
     restoredSubmissionRef.current = {
       ...submission,
@@ -2898,7 +2898,7 @@ export const AppContainer = (props: AppContainerProps) => {
     submittedPromptProvenanceUnavailableRef.current = false;
     humanInputProvenanceUnavailableRef.current =
       hasUnknownInput === true || submission.humanInput === undefined;
-    return currentText === buffer.text ? text : { text, currentText };
+    return currentText === buffer.text ? text : { text, currentText, renamed };
   }, [
     popAllMessages,
     releaseQueuedGoalReservations,
@@ -3821,7 +3821,7 @@ export const AppContainer = (props: AppContainerProps) => {
           currentText ? '\n' : '',
           pendingPastes,
         );
-        const restoredText = draft.displayTexts[0];
+        const restoredText = draft.parts[0].text;
         setPendingPastes(draft.pasteExpansions);
         restoredSubmissionRef.current = {
           modelText: restoredText,

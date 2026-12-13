@@ -114,22 +114,25 @@ export function visiblePasteLabels(text: string): Set<string> {
   return labels;
 }
 
-// Queue merging changes only label suffixes, never the surrounding text.
-// Offsets in the editor count code points, while RegExp indices count UTF-16.
+// Match the exact labels used by the merge. Parsing the rendered suffix
+// again would treat a digit typed after a label as part of its ID.
 export function remapPasteCursor(
   before: string,
-  after: string,
   offset: number,
+  renamed: ReadonlyMap<string, string>,
 ): number {
-  if (before === after) return offset;
+  if (!renamed.size) return offset;
+  // The editor counts code points, RegExp indices count UTF-16 units.
   const cursor = Array.from(before).slice(0, offset).join('').length;
-  const replacements = after.matchAll(visiblePattern);
   let moved = offset;
-  for (const match of before.matchAll(visiblePattern)) {
-    if (match.index + match[0].length > cursor) break;
-    const replacement = replacements.next().value;
-    if (!replacement) break;
-    moved += replacement[0].length - match[0].length;
+  for (const match of before.matchAll(placeholderPattern(renamed))) {
+    if (match.index >= cursor) break;
+    const replacement = renamed.get(match[0])!;
+    const inside = cursor - match.index;
+    if (inside < match[0].length) {
+      return moved - Math.max(0, inside - replacement.length);
+    }
+    moved += replacement.length - match[0].length;
   }
   return moved;
 }
@@ -166,8 +169,9 @@ export function joinPasteDrafts(
   const batchLabels = visiblePasteLabels(
     drafts.map((draft) => draft.displayText).join('\n'),
   );
-  const displayTexts = drafts.map((draft) => {
-    if (!draft.pasteExpansions?.size) return draft.displayText;
+  const parts = drafts.map((draft) => {
+    if (!draft.pasteExpansions?.size)
+      return { text: draft.displayText, renamed: new Map<string, string>() };
     const restored = restorePasteDraft(
       draft.displayText,
       draft.pasteExpansions,
@@ -176,11 +180,11 @@ export function joinPasteDrafts(
       batchLabels,
     );
     pasteExpansions = restored.pasteExpansions;
-    return restored.text;
+    return { text: restored.text, renamed: restored.renamed };
   });
   return {
-    displayTexts,
-    displayText: displayTexts.join(separator),
+    parts,
+    displayText: parts.map((part) => part.text).join(separator),
     pasteExpansions,
   };
 }
@@ -191,7 +195,7 @@ export function restorePasteDraft(
   pending: ReadonlyMap<string, string>,
   occupiedText: string | ReadonlySet<string> = '',
   batchLabels: ReadonlySet<string> = new Set(),
-): { text: string; pasteExpansions: Map<string, string> } {
+) {
   const pasteExpansions = new Map(pending);
   const occupied =
     typeof occupiedText === 'string'
@@ -223,6 +227,7 @@ export function restorePasteDraft(
   }
   return {
     text: expandPendingPastePlaceholders(text, renamed),
+    renamed,
     pasteExpansions,
   };
 }

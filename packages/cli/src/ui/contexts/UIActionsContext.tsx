@@ -106,7 +106,11 @@ export interface UIActions {
   setPendingPastes?: React.Dispatch<React.SetStateAction<Map<string, string>>>;
   popAllQueuedMessages: () =>
     | string
-    | { text: string; currentText: string }
+    | {
+        text: string;
+        currentText: string;
+        renamed: ReadonlyMap<string, string>;
+      }
     | null;
   invalidateSubmittedPromptProvenance: () => void;
   // Welcome back dialog

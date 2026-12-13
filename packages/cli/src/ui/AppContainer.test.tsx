@@ -960,6 +960,11 @@ describe('AppContainer State Management', () => {
       );
     vi.spyOn(mockConfig, 'initialize').mockResolvedValue(undefined);
     vi.spyOn(mockConfig, 'isInteractive').mockReturnValue(true);
+    vi.spyOn(mockConfig, 'getToolRegistry').mockReturnValue({
+      getMcpClientManager: () => ({
+        getDiscoveryState: () => MCPDiscoveryState.COMPLETED,
+      }),
+    } as unknown as ReturnType<Config['getToolRegistry']>);
     const drainQueue = vi.fn().mockReturnValue(['queued']);
     mockedUseMessageQueue.mockReturnValue({
       ...mockedUseMessageQueue(),
@@ -1013,6 +1018,26 @@ describe('AppContainer State Management', () => {
       buffer.text = 'next prompt';
       act(() => returnPrompt('key AKIA'));
       expect(setText).toHaveBeenLastCalledWith('key AKIA\nnext prompt');
+
+      const label = '[Pasted Content 1200 chars]';
+      const current = 'c'.repeat(1200);
+      const returned = 'r'.repeat(1200);
+      buffer.text = `draft ${label}`;
+      act(() =>
+        capturedUIActions.setPendingPastes?.(new Map([[label, current]])),
+      );
+      act(() =>
+        returnPrompt(`returned ${label}`, new Map([[label, returned]])),
+      );
+      expect(setText).toHaveBeenLastCalledWith(
+        `returned ${label} #2\ndraft ${label}`,
+      );
+      expect(capturedUIState.pendingPastes).toEqual(
+        new Map([
+          [label, current],
+          [label + ' #2', returned],
+        ]),
+      );
     } finally {
       owner.mockRestore();
     }
@@ -4376,6 +4401,7 @@ describe('AppContainer State Management', () => {
         expect(capturedUIActions.popAllQueuedMessages()).toEqual({
           text: label,
           currentText: label + ' #2',
+          renamed: new Map([[label, label + ' #2']]),
         });
       });
       expect(history().capture()).toEqual(new Map([[label + ' #2', body]]));

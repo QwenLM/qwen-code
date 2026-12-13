@@ -6683,7 +6683,7 @@ describe('InputPrompt', () => {
       unmount();
     });
 
-    it.each(['', ' tail'])(
+    it.each(['', ' tail', '56'])(
       'keeps the cursor after a renamed paste with suffix "%s"',
       async (tail) => {
         const base = '[Pasted Content 1200 chars]';
@@ -6694,7 +6694,11 @@ describe('InputPrompt', () => {
           messageQueue: [text],
         } as unknown as ReturnType<typeof useUIState>);
         vi.mocked(useUIActions).mockReturnValue({
-          popAllQueuedMessages: () => ({ text, currentText }),
+          popAllQueuedMessages: () => ({
+            text,
+            currentText,
+            renamed: new Map([[base, base + ' #3']]),
+          }),
         } as unknown as ReturnType<typeof useUIActions>);
         props.buffer.setText(base + tail);
         mockBuffer.cursor = [0, base.length];
