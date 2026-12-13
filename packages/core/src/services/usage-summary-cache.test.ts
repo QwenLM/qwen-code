@@ -1542,9 +1542,18 @@ it.skipIf(!native)(
       '"name":"m"',
       '"name":"__proto__"',
     )}]`;
+    const summarizedBase = {
+      size: 1,
+      mtimeMs: entry.mtimeMs,
+      dev: entry.dev,
+      ino: entry.ino,
+      lastAccessedAt: entry.lastAccessedAt,
+      summarized: null,
+    };
+    const goodSummarized = JSON.stringify([goodKey + '.sumok', summarizedBase]);
     const badSize = JSON.stringify([
       goodKey + '.size',
-      { ...entry, size: 1.5 },
+      { ...summarizedBase, size: 1.5 },
     ]);
     const badDev = JSON.stringify([goodKey + '.dev', { ...entry, dev: 'abc' }]);
     const badFp = JSON.stringify([
@@ -1565,6 +1574,7 @@ it.skipIf(!native)(
       lines[0],
       badExtra,
       badProto,
+      goodSummarized,
       badSize,
       badDev,
       badFp,
@@ -1577,7 +1587,7 @@ it.skipIf(!native)(
       { mode: 0o600 },
     );
     const loaded = await readPersistedUsageSummaryCache(root);
-    expect([...loaded.keys()]).toEqual([goodKey]);
+    expect([...loaded.keys()]).toEqual([goodKey + '.sumok', goodKey]);
   },
 );
 
