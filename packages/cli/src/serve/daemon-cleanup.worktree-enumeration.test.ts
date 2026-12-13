@@ -55,13 +55,14 @@ describe('daemon cleanup agent-worktrees enumeration failures', () => {
     fs.rmSync(rootDir, { recursive: true, force: true });
   });
 
-  function makeController() {
+  function makeController(runtimeOverrides: Record<string, unknown> = {}) {
     const runtime = {
       workspaceCwd: workspace,
       primary: true,
       trusted: true,
       sessionRuntimeBaseDir: qwenHome,
       bridge: { getDaemonStatusSnapshot: () => ({ sessions: [] }) },
+      ...runtimeOverrides,
     };
     return createDaemonCleanupController({
       primaryWorkspace: workspace,
@@ -113,6 +114,30 @@ describe('daemon cleanup agent-worktrees enumeration failures', () => {
       report.categories.find((entry) => entry.category === 'agent-worktrees'),
     ).toMatchObject({ removed: 0, errors: 0 });
     expect(fs.existsSync(daemonCleanupMarkerPath(workspace))).toBe(true);
+    await controller.stop();
+  });
+
+  it('refuses a corrupt worktree.root without certifying the pass', async () => {
+    // A real runtime environment plus a malformed workspace setting: the
+    // route-facing reader throws, and that refusal must not read as a clean
+    // sweep (which would seal the retry for a full interval).
+    fs.writeFileSync(
+      path.join(workspace, '.qwen', 'settings.json'),
+      JSON.stringify({ worktree: { root: 42 } }),
+    );
+    const controller = makeController({
+      env: { effectiveEnv: { ...process.env } },
+    });
+    const report = await controller.runCleanup({ reason: 'scheduled' });
+    expect(
+      report.categories.find((entry) => entry.category === 'agent-worktrees'),
+    ).toMatchObject({
+      removed: 0,
+      errors: 1,
+      skipped: true,
+      skipReason: 'enumeration_incomplete',
+    });
+    expect(fs.existsSync(daemonCleanupMarkerPath(workspace))).toBe(false);
     await controller.stop();
   });
 });

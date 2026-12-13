@@ -355,4 +355,68 @@ describe('createDaemonCleanupController', () => {
     await vi.waitFor(() => expect(worktreeSweep.impl).toHaveBeenCalledTimes(2));
     await controller.stop();
   });
+
+  it.skipIf(typeof process.getuid === 'function' && process.getuid() === 0)(
+    'withholds the marker when a tool-results subtree reports errors',
+    async () => {
+      // `completed` is root-scoped: an unreadable project directory surfaces
+      // only as `errors`, which must still fail the pass.
+      const project = path.join(Storage.getGlobalTempDir(), 'unreadable-proj');
+      fs.mkdirSync(path.join(project, 'tool-results'), { recursive: true });
+      fs.chmodSync(project, 0o000);
+      const controller = makeController();
+      try {
+        const report = await controller.runCleanup({ reason: 'scheduled' });
+        expect(
+          report.categories.find((entry) => entry.category === 'tool-results'),
+        ).toMatchObject({
+          skipped: true,
+          skipReason: 'enumeration_incomplete',
+        });
+        expect(fs.existsSync(daemonCleanupMarkerPath(workspace))).toBe(false);
+      } finally {
+        fs.chmodSync(project, 0o700);
+      }
+      const recovered = await controller.runCleanup({ reason: 'scheduled' });
+      expect(recovered.categories.every((entry) => !entry.skipped)).toBe(true);
+      expect(fs.existsSync(daemonCleanupMarkerPath(workspace))).toBe(true);
+      await controller.stop();
+    },
+  );
+
+  it.skipIf(typeof process.getuid === 'function' && process.getuid() === 0)(
+    'withholds the marker when deletions fail even though enumeration completed',
+    async () => {
+      // Readable but unwritable subtree: readdir succeeds (so `completed`
+      // stays absent) while every unlink fails. Only the errors gate catches
+      // this shape.
+      const project = path.join(Storage.getGlobalTempDir(), 'unwritable-proj');
+      const results = path.join(project, 'tool-results');
+      fs.mkdirSync(results, { recursive: true });
+      const stale = path.join(results, 'call_1.txt');
+      fs.writeFileSync(stale, 'x'.repeat(64));
+      const old = new Date(Date.now() - 5 * 24 * 60 * 60 * 1000);
+      fs.utimesSync(stale, old, old);
+      fs.utimesSync(results, old, old);
+      fs.utimesSync(project, old, old);
+      fs.chmodSync(results, 0o500);
+      const controller = makeController();
+      try {
+        const report = await controller.runCleanup({ reason: 'scheduled' });
+        const entry = report.categories.find(
+          (item) => item.category === 'tool-results',
+        );
+        expect(entry?.errors).toBeGreaterThan(0);
+        expect(entry).toMatchObject({
+          skipped: true,
+          skipReason: 'enumeration_incomplete',
+        });
+        expect(fs.existsSync(stale)).toBe(true);
+        expect(fs.existsSync(daemonCleanupMarkerPath(workspace))).toBe(false);
+      } finally {
+        fs.chmodSync(results, 0o700);
+      }
+      await controller.stop();
+    },
+  );
 });

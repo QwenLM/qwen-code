@@ -288,6 +288,12 @@ async function cleanupDirectory(
   try {
     entries = await fs.readdir(dir);
   } catch (error) {
+    // A vanished directory is ordinary; anything else means this subtree was
+    // never enumerated, so the sweep must not be certified as complete.
+    if (getErrnoCode(error) !== 'ENOENT') {
+      result.errors++;
+      result.completed = false;
+    }
     debugLogger.debug(`Cannot read directory ${dir}:`, error);
     return;
   }
@@ -316,6 +322,12 @@ async function cleanupLegacyOutputFiles(
   try {
     entries = await fs.readdir(dir);
   } catch (error) {
+    // A vanished directory is ordinary; anything else means this subtree was
+    // never enumerated, so the sweep must not be certified as complete.
+    if (getErrnoCode(error) !== 'ENOENT') {
+      result.errors++;
+      result.completed = false;
+    }
     debugLogger.debug(`Cannot read directory ${dir}:`, error);
     return;
   }

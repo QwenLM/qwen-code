@@ -343,8 +343,10 @@ export function createDaemonCleanupController(
               errors += res.errors;
               if (res.completed === false) completed = false;
             }
+            // `completed` is root-scoped, so a per-project failure surfaces only
+            // as `errors`; either one means the sweep did not finish cleanly.
             reports.push(
-              completed
+              completed && errors === 0
                 ? { category, removed, reclaimedBytes, errors }
                 : {
                     category,
@@ -416,12 +418,14 @@ export function createDaemonCleanupController(
                   );
                 }
               } catch (error) {
-                // An unusable worktree.root is a per-workspace refusal, not a
-                // failed sweep: skip that workspace and keep the pass complete.
-                if (error instanceof InvalidWorktreeRootError) continue;
+                // Refuse to sweep this workspace, but never certify the pass: an
+                // unreadable or malformed worktree.root would otherwise seal the
+                // retry for a full interval while reporting errors: 0.
                 errors++;
                 debugLogger.warn(
-                  `agent-worktrees cleanup failed for ${runtime.workspaceCwd}:`,
+                  error instanceof InvalidWorktreeRootError
+                    ? `agent-worktrees sweep refused for ${runtime.workspaceCwd}: unusable worktree.root`
+                    : `agent-worktrees cleanup failed for ${runtime.workspaceCwd}:`,
                   error,
                 );
               }

@@ -335,3 +335,59 @@ describe('cleanupOldToolResults', () => {
     });
   });
 });
+
+describe('cleanupOldToolResults subtree enumeration failures', () => {
+  const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+  let tempDir: string;
+
+  beforeEach(() => {
+    tempDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-tool-subtree-')),
+    );
+  });
+
+  afterEach(() => {
+    for (const entry of fs.readdirSync(tempDir)) {
+      const project = path.join(tempDir, entry);
+      try {
+        fs.chmodSync(project, 0o700);
+        const results = path.join(project, 'tool-results');
+        if (fs.existsSync(results)) fs.chmodSync(results, 0o700);
+      } catch {
+        // Best-effort restore so the temp tree can be removed.
+      }
+    }
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it.skipIf(isRoot)(
+    'reports an unreadable tool-results subtree instead of certifying zero',
+    async () => {
+      const project = path.join(tempDir, sha256('unreadable-results'));
+      const results = path.join(project, 'tool-results');
+      fs.mkdirSync(results, { recursive: true });
+      fs.writeFileSync(path.join(results, 'call_1.txt'), 'x');
+      fs.chmodSync(results, 0o000);
+      const res = await cleanupOldToolResults(tempDir, MS_PER_DAY);
+      expect(res.filesDeleted).toBe(0);
+      expect(res.errors).toBeGreaterThan(0);
+      expect(res.completed).toBe(false);
+      fs.chmodSync(results, 0o700);
+      const after = await cleanupOldToolResults(tempDir, MS_PER_DAY);
+      expect(after.completed).toBeUndefined();
+    },
+  );
+
+  it.skipIf(isRoot)(
+    'reports an unreadable project directory (legacy-output door) as an error',
+    async () => {
+      const project = path.join(tempDir, sha256('unreadable-project'));
+      fs.mkdirSync(path.join(project, 'tool-results'), { recursive: true });
+      fs.chmodSync(project, 0o000);
+      const res = await cleanupOldToolResults(tempDir, MS_PER_DAY);
+      expect(res.filesDeleted).toBe(0);
+      expect(res.errors).toBeGreaterThan(0);
+      fs.chmodSync(project, 0o700);
+    },
+  );
+});
