@@ -32,6 +32,12 @@ import type {
 import { sliceAtCharBoundary } from './web-search-backend.js';
 import { DashScopeWebSearchBackend } from './web-search-dashscope.js';
 import { SubscriptionWebSearchBackend } from './web-search-subscription.js';
+import {
+  DEFAULT_WEB_SEARCH_MAX_PER_SESSION,
+  DEFAULT_WEB_SEARCH_TIMEOUT_MS,
+  MAX_WEB_SEARCH_MAX_PER_SESSION,
+  MAX_WEB_SEARCH_TIMEOUT_MS,
+} from './web-search-constants.js';
 import type {
   ToolCallConfirmationDetails,
   ToolConfirmationOutcome,
@@ -68,15 +74,12 @@ const MAX_OPENED_URLS = 25;
  */
 export const DEFAULT_WEB_SEARCH_MODEL = 'qwen3.8-flash';
 
-/**
- * Wall-clock budget for one search, covering both attempts. Live side
- * requests take 13-107s (n=12) once the agent opens result pages, so the
- * original 60s budget routinely cut searches off mid-read and handed the
- * model a partial result.
- */
-export const DEFAULT_WEB_SEARCH_TIMEOUT_MS = 120_000;
-/** Guard against a misconfigured budget pinning a turn for many minutes. */
-export const MAX_WEB_SEARCH_TIMEOUT_MS = 600_000;
+export {
+  DEFAULT_WEB_SEARCH_MAX_PER_SESSION,
+  DEFAULT_WEB_SEARCH_TIMEOUT_MS,
+  MAX_WEB_SEARCH_MAX_PER_SESSION,
+  MAX_WEB_SEARCH_TIMEOUT_MS,
+} from './web-search-constants.js';
 
 /**
  * Effective budget for `tools.webSearch.timeoutMs`: a positive integer up to
@@ -92,17 +95,6 @@ export function resolveWebSearchTimeoutMs(value: number | undefined): number {
     ? value
     : DEFAULT_WEB_SEARCH_TIMEOUT_MS;
 }
-
-/**
- * Per-session cap on web_search calls. Each call is a full side request plus
- * server-side search and page-read charges on the user's own key, and the
- * default Auto approval mode approves searches without prompting, so a
- * looping turn or a subagent fan-out needs a ceiling. Matches Claude Code's
- * default for CLAUDE_CODE_MAX_WEB_SEARCHES_PER_SESSION.
- */
-export const DEFAULT_WEB_SEARCH_MAX_PER_SESSION = 200;
-/** Upper bound for a configured cap; larger values fall back to the default. */
-export const MAX_WEB_SEARCH_MAX_PER_SESSION = 10_000;
 
 /**
  * Effective cap for `tools.webSearch.maxPerSession`: a positive integer up to

@@ -7,7 +7,7 @@
 import { stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { Application, Request, Response } from 'express';
-import { sanitizeLogText } from '@qwen-code/channel-base';
+import { sanitizeLogText } from '@qwen-code/channel-base/sanitize';
 import {
   formatDroppedSessionPrSnapshots,
   isSessionPrRole,
