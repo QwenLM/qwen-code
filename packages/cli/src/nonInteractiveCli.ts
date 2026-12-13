@@ -20,7 +20,10 @@ import {
   type AgentLoopToolExecutor,
 } from '@qwen-code/qwen-code-core/core/agent-loop.js';
 import type { SendMessageOptions } from '@qwen-code/qwen-code-core/core/client.js';
-import { getStructuredErrorCause } from '@qwen-code/qwen-code-core/core/turn.js';
+import {
+  getStructuredErrorCause,
+  type StructuredError,
+} from '@qwen-code/qwen-code-core/core/turn.js';
 import { isContextLengthExceededError } from '@qwen-code/qwen-code-core/utils/contextLengthError.js';
 import type { CompletedToolCall } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
 import type { WorkflowRunHandle } from '@qwen-code/qwen-code-core/agents/runtime/workflow-runner.js';
@@ -183,10 +186,21 @@ function completedTurnReason(reason: FinishReason | undefined): string {
   }
 }
 
+function isStructuredError(error: unknown): error is StructuredError {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'message' in error &&
+    typeof (error as { message?: unknown }).message === 'string'
+  );
+}
+
 function classifyThrownErrorReason(
   error: unknown,
 ): 'prompt_too_long' | 'api_error' | 'execution_error' {
-  const cause = getStructuredErrorCause(error) ?? error;
+  const cause = isStructuredError(error)
+    ? (getStructuredErrorCause(error) ?? error)
+    : error;
   if (isContextLengthExceededError(cause)) {
     return 'prompt_too_long';
   }
