@@ -2,7 +2,7 @@ import { expect, test, type Page } from './utils/test';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { startRealDaemon } from './utils/real-daemon-server.mjs';
+import { startRealDaemon } from './utils/real-daemon-server';
 
 // Local real-daemon rig: spawns a real `qwen serve` child process, which CI
 // visual lanes do not provide; skip there like the other real-server legs.

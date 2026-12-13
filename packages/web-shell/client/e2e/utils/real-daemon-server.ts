@@ -3,11 +3,11 @@
 // OpenAI-compatible stub. The daemon creates the session, writes the transcript
 // and streams SSE itself; the browser drives the real UI. No Playwright route
 // mocks — only the external LLM endpoint is stubbed at the wire.
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import process from 'node:process';
 import { setTimeout } from 'node:timers';
 import { randomUUID } from 'node:crypto';
-import { createServer } from 'node:http';
+import { createServer, type Server } from 'node:http';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -16,14 +16,14 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../../../..');
 
-function dirname(p) {
+function dirname(p: string): string {
   const i = p.lastIndexOf('/');
   return i <= 0 ? '/' : p.slice(0, i);
 }
 
-function startStubModel(markdown, port) {
+function startStubModel(markdown: string, port: number): Promise<Server> {
   const server = createServer((req, res) => {
-    if (req.url.endsWith('/models')) {
+    if ((req.url ?? '').endsWith('/models')) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ data: [{ id: 'stub-table' }] }));
       return;
@@ -31,9 +31,9 @@ function startStubModel(markdown, port) {
     let body = '';
     req.on('data', (d) => (body += d));
     req.on('end', () => {
-      let parsed = {};
+      let parsed: { stream?: boolean } = {};
       try {
-        parsed = JSON.parse(body || '{}');
+        parsed = JSON.parse(body || '{}') as { stream?: boolean };
       } catch {
         parsed = {};
       }
@@ -44,7 +44,7 @@ function startStubModel(markdown, port) {
           'Cache-Control': 'no-cache',
           Connection: 'keep-alive',
         });
-        const chunk = (delta, finish) =>
+        const chunk = (delta: Record<string, unknown>, finish: string | null) =>
           `data: ${JSON.stringify({
             id: 'chatcmpl-stub',
             object: 'chat.completion.chunk',
@@ -84,7 +84,20 @@ function startStubModel(markdown, port) {
   });
 }
 
-export async function startRealDaemon({ markdown, port }) {
+export interface RealDaemon {
+  baseUrl: string;
+  sessionId: string;
+  workspace: string;
+  stop(): Promise<void>;
+}
+
+export async function startRealDaemon({
+  markdown,
+  port,
+}: {
+  markdown: string;
+  port: number;
+}): Promise<RealDaemon> {
   const root = mkdtempSync(join(tmpdir(), 'qwen-table-real-'));
   const home = join(root, 'home');
   const workspace = join(root, 'ws');
@@ -124,7 +137,7 @@ export async function startRealDaemon({ markdown, port }) {
   env.HOME = home;
   env.QWEN_RUNTIME_DIR = join(home, '.qwen');
 
-  const child = spawn(
+  const child: ChildProcess = spawn(
     process.execPath,
     [
       join(repoRoot, 'packages/cli/dist/index.js'),
@@ -139,7 +152,7 @@ export async function startRealDaemon({ markdown, port }) {
     { env, stdio: ['ignore', 'pipe', 'pipe'] },
   );
   let stderr = '';
-  child.stderr.on('data', (d) => (stderr += String(d)));
+  child.stderr?.on('data', (d) => (stderr += String(d)));
   const baseUrl = `http://127.0.0.1:${port}`;
   const deadline = Date.now() + 60000;
   let ready = false;
