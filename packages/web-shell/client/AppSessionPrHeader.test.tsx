@@ -20,9 +20,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import type { ChatHeaderRenderInfo } from './customization';
 import { getSessionCatalogStore } from './session-catalog/session-catalog-store';
-import { resolveParentNavigationWorkspaceFacts } from './components/sidebar/SessionTreeControls';
+import { useHeaderParentSession } from './components/sidebar/SessionTreeControls';
 
-// Keep the real helper; record the source list supplied to the App header.
+// Keep the real hook while recording the source context supplied by App.
 vi.mock('./components/sidebar/SessionTreeControls', async (importOriginal) => {
   const actual =
     await importOriginal<
@@ -30,9 +30,7 @@ vi.mock('./components/sidebar/SessionTreeControls', async (importOriginal) => {
     >();
   return {
     ...actual,
-    resolveParentNavigationWorkspaceFacts: vi.fn(
-      actual.resolveParentNavigationWorkspaceFacts,
-    ),
+    useHeaderParentSession: vi.fn(actual.useHeaderParentSession),
   };
 });
 
@@ -104,7 +102,7 @@ describe('App conversation header PR entry', () => {
       await vi.waitFor(() => {
         expect(
           vi
-            .mocked(resolveParentNavigationWorkspaceFacts)
+            .mocked(useHeaderParentSession)
             .mock.calls.some(([options]) =>
               options.workspaces?.some(
                 (entry) =>
@@ -117,11 +115,11 @@ describe('App conversation header PR entry', () => {
       });
       expect(
         vi
-          .mocked(resolveParentNavigationWorkspaceFacts)
+          .mocked(useHeaderParentSession)
           .mock.calls.some(
             ([options]) =>
-              options.workspaceCapabilities === mockWorkspace.capabilities &&
-              options.connectionCapabilities === mockConnection.capabilities &&
+              options.workspace === mockWorkspace &&
+              options.connection === mockConnection &&
               options.workspaces === mockWorkspace.capabilities.workspaces &&
               !options.workspaces?.includes(connectionOnlyWorkspace),
           ),

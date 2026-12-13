@@ -41,6 +41,19 @@ export interface ParentNavigationWorkspaceSource {
   lockedWorkspaceCwd: string | undefined;
 }
 
+type ParentNavigationCapabilities =
+  | {
+      workspaces?: readonly DaemonWorkspaceCapability[];
+      workspaceCwd?: string;
+    }
+  | null
+  | undefined;
+
+type ParentNavigationContext = {
+  capabilities?: ParentNavigationCapabilities;
+  workspaceCwd?: string;
+};
+
 /**
  * Single derivation of the workspace facts parent navigation resolves against.
  * Returns primitive fields only: `useHeaderParentSession` memoizes on them, so
@@ -48,32 +61,31 @@ export interface ParentNavigationWorkspaceSource {
  */
 export function resolveParentNavigationWorkspaceFacts(options: {
   workspaces: readonly DaemonWorkspaceCapability[] | undefined;
-  workspaceCapabilities:
-    | {
-        workspaces?: readonly DaemonWorkspaceCapability[];
-        workspaceCwd?: string;
-      }
-    | null
-    | undefined;
-  connectionCapabilities:
-    | { workspaces?: readonly DaemonWorkspaceCapability[] }
-    | null
-    | undefined;
-  connectionWorkspaceCwd: string | undefined;
+  workspace?: ParentNavigationContext;
+  connection?: ParentNavigationContext;
+  workspaceCapabilities?: ParentNavigationCapabilities;
+  connectionCapabilities?: ParentNavigationCapabilities;
+  connectionWorkspaceCwd?: string | undefined;
 }): {
   workspaceCatalogAdvertised: boolean;
   primaryWorkspaceCwd: string | undefined;
 } {
   const workspaces = options.workspaces ?? [];
+  const workspaceCapabilities =
+    options.workspaceCapabilities ?? options.workspace?.capabilities;
+  const connectionCapabilities =
+    options.connectionCapabilities ?? options.connection?.capabilities;
   return {
     workspaceCatalogAdvertised:
       workspaces.length > 0 ||
-      options.workspaceCapabilities?.workspaces !== undefined ||
-      options.connectionCapabilities?.workspaces !== undefined,
+      workspaceCapabilities?.workspaces !== undefined ||
+      connectionCapabilities?.workspaces !== undefined,
     primaryWorkspaceCwd:
       workspaces.find((entry) => entry.primary)?.cwd ??
-      options.workspaceCapabilities?.workspaceCwd ??
-      options.connectionWorkspaceCwd,
+      workspaceCapabilities?.workspaceCwd ??
+      options.connectionWorkspaceCwd ??
+      options.connection?.workspaceCwd ??
+      options.workspace?.workspaceCwd,
   };
 }
 
@@ -458,10 +470,12 @@ export function useSidebarSessionTree(options: {
 export function useHeaderParentSession(
   options: {
     enabled: boolean;
+    workspace?: ParentNavigationContext;
     connection: {
       sessionId?: string;
       workspaceCwd?: string;
       sessionContext?: { kind?: string } | null;
+      capabilities?: ParentNavigationCapabilities;
     };
     currentSessionSummary: DaemonSessionSummary | undefined;
     client: DaemonClient | undefined;
@@ -471,7 +485,17 @@ export function useHeaderParentSession(
       artifactCount?: number,
     ) => Promise<unknown> | void;
     onError?: (error: unknown) => void;
-  } & ParentNavigationWorkspaceSource,
+  } & (
+    | (ParentNavigationWorkspaceSource & {
+        workspace?: undefined;
+      })
+    | (Pick<
+        ParentNavigationWorkspaceSource,
+        'workspaces' | 'lockedWorkspaceCwd'
+      > & {
+        workspace: ParentNavigationContext;
+      })
+  ),
 ) {
   const { t } = useI18n();
   const {
@@ -480,12 +504,13 @@ export function useHeaderParentSession(
     currentSessionSummary,
     client,
     workspaces,
-    workspaceCatalogAdvertised,
-    primaryWorkspaceCwd,
     lockedWorkspaceCwd,
     onOpen,
     onError,
   } = options;
+  const { workspaceCatalogAdvertised, primaryWorkspaceCwd } = options.workspace
+    ? resolveParentNavigationWorkspaceFacts(options)
+    : options;
   // Callers pass inline closures. Keeping them out of the memo deps avoids
   // re-walking every cached catalog page on each parent render (streaming
   // re-renders the app many times per second).

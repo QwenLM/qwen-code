@@ -450,6 +450,22 @@ describe('header and details surfaces share one parent-navigation policy', () =>
     });
   });
 
+  it('resolves capability and primary cwd from raw workspace and connection inputs', () => {
+    expect(
+      resolveParentNavigationWorkspaceFacts({
+        workspaces: [],
+        workspace: { capabilities: undefined },
+        connection: {
+          capabilities: { workspaces: [] },
+          workspaceCwd: '/conn-raw',
+        },
+      }),
+    ).toEqual({
+      workspaceCatalogAdvertised: true,
+      primaryWorkspaceCwd: '/conn-raw',
+    });
+  });
+
   it('keeps the resolved parent label on both surfaces when navigation is refused', () => {
     const scenario = scenarios.find(
       (entry) => entry.name === 'untrusted parent',
