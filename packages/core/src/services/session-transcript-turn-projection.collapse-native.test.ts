@@ -709,6 +709,23 @@ describe('session-transcript-turn-projection native Rust collapse (compact-turn-
     .skipIf(!resolveSessionScanner())
     .each([
       'control',
+      'assistant offset',
+      'assistant sequence',
+      'anchor sum',
+      'empty leaf',
+      'delta bytes',
+      'user span',
+      'user position',
+      'user length',
+      'hook offset',
+      'hook span',
+      'hook min',
+      'hook max',
+      'forked user',
+      'duplicate user',
+      'base duplicate',
+      'shrunk replay',
+      'early position',
       'physical count',
       'offset floor',
       'sequence floor',
@@ -756,6 +773,12 @@ describe('session-transcript-turn-projection native Rust collapse (compact-turn-
           parentUuid: 'h1',
           phase: 'ended',
         }),
+        makeRecord({
+          uuid: 'reply',
+          parentUuid: 'h2',
+          type: 'assistant',
+          message: { parts: [{ text: 'answer' }] },
+        }),
         '',
       ].join('\n');
       await fs.appendFile(filePath, delta);
@@ -788,8 +811,81 @@ describe('session-transcript-turn-projection native Rust collapse (compact-turn-
             'u',
             Buffer.byteLength(base),
           ]);
+          expect(p.events[1][0]).toBe('a');
+          const size = Buffer.byteLength(base) + Buffer.byteLength(delta);
+          const floor = Buffer.byteLength(base);
           frames++;
           switch (scenario) {
+            case 'assistant offset':
+              p.events[1][1] = floor - 1;
+              break;
+            case 'assistant sequence':
+              p.events[1][3] = 1;
+              break;
+            case 'anchor sum':
+              p.baseReplayLength--;
+              break;
+            case 'empty leaf':
+              p.baseLeaf = '';
+              break;
+            case 'delta bytes':
+              p.deltaPhysicalCount = Buffer.byteLength(delta) + 1;
+              p.physicalRecordCount = p.bloom.count = p.deltaPhysicalCount + 2;
+              break;
+            case 'user span':
+              p.events[0][2] = size - floor + 1;
+              break;
+            case 'user position':
+              p.events[0][4] = p.replayLength;
+              break;
+            case 'user length':
+              p.events[0][2] = 0;
+              break;
+            case 'hook offset':
+            case 'hook span':
+            case 'hook min':
+            case 'hook max': {
+              const offset =
+                scenario === 'hook offset'
+                  ? floor - 1
+                  : scenario === 'hook span'
+                    ? size
+                    : floor;
+              const seq =
+                scenario === 'hook min'
+                  ? 1
+                  : scenario === 'hook max'
+                    ? p.physicalRecordCount
+                    : 2;
+              expect(offset).toBeLessThan(16384);
+              p.hooks[0][1] = Buffer.from([
+                1,
+                2,
+                104,
+                49,
+                (offset & 127) | 128,
+                offset >> 7,
+                1,
+                seq,
+              ]).toString('base64');
+              break;
+            }
+            case 'forked user':
+              p.events[0][5].forkedFrom = null;
+              break;
+            case 'duplicate user':
+              p.events.push(p.events[0]);
+              break;
+            case 'base duplicate':
+              p.events[0][5].uuid = 'root';
+              break;
+            case 'shrunk replay':
+              p.baseReplayLength = p.replayLength = 1;
+              p.events = [];
+              break;
+            case 'early position':
+              p.events[0][4] = 1;
+              break;
             case 'physical count':
               p.physicalRecordCount++;
               break;
@@ -859,7 +955,15 @@ describe('session-transcript-turn-projection native Rust collapse (compact-turn-
           return child;
         }) as unknown as SessionScannerSpawn;
 
+      const header = JSON.stringify({
+        version: 1,
+        bytesRead: 10,
+        endsWithNewline: true,
+        projection: 'compact-turn-v2',
+      });
       const badPayloads = [
+        `${header}\n#proj\t{"version":2,"status":"fallback"}\n`,
+        `${header}\n#proj\t{"version":1,"status":"unknown"}\n`,
         // Legacy compact-turn-v1 header must be rejected when collapse mode is requested
         `${JSON.stringify({ version: 1, bytesRead: 10, endsWithNewline: true, projection: 'compact-turn-v1' })}\n#proj\t{"version":1,"status":"fallback"}\n`,
         // Stray record line in collapsed mode

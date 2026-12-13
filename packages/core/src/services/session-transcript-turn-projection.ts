@@ -2012,6 +2012,8 @@ async function tryExtendCompactTurnHookProjection(params: {
       }
     }
     const basePhysicalCount = base?.physicalRecordCount ?? 0;
+    // Appending at the pre-anchor leaf can replace the entire metadata suffix.
+    const replayFloor = acc.baseReplayLength;
     const initialStateJson =
       !isCold && encodedBaseBloom
         ? JSON.stringify({
@@ -2019,7 +2021,7 @@ async function tryExtendCompactTurnHookProjection(params: {
             baseLeaf: initialBaseLeaf,
             anchorLeaf: initialAnchorLeaf ?? null,
             anchorDepth: initialAnchorDepth,
-            baseReplayLength: (base?.replayLength ?? 0) - initialAnchorDepth,
+            baseReplayLength: replayFloor,
             replayLength: base?.replayLength ?? 0,
             physicalRecordCount: basePhysicalCount,
             hasRawStartTime: base?.rawStartTime !== undefined,
@@ -2044,23 +2046,25 @@ async function tryExtendCompactTurnHookProjection(params: {
         onLine: (text, offset, length) => {
           processTrimmedLine(text, offset, length);
         },
-        onCollapsedProjection: async (rawJson) => {
-          let parsed: unknown;
-          try {
-            parsed = JSON.parse(rawJson);
-          } catch {
-            throw new Error('invalid collapsed turn projection JSON');
+        checkProjectionBytes: (bytes) => {
+          if (
+            heapBudgets &&
+            createTooLargeError &&
+            bytes > heapBudgets.maxHeapGrowthBytes
+          ) {
+            tooLargeError = createTooLargeError(
+              bytes,
+              heapBudgets.maxHeapGrowthBytes,
+              true,
+            );
+            throw tooLargeError;
           }
-          if (!isObjectRecord(parsed) || parsed['version'] !== 1) {
-            throw new Error('invalid collapsed turn projection envelope');
-          }
+        },
+        onCollapsedProjection: async (parsed) => {
           if (parsed['status'] === 'fallback') {
             acc.failedClosed = true;
             passAbort.abort();
             return;
-          }
-          if (parsed['status'] !== 'ok') {
-            throw new Error('invalid collapsed turn projection status');
           }
 
           if (heapBudgets && createTooLargeError) {
@@ -2102,6 +2106,7 @@ async function tryExtendCompactTurnHookProjection(params: {
             !isNonNegativeInt(nextPhysicalCount) ||
             !isNonNegativeInt(deltaPhysicalCount) ||
             nextPhysicalCount !== basePhysicalCount + deltaPhysicalCount ||
+            nextBaseReplayLength < replayFloor ||
             nextReplayLength > nextPhysicalCount ||
             nextBaseReplayLength + nextAnchorDepth !== nextReplayLength ||
             (nextAnchorLeaf === null) !== (nextAnchorDepth === 0) ||
@@ -2147,6 +2152,7 @@ async function tryExtendCompactTurnHookProjection(params: {
                 evSeq < basePhysicalCount ||
                 evSeq >= nextPhysicalCount ||
                 !isNonNegativeInt(evPos) ||
+                evPos < replayFloor ||
                 evPos >= nextReplayLength
               ) {
                 throw new Error('invalid collapsed user event bounds');
@@ -2154,10 +2160,16 @@ async function tryExtendCompactTurnHookProjection(params: {
               const validated = validateTranscriptRecord(rawUser).record;
               if (
                 validated?.type !== 'user' ||
-                validated.sessionId !== sessionId
+                validated.sessionId !== sessionId ||
+                validated.subtype === MANAGED_SESSION_HEADER_SUBTYPE ||
+                validated['forkedFrom'] !== undefined ||
+                acc.deltaSeenUuids.has(validated.uuid) ||
+                (baseBloom &&
+                  promptUuidBloomMayContain(baseBloom, validated.uuid))
               ) {
                 throw new Error('invalid collapsed user record');
               }
+              acc.deltaSeenUuids.add(validated.uuid);
               const record = validated as unknown as ChatRecord;
               const segment: PersistedRecordSegment = {
                 offset: evOff,

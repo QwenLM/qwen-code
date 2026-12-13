@@ -1010,7 +1010,10 @@ export interface RustPruneTranscriptOptions {
   collapseTurnProjection?: boolean;
   expectedSessionId?: string;
   initialStateJson?: string;
-  onCollapsedProjection?: (rawJson: string) => void | Promise<void>;
+  checkProjectionBytes?: (bytes: number) => void;
+  onCollapsedProjection?: (
+    frame: Record<string, unknown>,
+  ) => void | Promise<void>;
   chunkSize?: number;
   initialLinearMidstate?: string;
   initialTailMidstate?: string;
@@ -1571,18 +1574,23 @@ export async function forEachPrunedTranscriptLine(
         return;
       }
       sawCollapsedProjection = true;
-      const payload = rawLine.slice('#proj\t'.length);
-      if (payload.length < 128 && payload.includes('"fallback"')) {
-        try {
-          const marker = JSON.parse(payload) as Record<string, unknown>;
-          if (marker['version'] === 1 && marker['status'] === 'fallback') {
-            collapsedFallback = true;
-          }
-        } catch {
-          // Malformed payload is rejected by onCollapsedProjection.
-        }
+      options.checkProjectionBytes?.(
+        Buffer.byteLength(rawLine) - '#proj\t'.length,
+      );
+      const frame = JSON.parse(rawLine.slice('#proj\t'.length)) as Record<
+        string,
+        unknown
+      > | null;
+      if (
+        frame?.['version'] !== 1 ||
+        (frame['status'] !== 'ok' && frame['status'] !== 'fallback')
+      ) {
+        protocolError = true;
+        abandonChild();
+        return;
       }
-      await options.onCollapsedProjection?.(payload);
+      collapsedFallback = frame['status'] === 'fallback';
+      await options.onCollapsedProjection?.(frame);
       return;
     }
     if (rawLine.startsWith('#hash\t')) {

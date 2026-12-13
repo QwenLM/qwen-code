@@ -472,9 +472,26 @@ describe('session-transcript-turn-projection cold native construction', () => {
     expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(1);
   });
 
-  it.skipIf(!resolveSessionScanner())(
-    'aborts the native helper immediately when cold construction fails closed on an early batch',
-    async () => {
+  it.skipIf(!resolveSessionScanner()).each([
+    { version: 1, status: 'fallback' },
+    {
+      version: 1,
+      status: 'ok',
+      startTimeCandidates: [],
+      baseLeaf: 'dup-u1',
+      anchorLeaf: null,
+      anchorDepth: 0,
+      baseReplayLength: 0,
+      replayLength: 0,
+      physicalRecordCount: 3,
+      deltaPhysicalCount: 3,
+      events: [],
+      hooks: [],
+      bloom: null,
+    },
+  ])(
+    'aborts the native helper immediately on a rejected cold frame ($status)',
+    async (frame) => {
       const rootLine = makeRecord({
         uuid: 'dup-u1',
         parentUuid: null,
@@ -531,11 +548,13 @@ describe('session-transcript-turn-projection cold native construction', () => {
             child.stdout.write(
               `${JSON.stringify({ version: 1, bytesRead: Buffer.byteLength(payload), endsWithNewline: true, projection: 'compact-turn-v2' })}\n`,
             );
-            // Emit the fail-closed frame and intentionally leave stdout open to
-            // prove fail-closed aborts the child instead of waiting for EOF.
-            child.stdout.write(
-              `#proj\t${JSON.stringify({ version: 1, status: 'fallback' })}\n`,
-            );
+            child.stdout.write(`#proj\t${JSON.stringify(frame)}\n`);
+            setImmediate(() => {
+              if (child.stdout.writableEnded) return;
+              child.stdout.end();
+              child.stderr.end();
+              child.emit('close', 0, null);
+            });
           });
         } else {
           queueMicrotask(() => {

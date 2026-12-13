@@ -139,6 +139,61 @@ function fakeChild(
 }
 
 describe('compact-turn native protocol', () => {
+  it.each([true, false])(
+    'checks UTF-8 bytes before parsing long fallback frames (allowed=%s)',
+    async (allowed) => {
+      useMockScannerBinary();
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      const header = JSON.stringify({
+        version: 1,
+        bytesRead: 10,
+        endsWithNewline: true,
+        projection: 'compact-turn-v2',
+      });
+      const marker = JSON.stringify({
+        version: 1,
+        status: 'fallback',
+        reason: '长'.repeat(150),
+      });
+      setSessionScannerSpawnForTesting(
+        fakeChild(`${header}\n#proj\t${marker}\n`),
+      );
+      const parse = vi.spyOn(JSON, 'parse');
+      try {
+        const result = forEachPrunedTranscriptLine(
+          'session.jsonl',
+          {
+            startOffset: 0,
+            endOffset: 10,
+            maxLineBytes: 1024,
+            compactTurnProjection: true,
+            collapseTurnProjection: true,
+            expectedSessionId: 'sid',
+            emitHash: true,
+            chunkOnly: true,
+            checkProjectionBytes(bytes) {
+              expect(bytes).toBe(Buffer.byteLength(marker));
+              if (!allowed) throw new Error('frame budget');
+            },
+          },
+          () => undefined,
+        );
+        if (allowed) {
+          await expect(result).resolves.toMatchObject({
+            collapsedFallback: true,
+          });
+        } else {
+          await expect(result).rejects.toThrow('frame budget');
+        }
+        expect(
+          parse.mock.calls.filter(([text]) => text === marker),
+        ).toHaveLength(allowed ? 1 : 0);
+      } finally {
+        parse.mockRestore();
+      }
+    },
+  );
+
   // On targets that ship a prebuilt helper a missing binary is a degraded
   // install and must fail loudly; ripgrep-only targets (darwin-x64, win32-x64)
   // skip visibly instead of reporting a vacuous pass.
