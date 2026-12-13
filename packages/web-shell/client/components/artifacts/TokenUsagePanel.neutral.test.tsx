@@ -441,4 +441,48 @@ describe('TokenUsagePanel neutral backend contract', () => {
       'Failure history may be incomplete',
     );
   });
+
+  it('propagates cacheHitUnknown into By-agent token details instead of reporting 0 cached', async () => {
+    const container = await renderLoaded({
+      sessionId: 's-1',
+      promptCount: 1,
+      cacheHitUnknown: true,
+      models: {
+        m: {
+          api: { totalRequests: 1, totalErrors: 0, totalLatencyMs: 500 },
+          tokens: {
+            prompt: 1000,
+            candidates: 200,
+            total: 1200,
+            cached: 0,
+            thoughts: 0,
+          },
+        },
+      },
+      sources: [
+        {
+          id: 'sub-1',
+          name: 'explore',
+          type: 'explore',
+          tokens: {
+            prompt: 300,
+            candidates: 50,
+            total: 350,
+            cached: 0,
+            thoughts: 0,
+          },
+        },
+      ],
+    });
+    const tokens = section(container, 'tokens');
+    const byAgent = [...tokens.querySelectorAll('button')].find(
+      (b) => b.textContent === 'By agent',
+    )!;
+    await act(async () => {
+      byAgent.click();
+    });
+    expect(tokens.textContent).toContain('CacheUnavailable');
+    expect(tokens.textContent).not.toContain('Cached0');
+    expect(tokens.textContent).not.toContain('0.0%');
+  });
 });
