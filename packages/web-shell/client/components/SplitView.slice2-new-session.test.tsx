@@ -420,6 +420,27 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
     expect(paneOrder()).toEqual(['s1', 's2']);
   });
 
+  it('refuses creation when pending intent already fills pane capacity', () => {
+    renderSplit({
+      sessionIds: ['s1', 's2'],
+      onPanesChange: vi.fn(),
+      pendingPaneCount: 6,
+    });
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="split-new-session"]',
+    )!;
+    expect(trigger.disabled).toBe(true);
+    expect(trigger.title).toBe(
+      'This controlled pane list cannot accept new panes.',
+    );
+    act(() => {
+      trigger.disabled = false;
+      trigger.click();
+    });
+    expect(workspaceClient.createOrAttachSession).not.toHaveBeenCalled();
+    expect(paneOrder()).toEqual(['s1', 's2']);
+  });
+
   it('offers only trusted non-live workspaces in multi-workspace new-session menu, defers Escape while maximized, and spawns in chosen cwd', async () => {
     connectionState = {
       sessionId: 's1',
@@ -803,6 +824,63 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
     expect(workspaceClient.createOrAttachSession).not.toHaveBeenCalled();
   });
 
+  it('does not abandon a host-accepted creation while classification is pending', async () => {
+    vi.useFakeTimers();
+    const onError = vi.fn();
+    const onPanesChange = vi.fn();
+    workspaceClient.createOrAttachSession.mockResolvedValueOnce({
+      sessionId: 's-pending-classification',
+      clientId: 'created-before-classification',
+      workspaceCwd: '/repo/primary',
+    });
+    const props = {
+      sessionIds: ['s1', 's2'],
+      onPanesChange,
+      onError,
+    };
+    renderSplit(props);
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onPanesChange).toHaveBeenLastCalledWith([
+      's1',
+      's2',
+      's-pending-classification',
+    ]);
+    vi.advanceTimersByTime(10_000);
+    renderSplit({
+      ...props,
+      externallyAcceptedPaneIds: ['s1', 's2', 's-pending-classification'],
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(20_001);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(workspaceClient.detachSession).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+
+    renderSplit({
+      ...props,
+      sessionIds: ['s1', 's2', 's-pending-classification'],
+      externallyAcceptedPaneIds: ['s1', 's2', 's-pending-classification'],
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(
+      container
+        .querySelector('[data-provider-session="s-pending-classification"]')
+        ?.getAttribute('data-clientid'),
+    ).toBe('created-before-classification');
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   it('detaches a controlled creation that is never accepted and on unmount', async () => {
     vi.useFakeTimers();
     const onError = vi.fn();
@@ -971,6 +1049,52 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
       ).toBe(true);
     },
   );
+
+  it('prefers the locally created pane focus in a same-batch picker append', async () => {
+    let resolveCreate!: (value: unknown) => void;
+    workspaceClient.createOrAttachSession.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveCreate = resolve;
+      }),
+    );
+    const onPanesChange = vi.fn();
+    renderSplit({ sessionIds: ['s1', 's2'], onPanesChange });
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+    });
+    await act(async () => {
+      resolveCreate({
+        sessionId: 's-native',
+        clientId: 'native-client',
+        workspaceCwd: '/repo/primary',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    renderSplit({
+      sessionIds: ['s1', 's2', 's-picker', 's-native'],
+      onPanesChange,
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const native = paneSlots().find(
+      (pane) => pane.getAttribute('data-pane-session-id') === 's-native',
+    )!;
+    const picker = paneSlots().find(
+      (pane) => pane.getAttribute('data-pane-session-id') === 's-picker',
+    )!;
+    expect(document.activeElement).toBe(native);
+    expect(document.activeElement).not.toBe(picker);
+    expect(
+      container
+        .querySelector('[data-provider-session="s-native"]')
+        ?.getAttribute('data-clientid'),
+    ).toBe('native-client');
+  });
 
   it('preserves create-time clientId across an intermediate controlled-mode rerender before parent appends the new id', async () => {
     workspaceClient.createOrAttachSession.mockImplementation(

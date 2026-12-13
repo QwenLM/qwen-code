@@ -182,6 +182,10 @@ export interface SplitViewProps {
   onPanesChange?: (sessionIds: string[]) => void;
   /** Whether an externally controlled host can accept newly created panes. */
   canAcceptNewPanes?: boolean;
+  /** Count requested panes, including external ids awaiting classification. */
+  pendingPaneCount?: number;
+  /** Externally acknowledged ids, rather than just unacknowledged proposals. */
+  externallyAcceptedPaneIds?: readonly string[];
   /** Report the resolved owners of mounted panes for the app-level poller. */
   onPaneWorkspacesChange?: (cwds: readonly string[]) => void;
   onAssistantTurnSettled?: (event: WebShellAssistantTurnSettledEvent) => void;
@@ -259,6 +263,8 @@ export function SplitView({
   showSessionDetails = true,
   onPanesChange,
   canAcceptNewPanes = true,
+  pendingPaneCount,
+  externallyAcceptedPaneIds,
   onPaneWorkspacesChange,
   onAssistantTurnSettled,
   onPendingPanesChange,
@@ -491,6 +497,9 @@ export function SplitView({
   // it directly (a state mirror synced by an effect could lag a commit) keeps
   // the derived state and the async prune continuation on the same set.
   const paneIds = sessionIdsControlled ? normalizedSessionIds : statePaneIds;
+  const paneAdmissionCount = pendingPaneCount ?? paneIds.length;
+  const paneAdmissionCountRef = useRef(paneAdmissionCount);
+  paneAdmissionCountRef.current = paneAdmissionCount;
   const [pickerOpen, setPickerOpen] = useState(false);
   const [activePaneId, setActivePaneId] = useState(paneIds[0]);
   const [pendingPaneIds, setPendingPaneIds] = useState<Set<string>>(new Set());
@@ -662,10 +671,19 @@ export function SplitView({
   paneIdsRef.current = paneIds;
 
   useEffect(() => {
-    if (pendingControlledPaneId && paneIds.includes(pendingControlledPaneId)) {
+    if (
+      pendingControlledPaneId &&
+      (paneIds.includes(pendingControlledPaneId) ||
+        externallyAcceptedPaneIds?.includes(pendingControlledPaneId))
+    ) {
       settleControlledPane(true);
     }
-  }, [paneIds, pendingControlledPaneId, settleControlledPane]);
+  }, [
+    paneIds,
+    pendingControlledPaneId,
+    externallyAcceptedPaneIds,
+    settleControlledPane,
+  ]);
 
   const prevCleanupPaneIdsRef = useRef<Set<string>>(new Set(paneIds));
   useEffect(() => {
@@ -715,9 +733,10 @@ export function SplitView({
   useEffect(() => {
     if (!sessionIdsControlled) return;
     const prev = prevControlledIdsRef.current;
-    const addedSessionId = normalizedSessionIds.find(
-      (id) => !prev.includes(id),
-    );
+    const addedSessionId =
+      normalizedSessionIds.find(
+        (id) => !prev.includes(id) && pendingPaneFocusEpochsRef.current.has(id),
+      ) ?? normalizedSessionIds.find((id) => !prev.includes(id));
     prevControlledIdsRef.current = normalizedSessionIds;
     if (addedSessionId) {
       const creationEpoch =
@@ -852,7 +871,7 @@ export function SplitView({
       const currentPaneIds = paneIdsRef.current;
       if (
         currentPaneIds.includes(sessionId) ||
-        currentPaneIds.length >= MAX_PANES
+        paneAdmissionCountRef.current >= MAX_PANES
       ) {
         setPickerOpen(false);
         return;
@@ -981,7 +1000,7 @@ export function SplitView({
       ) {
         return false;
       }
-      if (paneIdsRef.current.length >= MAX_PANES) return false;
+      if (paneAdmissionCountRef.current >= MAX_PANES) return false;
       const creationEpoch = paneInteractionEpochRef.current;
       const targetCwd =
         workspaceCwd ?? requestedWorkspaceCwd ?? workspace.workspaceCwd;
@@ -1018,7 +1037,7 @@ export function SplitView({
             if (
               !mountedRef.current ||
               readOnlyPaneListRef.current ||
-              currentPaneIds.length >= MAX_PANES ||
+              paneAdmissionCountRef.current >= MAX_PANES ||
               currentPaneIds.includes(created.sessionId)
             ) {
               detachCreated();
@@ -1532,7 +1551,7 @@ export function SplitView({
   // The cached catalog may lag behind sessions created elsewhere, so the button
   // must stay clickable whenever another pane fits. The picker reloads on open
   // and reports an empty list itself.
-  const canAdd = paneIds.length < MAX_PANES;
+  const canAdd = paneAdmissionCount < MAX_PANES;
   // Only offer per-pane maximize once there's another pane to maximize against —
   // a lone pane already fills the split.
   const canMaximize = paneIds.length > 1;
@@ -1696,7 +1715,7 @@ export function SplitView({
             disabledTitle={
               sessionAdapter
                 ? t('splitView.newSessionUnsupportedHost')
-                : readOnlyPaneList
+                : readOnlyPaneList || !canAdd
                   ? t('splitView.newSessionControlledReadonly')
                   : undefined
             }

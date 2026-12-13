@@ -1306,6 +1306,8 @@ const {
         toolbarActions?: unknown;
         showSessionDetails?: boolean;
         includeOtherWorkspaces?: boolean;
+        sessionIds?: string[];
+        onPanesChange?: (sessionIds: string[]) => void;
         workspaceCwd?: string;
         overloadPaused?: boolean;
         sessionWorkflowEnabled?: boolean;

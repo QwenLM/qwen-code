@@ -166,6 +166,72 @@ describe('useSplitViewBridge', () => {
     ]);
   });
 
+  it('preserves unrelated pending panes during a pure close', () => {
+    const actual = ['a', 'b'];
+    const { latest, rerender } = mount({
+      externalSplitControlled: true,
+      externalSplitRequestedIds: ['a', 'b', 'pending-picker'],
+      splitSessionIdsRef: { current: actual },
+    });
+    rerender({
+      externalSplitControlled: true,
+      externalSplitRequestedIds: ['a', 'b', 'pending-picker'],
+    });
+    act(() => latest().onPanesChange(['a']));
+    expect(onSplitSessionIdsChange).toHaveBeenLastCalledWith([
+      'a',
+      'pending-picker',
+    ]);
+    expect(
+      params.reconcileExternalSplitIntentRef.current?.(
+        ['a', 'b', 'pending-picker'],
+        ['a', 'b', 'pending-picker'],
+      ),
+    ).toEqual(['a', 'pending-picker']);
+  });
+
+  it('preserves order and unrelated pending intent through a pure reorder', () => {
+    const { latest } = mount({
+      externalSplitControlled: true,
+      externalSplitRequestedIds: ['a', 'b', 'pending-picker'],
+      splitSessionIdsRef: { current: ['a', 'b'] },
+    });
+    act(() => latest().onPanesChange(['b', 'a']));
+    expect(onSplitSessionIdsChange).toHaveBeenLastCalledWith([
+      'b',
+      'a',
+      'pending-picker',
+    ]);
+  });
+
+  it('rejects an append that would overflow pending intent without dropping ids', () => {
+    const initial = ['a', 'b'];
+    const { latest, rerender } = mount({
+      externalSplitControlled: true,
+      externalSplitRequestedIds: initial,
+      splitSessionIdsRef: { current: initial },
+    });
+    for (let count = 1; count <= 4; count++) {
+      const requested = [
+        ...initial,
+        ...Array.from({ length: count }, (_, index) => `pending-${index + 1}`),
+      ];
+      act(() => latest().onPanesChange(requested));
+      rerender({
+        externalSplitControlled: true,
+        externalSplitRequestedIds: initial,
+      });
+    }
+    expect(latest().paneProps.pendingPaneCount).toBe(6);
+    expect(latest().paneProps.canAcceptNewPanes).toBe(false);
+    expect(latest().paneProps.externallyAcceptedPaneIds).toEqual(initial);
+    onSplitSessionIdsChange.mockClear();
+
+    act(() => latest().onPanesChange(['a', 'b', 'created-too-late']));
+    expect(onSplitSessionIdsChange).not.toHaveBeenCalled();
+    expect(latest().paneProps.pendingPaneCount).toBe(6);
+  });
+
   it('keeps onPanesChange stable so SplitView reporting cannot loop', () => {
     const { latest, rerender } = mount();
     const first = latest().onPanesChange;

@@ -12695,7 +12695,7 @@ export function App({
   const onSplitSessionIdsChangeRef = useRef(onSplitSessionIdsChange);
   onSplitSessionIdsChangeRef.current = onSplitSessionIdsChange;
   const reconcileExternalSplitIntentRef = useRef<
-    | ((classified: readonly string[], kept: readonly string[]) => void)
+    | ((classified: readonly string[], kept: readonly string[]) => string[])
     | undefined
   >(undefined);
   // The pane list a fresh split seeds with when the user picks no explicit
@@ -12783,14 +12783,15 @@ export function App({
         pushToast('info', t('session.splitAddFailed'));
       }
       const kept = result.kept;
-      reconcileExternalSplitIntentRef.current?.(requested, kept);
+      const reconciled =
+        reconcileExternalSplitIntentRef.current?.(requested, kept) ?? kept;
       setSplitSessionIds((previous) =>
         areSessionIdsEqual(previous, kept) ? previous : kept,
       );
       if (!areSessionIdsEqual(requested, kept)) {
-        onSplitSessionIdsChangeRef.current?.(kept);
+        onSplitSessionIdsChangeRef.current?.(reconciled);
       }
-      if (kept.length > 0) {
+      if (reconciled.length > 0) {
         setActivePanel((previous) => (previous === null ? previous : null));
         setMainView((previous) => (previous === 'split' ? previous : 'split'));
       } else {

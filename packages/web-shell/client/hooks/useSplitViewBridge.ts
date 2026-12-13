@@ -28,7 +28,7 @@ export interface SplitViewBridgeParams {
   setOuterSplitPanePending: (pending: boolean) => void;
   reconcileExternalSplitIntentRef: {
     current:
-      | ((classified: readonly string[], kept: readonly string[]) => void)
+      | ((classified: readonly string[], kept: readonly string[]) => string[])
       | undefined;
   };
   onSplitSessionIdsChangeRef: {
@@ -62,6 +62,7 @@ export function useSplitViewBridge({
   const [focusPaneRequest, setFocusPaneRequest] =
     useState<SplitPaneFocusRequest | null>(null);
   const externalIntentIdsRef = useRef(externalSplitRequestedIds);
+  const externalIntentChangesRef = useRef(new Map<string, boolean>());
   const externalIntentSignatureRef = useRef(
     externalSplitRequestedIds?.join('\0'),
   );
@@ -69,16 +70,19 @@ export function useSplitViewBridge({
   if (externalIntentSignatureRef.current !== externalIntentSignature) {
     externalIntentSignatureRef.current = externalIntentSignature;
     externalIntentIdsRef.current = externalSplitRequestedIds;
+    // A changed external list is authoritative. An unchanged signature keeps
+    // the latest proposal while the host applies or classifies it.
+    externalIntentChangesRef.current.clear();
   }
-  reconcileExternalSplitIntentRef.current = (classified, kept) => {
-    // Preserve proposals newer than the classified request, not ids that its
-    // successful classification already proved unavailable for this split.
-    const newer = (externalIntentIdsRef.current ?? []).filter(
-      (id) => !classified.includes(id),
+  reconcileExternalSplitIntentRef.current = (_classified, kept) => {
+    const next = kept.filter(
+      (id) => externalIntentChangesRef.current.get(id) !== false,
     );
-    externalIntentIdsRef.current = Array.from(
-      new Set([...kept, ...newer]),
-    ).slice(0, MAX_SPLIT_PANES);
+    for (const [id, present] of externalIntentChangesRef.current) {
+      if (present && !next.includes(id)) next.push(id);
+    }
+    externalIntentIdsRef.current = next;
+    return next;
   };
 
   const focusSplitPane = useCallback((targetSessionId: string) => {
@@ -101,18 +105,36 @@ export function useSplitViewBridge({
         return;
       }
       const actual = splitSessionIdsRef.current;
+      const intent = externalIntentIdsRef.current ?? actual;
+      const removed = actual.filter((id) => !sessionIds.includes(id));
+      const added = sessionIds.filter((id) => !intent.includes(id));
       let next = sessionIds;
-      if (sessionIds.some((id) => !actual.includes(id))) {
-        const removed = new Set(
-          actual.filter((id) => !sessionIds.includes(id)),
-        );
-        const intent = externalIntentIdsRef.current ?? actual;
+      if (removed.length > 0 || added.length > 0) {
+        const removedIds = new Set(removed);
         next = Array.from(
-          new Set([...intent.filter((id) => !removed.has(id)), ...sessionIds]),
-        ).slice(0, MAX_SPLIT_PANES);
+          new Set([
+            ...intent.filter((id) => !removedIds.has(id)),
+            ...sessionIds,
+          ]),
+        );
       }
-      // A changed external signature supersedes a proposed list; an unrelated
-      // render must not discard it while classification is still in flight.
+      if (
+        removed.length === 0 &&
+        added.length === 0 &&
+        intent.some((id) => !actual.includes(id))
+      ) {
+        next = Array.from(
+          new Set([
+            ...sessionIds,
+            ...intent.filter((id) => !actual.includes(id)),
+          ]),
+        );
+      }
+      // Reject append-only overflow without silently dropping the newly acted
+      // pane or an older pending pane. Admission guards must reject the create.
+      if (next.length > MAX_SPLIT_PANES) return;
+      for (const id of removed) externalIntentChangesRef.current.set(id, false);
+      for (const id of added) externalIntentChangesRef.current.set(id, true);
       externalIntentIdsRef.current = next;
       onSplitSessionIdsChangeRef.current?.(next);
     },
@@ -139,9 +161,17 @@ export function useSplitViewBridge({
     paneProps: {
       focusPaneRequest,
       overloadPaused,
+      pendingPaneCount: externalSplitControlled
+        ? (externalIntentIdsRef.current ?? splitSessionIdsRef.current).length
+        : undefined,
+      externallyAcceptedPaneIds: externalSplitControlled
+        ? externalSplitRequestedIds
+        : undefined,
       canAcceptNewPanes:
         !externalSplitControlled ||
-        onSplitSessionIdsChangeRef.current !== undefined,
+        (onSplitSessionIdsChangeRef.current !== undefined &&
+          (externalIntentIdsRef.current ?? splitSessionIdsRef.current).length <
+            MAX_SPLIT_PANES),
     },
   };
 }
