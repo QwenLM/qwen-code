@@ -56,7 +56,7 @@ converter's own candidate handling for production leaks.
 
 ## Release outcomes
 
-The parser reaches one of five verdicts; a truncated or aborted stream discards
+The parser reaches one of six verdicts; a truncated or aborted stream discards
 the buffer instead:
 
 1. **demoted** — balanced blocks plus an answer: leading whitespace, one thought
@@ -71,8 +71,12 @@ the buffer instead:
    truncated after a balanced one is released verbatim without a leak.
 4. **settled as reasoning** — the turn stopped being content-only (for example,
    `reasoning_content` arrived): a balanced held block is delivered as thought
-   parts, and a buffer that never balances raises `PROTOCOL_TAG_LEAK`.
-5. **capped prefix** — while the stream is still open, an unresolved opening
+   parts, and an open block that still never balances raises
+   `PROTOCOL_TAG_LEAK`.
+5. **released at a takeover** — a tagged-thinking takeover releases a bare
+   unresolved prefix verbatim as visible prose, with no leak; the tagged
+   parser owns the incoming candidate.
+6. **capped prefix** — while the stream is still open, an unresolved opening
    prefix before the first block grows past 128 bytes: the buffer is released
    verbatim, no leak is raised, and demotion is abandoned for the turn. At a
    final flush the same prefix is classified `unclosed` instead.

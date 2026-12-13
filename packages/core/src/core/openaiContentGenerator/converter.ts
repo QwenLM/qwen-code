@@ -1366,6 +1366,7 @@ function convertOpenAITextToParts(
           requestContext,
           demoter,
           text,
+          final,
           'resolve',
         );
       }
@@ -1505,25 +1506,55 @@ function markSettledPartsVisible(
 
 /**
  * Settles a content-only lead hold when the turn stops being content-only.
- * `resolve` feeds the arriving text so a bare prefix can turn into prose or a
- * real tag; `takeover` releases a bare prefix as prose because the tagged
- * parser owns the incoming candidate.
+ * A leading prefix, or a closing tag that continues an open block, is fed with
+ * the caller's finality before the verdict. Ordinary text after an open block
+ * settles the hold first, keeping the answer out of the body. A balanced hold
+ * is delivered as reasoning; an open one is kept for later chunks until the
+ * stream is final.
  */
 function settleLeadingHoldAsReasoning(
   requestContext: RequestContext,
   demoter: LeadingThinkingBlockDemoter,
   text: string,
+  final: boolean,
   mode: 'resolve' | 'takeover',
 ): Part[] {
-  if (demoter.hasLeadingPrefix()) {
-    if (mode === 'takeover') {
+  if (mode === 'takeover') {
+    if (demoter.hasLeadingPrefix()) {
       const released = demoter.releaseLeadingPrefix() ?? '';
       if (/\S/.test(released)) requestContext.hasVisibleContent = true;
       return released ? [{ text: released }] : [];
     }
-    // A bare prefix may only become prose with the bytes this chunk carries,
-    // so parse them before asking the demoter for a verdict.
-    const parsed = demoter.parse(text, true, true);
+    const settled = demoter.flush(true);
+    if (settled.unclosed) throwProtocolTagLeak(requestContext);
+    markSettledPartsVisible(requestContext, settled.parts);
+    return settled.parts;
+  }
+
+  // Feed the arriving text only where it can resolve the hold: a leading
+  // prefix needs it to become prose or a tag, and an open block needs a
+  // closing tag (possibly continued from an earlier chunk) to finish.
+  // Ordinary text after an open block settles the hold first, so the answer is
+  // not swallowed into the block body.
+  const feed =
+    demoter.hasLeadingPrefix() ||
+    (demoter.hasOpenBlock() &&
+      (text.trimStart().startsWith('</') || demoter.hasPartialClosingTag()));
+  if (feed) {
+    const parsed = demoter.parse(text, final, true);
+    if (!demoter.isDecided()) {
+      if (!final && demoter.canSettleBlockOnly()) {
+        const settled = demoter.flush(true);
+        if (settled.unclosed) throwProtocolTagLeak(requestContext);
+        const parts = [...parsed, ...settled.parts];
+        markSettledPartsVisible(requestContext, parts);
+        return parts;
+      }
+      // Still an open prefix or block: keep feeding it from later chunks.
+      requestContext.leadingThinkingBlockDemoter = demoter;
+      return parsed;
+    }
+    // A final parse may have decided with an unclosed block.
     const settled = demoter.flush(true);
     if (settled.unclosed) throwProtocolTagLeak(requestContext);
     const parts = [...parsed, ...settled.parts];
@@ -1533,8 +1564,6 @@ function settleLeadingHoldAsReasoning(
 
   const settled = demoter.flush(true);
   if (settled.unclosed) throwProtocolTagLeak(requestContext);
-  // Only the bytes the demoter itself released are already judged; the
-  // arriving text still goes through the content-only guard.
   markSettledPartsVisible(requestContext, settled.parts);
   return [...settled.parts, ...(text ? [{ text }] : [])];
 }
@@ -1788,6 +1817,7 @@ export function convertOpenAIChunkToLlm(
               requestContext,
               demoter,
               '',
+              Boolean(choice.finish_reason),
               'takeover',
             )
           : [];

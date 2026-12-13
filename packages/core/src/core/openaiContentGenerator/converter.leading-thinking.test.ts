@@ -249,6 +249,10 @@ describe('OpenAIContentConverter', () => {
         );
       });
 
+      it('fails a non-streaming unresolved prefix as a protocol leak', () => {
+        expectThrowType(() => nonStreamingParts('<think'), 'PROTOCOL_TAG_LEAK');
+      });
+
       it('uses the converter whitespace class inside tags', () => {
         expect(
           nonStreamingParts(
@@ -456,6 +460,99 @@ describe('OpenAIContentConverter', () => {
           () => send(stream, { content: '<thinking>leak' }, 'stop'),
           'PROTOCOL_TAG_LEAK',
         );
+      });
+
+      it('closes an open leading block with the content that follows reasoning', () => {
+        const stream = contentOnlyStream();
+
+        expectHeld(send(stream, { content: '<thinking>secret' }));
+        emitReasoning(stream, 'plan');
+
+        expect(partsOf(send(stream, { content: '</thinking>Answer' }))).toEqual(
+          [thoughtPart('secret'), { text: 'Answer' }],
+        );
+      });
+
+      it('closes an open leading block in the finish chunk', () => {
+        const stream = contentOnlyStream();
+
+        expectHeld(send(stream, { content: '<thinking>secret' }));
+        emitReasoning(stream, 'plan');
+
+        expect(
+          partsOf(send(stream, { content: '</thinking>Answer' }, 'stop')),
+        ).toEqual([thoughtPart('secret'), { text: 'Answer' }]);
+      });
+
+      it('closes an open leading block split across chunks after reasoning', () => {
+        const stream = contentOnlyStream();
+
+        expectHeld(send(stream, { content: '<thinking>secret' }));
+        emitReasoning(stream, 'plan');
+        expectHeld(send(stream, { content: '</thi' }));
+
+        expect(partsOf(send(stream, { content: 'nking>Answer' }))).toEqual([
+          thoughtPart('secret'),
+          { text: 'Answer' },
+        ]);
+      });
+
+      it('holds a prefix that completes into an open block after reasoning', () => {
+        const stream = contentOnlyStream();
+
+        expectHeld(send(stream, { content: '<thin' }));
+        emitReasoning(stream, 'plan');
+        expectHeld(send(stream, { content: 'king>secret' }));
+
+        expect(partsOf(send(stream, { content: '</thinking>Answer' }))).toEqual(
+          [thoughtPart('secret'), { text: 'Answer' }],
+        );
+      });
+
+      it('closes a later open block with the content that follows reasoning', () => {
+        const stream = contentOnlyStream();
+
+        expectHeld(
+          send(stream, { content: '<thinking>a</thinking><thinking>b' }),
+        );
+        emitReasoning(stream, 'r');
+
+        expect(partsOf(send(stream, { content: '</thinking>Answer' }))).toEqual(
+          [thoughtPart('a'), thoughtPart('b'), { text: 'Answer' }],
+        );
+      });
+
+      it('demotes a prefix that completes a real block after reasoning', () => {
+        const stream = contentOnlyStream();
+
+        expectHeld(send(stream, { content: '<thin' }));
+        emitReasoning(stream, 'plan');
+
+        expect(
+          partsOf(send(stream, { content: 'king>secret</thinking>' })),
+        ).toEqual([thoughtPart('secret')]);
+      });
+
+      it('delivers a released block after a prefix resolves at a reasoning settle', () => {
+        const stream = contentOnlyStream();
+
+        expectHeld(send(stream, { content: '<think' }));
+
+        expect(
+          partsOf(
+            send(
+              stream,
+              {
+                reasoning_content: 'r',
+                content: 'ing>a</thinking><thinking>b',
+              },
+              'stop',
+            ),
+          ),
+        ).toEqual([
+          thoughtPart('r'),
+          { text: '<thinking>a</thinking><thinking>b' },
+        ]);
       });
     });
   });

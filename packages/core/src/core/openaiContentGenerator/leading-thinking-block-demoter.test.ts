@@ -198,6 +198,17 @@ describe('LeadingThinkingBlockDemoter', () => {
     });
   });
 
+  it('keeps a balanced block followed by an unresolved prefix visible', () => {
+    const demoter = new LeadingThinkingBlockDemoter();
+    const content = '<thinking>a</thinking><think';
+
+    expect(demoter.parse(content, false)).toEqual([]);
+    expect(demoter.flush()).toEqual({
+      parts: [textPart(content)],
+      unclosed: false,
+    });
+  });
+
   it('discards buffered text on request', () => {
     const demoter = new LeadingThinkingBlockDemoter();
     const content = '<think>unfinished';

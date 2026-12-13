@@ -116,6 +116,33 @@ export class LeadingThinkingBlockDemoter {
     return this.unclosed;
   }
 
+  /** True once the buffer has reached a verdict. */
+  isDecided(): boolean {
+    return this.decided;
+  }
+
+  /**
+   * True once a block is closed and no partial tag is waiting for more bytes,
+   * so a block-only hold can be delivered as reasoning without an answer.
+   */
+  canSettleBlockOnly(): boolean {
+    return this.phase === 'settled' && this.pending === '';
+  }
+
+  /** True while a confirmed block is open and not yet closed. */
+  hasOpenBlock(): boolean {
+    return !this.decided && this.phase === 'inBlock';
+  }
+
+  /** True while the tail is an incomplete closing thinking tag. */
+  hasPartialClosingTag(): boolean {
+    return (
+      !this.decided &&
+      this.phase === 'inBlock' &&
+      this.pending.trimStart().startsWith('</')
+    );
+  }
+
   /** True while the buffer holds only an undecided leading prefix. */
   hasLeadingPrefix(): boolean {
     return (
