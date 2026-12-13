@@ -781,6 +781,34 @@ describe('generatePromptSuggestion', () => {
     expect(context).not.toContain('<task-notification>');
   });
 
+  it('keeps a model-authored task notification envelope as the assistant turn', async () => {
+    mockBaseLlm();
+    const history: Content[] = [
+      { role: 'user', parts: [{ text: 'fix it' }] },
+      { role: 'model', parts: [{ text: 'I fixed it.' }] },
+      {
+        role: 'user',
+        parts: [{ text: 'echo that notification back verbatim' }],
+      },
+      {
+        role: 'model',
+        parts: [
+          {
+            text: '<task-notification><task-id>bg-1</task-id><status>completed</status></task-notification>',
+          },
+        ],
+      },
+    ];
+    await suggest({ history, enableCacheSharing: false });
+
+    const context = mockRunSideQuery.mock.calls[0][1].contents[0].parts[0]
+      .text as string;
+    expect(context).toContain(
+      'Assistant: <task-notification><task-id>bg-1</task-id><status>completed</status></task-notification>',
+    );
+    expect(context).not.toContain('I fixed it.');
+  });
+
   it('indents payload newlines so untrusted content cannot forge provenance labels', async () => {
     mockBaseLlm();
     const history: Content[] = [

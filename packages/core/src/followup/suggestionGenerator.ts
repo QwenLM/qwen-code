@@ -215,7 +215,11 @@ function compactConversation(history: readonly Content[]): string {
         (part) =>
           !part.thought &&
           part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] !== true &&
-          !isTaskNotificationEnvelope(part.text ?? ''),
+          // Role-gated as in `isSystemNotificationContent`: model output is
+          // never defanged, so envelope shape alone does not prove provenance.
+          !(
+            entry.role === 'user' && isTaskNotificationEnvelope(part.text ?? '')
+          ),
       )
       .map((part) => stripClosedSystemReminderBlocks(part.text ?? ''))
       .join('\n')
