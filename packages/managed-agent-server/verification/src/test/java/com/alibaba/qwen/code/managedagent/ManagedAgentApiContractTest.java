@@ -2116,6 +2116,13 @@ class ManagedAgentApiContractTest {
                     assertThat(read.at("/rollup/scope").asText()).isEqualTo("subtree");
                 }
             }
+            // The GET binding is snake_case only. A camelCase query param must be
+            // ignored (self only), so a later @RequestParam alias cannot silently
+            // enable 64-session traversal while drifting from the published contract.
+            JsonNode camel = json(exchange(drift, "get" + operation, 200,
+                    get(path, session).header(TENANT, tenant).principal(principal)
+                            .param("includeChildren", "true"), null));
+            assertThat(camel.has("rollup")).isFalse();
             // The published additionalProperties:false contract is enforced by
             // WebShellDiagnosticStatsRequest.rejectUnknown on both POST routes.
             exchange(drift, "query" + operation, 400,

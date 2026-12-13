@@ -413,17 +413,25 @@ class ManagedSessionUsageRollupTest {
     }
 
     @Test
-    void activityRollupAttachesAndMergesChildWhenRootActivityAbsent() {
+    void activityRollupAttachesAndMergesChildWhenRootActivityAbsentOrNotReady() {
         session("child", 20);
         tasks("root", link("root", "child", "c", "child_agent", 1, 10L));
         ObjectNode childActivity = activity();
         bucket(childActivity, "k", "mcp: q", 5L);
         when(records.findActivityStatistics("t", "child")).thenReturn(childActivity);
-        JsonNode result = tools(null);
-        assertThat(result.path("availability").asText()).isEqualTo("partial");
-        assertThat(result.path("coverageReasons").toString()).contains("root_activity_unavailable");
-        assertThat(result.path("totalCalls").asText()).isEqualTo("2");
-        assertThat(result.path("totalDurationMs").asText()).isEqualTo("15");
+        ObjectNode notReady = activity();
+        notReady.put("readiness", "rebuilding");
+        // Drive the service attach path (not the reducer directly) so an early return
+        // in the not-ready branch that drops the rollup would fail here.
+        for (JsonNode rootActivity : new JsonNode[] {null, notReady}) {
+            when(records.findActivityStatistics("t", "root")).thenReturn(rootActivity);
+            var api = new ManagedSessionActivityService(sessions, records, lineage);
+            JsonNode result = api.statistics("t", "a", "root", true).path("rollup");
+            assertThat(result.path("availability").asText()).isEqualTo("partial");
+            assertThat(result.path("coverageReasons").toString()).contains("root_activity_unavailable");
+            assertThat(result.path("totalCalls").asText()).isEqualTo("2");
+            assertThat(result.path("totalDurationMs").asText()).isEqualTo("15");
+        }
     }
 
     @Test
