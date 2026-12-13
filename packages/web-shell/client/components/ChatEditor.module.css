@@ -2805,27 +2805,30 @@
   transform: scale(0.96);
 }
 
-.editorShell[data-web-shell-composer-variant='default'] {
-  & :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn) .toolBtnText {
-    color: color-mix(in srgb, var(--foreground) 76%, var(--background));
-  }
+.editorShell[data-web-shell-composer-variant='default']
+  :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn)
+  .toolBtnText {
+  color: color-mix(in srgb, var(--foreground) 76%, var(--background));
+}
 
-  & .sendBtn:not(.sendBtnRunning) {
-    border-radius: 50%;
-    background-color: var(--foreground);
-    color: var(--background);
-    box-shadow: none;
+.editorShell[data-web-shell-composer-variant='default']
+  .sendBtn:not(.sendBtnRunning) {
+  border-radius: 50%;
+  background-color: var(--foreground);
+  color: var(--background);
+  box-shadow: none;
+}
 
-    &:disabled {
-      background-color: color-mix(in srgb, var(--foreground) 9%, transparent);
-      color: var(--muted-foreground);
-    }
-  }
+.editorShell[data-web-shell-composer-variant='default']
+  .sendBtn:not(.sendBtnRunning):disabled {
+  background-color: color-mix(in srgb, var(--foreground) 9%, transparent);
+  color: var(--muted-foreground);
+}
 
-  &[data-web-shell-mobile-composer] .sendBtn:not(.sendBtnRunning) {
-    border: 4px solid transparent;
-    background-clip: padding-box;
-  }
+.editorShell[data-web-shell-composer-variant='default'][data-web-shell-mobile-composer]
+  .sendBtn:not(.sendBtnRunning) {
+  border: 4px solid transparent;
+  background-clip: padding-box;
 }
 
 .sendBtnRunning,
@@ -3508,35 +3511,55 @@
 
 .welcome
   .content:not(:has(textarea:focus, .mobileEditingKeys:focus-within))
-  .mobileEditingActions[data-mobile-layout='medium']:has(.mobileContextRow) {
-  & .mobileEditingKeys > button,
-  & .mobileKeyboardPlaceholder {
-    display: none;
-  }
+  .mobileEditingActions[data-mobile-layout='medium']:has(.mobileContextRow)
+  .mobileEditingKeys
+  > button,
+.welcome
+  .content:not(:has(textarea:focus, .mobileEditingKeys:focus-within))
+  .mobileEditingActions[data-mobile-layout='medium']:has(.mobileContextRow)
+  .mobileKeyboardPlaceholder {
+  display: none;
+}
 
-  & [data-web-shell-git-branch-label] {
-    display: block;
-    max-width: 112px;
-    margin-inline-start: 4px;
-  }
+.welcome
+  .content:not(:has(textarea:focus, .mobileEditingKeys:focus-within))
+  .mobileEditingActions[data-mobile-layout='medium']:has(.mobileContextRow)
+  [data-web-shell-git-branch-label] {
+  display: block;
+  max-width: 112px;
+  margin-inline-start: 4px;
 }
 
 .welcome
   .content:has(textarea:focus, .mobileEditingKeys:focus-within)
-  .mobileEditingActions[data-mobile-layout='medium'] {
-  & [data-slot='select-value'] {
-    display: none;
-  }
+  .mobileEditingActions[data-mobile-layout='medium']
+  [data-slot='select-value'] {
+  display: none;
+}
 
-  &:has([data-web-shell-git-branch] + button) {
-    margin-inline: -10px;
-    gap: 2px;
-    & .mobileEditingKeys,
-    & .mobileEditingTail {
-      gap: 0;
-      margin-inline-start: 0;
-    }
-  }
+.welcome
+  .content:has(textarea:focus, .mobileEditingKeys:focus-within)
+  .mobileEditingActions[data-mobile-layout='medium']:has(
+    [data-web-shell-git-branch] + button
+  ) {
+  margin-inline: -10px;
+  gap: 2px;
+}
+
+.welcome
+  .content:has(textarea:focus, .mobileEditingKeys:focus-within)
+  .mobileEditingActions[data-mobile-layout='medium']:has(
+    [data-web-shell-git-branch] + button
+  )
+  .mobileEditingKeys,
+.welcome
+  .content:has(textarea:focus, .mobileEditingKeys:focus-within)
+  .mobileEditingActions[data-mobile-layout='medium']:has(
+    [data-web-shell-git-branch] + button
+  )
+  .mobileEditingTail {
+  gap: 0;
+  margin-inline-start: 0;
 }
 
 .welcome:not([data-web-shell-mobile-composer]) .contextRow {
