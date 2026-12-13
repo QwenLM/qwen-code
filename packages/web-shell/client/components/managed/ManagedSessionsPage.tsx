@@ -731,6 +731,12 @@ function ManagedSessionsContent({
     outputTriggerRef.current =
       activeEl instanceof HTMLElement ? activeEl : null;
   }, []);
+  const restoreOutputFocus = useCallback(() => {
+    const trigger = outputTriggerRef.current;
+    outputTriggerRef.current = null;
+    if (trigger?.isConnected) trigger.focus();
+    else (sessionsNavRef.current ?? pageRef.current)?.focus();
+  }, []);
   const [outputTarget, setOutputTarget] = useState<{
     sessionId: string;
     itemId?: string;
@@ -2776,6 +2782,7 @@ function ManagedSessionsContent({
                 onToggleRightPanel={() => {
                   if (outputTarget) {
                     setOutputTarget(undefined);
+                    restoreOutputFocus();
                     return;
                   }
                   captureOutputTrigger();
@@ -3855,12 +3862,7 @@ function ManagedSessionsContent({
               onClose={() => setOutputTarget(undefined)}
               floating={rightPanelFloating}
               interactive={interactive}
-              restoreFocus={() => {
-                const trigger = outputTriggerRef.current;
-                outputTriggerRef.current = null;
-                if (trigger?.isConnected) trigger.focus();
-                else (sessionsNavRef.current ?? pageRef.current)?.focus();
-              }}
+              restoreFocus={restoreOutputFocus}
             />
           )}
         {/* Keep the panel mounted while the user has it open, independent of

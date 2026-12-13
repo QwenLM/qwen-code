@@ -67,8 +67,9 @@ disabled?, busy?, testId?, chevronStrokeWidth?, onSelect?, node? }`；`node`
 - `headerLeading?`、`banner?`、`explain?` 三个 ReactNode 槽，承载宿主特有的
   头部按钮、连接横幅（与现状一致，仅全屏/抽屉时渲染）与任务解释块。
 - `variant`（`docked` | `drawer`）、`fullscreen`、`onToggleFullscreen`、
-  `panelWidth`、`onClose`、`bodyClassName`、`restoring` 与 `children`（标签
-  内容）。无标签时渲染恢复骨架屏或空态动作，与今天 `ArtifactPanel` 完全一致。
+  `tabpanelAccessibility?`、`panelWidth`、`onClose`、`bodyClassName`、
+  `restoring` 与 `children`（标签内容）。无标签时渲染恢复骨架屏或空态动作，
+  与今天 `ArtifactPanel` 完全一致。
 
 ### 2. `ArtifactPanel.tsx` 委托外壳
 
@@ -82,14 +83,15 @@ aside/头部/标签条/添加菜单/空态的 JSX 替换为 `<RightPanelShell �
 
 shell 的 Managed 消费者。Props：`reader`、`provider`、`capabilities?`、
 `running`、`sessionId`、`clientId`、`initialItemId?`、`openRequestId?`、
-`onClose`、`restoreFocus?`、`floating?`。
+`onClose`、`restoreFocus?`、`floating?`、`interactive?`。
 
 - 标签状态在组合模块内，按挂载的会话键控。S1 只注册一个标签贡献：工具结果。
   打开具体条目时打开按该条目作用域的标签（带作用域后缀以区分多个已开条目）；
-  头部入口打开「全部输出」标签。每个已开标签的内容保持挂载（非活动标签隐藏），
-  切换标签不丢失分页与选中状态、不重发读取请求。关闭最后一个标签后面板停留在
-  共享空态（S1 Managed 刻意选择，方便用户直接从空态切换其它面板而无需重新打开；
-  Daemon 则关闭面板）；头部关闭按钮关闭面板并归还焦点。
+  头部入口打开「全部输出」标签。在同一布局内，每个已开标签的内容保持挂载（非
+  活动标签隐藏），切换标签不丢失分页与选中状态、不重发读取请求（停靠与抽屉变
+  体切换或抽屉 `interactive` 暂降保留标签条并重挂内容体）。关闭最后一个标签后
+  面板停留在共享空态（S1 Managed 刻意选择，方便用户直接从空态切换其它面板而
+  无需重新打开；Daemon 则关闭面板）；头部关闭按钮关闭面板并归还焦点。
 - 添加菜单与空态由已注册的贡献推导，未来切片新增贡献即自动获得菜单项与空态
   动作。
 - 布局对齐 Daemon：`useIsLargeScreen('(min-width: 1001px)')`（与 `App.tsx`

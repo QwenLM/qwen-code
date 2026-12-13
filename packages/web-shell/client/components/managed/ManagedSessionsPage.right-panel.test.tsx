@@ -353,6 +353,136 @@ describe('ManagedSessionsPage right-panel wiring', () => {
       );
       await flush();
     });
+    // Radix FocusScope dispatches onCloseAutoFocus inside a setTimeout(0) cleanup;
+    // wait for the macrotask instead of asserting synchronously after microtasks.
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(openItem1);
+    });
+  });
+
+  it('visually closes a portaled drawer during interactive=false dips while preserving open tabs', async () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn().mockImplementation((query: string) => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    );
+    const provider = makeProvider();
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+            managedAgentProvider={provider}
+            interactive
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-item-1"]')!
+        .click();
+      await flush();
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-item-2"]')!
+        .click();
+      await flush();
+    });
+    expect(document.body.querySelector('[role="dialog"]')).toBeTruthy();
+    expect(document.body.querySelectorAll('[role="tab"]').length).toBe(2);
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+            managedAgentProvider={provider}
+            interactive={false}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+            managedAgentProvider={provider}
+            interactive
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+    expect(document.body.querySelector('[role="dialog"]')).toBeTruthy();
+    expect(document.body.querySelectorAll('[role="tab"]').length).toBe(2);
+  });
+
+  it('restores opener focus when closing the docked panel via the chat-header right-panel toggle', async () => {
+    const provider = makeProvider();
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+            managedAgentProvider={provider}
+            hostSessionOnly
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+
+    const openItem1 = container.querySelector<HTMLButtonElement>(
+      '[data-testid="open-item-1"]',
+    )!;
+    openItem1.focus();
+    await act(async () => {
+      openItem1.click();
+      await flush();
+    });
+    const aside = document.body.querySelector(
+      'aside[aria-label="Right panel"]',
+    );
+    expect(aside).toBeTruthy();
+    const tab = aside!.querySelector<HTMLButtonElement>('[role="tab"]')!;
+    tab.focus();
+    expect(aside!.contains(document.activeElement)).toBe(true);
+
+    // Click the chat-header toggle button (outside the aside) without manually
+    // focusing it, mirroring Safari where clicking a button does not focus it.
+    const headerToggle = [
+      ...document.body.querySelectorAll<HTMLButtonElement>(
+        'button[aria-label="Toggle right panel"]',
+      ),
+    ].find((node) => !aside!.contains(node));
+    expect(headerToggle).toBeTruthy();
+    await act(async () => {
+      headerToggle!.click();
+      await flush();
+    });
+    expect(
+      document.body.querySelector('aside[aria-label="Right panel"]'),
+    ).toBeNull();
     expect(document.activeElement).toBe(openItem1);
   });
 

@@ -116,6 +116,11 @@ describe('ManagedRightPanel', () => {
     expect(aside?.className).not.toContain('panelDrawer');
     const tabs = [...document.body.querySelectorAll('[role="tab"]')];
     expect(tabs.map((tab) => tab.textContent)).toEqual(['Outputs']);
+    const panel = document.body.querySelector('[role="tabpanel"]');
+    expect(panel).toBeTruthy();
+    expect(panel?.id).toBeTruthy();
+    expect(tabs[0]?.getAttribute('aria-controls')).toBe(panel?.id);
+    expect(panel?.getAttribute('aria-labelledby')).toBe(tabs[0]?.id);
     expect(reader.listArtifacts).toHaveBeenCalledWith(
       'session-1',
       expect.objectContaining({ clientId: 'client' }),

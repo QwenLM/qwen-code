@@ -83,9 +83,10 @@ disabled?, busy?, testId?, chevronStrokeWidth?, onSelect?, node? }`; `node`
   header buttons, the connection banner (rendered only in fullscreen/drawer,
   as today), and the task-explanation block.
 - `variant` (`docked` | `drawer`), `fullscreen`, `onToggleFullscreen`,
-  `panelWidth`, `onClose`, `bodyClassName`, `restoring`, and `children` (the
-  tab content). With no tabs it renders the restoring skeleton or the empty
-  actions, exactly as `ArtifactPanel` does today.
+  `tabpanelAccessibility?`, `panelWidth`, `onClose`, `bodyClassName`,
+  `restoring`, and `children` (the tab content). With no tabs it renders the
+  restoring skeleton or the empty actions, exactly as `ArtifactPanel` does
+  today.
 
 ### 2. `ArtifactPanel.tsx` delegates its chrome
 
@@ -101,15 +102,17 @@ DOM is unchanged.
 
 The Managed consumer of the shell. Props: `reader`, `provider`,
 `capabilities?`, `running`, `sessionId`, `clientId`, `initialItemId?`,
-`openRequestId?`, `onClose`, `restoreFocus?`, `floating?`.
+`openRequestId?`, `onClose`, `restoreFocus?`, `floating?`, `interactive?`.
 
 - Tab state lives in the composition, keyed by the mounted session. S1
   registers exactly one tab contribution: tool results. Opening a specific
   item opens a tab scoped to that item (labelled with its scope suffix so
   multiple open scopes remain distinguishable); the header entry opens the
-  all-outputs tab. Each open tab's content stays mounted (hidden while
-  inactive) so switching tabs preserves pagination and selection without
-  re-fetching. Closing the last tab leaves the panel open on the shared
+  all-outputs tab. Within a layout, each open tab's content stays mounted
+  (hidden while inactive) so switching tabs preserves pagination and selection
+  without re-fetching (switching between docked and drawer variants or across
+  a drawer `interactive` dip preserves the tab strip while remounting the
+  shell's body). Closing the last tab leaves the panel open on the shared
   empty state (a deliberate S1 Managed choice so the user can pick another
   panel from the empty state without reopening; Daemon closes the panel
   instead); the header close button closes the panel and restores focus.
