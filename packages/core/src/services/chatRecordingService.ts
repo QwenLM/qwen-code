@@ -12,7 +12,7 @@ import { shellResultText } from '../utils/shell-result.js';
 import type { SessionSourcesSnapshot } from './session-sources.js';
 import type { GeneratedUiStateRecordPayload } from './generated-ui-state.js';
 
-import { type Config } from '../config/config.js';
+import type { Config } from '../config/config.js';
 import type { ToolLifecycleRecord } from '../telemetry/tool-lifecycle.js';
 import type { RequestLifecycleRecord } from '../telemetry/request-lifecycle.js';
 import type { HookLifecycleRecord } from '../telemetry/hook-lifecycle-contract.js';
@@ -5679,13 +5679,13 @@ export class ChatRecordingService {
       const json = JSON.stringify(snapshot);
       if (json === this.lastAttributionSnapshotJson) return;
       if (this.managedSink) {
-        this.lastAttributionSnapshotJson = json;
         this.appendRecord({
           ...this.createBaseRecord('system'),
           type: 'system',
           subtype: 'attribution_snapshot',
           systemPayload: { snapshot },
         });
+        this.lastAttributionSnapshotJson = json;
         return;
       }
       // Dedup after queueing: a sync setup failure must allow a retry.
