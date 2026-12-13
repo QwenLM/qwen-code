@@ -13,6 +13,7 @@ import { WebShellCustomizationProvider } from '../../customization';
 import { I18nProvider } from '../../i18n';
 import {
   WEB_SHELL_CAPABILITIES,
+  getDeliverableDetailFields,
   type WebShellArtifactsProvider,
   type WebShellSessionArtifact,
 } from './session-artifact-contract';
@@ -326,6 +327,37 @@ describe('TurnOutputs pure-data host hooks & non-byte degradation', () => {
   it('exports discoverable session_artifacts capability flag', () => {
     expect(WEB_SHELL_CAPABILITIES.supportsSessionArtifacts).toBe(true);
     expect(WEB_SHELL_CAPABILITIES.features).toContain('session_artifacts');
+  });
+
+  it('extracts deliverable detail fields only for populated turnId, revision, and degraded contentStatus', () => {
+    expect(getDeliverableDetailFields(makeArtifact())).toEqual([]);
+    expect(
+      getDeliverableDetailFields(
+        makeArtifact({
+          turnId: 'turn-3',
+          revision: 4,
+          contentStatus: 'available',
+        }),
+      ),
+    ).toEqual([
+      { label: 'Turn', value: 'turn-3' },
+      { label: 'Revision', value: 'v4' },
+    ]);
+    expect(
+      getDeliverableDetailFields(
+        makeArtifact({
+          turnId: '',
+          contentStatus: 'oversized',
+        }),
+      ),
+    ).toEqual([{ label: 'Content', value: 'oversized' }]);
+    expect(
+      getDeliverableDetailFields(
+        makeArtifact({
+          contentStatus: 'unavailable',
+        }),
+      ),
+    ).toEqual([{ label: 'Content', value: 'unavailable' }]);
   });
 
   it('applies resolveMeta iconKey override and renders role=reference indicator', () => {

@@ -85,7 +85,10 @@ import {
   type TurnOutputScheduledTask,
 } from './artifacts/TurnOutputs';
 import type { WebShellSessionArtifact } from './artifacts/session-artifact-contract';
-import { attachTurnOutputs } from './artifacts/attach-turn-outputs';
+import {
+  attachTurnOutputs,
+  isTurnStartMessage,
+} from './artifacts/attach-turn-outputs';
 import { ParallelAgentsGroup } from './messages/tools/ParallelAgentsGroup';
 import { useSharedNow } from '../hooks/useSharedNow';
 import { useChatNavigationVisible } from '../hooks/useChatNavigationVisible';
@@ -1083,9 +1086,7 @@ function isScheduledTaskMessage(message: {
 
 // Collapse and timeline turns start at chat prompts and shell prompts; new-chat
 // auto-follow still uses getLastUserMessageId so shell prompts do not jump.
-function isTurnStartMessage(message: Message): boolean {
-  return message.role === 'user' || message.role === 'user_shell';
-}
+// (`isTurnStartMessage` is shared from `./artifacts/attach-turn-outputs`.)
 
 // Find the turn head (user message id) owning the message referenced by a
 // `msg:` row key, when the message is still present.

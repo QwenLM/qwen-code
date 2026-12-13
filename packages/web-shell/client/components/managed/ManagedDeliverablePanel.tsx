@@ -259,7 +259,9 @@ export function ManagedDeliverablePanel({
                 data-testid="managed-deliverables-group"
               >
                 <h3 className="text-xs font-medium text-muted-foreground">
-                  Deliverables ({deliverables.length})
+                  {t('managed.deliverables.groupDeliverables', {
+                    count: deliverables.length,
+                  })}
                 </h3>
                 {renderListItems(deliverables)}
               </section>
@@ -269,7 +271,9 @@ export function ManagedDeliverablePanel({
               data-testid="managed-references-group"
             >
               <h3 className="text-xs font-medium text-muted-foreground">
-                References ({references.length})
+                {t('managed.deliverables.groupReferences', {
+                  count: references.length,
+                })}
               </h3>
               {renderListItems(references)}
             </section>
@@ -282,8 +286,9 @@ export function ManagedDeliverablePanel({
             className="rounded-md border bg-muted/40 px-2.5 py-1.5 text-xs text-muted-foreground"
             data-testid="managed-deliverable-truncated-notice"
           >
-            Showing the first {artifacts.length} artifacts; older items are
-            omitted.
+            {t('managed.deliverables.truncatedNotice', {
+              count: artifacts.length,
+            })}
           </p>
         )}
       </div>
@@ -360,7 +365,7 @@ function DeliverableDetail({
       ) {
         setPreviewState({
           kind: 'error',
-          message: 'File content exceeds inline preview size limit.',
+          message: t('managed.deliverables.previewTooLarge'),
         });
         return;
       }
@@ -491,43 +496,55 @@ function DeliverableDetail({
             data-testid="managed-deliverable-content-notice"
           >
             {artifact.contentStatus === 'oversized'
-              ? 'File content exceeds inline download size limit; metadata only.'
+              ? t('managed.deliverables.noticeOversized')
               : artifact.contentStatus === 'unavailable'
-                ? 'Artifact content is currently unavailable; metadata only.'
-                : 'Managed logical artifact (metadata only, no downloadable binary payload).'}
+                ? t('managed.deliverables.noticeUnavailable')
+                : t('managed.deliverables.noticeManaged')}
           </p>
         )}
 
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-xs">
-        <dt className="text-muted-foreground">ID</dt>
+        <dt className="text-muted-foreground">
+          {t('managed.deliverables.field.id')}
+        </dt>
         <dd className="break-all font-mono">{artifact.id}</dd>
         {artifact.workspacePath && (
           <>
-            <dt className="text-muted-foreground">Path</dt>
+            <dt className="text-muted-foreground">
+              {t('managed.deliverables.field.path')}
+            </dt>
             <dd className="break-all font-mono">{artifact.workspacePath}</dd>
           </>
         )}
         {artifact.managedId && (
           <>
-            <dt className="text-muted-foreground">Managed ID</dt>
+            <dt className="text-muted-foreground">
+              {t('managed.deliverables.field.managedId')}
+            </dt>
             <dd className="break-all font-mono">{artifact.managedId}</dd>
           </>
         )}
         {size && (
           <>
-            <dt className="text-muted-foreground">Size</dt>
+            <dt className="text-muted-foreground">
+              {t('artifact.field.size')}
+            </dt>
             <dd>{size}</dd>
           </>
         )}
         {artifact.turnId && (
           <>
-            <dt className="text-muted-foreground">Turn</dt>
+            <dt className="text-muted-foreground">
+              {t('managed.deliverables.field.turn')}
+            </dt>
             <dd className="break-all font-mono">{artifact.turnId}</dd>
           </>
         )}
         {artifact.toolName && (
           <>
-            <dt className="text-muted-foreground">Tool</dt>
+            <dt className="text-muted-foreground">
+              {t('artifact.field.tool')}
+            </dt>
             <dd className="font-mono">{artifact.toolName}</dd>
           </>
         )}
@@ -536,7 +553,7 @@ function DeliverableDetail({
       {artifact.turnAttributions && artifact.turnAttributions.length > 0 && (
         <div className="space-y-1.5">
           <h3 className="text-xs font-medium text-muted-foreground">
-            Turn History
+            {t('managed.deliverables.turnHistory')}
           </h3>
           <ul className="space-y-1 text-xs">
             {artifact.turnAttributions.map((entry) => (

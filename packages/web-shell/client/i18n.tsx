@@ -395,6 +395,25 @@ const EN: Messages = {
   'managed.result.emptyStream': 'Empty output (0 bytes)',
   'managed.result.close': 'Close output',
   'managed.result.refresh': 'Refresh output',
+  'managed.deliverables.groupDeliverables': (v) =>
+    `Deliverables (${v?.count ?? 0})`,
+  'managed.deliverables.groupReferences': (v) =>
+    `References (${v?.count ?? 0})`,
+  'managed.deliverables.truncatedNotice': (v) =>
+    `Showing the first ${v?.count ?? 0} artifacts; older items are omitted.`,
+  'managed.deliverables.previewTooLarge':
+    'File content exceeds inline preview size limit.',
+  'managed.deliverables.noticeOversized':
+    'File content exceeds inline download size limit; metadata only.',
+  'managed.deliverables.noticeUnavailable':
+    'Artifact content is currently unavailable; metadata only.',
+  'managed.deliverables.noticeManaged':
+    'Managed logical artifact (metadata only, no downloadable binary payload).',
+  'managed.deliverables.field.id': 'ID',
+  'managed.deliverables.field.path': 'Path',
+  'managed.deliverables.field.managedId': 'Managed ID',
+  'managed.deliverables.field.turn': 'Turn',
+  'managed.deliverables.turnHistory': 'Turn History',
   'managed.phase.created': 'Created',
   'managed.creationSkillsFromSettings':
     'Enabled Skills on the Skills page are added to new Managed sessions. Existing sessions keep their original Skills.',

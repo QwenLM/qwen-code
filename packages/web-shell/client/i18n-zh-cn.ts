@@ -390,6 +390,23 @@ export const ZH: Messages = {
   'managed.result.emptyStream': '空输出（0 字节）',
   'managed.result.close': '关闭输出',
   'managed.result.refresh': '刷新输出',
+  'managed.deliverables.groupDeliverables': (v) =>
+    `交付产物 (${v?.count ?? 0})`,
+  'managed.deliverables.groupReferences': (v) => `参考 (${v?.count ?? 0})`,
+  'managed.deliverables.truncatedNotice': (v) =>
+    `仅显示前 ${v?.count ?? 0} 项产物，更早的条目已省略。`,
+  'managed.deliverables.previewTooLarge': '文件内容超出内联预览大小限制。',
+  'managed.deliverables.noticeOversized':
+    '文件内容超出下载大小限制，仅展示元数据。',
+  'managed.deliverables.noticeUnavailable':
+    '产物内容当前不可用，仅展示元数据。',
+  'managed.deliverables.noticeManaged':
+    '托管逻辑产物（仅含元数据，无可下载二进制内容）。',
+  'managed.deliverables.field.id': 'ID',
+  'managed.deliverables.field.path': '路径',
+  'managed.deliverables.field.managedId': '托管 ID',
+  'managed.deliverables.field.turn': '轮次',
+  'managed.deliverables.turnHistory': '轮次历史',
   'managed.phase.created': '已创建',
   'managed.creationSkillsFromSettings':
     '技能页面中已启用的 Skills 会用于新建 Managed 会话。已有会话保留创建时的 Skills。',

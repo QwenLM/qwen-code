@@ -331,6 +331,61 @@ describe('ManagedDeliverablePanel', () => {
     });
     expect(onSelectArtifact).not.toHaveBeenCalled();
   });
+
+  it('renders localized group headers, truncation notice, detail labels, and metadata-only notices', async () => {
+    const deliverable = toWebShellDeliverableArtifact(makeRawDeliverable());
+    const reference = toWebShellDeliverableArtifact(
+      makeRawDeliverable({
+        id: 'ref-managed',
+        title: 'tracker-item',
+        storage: 'managed',
+        managed_id: 'issue:42',
+        workspace_path: null,
+        can_read_content: false,
+        content_status: 'none',
+        metadata: { role: 'reference' },
+      }),
+    );
+
+    const { rerender } = render(
+      <I18nProvider language="zh-CN">
+        <ManagedDeliverablePanel
+          artifacts={[deliverable, reference]}
+          truncated
+          onSelectArtifact={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    expect(await screen.findByText('交付产物 (1)')).toBeTruthy();
+    expect(screen.getByText('参考 (1)')).toBeTruthy();
+    expect(
+      screen.getByTestId('managed-deliverable-truncated-notice').textContent,
+    ).toBe('仅显示前 2 项产物，更早的条目已省略。');
+
+    rerender(
+      <I18nProvider language="zh-CN">
+        <ManagedDeliverablePanel
+          artifacts={[deliverable, reference]}
+          selectedArtifactId="ref-managed"
+          truncated
+          onSelectArtifact={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    expect(
+      screen.queryByTestId('managed-deliverable-truncated-notice'),
+    ).toBeNull();
+    expect(
+      screen.getByTestId('managed-deliverable-content-notice').textContent,
+    ).toBe('托管逻辑产物（仅含元数据，无可下载二进制内容）。');
+    expect(screen.getByText('托管 ID')).toBeTruthy();
+    expect(screen.getByText('轮次')).toBeTruthy();
+    expect(screen.getByText('轮次历史')).toBeTruthy();
+  });
 });
 
 describe('ManagedAgentWebShell page-level onClick intercept', () => {

@@ -321,6 +321,24 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.result.emptyStream': 'مخرجات فارغة (0 بايت)',
   'managed.result.close': 'إغلاق المخرجات',
   'managed.result.refresh': 'تحديث المخرجات',
+  'managed.deliverables.groupDeliverables': (v) =>
+    `المخرجات (${v?.count ?? 0})`,
+  'managed.deliverables.groupReferences': (v) => `المراجع (${v?.count ?? 0})`,
+  'managed.deliverables.truncatedNotice': (v) =>
+    `عرض أول ${v?.count ?? 0} مخرجات؛ تم إخفاء العناصر الأقدم.`,
+  'managed.deliverables.previewTooLarge':
+    'يتجاوز محتوى الملف الحد الأقصى لحجم المعاينة المضمنة.',
+  'managed.deliverables.noticeOversized':
+    'يتجاوز محتوى الملف الحد الأقصى لحجم التنزيل؛ البيانات الوصفية فقط.',
+  'managed.deliverables.noticeUnavailable':
+    'محتوى المخرج غير متاح حالياً؛ البيانات الوصفية فقط.',
+  'managed.deliverables.noticeManaged':
+    'مخرج منطقي مُدار (بيانات وصفية فقط، لا يوجد محتوى ثنائي قابل للتنزيل).',
+  'managed.deliverables.field.id': 'المعرّف',
+  'managed.deliverables.field.path': 'المسار',
+  'managed.deliverables.field.managedId': 'المعرّف المُدار',
+  'managed.deliverables.field.turn': 'الدور',
+  'managed.deliverables.turnHistory': 'سجل الأدوار',
   'managed.phase.created': 'تم الإنشاء',
   'managed.creationSkillsFromSettings':
     'تُضاف المهارات المفعّلة في صفحة المهارات إلى الجلسات المُدارة الجديدة. تحتفظ الجلسات الحالية بمهاراتها الأصلية.',

@@ -330,6 +330,23 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.result.emptyStream': '空輸出（0 位元組）',
   'managed.result.close': '關閉輸出',
   'managed.result.refresh': '重新整理輸出',
+  'managed.deliverables.groupDeliverables': (v) =>
+    `交付產物 (${v?.count ?? 0})`,
+  'managed.deliverables.groupReferences': (v) => `參考 (${v?.count ?? 0})`,
+  'managed.deliverables.truncatedNotice': (v) =>
+    `僅顯示前 ${v?.count ?? 0} 項產物，較早的項目已省略。`,
+  'managed.deliverables.previewTooLarge': '檔案內容超出內嵌預覽大小限制。',
+  'managed.deliverables.noticeOversized':
+    '檔案內容超出下載大小限制，僅顯示中繼資料。',
+  'managed.deliverables.noticeUnavailable':
+    '產物內容目前無法使用，僅顯示中繼資料。',
+  'managed.deliverables.noticeManaged':
+    '託管邏輯產物（僅含中繼資料，無可下載二進位內容）。',
+  'managed.deliverables.field.id': 'ID',
+  'managed.deliverables.field.path': '路徑',
+  'managed.deliverables.field.managedId': '託管 ID',
+  'managed.deliverables.field.turn': '輪次',
+  'managed.deliverables.turnHistory': '輪次歷史',
   'managed.phase.created': '已建立',
   'managed.creationSkillsFromSettings':
     '技能頁面中已啟用的 Skills 會用於新建 Managed 會話。已有會話保留建立時的 Skills。',

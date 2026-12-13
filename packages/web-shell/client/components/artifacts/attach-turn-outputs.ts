@@ -7,7 +7,7 @@ import type { DisplayItem } from '../MessageList';
 
 declare const __QWEN_HTML_EXPORT__: true | undefined;
 
-function isTurnStartMessage(message: { role: string }): boolean {
+export function isTurnStartMessage(message: { role: string }): boolean {
   return message.role === 'user' || message.role === 'user_shell';
 }
 
