@@ -13,6 +13,7 @@ import {
   inferNotebookJsonFormat,
   isAmbiguousCellId,
   makeCellId,
+  type NotebookNumberSources,
   parseCellId,
   parseNotebook,
   readNotebook,
@@ -412,6 +413,27 @@ describe('notebook utilities', () => {
     );
     expect(format).toEqual({ indent: undefined, trailingNewline: false });
     expect(serialized).toBe(JSON.stringify(notebook));
+  });
+
+  it.each([
+    '1.000',
+    '[\n  1E2\n]',
+    '[0,\n  1e400\n]',
+    '9007199254740993',
+    '-0',
+  ])('preserves the numeric literal in %s after editing a cell', (value) => {
+    const raw = `{"cells":[{"cell_type":"markdown","source":"# Title","metadata":{}}],"metadata":{"sample": ${value}}}`;
+    const numberSources: NotebookNumberSources = new Map();
+    const notebook = parseNotebook(raw, numberSources);
+    notebook.cells[0]!.source = '# Updated';
+
+    const serialized = serializeNotebook(
+      notebook,
+      { trailingNewline: false },
+      numberSources,
+    );
+    expect(serialized).toContain('"source":"# Updated"');
+    expect(serialized).toContain(`"sample":${value.replace(/\s/g, '')}}`);
   });
 
   it('should infer inserted source style from adjacent cells', () => {

@@ -492,7 +492,7 @@ describe('NotebookEditTool', () => {
           "metadata": {"run_id": 9007199254740993}, "execution_count": 1,
           "outputs": [{
             "output_type": "display_data", "metadata": {},
-            "data": {"application/json": [-0, 0.1234567890123456789]}
+            "data": {"application/json": [ -0, 0.1234567890123456789 ]}
           }]
         }]
       }`;
