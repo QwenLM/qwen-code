@@ -3,13 +3,14 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
 import {
   WebShellCustomizationProvider,
   type WebShellCustomization,
 } from '../../customization';
+import { ARTIFACT_ICON_URLS } from './ArtifactIcon';
 import { ArtifactsListPanel } from './ArtifactsListPanel';
+import type { WebShellSessionArtifact } from './session-artifact-contract';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -24,8 +25,8 @@ afterEach(() => {
 });
 
 function artifact(
-  overrides: Partial<DaemonSessionArtifact> & { id: string },
-): DaemonSessionArtifact {
+  overrides: Partial<WebShellSessionArtifact> & { id: string },
+): WebShellSessionArtifact {
   return {
     kind: 'document',
     storage: 'workspace',
@@ -38,7 +39,7 @@ function artifact(
     createdAt: '2026-08-26T00:00:00.000Z',
     updatedAt: '2026-08-26T00:00:00.000Z',
     ...overrides,
-  } as DaemonSessionArtifact;
+  } as WebShellSessionArtifact;
 }
 
 function mount(
@@ -171,5 +172,37 @@ describe('ArtifactsListPanel', () => {
 
     act(() => buttons[2]?.click());
     expect(onClick).toHaveBeenCalledTimes(2);
+  });
+
+  it('honors the host iconKey override and marks reference artifacts', () => {
+    const view = mount(
+      {
+        artifacts: [
+          artifact({ id: 'a1', title: 'Spec' }),
+          artifact({ id: 'a2', title: 'Cited source', role: 'reference' }),
+        ],
+      },
+      {
+        artifact: {
+          resolveMeta: (item) =>
+            item.id === 'a1' ? { iconKey: 'pdf' } : undefined,
+        },
+      },
+    );
+
+    const rows = Array.from(
+      view.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="artifacts-list"] button',
+      ),
+    );
+    expect(rows[0]?.querySelector('img')?.getAttribute('src')).toBe(
+      ARTIFACT_ICON_URLS.pdf,
+    );
+    // No host iconKey: the default extension icon stays, so daemon lists are
+    // unchanged.
+    expect(rows[1]?.querySelector('img')).toBeNull();
+    expect(
+      view.querySelector('[data-testid="artifact-list-badge"]')?.textContent,
+    ).toBe('Reference');
   });
 });
