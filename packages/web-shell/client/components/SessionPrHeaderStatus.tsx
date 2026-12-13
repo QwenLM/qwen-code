@@ -39,6 +39,7 @@ import {
   type SessionActionSheetItem,
 } from './sidebar/SessionActionSheet';
 import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
+import { SessionStackSyncCard } from './sidebar/SessionStackSyncCard';
 import {
   useAutofixPrOptional,
   type AutofixPrContextValue,
@@ -196,6 +197,11 @@ interface SessionPrHeaderStatusProps {
   compact: boolean;
   actionClassName?: string;
   onOpen: () => void;
+  /** Absent on hosts that cannot send a follow-up; the stack card then stays out. */
+  onSendSyncFollowUp?: (
+    targetSessionId: string,
+    prompt: string,
+  ) => Promise<void>;
 }
 
 export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
@@ -204,6 +210,7 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
   compact,
   actionClassName,
   onOpen,
+  onSendSyncFollowUp,
 }: SessionPrHeaderStatusProps) {
   const { t } = useI18n();
   const autofixPr = useAutofixPrOptional();
@@ -395,6 +402,13 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
   return (
     <>
       {trigger}
+      {onSendSyncFollowUp ? (
+        <SessionStackSyncCard
+          session={session}
+          compact={compact}
+          onSendSyncFollowUp={onSendSyncFollowUp}
+        />
+      ) : null}
       <SessionActionSheet
         open={compact && detailsOpen}
         onOpenChange={handleOpenChange}
