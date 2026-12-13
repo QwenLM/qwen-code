@@ -5,7 +5,7 @@
 - **Date:** 2026-12-11
 - **Status:** [#20006](https://github.com/QwenLM/qwen-code/pull/20006) merged on 2026-12-12. The measurements below refer to that change.
 - **Follow-up (2026-12-12):** If the OS refuses an outer worker, the caller drains the same queue and stops launching outer workers for that phase. This applies to directory discovery, discovered files and explicit file lists. Already running workers retain their claims. Under complete or partial thread refusal, verify one result per input and a final `done` identical to the unrestricted run after ordering by index. Reduced parallelism may increase latency.
-- **Follow-up coverage (2026-12-12, [#20131](https://github.com/QwenLM/qwen-code/pull/20131)):** The committed refusal test now includes a `> 16 MiB` session so the per-file partition pool is refused as well, and two Rust unit tests pin the nested invariants: a partition slot that never ran can only yield `fallback`, never a partial `ok`; and a partially refused partition pool requests a sequential rescan. See §8.10.
+- **Follow-up coverage (2026-12-12, [#20131](https://github.com/QwenLM/qwen-code/pull/20131)):** The committed refusal test now includes a `> 16 MiB` session so the per-file partition pool is refused as well, and a Rust unit test pins that a partition slot which never ran can only yield `fallback`, never a partial `ok`. The partial-refusal witness (`partially_refused_partition_pool_requests_sequential_rescan`) is added by [#20224](https://github.com/QwenLM/qwen-code/pull/20224), not by #20131; both are described in §8.10.
 - **Issue:** [#19402](https://github.com/QwenLM/qwen-code/issues/19402)
 - **Scope:** Rust performance slice S8 only (`usage.rs`, its CLI flag, and the usage-scanner parity surface)
 

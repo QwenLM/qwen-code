@@ -5,7 +5,7 @@
 - **日期：** 2026-12-11
 - **状态：** [#20006](https://github.com/QwenLM/qwen-code/pull/20006) 已于 2026-12-12 合入。下文实测数据来自该改动。
 - **跟进（2026-12-12）：** 如果系统拒绝创建外层线程，调用线程接手同一队列，本阶段不再启动外层工作线程。此规则覆盖目录发现、发现后的文件扫描和显式文件列表。已启动线程保留已领取的任务。在线程创建全部或部分被拒绝时，验证每个输入只有一个结果且包含末尾 `done`，按索引排序后与无限制时一致。并行度降低可能增加延迟。
-- **跟进覆盖（2026-12-12，[#20131](https://github.com/QwenLM/qwen-code/pull/20131)）：** 已提交的拒绝用例现包含一个 `> 16 MiB` 会话，使单文件分块线程池同样被拒绝；另有两条 Rust 单测钉住嵌套不变量：从未运行的分块槽只能产出 `fallback`、绝不产出部分 `ok`；部分被拒绝的分块池必须请求顺序重扫。见 §8.10。
+- **跟进覆盖（2026-12-12，[#20131](https://github.com/QwenLM/qwen-code/pull/20131)）：** 已提交的拒绝用例现包含一个 `> 16 MiB` 会话，使单文件分块线程池同样被拒绝；另有一条 Rust 单测钉住「从未运行的分块槽只能产出 `fallback`，绝不产出部分 `ok`」。部分拒绝见证（`partially_refused_partition_pool_requests_sequential_rescan`）由 [#20224](https://github.com/QwenLM/qwen-code/pull/20224) 新增，而非 #20131；两者均见 §8.10。
 - **关联 Issue：** [#19402](https://github.com/QwenLM/qwen-code/issues/19402)
 - **范围：** 仅 Rust 性能切片 S8（`usage.rs`、其 CLI 标志及 usage-scanner 对拍面）
 
