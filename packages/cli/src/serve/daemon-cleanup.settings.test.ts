@@ -83,6 +83,18 @@ describe('resolveDaemonCleanupSettings', () => {
     expect(atMax).toBeLessThan(2_147_483_647);
   });
 
+  it('needs no timer clamp: every accepted integer stays below the ceiling', () => {
+    // The range bound, not a post-hoc Math.min, is what keeps the derived
+    // delay safe. Enumerating the whole accepted range makes that claim
+    // measurable instead of an inspection argument.
+    for (let hours = 1; hours <= 596; hours++) {
+      writeUserSettings({ intervalHours: hours });
+      const intervalMs = resolveDaemonCleanupSettings(workspace).intervalMs;
+      expect(intervalMs).toBe(hours * HOUR_MS);
+      expect(intervalMs).toBeLessThan(2_147_483_647);
+    }
+  });
+
   it('falls back to defaults for fractional values instead of rounding them', () => {
     writeUserSettings({
       intervalHours: 1.5,

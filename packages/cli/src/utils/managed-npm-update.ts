@@ -1564,7 +1564,17 @@ export async function pruneManagedNpmUpdateVersions(
     let realLauncherRoot: string;
     try {
       realLauncherRoot = await fsPromises.realpath(launcherRoot);
-    } catch {
+    } catch (error) {
+      // A vanished launcher is ordinary; anything else means this launcher was
+      // never examined, so the sweep must not be certified as complete.
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        debugLogger.warn(
+          `Cannot resolve managed npm launcher ${launcherEntry.name}:`,
+          error,
+        );
+        result.errors++;
+        markIncomplete('managed_updates_unreadable');
+      }
       continue;
     }
     if (!isStrictlyWithin(realUpdateRoot, realLauncherRoot)) {
@@ -1575,7 +1585,15 @@ export async function pruneManagedNpmUpdateVersions(
     let versionsStat: fs.Stats;
     try {
       versionsStat = await fsPromises.lstat(versionsDir);
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        debugLogger.warn(
+          `Cannot stat managed npm versions directory ${versionsDir}:`,
+          error,
+        );
+        result.errors++;
+        markIncomplete('managed_updates_unreadable');
+      }
       continue;
     }
     if (!versionsStat.isDirectory() || versionsStat.isSymbolicLink()) {
@@ -1584,7 +1602,15 @@ export async function pruneManagedNpmUpdateVersions(
     let realVersionsDir: string;
     try {
       realVersionsDir = await fsPromises.realpath(versionsDir);
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        debugLogger.warn(
+          `Cannot resolve managed npm versions directory ${versionsDir}:`,
+          error,
+        );
+        result.errors++;
+        markIncomplete('managed_updates_unreadable');
+      }
       continue;
     }
     if (!isStrictlyWithin(realLauncherRoot, realVersionsDir)) {
