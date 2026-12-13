@@ -9,6 +9,10 @@ import type { SessionSourceService } from '../services/session-sources.js';
 import type { GeneratedUiStateService } from '../services/generated-ui-state.js';
 import type { RequestLifecycleEvent } from '../telemetry/request-lifecycle.js';
 import { getInvocationContext } from '../utils/invocation-context.js';
+import type {
+  SubSessionSpawner,
+  SubSessionWorkspaceResolver,
+} from './sub-session-spawner.js';
 
 import { resolveProviderProtocol } from '../models/modelRegistry.js';
 import {
@@ -181,6 +185,7 @@ import {
 import {
   ApprovalMode,
   getTrustedDerivedApprovalMode,
+  TrustGateError,
   type AutoModeSettings,
 } from './approval-mode.js';
 
@@ -428,6 +433,7 @@ import {
 } from '../memory/paths.js';
 import {
   type AutoMemoryIndexRead,
+  createLegacyProjectMemoryNoticeSlot,
   readAutoMemoryIndexWithStats,
   readUserAutoMemoryIndexWithStats,
 } from '../memory/store.js';
@@ -474,6 +480,26 @@ export {
   normalizeGoalMaxTurns,
   normalizeGoalTokenBudget,
 } from './goal-limits.js';
+import { normalizeMaxSubagentDepth } from './subagent-limits.js';
+export {
+  DEFAULT_MAX_SUBAGENT_DEPTH,
+  MAX_SUBAGENT_DEPTH_LIMIT,
+  normalizeMaxSubagentDepth,
+} from './subagent-limits.js';
+import {
+  DEFAULT_TOOL_OUTPUT_BATCH_BUDGET,
+  DEFAULT_TRUNCATE_TOOL_OUTPUT_LINES,
+  DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD,
+  isValidAdvisorMaxUses,
+  parseVisionModelSetting,
+} from './config-constants.js';
+export {
+  DEFAULT_TOOL_OUTPUT_BATCH_BUDGET,
+  DEFAULT_TRUNCATE_TOOL_OUTPUT_LINES,
+  DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD,
+  isValidAdvisorMaxUses,
+  parseVisionModelSetting,
+} from './config-constants.js';
 
 const gitCoAuthorLogger = createDebugLogger('GIT_CO_AUTHOR');
 const memoryPressureConfigLogger = createDebugLogger('MEMORY_PRESSURE');
@@ -580,29 +606,8 @@ import { resolveModelId } from '../utils/modelId.js';
 import type { WebSearchSettings } from '../tools/web-search.js';
 import type { ClaudeMarketplaceConfig } from '../extension/claude-converter.js';
 
-export function parseVisionModelSetting(setting: string | undefined):
-  | {
-      selector: string;
-      baseUrl?: string;
-    }
-  | undefined {
-  if (!setting) return undefined;
-  const nullIdx = setting.indexOf('\0');
-  if (nullIdx < 0) return { selector: setting };
-  const selector = setting.slice(0, nullIdx);
-  if (!selector) return undefined;
-  return {
-    selector,
-    baseUrl: setting.slice(nullIdx + 1) || undefined,
-  };
-}
-
 function formatVisionModelSettingForLog(setting: string): string {
   return setting.replace(/\0/g, '\\0');
-}
-
-export function isValidAdvisorMaxUses(value: unknown): value is number {
-  return Number.isSafeInteger(value) && (value as number) >= 0;
 }
 
 function normalizeAdvisorModel(model: string | undefined): string | undefined {
@@ -624,27 +629,11 @@ export {
   ApprovalMode,
   APPROVAL_MODES,
   APPROVAL_MODE_INFO,
+  TrustGateError,
   type ApprovalModeInfo,
   type ApprovalModeValue,
   type AutoModeSettings,
 } from './approval-mode.js';
-
-/**
- * Thrown by `Config.setApprovalMode` when the requested mode would grant
- * privileged tool autonomy in a folder the user has not marked as trusted.
- *
- * Why: the daemon mutation route at `POST /session/:id/approval-mode` needs
- * to recognize this specific class of rejection and translate it into a
- * structured `errorKind: 'auth_env_error'` rather than a generic 500.
- * Using a named subclass lets the bridge match by `err.name` without
- * depending on the message text (which would drift across i18n).
- */
-export class TrustGateError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'TrustGateError';
-  }
-}
 
 /**
  * Why `Config.setApprovalMode` refuses a privileged mode in a session-agents
@@ -955,15 +944,6 @@ export interface ExtensionInstallMetadata {
   pluginName?: string;
   networkPolicy?: ExtensionNetworkPolicy;
 }
-
-export const DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD = 25_000;
-export const DEFAULT_TRUNCATE_TOOL_OUTPUT_LINES = 1000;
-/**
- * Per-message budget (chars) for the combined model-facing output of one
- * batch of tool calls. When a batch's total output exceeds this, the largest
- * results are offloaded to disk (with a recoverable pointer). `<= 0` disables.
- */
-export const DEFAULT_TOOL_OUTPUT_BATCH_BUDGET = 200_000;
 
 export type {
   McpServerScope,
@@ -1890,31 +1870,6 @@ function loadMemoryPressureConfig(): MemoryPressureConfig {
   return config;
 }
 
-/** Default sub-agent nesting cap (1-based levels). */
-export const DEFAULT_MAX_SUBAGENT_DEPTH = 5;
-/** Ceiling for the nesting cap — catches typos the way maxToolCalls' does. */
-export const MAX_SUBAGENT_DEPTH_LIMIT = 100;
-
-/**
- * Normalizes a maxSubagentDepth value: absent or non-finite values fall back
- * to the default (NaN would silently block all nesting, Infinity — e.g.
- * JSON `1e309` — would unbound the recursion cap), and finite values floor
- * and clamp to the 1–{@link MAX_SUBAGENT_DEPTH_LIMIT} range. Values below 1
- * clamp up so the knob never disables sub-agents outright — it only bounds
- * nesting.
- *
- * Shared by the Config constructor and the resume path that restores
- * persisted launch flags, so a malformed or tampered agent sidecar cannot
- * bypass the nesting cap.
- */
-export function normalizeMaxSubagentDepth(
-  value: number | null | undefined,
-): number {
-  return value == null || !Number.isFinite(value)
-    ? DEFAULT_MAX_SUBAGENT_DEPTH
-    : Math.min(MAX_SUBAGENT_DEPTH_LIMIT, Math.max(1, Math.floor(value)));
-}
-
 /**
  * Validates the session-turn limit at config and persisted-agent boundaries.
  */
@@ -2329,67 +2284,13 @@ function resolveCronRecurringMaxAgeDays(setting: number | undefined): number {
   return normalizeRecurringMaxAge(raw, DEFAULT_RECURRING_MAX_AGE_DAYS);
 }
 
-/** Request from the `create_sub_session` tool to spawn a fresh top-level
- * sub-session and run a prompt in it. */
-export interface SubSessionSpawnRequest {
-  prompt: string;
-  /** `'sent'` = resolve as soon as the prompt is dispatched; `'first-turn'` =
-   * resolve after the sub-session's first turn finishes (result returned). */
-  completion: 'sent' | 'first-turn';
-  /** Optional model service id for the sub-session. */
-  model?: string;
-  /** Optional display name for the sub-session in the session list. */
-  name?: string;
-  /** Registered workspace (absolute path or id) to run the sub-session in;
-   * absent means the caller's workspace. */
-  workspace?: string;
-  workspaceGeneration?: string;
-  /** A linked daemon to run it on; `workspace` names a workspace there. */
-  daemon?: string;
-  /** The named workspace was selected under YOLO without one-time approval. */
-  requiresYolo?: true;
-  /** The authorization was automatic under AUTO and requires that mode still. */
-  requiresAutoMode?: true;
-  /** An existing session in `workspace` to send the prompt to. */
-  sessionId?: string;
-}
-
-export interface SubSessionWorkspaceBinding {
-  workspaceId: string;
-  workspaceCwd: string;
-  workspaceGeneration: string;
-  /** Derived from launcher identity; used for approval, not launch authorization. */
-  sameWorkspace: boolean;
-}
-
-export type SubSessionWorkspaceResolver = (
-  workspace: string,
-  daemon?: string,
-) => Promise<SubSessionWorkspaceBinding>;
-
-/** Result returned to the `create_sub_session` tool. `result` (the sub-session's
- * first-turn output) is present only for `completion: 'first-turn'`. */
-export interface SubSessionSpawnResult {
-  sessionId: string;
-  /** Canonical destination for a cross-workspace session link. */
-  workspaceCwd?: string;
-  result?: string;
-  stopReason?: string;
-  /** Whether the parent lineage was durably persisted to the sub-session's
-   * transcript. `false` = live-only (the parent link disappears from the
-   * persisted session list after a daemon restart). Absent when unknown. */
-  parentSessionPersisted?: boolean;
-}
-
-/**
- * Injected capability that spawns a sub-session. Used by the `create_sub_session`
- * tool. Wired ONLY by the daemon/ACP session layer (`Session.ts` →
- * `this.client.extMethod`); absent in interactive TUI / headless (no bridge),
- * which is precisely the tool's daemon-only gate.
- */
-export type SubSessionSpawner = (
-  req: SubSessionSpawnRequest,
-) => Promise<SubSessionSpawnResult>;
+export type {
+  SubSessionSpawnRequest,
+  SubSessionWorkspaceBinding,
+  SubSessionWorkspaceResolver,
+  SubSessionSpawnResult,
+  SubSessionSpawner,
+} from './sub-session-spawner.js';
 
 export interface CurrentSessionScheduledTaskCreateRequest {
   cron: string;
@@ -2783,9 +2684,7 @@ export class Config {
   >();
   private pendingSessionRestoreProjection?: SessionRestoreProjection;
   private sessionRestoreRuntime?: SessionRuntimeResumeState;
-  private readonly sessionRestoreProjectionSource?: () => Promise<
-    SessionRestoreProjection | undefined
-  >;
+  private sessionRestoreProjectionSource?: ConfigParameters['sessionRestoreProjectionSource'];
   private readonly sessionExecutionEngine?: SessionExecutionEngine;
   private readonly managedRuntimeEnvironmentFactory?: (
     config: Config,
@@ -3115,6 +3014,7 @@ export class Config {
   // lookup so every agent contributes to the same session budget.
   private readonly toolResultBudget = { bytesWritten: 0 };
   private fileHistoryService: FileHistoryService | undefined;
+  private commitAttributionService = new CommitAttributionService();
   private readonly proxy: string | undefined;
   private cwd: string;
   private readonly explicitIncludeDirectories: string[];
@@ -3272,6 +3172,7 @@ export class Config {
    * with the memory load that discovered them; surfaced by `getWarnings()`.
    */
   private ignoredExtensionRules: string[] = [];
+  private readonly legacyNotice = createLegacyProjectMemoryNoticeSlot();
   private readonly allowedHttpHookUrls: string[];
   private readonly allowPrivateNetworkHooks: boolean;
   private readonly onPersistPermissionRuleCallback: ConfigParameters['onPersistPermissionRule'];
@@ -5434,7 +5335,11 @@ export class Config {
       const owner = this.getProjectMemoryOwner();
       const [managedAutoMemoryIndexRead, userAutoMemoryIndexRead] =
         await Promise.all([
-          readAutoMemoryIndexWithStats(projectRoot, owner).catch((error) => {
+          readAutoMemoryIndexWithStats(
+            projectRoot,
+            owner,
+            this.legacyNotice,
+          ).catch((error) => {
             this.debugLogger.warn('Project memory index read failed', error);
             return null;
           }),
@@ -5448,9 +5353,6 @@ export class Config {
         getUserAutoMemoryIndexPath(),
         userAutoMemoryIndexRead,
       );
-      const managedAutoMemoryIndex =
-        managedAutoMemoryIndexRead?.content ?? null;
-      const userAutoMemoryIndex = userAutoMemoryIndexRead?.content ?? null;
       // Always surface the user-level section so the main assistant knows the
       // dir exists and can route ad-hoc "remember this cross-project" saves
       // there. When empty the prompt builder emits a "MEMORY.md is currently
@@ -5460,7 +5362,7 @@ export class Config {
       const memoryDir = getAutoMemoryRoot(projectRoot, owner);
       const userSection = {
         memoryDir: getUserAutoMemoryRoot(),
-        indexContent: userAutoMemoryIndex,
+        indexContent: userAutoMemoryIndexRead?.content ?? null,
       };
       const teamSection = teamMemoryEnabled
         ? {
@@ -5477,7 +5379,7 @@ export class Config {
       } else {
         const catalog = buildAutoMemoryIndexContext(
           memoryDir,
-          managedAutoMemoryIndex,
+          managedAutoMemoryIndexRead?.content ?? null,
           userSection,
           teamSection,
           this.getModelContextWindowSize(),
@@ -6211,13 +6113,13 @@ export class Config {
   }
 
   finalizeSessionRestore(): void {
+    this.sessionRestoreProjectionSource = undefined;
     const runtime = this.sessionRestoreRuntime;
     if (!runtime) return;
     this.sessionRestoreRuntime = undefined;
-
     if (runtime.attributionSnapshot) {
       try {
-        CommitAttributionService.getInstance().restoreFromSnapshot(
+        this.getCommitAttributionService().restoreFromSnapshot(
           runtime.attributionSnapshot,
         );
       } catch (error) {
@@ -6382,6 +6284,7 @@ export class Config {
     );
     const extra = [
       ...ruleWarnings,
+      ...this.legacyNotice.warnings,
       ...(memoryContextWarning ? [memoryContextWarning] : []),
       ...(this.getHookSystem()?.getConfigWarnings() ?? []),
     ];
@@ -6539,12 +6442,7 @@ export class Config {
     this.modelAvailabilityService = undefined;
     this.llmClient?.clearBackgroundInteractionPromptIds?.();
     refreshSessionContext(this.sessionId);
-    // The commit-attribution singleton accumulates per-file AI edits
-    // and a session-scoped prompt counter — both stop being meaningful
-    // when the session resets. Without this, pending attributions
-    // from the previous session could attach to a commit in the new
-    // one, and the "N-shotted" PR label would span sessions.
-    CommitAttributionService.resetInstance();
+    this.commitAttributionService = new CommitAttributionService();
     if (this.initialized) {
       logStartSession(
         this,
@@ -8105,8 +8003,6 @@ export class Config {
     oldStorage: Storage,
     newStorage: Storage,
   ): Array<{ from: string; to: string }> {
-    const oldChatsDir = path.join(oldStorage.getProjectDir(), 'chats');
-    const newChatsDir = path.join(newStorage.getProjectDir(), 'chats');
     return [
       `${this.sessionId}.jsonl`,
       `${this.sessionId}.prompt-time.json`,
@@ -8118,9 +8014,10 @@ export class Config {
       `${this.sessionId}.branch.json`,
       `${this.sessionId}.artifacts.json`,
       `${this.sessionId}.goal.json`,
+      `${this.sessionId}.attribution.json`,
     ].map((fileName) => ({
-      from: path.join(oldChatsDir, fileName),
-      to: path.join(newChatsDir, fileName),
+      from: path.join(oldStorage.getProjectDir(), 'chats', fileName),
+      to: path.join(newStorage.getProjectDir(), 'chats', fileName),
     }));
   }
 
@@ -12001,6 +11898,10 @@ export class Config {
     return this.fileHistoryService;
   }
 
+  getCommitAttributionService(): CommitAttributionService {
+    return this.commitAttributionService;
+  }
+
   getProxy(): string | undefined {
     return normalizeProxyUrl(this.proxy);
   }
@@ -13269,6 +13170,7 @@ export class Config {
 
   private clearSessionRestoreProjection(): void {
     this.pendingSessionRestoreProjection = undefined;
+    this.sessionRestoreProjectionSource = undefined;
     this.sessionRestoreRuntime = undefined;
     this.restoredFileHistory = false;
     this.rejectGoalRestoreActivation?.(

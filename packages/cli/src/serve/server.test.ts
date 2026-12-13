@@ -136,6 +136,7 @@ import {
   type GoalSnapshotV2,
 } from '@qwen-code/qwen-code-core';
 import * as qwenCore from '@qwen-code/qwen-code-core';
+import * as coreAtomicFileWrite from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import {
   getSessionTranscriptIndexCacheStatsForTest,
   resetSessionTranscriptIndexCacheForTest,
@@ -921,6 +922,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_list',
   'session_last_user_prompt_sort',
   'session_recency_sort',
+  'session_created_at_sort',
   'session_catalog_batch',
   'session_info',
   'session_source_metadata',
@@ -7280,6 +7282,35 @@ describe('createServeApp', () => {
 
       expect(res.status).toBe(503);
       expect(res.body.code).toBe('workspace_draining');
+    });
+
+    it('reads primary settings from the runtime overlay rather than the daemon home', async () => {
+      const home = await fsp.mkdtemp(
+        path.join(serverTestEnvironmentRoot, 'primary-'),
+      );
+      await fsp.writeFile(
+        path.join(home, 'settings.json'),
+        JSON.stringify({ serve: { maxSessions: 137 } }),
+      );
+      const app = createServeApp(baseOpts, undefined, {
+        bridge: fakeBridge(),
+        primaryRuntimeEnv: {
+          mode: 'runtime-overlay',
+          overlayKeys: ['QWEN_HOME'],
+          effectiveEnv: { QWEN_HOME: home },
+        },
+        persistSetting: vi.fn(),
+      });
+      const res = await request(app)
+        .get('/workspace/settings')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .expect(200);
+      expect(res.body.settings).toContainEqual(
+        expect.objectContaining({
+          key: 'serve.maxSessions',
+          values: expect.objectContaining({ user: 137 }),
+        }),
+      );
     });
 
     it('returns runtime unavailable before trust errors while primary trust is applying', async () => {
@@ -16305,6 +16336,31 @@ describe('createServeApp', () => {
       expect(bridge.calls).toHaveLength(1);
     });
 
+    it('forwards create-time planMode and rejects invalid combinations before spawning', async () => {
+      const bridge = fakeBridge();
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const ok = await request(app)
+        .post('/session')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({ cwd: '/work/a', approvalMode: 'yolo', planMode: true });
+      expect(ok.status).toBe(200);
+      expect(bridge.calls[0]?.planMode).toBe(true);
+      expect(bridge.calls[0]?.approvalMode).toBe('yolo');
+      for (const body of [
+        { planMode: true },
+        { planMode: true, approvalMode: 'plan' },
+        { planMode: true, approvalMode: 'yolo', sessionScope: 'single' },
+      ]) {
+        const bad = await request(app)
+          .post('/session')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send({ cwd: '/work/a', ...body });
+        expect(bad.status).toBe(400);
+        expect(bad.body.code).toBe('invalid_plan_mode');
+      }
+      expect(bridge.calls).toHaveLength(1);
+    });
+
     it('passes through a valid `sessionScope` to the bridge (#4175 PR 5)', async () => {
       // Per-request override: even when the daemon-wide default is
       // `'single'`, the route forwards an explicit `'thread'` scope so
@@ -16724,10 +16780,12 @@ describe('createServeApp', () => {
       // A genuine environment fault carries no code and stays a 500: the
       // merge-state 409 must not swallow real daemon failures.
       const bridge = fakeBridge();
+      const daemonLog = fakeDaemonLog();
+      const error = "Failed to capture the source checkout's dirty state: boom";
       const app = createServeApp(
         { ...baseOpts, workspace: WS_BOUND },
         undefined,
-        { bridge },
+        { bridge, daemonLog },
       );
       mockWt.impl = () => ({
         isGitRepository: () => Promise.resolve(true),
@@ -16735,7 +16793,7 @@ describe('createServeApp', () => {
         createUserWorktree: () =>
           Promise.resolve({
             success: false,
-            error: "Failed to capture the source checkout's dirty state: boom",
+            error,
           }),
       });
       mockBranchOps.getHeadCommit = () => Promise.resolve('b'.repeat(40));
@@ -16747,7 +16805,16 @@ describe('createServeApp', () => {
           .send({ worktree: { slug: 'my-task' } });
 
         expect(res.status).toBe(500);
-        expect(res.body.code).toBe('worktree_create_failed');
+        expect(res.body).toEqual({ code: 'worktree_create_failed', error });
+        expect(daemonLog.warn).toHaveBeenCalledWith(
+          'worktree creation failed',
+          {
+            route: 'POST /session',
+            workspaceCwd: WS_BOUND,
+            slug: 'my-task',
+            error,
+          },
+        );
         expect(bridge.calls).toHaveLength(0);
       } finally {
         mockBranchOps.getHeadCommit = undefined;
@@ -17381,8 +17448,8 @@ describe('createServeApp', () => {
           lastUsedAt: 100,
         };
       });
-      // reserveFreshSession rejects before doSpawn/ensureChannel touches a
-      // channel, so no onFailedSpawnTeardown settlement is registered.
+      // assertFreshSessionAdmissionOpen rejects before doSpawn/ensureChannel
+      // touches a channel, so no onFailedSpawnTeardown settlement is registered.
       vi.spyOn(bridge, 'spawnOrAttach').mockRejectedValueOnce(
         new Error('fresh session admission closed'),
       );
@@ -28080,12 +28147,21 @@ describe('createServeApp', () => {
             ? { items: [first], nextCursor: 1, hasMore: true }
             : { items: [second], nextCursor: undefined, hasMore: false },
         );
-      const readSidecar = vi.fn(async () => null);
+      // Organized queries read their snapshot first. Keep sidecars in flight
+      // until all five queries have reached the live merge, even without a watcher.
+      const sidecar = deferred<null>();
+      const readSidecar = vi.fn(() => sidecar.promise);
       mockWt.readSidecar = readSidecar;
 
       try {
         const bridge = fakeBridge();
-        const readOptions = { runtimeBaseDir: runtimeDir };
+        let observed = 0;
+        const readOptions = {
+          runtimeBaseDir: runtimeDir,
+          onLiveSessionsObserved: () => {
+            if (++observed === 5) sidecar.resolve(null);
+          },
+        };
         const results = await Promise.all([
           listWorkspaceSessionsForResponse(
             bridge,
@@ -28127,6 +28203,7 @@ describe('createServeApp', () => {
         expect(listSessionsSpy).toHaveBeenCalledTimes(2);
         expect(readSidecar).toHaveBeenCalledTimes(2);
       } finally {
+        sidecar.resolve(null);
         listSessionsSpy.mockRestore();
         mockWt.readSidecar = undefined;
       }
@@ -38056,7 +38133,10 @@ describe('createServeApp', () => {
     });
 
     it('publishes trust_change_requested on trusted loopback without a token', async () => {
-      const atomicWriteSpy = vi.spyOn(qwenCore, 'atomicWriteFileSync');
+      const atomicWriteSpy = vi.spyOn(
+        coreAtomicFileWrite,
+        'atomicWriteFileSync',
+      );
       const requestWorkspaceTrustChange = vi.fn(async () => ({
         accepted: true,
         desiredState: 'untrusted' as const,

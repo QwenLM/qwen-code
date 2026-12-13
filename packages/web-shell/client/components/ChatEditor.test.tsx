@@ -5838,13 +5838,15 @@ describe('ChatEditor model picker host content', () => {
     }
   });
 
-  it('keeps the mode picker as a popover on coarse pointers', () => {
+  it('opens the mode picker as a bottom sheet on coarse pointers and closes on selection', () => {
     const restoreMedia = mockCoarsePointerMedia();
+    const onSelectMode = vi.fn();
     try {
       const container = renderChatEditor({
         visibleToolbarActions: ['approvalMode'],
         currentMode: 'default',
         availableModes: ['default', 'auto-edit'],
+        onSelectMode,
       });
       act(() =>
         container
@@ -5854,7 +5856,18 @@ describe('ChatEditor model picker host content', () => {
       expect(document.querySelector('[data-web-shell-model-sheet]')).toBeNull();
       expect(
         document.querySelector('[data-web-shell-mode-popover]'),
-      ).not.toBeNull();
+      ).toBeNull();
+      const modeSheet = document.querySelector('[data-web-shell-mode-sheet]');
+      expect(modeSheet).not.toBeNull();
+      const options = Array.from(
+        modeSheet!.querySelectorAll<HTMLButtonElement>('button'),
+      ).filter(
+        (button) => !button.hasAttribute('data-web-shell-mode-sheet-done'),
+      );
+      expect(options.length).toBe(2);
+      act(() => options[1]!.click());
+      expect(onSelectMode).toHaveBeenCalledWith('auto-edit');
+      expect(document.querySelector('[data-web-shell-mode-sheet]')).toBeNull();
     } finally {
       restoreMedia();
     }

@@ -21,17 +21,19 @@ import {
   type PrCommandScannerSpawn,
 } from '@qwen-code/qwen-code-core/services/pr-command-scanner.js';
 import { resolveSessionScanner } from '@qwen-code/qwen-code-core/services/session-scanner.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
+  readSessionPrs,
   SESSION_PR_LIST_LIMIT,
-  Storage,
+  upsertSessionPr,
+  writeSessionPrs,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import {
   fetchAttributionRepoKeys,
   fetchGitHubPullRequests,
   fetchRemoteWebUrl,
-  readSessionPrs,
-  upsertSessionPr,
-  writeSessionPrs,
-  SessionService,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import { SessionArchivingError } from '../acp-session-bridge.js';
 import {
   AONE_MAX_MR_VIEW_CALLS_PER_RUN,
@@ -69,49 +71,67 @@ const sidecarCommitHook = vi.hoisted(() => ({
   current: undefined as (() => Promise<void>) | undefined,
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const original =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...original,
-    fetchAttributionRepoKeys: vi.fn(),
-    fetchGitHubPullRequests: vi.fn(),
-    fetchRemoteWebUrl: vi.fn(),
-    // Test seam: fires a concurrent writer between the backfill's
-    // out-of-queue snapshot read and its queued write, deterministically.
-    readSessionPrs: vi.fn(
-      async (
-        filePath: string,
-        options?: Parameters<typeof original.readSessionPrs>[1],
-      ) => {
-        const result = await original.readSessionPrs(filePath, options);
-        const hook = sidecarReadHook.current;
-        if (hook && hook.path === filePath) {
-          sidecarReadHook.current = undefined;
-          await hook.run();
-        }
-        return result;
-      },
-    ),
-    // Test seam: fires a concurrent writer right after the backfill's
-    // queued rewrite commits, before the continuation that follows it —
-    // the deterministic interleaving the live-entry sync must survive.
-    replaceSessionPrs: vi.fn(
-      async (
-        filePath: string,
-        plan: Parameters<typeof original.replaceSessionPrs>[1],
-      ) => {
-        const result = await original.replaceSessionPrs(filePath, plan);
-        const hook = sidecarCommitHook.current;
-        if (hook) {
-          sidecarCommitHook.current = undefined;
-          await hook();
-        }
-        return result;
-      },
-    ),
-  };
-});
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/github-prs.js',
+  async (importOriginal) => {
+    const original =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/utils/github-prs.js')
+      >();
+    return {
+      ...original,
+      fetchAttributionRepoKeys: vi.fn(),
+      fetchGitHubPullRequests: vi.fn(),
+      fetchRemoteWebUrl: vi.fn(),
+    };
+  },
+);
+
+vi.mock(
+  '@qwen-code/qwen-code-core/services/session-pr-service.js',
+  async (importOriginal) => {
+    const original =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/services/session-pr-service.js')
+      >();
+    return {
+      ...original,
+      // Test seam: fires a concurrent writer between the backfill's
+      // out-of-queue snapshot read and its queued write, deterministically.
+      readSessionPrs: vi.fn(
+        async (
+          filePath: string,
+          options?: Parameters<typeof original.readSessionPrs>[1],
+        ) => {
+          const result = await original.readSessionPrs(filePath, options);
+          const hook = sidecarReadHook.current;
+          if (hook && hook.path === filePath) {
+            sidecarReadHook.current = undefined;
+            await hook.run();
+          }
+          return result;
+        },
+      ),
+      // Test seam: fires a concurrent writer right after the backfill's
+      // queued rewrite commits, before the continuation that follows it —
+      // the deterministic interleaving the live-entry sync must survive.
+      replaceSessionPrs: vi.fn(
+        async (
+          filePath: string,
+          plan: Parameters<typeof original.replaceSessionPrs>[1],
+        ) => {
+          const result = await original.replaceSessionPrs(filePath, plan);
+          const hook = sidecarCommitHook.current;
+          if (hook) {
+            sidecarCommitHook.current = undefined;
+            await hook();
+          }
+          return result;
+        },
+      ),
+    };
+  },
+);
 
 const fetchAttributionRepoKeysMock = vi.mocked(fetchAttributionRepoKeys);
 const fetchGitHubPullRequestsMock = vi.mocked(fetchGitHubPullRequests);

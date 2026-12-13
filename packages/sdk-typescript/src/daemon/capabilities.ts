@@ -60,6 +60,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   session_list: { since: 'v1' },
   session_last_user_prompt_sort: { since: 'v1' },
   session_recency_sort: { since: 'v1' },
+  session_created_at_sort: { since: 'v1' },
   session_catalog_batch: { since: 'v1' },
   // Aggregate persisted session counts via
   // `GET /workspace/:id/session-info` (and the plural

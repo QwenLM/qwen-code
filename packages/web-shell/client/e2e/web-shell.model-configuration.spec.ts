@@ -10,22 +10,21 @@ test('updates the current model badge when selecting from welcome settings', asy
   page,
 }, testInfo) => {
   await openModelSettings(page, testInfo, true);
-  const select = page.getByRole('button', {
-    name: 'Set current Configured Test Model',
-    exact: true,
-  });
-  await select.click();
-  await expect(select).toHaveCount(0);
-  const row = page
-    .getByTestId('model-management')
-    .locator('[class*="modelRow"]')
-    .filter({
-      has: page.getByText('Configured Test Model', { exact: true }),
-    });
+  await chooseModelAction(page, 'Configured Test Model', 'Set current');
+  const row = modelRow(page, 'Configured Test Model');
   await expect(row.getByText('Current', { exact: true })).toBeVisible();
   await expect(
-    page.getByRole('button', { name: 'Set current Qwen Test', exact: true }),
+    (await openModelActions(page, 'Configured Test Model')).filter({
+      hasText: 'Set current',
+    }),
+  ).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(
+    (await openModelActions(page, 'Qwen Test')).filter({
+      hasText: 'Set current',
+    }),
   ).toBeVisible();
+  await page.keyboard.press('Escape');
 });
 
 import type {
@@ -38,6 +37,13 @@ import {
   installMockDaemon,
   replayCompleteEvent,
 } from './utils/mockDaemon';
+import {
+  chooseModelAction,
+  expandModel,
+  modelActionsButton,
+  modelRow,
+  openModelActions,
+} from './utils/modelSettings';
 
 async function openModelSettings(
   page: Page,
@@ -180,6 +186,17 @@ async function openModelSettings(
       await route.fallback();
     }
   });
+  await page.route('**/image-models', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({
+        json: {
+          models: configurations.filter((entry) => entry.purpose === 'image'),
+        },
+      });
+    } else {
+      await route.fallback();
+    }
+  });
   await page.route('**/workspace/settings', async (route) => {
     let changed:
       | { key: string; value: unknown; scope: 'user' | 'workspace' }
@@ -229,32 +246,31 @@ async function openModelSettings(
     .getByRole('button', { name: /^Model/ })
     .click();
   const modelList = page.getByTestId('model-management');
+  const configured = modelRow(page, 'Configured Test Model');
   await expect(
-    modelList.getByText('configured-test-model', { exact: true }).first(),
+    configured.getByText(
+      'configured-test-model · 131K context · Image · Audio',
+      { exact: true },
+    ),
   ).toBeVisible();
+  await expect(configured.getByText(/Video/)).toHaveCount(0);
+  await expandModel(page, 'Configured Test Model');
   await expect(
     modelList.getByText('Configured for image and audio input.', {
       exact: true,
     }),
   ).toBeVisible();
   await expect(
-    modelList.getByText('Context: 131,072 tokens', { exact: true }),
-  ).toBeVisible();
-  await expect(
     modelList.getByText('WEB_SHELL_TEST_API_KEY', { exact: true }),
   ).toBeVisible();
-  await expect(modelList.getByText('Image', { exact: true })).toBeVisible();
-  await expect(modelList.getByText('Audio', { exact: true })).toBeVisible();
-  await expect(modelList.getByText('Video', { exact: true })).toHaveCount(0);
+  // The current runtime model can be neither selected nor deleted.
+  await expect(modelActionsButton(page, 'Qwen Test')).toHaveCount(0);
   await expect(
-    modelList.getByRole('button', { name: 'Delete Qwen Test', exact: true }),
-  ).toHaveCount(0);
-  await expect(
-    modelList.getByRole('button', {
-      name: 'Delete Configured Test Model',
-      exact: true,
+    (await openModelActions(page, 'Configured Test Model')).filter({
+      hasText: 'Delete',
     }),
   ).toBeVisible();
+  await page.keyboard.press('Escape');
   await modelList.scrollIntoViewIfNeeded();
   const listBounds = await modelList.boundingBox();
   expect(listBounds).not.toBeNull();
@@ -572,6 +588,8 @@ test('retries role configurations after closing and reopening a failed picker', 
         : { json: { models: configurations } },
     );
   });
+  // Advisor Model is user-only and hidden on the Workspace tab.
+  await page.getByRole('tab', { name: 'User', exact: true }).click();
   await roleSetting(page, 'Advisor Model').getByRole('button').click();
   const picker = page.getByRole('listbox', { name: 'Set Advisor Model' });
   await expect(picker.getByRole('alert')).toContainText(
@@ -592,6 +610,9 @@ test('selects Advisor defaults, endpoint-specific image routes, and voice-only A
   page,
 }, testInfo) => {
   const { daemon } = await openModelSettings(page, testInfo);
+  // Advisor Model is user-only; configure it on the User tab, then return to
+  // the Workspace tab for workspace-scoped Image/Voice model picks.
+  await page.getByRole('tab', { name: 'User', exact: true }).click();
   await roleSetting(page, 'Advisor Model').getByRole('button').click();
   const advisor = page.getByRole('listbox', { name: 'Set Advisor Model' });
   await expect(
@@ -612,7 +633,7 @@ test('selects Advisor defaults, endpoint-specific image routes, and voice-only A
         .map((request) => request.body),
     )
     .toContainEqual({
-      scope: 'workspace',
+      scope: 'user',
       key: 'advisorModel',
       value: 'openai:configured-test-model\0https://second.example/v1',
     });
@@ -628,11 +649,12 @@ test('selects Advisor defaults, endpoint-specific image routes, and voice-only A
         .map((request) => request.body),
     )
     .toContainEqual({
-      scope: 'workspace',
+      scope: 'user',
       key: 'advisorModel',
       value: '',
     });
 
+  await page.getByRole('tab', { name: 'Workspace', exact: true }).click();
   await roleSetting(page, 'Image Model').getByRole('button').click();
   const images = page.getByRole('listbox', { name: 'Set Image Model' });
   await expect(
@@ -795,6 +817,7 @@ test('reports a failed runtime sync after saving a context window', async ({
     name: 'Provider window limit Configured Test Model',
     exact: true,
   });
+  await expandModel(page, 'Configured Test Model');
   await edit.click();
   await page.getByLabel('Provider window limit', { exact: true }).fill('65536');
   await page
@@ -861,6 +884,7 @@ test('edits a persisted context window, retries a failure, and resets to automat
     name: 'Provider window limit Configured Test Model',
     exact: true,
   });
+  await expandModel(page, 'Configured Test Model');
   await edit.click();
   const context = page.getByLabel('Provider window limit', { exact: true });
   await expect(context).toHaveValue('131072');
@@ -905,6 +929,7 @@ test('edits a persisted context window, retries a failure, and resets to automat
     .getByRole('button', { name: 'Cancel Configured Test Model', exact: true })
     .click();
   await reloadSettings();
+  await expandModel(page, 'Configured Test Model');
   await edit.click();
   await expect(context).toHaveValue('65536');
   await context.fill('');
@@ -916,6 +941,7 @@ test('edits a persisted context window, retries a failure, and resets to automat
     .poll(() => updates.at(-1))
     .toEqual({ key: 'configured-test-key', contextWindowSize: null });
   await reloadSettings();
+  await expandModel(page, 'Configured Test Model');
   await edit.click();
   await expect(context).toHaveValue('');
   await page.screenshot({
