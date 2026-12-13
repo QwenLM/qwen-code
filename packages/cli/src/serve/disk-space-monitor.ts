@@ -790,10 +790,20 @@ export function buildDiskSpaceIssue(
     primary.inodesSampledAtMs < primary.sampledAtMs
       ? `, inodes last read ${new Date(primary.inodesSampledAtMs).toISOString()}`
       : '';
+  // A tick that carried the whole mount leaves both figures at the previous
+  // reading time, so the differential above stays silent and the message would
+  // be byte-identical to a live alert. Name that age with the same wording the
+  // card and the diagnostics export use.
+  const carriedAge =
+    primary.sampledAtMs !== undefined &&
+    snapshot.tickSampledAtMs !== undefined &&
+    primary.sampledAtMs < snapshot.tickSampledAtMs
+      ? `, last real reading ${new Date(primary.sampledAtMs).toISOString()}`
+      : '';
   const detail =
     inodeDetail !== undefined
-      ? `${inodeDetail}${inodeAge}`
-      : `${formatBytesSummary(primary.freeBytes)} free of ${formatBytesSummary(primary.totalBytes)}`;
+      ? `${inodeDetail}${inodeAge}${carriedAge}`
+      : `${formatBytesSummary(primary.freeBytes)} free of ${formatBytesSummary(primary.totalBytes)}${carriedAge}`;
   return {
     code,
     severity,

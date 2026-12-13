@@ -2,7 +2,7 @@
 
 [English](daemon-disk-space-indicator.md) | [简体中文](daemon-disk-space-indicator.zh-CN.md)
 
-Status: Landed in #19842 (2026-12-10); post-merge review hardening rounds 2–8 (2026-12-11 → 2026-12-13).
+Status: Landed in #19842 (2026-12-10); post-merge review hardening rounds 2–9 (2026-12-11 → 2026-12-13).
 
 ## Problem
 
@@ -302,6 +302,24 @@ The eighth sandboxed verification (on `d99a78435c4`, a mechanical merge of `main
 - Production mutation matrix: 12/12 guards killed with byte-exact restoration (Arabic isolation, card inode marker, issue inode age, runtime stall-before-return, runtime carried minimum, carried probe stability, the tick-aware sentinel, the tick-fresh disjunct, the stall clause referent, the fixture entry threshold, plus two reverse checks proving the language sweep really reaches `ru.runtimeStalled` and `zh-TW.mountLastReading`).
 - Independent real environment: 23/23 checks passed, now including a real-Chromium measurement of the rendered freshness line in both `en-US` and `ar`. Arabic reports `direction: rtl` with the reading stamp contiguous (`date.right === time.left === 1035`), where the shipped-before-fix line split it.
 - Build note: `npm run build` for `packages/cli` is red at this head on `src/serve/routes/session.ts` (`Cannot find name 'errorMessage'`). That file is byte-identical to `origin/main` and untouched by this PR; the value is exported from `../server/error-response.js` but not imported. The web-shell build and the three affected packages' tests are green, and the daemon used for the real-environment run was built from this PR's producer code (the rig asserts `probePathByPath` and `tickSampledAtMs` are present in the binary).
+
+## Ninth Round: The Issue Message Names a Fully Carried Reading (2026-12-13)
+
+This round merged `main` again — which brought #20290, the upstream fix for the missing error-text import — and re-ran an undirected plus adversarial audit over the whole diff. One new defect was found and fixed; three other candidates were investigated and rejected with measurements rather than reasoning.
+
+- **A fully carried alert was byte-identical to a live one in the issue message.** `buildDiskSpaceIssue` appended an age only when the inode figures were older than the byte figures. When a tick carried the _whole_ mount both stamps moved together, the differential stayed silent, and the message was identical to a live alert — although the comment above it declares that clients reading only this message must see the same age the copied diagnostics print. Measured against the real producer: a live critical and a six-hour-carried critical produced the same string. The message now appends `last real reading <iso>` whenever the primary mount's reading predates the latest attempt, in the same wording the card and the export use. The two clauses compose rather than shadow each other: a carried mount whose inodes are older than its own byte reading names both ages.
+- **Rejected: an epoch-zero "last reading" in the Runtime row.** Moving the stall classification above the unsampled return looked able to print `Stale (last reading 1970-01-01…)` for a monitor broken since boot. Measured against the real classifier it cannot reach that branch: an earlier `sampledAtMs === 0 && mounts.length === 0` return shadows the shape, and the row reads `Sampling…`.
+- **Rejected: a partial sample reading `Sampling…` indefinitely.** A permanently unresolvable target keeps the sentinel at 0, so the Runtime row stays on `Sampling…` while the card shows a real partial reading. An existing arm deliberately pins this ("must stay on Sampling… rather than claiming Healthy beside a retained critical issue"); the card and the copied text still carry the reading and its timestamp, so no information is lost.
+- **Rejected: an on-screen/export dedupe asymmetry.** The export drops the summary's disk row when a cached row is retained, while the on-screen list drops it behind the card. They differ only when the live level is `ok` and the same report still carries a disk row; the producer derives both from one snapshot, so that shape is not emittable.
+- **The inherited build break is gone.** `packages/cli/src/serve/routes/session.ts` now imports the error-text helper (#20290), so the full build and typecheck pass at this head with no temporary patch of any kind. The round-8 build note above describes that earlier head and is kept as history.
+
+### Round-9 validation counts
+
+- CLI: 138 tests across 7 files; Web Shell: 583 tests across 15 files; SDK public-surface: 35 tests; TS line-count ratchet: 9 tests.
+- Full `npm run build` and full `npm run typecheck` green with no source patch; Prettier, ESLint and oxlint clean on every changed file.
+- Production mutation matrix: 3/3 killed with byte-exact restoration — dropping the carried-age clause, a reverse control that makes it fire on a live tick too (`<` → `<=`), and shadowing the inode clause with the carried one (which also reds the round-8 inode-age arm).
+- Real Chromium on the bundled production component: 6/6 checks passed. The carried snapshot renders `data-disk-freshness="stalled"`, both the byte and inode age markers render, and the reading stamp stays contiguous in both locales (`ar`: `direction: rtl`, `date.right === time.left === 568`; `en`: `ltr`, `166`). This also confirms the merged upstream sidebar/i18n work did not disturb the disk card.
+- Independent real environment: 12/12 checks passed against the rebuilt daemon in a private user and mount namespace over three real tmpfs devices. Real byte exhaustion drove the workspace device to 9 MB free and raised critical; `POST /session` returned HTTP 200 under that pressure; replacing the monitored path with a self-referential symlink produced a genuine `ELOOP` probe failure that carried the whole mount, and the issue message then named `last real reading <the previous reading's ISO>` while differing from the live message; both recoveries returned to `ok`; and real OS inode exhaustion reached `ffree=0` with bytes still healthy. A negative control confirms the broken workspace's session rejection is `ELOOP` path validation rather than disk admission, so the non-blocking claim is carried by the byte-exhaustion arm alone.
 
 ## Open Questions
 

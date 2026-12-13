@@ -240,6 +240,99 @@ it('names the carried inode reading time in the issue message', async () => {
   monitor.dispose();
 });
 
+it('names the reading age when the whole alerting mount was carried', async () => {
+  // Both figures are carried together here, so the inode-vs-byte differential
+  // stays silent. Without an age the message is byte-identical to a live alert
+  // and a client that only reads it cannot tell a six-hour-old reading.
+  const T0 = 1_700_000_000_000;
+  const iso = new Date(T0).toISOString();
+
+  for (const arm of [
+    {
+      // Byte-critical, no inode data at all.
+      reading: () => statFsBytes(500 * MIB, 200 * GIB),
+      figures: '500 MB free of 200.0 GB',
+    },
+    {
+      // Inode-warning with healthy bytes: reason `inodes`, both stamps equal.
+      reading: () =>
+        statFsBytes(100 * GIB, 200 * GIB, { free: 20_000, total: 2_000_000 }),
+      figures: '20000 of 2000000 inodes free',
+    },
+  ]) {
+    let clock = T0;
+    let failing = false;
+    const monitor = createDiskSpaceMonitor({
+      autoStart: false,
+      now: () => clock,
+      getTargets: () => [{ path: '/vol', role: 'workspace' }],
+      stat: async () => ({ dev: 3 }),
+      statfs: async () => {
+        if (failing) throw Object.assign(new Error('EIO'), { code: 'EIO' });
+        return arm.reading();
+      },
+    });
+
+    const live = await monitor.refresh();
+    const liveMessage = buildDiskSpaceIssue(live)?.message ?? '';
+    expect(liveMessage).toContain(arm.figures);
+    // Control: a genuinely fresh tick carries no age clause at all.
+    expect(liveMessage).not.toContain('last real reading');
+
+    clock = T0 + 6 * 3600 * 1000;
+    failing = true;
+    const carried = await monitor.refresh();
+    expect(carried.mounts[0]?.sampledAtMs).toBe(T0);
+    expect(carried.mounts[0]?.inodesSampledAtMs).toBe(
+      live.mounts[0]?.inodesSampledAtMs,
+    );
+    const carriedMessage = buildDiskSpaceIssue(carried)?.message ?? '';
+    expect(carriedMessage).toContain(arm.figures);
+    expect(carriedMessage).toContain(`last real reading ${iso}`);
+    expect(carriedMessage).not.toBe(liveMessage);
+    monitor.dispose();
+  }
+
+  // The two clauses compose: a carried mount whose inode figures are older
+  // than its own byte reading must name both ages, not let one shadow the other.
+  const composed = buildDiskSpaceIssue({
+    enabled: true,
+    level: 'warning',
+    sampledAtMs: T0,
+    tickSampledAtMs: T0 + 6 * 3600 * 1000,
+    mounts: [
+      {
+        deviceKey: 'dev:3',
+        probePath: '/vol',
+        paths: ['/vol'],
+        roles: ['workspace'],
+        level: 'warning',
+        reason: 'inodes',
+        sampledAtMs: T0 + 3600 * 1000,
+        inodesSampledAtMs: T0,
+        freeBytes: 100 * GIB,
+        totalBytes: 200 * GIB,
+        freeRatio: 0.5,
+        freeInodes: 20_000,
+        totalInodes: 2_000_000,
+        freeInodeRatio: 0.01,
+        warnEnterBytes: 1,
+        warnExitBytes: 1,
+        critEnterBytes: 1,
+        critExitBytes: 1,
+        warnEnterInodes: 1,
+        warnExitInodes: 1,
+        critEnterInodes: 1,
+        critExitInodes: 1,
+      },
+    ],
+  })?.message;
+  expect(composed).toContain(`inodes last read ${iso}`);
+  expect(composed).toContain(
+    `last real reading ${new Date(T0 + 3600 * 1000).toISOString()}`,
+  );
+});
+
 it('keeps the probe name stable across a sibling stat failure and a carried tick', async () => {
   let failFirstStat = false;
   let failStatFs = false;

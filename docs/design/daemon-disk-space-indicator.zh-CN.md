@@ -2,7 +2,7 @@
 
 [English](daemon-disk-space-indicator.md) | [简体中文](daemon-disk-space-indicator.zh-CN.md)
 
-状态：已随 #19842 合入（2026-12-10）；合入后第 2–8 轮评审加固（2026-12-11 → 2026-12-13）。
+状态：已随 #19842 合入（2026-12-10）；合入后第 2–9 轮评审加固（2026-12-11 → 2026-12-13）。
 
 ## 问题
 
@@ -302,6 +302,24 @@
 - 生产变异矩阵：12/12 守卫全部击杀且字节级还原（阿语隔离、卡片 inode 标注、issue inode 年龄、Runtime 先分类、Runtime 携带最小值、携带探测名稳定、按拍哨兵、本拍全新鲜析取、停摆子句指向、夹具进入阈值，另含两条反向检验证明语言扫描确实覆盖 `ru.runtimeStalled` 与 `zh-TW.mountLastReading`）。
 - 独立真实环境：23/23 项通过，新增在真实 Chromium 中对 `en-US` 与 `ar` 两种语言渲染出的新鲜度行做实测。阿语为 `direction: rtl` 且读数时间戳连续（`date.right === time.left === 1035`），而修复前该行会被拆断。
 - 构建说明：本 head 上 `packages/cli` 的 `npm run build` 因 `src/serve/routes/session.ts`（`Cannot find name 'errorMessage'`）而红。该文件与 `origin/main` 逐字节相同且本 PR 未触碰；该值由 `../server/error-response.js` 导出但未被导入。web-shell 构建与三个受影响包的测试均绿，真实环境所用 daemon 由本 PR 的生产者代码构建（rig 断言产物中存在 `probePathByPath` 与 `tickSampledAtMs`）。
+
+## 第 9 轮：issue 文案点明被整体携带的读数（2026-12-13）
+
+本轮再次合并 `main`——带入了上游修复缺失错误文案导入的 #20290——并对整个 diff 重跑无方向与对抗审计。发现并修复一条新缺陷；另有三个候选项经实测后排除，而非靠推理。
+
+- **整体被携带的告警在 issue 文案中与实时告警逐字节相同。** `buildDiskSpaceIssue` 只在 inode 数值比字节数值更旧时追加年龄。当某一拍携带了**整个**挂载时，两个时间戳一起移动，差值判定保持沉默，文案与实时告警完全一致——尽管其上方注释声明「只读该消息的客户端必须看到与复制诊断相同的年龄」。用真实生产者实测：实时危急与携带六小时的危急产出同一字符串。现在只要主挂载的读数早于最近一次尝试，文案就追加 `last real reading <iso>`，用词与卡片和导出一致。两个从句是叠加而非互相遮蔽：被携带挂载的 inode 若比它自己的字节读数更旧，两个年龄都会点明。
+- **排除：Runtime 行出现 epoch-zero 的「最后读数」。** 把停摆分类移到未采样返回之前，看起来会对「自举以来一直坏」的监视器打印 `Stale (last reading 1970-01-01…)`。对真实分类器实测表明它到不了该分支：更早的 `sampledAtMs === 0 && mounts.length === 0` 返回遮蔽了这一形，该行显示 `Sampling…`。
+- **排除：部分采样长期显示 `Sampling…`。** 永久不可解析的目标会让哨兵停在 0，于是 Runtime 行一直是 `Sampling…`，而卡片显示真实的部分读数。既有用例刻意钉住这一行为（「必须停留在 Sampling…，而不是在保留的危急 issue 旁声称 Healthy」）；卡片与复制文本仍带读数及其时间戳，信息没有丢失。
+- **排除：屏上/导出去重不对称。** 导出在保留缓存行时丢弃 summary 的磁盘行，而屏上列表是把它丢在卡片之后。两者只在「实时级别为 ok 且同一报告仍带磁盘行」时不同；生产者从同一快照派生两者，因此该形不可发出。
+- **继承的构建断链已消失。** `packages/cli/src/serve/routes/session.ts` 现已导入错误文案 helper（#20290），因此本 head 上完整构建与类型检查在**没有任何临时补丁**的情况下通过。上面第 8 轮的构建说明描述的是那个更早的 head，作为历史保留。
+
+### 第 9 轮验证计数
+
+- CLI：7 文件合计 138 个用例；Web Shell：15 文件合计 583 个用例；SDK 公开类型围栏 35 个用例；TS 行数棘轮 9 个用例。
+- 完整 `npm run build` 与完整 `npm run typecheck` 全绿且未打任何源码补丁；每个改动文件的 Prettier、ESLint 与 oxlint 均干净。
+- 生产变异矩阵：3/3 全部击杀且字节级还原——删掉携带年龄从句、令其在实时拍也触发的反向对照（`<` → `<=`）、以及用携带从句遮蔽 inode 从句（后者同时打红第 8 轮的 inode 年龄用例）。
+- 真实 Chromium 加载打包后的生产组件：6/6 项通过。携带快照渲染出 `data-disk-freshness="stalled"`，字节与 inode 两个年龄标记都渲染，且两种语言下读数时间戳都连续（`ar`：`direction: rtl`、`date.right === time.left === 568`；`en`：`ltr`、`166`）。这同时确认合入的上游侧栏/i18n 改动没有扰动磁盘卡片。
+- 独立真实环境：在私有 user + mount 命名空间内、对重建后的 daemon 与三块真实 tmpfs 跑过 12/12 项。真实字节耗尽把工作区设备压到剩余 9 MB 并触发危急；该压力下 `POST /session` 返回 HTTP 200；把受监测路径替换为自指软链制造出真实 `ELOOP` 探测失败、整个挂载被携带，issue 文案随即点明 `last real reading <上次读数的 ISO>` 且与实时文案不同；两个方向都恢复到 `ok`；真实 OS inode 耗尽达到 `ffree=0` 而字节仍健康。一条负向对照确认坏工作区的会话拒绝属 `ELOOP` 路径校验而非磁盘准入，因此「非阻断」这一主张仅由字节耗尽那一臂承重。
 
 ## 开放问题
 
