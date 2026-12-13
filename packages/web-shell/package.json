@@ -121,6 +121,7 @@
     "@qwen-code/channel-email": "file:../channels/email",
     "@qwen-code/channel-github": "file:../channels/github",
     "@qwen-code/sdk": "file:../sdk-typescript",
+    "@qwen-code/sdk-protocol": "link:../sdk-protocol",
     "@tailwindcss/vite": "^4.3.2",
     "@types/browserify": "^12.0.40",
     "@types/node": "^22.0.0",
