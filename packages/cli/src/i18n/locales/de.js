@@ -2338,18 +2338,18 @@ export default {
   'Kept model as {{model}}': 'Modell als {{model}} beibehalten',
   'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
     'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]',
-  'Remove: /hooks remove {{target}}': 'Remove: /hooks remove {{target}}',
+  'Remove: /hooks remove {{target}}': 'Entfernen: /hooks remove {{target}}',
   'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
-    'Per-hook switches persist settings; they do not guarantee an immediate live-session change.',
-  'A target is required.': 'A target is required.',
+    'Pro-Hook-Schalter speichern Einstellungen; sie garantieren keine sofortige Änderung in der laufenden Sitzung.',
+  'A target is required.': 'Ein Ziel ist erforderlich.',
   'System hooks live in an administrator-owned settings file and cannot be removed here.':
-    'System hooks live in an administrator-owned settings file and cannot be removed here.',
+    'System-Hooks liegen in einer administrator-owned Einstellungsdatei und können hier nicht entfernt werden.',
   'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.':
-    'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.',
+    'Der vollständige Schlüssel passt zu mehreren Hook-Definitionen in diesem Bereich. Entferne über einen eindeutigen Hook-Namen oder bearbeite settings.json.',
   'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.':
-    'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.',
+    'Der vollständige Schlüssel passt zu unterschiedlichen Hook-Definitionen über Bereiche hinweg. Gib --scope user oder --scope workspace an oder entferne über einen eindeutigen Hook-Namen.',
   'Removed {{key}} from {{scope}} settings.':
-    'Removed {{key}} from {{scope}} settings.',
+    '{{key}} aus den {{scope}}-Einstellungen entfernt.',
   '"{{target}}" matches more than one hook: {{candidates}}':
     '"{{target}}" passt zu mehr als einem Hook: {{candidates}}',
   'No hook matches "{{target}}".': 'Kein Hook passt zu "{{target}}".',
@@ -2396,21 +2396,25 @@ export default {
   'All hooks are disabled by disableAllHooks.':
     'Alle Hooks sind durch disableAllHooks deaktiviert.',
   'Workspace is untrusted: its hooks are listed but do not run.':
-    'Workspace is untrusted: its hooks are listed but do not run.',
+    'Der Arbeitsbereich ist nicht vertrauenswürdig: seine Hooks werden aufgelistet, aber nicht ausgeführt.',
   'Already present in hooks.disabled in user settings: {{key}}.':
-    'Already present in hooks.disabled in user settings: {{key}}.',
+    'Bereits in hooks.disabled der Benutzereinstellungen vorhanden: {{key}}.',
   'No matching entry for {{key}} was found in hooks.disabled in user settings.':
-    'No matching entry for {{key}} was found in hooks.disabled in user settings.',
+    'Kein passender Eintrag für {{key}} in hooks.disabled der Benutzereinstellungen gefunden.',
   'All hooks are still disabled by disableAllHooks: true.':
-    'All hooks are still disabled by disableAllHooks: true.',
+    'Alle Hooks sind weiterhin durch disableAllHooks: true deaktiviert.',
   'Failed to toggle hook: {{error}}':
     'Hook konnte nicht umgeschaltet werden: {{error}}',
   'disabled (hooks.disabled)': 'deaktiviert (hooks.disabled)',
-  'disabled (enabled: false)': 'disabled (enabled: false)',
+  'disabled (enabled: false)': 'deaktiviert (enabled: false)',
+  'Project hook settings are not available in this session.':
+    'Projekt-Hook-Einstellungen sind in dieser Sitzung nicht verfügbar.',
+  'This hook is disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    'Dieser Hook ist durch "enabled": false in der Erweiterungsdefinition deaktiviert; bearbeite die Hook-Datei der Erweiterung, um ihn wieder zu aktivieren.',
   'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
-    'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
+    'Dieser Hook ist durch "enabled": false in seiner Definition deaktiviert; bearbeite settings.json, um ihn wieder zu aktivieren.',
   'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
-    'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
+    'Weiterhin deaktiviert durch "enabled": false in seiner Definition; bearbeite settings.json, um ihn wieder zu aktivieren.',
   'Space or d to toggle · Enter to select · Esc to go back':
     'Leertaste oder d zum Umschalten · Enter zum Auswählen · Esc zum Zurückgehen',
   'Health:': 'Zustand:',

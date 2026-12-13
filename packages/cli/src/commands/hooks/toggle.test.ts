@@ -444,6 +444,32 @@ describe('qwen hooks disable/enable', () => {
     expect(state.out.filter((line) => line.includes(key))).toHaveLength(1);
   });
 
+  it('disable --broken --scope workspace writes only the workspace broken key', () => {
+    const userBroken = commandHook('/Deps/dev/user-no-tool');
+    const wsBroken = commandHook('/Deps/dev/ws-no-tool');
+    fixture.writeUser({ hooks: hookBlock('PreToolUse', [userBroken]) });
+    fixture.writeWorkspace({ hooks: hookBlock('PreToolUse', [wsBroken]) });
+    handleDisable({ broken: true, scope: 'workspace' });
+    const wsKey = keyOf('/Deps/dev/ws-no-tool');
+    expect(disabledOf(fixture.readWorkspace())).toEqual([wsKey]);
+    // The user broken hook must NOT leak into the workspace list (where it
+    // would disable nothing) nor into the user list.
+    expect(disabledOf(fixture.readUser())).toBeUndefined();
+    expect(state.out.join('\n')).toContain('Disabled 1 broken hook(s)');
+  });
+
+  it('disable --broken --scope workspace refuses when only user hooks are broken', () => {
+    const userBroken = commandHook('/Deps/dev/user-no-tool');
+    fixture.writeUser({ hooks: hookBlock('PreToolUse', [userBroken]) });
+    fixture.writeWorkspace({});
+    const before = fixture.readWorkspace();
+    expect(() => handleDisable({ broken: true, scope: 'workspace' })).toThrow(
+      'exit:1',
+    );
+    expect(state.err.join('\n')).toContain('use --scope user');
+    expect(fixture.readWorkspace()).toEqual(before);
+  });
+
   it('reports untrusted workspace rather than scope override on disable --all --scope workspace', () => {
     state.trusted = false;
     handleDisable({ all: true, scope: 'workspace' });

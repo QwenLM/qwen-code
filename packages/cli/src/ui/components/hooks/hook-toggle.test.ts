@@ -522,6 +522,26 @@ describe('toggleHookFromDialog', () => {
     expect(second).not.toContain('Hook enabled');
   });
 
+  it('does not point extension hooks at settings.json for an enabled: false notice', async () => {
+    const offKey = computeHookKey(
+      commandHook('echo ext-off') as unknown as HookConfig,
+      'PreToolUse',
+      undefined,
+    );
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const notice = await toggleHookFromDialog(undefined, settings, {
+      key: offKey,
+      source: HooksConfigSource.Extensions,
+      configDisabled: true,
+    });
+    expect(notice).toContain('"enabled": false');
+    expect(notice).not.toContain('settings.json');
+    expect(notice).toContain('extension');
+  });
+
   it('protects shared active-extension name aliases even when disableAllHooks removes HookSystem', async () => {
     const userHook = commandHook('echo user-shared', {
       name: 'shared-ext-name',

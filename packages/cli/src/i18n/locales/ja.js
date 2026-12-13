@@ -2192,18 +2192,18 @@ export default {
   'Kept model as {{model}}': 'モデルは {{model}} のままです',
   'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
     'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]',
-  'Remove: /hooks remove {{target}}': 'Remove: /hooks remove {{target}}',
+  'Remove: /hooks remove {{target}}': '削除: /hooks remove {{target}}',
   'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
-    'Per-hook switches persist settings; they do not guarantee an immediate live-session change.',
-  'A target is required.': 'A target is required.',
+    'フック単位のスイッチは設定を保存します。実行中のセッションへの即時反映は保証しません。',
+  'A target is required.': 'ターゲットが必要です。',
   'System hooks live in an administrator-owned settings file and cannot be removed here.':
-    'System hooks live in an administrator-owned settings file and cannot be removed here.',
+    'システムフックは管理者所有の設定ファイルにあり、ここでは削除できません。',
   'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.':
-    'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.',
+    '完全なキーがこのスコープ内の複数のフック定義に一致します。一意なフック名で削除するか settings.json を編集してください。',
   'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.':
-    'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.',
+    '完全なキーがスコープ間で異なるフック定義に一致します。--scope user または --scope workspace を指定するか、一意なフック名で削除してください。',
   'Removed {{key}} from {{scope}} settings.':
-    'Removed {{key}} from {{scope}} settings.',
+    '{{scope}} 設定から {{key}} を削除しました。',
   '"{{target}}" matches more than one hook: {{candidates}}':
     '"{{target}}" は複数のフックに一致します: {{candidates}}',
   'No hook matches "{{target}}".':
@@ -2250,21 +2250,25 @@ export default {
   'All hooks are disabled by disableAllHooks.':
     'disableAllHooks により、すべてのフックが無効になっています。',
   'Workspace is untrusted: its hooks are listed but do not run.':
-    'Workspace is untrusted: its hooks are listed but do not run.',
+    'ワークスペースは信頼されていません: そのフックは一覧表示されますが実行されません。',
   'Already present in hooks.disabled in user settings: {{key}}.':
-    'Already present in hooks.disabled in user settings: {{key}}.',
+    'ユーザー設定の hooks.disabled に既に存在します: {{key}}。',
   'No matching entry for {{key}} was found in hooks.disabled in user settings.':
-    'No matching entry for {{key}} was found in hooks.disabled in user settings.',
+    'ユーザー設定の hooks.disabled に {{key}} の一致するエントリが見つかりません。',
   'All hooks are still disabled by disableAllHooks: true.':
-    'All hooks are still disabled by disableAllHooks: true.',
+    'すべてのフックは依然 disableAllHooks: true により無効です。',
   'Failed to toggle hook: {{error}}':
     'フックの切り替えに失敗しました: {{error}}',
   'disabled (hooks.disabled)': '無効（hooks.disabled）',
-  'disabled (enabled: false)': 'disabled (enabled: false)',
+  'disabled (enabled: false)': '無効 (enabled: false)',
+  'Project hook settings are not available in this session.':
+    'プロジェクトのフック設定はこのセッションでは利用できません。',
+  'This hook is disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    'このフックは拡張定義内の "enabled": false により無効です。再有効化するには拡張のフックファイルを編集してください。',
   'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
-    'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
+    'このフックは定義内の "enabled": false により無効です。再有効化するには settings.json を編集してください。',
   'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
-    'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
+    '定義内の "enabled": false により依然無効です。再有効化するには settings.json を編集してください。',
   'Space or d to toggle · Enter to select · Esc to go back':
     'Space または d で切り替え · Enter で選択 · Esc で戻る',
   'Health:': '状態:',

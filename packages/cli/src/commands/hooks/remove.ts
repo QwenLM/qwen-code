@@ -54,6 +54,20 @@ export function handleRemove(argv: RemoveArgs): void {
           candidate.scope === SettingScope.Workspace),
     );
     if (!writable) {
+      // A writable row sharing the key but with a different definition is
+      // still removable via --scope; point at it instead of claiming the key
+      // is administrator-only.
+      const sameKeyWritable = pool.find(
+        (candidate) =>
+          candidate.key === hook.key &&
+          (candidate.scope === SettingScope.User ||
+            candidate.scope === SettingScope.Workspace),
+      );
+      if (sameKeyWritable !== undefined) {
+        failWith(
+          'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.',
+        );
+      }
       failWith(
         'system hooks live in an administrator-owned settings file and cannot be removed here.',
       );

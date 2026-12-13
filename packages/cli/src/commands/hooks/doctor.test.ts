@@ -202,7 +202,10 @@ describe('qwen hooks doctor', () => {
       .trim();
     const bin = path.join(fixture.root, 'bin');
     fs.mkdirSync(bin);
-    const command = 'qwen ' + suggestion.slice('disable: '.length);
+    // Paste exactly what doctor printed: the suggestion already carries the
+    // executable token, so prepending another 'qwen' would test a doubled
+    // command no code path emits.
+    const command = suggestion.slice('disable: '.length);
     if (process.platform === 'win32') {
       expect(command).toContain(marker);
       expect(fs.existsSync(marker)).toBe(false);
@@ -218,7 +221,6 @@ describe('qwen hooks doctor', () => {
     });
     const args = fs.readFileSync(capture, 'utf8').trimEnd().split('\n');
     expect(args).toEqual([
-      'qwen',
       'hooks',
       'disable',
       expect.stringContaining(':Bash $(touch '),
@@ -255,11 +257,11 @@ describe('qwen hooks doctor', () => {
         '#!/bin/sh\nprintf "%s\\n" "$@" > "$CAPTURE_FILE"\n',
         { mode: 0o755 },
       );
-      execFileSync('/bin/bash', ['-c', 'qwen ' + command], {
+      execFileSync('/bin/bash', ['-c', command], {
         env: { ...process.env, PATH: bin, CAPTURE_FILE: capture },
       });
       expect(fs.readFileSync(capture, 'utf8')).toEqual(
-        ['qwen', 'hooks', 'disable', key].join('\n') + '\n',
+        ['hooks', 'disable', key].join('\n') + '\n',
       );
     },
   );
@@ -308,11 +310,11 @@ describe('qwen hooks doctor', () => {
         '#!/bin/sh\nprintf "%s\\n" "$@" > "$CAPTURE_FILE"\n',
         { mode: 0o755 },
       );
-      execFileSync('/bin/bash', ['-c', 'qwen ' + command], {
+      execFileSync('/bin/bash', ['-c', command], {
         env: { ...process.env, PATH: bin, CAPTURE_FILE: capture },
       });
       expect(fs.readFileSync(capture, 'utf8')).toEqual(
-        ['qwen', 'hooks', 'disable', key].join('\n') + '\n',
+        ['hooks', 'disable', key].join('\n') + '\n',
       );
     },
   );
@@ -358,6 +360,29 @@ describe('qwen hooks doctor', () => {
     expect(output).toContain('settings.json');
     expect(output).not.toContain('\u009b');
     expect(output).not.toContain('disable: qwen hooks disable');
+  });
+
+  it('falls back to a unique pasteable name for the disable suggestion on cmd', () => {
+    vi.mocked(getShellConfiguration).mockReturnValue({
+      executable: 'cmd.exe',
+      argsPrefix: ['/d', '/s', '/c'],
+      shell: 'cmd',
+    });
+    const matcher = 'Bash%X%';
+    fixture.writeUser({
+      hooks: hookBlock(
+        'PreToolUse',
+        [commandHook('/Users/dev/no-tool', { name: 'my-tool' })],
+        matcher,
+      ),
+    });
+    handleDoctor({ json: true });
+    const report = JSON.parse(state.out[0]!);
+    // The key embeds a cmd-refused matcher, but the unique name still resolves
+    // (cmd quotes the name argument).
+    expect(report.findings[0].disableCommand).toBe(
+      'qwen hooks disable "my-tool"',
+    );
   });
 
   it('reports a healthy configuration', () => {

@@ -252,4 +252,18 @@ describe('qwen hooks list', () => {
     handleList({ broken: true });
     expect(state.out).toEqual(['No broken or warning hooks found.']);
   });
+
+  it('still prints the untrusted footnote for an empty --broken result', () => {
+    state.workspaceTrusted = false;
+    fixture.writeUser({});
+    fixture.writeWorkspace({
+      hooks: hookBlock('Stop', [commandHook('echo ok')]),
+    });
+    handleList({ broken: true });
+    const output = state.out.join('\n');
+    expect(output).toContain('No broken or warning hooks found.');
+    expect(output).toContain(
+      'Workspace is untrusted: its hooks are listed but do not run.',
+    );
+  });
 });

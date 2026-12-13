@@ -3010,18 +3010,18 @@ export default {
     '(حاول النموذج استدعاء {{tool}} بدلاً من الإجابة مباشرة. جرّب إعادة الصياغة أو اطرح السؤال في المحادثة الرئيسية.)',
   'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
     'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]',
-  'Remove: /hooks remove {{target}}': 'Remove: /hooks remove {{target}}',
+  'Remove: /hooks remove {{target}}': 'إزالة: /hooks remove {{target}}',
   'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
-    'Per-hook switches persist settings; they do not guarantee an immediate live-session change.',
-  'A target is required.': 'A target is required.',
+    'مفاتيح كل hook تحفظ الإعدادات؛ ولا تضمن تغييرًا فوريًا في الجلسة النشطة.',
+  'A target is required.': 'مطلوب هدف.',
   'System hooks live in an administrator-owned settings file and cannot be removed here.':
-    'System hooks live in an administrator-owned settings file and cannot be removed here.',
+    'توجد hooks النظام في ملف إعدادات مملوك للمسؤول ولا يمكن إزالتها هنا.',
   'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.':
-    'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.',
+    'المفتاح الكامل يطابق عدة تعريفات hook في هذا النطاق. أزل باسم hook فريد أو عدّل settings.json.',
   'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.':
-    'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.',
+    'المفتاح الكامل يطابق تعريفات hook مختلفة عبر النطاقات. حدد --scope user أو --scope workspace، أو أزل باسم hook فريد.',
   'Removed {{key}} from {{scope}} settings.':
-    'Removed {{key}} from {{scope}} settings.',
+    'تمت إزالة {{key}} من إعدادات {{scope}}.',
   '"{{target}}" matches more than one hook: {{candidates}}':
     '"{{target}}" يطابق أكثر من خطاف: {{candidates}}',
   'No hook matches "{{target}}".': 'لا يوجد خطاف يطابق "{{target}}".',
@@ -3066,20 +3066,24 @@ export default {
   'All hooks are disabled by disableAllHooks.':
     'يتم تعطيل جميع الخطافات بواسطة disableAllHooks.',
   'Workspace is untrusted: its hooks are listed but do not run.':
-    'Workspace is untrusted: its hooks are listed but do not run.',
+    'مساحة العمل غير موثوقة: يتم سرد hooks الخاصة بها لكنها لا تعمل.',
   'Already present in hooks.disabled in user settings: {{key}}.':
-    'Already present in hooks.disabled in user settings: {{key}}.',
+    'موجود بالفعل في hooks.disabled بإعدادات المستخدم: {{key}}.',
   'No matching entry for {{key}} was found in hooks.disabled in user settings.':
-    'No matching entry for {{key}} was found in hooks.disabled in user settings.',
+    'لم يتم العثور على إدخال مطابق لـ {{key}} في hooks.disabled بإعدادات المستخدم.',
   'All hooks are still disabled by disableAllHooks: true.':
-    'All hooks are still disabled by disableAllHooks: true.',
+    'لا تزال جميع hooks معطلة بواسطة disableAllHooks: true.',
   'Failed to toggle hook: {{error}}': 'فشل تبديل الخطاف: {{error}}',
   'disabled (hooks.disabled)': 'معطل (hooks.disabled)',
-  'disabled (enabled: false)': 'disabled (enabled: false)',
+  'disabled (enabled: false)': 'معطل (enabled: false)',
+  'Project hook settings are not available in this session.':
+    'إعدادات hooks المشروع غير متاحة في هذه الجلسة.',
+  'This hook is disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    'هذا hook معطل بواسطة "enabled": false في تعريف الإضافة؛ عدّل ملف hooks الخاص بالإضافة لإعادة تمكينه.',
   'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
-    'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
+    'هذا hook معطل بواسطة "enabled": false في تعريفه؛ عدّل settings.json لإعادة تمكينه.',
   'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
-    'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
+    'لا يزال معطلاً بواسطة "enabled": false في تعريفه؛ عدّل settings.json لإعادة تمكينه.',
   'Space or d to toggle · Enter to select · Esc to go back':
     'مسافة أو d للتبديل · Enter للاختيار · Esc للرجوع',
   'Press Space or d to toggle this hook.': 'اضغط مسافة أو d لتبديل هذا الخطاف.',

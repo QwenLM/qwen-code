@@ -915,4 +915,31 @@ describe('hook management with real settings files', () => {
     expect(matched?.key).toBe(key2);
     expect(matched?.key).not.toBe(key1);
   });
+
+  it('persists a key for a truthy non-string matcher that matches the registry coercion', () => {
+    const guard = commandHook('echo guard');
+    fixture.writeUser({
+      hooks: {
+        PreToolUse: [{ matcher: ['Bash'], hooks: [guard] }, { hooks: [guard] }],
+      },
+    });
+    const settings = loadSettings(fixture.workspace, {
+      workspaceTrusted: true,
+    });
+    const managed = collectManagedHooks(settings).hooks;
+    expect(managed).toHaveLength(2);
+    const arrayRow = managed.find(
+      (hook) =>
+        hook.key ===
+        computeHookKey(guard as unknown as HookConfig, 'PreToolUse', 'Bash'),
+    );
+    const bareRow = managed.find(
+      (hook) =>
+        hook.key ===
+        computeHookKey(guard as unknown as HookConfig, 'PreToolUse', undefined),
+    );
+    expect(arrayRow).toBeDefined();
+    expect(bareRow).toBeDefined();
+    expect(arrayRow!.key).not.toBe(bareRow!.key);
+  });
 });

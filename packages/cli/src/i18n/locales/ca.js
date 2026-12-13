@@ -2859,18 +2859,18 @@ export default {
   'Kept model as {{model}}': 'Model mantingut com a {{model}}',
   'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
     'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]',
-  'Remove: /hooks remove {{target}}': 'Remove: /hooks remove {{target}}',
+  'Remove: /hooks remove {{target}}': 'Elimina: /hooks remove {{target}}',
   'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
-    'Per-hook switches persist settings; they do not guarantee an immediate live-session change.',
-  'A target is required.': 'A target is required.',
+    'Els commutadors per hook deseu la configuració; no garanteixen un canvi immediat en la sessió activa.',
+  'A target is required.': 'Cal un objectiu.',
   'System hooks live in an administrator-owned settings file and cannot be removed here.':
-    'System hooks live in an administrator-owned settings file and cannot be removed here.',
+    "Els hooks de sistema viuen en un fitxer de configuració propietat de l'administrador i no es poden eliminar aquí.",
   'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.':
-    'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.',
+    'La clau completa coincideix amb diverses definicions de hook en aquest àmbit. Elimina per un nom de hook únic o edita settings.json.',
   'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.':
-    'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.',
+    'La clau completa coincideix amb definicions de hook diferents entre àmbits. Especifica --scope user o --scope workspace, o elimina per un nom de hook únic.',
   'Removed {{key}} from {{scope}} settings.':
-    'Removed {{key}} from {{scope}} settings.',
+    "S'ha eliminat {{key}} de la configuració de {{scope}}.",
   '"{{target}}" matches more than one hook: {{candidates}}':
     '"{{target}}" coincideix amb més d\'un hook: {{candidates}}',
   'No hook matches "{{target}}".': 'Cap hook coincideix amb "{{target}}".',
@@ -2916,21 +2916,25 @@ export default {
   'All hooks are disabled by disableAllHooks.':
     'Tots els hooks estan desactivats per disableAllHooks.',
   'Workspace is untrusted: its hooks are listed but do not run.':
-    'Workspace is untrusted: its hooks are listed but do not run.',
+    "L'espai de treball no és de confiança: els seus hooks es llisten però no s'executen.",
   'Already present in hooks.disabled in user settings: {{key}}.':
-    'Already present in hooks.disabled in user settings: {{key}}.',
+    "Ja present a hooks.disabled de la configuració d'usuari: {{key}}.",
   'No matching entry for {{key}} was found in hooks.disabled in user settings.':
-    'No matching entry for {{key}} was found in hooks.disabled in user settings.',
+    "No s'ha trobat cap entrada per a {{key}} a hooks.disabled de la configuració d'usuari.",
   'All hooks are still disabled by disableAllHooks: true.':
-    'All hooks are still disabled by disableAllHooks: true.',
+    'Tots els hooks continuen desactivats per disableAllHooks: true.',
   'Failed to toggle hook: {{error}}':
     "No s'ha pogut commutar el hook: {{error}}",
   'disabled (hooks.disabled)': 'desactivat (hooks.disabled)',
-  'disabled (enabled: false)': 'disabled (enabled: false)',
+  'disabled (enabled: false)': 'desactivat (enabled: false)',
+  'Project hook settings are not available in this session.':
+    'La configuració de hooks del projecte no està disponible en aquesta sessió.',
+  'This hook is disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    'Aquest hook està desactivat per "enabled": false a la definició de l\'extensió; edita el fitxer de hooks de l\'extensió per reactivar-lo.',
   'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
-    'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
+    'Aquest hook està desactivat per "enabled": false a la seva definició; edita settings.json per reactivar-lo.',
   'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
-    'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
+    'Continu desactivat per "enabled": false a la seva definició; edita settings.json per reactivar-lo.',
   'Space or d to toggle · Enter to select · Esc to go back':
     'Espai o d per commutar · Retorn per seleccionar · Esc per tornar',
   'Health:': 'Estat:',

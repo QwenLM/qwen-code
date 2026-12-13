@@ -123,7 +123,13 @@ export function HookConfigDetailStep({
           <Box width={labelWidth}>
             <Text color={theme.text.secondary}>{t('Health:')}</Text>
           </Box>
-          <Text color={theme.status.error}>
+          <Text
+            color={
+              hookConfig.health.status === 'warning'
+                ? theme.status.warning
+                : theme.status.error
+            }
+          >
             {`[${hookConfig.health.status}] ${hookConfig.health.message ?? ''}`}
           </Text>
         </Box>

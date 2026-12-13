@@ -46,6 +46,17 @@ export function handleList(argv: ListArgs): void {
         ? 'No broken or warning hooks found.'
         : 'No hooks configured in settings.',
     );
+    // The footnotes describe the whole configuration, not the filtered rows,
+    // so an empty --broken result in an untrusted folder must still say the
+    // repository hooks do not run (the JSON branch always does).
+    if (disableAllHooks) {
+      writeStdoutLine('All hooks are disabled by disableAllHooks.');
+    }
+    if (!trusted) {
+      writeStdoutLine(
+        'Workspace is untrusted: its hooks are listed but do not run.',
+      );
+    }
     return;
   }
 

@@ -74,6 +74,15 @@ export async function reloadHooksFromSettings(
       'Settings could not be read; the previous hooks are still active.',
     );
   }
+  // The system files are reloaded on their own: a user usually cannot repair
+  // an administrator's file, so a broken one must not block the user's own
+  // edits. On failure their previous snapshot stays in effect.
+  const systemScopes = [SettingScope.System, SettingScope.SystemDefaults];
+  const systemReloaded = settings.reloadScopesFromDiskAtomically(systemScopes);
+  // Read the all-hooks switch only after every scope — including the
+  // administrator's system overrides — has been re-read, so an operator's
+  // disableAllHooks change is applied and visible to the drift check instead
+  // of being masked by the pre-reload merged value.
   const nextAllDisabled = settings.merged.disableAllHooks === true;
 
   // Without an active HookSystem, keeping or re-saving disableAllHooks: true
@@ -89,11 +98,6 @@ export async function reloadHooksFromSettings(
     return new Error(NO_ACTIVE_HOOK_SYSTEM);
   }
 
-  // The system files are reloaded on their own: a user usually cannot repair
-  // an administrator's file, so a broken one must not block the user's own
-  // edits. On failure their previous snapshot stays in effect.
-  const systemScopes = [SettingScope.System, SettingScope.SystemDefaults];
-  const systemReloaded = settings.reloadScopesFromDiskAtomically(systemScopes);
   const resolvedHooks = resolveHookSettingsForConfig(
     settings.merged.hooks,
     {

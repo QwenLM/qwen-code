@@ -167,6 +167,22 @@ describe('qwen hooks remove', () => {
     expect(state.out.join('\n')).toContain('user settings');
   });
 
+  it('points at --scope user when a system key also names a different writable user definition', () => {
+    const key = keyOf('echo same');
+    fixture.writeSystem({
+      hooks: hookBlock('Stop', [commandHook('echo same', { timeout: 10 })]),
+    });
+    fixture.writeUser({
+      hooks: hookBlock('Stop', [commandHook('echo same', { timeout: 20 })]),
+    });
+    const userBefore = fixture.readUser();
+    expect(() => handleRemove({ target: key })).toThrow('exit:1');
+    const err = state.err.join('\n');
+    expect(err).toContain('--scope user');
+    expect(err).not.toContain('administrator-owned');
+    expect(fixture.readUser()).toEqual(userBefore);
+  });
+
   it('clears deleted identities only when no matching definition remains', () => {
     const key = keyOf('echo removed');
     fixture.writeUser({

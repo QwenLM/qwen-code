@@ -3134,6 +3134,10 @@ export default {
   'Failed to toggle hook: {{error}}': 'Failed to toggle hook: {{error}}',
   'disabled (hooks.disabled)': 'disabled (hooks.disabled)',
   'disabled (enabled: false)': 'disabled (enabled: false)',
+  'Project hook settings are not available in this session.':
+    'Project hook settings are not available in this session.',
+  'This hook is disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    'This hook is disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.',
   'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
     'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
   'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':

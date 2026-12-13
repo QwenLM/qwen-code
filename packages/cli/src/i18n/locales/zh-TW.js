@@ -2741,12 +2741,12 @@ export default {
     '用法：/hooks [list | doctor | disable <目標|--broken|--all> | enable <目標|--all> | remove <目標> [--scope <範圍>]]',
   'Remove: /hooks remove {{target}}': '刪除：/hooks remove {{target}}',
   'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
-    'Per-hook switches persist settings; they do not guarantee an immediate live-session change.',
+    '單一 hook 開關會持久化設定；不保證立即變更執行中的工作階段。',
   'A target is required.': '需要指定目標。',
   'System hooks live in an administrator-owned settings file and cannot be removed here.':
     '系統 Hook 位於管理員擁有的設定檔中，無法在此處刪除。',
   'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.':
-    'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.',
+    '完整金鑰在此範圍內符合多個 hook 定義。請以唯一 hook 名稱刪除，或編輯 settings.json。',
   'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.':
     '此完整 key 在不同作用域中比對到不同的 Hook 定義。請指定 --scope user 或 --scope workspace，或使用唯一名稱刪除。',
   'Removed {{key}} from {{scope}} settings.':
@@ -2803,6 +2803,10 @@ export default {
   'Failed to toggle hook: {{error}}': '切換 Hook 失敗：{{error}}',
   'disabled (hooks.disabled)': '已停用（hooks.disabled）',
   'disabled (enabled: false)': '已停用（enabled: false）',
+  'Project hook settings are not available in this session.':
+    '本工作階段無法使用專案 hook 設定。',
+  'This hook is disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    '此 hook 因其擴充定義中的 "enabled": false 而停用；請編輯擴充的 hooks 檔案以重新啟用。',
   'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
     '此 Hook 在定義中設定了 "enabled": false；請編輯 settings.json 以重新啟用。',
   'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':

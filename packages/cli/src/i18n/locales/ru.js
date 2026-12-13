@@ -3106,18 +3106,18 @@ export default {
     '(Модель попыталась вызвать {{tool}} вместо прямого ответа. Переформулируйте вопрос или задайте его в основном разговоре.)',
   'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
     'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]',
-  'Remove: /hooks remove {{target}}': 'Remove: /hooks remove {{target}}',
+  'Remove: /hooks remove {{target}}': 'Удалить: /hooks remove {{target}}',
   'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
-    'Per-hook switches persist settings; they do not guarantee an immediate live-session change.',
-  'A target is required.': 'A target is required.',
+    'Переключатели отдельных хуков сохраняют настройки; они не гарантируют немедленного изменения в активной сессии.',
+  'A target is required.': 'Требуется цель.',
   'System hooks live in an administrator-owned settings file and cannot be removed here.':
-    'System hooks live in an administrator-owned settings file and cannot be removed here.',
+    'Системные хуки находятся в файле настроек, принадлежащем администратору, и не могут быть удалены здесь.',
   'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.':
-    'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.',
+    'Полный ключ соответствует нескольким определениям хуков в этой области. Удалите по уникальному имени хука или отредактируйте settings.json.',
   'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.':
-    'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.',
+    'Полный ключ соответствует разным определениям хуков в разных областях. Укажите --scope user или --scope workspace либо удалите по уникальному имени хука.',
   'Removed {{key}} from {{scope}} settings.':
-    'Removed {{key}} from {{scope}} settings.',
+    '{{key}} удалён из настроек {{scope}}.',
   '"{{target}}" matches more than one hook: {{candidates}}':
     '"{{target}}" соответствует нескольким хукам: {{candidates}}',
   'No hook matches "{{target}}".': 'Ни один хук не соответствует "{{target}}".',
@@ -3163,20 +3163,24 @@ export default {
   'All hooks are disabled by disableAllHooks.':
     'Все хуки отключены переключателем disableAllHooks.',
   'Workspace is untrusted: its hooks are listed but do not run.':
-    'Workspace is untrusted: its hooks are listed but do not run.',
+    'Рабочая область не доверенная: её хуки перечислены, но не выполняются.',
   'Already present in hooks.disabled in user settings: {{key}}.':
-    'Already present in hooks.disabled in user settings: {{key}}.',
+    'Уже присутствует в hooks.disabled пользовательских настроек: {{key}}.',
   'No matching entry for {{key}} was found in hooks.disabled in user settings.':
-    'No matching entry for {{key}} was found in hooks.disabled in user settings.',
+    'Подходящая запись для {{key}} не найдена в hooks.disabled пользовательских настроек.',
   'All hooks are still disabled by disableAllHooks: true.':
-    'All hooks are still disabled by disableAllHooks: true.',
+    'Все хуки по-прежнему отключены через disableAllHooks: true.',
   'Failed to toggle hook: {{error}}': 'Не удалось переключить хук: {{error}}',
   'disabled (hooks.disabled)': 'отключено (hooks.disabled)',
-  'disabled (enabled: false)': 'disabled (enabled: false)',
+  'disabled (enabled: false)': 'отключено (enabled: false)',
+  'Project hook settings are not available in this session.':
+    'Настройки хуков проекта недоступны в этой сессии.',
+  'This hook is disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    'Этот хук отключён через "enabled": false в определении расширения; отредактируйте файл хуков расширения, чтобы включить его снова.',
   'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
-    'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
+    'Этот хук отключён через "enabled": false в своём определении; отредактируйте settings.json, чтобы включить его снова.',
   'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
-    'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
+    'По-прежнему отключён через "enabled": false в своём определении; отредактируйте settings.json, чтобы включить его снова.',
   'Space or d to toggle · Enter to select · Esc to go back':
     'Пробел или d — переключить · Enter — выбрать · Esc — назад',
   'Press Space or d to toggle this hook.':

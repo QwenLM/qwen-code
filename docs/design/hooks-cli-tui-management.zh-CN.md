@@ -161,11 +161,13 @@ spawn 进程，也绝不发请求。
 
 对 command hook，core 检查命令文本，并在 exec 形式下检查参数：
 
-1. 非 darwin 平台上，独立的 macOS 风格路径（`/Users/…` 或
+1. 非 darwin 平台上，处于**被探测位置**——命令头、`env` 解包后的可执行文件、
+   或已识别解释器的脚本参数——的 macOS 风格路径（`/Users/…` 或
    `*.app/Contents/…`）：`broken` / `platform_path_mismatch`，无论该路径是否存在。
    匹配锚定在命令/参数边界，不把 Windows `C:/Users/...` 或 WSL
-   `/mnt/c/Users/...` 误判为 macOS。这一步优先检查，因为后续存在性探测只会看到
-   该错误的症状。
+   `/mnt/c/Users/...` 误判为 macOS。仅作为非解释器参数携带的 macOS 路径
+   （如 `cat /Users/alice/notes.txt`）不被探测，保持 `ok`。这一步优先检查，
+   因为后续存在性探测只会看到该错误的症状。
 2. exec 形式（`args` 是数组）：绝对路径的 `command` 不存在为
    `broken` / `missing_executable`。对解释器，跳过识别出的选项及其操作数后，
    首个非选项参数若为缺失的绝对路径，判为 `broken` / `missing_script`；

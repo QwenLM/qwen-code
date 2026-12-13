@@ -176,6 +176,37 @@ describe('/hooks management subcommands', () => {
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
+  it('refuses a workspace remove when the session forbids workspace settings writes', async () => {
+    const command = commandHook('echo workspace owned');
+    const key = computeHookKey(
+      command as unknown as HookConfig,
+      'Stop',
+      undefined,
+    );
+    fixture.writeWorkspace({ hooks: hookBlock('Stop', [command]) });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const ctx = createMockCommandContext();
+    ctx.services.settings = settings;
+    ctx.executionPolicy = {
+      allowSessionReset: true,
+      allowWorkspaceSettingsWrite: false,
+      persistModelSelection: true,
+      blockedBuiltinCommandNames: [],
+    };
+    const before = fixture.readWorkspace();
+    const request = parseHooksManagementRequest(
+      `remove ${JSON.stringify(key)} --scope workspace`,
+    );
+    const result = await runHooksManagementSubcommand(ctx, request!, reload);
+    expect(result).toMatchObject({ type: 'message', messageType: 'error' });
+    expect((result as { content: string }).content).toContain('not available');
+    expect(fixture.readWorkspace()).toEqual(before);
+    expect(reload).not.toHaveBeenCalled();
+  });
+
   it('requires a scope for distinct same-key definitions across scopes', async () => {
     fixture.writeUser({
       hooks: hookBlock('Stop', [

@@ -84,12 +84,17 @@ describe('inspectHookHealth', () => {
     ).toBe('missing_script');
   });
 
-  it('probes the script for an absolute interpreter path', () => {
-    const script = path.join(directory, 'absent.sh');
-    expect(inspectHookHealth(command(`/usr/bin/bash ${script}`)).code).toBe(
-      'missing_script',
-    );
-  });
+  // win32 path.isAbsolute('/usr/bin/bash') is true and the joined script path
+  // is a drive path, so the POSIX interpreter/script semantics cannot hold there.
+  it.skipIf(process.platform === 'win32')(
+    'probes the script for an absolute interpreter path',
+    () => {
+      const script = path.join(directory, 'absent.sh');
+      expect(inspectHookHealth(command(`/usr/bin/bash ${script}`)).code).toBe(
+        'missing_script',
+      );
+    },
+  );
 
   it('does not treat a non-interpreter argument as a script', () => {
     const script = path.join(directory, 'absent.sh');
@@ -98,7 +103,9 @@ describe('inspectHookHealth', () => {
     });
   });
 
-  it.skipIf(process.platform === 'darwin')(
+  // On win32 the fixture joins to a native drive path, which core correctly
+  // classifies as Windows rather than macOS; pin this POSIX case off win32.
+  it.skipIf(process.platform === 'darwin' || process.platform === 'win32')(
     'reports a macOS path as broken on this platform even when it exists',
     () => {
       const filePath = existingFile('Thing.app/Contents/MacOS/thing');
@@ -227,13 +234,18 @@ describe('inspectHookHealth', () => {
     });
   });
 
-  it('unwraps env -S with leading KEY=VAL assignments before probing the script', () => {
-    const missing = path.join(directory, 'absent.sh');
-    expect(
-      inspectHookHealth(command(`/usr/bin/env -S "FOO=1 bash ${missing}"`))
-        .code,
-    ).toBe('missing_script');
-  });
+  // /usr/bin/env is an absolute path on win32 too, so it would be probed as a
+  // missing executable before the unwrapped script is considered.
+  it.skipIf(process.platform === 'win32')(
+    'unwraps env -S with leading KEY=VAL assignments before probing the script',
+    () => {
+      const missing = path.join(directory, 'absent.sh');
+      expect(
+        inspectHookHealth(command(`/usr/bin/env -S "FOO=1 bash ${missing}"`))
+          .code,
+      ).toBe('missing_script');
+    },
+  );
 
   it('probes a script after interpreter options', () => {
     const script = path.join(directory, 'absent.sh');

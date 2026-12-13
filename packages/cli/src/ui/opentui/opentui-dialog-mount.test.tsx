@@ -641,6 +641,76 @@ describe('OpenTuiDialogMount routing', () => {
     }
   });
 
+  it('forwards the authoritative resolvedIdentity (raw key, source, session) instead of re-deriving it', async () => {
+    const fixture = createHookSettingsFixture('dialog-mount-identity-');
+    let unmount: (() => void) | undefined;
+    try {
+      vi.stubEnv('DIALOG_MOUNT_ID_VALUE', 'expanded-value');
+      fixture.writeUser({
+        hooks: hookBlock('PreToolUse', [
+          commandHook('echo ${DIALOG_MOUNT_ID_VALUE}', { name: 'raw-id' }),
+        ]),
+      });
+      const settings = loadSettings(fixture.workspace, {
+        workspaceTrusted: true,
+      });
+      unmount = mount({ dialog: 'hooks' }, { settings }).unmount;
+      const rawKey = computeHookKey(
+        commandHook('echo ${DIALOG_MOUNT_ID_VALUE}') as unknown as HookConfig,
+        'PreToolUse',
+        undefined,
+      );
+      const resolvedKey = computeHookKey(
+        commandHook('echo expanded-value') as unknown as HookConfig,
+        'PreToolUse',
+        undefined,
+      );
+      expect(rawKey).not.toBe(resolvedKey);
+      // The row the dialog paints carries the RESOLVED command; only the
+      // authoritative identity carries the raw ${VAR} key production persists.
+      const row = {
+        eventName: 'PreToolUse',
+        source: 'user',
+        name: 'raw-id',
+        config: {
+          type: 'command',
+          command: 'echo expanded-value',
+          name: 'raw-id',
+        },
+      };
+      await act(async () => {
+        await dialogProp('hooks', 'onToggleHook')(row, {
+          key: rawKey,
+          name: 'raw-id',
+          configDisabled: true,
+        });
+      });
+      expect(
+        vi.mocked(toggleHookFromDialog).mock.calls.at(-1)?.[2],
+      ).toMatchObject({
+        key: rawKey,
+        name: 'raw-id',
+        source: 'user',
+        session: false,
+        configDisabled: true,
+      });
+      // A session-source row must forward session:true (toggle refuses it).
+      await act(async () => {
+        await dialogProp('hooks', 'onToggleHook')(
+          { ...row, source: 'session' },
+          { key: rawKey },
+        );
+      });
+      expect(
+        vi.mocked(toggleHookFromDialog).mock.calls.at(-1)?.[2],
+      ).toMatchObject({ key: rawKey, source: 'session', session: true });
+    } finally {
+      unmount?.();
+      vi.unstubAllEnvs();
+      fixture.dispose();
+    }
+  });
+
   it('persists working-directory changes made in the permissions dialog', () => {
     mount({ dialog: 'permissions' });
     // The dialog clears its input and returns to the list right after these

@@ -186,12 +186,15 @@ drifting from core.
 For a command hook core inspects the command text and, in exec form, its
 arguments:
 
-1. A standalone macOS-style `/Users/…` argument or `*.app/Contents/…` path on
-   a non-darwin platform: `broken` / `platform_path_mismatch`, whether or not
-   the path exists. The match is anchored at command/argument boundaries; a
-   Windows `C:/Users/...` or WSL `/mnt/c/Users/...` path is not mistaken for a
-   macOS path. This check comes first because a later existence probe would only
-   see the symptom.
+1. A macOS-style `/Users/…` or `*.app/Contents/…` path in a **probed position**
+   — the command head, an `env`-unwrapped executable, or a recognized
+   interpreter's script argument — on a non-darwin platform: `broken` /
+   `platform_path_mismatch`, whether or not the path exists. The match is
+   anchored at command/argument boundaries; a Windows `C:/Users/...` or WSL
+   `/mnt/c/Users/...` path is not mistaken for a macOS path. A macOS path
+   carried only as a non-interpreter argument (e.g. `cat /Users/alice/notes.txt`)
+   is not probed and stays `ok`. This check comes first because a later
+   existence probe would only see the symptom.
 2. Exec form (`args` is an array): an absolute `command` that does not exist is
    `broken` / `missing_executable`. For an interpreter, its first non-option
    argument after recognized flags and their values, when absolute and missing,

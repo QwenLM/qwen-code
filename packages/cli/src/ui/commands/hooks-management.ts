@@ -312,6 +312,18 @@ export async function runHooksManagementSubcommand(
         }
         hook = writable;
       }
+      // Managed/standalone ACP sessions can forbid workspace settings writes;
+      // a removal that would delete a project hook must honor that policy the
+      // same way the other settings-writing slash commands do.
+      if (
+        hook.scope === SettingScope.Workspace &&
+        context.executionPolicy?.allowWorkspaceSettingsWrite === false
+      ) {
+        return message(
+          t('Project hook settings are not available in this session.'),
+          true,
+        );
+      }
       const conflict = removableDefinitionConflict(pool, hook, picked.target);
       if (conflict !== undefined) {
         return message(

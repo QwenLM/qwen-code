@@ -32,8 +32,17 @@ function findings(hooks: readonly ManagedHook[]): ManagedHook[] {
 }
 
 /** A persisted per-hook switch, not a claim of live runtime enforcement. */
-function disableSuggestion(hook: ManagedHook): string | null {
-  const target = commandArgument(hook.key);
+function disableSuggestion(
+  hook: ManagedHook,
+  hooks: readonly ManagedHook[],
+): string | null {
+  let target = commandArgument(hook.key);
+  if (target === null) {
+    // Mirror the removal path: a unique pasteable name still resolves through
+    // resolveHookTarget's name tier even when the key cannot be shell-quoted.
+    const identifier = safeUniqueNameForRemoval(hooks, hook);
+    target = identifier === null ? null : commandArgument(identifier);
+  }
   return target === null ? null : `qwen hooks disable ${target}`;
 }
 
@@ -81,7 +90,7 @@ export function handleDoctor(argv: DoctorArgs): void {
           disableCommand:
             hook.health.status === 'broken' &&
             !isHookDisabled(hook, disableAllHooks, trusted)
-              ? disableSuggestion(hook)
+              ? disableSuggestion(hook, candidates)
               : null,
           removeCommand:
             hook.health.status === 'broken'
@@ -117,7 +126,7 @@ export function handleDoctor(argv: DoctorArgs): void {
       const removal = removalSuggestion(hook, candidates);
       if (removal !== null) writeStdoutLine(`  Remove: ${removal}`);
       if (!isHookDisabled(hook, disableAllHooks, trusted)) {
-        const suggestion = disableSuggestion(hook);
+        const suggestion = disableSuggestion(hook, candidates);
         writeStdoutLine(
           suggestion === null
             ? '  This key cannot be represented by a safe pasteable command here. Edit or remove this hook from settings.json instead.'

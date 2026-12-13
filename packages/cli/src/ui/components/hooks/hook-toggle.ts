@@ -143,9 +143,15 @@ export async function toggleHookFromDialog(
       scopesStillDisabling(settings, targetIdentity, beforeCandidates).length >
       0;
     if (target.configDisabled && !wasDisabled) {
-      return t(
-        'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
-      );
+      // Extension hooks live in the extension's hooks file, not settings.json;
+      // pointing at settings.json would send the user to a file with no entry.
+      return target.source === HooksConfigSource.Extensions
+        ? t(
+            'This hook is disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.',
+          )
+        : t(
+            'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
+          );
     }
     const scopes = [SettingScope.User, SettingScope.Workspace] as const;
     const before = scopes.map((scope) =>

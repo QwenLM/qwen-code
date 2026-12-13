@@ -2997,6 +2997,10 @@ export default {
   'Failed to toggle hook: {{error}}': '切换 Hook 失败：{{error}}',
   'disabled (hooks.disabled)': '已禁用（hooks.disabled）',
   'disabled (enabled: false)': '已禁用（enabled: false）',
+  'Project hook settings are not available in this session.':
+    '本会话不可用项目 hook 设置。',
+  'This hook is disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    '此 hook 因其扩展定义中的 "enabled": false 而禁用；请编辑扩展的 hooks 文件以重新启用。',
   'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
     '此 Hook 在定义中设置了 "enabled": false；请编辑 settings.json 以重新启用。',
   'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':

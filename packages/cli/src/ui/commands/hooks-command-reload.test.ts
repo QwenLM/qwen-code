@@ -621,6 +621,61 @@ describe('/hooks reload with real settings files', () => {
     expect(config.getDisableAllHooks()).toBe(true);
   });
 
+  it('applies an administrator disableAllHooks override pushed into system settings after startup', async () => {
+    const { config, context } = await setup();
+    expect(config.getDisableAllHooks()).toBe(false);
+    // The operator edits the system file while the session runs; only the
+    // reload (not SettingsWatcher, which watches user/workspace) can see it.
+    fs.writeFileSync(
+      path.join(directory, 'system.json'),
+      JSON.stringify({ $version: 4, disableAllHooks: true }),
+    );
+    await hooksCommand.action!(context, '');
+    expect(config.getDisableAllHooks()).toBe(true);
+  });
+
+  it('hot-applies disableAllHooks:true on a non-bare session that has no hook system yet', async () => {
+    const { config, settings, context } = await setup();
+    fs.writeFileSync(
+      settings.user.path,
+      JSON.stringify({
+        $version: 4,
+        disableAllHooks: true,
+        hooks: { Stop: hook('echo user') },
+      }),
+    );
+    expect(settings.reloadScopesFromDiskAtomically([SettingScope.User])).toBe(
+      true,
+    );
+    vi.spyOn(config, 'getHookSystem').mockReturnValue(undefined);
+    vi.spyOn(config, 'getBareMode').mockReturnValue(false);
+    vi.spyOn(config, 'isSafeMode').mockReturnValue(false);
+    // hadDisableAllHooks reads false; after the lazy toggle the Config reports true.
+    vi.spyOn(config, 'getDisableAllHooks')
+      .mockReturnValueOnce(false)
+      .mockReturnValue(true);
+    const toggle = vi
+      .spyOn(config, 'setDisableAllHooks')
+      .mockResolvedValue(undefined);
+    await hooksCommand.action!(context, 'disable --all');
+    expect(toggle).toHaveBeenCalledWith(true);
+  });
+
+  it('treats safe mode like bare mode for the all-hooks drift notice', async () => {
+    const { config, context } = await setup();
+    vi.spyOn(config, 'getBareMode').mockReturnValue(false);
+    const safe = vi.spyOn(config, 'isSafeMode').mockReturnValue(true);
+    vi.spyOn(config, 'getHookSystem').mockReturnValue(undefined);
+    vi.spyOn(config, 'getDisableAllHooks').mockReturnValue(true);
+    const result = await hooksCommand.action!(context, '');
+    expect(safe).toHaveBeenCalled();
+    expect(result).toEqual({ type: 'dialog', dialog: 'hooks' });
+    expect(context.ui.addItem).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: MessageType.ERROR }),
+      expect.any(Number),
+    );
+  });
+
   it('reports a missing Config after saving rather than claiming a reload', async () => {
     const { settings, context } = await setup();
     context.services.config = null;
