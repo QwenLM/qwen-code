@@ -144,7 +144,7 @@ import type {
   SessionCreationNavigation,
   DaemonProductSessionContext,
 } from './types.js';
-import type { WebShellSessionAdapter } from './session-adapter.js';
+import type { SessionAdapter } from './session-adapter.js';
 import { takePastedImageAttachment } from '../../hooks/pasted-image-uploads.js';
 
 interface RefBox<T> {
@@ -254,7 +254,7 @@ export function detachPendingRestoredSession(
 export interface CreateDaemonSessionActionsArgs {
   store: DaemonTranscriptStore;
   sessionRef: RefBox<DaemonSessionClient | undefined>;
-  getSessionAdapter?: () => WebShellSessionAdapter | undefined;
+  getSessionAdapter?: () => SessionAdapter | undefined;
   activePromptsRef: RefBox<Map<string, ActivePrompt>>;
   settledPromptsRef: RefBox<Map<string, SettledPrompt>>;
   pendingSessionLoadRef: RefBox<PendingSessionLoad | undefined>;
@@ -575,7 +575,9 @@ export function createDaemonSessionActions({
 
   const adapterFor = (session: DaemonSessionClient) => {
     const adapter = getSessionAdapter?.();
-    return adapter && session.restoreStrategy?.kind === 'standalone'
+    return session.restoreStrategy?.kind === 'standalone' ||
+      (adapter?.supportsWorkspace &&
+        session.restoreStrategy?.kind === 'workspace')
       ? adapter
       : undefined;
   };
@@ -3163,7 +3165,10 @@ export function createDaemonSessionActions({
           session && getConnection().sessionId === session.sessionId
             ? session
             : undefined;
-        if (activeSession) {
+        const useWorkspaceAdapter =
+          targetSessionContext?.kind === 'workspace' &&
+          getSessionAdapter?.()?.supportsWorkspace;
+        if (activeSession && !useWorkspaceAdapter) {
           if (targetSessionContext?.kind === 'standalone') {
             const nextClient = await trackCreate(
               createDetachedStandaloneSession(
@@ -3224,6 +3229,10 @@ export function createDaemonSessionActions({
               );
         const hideErr = checkPageHidden(nextSession);
         if (hideErr) throw hideErr;
+        if (activeSession) {
+          persistStableClientId(nextSession.clientId, nextSession.sessionId);
+          return nextSession.session;
+        }
         const userMovedAway =
           (getConnection().sessionId !== connectionSessionIdAtStart ||
             getWorkspaceSelectionKey() !== workspaceSelectionAtStart ||

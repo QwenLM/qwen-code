@@ -7,6 +7,7 @@
 /// <reference types="vitest" />
 import { defineConfig } from 'vitest/config';
 import path from 'node:path';
+import { linuxUnitSequence } from '../../scripts/ci/linux-unit-sequencer.js';
 
 const CORE_SRC = path.resolve(__dirname, '../core/src');
 
@@ -241,6 +242,7 @@ export default defineConfig({
     ],
   },
   test: {
+    sequence: linuxUnitSequence,
     // See packages/core/vitest.config.ts: raise the per-test ceiling above
     // vitest's 5s default so I/O-bound tests (e.g. the workspace registration
     // store's tempdir round-trip) don't blow it purely under CI contention.
