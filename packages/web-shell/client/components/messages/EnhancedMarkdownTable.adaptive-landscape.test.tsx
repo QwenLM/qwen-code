@@ -946,6 +946,141 @@ describe('mobile portrait fullscreen landscape stage', () => {
     ).toBe('138px');
   });
 
+  it('updates frozen-column aria-valuemax when only the scroller resizes', () => {
+    const activeObservers = new Set<TrackingResizeObserver>();
+    class TrackingResizeObserver {
+      readonly observed = new Set<Element>();
+      constructor(private readonly callback: ResizeObserverCallback) {
+        activeObservers.add(this);
+      }
+      observe(target: Element) {
+        this.observed.add(target);
+      }
+      unobserve(target: Element) {
+        this.observed.delete(target);
+      }
+      disconnect() {
+        this.observed.clear();
+        activeObservers.delete(this);
+      }
+      notify(target: Element) {
+        if (!this.observed.has(target)) return;
+        this.callback(
+          [{ target } as ResizeObserverEntry],
+          this as unknown as ResizeObserver,
+        );
+      }
+    }
+    const isObserved = (target: Element) =>
+      Array.from(activeObservers).some((obs) => obs.observed.has(target));
+    const fireResize = (target: Element) => {
+      act(() => {
+        for (const obs of Array.from(activeObservers)) {
+          obs.notify(target);
+        }
+      });
+    };
+
+    vi.stubGlobal('ResizeObserver', TrackingResizeObserver);
+    setViewport(1280, 800, false);
+    try {
+      const { container } = renderInShell(
+        <Markdown
+          content={SUMMARY_TABLE_MARKDOWN}
+          tableMode="advanced"
+          isStreaming={false}
+        />,
+      );
+      const scroller = container.querySelector<HTMLElement>('[tabindex="0"]')!;
+      const headers = container.querySelectorAll<HTMLElement>(
+        'thead th[aria-sort]',
+      );
+      const firstHeader = headers[0]!;
+      const secondHeader = headers[1]!;
+      const firstHandle =
+        firstHeader.querySelector<HTMLButtonElement>('[role="separator"]')!;
+      const secondHandle =
+        secondHeader.querySelector<HTMLButtonElement>('[role="separator"]')!;
+
+      let paneWidth = 320;
+      Object.defineProperty(scroller, 'clientWidth', {
+        configurable: true,
+        get: () => paneWidth,
+      });
+      Object.defineProperty(firstHeader, 'offsetWidth', {
+        configurable: true,
+        value: 140,
+      });
+      Object.defineProperty(secondHeader, 'offsetWidth', {
+        configurable: true,
+        value: 180,
+      });
+
+      expect(isObserved(scroller)).toBe(false);
+      fireResize(firstHeader);
+      fireResize(secondHeader);
+      expect(firstHandle.getAttribute('aria-valuenow')).toBe('140');
+      expect(firstHandle.getAttribute('aria-valuemax')).toBe('640');
+      expect(secondHandle.getAttribute('aria-valuenow')).toBe('180');
+      expect(secondHandle.getAttribute('aria-valuemax')).toBe('640');
+
+      const toggleFreeze = (label: string) => {
+        act(() => {
+          firstHeader.dispatchEvent(
+            new MouseEvent('contextmenu', {
+              bubbles: true,
+              cancelable: true,
+              clientX: 100,
+              clientY: 80,
+            }),
+          );
+        });
+        const item = Array.from(
+          container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+        ).find((el) => el.textContent?.includes(label))!;
+        act(() => {
+          item.click();
+        });
+      };
+
+      toggleFreeze('Freeze first column');
+      fireResize(firstHeader);
+      fireResize(secondHeader);
+      expect(firstHandle.getAttribute('aria-valuemax')).toBe('200');
+      expect(secondHandle.getAttribute('aria-valuemax')).toBe('640');
+
+      // Pane-only resizes keep the frozen header width at 140px, so only the
+      // scroller ResizeObserver entry fires.
+      paneWidth = 500;
+      fireResize(scroller);
+      expect(firstHandle.getAttribute('aria-valuenow')).toBe('140');
+      expect(firstHandle.getAttribute('aria-valuemax')).toBe('380');
+
+      paneWidth = 280;
+      fireResize(scroller);
+      expect(firstHandle.getAttribute('aria-valuemax')).toBe('160');
+
+      // When the pane shrinks past the current column width, aria-valuemax
+      // stays at least aria-valuenow (140) rather than dropping to 80.
+      paneWidth = 150;
+      fireResize(scroller);
+      expect(firstHandle.getAttribute('aria-valuemax')).toBe('140');
+
+      // Above MAX_COLUMN_WIDTH + reserved, aria-valuemax caps at 640.
+      paneWidth = 900;
+      fireResize(scroller);
+      expect(firstHandle.getAttribute('aria-valuemax')).toBe('640');
+
+      toggleFreeze('Unfreeze first column');
+      expect(isObserved(scroller)).toBe(false);
+      paneWidth = 280;
+      fireResize(firstHeader);
+      expect(firstHandle.getAttribute('aria-valuemax')).toBe('640');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('suppresses stationary-pointer overflow tooltips after clicking Fullscreen until the pointer moves, but never for keyboard activation', () => {
     vi.useFakeTimers();
     setViewport(1280, 800, false);

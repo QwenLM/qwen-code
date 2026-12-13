@@ -150,6 +150,8 @@ Web Shell 会话消息中的汇总表格通常同时包含极窄的标识列（�
 
 15. **鼠标之外的可悬停指针（第 25 轮审计）。** 为全屏点击补的同格 `pointermove` 解除最初只放行 `pointerType === 'mouse'`。触控笔的悬停行为与鼠标一致，因此笔触发全屏点击后，窗口级解除虽清掉了抑制，但同一格内不会再产生 `mouseover`，溢出提示要等笔离开再进入才可达。已在真实 Chromium 中通过 CDP 以 `pointerType: 'pen'` 复现（锚点 `(450, 239)`，被裁剪单元格 `scrollHeight 176 / clientHeight 22`，静止计数 0，同格移动 → 无提示，重新进入 → 有提示）。守卫改为只排除 `touch`（它从不悬停）。参数化用例新增 `pen, buttons=0`（应打开）与 `pen, buttons=1`（应保持关闭）；把守卫改回 `mouse` 恰好打红 pen 打开臂，放行 `touch` 恰好打红 touch 臂，去掉 `!event.buttons` 恰好打红两个拖拽臂（adaptive 套件 42 条）。
 
+16. **冻结列 `aria-valuemax` 的滚容器 `ResizeObserver` 钉子（第 27 轮跟进）。** 第 27 轮验证报告遗留一条非阻断建议（M5）：删除 `if (cappedColumn !== undefined) observer.observe(scroller);` 在四个表格套件共 238 条已提交单测中全部存活。`EnhancedMarkdownTable.adaptive-landscape.test.tsx` 新增 `ResizeObserver` 驱动用例钉住完整生命周期：冻结前不监听 `scroller`，两列手柄 `aria-valuemax` 均为 `"640"`；以 `clientWidth = 320` 冻结首列后首列上限为 `200`、次列保持 `640`；冻结表头宽保持 `140px` 不变时仅由 `scroller` 触发窗格扩缩（`500`、`280`、`150`、`900`），`aria-valuemax` 依次更新为 `380`、`160`、`140`（不低于当前列宽）与 `640`（不超上限）；取消冻结后不再监听 `scroller` 且恢复 `640`。7 组单点变异（删 `observer.observe(scroller)`、无条件监听 `scroller`、删 `target === scroller` 分支、删 `Math.max(..., width)` 下限保护、删 `MAX_COLUMN_WIDTH` 上限、连带限制非冻结列、以及从 effect 依赖删去 `cappedColumn`）各自只打红该新用例、其余 42 条保持全绿（adaptive 套件 43 条；第 15 项的 42 条保留为该增量的历史计数）。
+
 ## 验收标准
 
 - 流式输出中仍按 Markdown 解析的表格（`isStreaming === true`；超过 32,000 字符时既有的纯文本回退不变）使用 `table-layout: fixed` 保持列宽稳定不闪烁；静态 `basic` 表格保持 `table-layout: auto`。
