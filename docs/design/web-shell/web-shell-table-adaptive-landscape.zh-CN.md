@@ -148,6 +148,8 @@ Web Shell 会话消息中的汇总表格通常同时包含极窄的标识列（�
 
 14. **符号 band 覆盖与样式表下限裁定（第 25 轮）。** `table-column-widths.test.ts` 用 `¢`（U+00A2，ASCII 守卫之上第一个 `\p{Symbol}`）与 `×`（U+00D7，band 中段）钉住 Latin-1 符号 band：两者各调用 canvas 一次，两列的 `headerFloor` / `autoFitWidth` 在实测路径与无 canvas 路径上均断言绝对值。把 `codePoint > 127` 阈值抬到 255 时旧夹具存活、新夹具变红。阈值是单调的，不可能放行 `¢` 而排除 `×`：阈值 162 只排除 `¢`，上界 200 排除 `×`；把夹具消融成只剩 `¢` 后，该上界不再被 band 用例检出，因此两列各自独立承重（column-widths 套件 18 条）。另外，180px 窗格下把冻结列撑在 80px 的不是 `.headerCell` / `.cell` 上的样式表 `min-width: var(--table-column-min-width, 80px)`，而是 `<col>` 上的内联下限。真实浏览器扫了 19 个状态（3 档密度 × 冻结开/关 × 180/320/800px 窗格，外加旋转态 Pixel 7 舞台），把两条声明中和为 `0`、断言中和确已生效，每个状态的列宽均零变化；`table-layout: auto` 对照证明同一测量手段能测出 80px 下限（82px 对 30px）。在 `table-layout: fixed` 且每个可见列都有显式 `<col>` 宽度时，单元格 `min-width` 不参与列宽计算，因此没有夹具能钉住这两条声明；它们作为非 fixed 布局下的兜底保留。
 
+15. **鼠标之外的可悬停指针（第 25 轮审计）。** 为全屏点击补的同格 `pointermove` 解除最初只放行 `pointerType === 'mouse'`。触控笔的悬停行为与鼠标一致，因此笔触发全屏点击后，窗口级解除虽清掉了抑制，但同一格内不会再产生 `mouseover`，溢出提示要等笔离开再进入才可达。已在真实 Chromium 中通过 CDP 以 `pointerType: 'pen'` 复现（锚点 `(450, 239)`，被裁剪单元格 `scrollHeight 176 / clientHeight 22`，静止计数 0，同格移动 → 无提示，重新进入 → 有提示）。守卫改为只排除 `touch`（它从不悬停）。参数化用例新增 `pen, buttons=0`（应打开）与 `pen, buttons=1`（应保持关闭）；把守卫改回 `mouse` 恰好打红 pen 打开臂，放行 `touch` 恰好打红 touch 臂，去掉 `!event.buttons` 恰好打红两个拖拽臂（adaptive 套件 42 条）。
+
 ## 验收标准
 
 - 流式输出中仍按 Markdown 解析的表格（`isStreaming === true`；超过 32,000 字符时既有的纯文本回退不变）使用 `table-layout: fixed` 保持列宽稳定不闪烁；静态 `basic` 表格保持 `table-layout: auto`。

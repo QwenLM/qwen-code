@@ -4154,10 +4154,11 @@ export function EnhancedTable({
         }}
         onCopy={handleCopy}
         onPointerMove={(event) => {
-          // Moving within the cell under the fullscreen click emits no new mouseover.
+          // Moving within the cell under the fullscreen click emits no new
+          // mouseover. A pen hovers like a mouse; only touch never hovers.
           if (
             fullscreenClickPointerRef.current &&
-            event.pointerType === 'mouse' &&
+            event.pointerType !== 'touch' &&
             !event.buttons
           ) {
             overflowTooltipRef.current?.handleMouseOver(event);

@@ -1075,6 +1075,8 @@ describe('mobile portrait fullscreen landscape stage', () => {
   it.each([
     ['mouse', 0, true],
     ['mouse', 1, false],
+    ['pen', 0, true],
+    ['pen', 1, false],
     ['touch', 0, false],
   ] as const)(
     'handles movement within the same suppressed cell (%s, buttons=%i)',
