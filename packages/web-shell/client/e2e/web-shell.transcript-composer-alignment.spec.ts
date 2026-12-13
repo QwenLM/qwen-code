@@ -30,7 +30,10 @@ async function expectTimelineVerticallyCentered(
   viewport: Locator,
 ) {
   const railViewport = rail.locator(':scope > div').first();
-  const action = rail.locator(':scope > button[title]');
+  const action = rail.getByRole('button', {
+    name: 'Search this conversation',
+    exact: true,
+  });
   await expect(action).toBeVisible();
   await expect
     .poll(async () => {
