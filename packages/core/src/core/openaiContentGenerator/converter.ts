@@ -1715,6 +1715,12 @@ export function convertOpenAIResponseToLlm(
   return response;
 }
 
+function getVisibleText(part: Part): string {
+  return part.thought !== true && typeof part.text === 'string'
+    ? part.text
+    : '';
+}
+
 /**
  * Convert OpenAI stream chunk to Gemini format.
  *
@@ -1960,8 +1966,6 @@ export function convertOpenAIChunkToLlm(
       }
     }
 
-    const getVisibleText = (part: Part): string =>
-      part.thought !== true && typeof part.text === 'string' ? part.text : '';
     let visibleText = parts.map(getVisibleText).join('');
 
     const pendingTagCandidate = requestContext.pendingThinkingTagCandidate;
