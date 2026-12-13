@@ -2254,6 +2254,8 @@ button.livePendingSession:hover {
   order: 1;
   flex: 1 1 0;
   min-width: 0;
+  /* A filled badge otherwise ends 3px from the time, reading as a collision. */
+  margin-inline-end: 3px;
   padding: 0;
   overflow: hidden;
   background: none;
