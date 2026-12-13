@@ -152,6 +152,15 @@ it('rescans when an already-warm manager starts its watchers', async () => {
     warm.manager.stopWatching();
   }
 });
+it('rescans on a no-argument refresh even when the snapshot is warm', async () => {
+  const warm = session();
+  await warm.list();
+  expect(warm.scans()).toBe(1);
+  await sessionIdContext.run(warm.config.getSessionId(), () =>
+    warm.manager.refreshCache(),
+  );
+  expect(warm.scans()).toBe(2);
+});
 it('invalidates a snapshot whose file changed during the scan', async () => {
   const file = path.join(dir, 'one', 'SKILL.md');
   const scan = vi.fn(async (observe: (p: string) => Promise<void>) => {
