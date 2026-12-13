@@ -70,6 +70,11 @@ import {
   isBranchWorktreeCreationSupported,
   resolveBranchWorktreeBaseCheckout,
 } from './branch-worktree-preparation.js';
+import {
+  resolveRefWorktreeBase,
+  resolveSessionWorktreeBase,
+} from './sub-session-worktree-base.js';
+import { mergeSubSessionDependencies } from '@qwen-code/qwen-code-core/subSessionConstants';
 import { remoteSessionMarkdownLink } from '@qwen-code/qwen-code-core/tools/remote-session-link.js';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
@@ -1946,19 +1951,41 @@ export function createSubSessionLauncher(
             runtimeBaseDir,
             worktreeRoot,
           });
-          const base = await resolveBranchWorktreeBaseCheckout({
-            workspaceCwd: boundWorkspace,
-            sessionId: info.callerSessionId,
-            worktreeRoot,
-            snapshot: bridge.getSessionExecutionSnapshot(info.callerSessionId),
-            sidecarPath: service.getWorktreeSessionPath(info.callerSessionId),
-          });
+          const base = info.baseSessionId
+            ? await resolveSessionWorktreeBase({
+                bridge,
+                workspaceCwd: boundWorkspace,
+                baseSessionId: info.baseSessionId,
+                service,
+                worktreeRoot,
+              })
+            : info.baseRef
+              ? await resolveRefWorktreeBase({
+                  workspaceCwd: boundWorkspace,
+                  baseRef: info.baseRef,
+                  worktreeRoot,
+                })
+              : await resolveBranchWorktreeBaseCheckout({
+                  workspaceCwd: boundWorkspace,
+                  sessionId: info.callerSessionId,
+                  worktreeRoot,
+                  snapshot: bridge.getSessionExecutionSnapshot(
+                    info.callerSessionId,
+                  ),
+                  sidecarPath: service.getWorktreeSessionPath(
+                    info.callerSessionId,
+                  ),
+                });
           if (
             !base ||
             !(await isBranchWorktreeCreationSupported(base, worktreeRoot))
           ) {
             throw new Error(
-              'Cannot create a worktree from the parent checkout.',
+              info.baseSessionId
+                ? `Cannot create a worktree from base session ${info.baseSessionId}.`
+                : info.baseRef
+                  ? `Cannot create a worktree from baseRef ${JSON.stringify(info.baseRef)}.`
+                  : 'Cannot create a worktree from the parent checkout.',
             );
           }
           const originalHeadCommit = await getHeadCommit(base.repoTop);
@@ -2002,13 +2029,24 @@ export function createSubSessionLauncher(
           };
           worktree = meta;
           attachWorktree = async (sessionId) => {
+            // Resolved here, not at meta construction: the new session's own
+            // id is only known after spawn, and a stack must not record a
+            // self-edge.
+            const dependsOnSessionIds = mergeSubSessionDependencies(
+              info.dependsOnSessionIds,
+              info.baseSessionId,
+              sessionId,
+            );
+            const owned = dependsOnSessionIds
+              ? { ...meta, dependsOnSessionIds }
+              : meta;
             const changed = await bridge.changeSessionCwd(sessionId, {
               path: worktreePath,
               allowedRoots: [git.getUserWorktreesDir()],
             });
             if (changed.newCwd !== canonicalPath)
               throw new Error('Sub-session worktree relocation failed.');
-            bridge.setSessionWorktree(sessionId, meta);
+            bridge.setSessionWorktree(sessionId, owned);
             try {
               await createWorktreeSessionMarkerExclusive(
                 worktreePath,
@@ -2032,6 +2070,7 @@ export function createSubSessionLauncher(
                 originalBranch: base.branch,
                 originalHeadCommit,
                 worktreeBase: base.headCommit,
+                ...(dependsOnSessionIds ? { dependsOnSessionIds } : {}),
               },
             );
             return () => {

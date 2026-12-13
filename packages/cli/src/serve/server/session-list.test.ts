@@ -2304,6 +2304,176 @@ describe('worktree sidecar enrichment (R3-1)', () => {
     });
   });
 
+  describe('stack dependency metadata', () => {
+    const sessionId = '00000000-0000-4000-8000-0000000000a1';
+    const upstreamId = '00000000-0000-4000-8000-0000000000b1';
+
+    async function seedSession(
+      sidecar: Record<string, unknown> | null,
+    ): Promise<string> {
+      const chats = path.join(
+        new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+        'chats',
+      );
+      await fs.mkdir(chats, { recursive: true });
+      await fs.writeFile(
+        path.join(chats, `${sessionId}.jsonl`),
+        `${JSON.stringify({
+          uuid: `${sessionId}-user`,
+          parentUuid: null,
+          sessionId,
+          timestamp: new Date(Date.UTC(2026, 0, 1)).toISOString(),
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'stored prompt' }] },
+          cwd: workspaceCwd,
+        })}\n`,
+      );
+      const worktreeDir = path.join(
+        workspaceCwd,
+        '.qwen',
+        'worktrees',
+        'stacked-task',
+      );
+      await fs.mkdir(worktreeDir, { recursive: true });
+      await createWorktreeSessionMarkerExclusive(worktreeDir, sessionId);
+      if (sidecar) {
+        await writeWorktreeSession(
+          path.join(chats, `${sessionId}.worktree.json`),
+          {
+            slug: 'stacked-task',
+            worktreePath: worktreeDir,
+            worktreeBranch: '',
+            originalCwd: workspaceCwd,
+            workspaceCwd,
+            originalBranch: 'feat/upstream',
+            originalHeadCommit: 'source-sha',
+            worktreeBase: 'base-sha',
+            ...sidecar,
+          } as Parameters<typeof writeWorktreeSession>[1],
+        );
+      }
+      return chats;
+    }
+
+    const emptyBridge = () =>
+      ({
+        listWorkspaceSessions: vi.fn(() => []),
+      }) as unknown as AcpSessionBridge;
+
+    it('lifts the sidecar dependency list onto the summary for a restart survivor', async () => {
+      await seedSession({ dependsOnSessionIds: [upstreamId, 'sibling'] });
+      const result = await listWorkspaceSessionsForResponse(
+        emptyBridge(),
+        workspaceCwd,
+        {},
+        { runtimeBaseDir },
+      );
+      const row = result.sessions.find((s) => s.sessionId === sessionId);
+      expect(row?.dependsOnSessionIds).toEqual([upstreamId, 'sibling']);
+      expect(row?.worktree?.dependsOnSessionIds).toEqual([
+        upstreamId,
+        'sibling',
+      ]);
+    });
+
+    it('omits the field for a sidecar written before dependencies existed', async () => {
+      await seedSession({});
+      const result = await listWorkspaceSessionsForResponse(
+        emptyBridge(),
+        workspaceCwd,
+        {},
+        { runtimeBaseDir },
+      );
+      const row = result.sessions.find((s) => s.sessionId === sessionId);
+      expect(row?.worktree).toMatchObject({ baseBranch: 'feat/upstream' });
+      expect(row).not.toHaveProperty('dependsOnSessionIds');
+    });
+
+    it('rejects a malformed dependency list with the whole sidecar', async () => {
+      const chats = await seedSession({ dependsOnSessionIds: [1, 2] });
+      // writeWorktreeSession does not validate; corrupt the record on disk the
+      // way a partial write or a manual edit would.
+      const sidecarPath = path.join(chats, `${sessionId}.worktree.json`);
+      const raw = JSON.parse(await fs.readFile(sidecarPath, 'utf8')) as Record<
+        string,
+        unknown
+      >;
+      raw['dependsOnSessionIds'] = [1, 2];
+      await fs.writeFile(sidecarPath, JSON.stringify(raw));
+      const result = await listWorkspaceSessionsForResponse(
+        emptyBridge(),
+        workspaceCwd,
+        {},
+        { runtimeBaseDir },
+      );
+      const row = result.sessions.find((s) => s.sessionId === sessionId);
+      expect(row?.worktree).toBeUndefined();
+      expect(row).not.toHaveProperty('dependsOnSessionIds');
+    });
+
+    it('keeps the durable list over a live entry and falls back when absent', async () => {
+      await seedSession({ dependsOnSessionIds: [upstreamId] });
+      const live = {
+        sessionId,
+        workspaceCwd,
+        createdAt: new Date(Date.UTC(2026, 0, 1)).toISOString(),
+        clientCount: 1,
+        hasActivePrompt: false,
+        dependsOnSessionIds: ['live-only'],
+        worktree: {
+          slug: 'stacked-task',
+          path: path.join(workspaceCwd, '.qwen', 'worktrees', 'stacked-task'),
+          branch: '',
+          dependsOnSessionIds: ['live-only'],
+        },
+      };
+      const bridge = {
+        listWorkspaceSessions: vi.fn(() => [live]),
+      } as unknown as AcpSessionBridge;
+      const result = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        {},
+        { runtimeBaseDir },
+      );
+      const row = result.sessions.find((s) => s.sessionId === sessionId);
+      expect(row?.dependsOnSessionIds).toEqual([upstreamId]);
+    });
+
+    it('carries a live-only dependency list for a session with no sidecar yet', async () => {
+      const chats = path.join(
+        new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+        'chats',
+      );
+      await fs.mkdir(chats, { recursive: true });
+      const live = {
+        sessionId,
+        workspaceCwd,
+        createdAt: new Date(Date.UTC(2026, 0, 1)).toISOString(),
+        clientCount: 1,
+        hasActivePrompt: false,
+        dependsOnSessionIds: [upstreamId],
+        worktree: {
+          slug: 'stacked-task',
+          path: path.join(workspaceCwd, '.qwen', 'worktrees', 'stacked-task'),
+          branch: '',
+          dependsOnSessionIds: [upstreamId],
+        },
+      };
+      const bridge = {
+        listWorkspaceSessions: vi.fn(() => [live]),
+      } as unknown as AcpSessionBridge;
+      const result = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        {},
+        { runtimeBaseDir },
+      );
+      const row = result.sessions.find((s) => s.sessionId === sessionId);
+      expect(row?.dependsOnSessionIds).toEqual([upstreamId]);
+    });
+  });
+
   it('wires the 30s watched catalog cache and invalidates via real fs.watch on external writes', async () => {
     const firstId = '00000000-0000-4000-8000-000000000101';
     const secondId = '00000000-0000-4000-8000-000000000102';

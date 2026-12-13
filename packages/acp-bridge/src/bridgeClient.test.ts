@@ -1781,6 +1781,106 @@ describe('BridgeClient — create-sub-session extMethod dispatch', () => {
     expect(create).toHaveBeenCalledOnce();
   });
 
+  it('merges baseSessionId into the dependency list at the boundary', async () => {
+    const create = vi.fn(async () => ({ sessionId: 'sub' }));
+    const client = makeClientWithCreateSubSession(create);
+    await client.extMethod(METHOD, {
+      prompt: 'edit',
+      completion: 'sent',
+      callerSessionId: 'parent',
+      isolation: 'worktree',
+      baseSessionId: 'upstream',
+      dependsOnSessionIds: ['upstream', 'sibling', 'sibling'],
+    });
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        baseSessionId: 'upstream',
+        dependsOnSessionIds: ['upstream', 'sibling'],
+      }),
+    );
+  });
+
+  it('rejects stack parameters that are not a new local worktree session', async () => {
+    const create = vi.fn(async () => ({ sessionId: 'sub' }));
+    const client = makeClientWithCreateSubSession(create);
+    const base = {
+      prompt: 'edit',
+      completion: 'sent',
+      callerSessionId: 'parent',
+    };
+    for (const extra of [
+      { baseSessionId: 'upstream' },
+      { baseRef: 'main' },
+      { dependsOnSessionIds: ['upstream'] },
+    ]) {
+      await expect(
+        client.extMethod(METHOD, { ...base, ...extra }),
+      ).rejects.toThrow(/require isolation: "worktree"/);
+    }
+    await expect(
+      client.extMethod(METHOD, {
+        ...base,
+        isolation: 'worktree',
+        baseSessionId: 'upstream',
+        baseRef: 'main',
+      }),
+    ).rejects.toThrow(/mutually exclusive/);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an unknown baseSessionId shape', { baseSessionId: 'bad\nid' }],
+    ['an oversized baseSessionId', { baseSessionId: 'x'.repeat(257) }],
+    ['a flag-shaped baseRef', { baseRef: '--upload-pack=touch /tmp/pwn' }],
+    ['a range baseRef', { baseRef: 'a..b' }],
+    ['a reflog baseRef', { baseRef: 'main@{1}' }],
+    ['a whitespace baseRef', { baseRef: 'main branch' }],
+    ['an empty dependency list', { dependsOnSessionIds: [] }],
+    [
+      'an oversized dependency list',
+      {
+        dependsOnSessionIds: Array.from({ length: 17 }, (_, i) => `s-${i}`),
+      },
+    ],
+    [
+      'a malformed dependency entry',
+      { dependsOnSessionIds: ['ok', 'bad\nid'] },
+    ],
+    ['a non-array dependency list', { dependsOnSessionIds: 'upstream' }],
+  ])('rejects %s', async (_label, extra) => {
+    const create = vi.fn(async () => ({ sessionId: 'sub' }));
+    const client = makeClientWithCreateSubSession(create);
+    await expect(
+      client.extMethod(METHOD, {
+        prompt: 'edit',
+        completion: 'sent',
+        callerSessionId: 'parent',
+        isolation: 'worktree',
+        ...extra,
+      }),
+    ).rejects.toThrow();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('rejects a dependency list that overflows once baseSessionId merges in', async () => {
+    const create = vi.fn(async () => ({ sessionId: 'sub' }));
+    const client = makeClientWithCreateSubSession(create);
+    const args = {
+      prompt: 'edit',
+      completion: 'sent',
+      callerSessionId: 'parent',
+      isolation: 'worktree',
+      dependsOnSessionIds: Array.from({ length: 16 }, (_, i) => `s-${i}`),
+    };
+    await expect(
+      client.extMethod(METHOD, { ...args, baseSessionId: 'upstream' }),
+    ).rejects.toThrow(/exceeds the 16-dependency limit/);
+    // Already listed: dedupe keeps it at the boundary.
+    await expect(
+      client.extMethod(METHOD, { ...args, baseSessionId: 's-0' }),
+    ).resolves.toEqual({ sessionId: 'sub' });
+  });
+
   it('forwards a valid request to the host handler and returns its result', async () => {
     const onCreate = vi.fn(async () => ({
       sessionId: 'sub-9',

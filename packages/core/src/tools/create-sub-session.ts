@@ -45,8 +45,11 @@ import { ApprovalMode } from '../config/approval-mode.js';
 import type { Config, SubSessionWorkspaceBinding } from '../config/config.js';
 import type { PermissionDecision } from '../permissions/types.js';
 import {
+  isValidSubSessionBaseRef,
+  MAX_SUB_SESSION_DEPENDENCIES,
   MAX_SUB_SESSION_PROMPT_CHARS,
   MAX_SUB_SESSION_WORKSPACE_CHARS,
+  mergeSubSessionDependencies,
 } from './sub-session-constants.js';
 import { remoteSessionMarkdownLink } from './remote-session-link.js';
 import {
@@ -60,6 +63,9 @@ export interface CreateSubSessionParams {
   prompt: string;
   completion?: 'sent' | 'first-turn';
   isolation?: 'worktree';
+  baseSessionId?: string;
+  baseRef?: string;
+  dependsOnSessionIds?: string[];
   model?: string;
   name?: string;
   workspace?: string;
@@ -467,6 +473,15 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
                 ...(this.params.isolation
                   ? { isolation: this.params.isolation }
                   : {}),
+                ...(this.params.baseSessionId
+                  ? { baseSessionId: this.params.baseSessionId }
+                  : {}),
+                ...(this.params.baseRef
+                  ? { baseRef: this.params.baseRef }
+                  : {}),
+                ...(this.params.dependsOnSessionIds
+                  ? { dependsOnSessionIds: this.params.dependsOnSessionIds }
+                  : {}),
                 ...(this.params.model ? { model: this.params.model } : {}),
                 ...(this.params.name ? { name: this.params.name } : {}),
                 ...(this.params.workspace !== undefined
@@ -632,6 +647,18 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
         'Both workspaces must be trusted; an unknown name is refused with ' +
         'the list of workspaces you can use.' +
         '\n\n' +
+        '## Stacked worktrees\n' +
+        'With `isolation: "worktree"`, set `baseSessionId` to stack on another ' +
+        "session in this workspace: the new checkout starts at that session's " +
+        'committed HEAD (never its uncommitted edits) and records its branch ' +
+        'as the base, so the change overview shows only the new work. Or set ' +
+        '`baseRef` to start from an existing branch, tag or commit. The two ' +
+        'are mutually exclusive, and an unresolvable base is refused rather ' +
+        'than silently falling back to the parent HEAD.\n' +
+        '`dependsOnSessionIds` records read-only stack metadata for the ' +
+        'session list; `baseSessionId` is merged into it. It does not order ' +
+        'or block execution — the parent session coordinates that itself.' +
+        '\n\n' +
         '## Another daemon\n' +
         'Set `daemon` to the name of a daemon the operator linked, and ' +
         '`workspace` to a workspace on it, to run the sub-session there ' +
@@ -682,6 +709,22 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
             enum: ['worktree'],
             description:
               'New local session only. Create a separate Git checkout from the parent HEAD without uncommitted edits. Omit workspace, daemon and sessionId. Not a filesystem sandbox.',
+          },
+          baseSessionId: {
+            type: 'string',
+            description:
+              'Stack on another session in this workspace: create the worktree at that session\'s committed HEAD and record its branch as the base, so the change overview shows only this session\'s own work. Requires isolation: "worktree". Mutually exclusive with baseRef. The session must be in this workspace with a live Git checkout; it is never resumed or modified.',
+          },
+          baseRef: {
+            type: 'string',
+            description:
+              'Create the worktree at an existing Git ref in this workspace (branch, tag or commit SHA). Requires isolation: "worktree". Mutually exclusive with baseSessionId. A single ref only — no ranges, reflog selectors or options.',
+          },
+          dependsOnSessionIds: {
+            type: 'array',
+            items: { type: 'string' },
+            maxItems: MAX_SUB_SESSION_DEPENDENCIES,
+            description: `Read-only stack metadata: up to ${MAX_SUB_SESSION_DEPENDENCIES} session ids this one builds on, shown in the session list. Requires isolation: "worktree". baseSessionId is merged in automatically. It does NOT schedule, block or order execution; the parent session coordinates that itself.`,
           },
           workspace: {
             type: 'string',
@@ -749,6 +792,43 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
     ) {
       return 'Use isolation: "worktree" without workspace, daemon or sessionId.';
     }
+    if (params.baseSessionId !== undefined && params.baseRef !== undefined) {
+      return 'Parameters "baseSessionId" and "baseRef" are mutually exclusive.';
+    }
+    if (
+      (params.baseSessionId !== undefined ||
+        params.baseRef !== undefined ||
+        params.dependsOnSessionIds !== undefined) &&
+      params.isolation !== 'worktree'
+    ) {
+      return 'Parameters "baseSessionId", "baseRef" and "dependsOnSessionIds" require isolation: "worktree".';
+    }
+    if (
+      params.baseSessionId !== undefined &&
+      !isValidCronTaskRoutingId(params.baseSessionId)
+    ) {
+      return `Parameter "baseSessionId" must be a non-empty string of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters.`;
+    }
+    if (
+      params.baseRef !== undefined &&
+      !isValidSubSessionBaseRef(params.baseRef)
+    ) {
+      return 'Parameter "baseRef" must be a single Git ref or commit SHA: no leading "-", no whitespace or control characters, and no "..", "@{" or "\\".';
+    }
+    if (params.dependsOnSessionIds !== undefined) {
+      const ids = params.dependsOnSessionIds;
+      if (
+        !Array.isArray(ids) ||
+        ids.length === 0 ||
+        !ids.every((id) => isValidCronTaskRoutingId(id))
+      ) {
+        return `Parameter "dependsOnSessionIds" must be a non-empty array of at most ${MAX_SUB_SESSION_DEPENDENCIES} session ids, each a non-empty string of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters.`;
+      }
+      const merged = mergeSubSessionDependencies(ids, params.baseSessionId);
+      if (merged && merged.length > MAX_SUB_SESSION_DEPENDENCIES) {
+        return `Parameter "dependsOnSessionIds" plus "baseSessionId" exceeds the ${MAX_SUB_SESSION_DEPENDENCIES}-dependency limit after deduplication.`;
+      }
+    }
     if (
       params.workspace !== undefined &&
       !isValidWorkspaceSelector(params.workspace)
@@ -792,6 +872,11 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
       completion: params.completion ?? 'first-turn',
       ...(params.model ? { model: params.model } : {}),
       ...(params.isolation ? { isolation: params.isolation } : {}),
+      ...(params.baseSessionId ? { baseSessionId: params.baseSessionId } : {}),
+      ...(params.baseRef ? { baseRef: params.baseRef } : {}),
+      ...(params.dependsOnSessionIds
+        ? { dependsOnSessionIds: params.dependsOnSessionIds }
+        : {}),
       ...(params.workspace ? { workspace: params.workspace } : {}),
       ...(params.daemon ? { daemon: params.daemon } : {}),
       ...(params.sessionId ? { sessionId: params.sessionId } : {}),
