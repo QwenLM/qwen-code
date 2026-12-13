@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as path from 'node:path';
 import {
   measureToolOutput,
   getToolOutputProvenance,
@@ -612,15 +613,26 @@ export async function finalizeToolResponses(
   const reservedCallIds = new Set(
     normalizedCallIds.filter((callId): callId is string => !!callId),
   );
-  const usedCallIds = new Set<string>();
+  const previousFilesOf = (entry: ToolResponseBudgetEntry) =>
+    entry.persistedOutputFiles ??
+    entry.responseParts
+      .map(getToolOutputRecovery)
+      .find((recovery) => recovery?.persistedOutputFiles !== undefined)
+      ?.persistedOutputFiles;
+  // A file an entry already carries is skipped by the loop below, so its name
+  // is never marked used there; the suffix search would hand it to a sibling
+  // and replace the carried file. Names are `<call id>.txt` in the results
+  // directory; any other name cannot equal a candidate and is harmless here.
+  const usedCallIds = new Set<string>(
+    withPersistence.flatMap((entry) =>
+      (previousFilesOf(entry) ?? []).map((file) =>
+        path.basename(file).replace(/\.txt$/, ''),
+      ),
+    ),
+  );
   for (const entryIndex of entriesToPersist) {
     const entry = withPersistence[entryIndex];
-    const previousFiles =
-      entry.persistedOutputFiles ??
-      entry.responseParts
-        .map(getToolOutputRecovery)
-        .find((recovery) => recovery?.persistedOutputFiles !== undefined)
-        ?.persistedOutputFiles;
+    const previousFiles = previousFilesOf(entry);
     if (previousFiles !== undefined) {
       withPersistence[entryIndex] = {
         ...entry,

@@ -246,4 +246,30 @@ describe('refinalizeWithoutHookContext', () => {
     );
     expect(config.getToolResultBytesWritten()).toBe(5_000);
   });
+
+  it('never hands a rewritten call the file name a carried-over sibling owns', async () => {
+    const first = await finalizeToolResponses(config, [
+      entry('call-1', 'A'.repeat(5_000)),
+      entry('x/call-1', 'B'.repeat(5_000)),
+    ]);
+    const [fileA] = first[0].persistedOutputFiles!;
+    expect(path.basename(fileA)).toBe('call-1-1.txt');
+    // The first write of the rewrite fails, so the entry is retried in a second pass.
+    vi.mocked(fs.mkdir).mockRejectedValueOnce(new Error('ENOSPC'));
+
+    const again = await refinalizeWithoutHookContext(
+      config,
+      [
+        entry('call-1', 'A'.repeat(5_000), [fileA]),
+        entry('x/call-1', 'B'.repeat(5_000)),
+      ],
+      [[fileA], undefined],
+    );
+
+    const [fileB] = again[1].persistedOutputFiles!;
+    expect(again[0].persistedOutputFiles).toEqual([fileA]);
+    expect(fileB).not.toBe(fileA);
+    expect(await fs.readFile(fileA, 'utf8')).toBe('A'.repeat(5_000));
+    expect(await fs.readFile(fileB, 'utf8')).toBe('B'.repeat(5_000));
+  });
 });
