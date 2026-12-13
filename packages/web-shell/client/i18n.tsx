@@ -1038,6 +1038,7 @@ const EN: Messages = {
     `${v?.count ?? 0} parallel agent${v?.count === 1 ? '' : 's'}`,
   'timeline.noActivity': 'No activity',
   'timeline.sessionTimeline': 'Session timeline',
+  'timeline.outline': 'Conversation outline',
   'timeline.turnPrefix': (v) => `Turn ${v?.index ?? 0}`,
   'timeline.currentTurn': 'Current turn',
   'timeline.kind.thought': 'thinking',

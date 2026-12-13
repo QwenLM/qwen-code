@@ -4685,6 +4685,28 @@ describe('MessageList — turn collapse (DOM)', () => {
     },
   );
 
+  it('summarizes completed calls separately from failures and cancellations', () => {
+    const group = toolMsg('read');
+    group.tools.push(
+      { callId: 'a', toolName: 'edit', status: 'completed' },
+      { callId: 'b', toolName: 'edit', status: 'completed' },
+      { callId: 'c', toolName: 'edit', status: 'failed' },
+      { callId: 'd', toolName: 'edit', status: 'failed', wasCancelled: true },
+    );
+    const c = mount([
+      userMsg('first'),
+      group,
+      asstMsg('result'),
+      userMsg('second'),
+      asstMsg('done'),
+    ]);
+    const summaries = c.querySelectorAll('[data-turn-execution]');
+    expect(summaries).toHaveLength(1);
+    expect(summaries[0].textContent).toContain('Tool failed × 1');
+    expect(summaries[0].textContent).toContain('Edited files 2 times');
+    expect(summaries[0].textContent).toContain('Read files 1 time');
+  });
+
   it('renders collapse metrics in the standalone turn row', () => {
     const c = mount([
       { ...userMsg('u1'), timestamp: 1_000 },

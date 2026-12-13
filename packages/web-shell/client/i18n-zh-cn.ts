@@ -1079,6 +1079,7 @@ export const ZH: Messages = {
   'timeline.parallelAgentsDetail': (v) => `${v?.count ?? 0} 个并行智能体`,
   'timeline.noActivity': '无活动',
   'timeline.sessionTimeline': '会话时间线',
+  'timeline.outline': '会话目录',
   'timeline.turnPrefix': (v) => `第 ${v?.index ?? 0} 轮`,
   'timeline.currentTurn': '当前轮次',
   'timeline.kind.thought': '思考',

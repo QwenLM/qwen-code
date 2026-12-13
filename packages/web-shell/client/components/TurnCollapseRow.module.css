@@ -28,7 +28,8 @@
 .collapseLabel {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 5px 8px;
+  flex-wrap: wrap;
   min-width: 0;
   color: var(--muted-foreground);
 }

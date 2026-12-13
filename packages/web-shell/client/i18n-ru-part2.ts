@@ -92,6 +92,7 @@ export const RU_PART2: Record<
     `${v?.count ?? 0} ${ruPlural(v?.count, 'параллельный агент', 'параллельных агента', 'параллельных агентов')}`,
   'timeline.noActivity': 'Нет активности',
   'timeline.sessionTimeline': 'Лента сессии',
+  'timeline.outline': 'Оглавление беседы',
   'timeline.turnPrefix': (v) => `Ход ${v?.index ?? 0}`,
   'timeline.currentTurn': 'Текущий ход',
   'timeline.kind.thought': 'размышление',

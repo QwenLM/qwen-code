@@ -1254,6 +1254,7 @@ describe('getDisplayItemVirtualKey', () => {
     expect(
       getDisplayItemVirtualKey({
         type: 'turn_collapse',
+        tools: [],
         key: 'u1',
         turnCollapse: {
           turnId: 'u1',
@@ -1266,6 +1267,7 @@ describe('getDisplayItemVirtualKey', () => {
     expect(
       getDisplayItemVirtualKey({
         type: 'turn_collapse',
+        tools: [],
         key: 'u1',
         turnCollapse: {
           turnId: 'u1',
@@ -1339,6 +1341,7 @@ describe('findDisplayItemIndex', () => {
       { type: 'message', key: 'msg-u1', message: makeUserMessage('u1') },
       {
         type: 'turn_collapse',
+        tools: [],
         key: 'tc-u1',
         turnCollapse: {
           turnId: 'u1',
