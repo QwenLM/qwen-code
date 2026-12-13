@@ -58,7 +58,7 @@ try {
     );
   }
   execSync(
-    'npx dts-bundle-generator --project tsconfig.build.json --external-inlines @qwen-code/sdk-protocol -o dist/daemon/transcript.d.ts src/daemon/transcript.ts',
+    'npx dts-bundle-generator --project tsconfig.build.json --external-inlines @qwen-code/sdk-protocol @qwen-code/sdk -o dist/daemon/transcript.d.ts src/daemon/transcript.ts',
     {
       stdio: 'inherit',
       cwd: rootDir,

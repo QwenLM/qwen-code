@@ -76,7 +76,7 @@
     "node": ">=22.0.0"
   },
   "dependencies": {
-    "@qwen-code/sdk-protocol": "file:../sdk-protocol",
+    "@qwen-code/sdk-protocol": "link:../sdk-protocol",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "zod": "^4.6.6"
   },

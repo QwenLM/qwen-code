@@ -12,3 +12,9 @@ export * from './ui/types.js';
 export * from './ui/toolPreview.js';
 export * from './session-agents.js';
 export * from './shellResult.js';
+
+export * from './ui/normalizer.js';
+export * from './ui/transcript.js';
+export * from './events.js';
+export * from './turns.js';
+export * from './session-pr.js';

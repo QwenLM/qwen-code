@@ -2014,6 +2014,9 @@ importers:
 
   packages/sdk-protocol:
     dependencies:
+      '@qwen-code/acp-bridge':
+        specifier: workspace:*
+        version: link:../acp-bridge
       '@qwen-code/qwen-code-core':
         specifier: workspace:*
         version: link:../core
@@ -2034,8 +2037,8 @@ importers:
         specifier: ^1.32.2
         version: 1.32.2(supports-color@7.2.0)(zod@4.6.6)
       '@qwen-code/sdk-protocol':
-        specifier: file:../sdk-protocol
-        version: file:packages/sdk-protocol
+        specifier: link:../sdk-protocol
+        version: link:../sdk-protocol
       zod:
         specifier: ^4.6.6
         version: 4.6.6
@@ -2362,6 +2365,9 @@ importers:
       '@qwen-code/sdk':
         specifier: workspace:*
         version: link:../sdk-typescript
+      '@qwen-code/sdk-protocol':
+        specifier: link:../sdk-protocol
+        version: link:../sdk-protocol
       '@tailwindcss/vite':
         specifier: ^4.3.2
         version: 4.3.2(vite@5.4.21(@types/node@22.20.1)(lightningcss@1.32.0))
@@ -4804,10 +4810,6 @@ packages:
 
   '@protobufjs/utf8@1.1.1':
     resolution: {integrity: sha512-oOAWABowe8EAbMyWKM0tYDKi8Yaox52D+HWZhAIJqQXbqe0xI/GV7FhLWqlEKreMkfDjshR5FKgi3mnle0h6Eg==}
-
-  '@qwen-code/sdk-protocol@file:packages/sdk-protocol':
-    resolution: {directory: packages/sdk-protocol, type: directory}
-    engines: {node: '>=22.0.0'}
 
   '@radix-ui/number@1.1.2':
     resolution: {integrity: sha512-ceTwaxc4I5IOi97DgCotl3pqiyRGvffcc0oOsE2dQYaJOFIDsDt4VWG6xEbg1QePv9QWausCEIppud/tJ1wNig==}
@@ -15237,10 +15239,6 @@ snapshots:
   '@protobufjs/pool@1.1.0': {}
 
   '@protobufjs/utf8@1.1.1': {}
-
-  '@qwen-code/sdk-protocol@file:packages/sdk-protocol':
-    dependencies:
-      '@qwen-code/qwen-code-core': link:packages/core
 
   '@radix-ui/number@1.1.2': {}
 

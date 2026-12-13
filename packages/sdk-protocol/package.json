@@ -33,6 +33,7 @@
     "node": ">=22.0.0"
   },
   "dependencies": {
+    "@qwen-code/acp-bridge": "file:../acp-bridge",
     "@qwen-code/qwen-code-core": "file:../core"
   },
   "devDependencies": {
