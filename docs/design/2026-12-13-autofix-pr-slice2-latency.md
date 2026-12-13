@@ -79,7 +79,7 @@ Replaces `listedWatches()` in both `stillPrepared()` and `checkUnattendedWatch()
 
 ## Call & Subprocess Reduction Summary
 
-| Hot Path                                                                                           | Before (Slice 1)                                                            | After (Slice 2)                                                                  |
+| Hot Path                                                                                           | Before (main)                                                               | After (Slice 2)                                                                  |
 | -------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
 | `autofix_pr` permission check (`snapshot` / `ci-log` / `reply` / `rerun` / `schedule` / `cleanup`) | 1 full `qwen autofix-pr status` Node CLI cold start (+ git scans inside it) | **0** Node CLI cold starts (in-process fs + anchor + git checks)                 |
 | `autofix_pr` permission check (`sync` / `push`, warm hooks cache)                                  | 1 Node CLI cold start + 2 serial `git` spawns for hooks                     | **0** Node CLI cold starts + **0** `git` spawns for hooks (live `statSync` only) |
@@ -97,7 +97,9 @@ Replaces `listedWatches()` in both `stillPrepared()` and `checkUnattendedWatch()
 
 ## Verification & Measurements
 
-- Unit tests: `packages/core/src/tools/autofix-pr.test.ts` (164 tests), `packages/core/src/skills/bundled/autofix-pr/SKILL.test.ts` (14 tests), `packages/core/src/tools/tool-surface-budget.test.ts` (83 tests), and all 22 CLI test suites under `packages/cli/src/commands/autofix-pr/` plus `packages/cli/src/commands/review/lib/gh.test.ts` (742 passed, 0 failed).
-- Local benchmark (built dist): `status <pr> --no-work` cold CLI subprocess avg `902.05 ms` vs in-process `inspectConfirmedWatch` avg `40.13 ms` (**22.5x speedup**); `hooksMayRunPrCode` cold `13.35 ms` vs warm cache `0.10 ms` (**0 git spawns**).
+Measured on this branch with `main` merged in (slice 1 landed); totals shift as upstream adds cases, so re-run rather than quote these numbers on a later baseline.
+
+- Unit and integration tests: the core `autofix-pr` tool, bundled skill, and tool-surface-budget suites pass **263 / 263**; every CLI suite under `packages/cli/src/commands/autofix-pr/` plus `packages/cli/src/commands/review/lib/gh.test.ts` passes **770, with 1 pre-existing skip and 0 failures across 25 files**.
+- Local benchmark (built dist): `status <pr> --no-work` cold CLI subprocess avg `880.90 ms` vs in-process `inspectConfirmedWatch` avg `33.80 ms` (**26.1x speedup**); `hooksMayRunPrCode` cold `13.08 ms` vs warm cache `0.10 ms` (**0 git spawns**).
 - 4-arm mutation witness (dropping `.qwen/tmp` symlink guard, bypassing trust anchor, forcing `CI_LOG_CONCURRENCY = 1`, ignoring GraphQL errors): all 4 mutations caught (`killed=True`).
-- Full workspace `npm run build`, `npm run typecheck`, ESLint, Prettier, and `scripts/ts-file-size-ratchet.mjs` all pass.
+- Full workspace `npm run typecheck`, ESLint, Prettier, and `scripts/ts-file-size-ratchet.mjs` all pass. `npm run build` compiles every package this slice touches; it stops at the `web-templates` document-export renderer budget gate, which is **inherited from `main`**: a control build of pristine `main` content on the same machine and dependencies produces the identical `2198898` bytes against the same `2197802` budget, and this slice contributes no file to that bundle's closure.

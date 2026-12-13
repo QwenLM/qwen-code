@@ -79,7 +79,7 @@
 
 ## 子进程与接口调用次数对比
 
-| 热点路径                                                                                    | 改前（切片 1）                                                       | 改后（切片 2）                                                       |
+| 热点路径                                                                                    | 改前（main）                                                         | 改后（切片 2）                                                       |
 | ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- | -------------------------------------------------------------------- |
 | `autofix_pr` 权限检查（`snapshot` / `ci-log` / `reply` / `rerun` / `schedule` / `cleanup`） | 1 次完整 `qwen autofix-pr status` Node CLI 冷启动（含内部 git 扫描） | **0** 次 Node CLI 冷启动（进程内 fs + 锚点 + git 校验）              |
 | `autofix_pr` 权限检查（`sync` / `push`，hooks 缓存命中）                                    | 1 次 Node CLI 冷启动 + 2 次串行 `git` spawn                          | **0** 次 Node CLI 冷启动 + **0** 次 `git` spawn（仅实时 `statSync`） |
@@ -97,7 +97,9 @@
 
 ## 验证与实测结果
 
-- 单元测试与集成测试：`packages/core/src/tools/autofix-pr.test.ts`（164 项）、`packages/core/src/skills/bundled/autofix-pr/SKILL.test.ts`（14 项）、`packages/core/src/tools/tool-surface-budget.test.ts`（83 项），以及 `packages/cli/src/commands/autofix-pr/` 全部 21 个测试文件与 `packages/cli/src/commands/review/lib/gh.test.ts`（共 22 个测试文件、742 通过、0 失败）。
-- 本地实测（基于构建产物 dist）：`status <pr> --no-work` 子进程冷启动平均 `902.05 ms` vs 进程内 `inspectConfirmedWatch` 平均 `40.13 ms`（**22.5x 加速**）；`hooksMayRunPrCode` 冷启动 `13.35 ms` vs 缓存命中 `0.10 ms`（**0 次 git spawn**）。
+以下证据测于本分支已合入 `main`（切片 1 已落地）之后；上游新增用例会顶掉这些计数，换基线后请重跑而不是直接引用。
+
+- 单元测试与集成测试：core 侧 `autofix-pr` 工具、内置 skill 与 tool-surface-budget 三个套件 **263 / 263 通过**；`packages/cli/src/commands/autofix-pr/` 全部套件加 `packages/cli/src/commands/review/lib/gh.test.ts` 共 **25 个文件、770 通过、1 项既有 skip、0 失败**。
+- 本地实测（基于构建产物 dist）：`status <pr> --no-work` 子进程冷启动平均 `880.90 ms` vs 进程内 `inspectConfirmedWatch` 平均 `33.80 ms`（**26.1x 加速**）；`hooksMayRunPrCode` 冷启动 `13.08 ms` vs 缓存命中 `0.10 ms`（**0 次 git spawn**）。
 - 4 臂变异见证（跳过 `.qwen/tmp` 软链校验、绕过信任锚点、强行退回 `CI_LOG_CONCURRENCY = 1`、忽略 GraphQL `errors`）：4 臂全部被对应测试捕获（`killed=True`）。
-- 全仓 `npm run build`、`npm run typecheck`、ESLint、Prettier 与 `scripts/ts-file-size-ratchet.mjs` 全部通过。
+- 全仓 `npm run typecheck`、ESLint、Prettier 与 `scripts/ts-file-size-ratchet.mjs` 全部通过。`npm run build` 已编译本切片触及的每个包，但停在 `web-templates` 的文档导出渲染器体积闸——该红灯**继承自 `main`**：同机同依赖下对纯 `main` 内容的对照构建产出完全相同的 `2198898` 字节、面对同一 `2197802` 预算，且本切片没有任何文件进入该产物的依赖闭包。
