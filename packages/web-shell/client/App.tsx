@@ -1599,6 +1599,8 @@ export interface WebShellProps {
   onSessionCreated?: (sessionId: string) => Promise<void> | void;
   /** Explicit Managed Agent backend. Omit to keep the daemon provider unchanged. */
   managedAgentProvider?: ManagedAgentProvider;
+  /** Embedded host session protocol, used to fail closed for unsupported pane creation. */
+  sessionAdapter?: import('./daemon/session/session-adapter.js').SessionAdapter;
   /**
    * Optional controlled/programmatic custom sidebar item id matching an entry
    * in `sidebar.primaryNav.customItems` or `sidebar.footer.customItems` that
@@ -3926,6 +3928,7 @@ export function App({
   onModelChange,
   onSessionCreated,
   managedAgentProvider,
+  sessionAdapter,
   theme: providedTheme,
   onThemeChange,
   onThemeResolved,
@@ -29660,6 +29663,7 @@ export function App({
                         }
                         planControlVisible={visibleComposerToolbarActions.includes('plan')}
                         sessionIds={splitSessionIds}
+                        sessionAdapter={sessionAdapter}
                         onAssistantTurnSettled={onAssistantTurnSettled}
                         showSessionDetails={
                           (sidebarOptions.sessionActions?.items ??

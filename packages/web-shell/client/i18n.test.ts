@@ -2391,6 +2391,7 @@ describe('split view slice 2 catalog parity', () => {
     { key: 'splitView.newSessionCreating' },
     { key: 'splitView.newSessionSelectWorkspace' },
     { key: 'splitView.newSessionFailed' },
+    { key: 'splitView.newSessionUnsupportedHost' },
     { key: 'splitView.copyLink' },
     { key: 'splitView.linkCopied' },
     { key: 'splitView.copyLinkFailed' },
@@ -2405,7 +2406,7 @@ describe('split view slice 2 catalog parity', () => {
     );
     // toMatchObject({ name: {} }) only proves the export exists, so a stub that
     // re-exported the real catalogs would pass while the transcript entry
-    // swallowed 19 keys x 5 locales. Derive both export sets from the modules.
+    // swallowed 20 keys x 5 locales. Derive both export sets from the modules.
     expect(Object.keys(splitViewStub).sort()).toEqual(
       Object.keys(splitViewReal).sort(),
     );

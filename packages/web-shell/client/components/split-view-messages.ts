@@ -30,6 +30,8 @@ export const SPLIT_VIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'splitView.newSessionCreating': 'Creating…',
   'splitView.newSessionSelectWorkspace': 'New session in workspace',
   'splitView.newSessionFailed': 'Failed to create session',
+  'splitView.newSessionUnsupportedHost':
+    'New panes are not supported for this session host.',
   'splitView.copyLink': 'Copy split link',
   'splitView.linkCopied': 'Split link copied',
   'splitView.copyLinkFailed': 'Failed to copy split link',
@@ -55,6 +57,7 @@ export const SPLIT_VIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'splitView.newSessionCreating': '创建中…',
   'splitView.newSessionSelectWorkspace': '选择工作区新建会话',
   'splitView.newSessionFailed': '创建会话失败',
+  'splitView.newSessionUnsupportedHost': '此会话宿主不支持新建窗格。',
   'splitView.copyLink': '复制分屏链接',
   'splitView.linkCopied': '已复制分屏链接',
   'splitView.copyLinkFailed': '复制分屏链接失败',
@@ -79,6 +82,7 @@ export const SPLIT_VIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'splitView.newSessionCreating': '建立中…',
   'splitView.newSessionSelectWorkspace': '選擇工作區新建會話',
   'splitView.newSessionFailed': '建立會話失敗',
+  'splitView.newSessionUnsupportedHost': '此工作階段宿主不支援新增窗格。',
   'splitView.copyLink': '複製分屏連結',
   'splitView.linkCopied': '已複製分屏連結',
   'splitView.copyLinkFailed': '複製分屏連結失敗',
@@ -105,6 +109,8 @@ export const SPLIT_VIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'splitView.newSessionCreating': 'Создание…',
   'splitView.newSessionSelectWorkspace': 'Новая сессия в рабочей области',
   'splitView.newSessionFailed': 'Не удалось создать сессию',
+  'splitView.newSessionUnsupportedHost':
+    'В этом хосте новые панели не поддерживаются.',
   'splitView.copyLink': 'Копировать ссылку на разделение',
   'splitView.linkCopied': 'Ссылка на разделение скопирована',
   'splitView.copyLinkFailed': 'Не удалось скопировать ссылку на разделение',
@@ -132,6 +138,8 @@ export const SPLIT_VIEW_MESSAGES_AR: Record<string, MessageEntry> = {
   'splitView.newSessionCreating': 'جارٍ الإنشاء…',
   'splitView.newSessionSelectWorkspace': 'جلسة جديدة في مساحة العمل',
   'splitView.newSessionFailed': 'تعذر إنشاء الجلسة',
+  'splitView.newSessionUnsupportedHost':
+    'إنشاء أجزاء جديدة غير مدعوم في مضيف الجلسة هذا.',
   'splitView.copyLink': 'نسخ رابط العرض المقسم',
   'splitView.linkCopied': 'تم نسخ رابط العرض المقسم',
   'splitView.copyLinkFailed': 'تعذر نسخ رابط العرض المقسم',

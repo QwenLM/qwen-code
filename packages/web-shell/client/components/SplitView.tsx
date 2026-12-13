@@ -227,6 +227,8 @@ export interface SplitViewProps {
   voiceWorkspaceRevisions?: Readonly<Record<string, number>>;
   /** Merged daemon workspaces used by voice and trusted session creation. */
   workspaces?: readonly DaemonWorkspaceCapability[];
+  /** Embedded-host signal: direct daemon pane creation is unsupported. */
+  sessionAdapter?: import('../daemon/session/session-adapter.js').SessionAdapter;
   sessionWorkflowEnabled?: boolean;
   planControlVisible?: boolean;
   /** Disable in-split new session creation while the daemon is overloaded. */
@@ -274,6 +276,7 @@ export function SplitView({
   voiceUserRevision = 0,
   voiceWorkspaceRevisions = {},
   workspaces,
+  sessionAdapter,
   sessionWorkflowEnabled = false,
   showResponseTokensPerSecond = false,
   planControlVisible = false,
@@ -593,6 +596,8 @@ export function SplitView({
       (Number.parseFloat(style.paddingInlineEnd) || 0);
     return Math.max(0, row.clientWidth - padding);
   }, []);
+  const [renderedPaneWidths, setRenderedPaneWidths] =
+    useState<readonly number[]>();
   const {
     layoutMode,
     setLayoutMode,
@@ -603,7 +608,7 @@ export function SplitView({
     nudgeDivider,
     jumpDividerExtreme,
     resetWeights,
-  } = useSplitLayout(paneIds, getContainerWidth);
+  } = useSplitLayout(paneIds, getContainerWidth, renderedPaneWidths);
   const [creatingPane, setCreatingPane] = useState(false);
   const creatingPaneRef = useRef(false);
   const createSeqRef = useRef(0);
@@ -872,6 +877,7 @@ export function SplitView({
     );
   }, [workspaceCwd, includeOtherWorkspaces, advertisedWorkspaces]);
   const canCreateInTrustedWorkspace = useMemo(() => {
+    if (sessionAdapter) return false;
     if (
       !advertisedWorkspaces ||
       (advertisedWorkspaces.length === 0 && workspaces === undefined)
@@ -897,11 +903,13 @@ export function SplitView({
     trustedWorkspaces.length,
     workspaceCwd,
     workspaces,
+    sessionAdapter,
   ]);
 
   const createNewPaneSession = useCallback(
     (requestedWorkspaceCwd?: string) => {
       if (
+        sessionAdapter ||
         creatingPaneRef.current ||
         overloadPaused ||
         !canCreateInTrustedWorkspace
@@ -979,6 +987,7 @@ export function SplitView({
     },
     [
       canCreateInTrustedWorkspace,
+      sessionAdapter,
       instanceId,
       onError,
       onPanesChange,
@@ -1408,6 +1417,34 @@ export function SplitView({
   const showLayoutToggle = paneIds.length >= 3 && maximizedPaneId === null;
   const showColumnDividers =
     effectiveLayout === 'columns' && paneIds.length > 1;
+  const measureColumns =
+    effectiveLayout === 'columns' &&
+    paneIds.length > 1 &&
+    maximizedPaneId === null;
+  useLayoutEffect(() => {
+    if (!measureColumns) {
+      setRenderedPaneWidths(undefined);
+      return;
+    }
+    const row = panesRef.current;
+    if (!row) return;
+    const panes = Array.from(
+      row.querySelectorAll<HTMLElement>('[data-pane-session-id]'),
+    );
+    const updateWidths = () => {
+      const next = panes.map((pane) => pane.getBoundingClientRect().width);
+      setRenderedPaneWidths((current) =>
+        current?.length === next.length &&
+        current.every((width, index) => Math.abs(width - next[index]!) < 0.01)
+          ? current
+          : next,
+      );
+    };
+    updateWidths();
+    const observer = new ResizeObserver(updateWidths);
+    panes.forEach((pane) => observer.observe(pane));
+    return () => observer.disconnect();
+  }, [measureColumns, paneIds]);
 
   return (
     <div className={styles.split} data-testid="split-view">
@@ -1506,6 +1543,11 @@ export function SplitView({
               !canCreateInTrustedWorkspace
             }
             creating={creatingPane}
+            disabledTitle={
+              sessionAdapter
+                ? t('splitView.newSessionUnsupportedHost')
+                : undefined
+            }
             onCreateSession={createNewPaneSession}
           />
           <SplitShareControls paneIds={paneIds} onError={onError} />

@@ -278,6 +278,31 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
     expect(workspaceClient.detachSession).not.toHaveBeenCalled();
   });
 
+  it('fails closed for an embedded session adapter without issuing raw daemon creates', async () => {
+    const adapter = {
+      supportsWorkspace: true,
+      createClient: vi.fn(),
+      create: vi.fn(),
+      load: vi.fn(),
+      submitPrompt: vi.fn(),
+    };
+    renderSplit({ sessionIds: ['s1', 's2'], sessionAdapter: adapter });
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="split-new-session"]',
+    )!;
+    expect(trigger.disabled).toBe(true);
+    expect(trigger.title).toBe(
+      'New panes are not supported for this session host.',
+    );
+    await act(async () => {
+      trigger.disabled = false;
+      trigger.click();
+      await Promise.resolve();
+    });
+    expect(workspaceClient.createOrAttachSession).not.toHaveBeenCalled();
+    expect(paneOrder()).toEqual(['s1', 's2']);
+  });
+
   it('offers only trusted non-live workspaces in multi-workspace new-session menu, defers Escape while maximized, and spawns in chosen cwd', async () => {
     connectionState = {
       sessionId: 's1',

@@ -313,11 +313,13 @@ export interface UseSplitLayoutResult {
 export function useSplitLayout(
   paneIds: readonly string[],
   getContainerWidth?: () => number | undefined,
+  renderedPaneWidths?: readonly number[],
 ): UseSplitLayoutResult {
   const [layoutMode, setLayoutModeState] = useState<SplitLayoutMode>(() =>
     loadSplitLayoutMode(),
   );
   const [rawWeights, setRawWeights] = useState<Record<string, number>>({});
+  const measuredMembersRef = useRef<readonly string[]>(paneIds);
   const lastContainerWidthRef = useRef<number | null>(null);
   const previousPaneIdsRef = useRef<readonly string[]>(paneIds);
 
@@ -353,6 +355,31 @@ export function useSplitLayout(
       }),
     );
   }, [paneIds, getContainerWidth]);
+
+  useEffect(() => {
+    const widths = renderedPaneWidths;
+    if (!widths || widths.length !== paneIds.length) return;
+    if (!widths.every((width) => width > 0 && Number.isFinite(width))) return;
+    const sameMembers =
+      measuredMembersRef.current.length === paneIds.length &&
+      paneIds.every((id) => measuredMembersRef.current.includes(id));
+    measuredMembersRef.current = [...paneIds];
+    // Membership changes first apply their own ratio/floor reconciliation;
+    // CSS-clamped removal bounds must not overwrite those survivor ratios.
+    if (!sameMembers) return;
+    const measured = Object.fromEntries(
+      paneIds.map((id, index) => [id, widths[index]]),
+    );
+    setRawWeights((current) => {
+      const next = reconcilePaneWeights(paneIds, measured);
+      const visible = reconcilePaneWeights(paneIds, current);
+      return paneIds.every(
+        (id) => Math.abs(next[id]! - visible[id]!) < 0.000001,
+      )
+        ? current
+        : next;
+    });
+  }, [paneIds, renderedPaneWidths]);
 
   const paneIdsRef = useRef(paneIds);
   paneIdsRef.current = paneIds;

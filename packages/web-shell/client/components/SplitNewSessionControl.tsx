@@ -25,6 +25,7 @@ export interface SplitNewSessionControlProps {
   workspaces: readonly DaemonWorkspaceCapability[];
   disabled: boolean;
   creating: boolean;
+  disabledTitle?: string;
   /** Returns whether creation succeeded, waiting for the pane handoff if needed. */
   onCreateSession: (workspaceCwd?: string) => boolean | Promise<boolean>;
 }
@@ -33,6 +34,7 @@ export function SplitNewSessionControl({
   workspaces,
   disabled,
   creating,
+  disabledTitle,
   onCreateSession,
 }: SplitNewSessionControlProps) {
   const { t } = useI18n();
@@ -78,7 +80,7 @@ export function SplitNewSessionControl({
           data-testid="split-new-session"
           disabled={disabled}
           aria-busy={creating || undefined}
-          title={t('splitView.newSession')}
+          title={disabledTitle ?? t('splitView.newSession')}
           onClick={() => void selectWorkspace(workspaces[0]?.cwd)}
         >
           <SquarePlus size={14} strokeWidth={1.75} aria-hidden="true" />
@@ -110,7 +112,11 @@ export function SplitNewSessionControl({
             aria-label={
               creating ? label : t('splitView.newSessionSelectWorkspace')
             }
-            title={creating ? label : t('splitView.newSessionSelectWorkspace')}
+            title={
+              creating
+                ? label
+                : (disabledTitle ?? t('splitView.newSessionSelectWorkspace'))
+            }
           >
             <SquarePlus size={14} strokeWidth={1.75} aria-hidden="true" />
             <span>{label}</span>

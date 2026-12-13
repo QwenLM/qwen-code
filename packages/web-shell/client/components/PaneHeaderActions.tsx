@@ -240,6 +240,11 @@ export function PaneHeaderActions({
       );
       const statusDotWidth = statusDot?.offsetWidth ?? 0;
       const statusDotGap = statusDotWidth > 0 ? headerGap : 0;
+      const reorderHandle = header.querySelector<HTMLElement>(
+        '[data-testid="pane-drag-handle"]',
+      );
+      const reorderHandleWidth = reorderHandle?.offsetWidth ?? 0;
+      if (reorderHandle) observer.observe(reorderHandle);
       const available =
         header.clientWidth -
         padding -
@@ -247,6 +252,8 @@ export function PaneHeaderActions({
         statusDotGap -
         workspaceTagWidth -
         workspaceTagGap -
+        reorderHandleWidth -
+        (reorderHandleWidth > 0 ? headerGap : 0) -
         TITLE_MIN_WIDTH_PX -
         trailingWidth -
         headerGap -
@@ -258,15 +265,19 @@ export function PaneHeaderActions({
       setCollapsed(neededHost > 0 && neededHost > available);
     };
 
-    update();
     const observer = new ResizeObserver(update);
+    const mutationObserver = new MutationObserver(update);
+    update();
     observer.observe(header);
+    mutationObserver.observe(header, { childList: true });
     if (metaRef.current) observer.observe(metaRef.current);
     if (hostRef.current) observer.observe(hostRef.current);
     if (trailingRef.current) observer.observe(trailingRef.current);
-    return () => observer.disconnect();
-    // The status dot is a sibling outside every observed box, so its
-    // appearance/disappearance changes the budget without resizing any of them.
+    return () => {
+      observer.disconnect();
+      mutationObserver.disconnect();
+    };
+    // Status and the reorder grip are siblings outside every observed box.
   }, [hasHostActions, hasMeta, status]);
 
   return (

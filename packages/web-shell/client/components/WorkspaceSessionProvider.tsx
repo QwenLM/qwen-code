@@ -497,6 +497,7 @@ function WorkspaceSessionProviderWorkspace({
       {!viewHidden && (
         <App
           {...appProps}
+          sessionAdapter={sessionAdapter}
           historyPageSize={historyPageSize}
           restartSseOnPrompt={restartSseOnPrompt}
           initialSelectedWorkspaceCwd={

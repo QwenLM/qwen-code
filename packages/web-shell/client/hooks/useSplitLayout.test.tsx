@@ -238,20 +238,29 @@ describe('useSplitLayout hook', () => {
   function mountHook(
     paneIds: string[],
     readWidth?: () => number | undefined,
+    renderedPaneWidths?: readonly number[],
   ): {
     latest: () => UseSplitLayoutResult;
-    rerender: (next: string[]) => void;
+    rerender: (next: string[], nextWidths?: readonly number[]) => void;
   } {
     let latest!: UseSplitLayoutResult;
-    function Harness({ ids }: { ids: string[] }) {
-      latest = useSplitLayout(ids, readWidth);
+    function Harness({
+      ids,
+      widths,
+    }: {
+      ids: string[];
+      widths?: readonly number[];
+    }) {
+      latest = useSplitLayout(ids, readWidth, widths);
       return null;
     }
-    act(() => root.render(<Harness ids={paneIds} />));
+    act(() =>
+      root.render(<Harness ids={paneIds} widths={renderedPaneWidths} />),
+    );
     return {
       latest: () => latest,
-      rerender: (next: string[]) =>
-        act(() => root.render(<Harness ids={next} />)),
+      rerender: (next, nextWidths = renderedPaneWidths) =>
+        act(() => root.render(<Harness ids={next} widths={nextWidths} />)),
     };
   }
 
@@ -453,6 +462,27 @@ describe('useSplitLayout hook', () => {
     expect(afterRemove.s1! + afterRemove.s2!).toBeCloseTo(2, 6);
     expect(afterRemove.s1).toBeGreaterThan(afterRemove.s2!);
     expect(afterRemove.s1).toBeCloseTo(beforeRemove.s1!, 6);
+  });
+
+  it('reconciles the split position before a keyboard nudge after viewport shrink', () => {
+    let width = 1180;
+    const hook = mountHook(['l', 'r'], () => width, [870, 300]);
+    width = 900;
+    hook.rerender(['l', 'r'], [590, 300]);
+    expect(hook.latest().weights.l).toBeCloseTo((590 / 890) * 2, 6);
+    expect(hook.latest().weights.r).toBeCloseTo((300 / 890) * 2, 6);
+    act(() => hook.latest().nudgeDivider(0, -1, 900));
+    expect(hook.latest().weights.l).toBeCloseTo((545 / 890) * 2, 6);
+    expect(hook.latest().weights.r).toBeCloseTo((345 / 890) * 2, 6);
+  });
+
+  it('preserves survivor proportions rather than CSS-clamped removal widths', () => {
+    let width = 1920;
+    const hook = mountHook(['l', 'r', 'outlier'], () => width, [900, 300, 700]);
+    width = 610;
+    hook.rerender(['l', 'r'], [300, 300]);
+    expect(hook.latest().weights.l).toBeCloseTo(1.5, 6);
+    expect(hook.latest().weights.r).toBeCloseTo(0.5, 6);
   });
 
   it('reconciles the raw survivor record before the next pane add', () => {
