@@ -4709,7 +4709,6 @@ export class ChatRecordingService {
         'session_model',
         'session_approval_mode',
         'session_workflow_mode',
-        ...(this.managedSink ? ['attribution_snapshot'] : []),
       ]);
       const metadata = new Map<string, ChatRecord>();
       for (const record of this.activeBranchRecords.slice(index + 1)) {

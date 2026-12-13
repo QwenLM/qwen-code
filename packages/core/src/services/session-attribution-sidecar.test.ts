@@ -42,11 +42,11 @@ import {
   copyForkAttributionSidecar,
   extractLastLegacyAttributionSnapshot,
   moveSessionAttributionSidecar,
-  readSessionAttributionSidecar,
   readSessionAttributionSidecarAsync,
   removeSessionAttributionSidecar,
   resolveRestoredAttributionSnapshot,
   sessionAttributionSidecarPath,
+  writeFencedSessionAttributionSidecar,
   writeSessionAttributionSidecarAsync,
 } from './session-attribution-sidecar.js';
 import { SessionService } from './sessionService.js';
@@ -129,11 +129,9 @@ describe('session-attribution-sidecar', () => {
       if (process.platform !== 'win32') {
         expect(fs.statSync(filePath).mode & 0o777).toBe(0o600);
       }
-      const syncRead = readSessionAttributionSidecar(filePath);
-      const asyncRead = await readSessionAttributionSidecarAsync(filePath);
-      expect(syncRead?.version).toBe(1);
-      expect(syncRead?.snapshot).toEqual(snapshot);
-      expect(asyncRead?.snapshot).toEqual(snapshot);
+      const loaded = await readSessionAttributionSidecarAsync(filePath);
+      expect(loaded?.version).toBe(1);
+      expect(loaded?.snapshot).toEqual(snapshot);
     });
 
     it('replaces a pre-placed symlink on write without modifying its target', async () => {
@@ -148,7 +146,8 @@ describe('session-attribution-sidecar', () => {
       expect(fs.lstatSync(filePath).isSymbolicLink()).toBe(false);
       expect(fs.readFileSync(target, 'utf8')).toBe('do-not-overwrite');
       expect(
-        readSessionAttributionSidecar(filePath)?.snapshot.promptCount,
+        (await readSessionAttributionSidecarAsync(filePath))?.snapshot
+          .promptCount,
       ).toBe(1);
     });
 
@@ -159,14 +158,12 @@ describe('session-attribution-sidecar', () => {
       const linkPath = path.join(chatsDir, 'link.attribution.json');
       fs.symlinkSync(realFile, linkPath);
 
-      expect(readSessionAttributionSidecar(linkPath)).toBeUndefined();
       expect(
         await readSessionAttributionSidecarAsync(linkPath),
       ).toBeUndefined();
 
       const dirPath = path.join(chatsDir, 'dir.attribution.json');
       fs.mkdirSync(dirPath);
-      expect(readSessionAttributionSidecar(dirPath)).toBeUndefined();
       expect(await readSessionAttributionSidecarAsync(dirPath)).toBeUndefined();
 
       const badCases = [
@@ -187,7 +184,6 @@ describe('session-attribution-sidecar', () => {
       for (const [idx, raw] of badCases.entries()) {
         const p = path.join(chatsDir, `bad-${idx}.attribution.json`);
         fs.writeFileSync(p, raw, 'utf8');
-        expect(readSessionAttributionSidecar(p)).toBeUndefined();
         expect(await readSessionAttributionSidecarAsync(p)).toBeUndefined();
       }
     });
@@ -203,7 +199,6 @@ describe('session-attribution-sidecar', () => {
         fs.constants.O_RDWR | fs.constants.O_NONBLOCK,
       );
       try {
-        expect(readSessionAttributionSidecar(fifoPath)).toBeUndefined();
         expect(
           await readSessionAttributionSidecarAsync(fifoPath),
         ).toBeUndefined();
@@ -212,32 +207,40 @@ describe('session-attribution-sidecar', () => {
       }
     });
 
-    it('rejects a FIFO holding a valid payload, so the regular-file check bears load', async () => {
+    it('rejects a FIFO whose buffered payload reads to EOF, so only the regular-file check can reject it', async () => {
       if (process.platform === 'win32') return;
       fs.mkdirSync(chatsDir, { recursive: true });
       const fifoPath = path.join(chatsDir, 'fed-fifo.attribution.json');
       execFileSync('mkfifo', [fifoPath]);
-      const keepaliveFd = fs.openSync(
+      // Hold a reader so the writer can open, then close the writer: the bytes
+      // stay buffered and the next read returns EOF rather than EAGAIN, so a
+      // reader without fstat.isFile() would parse this payload.
+      const readerFd = fs.openSync(
         fifoPath,
-        fs.constants.O_RDWR | fs.constants.O_NONBLOCK,
+        fs.constants.O_RDONLY | fs.constants.O_NONBLOCK,
       );
       try {
-        // Buffered valid JSON is fully readable and parses (measured), yet the
-        // helper still fails closed: the next non-blocking read raises EAGAIN
-        // before any EOF. So this arm pins the rejection, while fstat.isFile()
-        // remains defence in depth rather than the sole discriminator.
-        const payload = `${JSON.stringify({
-          version: 1,
-          updatedAt: '2026-12-12T00:00:00.000Z',
-          snapshot: makeSnapshot(4),
-        })}\n`;
-        fs.writeSync(keepaliveFd, payload);
-        expect(readSessionAttributionSidecar(fifoPath)).toBeUndefined();
+        const writerFd = fs.openSync(
+          fifoPath,
+          fs.constants.O_WRONLY | fs.constants.O_NONBLOCK,
+        );
+        try {
+          fs.writeSync(
+            writerFd,
+            `${JSON.stringify({
+              version: 1,
+              updatedAt: '2026-12-12T00:00:00.000Z',
+              snapshot: makeSnapshot(4),
+            })}\n`,
+          );
+        } finally {
+          fs.closeSync(writerFd);
+        }
         expect(
           await readSessionAttributionSidecarAsync(fifoPath),
         ).toBeUndefined();
       } finally {
-        fs.closeSync(keepaliveFd);
+        fs.closeSync(readerFd);
       }
     });
 
@@ -260,47 +263,68 @@ describe('session-attribution-sidecar', () => {
 
       expect(fs.readFileSync(filePath, 'utf8')).toBe(before);
       expect(
-        readSessionAttributionSidecar(filePath)?.snapshot.promptCount,
+        (await readSessionAttributionSidecarAsync(filePath))?.snapshot
+          .promptCount,
       ).toBe(1);
     });
 
-    it('enforces maxBytes at the exact boundary on sync and async reads', async () => {
+    it('enforces the byte cap at the exact boundary on read', async () => {
       const filePath = sessionAttributionSidecarPath(chatsDir, SESSION_ID);
-      await writeSessionAttributionSidecarAsync(filePath, makeSnapshot(1));
-      const exactSize = fs.statSync(filePath).size;
+      const envelope = (pad: number) =>
+        `${JSON.stringify({
+          version: 1,
+          updatedAt: '2026-12-12T00:00:00.000Z',
+          snapshot: {
+            ...makeSnapshot(1),
+            fileStates: {
+              '/repo/pad.ts': {
+                aiContribution: 1,
+                aiCreated: false,
+                contentHash: 'x'.repeat(pad),
+              },
+            },
+          },
+        })}\n`;
+      let pad = MAX_ATTRIBUTION_SIDECAR_BYTES;
+      pad -=
+        Buffer.byteLength(envelope(pad), 'utf8') -
+        MAX_ATTRIBUTION_SIDECAR_BYTES;
+      const atCap = envelope(pad);
+      expect(Buffer.byteLength(atCap, 'utf8')).toBe(
+        MAX_ATTRIBUTION_SIDECAR_BYTES,
+      );
 
+      fs.mkdirSync(chatsDir, { recursive: true });
+      fs.writeFileSync(filePath, atCap, 'utf8');
       expect(
-        readSessionAttributionSidecar(filePath, { maxBytes: exactSize })
-          ?.snapshot.promptCount,
+        (await readSessionAttributionSidecarAsync(filePath))?.snapshot
+          .promptCount,
       ).toBe(1);
+
+      // One byte over, still valid JSON: only the size bound can reject it.
+      fs.writeFileSync(filePath, envelope(pad + 1), 'utf8');
       expect(
-        readSessionAttributionSidecar(filePath, { maxBytes: exactSize - 1 }),
-      ).toBeUndefined();
-      expect(
-        (
-          await readSessionAttributionSidecarAsync(filePath, {
-            maxBytes: exactSize,
-          })
-        )?.snapshot.promptCount,
-      ).toBe(1);
-      expect(
-        await readSessionAttributionSidecarAsync(filePath, {
-          maxBytes: exactSize - 1,
-        }),
+        await readSessionAttributionSidecarAsync(filePath),
       ).toBeUndefined();
     });
 
-    it('honors AbortSignal on async read', async () => {
+    it('reads a sidecar larger than one read chunk back intact', async () => {
       const filePath = sessionAttributionSidecarPath(chatsDir, SESSION_ID);
-      await writeSessionAttributionSidecarAsync(filePath, makeSnapshot(1));
-      const controller = new AbortController();
-      controller.abort();
+      const snapshot: AttributionSnapshot = {
+        ...makeSnapshot(2),
+        fileStates: {
+          '/repo/pad.ts': {
+            aiContribution: 1,
+            aiCreated: false,
+            contentHash: 'x'.repeat(600 * 1024),
+          },
+        },
+      };
+      await writeSessionAttributionSidecarAsync(filePath, snapshot);
+      expect(fs.statSync(filePath).size).toBeGreaterThan(64 * 1024);
 
-      await expect(
-        readSessionAttributionSidecarAsync(filePath, {
-          signal: controller.signal,
-        }),
-      ).rejects.toMatchObject({ name: 'AbortError' });
+      const loaded = await readSessionAttributionSidecarAsync(filePath);
+      expect(loaded?.snapshot).toEqual(snapshot);
     });
 
     it('serializes concurrent writes to the same sidecar so the last submission wins', async () => {
@@ -312,6 +336,33 @@ describe('session-attribution-sidecar', () => {
       );
       const result = await readSessionAttributionSidecarAsync(filePath);
       expect(result?.snapshot.promptCount).toBe(12);
+    });
+
+    it('orders a fenced removal after a write already queued for the same sidecar', async () => {
+      const filePath = sessionAttributionSidecarPath(chatsDir, SESSION_ID);
+      const transcriptPath = path.join(chatsDir, `${SESSION_ID}.jsonl`);
+      fs.mkdirSync(chatsDir, { recursive: true });
+      fs.writeFileSync(
+        transcriptPath,
+        `${JSON.stringify(makeChatRecord('u1', null, root))}\n`,
+        'utf8',
+      );
+
+      const pendingWrite = writeSessionAttributionSidecarAsync(
+        filePath,
+        makeSnapshot(1),
+      );
+      await writeFencedSessionAttributionSidecar(
+        filePath,
+        undefined,
+        undefined,
+        {
+          filePath: transcriptPath,
+        },
+      );
+      await pendingWrite;
+
+      expect(fs.existsSync(filePath)).toBe(false);
     });
 
     it('aborts cleanly when assertCanCommit throws without creating dirs or clobbering existing data', async () => {
@@ -341,7 +392,8 @@ describe('session-attribution-sidecar', () => {
         }),
       ).rejects.toThrow('commit-fenced');
       expect(
-        readSessionAttributionSidecar(existingPath)?.snapshot.promptCount,
+        (await readSessionAttributionSidecarAsync(existingPath))?.snapshot
+          .promptCount,
       ).toBe(5);
       const leftoverTmps = fs
         .readdirSync(chatsDir)
@@ -361,7 +413,9 @@ describe('session-attribution-sidecar', () => {
       await writeSessionAttributionSidecarAsync(src, makeSnapshot(4));
       moveSessionAttributionSidecar(src, dst);
       expect(fs.existsSync(src)).toBe(false);
-      expect(readSessionAttributionSidecar(dst)?.snapshot.promptCount).toBe(4);
+      expect(
+        (await readSessionAttributionSidecarAsync(dst))?.snapshot.promptCount,
+      ).toBe(4);
 
       const outside = path.join(root, 'outside-link-target.json');
       fs.writeFileSync(outside, 'keep', 'utf8');
@@ -493,9 +547,9 @@ describe('session-attribution-sidecar', () => {
 
       await service.archiveSessions([SESSION_ID]);
       expect(fs.existsSync(activeSidecar)).toBe(false);
-      expect(readSessionAttributionSidecar(archivedSidecar)?.snapshot).toEqual(
-        snap,
-      );
+      expect(
+        (await readSessionAttributionSidecarAsync(archivedSidecar))?.snapshot,
+      ).toEqual(snap);
 
       const loadedArchived = await service.loadArchivedSession(SESSION_ID, {
         maxBytes: 1024 * 1024,
@@ -504,13 +558,32 @@ describe('session-attribution-sidecar', () => {
 
       await service.unarchiveSessions([SESSION_ID]);
       expect(fs.existsSync(archivedSidecar)).toBe(false);
-      expect(readSessionAttributionSidecar(activeSidecar)?.snapshot).toEqual(
-        snap,
-      );
+      expect(
+        (await readSessionAttributionSidecarAsync(activeSidecar))?.snapshot,
+      ).toEqual(snap);
 
       await service.removeSession(SESSION_ID);
       expect(fs.existsSync(activeSidecar)).toBe(false);
       expect(fs.existsSync(archivedSidecar)).toBe(false);
+    });
+
+    it('removes the archived sidecar when the session is deleted while still archived', async () => {
+      const snap = makeSnapshot(6);
+      writeTranscript([makeChatRecord('u1', null, root)]);
+      const activeSidecar = sessionAttributionSidecarPath(chatsDir, SESSION_ID);
+      const archivedSidecar = sessionAttributionSidecarPath(
+        path.join(chatsDir, 'archive'),
+        SESSION_ID,
+      );
+      await writeSessionAttributionSidecarAsync(activeSidecar, snap);
+      const service = new SessionService(root, { runtimeBaseDir });
+      await service.archiveSessions([SESSION_ID]);
+      expect(fs.existsSync(archivedSidecar)).toBe(true);
+
+      await service.removeSession(SESSION_ID);
+
+      expect(fs.existsSync(archivedSidecar)).toBe(false);
+      expect(fs.existsSync(activeSidecar)).toBe(false);
     });
 
     it('discards the dropped lineage sidecar on archive conflict reconciliation', async () => {
@@ -538,9 +611,9 @@ describe('session-attribution-sidecar', () => {
       });
       expect(archiveRes.resolvedConflicts).toEqual([SESSION_ID]);
       expect(fs.existsSync(activeSidecar)).toBe(false);
-      expect(readSessionAttributionSidecar(archivedSidecar)?.snapshot).toEqual(
-        archivedSnap,
-      );
+      expect(
+        (await readSessionAttributionSidecarAsync(archivedSidecar))?.snapshot,
+      ).toEqual(archivedSnap);
 
       // Symmetrically verify unarchive conflict drops archived lineage sidecar.
       writeTranscript([makeChatRecord('u1', null, root)]);
@@ -550,9 +623,9 @@ describe('session-attribution-sidecar', () => {
       });
       expect(unarchiveRes.resolvedConflicts).toEqual([SESSION_ID]);
       expect(fs.existsSync(archivedSidecar)).toBe(false);
-      expect(readSessionAttributionSidecar(activeSidecar)?.snapshot).toEqual(
-        activeSnap,
-      );
+      expect(
+        (await readSessionAttributionSidecarAsync(activeSidecar))?.snapshot,
+      ).toEqual(activeSnap);
     });
 
     it('strips legacy attribution_snapshot lines on forkSession and copies only the effective sidecar', async () => {
@@ -620,8 +693,10 @@ describe('session-attribution-sidecar', () => {
         headRecords.some((r) => r.subtype === 'attribution_snapshot'),
       ).toBe(false);
       expect(
-        readSessionAttributionSidecar(
-          sessionAttributionSidecarPath(chatsDir, FORK_ID),
+        (
+          await readSessionAttributionSidecarAsync(
+            sessionAttributionSidecarPath(chatsDir, FORK_ID),
+          )
         )?.snapshot,
       ).toEqual(headSidecar);
 
@@ -662,8 +737,10 @@ describe('session-attribution-sidecar', () => {
         hist2Records.some((r) => r.subtype === 'attribution_snapshot'),
       ).toBe(false);
       expect(
-        readSessionAttributionSidecar(
-          sessionAttributionSidecarPath(chatsDir, historicalFork2Id),
+        (
+          await readSessionAttributionSidecarAsync(
+            sessionAttributionSidecarPath(chatsDir, historicalFork2Id),
+          )
         )?.snapshot,
       ).toEqual(snap1);
 
@@ -731,7 +808,9 @@ describe('session-attribution-sidecar', () => {
         renameSpy.mockRestore();
       }
       expect(fs.existsSync(src)).toBe(false);
-      expect(readSessionAttributionSidecar(dst)?.snapshot.promptCount).toBe(6);
+      expect(
+        (await readSessionAttributionSidecarAsync(dst))?.snapshot.promptCount,
+      ).toBe(6);
 
       // Rollback arm: if unlinkSync fails after EXDEV copy, remove dst so no duplicate remains.
       const dst2 = sessionAttributionSidecarPath(
@@ -803,8 +882,10 @@ describe('session-attribution-sidecar', () => {
 
       const headFork = await service.forkSession(SESSION_ID, FORK_ID);
       expect(
-        readSessionAttributionSidecar(
-          sessionAttributionSidecarPath(chatsDir, FORK_ID),
+        (
+          await readSessionAttributionSidecarAsync(
+            sessionAttributionSidecarPath(chatsDir, FORK_ID),
+          )
         )?.snapshot,
       ).toEqual(headSnapshot);
       expect(headFork.filePath).toBeTruthy();

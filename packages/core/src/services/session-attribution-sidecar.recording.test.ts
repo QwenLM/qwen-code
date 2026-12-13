@@ -18,7 +18,6 @@ import {
   type ManagedSessionRecordWriter,
 } from './chatRecordingService.js';
 import {
-  readSessionAttributionSidecar,
   readSessionAttributionSidecarAsync,
   resolveRestoredAttributionSnapshot,
   sessionAttributionSidecarPath,
@@ -194,6 +193,7 @@ describe('session-attribution-sidecar recording', () => {
       await recorder.flush();
 
       expect(written.map((r) => r.subtype)).toEqual(['attribution_snapshot']);
+      expect(written[0].systemPayload).toEqual({ snapshot: makeSnapshot(7) });
       expect(
         fs.existsSync(sessionAttributionSidecarPath(chatsDir, SESSION_ID)),
       ).toBe(false);
@@ -208,7 +208,8 @@ describe('session-attribution-sidecar recording', () => {
       }
       await recorder.flush();
       expect(
-        readSessionAttributionSidecar(sidecarPath)?.snapshot.promptCount,
+        (await readSessionAttributionSidecarAsync(sidecarPath))?.snapshot
+          .promptCount,
       ).toBe(3);
 
       recorder.rewindRecording(1, { truncatedCount: 2 });
@@ -231,7 +232,8 @@ describe('session-attribution-sidecar recording', () => {
       );
       await recorder.flush();
       expect(
-        readSessionAttributionSidecar(sidecarPath)?.snapshot.promptCount,
+        (await readSessionAttributionSidecarAsync(sidecarPath))?.snapshot
+          .promptCount,
       ).toBe(2);
       await recorder.close();
     });
@@ -318,7 +320,8 @@ describe('session-attribution-sidecar recording', () => {
         await recorder.close();
       }
       expect(
-        readSessionAttributionSidecar(sidecarPath)?.snapshot.promptCount,
+        (await readSessionAttributionSidecarAsync(sidecarPath))?.snapshot
+          .promptCount,
       ).toBe(1);
     });
 
@@ -346,7 +349,8 @@ describe('session-attribution-sidecar recording', () => {
           lease,
         );
         expect(
-          readSessionAttributionSidecar(sidecarPath)?.snapshot.promptCount,
+          (await readSessionAttributionSidecarAsync(sidecarPath))?.snapshot
+            .promptCount,
         ).toBe(1);
 
         fs.appendFileSync(
@@ -363,7 +367,8 @@ describe('session-attribution-sidecar recording', () => {
           ),
         ).rejects.toThrow();
         expect(
-          readSessionAttributionSidecar(sidecarPath)?.snapshot.promptCount,
+          (await readSessionAttributionSidecarAsync(sidecarPath))?.snapshot
+            .promptCount,
         ).toBe(1);
       } finally {
         await lease.release().catch(() => undefined);
@@ -380,13 +385,29 @@ describe('session-attribution-sidecar recording', () => {
       // must not recreate an active `.attribution.json` sidecar.
       const legacy = new ChatRecordingService(config, undefined, false);
       legacy.recordUserMessage([{ text: 'before archive' }]);
+      legacy.recordAttributionSnapshot(makeSnapshot(7));
       await legacy.flush();
+      const archivedSidecar = sessionAttributionSidecarPath(
+        path.join(chatsDir, 'archive'),
+        SESSION_ID,
+      );
+      expect(
+        (await readSessionAttributionSidecarAsync(sidecarPath))?.snapshot
+          .promptCount,
+      ).toBe(7);
       const archived = await service.archiveSessions([SESSION_ID]);
       expect(archived.archived).toEqual([SESSION_ID]);
 
       legacy.recordAttributionSnapshot(makeSnapshot(99));
       await legacy.flush();
       expect(fs.existsSync(sidecarPath)).toBe(false);
+      // The pre-archive write of 7 above is the control: this recorder's
+      // persistence is alive, so the absent active path is the fence at work
+      // rather than a writer that never wrote anything.
+      expect(
+        (await readSessionAttributionSidecarAsync(archivedSidecar))?.snapshot
+          .promptCount,
+      ).toBe(7);
 
       // Leased writer fence: once the real lease is released, writeFenced rejects.
       const leasedId = FORK_ID;
@@ -411,7 +432,8 @@ describe('session-attribution-sidecar recording', () => {
         lease,
       );
       expect(
-        readSessionAttributionSidecar(leasedSidecar)?.snapshot.promptCount,
+        (await readSessionAttributionSidecarAsync(leasedSidecar))?.snapshot
+          .promptCount,
       ).toBe(1);
       await lease.release();
       await expect(
@@ -422,7 +444,8 @@ describe('session-attribution-sidecar recording', () => {
         ),
       ).rejects.toThrow();
       expect(
-        readSessionAttributionSidecar(leasedSidecar)?.snapshot.promptCount,
+        (await readSessionAttributionSidecarAsync(leasedSidecar))?.snapshot
+          .promptCount,
       ).toBe(1);
       expect(fs.existsSync(transcriptPath)).toBe(false);
     });
@@ -502,6 +525,10 @@ describe('session-attribution-sidecar recording', () => {
       const recorder = new ChatRecordingService(config, undefined, true);
       recorder.activate(lease, resumed);
       try {
+        // Record through the recorder so the dedup key is set before the
+        // restore; the identical snapshot below must still be written again.
+        recorder.recordAttributionSnapshot(makeSnapshot(9));
+        await recorder.flush();
         const restored = await recorder.restoreToolBranch({
           sessionId: SESSION_ID,
           originalCallId: 'call-1',
@@ -528,6 +555,15 @@ describe('session-attribution-sidecar recording', () => {
           isCurrent: () => true,
         });
         expect(restored).toBe(true);
+        await recorder.flush();
+        expect(fs.existsSync(sidecarPath)).toBe(false);
+
+        recorder.recordAttributionSnapshot(makeSnapshot(9));
+        await recorder.flush();
+        expect(
+          (await readSessionAttributionSidecarAsync(sidecarPath))?.snapshot
+            .promptCount,
+        ).toBe(9);
       } finally {
         await recorder.close();
       }
@@ -544,7 +580,45 @@ describe('session-attribution-sidecar recording', () => {
       expect(postRewind.some((r) => r.subtype === 'attribution_snapshot')).toBe(
         false,
       );
-      expect(fs.existsSync(sidecarPath)).toBe(false);
+    });
+
+    it('refuses a leased write when the lease is released inside the pre-write assert', async () => {
+      const id = FORK_ID;
+      const transcriptPath = path.join(chatsDir, `${id}.jsonl`);
+      fs.mkdirSync(chatsDir, { recursive: true });
+      fs.writeFileSync(
+        transcriptPath,
+        `${JSON.stringify(makeChatRecord('u1', null, root, { sessionId: id }))}\n`,
+        'utf8',
+      );
+      const lease = await SessionWriterLease.acquire({
+        runtimeBaseDir,
+        processKind: 'acp',
+        sessionId: id,
+        transcriptPath,
+        qwenVersion: '1.0.0',
+      });
+      const sidecarPath = sessionAttributionSidecarPath(chatsDir, id);
+      const realAssert = lease.assertOwnedAndUnchanged.bind(lease);
+      const spy = vi
+        .spyOn(lease, 'assertOwnedAndUnchanged')
+        .mockImplementation(async () => {
+          await realAssert();
+          await lease.release();
+        });
+      try {
+        await expect(
+          writeFencedSessionAttributionSidecar(
+            sidecarPath,
+            makeSnapshot(2),
+            lease,
+          ),
+        ).rejects.toThrow();
+        expect(fs.existsSync(sidecarPath)).toBe(false);
+      } finally {
+        spy.mockRestore();
+        await lease.release().catch(() => undefined);
+      }
     });
   });
 });

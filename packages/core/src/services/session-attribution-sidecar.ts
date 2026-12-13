@@ -14,6 +14,7 @@ import {
   type AtomicWriteFileOptions,
 } from '../utils/atomicFileWrite.js';
 import { openNoFollow, openSyncNoFollow } from '../utils/no-follow-open.js';
+import { serializeFileOperation } from '../omni/json-cache-file.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import type { AttributionSnapshot } from './commitAttribution.js';
 import {
@@ -95,26 +96,23 @@ function parseSessionAttributionSidecar(
   };
 }
 
-function readBoundedBufferFromFdSync(
-  fd: number,
-  maxBytes: number,
-): Buffer | undefined {
+function readBoundedBufferFromFdSync(fd: number): Buffer | undefined {
   const stat = fs.fstatSync(fd);
-  if (!stat.isFile() || stat.size > maxBytes) {
+  if (!stat.isFile() || stat.size > MAX_ATTRIBUTION_SIDECAR_BYTES) {
     return undefined;
   }
   const chunks: Buffer[] = [];
   let totalBytes = 0;
   const chunkSize = Math.min(
     READ_CHUNK_BYTES,
-    Math.max(1024, Math.min(stat.size + 1, maxBytes + 1)),
+    Math.max(1024, Math.min(stat.size + 1, MAX_ATTRIBUTION_SIDECAR_BYTES + 1)),
   );
   const scratch = Buffer.allocUnsafe(chunkSize);
   while (true) {
     const bytesRead = fs.readSync(fd, scratch, 0, scratch.length, null);
     if (bytesRead === 0) break;
     totalBytes += bytesRead;
-    if (totalBytes > maxBytes) {
+    if (totalBytes > MAX_ATTRIBUTION_SIDECAR_BYTES) {
       return undefined;
     }
     chunks.push(Buffer.from(scratch.subarray(0, bytesRead)));
@@ -124,29 +122,23 @@ function readBoundedBufferFromFdSync(
 
 async function readBoundedBufferFromHandle(
   handle: FileHandle,
-  maxBytes: number,
-  signal?: AbortSignal,
 ): Promise<Buffer | undefined> {
-  signal?.throwIfAborted();
   const stat = await handle.stat();
-  signal?.throwIfAborted();
-  if (!stat.isFile() || stat.size > maxBytes) {
+  if (!stat.isFile() || stat.size > MAX_ATTRIBUTION_SIDECAR_BYTES) {
     return undefined;
   }
   const chunks: Buffer[] = [];
   let totalBytes = 0;
   const chunkSize = Math.min(
     READ_CHUNK_BYTES,
-    Math.max(1024, Math.min(stat.size + 1, maxBytes + 1)),
+    Math.max(1024, Math.min(stat.size + 1, MAX_ATTRIBUTION_SIDECAR_BYTES + 1)),
   );
   const scratch = Buffer.allocUnsafe(chunkSize);
   while (true) {
-    signal?.throwIfAborted();
     const { bytesRead } = await handle.read(scratch, 0, scratch.length, null);
-    signal?.throwIfAborted();
     if (bytesRead === 0) break;
     totalBytes += bytesRead;
-    if (totalBytes > maxBytes) {
+    if (totalBytes > MAX_ATTRIBUTION_SIDECAR_BYTES) {
       return undefined;
     }
     chunks.push(Buffer.from(scratch.subarray(0, bytesRead)));
@@ -154,78 +146,21 @@ async function readBoundedBufferFromHandle(
   return Buffer.concat(chunks, totalBytes);
 }
 
-export function readSessionAttributionSidecar(
-  filePath: string,
-  options: { maxBytes?: number } = {},
-): SessionAttributionSidecar | undefined {
-  const maxBytes = options.maxBytes ?? MAX_ATTRIBUTION_SIDECAR_BYTES;
-  let fd: number | undefined;
-  let buf: Buffer | undefined;
-  try {
-    fd = openSyncNoFollow(filePath, { nonBlocking: true });
-    buf = readBoundedBufferFromFdSync(fd, maxBytes);
-  } catch {
-    return undefined;
-  } finally {
-    if (fd !== undefined) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // Best-effort descriptor cleanup.
-      }
-    }
-  }
-  if (!buf) return undefined;
-  return parseSessionAttributionSidecar(buf.toString('utf8'));
-}
-
 export async function readSessionAttributionSidecarAsync(
   filePath: string,
-  options: { signal?: AbortSignal; maxBytes?: number } = {},
 ): Promise<SessionAttributionSidecar | undefined> {
-  options.signal?.throwIfAborted();
-  const maxBytes = options.maxBytes ?? MAX_ATTRIBUTION_SIDECAR_BYTES;
   let handle: FileHandle | undefined;
   let buf: Buffer | undefined;
   try {
     handle = await openNoFollow(filePath, { nonBlocking: true });
-    buf = await readBoundedBufferFromHandle(handle, maxBytes, options.signal);
-  } catch (error) {
-    options.signal?.throwIfAborted();
-    if (error instanceof Error && error.name === 'AbortError') {
-      throw error;
-    }
+    buf = await readBoundedBufferFromHandle(handle);
+  } catch {
     return undefined;
   } finally {
     await handle?.close().catch(() => undefined);
   }
   if (!buf) return undefined;
   return parseSessionAttributionSidecar(buf.toString('utf8'));
-}
-
-// Per-path serialization keeps concurrent writes to the same sidecar ordered
-// so an older snapshot cannot rename over a newer one.
-const mutationQueue = new Map<string, Promise<void>>();
-
-function enqueueAttributionMutation<T>(
-  filePath: string,
-  task: () => Promise<T>,
-): Promise<T> {
-  const key = path.resolve(filePath);
-  const previous = mutationQueue.get(key) ?? Promise.resolve();
-  const next = previous.then(task, task);
-  const settled = next.then(
-    () => undefined,
-    () => undefined,
-  );
-  mutationQueue.set(key, settled);
-  const cleanup = (): void => {
-    if (mutationQueue.get(key) === settled) {
-      mutationQueue.delete(key);
-    }
-  };
-  void settled.then(cleanup, cleanup);
-  return next;
 }
 
 export async function writeSessionAttributionSidecarAsync(
@@ -244,7 +179,7 @@ export async function writeSessionAttributionSidecarAsync(
     );
     return;
   }
-  return enqueueAttributionMutation(filePath, async () => {
+  return serializeFileOperation(path.resolve(filePath), async () => {
     options?.assertCanCommit?.();
     await fsPromises.mkdir(path.dirname(filePath), { recursive: true });
     await atomicWriteFile(filePath, payload, {
@@ -267,8 +202,13 @@ export async function writeFencedSessionAttributionSidecar(
 ): Promise<void> {
   const commit = async (assertCanCommit: () => void): Promise<void> => {
     if (snapshot === undefined) {
-      assertCanCommit();
-      removeSessionAttributionSidecar(sidecarPath);
+      // Same per-path queue as the write arm: a removal issued while a write
+      // is still queued must land after it, or that write renames the snapshot
+      // back over the rewind.
+      await serializeFileOperation(path.resolve(sidecarPath), async () => {
+        assertCanCommit();
+        removeSessionAttributionSidecar(sidecarPath);
+      });
       return;
     }
     await writeSessionAttributionSidecarAsync(sidecarPath, snapshot, {
@@ -340,7 +280,7 @@ export function moveSessionAttributionSidecar(from: string, to: string): void {
     let buf: Buffer | undefined;
     try {
       fd = openSyncNoFollow(from, { nonBlocking: true });
-      buf = readBoundedBufferFromFdSync(fd, MAX_ATTRIBUTION_SIDECAR_BYTES);
+      buf = readBoundedBufferFromFdSync(fd);
     } finally {
       if (fd !== undefined) {
         try {
