@@ -4153,6 +4153,16 @@ export function EnhancedTable({
           delete event.currentTarget.dataset.pointerFocus;
         }}
         onCopy={handleCopy}
+        onPointerMove={(event) => {
+          // Moving within the cell under the fullscreen click emits no new mouseover.
+          if (
+            fullscreenClickPointerRef.current &&
+            event.pointerType === 'mouse' &&
+            !event.buttons
+          ) {
+            overflowTooltipRef.current?.handleMouseOver(event);
+          }
+        }}
         onMouseOver={(event) =>
           overflowTooltipRef.current?.handleMouseOver(event)
         }

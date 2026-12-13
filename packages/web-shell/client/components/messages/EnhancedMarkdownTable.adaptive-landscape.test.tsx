@@ -1072,6 +1072,65 @@ describe('mobile portrait fullscreen landscape stage', () => {
     expect(portalRoot.querySelector('[role="tooltip"]')).not.toBeNull();
   });
 
+  it.each([
+    ['mouse', 0, true],
+    ['mouse', 1, false],
+    ['touch', 0, false],
+  ] as const)(
+    'handles movement within the same suppressed cell (%s, buttons=%i)',
+    (pointerType, buttons, opens) => {
+      vi.useFakeTimers();
+      setViewport(1280, 800, false);
+      const { container, portalRoot } = renderInShell(
+        <Markdown content={SUMMARY_TABLE_MARKDOWN} tableMode="advanced" />,
+      );
+      act(() => {
+        container
+          .querySelector('button[aria-label="Fullscreen"]')!
+          .dispatchEvent(
+            new MouseEvent('click', {
+              bubbles: true,
+              detail: 1,
+              clientX: 200,
+              clientY: 180,
+            }),
+          );
+      });
+      const cell = portalRoot.querySelector(
+        'td[data-column-index="3"] [data-overflow-tooltip="cell"]',
+      )!;
+      Object.defineProperties(cell, {
+        scrollHeight: { value: 60 },
+        clientHeight: { value: 20 },
+      });
+      const tooltip = () => portalRoot.querySelector('[role="tooltip"]');
+      const move = (clientX: number) =>
+        act(() => {
+          const event = new MouseEvent('pointermove', {
+            bubbles: true,
+            buttons,
+            clientX,
+            clientY: 180,
+          });
+          cell.dispatchEvent(Object.assign(event, { pointerType }));
+          vi.advanceTimersByTime(400);
+        });
+      act(() => {
+        cell.dispatchEvent(
+          new MouseEvent('mouseover', {
+            bubbles: true,
+            clientX: 200,
+            clientY: 180,
+          }),
+        );
+      });
+      move(201);
+      expect(tooltip()).toBeNull();
+      move(210);
+      expect(Boolean(tooltip())).toBe(opens);
+    },
+  );
+
   it.each([false, true])(
     'handles overflow hover away from the fullscreen click without pointermove (rotated=%s)',
     (rotated) => {
