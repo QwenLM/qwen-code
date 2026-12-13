@@ -71,6 +71,7 @@ import {
   ListChevronsUpDownIcon,
   Columns2Icon,
   LayoutGridIcon,
+  PanelsTopLeftIcon,
   LoaderCircleIcon,
   ListTodoIcon,
   MessageCircleIcon,
@@ -89,7 +90,6 @@ import {
   MessagesSquareIcon,
   SearchIcon,
   SquarePenIcon,
-  MenuIcon,
 } from 'lucide-react';
 import type { DaemonDiskSpaceSnapshot } from '../../daemon/index.js';
 import { hasActiveDiskAlert, SidebarHealthStrips } from './SidebarHealthStrips';
@@ -8660,6 +8660,19 @@ export function WebShellSidebar({
     </button>
   );
   const primaryNavEntries: SidebarNavEntry[] = [];
+  const showOverview =
+    projectFeaturesEnabled &&
+    canOpenSessionsOverview &&
+    footerItems.has('sessionsOverview');
+  if (phoneNav && showOverview) {
+    primaryNavEntries.push({
+      key: 'sessions',
+      label: t('sidebar.sessionsOverview'),
+      active: activePage === 'sessions',
+      icon: <PanelsTopLeftIcon size={16} />,
+      onClick: () => openNavigation(onOpenSessions),
+    });
+  }
   if (projectFeaturesEnabled && onOpenAgents && primaryNavItems.has('agents')) {
     primaryNavEntries.push({
       key: 'agents',
@@ -8871,13 +8884,26 @@ export function WebShellSidebar({
     overloadPaused && (homeHidden || sectionView) && !homePreviewOpen;
   const diskInRail =
     diskAlertActive && (homeHidden || sectionView) && !homePreviewOpen;
+  const themeControl = footerItems.has('theme')
+    ? {
+        theme,
+        onThemeChange: (next: WebShellTheme) => {
+          onThemeChange(next);
+          setMoreOpen(false);
+        },
+      }
+    : null;
+  const settingsVersion =
+    phoneNav && railSettingsVisible && footerItems.has('version')
+      ? versionLabel
+      : '';
   const footerContent = (footer !== false || mobileOpen) && (
     <SidebarFooter
       railLayout={railLayout}
       collapsed={collapsed}
       footerCompact={footerCompact}
       versionLabel={versionLabel}
-      showVersion={footerItems.has('version')}
+      showVersion={footerItems.has('version') && !settingsVersion}
       updateSlot={
         railLayout ? (
           <div ref={setUpdateSlot} />
@@ -8895,36 +8921,24 @@ export function WebShellSidebar({
       primaryExtra={!railLayout && footerOptions?.render?.()}
       settingsVisible={settingsEntryEnabled}
       onSettingsClick={handleSettingsClick}
-      themeControl={
-        footerItems.has('theme')
-          ? {
-              theme,
-              onThemeChange: (next) => {
-                onThemeChange(next);
-                setMoreOpen(false);
-              },
-            }
-          : null
-      }
+      themeControl={phoneNav ? null : themeControl}
       actions={
         <>
-          {projectFeaturesEnabled &&
-            canOpenSessionsOverview &&
-            footerItems.has('sessionsOverview') && (
-              <button
-                className={styles.collapseButton}
-                type="button"
-                title={t('sidebar.sessionsOverview')}
-                aria-label={t('sidebar.sessionsOverview')}
-                aria-current={
-                  railLayout && activePage === 'sessions' ? 'page' : undefined
-                }
-                onClick={() => openNavigation(onOpenSessions)}
-              >
-                <LayoutGridIcon size={16} strokeWidth={1.2} />
-                {railLayout && <span>{t('sidebar.sessionsOverview')}</span>}
-              </button>
-            )}
+          {!phoneNav && showOverview && (
+            <button
+              className={styles.collapseButton}
+              type="button"
+              title={t('sidebar.sessionsOverview')}
+              aria-label={t('sidebar.sessionsOverview')}
+              aria-current={
+                railLayout && activePage === 'sessions' ? 'page' : undefined
+              }
+              onClick={() => openNavigation(onOpenSessions)}
+            >
+              <LayoutGridIcon size={16} strokeWidth={1.2} />
+              {railLayout && <span>{t('sidebar.sessionsOverview')}</span>}
+            </button>
+          )}
           {!sectionView &&
             onOpenWorkspacesOverview &&
             !lockedWorkspaceCwd &&
@@ -9361,7 +9375,7 @@ export function WebShellSidebar({
       aria-expanded={moreOpen}
       onClick={() => setMoreOpen(true)}
     >
-      <MenuIcon size={20} />
+      <LayoutGridIcon size={20} />
       {statusBadge}
     </button>
   );
@@ -9857,6 +9871,8 @@ export function WebShellSidebar({
         )}
         {railLayout && (
           <Navigation
+            themeControl={themeControl}
+            versionLabel={settingsVersion}
             entries={primaryNavEntries}
             mobileOpen={mobileOpen}
             settingsActive={activePage === 'settings'}
