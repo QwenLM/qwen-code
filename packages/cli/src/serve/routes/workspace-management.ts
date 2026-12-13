@@ -235,6 +235,7 @@ export type { WorkspaceRemovalActivity } from '../workspace-activity.js';
 import {
   isWorktreeRetentionFlushError,
   WorktreeRetentionFlushError,
+  WorktreeRetentionUncertainTeardownError,
 } from '../server/workspace-shutdown.js';
 import { withWorkspaceRegistrationContainment } from '../server/worktree-registration-containment.js';
 
@@ -2748,7 +2749,9 @@ export function registerWorkspaceManagementRoutes(
       ) {
         // A rejected shutdown leaves later record writes unknown. Do not let
         // an update restart discard that uncertainty through its fallback.
-        errors.push(new WorktreeRetentionFlushError(errors));
+        // The subclass marks it as teardown-derived: the rejected input is
+        // cached, so a signal-driven retry must escalate rather than loop.
+        errors.push(new WorktreeRetentionUncertainTeardownError(errors));
       }
       return errors;
     },

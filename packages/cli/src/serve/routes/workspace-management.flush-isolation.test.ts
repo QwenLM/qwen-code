@@ -23,7 +23,10 @@ import {
   type WorkspaceRegistrationStore,
 } from '../workspace-registration-store.js';
 import * as claims from '../server/worktree-retention-claims.js';
-import { WorktreeRetentionFlushError } from '../server/workspace-shutdown.js';
+import {
+  WorktreeRetentionFlushError,
+  WorktreeRetentionUncertainTeardownError,
+} from '../server/workspace-shutdown.js';
 import { registerWorkspaceManagementRoutes } from './workspace-management.js';
 
 describe('pending-forget flush isolation', () => {
@@ -148,6 +151,12 @@ describe('pending-forget flush isolation', () => {
       (error) => error instanceof WorktreeRetentionFlushError,
     );
     expect(retentionError).toBeInstanceOf(WorktreeRetentionFlushError);
+    // The synthesized error must stay distinguishable from a genuine flush
+    // failure: its rejected teardown input is cached, so the signal path
+    // escalates instead of retrying a drain that can never succeed.
+    expect(retentionError).toBeInstanceOf(
+      WorktreeRetentionUncertainTeardownError,
+    );
     if (retentionError instanceof WorktreeRetentionFlushError) {
       expect(retentionError.errors).toContain(shutdownError);
     }

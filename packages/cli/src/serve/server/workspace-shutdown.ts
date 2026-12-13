@@ -26,6 +26,15 @@ export function isWorktreeRetentionFlushError(error: unknown): boolean {
   );
 }
 
+/**
+ * Synthesized when a teardown step rejected while forgets are still pending,
+ * even though the claim flush itself succeeded. Record-write certainty is
+ * unknown, so an update restart must not discard it — but the rejected teardown
+ * input is cached for the life of the instance, so a signal-driven retry can
+ * never observe a different outcome and must escalate instead of looping.
+ */
+export class WorktreeRetentionUncertainTeardownError extends WorktreeRetentionFlushError {}
+
 interface WorkspaceShutdownManagementHandle {
   hasPendingForgetClaims?(): boolean;
   finishDrain?(options?: {

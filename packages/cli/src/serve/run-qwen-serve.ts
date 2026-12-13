@@ -265,6 +265,7 @@ import {
   hasPendingForgetClaimsForApp,
   isWorktreeRetentionFlushError,
   shutdownWorkspaceBridgesAndDrainRetention,
+  WorktreeRetentionUncertainTeardownError,
 } from './server/workspace-shutdown.js';
 import {
   allowOriginMode,
@@ -10048,6 +10049,10 @@ async function runQwenServeImpl(
         await unpublishLiveDiscovery();
       };
       let shuttingDown = false;
+      // A retention abort whose failing input is a cached teardown rejection
+      // cannot converge by retrying: the next signal must force-exit instead of
+      // re-entering the same drain. A genuine flush failure stays retryable.
+      let retentionTeardownAborted = false;
       let closePromise: Promise<void> | undefined;
       let runtimeStartupTimer: NodeJS.Timeout | undefined;
       let runtimeStartAfterHealthTimer: NodeJS.Timeout | undefined;
@@ -10632,7 +10637,7 @@ async function runQwenServeImpl(
       // Forward declaration so handle.close can detach the listener after
       // drain completes. The handler is registered just before `resolve()`.
       const onSignal = async (signal: NodeJS.Signals) => {
-        if (shuttingDown) {
+        if (shuttingDown || retentionTeardownAborted) {
           // Second signal forces exit. During drain (up to
           // ~15s for a stuck child + the 5s force-close timer) an
           // operator's reflexive `^C^C` would otherwise be dropped.
@@ -11026,6 +11031,11 @@ async function runQwenServeImpl(
                   const err =
                     error instanceof Error ? error : new Error(String(error));
                   if (!isWorktreeRetentionFlushError(error)) return finish(err);
+                  if (
+                    error instanceof WorktreeRetentionUncertainTeardownError
+                  ) {
+                    retentionTeardownAborted = true;
+                  }
                   closePromise = undefined;
                   shuttingDown = false;
                   rej(err);

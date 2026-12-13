@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import * as worktreeSessions from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
+import * as worktreeSnapshotService from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
 import {
   configureRetention,
   makeRetainedSession,
@@ -152,5 +153,56 @@ describe('retention disabled-scope classification and cleanup', () => {
     expect(result.report.removed).not.toContain(oldest.id);
     expect(result.sidecar.worktreeRemoved).toBeUndefined();
     expect(fs.existsSync(oldest.worktreePath)).toBe(true);
+  }, 60_000);
+
+  it('discards the pair when retention is disabled in the capture window (R13-1)', async () => {
+    const primary = makeRetentionRepo(root, 'primary');
+    configureRetention(primary, 1);
+    const oldest = await makeRetainedSession(primary, {
+      slug: 'capture-window-oldest',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(primary, {
+      slug: 'capture-window-newest',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+
+    // Flip retention off right after the capture writes the pair, i.e. inside
+    // the first guard pass and BEFORE `beforeRemoval` assigns attemptSnapshot.
+    // Requiring a binding there would strand the pair: retention is off, so no
+    // later sweep prunes it.
+    const realCapture = worktreeSnapshotService.captureWorktreeSnapshot;
+    let disabled = false;
+    let pairAtDisable = -1;
+    const captureSpy = vi
+      .spyOn(worktreeSnapshotService, 'captureWorktreeSnapshot')
+      .mockImplementation(async (...args) => {
+        const snapshot = await realCapture(...args);
+        if (!disabled) {
+          pairAtDisable = pairFiles(oldest.sidecarPath).length;
+          disabled = true;
+          configureRetention(primary, 0);
+        }
+        return snapshot;
+      });
+    try {
+      const report = await runWithWorkspaceRuntimeStorage(primary.runtime, () =>
+        sweepWorktreeRetentionOnce(
+          primary.runtime,
+          createWorkspaceRegistry([primary.runtime]),
+          coordinator,
+        ),
+      );
+      expect(disabled).toBe(true);
+      expect(pairAtDisable).toBe(2);
+      expect(report.removed).not.toContain(oldest.id);
+      const sidecar = JSON.parse(fs.readFileSync(oldest.sidecarPath, 'utf8'));
+      expect(sidecar.worktreeRemoved).toBeUndefined();
+      expect(pairFiles(oldest.sidecarPath)).toHaveLength(0);
+      expect(fs.existsSync(oldest.worktreePath)).toBe(true);
+    } finally {
+      captureSpy.mockRestore();
+    }
   }, 60_000);
 });

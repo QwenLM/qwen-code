@@ -1156,8 +1156,13 @@ async function removeRetainedCheckout(
         // Retention is off, so no sweep will ever prune this pair: discarding
         // it here is the only chance to reclaim the disk. Mirror the generic
         // path's order — the binding must be gone before the pair is dropped.
+        // The pair is captured in the first guard pass, before `beforeRemoval`
+        // assigns `attemptSnapshot`, so "no binding written yet" is already
+        // cleared; requiring a binding here would strand the pair forever.
+        // `discardPreservedAttemptSnapshot` still refuses a pair whose sidecar
+        // carries a binding and re-verifies ownership.
         const cleared =
-          attemptSnapshot !== undefined &&
+          attemptSnapshot === undefined ||
           (await clearRejectedAttemptBinding(
             plan,
             attemptSnapshot,

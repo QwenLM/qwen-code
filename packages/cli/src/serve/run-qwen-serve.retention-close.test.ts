@@ -20,6 +20,7 @@ import { runQwenServe, type RunHandle } from './run-qwen-serve.js';
 import { ServeAppLifecycleController } from './serve-app-lifecycle.js';
 import * as workspaceShutdown from './server/workspace-shutdown.js';
 import { WorktreeRetentionFlushError } from './server/workspace-shutdown.js';
+import * as daemonLogger from './daemon-logger.js';
 
 function bridge(): HttpAcpBridge {
   return {
@@ -153,6 +154,124 @@ describe('runQwenServe retention close wiring', () => {
     // at this layer the lifecycle controller short-circuits a repeat close.
     expect(drainRuns).toBe(1);
     expect(process.exitCode).not.toBe(1);
+    handle = undefined;
+  }, 60_000);
+
+  async function startWithDrainError(error: Error) {
+    tmpDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qws-retention-retry-')),
+    );
+    const workspace = path.join(tmpDir, 'project');
+    fs.mkdirSync(workspace);
+    const bridges: HttpAcpBridge[] = [];
+    vi.spyOn(acpBridge, 'createAcpSessionBridge').mockImplementation(() => {
+      const created = bridge();
+      bridges.push(created);
+      return created as ReturnType<typeof acpBridge.createAcpSessionBridge>;
+    });
+    vi.spyOn(workspaceShutdown, 'hasPendingForgetClaimsForApp').mockReturnValue(
+      true,
+    );
+    let drainRuns = 0;
+    vi.spyOn(
+      workspaceShutdown,
+      'shutdownWorkspaceBridgesAndDrainRetention',
+    ).mockImplementation(async () => {
+      drainRuns += 1;
+      // Throw rather than return: the returned-error path goes through
+      // finish(), which leaves `shuttingDown` true so a repeat signal already
+      // force-exits. The retryable abort — the one that resets the one-shot
+      // state — is the thrown path.
+      throw error;
+    });
+    const exitSpy = vi
+      .spyOn(process, 'exit')
+      .mockImplementation((() => undefined) as never);
+    // The force path is the only one that logs "forcing exit"; the runtime
+    // bridges are already disposed by the first close, so killAllSync is not
+    // observable here.
+    const warnings: string[] = [];
+    const realInit = daemonLogger.initDaemonLogger;
+    vi.spyOn(daemonLogger, 'initDaemonLogger').mockImplementation(
+      async (...args) => {
+        const logger = await realInit(...args);
+        const realWarn = logger.warn.bind(logger);
+        logger.warn = (message: string, ...rest: unknown[]) => {
+          warnings.push(message);
+          return (realWarn as (...a: unknown[]) => unknown)(message, ...rest);
+        };
+        return logger;
+      },
+    );
+    // Capture the daemon's own SIGTERM listener instead of emitting a real
+    // signal: vitest/tinypool install their own handlers and would tear the
+    // worker down.
+    let sigterm: ((signal: NodeJS.Signals) => unknown) | undefined;
+    const realOn = process.on.bind(process);
+    vi.spyOn(process, 'on').mockImplementation(((
+      event: string,
+      listener: (...args: unknown[]) => void,
+    ) => {
+      if (event === 'SIGTERM') sigterm = listener as typeof sigterm;
+      return realOn(event, listener);
+    }) as typeof process.on);
+    handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace,
+        maxSessions: 1,
+        token: 'secret-token',
+        serveWebShell: false,
+      },
+      {
+        resolveOnListen: true,
+      },
+    );
+    await expect(handle.close()).rejects.toBeInstanceOf(
+      WorktreeRetentionFlushError,
+    );
+    expect(drainRuns).toBe(1);
+    expect(sigterm).toBeDefined();
+    return {
+      exitSpy,
+      getDrainRuns: () => drainRuns,
+      sigterm: sigterm!,
+      forceKilled: () =>
+        bridges.some((b) => b.killAllSync.mock.calls.length > 0),
+      forcedExitLogged: () => warnings.some((w) => w.includes('forcing exit')),
+    };
+  }
+
+  it('escalates a repeat signal after a cached-teardown retention abort (R13-2)', async () => {
+    // ProcessRegistry.shutdown() caches its rejection for the instance's life,
+    // so retrying the same drain can never succeed. The next signal must take
+    // the force path instead of looping until the supervisor's SIGKILL.
+    const { exitSpy, getDrainRuns, sigterm, forcedExitLogged } =
+      await startWithDrainError(
+        new workspaceShutdown.WorktreeRetentionUncertainTeardownError([
+          new AggregateError([new Error('child refuses to exit')]),
+        ]),
+      );
+    await sigterm('SIGTERM');
+    expect(exitSpy).toHaveBeenCalledWith(1);
+    expect(forcedExitLogged()).toBe(true);
+    expect(getDrainRuns()).toBe(1);
+    handle = undefined;
+  }, 60_000);
+
+  it('does not force-kill on a genuine flush failure (R13-3)', async () => {
+    // A storage fault is repairable, so the escalation must stay specific to
+    // the cached-teardown case: the next signal must not SIGKILL the children.
+    // The graceful drain re-entry itself is not observable here — the lifecycle
+    // controller short-circuits a repeat close — and is pinned by the real
+    // `--retry-signal` daemon chain instead.
+    const { sigterm, forcedExitLogged } = await startWithDrainError(
+      new WorktreeRetentionFlushError([new Error('claim capture refused')]),
+    );
+    await sigterm('SIGTERM');
+    expect(forcedExitLogged()).toBe(false);
     handle = undefined;
   }, 60_000);
 });
