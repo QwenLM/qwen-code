@@ -113,6 +113,11 @@ import {
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import { MAX_WORKSPACE_PATH_LENGTH } from '../fs/paths.js';
 import {
+  parseOptionalPositiveInteger,
+  parseOptionalSafeIntegerInRange,
+} from './parse-optional-integer.js';
+import type { WorkspaceRegistry } from '../workspace-registry.js';
+import {
   MAX_READ_BYTES,
   MAX_TEXT_CURSOR_CHARS,
   type WorkspaceFileSystemFactory,
@@ -582,40 +587,6 @@ class RequestedSessionIdNotHonoredError extends Error {
       `The ACP agent returned session "${actualSessionId}" instead of requested session "${requestedSessionId}".`,
     );
   }
-}
-
-function parseOptionalPositiveInteger(
-  value: unknown,
-  fallback: number,
-  max: number,
-): number | null {
-  if (value === undefined) return fallback;
-  if (
-    typeof value !== 'number' ||
-    !Number.isSafeInteger(value) ||
-    value < 1 ||
-    value > max
-  ) {
-    return null;
-  }
-  return value;
-}
-
-function parseOptionalSafeIntegerInRange(
-  value: unknown,
-  min: number,
-  max: number,
-): number | null | undefined {
-  if (value === undefined) return undefined;
-  if (
-    typeof value !== 'number' ||
-    !Number.isSafeInteger(value) ||
-    value < min ||
-    value > max
-  ) {
-    return null;
-  }
-  return value;
 }
 
 /**
@@ -1378,6 +1349,10 @@ export class AcpDispatcher {
       sessionRuntimeBaseDir,
     }),
     private readonly standaloneSessionService?: LegacyStandaloneSessionRestorer,
+    private readonly isClaimWorkspaceActive: (
+      workspaceCwd: string,
+    ) => boolean = () => false,
+    private readonly workspaceRegistry?: WorkspaceRegistry,
   ) {
     this.loadWorkspaceAgents = createWorkspaceAgentsLoader(boundWorkspace);
   }
@@ -5655,6 +5630,8 @@ export class AcpDispatcher {
                 requireIdle,
                 assertCanMutate: assertGenerationOpen,
                 runtimeWorkspaceCwd: this.boundWorkspace,
+                isClaimWorkspaceActive: this.isClaimWorkspaceActive,
+                workspaceRegistry: this.workspaceRegistry,
                 onError: ({ phase, sessionId, error }) => {
                   const safeSessionId = logSafe(sessionId.slice(0, 8));
                   const safeMessage = logSafe(error);

@@ -1540,10 +1540,45 @@ function DaemonStatusDialogInner({
     (Number.isFinite(summaryTs) &&
       Number.isFinite(rollupTs) &&
       (summaryStrictlyFresher || (!summary.error && summaryTs >= rollupTs)));
-  const liveDiskUnsampled =
-    liveDiskSpace?.enabled === true && liveDiskSpace.sampledAtMs === 0;
   const liveLoadUnsampled =
     liveLoadAdmission?.enabled === true && liveLoadAdmission.sampledAtMs === 0;
+  // "Complete" must mean THIS tick, not "a sample once completed": the sentinel
+  // stays at the last complete tick forever, so a later carried tick would
+  // otherwise read as re-verification. Older daemons omit the attempt clock.
+  const diskSentinelComplete =
+    liveDiskSpace?.enabled === true &&
+    liveDiskSpace.sampledAtMs > 0 &&
+    (liveDiskSpace.tickSampledAtMs === undefined ||
+      liveDiskSpace.tickSampledAtMs === liveDiskSpace.sampledAtMs);
+  // The aggregate sentinel also needs every *target* to resolve, so one path
+  // that can never resolve (EACCES/ELOOP/ESTALE) would freeze it forever and
+  // strand a cached alert even after the alerting device was re-read healthy.
+  // A tick that freshly stamped every mount is re-verification too; a carried
+  // mount must still fail this, which is what keeps the R1-8 hole closed.
+  const diskTickFresh =
+    liveDiskSpace?.enabled === true &&
+    liveDiskSpace.tickSampledAtMs !== undefined &&
+    liveDiskSpace.tickSampledAtMs > 0 &&
+    liveDiskSpace.mounts.length > 0 &&
+    liveDiskSpace.mounts.every(
+      (mount) =>
+        mount.sampledAtMs === liveDiskSpace.tickSampledAtMs &&
+        (mount.freeInodes === null ||
+          mount.inodesSampledAtMs === liveDiskSpace.tickSampledAtMs),
+    );
+  const diskSampleComplete = diskSentinelComplete || diskTickFresh;
+  const liveDiskUnsampled =
+    liveDiskSpace?.enabled === true && !diskSampleComplete;
+  const liveDiskSeverity =
+    liveDiskSpace?.enabled !== true
+      ? 0
+      : liveDiskSpace.level === 'critical'
+        ? 2
+        : liveDiskSpace.level === 'warning'
+          ? 1
+          : 0;
+  const diskIssueSeverity = (severity: string) =>
+    severity === 'error' ? 2 : 1;
   const hadStaleOverloadIssue =
     liveLoadAdmission?.overloaded === false &&
     // Same rule as disk below: a monitor that has not completed its first tick
@@ -1556,12 +1591,22 @@ function DaemonStatusDialogInner({
   const hadStaleDiskIssue =
     liveDiskSpace?.enabled === true &&
     liveDiskSpace.level === 'ok' &&
-    // Before its first completed tick the monitor reports enabled/level ok
-    // with sampledAtMs 0, which is not recovery evidence: retain the cached
-    // full-report disk rows until a real sample says healthy.
-    liveDiskSpace.sampledAtMs > 0 &&
+    // An incomplete tick reports level ok from carried readings, which is not
+    // recovery evidence: retain the cached full-report disk rows until a
+    // complete sample says healthy.
+    diskSampleComplete &&
     overloadSourceAtLeastAsFreshAsRollup &&
     rollupReport.issues.some((issue) => isDiskIssueCode(issue.code));
+  // A complete sample re-derives every disk row, so the live card accounts for
+  // all of them. An incomplete one only read some devices: it may displace a
+  // cached row it is at least as severe as, never a critical alert it did not
+  // re-verify.
+  const diskRowAccountedFor = (issue: { code: string; severity: string }) =>
+    isDiskIssueCode(issue.code) &&
+    (hadStaleDiskIssue ||
+      (showDiskSpaceCard &&
+        (diskSampleComplete ||
+          liveDiskSeverity >= diskIssueSeverity(issue.severity))));
   // Suppress the duplicate raw English `system_overloaded` and `daemon_disk_*`
   // rows whenever either recovery made them stale or their localized diagnostic
   // cards already account for them directly above (R2-13). When the fresher
@@ -1576,10 +1621,7 @@ function DaemonStatusDialogInner({
     ) {
       return false;
     }
-    if (
-      (hadStaleDiskIssue || showDiskSpaceCard) &&
-      isDiskIssueCode(issue.code)
-    ) {
+    if (diskRowAccountedFor(issue)) {
       return false;
     }
     return true;
@@ -1624,11 +1666,25 @@ function DaemonStatusDialogInner({
         (issue) => `${issue.code}\0${issue.section ?? ''}`,
       ),
     );
+    // One predicate for both halves below, so the retained row and the dropped
+    // duplicate can never drift apart.
+    const retainsCachedDiskIssue = (issue: {
+      code: string;
+      severity: string;
+      section?: string;
+    }) =>
+      isDiskIssueCode(issue.code) &&
+      !summaryIssueKeys.has(`${issue.code}\0${issue.section ?? ''}`) &&
+      liveDiskUnsampled &&
+      liveDiskSeverity < diskIssueSeverity(issue.severity);
+    const retainedCachedDiskRow = rollupReport.issues.some(
+      retainsCachedDiskIssue,
+    );
     return [
       // `system_overloaded` is not summary-rederived, so it needs its own drop;
-      // the disk codes are already in SUMMARY_REDERIVED_ISSUE_CODES. Retain a
-      // cached full-report disk/overload issue while the fresher summary has
-      // not completed its first sample and is not already carrying a live alert.
+      // the disk codes are already in SUMMARY_REDERIVED_ISSUE_CODES. A cached
+      // full-report disk row survives an incomplete tick that is less severe
+      // than it, because nothing re-verified that alert.
       ...rollupReport.issues.filter((issue) => {
         if (summaryIssueKeys.has(`${issue.code}\0${issue.section ?? ''}`)) {
           return false;
@@ -1637,15 +1693,16 @@ function DaemonStatusDialogInner({
           return liveLoadUnsampled;
         }
         if (SUMMARY_REDERIVED_ISSUE_CODES.has(issue.code)) {
-          return (
-            liveDiskUnsampled &&
-            !showDiskSpaceCard &&
-            isDiskIssueCode(issue.code)
-          );
+          return retainsCachedDiskIssue(issue);
         }
         return true;
       }),
-      ...resolvedOverloadReport.issues,
+      // The retained cached row already speaks for that filesystem: appending
+      // the summary's weaker disk row would make one paste contradict itself,
+      // which the on-screen list avoids by dropping it behind the card.
+      ...resolvedOverloadReport.issues.filter(
+        (issue) => !(retainedCachedDiskRow && isDiskIssueCode(issue.code)),
+      ),
     ];
   })();
   const liveDiskCritical = Boolean(
