@@ -11,7 +11,7 @@ import type {
   DaemonTransportSubscribeOptions,
 } from './DaemonTransport.js';
 import { DaemonTransportClosedError } from './DaemonTransport.js';
-import { consumeFrames } from './sse.js';
+import { consumeFrames, isEventStreamContentType } from './sse.js';
 import {
   denormalizeAcpNotification,
   permissionRequestToEvent,
@@ -432,7 +432,7 @@ export class AcpHttpTransport implements DaemonTransport {
     }
 
     const ct = res.headers.get('content-type') ?? '';
-    if (!ct.toLowerCase().includes('text/event-stream')) {
+    if (!isEventStreamContentType(ct)) {
       try {
         await res.body?.cancel();
       } catch {
@@ -1270,13 +1270,9 @@ function getReplyReader(res: Response, source: string) {
   if (!res.ok || !res.body) {
     throw new Error(`${source}: HTTP ${res.status} ${res.statusText}`);
   }
-  // Validate the content-type before parsing as SSE — mirror
-  // `subscribeEventsInner`. A non-SSE 2xx body (an HTML error page / a JSON
-  // proxy error injected by a CDN) would otherwise be fed to the frame parser,
-  // which would consume garbage or hang waiting for `data:` lines that never
-  // come. Don't leave the reply channel with weaker validation than events.
+  // A proxy can return a 2xx HTML or JSON error page that will never send SSE frames.
   const ct = res.headers.get('content-type') ?? '';
-  if (ct.split(';', 1)[0]?.trim().toLowerCase() !== 'text/event-stream') {
+  if (!isEventStreamContentType(ct)) {
     void res.body.cancel().catch(() => {});
     throw new Error(
       `${source}: expected content-type text/event-stream, got "${ct}"`,

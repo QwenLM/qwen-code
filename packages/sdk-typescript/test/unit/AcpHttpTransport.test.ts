@@ -531,39 +531,52 @@ describe('AcpHttpTransport', () => {
       }
     });
 
-    it('rejects only connection requests on EOF and reopens for the next request', async () => {
-      let id: number;
-      let streams = 0;
-      const { fetch } = initAwareFetch({
-        connectionIdHeader: 'conn-1',
-        subsequentReply: (req) => {
-          if (req.method === 'POST') {
-            id = JSON.parse(req.body!).id;
-            return new Response(null, { status: 202 });
-          }
-          if (++streams === 1) return sseResponse([]);
-          const reply = { jsonrpc: '2.0', id, result: { sessionId: 's2' } };
-          return sseResponse([`data: ${JSON.stringify(reply)}\n\n`]);
-        },
-      });
-      const transport = new AcpHttpTransport('http://d', undefined, fetch);
-      const create = () =>
-        transport.fetch('http://d/session', { method: 'POST', body: '{}' });
+    it.each([
+      'text/event-stream',
+      'text/event-stream; charset=utf-8',
+      'text/event-stream, text/event-stream',
+    ])(
+      'rejects only connection requests on EOF and reopens with %s',
+      async (contentType) => {
+        let id: number;
+        let streams = 0;
+        const { fetch } = initAwareFetch({
+          connectionIdHeader: 'conn-1',
+          subsequentReply: (req) => {
+            if (req.method === 'POST') {
+              id = JSON.parse(req.body!).id;
+              return new Response(null, { status: 202 });
+            }
+            if (++streams === 1) return sseResponse([]);
+            const reply = { jsonrpc: '2.0', id, result: { sessionId: 's2' } };
+            const response = sseResponse([
+              `data: ${JSON.stringify(reply)}\n\n`,
+            ]);
+            response.headers.set('content-type', contentType);
+            return response;
+          },
+        });
+        const transport = new AcpHttpTransport('http://d', undefined, fetch);
+        const create = () =>
+          transport.fetch('http://d/session', { method: 'POST', body: '{}' });
 
-      const session = { sessionId: 's1', resolve: vi.fn(), reject: vi.fn() };
-      transport['pending'].set(-1, session);
+        const session = { sessionId: 's1', resolve: vi.fn(), reject: vi.fn() };
+        transport['pending'].set(-1, session);
 
-      try {
-        await expect(create()).rejects.toThrow('Connection SSE stream closed');
-        expect(transport['pending'].get(-1)).toBe(session);
-        expect(session.reject).not.toHaveBeenCalled();
+        try {
+          await expect(create()).rejects.toThrow(
+            'Connection SSE stream closed',
+          );
+          expect(transport['pending'].get(-1)).toBe(session);
+          expect(session.reject).not.toHaveBeenCalled();
 
-        const response = await create();
-        expect(await response.json()).toEqual({ sessionId: 's2' });
-      } finally {
-        transport.dispose();
-      }
-    });
+          const response = await create();
+          expect(await response.json()).toEqual({ sessionId: 's2' });
+        } finally {
+          transport.dispose();
+        }
+      },
+    );
 
     it('overrides authorization case-insensitively at the request boundary', async () => {
       const { fetch } = initAwareFetch({ connectionIdHeader: 'conn-1' });

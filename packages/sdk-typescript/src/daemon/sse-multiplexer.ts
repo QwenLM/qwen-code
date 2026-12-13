@@ -10,7 +10,7 @@ import {
   DaemonTransportClosedError,
   type DaemonTransportSubscribeOptions,
 } from './DaemonTransport.js';
-import { parseNamedSseStream } from './sse.js';
+import { isEventStreamContentType, parseNamedSseStream } from './sse.js';
 import type { DaemonEvent } from './types.js';
 
 const DEFAULT_IDLE_CLOSE_MS = 1_500;
@@ -125,7 +125,7 @@ export async function assertEventStream(
   label: string,
 ): Promise<ReadableStream<Uint8Array>> {
   const ct = res.headers.get('content-type') ?? '';
-  if (!ct.toLowerCase().includes('text/event-stream')) {
+  if (!isEventStreamContentType(ct)) {
     try {
       await res.body?.cancel();
     } catch {
