@@ -2668,6 +2668,8 @@ export const ZH: Messages = {
   'sidebar.sessionLinkCopied': '会话链接已复制',
   'sidebar.sessionLinkCopyFailed': '复制会话链接失败',
   'sidebar.actionBusy': '操作进行中',
+  'sidebar.pullRequests': '拉取请求',
+  'sidebar.sessionDetails': '会话详情',
   'sidebar.workspaceUntrusted': '未信任',
   'sidebar.manageWorkspaces': '管理工作区…',
   'sidebar.collapseAllWorkspaces': '收起所有工作区',

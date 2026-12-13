@@ -2596,6 +2596,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionLinkCopied': '會話連結已複製',
   'sidebar.sessionLinkCopyFailed': '複製會話連結失敗',
   'sidebar.actionBusy': '操作進行中',
+  'sidebar.pullRequests': '拉取請求',
+  'sidebar.sessionDetails': '會話詳情',
   'sidebar.workspaceUntrusted': '未信任',
   'sidebar.manageWorkspaces': '管理工作區…',
   'sidebar.collapseAllWorkspaces': '收起所有工作區',
