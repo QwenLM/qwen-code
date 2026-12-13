@@ -112,6 +112,7 @@ export interface ResolveAppSessionHeaderTitleInput {
   hasMessages: boolean;
   newSessionLabel: string;
   untitledSessionLabel: string;
+  loadingLabel?: string;
 }
 
 export function resolveAppSessionHeaderTitle(
@@ -119,6 +120,7 @@ export function resolveAppSessionHeaderTitle(
 ): {
   sessionDisplayName: string | undefined;
   chatHeaderTitle: ChatHeaderTitleState;
+  headerPrLabel: string;
 } {
   const { connection, client } = input;
   const kind = connection.sessionContext?.kind;
@@ -164,5 +166,9 @@ export function resolveAppSessionHeaderTitle(
     newSessionLabel: input.newSessionLabel,
     untitledSessionLabel: input.untitledSessionLabel,
   });
-  return { sessionDisplayName, chatHeaderTitle };
+  const headerPrLabel =
+    chatHeaderTitle.kind === 'loading'
+      ? (input.loadingLabel ?? input.newSessionLabel)
+      : chatHeaderTitle.text;
+  return { sessionDisplayName, chatHeaderTitle, headerPrLabel };
 }
