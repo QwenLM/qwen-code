@@ -178,6 +178,8 @@ class EventTransportConfigurationTest {
                     org.springframework.boot.actuate.health.Status.UP);
             assertThat(health.getDetails()).containsEntry("state", "CONNECTED");
         });
+        assertThat(new ManagedAgentProperties().getEventTransport().getWakeBootstrapShards())
+                .isEqualTo(WakeBootstrapLanes.DEFAULT_SHARDS);
         verify(probe).subscribeLite("capability-probe");
         verify(probe).unsubscribeLite("capability-probe");
         for (String shard : WakeBootstrapLanes.liteTopics("qwen-wake-bootstrap",
@@ -319,7 +321,10 @@ class EventTransportConfigurationTest {
                     // Bring the broker online and wait for the background scheduler to reconnect and flush.
                     brokerReachable.set(true);
                     long deadline = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos();
-                    while (!clients.isConnected() && System.nanoTime() < deadline) {
+                    while ((!clients.isConnected()
+                            || !Integer.valueOf(0).equals(
+                                    indicator.health().getDetails().get("bufferedEnvelopes")))
+                            && System.nanoTime() < deadline) {
                         Thread.sleep(25);
                     }
                     assertThat(clients.isConnected()).isTrue();
@@ -344,6 +349,61 @@ class EventTransportConfigurationTest {
         verify(owner).close();
         verify(bootstrap).close();
         verify(producer).close();
+    }
+
+    @Test
+    void connectedTransientFailureDrainsOnDedicatedRetryFlushScheduleEvenWithSlowReconcileInterval()
+            throws Exception {
+        Producer producer = mock(Producer.class);
+        ProducerBuilder producerBuilder = mock(ProducerBuilder.class, RETURNS_SELF);
+        when(producerBuilder.build()).thenReturn(producer);
+        when(provider.newProducerBuilder()).thenReturn(producerBuilder);
+
+        LitePushConsumer probe = mock(LitePushConsumer.class);
+        LitePushConsumer owner = mock(LitePushConsumer.class);
+        LitePushConsumer bootstrap = mock(LitePushConsumer.class);
+        LitePushConsumerBuilder probeBuilder = mock(LitePushConsumerBuilder.class, RETURNS_SELF);
+        LitePushConsumerBuilder ownerBuilder = mock(LitePushConsumerBuilder.class, RETURNS_SELF);
+        LitePushConsumerBuilder bootstrapBuilder = mock(LitePushConsumerBuilder.class, RETURNS_SELF);
+        when(probeBuilder.build()).thenReturn(probe);
+        when(ownerBuilder.build()).thenReturn(owner);
+        when(bootstrapBuilder.build()).thenReturn(bootstrap);
+        when(provider.newLitePushConsumerBuilder()).thenReturn(probeBuilder, ownerBuilder, bootstrapBuilder);
+
+        when(producer.sendAsync(any())).thenReturn(
+                CompletableFuture.failedFuture(new org.apache.rocketmq.client.java.exception.ProxyTimeoutException(
+                        50400, "req-slow-reconcile", "transient timeout")),
+                CompletableFuture.completedFuture(null));
+
+        enabled().withPropertyValues(
+                "qwen.managed-agent.event-transport.owner-reconcile-interval=30s")
+                .run(started -> {
+                    assertThat(started).hasNotFailed();
+                    HealthIndicator indicator = started.getBean(
+                            "eventTransportHealthIndicator", HealthIndicator.class);
+                    byte[] journalLine = ("{\"subtype\":\"managed_session_event_v1\",\"sessionId\":\"s1\","
+                            + "\"managedSession\":{\"v\":1,\"sequence\":1,\"eventId\":\"evt-slow-reconcile\","
+                            + "\"sessionKey\":{\"tenantId\":\"t1\",\"workspaceId\":\"w1\",\"sessionId\":\"s1\"},"
+                            + "\"kind\":\"input.accepted\",\"occurredAt\":1760000000000,\"payload\":{}}}\n")
+                            .getBytes(StandardCharsets.UTF_8);
+                    started.getBean(LiteTopicEventTransport.class).publishCommitted(journalLine);
+                    assertThat(indicator.health().getDetails())
+                            .containsEntry("bufferedEnvelopes", 1)
+                            .containsEntry("droppedEnvelopes", 0L);
+
+                    // Wait for the dedicated 1s retry-flush task (much faster than the 30s
+                    // owner-reconcile-interval) to probe and drain the buffered envelope.
+                    long deadline = System.nanoTime() + java.time.Duration.ofSeconds(6).toNanos();
+                    while (!Integer.valueOf(0).equals(
+                            indicator.health().getDetails().get("bufferedEnvelopes"))
+                            && System.nanoTime() < deadline) {
+                        Thread.sleep(50);
+                    }
+                    verify(producer, org.mockito.Mockito.times(2)).sendAsync(any());
+                    assertThat(indicator.health().getDetails())
+                            .containsEntry("bufferedEnvelopes", 0)
+                            .containsEntry("droppedEnvelopes", 0L);
+                });
     }
 
     @Test

@@ -615,6 +615,53 @@ test('fails closed on invalid EventTransport values', async () => {
   }
 });
 
+test('EventTransport integer bounds render exact string values including capacity 0 and shard limits', async () => {
+  const cases = [
+    [
+      [
+        '--set',
+        'eventTransport.enabled=true',
+        '--set',
+        'eventTransport.endpoints=rmq-proxy:8081',
+        '--set',
+        'eventTransport.producerRetryBufferCapacity=0',
+        '--set',
+        'eventTransport.wakeBootstrapShards=1',
+      ],
+      {
+        QWEN_MANAGED_AGENT_EVENT_TRANSPORT_PRODUCER_RETRY_BUFFER_CAPACITY: '0',
+        QWEN_MANAGED_AGENT_EVENT_TRANSPORT_WAKE_BOOTSTRAP_SHARDS: '1',
+      },
+    ],
+    [
+      [
+        '--set',
+        'eventTransport.enabled=true',
+        '--set',
+        'eventTransport.endpoints=rmq-proxy:8081',
+        '--set',
+        'eventTransport.producerRetryBufferCapacity=65536',
+        '--set',
+        'eventTransport.wakeBootstrapShards=256',
+      ],
+      {
+        QWEN_MANAGED_AGENT_EVENT_TRANSPORT_PRODUCER_RETRY_BUFFER_CAPACITY:
+          '65536',
+        QWEN_MANAGED_AGENT_EVENT_TRANSPORT_WAKE_BOOTSTRAP_SHARDS: '256',
+      },
+    ],
+  ];
+  for (const [args, expected] of cases) {
+    const objects = await render(args);
+    const [server] = find(objects, 'Deployment', 'fixture').spec.template.spec
+      .containers;
+    const serverEnv = env(server);
+    for (const [key, value] of Object.entries(expected)) {
+      assert.equal(serverEnv[key].value, value, key);
+    }
+  }
+});
+
 test('server-side Helm lookup validates eventTransport.existingSecret keys', async (t) => {
   const aclSecret = {
     apiVersion: 'v1',

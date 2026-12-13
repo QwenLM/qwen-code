@@ -45,9 +45,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
@@ -615,6 +617,10 @@ public class EventTransportMultiNodeGate {
         // notices flush once the proxy returns.
         String connectedOutage = createSession(b);
         watch(connectedOutage);
+        Set<String> publicIdsBeforeSecondOutage = new HashSet<>();
+        for (JsonNode event : events(b, connectedOutage)) {
+            publicIdsBeforeSecondOutage.add(event.path("event_id").asText());
+        }
         long bLogOffsetBeforeSecondOutage = Files.size(bLog);
         try (Frozen secondOutage = freezeProxy()) {
             Map<Node, Integer> connectedJournalBefore = baseline("journal-handoff", null, b);
@@ -627,10 +633,21 @@ public class EventTransportMultiNodeGate {
                             .contains("buffered authoritative_journal envelope"));
         }
         List<Long> connectedOutageWakes = journalWakes(connectedOutage);
+        List<String> outageTerminalPublicIds = new ArrayList<>();
+        for (JsonNode event : events(b, connectedOutage)) {
+            String eventId = event.path("event_id").asText();
+            if (!publicIdsBeforeSecondOutage.contains(eventId)
+                    && "turn.completed".equals(event.path("type").asText())) {
+                outageTerminalPublicIds.add(eventId);
+            }
+        }
+        assertThat(outageTerminalPublicIds).isNotEmpty();
         await().atMost(DELIVERY).untilAsserted(() -> {
             assertThat(sentWakes(connectedOutage)).containsAll(connectedOutageWakes);
-            assertThat(seenPublic(connectedOutage)).isPositive();
+            assertThat(seenPublicEventIds(connectedOutage)).containsAll(outageTerminalPublicIds);
         });
+        assertThat(readLogFrom(bLog, bLogOffsetBeforeSecondOutage))
+                .doesNotContain("producer retry buffer full");
 
         String later = createSession(b);
         turn(b, later, "MQ3_AFTER_LONG_OUTAGE");
@@ -1066,6 +1083,18 @@ public class EventTransportMultiNodeGate {
         return count;
     }
 
+    private Set<String> seenPublicEventIds(String session) throws Exception {
+        Set<String> ids = new HashSet<>();
+        for (String body : SEEN) {
+            ManagedEventEnvelope envelope = ManagedEventEnvelopes.parse(JSON.readTree(body));
+            if (session.equals(envelope.sessionId())
+                    && ManagedEventEnvelopes.STREAM_PUBLIC_EVENT.equals(envelope.stream())) {
+                ids.add(envelope.eventId());
+            }
+        }
+        return ids;
+    }
+
     private List<ManagedEventEnvelope> seenWakes(String session) throws Exception {
         Map<Long, ManagedEventEnvelope> wakes = new java.util.TreeMap<>();
         for (String body : SEEN) {
@@ -1453,6 +1482,10 @@ public class EventTransportMultiNodeGate {
                     Boolean.toString(transport));
             properties.put("qwen.managed-agent.event-transport.endpoints", endpoints());
             properties.put("qwen.managed-agent.event-transport.topic", topic());
+            properties.put("qwen.managed-agent.event-transport.wake-bootstrap-lite-topic",
+                    BOOTSTRAP_LITE_TOPIC);
+            properties.put("qwen.managed-agent.event-transport.wake-bootstrap-shards",
+                    Integer.toString(WakeBootstrapLanes.DEFAULT_SHARDS));
             properties.put("qwen.managed-agent.event-transport.owner-reconcile-interval",
                     "500ms");
             Path ready = root.resolve("ready.json");

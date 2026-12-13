@@ -112,7 +112,7 @@ public class RocketMqEventClientsTest {
         when(config.getWakeBootstrapGroup()).thenReturn("wake-group");
         when(config.getWakeBootstrapLiteTopic()).thenReturn("qwen-wake-bootstrap");
         when(config.getWakeBootstrapShards()).thenReturn(WakeBootstrapLanes.DEFAULT_SHARDS);
-        when(config.getProducerRetryBufferCapacity()).thenReturn(ProducerRetryBuffer.DEFAULT_CAPACITY);
+        when(config.getProducerRetryBufferCapacity()).thenReturn(1024);
         settings = mock(ManagedAgentSettings.class);
         when(settings.getEventTransport()).thenReturn(config);
     }
@@ -818,6 +818,7 @@ public class RocketMqEventClientsTest {
         when(provider.newLitePushConsumerBuilder()).thenReturn(unreachableProbe, probeOk, ownerOk, wakeOk);
         when(producer.sendAsync(any())).thenReturn(java.util.concurrent.CompletableFuture.completedFuture(null));
 
+        when(settings.getEventTransport().getProducerRetryBufferCapacity()).thenReturn(2);
         RocketMqEventClients clients = new RocketMqEventClients(
                 provider, clock::get, Duration.ofSeconds(1), Duration.ofSeconds(15));
         EventMessageListener listener = (body, id) -> {};
@@ -826,21 +827,34 @@ public class RocketMqEventClientsTest {
         EventSubscriptions wake = clients.wake(settings, listener, ManagedTracer.NOOP);
         LiteTopicEventTransport journal = clients.journal(pub, settings);
 
-        byte[] record = ("{\"subtype\":\"managed_session_event_v1\",\"sessionId\":\"s1\","
+        byte[] wakeRecord = ("{\"subtype\":\"managed_session_event_v1\",\"sessionId\":\"s1\","
                 + "\"managedSession\":{\"v\":1,\"sequence\":1,\"eventId\":\"evt-buf-1\","
                 + "\"sessionKey\":{\"tenantId\":\"t1\",\"workspaceId\":\"w1\",\"sessionId\":\"s1\"},"
                 + "\"kind\":\"wake.requested\",\"occurredAt\":1760000000000,\"payload\":{}}}\n")
                 .getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        journal.publishCommitted(record);
+        byte[] overflowRecord = ("{\"subtype\":\"managed_session_event_v1\",\"sessionId\":\"s1\","
+                + "\"managedSession\":{\"v\":1,\"sequence\":2,\"eventId\":\"evt-buf-2\","
+                + "\"sessionKey\":{\"tenantId\":\"t1\",\"workspaceId\":\"w1\",\"sessionId\":\"s1\"},"
+                + "\"kind\":\"input.accepted\",\"occurredAt\":1760000000001,\"payload\":{}}}\n")
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        journal.publishCommitted(wakeRecord);
         assertEquals(2, clients.status().bufferedEnvelopes());
         assertEquals(0L, clients.status().droppedEnvelopes());
+        journal.publishCommitted(overflowRecord);
+        assertEquals(2, clients.status().bufferedEnvelopes());
+        assertEquals(1L, clients.status().droppedEnvelopes());
         verify(producer, never()).sendAsync(any());
 
         clock.addAndGet(Duration.ofSeconds(1).toNanos());
         assertTrue(clients.reconnectIfNeeded());
-        verify(producer, times(2)).sendAsync(any());
+        ArgumentCaptor<Message> flushed = ArgumentCaptor.forClass(Message.class);
+        verify(producer, times(2)).sendAsync(flushed.capture());
+        assertEquals(
+                List.of("s1", WakeBootstrapLanes.liteTopicFor(
+                        "qwen-wake-bootstrap", WakeBootstrapLanes.DEFAULT_SHARDS, "s1")),
+                flushed.getAllValues().stream().map(m -> m.getLiteTopic().orElseThrow()).toList());
         assertEquals(0, clients.status().bufferedEnvelopes());
-        assertEquals(0L, clients.status().droppedEnvelopes());
+        assertEquals(1L, clients.status().droppedEnvelopes());
 
         wake.close();
         owner.close();

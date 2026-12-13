@@ -5,6 +5,15 @@ import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import org.apache.rocketmq.client.apis.ClientServiceProvider;
 import org.apache.rocketmq.client.apis.producer.Producer;
 import org.apache.rocketmq.client.java.exception.BadRequestException;
+import org.apache.rocketmq.client.java.exception.ForbiddenException;
+import org.apache.rocketmq.client.java.exception.LiteSubscriptionQuotaExceededException;
+import org.apache.rocketmq.client.java.exception.LiteTopicQuotaExceededException;
+import org.apache.rocketmq.client.java.exception.NotFoundException;
+import org.apache.rocketmq.client.java.exception.PayloadEmptyException;
+import org.apache.rocketmq.client.java.exception.PayloadTooLargeException;
+import org.apache.rocketmq.client.java.exception.PaymentRequiredException;
+import org.apache.rocketmq.client.java.exception.RequestHeaderFieldsTooLargeException;
+import org.apache.rocketmq.client.java.exception.UnauthorizedException;
 import org.apache.rocketmq.client.java.exception.UnsupportedException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -37,7 +46,6 @@ import java.util.function.Supplier;
  * front of the queue without dropping already-accepted envelopes.
  */
 final class ProducerRetryBuffer {
-    public static final int DEFAULT_CAPACITY = 1024;
     public static final int MAX_CAPACITY = 65536;
     private static final int DEFAULT_MAX_IN_FLIGHT = 32;
     private static final int WARN_BURST_LIMIT = 5;
@@ -48,6 +56,9 @@ final class ProducerRetryBuffer {
             String liteTopic,
             ManagedEventEnvelope envelope,
             ManagedTracer tracer) {
+    }
+
+    private record Batch(List<PendingEnvelope> items, boolean probe) {
     }
 
     private final Supplier<Producer> producerSupplier;
@@ -62,6 +73,7 @@ final class ProducerRetryBuffer {
     private final Object lock = new Object();
     private final ArrayDeque<PendingEnvelope> queue;
     private volatile boolean buffering;
+    private volatile boolean dropEpisodeActive;
     private int inFlight;
     private long droppedCount;
     private long episodeBuffered;
@@ -136,6 +148,12 @@ final class ProducerRetryBuffer {
 
     void onProducerConnected() {
         if (capacity == 0) {
+            if (dropEpisodeActive) {
+                synchronized (lock) {
+                    episodeDropped = 0L;
+                    dropEpisodeActive = false;
+                }
+            }
             return;
         }
         boolean hasWork;
@@ -171,7 +189,7 @@ final class ProducerRetryBuffer {
         try {
             while (true) {
                 Producer current;
-                List<PendingEnvelope> batch;
+                Batch batch;
                 synchronized (lock) {
                     flushRequested = false;
                     if (closed || queue.isEmpty()) {
@@ -185,13 +203,22 @@ final class ProducerRetryBuffer {
                         return;
                     }
                     batch = pollBatchLocked();
-                    if (batch.isEmpty()) {
+                    if (batch.items().isEmpty()) {
                         flushing = false;
                         return;
                     }
                 }
-                for (PendingEnvelope item : batch) {
-                    sendRetry(current, item);
+                List<PendingEnvelope> items = batch.items();
+                for (int i = 0; i < items.size(); i++) {
+                    boolean dispatched = false;
+                    try {
+                        sendRetry(current, items.get(i), batch.probe());
+                        dispatched = true;
+                    } finally {
+                        if (!dispatched) {
+                            rollbackUnsent(items, i);
+                        }
+                    }
                 }
                 synchronized (lock) {
                     if (!flushRequested) {
@@ -242,7 +269,16 @@ final class ProducerRetryBuffer {
         for (Throwable current = failure; current != null && visited.add(current); current = current.getCause()) {
             if (current instanceof BadRequestException
                     || current instanceof UnsupportedException
-                    || current instanceof IllegalArgumentException) {
+                    || current instanceof IllegalArgumentException
+                    || current instanceof UnauthorizedException
+                    || current instanceof PaymentRequiredException
+                    || current instanceof ForbiddenException
+                    || current instanceof NotFoundException
+                    || current instanceof PayloadTooLargeException
+                    || current instanceof PayloadEmptyException
+                    || current instanceof RequestHeaderFieldsTooLargeException
+                    || current instanceof LiteTopicQuotaExceededException
+                    || current instanceof LiteSubscriptionQuotaExceededException) {
                 return false;
             }
         }
@@ -252,7 +288,7 @@ final class ProducerRetryBuffer {
     private void sendDirectNoBuffer(
             Producer current, String liteTopic, ManagedEventEnvelope envelope, ManagedTracer tracer) {
         RocketMqMessages.publishAsync(current, provider, topic, liteTopic, envelope, tracer,
-                () -> {},
+                this::onDirectSuccess,
                 failure -> recordDroppedWithoutBuffer(liteTopic, envelope, "message build failed", failure),
                 failure -> recordDroppedWithoutBuffer(liteTopic, envelope, "send failed", failure));
     }
@@ -261,9 +297,21 @@ final class ProducerRetryBuffer {
             Producer current, String liteTopic, ManagedEventEnvelope envelope, ManagedTracer tracer) {
         PendingEnvelope pending = new PendingEnvelope(liteTopic, envelope, tracer);
         RocketMqMessages.publishAsync(current, provider, topic, liteTopic, envelope, tracer,
-                () -> {},
+                this::onDirectSuccess,
                 failure -> recordPermanentDrop(pending, "message build failed", failure),
                 failure -> onDirectSendFailure(pending, failure));
+    }
+
+    private void onDirectSuccess() {
+        if (!dropEpisodeActive) {
+            return;
+        }
+        synchronized (lock) {
+            if (!buffering) {
+                episodeDropped = 0L;
+                dropEpisodeActive = false;
+            }
+        }
     }
 
     private void onDirectSendFailure(PendingEnvelope item, Throwable failure) {
@@ -348,22 +396,22 @@ final class ProducerRetryBuffer {
         }
     }
 
-    private List<PendingEnvelope> pollBatchLocked() {
+    private Batch pollBatchLocked() {
         if (queue.isEmpty()) {
-            return List.of();
+            return new Batch(List.of(), false);
         }
         if (consecutiveFailures > 0) {
             if (inFlight > 0 || nanoClock.getAsLong() - nextRetryNanos < 0L) {
-                return List.of();
+                return new Batch(List.of(), false);
             }
             PendingEnvelope probe = queue.pollFirst();
             inFlight++;
             updateBufferingLocked();
-            return List.of(probe);
+            return new Batch(List.of(probe), true);
         }
         int budget = Math.min(maxInFlight - inFlight, queue.size());
         if (budget <= 0) {
-            return List.of();
+            return new Batch(List.of(), false);
         }
         List<PendingEnvelope> batch = new ArrayList<>(budget);
         for (int i = 0; i < budget; i++) {
@@ -371,28 +419,46 @@ final class ProducerRetryBuffer {
         }
         inFlight += batch.size();
         updateBufferingLocked();
-        return batch;
+        return new Batch(batch, false);
     }
 
-    private void sendRetry(Producer current, PendingEnvelope item) {
+    private void rollbackUnsent(List<PendingEnvelope> items, int failedIndex) {
+        int remaining = items.size() - failedIndex;
+        synchronized (lock) {
+            inFlight -= remaining;
+            if (closed) {
+                droppedCount += remaining;
+            } else {
+                for (int j = items.size() - 1; j >= failedIndex; j--) {
+                    queue.addFirst(items.get(j));
+                }
+            }
+            updateBufferingLocked();
+        }
+    }
+
+    private void sendRetry(Producer current, PendingEnvelope item, boolean probe) {
         RocketMqMessages.publishAsync(current, provider, topic, item.liteTopic(), item.envelope(), item.tracer(),
-                this::onRetrySuccess,
-                failure -> onRetryPermanentFailure(item, "message build failed", failure),
-                failure -> onRetrySendFailure(item, failure));
+                () -> onRetrySuccess(probe),
+                failure -> onRetryPermanentFailure(item, probe, "message build failed", failure),
+                failure -> onRetrySendFailure(item, probe, failure));
     }
 
-    private void onRetrySuccess() {
+    private void onRetrySuccess(boolean probe) {
         boolean more;
         synchronized (lock) {
             inFlight--;
-            consecutiveFailures = 0;
-            backoffNanos = initialBackoffNanos;
-            nextRetryNanos = 0L;
-            more = !closed && !queue.isEmpty();
+            if (probe || (queue.isEmpty() && inFlight == 0)) {
+                consecutiveFailures = 0;
+                backoffNanos = initialBackoffNanos;
+                nextRetryNanos = 0L;
+            }
+            more = !closed && !queue.isEmpty() && consecutiveFailures == 0;
             updateBufferingLocked();
             if (!buffering) {
                 episodeBuffered = 0L;
                 episodeDropped = 0L;
+                dropEpisodeActive = false;
             }
         }
         if (more) {
@@ -400,30 +466,37 @@ final class ProducerRetryBuffer {
         }
     }
 
-    private void onRetryPermanentFailure(PendingEnvelope item, String reason, Throwable failure) {
+    private void onRetryPermanentFailure(PendingEnvelope item, boolean probe, String reason, Throwable failure) {
         boolean more;
+        long countInEpisode;
         synchronized (lock) {
             inFlight--;
             droppedCount++;
-            consecutiveFailures = 0;
-            backoffNanos = initialBackoffNanos;
-            nextRetryNanos = 0L;
-            more = !closed && !queue.isEmpty();
+            episodeDropped++;
+            countInEpisode = episodeDropped;
+            dropEpisodeActive = true;
+            if (probe || (queue.isEmpty() && inFlight == 0)) {
+                consecutiveFailures = 0;
+                backoffNanos = initialBackoffNanos;
+                nextRetryNanos = 0L;
+            }
+            more = !closed && !queue.isEmpty() && consecutiveFailures == 0;
             updateBufferingLocked();
             if (!buffering) {
                 episodeBuffered = 0L;
                 episodeDropped = 0L;
+                dropEpisodeActive = false;
             }
         }
-        logPermanentDrop(item, reason, failure);
+        logPermanentDrop(item, countInEpisode, reason, failure);
         if (more) {
             flush();
         }
     }
 
-    private void onRetrySendFailure(PendingEnvelope item, Throwable failure) {
+    private void onRetrySendFailure(PendingEnvelope item, boolean probe, Throwable failure) {
         if (!isRetryableSendFailure(failure)) {
-            onRetryPermanentFailure(item, "non-retryable send refusal", failure);
+            onRetryPermanentFailure(item, probe, "non-retryable send refusal", failure);
             return;
         }
         long delayMs = -1L;
@@ -461,30 +534,48 @@ final class ProducerRetryBuffer {
     }
 
     private void recordPermanentDrop(PendingEnvelope item, String reason, Throwable failure) {
+        long countInEpisode;
         synchronized (lock) {
             droppedCount++;
+            episodeDropped++;
+            countInEpisode = episodeDropped;
+            dropEpisodeActive = true;
         }
-        logPermanentDrop(item, reason, failure);
+        logPermanentDrop(item, countInEpisode, reason, failure);
     }
 
     private void recordDroppedWithoutBuffer(
             String liteTopic, ManagedEventEnvelope envelope, String reason, Throwable failure) {
+        long countInEpisode;
         synchronized (lock) {
             droppedCount++;
+            episodeDropped++;
+            countInEpisode = episodeDropped;
+            dropEpisodeActive = true;
         }
-        if (failure == null) {
-            LOG.warn("dropped {} envelope eventId={} sessionId={} liteTopic={} ({})",
-                    envelope.stream(), envelope.eventId(), envelope.sessionId(), liteTopic, reason);
+        if (shouldWarn(countInEpisode)) {
+            if (failure == null) {
+                LOG.warn("dropped {} envelope eventId={} sessionId={} liteTopic={} ({})",
+                        envelope.stream(), envelope.eventId(), envelope.sessionId(), liteTopic, reason);
+            } else {
+                LOG.warn("dropped {} envelope eventId={} sessionId={} liteTopic={} ({})",
+                        envelope.stream(), envelope.eventId(), envelope.sessionId(), liteTopic, reason, failure);
+            }
         } else {
-            LOG.warn("dropped {} envelope eventId={} sessionId={} liteTopic={} ({})",
-                    envelope.stream(), envelope.eventId(), envelope.sessionId(), liteTopic, reason, failure);
+            LOG.debug("dropped {} envelope eventId={} sessionId={} liteTopic={} ({})",
+                    envelope.stream(), envelope.eventId(), envelope.sessionId(), liteTopic, reason);
         }
     }
 
-    private void logPermanentDrop(PendingEnvelope item, String reason, Throwable failure) {
+    private void logPermanentDrop(PendingEnvelope item, long countInEpisode, String reason, Throwable failure) {
         ManagedEventEnvelope envelope = item.envelope();
-        LOG.warn("dropped {} envelope eventId={} sessionId={} liteTopic={} ({})",
-                envelope.stream(), envelope.eventId(), envelope.sessionId(), item.liteTopic(), reason, failure);
+        if (shouldWarn(countInEpisode)) {
+            LOG.warn("dropped {} envelope eventId={} sessionId={} liteTopic={} ({})",
+                    envelope.stream(), envelope.eventId(), envelope.sessionId(), item.liteTopic(), reason, failure);
+        } else {
+            LOG.debug("dropped {} envelope eventId={} sessionId={} liteTopic={} ({})",
+                    envelope.stream(), envelope.eventId(), envelope.sessionId(), item.liteTopic(), reason);
+        }
     }
 
     private void logBuffered(

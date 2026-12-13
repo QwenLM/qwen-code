@@ -13,6 +13,10 @@ import org.apache.rocketmq.client.apis.message.Message;
 import org.apache.rocketmq.client.apis.producer.Producer;
 import org.apache.rocketmq.client.apis.producer.SendReceipt;
 import org.apache.rocketmq.client.java.exception.BadRequestException;
+import org.apache.rocketmq.client.java.exception.ForbiddenException;
+import org.apache.rocketmq.client.java.exception.LiteTopicQuotaExceededException;
+import org.apache.rocketmq.client.java.exception.NotFoundException;
+import org.apache.rocketmq.client.java.exception.PayloadTooLargeException;
 import org.apache.rocketmq.client.java.exception.ProxyTimeoutException;
 import org.apache.rocketmq.client.java.exception.UnsupportedException;
 import org.junit.jupiter.api.Test;
@@ -23,13 +27,13 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -44,7 +48,7 @@ class ProducerRetryBufferTest {
 
     private static ManagedEventEnvelope envelope(String stream, String sessionId, long sequence) {
         return new ManagedEventEnvelope(
-                1, "t1", "w1", sessionId, stream, sequence, "evt-" + sequence,
+                1, sessionId, "t1", "w1", stream, sequence, "evt-" + sequence,
                 ManagedEventEnvelopes.STREAM_PUBLIC_EVENT.equals(stream) ? "turn.completed" : "wake.requested",
                 1_760_000_000_000L + sequence, new ManagedEventEnvelope.PayloadRef(DIGEST));
     }
@@ -107,10 +111,13 @@ class ProducerRetryBufferTest {
                 new ClientException("still frozen"));
         CompletableFuture<SendReceipt> failedProbe2 = CompletableFuture.failedFuture(
                 new ClientException("still frozen"));
+        CompletableFuture<SendReceipt> failedProbe3 = CompletableFuture.failedFuture(
+                new ClientException("still frozen"));
         when(producer.sendAsync(any())).thenReturn(
                 failed1,
                 failedProbe1,
                 failedProbe2,
+                failedProbe3,
                 CompletableFuture.completedFuture(null),
                 CompletableFuture.completedFuture(null),
                 CompletableFuture.completedFuture(null));
@@ -157,10 +164,21 @@ class ProducerRetryBufferTest {
         buffer.flush();
         verify(producer, times(3)).sendAsync(any());
 
-        // At +4s, probe succeeds -> immediately drains the remaining 2 envelopes in the same flush.
+        // At +4s, probe 3 fails -> backoff stays clamped at 4s (must not double to 8s).
         clock.addAndGet(Duration.ofMillis(100).toNanos());
         buffer.flush();
-        verify(producer, times(6)).sendAsync(any());
+        verify(producer, times(4)).sendAsync(any());
+        assertEquals(3, buffer.bufferedCount());
+
+        // At +3.9s (< 4s clamp), still skipped.
+        clock.addAndGet(Duration.ofMillis(3900).toNanos());
+        buffer.flush();
+        verify(producer, times(4)).sendAsync(any());
+
+        // At +4s (not 8s), probe 4 succeeds -> immediately drains the remaining 2 envelopes.
+        clock.addAndGet(Duration.ofMillis(100).toNanos());
+        buffer.flush();
+        verify(producer, times(7)).sendAsync(any());
         assertEquals(0, buffer.bufferedCount());
         assertEquals(0L, buffer.droppedCount());
     }
@@ -194,6 +212,11 @@ class ProducerRetryBufferTest {
         clock.addAndGet(Duration.ofSeconds(1).toNanos());
         buffer.flush();
         assertEquals(2, buffer.bufferedCount());
+        verify(producer, times(2)).sendAsync(any());
+        // While pendingProbe is still in flight, advancing the clock and flushing must not launch another probe.
+        clock.addAndGet(Duration.ofSeconds(5).toNanos());
+        buffer.flush();
+        verify(producer, times(2)).sendAsync(any());
         buffer.publish("s1", envelope(ManagedEventEnvelopes.STREAM_AUTHORITATIVE_JOURNAL, "s1", 4),
                 ManagedTracer.NOOP);
         assertEquals(2, buffer.bufferedCount());
@@ -223,25 +246,50 @@ class ProducerRetryBufferTest {
         when(producer.sendAsync(any())).thenReturn(
                 CompletableFuture.failedFuture(new BadRequestException(40014, "req-bad", "bad type")),
                 CompletableFuture.failedFuture(new UnsupportedException(50100, "req-unsup", "unsupported")),
-                CompletableFuture.failedFuture(new IllegalArgumentException("bad arg")));
+                CompletableFuture.failedFuture(new IllegalArgumentException("bad arg")),
+                CompletableFuture.failedFuture(new CompletionException(
+                        new BadRequestException(40014, "req-wrapped", "wrapped bad"))),
+                CompletableFuture.failedFuture(new ForbiddenException(40300, "req-forbid", "acl denied")),
+                CompletableFuture.failedFuture(new NotFoundException(40400, "req-missing", "topic gone")),
+                CompletableFuture.failedFuture(new LiteTopicQuotaExceededException(
+                        42901, "req-quota", "lite topic quota exceeded")),
+                CompletableFuture.completedFuture(null));
 
         ProducerRetryBuffer directBuffer = new ProducerRetryBuffer(
                 () -> producer, REAL_PROVIDER, TOPIC, 8,
                 clock::get, Duration.ofSeconds(1), Duration.ofSeconds(4));
 
-        for (long seq = 1; seq <= 3; seq++) {
+        for (long seq = 1; seq <= 7; seq++) {
             directBuffer.publish("s1",
                     envelope(ManagedEventEnvelopes.STREAM_AUTHORITATIVE_JOURNAL, "s1", seq), ManagedTracer.NOOP);
         }
         assertEquals(0, directBuffer.bufferedCount());
-        assertEquals(3L, directBuffer.droppedCount());
+        assertEquals(7L, directBuffer.droppedCount());
+        // Next healthy publish sends directly without entering backoff.
+        directBuffer.publish("s1",
+                envelope(ManagedEventEnvelopes.STREAM_AUTHORITATIVE_JOURNAL, "s1", 8), ManagedTracer.NOOP);
+        verify(producer, times(8)).sendAsync(any());
+        assertEquals(0, directBuffer.bufferedCount());
 
-        // When a poison pill enters during degraded state, permanent failure during flush drops it
-        // and still drains the healthy envelope behind it.
+        // Message build failure is deterministic and must drop immediately without entering the buffer.
+        ClientServiceProvider failingProvider = mock(ClientServiceProvider.class);
+        when(failingProvider.newMessageBuilder()).thenThrow(new IllegalArgumentException("bad envelope"));
+        Producer buildProducer = mock(Producer.class);
+        ProducerRetryBuffer buildBuffer = new ProducerRetryBuffer(
+                () -> buildProducer, failingProvider, TOPIC, 8,
+                clock::get, Duration.ofSeconds(1), Duration.ofSeconds(4));
+        buildBuffer.publish("s1",
+                envelope(ManagedEventEnvelopes.STREAM_AUTHORITATIVE_JOURNAL, "s1", 9), ManagedTracer.NOOP);
+        verify(buildProducer, never()).sendAsync(any());
+        assertEquals(0, buildBuffer.bufferedCount());
+        assertEquals(1L, buildBuffer.droppedCount());
+
+        // When a sibling 4xx poison pill (e.g. PayloadTooLargeException) sits at the head behind a healthy
+        // envelope, permanent classification drops the poison pill and drains the healthy envelope behind it.
         AtomicReference<Producer> holder = new AtomicReference<>();
         Producer retryProducer = mock(Producer.class);
         when(retryProducer.sendAsync(any())).thenReturn(
-                CompletableFuture.failedFuture(new BadRequestException(40014, "req-poison", "bad message")),
+                CompletableFuture.failedFuture(new PayloadTooLargeException(41300, "req-large", "payload too large")),
                 CompletableFuture.completedFuture(null));
         ProducerRetryBuffer retryBuffer = new ProducerRetryBuffer(
                 holder::get, REAL_PROVIDER, TOPIC, 8, 1,
@@ -253,7 +301,10 @@ class ProducerRetryBufferTest {
 
         holder.set(retryProducer);
         retryBuffer.onProducerConnected();
-        verify(retryProducer, times(2)).sendAsync(any());
+        ArgumentCaptor<Message> retrySent = ArgumentCaptor.forClass(Message.class);
+        verify(retryProducer, times(2)).sendAsync(retrySent.capture());
+        assertEquals(List.of("evt-10", "evt-11"),
+                retrySent.getAllValues().stream().map(m -> m.getKeys().iterator().next()).toList());
         assertEquals(0, retryBuffer.bufferedCount());
         assertEquals(1L, retryBuffer.droppedCount());
 
@@ -342,12 +393,118 @@ class ProducerRetryBufferTest {
     }
 
     @Test
-    void episodeWarnBurstResetsAfterCleanDrain() {
+    void synchronousErrorDuringFlushRollsBackInFlightAndUnsentRemainder() {
+        Producer producer = mock(Producer.class);
+        when(producer.sendAsync(any()))
+                .thenThrow(new AssertionError("simulated fatal error"))
+                .thenReturn(CompletableFuture.completedFuture(null))
+                .thenReturn(CompletableFuture.completedFuture(null));
+        AtomicReference<Producer> holder = new AtomicReference<>();
+        ProducerRetryBuffer buffer = new ProducerRetryBuffer(
+                holder::get, REAL_PROVIDER, TOPIC, 8, 4,
+                System::nanoTime, Duration.ofSeconds(1), Duration.ofSeconds(15));
+        buffer.publish("s1", envelope(ManagedEventEnvelopes.STREAM_AUTHORITATIVE_JOURNAL, "s1", 1),
+                ManagedTracer.NOOP);
+        buffer.publish("s1", envelope(ManagedEventEnvelopes.STREAM_AUTHORITATIVE_JOURNAL, "s1", 2),
+                ManagedTracer.NOOP);
+
+        holder.set(producer);
+        assertThrows(AssertionError.class, buffer::onProducerConnected);
+        // Neither in-flight slots nor unsent items were leaked.
+        assertEquals(2, buffer.bufferedCount());
+        assertEquals(0L, buffer.droppedCount());
+
+        buffer.flush();
+        ArgumentCaptor<Message> sent = ArgumentCaptor.forClass(Message.class);
+        verify(producer, times(3)).sendAsync(sent.capture());
+        assertEquals(List.of("evt-1", "evt-2"),
+                sent.getAllValues().subList(1, 3).stream().map(m -> m.getKeys().iterator().next()).toList());
+        assertEquals(0, buffer.bufferedCount());
+        assertEquals(0L, buffer.droppedCount());
+    }
+
+    @Test
+    void partialBatchFailurePreservesProbeBackoffWhenSiblingSucceeds() {
+        Producer producer = mock(Producer.class);
+        AtomicLong clock = new AtomicLong(1_000_000_000L);
+        CompletableFuture<SendReceipt> first = new CompletableFuture<>();
+        CompletableFuture<SendReceipt> second = new CompletableFuture<>();
+        when(producer.sendAsync(any())).thenReturn(
+                first,
+                second,
+                CompletableFuture.completedFuture(null));
+        AtomicReference<Producer> holder = new AtomicReference<>();
+        ProducerRetryBuffer buffer = new ProducerRetryBuffer(
+                holder::get, REAL_PROVIDER, TOPIC, 16, 4,
+                clock::get, Duration.ofSeconds(1), Duration.ofSeconds(4));
+
+        buffer.publish("s1", envelope(ManagedEventEnvelopes.STREAM_AUTHORITATIVE_JOURNAL, "s1", 1),
+                ManagedTracer.NOOP);
+        buffer.publish("s1", envelope(ManagedEventEnvelopes.STREAM_AUTHORITATIVE_JOURNAL, "s1", 2),
+                ManagedTracer.NOOP);
+
+        holder.set(producer);
+        buffer.onProducerConnected();
+        verify(producer, times(2)).sendAsync(any());
+
+        // First fails transiently -> enters 1s backoff; sibling succeeds immediately afterward.
+        first.completeExceptionally(new ProxyTimeoutException(50400, "req-partial", "partial timeout"));
+        second.complete(null);
+        // Sibling non-probe success must NOT clear the backoff window and re-send evt-1 immediately.
+        verify(producer, times(2)).sendAsync(any());
+        clock.addAndGet(Duration.ofMillis(500).toNanos());
+        buffer.flush();
+        verify(producer, times(2)).sendAsync(any());
+        assertEquals(1, buffer.bufferedCount());
+
+        // Once the 1s backoff elapses, a single probe drains evt-1 cleanly.
+        clock.addAndGet(Duration.ofMillis(500).toNanos());
+        buffer.flush();
+        verify(producer, times(3)).sendAsync(any());
+        assertEquals(0, buffer.bufferedCount());
+    }
+
+    @Test
+    void respectsMaxInFlightBoundWhileRetriesRemainIncomplete() {
+        Producer producer = mock(Producer.class);
+        List<CompletableFuture<SendReceipt>> futures = new ArrayList<>();
+        when(producer.sendAsync(any())).thenAnswer(invocation -> {
+            CompletableFuture<SendReceipt> future = new CompletableFuture<>();
+            futures.add(future);
+            return future;
+        });
+        AtomicReference<Producer> holder = new AtomicReference<>();
+        ProducerRetryBuffer buffer = new ProducerRetryBuffer(
+                holder::get, REAL_PROVIDER, TOPIC, 16, 2,
+                System::nanoTime, Duration.ofSeconds(1), Duration.ofSeconds(15));
+
+        for (int i = 1; i <= 5; i++) {
+            buffer.publish("s1", envelope(ManagedEventEnvelopes.STREAM_PUBLIC_EVENT, "s1", i),
+                    ManagedTracer.NOOP);
+        }
+        holder.set(producer);
+        buffer.onProducerConnected();
+        assertEquals(2, futures.size());
+        assertEquals(5, buffer.bufferedCount());
+
+        futures.get(0).complete(null);
+        assertEquals(3, futures.size());
+        assertEquals(4, buffer.bufferedCount());
+
+        for (int i = 1; i < 5; i++) {
+            futures.get(i).complete(null);
+        }
+        assertEquals(5, futures.size());
+        assertEquals(0, buffer.bufferedCount());
+    }
+
+    @Test
+    void episodeWarnBurstSamplingAndResetCoverBufferedOverflowPermanentAndDisabledPaths() {
         Producer producer = mock(Producer.class);
         AtomicReference<Producer> holder = new AtomicReference<>();
         AtomicLong clock = new AtomicLong(1_000_000_000L);
         ProducerRetryBuffer buffer = new ProducerRetryBuffer(
-                holder::get, REAL_PROVIDER, TOPIC, 32,
+                holder::get, REAL_PROVIDER, TOPIC, 60,
                 clock::get, Duration.ofSeconds(1), Duration.ofSeconds(4));
 
         Logger logger = (Logger) LoggerFactory.getLogger(ProducerRetryBuffer.class);
@@ -355,32 +512,67 @@ class ProducerRetryBufferTest {
         appender.start();
         logger.addAppender(appender);
         try {
-            // Episode 1: 10 envelopes buffered while degraded -> first 5 warn, rest debug.
-            for (int i = 1; i <= 10; i++) {
+            // Episode 1: 60 buffered while degraded -> first 5 + 50th sample = 6 WARNs;
+            // 10 overflow drops -> first 5 WARNs.
+            for (int i = 1; i <= 70; i++) {
                 buffer.publish("s1", envelope(ManagedEventEnvelopes.STREAM_AUTHORITATIVE_JOURNAL, "s1", i),
                         ManagedTracer.NOOP);
             }
-            long episode1Warns = appender.list.stream()
+            long bufferedWarns = appender.list.stream()
                     .filter(e -> e.getLevel() == Level.WARN && e.getFormattedMessage().contains("buffered"))
                     .count();
-            assertEquals(5L, episode1Warns);
+            long overflowWarns = appender.list.stream()
+                    .filter(e -> e.getLevel() == Level.WARN
+                            && e.getFormattedMessage().contains("retry buffer full"))
+                    .count();
+            assertEquals(6L, bufferedWarns);
+            assertEquals(5L, overflowWarns);
 
-            // Drain cleanly.
+            // Drain cleanly via onRetrySuccess.
             when(producer.sendAsync(any())).thenReturn(CompletableFuture.completedFuture(null));
             holder.set(producer);
             buffer.onProducerConnected();
             assertEquals(0, buffer.bufferedCount());
 
-            // Episode 2: a fresh send failure warns again instead of staying suppressed by episode 1.
-            List<ILoggingEvent> beforeEpisode2 = new ArrayList<>(appender.list);
-            when(producer.sendAsync(any()))
-                    .thenReturn(CompletableFuture.failedFuture(new ProxyTimeoutException(50400, "req", "frozen")));
-            buffer.publish("s1", envelope(ManagedEventEnvelopes.STREAM_AUTHORITATIVE_JOURNAL, "s1", 11),
+            // Episode 2 via degraded buffering (not direct send failure) proves onRetrySuccess reset episode counts.
+            int beforeEpisode2 = appender.list.size();
+            holder.set(null);
+            buffer.publish("s1", envelope(ManagedEventEnvelopes.STREAM_AUTHORITATIVE_JOURNAL, "s1", 71),
                     ManagedTracer.NOOP);
-            long episode2Warns = appender.list.subList(beforeEpisode2.size(), appender.list.size()).stream()
+            long episode2Warns = appender.list.subList(beforeEpisode2, appender.list.size()).stream()
                     .filter(e -> e.getLevel() == Level.WARN && e.getFormattedMessage().contains("buffered"))
                     .count();
-            assertTrue(episode2Warns >= 1L, "expected new outage episode to log WARN");
+            assertEquals(1L, episode2Warns);
+
+            // Permanent refusals and capacity=0 drops are also rate-limited per episode (first 5 WARNs).
+            int beforePermanent = appender.list.size();
+            Producer refusingProducer = mock(Producer.class);
+            when(refusingProducer.sendAsync(any())).thenReturn(
+                    CompletableFuture.failedFuture(new PayloadTooLargeException(41300, "req-p", "too large")));
+            ProducerRetryBuffer permanentBuffer = new ProducerRetryBuffer(
+                    () -> refusingProducer, REAL_PROVIDER, TOPIC, 16,
+                    clock::get, Duration.ofSeconds(1), Duration.ofSeconds(4));
+            for (int i = 1; i <= 10; i++) {
+                permanentBuffer.publish("s1",
+                        envelope(ManagedEventEnvelopes.STREAM_AUTHORITATIVE_JOURNAL, "s1", i), ManagedTracer.NOOP);
+            }
+            long permanentWarns = appender.list.subList(beforePermanent, appender.list.size()).stream()
+                    .filter(e -> e.getLevel() == Level.WARN && e.getFormattedMessage().contains("dropped"))
+                    .count();
+            assertEquals(5L, permanentWarns);
+
+            int beforeDisabled = appender.list.size();
+            ProducerRetryBuffer disabledBuffer = new ProducerRetryBuffer(
+                    () -> null, REAL_PROVIDER, TOPIC, 0,
+                    clock::get, Duration.ofSeconds(1), Duration.ofSeconds(4));
+            for (int i = 1; i <= 10; i++) {
+                disabledBuffer.publish("s1",
+                        envelope(ManagedEventEnvelopes.STREAM_AUTHORITATIVE_JOURNAL, "s1", i), ManagedTracer.NOOP);
+            }
+            long disabledWarns = appender.list.subList(beforeDisabled, appender.list.size()).stream()
+                    .filter(e -> e.getLevel() == Level.WARN && e.getFormattedMessage().contains("dropped"))
+                    .count();
+            assertEquals(5L, disabledWarns);
         } finally {
             logger.detachAppender(appender);
             appender.stop();
