@@ -15,7 +15,7 @@ import {
   parseDaemonBackgroundTurn,
   parseQwenAgentMessageMeta,
   QWEN_AGENT_MESSAGE_META_KEY,
-} from '@qwen-code/sdk/daemon';
+} from '@qwen-code/sdk-protocol';
 import type {
   DaemonBackgroundTurn,
   DaemonLoopStop,

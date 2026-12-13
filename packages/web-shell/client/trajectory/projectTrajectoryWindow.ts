@@ -10,9 +10,11 @@ import {
   getSessionUpdatePayload,
   normalizeDaemonEvent,
   reduceDaemonTranscriptEvents,
-  type DaemonEvent,
-  type DaemonTranscriptState,
-  type DaemonUiEvent,
+} from '@qwen-code/sdk-protocol';
+import type {
+  DaemonEvent,
+  DaemonTranscriptState,
+  DaemonUiEvent,
 } from '@qwen-code/sdk/daemon';
 import type { TrajectoryEntry } from './types';
 

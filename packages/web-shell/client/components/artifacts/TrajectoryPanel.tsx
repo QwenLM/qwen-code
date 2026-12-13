@@ -128,6 +128,16 @@ export interface TrajectoryPanelProps {
   loadPage?: TrajectoryPageLoader;
   historyGapRevision?: number;
   navigation?: TrajectoryNavigation;
+  /**
+   * Increment to re-read the latest window once the current read settles.
+   * The Managed view bumps it when a turn settles so measured tool overlays
+   * land without a manual refresh; a reader paged into an older window is
+   * returned to latest, as the panel's own refresh action does. The daemon
+   * entry passes nothing and keeps its existing behavior.
+   */
+  refreshRevision?: number;
+  /** False when the backend never records per-request rows (Managed). */
+  requestRecordsAvailable?: boolean;
 }
 
 /**
@@ -343,6 +353,8 @@ export function TrajectoryPanel({
   loadPage,
   historyGapRevision = 0,
   navigation: chat,
+  refreshRevision,
+  requestRecordsAvailable,
 }: TrajectoryPanelProps) {
   const navigation = chat?.loader === loadPage ? chat : undefined;
   const { t, language, isRtl } = useI18n();
@@ -440,6 +452,29 @@ export function TrajectoryPanel({
     pendingGapRefresh.current = { revision: historyGapRevision, trajectory };
     refreshWindow();
   }, [historyGapRevision, trajectory, refreshWindow]);
+  const lastRefreshRevision = useRef({
+    loader: loadPage,
+    revision: refreshRevision,
+  });
+  useEffect(() => {
+    if (lastRefreshRevision.current.loader !== loadPage) {
+      lastRefreshRevision.current = {
+        loader: loadPage,
+        revision: refreshRevision,
+      };
+      return;
+    }
+    if (refreshRevision === undefined) return;
+    // A read that started before the settlement need not carry it, so the
+    // revision stays unseen while loading and the refresh lands once idle.
+    if (status === 'loading') return;
+    const previous = lastRefreshRevision.current.revision;
+    lastRefreshRevision.current = {
+      loader: loadPage,
+      revision: refreshRevision,
+    };
+    if (refreshRevision !== previous) refreshWindow();
+  }, [loadPage, refreshRevision, status, refreshWindow]);
   const returnToLatest = useCallback(() => {
     if (!canRefresh) return;
     setFollowState({
@@ -1589,6 +1624,7 @@ export function TrajectoryPanel({
   const inspectorHidden = inspectorRow && !inspectorTurn;
   const detail = selectedExecution ? (
     <TrajectoryDetail
+      requestRecordsAvailable={requestRecordsAvailable}
       key={selectedExecution.key}
       presentation={detailPresentation}
       execution={selectedExecution}
@@ -1612,6 +1648,7 @@ export function TrajectoryPanel({
     inspectorSelection !== undefined &&
     inspectorSelection.loader === loadPage ? (
     <TrajectoryDetail
+      requestRecordsAvailable={requestRecordsAvailable}
       presentation={detailPresentation}
       row={inspectorRow}
       rows={trajectory?.rows}
@@ -1685,6 +1722,7 @@ export function TrajectoryPanel({
       <TrajectorySummaryBar
         summary={summary}
         onLocate={selectSpan}
+        requestStatsAvailable={requestRecordsAvailable}
         pill={pill}
         onPill={() => {
           if (pill === 'paused' || pill === 'history') returnToLatest();
@@ -1923,6 +1961,7 @@ export function TrajectoryPanel({
                         >
                           {entry.kind === 'turn' ? (
                             <TurnHeaderRow
+                              requestRecordsAvailable={requestRecordsAvailable}
                               turn={entry.turn}
                               prompt={
                                 entry.turn.userRowKey &&
@@ -2042,6 +2081,7 @@ function TurnHeaderRow({
   onToggle,
   selected,
   onSelect,
+  requestRecordsAvailable,
 }: {
   turn: TrajectoryTurn;
   prompt?: TrajectoryRow;
@@ -2050,6 +2090,7 @@ function TurnHeaderRow({
   onToggle: () => void;
   selected: boolean;
   onSelect: () => void;
+  requestRecordsAvailable?: boolean;
 }) {
   const { t } = useI18n();
   // A click selects the turn and opens its details, as on every other row,
@@ -2088,13 +2129,17 @@ function TurnHeaderRow({
         </span>
       )}
       <span className={styles.turnSummary}>
-        {turn.requestCount > 0
-          ? t('trajectory.turnSummary', {
+        {requestRecordsAvailable === false
+          ? t('trajectory.turnSummaryNoRequests', {
+              tools: turn.toolCount,
+              duration: '—',
+            })
+          : t('trajectory.turnSummary', {
               requests: turn.requestCount,
               tools: turn.toolCount,
-              duration: formatDuration(turn.requestMs),
-            })
-          : t('trajectory.summary.tools', { count: turn.toolCount })}
+              duration:
+                turn.requestCount > 0 ? formatDuration(turn.requestMs) : '—',
+            })}
       </span>
     </div>
   );

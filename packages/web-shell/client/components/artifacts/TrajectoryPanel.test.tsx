@@ -1277,7 +1277,10 @@ describe('TrajectoryPanel', () => {
     expect(
       text(container.querySelector('[data-testid="trajectory-row-tool"]')),
     ).toBe('ReadFile: note.txt');
-    expect(turn.textContent).not.toContain('—');
+    // Zero-request turns state the count and mark the unrecorded request
+    // duration; the marker is not-recorded, never an invented duration.
+    expect(turn.textContent).toContain('0 requests');
+    expect(turn.textContent).toContain('1 tool');
     await act(async () => turn.querySelector('button')!.click());
     expect(turn.textContent).toContain('go');
     expect(container.textContent).not.toContain('0ms');

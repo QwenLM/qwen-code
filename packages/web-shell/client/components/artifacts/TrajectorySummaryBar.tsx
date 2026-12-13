@@ -55,6 +55,7 @@ export function TrajectorySummaryBar({
   failuresOn,
   onToggleFailures,
   about,
+  requestStatsAvailable,
 }: {
   summary?: TrajectorySummary;
   onLocate: (key: string) => void;
@@ -70,6 +71,8 @@ export function TrajectorySummaryBar({
   failuresOn: boolean;
   onToggleFailures: () => void;
   about: TrajectoryAboutInfo;
+  /** False when the backend never records per-request rows (Managed). */
+  requestStatsAvailable?: boolean;
 }) {
   const { t, language } = useI18n();
   const [open, setOpen] = useState(false);
@@ -142,9 +145,11 @@ export function TrajectorySummaryBar({
             </span>
             <span className={styles.stat} data-testid="trajectory-totals">
               <span className={styles.value}>
-                {t('trajectory.summary.requests', {
-                  count: summary?.requestCount ?? 0,
-                })}
+                {requestStatsAvailable === false
+                  ? '—'
+                  : t('trajectory.summary.requests', {
+                      count: summary?.requestCount ?? 0,
+                    })}
               </span>
               <span className={styles.value}>
                 {t('trajectory.summary.tools', {
@@ -153,6 +158,7 @@ export function TrajectorySummaryBar({
               </span>
             </span>
             {summary?.tokens &&
+              requestStatsAvailable !== false &&
               (summary.tokens.inputReports > 0 ||
                 summary.tokens.outputReports > 0) && (
                 <span className={`${styles.stat} ${styles.wide}`}>
@@ -219,7 +225,7 @@ export function TrajectorySummaryBar({
               </p>
               {(['longest', 'mostTokens'] as const).map(
                 (metric) =>
-                  summary[metric].length > 0 && (
+                  (summary[metric]?.length ?? 0) > 0 && (
                     <div key={metric} className={styles.about}>
                       <strong>{t(`trajectory.summary.${metric}`)}</strong>
                       {summary[metric].map((call) => (

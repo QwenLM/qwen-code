@@ -191,7 +191,14 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,197,919 injected JS bytes on this host's full build; the forbidden-input
 // guard passes and the third-party input mix is unchanged. Re-track the
 // merged measurement and retain the derived 713 / 1,713 byte margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_197_919;
+// Merged main 270bb760acf6 (#20220 reuses the daemon trajectory panel for
+// Managed sessions, adding the request-availability gating and the Managed
+// turn-summary variant to the transcript-reachable panel) measures 2,200,795
+// injected JS bytes on this host's full build; the forbidden-input guard
+// passes and the third-party input mix is unchanged. Re-track the merged
+// measurement and retain the derived 713 / 1,713 byte warning and ceiling
+// margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_200_795;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
