@@ -25075,9 +25075,6 @@ export function App({
   );
   const customComposerPlaceholder =
     composerPlaceholders?.[composerPlaceholderState];
-  const composerPlaceholderText = customComposerPlaceholder?.trim()
-    ? customComposerPlaceholder
-    : t(getComposerPlaceholderKey(composerPlaceholderInputState));
 
   const handleModelSelect = useCallback(
     (modelId: string) => {
@@ -25903,7 +25900,7 @@ export function App({
         {renderWelcomeHeader ? (
           renderWelcomeHeader(welcomeHeaderProps)
         ) : (
-          <WelcomeHeader {...welcomeHeaderProps} />
+          <WelcomeHeader {...welcomeHeaderProps} brandOnly />
         )}
       </>
     ),
@@ -25920,6 +25917,13 @@ export function App({
     !showFloatingTodos &&
     !pendingApproval &&
     !btwMessage;
+  const welcomeComposer =
+    isChatEmptyState && !renderWelcomeHeader && composerVariant === 'default';
+  const composerPlaceholderText = customComposerPlaceholder?.trim()
+    ? customComposerPlaceholder
+    : welcomeComposer && composerPlaceholderState === 'idle'
+      ? t('welcome.placeholder')
+      : t(getComposerPlaceholderKey(composerPlaceholderInputState));
   const welcomeComposerVersion = composerSourceVersionRef.current;
   const welcomeSuggestionList = useWelcomeSuggestions(
     welcomeSuggestions,
@@ -30850,6 +30854,7 @@ export function App({
                               : 'below'
                             : 'header',
                           mobileControlsRow: isChatEmptyState,
+                          welcomeComposer,
                           tokenCount: observedContextUsageAvailable
                             ? (connection.tokenCount ?? 0)
                             : 0,

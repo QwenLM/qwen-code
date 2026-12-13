@@ -2161,7 +2161,8 @@ for (const width of [240, 310, 320, 345, 390, 460, 480]) {
     });
 
     await expect(workspace).toBeVisible({ timeout: 10_000 });
-    const idleEditingHeight = (await editingKeys.boundingBox())!.height;
+    const idleEditingHeight = (await editingKeys.boundingBox())?.height;
+    if (width < 460) await expect(editingKeys).toBeHidden();
 
     const workspaceBeforeTap = (await workspace.boundingBox())!;
     expect(workspaceBeforeTap.height).toBeGreaterThanOrEqual(44);
@@ -2242,9 +2243,13 @@ for (const width of [240, 310, 320, 345, 390, 460, 480]) {
     await textarea.tap();
     await expect(keyboard).toBeVisible();
     const focusedEditingHeight = (await editingKeys.boundingBox())!.height;
-    expect(
-      Math.abs(focusedEditingHeight - idleEditingHeight),
-    ).toBeLessThanOrEqual(1);
+    if (width >= 460) {
+      expect(
+        Math.abs(focusedEditingHeight - idleEditingHeight!),
+      ).toBeLessThanOrEqual(1);
+    } else {
+      expect(focusedEditingHeight).toBeGreaterThan(0);
+    }
 
     await expectInlineEditingKeysUsable(actions, editingKeys, width);
 
@@ -3338,6 +3343,45 @@ test('collapsed mobile composer shows attachment draft dot, suspends during appr
   } finally {
     await desktopContext.close();
   }
+});
+
+test('keeps the phone welcome composer compact until editing @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installScenario(page, createWebShellDaemonScenario(), testInfo);
+  await page.goto('/?language=zh-CN');
+  const composer = page.locator('[data-web-shell-composer-surface]');
+  const keys = composer.locator('[data-web-shell-mobile-editing-keys]');
+  const input = composer.locator('textarea');
+  await expect(input).toHaveAttribute(
+    'placeholder',
+    '描述任务，或用 @ 引用文件',
+  );
+  await expect(keys).toBeHidden();
+  await expect(composer.locator('[data-web-shell-model-button]')).toContainText(
+    'Qwen Test',
+  );
+  expect((await composer.boundingBox())!.height).toBeLessThanOrEqual(128);
+  const send = composer.locator('[data-web-shell-composer-submit]');
+  const mode = composer.locator('[data-web-shell-mode-button]');
+  for (const control of [
+    composer.getByTestId('composer-add-menu-trigger'),
+    mode,
+    composer.locator('[data-web-shell-model-button]'),
+  ]) {
+    const box = (await control.boundingBox())!;
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    expect(box.width).toBeGreaterThanOrEqual(44);
+    expect(box.y).toBeCloseTo((await send.boundingBox())!.y, 0);
+  }
+  await input.tap();
+  await expect(keys).toBeVisible();
+  expect((await keys.boundingBox())!.y).toBeGreaterThan(
+    (await send.boundingBox())!.y,
+  );
+  await mode.tap();
+  await expect(page.locator('[data-web-shell-mode-sheet]')).toBeVisible();
 });
 
 test('shows approval mode and model labels on a dedicated row in narrow new-session viewports without affecting existing sessions @smoke', async ({
