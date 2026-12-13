@@ -252,7 +252,7 @@ export interface DaemonSessionProviderProps {
   workspaceCwd?: string;
   /** Explicit product context. Legacy callers may continue using workspaceCwd. */
   sessionContext?: DaemonProductSessionContext;
-  sessionAdapter?: import('./session-adapter.js').WebShellSessionAdapter;
+  sessionAdapter?: import('./session-adapter.js').SessionAdapter;
   /** Session id to load. Undefined keeps the page empty until a prompt creates one. */
   sessionId?: string;
   /**
