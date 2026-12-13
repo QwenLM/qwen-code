@@ -106,8 +106,8 @@ if (isBundledAutofixPr(skill)) {
 - `packages/cli/src/commands/autofix-pr/schedule.test.ts` 另以真实 `scheduledTask` 输出建表，覆盖生产端会打印的各形态（默认、带端口主机、无任务 id 的 watch），逐一喂给 core 匹配器；每种形态还写出生产端留下的状态文件并喂给 `watchStateConfirmsTask`：会话与任务 id 都对上才确认，换任务 id 或换会话都不确认。
 - 变异见证，每臂都对着它要保护的那条用例运行并还原：去掉 gate-session 归属、去掉 helper provenance 校验、去掉 `/clear` 任务清扫、去掉 `targetDir` 限定、去掉沙箱分支、去掉裸 `status` 清扫分支、去掉 `ended` 子句、缩小失去所有权拒绝码集合、把 `task_replaced` 加进该集合、收紧锚定正则的主机段或任务段、把实时闸门改为按层级而非按名字解析、删除 `hasAutofixPrWatch()` 的 cron 分支、去掉任一条 provenance 臂的会话或任务 id 相等判断、去掉任一条臂的「无任务 id」放宽、去掉 `status` 清扫的 `pr` 过滤、把 `targetDir` 限定照搬到记录任务那条臂上、删除 `knownSkills` 遮蔽展开——每一臂都让各自点名的用例转红。让轮换连 durable watch 任务一起删除，会让 `/clear` 用例转红；只删掉循环里的 `durable` 跳过则不会，因为 `cancelSessionCron` 本身就拒绝 durable 任务，故该跳过不再作为独立守卫保留。
 - 相关套件全绿：13 个 core 测试文件（648 条）与 2 个 CLI 测试文件（41 条）；core 与 CLI 全量 `typecheck` 通过。
-- TUI 证据：两臂取自同一个临时项目、同一 110 列终端与同一主题，经 `integration-tests/terminal-capture` 驱动。`/context detail` 在基线树上报告 `Skills` 为 2.0k tokens、`autofix-pr` 行为 144 tokens；在本分支上为 1.9k tokens、该行 0。
-- 本地真实环境验证：在隔离 `HOME` 与临时 git 仓库中针对本地 CLI/daemon 进程验证无 watch 列表、真实 `commandExists` 拒绝、watch 启动确认、跨会话持久化水合与停止释放。
+- TUI 证据：两臂取自同一个 head、同一个临时项目、同一 110 列终端与同一主题，经 `integration-tests/terminal-capture` 驱动。把 `isSkillActive` 里的闸门摘掉时，`/context detail` 报告 `Skills` 为 2.0k tokens、`autofix-pr` 行为 144 tokens；闸门在位时为 1.9k tokens、该行 0。
+- 零 mock 的真实环境验证：真实 `Config`、真实 `cron_create` 工具、真实 `runSchedule` 生产端写出它自己的状态文件，以及临时 git 仓库中的真实持久化水合，覆盖「模型手写的探测命令装上了任务但仍被拒绝」「`/clear` 删掉 session-only watch 任务而 durable 任务保留」「生产端写出的文件只让其归属会话拿到技能」「`/cd` 后定时 watch 仍触达而已确认的 watch 停止提供」。
 
 ## 验收标准
 

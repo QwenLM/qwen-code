@@ -291,15 +291,18 @@ false`, an `ended` watch, a bare `status` with no `pr` over an empty list,
   carried as a separate guard.
 - Related suites green: 13 core test files (648 tests) and 2 CLI test files
   (41 tests); core and CLI full `typecheck` pass.
-- TUI evidence, both arms from the same scratch project, the same 110-column
-  terminal and the same theme, driven through
+- TUI evidence, both arms from the same head, the same scratch project, the
+  same 110-column terminal and the same theme, driven through
   `integration-tests/terminal-capture`: `/context detail` reports `Skills`
-  2.0k tokens with an `autofix-pr` row of 144 tokens on the base tree, and
-  1.9k tokens with that row at 0 on this branch.
-- Real-environment verification against local CLI/daemon processes in an
-  isolated `HOME` and scratch git repository covering no-watch listing, live
-  `commandExists` refusal, watch start/confirm, durable rehydration across
-  sessions, and stop/release.
+  2.0k tokens with an `autofix-pr` row of 144 tokens with the gate removed from
+  `isSkillActive`, and 1.9k tokens with that row at 0 with it in place.
+- Real-environment verification with no mocks: a real `Config`, the real
+  `cron_create` tool, the real `runSchedule` producer writing its own state
+  file, and real durable hydration in scratch git repositories cover a
+  model-authored probe that installs a task yet is still refused, `/clear`
+  dropping the session-only watch task while a durable one stays, the
+  producer's file offering the skill to its owner only, and `/cd` leaving a
+  scheduled watch reachable while a confirmed one stops offering.
 
 ## Acceptance criteria
 
