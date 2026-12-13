@@ -3321,7 +3321,7 @@ describe('useLlmStream', () => {
     });
 
     it('still delivers queued teammate messages at Idle when the task ends without another tool round', async () => {
-      const { rerenderWithToolCalls, leaderCallback } =
+      const { rerenderWithToolCalls, leaderCallback, completeToolRound } =
         await renderBusyMultiRoundTask([createExecutingToolCall()]);
 
       act(() => {
@@ -3331,6 +3331,7 @@ describe('useLlmStream', () => {
 
       // The task ends without scheduling another tool round.
       rerenderWithToolCalls([]);
+      await completeToolRound([]);
 
       await waitFor(() => {
         expect(mockSendMessageStream).toHaveBeenCalledWith(
@@ -11021,10 +11022,9 @@ describe('useLlmStream', () => {
     });
 
     await waitFor(() => {
-      expect(result.current.streamingState).toBe(StreamingState.Idle);
+      expect(mockScheduleToolCalls).toHaveBeenCalledTimes(1);
     });
-
-    expect(mockScheduleToolCalls).toHaveBeenCalledTimes(1);
+    expect(result.current.streamingState).toBe(StreamingState.Responding);
     expect(mockScheduleToolCalls.mock.calls[0][0]).toEqual([
       expect.objectContaining({
         callId: 'tool-dup',
@@ -11078,6 +11078,7 @@ describe('useLlmStream', () => {
     await act(async () => {
       await submitted;
     });
+    expect(result.current.streamingState).toBe(StreamingState.Idle);
 
     await waitFor(() => {
       expect(mockSendMessageStream).toHaveBeenCalledTimes(2);
@@ -12920,12 +12921,18 @@ describe('useLlmStream', () => {
       ),
     );
 
-    // 1. A turn asks for the tool, which is now executing.
+    // 1. The scheduler can still be running PreToolUse with no visible calls.
     const { turn } = await startToolTurn(
       result,
       client,
       initialToolCalls.map(({ request }) => request),
     );
+    expect(result.current.streamingState).toBe(StreamingState.Responding);
+    await act(async () => {
+      await result.current.submitQuery('another question');
+    });
+    expect(mockSendMessageStream).not.toHaveBeenCalled();
+
     currentToolCalls = initialToolCalls;
     act(() => {
       rerender();
@@ -12943,8 +12950,17 @@ describe('useLlmStream', () => {
     // This is because the completed tool's response has not been submitted yet.
     expect(result.current.streamingState).toBe(StreamingState.Responding);
 
-    // 4. The batch settles.
+    // 4. The scheduler clears its list as the batch settles.
+    const continuation = Promise.withResolvers<void>();
+    mockSendMessageStream.mockReturnValueOnce(
+      (async function* () {
+        await continuation.promise;
+        yield { type: ServerLlmEventType.Content, value: 'done' };
+      })(),
+    );
+    currentToolCalls = [];
     await settleToolBatch(completedToolCalls);
+    rerender();
 
     // 5. Wait for submitQuery to be called
     await waitFor(() => {
@@ -12959,8 +12975,10 @@ describe('useLlmStream', () => {
     // 6. After submission, the state should remain Responding until the stream completes.
     expect(result.current.streamingState).toBe(StreamingState.Responding);
     await act(async () => {
+      continuation.resolve();
       await turn;
     });
+    expect(result.current.streamingState).toBe(StreamingState.Idle);
   });
 
   describe('Tool-use summary generation', () => {
@@ -26292,7 +26310,7 @@ describe('useLlmStream', () => {
         const client = mockConfig.getLlmClient();
         const { result } = renderTestHook([], client);
 
-        // The turn awaits its batch.
+        // A pending batch is busy. Steer can start an overlapping stream.
         let firstSubmission!: Promise<void>;
         await act(async () => {
           firstSubmission = result.current.submitQuery('Read the file.');
@@ -26300,7 +26318,10 @@ describe('useLlmStream', () => {
         await waitFor(() => expect(completeBatch).toBeDefined());
         let secondSubmission!: Promise<void>;
         await act(async () => {
-          secondSubmission = result.current.submitQuery('Something else.');
+          secondSubmission = result.current.submitQuery(
+            'Something else.',
+            SendMessageType.Steer,
+          );
         });
         await waitFor(() => {
           expect(mockSendMessageStream).toHaveBeenCalledTimes(2);
@@ -26376,12 +26397,15 @@ describe('useLlmStream', () => {
         });
         await waitFor(() => expect(completions).toHaveLength(1));
         await act(async () => {
-          void result.current.submitQuery('Read b.');
+          void result.current.submitQuery('Read b.', SendMessageType.Steer);
         });
         await waitFor(() => expect(completions).toHaveLength(2));
         let thirdSubmission!: Promise<void>;
         await act(async () => {
-          thirdSubmission = result.current.submitQuery('Something else.');
+          thirdSubmission = result.current.submitQuery(
+            'Something else.',
+            SendMessageType.Steer,
+          );
         });
         await waitFor(() => {
           expect(mockSendMessageStream).toHaveBeenCalledTimes(3);
@@ -26463,7 +26487,10 @@ describe('useLlmStream', () => {
         await waitFor(() => expect(completeBatch).toBeDefined());
         let secondSubmission!: Promise<void>;
         await act(async () => {
-          secondSubmission = result.current.submitQuery('Something else.');
+          secondSubmission = result.current.submitQuery(
+            'Something else.',
+            SendMessageType.Steer,
+          );
         });
         await waitFor(() => {
           expect(mockSendMessageStream).toHaveBeenCalledTimes(2);

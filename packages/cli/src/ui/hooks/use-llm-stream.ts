@@ -7460,7 +7460,6 @@ export const useLlmStream = (
         `[runSharedToolBatch] tool batch on the shared agent loop (prompt ${batch.promptId}, ${batch.calls.length} call(s))`,
       );
       let settled: InteractiveToolCall[] = [];
-      let releaseBatchActivity: (() => void) | undefined;
       let owner: SharedToolBatchResults['owner'] | undefined;
       let committedToolGroup: { batchId: string | undefined } | undefined;
       let nextRound: ToolResultRound | undefined;
@@ -7503,9 +7502,6 @@ export const useLlmStream = (
           // while the batch is finalized.
           setSubmissionInFlight(true);
           setIsResponding(true);
-          releaseBatchActivity = retainSubmissionActivity(
-            submissionLeaseGenerationRef.current,
-          );
           if (calls.length === 0) return;
           // In the render that clears the scheduler's display list (#9420).
           const batchId = getToolBatchId(calls[0].request.callId);
@@ -7549,6 +7545,11 @@ export const useLlmStream = (
       const clearUnsentReplays = () => {
         for (const id of addedReplayIds) batch.responded.delete(id);
       };
+      // PreToolUse may still be running when the stream ends, before the
+      // scheduler has any visible calls to keep the turn off Idle.
+      const releaseBatchActivity = retainSubmissionActivity(
+        submissionLeaseGenerationRef.current,
+      );
       let committed = false;
       try {
         // The batch of the round's loop call runs on this scheduler.
@@ -7702,7 +7703,7 @@ export const useLlmStream = (
         // is sent.
         if (!nextRound) {
           releaseScheduler();
-          releaseBatchActivity?.();
+          releaseBatchActivity();
         }
         finishBatch();
       }
@@ -7718,7 +7719,7 @@ export const useLlmStream = (
           );
         } finally {
           releaseScheduler();
-          releaseBatchActivity?.();
+          releaseBatchActivity();
         }
       };
       // The turn sends the next round, unless it did not wait for the batch.
