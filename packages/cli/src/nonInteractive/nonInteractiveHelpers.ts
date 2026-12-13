@@ -24,6 +24,10 @@ import {
   getPlanModeSystemReminder,
   isShellProgressData,
 } from '@qwen-code/qwen-code-core';
+import {
+  getStructuredErrorCause,
+  type StructuredError,
+} from '@qwen-code/qwen-code-core/core/turn.js';
 import type { Part, PartListUnion } from '@google/genai';
 import type {
   CLIUserMessage,
@@ -35,12 +39,31 @@ import type {
   JsonOutputAdapterInterface,
   MessageEmitter,
 } from './io/BaseJsonOutputAdapter.js';
+import { classifyApiError } from '../utils/classify-api-error.js';
 import { computeSessionStats } from '../ui/utils/computeStats.js';
 import { getAvailableCommands } from '../nonInteractiveCliCommands.js';
 import type { LoadedSettings } from '../config/settings.js';
 import type { ICommandLoader } from '../services/types.js';
 
 const debugLogger = createDebugLogger('NON_INTERACTIVE');
+
+export function fireStopFailure(config: Config, error: StructuredError): void {
+  if (
+    config.getDisableAllHooks?.() ||
+    !config.hasHooksForEvent?.('StopFailure')
+  ) {
+    return;
+  }
+  config
+    .getHookSystem()
+    ?.fireStopFailureEvent(
+      classifyApiError(error, getStructuredErrorCause(error)),
+      error.message,
+    )
+    .catch((err) => {
+      debugLogger.warn(`StopFailure hook failed: ${err}`);
+    });
+}
 
 /**
  * Extracts user message parts from a CLI protocol message.
