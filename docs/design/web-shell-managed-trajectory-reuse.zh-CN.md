@@ -78,8 +78,9 @@ reader/sessionId/clientId 并自取数据）。Props：
 onTurnSettled })` 并把每帧 ingest 进 store。feed 自身在建连时发合成
   `replay_complete`（store 转 `live`）、工具 started 生命周期帧、回合落定时的
   测量 ended 帧、`stream_gap` 时的 `state_resync_required`。
-- `onTurnSettled` 递增传给面板的 `refreshRevision`，面板就地重读当前窗口，
-  使测量覆盖层落为行，无需手动刷新。
+- `onTurnSettled` 递增传给面板的 `refreshRevision`，面板在当前读取落定后重读
+  最新窗口，使测量覆盖层落为行，无需手动刷新。已翻到旧页的读者会被带回最新
+  窗口——面板自身的刷新动作本来就是这个语义。
 - feed 无 resync 结束 → `store.invalidate('stream_closed')` 并按导出的
   `failureRetryDelayMs` 退避重新 bootstrap + 重订阅；feed 出错 →
   `invalidate('stream_error')` + 同一阶梯。`state_resync_required` → 递增
@@ -99,8 +100,10 @@ onTurnSettled })` 并把每帧 ingest 进 store。feed 自身在建连时发合�
 `refreshRevision?: number` —— 递增时，面板在窗口空闲后调用其既有
 `refreshWindow()`。读取在途时到达的递增保持「未见过」，直到该次读取落定：
 先于落定开始的读取未必携带它，因此刷新在其后以一次额外读取落地，而不是被
-吞掉。daemon 入口不传，行为不变；该 prop 只增加 Managed 落定流程所需的就地
-刷新。无其他面板改动。
+吞掉。`refreshWindow()` 执行的是 `latest` 操作，因此已翻到旧页的读者会被带回
+最新窗口——空闲时落定本来就是这个语义，与面板自身的刷新动作一致。daemon
+入口不传，行为不变；该 prop 只增加 Managed 落定流程所需的落定触发刷新。无其他
+面板改动。
 
 ### S1 组合模块中的入口（只增自己一项）
 
@@ -235,7 +238,7 @@ sessionId 键控面板，跨会话 id 不冲突）。菜单项与空态动作由
 - 行、回合、执行器测量的工具时长来自真实 Managed 数据；无伪造；缺失面渲染
   面板既有提示。
 - 筛选、详情检查器、窗口导航、实时跟随与 daemon 面板行为一致——因为是同一
-  组件；回合落定就地刷新窗口。
+  组件；回合落定重读最新窗口，把历史读者带回最新，与面板刷新动作完全一致。
 - 会话/租户隔离成立：切换会话或 provider 重置窗口、loader 身份与 live 快照；
   外会话帧绝不进快照。
 

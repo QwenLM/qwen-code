@@ -124,9 +124,11 @@ export interface TrajectoryPanelProps {
   loadPage?: TrajectoryPageLoader;
   historyGapRevision?: number;
   /**
-   * Increment to re-read the current window in place. The Managed view bumps
-   * it when a turn settles so measured tool overlays land without a manual
-   * refresh; the daemon entry passes nothing and keeps its existing behavior.
+   * Increment to re-read the latest window once the current read settles.
+   * The Managed view bumps it when a turn settles so measured tool overlays
+   * land without a manual refresh; a reader paged into an older window is
+   * returned to latest, as the panel's own refresh action does. The daemon
+   * entry passes nothing and keeps its existing behavior.
    */
   refreshRevision?: number;
 }

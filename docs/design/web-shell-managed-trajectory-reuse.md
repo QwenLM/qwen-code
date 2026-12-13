@@ -91,8 +91,10 @@ onTurnSettled })` and ingests every frame into the store. The feed itself
   started tool lifecycle frames, measured ended frames on turn settlement,
   and `state_resync_required` on `stream_gap`.
 - `onTurnSettled` bumps a `refreshRevision` passed to the panel, which
-  re-reads the current window in place so measured overlays materialize as
-  rows without a manual refresh.
+  re-reads the latest window once the current read settles, so measured
+  overlays materialize as rows without a manual refresh. A reader paged into
+  an older window is returned to latest — what the panel's own refresh action
+  already does.
 - Feed end without resync → `store.invalidate('stream_closed')` and a
   re-bootstrap + re-subscribe after the exported `failureRetryDelayMs`
   backoff; feed error → `invalidate('stream_error')` + the same ladder.
@@ -115,9 +117,12 @@ stream is bounded to the view's lifetime.
 `refreshWindow()` once the window is idle. A revision that arrives while a
 read is in flight stays unseen until that read settles: a read started before
 the settlement need not carry it, so the refresh lands afterwards as one
-extra read instead of being consumed. The daemon entry passes nothing, so its
-behavior is unchanged; the prop only adds the in-place refresh the Managed
-settlement flow needs. No other panel change.
+extra read instead of being consumed. `refreshWindow()` runs a `latest`
+operation, so a reader paged into an older window is returned to latest —
+the same semantics the panel's own refresh action already had for an idle
+settle. The daemon entry passes nothing, so its behavior is unchanged; the
+prop only adds the settle-triggered refresh the Managed flow needs. No other
+panel change.
 
 ### Entry in S1's composition module (one item, owned here)
 
@@ -288,7 +293,8 @@ Measured with S2 `cdb21027fea6` merged into this branch:
   notices.
 - Filters, detail inspector, window navigation, and live follow behave
   identically to the daemon panel because they are the same component; turn
-  settlement refreshes the window in place.
+  settlement re-reads the latest window, returning a history reader to latest
+  exactly as the panel's refresh action does.
 - Session/tenant isolation holds: switching sessions or providers resets
   window, loader identity, and live snapshot; foreign-session frames never
   enter the snapshot.
