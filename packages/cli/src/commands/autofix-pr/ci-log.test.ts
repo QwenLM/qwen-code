@@ -7,6 +7,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   writeFileSync,
+  chmodSync,
   symlinkSync,
   lstatSync,
   existsSync,
@@ -125,8 +126,33 @@ describe('parseJobIdsOption', () => {
     expect(parseJobIdsOption(['10,20', 30, '20'])).toEqual([10, 20, 30]);
   });
 
-  it('rejects malformed, zero, negative, empty, or oversized job id lists', () => {
-    for (const bad of ['', '0', '-5', '12abc', '10,,20', '1.5', '10/../20']) {
+  it('treats a blank --job-ids as absent, so the round falls back to the listing', () => {
+    // `--job-ids=` is "no ids", not a crash-class refusal.
+    expect(parseJobIdsOption('')).toBeUndefined();
+    expect(parseJobIdsOption('   ')).toBeUndefined();
+    expect(parseJobIdsOption(['', '  '])).toBeUndefined();
+    expect(parseJobIdsOption(['', '7'])).toEqual([7]);
+  });
+
+  it('rejects ids beyond Number.MAX_SAFE_INTEGER, as the tool does', () => {
+    // `Number.isInteger` alone accepts these and rounds them to another id.
+    for (const bad of ['9007199254740993', '999999999999999999999']) {
+      expect(() => parseJobIdsOption(bad)).toThrow(/positive integer/);
+    }
+    expect(() => parseJobIdsOption([Number.MAX_SAFE_INTEGER + 1])).toThrow(
+      /positive integer/,
+    );
+  });
+
+  it('keeps the CLI cap equal to the tool cap', async () => {
+    const { MAX_JOB_IDS } = await import(
+      '@qwen-code/qwen-code-core/tools/autofix-pr.js'
+    );
+    expect(MAX_DIRECT_JOB_IDS).toBe(MAX_JOB_IDS);
+  });
+
+  it('rejects malformed, zero, negative, or oversized job id lists', () => {
+    for (const bad of ['0', '-5', '12abc', '10,,20', '1.5', '10/../20']) {
       expect(() => parseJobIdsOption(bad)).toThrow(/positive integer/);
     }
     const tooMany = Array.from(
@@ -254,6 +280,49 @@ describe('runCiLog', () => {
     );
   });
 
+  it('bounds every in-flight fetch by the remaining budget, not just the gaps between fetches', async () => {
+    mocks.ghAsync.mockResolvedValue('boom');
+    await runCiLog(7, 456, 200, undefined, [401, 402]);
+    expect(mocks.ghAsync.mock.calls.length).toBe(2);
+    for (const call of mocks.ghAsync.mock.calls) {
+      const options = call[1] as { timeoutMs?: number } | undefined;
+      // Without a per-fetch timeout a stalled download runs until the
+      // helper's own ten-minute kill, and no log file is ever written.
+      expect(typeof options?.timeoutMs).toBe('number');
+      expect(options!.timeoutMs!).toBeGreaterThan(0);
+      expect(options!.timeoutMs!).toBeLessThanOrEqual(8 * 60_000);
+    }
+  });
+
+  it('still writes the log with job-<id> names when the snapshot cannot be read', async () => {
+    if (process.platform === 'win32') return;
+    const snapshot = join(
+      mocks.root,
+      '.qwen',
+      'tmp',
+      'autofix-pr-7-snapshot.json',
+    );
+    writeFileSync(
+      snapshot,
+      JSON.stringify({
+        headSha: 'a'.repeat(40),
+        events: [{ type: 'ci_failed', check: 'Unit', runId: 456, jobId: 501 }],
+      }),
+    );
+    // A regular file the open still fails on: `isRegularFile` passes and
+    // `readRegularFile` throws, which must not cost the round its log.
+    chmodSync(snapshot, 0o000);
+    mocks.ghAsync.mockResolvedValue('failed here');
+    try {
+      await runCiLog(7, 456, 200, undefined, [501]);
+    } finally {
+      chmodSync(snapshot, 0o600);
+    }
+    const { path, jobs } = JSON.parse(mocks.stdout.mock.calls[0][0]);
+    expect(jobs).toEqual(['job-501']);
+    expect(readFileSync(path, 'utf8')).toBe('job-501\tfailed here\n');
+  });
+
   it('downloads failed job logs with bounded concurrency and preserves original job order', async () => {
     const jobIds = [10, 11, 12, 13, 14, 15];
     mocks.gh.mockReturnValue(
@@ -332,6 +401,15 @@ describe('runCiLog', () => {
       'api',
       'repos/o/r/actions/jobs/2/logs',
     ]);
+    // The retry is a second in-flight fetch: it needs the remaining budget
+    // too, or an old gh turns the bounded download back into an unbounded one.
+    expect(mocks.ghAsync.mock.calls).toHaveLength(2);
+    for (const call of mocks.ghAsync.mock.calls) {
+      const options = call[1] as { timeoutMs?: number } | undefined;
+      expect(typeof options?.timeoutMs).toBe('number');
+      expect(options!.timeoutMs!).toBeGreaterThan(0);
+      expect(options!.timeoutMs!).toBeLessThanOrEqual(8 * 60_000);
+    }
     const { path } = JSON.parse(mocks.stdout.mock.calls[0][0]);
     expect(readFileSync(path, 'utf8')).toBe('Test\tboom\n');
   });

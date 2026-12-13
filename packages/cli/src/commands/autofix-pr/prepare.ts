@@ -120,6 +120,33 @@ interface PrepareGraphqlEnvelope<TRepo> {
   errors?: Array<{ message?: string }>;
 }
 
+/**
+ * The one-line diagnosis of a GraphQL `errors` envelope, or null when the
+ * payload carries none. `gh api graphql` prints that envelope on stdout and
+ * exits 1, so this reads both the successful stdout and the failed one.
+ */
+function graphqlErrorsFrom(
+  raw: string,
+  owner: string,
+  repoName: string,
+  prNumber: number,
+): Error | null {
+  let parsed: PrepareGraphqlEnvelope<unknown>;
+  try {
+    parsed = JSON.parse(raw) as PrepareGraphqlEnvelope<unknown>;
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed?.errors) || parsed.errors.length === 0) return null;
+  const detail = parsed.errors
+    .map((e) => e?.message)
+    .filter((m): m is string => typeof m === 'string' && m.length > 0)
+    .join('; ');
+  return new Error(
+    `GitHub GraphQL error for ${owner}/${repoName}#${prNumber}: ${detail || 'unknown error'}`,
+  );
+}
+
 function runPrepareGraphql<TRepo>(
   owner: string,
   repoName: string,
@@ -128,28 +155,34 @@ function runPrepareGraphql<TRepo>(
 ): { viewer: string; repository: TRepo } {
   const configured = configuredReviewIdentity();
   const includeViewer = configured === '';
-  const raw = gh(
-    'api',
-    'graphql',
-    '-f',
-    `query=${buildPrepareQuery(includeViewer, full)}`,
-    '-f',
-    `owner=${owner}`,
-    '-f',
-    `name=${repoName}`,
-    '-F',
-    `number=${prNumber}`,
-  );
-  const parsed = JSON.parse(raw) as PrepareGraphqlEnvelope<TRepo>;
-  if (Array.isArray(parsed.errors) && parsed.errors.length > 0) {
-    const detail = parsed.errors
-      .map((e) => e.message)
-      .filter((m): m is string => typeof m === 'string' && m.length > 0)
-      .join('; ');
-    throw new Error(
-      `GitHub GraphQL error for ${owner}/${repoName}#${prNumber}: ${detail || 'unknown error'}`,
+  let raw: string;
+  try {
+    raw = gh(
+      'api',
+      'graphql',
+      '-f',
+      `query=${buildPrepareQuery(includeViewer, full)}`,
+      '-f',
+      `owner=${owner}`,
+      '-f',
+      `name=${repoName}`,
+      '-F',
+      `number=${prNumber}`,
     );
+  } catch (err) {
+    // Without this the user gets `Command failed: gh api graphql -f query=…`
+    // with the whole query embedded instead of the reason GitHub gave.
+    const diagnosed = graphqlErrorsFrom(
+      String((err as { stdout?: unknown }).stdout ?? ''),
+      owner,
+      repoName,
+      prNumber,
+    );
+    throw diagnosed ?? err;
   }
+  const errors = graphqlErrorsFrom(raw, owner, repoName, prNumber);
+  if (errors) throw errors;
+  const parsed = JSON.parse(raw) as PrepareGraphqlEnvelope<TRepo>;
   const repository = parsed.data?.repository ?? null;
   if (!repository) {
     throw new Error(`repository ${owner}/${repoName} was not found on GitHub.`);
@@ -239,7 +272,9 @@ export function eligibilityError(
       ? null
       : `${viewer} cannot push to this repository (permission: ${repo.viewerPermission ?? 'none'}).`;
   }
-  if (pr.headRepositoryOwner.login === viewer) return null;
+  if (pr.headRepositoryOwner.login.toLowerCase() === viewer.toLowerCase()) {
+    return null;
+  }
   if (canWrite && pr.maintainerCanModify) return null;
   return `${viewer} cannot push to the fork ${pr.headRepositoryOwner.login}/${pr.headRepository.name}: the PR does not allow edits from maintainers.`;
 }

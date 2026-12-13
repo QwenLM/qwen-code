@@ -5,7 +5,6 @@
  */
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -27,11 +26,15 @@ import {
   validateAutofixPrParams,
   type AutofixPrParams,
 } from './autofix-pr.js';
+import { resetHooksConfigCacheForTests } from './autofix-pr-watch-check.js';
 import {
-  hooksMayRunPrCode,
-  inspectConfirmedWatch,
-  resetHooksConfigCacheForTests,
-} from './autofix-pr-watch-check.js';
+  PREPARED_AT,
+  createWatchFixture,
+  gitIn,
+  watchConfigFor,
+  writeWatchAnchorIn,
+  writeWatchStateIn,
+} from './autofix-pr.test-helpers.js';
 import {
   backgroundFixHolding,
   backgroundFixOf,
@@ -47,6 +50,7 @@ import {
   markUnattendedFixConfig,
   BackgroundFix,
   openBackgroundFix,
+  recordConfirmedWatch,
   resetUnattendedFixGrantsForTests,
   watchTask,
 } from './autofix-pr-grants.js';
@@ -65,6 +69,7 @@ else if (mode === 'refuse') { process.stderr.write('another session watches PR #
 else if (mode === 'lost' && command === 'fix-end') { process.stdout.write(JSON.stringify({ attempt: 'x', lostSnapshot: true }) + '\\n'); }
 else if (mode === 'crash-after-coded') { process.stderr.write(JSON.stringify({ refused: 'busy', next: 'retry', message: 'printed by a hook' }) + '\\n'); process.exit(2); }
 else if (mode === 'warn-after-coded') { process.stderr.write(JSON.stringify({ refused: 'not_prepared', next: 'end_task', message: 'PR #12 is not prepared here' }) + '\\n'); process.emitWarning('disk quota low: prune.\\n run: git gc --prune=now'); process.exitCode = 1; }
+else if (mode === 'refuse-code') { process.stderr.write(JSON.stringify({ refused: process.env.FAKE_REFUSE_CODE, next: 'end_task', message: 'refused ' + process.env.FAKE_REFUSE_CODE }) + '\\n'); process.exit(1); }
 else if (mode === 'refuse-coded') { process.stderr.write('Error: gh said something first\\n' + JSON.stringify({ refused: 'busy', next: 'retry', message: 'another autofix-pr helper is working on PR #12' }) + '\\n'); process.exit(1); }
 else if (mode === 'refuse-stack') { process.stderr.write('Error: gh said something first\\nAn unexpected critical error occurred:\\nError: no round of PR #12 has a fix to start\\n    at runFixStart (fix.js:1:1)\\n    at handler (fix.js:2:2)\\n'); process.exit(1); }
 else if (command === 'prepare') process.stdout.write(JSON.stringify({ worktreePath: process.env.FAKE_WORKTREE, preparedAt: process.env.FAKE_PREPARED_AT, host: process.env.FAKE_HOST || undefined, authorCanPush: process.env.FAKE_CAN_PUSH === '1', tookOver: process.env.FAKE_TOOK_OVER === '1', inPlace: process.env.FAKE_IN_PLACE === '1', ...(process.env.FAKE_IN_PLACE_WATCH === '1' ? { inPlaceWatch: true } : {}) }) + '\\n');
@@ -76,110 +81,40 @@ else if (command === 'schedule') process.stdout.write(JSON.stringify({ task: pro
 else process.stdout.write(JSON.stringify({ command, rest, session: process.env.QWEN_CODE_SESSION_ID, cwd: process.cwd() }) + '\\n');
 `;
 
-const PREPARED_AT = '2026-10-25T10:00:00.000Z';
 let tmpRoot: string;
 let dir: string;
 let anchorDir: string;
 let worktree: string;
 const signal = () => new AbortController().signal;
+const fixture = () => ({ tmpRoot, dir, anchorDir, worktree });
 
-const cleanGitEnv = () => ({
-  ...process.env,
-  GIT_CONFIG_GLOBAL: '/dev/null',
-  GIT_CONFIG_NOSYSTEM: '1',
-});
-
-function git(cwd: string, ...args: string[]): string {
-  return execFileSync('git', args, {
-    cwd,
-    encoding: 'utf8',
-    env: cleanGitEnv(),
-  }).trim();
-}
+const git = gitIn;
 
 function writeWatchState(
   overrides: Record<string, unknown> = {},
   root = dir,
   pr = 12,
 ): string {
-  const statePath = path.join(
-    root,
-    '.qwen',
-    'tmp',
-    `autofix-pr-${pr}-state.json`,
-  );
-  fs.mkdirSync(path.dirname(statePath), { recursive: true });
-  const payload = {
-    version: 1,
-    sessionId: 'session-a',
-    host: 'github.com',
-    owner: 'o',
-    repo: 'r',
-    prNumber: pr,
-    worktreePath: worktree,
-    preparedAt: PREPARED_AT,
-    ended: null,
-    inPlace: false,
-    ...overrides,
-  };
-  fs.writeFileSync(statePath, `${JSON.stringify(payload)}\n`);
-  return statePath;
+  return writeWatchStateIn(fixture(), overrides, root, pr);
 }
 
 function writeWatchAnchor(
-  overrides: {
-    host?: string;
-    owner?: string;
-    repo?: string;
-    trustRoot?: string;
-    cloneRoot?: string;
-    pr?: number;
-  } = {},
+  overrides: Parameters<typeof writeWatchAnchorIn>[1] = {},
 ): string {
-  const host = overrides.host ?? 'github.com';
-  const owner = overrides.owner ?? 'o';
-  const repo = overrides.repo ?? 'r';
-  const pr = overrides.pr ?? 12;
-  const cloneRoot = overrides.cloneRoot ?? dir;
-  const trustRoot = overrides.trustRoot ?? dir;
-  const slug = [
-    host
-      .toLowerCase()
-      .replace(/:0*443$/, '')
-      .replace(/\.$/, '')
-      .replace(/^www\.github\.com$/, 'github.com')
-      .replace(/:/g, '@'),
-    owner.toLowerCase(),
-    repo.toLowerCase(),
-  ]
-    .join('+')
-    .replace(/[^a-z0-9._@+-]/g, '_');
-  const cloneKey = createHash('sha256')
-    .update(path.resolve(cloneRoot))
-    .digest('hex')
-    .slice(0, 16);
-  const file = path.join(anchorDir, slug, `${cloneKey}-pr-${pr}.json`);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(
-    file,
-    `${JSON.stringify({ host, owner, repo, trustRoot })}\n`,
-  );
-  return file;
+  return writeWatchAnchorIn(fixture(), overrides);
 }
 
 function makeConfig(overrides: Partial<Record<string, unknown>> = {}): Config {
-  return {
-    getTargetDir: () => dir,
-    getSessionId: () => 'session-a',
-    getShellExecutionConfig: () => ({}),
-    getApprovalMode: () => ApprovalMode.DEFAULT,
-    isTrustedFolder: () => true,
-    isSessionAgentSession: () => false,
-    isInteractive: () => true,
-    getExperimentalZedIntegration: () => false,
-    getInputFormat: () => 'text',
-    ...overrides,
-  } as unknown as Config;
+  // A live view, not a snapshot: `it.each` builds its Configs at collection
+  // time, before any beforeEach has created this test's clone.
+  return watchConfigFor(
+    {
+      get dir() {
+        return dir;
+      },
+    },
+    overrides,
+  );
 }
 
 function invocation(params: AutofixPrParams, config = makeConfig()) {
@@ -196,34 +131,12 @@ async function prepare(config = makeConfig()) {
 }
 
 beforeEach(() => {
-  tmpRoot = fs.realpathSync(
-    fs.mkdtempSync(path.join(os.tmpdir(), 'autofix-pr-')),
-  );
-  dir = path.join(tmpRoot, 'repo');
-  anchorDir = path.join(tmpRoot, 'anchors');
-  fs.mkdirSync(dir, { recursive: true });
-  fs.mkdirSync(anchorDir, { recursive: true });
   // A real git repository and linked PR worktree, isolated from the host's
   // global git settings and anchor store.
   vi.stubEnv('GIT_CONFIG_GLOBAL', '/dev/null');
   vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+  ({ tmpRoot, dir, anchorDir, worktree } = createWatchFixture());
   vi.stubEnv('QWEN_AUTOFIX_ANCHOR_DIR', anchorDir);
-  git(dir, 'init', '-q', '-b', 'main');
-  git(dir, 'config', 'user.email', 'test@example.com');
-  git(dir, 'config', 'user.name', 'Test');
-  git(dir, 'commit', '-q', '--allow-empty', '-m', 'init');
-  worktree = path.join(dir, '.qwen', 'tmp', 'autofix-pr-12');
-  fs.mkdirSync(path.dirname(worktree), { recursive: true });
-  git(
-    dir,
-    'worktree',
-    'add',
-    '-q',
-    '-b',
-    'qwen-autofix/pr-12',
-    worktree,
-    'HEAD',
-  );
   writeWatchState();
   writeWatchAnchor();
 
@@ -1197,6 +1110,126 @@ describe('running a helper', () => {
     expect(confirmedWatch('session-b', 12)).toBeUndefined();
     await invocation({ command: 'cleanup', pr: 12 }).execute(signal());
     expect(confirmedWatch('session-a', 12)).toBeUndefined();
+  });
+
+  it('forgets a confirmed watch when status or a helper shows it is gone', async () => {
+    await prepare();
+    expect(confirmedWatch('session-a', 12)).toBeDefined();
+
+    // `status` sees the watch taken over by another session.
+    vi.stubEnv('FAKE_STATUS', status({ thisSession: false }));
+    const taken = JSON.parse(
+      String(
+        (await invocation({ command: 'status' }).execute(signal())).llmContent,
+      ),
+    );
+    expect(taken.watches[0].preparedHere).toBe(false);
+    expect(confirmedWatch('session-a', 12)).toBeUndefined();
+
+    // `status` sees an empty watch list with no unreadable entries.
+    await prepare();
+    vi.stubEnv(
+      'FAKE_STATUS',
+      JSON.stringify({
+        now: new Date().toISOString(),
+        watches: [],
+        unreadable: [],
+      }),
+    );
+    await invocation({ command: 'status', pr: 12 }).execute(signal());
+    expect(confirmedWatch('session-a', 12)).toBeUndefined();
+
+    // Unreadable entries prevent clearing on a transient I/O failure.
+    await prepare();
+    vi.stubEnv(
+      'FAKE_STATUS',
+      JSON.stringify({
+        now: new Date().toISOString(),
+        watches: [],
+        unreadable: [{ file: 'autofix-pr-12-state.json', error: 'EACCES' }],
+      }),
+    );
+    await invocation({ command: 'status', pr: 12 }).execute(signal());
+    expect(confirmedWatch('session-a', 12)).toBeDefined();
+
+    // A bare `status` (no `pr`) sweeps every confirmed watch of this root.
+    await prepare();
+    vi.stubEnv(
+      'FAKE_STATUS',
+      JSON.stringify({
+        now: new Date().toISOString(),
+        watches: [],
+        unreadable: [],
+      }),
+    );
+    await invocation({ command: 'status' }).execute(signal());
+    expect(confirmedWatch('session-a', 12)).toBeUndefined();
+
+    // An ended watch is dropped even while it still lists as this session's.
+    await prepare();
+    vi.stubEnv(
+      'FAKE_STATUS',
+      status({ ended: { at: new Date().toISOString(), reason: 'merged' } }),
+    );
+    const endedReport = JSON.parse(
+      String(
+        (await invocation({ command: 'status', pr: 12 }).execute(signal()))
+          .llmContent,
+      ),
+    );
+    expect(endedReport.watches[0].preparedHere).toBe(false);
+    expect(confirmedWatch('session-a', 12)).toBeUndefined();
+
+    // Codes that do NOT prove loss keep the grant: `pr_closed` so cleanup can
+    // still run confirmed, `task_replaced` so an ordinary same-session
+    // reschedule does not revoke the watch mid-round.
+    for (const code of ['pr_closed', 'task_replaced'] as const) {
+      vi.stubEnv('FAKE_AUTOFIX_MODE', '');
+      await prepare();
+      vi.stubEnv('FAKE_AUTOFIX_MODE', 'refuse-code');
+      vi.stubEnv('FAKE_REFUSE_CODE', code);
+      await invocation({ command: 'snapshot', pr: 12 }).execute(signal());
+      expect(confirmedWatch('session-a', 12)).toBeDefined();
+    }
+
+    for (const code of [
+      'not_prepared',
+      'watch_stopped',
+      'watched_elsewhere',
+    ] as const) {
+      vi.stubEnv('FAKE_AUTOFIX_MODE', '');
+      await prepare();
+      vi.stubEnv('FAKE_AUTOFIX_MODE', 'refuse-code');
+      vi.stubEnv('FAKE_REFUSE_CODE', code);
+      await invocation({ command: 'snapshot', pr: 12 }).execute(signal());
+      expect(confirmedWatch('session-a', 12)).toBeUndefined();
+    }
+  });
+
+  it('keeps another PR of the same root when a scoped status lists no watches', async () => {
+    await prepare();
+    recordConfirmedWatch('session-a', {
+      pr: 13,
+      repo: 'o/r',
+      host: null,
+      targetDir: dir,
+      preparedAt: PREPARED_AT,
+      worktree: path.join(dir, '.qwen', 'tmp', 'autofix-pr-13'),
+      authorCanPush: true,
+    });
+    vi.stubEnv(
+      'FAKE_STATUS',
+      JSON.stringify({
+        now: new Date().toISOString(),
+        watches: [],
+        unreadable: [],
+      }),
+    );
+
+    await invocation({ command: 'status', pr: 12 }).execute(signal());
+
+    expect(confirmedWatch('session-a', 12)).toBeUndefined();
+    expect(confirmedWatch('session-a', 13)).toBeDefined();
   });
 
   it('marks in status the watches this session prepared here', async () => {
@@ -2910,306 +2943,27 @@ describe('autofixPrArgs job_ids', () => {
       }),
     ).toThrow(/invalid job_id/);
   });
-});
 
-describe('in-process watch security boundaries (inspectConfirmedWatch)', () => {
-  const preparedBase = () => ({
-    pr: 12,
-    repo: 'o/r',
-    host: 'github.com',
-    targetDir: dir,
-    preparedAt: PREPARED_AT,
-    worktree,
-    inPlace: false,
-    authorCanPush: true,
-  });
+  it('caps distinct ids, so repeats of one job do not refuse a set the CLI accepts', () => {
+    // 60 failed checks over 55 jobs: 101 entries, one fetch set.
+    const entries = Array.from({ length: 101 }, (_, i) => (i % 55) + 1);
+    const params: AutofixPrParams = {
+      command: 'ci-log',
+      pr: 12,
+      run_id: '456',
+      job_ids: entries,
+    };
+    expect(validateAutofixPrParams(params)).toBeNull();
+    const serialized = autofixPrArgs(params).at(-1)!;
+    expect(serialized.startsWith('--job-ids=')).toBe(true);
+    expect(serialized.slice('--job-ids='.length).split(',')).toHaveLength(55);
 
-  it('accepts a valid linked worktree watch and in-place checkout watch', async () => {
+    // 101 distinct jobs are still refused by both layers.
     expect(
-      await inspectConfirmedWatch(makeConfig(), preparedBase(), signal()),
-    ).toEqual({ ok: true });
-
-    writeWatchState({ inPlace: true, worktreePath: dir });
-    expect(
-      await inspectConfirmedWatch(
-        makeConfig(),
-        { ...preparedBase(), worktree: dir, inPlace: true },
-        signal(),
-      ),
-    ).toEqual({ ok: true });
-    expect(
-      await inspectConfirmedWatch(
-        makeConfig(),
-        { ...preparedBase(), worktree: dir, inPlace: true },
-        signal(),
-        { forUnattended: true },
-      ),
-    ).toMatchObject({ ok: false, reason: expect.stringMatching(/in-place/) });
-  });
-
-  it('fails closed on a symlinked state file', async () => {
-    const statePath = path.join(
-      dir,
-      '.qwen',
-      'tmp',
-      'autofix-pr-12-state.json',
-    );
-    const outside = path.join(tmpRoot, 'forged-state.json');
-    fs.copyFileSync(statePath, outside);
-    fs.rmSync(statePath);
-    fs.symlinkSync(outside, statePath);
-    expect(
-      (await inspectConfirmedWatch(makeConfig(), preparedBase(), signal())).ok,
-    ).toBe(false);
-  });
-
-  it('fails closed when .qwen/tmp is redirected through a symlink', async () => {
-    const tmpDir = path.join(dir, '.qwen', 'tmp');
-    const realTmp = path.join(tmpRoot, 'real-tmp');
-    fs.renameSync(tmpDir, realTmp);
-    fs.symlinkSync(realTmp, tmpDir, 'dir');
-    expect(
-      (await inspectConfirmedWatch(makeConfig(), preparedBase(), signal())).ok,
-    ).toBe(false);
-
-    // Also pin in-place mode where `worktreePath` is the checkout root itself
-    // (outside `.qwen/tmp`), so `redirectedAncestor(statePath, root)` is the
-    // sole guard preventing reading a symlink-redirected state file.
-    fs.writeFileSync(
-      path.join(realTmp, 'autofix-pr-12-state.json'),
-      `${JSON.stringify({
-        version: 1,
-        sessionId: 'session-a',
-        host: 'github.com',
-        owner: 'o',
-        repo: 'r',
-        prNumber: 12,
-        worktreePath: dir,
-        preparedAt: PREPARED_AT,
-        ended: null,
-        inPlace: true,
-      })}\n`,
-    );
-    expect(
-      (
-        await inspectConfirmedWatch(
-          makeConfig(),
-          { ...preparedBase(), worktree: dir, inPlace: true },
-          signal(),
-        )
-      ).ok,
-    ).toBe(false);
-  });
-
-  it('fails closed when the worktree path is a symlink', async () => {
-    const moved = path.join(tmpRoot, 'moved-wt');
-    fs.renameSync(worktree, moved);
-    fs.symlinkSync(moved, worktree, 'dir');
-    expect(
-      (await inspectConfirmedWatch(makeConfig(), preparedBase(), signal())).ok,
-    ).toBe(false);
-  });
-
-  it('fails closed when the trust anchor is missing or symlinked', async () => {
-    const anchorFile = writeWatchAnchor();
-    const copy = path.join(tmpRoot, 'anchor-copy.json');
-    fs.copyFileSync(anchorFile, copy);
-    fs.rmSync(anchorFile);
-    expect(
-      (await inspectConfirmedWatch(makeConfig(), preparedBase(), signal())).ok,
-    ).toBe(false);
-    fs.symlinkSync(copy, anchorFile);
-    expect(
-      (await inspectConfirmedWatch(makeConfig(), preparedBase(), signal())).ok,
-    ).toBe(false);
-  });
-
-  it('fails closed on malformed or version-mismatched state JSON', async () => {
-    const statePath = path.join(
-      dir,
-      '.qwen',
-      'tmp',
-      'autofix-pr-12-state.json',
-    );
-    fs.writeFileSync(statePath, '{not json');
-    expect(
-      (await inspectConfirmedWatch(makeConfig(), preparedBase(), signal())).ok,
-    ).toBe(false);
-    writeWatchState({ version: 2 });
-    expect(
-      (await inspectConfirmedWatch(makeConfig(), preparedBase(), signal())).ok,
-    ).toBe(false);
-  });
-
-  it('fails closed when a checked-out submodule .git points outside the clone common git dir', async () => {
-    const subSrc = path.join(tmpRoot, 'sub-src');
-    fs.mkdirSync(subSrc);
-    git(subSrc, 'init', '-q', '-b', 'main');
-    git(subSrc, 'config', 'user.email', 'test@example.com');
-    git(subSrc, 'config', 'user.name', 'Test');
-    fs.writeFileSync(path.join(subSrc, 'a.txt'), 'hi\n');
-    git(subSrc, 'add', 'a.txt');
-    git(subSrc, 'commit', '-q', '-m', 'sub');
-
-    git(
-      worktree,
-      '-c',
-      'protocol.file.allow=always',
-      'submodule',
-      'add',
-      '-q',
-      subSrc,
-      'mod',
-    );
-    git(worktree, 'commit', '-q', '-m', 'add sub');
-    // Still trusted while submodule .git points into the clone's common dir.
-    expect(
-      (await inspectConfirmedWatch(makeConfig(), preparedBase(), signal())).ok,
-    ).toBe(true);
-
-    // Redirect submodule .git to an attacker-controlled directory outside common dir.
-    const evilSubGit = path.join(tmpRoot, 'evil-sub-git');
-    fs.mkdirSync(evilSubGit);
-    fs.writeFileSync(
-      path.join(worktree, 'mod', '.git'),
-      `gitdir: ${evilSubGit}\n`,
-    );
-    expect(
-      (await inspectConfirmedWatch(makeConfig(), preparedBase(), signal())).ok,
-    ).toBe(false);
-  });
-
-  it('fails closed when signal is already aborted', async () => {
-    const controller = new AbortController();
-    controller.abort();
-    expect(
-      (
-        await inspectConfirmedWatch(
-          makeConfig(),
-          preparedBase(),
-          controller.signal,
-        )
-      ).ok,
-    ).toBe(false);
-  });
-
-  it('prefers a live in-place watch in a linked worktree over a stale state in the main root', async () => {
-    const sibling = path.join(tmpRoot, 'sibling-checkout');
-    git(dir, 'worktree', 'add', '-q', '-b', 'feat-sibling', sibling, 'HEAD');
-    // Remove the classic PR #12 worktree so main root only holds a stale state.
-    git(dir, 'worktree', 'remove', '--force', worktree);
-    writeWatchState({ inPlace: true, worktreePath: sibling }, sibling, 12);
-    const cfg = makeConfig({ getTargetDir: () => sibling });
-    expect(
-      await inspectConfirmedWatch(
-        cfg,
-        {
-          ...preparedBase(),
-          targetDir: sibling,
-          worktree: sibling,
-          inPlace: true,
-        },
-        signal(),
-      ),
-    ).toEqual({ ok: true });
-  });
-});
-
-describe('hooksMayRunPrCode cache and fail-closed invalidation', () => {
-  it('caches git config lookup while reacting immediately to config changes, hook files, and include directives', async () => {
-    if (process.platform === 'win32') return;
-    const realGit = execFileSync('sh', ['-c', 'command -v git'], {
-      encoding: 'utf8',
-    }).trim();
-    const shimDir = path.join(tmpRoot, 'git-shim');
-    const countFile = path.join(tmpRoot, 'git-calls.log');
-    fs.mkdirSync(shimDir);
-    fs.writeFileSync(
-      path.join(shimDir, 'git'),
-      `#!/bin/sh\nprintf '%s\\n' "$*" >> "${countFile}"\nexec "${realGit}" "$@"\n`,
-      { mode: 0o755 },
-    );
-    const gitCalls = () =>
-      fs.existsSync(countFile)
-        ? fs.readFileSync(countFile, 'utf8').trim().split('\n').filter(Boolean)
-            .length
-        : 0;
-
-    const savedPath = process.env['PATH'] ?? '';
-    vi.stubEnv('PATH', `${shimDir}:${savedPath}`);
-    resetHooksConfigCacheForTests();
-
-    // First call populates the config cache (2 parallel git calls).
-    expect(await hooksMayRunPrCode(worktree, signal())).toBe(false);
-    const afterFirst = gitCalls();
-    expect(afterFirst).toBe(2);
-
-    // Second call hits the cache: zero git spawns.
-    expect(await hooksMayRunPrCode(worktree, signal())).toBe(false);
-    expect(gitCalls()).toBe(afterFirst);
-
-    // Planting a hook file in the hooks directory is noticed immediately with 0 git spawns.
-    const hookFile = path.join(dir, '.git', 'hooks', 'pre-push');
-    fs.writeFileSync(hookFile, '#!/bin/sh\n', { mode: 0o755 });
-    expect(await hooksMayRunPrCode(worktree, signal())).toBe(true);
-    expect(gitCalls()).toBe(afterFirst);
-    fs.rmSync(hookFile);
-    expect(await hooksMayRunPrCode(worktree, signal())).toBe(false);
-    expect(gitCalls()).toBe(afterFirst);
-
-    // Changing core.hooksPath invalidates the config cache immediately.
-    execFileSync(
-      realGit,
-      ['-C', worktree, 'config', 'core.hooksPath', '.husky'],
-      {
-        env: cleanGitEnv(),
-      },
-    );
-    expect(await hooksMayRunPrCode(worktree, signal())).toBe(true);
-    const afterConfigChange = gitCalls();
-    expect(afterConfigChange).toBeGreaterThan(afterFirst);
-
-    // Unsetting core.hooksPath invalidates again.
-    execFileSync(
-      realGit,
-      ['-C', worktree, 'config', '--unset', 'core.hooksPath'],
-      {
-        env: cleanGitEnv(),
-      },
-    );
-    expect(await hooksMayRunPrCode(worktree, signal())).toBe(false);
-    const afterUnset = gitCalls();
-    expect(afterUnset).toBeGreaterThan(afterConfigChange);
-
-    // A git config with `[include]` disables caching so indirect hook changes are never missed.
-    const extraCfg = path.join(tmpRoot, 'extra.gitconfig');
-    fs.writeFileSync(extraCfg, '[core]\n\thooksPath = .githooks\n');
-    execFileSync(
-      realGit,
-      ['-C', worktree, 'config', 'include.path', extraCfg],
-      {
-        env: cleanGitEnv(),
-      },
-    );
-    expect(await hooksMayRunPrCode(worktree, signal())).toBe(true);
-    const afterInclude1 = gitCalls();
-    expect(await hooksMayRunPrCode(worktree, signal())).toBe(true);
-    expect(gitCalls()).toBeGreaterThan(afterInclude1);
-
-    // Unset include.path and verify default .git/hooks symlinked into the PR tree fails closed.
-    execFileSync(
-      realGit,
-      ['-C', worktree, 'config', '--unset', 'include.path'],
-      {
-        env: cleanGitEnv(),
-      },
-    );
-    const defaultHooks = path.join(dir, '.git', 'hooks');
-    const evilHooksInTree = path.join(worktree, 'pr-hooks');
-    fs.mkdirSync(evilHooksInTree);
-    fs.rmSync(defaultHooks, { recursive: true, force: true });
-    fs.symlinkSync(evilHooksInTree, defaultHooks, 'dir');
-    resetHooksConfigCacheForTests();
-    expect(await hooksMayRunPrCode(worktree, signal())).toBe(true);
+      validateAutofixPrParams({
+        ...params,
+        job_ids: Array.from({ length: 101 }, (_, i) => i + 1),
+      }),
+    ).toMatch(/at most 100/);
   });
 });

@@ -46,6 +46,7 @@ import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import {
   backgroundFixOf,
   canonicalWorktreePath,
+  confirmedPrsForTargetDir,
   consumeInitialSchedule,
   settleBackgroundFix,
   confirmedWatch,
@@ -141,7 +142,8 @@ const OPTIONS: Readonly<Record<AutofixPrCommand, readonly OptionName[]>> = {
   attended: [],
 };
 
-const MAX_JOB_IDS = 100;
+/** Shared with `ci-log --job-ids`; a test pins the two to the same value. */
+export const MAX_JOB_IDS = 100;
 
 const REQUIRED: Partial<Record<AutofixPrCommand, readonly OptionName[]>> = {
   prepare: ['repo'],
@@ -241,13 +243,15 @@ export function validateAutofixPrParams(
       if (!Array.isArray(value)) {
         return '"job_ids" must be an array of positive integers.';
       }
-      if (value.length > MAX_JOB_IDS) {
-        return `"job_ids" accepts at most ${MAX_JOB_IDS} job ids.`;
-      }
       for (const item of value) {
         if (!Number.isSafeInteger(item) || item < 1) {
           return '"job_ids" entries must be positive integers.';
         }
+      }
+      // Count distinct ids, as `ci-log --job-ids` does: 60 failed checks over
+      // 55 jobs are 101 entries but one fetch set the CLI accepts.
+      if (new Set(value).size > MAX_JOB_IDS) {
+        return `"job_ids" accepts at most ${MAX_JOB_IDS} job ids.`;
       }
     } else {
       if (typeof value !== 'string' || value === '') {
@@ -740,6 +744,18 @@ const FIX_STOP_WAIT_MS = 15_000;
 const NODE_WARNING = /^\(node:\d+\) |^\(Use `node --trace-|^at /;
 
 /**
+ * Refusal codes that prove a watch this session previously confirmed is no
+ * longer owned here (stopped elsewhere, taken over, or missing). Does not
+ * include `pr_closed` (the round still needs `cleanup` to run confirmed) or
+ * `task_replaced` (a reschedule within this session keeps ownership).
+ */
+const WATCH_LOST_REFUSAL_CODES = new Set([
+  'not_prepared',
+  'watch_stopped',
+  'watched_elsewhere',
+]);
+
+/**
  * A helper's coded refusal: the JSON line it prints last on stderr —
  * `{"refused":"<code>","next":"<step>","message":"…"}` — verbatim, and what
  * it printed before (what git or `gh` said). Null for a helper that did not
@@ -1089,20 +1105,49 @@ class AutofixPrInvocation extends BaseToolInvocation<
    * its fixes run without asking too, and so in the background.
    */
   private annotateStatus(out: string): string {
-    const parsed = lastJsonLine(out) as { watches?: unknown } | undefined;
+    const parsed = lastJsonLine(out) as
+      | { watches?: unknown; unreadable?: unknown }
+      | undefined;
     if (!parsed || !Array.isArray(parsed.watches)) return out;
+    const sessionId = this.config.getSessionId();
+    const seenPrs = new Set<number>();
     for (const watch of parsed.watches as Array<Record<string, unknown>>) {
       if (watch === null || typeof watch !== 'object') continue;
+      const pr = typeof watch['pr'] === 'number' ? watch['pr'] : undefined;
+      if (pr !== undefined) seenPrs.add(pr);
       const prepared =
-        typeof watch['pr'] === 'number'
-          ? preparedWatch(this.config, watch['pr'])
-          : undefined;
+        pr !== undefined ? preparedWatch(this.config, pr) : undefined;
       const here = prepared !== undefined && listsPrepared(prepared, watch);
-      watch['preparedHere'] = here;
+      const ended = watch['ended'] !== undefined && watch['ended'] !== null;
+      const lost =
+        prepared !== undefined &&
+        (!here || watch['thisSession'] === false || ended);
+      if (lost) {
+        forgetConfirmedWatch(sessionId, pr!);
+      }
+      const activeHere = here && !lost;
+      watch['preparedHere'] = activeHere;
       // Its fix agent runs without asking, so in the background.
       watch['unattended'] =
-        here &&
-        unattendedFixGranted(this.config.getSessionId(), prepared.worktree);
+        activeHere &&
+        prepared !== undefined &&
+        unattendedFixGranted(sessionId, prepared.worktree);
+    }
+    const unreadable = Array.isArray(parsed.unreadable)
+      ? parsed.unreadable
+      : [];
+    if (unreadable.length === 0) {
+      for (const pr of confirmedPrsForTargetDir(
+        sessionId,
+        this.config.getTargetDir(),
+      )) {
+        if (
+          (this.params.pr === undefined || this.params.pr === pr) &&
+          !seenPrs.has(pr)
+        ) {
+          forgetConfirmedWatch(sessionId, pr);
+        }
+      }
     }
     return JSON.stringify(parsed);
   }
@@ -1224,6 +1269,16 @@ class AutofixPrInvocation extends BaseToolInvocation<
       // signal is reported as it was.
       const coded =
         !run.failure && run.exitCode === 1 ? codedRefusal(run.stderr) : null;
+      if (
+        coded &&
+        this.params.pr !== undefined &&
+        preparedWatch(this.config, this.params.pr) !== undefined
+      ) {
+        const code = (JSON.parse(coded.line) as { refused: string }).refused;
+        if (WATCH_LOST_REFUSAL_CODES.has(code)) {
+          forgetConfirmedWatch(sessionId, this.params.pr);
+        }
+      }
       const message = [
         coded
           ? `autofix-pr ${this.params.command} refused: ${coded.line}`

@@ -260,7 +260,10 @@ function toProbe(data: PrData): GateProbeData {
         isResolved: t.isResolved,
         comments: {
           totalCount: t.comments.totalCount,
-          nodes: t.comments.nodes.slice(-1).map((c) => ({ id: c.id })),
+          nodes: t.comments.nodes.slice(-1).map((c) => ({
+            id: c.id,
+            ...(c.state !== undefined ? { state: c.state } : {}),
+          })),
         },
       })),
     },
@@ -304,6 +307,25 @@ describe('buildProbeFingerprint — equivalence and zero-miss sensitivity', () =
       );
     };
 
+    mutate(
+      'thread comment state PENDING -> SUBMITTED with identical updatedAt/count/id',
+      (p) => {
+        const pending = structuredClone(p);
+        pending.reviewThreads.nodes[0]!.comments.nodes = [
+          { id: 'PRRC_102', state: 'PENDING' },
+        ];
+        const fpPending = buildProbeFingerprint(pending, '');
+        const submitted = structuredClone(pending);
+        submitted.reviewThreads.nodes[0]!.comments.nodes = [
+          { id: 'PRRC_102', state: 'SUBMITTED' },
+        ];
+        const fpSubmitted = buildProbeFingerprint(submitted, '');
+        expect(fpSubmitted).not.toBe(fpPending);
+        p.reviewThreads.nodes[0]!.comments.nodes = [
+          { id: 'PRRC_102', state: 'SUBMITTED' },
+        ];
+      },
+    );
     mutate('state -> MERGED', (p) => {
       p.state = 'MERGED';
     });
@@ -755,15 +777,14 @@ describe('runSnapshot --gate two-stage probe & stepped idle backoff', () => {
     });
   });
 
-  it('falls back transparently to Stage 2 when an older GHES rejects newer probe fields', () => {
+  it('falls back to legacy PR_QUERY on older GHES rejecting probe fields (cold start + warm downgrade) and remembers legacySchema for subsequent ticks', () => {
     seedWatch();
     const live = fullPr();
-    wireGh(() => live);
-    ownGate(); // establish probeFingerprint
-
-    mockGh.mockReset();
-    mockGh.mockImplementation((...args: unknown[]) => {
-      if (isProbeQuery(args)) {
+    const rejectNewFields = (...args: unknown[]) => {
+      const q = args.find(
+        (a): a is string => typeof a === 'string' && a.startsWith('query='),
+      );
+      if (q && q.includes('checkRunCountsByState')) {
         throw Object.assign(new Error('graphql error'), {
           stderr:
             "Field 'checkRunCountsByState' doesn't exist on type 'StatusCheckRollupContextConnection'",
@@ -772,13 +793,50 @@ describe('runSnapshot --gate two-stage probe & stepped idle backoff', () => {
       return JSON.stringify({
         data: { viewer: { login: 'me' }, repository: { pullRequest: live } },
       });
-    });
+    };
 
+    // 1. Cold start on older GHES: PR_QUERY rejected -> retries PR_QUERY_LEGACY (no checkRunCountsByState) and succeeds.
+    mockGh.mockImplementation(rejectNewFields);
+    expect(() => ownGate()).not.toThrow();
+    expect(mockGh).toHaveBeenCalledTimes(2);
+    expect(
+      String(mockGh.mock.calls[0]!.find((a) => String(a).startsWith('query='))),
+    ).toContain('checkRunCountsByState');
+    expect(
+      String(mockGh.mock.calls[1]!.find((a) => String(a).startsWith('query='))),
+    ).not.toContain('checkRunCountsByState');
+    const cursor1 = readGateCursor(paths().gatePath);
+    expect(cursor1?.legacySchema).toBe(true);
+    expect(cursor1?.probeFingerprint).toBeUndefined();
+
+    // 2. Subsequent tick: skips Stage 1 probe AND goes straight to PR_QUERY_LEGACY (1 call, 0 rejections!).
     vi.setSystemTime(new Date('2026-12-13T10:02:00.000Z'));
+    mockGh.mockClear();
+    expect(() => ownGate()).not.toThrow();
+    expect(mockGh).toHaveBeenCalledTimes(1);
+    expect(
+      String(mockGh.mock.calls[0]!.find((a) => String(a).startsWith('query='))),
+    ).not.toContain('checkRunCountsByState');
+
+    // 3. Warm cursor with cached probeFingerprint hitting an older host: Stage 1 fails -> Stage 2 immediately uses PR_QUERY_LEGACY (2 calls, 0 double rejection!).
+    rmSync(paths().gatePath, { force: true });
+    wireGh(() => live);
+    ownGate(); // caches probeFingerprint
+    expect(readGateCursor(paths().gatePath)?.probeFingerprint).toMatch(
+      /^open:/,
+    );
+
+    mockGh.mockReset();
+    mockGh.mockImplementation(rejectNewFields);
+    vi.setSystemTime(new Date('2026-12-13T10:04:00.000Z'));
     expect(() => ownGate()).not.toThrow();
     expect(mockGh).toHaveBeenCalledTimes(2);
     expect(isProbeQuery(mockGh.mock.calls[0]!)).toBe(true);
-    expect(isFullPrQuery(mockGh.mock.calls[1]!)).toBe(true);
+    expect(
+      String(mockGh.mock.calls[1]!.find((a) => String(a).startsWith('query='))),
+    ).not.toContain('checkRunCountsByState');
+    expect(readGateCursor(paths().gatePath)?.legacySchema).toBe(true);
+    expect(readGateCursor(paths().gatePath)?.probeFingerprint).toBeUndefined();
   });
 
   it('does not cache probeFingerprint when gate output has deferred events', () => {

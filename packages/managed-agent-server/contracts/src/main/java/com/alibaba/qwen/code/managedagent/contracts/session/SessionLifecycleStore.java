@@ -264,7 +264,7 @@ public interface SessionLifecycleStore {
     public Optional<OperationRecord> findOperation(String tenantId,
             String sessionId, String operationId);
 
-    public List<OperationTarget> findDeliverableOperations(long now, int limit);
+    public List<OperationTarget> findDeliverableOperations(int limit);
 
     public Optional<OperationRecord> claimOperation(String tenantId,
             String sessionId, String operationId, String owner,

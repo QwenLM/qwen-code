@@ -374,6 +374,9 @@ export interface AutofixPrGateCursor {
   probeFingerprint?: string;
   /** Stepped idle backoff for scheduled `--gate` ticks. */
   backoff?: AutofixPrGateBackoff;
+  /** Set when the host rejected newer GraphQL probe fields (older GHES), so
+   * subsequent gate ticks skip Stage 1 and query the legacy schema directly. */
+  legacySchema?: boolean;
 }
 
 export interface AutofixPrPaths {

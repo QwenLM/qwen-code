@@ -60,6 +60,18 @@ export function tailJob(name: string, log: string, limit: number): string[] {
   return parts;
 }
 
+/**
+ * A job id both entry points accept. `assertPositiveInteger` only checks
+ * `Number.isInteger`, so an oversized token would round to a different id
+ * (or to exponent form in the URL) here while `autofix_pr` refuses it.
+ */
+function assertJobId(value: number, shown: string, what = '--job-ids'): void {
+  assertPositiveInteger(value, what);
+  if (!Number.isSafeInteger(value)) {
+    throw new TypeError(`${what} must be positive integers, got ${shown}`);
+  }
+}
+
 /** Parse `--job-ids` (comma-separated or repeated positive integers), deduping
  * in input order. Throws TypeError on any malformed or non-positive entry. */
 export function parseJobIdsOption(raw: unknown): number[] | undefined {
@@ -69,7 +81,7 @@ export function parseJobIdsOption(raw: unknown): number[] | undefined {
   const parsed: number[] = [];
   for (const entry of items) {
     if (typeof entry === 'number') {
-      assertPositiveInteger(entry, '--job-ids');
+      assertJobId(entry, String(entry));
       if (!seen.has(entry)) {
         seen.add(entry);
         parsed.push(entry);
@@ -81,6 +93,10 @@ export function parseJobIdsOption(raw: unknown): number[] | undefined {
         `--job-ids must be positive integers, got ${String(entry)}`,
       );
     }
+    // `--job-ids=` with nothing after it means "no ids", the same as omitting
+    // the flag: fall back to the run listing rather than refuse the round.
+    // A blank token INSIDE a non-blank list is still a malformed list.
+    if (entry.trim() === '') continue;
     const tokens = entry.split(',');
     for (const rawToken of tokens) {
       const token = rawToken.trim();
@@ -90,7 +106,7 @@ export function parseJobIdsOption(raw: unknown): number[] | undefined {
         );
       }
       const value = Number(token);
-      assertPositiveInteger(value, '--job-ids');
+      assertJobId(value, JSON.stringify(entry));
       if (!seen.has(value)) {
         seen.add(value);
         parsed.push(value);
@@ -110,7 +126,7 @@ function normalizeJobIds(jobIds: readonly number[] | undefined): number[] {
   const seen = new Set<number>();
   const result: number[] = [];
   for (const id of jobIds) {
-    assertPositiveInteger(id, 'job id');
+    assertJobId(id, String(id), 'job id');
     if (!seen.has(id)) {
       seen.add(id);
       result.push(id);
@@ -132,10 +148,13 @@ function snapshotJobNamesForRun(
   runId: number,
 ): Map<number, string> {
   const names = new Map<number, string>();
-  if (!isRegularFile(snapshotPath)) return names;
-  const raw = readRegularFile(snapshotPath);
-  if (!raw) return names;
   try {
+    // The read sits inside the advisory block: `readRegularFile` throws on a
+    // descriptor swapped for a FIFO or symlink between the check and the
+    // open, and losing the names must not cost the round its log.
+    if (!isRegularFile(snapshotPath)) return names;
+    const raw = readRegularFile(snapshotPath);
+    if (!raw) return names;
     const parsed = JSON.parse(raw) as {
       headSha?: unknown;
       events?: unknown;

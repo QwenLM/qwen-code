@@ -9,6 +9,7 @@ import {
   bodyLines,
   buildGateSnapshot,
   buildSnapshot,
+  isOwnReply,
   rerunFrom,
   type PrData,
 } from './snapshot.js';
@@ -1467,5 +1468,24 @@ describe('buildSnapshot', () => {
     expect(combinedSnap.events).toContainEqual(
       expect.objectContaining({ type: 'issue_comment', id: 'IC_later' }),
     );
+  });
+});
+
+describe('isOwnReply', () => {
+  const reply = (login: string) =>
+    ({
+      id: 'C1',
+      body: `Fixed.\n${REPLY_MARKER}`,
+      author: { login },
+      url: null,
+      createdAt: '2026-12-13T00:00:00Z',
+    }) as never;
+
+  it('folds login case, so a mixed-case stored viewer still owns its replies', () => {
+    // `REVIEW_IDENTITY_LOGIN` is stored verbatim and may be mixed case; an
+    // exact match here would read the watch's own replies as foreign.
+    expect(isOwnReply(reply('octocat'), 'OctoCat')).toBe(true);
+    expect(isOwnReply(reply('OctoCat'), 'octocat')).toBe(true);
+    expect(isOwnReply(reply('someone-else'), 'octocat')).toBe(false);
   });
 });

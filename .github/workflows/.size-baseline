@@ -22,11 +22,12 @@
 11494 build-and-publish-image.yml
 60307 cd-cua-driver.yml
 2222 cd-mobile-mcp.yml
-225754 ci.yml
+899 ci-weekly-report.yml
+229712 ci.yml
 4193 codeql.yml
 9389 comment-attachment-guard.yml
 2090 desktop-packaging-check.yml
-55060 desktop-release.yml
+65470 desktop-release.yml
 2038 docs-page-action.yml
 10005 dsw-swe-verified-release.yml
 49617 e2e.yml
