@@ -161,7 +161,19 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // PR link view catalog keys (`prLinks.*` across EN and ZH-CN) plus main drift
 // up to 20ff43fe8c measure 2,198,189 injected JS bytes on Node 22 with no
 // transcript component additions and the forbidden-input guard passing.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_198_189;
+// Merging main 24ca329d1ad3 measures 2,197,686 JS bytes on main alone
+// (116 below the prior 2,197,802 ceiling) and 2,197,844 JS bytes (+158 from
+// Markdown.tsx streaming PlainMarkdownTable wiring; component CSS 1,956,412)
+// identically on local Node 26.12.1, container Node 22.23.5, and CI Node
+// 22.24.0 (run 49085853395), with identical third-party inputs and
+// FORBIDDEN_DOCUMENT_INPUTS passing. Re-track with the same 713 / 1,713 margins.
+// Merging main 58e41ceba2 measures 2,196,340 injected JS bytes on Node 22
+// (component CSS 1,956,655), +574 over main alone (2,195,766, same CSS) from
+// the prLinks catalog keys inlined into EN and ZH-CN; this batch's table
+// fullscreen and App.tsx skill-helper changes are interactive-only and stay out
+// of the document entry. FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the
+// same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_196_340;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
