@@ -9,6 +9,7 @@ import { resolveVoiceTransport } from '../../services/voice-model.js';
 import * as net from 'node:net';
 import { ALL_PROVIDERS } from '@qwen-code/qwen-code-core/providers/all-providers.js';
 import { shouldShowStep } from '@qwen-code/qwen-code-core/providers/provider-config.js';
+import { LOOPBACK_BINDS } from '../loopback-binds.js';
 import type {
   ServeAuthProviderCatalog,
   ServeAuthProviderDescriptor,
@@ -263,6 +264,7 @@ export function isBlockedAuthProviderHost(hostname: string): boolean {
 function parseAuthProviderBaseUrl(
   value: unknown,
   allowPrivateBaseUrl: boolean,
+  allowLoopback: boolean,
 ): string | undefined | null {
   if (value === undefined || value === null) return undefined;
   if (typeof value !== 'string') return null;
@@ -276,7 +278,11 @@ function parseAuthProviderBaseUrl(
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
   if (parsed.username || parsed.password) return null;
-  if (!allowPrivateBaseUrl && isBlockedAuthProviderHost(parsed.hostname)) {
+  if (
+    !allowPrivateBaseUrl &&
+    !(allowLoopback && LOOPBACK_BINDS.has(parsed.hostname)) &&
+    isBlockedAuthProviderHost(parsed.hostname)
+  ) {
     return null;
   }
   return parsed.toString().replace(/\/$/, '');
@@ -288,7 +294,7 @@ type AuthProviderParseResult =
 
 export function parseAuthProviderInstallRequest(
   body: Record<string, unknown>,
-  options?: { allowPrivateBaseUrl?: boolean },
+  options?: { allowPrivateBaseUrl?: boolean; allowDesktopLoopback?: boolean },
 ): AuthProviderParseResult {
   const providerId = body['providerId'];
   const apiKey = body['apiKey'];
@@ -317,9 +323,18 @@ export function parseAuthProviderInstallRequest(
       error: '`wireApi` must be chat-completions or responses',
     };
   }
+  const rawAdvanced =
+    body['advancedConfig'] && typeof body['advancedConfig'] === 'object'
+      ? (body['advancedConfig'] as Record<string, unknown>)
+      : undefined;
+  const purpose = rawAdvanced?.['purpose'];
   const baseUrl = parseAuthProviderBaseUrl(
     body['baseUrl'],
     options?.allowPrivateBaseUrl === true,
+    options?.allowDesktopLoopback === true &&
+      providerId.trim() === 'custom-openai-compatible' &&
+      (protocol ?? 'openai') === 'openai' &&
+      purpose === undefined,
   );
   if (baseUrl === null) {
     return {
@@ -330,11 +345,6 @@ export function parseAuthProviderInstallRequest(
     };
   }
   const modelIds = parseStringArray(body['modelIds']);
-  const rawAdvanced =
-    body['advancedConfig'] && typeof body['advancedConfig'] === 'object'
-      ? (body['advancedConfig'] as Record<string, unknown>)
-      : undefined;
-  const purpose = rawAdvanced?.['purpose'];
   if (purpose !== undefined && purpose !== 'image' && purpose !== 'voice') {
     return {
       ok: false,

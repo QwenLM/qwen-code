@@ -8,6 +8,12 @@ Qwen Code’s first-run `/auth` menu has five top-level options. Pick the one th
 - **Third-party Providers**: choose a built-in provider and connect with an API key (DeepSeek, Grok, MiniMax, Z.AI, Kimi, Idealab, ModelScope, OpenRouter, Requesty).
 - **Custom Provider**: connect a local server, proxy, or unsupported provider — supports OpenAI, Anthropic, Gemini, and other compatible endpoints.
 
+In **Qwen Code Desktop**, choose **Custom Provider** and the OpenAI-compatible
+protocol to use a model server running on the same computer. Enter its base URL
+(for example, `http://127.0.0.1:1234/v1`) and put the API key in the separate
+key field. Desktop also accepts `localhost` and `[::1]` for this setup. This
+does not enable private LAN addresses or change standalone `qwen serve` defaults.
+
 For a custom OpenAI-compatible (Chat Completions or Responses) or Anthropic
 connection, the CLI fetches available model IDs after you enter the base URL and
 API key. This authenticated request happens before saving and has a five-second
