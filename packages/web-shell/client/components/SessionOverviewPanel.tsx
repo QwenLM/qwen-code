@@ -74,6 +74,7 @@ import {
   useSessionCatalogController,
   useWorkspaceLiveStateCoverage,
 } from '../session-catalog/session-catalog-hooks';
+import { rememberSessionDisplayNames } from '../session-catalog/session-catalog-store';
 import { hasLiveWork } from '../session-catalog/session-live-work';
 import { getDaemonToken } from '../config/daemon';
 import {
@@ -587,6 +588,7 @@ function SessionOverviewPanelInner({
         cursor = page.nextCursor;
       } while (cursor);
       if (standalonePollGenerationRef.current === generation) {
+        rememberSessionDisplayNames(workspace.client, collected);
         setStandaloneSessions(collected);
       }
     } catch (error) {
