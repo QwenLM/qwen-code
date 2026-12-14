@@ -606,5 +606,16 @@ describe('Composer shell alignment and compact icon contrast', () => {
         decls: ['margin-inline-end: 132px'],
       },
     ]);
+
+    const idleHitReset = entries(
+      (selector) => selector === '& .mobileEditingActionBtn::before',
+    );
+    expect(idleHitReset).toEqual([
+      {
+        at: '@container (min-width: 270px)',
+        selectors: ['& .mobileEditingActionBtn::before'],
+        decls: ['inset: -4px 0'],
+      },
+    ]);
   });
 });

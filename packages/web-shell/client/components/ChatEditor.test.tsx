@@ -732,6 +732,15 @@ describe('ChatEditor composer glow', () => {
     contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'c' }));
     expect(surface.hasAttribute('data-dac-typing')).toBe(false);
     expect(surface.style.getPropertyValue('--dac-glow-pulse')).toBe('0.0000');
+
+    rerenderChatEditor(container, {
+      customization: { composerGlowEnabled: true },
+    });
+    expect(surface.querySelector(`.${styles.dacAura}`)).not.toBeNull();
+    expect(surface.querySelector(`.${styles.dacHalo}`)).not.toBeNull();
+    contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'd' }));
+    expect(surface.hasAttribute('data-dac-typing')).toBe(true);
+    expect(surface.style.getPropertyValue('--dac-glow-pulse')).toBe('1.0000');
   });
 });
 

@@ -3974,6 +3974,10 @@
       min-width: 44px;
     }
 
+    & .mobileEditingActionBtn::before {
+      inset: -4px 0;
+    }
+
     & ~ .inputRow .editorArea {
       margin-inline-end: 88px;
 
