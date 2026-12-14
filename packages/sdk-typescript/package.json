@@ -61,7 +61,7 @@
     "README.md"
   ],
   "scripts": {
-    "prebuild": "npm --prefix ../sdk-protocol run build",
+    "prebuild": "node -e \"const fs=require('node:fs'),path=require('node:path'),p='../sdk-protocol',d=path.join(p,'dist','sdk-protocol','src','index.d.ts'),t=fs.existsSync(d)?fs.statSync(d).mtimeMs:0,s=path.join(p,'src');process.exit(!t||fs.readdirSync(s,{recursive:true}).some(f=>String(f).endsWith('.ts')&&fs.statSync(path.join(s,String(f))).mtimeMs>t)?1:0)\" || npm --prefix ../sdk-protocol run build",
     "build": "node scripts/build.js",
     "bundle:cli": "node scripts/bundle-cli.js",
     "test": "vitest run",
@@ -96,7 +96,7 @@
   "devDependencies": {
     "@qwen-code/acp-bridge": "file:../acp-bridge",
     "@qwen-code/qwen-code-core": "file:../core",
-    "@qwen-code/sdk-protocol": "link:../sdk-protocol",
+    "@qwen-code/sdk-protocol": "file:../sdk-protocol",
     "@types/node": "^22.0.0",
     "@typescript-eslint/eslint-plugin": "^7.13.0",
     "@typescript-eslint/parser": "^7.13.0",
