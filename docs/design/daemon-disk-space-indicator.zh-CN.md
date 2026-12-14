@@ -2,7 +2,7 @@
 
 [English](daemon-disk-space-indicator.md) | [简体中文](daemon-disk-space-indicator.zh-CN.md)
 
-状态：已随 #19842 合入（2026-12-10）；合入后第 2–13 轮评审加固（2026-12-11 → 2026-12-14）。
+状态：已随 #19842 合入（2026-12-10）；合入后第 2–14 轮评审加固（2026-12-11 → 2026-12-14）。
 
 ## 问题
 
@@ -379,7 +379,7 @@
 
 - **结构性修复：导出的新鲜度后缀现在对状态联合穷尽。** 原后缀是以 `: ''` 收尾的三元链，因此它没有命中的 `DiskFreshnessState` kind 能编译通过，并**静默**导出没有任何新鲜度限定词的 `Level: … | mounts=N`。卡片侧 `freshnessLine` 对同一联合做无 `default` 的 switch，故新增 kind 在那里已是编译错误、在这里却不是。正是这一不对称使该链在第 5–7、11、12 轮被反复手工补丁。现在改为 `diskFreshnessSuffix` helper，用无 `default` 的穷尽 `switch`，并把 `complete` 与 `pending` 保留为显式的「无后缀」分支。
 - **验收检查用编译器当裁判，而非靠读代码。** 完整树：`tsc -p packages/web-shell/tsconfig.json --noEmit` 干净、零 `TS2366`。给联合加第七种 kind：**两条** `TS2366`，一条在卡片 `freshnessLine`、一条在新的 `diskFreshnessSuffix`——改动前只有卡片侧报错。把联合还原为六种后重新 typecheck 干净，两个文件均字节级还原。四个导出/复制套件仍 37 项通过，故该重构保持行为不变。
-- **披露：`complete` 快照在导出里仍不打印读数时间**，而卡片打印。这是既有形态、在 base 上同样如此，且属有界而非错误：`complete` 意味着本拍未超过最新读数，监测每 30 秒采样一次，导出顶部又打印 `Generated at:`，故该读数至多比那一行旧一个采样间隔。评审自己建议的形状也把 `complete` 保留为显式无后缀分支，且既有断言钉住其裸 `Level: … | mounts=1` 头部，故留作已知边界。
+- **披露：`complete` 快照在导出里仍不打印读数时间**，而卡片打印。这是既有形态、在 base 上同样如此。该界是**有条件的、不是普适的**：它只对携带 `tickSampledAtMs` 的载荷成立——此时 `complete` 意味着尝试时钟未超过最新读数，而监测每 30 秒采样一次，故读数至多比导出自身的 `Generated at:` 行旧一个采样间隔。**省略**尝试时钟的载荷会让 `tickAtMs` 回退为最新读数，于是无论读数多旧 `stalled` 都为假、状态仍是 `complete`。实测：一个 347 天前、无尝试时钟的读数被判为 `complete`，导出为 `Level: ok | mounts=1`，任何位置都没有读数时间。评审自己建议的形状也把 `complete` 保留为显式无后缀分支，且既有断言钉住该裸头部，故留作已知边界而不在此闭合。
 - **披露：一个等价类变异存活，落在生产者发不出的两种形态上。** 把 `partial` 分支的 `state.at` 换成尝试时钟的 ISO 串，只会改变「显式 `tickSampledAtMs: 0」与「挂载时间戳晚于尝试时钟」这两种快照。监测在一拍开始时取尝试时钟并用同一值给每个挂载打戳，故所有生产形态上两者相等；旧 daemon 是省略该字段而非发 0。要钉住它就得断言一个自相矛盾的夹具，因此记为覆盖缺口，而不用合成用例去闭合。
 - **已更正：第 12 轮「四个导出/复制套件」的标签现已具名。** 把其中之一换成 `daemon-status-format` 会得 38 而非 37，故记录改为具名选择集而非泛称。
 
@@ -389,6 +389,23 @@
 - 合并后的 head 上完整 `npm run build` 与完整 `npm run typecheck` 全绿；每个改动文件的 Prettier、ESLint 与 oxlint 干净。
 - 该具名 15 文件过滤列表在本 head 上实际选中 **16** 个文件、通过 **598** 项：vitest 位置过滤器是子串匹配，故 `client/i18n.test.ts` 也会选中 `client/components/overview/overview-i18n.test.ts`（3 项）。预期的 15 个文件合计 595 项。CLI 7 文件合计 138 项；SDK 公开类型围栏 35 项。
 - 在重建后的 daemon 上重跑独立真实环境：12/12 项通过。真实 Chromium 加载打包后的生产组件：8/8。
+
+## 第 14 轮：分类只有一个权威，措辞只有一个来源（2026-12-14）
+
+下一轮评审针对上一轮引入的 helper 提了两条结构性建议，另有两条延后项。四条本轮全部处理。
+
+- **已修：导出改为从分类器的时刻与共享措辞渲染。** `diskFreshnessSuffix` 原先重算 `new Date(newestReading|tickAtMs).toISOString()`，尽管 `state.at` / `state.attempt` 已携带这些时刻；它还重新拼装了卡片标签表里已有的措辞。分歧已可见：导出打印 `last complete <iso>`，共享标签打印 `last complete: <iso>`，两者各被不同套件钉住。现在 helper 只接收 `state`，每个措辞都取自为此导出的 `ENGLISH_FRESHNESS_LABELS`，导出只保留顺序与标点。唯一有意的拼写变化是 `last complete:` 补上冒号，其断言同步移动。见证：改动共享的 `lastComplete` 措辞会**同时**打红两个面的套件——这正是单一来源的含义。
+- **已修：`pending` 判定只有一个权威。** 导出原先在调用 helper 之前就把 `sampledAtMs === 0 && mounts.length === 0` 分流为 `Level: not yet sampled`——正是分类器自己的 `pending` 判据——于是该判定存在于两处，而 helper 的 `pending` 分支不可达、落在穷尽性保证之外。现在该分支以 `getDiskFreshness(...).state.kind === 'pending'` 为条件，并用 `state.attempt` 拼文案，保留被钉住的措辞。helper 的 `pending` 分支注明本调用点会先行拦截。见证：把分类器 pending 的尝试时刻平移一秒会打红导出的 pending 断言，证明导出跟随分类器而非自留一份拷贝。
+- **已修（延后项）：`stalledPartial` 分支的两个时刻现已钉住。** 该分支原先只断言 `(partial sample; no reading since` 前缀，因此交换读数与尝试两处插值能在全部四个套件下照常通过。现在断言具名两个不同时刻，该交换被击杀。
+- **已更正（延后项）：`complete` 的年龄界是有条件的、不是普适的。** 上一轮披露称读数至多旧一个采样间隔。这只对携带 `tickSampledAtMs` 的载荷成立；省略它的载荷会回退为最新读数，于是无论读数多旧 `stalled` 都为假。用一个 347 天前、无尝试时钟的读数实测：状态 `complete`、导出 `Level: ok | mounts=1`、任何位置都无读数时间。披露现在写明该条件与该实测。
+
+### 第 14 轮验证计数
+
+- 改动后四个具名导出/复制套件 37 项通过。
+- 三条生产变异被击杀且字节级还原：交换 `stalledPartial` 两时刻；改动共享 `lastComplete` 措辞（打红两个面，证明单一来源）；平移分类器 pending 的尝试时刻（打红导出 pending 断言，证明单一权威）。
+- 完整 `npm run build` 与完整 `npm run typecheck` 全绿、零 TS 错误；每个改动文件的 Prettier、ESLint 与 oxlint 干净。具名 15 路径过滤列表选中 16 个文件、通过 598 项；CLI 7 文件 138 项；SDK 公开类型围栏 35 项。
+- 在重建后的 daemon 上重跑独立真实环境：12/12 项通过。真实 Chromium 加载打包后的生产组件：8/8。
+- 有一次套件运行被丢弃而非计入：它与全量构建并发，构建正在重写 `packages/core/dist`，导致六个文件解析不到 `@qwen-code/qwen-code-core/utils/input-history.js`。构建结束后重跑，16 个文件全部通过。
 
 ## 开放问题
 

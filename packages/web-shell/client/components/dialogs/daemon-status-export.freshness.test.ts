@@ -187,7 +187,7 @@ describe('daemon-status-export disk freshness', () => {
       issues: [],
     });
     expect(text).toContain(
-      'Level: warning | mounts=2 (sampled 2026-12-10T10:00:29.000Z; last complete 2026-12-10T09:59:59.000Z)',
+      'Level: warning | mounts=2 (sampled 2026-12-10T10:00:29.000Z; last complete: 2026-12-10T09:59:59.000Z)',
     );
     expect(text).toContain(
       '/home/dev [warning] [last real reading 2026-12-10T09:59:59.000Z]',
@@ -260,7 +260,11 @@ describe('daemon-status-export disk freshness', () => {
         },
       ],
     });
-    expect(stalledPartial).toContain('(partial sample; no reading since');
+    // Both instants are pinned with distinct values: the reading is t0 and the
+    // attempt is t0+30s, so swapping the two interpolations cannot ship green.
+    expect(stalledPartial).toContain(
+      '(partial sample; no reading since 2026-12-10T09:59:59.000Z; last attempt 2026-12-10T10:00:29.000Z)',
+    );
   });
 
   it('uses one spelling of each reading-age clause across both paste surfaces', () => {
