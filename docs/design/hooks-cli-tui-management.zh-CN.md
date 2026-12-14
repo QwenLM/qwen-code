@@ -2,7 +2,7 @@
 
 [English](hooks-cli-tui-management.md) | [简体中文](hooks-cli-tui-management.zh-CN.md)
 
-状态：本次改动已实现（Hooks 管理拆分的 PR 3）。
+状态：已随 #19965 合入 main（squash `f6aeb5b4db6e`，2026-12-13）；Hooks 管理拆分的 PR 3。
 日期：2026-12-11。
 
 ## 问题陈述

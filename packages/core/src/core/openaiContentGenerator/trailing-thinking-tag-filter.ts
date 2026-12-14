@@ -12,6 +12,7 @@ const RELEASED_CLOSING_MARKUP = /<\//;
 // `<thinking` markup retains the existing literal-content behavior.
 const LITERAL_OPENING_MARKUP =
   /<(?!(?:t|th|thi|thin|thinki|thinkin)\s*(?=<|$)|think(?=$)|thinking(?=$))[a-z!?]/i;
+const PLAIN_TEXT_BLOCKERS = /[\n\r<`~]/;
 const MAX_PENDING_LENGTH = 128;
 /**
  * Rolling window over released text. Wide enough to hold a closer split
@@ -32,6 +33,23 @@ export class TrailingThinkingTagFilter {
   sanitizedTagName?: 'think' | 'thinking';
 
   parse(text: string, final: boolean, completed: boolean): string {
+    // Once literal content is latched, every call releases everything.
+    if (this.literalContent) return this.releaseAll(this.pending + text);
+    // With nothing held, mid-line text with no markup, line break or fence
+    // character, joining tails without markup, cannot change a tag, latch or
+    // line state.
+    if (
+      this.pending === '' &&
+      !this.currentLineBlank &&
+      !PLAIN_TEXT_BLOCKERS.test(text) &&
+      !this.markerTail.includes('<') &&
+      !this.emittedTail.includes('<')
+    ) {
+      this.markerTail = (this.markerTail + text)
+        .replace(/\s+$/, ' ')
+        .slice(-12);
+      return this.releaseAll(text);
+    }
     this.pending += text;
     const markers = this.markerTail + text;
     // Bare closing tags are ambiguous in code or tagged examples. Keep those
@@ -139,6 +157,13 @@ export class TrailingThinkingTagFilter {
     this.pending = '';
     this.noteReleased(held);
     return held;
+  }
+
+  private releaseAll(text: string): string {
+    this.pending = '';
+    this.hasVisibleText ||= /\S/.test(text);
+    this.noteReleased(text);
+    return text;
   }
 
   /**
