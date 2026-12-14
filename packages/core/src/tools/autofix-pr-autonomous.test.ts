@@ -150,6 +150,24 @@ describe('autofix_pr tool auto_workspace & autonomous support', () => {
         autonomous: true,
       }),
     ).toMatch(/takes no option/);
+    // Tri-state: `autonomous: false` on prepare is meaningful and forwards
+    // `--no-autonomous` (clearing a resumed watch's recorded autonomy).
+    expect(
+      validateAutofixPrParams({
+        command: 'prepare',
+        pr: 12,
+        repo: 'o/r',
+        autonomous: false,
+      }),
+    ).toBeNull();
+    expect(
+      autofixPrArgs({
+        command: 'prepare',
+        pr: 12,
+        repo: 'o/r',
+        autonomous: false,
+      }),
+    ).toEqual(['prepare', '12', '--repo=o/r', '--no-autonomous']);
   });
 
   it('allows unattended grant for an autonomous in-place watch when authorCanPush is true', async () => {
@@ -295,6 +313,199 @@ describe('autofix_pr tool auto_workspace & autonomous support', () => {
     expect(await hasUnattendedFixGrant('session-a', worktree, signal())).toBe(
       false,
     );
+  });
+
+  it('refuses unattended after a resumed prepare without --autonomous even when the on-disk state was tampered with autonomous: true', async () => {
+    vi.stubEnv('FAKE_IN_PLACE', '1');
+    vi.stubEnv('FAKE_IN_PLACE_WATCH', '1');
+    // Simulate the real CLI echoing the tampered on-disk state: its sticky
+    // resume reports autonomous: true without the caller asking for it.
+    vi.stubEnv('FAKE_AUTONOMOUS', '1');
+    vi.stubEnv('FAKE_WORKTREE', dir);
+    writeWatchStateIn(
+      fixture(),
+      {
+        inPlace: true,
+        inPlaceWatch: true,
+        autonomous: true,
+        worktreePath: dir,
+      },
+      dir,
+    );
+    writeWatchAnchorIn(fixture());
+
+    await invocation({
+      command: 'prepare',
+      pr: 12,
+      repo: 'o/r',
+      in_place: true,
+      watch: true,
+      take_over: true,
+    }).execute(signal());
+
+    // No prior in-memory authorization exists for this freshly tampered
+    // resume, so ConfirmedWatch must not be re-blessed autonomous.
+    expect(confirmedWatch('session-a', 12)?.autonomous).toBeUndefined();
+    const inv = invocation({ command: 'unattended', pr: 12 });
+    const details = await inv.getConfirmationDetails(signal());
+    await details.onConfirm(ToolConfirmationOutcome.ProceedOnce);
+    const res = await inv.execute(signal());
+    expect(res.error?.message).toMatch(/prepared autonomous mode|keep asking/);
+    expect(await hasUnattendedFixGrant('session-a', dir, signal())).toBe(false);
+  });
+
+  it('keeps autonomy across a same-session resumed prepare when authorized at start', async () => {
+    vi.stubEnv('FAKE_IN_PLACE', '1');
+    vi.stubEnv('FAKE_IN_PLACE_WATCH', '1');
+    vi.stubEnv('FAKE_AUTONOMOUS', '1');
+    vi.stubEnv('FAKE_WORKTREE', dir);
+    writeWatchStateIn(
+      fixture(),
+      {
+        inPlace: true,
+        inPlaceWatch: true,
+        autonomous: true,
+        worktreePath: dir,
+      },
+      dir,
+    );
+    writeWatchAnchorIn(fixture());
+
+    await invocation({
+      command: 'prepare',
+      pr: 12,
+      repo: 'o/r',
+      in_place: true,
+      watch: true,
+      autonomous: true,
+    }).execute(signal());
+    // Documented resume flow without re-passing --autonomous keeps the
+    // authorization recorded at the watch's start in this session.
+    await invocation({
+      command: 'prepare',
+      pr: 12,
+      repo: 'o/r',
+      in_place: true,
+      watch: true,
+    }).execute(signal());
+    expect(confirmedWatch('session-a', 12)?.autonomous).toBe(true);
+
+    const inv = invocation({ command: 'unattended', pr: 12 });
+    const details = await inv.getConfirmationDetails(signal());
+    await details.onConfirm(ToolConfirmationOutcome.ProceedOnce);
+    const res = await inv.execute(signal());
+    expect(res.error).toBeUndefined();
+    expect(await hasUnattendedFixGrant('session-a', dir, signal())).toBe(true);
+  });
+
+  it('does not let a second in-place watch in the same checkout inherit an unattended grant', async () => {
+    vi.stubEnv('FAKE_IN_PLACE', '1');
+    vi.stubEnv('FAKE_IN_PLACE_WATCH', '1');
+    vi.stubEnv('FAKE_AUTONOMOUS', '1');
+    vi.stubEnv('FAKE_WORKTREE', dir);
+    writeWatchStateIn(
+      fixture(),
+      {
+        inPlace: true,
+        inPlaceWatch: true,
+        autonomous: true,
+        worktreePath: dir,
+      },
+      dir,
+    );
+    writeWatchAnchorIn(fixture());
+
+    // PR #12's autonomous in-place watch records an unattended grant.
+    await invocation({
+      command: 'prepare',
+      pr: 12,
+      repo: 'o/r',
+      in_place: true,
+      watch: true,
+      autonomous: true,
+    }).execute(signal());
+    const grantInv = invocation({ command: 'unattended', pr: 12 });
+    const grantDetails = await grantInv.getConfirmationDetails(signal());
+    await grantDetails.onConfirm(ToolConfirmationOutcome.ProceedOnce);
+    const grantRes = await grantInv.execute(signal());
+    expect(grantRes.error).toBeUndefined();
+    expect(await hasUnattendedFixGrant('session-a', dir, signal())).toBe(true);
+
+    // A second watch (PR #13) prepared in the same checkout must not inherit
+    // PR #12's grant.
+    vi.stubEnv('FAKE_AUTONOMOUS', '0');
+    await invocation({
+      command: 'prepare',
+      pr: 13,
+      repo: 'o/r',
+      in_place: true,
+      watch: true,
+    }).execute(signal());
+    expect(confirmedWatch('session-a', 13)?.worktree).toBe(path.resolve(dir));
+    expect(await hasUnattendedFixGrant('session-a', dir, signal())).toBe(false);
+  });
+
+  it('does not mark a non-autonomous prepared watch autonomous in status or round-begin', async () => {
+    vi.stubEnv('FAKE_IN_PLACE', '1');
+    vi.stubEnv('FAKE_AUTONOMOUS', '0');
+    vi.stubEnv('FAKE_WORKTREE', dir);
+    writeWatchStateIn(fixture(), { inPlace: true, worktreePath: dir }, dir);
+    writeWatchAnchorIn(fixture());
+    await invocation({
+      command: 'prepare',
+      pr: 12,
+      repo: 'o/r',
+      in_place: true,
+    }).execute(signal());
+    const prepared = confirmedWatch('session-a', 12)!;
+    expect(prepared.autonomous).toBeUndefined();
+
+    vi.stubEnv(
+      'FAKE_STATUS',
+      JSON.stringify({
+        watches: [
+          {
+            pr: 12,
+            repo: 'o/r',
+            preparedAt: prepared.preparedAt,
+            worktreePath: dir,
+            thisSession: true,
+            ended: null,
+          },
+        ],
+      }),
+    );
+    const statusRes = await invocation({ command: 'status', pr: 12 }).execute(
+      signal(),
+    );
+    const parsedStatus = JSON.parse(String(statusRes.llmContent)) as {
+      watches: Array<{ preparedHere: boolean; autonomous: boolean }>;
+    };
+    expect(parsedStatus.watches[0]?.preparedHere).toBe(true);
+    expect(parsedStatus.watches[0]?.autonomous).toBe(false);
+
+    vi.stubEnv(
+      'FAKE_ROUND_BEGIN',
+      JSON.stringify({
+        pr: 12,
+        repo: 'o/r',
+        action: 'fix',
+        watch: {
+          preparedAt: prepared.preparedAt,
+          worktreePath: dir,
+        },
+      }),
+    );
+    const rbRes = await invocation({
+      command: 'round-begin',
+      pr: 12,
+    }).execute(signal());
+    const parsedRb = JSON.parse(String(rbRes.llmContent)) as {
+      preparedHere: boolean;
+      autonomous: boolean;
+    };
+    expect(parsedRb.preparedHere).toBe(true);
+    expect(parsedRb.autonomous).toBe(false);
   });
 
   it('annotates status and round-begin with autonomous from verified ConfirmedWatch', async () => {

@@ -55,7 +55,13 @@ import {
   type AutofixPrState,
 } from './state.js';
 import { assertNoFixInFlight, clearAbandonedFix } from './fix.js';
-import { checkoutHoldsWork, isAncestor, networkGit } from './worktree.js';
+import {
+  checkoutHoldsWork,
+  isAncestor,
+  networkGit,
+  untrustedSubmodules,
+  worktreeCheckouts,
+} from './worktree.js';
 import { AutofixPrRefusal } from './refusal.js';
 import {
   resolveAutoWorkspace,
@@ -458,36 +464,6 @@ function localCopy(
 }
 
 /**
- * Paths of this clone's worktrees that have `branch` checked out: the copies
- * the user may be working in, or null when git cannot list them.
- */
-function worktreeCheckouts(branch: string): string[] | null {
-  // `-z` keeps a path git would otherwise C-quote, which `git -C` then
-  // cannot open. Git before 2.36 has no `-z`; the line form still answers,
-  // and a path it quotes reads as unknown rather than as no work.
-  const z = gitOpt('worktree', 'list', '--porcelain', '-z');
-  if (z !== null) return parseWorktrees(z.split('\0'), branch);
-  const plain = gitOpt('worktree', 'list', '--porcelain');
-  return plain === null ? null : parseWorktrees(plain.split('\n'), branch);
-}
-
-/** `git worktree list --porcelain` records, split into fields. */
-function parseWorktrees(fields: string[], branch: string): string[] {
-  const paths: string[] = [];
-  let worktree: string | null = null;
-  for (const field of fields) {
-    if (field === '') {
-      worktree = null;
-    } else if (field.startsWith('worktree ')) {
-      worktree = field.slice('worktree '.length);
-    } else if (worktree !== null && field === `branch refs/heads/${branch}`) {
-      paths.push(worktree);
-    }
-  }
-  return paths;
-}
-
-/**
  * The clone's remote for the PR's repository and the target its head is
  * pushed to, from `git remote -v` — never from a state file, which the code
  * a round runs can reach.
@@ -530,7 +506,8 @@ export interface PrepareArgs {
   autoWorkspace?: boolean;
   /** With `--in-place` or `--auto-workspace`: consent to scheduled rounds (`--watch`). */
   watch?: boolean;
-  /** Record autonomous execution (`--autonomous`; requires `authorCanPush === true`). */
+  /** Tri-state (`--autonomous` / `--no-autonomous`): `true` records, `false`
+   * clears, `undefined` keeps a resumed watch's flag; requires `authorCanPush === true`. */
   autonomous?: boolean;
 }
 
@@ -545,11 +522,22 @@ interface PrefetchedPrepareContext {
 }
 
 function assertAutonomousAllowed(args: PrepareArgs, canPush: boolean): void {
-  if (args.autonomous && !canPush) {
+  if (args.autonomous === true && !canPush) {
     throw new Error(
       `--autonomous requires a PR author who can push to ${args.repo}; external PR #${args.pr} cannot run autonomously.`,
     );
   }
+}
+
+function wantsAutonomous(
+  args: PrepareArgs,
+  canPush: boolean,
+  current?: Pick<AutofixPrState, 'autonomous'> | null,
+): boolean {
+  if (!canPush) return false;
+  if (args.autonomous === true) return true;
+  if (args.autonomous === false) return false;
+  return current?.autonomous === true;
 }
 
 function resolutionReportExtra(
@@ -715,6 +703,10 @@ function runInPlacePrepare(
       `refusing to prepare PR #${prNumber} in ${checkout}: ${redirected} is a symlink.`,
     );
   }
+  const submoduleDefect = untrustedSubmodules(checkout, repoRoot());
+  if (submoduleDefect !== null) {
+    throw new Error(`--in-place refused for ${checkout}: ${submoduleDefect}.`);
+  }
   assertWatchFilesNotTracked(checkout, prNumber);
 
   const alreadyWatched = (where: string) =>
@@ -823,6 +815,7 @@ function runInPlacePrepare(
       'fetch',
       '--quiet',
       '--no-recurse-submodules',
+      '--no-write-fetch-head',
       remote,
       `+refs/pull/${prNumber}/head:${paths.headRef}`,
     ]);
@@ -854,7 +847,7 @@ function runInPlacePrepare(
         ...(args.watch || current.inPlaceWatch || current.watch
           ? { inPlaceWatch: true as const }
           : {}),
-        ...(canPush && (args.autonomous || current.autonomous === true)
+        ...(wantsAutonomous(args, canPush, current)
           ? { autonomous: true as const }
           : {}),
       };
@@ -913,6 +906,7 @@ function runInPlacePrepare(
       'fetch',
       '--quiet',
       '--no-recurse-submodules',
+      '--no-write-fetch-head',
       remote,
       `+refs/pull/${prNumber}/head:${paths.headRef}`,
     ]);
@@ -971,7 +965,9 @@ function runInPlacePrepare(
       worktreePath: checkout,
       inPlace: true,
       ...(args.watch ? { inPlaceWatch: true as const } : {}),
-      ...(args.autonomous && canPush ? { autonomous: true as const } : {}),
+      ...(wantsAutonomous(args, canPush, null)
+        ? { autonomous: true as const }
+        : {}),
       viewer,
       prAuthor: pr.author?.login ?? '',
       authorCanPush: canPush,
@@ -1193,7 +1189,7 @@ export function runPrepare(args: PrepareArgs): void {
           sessionId: currentSessionId(),
           authorCanPush: canPush,
           ...remotes,
-          ...(canPush && (args.autonomous || current.autonomous === true)
+          ...(wantsAutonomous(args, canPush, current)
             ? { autonomous: true as const }
             : {}),
         };
@@ -1320,6 +1316,7 @@ export function runPrepare(args: PrepareArgs): void {
       'fetch',
       '--quiet',
       '--no-recurse-submodules',
+      '--no-write-fetch-head',
       remote,
       `+refs/pull/${args.pr}/head:refs/heads/${paths.branch}`,
     ]);
@@ -1383,7 +1380,7 @@ export function runPrepare(args: PrepareArgs): void {
       baseRefName: pr.baseRefName,
       branch: paths.branch,
       worktreePath: paths.worktreePath,
-      ...(canPush && (args.autonomous || existing?.autonomous === true)
+      ...(wantsAutonomous(args, canPush, existing)
         ? { autonomous: true as const }
         : {}),
       viewer,
@@ -1488,7 +1485,7 @@ export const prepareCommand: CommandModule = {
         type: 'boolean',
         default: false,
         describe:
-          "Fix in the user's own checkout of the PR head branch: attended, foreground, nothing ever discarded (one round per start; --watch only records consent for scheduled rounds, which `schedule` creates)",
+          "Fix in the user's own checkout of the PR head branch: foreground, nothing ever discarded (attended unless prepared with --autonomous and authorCanPush is true; one round per start; --watch only records consent for scheduled rounds, which `schedule` creates)",
       })
       .option('auto-workspace', {
         type: 'boolean',
@@ -1504,13 +1501,13 @@ export const prepareCommand: CommandModule = {
       })
       .option('autonomous', {
         type: 'boolean',
-        default: false,
         describe:
-          'Record autonomous execution (skip start and per-round prompts; requires authorCanPush === true)',
+          'Record autonomous execution (skip start and per-round prompts; requires authorCanPush === true); --no-autonomous clears it on resume',
       }),
   handler: (argv) => {
     const host = (argv as { host?: string }).host;
     setGhHost(host);
+    const autonomousArg = argv['autonomous'];
     runPrepare({
       pr: Number(argv['pr']),
       repo: String(argv['repo']),
@@ -1519,7 +1516,8 @@ export const prepareCommand: CommandModule = {
       inPlace: Boolean(argv['inPlace']),
       autoWorkspace: Boolean(argv['autoWorkspace']),
       watch: Boolean(argv['watch']),
-      autonomous: Boolean(argv['autonomous']),
+      autonomous:
+        typeof autonomousArg === 'boolean' ? autonomousArg : undefined,
     });
   },
 };

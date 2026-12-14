@@ -586,7 +586,9 @@ describe('bundled autofix-pr skill', () => {
     expect(inPlace).toContain(
       'ask the user with `ask_user_question` before writing the brief, launching the fix agent, re-running CI, pushing, or replying',
     );
-    expect(inPlace).toContain('No background fix, no `unattended`.');
+    expect(inPlace).toContain(
+      'No background fix; a non-autonomous in-place watch never holds an `unattended` grant',
+    );
     expect(inPlace).toContain('`sync --discard` is never run');
     expect(inPlace).toContain(
       'prepare <pr> --repo <repo> --host <host> --in-place --take-over',
@@ -596,7 +598,7 @@ describe('bundled autofix-pr skill', () => {
     expect(resume).toContain(
       'adding `--in-place` when the watch has `inPlace` true',
     );
-    expect(resume).toContain('never for an `inPlace` watch');
+    expect(resume).toContain('never for a non-autonomous `inPlace` watch');
     // Step-3 take-over explicitly skips step 5's cancel cleanup.
     expect(body).toContain(
       "skipping step 5's question and cancel cleanup and running only its last paragraph",
@@ -882,6 +884,19 @@ describe('bundled autofix-pr skill', () => {
     );
     expect(body).toContain(
       'skip the start confirmation and skip the per-round `Fix it / Not now / Stop watching` `ask_user_question`',
+    );
+    // R1-4/R1-6: base prepare forwards --autonomous, take-over keeps
+    // --auto-workspace/--autonomous, and in-place grant rules are scoped to
+    // non-autonomous watches so an autonomous in-place watch can record
+    // explicit authorization.
+    const prepareLine =
+      body.split('\n').find((line) => line.startsWith('3. **Prepare:**')) ?? '';
+    expect(prepareLine).toContain('--autonomous');
+    expect(body).toContain(
+      'keeping `--in-place`, `--watch`, `--auto-workspace` and `--autonomous` when given',
+    );
+    expect(body).toContain(
+      'a non-autonomous in-place watch never holds an `unattended` grant',
     );
   });
 });

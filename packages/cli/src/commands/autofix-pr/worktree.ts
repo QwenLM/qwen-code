@@ -388,6 +388,40 @@ function canonical(path: string): string {
   }
 }
 
+/**
+ * Paths of this clone's worktrees that have `branch` checked out: the copies
+ * the user may be working in, or null when git cannot list them.
+ */
+export function worktreeCheckouts(
+  branch: string,
+  cwd?: string,
+): string[] | null {
+  const dirArgs = cwd === undefined ? [] : ['-C', cwd];
+  // `-z` keeps a path git would otherwise C-quote, which `git -C` then
+  // cannot open. Git before 2.36 has no `-z`; the line form still answers,
+  // and a path it quotes reads as unknown rather than as no work.
+  const z = gitOpt(...dirArgs, 'worktree', 'list', '--porcelain', '-z');
+  if (z !== null) return parseWorktrees(z.split('\0'), branch);
+  const plain = gitOpt(...dirArgs, 'worktree', 'list', '--porcelain');
+  return plain === null ? null : parseWorktrees(plain.split('\n'), branch);
+}
+
+/** `git worktree list --porcelain` records, split into fields. */
+function parseWorktrees(fields: string[], branch: string): string[] {
+  const paths: string[] = [];
+  let worktree: string | null = null;
+  for (const field of fields) {
+    if (field === '') {
+      worktree = null;
+    } else if (field.startsWith('worktree ')) {
+      worktree = field.slice('worktree '.length);
+    } else if (worktree !== null && field === `branch refs/heads/${branch}`) {
+      paths.push(worktree);
+    }
+  }
+  return paths;
+}
+
 /** A worktree of the clone `cwd` is in, other than `self` (the watch's own,
  * which may be gone), with `branch` checked out; or null. */
 export function branchHolder(

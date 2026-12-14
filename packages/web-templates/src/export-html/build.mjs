@@ -315,7 +315,17 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,144,143 and the merged build FAILED with exit 1 ("expected <= 2144143");
 // re-tracking to the measurement clears it. Both sides' ledger rows are kept.
 // FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_145_223;
+// Merging main 24aab3c1e4a1 (#20575) on top of d6c3fd66f0 measures 2,147,502
+// injected JS bytes on host Node 26.12.1 (component CSS 1,948,296), identically
+// to main's own CI run at 24aab3c1e4a1 on Node 22.23.4 (+2,279 JS over the
+// 2,145,223 row above). This branch's diff contains no web-shell or
+// web-templates source changes, so the whole rise is main's own. This re-track
+// is required, not fidelity: the 2,145,223 pin put the hard ceiling at
+// 2,146,936 and the merged build FAILED with exit 1 ("expected <= 2146936"),
+// while main's own CI hit the same failure at 24aab3c1e4a1. Re-tracking to the
+// measurement clears it. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713
+// margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_147_502;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

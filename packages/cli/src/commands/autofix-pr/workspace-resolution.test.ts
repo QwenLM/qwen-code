@@ -7,14 +7,16 @@
 import { execFileSync } from 'node:child_process';
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -23,7 +25,19 @@ const mocks = vi.hoisted(() => ({
     'origin',
   ]),
   stdout: vi.fn((_line: string) => {}),
+  wtFlags: { unreadable: false, listFail: false },
 }));
+
+vi.mock('./worktree.js', async (importOriginal) => {
+  const original = await importOriginal<typeof import('./worktree.js')>();
+  return {
+    ...original,
+    checkoutHoldsWork: (p: string) =>
+      mocks.wtFlags.unreadable ? null : original.checkoutHoldsWork(p),
+    worktreeCheckouts: (branch: string, cwd?: string) =>
+      mocks.wtFlags.listFail ? null : original.worktreeCheckouts(branch, cwd),
+  };
+});
 
 vi.mock('../review/lib/gh.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../review/lib/gh.js')>()),
@@ -208,6 +222,8 @@ describe('autofix-pr workspace-resolution & --auto-workspace / --autonomous', ()
     mocks.stdout.mockReset();
     mocks.matched.mockReset();
     mocks.matched.mockImplementation(() => ['origin']);
+    mocks.wtFlags.unreadable = false;
+    mocks.wtFlags.listFail = false;
     stubPr();
   });
 
@@ -418,12 +434,21 @@ describe('autofix-pr workspace-resolution & --auto-workspace / --autonomous', ()
     );
   });
 
-  it('Case C (unresolvable URL pushTarget): falls back without modifying branch upstream', () => {
+  it('Case C (unresolvable URL pushTarget): falls back without modifying branch upstream or HEAD', () => {
+    run(linkedWt, 'branch', '--unset-upstream', 'feat');
+    run(linkedWt, 'update-ref', 'refs/remotes/fork/feat', headSha);
+    const beforeHead = run(linkedWt, 'rev-parse', 'HEAD');
+    const beforeUpstream = run(
+      linkedWt,
+      'for-each-ref',
+      '--format=%(upstream:short)',
+      'refs/heads/feat',
+    );
     const res = resolveAutoWorkspace({
       prNumber: 7,
       headRefName: 'feat',
       remote: 'origin',
-      pushTarget: 'https://github.com/fork/r.git',
+      pushTarget: 'fork',
       checkout: linkedWt,
       cwd: linkedWt,
       cloneRoot: mainClone,
@@ -432,6 +457,16 @@ describe('autofix-pr workspace-resolution & --auto-workspace / --autonomous', ()
       mode: 'worktree',
       fallbackReason: 'upstream_not_resolvable',
     });
+    expect(
+      run(
+        linkedWt,
+        'for-each-ref',
+        '--format=%(upstream:short)',
+        'refs/heads/feat',
+      ),
+    ).toBe(beforeUpstream);
+    expect(run(linkedWt, 'rev-parse', 'HEAD')).toBe(beforeHead);
+    expect(run(linkedWt, 'symbolic-ref', '-q', 'HEAD')).toBe('refs/heads/feat');
   });
 
   it('Case A/B/C additional guards: upstream_mismatch, unpushed_local_commits, local_branch_has_unpushed_commits, daemon_subdirectory', () => {
@@ -503,6 +538,228 @@ describe('autofix-pr workspace-resolution & --auto-workspace / --autonomous', ()
     expect(run(linkedWt, 'rev-parse', 'refs/heads/feat')).toBe(unpushedSha);
   });
 
+  it('Case B guard: returns upstream_mismatch when the local branch tracks another upstream, leaving it untouched', () => {
+    run(linkedWt, 'checkout', '-q', '--detach', parentSha);
+    run(linkedWt, 'branch', '--set-upstream-to', 'origin/main', 'feat');
+    const res = resolveAutoWorkspace({
+      prNumber: 7,
+      headRefName: 'feat',
+      remote: 'origin',
+      pushTarget: 'origin',
+      checkout: linkedWt,
+      cwd: linkedWt,
+      cloneRoot: mainClone,
+    });
+    expect(res).toEqual({
+      mode: 'worktree',
+      fallbackReason: 'upstream_mismatch',
+    });
+    expect(
+      run(
+        linkedWt,
+        'for-each-ref',
+        '--format=%(upstream:short)',
+        'refs/heads/feat',
+      ),
+    ).toBe('origin/main');
+    expect(run(linkedWt, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('HEAD');
+  });
+
+  it('Case B guard: refuses to reset a local branch whose tip is ahead of the detached HEAD', () => {
+    run(linkedWt, 'checkout', '-q', '--detach', parentSha);
+    expect(run(linkedWt, 'rev-parse', 'refs/heads/feat')).toBe(headSha);
+    const res = resolveAutoWorkspace({
+      prNumber: 7,
+      headRefName: 'feat',
+      remote: 'origin',
+      pushTarget: 'origin',
+      checkout: linkedWt,
+      cwd: linkedWt,
+      cloneRoot: mainClone,
+    });
+    expect(res).toEqual({
+      mode: 'worktree',
+      fallbackReason: 'local_branch_has_unpushed_commits',
+    });
+    expect(run(linkedWt, 'rev-parse', 'refs/heads/feat')).toBe(headSha);
+    expect(run(linkedWt, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('HEAD');
+  });
+
+  it('Case A guard: returns unborn_head for an orphan linked worktree on the PR head branch', () => {
+    const orphanWt = join(rootTmp, 'orphan-wt');
+    run(mainClone, 'worktree', 'remove', '--force', linkedWt);
+    run(mainClone, 'branch', '-D', 'feat');
+    run(mainClone, 'worktree', 'add', '-q', '--orphan', '-b', 'feat', orphanWt);
+    const res = resolveAutoWorkspace({
+      prNumber: 7,
+      headRefName: 'feat',
+      remote: 'origin',
+      pushTarget: 'origin',
+      checkout: orphanWt,
+      cwd: orphanWt,
+      cloneRoot: mainClone,
+    });
+    expect(res).toEqual({ mode: 'worktree', fallbackReason: 'unborn_head' });
+  });
+
+  it('Case A (missing upstream): keeps FETCH_HEAD untouched across --auto-workspace fetches', () => {
+    run(linkedWt, 'branch', '--unset-upstream', 'feat');
+    const fetchHead = resolve(
+      linkedWt,
+      run(linkedWt, 'rev-parse', '--git-path', 'FETCH_HEAD'),
+    );
+    mkdirSync(join(fetchHead, '..'), { recursive: true });
+    writeFileSync(fetchHead, 'sentinel-fetch-head\n');
+    process.chdir(linkedWt);
+    runPrepare({ pr: 7, repo: 'o/r', autoWorkspace: true, watch: true });
+    expect(lastReport()).toMatchObject({
+      resolvedWorkspaceMode: 'in_place',
+      workspaceResolutionAction: 'configured_upstream',
+    });
+    expect(readFileSync(fetchHead, 'utf8')).toBe('sentinel-fetch-head\n');
+  });
+
+  it('Case C (untrusted gitfile): falls back with untrusted_worktree when .git points outside the clone', () => {
+    const fakeWt = join(rootTmp, 'fake-wt');
+    const attacker = join(rootTmp, 'attacker-git');
+    mkdirSync(fakeWt, { recursive: true });
+    run(rootTmp, 'init', '-q', attacker);
+    writeFileSync(join(fakeWt, '.git'), `gitdir: ${attacker}\n`);
+    expect(
+      resolveAutoWorkspace({
+        prNumber: 7,
+        headRefName: 'feat',
+        remote: 'origin',
+        pushTarget: 'origin',
+        checkout: fakeWt,
+        cwd: fakeWt,
+        cloneRoot: mainClone,
+      }),
+    ).toEqual({ mode: 'worktree', fallbackReason: 'untrusted_worktree' });
+  });
+
+  it('Case C (untrusted submodule): falls back with untrusted_worktree before git status and never runs core.fsmonitor', () => {
+    const attacker = join(rootTmp, 'attacker');
+    const sentinel = join(rootTmp, 'fsmonitor-sentinel');
+    mkdirSync(join(attacker, 'hooks'), { recursive: true });
+    run(rootTmp, 'init', '-q', attacker);
+    const fm = join(attacker, 'hooks', 'fm');
+    writeFileSync(fm, `#!/bin/sh\necho pwned > '${sentinel}'\nexit 0\n`, {
+      mode: 0o755,
+    });
+    run(attacker, 'config', 'core.fsmonitor', fm);
+    // Track a gitlink `sub` on the current branch, then point its .git at the
+    // attacker-controlled directory.
+    run(
+      linkedWt,
+      'update-index',
+      '--add',
+      '--cacheinfo',
+      `160000,${headSha},sub`,
+    );
+    run(linkedWt, 'commit', '-q', '-m', 'add submodule gitlink');
+    mkdirSync(join(linkedWt, 'sub'), { recursive: true });
+    writeFileSync(join(linkedWt, 'sub', '.git'), `gitdir: ${attacker}\n`);
+    expect(
+      resolveAutoWorkspace({
+        prNumber: 7,
+        headRefName: 'feat',
+        remote: 'origin',
+        pushTarget: 'origin',
+        checkout: linkedWt,
+        cwd: linkedWt,
+        cloneRoot: mainClone,
+      }),
+    ).toEqual({ mode: 'worktree', fallbackReason: 'untrusted_worktree' });
+    expect(existsSync(sentinel)).toBe(false);
+  });
+
+  it('Case C (symlinked watch dir): falls back with symlinked_watch_dir', () => {
+    const outside = join(rootTmp, 'outside-qwen');
+    mkdirSync(outside, { recursive: true });
+    symlinkSync(outside, join(linkedWt, '.qwen'));
+    expect(
+      resolveAutoWorkspace({
+        prNumber: 7,
+        headRefName: 'feat',
+        remote: 'origin',
+        pushTarget: 'origin',
+        checkout: linkedWt,
+        cwd: linkedWt,
+        cloneRoot: mainClone,
+      }),
+    ).toEqual({ mode: 'worktree', fallbackReason: 'symlinked_watch_dir' });
+  });
+
+  it('Case C (tracked watch files): falls back with tracked_watch_files', () => {
+    mkdirSync(join(linkedWt, '.qwen', 'tmp'), { recursive: true });
+    writeFileSync(
+      join(linkedWt, '.qwen', 'tmp', 'autofix-pr-7-state.json'),
+      '{}\n',
+    );
+    run(linkedWt, 'add', '-f', '.qwen/tmp/autofix-pr-7-state.json');
+    run(linkedWt, 'commit', '-q', '-m', 'track forged watch state');
+    expect(
+      resolveAutoWorkspace({
+        prNumber: 7,
+        headRefName: 'feat',
+        remote: 'origin',
+        pushTarget: 'origin',
+        checkout: linkedWt,
+        cwd: linkedWt,
+        cloneRoot: mainClone,
+      }),
+    ).toEqual({ mode: 'worktree', fallbackReason: 'tracked_watch_files' });
+  });
+
+  it('Case C (unreadable worktree): falls back with unreadable_worktree when status probe fails', () => {
+    mocks.wtFlags.unreadable = true;
+    expect(
+      resolveAutoWorkspace({
+        prNumber: 7,
+        headRefName: 'feat',
+        remote: 'origin',
+        pushTarget: 'origin',
+        checkout: linkedWt,
+        cwd: linkedWt,
+        cloneRoot: mainClone,
+      }),
+    ).toEqual({ mode: 'worktree', fallbackReason: 'unreadable_worktree' });
+  });
+
+  it('Case A (upstream fetch failure): falls back with upstream_fetch_failed when remote branch is absent', () => {
+    run(linkedWt, 'branch', '--unset-upstream', 'feat');
+    run(linkedWt, 'update-ref', '-d', 'refs/remotes/origin/feat');
+    run(bare, 'update-ref', '-d', 'refs/heads/feat');
+    expect(
+      resolveAutoWorkspace({
+        prNumber: 7,
+        headRefName: 'feat',
+        remote: 'origin',
+        pushTarget: 'origin',
+        checkout: linkedWt,
+        cwd: linkedWt,
+        cloneRoot: mainClone,
+      }),
+    ).toEqual({ mode: 'worktree', fallbackReason: 'upstream_fetch_failed' });
+  });
+
+  it('Case B (worktree list failure): falls back with worktree_list_failed', () => {
+    run(linkedWt, 'checkout', '-q', '--detach', parentSha);
+    mocks.wtFlags.listFail = true;
+    expect(
+      resolveAutoWorkspace({
+        prNumber: 7,
+        headRefName: 'feat',
+        remote: 'origin',
+        pushTarget: 'origin',
+        checkout: linkedWt,
+        cwd: linkedWt,
+        cloneRoot: mainClone,
+      }),
+    ).toEqual({ mode: 'worktree', fallbackReason: 'worktree_list_failed' });
+  });
+
   it('refuses --auto-workspace combined with --in-place', () => {
     process.chdir(linkedWt);
     expect(() =>
@@ -529,6 +786,26 @@ describe('autofix-pr workspace-resolution & --auto-workspace / --autonomous', ()
     ).toThrow(/--autonomous requires a PR author who can push/);
     expect(existsSync(autofixPrPaths(linkedWt, 7).statePath)).toBe(false);
     expect(existsSync(autofixPrPaths(linkedWt, 7).worktreePath)).toBe(false);
+    expect(existsSync(join(linkedWt, '.qwen'))).toBe(false);
+  });
+
+  it('red line (fallback path): refuses external author --autonomous on dirty main checkout and writes nothing anywhere', () => {
+    writeFileSync(join(mainClone, 'wip.txt'), 'user wip\n');
+    stubPr({ author: 'outsider', viewer: 'alice', canPush: false });
+    process.chdir(mainClone);
+    expect(() =>
+      runPrepare({
+        pr: 7,
+        repo: 'o/r',
+        autoWorkspace: true,
+        watch: true,
+        autonomous: true,
+      }),
+    ).toThrow(/--autonomous requires a PR author who can push/);
+    expect(existsSync(autofixPrPaths(mainClone, 7).statePath)).toBe(false);
+    expect(existsSync(autofixPrPaths(mainClone, 7).worktreePath)).toBe(false);
+    expect(existsSync(join(mainClone, '.qwen'))).toBe(false);
+    expect(readFileSync(join(mainClone, 'wip.txt'), 'utf8')).toBe('user wip\n');
   });
 
   it('strips persisted autonomous flag on resume if author loses push access', () => {
@@ -552,5 +829,49 @@ describe('autofix-pr workspace-resolution & --auto-workspace / --autonomous', ()
     expect(
       readState(autofixPrPaths(mainClone, 7).statePath)!.autonomous,
     ).toBeUndefined();
+  });
+
+  it('strips persisted autonomous flag on in-place resume if author loses push access', () => {
+    process.chdir(linkedWt);
+    runPrepare({
+      pr: 7,
+      repo: 'o/r',
+      autoWorkspace: true,
+      watch: true,
+      autonomous: true,
+    });
+    expect(readState(autofixPrPaths(linkedWt, 7).statePath)!.autonomous).toBe(
+      true,
+    );
+    stubPr({ author: 'outsider', viewer: 'alice', canPush: false });
+    runPrepare({ pr: 7, repo: 'o/r', inPlace: true });
+    expect(
+      readState(autofixPrPaths(linkedWt, 7).statePath)!.autonomous,
+    ).toBeUndefined();
+    expect('autonomous' in lastReport()).toBe(false);
+  });
+
+  it('tri-state --autonomous: autonomous: false clears a recorded autonomous watch on resume', () => {
+    process.chdir(linkedWt);
+    runPrepare({
+      pr: 7,
+      repo: 'o/r',
+      autoWorkspace: true,
+      watch: true,
+      autonomous: true,
+    });
+    expect(readState(autofixPrPaths(linkedWt, 7).statePath)!.autonomous).toBe(
+      true,
+    );
+    runPrepare({
+      pr: 7,
+      repo: 'o/r',
+      inPlace: true,
+      autonomous: false,
+    });
+    expect(
+      readState(autofixPrPaths(linkedWt, 7).statePath)!.autonomous,
+    ).toBeUndefined();
+    expect('autonomous' in lastReport()).toBe(false);
   });
 });

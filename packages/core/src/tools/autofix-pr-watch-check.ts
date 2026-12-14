@@ -1163,7 +1163,10 @@ export async function inspectConfirmedWatch(
       reason: `the watch of PR #${pr} was ended`,
     };
   }
-  if (state.autonomous !== Boolean(prepared.autonomous)) {
+  if (
+    options?.forUnattended &&
+    state.autonomous !== Boolean(prepared.autonomous)
+  ) {
     return {
       ok: false,
       reason: `the watch of PR #${pr} does not match the prepared autonomous mode`,

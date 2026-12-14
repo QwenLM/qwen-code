@@ -92,6 +92,27 @@ export function canonicalWorktreePath(p: string): string {
   }
 }
 
+/**
+ * Whether another watch this session confirmed shares `worktree` (two PRs'
+ * in-place watches in one checkout). An unattended grant carries one PR's
+ * authority, so a checkout shared with another watch falls back to asking.
+ */
+export function worktreeSharedWithOtherWatch(
+  sessionId: string,
+  pr: number,
+  worktree: string,
+): boolean {
+  const bySession = confirmed.get(sessionId);
+  if (!bySession) return false;
+  const own = canonicalWorktreePath(worktree);
+  for (const [otherPr, watch] of bySession) {
+    if (otherPr !== pr && canonicalWorktreePath(watch.worktree) === own) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function recordConfirmedWatch(
   sessionId: string,
   watch: ConfirmedWatch,
@@ -351,6 +372,9 @@ export async function hasUnattendedFixGrant(
 ): Promise<boolean> {
   const grant = grants.get(sessionId)?.get(canonicalWorktreePath(workingDir));
   if (!grant) return false;
+  if (worktreeSharedWithOtherWatch(sessionId, grant.pr, grant.worktree)) {
+    return false;
+  }
   let allowed = false;
   try {
     allowed = await grant.check(signal);
@@ -366,7 +390,11 @@ export function unattendedFixGranted(
   sessionId: string,
   worktree: string,
 ): boolean {
-  return grants.get(sessionId)?.has(canonicalWorktreePath(worktree)) === true;
+  const grant = grants.get(sessionId)?.get(canonicalWorktreePath(worktree));
+  return (
+    grant !== undefined &&
+    !worktreeSharedWithOtherWatch(sessionId, grant.pr, grant.worktree)
+  );
 }
 
 // The Configs of agents a grant runs in YOLO mode: an agent one of them

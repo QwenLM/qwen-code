@@ -24,6 +24,7 @@ import {
   buildAutofixPrStartCommand,
   parseAutofixPrUrl,
   registerAutofixPrSessionStartRoutes,
+  SlidingStartDedupeStore,
 } from './autofix-pr-session-start.js';
 
 const SESSION_A = '11111111-1111-4111-8111-111111111111';
@@ -77,13 +78,21 @@ function makeRuntime(opts: {
 
 function makeApp(
   runtimes: WorkspaceRuntime[],
-  extra: { dedupeWindowMs?: number; now?: () => number } = {},
+  extra: {
+    dedupeWindowMs?: number;
+    now?: () => number;
+    dedupeStore?: SlidingStartDedupeStore;
+  } = {},
 ) {
   const app = express();
   app.use(express.json());
   const registry = createWorkspaceRegistry(runtimes);
   const archiveCoordinator = new SessionArchiveCoordinator();
-  const mutate = (): RequestHandler => (_req, _res, next) => next();
+  const mutateCalls: Array<{ strict?: boolean } | undefined> = [];
+  const mutate = (opts?: { strict?: boolean }): RequestHandler => {
+    mutateCalls.push(opts);
+    return (_req, _res, next) => next();
+  };
   registerAutofixPrSessionStartRoutes(app, {
     workspaceRegistry: registry,
     archiveCoordinator,
@@ -91,7 +100,16 @@ function makeApp(
     sendBridgeError,
     ...extra,
   });
-  return { app, registry, archiveCoordinator };
+  return { app, registry, archiveCoordinator, mutateCalls };
+}
+
+function sentPromptTexts(sendPrompt: ReturnType<typeof vi.fn>): string[] {
+  return sendPrompt.mock.calls.map((call) => {
+    const req = call[1] as {
+      prompt?: Array<{ type?: string; text?: string }>;
+    };
+    return (req.prompt ?? []).map((part) => part.text ?? '').join('');
+  });
 }
 
 describe('autofix-pr session start helpers', () => {
@@ -160,7 +178,8 @@ describe('POST /workspaces/:workspace/sessions/:sessionId/autofix-pr/start & /se
       trusted: true,
       liveSessionIds: [SESSION_B],
     });
-    const { app } = makeApp([primary.runtime, secondary.runtime]);
+    const { app, mutateCalls } = makeApp([primary.runtime, secondary.runtime]);
+    expect(mutateCalls).toEqual([{ strict: true }, { strict: true }]);
 
     const [res1, res2] = await Promise.all([
       request(app)
@@ -206,6 +225,32 @@ describe('POST /workspaces/:workspace/sessions/:sessionId/autofix-pr/start & /se
     // Both enqueued on secondary runtime; primary runtime was never touched.
     expect(secondary.sendPrompt).toHaveBeenCalledTimes(2);
     expect(primary.sendPrompt).not.toHaveBeenCalled();
+    // The exact commands handed to the session bridge (not just the response).
+    expect(sentPromptTexts(secondary.sendPrompt)).toEqual([
+      '/autofix-pr https://github.com/o/r/pull/101 --auto-workspace --watch --autonomous',
+      '/autofix-pr https://github.com/o/r/pull/102 --watch --audit-on-start -- focus on CI',
+    ]);
+  });
+
+  it('defaults omitted mode to auto and hands the exact --auto-workspace --watch command to sendPrompt', async () => {
+    const rt = makeRuntime({
+      workspaceId: 'ws-a',
+      workspaceCwd: '/repo/a',
+      primary: true,
+      trusted: true,
+      liveSessionIds: [SESSION_A],
+    });
+    const { app } = makeApp([rt.runtime]);
+    const res = await request(app)
+      .post(`/workspaces/ws-a/sessions/${SESSION_A}/autofix-pr/start`)
+      .send({ prUrl: 'https://github.com/o/r/pull/77' });
+    expect(res.status).toBe(200);
+    expect(res.body.command).toBe(
+      '/autofix-pr https://github.com/o/r/pull/77 --auto-workspace --watch',
+    );
+    expect(sentPromptTexts(rt.sendPrompt)).toEqual([
+      '/autofix-pr https://github.com/o/r/pull/77 --auto-workspace --watch',
+    ]);
   });
 
   it('deduplicates rapid duplicate clicks within sliding window and re-admits after window expires', async () => {
@@ -267,7 +312,9 @@ describe('POST /workspaces/:workspace/sessions/:sessionId/autofix-pr/start & /se
         return Promise.resolve({ stopReason: 'end_turn' as const });
       }) as AcpSessionBridge['sendPrompt'],
     });
-    const { app } = makeApp([rt.runtime]);
+    const store = new SlidingStartDedupeStore(10_000, () => 1_000);
+    const releaseSpy = vi.spyOn(store, 'releaseIfMatches');
+    const { app } = makeApp([rt.runtime], { dedupeStore: store });
 
     // First attempt fails with 503 queue full -> sliding window entry released.
     const failed = await request(app)
@@ -275,6 +322,8 @@ describe('POST /workspaces/:workspace/sessions/:sessionId/autofix-pr/start & /se
       .send({ prUrl: 'https://github.com/o/r/pull/70' });
     expect(failed.status).toBe(503);
     expect(failed.body.code).toBe('prompt_queue_full');
+    expect(releaseSpy).toHaveBeenCalledTimes(1);
+    expect(releaseSpy.mock.calls[0]?.[0]).toContain('/pull/70');
 
     // Immediate retry succeeds instead of being stuck deduplicated.
     const retried = await request(app)
@@ -283,7 +332,7 @@ describe('POST /workspaces/:workspace/sessions/:sessionId/autofix-pr/start & /se
     expect(retried.status).toBe(200);
     expect(retried.body.deduplicated).toBeUndefined();
 
-    // Explicit Idempotency-Key deduplicates across requests.
+    // Explicit Idempotency-Key deduplicates across requests for the same payload.
     const h1 = await request(app)
       .post(`/sessions/${SESSION_A}/autofix-pr/start`)
       .set('Idempotency-Key', 'click-71-abc')
@@ -296,6 +345,22 @@ describe('POST /workspaces/:workspace/sessions/:sessionId/autofix-pr/start & /se
     expect(h2.status).toBe(200);
     expect(h2.body.deduplicated).toBe(true);
     expect(h2.body.promptId).toBe(h1.body.promptId);
+
+    // The same header value reused for a different PR is bound to its payload:
+    // it must not deduplicate against #71's receipt or echo #71's admission.
+    const h3 = await request(app)
+      .post(`/sessions/${SESSION_A}/autofix-pr/start`)
+      .set('Idempotency-Key', 'click-71-abc')
+      .send({ prUrl: 'https://github.com/o/r/pull/72' });
+    expect(h3.status).toBe(200);
+    expect(h3.body.deduplicated).toBeUndefined();
+    expect(h3.body.promptId).not.toBe(h1.body.promptId);
+    expect(h3.body.prUrl).toBe('https://github.com/o/r/pull/72');
+    expect(h3.body.command).toBe(
+      '/autofix-pr https://github.com/o/r/pull/72 --auto-workspace --watch',
+    );
+    // failed attempt (1) + retry (2) + h1 (3) + h3 (4); h2 deduplicated.
+    expect(rt.sendPrompt).toHaveBeenCalledTimes(4);
   });
 
   it('enforces strict zod schema, prNumber match, and workspace trust/ownership/generation boundaries without primary fallback', async () => {
@@ -423,6 +488,48 @@ describe('POST /workspaces/:workspace/sessions/:sessionId/autofix-pr/start & /se
     expect(res.status).toBe(400);
     expect(res.body.code).toBe('unsupported_action');
     expect(standalone.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it('returns 503 when another workspace runtime holding the same live session is draining', async () => {
+    const selected = makeRuntime({
+      workspaceId: 'ws-sel',
+      workspaceCwd: '/repo/sel',
+      primary: true,
+      trusted: true,
+      liveSessionIds: [SESSION_A],
+    });
+    const draining = makeRuntime({
+      workspaceId: 'ws-drain',
+      workspaceCwd: '/repo/drain',
+      primary: false,
+      trusted: true,
+      liveSessionIds: [SESSION_A],
+    });
+    const { app, registry } = makeApp([selected.runtime, draining.runtime]);
+    expect(registry.beginDrain(draining.runtime)).toBe(true);
+    const res = await request(app)
+      .post(`/workspaces/ws-sel/sessions/${SESSION_A}/autofix-pr/start`)
+      .send({ prUrl: 'https://github.com/o/r/pull/1' });
+    expect(res.status).toBe(503);
+    expect(res.body.code).toBe('workspace_runtime_unavailable');
+    expect(selected.sendPrompt).not.toHaveBeenCalled();
+    expect(draining.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it('enforces workspace trust on the unqualified live-session-owner route', async () => {
+    const untrustedPrimary = makeRuntime({
+      workspaceId: 'ws-primary',
+      workspaceCwd: '/repo/primary',
+      primary: true,
+      trusted: false,
+      liveSessionIds: [SESSION_B],
+    });
+    const { app } = makeApp([untrustedPrimary.runtime]);
+    const res = await request(app)
+      .post(`/sessions/${SESSION_B}/autofix-pr/start`)
+      .send({ prUrl: 'https://github.com/o/r/pull/1' });
+    expect(res.status).toBe(403);
+    expect(untrustedPrimary.sendPrompt).not.toHaveBeenCalled();
   });
 
   it('rejects ambiguous live session owner with 500 ambiguous_session_owner and invalid sessionId/headers with 400', async () => {

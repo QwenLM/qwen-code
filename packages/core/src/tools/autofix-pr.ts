@@ -58,6 +58,7 @@ import {
   recordWatchTask,
   revokeUnattendedFixes,
   unattendedFixGranted,
+  worktreeSharedWithOtherWatch,
   type BackgroundFix,
   type ConfirmedWatch,
 } from './autofix-pr-grants.js';
@@ -238,8 +239,16 @@ export function validateAutofixPrParams(
   for (const [key, value] of Object.entries(params)) {
     if (key === 'command' || key === 'pr' || value === undefined) continue;
     const option = key as OptionName;
-    // An option left at its default says nothing, whichever command it is.
-    if (value === false && BOOLEAN_OPTIONS.has(option)) continue;
+    // An option left at its default says nothing, whichever command it is —
+    // except `prepare`'s tri-state `autonomous`, where `false` clears a
+    // resumed watch's recorded autonomy.
+    if (
+      value === false &&
+      BOOLEAN_OPTIONS.has(option) &&
+      !(command === 'prepare' && option === 'autonomous')
+    ) {
+      continue;
+    }
     if (!allowed.includes(option)) {
       return allowed.length === 0
         ? `"${command}" takes no option but "pr"; got "${key}".`
@@ -353,7 +362,8 @@ export function autofixPrArgs(params: AutofixPrParams): string[] {
   flag('in-place', params.in_place);
   flag('auto-workspace', params.auto_workspace);
   flag('watch', params.watch);
-  flag('autonomous', params.autonomous);
+  if (params.autonomous === false) args.push('--no-autonomous');
+  else flag('autonomous', params.autonomous);
   flag('no-post', params.no_post);
   flag('discard', params.discard);
   flag('skip-push', params.skip_push);
@@ -736,6 +746,13 @@ export async function checkUnattendedWatch(
   if (!prepared.authorCanPush) {
     return {
       refused: `the author of PR #${pr} cannot push to the repository, so its code is never run unattended`,
+    };
+  }
+  if (
+    worktreeSharedWithOtherWatch(config.getSessionId(), pr, prepared.worktree)
+  ) {
+    return {
+      refused: `another watch of this session also runs in ${prepared.worktree}, so PR #${pr}'s fixes keep asking`,
     };
   }
   const inspected = await inspectConfirmedWatch(config, prepared, signal, {
@@ -1593,13 +1610,30 @@ class AutofixPrInvocation extends BaseToolInvocation<
     const preparedAt =
       typeof reported.preparedAt === 'string' ? reported.preparedAt : null;
     const nextAuthorCanPush = reported.authorCanPush === true;
-    const nextAutonomous = reported.autonomous === true && nextAuthorCanPush;
+    const nextWorktree = canonicalWorktreePath(reported.worktreePath);
+    const sameWatch =
+      before !== undefined &&
+      reported.tookOver !== true &&
+      before.repo.toLowerCase() === this.params.repo!.toLowerCase() &&
+      before.worktree === nextWorktree &&
+      before.inPlace === (reported.inPlace === true) &&
+      before.authorCanPush === nextAuthorCanPush;
+    // The authorization recorded when this session prepared the watch is the
+    // only evidence of autonomy: a resumed prepare echoes whatever the state
+    // file holds, and untrusted PR code can write that file. Explicit
+    // `autonomous: true` on this call re-authorizes; `false` clears it.
+    const nextAutonomous =
+      nextAuthorCanPush &&
+      reported.autonomous === true &&
+      this.params.autonomous !== false &&
+      (this.params.autonomous === true ||
+        (sameWatch && before?.autonomous === true));
     if (
       !before ||
       reported.tookOver === true ||
       before.preparedAt !== preparedAt ||
       before.repo.toLowerCase() !== this.params.repo!.toLowerCase() ||
-      before.worktree !== canonicalWorktreePath(reported.worktreePath) ||
+      before.worktree !== nextWorktree ||
       before.authorCanPush !== nextAuthorCanPush ||
       Boolean(before.autonomous) !== nextAutonomous
     ) {
@@ -1611,7 +1645,7 @@ class AutofixPrInvocation extends BaseToolInvocation<
       host: typeof reported.host === 'string' ? reported.host : null,
       targetDir: this.config.getTargetDir(),
       preparedAt,
-      worktree: canonicalWorktreePath(reported.worktreePath),
+      worktree: nextWorktree,
       inPlace: reported.inPlace === true,
       ...(nextAutonomous ? { autonomous: true } : {}),
       authorCanPush: nextAuthorCanPush,

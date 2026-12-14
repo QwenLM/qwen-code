@@ -30,6 +30,8 @@ import {
   isAncestor,
   networkGit,
   untrustedGitfile,
+  untrustedSubmodules,
+  worktreeCheckouts,
 } from './worktree.js';
 
 export type ResolvedWorkspaceMode = 'in_place' | 'worktree';
@@ -76,35 +78,6 @@ export interface ResolveAutoWorkspaceInput {
   cloneRoot?: string;
 }
 
-function parsePorcelainBranchHolders(
-  fields: string[],
-  branch: string,
-): string[] {
-  const holders: string[] = [];
-  let currentWorktree: string | null = null;
-  for (const field of fields) {
-    if (field === '') {
-      currentWorktree = null;
-    } else if (field.startsWith('worktree ')) {
-      currentWorktree = field.slice('worktree '.length);
-    } else if (
-      currentWorktree !== null &&
-      field === `branch refs/heads/${branch}`
-    ) {
-      holders.push(currentWorktree);
-    }
-  }
-  return holders;
-}
-
-function listBranchHolders(checkout: string, branch: string): string[] | null {
-  const z = gitOpt('-C', checkout, 'worktree', 'list', '--porcelain', '-z');
-  if (z !== null) return parsePorcelainBranchHolders(z.split('\0'), branch);
-  const plain = gitOpt('-C', checkout, 'worktree', 'list', '--porcelain');
-  if (plain === null) return null;
-  return parsePorcelainBranchHolders(plain.split('\n'), branch);
-}
-
 function fetchRemoteTrackingRef(
   checkout: string,
   pushTarget: string,
@@ -117,6 +90,7 @@ function fetchRemoteTrackingRef(
       'fetch',
       '--quiet',
       '--no-recurse-submodules',
+      '--no-write-fetch-head',
       pushTarget,
       `+refs/heads/${headRefName}:refs/remotes/${pushTarget}/${headRefName}`,
     ]);
@@ -159,6 +133,9 @@ export function resolveAutoWorkspace(
     return { mode: 'worktree', fallbackReason: 'main_checkout' };
   }
   if (untrustedGitfile(checkout, cloneRoot) !== null) {
+    return { mode: 'worktree', fallbackReason: 'untrusted_worktree' };
+  }
+  if (untrustedSubmodules(checkout, cloneRoot) !== null) {
     return { mode: 'worktree', fallbackReason: 'untrusted_worktree' };
   }
 
@@ -215,6 +192,16 @@ export function resolveAutoWorkspace(
     if (upstream !== null && upstream !== '' && upstream !== expectedUpstream) {
       return { mode: 'worktree', fallbackReason: 'upstream_mismatch' };
     }
+    const localSha = gitOpt(
+      '-C',
+      checkout,
+      'rev-parse',
+      '--verify',
+      'HEAD^{commit}',
+    );
+    if (!localSha) {
+      return { mode: 'worktree', fallbackReason: 'unborn_head' };
+    }
 
     networkGit([
       '-C',
@@ -222,6 +209,7 @@ export function resolveAutoWorkspace(
       'fetch',
       '--quiet',
       '--no-recurse-submodules',
+      '--no-write-fetch-head',
       input.remote,
       `+refs/pull/${input.prNumber}/head:${paths.headRef}`,
     ]);
@@ -236,7 +224,6 @@ export function resolveAutoWorkspace(
       'rev-parse',
       `${paths.headRef}^{commit}`,
     );
-    const localSha = git('-C', checkout, 'rev-parse', 'HEAD^{commit}');
     if (localSha !== headSha && !isAncestor(checkout, localSha, headSha)) {
       return { mode: 'worktree', fallbackReason: 'unpushed_local_commits' };
     }
@@ -282,7 +269,7 @@ export function resolveAutoWorkspace(
       return { mode: 'worktree', fallbackReason: 'unborn_head' };
     }
 
-    const holders = listBranchHolders(checkout, input.headRefName);
+    const holders = worktreeCheckouts(input.headRefName, checkout);
     if (holders === null) {
       return { mode: 'worktree', fallbackReason: 'worktree_list_failed' };
     }
@@ -293,12 +280,48 @@ export function resolveAutoWorkspace(
       };
     }
 
+    const existingBranchSha = gitOpt(
+      '-C',
+      checkout,
+      'rev-parse',
+      '--verify',
+      `${expectedRef}^{commit}`,
+    );
+    const existingUpstream =
+      existingBranchSha === null
+        ? null
+        : gitOpt(
+            '-C',
+            checkout,
+            'for-each-ref',
+            '--format=%(upstream:short)',
+            expectedRef,
+          );
+    if (
+      existingUpstream !== null &&
+      existingUpstream !== '' &&
+      existingUpstream !== expectedUpstream
+    ) {
+      return { mode: 'worktree', fallbackReason: 'upstream_mismatch' };
+    }
+    if (
+      existingBranchSha !== null &&
+      existingBranchSha !== localSha &&
+      !isAncestor(checkout, existingBranchSha, localSha)
+    ) {
+      return {
+        mode: 'worktree',
+        fallbackReason: 'local_branch_has_unpushed_commits',
+      };
+    }
+
     networkGit([
       '-C',
       checkout,
       'fetch',
       '--quiet',
       '--no-recurse-submodules',
+      '--no-write-fetch-head',
       input.remote,
       `+refs/pull/${input.prNumber}/head:${paths.headRef}`,
     ]);
@@ -315,24 +338,6 @@ export function resolveAutoWorkspace(
     );
     if (localSha !== headSha && !isAncestor(checkout, localSha, headSha)) {
       return { mode: 'worktree', fallbackReason: 'detached_head_diverged' };
-    }
-
-    const existingBranchSha = gitOpt(
-      '-C',
-      checkout,
-      'rev-parse',
-      '--verify',
-      `${expectedRef}^{commit}`,
-    );
-    if (
-      existingBranchSha !== null &&
-      existingBranchSha !== headSha &&
-      !isAncestor(checkout, existingBranchSha, headSha)
-    ) {
-      return {
-        mode: 'worktree',
-        fallbackReason: 'local_branch_has_unpushed_commits',
-      };
     }
 
     if (

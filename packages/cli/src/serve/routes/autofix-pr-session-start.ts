@@ -18,6 +18,7 @@ import {
   isValidSessionId,
   normalizeSessionIdForLookup,
 } from '@qwen-code/serve/support/config/session-id.js';
+import { HOSTNAME_RE } from '@qwen-code/serve/support/commands/review/lib/gh-hostname.js';
 import { z } from 'zod';
 import { MAX_INSTRUCTIONS_CHARS } from '../../commands/autofix-pr/state.js';
 import type { DaemonLogger } from '../daemon-logger.js';
@@ -59,7 +60,6 @@ const MAX_HEADER_IDEMPOTENCY_KEY_LENGTH =
 
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
-const HOSTNAME_RE = /^[A-Za-z0-9][A-Za-z0-9.-]*$/;
 const PR_PATH_RE =
   /^\/((?!-)[A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9]\d{0,14})(?:\/(?:files|commits|checks)?)?\/?$/;
 
@@ -176,7 +176,12 @@ interface DedupeEntry {
   expiresAt: number;
 }
 
-class SlidingStartDedupeStore {
+export interface StartDedupeStore {
+  acquire(fingerprint: string): { key: string; created: boolean };
+  releaseIfMatches(fingerprint: string, key: string): void;
+}
+
+export class SlidingStartDedupeStore implements StartDedupeStore {
   private readonly entries = new Map<string, DedupeEntry>();
 
   constructor(
@@ -231,6 +236,7 @@ export interface RegisterAutofixPrSessionStartRoutesDeps {
   promptDeadlineMs?: number;
   dedupeWindowMs?: number;
   now?: () => number;
+  dedupeStore?: StartDedupeStore;
 }
 
 function parseSessionIdParam(req: Request, res: Response): string | null {
@@ -265,7 +271,7 @@ function parseOptionalIdempotencyHeader(
     });
     return null;
   }
-  return `${HEADER_KEY_PREFIX}${raw.trim()}`;
+  return raw.trim();
 }
 
 function validateRequestPayload(
@@ -331,10 +337,12 @@ export function registerAutofixPrSessionStartRoutes(
     daemonLog,
     promptDeadlineMs,
   } = deps;
-  const dedupeStore = new SlidingStartDedupeStore(
-    deps.dedupeWindowMs ?? DEFAULT_AUTOFIX_PR_START_DEDUPE_WINDOW_MS,
-    deps.now ?? Date.now,
-  );
+  const dedupeStore =
+    deps.dedupeStore ??
+    new SlidingStartDedupeStore(
+      deps.dedupeWindowMs ?? DEFAULT_AUTOFIX_PR_START_DEDUPE_WINDOW_MS,
+      deps.now ?? Date.now,
+    );
 
   const admitStart = async (
     req: Request,
@@ -346,8 +354,8 @@ export function registerAutofixPrSessionStartRoutes(
     setDaemonTelemetryWorkspace(res, runtime.workspaceCwd);
     const clientId = parseClientIdHeader(req, res);
     if (clientId === null) return;
-    const headerIdempotencyKey = parseOptionalIdempotencyHeader(req, res);
-    if (headerIdempotencyKey === null) return;
+    const headerRaw = parseOptionalIdempotencyHeader(req, res);
+    if (headerRaw === null) return;
     const payload = validateRequestPayload(req, res);
     if (!payload) return;
 
@@ -365,6 +373,16 @@ export function registerAutofixPrSessionStartRoutes(
       runtime,
     );
     const fingerprint = `${runtime.workspaceId}\0${sessionId}\0${command}`;
+    // Bind the client key to this payload: the same header value reused for
+    // another PR must not hit the first admission's receipt and echo a
+    // command that was never enqueued.
+    const headerIdempotencyKey =
+      headerRaw === undefined
+        ? undefined
+        : `${HEADER_KEY_PREFIX}${crypto
+            .createHash('sha256')
+            .update(`${headerRaw}\0${fingerprint}`)
+            .digest('hex')}`;
 
     try {
       const admission = await archiveCoordinator.runSharedMany(
