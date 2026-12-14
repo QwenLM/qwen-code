@@ -58,7 +58,7 @@ describe('sessions command', () => {
     expect(options.key).toHaveProperty('help');
   });
 
-  it('should register the list, ps and controllers subcommands', () => {
+  it('should register the list, ps, controllers and compact subcommands', () => {
     const mockYargs = {
       command: vi.fn().mockReturnThis(),
       demandCommand: vi.fn().mockReturnThis(),
@@ -71,7 +71,7 @@ describe('sessions command', () => {
     }
     builder(mockYargs as unknown as Argv);
 
-    expect(mockYargs.command).toHaveBeenCalledTimes(3);
+    expect(mockYargs.command).toHaveBeenCalledTimes(4);
 
     const commandCalls = mockYargs.command.mock.calls;
     const commandNames = commandCalls.map((call) => call[0].command);
@@ -79,6 +79,7 @@ describe('sessions command', () => {
     expect(commandNames).toContain('list');
     expect(commandNames).toContain('ps');
     expect(commandNames).toContain('controllers');
+    expect(commandNames).toContain('compact [sessionId]');
 
     expect(mockYargs.demandCommand).toHaveBeenCalledWith(
       1,
