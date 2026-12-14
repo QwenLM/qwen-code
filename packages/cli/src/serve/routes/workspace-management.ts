@@ -56,6 +56,7 @@ import {
 } from '../managed-scratch-workspace.js';
 import {
   acquireWorkspaceSnapshotConsumerIntent,
+  markWorkspaceSnapshotConsumerHistoryUnavailable,
   withWorkspaceSnapshotConsumerMutation,
 } from '../workspace-runtime-storage.js';
 import {
@@ -1866,6 +1867,17 @@ export function registerWorkspaceManagementRoutes(
                 if (
                   !(err instanceof WorkspaceRegistrationStoreCommittedError)
                 ) {
+                  // This failure precedes directory recording. Once the
+                  // registration intent ends, primary-only history is not proof
+                  // that the candidate has no snapshot requiring preservation.
+                  markWorkspaceSnapshotConsumerHistoryUnavailable(
+                    workspaceRegistry,
+                  );
+                  try {
+                    await workspaceRegistrationStore!.recordSnapshotConsumerHistoryUnavailable();
+                  } catch {
+                    // The in-memory marker still keeps anchor release fail-closed.
+                  }
                   throw err;
                 }
                 persistedRecordAdded = true;

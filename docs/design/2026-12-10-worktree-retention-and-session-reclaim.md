@@ -991,3 +991,14 @@ snapshot formats:
     completeness. `false` still rejects the grant; `undefined` retains only the
     already-established non-Git/deleted-root quiet path. An available untrusted
     fallback is not evidence that a later grant can bypass this check.
+
+    **Initial persistence failure.** If the first registration persistence
+    attempt fails before recording any consumer directories and has not
+    committed, releasing its local intent must leave consumer history
+    fail-closed. The registration path marks the registry's history unavailable
+    and makes a best-effort persisted `complete:false` declaration. A failure
+    to write that declaration does not restore authority to unanchor: a
+    primary-only or missing directory list cannot disprove a candidate
+    workspace's snapshot consumer. Committed registrations retain their
+    existing completion path; no new completeness authority is inferred from
+    the error.
