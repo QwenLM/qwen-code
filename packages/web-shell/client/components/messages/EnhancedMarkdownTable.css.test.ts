@@ -67,17 +67,103 @@ describe('frozen table shadow direction', () => {
   });
 });
 
+describe('scroll-edge shadow contracts', () => {
+  it('declares the fullscreen square-corner reset after the RTL radius rules', () => {
+    // Both selectors are (0,2,0) in RTL fullscreen, so only source order can
+    // settle the tie; an earlier reset leaves an 11px notch on a square scroller.
+    const indexOfSelector = (selector: string): number => {
+      let found = -1;
+      let index = 0;
+      css.walkRules((rule) => {
+        if (rule.selectors.map(tidy).includes(selector)) found = index;
+        index += 1;
+      });
+      expect(found).toBeGreaterThanOrEqual(0);
+      return found;
+    };
+
+    const fullscreenStart = indexOfSelector(
+      '.fullscreenTable .scrollEdgeStart',
+    );
+    const rtlStart = indexOfSelector(":global([dir='rtl']) .scrollEdgeStart");
+    const rtlEnd = indexOfSelector(":global([dir='rtl']) .scrollEdgeEnd");
+    expect(fullscreenStart).toBeGreaterThan(rtlStart);
+    expect(fullscreenStart).toBeGreaterThan(rtlEnd);
+
+    // Non-fullscreen RTL keeps its rounded bottom corner.
+    expect(
+      declarations(":global([dir='rtl']) .scrollEdgeStart")[
+        'border-bottom-right-radius'
+      ],
+    ).toBe('11px');
+    expect(
+      declarations('.fullscreenTable .scrollEdgeStart')['border-radius'],
+    ).toBe('0');
+  });
+
+  it('never hides a focused search field when the narrow container collapses it', () => {
+    const hiding: string[] = [];
+    css.walkRules((rule) => {
+      const hidesField = rule.selectors.some((s) =>
+        tidy(s).endsWith('.tableSearchField'),
+      );
+      const setsDisplayNone = rule.nodes.some(
+        (n) => n.type === 'decl' && n.prop === 'display' && n.value === 'none',
+      );
+      if (hidesField && setsDisplayNone) hiding.push(tidy(rule.selector));
+    });
+    expect(hiding.length).toBeGreaterThan(0);
+    for (const selector of hiding) {
+      // Hiding must be gated on the field not holding focus, otherwise the
+      // browser drops focus to <body> mid-typing.
+      expect(selector).toContain(':has(.tableSearchField:focus-within)');
+    }
+  });
+
+  it('lets the clear-all pill shrink so the row summary keeps its width', () => {
+    // The base rule must be shrinkable; the narrow container query later
+    // switches it to an icon-only pill instead of starving the summary.
+    const pill = findRules(css, '.activeFiltersClearButton')[0];
+    expect(pill.get('flex-shrink')).toBe('1');
+    expect(pill.get('min-width')).toBe('0');
+    expect(
+      findRules(css, '.activeFiltersClearLabel')[0].get('text-overflow'),
+    ).toBe('ellipsis');
+    // `.summary` first appears in a shared `.summary, .selection` rule, so pick
+    // the standalone rule that actually carries the flex contract.
+    const summary = findRules(css, '.summary').find((m) =>
+      m.has('flex-shrink'),
+    )!;
+    expect(summary.get('flex-shrink')).toBe('0');
+  });
+});
+
 describe('EnhancedMarkdownTable CSS contracts', () => {
   it('uses a 12px shell radius with matching 11px inner chrome corners and theme variables', () => {
     const shellRules = findRules(css, '.tableShell');
-    expect(shellRules).toHaveLength(1);
-    const shell = shellRules[0]!;
+    expect(shellRules).toHaveLength(2);
+    const shell = shellRules.find((decls) =>
+      decls.has('--table-row-hover-bg'),
+    )!;
+    expect(shell).toBeDefined();
     expect(shell.get('border-radius')).toBe('12px');
     expect(shell.get('--table-row-hover-bg')).toContain('color-mix');
     expect(shell.get('--table-selected-border')).toBe(
       'var(--agent-blue-400, var(--agent-blue-500))',
     );
     expect(shell.get('--table-detail-bg')).toContain('color-mix');
+
+    // The rotated stage's portal root is a sibling of the shell, so it must
+    // declare the toolbar token itself or every var() read falls back.
+    const tokenScopes = shellRules.filter(
+      (decls) => decls.get('--toolbar-height') === '38px',
+    );
+    expect(tokenScopes).toHaveLength(1);
+    expect(
+      findRules(css, '.landscapePortalRoot').some(
+        (decls) => decls.get('--toolbar-height') === '38px',
+      ),
+    ).toBe(true);
 
     const toolbar = findRules(css, '.toolbar')[0]!;
     expect(toolbar.get('border-radius')).toBe('11px 11px 0 0');

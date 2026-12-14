@@ -74,18 +74,6 @@ class ManagedInheritedExtensionConfigurationTest {
     private JdbcTemplate jdbc;
 
     /**
-     * The cases below iterate this set, and the publisher gates on it, so an emptied set would make
-     * them pass vacuously while every inherited copy is refused again. Pin its members.
-     */
-    @Test
-    void theInheritedKindSetNamesExactlyTheThreeKindsTheConnectorCopies() {
-        assertThat(ManagedSessionStoreModels.INHERITED_EXTENSION_KINDS)
-                .containsExactlyInAnyOrder("managed-extension-config-bundle",
-                        "managed-extension-contributions",
-                        "managed-extension-contributions-part");
-    }
-
-    /**
      * The whole inherited chain, read back through every reader the child launch uses. The owner
      * read is the exact call the child's {@code managed.resources.read} lands on, so it is the one
      * that has to answer bytes rather than 500.

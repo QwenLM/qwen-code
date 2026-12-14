@@ -10,6 +10,8 @@ import {
   measureToolOutput,
   type ToolOutputProvenance,
 } from '../tools/tool-output-size.js';
+import { usageHistory } from '../telemetry/usage-history.js';
+import { recordChatCompressionFanout } from './chat-compression-record.js';
 import { logToolResultSize } from '../telemetry/loggers.js';
 import { ToolResultSizeEvent } from '../telemetry/types.js';
 import { createHash } from 'node:crypto';
@@ -25,7 +27,6 @@ import type {
   GenerateContentResponse,
   Content,
   GenerateContentConfig,
-  FunctionCall,
   SendMessageParameters,
   Part,
   Tool,
@@ -50,6 +51,8 @@ import {
   snapshotBoundRoute,
   type RequestOverrides,
 } from './bound-route.js';
+import { abortableProviderStream } from './abortable-provider-stream.js';
+import { syncFunctionCallsField } from './function-calls-field.js';
 import { movePromptContextAheadOfUserText } from './prompt-context-order.js';
 import {
   appendPermissionContext,
@@ -126,10 +129,6 @@ import {
   effectiveHistoryEnd,
 } from './turn-interruption.js';
 import { STRUCTURED_OUTPUT_REDACTED_ARGS } from '../tools/syntheticOutput.js';
-import {
-  getToolOutputRecovery,
-  setToolOutputRecovery,
-} from '../tools/tool-output-recovery.js';
 import type { StructuredError } from './turn.js';
 import {
   logContentRetry,
@@ -151,7 +150,6 @@ import {
 } from '../services/chatCompressionService.js';
 import { acquireSleepInhibitor } from '../services/sleepInhibitor.js';
 import {
-  getFunctionResponseParts,
   resolveCompactionTuning,
   resolveSlimmingConfig,
   slimCompactionInput,
@@ -240,9 +238,10 @@ import { InvalidStreamError } from './invalid-stream-error.js';
 import type { GoalTurnPermit } from '../goals/goal-protocol.js';
 import {
   markApiHistoryPrompt,
-  getApiHistoryPromptId,
   cloneApiHistory,
+  copyContentContainer,
 } from '../services/session-api-history.js';
+import { projectSessionReferenceHistory } from '../services/session-reference-context.js';
 import { isAgentEnvelopeContent } from '../agents/session-agents/envelope.js';
 import {
   clearApiHistoryDirectoryContext,
@@ -323,39 +322,6 @@ function hasVisibleNonToolCandidateParts(
       }),
     ),
   );
-}
-
-function syncFunctionCallsField(
-  response: GenerateContentResponse,
-  parts: readonly Part[],
-): void {
-  const functionCalls = parts
-    .map((part) => part.functionCall)
-    .filter((call): call is FunctionCall => Boolean(call));
-  const value = functionCalls.length > 0 ? functionCalls : undefined;
-
-  let owner: object | null = response;
-  let descriptor: PropertyDescriptor | undefined;
-  while (owner && !descriptor) {
-    descriptor = Object.getOwnPropertyDescriptor(owner, 'functionCalls');
-    owner = Object.getPrototypeOf(owner);
-  }
-
-  if (descriptor?.set) {
-    (
-      response as GenerateContentResponse & { functionCalls?: FunctionCall[] }
-    ).functionCalls = value;
-    return;
-  }
-
-  if (!descriptor || descriptor.writable || descriptor.get) {
-    Object.defineProperty(response, 'functionCalls', {
-      value,
-      writable: true,
-      configurable: true,
-      enumerable: true,
-    });
-  }
 }
 
 /**
@@ -1800,73 +1766,6 @@ function isDegradedPlaceholderTurn(content: Content): boolean {
   );
 }
 
-async function abortableProviderStream(
-  pending: Promise<AsyncGenerator<GenerateContentResponse>>,
-  signal?: AbortSignal,
-): Promise<AsyncGenerator<GenerateContentResponse>> {
-  if (!signal) return pending;
-
-  const wait = async <T>(operation: Promise<T>): Promise<T> => {
-    let onAbort!: () => void;
-    let abortImmediate: ReturnType<typeof setImmediate> | undefined;
-    const aborted = new Promise<never>((_resolve, reject) => {
-      onAbort = () => {
-        // Let a cooperative provider report its original error this turn.
-        abortImmediate = setImmediate(() => reject(signal.reason));
-      };
-      signal.addEventListener('abort', onAbort, { once: true });
-      if (signal.aborted) onAbort();
-    });
-    try {
-      const result = await Promise.race([operation, aborted]);
-      signal.throwIfAborted();
-      return result;
-    } finally {
-      signal.removeEventListener('abort', onAbort);
-      clearImmediate(abortImmediate);
-    }
-  };
-
-  let stream: AsyncGenerator<GenerateContentResponse>;
-  try {
-    stream = await wait(pending);
-  } catch (error) {
-    if (signal.aborted) {
-      void pending.then((late) => late.return(undefined)).catch(() => {});
-    }
-    throw error;
-  }
-
-  return (async function* () {
-    let finished = false;
-    try {
-      for (;;) {
-        let next: IteratorResult<GenerateContentResponse>;
-        try {
-          next = await wait(stream.next());
-        } catch (error) {
-          // Iterator failures already own their cleanup; preserve their error.
-          finished = !signal.aborted;
-          throw error;
-        }
-        if (next.done) {
-          finished = true;
-          return;
-        }
-        yield next.value;
-      }
-    } finally {
-      if (!finished) {
-        // A provider's return can queue behind the next() that ignored abort.
-        // Let the chat unwind and release its send lock without waiting for it.
-        const closing = Promise.resolve().then(() => stream.return(undefined));
-        if (signal.aborted) void closing.catch(() => {});
-        else await wait(closing);
-      }
-    }
-  })();
-}
-
 async function* rejectDegradedPlaceholderResponse(
   stream: AsyncGenerator<GenerateContentResponse>,
 ): AsyncGenerator<GenerateContentResponse> {
@@ -1997,31 +1896,6 @@ function appendCuratedContent(
   }
 
   curatedHistory.push(content);
-}
-
-function copyContentContainer(content: Content): Content {
-  return {
-    ...content,
-    ...(content.parts ? { parts: content.parts.map(copyPartContainer) } : {}),
-  };
-}
-
-function copyPartContainer(part: Part): Part {
-  const nested = getFunctionResponseParts(part);
-  const copy = nested
-    ? {
-        ...part,
-        functionResponse: {
-          ...part.functionResponse,
-          parts: nested.map((inner) => ({ ...inner })),
-        },
-      }
-    : { ...part };
-  const recovery = getToolOutputRecovery(part);
-  if (recovery) {
-    setToolOutputRecovery(copy, recovery);
-  }
-  return copy;
 }
 
 function stripThoughtPartsFromContent(content: Content): Content | null {
@@ -2720,23 +2594,12 @@ export class LlmChat {
   private async recordCompression(
     payload: ChatCompressionRecordPayload,
   ): Promise<void> {
-    if (this.compressionObserver) {
-      const compressedHistory = [
-        ...withoutCompactionTranscriptHint(payload.compressedHistory),
-      ];
-      const promptIds = compressedHistory.map(
-        (content) => getApiHistoryPromptId(content) ?? null,
-      );
-      await this.compressionObserver({
-        ...payload,
-        compressedHistory,
-        contextPrefixLength: getStartupContextLength(compressedHistory, {
-          includeCompressed: true,
-        }),
-        ...(promptIds.some(Boolean) ? { promptIds } : {}),
-      });
-    }
-    this.chatRecordingService?.recordChatCompression(payload);
+    await recordChatCompressionFanout(
+      payload,
+      this.compressionObserver,
+      this.chatRecordingService,
+      this.config,
+    );
   }
 
   setCompletedToolCallIds(toolCallIds: readonly string[] | undefined): void {
@@ -3519,6 +3382,7 @@ export class LlmChat {
       }),
     );
     this.setHistory(newHistory, this.completedToolCallIds);
+    usageHistory(this.config)?.mark('compression');
     this.lastPromptTokenCount = adjustedTokenCount;
     this.lastPromptTokenCountIsEstimated = true;
     this.lastCachedContentTokenCount = 0;
@@ -5665,6 +5529,7 @@ export class LlmChat {
                   (error as InvalidStreamError).type,
                   delayMs,
                   model,
+                  prompt_id,
                 ),
               );
               yield { type: StreamEventType.RETRY };
@@ -5810,6 +5675,7 @@ export class LlmChat {
                   error.type,
                   delayMs,
                   model,
+                  prompt_id,
                 ),
               );
               yield retryEvent;
@@ -6460,6 +6326,11 @@ export class LlmChat {
   ): Promise<AsyncGenerator<GenerateContentResponse>> {
     const generator =
       overrides?.contentGenerator ?? this.config.getContentGenerator();
+    requestContents = projectSessionReferenceHistory(
+      requestContents,
+      this.isForkedChat ? undefined : this.config,
+      prompt_id,
+    );
     // Bound to the `request.config` snapshot below: `request` is built once and
     // every retry re-sends it, so re-reading this per dispatch would let a
     // setter that fires during backoff relabel stale usage as current.

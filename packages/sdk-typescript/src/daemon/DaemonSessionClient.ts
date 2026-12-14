@@ -38,6 +38,7 @@ import type {
   DaemonSessionAttachmentReference,
   DaemonSessionTranscriptPage,
   DaemonSessionTranscriptPageOptions,
+  DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexPage,
   DaemonSessionTurnIndexPageOptions,
   DaemonSessionGenerationEvent,
@@ -1424,6 +1425,16 @@ export class DaemonSessionClient {
       ...opts,
       clientId: opts.clientId ?? this.clientId,
     });
+    return this.hydrateTranscriptPage(page);
+  }
+
+  /** Resolve image references only when a prefetched page is needed. */
+  async hydrateTranscriptPage(
+    page: DaemonSessionTranscriptPage,
+  ): Promise<DaemonSessionTranscriptPage> {
+    if (page.sessionId !== this.sessionId) {
+      throw new Error('Cannot hydrate a transcript page from another session');
+    }
     return {
       ...page,
       events: await Promise.all(
@@ -1439,6 +1450,16 @@ export class DaemonSessionClient {
       ...opts,
       clientId: opts.clientId ?? this.clientId,
     });
+  }
+
+  getTurnChapterTitle(
+    chapter: DaemonSessionTurnChapterTitleRequest,
+  ): Promise<{ title: string | null }> {
+    return this.client.getSessionTurnChapterTitle(
+      this.sessionId,
+      chapter,
+      this.clientId,
+    );
   }
 
   removePendingPrompt(
@@ -1493,6 +1514,17 @@ export class DaemonSessionClient {
               ? { reason: value.reason }
               : {}),
           };
+        }
+        // Web Shell uses the captured capability's identity to reject stale
+        // owners. An equivalent context refresh must not invalidate a click.
+        const current = this.session.generatedUi;
+        if (
+          generatedUi?.enabled === true &&
+          current?.version === 1 &&
+          current.enabled === true &&
+          current.reason === generatedUi.reason
+        ) {
+          return status;
         }
         this.updateGeneratedUi(generatedUi);
       }

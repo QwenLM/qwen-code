@@ -61,17 +61,60 @@ describe('DaemonClient voice helpers', () => {
     const qualified = client.workspaceById('secondary id');
     await client.workspaceVoice();
     await client.workspaceVoice('client-1', { refreshModels: true });
+    await client.workspaceVoice('client-1', { includeModels: false });
     await qualified.workspaceVoice();
     await qualified.workspaceVoice('client-2', { refreshModels: true });
+    await qualified.workspaceVoice('client-2', { includeModels: false });
     expect(calls.map(({ url }) => url)).toEqual([
       'http://daemon/workspace/voice',
       'http://daemon/workspace/voice?refreshModels=true',
+      'http://daemon/workspace/voice?includeModels=false',
       'http://daemon/workspaces/secondary%20id/voice',
       'http://daemon/workspaces/secondary%20id/voice?refreshModels=true',
+      'http://daemon/workspaces/secondary%20id/voice?includeModels=false',
     ]);
     expect(calls[1]?.headers['x-qwen-client-id']).toBe('client-1');
-    expect(calls[3]?.headers['x-qwen-client-id']).toBe('client-2');
+    expect(calls[4]?.headers['x-qwen-client-id']).toBe('client-2');
   });
+
+  it('rejects refreshModels=true combined with includeModels=false without issuing a request', async () => {
+    const { fetch, calls } = recordingFetch(() => jsonResponse(200, {}));
+    const acpTransport: DaemonTransport = {
+      type: 'acp-http',
+      supportsReplay: false,
+      connected: true,
+      fetch: vi.fn(async () => jsonResponse(200, {})),
+      subscribeEvents: vi.fn(() => emptyAsyncEvents()),
+      dispose: vi.fn(),
+    };
+    const client = new DaemonClient({
+      baseUrl: 'http://daemon',
+      fetch,
+      transport: acpTransport,
+    });
+    const qualified = client.workspaceById('secondary-id');
+
+    await expect(
+      client.workspaceVoice(undefined, {
+        refreshModels: true,
+        includeModels: false,
+      }),
+    ).rejects.toThrow(
+      '`refreshModels=true` cannot be combined with `includeModels=false`',
+    );
+    await expect(
+      qualified.workspaceVoice(undefined, {
+        refreshModels: true,
+        includeModels: false,
+      }),
+    ).rejects.toThrow(
+      '`refreshModels=true` cannot be combined with `includeModels=false`',
+    );
+
+    expect(calls).toHaveLength(0);
+    expect(acpTransport.fetch).not.toHaveBeenCalled();
+  });
+
   it('GETs workspace voice status', async () => {
     const body = {
       v: 1,

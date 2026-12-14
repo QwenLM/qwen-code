@@ -115,7 +115,7 @@ import {
   offsetAtGraphemeColumn,
   lineIndexAt,
   revealCaret,
-  touchLayoutFingerprint,
+  readTouchLayout,
 } from '../utils/touchCaret';
 import { cssUrlValue } from '../utils/cssUrlVar';
 import {
@@ -3795,6 +3795,46 @@ export function useComposerCore(
       onHistoryChanged: refreshSearchMatchesIfOpen,
     });
 
+  const keyboardLayoutRef = useRef<ReadonlyMap<string, string> | null>(null);
+  useEffect(() => {
+    let generation = 0;
+    const keyboard =
+      typeof navigator === 'undefined'
+        ? undefined
+        : (
+            navigator as Navigator & {
+              keyboard?: {
+                getLayoutMap?: () => Promise<ReadonlyMap<string, string>>;
+                addEventListener?: (
+                  type: 'layoutchange',
+                  listener: () => void,
+                ) => void;
+                removeEventListener?: (
+                  type: 'layoutchange',
+                  listener: () => void,
+                ) => void;
+              };
+            }
+          ).keyboard;
+    if (!keyboard?.getLayoutMap) return;
+    const refresh = () => {
+      const request = ++generation;
+      keyboardLayoutRef.current = null;
+      void keyboard.getLayoutMap?.().then(
+        (map) => {
+          if (generation === request) keyboardLayoutRef.current = map;
+        },
+        () => {},
+      );
+    };
+    keyboard.addEventListener?.('layoutchange', refresh);
+    refresh();
+    return () => {
+      generation++;
+      keyboard.removeEventListener?.('layoutchange', refresh);
+    };
+  }, []);
+
   const openHistorySearch = useCallback(() => {
     if (disabledRef.current) return;
     const view = viewRef.current;
@@ -6078,11 +6118,17 @@ export function useComposerCore(
       // At a wrap boundary the anchor is the line the last vertical move
       // landed on, not the line of the character after the caret.
       const caret = el.selectionDirection === 'backward' ? start : end;
+      const preFocusLayout = readTouchLayout(el);
       const anchor =
-        verticalLayoutKeyRef.current === touchLayoutFingerprint(el)
+        verticalLayoutKeyRef.current === preFocusLayout.fingerprint
           ? (verticalLineStartRef.current ?? caret)
           : caret;
-      const lineStarts = visualLineStartsAround(el, text, anchor);
+      const lineStarts = visualLineStartsAround(
+        el,
+        text,
+        anchor,
+        preFocusLayout,
+      );
       const currentIndex = lineIndexAt(lineStarts, anchor);
       const hasPrevRow = currentIndex > 0;
       const hasNextRow =
@@ -6184,12 +6230,14 @@ export function useComposerCore(
       // A soft-wrap clamp can equal the next line's start; lineIndexAt(target)
       // would then remember that next line instead of the actual destination.
       verticalLineStartRef.current = lineStarts[targetIndex];
-      verticalLayoutKeyRef.current = touchLayoutFingerprint(el);
+      verticalLayoutKeyRef.current = preFocusLayout.fingerprint;
       programmaticSelectionRef.current = [target, target];
+      const wasFocused = getShadowAwareActiveElement(el) === el;
       el.focus();
       el.setSelectionRange(target, target);
-      // Reveal after focus: focus-linked styles can change the layout.
-      revealCaret(el, text, target);
+      // Reveal after focus: focus-linked styles can change the layout when
+      // focusing an unfocused textarea.
+      revealCaret(el, text, target, wasFocused ? preFocusLayout : undefined);
     },
     [
       clearRestoredComposerTags,
@@ -6880,8 +6928,16 @@ export function useComposerCore(
       e.altKey &&
       !e.ctrlKey &&
       !e.metaKey &&
+      !e.shiftKey &&
       !shellModeRef.current &&
-      e.key.toLowerCase() === 'p'
+      // Resolve one character from the active OS layout, not from code OR key:
+      // the physical QWERTY-P position emits 'l' under Dvorak. When the API is
+      // unavailable or the current physical key has no mapping, only a plain P
+      // or the US Option+P spelling ('π', KeyP) is admitted; other characters
+      // at that physical position are not shortcuts.
+      (keyboardLayoutRef.current?.has(e.code)
+        ? keyboardLayoutRef.current.get(e.code) === 'p'
+        : e.key.toLowerCase() === 'p' || (e.code === 'KeyP' && e.key === 'π'))
     ) {
       const active = searchItems[searchActiveIndex];
       if (active) {
@@ -6893,7 +6949,11 @@ export function useComposerCore(
       !e.ctrlKey &&
       !e.metaKey &&
       !shellModeRef.current &&
-      (e.key === 'Delete' || e.key === 'Backspace')
+      // Apple keyboards report their "delete" key as Backspace, so honour it
+      // too — but only with an empty query. While the user is typing,
+      // Alt+Backspace stays the delete-word-backward editing gesture.
+      (e.key === 'Delete' ||
+        (e.key === 'Backspace' && searchQueryRef.current === ''))
     ) {
       const active = searchItems[searchActiveIndex];
       if (active) {
