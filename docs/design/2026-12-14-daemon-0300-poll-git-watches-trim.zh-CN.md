@@ -49,7 +49,7 @@
    - 扫描阶段在 `readdir(tmpPath)` **之前**先执行 `stat(tmpPath)`，确保记录的目录指纹（`ino:size:mtimeMs:ctimeMs`）与 `dirLatestMs = mtimeMs` 不会掩盖扫描期间的并发写入。
    - 缓存命中校验时先执行 `stat(tmpPath)`：
      - 目录不存在（`ENOENT`/`ENOTDIR`）或为普通文件且与 `TMP_DIR_ABSENT` 匹配时，单次 `stat` 即通过，零 `readdir`。
-     - 目录存在、指纹未变且已越过 2 秒 racy-mtime 窗口（`observedAtMs - dirLatestMs >= 2_000` 且 `now - dirLatestMs >= 2_000`）时，单次 `stat` 即通过，零 `readdir`、零 `getdents`、零文件名正则扫描与数组分配。
+     - 目录存在、指纹未变且已越过 2 秒 racy-mtime 窗口（`observedAtMs - dirLatestMs >= 2_000`）时，单次 `stat` 即通过，零 `readdir`、零 `getdents`、零文件名正则扫描与数组分配。签名相等与年龄守卫两项各自有独立提交测试钉住。
      - 目录指纹变化或处于 2 秒 racy 窗口内时，回退至 `observeTmpWatchNames(tmpPath)`：若 watch 文件名集合未变（无关临时文件写入），原地刷新 `dirSig`/`dirLatestMs`/`observedAtMs` 并保持缓存命中；若 watch 文件名集合变化则立即失效。
 2. **按克隆维度的单飞去重（single-flight）**：
    - 为并发缓存命中校验新增按缓存条目键控的 `WeakMap` 单飞合并（`inFlightCloneValidations`），与现有冷扫描单飞（`inFlightCloneScans`）及批量克隆分组合并协同工作。
@@ -66,6 +66,7 @@
 1. **关联 worktree Git 状态缓存（`worktree-git-cache.ts` + `workspace-git.ts`）**：
    - 将 `WORKTREE_GIT_CACHE_TTL_MS` 从 `2_000` 提升至 `10_000`，并为 `isBranchWorktreeCreationSupported` 单独引入 `WORKTREE_SUPPORT_CACHE_TTL_MS = 30_000`。
    - 抽离 `packages/cli/src/serve/routes/worktree-git-cache.ts`，使用全异步、`O_NOFOLLOW | O_NONBLOCK` 有界读取计算 git 元数据指纹，覆盖 `<gitDir>/HEAD`、`<gitDir>/index`、`<gitDir>/logs/HEAD`、`<commonDir>/packed-refs`、`<commonDir>/refs/stash`、当前分支 ref、经 git 配置 `branch.<name>.remote/merge` 解析出的 upstream 远程跟踪 ref，以及进行中操作标记（`MERGE_HEAD`、`REBASE_HEAD`、`CHERRY_PICK_HEAD`、`REVERT_HEAD`、`BISECT_LOG`）。
+   - 解析出的 upstream ref 路径按 `(commonDir, gitDir, headRef)` 并以两个 config 文件的 `statSigAsync` 签名为键做 memo，热命中不再重读或重解析 git 配置，每次轮询只保留 upstream ref 的 stat。配置解析对齐 Git：section 名大小写不敏感、subsection 大小写敏感、兼容旧式 `[branch.x]`、first `branch.<name>.merge` 生效、剥离未加引号的行内注释、支持 `remote = .` 本地 upstream 与 per-worktree `config.worktree`。
    - 在调用 `getGitWorkingTreeStatus(gitCwd)` **之前**采样指纹，防止探测期间的并发变更污染缓存。10 秒 TTL 窗口内一旦元数据指纹变化（包括后台 fetch 推进 upstream 远程跟踪 ref）立即失效；`wait=1` 始终强制跳过缓存。
    - 导出 `invalidateWorktreeGitCache(cwd)`，并在 `workspace-git-branches.ts` 全部 git 写操作路由（checkout、建分支、push、pull、commit）中与 `invalidateGitBranchesCache(cwd)` 同步调用。
 2. **`git-ignored.ts`（`POST /workspaces/:ws/git/check-ignore`）**：
@@ -110,6 +111,7 @@
 
 - **TS 文件体积门禁**：`session.ts`、`acpAgent.ts` 与 `session-control-plane.ts` 贴近 diff-scoped TS 文件体积门禁上限、余量极小。新增逻辑必须外提独立小模块（`worktree-git-cache.ts`、`generation-cancel.ts`），新增测试按主题拆分独立测试文件。
 - **关联 worktree 仅工作区未暂存编辑**：`WORKTREE_GIT_CACHE_TTL_MS` 由 2s 调整为 10s 后，仅修改工作区文件而不触碰 `.git/index` 或 `.git/HEAD` 的变更在非强制 `GET /workspaces/:ws/git` 下最多延迟 10s 可见；`wait=1` 及一切 git 元数据操作（`add`/`commit`/`checkout`/`stash`）保持立即可见。
+- **upstream 派生配置覆盖边界**：解析 upstream ref 路径时不展开 `include.path`，也不按自定义 `remote.<name>.fetch` refspec 映射，因此经由它们产生的后台 fetch 最多延迟同样的 10s TTL 上限；标准配置形态（引号与旧式 section、大小写变体 section 名、行内注释、`remote = .`、per-worktree `config.worktree`、first `merge` 生效）均有测试覆盖。
 - **跨版本混连兼容**：旧版 daemon 不广播 `limits.maxSessionLiveStateBatchWorkspaces`，Web Shell 自动按 20 分块并在收到 400 `invalid_session_live_state_batch_request` 时动态降级。
 
 ## 验证计划

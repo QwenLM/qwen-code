@@ -32,18 +32,9 @@ import { safeBody } from '../server/request-helpers.js';
 import { matchesIfNoneMatch } from '../server/if-none-match.js';
 import { applyReadHeaders } from './workspace-file-read.js';
 import {
-  invalidateWorktreeGitCache,
   registerWorktreeGitCache,
-  WORKTREE_GIT_CACHE_TTL_MS,
-  WORKTREE_SUPPORT_CACHE_TTL_MS,
   WorktreeGitCache,
 } from './worktree-git-cache.js';
-
-export {
-  invalidateWorktreeGitCache,
-  WORKTREE_GIT_CACHE_TTL_MS,
-  WORKTREE_SUPPORT_CACHE_TTL_MS,
-};
 
 function sendWorkspaceGitStatus(
   req: Request,

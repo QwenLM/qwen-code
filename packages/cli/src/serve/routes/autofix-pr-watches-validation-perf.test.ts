@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import {
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   statSync,
   utimesSync,
@@ -322,20 +323,59 @@ describe('autofix-pr watches validation optimizations', () => {
     expect(second.watches.map((w) => w.pr)).toEqual([7, 19]);
   });
 
+  it('invalidates via dirSig equality alone when contents change but directory mtime is backdated (age guard passes)', async () => {
+    const paths = autofixPrPaths(root, 7);
+    const tmpPath = dirname(paths.statePath);
+    mkdirSync(tmpPath, { recursive: true });
+    writeState(
+      paths.statePath,
+      watchState({ prNumber: 7, worktreePath: root }),
+    );
+    const oldTime = new Date(Date.now() - RACY_TMP_DIR_WINDOW_MS - 10_000);
+    utimesSync(tmpPath, oldTime, oldTime);
+
+    const first = await listAutofixPrWatches(root);
+    expect(first.watches.map((w) => w.pr)).toEqual([7]);
+
+    // Change directory contents, then backdate mtime to the same old value so
+    // both age guards pass; only the dirSig equality check forces readdir.
+    writeState(
+      join(tmpPath, 'autofix-pr-19-state.json'),
+      watchState({ prNumber: 19, branch: 'autofix-pr-19', worktreePath: root }),
+    );
+    utimesSync(tmpPath, oldTime, oldTime);
+
+    const second = await listAutofixPrWatches(root);
+    expect(second.watches.map((w) => w.pr)).toEqual([7, 19]);
+  });
+
   it('memoizes confirmed non-git workspaces without re-spawning git, and recovers immediately after git init', async () => {
     const plain = mkdtempSync(join(tmpdir(), 'autofix-non-git-cache-'));
     extraDirs.push(plain);
-    const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
-    const first = await listAutofixPrWatches(plain);
-    expect(first).toEqual({ v: 1, available: false, watches: [] });
-
-    // Second call must skip `git worktree list` completely (verified with empty PATH).
     const origPath = process.env['PATH'] ?? '';
-    process.env['PATH'] = '';
+    const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    const shimDir = mkdtempSync(join(tmpdir(), 'autofix-git-shim-'));
+    extraDirs.push(shimDir);
+    const logFile = join(shimDir, 'spawns.log');
+    writeFileSync(
+      join(shimDir, 'git'),
+      `#!/bin/sh\nprintf '%s\\n' "$*" >> "${logFile}"\nexec "${realGit}" "$@"\n`,
+      { mode: 0o755 },
+    );
+    process.env['PATH'] = `${shimDir}:${origPath}`;
+    const readSpawnCount = () =>
+      readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean).length;
     try {
+      const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+      const first = await listAutofixPrWatches(plain);
+      expect(first).toEqual({ v: 1, available: false, watches: [] });
+      const spawnsAfterFirst = readSpawnCount();
+      expect(spawnsAfterFirst).toBeGreaterThan(0);
+
       const second = await listAutofixPrWatches(plain);
       expect(second).toEqual({ v: 1, available: false, watches: [] });
       expect(parseSpy).not.toHaveBeenCalled();
+      expect(readSpawnCount()).toBe(spawnsAfterFirst);
     } finally {
       process.env['PATH'] = origPath;
     }

@@ -125,7 +125,7 @@ describe('worktree-git-cache metadata fingerprinting & invalidation', () => {
     expect(loads).toBe(5);
   });
 
-  it('invalidates registered caches on write routes and prevents stale in-flight write-back via epoch guard', async () => {
+  it('invalidateWorktreeGitCache invalidates registered caches and the epoch guard prevents stale in-flight write-back', async () => {
     const cache = new WorktreeGitCache();
     registerWorktreeGitCache(cache);
     let releaseSlow!: () => void;
@@ -219,6 +219,167 @@ describe('worktree-git-cache metadata fingerprinting & invalidation', () => {
       rmSync(other, { recursive: true, force: true });
       rmSync(bare, { recursive: true, force: true });
     }
+  });
+
+  it('memoizes the derived upstream path so warm hits do not re-read git config', async () => {
+    git(repo, 'config', 'branch.main.remote', 'origin');
+    git(repo, 'config', 'branch.main.merge', 'refs/heads/main');
+    const cache = new WorktreeGitCache();
+    let loads = 0;
+    const load = async () => ({
+      status: makeStatus(`memo-${++loads}`),
+      computedAt: Date.now(),
+    });
+    await cache.getStatus(repo, load);
+    expect(loads).toBe(1);
+
+    const openSpy = vi.spyOn(fs.promises, 'open');
+    await cache.getStatus(repo, load);
+    expect(loads).toBe(1);
+    const configOpens = openSpy.mock.calls.filter(([p]) => {
+      const s = String(p);
+      return s.endsWith('/config') || s.endsWith('config.worktree');
+    }).length;
+    expect(configOpens).toBe(0);
+  });
+
+  it('invalidates immediately when each git operation sentinel appears and disappears alone', async () => {
+    const cache = new WorktreeGitCache();
+    let loads = 0;
+    const load = async () => ({
+      status: makeStatus(`sentinel-${++loads}`),
+      computedAt: Date.now(),
+    });
+    await cache.getStatus(repo, load);
+    expect(loads).toBe(1);
+    const gitDir = git(repo, 'rev-parse', '--absolute-git-dir');
+    for (const sentinel of [
+      'MERGE_HEAD',
+      'REBASE_HEAD',
+      'CHERRY_PICK_HEAD',
+      'REVERT_HEAD',
+      'BISECT_LOG',
+    ]) {
+      const sentinelPath = join(gitDir, sentinel);
+      const before = loads;
+      writeFileSync(sentinelPath, `${'a'.repeat(40)}\n`);
+      await cache.getStatus(repo, load);
+      expect(loads).toBe(before + 1);
+      rmSync(sentinelPath, { force: true });
+      await cache.getStatus(repo, load);
+      expect(loads).toBe(before + 2);
+    }
+  });
+
+  it('keeps cached status for purely unstaged edits within the TTL and reloads after expiry', async () => {
+    const cache = new WorktreeGitCache();
+    let loads = 0;
+    const load = async () => ({
+      status: makeStatus(`ttl-${++loads}`),
+      computedAt: Date.now(),
+    });
+    const startedAt = Date.now();
+    await cache.getStatus(repo, load);
+    expect(loads).toBe(1);
+
+    // Purely unstaged working-tree edit: documented to stay cached until TTL.
+    writeFileSync(join(repo, 'a.txt'), 'unstaged edit\n');
+    const cached = await cache.getStatus(repo, load);
+    expect(loads).toBe(1);
+    expect(cached.status?.branch).toBe('ttl-1');
+
+    const nowSpy = vi
+      .spyOn(Date, 'now')
+      .mockReturnValue(startedAt + WORKTREE_GIT_CACHE_TTL_MS + 1);
+    try {
+      await cache.getStatus(repo, load);
+      expect(loads).toBe(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('derives the upstream ref from legacy [branch.x], case-variant headers, inline comments, and remote "."', async () => {
+    const headSha = git(repo, 'rev-parse', 'HEAD');
+    const nextSha = git(repo, 'commit-tree', `${headSha}^{tree}`, '-m', 'next');
+    const configPath = join(repo, '.git', 'config');
+    const runCase = async (
+      configText: string,
+      upstreamRef: string,
+      label: string,
+    ) => {
+      fs.writeFileSync(configPath, configText);
+      git(repo, 'update-ref', upstreamRef, headSha);
+      const cache = new WorktreeGitCache();
+      let loads = 0;
+      const load = async () => ({
+        status: makeStatus(`${label}-${++loads}`),
+        computedAt: Date.now(),
+      });
+      await cache.getStatus(repo, load);
+      expect(loads).toBe(1);
+      git(repo, 'update-ref', upstreamRef, nextSha);
+      await cache.getStatus(repo, load);
+      expect(loads).toBe(2);
+    };
+    const baseConfig = fs.readFileSync(configPath, 'utf8');
+
+    try {
+      const standard = `${baseConfig}\n[branch "main"]\n\tremote = origin\n\tmerge = refs/heads/main\n`;
+      await runCase(
+        standard.replace('[branch "main"]', '[branch.main]'),
+        'refs/remotes/origin/main',
+        'legacy',
+      );
+      await runCase(
+        standard.replace('[branch "main"]', '[Branch "main"]'),
+        'refs/remotes/origin/main',
+        'case',
+      );
+      await runCase(
+        standard.replace(
+          'remote = origin',
+          'remote = origin # trailing comment',
+        ),
+        'refs/remotes/origin/main',
+        'comment',
+      );
+      const localUpstream = `${baseConfig}\n[branch "main"]\n\tremote = .\n\tmerge = refs/heads/upstream-local\n`;
+      await runCase(localUpstream, 'refs/heads/upstream-local', 'dot-remote');
+      // First branch.<name>.merge wins, matching git's @{upstream}.
+      const octopus = `${baseConfig}\n[branch "main"]\n\tremote = origin\n\tmerge = refs/heads/other\n\tmerge = refs/heads/main\n`;
+      await runCase(octopus, 'refs/remotes/origin/other', 'first-merge');
+    } finally {
+      fs.writeFileSync(configPath, baseConfig);
+    }
+  });
+
+  it('derives the upstream ref from per-worktree config.worktree', async () => {
+    const gitDir = git(worktree, 'rev-parse', '--absolute-git-dir');
+    const headSha = git(worktree, 'rev-parse', 'HEAD');
+    const nextSha = git(
+      repo,
+      'commit-tree',
+      `${headSha}^{tree}`,
+      '-m',
+      'next-wt',
+    );
+    writeFileSync(
+      join(gitDir, 'config.worktree'),
+      '[branch "feature"]\n\tremote = origin\n\tmerge = refs/heads/feature\n',
+    );
+    git(repo, 'update-ref', 'refs/remotes/origin/feature', headSha);
+    const cache = new WorktreeGitCache();
+    let loads = 0;
+    const load = async () => ({
+      status: makeStatus(`wtconfig-${++loads}`),
+      computedAt: Date.now(),
+    });
+    await cache.getStatus(worktree, load);
+    expect(loads).toBe(1);
+    git(repo, 'update-ref', 'refs/remotes/origin/feature', nextSha);
+    await cache.getStatus(worktree, load);
+    expect(loads).toBe(2);
   });
 
   it('fails closed without caching when .git is a symlink', async () => {

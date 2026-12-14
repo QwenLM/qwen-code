@@ -26,8 +26,8 @@ import {
 import {
   registerWorkspaceGitRoutes,
   registerWorkspaceQualifiedGitRoutes,
-  WORKTREE_GIT_CACHE_TTL_MS,
 } from './workspace-git.js';
+import { WORKTREE_GIT_CACHE_TTL_MS } from './worktree-git-cache.js';
 
 vi.mock('@qwen-code/qwen-code-core/utils/gitDiff.js', () => ({
   getGitWorkingTreeStatus: vi.fn(),

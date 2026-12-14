@@ -33,6 +33,7 @@ export const WORKTREE_GIT_CACHE_MAX_ENTRIES = 64;
 
 const MAX_GIT_META_FILE_BYTES = 4096;
 const MAX_GIT_CONFIG_BYTES = 256 * 1024;
+const MAX_UPSTREAM_PATH_MEMO_ENTRIES = 64;
 const OPEN_NOFOLLOW_NONBLOCK_FLAGS =
   fs.constants.O_RDONLY |
   (fs.constants.O_NOFOLLOW ?? 0) |
@@ -174,12 +175,47 @@ function parseSafeHeadRef(headContent: string): string | null {
   return refName;
 }
 
-function unquoteGitConfigValue(raw: string): string {
-  const trimmed = raw.trim();
-  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
-    return trimmed.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+function parseGitConfigValue(raw: string): string {
+  let out = '';
+  let inQuotes = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (inQuotes) {
+      if (ch === '\\' && i + 1 < raw.length) {
+        out += raw[++i];
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        out += ch;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+      continue;
+    }
+    if (ch === '#' || ch === ';') break;
+    out += ch;
   }
-  return trimmed;
+  return out.trim();
+}
+
+function parseGitConfigSectionHeader(
+  header: string,
+): { section: string; subsection?: string } | null {
+  const quoted = /^([A-Za-z0-9-]+)[ \t]+"((?:[^"\\]|\\.)*)"$/.exec(header);
+  if (quoted) {
+    return {
+      section: quoted[1]!.toLowerCase(),
+      subsection: quoted[2]!.replace(/\\(.)/g, '$1'),
+    };
+  }
+  const legacy = /^([A-Za-z0-9-]+)\.(.+)$/.exec(header);
+  if (legacy) {
+    return { section: legacy[1]!.toLowerCase(), subsection: legacy[2]! };
+  }
+  const plain = /^([A-Za-z0-9-]+)$/.exec(header);
+  return plain ? { section: plain[1]!.toLowerCase() } : null;
 }
 
 function parseBranchUpstreamFromConfig(
@@ -189,8 +225,6 @@ function parseBranchUpstreamFromConfig(
   let inBranch = false;
   let remote: string | undefined;
   let merge: string | undefined;
-  const quotedSection = `branch "${branchName}"`;
-  const legacySection = `branch.${branchName}`;
   for (const rawLine of configText.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (line === '' || line.startsWith('#') || line.startsWith(';')) {
@@ -198,17 +232,21 @@ function parseBranchUpstreamFromConfig(
     }
     if (line.startsWith('[')) {
       const close = line.indexOf(']');
-      const section = line.slice(1, close === -1 ? undefined : close).trim();
-      inBranch = section === quotedSection || section === legacySection;
+      const header = line.slice(1, close === -1 ? undefined : close).trim();
+      const parsedHeader = parseGitConfigSectionHeader(header);
+      inBranch =
+        parsedHeader?.section === 'branch' &&
+        parsedHeader.subsection === branchName;
       continue;
     }
     if (!inBranch) continue;
     const eq = line.indexOf('=');
     if (eq === -1) continue;
     const key = line.slice(0, eq).trim().toLowerCase();
-    const value = unquoteGitConfigValue(line.slice(eq + 1));
+    const value = parseGitConfigValue(line.slice(eq + 1));
     if (key === 'remote') remote = value;
-    else if (key === 'merge') merge = value;
+    // Git resolves @{upstream} from the first branch.<name>.merge entry.
+    else if (key === 'merge' && merge === undefined) merge = value;
   }
   return remote || merge ? { remote, merge } : null;
 }
@@ -242,12 +280,69 @@ function deriveUpstreamRefPath(
     !refName.startsWith('refs/') ||
     refName.includes('..') ||
     refName.includes('\0') ||
-    refName.includes('\\') ||
     path.isAbsolute(refName)
   ) {
     return null;
   }
   return path.join(commonDir, refName);
+}
+
+interface UpstreamPathMemoEntry {
+  configSig: string;
+  upstreamRefPath: string | null;
+}
+
+const upstreamPathMemo = new Map<string, UpstreamPathMemoEntry>();
+
+async function readConfigSignature(
+  configPaths: readonly string[],
+): Promise<string | null> {
+  try {
+    const sigs = await Promise.all(
+      configPaths.map((configPath) => statSigAsync(configPath, false)),
+    );
+    return sigs.join('|');
+  } catch {
+    return null;
+  }
+}
+
+async function resolveUpstreamRefPath(
+  commonDir: string,
+  gitDir: string,
+  headRef: string | null,
+): Promise<string | null> {
+  const commonConfigPath = path.join(commonDir, 'config');
+  const worktreeConfigPath = path.join(gitDir, 'config.worktree');
+  const configSig = await readConfigSignature([
+    commonConfigPath,
+    worktreeConfigPath,
+  ]);
+  const memoKey = `${commonDir}\0${gitDir}\0${headRef ?? ''}`;
+  if (configSig !== null) {
+    const memo = upstreamPathMemo.get(memoKey);
+    if (memo && memo.configSig === configSig) {
+      touchLru(upstreamPathMemo, memoKey, memo);
+      return memo.upstreamRefPath;
+    }
+  }
+  const [commonConfig, worktreeConfig] = await Promise.all([
+    readBoundedTextFile(commonConfigPath, MAX_GIT_CONFIG_BYTES),
+    readBoundedTextFile(worktreeConfigPath, MAX_GIT_CONFIG_BYTES),
+  ]);
+  const upstreamRefPath = deriveUpstreamRefPath(commonDir, headRef, [
+    commonConfig,
+    worktreeConfig,
+  ]);
+  if (configSig !== null) {
+    setBoundedLru(
+      upstreamPathMemo,
+      memoKey,
+      { configSig, upstreamRefPath },
+      MAX_UPSTREAM_PATH_MEMO_ENTRIES,
+    );
+  }
+  return upstreamRefPath;
 }
 
 export async function readWorktreeGitMetaFingerprint(
@@ -264,17 +359,11 @@ export async function readWorktreeGitMetaFingerprint(
     return { kind: 'unreadable' };
   }
   const headRef = parseSafeHeadRef(headContent);
-  const [commonConfig, worktreeConfig] = await Promise.all([
-    readBoundedTextFile(path.join(commonDir, 'config'), MAX_GIT_CONFIG_BYTES),
-    readBoundedTextFile(
-      path.join(gitDir, 'config.worktree'),
-      MAX_GIT_CONFIG_BYTES,
-    ),
-  ]);
-  const upstreamRefPath = deriveUpstreamRefPath(commonDir, headRef, [
-    commonConfig,
-    worktreeConfig,
-  ]);
+  const upstreamRefPath = await resolveUpstreamRefPath(
+    commonDir,
+    gitDir,
+    headRef,
+  );
   const pathsToStat = [
     headPath,
     path.join(gitDir, 'index'),

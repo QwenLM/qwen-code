@@ -202,13 +202,10 @@ async function probeTmpDirStat(tmpPath: string): Promise<TmpDirProbe> {
 
 function isSettledDirSig(
   observedAtMs: number,
-  nowMs: number,
   dirLatestMs: number | null,
 ): boolean {
   return (
-    dirLatestMs !== null &&
-    observedAtMs - dirLatestMs >= RACY_TMP_DIR_WINDOW_MS &&
-    nowMs - dirLatestMs >= RACY_TMP_DIR_WINDOW_MS
+    dirLatestMs !== null && observedAtMs - dirLatestMs >= RACY_TMP_DIR_WINDOW_MS
   );
 }
 
@@ -280,7 +277,6 @@ async function observeTmpWatchTarget(
 
 async function validateTmpWatchTarget(
   target: ObservedTmpWatchNames,
-  nowMs: number,
 ): Promise<boolean> {
   const probe = await probeTmpDirStat(target.path);
   if (probe.kind === 'absent') {
@@ -290,8 +286,7 @@ async function validateTmpWatchTarget(
     probe.kind === 'dir' &&
     target.names !== TMP_DIR_ABSENT &&
     probe.dirSig === target.dirSig &&
-    isSettledDirSig(target.observedAtMs, nowMs, target.dirLatestMs) &&
-    isSettledDirSig(target.observedAtMs, nowMs, probe.dirLatestMs)
+    isSettledDirSig(target.observedAtMs, target.dirLatestMs)
   ) {
     return true;
   }
@@ -302,7 +297,7 @@ async function validateTmpWatchTarget(
   if (probe.kind === 'dir') {
     target.dirSig = probe.dirSig;
     target.dirLatestMs = probe.dirLatestMs;
-    target.observedAtMs = nowMs;
+    target.observedAtMs = Date.now();
   }
   return true;
 }
@@ -402,14 +397,13 @@ async function validateCachedCloneEntry(
     return false;
   }
 
-  const nowMs = Date.now();
   let mismatched = false;
   const shouldStop = () => mismatched;
   await runWithConcurrency(
     entry.tmpWatchNames,
     WORKTREE_SCAN_CONCURRENCY,
     async (target) => {
-      if (!(await validateTmpWatchTarget(target, nowMs))) {
+      if (!(await validateTmpWatchTarget(target))) {
         mismatched = true;
       }
     },

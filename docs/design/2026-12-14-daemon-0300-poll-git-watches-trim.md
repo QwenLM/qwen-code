@@ -49,7 +49,7 @@ Strictly out of scope (owned by sibling slices):
    - Capture `stat(tmpPath)` **before** `readdir(tmpPath)` during scans so the stored directory signature (`ino:size:mtimeMs:ctimeMs`) and `dirLatestMs = mtimeMs` cannot mask a concurrent mid-scan write.
    - On cache hits, `stat(tmpPath)` runs first:
      - Absent directory (`ENOENT`/`ENOTDIR`) or regular file matching `TMP_DIR_ABSENT` succeeds in one `stat` with zero `readdir`.
-     - Existing directory whose signature is unchanged **and** outside the 2-second racy-mtime window (`observedAtMs - dirLatestMs >= 2_000` and `now - dirLatestMs >= 2_000`) succeeds in one `stat` with zero `readdir`, zero `getdents`, and zero filename regex allocations.
+     - Existing directory whose signature is unchanged **and** outside the 2-second racy-mtime window (`observedAtMs - dirLatestMs >= 2_000`) succeeds in one `stat` with zero `readdir`, zero `getdents`, and zero filename regex allocations. The signature-equality and age-guard terms are each pinned by their own committed test.
      - Changed signature or fresh directory within the racy window falls back to `observeTmpWatchNames(tmpPath)`: unchanged watch names (unrelated scratch churn) update `dirSig`/`dirLatestMs`/`observedAtMs` in place and keep the cache hit; changed watch names invalidate immediately.
 2. **Per-`commonDir` single-flight coalescing**:
    - Coalesce concurrent cache validations (`inFlightCloneValidations`, keyed per cached entry via `WeakMap`) alongside existing cold-scan coalescing (`inFlightCloneScans`) and batch clone-group deduplication.
@@ -66,6 +66,7 @@ Strictly out of scope (owned by sibling slices):
 1. **Linked-worktree Git status cache (`worktree-git-cache.ts` + `workspace-git.ts`)**:
    - Raise `WORKTREE_GIT_CACHE_TTL_MS` from `2_000` to `10_000` and introduce `WORKTREE_SUPPORT_CACHE_TTL_MS = 30_000` for `isBranchWorktreeCreationSupported`.
    - Extract `packages/cli/src/serve/routes/worktree-git-cache.ts` to compute an async, `O_NOFOLLOW | O_NONBLOCK`, bounded git metadata fingerprint covering `<gitDir>/HEAD`, `<gitDir>/index`, `<gitDir>/logs/HEAD`, `<commonDir>/packed-refs`, `<commonDir>/refs/stash`, the current branch ref, its upstream remote-tracking ref (resolved from `branch.<name>.remote/merge` in the git config), and in-progress operation markers (`MERGE_HEAD`, `REBASE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `BISECT_LOG`).
+   - The derived upstream ref path is memoized per `(commonDir, gitDir, headRef)` keyed by the two config files' `statSigAsync` signatures, so warm hits do not re-read or re-parse git config; only the upstream ref stat stays in the per-poll stat set. Config parsing follows Git on case-insensitive section names with case-sensitive subsections, legacy `[branch.x]`, first `branch.<name>.merge` wins, unquoted inline comment stripping, `remote = .` local upstreams, and per-worktree `config.worktree`.
    - Capture the fingerprint **before** calling `getGitWorkingTreeStatus(gitCwd)` so mid-flight git mutations cannot poison the cache. Any metadata fingerprint mismatch (including a background fetch advancing the upstream remote-tracking ref) invalidates immediately within the 10s TTL window; `wait=1` always bypasses cache.
    - Expose `invalidateWorktreeGitCache(cwd)` and invoke it alongside `invalidateGitBranchesCache(cwd)` from git write routes in `workspace-git-branches.ts` (checkout, create branch, push, pull, commit).
 2. **`git-ignored.ts` (`POST /workspaces/:ws/git/check-ignore`)**:
@@ -111,6 +112,7 @@ Strictly out of scope (owned by sibling slices):
 
 - **TS file-size guard**: `session.ts`, `acpAgent.ts`, and `session-control-plane.ts` sit near the diff-scoped TS file-size guard ceiling with tight headroom. New logic must live in dedicated small modules (`worktree-git-cache.ts`, `generation-cancel.ts`) and new tests in topic-split test files.
 - **Unstaged file edits in linked worktrees**: Raising `WORKTREE_GIT_CACHE_TTL_MS` from 2s to 10s means purely unstaged file edits (which do not touch `.git/index` or `.git/HEAD`) may take up to 10s to reflect on unforced `GET /workspaces/:ws/git` reads; `wait=1` and git metadata changes (`add`/`commit`/`checkout`/`stash`) remain immediate.
+- **Upstream derivation config coverage**: `include.path` includes and custom `remote.<name>.fetch` refspecs are not resolved when deriving the upstream ref path, so a background fetch routed through them can lag up to the same 10s TTL ceiling; the standard config shapes (quoted and legacy sections, case-variant section names, inline comments, `remote = .`, per-worktree config, first `merge` wins) are covered by tests.
 - **Mixed-version daemon/Web Shell deployments**: Older daemons do not advertise `limits.maxSessionLiveStateBatchWorkspaces`, so Web Shell defaults to 20 and additionally downgrades on 400 `invalid_session_live_state_batch_request`.
 
 ## Validation Plan
