@@ -118,6 +118,11 @@ final class HarnessRequestChannel extends HttpClient {
             "/session/:id/files/history",
             "/session/:id/files/rewind")
             .stream().map(RouteTemplate::of).toList();
+    private static final String ATTR_ENQUEUE_MS = "managed_agent.harness.exchange.enqueue_ms";
+    private static final String ATTR_QUEUE_WAIT_MS = "managed_agent.harness.exchange.queue_wait_ms";
+    private static final String ATTR_EXECUTION_MS = "managed_agent.harness.exchange.execution_ms";
+    private static final String ATTR_QUEUE_OUTCOME = "managed_agent.harness.exchange.queue_outcome";
+    private static final String ATTR_EXECUTION_OUTCOME = "managed_agent.harness.exchange.execution_outcome";
     private static final BooleanSupplier UNLEASED = () -> false;
     // The headers the Harness routes read; the holder supplies its own credential.
     private static final Set<String> HEADERS = Set.of("accept", "accept-encoding", "content-type",
@@ -302,7 +307,11 @@ final class HarnessRequestChannel extends HttpClient {
                 span.setAttribute("managed_agent.request_id", requestId);
                 long enqueuedAt = System.nanoTime();
                 long[] observedDeliveredAt = {-1L};
-                requests.enqueue(placement, requestId, exchange, timeout.toMillis());
+                try {
+                    requests.enqueue(placement, requestId, exchange, timeout.toMillis());
+                } finally {
+                    span.setAttribute(ATTR_ENQUEUE_MS, toMillis(System.nanoTime() - enqueuedAt));
+                }
                 queued.run();
                 Wait wait;
                 try {
@@ -311,13 +320,19 @@ final class HarnessRequestChannel extends HttpClient {
                 } catch (InterruptedException interrupted) {
                     long finishedAt = System.nanoTime();
                     if (observedDeliveredAt[0] >= 0) {
-                        metrics.recordHarnessExchangeQueueWait(canonicalRoute, "delivered",
-                                Math.max(0L, observedDeliveredAt[0] - enqueuedAt));
-                        metrics.recordHarnessExchangeExecution(canonicalRoute, "interrupted",
-                                Math.max(0L, finishedAt - observedDeliveredAt[0]));
+                        long queueWaitNanos = Math.max(0L, observedDeliveredAt[0] - enqueuedAt);
+                        long executionNanos = Math.max(0L, finishedAt - observedDeliveredAt[0]);
+                        metrics.recordHarnessExchangeQueueWait(canonicalRoute, "delivered", queueWaitNanos);
+                        metrics.recordHarnessExchangeExecution(canonicalRoute, "interrupted", executionNanos);
+                        span.setAttribute(ATTR_QUEUE_OUTCOME, "delivered");
+                        span.setAttribute(ATTR_QUEUE_WAIT_MS, toMillis(queueWaitNanos));
+                        span.setAttribute(ATTR_EXECUTION_OUTCOME, "interrupted");
+                        span.setAttribute(ATTR_EXECUTION_MS, toMillis(executionNanos));
                     } else {
-                        metrics.recordHarnessExchangeQueueWait(canonicalRoute, "interrupted",
-                                Math.max(0L, finishedAt - enqueuedAt));
+                        long queueWaitNanos = Math.max(0L, finishedAt - enqueuedAt);
+                        metrics.recordHarnessExchangeQueueWait(canonicalRoute, "interrupted", queueWaitNanos);
+                        span.setAttribute(ATTR_QUEUE_OUTCOME, "interrupted");
+                        span.setAttribute(ATTR_QUEUE_WAIT_MS, toMillis(queueWaitNanos));
                     }
                     span.setAttribute("managed_agent.outcome", "interrupted");
                     span.recordSafeError(interrupted);
@@ -325,8 +340,10 @@ final class HarnessRequestChannel extends HttpClient {
                 }
                 long finishedAt = System.nanoTime();
                 if (wait.document() != null) {
-                    metrics.recordHarnessExchangeQueueWait(canonicalRoute, "negotiated",
-                            Math.max(0L, finishedAt - enqueuedAt));
+                    long queueWaitNanos = Math.max(0L, finishedAt - enqueuedAt);
+                    metrics.recordHarnessExchangeQueueWait(canonicalRoute, "negotiated", queueWaitNanos);
+                    span.setAttribute(ATTR_QUEUE_OUTCOME, "negotiated");
+                    span.setAttribute(ATTR_QUEUE_WAIT_MS, toMillis(queueWaitNanos));
                     span.setAttribute("http.response.status_code", 200);
                     span.setAttribute("managed_agent.outcome", "negotiated");
                     return response(request, new HarnessRequestStore.Reply(200,
@@ -336,7 +353,7 @@ final class HarnessRequestChannel extends HttpClient {
                 if (wait.outcome().state() == HarnessRequestStore.State.ANSWERED) {
                     int status = wait.outcome().reply().status();
                     String execOutcome = status >= 500 ? "server_error" : (status >= 400 ? "client_error" : "ok");
-                    recordExchangeDurations(canonicalRoute, wait.outcome(), "delivered", execOutcome,
+                    recordExchangeDurations(span, canonicalRoute, wait.outcome(), "delivered", execOutcome,
                             enqueuedAt, observedDeliveredAt[0], finishedAt);
                     span.setAttribute("http.response.status_code", status);
                     span.setAttribute("managed_agent.outcome", execOutcome);
@@ -349,7 +366,7 @@ final class HarnessRequestChannel extends HttpClient {
                 }
                 if (!wait.timedOut() && !wait.outcome().delivered()) {
                     // A takeover expired it before any poll received it, so it never ran.
-                    recordExchangeDurations(canonicalRoute, wait.outcome(), "holder_changed", null,
+                    recordExchangeDurations(span, canonicalRoute, wait.outcome(), "holder_changed", null,
                             enqueuedAt, observedDeliveredAt[0], finishedAt);
                     span.setAttribute("managed_agent.outcome", "holder_changed");
                     var changed = changed();
@@ -360,13 +377,15 @@ final class HarnessRequestChannel extends HttpClient {
                         : (wait.timedOut() ? "timed_out" : "expired");
                 span.setAttribute("managed_agent.outcome", failOutcome);
                 if (wait.outcome() == GONE && observedDeliveredAt[0] < 0) {
-                    metrics.recordHarnessExchangeQueueWait(canonicalRoute, failOutcome,
-                            Math.max(0L, finishedAt - enqueuedAt));
+                    long queueWaitNanos = Math.max(0L, finishedAt - enqueuedAt);
+                    metrics.recordHarnessExchangeQueueWait(canonicalRoute, failOutcome, queueWaitNanos);
+                    span.setAttribute(ATTR_QUEUE_OUTCOME, failOutcome);
+                    span.setAttribute(ATTR_QUEUE_WAIT_MS, toMillis(queueWaitNanos));
                 } else if (wait.outcome().delivered()) {
-                    recordExchangeDurations(canonicalRoute, wait.outcome(), "delivered", failOutcome,
+                    recordExchangeDurations(span, canonicalRoute, wait.outcome(), "delivered", failOutcome,
                             enqueuedAt, observedDeliveredAt[0], finishedAt);
                 } else {
-                    recordExchangeDurations(canonicalRoute, wait.outcome(), failOutcome, null,
+                    recordExchangeDurations(span, canonicalRoute, wait.outcome(), failOutcome, null,
                             enqueuedAt, observedDeliveredAt[0], finishedAt);
                 }
                 var unknown = new HttpTimeoutException("The holder answered no reply; its outcome is unknown");
@@ -379,25 +398,41 @@ final class HarnessRequestChannel extends HttpClient {
         }
     }
 
-    private void recordExchangeDurations(String route, Outcome outcome, String queueOutcome,
-            String executionOutcome, long enqueuedAt, long observedDeliveredAt, long finishedAt) {
+    private void recordExchangeDurations(ManagedTracer.SpanHandle span, String route, Outcome outcome,
+            String queueOutcome, String executionOutcome, long enqueuedAt, long observedDeliveredAt, long finishedAt) {
+        span.setAttribute(ATTR_QUEUE_OUTCOME, queueOutcome);
         if (outcome.queueWaitMillis() != null) {
-            metrics.recordHarnessExchangeQueueWait(route, queueOutcome,
-                    TimeUnit.MILLISECONDS.toNanos(Math.max(0L, outcome.queueWaitMillis())));
+            long queueWaitMillis = Math.max(0L, outcome.queueWaitMillis());
+            metrics.recordHarnessExchangeQueueWait(route, queueOutcome, TimeUnit.MILLISECONDS.toNanos(queueWaitMillis));
+            span.setAttribute(ATTR_QUEUE_WAIT_MS, queueWaitMillis);
         } else if (observedDeliveredAt >= 0) {
-            metrics.recordHarnessExchangeQueueWait(route, queueOutcome,
-                    Math.max(0L, observedDeliveredAt - enqueuedAt));
+            long queueWaitNanos = Math.max(0L, observedDeliveredAt - enqueuedAt);
+            metrics.recordHarnessExchangeQueueWait(route, queueOutcome, queueWaitNanos);
+            span.setAttribute(ATTR_QUEUE_WAIT_MS, toMillis(queueWaitNanos));
         } else if (executionOutcome == null) {
-            metrics.recordHarnessExchangeQueueWait(route, queueOutcome,
-                    Math.max(0L, finishedAt - enqueuedAt));
+            long queueWaitNanos = Math.max(0L, finishedAt - enqueuedAt);
+            metrics.recordHarnessExchangeQueueWait(route, queueOutcome, queueWaitNanos);
+            span.setAttribute(ATTR_QUEUE_WAIT_MS, toMillis(queueWaitNanos));
         }
         if (executionOutcome != null) {
-            long executionNanos = outcome.executionMillis() != null
-                    ? TimeUnit.MILLISECONDS.toNanos(Math.max(0L, outcome.executionMillis()))
-                    : (observedDeliveredAt >= 0 ? Math.max(0L, finishedAt - observedDeliveredAt)
-                            : Math.max(0L, finishedAt - enqueuedAt));
-            metrics.recordHarnessExchangeExecution(route, executionOutcome, executionNanos);
+            span.setAttribute(ATTR_EXECUTION_OUTCOME, executionOutcome);
+            if (outcome.executionMillis() != null) {
+                long executionMillis = Math.max(0L, outcome.executionMillis());
+                metrics.recordHarnessExchangeExecution(route, executionOutcome,
+                        TimeUnit.MILLISECONDS.toNanos(executionMillis));
+                span.setAttribute(ATTR_EXECUTION_MS, executionMillis);
+            } else if (observedDeliveredAt >= 0) {
+                long executionNanos = Math.max(0L, finishedAt - observedDeliveredAt);
+                metrics.recordHarnessExchangeExecution(route, executionOutcome, executionNanos);
+                span.setAttribute(ATTR_EXECUTION_MS, toMillis(executionNanos));
+            } else {
+                metrics.recordHarnessExchangeExecution(route, executionOutcome, Math.max(0L, finishedAt - enqueuedAt));
+            }
         }
+    }
+
+    private static long toMillis(long nanos) {
+        return TimeUnit.NANOSECONDS.toMillis(Math.max(0L, nanos));
     }
 
     static List<String> routeTemplates() {

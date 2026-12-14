@@ -28,7 +28,7 @@ import {
   getSystemDefaultsPath,
   getSystemSettingsPath,
   SETTINGS_DIRECTORY_NAME,
-} from '../config/storage-paths-lite.js';
+} from '@qwen-code/settings/config/storage-paths-lite.js';
 import { getPathComparisonVariants } from '../config/path-comparison.js';
 import {
   buildTrustPrecedenceRules,
