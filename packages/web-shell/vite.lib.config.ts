@@ -308,6 +308,10 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/streaming-tail.transcript-stub.ts',
     ],
     [
+      './client/components/session-reading.ts',
+      './client/components/session-reading.transcript-stub.ts',
+    ],
+    [
       './client/components/messages/HookStatistics.tsx',
       './client/components/messages/HookStatistics.transcript-stub.tsx',
     ],
