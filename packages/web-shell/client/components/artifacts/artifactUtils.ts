@@ -154,6 +154,34 @@ export function isDelimitedTableFile(
   );
 }
 
+export function delimitedPreviewKind(
+  workspacePath?: string,
+  mimeType?: string,
+): 'delimited' | 'source' {
+  return isDelimitedTableFile(workspacePath, mimeType) ? 'delimited' : 'source';
+}
+
+export function isHtmlArtifact(artifact: DaemonSessionArtifact) {
+  const path = artifact.workspacePath?.toLowerCase() ?? '';
+  const mimeType = normalizeArtifactMimeType(artifact.mimeType);
+  return (
+    artifact.kind === 'html' ||
+    path.endsWith('.html') ||
+    path.endsWith('.htm') ||
+    mimeType === 'text/html'
+  );
+}
+
+export function isMarkdownArtifact(artifact: DaemonSessionArtifact) {
+  const path = artifact.workspacePath?.toLowerCase() ?? '';
+  const mimeType = normalizeArtifactMimeType(artifact.mimeType);
+  return (
+    path.endsWith('.md') ||
+    path.endsWith('.markdown') ||
+    mimeType === 'text/markdown'
+  );
+}
+
 export function isPdfArtifact(artifact: {
   kind?: string;
   workspacePath?: string;

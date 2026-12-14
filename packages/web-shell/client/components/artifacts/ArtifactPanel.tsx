@@ -104,6 +104,7 @@ import taskStyles from '../dialogs/ScheduledTasksDialog.module.css';
 import {
   artifactKindLabel,
   canPreviewWorkspaceArtifact,
+  delimitedPreviewKind,
   downloadWorkspaceFile,
   fileExtensionLabel,
   formatArtifactSize,
@@ -118,6 +119,8 @@ import {
   isDelimitedTableFile,
   isDocxFile,
   isExcelFile,
+  isHtmlArtifact,
+  isMarkdownArtifact,
   isPdfArtifact,
   isWebPreviewSnapshotArtifact,
   MAX_WORKSPACE_FILE_BLOB_BYTES,
@@ -3961,12 +3964,10 @@ export function ArtifactDetail({
               ? 'markdown'
               : imageMimeType
                 ? 'image'
-                : isDelimitedTableFile(
-                      artifact.workspacePath,
-                      artifact.mimeType,
-                    )
-                  ? 'delimited'
-                  : 'source'
+                : delimitedPreviewKind(
+                    artifact.workspacePath,
+                    artifact.mimeType,
+                  )
         }
       />
     );
@@ -4139,27 +4140,6 @@ function CodeReviewWorkspaceRequired() {
     <div className={styles.previewError} role="alert">
       {t('codeReview.workspaceRequired')}
     </div>
-  );
-}
-
-function isHtmlArtifact(artifact: DaemonSessionArtifact) {
-  const path = artifact.workspacePath?.toLowerCase() ?? '';
-  const mimeType = normalizeArtifactMimeType(artifact.mimeType);
-  return (
-    artifact.kind === 'html' ||
-    path.endsWith('.html') ||
-    path.endsWith('.htm') ||
-    mimeType === 'text/html'
-  );
-}
-
-function isMarkdownArtifact(artifact: DaemonSessionArtifact) {
-  const path = artifact.workspacePath?.toLowerCase() ?? '';
-  const mimeType = normalizeArtifactMimeType(artifact.mimeType);
-  return (
-    path.endsWith('.md') ||
-    path.endsWith('.markdown') ||
-    mimeType === 'text/markdown'
   );
 }
 
@@ -4614,9 +4594,7 @@ function WorkspaceFilePreview({
         ? 'markdown'
         : resolvedImageMimeType
           ? 'image'
-          : isDelimitedTableFile(workspacePath, previewMimeType)
-            ? 'delimited'
-            : 'source');
+          : delimitedPreviewKind(workspacePath, previewMimeType));
   if (resolvedPreviewKind === 'image' && resolvedImageMimeType) {
     return (
       <ImageArtifactPreview
