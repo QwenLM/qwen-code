@@ -235,11 +235,15 @@ test('multi-replica render with optional EventTransport injects server-only env 
     '--set',
     'eventTransport.wakeBootstrapLiteTopic=wake-prod',
     '--set',
+    'eventTransport.wakeBootstrapShards=32',
+    '--set',
     'eventTransport.wakeBootstrapGroup=wake-group-prod',
     '--set',
     'eventTransport.ownerGroup=owner-group-prod',
     '--set',
     'eventTransport.ownerReconcileInterval=2s',
+    '--set',
+    'eventTransport.producerRetryBufferCapacity=2048',
     '--set',
     'eventTransport.existingSecret=rmq-acl-secret',
   ];
@@ -288,6 +292,10 @@ test('multi-replica render with optional EventTransport injects server-only env 
     'wake-prod',
   );
   assert.equal(
+    serverEnv.QWEN_MANAGED_AGENT_EVENT_TRANSPORT_WAKE_BOOTSTRAP_SHARDS.value,
+    '32',
+  );
+  assert.equal(
     serverEnv.QWEN_MANAGED_AGENT_EVENT_TRANSPORT_WAKE_BOOTSTRAP_GROUP.value,
     'wake-group-prod',
   );
@@ -298,6 +306,11 @@ test('multi-replica render with optional EventTransport injects server-only env 
   assert.equal(
     serverEnv.QWEN_MANAGED_AGENT_EVENT_TRANSPORT_OWNER_RECONCILE_INTERVAL.value,
     '2s',
+  );
+  assert.equal(
+    serverEnv.QWEN_MANAGED_AGENT_EVENT_TRANSPORT_PRODUCER_RETRY_BUFFER_CAPACITY
+      .value,
+    '2048',
   );
   assert.deepEqual(
     serverEnv.QWEN_MANAGED_AGENT_EVENT_TRANSPORT_ACCESS_KEY.valueFrom,
@@ -486,9 +499,166 @@ test('fails closed on invalid EventTransport values', async () => {
       ],
       /Set eventTransport\.ownerGroup when eventTransport\.enabled is true/,
     ],
+    [
+      [
+        '--set',
+        'eventTransport.enabled=true',
+        '--set',
+        'eventTransport.endpoints=rmq-proxy:8081',
+        '--set',
+        'eventTransport.wakeBootstrapShards=0',
+      ],
+      /Set eventTransport\.wakeBootstrapShards to an integer between 1 and 256/,
+    ],
+    [
+      [
+        '--set',
+        'eventTransport.enabled=true',
+        '--set',
+        'eventTransport.endpoints=rmq-proxy:8081',
+        '--set',
+        'eventTransport.wakeBootstrapShards=257',
+      ],
+      /Set eventTransport\.wakeBootstrapShards to an integer between 1 and 256/,
+    ],
+    [
+      [
+        '--set',
+        'eventTransport.enabled=true',
+        '--set',
+        'eventTransport.endpoints=rmq-proxy:8081',
+        '--set',
+        'eventTransport.wakeBootstrapShards=1.5',
+      ],
+      /Set eventTransport\.wakeBootstrapShards to an integer between 1 and 256/,
+    ],
+    [
+      [
+        '--set',
+        'eventTransport.enabled=true',
+        '--set',
+        'eventTransport.endpoints=rmq-proxy:8081',
+        '--set-string',
+        'eventTransport.wakeBootstrapShards=16',
+      ],
+      /Set eventTransport\.wakeBootstrapShards to an integer between 1 and 256/,
+    ],
+    [
+      [
+        '--set',
+        'eventTransport.enabled=true',
+        '--set',
+        'eventTransport.endpoints=rmq-proxy:8081',
+        '--set',
+        'eventTransport.wakeBootstrapShards=null',
+      ],
+      /Set eventTransport\.wakeBootstrapShards to an integer between 1 and 256/,
+    ],
+    [
+      [
+        '--set',
+        'eventTransport.enabled=true',
+        '--set',
+        'eventTransport.endpoints=rmq-proxy:8081',
+        '--set',
+        'eventTransport.producerRetryBufferCapacity=-1',
+      ],
+      /Set eventTransport\.producerRetryBufferCapacity to an integer between 0 and 65536/,
+    ],
+    [
+      [
+        '--set',
+        'eventTransport.enabled=true',
+        '--set',
+        'eventTransport.endpoints=rmq-proxy:8081',
+        '--set',
+        'eventTransport.producerRetryBufferCapacity=65537',
+      ],
+      /Set eventTransport\.producerRetryBufferCapacity to an integer between 0 and 65536/,
+    ],
+    [
+      [
+        '--set',
+        'eventTransport.enabled=true',
+        '--set',
+        'eventTransport.endpoints=rmq-proxy:8081',
+        '--set',
+        'eventTransport.producerRetryBufferCapacity=1.5',
+      ],
+      /Set eventTransport\.producerRetryBufferCapacity to an integer between 0 and 65536/,
+    ],
+    [
+      [
+        '--set',
+        'eventTransport.enabled=true',
+        '--set',
+        'eventTransport.endpoints=rmq-proxy:8081',
+        '--set-string',
+        'eventTransport.producerRetryBufferCapacity=1024',
+      ],
+      /Set eventTransport\.producerRetryBufferCapacity to an integer between 0 and 65536/,
+    ],
+    [
+      [
+        '--set',
+        'eventTransport.enabled=true',
+        '--set',
+        'eventTransport.endpoints=rmq-proxy:8081',
+        '--set',
+        'eventTransport.producerRetryBufferCapacity=null',
+      ],
+      /Set eventTransport\.producerRetryBufferCapacity to an integer between 0 and 65536/,
+    ],
   ];
   for (const [args, pattern] of invalidCases) {
     await assert.rejects(render(args), pattern);
+  }
+});
+
+test('EventTransport integer bounds render exact string values including capacity 0 and shard limits', async () => {
+  const cases = [
+    [
+      [
+        '--set',
+        'eventTransport.enabled=true',
+        '--set',
+        'eventTransport.endpoints=rmq-proxy:8081',
+        '--set',
+        'eventTransport.producerRetryBufferCapacity=0',
+        '--set',
+        'eventTransport.wakeBootstrapShards=1',
+      ],
+      {
+        QWEN_MANAGED_AGENT_EVENT_TRANSPORT_PRODUCER_RETRY_BUFFER_CAPACITY: '0',
+        QWEN_MANAGED_AGENT_EVENT_TRANSPORT_WAKE_BOOTSTRAP_SHARDS: '1',
+      },
+    ],
+    [
+      [
+        '--set',
+        'eventTransport.enabled=true',
+        '--set',
+        'eventTransport.endpoints=rmq-proxy:8081',
+        '--set',
+        'eventTransport.producerRetryBufferCapacity=65536',
+        '--set',
+        'eventTransport.wakeBootstrapShards=256',
+      ],
+      {
+        QWEN_MANAGED_AGENT_EVENT_TRANSPORT_PRODUCER_RETRY_BUFFER_CAPACITY:
+          '65536',
+        QWEN_MANAGED_AGENT_EVENT_TRANSPORT_WAKE_BOOTSTRAP_SHARDS: '256',
+      },
+    ],
+  ];
+  for (const [args, expected] of cases) {
+    const objects = await render(args);
+    const [server] = find(objects, 'Deployment', 'fixture').spec.template.spec
+      .containers;
+    const serverEnv = env(server);
+    for (const [key, value] of Object.entries(expected)) {
+      assert.equal(serverEnv[key].value, value, key);
+    }
   }
 });
 

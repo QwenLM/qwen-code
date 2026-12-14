@@ -13,6 +13,8 @@
 // to English for zh-TW instead of carrying a second full Chinese catalog.
 
 import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
+import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages.js';
+import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
 
 type MessageValue =
   | string
@@ -225,6 +227,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.refresh': '重新整理',
   'managed.empty': '暫無託管任務。',
   'managed.loading': '載入中…',
+  'managed.toolDetails.inputTooLarge': '參數過大，無法顯示。',
+  'managed.toolDetails.mediaOmitted': '結果中的圖片和檔案未顯示。',
   'managed.listLoadFailed': '託管會話載入失敗。',
   'managed.listRetry': '重新載入會話',
   'managed.errorDetails': (v) =>
@@ -1014,6 +1018,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'timeline.outline': '會話目錄',
   'turn.failedCalls': (v) => `失敗 ${v?.count ?? 0} 次`,
   'timeline.turnPrefix': (v) => `第 ${v?.index ?? 0} 輪`,
+  'timeline.chapter': '會話章節',
+  'timeline.chapterTurns': (v) => `${v?.count ?? 0} 輪`,
   'timeline.currentTurn': '當前輪次',
   'timeline.kind.thought': '思考',
   'timeline.kind.commentary': '助手更新',
@@ -3066,6 +3072,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'background.peer': '跨會話訊息',
   'background.details': '檢視詳情',
   'background.processing': (v) => `正在處理 ${v?.label ?? ''} 結果`,
+  'background.peerFrom': (v) => `來自另一個會話（${v?.who ?? ''}）`,
+  'background.peerController': (v) => `控制器（${v?.who ?? ''}）`,
+  'background.peerProcess': (v) => `進程（${v?.who ?? ''}）`,
   'background.source': '來源',
   'background.pending': '等待處理',
   'background.rounds.shell': (v) => `${v?.count ?? 0} 輪後臺 Shell 任務`,
@@ -3373,6 +3382,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'local.goal': '設定目標並持續工作直到完成',
   'local.recap': '生成會話摘要',
   'recap.label': '回顧',
+  'recap.dismiss': '關閉回顧',
   'recap.loading': '正在生成摘要...',
   'recap.empty': '對話內容還不夠，暫時無法生成摘要。',
   'recap.failed': '生成摘要失敗',
@@ -4498,7 +4508,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'waitingGame.cleared': (v) => `消除 ${v?.count ?? 0} 列 · +${v?.score ?? 0}`,
   'waitingGame.mute': '關閉遊戲音效',
   'waitingGame.unmute': '開啟遊戲音效',
-  'stream.tokens': (v) => `${v?.count ?? 0} tokens`,
+  'stream.tokens': (v) => `${v?.count ?? 0} tok`,
   'theme.current': (v) => `當前：${v?.theme ?? ''}`,
   'theme.auto': '自動',
   'theme.dark': '暗色',
@@ -7126,4 +7136,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'trajectory.detail.lifecycle': '生命週期',
   'trajectory.detail.copySection': (v) => `複製${v?.section ?? ''}`,
   ...DAEMON_STATUS_MESSAGES_ZH_TW,
+  ...OVERVIEW_MESSAGES_ZH_TW,
+  ...SESSION_STACK_MESSAGES_ZH_TW,
 };

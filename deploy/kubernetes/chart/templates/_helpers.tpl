@@ -52,6 +52,22 @@ true
 {{- fail (printf "Set eventTransport.%s when eventTransport.enabled is true." $field) -}}
 {{- end -}}
 {{- end -}}
+{{- $rawWakeShards := $eventTransport.wakeBootstrapShards -}}
+{{- if not (or (kindIs "int" $rawWakeShards) (kindIs "int64" $rawWakeShards) (kindIs "float64" $rawWakeShards) (eq (typeOf $rawWakeShards) "json.Number")) -}}
+{{- fail "Set eventTransport.wakeBootstrapShards to an integer between 1 and 256." -}}
+{{- end -}}
+{{- $wakeShards := int $rawWakeShards -}}
+{{- if or (ne (float64 $wakeShards) (float64 $rawWakeShards)) (lt $wakeShards 1) (gt $wakeShards 256) -}}
+{{- fail "Set eventTransport.wakeBootstrapShards to an integer between 1 and 256." -}}
+{{- end -}}
+{{- $rawRetryCap := $eventTransport.producerRetryBufferCapacity -}}
+{{- if not (or (kindIs "int" $rawRetryCap) (kindIs "int64" $rawRetryCap) (kindIs "float64" $rawRetryCap) (eq (typeOf $rawRetryCap) "json.Number")) -}}
+{{- fail "Set eventTransport.producerRetryBufferCapacity to an integer between 0 and 65536." -}}
+{{- end -}}
+{{- $retryCap := int $rawRetryCap -}}
+{{- if or (ne (float64 $retryCap) (float64 $rawRetryCap)) (lt $retryCap 0) (gt $retryCap 65536) -}}
+{{- fail "Set eventTransport.producerRetryBufferCapacity to an integer between 0 and 65536." -}}
+{{- end -}}
 {{- if $secretName -}}
 {{- $existing := lookup "v1" "Secret" .Release.Namespace $secretName -}}
 {{- if $existing -}}

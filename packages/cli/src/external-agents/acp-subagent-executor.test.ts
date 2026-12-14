@@ -14,7 +14,8 @@ import {
   type ExternalAgentExecutorParams,
   type SubagentExecutor,
 } from '@qwen-code/qwen-code-core/subagentRuntime';
-import { Config, InputFormat } from '@qwen-code/qwen-code-core';
+import { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { InputFormat } from '@qwen-code/qwen-code-core/output/types.js';
 import {
   acpExternalAgentExecutor,
   assertExternalAgentSpawnPlatformSupported,

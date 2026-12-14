@@ -17,12 +17,12 @@ import {
   it,
   vi,
 } from 'vitest';
+import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import {
   getShellConfiguration,
-  GitWorktreeService,
   splitCommands,
-  ToolNames,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/shell-utils.js';
 import type { ExternalToolGuardPrepareRequest } from '@qwen-code/acp-bridge/bridgeOptions';
 import { SHELL_EXECUTING_TOOL_NAMES } from '@qwen-code/acp-bridge/externalToolGuard';
 import {

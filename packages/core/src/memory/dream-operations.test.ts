@@ -245,23 +245,25 @@ describe('Dream operations', () => {
     );
   });
 
-  it.each(['Pinned/important.md', 'memory.md'])(
-    'rejects case variants of protected path %s',
-    async (protectedPath) => {
-      await fs.writeFile(
-        path.join(memoryRoot, DREAM_OPERATIONS_FILENAME),
-        JSON.stringify({
-          version: 1,
-          delete: [protectedPath],
-          operations: [],
-        }),
-      );
+  it.each([
+    'Pinned/important.md',
+    'archive/retired.md',
+    'Archive/retired.md',
+    'memory.md',
+  ])('rejects case variants of protected path %s', async (protectedPath) => {
+    await fs.writeFile(
+      path.join(memoryRoot, DREAM_OPERATIONS_FILENAME),
+      JSON.stringify({
+        version: 1,
+        delete: [protectedPath],
+        operations: [],
+      }),
+    );
 
-      await expect(applyDreamOperations(memoryRoot, new Map())).rejects.toThrow(
-        'unsafe path',
-      );
-    },
-  );
+    await expect(applyDreamOperations(memoryRoot, new Map())).rejects.toThrow(
+      'unsafe path',
+    );
+  });
 
   it('compares delete and target identities after filesystem resolution', async () => {
     const target = path.join(memoryRoot, 'feedback', 'prefs.md');

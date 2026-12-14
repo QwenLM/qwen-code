@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.config;
 import com.alibaba.qwen.code.managedagent.adapters.event.LiteTopicEventTransport;
 import com.alibaba.qwen.code.managedagent.adapters.event.LiteTopicPublicEventTransport;
 import com.alibaba.qwen.code.managedagent.adapters.event.RocketMqEventClients;
+import com.alibaba.qwen.code.managedagent.adapters.event.WakeBootstrapLanes;
 import com.alibaba.qwen.code.managedagent.contracts.event.EventTransport;
 import com.alibaba.qwen.code.managedagent.contracts.event.JournalEventTransport;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
@@ -177,9 +178,14 @@ class EventTransportConfigurationTest {
                     org.springframework.boot.actuate.health.Status.UP);
             assertThat(health.getDetails()).containsEntry("state", "CONNECTED");
         });
+        assertThat(new ManagedAgentProperties().getEventTransport().getWakeBootstrapShards())
+                .isEqualTo(WakeBootstrapLanes.DEFAULT_SHARDS);
         verify(probe).subscribeLite("capability-probe");
         verify(probe).unsubscribeLite("capability-probe");
-        verify(bootstrap).subscribeLite("qwen-wake-bootstrap");
+        for (String shard : WakeBootstrapLanes.liteTopics("qwen-wake-bootstrap",
+                WakeBootstrapLanes.DEFAULT_SHARDS)) {
+            verify(bootstrap).subscribeLite(shard);
+        }
         verify(owner, never()).subscribeLite(anyString());
         verify(probeBuilder).setConsumerGroup(
                 "qwen-managed-journal-capability-probe");
@@ -244,7 +250,7 @@ class EventTransportConfigurationTest {
     @Test
     void anUnsubscribableBootstrapGroupFailsStartup() throws Exception {
         doThrow(new ClientException("subscription quota exceeded"))
-                .when(bootstrap).subscribeLite("qwen-wake-bootstrap");
+                .when(bootstrap).subscribeLite("qwen-wake-bootstrap-0");
 
         enabled().run(started -> assertThat(started).hasFailed()
                 .getFailure().hasStackTraceContaining(
@@ -297,7 +303,7 @@ class EventTransportConfigurationTest {
                             .containsEntry("state", "DEGRADED_UNREACHABLE")
                             .containsEntry("endpoints", "127.0.0.1:8081");
 
-                    // Publishing while degraded drops without throwing or calling an unbuilt producer.
+                    // Publishing while degraded buffers envelopes without throwing or calling an unbuilt producer.
                     byte[] journalLine = ("{\"subtype\":\"managed_session_event_v1\",\"sessionId\":\"s1\","
                             + "\"managedSession\":{\"v\":1,\"sequence\":1,\"eventId\":\"evt-1\","
                             + "\"sessionKey\":{\"tenantId\":\"t1\",\"workspaceId\":\"w1\",\"sessionId\":\"s1\"},"
@@ -308,26 +314,96 @@ class EventTransportConfigurationTest {
                             new EventRecord("t1", "s1", 1, "evt-pub-1", "turn-1", "turn.started",
                                     Map.of(), false, null, 1_760_000_000_001L)));
                     verify(producer, never()).sendAsync(any());
+                    assertThat(indicator.health().getDetails())
+                            .containsEntry("bufferedEnvelopes", 2)
+                            .containsEntry("droppedEnvelopes", 0L);
 
-                    // Bring the broker online and wait for the background scheduler to reconnect.
+                    // Bring the broker online and wait for the background scheduler to reconnect and flush.
                     brokerReachable.set(true);
                     long deadline = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos();
-                    while (!clients.isConnected() && System.nanoTime() < deadline) {
+                    while ((!clients.isConnected()
+                            || !Integer.valueOf(0).equals(
+                                    indicator.health().getDetails().get("bufferedEnvelopes")))
+                            && System.nanoTime() < deadline) {
                         Thread.sleep(25);
                     }
                     assertThat(clients.isConnected()).isTrue();
-                    assertThat(indicator.health().getStatus()).isEqualTo(
+                    Health recovered = indicator.health();
+                    assertThat(recovered.getStatus()).isEqualTo(
                             org.springframework.boot.actuate.health.Status.UP);
+                    assertThat(recovered.getDetails())
+                            .containsEntry("bufferedEnvelopes", 0)
+                            .containsEntry("droppedEnvelopes", 0L);
 
+                    // The two degraded-window envelopes were flushed immediately upon reconnect.
+                    verify(producer, org.mockito.Mockito.times(2)).sendAsync(any());
                     started.getBean(LiteTopicEventTransport.class).publishCommitted(journalLine);
-                    verify(producer, org.mockito.Mockito.atLeastOnce()).sendAsync(any());
+                    verify(producer, org.mockito.Mockito.times(4)).sendAsync(any());
                 });
         verify(probe).subscribeLite("capability-probe");
         verify(probe).unsubscribeLite("capability-probe");
-        verify(bootstrap).subscribeLite("qwen-wake-bootstrap");
+        for (String shard : WakeBootstrapLanes.liteTopics("qwen-wake-bootstrap",
+                WakeBootstrapLanes.DEFAULT_SHARDS)) {
+            verify(bootstrap).subscribeLite(shard);
+        }
         verify(owner).close();
         verify(bootstrap).close();
         verify(producer).close();
+    }
+
+    @Test
+    void connectedTransientFailureDrainsOnDedicatedRetryFlushScheduleEvenWithSlowReconcileInterval()
+            throws Exception {
+        Producer producer = mock(Producer.class);
+        ProducerBuilder producerBuilder = mock(ProducerBuilder.class, RETURNS_SELF);
+        when(producerBuilder.build()).thenReturn(producer);
+        when(provider.newProducerBuilder()).thenReturn(producerBuilder);
+
+        LitePushConsumer probe = mock(LitePushConsumer.class);
+        LitePushConsumer owner = mock(LitePushConsumer.class);
+        LitePushConsumer bootstrap = mock(LitePushConsumer.class);
+        LitePushConsumerBuilder probeBuilder = mock(LitePushConsumerBuilder.class, RETURNS_SELF);
+        LitePushConsumerBuilder ownerBuilder = mock(LitePushConsumerBuilder.class, RETURNS_SELF);
+        LitePushConsumerBuilder bootstrapBuilder = mock(LitePushConsumerBuilder.class, RETURNS_SELF);
+        when(probeBuilder.build()).thenReturn(probe);
+        when(ownerBuilder.build()).thenReturn(owner);
+        when(bootstrapBuilder.build()).thenReturn(bootstrap);
+        when(provider.newLitePushConsumerBuilder()).thenReturn(probeBuilder, ownerBuilder, bootstrapBuilder);
+
+        when(producer.sendAsync(any())).thenReturn(
+                CompletableFuture.failedFuture(new org.apache.rocketmq.client.java.exception.ProxyTimeoutException(
+                        50400, "req-slow-reconcile", "transient timeout")),
+                CompletableFuture.completedFuture(null));
+
+        enabled().withPropertyValues(
+                "qwen.managed-agent.event-transport.owner-reconcile-interval=30s")
+                .run(started -> {
+                    assertThat(started).hasNotFailed();
+                    HealthIndicator indicator = started.getBean(
+                            "eventTransportHealthIndicator", HealthIndicator.class);
+                    byte[] journalLine = ("{\"subtype\":\"managed_session_event_v1\",\"sessionId\":\"s1\","
+                            + "\"managedSession\":{\"v\":1,\"sequence\":1,\"eventId\":\"evt-slow-reconcile\","
+                            + "\"sessionKey\":{\"tenantId\":\"t1\",\"workspaceId\":\"w1\",\"sessionId\":\"s1\"},"
+                            + "\"kind\":\"input.accepted\",\"occurredAt\":1760000000000,\"payload\":{}}}\n")
+                            .getBytes(StandardCharsets.UTF_8);
+                    started.getBean(LiteTopicEventTransport.class).publishCommitted(journalLine);
+                    assertThat(indicator.health().getDetails())
+                            .containsEntry("bufferedEnvelopes", 1)
+                            .containsEntry("droppedEnvelopes", 0L);
+
+                    // Wait for the dedicated 1s retry-flush task (much faster than the 30s
+                    // owner-reconcile-interval) to probe and drain the buffered envelope.
+                    long deadline = System.nanoTime() + java.time.Duration.ofSeconds(6).toNanos();
+                    while (!Integer.valueOf(0).equals(
+                            indicator.health().getDetails().get("bufferedEnvelopes"))
+                            && System.nanoTime() < deadline) {
+                        Thread.sleep(50);
+                    }
+                    verify(producer, org.mockito.Mockito.times(2)).sendAsync(any());
+                    assertThat(indicator.health().getDetails())
+                            .containsEntry("bufferedEnvelopes", 0)
+                            .containsEntry("droppedEnvelopes", 0L);
+                });
     }
 
     @Test
@@ -413,7 +489,7 @@ class EventTransportConfigurationTest {
                 new UnauthorizedException(40100, "req-wake-acl", "denied"),
                 new LiteSubscriptionQuotaExceededException(42902, "req-wake-quota", "sub quota"))) {
             setUp();
-            doThrow(refusal).when(bootstrap).subscribeLite("qwen-wake-bootstrap");
+            doThrow(refusal).when(bootstrap).subscribeLite("qwen-wake-bootstrap-0");
             enabled().run(started -> assertThat(started).hasFailed()
                     .getFailure()
                     .hasStackTraceContaining("ACL credentials, quota and flow control")
@@ -424,7 +500,7 @@ class EventTransportConfigurationTest {
         }
         setUp();
         doThrow(new ProxyTimeoutException(50400, "req-wake-timeout", "proxy timeout"))
-                .when(bootstrap).subscribeLite("qwen-wake-bootstrap");
+                .when(bootstrap).subscribeLite("qwen-wake-bootstrap-0");
         enabled().run(started -> assertThat(started).hasFailed()
                 .getFailure()
                 .hasStackTraceContaining("disk space, message store and HA")
@@ -432,5 +508,69 @@ class EventTransportConfigurationTest {
                     String trace = org.assertj.core.util.Throwables.getStackTrace(failure);
                     assertThat(trace).doesNotContain("mqadmin updateSubGroup");
                 }));
+    }
+
+    @Test
+    void bindsWakeBootstrapShardsAndRejectsOutOfRangeValues() throws Exception {
+        enabled().withPropertyValues("qwen.managed-agent.event-transport.wake-bootstrap-shards=1")
+                .run(started -> assertThat(started).hasNotFailed());
+        verify(bootstrap).subscribeLite("qwen-wake-bootstrap");
+        verify(bootstrap, org.mockito.Mockito.times(1)).subscribeLite(anyString());
+
+        setUp();
+        when(producer.sendAsync(any())).thenReturn(CompletableFuture.completedFuture(null));
+        enabled().withPropertyValues("qwen.managed-agent.event-transport.wake-bootstrap-shards=4")
+                .run(started -> {
+                    assertThat(started).hasNotFailed();
+                    byte[] journalLine = ("{\"subtype\":\"managed_session_event_v1\",\"sessionId\":\"s1\","
+                            + "\"managedSession\":{\"v\":1,\"sequence\":1,\"eventId\":\"evt-shard\","
+                            + "\"sessionKey\":{\"tenantId\":\"t1\",\"workspaceId\":\"w1\",\"sessionId\":\"s1\"},"
+                            + "\"kind\":\"wake.requested\",\"occurredAt\":1760000000000,\"payload\":{}}}\n")
+                            .getBytes(StandardCharsets.UTF_8);
+                    started.getBean(LiteTopicEventTransport.class).publishCommitted(journalLine);
+                });
+        for (int shard = 0; shard < 4; shard++) {
+            verify(bootstrap).subscribeLite("qwen-wake-bootstrap-" + shard);
+        }
+        verify(bootstrap, org.mockito.Mockito.times(4)).subscribeLite(anyString());
+        ArgumentCaptor<Message> sent = ArgumentCaptor.forClass(Message.class);
+        verify(producer, org.mockito.Mockito.times(2)).sendAsync(sent.capture());
+        assertThat(sent.getAllValues().get(1).getLiteTopic())
+                .contains(WakeBootstrapLanes.liteTopicFor("qwen-wake-bootstrap", 4, "s1"));
+
+        for (String invalid : List.of("0", "-1", "257")) {
+            setUp();
+            enabled().withPropertyValues("qwen.managed-agent.event-transport.wake-bootstrap-shards=" + invalid)
+                    .run(started -> assertThat(started).hasFailed()
+                            .getFailure().hasStackTraceContaining("wake-bootstrap-shards"));
+            verify(provider, never()).newProducerBuilder();
+        }
+    }
+
+    @Test
+    void bindsProducerRetryBufferCapacityAndRejectsOutOfRangeValues() throws Exception {
+        enabled().withPropertyValues("qwen.managed-agent.event-transport.producer-retry-buffer-capacity=0")
+                .run(started -> {
+                    assertThat(started).hasNotFailed();
+                    assertThat(started.getBean(ManagedAgentProperties.class).getEventTransport()
+                            .getProducerRetryBufferCapacity()).isZero();
+                });
+
+        setUp();
+        enabled().withPropertyValues("qwen.managed-agent.event-transport.producer-retry-buffer-capacity=256")
+                .run(started -> {
+                    assertThat(started).hasNotFailed();
+                    assertThat(started.getBean(ManagedAgentProperties.class).getEventTransport()
+                            .getProducerRetryBufferCapacity()).isEqualTo(256);
+                });
+
+        for (String invalid : List.of("-1", "65537")) {
+            setUp();
+            enabled().withPropertyValues(
+                    "qwen.managed-agent.event-transport.producer-retry-buffer-capacity=" + invalid)
+                    .run(started -> assertThat(started).hasFailed()
+                            .getFailure().hasStackTraceContaining("producer-retry-buffer-capacity"));
+            verify(provider, never()).newProducerBuilder();
+        }
     }
 }
