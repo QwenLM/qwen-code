@@ -53,6 +53,7 @@ import {
 } from './gate-probe.js';
 import {
   computeCommentRevision,
+  DEFAULT_TRUSTED_BOT_REPORT_MARKERS,
   isActionableTrustedBotReportComment,
   isNewOrUpdatedComment,
   isTrackedReportComment,
@@ -1605,8 +1606,7 @@ export function buildSnapshot(
   pr: PrData,
   state: AutofixPrState,
   branchHead?: string | null,
-  trustedBotReportMarkers: readonly string[] = loadWatchProfile()
-    .trustedBotReportMarkers,
+  trustedBotReportMarkers: readonly string[] = DEFAULT_TRUSTED_BOT_REPORT_MARKERS,
 ): Snapshot {
   const seen = new Set([...state.handledCommentIds, ...state.postedCommentIds]);
   const isNew = (node: CommentNode, isTrackedReport = false) =>
@@ -1943,7 +1943,7 @@ export function buildGateSnapshot(
     ...watch.seenCommentIds,
   ]);
   const trustedMarkers =
-    watch.trustedBotReportMarkers ?? loadWatchProfile().trustedBotReportMarkers;
+    watch.trustedBotReportMarkers ?? DEFAULT_TRUSTED_BOT_REPORT_MARKERS;
   // The viewer's own comments count as the round counts them (Section 8):
   // the viewer is often the PR author, answering a "Needs a human decision"
   // or asking for more; only the tool's own replies are left out.
@@ -2851,6 +2851,7 @@ function runGate(args: SnapshotArgs): void {
   };
   const result = buildGateSnapshot(pr, cursor, {
     ...watch,
+    trustedBotReportMarkers: loadWatchProfile().trustedBotReportMarkers,
     ...(partial ? { partial } : {}),
   });
   // A take-over while GitHub was asked: what this gate saw is the new
@@ -3089,7 +3090,12 @@ export function takeSnapshot(
   // The comments' bodies run past what a line of tool output shows on a PR
   // with any history: the snapshot goes to a file the round reads, and the
   // line says what to do and where it is.
-  const built = buildSnapshot(pr, current, branchHead);
+  const built = buildSnapshot(
+    pr,
+    current,
+    branchHead,
+    loadWatchProfile().trustedBotReportMarkers,
+  );
   // A failed check on a branch behind its base may be the base's fault:
   // one lazy compare tells the brief to merge the base first. A workflow
   // that never started has no log to blame on the base, a check left for a

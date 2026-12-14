@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   classifyBotIssueComment,
   computeCommentRevision,
@@ -357,6 +357,43 @@ describe('comment revision watermarks & pruning', () => {
 });
 
 describe('snapshot & gate-probe integration for trusted bot in-place edits', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('buildSnapshot default markers stay environment-independent; callers pass configured markers explicitly', () => {
+    vi.stubEnv(
+      'QWEN_AUTOFIX_PR_TRUSTED_BOT_REPORT_MARKERS',
+      '<!-- acme-verify',
+    );
+    const customComment = botComment(
+      'IC_acme',
+      '<!-- acme-verify -->\n## Findings\n- FAIL: custom bot issue',
+      '2026-12-15T01:00:00Z',
+    );
+    // Direct buildSnapshot call uses built-in defaults, never host env settings.
+    const withoutExplicit = buildSnapshot(
+      minimalPr([customComment]),
+      minimalState(),
+    );
+    expect(withoutExplicit.action).toBe('wait');
+    expect(withoutExplicit.events).toEqual([]);
+
+    const withExplicit = buildSnapshot(
+      minimalPr([customComment]),
+      minimalState(),
+      undefined,
+      ['<!-- acme-verify'],
+    );
+    expect(withExplicit.action).toBe('fix');
+    expect(withExplicit.events).toEqual([
+      expect.objectContaining({
+        type: 'issue_comment',
+        id: 'IC_acme',
+        trust: 'bot',
+      }),
+    ]);
+  });
   it('never promotes an untrusted external user who pastes a trusted bot marker', () => {
     const spoofed: CommentNode = {
       id: 'IC_spoof',
