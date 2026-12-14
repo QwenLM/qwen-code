@@ -737,42 +737,28 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       );
     });
 
-    it('gives the HTTP OAuth retry a silent auth provider and no static bearer', async () => {
+    it('pins the OAuth retry transport: silent provider, no static bearer, plugin redirect', async () => {
       const { connect } = setupHttpOAuthRetry(
         new Error('HTTP 401 Unauthorized'),
       );
       stubGlobalFetch(401);
-
-      await expect(connectHttp()).resolves.toBeDefined();
-      const oauthTransport = connect.mock.calls[1][0] as {
-        _requestInit?: { headers?: Record<string, string> };
-        _authProvider?: { token: () => Promise<string | undefined> };
-      };
-      // Without the provider the retry would resend the revoked static bearer.
-      await expect(oauthTransport._authProvider?.token()).resolves.toBe(
-        'access-token',
-      );
-      expect(
-        oauthTransport._requestInit?.headers?.['Authorization'],
-      ).toBeUndefined();
-    });
-
-    it('keeps the Agent Plugin redirect refusal on the OAuth retry transport', async () => {
-      const { connect } = setupHttpOAuthRetry(
-        new Error('HTTP 401 Unauthorized'),
-      );
-      stubGlobalFetch(401);
-
       await expect(
         connectHttp({
           httpUrl: 'http://test-server/mcp',
           agentPluginV1: true,
         }),
       ).resolves.toBeDefined();
-      const oauthTransport = connect.mock.calls[1][0] as {
-        _requestInit?: { redirect?: string };
+      const t = connect.mock.calls[1][0] as {
+        _requestInit?: {
+          redirect?: string;
+          headers?: Record<string, string>;
+        };
+        _authProvider?: { token: () => Promise<string | undefined> };
       };
-      expect(oauthTransport._requestInit?.redirect).toBe('manual');
+      // Without the provider the retry resends the revoked static bearer.
+      await expect(t._authProvider?.token()).resolves.toBe('access-token');
+      expect(t._requestInit?.headers?.['Authorization']).toBeUndefined();
+      expect(t._requestInit?.redirect).toBe('manual');
     });
 
     it('falls back to base-url OAuth discovery when www-authenticate lacks resource metadata', async () => {
