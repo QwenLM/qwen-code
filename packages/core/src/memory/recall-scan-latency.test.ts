@@ -82,10 +82,11 @@ function isHostedLane(env: NodeJS.ProcessEnv): boolean {
 // cold best-of-5 measured 140-149ms there against the 125ms ceiling, which
 // is contention, not a scan regression. CI set with both markers absent is
 // exactly that child, so it takes the hosted lane's shared multiplier; a
-// lane whose markers survived takes its own arm: `ecs-qwen-*` the pool's
-// 10x, a github-hosted fallback the 3.4x multiplier, and a marked non-pool
-// self-hosted lane (`ecs-agent-*`, `ecs-update-hk-*`, `ecs-win`) the
-// strict bound.
+// lane whose markers survived takes its own arm: `ecs-qwen-*` (including the
+// Windows ECS runners named `ecs-qwen-runner-win-hk-*`, labeled `ecs-win`)
+// takes the pool's 10x, a github-hosted fallback takes the 3.4x multiplier,
+// and a marked non-pool self-hosted lane (`ecs-agent-*`, `ecs-update-hk-*`)
+// takes the strict bound.
 function isMarkerlessCiLane(env: NodeJS.ProcessEnv): boolean {
   return (
     env['CI'] === 'true' &&
@@ -287,6 +288,12 @@ describe('coldScanCeilingMs lane arms', () => {
     {
       lane: 'ecs pool (numbered name)',
       env: { RUNNER_NAME: 'ecs-qwen-hk1-01' },
+      small: 1000,
+      large: 1250,
+    },
+    {
+      lane: 'ecs pool (Windows ECS runner)',
+      env: { RUNNER_NAME: 'ecs-qwen-runner-win-hk-6' },
       small: 1000,
       large: 1250,
     },
