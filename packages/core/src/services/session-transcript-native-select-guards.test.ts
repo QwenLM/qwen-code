@@ -1004,4 +1004,208 @@ describeGuards('session-transcript-native-select admission and guards', () => {
       false,
     );
   });
+
+  it('falls back when a page payload carries a malformed extraSegments tuple', async () => {
+    const sessionId = '77777777-7777-4777-8777-000000000022';
+    await smallFixture(sessionId);
+    spawnPayload(pageOkPayload({ extraSegments: [['x', [[0]]]] }));
+    const { events, value } = await observe(() =>
+      reader.readPage(sessionId, { limit: 5 }),
+    );
+    expect(events[0]?.mode).toBe('fallback');
+    expect(events[0]?.reason).toBe('invalid_page_payload');
+    expect(value.records.length).toBeGreaterThan(0);
+  });
+
+  it('falls back when a page payload carries a short runtimeSelected tuple', async () => {
+    const sessionId = '77777777-7777-4777-8777-000000000023';
+    await smallFixture(sessionId);
+    spawnPayload(pageOkPayload({ runtimeSelected: [['x', 1, [[1024]]]] }));
+    const { events, value } = await observe(() =>
+      reader.readPage(sessionId, { limit: 5 }),
+    );
+    expect(events[0]?.mode).toBe('fallback');
+    expect(events[0]?.reason).toBe('invalid_page_payload');
+    expect(value.records.length).toBeGreaterThan(0);
+  });
+
+  it('falls back when a restore goal UUID is carried only by segments', async () => {
+    const sessionId = '77777777-7777-4777-8777-000000000024';
+    const { firstRecordSegment } = await smallFixture(sessionId);
+    spawnPayload(
+      restoreOkPayload({
+        runtimeSelected: [['r0', 1, [firstRecordSegment]]],
+        segments: [['g1', [[0, 16]]]],
+        roles: rolesWith({ goalUuids: ['g1'] }),
+      }),
+    );
+    const { events, value } = await observe(() =>
+      reader.readRestoreProjection(sessionId, {
+        replay: { kind: 'recent', limit: 5, hideInheritedHistory: false },
+      }),
+    );
+    expect(events[0]?.mode).toBe('fallback');
+    expect(events[0]?.reason).toBe('invalid_restore_payload');
+    expect(value?.runtime).toBeDefined();
+  });
+
+  it('falls back when a replayGoal UUID is not among goalUuids', async () => {
+    const sessionId = '77777777-7777-4777-8777-000000000025';
+    const { firstRecordSegment } = await smallFixture(sessionId);
+    spawnPayload(
+      restoreOkPayload({
+        runtimeSelected: [['r0', 1, [firstRecordSegment]]],
+        extraSegments: [['rg1', [[0, 16]]]],
+        roles: rolesWith({ goalUuids: [], replayGoalUuids: ['rg1'] }),
+      }),
+    );
+    const { events, value } = await observe(() =>
+      reader.readRestoreProjection(sessionId, {
+        replay: { kind: 'recent', limit: 5, hideInheritedHistory: false },
+      }),
+    );
+    expect(events[0]?.mode).toBe('fallback');
+    expect(events[0]?.reason).toBe('invalid_restore_payload');
+    expect(value?.runtime).toBeDefined();
+  });
+
+  it('falls back when replay goalStateBeforeUuid is not among goalUuids', async () => {
+    const sessionId = '77777777-7777-4777-8777-000000000026';
+    const { firstRecordSegment } = await smallFixture(sessionId);
+    spawnPayload(
+      restoreOkPayload({
+        runtimeSelected: [['r0', 1, [firstRecordSegment]]],
+        extraSegments: [['gs1', [[0, 16]]]],
+        roles: rolesWith({
+          goalUuids: [],
+          replay: replayWith({ goalStateBeforeUuid: 'gs1' }),
+        }),
+      }),
+    );
+    const { events, value } = await observe(() =>
+      reader.readRestoreProjection(sessionId, {
+        replay: { kind: 'recent', limit: 5, hideInheritedHistory: false },
+      }),
+    );
+    expect(events[0]?.mode).toBe('fallback');
+    expect(events[0]?.reason).toBe('invalid_restore_payload');
+    expect(value?.runtime).toBeDefined();
+  });
+
+  it('falls back when the page payload omits the requested anchor', async () => {
+    const sessionId = '77777777-7777-4777-8777-000000000027';
+    const records = chain(sessionId, 8, 1024);
+    records[4]!['subtype'] = 'realtime_message';
+    await writeRecords(sessionId, records);
+    vi.stubEnv('QWEN_TRANSCRIPT_SELECT_MIN_BYTES', '0');
+    setSessionTranscriptMaxLineBytesForTest(4096);
+    const filePath = reader.getSessionFilePath(sessionId);
+    const stats = await fs.stat(filePath);
+    const snapshot = encodeSessionTranscriptSnapshot(
+      {
+        v: 1,
+        kind: 'turn_index',
+        sessionId,
+        fileIdentity: { dev: stats.dev, ino: stats.ino },
+        snapshotSize: stats.size,
+        leafUuid: 'r7',
+        startTime: '2026-06-01T00:00:00.000Z',
+        lastUpdated: new Date(stats.mtimeMs).toISOString(),
+      },
+      workspaceDir,
+    );
+    // The payload names r5 but omits the requested anchor r4.
+    spawnPayload(
+      pageOkPayload({ pageUuids: ['r5'], segments: [['r5', [[0, 16]]]] }),
+    );
+    const { events, value } = await observe(() =>
+      reader.readPage(sessionId, { atRecordId: 'r4', snapshot, limit: 2 }),
+    );
+    expect(events[0]?.mode).toBe('fallback');
+    expect(events[0]?.reason).toBe('invalid_page_payload');
+    expect(value.records.length).toBeGreaterThan(0);
+  });
+
+  it('falls back when pageUuids repeats a UUID', async () => {
+    const sessionId = '77777777-7777-4777-8777-000000000028';
+    await smallFixture(sessionId);
+    spawnPayload(pageOkPayload({ pageUuids: ['r3', 'r3'] }));
+    const { events, value } = await observe(() =>
+      reader.readPage(sessionId, { limit: 5 }),
+    );
+    expect(events[0]?.mode).toBe('fallback');
+    expect(events[0]?.reason).toBe('invalid_page_payload');
+    expect(value.records.length).toBeGreaterThan(0);
+  });
+
+  it('falls back when a UUID carries duplicate segment tuples', async () => {
+    const sessionId = '77777777-7777-4777-8777-000000000029';
+    await smallFixture(sessionId);
+    spawnPayload(
+      pageOkPayload({
+        segments: [
+          [
+            'r3',
+            [
+              [0, 16],
+              [0, 16],
+              [0, 16],
+            ],
+          ],
+        ],
+      }),
+    );
+    const { events, value } = await observe(() =>
+      reader.readPage(sessionId, { limit: 5 }),
+    );
+    expect(events[0]?.mode).toBe('fallback');
+    expect(events[0]?.reason).toBe('invalid_page_payload');
+    expect(value.records.length).toBeGreaterThan(0);
+  });
+
+  it('falls back when a pageUuids entry is carried only by extraSegments', async () => {
+    const sessionId = '77777777-7777-4777-8777-00000000002a';
+    await smallFixture(sessionId);
+    spawnPayload(
+      pageOkPayload({
+        pageUuids: ['r3'],
+        segments: [],
+        extraSegments: [['r3', [[0, 16]]]],
+      }),
+    );
+    const { events, value } = await observe(() =>
+      reader.readPage(sessionId, { limit: 5 }),
+    );
+    expect(events[0]?.mode).toBe('fallback');
+    expect(events[0]?.reason).toBe('invalid_page_payload');
+    expect(value.records.length).toBeGreaterThan(0);
+  });
+
+  it('logs the helper retirement once across two cold reads', async () => {
+    const sessionId = '77777777-7777-4777-8777-00000000002b';
+    await smallFixture(sessionId);
+    let spawnCalls = 0;
+    setNativeTranscriptSelectSpawnForTest(
+      asSpawn(() => {
+        spawnCalls += 1;
+        const child = fakeChild();
+        queueMicrotask(() => {
+          child.emit('close', 2);
+        });
+        return child;
+      }),
+    );
+    warnCalls.length = 0;
+    const first = await observe(() => reader.readPage(sessionId, { limit: 5 }));
+    expect(first.events[0]?.reason).toBe('unsupported_subcommand');
+    resetSessionTranscriptIndexCacheForTest();
+    await reader.readPage(sessionId, { limit: 5 }).catch(() => {});
+    // The retired helper is never re-spawned and the retirement is logged once.
+    expect(spawnCalls).toBe(1);
+    expect(
+      warnCalls.filter((message) =>
+        message.includes('retired the session-scan helper'),
+      ).length,
+    ).toBe(1);
+  });
 });

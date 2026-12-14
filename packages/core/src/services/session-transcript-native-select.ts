@@ -488,18 +488,23 @@ function isValidSegmentEntryTuple(value: unknown): value is SegmentEntryTuple {
 // The helper's stdout is a trust boundary: bounds are checked here, before any
 // Buffer.allocUnsafe, and an empty segment list is rejected rather than letting
 // a selected UUID silently vanish from the projection. Every UUID the builders
-// dereference must have an entry in the map that builder actually reads: the
-// restore builder preads firstRecordUuid/goalUuids and reads
-// runtimeSelected/artifactUuids/sourcesUuid through the union map, but dispatches
-// the role pointers and replay records only from runtimeSelected; the page
-// builder reads solely from `segments`. A missing entry would silently drop
-// records (page) or throw SnapshotUnavailable where the legacy reader serves it.
-// Shape validation (validateSelectRestoreOk / validateSelectPageOk) always runs
-// first at both call sites, so every segment here is already a valid tuple.
+// dereference must have an entry in the map that builder actually reads. The
+// restore builder's map is runtimeSelected ∪ extraSegments (it preads
+// firstRecordUuid/goalUuids and reads runtimeSelected/artifactUuids/sourcesUuid
+// through it); role pointers and replay records are dispatched only from
+// runtimeSelected; goal-state records are collected only from the goalUuids
+// pre-read. The page builder reads solely from `segments`. The guard is
+// deliberately stricter than the builder read set — hardening, not an exact
+// mirror — so a malformed or incomplete payload falls back to the legacy reader
+// instead of throwing, allocating, or silently dropping records.
+// validateSelectPageOk validates only `segments`, so the walker re-checks every
+// tuple's shape itself: a page payload may carry extraSegments/runtimeSelected
+// that validation never inspected.
 function segmentsWithinBounds(
   raw: object,
   snapshotSize: number,
   maxLineBytes: number,
+  atRecordId?: string,
 ): boolean {
   const fields = raw as Record<string, unknown>;
   const entryUuids = new Set<string>();
@@ -512,14 +517,25 @@ function segmentsWithinBounds(
       if (!Array.isArray(entry) || entry.length < 2) return false;
       const uuid = entry[0];
       if (typeof uuid === 'string') {
-        entryUuids.add(uuid);
-        if (key === 'runtimeSelected') runtimeUuids.add(uuid);
-        if (key === 'segments') pageSegmentUuids.add(uuid);
+        // The restore builder never reads `segments`; keep it out of the
+        // restore union so a goal UUID carried only there is rejected.
+        if (key === 'segments') {
+          pageSegmentUuids.add(uuid);
+        } else {
+          entryUuids.add(uuid);
+          if (key === 'runtimeSelected') runtimeUuids.add(uuid);
+        }
       }
       const segments = entry[entry.length - 1];
       if (!Array.isArray(segments) || segments.length === 0) return false;
+      const seenTuples = new Set<string>();
       for (const segment of segments) {
-        const [offset, length] = segment as SegmentTuple;
+        if (!isValidSegmentTuple(segment)) return false;
+        const [offset, length] = segment;
+        // Duplicate tuples would drive one pread per copy of the same bytes.
+        const tupleKey = `${offset}:${length}`;
+        if (seenTuples.has(tupleKey)) return false;
+        seenTuples.add(tupleKey);
         if (length === 0) return false;
         if (length > maxLineBytes) return false;
         if (offset > snapshotSize || length > snapshotSize - offset) {
@@ -539,9 +555,16 @@ function segmentsWithinBounds(
     pred: (uuid: unknown) => boolean,
   ): boolean => Array.isArray(list) && list.every(pred);
   if (Array.isArray(fields['pageUuids'])) {
+    const pageUuids = fields['pageUuids'];
+    // A repeated UUID would be read and emitted twice; legacy never does that.
+    if (new Set(pageUuids).size !== pageUuids.length) return false;
     const hasPageEntry = inSet(pageSegmentUuids);
-    if (!listEvery(fields['pageUuids'], hasPageEntry)) return false;
+    if (!listEvery(pageUuids, hasPageEntry)) return false;
     if (!hasPageEntry(fields['goalStateBeforeUuid'])) return false;
+    // The page builder dereferences the request anchor through the same map.
+    if (atRecordId !== undefined && !pageSegmentUuids.has(atRecordId)) {
+      return false;
+    }
   }
   if (Array.isArray(fields['runtimeSelected'])) {
     const roles = isObjectRecord(fields['roles']) ? fields['roles'] : {};
@@ -557,17 +580,27 @@ function segmentsWithinBounds(
     ) {
       return false;
     }
-    // Pread, or read through the union map via remainingUuids.
+    // Pread, or read through the restore union map via remainingUuids.
     if (![fields['firstRecordUuid'], roles['sourcesUuid']].every(hasEntry)) {
       return false;
     }
-    for (const key of ['goalUuids', 'replayGoalUuids', 'artifactUuids']) {
+    for (const key of ['goalUuids', 'artifactUuids']) {
       if (!listEvery(roles[key], hasEntry)) return false;
     }
+    // Goal-state records come only from the goalUuids pre-read, so replay-goal
+    // references must be a subset of goalUuids, not merely present in the union.
+    const goalSet = inSet(
+      new Set<string>(
+        Array.isArray(roles['goalUuids'])
+          ? (roles['goalUuids'] as string[])
+          : [],
+      ),
+    );
+    if (!listEvery(roles['replayGoalUuids'], goalSet)) return false;
     const replay = roles['replay'];
     if (isObjectRecord(replay)) {
       if (!listEvery(replay['uuids'], hasRuntimeEntry)) return false;
-      if (!hasEntry(replay['goalStateBeforeUuid'])) return false;
+      if (!goalSet(replay['goalStateBeforeUuid'])) return false;
     }
   }
   return true;
@@ -890,13 +923,12 @@ async function spawnSelector<TOk>(
       }
       if (code === 2) {
         // Usage error indicates a binary that does not recognize this subcommand.
-        // Log the retirement once here; later calls resolve to the permanent
-        // `no_binary` state, which the per-request fallback warn skips.
-        if (!failedBinaryPaths.has(binaryPath)) {
-          debugLogger.warn(
-            `native transcript select retired the session-scan helper (${args[0]}): unsupported subcommand`,
-          );
-        }
+        // Log the retirement here; the failedBinaryPaths short-circuit above
+        // means this branch is reached once per binary, and later calls resolve
+        // to the permanent `no_binary` state the per-request warn skips.
+        debugLogger.warn(
+          `native transcript select retired the session-scan helper (${args[0]}): unsupported subcommand`,
+        );
         failedBinaryPaths.add(binaryPath);
         finish({ kind: 'fallback', reason: 'unsupported_subcommand' });
         return;
@@ -1999,7 +2031,12 @@ export async function tryReadPageWithRustSelect(
   }
   if (
     !validateSelectPageOk(raw) ||
-    !segmentsWithinBounds(raw, snapshotSize, maxLineBytes)
+    !segmentsWithinBounds(
+      raw,
+      snapshotSize,
+      maxLineBytes,
+      cursor ? undefined : atRecordId,
+    )
   ) {
     modeHookForTest?.({
       op: 'page',
