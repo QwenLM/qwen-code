@@ -916,7 +916,11 @@ snapshot formats:
     new unanchoring, but cannot erase an already owed restoration. The original
     pruning error and its partial file counters still propagate unchanged.
     Concurrent per-ref failures are isolated rather than being reduced to an
-    arbitrary first error or a bare raw Git exception.
+    arbitrary first error or a bare raw Git exception. Recovery traverses prune
+    wrappers and nested `AggregateError.errors`, so a batch aggregate containing
+    prune errors cannot hide its typed ref-restoration obligations behind an
+    outer wrapper. The original aggregate and its partial counters still
+    propagate unchanged.
 
     Batch releases are grouped within a single request by the resolved Git
     common directory, with unresolved repositories kept separate; this is not

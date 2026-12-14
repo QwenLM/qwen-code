@@ -248,14 +248,20 @@ async function withSnapshotMembership<T>(
       return operation(repoCommonDir, false);
     })
     .catch((error: unknown) => {
-      const recoveryError =
-        error instanceof WorktreeSnapshotPruneError ? error.cause : error;
-      const failures =
-        recoveryError instanceof SnapshotAnchorRestoreError
-          ? [recoveryError]
-          : recoveryError instanceof AggregateError
-            ? recoveryError.errors
-            : [];
+      const pendingErrors: unknown[] = [
+        error instanceof WorktreeSnapshotPruneError ? error.cause : error,
+      ];
+      const failures: SnapshotAnchorRestoreError[] = [];
+      for (let index = 0; index < pendingErrors.length; index++) {
+        const candidate = pendingErrors[index];
+        if (candidate instanceof SnapshotAnchorRestoreError) {
+          failures.push(candidate);
+        } else if (candidate instanceof WorktreeSnapshotPruneError) {
+          pendingErrors.push(candidate.cause);
+        } else if (candidate instanceof AggregateError) {
+          pendingErrors.push(...candidate.errors);
+        }
+      }
       for (const failure of failures) {
         if (!(failure instanceof SnapshotAnchorRestoreError)) continue;
         const byRepo = pendingAnchorRestores.get(registry) ?? new Map();

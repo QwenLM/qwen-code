@@ -102,172 +102,200 @@ afterEach(() => {
 });
 
 describe('pruned ref restoration', () => {
-  it('retries every typed ref restoration after an aggregated consumer failure', async () => {
-    root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-anchor-aggregate-'));
-    const target = makeRetentionRepo(root, 'primary');
-    const registry = createWorkspaceRegistry([target.runtime]);
-    await withWorkspaceSnapshotConsumerMutation(
-      registry,
-      target.runtime,
-      undefined,
-      () => undefined,
-    );
-    const history = await new WorkspaceRegistrationStore(
-      target.repo,
-      path.join(target.home, '.qwen'),
-    ).readSnapshotConsumerHistory();
-    expect(history.complete).toBe(true);
-    const records: Array<{
-      sessionId: string;
-      ref: string;
-      previousObject: string;
-    }> = [];
-    for (const sessionId of ['aggregate-first', 'aggregate-second']) {
-      const worktree = path.join(root, `detached-${sessionId}`);
-      git(target.repo, target.home, 'worktree', 'add', '--detach', worktree);
-      fs.writeFileSync(path.join(worktree, `${sessionId}.txt`), 'base\n');
-      git(worktree, target.home, 'add', '.');
-      git(worktree, target.home, 'commit', '-qm', sessionId, '--no-verify');
-      const previousObject = git(worktree, target.home, 'rev-parse', 'HEAD');
-      git(target.repo, target.home, 'worktree', 'remove', '--force', worktree);
-      const ref = `refs/qwen-worktree-snapshots/${sessionId}`;
-      expect(
-        await anchorDetachedSnapshotCommit(
-          target.repo,
-          sessionId,
-          previousObject,
-        ),
-      ).toBe(true);
-      records.push({ sessionId, ref, previousObject });
-      anchorRestoreFailures.refs.add(ref);
-    }
-    for (const { ref, previousObject } of records) {
-      expect(
-        git(
-          target.repo,
-          target.home,
-          'for-each-ref',
-          '--format=%(objectname)',
-          ref,
-        ),
-      ).toBe(previousObject);
-    }
-    anchorRestoreFailures.injectedAttempts = [];
-    const failure = await withWorkspaceSnapshotConsumers(
-      registry,
-      target.repo,
-      async (directories) => {
-        expect(directories).toBeDefined();
-        await pruneWorktreeSnapshots({
-          directories: [],
-          repoDir: target.repo,
-          withSnapshotConsumers: async (operation) =>
-            operation(directories, () => {
-              const current = anchorRestoreFailures.currentRef;
-              if (
-                anchorRestoreFailures.deletedRefs.has(current) &&
-                !anchorRestoreFailures.flippedRefs.has(current)
-              ) {
-                anchorRestoreFailures.flippedRefs.add(current);
-                return false;
-              }
-              return true;
-            }),
-        });
-      },
-    ).then(
-      () => undefined,
-      (error: unknown) => error,
-    );
-    expect(failure).toBeInstanceOf(WorktreeSnapshotPruneError);
-    expect((failure as WorktreeSnapshotPruneError).partialReport).toEqual({
-      removedGroups: 0,
-      removedFiles: 0,
-      freedBytes: 0,
-    });
-    expect(anchorRestoreFailures.deletedRefs).toEqual(
-      new Set(records.map(({ ref }) => ref)),
-    );
-    expect(anchorRestoreFailures.injectedAttempts).toEqual(
-      records.map(({ ref }) => ref),
-    );
-    const cause = (failure as WorktreeSnapshotPruneError).cause;
-    expect(cause).toBeInstanceOf(AggregateError);
-    expect((cause as AggregateError).errors).toHaveLength(2);
-    for (const [index, { ref, previousObject }] of records.entries()) {
-      const typed = (cause as AggregateError).errors[index];
-      expect(typed).toBeInstanceOf(SnapshotAnchorRestoreError);
-      expect((typed as SnapshotAnchorRestoreError).previousObject).toBe(
-        previousObject,
+  it.each([false, true])(
+    'retries every typed ref restoration after an aggregated consumer failure (nested prune group=%s)',
+    async (wrapInPruneGroup) => {
+      root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-anchor-aggregate-'));
+      const target = makeRetentionRepo(root, 'primary');
+      const registry = createWorkspaceRegistry([target.runtime]);
+      await withWorkspaceSnapshotConsumerMutation(
+        registry,
+        target.runtime,
+        undefined,
+        () => undefined,
       );
-      expect(anchorRestoreFailures.refs.has(ref)).toBe(false);
-    }
+      const history = await new WorkspaceRegistrationStore(
+        target.repo,
+        path.join(target.home, '.qwen'),
+      ).readSnapshotConsumerHistory();
+      expect(history.complete).toBe(true);
+      const records: Array<{
+        sessionId: string;
+        ref: string;
+        previousObject: string;
+      }> = [];
+      for (const sessionId of ['aggregate-first', 'aggregate-second']) {
+        const worktree = path.join(root, `detached-${sessionId}`);
+        git(target.repo, target.home, 'worktree', 'add', '--detach', worktree);
+        fs.writeFileSync(path.join(worktree, `${sessionId}.txt`), 'base\n');
+        git(worktree, target.home, 'add', '.');
+        git(worktree, target.home, 'commit', '-qm', sessionId, '--no-verify');
+        const previousObject = git(worktree, target.home, 'rev-parse', 'HEAD');
+        git(
+          target.repo,
+          target.home,
+          'worktree',
+          'remove',
+          '--force',
+          worktree,
+        );
+        const ref = `refs/qwen-worktree-snapshots/${sessionId}`;
+        expect(
+          await anchorDetachedSnapshotCommit(
+            target.repo,
+            sessionId,
+            previousObject,
+          ),
+        ).toBe(true);
+        records.push({ sessionId, ref, previousObject });
+        anchorRestoreFailures.refs.add(ref);
+      }
+      for (const { ref, previousObject } of records) {
+        expect(
+          git(
+            target.repo,
+            target.home,
+            'for-each-ref',
+            '--format=%(objectname)',
+            ref,
+          ),
+        ).toBe(previousObject);
+      }
+      anchorRestoreFailures.injectedAttempts = [];
+      const failure = await withWorkspaceSnapshotConsumers(
+        registry,
+        target.repo,
+        async (directories) => {
+          expect(directories).toBeDefined();
+          try {
+            await pruneWorktreeSnapshots({
+              directories: [],
+              repoDir: target.repo,
+              withSnapshotConsumers: async (operation) =>
+                operation(directories, () => {
+                  const current = anchorRestoreFailures.currentRef;
+                  if (
+                    anchorRestoreFailures.deletedRefs.has(current) &&
+                    !anchorRestoreFailures.flippedRefs.has(current)
+                  ) {
+                    anchorRestoreFailures.flippedRefs.add(current);
+                    return false;
+                  }
+                  return true;
+                }),
+            });
+          } catch (error) {
+            if (wrapInPruneGroup) throw new AggregateError([error]);
+            throw error;
+          }
+        },
+      ).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      if (wrapInPruneGroup) {
+        expect(failure).toBeInstanceOf(AggregateError);
+      }
+      const pruneFailure = (
+        wrapInPruneGroup ? (failure as AggregateError).errors[0] : failure
+      ) as WorktreeSnapshotPruneError;
+      expect(pruneFailure).toBeInstanceOf(WorktreeSnapshotPruneError);
+      expect(pruneFailure.partialReport).toEqual({
+        removedGroups: 0,
+        removedFiles: 0,
+        freedBytes: 0,
+      });
+      expect(anchorRestoreFailures.deletedRefs).toEqual(
+        new Set(records.map(({ ref }) => ref)),
+      );
+      expect(anchorRestoreFailures.injectedAttempts).toEqual(
+        records.map(({ ref }) => ref),
+      );
+      const cause = pruneFailure.cause;
+      expect(cause).toBeInstanceOf(AggregateError);
+      expect((cause as AggregateError).errors).toHaveLength(2);
+      for (const [index, { ref, previousObject }] of records.entries()) {
+        const typed = (cause as AggregateError).errors[index];
+        expect(typed).toBeInstanceOf(SnapshotAnchorRestoreError);
+        expect((typed as SnapshotAnchorRestoreError).previousObject).toBe(
+          previousObject,
+        );
+        expect(anchorRestoreFailures.refs.has(ref)).toBe(false);
+      }
 
-    for (const { ref } of records) {
+      for (const { ref } of records) {
+        expect(
+          git(
+            target.repo,
+            target.home,
+            'for-each-ref',
+            '--format=%(objectname)',
+            ref,
+          ),
+        ).toBe('');
+      }
+      markWorkspaceSnapshotConsumerHistoryUnavailable(registry);
+      anchorRestoreFailures.refs.add(records[1].ref);
+      const callback = vi.fn(async () => {});
+      const nextFailure = await withWorkspaceSnapshotConsumers(
+        registry,
+        target.repo,
+        callback,
+      ).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(nextFailure).toBeInstanceOf(SnapshotAnchorRestoreError);
+      expect((nextFailure as SnapshotAnchorRestoreError).ref).toBe(
+        records[1].ref,
+      );
+      expect((nextFailure as SnapshotAnchorRestoreError).previousObject).toBe(
+        records[1].previousObject,
+      );
+      expect(callback).not.toHaveBeenCalled();
+      expect(
+        git(target.repo, target.home, 'rev-parse', '--verify', records[0].ref),
+      ).toBe(records[0].previousObject);
       expect(
         git(
           target.repo,
           target.home,
           'for-each-ref',
           '--format=%(objectname)',
-          ref,
+          records[1].ref,
         ),
       ).toBe('');
-    }
-    markWorkspaceSnapshotConsumerHistoryUnavailable(registry);
-    anchorRestoreFailures.refs.add(records[1].ref);
-    const callback = vi.fn(async () => {});
-    const nextFailure = await withWorkspaceSnapshotConsumers(
-      registry,
-      target.repo,
-      callback,
-    ).then(
-      () => undefined,
-      (error: unknown) => error,
-    );
-    expect(nextFailure).toBeInstanceOf(SnapshotAnchorRestoreError);
-    expect((nextFailure as SnapshotAnchorRestoreError).ref).toBe(
-      records[1].ref,
-    );
-    expect((nextFailure as SnapshotAnchorRestoreError).previousObject).toBe(
-      records[1].previousObject,
-    );
-    expect(callback).not.toHaveBeenCalled();
-    expect(
-      git(target.repo, target.home, 'rev-parse', '--verify', records[0].ref),
-    ).toBe(records[0].previousObject);
-    expect(
+      await withWorkspaceSnapshotConsumers(
+        registry,
+        target.repo,
+        async (directories, canUnanchor, repositoryState) => {
+          expect(directories).toBeUndefined();
+          expect(canUnanchor()).toBe(false);
+          expect(repositoryState).toBe('unknown');
+          for (const { ref, previousObject } of records) {
+            expect(
+              git(target.repo, target.home, 'rev-parse', '--verify', ref),
+            ).toBe(previousObject);
+          }
+        },
+      );
       git(
         target.repo,
         target.home,
-        'for-each-ref',
-        '--format=%(objectname)',
-        records[1].ref,
-      ),
-    ).toBe('');
-    await withWorkspaceSnapshotConsumers(
-      registry,
-      target.repo,
-      async (directories, canUnanchor, repositoryState) => {
-        expect(directories).toBeUndefined();
-        expect(canUnanchor()).toBe(false);
-        expect(repositoryState).toBe('unknown');
-        for (const { ref, previousObject } of records) {
-          expect(
-            git(target.repo, target.home, 'rev-parse', '--verify', ref),
-          ).toBe(previousObject);
-        }
-      },
-    );
-    git(target.repo, target.home, 'reflog', 'expire', '--expire=now', '--all');
-    git(target.repo, target.home, 'gc', '--aggressive', '--prune=now');
-    for (const { sessionId, previousObject } of records) {
-      expect(
-        git(target.repo, target.home, 'cat-file', '-t', previousObject),
-      ).toBe('commit');
-      await unanchorDetachedSnapshotCommit(target.repo, sessionId);
-    }
-  });
+        'reflog',
+        'expire',
+        '--expire=now',
+        '--all',
+      );
+      git(target.repo, target.home, 'gc', '--aggressive', '--prune=now');
+      for (const { sessionId, previousObject } of records) {
+        expect(
+          git(target.repo, target.home, 'cat-file', '-t', previousObject),
+        ).toBe('commit');
+        await unanchorDetachedSnapshotCommit(target.repo, sessionId);
+      }
+    },
+  );
 
   it('does not overwrite a newer anchor with an owed restoration', async () => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-anchor-superseded-'));

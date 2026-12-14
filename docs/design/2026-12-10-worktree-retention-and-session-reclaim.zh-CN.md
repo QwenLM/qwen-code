@@ -754,6 +754,9 @@ claim 载荷模式与配置的保留层级保持不变；claim 文件名现在�
     包括仓库、会话、ref 和先前对象。即使历史未知，下一次 membership 也会在记录消费者或发布 runtime
     之前处理已欠下的恢复。未知历史禁止新的撤锚，但不能抹掉已有的恢复义务。原始剪枝错误及部分文件
     计数仍原样向外传递；多个并发 ref 错误不会退化为任意第一项错误或未经类型化的 Git 异常。
+    恢复会递归遍历 prune wrapper 与嵌套 `AggregateError.errors`，因此批量聚合包含
+    `WorktreeSnapshotPruneError` 时，不会把类型化的 ref 恢复义务漏在外层包装之后。原始聚合错误及
+    部分文件计数仍原样向外传递。
 
     批次释放只在单次请求内按解析得到的 Git common directory 分组，无法解析的仓库保持分离，不使用
     无限期的仓库根缓存。仓库身份探测失败时，即使稍后内层检查解析到 Git common directory，该组也
