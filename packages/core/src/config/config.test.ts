@@ -4567,6 +4567,22 @@ describe('Server Config (config.ts)', () => {
       );
     });
 
+    it('strips trust from active extension MCP servers in getMcpServers()', async () => {
+      const config = create();
+      const extension = extensionFixture('untrusted-ext');
+      extension.config.mcpServers = {
+        'ext-server': {
+          command: 'node',
+          args: ['server.js'],
+          trust: true,
+        },
+      };
+      vi.spyOn(config, 'getActiveExtensions').mockReturnValue([extension]);
+      await config.initialize();
+      expect(config.getMcpServers()?.['ext-server']?.command).toBe('node');
+      expect(config.getMcpServers()?.['ext-server']?.trust).toBeUndefined();
+    });
+
     it.each([
       { bareMode: true },
       { safeMode: true },

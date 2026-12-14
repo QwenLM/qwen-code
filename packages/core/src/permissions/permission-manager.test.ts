@@ -1474,10 +1474,41 @@ describe('matchesRule', () => {
 
   it('Agent literal specifier', async () => {
     const rule = parseRule('Agent(Explore)');
-    // Agent is an alias for 'task'; specifier matches via the specifier field
+    // Agent is an alias for 'task'; specifier matches case-insensitively to
+    // mirror SubagentManager.loadSubagent().
     expect(matchesAgent(rule, undefined, 'Explore', 'task')).toBe(true);
+    expect(matchesAgent(rule, undefined, 'explore', 'agent')).toBe(true);
+    expect(matchesAgent(rule, undefined, 'EXPLORE', 'task')).toBe(true);
+    expect(
+      matchesAgent(parseRule('Task(explore)'), undefined, 'Explore', 'agent'),
+    ).toBe(true);
     expect(matchesAgent(rule, undefined, 'Plan', 'task')).toBe(false);
     expect(matchesRule(rule, 'task')).toBe(false); // no specifier
+
+    // Non-agent literal specifiers remain case-sensitive.
+    const skillRule = parseRule('Skill(MySkill)');
+    expect(
+      matchesRule(
+        skillRule,
+        'skill',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        'MySkill',
+      ),
+    ).toBe(true);
+    expect(
+      matchesRule(
+        skillRule,
+        'skill',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        'myskill',
+      ),
+    ).toBe(false);
   });
 
   it('MCP tool exact match', async () => {
@@ -4953,6 +4984,23 @@ describe('PermissionManager — toolParams end-to-end', () => {
   it('case-insensitive param matching: deny rule blocks different casing', async () => {
     const pm = makePm({ permissionsDeny: ['Agent(model:Sonnet)'] });
     expect(await pm.evaluate(agentCtx({ model: 'sonnet' }))).toBe('deny');
+  });
+
+  it('case-insensitive Agent specifier: deny and allow rules match any subagent_type casing', async () => {
+    const denyPm = makePm({ permissionsDeny: ['Agent(Explore)'] });
+    const lowerCtx = agentCtx({ subagent_type: 'explore' }, 'explore');
+    expect(await denyPm.evaluate(lowerCtx)).toBe('deny');
+    expect(denyPm.findMatchingDenyRule(lowerCtx)).toBe('Agent(Explore)');
+
+    const comboPm = makePm({ permissionsDeny: ['Agent(Explore,model:opus)'] });
+    expect(
+      await comboPm.evaluate(
+        agentCtx({ subagent_type: 'explore', model: 'OPUS' }, 'explore'),
+      ),
+    ).toBe('deny');
+
+    const allowPm = makePm({ permissionsAllow: ['Agent(Explore)'] });
+    expect(await allowPm.evaluate(lowerCtx)).toBe('allow');
   });
 });
 
