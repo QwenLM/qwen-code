@@ -1,0 +1,115 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type React from 'react';
+import { act } from 'react';
+import {
+  mountComposerHarness,
+  restoreComposerPointerDevice,
+  unmountComposerMount,
+} from '../test/composerHarness';
+import type { UseComposerCoreReturn } from './useComposerCore';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+let latest: UseComposerCoreReturn | null = null;
+
+afterEach(() => {
+  unmountComposerMount();
+  restoreComposerPointerDevice();
+  localStorage.clear();
+  vi.restoreAllMocks();
+  latest = null;
+});
+
+function typeText(textarea: HTMLTextAreaElement, text: string) {
+  act(() => {
+    latest!.mobileComposer!.onChange({
+      target: Object.assign(textarea, {
+        value: text,
+        selectionStart: text.length,
+        selectionEnd: text.length,
+      }),
+    } as React.ChangeEvent<HTMLTextAreaElement>);
+  });
+}
+
+async function waitForDebounce() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 180));
+  });
+}
+
+describe('useComposerCore shell history quick strip data', () => {
+  it('exposes recent unique shell history and fills a clicked command', async () => {
+    localStorage.setItem(
+      'qwen-web-shell-command-history',
+      JSON.stringify(['ls -la', 'git status', 'ls -la']),
+    );
+    await mountComposerHarness({
+      coarse: true,
+      onSubmit: vi.fn(),
+      commands: [],
+      shellModeEnabled: true,
+      onComposer: (composer) => {
+        latest = composer;
+      },
+    });
+    expect(latest!.shellHistoryQuickItems).toEqual([]);
+
+    act(() => latest!.setShellMode(true));
+    expect(latest!.shellHistoryQuickItems).toEqual(['ls -la', 'git status']);
+
+    act(() => latest!.fillShellHistoryCommand('git status'));
+    expect(latest!.getText()).toBe('git status');
+    expect(document.activeElement).toBe(
+      document.querySelector('textarea[data-web-shell-composer-editor]'),
+    );
+    expect(latest!.shellHistoryQuickItems).toEqual([]);
+  });
+});
+
+describe('useComposerCore mobile shell mode @ completion', () => {
+  it('inserts a plain workspace path into the touch textarea without a tag', async () => {
+    const searchWorkspaceFiles = vi
+      .fn()
+      .mockResolvedValue(['packages/web-shell/client/App.tsx']);
+    await mountComposerHarness({
+      coarse: true,
+      onSubmit: vi.fn(),
+      commands: [],
+      shellModeEnabled: true,
+      fileReferenceActions: { searchWorkspaceFiles },
+      onComposer: (composer) => {
+        latest = composer;
+      },
+    });
+    act(() => latest!.setShellMode(true));
+    const textarea = document.querySelector<HTMLTextAreaElement>(
+      'textarea[data-web-shell-composer-editor]',
+    )!;
+
+    act(() => latest!.pressEditingKey('at'));
+    expect(latest!.atMenu?.providers.map((provider) => provider.id)).toEqual([
+      'files',
+    ]);
+
+    typeText(textarea, '@App');
+    await waitForDebounce();
+    expect(latest!.atMenu?.items.map((item) => item.label)).toEqual([
+      'packages/web-shell/client/App.tsx',
+    ]);
+
+    act(() => expect(latest!.acceptAtCompletion(0)).toBe(true));
+
+    expect(latest!.getText()).toBe('packages/web-shell/client/App.tsx ');
+    expect(latest!.composerTags).toEqual([]);
+    expect(latest!.atMenu).toBeNull();
+    expect(textarea.value).toBe('packages/web-shell/client/App.tsx ');
+  });
+});

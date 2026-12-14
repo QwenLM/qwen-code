@@ -88,6 +88,7 @@ import { fileReferenceInsertText } from '../hooks/useAtMentionMenu';
 import { AddMenu } from './composer/AddMenu';
 import { HistorySearchPanel } from './composer/HistorySearchPanel';
 import { PastedImageUploadStatus } from './composer/PastedImageUploadStatus';
+import { ShellHistoryQuickStrip } from './composer/ShellHistoryQuickStrip';
 import { computePrependSkillTransaction } from './composer/prependSkillInvocation';
 import { cssUrlVar } from '../utils/cssUrlVar';
 import { getShadowAwareActiveElement } from '../utils/dom';
@@ -5561,6 +5562,17 @@ export const ChatEditor = memo(
                 </button>
               </div>
             )}
+            {core.shellMode &&
+              !core.hasContent &&
+              (core.shellHistoryQuickItems?.length ?? 0) > 0 && (
+                <ShellHistoryQuickStrip
+                  commands={core.shellHistoryQuickItems ?? []}
+                  onSelect={(command) =>
+                    core.fillShellHistoryCommand?.(command)
+                  }
+                  t={t}
+                />
+              )}
             <div className={styles.inputRow}>
               {isSimple && renderAddMenu()}
               {primaryInput}

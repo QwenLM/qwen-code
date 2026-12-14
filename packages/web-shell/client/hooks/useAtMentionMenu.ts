@@ -45,6 +45,7 @@ import type {
   BuiltinProviderCache,
   McpStatus,
 } from './useAtMentionSources';
+import { shellPathInsertText } from './shell-path-escape';
 
 export {
   FILE_PROVIDER_ID,
@@ -380,6 +381,20 @@ function parseAtMention(textBefore: string, lineFrom: number) {
     to: lineFrom + textBefore.length,
     query: match[1] ?? '',
   };
+}
+
+function getShellItemPath(item: AtMentionItem): string | null {
+  if (item.kind === 'upload') return null;
+  const targetPath = item.targetPath
+    ? sanitizeInsertText(item.targetPath).trim()
+    : '';
+  if (targetPath) return targetPath;
+  const insertText = item.insertText?.trim();
+  if (!insertText?.startsWith('@')) return null;
+  const path = sanitizeInsertText(
+    unescapeAtReferenceText(insertText.slice(1)),
+  ).trim();
+  return path || null;
 }
 
 function nextSelectionIndex(
@@ -727,9 +742,15 @@ export function useAtMentionMenu({
               providerId === FILE_PROVIDER_ID
                 ? FILE_ROOT_ITEM_LIMIT
                 : ITEM_LIMIT;
+            const visibleItems =
+              shellModeRef.current && providerId === FILE_PROVIDER_ID
+                ? items.filter(
+                    (item) => (item as AtMentionItem).kind !== 'upload',
+                  )
+                : items;
             return {
               ...prev,
-              items: items.slice(0, maxItems).map((item) =>
+              items: visibleItems.slice(0, maxItems).map((item) =>
                 sanitizeAtMentionItem(item, {
                   customProvider: !isBuiltinProviderId(
                     providerId,
@@ -761,7 +782,7 @@ export function useAtMentionMenu({
           });
         });
     },
-    [getPreviousProviderItems, sessionProviderEnabled, setMenu],
+    [getPreviousProviderItems, sessionProviderEnabled, setMenu, shellModeRef],
   );
 
   const scheduleLoadItems = useCallback(
@@ -959,12 +980,23 @@ export function useAtMentionMenu({
 
   const refresh = useCallback(
     (parsed: ReturnType<typeof parseAtMention>) => {
-      if (!parsed || disabledRef.current || shellModeRef.current) {
+      if (!parsed || disabledRef.current) {
+        close();
+        return false;
+      }
+      const shellMode = shellModeRef.current === true;
+      const activeProviderViews = shellMode
+        ? providerViewsRef.current.filter(
+            (provider) => provider.id === FILE_PROVIDER_ID,
+          )
+        : providerViewsRef.current;
+      if (shellMode && activeProviderViews.length === 0) {
         close();
         return false;
       }
       const current = stateRef.current;
       const typedSessionReference =
+        !shellMode &&
         sessionProviderEnabled &&
         parsed.query.startsWith(SESSION_REFERENCE_PREFIX);
       const keepItemsLevel =
@@ -977,7 +1009,7 @@ export function useAtMentionMenu({
         (!typedSessionReference ||
           current.inputMode === 'search' ||
           current.selectedProviderId === SESSION_PROVIDER_ID) &&
-        providerViewsRef.current.some(
+        activeProviderViews.some(
           (provider) => provider.id === current.selectedProviderId,
         );
       if (keepItemsLevel) {
@@ -999,7 +1031,7 @@ export function useAtMentionMenu({
             to: parsed.to,
             query,
             selectedIndex: 0,
-            providers: providerViewsRef.current,
+            providers: activeProviderViews,
           };
           if (
             providerId === MCP_RESOURCES_PROVIDER_ID &&
@@ -1022,11 +1054,11 @@ export function useAtMentionMenu({
           from: parsed.from,
           to: parsed.to,
           query,
-          providers: providerViewsRef.current,
+          providers: activeProviderViews,
         });
         return true;
       }
-      const filteredProviders = providerViewsRef.current
+      const filteredProviders = activeProviderViews
         .filter((provider) => {
           return (
             !typedSessionReference &&
@@ -1052,7 +1084,7 @@ export function useAtMentionMenu({
         );
         if (
           insertedReference &&
-          providerViewsRef.current.some(
+          activeProviderViews.some(
             (provider) => provider.id === insertedReference.providerId,
           )
         ) {
@@ -1071,7 +1103,7 @@ export function useAtMentionMenu({
                 level: 'items',
                 selectedProviderId: MCP_RESOURCES_PROVIDER_ID,
                 selectedIndex: 0,
-                providers: providerViewsRef.current,
+                providers: activeProviderViews,
                 itemMode: 'mcpResources',
                 mcpServerName: insertedReference.serverName,
                 fileDirectory: undefined,
@@ -1092,7 +1124,7 @@ export function useAtMentionMenu({
               level: 'items',
               selectedProviderId: insertedReference.providerId,
               selectedIndex: 0,
-              providers: providerViewsRef.current,
+              providers: activeProviderViews,
               itemMode: 'default',
               mcpServerName: undefined,
               fileDirectory:
@@ -1104,7 +1136,7 @@ export function useAtMentionMenu({
           );
           return true;
         }
-        const prefixedProvider = providerViewsRef.current.find(
+        const prefixedProvider = activeProviderViews.find(
           (provider) =>
             !isBuiltinProviderId(provider.id, sessionProviderEnabled) &&
             parsed.query.startsWith(`${provider.id}:`),
@@ -1118,7 +1150,7 @@ export function useAtMentionMenu({
             level: 'items',
             selectedProviderId: prefixedProvider.id,
             selectedIndex: 0,
-            providers: providerViewsRef.current,
+            providers: activeProviderViews,
             itemMode: 'default',
             mcpServerName: undefined,
             fileDirectory: undefined,
@@ -1126,7 +1158,7 @@ export function useAtMentionMenu({
           });
           return true;
         }
-        const claimingProvider = providerViewsRef.current.find(
+        const claimingProvider = activeProviderViews.find(
           (view) =>
             !isBuiltinProviderId(view.id, sessionProviderEnabled) &&
             view.provider.claimsTypedQuery?.(parsed.query),
@@ -1139,7 +1171,7 @@ export function useAtMentionMenu({
             level: 'items',
             selectedProviderId: claimingProvider.id,
             selectedIndex: 0,
-            providers: providerViewsRef.current,
+            providers: activeProviderViews,
             itemMode: 'default',
             mcpServerName: undefined,
             fileDirectory: undefined,
@@ -1148,7 +1180,7 @@ export function useAtMentionMenu({
           return true;
         }
         if (
-          providerViewsRef.current.some(
+          activeProviderViews.some(
             (provider) => provider.id === FILE_PROVIDER_ID,
           )
         ) {
@@ -1160,7 +1192,7 @@ export function useAtMentionMenu({
             level: 'items',
             selectedProviderId: FILE_PROVIDER_ID,
             selectedIndex: 0,
-            providers: providerViewsRef.current,
+            providers: activeProviderViews,
             itemMode: 'default',
             mcpServerName: undefined,
             fileDirectory: fileDirectoryRef.current,
@@ -1441,6 +1473,43 @@ export function useAtMentionMenu({
       if (current.selectedProviderId) {
         lastSelectedProviderIdRef.current = current.selectedProviderId;
       }
+      if (shellModeRef.current) {
+        const shellPath = getShellItemPath(item);
+        if (!shellPath) {
+          close();
+          return true;
+        }
+        const text = editor.getText();
+        if (
+          current.from < 0 ||
+          current.to < current.from ||
+          current.to > text.length
+        ) {
+          console.warn('[@mention] stale insertion range', {
+            from: current.from,
+            to: current.to,
+            docLength: text.length,
+          });
+          close();
+          return true;
+        }
+        if (!text.slice(current.from, current.to).startsWith('@')) {
+          console.warn('[@mention] stale insertion text', {
+            from: current.from,
+            to: current.to,
+          });
+          close();
+          return true;
+        }
+        editor.replace({
+          from: current.from,
+          to: current.to,
+          insert: shellPathInsertText(shellPath),
+          focus: true,
+        });
+        close({ preserveProviderSelection: true });
+        return true;
+      }
       if (item.kind === 'upload') {
         // Menu items are not recomputed when upload availability changes,
         // so a stale item can be accepted after the handler disappears;
@@ -1601,6 +1670,7 @@ export function useAtMentionMenu({
       viewRef,
       onUploadRequest,
       workspaceActionsRef,
+      shellModeRef,
     ],
   );
 

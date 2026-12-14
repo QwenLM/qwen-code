@@ -15,6 +15,7 @@ import queueIconUrl from '../assets/icons/queue.svg';
 import sendNowIconUrl from '../assets/icons/send-now.svg';
 import type { getTranslator } from '../i18n';
 import { isCommandPrompt } from '../utils/localCommandQueue';
+import type { QueuedShellCommand } from '../hooks/use-queued-shell-commands';
 import {
   useWebShellCustomization,
   type UserMessageContentParser,
@@ -163,6 +164,7 @@ export interface QueuedPrompt {
 
 export function QueuedPromptDisplay({
   prompts,
+  shellCommands = [],
   t,
   canMutateMidTurn = false,
   canInsertMidTurn = true,
@@ -171,10 +173,13 @@ export function QueuedPromptDisplay({
   onInsert,
   onSendNow,
   onEdit,
+  onShellCommandDelete,
+  onShellCommandEdit,
   onImagePreview,
   onAttachmentPreview,
 }: {
   prompts: readonly QueuedPrompt[];
+  shellCommands?: readonly QueuedShellCommand[];
   t: ReturnType<typeof getTranslator>;
   canMutateMidTurn?: boolean;
   canInsertMidTurn?: boolean;
@@ -184,6 +189,8 @@ export function QueuedPromptDisplay({
   onInsert: (id: number) => void;
   onSendNow?: (id: number) => void | Promise<void>;
   onEdit: (id: number) => void;
+  onShellCommandDelete?: (id: number) => void;
+  onShellCommandEdit?: (id: number) => void;
   onImagePreview?: (src: string, alt?: string) => void;
   onAttachmentPreview?: (file: AttachmentPreviewRequest) => void;
 }) {
@@ -195,7 +202,7 @@ export function QueuedPromptDisplay({
     onComposerTagClick,
   } = useWebShellCustomization();
   const [sending, setSending] = useState<QueuedPrompt | null>(null);
-  if (prompts.length === 0) return null;
+  if (prompts.length === 0 && shellCommands.length === 0) return null;
   const queued = prompts.filter(
     (prompt) => prompt.midTurnState === 'queued' && prompt.midTurnMessageId,
   );
@@ -525,6 +532,43 @@ export function QueuedPromptDisplay({
           </div>
         );
       })}
+      {shellCommands.map((queued) => (
+        <div
+          key={`shell-${queued.id}`}
+          className={styles.queuedPrompt}
+          data-web-shell-queued-shell-command=""
+        >
+          <span className={styles.queuedShellBadge} aria-hidden="true">
+            !
+          </span>
+          <button
+            type="button"
+            className={styles.queuedShellCommandEdit}
+            onClick={() => onShellCommandEdit?.(queued.id)}
+            disabled={!onShellCommandEdit}
+            aria-label={t('queue.shellEdit')}
+            title={t('queue.shellEditTip')}
+          >
+            <span className={styles.queuedPromptText}>{queued.command}</span>
+          </button>
+          <span className={styles.queuedPromptActions}>
+            <button
+              type="button"
+              className={styles.queuedPromptAction}
+              onClick={() => onShellCommandDelete?.(queued.id)}
+              disabled={!onShellCommandDelete}
+              aria-label={t('queue.shellDelete')}
+              title={t('queue.shellDeleteTip')}
+            >
+              <span
+                className={styles.queuedPromptActionIcon}
+                style={cssUrlVar('--queued-icon-url', deleteIconUrl)}
+                aria-hidden="true"
+              />
+            </button>
+          </span>
+        </div>
+      ))}
       {showQueueShortcuts ? (
         <div className={styles.queuedHint}>{t('queue.footer')}</div>
       ) : null}

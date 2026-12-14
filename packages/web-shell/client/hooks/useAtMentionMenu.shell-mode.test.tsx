@@ -1,0 +1,260 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { EditorState } from '@codemirror/state';
+import type { EditorView } from '@codemirror/view';
+import {
+  useAtMentionMenu,
+  type AtMentionEditor,
+  type AtMentionWorkspaceActions,
+} from './useAtMentionMenu';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+type HookResult = ReturnType<typeof useAtMentionMenu>;
+
+let latest: HookResult | null = null;
+let container: HTMLDivElement | null = null;
+let root: Root | null = null;
+
+function makeView(doc: string): EditorView {
+  return {
+    state: EditorState.create({ doc, selection: { anchor: doc.length } }),
+    dispatch: vi.fn(),
+    focus: vi.fn(),
+  } as unknown as EditorView;
+}
+
+function Harness({
+  shellMode,
+  actions,
+  view,
+  getTouchEditor,
+  onUploadRequest,
+}: {
+  shellMode: boolean;
+  actions: AtMentionWorkspaceActions;
+  view?: EditorView | null;
+  getTouchEditor?: () => AtMentionEditor | null;
+  onUploadRequest?: () => void;
+}) {
+  latest = useAtMentionMenu({
+    viewRef: { current: view ?? null },
+    getTouchEditor,
+    disabledRef: { current: false },
+    shellModeRef: { current: shellMode },
+    workspaceActionsRef: { current: actions },
+    onUploadRequest,
+  });
+  return null;
+}
+
+function mount(
+  props: Omit<React.ComponentProps<typeof Harness>, 'actions'> & {
+    actions: AtMentionWorkspaceActions;
+  },
+) {
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  act(() => root!.render(<Harness {...props} />));
+}
+
+async function runDebounce() {
+  await act(async () => {
+    vi.advanceTimersByTime(150);
+    await Promise.resolve();
+  });
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  act(() => root?.unmount());
+  container?.remove();
+  latest = null;
+});
+
+const listDirectory = vi.fn();
+
+function directoryListing() {
+  listDirectory.mockResolvedValue({
+    kind: 'list',
+    path: '.',
+    entries: [
+      { name: 'docs', kind: 'directory', ignored: false },
+      { name: 'my file.txt', kind: 'file', ignored: false },
+    ],
+    truncated: false,
+  });
+}
+
+describe('useAtMentionMenu shell mode path completion', () => {
+  it('hides non-path providers and the upload item in shell mode', async () => {
+    vi.useFakeTimers();
+    directoryListing();
+    const onUploadRequest = vi.fn();
+    const view = makeView('@');
+    mount({
+      shellMode: true,
+      actions: {
+        listDirectory,
+        listSessionReferences: async () => [],
+        currentSessionId: 'session-1',
+      },
+      view,
+      onUploadRequest,
+    });
+    act(() => latest!.refreshForView(view));
+    expect(latest!.state?.providers.map((provider) => provider.id)).toEqual([
+      'files',
+    ]);
+
+    act(() => latest!.enterCategory(0));
+    await runDebounce();
+
+    expect(latest!.state?.items.map((item) => item.id)).toEqual([
+      'current:.',
+      'dir:docs',
+      'file:my file.txt',
+    ]);
+    expect(onUploadRequest).not.toHaveBeenCalled();
+
+    const fileIndex = latest!.state!.items.findIndex(
+      (item) => item.id === 'file:my file.txt',
+    );
+    act(() => expect(latest!.accept(fileIndex)).toBe(true));
+    expect(view.dispatch).toHaveBeenCalledWith({
+      changes: { from: 0, to: 1, insert: "'my file.txt' " },
+      selection: { anchor: 14 },
+      scrollIntoView: true,
+    });
+  });
+
+  it('inserts a bare relative path with no AI tag for safe workspace files', async () => {
+    vi.useFakeTimers();
+    const view = makeView('@App');
+    const searchWorkspaceFiles = vi
+      .fn()
+      .mockResolvedValue(['packages/web-shell/client/App.tsx']);
+    const prepareFileReference = vi.fn();
+    mount({
+      shellMode: true,
+      actions: {
+        searchWorkspaceFiles,
+        prepareFileReference,
+        listDirectory,
+      },
+      view,
+    });
+
+    act(() => latest!.refreshForView(view));
+    await runDebounce();
+    expect(latest!.state?.selectedProviderId).toBe('files');
+    act(() => expect(latest!.accept(0)).toBe(true));
+
+    expect(view.dispatch).toHaveBeenCalledWith({
+      changes: {
+        from: 0,
+        to: 4,
+        insert: 'packages/web-shell/client/App.tsx ',
+      },
+      selection: { anchor: 34 },
+      scrollIntoView: true,
+    });
+    expect(view.focus).toHaveBeenCalled();
+    expect(prepareFileReference).not.toHaveBeenCalled();
+    expect(latest!.state).toBeNull();
+  });
+
+  it('single-quotes shell-unsafe paths, including glob results without targetPath', async () => {
+    vi.useFakeTimers();
+    const view = makeView('@my');
+    const globWorkspace = vi.fn().mockResolvedValue({
+      matches: ['notes/my file.txt'],
+    });
+    mount({
+      shellMode: true,
+      actions: { globWorkspace },
+      view,
+    });
+
+    act(() => latest!.refreshForView(view));
+    await runDebounce();
+    expect(latest!.state?.items.map((item) => item.label)).toEqual([
+      'notes/my file.txt',
+    ]);
+    act(() => expect(latest!.accept(0)).toBe(true));
+
+    expect(view.dispatch).toHaveBeenCalledWith({
+      changes: { from: 0, to: 3, insert: "'notes/my file.txt' " },
+      selection: { anchor: 20 },
+      scrollIntoView: true,
+    });
+  });
+
+  it('inserts directory paths instead of descending into them', async () => {
+    vi.useFakeTimers();
+    directoryListing();
+    const view = makeView('@');
+    mount({
+      shellMode: true,
+      actions: { listDirectory },
+      view,
+    });
+
+    act(() => latest!.refreshForView(view));
+    act(() => latest!.enterCategory(0));
+    await runDebounce();
+    const directoryIndex = latest!.state?.items.findIndex(
+      (item) => item.id === 'dir:docs',
+    );
+    expect(directoryIndex).toBeGreaterThanOrEqual(0);
+    act(() => expect(latest!.accept(directoryIndex)).toBe(true));
+
+    expect(view.dispatch).toHaveBeenCalledWith({
+      changes: { from: 0, to: 1, insert: 'docs ' },
+      selection: { anchor: 5 },
+      scrollIntoView: true,
+    });
+    expect(latest!.state).toBeNull();
+  });
+
+  it('uses the same plain path insertion for the touch textarea editor', async () => {
+    vi.useFakeTimers();
+    const getText = vi.fn(() => '@App');
+    const onReplace = vi.fn();
+    const touchEditor: AtMentionEditor = {
+      getText,
+      getRevision: () => 1,
+      isCurrent: () => true,
+      replace: onReplace,
+    };
+    mount({
+      shellMode: true,
+      actions: {
+        searchWorkspaceFiles: vi
+          .fn()
+          .mockResolvedValue(['packages/web-shell/client/App.tsx']),
+        listDirectory,
+      },
+      getTouchEditor: () => touchEditor,
+    });
+
+    act(() => {
+      expect(latest!.refreshForTextarea('@', 1, 1, true)).toBe(true);
+      expect(latest!.refreshForTextarea('@App', 4, 4)).toBe(true);
+    });
+    await runDebounce();
+    expect(latest!.state?.items).toHaveLength(1);
+    act(() => expect(latest!.accept(0)).toBe(true));
+
+    expect(onReplace).toHaveBeenCalledWith({
+      from: 0,
+      to: 4,
+      insert: 'packages/web-shell/client/App.tsx ',
+      focus: true,
+    });
+    expect(latest!.state).toBeNull();
+  });
+});

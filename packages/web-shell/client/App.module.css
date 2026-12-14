@@ -1491,6 +1491,45 @@
   white-space: nowrap;
 }
 
+.queuedShellBadge {
+  display: inline-flex;
+  width: 20px;
+  height: 20px;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  color: var(--primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.queuedShellCommandEdit {
+  display: inline-flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  text-align: start;
+}
+
+.queuedShellCommandEdit:hover .queuedPromptText,
+.queuedShellCommandEdit:focus-visible .queuedPromptText {
+  text-decoration: underline;
+}
+
+.queuedShellCommandEdit:disabled {
+  cursor: default;
+}
+
 .queuedPromptImages {
   display: inline-flex;
   align-items: center;

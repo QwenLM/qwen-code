@@ -340,14 +340,16 @@ describe('useAtMentionMenu', () => {
     expect(latest!.state).toBeNull();
   });
 
-  it('does not open in shell mode', () => {
+  it('opens only the files provider in shell mode', () => {
     mount({ shellMode: true });
 
     act(() => {
-      expect(latest!.refreshForView(makeView('@'))).toBe(false);
+      expect(latest!.refreshForView(makeView('@'))).toBe(true);
     });
 
-    expect(latest!.state).toBeNull();
+    expect(latest!.state?.providers.map((provider) => provider.id)).toEqual([
+      'files',
+    ]);
   });
 
   it('can disable all built-in @ providers', () => {
