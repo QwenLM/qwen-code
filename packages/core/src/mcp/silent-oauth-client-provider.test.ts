@@ -353,9 +353,14 @@ describe('SilentMcpOAuthClientProvider', () => {
 
     expect(settled.every((s) => s.status === 'rejected')).toBe(true);
     for (const s of settled) {
-      expect(String((s as PromiseRejectedResult).reason?.message)).toMatch(
-        /temporarily unavailable/i,
-      );
+      const reason = (s as PromiseRejectedResult).reason as {
+        message?: string;
+        retryable?: boolean;
+      };
+      expect(String(reason?.message)).toMatch(/temporarily unavailable/i);
+      // The ACP/daemon error surfaces forward `retryable`, so the marker is
+      // part of the contract rather than decoration.
+      expect(reason?.retryable).toBe(true);
     }
     expect(posts).toBe(1);
     expect(onAuthRequired).not.toHaveBeenCalled();
