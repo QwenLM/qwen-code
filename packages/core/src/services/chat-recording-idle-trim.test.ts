@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
 import { Storage } from '../config/storage.js';
 import { ChatRecordingService } from './chatRecordingService.js';
+import type { ChatRecord } from './chatRecordingService.js';
 import { SessionService } from './sessionService.js';
 
 function createRecorderFixture(sessionId: string): {
@@ -187,5 +188,136 @@ describe('ChatRecordingService idle branch trim', () => {
 
     expect(recorder.getIdleHibernationInfo().canHibernate).toBe(false);
     expect(recorder.releaseIdleBranchRecords()).toBe(0);
+  });
+
+  it('appends a compression checkpoint when the method is borrowed on a recorder without idle-trim state', () => {
+    const sid = '33333333-3333-4333-8333-333333333333';
+    const { dir, recorder } = createRecorderFixture(sid);
+    tempDirs.push(dir);
+    recorder.recordUserMessage('turn one');
+    recorder.recordAssistantTurn({
+      model: 'qwen3-coder-plus',
+      message: [{ text: 'answer one' }],
+    });
+
+    // `retained-tail.integration.test.ts` borrows this prototype method on a
+    // recorder-shaped object carrying only these members. The record must still
+    // land: `recordChatCompression` swallows errors, so assert the append.
+    const appended: ChatRecord[] = [];
+    const borrowed = {
+      activeBranchRecords: [],
+      createBaseRecord: () => ({
+        uuid: 'borrowed-1',
+        parentUuid: null,
+        type: 'system',
+        sessionId: sid,
+      }),
+      appendRecord: (record: ChatRecord) => appended.push(record),
+    } as unknown as ChatRecordingService;
+
+    ChatRecordingService.prototype.recordChatCompression.call(borrowed, {
+      info: {
+        originalTokenCount: 9_000,
+        newTokenCount: 900,
+        compressionStatus: 1,
+      },
+      compressedHistory: [
+        { role: 'user', parts: [{ text: 'summary' }] },
+        { role: 'model', parts: [{ text: 'ack' }] },
+      ],
+    });
+
+    expect(appended).toHaveLength(1);
+    expect(appended[0]!.subtype).toBe('chat_compression');
+    expect(
+      (appended[0]!.systemPayload as { compressedHistory?: unknown[] })
+        .compressedHistory,
+    ).toHaveLength(2);
+  });
+
+  it('chains summaryPrefixLength from the tracked payload after an idle branch release', async () => {
+    const sid = '44444444-4444-4444-8444-444444444444';
+    const { dir, recorder } = createRecorderFixture(sid);
+    tempDirs.push(dir);
+    const compressedHistory = [
+      { role: 'user' as const, parts: [{ text: 'stable summary' }] },
+      { role: 'model' as const, parts: [{ text: 'stable ack' }] },
+      { role: 'user' as const, parts: [{ text: 'live turn' }] },
+    ];
+
+    recorder.recordUserMessage('turn one');
+    recorder.recordChatCompression({
+      info: {
+        originalTokenCount: 9_000,
+        newTokenCount: 900,
+        compressionStatus: 1,
+      },
+      compressedHistory,
+      summaryPrefixLength: 2,
+    });
+    await recorder.flush();
+    expect(recorder.releaseIdleBranchRecords()).toBeGreaterThan(0);
+
+    // Branch records are gone, so only the tracked payload can carry the prefix.
+    recorder.recordUserMessage('turn two');
+    recorder.recordChatCompression({
+      info: {
+        originalTokenCount: 8_000,
+        newTokenCount: 800,
+        compressionStatus: 1,
+      },
+      compressedHistory,
+    });
+    await recorder.flush();
+
+    const chain = await recorder.readActiveTranscriptChain();
+    const last = chain.findLast((r) => r.subtype === 'chat_compression');
+    expect(
+      (last?.systemPayload as { summaryPrefixLength?: number })
+        .summaryPrefixLength,
+    ).toBe(2);
+  });
+
+  it('does not resurrect a compression payload that a rewind removed', async () => {
+    const sid = '55555555-5555-4555-8555-555555555555';
+    const { dir, recorder } = createRecorderFixture(sid);
+    tempDirs.push(dir);
+
+    recorder.recordUserMessage('turn one');
+    recorder.recordChatCompression({
+      info: {
+        originalTokenCount: 9_000,
+        newTokenCount: 900,
+        compressionStatus: 1,
+      },
+      compressedHistory: [
+        { role: 'user', parts: [{ text: 'old summary' }] },
+        { role: 'model', parts: [{ text: 'old ack' }] },
+      ],
+      summaryPrefixLength: 2,
+    });
+    await recorder.flush();
+    recorder.rewindRecording(0, { truncatedCount: 1 });
+
+    recorder.recordUserMessage('fresh turn');
+    recorder.recordChatCompression({
+      info: {
+        originalTokenCount: 7_000,
+        newTokenCount: 700,
+        compressionStatus: 1,
+      },
+      compressedHistory: [
+        { role: 'user', parts: [{ text: 'different summary' }] },
+        { role: 'model', parts: [{ text: 'different ack' }] },
+      ],
+    });
+    await recorder.flush();
+
+    const chain = await recorder.readActiveTranscriptChain();
+    const last = chain.findLast((r) => r.subtype === 'chat_compression');
+    expect(
+      (last?.systemPayload as { summaryPrefixLength?: number })
+        .summaryPrefixLength,
+    ).toBe(0);
   });
 });

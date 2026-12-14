@@ -403,6 +403,24 @@ describe('ACP idle session memory hibernation', () => {
     expect(queue.hasPending()).toBe(false);
   });
 
+  it('skips session stand-ins without a hibernation controller during a sweep', async () => {
+    const h = await createHibernationHarness();
+    tempDirs.push(h.dir);
+    h.advanceTime(20_000);
+
+    const manager = new IdleSessionHibernationManager({
+      idleThresholdMs: 15_000,
+      getSessions: () => [
+        {} as { hibernation?: SessionHibernationController },
+        { hibernation: h.controller },
+      ],
+    });
+
+    await expect(manager.sweepOnce()).resolves.toBe(1);
+    expect(h.controller.isHibernated).toBe(true);
+    manager.dispose();
+  });
+
   it('hydrates history-dependent extMethods without waking lightweight status polling routes', () => {
     expect(
       HYDRATING_ACP_EXT_METHODS.has(

@@ -441,7 +441,7 @@ export function resolveAcpHibernateIdleMsFromEnv(
 }
 
 export interface HibernatableSessionLike {
-  readonly hibernation: SessionHibernationController;
+  readonly hibernation?: SessionHibernationController;
 }
 
 export interface IdleSessionHibernationManagerOptions {
@@ -492,7 +492,11 @@ export class IdleSessionHibernationManager {
       const sessions = Array.from(this.getSessions());
       for (const session of sessions) {
         if (this.disposed) break;
-        const result = await session.hibernation
+        // Session-shaped stand-ins (test doubles, partially built sessions)
+        // carry no controller; a sweep must never reject the interval callback.
+        const controller = session?.hibernation;
+        if (!controller) continue;
+        const result = await controller
           .tryHibernate(this.idleThresholdMs)
           .catch(() => ({ hibernated: false }));
         if (result.hibernated) {

@@ -150,6 +150,29 @@ describe('git-status-cache', () => {
       }),
     ).toBeNull();
 
+    // The synchronous reader must honour the same host-execution guards: a
+    // sandboxed or remote workspace may not run git on the host at all.
+    const syncFetch = vi.fn().mockReturnValue('should-not-run');
+    expect(
+      sandboxedState.getSync(
+        {
+          getCwd: () => repo,
+          getShellExecutionSandbox: () => ({ workspace: repo }),
+        },
+        syncFetch,
+      ),
+    ).toBeNull();
+    expect(
+      sandboxedState.getSync(
+        {
+          getCwd: () => repo,
+          getExecutionEnvironment: () => ({ id: 'ssh' }),
+        },
+        syncFetch,
+      ),
+    ).toBeNull();
+    expect(syncFetch).not.toHaveBeenCalled();
+
     const state = new ClientGitStatusState();
     const cfg = { getCwd: () => repo };
     const initial = await state.getAsync(cfg);

@@ -36,6 +36,15 @@ function ageTreeBack(targetPath: string, ageMs = 5_000): void {
   walk(targetPath);
 }
 
+/**
+ * utimes backdates mtime but the kernel stamps ctime with "now"; yield past that
+ * millisecond so a later load starts strictly after the fixture was aged.
+ */
+async function ageTreeBackAndSettle(targetPath: string): Promise<void> {
+  ageTreeBack(targetPath);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+}
+
 describe('memory-bootstrap-cache', () => {
   const tempRoots: string[] = [];
   let prevRuntimeBaseDir: string | undefined;
@@ -85,7 +94,7 @@ describe('memory-bootstrap-cache', () => {
       'Project instructions\n@./imported.md\n',
       'utf8',
     );
-    ageTreeBack(root);
+    await ageTreeBackAndSettle(root);
 
     const fileService = new FileDiscoveryService(projectA);
     const firstNotices: InstructionsLoadedNotification[] = [];
@@ -154,7 +163,7 @@ describe('memory-bootstrap-cache', () => {
     expect(afterImportEdit.memoryContent).toContain('Imported rule v2');
 
     // Adding a new .qwen/rules file invalidates the snapshot immediately.
-    ageTreeBack(root);
+    await ageTreeBackAndSettle(root);
     await loadServerHierarchicalMemory(projectA, [], fileService, [], true);
     const rulesDir = path.join(projectA, '.qwen', 'rules');
     fs.mkdirSync(rulesDir, { recursive: true });
@@ -187,7 +196,7 @@ describe('memory-bootstrap-cache', () => {
       'Workspace B instructions\n',
       'utf8',
     );
-    ageTreeBack(root);
+    await ageTreeBackAndSettle(root);
 
     const svcA = new FileDiscoveryService(projectA);
     const svcB = new FileDiscoveryService(projectB);
@@ -291,7 +300,7 @@ describe('memory-bootstrap-cache', () => {
         'utf8',
       );
     }
-    ageTreeBack(root);
+    await ageTreeBackAndSettle(root);
 
     const first = await scanMemoryMetadataCorpusStatus({
       projectRoot: projectA,
@@ -329,5 +338,47 @@ describe('memory-bootstrap-cache', () => {
     expect(third.ready).toBe(false);
     expect(third.legacyFiles).toBe(1);
     expect(third.revision).not.toBe(first.revision);
+  });
+
+  it('never caches a snapshot whose watched file changed after its content was read', async () => {
+    const { root, projectA } = createWorkspaceFixture();
+    const projectFile = path.join(projectA, 'QWEN.md');
+    fs.writeFileSync(projectFile, 'VERSION_ONE instructions\n', 'utf8');
+    await ageTreeBackAndSettle(root);
+    const fileService = new FileDiscoveryService(projectA);
+
+    // The hook fires after the content read, so this edit lands between the
+    // read and the post-load fingerprint capture, well outside the racy window.
+    let edited = false;
+    const first = await loadServerHierarchicalMemory(
+      projectA,
+      [],
+      fileService,
+      [],
+      true,
+      'tree',
+      [],
+      {
+        onInstructionsLoaded: async () => {
+          if (edited) return;
+          edited = true;
+          fs.writeFileSync(projectFile, 'VERSION_TWO instructions\n', 'utf8');
+          await new Promise((resolve) => setTimeout(resolve, 120));
+        },
+      },
+    );
+    expect(first.memoryContent).toContain('VERSION_ONE');
+    expect(edited).toBe(true);
+    expect(getMemoryBootstrapCacheStats().hierarchicalSnapshots).toBe(0);
+
+    const second = await loadServerHierarchicalMemory(
+      projectA,
+      [],
+      fileService,
+      [],
+      true,
+    );
+    expect(second.memoryContent).toContain('VERSION_TWO');
+    expect(second.memoryContent).not.toContain('VERSION_ONE');
   });
 });

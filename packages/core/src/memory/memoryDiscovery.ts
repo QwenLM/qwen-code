@@ -561,6 +561,7 @@ export async function loadServerHierarchicalMemory(
     memoryFilenames: getAllMemoryFilenames(),
   });
   const cachedSnapshot = await lookupHierarchicalMemorySnapshot(cacheKey);
+  const loadStartedAtMs = Date.now();
   if (cachedSnapshot) {
     if (options.onInstructionsLoaded) {
       for (const notification of cachedSnapshot.notifications) {
@@ -794,6 +795,7 @@ export async function loadServerHierarchicalMemory(
         watchedPaths,
         recordedNotifications,
         response,
+        loadStartedAtMs,
       );
     }
   }

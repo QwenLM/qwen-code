@@ -283,6 +283,7 @@ export async function storeHierarchicalMemorySnapshot(
   watchedPathCandidates: ReadonlySet<string>,
   notifications: readonly InstructionsLoadedNotification[],
   payload: HierarchicalMemorySnapshotPayload,
+  loadStartedAtMs: number,
   nowMs: number = Date.now(),
 ): Promise<boolean> {
   if (watchedPathCandidates.size > HIERARCHICAL_MAX_WATCHED_PATHS) {
@@ -297,6 +298,17 @@ export async function storeHierarchicalMemorySnapshot(
     for (let i = 0; i < uniquePaths.length; i++) {
       const fp = fingerprints[i]!;
       if (fp.exists && isStatRacy(fp, nowMs)) {
+        return false;
+      }
+      // Fingerprints are taken after the content was read. A path touched at or
+      // after the load started would pair this payload's old bytes with a
+      // fingerprint of the new file, pinning stale content for every later hit.
+      // ctime is included because utimes can backdate mtime.
+      if (
+        fp.exists &&
+        (Number(fp.mtimeNs / 1_000_000n) >= loadStartedAtMs ||
+          Number(fp.ctimeNs / 1_000_000n) >= loadStartedAtMs)
+      ) {
         return false;
       }
       watchedPaths.push({ path: uniquePaths[i]!, fingerprint: fp });

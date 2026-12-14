@@ -10704,7 +10704,7 @@ class QwenAgent implements Agent {
       const targetSession =
         this.sessions.get(sessionId) ??
         this.sessions.get(normalizeSessionIdForLookup(sessionId));
-      await targetSession?.hibernation.ensureHydrated();
+      await targetSession?.hibernation?.ensureHydrated();
     }
     const requestedCwd =
       typeof params['cwd'] === 'string' ? params['cwd'] : undefined;
