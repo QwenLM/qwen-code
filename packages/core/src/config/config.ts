@@ -14133,10 +14133,14 @@ export class Config {
       });
     }
     await registerConfigTool(ToolNames.READ_MCP_RESOURCE, () =>
-      import('../tools/read-mcp-resource.js').then((m) => m.ReadMcpResourceTool),
+      import('../tools/read-mcp-resource.js').then(
+        (m) => m.ReadMcpResourceTool,
+      ),
     );
     await registerConfigTool(ToolNames.PRUNE_TOOL_RESULT, () =>
-      import('../tools/prune-tool-result.js').then((m) => m.PruneToolResultTool),
+      import('../tools/prune-tool-result.js').then(
+        (m) => m.PruneToolResultTool,
+      ),
     );
     await registerConfigTool(ToolNames.AGENT, () =>
       import('../tools/agent/agent.js').then((m) => m.AgentTool),
