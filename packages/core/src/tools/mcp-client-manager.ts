@@ -1252,6 +1252,9 @@ export class McpClientManager {
     cliConfig: Config,
     reconnect = false,
   ): Promise<void> {
+    // Read before any await: the timer that owns this start may fire and
+    // clear it while this attempt is still connecting.
+    const discoveryStartedAt = this.discoveryTimerStarts.get(serverName);
     const servers = this.getEffectiveMcpServers();
     const serverConfig = servers[serverName];
     if (!serverConfig) {
@@ -1284,6 +1287,7 @@ export class McpClientManager {
     const discoveryPromise = this.discoverMcpToolsForServerInternal(
       serverName,
       cliConfig,
+      discoveryStartedAt,
     );
     this.serverDiscoveryPromises.set(serverName, discoveryPromise);
 
@@ -1299,6 +1303,7 @@ export class McpClientManager {
   private async discoverMcpToolsForServerInternal(
     serverName: string,
     cliConfig: Config,
+    discoveryStartedAt: number | undefined,
   ): Promise<void> {
     const servers = this.getEffectiveMcpServers();
     const serverConfig = servers[serverName];
@@ -1440,7 +1445,7 @@ export class McpClientManager {
     try {
       await client.connect();
       await client.discover(cliConfig, {
-        discoveryStartedAt: this.discoveryTimerStarts.get(serverName),
+        discoveryStartedAt,
       });
       // Record the connected-config key of the config this client is now
       // connected with, so the incremental reconcile can detect a later

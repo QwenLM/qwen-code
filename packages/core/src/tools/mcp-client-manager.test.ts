@@ -1045,6 +1045,27 @@ describe('McpClientManager', () => {
     hung.resolve();
   });
 
+  it('keeps its own start for a timed attempt that connects after the timeout', async () => {
+    const hung = deferred();
+    const client = stubClient(
+      asyncClient({ connect: vi.fn().mockReturnValue(hung.promise) }),
+    );
+    const { config, manager } = managed(
+      cfg(() => ({
+        slow: { command: 'node', args: [], discoveryTimeoutMs: 50 },
+      })),
+    );
+
+    await manager.discoverAllMcpToolsIncremental(config);
+    // The timer has fired and cleared the shared entry; now connect ends.
+    hung.resolve();
+    await vi.waitFor(() => expect(client.discover).toHaveBeenCalled());
+
+    expect(client.discover).toHaveBeenCalledWith(expect.anything(), {
+      discoveryStartedAt: expect.any(Number),
+    });
+  });
+
   it('should replace an existing client when re-discovering a server', async () => {
     const firstClient = mkClient({ disconnect: resolved() });
     const secondClient = mkClient({ disconnect: resolved() });
