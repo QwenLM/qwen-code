@@ -326,3 +326,72 @@ it('renders Chinese turnSummaryNoRequests without a zero request count', async (
   expect(header?.textContent).toContain('— · 1 次工具');
   expect(header?.textContent).not.toContain('0 次请求');
 });
+
+it('switches TurnHeaderRow to compact summary below 480px while preserving full title', async () => {
+  const originalClientWidth = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    'clientWidth',
+  );
+  let width = 390;
+  Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+    configurable: true,
+    get: () => width,
+  });
+  try {
+    const loadPage = vi.fn(async () =>
+      page([
+        userText('检查日志', 'rec-1'),
+        toolCall('call-1', 'read_file', '读取 note.txt', 'rec-2'),
+      ]),
+    );
+    const { root, container } = mount();
+    await act(async () => {
+      root.render(
+        <I18nProvider language="zh-CN">
+          <TrajectoryLiveContext.Provider value={null}>
+            <TrajectoryPanel
+              loadPage={loadPage}
+              requestRecordsAvailable={false}
+            />
+          </TrajectoryLiveContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    await flush();
+    const summary = container.querySelector<HTMLElement>(
+      '[class*="turnSummary"]',
+    );
+    expect(summary?.textContent).toBe('— · 1 工具 · —');
+    expect(summary?.title).toBe('— · 1 次工具 · 主模型累计 —');
+
+    width = 800;
+    const wide = mount();
+    await act(async () => {
+      wide.root.render(
+        <I18nProvider language="zh-CN">
+          <TrajectoryLiveContext.Provider value={null}>
+            <TrajectoryPanel
+              loadPage={loadPage}
+              requestRecordsAvailable={false}
+            />
+          </TrajectoryLiveContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    await flush();
+    const wideSummary = wide.container.querySelector<HTMLElement>(
+      '[class*="turnSummary"]',
+    );
+    expect(wideSummary?.textContent).toBe('— · 1 次工具 · 主模型累计 —');
+  } finally {
+    if (originalClientWidth) {
+      Object.defineProperty(
+        HTMLElement.prototype,
+        'clientWidth',
+        originalClientWidth,
+      );
+    } else {
+      delete (HTMLElement.prototype as { clientWidth?: unknown }).clientWidth;
+    }
+  }
+});
