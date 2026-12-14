@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type { Application, Request, RequestHandler, Response } from 'express';
 import { listenerIdentityOf } from '../local-control/listener-identity.js';
@@ -72,6 +73,39 @@ export interface CreateRemoteOAuthRuntimeOptions {
   daemonLog?: DaemonLogger;
 }
 
+function computeOAuthConfigFingerprint(
+  config: ResolvedRemoteOAuthConfig,
+): string {
+  const providers = config.providers
+    .map((provider) => ({
+      id: provider.id,
+      type: provider.type,
+      clientId: provider.clientId,
+      ...(provider.type === 'github'
+        ? {
+            webBaseUrl: provider.webBaseUrl,
+            apiBaseUrl: provider.apiBaseUrl,
+            allowedSubjects: [...provider.allowedSubjects].sort(),
+            allowedLogins: [...provider.allowedLogins].sort(),
+          }
+        : {
+            issuer: provider.issuer,
+            allowedSubjects: [...provider.allowedSubjects].sort(),
+            allowedEmails: [...provider.allowedEmails].sort(),
+          }),
+    }))
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return createHash('sha256')
+    .update(
+      JSON.stringify({
+        publicOrigin: config.publicOrigin,
+        providers,
+      }),
+      'utf8',
+    )
+    .digest('hex');
+}
+
 export function createRemoteOAuthRuntime(
   options: CreateRemoteOAuthRuntimeOptions,
 ): RemoteOAuthRuntime {
@@ -87,6 +121,7 @@ export function createRemoteOAuthRuntime(
     sessionIdleTtlMs: options.config.sessionIdleTtlMs,
     maxSessions: options.config.maxSessions,
     stateFilePath,
+    configFingerprint: computeOAuthConfigFingerprint(options.config),
     now: options.now,
     onWarning: (message) => options.daemonLog?.warn(message),
   });

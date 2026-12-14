@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFileSync } from 'node:child_process';
 import {
   mkdirSync,
   mkdtempSync,
@@ -21,6 +22,7 @@ import {
   resolveRemoteOAuthConfig,
 } from './config.js';
 import { RemoteOAuthSessionStore, sanitizeReturnTo } from './session-store.js';
+import { createRemoteOAuthRuntime } from './routes.js';
 import { loadServeFastPathSettings } from '../fast-path-settings.js';
 
 const tempDirs: string[] = [];
@@ -478,5 +480,130 @@ describe('RemoteOAuthSessionStore', () => {
       ),
     ).toBeUndefined();
     expect(warnings).toHaveBeenCalled();
+  });
+
+  it('refuses a FIFO at the session state path without blocking construction', () => {
+    if (process.platform === 'win32') return;
+    const dir = makeTempDir('qwen-oauth-fifo-');
+    const fifoPath = join(dir, 'oauth-sessions.json');
+    execFileSync('mkfifo', [fifoPath]);
+    const warnings = vi.fn();
+    const store = new RemoteOAuthSessionStore({
+      secureCookies: true,
+      sessionTtlMs: 3_600_000,
+      sessionIdleTtlMs: 600_000,
+      maxSessions: 4,
+      stateFilePath: fifoPath,
+      onWarning: warnings,
+    });
+    expect(
+      store.verifyCookieHeader(`__Host-qwen_session=${'a'.repeat(43)}`),
+    ).toBeUndefined();
+    expect(String(warnings.mock.calls[0]?.[0])).toContain(
+      'non-regular or oversized file',
+    );
+  });
+
+  it('discards persisted sessions whose config fingerprint does not match', () => {
+    const dir = makeTempDir('qwen-oauth-fingerprint-');
+    const stateFile = join(dir, 'oauth-sessions.json');
+    const baseOptions = {
+      secureCookies: true,
+      sessionTtlMs: 3_600_000,
+      sessionIdleTtlMs: 600_000,
+      maxSessions: 4,
+      stateFilePath: stateFile,
+    };
+    const writer = new RemoteOAuthSessionStore({
+      ...baseOptions,
+      configFingerprint: 'config-a',
+    });
+    const created = writer.createSession({
+      providerId: 'github',
+      providerType: 'github',
+      subject: '42',
+      displayName: '@alice',
+    });
+    const sameConfig = new RemoteOAuthSessionStore({
+      ...baseOptions,
+      configFingerprint: 'config-a',
+    });
+    expect(
+      sameConfig.verifyCookieHeader(
+        `__Host-qwen_session=${created.cookieValue}`,
+      )?.subject,
+    ).toBe('42');
+
+    const changedConfig = new RemoteOAuthSessionStore({
+      ...baseOptions,
+      configFingerprint: 'config-b',
+    });
+    expect(
+      changedConfig.verifyCookieHeader(
+        `__Host-qwen_session=${created.cookieValue}`,
+      ),
+    ).toBeUndefined();
+  });
+
+  it('wires the runtime config fingerprint into persisted session reloads', () => {
+    const dir = makeTempDir('qwen-oauth-runtime-fp-');
+    const configA = resolveRemoteOAuthConfig({
+      enabled: true,
+      publicOrigin: 'http://127.0.0.1:4170',
+      providers: [
+        {
+          id: 'github',
+          type: 'github',
+          clientId: 'cid',
+          clientSecret: 'cs',
+          allowedSubjects: ['42'],
+        },
+      ],
+    })!;
+    const configB = resolveRemoteOAuthConfig({
+      enabled: true,
+      publicOrigin: 'http://127.0.0.1:4170',
+      providers: [
+        {
+          id: 'github',
+          type: 'github',
+          clientId: 'cid',
+          clientSecret: 'cs',
+          allowedSubjects: ['99'],
+        },
+      ],
+    })!;
+    const runtimeA = createRemoteOAuthRuntime({
+      config: configA,
+      runtimeDir: dir,
+    });
+    const created = runtimeA.sessionStore.createSession({
+      providerId: 'github',
+      providerType: 'github',
+      subject: '42',
+      displayName: '@alice',
+    });
+    const cookie = `qwen_session=${created.cookieValue}`;
+    expect(runtimeA.sessionStore.verifyCookieHeader(cookie)?.subject).toBe(
+      '42',
+    );
+    const stateFile = join(dir, 'daemon', 'oauth-sessions.json');
+    expect(statSync(stateFile).mode & 0o777).toBe(0o600);
+
+    const runtimeSame = createRemoteOAuthRuntime({
+      config: configA,
+      runtimeDir: dir,
+    });
+    expect(runtimeSame.sessionStore.verifyCookieHeader(cookie)?.subject).toBe(
+      '42',
+    );
+
+    const runtimeChanged = createRemoteOAuthRuntime({
+      config: configB,
+      runtimeDir: dir,
+    });
+    expect(
+      runtimeChanged.sessionStore.verifyCookieHeader(cookie),
+    ).toBeUndefined();
   });
 });

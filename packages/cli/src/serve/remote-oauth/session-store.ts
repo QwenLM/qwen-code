@@ -61,12 +61,14 @@ export interface RemoteOAuthSessionStoreOptions {
   sessionIdleTtlMs: number;
   maxSessions: number;
   stateFilePath?: string;
+  configFingerprint?: string;
   now?: () => number;
   onWarning?: (message: string) => void;
 }
 
 interface PersistedSessionFile {
   version: number;
+  configFingerprint?: string;
   sessions: OAuthBrowserSessionRecord[];
 }
 
@@ -155,6 +157,7 @@ export class RemoteOAuthSessionStore {
   readonly #sessionIdleTtlMs: number;
   readonly #maxSessions: number;
   readonly #stateFilePath: string | undefined;
+  readonly #configFingerprint: string | undefined;
   readonly #now: () => number;
   readonly #onWarning: ((message: string) => void) | undefined;
 
@@ -170,6 +173,7 @@ export class RemoteOAuthSessionStore {
     this.#sessionIdleTtlMs = options.sessionIdleTtlMs;
     this.#maxSessions = options.maxSessions;
     this.#stateFilePath = options.stateFilePath;
+    this.#configFingerprint = options.configFingerprint;
     this.#now = options.now ?? (() => Date.now());
     this.#onWarning = options.onWarning;
     this.#loadFromDisk();
@@ -421,11 +425,17 @@ export class RemoteOAuthSessionStore {
     let fd: number | undefined;
     try {
       const noFollow = fsConstants.O_NOFOLLOW ?? 0;
+      const nonBlocking = fsConstants.O_NONBLOCK ?? 0;
       if (noFollow === 0) {
         const lstat = lstatSync(this.#stateFilePath);
         if (lstat.isSymbolicLink() || !lstat.isFile()) return;
       }
-      fd = openSync(this.#stateFilePath, fsConstants.O_RDONLY | noFollow);
+      // O_NONBLOCK keeps a FIFO planted at the state path from hanging daemon
+      // startup; the fstat check below rejects it as non-regular.
+      fd = openSync(
+        this.#stateFilePath,
+        fsConstants.O_RDONLY | noFollow | nonBlocking,
+      );
       const stat = fstatSync(fd);
       if (!stat.isFile() || stat.size > MAX_STATE_FILE_BYTES) {
         this.#onWarning?.(
@@ -437,7 +447,9 @@ export class RemoteOAuthSessionStore {
       const parsed = JSON.parse(raw) as Partial<PersistedSessionFile>;
       if (
         parsed.version !== STORE_SCHEMA_VERSION ||
-        !Array.isArray(parsed.sessions)
+        !Array.isArray(parsed.sessions) ||
+        (this.#configFingerprint !== undefined &&
+          parsed.configFingerprint !== this.#configFingerprint)
       ) {
         return;
       }
@@ -507,6 +519,9 @@ export class RemoteOAuthSessionStore {
       mkdirSync(dirname(this.#stateFilePath), { recursive: true, mode: 0o700 });
       const payload: PersistedSessionFile = {
         version: STORE_SCHEMA_VERSION,
+        ...(this.#configFingerprint !== undefined
+          ? { configFingerprint: this.#configFingerprint }
+          : {}),
         sessions: Array.from(this.#sessions.values()),
       };
       writeFileSync(tmpPath, JSON.stringify(payload), {

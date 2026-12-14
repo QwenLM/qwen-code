@@ -638,12 +638,16 @@ export function StandaloneAuth({
           setNeedsToken(true);
           void loadOAuthConfig(!candidate && !pairingFailed);
           // A rejected stored/fragment credential must not stay pre-filled in
-          // the masked input: recovery replaces the value, not appends to it.
+          // the masked input or persisted in sessionStorage: recovery replaces
+          // the value, not appends to it, and an OAuth callback reload must not
+          // keep sending the stale bearer ahead of the new session cookie.
           // Only that credential is dropped. The field stays editable while an
           // automatic retry is outstanding, so a value typed during that window
           // is not what this 401 rejected and must survive it.
-          if (candidate && candidate === initialCandidateRef.current)
+          if (candidate && candidate === initialCandidateRef.current) {
+            persistDaemonToken('', baseUrl);
             setToken((current) => (current === candidate ? '' : current));
+          }
           // A boot credential rejected after a failed pairing exchange points
           // at the rescan recovery, not the terminal-token copy a phone user
           // cannot act on; a rejected hand-typed token keeps the token copy.

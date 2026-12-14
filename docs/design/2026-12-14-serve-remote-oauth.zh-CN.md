@@ -65,12 +65,12 @@ OAuth 配置位于操作员级 settings 作用域（`user`、`system`、`system-
   - 在 `token_endpoint` 使用 `code` + `code_verifier` 兑换 token。
   - 通过 `node:crypto` 使用 `jwks_uri` 公钥验证 `id_token` 签名（拒绝 `alg: "none"` 及对称 `HS*`，仅接受非对称 `RS*`/`PS*`/`ES*`/`EdDSA`；遇到未知 `kid` 自动刷新一次 JWKS）。
   - 严格校验 `iss`、`aud`（多受众时校验 `azp`）、`exp`/`nbf`（±60s 时钟偏移）、`nonce` 与非空 `sub`。
-  - 仅在配置了 `allowedEmails` 且 `id_token` 未携带 `email`/`email_verified` 时回退调用 `userinfo_endpoint`（要求 `userinfo.sub === idToken.sub` 且 `email_verified === true`）。
+  - 仅在配置了 `allowedEmails`、`email_verified` 未显式为 `false` 且 `id_token` 至少缺少 `email`/`email_verified` 之一时回退调用 `userinfo_endpoint`（要求 `userinfo.sub === idToken.sub` 且 `email_verified === true`）。
 
 ### 3. 会话存储与 Cookie 生命周期
 
 - 每次成功登录生成 256-bit 加密随机不透明 Cookie 值。服务端仅保存 SHA-256 摘要（`sessionHash`）、可公开吊销的短 `id`（`sha256(token).slice(0, 16)`）、身份元数据（`providerId`、`providerType`、`subject`、`displayName`）、时间戳（`createdAt`、`lastSeenAt`、`expiresAt`、`idleExpiresAt`）与净化后的设备摘要。
-- 会话以 `0600` 权限原子落盘到 `$RUNTIME_DIR/daemon/oauth-sessions.json`（仅存哈希，绝不存明文 Cookie），使 Daemon 重启后手机无需每次重登，且即便哈希文件被读取也无法反推 Cookie。滑动续期落盘按 60 秒节流。
+- 会话以 `0600` 权限原子落盘到 `$RUNTIME_DIR/daemon/oauth-sessions.json`（仅存哈希，绝不存明文 Cookie），使 Daemon 重启后手机无需每次重登，且即便哈希文件被读取也无法反推 Cookie。文件记录 `publicOrigin` 与各 Provider 身份/白名单配置的指纹；指纹与当前配置不匹配时忽略该文件，因此白名单变更、Provider/Client 配置变更或共享运行时目录的其他 Daemon 都无法复用这些会话。滑动续期落盘按 60 秒节流。
 - 超过 `maxSessions` 时淘汰最久未活跃会话（LRU）。
 
 ### 4. 路由归属分类与中间件集成

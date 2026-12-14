@@ -616,6 +616,37 @@ describe('remote OAuth end-to-end HTTP flows and security guards', () => {
     expect(unverifiedRes.headers.get('location')).toContain(
       'oauth_error=not_authorized',
     );
+
+    // Missing email/email_verified may use userinfo (sub matches, verified).
+    idp.setOidcClaims({ email: undefined, email_verified: undefined });
+    const txUserInfo = await startOidc();
+    const userInfoRes = await fetch(
+      `${daemon.daemonOrigin}/auth/oauth/callback/corp?code=${encodeURIComponent(`nonce:${txUserInfo.nonce}`)}&state=${encodeURIComponent(txUserInfo.state)}`,
+      {
+        redirect: 'manual',
+        headers: { Cookie: `qwen_oauth_tx=${txUserInfo.txCookie}` },
+      },
+    );
+    expect(userInfoRes.headers.get('location')).toBe('/');
+    expect(extractCookiePairs(userInfoRes).get('qwen_session')).toBeTruthy();
+
+    // An explicit email_verified:false without an email claim is still
+    // authoritative and must not fall back to userinfo's verified email.
+    idp.setOidcClaims({ email: undefined, email_verified: false });
+    const txExplicitFalse = await startOidc();
+    const explicitFalseRes = await fetch(
+      `${daemon.daemonOrigin}/auth/oauth/callback/corp?code=${encodeURIComponent(`nonce:${txExplicitFalse.nonce}`)}&state=${encodeURIComponent(txExplicitFalse.state)}`,
+      {
+        redirect: 'manual',
+        headers: { Cookie: `qwen_oauth_tx=${txExplicitFalse.txCookie}` },
+      },
+    );
+    expect(explicitFalseRes.headers.get('location')).toContain(
+      'oauth_error=not_authorized',
+    );
+    expect(
+      extractCookiePairs(explicitFalseRes).get('qwen_session'),
+    ).toBeUndefined();
   });
 
   it('respects allowBearer=false by rejecting static bearer tokens while accepting OAuth cookies', async () => {

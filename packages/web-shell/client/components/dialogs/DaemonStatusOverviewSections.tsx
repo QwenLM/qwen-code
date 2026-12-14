@@ -552,9 +552,11 @@ export function StaticConfigCollapsibleSection({
 
   const authSummary = security.requireAuth
     ? t('daemon.config.authRequired')
-    : security.tokenConfigured
-      ? t('daemon.config.tokenConfigured')
-      : t('daemon.config.authNone');
+    : security.oauthEnabled
+      ? t('daemon.config.oauthEnabled')
+      : security.tokenConfigured
+        ? t('daemon.config.tokenConfigured')
+        : t('daemon.config.authNone');
 
   return (
     <section className={styles.collapsibleSection}>

@@ -136,6 +136,45 @@ describe('StandaloneAuth OAuth login integration', () => {
     expect(container.querySelector('#daemon-bearer-token')).toBeNull();
   });
 
+  it('clears a rejected stored bearer token so an OAuth callback reload uses the session cookie', async () => {
+    window.sessionStorage.setItem('qwen-daemon-token', 'stale-bearer');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/capabilities')) {
+          return jsonResponse({ error: 'Unauthorized' }, 401);
+        }
+        if (url.endsWith('/auth/oauth/config')) {
+          return jsonResponse({
+            enabled: true,
+            allowBearer: false,
+            providers: [{ id: 'github', type: 'github', label: 'GitHub' }],
+          });
+        }
+        return jsonResponse({}, 404);
+      }),
+    );
+
+    await act(async () => {
+      root.render(
+        <StandaloneAuth
+          baseUrl={window.location.origin}
+          initialToken="stale-bearer"
+        >
+          {() => <div>connected</div>}
+        </StandaloneAuth>,
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    expect(window.sessionStorage.getItem('qwen-daemon-token')).toBeNull();
+    expect(container.textContent).toContain('Sign in with GitHub');
+    expect(container.querySelector('#daemon-bearer-token')).toBeNull();
+  });
+
   it('scrubs ?oauth_error= from URL and shows localized Chinese error copy and provider button', async () => {
     window.history.replaceState(null, '', '/?oauth_error=not_authorized');
     vi.stubGlobal(

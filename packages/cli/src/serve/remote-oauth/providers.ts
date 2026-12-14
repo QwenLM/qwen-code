@@ -421,10 +421,11 @@ export class RemoteOAuthProviderClient {
       );
     }
 
-    const hasEmailVerifiedClaim = claims['email_verified'] !== undefined;
+    const emailVerifiedClaim = claims['email_verified'];
+    const hasEmailVerifiedClaim = emailVerifiedClaim !== undefined;
     let email =
       typeof claims['email'] === 'string' ? claims['email'].trim() : undefined;
-    let emailVerified = claims['email_verified'] === true;
+    let emailVerified = emailVerifiedClaim === true;
     let displayNameCandidate =
       typeof claims['name'] === 'string' && claims['name'].trim() !== ''
         ? claims['name'].trim()
@@ -438,6 +439,7 @@ export class RemoteOAuthProviderClient {
     // authoritative and must not be overridden by userinfo.
     if (
       provider.allowedEmails.size > 0 &&
+      emailVerifiedClaim !== false &&
       (email === undefined || !hasEmailVerifiedClaim) &&
       discovery.userinfo_endpoint &&
       typeof tokenPayload['access_token'] === 'string' &&

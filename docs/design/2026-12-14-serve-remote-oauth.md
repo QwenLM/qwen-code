@@ -65,12 +65,12 @@ When OAuth is enabled (`enabled: true`), `runQwenServe` refuses to start if any 
   - Exchanges `code` + `code_verifier` at `token_endpoint`.
   - Verifies `id_token` signature using `node:crypto` against `jwks_uri` (rejects `alg: "none"` and symmetric `HS*`, allows asymmetric `RS*`/`PS*`/`ES*`/`EdDSA`, retries JWKS fetch once on unknown `kid`).
   - Validates `iss`, `aud` (and `azp` for multi-audience tokens), `exp`/`nbf` (±60s clock skew), `nonce`, and non-empty `sub`.
-  - Only consults `userinfo_endpoint` when `allowedEmails` is configured and `email`/`email_verified` are absent from `id_token` (requiring `userinfo.sub === idToken.sub` and `email_verified === true`).
+  - Only consults `userinfo_endpoint` when `allowedEmails` is configured, `email_verified` is not explicitly `false`, and at least one of `email`/`email_verified` is absent from `id_token` (requiring `userinfo.sub === idToken.sub` and `email_verified === true`).
 
 ### 3. Session Storage & Cookie Lifecycle
 
 - Each browser session receives a 256-bit random opaque cookie value. The daemon stores only its SHA-256 digest (`sessionHash`), an opaque public `id` (`sha256(token).slice(0, 16)`), identity metadata (`providerId`, `providerType`, `subject`, `displayName`), timestamps (`createdAt`, `lastSeenAt`, `expiresAt`, `idleExpiresAt`), and a sanitized User-Agent label.
-- Sessions are persisted atomically (mode `0600`) to `$RUNTIME_DIR/daemon/oauth-sessions.json` (hashes only, never raw cookies) so daemon restarts preserve active phone sessions while remaining unreadable to other local users and non-reversible even if the hash file is disclosed. Idle-touch writes are throttled (60s).
+- Sessions are persisted atomically (mode `0600`) to `$RUNTIME_DIR/daemon/oauth-sessions.json` (hashes only, never raw cookies) so daemon restarts preserve active phone sessions while remaining unreadable to other local users and non-reversible even if the hash file is disclosed. The file stores a fingerprint of `publicOrigin` and each provider's identity/allowlist configuration; a file whose fingerprint does not match the current configuration is ignored, so allowlist changes, provider/client changes, or another daemon sharing the runtime directory cannot reuse those sessions. Idle-touch writes are throttled (60s).
 - Exceeding `maxSessions` evicts the least-recently-used session.
 
 ### 4. Route Ownership & Middleware Integration
