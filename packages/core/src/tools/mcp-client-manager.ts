@@ -1928,6 +1928,7 @@ export class McpClientManager {
     this.consecutiveFailures.clear();
     this.isReconnecting.clear();
     this.serverDiscoveryPromises.clear();
+    this.discoveryTimerStarts.clear();
     // clean shutdown releases ALL budget slots. A subsequent
     // `discoverAllMcpTools*` (e.g. the `discoverAllMcpTools` call in
     // its own body line 90, which awaits `this.stop()` first) starts
@@ -1976,6 +1977,7 @@ export class McpClientManager {
         this.consecutiveFailures.delete(serverName);
         this.isReconnecting.delete(serverName);
         this.serverDiscoveryPromises.delete(serverName);
+        this.discoveryTimerStarts.delete(serverName);
         this.eventEmitter?.emit('mcp-client-update', this.clients);
       }
     }

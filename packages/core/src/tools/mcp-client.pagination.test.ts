@@ -11,7 +11,10 @@ import {
   listMcpResources,
   MCP_MAX_TOOL_LIST_PAGES,
   discoveryPageOptions,
+  McpClient,
+  MCPServerStatus,
 } from './mcp-client.js';
+import type { Config } from '../config/config.js';
 
 const mockDebugLogger = vi.hoisted(() => ({
   debug: vi.fn(),
@@ -88,6 +91,36 @@ describe('MCP prompts/list and resources/list pagination', () => {
       );
     },
   );
+
+  it('keeps a page that echoes its own cursor with new entries', async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ prompts: [{ name: 'a' }], nextCursor: 'c2' })
+      .mockResolvedValueOnce({ prompts: [{ name: 'b' }], nextCursor: 'c2' });
+    const result = await listMcpPrompts(
+      'echoes',
+      legacyClient({ prompts: {} }, request),
+    );
+    expect(result.map((p) => p.name)).toEqual(['a', 'b']);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops when fresh cursors bring no new entries', async () => {
+    let n = 0;
+    const request = vi.fn().mockImplementation(async () => ({
+      prompts: [{ name: 'a' }],
+      nextCursor: `c${n++}`,
+    }));
+    const result = await listMcpPrompts(
+      'fresh-cursors',
+      legacyClient({ prompts: {} }, request),
+    );
+    expect(result.map((p) => p.name)).toEqual(['a']);
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(mockDebugLogger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('no new entries on 2 pages in a row'),
+    );
+  });
 
   it('stops on a cursor cycle', async () => {
     const request = vi
@@ -255,5 +288,65 @@ describe('MCP prompts/list and resources/list pagination', () => {
       ),
     );
     expect(result.map((p) => p.name)).toEqual(['a', 'b']);
+  });
+
+  it.each([
+    ['a spent timer start', -60_000, ['a']],
+    ['a fresh timer start', 0, ['a', 'b']],
+  ])(
+    'discoverAndReturn bounds later prompt pages by %s',
+    async (_label, startOffsetMs, names) => {
+      const request = vi.fn(async ({ method, params }) => {
+        if (method === 'prompts/list') {
+          return params.cursor === undefined
+            ? { prompts: [{ name: 'a' }], nextCursor: 'p2' }
+            : { prompts: [{ name: 'b' }] };
+        }
+        return method === 'tools/list' ? { tools: [] } : { resources: [] };
+      });
+      const client = new McpClient(
+        'timed',
+        { command: 'node', discoveryTimeoutMs: 5_000 },
+        {} as never,
+        {} as never,
+        {} as never,
+        false,
+      );
+      Object.assign(client, {
+        client: legacyClient(
+          { prompts: {}, resources: {}, tools: {} },
+          request,
+        ),
+        status: MCPServerStatus.CONNECTED,
+      });
+
+      const { prompts } = await client.discoverAndReturn({} as Config, {
+        discoveryStartedAt: Date.now() + startOffsetMs,
+      });
+
+      expect(prompts.map((p) => p.name)).toEqual(names);
+    },
+  );
+
+  it('discover passes the timer start to discoverAndReturn', async () => {
+    const client = new McpClient(
+      'timed',
+      { command: 'node' },
+      {} as never,
+      {} as never,
+      {} as never,
+      false,
+    );
+    const spy = vi
+      .spyOn(client, 'discoverAndReturn')
+      .mockResolvedValue({ tools: [], prompts: [], resources: [] });
+    await client.discover(
+      { getResourceRegistry: () => ({}) } as unknown as Config,
+      { discoveryStartedAt: 123 },
+    );
+    expect(spy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ discoveryStartedAt: 123 }),
+    );
   });
 });

@@ -112,7 +112,8 @@ export const MCP_APP_RESOURCE_MIME_TYPE = 'text/html;profile=mcp-app';
  * Upper bound on `tools/list` round-trips for one server. The @google/genai
  * pager this walk replaced stopped after 100 tools, so a 100-page ceiling is
  * never stricter for a server that returns at least one tool per page.
- * Also caps the prompts/list and resources/list walks.
+ * Also caps the raw-request prompts/list and resources/list walks (the
+ * modern typed helpers page inside the SDK).
  */
 export const MCP_MAX_TOOL_LIST_PAGES = 100;
 
@@ -2035,7 +2036,9 @@ export interface ListPagesOptions {
  * its timer started; a timeout there drops the whole server, tools included.
  * Later prompt/resource pages must then finish by 80% of that budget, so
  * registration still fits; a partial list is better than a disconnected
- * server. Without a timer there is no deadline, only the page cap.
+ * server. Without a timer there is no deadline, only the page cap. Applies
+ * to the raw-request walk; modern sessions with the capability declared use
+ * the SDK's typed helper, which this does not bound.
  */
 export function discoveryPageOptions(
   cfg: MCPServerConfig,
@@ -2073,6 +2076,7 @@ async function collectPages<T>(
         `stopping after ${items.length} entries.`,
     );
   let cursor: string | undefined;
+  let barrenPages = 0;
   for (let pages = 0; ; pages++) {
     if (pages >= MCP_MAX_TOOL_LIST_PAGES) {
       stop(`was still paginating after ${MCP_MAX_TOOL_LIST_PAGES} pages`);
@@ -2111,17 +2115,26 @@ async function collectPages<T>(
       break;
     }
     const next = page.nextCursor;
-    // A server that ignores the cursor answers with the page it already
-    // sent; drop it instead of listing every entry twice.
-    if (cursor !== undefined && next === cursor) {
-      stop(`ignored cursor '${cursor}'`);
-      break;
-    }
+    const before = items.length;
     for (const item of page.items) {
       const key = keyOf(item);
       if (seenKeys.has(key)) continue;
       seenKeys.add(key);
       items.push(item);
+    }
+    // A server that ignores the cursor answers with the page it already
+    // sent (duplicates are dropped above).
+    if (cursor !== undefined && next === cursor) {
+      stop(`ignored cursor '${cursor}'`);
+      break;
+    }
+    // A server that mints a fresh cursor per call while repeating the same
+    // entries would otherwise run to the page cap.
+    barrenPages =
+      cursor !== undefined && items.length === before ? barrenPages + 1 : 0;
+    if (barrenPages >= 2) {
+      stop('returned no new entries on 2 pages in a row');
+      break;
     }
     // `''` is a valid opaque cursor: the MCP client SDK's own page walk,
     // used for modern sessions, follows it too. tools/list treats it as
