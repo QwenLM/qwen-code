@@ -574,6 +574,8 @@ interface IssuedUserPromptAdmission extends UserPromptSubmitDecision {
 
 export interface SteerInput {
   parts: Part[];
+  /** Runs after history accepts the input, before the model stream starts. */
+  onAdmitted?: () => void;
   /** Commits UI/recording side effects after the request accepts the input. */
   accept: () => void;
   /** Restores the input when the next model request never accepts it. */
@@ -5793,7 +5795,11 @@ export class LlmClient {
       pushInitiated = true;
       agentOutput.beginResponse();
       model = options?.modelOverride ?? this.config.getModel();
-      const resultStream = turn.run(model, requestToSend, signal);
+      const resultStream = attachedSteerInput?.onAdmitted
+        ? turn.run(model, requestToSend, signal, undefined, {
+            onStreamReady: attachedSteerInput.onAdmitted,
+          })
+        : turn.run(model, requestToSend, signal);
       let didUpdateIdeContextState = false;
       let steerInputSettled = false;
       // Call ids already counted toward the tool-call cap this attempt: a

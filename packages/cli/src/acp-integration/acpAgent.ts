@@ -7452,10 +7452,10 @@ class QwenAgent implements Agent {
         `Session not found for id: ${sessionId}`,
       );
     }
+    const persistDefault =
+      params._meta?.[SESSION_MODEL_PERSIST_DEFAULT_META_KEY] === true;
     return await this.runInSessionContext(session, () =>
-      params._meta?.[SESSION_MODEL_PERSIST_DEFAULT_META_KEY] === false
-        ? session.setModel({ ...params, sessionId }, { persistDefault: false })
-        : session.setModel({ ...params, sessionId }),
+      session.setModel({ ...params, sessionId }, { persistDefault }),
     );
   }
 
