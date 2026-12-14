@@ -106,6 +106,24 @@ describe('R4 structural projection regressions', () => {
     expect(report?.summaryMarkdown).toContain('缩进闭合后的中文摘要。');
   });
 
+  it('prefers the outer Chinese summary over a nested closed non-Chinese fold', () => {
+    const report = reportOf([
+      '## Findings',
+      '- F1: finding.',
+      '',
+      '<details>',
+      '<summary>中文摘要</summary>',
+      '外层摘要。',
+      '<details>',
+      '<summary>Suggested fix</summary>',
+      'inner body',
+      '</details>',
+      '</details>',
+    ]);
+    expect(report?.summaryMarkdown).toContain('外层摘要。');
+    expect(report?.findingsMarkdown).toContain('F1: finding.');
+  });
+
   it('does not badge severity from a code span that crosses lines', () => {
     expect(
       parseThreadSeverity('Use `a\n**[Critical]**\nvalue` here.'),
