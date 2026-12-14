@@ -89,18 +89,23 @@ export function TranscriptTooLargeNotice({
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
-  useEffect(
-    () => () => {
+  const aliveRef = useRef(true);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
       if (holdTimerRef.current !== undefined) {
         clearTimeout(holdTimerRef.current);
       }
-    },
-    [],
-  );
+    };
+  }, []);
   const reloadAfterFeedback = useCallback(async () => {
     await new Promise<void>((resolve) => {
       holdTimerRef.current = setTimeout(resolve, COMPACT_FEEDBACK_HOLD_MS);
     });
+    // A compact request can resolve after the card unmounts (session switch
+    // mid-flight); do not stray-reload the session the user already left.
+    if (!aliveRef.current) return;
     return reload();
   }, [reload]);
 

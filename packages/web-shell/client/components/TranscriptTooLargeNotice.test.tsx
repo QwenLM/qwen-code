@@ -318,4 +318,34 @@ describe('TranscriptTooLargeNotice', () => {
     expect(button.textContent).toContain('Compact losslessly & reopen');
     expect(state.loadSession).not.toHaveBeenCalled();
   });
+
+  it('does not stray-reload when the card unmounts mid-compact', async () => {
+    let finishCompact: () => void = () => {};
+    state.compactMock.mockImplementation(
+      (opts: {
+        onCompacted?: (data: typeof COMPACTED) => void;
+        reload: () => Promise<void>;
+      }) =>
+        new Promise((resolve) => {
+          finishCompact = () => {
+            opts.onCompacted?.(COMPACTED);
+            void opts
+              .reload()
+              .then(() => resolve({ kind: 'success', data: COMPACTED }));
+          };
+        }),
+    );
+    await mount();
+    await click('transcript-too-large-compact');
+    // Unmount while the compact request is still in flight.
+    act(() => root?.unmount());
+    container?.remove();
+    container = null;
+    root = null;
+    await act(async () => {
+      finishCompact();
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+    });
+    expect(state.loadSession).not.toHaveBeenCalled();
+  });
 });
