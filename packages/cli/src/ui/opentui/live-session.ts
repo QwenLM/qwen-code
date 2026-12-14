@@ -1085,6 +1085,7 @@ async function* runLivePromptEvents(
     let steerAccepted = false;
     const carrier: SteerInput | undefined = steerInput && {
       parts: steerInput.parts,
+      onAdmitted: steerInput.onAdmitted,
       accept: () => {
         steerAccepted = true;
         steerInput.accept();
