@@ -261,14 +261,12 @@ import {
   applyAutoModeDecision,
   decorateAutoModeFallbackConfirmation,
   evaluateAutoMode,
-  getAutoModeActionFingerprint,
   getAutoModePermissionDeniedReason,
-  prepareAutoModeFallback,
+  prepareAutoModeEvaluation,
+  recordAutoModeAllow,
   isApproveOutcome,
   isDenialFallbackReason,
-  MAX_TRANSCRIPT_MESSAGES,
   formatDenialStateLog,
-  recordAllow,
   recordFallbackApprove,
   confirmAutomaticReviewOnAllow,
   finalizeToolResponses,
@@ -18586,6 +18584,7 @@ export class Session implements SessionContext {
                   defaultPermission: 'allow' as const,
                   finalPermission: 'allow' as const,
                   pmForcedAsk: false,
+                  pmExplicitAllow: false,
                   pmCtx: buildPermissionCheckContext(
                     policyToolName,
                     toolParams,
@@ -18609,6 +18608,7 @@ export class Session implements SessionContext {
           const {
             finalPermission,
             pmForcedAsk,
+            pmExplicitAllow,
             pmCtx,
             denyMessage,
             requiresUserInteraction,
@@ -18713,13 +18713,18 @@ export class Session implements SessionContext {
           // classifier-eligible call doesn't surprise the user with a manual
           // prompt right after an allow-rule call just worked.
           const forceAutoReviewForAllow =
+            finalPermission === 'allow' &&
             approvalMode === ApprovalMode.AUTO &&
-            shouldRequireAutoModeReviewForAllow(
+            (await shouldRequireAutoModeReviewForAllow(
               invocation,
               pmCtx,
               policyToolName,
               this.config,
-            );
+              pmExplicitAllow,
+            ));
+          const autoReviewCancellation =
+            cancelBeforeExecutionIfAborted(toolName);
+          if (autoReviewCancellation) return autoReviewCancellation;
           const confirmationPermission = getEffectivePermissionForConfirmation(
             finalPermission,
             forceAutoReviewForAllow,
@@ -18729,19 +18734,9 @@ export class Session implements SessionContext {
               `Auto mode: L4 allow overridden by protected-write guard for ${policyToolName}`,
             );
           }
-          const recordAutoModeAllow = (params: Record<string, unknown>) => {
-            const actionFingerprint = getAutoModeActionFingerprint(
-              policyToolName,
-              params,
-              this.config.getCwd(),
-            );
-            this.config.setAutoModeDenialState(
-              recordAllow(
-                this.config.getAutoModeDenialState(),
-                actionFingerprint,
-              ),
-            );
-          };
+          const recordSessionAutoModeAllow = (
+            params: Record<string, unknown>,
+          ) => recordAutoModeAllow(this.config, policyToolName, params);
           // ── L5: AUTO mode three-layer filter (duplicated from
           // coreToolScheduler.ts; ACP routes through this Session path).
           // Returns 'approved' / 'blocked' / 'fallback', or the cancellation
@@ -18750,6 +18745,7 @@ export class Session implements SessionContext {
             params: Record<string, unknown>,
             ctx: typeof pmCtx,
             forcedAsk: boolean,
+            forceReview?: boolean,
           ): Promise<
             | {
                 response: Awaited<
@@ -18761,28 +18757,16 @@ export class Session implements SessionContext {
                 denialState: Parameters<typeof applyAutoModeDecision>[2];
               }
           > => {
-            const actionFingerprint = getAutoModeActionFingerprint(
-              policyToolName,
-              params,
-              this.config.getCwd(),
-            );
-            const { fallback } = prepareAutoModeFallback(
-              this.config,
+            const {
               actionFingerprint,
-            );
-            // `buildClassifierContents` retains only the most recent
-            // MAX_TRANSCRIPT_MESSAGES messages; ask the chat client for
-            // exactly that tail rather than triggering a `structuredClone`
-            // of the whole session on every non-fast-path AUTO call.
-            // Parallels coreToolScheduler.ts.
-            const llmClient = this.config.getLlmClient?.();
-            const messages =
-              llmClient?.getHistoryTail(MAX_TRANSCRIPT_MESSAGES, false) ?? [];
-            const trustedUserAnswers =
-              llmClient?.getTrustedUserAnswers?.() ?? [];
+              fallback,
+              messages,
+              trustedUserAnswers,
+            } = prepareAutoModeEvaluation(this.config, policyToolName, params);
             const decision = await evaluateAutoMode({
               ctx,
               pmForcedAsk: forcedAsk,
+              forceReview,
               toolParams: params,
               messages,
               trustedUserAnswers,
@@ -18845,7 +18829,7 @@ export class Session implements SessionContext {
             !preToolUseAsk &&
             !planShellRequiresConfirmation;
           if (autoModeAllowed && approvalMode === ApprovalMode.AUTO) {
-            recordAutoModeAllow(toolParams);
+            recordSessionAutoModeAllow(toolParams);
           }
           let wasAutoModeManualFallback = false;
           let autoModeFallback: AutoModeFallbackConfirmation | undefined;
@@ -18907,6 +18891,7 @@ export class Session implements SessionContext {
               toolParams,
               pmCtx,
               pmForcedAsk,
+              invocation.requiresAutoReviewOnAllow?.() === true,
             );
             if ('response' in classified) return classified.response;
             const { outcome, denialState } = classified;
@@ -19351,13 +19336,19 @@ export class Session implements SessionContext {
                         replacementFlow.finalPermission === 'allow' &&
                         !(
                           replacementApprovalMode === ApprovalMode.AUTO &&
-                          shouldRequireAutoModeReviewForAllow(
+                          (await shouldRequireAutoModeReviewForAllow(
                             replacement,
                             replacementFlow.pmCtx,
                             policyToolName,
                             this.config,
-                          )
+                            replacementFlow.pmExplicitAllow,
+                          ))
                         );
+                      const replacementReviewCancellation =
+                        cancelBeforeExecutionIfAborted(toolName);
+                      if (replacementReviewCancellation) {
+                        return replacementReviewCancellation;
+                      }
                       hookSuppliedApproval =
                         !replacementAllowed &&
                         needsConfirmation(
@@ -19374,7 +19365,7 @@ export class Session implements SessionContext {
                         replacementAllowed &&
                         replacementApprovalMode === ApprovalMode.AUTO
                       ) {
-                        recordAutoModeAllow(replacementParams);
+                        recordSessionAutoModeAllow(replacementParams);
                         updateAutoModeFallback();
                       } else if (
                         !replacementAllowed &&
@@ -19387,6 +19378,7 @@ export class Session implements SessionContext {
                           replacementParams,
                           replacementFlow.pmCtx,
                           replacementFlow.pmForcedAsk,
+                          replacement.requiresAutoReviewOnAllow?.() === true,
                         );
                         if ('response' in classified) {
                           return classified.response;

@@ -783,6 +783,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'toolName.omni_transcribe_audio': '轉寫音訊',
   'toolName.omni_recall_media_memory': '召回媒體記憶',
   'toolName.display_image': '顯示圖片',
+  'toolName.prune_tool_result': '精簡工具結果',
   // web-shell-only wire aliases (see TOOL_DISPLAY_NAMES in toolFormatting.ts)
   'toolName.bash': '執行命令',
   'toolName.shell': 'Shell 命令',
@@ -1068,6 +1069,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'artifact.field.updated': '更新時間',
   'artifact.field.tool': '工具',
   'artifact.field.toolCall': '工具呼叫',
+  'artifact.field.turn': '輪次',
+  'artifact.field.revision': '版本',
+  'artifact.field.content': '內容',
   'artifact.descriptionSection': '描述',
   'artifact.detailsSection': '詳情',
   'artifact.locationSection': '位置',
@@ -2833,6 +2837,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.searchNavigate': '選擇',
   'sidebar.searchOpen': '開啟',
   'sidebar.rename': '重新命名',
+  'sidebar.branch': '建立聊天分支',
   'sidebar.export': '匯出對話記錄',
   'sidebar.exportFailed': '匯出會話失敗',
   'sidebar.delete': '刪除',
@@ -3114,6 +3119,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'notification.agent.cancelled': (v) =>
     `後臺智慧體已取消：${v?.description ?? ''}`,
   'branch.failed': '分支會話失敗。',
+  'branch.openFailed': '分支已建立，請從會話列表開啟。',
   'branch.stale': '這條回覆已不在當前活躍歷史路徑中，會話記錄已重新整理。',
   'branch.staleRefreshFailed':
     '這條回覆已不在當前活躍歷史路徑中，且會話記錄重新整理失敗，請重試。',
@@ -3384,6 +3390,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'local.goal': '設定目標並持續工作直到完成',
   'local.recap': '生成會話摘要',
   'recap.label': '回顧',
+  'recap.dismiss': '關閉回顧',
   'recap.loading': '正在生成摘要...',
   'recap.empty': '對話內容還不夠，暫時無法生成摘要。',
   'recap.failed': '生成摘要失敗',
@@ -4360,6 +4367,10 @@ export const ZH_TW: Record<string, MessageValue> = {
     `${v?.requests ?? 0} 次請求 · ${v?.tools ?? 0} 次工具 · 主模型累計 ${v?.duration ?? ''}`,
   'trajectory.turnSummaryNoRequests': (v) =>
     `— · ${v?.tools ?? 0} 次工具 · 主模型累計 ${v?.duration ?? ''}`,
+  'trajectory.turnSummaryCompact': (v) =>
+    `${v?.requests ?? 0} 請求 · ${v?.tools ?? 0} 工具 · ${v?.duration ?? ''}`,
+  'trajectory.turnSummaryNoRequestsCompact': (v) =>
+    `— · ${v?.tools ?? 0} 工具 · ${v?.duration ?? ''}`,
   'trajectory.request': '模型請求',
   'trajectory.requestFailed': '請求失敗',
   'trajectory.toolFailed': '工具失敗',
@@ -4900,18 +4911,35 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tool.status.failed': '執行失敗',
   'toolGroup.moreKinds': (v) => ` +${v?.count ?? 0}`,
   'toolGroup.summary': (v) => `呼叫了 ${v?.count ?? 0} 個工具`,
-  'toolGroup.summary.ranAgents': (v) => `已執行 ${v?.count ?? 0} 個智慧體`,
-  'toolGroup.summary.editedFiles': (v) => `已編輯檔案 ${v?.count ?? 0} 次`,
-  'toolGroup.summary.ranCommands': (v) => `已執行 ${v?.count ?? 0} 條命令`,
-  'toolGroup.summary.readFiles': (v) => `已讀取檔案 ${v?.count ?? 0} 次`,
-  'toolGroup.summary.searched': (v) => `已搜尋 ${v?.count ?? 0} 次`,
+  'toolGroup.summary.ranAgents': (v) =>
+    v?.compact
+      ? `智慧體 ${v.count ?? 0} 個`
+      : `已執行 ${v?.count ?? 0} 個智慧體`,
+  'toolGroup.summary.editedFiles': (v) =>
+    `${v?.compact ? '' : '已'}編輯檔案 ${v?.count ?? 0} 次`,
+  'toolGroup.summary.ranCommands': (v) =>
+    v?.compact
+      ? `執行命令 ${v.count ?? 0} 次`
+      : `已執行 ${v?.count ?? 0} 條命令`,
+  'toolGroup.summary.readFiles': (v) =>
+    `${v?.compact ? '' : '已'}讀取檔案 ${v?.count ?? 0} 次`,
+  'toolGroup.summary.searched': (v) =>
+    `${v?.compact ? '' : '已'}搜尋 ${v?.count ?? 0} 次`,
   'toolGroup.summary.updatedTodos': (v) =>
-    Number(v?.count ?? 0) > 1
-      ? `已更新任務清單 ${v?.count ?? 0} 次`
-      : '已更新任務清單',
+    v?.compact
+      ? `更新任務清單 ${v.count ?? 0} 次`
+      : Number(v?.count ?? 0) > 1
+        ? `已更新任務清單 ${v?.count ?? 0} 次`
+        : '已更新任務清單',
   'toolGroup.summary.provideInformation': '補充資訊',
-  'toolGroup.summary.askedQuestions': (v) => `已詢問 ${v?.count ?? 0} 個問題`,
-  'toolGroup.summary.otherTools': (v) => `呼叫了 ${v?.count ?? 0} 個工具`,
+  'toolGroup.summary.askedQuestions': (v) =>
+    v?.compact
+      ? `詢問 ${v.count ?? 0} 個問題`
+      : `已詢問 ${v?.count ?? 0} 個問題`,
+  'toolGroup.summary.otherTools': (v) =>
+    v?.compact
+      ? `其他工具 ${v.count ?? 0} 次`
+      : `呼叫了 ${v?.count ?? 0} 個工具`,
   'toolGroup.running': (v) =>
     Number(v?.count ?? 0) > 1
       ? `正在執行 ${v?.count ?? 0} 個工具：${v?.name ?? '工具'}`

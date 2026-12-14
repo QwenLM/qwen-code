@@ -1997,23 +1997,25 @@ export class McpClientManager {
     // clear `instructions`, terminal pool failure evicts the entry, and
     // operator disable is filtered below.
     const instructions = new Map<string, string>();
-    for (const [serverName, client] of this.clients) {
+    // One rule for both seating modes so a future change cannot apply to only
+    // one of them.
+    const collect = (
+      serverName: string,
+      client: { getInstructions(): string | undefined },
+    ) => {
       if (this.cliConfig.isMcpServerDisabled?.(serverName)) {
-        continue;
+        return;
       }
       const serverInstructions = client.getInstructions();
       if (serverInstructions) {
         instructions.set(serverName, serverInstructions);
       }
+    };
+    for (const [serverName, client] of this.clients) {
+      collect(serverName, client);
     }
     for (const [serverName, conn] of this.pooledConnections) {
-      if (this.cliConfig.isMcpServerDisabled?.(serverName)) {
-        continue;
-      }
-      const serverInstructions = conn.client.getInstructions();
-      if (serverInstructions) {
-        instructions.set(serverName, serverInstructions);
-      }
+      collect(serverName, conn.client);
     }
     return instructions;
   }
