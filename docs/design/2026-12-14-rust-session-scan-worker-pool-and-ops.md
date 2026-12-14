@@ -2,7 +2,7 @@
 
 [English](2026-12-14-rust-session-scan-worker-pool-and-ops.md) | [简体中文](2026-12-14-rust-session-scan-worker-pool-and-ops.zh-CN.md)
 
-**Status:** Implemented and verified on `x64-linux` / `riscv64-linux`, merged with `main` `d1bed1733ba5` and re-measured on the merged tree (2026-12-14; `arm64-linux` and `arm64-darwin` prebuilt helpers resync via the `Verify Session Scan helper` CI lane after push)
+**Status:** Implemented and verified across all 4 shipped targets (`x64-linux`, `riscv64-linux`, `arm64-linux`, `arm64-darwin` synced from run `49271673657`), merged with `main` `77b7fea67ec6` (2026-12-14)
 
 ## Problem Statement
 
@@ -39,7 +39,7 @@ A naive fixed-size thread pool deadlocks under two patterns present in `qwen-ses
 
 #### Deadlock-Free Design
 
-1. **Pool lifecycle:** `run_worker_loop_with_budget` acquires a ref-counted `GlobalPoolGuard` via `acquire_global_pool(total_budget.saturating_sub(1))` before spawning request dispatcher threads and drops it only after all dispatcher threads have joined on shutdown. Total OS threads in persistent worker mode are hard-capped at `1 (stdin reader) + pool_threads (<= 8) + (total_budget - 1) (<= 15) <= 24`. One-shot CLI invocations leave the global pool inactive and fall back to a lightweight scoped group that explicitly joins every `ScopedJoinHandle`.
+1. **Pool lifecycle:** `run_worker_loop_with_budget` acquires a ref-counted `GlobalPoolGuard` via `acquire_global_pool(total_budget.saturating_sub(1))` before spawning request dispatcher threads and drops it only after all dispatcher threads have joined on shutdown. Under the default budget (`total_budget <= 16`, `pool_threads <= 8`), total OS threads in persistent worker mode are hard-capped at `1 (stdin reader) + pool_threads (<= 8) + (total_budget - 1) (<= 15) <= 24`; an explicit `--threads N` override scales total threads up to `1 + min(N, 32) + max(default_threads, min(N, 32)) - 1 <= 63` (the TS client only passes `--threads` when explicitly configured). One-shot CLI invocations leave the global pool inactive and fall back to a lightweight scoped group that explicitly joins every `ScopedJoinHandle`.
 2. **Caller-Helps execution (`parallel_workers`):**
    - Each call advertises up to `(max_workers - 1).min(pool.worker_count)` helper slots in a shared `BatchSlot` pushed onto `pool.queue`.
    - The calling thread always executes `f()` inline as worker 0.
@@ -70,7 +70,7 @@ A naive fixed-size thread pool deadlocks under two patterns present in `qwen-ses
 
 To avoid duplicating hundreds of lines of battle-tested frame parsing, ownership confirmation, and watchdog logic—and to stay safely under file-size ratchets (`session-transcript-native-select.ts` had only 7 lines of headroom)—the TypeScript side adds a dedicated adapter module `session-scanner-worker-ops.ts`:
 
-- `prepareSessionScannerWorkerOp` in `session-scanner-worker.ts` verifies worker readiness, advertised capability, absence of lone surrogates, concurrency headroom, and request frame size before opening a stream, returning `false` to fall through cleanly to one-shot `spawn()`.
+- `startSessionScannerWorkerStream` in `session-scanner-worker.ts` awaits worker readiness and then, in one synchronous turn with zero intermediate `await`, verifies advertised capability, absence of lone surrogates, concurrency headroom, liveness, and frame size, reserves the `inFlight` slot, and writes the request frame (rolling back to `{ kind: 'fallback' }` if the synchronous pipe write fails). This eliminates any TOCTOU window between preflight and submission so saturated or unsupported calls deterministically return `undefined` from `tryOpenWorkerBackedChild` and fall through cleanly to one-shot `spawn()`.
 - `tryOpenWorkerBackedChild` exposes a minimal `ChildProcess`-like adapter (`PassThrough` `stdout`/`stderr`, `kill()`, `close` emitted strictly after stream drain; on early `kill()` such as `search` hitting `maxResults`, `stdout.resume()` prevents `PassThrough` backpressure from stalling the `'end' -> 'close'` chain).
 - `tryRunNativeSelectViaWorker` handles buffered JSON responses for `select-restore` and `select-transcript-page`.
 - Minimal call-site wiring:
@@ -84,7 +84,7 @@ To avoid duplicating hundreds of lines of battle-tested frame parsing, ownership
 
 - **Cross-platform compilation:** `Verify Session Scan helper` runs `not(unix)` typechecks against `x86_64-pc-windows-msvc`. All 5 Rust targets (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`, `riscv64gc-unknown-linux-musl`, `x86_64-pc-windows-msvc`) are verified with `RUSTFLAGS="-D warnings" cargo check --offline`.
 - **Single trailing `#[cfg(test)]` invariant:** `scripts/build_session_scan.mjs` hashes only the production prefix before a single trailing `#[cfg(test)] mod tests` per `.rs` file. All test-only wrappers reside inside each module's trailing `mod tests`.
-- **Vendored binary synchronization:** Local Linux x64 builds produce `x64-linux` and `riscv64-linux` (`source sha256: f80e3294dabfdaffb476aaeed6f53abef1aa8b885619c8557e527dd553eb1d0e`). Because the local host lacks ARM64 cross-linkers, `arm64-linux` and `arm64-darwin` carry the upstream `main` helpers and must be resynced from the `Verify Session Scan helper` CI lane artifacts. Legacy binaries continue to work seamlessly via capability fallback.
+- **Vendored binary synchronization:** All 4 shipped targets embed the exact merged source digest `f80e3294dabfdaffb476aaeed6f53abef1aa8b885619c8557e527dd553eb1d0e` (`x64-linux` and `riscv64-linux` rebuilt locally; `arm64-linux` ELF `EM_AARCH64` and `arm64-darwin` Mach-O `arm64` synced and header/digest-verified from `Verify Session Scan helper` run `49271673657`). Legacy binaries continue to work seamlessly via capability fallback.
 - **Diff-scoped TS size guard:** upstream #20461 replaced the static line-count manifest with a PR-diff-scoped guard, so the local check is now `node scripts/ts-file-size-ratchet.mjs --base <main-sha> --head HEAD` rather than a repo-wide ratchet run.
 
 ## Upstream Merge Resolution (main `d1bed1733ba5`)
@@ -105,9 +105,8 @@ All results below were re-measured on the merged tree (main `d1bed1733ba5`), not
 
 - **Rust unit tests (`RUSTFLAGS="-D warnings" cargo test --offline`):** `158/158` passed — this design's `thread_pool::tests` (thread reuse, saturated nested parallelism, panic recovery, ref-counted global guard) and `worker::tests` (byte-for-byte parity across all 7 new ops, `line_too_large` exit code 3, invalid `summarize-usage` stdin returning exit code 2 without terminating the worker), plus upstream #20224's two new partition witnesses.
 - **Cross-target `cargo check` (`-D warnings`):** 5/5 targets passed (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`, `riscv64gc-unknown-linux-musl`, `x86_64-pc-windows-msvc`).
-- **Core TS unit tests:** `337/337` passed across 16 affected suites, including this design's `6/6` in `session-scanner-worker-ops.test.ts` (with the Linux `/proc/<pid>/task` thread-reuse witness) and the suites upstream #20310 / #20287 / #20224 changed (`session-scan-ndjson`, `session-transcript-native-select-guards`, `usage-scanner-fallback-chunks`, `usage-scanner.discovery-keys`, `pr-command-scanner`, `session-artifact-scanner`).
-- **Build, typecheck, format, lint:** full-workspace `npm run build` and `npm run typecheck` exit 0 on the merged tree; Prettier and ESLint clean on every changed file.
-- **Known pending item:** `scripts/tests/session-scan-build.test.js` reports `arm64-linux` / `arm64-darwin` helpers as not embedding the merged digest. This is the disclosed ARM64 resync obligation, not a code regression; the other 30 assertions in the script guard suites pass.
+- **Core TS unit tests:** `338/338` passed across 16 affected suites, including `7/7` in `session-scanner-worker-ops.test.ts` (with the Linux `/proc/<pid>/task` thread-reuse witness and the `maxInFlight: 1` atomic slot-reservation race test) and the suites upstream #20310 / #20287 / #20224 changed (`session-scan-ndjson`, `session-transcript-native-select-guards`, `usage-scanner-fallback-chunks`, `usage-scanner.discovery-keys`, `pr-command-scanner`, `session-artifact-scanner`).
+- **Build, typecheck, format, lint & script guards:** full-workspace `npm run build` and `npm run typecheck` exit 0; Prettier and ESLint clean on every changed file; `scripts/tests/session-scan-{build,prebuilt-targets,split-audit}.test.js` (`21/21`) and `ts-file-size-ratchet` (`10/10`) all pass, confirming all 4 vendored binaries embed the exact source digest `f80e3294dabf...`.
 - **Mutation witness (`4/4 KILLED`, measured at the pre-merge head):**
   - `M1` (drop `"dir-fingerprint"` from Rust `WORKER_CAPABILITIES` + rebuild binary): **KILLED**
   - `M2` (bypass `current_global_pool()` in Rust `thread_pool.rs` + rebuild binary): **KILLED** (`108` unique TIDs observed vs `24` fixed pool)
@@ -139,6 +138,7 @@ _Measurement scope:_ Wall-clock timings depend on host CPU count (32 vCPU Linux 
 - [x] All 7 missing high-frequency ops advertised in `WORKER_CAPABILITIES` and routed through the persistent worker with full one-shot/JS fallback compatibility.
 - [x] Persistent bounded `ScanThreadPool` eliminates per-request `thread::scope` thread creation across all parallel scan paths with zero deadlocks under concurrent and nested workloads.
 - [x] Merged with `main` `d1bed1733ba5` keeping upstream #20224's injectable seam and witnesses, #20310's NDJSON frame machine, and #20287's stdout bounds guards intact.
-- [x] On the merged tree: Rust `158/158`, 5-target `-D warnings` cross-checks, core TS `337/337`, full build, typecheck, format, and lint pass.
-- [ ] Sync `arm64-linux` and `arm64-darwin` vendored binaries from the `Verify Session Scan helper` CI lane artifacts (verify ELF `EM_AARCH64` / Mach-O `arm64` headers and embedded source digest `f80e3294dabf...`).
+- [x] On the merged tree: Rust `158/158`, 5-target `-D warnings` cross-checks, core TS `338/338`, script guards `31/31`, full build, typecheck, format, and lint pass.
+- [x] Synced `arm64-linux` (ELF `EM_AARCH64`, 1,708,960 bytes) and `arm64-darwin` (Mach-O `arm64`, 1,675,136 bytes) vendored binaries from `Verify Session Scan helper` run `49271673657`, both embedding exact source digest `f80e3294dabf...`.
+- [x] Closed the `tryOpenWorkerBackedChild` late-fallback race by reserving the `inFlight` slot and writing the request frame atomically inside `startSessionScannerWorkerStream`, with a deterministic `maxInFlight: 1` regression test.
 - [ ] Re-check `verify-prefix` wall time on an idle host; if the regression persists, profile the pool hand-off for that op separately.

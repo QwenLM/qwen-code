@@ -384,66 +384,9 @@ class PersistentScannerWorker {
     };
   }
 
-  async prepareOp(request: {
-    readonly op: SessionScannerWorkerOp;
-    readonly args: readonly string[];
-    readonly stdin?: string;
-    readonly stream?: boolean;
-    readonly signal?: AbortSignal;
-  }): Promise<boolean> {
-    if (request.signal?.aborted) {
-      throw request.signal.reason ?? new Error('Aborted');
-    }
-    if (this.unsupported) {
-      return false;
-    }
-    if (
-      request.args.some(hasLoneSurrogate) ||
-      (request.stdin !== undefined && hasLoneSurrogate(request.stdin))
-    ) {
-      return false;
-    }
-    const cfg = this.config();
-    if (!this.ready && Date.now() < this.restartBlockedUntil) {
-      return false;
-    }
-    if (this.inFlight.size >= cfg.maxInFlight) {
-      return false;
-    }
-    const ensured = await waitWithAbort(this.ensureReady(cfg), request.signal);
-    if (ensured.aborted) {
-      throw request.signal?.reason ?? new Error('Aborted');
-    }
-    if (!ensured.value) {
-      return false;
-    }
-    if (request.signal?.aborted) {
-      throw request.signal.reason ?? new Error('Aborted');
-    }
-    if (!this.capabilities.has(request.op)) {
-      return false;
-    }
-    if (this.inFlight.size >= cfg.maxInFlight) {
-      return false;
-    }
-    const child = this.child;
-    if (!isChildAlive(child) || !child.stdin || !child.stdin.writable) {
-      return false;
-    }
-    const estimatedFrame =
-      JSON.stringify({
-        id: this.nextRequestId,
-        op: request.op,
-        args: request.args,
-        ...(request.stdin ? { stdin: request.stdin } : {}),
-        ...(request.stream ? { stream: true } : {}),
-      }) + '\n';
-    return Buffer.byteLength(estimatedFrame, 'utf8') <= cfg.maxRequestBytes;
-  }
-
-  async run(
+  async startStream(
     request: SessionScannerWorkerRequest,
-  ): Promise<SessionScannerWorkerResult> {
+  ): Promise<SessionScannerWorkerStartResult> {
     if (request.signal?.aborted) {
       return { kind: 'aborted' };
     }
@@ -475,6 +418,9 @@ class PersistentScannerWorker {
       };
     }
 
+    // Re-check gates and reserve the in-flight slot + write the request frame in
+    // one synchronous turn so concurrent streaming callers never suffer a
+    // TOCTOU race between preflight and submission.
     if (request.signal?.aborted) {
       return { kind: 'aborted' };
     }
@@ -507,36 +453,49 @@ class PersistentScannerWorker {
     const timeoutMs = request.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     const maxOutputBytes = request.maxOutputBytes ?? Number.MAX_SAFE_INTEGER;
 
-    return new Promise<SessionScannerWorkerResult>((resolve) => {
-      const entry: PendingRequest = {
-        id,
-        op: request.op,
-        stream,
-        maxOutputBytes,
-        timeoutMs,
-        ...(request.onChunk ? { onChunk: request.onChunk } : {}),
-        ...(request.signal ? { signal: request.signal } : {}),
-        chunks: [],
-        collectedBytes: 0,
-        resolve,
-      };
-
-      const onAbort = () => {
-        this.cancelInFlight(id, { kind: 'aborted' }, true);
-      };
-      if (request.signal) {
-        (entry as { onAbort?: () => void }).onAbort = onAbort;
-        request.signal.addEventListener('abort', onAbort, { once: true });
-      }
-
-      this.inFlight.set(id, entry);
-      setChildRefState(child, true);
-      this.armRequestTimer(entry);
-
-      if (!this.writeToChild(child, frame)) {
-        this.failWorker(child, 'worker_exited', true);
-      }
+    let resolveResult!: (value: SessionScannerWorkerResult) => void;
+    const result = new Promise<SessionScannerWorkerResult>((resolve) => {
+      resolveResult = resolve;
     });
+
+    const entry: PendingRequest = {
+      id,
+      op: request.op,
+      stream,
+      maxOutputBytes,
+      timeoutMs,
+      ...(request.onChunk ? { onChunk: request.onChunk } : {}),
+      ...(request.signal ? { signal: request.signal } : {}),
+      chunks: [],
+      collectedBytes: 0,
+      resolve: resolveResult,
+    };
+
+    const onAbort = () => {
+      this.cancelInFlight(id, { kind: 'aborted' }, true);
+    };
+    if (request.signal) {
+      (entry as { onAbort?: () => void }).onAbort = onAbort;
+      request.signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    this.inFlight.set(id, entry);
+    setChildRefState(child, true);
+    this.armRequestTimer(entry);
+
+    if (!this.writeToChild(child, frame)) {
+      this.failWorker(child, 'worker_exited', true);
+      return { kind: 'fallback', reason: 'worker_exited' };
+    }
+
+    return { kind: 'started', result };
+  }
+
+  async run(
+    request: SessionScannerWorkerRequest,
+  ): Promise<SessionScannerWorkerResult> {
+    const started = await this.startStream(request);
+    return started.kind === 'started' ? started.result : started;
   }
 
   private allocateId(): number {
@@ -1277,19 +1236,24 @@ function getOrCreateWorker(binaryPath: string): PersistentScannerWorker {
   return worker;
 }
 
-export async function prepareSessionScannerWorkerOp(request: {
-  readonly binaryPath: string;
-  readonly op: SessionScannerWorkerOp;
-  readonly args: readonly string[];
-  readonly stdin?: string;
-  readonly stream?: boolean;
-  readonly signal?: AbortSignal;
-}): Promise<boolean> {
+export type SessionScannerWorkerStartResult =
+  | {
+      readonly kind: 'started';
+      readonly result: Promise<SessionScannerWorkerResult>;
+    }
+  | {
+      readonly kind: 'fallback';
+      readonly reason: SessionScannerWorkerFallbackReason;
+    }
+  | { readonly kind: 'aborted' };
+
+export async function startSessionScannerWorkerStream(
+  request: SessionScannerWorkerRequest,
+): Promise<SessionScannerWorkerStartResult> {
   if (!isSessionScannerWorkerEnabled()) {
-    return false;
+    return { kind: 'fallback', reason: 'disabled' };
   }
-  const client = getOrCreateWorker(request.binaryPath);
-  return client.prepareOp(request);
+  return getOrCreateWorker(request.binaryPath).startStream(request);
 }
 
 export async function runSessionScannerWorker(

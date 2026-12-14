@@ -8,8 +8,8 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import {
   isSessionScannerWorkerEnabled,
-  prepareSessionScannerWorkerOp,
   runSessionScannerWorker,
+  startSessionScannerWorkerStream,
   type SessionScannerWorkerOp,
   type SessionScannerWorkerResult,
 } from './session-scanner-worker.js';
@@ -127,10 +127,12 @@ export interface OpenWorkerChildOptions {
 }
 
 /**
- * Starts a streaming persistent-worker request behind a minimal ChildProcess-like
- * adapter when the worker supports `op`. Returns `undefined` when the caller
- * should fall through to a one-shot `spawn()` (worker disabled, old binary
- * missing capability, concurrency cap, backoff, or oversized request frame).
+ * Atomically reserves an in-flight worker slot and starts a streaming
+ * persistent-worker request behind a minimal ChildProcess-like adapter when
+ * the worker supports `op`. Returns `undefined` when the caller should fall
+ * through to a one-shot `spawn()` (worker disabled, old binary missing
+ * capability, concurrency cap, backoff, oversized request frame, or broken
+ * pipe at submission).
  */
 export async function tryOpenWorkerBackedChild(
   options: OpenWorkerChildOptions,
@@ -138,16 +140,8 @@ export async function tryOpenWorkerBackedChild(
   if (!isSessionScannerWorkerEnabled()) {
     return undefined;
   }
-  const canUse = await prepareSessionScannerWorkerOp({
-    binaryPath: options.binaryPath,
-    op: options.op,
-    args: options.args,
-    ...(options.stdin !== undefined ? { stdin: options.stdin } : {}),
-    stream: true,
-    ...(options.signal ? { signal: options.signal } : {}),
-  });
-  if (!canUse) {
-    return undefined;
+  if (options.signal?.aborted) {
+    throw options.signal.reason ?? new Error('Aborted');
   }
 
   const localAbort = new AbortController();
@@ -155,11 +149,7 @@ export async function tryOpenWorkerBackedChild(
     localAbort.abort(options.signal?.reason);
   };
   if (options.signal) {
-    if (options.signal.aborted) {
-      localAbort.abort(options.signal.reason);
-    } else {
-      options.signal.addEventListener('abort', onOuterAbort, { once: true });
-    }
+    options.signal.addEventListener('abort', onOuterAbort, { once: true });
   }
 
   const adapter = new WorkerChildAdapter(
@@ -167,7 +157,7 @@ export async function tryOpenWorkerBackedChild(
     options.hasStderr !== false,
   );
 
-  void runSessionScannerWorker({
+  const started = await startSessionScannerWorkerStream({
     binaryPath: options.binaryPath,
     op: options.op,
     args: options.args,
@@ -182,7 +172,18 @@ export async function tryOpenWorkerBackedChild(
         adapter.stdout.write(chunk);
       }
     },
-  }).then(
+  });
+
+  if (started.kind === 'aborted') {
+    options.signal?.removeEventListener('abort', onOuterAbort);
+    throw options.signal?.reason ?? new Error('Aborted');
+  }
+  if (started.kind === 'fallback') {
+    options.signal?.removeEventListener('abort', onOuterAbort);
+    return undefined;
+  }
+
+  void started.result.then(
     (res: SessionScannerWorkerResult) => {
       options.signal?.removeEventListener('abort', onOuterAbort);
       if (res.kind === 'ok') {

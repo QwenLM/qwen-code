@@ -2,7 +2,7 @@
 
 [English](2026-12-14-rust-session-scan-worker-pool-and-ops.md) | [简体中文](2026-12-14-rust-session-scan-worker-pool-and-ops.zh-CN.md)
 
-**状态：** 已在 `x64-linux` / `riscv64-linux` 实现并验证，已合并 `main` `d1bed1733ba5` 并在合并树上重测（2026-12-14；`arm64-linux` 与 `arm64-darwin` 预编译件待推送后由 `Verify Session Scan helper` CI 车道产物重新同步落盘）
+**状态：** 已在全部 4 个发布目标完成实现与验证（`x64-linux`、`riscv64-linux` 本机重编，`arm64-linux`、`arm64-darwin` 从 run `49271673657` 同步并核验），已合流 `main` `77b7fea67ec6`（2026-12-14）
 
 ## 问题陈述
 
@@ -39,7 +39,7 @@
 
 #### 绝对无死锁设计
 
-1. **线程池生命周期：** `run_worker_loop_with_budget` 在启动请求调度线程前通过 `acquire_global_pool(total_budget.saturating_sub(1))` 获取带引用计数的 `GlobalPoolGuard`，并在关机阶段等待全部调度线程 `join()` 完成后释放，优雅关闭并 `join()` 全部后台池线程。常驻 worker 模式全进程线程数硬上界为 `1 (stdin reader) + pool_threads (<= 8) + (total_budget - 1) (<= 15) <= 24`。one-shot CLI 模式不启动全局常驻池，自动退回轻量级 scoped 线程组并显式 `join` 全部 `ScopedJoinHandle`。
+1. **线程池生命周期：** `run_worker_loop_with_budget` 在启动请求调度线程前通过 `acquire_global_pool(total_budget.saturating_sub(1))` 获取带引用计数的 `GlobalPoolGuard`，并在关机阶段等待全部调度线程 `join()` 完成后释放，优雅关闭并 `join()` 全部后台池线程。默认预算下（`total_budget <= 16`、`pool_threads <= 8`），常驻 worker 模式全进程线程数硬上界为 `1 (stdin reader) + pool_threads (<= 8) + (total_budget - 1) (<= 15) <= 24`；显式指定 `--threads N` 覆盖时总线程数按 `1 + min(N, 32) + max(default_threads, min(N, 32)) - 1 <= 63` 有界缩放（TS 客户端仅在显式配置时才传 `--threads`）。one-shot CLI 模式不启动全局常驻池，自动退回轻量级 scoped 线程组并显式 `join` 全部 `ScopedJoinHandle`。
 2. **Caller-Helps 执行模型（`parallel_workers`）：**
    - 每次并行调用构造一个共享 `BatchSlot` 并向 `pool.queue` 放出最多 `(max_workers - 1).min(pool.worker_count)` 个 helper 槽位。
    - 调用方线程自身始终作为 worker 0 原地执行 `f()`。
@@ -70,7 +70,7 @@
 
 为避免复制数百行久经验证的帧解析、归属校验与超时看门狗逻辑，同时严格守住 TS 行数棘轮（`session-transcript-native-select.ts` 余量仅 7 行），新增独立适配模块 `session-scanner-worker-ops.ts`：
 
-- `session-scanner-worker.ts` 导出 `prepareSessionScannerWorkerOp`，在建流前完成 worker 就绪检查、capability 协商、孤立代理项校验、并发余量与帧大小检查；不满足条件时直接返回 `false`，无副作用回退 one-shot `spawn()`。
+- `session-scanner-worker.ts` 导出 `startSessionScannerWorkerStream`：等待 worker 就绪后，在**同一同步执行轮次（零中间 `await`）**内完成 capability、孤立代理项、并发余量、进程存活与帧大小检查，并原子占位 `inFlight`、写入请求帧（若同步写管道失败则立即回滚并返回 `{ kind: 'fallback' }`）。这彻底消除了预检与提交之间的 TOCTOU 竞态窗口，确保并发打满或能力缺失时 `tryOpenWorkerBackedChild` 确定性返回 `undefined` 无缝回退 one-shot `spawn()`。
 - `tryOpenWorkerBackedChild` 提供极简类 `ChildProcess` 适配器（基于 `PassThrough` `stdout`/`stderr`，严格在流排空后才派发 `'close'`；并在调用方提前 `kill()` 如 `search` 触发 `maxResults` 早停时调用 `stdout.resume()` 防止 `PassThrough` 背压卡住 `'end' -> 'close'` 链）。
 - `tryRunNativeSelectViaWorker` 处理 `select-restore` 与 `select-transcript-page` 的单帧 JSON 响应。
 - 业务文件极简接线：
@@ -84,7 +84,7 @@
 
 - **跨平台编译面：** `Verify Session Scan helper` 车道会对 `x86_64-pc-windows-msvc` 执行 `not(unix)` 交叉检查。已对全部 5 个 Rust 目标（`x86_64-unknown-linux-gnu`、`aarch64-unknown-linux-gnu`、`aarch64-apple-darwin`、`riscv64gc-unknown-linux-musl`、`x86_64-pc-windows-msvc`）通过 `RUSTFLAGS="-D warnings" cargo check --offline`。
 - **单尾部 `#[cfg(test)]` 摘要约束：** `scripts/build_session_scan.mjs` 按每个 `.rs` 文件尾部唯一 `#[cfg(test)] mod tests` 之前的生产前缀计算摘要；所有测试专用包装函数均放在各自 `mod tests` 内部。
-- **预编译二进制同步约束：** 本机 Linux x64 已重编并校验 `x64-linux` 与 `riscv64-linux`（源码摘要 `f80e3294dabfdaffb476aaeed6f53abef1aa8b885619c8557e527dd553eb1d0e`）。因本机缺少 ARM64 交叉链接器，`arm64-linux` 与 `arm64-darwin` 目前携带上游 `main` 的预编译件，需从 `Verify Session Scan helper` CI 车道产物取回重新同步；在此之前旧二进制凭借能力协商无缝回退 one-shot，不破坏功能。
+- **预编译二进制同步约束：** 全部 4 个发布目标均已精确嵌入合并后源码摘要 `f80e3294dabfdaffb476aaeed6f53abef1aa8b885619c8557e527dd553eb1d0e`（`x64-linux` 与 `riscv64-linux` 本机重编；`arm64-linux` ELF `EM_AARCH64` 与 `arm64-darwin` Mach-O `arm64` 从 `Verify Session Scan helper` run `49271673657` 产物同步并完成文件头与摘要校验）。旧二进制凭借能力协商无缝回退 one-shot，不破坏功能。
 - **diff 级 TS 体积门：** 上游 #20461 已用 PR diff 级门禁取代静态行数清单，本地检查改为 `node scripts/ts-file-size-ratchet.mjs --base <main-sha> --head HEAD`，不再跑全仓棘轮。
 
 ## 合并上游后的冲突解决（main `d1bed1733ba5`）
@@ -105,9 +105,8 @@
 
 - **Rust 单元测试（`RUSTFLAGS="-D warnings" cargo test --offline`）：** `158/158` 全绿——含本设计的 `thread_pool::tests`（固定 OS 线程复用、满载嵌套并行零死锁、helper panic 传播与恢复、全局引用计数守卫）与 `worker::tests`（7 个新 op 与 one-shot 逐字节 parity、`line_too_large` exitCode 3、`summarize-usage` 坏 stdin 返回 exitCode 2 且不杀 worker），以及上游 #20224 新增的两条分区见证。
 - **5 目标交叉 `cargo check`（`-D warnings`）：** 5/5 全部零警告通过（`x86_64-unknown-linux-gnu`、`aarch64-unknown-linux-gnu`、`aarch64-apple-darwin`、`riscv64gc-unknown-linux-musl`、`x86_64-pc-windows-msvc`）。
-- **Core TS 单元测试：** 16 个受影响套件 `337/337` 全绿，含本设计 `session-scanner-worker-ops.test.ts` 的 `6/6`（带 Linux `/proc/<pid>/task` 线程复用实证），以及上游 #20310 / #20287 / #20224 改动过的 `session-scan-ndjson`、`session-transcript-native-select-guards`、`usage-scanner-fallback-chunks`、`usage-scanner.discovery-keys`、`pr-command-scanner`、`session-artifact-scanner` 等套件。
-- **构建、类型、格式与 lint：** 合并树上全仓 `npm run build` 与 `npm run typecheck` 均 exit 0；全部改动文件 Prettier 与 ESLint 全清。
-- **已知待办项：** `scripts/tests/session-scan-build.test.js` 报 `arm64-linux` / `arm64-darwin` 未嵌入合并后摘要。这是已披露的 ARM64 同步义务，不是代码回归；该脚本守卫套件其余 30 条断言全过。
+- **Core TS 单元测试：** 16 个受影响套件 `338/338` 全绿，含 `session-scanner-worker-ops.test.ts` 的 `7/7`（带 Linux `/proc/<pid>/task` 线程复用实证与 `maxInFlight: 1` 原子占位竞态回归测试），以及上游 #20310 / #20287 / #20224 改动过的 `session-scan-ndjson`、`session-transcript-native-select-guards`、`usage-scanner-fallback-chunks`、`usage-scanner.discovery-keys`、`pr-command-scanner`、`session-artifact-scanner` 等套件。
+- **构建、类型、格式、lint 与脚本守卫：** 全仓 `npm run build` 与 `npm run typecheck` 均 exit 0；全部改动文件 Prettier 与 ESLint 全清；`scripts/tests/session-scan-{build,prebuilt-targets,split-audit}.test.js`（`21/21`）与 `ts-file-size-ratchet`（`10/10`）全部通过，确认全部 4 枚预编译件精确嵌入源码摘要 `f80e3294dabf...`。
 - **变异见证（`4/4 KILLED`，在合并前 head 实测）：**
   - `M1`（从 Rust `WORKER_CAPABILITIES` 移除 `"dir-fingerprint"` 并重编二进制）：**KILLED**
   - `M2`（在 Rust `thread_pool.rs` 绕过 `current_global_pool()` 退回每请求 `thread::scope` 并重编）：**KILLED**（观测到 `108` 个唯一 TID vs 恒定 `24`）
@@ -139,6 +138,7 @@ _测量口径限制声明：_ 墙钟耗时受宿主机核数（32 vCPU Linux x64
 - [x] 全部 7 个缺失高频 op 纳入 `WORKER_CAPABILITIES` 并接入常驻 worker，保持与旧二进制及 one-shot / JS 回退的完整兼容。
 - [x] 有界常驻共享线程池 `ScanThreadPool` 覆盖全 crate 并行扫描路径，高并发与嵌套并行零死锁、零临时 OS 线程生灭。
 - [x] 已合并 `main` `d1bed1733ba5`，完整保留上游 #20224 的可注入 seam 与两条见证、#20310 的 NDJSON 帧机器、#20287 的 stdout 边界校验。
-- [x] 合并树上：Rust `158/158`、5 平台 `-D warnings` 交叉检查、Core TS `337/337`、全量构建、typecheck、格式与 lint 全部通过。
-- [ ] 从 `Verify Session Scan helper` CI 车道产物取回并同步 `arm64-linux` 与 `arm64-darwin`（核验 ELF `EM_AARCH64` / Mach-O `arm64` 文件头与内嵌源码摘要 `f80e3294dabf...`）。
+- [x] 合并树上：Rust `158/158`、5 平台 `-D warnings` 交叉检查、Core TS `338/338`、脚本守卫 `31/31`、全量构建、typecheck、格式与 lint 全部通过。
+- [x] 已从 `Verify Session Scan helper` run `49271673657` 同步并核验 `arm64-linux`（ELF `EM_AARCH64`，1,708,960 bytes）与 `arm64-darwin`（Mach-O `arm64`，1,675,136 bytes）预编译件，均精确嵌入源码摘要 `f80e3294dabf...`。
+- [x] 已通过 `startSessionScannerWorkerStream` 在单同步轮次内原子占位 `inFlight` 并写入帧闭合 `tryOpenWorkerBackedChild` 晚回退竞态，并补充确定性 `maxInFlight: 1` 回归用例。
 - [ ] 在空闲宿主上复测 `verify-prefix` 墙钟；若回退仍在，单独剖析该 op 的线程池交接开销。

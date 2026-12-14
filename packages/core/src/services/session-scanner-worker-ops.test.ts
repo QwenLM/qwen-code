@@ -22,6 +22,7 @@ import {
   acquireSessionScannerWorkerMode,
   getSessionScannerWorkerStatsForTesting,
   resetSessionScannerWorkersForTesting,
+  setSessionScannerWorkerConfigForTesting,
   type SessionScannerWorkerStats,
 } from './session-scanner-worker.js';
 import { tryOpenWorkerBackedChild } from './session-scanner-worker-ops.js';
@@ -820,5 +821,82 @@ describe.skipIf(!binary)(
         expect(observedTids.size).toBeLessThanOrEqual(24);
       },
     );
+
+    it('atomically reserves the in-flight slot and returns undefined for one-shot fallback under maxInFlight saturation', async () => {
+      const chatsDir = path.join(tmpRoot, 'race-chats');
+      await fs.mkdir(chatsDir, { recursive: true });
+      const sid = '99999999-9999-4999-8999-999999999901';
+      await fs.writeFile(
+        path.join(chatsDir, `${sid}.jsonl`),
+        `${JSON.stringify({
+          uuid: 'u-race',
+          parentUuid: null,
+          sessionId: sid,
+          cwd: tmpRoot,
+          version: '0.30.0',
+          timestamp: '2026-12-14T00:00:00.000Z',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'atomic-slot-needle' }] },
+        })}\n`,
+        'utf8',
+      );
+
+      setSessionScannerWorkerConfigForTesting({ maxInFlight: 1 });
+      releaseWorkerMode = acquireSessionScannerWorkerMode();
+
+      // Fire two concurrent tryOpenWorkerBackedChild calls before the worker
+      // handshake completes. With atomic slot reservation, the first caller
+      // claims the single in-flight slot and succeeds with exit code 0 while
+      // the second receives `undefined` (for seamless one-shot spawn fallback)
+      // instead of a doomed adapter that later exits with code 1.
+      const [first, second] = await Promise.all([
+        tryOpenWorkerBackedChild({
+          binaryPath: binary!,
+          op: 'search-sessions',
+          args: [chatsDir, '--query-stdin', '--max-files', '10'],
+          stdin: 'atomic-slot-needle',
+          hasStderr: false,
+        }),
+        tryOpenWorkerBackedChild({
+          binaryPath: binary!,
+          op: 'search-sessions',
+          args: [chatsDir, '--query-stdin', '--max-files', '10'],
+          stdin: 'atomic-slot-needle',
+          hasStderr: false,
+        }),
+      ]);
+
+      const opened = [first, second].filter((c) => c !== undefined);
+      const fellThrough = [first, second].filter((c) => c === undefined);
+      expect(opened).toHaveLength(1);
+      expect(fellThrough).toHaveLength(1);
+
+      const exitCode = await new Promise<number | null>((resolve) => {
+        opened[0]!.once('close', (code: number | null) => resolve(code));
+        opened[0]!.stdout.resume();
+      });
+      expect(exitCode).toBe(0);
+
+      // End-to-end: two concurrent foreground searches under maxInFlight=1 both
+      // return the hit (one served by the persistent worker, one seamlessly via one-shot).
+      const [s1, s2] = await Promise.all([
+        searchSessionsWithRust({
+          chatsDir,
+          lowerQuery: 'atomic-slot-needle',
+          maxFiles: 10,
+          maxResults: 5,
+          belongsToProject: async () => true,
+        }),
+        searchSessionsWithRust({
+          chatsDir,
+          lowerQuery: 'atomic-slot-needle',
+          maxFiles: 10,
+          maxResults: 5,
+          belongsToProject: async () => true,
+        }),
+      ]);
+      expect(s1?.hits.length).toBe(1);
+      expect(s2?.hits.length).toBe(1);
+    });
   },
 );
