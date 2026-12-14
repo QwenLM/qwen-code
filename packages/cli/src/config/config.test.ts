@@ -45,7 +45,7 @@ import {
   getProjectHooksApprovalState,
 } from './hook-approvals.js';
 import { addCommand } from '../commands/mcp/add.js';
-import * as Mem0Settings from './mem0-settings.js';
+import * as Mem0Settings from '@qwen-code/settings/config/mem0-settings.js';
 import {
   isCrossSessionMessagingActive,
   isCrossSessionMessagingEnabled,
