@@ -90,4 +90,40 @@ describe('SessionCatalogStore (live-state applied stamp)', () => {
       ),
     ).toEqual(['wait']);
   });
+
+  it('M7: stamps liveStateAppliedAt on a mutating pass too, not only an agreeing one', async () => {
+    const target = query('/work');
+    vi.setSystemTime(1_000_000);
+    legacy.mockResolvedValue({
+      sessions: [
+        {
+          sessionId: 'row',
+          workspaceCwd: '/work',
+          clientCount: 0,
+          hasActivePrompt: false,
+          isWaitingForPermission: false,
+          isWaitingForUserQuestion: false,
+        },
+      ],
+    });
+    await store.loadOnce(target);
+    expect(store.getSnapshot(target).liveStateAppliedAt).toBeUndefined();
+
+    // This pass changes the row, so it takes the mutating writer rather than
+    // the agreeing one R9-1 pins. Both must stamp, or a row that started
+    // waiting just before the visible window would leave its page stale.
+    vi.setSystemTime(2_000_000);
+    store.applyLiveState('/work', [
+      {
+        sessionId: 'row',
+        clientCount: 0,
+        hasActivePrompt: false,
+        isWaitingForPermission: true,
+        isWaitingForUserQuestion: false,
+      },
+    ]);
+    const snapshot = store.getSnapshot(target);
+    expect(snapshot.page?.sessions[0].isWaitingForPermission).toBe(true);
+    expect(snapshot.liveStateAppliedAt).toBe(2_000_000);
+  });
 });

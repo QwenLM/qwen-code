@@ -580,6 +580,106 @@ describe('useClosedActivityAttention', () => {
     unsubscribe();
   });
 
+  it('DEF-1: keeps walking past the first page that holds an attention row so a second one is surfaced too', async () => {
+    const depth = 12;
+    const firstWaiting: DaemonSessionSummary = {
+      sessionId: 'attention-first',
+      workspaceCwd: '/work/collapsed',
+      isWaitingForPermission: true,
+    };
+    const deepWaiting: DaemonSessionSummary = {
+      sessionId: 'attention-target',
+      workspaceCwd: '/work/collapsed',
+      isWaitingForPermission: true,
+    };
+    const store = getSessionCatalogStore(client);
+    const activeQuery: SessionCatalogQuery = {
+      routeKind: 'qualified',
+      workspaceCwd: '/work/collapsed',
+      options: {
+        pageSize: 1000,
+        archiveState: 'active',
+        sortBy: 'recencyAt',
+        view: 'organized',
+        group: 'all',
+        sourceType: 'default',
+      },
+    };
+    const unsubscribe = store.subscribe(activeQuery, () => undefined);
+    const release = store.retainWorkspaceLiveState('/work/collapsed');
+    const live = (sessionId: string) => ({
+      sessionId,
+      clientCount: 0,
+      hasActivePrompt: false,
+      isWaitingForPermission: true,
+      isWaitingForUserQuestion: false,
+    });
+    store.applyLiveState('/work/collapsed', [
+      live(firstWaiting.sessionId),
+      live(deepWaiting.sessionId),
+    ]);
+    listSessionsByCwd.mockImplementation(
+      async (
+        _cwd: string,
+        options: { sourceType?: string; cursor?: string },
+      ) => {
+        if (options?.sourceType === 'default') return { sessions: [] };
+        const page = options?.cursor
+          ? Number(String(options.cursor).replace('page', ''))
+          : 1;
+        if (page === 1) {
+          return { sessions: [firstWaiting], nextCursor: 'page2' };
+        }
+        return {
+          sessions:
+            page === depth
+              ? [deepWaiting]
+              : [
+                  {
+                    sessionId: `filler-${page}`,
+                    workspaceCwd: '/work/collapsed',
+                  },
+                ],
+          nextCursor: `page${page + 1}`,
+        };
+      },
+    );
+
+    await act(async () => {
+      root.render(<Probe liveStateEnabled />);
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    });
+    const poll = async () => {
+      await act(async () => {
+        store.commitWorkspaceRefresh(
+          await store.stageWorkspaceRefresh('/work/collapsed'),
+        );
+        for (let i = 0; i < 20; i += 1) await Promise.resolve();
+      });
+    };
+    const surfacedIds = () => sessions.map((session) => session.sessionId);
+    let polls = 0;
+    while (!surfacedIds().includes(deepWaiting.sessionId) && polls < 40) {
+      await poll();
+      polls += 1;
+    }
+    // The root already holds an attention row on the very first page. Stopping
+    // there lit the bell but left the deeper waiting session out of the
+    // fallback set, so any consumer enumerating it under-reported.
+    expect(surfacedIds()).toEqual(
+      expect.arrayContaining([firstWaiting.sessionId, deepWaiting.sessionId]),
+    );
+    expect(
+      listSessionsByCwd.mock.calls.some(
+        ([, options]) =>
+          (options as { cursor?: string }).cursor === `page${depth}`,
+      ),
+    ).toBe(true);
+
+    release();
+    unsubscribe();
+  });
+
   it.each([
     [
       'user question',

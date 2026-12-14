@@ -82,15 +82,18 @@ function buildCompatibilityChain(
   followCursors: boolean,
 ): SessionCatalogQuery[] {
   const chain: SessionCatalogQuery[] = [];
+  const remaining = new Set(attentionIds);
   let query = buildCompatibilityRootQuery(workspaceCwd, sortBy);
   for (let depth = 0; depth < MAX_COMPAT_PAGES; depth += 1) {
     chain.push(query);
-    if (!followCursors || attentionIds.size === 0) break;
+    if (!followCursors || remaining.size === 0) break;
     const page = store.getSnapshot(query).page;
-    const found =
-      page?.sessions.some((session) => attentionIds.has(session.sessionId)) ??
-      false;
-    if (found || !page?.nextCursor) break;
+    // Stop only once every attention session is located: stopping at the first
+    // page that holds one would hide a second waiting session further down.
+    for (const session of page?.sessions ?? []) {
+      remaining.delete(session.sessionId);
+    }
+    if (remaining.size === 0 || !page?.nextCursor) break;
     query = {
       ...query,
       options: { ...query.options, cursor: page.nextCursor },
