@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
-export default defineConfig({
+export default defineConfig(() => ({
   plugins: [react({ jsxRuntime: 'classic' })],
   build: {
     reportCompressedSize: process.env['QWEN_CI_TEST_TREE'] !== '1',
@@ -39,4 +39,4 @@ export default defineConfig({
   define: {
     'process.env.NODE_ENV': '"production"',
   },
-});
+}));
