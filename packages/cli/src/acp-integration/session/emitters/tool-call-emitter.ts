@@ -25,12 +25,12 @@ import type {
 import {
   formatVisionBridgeNoticeDisplay,
   isVisionBridgeNoticeDisplay,
-  toolResultBoundaryArtifact,
-  ToolNames,
-  Kind,
-  createToolLifecycle,
-  createDebugLogger,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/visionBridge/vision-bridge-service.js';
+import { toolResultBoundaryArtifact } from '@qwen-code/qwen-code-core/tools/tool-result-boundary-diagnostics.js';
+import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
+import { Kind } from '@qwen-code/qwen-code-core/tools/tools.js';
+import { createToolLifecycle } from '@qwen-code/qwen-code-core/telemetry/tool-lifecycle.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   createTranscriptToolLifecycleUpdate,
   createTranscriptToolCallResultUpdate,

@@ -16,6 +16,7 @@ import { LocalManagedSessionResourceStore } from './managed-session-resources.js
 import {
   ManagedSessionCommitRejectedError,
   type ManagedSessionCommitProof,
+  type ManagedSessionJournalHandle,
   type ManagedSessionJournalStore,
   type ManagedSessionResourceStore,
 } from './managed-session-storage.js';
@@ -50,21 +51,35 @@ const debugLogger = createDebugLogger('MANAGED_SESSION_ASSEMBLY');
  * measures consecutive refusals; three of them span one full lease
  * (`leaseDurationMs / 3` per attempt), past which the activation cannot be
  * kept ahead of a reader anyway.
+ *
+ * Each tick reads the lease again, so a grant that lengthens or shortens it
+ * moves the cadence with it. A pause, unlike a stop, can be resumed.
  */
 const MAX_RENEWAL_FAILURES = 3;
 
 function startActivationRenewal(
   authority: LocalManagedSessionAuthority,
-  leaseDurationMs: number,
-): { stop: () => Promise<void> } {
-  const intervalMs = Math.max(Math.floor(leaseDurationMs / 3), 1);
+  leaseDurationMs: () => number,
+): { stop: () => Promise<void>; pause: () => void; resume: () => void } {
   let inFlight: Promise<void> | undefined;
   let failures = 0;
   let stopped = false;
-  const timer = setInterval(() => {
+  let timer: NodeJS.Timeout | undefined;
+  let armedLeaseMs = 0;
+  const arm = () => {
+    armedLeaseMs = leaseDurationMs();
+    timer = setInterval(tick, Math.max(Math.floor(armedLeaseMs / 3), 1));
+    timer.unref();
+  };
+  const tick = () => {
     if (inFlight || stopped) return;
+    const lease = leaseDurationMs();
+    if (lease !== armedLeaseMs) {
+      clearInterval(timer);
+      arm();
+    }
     inFlight = authority
-      .renewActivation({ leaseDurationMs })
+      .renewActivation({ leaseDurationMs: lease })
       .then(() => {
         if (!stopped) failures = 0;
       })
@@ -106,13 +121,20 @@ function startActivationRenewal(
       .finally(() => {
         inFlight = undefined;
       });
-  }, intervalMs);
-  timer.unref();
+  };
+  arm();
   return {
     stop: () => {
       stopped = true;
       clearInterval(timer);
       return inFlight ?? Promise.resolve();
+    },
+    pause: () => {
+      clearInterval(timer);
+      timer = undefined;
+    },
+    resume: () => {
+      if (!stopped && !authority.writesStopped && timer === undefined) arm();
     },
   };
 }
@@ -213,6 +235,10 @@ export interface ManagedSession {
    * and sealing, without `close()`'s all-or-nothing error aggregation.
    */
   stopRenewal(): Promise<void>;
+  /** Pauses the activation renewal until `resumeRenewal`; a stop is final. */
+  pauseRenewal(): void;
+  /** Resumes a paused renewal unless it was stopped or writes stopped. */
+  resumeRenewal(): void;
   prepareOwnershipRelease(): Promise<ManagedSessionCommitProof>;
   /**
    * Releases the current activation and installs a successor. The next Harness
@@ -301,12 +327,17 @@ export async function openManagedSession(
     throw cause;
   }
 
+  // A writer whose boot holds a boot lease takes the longest lease, and so
+  // does its activation.
+  const handle: ManagedSessionJournalHandle = journal;
+  const leaseDurationMs = () =>
+    handle.bootLeaseDurationMs?.() ?? options.activationLeaseDurationMs;
   let activation: { activationId: string; epoch: number };
   try {
     activation = await authority.installActivation({
       activationId: randomUUID(),
       workerId: options.workerId,
-      leaseDurationMs: options.activationLeaseDurationMs,
+      leaseDurationMs: leaseDurationMs(),
     });
   } catch (cause) {
     await journal.abort().catch(() => undefined);
@@ -321,10 +352,7 @@ export async function openManagedSession(
     activation,
   }));
 
-  const renewal = startActivationRenewal(
-    authority,
-    options.activationLeaseDurationMs,
-  );
+  const renewal = startActivationRenewal(authority, leaseDurationMs);
 
   return {
     authority,
@@ -335,6 +363,8 @@ export async function openManagedSession(
     },
     releaseActivation: () => authority.releaseActivation(),
     stopRenewal: () => renewal.stop(),
+    pauseRenewal: () => renewal.pause(),
+    resumeRenewal: () => renewal.resume(),
     prepareOwnershipRelease: async () => {
       if (adopted)
         throw new ManagedSessionRecordError(
@@ -361,7 +391,7 @@ export async function openManagedSession(
       activation = await authority.installActivation({
         activationId: activationId ?? randomUUID(),
         workerId: options.workerId,
-        leaseDurationMs: options.activationLeaseDurationMs,
+        leaseDurationMs: leaseDurationMs(),
         subject,
       });
       return activation;

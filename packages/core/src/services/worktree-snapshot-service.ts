@@ -17,7 +17,7 @@
  * over a recreated HEAD.
  */
 
-import * as fs from 'node:fs/promises';
+import fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import * as tar from 'tar';
@@ -30,8 +30,49 @@ import {
 } from './gitWorktreeService.js';
 import { runGit } from '../utils/git-branches.js';
 import { NO_EXEC_CONFIG } from '../utils/gitUtils.js';
+import {
+  DEFAULT_SNAPSHOT_MAX_BYTES,
+  DEFAULT_SNAPSHOT_MAX_FILES,
+  WorktreeSnapshotBoundExceededError,
+  planDeltaSnapshotCapture,
+  readDeltaSnapshotExclusions,
+  verifyDeltaCheckoutMatchesCapture,
+  type WorktreeSnapshotCaptureBounds,
+} from './worktree-snapshot-delta.js';
+import {
+  DEFAULT_SNAPSHOT_MAX_AGE_MS,
+  DEFAULT_SNAPSHOT_MAX_TOTAL_BYTES,
+  DEFAULT_SNAPSHOT_PRUNE_GRACE_MS,
+  WORKTREE_SNAPSHOT_ARCHIVE_SUFFIX,
+  WORKTREE_SNAPSHOT_META_SUFFIX,
+  anchorDetachedSnapshotCommit,
+  pruneWorktreeSnapshots,
+  removeWorktreeSnapshotsForSessionSync,
+  unanchorDetachedSnapshotCommit,
+  type PruneWorktreeSnapshotsOptions,
+  type PruneWorktreeSnapshotsReport,
+} from './worktree-snapshot-prune.js';
 
-export const WORKTREE_SNAPSHOT_SCHEMA_VERSION = 2;
+export {
+  DEFAULT_SNAPSHOT_MAX_AGE_MS,
+  DEFAULT_SNAPSHOT_MAX_BYTES,
+  DEFAULT_SNAPSHOT_MAX_FILES,
+  DEFAULT_SNAPSHOT_MAX_TOTAL_BYTES,
+  DEFAULT_SNAPSHOT_PRUNE_GRACE_MS,
+  WORKTREE_SNAPSHOT_ARCHIVE_SUFFIX,
+  WORKTREE_SNAPSHOT_META_SUFFIX,
+  WorktreeSnapshotBoundExceededError,
+  anchorDetachedSnapshotCommit,
+  pruneWorktreeSnapshots,
+  removeWorktreeSnapshotsForSessionSync,
+  unanchorDetachedSnapshotCommit,
+  type PruneWorktreeSnapshotsOptions,
+  type PruneWorktreeSnapshotsReport,
+  type WorktreeSnapshotCaptureBounds,
+};
+
+export const LEGACY_FULL_SNAPSHOT_SCHEMA_VERSION = 2;
+export const WORKTREE_SNAPSHOT_SCHEMA_VERSION = 3;
 const META_READ_MAX_BYTES = 64 * 1024;
 
 export interface WorktreeSnapshotMeta {
@@ -64,6 +105,8 @@ export interface CaptureWorktreeSnapshotOptions {
   /** Directory the snapshot files are written to (the session chats dir). */
   snapshotDir: string;
   meta: Omit<WorktreeSnapshotMeta, 'version' | 'createdAt'>;
+  worktreeRoot?: string;
+  bounds?: WorktreeSnapshotCaptureBounds;
 }
 
 export interface WorktreeSnapshotPaths {
@@ -557,7 +600,7 @@ async function checkoutMatchesCapture(
   await tar.t({
     file: snapshotPath,
     strict: true,
-    onReadEntry: (entry) => {
+    onEntry: async (entry) => {
       const rel = canonicalArchiveMemberName(entry.path);
       if (!rel && entry.type !== 'Directory') {
         archiveValid = false;
@@ -571,15 +614,13 @@ async function checkoutMatchesCapture(
       if (entry.type === 'File') {
         const hash = createHash(objectFormat);
         hash.update(`blob ${entry.size}\0`);
-        entry.on('data', (chunk: Buffer) => hash.update(chunk));
-        entry.on('end', () => {
-          captureEntry(
-            rel,
-            `file:${hash.digest('hex')}:${
-              (entry.mode ?? 0) & 0o100 ? '1' : '0'
-            }`,
-          );
-        });
+        for await (const chunk of entry.body) {
+          hash.update(chunk);
+        }
+        captureEntry(
+          rel,
+          `file:${hash.digest('hex')}:${(entry.mode ?? 0) & 0o100 ? '1' : '0'}`,
+        );
       } else if (entry.type === 'SymbolicLink') {
         captureEntry(rel, `symlink:${JSON.stringify(entry.linkpath ?? '')}`);
       } else if (entry.type === 'Link') {
@@ -718,8 +759,25 @@ async function readSnapshotExclusions(
 export async function verifyRestoredWorktreeSnapshot(options: {
   worktreePath: string;
   snapshotPath: string;
-  meta: CaptureWorktreeSnapshotOptions['meta'];
+  meta: CaptureWorktreeSnapshotOptions['meta'] & { version?: number };
+  worktreeRoot?: string;
 }): Promise<boolean> {
+  if (options.meta.version === WORKTREE_SNAPSHOT_SCHEMA_VERSION) {
+    const matcher = await readDeltaSnapshotExclusions(
+      options.worktreePath,
+      options.worktreeRoot,
+    );
+    return verifyDeltaCheckoutMatchesCapture({
+      worktreePath: options.worktreePath,
+      snapshotPath: options.snapshotPath,
+      matcher,
+      expected: {
+        headCommit: options.meta.headCommit,
+        branch: options.meta.branch,
+        deleted: options.meta.dirty.deleted,
+      },
+    });
+  }
   const matcher = await readSnapshotExclusions(options.worktreePath);
   const knownPaths = await readSnapshotPathKinds(options.snapshotPath);
   return checkoutMatchesCapture(
@@ -755,7 +813,15 @@ export async function captureWorktreeSnapshot(
     throw new Error('Worktree snapshot: invalid commit id');
   }
   await fs.access(path.join(worktreePath, '.git'));
-  const matcher = await readSnapshotExclusions(worktreePath);
+  const matcher = await readDeltaSnapshotExclusions(
+    worktreePath,
+    options.worktreeRoot,
+  );
+  const plan = await planDeltaSnapshotCapture({
+    worktreePath,
+    matcher,
+    bounds: options.bounds,
+  });
   const fullMeta: WorktreeSnapshotMeta = {
     version: WORKTREE_SNAPSHOT_SCHEMA_VERSION,
     createdAt: Date.now(),
@@ -789,16 +855,23 @@ export async function captureWorktreeSnapshot(
         // tar 7.5.22 can close gzip twice while finishing parallel hardlink
         // jobs, escaping its promise as an unhandled stream error.
         jobs: 1,
-        filter: (p) => !isExcludedFromSnapshot(p, matcher),
+        // `noDirRecurse: true` writes only the exact paths in `plan.tarEntries`
+        // without walking cwd; for clean checkouts `['.']` emits a single valid
+        // root directory header (~74 bytes, required by `tar.t({ strict: true })`).
+        noDirRecurse: true,
       },
-      ['.'],
+      plan.tarEntries,
     );
-    matchesCheckout = await checkoutMatchesCapture(
+    matchesCheckout = await verifyDeltaCheckoutMatchesCapture({
       worktreePath,
-      tmp,
+      snapshotPath: tmp,
       matcher,
-      meta,
-    );
+      expected: {
+        headCommit: meta.headCommit,
+        branch: meta.branch,
+        deleted: meta.dirty.deleted,
+      },
+    });
   });
 
   try {
@@ -821,7 +894,8 @@ export async function captureWorktreeSnapshot(
  * Read and validate a snapshot metadata header. An unknown schema version is
  * refused rather than mis-restored; a missing or malformed header rejects.
  * Version 1 headers (no recorded deletions) are refused: they cannot
- * faithfully restore a tracked deletion.
+ * faithfully restore a tracked deletion. Both version 2 (legacy full-tree)
+ * and version 3 (delta) headers are accepted.
  */
 export async function readWorktreeSnapshotMeta(
   metaPath: string,
@@ -835,7 +909,10 @@ export async function readWorktreeSnapshotMeta(
     throw new Error(`Worktree snapshot meta at ${metaPath} is not an object`);
   }
   const v = parsed as Record<string, unknown>;
-  if (v['version'] !== WORKTREE_SNAPSHOT_SCHEMA_VERSION) {
+  if (
+    v['version'] !== LEGACY_FULL_SNAPSHOT_SCHEMA_VERSION &&
+    v['version'] !== WORKTREE_SNAPSHOT_SCHEMA_VERSION
+  ) {
     throw new Error(
       `Unsupported worktree snapshot version ${String(v['version'])} at ${metaPath}`,
     );
@@ -896,6 +973,7 @@ export async function selectWorktreeSnapshot(options: {
   if (
     archiveKey !== undefined &&
     (archiveKey.length === 0 ||
+      archiveKey.includes('\0') ||
       archiveKey.includes('..') ||
       archiveKey.includes('/') ||
       archiveKey.includes('\\') ||
@@ -919,23 +997,26 @@ export async function selectWorktreeSnapshot(options: {
   if (!directoryStat.isDirectory()) {
     throw new Error('Snapshot directory is not a directory');
   }
-  const names = await fs.readdir(options.directory);
-  const prefix = `${options.sessionId}.`;
-  const matchingNames = names.filter(
-    (name) =>
-      name.startsWith(prefix) &&
-      (name.endsWith(archiveSuffix) || name.endsWith(metaSuffix)),
-  );
-  if (archiveKey !== undefined && !matchingNames.includes(archiveKey)) {
-    return undefined;
+  let bases: Set<string>;
+  if (archiveKey !== undefined) {
+    // Known archiveKey identifies one pair directly; avoid an O(N) readdir of chats/.
+    bases = new Set([archiveKey.slice(0, -'.tar.gz'.length)]);
+  } else {
+    const names = await fs.readdir(options.directory);
+    const prefix = `${options.sessionId}.`;
+    const matchingNames = names.filter(
+      (name) =>
+        name.startsWith(prefix) &&
+        (name.endsWith(archiveSuffix) || name.endsWith(metaSuffix)),
+    );
+    bases = new Set(
+      matchingNames.map((name) =>
+        name.endsWith(archiveSuffix)
+          ? name.slice(0, -'.tar.gz'.length)
+          : name.slice(0, -'.json'.length),
+      ),
+    );
   }
-  const bases = new Set(
-    (archiveKey === undefined ? matchingNames : [archiveKey]).map((name) =>
-      name.endsWith(archiveSuffix)
-        ? name.slice(0, -'.tar.gz'.length)
-        : name.slice(0, -'.json'.length),
-    ),
-  );
   const selected: SelectedWorktreeSnapshot[] = [];
   for (const base of [...bases].sort()) {
     const snapshotPath = path.join(options.directory, `${base}.tar.gz`);
@@ -978,8 +1059,18 @@ export async function selectWorktreeSnapshot(options: {
       }
       continue;
     }
-    const mtimeNs = (await fs.lstat(snapshotPath, { bigint: true })).mtimeNs;
-    selected.push({ snapshotPath, metaPath, meta, mtimeNs });
+    const finalSnapshotStat = await fs.lstat(snapshotPath, { bigint: true });
+    if (!finalSnapshotStat.isFile() || finalSnapshotStat.nlink !== 1n) {
+      throw new Error(
+        `Snapshot pair file is not an owned regular file: ${snapshotPath}`,
+      );
+    }
+    selected.push({
+      snapshotPath,
+      metaPath,
+      meta,
+      mtimeNs: finalSnapshotStat.mtimeNs,
+    });
   }
   selected.sort(
     (a, b) =>

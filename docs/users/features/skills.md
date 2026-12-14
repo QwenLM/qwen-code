@@ -230,6 +230,7 @@ Notes:
 - Resuming a session with `--continue` / `--resume` re-applies both halves — the `allowedTools` allow rules and the `hooks:` — of every Skill the **model** loaded through the Skill tool, because those invocations are recorded in the conversation as tool calls. The grants last for the resumed session only, the same as a live invocation. A Skill you started yourself with `/<skill-name>` is submitted as an ordinary prompt and leaves no tool-call record, so it is not restored — re-run `/<skill-name>` after resuming to re-arm its gate.
 - Resume does not re-apply them for a Skill a fresh tool call would refuse today (disabled, hidden from the model with `disable-model-invocation`, or a `paths:` Skill not yet activated), for a **project** Skill whose folder is no longer trusted, or when the recorded body does not match the body in `SKILL.md` — because it was edited, or because it was too long and was truncated for the model. In these cases a Skill that declares `hooks:` or `allowedTools` leaves a debug log line saying why. Resume also skips, without a log line, a Skill loaded from inside an `exec` script and a Skill that is no longer discovered (for example, one that was removed or renamed). The match covers the body only, so an edit to just the frontmatter is re-applied with the new `allowedTools` and `hooks:`.
 - Registration is idempotent: re-invoking a Skill does not stack duplicate hooks.
+- Add `once: true` to a command or HTTP hook to remove it after its first successful run. A run that fails, times out or blocks, by exiting with code `2` or with a blocking decision, leaves the hook in place, so it runs again at the next matching event. Events that fired before the removal, such as for other tool calls running in parallel, may still run it. The next invocation of the Skill registers the hook again, and so does a resume that re-applies the Skill. In settings files `once` has a different meaning, and only HTTP hooks accept it there (see [Hooks](hooks.md)).
 - A Skill hook's `matcher:` follows the same rules as a settings hook (see [Hooks](hooks.md)). An omitted or empty `matcher:` matches every tool, and matchers are not anchored, so `edit` also matches `notebook_edit`. Skill hooks used to wrap their matcher in `^…$` and to match nothing when it was omitted: write `^edit$` to match exactly one tool, and write exclusions as `^(?!write_file).*$`.
 - The `command:` runs through the platform shell: `bash` on macOS and Linux, and on Windows Git Bash when it is detected (`MSYSTEM`/`TERM`), otherwise `cmd.exe` or PowerShell. The example above is POSIX shell — under `cmd.exe` `$QWEN_SKILL_ROOT` is not expanded and a `.sh` script is not executable, so the gate fails open there. A hook may set `shell: bash` to force bash, but that resolves to whatever `bash` is on `PATH`, so on Windows outside Git Bash write the gate for the shell you actually have.
 - Sessions that disable hooks register none of them — `disableAllHooks`, safe mode, and an ACP client's `skipHooks`. The Skill's body and its `allowedTools` still apply in those sessions, but its gate does not, so a rule you rely on a hook to enforce is not enforced there. Bare mode goes further: no Skills are discovered at all, so there is no body and no `allowedTools` either.
@@ -275,6 +276,17 @@ Qwen Code discovers Skills from:
 - Bundled Skills: Skills shipped with Qwen Code
 
 When two Skills share a name, the first one found wins: project, then personal (including custom directories), then extension, then bundled.
+
+### Listing tier and context cost
+
+By default (`skills.listing: 'names'`) the session-start skill listing carries
+only skill **names**, keeping the resident context small; the model reads a
+skill's full description on demand through the Skill tool's `query` parameter
+(`select:<name>` or keywords) before choosing. Set
+[`skills.listing`](../configuration/settings#skills) to `'full'` to restore the
+previous name-plus-description listing (requires a restart). Skills enabled
+mid-session or activated by file access always announce their full description
+regardless of tier.
 
 ### Share Skills with other tools
 

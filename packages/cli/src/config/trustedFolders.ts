@@ -8,14 +8,14 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import lockfile from 'proper-lockfile';
 import type { WorkflowAncestorTrustProvider } from '@qwen-code/qwen-code-core/config/config.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
+import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
-  atomicWriteFileSync,
-  createDebugLogger,
   FatalConfigError,
   getErrorMessage,
-  ideContextStore,
-  Storage,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/errors.js';
 import type { Settings } from './settings.js';
 import { parseJsoncObject, updateJsoncContent } from '../utils/jsonc-editor.js';
 import {

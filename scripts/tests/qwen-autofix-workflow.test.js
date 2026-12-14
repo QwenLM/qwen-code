@@ -198,7 +198,10 @@ describe('qwen-autofix workflow', () => {
     // envelope's `id` — the gh-CLI `databaseId` field does not exist in the
     // API payload, and an empty read would silently un-busy every scan.
     expect(reviewScanJob).toContain(
-      'gh api "repos/${REPO}/actions/workflows/qwen-autofix.yml/runs?status=${LIVE_STATUS}&per_page=50"',
+      'gh api "repos/${REPO}/actions/workflows/${AUTOFIX_WORKFLOW}/runs?status=${LIVE_STATUS}&per_page=50"',
+    );
+    expect(reviewScanJob).toContain(
+      'for AUTOFIX_WORKFLOW in qwen-autofix.yml qwen-autofix-pr.yml',
     );
     expect(reviewScanJob).toContain("--jq '.workflow_runs[].id'");
     expect(reviewScanJob).not.toContain('.workflow_runs[].databaseId');
@@ -220,7 +223,7 @@ describe('qwen-autofix workflow', () => {
       workflow.split("steps.prepare.outputs.stale != 'true'").length - 1,
     ).toBe(5);
     expect(reviewScanJob).toContain(
-      'capture("^review-address \\\\((?<pr>[0-9]+),")',
+      'capture("^(autofix / )?review-address \\\\((?<pr>[0-9]+),")',
     );
     expect(reviewScanJob).toContain('statusCheckRollup');
     expect(reviewScanJob).toContain('HAS_PENDING_CHECKS');
@@ -2378,9 +2381,6 @@ describe('qwen-autofix workflow', () => {
     // is GitHub's own) summons the loop onto a PR, human-authored included;
     // removing it releases the PR. autofix/skip opts any PR out everywhere
     // and wins over takeover. No comment-triggered command is introduced.
-    expect(workflow).toContain(
-      "pull_request:\n    types:\n      - 'labeled'\n      - 'unlabeled'",
-    );
     expect(workflow).toContain("TAKEOVER_LABEL: 'autofix/takeover'");
     expect(workflow).toContain("SKIP_LABEL: 'autofix/skip'");
     // Label events share the per-PR route group (the whole event class is

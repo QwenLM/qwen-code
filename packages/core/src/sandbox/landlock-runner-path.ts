@@ -8,6 +8,7 @@ import { chmodSync, existsSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveBundleDir } from '../utils/bundlePaths.js';
+import { resolveNativePlatformBinary } from '../utils/native-platform-package.js';
 
 const moduleFile = fileURLToPath(import.meta.url);
 const moduleDirectory = resolveBundleDir(import.meta.url);
@@ -33,6 +34,18 @@ export function landlockRunnerPath(
     ['landlock-runner-path.ts', 'landlock-runner-path.js'].includes(
       path.basename(moduleFile),
     ) && moduleDirectory.endsWith(`${path.sep}src${path.sep}sandbox`);
+  if (!inSourceSandbox) {
+    const nativeBinary = resolveNativePlatformBinary(
+      moduleDirectory,
+      'landlock-run',
+      'qwen-landlock-run',
+      platform,
+      arch,
+    );
+    if (nativeBinary) {
+      return nativeBinary;
+    }
+  }
   const levelsUp = !inSourceSandbox ? 0 : moduleFile.endsWith('.ts') ? 2 : 3;
   return path.join(
     moduleDirectory,

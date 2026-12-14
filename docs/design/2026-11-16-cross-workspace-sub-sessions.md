@@ -3,7 +3,7 @@
 [English](2026-11-16-cross-workspace-sub-sessions.md) | [简体中文](2026-11-16-cross-workspace-sub-sessions.zh-CN.md)
 
 Status: steps 1, 2 and 3, the approval-flow refinements, and listing
-`first-turn` launches in the chip are implemented.
+`first-turn` and plain `sent` launches in the chip are implemented.
 
 ## Problem
 
@@ -369,8 +369,9 @@ nothing reads it for authorization.
 launches, so the child's task list does not know them. The caller's
 launcher keeps a record of every `sent` launch it reports back to a caller,
 a person's send and the model's cross-workspace or follow-up `sent` launches
-alike, and of every `first-turn` launch the model makes, from the launch
-until the target's turn settles or the observation limit expires.
+alike, and of every `first-turn` or plain `sent` launch the model makes,
+from the launch until the target's turn settles or the observation limit
+expires.
 `GET /session/:id/tasks?includeSubSessions=true`
 adds them as `subSessions` beside the child's tasks. A record names the target
 by its title when a person sent to an existing session, and carries
@@ -399,6 +400,17 @@ launch. These records do not count toward the 20 active sends. Past 20
 running `first-turn` records, additional launches run unlisted. When a
 caller has more than 20 records, the daemon drops the earliest-started
 records among those already settled.
+
+**Plain `sent` launches.** A `sent` launch to a new session in the caller's
+own workspace reports nothing back, so before it had no record, and a target
+stuck on an approval or a question showed nowhere on the caller's page. It
+is now listed like a `first-turn` launch: no completion notification, the
+same uncounted bucket with its own cap of 20, never a refused launch. The
+daemon already followed its turn to hold the concurrency slot; that follow
+now also updates the record, so the observation limit pauses while the target
+waits on a person, as it does for reported sends. Scheduled-task runs stay
+unlisted: they have their own group in the sidebar, and a frequent task
+would fill the chip.
 
 ## Files
 
@@ -495,10 +507,11 @@ records among those already settled.
   or refused, reaches a session the caller did not create, works from a
   sub-session where the tool is refused, and refuses the caller itself; reported
   launches are listed on the caller's launcher until they settle, cancelled
-  when the daemon stops, bounded per caller, and left out for a launch the
-  tool reports itself; a `first-turn` launch is listed until its target's
-  turn settles, still waiting after the tool's wait times out, counted apart
-  from sends, and unlisted past its own cap; the tasks route adds them only
+  when the daemon stops, and bounded per caller; a `first-turn` launch is
+  listed until its target's turn settles, still waiting after the tool's
+  wait times out, counted apart from sends, and unlisted past its own cap; a
+  plain `sent` launch is listed with no notification, shows waiting, shares
+  that cap, and a scheduled-task run is not listed; the tasks route adds them only
   when asked; `/send`
   parsing and completion; the chip for a running send and for one whose target
   waits for an answer; a read-only pane keeps approvals and drops the
@@ -520,4 +533,6 @@ records among those already settled.
   answer" until it is answered in the tab; a send made through the API shows
   a chip in an open page; a `first-turn` launch whose target waits on an
   approval shows the waiting chip during the tool's wait and after it times
-  out, until the approval is answered in the tab.
+  out, until the approval is answered in the tab; a plain `sent` launch to a
+  new session in the same workspace whose target waits on an approval shows
+  the waiting chip until it is answered in the tab.

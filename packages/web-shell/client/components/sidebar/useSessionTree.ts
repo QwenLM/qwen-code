@@ -14,6 +14,7 @@ import {
   type SessionTreeRenderOptions,
   type SessionTreeRow,
 } from './sessionTree';
+import { deriveSessionStacks } from './session-stack';
 
 export interface SessionTreeControllers {
   /** Rows for one surface (a flat list or one group section). */
@@ -22,19 +23,34 @@ export interface SessionTreeControllers {
   renderOptions: (row: SessionTreeRow) => SessionTreeRenderOptions;
 }
 
+export interface UseSessionTreeOptions {
+  /** Active session id in this surface; auto-expands its parent when it is a child. */
+  activeSessionId?: string;
+  /** Reports whether a child session has an unread completed turn. */
+  isSessionUnread?: (session: DaemonSessionSummary) => boolean;
+}
+
 /**
  * Expansion state for the sidebar's session tree, persisted per surface
- * (`storageId` is the workspace's sidebar storage id). Search results force
- * every matched parent open so a matched child is never hidden.
+ * (`storageId` is the workspace's sidebar storage id). Search results and the
+ * currently open child session temporarily expand their parent without writing
+ * to storage; manually collapsing an auto-expanded parent holds until the
+ * active session changes.
  */
 export function useSessionTree(
   storageId: string,
   searchedSessions: readonly DaemonSessionSummary[],
   searchActive: boolean,
+  options: UseSessionTreeOptions = {},
 ): SessionTreeControllers {
+  const { activeSessionId, isSessionUnread } = options;
   const [expandedParentIds, setExpandedParentIds] = useState<Set<string>>(() =>
     readSessionTreeExpanded(storageId),
   );
+  const [dismissedAutoExpand, setDismissedAutoExpand] = useState<{
+    sessionId: string;
+    parentId: string;
+  } | null>(null);
   // The lazy initializer already read this id; only a real id change (the
   // sidebar switching its primary workspace) re-reads storage. Without the
   // guard the mount effect would replace the Set and re-render every row once
@@ -46,27 +62,87 @@ export function useSessionTree(
     setExpandedParentIds(readSessionTreeExpanded(storageId));
   }, [storageId]);
 
+  useEffect(() => {
+    setDismissedAutoExpand(null);
+  }, [activeSessionId]);
+
+  const activeChildParentId = useMemo(() => {
+    if (!activeSessionId) return undefined;
+    const active = searchedSessions.find(
+      (session) => session.sessionId === activeSessionId,
+    );
+    return active?.parentSessionId;
+  }, [activeSessionId, searchedSessions]);
+
+  const activeAutoExpandedParentId =
+    !searchActive &&
+    activeSessionId &&
+    activeChildParentId &&
+    !(
+      dismissedAutoExpand?.sessionId === activeSessionId &&
+      dismissedAutoExpand.parentId === activeChildParentId
+    )
+      ? activeChildParentId
+      : undefined;
+
+  const expandedParentIdsRef = useRef(expandedParentIds);
+  expandedParentIdsRef.current = expandedParentIds;
+
   const toggle = useCallback(
     (parentId: string) => {
-      setExpandedParentIds((current) => {
+      const current = expandedParentIdsRef.current;
+      const isStored = current.has(parentId);
+      const isAutoExpanded = activeAutoExpandedParentId === parentId;
+      if (isStored || isAutoExpanded) {
+        if (activeSessionId && activeChildParentId === parentId) {
+          setDismissedAutoExpand({ sessionId: activeSessionId, parentId });
+        }
+        if (!isStored) return;
         const next = new Set(current);
-        if (next.has(parentId)) next.delete(parentId);
-        else next.add(parentId);
+        next.delete(parentId);
         writeSessionTreeExpanded(storageId, next);
-        return next;
-      });
+        setExpandedParentIds(next);
+        return;
+      }
+      if (
+        dismissedAutoExpand?.parentId === parentId &&
+        dismissedAutoExpand.sessionId === activeSessionId
+      ) {
+        setDismissedAutoExpand(null);
+      }
+      const next = new Set(current);
+      next.add(parentId);
+      writeSessionTreeExpanded(storageId, next);
+      setExpandedParentIds(next);
     },
-    [storageId],
+    [
+      activeAutoExpandedParentId,
+      activeChildParentId,
+      activeSessionId,
+      dismissedAutoExpand,
+      storageId,
+    ],
   );
 
   const forcedExpandedParentIds = useMemo(() => {
-    if (!searchActive) return undefined;
     const parents = new Set<string>();
-    for (const session of searchedSessions) {
-      if (session.parentSessionId) parents.add(session.parentSessionId);
+    if (searchActive) {
+      for (const session of searchedSessions) {
+        if (session.parentSessionId) parents.add(session.parentSessionId);
+      }
     }
-    return parents;
-  }, [searchActive, searchedSessions]);
+    if (activeAutoExpandedParentId) {
+      parents.add(activeAutoExpandedParentId);
+    }
+    return parents.size > 0 ? parents : undefined;
+  }, [activeAutoExpandedParentId, searchActive, searchedSessions]);
+
+  // One derivation for the whole page, shared by every group section: a chain
+  // must not break because a surface renders a subset of the rows.
+  const stacks = useMemo(
+    () => deriveSessionStacks(searchedSessions),
+    [searchedSessions],
+  );
 
   const buildRows = useCallback(
     (sessions: readonly DaemonSessionSummary[]) => {
@@ -75,10 +151,12 @@ export function useSessionTree(
         ...(forcedExpandedParentIds
           ? { forceExpandedParentIds: forcedExpandedParentIds }
           : {}),
+        ...(isSessionUnread ? { isSessionUnread } : {}),
+        stacks,
       };
       return buildSessionTree(sessions, treeOptions);
     },
-    [expandedParentIds, forcedExpandedParentIds],
+    [expandedParentIds, forcedExpandedParentIds, isSessionUnread, stacks],
   );
 
   const renderOptions = useCallback(
@@ -86,6 +164,9 @@ export function useSessionTree(
       depth: row.depth,
       childCount: row.childCount,
       expanded: row.expanded,
+      isLastChild: row.isLastChild,
+      childStatus: row.childStatus,
+      ...(row.stack ? { stack: row.stack } : {}),
       onToggle: () => toggle(row.session.sessionId),
     }),
     [toggle],

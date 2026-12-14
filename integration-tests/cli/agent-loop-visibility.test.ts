@@ -7,7 +7,7 @@
 /**
  * Block B slice 3 (#17045): every surface's resolved loop path must be
  * provable from the debug log. The headless surface logs a uniform
- * `[LOOP] headless <path>` entry marker for legacy, shared, and kernel. The
+ * `[LOOP] headless <path>` entry marker for shared and kernel. The
  * wording is deliberately distinct from the parity suites' counted markers so
  * it cannot inflate their arm-identity counts.
  */
@@ -119,12 +119,20 @@ describe('agent loop visibility (headless entry marker)', () => {
     expect(log).toContain('runAgentLoopOnBus started');
   });
 
-  it('logs the legacy path when both switches are off', async () => {
+  it('runs the shared loop with the unified switch off', async () => {
     const log = await runHeadless({
       unifiedAgentLoop: false,
       eventBusAgentLoop: false,
     });
-    expect(headlessLoopPaths(log)).toEqual(['legacy']);
+    expect(headlessLoopPaths(log)).toEqual(['shared']);
+  });
+
+  it('runs the kernel when only the environment turns the unified switch off', async () => {
+    // Headless has no current loop left to fall back to, so the switch's
+    // environment override no longer applies to it.
+    vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', '0');
+    const log = await runHeadless();
+    expect(headlessLoopPaths(log)).toEqual(['kernel']);
   });
 
   it('logs the shared path when only the unified switch is on', async () => {

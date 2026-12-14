@@ -28,6 +28,7 @@ import type { ToolRegistry } from '../tools/tool-registry.js';
 import { extractShellOperationsAcrossCommand } from './shell-semantics.js';
 import type { ShellOperation } from './shell-semantics.js';
 import {
+  classifyShellCommandSafetyInDirectory,
   isShellCommandReadOnlyAST,
   isShellCommandReadOnlyASTInDirectory,
 } from '../utils/shellAstParser.js';
@@ -271,6 +272,7 @@ export class PermissionManager {
     deny: [],
   };
 
+  private readonly autoRuleOwners = new Set<object>();
   /**
    * Bounded 2-entry cache for pure data-sink heredoc partitioning and derived
    * body analyses shared across `hasRelevantRules`, `evaluate`,
@@ -282,11 +284,11 @@ export class PermissionManager {
   >();
 
   /**
-   * Allow rules temporarily removed while the user is in AUTO mode.
+   * Allow rules temporarily removed while any AUTO owner is active.
    * Populated by `stripDangerousRulesForAutoMode` (called from
    * `Config.setApprovalMode` on AUTO entry) and drained by
-   * `restoreDangerousRules` (called on AUTO exit). `undefined` means
-   * "not currently in AUTO mode" — distinct from "no rules stripped".
+   * `restoreDangerousRules` (after the last AUTO owner exits). `undefined` means
+   * "no AUTO owner remains" — distinct from "no rules stripped".
    */
   private strippedAllowRules?: {
     persistent: PermissionRule[];
@@ -1267,6 +1269,8 @@ export class PermissionManager {
     'cron_delete',
     'loop_wakeup',
     'create_sub_session',
+    'list_sub_sessions',
+    'wait_sub_sessions',
     'monitor',
     'autofix_pr',
   ]);
@@ -1981,6 +1985,66 @@ export class PermissionManager {
     return askRules.some((rule) => matches(rule, true));
   }
 
+  /**
+   * Returns true when the invocation is matched by an explicit `allow` rule
+   * (rather than falling through to a tool's default read-only permission).
+   * In an allowed compound command, an unmatched segment must be read-only.
+   *
+   * Partitioned data-sink heredocs conservatively require a tool-wide allow
+   * rule (`hasMatchingToolWideAllowRule`), matching `evaluate()`'s prefix-allow
+   * floor so partial outer-segment allow rules do not skip AUTO review.
+   */
+  async hasMatchingAllowRule(ctx: PermissionCheckContext): Promise<boolean> {
+    ctx = this.normalizePermissionContext(ctx);
+    const { toolName, command, cwd } = ctx;
+    const isShellTool = SHELL_TOOL_NAMES.has(toolName) && command !== undefined;
+
+    if (isShellTool) {
+      const pathCtx: PathMatchContext | undefined =
+        this.config.getProjectRoot && this.config.getCwd
+          ? {
+              projectRoot: this.config.getProjectRoot(),
+              cwd: cwd ?? this.config.getCwd(),
+            }
+          : undefined;
+      const cwdForOps = pathCtx?.cwd ?? process.cwd();
+      const cwdForPartition =
+        pathCtx?.cwd ?? cwd ?? this.config.getCwd?.() ?? process.cwd();
+      const heredocEntry = this.getHeredocPartitionEntry(
+        command,
+        toolName,
+        cwdForPartition,
+        cwdForOps,
+      );
+      if (heredocEntry.partition) {
+        return this.hasMatchingToolWideAllowRule(toolName, ctx.mcpIdentity);
+      }
+
+      const subCommands = splitCommandForRules(command, toolName);
+      if (subCommands.length > 1) {
+        const decisions = subCommands.map((subCmd) =>
+          this.evaluateSingle({ ...ctx, command: subCmd }),
+        );
+        if (!decisions.includes('allow')) return false;
+        for (const [index, decision] of decisions.entries()) {
+          if (decision === 'allow') continue;
+          if (
+            decision !== 'default' ||
+            (await classifyShellCommandSafetyInDirectory(
+              subCommands[index]!,
+              cwdForPartition,
+            )) !== 'read-only'
+          ) {
+            return false;
+          }
+        }
+        return true;
+      }
+    }
+
+    return this.evaluateSingle(ctx) === 'allow';
+  }
+
   private hasAskRuleForTool(toolName: string): boolean {
     return [...this.sessionRules.ask, ...this.persistentRules.ask].some(
       (rule) =>
@@ -2255,14 +2319,16 @@ export class PermissionManager {
   /**
    * Remove any allow rules whose breadth would defeat the AUTO classifier
    * (see {@link findDangerousAllowRules}) and stash them for restore.
-   * Idempotent — calling twice while in AUTO is a no-op. Deny rules are
+   * Idempotent per owner; the root uses this manager as its owner token.
+   * Child owners keep rules stripped after the root leaves AUTO. Deny rules are
    * never stripped; users intend deny rules as hard blocks regardless of
    * mode.
    */
-  stripDangerousRulesForAutoMode(): {
+  stripDangerousRulesForAutoMode(owner: object = this): {
     persistent: PermissionRule[];
     session: PermissionRule[];
   } {
+    this.autoRuleOwners.add(owner);
     if (this.strippedAllowRules) {
       return this.strippedAllowRules;
     }
@@ -2296,10 +2362,12 @@ export class PermissionManager {
 
   /**
    * Reverse of {@link stripDangerousRulesForAutoMode}: re-attach previously
-   * stripped allow rules to their original scope. Idempotent when not
-   * currently in AUTO.
+   * stripped allow rules to their original scope once the last owner releases.
+   * Releasing the same owner twice is harmless.
    */
-  restoreDangerousRules(): void {
+  restoreDangerousRules(owner: object = this): void {
+    this.autoRuleOwners.delete(owner);
+    if (this.autoRuleOwners.size > 0) return;
     if (!this.strippedAllowRules) return;
     if (this.strippedAllowRules.persistent.length > 0) {
       this.persistentRules.allow = [
@@ -2332,7 +2400,7 @@ export class PermissionManager {
   /**
    * Return a snapshot of currently-stashed dangerous allow rules.
    * Used by the UI to surface a "the following rules are disabled in AUTO
-   * mode" notice. Returns `undefined` when not currently in AUTO.
+   * mode" notice. Returns `undefined` when no AUTO owner holds the stash.
    */
   getStrippedDangerousRules():
     | {

@@ -12,7 +12,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 import { isNonBlockingAccepted } from '@qwen-code/sdk/daemon';
@@ -467,7 +467,7 @@ server.connect(new StdioServerTransport());`,
     return archive;
   }
 
-  it('protects a pending extension tool and lets the same session invoke the upgraded MCP process after settlement', async () => {
+  async function verifyReplacement(localUpdate: boolean) {
     const v1 = writeExtension(1),
       v2 = writeExtension(2);
     await start();
@@ -513,19 +513,54 @@ server.connect(new StdioServerTransport());`,
       catalog.generation,
     );
     const allow = await approval(a);
-    const removal = await fetch(
-      `${daemon!.base}/extensions/${encodeURIComponent(extension.id)}?waitForTurnDrainMs=30000`,
-      {
-        method: 'DELETE',
-        headers: { Authorization: 'Bearer ' + daemon!.token },
+    const route =
+      daemon!.base + '/extensions/' + encodeURIComponent(extension.id);
+    const headers = { Authorization: 'Bearer ' + daemon!.token };
+    let response: Response;
+    if (localUpdate) {
+      const archive = path.join(workspace, 'replacement.zip');
+      execFileSync(
+        'zip',
+        ['-q', archive, 'qwen-extension.json', 'server.cjs'],
+        {
+          cwd: path.join(workspace, 'package-2'),
+        },
+      );
+      const bytes = readFileSync(archive);
+      const source = path.join(
+        workspace,
+        createHash('sha256').update(bytes).digest('hex') + '.zip',
+      );
+      writeFileSync(source, bytes);
+      rmSync(v1);
+      const workspaceId = (await client.capabilities()).workspaces?.find(
+        (w) => w.cwd === workspace,
+      )?.id;
+      expect(workspaceId).toBeTruthy();
+      response = await fetch(route + '/update-local?waitForTurnDrainMs=30000', {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          workspaceId,
+          source,
+          consent: true,
+          expectedVersion: extension.version,
+          version: '1.0.2',
+        }),
         signal: AbortSignal.timeout(30_000),
-      },
-    );
-    expect(removal.status).toBe(202);
-    const { operationId } = await removal.json();
-    const removing = () => client.extensionOperationStatus(operationId);
+      });
+    } else {
+      response = await fetch(route + '?waitForTurnDrainMs=30000', {
+        method: 'DELETE',
+        headers,
+        signal: AbortSignal.timeout(30_000),
+      });
+    }
+    expect(response.status).toBe(202);
+    const { operationId } = await response.json();
+    const operation = () => client.extensionOperationStatus(operationId);
     await expect
-      .poll(async () => (await removing()).phase, poll)
+      .poll(async () => (await operation()).phase, poll)
       .toBe('committing');
     expect((await client.extensionCatalog()).generation).toBe(
       catalog.generation,
@@ -539,10 +574,12 @@ server.connect(new StdioServerTransport());`,
       operationId,
       status: 'succeeded',
     });
-    expect((await removing()).status).toBe('succeeded');
-    expect((await settled((await install(v2)).operationId)).status).toBe(
-      'succeeded',
-    );
+    expect((await operation()).status).toBe('succeeded');
+    if (!localUpdate) {
+      expect((await settled((await install(v2)).operationId)).status).toBe(
+        'succeeded',
+      );
+    }
     const latest = await client.extensionCatalog();
     expect(latest.generation).toBeGreaterThan(catalog.generation);
     expect(
@@ -568,5 +605,17 @@ server.connect(new StdioServerTransport());`,
     expect(results.get('RESOURCE_PROBE_extension_next')).toEqual([
       expect.stringContaining('PROCESS_v2'),
     ]);
-  }, 120_000);
+  }
+
+  it(
+    'protects a pending extension tool and lets the same session invoke the upgraded MCP process after settlement',
+    () => verifyReplacement(false),
+    120_000,
+  );
+
+  it(
+    'drains a pinned turn before replacing a local ZIP and refreshes MCP processes for warm and new sessions',
+    () => verifyReplacement(true),
+    120_000,
+  );
 });

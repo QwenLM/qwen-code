@@ -97,6 +97,7 @@ const RESTORE_CONTAINER_KINDS = new Set([
   'managed-checkpoint-history',
   'managed-hook-plan',
   'managed-hook-message-chunks',
+  'managed-hook-input-chunks',
 ]);
 
 async function readShellReceipt(
@@ -370,6 +371,22 @@ async function checkWorkspaceRestore(
             'Hook messages',
           ),
         );
+      if (plan['inputRef'] !== undefined) {
+        if (plan['input'] !== undefined)
+          throw new Error(
+            'Hosted Hook plan cannot carry both input and inputRef.',
+          );
+        const inputRef = assertManagedSessionDurableRef(
+          plan['inputRef'] as ManagedSessionJsonValue,
+          'Hook input',
+        );
+        if (
+          inputRef.kind !== 'managed-hook-input' &&
+          inputRef.kind !== 'managed-hook-input-chunks'
+        )
+          throw new Error('Hosted Hook plan input reference kind is invalid.');
+        await readRef(inputRef);
+      }
     }
     if (ref.kind === 'managed-hook-message-chunks') {
       const parts = object(JSON.parse(bytes.toString()))?.['parts'];
@@ -379,6 +396,17 @@ async function checkWorkspaceRestore(
         await readRef(
           assertManagedSessionDurableRef(part, 'Hook message part'),
         );
+    }
+    if (ref.kind === 'managed-hook-input-chunks') {
+      const parts = object(JSON.parse(bytes.toString()))?.['parts'];
+      if (!Array.isArray(parts) || parts.length === 0)
+        throw new Error('Hosted Hook input manifest is invalid.');
+      for (const part of parts) {
+        const partRef = assertManagedSessionDurableRef(part, 'Hook input part');
+        if (partRef.kind !== 'managed-hook-input-part')
+          throw new Error('Hosted Hook input manifest part kind is invalid.');
+        await readRef(partRef);
+      }
     }
   }
   const header = authority.sessionHeader;

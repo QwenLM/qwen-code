@@ -204,7 +204,8 @@ Web Shell（`packages/web-shell/client/App.tsx`）基于
 `document.visibilitychange` 自行实现自动触发，而不是复用
 `useAwaySummary`；上面的表格只描述终端宿主。三种行为是刻意的分歧：
 
-- 离开触发是标签页被隐藏，而不是终端失焦。
+- 离开触发是标签页被隐藏，而不是终端失焦，并使用
+  `general.sessionRecapAwayThresholdMinutes`（默认 5 分钟）。
 - 落在回合中间的返回**直接丢弃，不做延后**——处理器在流式检查之前就清空
   `hiddenAtRef`，回合结束后不会重新触发。
 - 触发门槛不同：终端要求至少 3 条用户消息、且自上次回顾以来至少 2 条新的
@@ -224,11 +225,11 @@ Web Shell（`packages/web-shell/client/App.tsx`）基于
 
 ### 用户可见的开关
 
-| 设置                                       | 默认值  | 说明                                                         |
-| ------------------------------------------ | ------- | ------------------------------------------------------------ |
-| `general.showSessionRecap`                 | `false` | 仅约束自动触发。手动 `/recap` 忽略它。                       |
-| `general.sessionRecapAwayThresholdMinutes` | `5`     | 自动回顾触发的失焦分钟数。与 Claude Code 的默认一致。        |
-| `fastModel`                                | 未设置  | 建议配置（如 `qwen3-coder-flash`）以获得快速、低成本的回顾。 |
+| 设置                                       | 默认值  | 说明                                                                                           |
+| ------------------------------------------ | ------- | ---------------------------------------------------------------------------------------------- |
+| `general.showSessionRecap`                 | `false` | 仅约束自动触发。手动 `/recap` 忽略它。                                                         |
+| `general.sessionRecapAwayThresholdMinutes` | `5`     | 返回时触发自动回顾的离开分钟数（终端失焦或 Web Shell 标签页隐藏）。与 Claude Code 的默认一致。 |
+| `fastModel`                                | 未设置  | 建议配置（如 `qwen3-coder-flash`）以获得快速、低成本的回顾。                                   |
 
 ### 模型回退
 

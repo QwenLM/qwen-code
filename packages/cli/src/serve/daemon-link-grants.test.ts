@@ -165,7 +165,7 @@ describe('daemon link grants', () => {
       );
 
       await expect(createDaemonLinkGrant(filePath, 'next')).rejects.toThrow(
-        'grant lock expired',
+        'file lock expired',
       );
       expect(await readDaemonLinkGrants(filePath)).toEqual([grant]);
       if (lockState === 'replaced') {

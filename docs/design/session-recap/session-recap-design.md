@@ -228,7 +228,8 @@ auto-trigger itself against `document.visibilitychange` rather than
 `useAwaySummary`; the table above describes the terminal host only.
 Three behaviours differ by design:
 
-- The away trigger is a hidden tab, not terminal blur.
+- The away trigger is a hidden tab, not terminal blur, and uses
+  `general.sessionRecapAwayThresholdMinutes` (default 5 minutes).
 - A return that lands mid-turn is **dropped, not deferred** — the handler
   clears `hiddenAtRef` before the streaming check, so there is no re-fire
   when the turn finishes.
@@ -251,11 +252,11 @@ and a null `pendingItem`.
 
 ### User-facing knobs
 
-| Setting                                    | Default | Notes                                                                               |
-| ------------------------------------------ | ------- | ----------------------------------------------------------------------------------- |
-| `general.showSessionRecap`                 | `false` | Auto-trigger only. Manual `/recap` ignores this.                                    |
-| `general.sessionRecapAwayThresholdMinutes` | `5`     | Minutes blurred before auto-recap fires on focus-in. Matches Claude Code's default. |
-| `fastModel`                                | unset   | Recommended (e.g. `qwen3-coder-flash`) for fast and cheap recaps.                   |
+| Setting                                    | Default | Notes                                                                                                                     |
+| ------------------------------------------ | ------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `general.showSessionRecap`                 | `false` | Auto-trigger only. Manual `/recap` ignores this.                                                                          |
+| `general.sessionRecapAwayThresholdMinutes` | `5`     | Minutes away (terminal blurred or Web Shell tab hidden) before auto-recap fires on return. Matches Claude Code's default. |
+| `fastModel`                                | unset   | Recommended (e.g. `qwen3-coder-flash`) for fast and cheap recaps.                                                         |
 
 ### Model fallback
 
