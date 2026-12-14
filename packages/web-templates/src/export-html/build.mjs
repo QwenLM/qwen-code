@@ -201,10 +201,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Re-track with the same 713 / 1,713 margins.
 // Merging main 16171eb9385b into S4/S5 measures 2,137,482 JS bytes on Node
 // 22.23.4 x64 (component CSS 1,935,266, separate), 62,635 below the row above.
-// The drop is upstream's: #20361 renders MCP and task status cards from saved
-// snapshots, so the transcript entry no longer pulls the daemon React runtime
-// whose provider guards the previous rows still carried. Third-party inputs are
-// identical and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same
+// The drop is upstream's, not a shrinking change here: #20361 renders MCP and
+// task status cards from saved snapshots, so the transcript entry no longer
+// pulls the daemon React runtime whose provider guards the previous rows still
+// carried. Reverting this branch's whole net delta on the same host and install
+// measures main alone at 2,137,382, so S4/S5 contribute +100. Third-party inputs
+// are identical and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same
 // 713 / 1,713 margins.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_137_482;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
