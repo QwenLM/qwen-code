@@ -94,6 +94,7 @@ type PollOutcome =
   | {
       readonly claims: readonly WorkClaim[];
       readonly requests: readonly WorkRequest[];
+      readonly bootLeaseEpoch?: number;
     }
   | { readonly refused: string }
   | { readonly failed: string };
@@ -201,8 +202,17 @@ export function startHostedHarnessWorkPoll(options: {
   readonly turnSlots?: (delivering: ReadonlySet<string>) => number | undefined;
   /** Whether a Session is resident here or opening. */
   readonly owns: (sessionId: string) => boolean;
-  /** Stops a resident Session's writer renewal, so its lease lapses. */
+  /**
+   * Stops a resident Session's writer renewal, so its lease lapses, until
+   * `renewWriters` resumes it.
+   */
   readonly stopWriterRenewal: (sessionId: string) => void;
+  /**
+   * Asks every writer this process holds to renew, after the control plane
+   * moved this boot's lease to a new epoch: the heads they acquired stay
+   * lapsed until each re-acquires.
+   */
+  readonly renewWriters?: () => void;
   /** Optional non-TCP health reporter updated on poll progress and heartbeats. */
   readonly health?: HostedHarnessHealthReporter;
   /** Optional unacknowledged suspension delta and reopen samples reported on accepted polls. */
@@ -253,6 +263,7 @@ export function startHostedHarnessWorkPoll(options: {
   let failure: string | undefined;
   let lastPoll = Date.now();
   let stalled = false;
+  let bootLeaseEpoch: number | undefined;
 
   const pause = (ms: number): Promise<void> =>
     delay(ms, undefined, { signal: stopping.signal }).catch(() => undefined);
@@ -541,6 +552,7 @@ export function startHostedHarnessWorkPoll(options: {
       const body = (typeof raw === 'object' && raw !== null ? raw : {}) as {
         claims?: unknown;
         requests?: unknown;
+        bootLeaseEpoch?: unknown;
         code?: unknown;
         error?: unknown;
       };
@@ -556,7 +568,14 @@ export function startHostedHarnessWorkPoll(options: {
       )
         return { failed: 'invalid reply' };
       pendingSuspension?.ack();
-      return { claims: body.claims, requests };
+      const epoch = body.bootLeaseEpoch;
+      return {
+        claims: body.claims,
+        requests,
+        ...(Number.isSafeInteger(epoch) && (epoch as number) >= 1
+          ? { bootLeaseEpoch: epoch as number }
+          : {}),
+      };
     } catch (cause) {
       return { failed: reason(cause) };
     }
@@ -616,6 +635,14 @@ export function startHostedHarnessWorkPoll(options: {
       lastPoll = Date.now();
       stalled = false;
       retryMs = pauseMs;
+      if (outcome.bootLeaseEpoch !== undefined) {
+        if (
+          bootLeaseEpoch !== undefined &&
+          outcome.bootLeaseEpoch !== bootLeaseEpoch
+        )
+          options.renewWriters?.();
+        bootLeaseEpoch = outcome.bootLeaseEpoch;
+      }
       options.health?.record('ok', { polled: true });
       const keys = new Map<string, WorkClaim>();
       let fresh = 0;
@@ -715,6 +742,7 @@ export function attachHostedHarnessWorkPull(options: {
     ) => number | undefined;
     readonly owns: (sessionId: string) => boolean;
     readonly stopWriterRenewal: (sessionId: string) => void;
+    readonly renewWriters?: () => void;
     readonly peekSuspensionReport: () =>
       | {
           readonly report: HostedSuspensionPollReport;
@@ -758,6 +786,7 @@ export function attachHostedHarnessWorkPull(options: {
     turnSlots: ordinary.freeTurnSlots,
     owns: ordinary.owns,
     stopWriterRenewal: ordinary.stopWriterRenewal,
+    renewWriters: ordinary.renewWriters,
     health,
     peekSuspensionReport: ordinary.peekSuspensionReport,
   });
