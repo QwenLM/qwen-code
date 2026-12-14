@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { createBootstrapServeApp } from './run-qwen-serve.js';
+import { getRateLimiter } from './rate-limit.js';
 import { createRemoteOAuthRuntime } from './remote-oauth/routes.js';
 import { resolveRemoteOAuthConfig } from './remote-oauth/config.js';
 import type { DaemonLogger } from './daemon-logger.js';
@@ -188,5 +189,8 @@ describe('bootstrap /daemon/status disk-space rollup', () => {
       .get('/auth/oauth/login/github')
       .set('Host', '127.0.0.1:0');
     expect(second.status).toBe(429);
+    const limiter = getRateLimiter(app);
+    expect(limiter).toBeDefined();
+    expect(limiter?.getHitCounts().read).toBe(1);
   });
 });

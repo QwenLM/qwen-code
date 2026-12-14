@@ -258,7 +258,7 @@ import type {
   ExternalToolGuardHandler,
 } from '@qwen-code/acp-bridge/bridgeOptions';
 import { getCliVersion } from '../utils/version.js';
-import { getRateLimiter } from './rate-limit.js';
+import { getRateLimiter, setRateLimiter } from './rate-limit.js';
 import { installRateLimiter } from './server/rate-limiter-setup.js';
 import { enableSocketKeepalive } from './socket-keepalive.js';
 import type { AcpHttpHandle } from './acp-http/index.js';
@@ -2414,6 +2414,7 @@ export function createBootstrapServeApp(input: {
     const preAuthRateLimiter = opts.rateLimit
       ? installRateLimiter(app, opts, daemonLog, { mount: false })
       : undefined;
+    if (preAuthRateLimiter) setRateLimiter(app, preAuthRateLimiter);
     remoteOAuth.registerPreAuthRoutes(app, {
       daemonLog,
       ...(preAuthRateLimiter ? { rateLimiter: preAuthRateLimiter } : {}),
@@ -4503,6 +4504,7 @@ async function runQwenServeImpl(
   };
   let runtimeApp: Application | undefined;
   let runtimeAppForCleanup: Application | undefined;
+  let bootstrapApp: Application | undefined = undefined;
   let getWorkspaceRuntimeCoordinatorIfSupported:
     | (typeof import('./workspace-runtime-coordinator.js'))['getWorkspaceRuntimeCoordinatorIfSupported']
     | undefined;
@@ -5009,8 +5011,11 @@ async function runQwenServeImpl(
       }
     }
 
-    const rateLimiter = getRateLimiter(app);
-    if (rateLimiter) {
+    for (const limiterApp of new Set(
+      [app, bootstrapApp].filter(Boolean) as Application[],
+    )) {
+      const rateLimiter = getRateLimiter(limiterApp);
+      if (!rateLimiter) continue;
       try {
         rateLimiter.setDraining(true);
         rateLimiter.dispose();
@@ -7391,12 +7396,20 @@ async function runQwenServeImpl(
         const acp = (
           currentApp?.locals?.['acpHandle'] as AcpHttpHandle | undefined
         )?.getSnapshot();
-        const hits = currentApp
+        const currentHits = currentApp
           ? getRateLimiter(currentApp)?.getHitCounts()
           : undefined;
-        const rejectedTotal = hits
-          ? hits.prompt + hits.mutation + hits.read
-          : 0;
+        const bootstrapHits =
+          bootstrapApp && bootstrapApp !== currentApp
+            ? getRateLimiter(bootstrapApp)?.getHitCounts()
+            : undefined;
+        const rejectedTotal =
+          (currentHits
+            ? currentHits.prompt + currentHits.mutation + currentHits.read
+            : 0) +
+          (bootstrapHits
+            ? bootstrapHits.prompt + bootstrapHits.mutation + bootstrapHits.read
+            : 0);
         const rateLimitRejected =
           prevRateRejected === undefined
             ? 0
@@ -9442,7 +9455,7 @@ async function runQwenServeImpl(
   cliVersion ??= await cliVersionPromise;
 
   let bootstrapWorkspaceGenerationOptions: Promise<boolean> | undefined;
-  const bootstrapApp = createBootstrapServeApp({
+  bootstrapApp = createBootstrapServeApp({
     opts,
     getPort: () => actualPort,
     boundWorkspace,

@@ -95,7 +95,7 @@ OAuth 配置位于操作员级 settings 作用域（`user`、`system`、`system-
    - `primary` 监听上未带 `Authorization` 头的请求通过 `credentials.verifyBrowserSession(req.headers.cookie, listener)` 校验 OAuth Cookie。
    - **Cookie CSRF 守卫**：凡通过 Cookie 鉴权的非安全方法（`POST`、`PUT`、`PATCH`、`DELETE`），必须满足 `Origin` 与直连同源或 `publicOrigin` 精确一致（缺少 `Origin` 时要求 `Sec-Fetch-Site: same-origin`）。任何跨站请求（即便其 Origin 在 `--allow-origin` 中）一律返回 `403`。
    - 合法 OAuth Cookie 请求标记 `AUTHENTICATED_REQUEST = true`，无缝兼容现有 `requestHasOperatorAuthority` 与 `mutationGate({ strict: true })`。
-   - 当 `allowBearer` 为 `false` 时不挂载 Web Shell 配对路由，避免签发主监听必然拒绝的设备凭据。
+   - 当 `allowBearer` 为 `false` 时不挂载 Web Shell 配对邀请与兑换路由，避免签发主监听必然拒绝的设备凭据；`/web-shell/devices` 列表与撤销路由保持挂载并接受 OAuth Cookie 会话。
 2. **同源中间件（`packages/cli/src/serve/server/self-origin.ts`）**：
    - `installRemoteSelfOriginMiddleware` 扩展支持 `credentials` 与 `trustedBrowserOrigin`（`publicOrigin`），保证浏览器在 TLS 终止反代或直连 HTTPS 下发起同源写操作能通过 CORS 墙，同时将已校验的原始 `Origin` 透传给 Cookie CSRF 守卫。
 3. **WebSocket 升级（`packages/cli/src/serve/acp-http/index.ts`）**：

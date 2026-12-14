@@ -95,7 +95,7 @@ All new routes are **process-global** and scoped exclusively to the **`primary` 
    - Requests without an `Authorization` header on the `primary` listener are checked via `credentials.verifyBrowserSession(req.headers.cookie, listener)`.
    - **Cookie CSRF guard**: Any cookie-authenticated non-safe method (`POST`, `PUT`, `PATCH`, `DELETE`) must carry an `Origin` matching the direct listener origin or `publicOrigin` (or `Sec-Fetch-Site: same-origin` when `Origin` is absent). Cross-origin requests (even from `--allow-origin` allowlisted origins) are rejected with `403`.
    - Valid OAuth cookie requests stamp `AUTHENTICATED_REQUEST = true`, granting full compatibility with `requestHasOperatorAuthority` and `mutationGate({ strict: true })`.
-   - When `allowBearer` is `false`, Web Shell pairing routes are not mounted, so the daemon never mints device credentials that the primary listener would reject.
+   - When `allowBearer` is `false`, the Web Shell pairing invitation and exchange routes are not mounted, so the daemon never mints device credentials that the primary listener would reject; the `/web-shell/devices` list and revoke routes remain mounted and accept OAuth cookie sessions.
 2. **Same-Origin Middleware (`packages/cli/src/serve/server/self-origin.ts`)**:
    - `installRemoteSelfOriginMiddleware` accepts `credentials` and `trustedBrowserOrigin` (`publicOrigin`) so same-origin browser mutations behind a TLS-terminating proxy or direct HTTPS pass the CORS wall while preserving verified origin context for the Cookie CSRF guard.
 3. **WebSocket Upgrade (`packages/cli/src/serve/acp-http/index.ts`)**:

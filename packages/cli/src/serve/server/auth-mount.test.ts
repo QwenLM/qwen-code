@@ -125,8 +125,8 @@ describe('mountAuthGateAndHealth', () => {
     [false, 404],
     [true, 401],
   ])(
-    'gates Web Shell pairing routes when allowBearer is %s',
-    async (allowBearer, expectedStatus) => {
+    'gates Web Shell pairing exchange when allowBearer is %s but keeps device management mounted',
+    async (allowBearer, expectedExchangeStatus) => {
       const app = express();
       const runtime = makeRuntime(allowBearer);
       const credentials = new CredentialStore(
@@ -147,8 +147,28 @@ describe('mountAuthGateAndHealth', () => {
         healthRoutes,
       });
 
-      const res = await request(app).post('/web-shell/pairing/exchange');
-      expect(res.status).toBe(expectedStatus);
+      const exchange = await request(app).post('/web-shell/pairing/exchange');
+      expect(exchange.status).toBe(expectedExchangeStatus);
+
+      const { cookieValue } = runtime.sessionStore.createSession({
+        providerId: 'github',
+        providerType: 'github',
+        subject: '42',
+        displayName: '@alice',
+      });
+      const cookie = `qwen_session=${cookieValue}`;
+      const devices = await request(app)
+        .get('/web-shell/devices')
+        .set('Cookie', cookie);
+      expect(devices.status).toBe(200);
+      expect(devices.body).toEqual({ devices: [] });
+
+      const pairing = await request(app)
+        .post('/web-shell/pairing')
+        .set('Cookie', cookie)
+        .set('Origin', 'http://127.0.0.1:4170')
+        .send({});
+      expect(pairing.status).toBe(allowBearer ? 200 : 404);
     },
   );
 });
