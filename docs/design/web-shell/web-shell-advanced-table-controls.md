@@ -13,8 +13,10 @@ details, full-value dialogs, copying, and first-column freezing.
 - Keep row counts and selection statistics on the left of a compact toolbar.
   Show selection copy beside those statistics, and group density, column
   customization, and visible-table copy on the right.
-- Sort only from the dedicated header icon. Filter popovers contain filtering
-  controls only.
+- Sort from the dedicated header icon **or** by clicking the header label;
+  see [Web Shell enhanced table controls, scroll affordance, and managed entry
+  parity](web-shell-table-controls-and-managed-parity.md), which supersedes the
+  earlier icon-only rule. Filter popovers contain filtering controls only.
 - Manage table-column visibility and order from one shadcn-based popover.
 - Manage row-detail fields independently in the same popover. Detail fields
   keep source order and are not draggable.
