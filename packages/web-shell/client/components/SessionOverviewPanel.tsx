@@ -482,6 +482,8 @@ function SessionOverviewPanelInner({
   useWorkspaceSessionLiveState(workspace.client, {
     enabled: ownLiveStateActive,
     batchEnabled: liveStateBatchEnabled,
+    maxBatchWorkspaces:
+      workspace.capabilities?.limits?.maxSessionLiveStateBatchWorkspaces,
     pollIntervalMs: workspace.capabilities?.sessionLiveStatePollIntervalMs,
     workspaceCwds: pollableLiveStateWorkspaceCwds,
     groupWorkspaceCwds: [],

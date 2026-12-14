@@ -10719,6 +10719,10 @@ export function createSessionControlPlane(
       .then((raw) => {
         if (request.settled) return;
         const response = raw as Record<string, unknown>;
+        if (response['cancelled'] === true) {
+          queue.close();
+          return;
+        }
         const model = response['model'];
         const modelSource = response['modelSource'];
         if (
@@ -17710,6 +17714,10 @@ export function createSessionControlPlane(
             );
             if (request.settled) return;
             const response = raw as Record<string, unknown>;
+            if (response['cancelled'] === true) {
+              queue.close();
+              return;
+            }
             const model = response['model'];
             const modelSource = response['modelSource'];
             if (

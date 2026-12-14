@@ -426,9 +426,18 @@ export function sendWorkspaceRuntimeUnavailable(
   });
 }
 
-// Shared bounds of the plural batch routes (`POST /sessions/catalog`,
-// `POST /sessions/live-state`).
+// Shared bounds of disk-scanning plural batch routes (`POST /sessions/catalog`,
+// `POST /sessions/restart-recovery`).
 export const MAX_BATCH_WORKSPACES = 20;
+
+/**
+ * Maximum workspace selectors accepted by `POST /sessions/live-state`.
+ * Unlike disk-scanning batch routes (`POST /sessions/catalog`,
+ * `POST /sessions/restart-recovery`), `POST /sessions/live-state` reads only
+ * in-memory bridge state, so matching `MAX_AUTOFIX_PR_WATCHES_BATCH_WORKSPACES`
+ * eliminates split-chunk duplicate POSTs on multi-workspace (>20) daemons.
+ */
+export const MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES = 100;
 export const MAX_SELECTOR_CHARS = 4096;
 export const MAX_MEMBER_BYTES = 512 * 1024;
 

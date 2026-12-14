@@ -51,6 +51,7 @@ interface WorkspacePollState {
 interface WorkspaceSessionLiveStateOptions {
   enabled: boolean;
   batchEnabled?: boolean;
+  maxBatchWorkspaces?: number;
   pollIntervalMs?: number;
   workspaceCwds: readonly string[];
   groupWorkspaceCwds: readonly string[];
@@ -70,6 +71,28 @@ interface LiveStateSnapshotWithStart extends DaemonWorkspaceSessionLiveState {
 function isBatchUnsupportedError(error: unknown): boolean {
   const status = (error as { status?: unknown } | null)?.status;
   return status === 404 || status === 405 || status === 501;
+}
+
+function isBatchLimitRejectedError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as {
+    status?: unknown;
+    code?: unknown;
+    body?: { code?: unknown } | null;
+  };
+  if (candidate.status !== 400) return false;
+  return (
+    candidate.code === 'invalid_session_live_state_batch_request' ||
+    candidate.body?.code === 'invalid_session_live_state_batch_request'
+  );
+}
+
+function resolveBatchChunkLimit(configured: number | undefined): number {
+  return typeof configured === 'number' &&
+    Number.isInteger(configured) &&
+    configured >= 2
+    ? configured
+    : SESSION_LIVE_STATE_BATCH_MAX_WORKSPACES;
 }
 
 function versionsEqual(
@@ -134,6 +157,7 @@ export function useWorkspaceSessionLiveState(
   {
     enabled,
     batchEnabled = false,
+    maxBatchWorkspaces,
     pollIntervalMs: configuredPollIntervalMs,
     workspaceCwds,
     groupWorkspaceCwds,
@@ -146,6 +170,10 @@ export function useWorkspaceSessionLiveState(
   availableRef.current = available;
   const batchEnabledRef = useRef(batchEnabled);
   batchEnabledRef.current = batchEnabled;
+  const maxBatchWorkspacesRef = useRef(
+    resolveBatchChunkLimit(maxBatchWorkspaces),
+  );
+  maxBatchWorkspacesRef.current = resolveBatchChunkLimit(maxBatchWorkspaces);
   const onCatalogVersionChangeRef = useRef(onCatalogVersionChange);
   onCatalogVersionChangeRef.current = onCatalogVersionChange;
   const catalogStore = useMemo(() => getSessionCatalogStore(client), [client]);
@@ -347,6 +375,11 @@ export function useWorkspaceSessionLiveState(
     };
 
     let batchDisabled = false;
+    let downgradedBatchLimit: number | undefined;
+    const effectiveBatchLimit = () =>
+      downgradedBatchLimit !== undefined
+        ? Math.min(maxBatchWorkspacesRef.current, downgradedBatchLimit)
+        : maxBatchWorkspacesRef.current;
 
     const isPollingPaused = (): boolean =>
       disposed ||
@@ -558,6 +591,34 @@ export function useWorkspaceSessionLiveState(
           await Promise.all(contexts.map((ctx) => pollSingleContext(ctx)));
           return;
         }
+        if (
+          contexts.length > SESSION_LIVE_STATE_BATCH_MAX_WORKSPACES &&
+          isBatchLimitRejectedError(error)
+        ) {
+          downgradedBatchLimit = SESSION_LIVE_STATE_BATCH_MAX_WORKSPACES;
+          if (isPollingPaused()) {
+            for (const ctx of contexts) finishPoll(ctx.state);
+            return;
+          }
+          const subChunks: Array<Promise<void>> = [];
+          for (
+            let i = 0;
+            i < contexts.length;
+            i += SESSION_LIVE_STATE_BATCH_MAX_WORKSPACES
+          ) {
+            const sub = contexts.slice(
+              i,
+              i + SESSION_LIVE_STATE_BATCH_MAX_WORKSPACES,
+            );
+            subChunks.push(
+              sub.length === 1
+                ? pollSingleContext(sub[0]!)
+                : pollBatchChunk(sub),
+            );
+          }
+          await Promise.all(subChunks);
+          return;
+        }
         await Promise.all(
           contexts.map((ctx) => handleLiveStateFailure(ctx, error)),
         );
@@ -662,15 +723,9 @@ export function useWorkspaceSessionLiveState(
         return;
       }
 
-      for (
-        let i = 0;
-        i < contexts.length;
-        i += SESSION_LIVE_STATE_BATCH_MAX_WORKSPACES
-      ) {
-        const chunk = contexts.slice(
-          i,
-          i + SESSION_LIVE_STATE_BATCH_MAX_WORKSPACES,
-        );
+      const chunkSize = effectiveBatchLimit();
+      for (let i = 0; i < contexts.length; i += chunkSize) {
+        const chunk = contexts.slice(i, i + chunkSize);
         if (chunk.length === 1) {
           void pollSingleContext(chunk[0]!);
         } else {
