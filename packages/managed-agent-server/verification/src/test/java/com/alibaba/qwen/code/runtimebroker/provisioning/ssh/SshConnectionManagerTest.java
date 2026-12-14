@@ -300,6 +300,28 @@ class SshConnectionManagerTest {
     }
 
     @Test
+    void checksTheWorkspaceFileCapabilityWithoutWritingToTheHelpStdin() {
+        var helpInputs = new ArrayList<byte[]>();
+        var capability = JsonCodec.encode(Map.of("protocolVersion", 1,
+                "capabilities", Map.of("workspaceFiles", 1, "workspaceFileUpload", 1)));
+        try (var manager = manager(URI.create("http://127.0.0.1:8080"),
+                (command, input, timeout) -> {
+                    if (command.getLast().endsWith("--help")) {
+                        helpInputs.add(input);
+                        return new HostCommandRunner.Result(0, capability);
+                    }
+                    return new HostCommandRunner.Result(0,
+                            JsonCodec.encode(Map.of("protocolVersion", 1, "ok", true,
+                                    "result", Map.of("platform", "linux"))));
+                })) {
+            assertEquals("linux", manager.upload(NODE, Map.of("operation", "probe", "files", List.of())).get("platform"));
+        }
+        assertEquals(1, helpInputs.size());
+        assertEquals(0, helpInputs.getFirst().length,
+                "The help process already exited, so the probe must not send it a stdin payload");
+    }
+
+    @Test
     void reconnectsTunnelsWithoutChangingLeaseIdentityOrLaunchingAWorker() {
         var commands = new ArrayList<List<String>>();
         var broken = new AtomicBoolean();

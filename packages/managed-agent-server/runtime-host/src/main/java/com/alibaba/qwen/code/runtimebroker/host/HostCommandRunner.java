@@ -18,7 +18,7 @@ public final class HostCommandRunner {
         return run(command, input, timeout, input.length > 0);
     }
 
-    static Result probe(List<String> command, Duration timeout) {
+    public static Result probe(List<String> command, Duration timeout) {
         return run(command, new byte[0], timeout, true);
     }
 
