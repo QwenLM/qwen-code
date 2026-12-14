@@ -106,7 +106,7 @@ recomputes or clears it so the flag always describes the current error. The
 provider mirrors the `sessionArchived` lifecycle and stays within the diff-scoped
 production ratchet (an existing file above 5,000 lines may grow by at most +30 net
 lines); the recovery action lives in the new module/component rather than growing
-the already-near-ceiling `actions.ts`, and the two added clears there keep it
+the already-near-ceiling `actions.ts`, and the added clears there keep it
 below 5,000 lines.
 
 ### Recovery component
