@@ -29811,6 +29811,28 @@ describe('createAcpSessionBridge', () => {
       await bridge.shutdown();
     });
 
+    it('lifts the worktree dependency list onto the live summary', async () => {
+      const bridge = makeBridge({
+        channelFactory: async () => makeChannel().channel,
+      });
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const worktree = { slug: 'wt', path: '/tmp/wt', branch: 'wt-branch' };
+
+      bridge.setSessionWorktree(session.sessionId, worktree);
+      expect(
+        bridge.getSessionSummary(session.sessionId).dependsOnSessionIds,
+      ).toBeUndefined();
+
+      bridge.setSessionWorktree(session.sessionId, {
+        ...worktree,
+        dependsOnSessionIds: ['upstream-session'],
+      });
+      expect(
+        bridge.getSessionSummary(session.sessionId).dependsOnSessionIds,
+      ).toEqual(['upstream-session']);
+      await bridge.shutdown();
+    });
+
     it('records a start commit on a live plain entry via setSessionBaseCommit (R5-1)', async () => {
       const bridge = makeBridge({
         channelFactory: async () => makeChannel().channel,
