@@ -25,7 +25,7 @@ workflow 里写明了它为什么不自动，理由是 **agent 预算，不是�
 - **triage 保持原有触发面。** 只有 `opened` 与 `ready_for_review`。一次 push 不该重跑静态分析。`should_run` 继续承载 triage 的判定；verify 车道读 `verify_lane`，由 `authorize` 单独输出。
 - **手动 `/verify` 路径完全不动**，包括它的赞助模型：有 write 的评论者可以赞助无 write 作者的代码，这会选中 `external` 控制集（钉住 head OID、执行前风险筛、运行前后各一次工作区清理）。
 - **`publish-verify` 仍留在 `ubuntu-latest`。** 它持有 `CI_BOT_PAT` 与 OSS 密钥对，不能与它所报告的代码共用同一机器类。
-- **执行时复权保留。** `verify` job 启动后会重新检查作者的 write 权限，所以排队期间被撤销权限仍会拒绝执行。自动车道原样继承这一点。
+- **执行时复权保留。** `verify` job 启动后会重新检查作者的 write 权限，所以排队期间被撤销权限仍会拒绝执行。对于自动触发的 fork 轮次（`AUTOMATIC_FORK_ROUND=true`），还会通过 `pulls/{N}` 复核实时 head 仓库仍为 `QwenLM/qwen-code` 或作者本人拥有的个人 `User` fork（接口读不到或返回异常时失败走基础设施通告；若 fork 已删除或已转移则走真实 skip）。
 
 ### 车道条件
 
@@ -34,15 +34,15 @@ workflow 里写明了它为什么不自动，理由是 **agent 预算，不是�
 1. action 是上述四者之一；
 2. `vars.QWEN_VERIFY_ON_PUSH_DISABLED != 'true'`；
 3. PR 不是 draft；
-4. head 仓库是 `QwenLM/qwen-code`；
-5. 作者的 collaborator 权限是 `admin`、`maintain` 或 `write`；
+4. head 仓库是 `QwenLM/qwen-code`，或是 PR 作者本人拥有的个人 `User` fork（`head.repo.owner.type == 'User'`、忽略大小写 `head.repo.owner.login == pull_request.user.login`，且 `head.repo.full_name` 以 `<owner>/` 开头；拒绝组织 fork、第三方 fork 与已删除的 fork）；
+5. 作者的 collaborator 权限是 `admin`、`maintain` 或 `write`——且对于个人 fork PR，事件发送者（`github.event.sender.login`）也必须可解析并持有 `admin`、`maintain` 或 `write`（当发送者与作者不同时通过 API 校验，防止维护者 fork 上的非写权限协作者在 push 时触发自动验证）；
 6. PR 不是「仅文档/静态资源」。`.qwen/`、`.github/workflows/`、`scripts/` 仍然豁免，因为它们是可执行指令；并且计入 `previous_filename`，所以把代码或 workflow 文件重命名成 `.md` 仍会开启车道。
 
 第 6 条按同一套路径与扩展名规则判定两次：一次在 `authorize`，赶在 verify 容器与 `ubuntu-latest` 发布 job 被拉起之前；另一次在 `verify` 的 `Resolve PR` step，对这类 PR 上的手动 `/verify` 报 `n/a`。两处都用 `--paginate` 读 `pulls/{N}/files`。`authorize` 那次读取由自己的 30s 超时（`DOCS_PRESCREEN_TIMEOUT`）兜住，远低于该 job 的 5 分钟上限；任何 API 错误、超时、空列表或 GitHub 的 3,000 文件上限都**失败放行**为 `verify_lane=true`，因此不完整的列表绝不做判定。
 
-任何一条不成立都只关闭**车道**，绝不关闭 triage：读不到权限或解析不出作者，不该把静态分析一起带下去，也绝不允许代码在未分类状态下执行。拒绝时不输出任何信任级别。
+任何一条不成立都只关闭**车道**，绝不关闭 triage：读不到权限或解析不出作者/发送者，不该把静态分析一起带下去，也绝不允许代码在未分类状态下执行。拒绝时不输出任何信任级别。
 
-fork 预检（`precheck-pr`）被收窄到 `opened`/`ready_for_review`。自动车道从不接受 fork head，所以外部 push 没有需要筛的车道；在那里跳过预检，会让 `authorize` 的 fork 分支读到空判定从而拒绝，整个 run 跳过，不必为每次外部 push 花一次预检。
+fork 预检（`precheck-pr`）在 `opened`/`ready_for_review` 时对所有 fork PR 运行（服务自动 triage 并确认维护者写权限），而在 `synchronize`/`reopened` 时**仅当** `vars.QWEN_VERIFY_ON_PUSH_DISABLED != 'true'`、非 draft、作者本人个人 `User` fork 且 `author_association` 为 `OWNER`/`MEMBER`/`COLLABORATOR` 时才运行。该 `author_association` 条件仅作零成本预筛，使外部贡献者的 push 继续完全跳过 `precheck-pr` 与 `authorize`，绝不用于授权或 ECS runner 路由。在 `synchronize`/`reopened` 上，`authorize` 只对 `needs.precheck-pr.outputs.verified_write_permission == 'true'`（经 `precheck-pr` API 核实的写权限）的 fork PR 放行，既让 `authorize` 留在 `ecs-qwen`，又避免只读协作者消耗 hosted runner。同时 `qwen-verify-cancel-on-close.yml` 的 Source 1 对所有已关闭 PR（含同仓与 fork）按精确 `display_title` 扫描 `pull_request_target` verify run，确保维护者 fork PR 关闭或合入时也能取消排队中的自动验证。
 
 ### 取代策略
 

@@ -136,7 +136,7 @@ if [[ "$all" == *"workflows/qwen-triage.yml/runs"* ]]; then
     echo "gh: Bad Gateway (HTTP 502)" >&2
     exit 1
   fi
-  if [ -n "\${STUB_EMPTY:-}" ]; then echo '{"workflow_runs":[]}'; exit 0; fi
+  if [ -n "\${STUB_EMPTY:-}" ] || [ -n "\${STUB_EMPTY_RUNS:-}" ]; then echo '{"workflow_runs":[]}'; exit 0; fi
   case "$all" in
     *"status=in_progress"*)
       cat <<JSON

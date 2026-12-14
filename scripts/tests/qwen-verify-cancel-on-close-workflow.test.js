@@ -61,9 +61,7 @@ describe('qwen-verify-cancel-on-close workflow', () => {
     expect(step.run).not.toContain('${{');
     expect(step.env.FINALIZE_IDS).toBe(fin.env.FINALIZE_IDS);
     expect(step.env.PR_NUMBER).toBe('${{ github.event.pull_request.number }}');
-    expect(step.env.PR_HEAD_REPO).toBe(
-      '${{ github.event.pull_request.head.repo.full_name }}',
-    );
+    expect(step.env.PR_HEAD_REPO).toBeUndefined();
     expect(step.env.PR_HEAD_BRANCH).toBeUndefined();
     expect(step.env.PR_CLOSED_AT).toBe(
       '${{ github.event.pull_request.closed_at || github.event.pull_request.merged_at || github.event.pull_request.updated_at }}',
@@ -197,11 +195,13 @@ describe('qwen-verify-cancel-on-close workflow', () => {
       );
       expect(sameRepo.finalizeIds).toContain('1006');
 
-      // Fork PR: skips pull_request_target run listing, still cancels 2001.
-      const forkPr = invoke({ PR_HEAD_REPO: 'external-user/qwen-code' });
-      expect(forkPr.runListCalled).toBe(false);
-      expect(forkPr.cancelledIds).toEqual(['2001']);
-      expect(forkPr.summary).toContain('cancelled 1 active verify run(s)');
+      // Fork PR: maintainer personal forks also run automatic verify on
+      // pull_request_target, so Source 1 still scans pinned runs for fork PRs
+      // and cancels both queued push runs and Source 2 comment runs.
+      const forkPr = invoke({ PR_HEAD_REPO: 'maintainer/qwen-code' }, 1);
+      expect(forkPr.runListCalled).toBe(true);
+      expect(forkPr.cancelledIds).toEqual(sameRepo.cancelledIds);
+      expect(forkPr.summary).toContain('cancelled 10 active verify run(s)');
 
       // Delayed close job arriving AFTER the PR was reopened / unreadable state /
       // unexpected non-enum HTTP-200 body (e.g. proxy HTML).
@@ -255,7 +255,7 @@ describe('qwen-verify-cancel-on-close workflow', () => {
       // yet do NOT falsely report "No active verify runs found" when running
       // marker comments exist under another author.
       const driftedBot = invoke({
-        PR_HEAD_REPO: 'external-user/qwen-code',
+        STUB_EMPTY_RUNS: '1',
         VERIFY_BOT_LOGIN: 'wrong-bot-name',
       });
       expect(driftedBot.cancelledIds).toEqual([]);
@@ -284,12 +284,12 @@ describe('qwen-verify-cancel-on-close workflow', () => {
       const listRunsBlip = invoke({ STUB_LIST_RUNS_BLIP_ONCE: '1' }, 1);
       expect(listRunsBlip.cancelledIds).toEqual(sameRepo.cancelledIds);
       const listCommentsBlip = invoke({
-        PR_HEAD_REPO: 'external-user/qwen-code',
+        STUB_EMPTY_RUNS: '1',
         STUB_LIST_COMMENTS_BLIP_ONCE: '1',
       });
       expect(listCommentsBlip.cancelledIds).toEqual(['2001']);
       const multiPageSource2 = invoke({
-        PR_HEAD_REPO: 'external-user/qwen-code',
+        STUB_EMPTY_RUNS: '1',
         STUB_MULTIPAGE_COMMENTS: '1',
       });
       expect(multiPageSource2.cancelledIds).toEqual(['2001']);
@@ -298,7 +298,7 @@ describe('qwen-verify-cancel-on-close workflow', () => {
       const inspectJobsBlip = invoke({ STUB_INSPECT_JOBS_BLIP_ONCE: '1' }, 1);
       expect(inspectJobsBlip.cancelledIds).toContain('1001');
       const stateRateLimited = invoke({
-        PR_HEAD_REPO: 'external-user/qwen-code',
+        STUB_EMPTY_RUNS: '1',
         STUB_STATE_RATE_LIMIT_ONCE: '1',
       });
       expect(stateRateLimited.cancelledIds).toEqual(['2001']);
