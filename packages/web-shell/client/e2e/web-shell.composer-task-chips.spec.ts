@@ -1003,6 +1003,8 @@ test('a multi-task chip opens keyboard choices and returns focus on Escape @smok
   await page.keyboard.press('Tab');
   await expect(list.getByTestId('composer-task-explain').first()).toBeFocused();
   await page.keyboard.press('Tab');
+  await expect(list.getByTestId('composer-task-stop').first()).toBeFocused();
+  await page.keyboard.press('Tab');
   await expect(second).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(
