@@ -85,8 +85,6 @@ import { getCronTaskDeliveries } from '@qwen-code/qwen-code-core/services/cronTa
 import { collectText } from '@qwen-code/qwen-code-core/services/visionBridge/image-part-utils.js';
 import { TEXT_ATTACHMENT_METADATA } from '@qwen-code/qwen-code-core/services/text-attachment-context.js';
 import {
-  buildSessionHistoryFromConversation,
-  cloneApiHistory,
   findApiHistoryPromptIndex,
   getApiHistoryPromptId,
   getLastApiHistoryPromptId,
@@ -119,7 +117,6 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   getStartupContextLength,
   isWrappedSystemReminderPart,
-  markCompressedHistory,
 } from '@qwen-code/qwen-code-core/core/environmentContext.js';
 import { mkdirSync, realpathSync, statSync } from 'node:fs';
 import lockfile from 'proper-lockfile';
@@ -640,6 +637,11 @@ import {
   toPermissionOptions,
 } from './permissionUtils.js';
 import { SessionPermissionQueue } from './session-permission-queue.js';
+import {
+  prepareRestoredApiHistory,
+  rehydrateSessionHistoryFromTranscript,
+  SessionHibernationController,
+} from './idle-session-hibernation.js';
 import {
   DaemonTodoStopGuard,
   type TodoStopGuardContinuation,
@@ -2628,6 +2630,7 @@ export class Session implements SessionContext {
    * is going to answer. Mirrors `promptQueue`, which is per session bridge-side.
    */
   private permissionQueue = new SessionPermissionQueue();
+  readonly hibernation: SessionHibernationController;
 
   constructor(
     id: string,
@@ -2721,6 +2724,21 @@ export class Session implements SessionContext {
     this.planEmitter = new PlanEmitter(this);
     this.historyReplayer = new HistoryReplayer(this);
     this.messageEmitter = new MessageEmitter(this, (u) => this.#deliver(u));
+    this.hibernation = new SessionHibernationController({
+      getSessionId: () => this.sessionId,
+      getConfig: () => this.config,
+      isDisposedOrClosing: () => this.disposed || this.closing,
+      isIdle: () => this.isIdle(),
+      hasScheduledOrBackgroundWork: () =>
+        SessionHibernationController.hasBlockingSessionWork(this),
+      hasPendingPermission: () => this.permissionQueue.hasPending(),
+      hasPendingDeletedMessages: () => Boolean(this.pendingDeletedApiPromptIds),
+      shouldHintAskUserQuestionRestore: () =>
+        this.shouldHintAskUserQuestionRestore(),
+      isWaitingForManagedConversationBinding: () =>
+        this.requiresManagedConversationBinding &&
+        !this.managedConversationBinding,
+    });
     this.unsubscribeHookBusChange = this.config.onMessageBusChange?.((bus) => {
       this.unsubscribeHookProgress?.();
       const listener = (message: HookProgress) => {
@@ -3077,6 +3095,7 @@ export class Session implements SessionContext {
     }
     const turn = this.goalQueue.shift();
     if (!turn) return;
+    await this.hibernation.ensureHydrated();
 
     this.goalProcessing = true;
     this.#activeWorkChanged();
@@ -4446,6 +4465,7 @@ export class Session implements SessionContext {
         'Live conversation is not active for this session.',
       );
     }
+    await this.hibernation.ensureHydrated();
     const recording = this.config.getChatRecordingService();
     if (!recording) {
       throw RequestError.internalError(
@@ -4931,6 +4951,7 @@ export class Session implements SessionContext {
 
   async assertCanStartTurn(): Promise<void> {
     this.assertHistoryContextAvailable();
+    await this.hibernation.ensureHydrated();
     if (this.cwdRestorePending) {
       throw new RequestError(-32602, 'Session working directory is restoring', {
         errorKind: 'session_busy',
@@ -5162,6 +5183,7 @@ export class Session implements SessionContext {
   }
 
   #activeWorkChanged(): void {
+    this.hibernation.touchActivity();
     this.onActiveWorkChanged?.();
   }
 
@@ -5442,6 +5464,7 @@ export class Session implements SessionContext {
     this.config.getChatRecordingService()?.setTitleRecordedCallback(undefined);
     this.config.getSessionService().setSessionPrBoundCallback(undefined);
     this.config.getSessionService().setSessionGoalChangedCallback(undefined);
+    this.hibernation.dispose();
     this.unsubscribeChatRecordingFailure?.();
     this.unsubscribeChatRecordingFailure = undefined;
     this.config.setSubSessionSpawner(undefined);
@@ -5713,21 +5736,16 @@ export class Session implements SessionContext {
 
   private async installDeletedMessageHistory(): Promise<void> {
     const removed = this.pendingDeletedApiPromptIds!;
-    const records = await this.config
-      .getChatRecordingService()!
-      .readActiveTranscriptChain();
-    const restored = buildSessionHistoryFromConversation({ messages: records });
     const current = this.captureHistorySnapshot();
     const prelude = current.slice(0, getStartupContextLength(current));
-    const llmClient = this.config.getLlmClient()!;
-    llmClient.setHistory([...prelude, ...restored.apiHistory]);
+    await rehydrateSessionHistoryFromTranscript(this.config, prelude);
     resetAcpToolRetryCounts(this);
-    llmClient.getChat().setCompletedToolCallIds(restored.completedToolCallIds);
     const fileHistory = this.config.getFileHistoryService();
     fileHistory.restoreFromSnapshots(
       removeFileHistorySnapshots(fileHistory.getSnapshots(), removed),
     );
     this.pendingDeletedApiPromptIds = undefined;
+    this.hibernation.markExternallyHydrated();
   }
 
   captureHistorySnapshot(): Content[] {
@@ -5769,30 +5787,12 @@ export class Session implements SessionContext {
       );
     }
 
-    const restored = cloneApiHistory(history);
-    history.forEach((content, index) => {
-      const { rewindId } = content as Content & { rewindId?: unknown };
-      if (rewindId === undefined) return;
-      const copy = restored[index] as
-        | (Content & { rewindId?: unknown })
-        | undefined;
-      if (!copy) return;
-      delete copy.rewindId;
-      markApiHistoryPrompt(copy, getApiHistoryPromptId(content) ?? rewindId);
-    });
-    // Hash `restored`, not `history`: the wire echo carries a string
-    // `rewindId` the captured boundary never had, and `restored` is the
-    // transport-stripped form that gets installed.
-    if (
-      this.historySnapshotBoundary?.hash ===
-      createHash('sha256').update(JSON.stringify(restored)).digest('hex')
-    ) {
-      markCompressedHistory(
-        restored,
-        this.historySnapshotBoundary.prefixLength,
-      );
-    }
+    const restored = prepareRestoredApiHistory(
+      history,
+      this.historySnapshotBoundary,
+    );
     this.config.getLlmClient()!.setHistory(restored);
+    this.hibernation.markExternallyHydrated();
     resetAcpToolRetryCounts(this);
     this.clearActiveTodoPlanRevision();
     // Restoring history discards the timeline the active-todo reminder
@@ -5991,6 +5991,7 @@ export class Session implements SessionContext {
     if (managedSessionBlock) {
       throw managedOutcomeUnknownError(managedSessionBlock);
     }
+    await this.hibernation.ensureHydrated();
     if (params._meta?.[DAEMON_CONTINUE_META_KEY] === true) {
       if (
         (await this.#isContinueBlocked(
@@ -6726,6 +6727,7 @@ export class Session implements SessionContext {
       void this.#startCronSchedulerInRuntime();
       resolveCompletion();
       this.pendingPromptCompletion = null;
+      this.hibernation.touchActivity();
       void this.#drainGoalQueue();
       await this.#consumeLiveEndInstruction();
     }
