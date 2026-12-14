@@ -28968,6 +28968,8 @@ export function App({
                             ? handleOpenLocalControlSettings
                             : undefined
                         }
+                        onOpenSession={handleOpenSessionFromOverview}
+                        currentSessionId={connection.sessionId ?? undefined}
                       />
                     ) : activePanel === 'extensions' ? (
                       <ExtensionsManagerPage
