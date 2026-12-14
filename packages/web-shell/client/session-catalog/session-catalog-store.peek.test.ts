@@ -97,3 +97,121 @@ describe('SessionCatalogStore.peekSessionSummary', () => {
     expect(peeked?.workspaceCwd).toBe('/ws-a');
   });
 });
+
+describe('SessionCatalogStore.peekWorkspaceSessions', () => {
+  const row = (
+    sessionId: string,
+    updatedAt = '2026-01-01T00:00:00.000Z',
+  ): DaemonSessionSummary => ({
+    sessionId,
+    workspaceCwd: '/ws',
+    displayName: sessionId,
+    updatedAt,
+  });
+
+  /**
+   * One client whose page depends on the query shape, so a second query for the
+   * same cwd genuinely commits a different page.
+   */
+  function storeWithPages() {
+    const client = {
+      listWorkspaceSessionsPage: vi.fn(
+        async (
+          _cwd: string,
+          options?: { pageSize?: number; archiveState?: string },
+        ) => ({
+          sessions:
+            options?.archiveState === 'archived'
+              ? [row('sess-old')]
+              : options?.pageSize === 1
+                ? [row('sess-open')]
+                : [row('sess-open'), row('sess-up')],
+          hasMore: false,
+          total: 2,
+        }),
+      ),
+    } as unknown as DaemonClient;
+    return { client, store: new SessionCatalogStore(client) };
+  }
+
+  const activePage: SessionCatalogQuery = {
+    routeKind: 'legacy',
+    workspaceCwd: '/ws',
+    options: { pageSize: 200, archiveState: 'active' },
+  };
+
+  it('keeps the listing page when an archived page commits later', async () => {
+    const { store } = storeWithPages();
+    await store.loadOnce(activePage, { fresh: true });
+    await store.loadOnce(
+      {
+        routeKind: 'legacy',
+        workspaceCwd: '/ws',
+        options: { pageSize: 200, archiveState: 'archived' },
+      },
+      { fresh: true },
+    );
+
+    expect(
+      store
+        .peekWorkspaceSessions('/ws', 'sess-open')
+        .map((session) => session.sessionId),
+    ).toEqual(['sess-open', 'sess-up']);
+  });
+
+  it('keeps the fuller listing when a pageSize:1 reuse lookup commits later', async () => {
+    const { store } = storeWithPages();
+    await store.loadOnce(activePage, { fresh: true });
+    await store.loadOnce(
+      {
+        routeKind: 'legacy',
+        workspaceCwd: '/ws',
+        options: { pageSize: 1, archiveState: 'active' },
+      },
+      { fresh: true },
+    );
+
+    expect(
+      store
+        .peekWorkspaceSessions('/ws', 'sess-open')
+        .map((session) => session.sessionId),
+    ).toEqual(['sess-open', 'sess-up']);
+  });
+
+  it('returns nothing when no cached page lists the session', async () => {
+    const { store } = storeWithPages();
+    await store.loadOnce(activePage, { fresh: true });
+
+    expect(store.peekWorkspaceSessions('/ws', 'not-on-any-page')).toEqual([]);
+  });
+
+  it('prefers the listing head over an equal-length cursored slice', async () => {
+    const client = {
+      listWorkspaceSessionsPage: vi.fn(
+        async (_cwd: string, options?: { cursor?: string }) => ({
+          sessions: options?.cursor
+            ? [row('sess-open'), row('sess-other')]
+            : [row('sess-open'), row('sess-up')],
+          hasMore: false,
+          total: 2,
+        }),
+      ),
+    } as unknown as DaemonClient;
+    const store = new SessionCatalogStore(client);
+    await store.loadOnce(activePage, { fresh: true });
+    await store.loadOnce(
+      {
+        routeKind: 'legacy',
+        workspaceCwd: '/ws',
+        options: { pageSize: 200, archiveState: 'active', cursor: 'next' },
+      },
+      { fresh: true },
+    );
+
+    expect(
+      store
+        .peekWorkspaceSessions('/ws', 'sess-open')
+        .map((session) => session.sessionId),
+    ).toEqual(['sess-open', 'sess-up']);
+  });
+});

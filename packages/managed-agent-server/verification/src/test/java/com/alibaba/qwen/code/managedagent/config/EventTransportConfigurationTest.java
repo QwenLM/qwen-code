@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.config;
 import com.alibaba.qwen.code.managedagent.adapters.event.LiteTopicEventTransport;
 import com.alibaba.qwen.code.managedagent.adapters.event.LiteTopicPublicEventTransport;
 import com.alibaba.qwen.code.managedagent.adapters.event.RocketMqEventClients;
+import com.alibaba.qwen.code.managedagent.adapters.event.WakeBootstrapLanes;
 import com.alibaba.qwen.code.managedagent.contracts.event.EventTransport;
 import com.alibaba.qwen.code.managedagent.contracts.event.JournalEventTransport;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
@@ -179,7 +180,10 @@ class EventTransportConfigurationTest {
         });
         verify(probe).subscribeLite("capability-probe");
         verify(probe).unsubscribeLite("capability-probe");
-        verify(bootstrap).subscribeLite("qwen-wake-bootstrap");
+        for (String shard : WakeBootstrapLanes.liteTopics("qwen-wake-bootstrap",
+                WakeBootstrapLanes.DEFAULT_SHARDS)) {
+            verify(bootstrap).subscribeLite(shard);
+        }
         verify(owner, never()).subscribeLite(anyString());
         verify(probeBuilder).setConsumerGroup(
                 "qwen-managed-journal-capability-probe");
@@ -244,7 +248,7 @@ class EventTransportConfigurationTest {
     @Test
     void anUnsubscribableBootstrapGroupFailsStartup() throws Exception {
         doThrow(new ClientException("subscription quota exceeded"))
-                .when(bootstrap).subscribeLite("qwen-wake-bootstrap");
+                .when(bootstrap).subscribeLite("qwen-wake-bootstrap-0");
 
         enabled().run(started -> assertThat(started).hasFailed()
                 .getFailure().hasStackTraceContaining(
@@ -324,7 +328,10 @@ class EventTransportConfigurationTest {
                 });
         verify(probe).subscribeLite("capability-probe");
         verify(probe).unsubscribeLite("capability-probe");
-        verify(bootstrap).subscribeLite("qwen-wake-bootstrap");
+        for (String shard : WakeBootstrapLanes.liteTopics("qwen-wake-bootstrap",
+                WakeBootstrapLanes.DEFAULT_SHARDS)) {
+            verify(bootstrap).subscribeLite(shard);
+        }
         verify(owner).close();
         verify(bootstrap).close();
         verify(producer).close();
@@ -413,7 +420,7 @@ class EventTransportConfigurationTest {
                 new UnauthorizedException(40100, "req-wake-acl", "denied"),
                 new LiteSubscriptionQuotaExceededException(42902, "req-wake-quota", "sub quota"))) {
             setUp();
-            doThrow(refusal).when(bootstrap).subscribeLite("qwen-wake-bootstrap");
+            doThrow(refusal).when(bootstrap).subscribeLite("qwen-wake-bootstrap-0");
             enabled().run(started -> assertThat(started).hasFailed()
                     .getFailure()
                     .hasStackTraceContaining("ACL credentials, quota and flow control")
@@ -424,7 +431,7 @@ class EventTransportConfigurationTest {
         }
         setUp();
         doThrow(new ProxyTimeoutException(50400, "req-wake-timeout", "proxy timeout"))
-                .when(bootstrap).subscribeLite("qwen-wake-bootstrap");
+                .when(bootstrap).subscribeLite("qwen-wake-bootstrap-0");
         enabled().run(started -> assertThat(started).hasFailed()
                 .getFailure()
                 .hasStackTraceContaining("disk space, message store and HA")
@@ -432,5 +439,42 @@ class EventTransportConfigurationTest {
                     String trace = org.assertj.core.util.Throwables.getStackTrace(failure);
                     assertThat(trace).doesNotContain("mqadmin updateSubGroup");
                 }));
+    }
+
+    @Test
+    void bindsWakeBootstrapShardsAndRejectsOutOfRangeValues() throws Exception {
+        enabled().withPropertyValues("qwen.managed-agent.event-transport.wake-bootstrap-shards=1")
+                .run(started -> assertThat(started).hasNotFailed());
+        verify(bootstrap).subscribeLite("qwen-wake-bootstrap");
+        verify(bootstrap, org.mockito.Mockito.times(1)).subscribeLite(anyString());
+
+        setUp();
+        when(producer.sendAsync(any())).thenReturn(CompletableFuture.completedFuture(null));
+        enabled().withPropertyValues("qwen.managed-agent.event-transport.wake-bootstrap-shards=4")
+                .run(started -> {
+                    assertThat(started).hasNotFailed();
+                    byte[] journalLine = ("{\"subtype\":\"managed_session_event_v1\",\"sessionId\":\"s1\","
+                            + "\"managedSession\":{\"v\":1,\"sequence\":1,\"eventId\":\"evt-shard\","
+                            + "\"sessionKey\":{\"tenantId\":\"t1\",\"workspaceId\":\"w1\",\"sessionId\":\"s1\"},"
+                            + "\"kind\":\"wake.requested\",\"occurredAt\":1760000000000,\"payload\":{}}}\n")
+                            .getBytes(StandardCharsets.UTF_8);
+                    started.getBean(LiteTopicEventTransport.class).publishCommitted(journalLine);
+                });
+        for (int shard = 0; shard < 4; shard++) {
+            verify(bootstrap).subscribeLite("qwen-wake-bootstrap-" + shard);
+        }
+        verify(bootstrap, org.mockito.Mockito.times(4)).subscribeLite(anyString());
+        ArgumentCaptor<Message> sent = ArgumentCaptor.forClass(Message.class);
+        verify(producer, org.mockito.Mockito.times(2)).sendAsync(sent.capture());
+        assertThat(sent.getAllValues().get(1).getLiteTopic())
+                .contains(WakeBootstrapLanes.liteTopicFor("qwen-wake-bootstrap", 4, "s1"));
+
+        for (String invalid : List.of("0", "-1", "257")) {
+            setUp();
+            enabled().withPropertyValues("qwen.managed-agent.event-transport.wake-bootstrap-shards=" + invalid)
+                    .run(started -> assertThat(started).hasFailed()
+                            .getFailure().hasStackTraceContaining("wake-bootstrap-shards"));
+            verify(provider, never()).newProducerBuilder();
+        }
     }
 }
