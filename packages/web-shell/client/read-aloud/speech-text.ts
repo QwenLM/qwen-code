@@ -23,21 +23,50 @@ function stripBlockquotePrefix(line: string): { text: string; depth: number } {
   return { text: i === 0 ? line : line.slice(i), depth };
 }
 
-function openingFence(line: string): { char: string; length: number } | null {
-  const stripped = line
-    .replace(/^[ \t]+/, '')
-    .replace(/^(?:[-*+]|\d{1,9}[.)])[ \t]+/, '');
+function leadingWhitespaceLength(line: string): number {
+  let i = 0;
+  while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
+  return i;
+}
+
+/** Splits a list marker (`- `, `* `, `1. `) off a line, keeping its column. */
+function stripListMarker(line: string): {
+  text: string;
+  indent: number;
+  hasMarker: boolean;
+} {
+  const indent = leadingWhitespaceLength(line);
+  const rest = line.slice(indent);
+  const marker = /^(?:[-*+]|\d{1,9}[.)])[ \t]+/.exec(rest);
+  if (!marker) return { text: line, indent, hasMarker: false };
+  return { text: rest.slice(marker[0].length), indent, hasMarker: true };
+}
+
+function openingFence(
+  line: string,
+): { char: string; length: number; listIndent?: number } | null {
+  const marker = stripListMarker(line);
+  const stripped = marker.hasMarker
+    ? marker.text
+    : marker.text.replace(/^[ \t]+/, '');
   const char = stripped[0];
   if (char !== '`' && char !== '~') return null;
   let length = 0;
   while (length < stripped.length && stripped[length] === char) length += 1;
   if (length < MIN_FENCE_LENGTH) return null;
   if (char === '`' && stripped.indexOf('`', length) >= 0) return null;
-  return { char, length };
+  return marker.hasMarker
+    ? { char, length, listIndent: marker.indent }
+    : { char, length };
 }
 
-function closingFenceLength(line: string, char: string): number {
-  const trimmed = line.trim();
+function closingFenceLength(
+  line: string,
+  char: string,
+  allowListMarker = false,
+): number {
+  const candidate = allowListMarker ? stripListMarker(line).text : line;
+  const trimmed = candidate.trim();
   for (let i = 0; i < trimmed.length; i += 1) {
     if (trimmed[i] !== char) return 0;
   }
@@ -52,7 +81,12 @@ function closingFenceLength(line: string, char: string): number {
  */
 function stripFencedCodeBlocks(text: string): string {
   const kept: string[] = [];
-  let openFence: { char: string; length: number; depth: number } | null = null;
+  let openFence: {
+    char: string;
+    length: number;
+    depth: number;
+    listIndent?: number;
+  } | null = null;
 
   for (const line of text.split('\n')) {
     const { text: unquoted, depth } = stripBlockquotePrefix(line);
@@ -60,14 +94,26 @@ function stripFencedCodeBlocks(text: string): string {
       if (depth < openFence.depth) {
         openFence = null;
       } else {
+        const listScoped = openFence.listIndent !== undefined;
         if (
           depth === openFence.depth &&
-          closingFenceLength(unquoted, openFence.char) >= openFence.length
+          closingFenceLength(unquoted, openFence.char, listScoped) >=
+            openFence.length
         ) {
           openFence = null;
           kept.push('');
+          continue;
         }
-        continue;
+        // CommonMark ends a list item's fence at the list-item boundary: a
+        // non-blank line back at (or above) the marker's indentation opens a
+        // block outside the item. Fall through so that line is kept.
+        const listEndsHere =
+          listScoped &&
+          depth === openFence.depth &&
+          unquoted.trim() !== '' &&
+          leadingWhitespaceLength(unquoted) <= openFence.listIndent!;
+        if (!listEndsHere) continue;
+        openFence = null;
       }
     }
     const fence = openingFence(unquoted);

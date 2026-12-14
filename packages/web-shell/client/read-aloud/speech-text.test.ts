@@ -175,6 +175,62 @@ describe('extractSpeechText', () => {
     );
   });
 
+  it('closes list-item fences that carry a list marker and ends an unclosed one at the item boundary', () => {
+    const markerCloser = [
+      'Intro.',
+      '',
+      '- ```js',
+      '  const x = 1;',
+      '- ```',
+      '',
+      'Outro.',
+    ].join('\n');
+    expect(extractSpeechText(markerCloser)).toBe('Intro.\n\nOutro.');
+
+    const orderedCloser = [
+      'Intro.',
+      '',
+      '1. ```js',
+      '  const x = 1;',
+      '1. ```',
+      '',
+      'Outro.',
+    ].join('\n');
+    expect(extractSpeechText(orderedCloser)).toBe('Intro.\n\nOutro.');
+
+    const starCloser = [
+      'Intro.',
+      '',
+      '* ```js',
+      '  x',
+      '* ```',
+      '',
+      'Outro.',
+    ].join('\n');
+    expect(extractSpeechText(starCloser)).toBe('Intro.\n\nOutro.');
+
+    const tildeCloser = [
+      'Intro.',
+      '',
+      '- ~~~js',
+      '  x',
+      '- ~~~',
+      '',
+      'Outro.',
+    ].join('\n');
+    expect(extractSpeechText(tildeCloser)).toBe('Intro.\n\nOutro.');
+
+    const unclosedListFence = [
+      'Intro.',
+      '',
+      '- ```js',
+      '  const x = 1;',
+      '',
+      'Outro.',
+    ].join('\n');
+    expect(extractSpeechText(unclosedListFence)).toBe('Intro.\n\nOutro.');
+  });
+
   it('preserves angle-bracket identifiers inside inline code while stripping raw HTML tags', () => {
     expect(extractSpeechText('Use `<Button>` and `</div>` tags here.')).toBe(
       'Use <Button> and </div> tags here.',
