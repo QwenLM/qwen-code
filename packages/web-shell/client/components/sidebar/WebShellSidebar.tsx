@@ -2753,6 +2753,13 @@ export function WebShellSidebar({
     pendingRecentCreation,
   ]);
   const [catalogChangeToken, setCatalogChangeToken] = useState(0);
+  const dirtyCatalogWorkspacesRef = useRef<Set<string>>(new Set());
+  const consumeLiveStateDirtyWorkspaces = useCallback(() => {
+    if (dirtyCatalogWorkspacesRef.current.size === 0) return undefined;
+    const dirty = new Set(dirtyCatalogWorkspacesRef.current);
+    dirtyCatalogWorkspacesRef.current.clear();
+    return dirty;
+  }, []);
   const liveStateGroupCatalogs = useWorkspaceSessionLiveState(
     workspace.client,
     {
@@ -2761,7 +2768,12 @@ export function WebShellSidebar({
       pollIntervalMs: workspace.capabilities?.sessionLiveStatePollIntervalMs,
       workspaceCwds: liveStateWorkspaceCwds,
       groupWorkspaceCwds: liveStateGroupWorkspaceCwds,
-      onCatalogVersionChange: () => setCatalogChangeToken((count) => count + 1),
+      onCatalogVersionChange: (workspaceCwd) => {
+        if (workspaceCwd) {
+          dirtyCatalogWorkspacesRef.current.add(workspaceCwd);
+        }
+        setCatalogChangeToken((count) => count + 1);
+      },
     },
   );
   const primaryLiveStateGroupCatalog = primaryWorkspaceCwd
@@ -7042,15 +7054,6 @@ export function WebShellSidebar({
         hasGoalMarker && session.goal ? (
           <SessionGoalMarker goal={session.goal} />
         ) : null;
-      // The badge is a click target of its own right before the meta slot, so
-      // its row keeps the slot at the hover actions' width instead of growing
-      // it on hover — growing slid `#N` left and put Pin where it had been.
-      // The stack marker sits in the same position, so it reserves too.
-      const reserveActionsWidth =
-        hasPrBadge ||
-        hasGoalMarker ||
-        Boolean(stackInfo) ||
-        Boolean(tree && tree.childCount > 0);
       const resolvedCwd =
         nonEmptyCwd(getSessionWorkspaceCwd(session)) ?? session.workspaceCwd;
       const detailsReadOnly =
@@ -7433,6 +7436,17 @@ export function WebShellSidebar({
               branch: session.branch?.name,
             }
           : undefined;
+      // Interactive controls and structural pills right before the meta slot
+      // need the slot held at the hover actions' width at rest so hover reveal
+      // never slides them under the pointer. In detailed rows PR, goal, and
+      // stack badges move to the second line, leaving only the tree toggle
+      // adjacent to the slot.
+      const reserveActionsWidth = details
+        ? Boolean(tree && tree.childCount > 0)
+        : hasPrBadge ||
+          hasGoalMarker ||
+          Boolean(stackInfo) ||
+          Boolean(tree && tree.childCount > 0);
       const isMobileTwoLineRow =
         useActionSheet &&
         hasMobileSecondaryMeta({
@@ -8170,6 +8184,7 @@ export function WebShellSidebar({
           workspaceSessionsReloadToken
         }
         liveStateChangeToken={catalogChangeToken}
+        consumeLiveStateDirtyWorkspaces={consumeLiveStateDirtyWorkspaces}
         renderSession={(entry, ambiguousId) => {
           if (entry.workspaceCwd === undefined) {
             return adapter

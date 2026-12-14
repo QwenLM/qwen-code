@@ -17,6 +17,10 @@ import {
   validateTranscriptRecord,
 } from '../utils/transcript-records.js';
 import { readSessionTitleInfoFromFileSync } from '../utils/sessionStorageUtils.js';
+import {
+  readSessionAttributionSidecarAsync,
+  sessionAttributionSidecarPath,
+} from './session-attribution-sidecar.js';
 import { addDaemonRequestAttribute } from '../telemetry/daemon-tracing.js';
 import type { UiEvent } from '../telemetry/uiTelemetry.js';
 import type { HistoryGap } from '../utils/conversation-chain.js';
@@ -57,10 +61,12 @@ import { ResumeTokenCountsAccumulator } from './session-resume-token-counts.js';
 import { restoreSessionSources } from './session-sources.js';
 import { getLatestSessionPromptTurn } from './session-turn-state.js';
 import {
+  SESSION_SCAN_INACTIVITY_TIMEOUT_MS,
   createSessionScanInactivityWatchdog,
   isRustTranscriptIndexDisabled,
   resolveSessionScanner,
 } from './session-scanner.js';
+import { tryRunNativeSelectViaWorker } from './session-scanner-worker-ops.js';
 import { openRegularTranscriptFile } from './session-transcript-prefix-hash.js';
 import {
   readSegmentRecords,
@@ -272,6 +278,15 @@ let modeHookForTest:
   | ((event: NativeTranscriptSelectModeEvent) => void)
   | undefined;
 const failedBinaryPaths = new Set<string>();
+// `no_binary` is the expected permanent state on targets that ship ripgrep only
+// (darwin-x64/win32-x64) and for a retired helper; `unsupported_subcommand` is the
+// one-time retirement event, logged where the helper is retired. Neither is a
+// per-request fault, so they are excluded from the fallback warn to keep it a
+// usable signal.
+const PERMANENT_FALLBACK_REASONS = new Set([
+  'no_binary',
+  'unsupported_subcommand',
+]);
 
 export function setNativeTranscriptSelectSpawnForTest(
   fn: NativeTranscriptSelectSpawn | undefined,
@@ -472,6 +487,127 @@ function isValidSegmentEntryTuple(value: unknown): value is SegmentEntryTuple {
   );
 }
 
+// The helper's stdout is a trust boundary: bounds are checked here, before any
+// Buffer.allocUnsafe, and an empty segment list is rejected rather than letting
+// a selected UUID silently vanish from the projection. Every UUID the builders
+// dereference must have an entry in the map that builder actually reads. The
+// restore builder's map is runtimeSelected ∪ extraSegments (it preads
+// firstRecordUuid/goalUuids and reads runtimeSelected/artifactUuids/sourcesUuid
+// through it); role pointers and replay records are dispatched only from
+// runtimeSelected; goal-state records are collected only from the goalUuids
+// pre-read. The page builder reads solely from `segments`. The guard is
+// deliberately stricter than the builder read set — hardening, not an exact
+// mirror — so a malformed or incomplete payload falls back to the legacy reader
+// instead of throwing, allocating, or silently dropping records.
+// validateSelectPageOk validates only `segments`, so the walker re-checks every
+// tuple's shape itself: a page payload may carry extraSegments/runtimeSelected
+// that validation never inspected.
+function segmentsWithinBounds(
+  raw: object,
+  snapshotSize: number,
+  maxLineBytes: number,
+  atRecordId?: string,
+): boolean {
+  const fields = raw as Record<string, unknown>;
+  const entryUuids = new Set<string>();
+  const runtimeUuids = new Set<string>();
+  const pageSegmentUuids = new Set<string>();
+  for (const key of ['runtimeSelected', 'extraSegments', 'segments']) {
+    const list = fields[key];
+    if (!Array.isArray(list)) continue;
+    for (const entry of list) {
+      if (!Array.isArray(entry) || entry.length < 2) return false;
+      const uuid = entry[0];
+      if (typeof uuid === 'string') {
+        // The restore builder never reads `segments`; keep it out of the
+        // restore union so a goal UUID carried only there is rejected.
+        if (key === 'segments') {
+          pageSegmentUuids.add(uuid);
+        } else {
+          entryUuids.add(uuid);
+          if (key === 'runtimeSelected') runtimeUuids.add(uuid);
+        }
+      }
+      const segments = entry[entry.length - 1];
+      if (!Array.isArray(segments) || segments.length === 0) return false;
+      const seenTuples = new Set<string>();
+      for (const segment of segments) {
+        if (!isValidSegmentTuple(segment)) return false;
+        const [offset, length] = segment;
+        // Duplicate tuples would drive one pread per copy of the same bytes.
+        const tupleKey = `${offset}:${length}`;
+        if (seenTuples.has(tupleKey)) return false;
+        seenTuples.add(tupleKey);
+        if (length === 0) return false;
+        if (length > maxLineBytes) return false;
+        if (offset > snapshotSize || length > snapshotSize - offset) {
+          return false;
+        }
+      }
+    }
+  }
+  const inSet =
+    (set: Set<string>) =>
+    (uuid: unknown): boolean =>
+      uuid === null || (typeof uuid === 'string' && set.has(uuid));
+  const hasEntry = inSet(entryUuids);
+  const hasRuntimeEntry = inSet(runtimeUuids);
+  const listEvery = (
+    list: unknown,
+    pred: (uuid: unknown) => boolean,
+  ): boolean => Array.isArray(list) && list.every(pred);
+  if (Array.isArray(fields['pageUuids'])) {
+    const pageUuids = fields['pageUuids'];
+    // A repeated UUID would be read and emitted twice; legacy never does that.
+    if (new Set(pageUuids).size !== pageUuids.length) return false;
+    const hasPageEntry = inSet(pageSegmentUuids);
+    if (!listEvery(pageUuids, hasPageEntry)) return false;
+    if (!hasPageEntry(fields['goalStateBeforeUuid'])) return false;
+    // The page builder dereferences the request anchor through the same map.
+    if (atRecordId !== undefined && !pageSegmentUuids.has(atRecordId)) {
+      return false;
+    }
+  }
+  if (Array.isArray(fields['runtimeSelected'])) {
+    const roles = isObjectRecord(fields['roles']) ? fields['roles'] : {};
+    // Dispatched only when read through runtimeSelected.
+    if (
+      ![
+        roles['tokenUuid'],
+        roles['attributionUuid'],
+        roles['parentSessionUuid'],
+        roles['sessionSourceUuid'],
+        roles['lastAssistantUuid'],
+      ].every(hasRuntimeEntry)
+    ) {
+      return false;
+    }
+    // Pread, or read through the restore union map via remainingUuids.
+    if (![fields['firstRecordUuid'], roles['sourcesUuid']].every(hasEntry)) {
+      return false;
+    }
+    for (const key of ['goalUuids', 'artifactUuids']) {
+      if (!listEvery(roles[key], hasEntry)) return false;
+    }
+    // Goal-state records come only from the goalUuids pre-read, so replay-goal
+    // references must be a subset of goalUuids, not merely present in the union.
+    const goalSet = inSet(
+      new Set<string>(
+        Array.isArray(roles['goalUuids'])
+          ? (roles['goalUuids'] as string[])
+          : [],
+      ),
+    );
+    if (!listEvery(roles['replayGoalUuids'], goalSet)) return false;
+    const replay = roles['replay'];
+    if (isObjectRecord(replay)) {
+      if (!listEvery(replay['uuids'], hasRuntimeEntry)) return false;
+      if (!goalSet(replay['goalStateBeforeUuid'])) return false;
+    }
+  }
+  return true;
+}
+
 function isValidRuntimeSelectedTuple(
   value: unknown,
 ): value is RuntimeSelectedTuple {
@@ -653,9 +789,20 @@ async function runNativeSelectCommand<TOk extends { status: 'ok' }>(
   try {
     const response = await spawnSelector<TOk>(args, signal);
     signal?.throwIfAborted();
+    if (
+      response.kind === 'fallback' &&
+      !PERMANENT_FALLBACK_REASONS.has(response.reason)
+    ) {
+      debugLogger.warn(
+        `native transcript select fell back to the legacy reader (${args[0]}): ${response.reason}`,
+      );
+    }
     return response;
-  } catch {
+  } catch (error) {
     signal?.throwIfAborted();
+    debugLogger.warn(
+      `native transcript select fell back to the legacy reader (${args[0]}): ${error}`,
+    );
     return { kind: 'fallback', reason: 'spawn_error' } as const;
   } finally {
     release();
@@ -677,6 +824,17 @@ async function spawnSelector<TOk>(
   const binaryPath = resolveSessionScanner();
   if (!binaryPath || failedBinaryPaths.has(binaryPath)) {
     return { kind: 'fallback', reason: 'no_binary' };
+  }
+  if (spawnImpl === spawn) {
+    const w = await tryRunNativeSelectViaWorker<RawSelectResponse<TOk>>({
+      binaryPath,
+      args,
+      maxOutputBytes: MAX_NATIVE_SELECT_STDOUT_BYTES,
+      timeoutMs: SESSION_SCAN_INACTIVITY_TIMEOUT_MS,
+      onUnsupportedBinary: (b) => failedBinaryPaths.add(b),
+      signal,
+    });
+    if (w) return w;
   }
 
   return new Promise((resolve, reject) => {
@@ -778,6 +936,12 @@ async function spawnSelector<TOk>(
       }
       if (code === 2) {
         // Usage error indicates a binary that does not recognize this subcommand.
+        // Log the retirement here; the failedBinaryPaths short-circuit above
+        // means this branch is reached once per binary, and later calls resolve
+        // to the permanent `no_binary` state the per-request warn skips.
+        debugLogger.warn(
+          `native transcript select retired the session-scan helper (${args[0]}): unsupported subcommand`,
+        );
         failedBinaryPaths.add(binaryPath);
         finish({ kind: 'fallback', reason: 'unsupported_subcommand' });
         return;
@@ -1227,7 +1391,10 @@ export async function tryReadRestoreProjectionWithRustSelect(
       raw.measuredBytes,
     );
   }
-  if (!validateSelectRestoreOk(raw)) {
+  if (
+    !validateSelectRestoreOk(raw) ||
+    !segmentsWithinBounds(raw, snapshotSize, maxLineBytes)
+  ) {
     modeHookForTest?.({
       op: 'restore',
       filePath,
@@ -1658,6 +1825,15 @@ export async function tryReadRestoreProjectionWithRustSelect(
     throw createSnapshotUnavailableError(sessionId);
   }
 
+  // Mirror the legacy precedence: a sidecar snapshot outranks any JSONL one,
+  // and the selector only ever sees the JSONL.
+  const sidecarAttribution = await readSessionAttributionSidecarAsync(
+    sessionAttributionSidecarPath(path.dirname(filePath), sessionId),
+  );
+  if (sidecarAttribution) {
+    runtime.attributionSnapshot = sidecarAttribution.snapshot;
+  }
+
   return {
     kind: 'ok',
     projection: {
@@ -1866,7 +2042,15 @@ export async function tryReadPageWithRustSelect(
     });
     throw createInvalidTurnAnchorError();
   }
-  if (!validateSelectPageOk(raw)) {
+  if (
+    !validateSelectPageOk(raw) ||
+    !segmentsWithinBounds(
+      raw,
+      snapshotSize,
+      maxLineBytes,
+      cursor ? undefined : atRecordId,
+    )
+  ) {
     modeHookForTest?.({
       op: 'page',
       filePath,

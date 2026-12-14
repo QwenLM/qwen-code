@@ -63,6 +63,11 @@ import {
 } from '@qwen-code/sdk/daemon';
 import { createAcceptedPermissionTracker } from './accepted-permissions.js';
 import {
+  prefetchHistoryPage,
+  readHistoryPage,
+  type TranscriptHistory,
+} from './transcript-history.js';
+import {
   AdapterSessionMismatch,
   requireWorkspaceSession,
 } from './session-adapter.js';
@@ -277,7 +282,10 @@ export interface DaemonTranscriptHistory {
   loading: boolean;
   capacityReached: boolean;
   paginationError: boolean;
-  loadMore(options?: { force?: boolean }): Promise<void>;
+  loadMore(options?: {
+    force?: boolean;
+    restorePosition?: boolean;
+  }): Promise<void>;
 }
 
 interface LiveJournalRepairEpisode {
@@ -1177,24 +1185,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   const sessionRecoveryGenerationRef = useRef(
     new WeakMap<DaemonSessionClient, number>(),
   );
-  const transcriptHistoryRef = useRef<{
-    sessionId?: string;
-    beforeRecordId?: string;
-    cursor?: string;
-    initialPage?: 'pending' | 'attempted';
-    hasMore: boolean;
-    persistedReachable?: boolean;
-    loading: boolean;
-    capacityReached: boolean;
-    paginationError: boolean;
-    /**
-     * Footprint of the last page rejected by admission. The eviction
-     * re-open of the capacity latch consults it so the affordance only
-     * reappears once enough capacity has been freed for that page to be
-     * admitted; undefined when the latch came from replay saturation.
-     */
-    rejectedPage?: { blocks: number; bytes: number };
-  }>({
+  const transcriptHistoryRef = useRef<TranscriptHistory>({
     hasMore: false,
     loading: false,
     capacityReached: false,
@@ -1329,6 +1320,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           // valid and must not be dropped.
           if (detail.evictedOldest !== false) {
             paginationGenerationRef.current += 1;
+            history.prefetched = undefined;
           }
           if (history.capacityReached) {
             // Eviction freed retention capacity, so the page rejected at the
@@ -3347,6 +3339,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             transcriptHistoryRef.current.beforeRecordId =
               firstPersistedRecordId;
             transcriptHistoryRef.current.cursor = undefined;
+            transcriptHistoryRef.current.prefetched = undefined;
           }
           if (needsStoreReset && !replayInjected) {
             // Reset needed but no replay data (e.g. fresh session) — reset
@@ -3832,6 +3825,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             sessionConfigGenerationRef.current,
             activeSession,
           );
+          const modelsAtLoadStart = connectionRef.current.models;
           const goalStateAtLoadStart =
             connectionRef.current.sessionId === activeSession.sessionId
               ? connectionRef.current.goalState
@@ -3988,6 +3982,9 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             ) {
               return current;
             }
+            // A picker refresh can replace the catalog while metadata loads.
+            const catalogCurrent =
+              configSnapshotCurrent && current.models === modelsAtLoadStart;
             const recoverySnapshotCurrent =
               context?.sessionId === activeSession.sessionId &&
               recoveryGeneration !== undefined &&
@@ -4033,11 +4030,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 supportedCommands !== undefined ? commands : current.commands,
               skills: supportedCommands !== undefined ? skills : current.skills,
               models:
-                configSnapshotCurrent &&
+                catalogCurrent &&
                 (sessionModels.length > 0 || hasContextModelCatalog)
                   ? sessionModels
                   : current.models,
-              currentModel: configSnapshotCurrent
+              currentModel: catalogCurrent
                 ? (sessionCurrentModel ?? current.currentModel)
                 : current.currentModel,
               currentMode: configSnapshotCurrent
@@ -4062,11 +4059,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               displayName:
                 getActiveSessionDisplayName(activeSession) ??
                 current.displayName,
-              contextWindow: configSnapshotCurrent
+              contextWindow: catalogCurrent
                 ? (sessionContextWindow ?? current.contextWindow)
                 : current.contextWindow,
               providers: activeWorkspaceScoped
-                ? configSnapshotCurrent
+                ? catalogCurrent
                   ? (providers ?? current.providers)
                   : current.providers
                 : undefined,
@@ -4244,6 +4241,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   sessionConfigGenerationRef.current,
                   activeSession,
                 );
+                const { models } = connectionRef.current;
                 void withActionTimeout(
                   activeSession.context(),
                   'Refresh session configuration timed out',
@@ -4254,7 +4252,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                       readCurrent() &&
                       current.sessionId === activeSession.sessionId
                         ? updated.sessionId === activeSession.sessionId
-                          ? applySessionConfigContext(current, updated)
+                          ? applySessionConfigContext(current, updated, models)
                           : { ...current, workflowModeStatus: 'unknown' }
                         : current,
                     );
@@ -6114,11 +6112,33 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   repairReloadRef.current = actions.reloadSession;
   refreshModelsRef.current = actions.refreshModels;
   useEffect(() => {
+    const session = sessionRef.current;
+    if (!session || session.sessionId !== connection.sessionId) {
+      transcriptHistoryRef.current.prefetched = undefined;
+      return;
+    }
+    if (connection.status !== 'connected' || !transcriptHistoryState.hasMore)
+      return;
+    prefetchHistoryPage(
+      session,
+      transcriptHistoryRef.current,
+      paginationGenerationRef.current,
+      historyPageSize,
+      subagentTranscriptMode,
+    );
+  }, [
+    connection.sessionId,
+    connection.status,
+    historyPageSize,
+    subagentTranscriptMode,
+    transcriptHistoryState,
+  ]);
+  useEffect(() => {
     if (promptStatus !== 'idle') return;
     queueMicrotask(() => tryLiveJournalRepairRef.current?.());
   }, [promptStatus]);
-  const loadMoreTranscript = useCallback(
-    async (options?: { force?: boolean }) => {
+  const loadMoreTranscript = useCallback<DaemonTranscriptHistory['loadMore']>(
+    async (options) => {
       const history = transcriptHistoryRef.current;
       const activeSession = sessionRef.current;
       if (
@@ -6162,20 +6182,14 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       const fetchPaginationGeneration = paginationGenerationRef.current;
       let terminalFailure = false;
       try {
-        const page = await activeSession.getTranscriptPage({
-          ...(subagentTranscriptModeRef.current === 'summary'
-            ? { compactedReplayMode: 'summary' as const }
-            : {}),
-          ...(history.cursor !== undefined
-            ? { cursor: history.cursor }
-            : history.beforeRecordId !== undefined
-              ? { beforeRecordId: history.beforeRecordId }
-              : history.initialPage
-                ? { direction: 'backward' as const }
-                : {}),
-          limit: historyPageSizeRef.current ?? 100,
-          clientId: activeSession.clientId,
-        });
+        const page = await readHistoryPage(
+          activeSession,
+          history,
+          fetchPaginationGeneration,
+          historyPageSizeRef.current,
+          subagentTranscriptModeRef.current,
+          options?.restorePosition,
+        );
         if (
           sessionRef.current !== activeSession ||
           transcriptHistoryRef.current !== history
