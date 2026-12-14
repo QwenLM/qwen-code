@@ -1,10 +1,13 @@
 package com.alibaba.qwen.code.runtimebroker.provisioning.ssh;
 
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.host.HostCommandRunner;
 import com.alibaba.qwen.code.runtimebroker.spi.SshRuntimeNode;
+import io.opentelemetry.api.trace.StatusCode;
+import io.opentelemetry.sdk.trace.data.SpanData;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -556,6 +559,62 @@ class SshConnectionManagerTest {
             assertEquals("ssh_runtime_directory_conflict", failure.getCode());
             assertFalse(failure.isRetryable());
             assertFalse(failure.getMessage().contains("secret"));
+        }
+    }
+
+    @Test
+    void resolveEndpointEmitsAdapterBoundarySpanForNewForwardReuseDirectAndConflict() {
+        SpanRecorder recorder = new SpanRecorder();
+        var forwardedLease = new RuntimeLease("runtime-1", URI.create("http://127.0.0.1:41234"), "token-1", "lease-1", 1);
+        var directLease = new RuntimeLease("runtime-2", URI.create("http://127.0.0.1:41235"), "token-2", "lease-2", 1);
+        var unknownLease = new RuntimeLease("runtime-3", URI.create("http://127.0.0.1:41236"), "token-3", "lease-3", 1);
+        try (var manager = manager(URI.create("http://127.0.0.1:8080"), (command, input, timeout) -> success())) {
+            manager.configureTracer(recorder.tracer);
+            manager.register(forwardedLease, NODE);
+            manager.registerDirect(directLease);
+
+            String parentSpanId = recorder.tracer.spanBuilder("managed_agent.runtime.worker_call").call(span -> {
+                manager.resolveEndpoint(forwardedLease);
+                manager.resolveEndpoint(forwardedLease);
+                manager.resolveEndpoint(directLease);
+                assertThrows(RuntimeBrokerException.class, () -> manager.resolveEndpoint(unknownLease));
+                return span.traceContext().orElseThrow().spanId();
+            });
+
+            List<SpanData> sshSpans = recorder.spans("managed_agent.runtime.ssh.resolve_endpoint");
+            assertEquals(4, sshSpans.size());
+            for (SpanData span : sshSpans) {
+                assertEquals(parentSpanId, span.getParentSpanId());
+                span.getAttributes().forEach((key, value) -> {
+                    assertFalse(String.valueOf(value).contains(NODE.sshHost()));
+                    assertFalse(String.valueOf(value).contains("127.0.0.1"));
+                    assertFalse(String.valueOf(value).contains("token-"));
+                });
+            }
+
+            SpanData firstForward = sshSpans.get(0);
+            assertEquals("forwarded", SpanRecorder.attribute(firstForward, "managed_agent.runtime.ssh.route_kind"));
+            assertEquals(Boolean.FALSE, SpanRecorder.booleanAttribute(firstForward, "managed_agent.runtime.ssh.forward_reused"));
+            assertTrue(SpanRecorder.longAttribute(firstForward, "managed_agent.runtime.ssh.connection_ms") >= 0L);
+            assertTrue(SpanRecorder.longAttribute(firstForward, "managed_agent.runtime.ssh.forward_ms") >= 0L);
+
+            SpanData reusedForward = sshSpans.get(1);
+            assertEquals("forwarded", SpanRecorder.attribute(reusedForward, "managed_agent.runtime.ssh.route_kind"));
+            assertEquals(Boolean.TRUE, SpanRecorder.booleanAttribute(reusedForward, "managed_agent.runtime.ssh.forward_reused"));
+            assertTrue(SpanRecorder.longAttribute(reusedForward, "managed_agent.runtime.ssh.connection_ms") >= 0L);
+            assertEquals(null, SpanRecorder.longAttribute(reusedForward, "managed_agent.runtime.ssh.forward_ms"));
+
+            SpanData direct = sshSpans.get(2);
+            assertEquals("direct", SpanRecorder.attribute(direct, "managed_agent.runtime.ssh.route_kind"));
+            assertEquals(null, SpanRecorder.booleanAttribute(direct, "managed_agent.runtime.ssh.forward_reused"));
+            assertEquals(null, SpanRecorder.longAttribute(direct, "managed_agent.runtime.ssh.connection_ms"));
+            assertEquals(null, SpanRecorder.longAttribute(direct, "managed_agent.runtime.ssh.forward_ms"));
+
+            SpanData conflict = sshSpans.get(3);
+            assertEquals(StatusCode.ERROR, conflict.getStatus().getStatusCode());
+            assertEquals("", conflict.getStatus().getDescription());
+            assertEquals("RuntimeBrokerException", SpanRecorder.attribute(conflict, "error.type"));
+            assertEquals(null, SpanRecorder.attribute(conflict, "managed_agent.runtime.ssh.route_kind"));
         }
     }
 
