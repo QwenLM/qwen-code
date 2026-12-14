@@ -1519,9 +1519,9 @@ function withPostToolBatchStop(
 interface CoreToolSchedulerOptions {
   /**
    * Awaited after a batch's calls settle and before their hook context is
-   * taken. The host can keep these results if cancellation ends the wait.
+   * taken, so a turn cancelled while the host reports the results drops it.
    */
-  beforeHookContexts?: (calls: readonly CompletedToolCall[]) => Promise<void>;
+  beforeHookContexts?: () => Promise<void>;
   onManagedRuntimeOutcomeUnknown?: (
     error: ManagedRuntimeOutcomeUnknownError,
     callId: string,
@@ -1998,6 +1998,8 @@ export class CoreToolScheduler {
       this.schedulerOptions.isFinished?.() === true;
     const scheduler: CoreToolScheduler = new CoreToolScheduler({
       ...this.schedulerOptions,
+      // A Code Mode script gets its child results without waiting for the
+      // host. The parent batch waits before it takes their hook context.
       beforeHookContexts: undefined,
       isFinished,
       modToolCheck: undefined,
@@ -8758,6 +8760,19 @@ export class CoreToolScheduler {
             : { ...call, response: { ...call.response, hookStopReason } };
         });
 
+        const { beforeHookContexts } = this.schedulerOptions;
+        if (beforeHookContexts) await beforeHookContexts();
+        // After PostToolBatch so a batch stop cannot erase it, and before the
+        // final budget so the batch/send caps still bound it. A call whose
+        // turn is aborted before its result is recorded keeps its output but
+        // not the context.
+        const isAborted = (callId: string) =>
+          callSignals.get(callId)?.aborted === true;
+        const hookContexts = this.takeHookContexts(
+          completedCalls,
+          (callId) =>
+            preToolUseContextCallIds.has(callId) && !isAborted(callId),
+        );
         completedCalls = completedCalls.map((call) => {
           const provenance = provenanceByCall.get(call.request.callId);
           return provenance
@@ -8781,16 +8796,6 @@ export class CoreToolScheduler {
             : call;
         });
         const withoutHookContext = completedCalls;
-        const { beforeHookContexts } = this.schedulerOptions;
-        if (beforeHookContexts) await beforeHookContexts(withoutHookContext);
-        // Append after PostToolBatch so a batch stop cannot erase context.
-        const isAborted = (callId: string) =>
-          callSignals.get(callId)?.aborted === true;
-        const hookContexts = this.takeHookContexts(
-          withoutHookContext,
-          (callId) =>
-            preToolUseContextCallIds.has(callId) && !isAborted(callId),
-        );
 
         // Hooks may replace responses or append context, so enforce the same
         // final invariant again after PostToolBatch.
