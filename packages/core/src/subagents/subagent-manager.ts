@@ -1170,8 +1170,11 @@ export class SubagentManager {
       if (
         config.level === 'builtin' &&
         config.name === DEFAULT_BUILTIN_SUBAGENT_TYPE &&
-        !configuredToolConfig &&
-        promptConfig.initialMessages === undefined
+        !config.tools?.length &&
+        options?.toolConfigOverride === undefined &&
+        promptConfig.initialMessages === undefined &&
+        !toolConfig.disallowedTools?.includes(ToolNames.TOOL_SEARCH) &&
+        !toolConfig.disallowedTools?.includes(ToolNames.TOOL_CALL)
       ) {
         toolConfig.deferMcpTools = true;
       }

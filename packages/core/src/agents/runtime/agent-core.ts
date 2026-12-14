@@ -681,7 +681,8 @@ export class AgentCore {
       ? [[]]
       : await getInitialChatHistory(this.runtimeContext, undefined, {
           includeDeferredToolsReminder: this.toolConfig?.deferMcpTools
-            ? 'mcp'
+            ? ({ name, serverName }) =>
+                !!serverName && !this.isToolDisallowedByAgentConfig(name)
             : false,
           includeAvailableSkillsReminder: hasSkillTool,
         });

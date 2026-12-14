@@ -100,6 +100,44 @@ describe('general-purpose MCP declarations', () => {
     expect(history).not.toContain(`- "${ToolNames.NOTEBOOK_EDIT}"`);
   });
 
+  it('defers MCP schemas when a workflow adds a deny list', async () => {
+    const { names, history } = await launch({
+      ...worker,
+      disallowedTools: ['ExitPlanMode'],
+    });
+    expect(names).not.toContain(ToolNames.EXIT_PLAN_MODE);
+    expect(names).not.toContain(mcp.name);
+    expect(history).toContain(mcp.name);
+  });
+
+  it('keeps explicit wildcard definitions on full schemas', async () => {
+    const { names, history } = await launch({ ...worker, tools: ['*'] });
+    expect(names).toContain(mcp.name);
+    expect(history).not.toContain(mcp.name);
+  });
+
+  it.each([ToolNames.TOOL_SEARCH, ToolNames.TOOL_CALL])(
+    'keeps MCP schemas when the worker disallows %s',
+    async (excluded) => {
+      const { names, history } = await launch({
+        ...worker,
+        disallowedTools: [excluded],
+      });
+      expect(names).not.toContain(excluded);
+      expect(names).toContain(mcp.name);
+      expect(history).not.toContain(mcp.name);
+    },
+  );
+
+  it('leaves disallowed MCP servers out of declarations and reminders', async () => {
+    const { names, history } = await launch({
+      ...worker,
+      disallowedTools: ['mcp__fixture'],
+    });
+    expect(names).not.toContain(mcp.name);
+    expect(history).not.toContain(mcp.name);
+  });
+
   it('discovers and invokes a deferred MCP tool through the worker scheduler', async () => {
     callTool.mockClear();
     const { parent, core, chat, tools } = await launch(worker, {

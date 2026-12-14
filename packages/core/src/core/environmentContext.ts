@@ -578,13 +578,13 @@ function formatAgentAvailabilityLine(agent: AgentAvailabilityEntry): string {
 
 export function buildDeferredToolsReminder(
   toolRegistry: ToolRegistry,
-  mcpOnly = false,
+  includeTool?: (tool: DeferredToolSummary) => boolean,
 ): string | null {
   const deferredTools = toolRegistry
     .getDeferredToolSummary()
     .filter(
       (tool) =>
-        (!mcpOnly || tool.serverName) &&
+        (!includeTool || includeTool(tool)) &&
         !toolRegistry.isDeferredToolRevealed(tool.name),
     );
 
@@ -888,7 +888,9 @@ export async function buildStartupContextReminder(
 }
 
 export interface InitialChatHistoryOptions {
-  includeDeferredToolsReminder?: boolean | 'mcp';
+  includeDeferredToolsReminder?:
+    | boolean
+    | ((tool: DeferredToolSummary) => boolean);
   // Whether to include the session-start <available_skills> snapshot. Defaults
   // to true; subagents pass false (they often run with a restricted tool list
   // that excludes the Skill tool, so announcing skills they can't invoke wastes
@@ -974,7 +976,9 @@ export async function getInitialChatHistory(
       includeDeferredToolsReminder
         ? buildDeferredToolsReminder(
             toolRegistry,
-            includeDeferredToolsReminder === 'mcp',
+            includeDeferredToolsReminder === true
+              ? undefined
+              : includeDeferredToolsReminder,
           )
         : null,
     ),
