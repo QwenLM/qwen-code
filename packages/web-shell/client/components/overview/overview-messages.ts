@@ -86,6 +86,62 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
     `Failed to release ${plural(v?.['failed'], 'session')} (${v?.['details'] ?? ''})`,
   'sessionsOverview.ambiguousSessionUnavailable':
     'Unavailable while another workspace has a live session with the same ID.',
+  'sessionsOverview.fleet.providerFilterLabel': 'Filter by session source',
+  'sessionsOverview.fleet.provider.all': 'All',
+  'sessionsOverview.fleet.provider.local': 'Local',
+  'sessionsOverview.fleet.provider.managed': 'Managed',
+  'sessionsOverview.fleet.localSectionTitle': 'Local Daemon sessions',
+  'sessionsOverview.fleet.managedSectionTitle': 'Managed Agent sessions',
+  'sessionsOverview.fleet.providerBadge.local': 'Local',
+  'sessionsOverview.fleet.providerBadge.managed': 'Managed',
+  'sessionsOverview.fleet.pendingQueueTitle': (v) =>
+    `Managed approvals & questions (${v?.['count'] ?? 0})`,
+  'sessionsOverview.fleet.pendingApprovalBadge': 'Approval needed',
+  'sessionsOverview.fleet.pendingQuestionBadge': 'Question',
+  'sessionsOverview.fleet.childSessionBadge': 'Sub-task',
+  'sessionsOverview.fleet.respondAction': 'Respond',
+  'sessionsOverview.fleet.openAction': 'Open',
+  'sessionsOverview.fleet.noWorkspace': 'No managed workspace',
+  'sessionsOverview.fleet.worktreeLabel': 'Worktree',
+  'sessionsOverview.fleet.worktreeState.preparing': 'Preparing',
+  'sessionsOverview.fleet.worktreeState.failed': 'Failed',
+  'sessionsOverview.fleet.worktreeState.blocked': 'Blocked',
+  'sessionsOverview.fleet.worktreeState.removing': 'Removing',
+  'sessionsOverview.fleet.worktreeState.removed': 'Removed',
+  'sessionsOverview.fleet.sharedGitBadge': 'Shared local git (read-only)',
+  'sessionsOverview.fleet.sharedGitDirty': (v) =>
+    `${v?.['count'] ?? 0} uncommitted`,
+  'sessionsOverview.fleet.sharedGitAhead': (v) => `+${v?.['count'] ?? 0} ahead`,
+  'sessionsOverview.fleet.sharedGitBehind': (v) =>
+    `-${v?.['count'] ?? 0} behind`,
+  'sessionsOverview.fleet.readOnlyPrHint':
+    'Read-only PR matched from shared local branch',
+  'sessionsOverview.fleet.tasks.childAgents': (v) =>
+    plural(v?.['count'], 'sub-agent'),
+  'sessionsOverview.fleet.tasks.backgroundShells': (v) =>
+    plural(v?.['count'], 'shell'),
+  'sessionsOverview.fleet.tasks.monitors': (v) =>
+    plural(v?.['count'], 'monitor'),
+  'sessionsOverview.fleet.tasks.workflows': (v) =>
+    plural(v?.['count'], 'workflow'),
+  'sessionsOverview.fleet.tasks.other': (v) => plural(v?.['count'], 'task'),
+  'sessionsOverview.fleet.tasks.failed': (v) => `${v?.['count'] ?? 0} failed`,
+  'sessionsOverview.fleet.tasks.expand': (v) =>
+    `Show tasks (${v?.['count'] ?? 0})`,
+  'sessionsOverview.fleet.tasks.collapse': 'Hide tasks',
+  'sessionsOverview.fleet.tasks.stopRequested': 'Stopping',
+  'sessionsOverview.fleet.activity.runningTool': (v) =>
+    `Running: ${v?.['name'] ?? ''}`,
+  'sessionsOverview.fleet.loading': 'Loading Managed sessions…',
+  'sessionsOverview.fleet.empty': 'No active Managed sessions.',
+  'sessionsOverview.fleet.noMatches':
+    'No Managed sessions match the current filter.',
+  'sessionsOverview.fleet.loadFailed': 'Failed to load Managed sessions',
+  'sessionsOverview.fleet.retry': 'Retry',
+  'sessionsOverview.fleet.partialWarning': (v) =>
+    `Some Managed fleet signals are unavailable (${v?.['details'] ?? ''}).`,
+  'sessionsOverview.fleet.truncatedNotice': (v) =>
+    `Showing the first ${v?.['count'] ?? 0} active Managed sessions.`,
 };
 
 export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -160,6 +216,58 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
     `释放 ${v?.['failed'] ?? 0} 个会话失败（${v?.['details'] ?? ''}）`,
   'sessionsOverview.ambiguousSessionUnavailable':
     '其他工作区存在同 ID 的活跃会话，无法在总览中直接操作。',
+  'sessionsOverview.fleet.providerFilterLabel': '按会话来源筛选',
+  'sessionsOverview.fleet.provider.all': '全部',
+  'sessionsOverview.fleet.provider.local': '本地',
+  'sessionsOverview.fleet.provider.managed': '托管',
+  'sessionsOverview.fleet.localSectionTitle': '本地 Daemon 会话',
+  'sessionsOverview.fleet.managedSectionTitle': '托管 Agent 会话',
+  'sessionsOverview.fleet.providerBadge.local': '本地',
+  'sessionsOverview.fleet.providerBadge.managed': '托管',
+  'sessionsOverview.fleet.pendingQueueTitle': (v) =>
+    `托管待审批与提问（${v?.['count'] ?? 0}）`,
+  'sessionsOverview.fleet.pendingApprovalBadge': '需审批',
+  'sessionsOverview.fleet.pendingQuestionBadge': '需回答',
+  'sessionsOverview.fleet.childSessionBadge': '子任务',
+  'sessionsOverview.fleet.respondAction': '前往处理',
+  'sessionsOverview.fleet.openAction': '打开',
+  'sessionsOverview.fleet.noWorkspace': '未绑定托管工作区',
+  'sessionsOverview.fleet.worktreeLabel': '工作树',
+  'sessionsOverview.fleet.worktreeState.preparing': '准备中',
+  'sessionsOverview.fleet.worktreeState.failed': '失败',
+  'sessionsOverview.fleet.worktreeState.blocked': '受阻',
+  'sessionsOverview.fleet.worktreeState.removing': '清理中',
+  'sessionsOverview.fleet.worktreeState.removed': '已移除',
+  'sessionsOverview.fleet.sharedGitBadge': '共享本地 Git（只读）',
+  'sessionsOverview.fleet.sharedGitDirty': (v) =>
+    `${v?.['count'] ?? 0} 处未提交`,
+  'sessionsOverview.fleet.sharedGitAhead': (v) => `领先 ${v?.['count'] ?? 0}`,
+  'sessionsOverview.fleet.sharedGitBehind': (v) => `落后 ${v?.['count'] ?? 0}`,
+  'sessionsOverview.fleet.readOnlyPrHint': '复用共享本地分支的只读 PR 状态',
+  'sessionsOverview.fleet.tasks.childAgents': (v) =>
+    `${v?.['count'] ?? 0} 个子代理`,
+  'sessionsOverview.fleet.tasks.backgroundShells': (v) =>
+    `${v?.['count'] ?? 0} 个后台命令`,
+  'sessionsOverview.fleet.tasks.monitors': (v) => `${v?.['count'] ?? 0} 个监控`,
+  'sessionsOverview.fleet.tasks.workflows': (v) =>
+    `${v?.['count'] ?? 0} 个工作流`,
+  'sessionsOverview.fleet.tasks.other': (v) => `${v?.['count'] ?? 0} 个任务`,
+  'sessionsOverview.fleet.tasks.failed': (v) => `${v?.['count'] ?? 0} 个失败`,
+  'sessionsOverview.fleet.tasks.expand': (v) =>
+    `展开任务（${v?.['count'] ?? 0}）`,
+  'sessionsOverview.fleet.tasks.collapse': '收起任务',
+  'sessionsOverview.fleet.tasks.stopRequested': '停止中',
+  'sessionsOverview.fleet.activity.runningTool': (v) =>
+    `运行工具：${v?.['name'] ?? ''}`,
+  'sessionsOverview.fleet.loading': '正在加载托管会话…',
+  'sessionsOverview.fleet.empty': '暂无活跃的托管会话。',
+  'sessionsOverview.fleet.noMatches': '没有符合当前筛选条件的托管会话。',
+  'sessionsOverview.fleet.loadFailed': '加载托管会话失败',
+  'sessionsOverview.fleet.retry': '重试',
+  'sessionsOverview.fleet.partialWarning': (v) =>
+    `部分托管机群信号暂不可用（${v?.['details'] ?? ''}）。`,
+  'sessionsOverview.fleet.truncatedNotice': (v) =>
+    `仅展示前 ${v?.['count'] ?? 0} 个活跃托管会话（服务端仍有更多）。`,
 };
 
 export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
@@ -235,6 +343,58 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     `釋放 ${v?.['failed'] ?? 0} 個工作階段失敗（${v?.['details'] ?? ''}）`,
   'sessionsOverview.ambiguousSessionUnavailable':
     '其他工作區存在相同 ID 的作用中工作階段，無法於總覽直接操作。',
+  'sessionsOverview.fleet.providerFilterLabel': '依工作階段來源篩選',
+  'sessionsOverview.fleet.provider.all': '全部',
+  'sessionsOverview.fleet.provider.local': '本機',
+  'sessionsOverview.fleet.provider.managed': '託管',
+  'sessionsOverview.fleet.localSectionTitle': '本機 Daemon 工作階段',
+  'sessionsOverview.fleet.managedSectionTitle': '託管 Agent 工作階段',
+  'sessionsOverview.fleet.providerBadge.local': '本機',
+  'sessionsOverview.fleet.providerBadge.managed': '託管',
+  'sessionsOverview.fleet.pendingQueueTitle': (v) =>
+    `託管待審批與提問（${v?.['count'] ?? 0}）`,
+  'sessionsOverview.fleet.pendingApprovalBadge': '待審批',
+  'sessionsOverview.fleet.pendingQuestionBadge': '待回答',
+  'sessionsOverview.fleet.childSessionBadge': '子任務',
+  'sessionsOverview.fleet.respondAction': '前往處理',
+  'sessionsOverview.fleet.openAction': '開啟',
+  'sessionsOverview.fleet.noWorkspace': '未繫結託管工作區',
+  'sessionsOverview.fleet.worktreeLabel': '工作樹',
+  'sessionsOverview.fleet.worktreeState.preparing': '準備中',
+  'sessionsOverview.fleet.worktreeState.failed': '失敗',
+  'sessionsOverview.fleet.worktreeState.blocked': '受阻',
+  'sessionsOverview.fleet.worktreeState.removing': '清理中',
+  'sessionsOverview.fleet.worktreeState.removed': '已移除',
+  'sessionsOverview.fleet.sharedGitBadge': '共用本機 Git（唯讀）',
+  'sessionsOverview.fleet.sharedGitDirty': (v) =>
+    `${v?.['count'] ?? 0} 項未提交`,
+  'sessionsOverview.fleet.sharedGitAhead': (v) => `領先 ${v?.['count'] ?? 0}`,
+  'sessionsOverview.fleet.sharedGitBehind': (v) => `落後 ${v?.['count'] ?? 0}`,
+  'sessionsOverview.fleet.readOnlyPrHint': '重用共用本機分支的唯讀 PR 狀態',
+  'sessionsOverview.fleet.tasks.childAgents': (v) =>
+    `${v?.['count'] ?? 0} 個子代理`,
+  'sessionsOverview.fleet.tasks.backgroundShells': (v) =>
+    `${v?.['count'] ?? 0} 個背景命令`,
+  'sessionsOverview.fleet.tasks.monitors': (v) => `${v?.['count'] ?? 0} 個監控`,
+  'sessionsOverview.fleet.tasks.workflows': (v) =>
+    `${v?.['count'] ?? 0} 個工作流`,
+  'sessionsOverview.fleet.tasks.other': (v) => `${v?.['count'] ?? 0} 個任務`,
+  'sessionsOverview.fleet.tasks.failed': (v) => `${v?.['count'] ?? 0} 個失敗`,
+  'sessionsOverview.fleet.tasks.expand': (v) =>
+    `展開任務（${v?.['count'] ?? 0}）`,
+  'sessionsOverview.fleet.tasks.collapse': '收合任務',
+  'sessionsOverview.fleet.tasks.stopRequested': '停止中',
+  'sessionsOverview.fleet.activity.runningTool': (v) =>
+    `執行工具：${v?.['name'] ?? ''}`,
+  'sessionsOverview.fleet.loading': '正在載入託管工作階段…',
+  'sessionsOverview.fleet.empty': '目前沒有作用中的託管工作階段。',
+  'sessionsOverview.fleet.noMatches': '沒有符合目前篩選條件的託管工作階段。',
+  'sessionsOverview.fleet.loadFailed': '載入託管工作階段失敗',
+  'sessionsOverview.fleet.retry': '重試',
+  'sessionsOverview.fleet.partialWarning': (v) =>
+    `部分託管機群訊號暫時無法使用（${v?.['details'] ?? ''}）。`,
+  'sessionsOverview.fleet.truncatedNotice': (v) =>
+    `僅顯示前 ${v?.['count'] ?? 0} 個作用中託管工作階段（伺服器仍有更多）。`,
 };
 
 export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
@@ -312,6 +472,66 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
     `Не удалось освободить ${v?.['failed'] ?? 0} ${ruPlural(v?.['failed'], 'сессию', 'сессии', 'сессий')} (${v?.['details'] ?? ''})`,
   'sessionsOverview.ambiguousSessionUnavailable':
     'Недоступно, пока в другой рабочей области есть активная сессия с тем же ID.',
+  'sessionsOverview.fleet.providerFilterLabel': 'Фильтр по источнику сессий',
+  'sessionsOverview.fleet.provider.all': 'Все',
+  'sessionsOverview.fleet.provider.local': 'Локальные',
+  'sessionsOverview.fleet.provider.managed': 'Управляемые',
+  'sessionsOverview.fleet.localSectionTitle': 'Сессии локального демона',
+  'sessionsOverview.fleet.managedSectionTitle': 'Управляемые сессии агента',
+  'sessionsOverview.fleet.providerBadge.local': 'Локально',
+  'sessionsOverview.fleet.providerBadge.managed': 'Управляемо',
+  'sessionsOverview.fleet.pendingQueueTitle': (v) =>
+    `Управляемые запросы и одобрения (${v?.['count'] ?? 0})`,
+  'sessionsOverview.fleet.pendingApprovalBadge': 'Нужно одобрение',
+  'sessionsOverview.fleet.pendingQuestionBadge': 'Вопрос',
+  'sessionsOverview.fleet.childSessionBadge': 'Подзадача',
+  'sessionsOverview.fleet.respondAction': 'Ответить',
+  'sessionsOverview.fleet.openAction': 'Открыть',
+  'sessionsOverview.fleet.noWorkspace': 'Без управляемой области',
+  'sessionsOverview.fleet.worktreeLabel': 'Рабочее дерево',
+  'sessionsOverview.fleet.worktreeState.preparing': 'Подготовка',
+  'sessionsOverview.fleet.worktreeState.failed': 'Сбой',
+  'sessionsOverview.fleet.worktreeState.blocked': 'Заблокировано',
+  'sessionsOverview.fleet.worktreeState.removing': 'Удаление',
+  'sessionsOverview.fleet.worktreeState.removed': 'Удалено',
+  'sessionsOverview.fleet.sharedGitBadge':
+    'Общий локальный Git (только чтение)',
+  'sessionsOverview.fleet.sharedGitDirty': (v) =>
+    `незафиксир.: ${v?.['count'] ?? 0}`,
+  'sessionsOverview.fleet.sharedGitAhead': (v) =>
+    `впереди на ${v?.['count'] ?? 0}`,
+  'sessionsOverview.fleet.sharedGitBehind': (v) =>
+    `позади на ${v?.['count'] ?? 0}`,
+  'sessionsOverview.fleet.readOnlyPrHint':
+    'PR только для чтения по совпадению общей локальной ветки',
+  'sessionsOverview.fleet.tasks.childAgents': (v) =>
+    `${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'подагент', 'подагента', 'подагентов')}`,
+  'sessionsOverview.fleet.tasks.backgroundShells': (v) =>
+    `${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'фоновая команда', 'фоновые команды', 'фоновых команд')}`,
+  'sessionsOverview.fleet.tasks.monitors': (v) =>
+    `${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'монитор', 'монитора', 'мониторов')}`,
+  'sessionsOverview.fleet.tasks.workflows': (v) =>
+    `${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'процесс', 'процесса', 'процессов')}`,
+  'sessionsOverview.fleet.tasks.other': (v) =>
+    `${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'задача', 'задачи', 'задач')}`,
+  'sessionsOverview.fleet.tasks.failed': (v) => `ошибок: ${v?.['count'] ?? 0}`,
+  'sessionsOverview.fleet.tasks.expand': (v) =>
+    `Показать задачи (${v?.['count'] ?? 0})`,
+  'sessionsOverview.fleet.tasks.collapse': 'Скрыть задачи',
+  'sessionsOverview.fleet.tasks.stopRequested': 'Остановка',
+  'sessionsOverview.fleet.activity.runningTool': (v) =>
+    `Инструмент: ${v?.['name'] ?? ''}`,
+  'sessionsOverview.fleet.loading': 'Загрузка управляемых сессий…',
+  'sessionsOverview.fleet.empty': 'Нет активных управляемых сессий.',
+  'sessionsOverview.fleet.noMatches':
+    'Нет управляемых сессий, подходящих под фильтр.',
+  'sessionsOverview.fleet.loadFailed':
+    'Не удалось загрузить управляемые сессии',
+  'sessionsOverview.fleet.retry': 'Повторить',
+  'sessionsOverview.fleet.partialWarning': (v) =>
+    `Часть сигналов управляемого парка недоступна (${v?.['details'] ?? ''}).`,
+  'sessionsOverview.fleet.truncatedNotice': (v) =>
+    `Показаны первые ${v?.['count'] ?? 0} активных управляемых сессий.`,
 };
 
 export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
@@ -409,4 +629,61 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
     `فشل تحرير ${v?.['failed'] ?? 0} جلسات (${v?.['details'] ?? ''})`,
   'sessionsOverview.ambiguousSessionUnavailable':
     'غير متاح طالما توجد جلسة نشطة بالمعرّف نفسه في مساحة عمل أخرى.',
+  'sessionsOverview.fleet.providerFilterLabel': 'تصفية حسب مصدر الجلسة',
+  'sessionsOverview.fleet.provider.all': 'الكل',
+  'sessionsOverview.fleet.provider.local': 'محلي',
+  'sessionsOverview.fleet.provider.managed': 'مُدار',
+  'sessionsOverview.fleet.localSectionTitle': 'جلسات الخدمة المحلية',
+  'sessionsOverview.fleet.managedSectionTitle': 'جلسات الوكيل المُدار',
+  'sessionsOverview.fleet.providerBadge.local': 'محلي',
+  'sessionsOverview.fleet.providerBadge.managed': 'مُدار',
+  'sessionsOverview.fleet.pendingQueueTitle': (v) =>
+    `موافقات وأسئلة الجلسات المُدارة (${v?.['count'] ?? 0})`,
+  'sessionsOverview.fleet.pendingApprovalBadge': 'موافقة مطلوبة',
+  'sessionsOverview.fleet.pendingQuestionBadge': 'سؤال',
+  'sessionsOverview.fleet.childSessionBadge': 'مهمة فرعية',
+  'sessionsOverview.fleet.respondAction': 'الرد الآن',
+  'sessionsOverview.fleet.openAction': 'فتح',
+  'sessionsOverview.fleet.noWorkspace': 'بدون مساحة عمل مُدارة',
+  'sessionsOverview.fleet.worktreeLabel': 'شجرة العمل',
+  'sessionsOverview.fleet.worktreeState.preparing': 'جارٍ التحضير',
+  'sessionsOverview.fleet.worktreeState.failed': 'فشل',
+  'sessionsOverview.fleet.worktreeState.blocked': 'محظور',
+  'sessionsOverview.fleet.worktreeState.removing': 'جارٍ الإزالة',
+  'sessionsOverview.fleet.worktreeState.removed': 'تمت الإزالة',
+  'sessionsOverview.fleet.sharedGitBadge': 'Git محلي مشترك (للقراءة فقط)',
+  'sessionsOverview.fleet.sharedGitDirty': (v) =>
+    `${v?.['count'] ?? 0} غير مودَعة`,
+  'sessionsOverview.fleet.sharedGitAhead': (v) =>
+    `متقدم بـ ${v?.['count'] ?? 0}`,
+  'sessionsOverview.fleet.sharedGitBehind': (v) =>
+    `متأخر بـ ${v?.['count'] ?? 0}`,
+  'sessionsOverview.fleet.readOnlyPrHint':
+    'طلب سحب للقراءة فقط مطابق للفرع المحلي المشترك',
+  'sessionsOverview.fleet.tasks.childAgents': (v) =>
+    `${v?.['count'] ?? 0} وكلاء فرعيون`,
+  'sessionsOverview.fleet.tasks.backgroundShells': (v) =>
+    `${v?.['count'] ?? 0} أوامر خلفية`,
+  'sessionsOverview.fleet.tasks.monitors': (v) =>
+    `${v?.['count'] ?? 0} مراقبات`,
+  'sessionsOverview.fleet.tasks.workflows': (v) =>
+    `${v?.['count'] ?? 0} مسارات عمل`,
+  'sessionsOverview.fleet.tasks.other': (v) => `${v?.['count'] ?? 0} مهام`,
+  'sessionsOverview.fleet.tasks.failed': (v) => `${v?.['count'] ?? 0} فاشلة`,
+  'sessionsOverview.fleet.tasks.expand': (v) =>
+    `عرض المهام (${v?.['count'] ?? 0})`,
+  'sessionsOverview.fleet.tasks.collapse': 'إخفاء المهام',
+  'sessionsOverview.fleet.tasks.stopRequested': 'جارٍ الإيقاف',
+  'sessionsOverview.fleet.activity.runningTool': (v) =>
+    `أداة قيد التشغيل: ${v?.['name'] ?? ''}`,
+  'sessionsOverview.fleet.loading': 'جارٍ تحميل الجلسات المُدارة…',
+  'sessionsOverview.fleet.empty': 'لا توجد جلسات مُدارة نشطة.',
+  'sessionsOverview.fleet.noMatches':
+    'لا توجد جلسات مُدارة تطابق التصفية الحالية.',
+  'sessionsOverview.fleet.loadFailed': 'فشل تحميل الجلسات المُدارة',
+  'sessionsOverview.fleet.retry': 'إعادة المحاولة',
+  'sessionsOverview.fleet.partialWarning': (v) =>
+    `بعض إشارات الأسطول المُدار غير متاحة (${v?.['details'] ?? ''}).`,
+  'sessionsOverview.fleet.truncatedNotice': (v) =>
+    `عرض أول ${v?.['count'] ?? 0} جلسات مُدارة نشطة.`,
 };
