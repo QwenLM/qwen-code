@@ -105,6 +105,18 @@ Two properties of the shared contract are deliberate and bounded here:
   to `hooks.<Event>` does not resurrect the hook: the key stays listed.
 - `disableAllHooks?: boolean` — the existing top-level key.
 
+The write surface edits these lists by key; it does not re-address a key to the
+tier that owns it. Core's `HookRegistry` is the layer that decides reach: a
+workspace list applies only to `project` hooks, while the user/system list
+applies to every settings source. So a workspace-scope `disable` carrying a
+user-tier key persists that key and answers 200, but the hook keeps running and
+the read surface keeps reporting it enabled with no `disabledScopes` — the write
+reports what was stored and reloaded, not that a particular hook stopped. The
+dialog addresses each row by its owning scope (`project` → workspace, everything
+else → user), so it never produces that inert entry. `enable` is stricter
+because its failure mode is the opposite: it refuses a key another scope still
+holds, rather than reporting a re-enable that cannot take effect.
+
 ### Read-only static health
 
 ```ts

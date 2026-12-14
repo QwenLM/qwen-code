@@ -90,7 +90,14 @@ v1:<eventName>:<matcher || '*'>:<sha256(canonicalJson).slice(0, 16)>
   复活 hook：键仍在列表里。
 - `disableAllHooks?: boolean` —— 既有顶层键。
 
-### 只读静态健康
+写入面按键编辑这些列表，不会把键改投到真正持有它的层级。决定作用范围的是
+core 的 `HookRegistry`：workspace 列表只作用于 `project` hook，user/system
+列表作用于所有设置来源。因此 workspace 作用域的 `disable` 若带上 user 层的
+键，该键会被持久化并返回 200，但 hook 仍在运行，读面也仍报告它为已启用、
+没有 `disabledScopes`——写入返回的是「已存储并已重载」，不是「某个 hook 已
+停止」。界面按每行所属作用域寻址（`project` → workspace，其余 → user），
+因此不会产生这种空转条目。`enable` 更严格，因为它的失败方向相反：它会拒绝
+仍被其他作用域持有的键，而不是报告一个无法生效的启用。
 
 ```ts
 { status: 'ok' | 'warning' | 'broken';

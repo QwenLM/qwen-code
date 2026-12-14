@@ -756,6 +756,29 @@ describe('user-scope fan-out across runtimes', () => {
     expect(secondaryBridge.publishWorkspaceEvent).not.toHaveBeenCalled();
   });
 
+  it('stores a user-tier key written at workspace scope in the workspace file only', async () => {
+    // The write surface edits the named list by key; core's HookRegistry decides
+    // reach, and a workspace list only addresses project hooks. The entry is
+    // therefore inert for this user hook, and the read surface keeps reporting
+    // it enabled (pinned in workspace-hooks-status.test.ts). What the write must
+    // not do is spill the key into the file that DOES own the hook.
+    const userKey = computeHookKey('PreToolUse', undefined, {
+      type: 'command',
+      command: 'echo u',
+    });
+    const { app } = makeApp();
+    const res = await request(app)
+      .patch('/workspace/hooks/state')
+      .send({ scope: 'workspace', disable: [userKey] });
+    expect(res.status).toBe(200);
+    expect(
+      (readSettings(workspace)['hooks'] as Record<string, unknown>)['disabled'],
+    ).toEqual([userKey]);
+    expect(
+      (readUserSettings()['hooks'] as Record<string, unknown>)['disabled'],
+    ).toBeUndefined();
+  });
+
   it('accepts a secondary workspace X-Qwen-Client-Id on user-scope writes and rejects it on workspace writes', async () => {
     const { app, secondaryBridge } = makeApp({
       primaryClientIds: ['client-primary'],
