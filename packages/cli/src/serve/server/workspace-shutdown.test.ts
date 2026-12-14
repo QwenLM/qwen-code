@@ -169,6 +169,18 @@ describe('workspace shutdown retention drain helper', () => {
     // Negative cases: a plain flush error is not the teardown subclass, and an
     // unrelated aggregate matches neither predicate.
     expect(isWorktreeRetentionUncertainTeardownError(flushOnly)).toBe(false);
+    // Negatives at depth too: an inner recursion that matched the flush class
+    // would accept these, since every teardown error is also a flush error.
+    expect(
+      isWorktreeRetentionUncertainTeardownError(
+        new AggregateError([flushOnly]),
+      ),
+    ).toBe(false);
+    expect(
+      isWorktreeRetentionUncertainTeardownError(
+        new AggregateError([new AggregateError([flushOnly])]),
+      ),
+    ).toBe(false);
     expect(
       isWorktreeRetentionUncertainTeardownError(
         new AggregateError([new Error('ordinary')]),
