@@ -38,6 +38,7 @@ import {
   MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST,
 } from './managed-extension-profile.js';
 import {
+  requireWritableHostedMcpCommand,
   selectedMcpServers,
   type HostedMcpCommand,
 } from './hosted-mcp-settings.js';
@@ -495,6 +496,7 @@ export class HostedExtensionSession {
       await this.submit(replay.command);
       return;
     }
+    requireWritableHostedMcpCommand(command);
     const active = await this.active();
     if (!active || this.pending) throw new HostedExtensionRecoveryRequired();
     if (command.expectedRevision !== active.mcpRevision)
@@ -512,9 +514,10 @@ export class HostedExtensionSession {
       active.independentMcpSelections,
       command,
     );
+    const selected = servers.find((pin) => pin.serverId === command.serverId)!;
+    requireWritableHostedMcpCommand(command, selected);
     const broker = await this.runtime(command.operationId);
     const available = await broker.mcpDefinitions();
-    const selected = servers.find((pin) => pin.serverId === command.serverId)!;
     if (
       (selected.state === 'enabled' || command.action === 'edit') &&
       !available.some(

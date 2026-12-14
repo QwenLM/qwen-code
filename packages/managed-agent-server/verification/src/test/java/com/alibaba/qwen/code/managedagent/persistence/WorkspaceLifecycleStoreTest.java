@@ -342,25 +342,11 @@ class WorkspaceLifecycleStoreTest {
         var journal = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(fixture.jdbc);
         var writer = fixture.transactions.execute(ignored -> journal.acquireWriter("tenant", fixture.session,
                 "w".repeat(32), new ManagedSessionStoreModels.AcquireWriterRequest("workspace", "original", 60_000L)));
-        byte[] definition = "{\"toolProfile\":\"hosted-workspace-files/1\",\"hookCatalog\":{}}".getBytes(StandardCharsets.UTF_8);
-        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(definition));
-        var header = fixture.json.createObjectNode().put("subtype", "managed_session_header_v1");
-        header.putObject("managedSession").putObject("definitionRef").put("resourceId", "definition")
-                .put("kind", "managed-session-definition").put("schemaVersion", 1).put("byteLength", definition.length).put("digest", digest);
-        byte[] bytes = ("{\"subtype\":\"session_execution_engine\"}\n" + header + "\n").getBytes(StandardCharsets.UTF_8);
-        var commit = new ManagedSessionStoreModels.CommitTransactionRequest("workspace", "original", writer.writerGeneration(),
-                0, 0, "transaction", "session.create", "command", "a".repeat(64), 0, 0, 0, null, null, null, 0, null, 2,
-                Base64.getEncoder().encodeToString(bytes), HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)),
-                List.of(new ManagedSessionStoreModels.CommitResource("definition", "managed-session-definition", 1,
-                        definition.length, digest, Base64.getEncoder().encodeToString(definition))));
-        fixture.transactions.execute(ignored -> journal.commit("tenant", fixture.session, "w".repeat(32), commit));
+        var definitionRef = commitHookDefinition(fixture, writer.writerGeneration(), ManagedSessionStoreModels.MAX_SAFE_COUNTER);
         var operation = fixture.admit(kind);
         // D3: the files Session closes on v2, so the receipt carries protocol 2.
-        var receipt = fixture.json.createObjectNode().put("protocolVersion", 2).put("operationId", operation.operationId())
-                .put("kind", kind.name().toLowerCase(java.util.Locale.ROOT));
-        receipt.putObject("sessionKey").put("tenantId", "tenant").put("workspaceId", "workspace").put("sessionId", fixture.session);
-        receipt.set("definitionRef", header.path("managedSession").path("definitionRef"));
-        var effects = receipt.putArray("effects");
+        var receipt = emptyHookReceipt(fixture, operation, definitionRef);
+        assertMissingHookEffects(fixture, operation, receipt);
         for (String event : kind == OperationKind.CLOSE ? List.of("SessionEnd") : List.of("SessionEnd", "SessionDelete")) {
             // These bytes are JSON.stringify([event, operationId]) on the Harness wire.
             String id = "hook-plan-" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(
@@ -387,7 +373,7 @@ class WorkspaceLifecycleStoreTest {
                     + " session_id, domain, record_id, operation_id, revision, record_resource_id, task_kind, task_state, gmt_create, first_sequence)"
                     + " VALUES ('tenant', 'workspace', ?, 'hook_execution', ?, ?, 1, ?, 'hook', 'settled', 1, 1)",
                     fixture.session, id, "a".repeat(64), ref.path("resourceId").asText());
-            effects.addObject().put("event", event).set("recordRef", ref);
+            receipt.withArray("effects").addObject().put("event", event).set("recordRef", ref);
         }
         if (recover) {
             // recoverEffects synthesizes the receipt from the journal and
@@ -406,6 +392,84 @@ class WorkspaceLifecycleStoreTest {
                 new ManagedSessionStoreModels.SealWriterRequest("workspace", "original", writer.writerGeneration()),
                 WorkspaceLifecycleStore.authority(operation)));
         fixture.transactions.executeWithoutResult(ignored -> fixture.lifecycle.verifyCompletion(operation));
+    }
+
+    private JsonNode commitHookDefinition(Fixture fixture, long writerGeneration, long revision) throws Exception {
+        var stored = fixture.json.createObjectNode().put("toolProfile", "hosted-workspace-files/1");
+        stored.putObject("hookCatalog").put("catalogId", "catalog").put("catalogRevision", revision)
+                .put("definitionDigest", "b".repeat(64));
+        byte[] definition = fixture.json.writeValueAsBytes(stored);
+        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(definition));
+        var header = fixture.json.createObjectNode().put("subtype", "managed_session_header_v1");
+        header.putObject("managedSession").putObject("definitionRef").put("resourceId", "definition")
+                .put("kind", "managed-definition").put("schemaVersion", 1).put("byteLength", definition.length).put("digest", digest);
+        byte[] bytes = ("{\"subtype\":\"session_execution_engine\"}\n" + header + "\n").getBytes(StandardCharsets.UTF_8);
+        var commit = new ManagedSessionStoreModels.CommitTransactionRequest("workspace", "original", writerGeneration,
+                0, 0, "transaction", "session.create", "command", "a".repeat(64), 0, 0, 0, null, null, null, 0, null, 2,
+                Base64.getEncoder().encodeToString(bytes), HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)),
+                List.of(new ManagedSessionStoreModels.CommitResource("definition", "managed-definition", 1,
+                        definition.length, digest, Base64.getEncoder().encodeToString(definition))));
+        fixture.transactions.execute(ignored -> com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(fixture.jdbc).commit("tenant", fixture.session, "w".repeat(32), commit));
+        return header.path("managedSession").path("definitionRef");
+    }
+
+    @ParameterizedTest
+    @MethodSource("hookReceiptPaths")
+    void aLegacyPinWithoutARegistrationNeedsNoLifecycleHookEffects(OperationKind kind, boolean recover) throws Exception {
+        var fixture = fixture();
+        var journal = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(fixture.jdbc);
+        var writer = fixture.transactions.execute(ignored -> journal.acquireWriter("tenant", fixture.session,
+                "w".repeat(32), new ManagedSessionStoreModels.AcquireWriterRequest("workspace", "original", 60_000L)));
+        var definitionRef = commitHookDefinition(fixture, writer.writerGeneration(), 9_007_199_254_740_991L);
+        var operation = fixture.admit(kind);
+        var receipt = emptyHookReceipt(fixture, operation, definitionRef);
+        if (recover) {
+            receipt.put("storeSynthesized", true);
+            assertThat(fixture.transactions.<JsonNode>execute(ignored -> fixture.lifecycle.recoverEffects(operation))).isEqualTo(receipt);
+        } else {
+            fixture.transactions.executeWithoutResult(ignored -> fixture.lifecycle.saveEffects(operation, receipt));
+        }
+        fixture.transactions.executeWithoutResult(ignored -> journal.sealWriter("tenant", fixture.session, "w".repeat(32),
+                new ManagedSessionStoreModels.SealWriterRequest("workspace", "original", writer.writerGeneration()),
+                WorkspaceLifecycleStore.authority(operation)));
+        fixture.transactions.executeWithoutResult(ignored -> fixture.lifecycle.verifyCompletion(operation));
+    }
+
+    @Test
+    void anExistingRegistrationStillRequiresEffectsForALegacyPin() throws Exception {
+        var fixture = fixture();
+        var journal = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(fixture.jdbc);
+        var writer = fixture.transactions.execute(ignored -> journal.acquireWriter("tenant", fixture.session,
+                "w".repeat(32), new ManagedSessionStoreModels.AcquireWriterRequest("workspace", "original", 60_000L)));
+        var definitionRef = commitHookDefinition(fixture, writer.writerGeneration(), 9_007_199_254_740_991L);
+        var registration = com.alibaba.qwen.code.managedagent.ManagedHookRecordContractTest.fixtures()
+                .path("templates").path("hook_registration");
+        ManagedHookRecords.requireRegistration(registration);
+        var ref = fixture.resource("registration", "managed-hook-registration", registration);
+        fixture.jdbc.update("INSERT INTO ma_session_record (tenant_id, workspace_id, session_id, domain, record_id,"
+                        + " operation_id, revision, record_resource_id, gmt_create, first_sequence)"
+                        + " VALUES ('tenant', 'workspace', ?, 'hook_registration', ?, ?, 1, ?, 1, 1)",
+                fixture.session, registration.path("registrationId").asText(), "a".repeat(64), ref.path("resourceId").asText());
+        var operation = fixture.admit(OperationKind.DELETE);
+        var receipt = emptyHookReceipt(fixture, operation, definitionRef);
+        assertMissingHookEffects(fixture, operation, receipt);
+    }
+
+    private ObjectNode emptyHookReceipt(Fixture fixture, OperationRecord operation, JsonNode definitionRef) {
+        var receipt = fixture.json.createObjectNode().put("protocolVersion", operation.lifecycleProtocolVersion())
+                .put("operationId", operation.operationId()).put("kind", operation.kind().name().toLowerCase(java.util.Locale.ROOT));
+        receipt.putObject("sessionKey").put("tenantId", operation.tenantId()).put("workspaceId", "workspace")
+                .put("sessionId", fixture.session);
+        receipt.set("definitionRef", definitionRef);
+        receipt.putArray("effects");
+        return receipt;
+    }
+
+    private void assertMissingHookEffects(Fixture fixture, OperationRecord operation, JsonNode receipt) {
+        assertThat(fixture.transactions.<JsonNode>execute(ignored -> fixture.lifecycle.recoverEffects(operation))).isNull();
+        assertThatThrownBy(() -> fixture.transactions.executeWithoutResult(ignored -> fixture.lifecycle.saveEffects(operation, receipt)))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_lifecycle_hooks_unsettled"));
     }
 
     static Stream<Arguments> hookReceiptPaths() {

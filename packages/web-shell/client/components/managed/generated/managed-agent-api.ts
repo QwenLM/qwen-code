@@ -2922,6 +2922,7 @@ export interface components {
         };
         ManagedMcpServerPin: {
             serverId: string;
+            /** @description New commands must not exceed 9007199254740990. The previous ceiling of 9007199254740991 is accepted only when replaying the original, previously admitted command. */
             serverRevision: number;
             definitionDigest: string;
         };

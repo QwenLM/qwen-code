@@ -17721,7 +17721,7 @@
           "server_revision": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 9007199254740991
+            "maximum": 9007199254740990
           },
           "definition_digest": {
             "type": "string",
@@ -17742,7 +17742,7 @@
           "catalog_revision": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 9007199254740991
+            "maximum": 9007199254740990
           },
           "definition_digest": {
             "type": "string",
@@ -19082,7 +19082,8 @@
           "serverRevision": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 9007199254740991
+            "maximum": 9007199254740991,
+            "description": "New commands must not exceed 9007199254740990. The previous ceiling of 9007199254740991 is accepted only when replaying the original, previously admitted command."
           },
           "definitionDigest": {
             "type": "string",

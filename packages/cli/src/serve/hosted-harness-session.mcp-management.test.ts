@@ -24,7 +24,11 @@ import supertest from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
 import { LocalManagedSessionAuthority } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-authority.js';
 import type { openManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
-import { HostedMcpManager } from './hosted-mcp-settings.js';
+import {
+  commitHostedMcpSettings,
+  HostedMcpManager,
+  selectedMcpServers,
+} from './hosted-mcp-settings.js';
 import { oweHostedTurnCleanup } from './hosted-turn-cleanup.js';
 import { ManagedSessionAppendUnsettledError } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import { HostedMcpSession } from './hosted-mcp-session.js';
@@ -267,6 +271,122 @@ describe('Hosted Harness tool approvals', () => {
       .send(command);
     expect(foreign.status).toBe(404);
   });
+
+  it('replays an admitted legacy MCP pin but refuses a new or changed command', async () => {
+    const manage = vi
+      .spyOn(HostedMcpSession.prototype, 'manage')
+      .mockResolvedValue();
+    const { server, authorize } = await mcpApp();
+    const resident = (
+      wakeDeps.last as {
+        session: { managed: Awaited<ReturnType<typeof openManagedSession>> };
+      }
+    ).session;
+    const legacy = {
+      operationId: randomUUID(),
+      actorKey: 'c'.repeat(64),
+      action: 'add' as const,
+      serverId: 'old',
+      expectedRevision: 0,
+      server: {
+        serverId: 'old',
+        serverRevision: Number.MAX_SAFE_INTEGER,
+        definitionDigest: 'b'.repeat(64),
+      },
+    };
+    await commitHostedMcpSettings(
+      resident.managed,
+      legacy,
+      selectedMcpServers(
+        [
+          {
+            serverId: 'demo',
+            serverRevision: 1,
+            definitionDigest: 'a'.repeat(64),
+            state: 'enabled',
+          },
+        ],
+        legacy,
+      ),
+    );
+    const sequence = resident.managed.authority.committedSequence;
+    const route = `/session/${SESSION_ID}/mcp/management`;
+    const replay = await authorize(supertest(server).post(route)).send(legacy);
+    expect(replay.status).toBe(202);
+    expect(replay.body.operation.operationId).toBe(legacy.operationId);
+    expect(manage).toHaveBeenCalledOnce();
+    expect(resident.managed.authority.committedSequence).toBe(sequence);
+
+    const changed = await authorize(supertest(server).post(route)).send({
+      ...legacy,
+      server: { ...legacy.server, definitionDigest: 'd'.repeat(64) },
+    });
+    expect(changed.status).toBe(409);
+    expect(changed.body.code).toBe('hosted_mcp_configuration_conflict');
+
+    const fresh = await authorize(supertest(server).post(route)).send({
+      ...legacy,
+      operationId: randomUUID(),
+      expectedRevision: 1,
+    });
+    expect(fresh.status).toBe(400);
+    expect(fresh.body.code).toBe('invalid_mcp_command');
+    expect(resident.managed.authority.committedSequence).toBe(sequence);
+  });
+
+  it.each(['enable', 'reload', 'restart'] as const)(
+    'refuses a new %s for a legacy MCP pin but permits its removal',
+    async (action) => {
+      const pin = {
+        serverId: 'demo',
+        serverRevision: Number.MAX_SAFE_INTEGER,
+        definitionDigest: 'a'.repeat(64),
+      };
+      vi.spyOn(
+        HostedWorkspaceBroker.prototype,
+        'mcpDefinitions',
+      ).mockResolvedValue([{ ...pin, transport: 'stdio' }]);
+      const { server, authorize } = await mcpApp(
+        false,
+        ['demo'],
+        'hosted-workspace-mcp/1',
+        { mcpServers: [pin] },
+      );
+      const resident = (
+        wakeDeps.last as {
+          session: { managed: Awaited<ReturnType<typeof openManagedSession>> };
+        }
+      ).session;
+      const route = `/session/${SESSION_ID}/mcp/management`;
+      const command = {
+        operationId: randomUUID(),
+        actorKey: 'c'.repeat(64),
+        action,
+        serverId: pin.serverId,
+        expectedRevision: 0,
+      };
+      if (action === 'enable') {
+        await authorize(supertest(server).post(route))
+          .send({ ...command, operationId: randomUUID(), action: 'disable' })
+          .expect(202);
+        command.expectedRevision = 1;
+      }
+      const sequence = resident.managed.authority.committedSequence;
+      const refused = await authorize(supertest(server).post(route)).send(
+        command,
+      );
+      expect(refused.status).toBe(400);
+      expect(refused.body.code).toBe('invalid_mcp_command');
+      expect(resident.managed.authority.committedSequence).toBe(sequence);
+      const removed = await authorize(supertest(server).post(route)).send({
+        ...command,
+        operationId: randomUUID(),
+        action: 'remove',
+      });
+      expect(removed.status).toBe(202);
+      expect(removed.body.operation.state).toBe('settled');
+    },
+  );
 
   it('preserves an unknown MCP settings append as retryable instead of a definite conflict', async () => {
     const pin = {

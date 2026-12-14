@@ -49,6 +49,7 @@ import {
   parseHostedMcpServers,
 } from '../hosted-mcp-session.js';
 import {
+  HostedMcpInvalidCommandError,
   HostedMcpManager,
   parseHostedMcpCommand,
   readHostedMcpSettings,
@@ -219,7 +220,7 @@ export function createHostedExtensionsManager(
           legacy.at(-1)?.servers ??
           (baseMcp === undefined
             ? []
-            : parseHostedMcpServers(baseMcp).map((pin) => ({
+            : parseHostedMcpServers(baseMcp, true).map((pin) => ({
                 ...pin,
                 state: 'enabled' as const,
               }))),
@@ -227,7 +228,7 @@ export function createHostedExtensionsManager(
           session.hooks?.selectedPin ??
           (session.definition?.['hookCatalog'] === undefined
             ? null
-            : parseHostedHookPin(session.definition['hookCatalog'])),
+            : parseHostedHookPin(session.definition['hookCatalog'], true)),
       },
       {
         validate: (packages) => {
@@ -637,7 +638,7 @@ export function registerHostedConfigurationRoutes({
     const pins = session.definition?.['mcpServers'];
     return new HostedMcpManager(
       session.managed,
-      pins === undefined ? [] : parseHostedMcpServers(pins),
+      pins === undefined ? [] : parseHostedMcpServers(pins, true),
       { ...brokerOptions, lifecycleAuthority: () => session.lifecycle },
       session.mcp,
       () => session.hooks?.broker,
@@ -1012,7 +1013,9 @@ export function registerHostedConfigurationRoutes({
     let command;
     let manager: HostedMcpManager | undefined;
     try {
-      command = parseHostedMcpCommand(req.body);
+      // The managers check the durable command identity before admitting a
+      // legacy revision; a new command still uses the narrower write bound.
+      command = parseHostedMcpCommand(req.body, true);
       if (!session.extensions?.enabled) manager = mcpManager(session);
     } catch {
       return error(res, 400, 'invalid_mcp_command');
@@ -1036,7 +1039,9 @@ export function registerHostedConfigurationRoutes({
           .status(202)
           .json(await manager.snapshot(false, command.operationId));
       } catch (cause) {
-        if (
+        if (cause instanceof HostedMcpInvalidCommandError)
+          error(res, 400, 'invalid_mcp_command');
+        else if (
           cause instanceof HostedMcpConflictError ||
           cause instanceof ManagedSessionConflictError ||
           cause instanceof ManagedSessionCommitRejectedError

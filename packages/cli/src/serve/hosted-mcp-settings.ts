@@ -12,6 +12,7 @@ import {
   type ManagedSessionJsonValue,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import {
+  HOSTED_COUNTER_CEILING,
   parseHostedMcpServers,
   type HostedMcpServerPin,
 } from './hosted-mcp-definitions.js';
@@ -57,6 +58,22 @@ export interface HostedMcpCommandStatus {
   readonly revision: number;
   readonly state: 'pending' | 'settled' | 'failed' | 'recovery_required';
   readonly error?: { readonly code: string };
+}
+
+export class HostedMcpInvalidCommandError extends Error {
+  constructor() {
+    super('Invalid MCP command.');
+  }
+}
+
+export function requireWritableHostedMcpCommand(
+  command: HostedMcpCommand,
+  selection?: HostedMcpSelection,
+): void {
+  const pin =
+    command.server ?? (selection?.state === 'enabled' ? selection : undefined);
+  if (pin && pin.serverRevision > HOSTED_COUNTER_CEILING)
+    throw new HostedMcpInvalidCommandError();
 }
 
 export function selectedMcpServers(
@@ -134,7 +151,10 @@ function object(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-export function parseHostedMcpCommand(value: unknown): HostedMcpCommand {
+export function parseHostedMcpCommand(
+  value: unknown,
+  stored = false,
+): HostedMcpCommand {
   const command = object(value);
   const action = command['action'];
   const needsServer = action === 'add' || action === 'edit';
@@ -172,7 +192,7 @@ export function parseHostedMcpCommand(value: unknown): HostedMcpCommand {
   )
     throw new Error('Invalid MCP command.');
   const pin = needsServer
-    ? parseHostedMcpServers([command['server']])[0]
+    ? parseHostedMcpServers([command['server']], stored)[0]
     : undefined;
   if (pin && pin.serverId !== command['serverId'])
     throw new Error('MCP command server identity conflicts.');
@@ -231,7 +251,7 @@ export async function readHostedMcpSettings(
         .length > 32
     )
       throw new Error('Invalid MCP settings.');
-    const command = parseHostedMcpCommand(body['command']);
+    const command = parseHostedMcpCommand(body['command'], true);
     if (
       command.operationId !== body['operationId'] ||
       command.expectedRevision + 1 !== revision
@@ -241,7 +261,7 @@ export async function readHostedMcpSettings(
     const servers = body['servers'].map(
       (value: unknown): HostedMcpSelection => {
         const { state, ...pin } = object(value);
-        const [parsed] = parseHostedMcpServers([pin]);
+        const [parsed] = parseHostedMcpServers([pin], true);
         if (
           !['enabled', 'disabled', 'removed'].includes(String(state)) ||
           ids.has(parsed.serverId)
@@ -400,6 +420,7 @@ export class HostedMcpManager {
       await this.mcp.manage(replay);
       return;
     }
+    requireWritableHostedMcpCommand(command);
     const previous = this.history.at(-1);
     if (command.expectedRevision !== (previous?.revision ?? 0))
       throw new HostedMcpConflictError('MCP settings revision conflicts.');
@@ -418,9 +439,10 @@ export class HostedMcpManager {
         this.admission.map((pin) => ({ ...pin, state: 'enabled' as const })),
       command,
     );
+    const selected = servers.find((pin) => pin.serverId === command.serverId)!;
+    requireWritableHostedMcpCommand(command, selected);
     const { broker, originalOwner } = this.inventoryBroker();
     const available = await broker.mcpDefinitions(originalOwner);
-    const selected = servers.find((pin) => pin.serverId === command.serverId)!;
     if (
       (selected.state === 'enabled' || command.action === 'edit') &&
       !available.some(

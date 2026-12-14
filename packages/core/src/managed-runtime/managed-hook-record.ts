@@ -90,8 +90,12 @@ function ref(value: ManagedSessionJsonValue, label: string) {
   return Object.freeze(assertManagedSessionDurableRef(value, label));
 }
 
-function pinnedRun(value: unknown, effectId: string) {
-  const run = parseExtensionRun(value);
+function pinnedRun(
+  value: unknown,
+  effectId: string,
+  storedRegistration = false,
+) {
+  const run = parseExtensionRun(value, 'run', storedRegistration);
   if (
     run.definition === null ||
     run.effectId !== effectId ||
@@ -107,23 +111,23 @@ function pinnedRun(value: unknown, effectId: string) {
   return run;
 }
 
-export function parseHookRegistration(value: unknown): HookRegistration {
+export function parseHookRegistration(
+  value: unknown,
+  storedRegistration = false,
+): HookRegistration {
   const body = closed(value, REGISTRATION_KEYS);
   const registrationId = assertManagedSessionStableId(
     body.registrationId,
     'registrationId',
   );
   const catalogId = assertManagedSessionStableId(body.catalogId, 'catalogId');
-  const catalogRevision = assertManagedSessionSequence(
-    body.catalogRevision,
-    'catalogRevision',
-  );
   const catalogRef = ref(body.catalogRef, 'catalogRef');
-  const run = pinnedRun(body.run, registrationId);
+  const run = pinnedRun(body.run, registrationId, storedRegistration);
+  const catalogRevision = run.definition!.definitionRevision;
   if (
     catalogRevision < 1 ||
     run.definition!.definitionId !== catalogId ||
-    run.definition!.definitionRevision !== catalogRevision ||
+    body.catalogRevision !== catalogRevision ||
     run.execution !== null
   ) {
     fail(
@@ -202,8 +206,16 @@ function same(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
-export function isHookRegistrationStart(value: unknown): boolean {
-  return accepts(() => isExtensionRunStart(parseHookRegistration(value).run));
+export function isHookRegistrationStart(
+  value: unknown,
+  storedRegistration = false,
+): boolean {
+  return accepts(() =>
+    isExtensionRunStart(
+      parseHookRegistration(value, storedRegistration).run,
+      storedRegistration,
+    ),
+  );
 }
 
 export function isHookExecutionStart(value: unknown): boolean {
@@ -220,16 +232,17 @@ export function isHookExecutionStart(value: unknown): boolean {
 export function isHookRegistrationSuccessor(
   previous: unknown,
   next: unknown,
+  storedRegistration = false,
 ): boolean {
   return accepts(() => {
-    const before = parseHookRegistration(previous);
-    const after = parseHookRegistration(next);
+    const before = parseHookRegistration(previous, storedRegistration);
+    const after = parseHookRegistration(next, storedRegistration);
     return (
       !['settled', 'failed', 'cancelled'].includes(before.run.state) &&
       REGISTRATION_KEYS.filter((key) => key !== 'run').every((key) =>
         same(before[key], after[key]),
       ) &&
-      isExtensionRunSuccessor(before.run, after.run)
+      isExtensionRunSuccessor(before.run, after.run, storedRegistration)
     );
   });
 }

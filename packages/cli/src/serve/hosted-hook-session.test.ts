@@ -55,6 +55,7 @@ import {
 import * as stdio from '../utils/stdioHelpers.js';
 import { HttpHookRunner } from '@qwen-code/qwen-code-core/hooks/httpHookRunner.js';
 import { parseHookExecution } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-record.js';
+import { verifyLegacyHookRegistration } from './__tests__/legacy-hook-registration.js';
 import { ManagedHookActivationController } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js';
 import { isSlowTestHost } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
 
@@ -319,6 +320,34 @@ it.each([HookEventName.SessionEnd, HookEventName.SessionDelete])(
     expect(hooks.hasPendingOperations).toBe(false);
   },
 );
+
+it('recovers a stored hook pin at the legacy revision limit by registering a supported replacement', async () => {
+  const legacy = { ...pin, catalogRevision: Number.MAX_SAFE_INTEGER };
+  hooks = new HostedHookSession(options, session, legacy);
+  await expect(hooks.ensureReady()).rejects.toThrow(
+    'Configure a supported catalog pin.',
+  );
+  const registrations = () =>
+    session.authority.extensionRecordsInDomain('hook_registration');
+  expect(registrations()).toHaveLength(0);
+
+  await hooks.configure('replacement', pin, 0);
+  const reopened = new HostedHookSession(options, session, legacy);
+  await reopened.ensureReady();
+  expect(reopened.selectedPin).toEqual(pin);
+  expect(registrations()).toHaveLength(1);
+});
+
+it('adopts a settled legacy hook registration while fresh writes still reject its revision', async () => {
+  await verifyLegacyHookRegistration(
+    hooks,
+    session,
+    pin,
+    catalog,
+    options,
+    requests,
+  );
+});
 
 it('recognises every owner id its own builder produces (R1-6)', () => {
   // The producers and the predicate must agree: a renamed prefix or a

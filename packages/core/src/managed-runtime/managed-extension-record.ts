@@ -629,15 +629,16 @@ export function isOperationGrantSuccessor(
 export function parseDefinitionPin(
   value: unknown,
   label = 'definition',
+  storedHookRegistration = false,
 ): DefinitionPin {
   const pin = closed(value, PIN_KEYS, label);
   return Object.freeze({
     definitionId: id(pin.definitionId, `${label}.definitionId`),
-    definitionRevision: count(
-      pin.definitionRevision,
-      `${label}.definitionRevision`,
-      1,
-    ),
+    definitionRevision:
+      storedHookRegistration &&
+      pin.definitionRevision === Number.MAX_SAFE_INTEGER
+        ? Number.MAX_SAFE_INTEGER
+        : count(pin.definitionRevision, `${label}.definitionRevision`, 1),
     definitionDigest: assertManagedSessionDigest(
       pin.definitionDigest as ManagedSessionJsonValue,
       `${label}.definitionDigest`,
@@ -710,7 +711,11 @@ function assertReason(
  * the reason, the pinned definition, the stable identities and the Runtime
  * binding, together with the rules that tie them to each other.
  */
-export function parseExtensionRun(value: unknown, label = 'run'): ExtensionRun {
+export function parseExtensionRun(
+  value: unknown,
+  label = 'run',
+  storedHookRegistration = false,
+): ExtensionRun {
   const run = closed(value, RUN_KEYS, label);
   const optionalId = (field: (typeof RUN_KEYS)[number]) =>
     nullable(run[field], (each) => id(each, `${label}.${field}`));
@@ -718,7 +723,7 @@ export function parseExtensionRun(value: unknown, label = 'run'): ExtensionRun {
     state: oneOf(run.state, RUN_STATES, `${label}.state`),
     reason: parseReason(run.reason, `${label}.reason`),
     definition: nullable(run.definition, (pin) =>
-      parseDefinitionPin(pin, `${label}.definition`),
+      parseDefinitionPin(pin, `${label}.definition`, storedHookRegistration),
     ),
     executionCallId: optionalId('executionCallId'),
     effectId: optionalId('effectId'),
@@ -838,9 +843,14 @@ function setOnce(before: unknown, after: unknown): boolean {
 export function isExtensionRunSuccessor(
   previous: unknown,
   next: unknown,
+  storedHookRegistration = false,
 ): boolean {
-  const before = attempt(() => parseExtensionRun(previous));
-  const after = attempt(() => parseExtensionRun(next));
+  const before = attempt(() =>
+    parseExtensionRun(previous, 'run', storedHookRegistration),
+  );
+  const after = attempt(() =>
+    parseExtensionRun(next, 'run', storedHookRegistration),
+  );
   if (!before || !after || !advances('run', before.state, after.state)) {
     return false;
   }
@@ -900,8 +910,13 @@ export function isExtensionRunSuccessor(
  * execution beyond an intent and no delivery beyond a plan, so the first
  * revision of a record never skips a step the later ones take one at a time.
  */
-export function isExtensionRunStart(value: unknown): boolean {
-  const run = attempt(() => parseExtensionRun(value));
+export function isExtensionRunStart(
+  value: unknown,
+  storedHookRegistration = false,
+): boolean {
+  const run = attempt(() =>
+    parseExtensionRun(value, 'run', storedHookRegistration),
+  );
   return (
     run !== undefined &&
     (run.state === 'reserved' || run.state === 'admitted') &&

@@ -90,6 +90,16 @@ it.each([
     ...attempt,
     command: {
       ...attempt.command,
+      server: {
+        ...attempt.command.server,
+        serverRevision: Number.MAX_SAFE_INTEGER + 1,
+      },
+    },
+  },
+  {
+    ...attempt,
+    command: {
+      ...attempt.command,
       server: { ...attempt.command.server, definitionDigest: 'not-a-digest' },
     },
   },
@@ -120,3 +130,37 @@ it('rejects an invalid envelope or broken JSON without making a command', () => 
     expect(restoreManagedMcpCommand(target)).toBeUndefined();
   }
 });
+
+it('accepts a server revision at the current admission ceiling', () => {
+  const ceiling: ManagedMcpCommandAttempt = {
+    ...attempt,
+    command: {
+      ...attempt.command,
+      server: {
+        ...attempt.command.server,
+        serverRevision: Number.MAX_SAFE_INTEGER - 1,
+      },
+    },
+  };
+  saveManagedMcpCommand(target, ceiling);
+  expect(restoreManagedMcpCommand(target)).toEqual(ceiling);
+});
+
+it.each([false, true])(
+  'restores a legacy pending command with a known operation: %s',
+  (knownOperation) => {
+    const legacy: ManagedMcpCommandAttempt = {
+      ...attempt,
+      command: {
+        ...attempt.command,
+        server: {
+          ...attempt.command.server!,
+          serverRevision: Number.MAX_SAFE_INTEGER,
+        },
+      },
+    };
+    if (!knownOperation) delete legacy.operationId;
+    saveManagedMcpCommand(target, legacy);
+    expect(restoreManagedMcpCommand(target)).toEqual(legacy);
+  },
+);
