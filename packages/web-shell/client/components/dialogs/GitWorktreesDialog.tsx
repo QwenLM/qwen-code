@@ -28,6 +28,25 @@ import type {
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
+import { Checkbox } from '../ui/checkbox';
+import {
+  classifyWorktreeGovernance,
+  computeGovernanceCounts,
+  matchesGovernanceFilter,
+  type WorktreeGovernanceEntry,
+  type WorktreeGovernanceFilter,
+  type WorktreeStatusEntry,
+} from './worktree-cleanup/worktree-cleanup-model';
+import {
+  DEFAULT_CLEANUP_CONCURRENCY,
+  runBatchWorktreeCleanup,
+} from './worktree-cleanup/worktree-cleanup-runner';
+import { WorktreeCleanupBar } from './worktree-cleanup/WorktreeCleanupBar';
+import {
+  WorktreeCleanupWizard,
+  type WorktreeWizardState,
+} from './worktree-cleanup/WorktreeCleanupWizard';
+import cleanupStyles from './worktree-cleanup/WorktreeCleanup.module.css';
 import styles from './GitWorktreesDialog.module.css';
 
 const STATUS_CONCURRENCY = 3;
@@ -167,8 +186,12 @@ const WorktreeRow = memo(function WorktreeRow({
   worktree,
   status,
   sessions,
+  governance,
+  selected,
+  batchBusy,
   removal,
   busy,
+  onToggleSelect,
   onOpenSession,
   onRemove,
   onCancelRemove,
@@ -176,9 +199,13 @@ const WorktreeRow = memo(function WorktreeRow({
   worktree: DaemonGitWorktree;
   status: DaemonGitWorktreeStatus | null | undefined;
   sessions: DaemonSessionSummary[];
+  governance: WorktreeGovernanceEntry;
+  selected: boolean;
+  batchBusy: boolean;
   removal: RemoveState | null;
   /** A removal of THIS worktree is in flight, whichever row is confirming. */
   busy: boolean;
+  onToggleSelect: (path: string) => void;
   onOpenSession?: (sessionId: string) => void;
   onRemove: (path: string, force: boolean) => void;
   onCancelRemove: () => void;
@@ -350,11 +377,28 @@ const WorktreeRow = memo(function WorktreeRow({
     );
   }
 
+  const rowDisplayName = worktree.slug ?? baseName(worktree.path);
+  const blockTooltip = governance.blockReason
+    ? t(`worktreeOps.block.${governance.blockReason}`)
+    : undefined;
+
   return (
     <div className={styles.row} data-testid="git-worktree-row" ref={rowRef}>
       <div className={styles.rowMain}>
+        <span className={cleanupStyles.rowSelectCell} title={blockTooltip}>
+          <Checkbox
+            checked={governance.isSafeToClean && selected}
+            disabled={!governance.isSafeToClean || batchBusy}
+            aria-label={t('worktreeOps.select.rowLabel', {
+              name: rowDisplayName,
+            })}
+            onCheckedChange={() => {
+              if (governance.isSafeToClean) onToggleSelect(worktree.path);
+            }}
+          />
+        </span>
         <span className={styles.name} title={worktree.path}>
-          {worktree.slug ?? baseName(worktree.path)}
+          {rowDisplayName}
         </span>
         {worktree.isMain && (
           <span className={`${styles.badge} ${styles.badgeMain}`}>
@@ -380,6 +424,26 @@ const WorktreeRow = memo(function WorktreeRow({
             title={worktree.prunable || undefined}
           >
             {t('gitWorktrees.prunable')}
+          </span>
+        )}
+        {governance.terminalPrState === 'merged' && (
+          <span className={cleanupStyles.tagMerged}>
+            {t('worktreeOps.badge.mergedPr')}
+          </span>
+        )}
+        {governance.terminalPrState === 'closed' && (
+          <span className={cleanupStyles.tagClosed}>
+            {t('worktreeOps.badge.closedPr')}
+          </span>
+        )}
+        {governance.hasRunningSession && (
+          <span className={cleanupStyles.tagRunning}>
+            {t('worktreeOps.badge.runningSession')}
+          </span>
+        )}
+        {governance.isStale7d && (
+          <span className={cleanupStyles.tagStale}>
+            {t('worktreeOps.badge.stale7d')}
           </span>
         )}
         <span className={styles.branch}>
@@ -472,6 +536,13 @@ export function GitWorktreesContent({
     Record<string, DaemonGitWorktreeStatus | null>
   >({});
   const [filter, setFilter] = useState('');
+  const [governanceFilter, setGovernanceFilter] =
+    useState<WorktreeGovernanceFilter>('all');
+  const [selectedPaths, setSelectedPaths] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [wizard, setWizard] = useState<WorktreeWizardState>({ stage: 'idle' });
+  const batchAbortRef = useRef<AbortController | null>(null);
   const [removal, setRemoval] = useState<RemoveState | null>(null);
   // Outlives the row it is about: the removal succeeded, so the refresh that
   // follows drops that row, and a message rendered inside it would go with it.
@@ -517,7 +588,20 @@ export function GitWorktreesContent({
     // A confirmation is about a row of the previous repository, and it is
     // matched to rows by path — which another repository can spell the same.
     setRemoval(null);
+    batchAbortRef.current?.abort();
+    batchAbortRef.current = null;
+    setGovernanceFilter('all');
+    setSelectedPaths(new Set());
+    setWizard({ stage: 'idle' });
   }, [client, workspaceCwd]);
+
+  useEffect(
+    () => () => {
+      batchAbortRef.current?.abort();
+      batchAbortRef.current = null;
+    },
+    [],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -764,19 +848,6 @@ export function GitWorktreesContent({
     [client, workspaceCwd, removal, removing, t],
   );
 
-  const q = filter.trim().toLowerCase();
-  const visible = useMemo(
-    () =>
-      list?.worktrees.filter(
-        (w) =>
-          !gone.has(w.path) &&
-          (!q ||
-            w.path.toLowerCase().includes(q) ||
-            (w.branch ?? '').toLowerCase().includes(q) ||
-            (w.slug ?? '').toLowerCase().includes(q)),
-      ) ?? [],
-    [list, q, gone],
-  );
   // Joined once per session list rather than re-scanned inside every row on
   // every one of the N status arrivals.
   const sessionsByPath = useMemo(() => {
@@ -790,6 +861,211 @@ export function GitWorktreesContent({
     }
     return byPath;
   }, [sessions]);
+
+  const governanceEntries = useMemo(() => {
+    if (!list?.available) return [] as WorktreeGovernanceEntry[];
+    const nowMs = Date.now();
+    return list.worktrees
+      .filter((w) => !gone.has(w.path))
+      .map((worktree) => {
+        const raw = statuses[worktree.path];
+        const statusEntry: WorktreeStatusEntry =
+          raw === undefined
+            ? { kind: 'loading' }
+            : raw === null
+              ? { kind: 'error' }
+              : { kind: 'ready', data: raw };
+        return classifyWorktreeGovernance(
+          worktree,
+          statusEntry,
+          sessionsByPath.get(worktree.path) ?? NO_SESSIONS,
+          nowMs,
+        );
+      });
+  }, [list, gone, statuses, sessionsByPath]);
+
+  const entryByPath = useMemo(() => {
+    const map = new Map<string, WorktreeGovernanceEntry>();
+    for (const entry of governanceEntries) {
+      map.set(entry.worktree.path, entry);
+    }
+    return map;
+  }, [governanceEntries]);
+
+  const governanceCounts = useMemo(
+    () => computeGovernanceCounts(governanceEntries),
+    [governanceEntries],
+  );
+
+  const q = filter.trim().toLowerCase();
+  const visibleEntries = useMemo(
+    () =>
+      governanceEntries.filter(
+        (entry) =>
+          matchesGovernanceFilter(entry, governanceFilter) &&
+          (!q ||
+            entry.worktree.path.toLowerCase().includes(q) ||
+            (entry.worktree.branch ?? '').toLowerCase().includes(q) ||
+            (entry.worktree.slug ?? '').toLowerCase().includes(q)),
+      ),
+    [governanceEntries, governanceFilter, q],
+  );
+  const visible = useMemo(
+    () => visibleEntries.map((entry) => entry.worktree),
+    [visibleEntries],
+  );
+
+  const effectiveSelectedSafePaths = useMemo(() => {
+    const valid = new Set<string>();
+    for (const path of selectedPaths) {
+      const entry = entryByPath.get(path);
+      if (entry?.isSafeToClean) valid.add(path);
+    }
+    return valid;
+  }, [selectedPaths, entryByPath]);
+
+  const visibleSafeEntries = useMemo(
+    () => visibleEntries.filter((entry) => entry.isSafeToClean),
+    [visibleEntries],
+  );
+  const allVisibleSafeSelected =
+    visibleSafeEntries.length > 0 &&
+    visibleSafeEntries.every((entry) =>
+      effectiveSelectedSafePaths.has(entry.worktree.path),
+    );
+  const batchBusy = wizard.stage === 'running';
+
+  const toggleSelectPath = useCallback((path: string) => {
+    setSelectedPaths((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  }, []);
+
+  const selectAllVisibleSafe = useCallback(() => {
+    setSelectedPaths((prev) => {
+      const next = new Set(prev);
+      for (const entry of visibleSafeEntries) {
+        next.add(entry.worktree.path);
+      }
+      return next;
+    });
+  }, [visibleSafeEntries]);
+
+  const clearSelection = useCallback(() => {
+    setSelectedPaths(new Set());
+  }, []);
+
+  const openCleanupWizard = useCallback(() => {
+    if (batchBusy || removing.length > 0) return;
+    const targetPaths =
+      effectiveSelectedSafePaths.size > 0
+        ? [...effectiveSelectedSafePaths]
+        : visibleSafeEntries.map((entry) => entry.worktree.path);
+    if (targetPaths.length === 0) return;
+    confirmPathRef.current = null;
+    setRemoval(null);
+    setWizard({ stage: 'preview', targetPaths });
+  }, [
+    batchBusy,
+    removing.length,
+    effectiveSelectedSafePaths,
+    visibleSafeEntries,
+  ]);
+
+  const togglePreviewPath = useCallback((path: string) => {
+    setWizard((prev) => {
+      if (prev.stage !== 'preview') return prev;
+      const nextPaths = prev.targetPaths.filter((item) => item !== path);
+      return { stage: 'preview', targetPaths: nextPaths };
+    });
+    setSelectedPaths((prev) => {
+      if (!prev.has(path)) return prev;
+      const next = new Set(prev);
+      next.delete(path);
+      return next;
+    });
+  }, []);
+
+  const cancelPreview = useCallback(() => {
+    setWizard({ stage: 'idle' });
+  }, []);
+
+  const confirmBatchCleanup = useCallback(() => {
+    if (wizard.stage !== 'preview') return;
+    const targets = wizard.targetPaths
+      .map((path) => entryByPath.get(path))
+      .filter((entry): entry is WorktreeGovernanceEntry => entry !== undefined);
+    if (targets.length === 0) {
+      setWizard({ stage: 'idle' });
+      return;
+    }
+    const targetWorkspace = workspaceCwd;
+    const controller = new AbortController();
+    batchAbortRef.current = controller;
+    setWizard({
+      stage: 'running',
+      progress: {
+        total: targets.length,
+        completed: 0,
+        removed: 0,
+        skipped: 0,
+        refused: 0,
+      },
+      stopping: false,
+    });
+    const ws = client.workspaceByCwd(targetWorkspace);
+    void runBatchWorktreeCleanup(
+      targets,
+      (path, opts) => ws.workspaceGitRemoveWorktree(path, opts),
+      {
+        concurrency: DEFAULT_CLEANUP_CONCURRENCY,
+        signal: controller.signal,
+        onProgress: (progress) => {
+          if (shownWorkspaceRef.current !== targetWorkspace) return;
+          setWizard((prev) =>
+            prev.stage === 'running'
+              ? { stage: 'running', progress, stopping: prev.stopping }
+              : prev,
+          );
+        },
+      },
+    ).then((summary) => {
+      if (batchAbortRef.current === controller) {
+        batchAbortRef.current = null;
+      }
+      if (shownWorkspaceRef.current !== targetWorkspace) return;
+      if (summary.removed.length > 0) {
+        const removedSet = new Set(summary.removed.map((item) => item.path));
+        setGone((prev) => {
+          const next = new Set(prev);
+          for (const path of removedSet) next.add(path);
+          return next;
+        });
+        setSelectedPaths((prev) => {
+          const next = new Set(prev);
+          for (const path of removedSet) next.delete(path);
+          return next;
+        });
+      }
+      setWizard({ stage: 'summary', summary });
+      setGeneration((g) => g + 1);
+    });
+  }, [client, entryByPath, wizard, workspaceCwd]);
+
+  const stopBatchCleanup = useCallback(() => {
+    batchAbortRef.current?.abort();
+    setWizard((prev) =>
+      prev.stage === 'running' ? { ...prev, stopping: true } : prev,
+    );
+  }, []);
+
+  const dismissSummary = useCallback(() => {
+    setWizard({ stage: 'idle' });
+  }, []);
+
   const cancelRemove = useCallback(() => {
     confirmPathRef.current = null;
     setRemoval(null);
@@ -826,28 +1102,41 @@ export function GitWorktreesContent({
     body = (
       <div className={styles.placeholder}>{t('gitWorktrees.unavailable')}</div>
     );
-  } else if (visible.length === 0) {
+  } else if (visibleEntries.length === 0) {
     body = (
       <div className={styles.placeholder}>
-        {t(q ? 'gitWorktrees.noMatches' : 'gitWorktrees.empty')}
+        {t(
+          q
+            ? 'gitWorktrees.noMatches'
+            : governanceFilter !== 'all'
+              ? 'worktreeOps.filter.empty'
+              : 'gitWorktrees.empty',
+        )}
       </div>
     );
   } else {
     body = (
       <div className={styles.list}>
-        {visible.map((worktree) => (
-          <WorktreeRow
-            key={worktree.path}
-            worktree={worktree}
-            status={statuses[worktree.path]}
-            sessions={sessionsByPath.get(worktree.path) ?? NO_SESSIONS}
-            removal={removal?.path === worktree.path ? removal : null}
-            busy={removing.includes(worktree.path)}
-            onOpenSession={onOpenSession}
-            onRemove={remove}
-            onCancelRemove={cancelRemove}
-          />
-        ))}
+        {visibleEntries.map((entry) => {
+          const { worktree } = entry;
+          return (
+            <WorktreeRow
+              key={worktree.path}
+              worktree={worktree}
+              status={statuses[worktree.path]}
+              sessions={sessionsByPath.get(worktree.path) ?? NO_SESSIONS}
+              governance={entry}
+              selected={effectiveSelectedSafePaths.has(worktree.path)}
+              batchBusy={batchBusy}
+              removal={removal?.path === worktree.path ? removal : null}
+              busy={removing.includes(worktree.path) || batchBusy}
+              onToggleSelect={toggleSelectPath}
+              onOpenSession={onOpenSession}
+              onRemove={remove}
+              onCancelRemove={cancelRemove}
+            />
+          );
+        })}
       </div>
     );
   }
@@ -877,6 +1166,30 @@ export function GitWorktreesContent({
           </button>
         )}
       </div>
+      {list?.available && governanceEntries.length > 0 && (
+        <WorktreeCleanupBar
+          activeFilter={governanceFilter}
+          counts={governanceCounts}
+          selectedSafeCount={effectiveSelectedSafePaths.size}
+          visibleSafeCount={visibleSafeEntries.length}
+          allVisibleSafeSelected={allVisibleSafeSelected}
+          busy={batchBusy || removing.length > 0}
+          onFilterChange={setGovernanceFilter}
+          onSelectAllSafe={selectAllVisibleSafe}
+          onClearSelection={clearSelection}
+          onOpenWizard={openCleanupWizard}
+        />
+      )}
+      <WorktreeCleanupWizard
+        state={wizard}
+        entryByPath={entryByPath}
+        protectedCount={governanceCounts.all - governanceCounts.safe}
+        onTogglePreviewPath={togglePreviewPath}
+        onCancelPreview={cancelPreview}
+        onConfirmRun={confirmBatchCleanup}
+        onStopRun={stopBatchCleanup}
+        onDismissSummary={dismissSummary}
+      />
       {strandedRemoval !== null && (
         <div className={styles.notice} role="status">
           {t('gitWorktrees.refusedElsewhere', {
