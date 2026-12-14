@@ -3,6 +3,7 @@ import { useI18n } from '../../i18n';
 import { FileTypeIcon } from '../FileTypeIcon';
 import { Skeleton } from '../ui/skeleton';
 import { artifactDisplayName } from './artifactUtils';
+import { ArtifactIcon } from './ArtifactIcon';
 import type { WebShellSessionArtifact } from './session-artifact-contract';
 import styles from './ArtifactsListPanel.module.css';
 
@@ -68,6 +69,13 @@ export function ArtifactsListPanel({
         const clickable = resolvedMeta?.clickable !== false;
         const subtitle = resolvedMeta?.subtitle?.trim();
         const badge = resolvedMeta?.badge?.trim();
+        const iconKey = resolvedMeta?.iconKey?.trim();
+        // Mirrors `TurnOutputs`: an explicit host badge wins over the marker.
+        const trailingLabel =
+          badge ||
+          (artifact.role === 'reference'
+            ? t('turnOutputs.artifactReference')
+            : undefined);
         return (
           <li key={artifact.id}>
             <button
@@ -83,21 +91,29 @@ export function ArtifactsListPanel({
                 onOpenArtifact?.(artifact.id);
               }}
             >
-              <FileTypeIcon
-                name={artifact.workspacePath ?? artifact.title}
-                mimeType={artifact.mimeType}
-                size={16}
-                strokeWidth={1.7}
-                className={styles.fileIcon}
-                aria-hidden
-              />
+              {iconKey ? (
+                <ArtifactIcon
+                  artifact={artifact}
+                  iconKey={iconKey}
+                  className={styles.fileIcon}
+                />
+              ) : (
+                <FileTypeIcon
+                  name={artifact.workspacePath ?? artifact.title}
+                  mimeType={artifact.mimeType}
+                  size={16}
+                  strokeWidth={1.7}
+                  className={styles.fileIcon}
+                  aria-hidden
+                />
+              )}
               <span className={styles.artifactFileName}>{displayName}</span>
-              {badge ? (
+              {trailingLabel ? (
                 <span
                   data-testid="artifact-list-badge"
                   className="ml-auto shrink-0 text-[11px] opacity-70"
                 >
-                  {badge}
+                  {trailingLabel}
                 </span>
               ) : null}
             </button>

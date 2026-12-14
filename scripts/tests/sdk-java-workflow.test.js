@@ -7234,6 +7234,35 @@ describe('SDK Java contract re-check of open PRs', () => {
   });
 });
 
+it('runs both web upgrade suites on reference distribution PRs', () => {
+  const reference = parse(
+    readFileSync(
+      '.github/workflows/release-managed-agent-reference.yml',
+      'utf8',
+    ),
+  );
+  const paths = reference.on.pull_request.paths;
+  expect(paths).toContain('scripts/tests/managed-web-upgrade.test.mjs');
+  expect(paths).toContain(
+    'packages/web-shell/client/components/managed/ManagedUpgrade.tsx',
+  );
+  expect(paths).toContain('packages/managed-agent-server/**');
+  const step = reference.jobs.build.steps.find(
+    (s) => s.name === 'Test the packager and the upgrade command',
+  );
+  expect(step.if).toBeUndefined();
+  expect(step['continue-on-error']).toBeUndefined();
+  expect(step.run.split(' ')).toEqual([
+    'node',
+    '--test',
+    'scripts/tests/package-managed-agent-reference.test.mjs',
+    'scripts/tests/managed-agent-upgrade.test.mjs',
+    'scripts/tests/managed-web-upgrade.test.mjs',
+    'packages/managed-agent-server/distribution/bin/managed-upgrade-runner.test.mjs',
+    'scripts/tests/generate-managed-agent-configuration-reference.test.mjs',
+  ]);
+});
+
 // #13506: the pool-routed legs inherited only the bare ownership restore
 // while ci.yml grew the rest of its pre-checkout hygiene across
 // recorded incidents — the safe.directory trust after #12648 and the

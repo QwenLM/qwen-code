@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
 import { extractErrorDetail } from '../../utils/errorDetail';
 import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context.js';
 import type { ArtifactWorkspaceActions } from './artifact-workspace-target.js';
@@ -18,8 +17,11 @@ import {
 } from './artifactUtils';
 
 function canDownloadWorkspaceArtifact(
-  artifact: DaemonSessionArtifact,
-): artifact is DaemonSessionArtifact & { workspacePath: string } {
+  artifact: WebShellSessionArtifact,
+): artifact is WebShellSessionArtifact & { workspacePath: string } {
+  if (isArtifactContentReadBlocked(artifact)) {
+    return false;
+  }
   return (
     artifact.storage === 'workspace' &&
     (artifact.status === 'available' || artifact.status === 'changed') &&
@@ -77,14 +79,17 @@ export function useArtifactCardDownload({
     Boolean(sourceSessionId) &&
     Boolean(workspaceClient) &&
     typeof workspaceClient?.readSessionArtifactContent === 'function';
+  const canCustomDownload =
+    Boolean(onDownloadArtifact) &&
+    artifact.canReadContent === true &&
+    !isArtifactContentReadBlocked(artifact);
   const snapshotDownloadable =
+    !isArtifactContentReadBlocked(artifact) &&
     artifact.storage === 'published' &&
     artifact.status === 'available' &&
     isWebPreviewSnapshotArtifact(artifact) &&
     canReadSnapshot;
 
-  const canCustomDownload =
-    Boolean(onDownloadArtifact) && artifact.canReadContent === true;
   const downloadable =
     !isArtifactContentReadBlocked(artifact) &&
     (canCustomDownload ||

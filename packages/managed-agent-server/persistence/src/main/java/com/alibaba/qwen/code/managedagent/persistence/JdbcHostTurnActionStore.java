@@ -404,17 +404,21 @@ public class JdbcHostTurnActionStore implements HostTurnActionStore {
 
     private void verifySessionWriterFence(String tenantId, String workspaceId, String sessionId,
             String writerId, Long writerGeneration) {
-        record HeadRow(String state, String writerId, long writerGeneration, long leaseUntil) {
+        record HeadRow(String state, String writerId, long writerGeneration, Long leaseUntil,
+                Long bootEpoch, Long bootLeaseUntil) {
         }
         List<HeadRow> heads = jdbc.query(
-                "SELECT state, writer_id, writer_generation, writer_lease_until FROM ma_session_head"
+                "SELECT state, writer_id, writer_generation, writer_lease_until, writer_boot_epoch, "
+                        + HeadLiveness.bootLeaseColumn("ma_session_head") + " FROM ma_session_head"
                         + " WHERE tenant_id = ? AND session_id = ? AND head_kind = 'MANAGED_SESSION'"
                         + " AND (workspace_id IS NULL OR workspace_id = ?)",
                 (row, index) -> new HeadRow(
                         row.getString("state"),
                         row.getString("writer_id"),
                         row.getLong("writer_generation"),
-                        row.getLong("writer_lease_until")),
+                        row.getObject("writer_lease_until", Long.class),
+                        row.getObject("writer_boot_epoch", Long.class),
+                        row.getObject(HeadLiveness.BOOT_LEASE_UNTIL, Long.class)),
                 tenantId,
                 sessionId,
                 workspaceId);
@@ -424,7 +428,7 @@ public class JdbcHostTurnActionStore implements HostTurnActionStore {
                 || !"ACTIVE".equals(head.state())
                 || !writerId.equals(head.writerId())
                 || writerGeneration.longValue() != head.writerGeneration()
-                || head.leaseUntil() <= now) {
+                || !HeadLiveness.live(head.leaseUntil(), head.bootEpoch(), head.bootLeaseUntil(), now)) {
             throw new RuntimeBrokerException(409, "managed_session_writer_conflict",
                     "Session writer lease does not hold authority for host action execution.", false);
         }

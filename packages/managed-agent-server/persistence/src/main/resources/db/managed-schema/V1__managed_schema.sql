@@ -221,6 +221,7 @@ CREATE TABLE ma_session_head (
     writer_generation BIGINT UNSIGNED COMMENT 'Writer generation fencing stale journal owners.',
     writer_id VARCHAR(128) COMMENT 'Identity of the private Session journal writer.',
     writer_lease_until BIGINT UNSIGNED COMMENT 'Writer lease expiry in Unix epoch milliseconds.',
+    writer_boot_epoch BIGINT UNSIGNED COMMENT 'Lease epoch of the writer''s Harness boot in ma_harness_boot at acquisition, or NULL when the writer is not boot-bounded.',
     lease_token_hash CHAR(64) COMMENT 'Hash of the credential authorizing the current journal writer.',
     journal_revision BIGINT UNSIGNED COMMENT 'Revision in the private Session transaction journal.',
     committed_sequence BIGINT UNSIGNED COMMENT 'Highest committed private journal event sequence.',
@@ -1689,6 +1690,19 @@ CREATE TABLE ma_harness_contract (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
     CONSTRAINT pk_ma_harness_contract_id PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Shared Hosted Harness feature contract across control-plane replicas, leased in database time.';
+
+CREATE TABLE ma_harness_boot (
+    boot_id VARCHAR(64) NOT NULL COMMENT 'Boot identity of a Hosted Harness process that negotiated boot leases.',
+    instance_id VARCHAR(128) NOT NULL COMMENT 'Harness pool instance the boot polls as.',
+    lease_until BIGINT UNSIGNED NOT NULL COMMENT 'Database time in Unix epoch milliseconds while the boot lease lasts.',
+    lease_epoch BIGINT UNSIGNED NOT NULL COMMENT 'Boot lease generation, incremented when an extension finds the lease lapsed.',
+    gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
+    gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
+    CONSTRAINT uk_ma_harness_boot_business_key UNIQUE (boot_id),
+    CONSTRAINT ck_ma_harness_boot_epoch CHECK (lease_epoch >= 1),
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
+    CONSTRAINT pk_ma_harness_boot_id PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Per-boot liveness lease of pull-mode Hosted Harness processes, renewed by their work polls and bounding the liveness of the Session heads they acquired.';
 
 CREATE TABLE ma_acp_connection (
     connection_hash CHAR(64) NOT NULL COMMENT 'SHA-256 of the ACP connection identifier, never the plaintext.',

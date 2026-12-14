@@ -152,7 +152,7 @@ public enum ManagedSchemaProjection {
                     + "harness_claim_requested_at, harness_claim_reserved_until, is_harness_pull_held"),
     SESSION_HEAD(
             "tenant_id, workspace_id, session_id, has_activity_diagnostics, state, writer_generation, "
-                    + "writer_id, writer_lease_until, lease_token_hash, journal_revision, "
+                    + "writer_id, writer_lease_until, writer_boot_epoch, lease_token_hash, journal_revision, "
                     + "committed_sequence, last_commit_digest, activation_epoch, "
                     + "latest_checkpoint_resource_id, compacted_through_revision, packed_through_revision, recovery_status, "
                     + "recovery_detail_code, gmt_create, gmt_modified, activation_id, "

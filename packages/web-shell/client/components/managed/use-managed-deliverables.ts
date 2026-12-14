@@ -181,16 +181,15 @@ export function useManagedDeliverables({
       if (!targetSessionId || isArtifactContentReadBlocked(artifact)) {
         throw new Error('Deliverable content is not readable');
       }
-      return reader(artifact, { sessionId: targetSessionId, signal });
+      return reader.call(activeProvider, artifact, {
+        sessionId: targetSessionId,
+        signal,
+      });
     };
   }, [activeProvider, sessionId]);
 
   const downloadArtifact = useMemo(
-    () =>
-      createProviderArtifactDownloader(
-        activeProvider?.readArtifactContent,
-        sessionId,
-      ),
+    () => createProviderArtifactDownloader(activeProvider, sessionId),
     [activeProvider, sessionId],
   );
 

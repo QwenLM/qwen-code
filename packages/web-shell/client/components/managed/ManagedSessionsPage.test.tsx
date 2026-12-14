@@ -1146,6 +1146,10 @@ describe('ManagedSessionsPage', () => {
       expect(
         container.querySelector('[data-managed-task-panel="side"]'),
       ).not.toBeNull();
+      await click('Close tasks');
+      expect(document.activeElement).toBe(
+        container.querySelector('[data-web-shell-focus-region]'),
+      );
     } finally {
       width.mockRestore();
     }
@@ -2140,6 +2144,7 @@ describe('ManagedSessionsPage', () => {
     expect(await first!('p1:item-1', abort.signal)).toEqual({
       args: { command: 'true' },
       rawOutput: '',
+      notes: [],
     });
     expect(get).toHaveBeenLastCalledWith('s1', 'item-1', {
       clientId: getManagedClientId(provider.storageKey),
@@ -2152,6 +2157,7 @@ describe('ManagedSessionsPage', () => {
     expect(await second!('p2:item-2', abort.signal)).toEqual({
       args: undefined,
       rawOutput: undefined,
+      notes: [],
     });
     expect(get).toHaveBeenLastCalledWith('s2', 'item-2', {
       clientId: getManagedClientId(provider.storageKey),
@@ -2952,35 +2958,39 @@ describe('ManagedSessionsPage', () => {
     expect(container.textContent).toContain('was not confirmed as submitted');
   });
 
-  it('opens the pending owner with its workspace through the shared navigation path', async () => {
-    const owner = summary('s2', {
-      workspace: { workspaceId: 'ws-2', cwdRelative: '.' },
-    });
-    mocks.client.listSessions.mockResolvedValue({
-      sessions: [summary(), owner],
-    });
-    const key = `qwen-managed-pending:${provider.storageKey}:${getManagedClientId(provider.storageKey)}`;
-    sessionStorage.setItem(
-      key,
-      JSON.stringify({
-        idempotencyKey: 'pending-owner',
-        text: 'queued elsewhere',
-        sessionId: 's2',
-      }),
-    );
-    await render('s1');
-    const open = [...container.querySelectorAll('button')].find(
-      (item) => item.textContent === 'Open the original conversation',
-    );
-    expect(open).toBeTruthy();
-    await act(async () => {
-      open!.click();
-      await flush();
-    });
-    // Without the workspace id the host-side handler clears the managed
-    // workspace selection the owner session belongs to.
-    expect(onSelect).toHaveBeenCalledWith('s2', 'ws-2');
-  });
+  it.each([undefined, 'ws-2'])(
+    'opens the pending owner using its recorded workspace (%s) before the listed workspace',
+    async (workspaceId) => {
+      const owner = summary('s2', {
+        workspace: { workspaceId: 'ws-3', cwdRelative: '.' },
+      });
+      mocks.client.listSessions.mockResolvedValue({
+        sessions: [summary(), owner],
+      });
+      const key = `qwen-managed-pending:${provider.storageKey}:${getManagedClientId(provider.storageKey)}`;
+      sessionStorage.setItem(
+        key,
+        JSON.stringify({
+          idempotencyKey: 'pending-owner',
+          text: 'queued elsewhere',
+          sessionId: 's2',
+          workspaceId,
+        }),
+      );
+      await render('s1');
+      const open = [...container.querySelectorAll('button')].find(
+        (item) => item.textContent === 'Open the original conversation',
+      );
+      expect(open).toBeTruthy();
+      await act(async () => {
+        open!.click();
+        await flush();
+      });
+      // Without the workspace id the host-side handler clears the managed
+      // workspace selection the owner session belongs to.
+      expect(onSelect).toHaveBeenCalledWith('s2', workspaceId ?? 'ws-3');
+    },
+  );
 
   it('opens a pending owner that the served session page does not contain', async () => {
     // Filtered, paginated and host-only pages can all omit the owner, so the

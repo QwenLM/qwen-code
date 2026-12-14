@@ -288,6 +288,18 @@ class ExternalFilesTurnHostActionsTest {
                             assertThat(invocations).hasSize(1);
 
                             fencedPayload.put("writerGeneration", 2L);
+                            jdbc.update("UPDATE ma_session_head SET writer_boot_epoch = 1"
+                                            + " WHERE tenant_id = ? AND session_id = ? AND head_kind = 'MANAGED_SESSION'",
+                                    tenant, created.sessionId());
+                            HttpResponse missingBoot = postHostAction(
+                                    broker.getBaseUri(), tenant, created.sessionId(), fencedPayload);
+                            assertThat(missingBoot.status()).isEqualTo(409);
+                            assertThat(missingBoot.body()).containsEntry("code", "managed_session_writer_conflict");
+                            assertThat(invocations).hasSize(1);
+
+                            jdbc.update("INSERT INTO ma_harness_boot (boot_id, instance_id, lease_epoch,"
+                                            + " lease_until, gmt_create, gmt_modified) VALUES ('writer-current', 'test', 1, ?, ?, ?)",
+                                    now + 60_000L, now, now);
                             HttpResponse unfenced = postHostAction(broker.getBaseUri(), tenant, created.sessionId(), fencedPayload);
                             assertThat(unfenced.status()).isEqualTo(200);
                             assertThat(invocations).hasSize(2);

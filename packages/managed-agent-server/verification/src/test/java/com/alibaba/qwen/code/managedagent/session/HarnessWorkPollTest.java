@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.contracts.harness.PackagePreparationLi
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
+import com.alibaba.qwen.code.managedagent.repository.HarnessBootLeaseStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Candidate;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Claim;
@@ -66,6 +67,7 @@ class HarnessWorkPollTest {
 
     private final HarnessPlacementStore placements = mock(HarnessPlacementStore.class);
     private final HarnessRequestStore requests = mock(HarnessRequestStore.class);
+    private final HarnessBootLeaseStore boots = mock(HarnessBootLeaseStore.class);
     private final HarnessConnector harness = mock(HarnessConnector.class);
     private HarnessWorkPoll work;
     private Runnable demand;
@@ -75,7 +77,7 @@ class HarnessWorkPollTest {
         var properties = new ManagedAgentProperties();
         properties.getHarness().setToken("test-token");
         properties.getHarness().setCapabilityDigest(DIGEST);
-        work = new HarnessWorkPoll(placements, requests, harness, properties);
+        work = new HarnessWorkPoll(placements, requests, boots, harness, properties);
         var listener = ArgumentCaptor.forClass(Runnable.class);
         verify(harness).onClaimDemand(listener.capture());
         demand = listener.getValue();
@@ -403,7 +405,7 @@ class HarnessWorkPollTest {
         properties.getHarness().setCapabilityDigest(DIGEST);
         properties.getSessionStore().setBindingKey("binding-key-".repeat(4));
         properties.getSessionStore().setWorkspaceId("default-workspace");
-        var bound = new HarnessWorkPoll(placements, requests, harness, properties);
+        var bound = new HarnessWorkPoll(placements, requests, boots, harness, properties);
         try {
             byte[] stored = "{\"sessionId\":\"held\",\"managedSessionStore\":{\"tenantId\":\"t\"}}"
                     .getBytes(StandardCharsets.UTF_8);
@@ -449,7 +451,7 @@ class HarnessWorkPollTest {
         properties.getHarness().setCapabilityDigest(DIGEST);
         properties.getSessionStore().setBindingKey("binding-key-".repeat(4));
         properties.getSessionStore().setWorkspaceId("default-workspace");
-        var bound = new HarnessWorkPoll(placements, requests, harness, properties);
+        var bound = new HarnessWorkPoll(placements, requests, boots, harness, properties);
         try {
             byte[] decision = "{\"decision\":\"approve\"}".getBytes(StandardCharsets.UTF_8);
             byte[] prompt = "{\"managedSessionStore\":{\"tenantId\":\"t\"}}".getBytes(StandardCharsets.UTF_8);

@@ -13,6 +13,8 @@
 // to English for zh-TW instead of carrying a second full Chinese catalog.
 
 import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
+import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages.js';
+import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
 
 type MessageValue =
   | string
@@ -225,6 +227,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.refresh': '重新整理',
   'managed.empty': '暫無託管任務。',
   'managed.loading': '載入中…',
+  'managed.toolDetails.inputTooLarge': '參數過大，無法顯示。',
+  'managed.toolDetails.mediaOmitted': '結果中的圖片和檔案未顯示。',
   'managed.listLoadFailed': '託管會話載入失敗。',
   'managed.listRetry': '重新載入會話',
   'managed.errorDetails': (v) =>
@@ -1031,6 +1035,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'timeline.outline': '會話目錄',
   'turn.failedCalls': (v) => `失敗 ${v?.count ?? 0} 次`,
   'timeline.turnPrefix': (v) => `第 ${v?.index ?? 0} 輪`,
+  'timeline.chapter': '會話章節',
+  'timeline.chapterTurns': (v) => `${v?.count ?? 0} 輪`,
   'timeline.currentTurn': '當前輪次',
   'timeline.kind.thought': '思考',
   'timeline.kind.commentary': '助手更新',
@@ -2606,6 +2612,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionLinkCopied': '會話連結已複製',
   'sidebar.sessionLinkCopyFailed': '複製會話連結失敗',
   'sidebar.actionBusy': '操作進行中',
+  'sidebar.pullRequests': '拉取請求',
+  'sidebar.sessionDetails': '會話詳情',
   'sidebar.workspaceUntrusted': '未信任',
   'sidebar.manageWorkspaces': '管理工作區…',
   'sidebar.collapseAllWorkspaces': '收起所有工作區',
@@ -2840,6 +2848,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.searchNavigate': '選擇',
   'sidebar.searchOpen': '開啟',
   'sidebar.rename': '重新命名',
+  'sidebar.branch': '建立聊天分支',
   'sidebar.export': '匯出對話記錄',
   'sidebar.exportFailed': '匯出會話失敗',
   'sidebar.delete': '刪除',
@@ -3081,6 +3090,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'background.peer': '跨會話訊息',
   'background.details': '檢視詳情',
   'background.processing': (v) => `正在處理 ${v?.label ?? ''} 結果`,
+  'background.peerFrom': (v) => `來自另一個會話（${v?.who ?? ''}）`,
+  'background.peerController': (v) => `控制器（${v?.who ?? ''}）`,
+  'background.peerProcess': (v) => `進程（${v?.who ?? ''}）`,
   'background.source': '來源',
   'background.pending': '等待處理',
   'background.rounds.shell': (v) => `${v?.count ?? 0} 輪後臺 Shell 任務`,
@@ -3118,6 +3130,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'notification.agent.cancelled': (v) =>
     `後臺智慧體已取消：${v?.description ?? ''}`,
   'branch.failed': '分支會話失敗。',
+  'branch.openFailed': '分支已建立，請從會話列表開啟。',
   'branch.stale': '這條回覆已不在當前活躍歷史路徑中，會話記錄已重新整理。',
   'branch.staleRefreshFailed':
     '這條回覆已不在當前活躍歷史路徑中，且會話記錄重新整理失敗，請重試。',
@@ -3388,6 +3401,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'local.goal': '設定目標並持續工作直到完成',
   'local.recap': '生成會話摘要',
   'recap.label': '回顧',
+  'recap.dismiss': '關閉回顧',
   'recap.loading': '正在生成摘要...',
   'recap.empty': '對話內容還不夠，暫時無法生成摘要。',
   'recap.failed': '生成摘要失敗',
@@ -3913,6 +3927,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'reasoning.effort.max': '最高',
   'reasoning.updateFailed': '更新思考選項失敗',
   'model.setFast': '設定 Fast Model',
+  'model.setCompaction': '設定壓縮模型',
   'model.setVoice': '設定語音模型',
   'auth.purpose.label': '模型用途',
   'auth.purpose.chat': '對話',
@@ -4202,18 +4217,22 @@ export const ZH_TW: Record<string, MessageValue> = {
   'timeline.tool': '工具',
   'timeline.agent': 'Agent',
   'timeline.gap': '無活動記錄',
+  'timeline.summary': (v) => `${v?.spans ?? 0} 個區間 · ${v?.duration ?? ''}`,
+  'timeline.backgroundMemory': (v) =>
+    `背景記憶整理 · ${v?.runs ?? 0} 個任務 · ${v?.spans ?? 0} 個區間`,
   'timeline.truncated': '時間軸僅顯示近期的執行區間。',
   'timeline.note':
     '工作時間累加模型與工具耗時，包括並行呼叫，可能含審批。明確記錄的等待不重複計算，可與工作重疊。空檔狀態未知。',
   'tokenUsage.history.title': '即時歷史 · 分鐘',
+  'tokenUsage.history.minutesSection': '按分鐘',
   'tokenUsage.history.cache': '快取命中',
   'tokenUsage.history.context': '末次輸入',
-  'tokenUsage.history.avg': '平均毫秒',
+  'tokenUsage.history.avg': '平均',
   'tokenUsage.history.requests': '請求',
   'tokenUsage.history.errors': '失敗',
   'tokenUsage.history.tools': '工具',
   'tokenUsage.history.turns': '使用者輪次',
-  'tokenUsage.history.slow': '最慢（毫秒）',
+  'tokenUsage.history.slow': '最慢',
   'tokenUsage.history.truncated': '較早資料已截斷',
   'tokenUsage.history.retry': '重試',
   'tokenUsage.history.compression': '壓縮',
@@ -4271,6 +4290,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.toolAverage': (v) => `平均 ${v?.duration ?? ''}`,
   'tokenUsage.timedRequests': (v) => `${v?.count ?? 0} 次計時請求`,
   'tokenUsage.trendTitle': '速度趨勢',
+  'tokenUsage.trendMode': '速度指標',
   'tokenUsage.trendSeconds': '秒',
   'tokenUsage.trendRange': '截至最新事件的時間範圍',
   'tokenUsage.trendAll': '全部',
@@ -4283,7 +4303,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.failureLimit': (v) =>
     `失敗記錄可能不完整（每模型 ${v?.count ?? 0} 筆）。`,
   'tokenUsage.trendNote': (v) =>
-    `截至最新事件，分 ${v?.count ?? 0} 段。× 失敗，— 資料不足。選擇速度切換圖表。下方分佈使用全部保留樣本。`,
+    `${v?.count ?? 0} 段截至最新 · 樣本視窗口徑 · × 失敗 · — 暫無樣本`,
+  'tokenUsage.trendTooltipHint': '懸停或拖曳時間軸檢視單段明細。',
+  'tokenUsage.trendNoSamplesInBin': '該時段暫無樣本。',
   'tokenUsage.trendFailure': (v) => `失敗 · ${v?.kind ?? ''}`,
   'tokenUsage.trendTtftOnly': (v) => `首 token ${v?.ttft ?? ''}`,
   'tokenUsage.trendOutput': (v) =>
@@ -4354,6 +4376,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'trajectory.turnPartial': (v) => `第 ${v?.index ?? 0} 輪（接上文）`,
   'trajectory.turnSummary': (v) =>
     `${v?.requests ?? 0} 次請求 · ${v?.tools ?? 0} 次工具 · 主模型累計 ${v?.duration ?? ''}`,
+  'trajectory.turnSummaryNoRequests': (v) =>
+    `— · ${v?.tools ?? 0} 次工具 · 主模型累計 ${v?.duration ?? ''}`,
   'trajectory.request': '模型請求',
   'trajectory.requestFailed': '請求失敗',
   'trajectory.toolFailed': '工具失敗',
@@ -4503,7 +4527,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'waitingGame.cleared': (v) => `消除 ${v?.count ?? 0} 列 · +${v?.score ?? 0}`,
   'waitingGame.mute': '關閉遊戲音效',
   'waitingGame.unmute': '開啟遊戲音效',
-  'stream.tokens': (v) => `${v?.count ?? 0} tokens`,
+  'stream.tokens': (v) => `${v?.count ?? 0} tok`,
   'theme.current': (v) => `當前：${v?.theme ?? ''}`,
   'theme.auto': '自動',
   'theme.dark': '暗色',
@@ -6293,9 +6317,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.models.windowSaved': '已儲存，重啟已有會話後生效。',
   'settings.models.saved': '已儲存',
   'settings.label.advisorModel': '顧問模型',
+  'settings.label.compactionModel': '壓縮模型',
   'settings.label.imageModel': '生圖模型',
   'settings.label.voiceModel': '語音轉寫模型',
   'settings.description.advisorModel': '用於複查近期對話進展，預設使用主模型。',
+  'settings.description.compactionModel':
+    '用於壓縮對話上下文，留空則使用主模型（推薦，優先共用提示詞快取）。',
   'settings.description.imageModel':
     '用於生成圖片。新增自定義模型時選擇“生圖”用途，再在這裡選擇。',
   'settings.description.voiceModel':
@@ -7128,4 +7155,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'trajectory.detail.lifecycle': '生命週期',
   'trajectory.detail.copySection': (v) => `複製${v?.section ?? ''}`,
   ...DAEMON_STATUS_MESSAGES_ZH_TW,
+  ...OVERVIEW_MESSAGES_ZH_TW,
+  ...SESSION_STACK_MESSAGES_ZH_TW,
 };

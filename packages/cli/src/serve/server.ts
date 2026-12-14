@@ -120,7 +120,10 @@ import {
   mountWebShellSpaFallback,
 } from './web-shell-static.js';
 import {
+  forwardManagedAcpUpgrade,
   forwardManagedTerminalUpgrade,
+  isManagedAcpUpgradePath,
+  isManagedAcpUpgradeRequest,
   isManagedTerminalUpgradePath,
   mountManagedLocalWeb,
   parseManagedLocalJavaUrl,
@@ -3022,6 +3025,11 @@ export function createServeApp(
         boundWorkspace: primaryBoundWorkspace,
       }),
   });
+  mountLazyRoutes(app, {
+    match: (req) => /^\/image-proxy\/?$/i.test(req.path),
+    register: async (r) =>
+      (await import('./routes/image-proxy.js')).registerImageProxyRoutes(r),
+  });
 
   if (liveVoiceSurfaceAvailable) {
     registerLiveRoutes(app, {
@@ -4601,20 +4609,36 @@ export function createServeApp(
     ...(managedLocalJava
       ? {
           managedTerminalUpgrade: {
-            matches: isManagedTerminalUpgradePath,
+            matches: (rawPath: string) =>
+              isManagedTerminalUpgradePath(rawPath) ||
+              isManagedAcpUpgradePath(rawPath, false),
             forward: (
               req: IncomingMessage,
               socket: Duplex,
               head: Buffer,
               tracked: Set<Duplex>,
-            ) =>
-              forwardManagedTerminalUpgrade(
-                managedLocalJava,
-                req,
-                socket,
-                head,
-                tracked,
-              ),
+            ) => {
+              const rawPath = (req.url ?? '').split('?')[0] ?? '';
+              if (isManagedTerminalUpgradePath(rawPath)) {
+                forwardManagedTerminalUpgrade(
+                  managedLocalJava,
+                  req,
+                  socket,
+                  head,
+                  tracked,
+                );
+              } else if (isManagedAcpUpgradeRequest(req, false)) {
+                forwardManagedAcpUpgrade(
+                  managedLocalJava,
+                  req,
+                  socket,
+                  head,
+                  tracked,
+                );
+              } else {
+                socket.destroy();
+              }
+            },
           },
         }
       : {}),
@@ -4870,7 +4894,7 @@ export function createServeApp(
     }
   });
   if (!deps.serveAppLifecycle)
-    serveAppLifecycle.setAppDrain(async () => {
+    serveAppLifecycle.addAppDrain(async () => {
       if (appDrainComplete) return;
       const pendingDrains = [
         (app.locals['cleanupDaemonUpdate'] as () => Promise<void>)(),
@@ -4900,7 +4924,6 @@ export function createServeApp(
         stopHostedMountHandbacks?: () => void;
       };
       stopAppResource(locals.stopMcpAppSandbox);
-      stopAppResource(locals.stopScheduledTaskKeepalive);
       stopAppResource(locals.stopWorkspaceGitState);
       stopAppResource(locals.stopExtensionGenerationReconciler);
       stopAppResource(locals.stopSessionAgentOrchestrators);
@@ -4916,22 +4939,18 @@ export function createServeApp(
           .stopAgentHostRestore,
       );
       stopAppResource(() => webTerminalRegistry.dispose());
-      pendingDrains.push(...retentionStops);
       const drains = await Promise.allSettled(pendingDrains);
       stopAppResource(() => acpHandleRef.current?.dispose());
-      const bridgeDrains = await Promise.allSettled(
-        workspaceRegistry
-          .listManaged()
-          .map((runtime) => runtime.bridge.shutdown()),
-      );
+      const drainFailures = await workspaceManagementHandle.finishDrain?.();
       const errors = [
         ...cleanupErrors,
-        ...[...drains, ...bridgeDrains]
+        ...[...drains]
           .filter(
             (result): result is PromiseRejectedResult =>
               result.status === 'rejected',
           )
           .map((result) => result.reason as unknown),
+        ...(drainFailures ?? []),
       ];
       if (errors.length > 0) {
         throw new AggregateError(errors, 'Serve app drain is incomplete.');

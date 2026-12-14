@@ -2389,9 +2389,6 @@ describe('Session', () => {
         });
 
         it('restarts the Stop-hook block count for input that cut a forced continuation', async () => {
-          // The shared loop keeps the Stop hook chain when Send now cuts a
-          // hook-forced continuation.
-          pinLegacyLoop();
           mockConfig.getStopHookBlockingCap = vi.fn().mockReturnValue(3);
           let stopCalls = 0;
           const stopActiveFlags: unknown[] = [];

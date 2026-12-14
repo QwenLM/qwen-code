@@ -1307,11 +1307,14 @@ public class ManagedAgentProperties
         // as a LITE group bound to the topic like the lane groups.
         private String capabilityProbeGroup =
                 "qwen-managed-journal-capability-probe";
-        // The one LiteTopic every wake.requested envelope is also sent to, so
-        // a node can learn of a wake nobody owns yet. Session ids are UUIDs,
-        // so this name cannot collide with a Session's LiteTopic.
+        // Base LiteTopic name for the shared wake-bootstrap lane. Session ids
+        // are UUIDs, so neither this base nor <base>-<shard> collides with a
+        // Session's LiteTopic.
         private String wakeBootstrapLiteTopic = "qwen-wake-bootstrap";
-        // Shared by every node; one dispatch reaches one member.
+        // Number of LiteTopic shards for the shared wake-bootstrap lane (#14251).
+        // 1 uses wakeBootstrapLiteTopic directly; N > 1 uses <base>-0 .. <base>-(N-1).
+        private int wakeBootstrapShards = 16;
+        // Shared by every node; each shard is dispatched to one member at a time.
         private String wakeBootstrapGroup = "qwen-managed-wake-bootstrap";
         // Shared by every node; each subscribes it to the Sessions it holds.
         private String ownerGroup = "qwen-managed-session-owner";
@@ -1319,6 +1322,9 @@ public class ManagedAgentProperties
         // Unit-less operator overrides must bind in the annotated unit.
         @DurationUnit(ChronoUnit.SECONDS)
         private Duration ownerReconcileInterval = Duration.ofSeconds(1);
+        // Bounded in-memory producer retry buffer capacity during broker outages (#14250).
+        // 0 disables buffering and drops failed sends immediately.
+        private int producerRetryBufferCapacity = 1024;
     }
 
     /** Built-in optional OpenTelemetry tracing and OTLP metrics configuration. */

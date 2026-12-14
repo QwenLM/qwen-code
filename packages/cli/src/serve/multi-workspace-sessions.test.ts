@@ -15,16 +15,18 @@ import * as os from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import express from 'express';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
-  SessionService,
-  SessionTranscriptChangedError,
-  Storage,
-  createDebugLogger,
   readSessionPrs,
+  writeSessionPrs,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import { SessionTranscriptChangedError } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
+  createDebugLogger,
   resetDebugLoggingState,
   setDebugLogSession,
-  writeSessionPrs,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { updateSessionAgents } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
 import { ARCHIVED_EXPORT_MAX_TRANSCRIPT_BYTES } from './server/session-export.js';
 import { PersistedSessionListCache } from './server/persisted-session-list-cache.js';

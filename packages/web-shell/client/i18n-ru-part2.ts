@@ -95,6 +95,9 @@ export const RU_PART2: Record<
   'timeline.outline': 'Оглавление беседы',
   'turn.failedCalls': (v) => `Неудачных вызовов: ${v?.count ?? 0}`,
   'timeline.turnPrefix': (v) => `Ход ${v?.index ?? 0}`,
+  'timeline.chapter': 'Глава беседы',
+  'timeline.chapterTurns': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'ход', 'хода', 'ходов')}`,
   'timeline.currentTurn': 'Текущий ход',
   'timeline.kind.thought': 'размышление',
   'timeline.kind.commentary': 'обновление ассистента',
@@ -788,7 +791,7 @@ export const RU_PART2: Record<
   'daemon.limits.maxConnections': 'Макс. подключений слушателя',
   'daemon.limits.eventRing': 'Размер кольца событий',
   'daemon.limits.promptDeadline': 'Дедлайн промпта',
-  'daemon.limits.sessionIdle': 'Таймаут простоя сессии',
+  'daemon.limits.sessionIdle': 'Тайм-аут простоя сессии',
   'daemon.capabilities.title': 'Возможности',
   'daemon.capabilities.titleCount': (v) => `Возможности (${v?.count ?? 0})`,
   'daemon.full.sessions.title': 'Сессии',

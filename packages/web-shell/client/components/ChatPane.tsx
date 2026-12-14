@@ -548,10 +548,7 @@ export function ChatPane({
   const { artifacts, hydrated, refresh } = useSessionArtifacts();
   const handleProviderArtifactDownload = useMemo(
     () =>
-      createProviderArtifactDownloader(
-        artifactsProvider?.readArtifactContent,
-        connection.sessionId,
-      ),
+      createProviderArtifactDownloader(artifactsProvider, connection.sessionId),
     [artifactsProvider, connection.sessionId],
   );
   const openSubagentDetails = useCallback(
@@ -2230,8 +2227,16 @@ export function ChatPane({
     [actions, connection.sessionContext?.kind, reportError, t],
   );
 
+  const matchedDisplayNameHint =
+    connection.displayNameHintSessionId === connection.sessionId
+      ? connection.displayNameHint
+      : undefined;
   const headerLabel =
-    title || connection.displayName || connection.sessionId?.slice(0, 8) || '';
+    title ||
+    connection.displayName ||
+    matchedDisplayNameHint ||
+    connection.sessionId?.slice(0, 8) ||
+    '';
   const sessionStamp = sessionSummary?.updatedAt || sessionSummary?.createdAt;
 
   // Multi-workspace-ness comes from the shared workspace provider (the
@@ -2842,6 +2847,7 @@ export function ChatPane({
                             connection.backgroundTurn?.label ??
                             connection.backgroundTurn?.kind
                           }
+                          backgroundKind={connection.backgroundTurn?.kind}
                         />
                         {showComposerStatus && (
                           <ComposerStatusStack

@@ -488,7 +488,9 @@ public class ManagedAgentService implements UserMessagePolicy {
                             && !store.modelOptions().isEmpty() && harness.supportsModelSelection());
         }
         if ("qwen-code".equals(agentId) && store.workspaceShellEnabled() && harness.supportsApprovalSelection()) {
-            return new WebShellSessionOptions(options.approvalMode(), List.of("default", "auto-edit", "yolo"),
+            List<String> available = WorkspaceToolProfiles.creationApprovalModes(
+                    WorkspaceToolProfiles.SHELL, false, options.approvalMode(), true);
+            return new WebShellSessionOptions(options.approvalMode(), available,
                     harness.supportsPlanMode(), harness.supportsInputAttachments(), harness.supportsSessionSkills(),
                     store.workspaceFilesEnabled() && !store.modelOptions().isEmpty() && harness.supportsModelSelection());
         }
@@ -564,8 +566,8 @@ public class ManagedAgentService implements UserMessagePolicy {
 
     public WebShellSessionApproval queryWebShellSessionApproval(String tenantId, String actorId, String sessionId) {
         requireModelActor(actorId);
-        return webShellSessionApproval(tenantId,
-                getWebShellSession(tenantId, actorId, sessionId));
+        SessionRecord session = requireReadableSession(tenantId, actorId, sessionId);
+        return webShellSessionApproval(tenantId, session, actorId);
     }
 
     public WebShellSessionApproval queryWebShellSessionApproval(
@@ -577,12 +579,13 @@ public class ManagedAgentService implements UserMessagePolicy {
                     "A trusted actor is required");
         }
         requireModelActor(principal.userId());
-        var summary = getWebShellSession(principal, sessionId);
-        return webShellSessionApproval(principal.tenantId(), summary);
+        SessionRecord session = requireReadableSession(principal, sessionId);
+        return webShellSessionApproval(principal.tenantId(), session, principal.userId());
     }
 
     private WebShellSessionApproval webShellSessionApproval(String tenantId,
-            WebShellSession summary) {
+            SessionRecord session, String actorId) {
+        var summary = webShellSession(session, actorId);
         if (summary.workspace() == null) {
             throw new ManagedAgentException(400,
                     "unsupported_feature", "Approval selection requires a Workspace Session");
@@ -592,9 +595,8 @@ public class ManagedAgentService implements UserMessagePolicy {
                 List.of(summary.sessionId())).getOrDefault(summary.sessionId(),
                     new WebShellApprovalSelection(summary.approvalMode(), summary.approvalRevision() == null ? 0 : summary.approvalRevision(), summary.planMode()));
         return new WebShellSessionApproval(selected.mode(), selected.revision(),
-                supported ? harness.supportsAutoApproval() || "auto".equals(selected.mode())
-                        ? List.of("default", "auto", "auto-edit", "yolo") : List.of("default", "auto-edit", "yolo")
-                        : selected.mode() == null ? List.of() : List.of(selected.mode()), supported,
+                WorkspaceToolProfiles.sessionApprovalModes(session.toolProfile(), supported,
+                        harness.supportsAutoApproval(), selected.mode()), supported,
                 selected.planMode(), summary.planModeSupported(), supported && harness.supportsLiveApprovalSelection(),
                 supported && harness.supportsPermissionRules(), selected.permissionRules());
     }

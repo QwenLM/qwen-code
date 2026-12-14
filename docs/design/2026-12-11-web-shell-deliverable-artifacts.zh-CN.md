@@ -6,6 +6,8 @@
 
 作为 [#19819](https://github.com/QwenLM/qwen-code/issues/19819) 的 Slice 3（跟踪单 [#19918](https://github.com/QwenLM/qwen-code/issues/19918)）在 `packages/web-shell` 中提出并实现，面向 `dev/managed-agent`（在 [#19889](https://github.com/QwenLM/qwen-code/pull/19889) 之后），同时对 `qwen serve`（`main` 及 [#19872](https://github.com/QwenLM/qwen-code/pull/19872)）保持严格增量与向后兼容。
 
+已通过 [#20336](https://github.com/QwenLM/qwen-code/pull/20336) 合入 `main` 的仅为与后端无关的切片——产物契约、`getArtifactsByTurn` 的轮次归属优先级、可选的 `artifactsProvider` 与纯数据宿主钩子及其测试。下文描述的 Managed Agent 各切片（`managed-deliverables-adapter.ts`、`use-managed-deliverables.ts`、`ManagedDeliverablePanel`、`/deliverables/*` 接口以及 `artifact.*` 事件投影）仍在 `dev/managed-agent` 上，不在 `main` 上。
+
 ## 问题背景
 
 当前 `packages/web-shell` 在 `qwen serve`、`ManagedAgentWebShell` 与嵌入式宿主之间存在三个断层：

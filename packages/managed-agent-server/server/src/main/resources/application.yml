@@ -119,9 +119,11 @@ qwen:
       secret-key: '${QWEN_MANAGED_AGENT_EVENT_TRANSPORT_SECRET_KEY:}'
       capability-probe-group: '${QWEN_MANAGED_AGENT_EVENT_TRANSPORT_CAPABILITY_PROBE_GROUP:qwen-managed-journal-capability-probe}'
       wake-bootstrap-lite-topic: '${QWEN_MANAGED_AGENT_EVENT_TRANSPORT_WAKE_BOOTSTRAP_LITE_TOPIC:qwen-wake-bootstrap}'
+      wake-bootstrap-shards: '${QWEN_MANAGED_AGENT_EVENT_TRANSPORT_WAKE_BOOTSTRAP_SHARDS:16}'
       wake-bootstrap-group: '${QWEN_MANAGED_AGENT_EVENT_TRANSPORT_WAKE_BOOTSTRAP_GROUP:qwen-managed-wake-bootstrap}'
       owner-group: '${QWEN_MANAGED_AGENT_EVENT_TRANSPORT_OWNER_GROUP:qwen-managed-session-owner}'
       owner-reconcile-interval: '${QWEN_MANAGED_AGENT_EVENT_TRANSPORT_OWNER_RECONCILE_INTERVAL:1s}'
+      producer-retry-buffer-capacity: '${QWEN_MANAGED_AGENT_EVENT_TRANSPORT_PRODUCER_RETRY_BUFFER_CAPACITY:1024}'
     harness:
       enabled: '${QWEN_MANAGED_AGENT_HARNESS_ENABLED:false}'
       workspace-files-enabled: '${QWEN_MANAGED_AGENT_WORKSPACE_FILES_ENABLED:false}'

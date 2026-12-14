@@ -362,7 +362,7 @@ final class ManagedSessionRetirementStore {
                 jdbc.queryForList(
                         "SELECT tenant_id, session_id, harness_session_id, head_kind, state,"
                             + " journal_revision, compacted_through_revision, writer_id,"
-                            + " writer_lease_until, latest_checkpoint_resource_id, recovery_status"
+                            + " writer_lease_until, writer_boot_epoch, latest_checkpoint_resource_id, recovery_status"
                             + " FROM ma_session_head WHERE tenant_id = ? AND harness_session_id = ? FOR"
                             + " UPDATE",
                         tenant,
@@ -374,6 +374,7 @@ final class ManagedSessionRetirementStore {
                     || !"DELETED".equals(head.get("state"))
                     || head.get("writer_id") != null
                     || head.get("writer_lease_until") != null
+                    || head.get("writer_boot_epoch") != null
                     || head.get("latest_checkpoint_resource_id") != null
                     || !"READY".equals(head.get("recovery_status"))
                     || ToolPublicationRetentionStore.number(head, "compacted_through_revision")

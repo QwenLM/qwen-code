@@ -237,6 +237,9 @@ export const RU_PART1: Record<
   'managed.refresh': 'Обновить',
   'managed.empty': 'Управляемых задач пока нет.',
   'managed.loading': 'Загрузка…',
+  'managed.toolDetails.inputTooLarge': 'Аргументы слишком велики для показа.',
+  'managed.toolDetails.mediaOmitted':
+    'Изображения и файлы из результата не показаны.',
   'managed.listLoadFailed': 'Не удалось загрузить управляемые сессии.',
   'managed.listRetry': 'Повторить загрузку сессий',
   'managed.errorDetails': (v) =>

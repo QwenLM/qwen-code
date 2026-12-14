@@ -307,9 +307,11 @@ public interface ManagedAgentSettings {
     public interface EventTransport {
         public String getCapabilityProbeGroup();
         public String getWakeBootstrapLiteTopic();
+        public int getWakeBootstrapShards();
         public String getWakeBootstrapGroup();
         public String getOwnerGroup();
         public Duration getOwnerReconcileInterval();
+        public int getProducerRetryBufferCapacity();
         public boolean isEnabled();
         public String getEndpoints();
         public String getTopic();

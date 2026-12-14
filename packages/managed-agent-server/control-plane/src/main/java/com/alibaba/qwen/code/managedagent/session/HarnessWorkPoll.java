@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPol
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
+import com.alibaba.qwen.code.managedagent.repository.HarnessBootLeaseStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Candidate;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Claim;
@@ -17,6 +18,7 @@ import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Request;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
@@ -69,6 +71,9 @@ public class HarnessWorkPoll {
     private static final int MAX_REFUSAL_REASON_LENGTH = 64;
     private static final List<String> REQUIRED_FEATURES = List.of("work-pull/1", "harness-pool-owner/1",
             "harness-instance-lifecycle/1", "holder-channel/1", "event-ingest/1", "first-placement/1");
+    private static final String BOOT_LEASE_FEATURE = "boot-lease/1";
+    // A boot lease lapses only after 60 s without a write, so a write skipped within this window hides no lapse.
+    private static final long BOOT_RENEW_NANOS = TimeUnit.SECONDS.toNanos(15);
     private static final Set<String> SKIPPED_CLAIMS = Set.of("harness_owner_still_live",
             "harness_placement_changed", "harness_placement_not_admitted", "session_not_found",
             "harness_session_scope_ambiguous", "workspace_lifecycle_claim_fenced", "tenant_guard_contended");
@@ -76,6 +81,7 @@ public class HarnessWorkPoll {
 
     private final HarnessPlacementStore placements;
     private final HarnessRequestStore requests;
+    private final HarnessBootLeaseStore boots;
     private final HarnessConnector harness;
     private final ManagedAgentSettings settings;
     private final WriterCredentialPolicy credentials;
@@ -85,6 +91,8 @@ public class HarnessWorkPoll {
     // Processes whose check was skipped while another ran; that one checks the current waiter again when it ends.
     private final Set<ProcessKey> missed = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean wakePending = new AtomicBoolean();
+    // The boots whose lease this instance last wrote, when, and the epoch the write left.
+    private final ConcurrentMap<String, BootRenewal> bootRenewals = new ConcurrentHashMap<>();
     // One poll of this instance claims at a time, so the others never build loads for and queue on the same candidates.
     private final ReentrantLock claiming = new ReentrantLock();
     // A poll skipped its claims while another claimed; that one wakes every poll again when it ends.
@@ -197,8 +205,18 @@ public class HarnessWorkPoll {
             String method, String path, Map<String, String> headers, byte[] body, long deadline) {
     }
 
-    public record Reply(List<ClaimOffer> claims, List<RequestItem> requests) {
+    /** {@code bootLeaseEpoch}: the boot's lease epoch, for a poller that negotiated {@code boot-lease/1}. */
+    public record Reply(List<ClaimOffer> claims, List<RequestItem> requests,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Long bootLeaseEpoch) {
         public static final Reply EMPTY = new Reply(List.of(), List.of());
+
+        public Reply(List<ClaimOffer> claims, List<RequestItem> requests) {
+            this(claims, requests, null);
+        }
+
+        Reply withBootLeaseEpoch(long epoch) {
+            return new Reply(claims, requests, epoch);
+        }
     }
 
     public record RequestReply(String tenantId, String instanceId, String bootId, int status,
@@ -220,10 +238,14 @@ public class HarnessWorkPoll {
         }
     }
 
-    public HarnessWorkPoll(HarnessPlacementStore placements, HarnessRequestStore requests, HarnessConnector harness,
-            ManagedAgentSettings settings) {
+    private record BootRenewal(long at, long epoch) {
+    }
+
+    public HarnessWorkPoll(HarnessPlacementStore placements, HarnessRequestStore requests, HarnessBootLeaseStore boots,
+            HarnessConnector harness, ManagedAgentSettings settings) {
         this.placements = placements;
         this.requests = requests;
+        this.boots = boots;
         this.harness = harness;
         this.settings = settings;
         this.credentials = new WriterCredentialPolicy(settings);
@@ -253,6 +275,7 @@ public class HarnessWorkPoll {
     public CompletableFuture<Reply> poll(String token, Poll poll) {
         byte[] capabilities = authenticate(token, poll);
         harness.recordHolderPoller(poll.instanceId(), poll.bootId(), capabilities);
+        Long bootEpoch = poll.features().contains(BOOT_LEASE_FEATURE) ? renewBootLease(poll) : null;
         if (poll.suspension() != null) {
             try {
                 actionParkingMetrics.recordHarnessSuspension(poll.suspension().toDelta());
@@ -276,7 +299,20 @@ public class HarnessWorkPoll {
             older.reply().complete(Reply.EMPTY);
         }
         poller.execute(() -> attempt(waiter));
-        return waiter.reply();
+        return bootEpoch == null ? waiter.reply()
+                : waiter.reply().thenApply(answer -> answer.withBootLeaseEpoch(bootEpoch));
+    }
+
+    private long renewBootLease(Poll poll) {
+        long now = System.nanoTime();
+        BootRenewal last = bootRenewals.get(poll.bootId());
+        if (last != null && now - last.at() < BOOT_RENEW_NANOS) {
+            return last.epoch();
+        }
+        long epoch = boots.renew(poll.bootId(), poll.instanceId());
+        bootRenewals.values().removeIf(renewal -> now - renewal.at() >= BOOT_RENEW_NANOS);
+        bootRenewals.put(poll.bootId(), new BootRenewal(now, epoch));
+        return epoch;
     }
 
     /** Records the holder's reply to a request it received in a poll; a request no longer open refuses it. */
