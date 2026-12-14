@@ -895,6 +895,21 @@ export interface SubscribeOptions {
   onEventStreamReady?: () => void;
 }
 
+function buildWorkspaceVoiceQuery(options?: {
+  refreshModels?: boolean;
+  includeModels?: boolean;
+}): string {
+  if (options?.refreshModels && options.includeModels === false) {
+    throw new Error(
+      '`refreshModels=true` cannot be combined with `includeModels=false`',
+    );
+  }
+  const params = new URLSearchParams();
+  if (options?.refreshModels) params.set('refreshModels', 'true');
+  if (options?.includeModels === false) params.set('includeModels', 'false');
+  return params.toString();
+}
+
 export class DaemonClient {
   private readonly baseUrl: string;
   private readonly token: string | undefined;
@@ -6493,12 +6508,11 @@ export class DaemonClient {
 
   async workspaceVoice(
     clientId?: string,
-    options?: { refreshModels?: boolean },
+    options?: { refreshModels?: boolean; includeModels?: boolean },
   ): Promise<DaemonWorkspaceVoiceStatus> {
+    const qs = buildWorkspaceVoiceQuery(options);
     return await this.jsonRequest<DaemonWorkspaceVoiceStatus>(
-      options?.refreshModels
-        ? '/workspace/voice?refreshModels=true'
-        : '/workspace/voice',
+      qs ? `/workspace/voice?${qs}` : '/workspace/voice',
       'GET /workspace/voice',
       { clientId },
     );
@@ -9236,13 +9250,14 @@ export class WorkspaceDaemonClient {
     return this.get('/models', 'GET /workspaces/:workspace/models');
   }
 
-  workspaceVoice(
+  async workspaceVoice(
     clientId?: string,
-    options?: { refreshModels?: boolean },
+    options?: { refreshModels?: boolean; includeModels?: boolean },
   ): Promise<DaemonWorkspaceVoiceStatus> {
-    return this.client.workspaceJsonRequest<DaemonWorkspaceVoiceStatus>(
+    const qs = buildWorkspaceVoiceQuery(options);
+    return await this.client.workspaceJsonRequest<DaemonWorkspaceVoiceStatus>(
       this.workspaceSelector,
-      options?.refreshModels ? '/voice?refreshModels=true' : '/voice',
+      qs ? `/voice?${qs}` : '/voice',
       'GET /workspaces/:workspace/voice',
       { clientId, mode: 'rest' },
     );
