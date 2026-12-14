@@ -127,5 +127,45 @@ describe.skipIf(process.platform === 'win32')(
         'symbolic link',
       );
     });
+
+    it('creates a pre-upgrade snapshot on version change and records readiness separately from state.json', async () => {
+      const directory = path.join(temporary, 'upgrade-data');
+      const first = await openManagedLocalState(directory, {
+        cliVersion: '0.29.0',
+        runtimeFingerprint: 'sha256:v1',
+      });
+      expect(first.storageBackup.backupCreated).toBe(false);
+      await writeFile(
+        path.join(directory, 'database', 'managed.mv.db'),
+        Buffer.from('H2-V1-DB'),
+        { mode: 0o600 },
+      );
+      await first.markStartupReady();
+      const stateBeforeUpgrade = await readFile(
+        path.join(directory, 'state.json'),
+        'utf8',
+      );
+      await first.release();
+
+      const upgraded = await openManagedLocalState(directory, {
+        cliVersion: '0.30.0',
+        runtimeFingerprint: 'sha256:v2',
+      });
+      expect(upgraded.storageBackup.backupCreated).toBe(true);
+      expect(upgraded.storageBackup.backupReason).toBe('version-upgrade');
+      expect(upgraded.storageBackup.backupPath).toBeDefined();
+      expect(await readFile(path.join(directory, 'state.json'), 'utf8')).toBe(
+        stateBeforeUpgrade,
+      );
+      await upgraded.markStartupReady();
+      await upgraded.release();
+
+      const sameVersion = await openManagedLocalState(directory, {
+        cliVersion: '0.30.0',
+        runtimeFingerprint: 'sha256:v2',
+      });
+      expect(sameVersion.storageBackup.backupCreated).toBe(false);
+      await sameVersion.release();
+    });
   },
 );

@@ -22,6 +22,7 @@ import {
   openManagedLocalState,
   type ManagedLocalState,
 } from './managed-local-state.js';
+import { captureLogOffset } from './managed-local-storage-doctor.js';
 import { signedManagedHeaders } from './managed-local-web.js';
 import { runQwenServe, type RunHandle } from './run-qwen-serve.js';
 import { resolveWebShellDir } from './web-shell-resolver.js';
@@ -153,7 +154,9 @@ export async function runManagedLocalServe(
   const webShellDir = resolveWebShellDir();
   if (!webShellDir)
     throw new Error('The Managed distribution requires built WebShell assets.');
-  const local = await openManagedLocalState(options.dataDirectory);
+  const local = await openManagedLocalState(options.dataDirectory, {
+    serverJarPath: runtime.serverJar,
+  });
   const { state, directory } = local;
   const children: Array<{
     process: ChildProcess;
@@ -259,6 +262,11 @@ export async function runManagedLocalServe(
       );
     }
     writeStdoutLine(`Starting Managed local services. Data: ${directory}`);
+    if (local.storageBackup?.backupCreated && local.storageBackup.backupPath) {
+      writeStdoutLine(
+        `Created pre-upgrade H2 backup: ${local.storageBackup.backupPath}`,
+      );
+    }
     const javaUrl = `http://127.0.0.1:${state.javaPort}`;
     const harnessDir = path.join(directory, 'harness');
     const harnessHealthFile = path.join(
@@ -291,6 +299,8 @@ export async function runManagedLocalServe(
       },
       true,
     );
+    const serverLogPath = path.join(directory, 'logs', 'server.log');
+    const serverLogOffset = await captureLogOffset(serverLogPath);
     start(
       'server',
       runtime.java,
@@ -298,14 +308,29 @@ export async function runManagedLocalServe(
       managedLocalJavaEnvironment(state, directory, runtime, models),
       false,
     );
-    await waitFor('Java control plane', async () => {
-      const response = await fetch(`${javaUrl}/actuator/health/readiness`, {
-        signal: AbortSignal.timeout(3000),
+    try {
+      await waitFor('Java control plane', async () => {
+        const response = await fetch(`${javaUrl}/actuator/health/readiness`, {
+          signal: AbortSignal.timeout(3000),
+        });
+        const ok = response.ok;
+        await response.body?.cancel();
+        return ok;
       });
-      const ok = response.ok;
-      await response.body?.cancel();
-      return ok;
-    });
+    } catch (error) {
+      const originalError =
+        error instanceof Error ? error.message : String(error);
+      const diagnosis = await local.diagnoseJavaFailure?.(
+        serverLogPath,
+        serverLogOffset,
+        originalError,
+      );
+      if (diagnosis) {
+        throw new Error(diagnosis.formattedMessage);
+      }
+      throw error;
+    }
+    await local.markStartupReady?.();
     await waitFor('Hosted Harness', async () => {
       const body: unknown = JSON.parse(readFileSync(harnessHealthFile, 'utf8'));
       return Boolean(

@@ -58,31 +58,299 @@ final class ManagedSchemaDdlParser {
     }
 
     static ParsedDdl parse(String ddl) throws SQLException {
+        return parse(List.of(ddl));
+    }
+
+    static ParsedDdl parse(List<String> migrationDdls) throws SQLException {
         Map<String, TableSpec> tables = new LinkedHashMap<>();
         List<IndexSpec> indexes = new ArrayList<>();
-        for (String raw : splitStatements(ddl)) {
-            String stmt = stripCommentsPreserveHints(raw).trim();
-            if (stmt.isEmpty()) {
-                continue;
-            }
-            List<Token> head = scanTokens(stmt, 6);
-            if (head.size() >= 3
-                    && eq(head.get(0), "CREATE")
-                    && eq(head.get(1), "TABLE")) {
-                TableSpec table = parseCreateTable(stmt, head);
-                if (tables.put(table.name(), table) != null) {
-                    throw new SQLException("Canonical DDL repeats table: " + table.name());
+        for (String ddl : migrationDdls) {
+            for (String raw : splitStatements(ddl)) {
+                String stmt = stripCommentsPreserveHints(raw).trim();
+                if (stmt.isEmpty()) {
+                    continue;
                 }
-            } else if (head.size() >= 5
-                    && eq(head.get(0), "CREATE")
-                    && (eq(head.get(1), "INDEX")
-                            || (eq(head.get(1), "UNIQUE") && eq(head.get(2), "INDEX")))) {
-                indexes.add(parseCreateIndex(stmt, head));
-            } else {
-                throw new SQLException("Unsupported statement in canonical Managed DDL: " + stmt);
+                List<Token> head = scanTokens(stmt, 6);
+                if (head.isEmpty()) {
+                    continue;
+                }
+                if (head.size() >= 3
+                        && eq(head.get(0), "CREATE")
+                        && eq(head.get(1), "TABLE")) {
+                    TableSpec table = parseCreateTable(stmt, head);
+                    if (tables.put(table.name(), table) != null) {
+                        throw new SQLException("Canonical DDL repeats table: " + table.name());
+                    }
+                } else if (head.size() >= 5
+                        && eq(head.get(0), "CREATE")
+                        && (eq(head.get(1), "INDEX")
+                                || (eq(head.get(1), "UNIQUE") && eq(head.get(2), "INDEX")))) {
+                    IndexSpec index = parseCreateIndex(stmt, head);
+                    if (!tables.containsKey(index.table())) {
+                        throw new SQLException("CREATE INDEX targets unknown table: " + index.table());
+                    }
+                    indexes.add(index);
+                } else if (head.size() >= 3
+                        && eq(head.get(0), "DROP")
+                        && eq(head.get(1), "INDEX")) {
+                    applyDropIndex(stmt, tables, indexes);
+                } else if (head.size() >= 4
+                        && eq(head.get(0), "ALTER")
+                        && eq(head.get(1), "TABLE")) {
+                    applyAlterTable(stmt, tables, indexes);
+                } else if (eq(head.get(0), "INSERT")
+                        || eq(head.get(0), "UPDATE")
+                        || eq(head.get(0), "DELETE")) {
+                    // Data-only backfill DML inside a migration does not change table structure.
+                    continue;
+                } else {
+                    throw new SQLException("Unsupported statement in canonical Managed DDL: " + stmt);
+                }
             }
         }
         return new ParsedDdl(tables, indexes);
+    }
+
+    private static void applyDropIndex(
+            String stmt, Map<String, TableSpec> tables, List<IndexSpec> indexes)
+            throws SQLException {
+        List<Token> tokens = scanTokens(stmt, 8);
+        int idx = 2;
+        if (idx + 1 < tokens.size() && eq(tokens.get(idx), "IF") && eq(tokens.get(idx + 1), "EXISTS")) {
+            idx += 2;
+        }
+        if (idx >= tokens.size() || tokens.get(idx).kind() != TokenKind.WORD) {
+            throw new SQLException("Malformed DROP INDEX statement: " + stmt);
+        }
+        String indexName = lower(unquote(tokens.get(idx).text()));
+        String tableName = null;
+        if (idx + 2 < tokens.size() && eq(tokens.get(idx + 1), "ON")) {
+            tableName = lower(unquote(tokens.get(idx + 2).text()));
+        }
+        removeIndex(indexName, tableName, tables, indexes);
+    }
+
+    private static void applyAlterTable(
+            String stmt, Map<String, TableSpec> tables, List<IndexSpec> indexes)
+            throws SQLException {
+        List<Token> head = scanTokens(stmt, 3);
+        if (head.size() < 3) {
+            throw new SQLException("Malformed ALTER TABLE statement: " + stmt);
+        }
+        String tableName = lower(unquote(head.get(2).text()));
+        TableSpec existing = tables.get(tableName);
+        if (existing == null) {
+            throw new SQLException("ALTER TABLE targets unknown table: " + tableName);
+        }
+        List<ColumnSpec> columns = new ArrayList<>(existing.columns());
+        List<String> primaryKey = new ArrayList<>(existing.primaryKey());
+        List<List<String>> uniqueKeys = new ArrayList<>(existing.uniqueKeys());
+        List<IndexSpec> inlineIndexes = new ArrayList<>(existing.inlineIndexes());
+        List<CheckSpec> checks = new ArrayList<>(existing.checks());
+
+        String clauseList = stmt.substring(head.get(2).end()).trim();
+        for (String rawClause : splitTopLevel(clauseList, ',')) {
+            String clause = stripCommentsPreserveHints(rawClause).trim();
+            if (clause.isEmpty()) {
+                continue;
+            }
+            List<Token> tokens = scanTokens(clause, Integer.MAX_VALUE);
+            if (tokens.size() < 2) {
+                throw new SQLException("Malformed ALTER TABLE clause on " + tableName + ": " + clause);
+            }
+            String action = upper(tokens.get(0).text());
+            if ("ADD".equals(action)) {
+                applyAlterAdd(tableName, clause, tokens, columns, primaryKey, uniqueKeys, indexes, checks);
+            } else if ("MODIFY".equals(action)) {
+                int defIdx = eq(tokens.get(1), "COLUMN") ? 2 : 1;
+                if (defIdx >= tokens.size()) {
+                    throw new SQLException("Malformed MODIFY COLUMN clause on " + tableName + ": " + clause);
+                }
+                String def = clause.substring(tokens.get(defIdx).start()).trim();
+                ColumnSpec updated = parseColumn(tableName, def, scanTokens(def, Integer.MAX_VALUE));
+                replaceColumn(tableName, updated.name(), updated, columns);
+            } else if ("CHANGE".equals(action)) {
+                int oldIdx = eq(tokens.get(1), "COLUMN") ? 2 : 1;
+                if (oldIdx + 2 >= tokens.size()) {
+                    throw new SQLException("Malformed CHANGE COLUMN clause on " + tableName + ": " + clause);
+                }
+                String oldName = lower(unquote(tokens.get(oldIdx).text()));
+                String def = clause.substring(tokens.get(oldIdx + 1).start()).trim();
+                ColumnSpec updated = parseColumn(tableName, def, scanTokens(def, Integer.MAX_VALUE));
+                replaceColumn(tableName, oldName, updated, columns);
+            } else if ("DROP".equals(action)) {
+                applyAlterDrop(tableName, clause, tokens, columns, inlineIndexes, indexes, checks);
+            } else {
+                throw new SQLException("Unsupported ALTER TABLE action on " + tableName + ": " + clause);
+            }
+        }
+        tables.put(
+                tableName,
+                new TableSpec(tableName, columns, primaryKey, uniqueKeys, inlineIndexes, checks));
+    }
+
+    private static void applyAlterAdd(
+            String tableName,
+            String clause,
+            List<Token> tokens,
+            List<ColumnSpec> columns,
+            List<String> primaryKey,
+            List<List<String>> uniqueKeys,
+            List<IndexSpec> indexes,
+            List<CheckSpec> checks) throws SQLException {
+        String target = upper(tokens.get(1).text());
+        if ("CONSTRAINT".equals(target)) {
+            String sub = clause.substring(tokens.get(1).start()).trim();
+            parseConstraintClause(
+                    tableName, sub, scanTokens(sub, Integer.MAX_VALUE), primaryKey, uniqueKeys, checks);
+        } else if ("PRIMARY".equals(target)) {
+            requireToken(tokens, 2, "KEY", clause);
+            primaryKey.addAll(
+                    parseIndexFields(findParenGroupAfter(clause, tokens.get(2).end()).content()).columns());
+        } else if ("CHECK".equals(target)) {
+            checks.add(new CheckSpec("", parenGroupAfter(clause, tokens.get(1).end())));
+        } else if ("INDEX".equals(target)
+                || "KEY".equals(target)
+                || ("UNIQUE".equals(target)
+                        && tokens.size() >= 4
+                        && (eq(tokens.get(2), "INDEX") || eq(tokens.get(2), "KEY")))) {
+            boolean unique = "UNIQUE".equals(target);
+            int nameIdx = unique ? 3 : 2;
+            if (nameIdx >= tokens.size() || tokens.get(nameIdx).kind() != TokenKind.WORD) {
+                throw new SQLException("Malformed ALTER TABLE ADD INDEX on " + tableName + ": " + clause);
+            }
+            String indexName = lower(unquote(tokens.get(nameIdx).text()));
+            IndexFields fields =
+                    parseIndexFields(findParenGroupAfter(clause, tokens.get(nameIdx).end()).content());
+            indexes.add(new IndexSpec(indexName, tableName, unique, fields.columns(), fields.prefixes()));
+        } else if ("UNIQUE".equals(target)) {
+            int idx = 2;
+            if (idx < tokens.size() && tokens.get(idx).kind() == TokenKind.WORD) {
+                idx++;
+            }
+            uniqueKeys.add(
+                    parseIndexFields(findParenGroupAfter(clause, tokens.get(idx - 1).end()).content()).columns());
+        } else {
+            int defIdx = "COLUMN".equals(target) ? 2 : 1;
+            if (defIdx + 1 < tokens.size()
+                    && eq(tokens.get(defIdx), "IF")
+                    && eq(tokens.get(defIdx + 1), "NOT")
+                    && defIdx + 2 < tokens.size()
+                    && eq(tokens.get(defIdx + 2), "EXISTS")) {
+                defIdx += 3;
+            }
+            if (defIdx >= tokens.size()) {
+                throw new SQLException("Malformed ADD COLUMN clause on " + tableName + ": " + clause);
+            }
+            String def = clause.substring(tokens.get(defIdx).start()).trim();
+            ColumnSpec added = parseColumn(tableName, def, scanTokens(def, Integer.MAX_VALUE));
+            for (ColumnSpec existing : columns) {
+                if (existing.name().equals(added.name())) {
+                    throw new SQLException("ALTER TABLE adds duplicate column: " + tableName + "." + added.name());
+                }
+            }
+            columns.add(added);
+            if (added.inlinePrimaryKey() && primaryKey.isEmpty()) {
+                primaryKey.add(added.name());
+            }
+        }
+    }
+
+    private static void applyAlterDrop(
+            String tableName,
+            String clause,
+            List<Token> tokens,
+            List<ColumnSpec> columns,
+            List<IndexSpec> inlineIndexes,
+            List<IndexSpec> indexes,
+            List<CheckSpec> checks) throws SQLException {
+        String target = upper(tokens.get(1).text());
+        if ("CONSTRAINT".equals(target) || "CHECK".equals(target)) {
+            int nameIdx = 2;
+            if (nameIdx + 1 < tokens.size()
+                    && eq(tokens.get(nameIdx), "IF")
+                    && eq(tokens.get(nameIdx + 1), "EXISTS")) {
+                nameIdx += 2;
+            }
+            if (nameIdx >= tokens.size()) {
+                throw new SQLException("Malformed DROP CONSTRAINT clause on " + tableName + ": " + clause);
+            }
+            String name = lower(unquote(tokens.get(nameIdx).text()));
+            boolean removed = checks.removeIf(check -> check.name().equals(name));
+            if (!removed) {
+                throw new SQLException("ALTER TABLE drops unknown constraint: " + tableName + "." + name);
+            }
+        } else if ("INDEX".equals(target) || "KEY".equals(target)) {
+            if (tokens.size() < 3) {
+                throw new SQLException("Malformed DROP INDEX clause on " + tableName + ": " + clause);
+            }
+            String name = lower(unquote(tokens.get(2).text()));
+            boolean removed = indexes.removeIf(index -> index.table().equals(tableName) && index.name().equals(name));
+            removed |= inlineIndexes.removeIf(index -> index.name().equals(name));
+            if (!removed) {
+                throw new SQLException("ALTER TABLE drops unknown index: " + tableName + "." + name);
+            }
+        } else {
+            int nameIdx = "COLUMN".equals(target) ? 2 : 1;
+            if (nameIdx + 1 < tokens.size()
+                    && eq(tokens.get(nameIdx), "IF")
+                    && eq(tokens.get(nameIdx + 1), "EXISTS")) {
+                nameIdx += 2;
+            }
+            if (nameIdx >= tokens.size()) {
+                throw new SQLException("Malformed DROP COLUMN clause on " + tableName + ": " + clause);
+            }
+            String colName = lower(unquote(tokens.get(nameIdx).text()));
+            boolean removed = columns.removeIf(column -> column.name().equals(colName));
+            if (!removed) {
+                throw new SQLException("ALTER TABLE drops unknown column: " + tableName + "." + colName);
+            }
+        }
+    }
+
+    private static void replaceColumn(
+            String tableName, String existingName, ColumnSpec updated, List<ColumnSpec> columns)
+            throws SQLException {
+        for (int i = 0; i < columns.size(); i++) {
+            if (columns.get(i).name().equals(existingName)) {
+                columns.set(i, updated);
+                return;
+            }
+        }
+        throw new SQLException("ALTER TABLE modifies unknown column: " + tableName + "." + existingName);
+    }
+
+    private static void removeIndex(
+            String indexName,
+            String tableName,
+            Map<String, TableSpec> tables,
+            List<IndexSpec> indexes) throws SQLException {
+        boolean removed =
+                indexes.removeIf(
+                        index ->
+                                index.name().equals(indexName)
+                                        && (tableName == null || index.table().equals(tableName)));
+        for (Map.Entry<String, TableSpec> entry : tables.entrySet()) {
+            if (tableName != null && !entry.getKey().equals(tableName)) {
+                continue;
+            }
+            TableSpec spec = entry.getValue();
+            List<IndexSpec> remaining = new ArrayList<>(spec.inlineIndexes());
+            if (remaining.removeIf(index -> index.name().equals(indexName))) {
+                removed = true;
+                entry.setValue(
+                        new TableSpec(
+                                spec.name(),
+                                spec.columns(),
+                                spec.primaryKey(),
+                                spec.uniqueKeys(),
+                                remaining,
+                                spec.checks()));
+            }
+        }
+        if (!removed) {
+            throw new SQLException("DROP INDEX targets unknown index: " + indexName);
+        }
     }
 
     static TableSpec parseTableBody(String tableName, String body) throws SQLException {
@@ -276,6 +544,10 @@ final class ManagedSchemaDdlParser {
                 idx += 2;
             } else if ("DEFAULT".equals(word)) {
                 idx += 2;
+            } else if ("AFTER".equals(word)) {
+                idx += 2;
+            } else if ("FIRST".equals(word)) {
+                idx++;
             } else {
                 idx++;
             }

@@ -167,15 +167,18 @@ packaged fixtures are not linted or committed as source.
 - Keep admitted operations and recovery decisions durable in SQL. Verify retry
   idempotency and writer lease/generation checks across restarts: a stale owner
   must not commit durable state or release a newer owner's resources.
-- Server and Broker use the
-  [shared schema baseline](persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql).
-  Until the first formal Managed Agent release, edit this V1 baseline in place;
-  do not add V2+ migrations or increment the database schema version. Recreate
-  development catalogs after baseline changes rather than maintaining upgrades.
-  Keep initialization and validation consistent across Server and Broker. Preserve
-  refusal of legacy, partial, and foreign catalogs; do not revive archived
-  migrations or use Flyway repair/history edits to bypass that refusal. Follow
-  the README's current schema policy rather than assuming an upgrade path.
+- Server and Broker share the frozen
+  [V1 schema baseline](persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql)
+  (`ManagedSchema.FROZEN_V1_SHA256`) and fold ordered `V2+` Flyway SQL migrations
+  on top of it. Do not edit `V1__managed_schema.sql` in place — modifying an
+  already-applied baseline breaks local H2 dogfooding catalogs with Flyway
+  checksum mismatches; add an incremental `V2__<description>.sql` migration under
+  `persistence/src/main/resources/db/managed-schema/` instead, and verify H2
+  upgrade continuity from the frozen V1 snapshot. Keep initialization and
+  validation consistent across Server and Broker. Preserve fail-closed refusal of
+  legacy, partial, foreign, history-only, tampered-V1, and unsupported future
+  catalogs; do not revive archived migrations or use Flyway repair/history edits
+  to bypass that refusal.
 - Public and WebShell API changes must keep the
   [OpenAPI contract](contracts/src/main/resources/openapi/managed-agent-public-api.openapi.json),
   mapped routes, `SurfaceRegistry`, and contract tests consistent. Run

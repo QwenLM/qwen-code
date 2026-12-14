@@ -298,4 +298,86 @@ describe('Managed local startup supervision', () => {
       }
     },
   );
+
+  it('surfaces structured schema mismatch diagnostics when Java control plane fails startup', async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'managed-diag-'));
+    const release = vi.fn(async () => {});
+    const diagnoseJavaFailure = vi.fn(async () => ({
+      kind: 'flyway-checksum-mismatch' as const,
+      title: 'Local H2 database failed Flyway checksum validation',
+      excerpt: 'Migration checksum mismatch for migration version 1',
+      dataDirectory: directory,
+      logPath: path.join(directory, 'logs', 'server.log'),
+      backupPath: path.join(directory, 'backups', 'pre-upgrade-test'),
+      recoverySteps: ['Restore backup'],
+      formattedMessage:
+        'Diagnosis [flyway-checksum-mismatch]: Local H2 database failed Flyway checksum validation.\n' +
+        `Backup snapshot: ${path.join(directory, 'backups', 'pre-upgrade-test')}`,
+    }));
+    const markStartupReady = vi.fn(async () => ({ schemaVersion: 1 as const }));
+    const state: ManagedLocalState = {
+      schemaVersion: 1,
+      installationId: 'install-diag',
+      publicToken: 'p'.repeat(64),
+      signingKey: 's'.repeat(64),
+      harnessToken: 'h'.repeat(64),
+      brokerToken: 'b'.repeat(64),
+      writerBindingKey: 'w'.repeat(64),
+      runtimeCredentialKey: Buffer.alloc(32, 3).toString('base64'),
+      capabilityDigest: `sha256:${'c'.repeat(64)}`,
+      javaPort: 45123,
+      harnessPort: 45124,
+    };
+    try {
+      await mkdir(path.join(directory, 'logs'), { recursive: true });
+      await mkdir(path.join(directory, 'harness'), { recursive: true });
+      mocks.stdout.mockClear();
+      mocks.loadModels.mockReturnValue({ models: [] });
+      mocks.openState.mockResolvedValue({
+        state,
+        directory,
+        storageBackup: {
+          backupCreated: true,
+          backupPath: path.join(directory, 'backups', 'pre-upgrade-test'),
+          backupReason: 'version-upgrade',
+          prunedBackups: [],
+        },
+        diagnoseJavaFailure,
+        markStartupReady,
+        release,
+      });
+      let spawnCount = 0;
+      mocks.spawn.mockImplementation(() => {
+        spawnCount += 1;
+        const child = Object.assign(new EventEmitter(), {
+          pid: 9000 + spawnCount,
+          exitCode: null as number | null,
+          signalCode: null as NodeJS.Signals | null,
+          kill: vi.fn(() => {
+            Object.assign(child, { signalCode: 'SIGTERM' });
+            child.emit('exit', null, 'SIGTERM');
+            return true;
+          }),
+        }) as unknown as ChildProcess;
+        if (spawnCount === 2) {
+          queueMicrotask(() => {
+            Object.assign(child, { exitCode: 1 });
+            child.emit('exit', 1, null);
+          });
+        }
+        return child;
+      });
+      await expect(runManagedLocalServe({ port: 4170 })).rejects.toThrow(
+        /flyway-checksum-mismatch[\s\S]*pre-upgrade-test/,
+      );
+      expect(diagnoseJavaFailure).toHaveBeenCalledTimes(1);
+      expect(markStartupReady).not.toHaveBeenCalled();
+      expect(mocks.stdout.mock.calls.flat().join('\n')).toContain(
+        'Created pre-upgrade H2 backup:',
+      );
+      expect(release).toHaveBeenCalledTimes(1);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
 });

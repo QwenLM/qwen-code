@@ -1,38 +1,91 @@
 package com.alibaba.qwen.code.runtimebroker.managedschema;
 
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract;
+import org.apache.commons.codec.digest.DigestUtils;
+import org.springframework.core.io.Resource;
+import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
+
 import javax.sql.DataSource;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
-/** Explicit initializer for the fresh Managed database, independent of legacy bootstrap. */
+/** Explicit initializer and migration-chain validator for the Managed database. */
 public final class ManagedSchema {
     public static final String FLYWAY_LOCATION = "classpath:db/managed-schema";
     public static final String RESOURCE = "/db/managed-schema/V1__managed_schema.sql";
+    public static final String FROZEN_V1_SHA256 =
+            "85590281f21469d830b00e2bdc34a072cf1d1580984d8038252f9b1348aa19bc";
+
+    private static final String MIGRATION_PATTERN = "classpath*:db/managed-schema/V*__*.sql";
+    private static final Pattern MIGRATION_NAME =
+            Pattern.compile("^V(\\d+(?:[._]\\d+)*)__.+\\.sql$", Pattern.CASE_INSENSITIVE);
+    private static final Comparator<MigrationScript> VERSION_ORDER =
+            (left, right) -> compareVersionStrings(left.version(), right.version());
+    private static volatile List<MigrationScript> cachedMigrations;
 
     private ManagedSchema() {}
+
+    public record MigrationScript(String version, String fileName, String sql) {
+        public MigrationScript {
+            Objects.requireNonNull(version, "version");
+            Objects.requireNonNull(fileName, "fileName");
+            Objects.requireNonNull(sql, "sql");
+            if (version.isBlank()) {
+                throw new IllegalArgumentException("Migration version must not be blank");
+            }
+        }
+
+        public String normalizedVersion() {
+            return normalizeVersion(version);
+        }
+
+        public int majorVersion() {
+            String normalized = normalizedVersion();
+            int dot = normalized.indexOf('.');
+            return Integer.parseInt(dot < 0 ? normalized : normalized.substring(0, dot));
+        }
+    }
 
     public static void requireApplicationCatalog(Connection connection) throws SQLException {
         ManagedSchemaCatalog.requireApplicationCatalog(connection);
     }
 
     public static void initialize(DataSource source) {
+        initialize(source, migrations(), ManagedSchemaContract.TABLES);
+    }
+
+    public static void initialize(
+            DataSource source, List<MigrationScript> scripts, Set<String> expectedTables) {
         Objects.requireNonNull(source, "source");
-        String ddl = ddl();
+        List<MigrationScript> ordered = requireNonEmptyOrdered(scripts);
+        Objects.requireNonNull(expectedTables, "expectedTables");
         try (Connection connection = source.getConnection()) {
+            var parsed = parseScripts(ordered);
             var tables = ManagedSchemaCatalog.tables(connection);
             if (!tables.isEmpty()) {
-                ManagedSchemaCatalog.validate(connection, ddl);
+                ManagedSchemaCatalog.validate(connection, parsed, expectedTables);
                 return;
             }
             if (ManagedSchemaCatalog.hasHistory(connection)) {
                 throw new SQLException("A history-only catalog is not a fresh Managed database");
             }
-            execute(connection, ddl);
-            ManagedSchemaCatalog.validate(connection, ddl);
+            for (MigrationScript script : ordered) {
+                execute(connection, script.sql());
+            }
+            ManagedSchemaCatalog.validate(connection, parsed, expectedTables);
         } catch (SQLException exception) {
             throw new IllegalStateException(
                     "Fresh Managed schema initialization failed", exception);
@@ -40,26 +93,237 @@ public final class ManagedSchema {
     }
 
     public static void validate(DataSource source) {
+        validate(source, migrations(), ManagedSchemaContract.TABLES);
+    }
+
+    public static void validate(
+            DataSource source, List<MigrationScript> scripts, Set<String> expectedTables) {
         Objects.requireNonNull(source, "source");
         try (Connection connection = source.getConnection()) {
-            ManagedSchemaCatalog.validate(connection, ddl());
+            validate(connection, scripts, expectedTables);
         } catch (SQLException exception) {
             throw new IllegalStateException("Managed schema validation failed", exception);
         }
     }
 
     public static void validate(Connection connection) throws SQLException {
-        ManagedSchemaCatalog.validate(Objects.requireNonNull(connection, "connection"), ddl());
+        validate(connection, migrations(), ManagedSchemaContract.TABLES);
+    }
+
+    public static void validate(
+            Connection connection, List<MigrationScript> scripts, Set<String> expectedTables)
+            throws SQLException {
+        Objects.requireNonNull(connection, "connection");
+        List<MigrationScript> ordered = requireNonEmptyOrdered(scripts);
+        Objects.requireNonNull(expectedTables, "expectedTables");
+        ManagedSchemaCatalog.validate(connection, parseScripts(ordered), expectedTables);
+    }
+
+    public static void validatePreMigrationCatalog(
+            Connection connection,
+            Set<String> allowedTables,
+            Set<String> knownVersions,
+            String latestVersion)
+            throws SQLException {
+        ManagedSchemaCatalog.validatePreMigrationCatalog(
+                Objects.requireNonNull(connection, "connection"),
+                Objects.requireNonNull(allowedTables, "allowedTables"),
+                Objects.requireNonNull(knownVersions, "knownVersions"),
+                Objects.requireNonNull(latestVersion, "latestVersion"));
+    }
+
+    public static Set<String> targetTables(List<MigrationScript> scripts) {
+        try {
+            return Set.copyOf(parseScripts(requireNonEmptyOrdered(scripts)).tables().keySet());
+        } catch (SQLException exception) {
+            throw new IllegalStateException("Managed schema DDL parsing failed", exception);
+        }
+    }
+
+    public static List<MigrationScript> migrations() {
+        List<MigrationScript> loaded = cachedMigrations;
+        if (loaded != null) {
+            return loaded;
+        }
+        List<MigrationScript> discovered = discoverMigrations();
+        cachedMigrations = discovered;
+        return discovered;
+    }
+
+    public static String latestVersion() {
+        return latestVersion(migrations());
+    }
+
+    public static String latestVersion(List<MigrationScript> scripts) {
+        List<MigrationScript> ordered = requireNonEmptyOrdered(scripts);
+        return ordered.getLast().normalizedVersion();
     }
 
     public static String ddl() {
         return read(RESOURCE);
     }
 
+    public static String baselineDigest() {
+        return DigestUtils.sha256Hex(ddl());
+    }
+
+    public static String schemaFingerprint() {
+        return schemaFingerprint(migrations());
+    }
+
+    public static String schemaFingerprint(List<MigrationScript> scripts) {
+        List<MigrationScript> ordered = requireNonEmptyOrdered(scripts);
+        StringBuilder canonical = new StringBuilder();
+        for (MigrationScript script : ordered) {
+            canonical
+                    .append(script.normalizedVersion())
+                    .append(':')
+                    .append(script.fileName())
+                    .append(':')
+                    .append(DigestUtils.sha256Hex(script.sql()))
+                    .append('\n');
+        }
+        return "sha256:" + DigestUtils.sha256Hex(canonical.toString());
+    }
+
     public static int schemaVersion(DataSource source) {
-        validate(source);
-        // Keep V1 until the first formal release; update the shared baseline in place.
-        return 1;
+        return schemaVersion(source, migrations(), ManagedSchemaContract.TABLES);
+    }
+
+    public static int schemaVersion(
+            DataSource source, List<MigrationScript> scripts, Set<String> expectedTables) {
+        List<MigrationScript> ordered = requireNonEmptyOrdered(scripts);
+        validate(source, ordered, expectedTables);
+        try (Connection connection = source.getConnection()) {
+            List<String> applied = ManagedSchemaCatalog.appliedHistoryVersions(connection);
+            if (!applied.isEmpty()) {
+                String highest =
+                        applied.stream()
+                                .max(ManagedSchema::compareVersionStrings)
+                                .orElseThrow();
+                String normalized = normalizeVersion(highest);
+                int dot = normalized.indexOf('.');
+                return Integer.parseInt(dot < 0 ? normalized : normalized.substring(0, dot));
+            }
+        } catch (SQLException exception) {
+            throw new IllegalStateException("Managed schema version lookup failed", exception);
+        }
+        return ordered.getLast().majorVersion();
+    }
+
+    public static String normalizeVersion(String rawVersion) {
+        Objects.requireNonNull(rawVersion, "rawVersion");
+        String[] parts = rawVersion.trim().split("[._]");
+        List<String> normalized = new ArrayList<>(parts.length);
+        for (String part : parts) {
+            if (part.isEmpty() || !part.chars().allMatch(Character::isDigit)) {
+                throw new IllegalArgumentException("Invalid migration version: " + rawVersion);
+            }
+            String trimmed = part.replaceFirst("^0+(?=\\d)", "");
+            normalized.add(trimmed);
+        }
+        while (normalized.size() > 1 && "0".equals(normalized.getLast())) {
+            normalized.removeLast();
+        }
+        return String.join(".", normalized);
+    }
+
+    public static int compareVersionStrings(String left, String right) {
+        String[] leftParts = normalizeVersion(left).split("\\.");
+        String[] rightParts = normalizeVersion(right).split("\\.");
+        int len = Math.max(leftParts.length, rightParts.length);
+        for (int i = 0; i < len; i++) {
+            long l = i < leftParts.length ? Long.parseLong(leftParts[i]) : 0L;
+            long r = i < rightParts.length ? Long.parseLong(rightParts[i]) : 0L;
+            if (l != r) {
+                return Long.compare(l, r);
+            }
+        }
+        return 0;
+    }
+
+    private static ManagedSchemaDdlParser.ParsedDdl parseScripts(List<MigrationScript> scripts)
+            throws SQLException {
+        return ManagedSchemaDdlParser.parse(scripts.stream().map(MigrationScript::sql).toList());
+    }
+
+    private static List<MigrationScript> requireNonEmptyOrdered(List<MigrationScript> scripts) {
+        Objects.requireNonNull(scripts, "scripts");
+        if (scripts.isEmpty()) {
+            throw new IllegalArgumentException("Managed schema migration list must not be empty");
+        }
+        List<MigrationScript> sorted = new ArrayList<>(scripts);
+        sorted.sort(VERSION_ORDER);
+        Map<String, MigrationScript> unique = new LinkedHashMap<>();
+        for (MigrationScript script : sorted) {
+            String key = script.normalizedVersion();
+            MigrationScript previous = unique.putIfAbsent(key, script);
+            if (previous != null) {
+                throw new IllegalStateException(
+                        "Duplicate Managed schema migration version "
+                                + key
+                                + ": "
+                                + previous.fileName()
+                                + " and "
+                                + script.fileName());
+            }
+        }
+        return List.copyOf(unique.values());
+    }
+
+    private static List<MigrationScript> discoverMigrations() {
+        PathMatchingResourcePatternResolver resolver =
+                new PathMatchingResourcePatternResolver(ManagedSchema.class.getClassLoader());
+        Map<String, MigrationScript> byVersion = new LinkedHashMap<>();
+        try {
+            Resource[] resources = resolver.getResources(MIGRATION_PATTERN);
+            for (Resource resource : resources) {
+                String fileName = resource.getFilename();
+                if (fileName == null) {
+                    continue;
+                }
+                Matcher matcher = MIGRATION_NAME.matcher(fileName);
+                if (!matcher.matches()) {
+                    continue;
+                }
+                String version = normalizeVersion(matcher.group(1));
+                String sql;
+                try (var stream = resource.getInputStream()) {
+                    sql = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+                }
+                MigrationScript candidate = new MigrationScript(version, fileName, sql);
+                MigrationScript existing = byVersion.putIfAbsent(version, candidate);
+                if (existing != null) {
+                    if (existing.fileName().equals(candidate.fileName())
+                            && existing.sql().equals(candidate.sql())) {
+                        continue;
+                    }
+                    throw new IllegalStateException(
+                            "Duplicate Managed schema migration version "
+                                    + version
+                                    + ": "
+                                    + existing.fileName()
+                                    + " and "
+                                    + candidate.fileName());
+                }
+            }
+        } catch (IOException exception) {
+            throw new IllegalStateException(
+                    "Failed to discover Managed schema migrations", exception);
+        }
+        if (byVersion.isEmpty()) {
+            String baseline = read(RESOURCE);
+            return List.of(new MigrationScript("1", "V1__managed_schema.sql", baseline));
+        }
+        List<MigrationScript> ordered = new ArrayList<>(byVersion.values());
+        ordered.sort(VERSION_ORDER);
+        if (!"1".equals(ordered.getFirst().normalizedVersion())
+                || !"v1__managed_schema.sql"
+                        .equals(ordered.getFirst().fileName().toLowerCase(Locale.ROOT))) {
+            throw new IllegalStateException(
+                    "Managed schema migration chain must begin with V1__managed_schema.sql");
+        }
+        return List.copyOf(ordered);
     }
 
     private static void execute(Connection connection, String ddl) throws SQLException {
