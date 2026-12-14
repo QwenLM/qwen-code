@@ -33,12 +33,12 @@ def read_run(directory, run):
     for shard in (1, 2):
         with ZipFile(directory / f"{run}-{shard}.zip") as reports:
             members = set(reports.namelist())
-            found = 0
             for package, key_prefix in PACKAGES:
                 report_path = f"packages/{package}/junit.xml"
+                # Fail closed: the table this prints replaces every weight, so
+                # a scoped run's absent report must not silently drop a package.
                 if report_path not in members:
-                    continue
-                found += 1
+                    raise ValueError(f"Expected {report_path} in {reports.filename}")
                 root = ET.fromstring(reports.read(report_path))
                 if not len(root) or root.get("failures") != "0" or root.get("errors") != "0":
                     raise ValueError(f"Expected a passing {package} report in {reports.filename}")
@@ -47,8 +47,6 @@ def read_run(directory, run):
                     if key in times:
                         raise ValueError(f"Duplicate suite in {run}: {key}")
                     times[key] = float(suite.attrib["time"])
-            if found == 0:
-                raise ValueError(f"Expected at least one tracked JUnit report in {reports.filename}")
     return times
 
 
