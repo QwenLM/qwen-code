@@ -87,6 +87,7 @@ const {
               tokenConfigured: boolean;
               requireAuth: boolean;
               loopbackBind: boolean;
+              oauthEnabled?: boolean;
             };
           }
         | undefined,
@@ -1379,6 +1380,30 @@ describe('ChannelsManagerPage', () => {
       start?.click();
     });
     expect(channelState.current.start).toHaveBeenCalledWith('DingTalk Bot');
+  });
+
+  it('allows lifecycle controls for an OAuth-authenticated remote browser without a bearer token', async () => {
+    workspaceState.current = {
+      ...workspaceState.current,
+      token: '',
+    };
+    statusState.current.report = {
+      security: {
+        tokenConfigured: false,
+        requireAuth: false,
+        loopbackBind: false,
+        oauthEnabled: true,
+      },
+    };
+    await renderPage();
+
+    expect(container.textContent).not.toContain(
+      'Channel management is read-only',
+    );
+    const start = Array.from(container.querySelectorAll('button')).find(
+      (item) => item.textContent?.trim() === 'Start',
+    );
+    expect(start?.disabled).toBe(false);
   });
 
   it('disables lifecycle controls without operator authority', async () => {

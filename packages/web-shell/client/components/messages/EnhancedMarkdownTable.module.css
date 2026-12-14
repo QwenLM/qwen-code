@@ -160,6 +160,13 @@
   border-radius: 0;
 }
 
+.fullscreenTable .tableViewport {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
 .fullscreenTable .scroller {
   overscroll-behavior: contain;
   flex: 1;
@@ -235,6 +242,7 @@
 }
 
 .summary {
+  flex-shrink: 0;
   color: color-mix(
     in srgb,
     var(--secondary-foreground, var(--foreground)) 90%,
@@ -319,6 +327,212 @@
     calc(13px * var(--web-shell-font-scale, 1))
   );
   line-height: 1.35;
+}
+
+.toolbarControlActive {
+  background: color-mix(in srgb, var(--agent-blue-500) 14%, transparent);
+  color: var(--agent-blue-400, var(--agent-blue-500));
+}
+
+.toolbarControlActive:hover {
+  background: color-mix(in srgb, var(--agent-blue-500) 20%, transparent);
+  color: var(--agent-blue-400, var(--agent-blue-500));
+}
+
+.freezeToolbarButton {
+  width: 28px;
+  padding-inline: 0;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.activeFiltersClearButton {
+  display: inline-flex;
+  flex-shrink: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 6px 0 8px;
+  border: 1px solid color-mix(in srgb, var(--agent-blue-500) 28%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--agent-blue-500) 10%, transparent);
+  color: var(--agent-blue-400, var(--agent-blue-500));
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.activeFiltersClearButton:hover {
+  background: color-mix(in srgb, var(--agent-blue-500) 18%, transparent);
+}
+
+.activeFiltersClearButton:focus-visible {
+  outline: 2px solid var(--agent-blue-500);
+  outline-offset: 1px;
+}
+
+.activeFiltersClearLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activeFiltersClearIcon {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+
+.tableSearch {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  min-width: 0;
+}
+
+.tableSearchToggle {
+  display: none;
+  width: 28px;
+  padding-inline: 0;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.tableSearchField {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 128px;
+  height: 26px;
+}
+
+.tableSearchIcon {
+  position: absolute;
+  inset-inline-start: 8px;
+  width: 13px;
+  height: 13px;
+  color: var(--muted-foreground);
+  pointer-events: none;
+}
+
+.tableSearchInput {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  padding-block: 0;
+  padding-inline-start: 26px;
+  padding-inline-end: 24px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 12px;
+  outline: none;
+}
+
+.tableSearchInput::placeholder {
+  color: var(--muted-foreground);
+}
+
+.tableSearchInput:focus {
+  border-color: var(--agent-blue-500);
+}
+
+.tableSearchClear {
+  position: absolute;
+  inset-inline-end: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.tableSearchClear svg {
+  width: 12px;
+  height: 12px;
+}
+
+.tableSearchClear:hover {
+  background: var(--subtle-bg-strong);
+  color: var(--foreground);
+}
+
+.tableViewport {
+  position: relative;
+  min-width: 0;
+  --table-scroll-edge-color: rgb(0 0 0 / 12%);
+}
+
+:global(.dark) .tableViewport {
+  --table-scroll-edge-color: rgb(0 0 0 / 56%);
+}
+
+.scrollEdgeShadow {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 6;
+  width: 24px;
+  pointer-events: none;
+}
+
+.scrollEdgeStart {
+  inset-inline-start: 0;
+  border-bottom-left-radius: 11px;
+  background: linear-gradient(
+    90deg,
+    var(--table-scroll-edge-color),
+    rgb(0 0 0 / 0)
+  );
+}
+
+.scrollEdgeEnd {
+  inset-inline-end: 0;
+  border-bottom-right-radius: 11px;
+  background: linear-gradient(
+    270deg,
+    var(--table-scroll-edge-color),
+    rgb(0 0 0 / 0)
+  );
+}
+
+:global([dir='rtl']) .scrollEdgeStart {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 11px;
+  background: linear-gradient(
+    270deg,
+    var(--table-scroll-edge-color),
+    rgb(0 0 0 / 0)
+  );
+}
+
+:global([dir='rtl']) .scrollEdgeEnd {
+  border-bottom-right-radius: 0;
+  border-bottom-left-radius: 11px;
+  background: linear-gradient(
+    90deg,
+    var(--table-scroll-edge-color),
+    rgb(0 0 0 / 0)
+  );
+}
+
+/* Must stay after the RTL radius rules: both selectors are (0,2,0), so only
+   source order settles the tie for RTL fullscreen. */
+.fullscreenTable .scrollEdgeStart,
+.fullscreenTable .scrollEdgeEnd {
+  border-radius: 0;
 }
 
 .toolbarMenuTrigger {
@@ -486,6 +700,63 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.headerTextButton {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  text-align: inherit;
+  cursor: pointer;
+}
+
+.headerTextButton:hover {
+  color: var(--agent-blue-500);
+}
+
+.headerTextButton:focus-visible {
+  outline: 2px solid var(--agent-blue-500);
+  outline-offset: 1px;
+}
+
+.headerTextButton .headerText {
+  flex: 1 1 auto;
+}
+
+.headerTextSortable {
+  cursor: pointer;
+}
+
+.headerTextSortable:hover {
+  color: var(--agent-blue-500);
+}
+
+.headerSortDisabled,
+.headerSortDisabled:hover {
+  color: inherit;
+  cursor: default;
+}
+
+.headerTextButton:disabled,
+.sortTrigger:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.headerTextButton:disabled:hover,
+.sortTrigger:disabled:hover {
+  color: inherit;
+  background: transparent;
 }
 
 .filterTrigger,
@@ -874,6 +1145,41 @@ tr:hover .frozenCell.selectedCell {
     }
   }
 
+  @container table-toolbar (max-width: 500px) {
+    /* A focused field must survive the collapse: hiding it would drop focus to
+       <body>. `:has()` is inside the Web Shell browser floor (see App.module.css). */
+    .tableSearch:not(.tableSearchExpanded):not(
+        :has(.tableSearchField:focus-within)
+      )
+      .tableSearchToggle {
+      display: inline-flex;
+    }
+
+    .tableSearch:not(.tableSearchExpanded):not(
+        :has(.tableSearchField:focus-within)
+      )
+      .tableSearchField {
+      display: none;
+    }
+
+    .tableSearchExpanded .tableSearchField,
+    .tableSearch:has(.tableSearchField:focus-within) .tableSearchField {
+      width: clamp(112px, 38cqi, 168px);
+    }
+
+    /* Icon-only so the row summary keeps its width; the count stays exposed
+       through the button's aria-label and tooltip. */
+    .activeFiltersClearButton {
+      flex-shrink: 0;
+      gap: 0;
+      padding-inline: 6px;
+    }
+
+    .activeFiltersClearLabel {
+      display: none;
+    }
+  }
+
   @container table-toolbar (max-width: 550px) {
     .selectionStats > .selectionMetric:not(:first-child) {
       display: none;
@@ -890,5 +1196,47 @@ tr:hover .frozenCell.selectedCell {
         min(40%, calc(84px * var(--web-shell-font-scale, 1)))
         minmax(0, 1fr);
     }
+  }
+}
+
+/* `.toolbar` is itself the `table-toolbar` container, and a container query
+   cannot style its own container, so the narrow-screen gap budget lives in a
+   viewport query. It keeps the icon-only pill and the full row summary from
+   pushing trailing controls into the scroll strip on phones. */
+@media (max-width: 480px) {
+  .toolbar {
+    gap: 4px;
+    padding-inline: 8px;
+  }
+}
+
+@media (max-width: 360px) {
+  .toolbar {
+    gap: 2px;
+    padding-inline: 6px;
+  }
+}
+
+@media (pointer: coarse) {
+  .headerControls {
+    gap: 5px;
+  }
+
+  .headerTextButton {
+    min-height: 34px;
+    padding-block: 6px;
+    margin-block: -6px;
+  }
+
+  .filterTrigger,
+  .sortTrigger {
+    width: 26px;
+    min-width: 26px;
+    height: 34px;
+    min-height: 34px;
+    flex: 0 0 26px;
+    padding: 6px 2px;
+    margin-block: -6px;
+    background-clip: content-box;
   }
 }

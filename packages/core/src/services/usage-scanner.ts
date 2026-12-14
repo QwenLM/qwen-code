@@ -20,6 +20,7 @@ import {
   isSessionScannerWorkerEnabled,
   runSessionScannerWorker,
 } from './session-scanner-worker.js';
+import { tryOpenWorkerBackedChild } from './session-scanner-worker-ops.js';
 import {
   createSessionScanNdjsonMachine,
   type SessionScanFrame,
@@ -1299,6 +1300,40 @@ export async function summarizeUsageTranscriptsWithRust(
     args.push('--readline-unicode-separators');
   }
 
+  const stdinPayload = `${eligible
+    .map((c) => {
+      const keepFlag = omitExecutionIds && c.keepExecutionIds ? 'k' : '';
+      const inc =
+        c.afterMs === undefined &&
+        c.incrementalBase &&
+        isValidIncrementalBase(c.incrementalBase) &&
+        c.incrementalBase.omitExecutionIds ===
+          (omitExecutionIds && !c.keepExecutionIds)
+          ? c.incrementalBase
+          : undefined;
+      if (inc) {
+        return `${c.filePath}\t\t${keepFlag}\t${inc.cachedSize}\t${inc.dev}\t${inc.ino}\t${inc.prefixFingerprint}\t${inc.floatInputAbs}\t${inc.seenExecIdEvents}`;
+      }
+      if (keepFlag) {
+        return `${c.filePath}\t${c.afterMs ?? ''}\tk`;
+      }
+      return c.afterMs !== undefined
+        ? `${c.filePath}\t${c.afterMs}`
+        : c.filePath;
+    })
+    .join('\n')}\n`;
+
+  const workerChild =
+    spawnImpl === spawn
+      ? await tryOpenWorkerBackedChild({
+          binaryPath: binary,
+          op: 'summarize-usage',
+          args: args.slice(1),
+          stdin: stdinPayload,
+          timeoutMs: SESSION_SCAN_INACTIVITY_TIMEOUT_MS,
+        })
+      : undefined;
+
   const parseUsageFileFrame = (
     line: string,
   ): SessionScanFrame<RustUsageFileOutcome> | undefined => {
@@ -1358,10 +1393,12 @@ export async function summarizeUsageTranscriptsWithRust(
     const results = new Map<string, RustUsageFileOutcome>();
     let timedOut = false;
 
-    const child = spawnImpl(binary, args, {
-      stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-    });
+    const child =
+      workerChild ??
+      spawnImpl(binary, args, {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
 
     const rl = readline.createInterface({
       input: child.stdout!,
@@ -1402,29 +1439,7 @@ export async function summarizeUsageTranscriptsWithRust(
     child.stdin?.on('error', () => {
       // Child may exit early before consuming stdin; close handler decides outcome.
     });
-    const stdinPayload = eligible
-      .map((c) => {
-        const keepFlag = omitExecutionIds && c.keepExecutionIds ? 'k' : '';
-        const inc =
-          c.afterMs === undefined &&
-          c.incrementalBase &&
-          isValidIncrementalBase(c.incrementalBase) &&
-          c.incrementalBase.omitExecutionIds ===
-            (omitExecutionIds && !c.keepExecutionIds)
-            ? c.incrementalBase
-            : undefined;
-        if (inc) {
-          return `${c.filePath}\t\t${keepFlag}\t${inc.cachedSize}\t${inc.dev}\t${inc.ino}\t${inc.prefixFingerprint}\t${inc.floatInputAbs}\t${inc.seenExecIdEvents}`;
-        }
-        if (keepFlag) {
-          return `${c.filePath}\t${c.afterMs ?? ''}\tk`;
-        }
-        return c.afterMs !== undefined
-          ? `${c.filePath}\t${c.afterMs}`
-          : c.filePath;
-      })
-      .join('\n');
-    child.stdin?.end(`${stdinPayload}\n`);
+    child.stdin?.end(stdinPayload);
 
     const stream = createSessionScanNdjsonMachine<RustUsageFileOutcome>({
       parseFrame: parseUsageFileFrame,
@@ -1706,6 +1721,19 @@ export async function discoverAndSummarizeUsageWithRust(
     args.push('--readline-unicode-separators');
   }
 
+  const manifestPayload =
+    manifestLines.length > 0 ? `${manifestLines.join('\n')}\n` : '';
+  const workerChild =
+    spawnImpl === spawn
+      ? await tryOpenWorkerBackedChild({
+          binaryPath: binary,
+          op: 'summarize-usage',
+          args: args.slice(1),
+          stdin: manifestPayload,
+          timeoutMs: SESSION_SCAN_INACTIVITY_TIMEOUT_MS,
+        })
+      : undefined;
+
   return new Promise<RustUsageDiscoveryResult | null>((resolve) => {
     let settled = false;
     const entriesByIdx = new Map<number, RustUsageDiscoveredEntry>();
@@ -1714,10 +1742,12 @@ export async function discoverAndSummarizeUsageWithRust(
     let expectedDiscovered = -1;
     let timedOut = false;
 
-    const child = spawnImpl(binary, args, {
-      stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-    });
+    const child =
+      workerChild ??
+      spawnImpl(binary, args, {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
 
     const rl = readline.createInterface({
       input: child.stdout!,
@@ -1758,9 +1788,7 @@ export async function discoverAndSummarizeUsageWithRust(
     child.stdin?.on('error', () => {
       // Child may exit early before consuming stdin; close handler decides outcome.
     });
-    child.stdin?.end(
-      manifestLines.length > 0 ? `${manifestLines.join('\n')}\n` : '',
-    );
+    child.stdin?.end(manifestPayload);
 
     type UsageDiscoverRecord =
       | { kind: 'dir_err'; dir: string; error: string }

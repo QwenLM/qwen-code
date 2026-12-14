@@ -207,6 +207,13 @@ export const plugin: ChannelPlugin = {
         default: 'true',
       },
       {
+        key: 'trustedCiBotLogin',
+        label: 'Trusted CI Bot Login',
+        kind: 'string',
+        description:
+          'Optional GitHub login of the trusted CI failure patrol bot. When set alongside Deliver To PR-Bound Sessions, verified CI failure notices share the private pr-ci deduplication receipt with daemon PR watch observations.',
+      },
+      {
         key: 'prWatchEvents',
         label: 'PR Watch Events (Deprecated)',
         kind: 'string-list',
