@@ -192,7 +192,7 @@ it('bounds tenant_guard_contended retries to one request budget and preserves th
   expect(statusReads).toBe(0);
 });
 
-it('preserves the tenant_guard_contended refusal when the shared budget times out a later retry', async () => {
+it('reports a timed-out retry as a timeout rather than the earlier refusal', async () => {
   vi.useFakeTimers({ now: 1_790_000_000_000 });
   let calls = 0;
   vi.stubGlobal(
@@ -231,12 +231,75 @@ it('preserves the tenant_guard_contended refusal when the shared budget times ou
   await vi.advanceTimersByTimeAsync(1_000);
   const error = await settled;
 
-  expect(error).toBeInstanceOf(HostedWorkspaceBrokerRejection);
-  expect(error).toMatchObject({
-    status: 503,
-    code: 'tenant_guard_contended',
-  });
+  // The retried request may have been accepted, so the earlier refusal
+  // must not stand in for its outcome.
+  expect(error).toBeInstanceOf(DOMException);
+  expect((error as DOMException).name).toBe('TimeoutError');
   expect(calls).toBe(2);
+});
+
+it('reconciles a start whose retry timed out instead of reporting the earlier refusal', async () => {
+  vi.useFakeTimers({ now: 1_790_000_000_000 });
+  let starts = 0;
+  let statusReads = 0;
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith(':start')) {
+        starts++;
+        if (starts === 1) {
+          return Response.json(
+            {
+              error: 'Tenant guard is contended; retry.',
+              code: 'tenant_guard_contended',
+              retryable: true,
+            },
+            { status: 503 },
+          );
+        }
+        // The retry reached the Broker, which accepted it; only its reply
+        // was lost to the shared budget, so the start is uncertain.
+        vi.advanceTimersByTime(30_000);
+        throw new DOMException(
+          'The operation was aborted due to timeout',
+          'TimeoutError',
+        );
+      }
+      statusReads++;
+      return Response.json({
+        ...identity,
+        executionCallId: 'execution',
+        status: {
+          state: 'settled',
+          result: { executionStatus: 'success', responseParts: [] },
+        },
+      });
+    }),
+  );
+
+  const broker = new HostedWorkspaceBroker(
+    { baseUrl: 'http://127.0.0.1:8080', token: 'broker-token' },
+    key,
+    'turn',
+  );
+  const execution = broker.executeV3(
+    'execution',
+    '{"toolName":"run_shell_command","input":{}}',
+    'publication',
+    'token',
+    new AbortController().signal,
+  );
+  const settled = execution.then(
+    (value) => ({ value }),
+    (error: unknown) => ({ error }),
+  );
+  await vi.advanceTimersByTimeAsync(1_000);
+  const outcome = await settled;
+
+  expect(outcome).toMatchObject({ value: { executionStatus: 'success' } });
+  expect(starts).toBe(2);
+  expect(statusReads).toBe(1);
 });
 
 it('cancels the prepared reservation instead of retrying tenant_guard_contended when aborted in executeV3', async () => {

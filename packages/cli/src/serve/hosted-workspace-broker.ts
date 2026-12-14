@@ -1436,7 +1436,6 @@ export class HostedWorkspaceBroker {
     retrySignal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
     const deadline = Date.now() + BROKER_REQUEST_TIMEOUT_MS;
-    let contendedRefusal: HostedWorkspaceBrokerRejection | undefined;
     for (;;) {
       const url = new URL(`/internal/runtime-broker/v1${path}`, this.baseUrl);
       const fields = {
@@ -1451,57 +1450,42 @@ export class HostedWorkspaceBroker {
         for (const [key, value] of Object.entries(fields))
           url.searchParams.set(key, String(value));
       const authority = this.options.lifecycleAuthority?.();
-      const remainingMs = Math.max(1, deadline - Date.now());
-      let response: Response;
-      let chunks: Uint8Array[];
+      const response = await fetch(url, {
+        method: body ? 'POST' : 'GET',
+        headers: {
+          Authorization: `Bearer ${this.options.token}`,
+          'Content-Type': 'application/json',
+          ...getInternalTracePropagationHeaders(),
+          ...(authority
+            ? {
+                'X-Qwen-Lifecycle-Operation-Id': authority.operationId,
+                'X-Qwen-Lifecycle-Claim-Generation': String(
+                  authority.claimGeneration,
+                ),
+              }
+            : {}),
+        },
+        ...(body ? { body: JSON.stringify(fields) } : {}),
+        redirect: 'error',
+        signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+      });
+      if (!response.body) throw new Error('Runtime Broker returned no body.');
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let length = 0;
       try {
-        response = await fetch(url, {
-          method: body ? 'POST' : 'GET',
-          headers: {
-            Authorization: `Bearer ${this.options.token}`,
-            'Content-Type': 'application/json',
-            ...getInternalTracePropagationHeaders(),
-            ...(authority
-              ? {
-                  'X-Qwen-Lifecycle-Operation-Id': authority.operationId,
-                  'X-Qwen-Lifecycle-Claim-Generation': String(
-                    authority.claimGeneration,
-                  ),
-                }
-              : {}),
-          },
-          ...(body ? { body: JSON.stringify(fields) } : {}),
-          redirect: 'error',
-          signal: AbortSignal.timeout(remainingMs),
-        });
-        if (!response.body) throw new Error('Runtime Broker returned no body.');
-        const reader = response.body.getReader();
-        chunks = [];
-        let length = 0;
-        try {
-          while (true) {
-            const chunk = await reader.read();
-            if (chunk.done) break;
-            length += chunk.value.length;
-            if (length > maximumResponseBytes) {
-              await reader.cancel();
-              throw new Error('Runtime Broker response exceeds its limit.');
-            }
-            chunks.push(chunk.value);
+        while (true) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          length += chunk.value.length;
+          if (length > maximumResponseBytes) {
+            await reader.cancel();
+            throw new Error('Runtime Broker response exceeds its limit.');
           }
-        } finally {
-          reader.releaseLock();
+          chunks.push(chunk.value);
         }
-      } catch (cause) {
-        if (
-          contendedRefusal !== undefined &&
-          cause instanceof DOMException &&
-          cause.name === 'TimeoutError' &&
-          deadline - Date.now() <= CONTENTION_RETRY_DELAY_MS
-        ) {
-          throw contendedRefusal;
-        }
-        throw cause;
+      } finally {
+        reader.releaseLock();
       }
       const parsed = object(JSON.parse(Buffer.concat(chunks).toString('utf8')));
       if (!response.ok) {
@@ -1518,16 +1502,14 @@ export class HostedWorkspaceBroker {
           response.status === 503 &&
           parsed['code'] === 'tenant_guard_contended' &&
           parsed['retryable'] === true;
-        if (contended) {
-          contendedRefusal = rejection;
-          if (
-            !retrySignal?.aborted &&
-            deadline - Date.now() > CONTENTION_RETRY_DELAY_MS
-          ) {
-            await waitContentionRetry(CONTENTION_RETRY_DELAY_MS, retrySignal);
-            if (!retrySignal?.aborted) {
-              continue;
-            }
+        if (
+          contended &&
+          !retrySignal?.aborted &&
+          deadline - Date.now() > CONTENTION_RETRY_DELAY_MS
+        ) {
+          await waitContentionRetry(CONTENTION_RETRY_DELAY_MS, retrySignal);
+          if (!retrySignal?.aborted) {
+            continue;
           }
         }
         throw rejection;
