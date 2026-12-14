@@ -749,23 +749,82 @@ function ManagedSessionsContent({
   const restoreOutputFocus = useCallback(() => {
     const trigger = outputTriggerRef.current;
     outputTriggerRef.current = null;
-    if (trigger?.isConnected) trigger.focus();
-    else (sessionsNavRef.current ?? pageRef.current)?.focus();
+    const target = trigger?.isConnected
+      ? trigger
+      : (sessionsNavRef.current ?? pageRef.current);
+    if (!target) return;
+    // Mark programmatic focus return so triggers with focus-open popovers
+    // (such as the context-usage ring) keep focus without re-popping a card
+    // immediately after the user dismissed the panel.
+    target.dataset.focusRestore = '1';
+    try {
+      target.focus();
+    } finally {
+      delete target.dataset.focusRestore;
+    }
   }, []);
   const [outputTarget, setOutputTarget] = useState<{
     sessionId: string;
     itemId?: string;
+    kind?: string;
     requestId: number;
   }>();
+  const openRightPanel = (target: {
+    sessionId: string;
+    itemId?: string;
+    kind?: string;
+  }) => {
+    captureOutputTrigger();
+    setOutputTarget({ ...target, requestId: ++outputRequestSeq.current });
+  };
   useEffect(() => {
     setOutputTarget(undefined);
     outputTriggerRef.current = null;
   }, [provider, sessionId]);
   useEffect(() => {
-    if (detail.summary && !detail.summary.capabilities.artifacts)
+    if (
+      detail.summary &&
+      !detail.summary.capabilities.artifacts &&
+      !detail.summary.capabilities.diagnostics
+    )
       setOutputTarget(undefined);
   }, [detail.summary]);
   const canDockRightPanel = useIsLargeScreen('(min-width: 1001px)');
+  // Revision bumps briefly drop the summary while the panel stays mounted;
+  // keep the last known capabilities so the open tab and its gates survive
+  // the reload window instead of falling back to provider-wide readers.
+  // The owner keys ride in the ref and are matched at render time: an
+  // effect-only clear would leave the previous session's capabilities
+  // readable in the synchronous first frame of a session switch.
+  const lastCapabilitiesRef = useRef<{
+    provider: ManagedAgentProvider;
+    sessionId: string;
+    capabilities: ManagedAgentSessionSummary['capabilities'];
+  } | null>(null);
+  useEffect(() => {
+    if (summary && summary.sessionId === sessionId)
+      lastCapabilitiesRef.current = {
+        provider,
+        sessionId,
+        capabilities: summary.capabilities,
+      };
+  }, [summary, sessionId, provider]);
+  const knownCapabilities = lastCapabilitiesRef.current;
+  const panelCapabilities =
+    summary?.capabilities ??
+    (knownCapabilities &&
+    knownCapabilities.provider === provider &&
+    knownCapabilities.sessionId === sessionId
+      ? knownCapabilities.capabilities
+      : undefined);
+  // The right panel hosts capability-gated contributions (tool results,
+  // usage & time, context); either capability keeps it reachable. A transient
+  // failed summary read must not unmount the panel: the usage tab surfaces its
+  // own read failure, mirroring the tool-results branch.
+  const rightPanelAvailable = Boolean(
+    (panelCapabilities?.artifacts && provider.toolResults) ||
+      (panelCapabilities?.diagnostics && provider.diagnostics),
+  );
   // Keep the right panel mounted across transient `interactive` dips (opening
   // a side panel or view switch), mirroring ManagedTerminalPanel so opened
   // tabs survive; `interactive` is forwarded to close any portaled drawer.
@@ -773,8 +832,8 @@ function ManagedSessionsContent({
     outputTarget &&
       outputTarget.sessionId === sessionId &&
       sessionId &&
-      (!summary || summary.capabilities.artifacts) &&
-      provider.toolResults,
+      (!summary || rightPanelAvailable) &&
+      (provider.toolResults || provider.diagnostics),
   );
   // The wide task panel owns the dock; the right panel floats over it rather
   // than squeezing the chat column, mirroring the daemon split-view choice.
@@ -2021,6 +2080,9 @@ function ManagedSessionsContent({
       !detail.signals?.session &&
       provider.diagnostics,
   );
+  const contextUsageRevision = currentSummary
+    ? `${currentSummary.compactionRevision}:${currentSummary.modelSelection?.revision}:${currentSummary.workspace?.contextRevision}:${currentSummary.phase}:${currentSummary.activeTurnId}`
+    : undefined;
   const openDiagnostics = useCallback(
     (initialTab: ManagedDiagnosticsTab, trigger?: HTMLElement | null) => {
       if (!currentSummary || !diagnosticsAvailable) return;
@@ -2806,9 +2868,7 @@ function ManagedSessionsContent({
                   setTaskPanelSession(taskPanelOpen ? undefined : sessionId)
                 }
                 rightPanelOpen={Boolean(outputTarget)}
-                rightPanelAvailable={Boolean(
-                  summary.capabilities.artifacts && provider.toolResults,
-                )}
+                rightPanelAvailable={rightPanelAvailable}
                 onToggleRightPanel={() => {
                   if (outputTarget) {
                     setOutputTarget(undefined);
@@ -2818,11 +2878,7 @@ function ManagedSessionsContent({
                       restoreOutputFocus();
                     return;
                   }
-                  captureOutputTrigger();
-                  setOutputTarget({
-                    sessionId: summary.sessionId,
-                    requestId: ++outputRequestSeq.current,
-                  });
+                  openRightPanel({ sessionId: summary.sessionId });
                 }}
               />
             </div>
@@ -2886,19 +2942,23 @@ function ManagedSessionsContent({
                   {t('managed.modelPreset')}: {displayedModel}
                 </span>
               )}
-              {summary.capabilities.artifacts && provider.toolResults && (
+              {rightPanelAvailable && (
                 <Button
                   variant="outline"
                   size="sm"
                   onClick={() => {
-                    captureOutputTrigger();
-                    setOutputTarget({
+                    openRightPanel({
                       sessionId: summary.sessionId,
-                      requestId: ++outputRequestSeq.current,
+                      kind:
+                        summary.capabilities.artifacts && provider.toolResults
+                          ? 'tool_results'
+                          : 'usage',
                     });
                   }}
                 >
-                  {t('managed.result.outputs')}
+                  {summary.capabilities.artifacts && provider.toolResults
+                    ? t('managed.result.outputs')
+                    : t('tokenUsage.title')}
                 </Button>
               )}
             </div>
@@ -3464,7 +3524,10 @@ function ManagedSessionsContent({
                     ? compression.controls
                     : undefined,
                   onOpenContextUsage: diagnosticsAvailable
-                    ? () => openDiagnostics('context')
+                    ? () => {
+                        if (sessionId)
+                          openRightPanel({ sessionId, kind: 'context' });
+                      }
                     : undefined,
                   currentMode: summary?.approvalMode ?? '',
                   planMode: summary?.planMode === true,
@@ -3881,17 +3944,27 @@ function ManagedSessionsContent({
         {outputPanelVisible &&
           outputTarget &&
           sessionId &&
-          provider.toolResults && (
+          (!summary || rightPanelAvailable) &&
+          (provider.toolResults || provider.diagnostics) && (
             <ManagedRightPanel
               key={sessionId}
-              reader={provider.toolResults}
+              reader={
+                panelCapabilities
+                  ? panelCapabilities.artifacts
+                    ? provider.toolResults
+                    : undefined
+                  : provider.toolResults
+              }
               provider={provider}
-              capabilities={summary?.capabilities}
+              capabilities={panelCapabilities}
               running={Boolean(active)}
               sessionId={sessionId}
               clientId={clientId}
+              compression={compression.controls}
+              contextRevision={contextUsageRevision}
               initialItemId={outputTarget.itemId}
               openRequestId={outputTarget.requestId}
+              initialKind={outputTarget.kind}
               onClose={() => setOutputTarget(undefined)}
               floating={rightPanelFloating}
               interactive={interactive}
