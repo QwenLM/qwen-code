@@ -11,7 +11,7 @@
 - **显式按需开启（默认 `0`）**：`BridgeOptions.unattachedPermissionTimeoutMs` 默认值为 `0`（关闭，继续等待人工确认，与 `permissionResponseTimeoutMs` 保持一致并保护 Web Shell 等待状态）。无人工介入的 SDK / 自动化宿主可通过 `ServeOptions.unattachedPermissionTimeoutMs` 或 `--unattached-permission-timeout-ms <ms>` 显式开启，并在主工作区与副工作区 bridge 中统一校验与透传。
 - **适用范围**。主工作区和副工作区都会对模型发起的子会话应用此设置，覆盖工具审批和提问。人工通过 `/send` 发起常规或 standalone 子会话时，`personInitiated: true` 会写入父会话记录，冷恢复后仍享有豁免。
 - **客户端挂载**。启动器最初登记的引用（`modelSpawnClientId`）和守护进程内部注册的客户端（`backgroundClient: true`）不计入挂载。普通客户端挂载后暂停计时，无需判断投票策略。最后一个普通客户端断开后重新计时，到期时再次检查挂载状态。
-- **冷恢复边界**。桥接层只在创建子会话时记录 `modelSpawnClientId`。重启后，普通客户端恢复会话仍可正常等待交互。守护进程为追问、投递完成通知和发送 Live 任务消息而恢复会话时，会将自己标记为后台客户端。这也适用于给 standalone 子会话发送 Live 消息。
+- **冷恢复边界**。桥接层只在创建子会话时记录 `modelSpawnClientId`。重启后，普通客户端恢复会话仍可正常等待交互。守护进程为追问或投递完成通知而直接调用桥接层恢复会话时，会设置 `backgroundClient: true`。向项目或 standalone 子会话发送 Live 任务消息时也会设置该标记。standalone 完成通知走顶层会话恢复接口，该接口会拒绝子会话记录。无人值守子会话的超时规则不适用于此处的顶层父会话。
 - **取消原因**。无人值守超时在 ACP 响应元数据中使用 `unattended_timeout`，子会话可以继续本轮。现有的 `permissionResponseTimeoutMs` 仍从请求发起时独立计时，保持 `timeout` 和原有的停止行为。
 
 ## 验证与验收
