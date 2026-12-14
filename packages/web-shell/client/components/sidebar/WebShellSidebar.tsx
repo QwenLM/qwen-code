@@ -85,7 +85,6 @@ import {
   MessagesSquareIcon,
   SearchIcon,
   SquarePenIcon,
-  RadarIcon,
 } from 'lucide-react';
 import type { DaemonDiskSpaceSnapshot } from '../../daemon/index.js';
 import { hasActiveDiskAlert, SidebarHealthStrips } from './SidebarHealthStrips';
@@ -8814,7 +8813,7 @@ export function WebShellSidebar({
         key: 'monitor',
         label: t('sidebar.liveMonitor'),
         active: activePage === 'monitor',
-        icon: <RadarIcon size={16} strokeWidth={1.2} />,
+        icon: <LayoutGridIcon size={16} strokeWidth={1.2} />,
         onClick: () => openNavigation(onOpenLiveMonitor),
       });
   }
