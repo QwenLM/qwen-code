@@ -1698,31 +1698,56 @@ function unmatchedSourceOwners(expected, actual) {
       matched: false,
     }));
     for (const base of baseline) {
+      const sameValue = (candidate) =>
+        !/^(?:const|static|type) /.test(key) ||
+        base.value === undefined ||
+        candidate.value === base.value;
       const match = mine.find(
         (candidate) =>
           !candidate.matched &&
           candidate.position === base.position &&
-          candidate.attributes === base.attributes,
+          candidate.attributes === base.attributes &&
+          sameValue(candidate),
       );
       if (match) {
         match.matched = true;
         continue;
       }
       const candidate =
+        // A same-owner scalar value change is not a cross-file relocation.
         mine.find(
-          (entry) => !entry.matched && entry.position === base.position,
+          (entry) =>
+            !entry.matched &&
+            entry.position === base.position &&
+            entry.attributes === base.attributes,
+        ) ??
+        mine.find(
+          (entry) =>
+            !entry.matched &&
+            entry.position === base.position &&
+            sameValue(entry),
         ) ??
         mine.find(
           (entry) =>
             !entry.matched &&
             entry.file === base.file &&
-            entry.binding === base.binding,
+            entry.binding === base.binding &&
+            sameValue(entry),
         ) ??
         mine.find(
-          (entry) => !entry.matched && entry.binding === base.binding,
+          (entry) =>
+            !entry.matched &&
+            entry.binding === base.binding &&
+            sameValue(entry),
         ) ??
-        mine.find((entry) => !entry.matched && entry.file === base.file) ??
-        mine.find((entry) => !entry.matched);
+        mine.find(
+          (entry) =>
+            !entry.matched && entry.file === base.file && sameValue(entry),
+        ) ??
+        mine.find((entry) => !entry.matched && sameValue(entry)) ??
+        mine.find(
+          (entry) => !entry.matched && entry.position === base.position,
+        );
       if (candidate) candidate.matched = true;
       mismatches.push({
         key,
@@ -1954,6 +1979,37 @@ export function audit({
       /^(?:const|static|type) /.test(key) ||
       (key.startsWith('fn ') &&
         [...bindingUp, ...bindingMine].every((entry) => !entry.hasBody));
+    const scalar = /^(?:const|static|type) /.test(key);
+    if (
+      scalar &&
+      !monolithModuleMap &&
+      new Set(bindingUp.map((entry) => entry.moduleScope ?? '')).size === 1 &&
+      new Set(bindingMine.map((entry) => entry.file)).size > 1
+    ) {
+      // A flattened baseline has no file identity with which to prove that
+      // same-named scalars retained their values across a file split.
+      for (const entry of bindingMine) {
+        if (
+          reportedDrifts.has(
+            driftKey(
+              key,
+              entry.file,
+              entry.sourceLine ?? entry.line,
+              entry.attrs.slice().sort().join('|'),
+            ),
+          )
+        )
+          continue;
+        add(
+          'attribute-stack',
+          key,
+          entry.file,
+          `attribute-stack: ${key} @ ${entry.file}:${entry.sourceLine ?? entry.line} requires a file-aware baseline to compare same-named scalar owners`,
+          { stack: entry.attrs.join('|') },
+        );
+      }
+      continue;
+    }
     if (
       (/^(?:doc|use|field|variant) /.test(key) || hasValueBinding) &&
       (attrSignature(bindingUp) === attrSignature(bindingMine) ||
@@ -1963,15 +2019,25 @@ export function audit({
       const binding = (e) =>
         JSON.stringify([
           e.attrs.slice().sort(),
-          /^(?:const|static|type) /.test(key)
-            ? (e.moduleScope ?? '')
-            : (e.scope ?? ''),
+          scalar ? (e.moduleScope ?? '') : (e.scope ?? ''),
           e.ordinal ?? null,
           ...(hasValueBinding ? [norm(e.value ?? '')] : []),
         ]);
       const expected = new Set(bindingUp.map(binding));
       for (const e of bindingMine) {
         if (!expected.has(binding(e))) {
+          const hasDeclarationValueDrift =
+            scalar &&
+            e.value !== undefined &&
+            bindingUp.some(
+              (base) =>
+                base.value !== undefined &&
+                base.moduleScope === e.moduleScope &&
+                (base.ordinal ?? null) === (e.ordinal ?? null) &&
+                base.attrs.slice().sort().join('|') ===
+                  e.attrs.slice().sort().join('|') &&
+                norm(base.value) !== norm(e.value),
+            );
           reportedDrifts.add(
             driftKey(
               key,
@@ -1984,7 +2050,9 @@ export function audit({
             'attribute-stack',
             key,
             e.file,
-            `attribute-stack: ${key} @ ${e.file}:${e.sourceLine ?? e.line} binds the attributes to a different enclosing scope or ordinal`,
+            hasDeclarationValueDrift
+              ? `attribute-stack: ${key} @ ${e.file}:${e.sourceLine ?? e.line} has a different declaration value`
+              : `attribute-stack: ${key} @ ${e.file}:${e.sourceLine ?? e.line} binds the attributes to a different enclosing scope or ordinal`,
             { stack: e.attrs.join('|'), position: binding(e) },
           );
         }
@@ -2161,11 +2229,18 @@ export function audit({
           coveredDeductions.add(deduction);
         continue;
       }
+      const hasDeclarationValueDrift =
+        /^(?:const|static|type) /.test(mismatch.key) &&
+        mismatch.value !== undefined &&
+        mismatch.candidateValue !== undefined &&
+        mismatch.value !== mismatch.candidateValue;
       add(
         'attribute-stack',
         mismatch.key,
         mismatch.file,
-        `attribute-stack: ${mismatch.key} @ ${mismatch.file}:${mismatch.line} binds the attributes to a different source module`,
+        hasDeclarationValueDrift
+          ? `attribute-stack: ${mismatch.key} @ ${mismatch.file}:${mismatch.line} has a different declaration value`
+          : `attribute-stack: ${mismatch.key} @ ${mismatch.file}:${mismatch.line} binds the attributes to a different source module`,
         { stack: mismatch.stack, position: mismatch.position },
       );
     }

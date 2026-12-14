@@ -54,7 +54,7 @@ describe('session-scan split audit semantic ownership', () => {
         expect(finding).toMatch(
           /^attribute-stack: (?:const|static|type) FLAG/i,
         );
-        expect(finding).toContain('binds the attributes');
+        expect(finding).toContain('has a different declaration value');
       }
     }
 
@@ -584,7 +584,7 @@ fn two() {}`;
       findings(program(['pub(crate) delegated']), program(['delegated'])),
     ).toEqual([
       'line-multiset: missing 1x string content "pub(crate) delegated"',
-      'attribute-stack: static TEXT @ s.rs:1 binds the attributes to a different enclosing scope or ordinal',
+      'attribute-stack: static TEXT @ s.rs:1 has a different declaration value',
     ]);
   });
 
@@ -622,6 +622,34 @@ fn two() {}`;
     ]);
   });
 
+  it('binds same-named scalar values to their source files', () => {
+    const files = (left, right) =>
+      new Map([
+        ['a.rs', [`#[cfg(unix)] pub const TEXT: &str = "${left}";`]],
+        ['b.rs', [`#[cfg(unix)] pub const TEXT: &str = "${right}";`]],
+      ]);
+    const baseline = files('left-value', 'right-value');
+    const monolithLines = [...baseline.values()].flat();
+    const run = (changed, monolithModuleMap) =>
+      audit({
+        monolithLines,
+        moduleMap: changed,
+        ...(monolithModuleMap ? { monolithModuleMap } : {}),
+        stats: {},
+      });
+    expect(run(baseline, baseline)).toEqual([]);
+    const changed = files('right-value', 'left-value');
+    const expected = [
+      'attribute-stack: const TEXT @ a.rs:1 has a different declaration value',
+      'attribute-stack: const TEXT @ b.rs:1 has a different declaration value',
+    ];
+    expect(run(changed)).toEqual([
+      'attribute-stack: const TEXT @ a.rs:1 requires a file-aware baseline to compare same-named scalar owners',
+      'attribute-stack: const TEXT @ b.rs:1 requires a file-aware baseline to compare same-named scalar owners',
+    ]);
+    expect(run(changed, baseline)).toEqual(expected);
+  });
+
   it('does not bind signatures inside macro replacement bodies as real functions', () => {
     const program = (type) =>
       `macro_rules! token_only {\n($name:ident) => {\nfn macroed(&self) -> ${type};\n};\n}\ntrait Real {\n#[cfg(unix)]\nfn real(&self) -> u8;\n}`;
@@ -639,7 +667,7 @@ fn two() {}`;
           expect.stringContaining(
             'line-multiset: missing 1x "fn macroed(&self) -> u8;"',
           ),
-          expect.stringContaining('order: macro token_only body'),
+          expect.stringContaining('order: macro'),
         ]),
       );
       expect(
@@ -649,10 +677,7 @@ fn two() {}`;
     };
     check(program('u8'), program('u16'));
     const nested = (type) =>
-      program(type).replace(
-        'fn macroed',
-        'macro_rules! nested { () => { 1 }; }\nfn macroed',
-      );
+      `macro_rules! outer {\n() => {\nmacro_rules! nested {\n() => { 1 };\n};\nfn macroed(&self) -> ${type};\n};\n}`;
     check(nested('u8'), nested('u16'));
   });
 

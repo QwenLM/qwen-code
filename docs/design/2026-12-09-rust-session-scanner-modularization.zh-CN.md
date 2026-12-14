@@ -122,15 +122,15 @@
 
 ## 最新词法作用域跟进
 
-最新的独立审计跟进保留嵌套模块的有序 enclosing chain，覆盖无函数体的 trait 声明与待决函数属性，并防止文档属性豁免连带豁免单函数 scope 变更。outer 块文档与 inner 模块文档现在按 owner/ordinal 建立索引，不再作为无分类注释忽略。带属性的 import 同时保留 gate 与 canonical target；换行 mutable static 保留完整名字；条目标识使用 Unicode `ID_Start`/`ID_Continue`，不会在第一个非 ASCII 字符处静默截断。找不到可分类声明边界的折行 `impl` 头部产生命名的 unsupported-input 错误，而不是解引用空值或产生空的 item 索引。明确枚举的八套 session-scan 脚本通过 **137** 项测试；四个既有 scope/alias 变异和八个新增 scope/文档/标识变异均在真实执行入口失败。
+在较早的独立审计检查点中，实现保留了嵌套模块的有序 enclosing chain，覆盖无函数体的 trait 声明与待决函数属性，并防止文档属性豁免连带豁免单函数 scope 变更。outer 块文档与 inner 模块文档现在按 owner/ordinal 建立索引，不再作为无分类注释忽略。带属性的 import 同时保留 gate 与 canonical target；换行 mutable static 保留完整名字；条目标识使用 Unicode `ID_Start`/`ID_Continue`，不会在第一个非 ASCII 字符处静默截断。找不到可分类声明边界的折行 `impl` 头部产生命名的 unsupported-input 错误，而不是解引用空值或产生空的 item 索引。该检查点明确枚举的八套 session-scan 脚本通过 **137** 项测试；四个既有 scope/alias 变异和八个新增 scope/文档/标识变异均在真实执行入口失败。
 
 这仍是轻量词法审计，不声称支持全部 Rust 语法。不支持的文档位置与折行 impl 声明会产生明确诊断。这些审计脚本变化不依赖新的 native 或 worker 行为：本次跟进没有改动 native `.rs` 或 vendored helper。
 
-后续边界回归将 Unicode 声明扩展到 field、variant 与待决函数，以及 macro path 和 alias。普通注释前缀后的文档也能正确归属；字符串字面量（包括多行 raw string）不再进入 canonical import 发现。相同八套脚本通过 **137** 项测试；四个定向变异分别复现 Unicode field/variant 丢失、pending 名字分裂、前缀文档丢失和虚构字符串 import。
+后续边界回归将 Unicode 声明扩展到 field、variant 与待决函数，以及 macro path 和 alias。普通注释前缀后的文档也能正确归属；字符串字面量（包括多行 raw string）不再进入 canonical import 发现。当时相同八套脚本通过 **137** 项测试；四个定向变异分别复现 Unicode field/variant 丢失、pending 名字分裂、前缀文档丢失和虚构字符串 import。
 
 最新归属回归记录每个声明完整的 `moduleScope` 容器链（module、impl、trait），并与已有成员 scope 记账分开，再在 `(file, moduleScope, key)` 所有者内为同名声明分配稳定的兄弟出现序号。该所有者覆盖标量与容器声明，因此将模块最后一个成员移到模块外，不能再冒充分内容不变、仅行序保持的正常搬迁。这既覆盖两个 inline module 中重复的 `const`、`static`、`trait`、`mod` 与 `impl` 声明，也覆盖同一 enclosing scope 内的同名 struct；这些声明之间的 `#[cfg]` 门互换不再坍缩为 crate 级多重集而得到假绿。块 inner 文档按每个源码行登记一次，不再按每个字符登记。无正文的外部函数、四斜线普通注释以及嵌套 const-expression opener 的失败关闭检查现在都有直接回归。此前重复的 `////` masking 规则已删除，`items()` 是唯一负责把这类普通注释排除出文档栈的判定者。
 
-`--monolith <rev>` 正向对照的输入仍是一条拼接的单体源码流，而不是逐文件基线，因此单凭这一项不能证明现代多文件 crate 中所有同名声明的模块归属。对上游模块化源码树，必须配套运行上文 merge-forward 的 `--monolith-dir <origin/main .../src>` 反向对照。随仓反向对照直接绑定文件、enclosing scope 与出现序号。明确枚举的八套 session-scan 脚本通过 **137** 项测试；真实 crate 反向对照为零发现，全部七条限定豁免都得到消费。
+`--monolith <rev>` 正向对照的输入仍是一条拼接的单体源码流，而不是逐文件基线，因此单凭这一项不能证明现代多文件 crate 中所有同名声明的模块归属。对上游模块化源码树，必须配套运行上文 merge-forward 的 `--monolith-dir <origin/main .../src>` 反向对照。随仓反向对照直接绑定文件、enclosing scope 与出现序号。当时明确枚举的八套 session-scan 脚本通过 **137** 项测试；真实 crate 反向对照为零发现，全部七条限定豁免都得到消费。
 
 有界解析器会继续处理同一行分号后的其他 `use` 声明及其独立 attributes，不另造一套 Rust 解析器。inline 文档的深度改为基于累积 mask 历史与当前行已处理前缀计算，绝不把早前 raw 注释放进括号深度。属性重放从当前 raw 后缀切片，保留声明 scope、标量原文、引号内容与后续属性，不再按整行的后缀相对偏移错切。enum 判别式的 pending 头部不能因内部语句 `;` 提前结束，也不能让内层闭合花括号弹掉外层 enum；无论是简单字面量还是含语句的块，后续 variant 及其 ordinal 都必须保留。
 
@@ -140,9 +140,13 @@ source module 匹配会消费选中的候选。选择顺序为同位置、同文
 
 上一轮 R14 检查点中，明确枚举的八套 session-scan 脚本通过 **144** 项测试，覆盖同一行多 import、含语句判别式、受限行豁免、混合函数漂移去重及文件头历史。Rust 在严格警告下通过 **149** 项测试，Windows `not(unix)` metadata 检查通过。当前重建的 x64-linux 与 riscv64-linux helper 内嵌源摘要 `ab835a371ca646e5bf1006904f716db5e41474c784e2af948ca6479a764702a1`，x64 的真实 `--source-sha256` 查询已核对一致。riscv64 已完成构建与头部检查，但本机没有 `qemu-riscv64`，其真实执行交给 CI，不在本机宣称已验证。合并当前 main 后，真实 merge-base crate 反向对照为 `0 发现 / 7 已用 / 0 未用`。两枚 ARM helper 尚待与匹配 head 的重构产物逐项核证，不能提前记为已同步或通过。
 
-最新字面量归属跟进在标量声明绑定中纳入外层 module 与声明值，所以即使同名声明拥有完全一致的 attributes，也不能在两个 owner 间调换字符串值而静默漏报。宏 body 行不参与函数签名采集，但宏文本与顺序检查仍然保留。八套脚本通过 **149** 项；严格 Rust 测试在 Linux 通过 **151** 项、Darwin 通过 **149** 项。四枚 committed helper 已由匹配重建或官方 artifact 更新，均包含源摘要 `f3c1cb53d61a88d23b49ecdaf538b212f5eaf08a45b05bd175588fc919886faf`。macOS job 自身仅因当时提交内的陈旧 blob 失败；单独保留的官方重建产物具有新摘要且已通过 native 测试。更新后的 tip 仍需独立完整 CI。针对 merge commit `7b273b8d21ea` 的真实第二父源树，本次跟进的 crate 反向对照为 `0 发现 / 7 已用 / 0 未用`；两侧对拆分前 monolith 的正向比较都产生相同的 1143 条记录数组（有意分歧仍使 CLI exit 1）。
+在字面量归属检查点，标量声明绑定纳入了外层 module 与声明值，所以即使同名声明拥有完全一致的 attributes，也不能在两个 owner 间调换字符串值而静默漏报。宏 body 行不参与函数签名采集，但宏文本与顺序检查仍然保留。当时八套脚本通过 **149** 项；严格 Rust 测试在 Linux 通过 **151** 项、Darwin 通过 **149** 项。四枚 committed helper 已由匹配重建或官方 artifact 更新，均包含源摘要 `f3c1cb53d61a88d23b49ecdaf538b212f5eaf08a45b05bd175588fc919886faf`。macOS job 自身仅因当时提交内的陈旧 blob 失败；单独保留的官方重建产物具有新摘要且已通过 native 测试。更新后的 tip 仍需独立完整 CI。针对 merge commit `7b273b8d21ea` 的真实第二父源树，本次跟进的 crate 反向对照为 `0 发现 / 7 已用 / 0 未用`；两侧对拆分前 monolith 的正向比较都产生相同的 1143 条记录数组（有意分歧仍使 CLI exit 1）。
 
-随后一轮坐标与豁免修复让宏体查询与函数签名读取统一使用展开后数组的索引。只有行起始的花括号深度仍位于活动宏体内部时，才把该行视为宏体，避免宏之后的第一条函数声明被误归为宏内容；诊断位置仍映射回原始源码行。`coveredDeductions` 仅容纳有具体 `const`/`static`/`type` key、完整属性栈及规范化后相等声明值的条目，非 scalar 不得贡献 null 去重记录并遮蔽后续未豁免的 source-module 漂移。忠实搬迁和真实签名变化均在 inline 与多行 enum 下测试，覆盖嵌套宏以及宏之后的第一条函数声明。八套脚本通过 **152** 项测试。这次只改脚本，不改原生 Rust 源码或 vendored helper 的 SHA-256。
+在随后的坐标与豁免检查点，宏体查询与函数签名读取统一使用了展开后数组的索引。只有行起始的花括号深度仍位于活动宏体内部时，才把该行视为宏体，避免宏之后的第一条函数声明被误归为宏内容；诊断位置仍映射回原始源码行。`coveredDeductions` 仅容纳有具体 `const`/`static`/`type` key、完整属性栈及规范化后相等声明值的条目，非 scalar 不得贡献 null 去重记录并遮蔽后续未豁免的 source-module 漂移。忠实搬迁和真实签名变化均在 inline 与多行 enum 下测试，覆盖嵌套宏以及宏之后的第一条函数声明。当时八套脚本通过 **152** 项测试。那次只改脚本，不改原生 Rust 源码或 vendored helper 的 SHA-256。
+
+最新归属跟进在选择跨文件搬迁之前，优先选择同文件、同位置、同 attributes 的标量候选，所以另一个文件中同值声明不能抵消原 owner 的值漂移。已知声明值参与 source namespace 候选比较，但不会反过来要求扁平全局多重集具有文件身份——该形态本来就没有可约束的每文件身份。普通标量比较器与 source-module 回退路径现在都为值漂移提供专门的诊断。如果扁平基线的同一 moduleScope 内有多个同名标量，而它们分布在不同文件中，基线无法确立 owner；审计会报告受影响的每个 owner，并要求提供 file-aware 基线，而不是静默认可值交换。精确的 source namespace 仍然保留普通标量搬迁及忽略可见性差异的去重。另一回归把含语句的判别式分号和末尾表达式拆成真实两行，保留后续两个 variant 以及缺失 variant 和 ordinal 检查。嵌套宏夹具覆盖真正跨行的内层与外层宏定义，保留宏文本与顺序变化报告，同时不产生 `fn macroed` 记录。明确枚举的八套 session-scan 脚本通过 **153** 项测试。这仍不将轻量词法审计扩展为完整的 Rust 解析器。
+
+verify 抖动门现在在运行 PR 可控的安装或构建脚本之前，根据可信 base 提交的 `packageManager` 准备固定版本的 pnpm。root-only Corepack 种子记录固定版本；准备步骤校验缓存 ledger 的完整性 hash 与 locator reference。每次重放仍使用新的 HOME、TMPDIR、工作区重置及环境清理；root 只把该固定版本复制到本次调用的 HOME。重放期间禁用 Corepack 网络，消除测试收集阶段偶发的 registry 下载，同时不复用测试产生的 HOME 状态，也不放宽抖动判定。
 
 ## 后续工作
 

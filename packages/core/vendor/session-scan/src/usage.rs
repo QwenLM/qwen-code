@@ -23,6 +23,18 @@ use crate::platform::system_time_to_ms;
 use crate::platform::{find_lf_fast, pread_at_unix};
 #[cfg(unix)]
 use crate::sha256::{hex_encode, Sha256};
+use crate::thread_pool::{is_global_pool_active, parallel_workers};
+
+pub(crate) enum UsageScanError {
+    Usage(String),
+    Io(io::Error),
+}
+
+impl From<io::Error> for UsageScanError {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
 
 // ---------- Usage replay & token ledger aggregation ----------
 
@@ -2212,6 +2224,23 @@ fn scan_usage_file_mt_unix(
     stop: &AtomicBool,
     readline_unicode_separators: bool,
 ) -> Option<UsageFileResult> {
+    // Persistent worker mode reuses the shared compute pool instead of one scoped
+    // thread per partition. The choice is made here rather than inside the seam so
+    // the injectable-seam refusal witness stays independent of ambient pool state.
+    if is_global_pool_active() {
+        return scan_usage_file_mt_unix_pooled(
+            idx,
+            file,
+            expected_size,
+            threads,
+            after_ms,
+            omit_exec_ids_default,
+            force_keep_exec_ids,
+            keep_exec_id_sessions,
+            stop,
+            readline_unicode_separators,
+        );
+    }
     scan_usage_file_mt_unix_with(
         idx,
         file,
@@ -2225,6 +2254,94 @@ fn scan_usage_file_mt_unix(
         readline_unicode_separators,
         |scope, worker| thread::Builder::new().spawn_scoped(scope, worker),
     )
+}
+
+// Both executors share the boundary probe so they cannot drift on where a
+// partition starts.
+#[cfg(unix)]
+fn usage_partition_boundaries(
+    file: &File,
+    expected_size: u64,
+    threads: usize,
+) -> Option<Vec<u64>> {
+    let num_parts = threads.clamp(2, 8);
+    let mut boundaries = Vec::with_capacity(num_parts + 1);
+    boundaries.push(0);
+    for part in 1..num_parts {
+        let raw = (expected_size / num_parts as u64) * part as u64;
+        if raw <= *boundaries.last().unwrap() {
+            continue;
+        }
+        match usage_next_newline_bounded(file, raw, expected_size) {
+            Ok(Some(newline)) if newline + 1 < expected_size => {
+                let next = newline + 1;
+                if next > *boundaries.last().unwrap() {
+                    boundaries.push(next);
+                }
+            }
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => return None,
+        }
+    }
+    boundaries.push(expected_size);
+    if boundaries.len() - 1 < 2 {
+        return None;
+    }
+    Some(boundaries)
+}
+
+// Merging is shared for the same reason: partial sums must fail closed
+// identically whichever executor produced them.
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
+fn finish_usage_partitions(
+    idx: usize,
+    results: Vec<Option<UsageFileResult>>,
+    expected_omit_exec_ids: bool,
+    keep_exec_ids: bool,
+    spawn_failed: bool,
+    need_rescan: &AtomicBool,
+    saw_real_fallback: &AtomicBool,
+) -> Option<UsageFileResult> {
+    if spawn_failed
+        || need_rescan.load(Ordering::Relaxed)
+        || matches!(results.first(), Some(Some(UsageFileResult::Empty { .. })))
+    {
+        return None;
+    }
+    if saw_real_fallback.load(Ordering::Relaxed) {
+        return Some(UsageFileResult::Fallback { idx });
+    }
+    let Some(Some(UsageFileResult::Ok {
+        omit_exec_ids: part0_omit_exec_ids,
+        ..
+    })) = results.first()
+    else {
+        return None;
+    };
+    if *part0_omit_exec_ids != expected_omit_exec_ids {
+        // Partition 0's header sessionId matched `keep_exec_id_sessions` even
+        // though the filename did not, so later partitions ran without
+        // collecting execution IDs. Rescan sequentially for full parity.
+        return None;
+    }
+    // f64 addition is not associative. With fractional inputs, or when the
+    // combined magnitude across partitions reaches 2^53, merging per-partition
+    // partial sums drifts from the sequential/JavaScript left-to-right order,
+    // so rescan this file sequentially rather than merge partial sums.
+    let mut total_float_input_abs = 0.0_f64;
+    for result in &results {
+        if let Some(UsageFileResult::Ok { accum, .. }) = result {
+            if !accum.merge_is_exact() {
+                return None;
+            }
+            total_float_input_abs += accum.float_input_abs;
+        }
+    }
+    if !(total_float_input_abs < 9_007_199_254_740_992.0) {
+        return None;
+    }
+    Some(merge_usage_partitions(idx, results, keep_exec_ids))
 }
 
 // Each partition builds its own closure here, so no caller can name the worker
@@ -2251,30 +2368,8 @@ where
     )
         -> io::Result<thread::ScopedJoinHandle<'scope, UsageFileResult>>,
 {
-    let num_parts = threads.clamp(2, 8);
-    let mut boundaries = Vec::with_capacity(num_parts + 1);
-    boundaries.push(0);
-    for part in 1..num_parts {
-        let raw = (expected_size / num_parts as u64) * part as u64;
-        if raw <= *boundaries.last().unwrap() {
-            continue;
-        }
-        match usage_next_newline_bounded(file, raw, expected_size) {
-            Ok(Some(newline)) if newline + 1 < expected_size => {
-                let next = newline + 1;
-                if next > *boundaries.last().unwrap() {
-                    boundaries.push(next);
-                }
-            }
-            Ok(Some(_)) => {}
-            Ok(None) | Err(_) => return None,
-        }
-    }
-    boundaries.push(expected_size);
+    let boundaries = usage_partition_boundaries(file, expected_size, threads)?;
     let part_count = boundaries.len() - 1;
-    if part_count < 2 {
-        return None;
-    }
     let expected_omit_exec_ids = omit_exec_ids_default && !force_keep_exec_ids;
     let cancel_file = AtomicBool::new(false);
     let need_rescan = AtomicBool::new(false);
@@ -2356,49 +2451,116 @@ where
             }
         }
     });
-    if spawn_failed
-        || need_rescan.load(Ordering::Relaxed)
-        || matches!(results.first(), Some(Some(UsageFileResult::Empty { .. })))
-    {
-        return None;
-    }
-    if saw_real_fallback.load(Ordering::Relaxed) {
-        return Some(UsageFileResult::Fallback { idx });
-    }
-    let Some(Some(UsageFileResult::Ok {
-        omit_exec_ids: part0_omit_exec_ids,
-        ..
-    })) = results.first()
-    else {
-        return None;
-    };
-    if *part0_omit_exec_ids != expected_omit_exec_ids {
-        // Partition 0's header sessionId matched `keep_exec_id_sessions` even
-        // though the filename did not, so later partitions ran without
-        // collecting execution IDs. Rescan sequentially for full parity.
-        return None;
-    }
-    // f64 addition is not associative. With fractional inputs, or when the
-    // combined magnitude across partitions reaches 2^53, merging per-partition
-    // partial sums drifts from the sequential/JavaScript left-to-right order,
-    // so rescan this file sequentially rather than merge partial sums.
-    let mut total_float_input_abs = 0.0_f64;
-    for result in &results {
-        if let Some(UsageFileResult::Ok { accum, .. }) = result {
-            if !accum.merge_is_exact() {
-                return None;
-            }
-            total_float_input_abs += accum.float_input_abs;
-        }
-    }
-    if !(total_float_input_abs < 9_007_199_254_740_992.0) {
-        return None;
-    }
-    Some(merge_usage_partitions(
+    finish_usage_partitions(
         idx,
         results,
+        expected_omit_exec_ids,
         !omit_exec_ids_default || force_keep_exec_ids,
-    ))
+        spawn_failed,
+        &need_rescan,
+        &saw_real_fallback,
+    )
+}
+
+// Persistent-pool executor: the caller drives the partition queue itself, so a
+// saturated pool still completes every partition without spawning OS threads.
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
+fn scan_usage_file_mt_unix_pooled(
+    idx: usize,
+    file: &File,
+    expected_size: u64,
+    threads: usize,
+    after_ms: Option<i64>,
+    omit_exec_ids_default: bool,
+    force_keep_exec_ids: bool,
+    keep_exec_id_sessions: Option<&HashSet<String>>,
+    stop: &AtomicBool,
+    readline_unicode_separators: bool,
+) -> Option<UsageFileResult> {
+    let boundaries = usage_partition_boundaries(file, expected_size, threads)?;
+    let part_count = boundaries.len() - 1;
+    let expected_omit_exec_ids = omit_exec_ids_default && !force_keep_exec_ids;
+    let cancel_file = AtomicBool::new(false);
+    let need_rescan = AtomicBool::new(false);
+    let saw_real_fallback = AtomicBool::new(false);
+    let mut results: Vec<Option<UsageFileResult>> = (0..part_count).map(|_| None).collect();
+    let slots: Vec<Mutex<Option<UsageFileResult>>> =
+        (0..part_count).map(|_| Mutex::new(None)).collect();
+    let next_part = AtomicUsize::new(0);
+    parallel_workers(part_count, || {
+        let mut scratch = UsageWorkerScratch::new();
+        loop {
+            if cancel_file.load(Ordering::Acquire) || stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let part = next_part.fetch_add(1, Ordering::Relaxed);
+            if part >= part_count {
+                break;
+            }
+            let range = UsageFileRange {
+                start: boundaries[part],
+                end: boundaries[part + 1],
+                is_first: part == 0,
+            };
+            let result = scan_usage_file_source(
+                idx,
+                file,
+                Some(range),
+                after_ms,
+                omit_exec_ids_default,
+                force_keep_exec_ids,
+                keep_exec_id_sessions,
+                stop,
+                Some(&cancel_file),
+                &mut scratch,
+                readline_unicode_separators,
+                false,
+                None,
+                None,
+            );
+            match &result {
+                UsageFileResult::Ok {
+                    accum,
+                    omit_exec_ids,
+                    ..
+                } => {
+                    if !accum.merge_is_exact()
+                        || (part == 0 && *omit_exec_ids != expected_omit_exec_ids)
+                    {
+                        need_rescan.store(true, Ordering::Relaxed);
+                        cancel_file.store(true, Ordering::Release);
+                    }
+                }
+                UsageFileResult::Fallback { .. } | UsageFileResult::Delta { .. } => {
+                    if !cancel_file.load(Ordering::Acquire) {
+                        saw_real_fallback.store(true, Ordering::Relaxed);
+                        cancel_file.store(true, Ordering::Release);
+                    }
+                }
+                UsageFileResult::Empty { .. } | UsageFileResult::Skip { .. } => {
+                    need_rescan.store(true, Ordering::Relaxed);
+                    cancel_file.store(true, Ordering::Release);
+                }
+            }
+            *slots[part].lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+        }
+    });
+    for (dst, slot) in results.iter_mut().zip(slots) {
+        *dst = slot.into_inner().unwrap_or_else(|e| e.into_inner());
+        if dst.is_none() && !saw_real_fallback.load(Ordering::Relaxed) {
+            need_rescan.store(true, Ordering::Relaxed);
+        }
+    }
+    finish_usage_partitions(
+        idx,
+        results,
+        expected_omit_exec_ids,
+        !omit_exec_ids_default || force_keep_exec_ids,
+        false,
+        &need_rescan,
+        &saw_real_fallback,
+    )
 }
 
 #[cfg(unix)]
@@ -3188,7 +3350,7 @@ fn parse_incremental_base_fields(
     })
 }
 
-fn parse_usage_discovery_manifest(stdin_buf: &str) -> UsageDiscoveryManifest {
+fn parse_usage_discovery_manifest_checked(stdin_buf: &str) -> Result<UsageDiscoveryManifest, String> {
     let mut manifest = UsageDiscoveryManifest::default();
     for line in stdin_buf
         .split('\n')
@@ -3230,12 +3392,10 @@ fn parse_usage_discovery_manifest(stdin_buf: &str) -> UsageDiscoveryManifest {
             }
             "A" => {
                 let (Some(p), Some(after_str)) = (parts.next(), parts.next()) else {
-                    eprintln!("invalid A manifest row");
-                    std::process::exit(2);
+                    return Err("invalid A manifest row".to_string());
                 };
                 let Ok(after_val) = after_str.parse::<i64>() else {
-                    eprintln!("invalid afterMs in manifest: {}", after_str);
-                    std::process::exit(2);
+                    return Err(format!("invalid afterMs in manifest: {}", after_str));
                 };
                 manifest.after_ms_by_path.insert(p.to_string(), after_val);
             }
@@ -3243,29 +3403,24 @@ fn parse_usage_discovery_manifest(stdin_buf: &str) -> UsageDiscoveryManifest {
                 let (Some(p), Some(size_str), Some(t1)) =
                     (parts.next(), parts.next(), parts.next())
                 else {
-                    eprintln!("invalid C manifest row");
-                    std::process::exit(2);
+                    return Err("invalid C manifest row".to_string());
                 };
                 let Ok(size) = size_str.parse::<u64>() else {
-                    eprintln!("invalid size in manifest: {}", size_str);
-                    std::process::exit(2);
+                    return Err(format!("invalid size in manifest: {}", size_str));
                 };
                 let mtime = match parts.next() {
                     Some(t2) if !t2.is_empty() => {
                         let (Ok(secs), Ok(nanos)) = (t1.parse::<i64>(), t2.parse::<i64>()) else {
-                            eprintln!("invalid exact mtime in manifest");
-                            std::process::exit(2);
+                            return Err("invalid exact mtime in manifest".to_string());
                         };
                         CachedMtime::Exact { secs, nanos }
                     }
                     _ => {
                         let Ok(ms) = t1.parse::<f64>() else {
-                            eprintln!("invalid mtimeMs in manifest: {}", t1);
-                            std::process::exit(2);
+                            return Err(format!("invalid mtimeMs in manifest: {}", t1));
                         };
                         if !ms.is_finite() {
-                            eprintln!("non-finite mtimeMs in manifest: {}", t1);
-                            std::process::exit(2);
+                            return Err(format!("non-finite mtimeMs in manifest: {}", t1));
                         }
                         CachedMtime::Ms(ms)
                     }
@@ -3273,15 +3428,13 @@ fn parse_usage_discovery_manifest(stdin_buf: &str) -> UsageDiscoveryManifest {
                 let (dev, ino) = match (parts.next(), parts.next()) {
                     (Some(d), Some(i)) if !d.is_empty() && !i.is_empty() => {
                         let (Ok(dv), Ok(iv)) = (d.parse::<u64>(), i.parse::<u64>()) else {
-                            eprintln!("invalid dev/ino in C manifest row");
-                            std::process::exit(2);
+                            return Err("invalid dev/ino in C manifest row".to_string());
                         };
                         (Some(dv), Some(iv))
                     }
                     (None, None) | (Some(""), None) | (Some(""), Some("")) => (None, None),
                     _ => {
-                        eprintln!("invalid dev/ino pair in C manifest row");
-                        std::process::exit(2);
+                        return Err("invalid dev/ino pair in C manifest row".to_string());
                     }
                 };
                 manifest.cached_fingerprints.insert(
@@ -3292,8 +3445,7 @@ fn parse_usage_discovery_manifest(stdin_buf: &str) -> UsageDiscoveryManifest {
                             Some(ns) => match ns.parse::<i128>() {
                                 Ok(v) => Some(v),
                                 Err(_) => {
-                                    eprintln!("invalid ctimeNs in C manifest row: {}", ns);
-                                    std::process::exit(2);
+                                    return Err(format!("invalid ctimeNs in C manifest row: {}", ns));
                                 }
                             },
                         },
@@ -3325,15 +3477,13 @@ fn parse_usage_discovery_manifest(stdin_buf: &str) -> UsageDiscoveryManifest {
                     parts.next(),
                 )
                 else {
-                    eprintln!("invalid I manifest row");
-                    std::process::exit(2);
+                    return Err("invalid I manifest row".to_string());
                 };
                 let omit_exec_ids = match omit_str {
                     "0" => false,
                     "1" => true,
                     other => {
-                        eprintln!("invalid omitExecIds in I manifest row: {}", other);
-                        std::process::exit(2);
+                        return Err(format!("invalid omitExecIds in I manifest row: {}", other));
                     }
                 };
                 match parse_incremental_base_fields(
@@ -3349,18 +3499,16 @@ fn parse_usage_discovery_manifest(stdin_buf: &str) -> UsageDiscoveryManifest {
                         manifest.incremental_bases.insert(p.to_string(), base);
                     }
                     Err(msg) => {
-                        eprintln!("{}: {}", msg, p);
-                        std::process::exit(2);
+                        return Err(format!("{}: {}", msg, p));
                     }
                 }
             }
             _ => {
-                eprintln!("unknown manifest tag: {}", tag);
-                std::process::exit(2);
+                return Err(format!("unknown manifest tag: {}", tag));
             }
         }
     }
-    manifest
+    Ok(manifest)
 }
 
 fn meta_mtime_ms(meta: &fs::Metadata, stamp: &FileStamp) -> f64 {
@@ -3421,28 +3569,37 @@ where
 
 fn run_usage_worker_pool<'env, F>(worker_count: usize, worker: F)
 where
-    F: FnOnce() + Copy + Send + 'env,
+    F: Fn() + Copy + Send + Sync + 'env,
 {
-    run_usage_worker_pool_with(worker_count, worker, |scope, worker| {
-        thread::Builder::new().spawn_scoped(scope, worker)
-    });
+    if is_global_pool_active() {
+        parallel_workers(worker_count, worker);
+    } else {
+        run_usage_worker_pool_with(worker_count, worker, |scope, worker| {
+            thread::Builder::new().spawn_scoped(scope, worker)
+        });
+    }
 }
 
-fn cmd_summarize_usage_projects_dir(
+fn cmd_summarize_usage_projects_dir_with_io<W: Write + Send>(
     projects_dir: &str,
     since_ms: Option<f64>,
     omit_execution_ids: bool,
     manifest_stdin: bool,
     threads: usize,
     readline_unicode_separators: bool,
-) -> io::Result<()> {
+    stdin_str: &str,
+    sink: W,
+    cancel: &AtomicBool,
+) -> Result<(), UsageScanError> {
     let manifest = if manifest_stdin {
-        let mut stdin_buf = String::new();
-        io::stdin().read_to_string(&mut stdin_buf)?;
-        parse_usage_discovery_manifest(&stdin_buf)
+        parse_usage_discovery_manifest_checked(stdin_str).map_err(UsageScanError::Usage)?
     } else {
         UsageDiscoveryManifest::default()
     };
+
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(());
+    }
 
     let proj_entries = fs::read_dir(projects_dir)?;
     let mut proj_dirs: Vec<PathBuf> = Vec::new();
@@ -3452,7 +3609,7 @@ fn cmd_summarize_usage_projects_dir(
     }
     proj_dirs.sort_unstable_by(|a, b| a.file_name().cmp(&b.file_name()));
 
-    let out = Mutex::new(BufWriter::with_capacity(64 * 1024, io::stdout()));
+    let out = Mutex::new(BufWriter::with_capacity(64 * 1024, sink));
     {
         let mut guard = out.lock().unwrap();
         if let Err(e) = guard
@@ -3462,7 +3619,7 @@ fn cmd_summarize_usage_projects_dir(
             if e.kind() == io::ErrorKind::BrokenPipe {
                 return Ok(());
             }
-            return Err(e);
+            return Err(UsageScanError::Io(e));
         }
     }
 
@@ -3477,6 +3634,9 @@ fn cmd_summarize_usage_projects_dir(
     let next_dir_ref = &next_dir;
     let selected_ref = &manifest.selected_sessions;
     run_usage_worker_pool(disc_workers, move || loop {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
         let d_idx = next_dir_ref.fetch_add(1, Ordering::Relaxed);
         if d_idx >= dir_count {
             break;
@@ -3579,6 +3739,10 @@ fn cmd_summarize_usage_projects_dir(
         }
     });
 
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+
     // Flatten in deterministic directory order and count paths per sessionId so
     // duplicate-session transcripts keep execution IDs automatically.
     let mut flat_entries: Vec<DiscoveredRawEntry> = Vec::new();
@@ -3587,10 +3751,10 @@ fn cmd_summarize_usage_projects_dir(
     for slot in dir_results {
         match slot.into_inner().unwrap() {
             Some(DiscoveredChatsDir::NonUtf8) => {
-                return Err(io::Error::new(
+                return Err(UsageScanError::Io(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "non-utf8 path under projectsDir",
-                ));
+                )));
             }
             Some(DiscoveredChatsDir::Err { dir, err }) => {
                 dir_errors.push((dir, err));
@@ -3711,13 +3875,13 @@ fn cmd_summarize_usage_projects_dir(
             if e.kind() == io::ErrorKind::BrokenPipe {
                 return Ok(());
             }
-            return Err(e);
+            return Err(UsageScanError::Io(e));
         }
     }
 
     let task_count = scan_tasks.len();
     let next_task = AtomicUsize::new(0);
-    let stop = AtomicBool::new(false);
+    let local_stop = AtomicBool::new(false);
     let write_error: Mutex<Option<io::Error>> = Mutex::new(None);
     let scan_workers = threads.max(1).min(task_count.max(1));
     let partition_slots = &AtomicUsize::new(threads);
@@ -3725,7 +3889,7 @@ fn cmd_summarize_usage_projects_dir(
     if task_count > 0 {
         let tasks_ref = &scan_tasks;
         let next_ref = &next_task;
-        let stop_ref = &stop;
+        let local_stop_ref = &local_stop;
         let out_ref = &out;
         let err_ref = &write_error;
         let keep_ref = &manifest.keep_exec_id_sessions;
@@ -3733,7 +3897,7 @@ fn cmd_summarize_usage_projects_dir(
         run_usage_worker_pool(scan_workers, move || {
             let mut scratch = UsageWorkerScratch::new();
             loop {
-                if stop_ref.load(Ordering::Relaxed) {
+                if cancel.load(Ordering::Relaxed) || local_stop_ref.load(Ordering::Relaxed) {
                     break;
                 }
                 let ti = next_ref.fetch_add(1, Ordering::Relaxed);
@@ -3753,16 +3917,16 @@ fn cmd_summarize_usage_projects_dir(
                         incremental_base: inc_ref.get(&task.meta.path),
                         readline_unicode_separators,
                     },
-                    stop_ref,
+                    cancel,
                     &mut scratch,
                     partition_slots,
                 );
-                if stop_ref.load(Ordering::Relaxed) {
+                if cancel.load(Ordering::Relaxed) || local_stop_ref.load(Ordering::Relaxed) {
                     break;
                 }
                 let mut guard = out_ref.lock().unwrap();
                 if let Err(e) = emit_usage_file_result(&mut *guard, &res, Some(&task.meta)) {
-                    stop_ref.store(true, Ordering::Relaxed);
+                    local_stop_ref.store(true, Ordering::Relaxed);
                     if e.kind() != io::ErrorKind::BrokenPipe {
                         let mut eg = err_ref.lock().unwrap();
                         if eg.is_none() {
@@ -3776,9 +3940,9 @@ fn cmd_summarize_usage_projects_dir(
     }
 
     if let Some(err) = write_error.into_inner().unwrap() {
-        return Err(err);
+        return Err(UsageScanError::Io(err));
     }
-    if stop.load(Ordering::Relaxed) {
+    if cancel.load(Ordering::Relaxed) || local_stop.load(Ordering::Relaxed) {
         return Ok(());
     }
     let mut guard = out.lock().unwrap();
@@ -3792,12 +3956,12 @@ fn cmd_summarize_usage_projects_dir(
         if e.kind() == io::ErrorKind::BrokenPipe {
             return Ok(());
         }
-        return Err(e);
+        return Err(UsageScanError::Io(e));
     }
     Ok(())
 }
 
-pub(crate) fn cmd_summarize_usage(
+pub(crate) fn cmd_summarize_usage_with_io<W: Write + Send>(
     threads: usize,
     files_stdin: bool,
     projects_dir: Option<&str>,
@@ -3805,27 +3969,33 @@ pub(crate) fn cmd_summarize_usage(
     omit_execution_ids: bool,
     manifest_stdin: bool,
     readline_unicode_separators: bool,
-) -> io::Result<()> {
+    stdin_buf: &str,
+    sink: W,
+    cancel: &AtomicBool,
+) -> Result<(), UsageScanError> {
     if let Some(dir) = projects_dir {
         if files_stdin {
-            eprintln!("summarize-usage cannot combine --projects-dir with --files-stdin");
-            std::process::exit(2);
+            return Err(UsageScanError::Usage(
+                "summarize-usage cannot combine --projects-dir with --files-stdin".to_string(),
+            ));
         }
-        return cmd_summarize_usage_projects_dir(
+        return cmd_summarize_usage_projects_dir_with_io(
             dir,
             since_ms,
             omit_execution_ids,
             manifest_stdin,
             threads,
             readline_unicode_separators,
+            stdin_buf,
+            sink,
+            cancel,
         );
     }
     if !files_stdin {
-        eprintln!("summarize-usage requires --files-stdin or --projects-dir");
-        std::process::exit(2);
+        return Err(UsageScanError::Usage(
+            "summarize-usage requires --files-stdin or --projects-dir".to_string(),
+        ));
     }
-    let mut stdin_buf = String::new();
-    io::stdin().read_to_string(&mut stdin_buf)?;
     let mut inputs: Vec<(&str, Option<i64>, bool, Option<IncrementalUsageBase>)> = Vec::new();
     for line in stdin_buf
         .split('\n')
@@ -3838,8 +4008,10 @@ pub(crate) fn cmd_summarize_usage(
             None | Some("") => None,
             Some(after_str) => {
                 let Ok(after_val) = after_str.parse::<i64>() else {
-                    eprintln!("invalid afterMs on stdin: {}", after_str);
-                    std::process::exit(2);
+                    return Err(UsageScanError::Usage(format!(
+                        "invalid afterMs on stdin: {}",
+                        after_str
+                    )));
                 };
                 Some(after_val)
             }
@@ -3848,8 +4020,10 @@ pub(crate) fn cmd_summarize_usage(
             None | Some("") => false,
             Some("k") => true,
             Some(other) => {
-                eprintln!("invalid file flag on stdin: {}", other);
-                std::process::exit(2);
+                return Err(UsageScanError::Usage(format!(
+                    "invalid file flag on stdin: {}",
+                    other
+                )));
             }
         };
         let incremental_base = match parts.next() {
@@ -3869,8 +4043,10 @@ pub(crate) fn cmd_summarize_usage(
                     parts.next(),
                 )
                 else {
-                    eprintln!("invalid incremental columns on stdin: {}", p);
-                    std::process::exit(2);
+                    return Err(UsageScanError::Usage(format!(
+                        "invalid incremental columns on stdin: {}",
+                        p
+                    )));
                 };
                 match parse_incremental_base_fields(
                     cached_size_str,
@@ -3883,8 +4059,7 @@ pub(crate) fn cmd_summarize_usage(
                 ) {
                     Ok(base) => Some(base),
                     Err(msg) => {
-                        eprintln!("{}: {}", msg, p);
-                        std::process::exit(2);
+                        return Err(UsageScanError::Usage(format!("{}: {}", msg, p)));
                     }
                 }
             }
@@ -3892,7 +4067,7 @@ pub(crate) fn cmd_summarize_usage(
         inputs.push((p, after_ms, force_keep_ids, incremental_base));
     }
 
-    let out = Mutex::new(BufWriter::with_capacity(64 * 1024, io::stdout()));
+    let out = Mutex::new(BufWriter::with_capacity(64 * 1024, sink));
     {
         let mut guard = out.lock().unwrap();
         if let Err(e) = guard
@@ -3902,26 +4077,26 @@ pub(crate) fn cmd_summarize_usage(
             if e.kind() == io::ErrorKind::BrokenPipe {
                 return Ok(());
             }
-            return Err(e);
+            return Err(UsageScanError::Io(e));
         }
     }
 
     let total = inputs.len();
     let next_idx = AtomicUsize::new(0);
-    let stop = AtomicBool::new(false);
+    let local_stop = AtomicBool::new(false);
     let write_error: Mutex<Option<io::Error>> = Mutex::new(None);
     let worker_count = threads.max(1).min(total.max(1));
     let partition_slots = &AtomicUsize::new(threads);
 
     let inputs_ref = &inputs;
     let next_ref = &next_idx;
-    let stop_ref = &stop;
+    let local_stop_ref = &local_stop;
     let out_ref = &out;
     let err_ref = &write_error;
     run_usage_worker_pool(worker_count, move || {
         let mut scratch = UsageWorkerScratch::new();
         loop {
-            if stop_ref.load(Ordering::Relaxed) {
+            if cancel.load(Ordering::Relaxed) || local_stop_ref.load(Ordering::Relaxed) {
                 break;
             }
             let idx = next_ref.fetch_add(1, Ordering::Relaxed);
@@ -3941,16 +4116,16 @@ pub(crate) fn cmd_summarize_usage(
                     incremental_base: inc_base.as_ref(),
                     readline_unicode_separators,
                 },
-                stop_ref,
+                cancel,
                 &mut scratch,
                 partition_slots,
             );
-            if stop_ref.load(Ordering::Relaxed) {
+            if cancel.load(Ordering::Relaxed) || local_stop_ref.load(Ordering::Relaxed) {
                 break;
             }
             let mut guard = out_ref.lock().unwrap();
             if let Err(e) = emit_usage_file_result(&mut *guard, &res, None) {
-                stop_ref.store(true, Ordering::Relaxed);
+                local_stop_ref.store(true, Ordering::Relaxed);
                 if e.kind() != io::ErrorKind::BrokenPipe {
                     let mut eg = err_ref.lock().unwrap();
                     if eg.is_none() {
@@ -3963,9 +4138,9 @@ pub(crate) fn cmd_summarize_usage(
     });
 
     if let Some(err) = write_error.into_inner().unwrap() {
-        return Err(err);
+        return Err(UsageScanError::Io(err));
     }
-    if stop.load(Ordering::Relaxed) {
+    if cancel.load(Ordering::Relaxed) || local_stop.load(Ordering::Relaxed) {
         return Ok(());
     }
     let mut guard = out.lock().unwrap();
@@ -3976,13 +4151,53 @@ pub(crate) fn cmd_summarize_usage(
         if e.kind() == io::ErrorKind::BrokenPipe {
             return Ok(());
         }
-        return Err(e);
+        return Err(UsageScanError::Io(e));
     }
     Ok(())
 }
 
+pub(crate) fn cmd_summarize_usage(
+    threads: usize,
+    files_stdin: bool,
+    projects_dir: Option<&str>,
+    since_ms: Option<f64>,
+    omit_execution_ids: bool,
+    manifest_stdin: bool,
+    readline_unicode_separators: bool,
+) -> io::Result<()> {
+    let mut stdin_buf = String::new();
+    let needs_stdin = (projects_dir.is_some() && manifest_stdin) || (projects_dir.is_none() && files_stdin);
+    if needs_stdin {
+        io::stdin().read_to_string(&mut stdin_buf)?;
+    }
+    let cancel = AtomicBool::new(false);
+    match cmd_summarize_usage_with_io(
+        threads,
+        files_stdin,
+        projects_dir,
+        since_ms,
+        omit_execution_ids,
+        manifest_stdin,
+        readline_unicode_separators,
+        &stdin_buf,
+        io::stdout(),
+        &cancel,
+    ) {
+        Ok(()) => Ok(()),
+        Err(UsageScanError::Usage(msg)) => {
+            eprintln!("{}", msg);
+            std::process::exit(2);
+        }
+        Err(UsageScanError::Io(e)) => Err(e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    fn parse_usage_discovery_manifest(stdin_buf: &str) -> super::UsageDiscoveryManifest {
+        super::parse_usage_discovery_manifest_checked(stdin_buf).expect("valid test manifest")
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn scan_one_usage_file(
         idx: usize,

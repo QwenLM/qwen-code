@@ -843,7 +843,7 @@ describe('session-scan split audit declarations', () => {
       '#[repr(usize)]',
       'enum E {',
       ' A = {',
-      `    ${expression}`,
+      ...expression,
       ' },',
       ' /// First.',
       ' Data,',
@@ -851,7 +851,10 @@ describe('session-scan split audit declarations', () => {
       ' More,',
       '}',
     ];
-    for (const expression of ['1', 'const N: usize = 1; N']) {
+    for (const expression of [
+      ['    1'],
+      ['    const N: usize = 1;', '    N'],
+    ]) {
       const baseline = discriminated(expression);
       expect(attrKeys(baseline, baseline)).toEqual([]);
       expect(attrKeys(baseline, swapDocs(baseline))).toEqual([
@@ -859,7 +862,7 @@ describe('session-scan split audit declarations', () => {
         'variant E::More',
       ]);
     }
-    const baseline = discriminated('const N: usize = 1; N');
+    const baseline = discriminated(['    const N: usize = 1;', '    N']);
     const withoutMore = baseline.filter((line) => line !== ' More,');
     const absent = audit({
       monolithLines: baseline,

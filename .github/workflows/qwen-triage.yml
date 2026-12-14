@@ -4659,6 +4659,38 @@ jobs:
           key: "verify-maven-repo-${{ hashFiles('packages/sdk-java/*/pom.xml', 'packages/managed-agent-server/**/pom.xml') }}"
           restore-keys: 'verify-maven-repo-'
 
+      - name: 'Prepare the trusted flakiness gate corepack seed'
+        if: "steps.pr.outputs.decision == 'run'"
+        run: |-
+          set -euo pipefail
+          seed=/flake-gate/corepack-seed
+          manifest="$(mktemp -d)"
+          trap 'rm -rf -- "$manifest"' EXIT
+          git archive 'HEAD^1' -- package.json | tar -x -C "$manifest"
+          rm -rf -- "$seed"
+          mkdir -p "$seed"
+          chmod 700 "$seed"
+          cp "$manifest/package.json" "$seed/package.json"
+          (
+            cd "$manifest"
+            COREPACK_HOME="$seed" corepack pnpm --version
+          )
+          SEED="$seed" node --input-type=commonjs -e '
+            const assert = require("node:assert/strict");
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const seed = process.env.SEED;
+            const manifest = JSON.parse(fs.readFileSync(path.join(seed, "package.json"), "utf8"));
+            const match = manifest.packageManager.match(/^pnpm@([^+]+)\+(sha512\..+)$/);
+            assert(match, "the base packageManager must pin pnpm and its integrity hash");
+            const [, version, integrity] = match;
+            const ledger = JSON.parse(fs.readFileSync(path.join(seed, "v1", "pnpm", version, ".corepack"), "utf8"));
+            assert.equal(ledger.hash, integrity);
+            assert.equal(ledger.locator.reference, `${version}+${integrity}`);
+            fs.writeFileSync(path.join(seed, "pinned-version"), `${version}\n`, { mode: 0o400 });
+            console.log(`Trusted corepack seed: pnpm ${version} (${integrity})`);
+          '
+
       - name: 'Install and build PR app'
         id: 'prepare'
         if: "steps.pr.outputs.decision == 'run'"
@@ -5373,6 +5405,14 @@ jobs:
               # path in the uid-1000-writable $RUNNER_TEMP must not turn
               # the chown into an ownership takeover of its target.
               chown -h node:node "$inv_tmp"
+              pinned_version="$(cat "$GATE_DIR/corepack-seed/pinned-version")"
+              seed_dir="$GATE_DIR/corepack-seed/v1/pnpm/$pinned_version"
+              if [ ! -d "$seed_dir" ]; then
+                finish error 'the trusted pinned corepack seed is missing'
+              fi
+              mkdir -p "$inv_tmp/.cache/node/corepack/v1/pnpm"
+              cp -a -- "$seed_dir" "$inv_tmp/.cache/node/corepack/v1/pnpm/"
+              chown -R node:node "$inv_tmp"
               # Unique per invocation: if the redirect below fails to
               # OPEN (ENOSPC), bash never runs the subshell and reports
               # 1 — a reused path would leave the PREVIOUS invocation's
@@ -5384,6 +5424,7 @@ jobs:
                   env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
                   -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_SHALLOW_FILE -u GIT_EXEC_PATH -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS -u GIT_ALLOW_PROTOCOL -u GIT_PROXY_COMMAND -u GIT_SSL_NO_VERIFY -u GIT_SSL_CAINFO -u GIT_ASKPASS -u GIT_SSH -u GIT_SSH_COMMAND \
                   NODE_OPTIONS='--max-old-space-size=3072' CI=true HOME="$inv_tmp" TMPDIR="$inv_tmp" \
+                  COREPACK_HOME="$inv_tmp/.cache/node/corepack" COREPACK_ENABLE_NETWORK=0 \
                   bash -c "${group_cmds[$i]}"
               ) > "$out" 2>&1
               status=$?
