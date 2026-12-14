@@ -315,7 +315,19 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,144,143 and the merged build FAILED with exit 1 ("expected <= 2144143");
 // re-tracking to the measurement clears it. Both sides' ledger rows are kept.
 // FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_145_223;
+// Merging main 575070c67b (#20397 MCP stdio stderr drain, #20535 CI job trim,
+// #2047x cli barrel wave 2, and the rest of that range) measures 2,147,502
+// injected JS bytes on Node 22 (component CSS 1,948,296): +2,279 JS over the
+// 2,145,223 row above. Node 26 measures the identical 2,147,502, so this is
+// upstream growth, not toolchain drift. The MCP OAuth PR carrying this
+// re-track contributes 0 bytes: it touches only core MCP OAuth modules and
+// docs, and the unminified transcript bundle contains none of its identifiers
+// (SilentMcpOAuthClientProvider, acquireMcpOAuthRefreshLock, isSameGeneration,
+// MCP_OAUTH_LOCK) nor the OAuth transport builder or token store. This re-track
+// is required, not fidelity: the previous pin put the ceiling at 2,146,936 and
+// the merged build FAILED with exit 1 ("expected <= 2146936"). Both sides'
+// ledger rows are kept.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_147_502;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
