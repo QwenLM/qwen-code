@@ -6,10 +6,12 @@ import {
   type ComponentRef,
   type ReactElement,
 } from 'react';
+import { LoaderCircleIcon } from 'lucide-react';
 import type { ContextCompressionControls } from '../hooks/useContextUsageControls';
 import { useI18n } from '../i18n';
 import { getContextUsageLevel } from '../utils/contextUsage';
 import { ContextCompressionFeedback } from './ContextCompressionFeedback';
+import { contextCompressionDisabledReasonMessageKey } from './context-compression-ux-messages';
 import { Button } from './ui/button';
 import { Popover, PopoverAnchor, PopoverContent } from './ui/popover';
 import styles from './ChatEditor.module.css';
@@ -49,6 +51,20 @@ export function ContextUsagePopover({
   const pointerDown = useRef(false);
   const known = observedKnown ?? (tokenCount > 0 && contextWindow > 0);
   const percentage = known ? (tokenCount / contextWindow) * 100 : 0;
+  const feedbackId = `${id}-compression-feedback`;
+  const disabledReason =
+    controls && !controls.compressing && !controls.canCompress
+      ? controls.disabledReason
+      : undefined;
+  const disabledReasonVisible = Boolean(disabledReason);
+  const disabledReasonText = disabledReason
+    ? t(contextCompressionDisabledReasonMessageKey(disabledReason))
+    : undefined;
+  const showFeedback = Boolean(
+    controls?.compressing ||
+      controls?.result !== dismissedResult ||
+      disabledReasonVisible,
+  );
 
   useEffect(
     () => () => {
@@ -284,10 +300,12 @@ export function ContextUsagePopover({
         {observedKnown === false && (
           <p className="text-muted-foreground">{t('contextUsage.unknown')}</p>
         )}
-        {(controls?.compressing || controls?.result !== dismissedResult) && (
+        {showFeedback && (
           <ContextCompressionFeedback
+            id={feedbackId}
             controls={controls}
-            className="text-muted-foreground [&[role=alert]]:text-destructive"
+            showResult={controls?.result !== dismissedResult}
+            className="text-muted-foreground"
           />
         )}
         {(controls || onOpenDetails) && (
@@ -296,27 +314,62 @@ export function ContextUsagePopover({
               <span
                 title={
                   !controls.canCompress && !controls.compressing
-                    ? t('contextUsage.compressUnavailable')
+                    ? (disabledReasonText ??
+                      t('contextUsage.compressUnavailable'))
                     : undefined
                 }
               >
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={!controls.canCompress}
-                  onClick={() => {
-                    if (contentRef.current?.contains(getActiveElement()))
-                      contentRef.current.focus();
-                    void controls.compress();
-                  }}
-                >
-                  {t(
-                    controls.compressing
-                      ? 'contextUsage.compressing'
-                      : 'contextUsage.compress',
-                  )}
-                </Button>
+                {controls.compressing ? (
+                  controls.canCancel ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={Boolean(controls.cancelling)}
+                      onClick={() => {
+                        if (contentRef.current?.contains(getActiveElement()))
+                          contentRef.current.focus();
+                        void controls.cancel?.();
+                      }}
+                    >
+                      {t(
+                        controls.cancelling
+                          ? 'contextCompressionUx.cancelling'
+                          : 'contextCompressionUx.cancel',
+                      )}
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled
+                      aria-label={t('contextUsage.compressing')}
+                    >
+                      <LoaderCircleIcon
+                        aria-hidden="true"
+                        className="size-3.5 animate-spin motion-reduce:animate-none"
+                      />
+                    </Button>
+                  )
+                ) : (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={!controls.canCompress}
+                    aria-describedby={
+                      disabledReasonVisible ? feedbackId : undefined
+                    }
+                    onClick={() => {
+                      if (contentRef.current?.contains(getActiveElement()))
+                        contentRef.current.focus();
+                      void controls.compress();
+                    }}
+                  >
+                    {t('contextUsage.compress')}
+                  </Button>
+                )}
               </span>
             )}
             {onOpenDetails && (

@@ -246,7 +246,9 @@ for (const theme of ['light', 'dark']) {
     await page.keyboard.press('Shift+Tab');
     await expect(secondAction).toBeFocused();
     await page.keyboard.press('Tab');
-    await expect(secondAction).toBeFocused();
+    await expect(
+      hover.getByRole('button', { name: 'Cancel compression', exact: true }),
+    ).toBeFocused();
     await hover.focus();
     await page.keyboard.press('Enter');
     await expect(page.locator('body')).not.toHaveAttribute(
@@ -258,11 +260,13 @@ for (const theme of ['light', 'dark']) {
       prompt: [{ type: 'text', text: '/compress' }],
     });
     await expect(
-      panel.getByRole('button', { name: 'Compressing…', exact: true }),
-    ).toBeDisabled();
+      panel.getByRole('button', { name: 'Cancel compression', exact: true }),
+    ).toBeEnabled();
     await expect(
-      hover.getByRole('button', { name: 'Compressing…', exact: true }),
-    ).toBeDisabled();
+      hover.getByRole('button', { name: 'Cancel compression', exact: true }),
+    ).toBeEnabled();
+    await expect(panel).toContainText(/Compressing context… \d+s/);
+    await expect(hover).toContainText(/Compressing context… \d+s/);
     await expect(
       panel.getByRole('button', { name: 'Refresh', exact: true }),
     ).toBeDisabled();
@@ -283,7 +287,7 @@ for (const theme of ['light', 'dark']) {
       }),
     );
     await expect(panel).toContainText(
-      'Compression completed. Context usage refreshed.',
+      'Compressed: 64.0% → 20.0% (released 44k tokens)',
     );
     await expect(panel.getByRole('status')).toHaveCSS('color', feedbackColor);
     await expect(hover.getByRole('status')).toHaveCSS('color', feedbackColor);
@@ -291,7 +295,7 @@ for (const theme of ['light', 'dark']) {
     await expect(ring).toHaveAttribute('aria-label', '20.0% context used');
     await expect(hover).toContainText('20,000 tokens');
     await expect(hover).toContainText(
-      'Compression completed. Context usage refreshed.',
+      'Compressed: 64.0% → 20.0% (released 44k tokens)',
     );
     await expect(panel).toContainText('Remaining 80.0k');
     await expect(historical.locator('[class*="percentage"]')).toHaveText(
@@ -311,8 +315,8 @@ for (const theme of ['light', 'dark']) {
     await ring.hover();
     await expect(hover).toHaveAttribute('data-state', 'open');
     await expect(
-      hover.getByRole('button', { name: 'Compressing…', exact: true }),
-    ).toBeDisabled();
+      hover.getByRole('button', { name: 'Cancel compression', exact: true }),
+    ).toBeEnabled();
     await daemon.sendEvent({
       id: 40,
       v: 1,
@@ -325,11 +329,11 @@ for (const theme of ['light', 'dark']) {
       },
     });
     await expect(panel.getByRole('alert')).toHaveText(
-      'Compression failed. You can try again.',
+      'Compression failed: Provider compression failed',
     );
     await expect(panel.getByRole('alert')).toHaveCSS('color', errorColor);
     await expect(hover.getByRole('alert')).toHaveText(
-      'Compression failed. You can try again.',
+      'Compression failed: Provider compression failed',
     );
     await expect(hover.getByRole('alert')).toHaveCSS('color', errorColor);
     await hover

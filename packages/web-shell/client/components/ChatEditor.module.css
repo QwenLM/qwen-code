@@ -2729,6 +2729,7 @@
   display: block;
   height: 100%;
   background: var(--agent-blue-500);
+  transition: width 0.25s ease;
 }
 
 .contextTooltipMeter > span[data-level='warning'] {
@@ -2789,6 +2790,10 @@
 
 @media (prefers-reduced-motion: reduce) {
   .contextRingValue {
+    transition: none;
+  }
+
+  .contextTooltipMeter > span {
     transition: none;
   }
 }

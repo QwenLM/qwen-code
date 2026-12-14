@@ -401,6 +401,10 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/artifacts/workspace-artifact-library-messages.transcript-stub.ts',
     ],
     [
+      './client/components/context-compression-ux-messages.ts',
+      './client/components/context-compression-ux-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/artifacts/turn-output-snapshot-download.ts',
       './client/components/artifacts/turn-output-snapshot-download.transcript-stub.ts',
     ],

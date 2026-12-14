@@ -319,6 +319,8 @@ export function useManagedContextCompression(
     supported || blocked
       ? {
           canCompress: supported && available && !blocked && !visible.busy,
+          disabledReason: !supported ? 'unsupported' : undefined,
+          canCancel: false,
           compressing: blocked,
           result: visible.result,
           compress,

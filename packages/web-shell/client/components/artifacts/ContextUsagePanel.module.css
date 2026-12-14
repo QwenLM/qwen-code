@@ -24,7 +24,8 @@
   overflow-wrap: anywhere;
 }
 
-.feedback[role='alert'] {
+.feedback[role='alert'],
+.feedback [role='alert'] {
   color: var(--error-color);
 }
 

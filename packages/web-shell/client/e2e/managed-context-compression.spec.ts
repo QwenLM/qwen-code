@@ -120,7 +120,7 @@ for (const width of [1280, 390]) {
       .getByRole('button', { name: 'Compress context', exact: true })
       .click();
     await expect(
-      page.getByText('Compressing…', { exact: true }).first(),
+      page.getByText(/Compressing context… \d+s/).first(),
     ).toBeVisible();
     await expect(editor).toHaveAttribute('contenteditable', 'false');
     expect(submissions).toHaveLength(1);

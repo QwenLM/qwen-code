@@ -20,6 +20,7 @@ import { AR_TRANSCRIPT_MESSAGES } from './i18n/ar-transcript.js';
 import { DAEMON_STATUS_MESSAGES_AR } from './components/dialogs/daemon-status-messages.js';
 import { OVERVIEW_MESSAGES_AR } from './components/overview/overview-messages.js';
 import { SESSION_STACK_MESSAGES_AR } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { CONTEXT_COMPRESSION_UX_MESSAGES_AR } from './components/context-compression-ux-messages.js';
 
 export const AR: Messages = {
   ...AR_TRANSCRIPT_MESSAGES,
@@ -43,4 +44,5 @@ export const AR: Messages = {
   ...DAEMON_STATUS_MESSAGES_AR,
   ...OVERVIEW_MESSAGES_AR,
   ...SESSION_STACK_MESSAGES_AR,
+  ...CONTEXT_COMPRESSION_UX_MESSAGES_AR,
 };
