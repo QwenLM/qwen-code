@@ -33,6 +33,15 @@
 import type { Application, Request, RequestHandler, Response } from 'express';
 import { isDeepStrictEqual } from 'node:util';
 import { access } from 'node:fs/promises';
+import { changeLink, lifecycleView } from './pr-link-lifecycle.js';
+import type {
+  CronGateStatus,
+  CronRunSessionOutcome,
+  CronTaskDelivery,
+  CronTaskDeletionObservation,
+  DurableCronTask,
+  CronTaskRun,
+} from '@qwen-code/qwen-code-core';
 import {
   readCronTasks,
   getCronFilePath,
@@ -45,29 +54,25 @@ import {
   annotateCronRunSession,
   taskHasLegacyCondition,
   withTaskGate,
-  gateCommandError,
-  parseCron,
-  nextFireTime,
-  nextDurableFireMs,
-  SessionService,
-  Storage,
-  stripTerminalControlSequences,
   isValidCronTaskRoutingId,
-  MAX_JOBS,
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
-  type CronGateStatus,
-  type CronRunSessionOutcome,
-  type CronTaskDelivery,
-  type CronTaskDeletionObservation,
-  type DurableCronTask,
-  type CronTaskRun,
-} from '@qwen-code/qwen-code-core';
-import {
   cronTaskDeliveryFields,
   getCronTaskDeliveries,
   isValidCronTaskDeliveries,
   MAX_SCHEDULED_TASK_DELIVERIES,
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import { gateCommandError } from '@qwen-code/qwen-code-core/services/cron-gate.js';
+import {
+  parseCron,
+  nextFireTime,
+} from '@qwen-code/qwen-code-core/utils/cronParser.js';
+import {
+  nextDurableFireMs,
+  MAX_JOBS,
+} from '@qwen-code/qwen-code-core/services/cronScheduler.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { stripTerminalControlSequences } from '@qwen-code/qwen-code-core/utils/terminalSafe.js';
 import {
   SessionNotFoundError,
   SystemOverloadedError,
@@ -76,7 +81,7 @@ import type {
   BridgeClientRequestContext,
   CloseSessionOpts,
 } from '@qwen-code/acp-bridge';
-import { parseCallerSuppliedSessionId } from '../../config/session-id.js';
+import { parseCallerSuppliedSessionId } from '@qwen-code/serve/support/config/session-id.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import type { ChannelDeliveryAuthorizationStore } from '../channel-delivery-authorization.js';
 import type {
@@ -96,7 +101,7 @@ import {
   scheduledTaskRunSessionName,
   scheduledTaskRunSourceId,
   SCHEDULED_TASK_RUN_SOURCE_TYPE,
-} from '../../runtime/scheduled-task-run.js';
+} from '@qwen-code/serve/support/runtime/scheduled-task-run.js';
 import { createSessionOrganizationService } from '../session-organization-helpers.js';
 
 // The per-file create cap, shared with the scheduler's MAX_JOBS. The scheduler
@@ -822,6 +827,7 @@ async function runWithScheduledTaskTarget<T>(
 /** On-the-wire task shape — normalizes the optional on-disk fields so the
  * client never has to special-case `undefined` name/enabled/runs. */
 interface ScheduledTaskView {
+  lifecycle?: ReturnType<typeof lifecycleView>;
   id: string;
   name: string | null;
   cron: string;
@@ -861,7 +867,9 @@ function computeNextRunAt(task: DurableCronTask): number | null {
 }
 
 function toView(task: DurableCronTask): ScheduledTaskView {
+  const lifecycle = lifecycleView(task);
   return {
+    ...(lifecycle ? { lifecycle } : {}),
     id: task.id,
     name:
       typeof task.name === 'string' && task.name.length > 0 ? task.name : null,
@@ -1137,6 +1145,79 @@ function registerScheduledTaskCrudRoutes(
           code: 'scheduled_tasks_read_failed',
         });
       }
+    }),
+  );
+
+  app.post(
+    `${base}/:id/pr-lifecycle`,
+    mutate(),
+    withTarget(async (req, res, target) => {
+      const { action, sessionId, revision } = safeBody(req);
+      if (
+        (action !== 'link' &&
+          action !== 'pause' &&
+          action !== 'resume' &&
+          action !== 'stop') ||
+        typeof sessionId !== 'string' ||
+        !sessionId ||
+        typeof revision !== 'string'
+      ) {
+        res.status(400).json({ error: 'Invalid lifecycle request' });
+        return;
+      }
+      const resolve = target.resolveLiveSessionOwner;
+      try {
+        const owner = resolve?.(sessionId);
+        if (
+          !resolve ||
+          owner?.kind !== 'found' ||
+          owner.runtime.bridge !== target.bridge ||
+          owner.runtime.workspaceCwd !== target.workspaceCwd ||
+          !owner.runtime.trusted ||
+          owner.runtime.provenance === 'live-conversation'
+        ) {
+          res.status(409).json({ error: 'Live watch owner unavailable' });
+          return;
+        }
+        target.assertGenerationOpen?.();
+        const changed = await runWithScheduledTaskTarget(target, () =>
+          changeLink(
+            owner.runtime,
+            (id) => {
+              target.assertGenerationOpen?.();
+              return resolve(id);
+            },
+            {
+              id: String(req.params['id']),
+              sessionId,
+              revision,
+              action,
+            },
+          ),
+        );
+        if (changed) {
+          res.sendStatus(204);
+          return;
+        }
+      } catch (error) {
+        if (sendActivityGateError(res, error)) return;
+        if (sendGenerationClosedError(res, error)) return;
+        writeStderrLine(
+          `qwen serve: POST ${base}/${req.params['id']}/pr-lifecycle failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        res.status(500).json({
+          error: 'Failed to update scheduled task',
+          code: 'scheduled_tasks_write_failed',
+        });
+        return;
+      }
+      // 409 is overloaded on this route: the owner-unavailable refusal above
+      // shares the status, so the client needs a discriminator to localize
+      // only the stale-revision race.
+      res.status(409).json({
+        error: 'Watch ownership or schedule changed. Refresh the watch.',
+        code: 'pr_lifecycle_stale_revision',
+      });
     }),
   );
 
@@ -1944,6 +2025,7 @@ function registerScheduledTaskCrudRoutes(
                   next.lastFiredAt = minute;
                 }
               }
+              delete next.prLink;
               updated = next;
               rollbackBefore = tasks;
               rollbackAfter = tasks.map((t, i) => (i === idx ? next : t));

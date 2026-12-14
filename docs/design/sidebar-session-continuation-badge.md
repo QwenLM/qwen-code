@@ -97,7 +97,7 @@ paginated path and `loadAllPersistedSummaries`, which also serves the
 organized, metadata-filtered, and standalone conversation lists). For each
 active session it reads the ledger tail
 (`sessionService.getPromptLedgerPath(sessionId)`,
-`readPromptLedgerRecords(path, { tailBytes: 4096 })`) and sets
+`readPromptLedgerRecordsAsync(path, { tailBytes: 4096 })`) and sets
 `needsContinuation: true` when the **last record** is:
 
 1. `in_flight` — a prompt admitted but never terminated (hard crash before any

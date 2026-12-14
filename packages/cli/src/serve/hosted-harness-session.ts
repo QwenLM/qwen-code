@@ -5,6 +5,7 @@
  */
 
 import type { HostedHarnessReleaseReceipt } from '@qwen-code/qwen-code-core/managed-runtime/hosted-harness-release.js';
+import { ManagedSessionStoreHttpError } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import type { Application } from 'express';
 import { randomUUID } from 'node:crypto';
 import type { HostedActionParkRefusal } from './hosted-action-parking.js';
@@ -35,6 +36,7 @@ import type {
   HostedHarnessSessionOptions,
   HostedSession,
   HostedSessionOpenings,
+  HostedSuspensionPollReport,
   HostedSuspensionStats,
 } from './hosted-harness-session/session-state.js';
 import {
@@ -45,6 +47,7 @@ import { registerHostedTakeoverRoutes } from './hosted-harness-session/takeover-
 import { registerHostedCancellationRoutes } from './hosted-harness-session/turn-cancellation.js';
 import { registerHostedPromptRoute } from './hosted-harness-session/turn.js';
 import { pendingSessionInputs } from './hosted-wake-intake.js';
+import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
 import type { HostedWorkspaceBrokerOptions } from './hosted-workspace-broker.js';
 
 export { reloadStableOwnerIds } from './hosted-harness-session/runtime-ownership.js';
@@ -58,6 +61,208 @@ export { attributeShellReceipts } from './hosted-harness-session/workspace-resto
 
 // The most Turn slots the control plane accepts in one poll.
 const MAX_TURN_SLOTS = 100;
+// Writers renewed after a boot lease lapse re-acquire within this window.
+const BOOT_LEASE_RENEW_SPREAD_MS = 10_000;
+
+function isSupersededPlacementStoreError(
+  cause: unknown,
+): cause is ManagedSessionStoreHttpError {
+  if (!(cause instanceof ManagedSessionStoreHttpError)) return false;
+  if (cause.status === 403)
+    return cause.remoteCode === 'writer_credential_invalid';
+  return (
+    cause.status === 409 &&
+    (cause.remoteCode === 'harness_placement_changed' ||
+      cause.remoteCode === 'harness_placement_released' ||
+      cause.remoteCode === 'managed_session_writer_conflict')
+  );
+}
+
+const MAX_REOPEN_SAMPLES = 64;
+
+export function createHostedSuspensionMetrics(): {
+  readonly stats: HostedSuspensionStats;
+  readonly snapshot: () => HostedSuspensionStats;
+  readonly recordApprovalColdOpen: (storeMs: number, totalMs: number) => void;
+  readonly recordApprovalRecoveryStart: (durationMs: number) => void;
+  readonly peekReport: () =>
+    | {
+        readonly report: HostedSuspensionPollReport;
+        readonly ack: () => void;
+      }
+    | undefined;
+} {
+  let nextSampleSeq = 0;
+  type ReopenSampleEntry = { readonly seq: number; readonly ms: number };
+  const approvalColdOpenStoreSamples: ReopenSampleEntry[] = [];
+  const approvalColdOpenTotalSamples: ReopenSampleEntry[] = [];
+  const approvalRecoveryStartSamples: ReopenSampleEntry[] = [];
+
+  const pushSample = (bucket: ReopenSampleEntry[], value: number): void => {
+    const clamped = Math.max(0, Math.round(value));
+    if (bucket.length >= MAX_REOPEN_SAMPLES) bucket.shift();
+    bucket.push({ seq: ++nextSampleSeq, ms: clamped });
+  };
+
+  const dropSamplesThrough = (
+    bucket: ReopenSampleEntry[],
+    throughSeq: number,
+  ): void => {
+    while (bucket.length > 0 && bucket[0].seq <= throughSeq) bucket.shift();
+  };
+
+  const stats: HostedSuspensionStats = {
+    cleanSuspensions: 0,
+    revertedAttempts: 0,
+    eligibilityFailures: 0,
+    blockedTeardowns: 0,
+    reconciledGates: 0,
+    openBusyRefusals: 0,
+    coldOpens: 0,
+    coldOpenTotalMs: 0,
+    coldOpenStoreMs: 0,
+    mcpReadyMs: 0,
+    approvalColdOpens: 0,
+    approvalColdOpenTotalMs: 0,
+    approvalColdOpenStoreMs: 0,
+    approvalRecoveryStarts: 0,
+    approvalRecoveryStartMs: 0,
+    parkRefusals: {} as Partial<Record<HostedActionParkRefusal, number>>,
+  };
+
+  const ackedStats = {
+    cleanSuspensions: 0,
+    revertedAttempts: 0,
+    eligibilityFailures: 0,
+    blockedTeardowns: 0,
+    reconciledGates: 0,
+    openBusyRefusals: 0,
+    coldOpens: 0,
+    parkRefusals: {} as Partial<Record<HostedActionParkRefusal, number>>,
+  };
+
+  const recordApprovalColdOpen = (storeMs: number, totalMs: number): void => {
+    const clampedStore = Math.max(0, Math.round(storeMs));
+    const clampedTotal = Math.max(0, Math.round(totalMs));
+    stats.approvalColdOpens += 1;
+    stats.approvalColdOpenStoreMs += clampedStore;
+    stats.approvalColdOpenTotalMs += clampedTotal;
+    pushSample(approvalColdOpenStoreSamples, clampedStore);
+    pushSample(approvalColdOpenTotalSamples, clampedTotal);
+  };
+
+  const recordApprovalRecoveryStart = (durationMs: number): void => {
+    const clamped = Math.max(0, Math.round(durationMs));
+    stats.approvalRecoveryStarts += 1;
+    stats.approvalRecoveryStartMs += clamped;
+    pushSample(approvalRecoveryStartSamples, clamped);
+  };
+
+  const peekReport = () => {
+    const storeThrough = approvalColdOpenStoreSamples.at(-1)?.seq ?? 0;
+    const totalThrough = approvalColdOpenTotalSamples.at(-1)?.seq ?? 0;
+    const recoveryThrough = approvalRecoveryStartSamples.at(-1)?.seq ?? 0;
+    const parkRefusals: Partial<Record<HostedActionParkRefusal, number>> = {};
+    let hasRefusalDelta = false;
+    for (const [reason, total] of Object.entries(stats.parkRefusals) as Array<
+      [HostedActionParkRefusal, number | undefined]
+    >) {
+      const delta = (total ?? 0) - (ackedStats.parkRefusals[reason] ?? 0);
+      if (delta > 0) {
+        parkRefusals[reason] = delta;
+        hasRefusalDelta = true;
+      }
+    }
+    const report: HostedSuspensionPollReport = {
+      cleanSuspensions: Math.max(
+        0,
+        stats.cleanSuspensions - ackedStats.cleanSuspensions,
+      ),
+      revertedAttempts: Math.max(
+        0,
+        stats.revertedAttempts - ackedStats.revertedAttempts,
+      ),
+      eligibilityFailures: Math.max(
+        0,
+        stats.eligibilityFailures - ackedStats.eligibilityFailures,
+      ),
+      blockedTeardowns: Math.max(
+        0,
+        stats.blockedTeardowns - ackedStats.blockedTeardowns,
+      ),
+      reconciledGates: Math.max(
+        0,
+        stats.reconciledGates - ackedStats.reconciledGates,
+      ),
+      openBusyRefusals: Math.max(
+        0,
+        stats.openBusyRefusals - ackedStats.openBusyRefusals,
+      ),
+      coldOpens: Math.max(0, stats.coldOpens - ackedStats.coldOpens),
+      parkRefusals,
+      approvalColdOpenStoreSamplesMs: approvalColdOpenStoreSamples.map(
+        (entry) => entry.ms,
+      ),
+      approvalColdOpenTotalSamplesMs: approvalColdOpenTotalSamples.map(
+        (entry) => entry.ms,
+      ),
+      approvalRecoveryStartSamplesMs: approvalRecoveryStartSamples.map(
+        (entry) => entry.ms,
+      ),
+    };
+    const hasData =
+      hasRefusalDelta ||
+      report.cleanSuspensions > 0 ||
+      report.revertedAttempts > 0 ||
+      report.eligibilityFailures > 0 ||
+      report.blockedTeardowns > 0 ||
+      report.reconciledGates > 0 ||
+      report.openBusyRefusals > 0 ||
+      report.coldOpens > 0 ||
+      report.approvalColdOpenStoreSamplesMs.length > 0 ||
+      report.approvalColdOpenTotalSamplesMs.length > 0 ||
+      report.approvalRecoveryStartSamplesMs.length > 0;
+    if (!hasData) return undefined;
+    let acknowledged = false;
+    return {
+      report,
+      ack: () => {
+        if (acknowledged) return;
+        acknowledged = true;
+        ackedStats.cleanSuspensions += report.cleanSuspensions;
+        ackedStats.revertedAttempts += report.revertedAttempts;
+        ackedStats.eligibilityFailures += report.eligibilityFailures;
+        ackedStats.blockedTeardowns += report.blockedTeardowns;
+        ackedStats.reconciledGates += report.reconciledGates;
+        ackedStats.openBusyRefusals += report.openBusyRefusals;
+        ackedStats.coldOpens += report.coldOpens;
+        for (const [reason, delta] of Object.entries(parkRefusals) as Array<
+          [HostedActionParkRefusal, number | undefined]
+        >) {
+          ackedStats.parkRefusals[reason] =
+            (ackedStats.parkRefusals[reason] ?? 0) + (delta ?? 0);
+        }
+        if (storeThrough > 0)
+          dropSamplesThrough(approvalColdOpenStoreSamples, storeThrough);
+        if (totalThrough > 0)
+          dropSamplesThrough(approvalColdOpenTotalSamples, totalThrough);
+        if (recoveryThrough > 0)
+          dropSamplesThrough(approvalRecoveryStartSamples, recoveryThrough);
+      },
+    };
+  };
+
+  return {
+    stats,
+    snapshot: () => ({
+      ...stats,
+      parkRefusals: { ...stats.parkRefusals },
+    }),
+    recordApprovalColdOpen,
+    recordApprovalRecoveryStart,
+    peekReport,
+  };
+}
 
 export function registerHostedHarnessSessionRoutes(
   app: Application,
@@ -74,8 +279,15 @@ export function registerHostedHarnessSessionRoutes(
   freeClaimSlots: () => number;
   freeTurnSlots: (delivering: ReadonlySet<string>) => number | undefined;
   stopWriterRenewal: (id: string) => void;
+  renewWriters: () => void;
   beginOperation?: () => () => void;
   suspensionStats: () => HostedSuspensionStats;
+  peekSuspensionReport: () =>
+    | {
+        readonly report: HostedSuspensionPollReport;
+        readonly ack: () => void;
+      }
+    | undefined;
 } {
   // The owed mount handbacks of recovery-blocked turns (#13800) outlive
   // their Session, whose close never frees a parked turn's mount; the
@@ -100,19 +312,13 @@ export function registerHostedHarnessSessionRoutes(
 
   const sessions = new Map<string, HostedSession>();
 
-  const suspensionStats = {
-    cleanSuspensions: 0,
-    revertedAttempts: 0,
-    eligibilityFailures: 0,
-    blockedTeardowns: 0,
-    reconciledGates: 0,
-    openBusyRefusals: 0,
-    coldOpens: 0,
-    coldOpenTotalMs: 0,
-    coldOpenStoreMs: 0,
-    mcpReadyMs: 0,
-    parkRefusals: {} as Partial<Record<HostedActionParkRefusal, number>>,
-  };
+  const {
+    stats: suspensionStats,
+    snapshot: suspensionStatsSnapshot,
+    recordApprovalColdOpen,
+    recordApprovalRecoveryStart,
+    peekReport: peekSuspensionReport,
+  } = createHostedSuspensionMetrics();
 
   const openings: HostedSessionOpenings = {
     inFlight: new Set(),
@@ -184,7 +390,8 @@ export function registerHostedHarnessSessionRoutes(
     suspensionStats,
     releaseLeaseNow,
   });
-  const { releaseIdleOwner, dropSuspension } = suspension;
+  const { releaseIdleOwner, evictSupersededResident, dropSuspension } =
+    suspension;
   const extensionsManager = createHostedExtensionsManager(
     brokerOptions,
     contract,
@@ -285,6 +492,8 @@ export function registerHostedHarnessSessionRoutes(
     epoch,
     acceptingWork,
     suspensionStats,
+    recordApprovalColdOpen,
+    recordApprovalRecoveryStart,
     suspension,
     ownership,
     extensionsManager,
@@ -367,7 +576,11 @@ export function registerHostedHarnessSessionRoutes(
       if (max === undefined || !acceptingWork()) return undefined;
       const busy = new Set([...delivering].map((id) => id.toLowerCase()));
       for (const [id, session] of sessions)
-        if (session.active && !session.active.childWaits)
+        if (
+          session.active
+            ? !session.active.childWaits
+            : session.recoveredTurn !== undefined
+        )
           busy.add(id.toLowerCase());
       return Math.min(MAX_TURN_SLOTS, Math.max(0, max - busy.size));
     },
@@ -379,17 +592,67 @@ export function registerHostedHarnessSessionRoutes(
         )?.[1];
       if (!session) return;
       // Activation renewal calls /writers:renew too, which extends both leases.
-      session.stores?.stopWriterRenewal();
-      void session.managed.stopRenewal().catch(() => undefined);
+      // Paused, not stopped: a boot lease at a new epoch resumes both.
+      session.stores?.pauseWriterRenewal();
+      session.managed.pauseRenewal();
+    },
+    renewWriters: () => {
+      for (const [id, session] of sessions) {
+        // Spread over the window, so a boot holding many Sessions does not
+        // re-acquire them all at once.
+        const timer = setTimeout(
+          () => {
+            if (
+              sessions.get(id) !== session ||
+              session.suspension?.teardownStarted === true ||
+              session.suspension?.gate === 'blocked'
+            )
+              return;
+            void session.stores
+              ?.resumeWriterRenewal()
+              .then((renewing) => {
+                if (renewing && sessions.get(id) === session)
+                  session.managed.resumeRenewal();
+              })
+              .catch((cause: unknown) => {
+                if (
+                  session.placement !== undefined &&
+                  isSupersededPlacementStoreError(cause)
+                ) {
+                  void evictSupersededResident(
+                    id,
+                    session,
+                    `renewal:${cause.remoteCode}`,
+                  )
+                    .then((outcome) => {
+                      if (outcome !== 'evicted')
+                        writeStderrLineSafe(
+                          `qwen serve: skipped eviction of superseded Hosted Session ${id} (${cause.remoteCode}): ${outcome}.`,
+                        );
+                    })
+                    .catch((evictCause: unknown) =>
+                      writeStderrLineSafe(
+                        `qwen serve: evicting superseded Hosted Session ${id} after ${cause.remoteCode} failed: ${evictCause instanceof Error ? evictCause.message : String(evictCause)}`,
+                      ),
+                    );
+                  return;
+                }
+                writeStderrLineSafe(
+                  `qwen serve: renewing the writer of Session ${id} after a boot lease lapse failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+                );
+              });
+          },
+          Math.floor(Math.random() * BOOT_LEASE_RENEW_SPREAD_MS),
+        );
+        timer.unref();
+      }
     },
     beginOperation: instance?.beginOperation,
     owns: (id) =>
       [...sessions.keys(), ...openings.inFlight].some(
         (candidate) => candidate.toLowerCase() === id.toLowerCase(),
       ),
-    suspensionStats: () => ({
-      ...suspensionStats,
-      parkRefusals: { ...suspensionStats.parkRefusals },
-    }),
+    suspensionStats: suspensionStatsSnapshot,
+    peekSuspensionReport,
   };
 }

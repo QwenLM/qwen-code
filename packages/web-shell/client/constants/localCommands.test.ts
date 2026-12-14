@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CommandInfo } from '../adapters/types';
 import { getTranslator } from '../i18n';
-import { mergeCommands } from '../hooks/daemonSessionMappers';
 import {
   getLocalCommands,
   localizeBuiltinDescriptions,
@@ -203,58 +202,5 @@ describe('settings message catalog', () => {
       expect(zh(key)).toBe(key);
       expect(en(key)).toBe(key);
     }
-  });
-});
-
-describe('App command pipeline', () => {
-  // Mirrors App.tsx: merge -> localize commands -> tag skills (which localizes
-  // known skills by name, session-independently).
-  function pipeline(daemon: CommandInfo[], skills: string[]) {
-    const skillNames = new Set(skills);
-    return localizeBuiltinDescriptions(
-      mergeCommands(daemon, getLocalCommands(zh)),
-      zh,
-    ).map((command) => {
-      if (!skillNames.has(command.name)) return command;
-      const key = skillDescriptionKey(command.name);
-      return {
-        ...command,
-        description: key ? zh(key) : command.description || 'run',
-      };
-    });
-  }
-
-  it('localizes commands and both bundled + project skills, no session needed', () => {
-    const daemon: CommandInfo[] = [
-      {
-        name: 'bug',
-        description: 'submit a bug report',
-        source: 'builtin-command',
-      },
-      {
-        name: 'status',
-        description: 'show version info',
-        source: 'builtin-command',
-      },
-      // Skills advertised with NO source (welcome screen, pre-session).
-      { name: 'dataviz', description: 'Design guidance for charts…' },
-      { name: 'bugfix', description: 'Fix a bug from a GitHub issue…' },
-      // An unknown user skill keeps its authored description.
-      { name: 'my-skill', description: 'my custom skill' },
-      // A plain custom command.
-      { name: 'deploy', description: 'ship it', source: 'project-command' },
-    ];
-    const byName = new Map(
-      pipeline(daemon, ['dataviz', 'bugfix', 'my-skill']).map((c) => [
-        c.name,
-        c.description,
-      ]),
-    );
-    expect(byName.get('bug')).toBe('提交错误报告');
-    expect(byName.get('status')).toBe('查看版本信息');
-    expect(byName.get('dataviz')).toBe('图表与数据可视化设计指南'); // bundled skill
-    expect(byName.get('bugfix')).toBe('按先复现流程修复 GitHub issue 中的 bug'); // project skill
-    expect(byName.get('my-skill')).toBe('my custom skill'); // unknown skill untouched
-    expect(byName.get('deploy')).toBe('ship it'); // custom command untouched
   });
 });

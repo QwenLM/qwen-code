@@ -595,6 +595,19 @@ const proxy = createServer(async (req, res) => {
           'managed_event_ingest_not_owner',
           `${url}: ${bytes}`,
         );
+      } else if (
+        upstream.status === 409 &&
+        store &&
+        settlement &&
+        url.pathname.endsWith('/events:ingest')
+      ) {
+        // The first push can overtake the prompt's 202, which this relay
+        // forwards separately. The Harness retries this refusal.
+        assert.equal(
+          responseJson?.error?.code,
+          'managed_event_ingest_not_ready',
+          `${url}: ${bytes}`,
+        );
       } else if (upstream.status === 409) {
         assert(
           injected &&

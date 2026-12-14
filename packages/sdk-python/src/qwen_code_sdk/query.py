@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
+import copy
 from collections.abc import AsyncIterable, Mapping, MutableMapping
 from dataclasses import dataclass, replace
 from types import TracebackType
@@ -26,19 +26,36 @@ from .protocol import (
     is_sdk_system_message,
     is_sdk_user_message,
 )
-from .transport import ProcessTransport
+from .transport import (
+    _SHUTDOWN_GRACE_SECONDS,
+    ProcessTransport,
+    _cancel_and_join_task,
+)
 from .types import (
     CanUseToolContext,
     Effort,
     EffortOverride,
     EffortStatus,
     PermissionDenyResult,
+    PermissionResult,
     QueryOptions,
     QueryOptionsDict,
 )
 from .validation import validate_query_options
 
 _DONE = object()
+
+
+def _clone_error(exc: Exception) -> Exception:
+    try:
+        cloned = copy.copy(exc)
+    except Exception:
+        return RuntimeError(str(exc))
+    cloned.__traceback__ = None
+    cloned.__context__ = None
+    cloned.__cause__ = None
+    cloned.__suppress_context__ = False
+    return cloned
 
 
 def _parse_effort_status(value: Any) -> EffortStatus | None:
@@ -65,6 +82,7 @@ class _PendingControlRequest:
 class _IncomingControlRequest:
     task: asyncio.Task[None]
     cancel_event: asyncio.Event
+    callback_task: asyncio.Task[Any] | None = None
 
 
 class Query:
@@ -90,12 +108,17 @@ class Query:
         self._closed = False
         self._started = False
         self._start_lock = asyncio.Lock()
+        self._close_lock = asyncio.Lock()
+        self._close_reason: Exception | None = None
+        self._terminal_error: Exception | None = None
         self._cancel_event = asyncio.Event()
 
         self._router_task: asyncio.Task[None] | None = None
         self._input_task: asyncio.Task[None] | None = None
         self._initialize_task: asyncio.Task[None] | None = None
-        self._first_result_event = asyncio.Event()
+        self._pending_input_count = 0
+        self._input_results_complete = asyncio.Event()
+        self._input_results_complete.set()
         self._terminal_event_sent = False
         self._exhausted = False
 
@@ -103,18 +126,45 @@ class Query:
         self._incoming_control_requests: dict[str, _IncomingControlRequest] = {}
         self._initial_effort_status: EffortStatus | None = None
 
+    def _make_closed_error(self) -> Exception:
+        if self._close_reason is not None:
+            return _clone_error(self._close_reason)
+        return RuntimeError("Query is closed")
+
+    def _is_terminating(self) -> bool:
+        return self._closed or self._terminal_event_sent or self._cancel_event.is_set()
+
+    @staticmethod
+    def _is_incoming_control_request_task(
+        incoming: _IncomingControlRequest,
+        task: asyncio.Task[Any] | None,
+    ) -> bool:
+        return task is not None and (
+            task is incoming.task or task is incoming.callback_task
+        )
+
+    def _in_incoming_control_request(self) -> bool:
+        current_task = asyncio.current_task()
+        return any(
+            self._is_incoming_control_request_task(incoming, current_task)
+            for incoming in self._incoming_control_requests.values()
+        )
+
     async def _ensure_started(self) -> None:
         if self._closed:
-            raise RuntimeError("Query is closed")
+            raise self._make_closed_error()
         if self._started:
             return
 
         async with self._start_lock:
             if self._closed:
-                raise RuntimeError("Query is closed")
+                raise self._make_closed_error()
             if self._started:
                 return
             await self._transport.start()
+            if self._closed:
+                await self._transport.close()
+                raise self._make_closed_error()
             self._router_task = asyncio.create_task(self._message_router())
             self._initialize_task = asyncio.create_task(self._initialize())
 
@@ -146,7 +196,7 @@ class Query:
         try:
             assert isinstance(self._prompt, str)
             await self._wait_initialized()
-            if self._closed:
+            if self._is_terminating():
                 return
             message: SDKUserMessage = {
                 "type": "user",
@@ -164,10 +214,19 @@ class Query:
             raise
 
     async def _wait_initialized(self) -> None:
-        if self._initialize_task is None:
+        task = self._initialize_task
+        if task is None:
             return
-        # A caller's cancellation must not cancel the shared handshake.
-        await asyncio.shield(self._initialize_task)
+        if not task.done():
+            # A caller's cancellation must not cancel the shared handshake.
+            await asyncio.wait([task])
+        if task.cancelled():
+            if self._is_terminating():
+                return
+            raise self._make_closed_error()
+        exc = task.exception()
+        if exc is not None:
+            raise exc
 
     async def _message_router(self) -> None:
         try:
@@ -203,7 +262,10 @@ class Query:
             return
 
         if is_sdk_result_message(message):
-            self._first_result_event.set()
+            if self._pending_input_count:
+                self._pending_input_count -= 1
+            if self._pending_input_count == 0:
+                self._input_results_complete.set()
             if self._single_turn:
                 self._transport.end_input()
             await self._message_queue.put(message)
@@ -259,6 +321,7 @@ class Query:
         try:
             if subtype == "can_use_tool":
                 response = await self._handle_permission_request(
+                    request_id,
                     cast(MutableMapping[str, Any], payload),
                     cancel_event,
                 )
@@ -267,14 +330,14 @@ class Query:
             else:
                 raise RuntimeError(f"Unknown control request subtype: {subtype}")
 
-            if cancel_event.is_set():
+            if cancel_event.is_set() or self._closed:
                 return
 
             await self._send_control_response(
                 request_id, success=True, response=response
             )
         except Exception as exc:
-            if cancel_event.is_set():
+            if cancel_event.is_set() or self._closed:
                 return
             await self._send_control_response(
                 request_id,
@@ -284,6 +347,7 @@ class Query:
 
     async def _handle_permission_request(
         self,
+        request_id: str,
         payload: MutableMapping[str, Any],
         cancel_event: asyncio.Event,
     ) -> dict[str, Any]:
@@ -301,9 +365,21 @@ class Query:
             "blocked_path": payload.get("blocked_path"),
         }
 
+        incoming = self._incoming_control_requests.get(request_id)
+
+        async def invoke_callback() -> PermissionResult:
+            assert self._options.can_use_tool is not None
+            if incoming is not None:
+                incoming.callback_task = asyncio.current_task()
+            try:
+                return await self._options.can_use_tool(tool_name, tool_input, context)
+            finally:
+                if incoming is not None:
+                    incoming.callback_task = None
+
         try:
             result = await asyncio.wait_for(
-                self._options.can_use_tool(tool_name, tool_input, context),
+                invoke_callback(),
                 timeout=self._options.timeout.can_use_tool,
             )
         except asyncio.TimeoutError:
@@ -388,13 +464,13 @@ class Query:
         subtype: str,
         data: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
-        if self._closed:
-            raise RuntimeError("Query is closed")
+        if self._is_terminating():
+            raise self._make_closed_error()
 
         if subtype != "initialize":
             await self._wait_initialized()
-            if self._closed:
-                raise RuntimeError("Query is closed")
+            if self._is_terminating():
+                raise self._make_closed_error()
 
         request_id = str(uuid4())
 
@@ -471,22 +547,27 @@ class Query:
 
     async def stream_input(self, messages: AsyncIterable[SDKUserMessage]) -> None:
         try:
-            if self._closed:
-                raise RuntimeError("Query is closed")
+            if self._is_terminating():
+                raise self._make_closed_error()
 
             await self._wait_initialized()
-            if self._closed:
+            if self._is_terminating():
                 return
 
             async for message in messages:
                 if self._cancel_event.is_set() or self._closed:
                     break
+                self._pending_input_count += 1
+                self._input_results_complete.clear()
                 await self._write_payload(message)
+
+            if self._cancel_event.is_set() or self._closed:
+                return
 
             if not self._single_turn:
                 try:
                     await asyncio.wait_for(
-                        self._first_result_event.wait(),
+                        self._input_results_complete.wait(),
                         timeout=self._options.timeout.stream_close,
                     )
                 except asyncio.TimeoutError:
@@ -569,7 +650,7 @@ class Query:
             pending.timeout_handle.cancel()
             pending.cancel_event.set()
             if not pending.future.done():
-                pending.future.set_exception(error)
+                pending.future.set_exception(_clone_error(error))
             self._pending_control_requests.pop(request_id, None)
 
     async def _cancel_incoming_control_requests(self) -> None:
@@ -578,7 +659,7 @@ class Query:
 
         for incoming in list(self._incoming_control_requests.values()):
             incoming.cancel_event.set()
-            if incoming.task is current_task:
+            if self._is_incoming_control_request_task(incoming, current_task):
                 continue
             incoming.task.cancel()
             tasks.append(incoming.task)
@@ -586,47 +667,81 @@ class Query:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def close(self) -> None:
-        if self._closed:
+    def _emit_terminal_event(self) -> None:
+        if self._terminal_event_sent:
             return
+        self._terminal_event_sent = True
+        if self._terminal_error is not None:
+            self._message_queue.put_nowait(_clone_error(self._terminal_error))
+        self._message_queue.put_nowait(_DONE)
 
+    async def _finalize_terminal_state(
+        self,
+        *,
+        error: Exception | None,
+        close_transport: bool,
+        await_router: bool,
+    ) -> None:
+        self._cancel_event.set()
+        self._fail_pending_control_requests(
+            error if error is not None else self._make_closed_error()
+        )
+        await self._cancel_incoming_control_requests()
+        await _cancel_and_join_task(self._initialize_task)
+        await _cancel_and_join_task(self._input_task)
+        if close_transport:
+            await self._transport.close()
+        if await_router and not self._in_incoming_control_request():
+            await _cancel_and_join_task(
+                self._router_task,
+                cancel=False,
+                timeout=_SHUTDOWN_GRACE_SECONDS,
+            )
+
+    async def close(self) -> None:
         self._closed = True
         self._cancel_event.set()
+        if self._in_incoming_control_request() and self._close_lock.locked():
+            # Another close() is already waiting on this callback to unwind.
+            return
 
-        error = RuntimeError("Query is closed")
-        self._fail_pending_control_requests(error)
-        await self._cancel_incoming_control_requests()
-
-        await self._transport.close()
-
-        if self._input_task is not None:
-            self._input_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await self._input_task
-
-        if self._router_task is not None:
-            with contextlib.suppress(Exception):
-                await self._router_task
-
-        await self._finish()
+        async with self._close_lock:
+            async with self._start_lock:
+                pass
+            await self._finalize_terminal_state(
+                error=None,
+                close_transport=True,
+                await_router=True,
+            )
+            self._emit_terminal_event()
 
     async def _finish(self) -> None:
-        if self._terminal_event_sent:
+        if self._is_terminating():
             return
-        self._terminal_event_sent = True
-        await self._message_queue.put(_DONE)
+        try:
+            await self._finalize_terminal_state(
+                error=None,
+                close_transport=False,
+                await_router=False,
+            )
+        finally:
+            self._emit_terminal_event()
 
     async def _finish_with_error(self, exc: Exception) -> None:
-        if self._terminal_event_sent:
+        if self._is_terminating():
             return
         self._closed = True
-        self._terminal_event_sent = True
-        self._cancel_event.set()
-        self._fail_pending_control_requests(exc)
-        await self._cancel_incoming_control_requests()
-        await self._transport.close()
-        await self._message_queue.put(exc)
-        await self._message_queue.put(_DONE)
+        self._terminal_error = exc
+        if self._close_reason is None:
+            self._close_reason = _clone_error(exc)
+        try:
+            await self._finalize_terminal_state(
+                error=exc,
+                close_transport=True,
+                await_router=True,
+            )
+        finally:
+            self._emit_terminal_event()
 
     def __aiter__(self) -> Query:
         return self
@@ -634,7 +749,15 @@ class Query:
     async def __anext__(self) -> SDKMessage:
         if self._exhausted:
             raise StopAsyncIteration
-        await self._ensure_started()
+        if not self._started and not self._closed:
+            await self._ensure_started()
+        if (
+            self._closed
+            and not self._terminal_event_sent
+            and self._message_queue.empty()
+        ):
+            self._exhausted = True
+            raise self._make_closed_error()
         item = await self._message_queue.get()
 
         if item is _DONE:
@@ -671,7 +794,7 @@ def query(
 
     session_id: str | None
     if parsed_options.fork_session:
-        session_id = parsed_options.session_id or str(uuid4())
+        session_id = str(uuid4())
     else:
         session_id = parsed_options.resume or parsed_options.session_id
         if session_id is None and not parsed_options.continue_session:

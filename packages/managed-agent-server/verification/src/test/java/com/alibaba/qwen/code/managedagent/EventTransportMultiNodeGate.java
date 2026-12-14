@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent;
 
+import com.alibaba.qwen.code.managedagent.adapters.event.WakeBootstrapLanes;
 import com.alibaba.qwen.code.managedagent.contracts.event.ManagedEventEnvelope;
 import com.alibaba.qwen.code.managedagent.contracts.event.ManagedEventEnvelopes;
 import com.alibaba.qwen.code.managedagent.event.EventTransportNodeMain;
@@ -44,9 +45,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
@@ -172,7 +175,10 @@ public class EventTransportMultiNodeGate {
                     SEEN.add(new String(bytes, StandardCharsets.UTF_8));
                     return ConsumeResult.SUCCESS;
                 }).build();
-        oracle.subscribeLite(BOOTSTRAP_LITE_TOPIC);
+        for (String shard : WakeBootstrapLanes.liteTopics(
+                BOOTSTRAP_LITE_TOPIC, WakeBootstrapLanes.DEFAULT_SHARDS)) {
+            oracle.subscribeLite(shard);
+        }
     }
 
     @AfterAll
@@ -246,7 +252,10 @@ public class EventTransportMultiNodeGate {
                 .contains(wakes.get(0).sequence(), wakes.get(1).sequence()));
         assertThat(outcomes(since(Map.of(), "wake", session, a, b))).containsOnly("OWNED");
         freeSession(a, session);
-        Node a2 = node("a2").start(true);
+        Node a2 = node("a2");
+        // Either control plane can dispatch to the same Harness in pull mode.
+        a2.sessionStoreNode = b;
+        a2.start(true);
         long generation = writerGeneration(session);
         Map<Node, Integer> base = baseline("wake", session, b, a2);
         arm("hold-load", session);
@@ -274,9 +283,12 @@ public class EventTransportMultiNodeGate {
     }
 
     /**
-     * §8 consumer crash before processing: the node the broker hands the wake to halts before it
-     * reads anything, so nothing is claimed or acknowledged; the broker re-dispatches to the other
-     * member of the shared bootstrap group, which activates the Session.
+     * §8 consumer crash before processing (#14251): the node the broker hands
+     * the wake to halts before it reads anything, so nothing is claimed or
+     * acknowledged; the broker re-dispatches that shard to the other member of
+     * the shared bootstrap group once the dead client expires, while an
+     * unrelated Session on a different bootstrap shard activates on the
+     * survivor right away without waiting for that expiry.
      */
     @Test
     @Timeout(360)
@@ -284,15 +296,33 @@ public class EventTransportMultiNodeGate {
             aWakeWhoseReceiverCrashesBeforeProcessingActivatesOnTheOtherNode() throws Exception {
         Node a = node("a").start(true);
         String session = createSession(a);
+        String candidate = createSession(a);
+        while (bootstrapLiteTopicFor(candidate).equals(bootstrapLiteTopicFor(session))) {
+            candidate = createSession(a);
+        }
+        String unrelated = candidate;
         turn(a, session, "MQ3_FIRST");
+        turn(a, unrelated, "MQ3_UNRELATED_FIRST");
         assertThat(writerId(session)).isEqualTo(a.bootId);
+        assertThat(writerId(unrelated)).isEqualTo(a.bootId);
         Node b = node("b").start(true);
         ManagedEventEnvelope wake = committedWakes(session, 1).getFirst();
-        freeSession(a, session);
+        ManagedEventEnvelope unrelatedWake = committedWakes(unrelated, 1).getFirst();
+        // Wait for both initial OWNED wakes to be acknowledged before killing a,
+        // so killing a does not stall either shard ahead of the test fault.
+        await().atMost(DELIVERY).untilAsserted(() -> {
+            assertThat(since(Map.of(), "wake", session, a, b)).isNotEmpty();
+            assertThat(since(Map.of(), "wake", unrelated, a, b)).isNotEmpty();
+        });
+        Thread.sleep(2_000);
+        freeSessions(a, session, unrelated);
         Node a2 = node("a2").start(true);
         long generation = writerGeneration(session);
+        long unrelatedGeneration = writerGeneration(unrelated);
         Map<Node, Integer> wakesBefore = baseline("wake", session, b, a2);
         Map<Node, Integer> loadsBefore = baseline("load", session, b, a2);
+        Map<Node, Integer> unrelatedWakesBefore = baseline("wake", unrelated, b, a2);
+        Map<Node, Integer> unrelatedLoadsBefore = baseline("load", unrelated, b, a2);
         arm("halt-on-receive", session);
 
         inject(wake);
@@ -304,13 +334,31 @@ public class EventTransportMultiNodeGate {
                 assertThat(line.path("rule").asText()).isEqualTo("halt-on-receive"));
         assertThat(since(wakesBefore, "wake", session, halted)).isEmpty();
         assertThat(wakeWatermark(session)).isNull();
+
+        // #14251: while the crashed node's shard waits on dead-client expiry,
+        // an unrelated Session on another shard activates immediately.
+        long unrelatedInjectedAt = System.currentTimeMillis();
+        inject(unrelatedWake);
+        await().atMost(DELIVERY).untilAsserted(() -> {
+            assertThat(outcomes(since(unrelatedLoadsBefore, "load", unrelated, survivor)))
+                    .containsExactly("ACTIVATED");
+            assertThat(outcomes(since(unrelatedWakesBefore, "wake", unrelated, survivor)))
+                    .containsExactly("SCHEDULED");
+        });
+        long unrelatedActivatedMillis = since(unrelatedWakesBefore, "wake", unrelated, survivor)
+                .getFirst().path("at").asLong() - unrelatedInjectedAt;
+        assertThat(wakeWatermark(unrelated)).isEqualTo(unrelatedWake.sequence());
+        assertThat(writerGeneration(unrelated)).isEqualTo(unrelatedGeneration + 1);
+        assertThat(writerId(unrelated)).isEqualTo(survivor.bootId);
+
         await().atMost(REDELIVERY).untilAsserted(() -> {
             assertThat(outcomes(since(loadsBefore, "load", session, survivor)))
                     .containsExactly("ACTIVATED");
             assertThat(outcomes(since(wakesBefore, "wake", session, survivor)))
                     .containsExactly("SCHEDULED");
         });
-        recordRedelivery(session, halted, since(wakesBefore, "wake", session, survivor));
+        recordRedelivery(session, halted, since(wakesBefore, "wake", session, survivor),
+                unrelated, unrelatedActivatedMillis);
         assertThat(wakeWatermark(session)).isEqualTo(wake.sequence());
         assertThat(writerGeneration(session)).isEqualTo(generation + 1);
         assertThat(writerId(session)).isEqualTo(survivor.bootId);
@@ -458,7 +506,10 @@ public class EventTransportMultiNodeGate {
     @Timeout(240)
     public void aShortBrokerOutageNeverReachesTheCommitPath() throws Exception {
         Node a = node("a").start(true);
-        Node b = node("b").start(true);
+        Node b = node("b");
+        // Both dispatchers can load the same resident Harness session across Turns.
+        b.sessionStoreNode = a;
+        b.start(true);
         String session = createSession(a);
         turn(a, session, "MQ3_BEFORE_OUTAGE");
         Map<Node, Integer> journalBefore = baseline("journal-handoff", null, a, b);
@@ -480,15 +531,20 @@ public class EventTransportMultiNodeGate {
     }
 
     /**
-     * §8 broker long outage and flag rollback: with the proxy frozen past the client's own
-     * attempts, a running node keeps serving Turns with both hand-offs bounded; a node restarted
-     * with the flag on refuses to start (its startup probes need the broker), and the same node —
-     * the only one left — restarted with the flag off starts and serves. Once the broker is back,
-     * it restarts with the flag on and carries wakes again.
+     * §8 broker long outage (#14249 + #14250): with the proxy frozen past the
+     * client's own attempts, a running node buffers failed sends and keeps
+     * serving Turns with both hand-offs bounded; a node restarted with the
+     * flag on during the outage starts degraded (never refusing startup),
+     * serves Turns as the sole surviving node, and buffers envelopes committed
+     * while degraded. Once the broker returns, that node re-runs the
+     * capability probes, reconnects, flushes the outage-committed wakes onto
+     * the bootstrap lane, and — on a subsequent outage while already connected
+     * — buffers failed async sends and flushes both wakes and public notices
+     * once the proxy resumes.
      */
     @Test
     @Timeout(360)
-    public void aLongBrokerOutageLeavesTheFlagAsTheWayBack() throws Exception {
+    public void aLongBrokerOutageStartsDegradedAndReconnectsWithoutRestart() throws Exception {
         Node a = node("a").start(true);
         String session = createSession(a);
         turn(a, session, "MQ3_BEFORE_LONG_OUTAGE");
@@ -499,17 +555,22 @@ public class EventTransportMultiNodeGate {
         // The surviving node must still own the journal whose failed sends we await.
         assertThat(writerId(session)).isEqualTo(a.bootId);
 
+        long bLogOffsetBeforeOutage;
+        String other;
         try (Frozen proxy = freezeProxy()) {
             turn(a, session, "MQ3_DURING_LONG_OUTAGE");
             assertThat(writerId(session)).isEqualTo(a.bootId);
             b.crashSpring();
-            String refused = b.startSpringExpectingFailure(true, Duration.ofMinutes(4));
-            // Pins MQ3 finding 3 (startup needs the broker): a fix that lets a
-            // node start through an outage inverts this.
-            assertThat(refused).contains("capability probe failed");
-            // The client's own attempts have run out: sends are failing.
+            Path bLog = b.root.resolve("spring.log");
+            bLogOffsetBeforeOutage = Files.exists(bLog) ? Files.size(bLog) : 0L;
+            // #14249: restarting with the flag on while the broker is frozen
+            // starts degraded instead of failing the Spring context.
+            b.startSpring(true);
+            assertThat(readLogFrom(bLog, bLogOffsetBeforeOutage))
+                    .contains("event-transport broker unreachable");
+            // The client's own attempts have run out: failed sends enter the retry buffer (#14250).
             await().atMost(DELIVERY).until(() -> Files.readString(a.root.resolve(
-                    "spring.log")).contains("dropped authoritative_journal envelope"));
+                    "spring.log")).contains("buffered authoritative_journal envelope"));
             Map<Node, Integer> journalBefore = baseline("journal-handoff", null, a);
             Map<Node, Integer> publicBefore = baseline("public-handoff", null, a);
             turn(a, session, "MQ3_DEEP_IN_THE_OUTAGE");
@@ -524,22 +585,79 @@ public class EventTransportMultiNodeGate {
             assertBounded(since(journalBefore, "journal-handoff", null, a), "journal");
             assertBounded(since(publicBefore, "public-handoff", null, a), "public");
             a.crash();
-            int hooked = hookLines(b);
-            b.startSpring(false);
-            String other = createSession(b);
-            turn(b, other, "MQ3_FLAG_OFF_DURING_OUTAGE");
+            // b — started flag-on during the outage — is now alone and serves
+            // Turns while the proxy is still frozen, with bounded hand-offs.
+            Map<Node, Integer> degradedJournalBefore = baseline("journal-handoff", null, b);
+            Map<Node, Integer> degradedPublicBefore = baseline("public-handoff", null, b);
+            other = createSession(b);
+            long degradedStarted = System.nanoTime();
+            turn(b, other, "MQ3_DEGRADED_NODE_DURING_OUTAGE");
+            assertThat(Duration.ofNanos(System.nanoTime() - degradedStarted))
+                    .as("a Turn on a degraded-start node while the broker is frozen")
+                    .isLessThan(Duration.ofSeconds(30));
             assertThat(writerId(other)).isEqualTo(b.bootId);
-            assertThat(hookLines(b)).as("flag off, the hooked beans do not exist").isEqualTo(hooked);
+            assertBounded(since(degradedJournalBefore, "journal-handoff", null, b), "journal");
+            assertBounded(since(degradedPublicBefore, "public-handoff", null, b), "public");
+            assertThat(readLogFrom(bLog, bLogOffsetBeforeOutage))
+                    .contains("buffered authoritative_journal envelope");
         }
 
-        b.crashSpring();
-        b.startSpring(true);
+        // Proxy resumed: b reconnects, re-probes, subscribes and flushes the
+        // wakes buffered during degraded startup (#14249 + #14250).
+        Path bLog = b.root.resolve("spring.log");
+        await().atMost(DELIVERY).until(() ->
+                readLogFrom(bLog, bLogOffsetBeforeOutage)
+                        .contains("event-transport connected to broker"));
+        List<Long> degradedWakes = journalWakes(other);
+        await().atMost(DELIVERY).untilAsserted(() ->
+                assertThat(sentWakes(other)).containsAll(degradedWakes));
+
+        // #14250 connected-node outage probe: freeze while b is already connected
+        // past RocketMQ client retries, then verify both buffered wakes and public
+        // notices flush once the proxy returns.
+        String connectedOutage = createSession(b);
+        watch(connectedOutage);
+        Set<String> publicIdsBeforeSecondOutage = new HashSet<>();
+        for (JsonNode event : events(b, connectedOutage)) {
+            publicIdsBeforeSecondOutage.add(event.path("event_id").asText());
+        }
+        long bLogOffsetBeforeSecondOutage = Files.size(bLog);
+        try (Frozen secondOutage = freezeProxy()) {
+            Map<Node, Integer> connectedJournalBefore = baseline("journal-handoff", null, b);
+            Map<Node, Integer> connectedPublicBefore = baseline("public-handoff", null, b);
+            turn(b, connectedOutage, "MQ3_CONNECTED_BUFFER_DURING_OUTAGE");
+            assertBounded(since(connectedJournalBefore, "journal-handoff", null, b), "journal");
+            assertBounded(since(connectedPublicBefore, "public-handoff", null, b), "public");
+            await().atMost(DELIVERY).until(() ->
+                    readLogFrom(bLog, bLogOffsetBeforeSecondOutage)
+                            .contains("buffered authoritative_journal envelope"));
+        }
+        List<Long> connectedOutageWakes = journalWakes(connectedOutage);
+        List<String> outageTerminalPublicIds = new ArrayList<>();
+        for (JsonNode event : events(b, connectedOutage)) {
+            String eventId = event.path("event_id").asText();
+            if (!publicIdsBeforeSecondOutage.contains(eventId)
+                    && "turn.completed".equals(event.path("type").asText())) {
+                outageTerminalPublicIds.add(eventId);
+            }
+        }
+        assertThat(outageTerminalPublicIds).isNotEmpty();
+        await().atMost(DELIVERY).untilAsserted(() -> {
+            assertThat(sentWakes(connectedOutage)).containsAll(connectedOutageWakes);
+            assertThat(seenPublicEventIds(connectedOutage)).containsAll(outageTerminalPublicIds);
+        });
+        assertThat(readLogFrom(bLog, bLogOffsetBeforeSecondOutage))
+                .doesNotContain("producer retry buffer full");
+
         String later = createSession(b);
         turn(b, later, "MQ3_AFTER_LONG_OUTAGE");
         assertThat(writerId(later)).isEqualTo(b.bootId);
         long wake = journalWakes(later).getLast();
-        await().atMost(DELIVERY).untilAsserted(() ->
-                assertThat(sentWakes(later)).contains(wake));
+        await().atMost(DELIVERY).untilAsserted(() -> {
+            assertThat(sentWakes(later)).contains(wake);
+            assertThat(since(Map.of(), "wake", later, b).stream()
+                    .map(line -> line.path("sequence").asLong())).contains(wake);
+        });
         assertThat(since(Map.of(), "journal-handoff", later, b)).isNotEmpty();
     }
 
@@ -804,23 +922,41 @@ public class EventTransportMultiNodeGate {
 
     /** Crashes a node outright and waits until its writer lease has lapsed. */
     private void freeSession(Node node, String session) {
+        freeSessions(node, session);
+    }
+
+    private void freeSessions(Node node, String... sessions) {
         node.crash();
-        await().atMost(SETTLE).pollInterval(Duration.ofMillis(250)).until(() ->
-                Boolean.TRUE.equals(jdbc.queryForObject("SELECT writer_lease_until"
-                        + " <= " + ManagedSchemaTime.SQL_NOW + " FROM ma_session_head WHERE"
-                        + " tenant_id = ? AND session_id = ? AND head_kind ="
-                        + " 'MANAGED_SESSION'", Boolean.class, tenant, session)));
+        for (String session : sessions) {
+            await().atMost(SETTLE).pollInterval(Duration.ofMillis(250)).until(() ->
+                    Boolean.TRUE.equals(jdbc.queryForObject("SELECT writer_lease_until"
+                            + " <= " + ManagedSchemaTime.SQL_NOW + " FROM ma_session_head WHERE"
+                            + " tenant_id = ? AND session_id = ? AND head_kind ="
+                            + " 'MANAGED_SESSION'", Boolean.class, tenant, session)));
+        }
     }
 
     /** Writes how long the broker took to hand the held wake on, for the record. */
     private void recordRedelivery(String session, Node halted, List<JsonNode> survivorLines)
             throws IOException {
+        recordRedelivery(session, halted, survivorLines, null, -1L);
+    }
+
+    private void recordRedelivery(String session, Node halted, List<JsonNode> survivorLines,
+            String unrelatedSession, long unrelatedActivatedMillis)
+            throws IOException {
         long haltedAt = lines(halted, "halt").getFirst().path("at").asLong();
-        Files.writeString(caseRoot.resolve("redelivery.json"), JSON.writeValueAsString(
-                Map.of("session", session, "haltedNode", halted.name,
-                        "survivor", survivorLines.getFirst().path("node").asText(),
-                        "redeliveryMillis",
-                        survivorLines.getFirst().path("at").asLong() - haltedAt)));
+        Map<String, Object> record = new LinkedHashMap<>();
+        record.put("session", session);
+        record.put("haltedNode", halted.name);
+        record.put("survivor", survivorLines.getFirst().path("node").asText());
+        record.put("redeliveryMillis",
+                survivorLines.getFirst().path("at").asLong() - haltedAt);
+        if (unrelatedSession != null) {
+            record.put("unrelatedSession", unrelatedSession);
+            record.put("unrelatedActivatedMillis", unrelatedActivatedMillis);
+        }
+        Files.writeString(caseRoot.resolve("redelivery.json"), JSON.writeValueAsString(record));
     }
 
     private Node awaitHalt(Node... candidates) {
@@ -947,6 +1083,18 @@ public class EventTransportMultiNodeGate {
         return count;
     }
 
+    private Set<String> seenPublicEventIds(String session) throws Exception {
+        Set<String> ids = new HashSet<>();
+        for (String body : SEEN) {
+            ManagedEventEnvelope envelope = ManagedEventEnvelopes.parse(JSON.readTree(body));
+            if (session.equals(envelope.sessionId())
+                    && ManagedEventEnvelopes.STREAM_PUBLIC_EVENT.equals(envelope.stream())) {
+                ids.add(envelope.eventId());
+            }
+        }
+        return ids;
+    }
+
     private List<ManagedEventEnvelope> seenWakes(String session) throws Exception {
         Map<Long, ManagedEventEnvelope> wakes = new java.util.TreeMap<>();
         for (String body : SEEN) {
@@ -1059,9 +1207,15 @@ public class EventTransportMultiNodeGate {
 
     private static void inject(ManagedEventEnvelope envelope) throws Exception {
         injector.send(provider.newMessageBuilder().setTopic(topic())
-                .setLiteTopic(BOOTSTRAP_LITE_TOPIC).setKeys(envelope.eventId())
+                .setLiteTopic(bootstrapLiteTopicFor(envelope.sessionId()))
+                .setKeys(envelope.eventId())
                 .setBody(ManagedEventEnvelopes.toJson(envelope)
                         .getBytes(StandardCharsets.UTF_8)).build());
+    }
+
+    private static String bootstrapLiteTopicFor(String session) {
+        return WakeBootstrapLanes.liteTopicFor(
+                BOOTSTRAP_LITE_TOPIC, WakeBootstrapLanes.DEFAULT_SHARDS, session);
     }
 
     // --- SQL ---
@@ -1292,22 +1446,6 @@ public class EventTransportMultiNodeGate {
             }
         }
 
-        /** Starts the application and returns the log of a start that fails. */
-        public String startSpringExpectingFailure(boolean transport, Duration within)
-                throws Exception {
-            long offset = Files.exists(root.resolve("spring.log"))
-                    ? Files.size(root.resolve("spring.log")) : 0;
-            launch(transport);
-            Path ready = root.resolve("ready.json");
-            assertThat(spring.waitFor(within.toMillis(), TimeUnit.MILLISECONDS))
-                    .as("%s with the broker down should refuse to start", name).isTrue();
-            assertThat(Files.exists(ready)).isFalse();
-            assertThat(spring.exitValue()).isNotZero();
-            byte[] log = Files.readAllBytes(root.resolve("spring.log"));
-            int from = (int) Math.min(offset, log.length);
-            return new String(log, from, log.length - from, StandardCharsets.UTF_8);
-        }
-
         private void launch(boolean transport) throws Exception {
             // Keep the listener address across a restart.
             if (springPort == 0) {
@@ -1344,6 +1482,10 @@ public class EventTransportMultiNodeGate {
                     Boolean.toString(transport));
             properties.put("qwen.managed-agent.event-transport.endpoints", endpoints());
             properties.put("qwen.managed-agent.event-transport.topic", topic());
+            properties.put("qwen.managed-agent.event-transport.wake-bootstrap-lite-topic",
+                    BOOTSTRAP_LITE_TOPIC);
+            properties.put("qwen.managed-agent.event-transport.wake-bootstrap-shards",
+                    Integer.toString(WakeBootstrapLanes.DEFAULT_SHARDS));
             properties.put("qwen.managed-agent.event-transport.owner-reconcile-interval",
                     "500ms");
             Path ready = root.resolve("ready.json");
@@ -1431,6 +1573,15 @@ public class EventTransportMultiNodeGate {
         try (ServerSocket socket = new ServerSocket(0, 0, InetAddress.getLoopbackAddress())) {
             return socket.getLocalPort();
         }
+    }
+
+    private static String readLogFrom(Path log, long offset) throws IOException {
+        if (!Files.exists(log)) {
+            return "";
+        }
+        byte[] bytes = Files.readAllBytes(log);
+        int from = (int) Math.min(offset, bytes.length);
+        return new String(bytes, from, bytes.length - from, StandardCharsets.UTF_8);
     }
 
     private static String tail(Path log) {

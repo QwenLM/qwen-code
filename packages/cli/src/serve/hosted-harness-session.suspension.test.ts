@@ -15,6 +15,7 @@ import {
   setupHostedTextSession,
   state,
   store,
+  wakeDeps,
 } from './hosted-harness-session.test-helper.js';
 import {
   sleep,
@@ -852,12 +853,28 @@ describe('idle suspension', () => {
       .expect(202);
     // A running Turn and a prompt delivered for its Session count once.
     expect(turnSlots()).toBe(1);
-    expect(turnSlots(SESSION_ID.toUpperCase())).toBe(1);
+    expect(turnSlots(SESSION_ID)).toBe(1);
     expect(turnSlots('other')).toBe(0);
     release();
     await vi.waitFor(() => expect(turnSlots()).toBe(2), {
       timeout: settleTimeoutMs(),
     });
+  });
+
+  it('counts a Session whose recovered Turn waits to be driven, whatever the case Java names it in', async () => {
+    const server = await app(false, undefined, true, { maxTurns: 2 });
+    const turnSlots = turnSlotsOf(server);
+    const sessionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    await headers(supertest(server).post('/session'))
+      .send({ sessionId, sessionScope: 'thread', managedSessionStore: store() })
+      .expect(200);
+    expect(turnSlots()).toBe(2);
+    (
+      wakeDeps.last as { session: { recoveredTurn?: string } }
+    ).session.recoveredTurn = randomUUID();
+    expect(turnSlots()).toBe(1);
+    // A prompt delivered for it counts once, though Java may name it in another case.
+    expect(turnSlots(sessionId.toUpperCase())).toBe(1);
   });
 
   it('reports no Turn slots to hold prompts for without a limit or while draining', async () => {
@@ -1022,7 +1039,7 @@ describe('idle suspension', () => {
     release();
   });
 
-  it('stopWriterRenewal stops both writer and activation lease renewals', async () => {
+  it('stopWriterRenewal pauses both writer and activation lease renewals', async () => {
     const renewActivation = vi.spyOn(
       LocalManagedSessionAuthority.prototype,
       'renewActivation',
@@ -1058,9 +1075,10 @@ describe('idle suspension', () => {
           harnessRegistration?: { stopWriterRenewal: (id: string) => void };
         }
       ).harnessRegistration!;
-      // Match owns()'s case-insensitive lookup and stop both periodic loops.
+      // Match owns()'s case-insensitive lookup and pause both periodic loops.
       registration.stopWriterRenewal(SESSION_ID.toUpperCase());
-      expect(state.writerRenewalStops).toBe(1);
+      expect(state.writerRenewalPauses).toBe(1);
+      expect(state.writerRenewalStops).toBe(0);
       await Promise.allSettled(
         renewActivation.mock.results.map((result) => result.value),
       );
@@ -1069,6 +1087,32 @@ describe('idle suspension', () => {
       expect(renewActivation).toHaveBeenCalledTimes(callsAfterStop);
       expect(statsOf(server).cleanSuspensions).toBe(0);
       expect(statsOf(server).blockedTeardowns).toBe(0);
+      // A boot lease at a new epoch resumes both loops, except the activation
+      // of a writer that is fenced; the spread is pinned to its start.
+      const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+      const renewWriters = () =>
+        (
+          registration as unknown as { renewWriters: () => void }
+        ).renewWriters();
+      try {
+        state.writerRenewalFenced = true;
+        renewWriters();
+        await vi.waitFor(() => expect(state.writerRenewalResumes).toBe(1));
+        await sleep(1_000);
+        expect(renewActivation).toHaveBeenCalledTimes(callsAfterStop);
+        state.writerRenewalFenced = false;
+        renewWriters();
+        await vi.waitFor(() => expect(state.writerRenewalResumes).toBe(2));
+        await vi.waitFor(
+          () =>
+            expect(renewActivation.mock.calls.length).toBeGreaterThan(
+              callsAfterStop,
+            ),
+          { timeout: 3_000 },
+        );
+      } finally {
+        random.mockRestore();
+      }
       await headers(supertest(server).delete(`/session/${SESSION_ID}`));
     } finally {
       renewActivation.mockRestore();

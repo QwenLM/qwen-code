@@ -87,8 +87,13 @@ class ManagedApprovalSelectionTest {
         assertThatThrownBy(() -> create(store, tenant, "yolo", "qwen-code", "yolo"))
                 .isInstanceOfSatisfying(
                         ManagedAgentException.class,
-                        error ->
-                                assertThat(error.getCode()).isEqualTo("unsupported_approval_mode"));
+                        error -> {
+                            assertThat(error.getCode()).isEqualTo("unsupported_approval_mode");
+                            assertThat(error.getDetails())
+                                    .containsEntry(
+                                            "availableApprovalModes",
+                                            List.of("default", "auto-edit"));
+                        });
     }
 
     @ParameterizedTest
@@ -98,8 +103,13 @@ class ManagedApprovalSelectionTest {
         assertThatThrownBy(() -> create(store(false, "yolo"), tenant, "key", "qwen-code", mode))
                 .isInstanceOfSatisfying(
                         ManagedAgentException.class,
-                        error ->
-                                assertThat(error.getCode()).isEqualTo("unsupported_approval_mode"));
+                        error -> {
+                            assertThat(error.getCode()).isEqualTo("unsupported_approval_mode");
+                            assertThat(error.getDetails())
+                                    .containsEntry(
+                                            "availableApprovalModes",
+                                            List.of("default", "auto-edit", "yolo"));
+                        });
         assertThat(
                         jdbc.queryForObject(
                                 "SELECT COUNT(*) FROM ma_session WHERE tenant_id = ?",
@@ -146,8 +156,11 @@ class ManagedApprovalSelectionTest {
         assertThatThrownBy(() -> create(store, tenant, "other", "model", "auto-edit"))
                 .isInstanceOfSatisfying(
                         ManagedAgentException.class,
-                        error ->
-                                assertThat(error.getCode()).isEqualTo("unsupported_approval_mode"));
+                        error -> {
+                            assertThat(error.getCode()).isEqualTo("unsupported_approval_mode");
+                            assertThat(error.getDetails())
+                                    .containsEntry("availableApprovalModes", List.of("default"));
+                        });
         define(tenant, "auto-edit");
         assertThat(create(store, tenant, "key", "model", "default").sessionId())
                 .isEqualTo(admitted.sessionId());
@@ -241,7 +254,8 @@ class ManagedApprovalSelectionTest {
                                 .content(
                                         "{\"agentId\":\"qwen-code\",\"idempotencyKey\":\"unbound\",\"approvalMode\":\"default\"}"))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.error.code").value("unsupported_approval_mode"));
+                .andExpect(jsonPath("$.error.code").value("unsupported_approval_mode"))
+                .andExpect(jsonPath("$.error.availableApprovalModes.length()").value(0));
         String legacy =
                 mvc.perform(
                                 post(BASE + "/sessions/create")
@@ -263,6 +277,68 @@ class ManagedApprovalSelectionTest {
                                 .content("{\"sessionId\":\"" + legacyId + "\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.approvalMode").doesNotExist());
+    }
+
+    @Test
+    void pinnedDefinitionHttpRejectionIncludesSupportedModesAndReadbackAgrees() throws Exception {
+        String tenant = workspace();
+        define(tenant, "auto-edit");
+        mvc.perform(
+                        post(BASE + "/session-options/query")
+                                .header(TenantContextFilter.HEADER, tenant)
+                                .principal(actor(tenant))
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"agentId\":\"model\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.approvalMode").value("auto-edit"))
+                .andExpect(jsonPath("$.availableApprovalModes.length()").value(1))
+                .andExpect(jsonPath("$.availableApprovalModes[0]").value("auto-edit"));
+        mvc.perform(
+                        post(BASE + "/sessions/create")
+                                .header(TenantContextFilter.HEADER, tenant)
+                                .principal(actor(tenant))
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        "{\"agentId\":\"model\",\"idempotencyKey\":\"bad-pin-mode\","
+                                                + "\"approvalMode\":\"yolo\",\"workspace\":{\"workspaceId\":\"ws\"}}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("unsupported_approval_mode"))
+                .andExpect(jsonPath("$.error.availableApprovalModes.length()").value(1))
+                .andExpect(jsonPath("$.error.availableApprovalModes[0]").value("auto-edit"));
+        String created =
+                mvc.perform(
+                                post(BASE + "/sessions/create")
+                                        .header(TenantContextFilter.HEADER, tenant)
+                                        .principal(actor(tenant))
+                                        .contentType(MediaType.APPLICATION_JSON)
+                                        .content(
+                                                "{\"agentId\":\"model\",\"idempotencyKey\":\"ok-pin-mode\","
+                                                        + "\"approvalMode\":\"auto-edit\",\"workspace\":{\"workspaceId\":\"ws\"}}"))
+                        .andExpect(status().isAccepted())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString();
+        String sessionId = json.readTree(created).path("sessionId").asText();
+        mvc.perform(
+                        post(BASE + "/sessions/get")
+                                .header(TenantContextFilter.HEADER, tenant)
+                                .principal(actor(tenant))
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"sessionId\":\"" + sessionId + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.approvalMode").value("auto-edit"))
+                .andExpect(jsonPath("$.initialApprovalMode").value("auto-edit"));
+        mvc.perform(
+                        post(BASE + "/session-approval/query")
+                                .header(TenantContextFilter.HEADER, tenant)
+                                .principal(actor(tenant))
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"sessionId\":\"" + sessionId + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.approvalMode").value("auto-edit"))
+                .andExpect(jsonPath("$.supported").value(false))
+                .andExpect(jsonPath("$.availableApprovalModes.length()").value(1))
+                .andExpect(jsonPath("$.availableApprovalModes[0]").value("auto-edit"));
     }
 
     @Test

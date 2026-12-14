@@ -5,7 +5,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtemp } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
 import type { Application, Request, Response } from 'express';
 import { LocalShellResultCapture } from '@qwen-code/qwen-code-core/managed-runtime/local-shell-result-capture.js';
@@ -33,28 +33,35 @@ import { publisherFields } from './managed-shell-publisher.js';
 import type { ManagedExternalContextBoot } from './managed-external-storage.js';
 import type {
   ManagedShellCapturePublisher,
+  ManagedShellCaptureSink,
   ManagedToolExecutor,
 } from './managed-runtime-tool-executor.js';
 
 const PREFIX = '/internal/managed-runtime/v2/publication:';
-const READ_BYTES = 32 * 1024;
+const READ_BYTES = 256 * 1024;
+const MAX_ACTIVE_CHANNELS = 64;
 const CLOSED = 'Managed Runtime publication is closed.';
 export const EXTERNAL_PUBLICATION_ROUTES = Object.freeze(
-  ['begin', 'read', 'renew', 'stop-drained'].map((key) =>
+  ['begin', 'read', 'renew', 'ack', 'stop-drained'].map((key) =>
     Object.freeze({
       key,
       method: 'POST',
       path: PREFIX + key,
       protocolVersion: 2,
       requestBodyLimitBytes: 64 * 1024,
-      responseBodyLimitBytes: 64 * 1024,
+      responseBodyLimitBytes: key === 'read' ? 512 * 1024 : 64 * 1024,
       cacheControl: 'no-store',
     }),
   ),
 );
 
+function lastSequenceOf(byteLength: number): number {
+  return Math.max(0, Math.ceil(byteLength / READ_BYTES) - 1);
+}
+
 type Stream = 'stdout' | 'stderr';
 interface Channel {
+  readonly directory: string;
   readonly requestDigest: string;
   /**
    * The grant's horizon, which the Broker renews for as long as it owns the
@@ -63,14 +70,23 @@ interface Channel {
    */
   readonly horizon: { expiresAt: number };
   readonly identity: ToolResultExpectedIdentity;
-  readonly capture: LocalShellResultCapture;
+  readonly capture: ManagedShellCaptureSink;
   readonly resources: LocalManagedSessionResourceStore;
   readonly store: LocalToolResultSegmentStore;
   readonly lease: SessionWriterLease;
   readonly delivered: Record<Stream, number>;
   readonly acknowledged: Record<Stream, number>;
+  started?: boolean;
   final?: ToolResultEnvelope;
   finalReceipt?: ManagedSessionDurableRef;
+  drained?: boolean;
+}
+
+interface RetiredChannel {
+  readonly channelId: string;
+  readonly requestDigest: string;
+  readonly finalReceipt?: ManagedSessionDurableRef;
+  readonly acknowledged: Record<Stream, number>;
 }
 
 function requestDigest(
@@ -112,6 +128,7 @@ export class ManagedExternalPublication
   readonly retiresOnDrainProof = true;
   private readonly channels = new Map<string, Channel>();
   private readonly executions = new Map<string, string>();
+  private readonly retired = new Map<string, RetiredChannel>();
   private readonly retirementId = randomUUID();
   private sealed = false;
   private stopped = false;
@@ -143,6 +160,45 @@ export class ManagedExternalPublication
     if (channel.horizon.expiresAt <= Date.now()) throw new Error(CLOSED);
   }
 
+  private async retireChannel(
+    channelId: string,
+    channel: Channel,
+  ): Promise<void> {
+    this.channels.delete(channelId);
+    this.executions.delete(channel.identity.executionCallId);
+    this.retired.set(channel.identity.executionCallId, {
+      channelId,
+      requestDigest: channel.requestDigest,
+      finalReceipt: channel.finalReceipt,
+      acknowledged: { ...channel.acknowledged },
+    });
+    await channel.store.close().catch(() => undefined);
+    await channel.lease.release().catch(() => undefined);
+    await rm(channel.directory, { recursive: true, force: true }).catch(
+      () => undefined,
+    );
+  }
+
+  private async reclaimDrained(): Promise<void> {
+    for (const [channelId, channel] of this.channels) {
+      if (!channel.drained) continue;
+      await this.retireChannel(channelId, channel);
+      return;
+    }
+    throw new Error(CLOSED);
+  }
+
+  /** A Shell that never started has no bytes to drain and no EOF to await. */
+  discardWorkerRun(executionCallId: string): Promise<void> {
+    return this.serialize(async () => {
+      const id = this.executions.get(executionCallId);
+      const channel = id && this.channels.get(id);
+      if (channel && !channel.final && !channel.started) {
+        await this.retireChannel(id, channel);
+      }
+    });
+  }
+
   async begin(
     request: LocalShellCaptureRequest,
     expiresAt: number,
@@ -160,6 +216,11 @@ export class ManagedExternalPublication
       )
         throw new Error(CLOSED);
       const digest = requestDigest(request, captureId);
+      const retired = this.retired.get(request.capture.executionCallId);
+      if (retired) {
+        if (retired.requestDigest !== digest) throw new Error(CLOSED);
+        return retired.channelId;
+      }
       const priorId = this.executions.get(request.capture.executionCallId);
       if (priorId) {
         const prior = this.channels.get(priorId)!;
@@ -174,7 +235,9 @@ export class ManagedExternalPublication
         prior.horizon.expiresAt = Math.max(prior.horizon.expiresAt, expiresAt);
         return priorId;
       }
-      if (this.channels.size >= 64) throw new Error(CLOSED);
+      if (this.channels.size >= MAX_ACTIVE_CHANNELS) {
+        await this.reclaimDrained();
+      }
       const channelId = randomUUID();
       const directory = await mkdtemp(path.join(this.directory, 'channel-'));
       // Shared with the channel so `publication:renew` moves the capture's own
@@ -191,6 +254,11 @@ export class ManagedExternalPublication
         transcriptPath: path.join(directory, 'capture.jsonl'),
         reclaimPolicy: 'never',
         takeoverPolicy: 'never',
+      }).catch(async (error) => {
+        await rm(directory, { recursive: true, force: true }).catch(
+          () => undefined,
+        );
+        throw error;
       });
       let store: LocalToolResultSegmentStore | undefined;
       try {
@@ -222,7 +290,7 @@ export class ManagedExternalPublication
           captureId,
           revision: 1,
         };
-        const capture = new LocalShellResultCapture(
+        const rawCapture = new LocalShellResultCapture(
           store,
           resources,
           identity,
@@ -243,22 +311,41 @@ export class ManagedExternalPublication
           ),
         );
         if (this.sealed || expiresAt <= Date.now()) throw new Error(CLOSED);
-        this.channels.set(channelId, {
+        const channel: Channel = {
+          directory,
           requestDigest: digest,
           horizon,
           identity,
-          capture,
+          capture: {
+            identity,
+            setStarted: (pid) => {
+              channel.started = true;
+              rawCapture.setStarted(pid);
+            },
+            setProcessResult: (result) => rawCapture.setProcessResult(result),
+            setStopRequested: () => rawCapture.setStopRequested(),
+            failCapture: () => rawCapture.failCapture(),
+            write: (streamId, chunk) => rawCapture.write(streamId, chunk),
+            finish: (streamId, complete) =>
+              rawCapture.finish(streamId, complete),
+            finalize: (status, parts, error) =>
+              rawCapture.finalize(status, parts, error),
+          },
           resources,
           store,
           lease,
           delivered: { stdout: -1, stderr: -1 },
           acknowledged: { stdout: -1, stderr: -1 },
-        });
+        };
+        this.channels.set(channelId, channel);
         this.executions.set(request.capture.executionCallId, channelId);
         return channelId;
       } catch (error) {
         await store?.close();
         await lease.release();
+        await rm(directory, { recursive: true, force: true }).catch(
+          () => undefined,
+        );
         throw error;
       }
     });
@@ -270,6 +357,10 @@ export class ManagedExternalPublication
     if (
       !channel ||
       this.sealed ||
+      // A settled capture is sealed: handing out its sink again would let a
+      // recovered dispatch re-open an execution that already finished. A
+      // reclaimed channel is already absent from `executions`.
+      channel.final ||
       channel.requestDigest !==
         requestDigest(request, channel.identity.captureId)
     )
@@ -307,28 +398,32 @@ export class ManagedExternalPublication
    * close mid-command and the drain could never complete.
    */
   async renew(channelId: string, expiresAt: number): Promise<void> {
-    const channel = this.channels.get(channelId);
-    if (
-      !channel ||
-      this.sealed ||
-      !Number.isSafeInteger(expiresAt) ||
-      expiresAt <= Date.now()
-    )
-      throw new Error(CLOSED);
-    // A lapsed horizon is recoverable here for the same reason as on the
-    // re-begin path: the renewing Broker is the channel's owner, and this
-    // fresh `expiresAt` is its authorization.
-    channel.horizon.expiresAt = Math.max(channel.horizon.expiresAt, expiresAt);
-    await channel.resources.publish(
-      'external-publication',
-      Buffer.from(
-        JSON.stringify({
-          type: 'renew',
-          channelId,
-          expiresAt: channel.horizon.expiresAt,
-        }),
-      ),
-    );
+    // Wait for any eviction, and finish writing before another can begin.
+    return this.serialize(async () => {
+      const channel = this.channels.get(channelId);
+      if (
+        !channel ||
+        this.sealed ||
+        !Number.isSafeInteger(expiresAt) ||
+        expiresAt <= Date.now()
+      )
+        throw new Error(CLOSED);
+      // As in begin(), a fresh Broker horizon can revive a lapsed channel.
+      channel.horizon.expiresAt = Math.max(
+        channel.horizon.expiresAt,
+        expiresAt,
+      );
+      await channel.resources.publish(
+        'external-publication',
+        Buffer.from(
+          JSON.stringify({
+            type: 'renew',
+            channelId,
+            expiresAt: channel.horizon.expiresAt,
+          }),
+        ),
+      );
+    });
   }
 
   private async manifest(channel: Channel) {
@@ -367,8 +462,8 @@ export class ManagedExternalPublication
         (content) => content.streamId === streamId,
       );
       if (!stream) throw new Error(CLOSED);
-      const endSequence = Math.ceil(stream.byteLength / READ_BYTES);
-      if (sequence > endSequence) throw new Error(CLOSED);
+      const lastSequence = lastSequenceOf(stream.byteLength);
+      if (sequence > lastSequence) throw new Error(CLOSED);
       const offset = sequence * READ_BYTES;
       const length = Math.min(
         READ_BYTES,
@@ -406,11 +501,7 @@ export class ManagedExternalPublication
         sequence,
         byteLength: bytes.length,
         digest: createHash('sha256').update(bytes).digest('hex'),
-        // The empty EOF sequence follows the last block instead of sharing it:
-        // `acknowledgedSequence` must stay below the sequence being read, so an
-        // EOF that coincided with a block could never be acknowledged and every
-        // drain would report undrained.
-        eof: sequence === endSequence && bytes.length === 0,
+        eof: sequence === lastSequence,
       };
       if (sequence > channel.delivered[streamId]) {
         await channel.resources.publish(
@@ -420,6 +511,15 @@ export class ManagedExternalPublication
         channel.delivered[streamId] = sequence;
       }
       this.live(channel);
+      if (
+        manifest.value.contents.every(
+          (content) =>
+            channel.acknowledged[content.streamId as Stream] ===
+            lastSequenceOf(content.byteLength),
+        )
+      ) {
+        channel.drained = true;
+      }
       return {
         state: 'ready' as const,
         receipt,
@@ -433,29 +533,88 @@ export class ManagedExternalPublication
     });
   }
 
+  async ack(
+    channelId: string,
+    acknowledged: Record<Stream, number>,
+  ): Promise<void> {
+    return this.serialize(async () => {
+      const channel = this.channels.get(channelId);
+      if (!channel) throw new Error(CLOSED);
+      this.live(channel);
+      for (const streamId of ['stdout', 'stderr'] as const) {
+        const seq = acknowledged[streamId];
+        if (
+          !Number.isSafeInteger(seq) ||
+          seq < -1 ||
+          seq > channel.delivered[streamId]
+        )
+          throw new Error(CLOSED);
+      }
+      for (const streamId of ['stdout', 'stderr'] as const) {
+        const seq = acknowledged[streamId];
+        if (seq > channel.acknowledged[streamId]) {
+          await channel.resources.publish(
+            'external-publication',
+            Buffer.from(
+              JSON.stringify({
+                type: 'ack',
+                channelId,
+                streamId,
+                sequence: seq,
+              }),
+            ),
+          );
+          channel.acknowledged[streamId] = seq;
+        }
+      }
+      this.live(channel);
+      if (channel.final && !channel.drained) {
+        const manifest = await this.manifest(channel);
+        if (
+          manifest.value.contents.every(
+            (content) =>
+              channel.acknowledged[content.streamId as Stream] ===
+              lastSequenceOf(content.byteLength),
+          )
+        ) {
+          channel.drained = true;
+        }
+      }
+    });
+  }
+
   async stopDrained(executor: ManagedToolExecutor) {
     this.sealed = true;
     executor.sealAdmission(this.retirementId);
     return this.serialize(async () => {
       const pending: string[] = [];
       for (const [id, channel] of this.channels) {
-        this.live(channel);
+        if (!channel.drained) this.live(channel);
         if (!channel.final) {
           pending.push(id);
           continue;
         }
+        if (channel.drained) continue;
         const manifest = await this.manifest(channel);
         if (
           manifest.value.contents.some(
             (stream) =>
               channel.acknowledged[stream.streamId as Stream] !==
-              Math.ceil(stream.byteLength / READ_BYTES),
+              lastSequenceOf(stream.byteLength),
           )
-        )
+        ) {
           pending.push(id);
+        } else {
+          channel.drained = true;
+        }
       }
       if (pending.length)
         return { state: 'undrained' as const, channels: pending };
+      const residentChannels = [...this.channels].map(([id, channel]) => ({
+        id,
+        final: channel.finalReceipt,
+        acknowledged: channel.acknowledged,
+      }));
       try {
         if (!this.stopped) {
           await executor.retireSsh(this.retirementId);
@@ -471,24 +630,27 @@ export class ManagedExternalPublication
               runtimeIncarnation: this.boot.runtimeIncarnation,
               registrationRevision: this.boot.storage.registrationRevision,
               retirementId: this.retirementId,
-              channels: [...this.channels].map(([id, channel]) => ({
-                id,
-                final: channel.finalReceipt,
-                acknowledged: channel.acknowledged,
-              })),
+              channels: [
+                ...[...this.retired.values()].map((channel) => ({
+                  id: channel.channelId,
+                  final: channel.finalReceipt,
+                  acknowledged: channel.acknowledged,
+                })),
+                ...residentChannels,
+              ],
             }),
           ),
         );
       } catch {
         return { state: 'unknown' as const };
       }
-      for (const channel of this.channels.values()) this.live(channel);
       return {
         state: 'drained' as const,
         proof: this.drainProof,
-        receipts: [...this.channels].map(([channelId, channel]) => ({
-          channelId,
-          receipt: channel.finalReceipt,
+        // Keep history in the proof, not in the 64 KiB Broker response.
+        receipts: residentChannels.map((channel) => ({
+          channelId: channel.id,
+          receipt: channel.final,
         })),
       };
     });
@@ -502,14 +664,19 @@ export class ManagedExternalPublication
         authorizeManagedRuntime(this.boot),
         managedRuntimeJsonBody(route.requestBodyLimitBytes),
         async (req: Request, res: Response) => {
+          if (
+            req.get('X-Qwen-Managed-Storage-Revision') !==
+              String(this.boot.storage.registrationRevision) ||
+            req.get('X-Qwen-Managed-Runtime-Incarnation') !==
+              this.boot.runtimeIncarnation
+          ) {
+            res.status(409).json({
+              code: 'managed_runtime_identity_conflict',
+              error: 'Managed Runtime publication identity conflicts.',
+            });
+            return;
+          }
           try {
-            if (
-              req.get('X-Qwen-Managed-Storage-Revision') !==
-                String(this.boot.storage.registrationRevision) ||
-              req.get('X-Qwen-Managed-Runtime-Incarnation') !==
-                this.boot.runtimeIncarnation
-            )
-              throw new Error(CLOSED);
             if (route.key === 'begin') {
               const body = publisherFields(req.body, [
                 'protocolVersion',
@@ -574,6 +741,31 @@ export class ManagedExternalPublication
                   body['acknowledgedSequence'],
                 )),
               });
+            } else if (route.key === 'ack') {
+              const body = publisherFields(req.body, [
+                'protocolVersion',
+                'channelId',
+                'acknowledged',
+              ]);
+              const acknowledged =
+                body['acknowledged'] &&
+                typeof body['acknowledged'] === 'object' &&
+                !Array.isArray(body['acknowledged'])
+                  ? publisherFields(body['acknowledged'], ['stdout', 'stderr'])
+                  : undefined;
+              if (
+                body['protocolVersion'] !== 2 ||
+                typeof body['channelId'] !== 'string' ||
+                !acknowledged ||
+                typeof acknowledged['stdout'] !== 'number' ||
+                typeof acknowledged['stderr'] !== 'number'
+              )
+                throw new Error(CLOSED);
+              await this.ack(body['channelId'], {
+                stdout: acknowledged['stdout'],
+                stderr: acknowledged['stderr'],
+              });
+              res.json({ protocolVersion: 2, acknowledged: true });
             } else {
               const body = publisherFields(req.body, [
                 'protocolVersion',
@@ -604,6 +796,9 @@ export class ManagedExternalPublication
     for (const channel of this.channels.values()) {
       await channel.store.close();
       await channel.lease.release();
+      await rm(channel.directory, { recursive: true, force: true }).catch(
+        () => undefined,
+      );
     }
   }
 }
