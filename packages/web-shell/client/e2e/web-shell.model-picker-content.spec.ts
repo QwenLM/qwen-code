@@ -9,22 +9,10 @@ async function openDemo(page: Page, query = '') {
   await expect(page.locator('[data-demo-composer="left"]')).toBeVisible();
 }
 
-async function openPicker(page: Page, pane = 'left', reasoning = false) {
+async function openPicker(page: Page, pane = 'left') {
   await page
     .locator(`[data-demo-composer="${pane}"] [data-web-shell-model-button]`)
     .click();
-  if (await page.locator('[data-web-shell-model-sheet]').isVisible()) {
-    const submenuTrigger = page.locator(
-      '[data-web-shell-model-submenu-trigger]',
-    );
-    if (await submenuTrigger.count()) await submenuTrigger.click();
-  } else if (reasoning) {
-    await expect(page.locator('[data-demo-header]')).toHaveCount(0);
-    await page.locator('[data-web-shell-model-submenu-trigger]').click();
-    await expect(
-      page.locator('[data-web-shell-model-submenu] [data-demo-header]'),
-    ).toBeVisible();
-  }
   await expect(page.locator(`[data-demo-header="${pane}"]`)).toBeVisible();
 }
 
@@ -59,7 +47,9 @@ test('mounts host content and follows each composer current model', async ({
   );
   const leftComposerId = await leftHeader.getAttribute('data-composer-id');
   await expect(row(page, alpha)).toContainText('Example Alpha');
-  await expect(row(page, alpha)).toContainText('Special rate');
+  await expect(
+    row(page, alpha).locator('[data-web-shell-model-new]'),
+  ).toHaveText('New');
   await expect(row(page, alpha)).toContainText('0.5×');
   await expect(row(page, gamma)).toHaveAttribute('aria-disabled', 'true');
   const mounted = (await stats(page)).mounts;
@@ -96,7 +86,7 @@ for (const query of ['', '?reasoning=1', '?reasoning=1&shadow=1&theme=light']) {
     page,
   }, testInfo) => {
     await openDemo(page, query);
-    await openPicker(page, 'left', query.includes('reasoning=1'));
+    await openPicker(page);
     await row(page, alpha).focus();
     const overlay = page.locator(
       `[data-demo-overlay="${alpha}"][data-demo-pane="left"]`,
@@ -134,7 +124,7 @@ for (const query of ['', '?reasoning=1', '?reasoning=1&shadow=1&theme=light']) {
 test('disposes filtered rows and mounts fresh content on reopening', async ({
   page,
 }) => {
-  await openDemo(page);
+  await openDemo(page, '?manyModels=1');
   await openPicker(page);
   const before = await stats(page);
   await page.getByRole('searchbox').fill('Beta');
@@ -172,27 +162,51 @@ for (const failure of ['decline', 'throw']) {
   });
 }
 
-for (const { height, tallHeader, direct } of [
+test('keeps search and effort fixed while scrolling the desktop list @smoke', async ({
+  page,
+}) => {
+  await openDemo(page, '?reasoning=1&manyModels=1');
+  await openPicker(page);
+  const search = page.getByRole('searchbox', { name: 'Search models' });
+  const effort = page.locator('[data-web-shell-model-submenu-trigger]');
+  await expect(search).toBeFocused();
+  await expect(effort).toBeVisible();
+  const last = row(page, gamma);
+  await expect(last).not.toBeInViewport();
+  await expect(page.locator('[data-web-shell-model-picker]')).toHaveCSS(
+    'transform',
+    'none',
+  );
+  const top = await search.boundingBox();
+  const bottom = await effort.boundingBox();
+  await last.scrollIntoViewIfNeeded();
+  await expect(last).toBeInViewport({ ratio: 1 });
+  await expect(row(page, alpha)).not.toBeInViewport();
+  expect(await search.boundingBox()).toEqual(top);
+  expect(await effort.boundingBox()).toEqual(bottom);
+  await search.fill('Beta');
+  await expect(search).toBeVisible();
+  await expect(row(page, beta)).toBeInViewport();
+  await expect(effort).toBeVisible();
+});
+
+for (const { height, tallHeader, withoutReasoning } of [
   { height: 813 },
   { height: 420 },
   { height: 420, tallHeader: true },
-  { height: 420, tallHeader: true, direct: true },
+  { height: 420, tallHeader: true, withoutReasoning: true },
 ]) {
-  test(`scrolls inside the 506 × ${height} model ${direct ? 'sheet' : 'card'}${tallHeader ? ' with a tall host header' : ''}`, async ({
+  test(`scrolls inside the 506 × ${height} model sheet${withoutReasoning ? ' without reasoning' : ''}${tallHeader ? ' with a tall host header' : ''}`, async ({
     page,
   }) => {
     await page.setViewportSize({ width: 506, height });
     await openDemo(
       page,
-      `?reasoning=${direct ? '0' : '1'}&manyModels=1${tallHeader ? '&tallHeader=1' : ''}`,
+      `?reasoning=${withoutReasoning ? '0' : '1'}&manyModels=1${tallHeader ? '&tallHeader=1' : ''}`,
     );
     await openPicker(page);
 
-    const panel = page.locator(
-      direct
-        ? '[data-web-shell-model-sheet] > [data-vaul-no-drag]'
-        : '[data-web-shell-model-sheet-list]',
-    );
+    const panel = page.locator('[data-web-shell-model-sheet-list]');
     const last = row(page, gamma);
     await expect(row(page, beta)).toHaveAccessibleDescription(
       'Special rate of 0.5×.',
