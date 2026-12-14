@@ -13,6 +13,7 @@
 // to English for zh-TW instead of carrying a second full Chinese catalog.
 
 import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
+import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages.js';
 import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
 
 type MessageValue =
@@ -226,6 +227,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.refresh': '重新整理',
   'managed.empty': '暫無託管任務。',
   'managed.loading': '載入中…',
+  'managed.toolDetails.inputTooLarge': '參數過大，無法顯示。',
+  'managed.toolDetails.mediaOmitted': '結果中的圖片和檔案未顯示。',
   'managed.listLoadFailed': '託管會話載入失敗。',
   'managed.listRetry': '重新載入會話',
   'managed.errorDetails': (v) =>
@@ -778,6 +781,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'toolName.omni_transcribe_audio': '轉寫音訊',
   'toolName.omni_recall_media_memory': '召回媒體記憶',
   'toolName.display_image': '顯示圖片',
+  'toolName.prune_tool_result': '精簡工具結果',
   // web-shell-only wire aliases (see TOOL_DISPLAY_NAMES in toolFormatting.ts)
   'toolName.bash': '執行命令',
   'toolName.shell': 'Shell 命令',
@@ -1015,6 +1019,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'timeline.outline': '會話目錄',
   'turn.failedCalls': (v) => `失敗 ${v?.count ?? 0} 次`,
   'timeline.turnPrefix': (v) => `第 ${v?.index ?? 0} 輪`,
+  'timeline.chapter': '會話章節',
+  'timeline.chapterTurns': (v) => `${v?.count ?? 0} 輪`,
   'timeline.currentTurn': '當前輪次',
   'timeline.kind.thought': '思考',
   'timeline.kind.commentary': '助手更新',
@@ -2826,6 +2832,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.searchNavigate': '選擇',
   'sidebar.searchOpen': '開啟',
   'sidebar.rename': '重新命名',
+  'sidebar.branch': '建立聊天分支',
   'sidebar.export': '匯出對話記錄',
   'sidebar.exportFailed': '匯出會話失敗',
   'sidebar.delete': '刪除',
@@ -3107,6 +3114,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'notification.agent.cancelled': (v) =>
     `後臺智慧體已取消：${v?.description ?? ''}`,
   'branch.failed': '分支會話失敗。',
+  'branch.openFailed': '分支已建立，請從會話列表開啟。',
   'branch.stale': '這條回覆已不在當前活躍歷史路徑中，會話記錄已重新整理。',
   'branch.staleRefreshFailed':
     '這條回覆已不在當前活躍歷史路徑中，且會話記錄重新整理失敗，請重試。',
@@ -3377,6 +3385,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'local.goal': '設定目標並持續工作直到完成',
   'local.recap': '生成會話摘要',
   'recap.label': '回顧',
+  'recap.dismiss': '關閉回顧',
   'recap.loading': '正在生成摘要...',
   'recap.empty': '對話內容還不夠，暫時無法生成摘要。',
   'recap.failed': '生成摘要失敗',
@@ -7130,5 +7139,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'trajectory.detail.lifecycle': '生命週期',
   'trajectory.detail.copySection': (v) => `複製${v?.section ?? ''}`,
   ...DAEMON_STATUS_MESSAGES_ZH_TW,
+  ...OVERVIEW_MESSAGES_ZH_TW,
   ...SESSION_STACK_MESSAGES_ZH_TW,
 };
