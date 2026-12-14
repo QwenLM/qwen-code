@@ -683,8 +683,9 @@ it.each(['before', 'read', 'replace', 'after'] as const)(
     expect(text).not.toContain('"response_id":"response"');
     expect(text).not.toContain('deleted-hook-execution');
     expect(text).toContain('"response_id":"kept"');
-    // Pins the persistence-side slim at its only call site: reverting the
-    // recorder's slim wrap would persist `response_text` again.
+    // Pins the recorder's slim wrap (the fork copy boundary is pinned by
+    // session-fork-record-remap.test.ts and the fork case in
+    // sessionService.test.ts): reverting it would persist `response_text` again.
     expect(text).not.toContain('"response_text"');
     expect(
       prepareTranscriptRecords(parseMessageGroupTranscript(text)).gaps,
