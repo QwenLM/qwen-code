@@ -296,5 +296,18 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
         }
       ).maximum,
     ).toBe(SESSION_PR_VERIFICATION_ASSERTION_MAX);
+    // The runtime validators require the assertion triple all-or-none; the
+    // schema must not accept a spec-conformant partial triple.
+    expect(
+      (
+        verificationSchema as {
+          dependentRequired?: Record<string, string[]>;
+        }
+      ).dependentRequired,
+    ).toEqual({
+      assertionsPassed: ['assertionsFailed', 'assertionsTotal'],
+      assertionsFailed: ['assertionsPassed', 'assertionsTotal'],
+      assertionsTotal: ['assertionsPassed', 'assertionsFailed'],
+    });
   });
 });

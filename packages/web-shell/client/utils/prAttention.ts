@@ -674,10 +674,15 @@ export function derivePrAttention(
     noOtherMergeBlocker && activity.mergeStateStatus === 'blocked',
   );
   const verification = activity.verification;
+  // The wire contract permits 7-64 hex chars on either side, so a short sha is
+  // the same commit when it prefixes the other (case-insensitive).
+  const verificationHead = verification?.headSha?.toLowerCase();
+  const activityHead = activity.headSha?.toLowerCase();
   const verificationMatchesHead = Boolean(
-    verification?.headSha &&
-      activity.headSha &&
-      verification.headSha.toLowerCase() === activity.headSha.toLowerCase(),
+    verificationHead &&
+      activityHead &&
+      (verificationHead.startsWith(activityHead) ||
+        activityHead.startsWith(verificationHead)),
   );
   const hasFailingVerification = Boolean(
     verificationMatchesHead && verification?.status === 'failed',

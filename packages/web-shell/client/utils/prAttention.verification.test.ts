@@ -78,6 +78,26 @@ describe('derivePrAttention verification and excerpt semantics', () => {
     expect(staleFailed.hasFailingVerification).toBe(false);
     expect(staleFailed.verification?.headSha).toBe(HEAD_A);
 
+    // The wire contract permits 7-64 hex chars: a short sha that prefixes the
+    // current head is the same commit, not a previous one.
+    const shortShaFailed = derivePrAttention(
+      's1',
+      makePr({
+        observedAt: '2026-12-13T01:00:00Z',
+        commentsObservedAt: '2026-12-13T01:00:00Z',
+        headSha: HEAD_A,
+        checks: 'passing',
+        verification: {
+          status: 'failed',
+          reason: 'blocked',
+          headSha: HEAD_A.slice(0, 7).toUpperCase(),
+          updatedAt: '2026-12-13T01:00:00Z',
+        },
+      }),
+    );
+    expect(shortShaFailed.verificationMatchesHead).toBe(true);
+    expect(shortShaFailed.hasFailingVerification).toBe(true);
+
     const unattributedFailed = derivePrAttention(
       's1',
       makePr({

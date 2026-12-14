@@ -800,6 +800,9 @@ function batchTargetGroupKey(target: ViewTarget): string {
   return `${canonicalGhRepoHost(parsed.host)}/${target.identity.repo.toLowerCase()}`;
 }
 
+const UNTRUSTED_PUBLISHER_SEEN_CAP = 1024;
+const untrustedPublisherSeen = new Set<string>();
+
 /**
  * Observe one workspace's bound PRs and detect transitions into their watch
  * files (master design §1 + §3). No delivery: detected transitions accumulate
@@ -1097,10 +1100,20 @@ export async function observeWorkspacePrBindings(
       return false;
     }
   };
-  const onUntrustedPublisher = (login: string) =>
+  const onUntrustedPublisher = (login: string) => {
+    // One attacker-controlled marker comment is re-parsed on every sweep; warn
+    // once per (watch dir, login) so identical lines cannot flood the log
+    // rotation. The cap bounds memory if an attacker rotates identities.
+    const key = `${deps.watchDir}|${login}`;
+    if (untrustedPublisherSeen.has(key)) return;
+    if (untrustedPublisherSeen.size >= UNTRUSTED_PUBLISHER_SEEN_CAP) {
+      untrustedPublisherSeen.clear();
+    }
+    untrustedPublisherSeen.add(key);
     log(
       `PR watch: ignoring qwen-triage:verify comment from untrusted publisher ${login}`,
     );
+  };
   const batchOptions = {
     signal: options.signal,
     canStart,

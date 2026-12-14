@@ -237,46 +237,196 @@ function collectSummaries(html: string, summaryFallbacks: string[]): void {
   }
 }
 
-const SCRIPT_OR_STYLE_BLOCK_RE = /<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+const RAW_TEXT_TAGS =
+  'script|style|textarea|title|xmp|iframe|noembed|noframes|noscript';
+const RAW_TEXT_OPEN_RE = new RegExp('^<(' + RAW_TEXT_TAGS + ')\\b', 'i');
+const RAW_TEXT_BLOCK_RE = new RegExp(
+  '<(' + RAW_TEXT_TAGS + ')\\b[^>]*>[\\s\\S]*?<\\/\\1\\s*>',
+  'gi',
+);
 // Applied after the closed blocks are gone, so any remaining opener runs to the
 // end of the block — exactly where an HTML parser would stop looking for text.
-const UNTERMINATED_SCRIPT_OR_STYLE_RE = /<(?:script|style)\b[\s\S]*$/i;
+const RAW_TEXT_UNTERMINATED_RE = new RegExp(
+  '<(?:' + RAW_TEXT_TAGS + ')\\b[\\s\\S]*$',
+  'i',
+);
+const DETAILS_OPEN_ATTR_RE = /\bopen\b/i;
 
-function findDetailsBlockEnd(rawBody: string, start: number): number {
+function blankSpan(span: string): string {
+  return ' '.repeat(span.length);
+}
+
+function findTagEnd(raw: string, start: number): number {
+  let quote = '';
+  for (let i = start + 1; i < raw.length; i += 1) {
+    const char = raw[i]!;
+    if (quote !== '') {
+      if (char === quote) quote = '';
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      continue;
+    }
+    if (char === '>') return i;
+  }
+  return -1;
+}
+
+function findFenceClose(
+  raw: string,
+  from: number,
+  fenceChar: string,
+  minRun: number,
+): number {
+  let newline = raw.indexOf('\n', from);
+  while (newline !== -1) {
+    const start = newline + 1;
+    let run = 0;
+    while (start + run < raw.length && raw[start + run] === fenceChar) {
+      run += 1;
+    }
+    if (run >= minRun) {
+      const eol = raw.indexOf('\n', start + run);
+      const tail = raw.slice(start + run, eol === -1 ? raw.length : eol);
+      if (/^\s*$/.test(tail)) return eol === -1 ? raw.length : eol + 1;
+    }
+    newline = raw.indexOf('\n', start);
+  }
+  return -1;
+}
+
+/**
+ * Length-preserving mask of everything a rendered comment does not show as
+ * ordinary text: HTML comments, raw-text element bodies (script/style/textarea/
+ * title/…), code spans and fenced code, and quoted attribute values. Blanking
+ * (not deleting) keeps offsets aligned with the source so the details depth
+ * scans can run over the mask while text extraction still reads the original.
+ * An unclosed fence or raw-text element swallows the remainder, exactly as the
+ * CommonMark / HTML parsers do, so a literal `</details>` inside one can never
+ * be mistaken for a closer.
+ */
+function maskNonContent(raw: string, keepCodeSpans = false): string {
+  let out = '';
+  let i = 0;
+  while (i < raw.length) {
+    const lead = raw[i]!;
+    if (keepCodeSpans && (lead === '`' || lead === '~')) {
+      // Summary text keeps code spans verbatim, including any comment-like or
+      // tag-like characters inside them.
+      let run = 0;
+      while (i + run < raw.length && raw[i + run] === lead) run += 1;
+      const span = raw.slice(i, i + run);
+      const close = raw.indexOf(span, i + run);
+      if (close !== -1) {
+        out += raw.slice(i, close + run);
+        i = close + run;
+      } else {
+        out += span;
+        i += run;
+      }
+      continue;
+    }
+    if (raw.startsWith('<!--', i)) {
+      const close = raw.indexOf('-->', i + 4);
+      const end = close === -1 ? raw.length : close + 3;
+      out += blankSpan(raw.slice(i, end));
+      i = end;
+      continue;
+    }
+    const rawText = RAW_TEXT_OPEN_RE.exec(raw.slice(i, i + 64));
+    if (rawText) {
+      const closeRe = new RegExp('</' + rawText[1] + '\\s*>', 'gi');
+      closeRe.lastIndex = i;
+      const match = closeRe.exec(raw);
+      const end = match ? match.index + match[0].length : raw.length;
+      out += blankSpan(raw.slice(i, end));
+      i = end;
+      continue;
+    }
+    const char = raw[i]!;
+    if (!keepCodeSpans && (char === '`' || char === '~')) {
+      let run = 0;
+      while (i + run < raw.length && raw[i + run] === char) run += 1;
+      const span = raw.slice(i, i + run);
+      const atLineStart = i === 0 || raw[i - 1] === '\n';
+      if (run >= 3 && atLineStart) {
+        const close = findFenceClose(raw, i + run, char, run);
+        const end = close === -1 ? raw.length : close;
+        out += blankSpan(raw.slice(i, end));
+        i = end;
+        continue;
+      }
+      const close = raw.indexOf(span, i + run);
+      if (close !== -1) {
+        out += blankSpan(raw.slice(i, close + run));
+        i = close + run;
+        continue;
+      }
+      out += span;
+      i += run;
+      continue;
+    }
+    if (char === '<' && /^<\/?[a-zA-Z]/.test(raw.slice(i, i + 3))) {
+      const end = findTagEnd(raw, i);
+      if (end === -1) {
+        out += blankSpan(raw.slice(i));
+        break;
+      }
+      out += raw.slice(i, end + 1).replace(/"[^"]*"|'[^']*'/g, blankSpan);
+      i = end + 1;
+      continue;
+    }
+    out += char;
+    i += 1;
+  }
+  return out;
+}
+
+/**
+ * Net collapsed-details depth change over a masked fragment. Expanded
+ * (`<details open>`) opens and their closers are balanced on a stack so a
+ * nested expanded closer can never zero out an enclosing collapsed region.
+ */
+function scanDetailsTags(masked: string): {
+  delta: number;
+  sawCollapsedOpen: boolean;
+} {
+  const stack: boolean[] = [];
+  let delta = 0;
+  let sawCollapsedOpen = false;
+  DETAILS_TAG_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = DETAILS_TAG_RE.exec(masked)) !== null) {
+    if (match[1] === '/') {
+      const wasExpanded = stack.pop() ?? false;
+      if (!wasExpanded) delta -= 1;
+    } else {
+      const expanded = DETAILS_OPEN_ATTR_RE.test(match[0]);
+      stack.push(expanded);
+      if (!expanded) {
+        sawCollapsedOpen = true;
+        delta += 1;
+      }
+    }
+  }
+  return { delta, sawCollapsedOpen };
+}
+
+function findDetailsBlockEnd(masked: string, start: number): number {
+  // Every open (expanded or collapsed) must be balanced by its closer so a
+  // nested closer cannot end the enclosing block early.
   let depth = 0;
   let i = start;
-  while (i < rawBody.length) {
-    if (rawBody.startsWith('<!--', i)) {
-      const end = rawBody.indexOf('-->', i + 4);
-      if (end === -1) return rawBody.length;
-      i = end + 3;
-      continue;
-    }
-    const fenceChar = rawBody[i];
-    if (fenceChar === '`' || fenceChar === '~') {
-      let ticks = 0;
-      while (i + ticks < rawBody.length && rawBody[i + ticks] === fenceChar) {
-        ticks += 1;
-      }
-      const fence = fenceChar.repeat(ticks);
-      const searchEnd =
-        ticks >= 3 ? rawBody.length : Math.min(rawBody.length, i + ticks + 512);
-      const close = rawBody.indexOf(fence, i + ticks);
-      if (close !== -1 && close < searchEnd) {
-        i = close + ticks;
-      } else {
-        i += ticks;
-      }
-      continue;
-    }
-    if (rawBody[i] === '<') {
-      const openMatch = /^<details\b[^>]*>/i.exec(rawBody.slice(i, i + 256));
+  while (i < masked.length) {
+    if (masked[i] === '<') {
+      const openMatch = /^<details\b[^>]*>/i.exec(masked.slice(i, i + 256));
       if (openMatch) {
         depth += 1;
         i += openMatch[0].length;
         continue;
       }
-      const closeMatch = /^<\/details\s*>/i.exec(rawBody.slice(i, i + 32));
+      const closeMatch = /^<\/details\s*>/i.exec(masked.slice(i, i + 32));
       if (closeMatch) {
         depth -= 1;
         i += closeMatch[0].length;
@@ -286,18 +436,20 @@ function findDetailsBlockEnd(rawBody: string, start: number): number {
     }
     i += 1;
   }
-  return rawBody.length;
+  return masked.length;
 }
 
 /**
- * Advances past leading HTML comments and leading top-level `<details>` blocks
- * in linear time before handing a bounded prefix to the Markdown lexer, so a
- * large collapsed preamble cannot starve the excerpt scan window.
+ * Advances past leading HTML comments, divider-only lines and leading collapsed
+ * `<details>` blocks in linear time before handing a bounded prefix to the
+ * Markdown lexer, so a large collapsed preamble cannot starve the excerpt scan
+ * window. Expanded (`<details open>`) blocks stay visible.
  */
 function skipLeadingCommentsAndDetails(
   rawBody: string,
   summaryFallbacks: string[],
 ): string {
+  const masked = maskNonContent(rawBody);
   let cursor = 0;
   while (cursor < rawBody.length) {
     while (cursor < rawBody.length && /\s/.test(rawBody[cursor]!)) {
@@ -309,9 +461,30 @@ function skipLeadingCommentsAndDetails(
       cursor = end + 3;
       continue;
     }
-    if (/^<details\b[^>]*>/i.test(rawBody.slice(cursor, cursor + 256))) {
-      const blockEnd = findDetailsBlockEnd(rawBody, cursor);
-      collectSummaries(rawBody.slice(cursor, blockEnd), summaryFallbacks);
+    const newline = rawBody.indexOf('\n', cursor);
+    const lineEnd = newline === -1 ? rawBody.length : newline;
+    const line = rawBody.slice(cursor, lineEnd).trim();
+    if (
+      line.length > 0 &&
+      DIVIDER_LINE_RE.test(line) &&
+      !FENCE_LINE_RE.test(line)
+    ) {
+      cursor = newline === -1 ? rawBody.length : newline + 1;
+      continue;
+    }
+    const open = /^<details\b[^>]*>/i.exec(masked.slice(cursor, cursor + 256));
+    if (open && !DETAILS_OPEN_ATTR_RE.test(open[0])) {
+      const blockEnd = findDetailsBlockEnd(masked, cursor);
+      collectSummaries(
+        maskNonContent(
+          rawBody.slice(
+            cursor,
+            Math.min(blockEnd, cursor + MAX_EXCERPT_SCAN_CHARS),
+          ),
+          true,
+        ),
+        summaryFallbacks,
+      );
       cursor = blockEnd;
       continue;
     }
@@ -362,7 +535,24 @@ function extractInlineTokensText(
   details?: InlineDetailsContext,
 ): string {
   let out = '';
+  let rawTextSkip: string | null = null;
   for (const token of tokens) {
+    if (token.type === 'html') {
+      const htmlRaw = (token as Tokens.HTML).raw;
+      if (rawTextSkip !== null) {
+        if (new RegExp('^</' + rawTextSkip + '\\s*>', 'i').test(htmlRaw)) {
+          rawTextSkip = null;
+        }
+        continue;
+      }
+      const rawTextOpen = RAW_TEXT_OPEN_RE.exec(htmlRaw);
+      if (rawTextOpen) {
+        rawTextSkip = rawTextOpen[1]!;
+        continue;
+      }
+    } else if (rawTextSkip !== null) {
+      continue;
+    }
     if (details) {
       const { state, summaryFallbacks } = details;
       const insideBefore = state.detailsDepth > 0;
@@ -371,22 +561,17 @@ function extractInlineTokensText(
       }
       if (token.type === 'html') {
         const htmlRaw = (token as Tokens.HTML).raw;
-        const depthSource = stripHtmlCommentsLinear(htmlRaw);
-        let sawDetailsTag = false;
-        DETAILS_TAG_RE.lastIndex = 0;
-        let match: RegExpExecArray | null;
-        while ((match = DETAILS_TAG_RE.exec(depthSource)) !== null) {
-          sawDetailsTag = true;
-          if (match[1] === '/') {
-            state.detailsDepth = Math.max(0, state.detailsDepth - 1);
-          } else {
-            state.detailsDepth += 1;
-          }
-        }
-        if (insideBefore || sawDetailsTag) {
+        const depthSource = maskNonContent(htmlRaw);
+        const scan = scanDetailsTags(depthSource);
+        const sawCollapsedOpen = scan.sawCollapsedOpen;
+        state.detailsDepth = Math.max(0, state.detailsDepth + scan.delta);
+        if (insideBefore || sawCollapsedOpen) {
           if (!insideBefore) state.detailsRaw.push(htmlRaw);
           if (state.detailsDepth === 0) {
-            collectSummaries(state.detailsRaw.join(''), summaryFallbacks);
+            collectSummaries(
+              maskNonContent(state.detailsRaw.join(''), true),
+              summaryFallbacks,
+            );
             state.detailsRaw.length = 0;
           }
           continue;
@@ -460,28 +645,20 @@ function extractFirstLineFromBlockTokens(
     if (token.type === 'html') {
       const raw = (token as Tokens.HTML).raw;
       const hadDetails = state.detailsDepth > 0;
-      let sawDetailsTag = false;
-      // A `</details>` inside an HTML comment is not a closer; counting it
-      // would reopen the collapsed body to the excerpt.
-      const depthSource = stripHtmlCommentsLinear(raw);
-      DETAILS_TAG_RE.lastIndex = 0;
-      let match: RegExpExecArray | null;
-      while ((match = DETAILS_TAG_RE.exec(depthSource)) !== null) {
-        sawDetailsTag = true;
-        if (match[1] === '/') {
-          state.detailsDepth = Math.max(0, state.detailsDepth - 1);
-        } else {
-          state.detailsDepth += 1;
-        }
-      }
-      if (hadDetails || sawDetailsTag || state.detailsDepth > 0) {
-        collectSummaries(raw, summaryFallbacks);
+      // Comments, raw-text bodies, code spans and attribute values are masked
+      // so a literal `</details>` inside one can never reopen a collapsed body.
+      const depthSource = maskNonContent(raw);
+      const scan = scanDetailsTags(depthSource);
+      const sawCollapsedOpen = scan.sawCollapsedOpen;
+      state.detailsDepth = Math.max(0, state.detailsDepth + scan.delta);
+      if (hadDetails || sawCollapsedOpen || state.detailsDepth > 0) {
+        collectSummaries(maskNonContent(raw, true), summaryFallbacks);
         continue;
       }
       const cleanedHtml = decodeHtmlEntities(
         stripHtmlCommentsLinear(raw)
-          .replace(SCRIPT_OR_STYLE_BLOCK_RE, '')
-          .replace(UNTERMINATED_SCRIPT_OR_STYLE_RE, '')
+          .replace(RAW_TEXT_BLOCK_RE, '')
+          .replace(RAW_TEXT_UNTERMINATED_RE, '')
           .replace(BR_TAG_RE, '\n')
           .replace(KNOWN_HTML_TAG_RE, ''),
       );

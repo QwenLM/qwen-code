@@ -4191,6 +4191,11 @@
             "maxLength": 256
           }
         },
+        "dependentRequired": {
+          "assertionsPassed": ["assertionsFailed", "assertionsTotal"],
+          "assertionsFailed": ["assertionsPassed", "assertionsTotal"],
+          "assertionsTotal": ["assertionsPassed", "assertionsFailed"]
+        },
         "additionalProperties": false
       },
       "SessionPrActivity": {

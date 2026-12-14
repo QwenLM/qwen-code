@@ -470,6 +470,30 @@ describe('SessionPrBadge verification signals and comment excerpts', () => {
       expect(
         container.querySelector('[data-pr-signal="verification_failed"]'),
       ).not.toBeNull();
+
+      // The non-failing arm must actually render a passing verification and
+      // show no compact failure icon.
+      const passing = derivePrAttention(
+        's-sig',
+        pr(20313, {
+          observedAt: '2026-12-13T10:00:00Z',
+          commentsObservedAt: '2026-12-13T10:00:00Z',
+          headSha: HEAD_A,
+          checks: 'passing',
+          verification: {
+            status: 'passed',
+            reason: 'merge_ready',
+            headSha: HEAD_A,
+            updatedAt: '2026-12-13T10:00:00Z',
+          },
+        }),
+      );
+      act(() => {
+        root.render(<PrAttentionSignals attention={passing} />);
+      });
+      expect(
+        container.querySelector('[data-pr-signal="verification_failed"]'),
+      ).toBeNull();
     } finally {
       act(() => root.unmount());
     }
@@ -519,6 +543,92 @@ describe('SessionPrBadge verification signals and comment excerpts', () => {
       expect(ariaLabel).not.toContain('Latest comment');
       expect(ariaLabel).not.toContain('Previous commit');
       expect(ariaLabel).not.toContain('Sandboxed verification failed');
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it('falls back to the state label for other PRs whose only attention is passive (R3 deferred)', () => {
+    const { container, root } = mountRoot();
+    const primary = pr(20320, {
+      observedAt: '2026-12-13T10:00:00Z',
+      commentsObservedAt: '2026-12-13T10:00:00Z',
+      headSha: HEAD_A,
+      checks: 'passing',
+      verification: {
+        status: 'failed',
+        reason: 'build_failed',
+        headSha: HEAD_A,
+        updatedAt: '2026-12-13T10:00:00Z',
+      },
+    });
+    const quiet = pr(20321, {
+      observedAt: '2026-12-13T10:00:00Z',
+      commentsObservedAt: '2026-12-13T10:00:00Z',
+      headSha: HEAD_B,
+      checks: 'passing',
+    });
+    const passiveComment = pr(20322, {
+      observedAt: '2026-12-13T10:00:00Z',
+      commentsObservedAt: '2026-12-13T10:00:00Z',
+      headSha: HEAD_B,
+      checks: 'passing',
+      latestComment: {
+        id: 'IC_baselined_other',
+        createdAt: '2026-12-13T09:00:00Z',
+        author: 'octocat',
+        excerpt: 'Already baselined other-PR comment',
+      },
+    });
+    const mergedOther: DaemonSessionPrInfo = { ...pr(20323), state: 'merged' };
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionPrBadge
+              prs={[quiet, passiveComment, primary, mergedOther]}
+              sessionId="s-other-fallback"
+            />
+          </I18nProvider>,
+        );
+      });
+      const anchor = container.querySelector<HTMLAnchorElement>(
+        'a[data-web-shell-pr-badge]',
+      );
+      expect(anchor).not.toBeNull();
+      act(() => {
+        anchor!.focus();
+      });
+      const tip = document.querySelector(
+        '[data-web-shell-pr-badge-tooltip-content]',
+      );
+      expect(tip).not.toBeNull();
+      const rows = Array.from(
+        tip!.querySelectorAll<HTMLElement>(
+          '[data-web-shell-pr-badge-other-pr]',
+        ),
+      );
+      const byNumber = new Map(
+        rows.map((row) => [
+          row.getAttribute('data-web-shell-pr-badge-other-pr'),
+          row,
+        ]),
+      );
+      const quietRow = byNumber.get('20321');
+      const passiveRow = byNumber.get('20322');
+      const mergedRow = byNumber.get('20323');
+      expect(quietRow).toBeDefined();
+      expect(passiveRow).toBeDefined();
+      expect(mergedRow).toBeDefined();
+      // Open PRs with no primary attention item show no status label at all…
+      expect(quietRow!.textContent).toBe('#20321');
+      // …and a passive baselined comment must not leak into the other row.
+      expect(passiveRow!.textContent).toBe('#20322');
+      expect(passiveRow!.textContent).not.toContain('Latest comment');
+      expect(passiveRow!.textContent).not.toContain('New comment');
+      expect(quietRow!.textContent).not.toContain('Sandboxed verification');
+      // Terminal other PRs fall back to their state label.
+      expect(mergedRow!.textContent).toContain('Merged');
     } finally {
       act(() => root.unmount());
     }

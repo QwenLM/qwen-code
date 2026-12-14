@@ -189,6 +189,9 @@ describe('pr-watch-observation verification and excerpt handling', () => {
     expect(stored.kind === 'state' && stored.state.verification).toEqual(
       VERIFICATION,
     );
+    expect(stored.kind === 'state' && stored.state.latestComment?.excerpt).toBe(
+      'Sandboxed verification: not passed',
+    );
 
     // Authoritative empty comment observation clears old verification.
     mode = 'empty';
@@ -232,27 +235,29 @@ describe('pr-watch-observation verification and excerpt handling', () => {
       unresolvedReviewThreads: 0,
       approvedBy: [],
     };
-    const expectedLog =
-      'PR watch: ignoring qwen-triage:verify comment from untrusted publisher qwen-code-dev-bot';
+    const lineFor = (login: string) =>
+      `PR watch: ignoring qwen-triage:verify comment from untrusted publisher ${login}`;
 
     // Single-PR seam: a custom viewCommentActivity disables batch derivation.
     let singleSink: ((login: string) => void) | undefined;
-    await observeWorkspacePrBindings(bindings, {
-      watchDir,
-      locks: new PathMutexRegistry(),
-      allowedHosts: new Set(['github.com']),
-      events: new Set(),
-      now: () => Date.parse(T0),
-      log: (message) => logs.push(message),
-      viewPullRequest,
-      viewCommentActivity: async (_url, _cwd, _env, options) => {
-        singleSink = options?.onUntrustedPublisher;
-        return emptyActivity;
-      },
-    });
+    const runSingle = (now: string) =>
+      observeWorkspacePrBindings(bindings, {
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        events: new Set(),
+        now: () => Date.parse(now),
+        log: (message) => logs.push(message),
+        viewPullRequest,
+        viewCommentActivity: async (_url, _cwd, _env, options) => {
+          singleSink = options?.onUntrustedPublisher;
+          return emptyActivity;
+        },
+      });
+    await runSingle(T0);
     expect(singleSink).toBeTypeOf('function');
     singleSink?.('qwen-code-dev-bot');
-    expect(logs).toEqual([expectedLog]);
+    expect(logs).toEqual([lineFor('qwen-code-dev-bot')]);
 
     // Batched seam: the sink must ride the batch options too.
     logs.length = 0;
@@ -271,7 +276,20 @@ describe('pr-watch-observation verification and excerpt handling', () => {
       },
     });
     expect(batchSink).toBeTypeOf('function');
+    // Same login on a later sweep must not repeat the line…
     batchSink?.('qwen-code-dev-bot');
-    expect(logs).toEqual([expectedLog]);
+    expect(logs).toEqual([]);
+    // …while a distinct login still logs its own line.
+    batchSink?.('other-rotated-bot');
+    expect(logs).toEqual([lineFor('other-rotated-bot')]);
+
+    // A third sweep repeats neither identity.
+    logs.length = 0;
+    await runSingle(T2);
+    singleSink?.('qwen-code-dev-bot');
+    singleSink?.('other-rotated-bot');
+    expect(logs).toEqual([]);
+    singleSink?.('third-rotated-bot');
+    expect(logs).toEqual([lineFor('third-rotated-bot')]);
   });
 });

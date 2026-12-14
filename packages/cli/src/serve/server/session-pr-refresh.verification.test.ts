@@ -505,6 +505,14 @@ describe('session-pr-refresh verification and excerpt projection', () => {
               approvedBy: ['alice', 'bob'],
               approvedByTotal: 2,
               verification: VERIFICATION,
+              latestComment: {
+                id: 'IC_sidecar',
+                createdAt: '2026-12-13T02:09:00.000Z',
+                author: 'alice',
+                excerpt: 'Sidecar fresher excerpt',
+              },
+              unresolvedReviewThreads: 3,
+              unresolvedReviewThreadsTruncated: true,
             },
           },
         ],
@@ -542,6 +550,14 @@ describe('session-pr-refresh verification and excerpt projection', () => {
       checks: 'passing',
       approvedBy: ['alice'],
       approvedByTotal: 1,
+      latestComment: {
+        id: 'IC_stale',
+        createdAt: '2026-12-13T01:04:00.000Z',
+        author: 'bob',
+        excerpt: 'Stale watch excerpt',
+      },
+      unresolvedReviewThreads: 1,
+      unresolvedReviewThreadsTruncated: true,
     });
     await sweep('2026-12-13T02:16:00.000Z');
     const restored = (await readSessionPrs(prPath))?.[0]?.activity;
@@ -549,6 +565,9 @@ describe('session-pr-refresh verification and excerpt projection', () => {
     expect(restored?.approvedByTotal).toBe(2);
     expect(restored?.commentsObservedAt).toBe('2026-12-13T02:10:00.000Z');
     expect(restored?.verification).toEqual(VERIFICATION);
+    expect(restored?.latestComment?.excerpt).toBe('Sidecar fresher excerpt');
+    expect(restored?.unresolvedReviewThreads).toBe(3);
+    expect(restored?.unresolvedReviewThreadsTruncated).toBe(true);
 
     // Direction control: a strictly newer comment observation does publish its
     // own approver list, so the restore is keyed on the stamp.
