@@ -202,8 +202,11 @@ describe('worktree-git-cache metadata fingerprinting & invalidation', () => {
     const load = async () => Boolean(++loads % 2);
     expect(WORKTREE_SUPPORT_CACHE_TTL_MS).toBe(30_000);
 
-    expect(await cache.getSupport('k1', repo, repo, load)).toBe(true);
-    expect(await cache.getSupport('k1', repo, repo, load)).toBe(true);
+    const keyFor = (repoTop: string, checkoutCwd: string) =>
+      JSON.stringify([repoTop, checkoutCwd, 'head', 'branch', '/wt']);
+    const repoKey = keyFor(repo, repo);
+    expect(await cache.getSupport(repoKey, repo, repo, load)).toBe(true);
+    expect(await cache.getSupport(repoKey, repo, repo, load)).toBe(true);
     expect(loads).toBe(1);
 
     const baseNow = Date.now();
@@ -211,7 +214,7 @@ describe('worktree-git-cache metadata fingerprinting & invalidation', () => {
       .spyOn(Date, 'now')
       .mockReturnValue(baseNow + WORKTREE_SUPPORT_CACHE_TTL_MS + 1);
     try {
-      expect(await cache.getSupport('k1', repo, repo, load)).toBe(false);
+      expect(await cache.getSupport(repoKey, repo, repo, load)).toBe(false);
       expect(loads).toBe(2);
     } finally {
       nowSpy.mockRestore();
@@ -219,17 +222,18 @@ describe('worktree-git-cache metadata fingerprinting & invalidation', () => {
 
     // Sibling whose path has `repo` as a prefix must survive invalidate(repo).
     const sibling = `${repo}2`;
+    const siblingKey = keyFor(sibling, sibling);
     const siblingLoad = vi.fn().mockResolvedValue(true);
-    expect(await cache.getSupport('k2', sibling, sibling, siblingLoad)).toBe(
-      true,
-    );
+    expect(
+      await cache.getSupport(siblingKey, sibling, sibling, siblingLoad),
+    ).toBe(true);
     await cache.invalidate(repo);
-    expect(await cache.getSupport('k2', sibling, sibling, siblingLoad)).toBe(
-      true,
-    );
+    expect(
+      await cache.getSupport(siblingKey, sibling, sibling, siblingLoad),
+    ).toBe(true);
     expect(siblingLoad).toHaveBeenCalledTimes(1);
     // repo's own entry was evicted, so it reloads (loads: 3).
-    expect(await cache.getSupport('k1', repo, repo, load)).toBe(true);
+    expect(await cache.getSupport(repoKey, repo, repo, load)).toBe(true);
     expect(loads).toBe(3);
   });
 
