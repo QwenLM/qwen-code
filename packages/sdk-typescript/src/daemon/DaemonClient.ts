@@ -1595,13 +1595,9 @@ export class DaemonClient {
     options?: DaemonStatusRequestOptions,
   ): Promise<DaemonStatusHealthReport>;
   async daemonStatus(
-    detail?: 'summary' | 'full',
-    options?: DaemonStatusRequestOptions,
-  ): Promise<DaemonStatusReport>;
-  async daemonStatus(
     detail?: DaemonStatusReportDetail,
     options?: DaemonStatusRequestOptions,
-  ): Promise<DaemonStatusReport | DaemonStatusHealthReport>;
+  ): Promise<DaemonStatusReport>;
   async daemonStatus(
     detail: DaemonStatusReportDetail = 'summary',
     options?: DaemonStatusRequestOptions,

@@ -610,6 +610,34 @@ describe('GET /daemon/status?detail=health and ?metricsSince=<ts>', () => {
     );
     expect(healthBytes).toBeLessThan(1_500);
     expect(healthBytes).toBeLessThan(summaryBytes / 5);
+
+    const secondWarningMount = {
+      ...warningMount,
+      deviceKey: 'dev:3',
+      probePath: '/mnt/low-2',
+      paths: ['/mnt/low-2'],
+    };
+    const twoAlertHealth = await buildDaemonStatusResponse('health', {
+      ...sharedInputs,
+      getLoadAdmissionSnapshot: () => ({
+        ...loadAdmission,
+        overloaded: false,
+        reason: null,
+      }),
+      getDiskSpaceSnapshot: () => ({
+        enabled: true,
+        level: 'warning' as const,
+        sampledAtMs: 5_000,
+        mounts: [okMount, warningMount, secondWarningMount],
+      }),
+    });
+    expect(twoAlertHealth.runtime.diskSpace?.mounts).toEqual([
+      warningMount,
+      secondWarningMount,
+    ]);
+    expect(
+      Buffer.byteLength(JSON.stringify(twoAlertHealth), 'utf8'),
+    ).toBeGreaterThan(healthBytes);
   });
 
   it('filters runtime.metrics.series strictly to t > metricsSince while keeping runtime.metrics present', async () => {

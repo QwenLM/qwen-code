@@ -1048,7 +1048,7 @@ export interface DaemonSlowRouteSummary {
  */
 export interface DaemonStatusReport {
   v: 1;
-  detail: DaemonStatusReportDetail;
+  detail: 'summary' | 'full';
   generatedAt: string;
   status: DaemonStatusReportLevel;
   issues: DaemonStatusReportIssue[];

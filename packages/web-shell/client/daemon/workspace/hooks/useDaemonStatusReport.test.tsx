@@ -9,6 +9,7 @@
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DaemonMetricsSeriesBucket } from '@qwen-code/sdk/daemon';
 
 // The real provider memoizes its actions object; mirror that with a stable
 // reference so `load`/`reload` identities stay put (a fresh object each render
@@ -100,24 +101,36 @@ describe('useDaemonStatusReport', () => {
     workspace.capabilities = {
       features: ['daemon_status', 'daemon_status_lightweight'],
     };
-    const makeBucket = (t: number) => ({
+    const makeBucket = (t: number): DaemonMetricsSeriesBucket => ({
       t,
-      reqCount: 1,
-      req4xx: 0,
-      req5xx: 0,
-      reqP95Ms: 5,
-      prompts: 0,
-      inTok: 0,
-      outTok: 0,
-      cachedTok: 0,
-      thoughtTok: 0,
-      rssBytes: 100,
-      childRssBytes: 0,
-      heapBytes: 50,
-      lagP99Ms: 20,
-      activeSess: 1,
+      activeSessions: 1,
       activePrompts: 0,
-      sse: 0,
+      queuedPrompts: 0,
+      requests: 1,
+      errors: 0,
+      latencyP50Ms: 5,
+      latencyP95Ms: 5,
+      promptsCompleted: 0,
+      promptQueueWaitP95Ms: 0,
+      promptDurationP95Ms: 0,
+      llmApiP50Ms: 0,
+      llmApiP95Ms: 0,
+      llmApiErrors: 0,
+      llmApiRetries: 0,
+      cpuPercent: 0,
+      rssBytes: 100,
+      heapUsedBytes: 50,
+      eventLoopLagP99Ms: 20,
+      pipeInBytes: 0,
+      pipeOutBytes: 0,
+      sseConnections: 0,
+      wsConnections: 0,
+      acpConnections: 0,
+      rateLimitRejected: 0,
+      tokensIn: 0,
+      tokensOut: 0,
+      childCpuPercent: 0,
+      childRssBytes: 0,
     });
     const makeReport = (runId: string, ts: number[]) => ({
       v: 1,

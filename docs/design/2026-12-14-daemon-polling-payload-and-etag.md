@@ -21,7 +21,7 @@ Profiling a long-running local `qwen serve` v0.30.0 daemon over 12.78 hours expo
 
 ### Goals
 
-- Reduce background daemon health poll payloads from `~11 KB` to `< 1.5 KB` without dropping any health rollup signal or disk alert detail.
+- Reduce background daemon health poll payloads from `~11 KB` to about `1 KB` on a healthy host (growing with issues and alerting mounts) without dropping any health rollup signal or disk alert detail.
 - Reduce steady-state `DaemonStatusDialog` 5 s poll payloads by transferring only incremental `runtime.metrics.series` buckets while preserving the full 180-bucket local chart window and handling daemon restarts cleanly.
 - Enable deterministic weak-ETag / `304 Not Modified` revalidation for `GET /session/:id/stats` and `GET /session/:id/tasks` across both daemon routes and `DaemonClient`, letting `access-log.ts` aggregate steady-state 304 polls automatically.
 
@@ -39,7 +39,7 @@ Profiling a long-running local `qwen serve` v0.30.0 daemon over 12.78 hours expo
 #### Capability Advertisement
 
 - Register always-on baseline feature `daemon_status_lightweight` (`since: 'v1'`) in `SERVE_CAPABILITY_REGISTRY` (`packages/sdk-typescript/src/daemon/capabilities.ts`), `capability-parity.ts` (`LEGACY_ONLY`, matching `daemon_status`), and `DAEMON_CHAT_CAPABILITY_MAP` (`[]`).
-- Both the ready runtime app and the bootstrap app (`createBootstrapServeApp`) support `detail=health` and `metricsSince=<timestampMs>`.
+- Both the ready runtime app and the bootstrap app (`createBootstrapServeApp`) support `detail=health`. The bootstrap app also parses and validates `metricsSince=<timestampMs>`, but has no metrics ring, so it ignores a valid value and never returns `runtime.metrics`; its health envelope carries `runtime.loading`, optional `error`, `activity`, and optional `diskSpace` without `memory.pressure` or `loadAdmission`.
 
 #### Query Parsing & Validation
 
@@ -86,7 +86,7 @@ The serialized response (built via `packages/cli/src/serve/daemon-status-health.
 }
 ```
 
-`runtime.loading` is included only during bootstrap (`true`), `daemon.runId` is omitted when unavailable, and `runtime.memory`, `runtime.loadAdmission`, and `runtime.diskSpace` are omitted when not available (matching `detail=summary`). Within `runtime.diskSpace`, `mounts` is filtered to non-`ok` alerting mounts so healthy hosts avoid serializing ~1 KB of mount paths and hysteresis thresholds per poll while disk alerts still retain full per-mount alert context for sidebar health strips. Typical healthy payload size is `~1.0 KB` (`< 1.5 KB`).
+The bootstrap app emits `runtime.loading` and optional `error` instead of `runtime.memory` / `runtime.loadAdmission`; on the ready runtime `daemon.runId` is omitted when unavailable, and `runtime.memory`, `runtime.loadAdmission`, and `runtime.diskSpace` are omitted when not available (matching `detail=summary`). Within `runtime.diskSpace`, `mounts` is filtered to non-`ok` alerting mounts so healthy hosts avoid serializing ~1 KB of mount paths and hysteresis thresholds per poll while disk alerts still retain full per-mount alert context for sidebar health strips. Payload size is about `1 KB` on a healthy host and grows with issues and alerting mounts (each alerting mount adds its full mount snapshot).
 
 #### `metricsSince=<timestampMs>` Filtering Contract
 
@@ -159,9 +159,9 @@ Enable `conditionalGet: true` in:
 ## 4. Design Decisions & Trade-offs
 
 1. **Single capability tag `daemon_status_lightweight` vs. separate tags**:
-   - Chosen: one always-on tag covering both `detail=health` and `metricsSince` because they land atomically on both ready and bootstrap `/daemon/status` routes, avoiding bloating the already large `capabilities.features` list.
+   - Chosen: one always-on tag covering both `detail=health` and ready-runtime `metricsSince` because they land atomically on `/daemon/status`, avoiding bloating the already large `capabilities.features` list.
 2. **Filtering `diskSpace.mounts` in `detail=health` to alerting mounts**:
-   - Chosen: sidebar health strips only read `diskSpace.mounts` when `diskSpace.level !== 'ok'`, whereas full mount lists add `~1 KB` of paths and threshold constants even on healthy hosts. Filtering keeps `detail=health` under `1.5 KB` while preserving exact `DiskSpaceSnapshot` shape and full per-mount alert copy during disk warnings/criticals.
+   - Chosen: sidebar health strips only read `diskSpace.mounts` when `diskSpace.level !== 'ok'`, whereas full mount lists add `~1 KB` of paths and threshold constants even on healthy hosts. Filtering keeps a healthy `detail=health` payload around `1 KB` while preserving exact `DiskSpaceSnapshot` shape and full per-mount alert copy during disk warnings/criticals (each alerting mount adds its mount snapshot).
 3. **Weak ETag excluding wall-clock derived fields (`durationMs`, `now`, running `runtimeMs`)**:
    - Chosen: RFC 9110 weak validators (`W/"..."`) explicitly model semantically equivalent representations. Keeping `sessionStartTimeMs` and `startTime` intact allows live UIs (`ComposerTaskChips`, `AgentWorkflow`) to continue ticking locally, while any real state transition (turn, tool call, log line, monitor event, task completion/cancellation, scheduled task fire) changes the digest immediately.
    - Trade-off: views that display `task.runtimeMs` strictly from the HTTP response without local ticking will update elapsed time on state changes rather than every 4 s while idle.
@@ -192,7 +192,7 @@ Enable `conditionalGet: true` in:
 
 Start the built `qwen serve` from this worktree under an isolated temporary `HOME` and measure before/after numbers:
 
-1. `GET /daemon/status?detail=health` vs `GET /daemon/status?metrics=0`: verify response byte size `< 1.5 KB` (vs `~10.9 KB`) and latency.
+1. `GET /daemon/status?detail=health` vs `GET /daemon/status?metrics=0`: verify healthy-host response byte size is about `1 KB` (vs `~10.9 KB`, growing with issues and alerting mounts) and lower latency.
 2. `GET /daemon/status?metricsSince=<ts>` vs full `detail=summary`: verify incremental bucket payload size (`< 1 KB` per bucket) and `400 invalid_metrics_since` on invalid input.
 3. `GET /session/:id/tasks` and `GET /session/:id/stats` via `DaemonClient`: verify initial `200`, subsequent `304` (`0` body bytes) across wall-clock ticks (including running background shell tasks), and immediate `200` refresh after state changes.
 4. Clean up all temporary daemon processes and temporary directories after verification.

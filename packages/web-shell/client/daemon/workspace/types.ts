@@ -783,13 +783,9 @@ export interface DaemonWorkspaceActions
     options?: DaemonStatusRequestOptions,
   ): Promise<DaemonStatusHealthReport>;
   loadDaemonStatus(
-    detail?: 'summary' | 'full',
-    options?: DaemonStatusRequestOptions,
-  ): Promise<DaemonStatusReport>;
-  loadDaemonStatus(
     detail?: DaemonStatusReportDetail,
     options?: DaemonStatusRequestOptions,
-  ): Promise<DaemonStatusReport | DaemonStatusHealthReport>;
+  ): Promise<DaemonStatusReport>;
 
   // Token-usage dashboard (read-only)
   loadUsageDashboard(opts?: {

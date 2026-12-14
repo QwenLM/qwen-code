@@ -21,7 +21,7 @@ const LIGHTWEIGHT_STATUS_FEATURE = 'daemon_status_lightweight';
 
 type DaemonHealthReport = DaemonStatusReport | DaemonStatusHealthReport;
 
-function isInvalidDetailHttpError(err: unknown): boolean {
+export function isInvalidDetailHttpError(err: unknown): boolean {
   if (!(err instanceof DaemonHttpError) || err.status !== 400) return false;
   if (typeof err.body !== 'object' || err.body === null) return false;
   return (err.body as { code?: unknown }).code === 'invalid_detail';

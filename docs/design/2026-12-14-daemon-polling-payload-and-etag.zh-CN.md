@@ -21,7 +21,7 @@
 
 ### 目标
 
-- 将后台健康轮询载荷从约 `11 KB` 降至 `< 1.5 KB`，同时完整保留全部健康告警汇总与磁盘告警上下文。
+- 将后台健康轮询载荷从约 `11 KB` 降至健康主机上约 `1 KB`（随告警数量与告警挂载点增长），同时完整保留全部健康告警汇总与磁盘告警上下文。
 - 通过 `metricsSince` 增量拉取大幅降低 `DaemonStatusDialog` 稳态 5 秒轮询字节数，同时在客户端维持完整的 180 桶环形曲线缓存并正确处理 Daemon 重启。
 - 为 `GET /session/:id/stats` 和 `GET /session/:id/tasks` 补齐确定性弱 ETag / `304 Not Modified` 条件响应及 `DaemonClient` 侧条件缓存，使 `access-log.ts` 自动聚合稳态 304 轮询日志。
 
@@ -39,7 +39,7 @@
 #### 能力声明（Capability）
 
 - 在 `SERVE_CAPABILITY_REGISTRY`（`packages/sdk-typescript/src/daemon/capabilities.ts`）新增常驻基础能力 `daemon_status_lightweight`（`since: 'v1'`），同步登记至 `capability-parity.ts`（`LEGACY_ONLY`，与 `daemon_status` 一致）与 `DAEMON_CHAT_CAPABILITY_MAP`（`[]`）。
-- 常规 runtime 应用与冷启动 bootstrap 应用（`createBootstrapServeApp`）均同时支持 `detail=health` 与 `metricsSince=<timestampMs>`。
+- 常规 runtime 应用与冷启动 bootstrap 应用（`createBootstrapServeApp`）均支持 `detail=health`。bootstrap 应用同样会解析并校验 `metricsSince=<timestampMs>`，但没有 metrics ring，因此对合法值忽略且永不返回 `runtime.metrics`；其 health 信封携带 `runtime.loading`、可选 `error`、`activity` 与可选 `diskSpace`，不含 `memory.pressure` 或 `loadAdmission`。
 
 #### 查询参数解析与严格校验
 
@@ -86,7 +86,7 @@
 }
 ```
 
-其中 `runtime.loading` 仅在 bootstrap 期间为 `true`，`daemon.runId` 在不可用时省略，`runtime.memory`、`runtime.loadAdmission` 与 `runtime.diskSpace` 在不可用时省略（与 `detail=summary` 保持一致）。`runtime.diskSpace.mounts` 仅保留非 `ok` 的告警挂载点，使健康主机避免每次轮询序列化约 1 KB 的挂载路径与滞回阈值，同时在磁盘告警时完整保留侧栏健康条所需的逐挂载点告警上下文。健康态典型载荷约 `1.0 KB`（远低于 `1.5 KB`）。
+bootstrap 应用输出 `runtime.loading` 与可选 `error`，不输出 `runtime.memory` / `runtime.loadAdmission`；常规 runtime 下 `daemon.runId` 在不可用时省略，`runtime.memory`、`runtime.loadAdmission` 与 `runtime.diskSpace` 在不可用时省略（与 `detail=summary` 保持一致）。`runtime.diskSpace.mounts` 仅保留非 `ok` 的告警挂载点，使健康主机避免每次轮询序列化约 1 KB 的挂载路径与滞回阈值，同时在磁盘告警时完整保留侧栏健康条所需的逐挂载点告警上下文。健康主机典型载荷约 `1 KB`，随告警数量与告警挂载点增长（每个告警挂载点会增加完整挂载快照）。
 
 #### `metricsSince=<timestampMs>` 过滤契约
 
@@ -159,9 +159,9 @@
 ## 4. 设计决策与权衡
 
 1. **单一能力标签 `daemon_status_lightweight` 而非拆成多个标签**
-   - 理由：`detail=health` 与 `metricsSince` 在常规和 bootstrap 的 `/daemon/status` 上原子化同步上线，单标签可避免进一步膨胀本就庞大的 `capabilities.features` 列表。
+   - 理由：`detail=health` 与常规 runtime 的 `metricsSince` 在 `/daemon/status` 上原子化同步上线，单标签可避免进一步膨胀本就庞大的 `capabilities.features` 列表。
 2. **在 `detail=health` 中过滤 `diskSpace.mounts` 仅保留告警挂载点**
-   - 理由：侧栏健康条仅在 `diskSpace.level !== 'ok'` 时消费 `mounts`，而健康主机上完整的挂载点数组会额外消耗约 1 KB 路径与滞回阈值；过滤后既让健康态载荷稳守 `< 1.5 KB`，又完整保留 `DiskSpaceSnapshot` 类型结构与告警时的逐挂载点文案。
+   - 理由：侧栏健康条仅在 `diskSpace.level !== 'ok'` 时消费 `mounts`，而健康主机上完整的挂载点数组会额外消耗约 1 KB 路径与滞回阈值；过滤后既让健康态载荷保持约 `1 KB`，又完整保留 `DiskSpaceSnapshot` 类型结构与告警时的逐挂载点文案（每个告警挂载点都会增加其挂载快照）。
 3. **弱 ETag 排除墙钟衍生字段（`durationMs`、`now`、运行中任务的 `runtimeMs`）**
    - 理由：符合 RFC 9110 弱验证器（`W/"..."`）对语义等价表示的定义；保留不可变的 `sessionStartTimeMs` / `startTime` 让实时 UI（`ComposerTaskChips`、`AgentWorkflow`）继续本地计时，同时任何真实业务变化（轮次、工具调用、日志、监控事件、任务结束/取消、定时任务触发）均立即使哈希变化并返回 `200`。
    - 权衡：仅直接渲染响应 `task.runtimeMs` 且未本地 tick 的视图，在运行中任务无任何日志/事件推进时不会每 4 秒刷新耗时文本。
@@ -192,7 +192,7 @@
 
 在隔离临时 `HOME` 下启动本 worktree 构建出的真实 `qwen serve`，定量实测前后对比：
 
-1. `GET /daemon/status?detail=health` 对比 `GET /daemon/status?metrics=0`：响应字节数 `< 1.5 KB`（对比 `~10.9 KB`）及响应延迟。
+1. `GET /daemon/status?detail=health` 对比 `GET /daemon/status?metrics=0`：健康主机响应字节数约 `1 KB`（对比 `~10.9 KB`，随告警与告警挂载点增长）及响应延迟。
 2. `GET /daemon/status?metricsSince=<ts>` 对比全量 `detail=summary`：验证增量单桶载荷 `< 1 KB` 及非法值返回 `400 invalid_metrics_since`。
 3. 通过 `DaemonClient` 连续请求 `GET /session/:id/tasks` 与 `GET /session/:id/stats`：验证首轮 `200` → 跨墙钟次轮 `304`（响应体 `0 B`，含运行中后台 shell 任务）→ 会话状态变更后立即回 `200`。
 4. 实测完成后确认清理全部临时 daemon 进程与临时目录。

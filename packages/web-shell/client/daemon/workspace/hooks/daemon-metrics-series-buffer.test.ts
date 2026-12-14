@@ -16,25 +16,37 @@ import {
   getNextDaemonMetricsSince,
 } from './daemon-metrics-series-buffer.js';
 
-function bucket(t: number, reqCount = 1): DaemonMetricsSeriesBucket {
+function bucket(t: number, requests = 1): DaemonMetricsSeriesBucket {
   return {
     t,
-    reqCount,
-    req4xx: 0,
-    req5xx: 0,
-    reqP95Ms: 10,
-    prompts: 0,
-    inTok: 0,
-    outTok: 0,
-    cachedTok: 0,
-    thoughtTok: 0,
-    rssBytes: 100,
-    childRssBytes: 0,
-    heapBytes: 50,
-    lagP99Ms: 20,
-    activeSess: 1,
+    activeSessions: 1,
     activePrompts: 0,
-    sse: 0,
+    queuedPrompts: 0,
+    requests,
+    errors: 0,
+    latencyP50Ms: 5,
+    latencyP95Ms: 10,
+    promptsCompleted: 0,
+    promptQueueWaitP95Ms: 0,
+    promptDurationP95Ms: 0,
+    llmApiP50Ms: 0,
+    llmApiP95Ms: 0,
+    llmApiErrors: 0,
+    llmApiRetries: 0,
+    cpuPercent: 0,
+    rssBytes: 100,
+    heapUsedBytes: 50,
+    eventLoopLagP99Ms: 20,
+    pipeInBytes: 0,
+    pipeOutBytes: 0,
+    sseConnections: 0,
+    wsConnections: 0,
+    acpConnections: 0,
+    rateLimitRejected: 0,
+    tokensIn: 0,
+    tokensOut: 0,
+    childCpuPercent: 0,
+    childRssBytes: 0,
   };
 }
 
@@ -105,7 +117,7 @@ describe('daemon-metrics-series-buffer', () => {
     expect(merged).toHaveLength(MAX_DAEMON_METRICS_SERIES_BUCKETS);
     expect(merged[0]!.t).toBe(2 * 5_000);
     expect(merged[merged.length - 1]!.t).toBe(181 * 5_000);
-    expect(merged.find((b) => b.t === 179 * 5_000)?.reqCount).toBe(7);
+    expect(merged.find((b) => b.t === 179 * 5_000)?.requests).toBe(7);
     expect(getNextDaemonMetricsSince(buf)).toBe(181 * 5_000);
   });
 
@@ -149,5 +161,36 @@ describe('daemon-metrics-series-buffer', () => {
     const restarted = applyDaemonStatusMetricsResponse(buf, pid2, true);
     expect(restarted.needsFullResync).toBe(true);
     expect(getNextDaemonMetricsSince(buf)).toBeUndefined();
+  });
+
+  it('clears seeded state and cached buckets when a response omits runtime.metrics', () => {
+    const buf = createDaemonMetricsSeriesBuffer();
+    applyDaemonStatusMetricsResponse(
+      buf,
+      reportWith('run-1', [bucket(10_000), bucket(15_000)]),
+      false,
+    );
+    expect(getNextDaemonMetricsSince(buf)).toBe(15_000);
+
+    const metricsless = applyDaemonStatusMetricsResponse(
+      buf,
+      reportWith('run-1', undefined),
+      true,
+    );
+    expect(metricsless.needsFullResync).toBe(false);
+    expect('metrics' in metricsless.report.runtime).toBe(false);
+    expect(getNextDaemonMetricsSince(buf)).toBeUndefined();
+
+    // The next merge starts from an empty series rather than splices with
+    // the previous collector window.
+    const next = applyDaemonStatusMetricsResponse(
+      buf,
+      reportWith('run-1', [bucket(20_000)]),
+      false,
+    );
+    expect(next.report.runtime.metrics?.series.map((b) => b.t)).toEqual([
+      20_000,
+    ]);
+    expect(getNextDaemonMetricsSince(buf)).toBe(20_000);
   });
 });

@@ -32,9 +32,11 @@ vi.mock('../DaemonWorkspaceProvider.js', () => ({
   useOptionalDaemonWorkspace: () => mocks.state,
 }));
 
-const { DAEMON_HEALTH_POLL_INTERVAL_MS, useDaemonHealthSummary } = await import(
-  './useDaemonHealthSummary.js'
-);
+const {
+  DAEMON_HEALTH_POLL_INTERVAL_MS,
+  isInvalidDetailHttpError,
+  useDaemonHealthSummary,
+} = await import('./useDaemonHealthSummary.js');
 
 function healthReport(
   overrides: Partial<DaemonStatusHealthReport> = {},
@@ -226,6 +228,68 @@ describe('useDaemonHealthSummary capability negotiation and fallback', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(DAEMON_HEALTH_POLL_INTERVAL_MS);
     });
+    expect(mocks.loadDaemonStatus).toHaveBeenCalledWith('health');
+  });
+
+  it('does not latch legacy fallback on a 503 that echoes invalid_detail and re-probes health next interval', async () => {
+    mocks.state.capabilities = {
+      features: ['daemon_status', 'daemon_status_lightweight'],
+    };
+    const unavailable = new DaemonHttpError(
+      503,
+      { code: 'invalid_detail', error: 'service unavailable' },
+      'unavailable',
+    );
+    expect(isInvalidDetailHttpError(unavailable)).toBe(false);
+    mocks.loadDaemonStatus.mockRejectedValueOnce(unavailable);
+
+    let latest: ReturnType<typeof useDaemonHealthSummary> | undefined;
+    function Harness() {
+      latest = useDaemonHealthSummary({ enabled: true });
+      return null;
+    }
+
+    await act(async () => {
+      root.render((<Harness />) as ReactNode);
+    });
+    expect(mocks.loadDaemonStatus).toHaveBeenCalledTimes(1);
+    expect(mocks.loadDaemonStatus).toHaveBeenCalledWith('health');
+    expect(latest?.status).toBeUndefined();
+
+    mocks.loadDaemonStatus.mockClear();
+    mocks.loadDaemonStatus.mockResolvedValue(healthReport());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(DAEMON_HEALTH_POLL_INTERVAL_MS);
+    });
+    expect(mocks.loadDaemonStatus).toHaveBeenCalledTimes(1);
+    expect(mocks.loadDaemonStatus).toHaveBeenCalledWith('health');
+  });
+
+  it('does not throw TypeError or latch fallback on a 400 with null body and re-probes health next interval', async () => {
+    mocks.state.capabilities = {
+      features: ['daemon_status', 'daemon_status_lightweight'],
+    };
+    const nullBody = new DaemonHttpError(400, null, 'bad request');
+    expect(isInvalidDetailHttpError(nullBody)).toBe(false);
+    mocks.loadDaemonStatus.mockRejectedValueOnce(nullBody);
+
+    function Harness() {
+      useDaemonHealthSummary({ enabled: true });
+      return null;
+    }
+
+    await act(async () => {
+      root.render((<Harness />) as ReactNode);
+    });
+    expect(mocks.loadDaemonStatus).toHaveBeenCalledTimes(1);
+    expect(mocks.loadDaemonStatus).toHaveBeenCalledWith('health');
+
+    mocks.loadDaemonStatus.mockClear();
+    mocks.loadDaemonStatus.mockResolvedValue(healthReport());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(DAEMON_HEALTH_POLL_INTERVAL_MS);
+    });
+    expect(mocks.loadDaemonStatus).toHaveBeenCalledTimes(1);
     expect(mocks.loadDaemonStatus).toHaveBeenCalledWith('health');
   });
 });

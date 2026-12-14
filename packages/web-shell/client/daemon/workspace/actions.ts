@@ -132,13 +132,9 @@ export function createDaemonWorkspaceActions({
     options?: DaemonStatusRequestOptions,
   ): Promise<DaemonStatusHealthReport>;
   function loadDaemonStatus(
-    detail?: 'summary' | 'full',
-    options?: DaemonStatusRequestOptions,
-  ): Promise<DaemonStatusReport>;
-  function loadDaemonStatus(
     detail?: DaemonStatusReportDetail,
     options?: DaemonStatusRequestOptions,
-  ): Promise<DaemonStatusReport | DaemonStatusHealthReport>;
+  ): Promise<DaemonStatusReport>;
   async function loadDaemonStatus(
     detail?: DaemonStatusReportDetail,
     options?: DaemonStatusRequestOptions,
