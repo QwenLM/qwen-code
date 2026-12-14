@@ -64,6 +64,7 @@ import {
   selectPrimaryPrAttentionItem,
 } from '../SessionPrBadge';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
+import { useAutofixPrOptional } from '../autofixPr/AutofixPrContext';
 import { Button } from '../ui/button';
 import { useSessionPrRowActions } from './SessionPrActionControls';
 import type { SessionPrActionHandlers } from './session-pr-actions';
@@ -184,6 +185,7 @@ function SessionPrDetailGroup({
   pr,
   isSheet,
   readOnly,
+  openPrLinks,
   onRefreshPr,
   prActions,
   refreshing,
@@ -199,6 +201,7 @@ function SessionPrDetailGroup({
   pr: DaemonSessionPrInfo;
   isSheet: boolean;
   readOnly: boolean;
+  openPrLinks?: (url: string) => void;
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
   prActions?: SessionPrActionHandlers;
   refreshing: boolean;
@@ -330,6 +333,21 @@ function SessionPrDetailGroup({
             </span>
           </Button>
         )}
+        {!readOnly && openPrLinks && !session.isArchived && (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            tabIndex={actionTabIndex}
+            onClick={(event) => {
+              event.stopPropagation();
+              onActionTriggered?.();
+              openPrLinks(pr.url);
+            }}
+          >
+            {t('autofixPrWatches.title')}
+          </Button>
+        )}
         {!readOnly && (
           <AutofixPrActionButton
             prNumber={pr.number}
@@ -396,6 +414,7 @@ export function SessionDetailsContent({
   onActionTriggered,
 }: SessionDetailsContentProps) {
   const { t } = useI18n();
+  const openPrLinks = useAutofixPrOptional()?.openPrLinks;
   const openExternalLink = useExternalLinkOpener();
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>(
     'idle',
@@ -598,6 +617,7 @@ export function SessionDetailsContent({
       pr={pr}
       isSheet={isSheet}
       readOnly={readOnly}
+      openPrLinks={openPrLinks}
       onRefreshPr={onRefreshPr}
       prActions={prActions}
       refreshing={refreshingPrUrls.has(pr.url)}

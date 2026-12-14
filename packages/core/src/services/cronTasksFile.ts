@@ -155,6 +155,14 @@ export function cronTaskDeliveryFields(
 }
 
 export interface DurableCronTask extends CronTaskDeliveryFields {
+  prLink?: {
+    url: string;
+    owner: string;
+    changedAt: number;
+    state: 'active' | 'paused' | 'closed' | 'merged';
+    coveredUntil?: number;
+    probeAfter?: number;
+  };
   id: string;
   cron: string;
   prompt: string;
@@ -1023,6 +1031,32 @@ export function isValidCronTaskDeliveries(
   return true;
 }
 
+const PR_LINK_STATES: ReadonlySet<string> = new Set([
+  'active',
+  'paused',
+  'closed',
+  'merged',
+]);
+
+function isValidPrLink(
+  value: unknown,
+): value is NonNullable<DurableCronTask['prLink']> {
+  if (typeof value !== 'object' || value === null) return false;
+  const link = value as Record<string, unknown>;
+  return (
+    typeof link['url'] === 'string' &&
+    link['url'].length > 0 &&
+    typeof link['owner'] === 'string' &&
+    link['owner'].length > 0 &&
+    isFiniteTimestamp(link['changedAt']) &&
+    typeof link['state'] === 'string' &&
+    PR_LINK_STATES.has(link['state']) &&
+    (link['coveredUntil'] === undefined ||
+      isFiniteTimestamp(link['coveredUntil'])) &&
+    (link['probeAfter'] === undefined || isFiniteTimestamp(link['probeAfter']))
+  );
+}
+
 function isValidTask(value: unknown): value is DurableCronTask {
   if (typeof value !== 'object' || value === null) return false;
   const obj = value as Record<string, unknown>;
@@ -1064,6 +1098,7 @@ function isValidTask(value: unknown): value is DurableCronTask {
     // deliver on every slot, so it fails validation like any corrupt field.
     (obj['gate'] === undefined ||
       (typeof obj['gate'] === 'string' && obj['gate'].length > 0)) &&
-    (obj['gateStatus'] === undefined || isValidGateStatus(obj['gateStatus']))
+    (obj['gateStatus'] === undefined || isValidGateStatus(obj['gateStatus'])) &&
+    (obj['prLink'] === undefined || isValidPrLink(obj['prLink']))
   );
 }
