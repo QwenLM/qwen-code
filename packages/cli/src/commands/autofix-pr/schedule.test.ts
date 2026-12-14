@@ -16,7 +16,12 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { runSchedule } from './schedule.js';
+import {
+  autofixPrWatchGateSession,
+  autofixPrWatchGate,
+  watchStateConfirmsTask,
+} from '@qwen-code/qwen-code-core/tools/autofix-pr-grants.js';
+import { runSchedule, scheduledTask } from './schedule.js';
 import {
   autofixPrPaths,
   readState,
@@ -397,5 +402,55 @@ describe('runSchedule', () => {
     process.env['QWEN_CODE_SESSION_ID'] = 'session-b';
     expect(() => runSchedule({ pr: 7 })).toThrow(/watched by another session/);
     expect(state().watch).toBeUndefined();
+  });
+
+  it('prints a gate that core recognizes as an autofix-pr watch gate', () => {
+    const scheduled = runSchedule({ pr: 7 });
+    expect(autofixPrWatchGate(scheduled.gate) !== undefined).toBe(true);
+  });
+
+  it('prints gates core recognizes for every shape the producer emits', () => {
+    runSchedule({ pr: 7 });
+    const base = state();
+    const watch = {
+      every: 2,
+      reply: true,
+      instructions: '',
+      task: 'feedc0ffee12',
+    };
+    // A port-bearing enterprise host and a watch saved before tasks had ids
+    // are real producer outputs, not hand-written literals.
+    const shapes = [
+      ['default', base, watch],
+      ['host with port', { ...base, host: 'ghe.example.com:8443' }, watch],
+      ['watch without task', base, { ...watch, task: undefined }],
+    ] as const;
+
+    expect(
+      shapes.map(([name, st, w]) => {
+        const printed = scheduledTask(st, w);
+        // The file the producer leaves is what a restarted session reads, so
+        // core's check is fed that file rather than a hand-written one.
+        write({ ...st, watch: w });
+        const written = state();
+        return [
+          name,
+          autofixPrWatchGate(printed.gate) !== undefined,
+          autofixPrWatchGateSession(printed.gate),
+          watchStateConfirmsTask(
+            repo,
+            7,
+            written.sessionId,
+            written.watch?.task,
+          ),
+          watchStateConfirmsTask(repo, 7, written.sessionId, 'deadbeefdead'),
+          watchStateConfirmsTask(repo, 7, 'session-other', written.watch?.task),
+        ];
+      }),
+    ).toEqual([
+      ['default', true, base.sessionId, true, false, false],
+      ['host with port', true, base.sessionId, true, false, false],
+      ['watch without task', true, base.sessionId, true, false, false],
+    ]);
   });
 });

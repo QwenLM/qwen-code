@@ -21,6 +21,7 @@ import { ARTIFACT_LIBRARY_MESSAGES_EN } from './components/managed/managed-artif
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages.js';
+import { SESSION_STACK_MESSAGES_EN } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
@@ -291,6 +292,9 @@ const EN: Messages = {
   'managed.refresh': 'Refresh',
   'managed.empty': 'No managed tasks yet.',
   'managed.loading': 'Loading…',
+  'managed.toolDetails.inputTooLarge': 'Arguments are too large to show.',
+  'managed.toolDetails.mediaOmitted':
+    'Images and files in the result are not shown.',
   'managed.listLoadFailed': 'Managed sessions could not be loaded.',
   'managed.listRetry': 'Retry loading sessions',
   'managed.errorDetails': (v) =>
@@ -1383,11 +1387,13 @@ const EN: Messages = {
     'This view can only send to and open sessions in its workspace.',
   'send.remoteSessionUnavailable': (v) =>
     `This sub-session runs on the linked daemon "${v?.['name'] ?? ''}". Connect this browser to that daemon to open it.`,
-  'send.missingMessage':
-    'Add the message after the options: /send [--workspace <name>] [--session-id <id>] <message>',
+  'send.daemonUnavailable':
+    'To use /send --daemon, update Web Shell, the SDK and the sending daemon.',
+  'send.missingMessage': 'Enter a message for /send.',
   'send.missingValue': (v) => `${v?.option ?? ''} needs a value`,
   'send.duplicateOption': (v) => `${v?.option ?? ''} is given twice`,
-  'send.option.workspace': 'Workspace to send to (default: this one)',
+  'send.option.daemon': 'Daemon link (needs --workspace)',
+  'send.option.workspace': 'Target workspace',
   'send.option.sessionId': 'Session to send to (default: a new one)',
   'at.category.mcpResources': 'MCP resources',
   'at.category.mcpResources.description': 'Reference MCP server resources',
@@ -2682,6 +2688,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'turnOutputs.closeFileTree': 'Close file tree',
   'turnOutputs.artifactMissing': 'File not found in the workspace',
   'turnOutputs.artifactChanged': 'Modified since recorded',
+  'turnOutputs.artifactReference': 'Reference',
+  'turnOutputs.artifactOversized': 'Oversized',
+  'turnOutputs.artifactContentUnavailable': 'Unavailable',
   'turnOutputs.artifactUnavailable': (v) =>
     v?.path
       ? `File not found in the workspace · ${v.path}`
@@ -2747,6 +2756,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.sessionLinkCopied': 'Session link copied',
   'sidebar.sessionLinkCopyFailed': 'Failed to copy session link',
   'sidebar.actionBusy': 'Action in progress',
+  'sidebar.pullRequests': 'Pull requests',
+  'sidebar.sessionDetails': 'Session details',
   'sidebar.workspaceUntrusted': 'untrusted',
   'sidebar.manageWorkspaces': 'Manage workspaces…',
   'sidebar.collapseAllWorkspaces': 'Collapse all workspaces',
@@ -3211,6 +3222,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'background.peer': 'Cross-session message',
   'background.details': 'View details',
   'background.processing': (v) => `Processing ${v?.label ?? ''} results`,
+  'background.peerFrom': (v) => `From another session (${v?.who ?? ''})`,
+  'background.peerController': (v) => `Controller (${v?.who ?? ''})`,
+  'background.peerProcess': (v) => `Process (${v?.who ?? ''})`,
   'background.source': 'Source',
   'background.pending': 'Awaiting processing',
   'background.rounds.shell': (v) => `${v?.count ?? 0} background shell rounds`,
@@ -4422,6 +4436,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'trajectory.turnPartial': (v) => `Turn ${v?.index ?? 0} (continued)`,
   'trajectory.turnSummary': (v) =>
     `${plural(v?.requests, 'request')} · ${plural(v?.tools, 'tool')} · main model total ${v?.duration ?? ''}`,
+  'trajectory.turnSummaryNoRequests': (v) =>
+    `— · ${plural(v?.tools, 'tool')} · main model total ${v?.duration ?? ''}`,
   'trajectory.request': 'Model request',
   'trajectory.requestFailed': 'Request failed',
   'trajectory.toolFailed': 'Tool failed',
@@ -4546,7 +4562,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     if (seconds > 0) parts.push(`${seconds}s`);
     return parts.length > 0 ? parts.join(' ') : '0s';
   },
-  'stream.tokens': (v) => `${v?.count ?? 0} tokens`,
+  'stream.tokens': (v) => `${v?.count ?? 0} tok`,
   'stream.tokensEstimate':
     'Estimated output tokens, derived from streamed characters; includes tool arguments and subagent usage.',
   'waitingGame.title': 'Juust Relax',
@@ -4724,6 +4740,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'environment.history': 'Commit history',
   'environment.agents': 'Subagents',
   'environment.unnamedAgent': (v) => `Agent (${v?.index ?? 0})`,
+  'environment.subSessions': 'Sub-sessions',
   'workflow.open': 'Open agent workflow',
   'workflow.mainAgent': 'Main agent',
   'workflow.empty': 'No subagents in this workflow',
@@ -5802,6 +5819,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...TRAJECTORY_WINDOW_MESSAGES_EN,
   ...ARCHIVED_SESSIONS_MESSAGES_EN,
   ...PR_ATTENTION_MESSAGES_EN,
+  ...SESSION_STACK_MESSAGES_EN,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_EN,
   ...DAEMON_STATUS_MESSAGES_EN,
 };

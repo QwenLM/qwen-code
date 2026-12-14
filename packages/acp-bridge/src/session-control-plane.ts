@@ -788,6 +788,7 @@ interface SessionEntry {
     branch: string;
     baseCommit?: string;
     baseBranch?: string;
+    dependsOnSessionIds?: readonly string[];
   };
   /** Branch metadata, when created with branch param. */
   branch?: { name: string; baseBranch: string; baseCommit?: string };
@@ -2968,6 +2969,8 @@ export function createSessionControlPlane(
     isChannelCondemned: channelIsCondemned,
     isShuttingDown: () => shuttingDown || !!runtimeStop,
     isTrustedOwner: opts.isWorkflowModeWriteAllowed,
+    hasDaemonOwnedWork: (entry) =>
+      entryHasLocalWork(entry) || hasInFlightPromptActivity(entry),
     isStandaloneSourceType: isReservedStandaloneSessionSourceType,
     onDiagnostic: (line) =>
       opts.onDiagnosticLine?.(`qwen serve: ${line}`, 'warn'),
@@ -3619,13 +3622,11 @@ export function createSessionControlPlane(
           entry.activeWorkCloseFailures = 0;
           entry.activeWorkCloseRetryAt = null;
         }
-        // Cadence reports repeat this branch for every idle Session. Only a
-        // hold release changes the context payload, so dropping the snapshot
-        // on every heartbeat would leave a wedged child with nothing to fall
-        // back on. Stats still refresh: per-subagent token totals move while
-        // the child reports no holds.
+        // Steady idle reports must not evict the fallback snapshot. Only a
+        // hold release, or the first report establishing the baseline, changes
+        // context; stats move independently, so they always refresh.
         statusCache.invalidate(entry.events, 'stats');
-        if (previouslyHeld === true) {
+        if (previouslyHeld !== false) {
           statusCache.invalidate(entry.events, 'context');
         }
         void maybeCloseIdleSession(
@@ -4604,6 +4605,9 @@ export function createSessionControlPlane(
       ...(entry.turnError !== undefined ? { turnError: entry.turnError } : {}),
       pendingInteractions: [...entry.pendingInteractions.values()],
       ...(entry.worktree ? { worktree: entry.worktree } : {}),
+      ...(entry.worktree?.dependsOnSessionIds
+        ? { dependsOnSessionIds: entry.worktree.dependsOnSessionIds }
+        : {}),
       ...(entry.branch ? { branch: entry.branch } : {}),
       ...(entry.baseCommit ? { baseCommit: entry.baseCommit } : {}),
       ...(entry.prs && entry.prs.length > 0 ? { prs: entry.prs } : {}),
@@ -8127,6 +8131,17 @@ export function createSessionControlPlane(
     }
   }
 
+  function entryMetadataFields(entry: SessionEntry) {
+    return {
+      ...(entry.generatedUi ? { generatedUi: entry.generatedUi } : {}),
+      ...(entry.sourceType ? { sourceType: entry.sourceType } : {}),
+      ...(entry.sourceId !== undefined ? { sourceId: entry.sourceId } : {}),
+      ...(entry.displayName !== undefined
+        ? { displayName: entry.displayName }
+        : {}),
+    };
+  }
+
   async function refreshedReplayFieldsFor(
     entry: SessionEntry,
     historyPageSize: number,
@@ -8752,11 +8767,7 @@ export function createSessionControlPlane(
         attached: true,
         clientId,
         createdAt: existing.createdAt,
-        ...(existing.generatedUi ? { generatedUi: existing.generatedUi } : {}),
-        ...(existing.sourceType ? { sourceType: existing.sourceType } : {}),
-        ...(existing.sourceId !== undefined
-          ? { sourceId: existing.sourceId }
-          : {}),
+        ...entryMetadataFields(existing),
         // Late attachers get the same ACP state the original restore
         // caller saw; spawn-only sessions don't carry a state payload.
         state: existing.restoreState ?? {},
@@ -8949,7 +8960,7 @@ export function createSessionControlPlane(
         attached: true,
         clientId,
         createdAt: entry.createdAt,
-        ...(entry.generatedUi ? { generatedUi: entry.generatedUi } : {}),
+        ...entryMetadataFields(entry),
         // Unlike the owner-side restore responses, the waiter has no
         // `restorePromptAdmitted` term; a prompt the owner parked while the
         // restore was in flight must still read as active here so the
@@ -8959,8 +8970,6 @@ export function createSessionControlPlane(
         ...(entry.backgroundTurn
           ? { backgroundTurn: entry.backgroundTurn }
           : {}),
-        ...(entry.sourceType ? { sourceType: entry.sourceType } : {}),
-        ...(entry.sourceId !== undefined ? { sourceId: entry.sourceId } : {}),
         ...(sourcePersisted !== undefined ? { sourcePersisted } : {}),
         ...(waiterReplayFields ?? {}),
       };
@@ -9588,15 +9597,7 @@ export function createSessionControlPlane(
           attached: true,
           clientId,
           createdAt: racedEntry.createdAt,
-          ...(racedEntry.generatedUi
-            ? { generatedUi: racedEntry.generatedUi }
-            : {}),
-          ...(racedEntry.sourceType
-            ? { sourceType: racedEntry.sourceType }
-            : {}),
-          ...(racedEntry.sourceId !== undefined
-            ? { sourceId: racedEntry.sourceId }
-            : {}),
+          ...entryMetadataFields(racedEntry),
           state: racedEntry.restoreState ?? {},
           ...(racedArtifacts.length > 0 ? { artifacts: racedArtifacts } : {}),
           hasRunningBackgroundTasks: racedEntry.hasRunningBackgroundTasks,
@@ -9780,9 +9781,7 @@ export function createSessionControlPlane(
         attached: false,
         clientId,
         createdAt: entry.createdAt,
-        ...(entry.generatedUi ? { generatedUi: entry.generatedUi } : {}),
-        ...(entry.sourceType ? { sourceType: entry.sourceType } : {}),
-        ...(entry.sourceId !== undefined ? { sourceId: entry.sourceId } : {}),
+        ...entryMetadataFields(entry),
         ...(sourcePersisted !== undefined ? { sourcePersisted } : {}),
         state: entry.restoreState ?? {},
         ...(deferArtifactWorkspace || artifactRestoreWarnings.length > 0
@@ -11299,13 +11298,7 @@ export function createSessionControlPlane(
             attached: true,
             clientId,
             createdAt: existing.createdAt,
-            ...(existing.generatedUi
-              ? { generatedUi: existing.generatedUi }
-              : {}),
-            ...(existing.sourceType ? { sourceType: existing.sourceType } : {}),
-            ...(existing.sourceId !== undefined
-              ? { sourceId: existing.sourceId }
-              : {}),
+            ...entryMetadataFields(existing),
             hasRunningBackgroundTasks: existing.hasRunningBackgroundTasks,
             hasActivePrompt:
               existing.promptActive ||
@@ -11387,6 +11380,7 @@ export function createSessionControlPlane(
           }
           return {
             ...session,
+            ...entryMetadataFields(attachedEntry),
             attached: true,
             clientId,
             hasRunningBackgroundTasks: attachedEntry.hasRunningBackgroundTasks,

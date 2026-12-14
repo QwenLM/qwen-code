@@ -72,7 +72,9 @@ final class JournalStoreRows {
                         result.getObject("activation_expires_at", Long.class),
                         result.getObject("activation_head_revision", Long.class),
                         result.getObject("wake_seal_revision", Long.class),
-                        result.getString("operation_id"), result.getString("head_kind"), result.getString("phase"));
+                        result.getString("operation_id"), result.getString("head_kind"), result.getString("phase"),
+                        result.getObject("writer_boot_epoch", Long.class),
+                        result.getObject(HeadLiveness.BOOT_LEASE_UNTIL, Long.class));
         this.transactionMapper = (result, row) -> transactionRow(result);
         this.resourceMapper = (result, row) -> resourceRow(result);
     }
@@ -323,7 +325,7 @@ final class JournalStoreRows {
 
     HeadRow lockHead(String tenantId, String sessionId, boolean managedOnly) {
         var heads = jdbc.query("SELECT " + ManagedSchemaProjection.SESSION_HEAD.columns()
-                + " FROM ma_session_head WHERE tenant_id = ? AND harness_session_id = ?"
+                + ", " + HeadLiveness.bootLeaseColumn("ma_session_head") + " FROM ma_session_head WHERE tenant_id = ? AND harness_session_id = ?"
                 + (managedOnly ? " AND head_kind = 'MANAGED_SESSION'" : "") + " FOR UPDATE",
                 headMapper, tenantId, sessionId);
         return heads.isEmpty() ? null : heads.getFirst();
@@ -348,7 +350,8 @@ final class JournalStoreRows {
     HeadRow requireHead(String tenantId, String sessionId) {
         List<HeadRow> rows =
                 jdbc.query(
-                        "SELECT " + ManagedSchemaProjection.SESSION_HEAD.columns() + " FROM ma_session_head WHERE tenant_id = ? AND"
+                        "SELECT " + ManagedSchemaProjection.SESSION_HEAD.columns() + ", "
+                            + HeadLiveness.bootLeaseColumn("ma_session_head") + " FROM ma_session_head WHERE tenant_id = ? AND"
                             + " harness_session_id = ? AND head_kind = 'MANAGED_SESSION'",
                         headMapper,
                         tenantId,
@@ -789,7 +792,8 @@ final class JournalStoreRows {
             String lastCommitDigest, long activationEpoch, String latestCheckpointResourceId, long compactedThroughRevision,
             long packedThroughRevision, String recoveryStatus, String recoveryDetailCode, String activationId, String activationPhase,
             Long activationEventEpoch, Long activationExpiresAt, Long activationHeadRevision, Long wakeSealRevision,
-            String operationId, String headKind, String phase) {
+            String operationId, String headKind, String phase, Long writerBootEpoch,
+            Long writerBootLeaseUntil) {
     }
 
     record TransactionRow(String workspaceId, long journalRevision,

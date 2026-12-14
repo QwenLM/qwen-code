@@ -719,3 +719,21 @@ describe('WebShellSidebar reorder glide layering stylesheet', () => {
     );
   });
 });
+
+describe('detailed row branch badge truncation', () => {
+  it('clips from the start with logical alignment that mirrors in RTL', () => {
+    const base = declsOf('.detailedRow .sessionWorktreeBadgeText');
+    expect(base.get('direction')).toBe('rtl');
+    expect(base.get('text-align')).toBe('end');
+    const rtl = declsOf(
+      ":global([dir='rtl']) .detailedRow .sessionWorktreeBadgeText",
+    );
+    expect(rtl.get('text-align')).toBe('start');
+  });
+
+  it('keeps breathing room between a filled badge and the time', () => {
+    expect(
+      declsOf('.detailedRow .sessionWorktreeBadge').get('margin-inline-end'),
+    ).toBe('3px');
+  });
+});

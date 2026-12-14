@@ -61,6 +61,9 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'footnotes.previous': 'المرجع السابق',
   'footnotes.next': 'المرجع التالي',
   'managed.loading': 'جارٍ التحميل…',
+  'managed.toolDetails.inputTooLarge': 'المعاملات أكبر من أن تُعرض.',
+  'managed.toolDetails.mediaOmitted':
+    'لا تُعرض الصور والملفات الواردة في النتيجة.',
   'managed.result.view': 'عرض المخرجات',
   'managed.result.execution.success': 'نجح الأمر',
   'managed.result.execution.error': 'فشل الأمر',
@@ -432,6 +435,9 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'turnOutputs.showMoreArtifacts': (v) => `عرض ${v?.count ?? 0} مخرجات إضافية`,
   'turnOutputs.artifactMissing': 'الملف غير موجود في مساحة العمل',
   'turnOutputs.artifactChanged': 'تم تعديله بعد التسجيل',
+  'turnOutputs.artifactReference': 'مرجع',
+  'turnOutputs.artifactOversized': 'حجم كبير جداً',
+  'turnOutputs.artifactContentUnavailable': 'غير متاح',
   'turnOutputs.artifactUnavailable': (v) =>
     v?.path
       ? `الملف غير موجود في مساحة العمل · ${v.path}`

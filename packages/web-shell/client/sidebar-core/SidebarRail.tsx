@@ -148,15 +148,22 @@ function NavigationItems({ entries }: { entries: readonly SidebarNavEntry[] }) {
   ));
 }
 
-const integrations = new Set([
-  'agents',
-  'plugins',
-  'channels',
-  'channel-events',
-  'live',
-]);
+function NavigationGroup({ rows }: { rows: SidebarNavEntry[][] }) {
+  const visible = rows.filter((row) => row.length);
+  if (!visible.length) return null;
+  return (
+    <div className={styles.navigationGroup}>
+      {visible.map((row) => (
+        <div className={styles.navigationPair} key={row[0]!.key}>
+          <NavigationItems entries={row} />
+        </div>
+      ))}
+    </div>
+  );
+}
 
 export function SidebarNavigationSheet({
+  daemonStatus,
   versionLabel,
   themeControl,
   entries,
@@ -174,22 +181,34 @@ export function SidebarNavigationSheet({
   healthStrips,
   collapseControl,
 }: SidebarRailProps & {
+  daemonStatus?: ReactNode;
   versionLabel?: string;
   themeControl?: SidebarFooterThemeControl | null;
 }) {
   const { t } = useI18n();
   const brand = useBrandName();
-  const work: SidebarNavEntry[] = [
-    {
-      key: 'home',
-      label: t('sidebar.home'),
-      icon: <HouseIcon size={18} />,
-      active: home.active,
-      onClick: home.onClick,
-    },
-    ...entries.filter((entry) => !integrations.has(entry.key)),
+  const remaining = new Map(entries.map((entry) => [entry.key, entry]));
+  remaining.set('home', {
+    key: 'home',
+    label: t('sidebar.home'),
+    icon: <HouseIcon size={18} />,
+    active: home.active,
+    onClick: home.onClick,
+  });
+  const take = (...keys: string[]) =>
+    keys.flatMap((key) => {
+      const entry = remaining.get(key);
+      remaining.delete(key);
+      return entry ? [entry] : [];
+    });
+  const work = [take('home', 'sessions'), take('goals', 'artifacts')];
+  const automation = [take('scheduledTasks', 'prWatches'), take('workflows')];
+  const tools = [
+    take('channels', 'channel-events'),
+    take('live', 'plugins'),
+    take('agents'),
   ];
-  const tools = entries.filter((entry) => integrations.has(entry.key));
+  for (const entry of remaining.values()) work.push([entry]);
   return (
     <>
       <Drawer open={moreOpen} onOpenChange={onMoreOpenChange} modal={false}>
@@ -234,40 +253,38 @@ export function SidebarNavigationSheet({
             aria-label={t('sidebar.navigation')}
           >
             {(overloadInRail || diskInRail) && healthStrips}
-            <div className={styles.navigationGroup}>
-              <NavigationItems entries={work} />
-            </div>
-            {tools.length > 0 && (
-              <div className={styles.navigationGroup}>
-                <NavigationItems entries={tools} />
-              </div>
-            )}
+            <NavigationGroup rows={work} />
+            <NavigationGroup rows={automation} />
+            <NavigationGroup rows={tools} />
             <div className={styles.navigationSystem}>
               {hasBaseMoreContent && moreContent}
-              {settingsVisible && (
-                <button
-                  type="button"
-                  className={styles.footerButton}
-                  aria-label={t('sidebar.settings')}
-                  aria-current={settingsActive ? 'page' : undefined}
-                  onClick={onSettingsClick}
-                >
-                  <span className={styles.navIcon}>
-                    <SettingsIcon size={18} />
-                  </span>
-                  <span className={styles.footerButtonLabel}>
-                    {t('sidebar.settings')}
-                  </span>
-                  {versionLabel && (
-                    <span
-                      className={styles.version}
-                      title={`${brand} ${versionLabel}`}
-                    >
-                      {versionLabel}
+              <div className={styles.navigationPair}>
+                {daemonStatus}
+                {settingsVisible && (
+                  <button
+                    type="button"
+                    className={styles.footerButton}
+                    aria-label={t('sidebar.settings')}
+                    aria-current={settingsActive ? 'page' : undefined}
+                    onClick={onSettingsClick}
+                  >
+                    <span className={styles.navIcon}>
+                      <SettingsIcon size={18} />
                     </span>
-                  )}
-                </button>
-              )}
+                    <span className={styles.footerButtonLabel}>
+                      {t('sidebar.settings')}
+                    </span>
+                    {versionLabel && (
+                      <span
+                        className={styles.version}
+                        title={`${brand} ${versionLabel}`}
+                      >
+                        {versionLabel}
+                      </span>
+                    )}
+                  </button>
+                )}
+              </div>
               {collapseControl}
             </div>
           </nav>
