@@ -44,7 +44,11 @@ const client = {
 
 const connection = {
   capabilities: {
+    v: 1 as const,
+    mode: 'http-bridge' as const,
     features: ['workspace_session_live_state'],
+    modelServices: [],
+    transports: ['rest-sse'],
   },
   sessionId: undefined,
   sessionContext: undefined,
