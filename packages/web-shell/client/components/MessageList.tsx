@@ -2698,6 +2698,15 @@ export function findCollapsedBackgroundRoundGroupId(
       return groupId;
     }
   }
+  // A records-only target (folded thought, parallel agent) has neither id
+  // nor call id in the hidden sets; the hidden rows' records still name it.
+  if (records?.length) {
+    for (const item of collapsedSummaries) {
+      if (hiddenRecordsMatch(item.backgroundRoundCollapse.hiddenMessageIdSet)) {
+        return item.backgroundRoundCollapse.groupId;
+      }
+    }
+  }
   return null;
 }
 
@@ -5840,6 +5849,18 @@ export const MessageList = memo(
         if (fullIndex < 0) return false;
         const turnId = findTurnIdForIndex(displayItems, fullIndex);
         if (!turnId) return false;
+        // Expanding the turn cannot reveal a row a collapsed background
+        // round still hides; reporting success would arm a stale pending
+        // scroll that yanks the viewport later.
+        const hiddenByRound = visibleItems.some(
+          (item) =>
+            item.type === 'background_round_collapse' &&
+            item.backgroundRoundCollapse.collapsed &&
+            (item.backgroundRoundCollapse.hiddenMessageIdSet.has(messageId) ||
+              (!!callId &&
+                item.backgroundRoundCollapse.hiddenToolCallIdSet.has(callId))),
+        );
+        if (hiddenByRound) return false;
         pendingScrollRef.current = target;
         setCollapseOverrides((prev) => {
           if (prev.get(turnId) === true) return prev;

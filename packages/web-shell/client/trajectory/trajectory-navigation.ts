@@ -6,7 +6,10 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import type { MessageListHandle } from '../components/MessageList';
-import { mergeCompactToolGroups } from '../components/messages/compactToolGroups';
+import {
+  mergeCompactToolGroups,
+  splitStandaloneToolGroups,
+} from '../components/messages/compactToolGroups';
 import type { DaemonMessage } from '../adapters/messageTypes';
 import {
   chatTarget,
@@ -102,7 +105,7 @@ export function useTrajectoryNavigation({
                 // removes from the display items; retry the summary carrying
                 // it before reporting a failure.
                 const folded = mergeCompactToolGroups(
-                  [...messages()],
+                  splitStandaloneToolGroups([...messages()]),
                   null,
                 ).find(
                   (message) =>

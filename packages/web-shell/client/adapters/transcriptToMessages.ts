@@ -1590,9 +1590,26 @@ function attachDeletionIdentity(
       // Per-call records let a folded group's links narrow to the exact
       // occurrence; the group-level union alone cannot disambiguate repeats.
       for (const tool of message.tools) {
+        // sourceBlockIds[0] can be the approval block that seeded the call;
+        // union every block of the tool's OWN call (sub-agent blocks carry a
+        // different toolCallId and must not leak into the parent's records).
+        const ownRecords = [
+          ...new Set(
+            (tool.sourceBlockIds ?? [])
+              .map((id) => byId.get(id))
+              .filter(
+                (block) =>
+                  (block?.kind === 'tool' || block?.kind === 'permission') &&
+                  block.toolCallId === tool.callId,
+              )
+              .flatMap((block) => block?.sourceRecordIds ?? []),
+          ),
+        ];
         const block = byId.get(tool.sourceBlockIds?.[0] ?? tool.callId);
-        if (block?.sourceRecordIds?.length)
-          tool.sourceRecordIds = [...block.sourceRecordIds];
+        const records = ownRecords.length
+          ? ownRecords
+          : (block?.sourceRecordIds ?? []);
+        if (records.length) tool.sourceRecordIds = [...records];
       }
     }
     for (const block of sources) {

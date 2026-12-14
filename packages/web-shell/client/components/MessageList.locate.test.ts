@@ -195,5 +195,15 @@ describe('findCollapsedBackgroundRoundGroupId', () => {
     expect(findCollapsedBackgroundRoundGroupId(items, 'g-2', 'call_1')).toBe(
       'group-b',
     );
+    // Records-only target: neither id nor call id sits in the hidden sets.
+    expect(
+      findCollapsedBackgroundRoundGroupId(
+        items,
+        'gone',
+        undefined,
+        ['rec-b'],
+        sources,
+      ),
+    ).toBe('group-b');
   });
 });

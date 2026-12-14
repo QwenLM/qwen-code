@@ -143,4 +143,45 @@ describe('trajectory locate reports the transcript answer', () => {
       ['rec-t'],
     );
   });
+
+  it('folds a thought beside a split standalone tool like the renderer does', async () => {
+    // The renderer splits standalone tools before folding; a retry on the
+    // unsplit list never folds a group carrying a completed ask_user_question
+    // and would report "no unique match" for a row that is on screen.
+    messageListScrollToMessage.mockImplementation(
+      (id: string) => id === summaryRunId('think-1'),
+    );
+    expect(
+      await locate(
+        [
+          {
+            id: 'think-1',
+            role: 'thinking',
+            content: 'plan',
+            sourceRecordIds: ['rec-t'],
+          },
+          {
+            id: 'tg-1',
+            role: 'tool_group',
+            sourceRecordIds: ['rec-1'],
+            tools: [
+              { callId: 'call-1', toolName: 'read_file', status: 'completed' },
+              {
+                callId: 'ask-1',
+                toolName: 'ask_user_question',
+                status: 'completed',
+              },
+            ],
+          },
+        ],
+        THOUGHT_ROW,
+      ),
+    ).toBe(true);
+    expect(messageListScrollToMessage).toHaveBeenCalledWith(
+      summaryRunId('think-1'),
+      undefined,
+      undefined,
+      ['rec-t'],
+    );
+  });
 });
