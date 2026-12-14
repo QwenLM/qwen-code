@@ -48,7 +48,3 @@ export function parseAsyncUserReply(text: string) {
     return undefined;
   }
 }
-
-export function displayUserText(text: string): string {
-  return parseAsyncUserReply(text)?.text ?? text;
-}

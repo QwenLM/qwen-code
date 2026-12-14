@@ -10822,6 +10822,9 @@ describe('sendPrompt idempotent admission auto-retry', () => {
       onPromptSettled,
       connection: {
         status: 'connected',
+        capabilities: {
+          features: ['session_async_user_questions'],
+        } as DaemonCapabilities,
         sessionId: 'sa-prompt',
         sessionContext: { kind: 'standalone' },
       },
@@ -10916,6 +10919,9 @@ describe('sendPrompt idempotent admission auto-retry', () => {
     });
     await expect(actions.submitPrompt('queued prompt')).resolves.toEqual({
       promptId: 'p-queued',
+    });
+    expect(submitPrompt.mock.calls.at(-1)?.[1]._meta).toMatchObject({
+      'qwen.asyncUserQuestions': true,
     });
     store.dispatch.mockClear();
     queued.resolve();

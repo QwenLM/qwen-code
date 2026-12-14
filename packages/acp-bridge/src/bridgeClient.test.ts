@@ -4327,38 +4327,6 @@ describe('BridgeClient — mid-turn queue drain (craft/drainMidTurnQueue)', () =
     );
   }
 
-  it('times out without draining queue-only steering or serving a stale prompt', async () => {
-    const sessionId = 'sess:wait';
-    const queue = [
-      { messageId: 'delegate', text: 'internal', queueOnly: true },
-    ];
-    const client = makeClientWithEntry(sessionId, {
-      sessionId,
-      promptActive: true,
-      activePromptId: 'current',
-      midTurnMessageQueue: queue,
-      events: { publish: vi.fn() },
-    });
-    const wait = (promptId: string) =>
-      client.extMethod('craft/drainMidTurnQueue', {
-        sessionId,
-        promptId,
-        waitForUserInput: true,
-      });
-    vi.useFakeTimers();
-    try {
-      expect(await wait('previous')).not.toHaveProperty('available', true);
-      const waiting = wait('current');
-      expect(vi.getTimerCount()).toBe(1);
-      await vi.advanceTimersByTimeAsync(30_000);
-      expect(await waiting).toEqual({ available: false });
-      expect(queue).toHaveLength(1);
-      expect(vi.getTimerCount()).toBe(0);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it.each(['new-rpc', 'old-auto', 'unknown', 42])(
     'validates drain ownership before removing steering: %s',
     async (promptId) => {

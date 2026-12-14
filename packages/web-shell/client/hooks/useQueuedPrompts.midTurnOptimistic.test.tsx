@@ -9,7 +9,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonStreamingState } from '@qwen-code/web-shell/daemon-react-sdk';
-import { formatAsyncUserReply } from '../utils/asyncUserReply';
+import { formatAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import {
   useQueuedPrompts,
   type UseQueuedPromptsResult,

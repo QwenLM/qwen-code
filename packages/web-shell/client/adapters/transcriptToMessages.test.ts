@@ -14,7 +14,7 @@ import type {
   DaemonUserShellTranscriptBlock,
 } from '@qwen-code/sdk/daemon';
 import { extractTodosFromToolCall } from '../utils/todos.js';
-import { formatAsyncUserReply } from '../utils/asyncUserReply.js';
+import { formatAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import { groupParallelAgents } from './parallelAgentGrouping.js';
 import {
   assistantBlockRendersAsSystemNotice,
@@ -1351,7 +1351,7 @@ describe('transcriptBlocksToDaemonMessages', () => {
     ]);
   });
 
-  it('displays answers without the transport wrapper on live, replayed and idle turns', () => {
+  it('unwraps live and replayed answers but preserves unpaired user text', () => {
     const source = 'mid_turn_message_injected';
     const text = formatAsyncUserReply('question-1', {
       0: 'North, West',
@@ -1367,14 +1367,14 @@ describe('transcriptBlocksToDaemonMessages', () => {
         data: { items: [{ content: [{ type: 'text', text }] }] },
       }),
       textBlock('replay', 'user', text, 2, false, { meta: { source } }),
-      textBlock('idle', 'user', text, 3),
+      textBlock('pasted', 'user', text, 3),
       textBlock('ordinary', 'user', invalid, 4),
     ]);
     expect(messages).toMatchObject([
       { role: 'system', content, source },
       { role: 'system', content, source },
       { role: 'system', content, source },
-      { role: 'user', content },
+      { role: 'user', content: text },
       { role: 'user', content: invalid },
     ]);
   });

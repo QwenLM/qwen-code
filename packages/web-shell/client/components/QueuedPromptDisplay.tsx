@@ -15,7 +15,7 @@ import queueIconUrl from '../assets/icons/queue.svg';
 import sendNowIconUrl from '../assets/icons/send-now.svg';
 import type { getTranslator } from '../i18n';
 import { isCommandPrompt } from '../utils/localCommandQueue';
-import { parseAsyncUserReply } from '../utils/asyncUserReply';
+import { parseAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import {
   useWebShellCustomization,
   type UserMessageContentParser,

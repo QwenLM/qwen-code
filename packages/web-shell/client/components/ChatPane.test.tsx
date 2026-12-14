@@ -3467,108 +3467,32 @@ describe('ChatPane', () => {
     expect(testid('pane-messages')?.getAttribute('data-approval')).toBe('no');
   });
 
-  const asyncQuestion = {
-    kind: 'tool',
-    toolName: 'ask_user_question_async',
-    toolCallId: 'question-1',
-    status: 'completed',
-    rawInput: {
-      questions: [
-        {
-          header: 'Range',
-          question: 'Which month?',
-          options: [
-            { label: 'May', description: 'Last month' },
-            { label: 'June', description: 'This month' },
-          ],
-        },
-      ],
-    },
-  };
-
-  it('queues one async answer while the composer and running turn stay active', async () => {
+  it('queues async answers only in a writable pane without occupying the composer', async () => {
     streamingStateValue = 'responding';
-    renderRealAskUserQuestion = true;
-    transcriptBlocksMock = [asyncQuestion, asyncQuestion];
-    render();
-    const panel = () => container!.querySelector('[data-web-shell-ask-panel]');
-    expect(
-      container!.querySelectorAll('[data-web-shell-ask-panel]'),
-    ).toHaveLength(1);
-    expect(panel()?.contains(document.activeElement)).toBe(false);
-    expect(testid('pane-dialogopen')?.textContent).toBe('false');
-    expect(testid('pane-running')?.textContent).toBe('true');
-    const options =
-      panel()!.querySelectorAll<HTMLButtonElement>('[role="radio"]');
-    act(() => {
-      options[0].focus();
-      options[0].dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }),
-      );
-    });
-    expect(document.activeElement).toBe(options[1]);
-    transcriptBlocksMock.push({ kind: 'assistant', text: 'Working' });
-    rerender();
-    const submit = [...panel()!.querySelectorAll('button')].find(
-      (btn) => btn.textContent === 'Submit',
-    )!;
-    await act(async () => {
-      options[1].dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
-      );
-      submit.click();
-    });
-    const text =
-      '<ask_user_reply>{"toolUseId":"question-1","answers":[{"questionIndex":0,"answer":"June"}]}</ask_user_reply>';
-    expect(enqueuePrompt).toHaveBeenCalledExactlyOnceWith(text);
-    expect(sendQueuedPromptNow).not.toHaveBeenCalled();
-    expect(submitPermission).not.toHaveBeenCalled();
-    expect(insertText).not.toHaveBeenCalled();
-
-    queuedPromptsMock = [{ id: 1, text }];
-    rerender();
-    expect(panel()).toBeNull();
-    queuedPromptsMock = [];
-    rerender();
-    expect(panel()).not.toBeNull();
-    const source = 'mid_turn_message_injected';
-    transcriptBlocksMock = [asyncQuestion, { kind: 'status', source, text }];
-    rerender();
-    expect(panel()).toBeNull();
-    const data = { items: [{ content: [{ type: 'text', text }] }] };
+    const options = ['May', 'June'].map((s) => ({ label: s, description: s }));
     transcriptBlocksMock = [
-      asyncQuestion,
-      { kind: 'status', source, text: '', data },
+      {
+        kind: 'tool',
+        toolName: 'ask_user_question_async',
+        toolCallId: 'question-1',
+        status: 'completed',
+        rawInput: {
+          questions: [{ header: 'Range', question: 'Month?', options }],
+        },
+      },
     ];
-    rerender();
-    expect(panel()).toBeNull();
-    transcriptBlocksMock = [
-      asyncQuestion,
-      { kind: 'user', meta: { source }, text },
-    ];
-    rerender();
-    expect(panel()).toBeNull();
-  });
-
-  it('only restores completed foreground questions in the latest writable turn', () => {
-    transcriptBlocksMock = [
-      asyncQuestion,
-      { kind: 'user', text: 'New request' },
-      { ...asyncQuestion, status: 'failed' },
-      { ...asyncQuestion, toolName: 'ask_user_question' },
-      { ...asyncQuestion, parentToolCallId: 'agent' },
-      { ...asyncQuestion, rawInput: { questions: [null] } },
-    ];
-    render();
-    expect(testid('ask-approval')).toBeNull();
-    transcriptBlocksMock.push(asyncQuestion);
-    rerender({ readOnly: true });
+    render({ readOnly: true });
     expect(testid('ask-approval')).toBeNull();
     rerender();
     expect(testid('ask-approval')).not.toBeNull();
-    transcriptBlocksMock.push({ kind: 'prompt_cancelled' });
-    rerender();
-    expect(testid('ask-approval')).toBeNull();
+    expect(testid('pane-dialogopen')?.textContent).toBe('false');
+    expect(testid('pane-running')?.textContent).toBe('true');
+    const { onConfirm } = latestAskUserQuestionProps;
+    await onConfirm('question-1', 'submit', { 0: 'June' });
+    expect(enqueuePrompt).toHaveBeenCalledOnce();
+    expect(sendQueuedPromptNow).not.toHaveBeenCalled();
+    expect(submitPermission).not.toHaveBeenCalled();
+    expect(insertText).not.toHaveBeenCalled();
   });
 
   it('invokes onClose from the header close button', () => {

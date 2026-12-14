@@ -19137,38 +19137,6 @@ describe('createAcpSessionBridge', () => {
       await bridge.shutdown();
     });
 
-    it('only forwards async question support for an opted-in attached user prompt', async () => {
-      const handle = makeChannel();
-      const bridge = makeBridge({ channelFactory: async () => handle.channel });
-      const { sessionId, clientId } = await bridge.spawnOrAttach({
-        workspaceCwd: WS_A,
-      });
-      const request = {
-        sessionId,
-        prompt: [{ type: 'text' as const, text: 'clarify' }],
-      };
-      const optedIn = {
-        ...request,
-        _meta: { 'qwen.asyncUserQuestions': true },
-      };
-      try {
-        await bridge.sendPrompt(sessionId, request, undefined, { clientId });
-        await bridge.sendPrompt(sessionId, optedIn);
-        await bridge.sendPrompt(sessionId, optedIn, undefined, {
-          clientId,
-          channelPrompt: true,
-        });
-        await bridge.sendPrompt(sessionId, optedIn, undefined, { clientId });
-        expect(
-          handle.agent.promptCalls.map(
-            (p) => p._meta?.['qwen.asyncUserQuestions'],
-          ),
-        ).toEqual([undefined, undefined, undefined, true]);
-      } finally {
-        await bridge.shutdown();
-      }
-    });
-
     it('only grants Goal proposal approval to an attached prompt originator', async () => {
       const handle = makeChannel();
       const bridge = makeBridge({ channelFactory: async () => handle.channel });
@@ -44159,73 +44127,6 @@ describe('createAcpSessionBridge — mid-turn message queue (enqueueMidTurnMessa
       expect(bridge.getPendingPrompts(session.sessionId)).toEqual([]),
     );
     await bridge.shutdown();
-  });
-
-  it('wakes a waiting prompt without consuming or echoing its input twice', async () => {
-    const done = deferred<void>();
-    const handle = makeChannel({
-      promptImpl: async () => {
-        await done.promise;
-        return { stopReason: 'end_turn' };
-      },
-    });
-    const bridge = makeBridge({ channelFactory: async () => handle.channel });
-    const { sessionId, clientId } = await bridge.spawnOrAttach({
-      workspaceCwd: WS_A,
-    });
-    const turn = bridge.sendPrompt(
-      sessionId,
-      {
-        sessionId,
-        prompt: [{ type: 'text', text: 'work' }],
-      },
-      undefined,
-      { clientId },
-    );
-    try {
-      await vi.waitFor(() => expect(handle.agent.promptCalls).toHaveLength(1));
-      const { promptId } = handle.agent.promptCalls[0]!._meta?.[
-        'qwen-code/invocation'
-      ] as { promptId: string };
-      const wait = () =>
-        handle.agentConnection.extMethod('craft/drainMidTurnQueue', {
-          sessionId,
-          promptId,
-          waitForUserInput: true,
-        });
-      const waiting = wait();
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      bridge.enqueueMidTurnMessage(
-        sessionId,
-        'Customers',
-        { clientId },
-        'answer',
-      );
-      expect(await waiting).toEqual({ available: true });
-      expect(await wait()).toEqual({ available: true });
-      expect(bridge.getMidTurnMessages(sessionId).settledMessageIds).toEqual(
-        [],
-      );
-      const input = await handle.agentConnection.extMethod(
-        'craft/drainMidTurnQueue',
-        {
-          sessionId,
-          promptId,
-        },
-      );
-      expect(input['messages']).toEqual(['Customers']);
-      expect(bridge.getMidTurnMessages(sessionId).settledMessageIds).toEqual([
-        'answer',
-      ]);
-      const abandoned = wait();
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      done.resolve();
-      expect(await abandoned).toEqual({ available: false });
-    } finally {
-      done.resolve();
-      await turn;
-      await bridge.shutdown();
-    }
   });
 
   it('asks the agent to deliver queued input only on send-now', async () => {

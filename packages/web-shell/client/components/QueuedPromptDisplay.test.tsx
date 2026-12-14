@@ -8,7 +8,7 @@ import {
   type UserMessageContentParser,
 } from '../customization';
 import { getTranslator } from '../i18n';
-import { formatAsyncUserReply } from '../utils/asyncUserReply';
+import { formatAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import { QueuedPromptDisplay, type QueuedPrompt } from './QueuedPromptDisplay';
 
 (

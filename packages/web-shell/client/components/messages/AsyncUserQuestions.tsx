@@ -15,7 +15,7 @@ import { useI18n } from '../../i18n';
 import {
   formatAsyncUserReply,
   parseAsyncUserReply,
-} from '../../utils/asyncUserReply';
+} from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import type { QueuedPrompt } from '../QueuedPromptDisplay';
 import { AskUserQuestion } from './AskUserQuestion';
 

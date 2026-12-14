@@ -44,7 +44,7 @@ import {
   resolveToolCallName,
 } from './toolClassification.js';
 import { parseTodoItemsFromEntries } from '../utils/todos.js';
-import { displayUserText } from '../utils/asyncUserReply.js';
+import { parseAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import {
   parseContextCompressionMeta,
   type ContextCompressionMeta,
@@ -626,6 +626,15 @@ export function transcriptBlocksToDaemonMessages(
     ),
   );
   const completedTaskIds = new Set<string>();
+  const pendingQuestions = new Set<string>();
+  const displayUserText = (text: string, injected = false) => {
+    const reply = parseAsyncUserReply(text);
+    if (!reply) return text;
+    // A mid-turn echo may be loaded without its question. An ordinary
+    // prompt can also be pasted protocol text, so require a pending call.
+    const matched = pendingQuestions.delete(reply.toolUseId);
+    return matched || injected ? reply.text : text;
+  };
 
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i];
@@ -808,7 +817,7 @@ export function transcriptBlocksToDaemonMessages(
           messages.push({
             id: block.id,
             role: 'system',
-            content: displayUserText(textBlock.text),
+            content: displayUserText(textBlock.text, true),
             variant: 'info',
             source,
             timestamp: blockTime,
@@ -848,6 +857,7 @@ export function transcriptBlocksToDaemonMessages(
         }
         if (files && files.length > 0) msg.files = files;
         messages.push(msg);
+        if (!agentMessage && !backgroundTurn) pendingQuestions.clear();
         break;
       }
 
@@ -1171,6 +1181,14 @@ export function transcriptBlocksToDaemonMessages(
 
       case 'tool': {
         const toolBlock = block as DaemonToolTranscriptBlock;
+        if (
+          toolBlock.toolName === 'ask_user_question_async' &&
+          toolBlock.status === 'completed' &&
+          !backgroundTurn &&
+          !toolBlock.parentToolCallId
+        ) {
+          pendingQuestions.add(toolBlock.toolCallId);
+        }
         const projectedToolCall = daemonToolBlockToToolCall(
           toolBlock,
           safeToolProjection,
@@ -1419,7 +1437,7 @@ export function transcriptBlocksToDaemonMessages(
           messages.push({
             id: block.id,
             role: 'system',
-            content: displayUserText(getMidTurnInjectedText(statusBlock)),
+            content: displayUserText(getMidTurnInjectedText(statusBlock), true),
             variant: 'info',
             timestamp: blockTime,
             source: statusBlock.source,
@@ -1496,6 +1514,7 @@ export function transcriptBlocksToDaemonMessages(
       }
 
       case 'prompt_cancelled':
+        pendingQuestions.clear();
         messages.push({
           id: block.id,
           role: 'system',
