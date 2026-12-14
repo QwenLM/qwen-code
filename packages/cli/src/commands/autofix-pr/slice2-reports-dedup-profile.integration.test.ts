@@ -629,5 +629,76 @@ describe.skipIf(process.platform === 'win32')(
         }),
       ]);
     });
+
+    it('degrades cleanly on older GHES hosts rejecting comment updatedAt in gate and reply queries', async () => {
+      await cli('prepare', '7', '--repo', 'o/r', '--host', 'ghe.example.com');
+      updateWorld((w) => {
+        w['unsupportedFields'] = ['updatedAt'];
+        w['comments'] = [
+          {
+            id: 'IC_verify',
+            databaseId: 102,
+            author: 'qwen-code-bot[bot]',
+            authorType: 'Bot',
+            authorAssociation: 'NONE',
+            body: '<!-- qwen-triage:verify -->\n<!-- qwen-triage:verify-substantive -->\n<!-- qwen-triage:verify-verdict=failed:findings -->\n\n## Findings\n- FAIL: legacy schema report',
+            updatedAt: '2026-12-15T01:05:00Z',
+          },
+        ];
+        (w['pr'] as Record<string, unknown>)['updatedAt'] =
+          '2026-12-15T01:05:00Z';
+      });
+
+      const wake = await cli(
+        'snapshot',
+        '7',
+        '--gate',
+        '--repo',
+        'o/r',
+        '--host',
+        'ghe.example.com',
+      );
+      expect(wake).toHaveLength(1);
+      expect(wake[0]).toMatchObject({
+        action: 'fix',
+        events: [
+          expect.objectContaining({
+            type: 'issue_comment',
+            id: 'IC_verify',
+            trust: 'bot',
+          }),
+        ],
+      });
+      expect(
+        await cli(
+          'snapshot',
+          '7',
+          '--gate',
+          '--repo',
+          'o/r',
+          '--host',
+          'ghe.example.com',
+        ),
+      ).toEqual([]);
+
+      const plan = join(dir, 'plan-legacy.json');
+      writeFileSync(plan, JSON.stringify({ handled: ['IC_verify'] }));
+      const replied = await cli('reply', '7', plan, '--no-post');
+      expect(replied[0]).toMatchObject({ handledCommentIds: 1 });
+      const state = readState(autofixPrPaths(clone, 7).statePath)!;
+      expect(state.handledCommentIds).toEqual(['IC_verify']);
+      expect(state.commentRevisions?.['IC_verify']).toMatch(/^:[0-9a-f]{16}$/);
+      expect(
+        await cli(
+          'snapshot',
+          '7',
+          '--gate',
+          '--repo',
+          'o/r',
+          '--host',
+          'ghe.example.com',
+        ),
+      ).toEqual([]);
+    });
   },
 );
