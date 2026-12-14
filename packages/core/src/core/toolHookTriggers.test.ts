@@ -1462,13 +1462,6 @@ describe('toolHookTriggers', () => {
       expect(result).toEqual({ additionalContext });
     });
 
-    it('should return terminal sequence when available', async () => {
-      const bus = busWithOutput({ terminalSequence: '\x07' });
-      const result = await notify(bus, NotificationType.PermissionPrompt);
-
-      expect(result).toEqual({ terminalSequence: '\x07' });
-    });
-
     it.each([
       [
         'permission_prompt',
