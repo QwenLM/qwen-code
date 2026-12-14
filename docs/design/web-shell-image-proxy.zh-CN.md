@@ -18,7 +18,8 @@ Web Shell HTML 带 `Content-Security-Policy: img-src 'self' data: blob:`
   策略（未配置 token 的回环监听本地信任，与所有 API 路由一致）。防护：仅 http/https 且端口
   80/443；URL 不带凭据；每个解析地址与每个重定向跳（≤3）必须为公网，且校验通过的
   地址经 undici `Agent` connect lookup 固定到上游 socket（每个校验跳一个 pinned
-  dispatcher），使校验与 connect 共用同一次 DNS 解析
+  dispatcher），使校验与 connect 共用同一次 DNS 解析；多地址（`options.all`）分支
+  产出全部已校验记录，保留 happy-eyeballs 回退且不放宽 pinned 主机
   （复用 core `ssrfGuard.isBlockedAddress`、`extractMappedIPv4`、`expandIPv6Groups`，
   并补充回环与保留 IPv4 段 `192.0.0.0/24`（含 Oracle Cloud 元数据 `192.0.0.192`、
   NAT64 发现 `192.0.0.170`）、`192.0.2.0/24`、`192.88.99.0/24`（6to4 中继任播）、
@@ -44,9 +45,10 @@ Web Shell HTML 带 `Content-Security-Policy: img-src 'self' data: blob:`
   转写组件、`document`/导出模式以及同源/data/本地图均不变。代理失败仍回退现有 alt
   占位。
 - Managed 网关：`managed-web-serve.ts` 在其强制 `bearerAuth` 之后挂载同一懒路由，
-  Managed Web Shell 的交互转写经网关中继而非打死 404。普通 `<img>` 加载无法携带
-  bearer，故配置 token 的面（daemon token 模式与 Managed 网关）远程图仍回退 alt
-  占位块；挂载服务于带鉴权客户端并保持面的一致。
+  带鉴权客户端可直达 `/image-proxy` 而非打死 404。普通 `<img>` 加载无法携带 bearer，
+  且网关强制 token，故 Managed Web Shell 转写里的远程图（与 daemon token 模式等
+  所有配置 token 的面一样）仍回退 alt 占位块；挂载让路由对带鉴权调用方可用并与
+  daemon 保持一致。
 - 复制保真：渲染的 `<img>` 带 `data-markdown-image-src`（原始 URL）；
   turndown `image` 规则优先读它，选区复制重建原始引用而非中继 URL。该规则
   镜像 turndown 内置的 escaping/归一化（alt 元字符、目的地空格/括号、引号
@@ -58,8 +60,9 @@ Web Shell HTML 带 `Content-Security-Policy: img-src 'self' data: blob:`
 
 进程级路由，无工作区/会话选择器。远程 daemon 模式下中继跑在提供 shell 的
 daemon 上。开发服务器若无该路由则代理 404，回退占位。不新增设置。地址校验只解析
-一次 DNS，并经 undici connect lookup 把校验地址固定到上游 socket（每个校验跳一个
-pinned dispatcher），故 rebinding 解析器无法校验时答公网、connect 时答私网。
+一次 DNS，并经 undici connect lookup 把每个校验地址固定到上游 socket（每个校验跳
+一个 pinned dispatcher；多地址分支产出全部已校验记录以保留 happy-eyeballs 回退），
+故 rebinding 解析器无法校验时答公网、connect 时答私网。
 drive-by 面在于默认无 token 的回环模式：任意网页可嵌
 `<img src="http://127.0.0.1:<port>/image-proxy?url=…">`，图片加载不带 `Origin`，
 origin 墙不适用。拒绝跨站 `Sec-Fetch-Site` 以在发送 fetch metadata 的浏览器上
@@ -89,7 +92,8 @@ site-local、文档段 IPv6 在默认端口与重定向跳被拒绝，公网 IPv
 背压空闲超时唤醒与慢但持续推进跨过 `timeoutMs` 完整下发；跨站拒绝/同源放行；
 `interactive` 改写、`readonly` 不改写、无 authority 的 `https:foo` 不代理，以及
 复制保真与 escaping。Pinned connect：`createPinnedLookup` 只产出校验地址、对其余
-主机名以 `ENOTFOUND` 拒绝；带 pinned lookup 的真实 undici `Agent` 能对系统 DNS
+主机名以 `ENOTFOUND` 拒绝，多地址分支产出全部已校验记录；重定向跳 re-pin 到自身
+校验地址并拒绝上一跳主机名；带 pinned lookup 的真实 undici `Agent` 能对系统 DNS
 无法解析的主机名连通本地服务器；abort 请求 signal 会终止 pinned 上游拉取；
 每个校验跳获得新鲜 dispatcher。Managed 网关：路由位于 `bearerAuth` 与 catch-all
 404 之间（无鉴权/错 bearer 401，浏览器 token 下私网 400、跨站 403，控制面零触达）。

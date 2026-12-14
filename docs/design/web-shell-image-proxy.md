@@ -21,10 +21,12 @@ bytes, which the existing CSP already permits. No CSP change.
   configured token is locally trusted, exactly like every other API route).
   Guards: http/https
   on port 80/443 only; no URL credentials; every resolved address and every
-  redirect hop (≤3) must be public, and the validated address is pinned to the
-  upstream socket through an undici `Agent` connect lookup (one pinned
+  redirect hop (≤3) must be public, and the validated addresses are pinned to
+  the upstream socket through an undici `Agent` connect lookup (one pinned
   dispatcher per validated hop) so validation and connect share a single DNS
-  resolution (delegates core `ssrfGuard.isBlockedAddress`,
+  resolution; the multi-address (`options.all`) branch yields the full validated
+  set so happy-eyeballs fallback survives without widening the pinned host
+  (delegates core `ssrfGuard.isBlockedAddress`,
   `extractMappedIPv4`, and `expandIPv6Groups`, adding loopback and reserved
   IPv4 ranges `192.0.0.0/24` (Oracle Cloud metadata `192.0.0.192`, NAT64
   discovery `192.0.0.170`), `192.0.2.0/24`, `192.88.99.0/24` (6to4 relay
@@ -57,11 +59,12 @@ bytes, which the existing CSP already permits. No CSP change.
   `document`/export mode, and same-origin/data/local images are untouched. On
   proxy failure the existing alt chip remains.
 - Managed gateway: `managed-web-serve.ts` mounts the same lazy route after its
-  mandatory `bearerAuth`, so the Managed Web Shell's interactive transcript
-  relays through the gateway instead of hitting a dead 404. Plain `<img>` loads
-  cannot carry a bearer, so token-configured surfaces (daemon token mode and
-  the Managed gateway) still fall back to the alt chip for remote images; the
-  mount serves authenticated clients and keeps the surface consistent.
+  mandatory `bearerAuth`, so authenticated clients reach `/image-proxy` instead
+  of a dead 404. Plain `<img>` loads cannot carry a bearer, and the gateway
+  mandates a token, so the Managed Web Shell transcript's remote images (like
+  every token-configured surface, including daemon token mode) still fall back
+  to the alt chip; the mount keeps the route available and consistent with the
+  daemon for authenticated callers.
 - Copy fidelity: the rendered `<img>` carries `data-markdown-image-src` (the
   original URL); the turndown `image` rule prefers it, so selection copy
   rebuilds the original reference, not the relay URL. The rule mirrors
@@ -76,11 +79,13 @@ bytes, which the existing CSP already permits. No CSP change.
 Process-global route; no workspace/session selector. In remote-daemon mode the
 relay runs on the daemon serving the shell. Under a dev server without the
 route the proxy 404s and the chip fallback applies. No new setting. The address
-check resolves DNS once and pins the validated address to the upstream socket
-through an undici connect lookup (one pinned dispatcher per validated hop), so
-a rebinding resolver cannot answer public at check time and private at connect
-time. The drive-by surface is the default token-less loopback mode: any web page
-can embed `<img src="http://127.0.0.1:<port>/image-proxy?url=…">`, and image loads
+check resolves DNS once and pins every validated address to the upstream socket
+through an undici connect lookup (one pinned dispatcher per validated hop; the
+multi-address branch yields the full validated set for happy-eyeballs
+fallback), so a rebinding resolver cannot answer public at check time and
+private at connect time. The drive-by surface is the default token-less
+loopback mode: any web page can embed
+`<img src="http://127.0.0.1:<port>/image-proxy?url=…">`, and image loads
 carry no `Origin`, so the origin wall does not apply. Cross-site `Sec-Fetch-Site`
 is refused to close that surface on browsers that send fetch metadata; legacy
 browsers without the header remain exposed to a blind-GET / reachability oracle
@@ -119,7 +124,9 @@ hosts); TCP socket backpressure, drain-wait idle timeout, and slow-but-progressi
 delivery past `timeoutMs`; cross-site refused / same-origin allowed;
 `interactive` rewrite, `readonly` untouched, scheme-only `https:foo` untouched,
 plus copy fidelity and escaping. Pinned connect: `createPinnedLookup` yields
-only the validated address and refuses other hostnames with `ENOTFOUND`; a real
+only validated addresses and refuses other hostnames with `ENOTFOUND`, returning
+the full validated set in the multi-address branch; a redirect hop re-pins to
+its own validated address and refuses the previous hop's hostname; a real
 undici `Agent` with the pinned lookup reaches a local server for a hostname
 system DNS cannot resolve; aborting the request signal tears down the pinned
 upstream pull; each validated hop receives a fresh dispatcher. Managed gateway:

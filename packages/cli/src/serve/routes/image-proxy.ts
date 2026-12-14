@@ -139,8 +139,7 @@ function redactUrlForLog(raw: string): string {
 
 export interface PinnedTarget {
   hostname: string;
-  address: string;
-  family: number;
+  addresses: Array<{ address: string; family: number }>;
 }
 
 async function assertPublicTarget(
@@ -158,24 +157,21 @@ async function assertPublicTarget(
   const kind = isIP(host);
   if (kind) {
     if (isPrivateAddress(host)) throw new Error('private address');
-    return { hostname: host, address: host, family: kind };
+    return { hostname: host, addresses: [{ address: host, family: kind }] };
   }
   const records = await lookupWithSignal(host, signal);
   if (records.length === 0) throw new Error('unresolvable host');
   for (const { address } of records) {
     if (isPrivateAddress(address)) throw new Error('private address');
   }
-  const selected = records[0]!;
-  return {
-    hostname: host,
-    address: selected.address,
-    family: selected.family,
-  };
+  return { hostname: host, addresses: records };
 }
 
 // Mirrors packages/network-policy's resolveNetworkTarget pinned lookup: the
-// connect-time lookup only ever yields the validated address, so a second DNS
-// answer (a TTL-0 rebinding responder) cannot steer the socket elsewhere.
+// connect-time lookup only ever yields addresses validated for this hop, so a
+// second DNS answer (a TTL-0 rebinding responder) cannot steer the socket
+// elsewhere. The `options.all` branch yields the full validated set so
+// happy-eyeballs fallback to a later reachable answer still works.
 export function createPinnedLookup(pin: PinnedTarget): LookupFunction {
   return (requestedHostname, options, callback) => {
     if (requestedHostname.replace(/^\[|\]$/g, '') !== pin.hostname) {
@@ -189,9 +185,10 @@ export function createPinnedLookup(pin: PinnedTarget): LookupFunction {
       return;
     }
     if (options.all) {
-      callback(null, [{ address: pin.address, family: pin.family }]);
+      callback(null, pin.addresses);
     } else {
-      callback(null, pin.address, pin.family);
+      const selected = pin.addresses[0]!;
+      callback(null, selected.address, selected.family);
     }
   };
 }

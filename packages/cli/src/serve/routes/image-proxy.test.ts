@@ -27,9 +27,58 @@ vi.mock('node:dns/promises', () => ({
       await new Promise((resolve) => setTimeout(resolve, 1200));
       return [{ address: '93.184.216.34', family: 4 }];
     }
+    if (host === 'hop-two.example') {
+      return [{ address: '93.184.216.35', family: 4 }];
+    }
+    if (host === 'multi.example') {
+      return [
+        { address: '93.184.216.34', family: 4 },
+        { address: '93.184.216.35', family: 4 },
+      ];
+    }
     return [{ address: '93.184.216.34', family: 4 }];
   }),
 }));
+
+type PinnedLookup = (
+  hostname: string,
+  options: { all?: boolean },
+  callback: (
+    error: NodeJS.ErrnoException | null,
+    address: string | Array<{ address: string; family: number }>,
+    family?: number,
+  ) => void,
+) => void;
+
+const pinnedLookups = vi.hoisted(() => [] as PinnedLookup[]);
+
+vi.mock('undici', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('undici')>();
+  class CapturingAgent extends actual.Agent {
+    constructor(options?: ConstructorParameters<typeof actual.Agent>[0]) {
+      super(options);
+      const lookup = (options as { connect?: { lookup?: unknown } } | undefined)
+        ?.connect?.lookup;
+      if (typeof lookup === 'function') {
+        pinnedLookups.push(lookup as PinnedLookup);
+      }
+    }
+  }
+  return { ...actual, Agent: CapturingAgent };
+});
+
+function lookupAll(
+  lookup: PinnedLookup,
+  hostname: string,
+): Promise<Array<{ address: string; family: number }>> {
+  return new Promise((resolve, reject) =>
+    lookup(hostname, { all: true }, (error, addresses) =>
+      error
+        ? reject(error)
+        : resolve(addresses as Array<{ address: string; family: number }>),
+    ),
+  );
+}
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -41,6 +90,7 @@ let server: Server;
 let base: string;
 
 beforeEach(async () => {
+  pinnedLookups.length = 0;
   const app = express();
   registerImageProxyRoutes(app, { maxBytes: 64, timeoutMs: 2000 });
   server = createServer(app);
@@ -606,13 +656,13 @@ describe('GET /image-proxy', () => {
     expect(same.status).toBe(200);
   });
 
-  it('pins a fresh undici dispatcher per validated hop', async () => {
+  it('re-pins the redirect hop to its own validated address', async () => {
     const spy = vi
       .spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(
         new Response(null, {
           status: 302,
-          headers: { location: 'https://example.com/final.png' },
+          headers: { location: 'https://hop-two.example/final.png' },
         }),
       )
       .mockResolvedValueOnce(
@@ -621,7 +671,7 @@ describe('GET /image-proxy', () => {
           headers: { 'content-type': 'image/png' },
         }),
       );
-    expect((await get('https://example.com/start.png')).status).toBe(200);
+    expect((await get('https://hop-one.example/start.png')).status).toBe(200);
     expect(spy).toHaveBeenCalledTimes(2);
     const first = spy.mock.calls[0]![1] as RequestInit & {
       dispatcher?: unknown;
@@ -631,17 +681,43 @@ describe('GET /image-proxy', () => {
     };
     expect(first.dispatcher).toBeInstanceOf(Agent);
     expect(second.dispatcher).toBeInstanceOf(Agent);
-    // Each hop re-validates and re-pins; a shared dispatcher would keep the
-    // first hop's address for later hops.
     expect(first.dispatcher).not.toBe(second.dispatcher);
+    // Each hop re-validates and re-pins: hop two's lookup must yield hop
+    // two's validated address and refuse hop one's hostname. Dropping the
+    // redirect re-pin would leave hop one's pin in place (ENOTFOUND here).
+    expect(pinnedLookups).toHaveLength(2);
+    const [hopOne, hopTwo] = pinnedLookups as [PinnedLookup, PinnedLookup];
+    expect(await lookupAll(hopOne, 'hop-one.example')).toEqual([
+      { address: '93.184.216.34', family: 4 },
+    ]);
+    expect(await lookupAll(hopTwo, 'hop-two.example')).toEqual([
+      { address: '93.184.216.35', family: 4 },
+    ]);
+    await expect(lookupAll(hopTwo, 'hop-one.example')).rejects.toMatchObject({
+      code: 'ENOTFOUND',
+    });
+  });
+
+  it('yields every validated address for a multi-address target', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(PNG, {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      }),
+    );
+    expect((await get('https://multi.example/a.png')).status).toBe(200);
+    expect(pinnedLookups).toHaveLength(1);
+    expect(await lookupAll(pinnedLookups[0]!, 'multi.example')).toEqual([
+      { address: '93.184.216.34', family: 4 },
+      { address: '93.184.216.35', family: 4 },
+    ]);
   });
 });
 
 describe('createPinnedLookup', () => {
   const pin = {
     hostname: 'rebind.example',
-    address: '93.184.216.34',
-    family: 4,
+    addresses: [{ address: '93.184.216.34', family: 4 }],
   };
 
   it('yields only the validated address for the validated hostname', async () => {
@@ -654,16 +730,33 @@ describe('createPinnedLookup', () => {
             : resolve({ address: address as string, family: family as number }),
         ),
     );
-    expect(one).toEqual({ address: pin.address, family: 4 });
-    const all = await new Promise<Array<{ address: string; family: number }>>(
+    expect(one).toEqual({ address: '93.184.216.34', family: 4 });
+    expect(
+      await lookupAll(lookupFn as unknown as PinnedLookup, pin.hostname),
+    ).toEqual([{ address: '93.184.216.34', family: 4 }]);
+  });
+
+  it('yields the full validated set in the multi-address branch', async () => {
+    const lookupFn = createPinnedLookup({
+      hostname: 'multi.example',
+      addresses: [
+        { address: '93.184.216.34', family: 4 },
+        { address: '93.184.216.35', family: 4 },
+      ],
+    }) as unknown as PinnedLookup;
+    expect(await lookupAll(lookupFn, 'multi.example')).toEqual([
+      { address: '93.184.216.34', family: 4 },
+      { address: '93.184.216.35', family: 4 },
+    ]);
+    const first = await new Promise<{ address: string; family: number }>(
       (resolve, reject) =>
-        lookupFn(pin.hostname, { all: true }, (error, addresses) =>
+        lookupFn('multi.example', {}, (error, address, family) =>
           error
             ? reject(error)
-            : resolve(addresses as Array<{ address: string; family: number }>),
+            : resolve({ address: address as string, family: family as number }),
         ),
     );
-    expect(all).toEqual([{ address: pin.address, family: 4 }]);
+    expect(first).toEqual({ address: '93.184.216.34', family: 4 });
   });
 
   it('refuses a hostname other than the validated one', async () => {
@@ -690,8 +783,7 @@ describe('createPinnedLookup', () => {
       connect: {
         lookup: createPinnedLookup({
           hostname: 'nonexistent.invalid',
-          address: '127.0.0.1',
-          family: 4,
+          addresses: [{ address: '127.0.0.1', family: 4 }],
         }),
       },
     });
@@ -726,8 +818,7 @@ describe('createPinnedLookup', () => {
       connect: {
         lookup: createPinnedLookup({
           hostname: 'nonexistent.invalid',
-          address: '127.0.0.1',
-          family: 4,
+          addresses: [{ address: '127.0.0.1', family: 4 }],
         }),
       },
     });
