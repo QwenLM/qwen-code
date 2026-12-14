@@ -39,10 +39,10 @@ V5（会话主区域）与 V6（移动端布局）跨模式验收识别出 3 类
 ### 2. 两段式 `Escape`、统一停止权限、触屏单停止键与失败 Turn 重试（P0-A）
 
 - 移除 `composerCancelEnabled`、`composerProps.isRunning` 与 `Escape` 监听中的 `home` 门控，使独立模式与统一壳共享同一套停止权限判定（`cancellationEnabled`、`!busy`、`summary.capabilities.canCancel`、`summary.activeTurnId`）。
-- 抽离 `useManagedEscapeCancel`（`use-managed-escape-cancel.ts`），复用 `decideEscapeIntent` 实现 2000ms 两段式确认窗口（将 `cancelArmed` 透传给 `ChatEditor`）；在任意非 `Escape` 按键、超时、切换会话或丧失取消权限时自动复位，并在 IME 组合态（`isComposing`、`keyCode === 229`）、终端（`[data-web-terminal]`）、弹窗/抽屉/侧栏（`[role="dialog"]`、`[role="alertdialog"]`、`[data-keyboard-scope]`、`[data-sidebar-shell]`）以及打开的 Radix 模态弹层期间屏蔽。
+- 抽离 `useManagedEscapeCancel`（`use-managed-escape-cancel.ts`），复用 `decideEscapeIntent` 实现 2000ms 两段式确认窗口（将 `cancelArmed` 透传给 `ChatEditor`）；在任意非 `Escape` 按键、超时、切换会话或丧失取消权限时自动复位，并在 IME 组合态（`isComposing`、`keyCode === 229`）、终端（`[data-web-terminal]`）、弹窗/抽屉/侧栏（`[role="dialog"]`、`[role="alertdialog"]`、`[data-keyboard-scope]`、`[data-sidebar-shell]`）、打开的 Radix dialog/drawer/popover/dropdown/select 内容浮层（含 Shadow DOM 内）期间屏蔽；任一浮层消费 `Escape` 时同步复位已武装状态，避免陈旧确认窗口。
 - 在 `ManagedSessionsPage` 中复用 `useIsTouchComposer()`：仅当非触屏且输入了排队文字（主按钮切为发送键）时才在 `composerFooter` 中渲染外置 `Cancel turn` 按钮（保留 `!composerVisible` 如 `workspaceTurns: false` 时的外置兜底），保证任何运行态下屏幕上严格只有 1 个停止键。
-- 为 Managed `failed` 转录事件及 `failureMessage` / `detail.stoppedReason` 系统错误补充 `source: 'turn_error'`，使 `SystemMessage` 自动显示复制错误按钮。
-- 抽离纯函数模块 `managed-turn-retry.ts`：当会话允许发送（`recoveryCanSend`、`capabilities.canSend`、`!sendsBlocked`、`!pendingHere`）、最新 Turn 以 `turn_error` 结束且对应前序用户消息为无附件纯文本（且未被新 Turn 覆盖或重复点击）时，将其标记为 `retryable: true`，并将点击重试与 `Ctrl+Y` 统一接入重新提交。
+- 为 Managed `failed` 转录事件以及仅在 `summary.phase === 'failed'` 时的摘要 `failureMessage` 补充 `source: 'turn_error'`（流级 `detail.stoppedReason` 如 `session gone`/`history pruned` 绝不误标），使 `SystemMessage` 自动显示复制错误按钮。
+- 抽离纯函数模块 `managed-turn-retry.ts`：当会话允许发送（`recoveryCanSend`、`capabilities.canSend`、`!sendsBlocked`、`!pendingHere`、`summary.phase === 'failed'`）、最新 Turn 以 `turn_error` 结束且对应前序用户消息为无附件纯文本（且未被新 Turn 或更新的可重试系统错误覆盖、未重复点击）时，将其标记为 `retryable: true`，并将点击重试与 `Ctrl+Y` 统一接入重新提交；若重试提交本身被拒绝（编码、持久化、守卫或准入失败），复位已尝试错误 ID 以恢复重试入口。
 
 ### 3. 有界滚动决策区与矮视口独立模式紧凑头部（P0-B 与 P0-C）
 

@@ -93,20 +93,27 @@ Shell and blocked daily use:
   or loss of cancel authority, and blocking on IME composition (`isComposing`,
   `keyCode === 229`), terminals (`[data-web-terminal]`), dialogs/drawers/sidebars
   (`[role="dialog"]`, `[role="alertdialog"]`, `[data-keyboard-scope]`,
-  `[data-sidebar-shell]`), and open Radix modal overlays.
+  `[data-sidebar-shell]`), open Radix dialog/drawer/popover/dropdown/select
+  content surfaces (including inside shadow roots), and disarming any
+  half-confirmed Escape whenever such an overlay owns the key.
 - Use `useIsTouchComposer()` in `ManagedSessionsPage` so the external
   `Cancel turn` button inside `composerFooter` renders only on non-touch
   viewports when queued text turns the primary composer button into Send (while
   keeping the standalone fallback when `!composerVisible`, e.g.
   `workspaceTurns: false`). Every running state renders exactly one stop control.
-- Stamp `source: 'turn_error'` on Managed `failed` transcript events and
-  `failureMessage` / `detail.stoppedReason` system errors so `SystemMessage`
-  renders its standard Copy error button.
+- Stamp `source: 'turn_error'` on Managed `failed` transcript events and on a
+  summary `failureMessage` only while `summary.phase === 'failed'` (stream-level
+  `detail.stoppedReason` values such as `session gone` / `history pruned` are
+  never mislabeled) so `SystemMessage` renders its standard Copy error button.
 - Extract `managed-turn-retry.ts` to identify a terminal `turn_error` whose
   preceding user prompt is plain text (no unrecoverable attachments), has not
-  been superseded by a newer turn, and is allowed to send (`recoveryCanSend`,
-  `capabilities.canSend`, `!sendsBlocked`, `!pendingHere`). Mark that error
-  `retryable: true` and wire both click and `Ctrl+Y` to resubmit the prompt.
+  been superseded by a newer turn or a newer retryable system error, and is
+  allowed to send (`recoveryCanSend`, `capabilities.canSend`, `!sendsBlocked`,
+  `!pendingHere`, `summary.phase === 'failed'`). Mark that error
+  `retryable: true` and wire both click and `Ctrl+Y` to resubmit the prompt. If
+  the retried submission itself is rejected (encoding, pending persistence,
+  guard, or admission failure), clear the attempted error id so the retry
+  affordance is restored.
 
 ### 3. Bounded Decision Sheet & Short-Viewport Standalone Chrome (P0-B & P0-C)
 

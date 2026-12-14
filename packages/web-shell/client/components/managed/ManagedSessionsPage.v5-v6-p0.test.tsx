@@ -430,6 +430,38 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     );
   });
 
+  it('P0-A: does not mark a non-failed summary failure as a retryable Turn error', async () => {
+    const summary = makeManagedSessionSummary('s1', {
+      phase: 'created',
+      capabilities: { canSend: true, canCancel: false },
+      failure: {
+        code: 'model_request_timeout',
+        message: 'Environment is unavailable',
+      },
+    });
+    const provider = makeProvider(summary);
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            managedAgentProvider={provider}
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+
+    expect(
+      container.querySelector('[data-msg-source="turn_error"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="mock-retry-btn"]'),
+    ).toBeNull();
+  });
+
   it('P0-A: restores the retry affordance when a retry submission is rejected and allows retrying again', async () => {
     const summary = makeManagedSessionSummary('s1', {
       phase: 'failed',
