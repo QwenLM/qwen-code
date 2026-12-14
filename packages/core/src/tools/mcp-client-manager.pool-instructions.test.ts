@@ -31,7 +31,7 @@ import {
   removeMCPServerStatus,
   type SendSdkMcpMessage,
 } from './mcp-client.js';
-import { McpClientManager } from './mcp-client-manager.js';
+import type { McpClientManager } from './mcp-client-manager.js';
 import { McpTransportPool } from './mcp-transport-pool.js';
 import { ToolRegistry } from './tool-registry.js';
 
@@ -353,18 +353,26 @@ describe('McpClientManager pool mode getServerInstructions()', () => {
     );
   });
 
-  it('drops instructions after pool entry emits failed and emits mcp-client-update', async () => {
+  it('evicts a failed pooled entry so the next pass re-acquires it and restores instructions', async () => {
     const workspaceContext = makeWorkspace();
     const unstable = await createRealMcpServer({
       name: 'unstable-srv',
       instructions: 'Unstable server instructions.',
     });
-    serversToClose.push(unstable.server);
+    const revived = await createRealMcpServer({
+      name: 'unstable-srv',
+      instructions: 'Revived server instructions.',
+    });
+    serversToClose.push(unstable.server, revived.server);
     statusNamesToClean.push('unstable-srv');
 
-    vi.mocked(StdioClientTransport).mockImplementationOnce(
-      () => unstable.clientTransport as unknown as StdioClientTransport,
-    );
+    vi.mocked(StdioClientTransport)
+      .mockImplementationOnce(
+        () => unstable.clientTransport as unknown as StdioClientTransport,
+      )
+      .mockImplementationOnce(
+        () => revived.clientTransport as unknown as StdioClientTransport,
+      );
 
     const servers: Record<string, MCPServerConfig> = {
       'unstable-srv': { command: 'cmd-unstable' },
@@ -402,6 +410,8 @@ describe('McpClientManager pool mode getServerInstructions()', () => {
       new Map([['unstable-srv', 'Unstable server instructions.']]),
     );
 
+    const transportsBeforeDrop =
+      vi.mocked(StdioClientTransport).mock.calls.length;
     const updatesBeforeDrop = updateEvents.length;
     // Simulate transport drop → PoolEntry marks entry failed and emits 'failed'.
     unstable.clientTransport.onerror?.(new Error('EPIPE broken pipe'));
@@ -411,9 +421,20 @@ describe('McpClientManager pool mode getServerInstructions()', () => {
     );
     expect(manager.getServerInstructions()).toEqual(new Map());
     expect(updateEvents.length).toBeGreaterThan(updatesBeforeDrop);
+
+    // The eviction is load-bearing: without it the next pass would take the
+    // `existingConnection` early return and never re-acquire, so a server that
+    // failed once could never come back for this session.
+    await manager.discoverAllMcpToolsIncremental(sessionConfig);
+    expect(vi.mocked(StdioClientTransport).mock.calls.length).toBe(
+      transportsBeforeDrop + 1,
+    );
+    expect(manager.getServerInstructions()).toEqual(
+      new Map([['unstable-srv', 'Revived server instructions.']]),
+    );
   });
 
-  it('excludes a pooled connection whose status flipped DISCONNECTED before failed eviction', async () => {
+  it('keeps instructions across a transient DISCONNECTED blip so identical text is never re-announced', async () => {
     const workspaceContext = makeWorkspace();
     let status = MCPServerStatus.CONNECTED;
     const fakeConn = {
@@ -423,7 +444,7 @@ describe('McpClientManager pool mode getServerInstructions()', () => {
       entryIndex: 0,
       client: {
         getStatus: () => status,
-        getInstructions: () => 'Stale instructions',
+        getInstructions: () => 'Flaky server guidance.',
       },
       toolsSnapshot: [],
       promptsSnapshot: [],
@@ -445,21 +466,78 @@ describe('McpClientManager pool mode getServerInstructions()', () => {
       workspaceContext,
       pool: fakePool,
     });
-    const manager = new McpClientManager(
-      sessionConfig,
-      { removeMcpToolsByServer: vi.fn() } as unknown as ToolRegistry,
-      { pool: fakePool },
-    );
+    const toolRegistry = new ToolRegistry(sessionConfig);
+    (
+      sessionConfig as unknown as {
+        setToolRegistryRef: (r: ToolRegistry) => void;
+      }
+    ).setToolRegistryRef(toolRegistry);
+    const manager = toolRegistry.getMcpClientManager();
     managersToStop.push(manager);
+
+    const addHistory = vi.fn();
+    const llmClient = new LlmClient(sessionConfig);
+    (
+      llmClient as unknown as {
+        chat: {
+          setTools: ReturnType<typeof vi.fn>;
+          getHistory: ReturnType<typeof vi.fn>;
+          addHistory: ReturnType<typeof vi.fn>;
+        };
+      }
+    ).chat = {
+      setTools: vi.fn(),
+      getHistory: vi.fn().mockReturnValue([]),
+      addHistory,
+    };
+    const drain = () =>
+      (
+        llmClient as unknown as {
+          drainPendingMcpServerInstructionsReminder: () => void;
+        }
+      ).drainPendingMcpServerInstructionsReminder();
 
     await manager.discoverAllMcpTools(sessionConfig);
     expect(manager.getServerInstructions()).toEqual(
-      new Map([['flaky', 'Stale instructions']]),
+      new Map([['flaky', 'Flaky server guidance.']]),
     );
 
-    // Status flips to DISCONNECTED before any 'failed' event is emitted.
+    await llmClient.setTools();
+    drain();
+    expect(addHistory).toHaveBeenCalledTimes(1);
+
+    // Transient blip: status flips but the entry is still tracked and the
+    // negotiated text is unchanged. Instructions must survive so the
+    // announcement is not forgotten.
     status = MCPServerStatus.DISCONNECTED;
-    expect(manager.getServerInstructions()).toEqual(new Map());
+    expect(manager.getServerInstructions()).toEqual(
+      new Map([['flaky', 'Flaky server guidance.']]),
+    );
+    await llmClient.setTools();
+    drain();
+    expect(addHistory).toHaveBeenCalledTimes(1);
+
+    // Recovery with identical text must not re-inject a duplicate reminder.
+    status = MCPServerStatus.CONNECTED;
+    await llmClient.setTools();
+    drain();
+    expect(addHistory).toHaveBeenCalledTimes(1);
+
+    // Changed text after recovery IS announced again.
+    fakeConn.client.getInstructions = () => 'Flaky server guidance v2.';
+    await llmClient.setTools();
+    drain();
+    expect(addHistory).toHaveBeenCalledTimes(2);
+    expect(addHistory).toHaveBeenLastCalledWith({
+      role: 'user',
+      parts: [
+        {
+          text: buildMcpServerInstructionsReminderFromEntries(
+            new Map([['flaky', 'Flaky server guidance v2.']]),
+          ),
+        },
+      ],
+    });
   });
 
   it('merges instructions from both pooled stdio servers and non-pooled SDK MCP servers', async () => {
@@ -734,7 +812,7 @@ describe('McpClientManager pool mode getServerInstructions()', () => {
     expect(updates.length).toBeGreaterThan(updatesBeforeFail);
   });
 
-  it('drops non-pooled client instructions when status flips to DISCONNECTED and refreshes via discoverMcpToolsForServer reconnect', async () => {
+  it('retains standalone instructions across a blip, drops them on explicit disconnect, and refreshes via discoverMcpToolsForServer reconnect', async () => {
     const workspaceContext = makeWorkspace();
     const standalone = await createRealMcpServer({
       name: 'standalone-srv',
@@ -769,10 +847,17 @@ describe('McpClientManager pool mode getServerInstructions()', () => {
       new Map([['standalone-srv', 'Standalone guidance.']]),
     );
 
+    // A transient blip keeps the negotiated text so the announcement survives.
     standalone.clientTransport.onerror?.(new Error('standalone dropped'));
     expect(standaloneManager.getServerStatus('standalone-srv')).toBe(
       MCPServerStatus.DISCONNECTED,
     );
+    expect(standaloneManager.getServerInstructions()).toEqual(
+      new Map([['standalone-srv', 'Standalone guidance.']]),
+    );
+
+    // An explicit disconnect clears the client's instructions and untracks it.
+    await standaloneManager.disconnectServer('standalone-srv');
     expect(standaloneManager.getServerInstructions()).toEqual(new Map());
 
     // 2. Pooled discoverMcpToolsForServer(..., reconnect = true) refreshes instructions.
@@ -836,4 +921,58 @@ describe('McpClientManager pool mode getServerInstructions()', () => {
       new Map([['pooled-reconnect', 'Pooled v2']]),
     );
   });
+
+  it.each([true, false])(
+    'honors the disabled guard on a direct read with no intervening discovery pass (pooled=%s)',
+    async (pooled) => {
+      const workspaceContext = makeWorkspace();
+      const name = pooled ? 'guard-pooled' : 'guard-standalone';
+      const text = `${name} guidance.`;
+      const srv = await createRealMcpServer({ name, instructions: text });
+      serversToClose.push(srv.server);
+      statusNamesToClean.push(name);
+      vi.mocked(StdioClientTransport).mockImplementationOnce(
+        () => srv.clientTransport as unknown as StdioClientTransport,
+      );
+
+      const servers: Record<string, MCPServerConfig> = {
+        [name]: { command: `cmd-${name}` },
+      };
+      let pool: McpTransportPool | undefined;
+      if (pooled) {
+        pool = new McpTransportPool(
+          createSessionConfig({
+            sessionId: `bootstrap-${name}`,
+            servers: () => servers,
+            workspaceContext,
+          }),
+          { workspaceContext, debugMode: false, drainDelayMs: 50 },
+        );
+        poolsToDrain.push(pool);
+      }
+
+      let disabled = new Set<string>();
+      const config = createSessionConfig({
+        sessionId: `session-${name}`,
+        servers: () => servers,
+        disabled: () => disabled,
+        workspaceContext,
+        pool,
+      });
+      const manager = new ToolRegistry(config).getMcpClientManager();
+      managersToStop.push(manager);
+
+      await manager.discoverAllMcpTools(config);
+      expect(manager.getServerInstructions()).toEqual(new Map([[name, text]]));
+
+      // The entry stays tracked and CONNECTED across the flip, so only the
+      // disabled guard can explain an empty map on this direct read.
+      disabled = new Set([name]);
+      expect(manager.getServerStatus(name)).toBe(MCPServerStatus.CONNECTED);
+      expect(manager.getServerInstructions()).toEqual(new Map());
+
+      disabled = new Set<string>();
+      expect(manager.getServerInstructions()).toEqual(new Map([[name, text]]));
+    },
+  );
 });

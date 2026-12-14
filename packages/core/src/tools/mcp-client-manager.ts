@@ -1988,12 +1988,17 @@ export class McpClientManager {
   }
 
   getServerInstructions(): Map<string, string> {
+    // Deliberately NOT filtered on CONNECTED: a transient transport blip
+    // (`onerror`, or a discovery list failure) flips status to DISCONNECTED
+    // while keeping the negotiated text. Dropping it here would make
+    // `queueMcpServerInstructionsReminder` forget the announcement and
+    // re-inject identical instructions as a fresh reminder on every reconnect.
+    // Genuinely gone servers are already absent: disconnect and failed connect
+    // clear `instructions`, terminal pool failure evicts the entry, and
+    // operator disable is filtered below.
     const instructions = new Map<string, string>();
     for (const [serverName, client] of this.clients) {
       if (this.cliConfig.isMcpServerDisabled?.(serverName)) {
-        continue;
-      }
-      if (client.getStatus() !== MCPServerStatus.CONNECTED) {
         continue;
       }
       const serverInstructions = client.getInstructions();
@@ -2003,9 +2008,6 @@ export class McpClientManager {
     }
     for (const [serverName, conn] of this.pooledConnections) {
       if (this.cliConfig.isMcpServerDisabled?.(serverName)) {
-        continue;
-      }
-      if (conn.client.getStatus() !== MCPServerStatus.CONNECTED) {
         continue;
       }
       const serverInstructions = conn.client.getInstructions();
