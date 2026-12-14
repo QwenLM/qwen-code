@@ -597,6 +597,13 @@ export function createDaemonSessionActions({
       await beforeDispatch?.(session.clientId);
       return await adapter.submitPrompt(session, request, signal);
     }
+    if (
+      session === sessionRef.current &&
+      getCapabilities()?.features.includes('session_async_user_questions')
+    ) {
+      const meta = { ...request._meta, 'qwen.asyncUserQuestions': true };
+      request = { ...request, _meta: meta };
+    }
     if (beforeDispatch) {
       return session.submitPrompt(request, signal, beforeDispatch);
     }

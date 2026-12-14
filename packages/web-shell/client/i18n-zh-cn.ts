@@ -803,6 +803,8 @@ export const ZH: Messages = {
   'toolName.list_directory': '列出文件',
   'toolName.lsp': 'LSP',
   'toolName.ask_user_question': '询问用户',
+  'toolName.ask_user_question_async': '异步询问用户',
+  'toolName.wait_for_user_input': '等待用户回复',
   'toolName.cron_create': '创建定时任务',
   'toolName.cron_list': '定时任务列表',
   'toolName.cron_delete': '删除定时任务',

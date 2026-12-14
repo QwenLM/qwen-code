@@ -44,6 +44,7 @@ import {
   resolveToolCallName,
 } from './toolClassification.js';
 import { parseTodoItemsFromEntries } from '../utils/todos.js';
+import { displayUserText } from '../utils/asyncUserReply.js';
 import {
   parseContextCompressionMeta,
   type ContextCompressionMeta,
@@ -413,10 +414,14 @@ function getMidTurnInjectedFiles(
  * only the unavailability notice, so the echo text can be empty while the
  * items still hold renderable text.
  */
-function getMidTurnInjectedItemText(data: unknown): string | undefined {
-  if (!data || typeof data !== 'object') return undefined;
+export function getMidTurnInjectedText(message: {
+  text: string;
+  data?: unknown;
+}): string {
+  const { data } = message;
+  if (message.text || !data || typeof data !== 'object') return message.text;
   const items = (data as { items?: unknown }).items;
-  if (!Array.isArray(items) || items.length === 0) return undefined;
+  if (!Array.isArray(items) || items.length === 0) return message.text;
 
   const texts: string[] = [];
   for (const item of items) {
@@ -432,7 +437,7 @@ function getMidTurnInjectedItemText(data: unknown): string | undefined {
     }
   }
 
-  return texts.length > 0 ? texts.join('\n') : undefined;
+  return texts.join('\n');
 }
 
 function isBackgroundNotificationBlock(
@@ -803,7 +808,7 @@ export function transcriptBlocksToDaemonMessages(
           messages.push({
             id: block.id,
             role: 'system',
-            content: textBlock.text,
+            content: displayUserText(textBlock.text),
             variant: 'info',
             source,
             timestamp: blockTime,
@@ -819,7 +824,7 @@ export function transcriptBlocksToDaemonMessages(
         const msg: DaemonUserMessage = {
           id: block.id,
           role: 'user',
-          content: textBlock.text,
+          content: displayUserText(textBlock.text),
           timestamp: blockTime,
           sourceBlockIds: [block.id],
           ...(source ? { source } : {}),
@@ -1414,11 +1419,7 @@ export function transcriptBlocksToDaemonMessages(
           messages.push({
             id: block.id,
             role: 'system',
-            content:
-              statusBlock.text.length > 0
-                ? statusBlock.text
-                : (getMidTurnInjectedItemText(statusBlock.data) ??
-                  statusBlock.text),
+            content: displayUserText(getMidTurnInjectedText(statusBlock)),
             variant: 'info',
             timestamp: blockTime,
             source: statusBlock.source,

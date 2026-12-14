@@ -220,6 +220,12 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   ask_user_question: 'ask_user_question',
   AskUserQuestion: 'ask_user_question',
   AskUserQuestionTool: 'ask_user_question',
+  ask_user_question_async: 'ask_user_question_async',
+  AskUserQuestionAsync: 'ask_user_question_async',
+  AskUserQuestionAsyncTool: 'ask_user_question_async',
+  wait_for_user_input: 'wait_for_user_input',
+  WaitForUserInput: 'wait_for_user_input',
+  WaitForUserInputTool: 'wait_for_user_input',
 
   // Cron tools
   cron_create: 'cron_create',

@@ -15,6 +15,7 @@ import queueIconUrl from '../assets/icons/queue.svg';
 import sendNowIconUrl from '../assets/icons/send-now.svg';
 import type { getTranslator } from '../i18n';
 import { isCommandPrompt } from '../utils/localCommandQueue';
+import { parseAsyncUserReply } from '../utils/asyncUserReply';
 import {
   useWebShellCustomization,
   type UserMessageContentParser,
@@ -247,7 +248,8 @@ export function QueuedPromptDisplay({
     !latestPrompt.isEditing &&
     !latestPrompt.isRemoving &&
     !latestPrompt.isInserting &&
-    latestPrompt.payloadCompleteness !== 'summary-only';
+    latestPrompt.payloadCompleteness !== 'summary-only' &&
+    !parseAsyncUserReply(latestPrompt.text);
 
   return (
     <div className={styles.queuedPrompts} data-web-shell-queued-prompts="">
@@ -260,8 +262,11 @@ export function QueuedPromptDisplay({
         </div>
       )}
       {prompts.map((prompt) => {
+        const reply = parseAsyncUserReply(prompt.text);
         const preview = truncateQueuedPromptParts(
-          getQueuedPromptParts(prompt, parseUserMessageContent),
+          reply
+            ? [{ type: 'text', text: reply.text }]
+            : getQueuedPromptParts(prompt, parseUserMessageContent),
         );
         const safeImages = (prompt.images ?? []).flatMap((image, index) => {
           const src = `data:${image.media_type};base64,${image.data}`;
@@ -509,9 +514,9 @@ export function QueuedPromptDisplay({
                     type="button"
                     className={styles.queuedPromptAction}
                     onClick={() => onEdit(prompt.id)}
-                    disabled={isEditDisabled}
+                    disabled={isEditDisabled || !!reply}
                     aria-label={t('queue.edit')}
-                    title={editTitle}
+                    title={reply ? undefined : editTitle}
                   >
                     <span
                       className={styles.queuedPromptActionIcon}
