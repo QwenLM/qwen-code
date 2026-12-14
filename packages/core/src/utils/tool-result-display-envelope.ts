@@ -5,7 +5,6 @@
  */
 
 import { deflateSync, inflateSync } from 'fflate';
-import type { ToolResultDisplay } from '../tools/tools.js';
 
 /**
  * Lossless write-side slimming of the UI-only `toolCallResult.resultDisplay`
@@ -37,8 +36,12 @@ import type { ToolResultDisplay } from '../tools/tools.js';
  * so the envelope is invisible to it and the prebuilt binaries stay valid.
  *
  * The codec is isomorphic (node + browser): `validateTranscriptRecord` is
- * bundled into the browser daemon SDK, so this module must avoid node-only
- * runtime dependencies. It uses `fflate` for raw DEFLATE and the standard
+ * bundled into the browser daemon SDK and compiled directly from source by
+ * `packages/sdk-typescript`'s `tsconfig.public-surface.json`, so this module
+ * must avoid node-only runtime dependencies and must not import even types from
+ * outside `utils/` (importing `../tools/tools.js` pulls the entire
+ * `packages/core/src` type graph into the stricter SDK tsconfig). It uses
+ * `fflate` for raw DEFLATE and the standard
  * `TextEncoder`/`TextDecoder`/`btoa`/`atob` globals rather than `node:zlib` or
  * `Buffer`. It lives in the utils leaf layer because the restoration choke
  * point is a utils module and utils must not import runtime values upward from
@@ -107,9 +110,9 @@ function isDisplayEnvelope(value: unknown): value is DisplayEnvelope {
  * below the size floor, above the ceiling, or when the envelope would not be
  * smaller than the verbatim display.
  */
-export function slimToolResultDisplay<
-  T extends { resultDisplay?: ToolResultDisplay | undefined },
->(toolCallResult: T): T {
+export function slimToolResultDisplay<T extends { resultDisplay?: unknown }>(
+  toolCallResult: T,
+): T {
   const display = toolCallResult.resultDisplay;
   if (display === undefined || display === null) return toolCallResult;
 
@@ -136,7 +139,7 @@ export function slimToolResultDisplay<
 
   return {
     ...toolCallResult,
-    resultDisplay: envelope as unknown as ToolResultDisplay,
+    resultDisplay: envelope as T['resultDisplay'],
   };
 }
 
@@ -144,8 +147,8 @@ export function slimToolResultDisplay<
  * Restore a persisted display envelope to its byte-exact original display.
  * Returns the same record reference when there is nothing to restore, so the
  * validation hot path allocates nothing for the overwhelming majority of
- * records that carry no envelope. A corrupt envelope degrades to an absent
- * display rather than leaking the envelope object to a renderer.
+ * records that carry no envelope. A corrupt envelope degrades silently to an
+ * absent display rather than leaking the envelope object to a renderer.
  */
 export function restoreToolResultDisplayEnvelope<T extends object>(
   record: T,
@@ -161,13 +164,14 @@ export function restoreToolResultDisplayEnvelope<T extends object>(
   const display = (toolCallResult as Record<string, unknown>)['resultDisplay'];
   if (!isDisplayEnvelope(display)) return record;
 
-  let restored: ToolResultDisplay | undefined;
+  let restored: unknown;
   try {
     const json = utf8Decoder.decode(inflateSync(base64ToBytes(display.data)));
-    restored = JSON.parse(json) as ToolResultDisplay;
+    restored = JSON.parse(json) as unknown;
   } catch {
-    // A corrupt envelope is pathological (we wrote it ourselves); degrade to
-    // an absent display instead of leaking the envelope object to a renderer.
+    // A corrupt envelope is pathological (we wrote it ourselves); degrade
+    // silently to an absent display instead of leaking the envelope object to
+    // a renderer.
     restored = undefined;
   }
 

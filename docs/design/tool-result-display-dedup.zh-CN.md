@@ -83,10 +83,12 @@ JSONL 记录内部。
 模块，而架构 lint 规则 `no-core-utils-upward-import` 禁止 utils 从 services
 向上导入运行时值。编解码器是同构的（node + 浏览器）：`validateTranscriptRecord`
 会被打进浏览器 daemon SDK（`sdk-typescript` 的 `daemon/transcript`，platform
-`browser`），因此编解码器避免 node 专属运行时依赖。其唯一运行时导入是
+`browser`），因此编解码器避免 node 专属运行时依赖。其唯一导入是
 `fflate`（raw DEFLATE，monorepo 他处已用）；UTF-8 与 base64 用标准
 `TextEncoder`/`TextDecoder`/`btoa`/`atob` 全局，而非 `node:zlib` 或 `Buffer`。
-`ToolResultDisplay` 导入是纯类型。
+它也不从 `utils/` 外部导入任何类型，以保持 `sdk-typescript` 的
+`tsconfig.public-surface.json` 在直接从源码编译 `transcript-records.ts` 时与
+`packages/core/src/**` 隔离。
 
 ### 信封格式
 
@@ -120,8 +122,9 @@ base64 编码。DEFLATE 的 LZ77 窗口把重复的全文（`originalContent` �
 
 `restoreToolResultDisplayEnvelope(record)` 在 `validateTranscriptRecord` 返回
 的记录上调用——这是唯一的 TS 校验咽喉点。它解压并 `JSON.parse` 回精确的原始
-展示。没有信封时返回同一记录引用（热路径零分配）。损坏的信封降级为缺失展示
-并记录告警，而不是把信封对象泄漏给渲染器。
+展示。没有信封时返回同一记录引用（热路径零分配）。损坏的信封静默降级为缺失
+展示，而不是把信封对象泄漏给渲染器（同构编解码器避免依赖 Node 专属的
+`debugLogger`）。
 
 ### 无损保证
 
@@ -172,6 +175,10 @@ base64 编码。DEFLATE 的 LZ77 窗口把重复的全文（`originalContent` �
   读取器/回放/导出测试套件覆盖。
 - 读 CPU：每条信封记录在物化时解压一次。索引路径用裁剪文本（无展示），故
   解压只发生在完整记录回放物化时，而该处本就要读取整行。
+- 解压输出无硬上限：还原侧未对解压后的载荷体积设硬上限（写侧以
+  `TOOL_RESULT_DISPLAY_ENVELOPE_MAX_BYTES` 限制输入为 4 MiB）。会话转录位于
+  用户自有配置目录，不跨越不可信网络边界，因此构造的 deflate 炸弹仅属本地信
+  任边界内的理论风险。
 
 ## 验证计划
 

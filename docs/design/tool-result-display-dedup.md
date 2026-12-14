@@ -93,10 +93,13 @@ the architecture lint rule `no-core-utils-upward-import` forbids utils from
 importing runtime values upward from services. The codec is isomorphic (node +
 browser): `validateTranscriptRecord` is bundled into the browser daemon SDK
 (`sdk-typescript` `daemon/transcript`, platform `browser`), so the codec avoids
-node-only runtime dependencies. Its only runtime import is `fflate` (raw
-DEFLATE, already used elsewhere in the monorepo); UTF-8 and base64 use the
-standard `TextEncoder`/`TextDecoder`/`btoa`/`atob` globals rather than
-`node:zlib` or `Buffer`. The `ToolResultDisplay` import is type-only.
+node-only runtime dependencies. Its only import is `fflate` (raw DEFLATE,
+already used elsewhere in the monorepo); UTF-8 and base64 use the standard
+`TextEncoder`/`TextDecoder`/`btoa`/`atob` globals rather than `node:zlib` or
+`Buffer`. It imports no types from outside `utils/` either, keeping
+`sdk-typescript`'s `tsconfig.public-surface.json` isolated from
+`packages/core/src/**` when compiling `transcript-records.ts` directly from
+source.
 
 ### Envelope format
 
@@ -135,8 +138,9 @@ the un-enveloped display). It returns the input unchanged when:
 `validateTranscriptRecord`, the single TS validation choke point. It inflates
 and `JSON.parse`s the payload back to the exact original display. It returns the
 same record reference when there is no envelope (zero allocation on the hot
-path). A corrupt envelope degrades to an absent display and logs a warning
-rather than leaking the envelope object to a renderer.
+path). A corrupt envelope degrades silently to an absent display rather than
+leaking the envelope object to a renderer (the isomorphic codec avoids
+Node-only `debugLogger`).
 
 ### Lossless guarantee
 
@@ -199,6 +203,11 @@ byte-exact with respect to everything the disk ever stored.
 - Read CPU: every enveloped record inflates once at materialization. The index
   path uses pruned text (no display), so inflation happens only at full-record
   replay materialization, which already reads the full line.
+- Unbounded inflate output: restore applies no hard cap to the inflated payload
+  size (the write side caps input at `TOOL_RESULT_DISPLAY_ENVELOPE_MAX_BYTES`,
+  4 MiB). Session transcripts live under the user's own config directory rather
+  than crossing an untrusted network boundary, so a crafted deflate bomb is a
+  local-trust-boundary concern only.
 
 ## Validation plan
 
