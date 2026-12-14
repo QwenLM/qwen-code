@@ -232,6 +232,13 @@ describe('Collapsed composer FAB contract', () => {
     );
   });
 
+  it('optically sizes the collapsed expand icon to 15px', () => {
+    const iconRules = findRules(appCss, '.collapsedComposerIcon');
+    expect(iconRules).toHaveLength(1);
+    expect(iconRules[0]?.get('width')).toBe('15px');
+    expect(iconRules[0]?.get('height')).toBe('15px');
+  });
+
   it('styles the multi-slot collapsed voice/live capsule without clipping overlays and stacks scroll-to-bottom + /btw up to 560px', () => {
     const capsule = findRules(appCss, '.collapsedComposerBarCapsule');
     expect(capsule.length).toBeGreaterThan(0);

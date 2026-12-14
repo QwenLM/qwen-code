@@ -115,7 +115,7 @@ import {
   offsetAtGraphemeColumn,
   lineIndexAt,
   revealCaret,
-  touchLayoutFingerprint,
+  readTouchLayout,
 } from '../utils/touchCaret';
 import { cssUrlValue } from '../utils/cssUrlVar';
 import {
@@ -6128,11 +6128,17 @@ export function useComposerCore(
       // At a wrap boundary the anchor is the line the last vertical move
       // landed on, not the line of the character after the caret.
       const caret = el.selectionDirection === 'backward' ? start : end;
+      const preFocusLayout = readTouchLayout(el);
       const anchor =
-        verticalLayoutKeyRef.current === touchLayoutFingerprint(el)
+        verticalLayoutKeyRef.current === preFocusLayout.fingerprint
           ? (verticalLineStartRef.current ?? caret)
           : caret;
-      const lineStarts = visualLineStartsAround(el, text, anchor);
+      const lineStarts = visualLineStartsAround(
+        el,
+        text,
+        anchor,
+        preFocusLayout,
+      );
       const currentIndex = lineIndexAt(lineStarts, anchor);
       const hasPrevRow = currentIndex > 0;
       const hasNextRow =
@@ -6234,12 +6240,14 @@ export function useComposerCore(
       // A soft-wrap clamp can equal the next line's start; lineIndexAt(target)
       // would then remember that next line instead of the actual destination.
       verticalLineStartRef.current = lineStarts[targetIndex];
-      verticalLayoutKeyRef.current = touchLayoutFingerprint(el);
+      verticalLayoutKeyRef.current = preFocusLayout.fingerprint;
       programmaticSelectionRef.current = [target, target];
+      const wasFocused = getShadowAwareActiveElement(el) === el;
       el.focus();
       el.setSelectionRange(target, target);
-      // Reveal after focus: focus-linked styles can change the layout.
-      revealCaret(el, text, target);
+      // Reveal after focus: focus-linked styles can change the layout when
+      // focusing an unfocused textarea.
+      revealCaret(el, text, target, wasFocused ? preFocusLayout : undefined);
     },
     [
       clearRestoredComposerTags,
