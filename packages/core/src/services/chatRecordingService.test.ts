@@ -3852,6 +3852,26 @@ describe('ChatRecordingService', () => {
       expect(secondRecord.gitBranch).toBe('feature');
     });
 
+    it('refreshes the branch per user prompt, not per snapshot', async () => {
+      const execMock = vi.mocked(execFileSync);
+      execMock.mockClear();
+      execMock.mockReturnValue('main\n');
+
+      user('first');
+      svc.recordAttributionSnapshot(baseSnapshot);
+      reply('continuation');
+      svc.recordAttributionSnapshot(baseSnapshot);
+      reply('second continuation');
+
+      // The prompt and the changed snapshot each probe once; the duplicate
+      // snapshot leaves the cache warm for the rest of the turn.
+      expect(execMock).toHaveBeenCalledTimes(2);
+
+      execMock.mockReturnValue('feature\n');
+      user('second');
+      expect((await flushedAll()).at(-1)?.gitBranch).toBe('feature');
+    });
+
     it('should skip a snapshot identical to the previous write', async () => {
       svc.recordAttributionSnapshot(baseSnapshot);
       svc.recordAttributionSnapshot(baseSnapshot);

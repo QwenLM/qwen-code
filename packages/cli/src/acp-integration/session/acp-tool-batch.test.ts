@@ -54,6 +54,8 @@ type SchedulerOptions = {
   ) => void;
   isTrustedTool?: (tool: unknown) => boolean;
   readOnlyRefusalMessage?: string;
+  shouldEmitPermissionPromptTerminalSequence?: () => boolean;
+  beforeHookContexts?: () => Promise<void>;
 };
 
 const batch = vi.hoisted(() => ({
@@ -463,7 +465,6 @@ describe('runAcpToolBatch', () => {
       isTodoPlanApprovalStale: () => false,
       onTodoWriteSettled: vi.fn(),
       continueRelatedAgent: () => undefined,
-      sendTerminalSequence: vi.fn(),
       refuseToolCall: () => undefined,
     } as unknown as AcpToolBatchHost;
   });
@@ -1008,6 +1009,9 @@ describe('runAcpToolBatch', () => {
     let toolSignal: AbortSignal | undefined;
     batch.run = async (shared) => {
       toolSignal = shared.toolSignal;
+      expect(batch.options.shouldEmitPermissionPromptTerminalSequence?.()).toBe(
+        true,
+      );
       batch.options.onToolCallsUpdate([
         {
           status: 'awaiting_approval',
@@ -1042,6 +1046,9 @@ describe('runAcpToolBatch', () => {
       cancelMessage: 'Tool "write_file" was canceled by the user.',
     });
     expect(toolSignal?.aborted).toBe(true);
+    expect(batch.options.shouldEmitPermissionPromptTerminalSequence?.()).toBe(
+      false,
+    );
     expect(result.stopAfterPermissionCancel).toBe(true);
     expect(log.at(-1)).toEqual([
       'error',
@@ -1240,6 +1247,32 @@ describe('runAcpToolBatch', () => {
       'read-only host refusal for __name__',
     );
   });
+
+  it.each([
+    ['local', true],
+    ['managed', false],
+  ])(
+    'waits for the client before taking hook context on a %s engine: %s',
+    async (engine, waits) => {
+      batch.run = async () => ({ parts: [] });
+      const config = {
+        ...host.ctx.config,
+        getSessionExecutionEngine: () => engine,
+      };
+
+      await runAcpToolBatch(
+        { ...host, ctx: { ...host.ctx, config } } as AcpToolBatchHost,
+        {
+          requests: [read],
+          loop,
+          signal: new AbortController().signal,
+          duplicates: { handled: new Map(), responded: new Set() },
+        },
+      );
+
+      expect(batch.options.beforeHookContexts !== undefined).toBe(waits);
+    },
+  );
 });
 
 describe('startAcpSharedLoopRound streaming tool dispatch gates', () => {
