@@ -104,12 +104,12 @@ import {
 import { isManagedSessionRunning } from './managed-agent-provider';
 import { ManagedRightPanel } from './ManagedRightPanel';
 import {
+  defaultManagedRightPanelKind,
   defaultManagedRightPanelLabelKey,
   hasAnyManagedRightPanelSurface,
   isManagedRightPanelAvailable,
   markManagedPanelClosed,
   readPersistedManagedPanelSession,
-  reopenManagedRightPanelKind,
   useManagedRightPanelLayout,
   useManagedTerminalRegistry,
 } from './use-managed-right-panel-layout';
@@ -809,12 +809,31 @@ function ManagedSessionsContent({
     setOutputTarget({ ...target, requestId: ++outputRequestSeq.current });
   };
   const hasAnyRightPanelSurface = hasAnyManagedRightPanelSurface(provider);
+  const restoredPanelRef = useRef<{
+    provider: ManagedAgentProvider;
+    sessionId: string;
+  } | null>(null);
+  const outputTargetRef = useRef(outputTarget);
+  outputTargetRef.current = outputTarget;
   useEffect(() => {
     outputTriggerRef.current = null;
     if (!sessionId || !hasAnyRightPanelSurface) {
+      restoredPanelRef.current = null;
       setOutputTarget(undefined);
       return;
     }
+    if (
+      restoredPanelRef.current?.provider === provider &&
+      restoredPanelRef.current.sessionId === sessionId
+    ) {
+      return;
+    }
+    // Wait for this session's summary so the restored panel mounts with real
+    // capabilities instead of falling back to provider-wide readers and firing
+    // artifact requests for diagnostics-only sessions.
+    if (!summary || summary.sessionId !== sessionId) return;
+    restoredPanelRef.current = { provider, sessionId };
+    if (outputTargetRef.current?.sessionId === sessionId) return;
     const persisted = readPersistedManagedPanelSession(
       `${provider.storageKey}:${sessionId}`,
     );
@@ -823,7 +842,7 @@ function ManagedSessionsContent({
         ? { sessionId, requestId: ++outputRequestSeq.current }
         : undefined,
     );
-  }, [provider, sessionId, hasAnyRightPanelSurface]);
+  }, [provider, sessionId, hasAnyRightPanelSurface, summary]);
   const canDockRightPanel = useIsLargeScreen('(min-width: 1001px)');
   // Revision bumps briefly drop the summary while the panel stays mounted;
   // keep the last known capabilities so the open tab and its gates survive
@@ -2949,14 +2968,7 @@ function ManagedSessionsContent({
                       restoreOutputFocus();
                     return;
                   }
-                  openRightPanel({
-                    sessionId: summary.sessionId,
-                    kind: reopenManagedRightPanelKind(
-                      `${provider.storageKey}:${summary.sessionId}`,
-                      provider,
-                      panelCapabilities,
-                    ),
-                  });
+                  openRightPanel({ sessionId: summary.sessionId });
                 }}
               />
             </div>
@@ -3027,8 +3039,7 @@ function ManagedSessionsContent({
                   onClick={() =>
                     openRightPanel({
                       sessionId: summary.sessionId,
-                      kind: reopenManagedRightPanelKind(
-                        `${provider.storageKey}:${summary.sessionId}`,
+                      kind: defaultManagedRightPanelKind(
                         provider,
                         summary.capabilities,
                       ),

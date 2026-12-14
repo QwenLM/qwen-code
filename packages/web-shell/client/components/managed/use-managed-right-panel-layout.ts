@@ -222,16 +222,6 @@ export function defaultManagedRightPanelKind(
   return 'terminal';
 }
 
-export function reopenManagedRightPanelKind(
-  sessionKey: string,
-  provider: ManagedAgentProvider,
-  capabilities: ManagedAgentSessionSummary['capabilities'] | undefined,
-): 'tool_results' | 'usage' | 'trajectory' | 'terminal' | undefined {
-  const persisted = readPersistedManagedPanelSession(sessionKey);
-  if (persisted && persisted.tabs.length > 0) return undefined;
-  return defaultManagedRightPanelKind(provider, capabilities);
-}
-
 export function defaultManagedRightPanelLabelKey(
   provider: ManagedAgentProvider,
   capabilities: ManagedAgentSessionSummary['capabilities'] | undefined,
