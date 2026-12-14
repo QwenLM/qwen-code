@@ -11,7 +11,7 @@ import type {
 import {
   SessionIdCaseConflictError,
   SessionService,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { SessionArchivingError } from '@qwen-code/acp-bridge/bridgeErrors';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
