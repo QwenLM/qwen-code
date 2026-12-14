@@ -55,6 +55,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -324,6 +325,23 @@ class RuntimeExternalWorkspaceDrainTest {
             assertNull(fixture.binding().getLease());
 
             providerState.set("RUNNING");
+            service.requestHarnessDrain("tenant", "harness");
+            assertFalse(fixture.binding().isDrainRequested());
+            assertEquals("runtime_admission_closed",
+                    retryFailure(service.retryInitialWorkspaceRuntime("tenant", "harness")));
+            assertNull(fixture.binding().getLease());
+            assertEquals(1, fixture.jdbc.update("DELETE FROM ma_session_head WHERE tenant_id = 'tenant'"
+                    + " AND harness_session_id = 'harness' AND head_kind = 'HARNESS' AND phase = 'DRAINING'"));
+
+            doReturn(true).when(fixture.executions).hasActiveByBinding(blocked.getBindingId(), blocked.getGeneration());
+            assertEquals("runtime_broker_recovery_blocked",
+                    retryFailure(service.retryInitialWorkspaceRuntime("tenant", "harness")));
+            assertEquals(RuntimeBindingRecord.State.RECOVERY_BLOCKED, fixture.binding().getState());
+            assertNull(fixture.binding().getLease());
+            assertTrue(fixture.events.isEmpty());
+            verify(client, times(3)).observe(anyMap());
+            doCallRealMethod().when(fixture.executions).hasActiveByBinding(blocked.getBindingId(), blocked.getGeneration());
+
             fixture.mismatchedIncarnation = true;
             assertEquals("runtime_broker_attestation_conflict",
                     retryFailure(service.retryInitialWorkspaceRuntime("tenant", "harness")));
@@ -371,12 +389,27 @@ class RuntimeExternalWorkspaceDrainTest {
             assertEquals(blocked.getResourceHandle(), ready.getResourceHandle());
             assertTrue(blocked.getProvisionSeed().matches(ready.getLease()));
             assertEquals(1, ready.getAttestationGeneration());
+
             var drainClaim = fixture.bindings.claimOperation(ready.getBindingId(), "drain-owner", Duration.ofMinutes(1));
             assertNotNull(drainClaim);
-            assertNotNull(fixture.bindings.compareAndSet(
-                    drainClaim, drainClaim.withDrainRequested(true, fixture.clock.instant())));
+            var draining = fixture.bindings.compareAndSet(
+                    drainClaim, drainClaim.withDrainRequested(true, fixture.clock.instant()));
+            assertNotNull(draining);
             assertEquals("runtime_broker_recovery_blocked",
                     retryFailure(service.retryInitialWorkspaceRuntime("tenant", "harness")));
+
+            doCallRealMethod().when(fixture.executions).hasActiveByBinding(ready.getBindingId(), ready.getGeneration());
+            var previouslyAttested = fixture.bindings.compareAndSet(draining,
+                    draining.withState(RuntimeBindingRecord.State.RECOVERY_BLOCKED, null, fixture.clock.instant())
+                            .withDrainRequested(false, fixture.clock.instant()));
+            assertNotNull(previouslyAttested);
+            assertEquals(1, previouslyAttested.getAttestationGeneration());
+            assertNotNull(fixture.bindings.releaseOperation(previouslyAttested.getBindingId(),
+                    previouslyAttested.getOperationOwner(), previouslyAttested.getOperationGeneration()));
+            assertEquals("runtime_broker_recovery_blocked",
+                    retryFailure(service.retryInitialWorkspaceRuntime("tenant", "harness")));
+            assertEquals(RuntimeBindingRecord.State.RECOVERY_BLOCKED, fixture.binding().getState());
+            assertNull(fixture.binding().getLease());
             assertEquals(List.of("attest", "attest", "attest"), fixture.events);
             verify(client).provision(anyMap());
             verify(client, times(6)).observe(anyMap());
