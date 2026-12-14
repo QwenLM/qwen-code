@@ -1,7 +1,7 @@
 /**
  * @license
  * Copyright 2026 Qwen Team
- * SPDX-License Apache-2.0
+ * SPDX-License-Identifier: Apache-2.0
  */
 
 import { describe, expect, it } from 'vitest';
