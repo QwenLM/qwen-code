@@ -188,25 +188,28 @@ class QueryInvocation<
       if (!query) throw new Error('Sub-session queries require qwen serve.');
       const raw = await query(this.params, signal);
       let snapshot = raw;
+      let budget: number | undefined;
       if (this.params.taskIds) {
         // Both gates that would honour a configured threshold stand down for a
         // marked body, so the budget has to honour it here. The getter returns
         // Infinity when the setting is disabled: no gate would have fired then,
         // so the cap must not discard output the caller opted out of losing.
         const threshold = this.config.getTruncateToolOutputThreshold();
-        snapshot = boundWaitResults(
-          raw,
-          Number.isFinite(threshold)
-            ? Math.min(WAIT_BODY_BUDGET_CHARS, threshold)
-            : Number.POSITIVE_INFINITY,
-        );
+        budget = Number.isFinite(threshold)
+          ? Math.min(WAIT_BODY_BUDGET_CHARS, threshold)
+          : Number.POSITIVE_INFINITY;
+        snapshot = boundWaitResults(raw, budget);
       }
       const text = JSON.stringify(snapshot);
       return {
         llmContent: text,
-        // boundWaitResults ran the size check, so the generic persistence gate
-        // must stand down: its envelope is not JSON.
-        ...(this.params.taskIds ? { outputBudgetApplied: true } : {}),
+        // A body inside the budget is self-sized, so the generic persistence
+        // gate must stand down: its envelope is not JSON. Metadata alone can
+        // fill the budget and leave the body over it; that body was not sized,
+        // so the gate still owns it.
+        ...(budget !== undefined && text.length <= budget
+          ? { outputBudgetApplied: true }
+          : {}),
         // A list carries metadata only and is not self-sized, so the
         // scheduler's gate still owns its size; its display keeps every field.
         returnDisplay: this.params.taskIds ? summarizeSnapshot(snapshot) : text,

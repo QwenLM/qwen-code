@@ -649,6 +649,209 @@ describe('plain sent sub-session launches', () => {
     launcher.stop();
   });
 
+  it('trims a released row while a sibling wait pins a different one', async () => {
+    // trimOutgoing skips pinned rows one by one, so a wait still holding C
+    // must not keep the row the first wait just released over the cap.
+    const opts: {
+      blockAfterEvents: boolean;
+      events: (pid: string) => Array<ReturnType<typeof chunk>>;
+    } = { blockAfterEvents: true, events: () => [] };
+    const fake = makeFakeBridge(opts);
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      maxConcurrentPerCaller: MAX_OUTGOING_PER_CALLER + 4,
+      maxConcurrentTotal: MAX_OUTGOING_PER_CALLER + 4,
+    });
+    const callerSessionId = 'parent-1';
+    await Promise.all(
+      Array.from({ length: MAX_OUTGOING_PER_CALLER - 3 }, (_, i) =>
+        launcher.launchForPerson({ prompt: `person ${i}`, callerSessionId }),
+      ),
+    );
+    opts.blockAfterEvents = false;
+    opts.events = (pid) => [chunk('answer-A'), turnComplete(pid)];
+    const a = await launcher.launch({
+      prompt: 'A',
+      completion: 'sent',
+      callerSessionId,
+    });
+    opts.events = (pid) => [chunk('answer-C'), turnComplete(pid)];
+    const c = await launcher.launch({
+      prompt: 'C',
+      completion: 'sent',
+      callerSessionId,
+    });
+    const signal = new AbortController().signal;
+    await vi.waitFor(async () =>
+      expect(
+        await launcher.queryOutgoing(
+          {
+            callerSessionId,
+            taskIds: [a.sessionId, c.sessionId],
+            timeoutMs: 0,
+          },
+          signal,
+        ),
+      ).toMatchObject({
+        tasks: [
+          { status: 'completed', result: 'answer-A' },
+          { status: 'completed', result: 'answer-C' },
+        ],
+      }),
+    );
+    opts.blockAfterEvents = true;
+    opts.events = () => [];
+    const b = await launcher.launch({
+      prompt: 'B',
+      completion: 'sent',
+      callerSessionId,
+    });
+    const first = new AbortController();
+    const second = new AbortController();
+    const waiting1 = launcher.queryOutgoing(
+      {
+        callerSessionId,
+        taskIds: [a.sessionId, b.sessionId],
+        timeoutMs: 30000,
+      },
+      first.signal,
+    );
+    const waiting2 = launcher.queryOutgoing(
+      {
+        callerSessionId,
+        taskIds: [c.sessionId, b.sessionId],
+        timeoutMs: 30000,
+      },
+      second.signal,
+    );
+    await launcher.launchForPerson({ prompt: 'one more', callerSessionId });
+    expect(launcher.listOutgoing(callerSessionId)).toHaveLength(
+      MAX_OUTGOING_PER_CALLER + 1,
+    );
+    first.abort();
+    await expect(waiting1).rejects.toBeDefined();
+    expect(launcher.listOutgoing(callerSessionId)).toHaveLength(
+      MAX_OUTGOING_PER_CALLER,
+    );
+    // A is the row that went, not the sibling wait's C.
+    await expect(
+      launcher.queryOutgoing(
+        { callerSessionId, taskIds: [a.sessionId], timeoutMs: 0 },
+        signal,
+      ),
+    ).resolves.toEqual({
+      tasks: [{ taskId: a.sessionId, status: 'unavailable' }],
+      timedOut: false,
+    });
+    await expect(
+      launcher.queryOutgoing(
+        { callerSessionId, taskIds: [c.sessionId], timeoutMs: 0 },
+        signal,
+      ),
+    ).resolves.toMatchObject({
+      tasks: [{ taskId: c.sessionId, status: 'completed', result: 'answer-C' }],
+    });
+    second.abort();
+    await expect(waiting2).rejects.toBeDefined();
+    launcher.stop();
+  });
+
+  it('does not pin rows whose duplicated id reads as unavailable', async () => {
+    // Records are keyed by identity because two targets can issue the same
+    // id. The snapshot reports such an id as unavailable, so pinning both
+    // records would hold rows no wait can read for the whole park.
+    const opts: {
+      blockAfterEvents: boolean;
+      events: (pid: string) => Array<ReturnType<typeof chunk>>;
+    } = { blockAfterEvents: true, events: () => [] };
+    const fake = makeFakeBridge(opts);
+    const spawnOrAttach = fake.bridge.spawnOrAttach.bind(fake.bridge);
+    let duplicateId: string | undefined;
+    fake.bridge.spawnOrAttach = async (req) => {
+      const spawned = await spawnOrAttach(req);
+      return duplicateId ? { ...spawned, sessionId: duplicateId } : spawned;
+    };
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      maxConcurrentPerCaller: MAX_OUTGOING_PER_CALLER + 4,
+      maxConcurrentTotal: MAX_OUTGOING_PER_CALLER + 4,
+    });
+    const callerSessionId = 'parent-1';
+    await Promise.all(
+      Array.from({ length: MAX_OUTGOING_PER_CALLER - 3 }, (_, i) =>
+        launcher.launchForPerson({ prompt: `person ${i}`, callerSessionId }),
+      ),
+    );
+    opts.blockAfterEvents = false;
+    opts.events = (pid) => [chunk('answer-A'), turnComplete(pid)];
+    const a = await launcher.launch({
+      prompt: 'A',
+      completion: 'sent',
+      callerSessionId,
+    });
+    const signal = new AbortController().signal;
+    await vi.waitFor(async () =>
+      expect(
+        await launcher.queryOutgoing(
+          { callerSessionId, taskIds: [a.sessionId], timeoutMs: 0 },
+          signal,
+        ),
+      ).toMatchObject({ tasks: [{ status: 'completed', result: 'answer-A' }] }),
+    );
+    opts.blockAfterEvents = true;
+    opts.events = () => [];
+    duplicateId = a.sessionId;
+    const twin = await launcher.launch({
+      prompt: 'twin',
+      completion: 'sent',
+      callerSessionId,
+    });
+    expect(twin.sessionId).toBe(a.sessionId);
+    duplicateId = undefined;
+    const b = await launcher.launch({
+      prompt: 'B',
+      completion: 'sent',
+      callerSessionId,
+    });
+    await expect(
+      launcher.queryOutgoing(
+        { callerSessionId, taskIds: [a.sessionId], timeoutMs: 0 },
+        signal,
+      ),
+    ).resolves.toEqual({
+      tasks: [{ taskId: a.sessionId, status: 'unavailable' }],
+      timedOut: false,
+    });
+    const parked = new AbortController();
+    const waiting = launcher.queryOutgoing(
+      {
+        callerSessionId,
+        taskIds: [a.sessionId, b.sessionId],
+        timeoutMs: 30000,
+      },
+      parked.signal,
+    );
+    await launcher.launchForPerson({ prompt: 'one more', callerSessionId });
+    // The settled twin is evictable: the wait can never read either record.
+    expect(launcher.listOutgoing(callerSessionId)).toHaveLength(
+      MAX_OUTGOING_PER_CALLER,
+    );
+    expect(
+      launcher
+        .listOutgoing(callerSessionId)
+        .filter((row) => row.id === a.sessionId)
+        .map((row) => row.status),
+    ).toEqual(['running']);
+    parked.abort();
+    await expect(waiting).rejects.toBeDefined();
+    expect(launcher.listOutgoing(callerSessionId)).toHaveLength(
+      MAX_OUTGOING_PER_CALLER,
+    );
+    launcher.stop();
+  });
+
   it('does not list a scheduled-task run', async () => {
     const fake = makeFakeBridge({
       events: (pid) => [chunk('done'), turnComplete(pid)],

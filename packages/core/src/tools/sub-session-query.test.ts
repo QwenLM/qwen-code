@@ -150,7 +150,8 @@ describe('sub-session queries', () => {
     // The body must exceed the budget for allocation to run at all, and the
     // short results must sit below their even share for water-filling to show.
     const short = 'z'.repeat(800);
-    const long = 'y'.repeat(8000);
+    // A homogeneous body would let a head taken from anywhere pass.
+    const long = `LONGHEAD-${'y'.repeat(7992)}`;
     const tasks = [
       ...Array.from({ length: 19 }, (_, i) => ({
         taskId: `short-${i}`,
@@ -173,9 +174,7 @@ describe('sub-session queries', () => {
     // An even split would give the long result ~1,121 units; water-filling
     // leaves it the ~7,226 the short ones did not use.
     expect(parsed.tasks[19]?.result.length).toBeGreaterThan(4_000);
-    expect(long.startsWith(parsed.tasks[19]?.result.slice(0, 200) ?? '')).toBe(
-      true,
-    );
+    expect(parsed.tasks[19]?.result.startsWith('LONGHEAD-')).toBe(true);
     expect(
       parsed.tasks
         .slice(0, 19)
@@ -313,7 +312,7 @@ describe('sub-session queries', () => {
     const tasks = Array.from({ length: 20 }, (_, i) => ({
       taskId: `conclusion-${i}`,
       status: 'completed',
-      result: `${'x'.repeat(7900)}\nCONCLUSION-${i}`,
+      result: `HEAD-${i}-${'x'.repeat(7900)}\nCONCLUSION-${i}`,
     }));
     const res = await new WaitSubSessionsTool(
       config(vi.fn(async () => ({ timedOut: false, tasks }))),
@@ -330,7 +329,7 @@ describe('sub-session queries', () => {
     ).toBe(true);
     expect(parsed.tasks.every((t) => t.resultTruncated === true)).toBe(true);
     expect(parsed.tasks[0]?.result).toContain('...[truncated]...');
-    expect(parsed.tasks[0]?.result.startsWith('xxxx')).toBe(true);
+    expect(parsed.tasks[0]?.result.startsWith('HEAD-0-')).toBe(true);
   });
 
   it('empties the results when metadata alone fills the budget', async () => {
@@ -352,6 +351,76 @@ describe('sub-session queries', () => {
     };
     expect(parsed.tasks.every((t) => t.result === '')).toBe(true);
     expect(parsed.tasks.every((t) => t.resultTruncated === true)).toBe(true);
+    // Still over the budget, so it was not sized: the generic gate keeps it.
+    expect(String(res.llmContent).length).toBeGreaterThan(24_000);
+    expect(res.outputBudgetApplied).toBeUndefined();
+  });
+
+  it('bounds a wait whose rows mix results with running and unavailable ones', async () => {
+    // Only rows carrying a string result can be sized; measuring a running or
+    // resultUnavailable row would throw and turn the whole wait into an error.
+    const tasks = [
+      ...Array.from({ length: 18 }, (_, i) => ({
+        taskId: `mixed-${i}`,
+        status: 'completed',
+        result: 'x'.repeat(8000),
+      })),
+      { taskId: 'still-running', status: 'running' },
+      { taskId: 'cache-evicted', status: 'completed', resultUnavailable: true },
+    ];
+    const snapshot = { timedOut: false, tasks };
+    expect(JSON.stringify(snapshot).length).toBeGreaterThan(24_000);
+    const res = await new WaitSubSessionsTool(
+      config(vi.fn(async () => snapshot)),
+    )
+      .build({ taskIds: tasks.map((t) => t.taskId) })
+      .execute(signal);
+    expect(res.error).toBeUndefined();
+    const text = String(res.llmContent);
+    expect(text.length).toBeLessThanOrEqual(24_000);
+    expect(res.outputBudgetApplied).toBe(true);
+    const parsed = JSON.parse(text) as {
+      tasks: Array<{
+        taskId: string;
+        result?: string;
+        resultTruncated?: boolean;
+        resultUnavailable?: boolean;
+      }>;
+    };
+    expect(parsed.tasks).toHaveLength(20);
+    for (const t of parsed.tasks.slice(0, 18)) {
+      expect(t.resultTruncated).toBe(true);
+      expect(t.result?.length).toBeGreaterThan(0);
+    }
+    expect(parsed.tasks[18]).toEqual({
+      taskId: 'still-running',
+      status: 'running',
+    });
+    expect(parsed.tasks[19]).toEqual({
+      taskId: 'cache-evicted',
+      status: 'completed',
+      resultUnavailable: true,
+    });
+  });
+
+  it('hands back an over-budget wait that carries no result at all', async () => {
+    // Nothing here is the tool's to cut: the daemon owns the metadata, so the
+    // snapshot must survive intact and stay unmarked for the generic gate.
+    const tasks = Array.from({ length: 20 }, (_, i) => ({
+      taskId: `no-result-${i}`,
+      status: 'running',
+      workspaceCwd: `/w/${'p'.repeat(2000)}`,
+    }));
+    const snapshot = { timedOut: true, tasks };
+    expect(JSON.stringify(snapshot).length).toBeGreaterThan(24_000);
+    const res = await new WaitSubSessionsTool(
+      config(vi.fn(async () => snapshot)),
+    )
+      .build({ taskIds: tasks.map((t) => t.taskId) })
+      .execute(signal);
+    expect(res.error).toBeUndefined();
+    expect(res.llmContent).toBe(JSON.stringify(snapshot));
+    expect(res.outputBudgetApplied).toBeUndefined();
   });
 
   it('never ends a cut result on half a surrogate pair', async () => {

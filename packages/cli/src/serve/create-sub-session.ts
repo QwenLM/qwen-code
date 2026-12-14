@@ -2983,9 +2983,15 @@ export function createSubSessionLauncher(
 
     const heldBridge = getBridge();
     const heldTrusted = heldBridge && isTrusted?.(heldBridge);
-    const held = (outgoing.get(key) ?? []).filter(
+    const heldVisible = (outgoing.get(key) ?? []).filter((task) =>
+      isVisibleOutgoing(task, heldTrusted),
+    );
+    // A duplicated id reads as `unavailable`, so pinning both records would
+    // hold rows no wait can read for the whole park.
+    const held = heldVisible.filter(
       (task) =>
-        isVisibleOutgoing(task, heldTrusted) && taskIds?.includes(task.id),
+        taskIds?.includes(task.id) &&
+        heldVisible.filter((other) => other.id === task.id).length === 1,
     );
     for (const task of held) pinned.set(task, (pinned.get(task) ?? 0) + 1);
     return new Promise<typeof initial>((resolve, reject) => {
@@ -3000,14 +3006,13 @@ export function createSubSessionLauncher(
           if (left > 0) pinned.set(task, left);
           else pinned.delete(task);
         }
-        // Once no wait pins a row in THIS caller's list, run the trim the pins
-        // deferred, so the list does not stay over its cap until an unrelated
-        // launch or settlement. `pinned` is launcher-wide, so gating on its
-        // total would let another caller's parked wait suppress this trim.
-        // Every caller snapshots before cleaning up, so no waiter loses a row
-        // it still has to read.
-        const list = outgoing.get(key) ?? [];
-        if (!list.some((task) => pinned.has(task))) trimOutgoing(list);
+        // Run the trim the pins deferred, so the list does not stay over its
+        // cap until an unrelated launch or settlement. trimOutgoing skips
+        // pinned rows itself, so a sibling wait — here or in another caller —
+        // must not suppress the rows this one just released. Every caller
+        // snapshots before cleaning up, so no waiter loses a row it still has
+        // to read.
+        trimOutgoing(outgoing.get(key) ?? []);
       };
       const abort = () => {
         cleanup();
