@@ -847,14 +847,41 @@ describeGuards('session-transcript-native-select admission and guards', () => {
     expect(value?.runtime).toBeDefined();
   });
 
-  it('falls back when a role pointer is present only outside runtimeSelected', async () => {
-    const sessionId = '77777777-7777-4777-8777-00000000001f';
+  for (const key of [
+    'tokenUuid',
+    'attributionUuid',
+    'parentSessionUuid',
+    'sessionSourceUuid',
+    'lastAssistantUuid',
+  ]) {
+    it(`falls back when ${key} is present only outside runtimeSelected`, async () => {
+      const sessionId = '77777777-7777-4777-8777-00000000001f';
+      const { firstRecordSegment } = await smallFixture(sessionId);
+      spawnPayload(
+        restoreOkPayload({
+          runtimeSelected: [['r0', 1, [firstRecordSegment]]],
+          extraSegments: [['p1', [[0, 16]]]],
+          roles: rolesWith({ [key]: 'p1' }),
+        }),
+      );
+      const { events, value } = await observe(() =>
+        reader.readRestoreProjection(sessionId, {
+          replay: { kind: 'recent', limit: 5, hideInheritedHistory: false },
+        }),
+      );
+      expect(events[0]?.mode).toBe('fallback');
+      expect(events[0]?.reason).toBe('invalid_restore_payload');
+      expect(value?.runtime).toBeDefined();
+    });
+  }
+
+  it('falls back when sourcesUuid has no segment entry', async () => {
+    const sessionId = '77777777-7777-4777-8777-00000000002e';
     const { firstRecordSegment } = await smallFixture(sessionId);
     spawnPayload(
       restoreOkPayload({
         runtimeSelected: [['r0', 1, [firstRecordSegment]]],
-        extraSegments: [['attr1', [[0, 16]]]],
-        roles: rolesWith({ attributionUuid: 'attr1' }),
+        roles: rolesWith({ sourcesUuid: 's1' }),
       }),
     );
     const { events, value } = await observe(() =>
@@ -1207,6 +1234,13 @@ describeGuards('session-transcript-native-select admission and guards', () => {
         message.includes('retired the session-scan helper'),
       ).length,
     ).toBe(1);
+    // The permanent retirement reasons must not also emit a per-request
+    // fallback warn (pins unsupported_subcommand/no_binary in the filter).
+    expect(
+      warnCalls.filter((message) =>
+        message.includes('fell back to the legacy reader'),
+      ).length,
+    ).toBe(0);
   });
 
   it('falls back when a page payload carries a null extraSegments element', async () => {
