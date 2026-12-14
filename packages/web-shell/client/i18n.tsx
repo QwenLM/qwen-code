@@ -26,6 +26,7 @@ import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
 import { CARE_MODE_MESSAGES_EN } from './care-mode/care-mode-messages.js';
 import { OVERVIEW_MESSAGES_EN } from './components/overview/overview-messages.js';
+import { DAEMON_OPS_MESSAGES_EN } from './components/dialogs/daemon-ops-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
 import {
   createContext,
@@ -5870,6 +5871,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...DAEMON_STATUS_MESSAGES_EN,
   ...CARE_MODE_MESSAGES_EN,
   ...OVERVIEW_MESSAGES_EN,
+  ...DAEMON_OPS_MESSAGES_EN,
 };
 
 /**
