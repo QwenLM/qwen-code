@@ -54,8 +54,6 @@ export {
 
 import type { FunctionDeclaration } from '@google/genai';
 import { existsSync } from 'node:fs';
-import { basename } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { MCPOAuthProvider } from '../mcp/oauth-provider.js';
 import { MCPOAuthTokenStorage } from '../mcp/oauth-token-storage.js';
 import { OAuthUtils } from '../mcp/oauth-utils.js';
@@ -79,6 +77,7 @@ import {
   runWithTimeout,
 } from './mcp-discovery-timeout.js';
 import { retryWithBackoff } from './mcp-retry.js';
+import { bindWorkspaceRoots } from './mcp-roots.js';
 import { normalizePathEnvForWindows } from '../utils/windowsPath.js';
 import { sanitizeChildEnv } from '../utils/sanitize-child-env.js';
 import type {
@@ -568,6 +567,7 @@ export class McpClient {
    */
   private lastTransportError?: Error;
   private instructions: string | undefined;
+  private unlistenDirectories?: Unsubscribe;
 
   constructor(
     private readonly serverName: string,
@@ -589,6 +589,8 @@ export class McpClient {
    */
   async connect(): Promise<void> {
     this.isDisconnecting = false;
+    this.unlistenDirectories?.();
+    this.unlistenDirectories = undefined;
     invocationContextClients.delete(this.client);
     clearMcpOAuthRequirement(this.serverName, this.serverConfig);
     // clear stale upstream error from
@@ -626,22 +628,10 @@ export class McpClient {
         this.updateStatus(MCPServerStatus.DISCONNECTED);
       };
 
-      this.client.registerCapabilities({
-        roots: {},
-      });
-
-      this.client.setRequestHandler('roots/list', async () => {
-        const roots = [];
-        for (const dir of this.workspaceContext.getDirectories()) {
-          roots.push({
-            uri: pathToFileURL(dir).toString(),
-            name: basename(dir),
-          });
-        }
-        return {
-          roots,
-        };
-      });
+      this.unlistenDirectories = bindWorkspaceRoots(
+        this.client,
+        this.workspaceContext,
+      );
 
       await this.client.connect(this.transport, {
         timeout: this.serverConfig.timeout,
@@ -651,6 +641,8 @@ export class McpClient {
 
       this.updateStatus(MCPServerStatus.CONNECTED);
     } catch (error) {
+      this.unlistenDirectories?.();
+      this.unlistenDirectories = undefined;
       this.instructions = undefined;
       if (
         hasNetworkTransport(this.serverConfig) &&
@@ -871,6 +863,8 @@ export class McpClient {
       updateMCPServerStatus(this.serverName, MCPServerStatus.DISCONNECTED);
     }
     this.isDisconnecting = true;
+    this.unlistenDirectories?.();
+    this.unlistenDirectories = undefined;
     if (this.transport) {
       // Streamable HTTP only: the SDK's `transport.close()` aborts local
       // state but leaves the server-side session alive. Per spec, a client
@@ -2274,51 +2268,7 @@ export async function connectToMcpServer(
 ): Promise<Client> {
   clearMcpOAuthRequirement(mcpServerName, mcpServerConfig);
   const mcpClient = createMcpClient('qwen-code-mcp-client', mcpServerConfig);
-
-  mcpClient.registerCapabilities({
-    roots: {
-      listChanged: true,
-    },
-  });
-
-  mcpClient.setRequestHandler('roots/list', async () => {
-    const roots = [];
-    for (const dir of workspaceContext.getDirectories()) {
-      roots.push({
-        uri: pathToFileURL(dir).toString(),
-        name: basename(dir),
-      });
-    }
-    return {
-      roots,
-    };
-  });
-
-  let unlistenDirectories: Unsubscribe | undefined =
-    workspaceContext.onDirectoriesChanged(async () => {
-      try {
-        await mcpClient.notification({
-          method: 'notifications/roots/list_changed',
-        });
-      } catch (_) {
-        // If this fails, its almost certainly because the connection was closed
-        // and we should just stop listening for future directory changes.
-        unlistenDirectories?.();
-        unlistenDirectories = undefined;
-      }
-    });
-
-  // Attempt to pro-actively unsubscribe if the mcp client closes. This API is
-  // very brittle though so we don't have any guarantees, hence the try/catch
-  // above as well.
-  //
-  // Be a good steward and don't just bash over onclose.
-  const oldOnClose = mcpClient.onclose;
-  mcpClient.onclose = () => {
-    oldOnClose?.();
-    unlistenDirectories?.();
-    unlistenDirectories = undefined;
-  };
+  let unlistenDirectories: Unsubscribe | undefined;
 
   // Snapshot credentials before createTransport. Its internal getValidToken
   // call may refresh or purge stored tokens, so the later 401 handler needs
@@ -2350,6 +2300,7 @@ export async function connectToMcpServer(
       debugMode,
       sendSdkMcpMessage,
     );
+    unlistenDirectories = bindWorkspaceRoots(mcpClient, workspaceContext);
     try {
       await mcpClient.connect(transport, {
         timeout: mcpServerConfig.timeout ?? MCP_DEFAULT_TIMEOUT_MSEC,
@@ -2456,6 +2407,10 @@ export async function connectToMcpServer(
                 accessToken,
               );
               if (oauthTransport) {
+                unlistenDirectories = bindWorkspaceRoots(
+                  mcpClient,
+                  workspaceContext,
+                );
                 try {
                   await mcpClient.connect(oauthTransport, {
                     timeout:
@@ -2465,6 +2420,8 @@ export async function connectToMcpServer(
                   clearMcpOAuthRequirement(mcpServerName, mcpServerConfig);
                   return mcpClient;
                 } catch (retryError) {
+                  unlistenDirectories?.();
+                  unlistenDirectories = undefined;
                   debugLogger.error(
                     `Failed to connect with OAuth token: ${getErrorMessage(
                       retryError,
@@ -2587,6 +2544,10 @@ export async function connectToMcpServer(
                   accessToken,
                 );
                 if (oauthTransport) {
+                  unlistenDirectories = bindWorkspaceRoots(
+                    mcpClient,
+                    workspaceContext,
+                  );
                   try {
                     await mcpClient.connect(oauthTransport, {
                       timeout:
@@ -2596,6 +2557,8 @@ export async function connectToMcpServer(
                     clearMcpOAuthRequirement(mcpServerName, mcpServerConfig);
                     return mcpClient;
                   } catch (retryError) {
+                    unlistenDirectories?.();
+                    unlistenDirectories = undefined;
                     debugLogger.error(
                       `Failed to connect with OAuth token: ${getErrorMessage(
                         retryError,

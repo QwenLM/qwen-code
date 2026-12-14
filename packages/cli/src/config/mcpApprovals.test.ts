@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { MCPServerConfig } from '@qwen-code/qwen-code-core';
-import { hashMcpServerConfig } from '@qwen-code/qwen-code-core';
+import { hashMcpServerConfig } from '@qwen-code/qwen-code-core/mcp/configHash.js';
 import {
   loadMcpApprovals,
   getPendingGatedMcpServers,
