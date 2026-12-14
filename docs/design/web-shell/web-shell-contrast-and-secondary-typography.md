@@ -87,7 +87,7 @@ Scoped secondary modules replace static pixel font sizes with self-contained CSS
 - Large KPI hero counters (`TokenUsagePanel.module.css`):
   clamped scaling (`clamp(18px, calc(18px * var(--web-shell-font-scale, 1)), 26px)` and `clamp(30px, calc(30px * var(--web-shell-font-scale, 1)), 42px)`) so large metrics scale comfortably without overflowing narrow docked panels.
 
-Pure decorative icon glyphs (e.g., `ParallelAgentsGroup.module.css` active status dot `●` with `role="img"`) remain proportionally sized as icons rather than body typography.
+Pure decorative icon glyphs (e.g., `ParallelAgentsGroup.module.css` active status dot `●` with `role="img"`) are exempt from the `12px` text floor but still scale proportionally with `--web-shell-font-scale` alongside their status slot (`calc(8px * var(--web-shell-font-scale, 1))` inside a scaled `14px` box).
 
 ### 3.3 Anti-Clipping & Scoped Module Inventory
 
@@ -115,6 +115,7 @@ Key anti-clipping changes:
 - `TokenUsageTrend.module.css`: converts `11px`/`11.5px`/`12px` metric toggles, tooltips, legend, and note text to the scaled `xs` token and joins the automated guard.
 - `SessionOverviewPanel.module.css`: `.progressPill` switches from static `11px` to the scaled `xs` token.
 - `DaemonStatusDialog.module.css`: `.infoHintButton` scales `min-width`/`min-height` with `--web-shell-font-scale` while keeping coarse-pointer `28px` floor.
+- `ParallelAgentsGroup.module.css`: `.rowStatus` scales its `14px` slot and every status glyph with `--web-shell-font-scale` (including the active `8px` dot), keeping larger `✓` / `×` glyphs from overflowing the slot at `150%`.
 
 ## 4. Design Decisions & Rationale
 
@@ -136,9 +137,11 @@ Key anti-clipping changes:
    - Asserts all core foreground/background combinations in `.themeLight`, `.themeDark`, and the production `[data-web-shell-shadcn].dark` cascade achieve WCAG 2.1 AA **≥ 4.5:1** (including `--muted-foreground`, `--secondary-foreground`, `--agent-gray-500`, `--warning-color`, `--error-color`, `--success-color`, `--chat-editor-text-secondary`, `--chat-editor-text-dimmed` on primary, secondary, sidebar, table-header, editor, and tinted status backgrounds).
    - Asserts `DialogShell.module.css` stays in parity with `App.module.css` for shared tokens.
 2. **Secondary Typography Floor & Scaling Contract Test (`packages/web-shell/client/styles/secondary-typography.test.ts`)**:
-   - Parses all scoped secondary CSS modules with PostCSS and asserts no readable text rule declares a static pixel `font-size < 12px` (excluding documented decorative icon selectors).
-   - Asserts target rules reference `--web-shell-font-scale` and avoid fixed clipping `height` / pixel `line-height` regressions.
+   - Parses all scoped secondary CSS modules with PostCSS and asserts every `font-size` declaration references `--web-shell-font-scale`, evaluates to an effective `px` size `>= 12px` at scale `1` (supporting `var()` fallbacks, `calc()`, `clamp()`, `min()`, and `max()`, and failing closed on unrecognized arithmetic or units), and exempts only documented decorative icon selectors from the floor while still requiring their scaling.
+   - Rejects non-keyword `font` shorthands in scoped modules so the size cannot bypass the `font-size` guard.
+   - Asserts target rules avoid fixed clipping `height` / pixel `line-height` regressions and pins the anti-clipping declarations.
 3. **Real Browser 150% Anti-Clipping E2E Test (`packages/web-shell/client/e2e/web-shell.a11y-scale.spec.ts`)**:
+   - Tagged `@smoke` so it runs in CI's web-shell smoke suite, not only local runs.
    - Runs in real Headless Chromium via Playwright with `--web-shell-font-scale: 1.5` set on `[data-web-shell-root]` (verified propagated to `[data-web-shell-portal-root]`).
    - Renders context header title, expanded edit tool steps, right-hand Changes diff panel (`ArtifactPanel` `.fileIcon` badge + CodeMirror diff), enhanced markdown table + toolbar buttons, and portaled `/help` modal dialog (`DialogShell` + `HelpDialog`).
    - Asserts computed font sizes scale to ~1.5x, no tested text container or button suffers vertical clipping (`scrollHeight <= clientHeight + 2`), and no page-level horizontal overflow (`document.documentElement.scrollWidth <= window.innerWidth + 1`).

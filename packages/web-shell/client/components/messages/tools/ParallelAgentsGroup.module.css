@@ -305,9 +305,9 @@
 }
 
 .rowStatus {
-  width: 14px;
-  min-width: 14px;
-  height: 14px;
+  width: calc(14px * var(--web-shell-font-scale, 1));
+  min-width: calc(14px * var(--web-shell-font-scale, 1));
+  height: calc(14px * var(--web-shell-font-scale, 1));
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -322,7 +322,7 @@
 
 .row[data-agent-status='active'] .rowStatus {
   color: var(--agent-blue-500);
-  font-size: 8px;
+  font-size: calc(8px * var(--web-shell-font-scale, 1));
 }
 
 .row[data-agent-status='completed'] .rowStatus {

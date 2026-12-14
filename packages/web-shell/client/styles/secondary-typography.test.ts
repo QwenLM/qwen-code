@@ -38,10 +38,297 @@ const SCOPED_SECONDARY_STYLESHEETS = [
   '../components/SessionOverviewPanel.module.css',
 ] as const;
 
-// Non-text decorative status glyphs (role="img") intentionally kept at icon scale.
+// Non-text decorative status glyphs (role="img") are exempt from the >= 12px
+// text floor, but their font-size must still scale with --web-shell-font-scale.
 const DECORATIVE_ICON_FONT_ALLOWLIST = new Set([
   "../components/messages/tools/ParallelAgentsGroup.module.css::.row[data-agent-status='active'] .rowStatus",
 ]);
+
+const CSS_WIDE_KEYWORDS = new Set([
+  'inherit',
+  'initial',
+  'unset',
+  'revert',
+  'revert-layer',
+]);
+
+type CssLength = { value: number; unit: 'px' | null };
+
+function splitTopLevelArgs(input: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i]!;
+    if (ch === '(') depth += 1;
+    else if (ch === ')') depth -= 1;
+    else if (ch === ',' && depth === 0) {
+      parts.push(input.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  parts.push(input.slice(start).trim());
+  return parts;
+}
+
+function parseFunctionCall(
+  input: string,
+): { name: string; body: string } | null {
+  const trimmed = input.trim();
+  const match = /^([a-zA-Z-]+)\(([\s\S]*)\)$/.exec(trimmed);
+  if (!match) return null;
+  let depth = 0;
+  const nameLen = match[1]!.length;
+  for (let i = nameLen; i < trimmed.length; i += 1) {
+    const ch = trimmed[i]!;
+    if (ch === '(') depth += 1;
+    else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0 && i !== trimmed.length - 1) return null;
+    }
+  }
+  if (depth !== 0) return null;
+  return { name: match[1]!.toLowerCase(), body: match[2]!.trim() };
+}
+
+function evaluateCssLength(input: string): CssLength {
+  const value = input.replace(/\s+/g, ' ').trim();
+  if (!value) throw new Error('Empty CSS length value');
+  const call = parseFunctionCall(value);
+  if (call) {
+    if (call.name === 'var') {
+      const args = splitTopLevelArgs(call.body);
+      const varName = args[0]?.trim();
+      if (!varName || !/^--[\w-]+$/.test(varName)) {
+        throw new Error(`Unsupported var() syntax: ${value}`);
+      }
+      if (varName === '--web-shell-font-scale') return { value: 1, unit: null };
+      if (args.length < 2) {
+        throw new Error(
+          `Cannot evaluate ${varName} at scale 1 without fallback`,
+        );
+      }
+      return evaluateCssLength(args.slice(1).join(','));
+    }
+    if (call.name === 'calc') {
+      return evaluateCalcExpression(call.body);
+    }
+    if (call.name === 'clamp' || call.name === 'min' || call.name === 'max') {
+      const args = splitTopLevelArgs(call.body).map(evaluateCssLength);
+      const unit = args[0]!.unit;
+      if (args.some((arg) => arg.unit !== unit)) {
+        throw new Error(`Mixed units in ${value}`);
+      }
+      const nums = args.map((arg) => arg.value);
+      if (call.name === 'clamp') {
+        if (nums.length !== 3) {
+          throw new Error(`clamp() needs 3 arguments: ${value}`);
+        }
+        const [min, val, max] = nums as [number, number, number];
+        return { value: Math.min(Math.max(val, min), max), unit };
+      }
+      return {
+        value: call.name === 'min' ? Math.min(...nums) : Math.max(...nums),
+        unit,
+      };
+    }
+    throw new Error(`Unsupported CSS function in length: ${value}`);
+  }
+  const number = /^(\d+(?:\.\d+)?)(px)?$/i.exec(value);
+  if (!number) throw new Error(`Unsupported CSS length value: ${value}`);
+  return {
+    value: parseFloat(number[1]!),
+    unit: number[2] ? 'px' : null,
+  };
+}
+
+function evaluateCalcExpression(expression: string): CssLength {
+  const src = expression;
+  let index = 0;
+
+  function skipWhitespace(): void {
+    while (index < src.length && /\s/.test(src[index]!)) index += 1;
+  }
+
+  function peek(): string {
+    skipWhitespace();
+    return src[index] ?? '';
+  }
+
+  function parseAddSub(): CssLength {
+    let left = parseMulDiv();
+    for (;;) {
+      const operator = peek();
+      if (operator !== '+' && operator !== '-') break;
+      index += 1;
+      const right = parseMulDiv();
+      if (left.unit !== right.unit) {
+        throw new Error(`Incompatible units in calc(${src})`);
+      }
+      left = {
+        value:
+          operator === '+'
+            ? left.value + right.value
+            : left.value - right.value,
+        unit: left.unit,
+      };
+    }
+    return left;
+  }
+
+  function parseMulDiv(): CssLength {
+    let left = parseUnary();
+    for (;;) {
+      const operator = peek();
+      if (operator !== '*' && operator !== '/') break;
+      index += 1;
+      const right = parseUnary();
+      if (operator === '*') {
+        if (left.unit !== null && right.unit !== null) {
+          throw new Error(`Unsupported length multiplication in calc(${src})`);
+        }
+        left = {
+          value: left.value * right.value,
+          unit: left.unit ?? right.unit,
+        };
+      } else {
+        if (right.unit !== null) {
+          throw new Error(`Cannot divide by a length in calc(${src})`);
+        }
+        if (right.value === 0) {
+          throw new Error(`Division by zero in calc(${src})`);
+        }
+        left = { value: left.value / right.value, unit: left.unit };
+      }
+    }
+    return left;
+  }
+
+  function parseUnary(): CssLength {
+    const prefix = peek();
+    if (prefix === '+' || prefix === '-') {
+      index += 1;
+      const operand = parseUnary();
+      return {
+        value: prefix === '-' ? -operand.value : operand.value,
+        unit: operand.unit,
+      };
+    }
+    return parsePrimary();
+  }
+
+  function parsePrimary(): CssLength {
+    skipWhitespace();
+    const ch = src[index];
+    if (ch === '(') {
+      index += 1;
+      const inner = parseAddSub();
+      skipWhitespace();
+      if (src[index] !== ')') {
+        throw new Error(`Unbalanced parentheses in calc(${src})`);
+      }
+      index += 1;
+      return inner;
+    }
+    if (ch !== undefined && /[a-zA-Z]/.test(ch)) {
+      const start = index;
+      while (index < src.length && /[a-zA-Z0-9_-]/.test(src[index]!)) {
+        index += 1;
+      }
+      if (src[index] === '(') {
+        let depth = 0;
+        let end = -1;
+        for (let i = index; i < src.length; i += 1) {
+          if (src[i] === '(') depth += 1;
+          else if (src[i] === ')') {
+            depth -= 1;
+            if (depth === 0) {
+              end = i;
+              break;
+            }
+          }
+        }
+        if (end === -1) {
+          throw new Error(`Unbalanced function in calc(${src})`);
+        }
+        const functionText = src.slice(start, end + 1);
+        index = end + 1;
+        return evaluateCssLength(functionText);
+      }
+      throw new Error(`Unsupported identifier in calc(${src})`);
+    }
+    const numberMatch = /^\d+(?:\.\d+)?/.exec(src.slice(index));
+    if (!numberMatch) {
+      throw new Error(`Unrecognized calc token in calc(${src}) at ${index}`);
+    }
+    index += numberMatch[0].length;
+    let unit: 'px' | null = null;
+    if (
+      src.slice(index, index + 2).toLowerCase() === 'px' &&
+      !/[a-zA-Z%]/.test(src[index + 2] ?? '')
+    ) {
+      unit = 'px';
+      index += 2;
+    } else if (/[a-zA-Z%]/.test(src[index] ?? '')) {
+      throw new Error(`Unsupported unit in calc(${src}) at ${index}`);
+    }
+    return { value: parseFloat(numberMatch[0]), unit };
+  }
+
+  const result = parseAddSub();
+  skipWhitespace();
+  if (index !== src.length) {
+    throw new Error(`Unexpected trailing calc input: ${src.slice(index)}`);
+  }
+  return result;
+}
+
+function assertFontSizeFloor(
+  relPath: string,
+  selectorText: string,
+  rawValue: string,
+  isDecorativeIcon = false,
+): number {
+  const value = rawValue.replace(/\s+/g, ' ').trim();
+  if (!value.includes('--web-shell-font-scale')) {
+    throw new Error(
+      `Unscaled font-size (${value}) found in ${relPath} (${selectorText})`,
+    );
+  }
+  let length: CssLength;
+  try {
+    length = evaluateCssLength(value);
+  } catch (error) {
+    throw new Error(
+      `Unrecognized font-size expression (${value}) in ${relPath} (${selectorText}): ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
+  if (length.unit !== 'px') {
+    throw new Error(
+      `font-size (${value}) in ${relPath} (${selectorText}) must resolve to px`,
+    );
+  }
+  if (!isDecorativeIcon && length.value < 12) {
+    throw new Error(
+      `Sub-12px effective font-size (${length.value}px from ${value}) found in ${relPath} (${selectorText})`,
+    );
+  }
+  return length.value;
+}
+
+function assertFontShorthand(
+  relPath: string,
+  selectorText: string,
+  rawValue: string,
+): void {
+  const value = rawValue.replace(/\s+/g, ' ').trim().toLowerCase();
+  if (CSS_WIDE_KEYWORDS.has(value)) return;
+  throw new Error(
+    `Non-keyword font shorthand (${rawValue}) found in ${relPath} (${selectorText}); use font-size with --web-shell-font-scale`,
+  );
+}
 
 function readCss(relPath: string): string {
   return readFileSync(fileURLToPath(new URL(relPath, import.meta.url)), 'utf8');
@@ -90,41 +377,83 @@ function getRuleDeclsInAtRule(
 }
 
 describe('secondary typography floor, scaling, and anti-clipping contracts', () => {
-  it('enforces >= 12px floor and per-declaration --web-shell-font-scale adoption across all scoped modules', () => {
+  it('enforces >= 12px effective size at scale 1 and per-declaration --web-shell-font-scale adoption across all scoped modules', () => {
     for (const relPath of SCOPED_SECONDARY_STYLESHEETS) {
       const root = postcss.parse(readCss(relPath));
 
       root.walkRules((rule) => {
         const selectorText = rule.selector.replace(/\s+/g, ' ').trim();
+        const allowKey = `${relPath}::${selectorText}`;
+        const isDecorativeIcon = DECORATIVE_ICON_FONT_ALLOWLIST.has(allowKey);
         rule.walkDecls('font-size', (decl) => {
-          const value = decl.value.replace(/\s+/g, ' ').trim();
-          const allowKey = `${relPath}::${selectorText}`;
-          const isDecorativeIcon = DECORATIVE_ICON_FONT_ALLOWLIST.has(allowKey);
-          if (!isDecorativeIcon && !value.includes('--web-shell-font-scale')) {
-            throw new Error(
-              `Unscaled font-size (${value}) found in ${relPath} (${selectorText})`,
-            );
-          }
-          const staticPx = /^(\d+(?:\.\d+)?)px$/.exec(value);
-          if (staticPx) {
-            const px = parseFloat(staticPx[1]!);
-            if (px < 12 && !isDecorativeIcon) {
-              throw new Error(
-                `Sub-12px static font-size (${px}px) found in ${relPath} (${selectorText})`,
-              );
-            }
-          }
-          const scaledBase = /calc\((\d+(?:\.\d+)?)px\s*\*/.exec(value);
-          if (scaledBase) {
-            const basePx = parseFloat(scaledBase[1]!);
-            expect(
-              basePx,
-              `Scaled base font-size in ${relPath} (${selectorText}) must be >= 12px`,
-            ).toBeGreaterThanOrEqual(12);
-          }
+          assertFontSizeFloor(
+            relPath,
+            selectorText,
+            decl.value,
+            isDecorativeIcon,
+          );
+        });
+        rule.walkDecls('font', (decl) => {
+          assertFontShorthand(relPath, selectorText, decl.value);
         });
       });
     }
+  });
+
+  it('fails closed on scale-arithmetic bypasses and non-keyword font shorthand', () => {
+    const relPath = '../components/messages/tools/ToolChrome.module.css';
+    const selector = '.testSelector';
+    expect(
+      assertFontSizeFloor(
+        relPath,
+        selector,
+        'var(--web-shell-text-xs, calc(12px * var(--web-shell-font-scale, 1)))',
+      ),
+    ).toBe(12);
+    expect(
+      assertFontSizeFloor(
+        relPath,
+        selector,
+        'clamp(18px, calc(18px * var(--web-shell-font-scale, 1)), 26px)',
+      ),
+    ).toBe(18);
+    expect(
+      assertFontSizeFloor(
+        relPath,
+        selector,
+        'calc(var(--web-shell-font-scale, 1) * 13px)',
+      ),
+    ).toBe(13);
+    expect(() => assertFontSizeFloor(relPath, selector, '11px')).toThrow(
+      /Unscaled font-size/,
+    );
+    expect(() =>
+      assertFontSizeFloor(
+        relPath,
+        selector,
+        'calc(var(--web-shell-font-scale, 1) * 8px)',
+      ),
+    ).toThrow(/Sub-12px effective font-size/);
+    expect(() =>
+      assertFontSizeFloor(
+        relPath,
+        selector,
+        'calc(12px * var(--web-shell-font-scale, 1) / 2)',
+      ),
+    ).toThrow(/Sub-12px effective font-size/);
+    expect(() =>
+      assertFontSizeFloor(
+        relPath,
+        selector,
+        'calc(12px * var(--web-shell-font-scale, 1) + 1em)',
+      ),
+    ).toThrow(/Unrecognized font-size expression/);
+    expect(() =>
+      assertFontShorthand(relPath, selector, '11px/1.2 system-ui'),
+    ).toThrow(/Non-keyword font shorthand/);
+    expect(() =>
+      assertFontShorthand(relPath, selector, 'inherit'),
+    ).not.toThrow();
   });
 
   it('replaces fixed clipping heights and pixel line-heights on key secondary rows and pills', () => {
@@ -258,6 +587,28 @@ describe('secondary typography floor, scaling, and anti-clipping contracts', () 
     );
     expect(infoHintCoarse.get('min-height')).toBe(
       'max(28px, calc(22px * var(--web-shell-font-scale, 1)))',
+    );
+
+    // ParallelAgentsGroup status slot and decorative active glyph scale together
+    const rowStatus = getRuleDecls(
+      '../components/messages/tools/ParallelAgentsGroup.module.css',
+      '.rowStatus',
+    )[0]!;
+    expect(rowStatus.get('width')).toBe(
+      'calc(14px * var(--web-shell-font-scale, 1))',
+    );
+    expect(rowStatus.get('min-width')).toBe(
+      'calc(14px * var(--web-shell-font-scale, 1))',
+    );
+    expect(rowStatus.get('height')).toBe(
+      'calc(14px * var(--web-shell-font-scale, 1))',
+    );
+    const activeRowStatus = getRuleDecls(
+      '../components/messages/tools/ParallelAgentsGroup.module.css',
+      ".row[data-agent-status='active'] .rowStatus",
+    )[0]!;
+    expect(activeRowStatus.get('font-size')).toBe(
+      'calc(8px * var(--web-shell-font-scale, 1))',
     );
   });
 });

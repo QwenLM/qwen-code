@@ -63,7 +63,7 @@ function wcagContrastHex(fgHex: string, bgHex: string): number {
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
 }
 
-test('scales secondary surfaces cleanly to 150% without clipping or overflow and preserves WCAG AA light contrast', async ({
+test('scales secondary surfaces cleanly to 150% without clipping or overflow and preserves WCAG AA light contrast @smoke', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 840 });

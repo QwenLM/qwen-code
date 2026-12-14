@@ -87,7 +87,7 @@
 - 大字 KPI 指标（`TokenUsagePanel.module.css`）：
   使用带上限的 `clamp(18px, calc(18px * var(--web-shell-font-scale, 1)), 26px)` 与 `clamp(30px, calc(30px * var(--web-shell-font-scale, 1)), 42px)`，兼顾大字清晰与窄面板防溢出。
 
-纯装饰性图标字形（如 `ParallelAgentsGroup.module.css` 中 `role="img"` 的运行圆点 `●`）保持图标比例，不作为正文放大。
+纯装饰性图标字形（如 `ParallelAgentsGroup.module.css` 中 `role="img"` 的运行圆点 `●`）不受 `12px` 正文字号下限约束，但仍与状态槽位一起按 `--web-shell-font-scale` 等比缩放（`calc(8px * var(--web-shell-font-scale, 1))` 置于缩放的 `14px` 盒内）。
 
 ### 3.3 防裁切治理与覆盖模块清单
 
@@ -115,6 +115,7 @@
 - `TokenUsageTrend.module.css`：将 `11px`/`11.5px`/`12px` 指标切换、提示、图例与说明文字接入缩放 `xs` token，并纳入自动守卫。
 - `SessionOverviewPanel.module.css`：`.progressPill` 由静态 `11px` 改为缩放 `xs` token。
 - `DaemonStatusDialog.module.css`：`.infoHintButton` 按 `--web-shell-font-scale` 缩放 `min-width`/`min-height`，同时保留粗指针 `28px` 下限。
+- `ParallelAgentsGroup.module.css`：`.rowStatus` 的 `14px` 槽位与全部状态图标随 `--web-shell-font-scale` 缩放（含活动状态的 `8px` 圆点），避免 `150%` 下更大的 `✓`/`×` 图标溢出槽位。
 
 ## 4. 设计决策与权衡
 
@@ -136,9 +137,11 @@
    - 断言 `.themeLight`、`.themeDark` 以及生产 `[data-web-shell-shadcn].dark` 层叠态的全部核心前景/背景组合均满足 WCAG 2.1 AA **≥ 4.5:1**（涵盖 `--muted-foreground`、`--secondary-foreground`、`--agent-gray-500`、`--warning-color`、`--error-color`、`--success-color`、`--chat-editor-text-secondary`、`--chat-editor-text-dimmed` 在主底、次级灰底、侧栏底、表头底、编辑区底及状态半透明底上的组合）。
    - 断言 `DialogShell.module.css` 与 `App.module.css` 的共享主题变量保持一致。
 2. **次级排版下限与缩放契约测试（`packages/web-shell/client/styles/secondary-typography.test.ts`）**：
-   - 使用 PostCSS 解析全部目标次级 CSS 模块，断言可读文本规则无静态 `< 12px` 字号（排除已记录的装饰图标选择器）。
-   - 断言目标模块接入 `--web-shell-font-scale` 且不存在已修复的固定高度 / 像素行高裁切回归。
+   - 使用 PostCSS 解析全部目标次级 CSS 模块，断言每条 `font-size` 声明都引用 `--web-shell-font-scale`，并在 scale `1` 下求值出有效 `px` 字号 `>= 12px`（支持 `var()` 回退、`calc()`、`clamp()`、`min()`、`max()`，对无法识别的算术或单位 fail closed），仅对已记录的装饰图标选择器豁免下限但仍要求其缩放。
+   - 拒绝范围内模块中的非关键字 `font` 简写，防止绕过 `font-size` 守卫。
+   - 断言目标规则不存在已修复的固定高度 / 像素行高裁切回归，并钉住关键防裁切声明。
 3. **真实浏览器 150% 防裁切 E2E 测试（`packages/web-shell/client/e2e/web-shell.a11y-scale.spec.ts`）**：
+   - 打上 `@smoke` 标签，使其进入 CI 的 web-shell smoke 套件而不只在本地运行。
    - 在 Playwright Headless Chromium 中对 `[data-web-shell-root]` 设置 `--web-shell-font-scale: 1.5`（并验证自动同步至 `[data-web-shell-portal-root]`）。
    - 覆盖顶栏上下文标题、展开的编辑工具步骤、右侧 Changes Diff 面板（`ArtifactPanel` `.fileIcon` 徽章 + CodeMirror Diff）、增强 Markdown 表格与工具栏按钮以及 Portal `/help` 弹窗（`DialogShell` + `HelpDialog`）。
    - 断言计算字号按 ~1.5x 放大、被测文本容器与按钮无垂直裁切（`scrollHeight <= clientHeight + 2`）、页面无整页横向溢出（`document.documentElement.scrollWidth <= window.innerWidth + 1`）。
