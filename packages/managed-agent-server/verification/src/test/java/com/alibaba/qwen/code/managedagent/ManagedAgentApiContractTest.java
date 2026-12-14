@@ -2129,6 +2129,8 @@ class ManagedAgentApiContractTest {
             // The GET binding is snake_case only. A camelCase query param must be
             // ignored (self only), so a later @RequestParam alias cannot silently
             // enable 64-session traversal while drifting from the published contract.
+            // The third GET that binds include_children (actions) is pinned the same
+            // way in exchangeActions, where child aggregation is observable.
             JsonNode camel = json(exchange(drift, "get" + operation, 200,
                     get(path, session).header(TENANT, tenant).principal(principal)
                             .param("includeChildren", "true"), null));
@@ -2287,6 +2289,39 @@ class ManagedAgentApiContractTest {
         var actor = actor(tenant);
         String path = "/v1/agents/sessions/" + session + "/actions";
         exchange(drift, "listSessionActions", 200, get(path).header(TENANT, tenant), null);
+        // The actions GET binds include_children too, so the camelCase-ignore guard
+        // must cover it: a child with a pending action makes snake_case aggregation
+        // observable, and a camelCase param must leave the list self-only.
+        jdbc.update("UPDATE ma_session SET public_child_agents_version=1"
+                + " WHERE tenant_id=? AND session_id=?", tenant, session);
+        String child = UUID.randomUUID().toString();
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, status,"
+                + " gmt_create, gmt_modified, workspace_id, workspace_generation, workspace_storage_id,"
+                + " cwd_relative, context_config_ref, context_revision, workspace_config_ref,"
+                + " workspace_policy_ref, creator_actor_key, owner_actor_key, owner_only, session_kind,"
+                + " parent_session_id, root_session_id, parent_child_run_id, child_depth,"
+                + " public_child_agents_version, is_publication_retention_registered)"
+                + " SELECT tenant_id, ?, agent_id, status, gmt_create, gmt_modified, workspace_id,"
+                + " workspace_generation, workspace_storage_id, cwd_relative, context_config_ref,"
+                + " context_revision, workspace_config_ref, workspace_policy_ref, creator_actor_key,"
+                + " owner_actor_key, owner_only, session_kind, ?, ?, ?, 1, 1, 1"
+                + " FROM ma_session WHERE tenant_id=? AND session_id=?",
+                child, session, session, "run-actions-camel", tenant, session);
+        legacyState(tenant, child);
+        ActionJournal childJournal = new ActionJournal(sessionStore, tenant, child,
+                System.currentTimeMillis(), System.currentTimeMillis() + 600000);
+        childJournal.change("requested", null);
+        JsonNode snake = json(exchange(drift, "listSessionActions", 200,
+                get(path).header(TENANT, tenant).principal(actor)
+                        .param("include_children", "true"), null));
+        assertThat(snake.toString()).contains(child);
+        JsonNode camel = json(exchange(drift, "listSessionActions", 200,
+                get(path).header(TENANT, tenant).principal(actor)
+                        .param("includeChildren", "true"), null));
+        assertThat(camel.toString()).doesNotContain(child);
+        JsonNode plain = json(exchange(drift, "listSessionActions", 200,
+                get(path).header(TENANT, tenant).principal(actor), null));
+        assertThat(camel).isEqualTo(plain);
         exchange(drift, "getSessionAction", 200, get(path + "/" + journal.id).header(TENANT, tenant), null);
         String lookup = "{\"sessionId\":\"%s\",\"actionId\":\"%s\"}".formatted(session, journal.id);
         exchange(drift, "queryWebShellActions", 200, post(WEB_SHELL + "/actions/query").header(TENANT, tenant),
