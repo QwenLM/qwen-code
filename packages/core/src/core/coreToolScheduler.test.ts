@@ -6312,6 +6312,35 @@ describe('CoreToolScheduler', () => {
         );
       });
 
+      it.each([
+        ['runs', false, 'success', ['a', 'c']],
+        ['fails to build', true, 'error', ['a']],
+      ] as const)(
+        'releases the invocation a replacement supersedes when the replacement %s',
+        async (_label, buildFails, status, releasedValues) => {
+          const released: unknown[] = [];
+          const execute = vi.fn().mockResolvedValue(textResult('ran'));
+          const { tool } = askTool(execute);
+          const build = tool.build.bind(tool);
+          vi.spyOn(tool, 'build').mockImplementation((params) => {
+            if (buildFails && params['value'] === 'c') throw new Error('bad');
+            const release = async () => void released.push(params['value']);
+            return Object.assign(build(params), { release });
+          });
+          const allow = { behavior: 'allow', updatedInput: { value: 'c' } };
+          const { onAllToolCallsComplete } = await runOne(
+            tool,
+            rewriteHookBus({}, allow),
+            { value: 'a' },
+            { approvalMode: ApprovalMode.DEFAULT },
+          );
+
+          const call = await completedCall(onAllToolCallsComplete);
+          expect(call.status).toBe(status);
+          expect(released.sort()).toEqual(releasedValues);
+        },
+      );
+
       it.each([null, false, 0, ''])(
         'rejects an invalid replacement %j without running any input',
         async (updatedInput) => {

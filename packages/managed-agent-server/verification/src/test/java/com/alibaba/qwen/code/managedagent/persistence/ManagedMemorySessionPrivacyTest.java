@@ -56,13 +56,13 @@ public class ManagedMemorySessionPrivacyTest {
         JdbcDataSource source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:memory-privacy-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        ManagedSchema.initialize(source);
         return source;
     }
 
     @BeforeEach
     void setup() {
         DataSource source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         transaction = new TransactionTemplate(new DataSourceTransactionManager(source));
         workspaces = new JdbcManagedWorkspaceRegistry(jdbc);

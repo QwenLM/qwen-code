@@ -133,6 +133,13 @@ export type ManagedDiagnosticResources =
 export type ManagedDiagnosticAgentTrace =
   components['schemas']['ManagedDiagnosticAgentTrace'];
 
+/**
+ * Thrown by a {@link ManagedDiagnosticsProvider} when a diagnostic envelope's
+ * schema version or sessionId does not match the requested session.
+ */
+export const MANAGED_DIAGNOSTICS_IDENTITY_MISMATCH =
+  'Managed diagnostics identity mismatch';
+
 export interface ManagedDiagnosticsProvider {
   getActivityStatistics?(
     sessionId: string,

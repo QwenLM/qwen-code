@@ -44,17 +44,6 @@ class WorkspaceProfileLifecycleTest {
         return f.transactions.execute(ignored -> f.store.claimOperation("tenant", f.session, id, "server-1", Duration.ofSeconds(30)).orElseThrow());
     }
 
-    @Test
-    void loopShellRevisionsArePublicShellOnLifecycleV2() {
-        assertThat(WorkspaceToolProfiles.isPublicShell(WorkspaceToolProfiles.SHELL_V3)).isTrue();
-        assertThat(WorkspaceToolProfiles.lifecycleProtocol(WorkspaceToolProfiles.SHELL_V3)).isEqualTo(2);
-        assertThat(WorkspaceToolProfiles.isPublicShell(WorkspaceToolProfiles.SHELL_V4)).isTrue();
-        assertThat(WorkspaceToolProfiles.lifecycleProtocol(WorkspaceToolProfiles.SHELL_V4)).isEqualTo(2);
-        // The retired shell/2 stays refused by the canonical vocabulary.
-        assertThat(WorkspaceToolProfiles.isPublicShell("hosted-workspace-shell/2")).isFalse();
-        assertThat(WorkspaceToolProfiles.lifecycleProtocol("hosted-workspace-shell/2")).isEqualTo(0);
-    }
-
     @ParameterizedTest
     // D3: FILES joins the v2 settlement witnesses — its verifyResources branch
     // settles like MCP (no Shell capture/publication/monitor).

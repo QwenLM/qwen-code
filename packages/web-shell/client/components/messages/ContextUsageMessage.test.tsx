@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
+import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionContextUsageStatus } from '@qwen-code/web-shell/daemon-react-sdk';
 import { I18nProvider } from '../../i18n';
@@ -10,6 +10,7 @@ import {
   parseContextUsageMessage,
   serializeContextUsageMessage,
 } from './ContextUsageMessage';
+import { createContextUsageMessageHarness } from './context-usage-message.test-helpers';
 import {
   createDaemonTranscriptState,
   reduceDaemonTranscriptEvents,
@@ -17,16 +18,9 @@ import {
 import { transcriptBlocksToDaemonMessages } from '../../adapters/transcriptToMessages';
 import { SystemMessage } from './SystemMessage';
 
-Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+const { mounted, render, cleanup } = createContextUsageMessageHarness();
 
-const mounted: Array<{ root: Root; container: HTMLElement }> = [];
-
-afterEach(() => {
-  for (const { root, container } of mounted.splice(0)) {
-    act(() => root.unmount());
-    container.remove();
-  }
-});
+afterEach(cleanup);
 
 function makeStatus(
   totalTokens: number,
@@ -58,30 +52,6 @@ function makeStatus(
       isEstimated,
     },
   };
-}
-
-function render(
-  status: DaemonSessionContextUsageStatus,
-  compact?: boolean,
-  onShowDetail?: () => void,
-  language: 'en' | 'zh-CN' = 'en',
-): HTMLElement {
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  act(() => {
-    root.render(
-      <I18nProvider language={language}>
-        <ContextUsageMessage
-          status={status}
-          onShowDetail={onShowDetail}
-          {...(compact === undefined ? {} : { compact })}
-        />
-      </I18nProvider>,
-    );
-  });
-  mounted.push({ root, container });
-  return container;
 }
 
 describe('instruction and memory categories', () => {

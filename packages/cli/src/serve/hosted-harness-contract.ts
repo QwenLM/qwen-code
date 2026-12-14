@@ -106,13 +106,15 @@ export function createHostedHarnessContract(
             // first placement it also takes claims of Sessions never created,
             // whose create then arrives through its poll. It also prepares
             // packages any poller may take, moving their bytes through
-            // signed object storage links.
+            // signed object storage links. Its polls renew a per-boot lease
+            // that bounds every writer it acquires.
             ...(workPull
               ? [
                   'work-pull/1',
                   'holder-channel/1',
                   'first-placement/1',
                   'managed-package-preparation-link/1',
+                  'boot-lease/1',
                 ]
               : []),
           ]),

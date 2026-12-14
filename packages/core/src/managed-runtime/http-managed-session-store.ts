@@ -346,6 +346,16 @@ export interface HttpManagedSessionStores {
    * requests too. An on-demand renewal for a commit still runs.
    */
   stopWriterRenewal(): void;
+  /** Pauses the renewal timer without fencing; `resumeWriterRenewal` re-arms it. */
+  pauseWriterRenewal(): void;
+  /**
+   * Clears a pause and renews at once; a writer whose boot lease lapsed is
+   * refused and re-acquires, and a transient failure is retried. False when
+   * the writer is fenced or closed.
+   */
+  resumeWriterRenewal(): Promise<boolean>;
+  /** The longest writer lease this client may hold, for gates that must outlast it. */
+  longestWriterLeaseMs(): number;
   quiesceOwnership(placement: HostedHarnessPlacement): Promise<void>;
   releaseOwnership(
     request: HostedHarnessReleaseRequest,
@@ -540,6 +550,15 @@ function parseAutomationPage(
  * reached the store. A retry is safe only against a proved head, which the
  * writer re-establishes after its lease lapses.
  */
+/** The Store refused this writer only because its boot's lease lapsed. */
+function isBootLapsed(error: unknown): boolean {
+  return (
+    error instanceof ManagedSessionStoreHttpError &&
+    error.status === 409 &&
+    error.remoteCode === 'managed_session_writer_boot_lapsed'
+  );
+}
+
 function isUncertainStoreFailure(error: unknown): boolean {
   return (
     (error instanceof ManagedSessionStoreHttpError &&
@@ -616,6 +635,9 @@ export function createHttpManagedSessionStores(
     assertWritable: () => client.assertWritable(),
     stopLocal: () => client.stopLocal(),
     stopWriterRenewal: () => client.stopWriterRenewal(),
+    pauseWriterRenewal: () => client.pauseWriterRenewal(),
+    resumeWriterRenewal: () => client.resumeWriterRenewal(),
+    longestWriterLeaseMs: () => client.longestWriterLeaseMs(),
     quiesceOwnership: (placement) => client.quiesceOwnership(placement),
     releaseOwnership: (request) => client.releaseOwnership(request),
     ingestEvents: (request) => client.ingestEvents(request),
@@ -938,6 +960,10 @@ class HttpManagedSessionJournalHandle implements ManagedSessionJournalHandle {
     >[0],
   ): Promise<ManagedSessionActivationLease | undefined> {
     return this.client.renewActivation(request);
+  }
+
+  bootLeaseDurationMs(): number | undefined {
+    return this.client.bootLeaseMs();
   }
 
   async settleAppend(): Promise<'landed' | 'absent'> {
@@ -1333,6 +1359,14 @@ class ManagedSessionStoreHttpClient {
   private renewingAuthority?: ManagedSessionLifecycleAuthority;
   private renewTimer: NodeJS.Timeout | undefined;
   private renewalStopped = false;
+  /** The work poll stalled; unlike renewalStopped this is no fence. */
+  private renewalPaused = false;
+  private longestLeaseMs: number;
+  /**
+   * The lease the current grant was issued for, which paces its renewals: a
+   * grant may advertise the boot lease while it still carries a shorter one.
+   */
+  private grantedLeaseMs: number;
   private retirementJoin?: Promise<void>;
   private readonly writerRenewalFailures: unknown[] = [];
   private messageBatchUnavailable = false;
@@ -1788,6 +1822,8 @@ class ManagedSessionStoreHttpClient {
       );
     }
     this.leaseDurationMs = options.leaseDurationMs ?? DEFAULT_LEASE_DURATION_MS;
+    this.longestLeaseMs = this.leaseDurationMs;
+    this.grantedLeaseMs = this.leaseDurationMs;
     if (
       !Number.isInteger(this.leaseDurationMs) ||
       this.leaseDurationMs <
@@ -1852,6 +1888,7 @@ class ManagedSessionStoreHttpClient {
       }),
     );
     this.grant = grant;
+    this.grantedLeaseMs = this.leaseDurationMs;
     // Sanitized writer-grant observation (review #14522): the boot id and
     // generation, never the lease token.
     debugLogger.debug(
@@ -2274,12 +2311,13 @@ class ManagedSessionStoreHttpClient {
       }
       await this.ensureWriter();
       const grant = this.requireGrant();
+      const leaseMillis = this.leaseMs();
       const renewed = parseWriterGrant(
         await this.json('/writers:renew', 'POST', {
           workspaceId: this.sessionKey.workspaceId,
           writerId: this.writerId,
           writerGeneration: grant.writerGeneration,
-          leaseMillis: this.leaseDurationMs,
+          leaseMillis,
           activation,
         }),
       );
@@ -2293,6 +2331,7 @@ class ManagedSessionStoreHttpClient {
       )
         throw corrupt('activation renewal changed the journal head.');
       this.grant = renewed;
+      this.grantedLeaseMs = leaseMillis;
       this.scheduleRenewal();
       return renewed.activationLease;
     } catch (error) {
@@ -2312,6 +2351,7 @@ class ManagedSessionStoreHttpClient {
         throw new ManagedSessionCommitRejectedError(error);
       if (
         isUncertainStoreFailure(error) ||
+        isBootLapsed(error) ||
         (!reacquiring &&
           this.requireGrant().leaseUntil <= Date.now() &&
           error instanceof ManagedSessionStoreHttpError &&
@@ -2659,7 +2699,7 @@ class ManagedSessionStoreHttpClient {
         const unsettled =
           !contentionSpent &&
           (isUncertainStoreFailure(error) ||
-            (grant.leaseUntil <= Date.now() &&
+            ((grant.leaseUntil <= Date.now() || isBootLapsed(error)) &&
               error instanceof ManagedSessionStoreHttpError &&
               error.status === 409));
         if (
@@ -2830,7 +2870,9 @@ class ManagedSessionStoreHttpClient {
           reacquired = true;
           continue;
         }
-        if (isUncertainStoreFailure(error))
+        // A boot that has not polled again refuses the re-acquisition too;
+        // the settlement waits for it instead of fencing the log.
+        if (isUncertainStoreFailure(error) || isBootLapsed(error))
           throw new ManagedSessionAppendUnsettledError(asError(error));
         throw error;
       }
@@ -3201,6 +3243,8 @@ class ManagedSessionStoreHttpClient {
         });
         if (!response.ok) {
           const error = await readHttpError(response);
+          if (error.code === 'managed_session_writer_boot_lapsed')
+            this.expireGrant();
           // Record the refusing route alongside the code (review #14522):
           // the public message is shared across server predicates, so the
           // route must travel in its own field, not the printable text.
@@ -3848,6 +3892,79 @@ class ManagedSessionStoreHttpClient {
     this.stopRenewal();
   }
 
+  pauseWriterRenewal(): void {
+    this.renewalPaused = true;
+    this.stopRenewal();
+  }
+
+  async resumeWriterRenewal(): Promise<boolean> {
+    this.renewalPaused = false;
+    const grant = this.grant;
+    if (
+      grant === undefined ||
+      this.renewalStopped ||
+      this.sealed ||
+      this.locallyStopped ||
+      this.ownershipRelease ||
+      this.retirementJoin
+    )
+      return false;
+    try {
+      if (grant.leaseUntil > Date.now()) {
+        try {
+          await this.renewWriter();
+          return true;
+        } catch (error) {
+          if (!isBootLapsed(error)) throw error;
+        }
+      }
+      await this.reacquireWriter();
+    } catch (error) {
+      // A transient failure leaves the retry to the renewal timer and to the
+      // activation renewal, which re-acquires a lapsed writer itself.
+      if (!isUncertainStoreFailure(error)) throw error;
+      this.scheduleRenewal(true);
+    }
+    return true;
+  }
+
+  longestWriterLeaseMs(): number {
+    return this.longestLeaseMs;
+  }
+
+  /**
+   * The lease an activation claims while the grant carries a boot lease.
+   * Only lengthens leases configured at or above the 60 s default; a shorter
+   * configured `leaseDurationMs` asks for a tighter expiry bound than the 60 s
+   * boot lease provides.
+   */
+  bootLeaseMs(): number | undefined {
+    return this.grant?.bootLease === true &&
+      this.leaseDurationMs >= DEFAULT_LEASE_DURATION_MS
+      ? HTTP_MANAGED_SESSION_STORE_CONTRACT.maximumLeaseDurationMs
+      : undefined;
+  }
+
+  /**
+   * The lease this writer asks for: the longest one while its grant carries a
+   * boot lease, otherwise the configured one.
+   */
+  private leaseMs(): number {
+    const lease = this.bootLeaseMs() ?? this.leaseDurationMs;
+    this.longestLeaseMs = Math.max(this.longestLeaseMs, lease);
+    return lease;
+  }
+
+  /**
+   * A boot-lapse refusal spends the grant as a lapsed lease would, so every
+   * lapsed-lease path re-acquires once the boot polls again.
+   */
+  private expireGrant(): void {
+    if (this.grant === undefined) return;
+    this.grant = { ...this.grant, leaseUntil: 0 };
+    this.stopRenewal();
+  }
+
   private async ensureWriter(): Promise<void> {
     if (this.ownershipRelease)
       throw corrupt('ownership release has fenced this writer.');
@@ -3858,7 +3975,7 @@ class ManagedSessionStoreHttpClient {
     if (this.acquirePromise !== undefined)
       await this.acquirePromise.catch(() => undefined);
     const grant = this.requireGrant();
-    if (grant.leaseUntil - Date.now() <= this.leaseDurationMs / 3) {
+    if (grant.leaseUntil - Date.now() <= this.grantedLeaseMs / 3) {
       await this.renewWriter();
     }
   }
@@ -3963,12 +4080,13 @@ class ManagedSessionStoreHttpClient {
       ? { ...this.lifecycleAuthority }
       : undefined;
     const renewal = (async () => {
+      const leaseMillis = this.leaseMs();
       const renewed = parseWriterGrant(
         await this.json('/writers:renew', 'POST', {
           workspaceId: this.sessionKey.workspaceId,
           writerId: this.writerId,
           writerGeneration: grant.writerGeneration,
-          leaseMillis: this.leaseDurationMs,
+          leaseMillis,
         }),
       );
       if (renewed.writerGeneration !== grant.writerGeneration) {
@@ -3984,8 +4102,10 @@ class ManagedSessionStoreHttpClient {
         wakeActionParking: renewed.wakeActionParking,
         suspensionPlacementRelease: renewed.suspensionPlacementRelease,
         ephemeralTextDeltas: renewed.ephemeralTextDeltas,
+        bootLease: renewed.bootLease,
         actionParkIdleMs: renewed.actionParkIdleMs,
       };
+      this.grantedLeaseMs = leaseMillis;
       this.scheduleRenewal();
     })();
     const noted = renewal.catch(async (error: unknown) => {
@@ -4044,6 +4164,7 @@ class ManagedSessionStoreHttpClient {
     this.stopRenewal();
     if (
       this.renewalStopped ||
+      this.renewalPaused ||
       this.sealed ||
       this.locallyStopped ||
       this.retirementJoin ||
@@ -4054,7 +4175,7 @@ class ManagedSessionStoreHttpClient {
     const delay = Math.max(
       250,
       Math.min(
-        retrying ? 1000 : Math.floor(this.leaseDurationMs / 2),
+        retrying ? 1000 : Math.floor(this.grantedLeaseMs / 2),
         this.grant.leaseUntil - Date.now() - 500,
       ),
     );
@@ -4321,6 +4442,8 @@ class ManagedSessionStoreHttpClient {
     }
     if (!response.ok) {
       const error = await readHttpError(response);
+      if (error.code === 'managed_session_writer_boot_lapsed')
+        this.expireGrant();
       // Record the refusing route alongside the code (review #14522): the
       // public message is shared across server predicates, so the route
       // must travel in its own field, not the printable text.

@@ -86,6 +86,7 @@ const STRING_OPTION_BY_FLAG = new Map<string, keyof ServeFastPathOptions>([
   ['openai-logging-dir', 'openaiLoggingDir'],
   ['tls-cert', 'tlsCert'],
   ['tls-key', 'tlsKey'],
+  ['oauth-config', 'oauthConfig'],
 ]);
 
 const BOOLEAN_OPTION_BY_FLAG = new Map<

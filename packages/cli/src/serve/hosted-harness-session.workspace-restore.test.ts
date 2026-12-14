@@ -1623,11 +1623,16 @@ describe('Hosted Harness no-tool session', () => {
   // must still answer that self-healing 409, whose wait the coordinator does
   // not charge to the retry budget, rather than the generic open failure.
   it.each([
-    ['the seal fails', false],
-    ['both the release and the seal fail', true],
+    ['the seal fails', false, 'managed_session_writer_conflict'],
+    [
+      'both the release and the seal fail',
+      true,
+      'managed_session_writer_conflict',
+    ],
+    ['the boot lease lapsed', false, 'managed_session_writer_boot_lapsed'],
   ])(
     'answers a writer conflict when %s while refusing a load',
-    async (_label, releaseFails) => {
+    async (_label, releaseFails, code) => {
       const server = await app(true);
       const created = await headers(supertest(server).post('/session')).send({
         sessionId: SESSION_ID,
@@ -1640,11 +1645,7 @@ describe('Hosted Harness no-tool session', () => {
         created.body.clientId as string,
       );
       const conflict = () =>
-        new ManagedSessionStoreHttpError(
-          409,
-          'managed_session_writer_conflict',
-          'Writer fenced',
-        );
+        new ManagedSessionStoreHttpError(409, code, 'Writer fenced');
       const spies: Array<{ mockRestore(): void }> = [];
       // Armed by the refusal itself, so only the refusal's close fails.
       state.assertWritable.mockImplementationOnce(async () => {
@@ -1672,7 +1673,7 @@ describe('Hosted Harness no-tool session', () => {
           supertest(server).post(`/session/${SESSION_ID}/load`),
         ).send({ managedSessionStore: store() });
         expect(refused.status).toBe(409);
-        expect(refused.body.code).toBe('managed_session_writer_conflict');
+        expect(refused.body.code).toBe(code);
         const lines = log.mock.calls.map(([line]) => String(line));
         expect(
           lines.some((line) => line.includes('close failed during open')),

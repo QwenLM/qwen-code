@@ -272,6 +272,12 @@ export interface ServeOptions {
    */
   tlsKey?: string;
   /**
+   * Path to a JSON file containing built-in remote OAuth (GitHub / OIDC)
+   * configuration. Overrides `QWEN_SERVE_OAUTH_CONFIG` and `serve.oauth` in
+   * operator-owned settings.
+   */
+  oauthConfig?: string;
+  /**
    * Serve the built Web Shell SPA at the daemon root (default true). Set
    * false (the CLI's `--no-web`) for an API-only daemon. No effect when the
    * Web Shell assets aren't present in the build.

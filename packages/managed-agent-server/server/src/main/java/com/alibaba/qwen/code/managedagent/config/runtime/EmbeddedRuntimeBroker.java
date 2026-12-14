@@ -45,6 +45,7 @@ import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalWorkspaceAcquisitionVerifier;
 import com.alibaba.qwen.code.runtimebroker.spi.RuntimeBackendSelection;
 import com.alibaba.qwen.code.runtimebroker.spi.RuntimeProviderDependencies;
+import com.alibaba.qwen.code.runtimebroker.spi.SshConnections;
 import com.alibaba.qwen.code.runtimebroker.spi.SshRuntimeAccess;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -84,6 +85,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
     private final RuntimeBindingRepository extensionBindings;
     private final WorkspacePhysicalTransport extensionTransport;
     private final List<HttpRuntimeTransport> httpTransports;
+    private final SshConnections sshConnections;
     private final ManagedAgentProperties.RuntimeBroker brokerSettings;
     private final ExternalStorageRegistrationStore externalRegistrations;
     private final ExternalShellPublicationProducer externalShellProducer;
@@ -190,6 +192,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
             throw new IllegalStateException("SSH Runtime requires configured Workspace services");
         }
         HttpRuntimeTransport http = remote ? new HttpRuntimeTransport(ssh.connections()::resolveEndpoint) : new HttpRuntimeTransport();
+        this.sshConnections = remote ? ssh.connections() : null;
         List<HttpRuntimeTransport> transports = new ArrayList<>();
         transports.add(http);
         this.extensionBindings = bindingRepository;
@@ -391,6 +394,9 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
         ManagedTracer resolved = tracer == null ? ManagedTracer.NOOP : tracer;
         for (HttpRuntimeTransport transport : httpTransports) {
             transport.withTracer(resolved);
+        }
+        if (sshConnections != null) {
+            sshConnections.configureTracer(resolved);
         }
         service.configureTracer(resolved);
     }

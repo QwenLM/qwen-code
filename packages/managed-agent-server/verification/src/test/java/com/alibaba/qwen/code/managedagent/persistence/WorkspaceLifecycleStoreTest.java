@@ -950,8 +950,17 @@ class WorkspaceLifecycleStoreTest {
         }
 
         Fixture(javax.sql.DataSource source) {
+            this(initialize(source));
+        }
+
+        private static ManagedSchemaJdbcTemplate initialize(javax.sql.DataSource source) {
             ManagedSchema.initialize(source);
-            jdbc = new ManagedSchemaJdbcTemplate(source);
+            return new ManagedSchemaJdbcTemplate(source);
+        }
+
+        Fixture(ManagedSchemaJdbcTemplate jdbc) {
+            this.jdbc = jdbc;
+            var source = jdbc.getDataSource();
             transactions = new TransactionTemplate(new DataSourceTransactionManager(source));
             var properties = new ManagedAgentProperties();
             properties.getHarness().setWorkspaceFilesEnabled(true);

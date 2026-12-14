@@ -185,49 +185,49 @@ function DocumentMetadata({
             ? ''
             : ` of ${formatTokenLimit(metadata.contextWindowSize)}`
         }`;
+  const groups = [
+    [
+      'Session Info',
+      [
+        ['Session', metadata.title ?? 'Qwen Code Chat Export'],
+        ['Started', formatDate(metadata.startedAt)],
+        ['Exported', formatDate(metadata.exportedAt)],
+        ['Project', metadata.projectName],
+        ['Repository', metadata.repository],
+        ['Branch', metadata.gitBranch],
+        ['Model', metadata.model],
+        ['Channel', metadata.channel],
+      ],
+    ],
+    [
+      'Statistics',
+      [
+        ['Prompts', metadata.promptCount],
+        ['Context Usage', contextUsage],
+        ['Tokens', metadata.totalTokens?.toLocaleString()],
+      ],
+    ],
+    [
+      'File Operations',
+      [
+        ['Files modified', metadata.filesWritten],
+        ['Lines added', metadata.linesAdded],
+        ['Lines removed', metadata.linesRemoved],
+      ],
+    ],
+  ] as const;
   return (
     <aside className="document-metadata" data-document-metadata>
-      <section>
-        <h2>Session Info</h2>
-        <dl>
-          <MetadataItem
-            label="Session"
-            value={metadata.title ?? 'Qwen Code Chat Export'}
-          />
-          <MetadataItem
-            label="Started"
-            value={formatDate(metadata.startedAt)}
-          />
-          <MetadataItem
-            label="Exported"
-            value={formatDate(metadata.exportedAt)}
-          />
-          <MetadataItem label="Project" value={metadata.projectName} />
-          <MetadataItem label="Repository" value={metadata.repository} />
-          <MetadataItem label="Branch" value={metadata.gitBranch} />
-          <MetadataItem label="Model" value={metadata.model} />
-          <MetadataItem label="Channel" value={metadata.channel} />
-        </dl>
-      </section>
-      <section>
-        <h2>Statistics</h2>
-        <dl>
-          <MetadataItem label="Prompts" value={metadata.promptCount} />
-          <MetadataItem label="Context Usage" value={contextUsage} />
-          <MetadataItem
-            label="Tokens"
-            value={metadata.totalTokens?.toLocaleString()}
-          />
-        </dl>
-      </section>
-      <section>
-        <h2>File Operations</h2>
-        <dl>
-          <MetadataItem label="Files modified" value={metadata.filesWritten} />
-          <MetadataItem label="Lines added" value={metadata.linesAdded} />
-          <MetadataItem label="Lines removed" value={metadata.linesRemoved} />
-        </dl>
-      </section>
+      {groups.map(([heading, items]) => (
+        <section key={heading}>
+          <h2>{heading}</h2>
+          <dl>
+            {items.map(([label, value]) => (
+              <MetadataItem key={label} label={label} value={value} />
+            ))}
+          </dl>
+        </section>
+      ))}
     </aside>
   );
 }

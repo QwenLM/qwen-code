@@ -292,6 +292,9 @@
                             <execution>
                                 <id>default-test</id>
                                 <configuration>
+                                    <!-- Run two isolated test classes at a time in the CI unit/H2 job. -->
+                                    <forkCount>2</forkCount>
+                                    <argLine>@{argLine} -XX:MaxRAMPercentage=25</argLine>
                                     <excludes>
                                         <exclude>**/*$*</exclude>
                                         <exclude>com/alibaba/qwen/code/runtimebroker/**</exclude>

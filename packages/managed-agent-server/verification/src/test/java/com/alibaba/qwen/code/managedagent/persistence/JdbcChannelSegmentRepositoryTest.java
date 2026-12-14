@@ -28,7 +28,6 @@ class JdbcChannelSegmentRepositoryTest {
     @BeforeEach
     void setup() {
         DataSource source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         segments = new JdbcChannelSegmentRepository(jdbc);
         tenant = UUID.randomUUID().toString();
@@ -38,6 +37,7 @@ class JdbcChannelSegmentRepositoryTest {
         var source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:channel-segment-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=10000");
+        ManagedSchema.initialize(source);
         return source;
     }
 

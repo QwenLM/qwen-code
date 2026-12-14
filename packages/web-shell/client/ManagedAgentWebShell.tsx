@@ -26,6 +26,7 @@ import { RootErrorFallback } from './components/RootErrorFallback';
 import { WindowToastHost } from './components/ToastHost';
 import {
   WebShellCustomizationProvider,
+  type MarkdownTableMode,
   type WebShellArtifactCustomization,
   type WebShellCustomization,
 } from './customization';
@@ -109,12 +110,14 @@ export interface ManagedAgentWebShellProps
   baseUrl?: string;
   /** Opt into the text and permission conversation pilot on the MA Java origin. */
   acpConversationCwd?: string;
-  /** Transport mode for `ManagedAcpConversation` (`'http'` default, `'ws'`, or `'auto'`). */
+  /** Transport mode for `ManagedAcpConversation` (`'auto'` default, `'ws'`, or `'http'`). */
   acpTransport?: ManagedAcpTransportMode;
   /** Only open the existing Session explicitly selected by the host. */
   hostSessionOnly?: boolean;
   /** Turn off Up/Down prompt recall for this shell, regardless of the browser preference. */
   disableArrowKeyHistory?: boolean;
+  /** Render Markdown tables with interactive controls (`'advanced'`, default) or plain HTML (`'basic'`). */
+  markdownTableMode?: MarkdownTableMode;
   sessionId?: string;
   onSessionChange?: (sessionId: string | undefined) => void;
   language?: WebShellLanguage | 'zh' | 'zh-cn' | 'ru-ru' | 'ar-sa';
@@ -188,7 +191,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     style,
     baseUrl,
     acpConversationCwd,
-    acpTransport,
+    acpTransport = 'auto',
     credentials,
     fetch: fetchImpl,
     getHeaders,
@@ -202,6 +205,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     onArchivedSessionsStatusChange,
     navigationActive,
     navigationSearch,
+    markdownTableMode = 'advanced',
   } = props;
   const resolvedLanguage = normalizeLanguage(language);
   // Function props may be inline closures: route them through a ref so the
@@ -402,12 +406,19 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
   ]);
   const customizationValue = useMemo<WebShellCustomization>(
     () => ({
+      markdownTableMode,
       ...(filterArtifact ? { filterArtifact } : {}),
       ...(artifact ? { artifact } : {}),
       ...(artifactsProvider ? { artifactsProvider } : {}),
       ...(onRightPanelOpen ? { hostOwnsArtifactPreview: true } : {}),
     }),
-    [artifact, artifactsProvider, filterArtifact, onRightPanelOpen],
+    [
+      artifact,
+      artifactsProvider,
+      filterArtifact,
+      markdownTableMode,
+      onRightPanelOpen,
+    ],
   );
   const emptyMap = useMemo(() => new Map(), []);
   if (acpConversationCwd !== undefined && baseUrl == null) {
