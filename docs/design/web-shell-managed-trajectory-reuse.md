@@ -333,8 +333,9 @@ pure protocol values; the SDK keeps thin re-exports at the old paths.
   Standalone / single-package builds (`pnpm --filter <pkg> build`,
   `npm run build --workspace <pkg>`) do not traverse workspace edges, so
   standalone workflows build `@qwen-code/sdk-protocol` first and the SDK's
-  conditional `prebuild` self-heals only when `sdk-protocol`'s emitted
-  declaration is missing (no duplicate build during recursive runs).
+  conditional `prebuild` self-heals when `sdk-protocol`'s emitted declaration
+  is missing or older than its sources (no duplicate build during recursive
+  runs).
 - Each SDK shim re-exports only its matching `@qwen-code/sdk-protocol/<module>`
   subpath (no barrel pollution). `tsconfig.build.json` maps
   `@qwen-code/sdk/daemon/types` back to `./src/daemon/types.ts` (so type-only

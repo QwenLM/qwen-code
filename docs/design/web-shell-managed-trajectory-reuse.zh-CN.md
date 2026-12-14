@@ -268,7 +268,8 @@ managed-host 的 zero-daemon 棘轮（`chat-core/boundary.test.ts`）把任何�
   `@qwen-code/sdk-protocol` 再编 `@qwen-code/sdk` 与 `@qwen-code/web-shell`。
   单包/过滤式构建（`pnpm --filter <pkg> build`、`npm run build --workspace <pkg>`）
   不遍历工作区依赖边，因此独立工作流显式前置构建 `@qwen-code/sdk-protocol`，同
-  时 SDK 保留条件式 `prebuild` 仅在缺少已发射声明时自愈（递归构建期零重复编译）。
+  时 SDK 保留条件式 `prebuild` 在缺少已发射声明或声明旧于协议源码时自愈（递归
+  构建期零重复编译）。
 - SDK 各薄重导出仅按模块子路径重导出 `@qwen-code/sdk-protocol/<module>`（避免
   barrel 污染）。`tsconfig.build.json` 将 `@qwen-code/sdk/daemon/types` 映射回
   `./src/daemon/types.ts`（使 `sdk-protocol` 的纯类型反引既不碰撞重名，也不在

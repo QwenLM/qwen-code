@@ -61,7 +61,7 @@
     "README.md"
   ],
   "scripts": {
-    "prebuild": "node -e \"require('node:fs').accessSync('../sdk-protocol/dist/sdk-protocol/src/index.d.ts')\" || npm --prefix ../sdk-protocol run build",
+    "prebuild": "node -e \"const fs=require('node:fs'),path=require('node:path'),p='../sdk-protocol',d=path.join(p,'dist','sdk-protocol','src','index.d.ts'),t=fs.existsSync(d)?fs.statSync(d).mtimeMs:0,s=path.join(p,'src');process.exit(!t||fs.readdirSync(s,{recursive:true}).some(f=>String(f).endsWith('.ts')&&fs.statSync(path.join(s,String(f))).mtimeMs>t)?1:0)\" || npm --prefix ../sdk-protocol run build",
     "build": "node scripts/build.js",
     "bundle:cli": "node scripts/bundle-cli.js",
     "test": "vitest run",
