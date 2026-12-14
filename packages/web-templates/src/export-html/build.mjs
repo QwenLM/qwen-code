@@ -158,30 +158,14 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Same merged tree at a26e5c3f13b, measured on this host's Node 26 build;
 // the earlier ledger rows pin CI build lanes where available, so the next
 // reference-build lane measurement is the portable figure for this head.
-// Merging main 24ca329d1ad3 measures 2,197,686 JS bytes on main alone
-// (116 below the prior 2,197,802 ceiling) and 2,197,844 JS bytes (+158 from
-// Markdown.tsx streaming PlainMarkdownTable wiring; component CSS 1,956,412)
-// identically on local Node 26.12.1, container Node 22.23.5, and CI Node
-// 22.24.0 (run 49085853395), with identical third-party inputs and
-// FORBIDDEN_DOCUMENT_INPUTS passing. Re-track with the same 713 / 1,713 margins.
-// The same-origin image proxy (#20302) rewrites remote Markdown image srcs in
-// MarkdownImage and stamps data-markdown-image-src so selection copy keeps the
-// original URL. Both live in the transcript-reachable Markdown component: the
-// Build lane measures 2,197,914 JS bytes on head 1a650f91c0 against 2,197,802 on
-// its main parent 20246cb2cd (+112), with CSS unchanged at 1,953,285; a local
-// Node 22.23.3 build of the same head measures the identical 2,197,914. The
-// copy-fidelity turndown rule sits in selectionClipboard, which the document
-// entry does not pull (0 bytes). The forbidden-input guard passes and the
-// third-party input mix is unchanged. Main sits exactly at the old ceiling, so
-// re-track to the lane figure, preserving the 713 / 1,713 byte margins.
-// The merged tree (main ba3361ad38, #20132) re-measures the same 2,197,914 JS
-// bytes: the Usage & Time panel is not transcript-reachable, so its growth lands
-// in the separate CSS (1,954,320), not this budget.
-// Merging main 8c30519499 (#19974) with the proxy measures 2,195,739 local JS
-// bytes (CSS 1,956,594), below main's CI-verified figure; the pin retains
-// 2,197,844 so the proxy's transcript contribution stays within the same
-// 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_197_844;
+// Sub-session stack view + base + lifecycle merged onto main 81b256a5e1.
+// Main alone measured 2,197,844 JS bytes (its row below); the merged tree
+// measures 2,198,703 on this host's Node 22.23.3, component CSS 1,958,696.
+// The +859 is the catalog store's session-scoped workspace-page peek plus the
+// stack catalog keys that survive the transcript stub — all stack view and
+// lifecycle copy stays behind the stub. Re-tracked to the merged measurement
+// with the same 713 / 1,713 byte margins; re-measure in CI before trusting it.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_198_703;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
