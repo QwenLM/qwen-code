@@ -3733,6 +3733,7 @@ describe('qwen-triage: flakiness gate — behavioral, under the production wrapp
     git = true,
     mutate,
     gateHomeMode = 0o700,
+    withCorepackSeed = true,
   }) => {
     const root = mkdtempSync(join(scenarioRoot, 'case-'));
     const ws = join(root, 'ws');
@@ -3750,6 +3751,16 @@ describe('qwen-triage: flakiness gate — behavioral, under the production wrapp
     const gateDir = join(rt, 'flake-gate');
     mkdirSync(gateDir, { recursive: true });
     chmodSync(gateDir, gateHomeMode);
+    if (withCorepackSeed) {
+      const pinnedVersion = '11.24.0';
+      mkdirSync(join(gateDir, 'corepack-seed', 'v1', 'pnpm', pinnedVersion), {
+        recursive: true,
+      });
+      writeFileSync(
+        join(gateDir, 'corepack-seed', 'pinned-version'),
+        `${pinnedVersion}\n`,
+      );
+    }
     if (list !== null) {
       // Scenarios describe lists as newline text; the wire format is
       // NUL-delimited (the record step emits `git diff -z` through
@@ -4451,6 +4462,20 @@ describe('qwen-triage: flakiness gate — behavioral, under the production wrapp
     const { res, outputs } = runGate({ layout: UNIT, list: null });
     assert.equal(res.status, 0, res.stderr);
     assert.equal(outputs.flake_verdict, 'error');
+  });
+
+  it('a missing trusted corepack seed degrades to the `error` verdict, exit 0', () => {
+    const { res, outputs } = runGate({
+      layout: UNIT,
+      list: 'scripts/tests/a.test.js\n',
+      withCorepackSeed: false,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(outputs.flake_verdict, 'error');
+    assert.match(
+      outputs.flake_summary,
+      /the trusted pinned corepack seed is missing/,
+    );
   });
 
   it('out-of-scope families are skipped with logged reasons and land `n/a`', () => {
