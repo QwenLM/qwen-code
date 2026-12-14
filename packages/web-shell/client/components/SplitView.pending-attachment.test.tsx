@@ -60,6 +60,24 @@ vi.mock('./ChatPane', () => createChatPaneMock());
 import { SplitView, type SplitViewProps } from './SplitView';
 import { useSplitViewBridge } from '../hooks/useSplitViewBridge';
 
+function liveIntentRef(initial: readonly string[] = []) {
+  let current = initial;
+  const listeners = new Set<() => void>();
+  return {
+    get current() {
+      return current;
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    set(next: readonly string[]) {
+      current = next;
+      for (const listener of [...listeners]) listener();
+    },
+  };
+}
+
 describe('SplitView pending provider attachment cleanup', () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -588,28 +606,167 @@ describe('SplitView pending provider attachment cleanup', () => {
     expect(targetDetachCalls('s-callback-capacity')).toHaveLength(1);
   });
 
-  it('retains a shell for ref-only intent until that intent is empty', () => {
-    let ids: readonly string[] = ['s-other'];
-    const listeners = new Set<() => void>();
-    const intentRef = {
-      get current() {
-        return ids;
-      },
-      subscribe(listener: () => void) {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
-      },
-    };
+  it('retains a shell until subscription empties ref-only intent without a host re-render', async () => {
+    const intentRef = liveIntentRef(['s-other']);
     const onExit = vi.fn();
     renderSplit({ sessionIds: ['s1'], pendingIntentIdsRef: intentRef, onExit });
     renderSplit({ sessionIds: [], pendingIntentIdsRef: intentRef, onExit });
     expect(onExit).not.toHaveBeenCalled();
 
-    ids = [];
-    act(() => {
-      for (const listener of listeners) listener();
+    await act(async () => {
+      intentRef.set([]);
+      await Promise.resolve();
     });
-    renderSplit({ sessionIds: [], pendingIntentIdsRef: intentRef, onExit });
     expect(onExit).toHaveBeenCalledOnce();
+  });
+
+  it('admits against the replacement intent registry after create resolves', async () => {
+    const create = createDeferred<{
+      sessionId: string;
+      clientId: string;
+      workspaceCwd: string;
+    }>();
+    workspaceClient.createOrAttachSession.mockReturnValueOnce(create.promise);
+    const paneIds = ['s1', 's2', 's3', 's4', 's5'];
+    const first = liveIntentRef(paneIds);
+    const replacement = liveIntentRef([...paneIds, 's-other']);
+    const onPanesChange = vi.fn();
+    renderSplit({
+      sessionIds: paneIds,
+      pendingIntentIdsRef: first,
+      onPanesChange,
+    });
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+    });
+    expect(workspaceClient.createOrAttachSession).toHaveBeenCalledOnce();
+
+    renderSplit({
+      sessionIds: paneIds,
+      pendingIntentIdsRef: replacement,
+      onPanesChange,
+    });
+    await act(async () => {
+      create.resolve({
+        sessionId: 's-replacement-capacity',
+        clientId: 'replacement-capacity-client',
+        workspaceCwd: '/repo/primary',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onPanesChange).not.toHaveBeenCalled();
+    expect(targetDetachCalls('s-replacement-capacity')).toEqual([
+      ['s-replacement-capacity', 'replacement-capacity-client'],
+    ]);
+  });
+
+  it('cancels preparation when an intent registry replacement fills during the host callback', async () => {
+    const create = createDeferred<{
+      sessionId: string;
+      clientId: string;
+      workspaceCwd: string;
+    }>();
+    const host = createDeferred<void>();
+    workspaceClient.createOrAttachSession.mockReturnValueOnce(create.promise);
+    const paneIds = ['s1', 's2', 's3', 's4', 's5'];
+    const first = liveIntentRef(paneIds);
+    const replacement = liveIntentRef([...paneIds, 's-other']);
+    const onPanesChange = vi.fn();
+    const onSessionCreated = vi.fn(() => host.promise);
+    const onError = vi.fn();
+    renderSplit({
+      sessionIds: paneIds,
+      pendingIntentIdsRef: first,
+      onPanesChange,
+      onSessionCreated,
+      onError,
+    });
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+    });
+    await act(async () => {
+      create.resolve({
+        sessionId: 's-callback-replacement',
+        clientId: 'callback-replacement-client',
+        workspaceCwd: '/repo/primary',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onSessionCreated).toHaveBeenCalledExactlyOnceWith(
+      's-callback-replacement',
+    );
+
+    renderSplit({
+      sessionIds: paneIds,
+      pendingIntentIdsRef: replacement,
+      onPanesChange,
+      onSessionCreated,
+      onError,
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onPanesChange).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    expect(targetDetachCalls('s-callback-replacement')).toEqual([
+      ['s-callback-replacement', 'callback-replacement-client'],
+    ]);
+
+    await act(async () => {
+      host.resolve();
+      await Promise.resolve();
+    });
+    expect(onPanesChange).not.toHaveBeenCalled();
+    expect(targetDetachCalls('s-callback-replacement')).toHaveLength(1);
+  });
+
+  it('uses the replacement registry for duplicate-id admission, not just the cap', async () => {
+    const create = createDeferred<{
+      sessionId: string;
+      clientId: string;
+      workspaceCwd: string;
+    }>();
+    workspaceClient.createOrAttachSession.mockReturnValueOnce(create.promise);
+    const paneIds = ['s1', 's2'];
+    const first = liveIntentRef(paneIds);
+    const replacement = liveIntentRef(['s2', 's-duplicate-registry']);
+    const onPanesChange = vi.fn();
+    renderSplit({
+      sessionIds: paneIds,
+      pendingIntentIdsRef: first,
+      onPanesChange,
+    });
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+    });
+    expect(workspaceClient.createOrAttachSession).toHaveBeenCalledOnce();
+
+    renderSplit({
+      sessionIds: paneIds,
+      pendingIntentIdsRef: replacement,
+      onPanesChange,
+    });
+    await act(async () => {
+      create.resolve({
+        sessionId: 's-duplicate-registry',
+        clientId: 'duplicate-registry-client',
+        workspaceCwd: '/repo/primary',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onPanesChange).not.toHaveBeenCalled();
+    expect(targetDetachCalls('s-duplicate-registry')).toEqual([
+      ['s-duplicate-registry', 'duplicate-registry-client'],
+    ]);
   });
 });

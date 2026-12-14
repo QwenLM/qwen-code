@@ -529,11 +529,17 @@ export function SplitView({
   // it directly (a state mirror synced by an effect could lag a commit) keeps
   // the derived state and the async prune continuation on the same set.
   const paneIds = sessionIdsControlled ? normalizedSessionIds : statePaneIds;
+  // A late in-flight operation must not keep reading a replaced registry.
+  const pendingIntentRegistryRef = useRef(pendingIntentIdsRef);
+  pendingIntentRegistryRef.current = pendingIntentIdsRef;
   const paneAdmissionCount =
-    pendingIntentIdsRef?.current?.length ?? pendingPaneCount ?? paneIds.length;
+    pendingIntentRegistryRef.current?.current?.length ??
+    pendingPaneCount ??
+    paneIds.length;
   const paneAdmissionCountRef = useRef(paneAdmissionCount);
   paneAdmissionCountRef.current = paneAdmissionCount;
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [, setIntentRevision] = useState(0);
   const [activePaneId, setActivePaneId] = useState(paneIds[0]);
   const [pendingPaneIds, setPendingPaneIds] = useState<Set<string>>(new Set());
   const [paneFocusId, setPaneFocusId] = useState<string | null>(null);
@@ -759,13 +765,21 @@ export function SplitView({
     },
     [cancelPendingPanePreparation, settleControlledPane],
   );
-  useEffect(
-    () =>
-      pendingIntentIdsRef?.subscribe?.(() => {
-        pendingPanePreparationRef.current?.cancelIfInadmissible();
-      }),
-    [pendingIntentIdsRef],
-  );
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = pendingIntentIdsRef?.subscribe?.(() => {
+      pendingPanePreparationRef.current?.cancelIfInadmissible();
+      // An imperative mutation is not necessarily followed by a host render.
+      // Advancing only the revision preserves the original intent as the source.
+      queueMicrotask(() => {
+        if (active) setIntentRevision((revision) => revision + 1);
+      });
+    });
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, [pendingIntentIdsRef]);
   // Newly created pane metadata: preserve the create-time clientId (so the
   // newly mounted provider reuses the same attachment without a cold restart),
   // workspaceCwd (for frame-1 multi-workspace key stability), and temporary
@@ -1004,7 +1018,7 @@ export function SplitView({
       if (
         readOnlyPaneListRef.current ||
         currentPaneIds.includes(sessionId) ||
-        (pendingIntentIdsRef?.current?.length ??
+        (pendingIntentRegistryRef.current?.current?.length ??
           paneAdmissionCountRef.current) >= MAX_PANES
       ) {
         setPickerOpen(false);
@@ -1023,7 +1037,7 @@ export function SplitView({
       }
       setPickerOpen(false);
     },
-    [onPanesChange, sessionIdsControlled, pendingIntentIdsRef],
+    [onPanesChange, sessionIdsControlled, pendingIntentRegistryRef],
   );
 
   // Closing the last pane is a natural "I'm done" gesture — return to the
@@ -1183,7 +1197,7 @@ export function SplitView({
         return false;
       }
       if (
-        (pendingIntentIdsRef?.current?.length ??
+        (pendingIntentRegistryRef.current?.current?.length ??
           paneAdmissionCountRef.current) >= MAX_PANES
       ) {
         return false;
@@ -1278,7 +1292,7 @@ export function SplitView({
               // Use the same live admission source as the initial gate; this id
               // has not been proposed yet when no live intent ref is available.
               const otherPendingCount =
-                pendingIntentIdsRef?.current?.filter(
+                pendingIntentRegistryRef.current?.current?.filter(
                   (id) => id !== created.sessionId,
                 ).length ?? paneAdmissionCountRef.current;
               return (
@@ -1294,7 +1308,9 @@ export function SplitView({
                 !currentPaneIds.includes(created.sessionId) &&
                 // No own intent has been published yet: a same id here is an
                 // earlier proposal whose ownership must remain independent.
-                !pendingIntentIdsRef?.current?.includes(created.sessionId)
+                !pendingIntentRegistryRef.current?.current?.includes(
+                  created.sessionId,
+                )
               );
             };
             if (!newPaneIsStillAdmissible()) {
@@ -1438,7 +1454,7 @@ export function SplitView({
       onPaneCreationAbandoned,
       onSessionCreated,
       overloadPaused,
-      pendingIntentIdsRef,
+      pendingIntentRegistryRef,
       reload,
       reloadOther,
       sessionIdsControlled,

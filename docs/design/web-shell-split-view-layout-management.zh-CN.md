@@ -261,6 +261,7 @@ Escape 采用分层语义：单窗格最大化时，第一次 Escape 只关闭�
 
 - bridge 现在内部提供同一个即时意图列表 `pendingIntentIdsRef`。Admission 读取当前意图快照，而不是等待父级应用宿主回调；选择第六个待处理 pane 后，即使 props 仍显示五格，也会同步禁止继续创建，不允许在这个窗口里产出第七个 daemon attachment。
 - 同一个原始 ref 提供内部订阅，不新增第二份 ID 或计数来源。已提交的 imperative intent 变更即时通知，宿主 props/signature 变化只在 commit 后通知。因此容量被占满时可以即时取消当前等待而不依赖宿主 apply，同时 React render 本身绝不发出 detach。操作结束时按身份清除当前 preparation owner，卸载时清理监听器。迟到的回调因此不能取消更新的操作。
+- 替换 intent-ref prop 时，在途创建仍必须通过 `pendingIntentRegistryRef` 读取当前 registry 的其他意图计数和同 ID 碰撞信息，不能继续闭包消费旧 registry。即时通知先复查当前 preparation 的准入，随后的 revision 即使宿主不再次渲染也重新计算 admission 与空外壳退出守卫。清理后不再接收已经撤下的 registry 的通知；revision 仅用于驱动重新计算，不是另一份 intent 状态，也不会移除较早提案的归属。
 - 新返回的 attachment 此时尚未发布自己的 intent。如果它的 ID 已在 pending 集合中，该 ID 属于更早的提案。只立即释放这次返回的重复 attachment，不能撤销旧 intent、替换它的 clientId 或转移其归属。在这道碰撞检查后，再按其他 pending 计数判断是否超限，所以新的合法第六个创建仍可正常接纳。没有共享 ref 的直接组件调用仍回退到 `pendingPaneCount`。
 - 初次与异步返回后的准入复查共用同一份即时 admission 快照。直接受控调用方没有共享 ref 而只提供 `pendingPaneCount` 时，仍通过 `paneAdmissionCountRef` 读取这份回退，包括它在 daemon 请求或宿主回调期间的更新。达到容量上限会撤回当前 preparation，并只释放该操作的 attachment。空分屏退出守卫使用同一回退，因此只有 ref 的 intent 不会在外壳仍需要时被提前丢弃；意图真正清空后才退出。
 - 选择既有会话同样遵守受控只读和总 admission 约束。进入只读或容量已满时，picker 禁用并关闭；`addPane` 与程序化打开回调还会在修改选择、焦点或最大化前重新检查即时门禁。writer 撤销后不会伪造 pending intent，也不能让旧 picker 在宿主未接纳时改写受控列表。
