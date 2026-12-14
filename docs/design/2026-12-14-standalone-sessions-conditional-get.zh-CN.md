@@ -46,6 +46,10 @@ Web Shell 每 10 秒轮询一次 `GET /standalone/sessions` 以刷新 standalone
 
 按 RFC 9110 §5.2.1.4 与 §13.1.2，请求同时携带 `Cache-Control: no-cache` 与 `If-None-Match` 表示要求源站重验证，并在当前校验器匹配时返回 `304 Not Modified`。Express 依赖的旧版 `fresh` 库遇到请求头含 `no-cache` 即返回 `false`，导致真实 WHATWG `fetch()` 客户端在重算路径永远拿不到 `304`，而未自动注入该头的 `supertest` 测试又无法暴露该缺陷。显式检查 `matchesIfNoneMatch(ifNoneMatch, etag)` 可同时修复浏览器与 Node `fetch()` 客户端，并省去无变更轮询的 gzip 压缩开销。
 
+### 服务端无 watcher 时的反向归档态布防保护
+
+当 `If-None-Match` 匹配但条件列表记录缺失或已过期（`UNWATCHED_LIST_MAX_AGE_MS = 2_000`）时，`listConditional()` 会重算列表。布防新记录需要采集反向归档态的持久化版本。在无 watcher 的运行时（包括禁用 `fs.watch` 的 macOS），反向归档态通常没有新鲜版本缓存，无条件回退会导致每个 10 秒轮询都额外对另一个归档态执行一次完整列举。`captureReversePersistedListVersions()` 现在会在回退到完整反向列举前检查当前状态的新鲜 watcher 信号（`readFreshPersistedListVersions(...).hasHealthyWatcher`）；当不存在健康 watcher 且没有新鲜反向版本或缺失归档目录时，跳过该回退与布防。路由仍会比较重算得到的 ETag 与 `If-None-Match` 并返回 `304`，因此每个轮询只需一次活跃列列举而非两次，同时健康 watcher 路径仍只预热反向范围一次。
+
 ### 查询参数、客户端实例与传输模式隔离
 
 - **查询隔离**：`fetchConditionalJson()` 使用 `${effectiveMode}:${url}` 作为 `DaemonEtagCache` 键。`listStandaloneSessionsPage()` 按固定顺序构造 `URLSearchParams`（`sortBy`、`cursor`、`size`、`archiveState`），不同筛选条件、排序、分页大小与游标各自拥有独立缓存键。
@@ -75,26 +79,26 @@ Web Shell 每 10 秒轮询一次 `GET /standalone/sessions` 以刷新 standalone
 
 ## 约束与风险
 
-- `packages/sdk-typescript/src/daemon/DaemonClient.ts` 已超过 `scripts/ts-file-size-ratchet.mjs` 的 5,000 行硬上限，本次净增行数必须控制在 `+30` 行以内（实际净增 `+22` 行）。
+- `packages/sdk-typescript/src/daemon/DaemonClient.ts` 已超过 `scripts/ts-file-size-ratchet.mjs` 的 5,000 行硬上限，本次净增行数必须控制在 `+30` 行以内（实际净增 `+7` 行，`+11/-4`）。
 - 延长 macOS 服务端无 watcher 缓存有效期（超过 `UNWATCHED_LIST_MAX_AGE_MS = 2_000` ms）不属于本档范围；即便 10 秒轮询触发服务端重算，本次修复后仍返回零字节响应体的 `304 Not Modified`，并在 `daemon.log` 中自动聚合。
 
 ## 验证与实测结果
 
 ### 单元测试与变异验证
 
-- `packages/sdk-typescript/test/unit/DaemonClientStandalone.test.ts`（45 项全通过）：覆盖 `listStandaloneSessionsPage()` 与 `listStandaloneSessions()` 的 `If-None-Match` / `304` 副本隔离、`200` 新 ETag 更新、多查询参数（`archiveState`、`cursor`、`pageSize`、`sortBy`）缓存键隔离、带 ETag 畸形 `200` 不污染缓存、`503` / 无 ETag `200` / 意外 `304` 降级、`AbortSignal`、多客户端隔离、非 REST transport 下强制 REST 模式、`dispose()` 清空与在途响应抑制，以及 `getStandaloneSession()` 与写路由不带 `If-None-Match`。三臂变异（去掉 `conditionalGet: true`、将 `parse` 移出 `validate`、将 `mode` 改为 `'transport'`）全部被单测击杀。
-- `packages/cli/src/serve/routes/standalone-sessions.test.ts`（36 项全通过）与 `standalone-session-service.list-perf.test.ts`（41 项全通过）：覆盖经 `gzipJsonResponses()` 中间件的重算路径在请求同时带 `Cache-Control: no-cache` 与匹配 `If-None-Match` 时返回空响应体 `304 Not Modified`，不匹配时返回 `200 OK`。移除 `matchesIfNoneMatch(ifNoneMatch, etag)` 变异立即触发 `expected 200 to be 304` 失败。
-- `packages/sdk-typescript` 全包单测（84 文件 / 2,792 用例）、`packages/web-shell` standalone 聚焦单测（2 文件 / 113 用例）、`npm run build`、`npm run typecheck`、`oxlint`、`eslint`、`prettier --check` 与 `node scripts/ts-file-size-ratchet.mjs` 全部通过。
+- `packages/sdk-typescript/test/unit/DaemonClientStandalone.test.ts`（41 项全通过）与拆分出的 `DaemonClientStandalone.conditional-get.test.ts`（4 项全通过，共享 `daemon-standalone-test-helpers.ts` helper）：覆盖 `listStandaloneSessionsPage()` 与 `listStandaloneSessions()` 的 `If-None-Match` / `304` 副本隔离、`200` 新 ETag 更新、多查询参数（`archiveState`、`cursor`、`pageSize`、`sortBy`）缓存键隔离、带 ETag 畸形 `200` 不污染缓存、`503` / 无 ETag `200` / 意外 `304` 降级、`AbortSignal`、多客户端隔离、非 REST transport 下强制 REST 模式、`dispose()` 清空与在途响应抑制，以及 `getStandaloneSession()` 与写路由不带 `If-None-Match`。`jsonRequest()` 共享条件 GET 委托对现有调用方保持校验惰性；去掉 `conditionalGet` 透传与去掉 `validate` 转发的变异臂均被击杀（`expected undefined to be 'W/"sl-page-1"'` 与 `promise resolved ... instead of rejecting`）。
+- `packages/cli/src/serve/routes/standalone-sessions.test.ts`（36 项全通过）与 `standalone-session-service.list-perf.test.ts`（42 项全通过）：覆盖经 `gzipJsonResponses()` 中间件的重算路径在请求同时带 `Cache-Control: no-cache` 与匹配 `If-None-Match` 时返回空响应体 `304 Not Modified`，不匹配时返回 `200 OK`。移除 `matchesIfNoneMatch(ifNoneMatch, etag)` 变异立即触发 `expected 200 to be 304` 失败。新增无 watcher 回归用例确认无健康 watcher 时不做反向归档态列举；移除 watcher 守卫变异立即触发 `expected [ 'archived' ] to have a length of +0 but got 1` 失败。
+- `packages/sdk-typescript` 全包单测（85 文件 / 2,793 通过、6 跳过）、`packages/web-shell` standalone 聚焦单测（2 文件 / 113 用例）、`npm run build`、`npm run typecheck`、`oxlint`、`eslint`、`prettier --check` 与 `node scripts/ts-file-size-ratchet.mjs` 全部通过。
 
 ### 真实 `qwen serve` 端到端实测（隔离 `HOME`）
 
 在隔离 `HOME` 中启动打包产物 `dist/cli.js serve`，创建 2 条真实 standalone 会话，同进程对照未改动基线 `HEAD`（`a4ebcbd4c3`）与修复后的 `DaemonClient` + 服务端路由：
 
 - **修复前（基线 `DaemonClient`，连续 5 次稳态轮询）**：`5` 次 `200 OK`、`0` 次 `304`（`0%`），每次 `ifNoneMatch: null`，累计响应体 `7,080` 字节（`1,416` 字节 × 5）。
-- **修复后（修复版 `DaemonClient` + 路由，连续 5 次分页轮询 + 1 次 `listStandaloneSessions()`）**：首次 `200 OK`（`1,416` 字节，`ETag: W/"sl-0f3aeaab664afac30188ab07"`），第 2–6 次全部 `304 Not Modified`（每次 `0` 字节；预热后 `304` 命中率 `100%`，5 次轮询累计响应体减少 `80.0%`）。
-- **查询参数隔离**：`archiveState=archived`、`size=1`、`size=1&cursor=...` 各自获得独立 ETag，且均从首次 `200` 切换为二次 `304`（`0` 字节）。
+- **修复后（修复版 `DaemonClient` + 路由，连续 5 次分页轮询 + 1 次 `listStandaloneSessions()`）**：首次 `200 OK`（`1,416` 字节，`ETag: W/"sl-b18f7c344d706523febcb648"`），第 2–6 次全部 `304 Not Modified`（每次 `0` 字节；预热后 `304` 命中率 `100%`，5 次轮询累计响应体减少 `80.0%`）。
+- **查询参数隔离**：`archiveState=archived`（`W/"sl-a1179f88a4a67a27ff6c7922"`）、`size=1`（`W/"sl-33796dd5a071ee80365d3b32"`）、`size=1&cursor=...`（`W/"sl-fa1dcb55c0bd937b0157ebc0"`）各自获得独立 ETag，且均从首次 `200` 切换为二次 `304`（`0` 字节）。
 - **写操作失效**：`rename`、`archive`（active 与 archived 双视图）、`unarchive`、`delete`、`create` 之后紧邻的一次轮询全部立即返回 `200 OK`（新 ETag 与更新后列表），再下一次轮询立即回到 `304 Not Modified`（`0` 字节）。
-- **`daemon.log` 聚合**：向 daemon 发送 `SIGTERM` 优雅退出后，`access-log.ts` 刷盘记录 `route=GET /standalone/sessions polls=14 status=304 windowMs=912 access polls aggregated`。
+- **`daemon.log` 聚合**：向 daemon 发送 `SIGTERM` 优雅退出后，`access-log.ts` 刷盘记录 `route=GET /standalone/sessions polls=14 status=304 windowMs=827 access polls aggregated`。
 
 ## 当前状态
 
