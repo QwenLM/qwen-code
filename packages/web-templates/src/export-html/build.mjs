@@ -171,7 +171,21 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // crossing the prior 2,198,557 warning threshold by +186 B; component CSS
 // 1,958,414, separate), with identical third-party inputs and
 // FORBIDDEN_DOCUMENT_INPUTS passing. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_198_743;
+// Sub-session stack view + base + lifecycle merged onto main 81b256a5e1.
+// Main alone measured 2,197,844 JS bytes (its row below); the merged tree
+// measures 2,198,703 on this host's Node 22.23.3, component CSS 1,958,696.
+// The +859 is the catalog store's session-scoped workspace-page peek plus the
+// stack catalog keys that survive the transcript stub — all stack view and
+// lifecycle copy stays behind the stub. Re-tracked to the merged measurement
+// with the same 713 / 1,713 byte margins; re-measure in CI before trusting it.
+// Merging main df70e3c5edd9 (#20402 tab-close recency mirror, #20296 stacked
+// sub-session worktrees) into S4/S5 measures 2,198,803 JS bytes on Node
+// 22.23.4 x64 (component CSS 1,958,696, separate), +100 over main's own
+// 2,198,703 row above — that row was measured on Node 22.23.3, so the split
+// carries the install spread this ledger already tracks. Third-party inputs
+// are identical and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same
+// 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_198_803;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
