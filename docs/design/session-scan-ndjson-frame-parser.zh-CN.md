@@ -4,11 +4,11 @@
 
 - **状态**：已实现（`#20147` 的跟进，闭合评审项 R1-2）
 - **日期**：2026-12-13
-- **关联**：`#19608` 阶段二 a 的 worker 传输层已由 `#20147` 合入（`a0f0a2703b9f`），见[常驻 Rust session-scan worker](rust-session-scan-persistent-worker.zh-CN.md)。R1-2 在该 PR 中被记录为延后的 Suggestion：NDJSON 帧校验器被手抄进每个流式扫描器，且各副本已经互相漂移。
+- **关联**：`#19608` 阶段二 a 的 worker 传输层已由 `#20147` 合入（`a0f0a2703b9f`），该切片见[常驻 Rust session-scan worker](rust-session-scan-persistent-worker.zh-CN.md)。R1-2 由 **`#20147` 的评审**提出并延后到本跟进 PR：NDJSON 帧校验器被手抄进下文列举的那些扫描器，且各副本已经互相漂移。
 
 ## 问题背景
 
-每个 Rust 会话扫描流式子命令都说同一套信封：一条 `header` 帧、零或多条记录帧、最后一条 `done` 帧，每行一个以 `\n` 结尾的 JSON 对象。把 helper 的 stdout 变成这套信封的代码——跨分片的行组装、行长上限、空行洪泛守卫、`header`/`done` 次序、重复记录拒绝与违例闩锁——是按**调用点**各写一份，而不是按**协议**写一份。
+说 JSON 信封的那些 Rust 会话扫描子命令共用同一套信封：一条 `header` 帧、零或多条记录帧、最后一条 `done` 帧，每行一个以 `\n` 结尾的 JSON 对象。并非每个流式子命令都如此——见「非目标」。把 helper 的 stdout 变成这套信封的代码——跨分片的行组装、行长上限、空行洪泛守卫、`header`/`done` 次序、重复记录拒绝与违例闩锁——是按**调用点**各写一份，而不是按**协议**写一份。
 
 这种重复已经产生了可观察的漂移，而不只是维护成本：
 
@@ -33,7 +33,7 @@
 | `usage-scanner.ts`（`summarize-usage`）     | one-shot | `readline`                    | 无   | 累计       | 拒绝        |
 | `usage-scanner.ts`（`--projects-dir` 发现） | one-shot | `readline`                    | 无   | 累计       | 拒绝        |
 
-两臂在违例**代价**上也不同：worker 臂违例会中止 worker 请求并落到 one-shot 再起一次进程（第二个进程、对同一批的第二次扫描），而 one-shot 违例 `SIGKILL` 子进程并结算 `null`/`undefined`，让调用方回退到流式 JS。
+两臂在违例**代价**上也不同：worker 臂违例会中止 worker 请求并落到 one-shot 再起一次进程（第二个进程、对同一批的第二次扫描），而 one-shot 违例杀掉子进程并结算 `null`/`undefined`，让调用方回退到流式 JS。**信号并不统一**：pr-command、prompt-time 与 usage 三个臂传 `'SIGKILL'`，而 artifact 臂的 `killHelperChild` 发的是 Node 默认的 `SIGTERM`。因此忽略 `SIGTERM` 的 helper 在该臂会「管道被销毁但进程仍在」，整批被扫两遍——与 worker 臂付出的双扫代价相同。`killHelperChild` 与 abort 路径、不活动看门狗共用，换信号是一项独立的行为决策，不属于本次抽取。
 
 ## 目标
 
@@ -44,8 +44,10 @@
 
 ## 非目标
 
-- **不**统一两种违例*策略*。worker 臂保持「中止后走 one-shot」，one-shot 臂保持「强杀后走 JS」；两者都被既有对抗与回退用例钉住。策略现在是各臂传入的单个回调参数，因此差异在一处声明，而不是每份副本各自重新推导。
+- **不**统一两种违例*策略*。worker 臂保持「中止后走 one-shot」，one-shot 臂保持「杀掉子进程后走 JS」（信号按臂不同，见上文）；两者都被既有对抗与回退用例钉住。策略现在是各臂传入的单个回调参数，因此差异在一处声明，而不是每份副本各自重新推导。
 - **不**触碰常驻 worker 自身的传输帧（`session-scanner-worker.ts` 中带逐 `id` 关联的 `ok`/`chunk`/`done`/`cancelled`/`error`）。那是另一套协议，没有 `header`/`done` 信封、也没有记录 key；把它塞进本机器只会为单个调用方增加旋钮。
+- **不**合并 `session-search-scanner.ts`，尽管它在同一二进制上说同一套 `header`/`done` 信封，并保留自己的 `sawHeader`/`sawDone`/`protocolInvalid` 闩锁——那是第九份手抄实现。它的逐帧函数体要 await `searchSessionFileForQuery`，事件联合还含 `progress`/`fallback`/`match`，无法直接驱动本机器。在此点名是因为它最容易被漏掉：它完全不计数空行（`if (!rawLine) continue;`），且遇到第一条 `done` 就 break，所以在 `session-scan-ndjson.ts` 里收紧这两条规则**不会**波及 `search-sessions`。
+- **不**合并 `session-export-scanner.ts`（`project-export`）。它跑在同一二进制上，但把流分帧为 `<tag>\t<json>` 并自带累计式空行计数器，需要另一套解析器。
 - **不**改 `usage-scanner` 的 `readline` 传输。其 `--readline-unicode-separators` 行为是刻意且按版本门控的；机器通过 `pushLine` 接受已定界的行，从而保持该传输原样。
 - 不改 Rust 源码，因此无需重编 vendored 二进制，源码摘要也不移动。
 
@@ -106,12 +108,13 @@
 - 新增 `session-scan-ndjson.test.ts`：跨分片组装、尾随 `\r` 剥离、未终结尾部冲刷、多字节与 `U+2028`/`U+2029` 安全、字节对字符上限、两种空行策略、全部八种信封违例、重复 key 拒绝、违例闩锁只触发一次、策略回调重入、分片中途停止、逐帧进度、`isStopped`、以及调用方持有的 `seenKeys`。
 - artifact 扫描器既有协议违例表新增两行，钉住被收紧的 one-shot 臂（重复 `done`、空行洪泛）。
 - 既有套件必须原样保持全绿：artifact、prompt-time、pr-command、usage（主套件与 fallback-chunk 套件）、`session-scanner`，以及两套常驻 worker 套件。
-- 共享机器的变异见证：逐条移除帧规则，套件必须转红。
+- 共享机器的变异见证：逐条移除帧规则，套件必须转红。机器执行的每条规则都有具名见证，包括 `handleLine` 的上限复检（用带上限的 `pushLine` 驱动——今天没有生产调用方这么用）以及每一个不同的违例原因；只断言违例**条数**会让原因失去钉桩。
+- 机器自身钉不住的判断，补调用点层见证：pr-command worker 臂 `finish()` 之后的 `!stream.invalid` 闸门、pr-command one-shot 的尾部冲刷、prompt-time one-shot 的行长上限（在流结束**之前**杀进程）、以及 discovery 的 key 方案（`dir_err` 按出现序号、`disc`/`file` 共用 `idx`）。
 - `npm run build && npm run typecheck`、仅对改动文件跑 ESLint/Prettier、TS 行数棘轮与 diff 级测试体积门禁。
 
 ## 验收标准
 
-- 八个调用点全部驱动 `createSessionScanNdjsonMachine`；没有任何调用点保留自己的行组装、信封次序或重复 key 检查。
+- 上述**八个列举的**调用点全部驱动 `createSessionScanNdjsonMachine`；它们都不再保留自己的行组装、信封次序或重复 key 检查。「非目标」中点名的两处按设计保留各自的帧逻辑。
 - 唯一的行为变更是上文披露的两处 fail-closed 对齐，且各有用例覆盖。
 - 无 Rust、vendored 二进制或线协议变更。
 - 既有扫描器与 worker 套件无需修改即通过。

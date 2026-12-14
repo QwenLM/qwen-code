@@ -114,14 +114,90 @@ describe('createSessionScanNdjsonMachine framing', () => {
 
 describe('createSessionScanNdjsonMachine caps', () => {
   it('enforces a char ceiling on complete and unterminated lines', () => {
-    const complete = setup({ maxLineChars: 16 });
-    complete.machine.pushText(`${HEADER}\n${record('abcdefghij')}\n`);
-    expect(complete.violations).toHaveLength(1);
+    // The cap must sit above HEADER so the header is accepted and the
+    // violation provably comes from the subject line, not the first segment.
+    const subject = record('abcdefghij');
+    const cap = HEADER.length + 2;
+    expect(subject.length).toBeGreaterThan(cap);
+
+    const complete = setup({ maxLineChars: cap });
+    complete.machine.pushText(`${HEADER}\n${subject}\n`);
+    expect(complete.machine.sawHeader).toBe(true);
+    expect(complete.violations).toEqual(['line exceeded byte/char cap']);
     expect(complete.delivered).toEqual([]);
 
-    const pending = setup({ maxLineChars: 16 });
-    pending.machine.pushText(`${HEADER}\n${'x'.repeat(40)}`);
-    expect(pending.violations).toHaveLength(1);
+    const pending = setup({ maxLineChars: cap });
+    pending.machine.pushText(`${HEADER}\n${'x'.repeat(cap + 10)}`);
+    expect(pending.machine.sawHeader).toBe(true);
+    expect(pending.violations).toEqual([
+      'unterminated line exceeded byte/char cap',
+    ]);
+  });
+
+  it('accepts a line exactly at the ceiling and rejects one unit over', () => {
+    // Pins `>` against `>=` for both units and both assembly branches. A legal
+    // exact-fit frame must survive: the artifact arm derives its ceiling from a
+    // byte budget.
+    const line = record('k');
+    expect(line.length).toBeGreaterThan(HEADER.length);
+    for (const unit of ['chars', 'bytes'] as const) {
+      const size =
+        unit === 'chars' ? line.length : Buffer.byteLength(line, 'utf8');
+      const opts = (cap: number) =>
+        unit === 'chars' ? { maxLineChars: cap } : { maxLineBytes: cap };
+
+      for (const terminated of [true, false]) {
+        const tail = terminated ? '\n' : '';
+        const fit = setup(opts(size));
+        fit.machine.pushText(`${HEADER}\n${line}${tail}`);
+        fit.machine.finish();
+        expect(fit.violations).toEqual([]);
+        expect(fit.delivered.map((d) => d.key)).toEqual(['k']);
+
+        const over = setup(opts(size - 1));
+        over.machine.pushText(`${HEADER}\n${line}${tail}`);
+        over.machine.finish();
+        expect(over.machine.sawHeader).toBe(true);
+        expect(over.violations).toEqual([
+          terminated
+            ? 'line exceeded byte/char cap'
+            : 'unterminated line exceeded byte/char cap',
+        ]);
+        expect(over.delivered).toEqual([]);
+      }
+    }
+  });
+
+  it('measures the raw segment in pushText but the stripped line in pushLine', () => {
+    // The documented CRLF asymmetry, pinned in both directions: aligning the
+    // two measures would break parity with the scanners this machine replaced.
+    const line = record('a');
+    const cap = line.length;
+
+    const viaText = setup({ maxLineChars: cap });
+    viaText.machine.pushText(`${HEADER}\n${line}\r\n`);
+    expect(viaText.violations).toEqual(['line exceeded byte/char cap']);
+    expect(viaText.delivered).toEqual([]);
+
+    const viaLine = setup({ maxLineChars: cap });
+    viaLine.machine.pushLine(HEADER);
+    viaLine.machine.pushLine(`${line}\r`);
+    expect(viaLine.violations).toEqual([]);
+    expect(viaLine.delivered.map((d) => d.key)).toEqual(['a']);
+  });
+
+  it('enforces the ceiling on the pushLine path too', () => {
+    // No production pushLine caller sets a ceiling today, so this is the only
+    // witness for handleLine's own ceiling re-check.
+    const line = record('a');
+    const { machine, violations, delivered } = setup({
+      maxLineChars: line.length - 1,
+    });
+    machine.pushLine(HEADER);
+    machine.pushLine(line);
+    expect(machine.sawHeader).toBe(true);
+    expect(violations).toEqual(['line exceeded byte/char cap']);
+    expect(delivered).toEqual([]);
   });
 
   it('accumulates the ceiling across chunks and resets it per line', () => {
@@ -193,20 +269,31 @@ describe('createSessionScanNdjsonMachine empty lines', () => {
 });
 
 describe('createSessionScanNdjsonMachine envelope', () => {
+  // The reason is the whole content of onViolation and is interpolated into the
+  // pr-command abort diagnostic, so each row pins its own reason: asserting only
+  // the count lets two branches be collapsed or mis-ordered silently.
   it.each([
-    ['record before header', `${record('a')}\n`],
-    ['duplicate header', `${HEADER}\n${HEADER}\n`],
-    ['duplicate done', `${HEADER}\n${DONE}\n${DONE}\n`],
-    ['record after done', `${HEADER}\n${DONE}\n${record('a')}\n`],
-    ['malformed JSON', `${HEADER}\nnot-json\n`],
-    ['non-object frame', `${HEADER}\n[1,2]\n`],
-    ['unknown frame type', `${HEADER}\n{"type":"nope"}\n`],
-    ['bad header version', '{"type":"header","version":2}\n'],
-  ])('rejects %s', (_name, text) => {
+    ['record before header', `${record('a')}\n`, 'first frame is not header'],
+    ['duplicate header', `${HEADER}\n${HEADER}\n`, 'duplicate header frame'],
+    ['duplicate done', `${HEADER}\n${DONE}\n${DONE}\n`, 'duplicate done frame'],
+    [
+      'record after done',
+      `${HEADER}\n${DONE}\n${record('a')}\n`,
+      'record after done',
+    ],
+    ['malformed JSON', `${HEADER}\nnot-json\n`, 'malformed frame'],
+    ['non-object frame', `${HEADER}\n[1,2]\n`, 'malformed frame'],
+    ['unknown frame type', `${HEADER}\n{"type":"nope"}\n`, 'malformed frame'],
+    [
+      'bad header version',
+      '{"type":"header","version":2}\n',
+      'malformed frame',
+    ],
+  ])('rejects %s', (_name, text, reason) => {
     const { machine, violations, delivered } = setup();
     machine.pushText(text);
     machine.finish();
-    expect(violations).toHaveLength(1);
+    expect(violations).toEqual([reason]);
     expect(delivered).toEqual([]);
     expect(machine.invalid).toBe(true);
   });
@@ -216,7 +303,7 @@ describe('createSessionScanNdjsonMachine envelope', () => {
     machine.pushText(
       `${HEADER}\n${record('a', 'first')}\n${record('a', 'second')}\n`,
     );
-    expect(violations).toHaveLength(1);
+    expect(violations).toEqual(['duplicate record key']);
     expect(delivered).toEqual([
       { key: 'a', value: 'first', chars: record('a', 'first').length },
     ]);
@@ -264,13 +351,23 @@ describe('createSessionScanNdjsonMachine envelope', () => {
   });
 
   it('stops pushing and flushing once isStopped turns true', () => {
+    // A chunk already in flight when the caller aborts must not be measured:
+    // without pushText's entry guard an over-cap chunk fires onViolation for
+    // input the caller abandoned, reporting an aborted scan as a protocol
+    // violation. The cap stays above HEADER so the header is accepted first.
     let stopped = false;
-    const { machine, delivered } = setup({ isStopped: () => stopped });
+    const { machine, delivered, violations } = setup({
+      isStopped: () => stopped,
+      maxLineChars: HEADER.length + 8,
+    });
     machine.pushText(`${HEADER}\n`);
+    expect(machine.sawHeader).toBe(true);
     stopped = true;
+    machine.pushText(`${'x'.repeat(HEADER.length + 40)}\n`);
     machine.pushText(`${record('a')}\n`);
     machine.finish();
     expect(delivered).toEqual([]);
+    expect(violations).toEqual([]);
     expect(machine.invalid).toBe(false);
   });
 

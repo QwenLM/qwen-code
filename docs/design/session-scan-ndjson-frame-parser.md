@@ -4,13 +4,14 @@
 
 - **Status**: Implemented (follow-up to `#20147`, closes review item R1-2)
 - **Date**: 2026-12-13
-- **Related**: `#19608` Phase 2a worker transport landed in `#20147` (`a0f0a2703b9f`); see [Persistent Rust session-scan worker](rust-session-scan-persistent-worker.md). R1-2 was recorded there as a deferred Suggestion: the NDJSON frame validator had been hand-copied into every streaming scanner, and the copies had drifted apart.
+- **Related**: `#19608` Phase 2a worker transport landed in `#20147` (`a0f0a2703b9f`); see [Persistent Rust session-scan worker](rust-session-scan-persistent-worker.md) for that slice. R1-2 was raised in the **review of `#20147`** and deferred to this follow-up: the NDJSON frame validator had been hand-copied into the scanners enumerated below, and the copies had drifted apart.
 
 ## Problem Statement
 
-Every Rust session-scan streaming subcommand speaks the same envelope: a
+The Rust session-scan subcommands that speak the JSON envelope share it: a
 `header` frame, zero or more record frames, then a `done` frame, one JSON object
-per `\n`-terminated line. The code that turns helper stdout into that envelope —
+per `\n`-terminated line. Not every streaming subcommand does — see Non-Goals.
+The code that turns helper stdout into that envelope —
 line assembly across chunk boundaries, the line-length ceiling, the empty-line
 flood guard, `header`/`done` ordering, duplicate-record rejection and the
 violation latch — was written out once per call site instead of once per
@@ -50,9 +51,15 @@ machine:
 
 The two arms also differ in what a violation _costs_: a worker-arm violation
 aborts the worker request and falls through to a one-shot spawn (a second
-process and a second scan of the same batch), while a one-shot violation
-`SIGKILL`s the child and resolves `null`/`undefined` so the caller falls back to
-streaming JS.
+process and a second scan of the same batch), while a one-shot violation kills
+the child and resolves `null`/`undefined` so the caller falls back to streaming
+JS. The signal is not uniform: the pr-command, prompt-time and usage arms pass
+`'SIGKILL'`, while the artifact arm's `killHelperChild` sends Node's default
+`SIGTERM`. A helper that ignores `SIGTERM` therefore survives that arm with its
+pipes destroyed and the batch is scanned twice — the same double-scan cost the
+worker arm pays. `killHelperChild` is shared with the abort path and the
+inactivity watchdog, so changing the signal is a separate behavioural decision,
+not part of this extraction.
 
 ## Goals
 
@@ -75,6 +82,18 @@ streaming JS.
   `session-scanner-worker.ts`). That is a different protocol with no
   `header`/`done` envelope and no record keys; folding it into this machine
   would add knobs for a single caller.
+- **Not** consolidating `session-search-scanner.ts`, even though it speaks the
+  same `header`/`done` envelope on the same binary and keeps its own
+  `sawHeader`/`sawDone`/`protocolInvalid` latch — a ninth hand-rolled copy. Its
+  per-frame body awaits `searchSessionFileForQuery` and its event union also
+  carries `progress`/`fallback`/`match`, so it cannot drive this machine as-is.
+  It is called out here because it is the site most likely to be missed: it
+  ignores empty lines entirely (`if (!rawLine) continue;`) and breaks on the
+  first `done`, so tightening those rules in `session-scan-ndjson.ts` does
+  **not** reach `search-sessions`.
+- **Not** consolidating `session-export-scanner.ts` (`project-export`). It runs
+  on the same binary but frames its stream as `<tag>\t<json>` with its own
+  cumulative empty-line counter, so it needs a different parser.
 - **Not** changing `usage-scanner`'s `readline` transport. Its
   `--readline-unicode-separators` behaviour is deliberate and version-gated;
   the machine accepts already-delimited lines through `pushLine` so that
@@ -205,14 +224,24 @@ plain `{kind:'done'}`. The machine does not grow a payload concept for one op.
   usage (both the main and fallback-chunk suites), `session-scanner`, and both
   persistent-worker suites.
 - Mutation witnesses on the shared machine: each framing rule is removed in
-  turn and the suite must go red.
+  turn and the suite must go red. Every rule the machine enforces has a named
+  witness, including the `handleLine` ceiling re-check (driven through
+  `pushLine` with a ceiling, which no production caller does today) and each
+  distinct violation reason — asserting only the violation _count_ leaves the
+  reasons unpinned.
+- Caller-level witnesses for the clauses the machine cannot pin by itself: the
+  pr-command worker arm's post-`finish()` `!stream.invalid` gate, the
+  pr-command one-shot tail flush, the prompt-time one-shot line ceiling (kill
+  before the stream ends), and the discovery keying (`dir_err` occurrence keys
+  and the `idx` key shared by `disc`/`file`).
 - `npm run build && npm run typecheck`, ESLint/Prettier on changed files, the TS
   line-count ratchet and the diff-scoped test-size gate.
 
 ## Acceptance Criteria
 
-- All eight call sites drive `createSessionScanNdjsonMachine`; no call site
-  keeps its own line assembly, envelope ordering or duplicate-key check.
+- The eight enumerated call sites drive `createSessionScanNdjsonMachine`; none
+  of them keeps its own line assembly, envelope ordering or duplicate-key
+  check. The two sites named in Non-Goals keep their own framing by design.
 - The only behaviour changes are the two fail-closed alignments disclosed
   above, each covered by a test.
 - No Rust, vendored-binary or wire-protocol change.

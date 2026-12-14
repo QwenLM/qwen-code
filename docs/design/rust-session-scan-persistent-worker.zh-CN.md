@@ -2,7 +2,7 @@
 
 [English](rust-session-scan-persistent-worker.md) | [简体中文](rust-session-scan-persistent-worker.zh-CN.md)
 
-- **状态**：已由 `#20147` 合入（squash 提交 `a0f0a2703b9f`，2026-12-13）。`#19608` 阶段二 a：worker 传输层；原生常驻延后。R1-2 帧校验器合并由[共享 NDJSON 帧解析器](session-scan-ndjson-frame-parser.zh-CN.md)承接。
+- **状态**：已由 `#20147` 合入（squash 提交 `a0f0a2703b9f`，2026-12-13）。`#19608` 阶段二 a：worker 传输层；原生常驻延后。该 PR **评审线程**中的 R1-2（并非本文档记录的条目）——合并手抄的帧校验器——延后由[共享 NDJSON 帧解析器](session-scan-ndjson-frame-parser.zh-CN.md)承接。
 - **日期**：2026-12-12（2026-12-13 合入）
 - **关联 Issue**：`#19608`（阶段一 Cargo 多模块拆分已由 `#19611` 合入）。**本切片不闭合 `#19608`**：该 issue 中可量化的载荷一半——`prune-transcript` 跨管道送入 V8 的 39.73 MiB TSV、`summarize-usage` 的 38.71 MiB JSON，以及热索引/缓存常驻原生内存——仍未完成；这两个 op 在本文档中属非目标，worker 内常驻见下方演进路线。
 
