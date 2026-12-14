@@ -165,7 +165,16 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // stack catalog keys that survive the transcript stub — all stack view and
 // lifecycle copy stays behind the stub. Re-tracked to the merged measurement
 // with the same 713 / 1,713 byte margins; re-measure in CI before trusting it.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_198_703;
+//
+// PR #20444 (compact mobile turn headers on main a2b2907d6cb2): single-path
+// monochrome category icons, narrow two-row TurnCollapseLabel with right-aligned
+// duration and cache-percentage tokens, structured tool summary entries, and
+// zh-CN compact tool labels (interactive trajectory compact strings stay behind
+// trajectory/window-messages.transcript-stub.ts) measure 2,203,381 JS bytes
+// (component CSS 1,962,308) identically on host Node 26.12.1 and container
+// Node 22.23.5, with identical third-party inputs and FORBIDDEN_DOCUMENT_INPUTS
+// passing. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_203_381;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

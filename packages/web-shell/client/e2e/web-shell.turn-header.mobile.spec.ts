@@ -122,64 +122,82 @@ test('heavy Chinese turn header wraps cleanly without clipping on iPhone @smoke'
   await expect(toggle).toBeVisible();
 
   const label = toggle.locator('[class*="processedLabel"]');
-  const execution = toggle.locator('[data-turn-execution]');
+  const execution = toggle.locator('[data-turn-execution-mode="icons"]');
+  const duration = toggle.locator('[data-turn-duration]');
   const metrics = toggle.locator('[class*="summaryMetrics"]');
 
-  await expect(execution).toContainText('失败 3 次');
-  await expect(execution).toContainText('智能体 2 个');
-  await expect(execution).toContainText('其他工具 3 次');
-  await expect(metrics).toContainText('6小时11分');
-  await expect(metrics).not.toContainText('6小时11分22秒');
-  await expect(metrics).toContainText('↑337.4M (331.0M 缓存, 98%) ↓921.5k');
-  await expect(metrics).toContainText('思考 1 次');
+  await expect(execution).toBeVisible();
+  await expect(execution.locator('[data-turn-stat="failed"]')).toHaveAttribute(
+    'aria-label',
+    '失败 3 次',
+  );
+  await expect(execution.locator('[data-turn-stat="failed"]')).toHaveText('3');
+  await expect(
+    execution.locator('[data-turn-stat="ranAgents"]'),
+  ).toHaveAttribute('aria-label', '智能体 2 个');
+  await expect(
+    execution.locator('[data-turn-stat="otherTools"]'),
+  ).toHaveAttribute('aria-label', '其他工具 3 次');
+  await expect(execution.locator('[data-turn-stat]')).toHaveCount(7);
+  await expect(duration).toHaveText('6小时11分');
+  await expect(metrics).toHaveText('↑337.4M (98% 缓存) ↓921.5k · 思考 1 次');
   await expect(label).toHaveAttribute('title', /6小时11分22秒/);
+  await expect(label).toHaveAttribute('title', /331\.0M 缓存, 98%/);
 
   const geometry = await toggle.evaluate((row) => {
     const rowRect = row.getBoundingClientRect();
     const labelEl = row.querySelector<HTMLElement>(
       '[class*="processedLabel"]',
     )!;
-    const execEl = row.querySelector<HTMLElement>('[data-turn-execution]')!;
+    const execEl = row.querySelector<HTMLElement>(
+      '[data-turn-execution-mode="icons"]',
+    )!;
+    const durationEl = row.querySelector<HTMLElement>('[data-turn-duration]')!;
     const metricsEl = row.querySelector<HTMLElement>(
       '[class*="summaryMetrics"]',
     )!;
-    const labelRect = labelEl.getBoundingClientRect();
     const execRect = execEl.getBoundingClientRect();
+    const durationRect = durationEl.getBoundingClientRect();
     const metricsRect = metricsEl.getBoundingClientRect();
-    const seps = [
-      ...row.querySelectorAll<HTMLElement>(
-        '[class*="itemSep"], [class*="metricsLeadSep"]',
-      ),
-    ];
-    const visibleSeps = seps.filter(
-      (el) => getComputedStyle(el).display !== 'none',
-    ).length;
+    const metricsLineHeight =
+      parseFloat(getComputedStyle(metricsEl).lineHeight) || 16;
     const itemOverflows = [
-      ...row.querySelectorAll<HTMLElement>('[class*="summaryItem"]'),
+      ...row.querySelectorAll<HTMLElement>(
+        '[data-turn-stat], [class*="summaryItem"]',
+      ),
     ].filter(
       (el) => el.getBoundingClientRect().right > rowRect.right + 1,
     ).length;
     return {
-      rowHeight: rowRect.height,
+      rowHeight: Math.round(rowRect.height * 10) / 10,
       rowRight: rowRect.right,
       labelOverflowPx: labelEl.scrollWidth - labelEl.clientWidth,
-      labelRight: labelRect.right,
       execBottom: execRect.bottom,
       execRight: execRect.right,
+      durationLeft: durationRect.left,
+      durationRight: durationRect.right,
+      durationTop: durationRect.top,
+      execTop: execRect.top,
       metricsTop: metricsRect.top,
+      metricsHeight: metricsRect.height,
+      metricsLines: Math.round(metricsRect.height / metricsLineHeight),
       metricsRight: metricsRect.right,
-      visibleSeps,
       itemOverflows,
     };
   });
 
   expect(geometry.labelOverflowPx).toBeLessThanOrEqual(1);
   expect(geometry.itemOverflows).toBe(0);
-  expect(geometry.execRight).toBeLessThanOrEqual(geometry.rowRight + 1);
+  expect(geometry.execRight).toBeLessThanOrEqual(geometry.durationLeft + 1);
+  expect(geometry.durationRight).toBeLessThanOrEqual(geometry.rowRight + 1);
+  expect(Math.abs(geometry.durationTop - geometry.execTop)).toBeLessThanOrEqual(
+    4,
+  );
   expect(geometry.metricsRight).toBeLessThanOrEqual(geometry.rowRight + 1);
   expect(geometry.metricsTop).toBeGreaterThanOrEqual(geometry.execBottom - 1);
-  expect(geometry.visibleSeps).toBe(0);
+  expect(geometry.metricsLines).toBe(1);
   expect(geometry.rowHeight).toBeGreaterThanOrEqual(43.5);
+  expect(geometry.rowHeight).toBeLessThanOrEqual(66);
 
   await page.screenshot({
     path: testInfo.outputPath('turn-header-mobile-zh.png'),

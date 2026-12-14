@@ -118,6 +118,100 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     expect(
       pendingOnly.querySelector('[data-turn-execution]')?.textContent,
     ).toBe('工具 2 次');
+
+    const compactIcons = renderNode(
+      <TurnExecution tools={tools} compactIcons />,
+      'zh-CN',
+    );
+    const iconExec = compactIcons.querySelector(
+      '[data-turn-execution-mode="icons"]',
+    )!;
+    const stats = iconExec.querySelectorAll('[data-turn-stat]');
+    expect(stats).toHaveLength(8);
+    expect(stats[0]?.getAttribute('data-turn-stat')).toBe('failed');
+    expect(stats[0]?.getAttribute('aria-label')).toBe('失败 1 次');
+    expect(stats[0]?.textContent).toBe('1');
+    expect(stats[5]?.getAttribute('data-turn-stat')).toBe('ranAgents');
+    expect(stats[5]?.getAttribute('aria-label')).toBe('智能体 1 个');
+    expect(stats[7]?.getAttribute('data-turn-stat')).toBe('otherTools');
+    expect(stats[7]?.getAttribute('aria-label')).toBe('其他工具 1 次');
+  });
+
+  it('switches MessageList turn headers to compact icon-plus-count + right duration + cache-percent layout below 640px', () => {
+    const originalClientWidth = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      'clientWidth',
+    );
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+      configurable: true,
+      get: () => 390,
+    });
+    try {
+      const messages: Message[] = [
+        { id: 'u1', role: 'user', content: 'Audit PR', timestamp: 1_000_000 },
+        {
+          id: 'th1',
+          role: 'thinking',
+          content: 'Check details',
+          timestamp: 1_005_000,
+        },
+        {
+          id: 'g1',
+          role: 'tool_group',
+          content: '',
+          timestamp: 1_010_000,
+          tools: [
+            makeTool('f1', 'run_shell_command', 'failed'),
+            makeTool('e1', 'edit'),
+            makeTool('e2', 'write_file'),
+            makeTool('a1', 'agent'),
+          ],
+        },
+        {
+          id: 'a1',
+          role: 'assistant',
+          content: 'Done',
+          timestamp: 1_000_000 + (6 * 3600 + 11 * 60 + 22) * 1000,
+          usage: {
+            inputTokens: 337_400_000,
+            cachedTokens: 331_000_000,
+            outputTokens: 921_500,
+          },
+        },
+      ];
+      const container = renderNode(
+        <MessageList messages={messages} isResponding={false} />,
+        'zh-CN',
+      );
+      const label = container.querySelector<HTMLElement>(
+        `.${turnCollapseStyles.processedLabel}`,
+      )!;
+      expect(
+        label.querySelector('[data-turn-execution-mode="icons"]'),
+      ).not.toBeNull();
+      expect(label.querySelector('[data-turn-duration]')?.textContent).toBe(
+        '6小时11分',
+      );
+      const metrics = label.querySelector(
+        `.${turnCollapseStyles.summaryMetrics}`,
+      )!;
+      expect(metrics.textContent).toBe(
+        '↑337.4M (98% 缓存) ↓921.5k · 思考 1 次',
+      );
+      expect(metrics.textContent).not.toContain('331.0M');
+      expect(label.title).toContain('6小时11分22秒');
+      expect(label.title).toContain('331.0M 缓存, 98%');
+    } finally {
+      if (originalClientWidth) {
+        Object.defineProperty(
+          HTMLElement.prototype,
+          'clientWidth',
+          originalClientWidth,
+        );
+      } else {
+        delete (HTMLElement.prototype as { clientWidth?: unknown }).clientWidth;
+      }
+    }
   });
 
   it('omits seconds for completed hour-scale turns while preserving exact title and ticking live timers', () => {

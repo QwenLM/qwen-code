@@ -56,7 +56,6 @@ import {
   type WebShellSource,
 } from '../customization';
 import { useI18n } from '../i18n';
-import { formatContextTokens } from '../utils/formatTokenCount';
 import { isAutomaticTriggerSource } from '../utils/automatic-trigger';
 import { formatTurnDuration } from '../utils/turnDuration';
 import { formatDuration } from './messages/StatsMessage';
@@ -111,7 +110,7 @@ import {
   ToolRevealProvider,
   useToolRevealStore,
 } from '../toolRevealContext';
-import { TurnExecution, TurnSummaryItems } from './TurnExecution';
+import { TurnCollapseLabel } from './TurnExecution';
 import turnCollapseStyles from './TurnCollapseRow.module.css';
 import flashStyles from './MessageLocateFlash.module.css';
 import styles from './MessageList.module.css';
@@ -2947,78 +2946,8 @@ export function shouldUseVirtualScroll(
   return totalCount > threshold;
 }
 
-type Translate = (
-  key: string,
-  vars?: Record<string, string | number>,
-) => string;
-
-function durationMetricText(
-  elapsedMs: number | undefined,
-  t: Translate,
-): string {
-  return elapsedMs !== undefined && elapsedMs >= 0
-    ? formatTurnDuration(elapsedMs, t)
-    : '';
-}
-
-function turnHeaderDurationText(
-  elapsedMs: number | undefined,
-  t: Translate,
-  isLive: boolean,
-): string {
-  if (elapsedMs === undefined || elapsedMs < 0) return '';
-  const totalSeconds = Math.max(0, Math.ceil(elapsedMs / 1000));
-  if (!isLive && totalSeconds >= 3600) {
-    return formatTurnDuration(Math.floor(totalSeconds / 60) * 60_000, t);
-  }
-  return formatTurnDuration(elapsedMs, t);
-}
-
-function tokenMetricText(collapse: TurnCollapseHead, t: Translate): string {
-  if (
-    collapse.inputTokens === undefined ||
-    collapse.outputTokens === undefined
-  ) {
-    return '';
-  }
-  const cachedTokens = collapse.cachedTokens ?? 0;
-  const cached =
-    cachedTokens > 0 && collapse.inputTokens > 0
-      ? ` (${formatContextTokens(cachedTokens)} ${t('turn.cached')}, ${Math.round(
-          (cachedTokens / collapse.inputTokens) * 100,
-        )}%)`
-      : '';
-  return `↑${formatContextTokens(collapse.inputTokens)}${cached} ↓${formatContextTokens(
-    collapse.outputTokens,
-  )}`;
-}
-
-function turnMetricParts(
-  collapse: TurnCollapseHead,
-  t: Translate,
-  duration: string,
-  includeCount = true,
-): string[] {
-  const parts: string[] = duration ? [duration] : [];
-  const tokenMetric = tokenMetricText(collapse, t);
-  if (tokenMetric) parts.push(tokenMetric);
-  if (includeCount && collapse.toolCallCount) {
-    parts.push(t('turn.toolCalls', { count: collapse.toolCallCount }));
-  }
-  if (collapse.thinkingCount !== undefined && collapse.thinkingCount > 0) {
-    parts.push(t('turn.thinkingCount', { count: collapse.thinkingCount }));
-  }
-  return parts;
-}
-
-function turnMetricsText(
-  collapse: TurnCollapseHead,
-  t: Translate,
-  duration: string,
-  includeCount = true,
-): string {
-  return turnMetricParts(collapse, t, duration, includeCount).join(' · ');
-}
+/** Matches the `@container turn-status (max-width: 599px)` threshold (600 px + 40 px list horizontal padding). */
+const NARROW_TURN_HEADER_LIST_WIDTH = 640;
 
 function hasNonDurationMetrics(collapse: TurnCollapseHead): boolean {
   return (
@@ -3032,6 +2961,7 @@ interface TurnCollapseRowProps {
   tools: ACPToolCall[];
   turnCollapse: TurnCollapseHead;
   onToggleCollapse: (turnId: string, nextExpanded: boolean) => void;
+  narrow?: boolean;
 }
 
 function hasTurnMetadataRow(turn: TurnCollapseHead): boolean {
@@ -3046,6 +2976,7 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
   tools,
   turnCollapse,
   onToggleCollapse,
+  narrow = false,
 }: TurnCollapseRowProps) {
   const { t } = useI18n();
   const hasToggle = turnCollapse.hiddenCount > 0;
@@ -3075,16 +3006,6 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
   }
 
   if (!showMetadataRow) return null;
-  const isLive = liveStartedAt !== undefined;
-  const fullDuration = durationMetricText(displayElapsedMs, t);
-  const displayDuration = turnHeaderDurationText(displayElapsedMs, t, isLive);
-  const actionFirst = tools.length > 0 && !isLive;
-  const summaryMetricParts = turnMetricParts(
-    turnCollapse,
-    t,
-    actionFirst ? displayDuration : '',
-    false,
-  );
   const toggleExpanded = () => {
     if (!hasToggle) return;
     const nextExpanded = turnCollapse.collapsed;
@@ -3141,36 +3062,13 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
           />
         </span>
       )}
-      <span
-        className={turnCollapseStyles.processedLabel}
-        title={turnMetricsText(turnCollapse, t, fullDuration)}
-      >
-        {!actionFirst && (
-          <span className={turnCollapseStyles.statusSegment}>
-            <span className={turnCollapseStyles.summaryItem}>
-              {isLive ? t('turn.processing') : t('turn.processed')}
-              {displayDuration && ` ${displayDuration}`}
-            </span>
-            {tools.length > 0 && (
-              <span className={turnCollapseStyles.itemSep} aria-hidden="true">
-                {' · '}
-              </span>
-            )}
-          </span>
-        )}
-        {tools.length > 0 && <TurnExecution tools={tools} />}
-        {summaryMetricParts.length > 0 && (
-          <span className={turnCollapseStyles.summaryMetrics}>
-            <span
-              className={turnCollapseStyles.metricsLeadSep}
-              aria-hidden="true"
-            >
-              {' · '}
-            </span>
-            <TurnSummaryItems items={summaryMetricParts} />
-          </span>
-        )}
-      </span>
+      <TurnCollapseLabel
+        tools={tools}
+        turnCollapse={turnCollapse}
+        displayElapsedMs={displayElapsedMs}
+        isLive={liveStartedAt !== undefined}
+        narrow={narrow}
+      />
     </div>
   );
 });
@@ -4473,6 +4371,12 @@ export const MessageList = memo(
       sessionId: sourceSessionId,
       options: assistantFeedback,
     });
+    const [narrowTurnHeader, setNarrowTurnHeader] = useState(false);
+    const syncNarrowTurnHeader = useCallback((el: HTMLElement | null) => {
+      if (!el) return;
+      const width = el.clientWidth;
+      setNarrowTurnHeader(width > 0 && width < NARROW_TURN_HEADER_LIST_WIDTH);
+    }, []);
     // Kept in a ref so a host passing the options object inline does not
     // invalidate the handler (and therefore every rendered message) per render.
     const assistantFeedbackOptionsRef = useRef(assistantFeedback);
@@ -6448,11 +6352,16 @@ export const MessageList = memo(
       markUserScrollIntent,
     ]);
 
+    useLayoutEffect(() => {
+      syncNarrowTurnHeader(getScrollElement());
+    }, [getScrollElement, syncNarrowTurnHeader]);
+
     useEffect(() => {
       const el = getScrollElement();
       if (!el || typeof ResizeObserver === 'undefined') return;
       const observer = new ResizeObserver((entries) => {
         if (entries.some((entry) => entry.target === el)) {
+          syncNarrowTurnHeader(el);
           scheduleSessionTimelineRangeUpdate();
         }
         scheduleScrollOverflowReport();
@@ -6499,6 +6408,7 @@ export const MessageList = memo(
       scheduleSessionTimelineRangeUpdate,
       scrollToBottom,
       setShouldFollow,
+      syncNarrowTurnHeader,
     ]);
 
     // Clear screen (e.g. /clear) → reset to follow mode, drop stale per-turn
@@ -6757,6 +6667,7 @@ export const MessageList = memo(
                 tools={displayItem.tools}
                 turnCollapse={displayItem.turnCollapse}
                 onToggleCollapse={handleToggleCollapse}
+                narrow={narrowTurnHeader}
               />
             );
           }
@@ -7014,6 +6925,7 @@ export const MessageList = memo(
         onRetryFailedPrompt,
         onBranchSession,
         handleToggleCollapse,
+        narrowTurnHeader,
         handleToggleBackgroundRoundCollapse,
         sourceSessionId,
         onOpenArtifact,
