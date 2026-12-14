@@ -588,11 +588,12 @@ describe('EnhancedMarkdownTable controls UX', () => {
       '[data-table-search-input]',
     )!;
     expect(arInput.placeholder).toBe('ابحث في الجدول…');
+    // Same verb as the header context menu: both read the shared catalog key.
     expect(
       arContainer
         .querySelector('[data-table-freeze-toggle]')
         ?.getAttribute('aria-label'),
-    ).toBe('تثبيت العمود الأول');
+    ).toBe('تجميد العمود الأول');
   });
 
   it('keeps all 5 locale catalogs complete, zh-TW traditional, plural forms accurate, and transcript stub symmetric', () => {
@@ -664,12 +665,27 @@ describe('EnhancedMarkdownTable controls UX', () => {
       evalAria(tableControlsReal.MARKDOWN_TABLE_CONTROLS_MESSAGES_AR, 11),
     ).toBe('مسح 11 مرشحًا نشطًا');
 
-    // Transcript stub exports exact matching empty symbols.
+    // The transcript stub keeps the English fallback (the enhanced table stays
+    // in that bundle, so an empty EN map would render raw keys) and empties
+    // only the other locales.
     expect(Object.keys(tableControlsStub).sort()).toEqual(
       Object.keys(tableControlsReal).sort(),
     );
-    for (const value of Object.values(tableControlsStub)) {
-      expect(value).toEqual({});
+    expect(tableControlsStub.MARKDOWN_TABLE_CONTROLS_MESSAGES_EN).toEqual(
+      tableControlsReal.MARKDOWN_TABLE_CONTROLS_MESSAGES_EN,
+    );
+    for (const name of [
+      'MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH',
+      'MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW',
+      'MARKDOWN_TABLE_CONTROLS_MESSAGES_RU',
+      'MARKDOWN_TABLE_CONTROLS_MESSAGES_AR',
+    ] as const) {
+      expect(tableControlsStub[name]).toEqual({});
     }
+
+    // The freeze labels must not be re-declared here: they belong to the shared
+    // catalog so the toolbar and the context menu cannot drift per locale.
+    expect(enKeys).not.toContain('markdownTable.controls.freezeFirstColumn');
+    expect(enKeys).not.toContain('markdownTable.controls.unfreezeFirstColumn');
   });
 });

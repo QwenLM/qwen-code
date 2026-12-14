@@ -4,34 +4,24 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { arPlural, plural, ruPlural } from '../../utils/plural.js';
+import { arPlural, ruPlural } from '../../utils/plural.js';
+import {
+  MARKDOWN_TABLE_CONTROLS_MESSAGES_EN,
+  type MarkdownTableControlsMessageEntry,
+} from './markdown-table-controls-messages.en.js';
 
-type MessageEntry =
-  | string
-  | ((vars?: Record<string, string | number>) => string);
+type MessageEntry = MarkdownTableControlsMessageEntry;
+
+export { MARKDOWN_TABLE_CONTROLS_MESSAGES_EN };
 
 /**
- * Interactive-only messages for enhanced Markdown table toolbar controls.
- * Replaced with `markdown-table-controls-messages.transcript-stub.ts` during
- * `--mode transcript` builds so static `/export html` bundles stay lean.
+ * Non-English messages for enhanced Markdown table toolbar controls. Replaced
+ * with `markdown-table-controls-messages.transcript-stub.ts` during
+ * `--mode transcript` builds so static `/export html` bundles stay lean; that
+ * stub keeps the English fallback so no lookup renders as a raw key.
  */
-export const MARKDOWN_TABLE_CONTROLS_MESSAGES_EN: Record<string, MessageEntry> =
-  {
-    'markdownTable.controls.freezeFirstColumn': 'Freeze first column',
-    'markdownTable.controls.unfreezeFirstColumn': 'Unfreeze first column',
-    'markdownTable.controls.clearAllFilters': 'Clear all filters',
-    'markdownTable.controls.clearAllFiltersAria': (v) =>
-      `Clear ${plural(v?.['count'], 'active filter')}`,
-    'markdownTable.controls.searchPlaceholder': 'Search table…',
-    'markdownTable.controls.searchLabel': 'Search table',
-    'markdownTable.controls.clearSearch': 'Clear table search',
-    'markdownTable.controls.emptySearch': 'No rows match the search.',
-  };
-
 export const MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH: Record<string, MessageEntry> =
   {
-    'markdownTable.controls.freezeFirstColumn': '冻结首列',
-    'markdownTable.controls.unfreezeFirstColumn': '取消冻结首列',
     'markdownTable.controls.clearAllFilters': '清除全部筛选',
     'markdownTable.controls.clearAllFiltersAria': (v) =>
       `清除全部 ${v?.['count'] ?? 0} 个筛选`,
@@ -45,21 +35,17 @@ export const MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW: Record<
   string,
   MessageEntry
 > = {
-  'markdownTable.controls.freezeFirstColumn': '凍結首欄',
-  'markdownTable.controls.unfreezeFirstColumn': '取消凍結首欄',
   'markdownTable.controls.clearAllFilters': '清除全部篩選',
   'markdownTable.controls.clearAllFiltersAria': (v) =>
     `清除全部 ${v?.['count'] ?? 0} 個篩選`,
   'markdownTable.controls.searchPlaceholder': '搜尋表格…',
   'markdownTable.controls.searchLabel': '搜尋表格',
   'markdownTable.controls.clearSearch': '清除表格搜尋',
-  'markdownTable.controls.emptySearch': '沒有符合搜尋條件的列。',
+  'markdownTable.controls.emptySearch': '沒有符合搜尋條件的行。',
 };
 
 export const MARKDOWN_TABLE_CONTROLS_MESSAGES_RU: Record<string, MessageEntry> =
   {
-    'markdownTable.controls.freezeFirstColumn': 'Закрепить первый столбец',
-    'markdownTable.controls.unfreezeFirstColumn': 'Открепить первый столбец',
     'markdownTable.controls.clearAllFilters': 'Сбросить все фильтры',
     'markdownTable.controls.clearAllFiltersAria': (v) =>
       `Сбросить ${v?.['count'] ?? 0} ${ruPlural(
@@ -76,8 +62,6 @@ export const MARKDOWN_TABLE_CONTROLS_MESSAGES_RU: Record<string, MessageEntry> =
 
 export const MARKDOWN_TABLE_CONTROLS_MESSAGES_AR: Record<string, MessageEntry> =
   {
-    'markdownTable.controls.freezeFirstColumn': 'تثبيت العمود الأول',
-    'markdownTable.controls.unfreezeFirstColumn': 'إلغاء تثبيت العمود الأول',
     'markdownTable.controls.clearAllFilters': 'مسح كل التصفية',
     'markdownTable.controls.clearAllFiltersAria': (v) =>
       arPlural(

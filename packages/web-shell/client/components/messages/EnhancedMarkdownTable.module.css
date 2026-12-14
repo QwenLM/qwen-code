@@ -175,11 +175,6 @@
   border-radius: 0;
 }
 
-.fullscreenTable .scrollEdgeStart,
-.fullscreenTable .scrollEdgeEnd {
-  border-radius: 0;
-}
-
 .densityCompact {
   --table-row-height: 40px;
   --table-cell-padding: 6px 10px;
@@ -242,6 +237,7 @@
 }
 
 .summary {
+  flex-shrink: 0;
   color: color-mix(
     in srgb,
     var(--secondary-foreground, var(--foreground)) 90%,
@@ -333,7 +329,8 @@
 
 .activeFiltersClearButton {
   display: inline-flex;
-  flex-shrink: 0;
+  flex-shrink: 1;
+  min-width: 0;
   align-items: center;
   gap: 4px;
   height: 24px;
@@ -356,6 +353,13 @@
 .activeFiltersClearButton:focus-visible {
   outline: 2px solid var(--agent-blue-500);
   outline-offset: 1px;
+}
+
+.activeFiltersClearLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .activeFiltersClearIcon {
@@ -503,6 +507,13 @@
     var(--table-scroll-edge-color),
     rgb(0 0 0 / 0)
   );
+}
+
+/* Must stay after the RTL radius rules: both selectors are (0,2,0), so only
+   source order settles the tie for RTL fullscreen. */
+.fullscreenTable .scrollEdgeStart,
+.fullscreenTable .scrollEdgeEnd {
+  border-radius: 0;
 }
 
 .toolbarMenuTrigger {
@@ -706,6 +717,24 @@
 
 .headerTextSortable:hover {
   color: var(--agent-blue-500);
+}
+
+.headerSortDisabled,
+.headerSortDisabled:hover {
+  color: inherit;
+  cursor: default;
+}
+
+.headerTextButton:disabled,
+.sortTrigger:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.headerTextButton:disabled:hover,
+.sortTrigger:disabled:hover {
+  color: inherit;
+  background: transparent;
 }
 
 .filterTrigger,
@@ -1082,16 +1111,37 @@ tr:hover .frozenCell.selectedCell {
   }
 
   @container table-toolbar (max-width: 500px) {
-    .tableSearch:not(.tableSearchExpanded) .tableSearchToggle {
+    /* A focused field must survive the collapse: hiding it would drop focus to
+       <body>. `:has()` is inside the Web Shell browser floor (see App.module.css). */
+    .tableSearch:not(.tableSearchExpanded):not(
+        :has(.tableSearchField:focus-within)
+      )
+      .tableSearchToggle {
       display: inline-flex;
     }
 
-    .tableSearch:not(.tableSearchExpanded) .tableSearchField {
+    .tableSearch:not(.tableSearchExpanded):not(
+        :has(.tableSearchField:focus-within)
+      )
+      .tableSearchField {
       display: none;
     }
 
-    .tableSearchExpanded .tableSearchField {
+    .tableSearchExpanded .tableSearchField,
+    .tableSearch:has(.tableSearchField:focus-within) .tableSearchField {
       width: clamp(112px, 38cqi, 168px);
+    }
+
+    /* Icon-only so the row summary keeps its width; the count stays exposed
+       through the button's aria-label and tooltip. */
+    .activeFiltersClearButton {
+      flex-shrink: 0;
+      gap: 0;
+      padding-inline: 6px;
+    }
+
+    .activeFiltersClearLabel {
+      display: none;
     }
   }
 
@@ -1109,6 +1159,24 @@ tr:hover .frozenCell.selectedCell {
     .detailItem {
       grid-template-columns: 84px minmax(0, 1fr);
     }
+  }
+}
+
+/* `.toolbar` is itself the `table-toolbar` container, and a container query
+   cannot style its own container, so the narrow-screen gap budget lives in a
+   viewport query. It keeps the icon-only pill and the full row summary from
+   pushing trailing controls into the scroll strip on phones. */
+@media (max-width: 480px) {
+  .toolbar {
+    gap: 4px;
+    padding-inline: 8px;
+  }
+}
+
+@media (max-width: 360px) {
+  .toolbar {
+    gap: 2px;
+    padding-inline: 6px;
   }
 }
 

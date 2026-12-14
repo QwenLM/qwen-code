@@ -120,14 +120,20 @@ describe('useTableScrollEdges', () => {
     let tableEl: HTMLTableElement | null = null;
     let setLayoutKeyExternal: ((key: string) => void) | null = null;
     let setRtlExternal: ((rtl: boolean) => void) | null = null;
+    let setMountedExternal: ((mounted: boolean) => void) | null = null;
+    let renders = 0;
 
     function Harness() {
       const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
       const [layoutKey, setLayoutKey] = useState('v1');
       const [isRtl, setIsRtl] = useState(initialIsRtl);
+      const [mounted, setMounted] = useState(true);
       setLayoutKeyExternal = setLayoutKey;
       setRtlExternal = setIsRtl;
+      setMountedExternal = setMounted;
+      renders += 1;
       const edges = useTableScrollEdges(scroller, isRtl, layoutKey);
+      if (!mounted) return <div data-unmounted />;
       return (
         <div
           ref={(el) => {
@@ -169,6 +175,10 @@ describe('useTableScrollEdges', () => {
       },
       setLayoutKey: (key: string) => act(() => setLayoutKeyExternal?.(key)),
       setRtl: (rtl: boolean) => act(() => setRtlExternal?.(rtl)),
+      detachScroller: () => act(() => setMountedExternal?.(false)),
+      get renders() {
+        return renders;
+      },
     };
   }
 
@@ -237,6 +247,170 @@ describe('useTableScrollEdges', () => {
     expect(constructs).toBe(baselineConstructs);
     expect(h.scroller.dataset.canStart).toBe('false');
     expect(h.scroller.dataset.canEnd).toBe('false');
+  });
+
+  it('disconnects the observer and unbinds the exact scroll listener on teardown', () => {
+    const observed = new Set<Element>();
+    class MockResizeObserver {
+      constructor(_cb: ResizeObserverCallback) {}
+      observe(target: Element) {
+        observed.add(target);
+      }
+      unobserve(target: Element) {
+        observed.delete(target);
+      }
+      disconnect() {
+        observed.clear();
+      }
+    }
+    globalThis.ResizeObserver =
+      MockResizeObserver as unknown as typeof ResizeObserver;
+
+    // Spy on the prototype before mounting so the hook's own subscription is
+    // captured; patching after mount would leave `added` empty and make the
+    // identity assertion vacuous.
+    const added: EventListenerOrEventListenerObject[] = [];
+    const removed: EventListenerOrEventListenerObject[] = [];
+    const realAdd = EventTarget.prototype.addEventListener;
+    const realRemove = EventTarget.prototype.removeEventListener;
+    EventTarget.prototype.addEventListener = function (
+      this: EventTarget,
+      type: string,
+      listener: EventListenerOrEventListenerObject | null,
+      options?: boolean | AddEventListenerOptions,
+    ) {
+      if (type === 'scroll' && listener) added.push(listener);
+      return realAdd.call(this, type, listener, options);
+    } as typeof EventTarget.prototype.addEventListener;
+    EventTarget.prototype.removeEventListener = function (
+      this: EventTarget,
+      type: string,
+      listener: EventListenerOrEventListenerObject | null,
+      options?: boolean | EventListenerOptions,
+    ) {
+      if (type === 'scroll' && listener) removed.push(listener);
+      return realRemove.call(this, type, listener, options);
+    } as typeof EventTarget.prototype.removeEventListener;
+
+    try {
+      const h = mountHarness(false);
+      const scroller = h.scroller;
+      let scrollWidth = 600;
+      let scrollLeft = 0;
+      Object.defineProperties(scroller, {
+        scrollWidth: { configurable: true, get: () => scrollWidth },
+        clientWidth: { configurable: true, get: () => 300 },
+        scrollLeft: {
+          configurable: true,
+          get: () => scrollLeft,
+          set: (v: number) => {
+            scrollLeft = v;
+          },
+        },
+      });
+      expect(added.length).toBeGreaterThan(0);
+      expect(observed.has(h.viewport)).toBe(true);
+      expect(observed.has(h.table)).toBe(true);
+
+      act(() => root!.unmount());
+      root = null;
+
+      // The live subscription must be removed by identity (ref churn can
+      // re-subscribe, so assert on the last one), and the observer must no
+      // longer hold the detached nodes.
+      expect(removed.length).toBeGreaterThan(0);
+      expect(removed).toContain(added[added.length - 1]);
+      expect(observed.size).toBe(0);
+
+      // A detached node must no longer drive edge state.
+      scrollLeft = 200;
+      scrollWidth = 900;
+      act(() => {
+        scroller.dispatchEvent(new Event('scroll'));
+      });
+      expect(observed.size).toBe(0);
+    } finally {
+      EventTarget.prototype.addEventListener = realAdd;
+      EventTarget.prototype.removeEventListener = realRemove;
+    }
+  });
+
+  it('keeps the edge state reference stable across identical-edge scroll events', () => {
+    class NoopResizeObserver {
+      constructor(_cb: ResizeObserverCallback) {}
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    globalThis.ResizeObserver =
+      NoopResizeObserver as unknown as typeof ResizeObserver;
+
+    const h = mountHarness(false);
+    let scrollLeft = 100;
+    Object.defineProperties(h.scroller, {
+      scrollWidth: { configurable: true, get: () => 600 },
+      clientWidth: { configurable: true, get: () => 300 },
+      scrollLeft: {
+        configurable: true,
+        get: () => scrollLeft,
+        set: (v: number) => {
+          scrollLeft = v;
+        },
+      },
+    });
+    act(() => {
+      h.scroller.dispatchEvent(new Event('scroll'));
+    });
+    expect(h.scroller.dataset.canStart).toBe('true');
+    expect(h.scroller.dataset.canEnd).toBe('true');
+
+    // Ten scrolls that leave both edges unchanged must not re-render at all:
+    // without the reference bail each one re-renders the 4.7k-line table twice.
+    const before = h.renders;
+    for (let i = 0; i < 10; i += 1) {
+      scrollLeft = 100 + i;
+      act(() => {
+        h.scroller.dispatchEvent(new Event('scroll'));
+      });
+    }
+    expect(h.renders).toBe(before);
+
+    // A real edge flip still re-renders.
+    scrollLeft = 300;
+    act(() => {
+      h.scroller.dispatchEvent(new Event('scroll'));
+    });
+    expect(h.scroller.dataset.canEnd).toBe('false');
+    expect(h.renders).toBeGreaterThan(before);
+  });
+
+  it('clears both edges when the scroller is swapped out for null', () => {
+    class NoopResizeObserver {
+      constructor(_cb: ResizeObserverCallback) {}
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    globalThis.ResizeObserver =
+      NoopResizeObserver as unknown as typeof ResizeObserver;
+
+    const h = mountHarness(false);
+    const scroller = h.scroller;
+    Object.defineProperties(scroller, {
+      scrollWidth: { configurable: true, get: () => 600 },
+      clientWidth: { configurable: true, get: () => 300 },
+      scrollLeft: { configurable: true, get: () => 150 },
+    });
+    act(() => {
+      scroller.dispatchEvent(new Event('scroll'));
+    });
+    expect(scroller.dataset.canStart).toBe('true');
+    expect(scroller.dataset.canEnd).toBe('true');
+
+    // Leaving fullscreen detaches the scroller; stale edges must not survive.
+    h.detachScroller();
+    expect(container!.querySelector('[data-unmounted]')).not.toBeNull();
+    expect(container!.querySelector('[data-can-start="true"]')).toBeNull();
   });
 
   it('falls back to window resize when ResizeObserver is unavailable', () => {

@@ -7,7 +7,6 @@
 
 import { describe, expect, it } from 'vitest';
 import {
-  containsInteractiveElement,
   filterRowsByGlobalSearch,
   isTableSearchEscapeTarget,
   isWithinActiveHeaderTarget,
@@ -77,21 +76,6 @@ describe('table-global-search', () => {
     expect(filterRowsByGlobalSearch(sampleRows, [], 'alpha')).toEqual([]);
   });
 
-  it('detects interactive descendants inside header content', () => {
-    expect(containsInteractiveElement('Column')).toBe(false);
-    expect(containsInteractiveElement(<code>col_id</code>)).toBe(false);
-    expect(
-      containsInteractiveElement(
-        <span>
-          Docs <a href="https://example.com">link</a>
-        </span>,
-      ),
-    ).toBe(true);
-    expect(containsInteractiveElement(<button type="button">x</button>)).toBe(
-      true,
-    );
-  });
-
   it('recognizes active header overflow tooltip targets without matching sibling controls', () => {
     const headerButton = document.createElement('button');
     const headerSpan = document.createElement('span');
@@ -111,24 +95,67 @@ describe('table-global-search', () => {
     expect(isWithinActiveHeaderTarget(cellSpan, cellSpan)).toBe(false);
   });
 
-  it('resolves empty-state keys and search Escape targets accurately', () => {
-    expect(resolveTableEmptyMessageKey(0, 0, '')).toBe('markdownTable.empty');
-    expect(resolveTableEmptyMessageKey(5, 0, 'foo')).toBe(
+  it('names the search whenever a live query is what can exclude every row', () => {
+    expect(resolveTableEmptyMessageKey(0, '')).toBe('markdownTable.empty');
+    expect(resolveTableEmptyMessageKey(5, 'foo')).toBe(
       'markdownTable.controls.emptySearch',
     );
-    expect(resolveTableEmptyMessageKey(5, 1, 'foo')).toBe(
+    // Filters plus a live query: clearing filters alone cannot restore rows,
+    // so the message must still name the search.
+    expect(resolveTableEmptyMessageKey(5, 'foo')).toBe(
+      'markdownTable.controls.emptySearch',
+    );
+    expect(resolveTableEmptyMessageKey(5, '   ')).toBe(
       'markdownTable.emptyFiltered',
     );
-    expect(resolveTableEmptyMessageKey(5, 1, '')).toBe(
+    expect(resolveTableEmptyMessageKey(5, '')).toBe(
       'markdownTable.emptyFiltered',
     );
+  });
 
-    const searchInput = document.createElement('input');
-    searchInput.setAttribute('data-table-search-input', '');
-    const otherInput = document.createElement('input');
-    expect(isTableSearchEscapeTarget('foo', searchInput)).toBe(true);
-    expect(isTableSearchEscapeTarget('', searchInput)).toBe(false);
-    expect(isTableSearchEscapeTarget('foo', otherInput)).toBe(false);
-    expect(isTableSearchEscapeTarget('foo', null)).toBe(false);
+  it('resolves the Escape origin from composedPath so shadow retargeting cannot hide it', () => {
+    const wrapper = document.createElement('div');
+    wrapper.setAttribute('data-table-search', '');
+    const input = document.createElement('input');
+    input.setAttribute('data-table-search-input', '');
+    wrapper.appendChild(input);
+    const unrelated = document.createElement('input');
+
+    const escapeFrom = (
+      node: Element | null,
+      expanded: boolean,
+      value: string,
+      path?: EventTarget[],
+    ) => {
+      wrapper.setAttribute('data-expanded', expanded ? 'true' : 'false');
+      input.value = value;
+      return isTableSearchEscapeTarget({
+        target: node,
+        composedPath: () => path ?? (node ? [node, wrapper] : []),
+      });
+    };
+
+    expect(escapeFrom(input, false, 'tokyo')).toBe(true);
+    // Expanded-but-empty must shield the dialog too.
+    expect(escapeFrom(input, true, '')).toBe(true);
+    // Collapsed and empty: Escape belongs to the dialog again.
+    expect(escapeFrom(input, false, '')).toBe(false);
+    expect(escapeFrom(unrelated, true, 'x', [unrelated])).toBe(false);
+    expect(escapeFrom(null, true, 'x')).toBe(false);
+
+    // Shadow portal: document-level target is the host, but the composed path
+    // still contains the real input.
+    const host = document.createElement('div');
+    input.value = 'tokyo';
+    wrapper.setAttribute('data-expanded', 'false');
+    expect(
+      isTableSearchEscapeTarget({
+        target: host,
+        composedPath: () => [host, input, wrapper],
+      }),
+    ).toBe(true);
+    expect(
+      isTableSearchEscapeTarget({ target: host, composedPath: () => [host] }),
+    ).toBe(false);
   });
 });

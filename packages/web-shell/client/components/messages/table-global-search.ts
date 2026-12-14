@@ -4,8 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { Children, isValidElement, type ReactNode } from 'react';
-
 export interface SearchableTableCell {
   text: string;
   rawText?: string;
@@ -14,14 +12,6 @@ export interface SearchableTableCell {
 export interface SearchableTableRow {
   cells: ReadonlyArray<SearchableTableCell>;
 }
-
-const INTERACTIVE_HEADER_TAGS = new Set([
-  'a',
-  'button',
-  'input',
-  'select',
-  'textarea',
-]);
 
 export function normalizeTableSearchQuery(query: string): string {
   return query.trim().toLowerCase();
@@ -49,21 +39,6 @@ export function filterRowsByGlobalSearch<TRow extends SearchableTableRow>(
   );
 }
 
-export function containsInteractiveElement(node: ReactNode): boolean {
-  if (node == null || typeof node === 'boolean') return false;
-  if (typeof node === 'string' || typeof node === 'number') return false;
-  if (Array.isArray(node)) {
-    return node.some((child) => containsInteractiveElement(child));
-  }
-  if (!isValidElement<{ children?: ReactNode }>(node)) return false;
-  if (typeof node.type === 'string' && INTERACTIVE_HEADER_TAGS.has(node.type)) {
-    return true;
-  }
-  return Children.toArray(node.props.children).some((child) =>
-    containsInteractiveElement(child),
-  );
-}
-
 export function isWithinActiveHeaderTarget(
   activeTarget: HTMLElement | undefined,
   hitTarget: Element | undefined,
@@ -79,23 +54,40 @@ export function isWithinActiveHeaderTarget(
 
 export function resolveTableEmptyMessageKey(
   totalRowCount: number,
-  activeFilterCount: number,
   searchQuery: string,
 ): string {
   if (totalRowCount === 0) return 'markdownTable.empty';
-  if (activeFilterCount === 0 && normalizeTableSearchQuery(searchQuery)) {
+  // A live query excludes rows on its own, so name the search even when filters
+  // are active too — clearing filters alone would not bring any row back.
+  if (normalizeTableSearchQuery(searchQuery)) {
     return 'markdownTable.controls.emptySearch';
   }
   return 'markdownTable.emptyFiltered';
 }
 
-export function isTableSearchEscapeTarget(
-  searchQuery: string,
-  target: EventTarget | null,
-): boolean {
-  return (
-    searchQuery.length > 0 &&
-    target instanceof Element &&
-    target.matches('[data-table-search-input]')
-  );
+// Radix listens on document in the capture phase, where a shadow-portal event
+// target is retargeted to the host, so resolve the origin from composedPath().
+// An expanded-but-empty search must shield the dialog as well, otherwise the
+// first Escape closes fullscreen instead of collapsing the field.
+export function isTableSearchEscapeTarget(event: {
+  target: EventTarget | null;
+  composedPath?: () => EventTarget[];
+}): boolean {
+  const path =
+    typeof event.composedPath === 'function'
+      ? event.composedPath()
+      : [event.target];
+  for (const node of path) {
+    if (!(node instanceof Element)) continue;
+    const wrapper = node.matches('[data-table-search]')
+      ? node
+      : node.closest('[data-table-search]');
+    if (!wrapper) continue;
+    if (wrapper.getAttribute('data-expanded') === 'true') return true;
+    const input = wrapper.querySelector<HTMLInputElement>(
+      '[data-table-search-input]',
+    );
+    return Boolean(input?.value);
+  }
+  return false;
 }

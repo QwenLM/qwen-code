@@ -5,21 +5,24 @@
  */
 
 import {
+  useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from 'react';
-import { PinIcon, SearchIcon, XIcon } from 'lucide-react';
+import { FilterXIcon, PinIcon, SearchIcon, XIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { hasSelectionInside } from '../../utils/dom';
 import { Button } from '../ui/button';
 import { Checkbox } from '../ui/checkbox';
 import { Label } from '../ui/label';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import styles from './EnhancedMarkdownTable.module.css';
-import { containsInteractiveElement } from './table-global-search';
 import type { TableScrollEdges } from './use-table-scroll-edges';
 
 const INTERACTIVE_DESCENDANT_SELECTOR =
@@ -46,10 +49,15 @@ export function TableActiveFiltersClearButton({
           })}
           data-table-clear-filters
         >
-          <span>
+          <span className={styles.activeFiltersClearLabel}>
             {t('markdownTable.filtersActive', { count: activeFilterCount })}
           </span>
-          <XIcon className={styles.activeFiltersClearIcon} aria-hidden="true" />
+          {/* Below the narrow breakpoint the label is hidden, so the icon alone
+              has to read as "clear filters" rather than a generic close. */}
+          <FilterXIcon
+            className={styles.activeFiltersClearIcon}
+            aria-hidden="true"
+          />
         </button>
       </TooltipTrigger>
       <TooltipContent side="top">
@@ -71,12 +79,26 @@ export function TableQuickSearch({
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const toggleRef = useRef<HTMLButtonElement | null>(null);
   const isExpanded = expanded || value.length > 0;
+  const wasExpanded = useRef(isExpanded);
+  const handFocusToToggle = useRef(false);
 
   useEffect(() => {
-    if (!expanded) return;
-    inputRef.current?.focus();
-  }, [expanded]);
+    const previouslyExpanded = wasExpanded.current;
+    wasExpanded.current = isExpanded;
+    if (isExpanded) {
+      // Never carry a pending handoff into a later, unrelated collapse.
+      handFocusToToggle.current = false;
+      if (!previouslyExpanded) inputRef.current?.focus();
+      return;
+    }
+    if (!previouslyExpanded || !handFocusToToggle.current) return;
+    handFocusToToggle.current = false;
+    // After commit the toggle is laid out again; focusing it any earlier would
+    // target a display:none element and leave focus on <body>.
+    toggleRef.current?.focus();
+  }, [isExpanded]);
 
   const handleClear = () => {
     onChange('');
@@ -94,6 +116,7 @@ export function TableQuickSearch({
       <Tooltip>
         <TooltipTrigger asChild>
           <Button
+            ref={toggleRef}
             variant="ghost"
             size="sm"
             type="button"
@@ -124,6 +147,12 @@ export function TableQuickSearch({
           onBlur={() => setExpanded(false)}
           onKeyDown={(event) => {
             if (event.key !== 'Escape') return;
+            // Cancelling an IME candidate window must reach the IME untouched.
+            if (
+              event.nativeEvent.isComposing ||
+              event.nativeEvent.keyCode === 229
+            )
+              return;
             if (value) {
               event.preventDefault();
               event.stopPropagation();
@@ -136,6 +165,10 @@ export function TableQuickSearch({
               event.stopPropagation();
               event.nativeEvent.stopPropagation();
               setExpanded(false);
+              // Blurring releases the :focus-within guard that keeps a focused
+              // field visible; the toggle takes focus once it is laid out again.
+              inputRef.current?.blur();
+              handFocusToToggle.current = true;
             }
           }}
           data-table-search-input
@@ -169,8 +202,8 @@ export function TableFreezeColumnButton({
   const { t } = useI18n();
   const label = t(
     frozen
-      ? 'markdownTable.controls.unfreezeFirstColumn'
-      : 'markdownTable.controls.freezeFirstColumn',
+      ? 'markdownTable.unfreezeFirstColumn'
+      : 'markdownTable.freezeFirstColumn',
   );
   return (
     <Tooltip>
@@ -251,7 +284,7 @@ export function TableFreezeColumnOption({
         htmlFor={id}
         className="flex-1 cursor-pointer text-xs font-medium text-foreground"
       >
-        {t('markdownTable.controls.freezeFirstColumn')}
+        {t('markdownTable.freezeFirstColumn')}
       </Label>
     </div>
   );
@@ -272,14 +305,42 @@ export function TableHeaderSortLabel({
   disabled?: boolean;
   onSort: () => void;
 }) {
+  const labelRef = useRef<HTMLElement | null>(null);
+  const attachLabel = useCallback((node: HTMLElement | null) => {
+    labelRef.current = node;
+  }, []);
+  // react-markdown renders links through a component, so the parsed children
+  // never expose an `a` host tag. Decide from the committed DOM instead. The
+  // measurement is bound to the content it was taken from, so new content
+  // always starts on the span branch and no frame can nest interactive
+  // elements on a stale verdict.
+  const [measured, setMeasured] = useState<{
+    content: ReactNode;
+    interactive: boolean;
+  } | null>(null);
+  const interactive =
+    measured !== null && measured.content === header.content
+      ? measured.interactive
+      : null;
   const alignStyle: CSSProperties | undefined = header.textAlign
     ? { textAlign: header.textAlign, flex: '1 1 auto' }
     : undefined;
-  const handleSort = () => {
-    if (!disabled) onSort();
-  };
+  const sortable = header.text.trim().length > 0;
 
-  if (!header.text.trim()) {
+  useLayoutEffect(() => {
+    const label = labelRef.current;
+    if (!label || !sortable) return;
+    const found = label.querySelector(INTERACTIVE_DESCENDANT_SELECTOR) !== null;
+    setMeasured((current) =>
+      current !== null &&
+      current.content === header.content &&
+      current.interactive === found
+        ? current
+        : { content: header.content, interactive: found },
+    );
+  }, [header.content, sortable]);
+
+  if (!sortable) {
     return (
       <span
         className={styles.headerText}
@@ -292,13 +353,25 @@ export function TableHeaderSortLabel({
     );
   }
 
-  if (containsInteractiveElement(header.content)) {
+  const handleSort = (event: ReactMouseEvent<HTMLElement>) => {
+    if (disabled) return;
+    // A pointer click that just selected header text must not re-sort;
+    // keyboard activation reports detail 0 and stays allowed.
+    if (event.detail > 0 && hasSelectionInside(event.currentTarget)) return;
+    onSort();
+  };
+
+  if (interactive !== false) {
     return (
       <span
-        className={`${styles.headerText} ${styles.headerTextSortable}`}
+        ref={attachLabel}
+        className={`${styles.headerText} ${styles.headerTextSortable} ${
+          disabled ? styles.headerSortDisabled : ''
+        }`}
         data-overflow-tooltip="header"
         data-column-index={columnIndex}
         data-header-sort-label
+        aria-disabled={disabled || undefined}
         style={alignStyle}
         onClick={(event) => {
           if (
@@ -307,7 +380,7 @@ export function TableHeaderSortLabel({
           ) {
             return;
           }
-          handleSort();
+          handleSort(event);
         }}
       >
         {header.content}
@@ -317,10 +390,12 @@ export function TableHeaderSortLabel({
 
   return (
     <button
+      ref={attachLabel}
       type="button"
       className={styles.headerTextButton}
       data-header-sort-label
       data-selection-copy-include
+      disabled={disabled}
       style={alignStyle}
       onClick={handleSort}
     >

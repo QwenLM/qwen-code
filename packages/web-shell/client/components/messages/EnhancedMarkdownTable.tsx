@@ -29,7 +29,10 @@ import {
   useWebShellPortalRoot,
   WebShellPortalRootContext,
 } from '../../portalRoot';
-import { getShadowAwareActiveElement } from '../../utils/dom';
+import {
+  getShadowAwareActiveElement,
+  hasSelectionInside,
+} from '../../utils/dom';
 import { useTheme, WebShellThemeId } from '../../themeContext';
 import {
   warnClipboardWriteFailure,
@@ -422,46 +425,6 @@ function isElementOverflowing(element: HTMLElement): boolean {
   return (
     element.scrollWidth > element.clientWidth + OVERFLOW_TOOLTIP_TOLERANCE_PX ||
     element.scrollHeight > element.clientHeight + OVERFLOW_TOOLTIP_TOLERANCE_PX
-  );
-}
-
-function hasSelectionInside(container: HTMLElement | null): boolean {
-  if (!container) return false;
-  const root = container.getRootNode();
-  const shadowSelection =
-    root instanceof ShadowRoot &&
-    'getSelection' in root &&
-    typeof root.getSelection === 'function'
-      ? (
-          root as ShadowRoot & { getSelection(): Selection | null }
-        ).getSelection()
-      : null;
-  const selection = shadowSelection ?? container.ownerDocument.getSelection();
-  if (!selection) return false;
-  if (root instanceof ShadowRoot && !shadowSelection) {
-    // WebKit reports a collapsed document selection for selected shadow text.
-    const range = (
-      selection as Selection & {
-        getComposedRanges?: (options: {
-          shadowRoots: ShadowRoot[];
-        }) => StaticRange[];
-      }
-    ).getComposedRanges?.({ shadowRoots: [root] })[0];
-    if (range) {
-      const { startContainer, startOffset, endContainer, endOffset } = range;
-      return (
-        (startContainer !== endContainer || startOffset !== endOffset) &&
-        (container.contains(startContainer) || container.contains(endContainer))
-      );
-    }
-  }
-  if (selection.isCollapsed || selection.rangeCount === 0) {
-    return false;
-  }
-  const { anchorNode, focusNode } = selection;
-  return Boolean(
-    (anchorNode && container.contains(anchorNode)) ||
-      (focusNode && container.contains(focusNode)),
   );
 }
 
@@ -4379,6 +4342,7 @@ export function EnhancedTable({
                         <button
                           className={styles.sortTrigger}
                           type="button"
+                          disabled={resizingColumn !== null}
                           onClick={() => toggleSort(columnIndex)}
                           aria-label={sortAriaLabel}
                           data-sort-direction={
@@ -4565,13 +4529,7 @@ export function EnhancedTable({
           </table>
           {visibleRows.length === 0 && (
             <div className={styles.emptyState} data-selection-copy-ignore>
-              {t(
-                resolveTableEmptyMessageKey(
-                  table.rows.length,
-                  activeFilterCount,
-                  searchQuery,
-                ),
-              )}
+              {t(resolveTableEmptyMessageKey(table.rows.length, searchQuery))}
             </div>
           )}
         </div>
@@ -4726,12 +4684,15 @@ export function EnhancedTable({
         }}
         onKeyDown={handleShadowDialogTab}
         onEscapeKeyDown={(event) => {
+          // No IME branch here: Radix already preventDefaults every Escape, so
+          // guarding composition at this level would be unobservable. The
+          // observable IME protection lives in the search input's own handler.
           if (columnContextMenu) {
             event.preventDefault();
             setColumnContextMenu(null);
-          } else if (isTableSearchEscapeTarget(searchQuery, event.target)) {
+          } else if (isTableSearchEscapeTarget(event)) {
+            // The search input owns clearing/collapsing; only shield the dialog.
             event.preventDefault();
-            setSearchQuery('');
           }
         }}
       >
