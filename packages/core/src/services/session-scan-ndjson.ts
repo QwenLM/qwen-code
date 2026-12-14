@@ -90,6 +90,12 @@ export function createSessionScanNdjsonMachine<T>(
   // CRLF line at exactly the ceiling; the assembly check is the binding one and
   // is the stricter of the two. Only `pushLine` callers see the second check
   // alone, and none of them sets a ceiling.
+  //
+  // Both measures assume chunks end on a code point boundary, which every
+  // caller guarantees by feeding `StringDecoder` output. A chunk that splits a
+  // surrogate pair is out of contract for the byte measure: each lone half
+  // counts as 3 bytes, so such a line can be rejected at an exact byte cap.
+  // Reassembly itself is unaffected — string concatenation restores the pair.
   const measure = (text: string): number =>
     maxLineBytes !== undefined ? Buffer.byteLength(text, 'utf8') : text.length;
   const ceiling = maxLineBytes ?? maxLineChars;
