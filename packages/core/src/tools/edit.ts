@@ -39,6 +39,7 @@ import {
 import {
   commitProjectMemoryWrite,
   getProjectMemoryWriteRoot,
+  isManagedMemoryTopicPath,
   managedMemoryIndexWriteError,
   managedMemoryTopicWriteError,
 } from '../memory/project-write.js';
@@ -610,7 +611,18 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
       occurrences,
       error,
       isNewFile,
-      bom: useBOM,
+      bom:
+        useBOM &&
+        isManagedMemoryTopicPath(
+          params.file_path,
+          this.config.getProjectRoot(),
+          {
+            owner,
+            followAliases: !this.config.getFileSystemService().textFileIo,
+          },
+        )
+          ? false
+          : useBOM,
       encoding: detectedEncoding,
       lineEnding: detectedLineEnding,
       recoveredFromStale,
@@ -930,6 +942,19 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
         } else if (userEncoding === undefined) {
           // No explicit setting: auto-detect (e.g. .ps1 on non-UTF-8 Windows)
           useBOM = needsUtf8Bom(this.params.file_path);
+        }
+        if (
+          useBOM &&
+          isManagedMemoryTopicPath(
+            this.params.file_path,
+            this.config.getProjectRoot(),
+            {
+              owner: editData.owner,
+              followAliases: !this.config.getFileSystemService().textFileIo,
+            },
+          )
+        ) {
+          useBOM = false;
         }
         await write({
           path: this.params.file_path,

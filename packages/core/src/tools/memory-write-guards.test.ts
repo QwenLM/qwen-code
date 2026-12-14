@@ -15,12 +15,17 @@ import {
   getTeamAutoMemoryRoot,
   getUserAutoMemoryRoot,
 } from '../memory/paths.js';
+import { rebuildUserAutoMemoryIndex } from '../memory/indexer.js';
 import {
   managedMemoryIndexWriteError,
   managedMemoryTopicWriteError,
 } from '../memory/project-write.js';
 import { FileReadCache } from '../services/fileReadCache.js';
-import { StandardFileSystemService } from '../services/fileSystemService.js';
+import {
+  FileEncoding,
+  type FileEncodingType,
+  StandardFileSystemService,
+} from '../services/fileSystemService.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import { EditTool } from './edit.js';
 import { ToolErrorType } from './tool-error.js';
@@ -31,6 +36,7 @@ describe('managed memory write and edit guards', () => {
   let rootDir: string;
   let writeTool: WriteFileTool;
   let editTool: EditTool;
+  let defaultFileEncoding: FileEncodingType | undefined;
   const abortSignal = new AbortController().signal;
 
   beforeEach(() => {
@@ -41,6 +47,7 @@ describe('managed memory write and edit guards', () => {
     vi.stubEnv('QWEN_CODE_MEMORY_LOCAL', '0');
     vi.stubEnv('QWEN_CODE_MEMORY_PROJECT_SCOPE', 'workspace');
     clearAutoMemoryRootCache();
+    defaultFileEncoding = undefined;
 
     const fsService = new StandardFileSystemService();
     const readCache = new FileReadCache();
@@ -53,7 +60,7 @@ describe('managed memory write and edit guards', () => {
       getFileSystemService: () => fsService,
       getFileReadCache: () => readCache,
       getFileReadCacheDisabled: () => true,
-      getDefaultFileEncoding: () => undefined,
+      getDefaultFileEncoding: () => defaultFileEncoding,
       getIdeMode: () => false,
       getDebugMode: () => false,
       getUsageStatisticsEnabled: () => false,
@@ -219,6 +226,109 @@ describe('managed memory write and edit guards', () => {
       .execute(abortSignal);
     expect(repaired.error).toBeUndefined();
     expect(fs.readFileSync(legacyBroken, 'utf8')).toContain('type: project');
+  });
+
+  it('refuses topics in the repo-local project memory root and nested MEMORY.md files', () => {
+    const localRoot = path.join(rootDir, '.qwen', 'memory');
+    expect(
+      managedMemoryTopicWriteError(
+        path.join(localRoot, 'plain.md'),
+        'No frontmatter at all',
+        rootDir,
+      ),
+    ).toMatch(/YAML frontmatter/i);
+
+    for (const root of [
+      getAutoMemoryRoot(rootDir),
+      getUserAutoMemoryRoot(),
+      getTeamAutoMemoryRoot(rootDir),
+    ]) {
+      expect(
+        managedMemoryTopicWriteError(
+          path.join(root, 'reference', 'MEMORY.md'),
+          '---\nname: Nested\ntype: reference\n---\nBody\n',
+          rootDir,
+        ),
+      ).toMatch(/MEMORY\.md/);
+      // The scanner excludes only the exact basename at depth; a lowercase
+      // sibling in a category directory is still indexed and must stay allowed.
+      expect(
+        managedMemoryTopicWriteError(
+          path.join(root, 'reference', 'memory.md'),
+          '---\nname: Note\ntype: reference\n---\nBody\n',
+          rootDir,
+        ),
+      ).toBeUndefined();
+    }
+  });
+
+  it('stores managed topics without a UTF-8 BOM so the scanner can index them', async () => {
+    defaultFileEncoding = FileEncoding.UTF8_BOM;
+    const userTopic = path.join(
+      getUserAutoMemoryRoot(),
+      'reference',
+      'bom-note.md',
+    );
+    const validContent =
+      '---\nname: BomNote\ndescription: Written with a BOM default\ntype: reference\ncategory: tool_experience\n---\nBody\n';
+
+    const written = await writeTool
+      .build({ file_path: userTopic, content: validContent })
+      .execute(abortSignal);
+    expect(written.error).toBeUndefined();
+    const bytes = fs.readFileSync(userTopic);
+    expect(bytes.subarray(0, 3).toString('hex')).not.toBe('efbbbf');
+
+    // A pre-existing BOM'd topic must be repaired by a rewrite and by an edit.
+    const existingBomTopic = path.join(
+      getUserAutoMemoryRoot(),
+      'reference',
+      'legacy-bom.md',
+    );
+    fs.mkdirSync(path.dirname(existingBomTopic), { recursive: true });
+    fs.writeFileSync(
+      existingBomTopic,
+      Buffer.concat([
+        Buffer.from([0xef, 0xbb, 0xbf]),
+        Buffer.from(validContent, 'utf8'),
+      ]),
+    );
+    const rewritten = await writeTool
+      .build({ file_path: existingBomTopic, content: validContent })
+      .execute(abortSignal);
+    expect(rewritten.error).toBeUndefined();
+    expect(
+      fs.readFileSync(existingBomTopic).subarray(0, 3).toString('hex'),
+    ).not.toBe('efbbbf');
+
+    const editedBomTopic = path.join(
+      getUserAutoMemoryRoot(),
+      'reference',
+      'edited-bom.md',
+    );
+    fs.writeFileSync(
+      editedBomTopic,
+      Buffer.concat([
+        Buffer.from([0xef, 0xbb, 0xbf]),
+        Buffer.from(validContent, 'utf8'),
+      ]),
+    );
+    const edited = await editTool
+      .build({
+        file_path: editedBomTopic,
+        old_string: 'Body',
+        new_string: 'Body2',
+      })
+      .execute(abortSignal);
+    expect(edited.error).toBeUndefined();
+    expect(
+      fs.readFileSync(editedBomTopic).subarray(0, 3).toString('hex'),
+    ).not.toBe('efbbbf');
+
+    const index = await rebuildUserAutoMemoryIndex();
+    expect(index).toContain('bom-note.md');
+    expect(index).toContain('legacy-bom.md');
+    expect(index).toContain('edited-bom.md');
   });
 
   it('supports lexical workspace-only checks when followAliases is false', () => {

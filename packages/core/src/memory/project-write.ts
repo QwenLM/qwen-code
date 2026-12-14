@@ -22,8 +22,8 @@ import { rebuildProjectMemoryIndexLocked } from './indexer.js';
 import {
   AUTO_MEMORY_ARCHIVE_DIRNAME,
   AUTO_MEMORY_INDEX_FILENAME,
-  getAutoMemoryRoot,
   getMemoryRootTrustedAnchor,
+  getProjectAutoMemoryRoots,
   getTeamAutoMemoryRoot,
   getUserAutoMemoryRoot,
   TEAM_AUTO_MEMORY_DIRNAME,
@@ -48,6 +48,10 @@ function indexWriteError(scope: AutoMemoryScope): string {
 
 const INDEX_WRITE_ERROR = indexWriteError('project');
 
+function nestedIndexWriteError(): string {
+  return `Memory topic files cannot be named ${AUTO_MEMORY_INDEX_FILENAME}: that basename is reserved for the generated index at every depth, so this file would not be indexed. Rename the topic file.`;
+}
+
 export interface ManagedMemoryWriteGuardOptions {
   owner?: ProjectMemoryOwner;
   followAliases?: boolean;
@@ -58,22 +62,92 @@ function managedMemoryRoots(
   options: ManagedMemoryWriteGuardOptions = {},
 ): Array<{ scope: AutoMemoryScope; root: string }> {
   const followAliases = options.followAliases ?? true;
-  return [
-    {
-      scope: 'project',
-      root: getAutoMemoryRoot(projectRoot, options.owner),
-    },
-    {
-      scope: 'user',
-      root: getUserAutoMemoryRoot(),
-    },
-    {
-      scope: 'team',
-      root: followAliases
-        ? getTeamAutoMemoryRoot(projectRoot)
-        : path.join(projectRoot, QWEN_DIR, TEAM_AUTO_MEMORY_DIRNAME),
-    },
-  ];
+  const roots: Array<{ scope: AutoMemoryScope; root: string }> = [];
+  const seen = new Set<string>();
+  const add = (scope: AutoMemoryScope, root: string): void => {
+    const key = path.resolve(root);
+    if (seen.has(key)) return;
+    seen.add(key);
+    roots.push({ scope, root });
+  };
+  // Mirror the scanner: it injects from getProjectAutoMemoryRoots(), which
+  // includes the repo-local `<projectRoot>/.qwen/memory` root (and an imported
+  // root) in addition to the configured project root.
+  for (const root of getProjectAutoMemoryRoots(
+    projectRoot,
+    true,
+    options.owner,
+  )) {
+    add('project', root);
+  }
+  add('user', getUserAutoMemoryRoot());
+  add(
+    'team',
+    followAliases
+      ? getTeamAutoMemoryRoot(projectRoot)
+      : path.join(projectRoot, QWEN_DIR, TEAM_AUTO_MEMORY_DIRNAME),
+  );
+  return roots;
+}
+
+type ManagedMemoryCandidateKind =
+  | 'index'
+  | 'archive'
+  | 'nested-index'
+  | 'topic';
+
+function resolveManagedMemoryCandidate(
+  filePath: string,
+  projectRoot: string,
+  options: ManagedMemoryWriteGuardOptions = {},
+): { scope: AutoMemoryScope; kind: ManagedMemoryCandidateKind } | undefined {
+  // The scanner indexes any name ending in `.md`, but `path.extname('.md')` is ''.
+  if (!path.basename(filePath).endsWith('.md')) {
+    return undefined;
+  }
+  const followAliases = options.followAliases ?? true;
+  for (const { scope, root } of managedMemoryRoots(projectRoot, options)) {
+    const relative = resolveManagedMemoryRelativePath(
+      root,
+      filePath,
+      followAliases,
+    );
+    if (!relative) continue;
+    if (
+      isIndex(
+        path.join(root, AUTO_MEMORY_INDEX_FILENAME),
+        filePath,
+        followAliases,
+      )
+    ) {
+      return { scope, kind: 'index' };
+    }
+    const segments = relative.split(path.sep);
+    if (
+      segments.length > 1 &&
+      segments[0]?.toLowerCase() === AUTO_MEMORY_ARCHIVE_DIRNAME
+    ) {
+      return { scope, kind: 'archive' };
+    }
+    // The scanner excludes the index basename case-sensitively at every depth
+    // (before collecting skipped files), so a nested MEMORY.md is never indexed.
+    if (path.basename(filePath) === AUTO_MEMORY_INDEX_FILENAME) {
+      return { scope, kind: 'nested-index' };
+    }
+    return { scope, kind: 'topic' };
+  }
+  return undefined;
+}
+
+export function isManagedMemoryTopicPath(
+  filePath: string,
+  projectRoot: string,
+  options: ManagedMemoryWriteGuardOptions = {},
+): boolean {
+  return (
+    resolveManagedMemoryCandidate(filePath, projectRoot, options)?.kind ===
+    'topic'
+  );
 }
 
 function resolveManagedMemoryRelativePath(
@@ -155,38 +229,23 @@ export function managedMemoryTopicWriteError(
   projectRoot: string,
   options: ManagedMemoryWriteGuardOptions = {},
 ): string | undefined {
-  // The scanner indexes any name ending in `.md`, but `path.extname('.md')` is ''.
-  if (!path.basename(filePath).endsWith('.md')) {
+  const candidate = resolveManagedMemoryCandidate(
+    filePath,
+    projectRoot,
+    options,
+  );
+  if (
+    !candidate ||
+    candidate.kind === 'index' ||
+    candidate.kind === 'archive'
+  ) {
     return undefined;
   }
-  const followAliases = options.followAliases ?? true;
-  for (const { root } of managedMemoryRoots(projectRoot, options)) {
-    const relative = resolveManagedMemoryRelativePath(
-      root,
-      filePath,
-      followAliases,
-    );
-    if (!relative) continue;
-    if (
-      isIndex(
-        path.join(root, AUTO_MEMORY_INDEX_FILENAME),
-        filePath,
-        followAliases,
-      )
-    ) {
-      return undefined;
-    }
-    const segments = relative.split(path.sep);
-    if (
-      segments.length > 1 &&
-      segments[0]?.toLowerCase() === AUTO_MEMORY_ARCHIVE_DIRNAME
-    ) {
-      return undefined;
-    }
-    const issue = diagnoseAutoMemoryTopicFrontmatter(content);
-    return issue ? formatAutoMemoryTopicFrontmatterError(issue) : undefined;
+  if (candidate.kind === 'nested-index') {
+    return nestedIndexWriteError();
   }
-  return undefined;
+  const issue = diagnoseAutoMemoryTopicFrontmatter(content);
+  return issue ? formatAutoMemoryTopicFrontmatterError(issue) : undefined;
 }
 
 function isIndex(

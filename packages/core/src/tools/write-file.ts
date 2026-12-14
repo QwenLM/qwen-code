@@ -22,6 +22,7 @@ import {
 import {
   commitProjectMemoryWrite,
   getProjectMemoryWriteRoot,
+  isManagedMemoryTopicPath,
   managedMemoryIndexWriteError,
   managedMemoryTopicWriteError,
 } from '../memory/project-write.js';
@@ -539,6 +540,19 @@ class WriteFileToolInvocation extends BaseToolInvocation<
       }
       // else: user explicitly set 'utf-8' (no BOM) — respect it
       detectedEncoding = undefined;
+    }
+
+    // A managed topic must be stored without a BOM: the scanner reads raw
+    // bytes and rejects a BOM-prefixed frontmatter, so persisting a BOM would
+    // make a write this guard accepted permanently unindexable.
+    if (
+      useBOM &&
+      isManagedMemoryTopicPath(file_path, this.config.getProjectRoot(), {
+        owner,
+        followAliases: !this.config.getFileSystemService().textFileIo,
+      })
+    ) {
+      useBOM = false;
     }
 
     // Backup the pre-edit content BEFORE the final freshness check.
