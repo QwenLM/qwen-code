@@ -211,6 +211,17 @@ export function PaneHeaderActions({
       if (hostRef.current) {
         preferredWidthRef.current = hostRef.current.scrollWidth;
       }
+      // Hidden panes can remove the grip while both content widths are zero.
+      const reorderHandle = header.querySelector<HTMLElement>(
+        '[data-testid="pane-drag-handle"]',
+      );
+      if (observedReorderHandle !== reorderHandle) {
+        if (observedReorderHandle) {
+          observer.unobserve(observedReorderHandle);
+        }
+        observedReorderHandle = reorderHandle;
+        if (reorderHandle) observer.observe(reorderHandle);
+      }
       const neededMeta = hasMeta ? preferredMetaWidthRef.current : 0;
       const neededHost = hasHostActions ? preferredWidthRef.current : 0;
       // Skip until measured content has a real width — jsdom and the first paint
@@ -241,17 +252,7 @@ export function PaneHeaderActions({
       );
       const statusDotWidth = statusDot?.offsetWidth ?? 0;
       const statusDotGap = statusDotWidth > 0 ? headerGap : 0;
-      const reorderHandle = header.querySelector<HTMLElement>(
-        '[data-testid="pane-drag-handle"]',
-      );
       const reorderHandleWidth = reorderHandle?.offsetWidth ?? 0;
-      if (observedReorderHandle !== reorderHandle) {
-        if (observedReorderHandle) {
-          observer.unobserve(observedReorderHandle);
-        }
-        observedReorderHandle = reorderHandle;
-        if (reorderHandle) observer.observe(reorderHandle);
-      }
       const available =
         header.clientWidth -
         padding -

@@ -184,7 +184,7 @@ Escape 采用分层语义：单窗格最大化时，第一次 Escape 只关闭�
 
 ### 3.16 头部量测与嵌入宿主边界
 
-- 头部溢出测量在每次布局更新时查询 `[data-testid="pane-drag-handle"]`，不使用首次 render 时尚未建立 DOM 的 `rootRef.current` 作为拖柄依据。只有拖柄实际占据布局空间时，才计入其 `offsetWidth` 和一份对应 flex 间距。观察器在更新回调声明之后创建，并通过直接子节点的 `MutationObserver` 覆盖拖柄出现／移除但宿主和操作按钮尺寸未变化的情况。所有观察器均在清理时断开。
+- 头部溢出测量在每次布局更新时查询 `[data-testid="pane-drag-handle"]`，不使用首次 render 时尚未建立 DOM 的 `rootRef.current` 作为拖柄依据。只有拖柄实际占据布局空间时，才计入其 `offsetWidth` 和一份对应 flex 间距。观察器在更新回调声明之后创建，并通过直接子节点的 `MutationObserver` 覆盖拖柄出现／移除但宿主和操作按钮尺寸未变化的情况。所有观察器均在清理时断开。抓手替换／移除先于零尺寸提前返回完成注销和换绑，因此隐藏窗格即使宿主和元数据的量测宽度始终为零，也会解除对已脱离 DOM 把手的观察。
 - 在 340px 头部、20px padding、64px 标题下限、100px trailing 控件及 8px/4px 间距下，无拖柄时宿主可用空间为 144px；实际 22px 拖柄及其 8px 间距使其只剩 114px，因此 120px 宿主操作区必须折叠。两个方向都有永久断言：有拖柄时展示溢出按钮并隐藏 inline 宿主，无拖柄时相同夹具仍保留 inline 操作。还以真实挂载的组件和 CSS 复核，避免只证明数值公式。
 - 可选 `sessionAdapter` 从 `WorkspaceSessionProvider` 经过 `WebShellProps` 和 `App` 传入 `SplitView`。传入 adapter 表示嵌入宿主协议，而本切片没有实现其完整的创建／加载两阶段生命周期。为避免错误地向原生 daemon 创建会话，**这些宿主显式不支持新建分屏窗格**，不再乐观地透传一个部分兼容的 owner。普通 daemon 工作区的创建路径不变。
 - 该边界在旧的「没有 workspace 声明」放行逻辑之前独立提前返回，旧分支不会重新为 adapter 开启创建。直接创建守卫同样返回 `false` 并禁用 `SplitNewSessionControl`，即使调用方强行删除 DOM 的 `disabled` 属性也不会发出原生创建请求。禁用原因 `disabledTitle` 在 5 种内置语言中均有翻译。已有窗格及已知会话的附加保持不变；不宣称本切片已经支持自定义 `adapter.create`/`load`、owner 的启动配置或其独立释放语义。
