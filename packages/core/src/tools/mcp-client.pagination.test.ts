@@ -187,4 +187,21 @@ describe('MCP prompts/list and resources/list pagination', () => {
     );
     expect(result.map((r) => r.name)).toEqual(['a', 'b']);
   });
+
+  it('stops requesting pages once the deadline has passed', async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ prompts: [{ name: 'a' }], nextCursor: 'p2' })
+      .mockResolvedValueOnce({ prompts: [{ name: 'b' }] });
+    const result = await listMcpPrompts(
+      'slow',
+      legacyClient({ prompts: {} }, request),
+      { deadline: Date.now() },
+    );
+    expect(result.map((p) => p.name)).toEqual(['a']);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(mockDebugLogger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('discovery page budget'),
+    );
+  });
 });

@@ -806,9 +806,10 @@ export class McpClient {
       // requests by JSON-RPC id) to save round-trips per server at startup.
       // Each helper retries transient errors internally, then swallows
       // permanent errors and returns [], so Promise.all never rejects here.
+      const pageOptions = discoveryPageOptions(this.serverConfig);
       const [prompts, resources, toolDiscovery] = await Promise.all([
-        listMcpPrompts(this.serverName, this.client),
-        listMcpResources(this.serverName, this.client),
+        listMcpPrompts(this.serverName, this.client, pageOptions),
+        listMcpResources(this.serverName, this.client, pageOptions),
         discoverToolsWithMetadata(
           this.serverName,
           this.serverConfig,
@@ -1567,15 +1568,18 @@ export async function connectAndDiscover(
     };
 
     // Attempt to discover prompts, resources, and tools
+    const pageOptions = discoveryPageOptions(mcpServerConfig);
     const prompts = await discoverPrompts(
       mcpServerName,
       mcpClient,
       promptRegistry,
+      pageOptions,
     );
     const resources = await discoverResources(
       mcpServerName,
       mcpClient,
       cliConfig.getResourceRegistry(),
+      pageOptions,
     );
     const toolDiscovery = await discoverToolsWithMetadata(
       mcpServerName,
@@ -2010,6 +2014,25 @@ function canUseModernTypedHelper(
   );
 }
 
+/** Options for the paged `prompts/list` / `resources/list` walk. */
+export interface ListPagesOptions {
+  /**
+   * Epoch ms after which no further page is requested; the pages already
+   * listed are returned. The first page is always requested.
+   */
+  deadline?: number;
+}
+
+/**
+ * Discovery runs under `discoveryTimeoutFor(cfg)`, and a timeout drops the
+ * whole server, tools included. Stop paging prompts and resources at half
+ * that budget, so the page in flight and registration still fit; a partial
+ * list is better than a disconnected server.
+ */
+function discoveryPageOptions(cfg: MCPServerConfig): ListPagesOptions {
+  return { deadline: Date.now() + discoveryTimeoutFor(cfg) / 2 };
+}
+
 /**
  * Walks a `prompts/list` or `resources/list` cursor chain. The v2 typed
  * helpers already aggregate pages, but the raw-request path used by legacy
@@ -2023,6 +2046,7 @@ async function collectPages<T>(
     cursor: string | undefined,
   ) => Promise<{ items: T[]; nextCursor?: string }>,
   keyOf: (item: T) => string,
+  deadline?: number,
 ): Promise<T[]> {
   const items: T[] = [];
   const seenKeys = new Set<string>();
@@ -2036,6 +2060,14 @@ async function collectPages<T>(
   for (let pages = 0; ; pages++) {
     if (pages >= MCP_MAX_TOOL_LIST_PAGES) {
       stop(`was still paginating after ${MCP_MAX_TOOL_LIST_PAGES} pages`);
+      break;
+    }
+    if (
+      cursor !== undefined &&
+      deadline !== undefined &&
+      Date.now() >= deadline
+    ) {
+      stop('was still paginating at the discovery page budget');
       break;
     }
     let page: { items: T[]; nextCursor?: string };
@@ -2108,6 +2140,7 @@ async function collectPages<T>(
 export async function listMcpPrompts(
   mcpServerName: string,
   mcpClient: Client,
+  options?: ListPagesOptions,
 ): Promise<DiscoveredMCPPrompt[]> {
   try {
     const response = await retryWithBackoff(
@@ -2128,6 +2161,7 @@ export async function listMcpPrompts(
                 return { items: page.prompts, nextCursor: page.nextCursor };
               },
               (prompt) => prompt.name,
+              options?.deadline,
             ).then((prompts) => ({ prompts })),
       `${mcpServerName}/prompts/list`,
     );
@@ -2167,8 +2201,9 @@ export async function discoverPrompts(
   mcpServerName: string,
   mcpClient: Client,
   promptRegistry: PromptRegistry,
+  options?: ListPagesOptions,
 ): Promise<Prompt[]> {
-  const enriched = await listMcpPrompts(mcpServerName, mcpClient);
+  const enriched = await listMcpPrompts(mcpServerName, mcpClient, options);
   for (const prompt of enriched) {
     promptRegistry.registerPrompt(prompt);
   }
@@ -2238,6 +2273,7 @@ export async function invokeMcpPrompt(
 export async function listMcpResources(
   mcpServerName: string,
   mcpClient: Client,
+  options?: ListPagesOptions,
 ): Promise<DiscoveredMCPResource[]> {
   try {
     const response = await retryWithBackoff(
@@ -2258,6 +2294,7 @@ export async function listMcpResources(
                 return { items: page.resources, nextCursor: page.nextCursor };
               },
               (resource) => resource.uri,
+              options?.deadline,
             ).then((resources) => ({ resources })),
       `${mcpServerName}/resources/list`,
     );
@@ -2294,8 +2331,9 @@ export async function discoverResources(
   mcpServerName: string,
   mcpClient: Client,
   resourceRegistry: ResourceRegistry,
+  options?: ListPagesOptions,
 ): Promise<DiscoveredMCPResource[]> {
-  const resources = await listMcpResources(mcpServerName, mcpClient);
+  const resources = await listMcpResources(mcpServerName, mcpClient, options);
   for (const resource of resources) {
     resourceRegistry.registerResource(resource);
   }
