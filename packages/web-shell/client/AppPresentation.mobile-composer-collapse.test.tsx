@@ -1066,5 +1066,42 @@ describe('App defaultMobileComposerCollapsed', () => {
 
     await exerciseDraftMaterialization('always', 'session-draft-always');
     await exerciseDraftMaterialization(true, 'session-draft-true');
+
+    // A failed attach after allocation must clear the one-shot materialization
+    // signal so a later sidebar navigation into that populated session still
+    // applies the collapsed default.
+    mockConnection.sessionId = undefined;
+    testState.messages = [];
+    const failedAttachView = renderApp({
+      defaultMobileComposerCollapsed: true,
+    });
+    await flush();
+    expect(composerWrapper(failedAttachView.container).className).not.toContain(
+      'composerHidden',
+    );
+    mockSessionActions.createSession.mockResolvedValueOnce({
+      sessionId: 'session-failed-attach',
+    });
+    mockSessionActions.attachSession.mockRejectedValueOnce(
+      new Error('attach failed'),
+    );
+    expect(testState.latestChatEditorProps?.onSubmit).toBeTypeOf('function');
+    await act(async () => {
+      await Promise.resolve(
+        testState.latestChatEditorProps!.onSubmit('hello failed attach'),
+      ).catch(() => undefined);
+    });
+    await flush();
+    expect(mockSessionActions.attachSession).toHaveBeenCalledTimes(1);
+
+    mockConnection.sessionId = 'session-failed-attach';
+    seedPopulatedMessages();
+    failedAttachView.rerender({ defaultMobileComposerCollapsed: true });
+    await flush();
+    expect(composerWrapper(failedAttachView.container).className).toContain(
+      'composerHidden',
+    );
+    mockSessionActions.attachSession.mockClear();
+    failedAttachView.unmount();
   });
 });
