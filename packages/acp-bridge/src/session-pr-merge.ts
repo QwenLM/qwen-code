@@ -30,6 +30,22 @@ function prIdentityKey(pr: SessionPrInfo): string {
   return `${pr.number}\0${canonicalSessionPrUrl(pr.url)}`;
 }
 
+function capSessionPrsByAuthority(prs: SessionPrInfo[]): SessionPrInfo[] {
+  const overflow = prs.length - SESSION_PR_LIST_LIMIT;
+  if (overflow <= 0) return prs;
+  const evicted = new Set(
+    prs
+      .map((_, index) => index)
+      .sort(
+        (a, b) =>
+          sessionPrSourceAuthority(prs[a]!.source) -
+            sessionPrSourceAuthority(prs[b]!.source) || a - b,
+      )
+      .slice(0, overflow),
+  );
+  return prs.filter((_, index) => !evicted.has(index));
+}
+
 function mergePrActivity(
   live: SessionPrActivityInfo | undefined,
   sidecar: SessionPrActivityInfo | undefined,
@@ -176,16 +192,13 @@ function mergeSingleSessionPr(
   }
 
   const source =
+    sidecar.source !== undefined &&
     sessionPrSourceAuthority(sidecar.source) >
-    sessionPrSourceAuthority(live.source)
+      sessionPrSourceAuthority(live.source)
       ? sidecar.source
-      : (live.source ?? sidecar.source);
+      : live.source;
 
-  const role = preserveLiveOnly
-    ? live.role
-    : liveFresher
-      ? (live.role ?? sidecar.role)
-      : sidecar.role;
+  const role = preserveLiveOnly ? live.role : sidecar.role;
 
   const issues = liveFresher
     ? live.issues !== undefined
@@ -228,11 +241,11 @@ export function mergeSessionPrsFromSidecar(
 ): SessionPrInfo[] {
   const preserveLiveOnly = options?.preserveLiveOnly === true;
   if (!livePrs || livePrs.length === 0) {
-    return sidecarPrs.map(toSessionPrInfo).slice(-SESSION_PR_LIST_LIMIT);
+    return capSessionPrsByAuthority(sidecarPrs.map(toSessionPrInfo));
   }
   if (sidecarPrs.length === 0) {
     return preserveLiveOnly
-      ? livePrs.map(toSessionPrInfo).slice(-SESSION_PR_LIST_LIMIT)
+      ? capSessionPrsByAuthority(livePrs.map(toSessionPrInfo))
       : [];
   }
 
@@ -290,7 +303,7 @@ export function mergeSessionPrsFromSidecar(
     }
   }
 
-  return merged.slice(-SESSION_PR_LIST_LIMIT);
+  return capSessionPrsByAuthority(merged);
 }
 
 export function reconcileSessionPrList(

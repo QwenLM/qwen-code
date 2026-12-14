@@ -137,16 +137,34 @@ describe('firstShellLine', () => {
     expect(firstShellLine(command)).toBe(command);
   });
 
-  it('joins a physical line continuation instead of returning a bare backslash', () => {
+  it('keeps a trailing continuation backslash on the first physical line', () => {
     expect(
       firstShellLine(
         'export PATH="/opt/node/bin:$PATH" && \\\n  node scripts/watch.mjs',
       ),
-    ).toBe('export PATH="/opt/node/bin:$PATH" && node scripts/watch.mjs');
+    ).toBe('export PATH="/opt/node/bin:$PATH" && \\');
   });
 
   it('does not treat a line ending in an escaped backslash as a continuation', () => {
     expect(firstShellLine('echo foo\\\\\nbar')).toBe('echo foo\\\\');
+  });
+
+  it('keeps a single-quoted trailing backslash and its continuation line untouched', () => {
+    expect(
+      firstShellLine("git commit -m 'fix: handle trailing \\\nbackslash'"),
+    ).toBe("git commit -m 'fix: handle trailing \\");
+  });
+
+  it('does not fold a continuation into a comment line', () => {
+    expect(firstShellLine('npm ci && \\\n# bump cache\nnpm test')).toBe(
+      'npm ci && \\',
+    );
+  });
+
+  it('does not insert a separator when a continuation splits a token', () => {
+    expect(firstShellLine('export PATH=/opt/node/bin:\\\n$PATH')).toBe(
+      'export PATH=/opt/node/bin:\\',
+    );
   });
 
   it('keeps quoted semicolons and && verbatim', () => {
@@ -155,8 +173,15 @@ describe('firstShellLine', () => {
     );
   });
 
-  it('collapses whitespace within the line', () => {
+  it('collapses whitespace only outside quoted spans', () => {
     expect(firstShellLine('npm   run\tbuild')).toBe('npm run build');
+    expect(firstShellLine('grep -rn "foo  bar"   .')).toBe(
+      'grep -rn "foo  bar" .',
+    );
+    expect(firstShellLine("printf '%s  %s'   a   b")).toBe(
+      "printf '%s  %s' a b",
+    );
+    expect(firstShellLine("echo $'a  b'   c")).toBe("echo $'a  b' c");
   });
 
   it('falls back to the first line when the command is comment-only', () => {
@@ -199,7 +224,7 @@ describe('formatTaskDisplayLabel & formatTaskTooltip', () => {
       command: 'echo a \\\n  echo b',
     });
     const label = formatTaskDisplayLabel(task);
-    expect(label).toBe('echo a echo b');
+    expect(label).toBe('echo a \\');
     expect(formatTaskTooltip(task, label)).toBe(task.command.trim());
   });
 

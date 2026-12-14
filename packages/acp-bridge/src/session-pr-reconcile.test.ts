@@ -76,6 +76,7 @@ describe('AcpSessionBridge.reconcileSessionPrs', () => {
     // Once setSessionPrs confirms persistence (even when identical to live),
     // a subsequent explicit empty tombstone clears the binding.
     bridge.setSessionPrs?.(session.sessionId, [bound]);
+    expect(bridge.getSessionSummary(session.sessionId).prs).toEqual([bound]);
     bridge.reconcileSessionPrs?.(session.sessionId, []);
     expect(bridge.getSessionSummary(session.sessionId).prs).toBeUndefined();
 

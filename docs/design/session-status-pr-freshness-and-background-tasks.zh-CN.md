@@ -46,9 +46,13 @@
     （`merged` 或 `closed`）并清除了 open 阶段 `activity` 时，采纳终态并丢弃过旧
     的 open 阶段 `activity`。反之，较旧的 sidecar 绝不回退更新的内存 `observedAt`
     或尚未落盘的内存写入。
-  - **来源权威与派生字段**：按来源权威（`worktree > create > default > review`）
-    保留更高权威；`issues`、`headRefName`、`baseRefName` 优先取更新一侧（缺失时
-    补用另一侧）。
+  - **来源权威、按权威截断与持久化角色**：按来源权威
+    （`worktree > create > default > review`）保留更高权威；sidecar 的显式来源
+    仅在严格更强时才能升级 live 来源（无来源的 live 绑定绝不会被降级为 `review`），
+    超出上限时按来源权威从弱到强、同权威由旧到新淘汰，确保未落盘的弱绑定无法挤掉
+    已落盘的强绑定。已落盘的 `role` 以 sidecar 为准，因此 sidecar 缺省 `role` 会清掉
+    过期的 live 角色（未落盘写入除外）；`issues`、`headRefName`、`baseRefName` 优先取
+    更新一侧（缺失时补用另一侧）。
   - **显式 unbind 墓碑与未落盘写入的区分**：当 sidecar 为合法空列表
     `{ "prs": [] }` 时，仅在 `hasUnpersistedPrWrite` 为 `false` 时清空 live 条目；
     当 `hasUnpersistedPrWrite` 为 `true` 时，保留尚未落盘的 live 绑定（覆盖写盘
@@ -73,11 +77,11 @@
 
 - 新增共享工具模块 `packages/web-shell/client/utils/taskDisplay.ts`：
   - `formatTaskDisplayLabel(task)`：对 `shell` 优先使用非空且不同于 `command.trim()`
-    的 `description.trim()`；否则返回命令的首个逻辑行并折叠空白——仅拼接物理续行
-    （行尾未转义的反斜杠）并跳过前置空行与注释行，**不做任何 shell 词法解析**：
-    `$(...)` 替换、子壳、引号以及 `;`/`&&` 链一律原样保留，确保标题绝不会显示
-    解析失败产生的命令片段；完整原始命令仍保留在行 tooltip 中。对 `monitor`、
-    `workflow`、`agent` 保留既有语义。
+    的 `description.trim()`；否则返回命令的首个物理命令行（跳过前置空行与注释行），
+    且仅在引号外折叠连续空白。**不做任何 shell 词法解析，也不拼接续行**：引号、
+    反斜杠、行尾续行反斜杠、`$(...)` 替换、子壳以及 `;`/`&&` 链一律原样保留，
+    确保标题绝不会显示被改写或解析失败产生的命令片段；完整原始命令仍保留在行
+    tooltip 中。对 `monitor`、`workflow`、`agent` 保留既有语义。
   - `partitionAndSortPanelTasks(tasks)`：按 `running/pausing -> failed -> paused ->
 completed/cancelled` 排序（同组内按 `startTime` 降序并按输入索引保持稳定），将
     `completed`/`cancelled` 划入 `settled` 分组，计算 `runningCount` 与 `totalCount`，
@@ -92,11 +96,12 @@ completed/cancelled` 排序（同组内按 `startTime` 降序并按输入索引�
 - 更新 `EnvironmentPanel.tsx` 与 `EnvironmentPanel.module.css`，同时作用于
   `Background tasks` 与 `Subagents` 两个区块：
   - 标题旁显示计数徽标（存在运行中任务时高亮展示 `running/total`，否则展示 `total`），
-    并附带完整多语言 `aria-label`。
+    可见数字标记 `aria-hidden`，由 `sr-only` 多语言文案向读屏器提供完整标签。
   - 使用共享标题格式化（被精简或用描述替代时在 `title` 保留完整命令），标题下方显示
     紧凑副指标。
   - 提供具备完整键盘与无障碍语义的折叠按钮（原生 `<button type="button">`、
-    `aria-expanded`、`aria-controls`）用于展开/收起已完成条目。
+    `aria-expanded`；仅当展开后的列表已挂载时才输出指向它的 `aria-controls`）用于
+    展开/收起已完成条目。未命名的 SubAgent 在排序与折叠后仍保持原始输入顺序编号。
 
 ## 不变量
 
@@ -122,5 +127,6 @@ completed/cancelled` 排序（同组内按 `startTime` 降序并按输入索引�
    渲染运行中任务；`hasRunningBackgroundTasks` 从 `false` 跳变为 `true` 时立即唤醒
    拉取。
 4. `EnvironmentPanel` 在全部 5 套语言下均展示清晰的 Shell 标题（优先 `description`，
-   否则按折叠空白的首个逻辑行原样展示），将运行中/失败任务置顶于已完成历史之前，
-   展示区块计数徽标与紧凑副指标，并为已完成条目提供可键盘操作的折叠/展开开关。
+   否则原样展示首个物理命令行，仅在引号外折叠空白），将运行中/失败任务置顶于已完成
+   历史之前，展示区块计数徽标与紧凑副指标，并为已完成条目提供可键盘操作的折叠/展开
+   开关。

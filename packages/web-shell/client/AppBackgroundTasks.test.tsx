@@ -1,0 +1,76 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act } from 'react';
+import { describe, expect, it, vi } from 'vitest';
+import { getSessionCatalogStore } from './session-catalog/session-catalog-store';
+import { flush, mockWorkspace, renderApp, testState } from './test/app-fixture';
+
+function liveSession(hasRunningBackgroundTasks: boolean) {
+  return {
+    sessionId: 'session-1',
+    clientCount: 1,
+    hasActivePrompt: true,
+    hasRunningBackgroundTasks,
+    isWaitingForPermission: false,
+    isWaitingForUserQuestion: false,
+  };
+}
+
+describe('App background task cold-start signal', () => {
+  it('passes the session status hasRunningBackgroundTasks flag to useBackgroundTasks', async () => {
+    mockWorkspace.client.sessionStatus.mockResolvedValue({
+      workspaceCwd: '/tmp/project',
+      hasRunningBackgroundTasks: true,
+    });
+
+    renderApp();
+    await flush();
+
+    await vi.waitFor(() => {
+      expect(testState.latestHasRunningBackgroundTasks).toBe(true);
+    });
+  });
+
+  it('prefers live session state over the session summary flag', async () => {
+    const store = getSessionCatalogStore(mockWorkspace.client);
+    mockWorkspace.client.sessionStatus.mockResolvedValue({
+      workspaceCwd: '/tmp/project',
+      hasRunningBackgroundTasks: false,
+    });
+    act(() => {
+      store.applyLiveState('/tmp/project', [liveSession(true)]);
+    });
+
+    renderApp();
+    await flush();
+    expect(testState.latestHasRunningBackgroundTasks).toBe(true);
+
+    act(() => {
+      store.applyLiveState('/tmp/project', []);
+    });
+  });
+
+  it('lets a live false flag override a stale summary true flag', async () => {
+    const store = getSessionCatalogStore(mockWorkspace.client);
+    mockWorkspace.client.sessionStatus.mockResolvedValue({
+      workspaceCwd: '/tmp/project',
+      hasRunningBackgroundTasks: true,
+    });
+    act(() => {
+      store.applyLiveState('/tmp/project', [liveSession(false)]);
+    });
+
+    renderApp();
+    await flush();
+    expect(testState.latestHasRunningBackgroundTasks).toBe(false);
+
+    act(() => {
+      store.applyLiveState('/tmp/project', []);
+    });
+  });
+});

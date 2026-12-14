@@ -1,11 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type {
   DaemonSessionAgentTaskStatus,
   DaemonSessionAttachmentReference,
@@ -274,13 +267,10 @@ export function EnvironmentPanel({
   // Live background state only — retained workflow runs belong to history,
   // not to this session's Tasks section.
   const backgroundTasks = tasks.filter(isComposerTask);
-  const partitionedAgents = useMemo(
-    () => partitionAndSortPanelTasks(agents),
-    [agents],
-  );
-  const partitionedTasks = useMemo(
-    () => partitionAndSortPanelTasks(backgroundTasks),
-    [backgroundTasks],
+  const partitionedAgents = partitionAndSortPanelTasks(agents);
+  const partitionedTasks = partitionAndSortPanelTasks(backgroundTasks);
+  const agentOrderIndexById = new Map(
+    agents.map((task, index) => [task.id, index]),
   );
   const agentsSettledListId = useId();
   const tasksSettledListId = useId();
@@ -621,15 +611,13 @@ export function EnvironmentPanel({
           const visibleDirectAgents = showSettledDisclosure
             ? partitionedAgents.primary
             : [...partitionedAgents.primary, ...partitionedAgents.settled];
-          const renderAgentRow = (
-            task: EnvironmentAgentTask,
-            globalIndex: number,
-          ) => {
+          const renderAgentRow = (task: EnvironmentAgentTask) => {
             const name = agentDisplayName(task);
+            const agentIndex = agentOrderIndexById.get(task.id) ?? 0;
             const displayLabel =
               name && name.toLowerCase() !== 'agent'
                 ? name
-                : t('environment.unnamedAgent', { index: globalIndex + 1 });
+                : t('environment.unnamedAgent', { index: agentIndex + 1 });
             const meta = formatTaskSecondaryMeta(task, t);
             return (
               <li key={task.id}>
@@ -699,20 +687,22 @@ export function EnvironmentPanel({
                         : styles.sectionCount
                     }
                     data-testid="environment-agents-count"
-                    aria-label={
-                      partitionedAgents.runningCount > 0
+                  >
+                    <span aria-hidden="true">
+                      {partitionedAgents.runningCount > 0
+                        ? `${partitionedAgents.runningCount}/${partitionedAgents.totalCount}`
+                        : partitionedAgents.totalCount}
+                    </span>
+                    <span className="sr-only">
+                      {partitionedAgents.runningCount > 0
                         ? t('environment.tasksCountRunningAria', {
                             running: partitionedAgents.runningCount,
                             total: partitionedAgents.totalCount,
                           })
                         : t('environment.tasksCountTotalAria', {
                             total: partitionedAgents.totalCount,
-                          })
-                    }
-                  >
-                    {partitionedAgents.runningCount > 0
-                      ? `${partitionedAgents.runningCount}/${partitionedAgents.totalCount}`
-                      : partitionedAgents.totalCount}
+                          })}
+                    </span>
                   </span>
                   {!agentsExpanded && (
                     <ChevronRightIcon className="rtl:-scale-x-100" />
@@ -734,9 +724,7 @@ export function EnvironmentPanel({
                 <>
                   {visibleDirectAgents.length > 0 && (
                     <ul className={styles.tasks}>
-                      {visibleDirectAgents.map((task, idx) =>
-                        renderAgentRow(task, idx),
-                      )}
+                      {visibleDirectAgents.map((task) => renderAgentRow(task))}
                     </ul>
                   )}
                   {showSettledDisclosure && (
@@ -747,7 +735,9 @@ export function EnvironmentPanel({
                         data-testid="environment-agents-settled-toggle"
                         data-expanded={settledOpen ? 'true' : 'false'}
                         aria-expanded={settledOpen}
-                        aria-controls={agentsSettledListId}
+                        aria-controls={
+                          settledOpen ? agentsSettledListId : undefined
+                        }
                         onClick={() => setAgentsSettledExpanded(!settledOpen)}
                       >
                         <ChevronRightIcon
@@ -765,11 +755,8 @@ export function EnvironmentPanel({
                           id={agentsSettledListId}
                           className={`${styles.tasks} ${styles.settledList}`}
                         >
-                          {partitionedAgents.settled.map((task, idx) =>
-                            renderAgentRow(
-                              task,
-                              partitionedAgents.primary.length + idx,
-                            ),
+                          {partitionedAgents.settled.map((task) =>
+                            renderAgentRow(task),
                           )}
                         </ul>
                       )}
@@ -911,20 +898,22 @@ export function EnvironmentPanel({
                       : styles.sectionCount
                   }
                   data-testid="environment-tasks-count"
-                  aria-label={
-                    partitionedTasks.runningCount > 0
+                >
+                  <span aria-hidden="true">
+                    {partitionedTasks.runningCount > 0
+                      ? `${partitionedTasks.runningCount}/${partitionedTasks.totalCount}`
+                      : partitionedTasks.totalCount}
+                  </span>
+                  <span className="sr-only">
+                    {partitionedTasks.runningCount > 0
                       ? t('environment.tasksCountRunningAria', {
                           running: partitionedTasks.runningCount,
                           total: partitionedTasks.totalCount,
                         })
                       : t('environment.tasksCountTotalAria', {
                           total: partitionedTasks.totalCount,
-                        })
-                  }
-                >
-                  {partitionedTasks.runningCount > 0
-                    ? `${partitionedTasks.runningCount}/${partitionedTasks.totalCount}`
-                    : partitionedTasks.totalCount}
+                        })}
+                  </span>
                 </span>
                 {!tasksExpanded && (
                   <ChevronRightIcon className="rtl:-scale-x-100" />
@@ -945,7 +934,9 @@ export function EnvironmentPanel({
                         data-testid="environment-tasks-settled-toggle"
                         data-expanded={settledOpen ? 'true' : 'false'}
                         aria-expanded={settledOpen}
-                        aria-controls={tasksSettledListId}
+                        aria-controls={
+                          settledOpen ? tasksSettledListId : undefined
+                        }
                         onClick={() => setTasksSettledExpanded(!settledOpen)}
                       >
                         <ChevronRightIcon

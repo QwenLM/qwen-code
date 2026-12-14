@@ -7685,10 +7685,10 @@ export function registerSessionRoutes(
       'GET /session/:id/status',
       async (_req, res, sessionId, runtime) => {
         const service = createWorkspaceRuntimeSessionService(runtime);
-        // Bridge entries are re-created without prs on daemon restart/reload,
-        // so hydrate the persisted binding history before reading the summary;
-        // seedSessionPrs no-ops when bindings already exist, so live state is
-        // never clobbered. Best-effort: an unreadable sidecar omits bindings.
+        // Bridge entries re-created on restart/reload carry no prs; reconcile
+        // the persisted sidecar before reading so fresher snapshots and empty
+        // tombstones update live state without regressing newer in-memory
+        // writes. Best-effort: an unreadable sidecar omits bindings.
         const prsUnreadable = await hydrateSessionPrsForStatus(
           service.getPrSessionPathForArchiveState(sessionId, 'active'),
           sessionId,

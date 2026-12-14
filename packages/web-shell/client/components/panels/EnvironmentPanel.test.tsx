@@ -369,6 +369,7 @@ describe('EnvironmentPanel', () => {
     const agentItem = Array.from(view.querySelectorAll('ul button')).find(
       (button) => button.textContent?.includes('Explore code'),
     );
+    expect(agentItem).toBeDefined();
     expect(agentItem?.firstElementChild?.querySelector('svg')).toBeNull();
     expect(
       agentItem?.querySelector(
@@ -378,6 +379,7 @@ describe('EnvironmentPanel', () => {
     const completedItem = Array.from(view.querySelectorAll('ul button')).find(
       (button) => button.textContent?.includes('Run build'),
     );
+    expect(completedItem).toBeDefined();
     expect(
       completedItem?.querySelector('svg.lucide-square-terminal'),
     ).not.toBeNull();
@@ -392,6 +394,7 @@ describe('EnvironmentPanel', () => {
     const monitorItem = Array.from(view.querySelectorAll('ul button')).find(
       (button) => button.textContent?.includes('Development server'),
     );
+    expect(monitorItem).toBeDefined();
     expect(
       monitorItem?.querySelector('svg.lucide-square-activity'),
     ).not.toBeNull();
@@ -403,10 +406,12 @@ describe('EnvironmentPanel', () => {
     const settledToggle = view.querySelector<HTMLButtonElement>(
       '[data-testid="environment-tasks-settled-toggle"]',
     );
+    expect(settledToggle).not.toBeNull();
     act(() => settledToggle?.click());
     const cancelledItem = Array.from(view.querySelectorAll('ul button')).find(
       (button) => button.textContent?.includes('Wait'),
     );
+    expect(cancelledItem).toBeDefined();
     expect(
       cancelledItem?.querySelector(
         '[data-status="cancelled"] svg.lucide-circle-stop',

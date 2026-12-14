@@ -128,8 +128,12 @@ describe('EnvironmentPanel task prioritization, labels, badges, metrics, and fol
     const countBadge = view.querySelector(
       '[data-testid="environment-tasks-count"]',
     );
-    expect(countBadge?.textContent).toBe('1/5');
-    expect(countBadge?.getAttribute('aria-label')).toBe('1 running of 5 total');
+    expect(countBadge?.querySelector('[aria-hidden="true"]')?.textContent).toBe(
+      '1/5',
+    );
+    expect(countBadge?.querySelector('.sr-only')?.textContent).toBe(
+      '1 running of 5 total',
+    );
 
     const visibleButtons = Array.from(
       view.querySelectorAll<HTMLButtonElement>('ul button'),
@@ -157,13 +161,13 @@ describe('EnvironmentPanel task prioritization, labels, badges, metrics, and fol
     expect(toggle?.tabIndex).toBe(0);
     expect(toggle?.textContent).toContain('Completed (3)');
     expect(toggle?.getAttribute('aria-expanded')).toBe('false');
-    const controlsId = toggle?.getAttribute('aria-controls');
-    expect(controlsId).toBeTruthy();
-    expect(document.getElementById(controlsId!)).toBeNull();
+    expect(toggle?.getAttribute('aria-controls')).toBeNull();
 
     // Expanding reveals the 3 settled items in newest-first order with their metrics.
     act(() => toggle?.click());
     expect(toggle?.getAttribute('aria-expanded')).toBe('true');
+    const controlsId = toggle?.getAttribute('aria-controls');
+    expect(controlsId).toBeTruthy();
     const settledList = document.getElementById(controlsId!);
     expect(settledList).not.toBeNull();
     const settledButtons = Array.from(
@@ -193,8 +197,10 @@ describe('EnvironmentPanel task prioritization, labels, badges, metrics, and fol
     const countBadge = view.querySelector(
       '[data-testid="environment-tasks-count"]',
     );
-    expect(countBadge?.textContent).toBe('4');
-    expect(countBadge?.getAttribute('aria-label')).toBe('4 total');
+    expect(countBadge?.querySelector('[aria-hidden="true"]')?.textContent).toBe(
+      '4',
+    );
+    expect(countBadge?.querySelector('.sr-only')?.textContent).toBe('4 total');
     expect(view.querySelectorAll('ul button')).toHaveLength(0);
 
     const toggle = view.querySelector<HTMLButtonElement>(
@@ -241,7 +247,12 @@ describe('EnvironmentPanel task prioritization, labels, badges, metrics, and fol
     const countBadge = view.querySelector(
       '[data-testid="environment-agents-count"]',
     );
-    expect(countBadge?.textContent).toBe('1/2');
+    expect(countBadge?.querySelector('[aria-hidden="true"]')?.textContent).toBe(
+      '1/2',
+    );
+    expect(countBadge?.querySelector('.sr-only')?.textContent).toBe(
+      '1 running of 2 total',
+    );
 
     const visibleButtons = Array.from(
       view.querySelectorAll<HTMLButtonElement>('ul button'),
@@ -265,14 +276,63 @@ describe('EnvironmentPanel task prioritization, labels, badges, metrics, and fol
     expect(allButtons[1]?.textContent).toContain('8s · 6 tools');
   });
 
+  it('keeps unnamed subagent numbering in original array order after sorting and folding', () => {
+    const agents: DaemonSessionAgentTaskStatus[] = [
+      {
+        kind: 'agent',
+        id: 'agent-unnamed-completed',
+        label: 'Agent',
+        description: '',
+        status: 'completed',
+        startTime: 1000,
+        endTime: 2000,
+        runtimeMs: 1000,
+        isBackgrounded: true,
+      },
+      {
+        kind: 'agent',
+        id: 'agent-unnamed-running',
+        label: 'Agent',
+        description: '',
+        status: 'running',
+        startTime: 2000,
+        runtimeMs: 1000,
+        isBackgrounded: true,
+      },
+    ];
+    const view = mountPanel({ tasks: [], agentTasks: agents });
+
+    const visibleButtons = Array.from(
+      view.querySelectorAll<HTMLButtonElement>('ul button'),
+    );
+    expect(visibleButtons).toHaveLength(1);
+    expect(visibleButtons[0]?.textContent).toContain('Agent (2)');
+
+    const toggle = view.querySelector<HTMLButtonElement>(
+      '[data-testid="environment-agents-settled-toggle"]',
+    );
+    expect(toggle?.getAttribute('aria-controls')).toBeNull();
+    act(() => toggle?.click());
+    const rows = Array.from(
+      view.querySelectorAll<HTMLButtonElement>('ul button'),
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.textContent).toContain('Agent (2)');
+    expect(rows[1]?.textContent).toContain('Agent (1)');
+  });
+
   it('renders localized zh-CN badges, metrics, and disclosure labels', () => {
     const view = mountPanel({ tasks: FIVE_EXPORT_SHELL_TASKS }, 'zh-CN');
 
     const countBadge = view.querySelector(
       '[data-testid="environment-tasks-count"]',
     );
-    expect(countBadge?.textContent).toBe('1/5');
-    expect(countBadge?.getAttribute('aria-label')).toBe('1 个运行中，共 5 项');
+    expect(countBadge?.querySelector('[aria-hidden="true"]')?.textContent).toBe(
+      '1/5',
+    );
+    expect(countBadge?.querySelector('.sr-only')?.textContent).toBe(
+      '1 个运行中，共 5 项',
+    );
 
     expect(view.textContent).toContain('12s · 退出码 1');
 

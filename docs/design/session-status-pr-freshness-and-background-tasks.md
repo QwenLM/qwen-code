@@ -57,10 +57,16 @@ Shell and the daemon status endpoint:
     clears open-era `activity`, adopt the terminal state and drop stale
     open-era `activity`. Conversely, a fresher in-memory `observedAt` or an
     unpersisted live write is never regressed by an older sidecar.
-  - **Provenance and derived fields**: Preserve the higher provenance authority
-    (`worktree > create > default > review`). Take `issues`, `headRefName`, and
-    `baseRefName` from the fresher side (falling back to the other side when
-    absent).
+  - **Provenance, provenance-ranked cap, and persisted role**: Preserve the
+    higher provenance authority (`worktree > create > default > review`); a
+    defined sidecar source only upgrades a live source when strictly stronger
+    (a source-less live binding is never demoted to `review`), and overflow is
+    capped by provenance authority (weakest first, then oldest position) so
+    unpersisted weak binds cannot evict persisted strong ones. A persisted
+    `role` follows the sidecar, so an absent sidecar role clears a stale live
+    role unless the write is still unpersisted. Take `issues`, `headRefName`,
+    and `baseRefName` from the fresher side (falling back to the other side
+    when absent).
   - **Explicit unbind tombstones vs. unpersisted writes**: When the sidecar is
     a valid empty list (`{ "prs": [] }`), clear the live entry only when
     `hasUnpersistedPrWrite` is false. When `hasUnpersistedPrWrite` is true,
@@ -93,13 +99,14 @@ Shell and the daemon status endpoint:
 - Add `packages/web-shell/client/utils/taskDisplay.ts`:
   - `formatTaskDisplayLabel(task)`: For `shell`, prefer `description.trim()`
     when non-empty and distinct from `command.trim()`; otherwise return the
-    first logical line of the command with whitespace collapsed, joining
-    physical line continuations (a trailing unescaped backslash) and skipping
-    leading blank or comment lines. No shell lexing is attempted: `$(...)`
-    substitutions, subshells, quotes, and `;`/`&&` chains are returned
-    verbatim, so a label can never surface a fragment of a command it failed to
-    lex; the full raw command stays in the row tooltip. Preserve existing
-    semantics for `monitor`, `workflow`, and `agent`.
+    first physical command line of the command (skipping leading blank or
+    comment lines) with whitespace runs collapsed only outside quoted spans.
+    No shell lexing is attempted and continuation lines are never joined:
+    quotes, backslashes, trailing continuation backslashes, `$(...)`
+    substitutions, subshells, and `;`/`&&` chains stay verbatim, so a label
+    can never expose a rewritten or fragmentary command; the full raw command
+    stays in the row tooltip. Preserve existing semantics for `monitor`,
+    `workflow`, and `agent`.
   - `partitionAndSortPanelTasks(tasks)`: Sort by priority
     `running/pausing -> failed -> paused -> completed/cancelled` (newest
     `startTime` first within the same priority, stable by input index), split
@@ -117,12 +124,14 @@ Shell and the daemon status endpoint:
 - Update `EnvironmentPanel.tsx` and `EnvironmentPanel.module.css` for both
   `Background tasks` and `Subagents`:
   - Display running/total count badges (`running/total` highlighted when
-    `running > 0`, otherwise `total`) with full localized `aria-label`.
+    `running > 0`, otherwise `total`) whose visible count is `aria-hidden`
+    while an `sr-only` localized label carries the full accessible text.
   - Use shared display titles (preserving raw command in tooltip when
     shortened) and render compact secondary metrics under each task title.
   - Render a keyboard-accessible disclosure button (`<button type="button">`
-    with `aria-expanded` and `aria-controls`) to expand or collapse `settled`
-    items.
+    with `aria-expanded`, and `aria-controls` only while the expanded list it
+    references is mounted) to expand or collapse `settled` items. Unnamed
+    subagents keep their original input-order numbers across sorting/folding.
 
 ## Invariants
 
@@ -154,7 +163,8 @@ Shell and the daemon status endpoint:
    immediately polls `/session/:id/tasks` and renders running tasks; transitioning
    `hasRunningBackgroundTasks` from `false` to `true` wakes polling immediately.
 4. `EnvironmentPanel` renders clear shell titles (preferring `description`, or
-   the whitespace-collapsed first logical line verbatim otherwise), pins
-   running/failed tasks above completed history, shows section count badges and
-   compact secondary metrics, and provides accessible collapse/expand controls
-   for completed items in all five locales.
+   the first physical command line verbatim otherwise with whitespace
+   collapsed only outside quotes), pins running/failed tasks above completed
+   history, shows section count badges and compact secondary metrics, and
+   provides accessible collapse/expand controls for completed items in all
+   five locales.
