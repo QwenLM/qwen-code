@@ -2,7 +2,11 @@
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionArtifact,
+  DaemonTranscriptBlock,
+} from '@qwen-code/sdk/daemon';
+import type { ArtifactActionsRenderInfo } from '../customization';
 import { WebShellTranscript } from './WebShellTranscript';
 
 const mounted: Array<{ root: Root; container: HTMLElement }> = [];
@@ -53,6 +57,156 @@ afterEach(() => {
 });
 
 describe('WebShellTranscript DOM integration', () => {
+  it('renders host actions in read-only mode and ignores artifacts in document mode', () => {
+    const workspaceArtifact: DaemonSessionArtifact = {
+      id: 'workspace-artifact',
+      title: 'report.html',
+      kind: 'html',
+      storage: 'workspace',
+      status: 'available',
+      workspacePath: 'report.html',
+    } as DaemonSessionArtifact;
+    const linkArtifact: DaemonSessionArtifact = {
+      id: 'link-artifact',
+      title: 'External docs',
+      kind: 'link',
+      storage: 'external_url',
+      status: 'available',
+      url: 'https://example.com/docs',
+    } as DaemonSessionArtifact;
+    const renderActions = vi.fn((info: ArtifactActionsRenderInfo) => (
+      <>
+        <button type="button">Share {info.artifact.title}</button>
+        {info.defaultOpenAction}
+      </>
+    ));
+    const props = {
+      language: 'en' as const,
+      blocks: [
+        block({ id: 'prompt', kind: 'user', text: 'Make a report' }),
+        block({ id: 'answer', kind: 'assistant', text: 'Done' }, 2),
+      ],
+      sourceSessionId: 'saved-session',
+      turnArtifacts: new Map([['prompt', [workspaceArtifact, linkArtifact]]]),
+      artifact: { renderActions },
+    };
+    const { container } = render(<WebShellTranscript {...props} />);
+
+    expect(container.textContent).toContain('Share report.html');
+    expect(container.querySelector('button:disabled')).toBeNull();
+    expect(
+      container.querySelector('a[href="https://example.com/docs"]')
+        ?.textContent,
+    ).toBe('Open');
+    expect(renderActions).toHaveBeenCalledWith(
+      expect.objectContaining({
+        artifact: workspaceArtifact,
+        turnId: 'prompt',
+        sourceSessionId: 'saved-session',
+        canOpen: false,
+        open: undefined,
+        openBlockedReason: undefined,
+        isPreview: true,
+        defaultOpenAction: null,
+        canDownload: false,
+      }),
+    );
+    expect(renderActions).toHaveBeenCalledWith(
+      expect.objectContaining({
+        artifact: linkArtifact,
+        canOpen: true,
+        open: expect.any(Function),
+      }),
+    );
+
+    renderActions.mockClear();
+    const { container: documentContainer } = render(
+      <WebShellTranscript {...props} renderMode="document" />,
+    );
+    expect(documentContainer.textContent).toContain('Make a report');
+    expect(documentContainer.textContent).not.toContain('report.html');
+    expect(renderActions).not.toHaveBeenCalled();
+  });
+
+  function statusBlocks(servers: unknown[], tasks: unknown[]) {
+    return [
+      block({
+        id: 'mcp',
+        kind: 'status',
+        text:
+          'web-shell:mcp-status:v1:' + JSON.stringify({ status: { servers } }),
+      }),
+      block(
+        {
+          id: 'tasks',
+          kind: 'status',
+          text:
+            'web-shell:tasks-status:v1:' +
+            JSON.stringify({ snapshot: { tasks } }),
+        },
+        2,
+      ),
+    ];
+  }
+
+  it.each(['readonly', 'document'] as const)(
+    'shows saved status without daemon providers in %s mode',
+    (renderMode) => {
+      const { container } = render(
+        <WebShellTranscript
+          blocks={statusBlocks(
+            [
+              { name: 'example-server', mcpStatus: 'connected' },
+              { name: 'booting-server', mcpStatus: 'connecting' },
+            ],
+            // Payload order differs from panel order on purpose: the saved
+            // list must render active-first, like the live panel.
+            [
+              {
+                id: 'done',
+                kind: 'agent',
+                label: 'Finished job',
+                status: 'completed',
+              },
+              {
+                id: 'job',
+                kind: 'agent',
+                label: 'Review docs',
+                status: 'running',
+              },
+            ],
+          )}
+          renderMode={renderMode}
+          language="en"
+        />,
+      );
+      expect(
+        Array.from(container.querySelectorAll('li'), (row) => row.textContent),
+      ).toEqual([
+        'example-server — connected',
+        'booting-server — Starting... (first startup may take longer)',
+        'Review docs — Running',
+        'Finished job — Completed',
+      ]);
+    },
+  );
+
+  it.each(['readonly', 'document'] as const)(
+    'shows empty saved status lists without daemon providers in %s mode',
+    (renderMode) => {
+      const { container } = render(
+        <WebShellTranscript
+          blocks={statusBlocks([], [])}
+          renderMode={renderMode}
+          language="en"
+        />,
+      );
+      expect(container.querySelector('ul')).toBeNull();
+      expect(container.textContent).toContain('No MCP servers configured.');
+      expect(container.textContent).toContain('No tasks currently running');
+    },
+  );
+
   it('renders representative transcript blocks without daemon providers', () => {
     const blocks: DaemonTranscriptBlock[] = [
       block({ id: 'u1', kind: 'user', text: 'Inspect the project' }, 1),
@@ -639,6 +793,22 @@ describe('WebShellTranscript DOM integration', () => {
     expect(
       document.body.querySelector('[data-web-shell-portal-root]'),
     ).toBeNull();
+  });
+
+  it('applies dir="rtl" and lang="ar" to both root and portal root for Arabic', () => {
+    const { container, unmount } = render(
+      <WebShellTranscript blocks={[]} theme="light" language="ar" />,
+    );
+    const root = container.querySelector<HTMLElement>('[data-web-shell-root]');
+    const portal = document.body.querySelector<HTMLElement>(
+      '[data-web-shell-portal-root]',
+    );
+    expect(root?.lang).toBe('ar');
+    expect(root?.dir).toBe('rtl');
+    expect(portal?.lang).toBe('ar');
+    expect(portal?.dir).toBe('rtl');
+
+    unmount();
   });
 
   it('falls back to the built-in Markdown renderer when customization throws', () => {

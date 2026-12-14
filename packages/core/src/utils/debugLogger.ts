@@ -28,6 +28,15 @@ export interface DebugLogger {
   info: (...args: unknown[]) => void;
   warn: (...args: unknown[]) => void;
   error: (...args: unknown[]) => void;
+  /**
+   * Best-effort WARN that reports whether this particular write reached the
+   * debug log file. Optional so logger mocks that only implement the base
+   * methods keep working.
+   */
+  warnWithDelivery?: (
+    onDelivery: (delivered: boolean) => void,
+    ...args: unknown[]
+  ) => void;
 }
 
 let ensureDebugDirPromise: Promise<void> | null = null;
@@ -63,6 +72,13 @@ function getActiveSession(): DebugLogSession | null {
   }
 
   return globalSession;
+}
+
+export function getActiveDebugSessionLogPath(): string | null {
+  const activeSessionId = getActiveSession()?.getSessionId();
+  return activeSessionId === undefined
+    ? null
+    : Storage.getDebugLogPath(activeSessionId);
 }
 
 function ensureDebugDirExists(): Promise<void> {
@@ -118,13 +134,28 @@ function writeLog(
   level: LogLevel,
   tag: string | undefined,
   args: unknown[],
+  onDelivery?: (delivered: boolean) => void,
 ): void {
   if (!isDebugLogFileEnabled()) {
+    onDelivery?.(false);
     return;
   }
 
   const sessionId = session.getSessionId();
-  const logFilePath = Storage.getDebugLogPath(sessionId);
+  let logFilePath: string;
+  try {
+    logFilePath = Storage.getDebugLogPath(sessionId);
+  } catch {
+    // The log path resolves through the home directory, which an unusable
+    // `$HOME` makes throw rather than return '' (`uv_os_homedir` fails with
+    // ENOBUFS past the platform path limit). Diagnostics are best-effort, so
+    // degrade here instead of turning a warning about a broken environment
+    // into the crash it was reporting. `getGlobalDebugDir` below resolves the
+    // same way, so nothing further on this path can throw for that reason.
+    hasWriteFailure = true;
+    onDelivery?.(false);
+    return;
+  }
   const message = formatArgs(args);
   const traceCtx = getTraceContext();
   const line = buildLogLine(level, message, tag, traceCtx);
@@ -133,6 +164,13 @@ function writeLog(
   // Keep the `latest` alias pointed at the file that is actually receiving
   // logs right now, not just the last Config that was constructed.
   updateLatestDebugLogAlias(sessionId);
+
+  let reportedDelivery = false;
+  const reportDelivery = (delivered: boolean) => {
+    if (reportedDelivery) return;
+    reportedDelivery = true;
+    onDelivery?.(delivered);
+  };
 
   void ensureDebugDirExists()
     // Debug logs are best-effort diagnostic output: 1050+ call sites,
@@ -144,9 +182,15 @@ function writeLog(
     // (JSONL session writes via writeLine/writeLineSync DO use
     // flush:true — those are the actual closure target.)
     .then(() => fs.appendFile(logFilePath, line, 'utf8'))
-    .catch(() => {
-      hasWriteFailure = true;
-    });
+    .then(
+      () => reportDelivery(true),
+      () => {
+        hasWriteFailure = true;
+        reportDelivery(false);
+      },
+    )
+    // A throwing delivery observer is not a failed filesystem append.
+    .catch(() => {});
 }
 
 /**
@@ -297,6 +341,14 @@ export function createDebugLogger(tag?: string): DebugLogger {
       const session = getActiveSession();
       if (!session) return;
       writeLog(session, 'WARN', tag, args);
+    },
+    warnWithDelivery: (onDelivery, ...args) => {
+      const session = getActiveSession();
+      if (!session) {
+        onDelivery(false);
+        return;
+      }
+      writeLog(session, 'WARN', tag, args, onDelivery);
     },
     error: (...args: unknown[]) => {
       const session = getActiveSession();

@@ -24,15 +24,17 @@ import { randomUUID } from 'node:crypto';
 import express from 'express';
 import request from 'supertest';
 import { afterAll, describe, expect, it, vi } from 'vitest';
+import type { ChatRecord } from '@qwen-code/qwen-code-core';
 import {
   GitWorktreeService,
-  SessionService,
   WorktreeDirtyCarryConflictError,
   createWorktreeSessionMarkerExclusive,
+} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
   readWorktreeSessionStrict,
   writeWorktreeSession,
-  type ChatRecord,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import {
   BridgeTimeoutError,
   SessionNotFoundError,
@@ -45,6 +47,7 @@ import {
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
 import { registerSessionRoutes } from './session.js';
+import type { DaemonLogger } from '../daemon-logger.js';
 
 // Canonicalize: macOS's default TMPDIR is a /var -> /private/var symlink,
 // and the routes realpath their targets while plain fixture paths would
@@ -123,6 +126,7 @@ function makeFixture(
   const cdCalls: Array<{ sessionId: string; path: string }> = [];
   const setWorktreeCalls: unknown[][] = [];
   const clearWorktreeCalls: string[] = [];
+  const baseCommitCalls: unknown[][] = [];
   const resetPendingCalls: Array<[string, string]> = [];
   const gateOrder: string[] = [];
   // Model the bridge's admission fence: the handoff routes arm it and then
@@ -230,6 +234,9 @@ function makeFixture(
       const s = workspaceSessions.find((x) => x.sessionId === id);
       if (s) s.worktree = undefined;
     },
+    setSessionBaseCommit: (...args: unknown[]) => {
+      baseCommitCalls.push(args);
+    },
     setSessionResetPending: (id: string) => {
       resetPendingCalls.push(['set', id]);
       gateOrder.push(`arm:${id}`);
@@ -250,15 +257,26 @@ function makeFixture(
     sessionRuntimeBaseDir: runtimeBaseDir,
     primary: true,
     trusted: true,
+    env: {
+      mode: 'parent-process',
+      overlayKeys: [],
+      effectiveEnv: process.env,
+    },
     bridge,
-  } as WorkspaceRuntime;
+  } as unknown as WorkspaceRuntime;
   const app = express();
   app.use(express.json());
   const registry = createWorkspaceRegistry([runtime]);
+  const warnings: Array<{ message: string; ctx?: unknown }> = [];
   registerSessionRoutes(app, {
     boundWorkspace: workspaceDir,
     bridge,
     workspaceRegistry: registry,
+    daemonLog: {
+      warn: (message: string, ctx?: unknown) => {
+        warnings.push({ message, ctx });
+      },
+    } as unknown as DaemonLogger,
     archiveCoordinator: {
       runSharedMany: async (_ids: string[], fn: () => Promise<unknown>) =>
         await fn(),
@@ -289,9 +307,11 @@ function makeFixture(
     sessionService,
     sessionId,
     app,
+    warnings,
     cdCalls,
     setWorktreeCalls,
     clearWorktreeCalls,
+    baseCommitCalls,
     resetPendingCalls,
     gateOrder,
     summaries,
@@ -410,9 +430,16 @@ describe('POST /session/:id/worktree-handoff', () => {
     expect(res.status).toBe(200);
     expect(res.body.worktree.branch).toBe('');
     expect(res.body.currentCwd).toBe(res.body.worktree.path);
+    // The live worktree meta carries the start commit + base branch so the
+    // commit fallback keeps a boundary in the handoff-to-restart window (R5-1).
+    expect(res.body.worktree.baseCommit).toMatch(/^[0-9a-f]{40}$/);
+    expect(res.body.worktree.baseBranch).toBeTruthy();
     expect(fixture.cdCalls).toHaveLength(1);
     expect(fixture.cdCalls[0].path).toBe(res.body.worktree.path);
     expect(fixture.setWorktreeCalls).toHaveLength(1);
+    expect(
+      (fixture.setWorktreeCalls[0][1] as { baseCommit?: string }).baseCommit,
+    ).toBe(res.body.worktree.baseCommit);
     expect(
       await import('node:fs/promises').then((fs) =>
         fs.readFile(path.join(res.body.worktree.path, 'README.md'), 'utf8'),
@@ -471,6 +498,11 @@ describe('POST /session/:id/worktree-handoff', () => {
       ),
     ).toBe('dirty\n');
     expect(fixture.clearWorktreeCalls).toEqual([fixture.sessionId]);
+    // The worktree base is promoted into the plain start commit so the commit
+    // fallback keeps a boundary after the worktree meta is removed (R5-1).
+    expect(fixture.baseCommitCalls).toHaveLength(1);
+    expect(fixture.baseCommitCalls[0][0]).toBe(fixture.sessionId);
+    expect(fixture.baseCommitCalls[0][1]).toMatch(/^[0-9a-f]{40}$/);
     const sidecar = await fixture.readSidecar();
     expect(sidecar.state).toBe('missing');
   });
@@ -2015,6 +2047,10 @@ describe('POST /session/:id/worktree-handoff', () => {
     const rootHead = git(fixture.workspaceDir, 'rev-parse', 'HEAD');
     expect(git(siblingPath, 'rev-parse', 'HEAD')).not.toBe(rootHead);
     fixture.setEffectiveCwd(siblingPath);
+    writeFileSync(
+      path.join(siblingPath, 'session-carry.txt'),
+      'sibling-carry\n',
+    );
 
     const res = await request(fixture.app)
       .post(`/session/${fixture.sessionId}/worktree-handoff`)
@@ -2030,6 +2066,20 @@ describe('POST /session/:id/worktree-handoff', () => {
       // to=worktree bases the worktree at the workspace HEAD, so the
       // creation base equals the gate base here.
       expect(sidecar.session.worktreeBase).toBe(rootHead);
+      expect(sidecar.session.carriedFrom).toBe(realpathSync(siblingPath));
+      expect(sidecar.session.carriedEntries).toEqual([
+        {
+          path: 'session-carry.txt',
+          hash: git(
+            siblingPath,
+            'hash-object',
+            '--no-filters',
+            '--',
+            'session-carry.txt',
+          ),
+          executable: expect.any(Boolean),
+        },
+      ]);
     }
 
     // The return leg must succeed, not 409 local_head_moved.
@@ -2038,6 +2088,12 @@ describe('POST /session/:id/worktree-handoff', () => {
       .send({ to: 'local' });
     expect(back.status).toBe(200);
     expect(back.body.worktree).toBeNull();
+    expect(
+      readFileSync(
+        path.join(fixture.workspaceDir, 'session-carry.txt'),
+        'utf8',
+      ),
+    ).toBe('sibling-carry\n');
   });
 
   it('keeps the sidecar naming the auto branch when detach fails mid-promotion', async () => {
@@ -2184,6 +2240,63 @@ describe('POST /session/:id/worktree-handoff', () => {
     }
   });
 
+  it.each([
+    {
+      label: 'reports { success: false }',
+      rejects: false,
+      expectedError: 'Failed to remove worktree: index.lock held',
+    },
+    { label: 'rejects', rejects: true, expectedError: 'index.lock held' },
+  ])(
+    'names the checkout when handoff rollback removal $label',
+    async ({ rejects, expectedError }) => {
+      const fixture = makeFixture();
+      fixture.writeTranscript();
+      // A definitive cd rejection (not a timeout) is the only shape the
+      // handoff rolls back: the fresh checkout is removed and the session
+      // stays local.
+      fixture.setCdReject(true);
+      const removeSpy = vi
+        .spyOn(GitWorktreeService.prototype, 'removeUserWorktree')
+        .mockImplementation(async () => {
+          if (rejects) throw new Error('index.lock held');
+          return {
+            success: false,
+            error: 'Failed to remove worktree: index.lock held',
+          };
+        });
+
+      try {
+        const res = await request(fixture.app)
+          .post(`/session/${fixture.sessionId}/worktree-handoff`)
+          .send({ to: 'worktree' });
+        expect(res.status).toBeGreaterThanOrEqual(400);
+        expect(removeSpy).toHaveBeenCalled();
+        const warning = fixture.warnings.find(
+          (w) =>
+            w.message === 'worktree removal failed during handoff rollback',
+        );
+        expect(warning).toBeDefined();
+        expect(warning!.ctx).toEqual(
+          expect.objectContaining({
+            sessionId: fixture.sessionId,
+            branch: '',
+            error: expectedError,
+          }),
+        );
+        // The handoff mints its own slug, so pin the naming invariant rather
+        // than a literal: the logged path must be the checkout the slug names.
+        const ctx = warning!.ctx as { slug: string; path: string };
+        expect(ctx.slug).toBeTruthy();
+        expect(ctx.path).toBe(
+          path.join(fixture.workspaceDir, '.qwen', 'worktrees', ctx.slug),
+        );
+      } finally {
+        removeSpy.mockRestore();
+      }
+    },
+  );
+
   it('hands back a branch-route sidecar whose base names the repo top', async () => {
     const fixture = makeFixture();
     fixture.writeTranscript();
@@ -2251,6 +2364,38 @@ describe('POST /session/:id/worktree-handoff', () => {
     expect(
       existsSync(path.join(res.body.worktree.path, `bulk-0000-${filler}.txt`)),
     ).toBe(true);
+  });
+
+  it('persists carriedEntries in the sidecar after a carry handoff (R2-2)', async () => {
+    const fixture = makeFixture();
+    fixture.writeTranscript();
+    writeFileSync(
+      path.join(fixture.workspaceDir, 'README.md'),
+      'dirty-tracked\n',
+    );
+    git(fixture.workspaceDir, 'add', 'README.md');
+    writeFileSync(path.join(fixture.workspaceDir, 'note.txt'), 'untracked\n');
+
+    const res = await request(fixture.app)
+      .post(`/session/${fixture.sessionId}/worktree-handoff`)
+      .send({ to: 'worktree' });
+
+    expect(res.status).toBe(200);
+    // The R9-6 exemption depends on this persistence: removing the writer
+    // would leave the sidecar without the overlay and strand the checkout.
+    const sidecar = await fixture.readSidecar();
+    expect(sidecar.state).toBe('valid');
+    if (sidecar.state === 'valid') {
+      expect(sidecar.session.carriedFrom).toBe(fixture.workspaceDir);
+      const entries = sidecar.session.carriedEntries ?? [];
+      const paths = entries.map((e) => e.path);
+      expect(paths).toContain('README.md');
+      expect(paths).toContain('note.txt');
+      for (const e of entries) {
+        expect(typeof e.executable).toBe('boolean');
+        expect(e.hash === null || typeof e.hash === 'string').toBe(true);
+      }
+    }
   });
 
   it('refuses a conflicting snapshot with handoff_snapshot_conflict and restores the local checkout', async () => {

@@ -1,7 +1,9 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 
 import javax.sql.DataSource;
 
@@ -13,13 +15,14 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
+@Execution(ExecutionMode.SAME_THREAD)
 class WakeRecoveryMySqlIT extends WakeRecoveryStoreTest {
-    private IsolatedManagedSchemaMySqlTestDatabase database;
+    @RegisterExtension
+    static final ManagedSchemaMySqlDatabase database = new ManagedSchemaMySqlDatabase();
 
     @Override
     protected DataSource dataSource() {
-        database = new IsolatedManagedSchemaMySqlTestDatabase();
-        return database.source();
+        return database.initializedSource();
     }
 
     @Test
@@ -52,13 +55,6 @@ class WakeRecoveryMySqlIT extends WakeRecoveryStoreTest {
             }
         } finally {
             worker.shutdownNow();
-        }
-    }
-
-    @AfterEach
-    void removeDatabase() {
-        if (database != null) {
-            database.close();
         }
     }
 }

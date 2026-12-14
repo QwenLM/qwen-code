@@ -6,7 +6,7 @@ import {
   ChevronDownIcon,
   CircleCheckIcon,
 } from 'lucide-react';
-import { useBrowserNotificationSettings } from '../../browser-turn-notifications';
+import { useBrowserNotificationSettings } from '../../browser-notification-settings-context';
 import { useI18n } from '../../i18n';
 import { getShadowAwareActiveElement } from '../../utils/dom';
 import { Button } from '../ui/button';
@@ -73,7 +73,7 @@ export function BrowserNotificationControl() {
 
   return (
     <span
-      className="ml-auto inline-flex shrink-0"
+      className="ms-auto inline-flex shrink-0"
       data-web-shell-notification-open={open || undefined}
     >
       <Popover

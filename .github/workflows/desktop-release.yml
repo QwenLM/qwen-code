@@ -26,6 +26,10 @@ on:
         required: true
         default: true
         type: 'boolean'
+      verify_only:
+        description: 'Sign and verify on main without publishing. Requires dry_run=false, draft=true, prerelease=true and a prerelease version.'
+        default: false
+        type: 'boolean'
       draft:
         description: 'Create a draft GitHub release.'
         required: true
@@ -71,7 +75,9 @@ permissions:
   contents: 'read'
 
 concurrency:
-  group: "desktop-release-${{ inputs.dry_run && inputs.version || 'publish' }}"
+  # Draft and clobber dispatches both write `desktop-v<version>`, so every
+  # release-writing run shares one group; only verification is isolated.
+  group: "desktop-release-${{ inputs.verify_only && 'verify' || inputs.dry_run && format('dry-{0}', inputs.version) || 'publish' }}"
   cancel-in-progress: false
 
 env:
@@ -98,9 +104,21 @@ jobs:
     outputs:
       already_published: '${{ steps.published.outputs.already_published }}'
       qwen_code_sha: '${{ steps.source.outputs.sha }}'
+      rpm_public_key: '${{ steps.rpm_key.outputs.public_key }}'
       tag: '${{ steps.version.outputs.tag }}'
       version: '${{ steps.version.outputs.version }}'
     steps:
+      - name: 'Restrict signed verification to a manual main build'
+        if: 'inputs.verify_only'
+        shell: 'bash'
+        env:
+          ALLOWED: "${{ github.event_name == 'workflow_dispatch' && github.repository == 'QwenLM/qwen-code' && github.ref == 'refs/heads/main' && inputs.qwen_code_ref == 'main' && !inputs.dry_run && inputs.draft && inputs.prerelease && !inputs.clobber && !inputs.electron_bridge }}"
+        run: |
+          if [ "$ALLOWED" != 'true' ] || [ "$GITHUB_REF" != 'refs/heads/main' ]; then
+            echo '::error::Signed verification requires a manual main build with dry_run=false, draft=true, prerelease=true, clobber=false and electron_bridge=false.'
+            exit 1
+          fi
+
       - name: 'Recreate runner Git metadata'
         if: "${{ runner.environment == 'self-hosted' }}"
         run: |-
@@ -109,6 +127,7 @@ jobs:
       - uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
         with:
           fetch-depth: 0
+          filter: 'blob:none'
 
       - name: 'Resolve version'
         id: 'version'
@@ -119,9 +138,14 @@ jobs:
           IS_DRAFT: '${{ inputs.draft }}'
           IS_DRY_RUN: '${{ inputs.dry_run }}'
           IS_PRERELEASE: '${{ inputs.prerelease }}'
+          VERIFY_ONLY: '${{ inputs.verify_only }}'
         run: |
           set -euo pipefail
           version="${INPUT_VERSION#v}"
+          if [[ "$version" == *-verify.* && "$VERIFY_ONLY" != 'true' && "$IS_DRY_RUN" != 'true' && "$GITHUB_EVENT_NAME" == 'workflow_dispatch' ]]; then
+            echo '::error::Use verify_only for a verification version.'
+            exit 1
+          fi
           if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
             echo "::error::Desktop version must be valid SemVer: $INPUT_VERSION"
             exit 1
@@ -210,8 +234,12 @@ jobs:
         env:
           INPUT_REF: '${{ github.event.release.tag_name || inputs.qwen_code_ref }}'
           IS_DRY_RUN: '${{ inputs.dry_run }}'
+          VERIFY_ONLY: '${{ inputs.verify_only }}'
         run: |
           set -euo pipefail
+          if [ "$VERIFY_ONLY" = 'true' ]; then
+            INPUT_REF="$GITHUB_SHA"
+          fi
           git fetch origin "$INPUT_REF"
           sha="$(git rev-parse FETCH_HEAD)"
           if [ "$IS_DRY_RUN" != 'true' ]; then
@@ -238,6 +266,16 @@ jobs:
             fi
           fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: 'Read the RPM public key from the release workflow revision'
+        id: 'rpm_key'
+        if: "github.repository == 'QwenLM/qwen-code' && (github.event_name == 'release' || inputs.dry_run == false)"
+        shell: 'bash'
+        run: |
+          set -euo pipefail
+          key="$(base64 -w 0 packages/desktop/RPM-GPG-KEY-Qwen-Code)"
+          test -n "$key"
+          echo "public_key=$key" >> "$GITHUB_OUTPUT"
 
   desktop_shell:
     name: 'Desktop Shell (${{ matrix.os }})'
@@ -290,6 +328,7 @@ jobs:
       - uses: 'Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae' # v2
         if: "${{ steps.filter.outputs.changed == 'true' }}"
         with:
+          save-if: '${{ !inputs.verify_only }}'
           workspaces: 'packages/desktop/src-tauri -> target'
 
       - name: 'Compile and test the desktop crate'
@@ -312,6 +351,9 @@ jobs:
     # before the build. publish joins on both, so nothing is released
     # unchecked.
     runs-on: '${{ matrix.os }}'
+    environment:
+      name: "${{ matrix.rpm == 'true' && needs.prepare.outputs.rpm_public_key != '' && 'production-release' || '' }}"
+      deployment: false
     container: ${{ matrix.container || null }} # yamllint disable-line rule:quoted-strings
     timeout-minutes: 120
     strategy:
@@ -398,7 +440,7 @@ jobs:
           # legacy 4.0 API, and Tauri needs libwebkit2gtk-4.1.so.0.
           - name: 'Linux x64 (rpm, RHEL 10)'
             os: 'ubuntu-22.04'
-            container: 'quay.io/centos/centos@sha256:5eaff839eea6ca355f8122044dcfaefbac5ac991940f223b668dcf80478e3166'
+            container: 'quay.io/centos/centos@sha256:fa5985a9820c44fa81a329a8c0d5fbe2dcc38b82ae9baeb38e7eeaaee68b14fe'
             artifact_suffix: 'linux-x64-rpm-rhel10'
             glibc_floor: '2.39'
             rpm: 'true'
@@ -444,7 +486,8 @@ jobs:
       - uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
         with:
           node-version: '${{ env.NODE_VERSION }}'
-          cache: 'npm'
+          cache: "${{ !inputs.verify_only && 'npm' || '' }}"
+          package-manager-cache: false
           cache-dependency-path: 'packages/desktop/package-lock.json'
 
       - name: 'Configure bundled Node.js cache'
@@ -467,6 +510,7 @@ jobs:
 
       - uses: 'Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae' # v2
         with:
+          save-if: '${{ !inputs.verify_only }}'
           workspaces: 'packages/desktop/src-tauri -> target'
           key: '${{ matrix.artifact_suffix }}'
 
@@ -581,9 +625,10 @@ jobs:
           security unlock-keychain -p "$keychain_password" "$keychain"
           security import "$certificate" -P "$certificate_password" -A -t cert -f pkcs12 -k "$keychain"
           security list-keychains -d user -s "$keychain" login.keychain-db
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
           identity="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application:.*\)"/\1/p' | head -n 1)"
           if [ -z "$identity" ]; then echo '::error::Developer ID Application identity was not found.'; exit 1; fi
+          echo "::add-mask::$identity"
           echo "APPLE_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
 
       - name: 'Configure macOS notarization'
@@ -648,6 +693,7 @@ jobs:
             [IO.File]::WriteAllBytes($path, [Convert]::FromBase64String($pfx))
             $password = ConvertTo-SecureString $pfxPassword -AsPlainText -Force
             $certificate = Import-PfxCertificate -FilePath $path -CertStoreLocation Cert:\CurrentUser\My -Password $password
+            Write-Output "::add-mask::$($certificate.Thumbprint)"
             $windowsConfig = @{ bundle = @{ windows = @{ certificateThumbprint = $certificate.Thumbprint } } } | ConvertTo-Json -Compress -Depth 3
             "WINDOWS_CONFIG=$windowsConfig" | Out-File -FilePath $env:GITHUB_ENV -Append
           } else {
@@ -659,7 +705,7 @@ jobs:
         run: 'npm run build:runtime'
 
       - uses: 'actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830' # v4
-        if: "${{ steps.node-cache.outputs.cache-hit != 'true' }}"
+        if: "${{ !inputs.verify_only && steps.node-cache.outputs.cache-hit != 'true' }}"
         with:
           path: '${{ steps.node-cache-path.outputs.path }}'
           key: 'desktop-node-v2-${{ matrix.artifact_suffix }}-${{ env.NODE_VERSION }}-${{ inputs.dry_run }}'
@@ -734,13 +780,25 @@ jobs:
         working-directory: 'packages/desktop'
         run: 'npm run smoke:runtime'
 
+      # Keep the signing keys out of Cargo and dependency build scripts.
+      - name: 'Compile the RPM application without signing credentials'
+        if: "matrix.rpm == 'true' && (github.event_name == 'release' || inputs.dry_run == false)"
+        working-directory: 'packages/desktop'
+        shell: 'bash'
+        run: |
+          ./node_modules/.bin/tauri build --ci --no-bundle --no-sign \
+            --target '${{ matrix.rust_target }}' --config '${{ matrix.tauri_config }}'
+
       - name: 'Build desktop installers'
+        id: 'installers'
         working-directory: 'packages/desktop'
         shell: 'bash'
         env:
           DRY_RUN: "${{ github.event_name == 'release' && 'false' || inputs.dry_run }}"
-          TAURI_SIGNING_PRIVATE_KEY: '${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}'
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: '${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}'
+          TAURI_SIGNING_RPM_KEY: "${{ matrix.rpm == 'true' && needs.prepare.outputs.rpm_public_key != '' && secrets.TAURI_SIGNING_RPM_KEY || '' }}"
+          TAURI_SIGNING_RPM_KEY_PASSPHRASE: "${{ matrix.rpm == 'true' && needs.prepare.outputs.rpm_public_key != '' && secrets.TAURI_SIGNING_RPM_KEY_PASSPHRASE || '' }}"
+          TAURI_SIGNING_PRIVATE_KEY: "${{ (github.event_name == 'release' || inputs.dry_run == false) && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}"
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: "${{ (github.event_name == 'release' || inputs.dry_run == false) && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}"
           WINDOWS_CONFIG: '${{ env.WINDOWS_CONFIG }}'
         run: |
           set -euo pipefail
@@ -750,6 +808,15 @@ jobs:
             export QWEN_DESKTOP_PATCHELF PATCHELF
           fi
           args=( ${{ matrix.tauri_args }} )
+          if [ '${{ matrix.rpm }}' != 'true' ] || [ "$DRY_RUN" = 'true' ] || [ "$GITHUB_REPOSITORY" != 'QwenLM/qwen-code' ]; then
+            # Tauri treats even an empty RPM key as a request to sign.
+            unset TAURI_SIGNING_RPM_KEY TAURI_SIGNING_RPM_KEY_PASSPHRASE
+          elif [ -z "$TAURI_SIGNING_RPM_KEY" ] || [ -z "$TAURI_SIGNING_RPM_KEY_PASSPHRASE" ]; then
+            echo '::error::RPM signing requires both the private key and its passphrase.'
+            exit 1
+          else
+            echo 'rpm_signing=true' >> "$GITHUB_OUTPUT"
+          fi
           if [ "$DRY_RUN" = 'true' ]; then
             args+=(--no-sign)
           elif [ "$RUNNER_OS" = 'Windows' ] && [ -n "$WINDOWS_CONFIG" ]; then
@@ -761,16 +828,30 @@ jobs:
           if [ -n '${{ matrix.tauri_config }}' ]; then
             args+=(--config '${{ matrix.tauri_config }}')
           fi
-          npm run tauri -- build "${args[@]}"
+          if [ "$RUNNER_OS" = 'Linux' ] && [ '${{ matrix.rpm }}' = 'false' ]; then
+            bash scripts/run-appimage-build.sh npm run tauri -- build "${args[@]}"
+          elif [ '${{ matrix.rpm }}' = 'true' ] && [ "$DRY_RUN" != 'true' ]; then
+            ./node_modules/.bin/tauri bundle --ci "${args[@]}"
+          else
+            npm run tauri -- build "${args[@]}"
+          fi
 
       - name: 'Verify Linux installer runtimes'
         if: "runner.os == 'Linux'"
         working-directory: 'packages/desktop'
         shell: 'bash'
+        env:
+          RPM_PUBLIC_KEY: '${{ needs.prepare.outputs.rpm_public_key }}'
         run: |
           set -euo pipefail
           args=(src-tauri/target/${{ matrix.rust_target }}/release/bundle)
           if [ '${{ matrix.rpm }}' = 'true' ]; then
+            if [ '${{ steps.installers.outputs.rpm_signing }}' = 'true' ]; then
+              printf '%s' "$RPM_PUBLIC_KEY" | base64 --decode > "$RUNNER_TEMP/RPM-GPG-KEY-Qwen-Code"
+              keydb="$(mktemp -d)"
+              rpmkeys --dbpath "$keydb" --import "$RUNNER_TEMP/RPM-GPG-KEY-Qwen-Code"
+              rpmkeys --dbpath "$keydb" --define "_pkgverify_level all" --checksig "${args[0]}"/rpm/*.rpm
+            fi
             args+=(--require rpm --expect-glibc '${{ matrix.glibc_floor }}')
           fi
           npm run smoke:linux-installers -- "${args[@]}"
@@ -784,9 +865,21 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$app"
           spctl --assess --type execute --verbose=2 "$app"
           entitlements="$(mktemp)"
-          trap 'rm -f "$entitlements"' EXIT
+          node_entitlements="$(mktemp)"
+          trap 'rm -f "$entitlements" "$node_entitlements"' EXIT
           codesign -d --entitlements - --xml "$app" > "$entitlements" 2>/dev/null
           test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.device.audio-input' "$entitlements")" = true
+          bundled_node="$app/Contents/Resources/runtime/qwen-code/node/bin/node"
+          test -f "$bundled_node"
+          codesign --verify --strict --verbose=2 "$bundled_node"
+          codesign -d --entitlements - --xml "$bundled_node" > "$node_entitlements" 2>/dev/null
+          test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.cs.allow-jit' "$node_entitlements")" = true
+          test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.cs.allow-unsigned-executable-memory' "$node_entitlements")" = true
+
+      - name: 'Notarize, staple, and verify macOS DMG'
+        if: "runner.os == 'macOS' && (github.event_name == 'release' || inputs.dry_run == false)"
+        shell: 'bash'
+        run: 'bash .github/scripts/notarize-macos-dmg.sh "packages/desktop/src-tauri/target/${{ matrix.rust_target }}/release/bundle/dmg"'
 
       - name: 'Verify Windows signature'
         if: "runner.os == 'Windows' && (github.event_name == 'release' || inputs.dry_run == false)"
@@ -919,6 +1012,7 @@ jobs:
               esac
             elif [ "$RUNNER_OS" = 'Linux' ]; then
               case "$name" in
+                *.rpm.sig) name="${name%.rpm.sig}-${{ matrix.artifact_suffix }}.rpm.sig" ;;
                 *.rpm) name="${name%.rpm}-${{ matrix.artifact_suffix }}.rpm" ;;
                 *.AppImage|*.AppImage.sig|*.deb|*.deb.sig) ;;
                 *) continue ;;
@@ -931,8 +1025,32 @@ jobs:
             echo '::error::No desktop artifacts were produced.'
             exit 1
           fi
+          if [ '${{ steps.installers.outputs.rpm_signing }}' = 'true' ]; then
+            cp "$RUNNER_TEMP/RPM-GPG-KEY-Qwen-Code" "$destination/"
+          fi
 
-      - if: "${{ github.repository == 'QwenLM/qwen-code' }}"
+      - name: 'Verify the signed RPM without uploading it'
+        if: "inputs.verify_only && matrix.rpm == 'true'"
+        uses: './.github/actions/verify-desktop-rpm'
+        with:
+          target: '${{ matrix.artifact_suffix }}'
+
+      - name: 'Verify updater signatures against the final packages'
+        if: 'inputs.verify_only'
+        shell: 'bash'
+        run: |
+          node .github/scripts/verify-desktop-updater.mjs "$RUNNER_TEMP/desktop-artifacts" "$RUNNER_TEMP/verified-updates"
+
+      - name: 'Share only filenames and verified signature digests'
+        if: 'inputs.verify_only'
+        uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
+        with:
+          name: 'verified-updates-${{ matrix.artifact_suffix }}'
+          path: '${{ runner.temp }}/verified-updates/*'
+          if-no-files-found: 'error'
+          retention-days: 1
+
+      - if: "${{ !inputs.verify_only && github.repository == 'QwenLM/qwen-code' }}"
         uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
         with:
           name: 'desktop-${{ matrix.artifact_suffix }}'
@@ -946,13 +1064,91 @@ jobs:
           set -euo pipefail
           find "$RUNNER_TEMP/desktop-artifacts" -maxdepth 1 -type f -print
 
+  verify_manifest:
+    name: 'Check verified updater targets without publishing'
+    if: '${{ inputs.verify_only }}'
+    needs: ['prepare', 'desktop_shell', 'build']
+    runs-on: 'ubuntu-latest'
+    timeout-minutes: 5
+    steps:
+      - uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        with:
+          ref: '${{ needs.prepare.outputs.qwen_code_sha }}'
+          persist-credentials: false
+          sparse-checkout: '.github/scripts'
+      - uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
+        with:
+          pattern: 'verified-updates-*'
+          path: 'verified-updates'
+          merge-multiple: true
+      - name: 'Validate the updater manifest layout'
+        shell: 'bash'
+        env:
+          RELEASE_TAG: '${{ needs.prepare.outputs.tag }}'
+          RELEASE_VERSION: '${{ needs.prepare.outputs.version }}'
+        run: |
+          set -euo pipefail
+          node .github/scripts/create-desktop-update-manifest.mjs \
+            --assets verified-updates --repository "$GITHUB_REPOSITORY" \
+            --tag "$RELEASE_TAG" --version "$RELEASE_VERSION" \
+            --output "$RUNNER_TEMP/verification.json"
+          jq -e --arg version "$RELEASE_VERSION" '
+            .version == $version and (.platforms | length == 9) and
+            all(.platforms[]; .signature | test("^[0-9a-f]{64}$"))
+          ' "$RUNNER_TEMP/verification.json" >/dev/null
+          echo 'Verified nine updater targets and both RPM installations. No release was published.' >> "$GITHUB_STEP_SUMMARY"
+
+  verify_rpm_install:
+    name: 'Verify RPM installation (${{ matrix.target }})'
+    if: "${{ !inputs.verify_only && github.repository == 'QwenLM/qwen-code' && needs.prepare.outputs.already_published != 'true' }}"
+    needs:
+      - 'prepare'
+      - 'build'
+    runs-on: 'ubuntu-latest'
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: 'Fedora 45'
+            artifact: 'desktop-linux-x64-rpm-fedora44'
+            image: 'docker.io/library/fedora@sha256:53d138f25f6738257c78553d51369b662efc0e0eb1cd1556a2fe0ad5a115be88'
+            root: 'fedora44'
+          - target: 'CentOS Stream 10'
+            artifact: 'desktop-linux-x64-rpm-rhel10'
+            image: 'quay.io/centos/centos@sha256:fa5985a9820c44fa81a329a8c0d5fbe2dcc38b82ae9baeb38e7eeaaee68b14fe'
+            root: 'rhel10'
+    steps:
+      - uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        with:
+          ref: '${{ github.workflow_sha }}'
+          persist-credentials: false
+          sparse-checkout: '.github/scripts'
+      - uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
+        with:
+          name: '${{ matrix.artifact }}'
+          path: 'rpm'
+
+      - name: 'Install the published RPM in a clean ${{ matrix.target }} container'
+        shell: 'bash'
+        env:
+          RPM_PUBLIC_KEY: '${{ needs.prepare.outputs.rpm_public_key }}'
+        run: |
+          set -euo pipefail
+          if [ -f rpm/RPM-GPG-KEY-Qwen-Code ]; then
+            printf '%s' "$RPM_PUBLIC_KEY" | base64 --decode | cmp - rpm/RPM-GPG-KEY-Qwen-Code
+          fi
+          docker run --rm -i --volume "$PWD/rpm:/rpms:ro" '${{ matrix.image }}' \
+            bash -s -- /rpms '${{ matrix.root }}' '${{ github.event_name == 'release' || inputs.dry_run == false }}' < .github/scripts/verify-desktop-rpm.sh
+
   publish:
     name: 'Publish GitHub release'
-    if: "${{ (github.event_name == 'release' || inputs.dry_run == false) && github.repository == 'QwenLM/qwen-code' && needs.prepare.outputs.already_published != 'true' }}"
+    if: "${{ !inputs.verify_only && (github.event_name == 'release' || inputs.dry_run == false) && github.repository == 'QwenLM/qwen-code' && needs.prepare.outputs.already_published != 'true' }}"
     needs:
       - 'prepare'
       - 'desktop_shell'
       - 'build'
+      - 'verify_rpm_install'
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.ECS_RELEASE_HOST_RUNNER_ENABLED == ''true'') && fromJSON(''["self-hosted", "linux", "ecs-qwen-release-host"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 20
     # The feed move below overwrites desktop-latest.json with --clobber, so it
@@ -962,7 +1158,31 @@ jobs:
     permissions:
       contents: 'write'
     steps:
-      - uses: '$/.github/actions/prepare-release-runner'
+      - name: 'Prepare isolated release runner'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        working-directory: '${{ runner.temp }}'
+        env:
+          GH_TOKEN: '${{ github.token }}'
+          WORKFLOW_SHA: '${{ github.workflow_sha }}'
+        shell: 'bash'
+        run: |-
+          set -euo pipefail
+          bootstrap=$(mktemp -d "${RUNNER_TEMP:?}/release-bootstrap.XXXXXX")
+          trap 'rm -rf -- "$bootstrap"' EXIT
+          export GH_CONFIG_DIR="$bootstrap/gh"
+          mkdir -p "$GH_CONFIG_DIR"
+          for script in prepare-release-runner.sh check-disk-floor.sh; do
+            for attempt in 1 2 3; do
+              if gh api "repos/${GITHUB_REPOSITORY}/contents/.github/scripts/${script}?ref=${WORKFLOW_SHA}" --jq .content | base64 --decode > "$bootstrap/$script" && [ -s "$bootstrap/$script" ]; then
+                break
+              fi
+              [ "$attempt" -lt 3 ] || exit 1
+              sleep 2
+            done
+          done
+          bash "$bootstrap/prepare-release-runner.sh"
+          node -e 'if (Number(process.versions.node.split(".")[0]) !== 22) throw new Error("Release hosts require Node 22")'
+          bash "$bootstrap/check-disk-floor.sh" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
 
       - uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
         with:
@@ -1130,7 +1350,7 @@ jobs:
 
   sync-oss:
     name: 'Mirror stable Desktop release to Aliyun OSS'
-    if: "${{ github.repository == 'QwenLM/qwen-code' && (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false && inputs.draft == false && inputs.prerelease == false)) && needs.prepare.outputs.already_published != 'true' }}"
+    if: "${{ !inputs.verify_only && github.repository == 'QwenLM/qwen-code' && (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false && inputs.draft == false && inputs.prerelease == false)) && needs.prepare.outputs.already_published != 'true' }}"
     needs:
       - 'prepare'
       - 'build'
@@ -1138,11 +1358,9 @@ jobs:
     permissions:
       actions: 'read'
       contents: 'read'
+      id-token: 'write'
     uses: './.github/workflows/sync-desktop-to-oss.yml'
     with:
       version: '${{ needs.prepare.outputs.version }}'
       source: 'artifact'
       follows_release: "${{ github.event_name == 'release' }}"
-    secrets:
-      ALIYUN_OSS_ACCESS_KEY_ID: '${{ secrets.ALIYUN_OSS_ACCESS_KEY_ID }}'
-      ALIYUN_OSS_ACCESS_KEY_SECRET: '${{ secrets.ALIYUN_OSS_ACCESS_KEY_SECRET }}'

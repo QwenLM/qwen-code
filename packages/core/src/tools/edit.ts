@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type {
@@ -25,8 +26,21 @@ import {
   captureRuntimeFileVersion,
   writeRuntimeFile,
 } from '../sandbox/runtime-file.js';
-import type { SandboxFileVersion } from '../sandbox/file-version.js';
-import { isAnyAutoMemPath, isTeamAutoMemPath } from '../memory/paths.js';
+import {
+  getSandboxFileVersion,
+  type SandboxFileVersion,
+} from '../sandbox/file-version.js';
+import {
+  getAutoMemoryRoot,
+  isAnyAutoMemPath,
+  isTeamAutoMemPath,
+  type ProjectMemoryOwner,
+} from '../memory/paths.js';
+import {
+  commitProjectMemoryWrite,
+  getProjectMemoryWriteRoot,
+  projectMemoryIndexWriteError,
+} from '../memory/project-write.js';
 import {
   checkTeamMemorySecrets,
   checkWorkspaceTeamMemorySecrets,
@@ -36,6 +50,7 @@ import {
   needsUtf8Bom,
   detectLineEnding,
   ensureCrlfLineEndings,
+  encodeTextFileContentAsync,
 } from '../services/fileSystemService.js';
 import type {
   TextFileObservation,
@@ -69,7 +84,6 @@ import type {
   ModifiableDeclarativeTool,
   ModifyContext,
 } from './modifiable-tool.js';
-import { CommitAttributionService } from '../services/commitAttribution.js';
 import { safeLiteralReplace } from '../utils/textUtils.js';
 import {
   applyReplacementPreservingLineEndings,
@@ -165,14 +179,10 @@ export interface EditToolParams {
 
 interface CalculatedEdit {
   sandboxFileVersion?: SandboxFileVersion | null;
+  projectMemoryRoot?: string;
+  owner?: ProjectMemoryOwner;
   currentContent: string | null;
-  /**
-   * Payload to write. For a new file it is `newContent`; for an existing file
-   * containing CRLF, the replacement is spliced into the original bytes so
-   * untouched line endings are preserved. Uniformly CRLF files still match the
-   * previous write path, with the helper's documented exception for a
-   * `newString` ending in a bare `\r`.
-   */
+  /** Write payload with the original line endings outside changed ranges. */
   contentForWrite: string;
   occurrences: number;
   error?: { display: string; raw: string; type: ToolErrorType };
@@ -242,15 +252,23 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
     original?: TextFileObservation,
     signal?: AbortSignal,
   ): Promise<CalculatedEdit> {
+    const owner = this.config.getProjectMemoryOwner?.();
+    const projectMemoryRoot =
+      this.config.getFileSystemService().textFileIo ||
+      this.config.getShellExecutionSandbox?.()
+        ? undefined
+        : getProjectMemoryWriteRoot(
+            getAutoMemoryRoot(this.config.getProjectRoot(), owner),
+            params.file_path,
+          );
+    const sandboxFileVersion = projectMemoryRoot
+      ? getSandboxFileVersion(params.file_path)
+      : captureRuntimeFileVersion(this.config, params.file_path);
     const observation =
       original ??
       (await this.config
         .getFileSystemService()
         .textFileIo?.inspect(params.file_path, signal));
-    const sandboxFileVersion = captureRuntimeFileVersion(
-      this.config,
-      params.file_path,
-    );
     const replaceAll = params.replace_all ?? false;
     let currentContent: string | null = null;
     let fileExists = observation
@@ -560,20 +578,18 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
 
     // Scan the full resulting content, not just new_string, so a secret split
     // across multiple edits (each fragment alone undetectable) is still caught.
-    // Only the bytes that reach disk need scanning: for an existing file that is
-    // `contentForWrite`, so a scan of both would run the same content through the
-    // detector twice. `newContent` is its LF-normalized view except where the
-    // splice absorbs a trailing bare `\r`, which is another reason to scan the
-    // written bytes rather than the preview. A brand-new file writes `newContent`
-    // directly, which is why it is the one named in the first position below.
+    // Keep the normalized scan, and also check the exact write payload if it
+    // differs. Normalization is useful for matching, not a trust boundary.
     if (!error) {
       const projectRoot = this.config.getProjectRoot();
-      const bytesToWrite = isNewFile ? newContent : contentForWrite;
-      const teamMemoryError = (
-        this.config.getFileSystemService().textFileIo
-          ? checkWorkspaceTeamMemorySecrets
-          : checkTeamMemorySecrets
-      )(params.file_path, bytesToWrite, projectRoot);
+      const checkSecrets = this.config.getFileSystemService().textFileIo
+        ? checkWorkspaceTeamMemorySecrets
+        : checkTeamMemorySecrets;
+      const teamMemoryError =
+        checkSecrets(params.file_path, newContent, projectRoot) ??
+        (newContent !== contentForWrite
+          ? checkSecrets(params.file_path, contentForWrite, projectRoot)
+          : null);
       if (teamMemoryError) {
         // If the secret is already in the on-disk file, this edit can't clear it
         // — tell the user to remove the committed secret, not just retry.
@@ -601,6 +617,8 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
       currentContent,
       contentForWrite,
       sandboxFileVersion,
+      projectMemoryRoot,
+      owner,
       occurrences,
       error,
       isNewFile,
@@ -639,7 +657,13 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
     if (isTeamAutoMemPath(filePath, projectRoot)) {
       return 'ask';
     }
-    if (isAnyAutoMemPath(filePath, projectRoot)) {
+    if (
+      isAnyAutoMemPath(
+        filePath,
+        projectRoot,
+        this.config.getProjectMemoryOwner?.(),
+      )
+    ) {
       return 'allow';
     }
     return 'ask';
@@ -875,7 +899,11 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
       // directories on the failure path — a real (if minor) FS
       // litter that the previous order created on every rejected
       // edit.
-      if (!mutation && !this.config.getShellExecutionSandbox?.()) {
+      if (
+        !mutation &&
+        !editData.projectMemoryRoot &&
+        !this.config.getShellExecutionSandbox?.()
+      ) {
         this.ensureParentDirectoriesExist(this.params.file_path);
       }
 
@@ -883,14 +911,28 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
       // For existing files, preserve the original encoding (BOM and charset)
       let committedStats: Stats | undefined;
       const write = async (params: Parameters<typeof writeRuntimeFile>[1]) => {
-        if (mutation) committedStats = await mutation.write(params);
-        else
+        if (mutation) {
+          committedStats = await mutation.write(params);
+        } else if (editData.projectMemoryRoot) {
+          await commitProjectMemoryWrite(
+            editData.projectMemoryRoot,
+            params.path,
+            editData.sandboxFileVersion,
+            await encodeTextFileContentAsync(
+              params.path,
+              params.content,
+              params._meta,
+            ),
+            editData.owner,
+          );
+        } else {
           await writeRuntimeFile(
             this.config,
             params,
             editData.sandboxFileVersion,
             signal,
           );
+        }
       };
       if (editData.isNewFile) {
         const userEncoding = this.config.getDefaultFileEncoding();
@@ -917,28 +959,22 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
           _meta: {
             bom: editData.bom,
             encoding: editData.encoding,
-            // No `lineEnding` here on purpose. `contentForWrite` already
-            // carries the file's own terminators, and `prepareTextFileContent`
-            // expands every `\n` when it is told the file is `crlf`. Passing
-            // that verdict back would undo the splice above. Direct local and
-            // sandbox writes honor these bytes except for Windows .bat/.cmd
-            // normalization. Daemon/SSH backends can still re-derive a
-            // whole-file ending outside this caller's control.
+            // The write payload already has the intended line endings.
           },
         });
       }
 
-      // The splice can absorb a trailing bare `\r` from the proposal. Use the
-      // written bytes in the same LF view as `currentContent` for consumers.
       const newContent = editData.contentForWrite.replace(/\r\n/g, '\n');
 
       // Track AI contribution for commit attribution
       if (!mutation && !this.params.modified_by_user) {
-        CommitAttributionService.getInstance().recordEdit(
-          this.params.file_path,
-          editData.currentContent,
-          newContent,
-        );
+        this.config
+          .getCommitAttributionService?.()
+          .recordEdit(
+            this.params.file_path,
+            editData.currentContent,
+            newContent,
+          );
       }
 
       // A recovered write preserves unread external bytes. Carry that state
@@ -1076,7 +1112,14 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
           );
         }
       }
+
       return {
+        ...codeModeFields(() => ({
+          created: editData.isNewFile,
+          ...(!editData.isNewFile && { replacements: editData.occurrences }),
+          ...(editData.recoveredFromStale && { recoveredFromStale: true }),
+          ...(this.params.modified_by_user && { modifiedByUser: true }),
+        })),
         llmContent: llmSuccessMessageParts.join(' '),
         returnDisplay: displayResult,
         ...(artifact ? { artifacts: [artifact] } : {}),
@@ -1124,20 +1167,17 @@ export class EditTool
   implements ModifiableDeclarativeTool<EditToolParams>
 {
   static readonly Name = ToolNames.EDIT;
+  override readonly codeModeResultSignature =
+    'created?: boolean; replacements?: number; recoveredFromStale?: boolean; modifiedByUser?: boolean';
   constructor(private readonly config: Config) {
     super(
       EditTool.Name,
       ToolDisplayNames.EDIT,
-      `Replaces text within a file. By default, replaces a single occurrence. Set \`replace_all\` to true when you intend to modify every instance of \`old_string\`. This tool requires providing significant context around the change to ensure precise targeting. Always use the ${ReadFileTool.Name} tool to examine the file's current content before attempting a text replacement.
+      `Replaces exact text in a file. Read the file's current contents with ${ReadFileTool.Name} before replacing text. Use an absolute path and pass literal old and new text, preserving whitespace and indentation.
 
-The user has the ability to modify the \`new_string\` content. If modified, this will be stated in the response.
+By default, include enough context for one exact match. No match is an error. Multiple matches are an error unless \`replace_all\` is true, which replaces every occurrence.
 
-Expectation for required parameters:
-1. \`file_path\` MUST be an absolute path; otherwise an error will be thrown.
-2. \`old_string\` MUST be the exact literal text to replace (including all whitespace, indentation, newlines, and surrounding code etc.).
-3. \`new_string\` MUST be the exact literal text to replace \`old_string\` with (also including all whitespace, indentation, newlines, and surrounding code etc.). Ensure the resulting code is correct and idiomatic.
-4. NEVER escape \`old_string\` or \`new_string\`, that would break the exact literal text requirement.
-**Important:** If ANY of the above are not satisfied, the tool will fail. CRITICAL for \`old_string\`: Must uniquely identify the single instance to change. Include enough context to uniquely identify the target, matching whitespace and indentation precisely. If this string matches multiple locations, or does not match exactly, the tool will fail.`,
+The user may modify \`new_string\`. The response reports any such change.`,
       Kind.Edit,
       {
         properties: {
@@ -1191,6 +1231,15 @@ Expectation for required parameters:
     if (!path.isAbsolute(params.file_path)) {
       return `File path must be absolute: ${params.file_path}`;
     }
+    const indexError = projectMemoryIndexWriteError(
+      getAutoMemoryRoot(
+        this.config.getProjectRoot(),
+        this.config.getProjectMemoryOwner?.(),
+      ),
+      params.file_path,
+      !this.config.getFileSystemService().textFileIo,
+    );
+    if (indexError) return indexError;
 
     const teamMemoryError = (
       this.config.getFileSystemService().textFileIo

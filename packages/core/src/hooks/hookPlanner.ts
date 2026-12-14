@@ -7,7 +7,7 @@
 import type { HookRegistry, HookRegistryEntry } from './hookRegistry.js';
 import path from 'node:path';
 import type { HookExecutionOwner } from './hook-execution-context.js';
-import type { HookExecutionPlan } from './types.js';
+import type { HookExecutionPlan, HookPhase } from './types.js';
 import { getHookKey, HookEventName } from './types.js';
 import { getAliasSetForTool } from '../tools/tool-utils.js';
 import { getToolNameAliases } from '../permissions/rule-parser.js';
@@ -156,7 +156,10 @@ export class HookPlanner {
     }
 
     // Deduplicate identical hooks
-    const deduplicatedEntries = this.deduplicateHooks(matchingEntries);
+    const deduplicatedEntries = this.deduplicateHooks(
+      matchingEntries,
+      context?.phase,
+    );
 
     // Extract hook configs
     const hookConfigs = deduplicatedEntries.map((entry) => entry.config);
@@ -207,12 +210,15 @@ export class HookPlanner {
   /**
    * Deduplicate identical hook configurations
    */
-  private deduplicateHooks(entries: HookRegistryEntry[]): HookRegistryEntry[] {
+  private deduplicateHooks(
+    entries: HookRegistryEntry[],
+    phase?: HookPhase,
+  ): HookRegistryEntry[] {
     const seen = new Set<string>();
     const deduplicated: HookRegistryEntry[] = [];
 
     for (const entry of entries) {
-      const key = getHookKey(entry.config);
+      const key = getHookKey(entry.config, entry.eventName, phase);
 
       if (!seen.has(key)) {
         seen.add(key);
@@ -228,6 +234,7 @@ export class HookPlanner {
  * Context information for hook event matching
  */
 export interface HookEventContext {
+  phase?: HookPhase;
   toolName?: string;
   /** Command name for UserPromptExpansion matcher filtering */
   commandName?: string;

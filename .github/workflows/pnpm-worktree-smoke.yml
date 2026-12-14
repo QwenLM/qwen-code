@@ -54,8 +54,10 @@ on:
 
 concurrency:
   # Post-merge runs must not cancel each other: a cancelled push run would
-  # silently erase the only post-merge witness of a regression.
-  group: '${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}'
+  # silently erase the only post-merge witness of a regression. Key pushes by
+  # commit SHA because GitHub keeps only one pending run per group and cancels
+  # an older queued run regardless of cancel-in-progress.
+  group: "${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}"
   cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 
 permissions:
@@ -64,7 +66,11 @@ permissions:
 jobs:
   install:
     name: 'Install (${{ matrix.os }})'
-    runs-on: '${{ matrix.os }}'
+    # Throughput policy, not a security boundary: pull_request runs the PR's
+    # own workflow file. Only the ubuntu-latest leg shifts onto the persistent
+    # ECS pool for trusted PRs, pushes and dispatches; macOS, Windows,
+    # untrusted forks, fork repositories and kill-switch runs keep matrix.os.
+    runs-on: '${{ (matrix.os == ''ubuntu-latest'' && github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event_name != ''pull_request'' || github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON(''["OWNER","MEMBER","COLLABORATOR"]''), github.event.pull_request.author_association))) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || matrix.os }}'
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -74,13 +80,55 @@ jobs:
           - 'macos-latest'
           - 'windows-latest'
     steps:
+      - name: 'Isolate runner HOME (self-hosted)'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        shell: 'bash'
+        run: |-
+          home="${RUNNER_TEMP}/qwen-pnpm-smoke-home-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          rm -rf -- "$home"
+          mkdir -p "$home" "${RUNNER_TOOL_CACHE}/qwen-ci-data"
+          printf 'HOME=%s\nUSERPROFILE=%s\n' "$home" "$home" >> "${GITHUB_ENV}"
+          printf 'XDG_DATA_HOME=%s\n' "${RUNNER_TOOL_CACHE}/qwen-ci-data" >> "${GITHUB_ENV}"
+          printf 'COREPACK_HOME=%s\n' "${home}/.cache/node/corepack" >> "${GITHUB_ENV}"
+
+      - name: 'Restore workspace ownership'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        shell: 'bash'
+        run: |-
+          set -uo pipefail
+          RUNNER_UID="$(id -u)"
+          RUNNER_GID="$(id -g)"
+          if [ "$RUNNER_UID" != "0" ]; then
+            chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace ownership; checkout may fail on leftover root-owned files"
+          fi
+          chmod -R u+rwX "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chmod -R u+rwX "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace write permissions; checkout may fail on leftover read-only files"
+          git config --global --get-all safe.directory 2>/dev/null | grep -qxF "$GITHUB_WORKSPACE" || git config --global --add safe.directory "$GITHUB_WORKSPACE" || echo "::warning::could not mark the workspace as a git safe.directory; git steps may fail on a mismatched-ownership checkout"
+
+      - name: 'Recreate runner Git metadata'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        shell: 'bash'
+        run: |-
+          rm -rf -- "$GITHUB_WORKSPACE/.git"
+
       - name: 'Checkout'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        with:
+          persist-credentials: false
 
       - name: 'Set up Node.js 22.x'
+        if: "${{ runner.environment == 'github-hosted' }}"
         uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
         with:
           node-version: '22.x'
+
+      - name: 'Use pre-installed Node.js (self-hosted)'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        uses: './.github/actions/self-hosted-node'
+
+      - name: 'Disk floor gate (self-hosted)'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        shell: 'bash'
+        run: 'bash .github/scripts/check-disk-floor.sh "${GITHUB_WORKSPACE}" "${RUNNER_TEMP:-/tmp}"'
 
       - name: 'Install frozen pnpm worktree dependencies'
         run: 'node scripts/setup-worktree.js'
@@ -100,3 +148,14 @@ jobs:
             echo "$status"
             exit 1
           fi
+
+      - name: 'Clean isolated HOME and Husky hook config (self-hosted)'
+        if: "${{ always() && runner.environment == 'self-hosted' }}"
+        shell: 'bash'
+        run: |-
+          if [ -d "$GITHUB_WORKSPACE/.git" ]; then
+            git -c core.hooksPath=/dev/null -C "$GITHUB_WORKSPACE" config --local --unset-all core.hooksPath 2>/dev/null || true
+          fi
+          rm -rf -- "$GITHUB_WORKSPACE/.husky/_"
+          h="${RUNNER_TEMP}/qwen-pnpm-smoke-home-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          { [ -f .github/scripts/ci/reap-isolated-home.sh ] && bash .github/scripts/ci/reap-isolated-home.sh "$h"; } || rm -rf -- "$h" || true

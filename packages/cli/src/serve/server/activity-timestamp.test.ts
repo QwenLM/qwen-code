@@ -5,7 +5,10 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { laterActivityTimestamp } from './activity-timestamp.js';
+import {
+  earlierCreationTimestamp,
+  laterActivityTimestamp,
+} from './activity-timestamp.js';
 
 describe('laterActivityTimestamp', () => {
   it('picks the later candidate from either side', () => {
@@ -60,5 +63,50 @@ describe('laterActivityTimestamp', () => {
       'live-garbage',
     );
     expect(laterActivityTimestamp(undefined, undefined)).toBeUndefined();
+  });
+});
+
+describe('earlierCreationTimestamp', () => {
+  it('keeps the registration anchor when the first transcript record is later', () => {
+    expect(
+      earlierCreationTimestamp(
+        '2026-05-17T12:00:01.000Z',
+        '2026-05-17T12:00:05.000Z',
+      ),
+    ).toBe('2026-05-17T12:00:01.000Z');
+    expect(
+      earlierCreationTimestamp(
+        '2026-05-17T12:00:09.000Z',
+        '2026-05-17T12:00:05.000Z',
+      ),
+    ).toBe('2026-05-17T12:00:05.000Z');
+    // Equal instants keep the live spelling, mirroring the activity rule.
+    expect(
+      earlierCreationTimestamp(
+        '2026-05-17T12:00:05.000Z',
+        '2026-05-17T12:00:05.000+00:00',
+      ),
+    ).toBe('2026-05-17T12:00:05.000Z');
+  });
+
+  it('never lets an absent or unparseable live value displace the stored anchor', () => {
+    expect(
+      earlierCreationTimestamp(undefined, '2026-05-17T12:00:05.000Z'),
+    ).toBe('2026-05-17T12:00:05.000Z');
+    expect(
+      earlierCreationTimestamp('not-a-timestamp', '2026-05-17T12:00:05.000Z'),
+    ).toBe('2026-05-17T12:00:05.000Z');
+    expect(
+      earlierCreationTimestamp('2026-05-17T12:00:01.000Z', 'not-a-timestamp'),
+    ).toBe('2026-05-17T12:00:01.000Z');
+  });
+
+  it('passes the stored value through unchanged when neither side parses', () => {
+    expect(earlierCreationTimestamp(undefined, 'not-a-timestamp')).toBe(
+      'not-a-timestamp',
+    );
+    expect(earlierCreationTimestamp('live-garbage', 'persisted-garbage')).toBe(
+      'persisted-garbage',
+    );
   });
 });

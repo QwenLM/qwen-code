@@ -16,8 +16,10 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
 import {
-  ensureAuthenticated,
+  ensureLocalAuth,
+  gh,
   ghWithInput,
+  isTransientGhError,
   setGhHost,
 } from '../review/lib/gh.js';
 import {
@@ -46,7 +48,8 @@ import {
   type AutofixPrState,
   type PendingPost,
 } from './state.js';
-import { assertNoFixInFlight, fixSnapshotPath } from './fix.js';
+import { assertNoFixInFlight, roundSnapshotPath } from './fix.js';
+import { appendActivity } from './activity.js';
 import { AutofixPrRefusal } from './refusal.js';
 
 /** GitHub refuses a comment body longer than this. */
@@ -56,8 +59,16 @@ const MAX_BODY_CHARS = 65_536;
 const MAX_NEEDS_HUMAN_CHARS = 300;
 
 export interface ReplyPlan {
-  /** Replies to review threads, by the thread's first comment. */
-  replies?: Array<{ replyTo: number; body: string; handled: string[] }>;
+  /** Replies to review threads, by the thread's first comment. Set
+   * `resolve: true` only when the round verified and pushed a fix for that
+   * thread; the helper resolves it fail-closed unless `--no-resolve` or
+   * `--no-post`. */
+  replies?: Array<{
+    replyTo: number;
+    body: string;
+    handled: string[];
+    resolve?: boolean;
+  }>;
   /** The round's PR comment: what the push addressed and how it was
    * verified, or — with nothing pushed — what blocks it and needs a person. */
   summary?: { body: string; handled?: string[] } | null;
@@ -70,6 +81,22 @@ export interface ReplyPlan {
   /** One line per item the round left for a person, for `status`. */
   needsHuman?: string[];
 }
+
+export type ResolveSkipReason =
+  | 'no_post'
+  | 'disabled'
+  | 'not_pushed'
+  | 'recheck_failed'
+  | 'pr_not_open'
+  | 'head_mismatch'
+  | 'thread_not_found'
+  | 'already_resolved'
+  | 'incomplete_history'
+  | 'not_replied'
+  | 'new_comment_in_thread'
+  | 'graphql_error'
+  | 'not_resolved'
+  | 'request_failed';
 
 export interface ReplyOutcome {
   posted: Array<{ kind: 'thread' | 'summary'; id: string; url: string }>;
@@ -85,6 +112,15 @@ export interface ReplyOutcome {
   /** Replies found already on the PR (a POST whose answer was lost) and
    * recorded instead of posted again. */
   adopted: number;
+  /** Review threads resolved on GitHub by this run (their GraphQL ids). */
+  resolvedThreads: string[];
+  /** Threads marked `resolve: true` that were left open (fail-closed). */
+  resolveSkipped: Array<{
+    replyTo: number;
+    reason: ResolveSkipReason;
+    /** Set when the failure was judged transient: a second pass may work. */
+    transient?: true;
+  }>;
 }
 
 function stringList(value: unknown, what: string): string[] {
@@ -136,10 +172,22 @@ export function parsePlan(raw: unknown): Required<ReplyPlan> {
   if (plan['replies'] !== undefined && !Array.isArray(plan['replies'])) {
     throw new TypeError('replies must be an array');
   }
+  const knownReplyKeys = new Set(['replyTo', 'body', 'handled', 'resolve']);
   const replies = ((plan['replies'] as unknown[] | undefined) ?? []).map(
     (entry, index) => {
+      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+        throw new TypeError(`replies[${index}] must be a JSON object`);
+      }
       const reply = entry as Record<string, unknown>;
-      const replyTo = reply?.['replyTo'];
+      const unknownReplyKeys = Object.keys(reply).filter(
+        (key) => !knownReplyKeys.has(key),
+      );
+      if (unknownReplyKeys.length > 0) {
+        throw new TypeError(
+          `unknown field(s) in replies[${index}]: ${unknownReplyKeys.join(', ')}`,
+        );
+      }
+      const replyTo = reply['replyTo'];
       if (!Number.isSafeInteger(replyTo) || (replyTo as number) < 1) {
         throw new TypeError(
           `replies[${index}].replyTo must be a positive integer (the thread's \`replyTo\` from snapshot)`,
@@ -151,10 +199,15 @@ export function parsePlan(raw: unknown): Required<ReplyPlan> {
           `replies[${index}].handled must name the thread comments the reply answers`,
         );
       }
+      const resolve = reply['resolve'];
+      if (resolve !== undefined && typeof resolve !== 'boolean') {
+        throw new TypeError(`replies[${index}].resolve must be a boolean`);
+      }
       return {
         replyTo: replyTo as number,
         body: bodyOf(reply['body'], `replies[${index}].body`),
         handled,
+        ...(resolve === true ? { resolve: true } : {}),
       };
     },
   );
@@ -223,29 +276,51 @@ function keyHead(key: string): string | null {
 }
 
 /**
- * The failure keys the round's prepared snapshot reported. The head can
- * move on from one while the round runs — a re-run, a run a review starts
- * — and the round's answer to it still stands: a key that names no run (a
- * workflow a review starts) is the one the next failure of that check on
- * the head carries.
+ * The round's prepared snapshot: its failure keys (the head can move on from
+ * one while the round runs — a re-run, a run a review starts — and the round's
+ * answer to it still stands) and the `headSha` the round started from (so
+ * thread resolution can prove this round actually pushed a new head after
+ * reading the thread).
  */
-function snapshotChecks(path: string): Set<string> {
+function roundSnapshot(path: string): {
+  checks: Set<string>;
+  headSha: string | null;
+  roundId: string | null;
+} {
   // A FIFO in its place would block, the lock held.
-  if (!isRegularFile(path)) return new Set();
+  if (!isRegularFile(path)) {
+    return { checks: new Set(), headSha: null, roundId: null };
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(path, 'utf8'));
   } catch {
-    return new Set();
+    return { checks: new Set(), headSha: null, roundId: null };
   }
-  const events = (parsed as { events?: unknown } | null)?.events;
-  if (!Array.isArray(events)) return new Set();
-  return new Set(
-    events.flatMap((event: unknown) => {
-      const { type, key } = (event ?? {}) as { type?: unknown; key?: unknown };
-      return type === 'ci_failed' && typeof key === 'string' ? [key] : [];
-    }),
-  );
+  const obj = parsed as {
+    events?: unknown;
+    headSha?: unknown;
+    roundId?: unknown;
+  } | null;
+  const headSha =
+    typeof obj?.headSha === 'string' && obj.headSha !== '' ? obj.headSha : null;
+  const roundId =
+    typeof obj?.roundId === 'string' && obj.roundId !== '' ? obj.roundId : null;
+  const events = obj?.events;
+  if (!Array.isArray(events)) return { checks: new Set(), headSha, roundId };
+  return {
+    headSha,
+    roundId,
+    checks: new Set(
+      events.flatMap((event: unknown) => {
+        const { type, key } = (event ?? {}) as {
+          type?: unknown;
+          key?: unknown;
+        };
+        return type === 'ci_failed' && typeof key === 'string' ? [key] : [];
+      }),
+    ),
+  };
 }
 
 /**
@@ -324,13 +399,398 @@ function postComment(path: string, body: string): { id: string; url: string } {
   return { id: response.node_id, url: response.html_url ?? '' };
 }
 
+const LIVE_THREAD_FIELDS = `
+      ... on PullRequestReviewThread {
+        id
+        isResolved
+        pullRequest {
+          number
+          state
+          headRefOid
+          author { login }
+          repository { nameWithOwner }
+        }
+        root: comments(first: 1) {
+          nodes { databaseId }
+        }
+        comments(last: 100) {
+          pageInfo { hasPreviousPage }
+          nodes {
+            id
+            databaseId
+            author { __typename login }
+            authorAssociation
+            body
+            url
+            state
+            replyTo { id }
+          }
+        }
+      }
+`;
+
+const RECHECK_REVIEW_THREAD_QUERY = `
+  query($id: ID!) {
+    node(id: $id) {
+      ${LIVE_THREAD_FIELDS}
+    }
+  }
+`;
+
+const RECHECK_REVIEW_THREADS_QUERY = `
+  query($ids: [ID!]!) {
+    nodes(ids: $ids) {
+      ${LIVE_THREAD_FIELDS}
+    }
+  }
+`;
+
+/** Max thread IDs per GraphQL `nodes(ids: [...])` batch (safely under GitHub's
+ * 100-node limit and keeps query cost bounded). */
+export const MAX_RECHECK_BATCH_SIZE = 50;
+
+interface LiveThreadSnapshot {
+  id: string;
+  isResolved: boolean;
+  pullRequest: {
+    number: number;
+    state: string;
+    headRefOid: string;
+    author: { login: string } | null;
+    repository?: { nameWithOwner?: string } | null;
+  };
+  root: { nodes: Array<{ databaseId: number }> };
+  comments: {
+    pageInfo: { hasPreviousPage: boolean };
+    nodes: CommentNode[];
+  };
+}
+
+type LiveThreadResult =
+  | { ok: true; thread: LiveThreadSnapshot | null }
+  | { ok: false };
+
+function toValidLiveThread(
+  node: LiveThreadSnapshot | null | undefined,
+): LiveThreadSnapshot | null {
+  if (!node || typeof node.id !== 'string' || !node.pullRequest) {
+    return null;
+  }
+  return node;
+}
+
+function fetchLiveThread(threadId: string): LiveThreadResult {
+  try {
+    const response = JSON.parse(
+      gh(
+        'api',
+        'graphql',
+        '-f',
+        `query=${RECHECK_REVIEW_THREAD_QUERY}`,
+        '-f',
+        `id=${threadId}`,
+      ),
+    ) as {
+      errors?: unknown[];
+      data?: { node?: LiveThreadSnapshot | null };
+    };
+    if (Array.isArray(response.errors) && response.errors.length > 0) {
+      return { ok: false };
+    }
+    return { ok: true, thread: toValidLiveThread(response.data?.node) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+interface GraphQlErrorEntry {
+  type?: string;
+  message?: string;
+  path?: unknown[];
+}
+
+const NON_ISOLATABLE_GRAPHQL_ERROR_TYPES = new Set([
+  'RATE_LIMITED',
+  'INTERNAL',
+  'SERVICE_UNAVAILABLE',
+  'MAX_NODE_LIMIT_EXCEEDED',
+]);
+
+/**
+ * Only per-node lookup errors (e.g. one deleted thread returning `NOT_FOUND`
+ * at `path: ["nodes", idx]`) warrant per-thread fallback isolation. Whole-field
+ * errors (`path: ["nodes"]` such as SAML `FORBIDDEN`) and global/backend errors
+ * (`RATE_LIMITED`, `INTERNAL`, `SERVICE_UNAVAILABLE`) must fail closed without
+ * amplifying into N individual requests.
+ */
+function isPerNodeLookupErrors(errors: unknown[]): boolean {
+  return (
+    errors.length > 0 &&
+    errors.every((entry) => {
+      const e = (entry ?? {}) as GraphQlErrorEntry;
+      if (NON_ISOLATABLE_GRAPHQL_ERROR_TYPES.has(e.type ?? '')) return false;
+      return (
+        e.type === 'NOT_FOUND' ||
+        (Array.isArray(e.path) &&
+          e.path[0] === 'nodes' &&
+          typeof e.path[1] === 'number') ||
+        /Could not resolve to a node/i.test(e.message ?? '')
+      );
+    })
+  );
+}
+
+function isGraphQlPerNodeError(err: unknown): boolean {
+  const stdout =
+    typeof (err as { stdout?: unknown } | null)?.stdout === 'string'
+      ? (err as { stdout: string }).stdout
+      : '';
+  if (stdout) {
+    try {
+      const parsed = JSON.parse(stdout) as { errors?: unknown[] };
+      if (Array.isArray(parsed.errors) && parsed.errors.length > 0) {
+        return isPerNodeLookupErrors(parsed.errors);
+      }
+    } catch {
+      // Non-JSON stdout indicates a transport error.
+    }
+  }
+  const stderr =
+    typeof (err as { stderr?: unknown } | null)?.stderr === 'string'
+      ? (err as { stderr: string }).stderr
+      : '';
+  const msg = err instanceof Error ? err.message : '';
+  return (
+    /Could not resolve to a node/i.test(stderr) ||
+    /Could not resolve to a node/i.test(msg)
+  );
+}
+
+/**
+ * Batch live thread recheck via GraphQL `nodes(ids: [...])`.
+ * - Single-thread batches call `fetchLiveThread` directly.
+ * - Multi-thread batches are chunked at `MAX_RECHECK_BATCH_SIZE`.
+ * - If a chunk hits a per-node lookup error (e.g. one deleted thread causing
+ *   `NOT_FOUND`), that chunk falls back to per-thread `fetchLiveThread` so a
+ *   bad ID never blocks valid sibling threads.
+ * - Global GraphQL errors (`RATE_LIMITED`, `INTERNAL`) and pure transport
+ *   errors fail closed for the chunk without amplifying into N failing calls.
+ */
+function fetchLiveThreadsBatch(
+  threadIds: string[],
+): Map<string, LiveThreadResult> {
+  const unique = [...new Set(threadIds)];
+  const results = new Map<string, LiveThreadResult>();
+  if (unique.length === 0) return results;
+  if (unique.length === 1) {
+    results.set(unique[0], fetchLiveThread(unique[0]));
+    return results;
+  }
+  for (let i = 0; i < unique.length; i += MAX_RECHECK_BATCH_SIZE) {
+    const chunk = unique.slice(i, i + MAX_RECHECK_BATCH_SIZE);
+    if (chunk.length === 1) {
+      results.set(chunk[0], fetchLiveThread(chunk[0]));
+      continue;
+    }
+    try {
+      const response = JSON.parse(
+        gh(
+          'api',
+          'graphql',
+          '-f',
+          `query=${RECHECK_REVIEW_THREADS_QUERY}`,
+          ...chunk.flatMap((id) => ['-f', `ids[]=${id}`]),
+        ),
+      ) as {
+        errors?: unknown[];
+        data?: { nodes?: Array<LiveThreadSnapshot | null> };
+      };
+      if (Array.isArray(response.errors) && response.errors.length > 0) {
+        if (isPerNodeLookupErrors(response.errors)) {
+          for (const id of chunk) results.set(id, fetchLiveThread(id));
+        } else {
+          for (const id of chunk) results.set(id, { ok: false });
+        }
+        continue;
+      }
+      if (
+        !Array.isArray(response.data?.nodes) ||
+        response.data.nodes.length !== chunk.length
+      ) {
+        for (const id of chunk) results.set(id, { ok: false });
+        continue;
+      }
+      for (let idx = 0; idx < chunk.length; idx += 1) {
+        results.set(chunk[idx], {
+          ok: true,
+          thread: toValidLiveThread(response.data.nodes[idx]),
+        });
+      }
+    } catch (err) {
+      if (isGraphQlPerNodeError(err)) {
+        for (const id of chunk) results.set(id, fetchLiveThread(id));
+      } else {
+        for (const id of chunk) results.set(id, { ok: false });
+      }
+    }
+  }
+  return results;
+}
+
+function evaluateLiveThreadGuards(args: {
+  liveResult: LiveThreadResult;
+  initialThread: PrData['reviewThreads']['nodes'][number];
+  reply: Required<ReplyPlan>['replies'][number];
+  pr: PrData;
+  prNumber: number;
+  expectedRepo: string;
+  head: string;
+  state: AutofixPrState;
+  done: Set<string>;
+}): { ok: true; threadId: string } | { ok: false; reason: ResolveSkipReason } {
+  const {
+    liveResult,
+    initialThread,
+    reply,
+    pr,
+    prNumber,
+    expectedRepo,
+    head,
+    state,
+    done,
+  } = args;
+  if (!liveResult.ok) return { ok: false, reason: 'recheck_failed' };
+  const live = liveResult.thread;
+  if (
+    !live ||
+    live.id !== initialThread.id ||
+    live.pullRequest.number !== prNumber ||
+    live.pullRequest.repository?.nameWithOwner?.toLowerCase() !==
+      expectedRepo ||
+    live.root?.nodes?.[0]?.databaseId !== reply.replyTo
+  ) {
+    return { ok: false, reason: 'thread_not_found' };
+  }
+  if (live.pullRequest.state !== 'OPEN') {
+    return { ok: false, reason: 'pr_not_open' };
+  }
+  if (live.pullRequest.headRefOid !== head) {
+    return { ok: false, reason: 'head_mismatch' };
+  }
+  if (live.isResolved) {
+    return { ok: false, reason: 'already_resolved' };
+  }
+  if (live.comments.pageInfo.hasPreviousPage) {
+    return { ok: false, reason: 'incomplete_history' };
+  }
+  const replyBodyHash = bodyHash(reply.body);
+  const replied = live.comments.nodes.some(
+    (node) =>
+      isOwnReply(node, state.viewer) && bodyHash(node.body) === replyBodyHash,
+  );
+  if (!replied || !reply.handled.every((id) => done.has(id))) {
+    return { ok: false, reason: 'not_replied' };
+  }
+  const liveThreadNode: PrData['reviewThreads']['nodes'][number] = {
+    id: live.id,
+    isResolved: live.isResolved,
+    isOutdated: initialThread.isOutdated,
+    path: initialThread.path,
+    line: initialThread.line,
+    root: live.root,
+    comments: live.comments,
+  };
+  const singleThreadPr: PrData = {
+    ...pr,
+    state: live.pullRequest.state,
+    headRefOid: live.pullRequest.headRefOid,
+    author: live.pullRequest.author,
+    reviewThreads: {
+      pageInfo: { hasNextPage: false },
+      nodes: [liveThreadNode],
+    },
+    reviews: { pageInfo: { hasPreviousPage: false }, nodes: [] },
+    comments: { pageInfo: { hasPreviousPage: false }, nodes: [] },
+  };
+  const freshOffer = actionable(buildSnapshot(singleThreadPr, state));
+  const threadOpen = freshOffer.threads.get(reply.replyTo);
+  if (threadOpen && [...threadOpen].some((id) => !done.has(id))) {
+    return { ok: false, reason: 'new_comment_in_thread' };
+  }
+  return { ok: true, threadId: live.id };
+}
+
+const RESOLVE_REVIEW_THREAD_MUTATION = `
+  mutation($threadId: ID!) {
+    resolveReviewThread(input: { threadId: $threadId }) {
+      thread {
+        id
+        isResolved
+      }
+    }
+  }
+`;
+
+function resolveReviewThread(threadId: string):
+  | { resolved: true }
+  | {
+      resolved: false;
+      reason: 'graphql_error' | 'not_resolved' | 'request_failed';
+      transient?: boolean;
+    } {
+  try {
+    // Single-attempt write: any transient retry happens in the caller AFTER
+    // re-running `fetchLiveThread` and every live guard, so a head move or
+    // collaborator follow-up arriving during backoff cannot be closed past.
+    const response = JSON.parse(
+      ghWithInput(
+        JSON.stringify({
+          query: RESOLVE_REVIEW_THREAD_MUTATION,
+          variables: { threadId },
+        }),
+        'api',
+        '--method',
+        'POST',
+        'graphql',
+        '--input',
+        '-',
+      ),
+    ) as {
+      errors?: unknown[];
+      data?: {
+        resolveReviewThread?: {
+          thread?: { id?: string; isResolved?: boolean };
+        };
+      };
+    };
+    if (Array.isArray(response.errors) && response.errors.length > 0) {
+      return { resolved: false, reason: 'graphql_error' };
+    }
+    if (response.data?.resolveReviewThread?.thread?.isResolved === true) {
+      return { resolved: true };
+    }
+    return { resolved: false, reason: 'not_resolved' };
+  } catch (err) {
+    return {
+      resolved: false,
+      reason: 'request_failed',
+      transient: isTransientGhError(err),
+    };
+  }
+}
+
 export interface ReplyArgs {
   pr: number;
   planPath: string;
   /** `--no-post`: record what was handled, post nothing (`--no-reply`). */
   post: boolean;
+  /** `--no-resolve`: leave fixed review threads open instead of resolving them. */
+  resolve?: boolean;
   /** The scheduled task that woke the round. */
   task?: string;
+  /** The absolute time this reply must finish by, when a composite helper
+   * shares one call with other stages. */
+  deadlineMs?: number;
 }
 
 /** The plan at `path`: one that cannot be read, is no JSON, or is not
@@ -384,12 +844,37 @@ function replyLocked(
       `PR #${args.pr}'s watch was started with --no-reply: run reply with --no-post.`,
     );
   }
+  const allowResolve = args.resolve !== false;
+  if (
+    allowResolve &&
+    args.task !== undefined &&
+    state.watch?.resolve === false
+  ) {
+    throw new AutofixPrRefusal(
+      'plan_invalid',
+      `PR #${args.pr}'s watch was started with --no-resolve: run reply with --no-resolve.`,
+    );
+  }
   setGhHost(state.host);
-  ensureAuthenticated();
+  ensureLocalAuth();
+  // The head the watch knows — `sync` and `push` read it from the branch —
+  // rather than the API's, which can lag a push by some seconds.
+  const head = state.lastKnownHeadSha;
+  const knownChecks = new Set(state.handledChecks ?? []);
+  // Only fetch `statusCheckRollup` and `checkSuites` (and paginate them) when
+  // the plan actually asks to mark a live check on the current head handled.
+  const needsChecks = plan.handledChecks.some(
+    (key) => keyHead(key) === head && !knownChecks.has(key),
+  );
   // Every bot thread the plan may name was asked about by the round's
   // snapshot; one opened since is not the plan's, so it waits for the gate
   // rather than fail the replies to the rest.
-  const { pr } = fetchPrData(state, roundReplyCheck(state, false));
+  const { pr } = fetchPrData(
+    state,
+    roundReplyCheck(state, false, args.deadlineMs),
+    Number.POSITIVE_INFINITY,
+    { includeChecks: needsChecks },
+  );
   if (pr.state !== 'OPEN') {
     throw new AutofixPrRefusal(
       'pr_closed',
@@ -400,9 +885,6 @@ function replyLocked(
     state = { ...state, ...patch };
     writeState(paths.statePath, state);
   };
-  // The head the watch knows — `sync` and `push` read it from the branch —
-  // rather than the API's, which can lag a push by some seconds.
-  const head = state.lastKnownHeadSha;
 
   // Replies an earlier run was posting when it stopped: each one on the PR
   // was posted although its answer was lost, and is recorded with exactly
@@ -513,15 +995,11 @@ function replyLocked(
   // A failure of another head — the round pushed past it, or someone else
   // pushed while it ran — is history: prepared snapshots read only the
   // current head, so it is not recorded.
-  const knownChecks = new Set(state.handledChecks ?? []);
   // The round of a background fix claimed its snapshot under another
   // name, and no round prepared one since.
-  const roundChecks = snapshotChecks(
-    isRegularFile(paths.snapshotPath)
-      ? paths.snapshotPath
-      : fixSnapshotPath(paths, args.pr),
-  );
-  const held = heldKeys(pr, state);
+  const roundSnap = roundSnapshot(roundSnapshotPath(paths, args.pr));
+  const roundChecks = roundSnap.checks;
+  const held = needsChecks ? heldKeys(pr, state) : new Set<string>();
   const currentChecks: string[] = [];
   let ignoredChecks = 0;
   for (const key of new Set(plan.handledChecks)) {
@@ -574,7 +1052,11 @@ function replyLocked(
     ...(state.needsHuman ?? []),
     ...freshNeedsHuman.map((text) => ({ sha: head, at: now, text })),
   ].slice(-MAX_NEEDS_HUMAN);
-  if (needsHuman.length > 0) record({ needsHuman });
+  if (freshNeedsHuman.length > 0)
+    record({
+      needsHuman,
+      activity: appendActivity(state.activity, 'needsHuman'),
+    });
 
   // What this plan asks to report, against what a summary that reached the PR
   // already reported on this head. Deliberately not `freshNeedsHuman`: the
@@ -600,6 +1082,8 @@ function replyLocked(
     handledChecks: 0,
     ignoredChecks,
     adopted,
+    resolvedThreads: [],
+    resolveSkipped: [],
   };
   const addHandled = (ids: string[]) => {
     const fresh = [...new Set(ids)].filter((id) => !done.has(id));
@@ -736,6 +1220,112 @@ function replyLocked(
       ? { handledConflictSha: head }
       : {}),
   });
+
+  // Fail-closed thread resolution: only after replies and handled state are
+  // persisted, only when this round actually pushed the current head (tied to
+  // the round's snapshot `roundId` and invalidated on external `sync`), and
+  // only after re-reading the candidate thread and its parent PR state/head
+  // in one atomic GraphQL response immediately before resolving. Never calls
+  // unresolve.
+  const resolveCandidates = plan.replies.filter(
+    (reply) => reply.resolve === true,
+  );
+  if (resolveCandidates.length > 0) {
+    const pushedThisRound =
+      state.pushedShas.includes(head) &&
+      roundSnap.headSha !== null &&
+      roundSnap.headSha !== head &&
+      roundSnap.roundId !== null &&
+      state.lastPush?.sha === head &&
+      state.lastPush?.snapshotRoundId === roundSnap.roundId;
+    const globalSkip: ResolveSkipReason | null = !args.post
+      ? 'no_post'
+      : !allowResolve
+        ? 'disabled'
+        : !pushedThisRound
+          ? 'not_pushed'
+          : null;
+    if (globalSkip) {
+      for (const reply of resolveCandidates) {
+        outcome.resolveSkipped.push({
+          replyTo: reply.replyTo,
+          reason: globalSkip,
+        });
+      }
+    } else {
+      const expectedRepo = `${state.owner}/${state.repo}`.toLowerCase();
+      const matched: Array<{
+        reply: Required<ReplyPlan>['replies'][number];
+        initialThread: PrData['reviewThreads']['nodes'][number] | undefined;
+      }> = resolveCandidates.map((reply) => ({
+        reply,
+        initialThread: pr.reviewThreads.nodes.find(
+          (t) => t.root.nodes[0]?.databaseId === reply.replyTo,
+        ),
+      }));
+      const batchLive = fetchLiveThreadsBatch(
+        matched
+          .map((item) => item.initialThread?.id)
+          .filter((id): id is string => typeof id === 'string' && id !== ''),
+      );
+      for (const { reply, initialThread } of matched) {
+        if (!initialThread || !initialThread.id) {
+          outcome.resolveSkipped.push({
+            replyTo: reply.replyTo,
+            reason: 'thread_not_found',
+          });
+          continue;
+        }
+        // Retry at most once on a transient mutation transport error, always
+        // re-running single-thread `fetchLiveThread` and every live guard
+        // before attempting the mutation again.
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const liveResult =
+            attempt === 0
+              ? (batchLive.get(initialThread.id) ?? { ok: false })
+              : fetchLiveThread(initialThread.id);
+          const guard = evaluateLiveThreadGuards({
+            liveResult,
+            initialThread,
+            reply,
+            pr,
+            prNumber: args.pr,
+            expectedRepo,
+            head,
+            state,
+            done,
+          });
+          if (!guard.ok) {
+            outcome.resolveSkipped.push({
+              replyTo: reply.replyTo,
+              reason: guard.reason,
+            });
+            break;
+          }
+          const resolved = resolveReviewThread(guard.threadId);
+          if (resolved.resolved) {
+            outcome.resolvedThreads.push(guard.threadId);
+            break;
+          }
+          if (
+            resolved.reason === 'request_failed' &&
+            resolved.transient === true &&
+            attempt === 0
+          ) {
+            continue;
+          }
+          outcome.resolveSkipped.push({
+            replyTo: reply.replyTo,
+            reason: resolved.reason,
+            ...(resolved.transient === true
+              ? { transient: true as const }
+              : {}),
+          });
+          break;
+        }
+      }
+    }
+  }
   return outcome;
 }
 
@@ -761,6 +1351,12 @@ export const replyCommand: CommandModule = {
         describe:
           'Post the replies and the summary; --no-post only records what was handled',
       })
+      .option('resolve', {
+        type: 'boolean',
+        default: true,
+        describe:
+          'Resolve review threads marked fixed in the plan; --no-resolve leaves them open',
+      })
       .option('task', TASK_OPTION),
   handler: (argv) => {
     writeStdoutLine(
@@ -769,6 +1365,7 @@ export const replyCommand: CommandModule = {
           pr: Number(argv['pr']),
           planPath: String(argv['plan']),
           post: Boolean(argv['post']),
+          resolve: Boolean(argv['resolve']),
           task: taskArg(argv),
         }),
       ),

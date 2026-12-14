@@ -45,7 +45,7 @@
 
 import type { CommandModule } from 'yargs';
 import { roundModelIdFrom } from './lib/round-model.js';
-import { atomicWriteFileSync } from '@qwen-code/qwen-code-core';
+import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { readFileSync } from 'node:fs';
 import {
   writeStdoutLine,
@@ -89,7 +89,17 @@ import {
   postReviewReply,
   resolveReviewThread,
   stampCarriedId,
+  type ReviewThread,
 } from './lib/thread-lifecycle.js';
+import {
+  dismissPullRequestReview,
+  fetchPullRequestReviews,
+  findOwnOpenCriticalThreads,
+  formatStaleDismissalMessage,
+  isEligibleForStaleReviewDismissal,
+  selectStaleOwnReviewsToDismiss,
+  trailingReviewLedger,
+} from './lib/stale-review-dismissal.js';
 import {
   recordedSeverityFloor,
   reviewWriteAuthorization,
@@ -116,6 +126,7 @@ import {
   severityOf,
 } from './lib/inline-counts.js';
 import { validateNewSideAnchors } from './lib/anchors.js';
+import { parseLedger, type Ledger } from './lib/ledger.js';
 import {
   commentMarker,
   footerVersion,
@@ -287,8 +298,46 @@ interface SubmitArgs {
   /** The CLI-written record of what the user typed. Overridable for tests. */
   skillArgs?: string;
   userAuthorized: boolean;
+  commentOnly?: boolean;
+  prevReviews?: string;
   host?: string;
   dryRun: boolean;
+}
+
+function readPrevLedgerFromReviews(
+  prevReviewsPath: string | undefined,
+): Ledger | undefined {
+  if (!prevReviewsPath) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(prevReviewsPath, 'utf8'));
+    if (!Array.isArray(parsed)) return undefined;
+    let best: { ledger: Ledger; at: string; id: number } | undefined;
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const record = item as {
+        body?: unknown;
+        submitted_at?: unknown;
+        id?: unknown;
+      };
+      if (typeof record.body !== 'string') continue;
+      const ledger = parseLedger(record.body);
+      if (!ledger) continue;
+      const at =
+        typeof record.submitted_at === 'string' ? record.submitted_at : '';
+      const id = typeof record.id === 'number' ? record.id : 0;
+      if (
+        !best ||
+        ledger.round > best.ledger.round ||
+        (ledger.round === best.ledger.round &&
+          (at > best.at || (at === best.at && id > best.id)))
+      ) {
+        best = { ledger, at, id };
+      }
+    }
+    return best?.ledger;
+  } catch {
+    return undefined;
+  }
 }
 
 interface ReviewComment {
@@ -412,10 +461,14 @@ function compose(
   cliVersion: string,
   attribution: boolean,
   runtimeModelId: string | undefined,
+  trustedLedger?: { prNumber: number; prevLedger?: Ledger },
 ): {
   event: string;
+  baseEvent: string;
   body: string;
   cappedBy: string[];
+  scopeUnproven: boolean;
+  dimensionGapsAreDepthOnly: boolean;
   /**
    * Indices of drafted comments compose-review's floor enforcement moved
    * into the body's deferral list — the caller removes exactly these from
@@ -473,15 +526,30 @@ function compose(
     env: _dropped,
     prBodyFetcher: _droppedFetcher,
     draftedComments: _droppedDrafted,
+    ledgerPrNumber: _droppedLedgerPr,
+    prevLedger: _droppedPrevLedger,
+    isolatedForkPublication: _droppedIsolatedFork,
     ...rest
   } = state;
   void _dropped;
   void _droppedFetcher;
   void _droppedDrafted;
+  void _droppedLedgerPr;
+  void _droppedPrevLedger;
+  void _droppedIsolatedFork;
 
   const r = composeReview(
     {
       ...rest,
+      ...(trustedLedger
+        ? {
+            ledgerPrNumber: trustedLedger.prNumber,
+            isolatedForkPublication: true,
+            ...(trustedLedger.prevLedger
+              ? { prevLedger: trustedLedger.prevLedger }
+              : {}),
+          }
+        : {}),
       // The state's own claim stands on BOTH platforms and is handed
       // through RAW: compose-review's boundary deliberately refuses a
       // malformed non-boolean here, and coercing the claim to a boolean
@@ -501,8 +569,11 @@ function compose(
   );
   return {
     event: r.event,
+    baseEvent: r.baseEvent,
     body: r.body,
     cappedBy: r.cappedBy,
+    scopeUnproven: r.scopeUnproven ?? true,
+    dimensionGapsAreDepthOnly: r.dimensionGapsAreDepthOnly ?? false,
     floorEnforced: r.floorEnforced,
     floorEnforcedEntries: r.floorEnforcedEntries ?? [],
     bodyWithoutInlineClause: r.bodyWithoutInlineClause,
@@ -979,6 +1050,7 @@ function submit(
     );
   }
 
+  const commentOnly = args.commentOnly === true;
   const auth = authorization(args, defaultComment);
   if (!auth.ok) {
     // Not an error the caller can retry around — a refusal it must accept. The
@@ -1513,19 +1585,32 @@ function submit(
 
   // The verdict, computed here. It was never in the payload.
   let event: string;
+  let baseEvent: string;
   let body: string;
   let cappedBy: string[];
+  let scopeUnproven: boolean;
+  let dimensionGapsAreDepthOnly: boolean;
   let floorEnforced: number[];
   let floorEnforcedEntries: DeferredEntry[];
   let bodyWithoutInlineClause: string | undefined;
   let fixedFindings: FixedFinding[];
   let draftedIds: Array<string | undefined> | undefined;
   let mintedIds: string[] | undefined;
+  const trustedLedger =
+    !aoneWrite && commentOnly && typeof payload.state?.planPath !== 'string'
+      ? {
+          prNumber: args.pr,
+          prevLedger: readPrevLedgerFromReviews(args.prevReviews),
+        }
+      : undefined;
   try {
     ({
       event,
+      baseEvent,
       body,
       cappedBy,
+      scopeUnproven,
+      dimensionGapsAreDepthOnly,
       floorEnforced,
       floorEnforcedEntries,
       bodyWithoutInlineClause,
@@ -1544,6 +1629,7 @@ function submit(
       // forgeable posture DESIGN.md records for the cache path.
       // The identity this round runs under — see lib/round-model.ts.
       roundModelIdFrom(process.env),
+      trustedLedger,
     ));
   } catch (err) {
     throw new Error(
@@ -1710,6 +1796,16 @@ function submit(
         };
       });
 
+  if (commentOnly) {
+    if (!args.userAuthorized || aoneWrite) {
+      refuse(
+        'COMMENT-only publication requires GitHub and its trusted publisher.',
+        'comment-only-requires-github',
+      );
+    }
+    event = 'COMMENT';
+  }
+
   // Same-commit retry tripwire (GitHub only). The Create Review POST is
   // atomic: a receipt recording THIS commit means every inline finding is
   // already on the PR. A re-run is not a no-op — the thread lifecycle below
@@ -1775,48 +1871,66 @@ function submit(
     commentId: number;
     body: string;
   }> = [];
-  if (aoneWrite) {
+  let fetchedThreads: ReviewThread[] | undefined;
+  let resolvedLogin: string | undefined;
+  // The DRAFTED bodies, at the same indices `finalComments` maps —
+  // the projection the ledger builder and `stampCarriedId` read, so
+  // this agrees with the id a comment is actually posted under. Reading
+  // the POST here instead let the diversion act on ids the gate could
+  // not see (a payload then replied "still stands" AND "fixed by" into
+  // one thread and resolved it); the gate now reads a superset of this
+  // set, which is the safe direction (`carriedInEitherProjection`).
+  // A strip-only id is fresh work to the ledger — minted, stamped, and
+  // excluded below — so diverting it here would answer a thread under
+  // an id the post no longer claims (#9940 review, round 30).
+  // Computed for both lanes: the skipped lanes still name how many of
+  // these post as NEW threads instead of replies.
+  const carried = (payload.comments ?? [])
+    .map((c, index) => ({
+      index,
+      finding: carriedFindingOf(c.body ?? ''),
+    }))
+    // A stamped-fresh id was minted THIS round; no existing thread can
+    // carry it, so it is no carry candidate — left in, it would pay the
+    // thread read on every round with new findings for a match that
+    // cannot exist, and cost a first round its short-circuit.
+    .filter((x) => !stampedFresh.has(x.index))
+    .filter(
+      (
+        x,
+      ): x is {
+        index: number;
+        finding: { id: string; fixInduced: boolean };
+      } => x.finding !== null && !x.finding.fixInduced,
+    );
+  if (aoneWrite || commentOnly) {
     if (fixedFindings.length > 0) {
       writeStderrLine(
-        `Note: ${fixedFindings.length} fixed ruling(s) name threads to ` +
-          `resolve, but the thread lifecycle is GitHub-only — Aone's MR ` +
-          `discussions stay as posted.`,
+        aoneWrite
+          ? `Note: ${fixedFindings.length} fixed ruling(s) name threads to ` +
+              `resolve, but the thread lifecycle is GitHub-only — Aone's MR ` +
+              `discussions stay as posted.`
+          : `COMMENT-only publication leaves ${fixedFindings.length} ` +
+              `historical thread(s) unchanged; resolve them separately.`,
+      );
+    }
+    if (carried.length > 0) {
+      writeStderrLine(
+        aoneWrite
+          ? `Note: ${carried.length} carried finding(s) re-post as new ` +
+              `discussion(s); Aone's thread lifecycle stays as posted.`
+          : `COMMENT-only publication re-posts ${carried.length} carried ` +
+              `finding(s) as new threads; the earlier threads stay open.`,
       );
     }
   } else {
-    // The DRAFTED bodies, at the same indices `finalComments` maps —
-    // the projection the ledger builder and `stampCarriedId` read, so
-    // this agrees with the id a comment is actually posted under. Reading
-    // the POST here instead let the diversion act on ids the gate could
-    // not see (a payload then replied "still stands" AND "fixed by" into
-    // one thread and resolved it); the gate now reads a superset of this
-    // set, which is the safe direction (`carriedInEitherProjection`).
-    // A strip-only id is fresh work to the ledger — minted, stamped, and
-    // excluded below — so diverting it here would answer a thread under
-    // an id the post no longer claims (#9940 review, round 30).
-    const carried = (payload.comments ?? [])
-      .map((c, index) => ({
-        index,
-        finding: carriedFindingOf(c.body ?? ''),
-      }))
-      // A stamped-fresh id was minted THIS round; no existing thread can
-      // carry it, so it is no carry candidate — left in, it would pay the
-      // thread read on every round with new findings for a match that
-      // cannot exist, and cost a first round its short-circuit.
-      .filter((x) => !stampedFresh.has(x.index))
-      .filter(
-        (
-          x,
-        ): x is {
-          index: number;
-          finding: { id: string; fixInduced: boolean };
-        } => x.finding !== null && !x.finding.fixInduced,
-      );
+    // (commentOnly never reaches here: the gate above refused it.)
     if (carried.length > 0 || fixedFindings.length > 0) {
-      const threads = fetchReviewThreads(args.repo, args.pr);
+      fetchedThreads = fetchReviewThreads(args.repo, args.pr);
+      resolvedLogin = currentUser();
       const plan = planThreadActions(
-        threads,
-        currentUser(),
+        fetchedThreads,
+        resolvedLogin,
         carried.map(({ index, finding }) => ({ index, id: finding.id })),
         fixedFindings,
       );
@@ -2328,6 +2442,7 @@ function submit(
   let carriedRepliesPosted = 0;
   let threadsResolved = 0;
   let threadActionFailures = 0;
+  const resolvedThreadIds = new Set<string>();
   for (const reply of carriedReplies) {
     try {
       postReviewReply(args.repo, args.pr, reply.commentId, reply.body);
@@ -2357,6 +2472,7 @@ function submit(
     }
     try {
       resolveReviewThread(resolve.threadId);
+      resolvedThreadIds.add(resolve.threadId);
       threadsResolved++;
     } catch (err) {
       threadActionFailures++;
@@ -2364,6 +2480,78 @@ function submit(
         `WARNING: resolveReviewThread(${resolve.threadId}) failed: ` +
           `${(err as Error).message} — the reply landed; resolve the ` +
           `thread by hand.`,
+      );
+    }
+  }
+  let staleReviewsDismissed = 0;
+  let staleReviewDismissalFailures = 0;
+  if (
+    isEligibleForStaleReviewDismissal({
+      event,
+      baseEvent,
+      cappedBy,
+      scopeUnproven,
+      dimensionGapsAreDepthOnly,
+      aoneWrite,
+      commentOnly,
+    })
+  ) {
+    try {
+      const login = resolvedLogin ?? currentUser();
+      const currentRound = trailingReviewLedger(body)?.round;
+      const reviews = fetchPullRequestReviews(args.repo, args.pr);
+      const stale = selectStaleOwnReviewsToDismiss(reviews, login, {
+        excludeReviewId: reviewId,
+        currentRound,
+      });
+      if (stale.length > 0) {
+        const threads =
+          fetchedThreads ?? fetchReviewThreads(args.repo, args.pr);
+        const openCriticals = findOwnOpenCriticalThreads(
+          threads,
+          login,
+          resolvedThreadIds,
+        );
+        if (openCriticals.length > 0) {
+          writeStderrLine(
+            `Stale review dismissal skipped: ${openCriticals.length} ` +
+              `unresolved Critical thread(s) opened by ${login} still remain ` +
+              `open on ${args.repo}#${args.pr}.`,
+          );
+        } else {
+          const message = formatStaleDismissalMessage(
+            payload.commit_id as string,
+            currentRound,
+          );
+          const dismissedIds: number[] = [];
+          for (const review of stale) {
+            try {
+              dismissPullRequestReview(args.repo, args.pr, review.id, message);
+              staleReviewsDismissed++;
+              dismissedIds.push(review.id);
+            } catch (err) {
+              staleReviewDismissalFailures++;
+              writeStderrLine(
+                `WARNING: dismissing superseded review ${review.id} failed: ` +
+                  `${(err as Error).message} — dismiss it by hand if it still ` +
+                  `blocks the PR.`,
+              );
+            }
+          }
+          if (dismissedIds.length > 0) {
+            writeStderrLine(
+              `Dismissed ${dismissedIds.length} superseded /review ` +
+                `CHANGES_REQUESTED review(s): ${dismissedIds.join(', ')}.`,
+            );
+          }
+        }
+      }
+    } catch (err) {
+      staleReviewDismissalFailures++;
+      writeStderrLine(
+        `WARNING: stale CHANGES_REQUESTED review check failed: ` +
+          `${(err as Error).message} — superseded blocking reviews (if any) ` +
+          `were left untouched.`,
       );
     }
   }
@@ -2380,6 +2568,10 @@ function submit(
           : {}),
         ...(threadsResolved > 0 ? { threadsResolved } : {}),
         ...(threadActionFailures > 0 ? { threadActionFailures } : {}),
+        ...(staleReviewsDismissed > 0 ? { staleReviewsDismissed } : {}),
+        ...(staleReviewDismissalFailures > 0
+          ? { staleReviewDismissalFailures }
+          : {}),
         ...(reviewUrl ? { url: reviewUrl } : {}),
       },
       null,
@@ -2420,6 +2612,17 @@ export const submitCommand: CommandModule = {
         default: false,
         describe:
           'Pass ONLY when the user asked, in a message they typed this session, for this review to be published. Never infer it.',
+      })
+      .option('comment-only', {
+        type: 'boolean',
+        default: false,
+        describe:
+          'Authorized CI only: publish a new COMMENT review, never APPROVE or thread mutations.',
+      })
+      .option('prev-reviews', {
+        type: 'string',
+        describe:
+          'Authorized CI only: path to prior own-account PR reviews JSON for cross-round ledger continuity.',
       })
       .option('host', {
         type: 'string',

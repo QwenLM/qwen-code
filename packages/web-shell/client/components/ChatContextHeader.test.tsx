@@ -1,25 +1,14 @@
 // @vitest-environment jsdom
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import postcss from 'postcss';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider, type WebShellLanguage } from '../i18n';
 import { ChatContextHeader } from './ChatContextHeader';
-
-// The QR entry reads the workspace connection from context.
-vi.mock('@qwen-code/web-shell/daemon-react-sdk', async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import('@qwen-code/web-shell/daemon-react-sdk')
-    >();
-  return {
-    ...actual,
-    useWorkspace: () => ({
-      baseUrl: 'http://127.0.0.1:8080/',
-      token: 'test-token',
-    }),
-  };
-});
+import styles from './ChatContextHeader.module.css';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -60,12 +49,73 @@ function mount(
   return container;
 }
 
+/**
+ * The shipped phone-breakpoint selector that hides the session title, with the
+ * CSS-module local names resolved to the hashed names the component renders, so
+ * a test can evaluate it against real DOM instead of matching rule text.
+ */
+function phoneTitleHidingSelector(): string {
+  const css = readFileSync(
+    resolve(__dirname, 'ChatContextHeader.module.css'),
+    'utf8',
+  );
+  const hiding: string[] = [];
+  postcss.parse(css).walkAtRules('media', (rule) => {
+    if (!rule.params.includes('max-width: 640px')) return;
+    rule.walkRules((child) => {
+      if (!child.selector.includes('.titleText')) return;
+      const hides = child.some(
+        (node) =>
+          node.type === 'decl' &&
+          node.prop === 'display' &&
+          node.value === 'none',
+      );
+      if (hides) hiding.push(child.selector);
+    });
+  });
+  expect(hiding).toHaveLength(1);
+  return hiding[0]!.replace(/\.([A-Za-z][\w-]*)/g, (match, name: string) => {
+    const resolved = (styles as unknown as Record<string, string>)[name];
+    return typeof resolved === 'string' && resolved ? `.${resolved}` : match;
+  });
+}
+
 describe('ChatContextHeader', () => {
+  it('uses the correct Russian singular label for one scheduled task', () => {
+    mount(
+      {
+        scheduledTaskCount: 1,
+        scheduledTaskActiveCount: 1,
+        scheduledTaskNextRunAt: Date.now() + 60_000,
+        onOpenScheduledTasks: vi.fn(),
+      },
+      'ru',
+    );
+    const button = container?.querySelector(
+      '[data-web-shell-scheduled-tasks-entry]',
+    );
+    expect(button).not.toBeNull();
+    expect(button?.getAttribute('aria-label') ?? '').toContain(
+      'Задача по расписанию (1)',
+    );
+  });
+
   it('renders custom content inside the persistent action shell', () => {
     const view = mount({ content: <span>Custom header</span> });
 
     expect(view.textContent).toContain('Custom header');
     expect(view.querySelectorAll('button')).toHaveLength(1);
+  });
+
+  it('renders secondary content beside the title when provided', () => {
+    const view = mount({
+      secondaryContent: <span data-testid="secondary">PR status</span>,
+    });
+    const secondary = view.querySelector('[data-testid="secondary"]')!;
+    const content = secondary.parentElement!.parentElement!;
+
+    expect(secondary.textContent).toBe('PR status');
+    expect(content.className).toContain(styles.contentWithSecondary);
   });
 
   it('renders the location slot only when provided', () => {
@@ -165,7 +215,7 @@ describe('ChatContextHeader', () => {
 
     expect(actions.map((button) => button.getAttribute('aria-label'))).toEqual([
       'Toggle environment information',
-      'Session token usage',
+      'Session usage and time',
       'Toggle right panel',
     ]);
     act(() => actions[1]!.click());
@@ -175,8 +225,44 @@ describe('ChatContextHeader', () => {
   it('hides the token usage action when no session is available', () => {
     const view = mount();
     expect(
-      view.querySelector('button[aria-label="Session token usage"]'),
+      view.querySelector('button[aria-label="Session usage and time"]'),
     ).toBeNull();
+  });
+
+  it('keeps a lone panel action inline on phones', () => {
+    const view = mount({ compactActions: true, onOpenContextUsage: vi.fn() });
+    expect(view.querySelector('[aria-label="More actions"]')).toBeNull();
+    expect(view.querySelector('[aria-label="Context Usage"]')).not.toBeNull();
+  });
+
+  it('groups only available panels and keeps activity visible on phones', async () => {
+    const onToggleRightPanel = vi.fn();
+    const view = mount({
+      compactActions: true,
+      environmentRunning: true,
+      onOpenContextUsage: vi.fn(),
+      rightPanelAvailable: true,
+      onToggleRightPanel,
+    });
+    expect(
+      view.querySelector('[data-testid="chat-header-environment-activity"]'),
+    ).not.toBeNull();
+    const trigger = view.querySelector<HTMLButtonElement>(
+      '[aria-label="More actions"]',
+    )!;
+    await act(async () => {
+      trigger.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    const items = document.querySelectorAll<HTMLElement>('[role="menuitem"]');
+    expect(Array.from(items, (item) => item.textContent)).toEqual([
+      'Context Usage',
+      'Toggle right panel',
+    ]);
+    await act(async () => items[1]!.click());
+    expect(onToggleRightPanel).toHaveBeenCalledOnce();
+    expect(document.querySelector('[role="menu"]')).toBeNull();
   });
 
   it('opens context usage independently of token usage', () => {
@@ -197,15 +283,30 @@ describe('ChatContextHeader', () => {
     expect(view.querySelector('[aria-label="Context Usage"]')).toBeNull();
   });
 
-  it('shows the Local Control QR entry ahead of the other actions', () => {
+  it('renders the leading action slot ahead of the other actions with the shared action class', () => {
+    let receivedClassName: string | undefined;
     const view = mount({
       rightPanelAvailable: true,
-      onOpenLocalControlSettings: vi.fn(),
+      renderLeadingAction: (actionClassName) => {
+        receivedClassName = actionClassName;
+        return (
+          <button
+            type="button"
+            className={actionClassName}
+            aria-label="Mobile access"
+          />
+        );
+      },
     });
     const actions = Array.from(
       view.querySelectorAll<HTMLButtonElement>('button'),
     );
+    const environmentButton = view.querySelector<HTMLButtonElement>(
+      '[aria-label="Toggle environment information"]',
+    );
 
+    expect(environmentButton?.className).toBeTruthy();
+    expect(receivedClassName).toBe(environmentButton?.className);
     expect(actions.map((button) => button.getAttribute('aria-label'))).toEqual([
       'Mobile access',
       'Toggle environment information',
@@ -280,14 +381,60 @@ describe('ChatContextHeader', () => {
     );
 
     expect(entry).not.toBeNull();
-    expect(entry!.getAttribute('aria-label')).toBe('Open artifacts (3)');
+    expect(entry!.getAttribute('aria-label')).toBe('Artifacts (3)');
     expect(entry!.textContent).toContain('3');
     act(() => entry!.click());
     expect(onOpenArtifacts).toHaveBeenCalledOnce();
   });
 
+  it('reflects the right panel open state on the artifacts entry', () => {
+    const closed = mount({
+      artifactCount: 3,
+      onOpenArtifacts: vi.fn(),
+      rightPanelOpen: false,
+    });
+    expect(
+      closed
+        .querySelector('[data-web-shell-artifacts-entry]')
+        ?.getAttribute('aria-pressed'),
+    ).toBe('false');
+
+    const open = mount({
+      artifactCount: 3,
+      onOpenArtifacts: vi.fn(),
+      rightPanelOpen: true,
+    });
+    expect(
+      open
+        .querySelector('[data-web-shell-artifacts-entry]')
+        ?.getAttribute('aria-pressed'),
+    ).toBe('true');
+  });
+
   it('hides the artifacts entry when the count is zero', () => {
     const view = mount({ artifactCount: 0, onOpenArtifacts: vi.fn() });
+    expect(view.querySelector('[data-web-shell-artifacts-entry]')).toBeNull();
+  });
+
+  it('keeps the artifacts entry as the close affordance for a restored zero-artifact artifacts tab', () => {
+    const view = mount({
+      artifactCount: 0,
+      onOpenArtifacts: vi.fn(),
+      rightPanelOpen: true,
+      artifactsTabActive: true,
+    });
+    const entry = view.querySelector('[data-web-shell-artifacts-entry]');
+    expect(entry).not.toBeNull();
+    expect(entry!.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('does not invent an artifacts entry for unrelated open tabs at zero artifacts', () => {
+    const view = mount({
+      artifactCount: 0,
+      onOpenArtifacts: vi.fn(),
+      rightPanelOpen: true,
+      artifactsTabActive: false,
+    });
     expect(view.querySelector('[data-web-shell-artifacts-entry]')).toBeNull();
   });
 
@@ -307,7 +454,7 @@ describe('ChatContextHeader', () => {
       view
         .querySelector('[data-web-shell-artifacts-entry]')
         ?.getAttribute('aria-label'),
-    ).toBe('打开产物（3）');
+    ).toBe('产物（3）');
   });
 
   it('places the artifacts entry after the right-panel action', () => {
@@ -323,7 +470,344 @@ describe('ChatContextHeader', () => {
     expect(actions.map((button) => button.getAttribute('aria-label'))).toEqual([
       'Toggle environment information',
       'Toggle right panel',
-      'Open artifacts (2)',
+      'Artifacts (2)',
     ]);
+  });
+
+  it('shows the scheduled tasks entry with countdown or count and opens on click', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-06-01T08:00:00Z'));
+    const onOpenScheduledTasks = vi.fn();
+
+    const single = mount({
+      scheduledTaskCount: 1,
+      scheduledTaskActiveCount: 1,
+      scheduledTaskNextRunAt: Date.parse('2026-06-01T08:05:00Z'),
+      onOpenScheduledTasks,
+    });
+    const singleButton = single.querySelector<HTMLButtonElement>(
+      '[data-web-shell-scheduled-tasks-entry]',
+    );
+    expect(singleButton).not.toBeNull();
+    expect(singleButton?.getAttribute('data-active')).toBe('true');
+    expect(singleButton?.textContent).toBe('5m');
+    expect(singleButton?.getAttribute('aria-label')).toContain('Next in 5m');
+    expect(singleButton?.getAttribute('title')).toContain('Next in 5m');
+    act(() => singleButton?.click());
+    expect(onOpenScheduledTasks).toHaveBeenCalledOnce();
+
+    const paused = mount({
+      scheduledTaskCount: 2,
+      scheduledTaskActiveCount: 0,
+      scheduledTaskNextRunAt: null,
+      onOpenScheduledTasks,
+    });
+    const pausedButton = paused.querySelector<HTMLButtonElement>(
+      '[data-web-shell-scheduled-tasks-entry]',
+    );
+    expect(pausedButton?.getAttribute('data-active')).toBe('false');
+    expect(pausedButton?.textContent).toBe('2');
+
+    const due = mount({
+      scheduledTaskCount: 1,
+      scheduledTaskActiveCount: 1,
+      scheduledTaskNextRunAt: Date.parse('2026-06-01T08:00:00Z'),
+      onOpenScheduledTasks,
+    });
+    const dueEntry = due.querySelector(
+      '[data-web-shell-scheduled-tasks-entry]',
+    );
+    expect(dueEntry?.getAttribute('aria-label')).toContain('Due now');
+    expect(dueEntry?.getAttribute('title')).toContain('Due now');
+    expect(dueEntry?.getAttribute('title')).not.toContain('Next in Due now');
+
+    const empty = mount({
+      scheduledTaskCount: 0,
+      scheduledTaskActiveCount: 0,
+      onOpenScheduledTasks,
+    });
+    expect(
+      empty.querySelector('[data-web-shell-scheduled-tasks-entry]'),
+    ).toBeNull();
+  });
+
+  it('renders a direct new-session header action only when onNewSession is provided', () => {
+    const withoutNew = mount();
+    expect(
+      withoutNew.querySelector('[data-testid="chat-header-new-session"]'),
+    ).toBeNull();
+
+    const onNewSession = vi.fn();
+    const withNew = mount({ onNewSession });
+    const button = withNew.querySelector<HTMLButtonElement>(
+      '[data-testid="chat-header-new-session"]',
+    );
+    expect(button).not.toBeNull();
+    expect(button?.getAttribute('aria-label')).toBe('New chat');
+    act(() => button!.click());
+    expect(onNewSession).toHaveBeenCalledOnce();
+  });
+
+  it('raises header and sidebar new-chat targets to 44px only under coarse pointers', () => {
+    const headerCss = postcss.parse(
+      readFileSync(
+        resolve(__dirname, './ChatContextHeader.module.css'),
+        'utf8',
+      ),
+    );
+    let headerCoarseHeight44 = false;
+    let headerCoarsePadding4 = false;
+    let newSessionCoarseWidth44 = false;
+    let headerBaseHeight44 = false;
+    headerCss.walkRules((rule) => {
+      const parent = rule.parent;
+      const decls = new Map<string, string>();
+      rule.walkDecls((decl) => decls.set(decl.prop, decl.value));
+      if (
+        parent?.type === 'atrule' &&
+        parent.name === 'media' &&
+        parent.params === '(hover: none) and (pointer: coarse)'
+      ) {
+        if (
+          rule.selector.includes('.header') &&
+          decls.get('padding-block') === '4px'
+        ) {
+          headerCoarsePadding4 = true;
+        }
+        if (
+          rule.selector.includes('.workspaceIcon') &&
+          rule.selector.includes(
+            '.action:not([data-web-shell-session-pr-summary])',
+          ) &&
+          decls.get('min-height') === '44px'
+        ) {
+          headerCoarseHeight44 = true;
+        }
+        if (
+          rule.selector.includes("data-testid='chat-header-new-session'") &&
+          decls.get('min-width') === '44px'
+        ) {
+          newSessionCoarseWidth44 = true;
+        }
+      } else if (
+        (rule.selector.includes('.workspaceIcon') ||
+          rule.selector.includes('.action')) &&
+        decls.get('min-height') === '44px'
+      ) {
+        headerBaseHeight44 = true;
+      }
+    });
+    expect(headerCoarsePadding4).toBe(true);
+    expect(headerCoarseHeight44).toBe(true);
+    expect(newSessionCoarseWidth44).toBe(true);
+    expect(headerBaseHeight44).toBe(false);
+
+    const sidebarCss = postcss.parse(
+      readFileSync(
+        resolve(__dirname, './sidebar/WebShellSidebar.module.css'),
+        'utf8',
+      ),
+    );
+    let sidebarNewChatCoarse44 = false;
+    let sidebarCollapsedNewChatCoarse44 = false;
+    let sidebarBaseHeight44 = false;
+    sidebarCss.walkRules((rule) => {
+      const parent = rule.parent;
+      if (!rule.selector.includes('.newChatButton')) return;
+      if (
+        parent?.type === 'atrule' &&
+        parent.name === 'media' &&
+        parent.params === '(hover: none) and (pointer: coarse)'
+      ) {
+        rule.walkDecls((decl) => {
+          if (decl.prop === 'min-height' && decl.value === '44px') {
+            sidebarNewChatCoarse44 = true;
+          }
+          if (
+            rule.selector.includes('.collapsed') &&
+            decl.prop === 'width' &&
+            decl.value === '44px'
+          ) {
+            sidebarCollapsedNewChatCoarse44 = true;
+          }
+        });
+      } else {
+        rule.walkDecls((decl) => {
+          if (decl.prop === 'min-height' && decl.value === '44px') {
+            sidebarBaseHeight44 = true;
+          }
+        });
+      }
+    });
+    expect(sidebarNewChatCoarse44).toBe(true);
+    expect(sidebarCollapsedNewChatCoarse44).toBe(true);
+    expect(sidebarBaseHeight44).toBe(false);
+  });
+
+  it('renders a clickable parent session breadcrumb when parentSession and content are present', () => {
+    const onOpen = vi.fn();
+    const view = mount({
+      content: 'Child task',
+      parentSession: { label: 'Main session', onOpen },
+    });
+
+    const breadcrumb = view.querySelector<HTMLButtonElement>(
+      '[data-testid="chat-header-parent-session"]',
+    );
+    expect(breadcrumb).not.toBeNull();
+    expect(breadcrumb?.textContent).toContain('Main session');
+    expect(breadcrumb?.getAttribute('aria-label')).toBe(
+      'Back to parent session: Main session',
+    );
+    expect(view.textContent).toContain('Child task');
+    act(() => breadcrumb?.click());
+    expect(onOpen).toHaveBeenCalledOnce();
+
+    // Hidden when the header suppresses its content (e.g. empty state).
+    const noContent = mount({
+      content: null,
+      parentSession: { label: 'Main session', onOpen },
+    });
+    expect(
+      noContent.querySelector('[data-testid="chat-header-parent-session"]'),
+    ).toBeNull();
+  });
+
+  it('renders a read-only parent label when navigation is refused and avoids double-prefix fallback aria-label', () => {
+    const readOnlyView = mount({
+      content: 'Child task',
+      parentSession: { label: 'Parent in another workspace' },
+    });
+    expect(
+      readOnlyView.querySelector('[data-testid="chat-header-parent-session"]'),
+    ).toBeNull();
+    const readOnly = readOnlyView.querySelector(
+      '[data-testid="chat-header-parent-session-readonly"]',
+    );
+    expect(readOnly?.tagName).toBe('SPAN');
+    expect(readOnly?.textContent).toContain('Parent in another workspace');
+
+    const fallbackView = mount({
+      content: 'Orphan child',
+      parentSession: {
+        label: 'Parent session',
+        hasResolvedName: false,
+        onOpen: vi.fn(),
+      },
+    });
+    const fallbackButton = fallbackView.querySelector(
+      '[data-testid="chat-header-parent-session"]',
+    );
+    expect(fallbackButton?.getAttribute('aria-label')).toBe('Parent session');
+  });
+
+  it('paints the breadcrumb focus ring inward so .content overflow: hidden does not clip it', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const css = readFileSync(
+      resolve(__dirname, 'ChatContextHeader.module.css'),
+      'utf8',
+    );
+    const focusMatch = css.match(
+      /\.parentBreadcrumb:focus-visible\s*\{[^}]*outline-offset:\s*(-?\d+(?:\.\d+)?)px;/,
+    );
+    expect(focusMatch).not.toBeNull();
+    expect(Number(focusMatch![1])).toBeLessThanOrEqual(0);
+  });
+
+  it('renders the stack entry beside the title without a parent breadcrumb', () => {
+    const view = mount({
+      stackEntry: <button data-testid="chat-header-session-stack">2/3</button>,
+    });
+
+    const line = view.querySelector(`.${styles.titleLine}`);
+    expect(line).not.toBeNull();
+    expect(
+      line?.querySelector('[data-testid="chat-header-session-stack"]'),
+    ).not.toBeNull();
+    expect(
+      line?.querySelector('[data-testid="chat-header-parent-session"]'),
+    ).toBeNull();
+    expect(line?.querySelector(`.${styles.breadcrumbSeparator}`)).toBeNull();
+    expect(line?.textContent).toContain('Session title');
+  });
+
+  it('keeps the parent breadcrumb first and the stack entry last', () => {
+    const view = mount({
+      parentSession: { label: 'Parent', onOpen: vi.fn() },
+      stackEntry: <button data-testid="chat-header-session-stack">2/3</button>,
+    });
+
+    const line = view.querySelector(`.${styles.titleLine}`)!;
+    const order = [...line.children].map((child) =>
+      child.getAttribute('data-testid') === 'chat-header-parent-session'
+        ? 'parent'
+        : child.getAttribute('data-testid') === 'chat-header-session-stack'
+          ? 'stack'
+          : child.className.includes(styles.breadcrumbSeparator)
+            ? 'separator'
+            : 'title',
+    );
+    expect(order).toEqual(['parent', 'separator', 'title', 'stack']);
+  });
+
+  it('renders the title bare when neither breadcrumb nor stack entry exists', () => {
+    const view = mount();
+
+    expect(view.querySelector(`.${styles.titleLine}`)).toBeNull();
+    expect(view.textContent).toContain('Session title');
+  });
+
+  it('gives the stack pill the same touch target as the parent breadcrumb', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const postcss = (await import('postcss')).default;
+    const css = readFileSync(
+      resolve(__dirname, 'ChatContextHeader.module.css'),
+      'utf8',
+    );
+    const root = postcss.parse(css);
+    const coarse: string[] = [];
+    root.walkAtRules('media', (rule) => {
+      if (!rule.params.includes('pointer: coarse')) return;
+      rule.walkRules((child) => {
+        if (child.selector.includes('.stackEntry'))
+          coarse.push(child.toString());
+      });
+    });
+    expect(coarse.join('\n')).toMatch(/min-height:\s*32px/);
+  });
+
+  it('hides the phone title only for a stack pill that is actually shown', () => {
+    const interactive = mount({
+      stackEntry: (
+        <button className={styles.stackEntry} type="button">
+          2/3
+        </button>
+      ),
+    });
+    expect(
+      interactive
+        .querySelector(`.${styles.titleText}`)!
+        .matches(phoneTitleHidingSelector()),
+    ).toBe(true);
+  });
+
+  it('keeps the phone title when the read-only stack pill is hidden', () => {
+    const readOnly = mount({
+      stackEntry: (
+        <span
+          className={`${styles.stackEntry} ${styles.stackEntryReadOnly}`}
+          data-testid="chat-header-session-stack-readonly"
+        >
+          1/3
+        </span>
+      ),
+    });
+    expect(
+      readOnly
+        .querySelector(`.${styles.titleText}`)!
+        .matches(phoneTitleHidingSelector()),
+    ).toBe(false);
   });
 });

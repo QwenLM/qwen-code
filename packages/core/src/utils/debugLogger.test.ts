@@ -90,6 +90,40 @@ describe('debugLogger', () => {
       expect(fs.appendFile).not.toHaveBeenCalled();
     });
 
+    it('reports delivery for disabled, successful and failed writes', async () => {
+      const deliveries: boolean[] = [];
+      const logger = createDebugLogger('DELIVERY_TEST');
+      const submit = (message: string) => {
+        logger.warnWithDelivery?.(
+          (delivered) => deliveries.push(delivered),
+          message,
+        );
+      };
+
+      setDebugLogSession(null);
+      submit('no session');
+      expect(deliveries).toEqual([false]);
+      expect(fs.appendFile).not.toHaveBeenCalled();
+
+      setDebugLogSession(mockSession);
+      process.env['QWEN_DEBUG_LOG_FILE'] = '0';
+      submit('file output disabled');
+      expect(deliveries).toEqual([false, false]);
+      expect(fs.appendFile).not.toHaveBeenCalled();
+
+      process.env['QWEN_DEBUG_LOG_FILE'] = '1';
+      submit('delivered');
+      await vi.runAllTimersAsync();
+      expect(deliveries).toEqual([false, false, true]);
+      expect(fs.appendFile).toHaveBeenCalledOnce();
+
+      vi.mocked(fs.appendFile).mockRejectedValueOnce(new Error('Disk full'));
+      submit('not delivered');
+      await vi.runAllTimersAsync();
+      expect(deliveries).toEqual([false, false, true, false]);
+      expect(fs.appendFile).toHaveBeenCalledTimes(2);
+    });
+
     it('suppresses the global debug session within an async context', async () => {
       const logger = createDebugLogger('READ_ONLY');
 
@@ -392,6 +426,72 @@ describe('debugLogger', () => {
 
       await vi.runAllTimersAsync();
 
+      expect(isDebugLoggingDegraded()).toBe(true);
+    });
+
+    // An unusable `$HOME` makes the log path itself unresolvable: past the
+    // platform path limit `uv_os_homedir` fails with ENOBUFS instead of
+    // returning ''. Diagnostics are best-effort, so a warning about a broken
+    // environment must not become the crash it was reporting -- callers that
+    // degrade on bad input (the output-style catalog, for one) warn from
+    // inside their own catch blocks.
+    it('does not throw when the log path cannot be resolved', async () => {
+      resetDebugLoggingState();
+      const spy = vi
+        .spyOn(Storage, 'getDebugLogPath')
+        .mockImplementation(() => {
+          throw new Error(
+            'A system error occurred: uv_os_homedir returned ENOBUFS (no buffer space available)',
+          );
+        });
+
+      try {
+        const logger = createDebugLogger();
+        const deliveries: boolean[] = [];
+        expect(() =>
+          logger.warnWithDelivery?.(
+            (delivered) => deliveries.push(delivered),
+            'test',
+          ),
+        ).not.toThrow();
+
+        await vi.runAllTimersAsync();
+
+        expect(deliveries).toEqual([false]);
+        expect(isDebugLoggingDegraded()).toBe(true);
+        expect(fs.appendFile).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('does not blame a successful append for a throwing observer', async () => {
+      const logger = createDebugLogger();
+      logger.warnWithDelivery?.(() => {
+        throw new Error('observer failed');
+      }, 'successful append');
+
+      await vi.runAllTimersAsync();
+
+      expect(fs.appendFile).toHaveBeenCalledOnce();
+      expect(isDebugLoggingDegraded()).toBe(false);
+    });
+
+    it('keeps degraded state when a failed append also has a throwing observer', async () => {
+      vi.mocked(fs.appendFile).mockRejectedValueOnce(new Error('Disk full'));
+      const deliveries: boolean[] = [];
+      const logger = createDebugLogger();
+      logger.warnWithDelivery?.((delivered) => {
+        deliveries.push(delivered);
+        throw new Error('observer failed');
+      }, 'failed append');
+
+      await vi.runAllTimersAsync();
+
+      expect(fs.appendFile).toHaveBeenCalledOnce();
+      // The observer's exception neither escapes nor repeats the receipt, and
+      // the real append failure is still recorded.
+      expect(deliveries).toEqual([false]);
       expect(isDebugLoggingDegraded()).toBe(true);
     });
 
