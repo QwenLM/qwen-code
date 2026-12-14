@@ -54,6 +54,12 @@ import { evictOldestImagesBeyondCap } from './image-budget.js';
 import { setGenAiUsageProvenance } from '../../telemetry/gen-ai-usage.js';
 import { SchemaValidator } from '../../utils/schemaValidator.js';
 import { TrailingThinkingTagFilter } from './trailing-thinking-tag-filter.js';
+import { LeadingThinkingBlockDemoter } from './leading-thinking-block-demoter.js';
+import {
+  LEADING_THINKING_TAG_PATTERN,
+  THINKING_TAG_PATTERN,
+  canBeStandaloneThinkingTagPrefix,
+} from './thinking-tag-grammar.js';
 
 const debugLogger = createDebugLogger('CONVERTER');
 const SPLIT_TOOL_MEDIA_TEXT = '(attached media from previous tool call)';
@@ -1418,6 +1424,8 @@ function convertOpenAITextToParts(
   requestContext: RequestContext,
   final: boolean,
   completed: boolean,
+  demoteLeadingThinking = false,
+  blockOnlyIsReasoning = false,
 ): Part[] {
   // Tagged-thinking streams are out of scope for the trailing-tag filter: once
   // a stream opens a literal thinking block, the parser below owns its tags.
@@ -1440,6 +1448,26 @@ function convertOpenAITextToParts(
         };
         filter.sanitizedTagName = undefined;
       }
+      if (demoteLeadingThinking) {
+        const demoter = (requestContext.leadingThinkingBlockDemoter ??=
+          new LeadingThinkingBlockDemoter());
+        const parts = demoter.parse(text, final, blockOnlyIsReasoning);
+        if (final && demoter.shouldLeak()) {
+          throwProtocolTagLeak(requestContext);
+        }
+        return parts;
+      }
+      const demoter = requestContext.leadingThinkingBlockDemoter;
+      if (demoter) {
+        requestContext.leadingThinkingBlockDemoter = undefined;
+        return settleLeadingHoldAsReasoning(
+          requestContext,
+          demoter,
+          text,
+          final,
+          'resolve',
+        );
+      }
     }
     return text ? [{ text }] : [];
   }
@@ -1455,11 +1483,9 @@ function hasThoughtPart(parts: Part[]): boolean {
   return parts.some((part) => part.thought === true);
 }
 
-const THINKING_TAG_PATTERN = /<\/?think(?:ing)?\s*>/i;
 const CLOSING_THINKING_TAG_PATTERN = /\n[^\S\r\n]*<\/think(?:ing)?[^\S\r\n]*>/i;
 const LEADING_CLOSING_THINKING_TAG_PATTERN =
   /^[^\S\r\n]*<\/think(?:ing)?[^\S\r\n]*>/i;
-const LEADING_THINKING_TAG_PATTERN = /^\s*<\/?think(?:ing)?\s*>/i;
 const STANDALONE_CLOSING_THINKING_TAG_PATTERN =
   /^\s*<\/(think|thinking)\s*>\s*$/i;
 const STANDALONE_OPENING_THINKING_TAG_PATTERN =
@@ -1488,17 +1514,6 @@ function completedNormally(
     mapOpenAIFinishReasonToLlm(finishReason || 'stop') === FinishReason.STOP &&
     !THINKING_TAG_PATTERN.test(reasoningText ?? '')
   );
-}
-
-function canBeStandaloneThinkingTagPrefix(text: string): boolean {
-  const candidate = text.trimStart().toLowerCase();
-  if (!candidate) return true;
-
-  return ['<think', '<thinking', '</think', '</thinking'].some((tag) => {
-    if (tag.startsWith(candidate)) return true;
-    if (!candidate.startsWith(tag)) return false;
-    return /^\s*(?:>\s*)?$/.test(candidate.slice(tag.length));
-  });
 }
 
 function classifyContentOnlyThinkingTagPrefix(
@@ -1569,10 +1584,95 @@ function classifyContentOnlyThinkingTagPrefix(
 function throwProtocolTagLeak(requestContext: RequestContext): never {
   requestContext.pendingThinkingTagCandidate = undefined;
   requestContext.pendingUntrustedResponseParts = undefined;
+  requestContext.leadingThinkingBlockDemoter = undefined;
   throw new InvalidStreamError(
     'Model response leaked thinking tags.',
     'PROTOCOL_TAG_LEAK',
   );
+}
+
+function markSettledPartsVisible(
+  requestContext: RequestContext,
+  parts: Part[],
+): void {
+  if (
+    parts.some((part) => part.thought !== true && /\S/.test(part.text ?? ''))
+  ) {
+    requestContext.hasVisibleContent = true;
+  }
+}
+
+/**
+ * Settles a content-only lead hold when the turn stops being content-only.
+ * A leading prefix, or a closing tag that continues an open block, is fed with
+ * the caller's finality before the verdict. Ordinary text after an open block
+ * settles the hold first, keeping the answer out of the body. A balanced hold
+ * is delivered as reasoning; an open one is kept for later chunks until the
+ * stream is final.
+ */
+function settleLeadingHoldAsReasoning(
+  requestContext: RequestContext,
+  demoter: LeadingThinkingBlockDemoter,
+  text: string,
+  final: boolean,
+  mode: 'resolve' | 'takeover',
+): Part[] {
+  if (mode === 'takeover') {
+    if (demoter.hasLeadingPrefix()) {
+      const released = demoter.releaseLeadingPrefix() ?? '';
+      if (/\S/.test(released)) requestContext.hasVisibleContent = true;
+      return released ? [{ text: released }] : [];
+    }
+    const settled = demoter.flush(true);
+    if (settled.unclosed) throwProtocolTagLeak(requestContext);
+    markSettledPartsVisible(requestContext, settled.parts);
+    return settled.parts;
+  }
+
+  // Feed the arriving text only where it can resolve the hold. An open block
+  // accepts whitespace, a thinking tag (or its continuation), or a partial
+  // tag; ordinary text settles it first so the answer is not swallowed. A
+  // settled block accepts an answer or whitespace, but not a fresh thinking
+  // tag, which stays with the content-only guard.
+  const tagLike =
+    canBeStandaloneThinkingTagPrefix(text) ||
+    LEADING_THINKING_TAG_PATTERN.test(text);
+  const containsThinkingTag = THINKING_TAG_PATTERN.test(text);
+  const feed =
+    !demoter.isDecided() &&
+    (demoter.hasLeadingPrefix() ||
+      demoter.hasPendingTagPrefix() ||
+      (demoter.hasOpenBlock() &&
+        (!/\S/.test(text) ||
+          canBeStandaloneThinkingTagPrefix(text) ||
+          containsThinkingTag)) ||
+      (demoter.isSettledBlock() && (!/\S/.test(text) || !tagLike)));
+  if (feed) {
+    const parsed = demoter.parse(text, final, true);
+    if (!demoter.isDecided()) {
+      if (!final && demoter.canSettleBlockOnly()) {
+        const settled = demoter.flush(true);
+        if (settled.unclosed) throwProtocolTagLeak(requestContext);
+        const parts = [...parsed, ...settled.parts];
+        markSettledPartsVisible(requestContext, parts);
+        return parts;
+      }
+      // Still an open prefix or block: keep feeding it from later chunks.
+      requestContext.leadingThinkingBlockDemoter = demoter;
+      return parsed;
+    }
+    // A final parse may have decided with an unclosed block.
+    const settled = demoter.flush(true);
+    if (settled.unclosed) throwProtocolTagLeak(requestContext);
+    const parts = [...parsed, ...settled.parts];
+    markSettledPartsVisible(requestContext, parts);
+    return parts;
+  }
+
+  const settled = demoter.flush(true);
+  if (settled.unclosed) throwProtocolTagLeak(requestContext);
+  markSettledPartsVisible(requestContext, settled.parts);
+  return [...settled.parts, ...(text ? [{ text }] : [])];
 }
 
 /**
@@ -1595,8 +1695,14 @@ export function convertOpenAIResponseToLlm(
           requestContext,
           true,
           completedNormally(choice.finish_reason, reasoningText),
+          !reasoningText,
+          Boolean(choice.message.tool_calls?.length),
         )
       : [];
+
+    if (requestContext.leadingThinkingBlockDemoter?.hasUnclosedBlock()) {
+      throwProtocolTagLeak(requestContext);
+    }
 
     // Handle reasoning content (thoughts).
     // Tagged thinking providers may put thoughts in content, while other
@@ -1760,6 +1866,15 @@ export function convertOpenAIChunkToLlm(
     }
 
     // Handle text content
+    const demoteLeadingThinking =
+      !reasoningText &&
+      requestContext.hasStructuredReasoningContent !== true &&
+      requestContext.hasThinkingTagInReasoning !== true;
+    const blockOnlyIsReasoning =
+      Boolean(choice.finish_reason) &&
+      (choice.finish_reason === 'tool_calls' ||
+        Boolean(choice.delta?.tool_calls?.length) ||
+        toolCallParser.getCompletedToolCalls().length > 0);
     if (typeof choice.delta?.content === 'string') {
       const rawContent = choice.delta.content;
       const replayState = requestContext.textDeltaState;
@@ -1804,10 +1919,28 @@ export function convertOpenAIChunkToLlm(
         // than stranded between two prose runs.
         const drainedWhitespace =
           requestContext.trailingThinkingTagFilter?.drainWhitespace() ?? '';
+        // A content-only hold from before the reasoning channel appeared is
+        // settled as reasoning ahead of the takeover; the tagged parser owns
+        // only what follows it. The helper releases a bare prefix as prose
+        // instead of failing the turn.
+        const demoter = requestContext.leadingThinkingBlockDemoter;
+        requestContext.leadingThinkingBlockDemoter = undefined;
+        const leadingParts = demoter
+          ? settleLeadingHoldAsReasoning(
+              requestContext,
+              demoter,
+              '',
+              Boolean(choice.finish_reason),
+              'takeover',
+            )
+          : [];
         contentParts = requestContext.taggedThinkingParser.parse(
           drainedWhitespace + taggedThinkingCandidate,
           Boolean(choice.finish_reason),
         );
+        if (leadingParts.length) {
+          contentParts.unshift(...leadingParts);
+        }
       } else if (normalizedContent || choice.finish_reason) {
         // Skip empty-string push mid-stream; still call on finish_reason to
         // flush any buffered tagged-thinking content.
@@ -1816,6 +1949,8 @@ export function convertOpenAIChunkToLlm(
           requestContext,
           Boolean(choice.finish_reason),
           completedNormally(choice.finish_reason, reasoningText),
+          demoteLeadingThinking,
+          blockOnlyIsReasoning,
         );
       }
     } else if (choice.finish_reason) {
@@ -1825,6 +1960,8 @@ export function convertOpenAIChunkToLlm(
         requestContext,
         true,
         completedNormally(choice.finish_reason, reasoningText),
+        demoteLeadingThinking,
+        blockOnlyIsReasoning,
       );
     }
 
