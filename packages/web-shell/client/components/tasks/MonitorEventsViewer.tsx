@@ -18,7 +18,9 @@ import { useCopiedFlash } from '../../hooks/useCopiedFlash';
 import { useI18n } from '../../i18n';
 import { writeClipboardText } from '../../utils/clipboard';
 import { formatRuntime } from '../../utils/formatRuntime';
+import { sanitizeControlChars } from '../messages/toolFormatting';
 import {
+  buildStableEventKeys,
   formatClockTime,
   MONITOR_QUOTA_WARNING_RATIO,
   splitHighlightParts,
@@ -83,14 +85,18 @@ export function MonitorEventsViewer({
     if (!events) return [];
     if (!normalizedQuery) return events;
     return events.filter((ev) =>
-      ev.line.toLowerCase().includes(normalizedQuery),
+      sanitizeControlChars(ev.line).toLowerCase().includes(normalizedQuery),
     );
   }, [events, normalizedQuery]);
+  const eventKeys = useMemo(
+    () => buildStableEventKeys(filteredEvents),
+    [filteredEvents],
+  );
 
   useEffect(() => {
     if (!autoFollow || !listRef.current) return;
     listRef.current.scrollTop = listRef.current.scrollHeight;
-  }, [autoFollow, filteredEvents.length, events?.length]);
+  }, [autoFollow, task.eventCount, filteredEvents]);
 
   const handleScroll = useCallback(() => {
     const el = listRef.current;
@@ -114,7 +120,10 @@ export function MonitorEventsViewer({
   const handleCopyEvents = useCallback(async () => {
     if (filteredEvents.length === 0) return;
     const text = filteredEvents
-      .map((ev) => `[${formatClockTime(ev.at, language)}] ${ev.line}`)
+      .map(
+        (ev) =>
+          `[${formatClockTime(ev.at, language)}] ${sanitizeControlChars(ev.line)}`,
+      )
       .join('\n');
     try {
       await writeClipboardText(text);
@@ -150,6 +159,7 @@ export function MonitorEventsViewer({
               <div
                 className={styles.quotaTrack}
                 role="progressbar"
+                aria-label={t('tasks.obs.monitorQuota')}
                 aria-valuenow={task.eventCount}
                 aria-valuemin={0}
                 aria-valuemax={maxEvents}
@@ -273,7 +283,7 @@ export function MonitorEventsViewer({
             </label>
             {normalizedQuery && (
               <span className={styles.sectionMeta} role="status">
-                {t('tasks.obs.filterMatches', {
+                {t('tasks.obs.monitorEventsFilterMatches', {
                   matched: filteredEvents.length,
                   total: events.length,
                 })}
@@ -302,32 +312,38 @@ export function MonitorEventsViewer({
           <div
             ref={listRef}
             className={styles.eventsList}
+            tabIndex={0}
+            role="region"
+            aria-label={t('tasks.obs.monitorEventsTitle')}
             onScroll={handleScroll}
           >
-            {filteredEvents.map((ev, index) => (
-              <div key={`${ev.at}-${index}`} className={styles.eventRow}>
-                <span className={styles.eventTime}>
-                  {formatClockTime(ev.at, language)}
-                </span>
-                <span className={styles.eventLine}>
-                  {normalizedQuery
-                    ? splitHighlightParts(ev.line, filterQuery).map(
-                        (part, partIdx) =>
-                          part.match ? (
-                            <mark
-                              key={partIdx}
-                              className={styles.highlightMark}
-                            >
-                              {part.text}
-                            </mark>
-                          ) : (
-                            part.text
-                          ),
-                      )
-                    : ev.line}
-                </span>
-              </div>
-            ))}
+            {filteredEvents.map((ev, index) => {
+              const safeLine = sanitizeControlChars(ev.line);
+              return (
+                <div key={eventKeys[index]} className={styles.eventRow}>
+                  <span className={styles.eventTime}>
+                    {formatClockTime(ev.at, language)}
+                  </span>
+                  <span className={styles.eventLine}>
+                    {normalizedQuery
+                      ? splitHighlightParts(safeLine, filterQuery).map(
+                          (part, partIdx) =>
+                            part.match ? (
+                              <mark
+                                key={partIdx}
+                                className={styles.highlightMark}
+                              >
+                                {part.text}
+                              </mark>
+                            ) : (
+                              part.text
+                            ),
+                        )
+                      : safeLine}
+                  </span>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

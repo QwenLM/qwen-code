@@ -30,29 +30,30 @@ export function ShellRuntimeHealthStrip({
   const { t } = useI18n();
   if (!runtime) return null;
 
-  const isEmptyCapturedOutput =
-    !runtime.outputTail &&
-    (runtime.outputBytes === undefined || runtime.outputBytes === 0);
   const redirectedTarget = runtime.outputRedirectedTarget;
-  const showRedirectedBanner = Boolean(
-    redirectedTarget && isEmptyCapturedOutput,
-  );
-
   const stateKey = running ? processStateI18nKey(runtime.processState) : null;
   const hasCpu = running && runtime.cpuTimeMs !== undefined;
   const children = running ? (runtime.childProcesses ?? []) : [];
-  const showQuietBadge =
-    running &&
-    quietMs !== undefined &&
-    quietMs >= 1000 &&
-    !showRedirectedBanner;
+  const childCount = running
+    ? (runtime.childProcessCount ?? children.length)
+    : 0;
+  const showQuietBadge = running && quietMs !== undefined && quietMs >= 1000;
   const showQuietWarning =
     showQuietBadge && quietMs >= SHELL_SILENCE_WARNING_THRESHOLD_MS;
 
   const hasHealthSignals =
     Boolean(stateKey) || hasCpu || children.length > 0 || showQuietBadge;
+  const hasRedirectNotice = Boolean(redirectedTarget);
 
-  if (!hasHealthSignals && !showRedirectedBanner) return null;
+  if (!hasHealthSignals && !hasRedirectNotice) return null;
+
+  const childHeader =
+    childCount > children.length
+      ? t('tasks.obs.childProcessesOf', {
+          shown: children.length,
+          total: childCount,
+        })
+      : `${t('tasks.obs.childProcesses')} (${childCount})`;
 
   return (
     <>
@@ -106,9 +107,7 @@ export function ShellRuntimeHealthStrip({
           </div>
           {children.length > 0 && (
             <div className={styles.section}>
-              <div className={styles.sectionLabel}>
-                {t('tasks.obs.childProcesses')} ({children.length})
-              </div>
+              <div className={styles.sectionLabel}>{childHeader}</div>
               <div className={styles.childProcessList}>
                 {children.map((child) => (
                   <div
@@ -127,15 +126,17 @@ export function ShellRuntimeHealthStrip({
             </div>
           )}
           {showQuietWarning && (
-            <div className={styles.warningBanner} role="status">
-              {t('tasks.obs.quietWarning', {
-                duration: formatRuntime(quietMs),
-              })}
+            <div
+              className={styles.warningBanner}
+              role="status"
+              data-quiet-warning="true"
+            >
+              {t('tasks.obs.quietWarning')}
             </div>
           )}
         </div>
       )}
-      {showRedirectedBanner && redirectedTarget && (
+      {hasRedirectNotice && redirectedTarget && (
         <div
           className={styles.infoBanner}
           role="status"

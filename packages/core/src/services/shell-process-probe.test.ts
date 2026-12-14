@@ -103,11 +103,44 @@ describe('shell-process-probe parsers', () => {
     expect(summary!.memoryBytes).toBe((2048 + 10240 + 81920 + 1024 * 5) * 1024);
     expect(summary!.cpuTimeMs).toBe(100 + 1000 + 12400 + 50 * 3);
     expect(summary!.childProcesses).toHaveLength(MAX_CHILD_PROCESS_SUMMARIES);
+    expect(summary!.childProcessCount).toBe(7);
     expect(summary!.childProcesses![0]).toEqual({
       pid: 102,
       command: 'node gh-pr-watch.mjs 20309',
       state: 'R',
     });
+  });
+
+  it('keeps a running child over earlier sleeping children when capping summaries', () => {
+    const nodes = [
+      { pid: 1, ppid: 0, state: 'S', command: 'bash' },
+      ...Array.from({ length: 5 }, (_, i) => ({
+        pid: 20 + i,
+        ppid: 1,
+        state: 'S',
+        command: `sleep ${i + 1}`,
+      })),
+      { pid: 30, ppid: 1, state: 'R', command: 'node busy-worker.js' },
+    ];
+    const summary = summarizeProcessTreeHealth(nodes, 1);
+    expect(summary!.childProcesses).toHaveLength(MAX_CHILD_PROCESS_SUMMARIES);
+    expect(summary!.childProcessCount).toBe(6);
+    expect(summary!.childProcesses!.some((child) => child.pid === 30)).toBe(
+      true,
+    );
+  });
+
+  it('reports total descendants beyond the five-summary cap', () => {
+    const nodes = Array.from({ length: 12 }, (_, i) => ({
+      pid: 100 + i,
+      ppid: 1,
+      state: 'S',
+      command: `worker-${i}`,
+    }));
+    nodes.unshift({ pid: 1, ppid: 0, state: 'S', command: 'bash' });
+    const summary = summarizeProcessTreeHealth(nodes, 1);
+    expect(summary!.childProcesses).toHaveLength(MAX_CHILD_PROCESS_SUMMARIES);
+    expect(summary!.childProcessCount).toBe(12);
   });
 
   it('sanitizes control characters and truncates overly long child process commands', () => {
@@ -145,12 +178,19 @@ describe('detectShellOutputRedirectionTarget', () => {
     ['node watch.mjs 1>/tmp/out.log', '/tmp/out.log'],
     ['node watch.mjs &>/tmp/combined.log', '/tmp/combined.log'],
     ['node watch.mjs >| "/tmp/my watch.log"', '/tmp/my watch.log'],
+    ['node watch.mjs > "/tmp/ci  run 42.log" 2>&1', '/tmp/ci  run 42.log'],
+    ['node app.js >& /tmp/both.log', '/tmp/both.log'],
     [
       'cd /repo && node watch.mjs > /tmp/after-cd.log 2>&1 &',
       '/tmp/after-cd.log',
     ],
     ['exec > /tmp/script.log 2>&1; node watch.mjs', '/tmp/script.log'],
     ['node app.js | tee /tmp/copy.log > /dev/null', '/dev/null'],
+    [
+      "cat > /tmp/notes.log <<'EOF'\nhello > /tmp/body-line.log\nEOF",
+      '/tmp/notes.log',
+    ],
+    ['while true; do date > /tmp/tick.log; sleep 1; done', '/tmp/tick.log'],
     [
       "env FOO=1 sh -lc 'node worker.mjs >> /tmp/nested.log 2>&1'",
       '/tmp/nested.log',
@@ -166,8 +206,10 @@ describe('detectShellOutputRedirectionTarget', () => {
     'node app.js 1>&2',
     'node app.js >&2',
     'echo "hello > /tmp/not-a-redirect.log"',
+    '[[ "$branch" > "main" ]]',
+    '[[ "$a" > "$b" ]] && echo ok',
+    '(( count > limit )) && echo high',
     'cmd1 > /tmp/stage1.log | grep ready',
-    'cmd1 > /tmp/stage1.log && echo done',
     '',
   ])('returns undefined when stdout is not redirected: %s', (command) => {
     expect(detectShellOutputRedirectionTarget(command)).toBeUndefined();
@@ -193,7 +235,7 @@ describe.skipIf(process.platform === 'win32')(
         'bash',
         [
           '-c',
-          `"${process.execPath}" -e "const end = Date.now() + 250; while (Date.now() < end) {} setTimeout(() => {}, 30000);"; true`,
+          `"${process.execPath}" -e "setTimeout(() => {}, 30000); const end = Date.now() + 250; while (Date.now() < end) {}"; true`,
         ],
         {
           detached: true,

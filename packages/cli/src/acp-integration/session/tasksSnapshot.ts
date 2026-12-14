@@ -189,7 +189,9 @@ export function serializeShellTask(
 function serializeMonitorTask(
   entry: MonitorTask,
   now: number,
+  includeRecentEvents: boolean,
 ): ServeSessionMonitorTaskStatus {
+  const shouldIncludeEvents = includeRecentEvents || entry.status === 'running';
   return {
     kind: 'monitor',
     id: entry.id,
@@ -205,7 +207,9 @@ function serializeMonitorTask(
     ...optionalField('cwd', entry.cwd),
     ...optionalField('maxEvents', entry.maxEvents),
     ...optionalField('idleTimeoutMs', entry.idleTimeoutMs),
-    ...(entry.recentEvents && entry.recentEvents.length > 0
+    ...(shouldIncludeEvents &&
+    entry.recentEvents &&
+    entry.recentEvents.length > 0
       ? {
           recentEvents: entry.recentEvents.map((ev) => ({
             at: ev.at,
@@ -317,9 +321,10 @@ export function buildSessionTasksStatus(
   config: Config,
   now = Date.now(),
   workflowHistory: readonly WorkflowSnapshot[] = [],
-  options: { includeWorkflows?: boolean } = {},
+  options: { includeWorkflows?: boolean; includeMonitorEvents?: boolean } = {},
 ): ServeSessionTasksStatus {
   const includeWorkflows = options.includeWorkflows === true;
+  const includeMonitorEvents = options.includeMonitorEvents === true;
   const workflowTasks = includeWorkflows
     ? config.getWorkflowRunRegistry().list()
     : [];
@@ -338,7 +343,7 @@ export function buildSessionTasksStatus(
     ...config
       .getMonitorRegistry()
       .getAll()
-      .map((entry) => serializeMonitorTask(entry, now)),
+      .map((entry) => serializeMonitorTask(entry, now, includeMonitorEvents)),
     ...(includeWorkflows
       ? workflowTasks.map((entry) => serializeWorkflowTask(entry, now))
       : []),

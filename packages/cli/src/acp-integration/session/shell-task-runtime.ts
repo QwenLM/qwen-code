@@ -20,7 +20,53 @@ import {
   type ServeSessionShellTaskRuntime,
   type ServeSessionTaskRuntimeStatus,
 } from '@qwen-code/acp-bridge/status';
+import type { ShellProcessHealthSnapshot } from '@qwen-code/qwen-code-core/services/shell-process-probe.js';
 import { serializeShellTask } from './tasksSnapshot.js';
+
+const HEALTH_SAMPLE_TTL_MS = 2_000;
+const MAX_HEALTH_CACHE_ENTRIES = 64;
+
+interface CachedHealthSample {
+  sampledAt: number;
+  snapshot: ShellProcessHealthSnapshot | undefined;
+}
+
+const healthSampleCache = new Map<string, CachedHealthSample>();
+
+function readCachedHealthSample(
+  cacheKey: string,
+  now: number,
+): CachedHealthSample | undefined {
+  const cached = healthSampleCache.get(cacheKey);
+  if (!cached) return undefined;
+  if (now - cached.sampledAt >= HEALTH_SAMPLE_TTL_MS) {
+    healthSampleCache.delete(cacheKey);
+    return undefined;
+  }
+  return cached;
+}
+
+function storeCachedHealthSample(
+  cacheKey: string,
+  now: number,
+  snapshot: ShellProcessHealthSnapshot | undefined,
+): void {
+  for (const [key, entry] of healthSampleCache) {
+    if (now - entry.sampledAt >= HEALTH_SAMPLE_TTL_MS) {
+      healthSampleCache.delete(key);
+    }
+  }
+  while (healthSampleCache.size >= MAX_HEALTH_CACHE_ENTRIES) {
+    const oldestKey = healthSampleCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    healthSampleCache.delete(oldestKey);
+  }
+  healthSampleCache.set(cacheKey, { sampledAt: now, snapshot });
+}
+
+export function resetShellTaskRuntimeHealthCacheForTests(): void {
+  healthSampleCache.clear();
+}
 
 export async function buildShellTaskRuntimeStatus(
   sessionId: string,
@@ -28,6 +74,7 @@ export async function buildShellTaskRuntimeStatus(
   taskId: string,
   options?: { tailBytes?: number },
 ): Promise<ServeSessionTaskRuntimeStatus> {
+  const persistedSessionId = config.getSessionId();
   const liveEntry = config.getBackgroundShellRegistry().get(taskId);
   const evictedEntry = liveEntry
     ? null
@@ -35,7 +82,7 @@ export async function buildShellTaskRuntimeStatus(
         path.join(
           config.storage.getProjectTempDir(),
           'background-shells',
-          config.getSessionId(),
+          persistedSessionId,
         ),
         taskId,
       );
@@ -55,7 +102,15 @@ export async function buildShellTaskRuntimeStatus(
     liveEntry.status === 'running' &&
     liveEntry.pid !== undefined
   ) {
-    const health = await sampleShellProcessHealth(liveEntry.pid);
+    const nowMs = Date.now();
+    const cacheKey = `${persistedSessionId}\0${taskId}\0${liveEntry.pid}`;
+    const cached = readCachedHealthSample(cacheKey, nowMs);
+    const health = cached
+      ? cached.snapshot
+      : await sampleShellProcessHealth(liveEntry.pid);
+    if (!cached) {
+      storeCachedHealthSample(cacheKey, nowMs, health);
+    }
     if (health) {
       if (health.memoryBytes !== undefined) {
         runtime.memoryBytes = health.memoryBytes;
@@ -68,6 +123,9 @@ export async function buildShellTaskRuntimeStatus(
       }
       if (health.childProcesses && health.childProcesses.length > 0) {
         runtime.childProcesses = health.childProcesses;
+      }
+      if (health.childProcessCount !== undefined) {
+        runtime.childProcessCount = health.childProcessCount;
       }
     }
   }
@@ -82,6 +140,7 @@ export async function buildShellTaskRuntimeStatus(
     if (stat.isFile()) {
       runtime.outputBytes = stat.size;
       runtime.outputModifiedAt = stat.mtimeMs;
+      runtime.outputAgeMs = Math.max(0, Math.floor(Date.now() - stat.mtimeMs));
     }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {

@@ -5,6 +5,7 @@
  */
 
 import { execFile } from 'node:child_process';
+import { stripDisplayControlChars } from './terminalSafe.js';
 
 /**
  * Resident-set sampling for a process tree, used by the daemon's shell-task
@@ -26,6 +27,133 @@ const SAMPLE_MAX_BUFFER = 4 * 1024 * 1024;
 const PS_RSS_UNIT_BYTES = 1024;
 /** `Win32_Process.WorkingSetSize` is already in bytes. */
 const WINDOWS_RSS_UNIT_BYTES = 1;
+export const MAX_CHILD_COMMAND_CHARS = 160;
+const POSIX_PS_FIELDS = 'pid=,ppid=,rss=,state=,cputime=,args=';
+
+export interface ProcessNodeSample {
+  pid: number;
+  ppid: number;
+  memoryBytes?: number;
+  state?: string;
+  cpuTimeMs?: number;
+  command?: string;
+}
+
+const STATE_ALIASES: Readonly<Record<string, string>> = {
+  R: 'R',
+  S: 'S',
+  I: 'S',
+  D: 'D',
+  U: 'D',
+  T: 'T',
+  Z: 'Z',
+};
+
+export function normalizeProcessState(
+  raw: string | undefined,
+): string | undefined {
+  if (!raw) return undefined;
+  return STATE_ALIASES[raw.trim().charAt(0).toUpperCase()];
+}
+
+export function sanitizeProcessCommand(
+  raw: string,
+  maxChars = MAX_CHILD_COMMAND_CHARS,
+): string {
+  const cleaned = stripDisplayControlChars(raw).replace(/\s+/g, ' ').trim();
+  const chars = Array.from(cleaned);
+  if (chars.length <= maxChars) return cleaned;
+  return `${chars
+    .slice(0, Math.max(0, maxChars - 1))
+    .join('')
+    .trimEnd()}…`;
+}
+
+export function parsePosixCpuTimeMs(raw: string): number | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+
+  let days = 0;
+  let rest = trimmed;
+  const dashIdx = rest.indexOf('-');
+  if (dashIdx >= 0) {
+    days = Number(rest.slice(0, dashIdx));
+    if (!Number.isFinite(days) || days < 0) return undefined;
+    rest = rest.slice(dashIdx + 1);
+  }
+
+  const parts = rest.split(':');
+  if (parts.length !== 2 && parts.length !== 3) return undefined;
+
+  let hours = 0;
+  let minutes = 0;
+  let seconds = 0;
+  if (parts.length === 3) {
+    hours = Number(parts[0]);
+    minutes = Number(parts[1]);
+    seconds = Number(parts[2]);
+  } else {
+    minutes = Number(parts[0]);
+    seconds = Number(parts[1]);
+  }
+  if (
+    !Number.isFinite(hours) ||
+    !Number.isFinite(minutes) ||
+    !Number.isFinite(seconds) ||
+    hours < 0 ||
+    minutes < 0 ||
+    seconds < 0
+  ) {
+    return undefined;
+  }
+  return Math.round(
+    ((days * 24 + hours) * 3600 + minutes * 60 + seconds) * 1000,
+  );
+}
+
+export function parsePosixPsOutput(output: string): ProcessNodeSample[] {
+  const rows: ProcessNodeSample[] = [];
+  for (const line of output.split(/\r?\n/)) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s*(.*)$/.exec(
+      line,
+    );
+    if (!match) continue;
+    const pid = Number(match[1]);
+    const ppid = Number(match[2]);
+    const rssKb = Number(match[3]);
+    if (
+      !Number.isInteger(pid) ||
+      pid <= 0 ||
+      !Number.isInteger(ppid) ||
+      ppid < 0
+    ) {
+      continue;
+    }
+    const state = normalizeProcessState(match[4]);
+    const cpuTimeMs = parsePosixCpuTimeMs(match[5]!);
+    const command = sanitizeProcessCommand(match[6] ?? '');
+    rows.push({
+      pid,
+      ppid,
+      ...(Number.isFinite(rssKb) && rssKb >= 0
+        ? { memoryBytes: rssKb * PS_RSS_UNIT_BYTES }
+        : {}),
+      ...(state !== undefined ? { state } : {}),
+      ...(cpuTimeMs !== undefined ? { cpuTimeMs } : {}),
+      ...(command ? { command } : {}),
+    });
+  }
+  return rows;
+}
+
+/**
+ * Single POSIX `ps` sampling entry point shared by the RSS sampler and the
+ * richer shell process-health probe so both stay on one invocation contract.
+ */
+export async function queryPosixProcessTable(): Promise<ProcessNodeSample[]> {
+  const stdout = await run('ps', ['-axo', POSIX_PS_FIELDS]);
+  return parsePosixPsOutput(stdout);
+}
 
 export interface ProcessTableRow {
   pid: number;
@@ -126,12 +254,16 @@ export async function sampleProcessTreeRssBytes(
         WINDOWS_RSS_UNIT_BYTES,
       );
     }
-    const stdout = await run('ps', ['-axo', 'pid=,ppid=,rss=']);
-    return sumProcessTreeRssBytes(
-      parseProcessTable(stdout),
-      rootPid,
-      PS_RSS_UNIT_BYTES,
-    );
+    const rows = await queryPosixProcessTable();
+    const rssRows: ProcessTableRow[] = rows.map((row) => ({
+      pid: row.pid,
+      ppid: row.ppid,
+      rss:
+        row.memoryBytes !== undefined
+          ? Math.round(row.memoryBytes / PS_RSS_UNIT_BYTES)
+          : 0,
+    }));
+    return sumProcessTreeRssBytes(rssRows, rootPid, PS_RSS_UNIT_BYTES);
   } catch {
     return undefined;
   }

@@ -48,6 +48,7 @@ import {
   type DaemonSessionTasksOptions,
 } from './query-suffixes.js';
 import type { DaemonStatusRequestOptions } from './query-suffixes.js';
+import type { DaemonSessionTaskRuntimeOptions } from './task-runtime-types.js';
 import { DaemonHttpError } from './DaemonHttpError.js';
 import { DaemonSkillInstallError } from './DaemonSkillInstallError.js';
 import {
@@ -4590,7 +4591,7 @@ export class DaemonClient {
     sessionId: string,
     taskId: string,
     clientId?: string,
-    options?: { tailBytes?: number },
+    options?: DaemonSessionTaskRuntimeOptions,
   ): Promise<DaemonSessionTaskRuntimeStatus> {
     const query =
       options?.tailBytes !== undefined

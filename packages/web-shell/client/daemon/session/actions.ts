@@ -4184,16 +4184,15 @@ export function createDaemonSessionActions({
       if (!session) throw new Error('Daemon session is not connected');
       try {
         return await withActionTimeout(
-          session.tasks(
-            opts?.includeSubSessions
-              ? {
-                  includeSubSessions: true,
-                  ...(opts.includeRemoteSubSessions
-                    ? { includeRemoteSubSessions: true }
-                    : {}),
-                }
-              : {},
-          ),
+          session.tasks({
+            ...(opts?.includeSubSessions ? { includeSubSessions: true } : {}),
+            ...(opts?.includeSubSessions && opts.includeRemoteSubSessions
+              ? { includeRemoteSubSessions: true }
+              : {}),
+            ...(opts?.includeMonitorEvents
+              ? { includeMonitorEvents: true }
+              : {}),
+          }),
           'Get tasks timed out',
         );
       } catch (error) {

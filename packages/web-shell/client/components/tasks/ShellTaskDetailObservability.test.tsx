@@ -14,6 +14,11 @@ import type {
   DaemonSessionTaskRuntimeStatus,
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider, type WebShellLanguage } from '../../i18n';
+import { DaemonAvailabilityContext } from '../../daemon/availability-context';
+import type {
+  DaemonAvailability,
+  DaemonAvailabilityState,
+} from '../../daemon/availability';
 
 const { actions, downloadSpy } = vi.hoisted(() => ({
   actions: {
@@ -79,25 +84,79 @@ function runtimeResponse(
   };
 }
 
+function makeAvailabilityController(initial: DaemonAvailabilityState) {
+  let state = initial;
+  const listeners = new Set<() => void>();
+  const controller: DaemonAvailability = {
+    getSnapshot: () => state,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    assertAvailable: () => {},
+    getGeneration: () => 0,
+    reportFailure: () => {},
+  };
+  const setState = (next: DaemonAvailabilityState) => {
+    state = next;
+    for (const listener of listeners) listener();
+  };
+  return { controller, setState };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 function mount(
   task: DaemonSessionShellTaskStatus,
-  language: WebShellLanguage = 'en',
+  options: {
+    language?: WebShellLanguage;
+    availability?: DaemonAvailability;
+  } = {},
 ) {
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
   mounted.push({ root, container });
   const render = (next: DaemonSessionShellTaskStatus) => {
+    const inner = (
+      <I18nProvider language={options.language ?? 'en'}>
+        <ShellTaskDetail task={next} />
+      </I18nProvider>
+    );
     act(() => {
       root.render(
-        <I18nProvider language={language}>
-          <ShellTaskDetail task={next} />
-        </I18nProvider>,
+        options.availability ? (
+          <DaemonAvailabilityContext.Provider value={options.availability}>
+            {inner}
+          </DaemonAvailabilityContext.Provider>
+        ) : (
+          inner
+        ),
       );
     });
   };
   render(task);
   return { container, render };
+}
+
+function findButton(container: HTMLElement, label: string) {
+  return Array.from(container.querySelectorAll('button')).find((button) =>
+    button.textContent?.includes(label),
+  );
+}
+
+async function flush() {
+  await act(async () => {
+    await Promise.resolve();
+  });
 }
 
 afterEach(() => {
@@ -114,60 +173,57 @@ afterEach(() => {
 });
 
 describe('ShellTaskDetail observability enhancements', () => {
-  it('renders process health strip, CPU active delta, child processes, and redirection notice without false silence warning', async () => {
+  it('renders health strip, truncated child count, redirection hint, and still shows the quiet warning', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_700_000_000_000);
+    const children = [
+      {
+        pid: 4012,
+        command: 'node /home/user/.qwen/scripts/gh-pr-watch.mjs 20309',
+        state: 'R',
+      },
+      { pid: 4013, command: 'sleep 1', state: 'S' },
+      { pid: 4014, command: 'sleep 2', state: 'S' },
+      { pid: 4015, command: 'sleep 3', state: 'S' },
+      { pid: 4016, command: 'sleep 4', state: 'S' },
+    ];
+    const runtime = {
+      memoryBytes: 95 * 1024 * 1024,
+      processState: 'R',
+      cpuTimeMs: 12_000,
+      childProcesses: children,
+      childProcessCount: 12,
+      outputRedirectedTarget: '/tmp/s4-r13-ciwatch-20309.log',
+      outputBytes: 0,
+      outputAgeMs: 90_000,
+    };
     actions.getTaskRuntime
+      .mockResolvedValueOnce(runtimeResponse(runtime))
       .mockResolvedValueOnce(
-        runtimeResponse({
-          memoryBytes: 95 * 1024 * 1024,
-          processState: 'R',
-          cpuTimeMs: 12_000,
-          childProcesses: [
-            {
-              pid: 4012,
-              command: 'node /home/user/.qwen/scripts/gh-pr-watch.mjs 20309',
-              state: 'R',
-            },
-          ],
-          outputRedirectedTarget: '/tmp/s4-r13-ciwatch-20309.log',
-          outputBytes: 0,
-        }),
-      )
-      .mockResolvedValueOnce(
-        runtimeResponse({
-          memoryBytes: 95 * 1024 * 1024,
-          processState: 'R',
-          cpuTimeMs: 12_250,
-          childProcesses: [
-            {
-              pid: 4012,
-              command: 'node /home/user/.qwen/scripts/gh-pr-watch.mjs 20309',
-              state: 'R',
-            },
-          ],
-          outputRedirectedTarget: '/tmp/s4-r13-ciwatch-20309.log',
-          outputBytes: 0,
-        }),
+        runtimeResponse({ ...runtime, cpuTimeMs: 12_250, outputAgeMs: 90_000 }),
       );
 
     const { container } = mount(makeShellTask());
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await flush();
 
     expect(
       container.querySelector('[data-process-state="R"]')?.textContent,
     ).toContain('Running (R)');
     expect(container.textContent).toContain('95.0 MB');
+    expect(container.textContent).toContain('Child processes (5 of 12)');
     expect(container.textContent).toContain('gh-pr-watch.mjs 20309');
     expect(
       container.querySelector('[data-shell-redirected-notice="true"]')
         ?.textContent,
+    ).toContain('contains a stdout redirection to');
+    expect(
+      container.querySelector('[data-shell-redirected-notice="true"]')
+        ?.textContent,
     ).toContain('/tmp/s4-r13-ciwatch-20309.log');
-    // Redirected stdout must NOT show a false "no output" hang warning.
-    expect(container.querySelector('[data-quiet-duration="true"]')).toBeNull();
-    expect(container.textContent).not.toContain('check process state');
+    // The redirection hint must not suppress the independent silence signal.
+    expect(
+      container.querySelector('[data-quiet-warning="true"]'),
+    ).not.toBeNull();
 
     // Advance 1s to verify smooth 1s ticking before the 3s runtime poll.
     expect(container.textContent).toContain('2h 41m');
@@ -179,7 +235,7 @@ describe('ShellTaskDetail observability enhancements', () => {
     ).toContain('Active (+250 ms)');
   });
 
-  it('shows silence warning when a non-redirected running shell has no new output for >= 60s', async () => {
+  it('shows the silence warning only from 60s onward and keeps the live region text stable', async () => {
     vi.useFakeTimers();
     const now = 1_700_000_200_000;
     vi.setSystemTime(now);
@@ -188,7 +244,8 @@ describe('ShellTaskDetail observability enhancements', () => {
         processState: 'S',
         cpuTimeMs: 500,
         outputBytes: 128,
-        outputModifiedAt: now - 90_000,
+        outputAgeMs: 59_000,
+        outputModifiedAt: now - 59_000,
         outputTail: 'waiting for upstream...',
       }),
     );
@@ -200,17 +257,63 @@ describe('ShellTaskDetail observability enhancements', () => {
         runtimeMs: 120_000,
       }),
     );
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await flush();
 
     expect(
       container.querySelector('[data-quiet-duration="true"]')?.textContent,
-    ).toContain('1m 30s');
-    expect(container.textContent).toContain('No new output for 1m 30s');
+    ).toContain('59s');
+    expect(container.querySelector('[data-quiet-warning="true"]')).toBeNull();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    const warning = container.querySelector('[data-quiet-warning="true"]');
+    expect(warning).not.toBeNull();
+    const warningText = warning?.textContent;
+    expect(warningText).toContain('No new output for a while');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(
+      container.querySelector('[data-quiet-warning="true"]')?.textContent,
+    ).toBe(warningText);
+    expect(
+      container.querySelector('[data-quiet-duration="true"]')?.textContent,
+    ).toContain('1m 1s');
   });
 
-  it('filters and highlights output lines, toggles auto-follow, loads 64 KB tail, and downloads logs', async () => {
+  it('computes silence from daemon-supplied outputAgeMs instead of comparing browser and daemon clocks', async () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_500_000;
+    vi.setSystemTime(now);
+    actions.getTaskRuntime.mockResolvedValue(
+      runtimeResponse({
+        processState: 'S',
+        outputBytes: 12,
+        outputTail: 'tail',
+        outputAgeMs: 90_000,
+        // Deliberately skewed browser-side mtime far in the past.
+        outputModifiedAt: 1,
+      }),
+    );
+    const { container } = mount(
+      makeShellTask({
+        command: 'node long-job.mjs',
+        startTime: now - 120_000,
+        runtimeMs: 120_000,
+      }),
+    );
+    await flush();
+    expect(
+      container.querySelector('[data-quiet-duration="true"]')?.textContent,
+    ).toContain('1m 30s');
+    expect(
+      container.querySelector('[data-quiet-warning="true"]'),
+    ).not.toBeNull();
+  });
+
+  it('filters and highlights output, keeps the region accessible, loads 64 KB once, and downloads the log', async () => {
     actions.getTaskRuntime
       .mockResolvedValueOnce(
         runtimeResponse({
@@ -229,9 +332,13 @@ describe('ShellTaskDetail observability enhancements', () => {
       );
 
     const { container } = mount(makeShellTask({ status: 'completed' }));
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await flush();
+
+    const outputRegion = container.querySelector(
+      'pre[role="region"][aria-label="Output"]',
+    );
+    expect(outputRegion).not.toBeNull();
+    expect(outputRegion?.getAttribute('tabindex')).toBe('0');
 
     const filterInput = container.querySelector<HTMLInputElement>(
       'input[aria-label="Filter output…"]',
@@ -251,9 +358,7 @@ describe('ShellTaskDetail observability enhancements', () => {
     expect(marks[0]?.textContent).toBe('ERROR');
 
     // Toggle auto-follow off and back on
-    const followBtn = Array.from(container.querySelectorAll('button')).find(
-      (b) => b.textContent?.includes('Auto-follow'),
-    );
+    const followBtn = findButton(container, 'Auto-follow');
     expect(followBtn?.getAttribute('aria-pressed')).toBe('true');
     act(() => {
       followBtn?.click();
@@ -261,10 +366,8 @@ describe('ShellTaskDetail observability enhancements', () => {
     expect(followBtn?.getAttribute('aria-pressed')).toBe('false');
     expect(followBtn?.textContent).toContain('Follow paused');
 
-    // Load 64 KB tail
-    const loadMoreBtn = Array.from(container.querySelectorAll('button')).find(
-      (b) => b.textContent?.includes('Load 64 KB'),
-    );
+    // Load 64 KB tail: must issue exactly one extra request, not a duplicate poll.
+    const loadMoreBtn = findButton(container, 'Load 64 KB');
     await act(async () => {
       loadMoreBtn?.click();
       await Promise.resolve();
@@ -272,15 +375,17 @@ describe('ShellTaskDetail observability enhancements', () => {
     expect(actions.getTaskRuntime).toHaveBeenLastCalledWith('bg_1f9bc0c4', {
       tailBytes: 65536,
     });
+    expect(actions.getTaskRuntime).toHaveBeenCalledTimes(2);
+    expect(findButton(container, 'Load 64 KB')).toBeUndefined();
+    expect(findButton(container, 'Try again')).toBeUndefined();
 
     // Download log
-    const downloadBtn = Array.from(container.querySelectorAll('button')).find(
-      (b) => b.textContent?.includes('Download log'),
-    );
+    const downloadBtn = findButton(container, 'Download log');
     await act(async () => {
       downloadBtn?.click();
       await Promise.resolve();
     });
+    expect(actions.getTaskRuntime).toHaveBeenCalledTimes(2);
     expect(downloadSpy).toHaveBeenCalledTimes(1);
     const [blob, filename] = downloadSpy.mock.calls[0] as [Blob, string];
     expect(filename).toBe('bg_1f9bc0c4.log');
@@ -291,6 +396,91 @@ describe('ShellTaskDetail observability enhancements', () => {
       reader.readAsText(blob);
     });
     expect(downloadedText).toContain('earlier header');
+  });
+
+  it('keeps Load 64 KB when the response is still truncated and downloads with a partial marker', async () => {
+    actions.getTaskRuntime
+      .mockResolvedValueOnce(
+        runtimeResponse({
+          outputBytes: 500_000,
+          outputTail: 'abc',
+          outputTailTruncated: true,
+        }),
+      )
+      .mockResolvedValueOnce(
+        runtimeResponse({
+          outputBytes: 500_000,
+          outputTail: 'abc',
+          outputTailTruncated: true,
+        }),
+      )
+      .mockResolvedValueOnce(
+        runtimeResponse({
+          outputBytes: 500_000,
+          outputTail: 'abc',
+          outputTailTruncated: true,
+        }),
+      );
+    const { container } = mount(makeShellTask({ status: 'completed' }));
+    await flush();
+
+    await act(async () => {
+      findButton(container, 'Load 64 KB')?.click();
+      await Promise.resolve();
+    });
+    expect(findButton(container, 'Load 64 KB')).toBeDefined();
+
+    await act(async () => {
+      findButton(container, 'Download log')?.click();
+      await Promise.resolve();
+    });
+    expect(downloadSpy).toHaveBeenCalledTimes(1);
+    const [, filename] = downloadSpy.mock.calls[0] as [Blob, string];
+    expect(filename).toBe('bg_1f9bc0c4.partial.log');
+  });
+
+  it('pauses auto-follow when scrolling away and resumes near the bottom', async () => {
+    actions.getTaskRuntime.mockResolvedValue(
+      runtimeResponse({
+        outputBytes: 20,
+        outputTail: 'a\nb\nc\nd\ne\nf',
+      }),
+    );
+    const { container } = mount(makeShellTask({ status: 'completed' }));
+    await flush();
+    const pre = container.querySelector<HTMLPreElement>('pre[role="region"]');
+    expect(pre).not.toBeNull();
+    Object.defineProperty(pre!, 'scrollHeight', {
+      configurable: true,
+      value: 500,
+    });
+    Object.defineProperty(pre!, 'clientHeight', {
+      configurable: true,
+      value: 100,
+    });
+    const followBtn = findButton(container, 'Auto-follow')!;
+    expect(followBtn.getAttribute('aria-pressed')).toBe('true');
+
+    // Within the bottom slop: stays following.
+    pre!.scrollTop = 390;
+    act(() => {
+      pre!.dispatchEvent(new Event('scroll', { bubbles: true }));
+    });
+    expect(followBtn.getAttribute('aria-pressed')).toBe('true');
+
+    // Far from bottom: pauses.
+    pre!.scrollTop = 100;
+    act(() => {
+      pre!.dispatchEvent(new Event('scroll', { bubbles: true }));
+    });
+    expect(followBtn.getAttribute('aria-pressed')).toBe('false');
+
+    // Clicking resumes and pins to bottom.
+    act(() => {
+      followBtn.click();
+    });
+    expect(followBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(pre!.scrollTop).toBe(500);
   });
 
   it('shows explicit Stopping… feedback and reverts cleanly on failure, including in zh-CN', async () => {
@@ -305,14 +495,12 @@ describe('ShellTaskDetail observability enhancements', () => {
       .mockRejectedValueOnce(new Error('network'))
       .mockResolvedValueOnce({ cancelled: true });
 
-    const { container } = mount(makeShellTask(), 'zh-CN');
-    await act(async () => {
-      await Promise.resolve();
-    });
+    const { container } = mount(makeShellTask(), { language: 'zh-CN' });
+    await flush();
 
     expect(container.textContent).toContain('运行中 (R)');
     expect(container.textContent).toContain(
-      '已将 stdout 重定向至 /tmp/out.log',
+      '该命令包含指向 /tmp/out.log 的 stdout 重定向',
     );
 
     const stopBtn = Array.from(container.querySelectorAll('button')).find(
@@ -355,9 +543,7 @@ describe('ShellTaskDetail observability enhancements', () => {
         runtimeMs: 10_000,
       }),
     );
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await flush();
     expect(container.textContent).toContain('10s');
 
     await act(async () => {
@@ -365,5 +551,103 @@ describe('ShellTaskDetail observability enhancements', () => {
     });
     expect(container.textContent).toContain('11s');
     expect(actions.getTaskRuntime).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps Retry usable during background polls and shows Loading only for a user retry', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_700_000_000_000);
+    const backgroundPoll = deferred<DaemonSessionTaskRuntimeStatus>();
+    const userRetry = deferred<DaemonSessionTaskRuntimeStatus>();
+    actions.getTaskRuntime
+      .mockRejectedValueOnce(new Error('boom'))
+      .mockImplementationOnce(() => backgroundPoll.promise)
+      .mockImplementationOnce(() => userRetry.promise);
+
+    const { container } = mount(
+      makeShellTask({
+        status: 'running',
+        startTime: 1_700_000_000_000 - 10_000,
+        runtimeMs: 10_000,
+      }),
+    );
+    await flush();
+    const retryButton = findButton(container, 'Try again');
+    expect(retryButton).toBeDefined();
+    expect(retryButton?.disabled).toBe(false);
+
+    // Background poll starts at 3s and stays pending.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    expect(findButton(container, 'Try again')?.disabled).toBe(false);
+
+    // Clicking retry starts a user-initiated attempt and shows Loading.
+    await act(async () => {
+      findButton(container, 'Try again')?.click();
+      await Promise.resolve();
+    });
+    const loadingButton = findButton(container, 'Loading...');
+    expect(loadingButton).toBeDefined();
+    expect(loadingButton?.disabled).toBe(true);
+
+    userRetry.resolve(runtimeResponse({ processState: 'R', outputBytes: 0 }));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(findButton(container, 'Try again')).toBeUndefined();
+  });
+
+  it('stops polling while the daemon is unavailable and resumes on recovery', async () => {
+    vi.useFakeTimers();
+    const { controller, setState } = makeAvailabilityController('available');
+    actions.getTaskRuntime.mockResolvedValue(
+      runtimeResponse({ outputBytes: 0 }),
+    );
+    mount(
+      makeShellTask({
+        startTime: 1_700_000_000_000 - 10_000,
+        runtimeMs: 10_000,
+      }),
+      { availability: controller },
+    );
+    await flush();
+    expect(actions.getTaskRuntime).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      setState('unavailable');
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6_000);
+    });
+    expect(actions.getTaskRuntime).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      setState('available');
+      await Promise.resolve();
+    });
+    expect(actions.getTaskRuntime).toHaveBeenCalledTimes(2);
+  });
+
+  it('sanitizes control characters in command, description, and captured output', async () => {
+    actions.getTaskRuntime.mockResolvedValue(
+      runtimeResponse({
+        outputBytes: 10,
+        outputTail: 'bad\u001b[31m \u0007 line',
+      }),
+    );
+    const { container } = mount(
+      makeShellTask({
+        description: 'desc\u0007with\u001b[31mcontrols',
+        command: 'echo \u001b[31mhi',
+        status: 'completed',
+      }),
+    );
+    await flush();
+    const text = container.textContent ?? '';
+    expect(text.includes('\u001b')).toBe(false);
+    expect(text.includes('\u0007')).toBe(false);
+    expect(text).toContain('\\u001b');
+    expect(text).toContain('\\u0007');
   });
 });

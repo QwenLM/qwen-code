@@ -36,7 +36,7 @@ Long-running background shell tasks and monitor tasks in Web Shell currently lac
 
 ### Out of Scope (Owned by Other Slices)
 
-- No changes to `App.tsx`, `EnvironmentPanel.tsx`, `ComposerTaskChips.tsx`, `useBackgroundTasks.ts`, `ToolGroup.tsx`, `SubagentDetail.tsx`, `WebShellSidebar.tsx`, `SessionDetailsTooltip.tsx`, `SessionOverviewPanel.tsx`, `SessionPrHeaderStatus.tsx`, or `session-pr-bindings.ts`.
+- No changes to `EnvironmentPanel.tsx`, `ComposerTaskChips.tsx`, `useBackgroundTasks.ts`, `ToolGroup.tsx`, `SubagentDetail.tsx`, `WebShellSidebar.tsx`, `SessionDetailsTooltip.tsx`, `SessionOverviewPanel.tsx`, `SessionPrHeaderStatus.tsx`, or `session-pr-bindings.ts`. `App.tsx` changes only by forwarding optional `getTaskRuntime` options for restored task tabs.
 - Never reading arbitrary redirection target files from disk.
 
 ## Proposed Solution
@@ -57,19 +57,20 @@ export interface ShellProcessHealthSnapshot {
   processState?: string;
   cpuTimeMs?: number;
   childProcesses?: ShellChildProcessSummary[];
+  childProcessCount?: number;
 }
 ```
 
 - **Linux fast path (`/proc`)**: Reads `/proc` asynchronously with bounded concurrency and no external process spawns. Parses `/proc/<pid>/stat` using `lastIndexOf(')')` so process names containing spaces or parentheses never corrupt field offsets, extracts `ppid`, normalized single-character state (`R`/`S`/`D`/`Z`/`T`), and `utime + stime` ticks (converted to ms using Linux `USER_HZ = 100`). Walks descendants from `rootPid` with cycle protection. Only for PIDs inside the tree, reads `/proc/<pid>/status` (`VmRSS:` in KiB, accurate across 4 KiB / 16 KiB / 64 KiB page sizes) and `/proc/<pid>/cmdline` (NUL-separated, sanitized with `stripDisplayControlChars`, truncated to 160 chars). If `/proc` is unavailable or unreadable, falls back to POSIX `ps`.
 - **macOS / POSIX fallback**: Runs a single bounded `ps -axo pid=,ppid=,rss=,state=,cputime=,args=` (2s timeout, 4 MiB buffer) and parses tree RSS, process states, cumulative CPU time (`[[dd-]hh:]mm:ss[.ff]`), and child commands.
-- **Windows fallback**: Reuses existing PowerShell `Win32_Process` probing to obtain bounded RSS (and best-effort CPU/child info) and omits unsupported fields without throwing.
+- **Windows fallback**: Reuses the existing RSS-only PowerShell `Win32_Process` sampler (`sampleProcessTreeRssBytes`) to obtain bounded RSS only; it omits `processState`, `cpuTimeMs`, and `childProcesses` without throwing. Shared POSIX `ps` parsing/sampling lives in `packages/core/src/utils/process-resources.ts` and serves both the RSS sampler and the richer health probe.
 - **Active process state selection**: Prioritizes leaf/descendant processes over the wrapper shell (`bash`/`sh`) using activity precedence `R > D > S > T > Z`, so a running `node` child under a sleeping `bash` reports `R` (or its active state) rather than hiding behind the wrapper shell.
-- **Bounded child summaries**: Emits up to `MAX_CHILD_PROCESS_SUMMARIES = 5` non-root descendant processes sorted by activity precedence then depth/PID, sanitized and length-capped.
-- **Static stdout redirection heuristic (`detectShellOutputRedirectionTarget`)**: Tokenizes `command` (including one layer of `sh -c "..."` / `bash -c "..."` unwrapping) without executing anything or touching the filesystem. Recognizes top-level stdout redirection operators (`>`, `>>`, `1>`, `1>>`, `&>`, `&>>`, `>|`), ignores stderr-only redirections (`2>`) and fd duplications (`>&2`, `1>&2`), strips quotes and control characters, and caps length at 200 characters.
+- **Bounded child summaries**: Emits up to `MAX_CHILD_PROCESS_SUMMARIES = 5` non-root descendant processes sorted by activity precedence then depth/PID, sanitized and length-capped, while `childProcessCount` carries the total descendant count for `N of M` display.
+- **Static stdout redirection hint (`detectShellOutputRedirectionTarget`)**: Tokenizes `command` (including `sh -c "..."` / `bash -c "..."` unwrapping) without executing anything or touching the filesystem. Recognizes top-level stdout redirection operators (`>`, `>>`, `1>`, `1>>`, `&>`, `&>>`, `>|`, and file-target `>&`), ignores stderr-only redirections (`2>`) and fd duplications (`>&2`, `1>&2`), skips test/arithmetic expressions (`[[ ... ]]`, `[ ... ]`, `(( ... ))`) and heredoc bodies while still inspecting the heredoc header line, strips control characters without collapsing internal whitespace in the target path, and caps targets at 200 characters. It is deliberately a hint only and never gates independent liveness signals.
 
 ### 2. Bounded Output Tail Reads (`packages/core/src/services/backgroundShellRegistry.ts` & `packages/cli/src/acp-integration/session/shell-task-runtime.ts`)
 
-- `readBackgroundShellOutputTail(outputFile, options?: { maxBytes?: number })` keeps `MAX_NOTIFICATION_OUTPUT_TAIL_BYTES = 8192` as the default for model notifications and default runtime polls, while allowing callers to request up to `MAX_RUNTIME_OUTPUT_TAIL_BYTES = 65536` (64 KiB).
+- `readBackgroundShellOutputTail(outputFile, options?: { maxBytes?: number })` keeps `MAX_NOTIFICATION_OUTPUT_TAIL_BYTES = 8192` as the default for model notifications and default runtime polls, while allowing callers to request up to `MAX_RUNTIME_OUTPUT_TAIL_BYTES = 65536` (64 KiB). Process-tree health samples are cached for a short minimum interval (`2s`) per task/pid so repeated detail reads do not respawn the OS probe, and the runtime also reports `outputAgeMs` computed on the daemon clock.
 - `openSyncNoFollow(outputFile, { nonBlocking: true })` followed by `fs.fstatSync(fd)` and `stat.isFile()` remains the sole read path, guaranteeing symlinks and FIFOs are rejected without blocking the event loop.
 - Route ownership: `GET /session/:id/tasks/:taskId/runtime` stays **live-session-owner** scoped via `withOwnerReadSession` → `runtime.bridge.getSessionTaskRuntime(sessionId, taskId, options)` → ACP `qwen/status/session/task_runtime` → `buildShellTaskRuntimeStatus`.
 - Optional query `?tailBytes=<positive-int>`: validated at HTTP route, ACP-HTTP dispatch, and ACP agent boundaries (invalid values fail with `400` / `INVALID_PARAMS`); values exceeding `65536` are clamped to `65536` on the reader side; omitted `tailBytes` preserves identical wire payloads and call signatures for backward compatibility.
@@ -80,15 +81,15 @@ export interface ShellProcessHealthSnapshot {
 - `MonitorRegistry.register()` initializes `entry.recentEvents ??= []`.
 - `MonitorRegistry.emitEvent()` stamps `const now = Date.now()`, sanitizes `line` with `stripDisplayControlChars`, truncates to `MAX_RECENT_MONITOR_EVENT_LINE_CHARS = 500`, and appends `{ at: now, line }` while evicting the oldest entry past `MAX_RECENT_MONITOR_EVENTS = 50`.
 - `MonitorToolInvocation.execute()` passes `cwd` when constructing `MonitorTaskRegistration`.
-- `serializeMonitorTask` in `packages/cli/src/acp-integration/session/tasksSnapshot.ts` forwards optional `maxEvents`, `idleTimeoutMs`, `cwd`, and `recentEvents` (omitted when empty/absent). `Session.ts` requires zero edits.
+- `serializeMonitorTask` in `packages/cli/src/acp-integration/session/tasksSnapshot.ts` forwards optional `maxEvents`, `idleTimeoutMs`, `cwd`, and `recentEvents` (omitted when empty/absent). Running monitors include `recentEvents` in the default snapshot; settled monitors omit it unless the request opts in with `includeMonitorEvents=true` (plumbed through the CLI route, ACP-HTTP dispatch, ACP agent, bridge, SDK, and Web Shell action). `Session.ts` requires zero edits.
 
 ### 4. Web Shell Detail View Enhancements (`packages/web-shell/client/components/tasks/`)
 
 - **Anchor-based smooth duration (`useLiveRuntimeMs`)**: Uses `useSharedNow(status === 'running')` anchored to `(baseRuntimeMs, syncedAt)` when snapshots arrive, advancing 1 second at a time while running, locking on terminal status, and avoiding clock-skew artifacts or synthetic-timestamp drift in tests.
 - **`ShellTaskDetail` (`ShellTaskDetail.tsx`, `ShellRuntimeHealthStrip.tsx`, `ShellOutputViewer.tsx`)**:
-  - Live 1s elapsed timer + health strip showing process state badge, CPU cumulative time + per-sample active delta (`+X ms`), child process summary pills, and quiet-since-last-output indicator (with prominent warning after 60s of silence unless stdout redirection is detected).
-  - Clear informational banner when `outputBytes === 0` (or no captured output yet) and `outputRedirectedTarget` is present, explaining that stdout is redirected to the detected target path.
-  - Output viewer toolbar: auto-follow toggle (pauses automatically when the user scrolls upward and offers jump-to-bottom resume), live keyword filter with match counter and inline highlighting, on-demand larger tail load (`64 KiB`) when truncated, and one-click `.log` download (fetches up to `64 KiB` when truncated and falls back to the loaded tail on error).
+  - Live 1s elapsed timer + health strip showing process state badge, CPU cumulative time + per-sample active delta (`+X ms`), child process summary (`N of M` when capped), and quiet-since-last-output indicator computed from daemon `outputAgeMs` (60s warning stays visible even when a heuristic redirection hint is present).
+  - Informational hint banner whenever `outputRedirectedTarget` is present, explaining that the command contains a stdout redirection to the detected target hint path.
+  - Output viewer toolbar: auto-follow toggle (pauses automatically when the user scrolls upward and offers jump-to-bottom resume), live keyword filter with match counter and inline highlighting, on-demand larger tail load (`64 KiB`) when truncated, and one-click `.log` / `.partial.log` download (fetches up to `64 KiB` when truncated and falls back to the loaded tail on error, marking the file partial when still truncated).
   - Explicit "Stopping…" button state while waiting for process exit, reverting cleanly with an error banner on failure.
   - Respects `useDaemonAvailability()` / `useDaemonAvailabilityController()`.
 - **`MonitorTaskDetail` (`MonitorTaskDetail.tsx`, `MonitorEventsViewer.tsx`)**:
@@ -112,17 +113,17 @@ export interface ShellProcessHealthSnapshot {
 
 - **Linux `/proc` races (short-lived child exits mid-scan):** Missing `/proc/<pid>/*` entries during a scan are treated as benign and skipped; if `rootPid` itself disappears, the probe returns `undefined`.
 - **Timer leaks in JSDOM tests (`vi.getTimerCount() === 0`):** `useSharedNow(enabled)` unsubscribes and clears its shared interval immediately when `enabled` flips to `false` or on unmount.
-- **Backward compatibility with older daemons and existing tests:** All new fields are optional; `MonitorTaskDetail` starts its 3s interval without firing an unrequested mount-time `getTasks()` call so snapshot props remain authoritative until the next tick; `actions.getTaskRuntime(taskId)` omits the second argument when `options` is undefined.
+- **Backward compatibility with older daemons and existing tests:** All new fields are optional; running monitor snapshots carry `recentEvents` by default while settled monitors only expose them to detail panels via `includeMonitorEvents=true`; `actions.getTaskRuntime(taskId)` and restored cross-session shell panels omit options when undefined.
 
 ## Validation Plan and Acceptance Criteria
 
 1. `npm run build && npm run typecheck` pass cleanly across all workspace packages.
 2. `node scripts/ts-file-size-ratchet.mjs` and `scripts/tests/ts-file-size-ratchet.test.js` pass with zero violations, `Session.ts` has `<= 0` net lines, `session.ts` has `<= 15` net lines, and `TasksStatusMessage.tsx` shrinks.
 3. Unit and real-process tests pass:
-   - `packages/core`: `shell-process-probe.test.ts` (real spawned `bash -c "node -e ..."` verifying live `childProcesses`, `processState`, `cpuTimeMs`, `memoryBytes`, plus static redirection cases), `backgroundShellRegistry.test.ts` (`maxBytes` clamping, symlink and FIFO negative controls), `monitorRegistry.test.ts` (50-event ring buffer cap, sanitization, truncation, backward compatibility).
-   - `packages/cli`: `shell-task-runtime.test.ts`, `tasksSnapshot.test.ts`, `acpAgent.test.ts`, `server.test.ts`, `transport.test.ts` (`tailBytes` validation & forwarding).
-   - `packages/sdk-typescript`: `DaemonClient.test.ts` (`sessionTaskRuntime` with and without `tailBytes`).
-   - `packages/web-shell`: `ShellTaskDetail.test.tsx`, `MonitorTaskDetail.test.tsx` (new), `TasksStatusMessage.test.tsx`, `ArtifactPanel.test.tsx`, `i18n.test.ts` (all 5 locales pinned), `build-artifact.test.ts`.
+   - `packages/core`: `shell-process-probe.test.ts` (real spawned `bash -c "node -e ..."` verifying live `childProcesses`, `childProcessCount`, `processState`, `cpuTimeMs`, `memoryBytes`, plus static redirection cases), `shell-process-probe.posix.test.ts` (shared `ps` invocation pinned through `execFile` mock), `shell-process-probe.proc.test.ts` (bounded `/proc` read concurrency), `backgroundShellRegistry.runtime-tail.test.ts` (`maxBytes` clamping, symlink/directory/writer-fed FIFO negative controls), `monitorRegistry.test.ts` (50-event ring buffer cap, sanitization, truncation, backward compatibility).
+   - `packages/cli`: `shell-task-runtime.test.ts`, `shell-task-runtime.health-cache.test.ts`, `tasksSnapshot.test.ts`, `tasksSnapshot.monitor-events.test.ts`, `acpAgent.test.ts`, `server.test.ts`, `transport.test.ts` (`tailBytes` validation & forwarding and `includeMonitorEvents`), plus `packages/acp-bridge/src/bridge.test.ts` for RPC forwarding.
+   - `packages/sdk-typescript`: `DaemonClient.task-runtime.test.ts` (`sessionTaskRuntime` with and without `tailBytes`, `includeMonitorEvents` task suffix).
+   - `packages/web-shell`: `components/messages/ShellTaskDetail.test.tsx`, `components/tasks/ShellTaskDetailObservability.test.tsx`, `components/tasks/MonitorTaskDetail.test.tsx`, `components/tasks/task-runtime-format.test.ts`, `components/tasks/tasks-detail-css.test.ts`, `components/tasks/task-observability-messages.test.ts`, `components/rtl-code-direction.css.test.ts`, `components/messages/TasksStatusMessage.test.tsx`, `components/artifacts/ArtifactPanel.test.tsx`, `i18n.test.ts` (all 5 locales pinned), `build-artifact.test.ts`.
    - `packages/web-templates`: export HTML build and renderer JS byte-budget gate pass.
 4. Mutation verification on core logic (probe/redirection/ring-buffer/UI guards) confirms new tests kill injected faults.
 5. Real Chromium Playwright screenshots of before/after `ShellTaskDetail` and `MonitorTaskDetail` uploaded and embedded in the PR description.

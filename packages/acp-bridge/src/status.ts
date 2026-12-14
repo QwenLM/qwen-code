@@ -1285,6 +1285,12 @@ export interface ServeSessionTasksStatus {
   scheduledTasks?: ServeSessionScheduledTaskStatus[];
 }
 
+export interface ServeSessionShellChildProcess {
+  pid: number;
+  command: string;
+  state?: string;
+}
+
 /**
  * Point-in-time detail for one running or retained shell task.
  *
@@ -1292,12 +1298,6 @@ export interface ServeSessionTasksStatus {
  * things that need a filesystem read or an OS probe and are therefore fetched
  * on demand by an open detail panel.
  */
-export interface ServeSessionShellChildProcess {
-  pid: number;
-  command: string;
-  state?: string;
-}
-
 export interface ServeSessionShellTaskRuntime {
   /**
    * Resident set size of the shell's process tree, in bytes. Absent when the
@@ -1312,12 +1312,16 @@ export interface ServeSessionShellTaskRuntime {
   cpuTimeMs?: number;
   /** Bounded summary of descendant processes under the shell pid. */
   childProcesses?: ServeSessionShellChildProcess[];
-  /** Statically detected stdout redirection target from the shell command string. */
+  /** Total descendant process count (may exceed `childProcesses.length`). */
+  childProcessCount?: number;
+  /** Statically detected stdout redirection target hint from the command string. */
   outputRedirectedTarget?: string;
   /** Size of the captured stdout/stderr file, in bytes. */
   outputBytes?: number;
   /** Epoch ms of the output file's last write. */
   outputModifiedAt?: number;
+  /** Age of the captured output at sample time, in milliseconds. */
+  outputAgeMs?: number;
   /**
    * Tail of the captured stdout/stderr, sanitized for display. Absent when
    * the file is missing or empty.

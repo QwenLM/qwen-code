@@ -88,6 +88,16 @@ function makeAvailabilityController(initial: DaemonAvailabilityState) {
   return { controller, setState };
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 function mount(
   task: DaemonSessionMonitorTaskStatus,
   opts: {
@@ -119,6 +129,18 @@ function mount(
   };
   render(task);
   return { container, render };
+}
+
+function findButton(container: HTMLElement, label: string) {
+  return Array.from(container.querySelectorAll('button')).find((button) =>
+    button.textContent?.includes(label),
+  );
+}
+
+async function flush() {
+  await act(async () => {
+    await Promise.resolve();
+  });
 }
 
 afterEach(() => {
@@ -189,7 +211,10 @@ describe('MonitorTaskDetail enhancements', () => {
       await vi.advanceTimersByTimeAsync(2_000);
     });
     expect(actions.getTasks).toHaveBeenCalledTimes(1);
-    expect(actions.getTasks).toHaveBeenCalledWith({ silent: true });
+    expect(actions.getTasks).toHaveBeenCalledWith({
+      silent: true,
+      includeMonitorEvents: true,
+    });
     expect(container.textContent).toContain('13 / 100');
     expect(container.textContent).toContain('Linux unit shard 2/2: passed');
 
@@ -214,7 +239,7 @@ describe('MonitorTaskDetail enhancements', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('displays parity metadata, quota warning bar, idle timeout countdown, and filterable/copyable event stream', async () => {
+  it('displays parity metadata, accessible quota bar, idle countdown, and filterable/copyable event stream', async () => {
     vi.useFakeTimers();
     const t0 = 1_700_000_000_000;
     vi.setSystemTime(t0);
@@ -239,9 +264,12 @@ describe('MonitorTaskDetail enhancements', () => {
       container.querySelector('button[aria-label="Copy Working dir"]'),
     ).not.toBeNull();
 
-    // Quota progress bar >= 80% uses warning tone
+    // Quota progress bar >= 80% uses warning tone and has an accessible name
     const quotaFill = container.querySelector('[data-tone="warning"]');
     expect(quotaFill).not.toBeNull();
+    expect(
+      container.querySelector('[role="progressbar"][aria-label="Event quota"]'),
+    ).not.toBeNull();
     expect(container.textContent).toContain('85 / 100 (85%)');
 
     // Idle timeout countdown: 120s - 20s = 100s = 1m 40s left
@@ -263,14 +291,18 @@ describe('MonitorTaskDetail enhancements', () => {
       setter?.call(filterInput, 'failed');
       filterInput!.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    expect(container.textContent).toContain('1/2 lines');
+    expect(container.textContent).toContain('1/2 events');
     const mark = container.querySelector('mark');
     expect(mark?.textContent).toBe('FAILED');
 
-    // Copy filtered events
-    const copyBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Copy events'),
+    const eventsRegion = container.querySelector(
+      '[role="region"][aria-label="Recent events"]',
     );
+    expect(eventsRegion).not.toBeNull();
+    expect(eventsRegion?.getAttribute('tabindex')).toBe('0');
+
+    // Copy filtered events
+    const copyBtn = findButton(container, 'Copy events');
     await act(async () => {
       copyBtn?.click();
       await Promise.resolve();
@@ -293,5 +325,252 @@ describe('MonitorTaskDetail enhancements', () => {
     expect(container.textContent).toContain(
       '当前 Daemon 版本未提供事件缓冲，升级后可查看最近事件流。',
     );
+    expect(container.querySelector('[role="progressbar"]')).toBeNull();
+    expect(
+      container.querySelector('[data-monitor-idle-countdown="true"]'),
+    ).toBeNull();
+    expect(container.textContent).not.toContain('工作目录');
+  });
+
+  it('loads settled monitor events on demand when the initial snapshot omitted them', async () => {
+    const settled = makeMonitorTask({
+      status: 'completed',
+      endTime: Date.now(),
+      recentEvents: undefined,
+    });
+    const withEvents = {
+      ...settled,
+      recentEvents: [{ at: 1_500, line: 'settled event line' }],
+    };
+    actions.getTasks.mockResolvedValueOnce({
+      v: 1,
+      sessionId: 'session-1',
+      now: Date.now(),
+      tasks: [withEvents],
+    });
+    const { container } = mount(settled);
+    await flush();
+    expect(actions.getTasks).toHaveBeenCalledWith({
+      silent: true,
+      includeMonitorEvents: true,
+    });
+    expect(container.textContent).toContain('settled event line');
+  });
+
+  it('stops a monitor, refreshes silently, and never resurrects terminal state', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_700_000_000_000);
+    const task = makeMonitorTask({ startTime: 1_699_999_995_000 });
+    actions.cancelTask.mockResolvedValue({ cancelled: true });
+    actions.getTasks.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      now: 1_700_000_001_000,
+      tasks: [{ ...task, status: 'cancelled', endTime: 1_700_000_001_000 }],
+    });
+    const { container, render } = mount(task);
+
+    const stopButton = findButton(container, 'Stop');
+    await act(async () => {
+      stopButton?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(actions.cancelTask).toHaveBeenCalledWith('mon-1', 'monitor');
+    expect(actions.getTasks).toHaveBeenCalledWith({
+      silent: true,
+      includeMonitorEvents: true,
+    });
+    expect(container.textContent).toContain('Stopped');
+    expect(findButton(container, 'Stop')).toBeUndefined();
+
+    // A stale running prop must not revive the stopped monitor.
+    render({ ...task });
+    expect(container.textContent).toContain('Stopped');
+    expect(findButton(container, 'Stop')).toBeUndefined();
+  });
+
+  it('keeps the Stop button with clear feedback when cancel is refused or fails', async () => {
+    const task = makeMonitorTask();
+    actions.cancelTask.mockResolvedValueOnce({ cancelled: false });
+    const refused = mount(task);
+    await act(async () => {
+      findButton(refused.container, 'Stop')?.click();
+      await Promise.resolve();
+    });
+    expect(refused.container.textContent).toContain('Task already stopped');
+    expect(findButton(refused.container, 'Stop')?.disabled).toBe(false);
+
+    actions.cancelTask.mockRejectedValueOnce(new Error('network'));
+    const failed = mount(task);
+    await act(async () => {
+      findButton(failed.container, 'Stop')?.click();
+      await Promise.resolve();
+    });
+    expect(failed.container.textContent).toContain('Failed to cancel task');
+    expect(findButton(failed.container, 'Stop')?.disabled).toBe(false);
+  });
+
+  it('keeps the stopped state and stays quiet when the post-cancel refresh rejects', async () => {
+    const task = makeMonitorTask();
+    actions.cancelTask.mockResolvedValue({ cancelled: true });
+    actions.getTasks.mockRejectedValue(new Error('refresh failed'));
+    const { container } = mount(task);
+    await act(async () => {
+      findButton(container, 'Stop')?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(actions.getTasks).toHaveBeenCalledWith({
+      silent: true,
+      includeMonitorEvents: true,
+    });
+    expect(container.textContent).toContain('Stopped');
+    expect(container.textContent).not.toContain('Failed to cancel task');
+  });
+
+  it('prevents overlapping polls, drops stale responses after task switches, and keeps terminal state', async () => {
+    vi.useFakeTimers();
+    const t0 = 1_700_000_000_000;
+    vi.setSystemTime(t0);
+    const firstPoll = deferred<{
+      v: 1;
+      sessionId: string;
+      now: number;
+      tasks: DaemonSessionMonitorTaskStatus[];
+    }>();
+    actions.getTasks.mockImplementationOnce(() => firstPoll.promise);
+    const taskA = makeMonitorTask({ id: 'mon-a', description: 'Task A' });
+    const { container, render } = mount(taskA);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    expect(actions.getTasks).toHaveBeenCalledTimes(1);
+
+    // Second tick while the first request is in flight must not overlap.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    expect(actions.getTasks).toHaveBeenCalledTimes(1);
+
+    // Switch tasks before the stale response resolves.
+    const taskB = makeMonitorTask({
+      id: 'mon-b',
+      description: 'Task B',
+      recentEvents: [{ at: t0, line: 'B event' }],
+    });
+    actions.getTasks.mockResolvedValueOnce({
+      v: 1,
+      sessionId: 'session-1',
+      now: t0 + 6_000,
+      tasks: [
+        { ...taskA, description: 'Task A refreshed', eventCount: 99 },
+        taskB,
+      ],
+    });
+    render(taskB);
+    firstPoll.resolve({
+      v: 1,
+      sessionId: 'session-1',
+      now: t0 + 5_000,
+      tasks: [{ ...taskA, description: 'Stale A should not win' }],
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.textContent).toContain('Task B');
+    expect(container.textContent).not.toContain('Stale A should not win');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    expect(actions.getTasks).toHaveBeenCalledWith({
+      silent: true,
+      includeMonitorEvents: true,
+    });
+  });
+
+  it('does not duplicate the command when description equals command', () => {
+    const task = makeMonitorTask({
+      description: 'tail -f pane.log',
+      command: 'tail -f pane.log',
+    });
+    const { container } = mount(task);
+    expect(container.textContent).toContain('Monitor');
+    expect(
+      (container.textContent ?? '').split('tail -f pane.log').length - 1,
+    ).toBe(1);
+  });
+
+  it('pauses auto-follow when scrolled up, and scrolls on rotated 50-event snapshots with stable row identity', async () => {
+    const t0 = 1_700_000_000_000;
+    const events = Array.from({ length: 50 }, (_, i) => ({
+      at: t0 + i * 100,
+      line: `event-${i}`,
+    }));
+    const task = makeMonitorTask({
+      eventCount: 50,
+      lastEventTime: t0 + 4_900,
+      recentEvents: events,
+    });
+    const { container, render } = mount(task);
+    const region = container.querySelector<HTMLElement>(
+      '[role="region"][aria-label="Recent events"]',
+    );
+    expect(region).not.toBeNull();
+    Object.defineProperty(region!, 'scrollHeight', {
+      configurable: true,
+      value: 1000,
+    });
+    Object.defineProperty(region!, 'clientHeight', {
+      configurable: true,
+      value: 200,
+    });
+    const followBtn = findButton(container, 'Auto-follow')!;
+    expect(followBtn.getAttribute('aria-pressed')).toBe('true');
+
+    // Within bottom slop: remains following.
+    region!.scrollTop = 790;
+    act(() => {
+      region!.dispatchEvent(new Event('scroll', { bubbles: true }));
+    });
+    expect(followBtn.getAttribute('aria-pressed')).toBe('true');
+
+    // Scrolled away: pauses.
+    region!.scrollTop = 100;
+    act(() => {
+      region!.dispatchEvent(new Event('scroll', { bubbles: true }));
+    });
+    expect(followBtn.getAttribute('aria-pressed')).toBe('false');
+    act(() => {
+      followBtn.click();
+    });
+    expect(followBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(region!.scrollTop).toBe(1000);
+
+    // Stable row identity before rotation.
+    const rowBefore = Array.from(region!.children).find((row) =>
+      row.textContent?.includes('event-10'),
+    );
+    expect(rowBefore).toBeDefined();
+
+    // Same-length rotated snapshot must still scroll and keep surviving rows.
+    region!.scrollTop = 0;
+    render({
+      ...task,
+      eventCount: 52,
+      recentEvents: [
+        ...events.slice(2),
+        { at: t0 + 5_000, line: 'event-50' },
+        { at: t0 + 5_100, line: 'event-51' },
+      ],
+    });
+    expect(region!.scrollTop).toBe(1000);
+    const rowAfter = Array.from(region!.children).find((row) =>
+      row.textContent?.includes('event-10'),
+    );
+    expect(rowAfter).toBe(rowBefore);
   });
 });

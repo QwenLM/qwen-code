@@ -10079,6 +10079,7 @@ class QwenAgent implements Agent {
     sessionId: string,
     includeWorkflows = false,
     includeWorkflowHistory = true,
+    includeMonitorEvents = false,
   ): Promise<ServeSessionTasksStatus> {
     const session = this.sessionOrThrow(sessionId);
     return buildSessionTasksStatusForAgent({
@@ -10086,6 +10087,7 @@ class QwenAgent implements Agent {
       config: session.getConfig(),
       includeWorkflows,
       includeWorkflowHistory,
+      includeMonitorEvents,
       recoverInterruptedWorkflows: () =>
         this.recoverInterruptedWorkflows(session),
       refreshWorkflowHistory: () => session.refreshWorkflowHistory(),
@@ -11202,6 +11204,7 @@ class QwenAgent implements Agent {
           params['includeWorkflows'] === true &&
             this.canUseWorkflowControls(session.getConfig()),
           params['includeWorkflowHistory'] !== false,
+          params['includeMonitorEvents'] === true,
         )) as unknown as Record<string, unknown>;
       }
       case SERVE_STATUS_EXT_METHODS.sessionTaskRuntime: {
@@ -11212,15 +11215,22 @@ class QwenAgent implements Agent {
           typeof sessionId !== 'string' ||
           sessionId.length === 0 ||
           typeof taskId !== 'string' ||
-          taskId.length === 0 ||
-          (tailBytes !== undefined &&
-            (typeof tailBytes !== 'number' ||
-              !Number.isSafeInteger(tailBytes) ||
-              tailBytes <= 0))
+          taskId.length === 0
         ) {
           throw RequestError.invalidParams(
             undefined,
             'Invalid or missing sessionId/taskId',
+          );
+        }
+        if (
+          tailBytes !== undefined &&
+          (typeof tailBytes !== 'number' ||
+            !Number.isSafeInteger(tailBytes) ||
+            tailBytes <= 0)
+        ) {
+          throw RequestError.invalidParams(
+            undefined,
+            '`tailBytes` must be a positive integer',
           );
         }
         return (await this.buildSessionTaskRuntimeStatus(

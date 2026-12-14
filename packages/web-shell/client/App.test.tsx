@@ -7661,6 +7661,17 @@ describe('task activity key', () => {
       'nested-session',
       'shell-1',
     );
+    await restored.sessionActions!.getTaskRuntime('shell-1', {
+      tailBytes: 65536,
+    });
+    expect(mockWorkspace.client.sessionTaskRuntime).toHaveBeenLastCalledWith(
+      'nested-session',
+      'shell-1',
+      undefined,
+      {
+        tailBytes: 65536,
+      },
+    );
     expect(mockSessionActions.getTaskRuntime).not.toHaveBeenCalled();
   });
 

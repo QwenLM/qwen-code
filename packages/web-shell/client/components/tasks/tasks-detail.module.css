@@ -319,6 +319,12 @@
   padding: 0 6px;
 }
 
+.filterInputWrap:focus-within {
+  border-color: var(--agent-blue-500);
+  box-shadow: 0 0 0 2px
+    color-mix(in srgb, var(--agent-blue-500) 28%, transparent);
+}
+
 .filterInput {
   background: transparent;
   border: 0;

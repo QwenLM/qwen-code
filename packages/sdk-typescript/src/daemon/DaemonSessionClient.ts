@@ -21,6 +21,7 @@ import {
   type WorktreeResetSessionRequest,
 } from './DaemonClient.js';
 import { parseDaemonBackgroundTurn } from './types.js';
+import type { DaemonSessionTaskRuntimeOptions } from './task-runtime-types.js';
 import type {
   DaemonBackgroundTurn,
   DaemonForkSessionResult,
@@ -1554,6 +1555,7 @@ export class DaemonSessionClient {
     opts: {
       includeSubSessions?: boolean;
       includeRemoteSubSessions?: boolean;
+      includeMonitorEvents?: boolean;
     } = {},
   ): Promise<DaemonSessionTasksStatus> {
     return this.client.sessionTasks(this.sessionId, this.clientId, opts);
@@ -1561,7 +1563,7 @@ export class DaemonSessionClient {
 
   taskRuntime(
     taskId: string,
-    options?: { tailBytes?: number },
+    options?: DaemonSessionTaskRuntimeOptions,
   ): Promise<DaemonSessionTaskRuntimeStatus> {
     return options !== undefined
       ? this.client.sessionTaskRuntime(

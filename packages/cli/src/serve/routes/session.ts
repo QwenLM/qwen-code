@@ -8737,6 +8737,9 @@ export function registerSessionRoutes(
           // supported-commands surface on an untrusted workspace.
           includeWorkflows:
             runtime.trusted && req.query['includeWorkflows'] === 'true',
+          ...(req.query['includeMonitorEvents'] === 'true'
+            ? { includeMonitorEvents: true }
+            : {}),
         });
         if (req.query['includeSubSessions'] !== 'true') {
           res.status(200).json(status);

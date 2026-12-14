@@ -4337,6 +4337,9 @@ export class AcpDispatcher {
             // supported-commands surface on an untrusted workspace.
             includeWorkflows:
               this.isWorkspaceTrusted() && params['includeWorkflows'] === true,
+            ...(params['includeMonitorEvents'] === true
+              ? { includeMonitorEvents: true }
+              : {}),
           });
           this.replyConn(conn, id, result as unknown);
           return;

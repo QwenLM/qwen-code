@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { arPlural, ruPlural } from '../../utils/plural.js';
+
 type MessageEntry =
   | string
   | ((vars?: Record<string, string | number>) => string);
@@ -26,11 +28,13 @@ export const TASK_OBSERVABILITY_MESSAGES_EN: Record<string, MessageEntry> = {
   'tasks.obs.cpuActive': (v) => `Active (+${v?.['delta'] ?? ''})`,
   'tasks.obs.cpuIdle': 'Idle',
   'tasks.obs.childProcesses': 'Child processes',
+  'tasks.obs.childProcessesOf': (v) =>
+    `Child processes (${v?.['shown'] ?? 0} of ${v?.['total'] ?? 0})`,
   'tasks.obs.quietFor': (v) => `No output for ${v?.['duration'] ?? ''}`,
-  'tasks.obs.quietWarning': (v) =>
-    `No new output for ${v?.['duration'] ?? ''} — check process state and CPU activity above.`,
+  'tasks.obs.quietWarning':
+    'No new output for a while — check process state and CPU activity above.',
   'tasks.obs.redirectedNotice': (v) =>
-    `Stdout is redirected by this command to ${v?.['target'] ?? ''}, so 0 B captured output here is expected.`,
+    `This command contains a stdout redirection to ${v?.['target'] ?? ''}; captured output here may be empty because output is going there.`,
   'tasks.obs.followOn': 'Auto-follow',
   'tasks.obs.followPaused': 'Follow paused',
   'tasks.obs.filterPlaceholder': 'Filter output…',
@@ -51,6 +55,8 @@ export const TASK_OBSERVABILITY_MESSAGES_EN: Record<string, MessageEntry> = {
   'tasks.obs.monitorSinceLastEvent': 'Since last event',
   'tasks.obs.monitorEventsTitle': 'Recent events',
   'tasks.obs.monitorEventsCount': (v) => `${v?.['count'] ?? 0} buffered`,
+  'tasks.obs.monitorEventsFilterMatches': (v) =>
+    `${v?.['matched'] ?? 0}/${v?.['total'] ?? 0} events`,
   'tasks.obs.monitorEventsFilterPlaceholder': 'Filter events…',
   'tasks.obs.monitorEventsEmpty': 'No events emitted yet.',
   'tasks.obs.monitorEventsUnsupported':
@@ -72,11 +78,13 @@ export const TASK_OBSERVABILITY_MESSAGES_ZH: Record<string, MessageEntry> = {
   'tasks.obs.cpuActive': (v) => `活跃 (+${v?.['delta'] ?? ''})`,
   'tasks.obs.cpuIdle': '静默',
   'tasks.obs.childProcesses': '子进程树',
+  'tasks.obs.childProcessesOf': (v) =>
+    `子进程树（显示 ${v?.['shown'] ?? 0}/${v?.['total'] ?? 0}）`,
   'tasks.obs.quietFor': (v) => `已静默 ${v?.['duration'] ?? ''}`,
-  'tasks.obs.quietWarning': (v) =>
-    `已连续 ${v?.['duration'] ?? ''} 无新输出 — 请结合上方进程状态与 CPU 活跃度判断是否卡死。`,
+  'tasks.obs.quietWarning':
+    '已有一段时间无新输出 — 请结合上方进程状态与 CPU 活跃度判断是否卡死。',
   'tasks.obs.redirectedNotice': (v) =>
-    `该命令已将 stdout 重定向至 ${v?.['target'] ?? ''}，因此此处捕获输出为 0 B 属正常现象。`,
+    `该命令包含指向 ${v?.['target'] ?? ''} 的 stdout 重定向；此处捕获输出可能因输出写入该目标而为空。`,
   'tasks.obs.followOn': '自动跟随',
   'tasks.obs.followPaused': '已暂停跟随',
   'tasks.obs.filterPlaceholder': '搜索过滤日志…',
@@ -97,6 +105,8 @@ export const TASK_OBSERVABILITY_MESSAGES_ZH: Record<string, MessageEntry> = {
   'tasks.obs.monitorSinceLastEvent': '距上次事件',
   'tasks.obs.monitorEventsTitle': '实时事件流',
   'tasks.obs.monitorEventsCount': (v) => `已缓存 ${v?.['count'] ?? 0} 条`,
+  'tasks.obs.monitorEventsFilterMatches': (v) =>
+    `匹配 ${v?.['matched'] ?? 0}/${v?.['total'] ?? 0} 条事件`,
   'tasks.obs.monitorEventsFilterPlaceholder': '搜索事件…',
   'tasks.obs.monitorEventsEmpty': '暂无事件。',
   'tasks.obs.monitorEventsUnsupported':
@@ -118,11 +128,13 @@ export const TASK_OBSERVABILITY_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'tasks.obs.cpuActive': (v) => `活躍 (+${v?.['delta'] ?? ''})`,
   'tasks.obs.cpuIdle': '靜默',
   'tasks.obs.childProcesses': '子處理程序樹',
+  'tasks.obs.childProcessesOf': (v) =>
+    `子處理程序樹（顯示 ${v?.['shown'] ?? 0}/${v?.['total'] ?? 0}）`,
   'tasks.obs.quietFor': (v) => `已靜默 ${v?.['duration'] ?? ''}`,
-  'tasks.obs.quietWarning': (v) =>
-    `已連續 ${v?.['duration'] ?? ''} 無新輸出 — 請結合上方處理程序狀態與 CPU 活躍度判斷是否卡死。`,
+  'tasks.obs.quietWarning':
+    '已有一段時間無新輸出 — 請結合上方處理程序狀態與 CPU 活躍度判斷是否卡死。',
   'tasks.obs.redirectedNotice': (v) =>
-    `此命令已將 stdout 重新導向至 ${v?.['target'] ?? ''}，因此此處擷取輸出為 0 B 屬正常現象。`,
+    `此命令包含指向 ${v?.['target'] ?? ''} 的 stdout 重新導向；此處擷取輸出可能因輸出寫入該目標而為空。`,
   'tasks.obs.followOn': '自動跟隨',
   'tasks.obs.followPaused': '已暫停跟隨',
   'tasks.obs.filterPlaceholder': '搜尋過濾日誌…',
@@ -143,6 +155,8 @@ export const TASK_OBSERVABILITY_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'tasks.obs.monitorSinceLastEvent': '距上次事件',
   'tasks.obs.monitorEventsTitle': '即時事件流',
   'tasks.obs.monitorEventsCount': (v) => `已快取 ${v?.['count'] ?? 0} 筆`,
+  'tasks.obs.monitorEventsFilterMatches': (v) =>
+    `符合 ${v?.['matched'] ?? 0}/${v?.['total'] ?? 0} 筆事件`,
   'tasks.obs.monitorEventsFilterPlaceholder': '搜尋事件…',
   'tasks.obs.monitorEventsEmpty': '暫無事件。',
   'tasks.obs.monitorEventsUnsupported':
@@ -164,17 +178,19 @@ export const TASK_OBSERVABILITY_MESSAGES_RU: Record<string, MessageEntry> = {
   'tasks.obs.cpuActive': (v) => `Активен (+${v?.['delta'] ?? ''})`,
   'tasks.obs.cpuIdle': 'Простой',
   'tasks.obs.childProcesses': 'Дочерние процессы',
+  'tasks.obs.childProcessesOf': (v) =>
+    `Дочерние процессы (${v?.['shown'] ?? 0} из ${v?.['total'] ?? 0})`,
   'tasks.obs.quietFor': (v) => `Нет вывода ${v?.['duration'] ?? ''}`,
-  'tasks.obs.quietWarning': (v) =>
-    `Нет нового вывода уже ${v?.['duration'] ?? ''} — проверьте состояние процесса и активность ЦП выше.`,
+  'tasks.obs.quietWarning':
+    'Некоторое время нет нового вывода — проверьте состояние процесса и активность ЦП выше.',
   'tasks.obs.redirectedNotice': (v) =>
-    `Стандартный вывод этой команды перенаправлен в ${v?.['target'] ?? ''}, поэтому 0 Б захваченного вывода здесь — это нормально.`,
+    `Команда содержит перенаправление стандартного вывода в ${v?.['target'] ?? ''}; захваченный вывод здесь может быть пустым, потому что вывод уходит туда.`,
   'tasks.obs.followOn': 'Автопрокрутка',
   'tasks.obs.followPaused': 'Прокрутка на паузе',
   'tasks.obs.filterPlaceholder': 'Фильтр вывода…',
   'tasks.obs.filterClear': 'Сбросить фильтр',
   'tasks.obs.filterMatches': (v) =>
-    `${v?.['matched'] ?? 0}/${v?.['total'] ?? 0} строк`,
+    `${v?.['matched'] ?? 0}/${v?.['total'] ?? 0} ${ruPlural(v?.['total'], 'строка', 'строки', 'строк')}`,
   'tasks.obs.filterEmpty': 'Нет строк, соответствующих фильтру.',
   'tasks.obs.loadMoreTail': 'Загрузить 64 КБ',
   'tasks.obs.loadingMoreTail': 'Загрузка…',
@@ -190,6 +206,8 @@ export const TASK_OBSERVABILITY_MESSAGES_RU: Record<string, MessageEntry> = {
   'tasks.obs.monitorSinceLastEvent': 'С последнего события',
   'tasks.obs.monitorEventsTitle': 'Последние события',
   'tasks.obs.monitorEventsCount': (v) => `В буфере: ${v?.['count'] ?? 0}`,
+  'tasks.obs.monitorEventsFilterMatches': (v) =>
+    `${v?.['matched'] ?? 0}/${v?.['total'] ?? 0} ${ruPlural(v?.['total'], 'событие', 'события', 'событий')}`,
   'tasks.obs.monitorEventsFilterPlaceholder': 'Фильтр событий…',
   'tasks.obs.monitorEventsEmpty': 'Событий пока нет.',
   'tasks.obs.monitorEventsUnsupported':
@@ -211,17 +229,19 @@ export const TASK_OBSERVABILITY_MESSAGES_AR: Record<string, MessageEntry> = {
   'tasks.obs.cpuActive': (v) => `نشط (+${v?.['delta'] ?? ''})`,
   'tasks.obs.cpuIdle': 'خامل',
   'tasks.obs.childProcesses': 'العمليات الفرعية',
+  'tasks.obs.childProcessesOf': (v) =>
+    `العمليات الفرعية (${v?.['shown'] ?? 0} من ${v?.['total'] ?? 0})`,
   'tasks.obs.quietFor': (v) => `لا يوجد مخرج منذ ${v?.['duration'] ?? ''}`,
-  'tasks.obs.quietWarning': (v) =>
-    `لا يوجد مخرج جديد منذ ${v?.['duration'] ?? ''} — تحقق من حالة العملية ونشاط المعالج أعلاه.`,
+  'tasks.obs.quietWarning':
+    'لا يوجد مخرج جديد منذ فترة — تحقق من حالة العملية ونشاط المعالج أعلاه.',
   'tasks.obs.redirectedNotice': (v) =>
-    `تم إعادة توجيه المخرج القياسي لهذا الأمر إلى ${v?.['target'] ?? ''}، لذا فإن التقاط 0 بايت هنا أمر طبيعي.`,
+    `يحتوي هذا الأمر على إعادة توجيه للمخرج القياسي إلى ${v?.['target'] ?? ''}؛ قد يكون المخرج الملتقط هنا فارغاً لأن الإخراج يذهب إلى هناك.`,
   'tasks.obs.followOn': 'متابعة تلقائية',
   'tasks.obs.followPaused': 'المتابعة متوقفة',
   'tasks.obs.filterPlaceholder': 'تصفية المخرج…',
   'tasks.obs.filterClear': 'مسح التصفية',
   'tasks.obs.filterMatches': (v) =>
-    `${v?.['matched'] ?? 0}/${v?.['total'] ?? 0} سطر`,
+    `${v?.['matched'] ?? 0}/${v?.['total'] ?? 0} ${arPlural(v?.['total'], 'أسطر', 'سطر واحد', 'سطران', 'أسطر', 'سطراً', 'سطر')}`,
   'tasks.obs.filterEmpty': 'لا توجد أسطر تطابق عامل التصفية الحالي.',
   'tasks.obs.loadMoreTail': 'تحميل 64 كيلوبايت',
   'tasks.obs.loadingMoreTail': 'جارٍ التحميل…',
@@ -235,7 +255,18 @@ export const TASK_OBSERVABILITY_MESSAGES_AR: Record<string, MessageEntry> = {
   'tasks.obs.monitorIdleExpiring': 'يوشك على الانتهاء…',
   'tasks.obs.monitorSinceLastEvent': 'منذ آخر حدث',
   'tasks.obs.monitorEventsTitle': 'الأحداث الأخيرة',
-  'tasks.obs.monitorEventsCount': (v) => `${v?.['count'] ?? 0} مخزنة`,
+  'tasks.obs.monitorEventsCount': (v) =>
+    arPlural(
+      v?.['count'],
+      'لا أحداث مخزنة',
+      'حدث واحد مخزن',
+      'حدثان مخزنان',
+      `${v?.['count'] ?? 0} أحداث مخزنة`,
+      `${v?.['count'] ?? 0} حدثاً مخزناً`,
+      `${v?.['count'] ?? 0} حدث مخزن`,
+    ),
+  'tasks.obs.monitorEventsFilterMatches': (v) =>
+    `${v?.['matched'] ?? 0}/${v?.['total'] ?? 0} ${arPlural(v?.['total'], 'أحداث', 'حدث واحد', 'حدثان', 'أحداث', 'حدثاً', 'حدث')}`,
   'tasks.obs.monitorEventsFilterPlaceholder': 'تصفية الأحداث…',
   'tasks.obs.monitorEventsEmpty': 'لم تصدر أي أحداث بعد.',
   'tasks.obs.monitorEventsUnsupported':

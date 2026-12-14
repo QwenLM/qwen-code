@@ -4,19 +4,29 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFile } from 'node:child_process';
 import * as fs from 'node:fs/promises';
-import { sampleProcessTreeRssBytes } from '../utils/process-resources.js';
+import {
+  normalizeProcessState,
+  queryPosixProcessTable,
+  sampleProcessTreeRssBytes,
+  sanitizeProcessCommand,
+  type ProcessNodeSample,
+} from '../utils/process-resources.js';
 import { stripDisplayControlChars } from '../utils/terminalSafe.js';
 
-const PROBE_TIMEOUT_MS = 2_000;
-const PROBE_MAX_BUFFER = 4 * 1024 * 1024;
-const PS_RSS_UNIT_BYTES = 1024;
+export {
+  MAX_CHILD_COMMAND_CHARS,
+  normalizeProcessState,
+  parsePosixCpuTimeMs,
+  parsePosixPsOutput,
+  sanitizeProcessCommand,
+  type ProcessNodeSample,
+} from '../utils/process-resources.js';
+
 const LINUX_USER_HZ = 100;
-const PROC_READ_CONCURRENCY = 64;
+export const PROC_READ_CONCURRENCY = 64;
 
 export const MAX_CHILD_PROCESS_SUMMARIES = 5;
-export const MAX_CHILD_COMMAND_CHARS = 160;
 export const MAX_REDIRECTION_TARGET_CHARS = 200;
 
 export interface ShellChildProcessSummary {
@@ -30,15 +40,7 @@ export interface ShellProcessHealthSnapshot {
   processState?: string;
   cpuTimeMs?: number;
   childProcesses?: ShellChildProcessSummary[];
-}
-
-export interface ProcessNodeSample {
-  pid: number;
-  ppid: number;
-  memoryBytes?: number;
-  state?: string;
-  cpuTimeMs?: number;
-  command?: string;
+  childProcessCount?: number;
 }
 
 const STATE_ACTIVITY_RANK: Readonly<Record<string, number>> = {
@@ -48,42 +50,6 @@ const STATE_ACTIVITY_RANK: Readonly<Record<string, number>> = {
   T: 2,
   Z: 1,
 };
-
-export function normalizeProcessState(
-  raw: string | undefined,
-): string | undefined {
-  if (!raw) return undefined;
-  const ch = raw.trim().charAt(0).toUpperCase();
-  switch (ch) {
-    case 'R':
-      return 'R';
-    case 'S':
-    case 'I':
-      return 'S';
-    case 'D':
-    case 'U':
-      return 'D';
-    case 'T':
-      return 'T';
-    case 'Z':
-      return 'Z';
-    default:
-      return undefined;
-  }
-}
-
-export function sanitizeProcessCommand(
-  raw: string,
-  maxChars = MAX_CHILD_COMMAND_CHARS,
-): string {
-  const cleaned = stripDisplayControlChars(raw).replace(/\s+/g, ' ').trim();
-  const chars = Array.from(cleaned);
-  if (chars.length <= maxChars) return cleaned;
-  return `${chars
-    .slice(0, Math.max(0, maxChars - 1))
-    .join('')
-    .trimEnd()}…`;
-}
 
 export function parseLinuxProcStat(statText: string): {
   pid: number;
@@ -131,83 +97,6 @@ export function parseLinuxVmRssBytes(statusText: string): number | undefined {
   if (!match) return undefined;
   const kb = Number(match[1]);
   return Number.isFinite(kb) && kb >= 0 ? kb * 1024 : undefined;
-}
-
-export function parsePosixCpuTimeMs(raw: string): number | undefined {
-  const trimmed = raw.trim();
-  if (!trimmed) return undefined;
-
-  let days = 0;
-  let rest = trimmed;
-  const dashIdx = rest.indexOf('-');
-  if (dashIdx >= 0) {
-    days = Number(rest.slice(0, dashIdx));
-    if (!Number.isFinite(days) || days < 0) return undefined;
-    rest = rest.slice(dashIdx + 1);
-  }
-
-  const parts = rest.split(':');
-  if (parts.length !== 2 && parts.length !== 3) return undefined;
-
-  let hours = 0;
-  let minutes = 0;
-  let seconds = 0;
-  if (parts.length === 3) {
-    hours = Number(parts[0]);
-    minutes = Number(parts[1]);
-    seconds = Number(parts[2]);
-  } else {
-    minutes = Number(parts[0]);
-    seconds = Number(parts[1]);
-  }
-  if (
-    !Number.isFinite(hours) ||
-    !Number.isFinite(minutes) ||
-    !Number.isFinite(seconds) ||
-    hours < 0 ||
-    minutes < 0 ||
-    seconds < 0
-  ) {
-    return undefined;
-  }
-  return Math.round(
-    ((days * 24 + hours) * 3600 + minutes * 60 + seconds) * 1000,
-  );
-}
-
-export function parsePosixPsOutput(output: string): ProcessNodeSample[] {
-  const rows: ProcessNodeSample[] = [];
-  for (const line of output.split(/\r?\n/)) {
-    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s*(.*)$/.exec(
-      line,
-    );
-    if (!match) continue;
-    const pid = Number(match[1]);
-    const ppid = Number(match[2]);
-    const rssKb = Number(match[3]);
-    if (
-      !Number.isInteger(pid) ||
-      pid <= 0 ||
-      !Number.isInteger(ppid) ||
-      ppid < 0
-    ) {
-      continue;
-    }
-    const state = normalizeProcessState(match[4]);
-    const cpuTimeMs = parsePosixCpuTimeMs(match[5]!);
-    const command = sanitizeProcessCommand(match[6] ?? '');
-    rows.push({
-      pid,
-      ppid,
-      ...(Number.isFinite(rssKb) && rssKb >= 0
-        ? { memoryBytes: rssKb * PS_RSS_UNIT_BYTES }
-        : {}),
-      ...(state !== undefined ? { state } : {}),
-      ...(cpuTimeMs !== undefined ? { cpuTimeMs } : {}),
-      ...(command ? { command } : {}),
-    });
-  }
-  return rows;
 }
 
 export function summarizeProcessTreeHealth(
@@ -306,26 +195,13 @@ export function summarizeProcessTreeHealth(
     ...(hasMemory ? { memoryBytes: totalMemoryBytes } : {}),
     ...(processState !== undefined ? { processState } : {}),
     ...(hasCpu ? { cpuTimeMs: Math.round(totalCpuTimeMs) } : {}),
-    ...(childProcesses.length > 0 ? { childProcesses } : {}),
+    ...(childProcesses.length > 0
+      ? {
+          childProcesses,
+          childProcessCount: descendants.length,
+        }
+      : {}),
   };
-}
-
-function runCommand(file: string, args: readonly string[]): Promise<string> {
-  return new Promise((resolve, reject) => {
-    execFile(
-      file,
-      [...args],
-      {
-        timeout: PROBE_TIMEOUT_MS,
-        maxBuffer: PROBE_MAX_BUFFER,
-        windowsHide: true,
-      },
-      (error, stdout) => {
-        if (error) reject(error);
-        else resolve(stdout);
-      },
-    );
-  });
 }
 
 async function sampleLinuxProcTree(
@@ -387,42 +263,48 @@ async function sampleLinuxProcTree(
     }
   }
 
+  const treePidList = Array.from(treePids);
   const samples: ProcessNodeSample[] = [];
-  await Promise.all(
-    Array.from(treePids).map(async (pid) => {
-      const stat = statNodes.get(pid);
-      if (!stat) return;
-      let memoryBytes: number | undefined;
-      let command = stat.comm;
-      try {
-        const statusText = await fs.readFile(`/proc/${pid}/status`, 'utf8');
-        memoryBytes = parseLinuxVmRssBytes(statusText);
-      } catch {
-        // Best effort.
-      }
-      try {
-        const cmdlineBuf = await fs.readFile(`/proc/${pid}/cmdline`);
-        if (cmdlineBuf.length > 0) {
-          const joined = cmdlineBuf
-            .toString('utf8')
-            .split('\0')
-            .filter(Boolean)
-            .join(' ');
-          if (joined.trim()) command = joined;
+  for (let i = 0; i < treePidList.length; i += PROC_READ_CONCURRENCY) {
+    const batch = treePidList.slice(i, i + PROC_READ_CONCURRENCY);
+    await Promise.all(
+      batch.map(async (pid) => {
+        const stat = statNodes.get(pid);
+        if (!stat) return;
+        let memoryBytes: number | undefined;
+        let command = stat.comm;
+        try {
+          const statusText = await fs.readFile(`/proc/${pid}/status`, 'utf8');
+          memoryBytes = parseLinuxVmRssBytes(statusText);
+        } catch {
+          // Best effort.
         }
-      } catch {
-        // Fall back to stat.comm.
-      }
-      samples.push({
-        pid: stat.pid,
-        ppid: stat.ppid,
-        ...(memoryBytes !== undefined ? { memoryBytes } : {}),
-        ...(stat.state !== undefined ? { state: stat.state } : {}),
-        ...(stat.cpuTimeMs !== undefined ? { cpuTimeMs: stat.cpuTimeMs } : {}),
-        command,
-      });
-    }),
-  );
+        try {
+          const cmdlineBuf = await fs.readFile(`/proc/${pid}/cmdline`);
+          if (cmdlineBuf.length > 0) {
+            const joined = cmdlineBuf
+              .toString('utf8')
+              .split('\0')
+              .filter(Boolean)
+              .join(' ');
+            if (joined.trim()) command = joined;
+          }
+        } catch {
+          // Fall back to stat.comm.
+        }
+        samples.push({
+          pid: stat.pid,
+          ppid: stat.ppid,
+          ...(memoryBytes !== undefined ? { memoryBytes } : {}),
+          ...(stat.state !== undefined ? { state: stat.state } : {}),
+          ...(stat.cpuTimeMs !== undefined
+            ? { cpuTimeMs: stat.cpuTimeMs }
+            : {}),
+          command,
+        });
+      }),
+    );
+  }
 
   return summarizeProcessTreeHealth(samples, rootPid);
 }
@@ -430,17 +312,14 @@ async function sampleLinuxProcTree(
 async function samplePosixPsTree(
   rootPid: number,
 ): Promise<ShellProcessHealthSnapshot | undefined> {
-  const stdout = await runCommand('ps', [
-    '-axo',
-    'pid=,ppid=,rss=,state=,cputime=,args=',
-  ]);
-  return summarizeProcessTreeHealth(parsePosixPsOutput(stdout), rootPid);
+  const rows = await queryPosixProcessTable();
+  return summarizeProcessTreeHealth(rows, rootPid);
 }
 
 /**
  * Samples process-tree health for a running background shell without blocking
  * the event loop. Uses `/proc` on Linux with POSIX `ps` fallback, `ps` on
- * macOS/other POSIX, and safe RSS degradation on Windows. Never throws.
+ * macOS/other POSIX, and RSS-only degradation on Windows. Never throws.
  */
 export async function sampleShellProcessHealth(
   rootPid: number,
@@ -513,7 +392,7 @@ function tokenizeShell(input: string): ShellToken[] {
       continue;
     }
 
-    // Check redirection operators: &>>, &>, >>, >|, >
+    // Check redirection operators: &>>, &>, >>, >|, >&, >
     if (ch === '&' && input[i + 1] === '>') {
       const op = input[i + 2] === '>' ? '&>>' : '&>';
       tokens.push({ kind: 'op', raw: op, value: op });
@@ -612,12 +491,53 @@ const STDOUT_REDIR_OPS = new Set([
   '>',
   '>>',
   '>|',
+  '>&',
   '1>',
   '1>>',
   '1>|',
   '&>',
   '&>>',
 ]);
+
+function stripHeredocBodies(command: string): string {
+  const lines = command.split(/\r?\n/);
+  const index = lines.findIndex((line) => /<<(?!<)/.test(line));
+  return index >= 0 ? lines.slice(0, index + 1).join('\n') : command;
+}
+
+function stripTestExpressions(tokens: readonly ShellToken[]): ShellToken[] {
+  const out: ShellToken[] = [];
+  let skipUntil: string | null = null;
+  for (const tok of tokens) {
+    if (skipUntil !== null) {
+      if (
+        tok.kind === 'word' &&
+        (tok.value === skipUntil || tok.value.endsWith(skipUntil))
+      ) {
+        skipUntil = null;
+      }
+      continue;
+    }
+    if (tok.kind !== 'word') {
+      out.push(tok);
+      continue;
+    }
+    if (tok.value === '[[') {
+      skipUntil = ']]';
+      continue;
+    }
+    if (tok.value === '[') {
+      skipUntil = ']';
+      continue;
+    }
+    if (tok.value === '((' || tok.value.startsWith('((')) {
+      if (!tok.value.endsWith('))')) skipUntil = '))';
+      continue;
+    }
+    out.push(tok);
+  }
+  return out;
+}
 
 function unwrapShellDashC(tokens: readonly ShellToken[]): string | undefined {
   let idx = 0;
@@ -675,14 +595,17 @@ function extractSegmentStdoutRedir(
     const tok = tokens[i]!;
     if (tok.kind !== 'op' || !STDOUT_REDIR_OPS.has(tok.value)) continue;
     const next = tokens[i + 1];
-    if (!next) continue;
-    // Ignore fd duplication such as `>&2` or `1>&2` or `>&-`.
-    if (next.kind === 'op' && next.value === '&') continue;
-    if (next.kind === 'word') {
-      if (next.value.startsWith('&')) continue;
-      target = next.value;
-      i++;
+    if (!next || next.kind !== 'word') continue;
+    if (
+      tok.value === '>&' &&
+      (/^\d+$/.test(next.value) || next.value === '-')
+    ) {
+      continue;
     }
+    // Ignore fd duplication such as `>&2` or `1>&2` or `>&-`.
+    if (next.value.startsWith('&')) continue;
+    target = next.value;
+    i++;
   }
   return target;
 }
@@ -723,56 +646,55 @@ function lastPipelineStage(tokens: readonly ShellToken[]): ShellToken[] {
   return stage;
 }
 
+export function sanitizeRedirectionTarget(
+  raw: string,
+  maxChars = MAX_REDIRECTION_TARGET_CHARS,
+): string {
+  const cleaned = stripDisplayControlChars(raw);
+  const chars = Array.from(cleaned);
+  if (chars.length <= maxChars) return cleaned;
+  return `${chars.slice(0, Math.max(0, maxChars - 1)).join('')}…`;
+}
+
 /**
- * Pure static heuristic that detects whether a shell command redirects stdout
- * to a file target (e.g. `> /tmp/watch.log`, `>> out.log`, `1> file`,
- * `&> file`, or wrapped inside `bash -c "... > /tmp/watch.log 2>&1"`).
+ * Pure static heuristic hint that detects a stdout redirection target in a
+ * shell command (e.g. `> /tmp/watch.log`, `>> out.log`, `1> file`, `&> file`,
+ * or wrapped inside `bash -c "... > /tmp/watch.log 2>&1"`).
  *
- * Security boundary: this function ONLY inspects the command string and NEVER
- * touches or reads any path on disk.
+ * This is intentionally a hint, not a shell parser or a guarantee: callers
+ * must not use it to suppress independent liveness signals. Security boundary:
+ * it ONLY inspects the command string and NEVER touches or reads disk paths.
  */
 export function detectShellOutputRedirectionTarget(
   command: string,
   depth = 0,
 ): string | undefined {
   if (!command || depth > 2) return undefined;
-  const tokens = tokenizeShell(command);
+  const tokens = stripTestExpressions(
+    tokenizeShell(stripHeredocBodies(command)),
+  );
   if (tokens.length === 0) return undefined;
 
   const segments = splitTopLevelLists(tokens);
   if (segments.length === 0) return undefined;
 
-  const lastSegment = segments[segments.length - 1]!;
-  const lastStage = lastPipelineStage(lastSegment);
-  const directTarget = extractSegmentStdoutRedir(lastStage);
+  let directTarget: string | undefined;
+  for (const segment of segments) {
+    const target = extractSegmentStdoutRedir(lastPipelineStage(segment));
+    if (target) directTarget = target;
+  }
   if (directTarget) {
-    const cleaned = sanitizeProcessCommand(
-      directTarget,
-      MAX_REDIRECTION_TARGET_CHARS,
-    );
+    const cleaned = sanitizeRedirectionTarget(directTarget);
     return cleaned || undefined;
   }
 
-  // Unwrap `bash -c "..."` / `sh -c '...'` on the active stage when the
-  // outer wrapper itself did not redirect stdout.
-  const nested = unwrapShellDashC(lastStage);
-  if (nested) {
-    const innerTarget = detectShellOutputRedirectionTarget(nested, depth + 1);
-    if (innerTarget) return innerTarget;
-  }
-
-  // Also check earlier `exec > /path` directives that redirect the whole script.
-  for (let i = segments.length - 2; i >= 0; i--) {
-    const seg = segments[i]!;
-    if (seg[0]?.kind === 'word' && seg[0].value === 'exec') {
-      const execTarget = extractSegmentStdoutRedir(seg);
-      if (execTarget) {
-        const cleaned = sanitizeProcessCommand(
-          execTarget,
-          MAX_REDIRECTION_TARGET_CHARS,
-        );
-        return cleaned || undefined;
-      }
+  // Unwrap `bash -c "..."` / `sh -c '...'` wrappers when the outer command
+  // itself did not redirect stdout.
+  for (let i = segments.length - 1; i >= 0; i--) {
+    const nested = unwrapShellDashC(lastPipelineStage(segments[i]!));
+    if (nested) {
+      const innerTarget = detectShellOutputRedirectionTarget(nested, depth + 1);
+      if (innerTarget) return innerTarget;
     }
   }
 

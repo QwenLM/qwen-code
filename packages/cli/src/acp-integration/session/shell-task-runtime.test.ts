@@ -83,6 +83,9 @@ describe('buildShellTaskRuntimeStatus', () => {
     registry.complete('bg_big', 0, Date.now());
     const config = makeConfig(registry, dir);
 
+    expect(MAX_NOTIFICATION_OUTPUT_TAIL_BYTES).toBe(8_192);
+    expect(MAX_RUNTIME_OUTPUT_TAIL_BYTES).toBe(65_536);
+
     const defaultRes = await buildShellTaskRuntimeStatus(
       'session-1',
       config,
@@ -91,10 +94,12 @@ describe('buildShellTaskRuntimeStatus', () => {
     expect(defaultRes.runtime?.outputTailTruncated).toBe(true);
     expect(
       Buffer.byteLength(defaultRes.runtime?.outputTail ?? '', 'utf8'),
-    ).toBeLessThanOrEqual(MAX_NOTIFICATION_OUTPUT_TAIL_BYTES);
+    ).toBe(8_192);
     expect(defaultRes.runtime?.outputTail).toContain('TAIL_END');
     expect(defaultRes.runtime?.memoryBytes).toBeUndefined();
     expect(defaultRes.runtime?.processState).toBeUndefined();
+    expect(defaultRes.runtime?.outputAgeMs).toEqual(expect.any(Number));
+    expect(defaultRes.runtime!.outputAgeMs!).toBeGreaterThanOrEqual(0);
 
     const largerRes = await buildShellTaskRuntimeStatus(
       'session-1',
@@ -107,8 +112,46 @@ describe('buildShellTaskRuntimeStatus', () => {
       largerRes.runtime?.outputTail ?? '',
       'utf8',
     );
-    expect(largerBytes).toBeGreaterThan(MAX_NOTIFICATION_OUTPUT_TAIL_BYTES);
-    expect(largerBytes).toBeLessThanOrEqual(MAX_RUNTIME_OUTPUT_TAIL_BYTES);
+    expect(largerBytes).toBe(65_536);
+  });
+
+  it('uses the persisted config session id for evicted sidecar lookup while echoing the requested session id', async () => {
+    const dir = await makeTempDir();
+    const persistedSessionId = 'persisted-session';
+    const shellsDir = path.join(dir, 'background-shells', persistedSessionId);
+    await fs.mkdir(shellsDir, { recursive: true });
+    await fs.writeFile(
+      path.join(shellsDir, 'shell-bg_evicted.output'),
+      'evicted output\n',
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(shellsDir, 'shell-bg_evicted.status'),
+      JSON.stringify({
+        id: 'bg_evicted',
+        status: 'completed',
+        command: 'echo evicted',
+        description: 'evicted task',
+        toolUseId: 'call_1',
+        cwd: '/repo',
+        startTime: '2026-12-14T00:00:00.000Z',
+        endTime: '2026-12-14T00:01:00.000Z',
+        exitCode: 0,
+      }),
+      'utf8',
+    );
+    const res = await buildShellTaskRuntimeStatus(
+      'serve-session',
+      makeConfig(new BackgroundShellRegistry(), dir, persistedSessionId),
+      'bg_evicted',
+    );
+    expect(res.sessionId).toBe('serve-session');
+    expect(res.task).toMatchObject({
+      kind: 'shell',
+      id: 'bg_evicted',
+      command: 'echo evicted',
+    });
+    expect(res.runtime?.outputTail).toBe('evicted output');
   });
 
   it('refuses symlink output files and never leaks target content even with tailBytes', async () => {
@@ -148,17 +191,12 @@ describe('buildShellTaskRuntimeStatus', () => {
       const capturedOutput = path.join(dir, 'shell-bg_redir.output');
       await fs.writeFile(capturedOutput, '', 'utf8');
       const redirectedLog = path.join(dir, 'private-redirect.log');
-      await fs.writeFile(
-        redirectedLog,
-        'MUST_NEVER_BE_READ_FROM_DISK\n',
-        'utf8',
-      );
-
+      const marker = 'MUST_NEVER_BE_READ_FROM_DISK';
       const child = spawn(
         'bash',
         [
           '-c',
-          `"${process.execPath}" -e "setTimeout(() => {}, 30000);" > "${redirectedLog}" 2>&1`,
+          `{ echo ${marker}; "${process.execPath}" -e "setTimeout(() => {}, 30000);"; } > "${redirectedLog}" 2>&1`,
         ],
         { detached: true, stdio: 'ignore' },
       );
@@ -183,26 +221,37 @@ describe('buildShellTaskRuntimeStatus', () => {
         'bg_redir',
       );
       const deadline = Date.now() + 5_000;
-      while (
-        Date.now() < deadline &&
-        (!res.runtime?.childProcesses ||
-          res.runtime.childProcesses.length === 0)
-      ) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
+      while (Date.now() < deadline) {
+        const redirectedText = await fs
+          .readFile(redirectedLog, 'utf8')
+          .catch(() => '');
         res = await buildShellTaskRuntimeStatus(
           'session-1',
           config,
           'bg_redir',
         );
+        if (
+          redirectedText.includes(marker) &&
+          res.runtime?.childProcesses &&
+          res.runtime.childProcesses.length > 0
+        ) {
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100));
       }
 
+      // Non-vacuous control: the redirected target actually carries the marker.
+      expect(await fs.readFile(redirectedLog, 'utf8')).toContain(marker);
       expect(res.runtime?.outputRedirectedTarget).toBe(redirectedLog);
       expect(res.runtime?.outputBytes).toBe(0);
       expect(res.runtime?.outputTail).toBeUndefined();
-      expect(JSON.stringify(res)).not.toContain('MUST_NEVER_BE_READ_FROM_DISK');
+      expect(JSON.stringify(res)).not.toContain(marker);
       expect(res.runtime?.memoryBytes).toBeGreaterThan(0);
       expect(res.runtime?.processState).toBeDefined();
       expect(res.runtime?.childProcesses?.length).toBeGreaterThanOrEqual(1);
+      expect(res.runtime?.childProcessCount).toBeGreaterThanOrEqual(
+        res.runtime?.childProcesses?.length ?? 0,
+      );
     },
   );
 

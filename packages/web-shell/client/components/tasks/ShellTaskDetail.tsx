@@ -20,6 +20,7 @@ import {
 import { isDaemonUnavailableError } from '../../daemon/availability.js';
 import { useI18n } from '../../i18n';
 import { formatRuntime } from '../../utils/formatRuntime';
+import { sanitizeControlChars } from '../messages/toolFormatting';
 import { TaskStatusActions } from '../../tasks-core/TaskStatusActions';
 import { TaskStatusBadge } from '../../tasks-core/TaskStatusBadge';
 import coreStyles from '../../tasks-core/tasks-core.module.css';
@@ -74,15 +75,15 @@ export function ShellTaskDetail({
   );
   const [runtimeLoaded, setRuntimeLoaded] = useState(false);
   const [runtimeFailed, setRuntimeFailed] = useState(false);
-  const [runtimeLoading, setRuntimeLoading] = useState(false);
+  const [manualRetryPending, setManualRetryPending] = useState(false);
   const [runtimeRefreshKey, setRuntimeRefreshKey] = useState(0);
-  const [expandedTailBytes, setExpandedTailBytes] = useState<
-    number | undefined
-  >(undefined);
+  const [expandedTailLoaded, setExpandedTailLoaded] = useState(false);
   const [expandingTail, setExpandingTail] = useState(false);
   const [cpuDeltaMs, setCpuDeltaMs] = useState<number | undefined>(undefined);
 
   const lastTaskIdRef = useRef(currentTask.id);
+  const expandedTailBytesRef = useRef<number | undefined>(undefined);
+  const runtimeSampledAtRef = useRef<number | null>(null);
   const prevCpuRef = useRef<{ taskId: string; cpuTimeMs: number } | null>(null);
   const mountedRef = useRef(true);
   const activeTaskIdRef = useRef(currentTask.id);
@@ -128,6 +129,7 @@ export function ShellTaskDetail({
       setRuntime(nextRuntime);
       setRuntimeFailed(false);
       setRuntimeLoaded(true);
+      runtimeSampledAtRef.current = Date.now();
       const nextCpu = nextRuntime?.cpuTimeMs;
       if (nextCpu !== undefined) {
         const prev = prevCpuRef.current;
@@ -149,9 +151,12 @@ export function ShellTaskDetail({
       setRuntime(null);
       setRuntimeLoaded(false);
       setRuntimeFailed(false);
-      setExpandedTailBytes(undefined);
+      setManualRetryPending(false);
+      expandedTailBytesRef.current = undefined;
+      setExpandedTailLoaded(false);
       setExpandingTail(false);
       setCpuDeltaMs(undefined);
+      runtimeSampledAtRef.current = null;
       prevCpuRef.current = null;
     }
 
@@ -169,7 +174,6 @@ export function ShellTaskDetail({
         return;
       }
       pending = true;
-      setRuntimeLoading(true);
       try {
         if (stopRequested && currentTask.status === 'running') {
           try {
@@ -193,6 +197,7 @@ export function ShellTaskDetail({
             }
           }
         }
+        const expandedTailBytes = expandedTailBytesRef.current;
         const result =
           expandedTailBytes !== undefined
             ? await actions.getTaskRuntime(currentTask.id, {
@@ -213,7 +218,7 @@ export function ShellTaskDetail({
         setRuntimeLoaded(true);
       } finally {
         pending = false;
-        if (!cancelled) setRuntimeLoading(false);
+        if (!cancelled) setManualRetryPending(false);
       }
     };
 
@@ -237,7 +242,6 @@ export function ShellTaskDetail({
     available,
     currentTask.id,
     currentTask.status,
-    expandedTailBytes,
     runtimeRefreshKey,
     stopRequested,
   ]);
@@ -271,8 +275,9 @@ export function ShellTaskDetail({
   }, [actions, busy, currentTask, stopRequested, t]);
 
   const handleLoadMoreTail = useCallback(() => {
-    if (expandingTail || expandedTailBytes !== undefined) return;
+    if (expandingTail || expandedTailLoaded) return;
     const requestedTaskId = currentTask.id;
+    const previousTailLength = runtime?.outputTail?.length ?? 0;
     setExpandingTail(true);
     actions
       .getTaskRuntime(requestedTaskId, { tailBytes: SHELL_LARGE_TAIL_BYTES })
@@ -283,7 +288,14 @@ export function ShellTaskDetail({
         ) {
           return;
         }
-        setExpandedTailBytes(SHELL_LARGE_TAIL_BYTES);
+        const nextTailLength = result.runtime?.outputTail?.length ?? 0;
+        if (
+          result.runtime?.outputTailTruncated !== true ||
+          nextTailLength > previousTailLength
+        ) {
+          expandedTailBytesRef.current = SHELL_LARGE_TAIL_BYTES;
+          setExpandedTailLoaded(true);
+        }
         applyRuntimeSample(requestedTaskId, result.runtime);
       })
       .catch(() => {
@@ -304,14 +316,19 @@ export function ShellTaskDetail({
     actions,
     applyRuntimeSample,
     currentTask.id,
-    expandedTailBytes,
+    expandedTailLoaded,
     expandingTail,
+    runtime?.outputTail?.length,
   ]);
 
-  const handleFetchDownloadText = useCallback(async (): Promise<string> => {
+  const handleFetchDownloadText = useCallback(async (): Promise<{
+    text: string;
+    truncated: boolean;
+  }> => {
     const fallback = runtime?.outputTail ?? '';
-    if (!runtime?.outputTailTruncated || expandedTailBytes !== undefined) {
-      return fallback;
+    const fallbackTruncated = runtime?.outputTailTruncated === true;
+    if (!fallbackTruncated || expandedTailBytesRef.current !== undefined) {
+      return { text: fallback, truncated: fallbackTruncated };
     }
     const requestedTaskId = currentTask.id;
     try {
@@ -323,38 +340,58 @@ export function ShellTaskDetail({
         activeTaskIdRef.current === requestedTaskId &&
         result.runtime?.outputTail
       ) {
-        setExpandedTailBytes(SHELL_LARGE_TAIL_BYTES);
+        const nextTail = result.runtime.outputTail;
+        if (
+          result.runtime.outputTailTruncated !== true ||
+          nextTail.length > fallback.length
+        ) {
+          expandedTailBytesRef.current = SHELL_LARGE_TAIL_BYTES;
+          setExpandedTailLoaded(true);
+        }
         applyRuntimeSample(requestedTaskId, result.runtime);
-        return result.runtime.outputTail;
+        return {
+          text: nextTail,
+          truncated: result.runtime.outputTailTruncated === true,
+        };
       }
     } catch {
       // Fall back to the already-loaded tail so download still succeeds.
     }
-    return fallback;
+    return { text: fallback, truncated: fallbackTruncated };
   }, [
     actions,
     applyRuntimeSample,
     currentTask.id,
-    expandedTailBytes,
     runtime?.outputTail,
     runtime?.outputTailTruncated,
   ]);
 
   const quietMs = isRunning
-    ? runtime?.outputModifiedAt !== undefined
-      ? Math.min(Math.max(0, now - runtime.outputModifiedAt), liveRuntimeMs)
-      : liveRuntimeMs
+    ? runtime?.outputAgeMs !== undefined && runtimeSampledAtRef.current !== null
+      ? Math.min(
+          liveRuntimeMs,
+          runtime.outputAgeMs + Math.max(0, now - runtimeSampledAtRef.current),
+        )
+      : runtime?.outputModifiedAt !== undefined
+        ? Math.min(Math.max(0, now - runtime.outputModifiedAt), liveRuntimeMs)
+        : liveRuntimeMs
     : undefined;
   const stopping = busy || stopRequested;
+  const displayDescription = sanitizeControlChars(currentTask.description);
+  const displayCommand = sanitizeControlChars(currentTask.command);
+  const displayCwd = sanitizeControlChars(currentTask.cwd);
+  const displayOutputFile = currentTask.outputFile
+    ? sanitizeControlChars(currentTask.outputFile)
+    : undefined;
 
   return (
     <div className={styles.detailRoot}>
       <div className={styles.overview}>
         <div className={styles.headingRow}>
           <div className={styles.description}>
-            {currentTask.description &&
-            currentTask.description.trim() !== currentTask.command.trim()
-              ? currentTask.description
+            {displayDescription.trim() !== '' &&
+            displayDescription.trim() !== displayCommand.trim()
+              ? displayDescription
               : t('tasks.kind.shell')}
           </div>
           <TaskStatusActions>
@@ -393,7 +430,7 @@ export function ShellTaskDetail({
               label={t('tasks.detail.command')}
             />
           </div>
-          <pre className={styles.commandBlock}>{currentTask.command}</pre>
+          <pre className={styles.commandBlock}>{displayCommand}</pre>
         </div>
         {actionError && <div className={styles.actionError}>{actionError}</div>}
         <div className={styles.inlineMetrics}>
@@ -482,22 +519,22 @@ export function ShellTaskDetail({
             />
           </div>
           <div className={styles.fieldValue} dir="ltr">
-            {currentTask.cwd}
+            {displayCwd}
           </div>
         </div>
-        {currentTask.outputFile && (
+        {displayOutputFile && (
           <div className={styles.section}>
             <div className={styles.sectionHeader}>
               <span className={styles.sectionLabel}>
                 {t('tasks.detail.outputFile')}
               </span>
               <CopyValueButton
-                value={currentTask.outputFile}
+                value={currentTask.outputFile ?? ''}
                 label={t('tasks.detail.outputFile')}
               />
             </div>
             <div className={styles.fieldValue} dir="ltr">
-              {currentTask.outputFile}
+              {displayOutputFile}
             </div>
           </div>
         )}
@@ -509,10 +546,14 @@ export function ShellTaskDetail({
           running={isRunning}
           runtime={runtime}
           runtimeFailed={runtimeFailed}
-          runtimeLoading={runtimeLoading}
-          expandedTailLoaded={expandedTailBytes !== undefined}
+          retrying={manualRetryPending}
+          expandedTailLoaded={expandedTailLoaded}
           expandingTail={expandingTail}
-          onRetry={() => setRuntimeRefreshKey((key) => key + 1)}
+          onRetry={() => {
+            if (manualRetryPending) return;
+            setManualRetryPending(true);
+            setRuntimeRefreshKey((key) => key + 1);
+          }}
           onLoadMoreTail={handleLoadMoreTail}
           onFetchDownloadText={handleFetchDownloadText}
         />
@@ -521,7 +562,7 @@ export function ShellTaskDetail({
       {currentTask.error && (
         <div className={styles.errorBox}>
           <div className={styles.sectionLabel}>{t('tasks.detail.error')}</div>
-          <div>{currentTask.error}</div>
+          <div>{sanitizeControlChars(currentTask.error)}</div>
         </div>
       )}
     </div>

@@ -18,6 +18,7 @@ import { isDaemonUnavailableError } from '../../daemon/availability.js';
 import { useI18n } from '../../i18n';
 import { formatRuntime } from '../../utils/formatRuntime';
 import { isSessionDisconnectedError } from '../../utils/sessionErrors';
+import { sanitizeControlChars } from '../messages/toolFormatting';
 import { TaskStatusActions } from '../../tasks-core/TaskStatusActions';
 import { TaskStatusBadge } from '../../tasks-core/TaskStatusBadge';
 import coreStyles from '../../tasks-core/tasks-core.module.css';
@@ -124,7 +125,10 @@ export function MonitorTaskDetail({
       }
       inFlight = true;
       try {
-        const snapshot = await actions.getTasks({ silent: true });
+        const snapshot = await actions.getTasks({
+          silent: true,
+          includeMonitorEvents: true,
+        });
         if (cancelled || activeTaskIdRef.current !== targetTaskId) return;
         const list = snapshot?.tasks;
         if (!Array.isArray(list)) return;
@@ -170,6 +174,51 @@ export function MonitorTaskDetail({
     };
   }, [actions, availability, available, currentTask.id, isRunning]);
 
+  const missingSettledEvents =
+    !isRunning && currentTask.recentEvents === undefined;
+  useEffect(() => {
+    if (
+      !available ||
+      !missingSettledEvents ||
+      typeof actions.getTasks !== 'function'
+    ) {
+      return;
+    }
+    let cancelled = false;
+    const targetTaskId = currentTask.id;
+    Promise.resolve(
+      actions.getTasks({ silent: true, includeMonitorEvents: true }),
+    )
+      .then((snapshot) => {
+        if (cancelled || activeTaskIdRef.current !== targetTaskId) return;
+        const updated = snapshot?.tasks?.find(
+          (candidate): candidate is DaemonSessionMonitorTaskStatus =>
+            candidate.kind === 'monitor' && candidate.id === targetTaskId,
+        );
+        if (!updated) return;
+        setCurrentTask((prev) =>
+          prev.id === updated.id &&
+          prev.status !== 'running' &&
+          updated.status === 'running'
+            ? prev
+            : updated,
+        );
+      })
+      .catch((error: unknown) => {
+        if (
+          cancelled ||
+          isDaemonUnavailableError(error) ||
+          isSessionDisconnectedError(error)
+        ) {
+          return;
+        }
+        console.warn('[web-shell] failed to load monitor events:', error);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [actions, available, currentTask.id, missingSettledEvents]);
+
   const handleCancel = useCallback(async () => {
     if (busy || currentTask.status !== 'running') return;
     const requestedTaskId = currentTask.id;
@@ -196,7 +245,10 @@ export function MonitorTaskDetail({
       setActionError(null);
       if (typeof actions.getTasks === 'function') {
         try {
-          const snapshot = await actions.getTasks();
+          const snapshot = await actions.getTasks({
+            silent: true,
+            includeMonitorEvents: true,
+          });
           if (
             !mountedRef.current ||
             activeTaskIdRef.current !== requestedTaskId
@@ -227,11 +279,22 @@ export function MonitorTaskDetail({
     }
   }, [actions, busy, currentTask, t]);
 
+  const displayDescription = sanitizeControlChars(currentTask.description);
+  const displayCommand = sanitizeControlChars(currentTask.command);
+  const displayCwd = currentTask.cwd
+    ? sanitizeControlChars(currentTask.cwd)
+    : undefined;
+
   return (
     <div className={styles.detailRoot}>
       <div className={styles.overview}>
         <div className={styles.headingRow}>
-          <div className={styles.description}>{currentTask.description}</div>
+          <div className={styles.description}>
+            {displayDescription.trim() !== '' &&
+            displayDescription.trim() !== displayCommand.trim()
+              ? displayDescription
+              : t('tasks.kind.monitor')}
+          </div>
           <TaskStatusActions>
             <TaskStatusBadge
               status={currentTask.status}
@@ -260,7 +323,7 @@ export function MonitorTaskDetail({
               label={t('tasks.detail.command')}
             />
           </div>
-          <pre className={styles.commandBlock}>{currentTask.command}</pre>
+          <pre className={styles.commandBlock}>{displayCommand}</pre>
         </div>
 
         {actionError && <div className={styles.actionError}>{actionError}</div>}
@@ -349,7 +412,7 @@ export function MonitorTaskDetail({
         </div>
       </div>
 
-      {currentTask.cwd && (
+      {displayCwd && (
         <div className={styles.fields}>
           <div className={styles.section}>
             <div className={styles.sectionHeader}>
@@ -357,12 +420,12 @@ export function MonitorTaskDetail({
                 {t('tasks.detail.workingDir')}
               </span>
               <CopyValueButton
-                value={currentTask.cwd}
+                value={currentTask.cwd ?? ''}
                 label={t('tasks.detail.workingDir')}
               />
             </div>
             <div className={styles.fieldValue} dir="ltr">
-              {currentTask.cwd}
+              {displayCwd}
             </div>
           </div>
         </div>
@@ -377,7 +440,7 @@ export function MonitorTaskDetail({
       {currentTask.error && (
         <div className={styles.errorBox}>
           <div className={styles.sectionLabel}>{t('tasks.detail.error')}</div>
-          <div>{currentTask.error}</div>
+          <div>{sanitizeControlChars(currentTask.error)}</div>
         </div>
       )}
     </div>

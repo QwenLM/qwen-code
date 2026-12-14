@@ -293,7 +293,7 @@ function injectCssModules(): Plugin {
 // `path.resolve` returns backslashes on Windows, so both sides go through
 // `normalizePath`: compared raw, the stub would never apply there and the
 // Windows build would blow the budget this exists to protect.
-const TRANSCRIPT_STUBS = new Map(
+export const TRANSCRIPT_STUBS = new Map(
   [
     [
       './client/components/messages/AssistantMessageRow.tsx',

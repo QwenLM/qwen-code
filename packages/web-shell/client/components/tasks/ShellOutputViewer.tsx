@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { triggerBlobDownload } from '../artifacts/artifact-download-utils';
+import { sanitizeControlChars } from '../messages/toolFormatting';
 import { Button } from '../ui/button';
 import {
   formatBytes,
@@ -31,7 +32,7 @@ export function ShellOutputViewer({
   running,
   runtime,
   runtimeFailed,
-  runtimeLoading,
+  retrying,
   expandedTailLoaded,
   expandingTail,
   onRetry,
@@ -42,12 +43,15 @@ export function ShellOutputViewer({
   running: boolean;
   runtime: DaemonSessionShellTaskRuntime | null;
   runtimeFailed: boolean;
-  runtimeLoading: boolean;
+  retrying: boolean;
   expandedTailLoaded: boolean;
   expandingTail: boolean;
   onRetry: () => void;
   onLoadMoreTail: () => void;
-  onFetchDownloadText: () => Promise<string>;
+  onFetchDownloadText: () => Promise<{
+    text: string;
+    truncated: boolean;
+  }>;
 }) {
   const { t, language } = useI18n();
   const [filterQuery, setFilterQuery] = useState('');
@@ -61,9 +65,13 @@ export function ShellOutputViewer({
   }, [taskId]);
 
   const rawTail = runtime?.outputTail;
-  const lines = useMemo(
-    () => (rawTail !== undefined ? rawTail.split(/\r?\n/) : []),
+  const displayTail = useMemo(
+    () => (rawTail !== undefined ? sanitizeControlChars(rawTail) : undefined),
     [rawTail],
+  );
+  const lines = useMemo(
+    () => (displayTail !== undefined ? displayTail.split(/\r?\n/) : []),
+    [displayTail],
   );
   const normalizedQuery = filterQuery.trim().toLowerCase();
   const filteredLines = useMemo(() => {
@@ -74,7 +82,7 @@ export function ShellOutputViewer({
   useEffect(() => {
     if (!autoFollow || !preRef.current) return;
     preRef.current.scrollTop = preRef.current.scrollHeight;
-  }, [autoFollow, rawTail, filteredLines.length]);
+  }, [autoFollow, displayTail, filteredLines.length]);
 
   const handleScroll = useCallback(() => {
     const el = preRef.current;
@@ -99,10 +107,10 @@ export function ShellOutputViewer({
     if (downloading || !rawTail) return;
     setDownloading(true);
     try {
-      const content = await onFetchDownloadText();
+      const { text, truncated } = await onFetchDownloadText();
       triggerBlobDownload(
-        new Blob([content], { type: 'text/plain; charset=utf-8' }),
-        sanitizeLogFilename(taskId),
+        new Blob([text], { type: 'text/plain; charset=utf-8' }),
+        sanitizeLogFilename(taskId, { partial: truncated }),
       );
     } finally {
       setDownloading(false);
@@ -220,6 +228,9 @@ export function ShellOutputViewer({
             <pre
               ref={preRef}
               className={styles.outputPre}
+              tabIndex={0}
+              role="region"
+              aria-label={t('tasks.detail.output')}
               onScroll={handleScroll}
             >
               {normalizedQuery
@@ -241,7 +252,7 @@ export function ShellOutputViewer({
                       {index < filteredLines.length - 1 ? '\n' : ''}
                     </span>
                   ))
-                : rawTail}
+                : displayTail}
             </pre>
           )}
           {runtime?.outputTailTruncated && (
@@ -275,10 +286,10 @@ export function ShellOutputViewer({
           <Button
             variant="outline"
             size="xs"
-            disabled={runtimeLoading}
+            disabled={retrying}
             onClick={onRetry}
           >
-            {t(runtimeLoading ? 'common.loading' : 'common.retry')}
+            {t(retrying ? 'common.loading' : 'common.retry')}
           </Button>
         </div>
       )}

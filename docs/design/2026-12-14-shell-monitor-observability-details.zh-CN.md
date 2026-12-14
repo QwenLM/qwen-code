@@ -36,7 +36,7 @@ Web Shell 中长时间运行的后台 Shell 任务与 Monitor 任务目前缺少
 
 ### 范围外（归属其他并行切片）
 
-- 不修改 `App.tsx`、`EnvironmentPanel.tsx`、`ComposerTaskChips.tsx`、`useBackgroundTasks.ts`、`ToolGroup.tsx`、`SubagentDetail.tsx`、`WebShellSidebar.tsx`、`SessionDetailsTooltip.tsx`、`SessionOverviewPanel.tsx`、`SessionPrHeaderStatus.tsx` 或 `session-pr-bindings.ts`。
+- 不修改 `EnvironmentPanel.tsx`、`ComposerTaskChips.tsx`、`useBackgroundTasks.ts`、`ToolGroup.tsx`、`SubagentDetail.tsx`、`WebShellSidebar.tsx`、`SessionDetailsTooltip.tsx`、`SessionOverviewPanel.tsx`、`SessionPrHeaderStatus.tsx` 或 `session-pr-bindings.ts`；`App.tsx` 仅增加还原任务面板对可选 `getTaskRuntime` 选项的透传。
 - 绝不擅自读取命令重定向指向的任何磁盘路径。
 
 ## 设计方案
@@ -57,19 +57,20 @@ export interface ShellProcessHealthSnapshot {
   processState?: string;
   cpuTimeMs?: number;
   childProcesses?: ShellChildProcessSummary[];
+  childProcessCount?: number;
 }
 ```
 
 - **Linux 快速路径（`/proc`）**：以有界并发异步读取 `/proc`，不派生任何外部子进程。使用 `lastIndexOf(')')` 解析 `/proc/<pid>/stat` 以兼容包含空格或右括号的进程名，提取 `ppid`、规范单字母状态（`R`/`S`/`D`/`Z`/`T`）以及 `utime + stime` 时钟滴答（按 Linux `USER_HZ = 100` 换算为毫秒）。从 `rootPid` 带环保护遍历整个后代进程树；仅对属于该树的少量 PID 读取 `/proc/<pid>/status`（取 `VmRSS:` KiB 值，兼容 4 KiB / 16 KiB / 64 KiB 页大小）和 `/proc/<pid>/cmdline`（NUL 转空格，经 `stripDisplayControlChars` 清洗并截断至 160 字符）。当 `/proc` 不可读时自动回退至 POSIX `ps`。
 - **macOS / 其他 POSIX 回退路径**：单次执行有界 `ps -axo pid=,ppid=,rss=,state=,cputime=,args=`（2 秒超时、4 MiB 缓冲），一次解析整棵树的 RSS、状态、累计 CPU 时间（`[[dd-]hh:]mm:ss[.ff]`）与子进程命令。
-- **Windows 回退路径**：复用现有 PowerShell `Win32_Process` 探测获取有界 RSS（及尽力探测 CPU/子进程），安全省略不支持字段，绝不抛错。
+- **Windows 回退路径**：复用现有仅采样 RSS 的 PowerShell `Win32_Process` 采样器（`sampleProcessTreeRssBytes`），只返回有界 RSS；`processState`、`cpuTimeMs`、`childProcesses` 等字段被安全省略且绝不抛错。共享的 POSIX `ps` 解析与采样位于 `packages/core/src/utils/process-resources.ts`，同时供 RSS 采样器与更丰富的健康探针使用。
 - **活跃进程状态选取**：按活跃度优先级 `R > D > S > T > Z` 优先取子进程/叶进程状态，再回退到根壳进程，避免外层休眠的 `bash` 掩盖内部活跃工作的 `node` 子进程。
-- **有界子进程摘要**：最多返回 `MAX_CHILD_PROCESS_SUMMARIES = 5` 个非根后代进程，按活跃度及深度/PID 排序，命令经控制字符清洗与长度截断。
-- **纯静态 stdout 重定向启发式识别（`detectShellOutputRedirectionTarget`）**：对 `command` 做纯静态词法扫描（支持剥离一层 `sh -c "..."` / `bash -c "..."` 包裹），绝不执行命令也不访问文件系统。识别顶层 stdout 重定向符（`>`、`>>`、`1>`、`1>>`、`&>`、`&>>`、`>|`），忽略仅 stderr 重定向（`2>`）和 fd 复制（`>&2`、`1>&2`），去引号、清洗控制字符并截断至 200 字符。
+- **有界子进程摘要**：最多返回 `MAX_CHILD_PROCESS_SUMMARIES = 5` 个非根后代进程，按活跃度及深度/PID 排序，命令经控制字符清洗与长度截断；`childProcessCount` 提供后代进程总数以支持 `N of M` 展示。
+- **纯静态 stdout 重定向提示（`detectShellOutputRedirectionTarget`）**：对 `command` 做纯静态词法扫描（支持剥离 `sh -c "..."` / `bash -c "..."` 包裹），绝不执行命令也不访问文件系统。识别顶层 stdout 重定向符（`>`、`>>`、`1>`、`1>>`、`&>`、`&>>`、`>|` 及文件目标形式的 `>&`），忽略仅 stderr 重定向（`2>`）和 fd 复制（`>&2`、`1>&2`），跳过测试/算术表达式（`[[ ... ]]`、`[ ... ]`、`(( ... ))`）与 heredoc 正文但仍检查 heredoc 命令行，清洗控制字符但保留目标路径内部空白不折叠，并截断至 200 字符。它只是提示，绝不用于压制其他独立的存活信号。
 
 ### 2. 有界日志尾部读取（`packages/core/src/services/backgroundShellRegistry.ts` 与 `packages/cli/src/acp-integration/session/shell-task-runtime.ts`）
 
-- `readBackgroundShellOutputTail(outputFile, options?: { maxBytes?: number })` 保留 `MAX_NOTIFICATION_OUTPUT_TAIL_BYTES = 8192` 作为模型通知与常规轮询默认值，并支持按需请求最高 `MAX_RUNTIME_OUTPUT_TAIL_BYTES = 65536`（64 KiB）。
+- `readBackgroundShellOutputTail(outputFile, options?: { maxBytes?: number })` 保留 `MAX_NOTIFICATION_OUTPUT_TAIL_BYTES = 8192` 作为模型通知与常规轮询默认值，并支持按需请求最高 `MAX_RUNTIME_OUTPUT_TAIL_BYTES = 65536`（64 KiB）。进程树健康采样按 task/pid 缓存一个较短的最小探测间隔（`2s`），避免详情轮询与下载点击重复派生 OS 探针；运行时同时上报基于 daemon 时钟计算的 `outputAgeMs`。
 - 底层始终走 `openSyncNoFollow(outputFile, { nonBlocking: true })` + `fs.fstatSync(fd)` + `stat.isFile()`，确保软链被拒、FIFO 永不阻塞事件循环。
 - 路由归属：`GET /session/:id/tasks/:taskId/runtime` 维持 **live-session-owner** 归属（`withOwnerReadSession` → `runtime.bridge.getSessionTaskRuntime(sessionId, taskId, options)` → ACP `qwen/status/session/task_runtime` → `buildShellTaskRuntimeStatus`）。
 - 可选 query `?tailBytes=<正整数>`：在 HTTP 路由、ACP-HTTP 分发和 ACP Agent 边界做参数校验（非法值返回 `400` / `INVALID_PARAMS`）；超过 `65536` 在读侧严格钳位到 `65536`；未传时保持原有线格式与两参数调用签名完全不变。
@@ -80,15 +81,15 @@ export interface ShellProcessHealthSnapshot {
 - `MonitorRegistry.register()` 初始化 `entry.recentEvents ??= []`。
 - `MonitorRegistry.emitEvent()` 记录 `const now = Date.now()`，对 `line` 应用 `stripDisplayControlChars` 并截断至 `MAX_RECENT_MONITOR_EVENT_LINE_CHARS = 500`，推入环形缓冲并在超过 `MAX_RECENT_MONITOR_EVENTS = 50` 时丢弃最旧条目。
 - `MonitorToolInvocation.execute()` 在注册 `MonitorTaskRegistration` 时写入 `cwd`。
-- `packages/cli/src/acp-integration/session/tasksSnapshot.ts` 的 `serializeMonitorTask` 透传可选的 `maxEvents`、`idleTimeoutMs`、`cwd` 与 `recentEvents`（为空或缺失时省略）。全程不修改 `Session.ts`。
+- `packages/cli/src/acp-integration/session/tasksSnapshot.ts` 的 `serializeMonitorTask` 透传可选的 `maxEvents`、`idleTimeoutMs`、`cwd` 与 `recentEvents`（为空或缺失时省略）。运行中 Monitor 在默认快照中携带 `recentEvents`；已落定 Monitor 默认省略，只有显式 `includeMonitorEvents=true` 才返回（贯通 CLI 路由、ACP-HTTP 分发、ACP Agent、Bridge、SDK 与 Web Shell action）。全程不修改 `Session.ts`。
 
 ### 4. Web Shell 详情视图升级（`packages/web-shell/client/components/tasks/`）
 
 - **基于锚点的平滑计时（`useLiveRuntimeMs`）**：使用 `useSharedNow(status === 'running')` 结合快照同步锚点 `(baseRuntimeMs, syncedAt)` 按秒递增，运行中 1 秒走秒、终态即刻锁定，不受客户端/服务端时钟偏差或测试合成时间戳影响。
 - **`ShellTaskDetail`（`ShellTaskDetail.tsx`、`ShellRuntimeHealthStrip.tsx`、`ShellOutputViewer.tsx`）**：
-  - 顶部平滑 1 秒计时 + 健康状态条：进程状态徽标、CPU 累计耗时与采样增量（`+X ms`）、子进程树摘要胶囊、距上次输出静默时长（超过 60 秒无输出显示醒目提示，但检测到 stdout 重定向时不误报）。
-  - 当 `outputBytes === 0`（或暂无捕获输出）且存在 `outputRedirectedTarget` 时，清晰提示 stdout 已被命令重定向至目标路径，消除「0 B = 假死」误解。
-  - 输出区工具条：自动滚底/暂停跟随切换（用户上滚自动暂停，支持一键恢复跟随）、日志关键字实时过滤与高亮计数、截断时按需拉取更大尾部（`64 KiB`）、一键下载 `.log` 日志（截断时优先尝试拉取 `64 KiB` 尾部，失败则优雅回退下载当前已加载日志）。
+  - 顶部平滑 1 秒计时 + 健康状态条：进程状态徽标、CPU 累计耗时与采样增量（`+X ms`）、子进程树摘要（超过上限时显示 `N of M`）、基于 daemon `outputAgeMs` 的距上次输出静默时长（60 秒提示不会因启发式重定向提示而被压制）。
+  - 存在 `outputRedirectedTarget` 时展示提示条，说明命令包含指向该提示目标路径的 stdout 重定向。
+  - 输出区工具条：自动滚底/暂停跟随切换（用户上滚自动暂停，支持一键恢复跟随）、日志关键字实时过滤与高亮计数、截断时按需拉取更大尾部（`64 KiB`）、一键下载 `.log` / `.partial.log` 日志（截断时优先尝试拉取 `64 KiB` 尾部，失败则优雅回退下载当前已加载日志，仍截断时文件标记为 partial）。
   - Stop 按钮在等待终态期间展示明确「正在停止…」过渡态，失败时清晰回退并报错。
   - 尊重 `useDaemonAvailability()` / `useDaemonAvailabilityController()`。
 - **`MonitorTaskDetail`（`MonitorTaskDetail.tsx`、`MonitorEventsViewer.tsx`）**：
@@ -112,17 +113,17 @@ export interface ShellProcessHealthSnapshot {
 
 - **Linux `/proc` 瞬时竞态（短命子进程扫描中途退出）**：单个 `/proc/<pid>/*` 读失败静默跳过；若 `rootPid` 本身已退出则返回 `undefined`。
 - **JSDOM 单元测试定时器残留（`vi.getTimerCount() === 0`）**：`useSharedNow(enabled)` 在 `enabled` 变为 `false` 或组件卸载时立即退订并清除共享定时器。
-- **旧 daemon 与既有测试兼容性**：全部新增字段均可选；`MonitorTaskDetail` 仅建立 3 秒轮询周期而不在挂载瞬间额外触发 `getTasks()`，保留既有 prop 快照权威性；`actions.getTaskRuntime(taskId)` 在未传 `options` 时保持单参数调用。
+- **旧 daemon 与既有测试兼容性**：全部新增字段均可选；运行中 Monitor 默认快照携带 `recentEvents`，已落定 Monitor 仅对详情面板通过 `includeMonitorEvents=true` 提供；`actions.getTaskRuntime(taskId)` 与还原的跨会话 Shell 面板在未传 `options` 时保持原调用形态。
 
 ## 验证计划与验收标准
 
 1. `npm run build && npm run typecheck` 全仓通过。
 2. `node scripts/ts-file-size-ratchet.mjs` 与 `scripts/tests/ts-file-size-ratchet.test.js` 零违规通过；`Session.ts` 净增 `<= 0` 行，`session.ts` 净增 `<= 15` 行，`TasksStatusMessage.tsx` 净减。
 3. 单元与真实进程测试全绿：
-   - `packages/core`：`shell-process-probe.test.ts`（真实 spawn `bash -c "node -e ..."` 校验 `childProcesses`/`processState`/`cpuTimeMs`/`memoryBytes`，以及重定向识别单测）、`backgroundShellRegistry.test.ts`（`maxBytes` 钳位、软链与 FIFO 负对照）、`monitorRegistry.test.ts`（50 条环形缓冲上限、净化截断与向后兼容）。
-   - `packages/cli`：`shell-task-runtime.test.ts`、`tasksSnapshot.test.ts`、`acpAgent.test.ts`、`server.test.ts`、`transport.test.ts`（`tailBytes` 参数校验与透传）。
-   - `packages/sdk-typescript`：`DaemonClient.test.ts`（带与不带 `tailBytes` 的 `sessionTaskRuntime`）。
-   - `packages/web-shell`：`ShellTaskDetail.test.tsx`、`MonitorTaskDetail.test.tsx`（新建）、`TasksStatusMessage.test.tsx`、`ArtifactPanel.test.tsx`、`i18n.test.ts`（5 种语言逐 key 门禁）、`build-artifact.test.ts`。
+   - `packages/core`：`shell-process-probe.test.ts`（真实 spawn `bash -c "node -e ..."` 校验 `childProcesses`/`childProcessCount`/`processState`/`cpuTimeMs`/`memoryBytes`，以及重定向识别单测）、`shell-process-probe.posix.test.ts`（以 `execFile` mock 钉住共享 `ps` 调用）、`shell-process-probe.proc.test.ts`（有界 `/proc` 读取并发）、`backgroundShellRegistry.runtime-tail.test.ts`（`maxBytes` 钳位、软链/目录/带写者 FIFO 负对照）、`monitorRegistry.test.ts`（50 条环形缓冲上限、净化截断与向后兼容）。
+   - `packages/cli`：`shell-task-runtime.test.ts`、`shell-task-runtime.health-cache.test.ts`、`tasksSnapshot.test.ts`、`tasksSnapshot.monitor-events.test.ts`、`acpAgent.test.ts`、`server.test.ts`、`transport.test.ts`（`tailBytes` 参数校验与透传及 `includeMonitorEvents`），另有 `packages/acp-bridge/src/bridge.test.ts` 验证 RPC 透传。
+   - `packages/sdk-typescript`：`DaemonClient.task-runtime.test.ts`（带与不带 `tailBytes` 的 `sessionTaskRuntime`，以及 `includeMonitorEvents` 任务查询后缀）。
+   - `packages/web-shell`：`components/messages/ShellTaskDetail.test.tsx`、`components/tasks/ShellTaskDetailObservability.test.tsx`、`components/tasks/MonitorTaskDetail.test.tsx`、`components/tasks/task-runtime-format.test.ts`、`components/tasks/tasks-detail-css.test.ts`、`components/tasks/task-observability-messages.test.ts`、`components/rtl-code-direction.css.test.ts`、`components/messages/TasksStatusMessage.test.tsx`、`components/artifacts/ArtifactPanel.test.tsx`、`i18n.test.ts`（5 种语言逐 key 门禁）、`build-artifact.test.ts`。
    - `packages/web-templates`：导出 HTML 构建及渲染器 JS 体积门禁通过。
 4. 核心逻辑变异验证（探针/重定向/环形缓冲/UI 守卫），确认新测试真正承重。
 5. 使用真实 Chromium Playwright 截取 `ShellTaskDetail` 与 `MonitorTaskDetail` 的改前/改后对比图，上传图床并嵌入 PR 正文。

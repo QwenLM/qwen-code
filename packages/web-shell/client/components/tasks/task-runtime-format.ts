@@ -35,8 +35,11 @@ export function formatClockTime(timestamp: number, language: string): string {
 
 export function formatCpuDuration(cpuTimeMs: number): string {
   if (!Number.isFinite(cpuTimeMs) || cpuTimeMs < 0) return '—';
-  if (cpuTimeMs < 1000) return `${Math.round(cpuTimeMs)} ms`;
-  if (cpuTimeMs < 60_000) return `${(cpuTimeMs / 1000).toFixed(1)}s`;
+  if (cpuTimeMs < 1000) return `${Math.floor(cpuTimeMs)} ms`;
+  if (cpuTimeMs < 60_000) {
+    const tenths = Math.min(599, Math.floor(cpuTimeMs / 100));
+    return `${(tenths / 10).toFixed(1)}s`;
+  }
   return formatRuntime(cpuTimeMs);
 }
 
@@ -75,12 +78,27 @@ export function processStateI18nKey(state: string | undefined): string | null {
   }
 }
 
-export function sanitizeLogFilename(taskId: string): string {
+export function sanitizeLogFilename(
+  taskId: string,
+  options?: { partial?: boolean },
+): string {
   const cleaned = taskId
     .replace(/[^A-Za-z0-9._-]+/g, '-')
     .replace(/^-+|-+$/g, '');
   const stem = cleaned || 'shell-task';
-  return `${stem.slice(0, 80)}.log`;
+  return `${stem.slice(0, 80)}${options?.partial ? '.partial' : ''}.log`;
+}
+
+export function buildStableEventKeys(
+  events: readonly { at: number; line: string }[],
+): string[] {
+  const seen = new Map<string, number>();
+  return events.map((ev) => {
+    const base = `${ev.at}:${ev.line}`;
+    const occurrence = seen.get(base) ?? 0;
+    seen.set(base, occurrence + 1);
+    return occurrence === 0 ? base : `${base}#${occurrence}`;
+  });
 }
 
 export interface TextHighlightPart {
