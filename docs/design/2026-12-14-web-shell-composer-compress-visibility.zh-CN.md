@@ -52,7 +52,7 @@ Web Shell 输入框的手动上下文压缩是一次同步 LLM 调用，但输�
    - `failed` / `cancelled` / `interrupted` / `refreshFailed`：常驻直到用户关闭或再次发起压缩。`failed` 附带就地「重试」按钮，仅在 `controls.canCompress` 为真时可用。`refreshFailed` 在提供 `onOpenContextUsage` 时附带「查看详情」按钮。所有结果状态都有关闭按钮。
 3. **高水位**：仅在非压缩中、没有未关闭的结果条、`controls.canCompress` 为真、用量已知且百分比不低于 80% 时显示。展示当前百分比、「立即压缩」按钮和「忽略」控件。
 
-压缩条在压缩开始时用 ref 记住压缩前的 `tokenCount` 与 `contextWindow`，因此完成前后对比不依赖切片 1。对于 `completed` 结果且携带有效 daemon 用量时，压缩后读数取自结果的 usage，并要求会话一致；否则在 props 读数已知时回退到当前 props 读数。释放的 token 数使用现有上下文 token 格式化器（小写 `k` / `M`，保留一位小数）。
+压缩条在压缩开始时用 ref 记住压缩前的 `tokenCount` 与 `contextWindow`，因此完成前后对比不依赖切片 1。对于 `completed` 结果且携带有效 daemon 用量时，压缩后读数取自结果的 usage，并要求会话一致；否则在 props 读数已知时回退到当前 props 读数。释放的 token 数使用现有上下文 token 格式化器（小写 `k` / `M`，保留一位小数）。取消操作优先使用宿主提供 `compressContext` 能力时 controls 暴露的可选 `cancelCompress()` 中止钩子，否则回退到宿主 turn 取消处理器，使 daemon `/compress` prompt 路径继续通过既有的 prompt 取消语义结束。手动输入 `/compress` 也会路由到与压缩条、浮层相同的压缩 controls。
 
 ### 高水位记忆
 
@@ -62,11 +62,11 @@ Web Shell 输入框的手动上下文压缩是一次同步 LLM 调用，但输�
 
 无依赖策略模块提供 `shouldShowComposerCompressionStrip(...)`、`buildComposerCompressionStripProps(...)`、百分比/阈值辅助函数以及 80/90/100 阈值。只要 controls 存在且满足以下任一条件，helper 返回 true：压缩进行中、存在结果，或高水位前提成立（controls 可压缩、用量已知且百分比不低于 80%）。
 
-`ComposerStatusStack` 新增可选 `compression` 插槽，在排队提示条和目标提示条之后渲染压缩条。其共享子元素重置和分隔线规则纳入新条，`.root:empty` 在压缩条是唯一候选且当前返回 null 时隐藏状态栈。主 App 界面与分屏 ChatPane 用现有 `contextUsageControls`、token 计数、上下文窗口、会话 ID、取消处理器及可选打开上下文用量回调构建属性，并将 `shouldShowComposerCompressionStrip(...)` 加入状态栈挂载条件。输入框属性中的原有 token/window/controls 表达式与圆环点击接线改为复用同一份归一化数值，使两个宿主文件各只净增 11 行。
+`ComposerStatusStack` 新增可选 `compression` 插槽，在排队提示条和目标提示条之后渲染压缩条。其共享子元素重置和分隔线规则纳入新条，`.root:empty` 在压缩条是唯一候选且当前返回 null 时隐藏状态栈。主 App 界面与分屏 ChatPane 用现有 `contextUsageControls`、token 计数、上下文窗口、会话 ID、取消处理器、可选打开上下文用量回调与焦点交还回调构建属性，并在 controls 存在时持续挂载状态栈，使按会话隔离的忽略/关闭记忆能在暂时禁止压缩的普通轮次后保留。输入框属性中的原有 token/window/controls 表达式与圆环点击接线改为复用同一份归一化数值，使 App 与 ChatPane 保持在 +15 行切片预算内。
 
 ### 移动端与无障碍
 
-压缩条挂载在输入框外壳之外的输入框上方，因此即使承载圆环的次级工具栏在移动端极简输入框中被隐藏，压缩条仍可见。触控控件在 `@media (pointer: coarse)` 下使用 44px 最小宽高。状态条使用 `role="status"`，失败和刷新失败反馈使用 `role="alert"`。纯图标控件带有本地化无障碍标签与标题。
+压缩条挂载在输入框外壳之外的输入框上方，因此即使承载圆环的次级工具栏在移动端极简输入框中被隐藏，压缩条仍可见。触控控件在 `@media (pointer: coarse)` 下使用 44px 最小宽高。状态条使用 `role="status"`，失败和刷新失败反馈使用 `role="alert"`。纯图标控件带有本地化无障碍标签与标题。耗时秒数对辅助技术隐藏，使 live region 只播报状态变化。会移除自身焦点控件的操作会把焦点交还输入框，但粗指针设备跳过交还，保留既有的软键盘保护。
 
 ### 本地化
 
@@ -74,17 +74,17 @@ Web Shell 输入框的手动上下文压缩是一次同步 LLM 调用，但输�
 
 ## 约束与风险
 
-- 本切片刻意不修改 `useContextUsageControls.ts`、`ContextUsagePopover.tsx`、`ContextCompressionFeedback.tsx`、`ContextUsagePanel.tsx` 或 `localCommands.ts`，以避免与并行切片 1/3 冲突。
-- `ChatEditor.tsx` 必须比之前更小；App 与 ChatPane 须控制在 +15 行切片预算内，并远低于 5000 行文件增长门禁。
+- 本切片不修改 `ContextUsagePopover.tsx`、`ContextCompressionFeedback.tsx`、`ContextUsagePanel.tsx` 或 `localCommands.ts`；压缩 hook 仅新增可中止 `compressContext` 的取消能力，使基于能力的压缩能够及时离开运行态。
+- `ChatEditor.tsx` 比之前更小；App 与 ChatPane 保持在 +15 行切片预算内，并远低于 5000 行文件增长门禁。
 - 响应动效依赖 CSS 过渡；在减少动态效果模式下状态仍可见但无动画。
 - 本地压缩前读数绑定会话 ID，切换会话时会连同瞬态结果与忽略状态一起清除。
 
 ## 验证计划
 
-- 圆环按钮新增单测覆盖 ref/属性透传、禁用与未知标签、压缩钩子、`completed` 与 `compressed` 的 1.5 秒完成高亮、失败不高亮，以及减少动态效果/移动端样式契约。
-- 压缩条新增单测覆盖进行态、耗时、可选取消/查看操作、完成前后对比与自动收起、无需压缩自动收起、失败/取消/中断/刷新失败常驻反馈、重试启用条件、高水位门控与阈值/会话行为、压缩完成后的重置、五语种一致性与目录接线，以及粗指针 44px 与减少动态效果样式契约。
-- 输入框状态栈测试覆盖新插槽顺序与 CSS 选择器。
-- 运行现有 `i18n.test.ts`、`build-artifact.test.ts`、相关 ChatEditor/ChatPane/ContextUsagePopover 测试、改动文件 ESLint、TypeScript 文件行数棘轮、web-shell 类型检查与包构建；真实浏览器 Playwright 检查覆盖桌面与窄屏移动视图。
+- 圆环按钮新增单测覆盖 ref/属性透传、禁用与未知标签、压缩钩子、`completed` 与 `compressed` 的 1.5 秒完成高亮、失败不高亮、521px 容器可见性规则与 ChatEditor 容器，以及减少动态效果/移动端样式契约。
+- 压缩条新增单测覆盖进行态与 aria-hidden 耗时计数、可选取消/查看操作、含释放与零差值分支的完成前后对比、跨会话读数拒绝、会话切换捕获、自动收起与立即关闭、失败/取消/中断/刷新失败常驻反馈、重试启用条件、焦点交还回调、80/90/100% 精确阈值边界、阈值/会话忽略行为、压缩完成后的重置、五语种翻译与 zh-TW 字形一致性、transcript stub 接线，以及 AST 级粗指针 44px 与减少动态效果 CSS 规则。
+- 宿主测试覆盖手动 `/compress` 经压缩 controls 路由、能力路径 `AbortSignal` 取消及压缩条操作后的输入框焦点交还；状态栈测试覆盖插槽顺序与 CSS 选择器。
+- 运行现有 `i18n.test.ts`、`build-artifact.test.ts`、相关 ChatEditor/ChatPane/ContextUsagePopover 测试、改动文件 ESLint、TypeScript 文件行数棘轮、web-shell/根类型检查与包构建；真实浏览器 Playwright 检查覆盖桌面、窄屏移动、手动 `/compress`、普通轮次后忽略持久性及焦点交还。
 
 ## 验收标准
 

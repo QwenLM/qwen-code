@@ -9,9 +9,9 @@ import type { ContextCompressionControls } from '../../hooks/useContextUsageCont
 import { useI18n } from '../../i18n';
 import { formatContextTokens } from '../../utils/formatTokenCount';
 import {
-  COMPOSER_COMPRESSION_HIGH_WATERMARK_PCT,
   composerCompressionHighWatermarkLevel,
   composerCompressionPercentage,
+  isComposerCompressionHighWatermarkCandidate,
   isComposerCompressionUsageKnown,
 } from './composer-compression-strip-policy';
 import styles from './ComposerCompressionStrip.module.css';
@@ -29,21 +29,22 @@ export interface ComposerCompressionStripProps {
   controls?: ContextCompressionControls;
   tokenCount?: number;
   contextWindow?: number;
-  known?: boolean;
   sessionId?: string;
   onCancelCompress?: () => void;
   onOpenContextUsage?: () => void;
+  onReturnFocus?: () => void;
 }
 
 function resolveAfterReading(
   result: ContextCompressionControls['result'],
-  propsReading: CompressionReading & { known: boolean },
+  propsReading: CompressionReading | undefined,
+  sessionId?: string,
 ): CompressionReading | undefined {
   if (result?.kind === 'completed') {
     const status = result.usage;
     if (
       status.usage.contextWindowSize > 0 &&
-      (!propsReading.sessionId || status.sessionId === propsReading.sessionId)
+      (!sessionId || status.sessionId === sessionId)
     ) {
       return {
         tokenCount: status.usage.totalTokens,
@@ -52,17 +53,17 @@ function resolveAfterReading(
       };
     }
   }
-  return propsReading.known ? propsReading : undefined;
+  return propsReading;
 }
 
 export function ComposerCompressionStrip({
   controls,
   tokenCount = 0,
   contextWindow = 0,
-  known,
   sessionId,
   onCancelCompress,
   onOpenContextUsage,
+  onReturnFocus,
 }: ComposerCompressionStripProps) {
   const { t } = useI18n();
   const compressing = Boolean(controls?.compressing);
@@ -71,7 +72,6 @@ export function ComposerCompressionStrip({
   const usageKnown = isComposerCompressionUsageKnown({
     tokenCount,
     contextWindow,
-    known,
   });
   const percentage = composerCompressionPercentage(tokenCount, contextWindow);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
@@ -89,6 +89,7 @@ export function ComposerCompressionStrip({
     if (previousSessionRef.current === sessionId) return;
     previousSessionRef.current = sessionId;
     beforeReadingRef.current = undefined;
+    wasCompressingRef.current = false;
     setDismissedResult(undefined);
     setDismissedHighWatermark(undefined);
   }, [sessionId]);
@@ -154,7 +155,7 @@ export function ComposerCompressionStrip({
         <span className={styles.message}>
           {t('composerCompression.stripCompressing')}
         </span>
-        <span className={styles.elapsed}>
+        <span className={styles.elapsed} aria-hidden="true">
           {t('composerCompression.elapsed', { seconds: elapsedSeconds })}
         </span>
         <div className={styles.actions}>
@@ -162,7 +163,10 @@ export function ComposerCompressionStrip({
             <button
               type="button"
               className={styles.action}
-              onClick={onCancelCompress}
+              onClick={() => {
+                onCancelCompress();
+                onReturnFocus?.();
+              }}
             >
               {t('composerCompression.cancel')}
             </button>
@@ -186,12 +190,11 @@ export function ComposerCompressionStrip({
     let text: string;
     if (resultKind === 'completed' || resultKind === 'compressed') {
       const before = beforeReadingRef.current;
-      const after = resolveAfterReading(result, {
-        tokenCount,
-        contextWindow,
-        known: usageKnown,
+      const after = resolveAfterReading(
+        result,
+        usageKnown ? { tokenCount, contextWindow, sessionId } : undefined,
         sessionId,
-      });
+      );
       if (before && after) {
         const from = composerCompressionPercentage(
           before.tokenCount,
@@ -243,7 +246,10 @@ export function ComposerCompressionStrip({
               type="button"
               className={styles.action}
               disabled={!controls.canCompress}
-              onClick={() => void controls.compress()}
+              onClick={() => {
+                void controls.compress();
+                onReturnFocus?.();
+              }}
             >
               {t('composerCompression.retry')}
             </button>
@@ -262,7 +268,10 @@ export function ComposerCompressionStrip({
             className={styles.iconButton}
             aria-label={t('composerCompression.dismiss')}
             title={t('composerCompression.dismiss')}
-            onClick={() => setDismissedResult(result)}
+            onClick={() => {
+              setDismissedResult(result);
+              onReturnFocus?.();
+            }}
           >
             <span aria-hidden="true">×</span>
           </button>
@@ -278,9 +287,11 @@ export function ComposerCompressionStrip({
       dismissedHighWatermark.level;
 
   if (
-    controls.canCompress &&
-    usageKnown &&
-    percentage >= COMPOSER_COMPRESSION_HIGH_WATERMARK_PCT &&
+    isComposerCompressionHighWatermarkCandidate({
+      controls,
+      tokenCount,
+      contextWindow,
+    }) &&
     !highWatermarkDismissed
   ) {
     return (
@@ -300,7 +311,10 @@ export function ComposerCompressionStrip({
             type="button"
             className={styles.primaryAction}
             disabled={!controls.canCompress}
-            onClick={() => void controls.compress()}
+            onClick={() => {
+              void controls.compress();
+              onReturnFocus?.();
+            }}
           >
             {t('composerCompression.compressNow')}
           </button>
@@ -309,12 +323,13 @@ export function ComposerCompressionStrip({
             className={styles.ignoreAction}
             aria-label={t('composerCompression.ignore')}
             title={t('composerCompression.ignore')}
-            onClick={() =>
+            onClick={() => {
               setDismissedHighWatermark({
                 sessionId,
                 level: composerCompressionHighWatermarkLevel(percentage),
-              })
-            }
+              });
+              onReturnFocus?.();
+            }}
           >
             <span aria-hidden="true">×</span>
             <span>{t('composerCompression.ignore')}</span>

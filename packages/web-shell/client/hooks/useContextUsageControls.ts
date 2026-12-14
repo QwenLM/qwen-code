@@ -22,6 +22,7 @@ export interface ContextCompressionControls {
   compressing: boolean;
   result?: CompressionResult | { kind: 'compressed' | 'noop' };
   compress(): Promise<void>;
+  cancelCompress?(): boolean;
 }
 
 export interface ContextUsageControls extends ContextCompressionControls {
@@ -89,6 +90,7 @@ export function useContextUsageControls({
     };
   }, []);
   const pending = useRef<typeof scope | undefined>(undefined);
+  const activeBackendAbort = useRef<AbortController | undefined>(undefined);
   const [operation, setOperation] = useState<{
     scope: typeof scope;
     result?: CompressionResult;
@@ -118,8 +120,37 @@ export function useContextUsageControls({
     try {
       onBeforeCompress();
       if (backendCompressContext && sessionId) {
-        const compressed = await backendCompressContext(sessionId);
+        const abort = new AbortController();
+        activeBackendAbort.current = abort;
+        const aborted = new Promise<never>((_, reject) => {
+          abort.signal.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            { once: true },
+          );
+        });
+        let compressed: Awaited<ReturnType<typeof backendCompressContext>>;
+        try {
+          compressed = await Promise.race([
+            backendCompressContext(sessionId, abort.signal),
+            aborted,
+          ]);
+        } catch (error) {
+          if (abort.signal.aborted) {
+            settle({ kind: 'cancelled' });
+            return;
+          }
+          throw error;
+        } finally {
+          if (activeBackendAbort.current === abort) {
+            activeBackendAbort.current = undefined;
+          }
+        }
         if (!isCurrent()) return;
+        if (abort.signal.aborted) {
+          settle({ kind: 'cancelled' });
+          return;
+        }
         if (!owner.isCurrent()) {
           settle({ kind: 'interrupted' });
           return;
@@ -174,6 +205,13 @@ export function useContextUsageControls({
     scope,
   ]);
 
+  const cancelCompress = useCallback(() => {
+    const abort = activeBackendAbort.current;
+    if (!abort || abort.signal.aborted) return false;
+    abort.abort();
+    return true;
+  }, []);
+
   const compressing = Boolean(currentOperation && !currentOperation.result);
   const result = currentOperation?.result;
   return useMemo(
@@ -185,6 +223,7 @@ export function useContextUsageControls({
             compressing,
             result,
             compress,
+            ...(backendCompressContext ? { cancelCompress } : {}),
             getContextUsage: actions.getContextUsage,
             captureOwner: () => ownerGuard.capture({ includeRecovery: true }),
           }
@@ -196,6 +235,8 @@ export function useContextUsageControls({
       compressing,
       result,
       compress,
+      cancelCompress,
+      backendCompressContext,
       actions,
       ownerGuard,
     ],

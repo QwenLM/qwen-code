@@ -113,7 +113,11 @@ S1. For a `completed` result with valid daemon usage, the after reading comes
 from the result's usage and must match the session; otherwise the component
 falls back to the current props reading when known. Released tokens are
 formatted with the existing context-token formatter (lowercase `k` / `M` with
-one decimal).
+one decimal). Cancel prefers the controls' optional `cancelCompress()` abort
+hook when a host supplies a `compressContext` capability, and otherwise falls
+back to the host turn-cancel handler so the daemon `/compress` prompt path
+continues to settle through its prompt cancellation. Typed `/compress` input
+routes through the same compression controls as the strip and popover.
 
 ### High-watermark memory
 
@@ -140,11 +144,12 @@ include the new strip, and `.root:empty` hides the stack when the compression
 strip is the only candidate and currently returns null. The main App surface
 and split ChatPane panes build the props from their existing
 `contextUsageControls`, token counts, context window, session ID, cancel
-handler, and optional open-context-usage callback, and include
-`shouldShowComposerCompressionStrip(...)` in the stack mount condition.
-Existing token/window/controls expressions in the composer props and the ring
-click wiring were replaced with the same normalized values so both host files
-grow by only 11 net lines each.
+handler, optional open-context-usage callback, and focus-return callback, and
+keep the stack mounted whenever context usage controls exist so per-session
+ignore/dismissal memory survives ordinary turns that temporarily disable
+compression. Existing token/window/controls expressions in the composer props
+and the ring click wiring were replaced with the same normalized values so App
+and ChatPane stay within the 15-line slice growth budget.
 
 ### Mobile and accessibility
 
@@ -153,7 +158,10 @@ visible in the mobile simplified composer even when the secondary toolbar that
 hosts the ring is hidden. Touch controls use 44px minimum width and height under
 `@media (pointer: coarse)`. Status strips use `role="status"` except failed and
 refresh-failed feedback, which use `role="alert"`. Icon-only controls have
-translated accessible labels and titles.
+translated accessible labels and titles. The elapsed-seconds ticker is hidden
+from assistive technology so the live region announces only state changes.
+Actions that remove their focused control return focus to the composer except
+on coarse-pointer devices, preserving the existing soft-keyboard guard.
 
 ### Localization
 
@@ -164,12 +172,13 @@ transcript bundle does not carry interactive composer copy.
 
 ## Constraints and risks
 
-- The slice deliberately does not edit `useContextUsageControls.ts`,
-  `ContextUsagePopover.tsx`, `ContextCompressionFeedback.tsx`,
-  `ContextUsagePanel.tsx`, or `localCommands.ts` to avoid conflicts with
-  parallel S1 and S3 work.
-- `ChatEditor.tsx` must shrink below its previous size; App and ChatPane must
-  stay within the +15 line slice budget and far below the 5000-line file growth
+- The slice leaves `ContextUsagePopover.tsx`,
+  `ContextCompressionFeedback.tsx`, `ContextUsagePanel.tsx`, and
+  `localCommands.ts` untouched; the compression hook only gains abortable
+  `compressContext` cancellation so capability-based compression can leave the
+  running state promptly.
+- `ChatEditor.tsx` shrinks below its previous size; App and ChatPane stay
+  within the +15 line slice budget and far below the 5000-line file growth
   gate.
 - Response timing and animation rely on CSS transitions; under reduced motion
   the state remains visible without motion.
@@ -180,19 +189,26 @@ transcript bundle does not carry interactive composer copy.
 
 - New unit tests for the ring button cover ref/prop forwarding, disabled and
   unknown labels, compressing hooks, the 1.5-second completion highlight for
-  `completed` and `compressed`, no highlight on failure, and reduced-motion /
-  mobile stylesheet contracts.
-- New unit tests for the strip cover the running state, elapsed time, optional
-  cancel/view actions, completion comparison and auto-hide, noop auto-hide,
-  persistent failure/cancel/interrupt/refresh-failed feedback, retry enablement,
-  high-watermark gating and milestone/session behavior, the post-compression
-  reset, five-locale parity and catalog wiring, and coarse-pointer 44px and
-  reduced-motion CSS contracts.
-- Composer status stack tests cover the new slot ordering and CSS selectors.
+  `completed` and `compressed`, no highlight on failure, the 521px container
+  visibility rule with the ChatEditor container, and reduced-motion / mobile
+  stylesheet contracts.
+- New unit tests for the strip cover the running state and aria-hidden elapsed
+  ticker, optional cancel/view actions, completion comparison with released and
+  zero-delta branches, cross-session usage rejection, session-change capture,
+  auto-hide and immediate dismissal, persistent failure/cancel/interrupt/
+  refresh-failed feedback, retry enablement, focus handoff callbacks, exact
+  80/90/100% threshold boundaries, milestone/session ignore behavior, the
+  post-compression reset, five-locale translation/zh-TW glyph parity, transcript
+  stub wiring, and AST-level coarse-pointer 44px and reduced-motion CSS rules.
+- Host tests cover typed `/compress` routing through compression controls,
+  capability `AbortSignal` cancellation, and composer focus restoration after
+  strip actions; the status stack tests cover slot ordering and CSS selectors.
 - Existing `i18n.test.ts`, `build-artifact.test.ts`, related ChatEditor,
   ChatPane, and ContextUsagePopover tests, ESLint on changed files, the
-  TypeScript file-size ratchet, web-shell typecheck, and the package build are
-  run. Real-browser Playwright checks cover desktop and narrow mobile views.
+  TypeScript file-size ratchet, web-shell/root typecheck, and the package build
+  are run. Real-browser Playwright checks cover desktop, narrow mobile, typed
+  `/compress`, dismissal persistence across ordinary turns, and focus
+  restoration.
 
 ## Acceptance criteria
 

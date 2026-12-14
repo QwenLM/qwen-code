@@ -1,5 +1,4 @@
 .root {
-  container-type: inline-size;
   box-sizing: border-box;
   display: flex;
   align-items: center;

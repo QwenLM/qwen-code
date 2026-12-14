@@ -308,10 +308,7 @@ import {
 } from './components/ComposerTaskChips';
 import { ComposerUsageStats } from './components/ComposerUsageStats';
 import { ComposerStatusStack } from './components/ComposerStatusStack';
-import {
-  buildComposerCompressionStripProps,
-  shouldShowComposerCompressionStrip,
-} from './components/composer/composer-compression-strip-policy';
+import { buildComposerCompressionStripProps } from './components/composer/composer-compression-strip-policy';
 import { SessionRecoveryBanner } from './components/SessionRecoveryBanner';
 import { SessionLimitBanner } from './components/SessionLimitBanner';
 import { GoalEditDialog } from './components/dialogs/GoalEditDialog';
@@ -3918,7 +3915,6 @@ export function App({
     contextUsage: supportsContextUsage,
     plan: supportsPlan,
     approval: supportsApproval,
-    compressContext: backendCompressContext,
   } = resolvedBackendCaps;
   const primaryContextControlsRef = useRef<ContextUsageControls | undefined>(
     undefined,
@@ -23289,7 +23285,7 @@ export function App({
               return true;
             }
           }
-          if (cmd === 'compress' && backendCompressContext) {
+          if (cmd === 'compress') {
             runBackendCompressSlashCommand(
               primaryContextControlsRef.current,
               (key) => pushToast('info', t(key)),
@@ -24004,7 +24000,6 @@ export function App({
       reloadQualifiedWorkspaceSettings,
       showContextUsage,
       resolvedBackendCaps,
-      backendCompressContext,
       t,
       workspaceActions,
       workspace.capabilities,
@@ -26938,8 +26933,8 @@ export function App({
     connection.sessionId,
     handleCancel,
     contextUsageAvailable ? openCurrentContextUsagePanel : undefined,
+    () => (isCoarsePointerDevice() ? undefined : editorRef.current?.focus()),
   );
-  const showCompression = shouldShowComposerCompressionStrip(compression);
 
   // Shared by the drawer and docked render sites below; only the genuine
   // per-variant props (variant / panelWidth) stay at each site.
@@ -30560,7 +30555,7 @@ export function App({
                         </div>
                         {(queuedPrompts.length > 0 ||
                           liveGoalSnapshot?.goal ||
-                          showCompression) && (
+                          Boolean(compression.controls)) && (
                           <ComposerStatusStack
                             compression={compression}
                             queued={{

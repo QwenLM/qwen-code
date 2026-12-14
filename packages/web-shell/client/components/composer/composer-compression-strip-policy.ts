@@ -49,15 +49,13 @@ export function composerCompressionHighWatermarkLevel(pct: number): number {
   return COMPOSER_COMPRESSION_HIGH_WATERMARK_PCT;
 }
 
-export function shouldShowComposerCompressionStrip({
+export function isComposerCompressionHighWatermarkCandidate({
   controls,
   tokenCount = 0,
   contextWindow = 0,
   known,
 }: ComposerCompressionStripVisibilityInput): boolean {
-  if (!controls) return false;
-  if (controls.compressing || controls.result) return true;
-  if (!controls.canCompress) return false;
+  if (!controls?.canCompress) return false;
   if (!isComposerCompressionUsageKnown({ tokenCount, contextWindow, known })) {
     return false;
   }
@@ -67,6 +65,15 @@ export function shouldShowComposerCompressionStrip({
   );
 }
 
+export function shouldShowComposerCompressionStrip(
+  input: ComposerCompressionStripVisibilityInput,
+): boolean {
+  const { controls } = input;
+  if (!controls) return false;
+  if (controls.compressing || controls.result) return true;
+  return isComposerCompressionHighWatermarkCandidate(input);
+}
+
 export function buildComposerCompressionStripProps(
   controls: ContextCompressionControls | undefined,
   tokenCount: number | undefined,
@@ -74,13 +81,16 @@ export function buildComposerCompressionStripProps(
   sessionId: string | undefined,
   onCancelCompress?: () => void,
   onOpenContextUsage?: () => void,
+  onReturnFocus?: () => void,
 ): ComposerCompressionStripProps {
+  const cancelCompression = controls?.cancelCompress ?? onCancelCompress;
   return {
     controls,
     tokenCount: tokenCount ?? 0,
     contextWindow: contextWindow ?? 0,
     sessionId: sessionId ?? undefined,
-    onCancelCompress,
+    onCancelCompress: cancelCompression,
     onOpenContextUsage,
+    onReturnFocus,
   };
 }

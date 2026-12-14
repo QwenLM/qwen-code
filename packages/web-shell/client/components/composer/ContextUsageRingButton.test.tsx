@@ -163,4 +163,35 @@ describe('ContextUsageRingButton', () => {
       ':global([data-web-shell-mobile-composer]) .contextUsageBtn',
     );
   });
+
+  it('keeps the percentage visibility rule inside the 521px container query and the ChatEditor container', () => {
+    const css = readFileSync(
+      resolve(__dirname, 'ContextUsageRingButton.module.css'),
+      'utf8',
+    );
+    const sheet = postcss.parse(css);
+    let visibilityRuleFound = false;
+    sheet.walkAtRules('supports', (supportsRule) => {
+      if (!supportsRule.params.includes('container-type: inline-size')) return;
+      supportsRule.walkAtRules('container', (containerRule) => {
+        if (!containerRule.params.includes('min-width: 521px')) return;
+        containerRule.walkRules((rule) => {
+          if (!rule.selectors.includes('.contextUsagePercentage')) return;
+          rule.walkDecls('display', (decl) => {
+            if (decl.value === 'inline') visibilityRuleFound = true;
+          });
+        });
+      });
+    });
+    expect(visibilityRuleFound).toBe(true);
+
+    const chatSheet = postcss.parse(
+      readFileSync(resolve(__dirname, '../ChatEditor.module.css'), 'utf8'),
+    );
+    let containerTypeFound = false;
+    chatSheet.walkDecls('container-type', (decl) => {
+      if (decl.value === 'inline-size') containerTypeFound = true;
+    });
+    expect(containerTypeFound).toBe(true);
+  });
 });

@@ -573,7 +573,10 @@ describe('useContextUsageControls', () => {
       h.read.resolve(usage('session-a'));
       await first;
     });
-    expect(compressContext).toHaveBeenCalledWith('session-a');
+    expect(compressContext).toHaveBeenCalledWith(
+      'session-a',
+      expect.any(AbortSignal),
+    );
     expect(h.sendPrompt).not.toHaveBeenCalled();
     expect(h.getContextUsage).toHaveBeenCalledWith({
       detail: true,
@@ -590,6 +593,37 @@ describe('useContextUsageControls', () => {
       await h.controls.compress();
     });
     expect(h.controls.result).toEqual({ kind: 'noop' });
+  });
+
+  it('forwards an AbortSignal to compressContext and cancels it promptly', async () => {
+    let signal: AbortSignal | undefined;
+    const compressContext = vi.fn(
+      (_sessionId: string, nextSignal?: AbortSignal) => {
+        signal = nextSignal;
+        return new Promise<{ outcome: 'compressed' | 'noop' }>(() => {});
+      },
+    );
+    const h = mount({
+      backendCapabilities: { contextUsage: true, compressContext },
+    });
+    h.update({ commands: [] });
+    let operation!: Promise<void>;
+    act(() => {
+      operation = h.controls.compress();
+    });
+    expect(compressContext).toHaveBeenCalledWith(
+      'session-a',
+      expect.any(AbortSignal),
+    );
+    expect(h.controls.compressing).toBe(true);
+    expect(h.controls.cancelCompress?.()).toBe(true);
+    expect(signal?.aborted).toBe(true);
+    await act(async () => {
+      await operation;
+    });
+    expect(h.controls.result).toEqual({ kind: 'cancelled' });
+    expect(h.controls.compressing).toBe(false);
+    expect(h.controls.cancelCompress?.()).toBe(false);
   });
 });
 

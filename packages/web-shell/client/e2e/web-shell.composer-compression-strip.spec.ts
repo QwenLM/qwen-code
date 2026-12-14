@@ -155,6 +155,26 @@ test('@smoke guides high usage, shows compression progress/comparison, and keeps
   await strip.getByRole('button', { name: 'Ignore', exact: true }).click();
   await expect(strip).toHaveCount(0);
 
+  const editor = page
+    .locator('[data-web-shell-composer-editor] .cm-content')
+    .first();
+  await editor.fill('ordinary prompt');
+  await editor.press('Enter');
+  await expect.poll(() => session.submitted.length).toBe(1);
+  expect(session.submitted[0]).toMatchObject({
+    prompt: [{ type: 'text', text: 'ordinary prompt' }],
+  });
+  await expect(page.getByTestId('composer-status-stack')).toHaveCount(1);
+  await expect(strip).toHaveCount(0);
+  await session.daemon.sendEvent(
+    turnCompleteEvent('compression-1', {
+      id: 20,
+      sessionId: session.scenario.sessionId,
+    }),
+  );
+  await expect(ring).toHaveAttribute('aria-label', '84.2% context used');
+  await expect(strip).toHaveCount(0);
+
   await session.sendUsage(91_000, 21);
   await expect(ring).toHaveAttribute('aria-label', '91.0% context used');
   await expect(strip).toHaveAttribute('data-state', 'high-watermark');
@@ -163,8 +183,8 @@ test('@smoke guides high usage, shows compression progress/comparison, and keeps
   await strip
     .getByRole('button', { name: 'Compress now', exact: true })
     .click();
-  await expect.poll(() => session.submitted.length).toBe(1);
-  expect(session.submitted[0]).toMatchObject({
+  await expect.poll(() => session.submitted.length).toBe(2);
+  expect(session.submitted[1]).toMatchObject({
     prompt: [{ type: 'text', text: '/compress' }],
   });
   await page.keyboard.press('Escape');
@@ -183,7 +203,7 @@ test('@smoke guides high usage, shows compression progress/comparison, and keeps
 
   session.setUsed(20_000);
   await session.daemon.sendEvent(
-    turnCompleteEvent('compression-1', {
+    turnCompleteEvent('compression-2', {
       id: 30,
       sessionId: session.scenario.sessionId,
     }),
@@ -202,7 +222,7 @@ test('@smoke guides high usage, shows compression progress/comparison, and keeps
   await popover
     .getByRole('button', { name: 'Compress context', exact: true })
     .click();
-  await expect.poll(() => session.submitted.length).toBe(2);
+  await expect.poll(() => session.submitted.length).toBe(3);
   await page.keyboard.press('Escape');
   await expect(popover).not.toBeVisible();
   await session.daemon.sendEvent({
@@ -211,7 +231,7 @@ test('@smoke guides high usage, shows compression progress/comparison, and keeps
     type: 'turn_error',
     data: {
       sessionId: session.scenario.sessionId,
-      promptId: 'compression-2',
+      promptId: 'compression-3',
       message: 'Provider compression failed',
       code: 'internal_error',
     },
@@ -227,6 +247,72 @@ test('@smoke guides high usage, shows compression progress/comparison, and keeps
   await expect(strip).toBeVisible();
   await strip.getByRole('button', { name: 'Dismiss', exact: true }).click();
   await expect(strip).toHaveCount(0);
+});
+
+test('@smoke routes typed /compress through the instrumented compression surface', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const session = await prepareContextCompression(
+    page,
+    String(testInfo.project.use.baseURL),
+  );
+  await page.goto(`/session/${session.scenario.sessionId}?theme=light`);
+  await session.start();
+
+  const ring = page.locator('[data-web-shell-context-usage]');
+  const strip = page.locator('[data-web-shell-composer-compression]');
+  await expect(ring).toHaveAttribute('aria-label', '84.2% context used');
+  const editor = page
+    .locator('[data-web-shell-composer-editor] .cm-content')
+    .first();
+  await editor.fill('/compress');
+  await editor.press('Enter');
+  await expect.poll(() => session.submitted.length).toBe(1);
+  expect(session.submitted[0]).toMatchObject({
+    prompt: [{ type: 'text', text: '/compress' }],
+  });
+  await expect(strip).toHaveAttribute('data-state', 'compressing');
+  await expect(strip).toContainText('Compressing context…');
+  await expect(ring).toHaveAttribute('data-compressing', 'true');
+  await expect(ring).toHaveAttribute('aria-busy', 'true');
+
+  session.setUsed(20_000);
+  await session.daemon.sendEvent(
+    turnCompleteEvent('compression-1', {
+      id: 30,
+      sessionId: session.scenario.sessionId,
+    }),
+  );
+  await expect(ring).toHaveAttribute('aria-label', '20.0% context used');
+  await expect(strip).toHaveAttribute('data-state', 'result');
+  await expect(strip).toContainText(
+    'Context compressed: 84.2% → 20.0% (released 64.2k tokens)',
+  );
+});
+
+test('@smoke returns keyboard focus to the composer after strip actions', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const session = await prepareContextCompression(
+    page,
+    String(testInfo.project.use.baseURL),
+  );
+  await page.goto(`/session/${session.scenario.sessionId}?theme=light`);
+  await session.start();
+
+  const strip = page.locator('[data-web-shell-composer-compression]');
+  const editor = page
+    .locator('[data-web-shell-composer-editor] .cm-content')
+    .first();
+  await strip
+    .getByRole('button', { name: 'Compress now', exact: true })
+    .click();
+  await expect.poll(() => session.submitted.length).toBe(1);
+  await expect(strip).toHaveAttribute('data-state', 'compressing');
+  await strip.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(editor).toBeFocused();
 });
 
 test.describe('mobile simple composer compression', () => {

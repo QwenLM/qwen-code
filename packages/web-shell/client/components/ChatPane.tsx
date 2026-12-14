@@ -174,10 +174,7 @@ import { DaemonStatusCardsContext } from './messages/daemon-status-cards-context
 import { DAEMON_STATUS_CARD_RENDERERS } from './messages/daemon-status-cards';
 import { SessionRecoveryBanner } from './SessionRecoveryBanner';
 import { ComposerStatusStack } from './ComposerStatusStack';
-import {
-  buildComposerCompressionStripProps,
-  shouldShowComposerCompressionStrip,
-} from './composer/composer-compression-strip-policy';
+import { buildComposerCompressionStripProps } from './composer/composer-compression-strip-policy';
 import { GoalEditDialog } from './dialogs/GoalEditDialog';
 import { nextApprovalMode, parsePlanCommand } from '../utils/planMode';
 import { useApprovalModes } from '../hooks/useApprovalModes';
@@ -447,7 +444,6 @@ export function ChatPane({
     contextUsage: supportsContextUsage,
     plan: supportsPlan,
     approval: supportsApproval,
-    compressContext: backendCompressContext,
   } = backendCaps;
   // The submit callback is built before the pane's own controls exist, so it
   // reads them through a ref — the same shape App uses for the primary composer.
@@ -1272,7 +1268,7 @@ export function ChatPane({
         );
         return true;
       }
-      if (slashCommand === 'compress' && backendCompressContext) {
+      if (slashCommand === 'compress') {
         runBackendCompressSlashCommand(contextUsageControlsRef.current, (key) =>
           reportError(new Error(t(key)), t('messageDelete.commandFailed')),
         );
@@ -1633,7 +1629,6 @@ export function ChatPane({
     [
       actions,
       backendCaps,
-      backendCompressContext,
       executionMode,
       planMode,
       setComposerMode,
@@ -2438,11 +2433,13 @@ export function ChatPane({
     contextUsageAvailable && onOpenContextUsage
       ? handleOpenContextUsage
       : undefined,
+    () => (isCoarsePointerDevice() ? undefined : editorRef.current?.focus()),
   );
-  const showCompression = shouldShowComposerCompressionStrip(compression);
   const showComposerStatus =
     !readOnly &&
-    (queuedPrompts.length > 0 || liveGoalSnapshot?.goal || showCompression);
+    (queuedPrompts.length > 0 ||
+      liveGoalSnapshot?.goal ||
+      Boolean(compression.controls));
   const headerPrWorkspaces =
     workspace.capabilities?.workspaces ?? connection.capabilities?.workspaces;
   const headerPrFeatures =

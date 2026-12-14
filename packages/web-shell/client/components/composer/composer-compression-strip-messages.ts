@@ -45,7 +45,7 @@ export const COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH: Record<
   'composerCompression.ringCompressingShort': '压缩中…',
   'composerCompression.ringCompressingLabel': '正在压缩上下文',
   'composerCompression.stripCompressing': '正在压缩上下文…',
-  'composerCompression.elapsed': (v) => `${v?.seconds ?? 0}s`,
+  'composerCompression.elapsed': (v) => `${v?.seconds ?? 0} 秒`,
   'composerCompression.cancel': '取消',
   'composerCompression.view': '查看',
   'composerCompression.completedComparison': (v) =>
@@ -74,7 +74,7 @@ export const COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH_TW: Record<
   'composerCompression.ringCompressingShort': '壓縮中…',
   'composerCompression.ringCompressingLabel': '正在壓縮上下文',
   'composerCompression.stripCompressing': '正在壓縮上下文…',
-  'composerCompression.elapsed': (v) => `${v?.seconds ?? 0}s`,
+  'composerCompression.elapsed': (v) => `${v?.seconds ?? 0} 秒`,
   'composerCompression.cancel': '取消',
   'composerCompression.view': '檢視',
   'composerCompression.completedComparison': (v) =>
