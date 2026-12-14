@@ -27,6 +27,7 @@ import type {
   ResponsesApiVideoPart,
 } from './types.js';
 import type { InputModalities } from '../contentGenerator.js';
+import { markFunctionCallStreamingReady } from '../streaming-tool-call-boundary.js';
 import { sanitizeMimeForPlaceholder } from '../../services/compactionInputSlimming.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
 import { safeJsonParse } from '../../utils/safeJsonParse.js';
@@ -645,50 +646,69 @@ export function convertResponsesEventToGemini(
         // this fallback, sending an empty-args tool call to the model.
         const rawArgs = buf?.args || fc.arguments;
         let args: Record<string, unknown> = {};
-        try {
-          args = JSON.parse(rawArgs) as Record<string, unknown>;
-        } catch {
-          // The accumulated delta buffer can be corrupt or truncated (a
-          // non-compliant proxy) while the done item still carries the
-          // complete authoritative `arguments` string — prefer that when it
-          // differs, so a valid final payload isn't shadowed by a broken
-          // buffer. Otherwise repair the string we have with the same
-          // jsonrepair fallback every sibling wire applies (safeJsonParse,
-          // streamingToolCallParser.getCompletedToolCalls, the Chat converter).
-          const authoritative =
-            fc.arguments && fc.arguments !== rawArgs ? fc.arguments : rawArgs;
-          args = safeJsonParse(authoritative, {}) as Record<string, unknown>;
-        }
-        // Tool arguments are always JSON objects; a polluted buffer or proxy
-        // payload can parse/repair to an array/null/primitive, which would
-        // otherwise flow through the cast into functionCall.args and break the
-        // Record-spreading consumers downstream (geminiChat, sessionService).
-        // Collapse anything else to {}, matching the sibling's guard.
-        if (typeof args !== 'object' || args === null || Array.isArray(args)) {
-          // A delta buffer that *parsed* cleanly to a non-object (array/null/
-          // primitive) never entered the catch branch, so the done item's
-          // authoritative `arguments` string was never consulted. Try it here
-          // too — the same fallback the catch branch applies — so a complete
-          // valid payload on this same event isn't discarded, dispatching the
-          // tool with {} when correct args were available.
-          const authoritative =
+        let cleanAuthoritativeArgs = false;
+        const parseStrictObject = (
+          json: string | undefined,
+        ): Record<string, unknown> | undefined => {
+          if (!json) return undefined;
+          try {
+            const parsed: unknown = JSON.parse(json);
+            if (
+              typeof parsed === 'object' &&
+              parsed !== null &&
+              !Array.isArray(parsed)
+            ) {
+              return parsed as Record<string, unknown>;
+            }
+          } catch {
+            // Fall through to authoritative fallback / repair below.
+          }
+          return undefined;
+        };
+        const strictRaw = parseStrictObject(rawArgs);
+        if (strictRaw !== undefined) {
+          args = strictRaw;
+          cleanAuthoritativeArgs = true;
+        } else {
+          // The accumulated delta buffer can be corrupt, truncated, or a
+          // non-object (a non-compliant proxy) while the done item still
+          // carries the complete authoritative `arguments` string — prefer
+          // that when it differs, so a valid final payload isn't shadowed by
+          // a broken buffer. Otherwise repair with safeJsonParse / collapse
+          // non-objects to {}. Repaired or collapsed payloads stay off
+          // streaming dispatch.
+          const strictAuthoritative =
             fc.arguments && fc.arguments !== rawArgs
-              ? safeJsonParse<unknown>(fc.arguments, undefined)
+              ? parseStrictObject(fc.arguments)
               : undefined;
-          args =
-            authoritative &&
-            typeof authoritative === 'object' &&
-            !Array.isArray(authoritative)
-              ? (authoritative as Record<string, unknown>)
+          if (strictAuthoritative !== undefined) {
+            args = strictAuthoritative;
+            cleanAuthoritativeArgs = true;
+          } else {
+            const fallbackSource =
+              fc.arguments && fc.arguments !== rawArgs ? fc.arguments : rawArgs;
+            const repaired = fallbackSource
+              ? safeJsonParse<unknown>(fallbackSource, {})
               : {};
+            args =
+              repaired &&
+              typeof repaired === 'object' &&
+              !Array.isArray(repaired)
+                ? (repaired as Record<string, unknown>)
+                : {};
+          }
+        }
+        const functionCall = {
+          id,
+          name,
+          args,
+        };
+        if (cleanAuthoritativeArgs && id && name) {
+          markFunctionCallStreamingReady(functionCall);
         }
         return makeChunkResponse(model, state, [
           {
-            functionCall: {
-              id,
-              name,
-              args,
-            },
+            functionCall,
           },
         ]);
       }

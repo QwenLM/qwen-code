@@ -8,9 +8,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, useEffect, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import type { DaemonSessionActions } from '@qwen-code/web-shell/daemon-react-sdk';
 import { I18nProvider } from '../i18n';
 import { WebShellPortalRootContext } from '../portalRoot';
 import { PaneHeaderActions } from './PaneHeaderActions';
+import { renderSplitPaneUsageActions } from './SplitPaneUsageActions';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -69,9 +71,11 @@ function hostEl(): HTMLElement | null {
 
 function stubWidths(opts: {
   header: number;
-  hostActions: number;
+  hostActions?: number;
+  meta?: number;
   trailing?: number;
   workspaceTag?: number;
+  statusDot?: number;
 }): void {
   const header = container!.querySelector('header') as HTMLElement;
   const host = hostEl();
@@ -79,10 +83,19 @@ function stubWidths(opts: {
     configurable: true,
     value: opts.header,
   });
-  if (host) {
+  if (host && opts.hostActions != null) {
     Object.defineProperty(host, 'scrollWidth', {
       configurable: true,
       value: opts.hostActions,
+    });
+  }
+  const metaEl = container!.querySelector(
+    '[data-web-shell-pane-meta]',
+  ) as HTMLElement | null;
+  if (metaEl && opts.meta != null) {
+    Object.defineProperty(metaEl, 'scrollWidth', {
+      configurable: true,
+      value: opts.meta,
     });
   }
   const trailingEl = container!.querySelector(
@@ -102,6 +115,17 @@ function stubWidths(opts: {
       Object.defineProperty(tag, 'offsetWidth', {
         configurable: true,
         value: opts.workspaceTag,
+      });
+    }
+  }
+  if (opts.statusDot != null) {
+    const dot = container!.querySelector(
+      '[data-web-shell-pane-status]',
+    ) as HTMLElement;
+    if (dot) {
+      Object.defineProperty(dot, 'offsetWidth', {
+        configurable: true,
+        value: opts.statusDot,
       });
     }
   }
@@ -583,5 +607,254 @@ describe('PaneHeaderActions', () => {
     });
     expect(onShare).toHaveBeenCalledTimes(1);
     expect(onEnv).not.toHaveBeenCalled();
+  });
+
+  it('hides read-only meta before collapsing host actions, then restores both on widen', () => {
+    render(
+      <header>
+        <span data-web-shell-pane-status="running" />
+        <span>Title</span>
+        <PaneHeaderActions
+          meta={<span data-testid="meta-branch">feat/split</span>}
+          trailing={
+            <button type="button" data-testid="pane-close">
+              x
+            </button>
+          }
+        >
+          <button type="button" data-testid="host-action">
+            Share
+          </button>
+        </PaneHeaderActions>
+      </header>,
+    );
+
+    // Wide: available = 400 - 64 - 26 - 10 = 300 >= meta(100) + actions(80)
+    stubWidths({
+      header: 400,
+      meta: 100,
+      hostActions: 80,
+      trailing: 26,
+      statusDot: 10,
+    });
+    act(() => {
+      resizeCallback?.([], {} as ResizeObserver);
+    });
+    expect(
+      container!.querySelector('[data-testid="pane-header-meta"]'),
+    ).not.toBeNull();
+    expect(
+      container!.querySelector('[data-testid="pane-header-actions-inline"]'),
+    ).not.toBeNull();
+    expect(
+      container!.querySelector('[data-testid="pane-header-overflow"]'),
+    ).toBeNull();
+
+    // Medium narrow: available = 220 - 64 - 26 - 10 = 120 (< 180, >= 80)
+    // Read-only meta hides first while host actions remain inline.
+    stubWidths({
+      header: 220,
+      meta: 100,
+      hostActions: 80,
+      trailing: 26,
+      statusDot: 10,
+    });
+    act(() => {
+      resizeCallback?.([], {} as ResizeObserver);
+    });
+    expect(
+      container!.querySelector('[data-testid="pane-header-meta-hidden"]'),
+    ).not.toBeNull();
+    expect(
+      container!.querySelector('[data-testid="pane-header-actions-inline"]'),
+    ).not.toBeNull();
+    expect(
+      container!.querySelector('[data-testid="pane-header-overflow"]'),
+    ).toBeNull();
+
+    // Very narrow: available = 150 - 64 - 26 - 10 = 50 (< 80)
+    // Meta stays hidden and host actions collapse into the overflow menu.
+    stubWidths({
+      header: 150,
+      meta: 100,
+      hostActions: 80,
+      trailing: 26,
+      statusDot: 10,
+    });
+    act(() => {
+      resizeCallback?.([], {} as ResizeObserver);
+    });
+    expect(
+      container!.querySelector('[data-testid="pane-header-meta-hidden"]'),
+    ).not.toBeNull();
+    expect(
+      container!.querySelector('[data-testid="pane-header-overflow"]'),
+    ).not.toBeNull();
+
+    // Widening back restores both inline.
+    stubWidths({
+      header: 400,
+      meta: 100,
+      hostActions: 80,
+      trailing: 26,
+      statusDot: 10,
+    });
+    act(() => {
+      resizeCallback?.([], {} as ResizeObserver);
+    });
+    expect(
+      container!.querySelector('[data-testid="pane-header-meta"]'),
+    ).not.toBeNull();
+    expect(
+      container!.querySelector('[data-testid="pane-header-overflow"]'),
+    ).toBeNull();
+  });
+
+  it('hides read-only meta on narrow widths even when no host actions exist', () => {
+    render(
+      <header>
+        <span>Title</span>
+        <PaneHeaderActions
+          meta={<span data-testid="meta-branch">feat/split</span>}
+          trailing={
+            <button type="button" data-testid="pane-close">
+              x
+            </button>
+          }
+        />
+      </header>,
+    );
+
+    stubWidths({ header: 150, meta: 100, trailing: 26 });
+    act(() => {
+      resizeCallback?.([], {} as ResizeObserver);
+    });
+    expect(
+      container!.querySelector('[data-testid="pane-header-meta-hidden"]'),
+    ).not.toBeNull();
+    expect(
+      container!.querySelector('[data-testid="pane-header-overflow"]'),
+    ).toBeNull();
+  });
+
+  it('collapses both default split pane usage actions into separate overflow menu items', async () => {
+    const onContext = vi.fn();
+    const onToken = vi.fn();
+    render(
+      <header>
+        <span>Title</span>
+        <PaneHeaderActions
+          trailing={
+            <button type="button" data-testid="pane-close">
+              x
+            </button>
+          }
+        >
+          {renderSplitPaneUsageActions({
+            sessionId: 's1',
+            sessionActions: {} as DaemonSessionActions,
+            showContextUsage: true,
+            showTokenUsage: true,
+            buttonClassName: 'btn',
+            contextUsageLabel: 'Context Usage',
+            tokenUsageLabel: 'Session usage and time',
+            onOpenContextUsage: onContext,
+            onOpenTokenUsage: onToken,
+          })}
+        </PaneHeaderActions>
+      </header>,
+    );
+
+    collapse();
+    const overflow = container!.querySelector(
+      '[data-testid="pane-header-overflow"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      overflow.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+    });
+    const menu = document.querySelector(
+      '[data-testid="pane-header-overflow-menu"]',
+    );
+    const items = menu!.querySelectorAll('[role="menuitem"]');
+    expect(items).toHaveLength(2);
+    expect(items[0]?.textContent).toBe('Context Usage');
+    expect(items[1]?.textContent).toBe('Session usage and time');
+
+    await act(async () => {
+      items[1]!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, button: 0 }),
+      );
+    });
+    expect(onToken).toHaveBeenCalledTimes(1);
+    expect(onContext).not.toHaveBeenCalled();
+  });
+
+  it('reserves width for the status dot at the exact boundary and re-measures when status changes without a resize', () => {
+    // Status changes through internal state so the subtree is UPDATED, never
+    // remounted: a remount would reset hideMeta and drop the width stubs, which
+    // would let this case pass even with `status` removed from the effect deps.
+    let flipStatus: ((next: 'idle' | 'running') => void) | undefined;
+    function HeaderWithStatus() {
+      const [status, setStatus] = useState<'idle' | 'running'>('running');
+      flipStatus = setStatus;
+      return (
+        <header>
+          {status !== 'idle' && <span data-web-shell-pane-status={status} />}
+          <span>Title</span>
+          <PaneHeaderActions
+            status={status}
+            meta={<span data-testid="meta-branch">feat/split</span>}
+            trailing={
+              <button type="button" data-testid="pane-close">
+                x
+              </button>
+            }
+          />
+        </header>
+      );
+    }
+
+    render(<HeaderWithStatus />);
+    const headerNode = container!.querySelector('header');
+    const metaNodeBefore = container!.querySelector(
+      '[data-web-shell-pane-meta]',
+    );
+    // Exact boundary: header(199) - title(64) - trailing(26) - statusDot(10)
+    // = 99 < meta(100), so meta MUST hide only when the status dot is deducted
+    // (without the deduction available would be 109 >= 100 and stay visible).
+    stubWidths({
+      header: 199,
+      meta: 100,
+      trailing: 26,
+      statusDot: 10,
+    });
+    act(() => {
+      resizeCallback?.([], {} as ResizeObserver);
+    });
+    expect(
+      container!.querySelector('[data-testid="pane-header-meta-hidden"]'),
+    ).not.toBeNull();
+
+    // Turn finishes: status flips to 'idle' and the dot unmounts with NO
+    // ResizeObserver notification. The layout effect must re-measure on status
+    // change and bring meta back inline (available becomes 109 >= 100).
+    act(() => {
+      flipStatus?.('idle');
+    });
+    // Same DOM nodes survived (no remount), the dot is really gone, and the
+    // stubbed widths still apply — so only a status-driven re-measure can pass.
+    expect(container!.querySelector('header')).toBe(headerNode);
+    expect(container!.querySelector('[data-web-shell-pane-meta]')).toBe(
+      metaNodeBefore,
+    );
+    expect(container!.querySelector('[data-web-shell-pane-status]')).toBeNull();
+    expect(
+      container!.querySelector('[data-testid="pane-header-meta"]'),
+    ).not.toBeNull();
+    expect(
+      container!.querySelector('[data-testid="pane-header-meta-hidden"]'),
+    ).toBeNull();
   });
 });

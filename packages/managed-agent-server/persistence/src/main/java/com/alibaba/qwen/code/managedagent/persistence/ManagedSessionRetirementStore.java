@@ -22,14 +22,23 @@ final class ManagedSessionRetirementStore {
         }
         var roots =
                 jdbc.queryForList(
-                        "SELECT retired_at FROM ma_session WHERE tenant_id = ? AND session_id = ?"
-                                + " FOR UPDATE",
+                        "SELECT retired_at, session_kind FROM ma_session WHERE tenant_id = ? AND"
+                                + " session_id = ? FOR UPDATE",
                         tenant,
                         session);
         if (roots.size() != 1 || roots.getFirst().get("retired_at") == null) {
             throw new IllegalStateException("Session has not been permanently retired");
         }
         ToolPublicationRetentionStore.lockSessionHeadWithoutGuard(jdbc, tenant, session);
+        if ("PUBLIC".equals(roots.getFirst().get("session_kind"))) {
+            // Serialize with message projection, which locks only the stream row.
+            jdbc.queryForList(
+                    "SELECT id FROM ma_event_stream WHERE tenant_id = ? AND session_id = ?"
+                            + " AND stream_kind = 'SESSION' AND stream_id = '' FOR UPDATE",
+                    Long.class,
+                    tenant,
+                    session);
+        }
         var packs = jdbc.queryForList("SELECT pack_id FROM ma_journal_pack WHERE tenant_id = ? AND session_id = ?"
                 + " AND state <> 'RETIRED' ORDER BY pack_id LIMIT ?", tenant, session, limit);
         for (var pack : packs) {

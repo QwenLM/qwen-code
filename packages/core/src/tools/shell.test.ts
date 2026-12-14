@@ -82,6 +82,7 @@ import {
   type ShellToolParams,
 } from './shell.js';
 import { detectBlockedSleepPattern } from './shell.js';
+import { ToolNames } from './tool-names.js';
 import { upsertSessionPrs } from '../services/session-pr-service.js';
 import {
   fetchAttributionRepoKeys,
@@ -360,6 +361,7 @@ describe('ShellTool', () => {
       getPermissionsAllow: vi.fn().mockReturnValue([]),
       getPermissionsAsk: vi.fn().mockReturnValue([]),
       getPermissionsDeny: vi.fn().mockReturnValue([]),
+      getDisabledTools: vi.fn().mockReturnValue(new Set()),
       getDebugMode: vi.fn().mockReturnValue(false),
       isRecordArtifactEnabled: vi.fn().mockReturnValue(true),
       getTargetDir: vi.fn().mockReturnValue('/test/dir'),
@@ -379,6 +381,9 @@ describe('ShellTool', () => {
       getLlmClient: vi.fn(),
       getFileSystemService: vi.fn().mockReturnValue(mockFileSystemService),
       getFileHistoryService: vi.fn().mockReturnValue(mockFileHistoryService),
+      getCommitAttributionService: vi
+        .fn()
+        .mockReturnValue(new CommitAttributionService()),
       getFileReadCache: vi.fn().mockReturnValue(mockFileReadCache),
       getFileReadCacheDisabled: vi.fn().mockReturnValue(false),
       getModel: vi.fn().mockReturnValue('qwen3-coder-plus'),
@@ -451,9 +456,6 @@ describe('ShellTool', () => {
         }),
       };
     });
-
-    // Ensure attribution singleton is clean between tests
-    CommitAttributionService.resetInstance();
   });
 
   it('exposes the accepted timeout range in its schema', () => {
@@ -2387,6 +2389,32 @@ describe('ShellTool', () => {
       expect(overCapError).not.toContain('add a trailing comment like');
     });
 
+    it('should omit the Monitor suggestion when Monitor is disabled', async () => {
+      (mockConfig.getDisabledTools as Mock).mockReturnValue(
+        new Set([ToolNames.MONITOR]),
+      );
+
+      const standaloneError = validate('sleep 30');
+      expect(standaloneError).toContain('is_background: true');
+      expect(standaloneError).not.toContain('Monitor');
+
+      const overCapError = validate(
+        'sleep 601s # intentional-sleep: wait for MCP rate limit reset',
+      );
+      expect(overCapError).toContain('is_background: true');
+      expect(overCapError).not.toContain('Monitor');
+    });
+
+    it('should suggest Monitor when Monitor is available', async () => {
+      expect(validate('sleep 30')).toContain('use the Monitor tool');
+
+      expect(
+        validate(
+          'sleep 601s # intentional-sleep: wait for MCP rate limit reset',
+        ),
+      ).toContain('or Monitor');
+    });
+
     it('should allow sleep with a valid intentional sleep comment', async () => {
       expect(
         validate('sleep 5 # intentional-sleep: wait for MCP rate limit reset'),
@@ -2579,7 +2607,7 @@ describe('ShellTool', () => {
       // Stub the attribution singleton so the commit has one AI-touched file
       // (the mocked `crypto` breaks the real recordEdit's hashing), then make
       // the note payload build throw so the catch branch warns.
-      const attributionService = CommitAttributionService.getInstance();
+      const attributionService = mockConfig.getCommitAttributionService();
       vi.spyOn(attributionService, 'hasAttributions').mockReturnValue(true);
       vi.spyOn(attributionService, 'matchCommittedFiles').mockReturnValue(
         new Set(['/test/dir/file.txt']),
@@ -2956,7 +2984,7 @@ describe('ShellTool', () => {
       it('logs non-fatal sed attribution and read-cache failures', async () => {
         mockFileSystemService.readTextFile.mockResolvedValue(sedFile());
         vi.spyOn(
-          CommitAttributionService.getInstance(),
+          mockConfig.getCommitAttributionService(),
           'recordEdit',
         ).mockImplementation(() => {
           throw new Error('attribution failed');
@@ -2984,7 +3012,7 @@ describe('ShellTool', () => {
       it('applies confirmed inline modifications to a simulated sed edit', async () => {
         mockFileSystemService.readTextFile.mockResolvedValue(sedFile());
         const recordEditSpy = vi.spyOn(
-          CommitAttributionService.getInstance(),
+          mockConfig.getCommitAttributionService(),
           'recordEdit',
         );
 
@@ -3516,6 +3544,35 @@ describe('ShellTool', () => {
       expect(result.interruptedBeforeCompletion).toBeUndefined();
     });
 
+    it('identifies a rewritten command that started before cancellation', async () => {
+      const command = 'npm run check';
+      const invocation = build(command) as ShellToolInvocation;
+      const result = await settle(
+        invocation.execute(
+          mockAbortSignal,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { originalCommand: 'npm test' },
+        ),
+        { output: 'start', exitCode: null, signal: 15, aborted: true },
+      );
+
+      expectText(
+        result.llmContent,
+        [
+          `Executed Command: ${JSON.stringify(command)}`,
+          'Command was cancelled by user before it could complete.',
+          'Below is the output before it was cancelled:\nstart',
+        ],
+        ['npm test'],
+      );
+      expect(result.interruptedBeforeCompletion).toBe(true);
+    });
+
     it('preserves shell wrapper environment and flags during foreground execution', async () => {
       const command = `FOO=bar bash -e -c 'echo "$FOO"; false; echo bad'`;
       await runFg(command);
@@ -3614,7 +3671,6 @@ describe('ShellTool', () => {
 
       expect(result.llmContent).toBe(
         [
-          'Command: node probe.cjs',
           'Directory: (root)',
           'Output (stdout and stderr combined): EXPECTED_FAILURE',
           'Execution Error: (none)',
@@ -3622,6 +3678,32 @@ describe('ShellTool', () => {
           'Signal: (none)',
           'Process Group PGID: 12345',
         ].join('\n'),
+      );
+      expect(result.error?.message).toBe(result.llmContent);
+    });
+
+    it('does not spend the output budget on a long foreground command', async () => {
+      const command = `node probe.cjs ${'x'.repeat(1000)}`;
+      setExplicitThreshold(250);
+      const result = await runFg(command, { output: 'short output' });
+
+      expectText(
+        result.llmContent,
+        ['Output (stdout and stderr combined): short output', 'Exit Code: 0'],
+        [command, 'truncated'],
+      );
+      expect(result.persistedOutputFiles).toBeUndefined();
+      expect(shellResultText(result.returnDisplay)).toBe('short output');
+    });
+
+    it('keeps the command in the debug display only', async () => {
+      vi.mocked(mockConfig.getDebugMode).mockReturnValue(true);
+      const command = 'pwd';
+      const result = await runFg(command, { output: 'probe output' });
+
+      expect(result.llmContent).not.toContain(command);
+      expect(shellResultText(result.returnDisplay)).toBe(
+        `Command: ${command}\n${result.llmContent}`,
       );
     });
 
@@ -5663,7 +5745,7 @@ describe('ShellTool', () => {
       it('should escape generator names with shell metacharacters in double-quoted body', async () => {
         setCoAuthor('Bot $(rm -rf /) "danger" `eval`');
         // The generator name only reaches the attribution when shots > 0.
-        CommitAttributionService.getInstance().incrementPromptCount();
+        mockConfig.getCommitAttributionService().incrementPromptCount();
 
         const observedCmd = await runPr(
           'gh pr create --title "x" --body "Summary"',
@@ -5676,7 +5758,7 @@ describe('ShellTool', () => {
 
       it('should escape single-quoted body containing apostrophes in generator name', async () => {
         setCoAuthor("O'Brien-Bot");
-        CommitAttributionService.getInstance().incrementPromptCount();
+        mockConfig.getCommitAttributionService().incrementPromptCount();
 
         const observedCmd = await runPr(
           "gh pr create --title 'x' --body 'Summary'",

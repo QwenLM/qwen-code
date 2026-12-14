@@ -35,6 +35,7 @@ import {
   type DaemonSessionMonitorTaskStatus,
   type DaemonSessionShellTaskStatus,
   type DaemonSessionStatsStatus,
+  type DaemonSessionSubSessionTaskStatus,
   type DaemonSessionWorkflowTaskStatus,
   type DaemonSettingDescriptor,
   type DaemonWorkspaceVoiceStatus,
@@ -42,9 +43,21 @@ import {
 
 import type { ChatHeaderRenderInfo } from './customization';
 
+import { App } from './App';
 import { DAEMON_COMPOSER_INTEGRATIONS } from './components/composer/daemon-composer-integrations';
 import { DaemonTranscriptViewport } from './components/DaemonTranscriptViewport';
 import { DAEMON_STATUS_CARD_RENDERERS } from './components/messages/daemon-status-cards';
+import {
+  openSessionHref,
+  remotePanelLinkOpener,
+} from './components/messages/session-link';
+import { persistDaemonToken } from './config/daemon';
+import { DaemonTargetProvider } from './config/daemon-target';
+import {
+  forgetRemoteConnection,
+  rememberRemoteConnection,
+} from './config/remote-connections';
+import { cleanupReact, mountReact } from './test/reactHarness';
 
 describe('App session callbacks', () => {
   it('submits the selected isolation when the daemon preflight allows a worktree', async () => {
@@ -1444,6 +1457,7 @@ describe('App session callbacks', () => {
     });
     await flush();
     expect(testState.latestChatEditorProps?.contextChipPlacement).toBe('below');
+    expect(testState.latestChatEditorProps?.mobileControlsRow).toBe(true);
     expect(
       container.querySelector('[data-testid="chat-header-workspace"]'),
     ).toBeNull();
@@ -1454,6 +1468,7 @@ describe('App session callbacks', () => {
     expect(testState.latestChatEditorProps?.contextChipPlacement).toBe(
       'header',
     );
+    expect(testState.latestChatEditorProps?.mobileControlsRow).toBe(false);
     expect(
       container
         .querySelector('[data-testid="chat-header-workspace"]')
@@ -1542,6 +1557,7 @@ describe('App session callbacks', () => {
         workspaceCwd: '/tmp/project',
         items: [
           'title',
+          'sessionPr',
           'environment',
           'rightPanel',
           'scheduledTasks',
@@ -2138,6 +2154,54 @@ describe('App session callbacks', () => {
     // included, so they need the unfiltered snapshot.
     expect(testState.latestTaskChipsTasks).toEqual([agent, shell]);
     expect(testState.latestTaskChipsIncludeAgents).toBe(true);
+  });
+
+  it('hands the task chips the full-width slot that precedes the shared status row', () => {
+    const shell: DaemonSessionShellTaskStatus = {
+      kind: 'shell',
+      id: 'shell-running',
+      label: 'npm run build',
+      description: 'npm run build',
+      status: 'running',
+      startTime: 2,
+      runtimeMs: 20,
+      command: 'npm run build',
+      cwd: '/tmp/project',
+    };
+    testState.backgroundTasks = [shell];
+    testState.streamingState = 'responding';
+
+    const { container } = renderApp({
+      header: { items: ['title', 'environment', 'rightPanel'] },
+      environmentPanel: {
+        items: [
+          'environment',
+          'sources',
+          'subagents',
+          'backgroundTasks',
+          'artifacts',
+        ],
+      },
+    });
+
+    const row = container.querySelector('[data-web-shell-composer-status-row]');
+    expect(row).not.toBeNull();
+    // The chips are mocked here, so the portal cannot run; pin the wiring it
+    // depends on instead. Without `listContainerRef` the component silently
+    // renders the expanded list inside its own root and no browser-free test
+    // would notice.
+    // `?? null` matters: `expect(undefined).not.toBeNull()` passes, so without
+    // it a dropped prop would crash on the next line instead of failing here.
+    const slot = testState.latestTaskChipsListContainerRef?.current ?? null;
+    expect(slot).not.toBeNull();
+    expect(slot!.nextElementSibling).toBe(row);
+    expect(row!.contains(slot!)).toBe(false);
+    expect(
+      row!.querySelector('[data-testid="composer-task-chips"]'),
+    ).not.toBeNull();
+    expect(
+      row!.querySelector('[data-testid="streaming-status"]'),
+    ).not.toBeNull();
   });
 
   it('keeps background agents out of the chips in headerless embeds', () => {
@@ -4860,6 +4924,125 @@ describe('App session callbacks', () => {
     expect(container.querySelector('button[title="Close"]')).toBeNull();
   });
 
+  it.each(['link', 'chip'] as const)(
+    'uses the resolved remote binding when reopening a session from a %s',
+    async (entryPoint) => {
+      const firstOrigin = 'https://devbox.example';
+      const nextOrigin = 'https://devbox-tunnel.example';
+      const token = 'devbox-token';
+      const workspace = {
+        id: 'ws-b',
+        cwd: '/srv/b',
+        workspaceGeneration: 'generation-b',
+      };
+      const task: DaemonSessionSubSessionTaskStatus = {
+        kind: 'session',
+        id: 'remote-child',
+        sessionId: 'remote-child',
+        workspaceCwd: workspace.cwd,
+        label: 'Remote child',
+        status: 'running',
+        startTime: 1,
+        runtimeMs: 10,
+        byPerson: false,
+        daemonLink: 'devbox',
+        workspaceId: workspace.id,
+        workspaceGeneration: workspace.workspaceGeneration,
+      };
+      const previousHref = window.location.href;
+      const fromLink = entryPoint === 'link';
+      let onlineOrigin = firstOrigin;
+      const lookup = vi.fn<typeof fetch>(async (input, init) => {
+        const url = new URL(String(input), window.location.origin);
+        if (
+          url.origin === onlineOrigin &&
+          url.pathname === '/capabilities' &&
+          new Headers(init?.headers).get('Authorization') === `Bearer ${token}`
+        ) {
+          return Response.json({ features: [], workspaces: [workspace] });
+        }
+        return new Response(null, { status: 503 });
+      });
+      const activeTab = () => {
+        const panel = testState.latestArtifactPanelProps;
+        return panel?.tabs.find((tab) => tab.id === panel.activeTabId);
+      };
+      try {
+        const page = new URL('/', window.location.origin);
+        for (const origin of [firstOrigin, nextOrigin]) {
+          page.searchParams.append('fanout', origin);
+          rememberRemoteConnection(origin);
+          persistDaemonToken(token, origin);
+        }
+        window.history.replaceState(null, '', page);
+        vi.stubGlobal('fetch', lookup);
+        testState.captureArtifactPanelOnly = true;
+        mountReact(
+          <DaemonTargetProvider>
+            <App sidebar={{ enabled: true }} header={{}} />
+          </DaemonTargetProvider>,
+        );
+        await flush();
+
+        const openFromPanel = remotePanelLinkOpener({
+          daemonLink: 'devbox',
+          origin: firstOrigin,
+          workspaceCwd: fromLink ? workspace.cwd : '/srv/other',
+          workspaceGeneration: fromLink
+            ? workspace.workspaceGeneration
+            : 'generation-other',
+        });
+        await act(async () => {
+          const query = new URLSearchParams({ workspace: workspace.cwd });
+          openFromPanel(`qwen-session://${task.sessionId}?${query}`);
+        });
+        expect(activeTab()).toMatchObject({
+          kind: 'session',
+          remote: {
+            origin: firstOrigin,
+            workspaceGeneration: fromLink
+              ? workspace.workspaceGeneration
+              : undefined,
+          },
+        });
+        const previousTabId = activeTab()?.id;
+
+        await act(async () => {
+          if (fromLink) {
+            onlineOrigin = nextOrigin;
+            openSessionHref(
+              'qwen-remote-session://devbox/remote-child?workspace=ws-b&generation=generation-b',
+            );
+          } else {
+            testState.latestTaskChipsOnSelectTask!(task, true);
+          }
+        });
+
+        expect(activeTab()).toMatchObject({
+          kind: 'session',
+          sessionId: task.sessionId,
+          workspaceCwd: workspace.cwd,
+          remote: {
+            origin: onlineOrigin,
+            workspaceGeneration: workspace.workspaceGeneration,
+          },
+        });
+        expect(activeTab()?.id).not.toBe(previousTabId);
+        expect(testState.latestTaskChipsIsTaskOpen?.(task)).toBe(true);
+
+        await act(async () =>
+          testState.latestTaskChipsOnSelectTask!(task, true),
+        );
+        expect(testState.latestTaskChipsIsTaskOpen?.(task)).toBe(false);
+      } finally {
+        cleanupReact();
+        forgetRemoteConnection(firstOrigin);
+        forgetRemoteConnection(nextOrigin);
+        window.history.replaceState(null, '', previousHref);
+      }
+    },
+  );
+
   it('reuses an existing background tab after it is hidden instead of multiplying tabs', async () => {
     const shell: DaemonSessionShellTaskStatus = {
       kind: 'shell',
@@ -7028,13 +7211,13 @@ describe('App session callbacks', () => {
     ).toHaveBeenCalledExactlyOnceWith('session-1', 'fork-tool-1');
   });
 
-  it('loads an out-of-band fork after the floating drawer opens with reduced motion', async () => {
+  it('loads an out-of-band fork after the floating drawer opens under default motion', async () => {
     vi.stubGlobal('CSS', { escape: (value: string) => value });
     const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
     Object.defineProperty(window, 'matchMedia', {
       configurable: true,
       value: vi.fn().mockImplementation((query: string) => ({
-        matches: query.includes('prefers-reduced-motion'),
+        matches: false,
         media: query,
         addEventListener: vi.fn(),
         removeEventListener: vi.fn(),
@@ -7092,6 +7275,60 @@ describe('App session callbacks', () => {
       if (drawer) dispatchAnimationEnd(drawer, 'slideFromRight');
       await Promise.resolve();
     });
+    expect(
+      mockWorkspace.client.resolveSubagentSession,
+    ).toHaveBeenCalledExactlyOnceWith('session-1', 'fork-agent-1');
+  });
+
+  it('loads an out-of-band fork immediately in the floating drawer when reduced motion is enabled', async () => {
+    vi.stubGlobal('CSS', { escape: (value: string) => value });
+    const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes('prefers-reduced-motion'),
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    });
+    testState.backgroundTasks = [
+      {
+        kind: 'agent',
+        id: 'fork-agent-1',
+        label: 'Review current changes',
+        description: 'Review current changes',
+        status: 'running',
+        startTime: 1,
+        runtimeMs: 10,
+        isBackgrounded: true,
+      },
+    ];
+    const { container } = renderApp();
+
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Toggle environment information"]',
+        )
+        ?.click();
+    });
+    const forkButton = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="environment-panel"] ul button',
+      ),
+    ).find((button) => button.textContent?.includes('Review current changes'));
+
+    await act(async () => {
+      forkButton?.click();
+      await Promise.resolve();
+    });
+
+    const drawer = document.querySelector<HTMLElement>(
+      '[data-slot="drawer-content"]',
+    );
+    expect(drawer).not.toBeNull();
+    expect(setTimeoutSpy).not.toHaveBeenCalledWith(expect.any(Function), 700);
     expect(
       mockWorkspace.client.resolveSubagentSession,
     ).toHaveBeenCalledExactlyOnceWith('session-1', 'fork-agent-1');

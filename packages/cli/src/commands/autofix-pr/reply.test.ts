@@ -27,7 +27,7 @@ vi.mock('../review/lib/gh.js', async (importOriginal) => ({
   gh: mocks.gh,
   ghWithInput: mocks.ghWithInput,
   setGhHost: () => {},
-  ensureAuthenticated: () => {},
+  ensureLocalAuth: () => {},
 }));
 vi.mock('./snapshot.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./snapshot.js')>()),
@@ -641,10 +641,19 @@ describe('runReply', () => {
       { sha: HEAD, text: `${'😀'.repeat(299)}…` },
     ]);
     expect(Date.parse(first[0].at)).not.toBeNaN();
+    expect(
+      state().activity?.events.filter((e) => e.kind === 'needsHuman'),
+    ).toHaveLength(1);
     // The same plan run again lists nothing twice.
     reply(plan);
     expect(state().needsHuman).toEqual(first);
+    expect(
+      state().activity?.events.filter((e) => e.kind === 'needsHuman'),
+    ).toHaveLength(1);
     reply({ needsHuman: ['IC_9: a design call'] }, false);
+    expect(
+      state().activity?.events.filter((e) => e.kind === 'needsHuman'),
+    ).toHaveLength(2);
     expect(state().needsHuman!.map(({ text }) => text)).toEqual([
       'Test: fails again after [2J its re-run',
       `${'😀'.repeat(299)}…`,
@@ -1666,27 +1675,38 @@ describe('runReply', () => {
       viewer: 'me',
     }));
     mocks.gh.mockImplementation((...args) => {
-      if (args[5] === 'id=T1') {
-        return liveThreadResponse({
-          ...thread('T1', [
-            ...t1Comments,
-            {
-              ...comment('POSTED_A', 'me', 'OWNER'),
-              body: `Fixed 1.\n\n${REPLY_MARKER}`,
-            },
-          ]),
-          isResolved: true,
-        });
-      }
-      return liveThreadResponse(
-        thread('T2', [
-          ...t2Comments,
+      const t1 = {
+        ...thread('T1', [
+          ...t1Comments,
           {
-            ...comment('POSTED_B', 'me', 'OWNER'),
-            body: `Fixed 2.\n\n${REPLY_MARKER}`,
+            ...comment('POSTED_A', 'me', 'OWNER'),
+            body: `Fixed 1.\n\n${REPLY_MARKER}`,
           },
         ]),
-      );
+        isResolved: true,
+      };
+      const t2 = thread('T2', [
+        ...t2Comments,
+        {
+          ...comment('POSTED_B', 'me', 'OWNER'),
+          body: `Fixed 2.\n\n${REPLY_MARKER}`,
+        },
+      ]);
+      const ids = args
+        .filter((a) => a.startsWith('ids[]='))
+        .map((a) => a.slice('ids[]='.length));
+      if (ids.length > 0) {
+        const byId = new Map([
+          ['T1', JSON.parse(liveThreadResponse(t1)).data.node],
+          ['T2', JSON.parse(liveThreadResponse(t2)).data.node],
+        ]);
+        return JSON.stringify({
+          data: { nodes: ids.map((id) => byId.get(id)) },
+        });
+      }
+      return args[5] === 'id=T1'
+        ? liveThreadResponse(t1)
+        : liveThreadResponse(t2);
     });
     mocks.ghWithInput.mockImplementation((input, ...args) => {
       if (args[3] === 'graphql') {

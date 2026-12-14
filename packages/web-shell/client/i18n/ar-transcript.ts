@@ -148,6 +148,8 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   },
   'timeline.noActivity': 'لا يوجد نشاط',
   'timeline.sessionTimeline': 'الخط الزمني للجلسة',
+  'timeline.outline': 'فهرس المحادثة',
+  'turn.failedCalls': (v) => `استدعاءات فاشلة: ${v?.count ?? 0}`,
   'timeline.turnPrefix': (v) => `الجولة ${v?.index ?? 0}`,
   'timeline.currentTurn': 'الجولة الحالية',
   'timeline.kind.thought': 'تفكير',
@@ -430,6 +432,9 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'turnOutputs.showMoreArtifacts': (v) => `عرض ${v?.count ?? 0} مخرجات إضافية`,
   'turnOutputs.artifactMissing': 'الملف غير موجود في مساحة العمل',
   'turnOutputs.artifactChanged': 'تم تعديله بعد التسجيل',
+  'turnOutputs.artifactReference': 'مرجع',
+  'turnOutputs.artifactOversized': 'حجم كبير جداً',
+  'turnOutputs.artifactContentUnavailable': 'غير متاح',
   'turnOutputs.artifactUnavailable': (v) =>
     v?.path
       ? `الملف غير موجود في مساحة العمل · ${v.path}`
@@ -500,6 +505,11 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'error.loopDetected.repeatedToolFailure':
     'استمرت الأداة نفسها في الفشل للسبب ذاته بعد تذكير، لذا تم إيقاف هذا الدور. جلستك لا تزال مفتوحة—تحقق من الأخطاء أعلاه أو جرّب نهجاً مختلفاً.',
   'shell.command': 'أمر صدفة',
+  'managed.shell.unavailable': 'أوامر الصدفة غير متاحة في هذه الجلسة.',
+  'managed.shell.idle': 'انتظر حتى تصبح الجلسة خاملة قبل تشغيل أمر الصدفة.',
+  'managed.shell.textOnly': 'أدخل أمراً دون مرفقات.',
+  'managed.userShell.timedOut': 'انتهت المهلة',
+  'managed.userShell.exitCode': (v) => `رمز الخروج: ${v?.code}`,
   'shell.result.timedOut': 'انتهت المهلة',
   'shell.result.notices': 'ملاحظات',
   'shell.result.truncated': 'تم اقتطاع معاينة المخرجات',

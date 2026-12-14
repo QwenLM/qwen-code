@@ -123,6 +123,162 @@ describe('TypeScript SDK release workflow', () => {
       expect(sleepIndex, path).toBeGreaterThanOrEqual(0);
     }
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'downloads and extracts matching @qwen-code/native-* packages during npm_latest CLI download',
+    () => {
+      const root = mkdtempSync(join(tmpdir(), 'sdk-download-cli-'));
+      try {
+        const bin = join(root, 'bin');
+        mkdirSync(bin);
+        const log = join(root, 'npm.log');
+        const out = join(root, 'github_output');
+        writeFileSync(log, '');
+        writeFileSync(out, '');
+        writeFileSync(
+          join(bin, 'npm'),
+          `#!/usr/bin/env node
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.NPM_LOG, JSON.stringify(args) + '\\n');
+if (args[0] !== 'pack') process.exit(91);
+const spec = args[1];
+const destIdx = args.indexOf('--pack-destination');
+const dest = args[destIdx + 1];
+const stage = fs.mkdtempSync(path.join(dest, '.stage-'));
+const pkgDir = path.join(stage, 'package');
+fs.mkdirSync(pkgDir, { recursive: true });
+if (spec.startsWith('@qwen-code/qwen-code@')) {
+  fs.writeFileSync(path.join(pkgDir, 'cli.js'), 'cli');
+  fs.writeFileSync(
+    path.join(pkgDir, 'package.json'),
+    JSON.stringify({
+      name: '@qwen-code/qwen-code',
+      version: '0.29.5',
+      optionalDependencies: {
+        '@qwen-code/native-linux-x64': '0.29.5',
+        '@qwen-code/native-darwin-arm64': '0.29.5',
+        '@oven/bun-linux-x64': '1.4.4',
+      },
+    }),
+  );
+  execFileSync('tar', ['-czf', path.join(dest, 'qwen-code-qwen-code-0.29.5.tgz'), '-C', stage, 'package']);
+  console.log('qwen-code-qwen-code-0.29.5.tgz');
+} else {
+  const [name, version] = spec.split('@').slice(1);
+  const pkgName = '@' + name;
+  fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ name: pkgName, version }));
+  const vendorDir = pkgName.endsWith('linux-x64') ? 'x64-linux' : 'arm64-darwin';
+  const rgPath = path.join(pkgDir, 'vendor', 'ripgrep', vendorDir, 'rg');
+  fs.mkdirSync(path.dirname(rgPath), { recursive: true });
+  fs.writeFileSync(rgPath, pkgName);
+  fs.chmodSync(rgPath, 0o755);
+  const tgz = pkgName.replace(/^@/, '').replace('/', '-') + '-' + version + '.tgz';
+  execFileSync('tar', ['-czf', path.join(dest, tgz), '-C', stage, 'package']);
+  console.log(tgz);
+}
+fs.rmSync(stage, { recursive: true, force: true });
+`,
+        );
+        chmodSync(join(bin, 'npm'), 0o755);
+
+        const parsed = parse(workflow);
+        const step = parsed.jobs['release-sdk'].steps.find(
+          (s) => s.id === 'cli_download',
+        );
+        const res = spawnSync('bash', ['-euo', 'pipefail', '-c', step.run], {
+          cwd: root,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${bin}:${process.env.PATH}`,
+            CLI_VERSION: '0.29.5',
+            GITHUB_OUTPUT: out,
+            NPM_LOG: log,
+          },
+        });
+        expect(res.status, res.stderr).toBe(0);
+        const packed = readFileSync(log, 'utf8')
+          .trim()
+          .split('\n')
+          .map((line) => JSON.parse(line)[1]);
+        expect(packed).toEqual([
+          '@qwen-code/qwen-code@0.29.5',
+          '@qwen-code/native-linux-x64@0.29.5',
+          '@qwen-code/native-darwin-arm64@0.29.5',
+        ]);
+        const cliTmpDir = readFileSync(out, 'utf8')
+          .match(/^CLI_TMP_DIR=(.+)$/m)?.[1]
+          ?.trim();
+        expect(cliTmpDir).toBeTruthy();
+        try {
+          expect(
+            JSON.parse(
+              readFileSync(
+                join(
+                  cliTmpDir,
+                  'native',
+                  'linux-x64',
+                  'package',
+                  'package.json',
+                ),
+                'utf8',
+              ),
+            ).name,
+          ).toBe('@qwen-code/native-linux-x64');
+          expect(
+            JSON.parse(
+              readFileSync(
+                join(
+                  cliTmpDir,
+                  'native',
+                  'darwin-arm64',
+                  'package',
+                  'package.json',
+                ),
+                'utf8',
+              ),
+            ).name,
+          ).toBe('@qwen-code/native-darwin-arm64');
+          // Verify vendor binaries were merged directly into package/vendor/ so
+          // older checked-out SDK refs (whose bundle-cli-from-npm.js only copies
+          // package/vendor/) receive all native binaries too.
+          expect(
+            readFileSync(
+              join(
+                cliTmpDir,
+                'package',
+                'vendor',
+                'ripgrep',
+                'x64-linux',
+                'rg',
+              ),
+              'utf8',
+            ),
+          ).toBe('@qwen-code/native-linux-x64');
+          expect(
+            readFileSync(
+              join(
+                cliTmpDir,
+                'package',
+                'vendor',
+                'ripgrep',
+                'arm64-darwin',
+                'rg',
+              ),
+              'utf8',
+            ),
+          ).toBe('@qwen-code/native-darwin-arm64');
+        } finally {
+          if (cliTmpDir) rmSync(cliTmpDir, { recursive: true, force: true });
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 // Behavioral pins for the release-branch push retry/reconcile loop: the

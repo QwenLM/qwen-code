@@ -24,6 +24,7 @@ import {
   ListPromptsResultSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 import {
+  isManagedMcpToolList,
   MANAGED_MCP_MAX_DESCRIPTION_BYTES,
   MANAGED_MCP_MAX_DISCOVERY_TIMEOUT_MS,
   MANAGED_MCP_MIN_DISCOVERY_TIMEOUT_MS,
@@ -58,6 +59,7 @@ export interface ManagedMcpDefinition {
   readonly timeoutMs?: number;
   readonly discoveryTimeoutMs?: number;
   readonly description?: string;
+  readonly includeTools?: readonly string[];
 }
 
 export interface ManagedMcpManifest {
@@ -286,6 +288,7 @@ function parseManifest(value: unknown): ManagedMcpManifest {
       'timeoutMs',
       'discoveryTimeoutMs',
       'description',
+      'includeTools',
     ]);
     if (
       ['tenantId', 'workspaceId', 'serverId'].some(
@@ -319,6 +322,11 @@ function parseManifest(value: unknown): ManagedMcpManifest {
         definition['description'].includes('\0') ||
         Buffer.byteLength(definition['description'], 'utf8') >
           MANAGED_MCP_MAX_DESCRIPTION_BYTES)
+    )
+      throw new ManagedMcpError('managed_mcp_manifest_invalid');
+    if (
+      definition['includeTools'] !== undefined &&
+      !isManagedMcpToolList(definition['includeTools'])
     )
       throw new ManagedMcpError('managed_mcp_manifest_invalid');
     const id = `${definition['tenantId']}\0${definition['workspaceId']}\0${definition['serverId']}\0${definition['serverRevision']}`;
@@ -1232,6 +1240,10 @@ export class ManagedMcpRuntime {
       connection.definition.description.trim().length > 0
         ? connection.definition.description
         : undefined;
+    const tools = values[0].values as ManagedMcpCatalog['tools'];
+    const includeTools = connection.definition.includeTools;
+    const allowed =
+      includeTools === undefined ? undefined : new Set(includeTools);
     const catalog: ManagedMcpCatalog = {
       serverId: connection.definition.serverId,
       serverRevision: connection.definition.serverRevision,
@@ -1240,7 +1252,7 @@ export class ManagedMcpRuntime {
       connectionGeneration: connection.generation,
       catalogRevision: connection.catalog?.catalogRevision ?? 0,
       ...(description !== undefined ? { description } : {}),
-      tools: values[0].values as ManagedMcpCatalog['tools'],
+      tools: allowed ? tools.filter((tool) => allowed.has(tool.name)) : tools,
       resources: values[1].values as ManagedMcpCatalog['resources'],
       prompts: values[2].values as ManagedMcpCatalog['prompts'],
       discovery: {

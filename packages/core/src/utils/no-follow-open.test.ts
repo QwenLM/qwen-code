@@ -7,6 +7,7 @@
 import { spawnSync } from 'node:child_process';
 import {
   closeSync,
+  existsSync,
   fstatSync,
   mkdtempSync,
   readFileSync,
@@ -16,14 +17,19 @@ import {
 } from 'node:fs';
 import type { BigIntStats, Stats } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
+import { promises as fsPromises } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   isUnverifiableIdentityError,
   openNoFollow,
+  openNoFollowWithParentIdentity,
+  openNoFollowWrite,
   openSyncNoFollow,
+  openSyncNoFollowWrite,
+  readRangeAsync,
   UNVERIFIABLE_IDENTITY_CODE,
 } from './no-follow-open.js';
 
@@ -548,5 +554,388 @@ describe('openNoFollow without O_NOFOLLOW (Windows flag set)', () => {
       () => openSyncFallback(join(dir, 'missing.txt')),
       'ENOENT',
     );
+  });
+});
+
+describe('openSyncNoFollowWrite', () => {
+  it.skipIf(process.platform === 'win32')(
+    'creates a new file exclusively with 0600 permissions',
+    () => {
+      // Pin the umask the exposure was reproduced under so a stricter ambient
+      // umask still discriminates explicit 0600 from the default 0666 masked
+      // down to 0600.
+      const originalUmask = process.umask(0o022);
+      try {
+        const filePath = join(makeTempDir(), 'created.jsonl');
+        const fd = openSyncNoFollowWrite(filePath, {
+          access: 'append',
+          createExclusive: true,
+          mode: 0o600,
+          nonBlocking: true,
+        });
+        try {
+          expect(fstatSync(fd).mode & 0o777).toBe(0o600);
+        } finally {
+          closeSync(fd);
+        }
+      } finally {
+        process.umask(originalUmask);
+      }
+    },
+  );
+
+  itNoSymlink('refuses to open a symlinked path for append', () => {
+    const linkPath = plantSymlink();
+    expectThrowsCode(
+      () =>
+        openSyncNoFollowWrite(linkPath, {
+          access: 'append',
+          createExclusive: false,
+          nonBlocking: true,
+        }),
+      'ELOOP',
+    );
+  });
+
+  it('removes the entry its exclusive-create fallback made when the post-create check refuses', async () => {
+    // The fallback creates the entry with O_CREAT|O_EXCL and can then refuse
+    // it in the post-create identity check, before any fd reaches the caller
+    // — so the helper itself is the only place that knows this call created
+    // the entry, and the cleanup must live there. Here the at-path lstat
+    // fails transiently; the created zero-byte entry must not survive.
+    const dir = makeTempDir();
+    const filePath = join(dir, 'created.jsonl');
+    mockNoFollowFs((actual) => {
+      let lstatCalls = 0;
+      return {
+        lstatSync: ((...args: Parameters<typeof actual.lstatSync>) => {
+          lstatCalls += 1;
+          if (lstatCalls === 1) {
+            throw Object.assign(new Error('transient stat failure'), {
+              code: 'EIO',
+            });
+          }
+          return actual.lstatSync(...args);
+        }) as typeof actual.lstatSync,
+      };
+    });
+    try {
+      const { openSyncNoFollowWrite: writeFallback } = await import(
+        './no-follow-open.js'
+      );
+      expectThrowsCode(
+        () =>
+          writeFallback(filePath, { access: 'write', createExclusive: true }),
+        'EIO',
+      );
+      expect(existsSync(filePath)).toBe(false);
+    } finally {
+      vi.doUnmock('node:fs');
+      vi.resetModules();
+    }
+  });
+
+  it('refuses symlink and identity-changed paths on the fallback without O_NOFOLLOW', async () => {
+    const filePath = writeTempFile('seed');
+    mockNoFollowFs((actual) => ({
+      fstatSync: ((fd: number) => {
+        const stats = actual.fstatSync(fd, { bigint: true });
+        return perturbedStats(stats, { ino: differentIdentity(stats.ino) });
+      }) as typeof actual.fstatSync,
+    }));
+    try {
+      const { openSyncNoFollowWrite: writeFallback } = await import(
+        './no-follow-open.js'
+      );
+      expectThrowsCode(
+        () =>
+          writeFallback(filePath, {
+            access: 'append',
+            createExclusive: false,
+          }),
+        'ELOOP',
+      );
+    } finally {
+      vi.doUnmock('node:fs');
+      vi.resetModules();
+    }
+  });
+});
+
+describe('readRangeAsync', () => {
+  it('loops across POSIX short reads and stops on EOF', async () => {
+    const source = Buffer.from('0123456789abcdef', 'utf8');
+    const calls: Array<{ offset: number; length: number; position: number }> =
+      [];
+    const handle = {
+      read: vi.fn(
+        async (
+          buffer: Buffer,
+          offset: number,
+          length: number,
+          position: number,
+        ) => {
+          calls.push({ offset, length, position });
+          if (position >= source.length) {
+            return { bytesRead: 0, buffer };
+          }
+          const sliceLen = Math.min(3, length, source.length - position);
+          source.copy(buffer, offset, position, position + sliceLen);
+          return { bytesRead: sliceLen, buffer };
+        },
+      ),
+    } as unknown as FileHandle;
+
+    const fullBuf = Buffer.alloc(10);
+    const fullRead = await readRangeAsync(handle, fullBuf, 10, 4);
+    expect(fullRead).toBe(10);
+    expect(fullBuf.toString('utf8')).toBe('456789abcd');
+    expect(calls).toEqual([
+      { offset: 0, length: 10, position: 4 },
+      { offset: 3, length: 7, position: 7 },
+      { offset: 6, length: 4, position: 10 },
+      { offset: 9, length: 1, position: 13 },
+    ]);
+
+    // Early EOF: asking for 10 bytes starting at offset 12 only returns 4.
+    const eofBuf = Buffer.alloc(10);
+    const eofRead = await readRangeAsync(handle, eofBuf, 10, 12);
+    expect(eofRead).toBe(4);
+    expect(eofBuf.subarray(0, eofRead).toString('utf8')).toBe('cdef');
+  });
+
+  it('returns 0 without reading when length is 0 and honors pre-aborted and mid-read signals', async () => {
+    const readSpy = vi.fn();
+    const handle = { read: readSpy } as unknown as FileHandle;
+
+    expect(await readRangeAsync(handle, Buffer.alloc(0), 0, 0)).toBe(0);
+    expect(readSpy).not.toHaveBeenCalled();
+
+    const preAborted = new AbortController();
+    const preReason = new Error('pre-aborted');
+    preAborted.abort(preReason);
+    await expect(
+      readRangeAsync(handle, Buffer.alloc(8), 8, 0, preAborted.signal),
+    ).rejects.toBe(preReason);
+    expect(readSpy).not.toHaveBeenCalled();
+
+    const midController = new AbortController();
+    const midReason = new Error('mid-aborted');
+    readSpy.mockImplementationOnce(async (buffer: Buffer, offset: number) => {
+      buffer.write('abc', offset, 'utf8');
+      midController.abort(midReason);
+      return { bytesRead: 3, buffer };
+    });
+    await expect(
+      readRangeAsync(handle, Buffer.alloc(8), 8, 0, midController.signal),
+    ).rejects.toBe(midReason);
+    expect(readSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('openNoFollowWrite', () => {
+  it.skipIf(process.platform === 'win32')(
+    'creates a new file exclusively with 0600 permissions and appends safely',
+    async () => {
+      const originalUmask = process.umask(0o022);
+      try {
+        const filePath = join(makeTempDir(), 'created.jsonl');
+        const created = await openNoFollowWrite(filePath, {
+          access: 'append',
+          createExclusive: true,
+          mode: 0o600,
+          nonBlocking: true,
+        });
+        try {
+          expect((await created.stat()).mode & 0o777).toBe(0o600);
+          await created.writeFile('one\n', 'utf8');
+        } finally {
+          await created.close();
+        }
+        const appended = await openNoFollowWrite(filePath, {
+          access: 'append',
+          createExclusive: false,
+          nonBlocking: true,
+        });
+        try {
+          await appended.writeFile('two\n', 'utf8');
+        } finally {
+          await appended.close();
+        }
+        expect(readFileSync(filePath, 'utf8')).toBe('one\ntwo\n');
+      } finally {
+        process.umask(originalUmask);
+      }
+    },
+  );
+
+  itNoSymlink('refuses to open a symlinked path for append', async () => {
+    const linkPath = plantSymlink();
+    await expect(
+      openNoFollowWrite(linkPath, {
+        access: 'append',
+        createExclusive: false,
+        nonBlocking: true,
+      }),
+    ).rejects.toMatchObject({ code: 'ELOOP' });
+  });
+
+  it('removes the entry its exclusive-create fallback made when post-create lstat fails', async () => {
+    const dir = makeTempDir();
+    const filePath = join(dir, 'created.jsonl');
+    mockNoFollowFs((actual) => {
+      let lstatCalls = 0;
+      return {
+        promises: {
+          ...actual.promises,
+          lstat: (async (...args: Parameters<typeof actual.promises.lstat>) => {
+            lstatCalls += 1;
+            if (lstatCalls === 1) {
+              throw Object.assign(new Error('transient stat failure'), {
+                code: 'EIO',
+              });
+            }
+            return actual.promises.lstat(...args);
+          }) as typeof actual.promises.lstat,
+        },
+      };
+    });
+    try {
+      const { openNoFollowWrite: writeFallback } = await import(
+        './no-follow-open.js'
+      );
+      await expect(
+        writeFallback(filePath, { access: 'write', createExclusive: true }),
+      ).rejects.toMatchObject({ code: 'EIO' });
+      expect(existsSync(filePath)).toBe(false);
+    } finally {
+      vi.doUnmock('node:fs');
+      vi.resetModules();
+    }
+  });
+
+  it('refuses symlink and identity-changed paths on the async write fallback without O_NOFOLLOW', async () => {
+    const filePath = writeTempFile('seed');
+    mockNoFollowFs((actual) => ({
+      promises: {
+        ...actual.promises,
+        open: (async (...args: Parameters<typeof actual.promises.open>) => {
+          const handle = await actual.promises.open(...args);
+          const originalStat = handle.stat.bind(handle);
+          vi.spyOn(handle, 'stat').mockImplementation((async (
+            opts?: Parameters<typeof handle.stat>[0],
+          ) => {
+            const stats = (await originalStat(opts)) as BigIntStats;
+            return perturbedStats(stats, {
+              ino: differentIdentity(stats.ino),
+            });
+          }) as typeof handle.stat);
+          return handle;
+        }) as typeof actual.promises.open,
+      },
+    }));
+    try {
+      const { openNoFollowWrite: writeFallback } = await import(
+        './no-follow-open.js'
+      );
+      await expect(
+        writeFallback(filePath, {
+          access: 'append',
+          createExclusive: false,
+        }),
+      ).rejects.toMatchObject({ code: 'ELOOP' });
+    } finally {
+      vi.doUnmock('node:fs');
+      vi.resetModules();
+    }
+  });
+});
+
+describe('openNoFollowWithParentIdentity', () => {
+  it('opens a regular file when the parent directory identity is unchanged', async () => {
+    const file = writeTempFile('payload');
+    const handle = await openNoFollowWithParentIdentity(file, {
+      nonBlocking: true,
+    });
+    try {
+      expect(await handle.readFile('utf8')).toBe('payload');
+    } finally {
+      await handle.close();
+    }
+  });
+
+  itNoSymlink('refuses a symlinked parent directory with ELOOP', async () => {
+    const targetDir = makeTempDir();
+    writeFileSync(join(targetDir, 'data.txt'), 'secret');
+    const linkParent = join(makeTempDir(), 'linked-parent');
+    symlinkSync(targetDir, linkParent, 'dir');
+    await expect(
+      openNoFollowWithParentIdentity(join(linkParent, 'data.txt')),
+    ).rejects.toMatchObject({ code: 'ELOOP' });
+  });
+
+  it('rejects with EAGAIN and closes the handle when the parent changes during open', async () => {
+    const file = writeTempFile('payload');
+    const parent = dirname(file);
+    const originalLstat = fsPromises.lstat.bind(fsPromises);
+    const originalOpen = fsPromises.open.bind(fsPromises);
+    let parentLstatCalls = 0;
+    let openedHandle: FileHandle | undefined;
+    const lstatSpy = vi.spyOn(fsPromises, 'lstat').mockImplementation((async (
+      p: Parameters<typeof fsPromises.lstat>[0],
+      opts?: Parameters<typeof fsPromises.lstat>[1],
+    ) => {
+      const stats = await originalLstat(p, opts);
+      if (String(p) === parent) {
+        parentLstatCalls += 1;
+        if (parentLstatCalls === 2) {
+          return perturbedStats(stats as BigIntStats, {
+            ino: differentIdentity((stats as BigIntStats).ino),
+          });
+        }
+      }
+      return stats;
+    }) as typeof fsPromises.lstat);
+    const openSpy = vi
+      .spyOn(fsPromises, 'open')
+      .mockImplementation(async (...args) => {
+        const handle = await originalOpen(...args);
+        vi.spyOn(handle, 'close');
+        openedHandle = handle;
+        return handle;
+      });
+    try {
+      await expect(
+        openNoFollowWithParentIdentity(file, { nonBlocking: true }),
+      ).rejects.toMatchObject({ code: 'EAGAIN' });
+      expect(parentLstatCalls).toBe(2);
+      expect(openedHandle).toBeDefined();
+      expect(openedHandle?.close).toHaveBeenCalledOnce();
+    } finally {
+      openSpy.mockRestore();
+      lstatSpy.mockRestore();
+    }
+  });
+
+  it('refuses an inode-0 parent as permanent, not retryable', async () => {
+    const file = writeTempFile('payload');
+    const parent = dirname(file);
+    const original = fsPromises.lstat.bind(fsPromises);
+    const spy = vi.spyOn(fsPromises, 'lstat').mockImplementation((async (
+      p: string,
+      opts?: { bigint?: boolean },
+    ) => {
+      if (p === parent) {
+        return { isDirectory: () => true, ino: 0n, dev: 0n } as BigIntStats;
+      }
+      return original(p, opts);
+    }) as typeof fsPromises.lstat);
+    try {
+      await expect(openNoFollowWithParentIdentity(file)).rejects.toMatchObject({
+        code: UNVERIFIABLE_IDENTITY_CODE,
+      });
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

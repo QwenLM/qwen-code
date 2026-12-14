@@ -6,6 +6,7 @@
 
 - **Status**: Implemented — Batches 1–3 and follow-up hardening landed in `#19102` (`d775674d632`), `#19103` (`b630844e150`), `#19104` (`0e76d723e1f`), and `#19140` (`380535ad424`), tracked in [`QwenLM/qwen-code#19075`](https://github.com/QwenLM/qwen-code/issues/19075) (closed).
 - **Date**: 2026-12-03.
+- **Follow-up**: `#20047` answers empty user-message claims without a transaction; see [the last section](#follow-up-empty-user-message-claims-without-a-transaction-20047).
 - **Scope**: `packages/managed-agent-server` (`contracts`, `persistence`, `control-plane`, `runtime-broker`, `runtime-local`, `runtime-ssh`, `adapters`, `server`, `verification`), covering MySQL/H2 SQL row/gap/tenant-guard locks and Java synchronization/lock objects.
 - **Related work**: [lock inventory](2026-11-12-managed-agent-lock-inventory.md), [lock scope](2026-11-04-managed-lock-scope.md), [remaining lock optimization](2026-11-05-managed-remaining-lock-optimization.md), [binding control tenant guards](2026-11-06-managed-binding-control-tenant-guards.md), [publication tenant guards](2026-11-04-managed-publication-tenant-guards.md), `#19063` (listenerless pull-mode Hosted Harness), and `#19074` (`READ_COMMITTED` Session writes and deadlock victim retry).
 
@@ -127,3 +128,14 @@ Acceptance criteria:
 
 - Zero Checkstyle and SpotBugs violations across all 14 Maven modules, and `ClassSizeRatchetTest` + `ManagedStoreDecompositionTest` + `ManagedSchemaTest` pass.
 - All pure-Java unit suites in the matrix pass locally; `mysql-integration` and JS-dependent integration tests (`ManagedSessionStoreIntegrationTest.acceptsClientBuiltCensusAfterTheDefinitionIsCommitted`) pass on GitHub Actions CI before merge.
+
+## Follow-up: empty user-message claims without a transaction (`#20047`)
+
+The user-message claim route used to open a `READ_COMMITTED` transaction for every Harness claim, lock the Session root and head, and authorize the writer, only to find nothing to claim. Nearly every claim of a Hosted Turn finds nothing.
+
+- **What runs without a transaction.** The route carries no `@Transactional`. It first runs the lock-free ordinary authorization snapshot that the read-only authorization routes use since `#19926`, extended with the Session status and whether any message is in a claimable state. When the Session is `ACTIVE` and no message is claimable, the route answers an empty list from that one auto-commit statement. The Harness work-poll reads (`findPendingBoots`, `hasPendingUnaddressed`) use `SUPPORTS`, so they open no transaction of their own.
+- **What stays locked.** Every other claim calls `JdbcManagedUserMessageStore.claimAuthorized`, which opens the `READ_COMMITTED` transaction and runs the writer authorization inside it, so the authorization's Session lock still covers the claim.
+- **Refusal parity.** The fast path refuses exactly as the locked path does: credential, placement, version-2 lifecycle claim, blocked configuration, head scope and writer fencing are checked by the same snapshot ladder before the queue predicate counts. A missing or non-`ACTIVE` Session falls through to the locked path, so its refusals are unchanged.
+- **Why an empty snapshot answer is safe.** The locked claim also answers empty, without side effects, when the Session is `ACTIVE` and nothing is queued or claimed. A message that becomes visible after the snapshot would equally have been missed by a locked claim that ran just before it; it stays queued in SQL and is claimed later or started as the next Turn, as before. The claimable states are one shared constant, so the snapshot and the locked claim agree on which messages count.
+- **Tradeoff.** An empty claim no longer registers an unregistered Session root for publication retention, the same tradeoff as `#19926`. Non-empty claims and journal commits still register it.
+- **Pinned by.** `JournalLockContractTest.emptyClaimCheckReadsOneStatementWithoutATransaction` and the refusal walk in the same class; `JournalLockContractMySqlIT.readOnlyAuthorizationApprovalAndEmptyClaimCheckDoNotWaitOnLockedSessionHeadOrConfigRows`; `ManagedUserMessageMySqlIT.authorizedEmptyClaimKeepsSessionRowLockedAgainstConcurrentSubmit`, which calls `claimAuthorized` itself; and `ManagedSessionStoreControllerTest`, which checks the fallback to the locked claim, that its messages are returned, and that the route has no transaction attribute.
