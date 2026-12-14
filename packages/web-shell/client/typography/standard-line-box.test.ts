@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 /**
  * §3.4 of docs/design/web-shell-font-scale-core.md promises every converted
- * line box stays within 0.06px of its original height at the standard preset.
+ * line box stays within 0.001px of its original height at the standard preset.
  * Fixed `px` line heights had to become unitless ratios so they scale; each
  * ratio is derived as `original line box / font size`, and this table pins the
  * two inputs and the original height together so a later retune of either
@@ -27,38 +27,38 @@ const RATIO_ENTRIES: Array<
       [
         ':global([data-web-shell-toolbar-popover][data-web-shell-mode-popover]) .dropdownItem',
         13,
-        1.38,
+        1.38462,
         18,
       ],
       [
         ':global([data-web-shell-toolbar-popover][data-web-shell-mode-popover]) .dropdownItemLabel',
         13,
-        1.38,
+        1.38462,
         18,
       ],
-      ['.atItemLabel, .atItemSubtitle', 13, 1.38, 18],
-      ['.dropdownEmpty', 13, 1.38, 18],
+      ['.atItemLabel, .atItemSubtitle', 13, 1.38462, 18],
+      ['.dropdownEmpty', 13, 1.38462, 18],
       [
         ':global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu]) .slashDescription',
         11,
-        1.45,
+        1.45455,
         16,
       ],
-      ['.slashDetailExtensionLabel', 11, 1.45, 16],
-      ['.slashDetailExtensionName', 11, 1.45, 16],
-      ['.slashDetailText', 12, 1.58, 19],
-      ['.slashDescription', 12, 1.67, 20],
-      ['.atItemDescription', 12, 1.33, 16],
-      ['.modelSectionTitle', 12, 1.67, 20],
-      ['.slashDetailCommand', 14, 1.43, 20],
-      ['.slashCommand', 14, 1.57, 22],
-      ['.dropdownItem', 14, 1.57, 22],
-      ['.dropdownItemLabel', 14, 1.57, 22],
-      ['.fileChipTitle', 14, 1.43, 20],
+      ['.slashDetailExtensionLabel', 11, 1.45455, 16],
+      ['.slashDetailExtensionName', 11, 1.45455, 16],
+      ['.slashDetailText', 12, 1.58334, 19],
+      ['.slashDescription', 12, 1.66667, 20],
+      ['.atItemDescription', 12, 1.33334, 16],
+      ['.modelSectionTitle', 12, 1.66667, 20],
+      ['.slashDetailCommand', 14, 1.42858, 20],
+      ['.slashCommand', 14, 1.57143, 22],
+      ['.dropdownItem', 14, 1.57143, 22],
+      ['.dropdownItemLabel', 14, 1.57143, 22],
+      ['.fileChipTitle', 14, 1.42858, 20],
       [
         ':global([data-web-shell-toolbar-popover][data-web-shell-mode-popover]) .dropdownItemDesc',
         13,
-        1.23,
+        1.23077,
         16,
       ],
       ['.atTab, .atTabScrollButton', 12, 1.5, 18],
@@ -70,32 +70,32 @@ const RATIO_ENTRIES: Array<
   [
     'WebShellSidebar.module.css',
     [
-      ['.groupColorError', 11, 1.45, 16],
-      ['.workspacePickerLabel', 12, 1.33, 16],
-      ['.sessionDetailsTooltip', 12, 1.67, 20],
-      ['.sessionSearchSnippet', 12, 1.33, 16],
-      ['.sessionAttention', 12, 1.67, 20],
-      ['.sessionContinuation', 12, 1.67, 20],
+      ['.groupColorError', 11, 1.45455, 16],
+      ['.workspacePickerLabel', 12, 1.33334, 16],
+      ['.sessionDetailsTooltip', 12, 1.66667, 20],
+      ['.sessionSearchSnippet', 12, 1.33334, 16],
+      ['.sessionAttention', 12, 1.66667, 20],
+      ['.sessionContinuation', 12, 1.66667, 20],
       [
         '.sessionSecondaryMeta .sessionAttention, .sessionSecondaryMeta .sessionContinuation',
         11,
-        1.64,
+        1.63637,
         18,
       ],
-      ['.sessionWorktreeBadge', 11, 1.64, 18],
-      ['.secondaryButton, .dangerButton', 12, 1.67, 20],
-      ['.archivedCardTime', 12, 1.33, 16],
-      ['.brandName, .sectionHeader', 18, 1.11, 20],
-      ['.sectionTitle', 14, 1.43, 20],
-      ['.projectRow', 14, 1.57, 22],
-      ['.sessionGroupHeader', 13, 1.54, 20],
-      ['.sessionText', 13, 1.54, 20],
-      ['.searchInput', 13, 1.54, 20],
-      ['.groupMenuItem', 13, 1.54, 20],
-      ['.confirmDescription', 14, 1.57, 22],
-      ['.dialogInput', 13, 1.54, 20],
-      ['.actionMenuItem', 13, 1.54, 20],
-      ['.archivedCardTitle', 14, 1.43, 20],
+      ['.sessionWorktreeBadge', 11, 1.63637, 18],
+      ['.secondaryButton, .dangerButton', 12, 1.66667, 20],
+      ['.archivedCardTime', 12, 1.33334, 16],
+      ['.brandName, .sectionHeader', 18, 1.11112, 20],
+      ['.sectionTitle', 14, 1.42858, 20],
+      ['.projectRow', 14, 1.57143, 22],
+      ['.sessionGroupHeader', 13, 1.53847, 20],
+      ['.sessionText', 13, 1.53847, 20],
+      ['.searchInput', 13, 1.53847, 20],
+      ['.groupMenuItem', 13, 1.53847, 20],
+      ['.confirmDescription', 14, 1.57143, 22],
+      ['.dialogInput', 13, 1.53847, 20],
+      ['.actionMenuItem', 13, 1.53847, 20],
+      ['.archivedCardTitle', 14, 1.42858, 20],
       ['.showAllSessions', 12, 1.5, 18],
       ['.dialogSelect', 12, 1.5, 18],
       ['.notice, .retry', 12, 1.5, 18],
@@ -105,7 +105,7 @@ const RATIO_ENTRIES: Array<
   ],
 ];
 
-const TOLERANCE_PX = 0.06;
+const TOLERANCE_PX = 0.001;
 
 const FILE_PATHS: Record<string, string> = {
   'ChatEditor.module.css': 'ChatEditor.module.css',
@@ -162,7 +162,7 @@ function standardRatio(value: string | undefined): number | null {
 
 describe('standard preset line-box baseline', () => {
   it.each(RATIO_ENTRIES)(
-    'keeps %s line boxes within 0.06px of their original height',
+    'keeps %s line boxes within 0.001px of their original height',
     (fileName, entries) => {
       const rules = readRules(fileName);
       for (const [selector, fontPx, ratio, originalPx] of entries) {
@@ -176,18 +176,23 @@ describe('standard preset line-box baseline', () => {
           `${fileName} ${selector}: expected a rule declaring font-size ${fontPx}px and standard-preset leading ${ratio}`,
         ).toBeGreaterThan(0);
         const lineBox = fontPx * ratio;
+        const delta = Number((lineBox - originalPx).toFixed(4));
         expect(
-          Number(Math.abs(lineBox - originalPx).toFixed(4)),
-          `${fileName} ${selector}: ${fontPx}px x ${ratio} = ${lineBox.toFixed(2)}px vs original ${originalPx}px`,
+          delta,
+          `${fileName} ${selector}: ${fontPx}px x ${ratio} = ${lineBox.toFixed(5)}px must not fall below original ${originalPx}px`,
+        ).toBeGreaterThanOrEqual(0);
+        expect(
+          delta,
+          `${fileName} ${selector}: ${fontPx}px x ${ratio} = ${lineBox.toFixed(5)}px vs original ${originalPx}px`,
         ).toBeLessThanOrEqual(TOLERANCE_PX);
       }
     },
   );
 
   it('gives the details-popover title its own leading instead of inheriting the tooltip ratio', () => {
-    // `.sessionDetailsTooltip` owns a 1.67 ratio derived from its 12px font.
+    // `.sessionDetailsTooltip` owns a 1.66667 ratio derived from its 12px font.
     // Without its own leading the 14px title inherits it and computes
-    // 1.67 x 14 = 23.38px where the original absolute line box was 20px.
+    // 1.66667 x 14 = 23.38px where the original absolute line box was 20px.
     const decls = readRules('WebShellSidebar.module.css')
       .get('.sessionDetailsTitle')
       ?.find((candidate) => candidate['line-height']);
@@ -199,6 +204,7 @@ describe('standard preset line-box baseline', () => {
     const ratio = Number(decls?.['line-height']);
     expect(fontPx).toBe(14);
     expect(Number.isFinite(ratio)).toBe(true);
-    expect(Math.abs(fontPx! * ratio - 20)).toBeLessThanOrEqual(TOLERANCE_PX);
+    expect(fontPx! * ratio).toBeGreaterThanOrEqual(20);
+    expect(fontPx! * ratio - 20).toBeLessThanOrEqual(TOLERANCE_PX);
   });
 });
