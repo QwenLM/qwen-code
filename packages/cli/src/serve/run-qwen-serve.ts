@@ -98,8 +98,7 @@ import {
   consumeServeFastPathRejectedLoaderKeys,
   loadServeFastPathSettings,
   preResolveServeFastPathHomeEnvOverrides,
-  readServeFastPathGlobalScopesSnapshot,
-  type ServeFastPathGlobalScopesSnapshot,
+  createServeFastPathGlobalScopesSnapshotReader,
   type ServeFastPathSettings,
 } from './fast-path-settings.js';
 import {
@@ -126,7 +125,6 @@ import type {
   TelemetryRuntimeConfig,
   TelemetrySettings,
 } from '@qwen-code/qwen-code-core';
-import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 // Named subpath: the core barrel pulls shell/glob/chokidar into the serve
 // pre-listen static closure.
 import {
@@ -265,7 +263,7 @@ import type { AcpHttpHandle } from './acp-http/index.js';
 import { resolveAcpHttpEnabled } from './acp-http-enabled.js';
 import {
   createBranchWorktreeRecoveryTracker,
-  runBranchWorktreeRecoveryPass,
+  createBranchWorktreeRecoveryScheduler,
 } from './branch-worktree-recovery-tracker.js';
 import {
   createLazyDaemonStatusProvider,
@@ -2984,19 +2982,6 @@ export async function runQwenServe(
   }
 }
 
-async function createBranchRecoverySessionService(
-  runtime: WorkspaceRuntime,
-  worktreeRoot?: string,
-): Promise<SessionService> {
-  const { SessionService } = await import(
-    '@qwen-code/qwen-code-core/services/sessionService.js'
-  );
-  return new SessionService(runtime.workspaceCwd, {
-    runtimeBaseDir: runtime.sessionRuntimeBaseDir,
-    ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
-  });
-}
-
 async function loadOptionalWorkspaceWorktreeRoot(
   workspaceCwd: string,
   environment: Readonly<NodeJS.ProcessEnv>,
@@ -3832,14 +3817,8 @@ async function runQwenServeImpl(
 
   // Read a lightweight settings summary once at boot for startup-time fields
   // used before the full runtime settings loader is allowed onto the hot path.
-  let startupFastPathGlobalScopes:
-    | ServeFastPathGlobalScopesSnapshot
-    | undefined;
   const getStartupFastPathGlobalScopes =
-    (): ServeFastPathGlobalScopesSnapshot =>
-      (startupFastPathGlobalScopes ??= readServeFastPathGlobalScopesSnapshot({
-        operator: bootOperatorSandboxSettings,
-      }));
+    createServeFastPathGlobalScopesSnapshotReader(bootOperatorSandboxSettings);
   let contextFilenameForInit: string | undefined;
   let permissionPolicy: PermissionPolicy | undefined;
   let permissionConsensusQuorum: number | undefined;
@@ -4554,6 +4533,10 @@ async function runQwenServeImpl(
       });
     },
   });
+  const scheduleBranchWorktreeRecovery = createBranchWorktreeRecoveryScheduler(
+    branchWorktreeRecoveryTracker,
+    (message, fields) => daemonLog.warn(message, fields),
+  );
   let markRuntimeReady!: () => void;
   let markRuntimeFailed!: (err: Error) => void;
   let runtimeStartupSettled = false;
@@ -6576,20 +6559,12 @@ async function runQwenServeImpl(
       },
     ];
     if (trustedWorkspace && opts.profile !== 'hosted-harness') {
-      const primaryRuntime = workspaceRuntimes[0]!;
-      primaryRuntime.waitForBranchWorktreeRecovery =
-        branchWorktreeRecoveryTracker.schedule({
-          workspaceCwd: boundWorkspace,
-          generationGuard: primaryGenerationGuard,
-          run: (assertOpen) =>
-            runBranchWorktreeRecoveryPass({
-              runtime: primaryRuntime,
-              bridge,
-              assertOpen,
-              createSessionService: createBranchRecoverySessionService,
-              warn: (message, fields) => daemonLog.warn(message, fields),
-            }),
-        });
+      scheduleBranchWorktreeRecovery(
+        boundWorkspace,
+        workspaceRuntimes[0]!,
+        bridge,
+        primaryGenerationGuard,
+      );
     }
 
     const createRuntimeEnvMetadata = (
@@ -8110,19 +8085,12 @@ async function runQwenServeImpl(
         wsRuntime.trusted &&
         opts.profile !== 'hosted-harness'
       ) {
-        wsRuntime.waitForBranchWorktreeRecovery =
-          branchWorktreeRecoveryTracker.schedule({
-            workspaceCwd: cwd,
-            generationGuard,
-            run: (assertOpen) =>
-              runBranchWorktreeRecoveryPass({
-                runtime: wsRuntime,
-                bridge: wsBridge,
-                assertOpen,
-                createSessionService: createBranchRecoverySessionService,
-                warn: (message, fields) => daemonLog.warn(message, fields),
-              }),
-          });
+        scheduleBranchWorktreeRecovery(
+          cwd,
+          wsRuntime,
+          wsBridge,
+          generationGuard,
+        );
         if (runtimeStartupSettled) {
           branchWorktreeRecoveryTracker.startPending();
         }

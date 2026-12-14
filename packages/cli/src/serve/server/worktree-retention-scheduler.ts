@@ -427,7 +427,7 @@ export function registerWorkspaceRetention<
   const rawInitialDelayMs = options.initialDelayMs ?? 0;
   const initialDelayMs =
     Number.isFinite(rawInitialDelayMs) && rawInitialDelayMs > 0
-      ? rawInitialDelayMs
+      ? Math.min(rawInitialDelayMs, 2_147_483_647)
       : 0;
   let scheduler = schedulersByRegistry.get(registry) as
     | SharedRetentionScheduler<TScope, TBackoff>

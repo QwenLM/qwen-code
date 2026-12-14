@@ -123,6 +123,54 @@ describe('createSharedSessionReaper', () => {
     reaper.dispose();
   });
 
+  it.each([
+    {
+      name: 'same frequency',
+      initialIntervalMs: 100,
+      lateIntervalMs: 100,
+      lateActivationMs: 50,
+    },
+    {
+      name: 'rescaled shorter interval',
+      initialIntervalMs: 1000,
+      lateIntervalMs: 100,
+      lateActivationMs: 950,
+    },
+  ])(
+    'gives a late participant a full first interval: $name',
+    async ({ initialIntervalMs, lateIntervalMs, lateActivationMs }) => {
+      vi.useFakeTimers();
+      const reaper = createSharedSessionReaper({ writeLine: () => {} });
+      const initialReap = vi.fn();
+      const lateReap = vi.fn();
+      const initial: SessionReaperParticipant = {
+        intervalMs: initialIntervalMs,
+        idleTimeoutMs: 30_000,
+        hasSessions: () => true,
+        reap: initialReap,
+      };
+      const late: SessionReaperParticipant = {
+        intervalMs: lateIntervalMs,
+        idleTimeoutMs: 30_000,
+        hasSessions: () => true,
+        reap: lateReap,
+      };
+      reaper.register(initial);
+      reaper.register(late);
+      reaper.notifyActive(initial);
+
+      await vi.advanceTimersByTimeAsync(lateActivationMs);
+      reaper.notifyActive(late);
+      await vi.advanceTimersByTimeAsync(50);
+      expect(initialReap).toHaveBeenCalledTimes(1);
+      expect(lateReap).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(lateIntervalMs);
+      expect(lateReap).toHaveBeenCalledTimes(1);
+      reaper.dispose();
+    },
+  );
+
   it('preserves elapsed time when an active bridge is notified again', async () => {
     vi.useFakeTimers();
     const reaper = createSharedSessionReaper({ writeLine: () => {} });

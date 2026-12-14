@@ -192,6 +192,44 @@ export function createBranchWorktreeRecoveryTracker(options?: {
   };
 }
 
+async function createBranchRecoverySessionService(
+  runtime: WorkspaceRuntime,
+  worktreeRoot?: string,
+): Promise<SessionService> {
+  const { SessionService } = await import(
+    '@qwen-code/qwen-code-core/services/sessionService.js'
+  );
+  return new SessionService(runtime.workspaceCwd, {
+    runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+    ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
+  });
+}
+
+export function createBranchWorktreeRecoveryScheduler(
+  tracker: BranchWorktreeRecoveryTracker,
+  warn: (message: string, fields?: Record<string, unknown>) => void,
+): (
+  workspaceCwd: string,
+  runtime: WorkspaceRuntime,
+  bridge: AcpSessionBridge,
+  generationGuard: WorkspaceGenerationGuard,
+) => void {
+  return (workspaceCwd, runtime, bridge, generationGuard) => {
+    runtime.waitForBranchWorktreeRecovery = tracker.schedule({
+      workspaceCwd,
+      generationGuard,
+      run: (assertOpen) =>
+        runBranchWorktreeRecoveryPass({
+          runtime,
+          bridge,
+          assertOpen,
+          createSessionService: createBranchRecoverySessionService,
+          warn,
+        }),
+    });
+  };
+}
+
 function bridgeHasLiveSessionWithin(
   bridge: AcpSessionBridge,
   workspaceCwd: string,

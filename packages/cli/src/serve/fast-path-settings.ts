@@ -888,6 +888,14 @@ export function readServeFastPathGlobalScopesSnapshot(
   };
 }
 
+export function createServeFastPathGlobalScopesSnapshotReader(
+  operator: ServeFastPathGlobalScopesOptions['operator'],
+): () => ServeFastPathGlobalScopesSnapshot {
+  let snapshot: ServeFastPathGlobalScopesSnapshot | undefined;
+  return () =>
+    (snapshot ??= readServeFastPathGlobalScopesSnapshot({ operator }));
+}
+
 export interface ServeFastPathLoadOptions {
   /**
    * Reports a workspace settings document that exists but cannot be read.

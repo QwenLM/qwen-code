@@ -84,16 +84,12 @@ export function createSharedSessionReaper(
       return;
     }
     const now = Date.now();
-    const intervalAtTick = currentIntervalMs;
     for (const [participant, state] of Array.from(active.entries())) {
       if (!participants.has(participant) || !participant.hasSessions()) {
         active.delete(participant);
         continue;
       }
-      if (
-        participant.intervalMs !== intervalAtTick &&
-        now - state.lastTickAt < participant.intervalMs
-      ) {
+      if (now - state.lastTickAt < participant.intervalMs) {
         continue;
       }
       state.lastTickAt = now;
