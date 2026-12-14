@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { arPlural, plural, ruPlural } from '../../utils/plural';
+import { arPlural, plural, ruPlural } from '../../utils/plural.js';
 
 type MessageEntry =
   | string
