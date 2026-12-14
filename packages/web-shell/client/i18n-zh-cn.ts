@@ -865,6 +865,7 @@ export const ZH: Messages = {
   'toolName.omni_transcribe_audio': '转写音频',
   'toolName.omni_recall_media_memory': '召回媒体记忆',
   'toolName.display_image': '显示图片',
+  'toolName.prune_tool_result': '精简工具结果',
   // web-shell-only wire aliases (see TOOL_DISPLAY_NAMES in toolFormatting.ts)
   'toolName.bash': '运行命令',
   'toolName.shell': 'Shell 命令',

@@ -214,7 +214,9 @@ public final class DefaultManagedExtensionPermissionPolicy implements ManagedExt
             Map.entry("request_shutdown", "request_shutdown"),
             Map.entry("RequestShutdown", "request_shutdown"),
             Map.entry("display_image", "display_image"),
-            Map.entry("DisplayImage", "display_image"));
+            Map.entry("DisplayImage", "display_image"),
+            Map.entry("prune_tool_result", "prune_tool_result"),
+            Map.entry("PruneToolResult", "prune_tool_result"));
 
     private static final Set<String> SHELL_CANONICAL_TOOLS = Set.of("run_shell_command", "monitor");
     private static final Set<String> READ_TOOLS = Set.of(
