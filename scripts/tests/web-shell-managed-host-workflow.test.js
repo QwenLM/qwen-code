@@ -181,6 +181,9 @@ describe('managed host build lane', () => {
     expect(stepNamed('Build acp-bridge for the SDK reference build').run).toBe(
       'corepack pnpm --filter @qwen-code/acp-bridge build',
     );
+    expect(
+      stepNamed('Build sdk-protocol for the SDK reference build').run,
+    ).toBe('corepack pnpm --filter @qwen-code/sdk-protocol build');
     expect(stepNamed('Build the SDK for the managed host entry').run).toBe(
       'corepack pnpm --filter @qwen-code/sdk build',
     );
@@ -190,6 +193,7 @@ describe('managed host build lane', () => {
     expect(buildOrder).toEqual([
       'Build core for the managed host entry',
       'Build acp-bridge for the SDK reference build',
+      'Build sdk-protocol for the SDK reference build',
       'Build the SDK for the managed host entry',
       'Build the managed host entry',
     ]);
