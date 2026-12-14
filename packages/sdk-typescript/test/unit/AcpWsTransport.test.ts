@@ -781,6 +781,136 @@ describe('AcpWsTransport', () => {
         vi.useRealTimers();
       }
     });
+
+    it('ignores a delayed close event from a failed socket after a retry creates a successor socket', async () => {
+      const originalWebSocket = globalThis.WebSocket;
+      const instances: InterleavingFakeWebSocket[] = [];
+      let staleOnClose:
+        | ((event: { code: number; reason: string }) => void)
+        | null = null;
+
+      class InterleavingFakeWebSocket {
+        static readonly OPEN = 1;
+        readyState = 1;
+        onopen: (() => void) | null = null;
+        onmessage: ((event: { data: string }) => void) | null = null;
+        onclose: ((event: { code: number; reason: string }) => void) | null =
+          null;
+        onerror: (() => void) | null = null;
+        readonly index: number;
+
+        constructor() {
+          this.index = instances.length;
+          instances.push(this);
+          if (this.index === 0) {
+            // Delay capturing the first socket's onclose until connect() attaches it.
+            queueMicrotask(() => {
+              staleOnClose = this.onclose;
+              this.onopen?.();
+            });
+          }
+        }
+
+        send(payload: string) {
+          const frame = JSON.parse(payload) as { id?: number; method?: string };
+          if (frame.method === 'initialize' && typeof frame.id === 'number') {
+            queueMicrotask(() => {
+              if (this.index === 0) {
+                this.onmessage?.({
+                  data: JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: frame.id,
+                    error: { code: -32602, message: 'stale ticket' },
+                  }),
+                });
+              } else {
+                this.onmessage?.({
+                  data: JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: frame.id,
+                    result: { protocolVersion: 1 },
+                  }),
+                });
+              }
+            });
+          } else if (
+            frame.method === 'session/list' &&
+            typeof frame.id === 'number'
+          ) {
+            queueMicrotask(() => {
+              this.onmessage?.({
+                data: JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: frame.id,
+                  result: { sessions: [] },
+                }),
+              });
+            });
+          }
+        }
+
+        close() {
+          this.readyState = 3;
+        }
+      }
+
+      Object.defineProperty(globalThis, 'WebSocket', {
+        configurable: true,
+        value: InterleavingFakeWebSocket,
+      });
+
+      const transport = new AcpWsTransport('ws://managed/acp');
+      try {
+        await expect(
+          transport.fetch('http://managed/workspace/ws-1/sessions', {
+            method: 'GET',
+          }),
+        ).rejects.toThrow(/WebSocket initialize failed: stale ticket/);
+        expect(instances).toHaveLength(1);
+        expect(staleOnClose).not.toBeNull();
+
+        // Retry immediately before the dying socket's close event arrives.
+        const retryPromise = transport.fetch(
+          'http://managed/workspace/ws-1/sessions',
+          {
+            method: 'GET',
+          },
+        );
+        expect(instances).toHaveLength(2);
+        const successor = instances[1]!;
+
+        // Deliver ws1's stale close while ws2 is connecting; it must not clobber ws2.
+        staleOnClose!({ code: 1000, reason: 'Initialize failed' });
+
+        // Now ws2 opens and finishes initialize + serves the retried request.
+        successor.onopen?.();
+        const res = await retryPromise;
+        expect(res.status).toBe(200);
+        expect(transport.connected).toBe(true);
+        expect(
+          transport.sendMcpFrame({
+            type: 'mcp_register',
+            server: 'local-files',
+          }),
+        ).toBe(true);
+
+        // Subsequent requests continue using ws2 without wedging or opening a third socket.
+        const res2 = await transport.fetch(
+          'http://managed/workspace/ws-1/sessions',
+          {
+            method: 'GET',
+          },
+        );
+        expect(res2.status).toBe(200);
+        expect(instances).toHaveLength(2);
+      } finally {
+        transport.dispose();
+        Object.defineProperty(globalThis, 'WebSocket', {
+          configurable: true,
+          value: originalWebSocket,
+        });
+      }
+    });
   });
 
   // ---- dispose() --------------------------------------------------------

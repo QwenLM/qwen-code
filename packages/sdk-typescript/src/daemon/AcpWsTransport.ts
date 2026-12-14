@@ -419,12 +419,17 @@ export class AcpWsTransport implements DaemonTransport {
 
     // Close the WebSocket.
     if (this.ws) {
+      const ws = this.ws;
+      this.ws = null;
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
       try {
-        this.ws.close(1000, 'transport disposed');
+        ws.close(1000, 'transport disposed');
       } catch {
         /* already closed */
       }
-      this.ws = null;
     }
   }
 
@@ -498,26 +503,43 @@ export class AcpWsTransport implements DaemonTransport {
         });
       }
       this.ws = ws;
+      let initId: number | undefined;
+      const detachSocket = (reason: string) => {
+        if (initId !== undefined) {
+          this.pending.delete(initId);
+          initId = undefined;
+        }
+        if (this.ws === ws) {
+          this._connected = false;
+          this.ws = null;
+        }
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        try {
+          ws.close(1000, reason);
+        } catch {
+          /* already closed */
+        }
+      };
 
       // Timeout for the initialize handshake.
       const initTimeout = setTimeout(() => {
-        this._connected = false;
+        if (this.ws !== ws) return;
+        detachSocket('Initialize timeout');
         rejectConnect(
           new DaemonTransportClosedError(
             `WebSocket initialize timed out after ${INIT_TIMEOUT_MS}ms`,
           ),
         );
-        try {
-          ws.close(1000, 'Initialize timeout');
-        } catch {
-          /* already closed */
-        }
       }, INIT_TIMEOUT_MS);
 
       ws.onopen = () => {
+        if (this.ws !== ws) return;
         this._connected = true;
         // Send initialize request.
-        const initId = this.nextId++;
+        initId = this.nextId++;
         const initReq: JsonRpcRequest = {
           jsonrpc: '2.0',
           id: initId,
@@ -529,18 +551,15 @@ export class AcpWsTransport implements DaemonTransport {
         this.pending.set(initId, {
           resolve: (response) => {
             clearTimeout(initTimeout);
+            initId = undefined;
+            if (this.ws !== ws) return;
             if (response.error) {
-              this._connected = false;
+              detachSocket('Initialize failed');
               rejectConnect(
                 new DaemonTransportClosedError(
                   `WebSocket initialize failed: ${response.error.message}`,
                 ),
               );
-              try {
-                ws.close(1000, 'Initialize failed');
-              } catch {
-                /* already closed */
-              }
               return;
             }
             this.initResult = response.result;
@@ -548,6 +567,7 @@ export class AcpWsTransport implements DaemonTransport {
           },
           reject: (err) => {
             clearTimeout(initTimeout);
+            initId = undefined;
             rejectConnect(err);
           },
         });
@@ -555,6 +575,7 @@ export class AcpWsTransport implements DaemonTransport {
       };
 
       ws.onmessage = (event) => {
+        if (this.ws !== ws) return;
         let msg: Record<string, unknown>;
         try {
           msg = JSON.parse(
@@ -637,11 +658,13 @@ export class AcpWsTransport implements DaemonTransport {
       };
 
       ws.onerror = () => {
+        if (this.ws !== ws) return;
         // Node WebSocket may only fire 'error' without 'close' on
         // connection refused / unreachable. Reject the connect
         // promise so the caller doesn't hang forever.
         if (!this._connected) {
           clearTimeout(initTimeout);
+          detachSocket('Connection failed');
           rejectConnect(
             new DaemonTransportClosedError('WebSocket connection failed'),
           );
@@ -650,6 +673,7 @@ export class AcpWsTransport implements DaemonTransport {
 
       ws.onclose = (event) => {
         clearTimeout(initTimeout);
+        if (this.ws !== ws) return;
         this._connected = false;
         this.ws = null;
         this.initPromise = undefined;
