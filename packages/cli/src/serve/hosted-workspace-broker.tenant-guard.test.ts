@@ -328,6 +328,74 @@ it('throws the refusal when a late retry wake-up lands past the request budget',
   expect(statusReads).toBe(0);
 });
 
+it('preserves the refusal when the remaining budget cannot cover one contention attempt', async () => {
+  vi.useFakeTimers({ now: 1_790_000_000_000 });
+  let starts = 0;
+  let statusReads = 0;
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof fetch>(async (input) => {
+      if (String(input).endsWith(':start')) {
+        starts++;
+        if (starts === 1) {
+          // The tenant guard answers with only ~300ms of the request budget
+          // left -- less than the guard's own bounded acquire window, so a
+          // second request could only be a timeout, not a settled answer.
+          vi.advanceTimersByTime(29_700);
+          return Response.json(
+            {
+              error: 'Tenant guard is contended; retry.',
+              code: 'tenant_guard_contended',
+              retryable: true,
+            },
+            { status: 503 },
+          );
+        }
+        // A request admitted here would abort on its remaining budget before
+        // the broker could answer it.
+        vi.advanceTimersByTime(1_000);
+        throw new DOMException(
+          'The operation was aborted due to timeout',
+          'TimeoutError',
+        );
+      }
+      statusReads++;
+      return Response.json({
+        ...identity,
+        executionCallId: 'execution',
+        status: { state: 'prepared' },
+      });
+    }),
+  );
+
+  const broker = new HostedWorkspaceBroker(
+    { baseUrl: 'http://127.0.0.1:8080', token: 'broker-token' },
+    key,
+    'turn',
+  );
+  const settled = broker
+    .executeV3(
+      'execution',
+      '{"toolName":"run_shell_command","input":{}}',
+      'publication',
+      'token',
+      new AbortController().signal,
+    )
+    .catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(1_000);
+  const error = await settled;
+
+  // The refusal is a settled answer, so it must survive: re-requesting turns
+  // it into an unrelated timeout and an uncertain start.
+  expect(error).toBeInstanceOf(HostedWorkspaceBrokerRejection);
+  expect(error).toMatchObject({
+    status: 503,
+    code: 'tenant_guard_contended',
+  });
+  expect(starts).toBe(1);
+  expect(statusReads).toBe(0);
+});
+
 it('reports a timed-out retry as a timeout rather than the earlier refusal', async () => {
   vi.useFakeTimers({ now: 1_790_000_000_000 });
   let calls = 0;

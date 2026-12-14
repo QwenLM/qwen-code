@@ -77,6 +77,15 @@ export interface HostedWorkspaceBrokerOptions {
 
 const BROKER_REQUEST_TIMEOUT_MS = 30_000;
 const CONTENTION_RETRY_DELAY_MS = 250;
+/**
+ * A retry is only worth issuing if the remaining budget covers a whole
+ * contention attempt. The broker's own guard answers inside
+ * `JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS = 5`, so a request admitted
+ * with less than that left aborts on its own timeout before the broker can
+ * return the contended 503 — turning a settled refusal into an unrelated
+ * `TimeoutError` and an uncertain start.
+ */
+const CONTENTION_ATTEMPT_MARGIN_MS = 5_000;
 
 function waitContentionRetry(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.resolve();
@@ -1505,13 +1514,17 @@ export class HostedWorkspaceBroker {
         if (
           contended &&
           !retrySignal?.aborted &&
-          deadline - Date.now() > CONTENTION_RETRY_DELAY_MS
+          deadline - Date.now() > CONTENTION_ATTEMPT_MARGIN_MS
         ) {
           await waitContentionRetry(CONTENTION_RETRY_DELAY_MS, retrySignal);
-          // A late retry timer can wake the loop past the deadline, where the
-          // next request would be granted a 1 ms budget and turn a confirmed
-          // refusal into an uncertain start.
-          if (!retrySignal?.aborted && Date.now() < deadline) {
+          // A late retry timer can also leave too little budget for the next
+          // attempt to be answered inside the broker's guard window, where it
+          // would abort on its own timeout and turn a confirmed refusal into
+          // an uncertain start.
+          if (
+            !retrySignal?.aborted &&
+            deadline - Date.now() > CONTENTION_ATTEMPT_MARGIN_MS
+          ) {
             continue;
           }
         }
