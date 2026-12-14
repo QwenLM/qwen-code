@@ -107,12 +107,20 @@ function makeGitRunner(cwd, env) {
     }).trim();
 }
 
+// `refs/remotes/<remote>/main` names the remote to refresh; a base that fell
+// back to the local `refs/heads/main` is refreshed from origin.
+function staleBaseHint(rev) {
+  const parts = rev.split('/');
+  const remote = parts[1] === 'remotes' ? parts[2] : 'origin';
+  return `git fetch ${remote} main`;
+}
+
 export function resolveBaseRef(runGit) {
   for (const rev of BASE_REF_CANDIDATES) {
     try {
       // Returns the resolved commit, not a short name: the guards resolve the
       // base again themselves, where a same-named tag shadows the branch.
-      return runGit('rev-parse', '--verify', '--quiet', rev);
+      return { sha: runGit('rev-parse', '--verify', '--quiet', rev), rev };
     } catch {
       // Try next fallback candidate
     }
@@ -183,10 +191,12 @@ export async function main({
     return 0;
   }
 
-  const baseRef = resolveBaseRef(git);
-  if (!baseRef) {
+  const base = resolveBaseRef(git);
+  if (!base?.sha) {
     return 0;
   }
+  const baseRef = base.sha;
+  const baseName = base.rev.replace('^{commit}', '');
 
   const availableGuards = GUARD_SCRIPTS.map((relPath) =>
     join(repoRoot, relPath),
@@ -204,6 +214,14 @@ export async function main({
       mergeBase = git('merge-base', baseRef, headSha);
       resolvedHead = git('rev-parse', `${headSha}^{commit}`);
     } catch {
+      // Both tips resolved but their common history did not (a shallow
+      // checkout, or a locally missing object), so the guards cannot measure
+      // this push. Fail closed like the offline guard does rather than waving
+      // an unmeasured push through.
+      failed = true;
+      writeErr(
+        `could not compare ${headSha} against ${baseName}: no shared history available locally\n`,
+      );
       continue;
     }
     if (!mergeBase || mergeBase === resolvedHead) {
@@ -235,6 +253,9 @@ export async function main({
   }
 
   if (failed) {
+    writeErr(
+      `(compared against ${baseName}; file not in your diff? that base is stale: ${staleBaseHint(base.rev)})\n`,
+    );
     process.exitCode = 1;
     return 1;
   }

@@ -144,28 +144,28 @@ describe('pre-push helper unit tests', () => {
     ).toEqual(['c'.repeat(40), 'e'.repeat(40)]);
   });
 
-  it('resolves the base to a commit SHA and returns null when no candidate exists', () => {
+  it('resolves the base to a commit SHA and reports which candidate won', () => {
     expect(
       resolveBaseRef((...args) => {
         if (args.includes('refs/remotes/upstream/main^{commit}')) return 'up';
         if (args.includes('refs/remotes/origin/main^{commit}')) return 'org';
         throw new Error('missing');
       }),
-    ).toBe('up');
+    ).toEqual({ sha: 'up', rev: 'refs/remotes/upstream/main^{commit}' });
 
     expect(
       resolveBaseRef((...args) => {
         if (args.includes('refs/remotes/origin/main^{commit}')) return 'abc';
         throw new Error('missing');
       }),
-    ).toBe('abc');
+    ).toEqual({ sha: 'abc', rev: 'refs/remotes/origin/main^{commit}' });
 
     expect(
       resolveBaseRef((...args) => {
         if (args.includes('refs/heads/main^{commit}')) return 'def';
         throw new Error('missing');
       }),
-    ).toBe('def');
+    ).toEqual({ sha: 'def', rev: 'refs/heads/main^{commit}' });
 
     expect(
       resolveBaseRef(() => {
@@ -187,7 +187,10 @@ describe('pre-push helper unit tests', () => {
       const branchTip = git('rev-parse', 'HEAD');
       git('tag', 'main', tagged);
       expect(branchTip).not.toBe(tagged);
-      expect(resolveBaseRef((...args) => git(...args))).toBe(branchTip);
+      expect(resolveBaseRef((...args) => git(...args))).toEqual({
+        sha: branchTip,
+        rev: 'refs/heads/main^{commit}',
+      });
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -295,6 +298,10 @@ describe('pre-push end-to-end file-size guard', () => {
       expect(failBoth.stdout).toContain(
         '::error file=packages/cli/src/huge-suite.test.ts',
       );
+      // The failure names the base that was actually selected, and the remedy
+      // that refreshes it.
+      expect(failBoth.stderr).toContain('refs/remotes/origin/main');
+      expect(failBoth.stderr).toContain('git fetch origin main');
 
       // 4. Bypass via SKIP_PRE_PUSH_FILE_SIZE_CHECK=1 -> exits 0
       const bypassRes = runPrePush(
@@ -331,7 +338,9 @@ describe('pre-push end-to-end file-size guard', () => {
       );
       expect(hookContent).toContain('git push --no-verify');
       expect(hookContent).toContain('SKIP_PRE_PUSH_FILE_SIZE_CHECK');
-      expect(hookContent).toContain('git fetch origin main');
+      // The wrapper cannot know which base candidate won, so it must not
+      // hard-code a remote the helper did not select.
+      expect(hookContent).not.toContain('git fetch');
 
       if (process.platform !== 'win32') {
         const mode = statSync(resolve(REPO_ROOT, '.husky/pre-push')).mode;
@@ -421,6 +430,55 @@ describe('pre-push end-to-end file-size guard', () => {
       );
       expect(res.status, res.stdout + res.stderr).toBe(0);
       expect(res.stdout).toBe('');
+
+      // A real violation from this branch must name the upstream base it was
+      // compared against, not the fork's origin/main.
+      writeFileSync(
+        join(tmp, 'packages/cli/src/huge-suite.test.ts'),
+        makeLines(2700, 'export const t'),
+      );
+      git('commit', '-aqm', 'grow oversized test on the feature branch');
+      const badRes = spawnSync(
+        process.execPath,
+        [join(tmp, 'scripts/pre-push.mjs')],
+        {
+          cwd: tmp,
+          encoding: 'utf8',
+          input: `refs/heads/feat/fork ${git('rev-parse', 'HEAD')} refs/heads/feat/fork ${ZERO_SHA}\n`,
+        },
+      );
+      expect(badRes.status, badRes.stdout + badRes.stderr).toBe(1);
+      expect(badRes.stderr).toContain('refs/remotes/upstream/main');
+      expect(badRes.stderr).toContain('git fetch upstream main');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed when the base and the pushed head share no history', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'pre-push-no-merge-base-'));
+    try {
+      const { git } = setupFixtureRepo(tmp);
+      const headSha = git('rev-parse', 'HEAD');
+
+      // A second root commit as the base: both tips resolve, but their common
+      // ancestor does not exist locally, as in a shallow checkout.
+      git('checkout', '-q', '--orphan', 'unrelated');
+      git('commit', '-qm', 'unrelated root');
+      git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'HEAD'));
+
+      const res = spawnSync(
+        process.execPath,
+        [join(tmp, 'scripts/pre-push.mjs')],
+        {
+          cwd: tmp,
+          encoding: 'utf8',
+          input: `refs/heads/feat/x ${headSha} refs/heads/feat/x ${ZERO_SHA}\n`,
+        },
+      );
+      expect(res.status, res.stdout + res.stderr).toBe(1);
+      expect(res.stderr).toContain('could not compare');
+      expect(res.stderr).toContain('refs/remotes/origin/main');
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
