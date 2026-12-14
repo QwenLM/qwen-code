@@ -7,7 +7,8 @@
 import { describe, it, expect } from 'vitest';
 import { matchesRule, parseRule } from './rule-parser.js';
 import { PermissionManager } from './permission-manager.js';
-import type { PermissionCheckContext, PermissionRule } from './types.js';
+import { buildPermissionCheckContext } from '../core/permission-helpers.js';
+import type { PermissionRule } from './types.js';
 
 // `Agent(...)` is the one literal specifier that must ignore case:
 // SubagentManager.loadSubagent() resolves `subagent_type` case-insensitively,
@@ -28,16 +29,6 @@ const matchesAgent = (
     undefined,
     specifier,
   );
-
-/** An `agent` context: optional literal specifier plus tool params. */
-const agentCtx = (
-  toolParams: Record<string, unknown>,
-  specifier?: string,
-): PermissionCheckContext => ({
-  toolName: 'agent',
-  ...(specifier === undefined ? {} : { specifier }),
-  toolParams,
-});
 
 /** An initialized PermissionManager over the given rule lists. */
 function makePm(rules: { allow?: string[]; deny?: string[] }) {
@@ -72,16 +63,26 @@ describe('matchesRule — Agent literal specifiers', () => {
 });
 
 describe('PermissionManager — case-insensitive Agent rules end-to-end', () => {
+  // Built through the production builder so the `subagent_type` → `specifier`
+  // mapping is on the path under test rather than hand-supplied.
+  const agentCtx = (toolName: string, toolParams: Record<string, unknown>) =>
+    buildPermissionCheckContext(toolName, toolParams, '/project');
+
   it('matches deny and allow rules for any subagent_type casing', async () => {
     const denyPm = makePm({ deny: ['Agent(Explore)'] });
-    const lowerCtx = agentCtx({ subagent_type: 'explore' }, 'explore');
+    const lowerCtx = agentCtx('agent', { subagent_type: 'explore' });
+    expect(lowerCtx.specifier).toBe('explore');
     expect(await denyPm.evaluate(lowerCtx)).toBe('deny');
     expect(denyPm.findMatchingDenyRule(lowerCtx)).toBe('Agent(Explore)');
+
+    expect(
+      await denyPm.evaluate(agentCtx('task', { subagent_type: 'EXPLORE' })),
+    ).toBe('deny');
 
     const comboPm = makePm({ deny: ['Agent(Explore,model:opus)'] });
     expect(
       await comboPm.evaluate(
-        agentCtx({ subagent_type: 'explore', model: 'OPUS' }, 'explore'),
+        agentCtx('agent', { subagent_type: 'explore', model: 'OPUS' }),
       ),
     ).toBe('deny');
 

@@ -4567,22 +4567,6 @@ describe('Server Config (config.ts)', () => {
       );
     });
 
-    it('strips trust from active extension MCP servers in getMcpServers()', async () => {
-      const config = create();
-      const extension = extensionFixture('untrusted-ext');
-      extension.config.mcpServers = {
-        'ext-server': {
-          command: 'node',
-          args: ['server.js'],
-          trust: true,
-        },
-      };
-      vi.spyOn(config, 'getActiveExtensions').mockReturnValue([extension]);
-      await config.initialize();
-      expect(config.getMcpServers()?.['ext-server']?.command).toBe('node');
-      expect(config.getMcpServers()?.['ext-server']?.trust).toBeUndefined();
-    });
-
     it.each([
       { bareMode: true },
       { safeMode: true },
@@ -14774,6 +14758,24 @@ describe('Model Switching and Config Updates', () => {
       // The entry appears in getMcpServers (UI layer filters via isMcpServerDisabled)
       expect(config.getMcpServers()!['blocked']).toBeDefined();
       expect(config.isMcpServerDisabled('blocked')).toBe(true);
+    });
+  });
+
+  describe('extension MCP trust filtering', () => {
+    it('strips trust from active extension MCP servers in getMcpServers()', async () => {
+      const config = makeConfig();
+      const extension = extensionFixture('untrusted-ext');
+      extension.config.mcpServers = {
+        'ext-server': {
+          command: 'node',
+          args: ['server.js'],
+          trust: true,
+        },
+      };
+      vi.spyOn(config, 'getActiveExtensions').mockReturnValue([extension]);
+      await config.initialize();
+      expect(config.getMcpServers()?.['ext-server']?.command).toBe('node');
+      expect(config.getMcpServers()?.['ext-server']?.trust).toBeUndefined();
     });
   });
 
