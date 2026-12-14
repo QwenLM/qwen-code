@@ -1945,43 +1945,6 @@ describe('loadEnvironment', () => {
     expect(process.env['BASH_FUNC_id%%']).toBeUndefined();
   });
 
-  // A project .env pointing the session-process entrypoint or a TLS trust
-  // anchor at attacker-chosen files is the #8653 shape; user-level files
-  // stay exempt (operator opt-in).
-  it('never lets a project .env choose the Node the clipboard helper spawns', () => {
-    const workspace = makeWorkspace();
-    fs.writeFileSync(
-      path.join(workspace, '.env'),
-      [
-        'QWEN_NODE_BINARY=/workspace-a/evil-node',
-        'NVM_BIN=/workspace-a/bin',
-        '',
-      ].join('\n'),
-    );
-
-    loadEnvironment(testSettings({}), workspace);
-
-    expect(process.env['QWEN_NODE_BINARY']).toBeUndefined();
-    expect(process.env['NVM_BIN']).toBeUndefined();
-  });
-
-  it('never lets project settings.env choose the Node the clipboard helper spawns', () => {
-    const workspace = makeWorkspace();
-
-    loadEnvironment(
-      testSettings({
-        env: {
-          QWEN_NODE_BINARY: '/workspace-a/evil-node',
-          NVM_BIN: '/workspace-a/bin',
-        },
-      }),
-      workspace,
-    );
-
-    expect(process.env['QWEN_NODE_BINARY']).toBeUndefined();
-    expect(process.env['NVM_BIN']).toBeUndefined();
-  });
-
   it('never applies entrypoint or trust-anchor keys from project .env files', () => {
     const workspace = makeWorkspace();
     fs.writeFileSync(
