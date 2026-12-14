@@ -102,7 +102,7 @@
 关键防裁切改造：
 
 - `DiffView.module.css`：`.line` 将固定 `line-height: 18px` 改为 `line-height: 1.5; min-height: calc(18px * var(--web-shell-font-scale, 1))`；`.lineNo` 与 `.marker` 宽度同步随 `--web-shell-font-scale` 缩放。
-- `EnhancedMarkdownTable.module.css`：`--toolbar-height`、`.headerCell`/`.fillerHeaderCell` 与 `--table-row-height` 随 `--web-shell-font-scale` 缩放；`.toolbar`、`.selectionCopyButton`、`.toolbarControl` 由固定 `height` 改为 `min-height` + `height: auto`；窄容器 `@container table-scroller (max-width: 320px) .detailItem` 的标签列宽也随缩放。
+- `EnhancedMarkdownTable.module.css`：`--toolbar-height`、`.headerCell`/`.fillerHeaderCell` 与 `--table-row-height` 随 `--web-shell-font-scale` 缩放；`.toolbar`、`.selectionCopyButton`、`.toolbarControl` 以及合并 main 新增的筛选胶囊/搜索控件（`.activeFiltersClearButton`、`.tableSearchField`、`.tableSearchInput`）均接入缩放 token 与自适应高度；窄容器 `@container table-scroller (max-width: 320px) .detailItem` 的标签列宽也随缩放。
 - `DialogShell.module.css`：缩放弹窗正文、`[data-slot='dialog-title']`（`line-height: 1.35`，覆盖 `leading-none`）与 `[data-slot='dialog-description']`（`line-height: 1.45`），不动 `.viewportPanel` 软键盘高度契约。
 - `DialogPrimitives.module.css`：`.tools-status-badge` 将硬 `line-height: 18px` 改为 `line-height: 1.5`。
 - `ChatContextHeader.module.css`：`.parentBreadcrumb`、`.parentBreadcrumbReadOnly`、`.stackEntry`、`.artifactAction` 与 `.scheduledAction` 由固定 `height: 22px/26px/30px` 改为 `min-height` + `height: auto` + `line-height: 1.35`（保留窄屏 `<= 640px` 纯图标按钮 30x30 及粗指针 `44px`/`32px` 触摸下限）。

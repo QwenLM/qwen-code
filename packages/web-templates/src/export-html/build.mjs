@@ -315,7 +315,17 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,144,143 and the merged build FAILED with exit 1 ("expected <= 2144143");
 // re-tracking to the measurement clears it. Both sides' ledger rows are kept.
 // FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_145_223;
+// Merging main 24aab3c1e4 (#20575 and the web-shell/table-controls drift since
+// d6c3fd66f0) plus this contrast/typography slice measures 2,147,506 injected
+// JS bytes on Node 22.23.4 x64 (component CSS 1,954,642, separate; +15,699 CSS
+// over the d6c3fd row above from the slice's scaled-typography CSS and main's
+// merged table controls). The +2,283 JS over that row is main's drift: this
+// slice changes no production JS/TS and the stylesheet is lifted out before
+// the JS budget check, so its CSS contributes zero renderer-JS bytes.
+// Third-party inputs are unchanged (first-party 2,133,695, lucide-react
+// 1,574,512, katex 601,340, react-dom 545,403) and FORBIDDEN_DOCUMENT_INPUTS
+// passes. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_147_506;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
