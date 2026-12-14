@@ -3468,18 +3468,17 @@ export const AppContainer = (props: AppContainerProps) => {
       // submissions leave it armed, and a refused ?btw takes it when queued.
       const takeWorktreeNotice = (text: string) => {
         const notice = pendingWorktreeNoticeRef.current;
+        if (!notice || shellModeActive || isSlashCommand(userPromptText)) {
+          return text;
+        }
         pendingWorktreeNoticeRef.current = null;
-        return notice
-          ? `<system-reminder>\n${notice}\n</system-reminder>\n\n${text}`
-          : text;
+        return `<system-reminder>\n${notice}\n</system-reminder>\n\n${text}`;
       };
       const asideBtw =
         streamingState === StreamingState.Responding &&
         !options?.deferUntilIdle &&
         isBtwCommand(userPromptText);
-      if (!shellModeActive && !isSlashCommand(userPromptText) && !asideBtw) {
-        submittedValue = takeWorktreeNotice(submittedValue);
-      }
+      if (!asideBtw) submittedValue = takeWorktreeNotice(submittedValue);
       // The Workflow tool description states the size guideline it was built
       // with. When the user changes the setting mid-session, say so on the next
       // prompt the model reads, and move the runtime thresholds with it.
