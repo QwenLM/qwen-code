@@ -1433,8 +1433,8 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  width: calc(100% - 24px);
-  margin: 0 auto -1px;
+  width: calc(100% - 32px);
+  margin: 0 auto -8px;
   padding-block: 10px 11px;
   padding-inline: 11px 6px;
   border: 1px solid var(--border);
