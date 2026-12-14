@@ -35,3 +35,7 @@ export * from './generation-stream.js';
 
 export { summarizeReplay } from './replay-summary.js';
 export { SESSION_TITLE_SUGGESTION_TIMEOUT_MS } from './session-title-suggestion.js';
+export {
+  mergeSessionPrsFromSidecar,
+  type MergeSessionPrsFromSidecarOptions,
+} from './session-pr-merge.js';

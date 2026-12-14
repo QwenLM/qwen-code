@@ -2769,6 +2769,16 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    */
   setSessionPrs?(sessionId: string, prs: SessionPrInfo[]): void;
 
+  /**
+   * Reconcile the in-memory PR bindings of a live session with a freshly read
+   * sidecar list on read paths (`GET /session/:id/status`), adopting fresher
+   * activity snapshots, terminal states, and explicit empty tombstones without
+   * regressing newer in-memory snapshots or clobbering unpersisted metadata
+   * writes. No-op when the session is not live. Optional so lightweight fakes
+   * may omit it.
+   */
+  reconcileSessionPrs?(sessionId: string, prs: SessionPrInfo[]): void;
+
   getSessionSources(
     sessionId: string,
     context?: BridgeClientRequestContext,

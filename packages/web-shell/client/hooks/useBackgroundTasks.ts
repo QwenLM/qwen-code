@@ -50,6 +50,12 @@ export function useBackgroundTasks(
    * channel instead of opening an independent session-status request path.
    */
   scheduledTaskActivityKey = '',
+  /**
+   * Daemon-reported signal that this session has running background tasks,
+   * allowing cold starts of large transcripts (whose tail window omits the
+   * launching tool call) to fetch and poll `/session/:id/tasks` immediately.
+   */
+  hasRunningBackgroundTasks = false,
 ): DaemonSessionTaskWithWorkflowStatus[] {
   const available = useDaemonAvailability() === 'available';
   const availability = useDaemonAvailabilityController();
@@ -89,7 +95,10 @@ export function useBackgroundTasks(
     if (
       !connected ||
       !sessionId ||
-      (!taskActivityKey && !scheduledTaskActivityKey && refreshTrigger === 0)
+      (!taskActivityKey &&
+        !scheduledTaskActivityKey &&
+        !hasRunningBackgroundTasks &&
+        refreshTrigger === 0)
     ) {
       return;
     }
@@ -97,6 +106,7 @@ export function useBackgroundTasks(
     setPollingActive(true);
   }, [
     connected,
+    hasRunningBackgroundTasks,
     owner,
     refreshTrigger,
     scheduledTaskActivityKey,
@@ -194,6 +204,7 @@ export function useBackgroundTasks(
     availability,
     available,
     connected,
+    hasRunningBackgroundTasks,
     owner,
     pollingActive,
     scheduledTaskActivityKey,
@@ -206,6 +217,8 @@ export function useBackgroundTasks(
 
   const tasksRef = useRef(tasks);
   tasksRef.current = tasks;
+  const hasRunningBackgroundTasksRef = useRef(hasRunningBackgroundTasks);
+  hasRunningBackgroundTasksRef.current = hasRunningBackgroundTasks;
 
   useEffect(() => {
     const onTasksPanelActive = (event: Event) => {
@@ -215,7 +228,11 @@ export function useBackgroundTasks(
       if (detail?.sessionId !== sessionId) return;
       const active = detail?.active === true;
       setTasksPanelActive(active);
-      if (!active && hasActiveTask(tasksRef.current)) {
+      if (
+        !active &&
+        (hasActiveTask(tasksRef.current) ||
+          hasRunningBackgroundTasksRef.current)
+      ) {
         setPollingActive(true);
       }
     };

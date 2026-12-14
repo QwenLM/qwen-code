@@ -458,13 +458,18 @@ export async function scanWorkspaceBindings(
 export async function hydrateSessionPrsForStatus(
   sidecarPath: string,
   sessionId: string,
-  bridge: { seedSessionPrs?: (sessionId: string, prs: SessionPr[]) => void },
+  bridge: {
+    seedSessionPrs?: (sessionId: string, prs: SessionPr[]) => void;
+    reconcileSessionPrs?: (sessionId: string, prs: SessionPr[]) => void;
+  },
   daemonLog?: DaemonLogger,
 ): Promise<boolean> {
   try {
     const sidecar = await readSessionPrsDetailed(sidecarPath);
     if (sidecar.status === 'ok') {
-      if (sidecar.prs.length > 0) {
+      if (bridge.reconcileSessionPrs) {
+        bridge.reconcileSessionPrs(sessionId, sidecar.prs);
+      } else if (sidecar.prs.length > 0) {
         bridge.seedSessionPrs?.(sessionId, sidecar.prs);
       }
       warnDroppedSessionPrSnapshots(

@@ -1,0 +1,158 @@
+# Session status PR freshness and background task visibility
+
+[English](session-status-pr-freshness-and-background-tasks.md) | [简体中文](session-status-pr-freshness-and-background-tasks.zh-CN.md)
+
+## Problem
+
+Three high-impact visibility regressions affect long-running sessions in Web
+Shell and the daemon status endpoint:
+
+1. **Stale PR snapshots on `GET /session/:id/status`**: The status route
+   hydrates PR bindings from `<sessionId>.pr.json` by calling
+   `bridge.seedSessionPrs()`, which is a no-op once the live bridge entry
+   already holds any PR binding. When the daemon's periodic or on-demand PR
+   refresh commits newer `state`, `activity.observedAt`,
+   `commentsObservedAt`, checks, or unresolved review thread counts to disk,
+   `/workspaces/:workspace/sessions` reflects the new sidecar while
+   `GET /session/:id/status` continues returning the stale in-memory binding
+   snapshot (observed drifting by hours).
+2. **Cold-start loss of background tasks on large transcripts**:
+   `useBackgroundTasks` only starts polling `/session/:id/tasks` when the
+   currently loaded transcript messages contain a task tool call
+   (`taskActivityKey`) or when an explicit refresh trigger fires. On large
+   transcripts whose initial load fetches only the tail window, a running
+   background shell, monitor, or subagent whose launch call has scrolled out of
+   the tail window leaves `sessionTasks` empty on cold start even though the
+   daemon reports `hasRunningBackgroundTasks: true`.
+3. **Unreadable and buried tasks in `EnvironmentPanel`**:
+   `EnvironmentPanel` labels shell tasks with the raw `command` string, so
+   multiple background shells prefixed with `export PATH=...` render
+   identically despite carrying a clear `description`. It also renders tasks
+   and subagents in registration order without count badges, compact secondary
+   metrics, or collapsing completed history, burying a single running task
+   beneath completed or failed history.
+
+## Design
+
+### 1. Reconcile PR sidecar snapshots on `GET /session/:id/status`
+
+- Introduce a pure reconciliation helper in
+  `packages/acp-bridge/src/session-pr-merge.ts` (`mergeSessionPrsFromSidecar`)
+  and expose `reconcileSessionPrs(sessionId, prs)` on `AcpSessionBridge`
+  while preserving `seedSessionPrs` for existing callers and pre-mutation
+  hydration.
+- Track an in-memory `hasUnpersistedPrWrite` flag on live bridge session
+  entries: set it when `updateSessionMetadata` mutates `entry.prs` before
+  persistence, and clear it when `setSessionPrs` commits the persisted list.
+- In `hydrateSessionPrsForStatus`, invoke `bridge.reconcileSessionPrs` when
+  available (falling back to `seedSessionPrs` for lightweight mocks that only
+  implement the legacy hook).
+- Merge rules per PR identity (`number` + canonical URL):
+  - **Activity freshness**: Keep the newer `activity.observedAt`; merge
+    `commentsObservedAt`, `latestComment`, `unresolvedReviewThreads`, and
+    `unresolvedReviewThreadsTruncated` atomically whenever the other side has a
+    strictly newer `commentsObservedAt`.
+  - **Monotonic state progression**: `merged` is irreversible. When the sidecar
+    advances an open binding to a terminal state (`merged` or `closed`) and
+    clears open-era `activity`, adopt the terminal state and drop stale
+    open-era `activity`. Conversely, a fresher in-memory `observedAt` or an
+    unpersisted live write is never regressed by an older sidecar.
+  - **Provenance and derived fields**: Preserve the higher provenance authority
+    (`worktree > create > default > review`). Take `issues`, `headRefName`, and
+    `baseRefName` from the fresher side (falling back to the other side when
+    absent).
+  - **Explicit unbind tombstones vs. unpersisted writes**: When the sidecar is
+    a valid empty list (`{ "prs": [] }`), clear the live entry only when
+    `hasUnpersistedPrWrite` is false. When `hasUnpersistedPrWrite` is true,
+    keep live-only bindings (including across the bind-before-write window or
+    disk write failures) while still merging fresher sidecar snapshots onto
+    matching PRs. Corrupt or unreadable sidecars remain non-destructive and
+    keep `prsUnreadable: true` when no live bindings exist.
+- Reconciliation on read is silent: it updates the live entry without bumping
+  the session catalog version or publishing SSE metadata events.
+
+### 2. Wire `hasRunningBackgroundTasks` into `useBackgroundTasks`
+
+- Extend `useBackgroundTasks` with an optional
+  `hasRunningBackgroundTasks = false` parameter.
+- Activate polling immediately when
+  `connected && sessionId && hasRunningBackgroundTasks` even if
+  `taskActivityKey` and `scheduledTaskActivityKey` are empty.
+- Re-trigger an immediate fetch on `false -> true` transitions (and a final
+  settling fetch on `true -> false` while polling is active), while preserving
+  bounded empty-poll termination (`MAX_EMPTY_TASK_POLLS`) and clean
+  session-switch / disconnect cancellation via the existing owner guard.
+- In `App.tsx`, derive the current session's `hasRunningBackgroundTasks` from
+  the live-state store (already subscribed via
+  `useDaemonSessionActivityBridge`) with fallback to
+  `currentSessionSummary?.hasRunningBackgroundTasks`, and pass it into
+  `useBackgroundTasks`.
+
+### 3. Shared task display formatting and `EnvironmentPanel` prioritization
+
+- Add `packages/web-shell/client/utils/taskDisplay.ts`:
+  - `formatTaskDisplayLabel(task)`: For `shell`, prefer `description.trim()`
+    when non-empty and distinct from `command.trim()`; otherwise strip leading
+    shell environment boilerplate lines and chained leading clauses
+    (`export ...`, `set -e` / `set -o ...`, `unset ...`, `shopt ...`) using a
+    quote-aware splitter and return the first substantive command (falling back
+    to the raw first line if the entire command is boilerplate). Preserve
+    existing semantics for `monitor`, `workflow`, and `agent`.
+  - `partitionAndSortPanelTasks(tasks)`: Sort by priority
+    `running/pausing -> failed -> paused -> completed/cancelled` (newest
+    `startTime` first within the same priority, stable by input index), split
+    `completed`/`cancelled` into `settled`, compute `runningCount` and
+    `totalCount`, and collapse `settled` by default when there are active/failed
+    items (`primary.length > 0`) or when `settled.length > 3`.
+  - `formatTaskSecondaryMeta(task, t)`: Build compact, localized secondary
+    metrics — shell runtime + exit code, monitor runtime + event count +
+    dropped lines, subagent runtime + latest `recentActivities` entry (or tool
+    count), workflow runtime + phase/dispatch progress.
+- Add an interactive-only message catalog
+  (`environment-task-messages.ts` + `.transcript-stub.ts`) covering all five
+  shipped locales (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`) and stubbed out of the
+  HTML transcript export bundle to keep the web-templates bundle budget intact.
+- Update `EnvironmentPanel.tsx` and `EnvironmentPanel.module.css` for both
+  `Background tasks` and `Subagents`:
+  - Display running/total count badges (`running/total` highlighted when
+    `running > 0`, otherwise `total`) with full localized `aria-label`.
+  - Use shared display titles (preserving raw command in tooltip when
+    shortened) and render compact secondary metrics under each task title.
+  - Render a keyboard-accessible disclosure button (`<button type="button">`
+    with `aria-expanded` and `aria-controls`) to expand or collapse `settled`
+    items.
+
+## Invariants
+
+- `seedSessionPrs` preserves its existing no-op semantics when a live entry
+  already holds bindings.
+- `GET /session/:id/status` never regresses a newer in-memory PR snapshot or
+  clobbers an unpersisted `PATCH /session/:id/metadata` PR write, and never
+  bumps the session catalog version on read.
+- `useBackgroundTasks` makes zero requests when disconnected, without a
+  `sessionId`, or when all activity signals (`taskActivityKey`,
+  `scheduledTaskActivityKey`, `hasRunningBackgroundTasks`, `refreshTrigger`) are
+  inactive.
+- File size ratchet limits (`session.ts` ≤ +10 lines, `session-control-plane.ts`
+  ≤ +15 lines, `App.tsx` ≤ +10 lines) and `packages/web-templates` export bundle
+  size gates remain green.
+
+## Acceptance Criteria
+
+1. When `<sid>.pr.json` is refreshed with newer `activity.observedAt`,
+   `commentsObservedAt`, checks, unresolved review threads, or terminal state
+   (`merged`/`closed`), `GET /session/:id/status` returns the merged fresher
+   snapshot instead of the stale in-memory snapshot.
+2. When the live bridge holds a newer snapshot or an unpersisted metadata bind,
+   `GET /session/:id/status` preserves it; when the live entry is already
+   persisted and the sidecar becomes an explicit `{ "prs": [] }` tombstone,
+   `GET /session/:id/status` clears the stale bindings.
+3. Opening a session whose tail window contains no task tool calls
+   (`taskActivityKey === ''`) but whose `hasRunningBackgroundTasks` is `true`
+   immediately polls `/session/:id/tasks` and renders running tasks; transitioning
+   `hasRunningBackgroundTasks` from `false` to `true` wakes polling immediately.
+4. `EnvironmentPanel` renders clear shell titles (preferring `description` or
+   boilerplate-stripped commands), pins running/failed tasks above completed
+   history, shows section count badges and compact secondary metrics, and
+   provides accessible collapse/expand controls for completed items in all five
+   locales.

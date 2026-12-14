@@ -1,0 +1,299 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import type { SessionPrInfo } from './bridgeTypes.js';
+import { mergeSessionPrsFromSidecar } from './session-pr-merge.js';
+
+const PR_URL = 'https://github.com/QwenLM/qwen-code/pull/20427';
+
+function pr(overrides: Partial<SessionPrInfo> = {}): SessionPrInfo {
+  return {
+    number: 20427,
+    url: PR_URL,
+    state: 'open',
+    source: 'create',
+    ...overrides,
+  };
+}
+
+describe('mergeSessionPrsFromSidecar', () => {
+  it('hydrates from sidecar when live bindings are empty', () => {
+    const sidecar = [
+      pr({
+        activity: {
+          observedAt: '2026-12-14T03:30:00.000Z',
+          headSha: 'a'.repeat(40),
+          checks: 'passing',
+        },
+      }),
+    ];
+    expect(mergeSessionPrsFromSidecar(undefined, sidecar)).toEqual(sidecar);
+    expect(mergeSessionPrsFromSidecar([], sidecar)).toEqual(sidecar);
+  });
+
+  it('replaces stale in-memory snapshot with fresher sidecar activity and thread counts', () => {
+    const live = [
+      pr({
+        activity: {
+          observedAt: '2026-12-14T00:00:00.000Z',
+          commentsObservedAt: '2026-12-14T00:00:00.000Z',
+          headSha: '1'.repeat(40),
+          checks: 'failing',
+          failingChecks: ['CI / unit'],
+          unresolvedReviewThreads: 4,
+        },
+      }),
+    ];
+    const sidecar = [
+      pr({
+        headRefName: 'feat/ops',
+        baseRefName: 'main',
+        issues: [
+          {
+            number: 19900,
+            url: 'https://github.com/QwenLM/qwen-code/issues/19900',
+            state: 'open',
+          },
+        ],
+        activity: {
+          observedAt: '2026-12-14T03:30:00.000Z',
+          commentsObservedAt: '2026-12-14T03:30:00.000Z',
+          headSha: '2'.repeat(40),
+          checks: 'passing',
+        },
+      }),
+    ];
+
+    expect(mergeSessionPrsFromSidecar(live, sidecar)).toEqual([
+      pr({
+        headRefName: 'feat/ops',
+        baseRefName: 'main',
+        issues: sidecar[0]!.issues,
+        activity: sidecar[0]!.activity,
+      }),
+    ]);
+  });
+
+  it('keeps fresher in-memory snapshot when sidecar observedAt is older', () => {
+    const live = [
+      pr({
+        headRefName: 'feat/newer',
+        activity: {
+          observedAt: '2026-12-14T04:00:00.000Z',
+          commentsObservedAt: '2026-12-14T04:00:00.000Z',
+          headSha: 'f'.repeat(40),
+          checks: 'passing',
+        },
+      }),
+    ];
+    const sidecar = [
+      pr({
+        headRefName: 'feat/older',
+        activity: {
+          observedAt: '2026-12-14T03:00:00.000Z',
+          commentsObservedAt: '2026-12-14T03:00:00.000Z',
+          headSha: '0'.repeat(40),
+          checks: 'failing',
+          unresolvedReviewThreads: 2,
+        },
+      }),
+    ];
+
+    expect(mergeSessionPrsFromSidecar(live, sidecar)).toEqual(live);
+  });
+
+  it('merges newer commentsObservedAt atomically even when base observedAt is newer on the other side', () => {
+    const live = [
+      pr({
+        activity: {
+          observedAt: '2026-12-14T04:00:00.000Z',
+          commentsObservedAt: '2026-12-14T03:00:00.000Z',
+          headSha: 'a'.repeat(40),
+          checks: 'passing',
+          unresolvedReviewThreads: 3,
+          unresolvedReviewThreadsTruncated: true,
+        },
+      }),
+    ];
+    const sidecar = [
+      pr({
+        activity: {
+          observedAt: '2026-12-14T03:30:00.000Z',
+          commentsObservedAt: '2026-12-14T04:05:00.000Z',
+          headSha: 'b'.repeat(40),
+          checks: 'pending',
+          unresolvedReviewThreads: 1,
+          latestComment: {
+            id: 'IC_1',
+            createdAt: '2026-12-14T04:04:00.000Z',
+            author: 'reviewer',
+          },
+        },
+      }),
+    ];
+
+    const [merged] = mergeSessionPrsFromSidecar(live, sidecar);
+    expect(merged?.activity).toEqual({
+      observedAt: '2026-12-14T04:00:00.000Z',
+      commentsObservedAt: '2026-12-14T04:05:00.000Z',
+      headSha: 'a'.repeat(40),
+      checks: 'passing',
+      unresolvedReviewThreads: 1,
+      latestComment: {
+        id: 'IC_1',
+        createdAt: '2026-12-14T04:04:00.000Z',
+        author: 'reviewer',
+      },
+    });
+  });
+
+  it('advances open live binding to merged or closed and drops stale open-era activity', () => {
+    const live = [
+      pr({
+        state: 'open',
+        activity: {
+          observedAt: '2026-12-14T02:00:00.000Z',
+          headSha: 'a'.repeat(40),
+          checks: 'failing',
+          unresolvedReviewThreads: 2,
+        },
+      }),
+    ];
+
+    const mergedResult = mergeSessionPrsFromSidecar(live, [
+      pr({ state: 'merged' }),
+    ]);
+    expect(mergedResult).toEqual([pr({ state: 'merged' })]);
+    expect(mergedResult[0]?.activity).toBeUndefined();
+
+    const closedResult = mergeSessionPrsFromSidecar(live, [
+      pr({ state: 'closed' }),
+    ]);
+    expect(closedResult).toEqual([pr({ state: 'closed' })]);
+    expect(closedResult[0]?.activity).toBeUndefined();
+  });
+
+  it('never regresses merged live state back to open from a stale sidecar', () => {
+    const live = [pr({ state: 'merged' })];
+    const sidecar = [
+      pr({
+        state: 'open',
+        activity: {
+          observedAt: '2026-12-14T03:00:00.000Z',
+          checks: 'pending',
+        },
+      }),
+    ];
+    expect(mergeSessionPrsFromSidecar(live, sidecar)).toEqual([
+      pr({ state: 'merged' }),
+    ]);
+  });
+
+  it('clears persisted live bindings on an explicit empty sidecar tombstone', () => {
+    const live = [pr()];
+    expect(
+      mergeSessionPrsFromSidecar(live, [], { preserveLiveOnly: false }),
+    ).toEqual([]);
+  });
+
+  it('preserves unpersisted live writes against empty tombstones and lagging sidecars', () => {
+    const existing = pr({
+      number: 100,
+      url: 'https://github.com/QwenLM/qwen-code/pull/100',
+      activity: { observedAt: '2026-12-14T01:00:00.000Z', checks: 'pending' },
+    });
+    const freshUnpersisted = pr({
+      number: 200,
+      url: 'https://github.com/QwenLM/qwen-code/pull/200',
+      state: 'open',
+      role: 'fix',
+    });
+
+    // Empty tombstone must not drop an unpersisted metadata bind.
+    expect(
+      mergeSessionPrsFromSidecar([freshUnpersisted], [], {
+        preserveLiveOnly: true,
+      }),
+    ).toEqual([freshUnpersisted]);
+
+    // Refreshed sidecar for #100 still updates #100 while preserving unpersisted #200.
+    const refreshed100 = pr({
+      number: 100,
+      url: 'https://github.com/QwenLM/qwen-code/pull/100',
+      activity: { observedAt: '2026-12-14T03:00:00.000Z', checks: 'passing' },
+    });
+    expect(
+      mergeSessionPrsFromSidecar([existing, freshUnpersisted], [refreshed100], {
+        preserveLiveOnly: true,
+      }),
+    ).toEqual([refreshed100, freshUnpersisted]);
+  });
+
+  it('preserves higher source authority and unpersisted role clears', () => {
+    const live = [pr({ source: 'create', role: undefined })];
+    const sidecar = [
+      pr({
+        source: 'review',
+        role: 'review',
+        activity: { observedAt: '2026-12-14T03:00:00.000Z', checks: 'passing' },
+      }),
+    ];
+
+    const unpersisted = mergeSessionPrsFromSidecar(live, sidecar, {
+      preserveLiveOnly: true,
+    });
+    expect(unpersisted[0]?.source).toBe('create');
+    expect(unpersisted[0]?.role).toBeUndefined();
+    expect(unpersisted[0]?.activity?.checks).toBe('passing');
+
+    const persisted = mergeSessionPrsFromSidecar(live, sidecar, {
+      preserveLiveOnly: false,
+    });
+    expect(persisted[0]?.source).toBe('create');
+    expect(persisted[0]?.role).toBe('review');
+  });
+
+  it('preserves an unpersisted live state reopen over a stale activity-less closed sidecar', () => {
+    const live = [pr({ state: 'open' })];
+    const sidecar = [pr({ state: 'closed' })];
+
+    expect(
+      mergeSessionPrsFromSidecar(live, sidecar, { preserveLiveOnly: true })[0]
+        ?.state,
+    ).toBe('open');
+    expect(
+      mergeSessionPrsFromSidecar(live, sidecar, { preserveLiveOnly: false })[0]
+        ?.state,
+    ).toBe('closed');
+  });
+
+  it('handles same-number rebind across repositories without clobbering unpersisted writes', () => {
+    const live = [
+      pr({
+        number: 42,
+        url: 'https://github.com/org-b/repo/pull/42',
+      }),
+    ];
+    const sidecar = [
+      pr({
+        number: 42,
+        url: 'https://github.com/org-a/repo/pull/42',
+        activity: { observedAt: '2026-12-14T02:00:00.000Z' },
+      }),
+    ];
+
+    expect(
+      mergeSessionPrsFromSidecar(live, sidecar, { preserveLiveOnly: true })[0]
+        ?.url,
+    ).toBe('https://github.com/org-b/repo/pull/42');
+
+    expect(
+      mergeSessionPrsFromSidecar(live, sidecar, { preserveLiveOnly: false })[0]
+        ?.url,
+    ).toBe('https://github.com/org-a/repo/pull/42');
+  });
+});

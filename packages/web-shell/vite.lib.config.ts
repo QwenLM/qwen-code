@@ -413,6 +413,10 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/sidebar/session-stack-lifecycle-messages.transcript-stub.ts',
     ],
     [
+      './client/components/panels/environment-task-messages.ts',
+      './client/components/panels/environment-task-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/dialogs/daemon-status-controls-messages.ts',
       './client/components/dialogs/daemon-status-controls-messages.transcript-stub.ts',
     ],

@@ -252,6 +252,7 @@ import {
   useSessionCatalogQuery,
 } from './session-catalog/session-catalog-hooks';
 import {
+  getSessionCatalogStore,
   loadSessionCatalogOnce,
   peekKnownSessionDisplayName,
   rememberSessionDisplayName,
@@ -9850,6 +9851,13 @@ export function App({
       hasLiveSessionSnapshot,
     ],
   );
+  const liveBgTasks =
+    activePromptWorkspaceCwd && connection.sessionId
+      ? getSessionCatalogStore(workspace.client).getLiveSession(
+          activePromptWorkspaceCwd,
+          connection.sessionId,
+        )?.hasRunningBackgroundTasks
+      : undefined;
   const sessionTasks = useBackgroundTasks(
     connection.sessionId,
     taskActivityKey,
@@ -9859,6 +9867,7 @@ export function App({
     workflowsEnabled,
     sessionScheduledTasks.syncSessionTasks,
     scheduledTaskActivityKey,
+    (liveBgTasks ?? currentSessionSummary?.hasRunningBackgroundTasks) === true,
   );
   // Bumped after a `/send` so its chip shows without waiting for the event.
   const [subSessionTasksRefresh, setSubSessionTasksRefresh] = useState(0);
