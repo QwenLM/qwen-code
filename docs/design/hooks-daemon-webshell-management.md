@@ -81,8 +81,9 @@ v1:<eventName>:<matcher || '*'>:<sha256(canonicalJson).slice(0, 16)>
 Command keys use `commandForDisplay` and `argsForDisplay` when present, so
 rotating an environment variable does not change the identity. Execution and
 health still use the resolved values. Deletion maps the key to the raw entry
-positionally and drops the disable entries it leaves orphaned. Reload snapshots the approval hash for the loaded project block
-and its environment, so only a decision for that exact replacement applies.
+positionally and drops the disable entries it leaves orphaned. Reload
+snapshots the approval hash for the loaded project block and its environment,
+so only a decision for that exact replacement applies.
 
 Two properties of the shared contract are deliberate and bounded here:
 
@@ -118,21 +119,26 @@ because its failure mode is the opposite: it refuses a key another scope still
 holds, rather than reporting a re-enable that cannot take effect.
 
 `enable` also clears a disable written as the hook's non-empty `name`, the
-other identity core matches. Names are resolved from the settings scopes the
-daemon can see, and a name another hook claims (as a name or as a key) is left
-alone, so the write never re-enables a hook the caller did not name — the same
-rule the CLI toggle applies. Names and keys the live runtimes report for hooks
-this settings write cannot see — extension and session hooks on the target
-runtime, and any hook of a sibling runtime on a user-scope write — are also
-treated as shared, so the entry stays (best-effort: a cold or failing child
-reports nothing). In that shared-name case the list is unchanged and the
+other identity core matches. The requested key itself is always cleared — key
+addressing cannot tell two hooks that share one key apart. A name is resolved
+from the settings scopes the daemon can see, and a name any other hook claims
+(as a name or as a key) is left alone, so the write never re-enables a hook
+the caller did not name — the same rule the CLI toggle applies. Names and keys
+the live runtimes report for hooks this settings write cannot see are treated
+as claimed too: extension hooks on the target runtime, and project or
+extension hooks of a sibling runtime on a user-scope write. That lookup is
+best-effort — a cold or failing child reports nothing — and session
+(skill/SDK) hooks are not part of the workspace listing, so their entries stay
+outside this set. In that shared-name case the list is unchanged and the
 response is an ordinary 200 with nothing to write; a name entry that only a
 hook outside these scopes owns is never pruned by an `enable`.
 
-Deleting a hook clears the entries it orphaned in the same write batch: its
-key when no other hook keeps minting it, and a name only it claimed (the same
-shared-ownership and live-runtime guards apply), so re-adding an identical
-hook does not leave it born disabled.
+Deleting a hook clears the entries it orphaned in the same write batch, in
+that scope's list only: its key when no other hook keeps minting it, and its
+own name when no other hook carries it or claims it as a key (the same
+shared-ownership and live-runtime guards apply). Re-adding an identical hook
+therefore does not leave it born disabled. Entries another scope still holds
+are untouched — a workspace-scope write cannot edit the user file.
 
 ### Read-only static health
 
@@ -153,8 +159,10 @@ checks health without executing hooks. Core's `inspectHookHealth` is the
 authority the TUI renders: the serve check runs it first and returns a
 `broken` verdict verbatim (the wire's redacted exec form is handed to core as
 an args-less invocation), so a shell interpreter flag core understands (for
-example `bash -e`) is probed identically here. Serve only adds the probes core
-cannot make without a workspace, re-checked when core reports `ok`:
+example `bash -e`) is probed identically here. The daemon's cross-platform path check runs before core, so a POSIX path on
+Windows reports `platform_path_mismatch` rather than core's
+`missing_executable`. Serve only adds the probes core cannot make without a
+workspace, re-checked when core reports no `broken` verdict:
 
 - exec form: the executable must exist and be executable for the daemon's
   PATH/workspace resolution, expanding project-directory placeholders →

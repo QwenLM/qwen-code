@@ -238,11 +238,10 @@ export function checkHookHealth(
       : {}),
     ...(typeof config.timeout === 'number' ? { timeout: config.timeout } : {}),
   };
-  const coreHealth = inspectHookHealth(coreConfig);
-  if (coreHealth.status === 'broken') return coreHealth;
-  const coreWarning: ServeHookHealthStatus | undefined =
-    coreHealth.status === 'warning' ? coreHealth : undefined;
-
+  // The daemon's own cross-platform diagnosis runs first: on win32 core
+  // treats `/usr/...` as a probeable absolute path and reports
+  // missing_executable before any platform check, which would bury the more
+  // specific platform_path_mismatch.
   if (platformPathMismatch(command)) {
     return {
       status: 'broken',
@@ -250,6 +249,10 @@ export function checkHookHealth(
       message: `command path looks like it targets another platform: ${command}`,
     };
   }
+  const coreHealth = inspectHookHealth(coreConfig);
+  if (coreHealth.status === 'broken') return coreHealth;
+  const coreWarning: ServeHookHealthStatus | undefined =
+    coreHealth.status === 'warning' ? coreHealth : undefined;
 
   // The serve wire redacts exec-form args, so commandText (emitted only for
   // exec form) marks it there; settings-side callers still pass args.

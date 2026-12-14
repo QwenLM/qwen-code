@@ -402,6 +402,30 @@ describe('PATCH /workspace/hooks/state (primary)', () => {
     },
   );
 
+  it('ignores global git user/system rows a sibling runtime reports', async () => {
+    writeUserSettings({
+      hooks: {
+        disabled: ['tgt', targetKey],
+        PreToolUse: [{ matcher: 'Bash', hooks: [target] }],
+      },
+    });
+    const { app, secondaryBridge } = makeApp();
+    (
+      secondaryBridge as unknown as {
+        queryWorkspaceStatus: ReturnType<typeof vi.fn>;
+      }
+    ).queryWorkspaceStatus = vi.fn(async () => ({
+      hooks: [{ source: 'user', hookKey: targetKey, config: { name: 'tgt' } }],
+    }));
+    const res = await request(app)
+      .patch('/workspace/hooks/state')
+      .send({ scope: 'user', enable: [targetKey] });
+    expect(res.status).toBe(200);
+    expect(
+      (readUserSettings()['hooks'] as Record<string, unknown>)['disabled'],
+    ).toBeUndefined();
+  });
+
   it('keeps a name entry the live runtime reports for an extension hook', async () => {
     writeUserSettings({
       hooks: {

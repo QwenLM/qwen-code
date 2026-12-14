@@ -728,6 +728,56 @@ describe('buildHookDeleteWrites', () => {
     expect(hooks['disabled']).toEqual(['tgt']);
   });
 
+  it('keeps a same-key sibling name owned by another hook', () => {
+    const userHook = {
+      type: 'command',
+      command: 'echo shared',
+      name: 'user-name',
+    };
+    const projectHook = {
+      type: 'command',
+      command: 'echo shared',
+      name: 'project-name',
+    };
+    const sharedKey = computeHookKey('PreToolUse', undefined, userHook);
+    writeUserSettings({
+      hooks: {
+        disabled: ['project-name'],
+        PreToolUse: [{ hooks: [userHook] }],
+      },
+    });
+    writeWorkspaceSettings({
+      hooks: { PreToolUse: [{ hooks: [projectHook] }] },
+    });
+    const fresh = load();
+    fresh.setValues(buildHookDeleteWrites(fresh, SettingScope.User, sharedKey));
+    const userOnDisk = JSON.parse(
+      fs.readFileSync(path.join(home, 'settings.json'), 'utf8'),
+    );
+    expect(userOnDisk['hooks']['disabled']).toEqual(['project-name']);
+  });
+
+  it('keeps a shared name two hooks with one key both carry', () => {
+    const userHook = { type: 'command', command: 'echo pair', name: 'pair' };
+    const projectHook = { type: 'command', command: 'echo pair', name: 'pair' };
+    const sharedKey = computeHookKey('PreToolUse', undefined, userHook);
+    writeUserSettings({
+      hooks: {
+        disabled: ['pair'],
+        PreToolUse: [{ hooks: [userHook] }],
+      },
+    });
+    writeWorkspaceSettings({
+      hooks: { PreToolUse: [{ hooks: [projectHook] }] },
+    });
+    const fresh = load();
+    fresh.setValues(buildHookDeleteWrites(fresh, SettingScope.User, sharedKey));
+    const userOnDisk = JSON.parse(
+      fs.readFileSync(path.join(home, 'settings.json'), 'utf8'),
+    );
+    expect(userOnDisk['hooks']['disabled']).toEqual(['pair']);
+  });
+
   it('keeps a disable entry a runtime hook outside settings claims', () => {
     writeWorkspaceSettings({
       hooks: {

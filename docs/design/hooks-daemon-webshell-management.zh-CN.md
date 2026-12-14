@@ -69,9 +69,9 @@ v1:<eventName>:<matcher || '*'>:<sha256(canonicalJson).slice(0, 16)>
 - `function`：`JSON.stringify({ type: 'function', id: config.id ?? config.name ?? 'unknown' })`
 
 命令键优先使用 `commandForDisplay` 和 `argsForDisplay`，避免环境变量轮换后
-改变身份。执行和健康检查仍使用解析值。删除时按位置映射回原始条目。
-重载时记录已装载的项目块及其环境的审批哈希，只接受针对该版本的审批。
-删除时按位置映射回原始条目，并清掉它遗留的孤儿禁用项。
+改变身份。执行和健康检查仍使用解析值。删除时按位置映射回原始条目，并清掉
+它遗留的孤儿禁用项。重载时记录已装载的项目块及其环境的审批哈希，只接受针对
+该版本的审批。
 
 共享契约有两条刻意保留、并在本 PR 内收口的性质：
 
@@ -101,17 +101,21 @@ core 的 `HookRegistry`：workspace 列表只作用于 `project` hook，user/sys
 仍被其他作用域持有的键，而不是报告一个无法生效的启用。
 
 `enable` 还会清除以 hook 非空 `name` 写下的禁用项——那是 core 匹配的另一种
-身份。名字取自 daemon 可见的设置作用域，若该名字被别的 hook 以名字或键占用，
+身份。被请求的 key 本身总是被清除——key 寻址区分不了共享同一 key 的两个
+hook。名字取自 daemon 可见的设置作用域，若该名字被别的 hook 以名字或键占用，
 则保持不动，因此写入不会重新启用调用方没有点名的 hook（与 CLI 开关同一规则）。
-活 runtime 上报的、本次设置写入看不到的 hook 身份——目标 runtime 的扩展与
-session hook，以及 user 作用域写入时兄弟 runtime 的任意 hook——同样视为被占用，
-相应条目保持不动（best-effort：冷或失败的 child 不报告任何内容）。这种共享
-名字的情形下列表不变，响应仍是普通的 200，只是无可写入；仅由这些作用域之外的
-hook 拥有的 name 条目不会被 `enable` 清除。
+活 runtime 上报的、本次设置写入看不到的 hook 身份同样视为被占用：目标 runtime
+的扩展 hook，以及 user 作用域写入时兄弟 runtime 的 project 与扩展 hook。该
+查询是 best-effort——冷或失败的 child 不报告任何内容——session（skill/SDK）
+hook 不在 workspace 列表里，其条目也不在此集合内。这种共享名字的情形下列表
+不变，响应仍是普通的 200，只是无可写入；仅由这些作用域之外的 hook 拥有的
+name 条目不会被 `enable` 清除。
 
-删除 hook 时会在同一批写入里清掉它留下的孤儿条目：没有其他 hook 继续铸造的
-key，以及只有它声明的 name（沿用同一套共享归属与活 runtime 守卫），因此重新
-添加完全相同的 hook 不会一出生就是禁用状态。
+删除 hook 时会在同一批写入里清掉它留下的孤儿条目（只改该作用域的列表）：
+没有其他 hook 继续铸造的 key，以及没有其他 hook 携带、也没有被当作键占用的
+它自己的 name（沿用同一套共享归属与活 runtime 守卫）。因此重新添加完全相同
+的 hook 不会一出生就是禁用状态。其他作用域列表里的条目不会被触碰——
+workspace 作用域的写入不能改 user 文件。
 
 ### 只读静态健康
 
@@ -129,10 +133,12 @@ key，以及只有它声明的 name（沿用同一套共享归属与活 runtime 
 `packages/serve/src/support/runtime/hooks-key.ts` 实现 `hookKey`。
 `packages/cli/src/serve/hooks-management-contract.ts` 重导出它并负责静态健康检查：
 
-core 的 `inspectHookHealth` 是 TUI 渲染的权威口径：serve 先运行它，`broken`
-判定原样返回（线上脱敏后的 exec 形态以无 args 的方式交给 core），因此 core
-认识的解释器旗标（例如 `bash -e`）在这里得到相同的探测结果。serve 只在 core
-返回 `ok` 时追加 core 没有工作区上下文就无法做的探针：
+core 的 `inspectHookHealth` 是 TUI 渲染的权威口径：serve 的跨平台路径判定
+先于 core 运行（Windows 上的 POSIX 路径报 `platform_path_mismatch`，而不是
+core 的 `missing_executable`）；随后 `inspectHookHealth` 的 `broken` 判定
+原样返回（线上脱敏后的 exec 形态以无 args 的方式交给 core），因此 core 认识
+的解释器旗标（例如 `bash -e`）在这里得到相同的探测结果。serve 只在 core 没有
+`broken` 判定时追加 core 没有工作区上下文就无法做的探针：
 
 - exec 形态：按 daemon 的 PATH/工作区展开项目目录占位符后可执行文件必须存在
   且可执行，否则 `broken / missing_executable`；

@@ -127,6 +127,8 @@ interface HookIdentityIndex {
   keys: Set<string>;
   /** How many scanned hooks mint each key. */
   keyCounts: Map<string, number>;
+  /** How many scanned hooks carry each name. */
+  nameCounts: Map<string, number>;
 }
 
 /**
@@ -140,6 +142,7 @@ function indexHookIdentities(settings: LoadedSettings): HookIdentityIndex {
   const nameOwners = new Map<string, Set<string>>();
   const keys = new Set<string>();
   const keyCounts = new Map<string, number>();
+  const nameCounts = new Map<string, number>();
   for (const scope of DISABLED_SCOPES) {
     if (scope === SettingScope.Workspace && !settings.isTrusted) continue;
     const resolvedHooks = settings.forScope(scope).settings.hooks as
@@ -173,13 +176,17 @@ function indexHookIdentities(settings: LoadedSettings): HookIdentityIndex {
             const owners = nameOwners.get(config['name']) ?? new Set<string>();
             owners.add(key);
             nameOwners.set(config['name'], owners);
+            nameCounts.set(
+              config['name'],
+              (nameCounts.get(config['name']) ?? 0) + 1,
+            );
           }
           byKey.set(key, entry);
         }
       }
     }
   }
-  return { byKey, nameOwners, keys, keyCounts };
+  return { byKey, nameOwners, keys, keyCounts, nameCounts };
 }
 
 /**
@@ -231,15 +238,26 @@ function removableIdentities(
 }
 
 /**
- * Entries left orphaned by deleting one hook: its key only when no other hook
- * keeps minting it, plus every name only it claimed.
+ * Entries left orphaned by deleting one hook: its own name only when no other
+ * hook carries it or claims it as a key, and its key only when no other hook
+ * keeps minting it. Hooks outside the settings scopes that the live runtimes
+ * report keep their claims.
  */
 function orphanedIdentities(
   index: HookIdentityIndex,
   key: string,
+  ownNames: ReadonlySet<string>,
   runtimeClaims?: RuntimeHookClaims,
 ): Set<string> {
-  const identities = prunableHookNames(index, key, runtimeClaims);
+  const identities = new Set<string>();
+  for (const name of ownNames) {
+    const owners = index.nameOwners.get(name) ?? new Set<string>();
+    const shared = [...owners].some((owner) => owner !== key);
+    if (shared || (index.keys.has(name) && name !== key)) continue;
+    if ((index.nameCounts.get(name) ?? 0) > 1) continue;
+    if (runtimeClaims?.names.has(name)) continue;
+    identities.add(name);
+  }
   if ((index.keyCounts.get(key) ?? 0) <= 1 && !runtimeClaims?.keys.has(key)) {
     identities.add(key);
   }
@@ -475,10 +493,15 @@ export function buildHookDeleteWrites(
   ];
   // Deleting one hook must not leave its disable entry behind: the key is a
   // content hash, so a re-added identical hook would be born disabled, and a
-  // stale name entry would reach hooks added later.
+  // stale name entry would reach hooks added later. Only this hook's own
+  // identities are candidates — a same-key sibling may carry another name.
+  const ownName = position.config.name;
   const orphaned = orphanedIdentities(
     indexHookIdentities(settings),
     hookKey,
+    new Set<string>(
+      typeof ownName === 'string' && ownName !== '' ? [ownName] : [],
+    ),
     runtimeClaims,
   );
   const disabled = readDisabledEntries(settings, scope);

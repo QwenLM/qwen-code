@@ -335,11 +335,14 @@ function expandUserScopeKeysAcrossRuntimes(
 }
 
 /**
- * Hook identities the live runtimes report that a settings write cannot see.
- * An extension or session hook is addressed only by its name, and a sibling
- * runtime's project hook by either form, so a name/key entry shared with one
- * of them must stay in `hooks.disabled`. Best-effort: a cold or failing child
- * reports nothing.
+ * Hook identities the live runtimes report that this settings write cannot
+ * see. Extension hooks exist only in the target runtime's registry, and a
+ * sibling runtime's project hooks live in that workspace's settings, so a
+ * name/key entry shared with one of them must stay in `hooks.disabled`.
+ * User/system rows are excluded because this write's own settings scopes
+ * already cover them — including that would block a hook's own entry. Session
+ * hooks are not part of the workspace listing. Best-effort: a cold or failing
+ * child reports nothing.
  */
 async function runtimeHookClaims(
   targetBridge: AcpSessionBridge,
@@ -349,7 +352,7 @@ async function runtimeHookClaims(
   const keys = new Set<string>();
   const collect = async (
     bridge: AcpSessionBridge,
-    runtimeOnlySources: boolean,
+    sources: ReadonlySet<string>,
   ): Promise<void> => {
     if (typeof bridge.queryWorkspaceStatus !== 'function') return;
     try {
@@ -361,11 +364,7 @@ async function runtimeHookClaims(
         }>;
       }>(SERVE_STATUS_EXT_METHODS.workspaceHooks, () => ({ hooks: [] }), {});
       for (const hook of status?.hooks ?? []) {
-        if (
-          runtimeOnlySources &&
-          hook.source !== 'extensions' &&
-          hook.source !== 'session'
-        ) {
+        if (typeof hook.source !== 'string' || !sources.has(hook.source)) {
           continue;
         }
         if (typeof hook.hookKey === 'string' && hook.hookKey !== '') {
@@ -380,9 +379,11 @@ async function runtimeHookClaims(
       // keep whatever was collected from the other bridges
     }
   };
-  await collect(targetBridge, true);
+  const targetSources = new Set(['extensions']);
+  const siblingSources = new Set(['project', 'extensions']);
+  await collect(targetBridge, targetSources);
   for (const bridge of siblingBridges) {
-    await collect(bridge, false);
+    await collect(bridge, siblingSources);
   }
   return { names, keys };
 }
