@@ -11,8 +11,7 @@
   - `packages/cli/src/serve/server/pr-watch-drain.ts`
   - `packages/cli/src/serve/routes/session-pr-watches.ts`
   - `packages/cli/src/serve/routes/session-pr-bindings.ts`
-- 明确边界：刻意不修改 `packages/cli/src/serve/routes/autofix-pr-watches.ts`，避免与在途 PR `#20495` 产生冲突。
-- 附带 CI 修复：`packages/web-templates/src/export-html/build.mjs` 仅对文档导出运行时预算做重定标以清除主线继承的构建失败，不改变 PR Watch 行为。
+  - `packages/cli/src/serve/routes/autofix-pr-watches.ts`（确认非 Git 时增加 `reason: 'not-a-repository'`）
 
 ## 背景与问题
 
@@ -35,12 +34,12 @@
 
 - 在 `recordListedPrStates()` 中消除已终态（`merged` / `closed`）PR Watch 文件的无谓重写，同时严格保持状态迁移检测、`suppressTransitionFiles` 退休、`listedKeys` 覆盖上报以及 `open` 状态 slow-view guard 语义不变。
 - 在 `drainOnePr()` 中当 `pending`/`delivered` 无变更且 `lastBoundAt` 位于远小于 7 天淘汰窗的节流窗口内时跳过写盘。
-- 在不触碰 `autofix-pr-watches.ts` 且不永久负缓存的前提下，于 `collectActivePrWatches()` 中准确区分“确认的非 Git 工作区”与“真实检测故障”。
+- 让 `listAutofixPrWatches()` 对确认的非 Git 工作区显式返回 `reason: 'not-a-repository'`，并在 `collectActivePrWatches()` 中消费该字段，而不再维护第四份手写 Git 探测遍历。
 - 在 `session-pr-bindings.ts` 中对真实 `watch detection unavailable` 的 stderr 告警按工作区做状态转换去重，恢复时自动重武装且内存有界。
 
 非目标：
 
-- 不修改 `packages/cli/src/serve/routes/autofix-pr-watches.ts` 或缓存 `git worktree list` 子进程调用（由在途 PR `#20495` 独立负责）。
+- 不修改 `git worktree list` 缓存与 `.qwen/tmp` 校验细节（由已合入的 `#20495` 独立负责）。
 - 不修改 `PrWatchState` 磁盘结构、`PR_WATCH_UNBOUND_AGE_MS`（7 天）以及 `pr-watch-observation.ts` 的 slow-view guard 逻辑。
 - 不跳过 `open` 状态 PR 的 `recordListedPrStates()` 写入。
 
@@ -89,22 +88,21 @@ export const PR_WATCH_LAST_BOUND_REFRESH_MS = 6 * 60 * 60 * 1000;
   - 当 `hasBinder` 为 true 时，零额外 I/O 成本顺带将 `current.lastBoundAt` 刷新为当前时间戳。
   - 执行 `writePrWatchState()`，成功后清理 `state.inFlight`。
 
-### 3. 识别确认的非 Git 工作区并对真实故障 stderr 告警去重
+### 3. 识别确认的非 Git listing 并对真实故障 stderr 告警去重
 
-#### `session-pr-watches.ts` 确认非 Git 目录判定
+#### `autofix-pr-watches.ts` 显式 `not-a-repository` reason
+
+`listAutofixPrWatches()` 已通过 `resolveGitCommonDirAsync()` 完成后台目录发现，能够确认没有 Git 仓库覆盖当前工作区。`AutofixPrWatchesView` 新增可选字段 `reason: 'not-a-repository'`，仅在单工作区 listing 的确认非 Git 结果上设置：缓存命中确认非 Git 分支，以及 `resolved.definitelyNotRepo` 为 true 的 `worktrees.length === 0` 分支。真实 Git 枚举失败（损坏 `.git`、权限错误、仓库内 `git worktree list` 失败）仍只返回 `available: false` 且不带 reason，保持 fail-open。workspace-qualified 批处理响应成员维持既有结构，不消费该字段。
+
+#### `session-pr-watches.ts` 消费 reason
 
 在 `collectActivePrWatches(workspaceCwd)` 中：
 
-1. 仍先调用 `listAutofixPrWatches(workspaceCwd)`。
+1. 先调用 `listAutofixPrWatches(workspaceCwd)`。
 2. 若 `listing.unreadable` 非空，无条件返回 `undefined`（fail-open）。
-3. 若 `!listing.available`，调用 `await isConfirmedNonGitDirectory(workspaceCwd)` 复核：
-   - 先执行 `realCwd = await realpath(workspaceCwd)` 并确认 `(await stat(realCwd)).isDirectory()`；任何异常（路径不存在、权限错误、非目录、测试中的虚拟路径如 `'/ws'`）均返回 `false`，保持 fail-open（`undefined`）。
-   - 从 `realCwd` 一路向上遍历至文件系统根目录（`parent === dir`），不在挂载点提前停止（避免遗漏 `GIT_DISCOVERY_ACROSS_FILESYSTEM` 场景下的外层仓库）：
-     - `lstat(join(dir, '.git'))` 必须明确返回 `ENOENT`；存在任何文件、目录、符号链接（含悬空符号链接）或非 `ENOENT` 错误（如 `EACCES`）均返回 `false`。
-     - bare / 独立 worktree gitdir 检查：`lstat(join(dir, 'HEAD'))` 返回 `ENOENT` 即确认非 Git 元数据目录；若非 `ENOENT` 错误则返回 `false`；若 `HEAD` 存在则继续检查 `lstat(join(dir, 'objects'))` 与 `lstat(join(dir, 'commondir'))`，仅当两者均明确 `ENOENT` 时放行（同时兼容 files、reftable 后端以及独立的 linked worktree gitdir）。
-   - 仅当所有祖先目录直至根目录均干净通过时返回 `true`。
-   - 不做永久负缓存：每次检查仅做数次命中内核 dentry cache 的轻量 `lstat`，目录执行 `git init` 后下一轮即可立即感知。
-4. 当 `isConfirmedNonGitDirectory(workspaceCwd)` 返回 `true` 时，将 autofix watch 列表视为合法空集合，继续执行现有的 `readCronTasks(workspaceCwd)` 定时任务检测（保留损坏 cron 文件、不可解析 gate 与无法解析 remote host 时的完整 fail-open 语义）。
+3. 若 `!listing.available` 且 `listing.reason !== 'not-a-repository'`，返回 `undefined`（fail-open）；路径缺失、权限错误与真实 Git 枚举失败都保持未知。
+4. 当 `listing.available === false` 且 `reason === 'not-a-repository'` 时，将 autofix watch 列表视为合法空集合，继续执行 `readCronTasks(workspaceCwd)` 定时任务检测（保留损坏 cron 文件、不可解析 gate 与无法解析 remote host 时的完整 fail-open 语义）。
+5. 更新 `session-pr-refresh.ts` 中 drain 安全注释：`lastBoundAt` 在 `PR_WATCH_LAST_BOUND_REFRESH_MS`（6 小时，7 天老化窗的 1/28）后一个 tick 内刷新，并在 `pr-watch-drain.write-skip.test.ts` 固定该比例（`PR_WATCH_LAST_BOUND_REFRESH_MS < PR_WATCH_UNBOUND_AGE_MS / 4`）。
 
 #### `session-pr-bindings.ts` 告警去重与恢复重武装
 
@@ -119,11 +117,13 @@ export const PR_WATCH_LAST_BOUND_REFRESH_MS = 6 * 60 * 60 * 1000;
 
 - 单元测试覆盖：
   - `session-pr-refresh.terminal-write.test.ts`（配合既有 `session-pr-refresh.test.ts`）：已 `merged`/`closed` 文件跳过 `writePrWatchState()` 且 `listedKeys` 照常包含；状态变化（`open -> merged`、`closed -> open`）、缺少 `observedAt`、显式 slim-only `suppressTransitionFiles` 退休仍写盘且通配符抑制不造成反复重写；`open -> open` 保持 `observedAt` 推进与 slow-view guard 一致性。
-  - `pr-watch-drain.write-skip.test.ts`（配合既有 `pr-watch-drain.test.ts` 与 `pr-watch-drain.scenario.test.ts`）：空 `pending` 且 `lastBoundAt` 未越窗零写盘；缺失、越窗（`>= 6h`）或大幅未来时钟偏移的 `lastBoundAt` 写盘；显式空数组 `pending: []` 写盘归一一次；投递、超时丢弃、`served` 组推进、`mark.admitted` 写盘重试（含 64 条 delivered 环形缓冲区已满时）均立刻写盘；partial scan 无 binder 且空 `pending` 零写盘；`wakeDormant: false` 下的无变更 pending 零写盘。
-  - `session-pr-watches.test.ts`：真实非 Git 目录返回有效空 `Map`（同时继续检查 cron 任务并在 cron 损坏/存在 unreadable 状态文件时 fail-open）；原非 Git 目录（及其深层子目录）执行 `git init` 后立即感知；bare Git 仓库（`HEAD` + `objects`）、独立 worktree gitdir（`HEAD` + `commondir`）、悬空 `.git` 符号链接、普通文件与不存在路径均保持 fail-open（`undefined`）。
-  - `session-pr-bindings.test.ts`：无绑定工作区跳过 `collectActivePrWatches()` 且零 stderr；真实检测故障（`undefined`）连续扫描仅告警一次，恢复后重武装，再次故障重新告警。
+  - `pr-watch-drain.write-skip.test.ts`（配合既有 `pr-watch-drain.test.ts` 与 `pr-watch-drain.scenario.test.ts`）：空 `pending` 且 `lastBoundAt` 未越窗零写盘；缺失、越窗（`>= 6h`）或大幅未来时钟偏移的 `lastBoundAt` 写盘；显式空数组 `pending: []` 写盘归一一次；投递、超时丢弃、`served` 组推进、`mark.admitted` 写盘重试（含 64 条 delivered 环形缓冲区已满时）均立刻写盘；partial scan 无 binder 且空 `pending` 零写盘；`wakeDormant: false` 下的无变更 pending 零写盘；6 小时刷新窗被固定为 7 天未绑定淘汰窗的四分之一以下。
+  - `session-pr-watches.test.ts`：`available: false` 且显式 `reason: 'not-a-repository'` 返回空 `Map`（同时继续检查 cron 任务并在 cron 损坏/存在 unreadable 状态文件时 fail-open）；无该 reason 的 `available: false` 保持 fail-open（`undefined`）。
+  - `autofix-pr-watches.test.ts`（同步适配 `validation-perf` 的 memo/`git init` 断言以匹配 `reason`）：确认非 Git 工作区返回 `reason: 'not-a-repository'`；含损坏 `.git` 的目录保持 fail-open 且不返回该 reason。
+  - `session-pr-bindings.test.ts`：双工作区去重序列（A 失败两次 → 1 条告警，B 失败 → 2 条，A 恢复后再次失败 → 3 条）固定按工作区加锁与恢复重武装；空绑定序列（告警、移除绑定、重新加回、再次失败 → 2 条）固定锁存清除；无绑定工作区跳过 `collectActivePrWatches()` 且零 stderr。
 - 全套质量门禁通过：`npm run build`、`npm run typecheck`、`node scripts/ts-file-size-ratchet.mjs`、`process-env-guard.test.ts`、ESLint/Prettier 及相关 Vitest 测试。
-- 本地真实环境验证（隔离 `HOME`、40 个已 `merged`/`closed` Watch 文件 + 非 Git 工作区）量化前后对比：
-  - 终态 listing 每轮写盘次数：`40 -> 0`（全部 40 个终态文件 `mtime` 不变）。
-  - 空 `pending` drain 每轮写盘次数：`40 -> 0`。
-  - 非 Git 工作区连续扫描 `watch detection unavailable` stderr 告警次数：`N -> 0`。
+- 本地真实环境验证（隔离 `HOME`、预置 42 个绑定：36 个 `merged`、4 个 `closed`、2 个 `open`；真实文件系统/`git`/`gh` stub，以及隔离 `HOME` 真实 `qwen serve`）量化前后对比：
+  - 终态 PR listing 每轮写盘次数：`40 -> 0`，listed keys 保持 `42`，`open` PR 重写保持 `2 -> 2`。
+  - 六小时窗口内空 `pending` drain 每轮写盘次数：`42 -> 0`；推进六小时后：`42 -> 42`。
+  - 两个非 Git 工作区连续五轮扫描 `watch detection unavailable` stderr 告警次数：`10 -> 0`；坏 Git 工作区重复真实故障告警：`5 -> 1`。
+  - 真实 `qwen serve`：连续五次 `GET /sessions/pr-bindings` 返回 `HTTP 200`、`partial: false`、`bindingsCount: 1`、`watching: false` 且零告警；`GET /autofix-pr/watches` 返回 `available: false`、`reason: 'not-a-repository'`。

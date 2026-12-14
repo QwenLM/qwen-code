@@ -330,6 +330,7 @@ describe('autofix-pr watch routes', () => {
         v: 1,
         available: false,
         watches: [],
+        reason: 'not-a-repository',
       });
     } finally {
       rmSync(plain, { recursive: true, force: true });
@@ -339,6 +340,32 @@ describe('autofix-pr watch routes', () => {
     utimesSync(paths.checkedPath, old, old);
     await listAutofixPrWatches(root);
     expect(statSync(paths.checkedPath).mtimeMs).toBe(old.getTime());
+  });
+
+  it('reports reason not-a-repository only for confirmed non-Git workspaces', async () => {
+    const plain = realpathSync(
+      mkdtempSync(join(tmpdir(), 'autofix-reason-plain-')),
+    );
+    const broken = realpathSync(
+      mkdtempSync(join(tmpdir(), 'autofix-reason-broken-')),
+    );
+    mkdirSync(join(broken, '.git'));
+    try {
+      expect(await listAutofixPrWatches(plain)).toEqual({
+        v: 1,
+        available: false,
+        watches: [],
+        reason: 'not-a-repository',
+      });
+      expect(await listAutofixPrWatches(broken)).toEqual({
+        v: 1,
+        available: false,
+        watches: [],
+      });
+    } finally {
+      rmSync(plain, { recursive: true, force: true });
+      rmSync(broken, { recursive: true, force: true });
+    }
   });
 
   it('names a state file it cannot read, beside the watches it can', async () => {
@@ -1366,7 +1393,12 @@ describe('autofix-pr watch routes', () => {
       process.env['LANG'] = 'de_DE.UTF-8';
       try {
         const view = await listAutofixPrWatches(plainDir);
-        expect(view).toEqual({ v: 1, available: false, watches: [] });
+        expect(view).toEqual({
+          v: 1,
+          available: false,
+          watches: [],
+          reason: 'not-a-repository',
+        });
         const calls = readFileSync(logFile, 'utf8')
           .trim()
           .split('\n')

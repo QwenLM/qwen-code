@@ -11,8 +11,7 @@
   - `packages/cli/src/serve/server/pr-watch-drain.ts`
   - `packages/cli/src/serve/routes/session-pr-watches.ts`
   - `packages/cli/src/serve/routes/session-pr-bindings.ts`
-- Explicit boundary: `packages/cli/src/serve/routes/autofix-pr-watches.ts` is intentionally left untouched to avoid overlap with in-flight PR `#20495`.
-- Companion CI repair: `packages/web-templates/src/export-html/build.mjs` only re-tracks the document export runtime budget to clear an inherited mainline build failure; it does not change PR watch behavior.
+  - `packages/cli/src/serve/routes/autofix-pr-watches.ts` (`reason: 'not-a-repository'` on confirmed non-Git listings)
 
 ## Problem
 
@@ -35,12 +34,12 @@ Goals:
 
 - Eliminate per-tick writes for already-terminal (`merged` / `closed`) PR watch files in `recordListedPrStates()` while preserving transition detection, `suppressTransitionFiles` retirement, `listedKeys` reporting, and `open` slow-view guard behavior.
 - Eliminate per-tick writes in `drainOnePr()` when nothing in `pending`/`delivered` changed and `lastBoundAt` is already fresh within a bounded throttle window far below the 7-day `PR_WATCH_UNBOUND_AGE_MS` horizon.
-- Distinguish provably non-Git directories from real watch detection failures in `collectActivePrWatches()` without touching `autofix-pr-watches.ts` and without caching negative non-Git verdicts across `git init`.
+- Have `listAutofixPrWatches()` expose an explicit `reason: 'not-a-repository'` for confirmed non-Git workspaces and consume that field in `collectActivePrWatches()` instead of maintaining a fourth hand-rolled Git discovery walk.
 - Deduplicate genuine `watch detection unavailable` stderr warnings per workspace in `session-pr-bindings.ts` with automatic re-arm on recovery and bounded memory.
 
 Non-goals:
 
-- Modifying `packages/cli/src/serve/routes/autofix-pr-watches.ts` or caching `git worktree list` subprocess calls (handled independently by PR `#20495`).
+- Changing `git worktree list` caching and `.qwen/tmp` validation details (implemented independently by merged PR `#20495`).
 - Changing the `PrWatchState` on-disk schema, `PR_WATCH_UNBOUND_AGE_MS` (7 days), or `pr-watch-observation.ts` slow-view guard rules.
 - Skipping `recordListedPrStates()` writes for `open` PRs.
 
@@ -90,22 +89,21 @@ In `drainOnePr()`:
   - When `hasBinder` is true, also stamp `current.lastBoundAt = new Date(nowMs).toISOString()` at zero extra I/O cost.
   - Execute `writePrWatchState()` and clear `state.inFlight` on success.
 
-### 3. Distinguish confirmed non-Git directories and deduplicate failure warnings
+### 3. Distinguish confirmed non-Git listings and deduplicate failure warnings
 
-#### Confirmed non-Git check in `session-pr-watches.ts`
+#### Explicit `not-a-repository` reason from `autofix-pr-watches.ts`
+
+`listAutofixPrWatches()` already runs filesystem discovery through `resolveGitCommonDirAsync()` and knows when no Git repository covers the workspace. `AutofixPrWatchesView` now carries an optional `reason: 'not-a-repository'` field set only on confirmed non-Git results from the single-workspace listing: the cached confirmed-non-Git branch and the `worktrees.length === 0` branch when `resolved.definitelyNotRepo` is true. Real Git enumeration failures (invalid/broken `.git`, permission errors, or `git worktree list` failing inside a repository) keep `available: false` without a `reason`, preserving fail-open semantics. The workspace-qualified batch response members keep their existing shape and do not consume this field.
+
+#### `session-pr-watches.ts` consumes the reason
 
 In `collectActivePrWatches(workspaceCwd)`:
 
-1. Still call `listAutofixPrWatches(workspaceCwd)` first.
+1. Call `listAutofixPrWatches(workspaceCwd)` first.
 2. If `listing.unreadable` is non-empty, always return `undefined` (fail-open).
-3. If `!listing.available`, check `await isConfirmedNonGitDirectory(workspaceCwd)`:
-   - Resolve `realCwd = await realpath(workspaceCwd)` and verify `(await stat(realCwd)).isDirectory()`. Any failure (`ENOENT`, `EACCES`, non-directory, synthetic paths like `'/ws'`) returns `false` so the caller stays fail-open (`undefined`).
-   - Walk upward from `realCwd` to the filesystem root (`parent === dir`), checking every ancestor without stopping early at mount boundaries (so an outer Git repo reachable under `GIT_DISCOVERY_ACROSS_FILESYSTEM` is never missed):
-     - `lstat(join(dir, '.git'))`: must fail with `ENOENT`. Any existing file, directory, symlink (including broken symlink), or non-`ENOENT` error (such as `EACCES`) returns `false`.
-     - Bare / linked-gitdir check: `lstat(join(dir, 'HEAD'))` — if `ENOENT`, this directory cannot be a Git metadata directory. Otherwise (non-`ENOENT` error returns `false`; if `HEAD` exists, check both `lstat(join(dir, 'objects'))` and `lstat(join(dir, 'commondir'))` and return `false` unless both are confirmed `ENOENT`, covering files, reftable, and linked worktree gitdirs).
-   - Return `true` only when every ancestor up to the root passes cleanly.
-   - No permanent negative cache is kept: each check performs a few dentry-cached `lstat` calls and immediately detects a newly created `.git` after `git init`.
-4. When `isConfirmedNonGitDirectory(workspaceCwd)` returns `true`, treat the autofix listing as legitimately empty and continue into the existing `readCronTasks(workspaceCwd)` verify-pr watch inspection (so scheduled verify-pr tasks, malformed cron files, unparseable gates, and unresolvable remote hosts keep their exact existing fail-open guarantees).
+3. If `!listing.available` and `listing.reason !== 'not-a-repository'`, return `undefined` (fail-open); any missing path, permission error, or Git enumeration failure stays unknown.
+4. When `listing.available === false` with `reason === 'not-a-repository'`, treat the autofix listing as legitimately empty and continue into `readCronTasks(workspaceCwd)` verify-pr watch inspection (so scheduled verify-pr tasks, malformed cron files, unparseable gates, and unresolvable remote hosts keep their exact existing fail-open guarantees).
+5. Update the drain safety comment in `session-pr-refresh.ts`: `lastBoundAt` is refreshed within one tick of `PR_WATCH_LAST_BOUND_REFRESH_MS` (6h, 1/28 of the 7-day age-out horizon), and pin that ratio in `pr-watch-drain.write-skip.test.ts` (`PR_WATCH_LAST_BOUND_REFRESH_MS < PR_WATCH_UNBOUND_AGE_MS / 4`).
 
 #### Deduplicated stderr warning in `session-pr-bindings.ts`
 
@@ -120,11 +118,13 @@ In `scanWorkspaceBindings()`:
 
 - Unit tests cover:
   - `session-pr-refresh.terminal-write.test.ts` (plus existing `session-pr-refresh.test.ts`): already-`merged` and already-`closed` watch files skip `writePrWatchState()` while still populating `listedKeys`; state transitions (`open -> merged`, `closed -> open`), missing `observedAt`, and explicit slim-only `suppressTransitionFiles` retirement still write while wildcard suppression does not force rewrites; `open -> open` keeps advancing `observedAt` for slow-view guard parity.
-  - `pr-watch-drain.write-skip.test.ts` (plus existing `pr-watch-drain.test.ts` and `pr-watch-drain.scenario.test.ts`): empty `pending` with fresh `lastBoundAt` performs zero writes; missing, stale (`>= 6h`), or grossly future-skewed `lastBoundAt` writes; explicit empty `pending: []` normalizes once; pending delivery/drop/served-group progress/`mark.admitted` write-only retry (even when the 64-entry delivered ring is full) immediately writes; no-binder partial scan with empty `pending` performs zero writes; dormant no-op pending (`wakeDormant: false`) with fresh `lastBoundAt` performs zero writes.
-  - `session-pr-watches.test.ts`: real non-Git directory returns a defined empty `Map` (still honoring cron tasks and failing open on corrupt cron or unreadable state files); `git init` in a previously non-Git directory (and nested subdirectories under it) is observed immediately; bare Git repo (`HEAD` + `objects`), linked worktree gitdir (`HEAD` + `commondir`), broken `.git` symlink, regular file, and nonexistent path remain fail-open (`undefined`).
-  - `session-pr-bindings.test.ts`: empty-binding workspace skips `collectActivePrWatches()` with zero stderr; genuine watch detection failure (`undefined`) logs once across repeated scans, re-arms after recovery, and logs again on a subsequent failure.
+  - `pr-watch-drain.write-skip.test.ts` (plus existing `pr-watch-drain.test.ts` and `pr-watch-drain.scenario.test.ts`): empty `pending` with fresh `lastBoundAt` performs zero writes; missing, stale (`>= 6h`), or grossly future-skewed `lastBoundAt` writes; explicit empty `pending: []` normalizes once; pending delivery/drop/served-group progress/`mark.admitted` write-only retry (even when the 64-entry delivered ring is full) immediately writes; no-binder partial scan with empty `pending` performs zero writes; dormant no-op pending (`wakeDormant: false`) with fresh `lastBoundAt` performs zero writes; the 6h refresh window is pinned below a quarter of the 7-day unbound horizon.
+  - `session-pr-watches.test.ts`: `available: false` with explicit `reason: 'not-a-repository'` returns an empty `Map` (still honoring cron tasks and failing open on corrupt cron or unreadable state files); `available: false` without that reason stays fail-open (`undefined`).
+  - `autofix-pr-watches.test.ts` (with the `validation-perf` memo/`git init` assertions updated for `reason`): confirmed non-Git workspace returns `reason: 'not-a-repository'`; a directory carrying a broken `.git` remains fail-open without that reason.
+  - `session-pr-bindings.test.ts`: two-workspace dedup sequence (A fails twice -> 1 warning, B fails -> 2, A recovers then fails -> 3) pins per-workspace latch keying and recovery re-arm; empty-binding sequence (warn, drop binding, re-add, fail again -> 2) pins latch clearing; empty-binding workspace skips `collectActivePrWatches()` with zero stderr.
 - Full quality gates pass: `npm run build`, `npm run typecheck`, `node scripts/ts-file-size-ratchet.mjs`, `process-env-guard.test.ts`, ESLint/Prettier, and focused Vitest suites.
-- Local real-environment verification (isolated `HOME`, 40 terminal `merged`/`closed` watch files + non-Git workspace) measures before/after:
-  - Terminal listing rewrites per tick: `40 -> 0` (mtime unchanged on all 40 terminal files).
-  - No-op drain rewrites per tick: `40 -> 0`.
-  - Non-Git workspace `watch detection unavailable` stderr warnings across repeated scans: `N -> 0`.
+- Local real-environment verification (isolated `HOME`, 42 seeded bindings: 36 `merged`, 4 `closed`, 2 `open`; real filesystem/`git`/`gh` stub, plus a live isolated `qwen serve`) measures before/after:
+  - Terminal PR listing rewrites per tick: `40 -> 0` while listed keys stay `42` and open PR rewrites stay `2 -> 2`.
+  - No-op drain rewrites inside the six-hour window: `42 -> 0`; after advancing six hours: `42 -> 42`.
+  - Non-Git workspace `watch detection unavailable` stderr warnings across five scans of two workspaces: `10 -> 0`; a broken-Git workspace's repeated real failure logs `5 -> 1`.
+  - Live `qwen serve`: five `GET /sessions/pr-bindings` requests return `HTTP 200`, `partial: false`, `bindingsCount: 1`, `watching: false`, zero warnings; `GET /autofix-pr/watches` returns `available: false`, `reason: 'not-a-repository'`.

@@ -2452,8 +2452,9 @@ export function startSessionPrRefreshTimer(deps: {
      * absent — a complete-looking scan would delete the watch file of a PR
      * whose only binder lives there. Partial suppresses that unbound-delete
      * branch only: the stale age-out still runs, but its window is seven days
-     * while the full tick refreshes `lastBoundAt` every interval, so it cannot
-     * fire for a workspace the tick still sees.
+     * while a bound file's `lastBoundAt` is refreshed within one tick of
+     * `PR_WATCH_LAST_BOUND_REFRESH_MS` (6 hours, 1/28 of the horizon) on the
+     * full tick, so it cannot fire for a workspace the tick still sees.
      */
     async drainNow(workspaceCwd: string, sessionId?: string): Promise<void> {
       // Prompt drain stays gated by explicit subscription (`getPrDrainDeps`

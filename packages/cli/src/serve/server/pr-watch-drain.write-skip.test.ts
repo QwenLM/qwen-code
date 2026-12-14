@@ -13,6 +13,7 @@ import type { SessionPrBindingSummary } from '../routes/session-pr-bindings.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import {
   PR_WATCH_LAST_BOUND_REFRESH_MS,
+  PR_WATCH_UNBOUND_AGE_MS,
   createPrWatchDrainState,
   runPrWatchDrainTick,
   type PrWatchDrainDeps,
@@ -60,6 +61,12 @@ function makeRuntime(): WorkspaceRuntime {
 }
 
 describe('runPrWatchDrainTick no-op write skipping', () => {
+  it('keeps the lastBoundAt refresh window far below the unbound age-out horizon', () => {
+    expect(PR_WATCH_LAST_BOUND_REFRESH_MS).toBeLessThan(
+      PR_WATCH_UNBOUND_AGE_MS / 4,
+    );
+  });
+
   let dir: string;
   let state: PrWatchDrainState;
 

@@ -670,9 +670,11 @@ as `qwen autofix-pr status` lists them, read from the watches' files under
 the clone's main worktree (`.qwen/tmp`), each opened without following a link
 and without blocking. No lock is taken, GitHub is not asked, and no git
 command runs but `git worktree list`, which finds the clone. The answer is
-`{ v: 1, available, root?, now?, watches, unreadable? }`: `available` is false,
+`{ v: 1, available, reason?, root?, now?, watches, unreadable? }`: `available` is false,
 with no watches, when no git repository is found for the workspace (or git
-cannot run there), and `root` is the clone's main worktree, the same for two
+cannot run there); `reason: 'not-a-repository'` is present only when filesystem
+discovery confirmed no repository covers the workspace (a broken repository or
+enumeration failure omits it), and `root` is the clone's main worktree, the same for two
 workspaces of one clone. A watch carries the fields of `status` (Section 6.10
 of the `/autofix-pr` design) but `thisSession`, `worktreePath`, `pushTarget`,
 `gitTrusted` and `worktreeWork`; its `session` is the session that owns it,
