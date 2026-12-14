@@ -840,15 +840,28 @@ describe('MCPOAuthProvider callback binding and liveness', () => {
     await probe.close();
 
     const realSetTimeout = globalThis.setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
     const arms: number[] = [];
+    const handles: unknown[] = [];
+    const cleared: unknown[] = [];
     const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
       cb: (...args: unknown[]) => void,
       ms?: number,
       ...rest: unknown[]
     ) => {
-      if (ms === 5 * 60 * 1000) arms.push(Date.now());
-      return realSetTimeout(cb, ms, ...rest);
+      const handle = realSetTimeout(cb, ms, ...rest);
+      if (ms === 5 * 60 * 1000) {
+        arms.push(Date.now());
+        handles.push(handle);
+      }
+      return handle;
     }) as unknown as typeof setTimeout);
+    const clearSpy = vi.spyOn(globalThis, 'clearTimeout').mockImplementation(((
+      handle: unknown,
+    ) => {
+      cleared.push(handle);
+      return realClearTimeout(handle as Parameters<typeof clearTimeout>[0]);
+    }) as unknown as typeof clearTimeout);
 
     const events = new EventEmitter();
     let authUrl: string | undefined;
@@ -876,10 +889,14 @@ describe('MCPOAuthProvider callback binding and liveness', () => {
     releaseRegistration();
     await vi.waitFor(() => expect(authUrl).toBeDefined());
     spy.mockRestore();
+    clearSpy.mockRestore();
 
     // Only the setup safety net exists while DCR is in flight; the user's
     // 5-minute window is armed once the authorization URL is issued.
     expect(armsDuringRegistration).toBe(1);
     expect(arms.length).toBe(2);
+    // Counting arms alone would stay green with both timers left armed, and
+    // the setup deadline would then cut the user's window short.
+    expect(cleared).toContain(handles[0]);
   });
 });
