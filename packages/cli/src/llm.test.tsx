@@ -2226,9 +2226,8 @@ describe('llm.tsx main function', () => {
       .mockImplementation((code) => {
         throw new MockProcessExitError(code);
       });
-    const { loadCliConfig, parseArguments } = await import(
-      './config/config.js'
-    );
+    const { loadCliConfig } = await import('./config/config.js');
+    const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     const cleanupModule = await import('./utils/cleanup.js');
     const validatorModule = await import('./validateNonInterActiveAuth.js');
@@ -2299,6 +2298,7 @@ describe('llm.tsx main function', () => {
       extensions: [],
     } as unknown as CliArgs);
     const settingsStub = {
+      user: userSettings,
       errors: [],
       merged: {
         advanced: {},
