@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { act, type ReactNode } from 'react';
 import postcss, { type AtRule, type ChildNode, type Rule } from 'postcss';
 import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
+import { formatPeerDisplay } from '@qwen-code/qwen-code-core';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider, type WebShellLanguage } from '../i18n';
@@ -577,7 +578,11 @@ describe('StreamingStatus background label formatting and single-line hooks', ()
         container.firstElementChild?.querySelectorAll(':scope > span')[1];
       expect(labelEl?.textContent).toBe(expectedText);
       expect(labelEl?.getAttribute('title')).toBe(label);
-      expect(labelEl?.getAttribute('aria-label')).toBe(label);
+      const descId = labelEl?.getAttribute('aria-describedby');
+      expect(descId).toBeTruthy();
+      expect(container.querySelector(`[id="${descId}"]`)?.textContent).toBe(
+        label,
+      );
     },
   );
 
@@ -593,7 +598,8 @@ describe('StreamingStatus background label formatting and single-line hooks', ()
     const labelEl =
       container.firstElementChild?.querySelectorAll(':scope > span')[1];
     expect(labelEl?.textContent).toBe('来自另一个会话（qwen-code-9f）: done');
-    expect(labelEl?.getAttribute('aria-label')).toBe(
+    const descId = labelEl?.getAttribute('aria-describedby');
+    expect(container.querySelector(`[id="${descId}"]`)?.textContent).toBe(
       'Message from another session (qwen-code-9f): done',
     );
   });
@@ -622,7 +628,7 @@ describe('StreamingStatus background label formatting and single-line hooks', ()
     },
   );
 
-  it('exposes the untruncated label text via aria-label without hover', () => {
+  it('exposes the untruncated label text via sr-only aria-describedby without hover', () => {
     const longLabel =
       'Message from another session (qwen-code-9f): ' + 'x'.repeat(300);
     const container = render(
@@ -631,8 +637,13 @@ describe('StreamingStatus background label formatting and single-line hooks', ()
     );
     const labelEl =
       container.firstElementChild?.querySelectorAll(':scope > span')[1];
-    expect(labelEl?.getAttribute('aria-label')).toBe(longLabel);
+    const descId = labelEl?.getAttribute('aria-describedby');
+    expect(descId).toBeTruthy();
+    const srOnly = container.querySelector(`[id="${descId}"]`);
+    expect(srOnly?.textContent).toBe(longLabel);
+    expect(srOnly?.className).toContain('srOnly');
     expect(labelEl?.textContent?.length).toBeLessThan(longLabel.length);
+    expect(labelEl?.hasAttribute('aria-label')).toBe(false);
   });
 
   it('falls back to localized processing copy when a peer turn only passes its kind', () => {
@@ -657,6 +668,55 @@ describe('StreamingStatus background label formatting and single-line hooks', ()
     expect(labelEl?.textContent).toBe(`Processing ${raw} results`);
     expect(labelEl?.getAttribute('title')).toBe(`Processing ${raw} results`);
   });
+
+  it.each([
+    {
+      name: 'another session',
+      fields: { from: 'sess-1', fromName: 'qwen-code-9f', content: 'done' },
+    },
+    {
+      name: 'trusted controller',
+      fields: {
+        from: 'sess-1',
+        content: 'deploy green',
+        controller: { id: 'ci', label: 'ci-bot' },
+      },
+    },
+    {
+      name: 'own process',
+      fields: {
+        from: 'sess-1',
+        fromName: 'worker-1',
+        content: 'built',
+        selfSent: true,
+      },
+    },
+    {
+      name: 'empty preview',
+      fields: { from: 'sess-1', fromName: 'bot', content: '' },
+    },
+    {
+      name: 'name containing close-paren-colon',
+      fields: { from: 'sess-1', fromName: 'ci): x', content: 'hello' },
+    },
+  ])(
+    'cross-package contract: real formatPeerDisplay output ($name) is compacted, not raw fallback',
+    ({ fields }) => {
+      const producerLabel = formatPeerDisplay(fields);
+      const container = render(
+        {},
+        { backgroundLabel: producerLabel, backgroundKind: 'peer' },
+      );
+      const labelEl =
+        container.firstElementChild?.querySelectorAll(':scope > span')[1];
+      expect(labelEl).toBeTruthy();
+      // The regex must match the producer's output: the rendered text must
+      // NOT be the raw English sentence (which is what the fallback renders).
+      expect(labelEl?.textContent).not.toBe(producerLabel);
+      expect(labelEl?.textContent).not.toContain('Message from');
+      expect(labelEl?.getAttribute('title')).toBe(producerLabel);
+    },
+  );
 });
 
 describe('StreamingStatus and composer status row CSS contracts', () => {

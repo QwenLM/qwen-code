@@ -82,6 +82,7 @@ export function StreamingStatus({
     useStreamingLoadingMetrics();
   const { t } = useI18n();
   const estimateDescriptionId = useId();
+  const backgroundDescriptionId = useId();
   const [elapsed, setElapsed] = useState(0);
   const startTime = useRef(Date.now());
   const [dotFrame, setDotFrame] = useState(0);
@@ -173,7 +174,7 @@ export function StreamingStatus({
           <span
             className={styles.label}
             title={backgroundStatus.title}
-            aria-label={backgroundStatus.title}
+            aria-describedby={backgroundDescriptionId}
           >
             {backgroundStatus.text}
           </span>
@@ -206,6 +207,11 @@ export function StreamingStatus({
       </div>
       {/* Outside the status div so the visible line's text stays exact for
           assistive tech and text assertions alike. */}
+      {backgroundStatus && (
+        <span id={backgroundDescriptionId} className={styles.srOnly}>
+          {backgroundStatus.title}
+        </span>
+      )}
       {estimatedOutputTokens > 0 && (
         <span id={estimateDescriptionId} className={styles.srOnly}>
           {t('stream.tokensEstimate')}
