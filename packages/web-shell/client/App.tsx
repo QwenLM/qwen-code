@@ -343,6 +343,11 @@ import {
   useHeaderPrSession,
 } from './components/SessionPrHeaderStatus';
 import {
+  createSessionPrRefreshAction,
+  resolveSessionPrWorkspaceScope,
+  SESSION_PR_REFRESH_FEATURE,
+} from './components/sidebar/session-pr-refresh';
+import {
   restoreSessionStatusSummary,
   useSessionPrHeaderSync,
 } from './hooks/use-session-pr-header-sync';
@@ -27110,6 +27115,53 @@ export function App({
     sidebarRailLayout: sidebarRailEnabled,
     sidebarPage,
   });
+  const headerPrRefreshAction = useMemo(() => {
+    const session = currentSessionSummary;
+    if (!session || session.sessionId !== connection.sessionId) {
+      return undefined;
+    }
+    return createSessionPrRefreshAction(
+      {
+        scope: resolveSessionPrWorkspaceScope({
+          sessionWorkspaceCwd: session.workspaceCwd,
+          workspaces,
+          workspaceCatalogAdvertised:
+            workspaces.length > 0 ||
+            workspace.capabilities?.workspaces !== undefined ||
+            connection.capabilities?.workspaces !== undefined,
+          primaryWorkspaceCwd:
+            workspaces.find((entry) => entry.primary)?.cwd ??
+            workspace.capabilities?.workspaceCwd ??
+            connection.workspaceCwd,
+          lockedWorkspaceCwd,
+          allowImplicitPrimaryFallback: true,
+        }),
+        client: workspace.client,
+        sessionPrRefreshEnabled:
+          (
+            connection.capabilities?.features ??
+            workspace.capabilities?.features
+          )?.includes(SESSION_PR_REFRESH_FEATURE) === true,
+        standalone: sessionIsStandalone,
+        refreshWorkspace: sessionCatalogController.refreshWorkspace,
+      },
+      session.sessionId,
+    );
+  }, [
+    connection.capabilities?.features,
+    connection.capabilities?.workspaces,
+    connection.sessionId,
+    connection.workspaceCwd,
+    currentSessionSummary,
+    lockedWorkspaceCwd,
+    sessionCatalogController.refreshWorkspace,
+    sessionIsStandalone,
+    workspace.capabilities?.features,
+    workspace.capabilities?.workspaceCwd,
+    workspace.capabilities?.workspaces,
+    workspace.client,
+    workspaces,
+  ]);
   const hasLeadingQrAction = showMobileAccess && workspaceContextActive;
   const resolveUsageNavigation = useUsageNavigation(
     blocks,
@@ -28295,6 +28347,7 @@ export function App({
                             compact={false}
                             hidePrSummary={!headerPrSession}
                             onOpen={refreshCurrentSessionStatus}
+                            onRefreshPr={headerPrRefreshAction}
                             onSendSyncFollowUp={sendStackSyncFollowUp}
                           />
                         ) : undefined
@@ -28404,6 +28457,7 @@ export function App({
                                     compact
                                     actionClassName={actionClassName}
                                     onOpen={refreshCurrentSessionStatus}
+                                    onRefreshPr={headerPrRefreshAction}
                                     onSendSyncFollowUp={sendStackSyncFollowUp}
                                   />
                                 ) : null}
