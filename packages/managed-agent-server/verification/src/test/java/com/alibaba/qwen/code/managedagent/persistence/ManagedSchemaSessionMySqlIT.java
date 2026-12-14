@@ -3,8 +3,10 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRef;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 
 import javax.sql.DataSource;
 
@@ -21,20 +23,14 @@ import java.util.concurrent.TimeoutException;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+@Execution(ExecutionMode.SAME_THREAD)
 public class ManagedSchemaSessionMySqlIT extends ManagedSchemaSessionStoreTest {
-    private IsolatedManagedSchemaMySqlTestDatabase database;
+    @RegisterExtension
+    static final ManagedSchemaMySqlDatabase database = new ManagedSchemaMySqlDatabase();
 
     @Override
     protected DataSource dataSource() {
-        database = new IsolatedManagedSchemaMySqlTestDatabase();
-        return database.source();
-    }
-
-    @AfterEach
-    void removeOwnedDatabase() {
-        if (database != null) {
-            database.close();
-        }
+        return database.initializedSource();
     }
 
     @Test

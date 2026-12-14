@@ -2128,6 +2128,10 @@ export interface ReplyCheck {
   /** Where the answers are kept: one never changes, so each comment is
    * asked about once. */
   cachePath: string;
+  /** The absolute time this check must stop asking. A composite helper
+   * shares one call with other stages, so it caps this one by what the call
+   * has left instead of by a budget sized for a call of its own. */
+  deadlineMs?: number;
 }
 
 function readReplyCache(path: string): Record<string, string | null> {
@@ -2173,9 +2177,10 @@ function markOrphanReplies(
       NO_FOLLOW,
     );
   };
-  const deadline = check.strict
-    ? Date.now() + ROUND_REPLY_CHECK_BUDGET_MS
-    : gateDeadline;
+  const deadline = Math.min(
+    check.deadlineMs ?? Infinity,
+    check.strict ? Date.now() + ROUND_REPLY_CHECK_BUDGET_MS : gateDeadline,
+  );
   let asked = 0;
   let failed = false;
   for (const thread of pr.reviewThreads.nodes) {
@@ -2487,6 +2492,9 @@ export interface SnapshotArgs {
   /** The task, as `schedule` minted it: with `--gate`, the task whose gate
    * this is; without, the task that woke the round. */
   task?: string;
+  /** The absolute time this snapshot must finish by, when a composite
+   * helper shares one call with other stages. */
+  deadlineMs?: number;
 }
 
 /** Creates or touches `path`; a link is not followed. */
@@ -2913,11 +2921,31 @@ export function withAbandonedFix(
   };
 }
 
-export function runSnapshot(args: SnapshotArgs): void {
-  if (args.gate) {
-    runGate(args);
-    return;
-  }
+export interface SnapshotSummary {
+  headSha: string;
+  isDraft: boolean;
+  url: string;
+  title?: string;
+  action: Snapshot['action'];
+  baseBehind?: boolean;
+  lagging?: boolean;
+  truncated: string[];
+  events: number;
+  eventTypes: Array<SnapshotEvent['type']>;
+  snapshot: string;
+  roundId: string;
+}
+
+export interface SnapshotTakeResult {
+  snapshot: Snapshot;
+  snapshotPath: string;
+  roundId: string;
+  summary: SnapshotSummary;
+}
+
+export function takeSnapshot(
+  args: Omit<SnapshotArgs, 'gate'>,
+): SnapshotTakeResult {
   const paths = autofixPrPaths(resolveWatchRoot(args.pr), args.pr);
   const state = requireState(paths.statePath, args.pr);
   assertWatching(state, args.task);
@@ -2928,7 +2956,10 @@ export function runSnapshot(args: SnapshotArgs): void {
   // When this snapshot began to read the PR: the gate's runs that read it
   // later may have reported what it does not hold (`fix-start`).
   const readAt = new Date().toISOString();
-  const { pr } = fetchPrData(state, roundReplyCheck(state));
+  const { pr } = fetchPrData(
+    state,
+    roundReplyCheck(state, true, args.deadlineMs),
+  );
   // Asked only when the API disagrees with the watch: whether the branch
   // moved, or the API has yet to see the head `sync` or `push` recorded.
   let branchHead: string | null | undefined;
@@ -3017,15 +3048,23 @@ export function runSnapshot(args: SnapshotArgs): void {
     NO_FOLLOW,
   );
   const { events, ...rest } = snapshot;
-  writeStdoutLine(
-    JSON.stringify({
-      ...rest,
-      events: events.length,
-      eventTypes: [...new Set(events.map((event) => event.type))],
-      snapshot: paths.snapshotPath,
-      roundId,
-    }),
-  );
+  const summary: SnapshotSummary = {
+    ...rest,
+    events: events.length,
+    eventTypes: [...new Set(events.map((event) => event.type))],
+    snapshot: paths.snapshotPath,
+    roundId,
+  };
+  return { snapshot, snapshotPath: paths.snapshotPath, roundId, summary };
+}
+
+export function runSnapshot(args: SnapshotArgs): void {
+  if (args.gate) {
+    runGate(args);
+    return;
+  }
+  const taken = takeSnapshot(args);
+  writeStdoutLine(JSON.stringify(taken.summary));
 }
 
 /** The longest line a body keeps in the snapshot file; longer ones fold. */
@@ -3052,6 +3091,7 @@ export function bodyLines(body: string): Array<string | string[]> {
 export function roundReplyCheck(
   state: AutofixPrState,
   strict = true,
+  deadlineMs?: number,
 ): ReplyCheck {
   const seen = new Set([...state.handledCommentIds, ...state.postedCommentIds]);
   return {
@@ -3059,6 +3099,7 @@ export function roundReplyCheck(
     strict,
     cachePath: autofixPrPaths(resolveWatchRoot(state.prNumber), state.prNumber)
       .repliesPath,
+    ...(deadlineMs === undefined ? {} : { deadlineMs }),
   };
 }
 

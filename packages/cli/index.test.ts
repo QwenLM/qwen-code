@@ -50,7 +50,10 @@ describe.each([
         [`--unhandled-rejections=${mode}`, 'index.js', ...args],
         {
           cwd: directory,
-          env: { ...process.env, NODE_OPTIONS: '' },
+          env: {
+            ...process.env,
+            NODE_OPTIONS: '--disable-warning=UNDICI-EHPA',
+          },
           encoding: 'utf8',
           timeout: 5000,
         },
@@ -74,7 +77,10 @@ describe.each([
         [`--unhandled-rejections=${mode}`, 'index.js', ...args],
         {
           cwd: directory,
-          env: { ...process.env, NODE_OPTIONS: '' },
+          env: {
+            ...process.env,
+            NODE_OPTIONS: '--disable-warning=UNDICI-EHPA',
+          },
           encoding: 'utf8',
           timeout: 5000,
         },
@@ -93,7 +99,10 @@ describe.each([
     );
     const result = spawnSync(process.execPath, ['index.js', ...args], {
       cwd: directory,
-      env: { ...process.env, NODE_OPTIONS: '' },
+      env: {
+        ...process.env,
+        NODE_OPTIONS: '--disable-warning=UNDICI-EHPA',
+      },
       encoding: 'utf8',
       timeout: 5000,
     });
@@ -110,7 +119,10 @@ describe.each([
     );
     const result = spawnSync(process.execPath, ['index.js', ...args], {
       cwd: directory,
-      env: { ...process.env, NODE_OPTIONS: '' },
+      env: {
+        ...process.env,
+        NODE_OPTIONS: '--disable-warning=UNDICI-EHPA',
+      },
       encoding: 'utf8',
       timeout: 5000,
     });

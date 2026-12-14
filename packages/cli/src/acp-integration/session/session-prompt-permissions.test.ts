@@ -39,10 +39,12 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { Session } from './Session.js';
-import * as sessionReferences from './session-references.js';
+import * as sessionReferences from '../../runtime/session-references.js';
 
 import { ApprovalMode } from '@qwen-code/qwen-code-core';
 import * as core from '@qwen-code/qwen-code-core';
+import { emitHookTerminalSequences } from '@qwen-code/qwen-code-core/hooks/hook-terminal-sequence.js';
+import type { HookExecutionResult } from '@qwen-code/qwen-code-core/hooks/types.js';
 
 import type {
   AgentSideConnection,
@@ -1586,69 +1588,11 @@ describe('Session', () => {
       expect(execute).toHaveBeenCalledOnce();
     });
 
-    it('emits terminalSequence returned by permission notification hooks over ACP', async () => {
-      pinLegacyLoop();
-      const notificationHookSpy = vi
-        .spyOn(core, 'fireNotificationHook')
-        .mockResolvedValue({ terminalSequence: '\x07' });
-      const executeSpy = vi.fn().mockResolvedValue({
-        llmContent: 'ok',
-        returnDisplay: 'ok',
-      });
-      const onConfirmSpy = vi.fn().mockResolvedValue(undefined);
-      const invocation = {
-        params: { path: '/tmp/file.txt' },
-        getDefaultPermission: vi.fn().mockResolvedValue('ask'),
-        getConfirmationDetails: vi.fn().mockResolvedValue({
-          type: 'info',
-          title: 'Need permission',
-          prompt: 'Allow?',
-          onConfirm: onConfirmSpy,
-        }),
-        getDescription: vi.fn().mockReturnValue('Inspect file'),
-        toolLocations: vi.fn().mockReturnValue([]),
-        execute: executeSpy,
-      };
-      const tool = {
-        name: 'read_file',
-        kind: core.Kind.Read,
-        build: vi.fn().mockReturnValue(invocation),
-      };
+    it('forwards hook terminal sequences over ACP until the session is disposed', () => {
+      const result = (terminalSequence: string) =>
+        ({ output: { terminalSequence } }) as HookExecutionResult;
 
-      mockToolRegistry.getTool.mockReturnValue(tool);
-      mockConfig.getApprovalMode = vi
-        .fn()
-        .mockReturnValue(ApprovalMode.DEFAULT);
-      mockConfig.getPermissionManager = vi.fn().mockReturnValue(null);
-      mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
-      mockConfig.getMessageBus = vi.fn().mockReturnValue({});
-      mockChat.sendMessageStream = vi.fn().mockResolvedValue(
-        createStreamWithChunks([
-          {
-            type: core.StreamEventType.CHUNK,
-            value: {
-              functionCalls: [
-                {
-                  id: 'call-terminal-sequence',
-                  name: 'read_file',
-                  args: { path: '/tmp/file.txt' },
-                },
-              ],
-            },
-          },
-        ]),
-      );
-
-      try {
-        await session.prompt({
-          sessionId: 'test-session-id',
-          prompt: [{ type: 'text', text: 'run tool' }],
-        });
-        await new Promise<void>((resolve) => setImmediate(resolve));
-      } finally {
-        notificationHookSpy.mockRestore();
-      }
-
+      emitHookTerminalSequences(mockConfig, [result('\x07')]);
       expect(mockClient.extNotification).toHaveBeenCalledWith(
         'qwen/notify/session/terminal-sequence',
         {
@@ -1657,6 +1601,10 @@ describe('Session', () => {
           terminalSequence: '\x07',
         },
       );
+
+      session.dispose();
+      emitHookTerminalSequences(mockConfig, [result('\x1b]0;t\x07')]);
+      expect(mockClient.extNotification).toHaveBeenCalledTimes(1);
     });
 
     it('allows info confirmation tools in plan mode', async () => {

@@ -16,10 +16,9 @@
  * Dependency-free (node:* builtins only) so it runs in lint_and_static before
  * dependency installation and in HELPER_TESTS_DEP_FREE.
  *
- * The diff plumbing below (merge-base resolution, partial-clone fallback,
- * NUL-delimited parsers, working-tree/index collection) is shared with
- * `scripts/ts-file-size-ratchet.mjs`, which imports it for its own diff-scoped
- * production guard. `npm run check:file-sizes` runs both guards locally.
+ * The working-tree / index collection below is also imported by
+ * `scripts/ts-file-size-ratchet.mjs` for its additive `--local` / `--staged`
+ * modes; `npm run check:file-sizes` runs both guards locally.
  */
 import { execFile } from 'node:child_process';
 import {
@@ -52,6 +51,15 @@ const PARTIAL = [
   '-c',
   'remote.origin.promisor=true',
 ];
+
+// A blobless clone lazily fetches whatever `git diff`/`git show` asks for, and
+// PARTIAL above opts into that on purpose — so offline mode has to forbid the
+// transport. Same pair scripts/pre-push.mjs hardens its child guards with:
+// GIT_NO_LAZY_FETCH needs Git 2.45+, so GIT_ALLOW_PROTOCOL covers older git.
+const OFFLINE_GIT_ENV = {
+  GIT_NO_LAZY_FETCH: '1',
+  GIT_ALLOW_PROTOCOL: 'none',
+};
 
 export function isTrackedTestFile(filePath) {
   const normalized = filePath.replace(/\\/g, '/');
@@ -267,22 +275,38 @@ export async function hasBypassLabel({
   return pr.labels.some((entry) => entry?.name === label);
 }
 
-export async function runGitCommand(...args) {
+async function gitWith(env, ...args) {
   const { stdout } = await execFileAsync('git', args, {
     maxBuffer: 64 * 1024 * 1024,
     timeout: 120_000,
+    env,
   });
   return stdout;
 }
 
-const git = runGitCommand;
+const git = (...args) => gitWith(undefined, ...args);
 
-// `resolve` (not `join`) so callers may pass an absolute path resolved against
-// the repository root rather than the invocation cwd.
+function makeOfflineGit(env) {
+  return (...args) => gitWith({ ...env, ...OFFLINE_GIT_ENV }, ...args);
+}
+
+// `resolve` (not `join`) so callers may pass an absolute path anchored at the
+// repository root rather than the invocation cwd.
 function defaultReadLines(filePath) {
   const fullPath = resolve(process.cwd(), filePath);
   if (!existsSync(fullPath)) return 0;
   return countLogicalLines(readFileSync(fullPath, 'utf8'));
+}
+
+function makeRevisionLineReader(runGit, revision) {
+  return async (filePath) => {
+    const target = `${revision}:${filePath}`;
+    try {
+      return countLogicalLines(await runGit('show', target));
+    } catch {
+      return countLogicalLines(await runGit(...PARTIAL, 'show', target));
+    }
+  };
 }
 
 /**
@@ -308,14 +332,13 @@ async function recordsFromNumstat({
   if (missing.length > 0) {
     throw new Error(`numstat produced no row for: ${missing.join(', ')}`);
   }
-
   const records = [];
   for (const entry of entries) {
     const status = statuses.get(entry.path) ?? 'M';
     if (status === 'D' || !isTracked(entry.path)) continue;
     const headLines = useIndex
       ? countLines(await runGit('show', `:${entry.path}`))
-      : readLines(entry.path);
+      : await readLines(entry.path);
     let { added, deleted } = entry;
     if (entry.binary) {
       let baseLines = 0;
@@ -334,25 +357,33 @@ async function recordsFromNumstat({
   return records;
 }
 
-/**
- * Collects changed-file records between a PR's merge base and head. `isTracked`
- * selects the guard's scope, so the production ratchet reuses this same
- * merge-base + partial-clone path instead of keeping a second copy.
- */
-export async function measureDiff({
+export async function measure({
   fetchJson,
   runGit,
   readLines = defaultReadLines,
   repo,
   baseSha,
   headSha,
-  isTracked = isTrackedTestFile,
 }) {
-  const compare = await fetchJson(
-    `/repos/${repo}/compare/${baseSha}...${headSha}?per_page=1`,
-  );
-  const mergeBase = compare?.merge_base_commit?.sha;
-  if (!mergeBase) throw new Error('compare API returned no merge base');
+  let mergeBase;
+  if (fetchJson && repo) {
+    const compare = await fetchJson(
+      `/repos/${repo}/compare/${baseSha}...${headSha}?per_page=1`,
+    );
+    mergeBase = compare?.merge_base_commit?.sha;
+    if (!mergeBase) throw new Error('compare API returned no merge base');
+  } else {
+    try {
+      mergeBase = (await runGit('merge-base', baseSha, headSha)).trim();
+    } catch {
+      // handled below
+    }
+    if (!mergeBase) {
+      throw new Error(
+        `could not resolve merge base between ${baseSha} and ${headSha}`,
+      );
+    }
+  }
 
   let partial = false;
   try {
@@ -396,10 +427,10 @@ export async function measureDiff({
     );
     const statuses = parseNameStatus(nameStatusText);
     const candidatePaths = [...statuses.entries()]
-      .filter(([path, status]) => status !== 'D' && isTracked(path))
+      .filter(([path, status]) => status !== 'D' && isTrackedTestFile(path))
       .map(([path]) => path);
     if (candidatePaths.length === 0) {
-      return { mergeBase, records: [] };
+      return { mergeBase, result: evaluateTestFileSizes([]) };
     }
 
     const numstatText = await runDiff(
@@ -421,10 +452,10 @@ export async function measureDiff({
       candidatePaths,
       numstatText,
       useIndex: false,
-      isTracked,
+      isTracked: isTrackedTestFile,
     });
 
-    return { mergeBase, records };
+    return { mergeBase, result: evaluateTestFileSizes(records) };
   } finally {
     if (partial) {
       await runGit(
@@ -434,11 +465,6 @@ export async function measureDiff({
       ).catch(() => {});
     }
   }
-}
-
-export async function measure(options) {
-  const { mergeBase, records } = await measureDiff(options);
-  return { mergeBase, result: evaluateTestFileSizes(records) };
 }
 
 const LOCAL_BASE_CANDIDATES = ['origin/main', 'main', 'HEAD~1'];
@@ -455,7 +481,7 @@ export async function resolveLocalBase(runGit, baseRef) {
       const sha = (await runGit('merge-base', candidate, 'HEAD')).trim();
       if (sha) return { base: sha, candidate };
     } catch {
-      // Candidate absent (no origin remote, no main branch, root commit).
+      // Candidate absent (no upstream/origin remote, no main branch, root commit).
     }
   }
   throw new Error(
@@ -464,18 +490,13 @@ export async function resolveLocalBase(runGit, baseRef) {
 }
 
 /**
- * Collects changed-file records from the local checkout.
- *
- * `staged` without an explicit file list compares HEAD with the index, read
- * through `git show :path` so unstaged edits cannot mask what the pending
- * commit contains. With a list — the `lint-staged` contract — it compares HEAD
- * with the working tree for those paths instead: lint-staged applies task
- * rewrites to the index only AFTER the whole chain, and stashes unstaged edits
- * for the duration, so during a task the working tree is what the commit will
- * contain while the index still holds the pre-formatter content.
- *
- * Otherwise the resolved base is compared with the working tree, covering
- * committed and uncommitted changes alike.
+ * Collects changed-file records from the local checkout. `staged` without an
+ * explicit file list reads the index (`git show :path`), so unstaged edits
+ * cannot mask the pending commit; with a list — the `lint-staged` contract —
+ * it reads the working tree for those paths, because lint-staged applies task
+ * rewrites to the index only after the whole chain. Otherwise the resolved
+ * merge base is compared with the working tree, covering committed, uncommitted
+ * and untracked changes.
  */
 export async function measureWorkingTree({
   runGit,
@@ -497,8 +518,9 @@ export async function measureWorkingTree({
         '--verify',
         marker,
       ).catch(() => '');
-      if (incoming.trim())
+      if (incoming.trim()) {
         return { base: 'HEAD', candidate: 'HEAD', records: [] };
+      }
     }
   }
   // git reports repo-root-relative paths but interprets bare pathspecs and
@@ -583,7 +605,7 @@ export async function measureWorkingTree({
     );
   }
   for (const path of untracked) {
-    const headLines = readAtRoot(path);
+    const headLines = await readAtRoot(path);
     records.push({
       path,
       status: 'A',
@@ -596,9 +618,7 @@ export async function measureWorkingTree({
 }
 
 /**
- * Shared `--json` / `--local [baseRef]` / `--staged [files...]` arms. Returns
- * the index of the first token it did not consume so each entry point can
- * reject unknown arguments instead of silently ignoring them.
+ * Shared `--json` / `--local [baseRef]` / `--staged [files...]` arms.
  */
 export function parseScopeArgs(argv, start, options) {
   let i = start;
@@ -623,74 +643,113 @@ export function parseScopeArgs(argv, start, options) {
   return i;
 }
 
-function parseArgs(argv) {
-  const options = { mode: 'ci', json: false, paths: [] };
-  const at = parseScopeArgs(argv, 0, options);
-  if (at < argv.length) throw new Error(`unknown argument: ${argv[at]}`);
-  return options;
-}
-
-async function runLocalMode(options, workingTreeFn) {
-  let measured;
-  try {
-    measured = await workingTreeFn({
-      runGit: git,
-      baseRef: options.baseRef,
-      staged: options.mode === 'staged',
-      paths: options.paths,
-    });
-  } catch (error) {
-    console.error(
-      `test file size check could not run (${firstLine(error.message)}); failing the check`,
-    );
-    process.exitCode = 1;
-    return;
-  }
-
-  const result = evaluateTestFileSizes(measured.records);
-  if (options.json) {
-    console.log(JSON.stringify({ base: measured.base, ...result }, null, 2));
-  } else {
-    if (!options.baseRef && measured.candidate === 'HEAD~1') {
-      console.error(
-        'warning: neither origin/main nor main resolved; comparing only the last commit (HEAD~1). Pass --local <ref> to widen the base.',
-      );
-    }
-    const summary = renderSummary(result);
-    if (summary) {
-      console.log(`Base ${measured.base.slice(0, 12)}\n\n${summary}`);
+function parseCliArgs(argv) {
+  let base;
+  let head;
+  let json = false;
+  let mode;
+  let baseRef;
+  const paths = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--json') json = true;
+    else if (arg === '--base' && argv[i + 1]) base = argv[++i];
+    else if (arg === '--head' && argv[i + 1]) head = argv[++i];
+    else if (arg === '--local') {
+      mode = 'local';
+      if (argv[i + 1] && !argv[i + 1].startsWith('--')) baseRef = argv[++i];
+    } else if (arg === '--staged') {
+      mode = 'staged';
+      while (argv[i + 1] && !argv[i + 1].startsWith('--'))
+        paths.push(argv[++i]);
     } else {
-      console.log(
-        `Test file size check passed (base ${measured.base.slice(0, 12)}, ${result.green.length} changed test file(s) within limits).`,
-      );
-    }
-    for (const annotation of renderAnnotations(result)) {
-      console.log(annotation);
+      throw new Error(`unknown argument: ${arg}`);
     }
   }
-  if (result.red.length > 0) process.exitCode = 1;
+  if (mode === 'staged' && baseRef) {
+    throw new Error('--local <ref> cannot be combined with --staged');
+  }
+  if (mode && (base || head)) {
+    throw new Error('--base/--head cannot be combined with --local/--staged');
+  }
+  return { base, head, json, mode, baseRef, paths };
 }
 
 export async function main({
+  argv = process.argv.slice(2),
+  env = process.env,
+  runGit,
   measureFn = measure,
-  workingTreeFn = measureWorkingTree,
 } = {}) {
-  let options;
+  let args;
   try {
-    options = parseArgs(process.argv.slice(2));
+    args = parseCliArgs(argv);
   } catch (error) {
     console.error(firstLine(error.message));
     process.exitCode = 1;
     return;
   }
-  if (options.mode !== 'ci') {
-    await runLocalMode(options, workingTreeFn);
+
+  // Token-free local pre-flight: branch vs merge base, or the pending commit.
+  if (args.mode === 'local' || args.mode === 'staged') {
+    let measured;
+    try {
+      measured = await measureWorkingTree({
+        runGit: runGit ?? git,
+        baseRef: args.baseRef,
+        staged: args.mode === 'staged',
+        paths: args.paths,
+      });
+    } catch (error) {
+      console.error(
+        `test file size check could not run (${firstLine(error.message)}); failing the check`,
+      );
+      process.exitCode = 1;
+      return;
+    }
+    const result = evaluateTestFileSizes(measured.records);
+    if (args.json) {
+      console.log(JSON.stringify({ base: measured.base, ...result }, null, 2));
+    } else {
+      if (!args.baseRef && measured.candidate === 'HEAD~1') {
+        console.error(
+          'warning: neither origin/main nor main resolved; comparing only the last commit (HEAD~1). Pass --local <ref> to widen the base.',
+        );
+      }
+      const summary = renderSummary(result);
+      if (summary) {
+        console.log(`Base ${measured.base.slice(0, 12)}\n\n${summary}`);
+      } else {
+        console.log(
+          `Test file size check passed (base ${measured.base.slice(0, 12)}, ${result.green.length} changed test file(s) within limits).`,
+        );
+      }
+      for (const annotation of renderAnnotations(result)) {
+        console.log(annotation);
+      }
+    }
+    if (result.red.length > 0) process.exitCode = 1;
     return;
   }
-  const jsonMode = options.json;
-  const { GITHUB_TOKEN, BASE_SHA, HEAD_SHA, GITHUB_REPOSITORY, PR_NUMBER } =
-    process.env;
-  if (!GITHUB_TOKEN || !BASE_SHA || !HEAD_SHA || !GITHUB_REPOSITORY) {
+
+  const {
+    GITHUB_TOKEN,
+    BASE_SHA,
+    HEAD_SHA,
+    GITHUB_REPOSITORY,
+    PR_NUMBER,
+    GITHUB_STEP_SUMMARY,
+  } = env;
+
+  const baseSha = args.base || BASE_SHA || '';
+  const headSha = args.head || HEAD_SHA || (args.base ? 'HEAD' : '');
+  const offlineCliMode = Boolean(args.base);
+  const gitRunner = runGit ?? (offlineCliMode ? makeOfflineGit(env) : git);
+
+  if (
+    !offlineCliMode &&
+    (!GITHUB_TOKEN || !baseSha || !headSha || !GITHUB_REPOSITORY)
+  ) {
     console.log(
       '::error::test file size: BASE_SHA, HEAD_SHA, GITHUB_REPOSITORY or ' +
         'GITHUB_TOKEN missing; failing the check',
@@ -699,18 +758,25 @@ export async function main({
     return;
   }
 
-  const fetchJson = (path) => curlJson(path, GITHUB_TOKEN);
+  const fetchJson =
+    !offlineCliMode && GITHUB_TOKEN && GITHUB_REPOSITORY
+      ? (path) => curlJson(path, GITHUB_TOKEN)
+      : undefined;
   let measured;
   try {
-    measured = await measureFn({
+    const measureOptions = {
       fetchJson,
-      runGit: git,
+      runGit: gitRunner,
       repo: GITHUB_REPOSITORY,
-      baseSha: BASE_SHA,
-      headSha: HEAD_SHA,
-    });
+      baseSha,
+      headSha,
+    };
+    if (offlineCliMode) {
+      measureOptions.readLines = makeRevisionLineReader(gitRunner, headSha);
+    }
+    measured = await measureFn(measureOptions);
   } catch (error) {
-    const reason = firstLine(error.message);
+    const reason = String(error.message).split('\n')[0];
     console.log(
       `::error::test file size check could not run (${reason}); failing the check`,
     );
@@ -720,7 +786,7 @@ export async function main({
 
   const { mergeBase, result } = measured;
   let bypassed = false;
-  if (result.red.length > 0 && PR_NUMBER) {
+  if (result.red.length > 0 && PR_NUMBER && fetchJson && GITHUB_REPOSITORY) {
     try {
       bypassed = await hasBypassLabel({
         fetchJson,
@@ -728,21 +794,21 @@ export async function main({
         prNumber: PR_NUMBER,
       });
     } catch (error) {
-      const reason = firstLine(error.message);
+      const reason = String(error.message).split('\n')[0];
       console.log(
         `::warning::test file size: could not check PR labels (${reason})`,
       );
     }
   }
 
-  if (jsonMode) {
+  if (args.json) {
     console.log(JSON.stringify({ mergeBase, bypassed, ...result }, null, 2));
   } else {
     const summary = renderSummary(result, { bypassed });
     if (summary) {
       console.log(`Merge base ${mergeBase.slice(0, 12)}\n\n${summary}`);
-      if (process.env.GITHUB_STEP_SUMMARY) {
-        appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`);
+      if (GITHUB_STEP_SUMMARY) {
+        appendFileSync(GITHUB_STEP_SUMMARY, `${summary}\n`);
       }
     } else {
       console.log(
@@ -759,18 +825,15 @@ export async function main({
   }
 }
 
-// Node realpath-resolves the entry module for import.meta.url but argv[1] keeps
-// the caller's spelling; comparing the raw spellings silently skips main() on
-// any symlinked invocation path (stock macOS tmpdir, symlinked workspaces).
 function isMainModule() {
   if (!process.argv[1]) return false;
-  let invoked = process.argv[1];
+  let invokedPath;
   try {
-    invoked = realpathSync(invoked);
+    invokedPath = realpathSync(process.argv[1]);
   } catch {
-    invoked = resolve(invoked);
+    invokedPath = resolve(process.argv[1]);
   }
-  return import.meta.url === pathToFileURL(invoked).href;
+  return pathToFileURL(invokedPath).href === import.meta.url;
 }
 
 if (isMainModule()) {
