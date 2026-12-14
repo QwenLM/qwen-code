@@ -666,7 +666,7 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
     pattern: /^\/workspace\/voice\/?$/,
     mapping: {
       method: '_qwen/workspace/voice',
-      extractParams: () => ({}),
+      extractParams: (_s, _b, _m, q) => boolParam(q, 'includeModels'),
     },
   },
   // POST /workspace/voice → _qwen/workspace/voice/set

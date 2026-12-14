@@ -9,12 +9,13 @@ import { createServer, type Server } from 'node:http';
 import { connect } from 'node:net';
 import { setTimeout as wait } from 'node:timers/promises';
 import express from 'express';
+import { Agent } from 'undici';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   resetDebugLoggingState,
   setDebugLogSession,
 } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import { registerImageProxyRoutes } from './image-proxy.js';
+import { createPinnedLookup, registerImageProxyRoutes } from './image-proxy.js';
 
 vi.mock('node:dns/promises', () => ({
   lookup: vi.fn(async (host: string, _opts?: object) => {
@@ -26,9 +27,64 @@ vi.mock('node:dns/promises', () => ({
       await new Promise((resolve) => setTimeout(resolve, 1200));
       return [{ address: '93.184.216.34', family: 4 }];
     }
+    if (host === 'hop-two.example') {
+      return [{ address: '93.184.216.35', family: 4 }];
+    }
+    if (host === 'multi.example') {
+      return [
+        { address: '93.184.216.34', family: 4 },
+        { address: '93.184.216.35', family: 4 },
+      ];
+    }
+    if (host === 'mixed.example') {
+      return [
+        { address: '93.184.216.34', family: 4 },
+        { address: '127.0.0.1', family: 4 },
+      ];
+    }
     return [{ address: '93.184.216.34', family: 4 }];
   }),
 }));
+
+type PinnedLookup = (
+  hostname: string,
+  options: { all?: boolean },
+  callback: (
+    error: NodeJS.ErrnoException | null,
+    address: string | Array<{ address: string; family: number }>,
+    family?: number,
+  ) => void,
+) => void;
+
+const pinnedLookups = vi.hoisted(() => [] as PinnedLookup[]);
+
+vi.mock('undici', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('undici')>();
+  class CapturingAgent extends actual.Agent {
+    constructor(options?: ConstructorParameters<typeof actual.Agent>[0]) {
+      super(options);
+      const lookup = (options as { connect?: { lookup?: unknown } } | undefined)
+        ?.connect?.lookup;
+      if (typeof lookup === 'function') {
+        pinnedLookups.push(lookup as PinnedLookup);
+      }
+    }
+  }
+  return { ...actual, Agent: CapturingAgent };
+});
+
+function lookupAll(
+  lookup: PinnedLookup,
+  hostname: string,
+): Promise<Array<{ address: string; family: number }>> {
+  return new Promise((resolve, reject) =>
+    lookup(hostname, { all: true }, (error, addresses) =>
+      error
+        ? reject(error)
+        : resolve(addresses as Array<{ address: string; family: number }>),
+    ),
+  );
+}
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -40,6 +96,7 @@ let server: Server;
 let base: string;
 
 beforeEach(async () => {
+  pinnedLookups.length = 0;
   const app = express();
   registerImageProxyRoutes(app, { maxBytes: 64, timeoutMs: 2000 });
   server = createServer(app);
@@ -603,5 +660,220 @@ describe('GET /image-proxy', () => {
       headers: { 'Sec-Fetch-Site': 'same-origin' },
     });
     expect(same.status).toBe(200);
+  });
+
+  it('re-pins the redirect hop to its own validated address', async () => {
+    const spy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 302,
+          headers: { location: 'https://hop-two.example/final.png' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(PNG, {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        }),
+      );
+    expect((await get('https://hop-one.example/start.png')).status).toBe(200);
+    expect(spy).toHaveBeenCalledTimes(2);
+    const first = spy.mock.calls[0]![1] as RequestInit & {
+      dispatcher?: unknown;
+    };
+    const second = spy.mock.calls[1]![1] as RequestInit & {
+      dispatcher?: unknown;
+    };
+    expect(first.dispatcher).toBeInstanceOf(Agent);
+    expect(second.dispatcher).toBeInstanceOf(Agent);
+    expect(first.dispatcher).not.toBe(second.dispatcher);
+    // Each hop re-validates and re-pins: hop two's lookup must yield hop
+    // two's validated address and refuse hop one's hostname. Dropping the
+    // redirect re-pin would leave hop one's pin in place (ENOTFOUND here).
+    expect(pinnedLookups).toHaveLength(2);
+    const [hopOne, hopTwo] = pinnedLookups as [PinnedLookup, PinnedLookup];
+    expect(await lookupAll(hopOne, 'hop-one.example')).toEqual([
+      { address: '93.184.216.34', family: 4 },
+    ]);
+    expect(await lookupAll(hopTwo, 'hop-two.example')).toEqual([
+      { address: '93.184.216.35', family: 4 },
+    ]);
+    await expect(lookupAll(hopTwo, 'hop-one.example')).rejects.toMatchObject({
+      code: 'ENOTFOUND',
+    });
+  });
+
+  it('yields every validated address for a multi-address target', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(PNG, {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      }),
+    );
+    expect((await get('https://multi.example/a.png')).status).toBe(200);
+    expect(pinnedLookups).toHaveLength(1);
+    expect(await lookupAll(pinnedLookups[0]!, 'multi.example')).toEqual([
+      { address: '93.184.216.34', family: 4 },
+      { address: '93.184.216.35', family: 4 },
+    ]);
+  });
+
+  it('rejects a hostname when any resolved record is private', async () => {
+    const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(PNG, {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      }),
+    );
+    expect((await get('https://mixed.example/a.png')).status).toBe(400);
+    expect(spy).not.toHaveBeenCalled();
+  });
+});
+
+describe('createPinnedLookup', () => {
+  const pin = {
+    hostname: 'rebind.example',
+    addresses: [{ address: '93.184.216.34', family: 4 }],
+  };
+
+  it('yields only the validated address for the validated hostname', async () => {
+    const lookupFn = createPinnedLookup(pin);
+    const one = await new Promise<{ address: string; family: number }>(
+      (resolve, reject) =>
+        lookupFn(pin.hostname, {}, (error, address, family) =>
+          error
+            ? reject(error)
+            : resolve({ address: address as string, family: family as number }),
+        ),
+    );
+    expect(one).toEqual({ address: '93.184.216.34', family: 4 });
+    expect(
+      await lookupAll(lookupFn as unknown as PinnedLookup, pin.hostname),
+    ).toEqual([{ address: '93.184.216.34', family: 4 }]);
+  });
+
+  it('honours the two-argument lookup overload', async () => {
+    const lookupFn = createPinnedLookup(pin) as unknown as (
+      hostname: string,
+      callback: (
+        error: NodeJS.ErrnoException | null,
+        address: string,
+        family: number,
+      ) => void,
+    ) => void;
+    const answer = await new Promise<{ address: string; family: number }>(
+      (resolve, reject) =>
+        lookupFn(pin.hostname, (error, address, family) =>
+          error ? reject(error) : resolve({ address, family }),
+        ),
+    );
+    expect(answer).toEqual({ address: '93.184.216.34', family: 4 });
+  });
+
+  it('yields the full validated set in the multi-address branch', async () => {
+    const lookupFn = createPinnedLookup({
+      hostname: 'multi.example',
+      addresses: [
+        { address: '93.184.216.34', family: 4 },
+        { address: '93.184.216.35', family: 4 },
+      ],
+    }) as unknown as PinnedLookup;
+    expect(await lookupAll(lookupFn, 'multi.example')).toEqual([
+      { address: '93.184.216.34', family: 4 },
+      { address: '93.184.216.35', family: 4 },
+    ]);
+    const first = await new Promise<{ address: string; family: number }>(
+      (resolve, reject) =>
+        lookupFn('multi.example', {}, (error, address, family) =>
+          error
+            ? reject(error)
+            : resolve({ address: address as string, family: family as number }),
+        ),
+    );
+    expect(first).toEqual({ address: '93.184.216.34', family: 4 });
+  });
+
+  it('refuses a hostname other than the validated one', async () => {
+    const lookupFn = createPinnedLookup(pin);
+    const error = await new Promise<NodeJS.ErrnoException>((resolve) =>
+      lookupFn('other.example', {}, (err) =>
+        resolve(err as NodeJS.ErrnoException),
+      ),
+    );
+    expect(error.code).toBe('ENOTFOUND');
+  });
+
+  it('connects to the pinned address even when system DNS cannot resolve', async () => {
+    // Real socket, no egress: the hostname does not exist in system DNS, so
+    // only the pinned connect lookup can reach the local server.
+    const pinServer = createServer((_req, res) => {
+      res.setHeader('content-type', 'image/png');
+      res.end(PNG);
+    });
+    await new Promise<void>((ok) => pinServer.listen(0, '127.0.0.1', ok));
+    const addr = pinServer.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    const dispatcher = new Agent({
+      connect: {
+        lookup: createPinnedLookup({
+          hostname: 'nonexistent.invalid',
+          addresses: [{ address: '127.0.0.1', family: 4 }],
+        }),
+      },
+    });
+    try {
+      const init: RequestInit & { dispatcher: Agent } = { dispatcher };
+      const res = await clientFetch(
+        `http://nonexistent.invalid:${port}/a.png`,
+        init,
+      );
+      expect(res.status).toBe(200);
+      expect(Buffer.from(await res.arrayBuffer())).toEqual(PNG);
+    } finally {
+      await dispatcher.destroy();
+      await new Promise<void>((ok) => pinServer.close(() => ok()));
+    }
+  });
+
+  it('aborts a pinned upstream pull when the request signal fires', async () => {
+    let upstreamClosed = false;
+    const slowServer = createServer((_req, res) => {
+      res.setHeader('content-type', 'image/png');
+      res.write(PNG);
+      res.once('close', () => {
+        upstreamClosed = true;
+      });
+      // Body stays open so the abort, not completion, ends the pull.
+    });
+    await new Promise<void>((ok) => slowServer.listen(0, '127.0.0.1', ok));
+    const addr = slowServer.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    const dispatcher = new Agent({
+      connect: {
+        lookup: createPinnedLookup({
+          hostname: 'nonexistent.invalid',
+          addresses: [{ address: '127.0.0.1', family: 4 }],
+        }),
+      },
+    });
+    const controller = new AbortController();
+    try {
+      const init: RequestInit & { dispatcher: Agent; signal: AbortSignal } = {
+        dispatcher,
+        signal: controller.signal,
+      };
+      const pending = clientFetch(
+        `http://nonexistent.invalid:${port}/slow.png`,
+        init,
+      ).catch(() => null);
+      await wait(50);
+      controller.abort();
+      await pending;
+      await vi.waitFor(() => expect(upstreamClosed).toBe(true));
+    } finally {
+      await dispatcher.destroy();
+      await new Promise<void>((ok) => slowServer.close(() => ok()));
+    }
   });
 });

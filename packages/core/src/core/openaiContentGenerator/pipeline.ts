@@ -5,11 +5,8 @@
  */
 
 import type OpenAI from 'openai';
-import {
-  FinishReason,
-  type GenerateContentParameters,
-  GenerateContentResponse,
-} from '@google/genai';
+import type { GenerateContentParameters } from '@google/genai';
+import { FinishReason, GenerateContentResponse } from '../genai-compat.js';
 import type {
   ContentGeneratorConfig,
   PromptCacheSharingParameters,

@@ -13,8 +13,10 @@
 // to English for zh-TW instead of carrying a second full Chinese catalog.
 
 import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
+import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages.js';
 import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { DAEMON_OPS_MESSAGES_ZH_TW } from './components/dialogs/daemon-ops-messages.js';
 
 type MessageValue =
   | string
@@ -138,6 +140,20 @@ export const ZH_TW: Record<string, MessageValue> = {
   'remoteAccess.copied': '已複製。',
   'remoteAccess.copyFailed': '複製失敗，請顯示並選中內容後手動複製。',
 
+  'oauthSession.title': 'OAuth 登入會話',
+  'oauthSession.description': '透過第三方 OAuth 簽發的瀏覽器登入會話。',
+  'oauthSession.signedInAs': '目前登入身分',
+  'oauthSession.viaBearer':
+    '目前分頁透過 Bearer Token 認證，下方列出活躍的 OAuth 瀏覽器會話。',
+  'oauthSession.currentDevice': '目前會話',
+  'oauthSession.signOut': '登出',
+  'oauthSession.signOutOthers': '登出其他會話',
+  'oauthSession.revoke': '撤銷',
+  'oauthSession.noSessions': '目前沒有活躍的 OAuth 瀏覽器會話。',
+  'oauthSession.actionFailed': '無法更新 OAuth 會話。',
+  'oauthSession.provider': '身分提供者',
+  'oauthSession.expiresAt': '過期時間',
+
   'capacityChoice.persistenceUnconfirmed':
     '無法確認最後一輪被中斷內容是否已儲存。',
   'capacityChoice.title': '選擇要停止的工作區',
@@ -252,6 +268,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.queue.claimed': '正在準備投遞',
   'managed.queue.blocked': '投遞需要恢復',
   'managed.queue.imagesIdleOnly': '請等待當前 Turn 結束後再傳送圖片。',
+  'managed.acp.attachments.imageUnsupported': '目前工作階段不支援圖片附件。',
+  'managed.acp.attachments.fileUnsupported': '目前工作階段不支援檔案附件。',
+  'managed.acp.attachments.fileNotUtf8': (v) =>
+    `檔案附件「${v?.name ?? ''}」無法作為 UTF-8 文字傳送。`,
   'managed.queue.placeholder': '向進行中的 Turn 補充訊息',
   'managed.runtime': '執行環境',
   'managed.unavailable': '當前 daemon 未啟用託管 Agent。',
@@ -7203,6 +7223,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'trajectory.detail.lifecycle': '生命週期',
   'trajectory.detail.copySection': (v) => `複製${v?.section ?? ''}`,
   ...DAEMON_STATUS_MESSAGES_ZH_TW,
+  ...MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW,
   ...OVERVIEW_MESSAGES_ZH_TW,
   ...SESSION_STACK_MESSAGES_ZH_TW,
+  ...DAEMON_OPS_MESSAGES_ZH_TW,
 };
