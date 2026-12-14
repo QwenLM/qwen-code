@@ -121,6 +121,70 @@ describe('externally controlled split intent', () => {
     ).toBe('session-1,s-created-1');
   });
 
+  it('keeps a newer unaccepted intent pending, but out of rendered panes after classification', async () => {
+    const { DaemonHttpError } = await import('@qwen-code/sdk/daemon');
+    mockConnection.sessionContext = {
+      kind: 'workspace',
+      cwd: mockConnection.workspaceCwd,
+    };
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      workspaceCwd: mockConnection.workspaceCwd,
+      features: ['standalone_sessions_v1'],
+    };
+    const classification = deferred<never>();
+    const notStandalone = new DaemonHttpError(
+      404,
+      { code: 'standalone_session_not_found' },
+      'not found',
+    );
+    const initial = ['session-1', 's1'];
+    const accepted = [...initial, 's2'];
+    const pending = [...accepted, 's-later'];
+    mockWorkspace.client.getStandaloneSession.mockRejectedValue(notStandalone);
+    const onSplitSessionIdsChange = vi.fn();
+    const { rerender } = renderApp({
+      sidebar: false,
+      splitSessionIds: initial,
+      onSplitSessionIdsChange,
+    });
+    await flush();
+    expect(testState.latestSplitViewProps?.sessionIds).toEqual(initial);
+
+    mockWorkspace.client.getStandaloneSession.mockImplementation(
+      (sessionId: string) =>
+        sessionId === 's2'
+          ? classification.promise
+          : Promise.reject(notStandalone),
+    );
+    act(() => {
+      testState.latestSplitViewProps?.onPanesChange?.(accepted);
+    });
+    rerender({ splitSessionIds: accepted, onSplitSessionIdsChange });
+    await flush();
+    expect(
+      mockWorkspace.client.getStandaloneSession.mock.calls.map(
+        ([sessionId]) => sessionId,
+      ),
+    ).toContain('s2');
+
+    act(() => {
+      testState.latestSplitViewProps?.onPanesChange?.(pending);
+    });
+    expect(onSplitSessionIdsChange).toHaveBeenLastCalledWith(pending);
+
+    await act(async () => classification.reject(notStandalone));
+    await flush();
+    expect(testState.latestSplitViewProps?.sessionIds).toEqual(accepted);
+    expect(
+      testState.latestSplitViewProps?.pendingIntentIdsRef?.current,
+    ).toEqual(pending);
+
+    rerender({ splitSessionIds: pending, onSplitSessionIdsChange });
+    await flush();
+    expect(testState.latestSplitViewProps?.sessionIds).toEqual(pending);
+  });
+
   it('uses the existing host lifecycle for sessions created inside the split', async () => {
     const onSessionCreated = vi.fn();
     renderApp({

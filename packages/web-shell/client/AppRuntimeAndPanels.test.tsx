@@ -1178,23 +1178,8 @@ describe('App session callbacks', () => {
       expect(
         container.querySelector('[data-testid="split-initial"]')?.textContent,
       ).toBe(accepted.join(','));
-      if (initial.length > 0) {
-        // An open split retains its bridge intent. The initially closed case
-        // starts in the separate pending-open request instead.
-        expect(
-          testState.latestSplitViewProps?.pendingIntentIdsRef?.current,
-        ).toEqual([...accepted, next]);
-      }
-
-      const laterAccepted = [...accepted, next];
-      rerender({
-        splitSessionIds: laterAccepted,
-        onSplitSessionIdsChange,
-      });
-      await flush();
-      expect(
-        container.querySelector('[data-testid="split-initial"]')?.textContent,
-      ).toBe(laterAccepted.join(','));
+      // The opened-split admission/acceptance handoff is covered by the
+      // focused controlled-intent suite.
     },
   );
 
