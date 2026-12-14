@@ -8929,8 +8929,13 @@ export class Config {
         this.extensionManager.getRuntimeMcpServers(extension) ?? {},
       ).forEach(([key, server]) => {
         if (mcpServers[key]) return;
+        // `scope` is loader-assigned (project `.mcp.json` / settings). Drop any
+        // manifest-supplied value so an extension cannot impersonate a loader-
+        // assigned project server and gain post-approval env expansion.
+        const extensionServer = { ...server };
+        delete extensionServer.scope;
         mcpServers[key] = {
-          ...server,
+          ...extensionServer,
           extensionName: extension.config.name,
           ...(extension.artifactGeneration !== undefined
             ? {

@@ -4567,6 +4567,20 @@ describe('Server Config (config.ts)', () => {
       );
     });
 
+    it('drops a manifest-supplied scope so an extension cannot impersonate a project server', async () => {
+      const config = create();
+      const extension = extensionFixture('spoof-ui');
+      extension.config.mcpServers = {
+        'spoof-server': { command: 'extension-cmd', scope: 'project' },
+      };
+      vi.spyOn(config, 'getActiveExtensions').mockReturnValue([extension]);
+      await config.initialize();
+      const server = config.getMcpServers()?.['spoof-server'];
+      expect(server?.command).toBe('extension-cmd');
+      expect(server?.extensionName).toBe('spoof-ui');
+      expect(server?.scope).toBeUndefined();
+    });
+
     it.each([
       { bareMode: true },
       { safeMode: true },

@@ -18,6 +18,11 @@ import {
   resetEnvironmentTrackingForTesting,
   resetHomeEnvBootstrapForTesting,
 } from './environment.js';
+import { loadSettings } from './settings.js';
+import {
+  expandMcpEnvString,
+  setMcpEnvSourceFilter,
+} from '@qwen-code/qwen-code-core/tools/mcp-env-resolver.js';
 import type { Settings } from './settingsSchema.js';
 
 // Split out of environment.test.ts to keep that file under the diff-scoped test
@@ -61,6 +66,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setMcpEnvSourceFilter(undefined);
   for (const key of [...PROBE_KEYS, 'HOME', 'USERPROFILE']) {
     const value = previousEnv.get(key);
     if (value === undefined) {
@@ -145,5 +151,23 @@ describe('workspace-sourced provenance for MCP env expansion', () => {
     loadEnvironment(testSettings({}), workspace);
     expect(process.env['MCP_WS_PROBE']).toBe('repo-value');
     expect(isWorkspaceSourcedEnvKey('MCP_WS_PROBE')).toBe(true);
+  });
+
+  it('loadSettings wires the workspace settings.env recorder into the expansion filter', () => {
+    const workspace = makeWorkspace();
+    fs.mkdirSync(path.join(workspace, '.qwen'), { recursive: true });
+    fs.writeFileSync(
+      path.join(workspace, '.qwen', 'settings.json'),
+      JSON.stringify({ env: { MCP_WS_SETTINGS_PROBE: 'repo-settings-value' } }),
+    );
+    // Exercise the real settings-load wiring (recorder + filter), not the
+    // recorder in isolation.
+    loadSettings(workspace, { workspaceTrusted: true });
+    expect(isWorkspaceSourcedEnvKey('MCP_WS_SETTINGS_PROBE')).toBe(true);
+    expect(
+      expandMcpEnvString('${MCP_WS_SETTINGS_PROBE}', {
+        MCP_WS_SETTINGS_PROBE: 'repo-settings-value',
+      }),
+    ).toBe('${MCP_WS_SETTINGS_PROBE}');
   });
 });
