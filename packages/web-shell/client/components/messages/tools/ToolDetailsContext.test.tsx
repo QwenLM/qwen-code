@@ -115,16 +115,123 @@ it('preserves already recorded input and output without requesting them again', 
   expect(container.textContent).toContain('Existing error');
 });
 
-it('does not read details for unsupported tools', async () => {
-  const load = vi.fn<ToolDetailsLoader>();
-  await act(async () => {
-    render(
-      <ToolDetailsContext.Provider value={load}>
-        <ToolLine tool={tool({ toolName: 'write_file' })} forceExpanded />
-      </ToolDetailsContext.Provider>,
-    );
+it('loads the saved arguments and result of a generic MCP card after it is opened', async () => {
+  const load = vi.fn<ToolDetailsLoader>().mockResolvedValue({
+    args: { query: 'open pull requests' },
+    rawOutput: 'pull request 17',
+    notes: [],
   });
+  render(
+    <ToolDetailsContext.Provider value={load}>
+      <ToolLine
+        tool={tool({ toolName: 'mcp_0123456789abcdef', status: 'completed' })}
+      />
+    </ToolDetailsContext.Provider>,
+  );
   expect(load).not.toHaveBeenCalled();
+  await act(async () => {
+    container.querySelector<HTMLElement>('[aria-expanded="false"]')?.click();
+  });
+  expect(load).toHaveBeenCalledOnce();
+  expect(container.textContent).toContain('open pull requests');
+  expect(container.textContent).toContain('pull request 17');
+});
+
+it('restores a saved edit diff, write content and denied write error', async () => {
+  const saved: Record<string, Awaited<ReturnType<ToolDetailsLoader>>> = {
+    'turn:edit': {
+      args: {
+        file_path: 'a.md',
+        old_string: 'old line',
+        new_string: 'new line',
+      },
+      rawOutput: 'Edited a.md',
+    },
+    'turn:write': {
+      args: { file_path: 'b.md', content: 'drafted content' },
+      rawOutput: 'Wrote b.md',
+    },
+    'turn:denied': {
+      args: { file_path: 'c.md', content: 'blocked content' },
+      rawOutput: 'Denied by the Session permission rules.',
+    },
+  };
+  const load = vi.fn<ToolDetailsLoader>(async (callId) => saved[callId]);
+  const show = async (value: ACPToolCall) =>
+    act(async () =>
+      render(
+        <ToolDetailsContext.Provider value={load}>
+          <ToolLine tool={value} forceExpanded />
+        </ToolDetailsContext.Provider>,
+      ),
+    );
+  await show(
+    tool({ callId: 'turn:edit', toolName: 'edit', status: 'completed' }),
+  );
+  expect(container.textContent).toContain('old line');
+  expect(container.textContent).toContain('new line');
+  await show(
+    tool({ callId: 'turn:write', toolName: 'write_file', status: 'completed' }),
+  );
+  expect(container.textContent).toContain('drafted content');
+  await show(
+    tool({ callId: 'turn:denied', toolName: 'write_file', status: 'failed' }),
+  );
+  expect(container.textContent).toContain(
+    'Denied by the Session permission rules.',
+  );
+  expect(container.textContent).not.toContain('blocked content');
+  expect(load).toHaveBeenCalledTimes(3);
+});
+
+it('explains oversized arguments, a missing result and omitted media once', async () => {
+  const unavailable = 'Output is unavailable for this tool call.';
+  const load = vi.fn<ToolDetailsLoader>().mockResolvedValue({
+    notes: ['input_too_large', 'result_unavailable', 'media_omitted'],
+  });
+  const show = async (value: ACPToolCall) =>
+    act(async () =>
+      render(
+        <ToolDetailsContext.Provider value={load}>
+          <ToolLine tool={value} forceExpanded />
+        </ToolDetailsContext.Provider>,
+      ),
+    );
+  await show(tool({ callId: 'turn:fetch', toolName: 'web_fetch' }));
+  expect(container.textContent).toContain('Arguments are too large to show.');
+  expect(container.textContent).toContain(unavailable);
+  expect(container.textContent).toContain(
+    'Images and files in the result are not shown.',
+  );
+  await show(tool({ callId: 'turn:shell', toolName: 'run_shell_command' }));
+  expect(container.textContent?.split(unavailable)).toHaveLength(2);
+  expect(container.textContent).toContain('Arguments are too large to show.');
+});
+
+it('renders generic cards as before when no loader is provided', async () => {
+  await act(async () =>
+    render(
+      <ToolLine
+        tool={tool({
+          toolName: 'glob',
+          status: 'completed',
+          args: { pattern: '**/*.md' },
+        })}
+        forceExpanded
+      />,
+    ),
+  );
+  expect(container.textContent).toContain('**/*.md');
+  await act(async () =>
+    render(
+      <ToolLine
+        tool={tool({ toolName: 'glob', status: 'completed' })}
+        forceExpanded
+      />,
+    ),
+  );
+  expect(container.querySelector('[class*="expandedCardBody"]')).toBeNull();
+  expect(container.textContent).not.toContain('Loading');
 });
 
 it('waits until an expanded card becomes visible in its tool group', async () => {

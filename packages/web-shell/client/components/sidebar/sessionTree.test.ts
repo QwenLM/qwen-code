@@ -12,6 +12,7 @@ import {
   summarizeSessionTreeChildStatus,
   writeSessionTreeExpanded,
 } from './sessionTree';
+import { deriveSessionStacks } from './session-stack';
 
 function session(
   sessionId: string,
@@ -255,6 +256,63 @@ describe('buildSessionTree', () => {
       'r5:0',
       'c5-active:1',
     ]);
+  });
+});
+
+describe('session tree stack ordering', () => {
+  const pr = (number: number, head: string, base?: string) => ({
+    number,
+    url: `https://github.com/o/r/pull/${number}`,
+    headRefName: head,
+    ...(base ? { baseRefName: base } : {}),
+  });
+  const page = [
+    session('parent'),
+    session('c', 'parent', { prs: [pr(103, 'feat/c', 'feat/b')] }),
+    session('plain', 'parent'),
+    session('b', 'parent', { prs: [pr(102, 'feat/b', 'feat/a')] }),
+    session('a', 'parent', { prs: [pr(101, 'feat/a')] }),
+  ];
+
+  it('orders stacked children bottom to top and pins unrelated children to their own slot', () => {
+    const stacks = deriveSessionStacks(page);
+    const rows = buildSessionTree(page, {
+      expandedParentIds: new Set(['parent']),
+      stacks,
+    });
+
+    expect(ids(rows)).toEqual(['parent:0', 'a:1', 'plain:1', 'b:1', 'c:1']);
+    expect(rows.map((row) => row.stack?.stackPosition ?? null)).toEqual([
+      null,
+      1,
+      null,
+      2,
+      3,
+    ]);
+    expect(rows[rows.length - 1]!.isLastChild).toBe(true);
+    expect(rows.slice(1).every((row) => row.depth === 1)).toBe(true);
+  });
+
+  it('keeps the page order when no stack map is supplied', () => {
+    const rows = buildSessionTree(page, {
+      expandedParentIds: new Set(['parent']),
+    });
+
+    expect(ids(rows)).toEqual(['parent:0', 'c:1', 'plain:1', 'b:1', 'a:1']);
+    expect(rows.every((row) => row.stack === undefined)).toBe(true);
+  });
+
+  it('carries stack info on a top-level row without changing its depth', () => {
+    const topLevel = [
+      session('a', undefined, { prs: [pr(101, 'feat/a')] }),
+      session('b', undefined, { prs: [pr(102, 'feat/b', 'feat/a')] }),
+    ];
+    const rows = buildSessionTree(topLevel, {
+      stacks: deriveSessionStacks(topLevel),
+    });
+
+    expect(ids(rows)).toEqual(['a:0', 'b:0']);
+    expect(rows.map((row) => row.stack?.stackSize)).toEqual([2, 2]);
   });
 });
 
