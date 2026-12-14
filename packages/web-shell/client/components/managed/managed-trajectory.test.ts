@@ -822,6 +822,22 @@ describe('tool timing join', () => {
     expect(tool?.kind === 'tool' && tool.timing).toBeUndefined();
   });
 
+  it('stops at the default page budget when calls remain uncovered', async () => {
+    let reads = 0;
+    const listActivity = vi.fn(async () => {
+      reads += 1;
+      return toolsPage([measured(`foreign-call-${reads}`, '99')], {
+        hasMore: true,
+        nextCursor: `cursor-${reads}`,
+      });
+    });
+    const page = await readPageWithTimings(listActivity);
+    expect(listActivity).toHaveBeenCalledTimes(4);
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    const tool = trajectory.rows.find((row) => row.kind === 'tool');
+    expect(tool?.kind === 'tool' && tool.timing).toBeUndefined();
+  });
+
   it('never reads activity when toolTiming is disabled', async () => {
     const listActivity = vi.fn();
     await readPageWithTimings(listActivity, { toolTiming: false });
