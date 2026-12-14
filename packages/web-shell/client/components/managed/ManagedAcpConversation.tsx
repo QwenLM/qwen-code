@@ -7,6 +7,7 @@ import type {
   ToolKind,
 } from '../../adapters/types';
 import { ChatSurface } from '../../chat-core/ChatSurface';
+import { useI18n } from '../../i18n';
 import type {
   ApprovalSelectionController,
   ChatCapabilities,
@@ -27,6 +28,7 @@ import {
   ManagedAcpClient,
   parseManagedAcpConfigState,
   type ManagedAcpCapabilities,
+  type ManagedAcpModeOption,
   type ManagedAcpModelOption,
   type ManagedAcpNotify,
   type ManagedAcpPermission,
@@ -34,6 +36,7 @@ import {
   type ManagedAcpQuestionAnswer,
   type ManagedAcpTransportMode,
 } from './managed-acp-client';
+import { ManagedAcpLocalFilesControl } from './ManagedAcpLocalFilesControl';
 import { managedRequestId } from './managed-session-storage';
 
 export interface ManagedAcpConversationProps
@@ -50,8 +53,11 @@ type Conversation = {
   generation: number;
   opening?: Promise<string>;
   sessionId?: string;
+  activeSubmit?: symbol;
   prompting: boolean;
   closed: boolean;
+  hasLiveCapabilities: boolean;
+  probeAbort?: AbortController;
   permissions: Map<string, ManagedAcpPermission>;
   reconnectAttempts: number;
   reconnectTimer?: ReturnType<typeof setTimeout>;
@@ -360,9 +366,13 @@ export function applyManagedAcpUpdate(
 }
 
 export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
+  const { t } = useI18n();
   const callbacks = useRef(props);
   const active = useRef<Conversation | undefined>(undefined);
   const previousSelection = useRef<string | undefined>(undefined);
+  const [activeClient, setActiveClient] = useState<ManagedAcpClient>();
+  const [activeTransport, setActiveTransport] = useState<'http' | 'ws'>();
+  const [mcpConnectionSeq, setMcpConnectionSeq] = useState(0);
   const [messages, setMessages] = useState<Message[]>([]);
   const [approvals, setApprovals] = useState<PendingApproval[]>([]);
   const [questions, setQuestions] = useState<PendingQuestion[]>([]);
@@ -370,7 +380,9 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
     useState<ManagedAcpCapabilities>();
   const [models, setModels] = useState<readonly ManagedAcpModelOption[]>([]);
   const [selectedModelId, setSelectedModelId] = useState<string>();
-  const [availableModes, setAvailableModes] = useState<readonly string[]>([]);
+  const [modeOptions, setModeOptions] = useState<
+    readonly ManagedAcpModeOption[]
+  >([]);
   const [currentMode, setCurrentMode] = useState<string>();
   const [contextUsageState, setContextUsageState] = useState<ContextUsageState>(
     { usageKnown: false },
@@ -399,7 +411,7 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
   function resetSessionMeta() {
     setModels([]);
     setSelectedModelId(undefined);
-    setAvailableModes([]);
+    setModeOptions([]);
     setCurrentMode(undefined);
     setContextUsageState({ usageKnown: false });
     setClosedReason(undefined);
@@ -422,6 +434,8 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
     options?: { preserveReconnectAttempts?: boolean },
   ): Promise<string> {
     clearReconnectTimers(conversation);
+    conversation.probeAbort?.abort();
+    conversation.probeAbort = undefined;
     if (!options?.preserveReconnectAttempts) {
       conversation.reconnectAttempts = 0;
     }
@@ -429,6 +443,8 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
     conversation.sessionId = undefined;
     conversation.prompting = false;
     conversation.closed = false;
+    setActiveTransport(undefined);
+    setMcpConnectionSeq((seq) => seq + 1);
     setOpened(undefined);
     setLoading(true);
     setPhase('idle');
@@ -482,13 +498,16 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
       getHeaders: () => callbacks.current.getHeaders?.() ?? {},
       onCapabilities: (nextCapabilities) => {
         if (active.current !== conversation) return;
+        conversation.hasLiveCapabilities = true;
         setAcpCapabilities(nextCapabilities);
       },
       onSessionState: (state) => {
         if (active.current !== conversation) return;
+        setActiveTransport(conversation.client.getActiveTransport());
+        setMcpConnectionSeq((seq) => seq + 1);
         setModels(state.models);
         setSelectedModelId(state.currentModelId);
-        setAvailableModes(state.modes);
+        setModeOptions(state.modeOptions);
         setCurrentMode(state.currentModeId);
       },
       onUpdate: (_id, update) => {
@@ -497,13 +516,17 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
         if (kind === 'config_option_update') {
           const config = parseManagedAcpConfigState(update);
           if (config.models.length > 0 || config.currentModelId) {
-            setModels(config.models);
+            if (config.models.length > 0) {
+              setModels(config.models);
+            }
             if (config.currentModelId) {
               setSelectedModelId(config.currentModelId);
             }
           }
-          if (config.modes.length > 0 || config.currentModeId) {
-            setAvailableModes(config.modes);
+          if (config.modeOptions.length > 0 || config.currentModeId) {
+            if (config.modeOptions.length > 0) {
+              setModeOptions(config.modeOptions);
+            }
             if (config.currentModeId) {
               setCurrentMode(config.currentModeId);
             }
@@ -514,8 +537,10 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
           const modeId = update['currentModeId'];
           if (typeof modeId === 'string' && modeId.length > 0) {
             setCurrentMode(modeId);
-            setAvailableModes((previous) =>
-              previous.includes(modeId) ? previous : [...previous, modeId],
+            setModeOptions((previous) =>
+              previous.some((option) => option.modeId === modeId)
+                ? previous
+                : [...previous, { modeId, label: modeId }],
             );
           }
           return;
@@ -627,6 +652,8 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
           conversation.prompting = false;
           conversation.closed = true;
           resetInteractions(conversation);
+          setActiveTransport(undefined);
+          setMcpConnectionSeq((seq) => seq + 1);
           setLoading(false);
           setFailure(undefined);
           setClosedReason(notify.reason ?? 'closed');
@@ -664,6 +691,8 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
         ) {
           return;
         }
+        setActiveTransport(undefined);
+        setMcpConnectionSeq((seq) => seq + 1);
         clearReconnectTimers(conversation);
         if (conversation.reconnectAttempts >= RECONNECT_DELAYS_MS.length) {
           conversation.prompting = false;
@@ -705,13 +734,22 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
       generation: 0,
       prompting: false,
       closed: false,
+      hasLiveCapabilities: false,
       permissions: new Map(),
       reconnectAttempts: 0,
     };
     active.current = conversation;
+    setActiveClient(client);
+    setActiveTransport(undefined);
+    setAcpCapabilities(undefined);
+    setMcpConnectionSeq((seq) => seq + 1);
     return () => {
       clearReconnectTimers(conversation);
+      conversation.probeAbort?.abort();
+      conversation.probeAbort = undefined;
       active.current = undefined;
+      setActiveClient(undefined);
+      setActiveTransport(undefined);
       client.close();
     };
     // Endpoint identity owns the client. Callback changes are read from the committed props ref.
@@ -730,8 +768,11 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
       conversation.generation += 1;
       conversation.sessionId = undefined;
       conversation.opening = undefined;
+      conversation.activeSubmit = undefined;
       conversation.prompting = false;
       conversation.closed = false;
+      setActiveTransport(undefined);
+      setMcpConnectionSeq((seq) => seq + 1);
       setOpened(undefined);
       setMessages([]);
       setLoading(false);
@@ -740,7 +781,35 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
       resetInteractions(conversation);
       resetSessionMeta();
     }
+    if (
+      !props.sessionId &&
+      !props.hostSessionOnly &&
+      !conversation.hasLiveCapabilities &&
+      !conversation.opening &&
+      !conversation.probeAbort
+    ) {
+      const probeAbort = new AbortController();
+      conversation.probeAbort = probeAbort;
+      void conversation.client
+        .probeCapabilities(probeAbort.signal)
+        .then((probed) => {
+          if (
+            active.current === conversation &&
+            !probeAbort.signal.aborted &&
+            !conversation.hasLiveCapabilities
+          ) {
+            setAcpCapabilities(probed);
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          if (conversation.probeAbort === probeAbort) {
+            conversation.probeAbort = undefined;
+          }
+        });
+    }
     if (props.sessionId && conversation.sessionId !== props.sessionId) {
+      conversation.activeSubmit = undefined;
       const opening = open(conversation, props.sessionId);
       const generation = conversation.generation;
       void opening.catch((error: unknown) => {
@@ -758,6 +827,7 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
     props.baseUrl,
     props.credentials,
     props.cwd,
+    props.hostSessionOnly,
     props.sessionId,
     props.transport,
   ]);
@@ -776,6 +846,7 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
     if (
       !conversation ||
       conversation.opening ||
+      conversation.activeSubmit !== undefined ||
       conversation.prompting ||
       Boolean(closedReason) ||
       (!hasText && !hasImages && !hasFiles) ||
@@ -784,47 +855,49 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
       return { admission: 'rejected', target: target() };
     }
     if (hasImages && !canSendImages) {
-      setFailure('Image attachments are not supported by this session.');
+      setFailure(t('managed.acp.attachments.imageUnsupported'));
       return { admission: 'rejected', target: target() };
     }
     if (hasFiles && !canSendFiles) {
-      setFailure('File attachments are not supported by this session.');
+      setFailure(t('managed.acp.attachments.fileUnsupported'));
       return { admission: 'rejected', target: target() };
     }
+    const submitToken = Symbol('submit');
+    conversation.activeSubmit = submitToken;
     let generation = conversation.generation;
     const resolvedFiles: Array<{
       name: string;
       mimeType: string;
       text: string;
     }> = [];
-    if (hasFiles) {
-      for (const file of files) {
-        const text = await readPromptFileText(file);
-        if (
-          active.current !== conversation ||
-          conversation.generation !== generation ||
-          conversation.opening ||
-          conversation.prompting ||
-          conversation.closed
-        ) {
-          return { admission: 'rejected', target: target() };
-        }
-        if (text === undefined) {
-          setFailure(
-            `File attachment "${file.name}" cannot be sent as UTF-8 text.`,
-          );
-          return { admission: 'rejected', target: target() };
-        }
-        resolvedFiles.push({
-          name: file.name,
-          mimeType: file.media_type || 'text/plain',
-          text,
-        });
-      }
-    }
     let id = conversation.sessionId;
     let submitted = false;
     try {
+      if (hasFiles) {
+        for (const file of files) {
+          const text = await readPromptFileText(file);
+          if (
+            active.current !== conversation ||
+            conversation.generation !== generation ||
+            conversation.opening ||
+            conversation.prompting ||
+            conversation.closed
+          ) {
+            return { admission: 'rejected', target: target() };
+          }
+          if (text === undefined) {
+            setFailure(
+              t('managed.acp.attachments.fileNotUtf8', { name: file.name }),
+            );
+            return { admission: 'rejected', target: target() };
+          }
+          resolvedFiles.push({
+            name: file.name,
+            mimeType: file.media_type || 'text/plain',
+            text,
+          });
+        }
+      }
       if (!id) {
         const opening = open(conversation);
         generation = conversation.generation;
@@ -908,6 +981,9 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
         ? { admission: 'unknown', outcome: 'unsettled', target: target(id) }
         : { admission: 'rejected', target: target(id) };
     } finally {
+      if (conversation.activeSubmit === submitToken) {
+        conversation.activeSubmit = undefined;
+      }
       if (
         active.current === conversation &&
         conversation.generation === generation
@@ -1036,6 +1112,7 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
         }
       : undefined;
 
+  const availableModes = modeOptions.map((option) => option.modeId);
   const approvalSelection: ApprovalSelectionController | undefined =
     opened && availableModes.length > 0 && currentMode !== undefined
       ? {
@@ -1238,8 +1315,18 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
     acpCapabilities?.imagePrompt === true ||
     acpCapabilities?.embeddedContextPrompt === true;
 
+  const clientMcpOverWsReady =
+    activeTransport === 'ws' &&
+    acpCapabilities?.clientMcpOverWs === true &&
+    Boolean(activeClient) &&
+    Boolean(opened) &&
+    !closedReason;
+
   const composerFooter =
-    modelSelection || approvalSelection || contextUsage?.usageKnown ? (
+    modelSelection ||
+    approvalSelection ||
+    contextUsage?.usageKnown ||
+    clientMcpOverWsReady ? (
       <div
         className="flex flex-wrap items-center gap-2 px-2 py-1 text-xs text-muted-foreground"
         data-testid="managed-acp-controls"
@@ -1273,9 +1360,9 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
               void approvalSelection.select(event.target.value);
             }}
           >
-            {approvalSelection.availableModes.map((mode) => (
-              <option key={mode} value={mode}>
-                {mode}
+            {modeOptions.map((option) => (
+              <option key={option.modeId} value={option.modeId}>
+                {option.label}
               </option>
             ))}
           </select>
@@ -1285,6 +1372,14 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
             {contextUsage.inputTokens ?? 0} /{' '}
             {contextUsage.contextWindowSize ?? 0} tokens
           </span>
+        )}
+        {clientMcpOverWsReady && activeClient && opened && (
+          <ManagedAcpLocalFilesControl
+            channel={activeClient}
+            baseUrl={props.baseUrl}
+            sessionId={opened}
+            connectionKey={mcpConnectionSeq}
+          />
         )}
       </div>
     ) : undefined;
