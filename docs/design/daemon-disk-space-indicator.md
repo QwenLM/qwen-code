@@ -2,7 +2,7 @@
 
 [English](daemon-disk-space-indicator.md) | [简体中文](daemon-disk-space-indicator.zh-CN.md)
 
-Status: Landed in #19842 (2026-12-10); post-merge review hardening rounds 2–14 (2026-12-11 → 2026-12-14).
+Status: Landed in #19842 (2026-12-10); post-merge review hardening rounds 2–14 landed via #19927 and #20175, and the carried-reading follow-up #20405 merged 2026-12-14 (squash `31ecc11ae6be`). Round 15 below is the one finding that landed after that merge.
 
 ## Problem
 
@@ -406,6 +406,15 @@ The next review round raised two structural suggestions about the helper the pre
 - Full `npm run build` and full `npm run typecheck` green with zero TS errors; Prettier, ESLint and oxlint clean on every changed file. The named 15-path filter list selects 16 files and passes 598 tests; CLI 138 across 7 files; SDK public-surface 35.
 - Independent real environment re-run on the rebuilt daemon: 12/12 checks passed. Real Chromium on the bundled production components: 8/8.
 - One suite run was discarded rather than counted: it ran while the full build was rewriting `packages/core/dist`, so six files failed to resolve `@qwen-code/qwen-code-core/utils/input-history.js`. Re-running after the build finished passes all 16 files.
+
+## Fifteenth Round: The Last Hand-Composed Phrase (2026-12-14)
+
+The approving review landed one P2 a minute before #20405 merged, so it entered `main` with the rest of the change. Verified still standing on the current `main` tip: the export's `not yet sampled` line hand-composed `last attempt ${state.attempt}` while the same file's `stalled` / `stalledPartial` arms and the card's pending arm all source `ENGLISH_FRESHNESS_LABELS.lastAttempt`. Byte-identical output today, but a future edit to the shared phrase would update those three sites and silently leave this one behind — the exact drift class round 14 closed.
+
+- **Fixed: that line now sources the shared phrase too.** `not yet sampled` stays literal, because the card spells that state `pending` by design; only the parenthetical attempt clause is table-owned.
+- **Witness:** changing the shared `lastAttempt` phrase now reds **four** pins across both surfaces in one run, including the export's pending pin. Before this fix the pending site kept its own literal and would have stayed green under the same mutation. Source restored byte-exact.
+- The four named export/copy suites pass 37 tests, unchanged — the fix is output-preserving. Full `npm run build` and full `npm run typecheck` green with zero TS errors; Prettier, ESLint and oxlint clean. The named 15-path filter list selects 16 files and passes 599 tests at this head; CLI 138 across 7 files; SDK public-surface 35.
+- Independent real environment re-run on the rebuilt daemon: 12/12 checks passed. Real Chromium on the bundled production components: 8/8.
 
 ## Open Questions
 

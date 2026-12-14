@@ -2,7 +2,7 @@
 
 [English](daemon-disk-space-indicator.md) | [简体中文](daemon-disk-space-indicator.zh-CN.md)
 
-状态：已随 #19842 合入（2026-12-10）；合入后第 2–14 轮评审加固（2026-12-11 → 2026-12-14）。
+状态：已随 #19842 合入（2026-12-10）；合入后第 2–14 轮评审加固经 #19927 与 #20175 落地，携带读数跟进 #20405 于 2026-12-14 合入（squash `31ecc11ae6be`）。下面第 15 轮是该次合入之后才落地的唯一一条发现。
 
 ## 问题
 
@@ -406,6 +406,15 @@
 - 完整 `npm run build` 与完整 `npm run typecheck` 全绿、零 TS 错误；每个改动文件的 Prettier、ESLint 与 oxlint 干净。具名 15 路径过滤列表选中 16 个文件、通过 598 项；CLI 7 文件 138 项；SDK 公开类型围栏 35 项。
 - 在重建后的 daemon 上重跑独立真实环境：12/12 项通过。真实 Chromium 加载打包后的生产组件：8/8。
 - 有一次套件运行被丢弃而非计入：它与全量构建并发，构建正在重写 `packages/core/dist`，导致六个文件解析不到 `@qwen-code/qwen-code-core/utils/input-history.js`。构建结束后重跑，16 个文件全部通过。
+
+## 第 15 轮：最后一处手写措辞（2026-12-14）
+
+批准评审在 #20405 合入前一分钟落了一条 P2，因此它随其余改动一起进入了 `main`。在当前 `main` tip 上核实仍成立：导出的 `not yet sampled` 行手写 `last attempt ${state.attempt}`，而同文件的 `stalled` / `stalledPartial` 分支与卡片的 pending 分支都已取自 `ENGLISH_FRESHNESS_LABELS.lastAttempt`。今日输出逐字节相同，但将来改动共享措辞会更新那三处、却静默落下这一处——正是第 14 轮闭合的那类漂移。
+
+- **已修：该行也改为取自共享措辞。** `not yet sampled` 保持字面量，因为卡片按设计把该状态拼作 `pending`；只有括号里的尝试从句归标签表所有。
+- **见证：** 改动共享 `lastAttempt` 措辞现在会在同一次运行中打红**两面共四处**断言，含导出的 pending 断言。修前该处保留自己的字面量，同一变异下会保持绿。源码字节级还原。
+- 四个具名导出/复制套件 37 项通过、计数不变——该修复保持输出不变。完整 `npm run build` 与完整 `npm run typecheck` 全绿、零 TS 错误；Prettier、ESLint 与 oxlint 干净。具名 15 路径过滤列表在本 head 选中 16 个文件、通过 599 项；CLI 7 文件 138 项；SDK 公开类型围栏 35 项。
+- 在重建后的 daemon 上重跑独立真实环境：12/12 项通过。真实 Chromium 加载打包后的生产组件：8/8。
 
 ## 开放问题
 
