@@ -2552,3 +2552,31 @@ describe('deliverable artifact detail field catalog parity', () => {
     }
   });
 });
+
+describe('worktree git index lock catalog parity', () => {
+  it('carries live and stale lock guidance across all five shipped catalogs', () => {
+    const keys = [
+      'daemon.worktree.gitLockedLive',
+      'daemon.worktree.gitLockedStale',
+      'daemon.worktree.gitLockedStaleWithAge',
+    ] as const;
+    const vars = { lockPath: '.git/index.lock', age: '2h' };
+    for (const key of keys) {
+      const en = getTranslator('en')(key, vars);
+      expect(en).not.toBe(key);
+      expect(en).toContain('.git/index.lock');
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key, vars);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        expect(translated).toContain('.git/index.lock');
+        if (key === 'daemon.worktree.gitLockedStaleWithAge') {
+          expect(translated).toContain('2h');
+        }
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+});

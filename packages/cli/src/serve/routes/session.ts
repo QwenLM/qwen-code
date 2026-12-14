@@ -94,6 +94,7 @@ import {
   SessionAttachmentUploadError,
 } from '@qwen-code/acp-bridge/sessionAttachments';
 import * as wtInit from './worktree-initial-cwd.js';
+import { sendTypedWorktreeCreateError } from './session-worktree-create-error.js';
 import {
   type BridgeBranchedSession,
   type BridgePersistedBranchedSession,
@@ -3407,20 +3408,14 @@ export function registerSessionRoutes(
         });
         if (!wtResult.success || !wtResult.worktree) {
           wtInit.retireUnusedWorktreePreheat(runtime.bridge, coldPreheatHandle);
-          // An in-progress merge/rebase is a state the user can clear, not a
-          // daemon fault: answer a readable 409 rather than a 500 (R12-1).
-          if (wtResult.code === 'invalid_worktree_root') {
-            res.status(400).json({
-              error: wtResult.error ?? 'Invalid worktree.root setting',
-              code: 'invalid_worktree_root',
-            });
-            return;
-          }
-          if (wtResult.code === 'worktree_merge_in_progress') {
-            res.status(409).json({
-              error: wtResult.error ?? 'The workspace has an in-progress merge',
-              code: 'worktree_merge_in_progress',
-            });
+          if (
+            sendTypedWorktreeCreateError(res, wtResult, {
+              daemonLog,
+              route: 'POST /session',
+              workspaceCwd,
+              slug,
+            })
+          ) {
             return;
           }
           const error = wtResult.error ?? 'Failed to create worktree';
@@ -6189,23 +6184,15 @@ export function registerSessionRoutes(
               },
             );
             if (!created.success || !created.worktree) {
-              if (created.code === 'invalid_worktree_root') {
-                res.status(400).json({
-                  error: created.error ?? 'Invalid worktree.root setting',
-                  code: 'invalid_worktree_root',
+              if (
+                sendTypedWorktreeCreateError(res, created, {
+                  daemonLog,
+                  route,
+                  workspaceCwd,
+                  slug,
                   sessionId: storageSessionId,
-                });
-                return;
-              }
-              // An in-progress merge/rebase is a user-clearable state, not a
-              // daemon fault: surface the typed 409 here too (R13-2).
-              if (created.code === 'worktree_merge_in_progress') {
-                res.status(409).json({
-                  error:
-                    created.error ?? 'The workspace has an in-progress merge',
-                  code: 'worktree_merge_in_progress',
-                  sessionId: storageSessionId,
-                });
+                })
+              ) {
                 return;
               }
               const error = created.error ?? 'Failed to create worktree';
@@ -6929,25 +6916,14 @@ export function registerSessionRoutes(
                 );
                 if (!worktreeResult.success || !worktreeResult.worktree) {
                   await cleanupPrepared();
-                  // An in-progress merge/rebase is a user-clearable state, not
-                  // a daemon fault: surface the typed 409 here too, and keep
-                  // the service's refusal text rather than a generic one
-                  // (R13-2).
-                  if (worktreeResult.code === 'invalid_worktree_root') {
-                    res.status(400).json({
-                      error:
-                        worktreeResult.error ?? 'Invalid worktree.root setting',
-                      code: 'invalid_worktree_root',
-                    });
-                    return;
-                  }
-                  if (worktreeResult.code === 'worktree_merge_in_progress') {
-                    res.status(409).json({
-                      error:
-                        worktreeResult.error ??
-                        'The workspace has an in-progress merge',
-                      code: 'worktree_merge_in_progress',
-                    });
+                  if (
+                    sendTypedWorktreeCreateError(res, worktreeResult, {
+                      daemonLog,
+                      route: 'POST /session/:id/branch',
+                      workspaceCwd: runtime.workspaceCwd,
+                      slug,
+                    })
+                  ) {
                     return;
                   }
                   sendWorktreeFailure(

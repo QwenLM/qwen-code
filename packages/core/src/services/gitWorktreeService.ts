@@ -39,13 +39,23 @@ import {
   isCollapsedIgnoredDirOnlyDisposable,
   isDisposableIgnoredEntry,
 } from './worktree-disposable-paths.js';
+import {
+  WORKTREE_GIT_LOCKED_CODE,
+  buildWorktreeGitLockedRefusal,
+  captureStashCreateSafe,
+  classifyGitIndexLockFailure,
+  probeExistingGitIndexLock,
+  type WorktreeGitLockDetails,
+} from './git-index-lock.js';
 
 export {
   DISPOSABLE_IGNORED_ROOTS,
   DISPOSABLE_IGNORED_SUBPATHS,
+  WORKTREE_GIT_LOCKED_CODE,
   disposableSubpathsUnderIgnoredDir,
   isCollapsedIgnoredDirOnlyDisposable,
   isDisposableIgnoredEntry,
+  type WorktreeGitLockDetails,
 };
 
 const debugLogger = createDebugLogger('GIT_WORKTREE_SERVICE');
@@ -1883,6 +1893,7 @@ export interface CreateWorktreeResult {
    * failures, which callers map to a server fault.
    */
   code?: string;
+  gitLock?: WorktreeGitLockDetails;
   /**
    * Repo-relative paths the dirty carry applied (tracked + untracked),
    * present when carryDirtyState was requested. A prepared-worktree
@@ -2297,31 +2308,18 @@ export class GitWorktreeService {
     repoTop: string;
     captureError: string | null;
     unmergedIndex: boolean;
+    gitLock: WorktreeGitLockDetails | null;
   }> {
     // NOTE: `git stash create` does NOT support --include-untracked;
     // untracked files are handled separately via file copy.
-    let stashCommit = '';
-    let captureError: string | null = null;
+    const captured = await captureStashCreateSafe(
+      this.sourceRepoPath,
+      carryApplyErrorDetection,
+    );
+    const { stashCommit, captureError } = captured;
+    let { gitLock } = captured;
     let unmergedIndex = false;
-    try {
-      // Judge `stash create` by its real exit status, not stderr presence:
-      // some git builds (e.g. 2.39.5 with a held index.lock) exit non-zero
-      // writing NOTHING to either stream, which simple-git's default
-      // detection resolves as an empty "nothing to carry" (R8-6). A dedicated
-      // instance with exit-code detection surfaces that silent failure so a
-      // carry-requesting caller refuses instead of silently dropping the
-      // tracked overlay. It still calls `.stash(['create'])`, so the mocked
-      // getGit().stash seam in the unit tests is unchanged.
-      const { simpleGit } = await loadSimpleGit();
-      const captureGit = simpleGit(this.sourceRepoPath, {
-        errors: carryApplyErrorDetection,
-      }).env(gitEnv());
-      stashCommit = (await captureGit.stash(['create'])).trim();
-    } catch (error) {
-      // An environment failure (held index.lock, read-only git dir) is NOT
-      // "nothing to carry": record it so a carry-requesting caller refuses
-      // instead of moving the session without the user's tracked edits.
-      captureError = error instanceof Error ? error.message : String(error);
+    if (captureError !== null && gitLock === null) {
       // `stash create` also fails on an unmerged index (an in-progress merge
       // or rebase). That is a state the user can clear, not a daemon fault:
       // distinguish it so a carry-requesting caller answers a readable 409
@@ -2332,6 +2330,12 @@ export class GitWorktreeService {
         .raw(['ls-files', '-u'])
         .catch(() => '');
       unmergedIndex = unmerged.trim().length > 0;
+      if (!unmergedIndex) {
+        gitLock = await classifyGitIndexLockFailure(
+          this.sourceRepoPath,
+          captureError,
+        );
+      }
     }
     // The tracked paths the stash carries, so a rollback can exempt
     // exactly the carried overlay from its cleanliness gate.
@@ -2382,6 +2386,7 @@ export class GitWorktreeService {
       repoTop: repoTop ?? this.sourceRepoPath,
       captureError,
       unmergedIndex,
+      gitLock,
     };
   }
 
@@ -4023,6 +4028,20 @@ export class GitWorktreeService {
           code: 'invalid_worktree_root',
         };
       }
+      if (options?.carryDirtyState === true) {
+        const dirtySource = options.dirtyStateSource ?? this.sourceRepoPath;
+        const preLock = await raceWithAbort(signal, () =>
+          probeExistingGitIndexLock(dirtySource, {
+            knownGitDir:
+              dirtySource === this.sourceRepoPath && rawGitDir
+                ? rawGitDir
+                : undefined,
+          }),
+        );
+        if (preLock !== null) {
+          return buildWorktreeGitLockedRefusal(preLock);
+        }
+      }
       await fs.mkdir(worktreesDir, { recursive: true });
       signal?.throwIfAborted();
       // Keep managed checkouts out of the parent repo's status and file walks.
@@ -4097,7 +4116,10 @@ export class GitWorktreeService {
                 'Resolve or abort it before starting a worktree session.',
             };
           }
-          // A genuine environment fault (held index.lock, read-only git dir)
+          if (dirtyState.gitLock !== null) {
+            return buildWorktreeGitLockedRefusal(dirtyState.gitLock);
+          }
+          // A genuine environment fault (read-only git dir, unwritable objects)
           // keeps the hard refusal so a session is never relocated without
           // the user's tracked edits.
           return {
