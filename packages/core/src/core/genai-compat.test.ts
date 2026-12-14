@@ -90,8 +90,21 @@ describe('genai compatibility values', () => {
       candidates: mediaAndCode,
     });
     expect(compatExtra.data).toBe(sdkExtra.data);
+    expect(compatExtra.text).toBe(sdkExtra.text);
     expect(compatExtra.executableCode).toBe(sdkExtra.executableCode);
     expect(compatExtra.codeExecutionResult).toBe(sdkExtra.codeExecutionResult);
+
+    const emptyTextCandidates = [
+      { content: { role: 'model', parts: [{ text: '' }] } },
+    ];
+    const compatEmptyText = Object.assign(new GenerateContentResponse(), {
+      candidates: emptyTextCandidates,
+    });
+    const sdkEmptyText = Object.assign(new SdkGenerateContentResponse(), {
+      candidates: emptyTextCandidates,
+    });
+    expect(compatEmptyText.text).toBe(sdkEmptyText.text);
+    expect(compatEmptyText.text).not.toBeUndefined();
 
     // The SDK drops parts whose functionCall is null, not merely undefined.
     for (const parts of [

@@ -96,12 +96,8 @@ import {
   getActiveInteractionSpan,
   buildGoalContinuationParts,
 } from '@qwen-code/qwen-code-core';
-import {
-  FinishReason,
-  type Content,
-  type Part,
-  type PartListUnion,
-} from '@google/genai';
+import type { Content, Part, PartListUnion } from '@google/genai';
+import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
 import type { CLIUserMessage, PermissionMode } from './nonInteractive/types.js';
 import type { JsonOutputAdapterInterface } from './nonInteractive/io/BaseJsonOutputAdapter.js';
 import { JsonOutputAdapter } from './nonInteractive/io/JsonOutputAdapter.js';
