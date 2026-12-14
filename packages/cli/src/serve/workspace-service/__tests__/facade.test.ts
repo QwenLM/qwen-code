@@ -660,6 +660,25 @@ describe('createDaemonWorkspaceService', () => {
         });
       });
 
+      it('leaves a malformed workspace settings file intact on a read-only poll', async () => {
+        await withIsolatedWorkspace(async ({ workspace }) => {
+          const settingsPath = path.join(workspace, '.qwen', 'settings.json');
+          const malformed = '{"hooks": {"PreToolUse": [},';
+          await fs.mkdir(path.dirname(settingsPath), { recursive: true });
+          await fs.writeFile(settingsPath, malformed, 'utf8');
+          const svc = createDaemonWorkspaceService(
+            makeDeps({
+              boundWorkspace: workspace,
+              isWorkspaceTrusted: () => true,
+            }),
+          );
+
+          await svc.getWorkspaceHooksStatus(makeCtx());
+
+          expect(await fs.readFile(settingsPath, 'utf8')).toBe(malformed);
+        });
+      });
+
       it('persists the decision when the echoed hash matches, then stops prompting', async () => {
         await withIsolatedWorkspace(async ({ home, workspace }) => {
           await setupWorkspaceHooks(workspace);

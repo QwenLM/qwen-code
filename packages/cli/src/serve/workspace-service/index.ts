@@ -850,7 +850,17 @@ export function createDaemonWorkspaceService(
               environment,
               workspaceTrusted: isWorkspaceTrusted(),
             })
-          : loadBoundSettings(true);
+          : (() => {
+              const workspaceTrusted = isWorkspaceTrusted();
+              // A read-only poll must never let the loader reset a malformed
+              // workspace file; the throw falls into the catch below.
+              return loadSettings(boundWorkspace, {
+                skipLoadEnvironment: true,
+                skipWorkspaceSettings: !workspaceTrusted,
+                workspaceTrusted,
+                preserveInvalidWorkspaceSettings: true,
+              });
+            })();
         status = enrichWorkspaceHooksStatus(status, settings, environment);
       } catch {
         // keep the unenriched status
