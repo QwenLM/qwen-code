@@ -7,6 +7,7 @@
 import { constants as bufferConstants } from 'node:buffer';
 import { spawn } from 'node:child_process';
 import { constants as fsConstants, promises as fs } from 'node:fs';
+import { StringDecoder } from 'node:string_decoder';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
   MAX_EMPTY_STDOUT_LINES,
@@ -20,6 +21,10 @@ import {
   isSessionScannerWorkerEnabled,
   runSessionScannerWorker,
 } from './session-scanner-worker.js';
+import {
+  createSessionScanNdjsonMachine,
+  type SessionScanFrame,
+} from './session-scan-ndjson.js';
 
 const MAX_STDOUT_LINE_BYTES = 64 * 1024 * 1024;
 /**
@@ -131,113 +136,72 @@ export async function scanPrCommandsWithRust(
   }
   if (eligible.length === 0) return null;
 
+  const parsePrCommandFrame = (
+    line: string,
+  ): SessionScanFrame<RustPrCommandFileOutcome> | undefined => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      return undefined;
+    }
+    if (
+      typeof parsed !== 'object' ||
+      parsed === null ||
+      Array.isArray(parsed)
+    ) {
+      return undefined;
+    }
+    const obj = parsed as Record<string, unknown>;
+    const type = obj['type'];
+    if (type === 'header') {
+      return obj['version'] === 1 ? { kind: 'header' } : undefined;
+    }
+    if (type === 'done') return { kind: 'done' };
+    if (type !== 'file') return undefined;
+    const idx = obj['idx'];
+    if (
+      typeof idx !== 'number' ||
+      !Number.isInteger(idx) ||
+      idx < 0 ||
+      idx >= eligible.length
+    ) {
+      return undefined;
+    }
+    const filePath = eligible[idx]!;
+    const status = obj['status'];
+    if (status === 'skip' || status === 'fallback') {
+      return { kind: 'record', key: filePath, record: { status } };
+    }
+    if (status === 'ok') {
+      const prompts = obj['prompts'];
+      if (
+        !Array.isArray(prompts) ||
+        !prompts.every((item) => typeof item === 'string')
+      ) {
+        return undefined;
+      }
+      return {
+        kind: 'record',
+        key: filePath,
+        record: { status: 'ok', prompts },
+      };
+    }
+    return undefined;
+  };
+
   if (spawnImpl === spawn && isSessionScannerWorkerEnabled()) {
     const workerResults = new Map<string, RustPrCommandFileOutcome>();
-    let sawHeader = false;
-    let sawDone = false;
-    let emptyLineCount = 0;
-    let protocolError = false;
-    let pendingLine = '';
     const abortController = new AbortController();
-
-    const handleWorkerLine = (rawLine: string): void => {
-      if (protocolError) return;
-      const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
-      if (!line) {
-        emptyLineCount += 1;
-        if (emptyLineCount > MAX_EMPTY_STDOUT_LINES) {
-          protocolError = true;
-          abortController.abort();
-        }
-        return;
-      }
-      if (Buffer.byteLength(line, 'utf8') > MAX_STDOUT_LINE_BYTES) {
-        protocolError = true;
-        abortController.abort();
-        return;
-      }
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(line);
-      } catch {
-        protocolError = true;
-        abortController.abort();
-        return;
-      }
-      if (
-        typeof parsed !== 'object' ||
-        parsed === null ||
-        Array.isArray(parsed)
-      ) {
-        protocolError = true;
-        abortController.abort();
-        return;
-      }
-      const obj = parsed as Record<string, unknown>;
-      const type = obj['type'];
-      if (type === 'header') {
-        if (sawHeader || sawDone || obj['version'] !== 1) {
-          protocolError = true;
-          abortController.abort();
-          return;
-        }
-        sawHeader = true;
-        return;
-      }
-      if (type === 'done') {
-        if (!sawHeader || sawDone) {
-          protocolError = true;
-          abortController.abort();
-          return;
-        }
-        sawDone = true;
-        return;
-      }
-      if (type === 'file') {
-        if (!sawHeader || sawDone) {
-          protocolError = true;
-          abortController.abort();
-          return;
-        }
-        const idx = obj['idx'];
-        if (
-          typeof idx !== 'number' ||
-          !Number.isInteger(idx) ||
-          idx < 0 ||
-          idx >= eligible.length
-        ) {
-          protocolError = true;
-          abortController.abort();
-          return;
-        }
-        const filePath = eligible[idx]!;
-        if (workerResults.has(filePath)) {
-          protocolError = true;
-          abortController.abort();
-          return;
-        }
-        const status = obj['status'];
-        if (status === 'skip' || status === 'fallback') {
-          workerResults.set(filePath, { status });
-          return;
-        }
-        if (status === 'ok') {
-          const prompts = obj['prompts'];
-          if (
-            !Array.isArray(prompts) ||
-            !prompts.every((item) => typeof item === 'string')
-          ) {
-            protocolError = true;
-            abortController.abort();
-            return;
-          }
-          workerResults.set(filePath, { status: 'ok', prompts });
-          return;
-        }
-      }
-      protocolError = true;
-      abortController.abort();
-    };
+    const stream = createSessionScanNdjsonMachine<RustPrCommandFileOutcome>({
+      parseFrame: parsePrCommandFrame,
+      onRecord: (key, record) => workerResults.set(key, record),
+      onViolation: () => abortController.abort(),
+      seenKeys: new Set<string>(),
+      maxLineBytes: MAX_STDOUT_LINE_BYTES,
+      emptyLinePolicy: 'cumulative',
+      maxEmptyLines: MAX_EMPTY_STDOUT_LINES,
+    });
 
     const workerResult = await runSessionScannerWorker({
       binaryPath: binary,
@@ -247,34 +211,15 @@ export async function scanPrCommandsWithRust(
       stream: true,
       timeoutMs: SESSION_SCAN_INACTIVITY_TIMEOUT_MS,
       signal: abortController.signal,
-      onChunk: (text) => {
-        if (protocolError) return;
-        let offset = 0;
-        while (offset < text.length && !protocolError) {
-          const nl = text.indexOf('\n', offset);
-          if (nl === -1) {
-            pendingLine += text.slice(offset);
-            if (
-              Buffer.byteLength(pendingLine, 'utf8') > MAX_STDOUT_LINE_BYTES
-            ) {
-              protocolError = true;
-              abortController.abort();
-            }
-            return;
-          }
-          const segment = text.slice(offset, nl);
-          const full = pendingLine ? pendingLine + segment : segment;
-          pendingLine = '';
-          handleWorkerLine(full);
-          offset = nl + 1;
-        }
-      },
+      onChunk: (text) => stream.pushText(text),
     });
-    if (!protocolError && pendingLine) {
-      handleWorkerLine(pendingLine);
-      pendingLine = '';
-    }
-    if (workerResult.kind === 'ok' && !protocolError && sawHeader && sawDone) {
+    stream.finish();
+    if (
+      workerResult.kind === 'ok' &&
+      !stream.invalid &&
+      stream.sawHeader &&
+      stream.sawDone
+    ) {
       recordSessionScannerOutcome(binary, 'healthy');
       return workerResults;
     }
@@ -296,10 +241,6 @@ export async function scanPrCommandsWithRust(
     (resolve) => {
       let settled = false;
       const results = new Map<string, RustPrCommandFileOutcome>();
-      let sawHeader = false;
-      let sawDone = false;
-      let emptyLineCount = 0;
-      let protocolError = false;
       let timedOut = false;
 
       const child = spawnImpl(binary, ['scan-pr-commands', '--files-stdin'], {
@@ -340,8 +281,7 @@ export async function scanPrCommandsWithRust(
       };
 
       const failProtocol = (reason: string): void => {
-        if (protocolError || settled) return;
-        protocolError = true;
+        if (settled) return;
         recordSessionScannerOutcome(binary, 'healthy');
         const stderrText = stderrChunks.join('').trim();
         debugLogger.debug(
@@ -356,154 +296,32 @@ export async function scanPrCommandsWithRust(
       });
       child.stdin?.end(`${eligible.join('\n')}\n`);
 
-      const handleLine = (rawLine: string): void => {
-        if (settled || protocolError) return;
-        const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
-        if (!line) {
-          emptyLineCount += 1;
-          if (emptyLineCount > MAX_EMPTY_STDOUT_LINES) {
-            failProtocol('empty-line flood');
-          }
-          return;
-        }
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(line);
-        } catch {
-          failProtocol('malformed JSON frame');
-          return;
-        }
-        if (
-          typeof parsed !== 'object' ||
-          parsed === null ||
-          Array.isArray(parsed)
-        ) {
-          failProtocol('non-object frame');
-          return;
-        }
-        const obj = parsed as Record<string, unknown>;
-        const type = obj['type'];
-        if (type === 'header') {
-          if (sawHeader || sawDone || obj['version'] !== 1) {
-            failProtocol('invalid header frame');
-            return;
-          }
-          sawHeader = true;
-          watchdog.reset();
-          return;
-        }
-        if (type === 'done') {
-          if (!sawHeader || sawDone) {
-            failProtocol('unexpected done frame');
-            return;
-          }
-          sawDone = true;
-          watchdog.reset();
-          return;
-        }
-        if (type === 'file') {
-          if (!sawHeader || sawDone) {
-            failProtocol('file frame outside header..done');
-            return;
-          }
-          const idx = obj['idx'];
-          if (
-            typeof idx !== 'number' ||
-            !Number.isInteger(idx) ||
-            idx < 0 ||
-            idx >= eligible.length
-          ) {
-            failProtocol('out-of-range file idx');
-            return;
-          }
-          const filePath = eligible[idx]!;
-          if (results.has(filePath)) {
-            failProtocol('duplicate file idx');
-            return;
-          }
-          const status = obj['status'];
-          if (status === 'skip' || status === 'fallback') {
-            results.set(filePath, { status });
-            watchdog.reset();
-            return;
-          }
-          if (status === 'ok') {
-            const prompts = obj['prompts'];
-            if (
-              !Array.isArray(prompts) ||
-              !prompts.every((item) => typeof item === 'string')
-            ) {
-              failProtocol('invalid prompts array');
-              return;
-            }
-            results.set(filePath, { status: 'ok', prompts });
-            watchdog.reset();
-            return;
-          }
-          failProtocol('unknown file status');
-          return;
-        }
-        failProtocol('unknown frame type');
-      };
+      const decoder = new StringDecoder('utf8');
+      const stream = createSessionScanNdjsonMachine<RustPrCommandFileOutcome>({
+        parseFrame: parsePrCommandFrame,
+        onRecord: (key, record) => results.set(key, record),
+        onViolation: failProtocol,
+        seenKeys: new Set<string>(),
+        isStopped: () => settled,
+        onProgress: () => watchdog.reset(),
+        maxLineBytes: MAX_STDOUT_LINE_BYTES,
+        emptyLinePolicy: 'cumulative',
+        maxEmptyLines: MAX_EMPTY_STDOUT_LINES,
+      });
 
-      // Split raw UTF-8 Buffer chunks strictly on 0x0A (`\n`) rather than
-      // `readline.createInterface` so raw U+2028 / U+2029 cannot bisect a
-      // frame, multi-byte UTF-8 split across chunks decodes intact, frame
-      // assembly stays O(n), and `MAX_STDOUT_LINE_BYTES` enforces a true byte
-      // ceiling across ASCII and multi-byte text alike.
       let sawStdout = false;
-      let pendingLineChunks: Buffer[] = [];
-      let pendingLineBytes = 0;
       child.stdout?.on('data', (rawChunk: Buffer | string) => {
-        if (settled || protocolError) return;
+        if (settled || stream.invalid) return;
         if (rawChunk.length > 0) sawStdout = true;
-        const chunk = Buffer.isBuffer(rawChunk)
-          ? rawChunk
-          : Buffer.from(rawChunk, 'utf8');
-        let start = 0;
-        let nl = chunk.indexOf(0x0a, start);
-        while (nl !== -1) {
-          const seg = chunk.subarray(start, nl);
-          if (pendingLineChunks.length === 0) {
-            if (seg.length > MAX_STDOUT_LINE_BYTES) {
-              failProtocol('stdout frame exceeded byte cap');
-              return;
-            }
-            handleLine(seg.toString('utf8'));
-          } else {
-            const totalBytes = pendingLineBytes + seg.length;
-            if (totalBytes > MAX_STDOUT_LINE_BYTES) {
-              failProtocol('stdout frame exceeded byte cap');
-              return;
-            }
-            pendingLineChunks.push(Buffer.from(seg));
-            const full = Buffer.concat(pendingLineChunks, totalBytes);
-            pendingLineChunks = [];
-            pendingLineBytes = 0;
-            handleLine(full.toString('utf8'));
-          }
-          if (settled || protocolError) return;
-          start = nl + 1;
-          nl = chunk.indexOf(0x0a, start);
-        }
-        if (start < chunk.length) {
-          const rem = chunk.subarray(start);
-          if (pendingLineBytes + rem.length > MAX_STDOUT_LINE_BYTES) {
-            failProtocol('unterminated stdout frame exceeded byte cap');
-            return;
-          }
-          pendingLineChunks.push(Buffer.from(rem));
-          pendingLineBytes += rem.length;
-        }
+        const text =
+          typeof rawChunk === 'string' ? rawChunk : decoder.write(rawChunk);
+        stream.pushText(text);
       });
       child.stdout?.on('end', () => {
-        if (settled || protocolError) return;
-        if (pendingLineBytes > 0) {
-          const full = Buffer.concat(pendingLineChunks, pendingLineBytes);
-          pendingLineChunks = [];
-          pendingLineBytes = 0;
-          handleLine(full.toString('utf8'));
-        }
+        if (settled || stream.invalid) return;
+        const tail = decoder.end();
+        if (tail) stream.pushText(tail);
+        stream.finish();
       });
 
       child.on('error', (err: NodeJS.ErrnoException) => {
@@ -519,7 +337,7 @@ export async function scanPrCommandsWithRust(
       });
 
       child.on('close', (code, signal) => {
-        if (settled || timedOut || protocolError) {
+        if (settled || timedOut || stream.invalid) {
           finish(null);
           return;
         }
@@ -532,7 +350,12 @@ export async function scanPrCommandsWithRust(
           finish(null);
           return;
         }
-        if (code !== 0 || signal !== null || !sawHeader || !sawDone) {
+        if (
+          code !== 0 ||
+          signal !== null ||
+          !stream.sawHeader ||
+          !stream.sawDone
+        ) {
           if (signal === 'SIGKILL' && !sawStdout) {
             recordSessionScannerOutcome(
               binary,
@@ -543,7 +366,7 @@ export async function scanPrCommandsWithRust(
             recordSessionScannerOutcome(binary, 'healthy');
           }
           debugLogger.debug(
-            `Rust scan-pr-commands fallback (code=${code}, signal=${signal}, done=${sawDone})`,
+            `Rust scan-pr-commands fallback (code=${code}, signal=${signal}, done=${stream.sawDone})`,
           );
           finish(null);
           return;

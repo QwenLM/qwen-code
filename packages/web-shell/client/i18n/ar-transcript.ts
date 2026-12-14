@@ -61,6 +61,9 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'footnotes.previous': 'المرجع السابق',
   'footnotes.next': 'المرجع التالي',
   'managed.loading': 'جارٍ التحميل…',
+  'managed.toolDetails.inputTooLarge': 'المعاملات أكبر من أن تُعرض.',
+  'managed.toolDetails.mediaOmitted':
+    'لا تُعرض الصور والملفات الواردة في النتيجة.',
   'managed.result.view': 'عرض المخرجات',
   'managed.result.execution.success': 'نجح الأمر',
   'managed.result.execution.error': 'فشل الأمر',
@@ -151,6 +154,8 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'timeline.outline': 'فهرس المحادثة',
   'turn.failedCalls': (v) => `استدعاءات فاشلة: ${v?.count ?? 0}`,
   'timeline.turnPrefix': (v) => `الجولة ${v?.index ?? 0}`,
+  'timeline.chapter': 'فصل من المحادثة',
+  'timeline.chapterTurns': (v) => `الجولات (${v?.count ?? 0})`,
   'timeline.currentTurn': 'الجولة الحالية',
   'timeline.kind.thought': 'تفكير',
   'timeline.kind.commentary': 'تحديث المساعد',

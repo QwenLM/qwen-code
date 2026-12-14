@@ -24,6 +24,7 @@ import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-mess
 import { SESSION_STACK_MESSAGES_EN } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
+import { OVERVIEW_MESSAGES_EN } from './components/overview/overview-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
 import {
   createContext,
@@ -292,6 +293,9 @@ const EN: Messages = {
   'managed.refresh': 'Refresh',
   'managed.empty': 'No managed tasks yet.',
   'managed.loading': 'Loading…',
+  'managed.toolDetails.inputTooLarge': 'Arguments are too large to show.',
+  'managed.toolDetails.mediaOmitted':
+    'Images and files in the result are not shown.',
   'managed.listLoadFailed': 'Managed sessions could not be loaded.',
   'managed.listRetry': 'Retry loading sessions',
   'managed.errorDetails': (v) =>
@@ -1051,6 +1055,11 @@ const EN: Messages = {
   'timeline.outline': 'Conversation outline',
   'turn.failedCalls': actionCount('failed call'),
   'timeline.turnPrefix': (v) => `Turn ${v?.index ?? 0}`,
+  'timeline.chapter': 'Conversation chapter',
+  'timeline.chapterTurns': (v) => {
+    const count = v?.count ?? 0;
+    return `${count} ${count === 1 ? 'turn' : 'turns'}`;
+  },
   'timeline.currentTurn': 'Current turn',
   'timeline.kind.thought': 'thinking',
   'timeline.kind.commentary': 'assistant update',
@@ -3017,6 +3026,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.searchNavigate': 'Navigate',
   'sidebar.searchOpen': 'Open',
   'sidebar.rename': 'Rename',
+  'sidebar.branch': 'Branch chat',
   'sidebar.export': 'Export conversation record',
   'sidebar.exportFailed': 'Failed to export session',
   'sidebar.delete': 'Delete',
@@ -3224,6 +3234,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'background.peer': 'Cross-session message',
   'background.details': 'View details',
   'background.processing': (v) => `Processing ${v?.label ?? ''} results`,
+  'background.peerFrom': (v) => `From another session (${v?.who ?? ''})`,
+  'background.peerController': (v) => `Controller (${v?.who ?? ''})`,
+  'background.peerProcess': (v) => `Process (${v?.who ?? ''})`,
   'background.source': 'Source',
   'background.pending': 'Awaiting processing',
   'background.rounds.shell': (v) => `${v?.count ?? 0} background shell rounds`,
@@ -3270,6 +3283,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'notification.agent.cancelled': (v) =>
     `Background agent "${v?.description ?? ''}" was cancelled.`,
   'branch.failed': 'Failed to branch session.',
+  'branch.openFailed': 'The branch was created. Open it from the session list.',
   'branch.stale':
     'This response is no longer on the active history path. The transcript has been refreshed.',
   'branch.staleRefreshFailed':
@@ -3563,6 +3577,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'local.goal': 'Set a goal and keep working until it is met',
   'local.recap': 'Generate a session recap',
   'recap.label': 'Recap',
+  'recap.dismiss': 'Dismiss recap',
   'recap.loading': 'Generating recap...',
   'recap.empty': 'Not enough conversation context for a recap yet.',
   'recap.failed': 'Failed to generate recap',
@@ -4561,7 +4576,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     if (seconds > 0) parts.push(`${seconds}s`);
     return parts.length > 0 ? parts.join(' ') : '0s';
   },
-  'stream.tokens': (v) => `${v?.count ?? 0} tokens`,
+  'stream.tokens': (v) => `${v?.count ?? 0} tok`,
   'stream.tokensEstimate':
     'Estimated output tokens, derived from streamed characters; includes tool arguments and subagent usage.',
   'waitingGame.title': 'Juust Relax',
@@ -5821,6 +5836,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...SESSION_STACK_MESSAGES_EN,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_EN,
   ...DAEMON_STATUS_MESSAGES_EN,
+  ...OVERVIEW_MESSAGES_EN,
 };
 
 /**

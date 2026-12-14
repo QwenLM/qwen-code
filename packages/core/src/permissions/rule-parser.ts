@@ -350,6 +350,10 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   display_image: 'display_image',
   DisplayImage: 'display_image',
 
+  // Model-initiated tool-result pruning
+  prune_tool_result: 'prune_tool_result',
+  PruneToolResult: 'prune_tool_result',
+
   // Legacy edit tool name
   replace: 'edit',
 };
