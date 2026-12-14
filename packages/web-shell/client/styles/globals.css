@@ -50,6 +50,9 @@
   --text-sm: var(--web-shell-text-base, 14px);
   --text-base: var(--web-shell-text-lg, 16px);
   --text-lg: calc(var(--web-shell-text-lg, 16px) * 1.125);
+  --text-xl: calc(var(--web-shell-text-lg, 16px) * 1.25);
+  --text-2xl: calc(var(--web-shell-text-lg, 16px) * 1.5);
+  --text-3xl: calc(var(--web-shell-text-lg, 16px) * 1.875);
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);
   --card: oklch(1 0 0);

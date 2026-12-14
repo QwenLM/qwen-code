@@ -28,22 +28,36 @@ const VALUE = '[data-web-shell-font-scale-value]';
 async function openShell(
   page: Page,
   testInfo: TestInfo,
-  options: { stored?: string; rootFontSize?: string } = {},
+  options: {
+    stored?: string;
+    rootFontSize?: string;
+    sessionLayout?: 'detailed';
+  } = {},
 ) {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.setViewportSize({ width: 1365, height: 1000 });
-  if (options.stored ?? options.rootFontSize) {
+  if (options.stored ?? options.rootFontSize ?? options.sessionLayout) {
     await page.addInitScript(
-      ([stored, rootFontSize]) => {
+      ([stored, rootFontSize, sessionLayout]) => {
         if (stored) {
           window.localStorage.setItem('qwen-code-web-shell-font-scale', stored);
         }
         if (rootFontSize) {
           document.documentElement.style.fontSize = rootFontSize;
         }
+        if (sessionLayout) {
+          window.localStorage.setItem(
+            'web-shell:session-layout',
+            sessionLayout,
+          );
+        }
       },
-      [options.stored ?? '', options.rootFontSize ?? ''] as const,
+      [
+        options.stored ?? '',
+        options.rootFontSize ?? '',
+        options.sessionLayout ?? '',
+      ] as const,
     );
   }
   const scenario = createWebShellDaemonScenario({
@@ -130,7 +144,7 @@ async function readTypography(page: Page) {
   });
 }
 
-test('standard preset keeps the reading baseline and restores heading hierarchy', async ({
+test('standard preset keeps the reading baseline and restores heading hierarchy @smoke', async ({
   page,
 }, testInfo) => {
   const { errors } = await openShell(page, testInfo);
@@ -158,7 +172,7 @@ test('standard preset keeps the reading baseline and restores heading hierarchy'
   expect(errors).toEqual([]);
 });
 
-test('quick switcher scales every core surface without touching the host root', async ({
+test('quick switcher scales every core surface without touching the host root @smoke', async ({
   page,
 }, testInfo) => {
   const { errors } = await openShell(page, testInfo);
@@ -322,5 +336,29 @@ test('settings row previews the preset live and stays in sync with the sidebar',
   const m = await readTypography(page);
   expect(m.rootAttr).toBe('xxlarge');
   expect(m.body).toBeCloseTo(21, 1);
+  expect(errors).toEqual([]);
+});
+
+test('detailed session rows keep their standard-preset height', async ({
+  page,
+}, testInfo) => {
+  const { errors } = await openShell(page, testInfo, {
+    sessionLayout: 'detailed',
+  });
+  const row = page
+    .locator('[data-web-shell-session-title]')
+    .locator('xpath=ancestor::*[contains(@class,"_detailedRow_")][1]')
+    .first();
+  await expect(row).toBeVisible();
+  const geometry = await row.evaluate((el) => {
+    const slot = el.querySelector<HTMLElement>('[class*="_sessionMetaSlot_"]');
+    return {
+      row: Math.round(el.getBoundingClientRect().height),
+      slot: slot ? Math.round(slot.getBoundingClientRect().height) : null,
+    };
+  });
+  // The meta slot keeps its 26px touch target, but must not stretch the
+  // 18px title track: the row stays 48px (6 + 18 + 20 + 4) at the default preset.
+  expect(geometry).toEqual({ row: 48, slot: 26 });
   expect(errors).toEqual([]);
 });

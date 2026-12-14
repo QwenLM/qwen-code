@@ -24,6 +24,11 @@ export interface FontSizeQuickSwitcherProps {
   className?: string;
 }
 
+const COARSE_TOUCH_FLOOR =
+  '[@media(hover:none)_and_(pointer:coarse)]:min-h-9 [@media(hover:none)_and_(pointer:coarse)]:min-w-9';
+
+const COMPACT_BUTTON_CLASS = `inline-flex size-7 items-center justify-center rounded-md text-xs font-semibold text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-2 focus-visible:outline-sidebar-ring ${COARSE_TOUCH_FLOOR}`;
+
 const OPTION_LABEL_KEYS: Record<FontScalePreference, string> = {
   system: 'fontScale.option.system',
   standard: 'fontScale.option.standard',
@@ -62,10 +67,7 @@ export const FontSizeQuickSwitcher = React.forwardRef<
       >
         <button
           type="button"
-          className={cn(
-            buttonClassName ??
-              'inline-flex size-7 items-center justify-center rounded-md text-xs font-semibold text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-2 focus-visible:outline-sidebar-ring',
-          )}
+          className={cn(COMPACT_BUTTON_CLASS, buttonClassName)}
           title={cycleLabel}
           aria-label={cycleLabel}
           onClick={cycle}

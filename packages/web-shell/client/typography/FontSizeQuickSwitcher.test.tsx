@@ -34,6 +34,7 @@ describe('FontSizeQuickSwitcher', () => {
     compact?: boolean;
     showLabel?: boolean;
     language?: WebShellLanguage;
+    buttonClassName?: string;
   }) {
     const ref = createRef<HTMLDivElement>();
     act(() => {
@@ -44,6 +45,7 @@ describe('FontSizeQuickSwitcher', () => {
               ref={ref}
               compact={options?.compact}
               showLabel={options?.showLabel}
+              buttonClassName={options?.buttonClassName}
             />
           </FontScaleProvider>
         </I18nProvider>,
@@ -109,5 +111,30 @@ describe('FontSizeQuickSwitcher', () => {
     expect(localStorage.getItem(FONT_SCALE_STORAGE_KEY)).toBe('xxlarge');
     act(() => btn.click());
     expect(localStorage.getItem(FONT_SCALE_STORAGE_KEY)).toBe('standard');
+  });
+
+  it('keeps the coarse-pointer touch floor on the compact button and appends a supplied buttonClassName', () => {
+    renderSwitcher({ compact: true });
+    const btn = host.querySelector<HTMLButtonElement>(
+      '[data-web-shell-font-scale-switcher="compact"] button',
+    )!;
+    expect(btn.className).toContain(
+      '[@media(hover:none)_and_(pointer:coarse)]:min-h-9',
+    );
+    expect(btn.className).toContain(
+      '[@media(hover:none)_and_(pointer:coarse)]:min-w-9',
+    );
+
+    renderSwitcher({ compact: true, buttonClassName: 'collapseButton_hash' });
+    const skinned = host.querySelector<HTMLButtonElement>(
+      '[data-web-shell-font-scale-switcher="compact"] button',
+    )!;
+    expect(skinned.className).toContain('collapseButton_hash');
+    expect(skinned.className).toContain(
+      '[@media(hover:none)_and_(pointer:coarse)]:min-h-9',
+    );
+    expect(skinned.className).toContain(
+      '[@media(hover:none)_and_(pointer:coarse)]:min-w-9',
+    );
   });
 });

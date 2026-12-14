@@ -1470,6 +1470,9 @@ button.livePendingSession:hover {
   color: var(--popover-foreground);
   font-size: var(--web-shell-text-base, 14px);
   font-weight: 400;
+  /* Own leading: the tooltip's 1.67 ratio is derived from its 12px font and
+     would compute 23.4px over this 14px title instead of the original 20px. */
+  line-height: 1.43;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2265,6 +2268,8 @@ button.livePendingSession:hover {
 .detailedRow .sessionMetaSlot {
   grid-column: 3;
   height: 26px;
+  /* Keep the 26px hit target out of the 18px title track's intrinsic size. */
+  margin-block: -4px;
 }
 
 .detailedRow .sessionStatusSlot {

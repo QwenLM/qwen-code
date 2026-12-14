@@ -25,7 +25,9 @@
   --chat-editor-max-height: min(350px, 40vh);
   --chat-editor-input-min-height: 44px;
   --chat-editor-input-max-height: 300px;
-  --chat-editor-attachments-max-height: 136px;
+  --chat-editor-attachments-max-height: calc(
+    136px * var(--web-shell-font-scale, 1)
+  );
   --dac-glow-on: 0;
   --dac-glow-pulse: 0;
   --dac-g1: #6a78ff;
@@ -1220,10 +1222,7 @@
 .attachments {
   display: flex;
   min-height: 0;
-  max-height: var(
-    --chat-editor-attachments-max-height,
-    calc(136px * var(--web-shell-font-scale, 1))
-  );
+  max-height: var(--chat-editor-attachments-max-height, 136px);
   flex: 0 1 auto;
   flex-direction: column;
   overflow-y: auto;
@@ -3060,8 +3059,8 @@
 
 .imageThumb {
   position: relative;
-  width: 48px;
-  height: 48px;
+  width: calc(48px * var(--web-shell-font-scale, 1));
+  height: calc(48px * var(--web-shell-font-scale, 1));
   border-radius: 4px;
   overflow: hidden;
   border: 1px solid var(--chat-editor-border-color);
@@ -3078,11 +3077,14 @@
   inset: auto 0 0;
   display: grid;
   justify-items: center;
+  max-width: 100%;
   padding: 2px;
+  overflow: hidden;
   background: var(--chat-editor-bg-primary);
   color: var(--chat-editor-text-primary);
-  font-size: var(--web-shell-text-3xs, 10px);
+  font-size: min(var(--web-shell-text-3xs, 10px), 12px);
   line-height: 1.2;
+  text-overflow: ellipsis;
   white-space: nowrap;
   pointer-events: none;
 }

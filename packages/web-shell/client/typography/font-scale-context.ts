@@ -47,19 +47,19 @@ const DEFAULT_CONTEXT_VALUE: FontScaleContextValue = {
   standalone: false,
   setPreference: (next) => {
     writeStoredFontScalePreference(next);
-    notifyFontScaleStore();
+    notifyFontScaleStore(next);
   },
   step: (direction) => {
     const current = readStoredFontScalePreference();
     const next = stepFontScalePreference(current, direction, 1);
     writeStoredFontScalePreference(next);
-    notifyFontScaleStore();
+    notifyFontScaleStore(next);
   },
   cycle: () => {
     const current = readStoredFontScalePreference();
     const next = cycleFontScalePreference(current, 1);
     writeStoredFontScalePreference(next);
-    notifyFontScaleStore();
+    notifyFontScaleStore(next);
   },
   canDecrease: false,
   canIncrease: true,
@@ -129,7 +129,7 @@ function FontScaleProviderState({
     preferenceRef.current = next;
     setPreferenceState(next);
     writeStoredFontScalePreference(next);
-    notifyFontScaleStore();
+    notifyFontScaleStore(next);
   }, []);
 
   const step = useCallback(
@@ -150,12 +150,14 @@ function FontScaleProviderState({
   }, [setPreference, standalone]);
 
   useEffect(() => {
-    const syncFromStorage = () => {
-      const stored = readStoredFontScalePreference();
-      preferenceRef.current = stored;
-      setPreferenceState(stored);
+    const applyPreference = (next: FontScalePreference) => {
+      preferenceRef.current = next;
+      setPreferenceState(next);
     };
-    const unsubscribeStore = subscribeFontScaleStore(syncFromStorage);
+    // Same-page providers follow the announced value rather than re-reading
+    // storage: a blocked/partitioned store silently discards the write, and
+    // re-reading it would snap the preference back to the default.
+    const unsubscribeStore = subscribeFontScaleStore(applyPreference);
     if (typeof window === 'undefined') {
       return unsubscribeStore;
     }
@@ -163,7 +165,7 @@ function FontScaleProviderState({
       if (event.key !== null && event.key !== FONT_SCALE_STORAGE_KEY) {
         return;
       }
-      syncFromStorage();
+      applyPreference(readStoredFontScalePreference());
     };
     window.addEventListener('storage', handleStorage);
     return () => {

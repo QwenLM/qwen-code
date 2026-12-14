@@ -75,7 +75,7 @@ describe('Markdown list trailing spacing contract', () => {
     expect(lastListItem).toMatch(/margin-bottom:\s*0;/);
   });
 
-  it('keeps headings at 14px and bold text at weight 500', () => {
+  it('keeps the heading block size-less and scales each level off the body size while bold text stays at weight 500', () => {
     const boldRule = markdownCss.match(
       /\.content\s+strong,\s*\.content\s+b\s*\{[^}]*\}/,
     )?.[0];
@@ -84,13 +84,18 @@ describe('Markdown list trailing spacing contract', () => {
     const headingsRule = markdownCss.match(
       /\.content\s+h1,[\s\S]*?\.content\s+h6\s*\{[^}]*\}/,
     )?.[0];
-    expect(headingsRule).toMatch(/font-size:\s*14px;/);
+    expect(headingsRule).not.toMatch(/font-size:/);
 
-    for (const tag of ['h1', 'h2', 'h3']) {
-      const rule = markdownCss.match(
-        new RegExp(`\\.content\\s+${tag}\\s*\\{[^}]*\\}`),
-      )?.[0];
-      expect(rule).not.toMatch(/font-size:/);
-    }
+    const headingSize = (tags: string[]) => {
+      const selectors = tags.map((tag) => `\\.content\\s+${tag}`).join(',\\s*');
+      const pattern = new RegExp(`${selectors}\\s*\\{[^}]*\\}`, 'g');
+      return [...markdownCss.matchAll(pattern)]
+        .map((match) => match[0].match(/font-size:\s*([^;]+);/)?.[1])
+        .find(Boolean);
+    };
+    expect(headingSize(['h1'])).toBe('1.45em');
+    expect(headingSize(['h2'])).toBe('1.25em');
+    expect(headingSize(['h3'])).toBe('1.12em');
+    expect(headingSize(['h4', 'h5', 'h6'])).toBe('1.05em');
   });
 });

@@ -391,6 +391,57 @@ describe('build artifact — package boundary', () => {
     );
   });
 
+  it('resolves every Tailwind text-size token through the scoped font scale', () => {
+    const themeTextSizes = new Set<string>();
+    const scaleOverrides = new Map<string, string>();
+    postcss.parse(readInjectedCss()).walkRules((rule) => {
+      if (
+        rule.selector !== ':scope' ||
+        !hasWebShellScope(enclosingScope(rule))
+      ) {
+        return;
+      }
+      for (const node of rule.nodes) {
+        if (
+          node.type !== 'decl' ||
+          !/^--text-[a-z0-9]+$/.test(node.prop) ||
+          node.prop.endsWith('--line-height')
+        ) {
+          continue;
+        }
+        if (node.value.includes('var(--web-shell-text-')) {
+          scaleOverrides.set(node.prop, node.value);
+        } else {
+          themeTextSizes.add(node.prop);
+        }
+      }
+    });
+
+    // The theme provides the ladder; the scoped block must bind every rung of
+    // it, or a larger preset leaves `text-xl` smaller than `text-base`.
+    expect([...themeTextSizes].sort()).toEqual([
+      '--text-2xl',
+      '--text-base',
+      '--text-lg',
+      '--text-sm',
+      '--text-xl',
+      '--text-xs',
+    ]);
+    for (const token of themeTextSizes) {
+      expect(
+        { [token]: scaleOverrides.get(token) },
+        `${token} must bind to the shell typography scale`,
+      ).toEqual({
+        [token]: expect.stringContaining('var(--web-shell-text-'),
+      });
+    }
+    for (const token of ['--text-lg', '--text-xl', '--text-2xl']) {
+      expect(scaleOverrides.get(token), `${token} ratio`).toMatch(
+        /^calc\(var\(--web-shell-text-lg,\s*16px\)\s*\*\s*[\d.]+\)$/,
+      );
+    }
+  });
+
   it('keeps scrollbar styles available inside component and portal roots', () => {
     let scrollbarRootRule: Rule | undefined;
     postcss.parse(readInjectedCss()).walkRules((rule) => {

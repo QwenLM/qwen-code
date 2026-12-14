@@ -356,6 +356,44 @@ describe('FontScaleProvider & DOM synchronization', () => {
     expect(consoleErrorSpy).not.toHaveBeenCalled();
   });
 
+  it('keeps the in-memory preference when the storage write is discarded', () => {
+    const descriptor = Object.getOwnPropertyDescriptor(window, 'localStorage');
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      get() {
+        throw new Error('storage blocked');
+      },
+    });
+    try {
+      let ctx!: ReturnType<typeof useFontScale>;
+      function Probe() {
+        ctx = useFontScale();
+        return null;
+      }
+      act(() => {
+        root.render(
+          createElement(
+            FontScaleProvider,
+            { standalone: true },
+            createElement(Probe),
+          ),
+        );
+      });
+      expect(ctx.preference).toBe('standard');
+
+      act(() => {
+        ctx.step(1);
+      });
+
+      expect(ctx.preference).toBe('large');
+      expect(ctx.scale).toBeCloseTo(1.15, 5);
+    } finally {
+      if (descriptor) {
+        Object.defineProperty(window, 'localStorage', descriptor);
+      }
+    }
+  });
+
   it('re-reads the browser root size for the system preset when the root font size changes, and tears the probe down', () => {
     const observed: Element[] = [];
     let fire: (() => void) | undefined;

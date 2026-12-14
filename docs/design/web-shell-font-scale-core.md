@@ -34,7 +34,7 @@ This design covers **Slice 1 (PR 1)** only:
 1. **Never use CSS `zoom`**.
 2. **Never mutate host `<html>` (`document.documentElement`) `font-size`** or leak global CSS rules outside Web Shell roots.
 3. **Embedded safety**: In embedded hosts (`StandaloneContext === false`), the `'system'` preference never reads or modifies host `<html>` and safely falls back to `1.0`.
-4. **Standard preset (`1.0`) preserves the existing reading experience**: at default `'standard'`, body copy, secondary text and every Tailwind utility (`text-xs` = 12px, `text-sm` = 14px, `text-base` = 16px, `text-lg` = 18px) keep their pre-change pixel sizes, and each converted line box stays within `0.06px` of its original height. Three deliberate, visible exceptions are part of the feature and are listed in §4.4.
+4. **Standard preset (`1.0`) preserves the existing reading experience at a 16px host root**: with a 16px browser default, body copy, secondary text and every Tailwind utility (`text-xs` = 12px, `text-sm` = 14px, `text-base` = 16px, `text-lg` = 18px, `text-xl` = 20px, `text-2xl` = 24px) keep their pre-change pixel sizes, and each converted line box stays within `0.06px` of its original height. Four deliberate, visible exceptions are part of the feature and are listed in §4.4.
 5. **iOS touch anti-zoom compatibility**: The coarse-pointer WebKit input rule becomes `font-size: max(16px, var(--web-shell-text-base, 14px))`, preserving the `16px` floor at `standard` without capping `large`/`xlarge`/`xxlarge` inputs back down to `16px`.
 6. **Ratchet discipline**: Keep `ChatEditor.tsx` net line growth at `0`, `App.tsx` `<= 20`, `WebShellSidebar.tsx` `<= 15`, and `SettingsMessage.tsx` `<= 25`.
 7. **React 18 & 19 + Portal compatibility**: Any wrapper accepting refs uses `React.forwardRef`; popovers/dialogs continue targeting `useWebShellPortalRoot()`.
@@ -86,17 +86,21 @@ Inside `:is([data-web-shell-root]:where([data-web-shell-shadcn]), [data-web-shel
 --text-sm: var(--web-shell-text-base, 14px);
 --text-base: var(--web-shell-text-lg, 16px);
 --text-lg: calc(var(--web-shell-text-lg, 16px) * 1.125);
+--text-xl: calc(var(--web-shell-text-lg, 16px) * 1.25);
+--text-2xl: calc(var(--web-shell-text-lg, 16px) * 1.5);
+--text-3xl: calc(var(--web-shell-text-lg, 16px) * 1.875);
 ```
 
-This matches Tailwind's default `0.75rem / 0.875rem / 1rem / 1.125rem` (`12 / 14 / 16 / 18px`) exactly at `scale = 1.0`, while binding all Tailwind text utilities to the Web Shell scale instead of host `<html>` `rem`.
+This matches Tailwind's default `0.75rem / 0.875rem / 1rem / 1.125rem / 1.25rem / 1.5rem / 1.875rem` (`12 / 14 / 16 / 18 / 20 / 24 / 30px`) exactly at `scale = 1.0`, while binding every Tailwind text utility to the Web Shell scale instead of host `<html>` `rem`. `build-artifact.test.ts` pins that each text-size token the theme declares is re-bound inside the WebShell scope.
 
 ### 4.4 Deliberate Standard-Preset Deviations
 
-Constraint §3.4 is about not silently restyling the shell. Three changes are intentional and visible at `standard`, and are the point of the slice rather than accidents:
+Constraint §3.4 is about not silently restyling the shell. Four changes are intentional and visible at `standard`, and are the point of the slice rather than accidents:
 
 1. **Markdown heading hierarchy restored.** `h1`–`h6` were all flattened to `14px`; they now step `1.45 / 1.25 / 1.12 / 1.05em` off the body size. This is the readability fix the PR exists for, so headings deliberately differ from the old flat baseline.
 2. **Fixed `px` line heights became unitless ratios.** A fixed `20px` line box clips `19.8px` text at `xlarge`, so line heights had to become proportional. Each ratio is derived from the original pair (`original line box / font size`, rounded to 2 decimals), which keeps every converted line box within `0.06px` of its previous height at `standard`. Existing unitless line heights are left untouched.
 3. **Two one-off sizes folded onto the scale.** The archived-card title moves `13.5px → 14px` (`+0.5px`, onto the body token) and Markdown inline code moves `0.9em → var(--web-shell-text-code)` (`12.6px → 13px` at body size, and now consistent inside headings instead of tracking each heading's size). Everything else that was `10px` or `11px` keeps its exact baseline through `--web-shell-text-3xs` / `--web-shell-text-2xs`.
+4. **Tailwind utilities no longer track a non-16px host root.** Before this slice `--text-xs`…`--text-lg` were `rem`-based, so a standalone user with a 20px browser default saw `text-sm` at 17.5px. They are now bound to the shell tokens, so at `standard` they resolve against a 16px baseline regardless of the host root (a 20px root gives `text-sm` = 14px here, not 17.5px). A user who wants browser-sized text picks the `system` preset instead, which scales the shell tokens from the root size.
 
 ## 5. Scoped Synchronization & Component Architecture
 
@@ -119,7 +123,7 @@ Constraint §3.4 is about not silently restyling the shell. Three changes are in
 
 ### 5.3 Core High-Frequency Surface Adoption
 
-- **`Markdown.module.css`**: Body uses `var(--web-shell-text-base, 14px)` and `var(--web-shell-leading-body, 1.6)`; headings restore visual hierarchy (`h1: 1.45em`, `h2: 1.25em`, `h3: 1.12em`, `h4–h6: 1.05em`); inline code, code blocks, and markdown tables bind to `--web-shell-text-code` / `--web-shell-text-sm` / `--web-shell-text-xs`.
+- **`Markdown.module.css`**: Body (`.content`, `.table`) uses `var(--web-shell-text-base, 14px)` and `var(--web-shell-leading-body, 1.6)`; headings restore visual hierarchy (`h1: 1.45em`, `h2: 1.25em`, `h3: 1.12em`, `h4–h6: 1.05em`); inline code and code blocks bind to `--web-shell-text-code`; code-block labels and image fallbacks bind to `--web-shell-text-xs`, and the code-block copy button to `--web-shell-text-2xs`.
 - **`UserMessage.module.css` & `AssistantMessage.module.css`**: Message prose, thought blocks, timestamps, author labels, and metadata badges bind to semantic typography tokens.
 - **`ChatEditor.tsx` & `ChatEditor.module.css`**: `CHAT_EDITOR_THEME` replaces literal `'14px'` with `'var(--web-shell-text-base, 14px)'` and `'1.6'` with `'var(--web-shell-leading-body, 1.6)'` in-place (zero net lines added to `ChatEditor.tsx`); editor area, mobile textarea (`max(16px, var(--web-shell-text-base, 14px))`), slash menu, toolbar chips, and attachment cards adopt semantic tokens and `min-height` to prevent clipping.
 - **`WebShellSidebar.module.css` & `WorkspaceSection.module.css`**: Session titles, group headers, workspace names, search snippets, and action buttons adopt semantic tokens, replacing fixed `height` on text-bearing rows with `min-height` so scaled text never clips vertically.
@@ -138,7 +142,10 @@ Constraint §3.4 is about not silently restyling the shell. Three changes are in
    - `FontSizeQuickSwitcher.test.tsx`: `A-` / `A+` stepping, boundary disablement, compact `Aa` cycling, localized labels.
    - `SettingsMessage` & `settings.test.ts`: `builtin:font-size` allowlist/exclusion, search matching (`font size` / `字号`), rendering inside UI category.
    - `terminal-surface.test.ts`: initial scaled `fontSize`, dynamic update on `--web-shell-font-scale` / preference change triggering `fit()` and `sendResize()`, cleanup on `dispose()`.
+   - `standard-line-box.test.ts`: the §3.4 invariant — every fixed-`px` line height converted to a ratio stays within `0.06px` of its original line box at `standard`, and `.sessionDetailsTitle` declares its own leading instead of inheriting the tooltip ratio.
+   - Stylesheet contract tests (`Markdown.css.test.ts`, `WebShellSidebar.css.test.ts`, `ChatEditor.css.test.ts`): per-level heading sizes with a size-less shared block, `min-height` on the pill and more-menu rows, the base toggle `min-height`, the `max(16px, …)` floor on both composer textareas, the scaled attachments cap on `.container`, and the bounded upload caption inside the scaled thumbnail.
 2. **Build & static gates**:
-   - `npm run build`, `npm run typecheck`, `build-artifact.test.ts` (including updated iOS `max(16px, ...)` rule check and transcript stub exclusion check), `scripts/tests/ts-file-size-ratchet.test.js`, `npm run lint` on modified files, and `packages/web-templates` build/budget check.
+   - `npm run build`, `npm run typecheck`, `build-artifact.test.ts` (including updated iOS `max(16px, ...)` rule check, the Tailwind text-size token binding check, and transcript stub exclusion check), `scripts/tests/ts-file-size-ratchet.test.js`, `npm run lint` on modified files, and `packages/web-templates` build/budget check.
 3. **Real browser visual verification**:
+   - `client/e2e/web-shell.font-scale.spec.ts` (standard-baseline and quick-switcher cases tagged `@smoke` for the pull-request lane) runs the real app against the mock daemon in Chromium: standard baseline, 100 → 150% scaling, `system` following a real browser default-font-size change via CDP, reload/cross-tab sync, Settings live preview, and the 48px detailed-row height at `standard`.
    - Playwright / Headless Chromium screenshots comparing `standard (100%)` vs `xlarge (130%)` and `xxlarge (150%)` across Markdown headings & body, ChatEditor input, Sidebar with quick switcher, and Settings live preview, asserting computed `fontSize` values directly from the rendered DOM.

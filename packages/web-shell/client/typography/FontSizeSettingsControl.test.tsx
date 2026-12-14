@@ -111,10 +111,13 @@ describe('FontSizeSettingsControl', () => {
     act(() => {
       systemBtn.click();
     });
+    // Read the resolved percentage off the selected option, not the hint copy:
+    // the hint's static sentence always contains "100%".
+    expect(systemBtn.getAttribute('aria-checked')).toBe('true');
+    expect(systemBtn.textContent).toContain('100%');
     expect(
-      host.querySelector('[data-web-shell-font-scale-embedded-hint]')
-        ?.textContent,
-    ).toContain('100%');
+      host.querySelector('[data-web-shell-font-scale-embedded-hint]'),
+    ).not.toBeNull();
 
     renderControl({ standalone: true });
     expect(

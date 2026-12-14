@@ -98,19 +98,21 @@ export function clampFontScale(scale: number): number {
  * Reads the standalone document's root font size without ever mutating `<html>`.
  * Falls back to `1` when the DOM is unavailable or reports an invalid value.
  */
-export function readSystemRootFontScale(doc?: Document | null): number {
-  const targetDoc =
-    doc !== undefined ? doc : typeof document !== 'undefined' ? document : null;
-  if (!targetDoc?.documentElement) {
+export function readSystemRootFontScale(): number {
+  if (typeof document === 'undefined') {
+    return FONT_SCALE_MIN;
+  }
+  const root = document.documentElement;
+  if (!root) {
     return FONT_SCALE_MIN;
   }
   const view =
-    targetDoc.defaultView ?? (typeof window !== 'undefined' ? window : null);
+    document.defaultView ?? (typeof window !== 'undefined' ? window : null);
   if (!view?.getComputedStyle) {
     return FONT_SCALE_MIN;
   }
   try {
-    const raw = view.getComputedStyle(targetDoc.documentElement).fontSize;
+    const raw = view.getComputedStyle(root).fontSize;
     const parsed = Number.parseFloat(raw);
     if (!Number.isFinite(parsed) || parsed <= 0) {
       return FONT_SCALE_MIN;
@@ -123,13 +125,13 @@ export function readSystemRootFontScale(doc?: Document | null): number {
 
 export function resolveFontScale(
   preference: FontScalePreference,
-  options?: { standalone?: boolean; doc?: Document | null },
+  options?: { standalone?: boolean },
 ): number {
   if (preference === 'system') {
     if (!options?.standalone) {
       return FONT_SCALE_MIN;
     }
-    return readSystemRootFontScale(options.doc);
+    return readSystemRootFontScale();
   }
   return FIXED_FONT_SCALE_VALUES[preference];
 }
@@ -355,7 +357,7 @@ export function formatFontScalePercent(scale: number): string {
   return `${Math.round(clampFontScale(scale) * 100)}%`;
 }
 
-type FontScaleStoreListener = () => void;
+type FontScaleStoreListener = (preference: FontScalePreference) => void;
 
 const storeListeners = new Set<FontScaleStoreListener>();
 
@@ -368,16 +370,23 @@ export function subscribeFontScaleStore(
   };
 }
 
-export function notifyFontScaleStore(): void {
+/**
+ * Announces an in-memory preference change. The new preference travels with
+ * the notification so same-page providers never depend on a storage write that
+ * may have been swallowed (blocked/partitioned storage).
+ */
+export function notifyFontScaleStore(preference: FontScalePreference): void {
   for (const listener of storeListeners) {
-    listener();
+    listener(preference);
   }
 }
 
-const domAppliedListeners = new Set<FontScaleStoreListener>();
+type DomAppliedListener = () => void;
+
+const domAppliedListeners = new Set<DomAppliedListener>();
 
 export function subscribeFontScaleDomApplied(
-  listener: FontScaleStoreListener,
+  listener: DomAppliedListener,
 ): () => void {
   domAppliedListeners.add(listener);
   return () => {

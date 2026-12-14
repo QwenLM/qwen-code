@@ -10,6 +10,7 @@ import {
 import { ManagedAgentWebShell } from './ManagedAgentWebShell';
 import { ManagedGatewayContext } from './components/managed/ManagedStandaloneSidebar';
 import { RootErrorFallback } from './components/RootErrorFallback';
+import { StandaloneContext } from './config/standalone';
 import { FontScaleProvider } from './typography/font-scale-context';
 import type { WebShellLanguage } from './i18n';
 import { buildSessionPathname, parseSessionId } from './utils/sessionPath';
@@ -150,13 +151,18 @@ export function ManagedStandaloneApp({
   if (state.gatewayOptions) {
     return (
       <FontScaleProvider standalone>
-        <ManagedGatewayContext.Provider value>
-          <ManagedGatewaySurface
-            options={state.gatewayOptions}
-            enableDeploymentUpgrade={state.enableDeploymentUpgrade}
-            language={language}
-          />
-        </ManagedGatewayContext.Provider>
+        {/* ManagedAgentWebShell mounts its own provider; without this marker
+            standalone resolves false and a stored `system` preference would
+            silently stay at 100%. */}
+        <StandaloneContext.Provider value>
+          <ManagedGatewayContext.Provider value>
+            <ManagedGatewaySurface
+              options={state.gatewayOptions}
+              enableDeploymentUpgrade={state.enableDeploymentUpgrade}
+              language={language}
+            />
+          </ManagedGatewayContext.Provider>
+        </StandaloneContext.Provider>
       </FontScaleProvider>
     );
   }

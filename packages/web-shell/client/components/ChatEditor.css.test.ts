@@ -519,3 +519,49 @@ describe('Mobile new-session controls row', () => {
     expect(controlsRowIndex).toBeGreaterThan(genericIndex);
   });
 });
+
+describe('Composer font-scale contract', () => {
+  const single = (selector: string) =>
+    entries((candidate) => candidate === selector)[0]?.decls ?? [];
+  const normalized = (selector: string) =>
+    single(selector).map(tidy).join('; ');
+
+  it('scales the attachments cap on the declaration the strip actually reads', () => {
+    // Put the scale on the variable .container declares: a scaled fallback
+    // inside .attachments' var() is dead because .container always sets it.
+    expect(normalized('.container')).toMatch(
+      /--chat-editor-attachments-max-height:\s*calc\(\s*136px \* var\(--web-shell-font-scale, 1\)\s*\)/,
+    );
+    expect(single('.attachments')).toContain(
+      'max-height: var(--chat-editor-attachments-max-height, 136px)',
+    );
+  });
+
+  it('keeps the iOS anti-zoom floor on both composer textareas', () => {
+    for (const selector of ['.mobileTextarea', '.mobileExpandedTextarea']) {
+      expect(
+        { [selector]: single(selector) },
+        `${selector} must keep the 16px floor`,
+      ).toEqual({
+        [selector]: expect.arrayContaining([
+          'font-size: max(16px, var(--web-shell-text-base, 14px))',
+        ]),
+      });
+    }
+  });
+
+  it('bounds the upload caption inside the scaled thumbnail so it cannot clip', () => {
+    expect(single('.imageThumb')).toEqual(
+      expect.arrayContaining([
+        'width: calc(48px * var(--web-shell-font-scale, 1))',
+        'height: calc(48px * var(--web-shell-font-scale, 1))',
+      ]),
+    );
+    const caption = normalized('.imageUploadStatus');
+    expect(caption).toContain(
+      'font-size: min(var(--web-shell-text-3xs, 10px), 12px)',
+    );
+    expect(caption).toContain('overflow: hidden');
+    expect(caption).toContain('text-overflow: ellipsis');
+  });
+});

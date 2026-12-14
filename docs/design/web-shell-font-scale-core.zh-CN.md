@@ -34,7 +34,7 @@
 1. **绝不使用 CSS `zoom`**。
 2. **绝不修改宿主 `<html>`（`document.documentElement`）的 `font-size`**，也不向 Web Shell 作用域外泄漏全局样式。
 3. **嵌入式宿主安全隔离**：在嵌入式场景（`StandaloneContext === false`）下，`'system'` 档绝不读取或修改宿主 `<html>`，安全回退为 `1.0`。
-4. **标准档（`1.0`）保持既有阅读体验**：默认档下正文、辅助文字与全部 Tailwind 工具类（`text-xs` = 12px、`text-sm` = 14px、`text-base` = 16px、`text-lg` = 18px）保持改造前的像素尺寸，换算后的行盒与原行盒高度偏差不超过 `0.06px`。三处有意为之且可见的例外属于本特性目标，列于 §4.4。
+4. **标准档（`1.0`）在 16px 宿主根字号下保持既有阅读体验**：浏览器默认 16px 时，正文、辅助文字与全部 Tailwind 工具类（`text-xs` = 12px、`text-sm` = 14px、`text-base` = 16px、`text-lg` = 18px、`text-xl` = 20px、`text-2xl` = 24px）保持改造前的像素尺寸，换算后的行盒与原行盒高度偏差不超过 `0.06px`。四处有意为之且可见的例外属于本特性目标，列于 §4.4。
 5. **兼容 iOS 触屏输入框防缩放**：触屏 WebKit 规则改为 `font-size: max(16px, var(--web-shell-text-base, 14px))`，既在标准档维持 `16px` 下限防止 Safari 自动放大，又不将大号/特大/超大档输入框压回 `16px`。
 6. **严控文件行数棘轮**：`ChatEditor.tsx` 净增 `0` 行、`App.tsx` 净增 `<= 20` 行、`WebShellSidebar.tsx` 净增 `<= 15` 行、`SettingsMessage.tsx` 净增 `<= 25` 行。
 7. **React 18/19 与 Portal 规范**：接收或透传 ref 的封装统一使用 `React.forwardRef`；弹层继续通过 `useWebShellPortalRoot()` 挂载。
@@ -86,17 +86,21 @@
 --text-sm: var(--web-shell-text-base, 14px);
 --text-base: var(--web-shell-text-lg, 16px);
 --text-lg: calc(var(--web-shell-text-lg, 16px) * 1.125);
+--text-xl: calc(var(--web-shell-text-lg, 16px) * 1.25);
+--text-2xl: calc(var(--web-shell-text-lg, 16px) * 1.5);
+--text-3xl: calc(var(--web-shell-text-lg, 16px) * 1.875);
 ```
 
-在 `scale = 1.0` 时严格匹配 Tailwind 默认的 `0.75rem / 0.875rem / 1rem / 1.125rem`（`12 / 14 / 16 / 18px`），并消除 Tailwind `rem` 与 CSS Module `px` 之间的缩放割裂。
+在 `scale = 1.0` 时严格匹配 Tailwind 默认的 `0.75rem / 0.875rem / 1rem / 1.125rem / 1.25rem / 1.5rem / 1.875rem`（`12 / 14 / 16 / 18 / 20 / 24 / 30px`），并消除 Tailwind `rem` 与 CSS Module `px` 之间的缩放割裂。`build-artifact.test.ts` 钉住主题声明的每个字号 token 都在 Web Shell 作用域内被重新绑定。
 
 ### 4.4 标准档下有意为之的偏差
 
-§3.4 的约束针对的是「不要悄悄重排版」。以下三处在标准档下有意且可见地改变，属于本切片的目标而非意外：
+§3.4 的约束针对的是「不要悄悄重排版」。以下四处在标准档下有意且可见地改变，属于本切片的目标而非意外：
 
 1. **恢复 Markdown 标题层级。** `h1`–`h6` 原本全部压平为 `14px`，现按正文的 `1.45 / 1.25 / 1.12 / 1.05em` 分级。这正是本 PR 要解决的可读性问题，因此标题有意不同于旧的压平基线。
 2. **固定 `px` 行高改为无单位比值。** 固定 `20px` 行盒会在特大档裁切 `19.8px` 文字，因此行高必须改为按比例。每个比值由原始数对推导（`原行盒 / 字号`，保留两位小数），使标准档下每个换算后的行盒与原高度偏差不超过 `0.06px`。原本已是无单位的行高一律不动。
 3. **两处一次性尺寸并入字号阶梯。** 归档卡片标题 `13.5px → 14px`（`+0.5px`，并入正文 token）；Markdown 行内代码 `0.9em → var(--web-shell-text-code)`（正文下 `12.6px → 13px`，且在标题内不再随各级标题变化而保持一致）。其余原本 `10px`／`11px` 的文字通过 `--web-shell-text-3xs` / `--web-shell-text-2xs` 精确保留原基线。
+4. **Tailwind 工具类不再跟随非 16px 的宿主根字号。** 改造前 `--text-xs`…`--text-lg` 基于 `rem`，浏览器默认字号 20px 的独立站用户看到的 `text-sm` 是 17.5px。现在它们绑定到 Web Shell token，标准档一律按 16px 基线解析（20px 根字号下 `text-sm` 在此为 14px 而非 17.5px）。需要按浏览器字号放大的用户改选 `system` 档，由它根据根字号缩放整套 token。
 
 ## 5. 作用域同步与组件架构
 
@@ -119,7 +123,7 @@
 
 ### 5.3 高频核心面接入
 
-- **`Markdown.module.css`**：正文接入 `--web-shell-text-base` 与 `--web-shell-leading-body`；恢复 `h1`–`h6` 相对阶梯字号（`h1: 1.45em`、`h2: 1.25em`、`h3: 1.12em`、`h4–h6: 1.05em`）；内联代码、代码块与基础表格接入 `--web-shell-text-code` / `--web-shell-text-sm` / `--web-shell-text-xs`。
+- **`Markdown.module.css`**：正文（`.content`、`.table`）接入 `--web-shell-text-base` 与 `--web-shell-leading-body`；恢复 `h1`–`h6` 相对阶梯字号（`h1: 1.45em`、`h2: 1.25em`、`h3: 1.12em`、`h4–h6: 1.05em`）；内联代码与代码块接入 `--web-shell-text-code`；代码块标签与图片兜底接入 `--web-shell-text-xs`，代码块复制按钮接入 `--web-shell-text-2xs`。
 - **`UserMessage.module.css` 与 `AssistantMessage.module.css`**：用户气泡、助手正文、思考过程、时间戳、作者名与标签接入语义排版变量。
 - **`ChatEditor.tsx` 与 `ChatEditor.module.css`**：`CHAT_EDITOR_THEME` 原地将 `'14px'` 替换为 `'var(--web-shell-text-base, 14px)'`、`'1.6'` 替换为 `'var(--web-shell-leading-body, 1.6)'`（`ChatEditor.tsx` 净增 0 行）；输入区、移动端输入框（`max(16px, var(--web-shell-text-base, 14px))`）、斜杠菜单、工具栏与附件卡片接入缩放变量并使用 `min-height` 避免大字裁切。
 - **`WebShellSidebar.module.css` 与 `WorkspaceSection.module.css`**：侧栏会话标题、分组名、工作区名称、搜索摘要与操作按钮接入缩放变量，并将承载文字的固定 `height` 改为 `min-height` 防止垂直裁切。
@@ -138,7 +142,10 @@
    - `FontSizeQuickSwitcher.test.tsx`：覆盖 `A-` / `A+` 步进、边界禁用、紧凑 `Aa` 循环切换与本地化标签。
    - `SettingsMessage` 与 `settings.test.ts`：覆盖 `builtin:font-size` 白名单/排除、搜索匹配（`font size` / `字号`）与 UI 分组挂载。
    - `terminal-surface.test.ts`：覆盖初始缩放 `fontSize`、`--web-shell-font-scale` 变化后动态更新 `fontSize` + `fit()` + `sendResize()` 及 `dispose()` 清理监听。
+   - `standard-line-box.test.ts`：§3.4 不变量——所有由固定 `px` 换算为比值的行高在标准档与原行盒偏差不超过 `0.06px`；`.sessionDetailsTitle` 必须声明自己的行高，而不是继承提示层的比值。
+   - 样式契约测试（`Markdown.css.test.ts`、`WebShellSidebar.css.test.ts`、`ChatEditor.css.test.ts`）：共享标题块无字号且逐级阶梯字号、胶囊与「更多」菜单行使用 `min-height`、折叠开关基规则 `min-height`、两个输入框的 `max(16px, …)` 下限、`.container` 上带缩放的附件上限，以及缩放缩略图内受约束的上传说明。
 2. **构建与静态门禁**：
-   - `npm run build`、`npm run typecheck`、`build-artifact.test.ts`（含 iOS `max(16px, ...)` 契约与 transcript stub 隔离断言）、`scripts/tests/ts-file-size-ratchet.test.js`、改动文件 `eslint`，以及 `packages/web-templates` 构建与体积门验证。
+   - `npm run build`、`npm run typecheck`、`build-artifact.test.ts`（含 iOS `max(16px, ...)` 契约、Tailwind 字号 token 绑定检查与 transcript stub 隔离断言）、`scripts/tests/ts-file-size-ratchet.test.js`、改动文件 `eslint`，以及 `packages/web-templates` 构建与体积门验证。
 3. **真实浏览器前后对比验证**：
+   - `client/e2e/web-shell.font-scale.spec.ts`（标准基线与快捷切换用例带 `@smoke` 标签以进入 PR 车道）在 Chromium 中用 mock daemon 跑真实整应用：标准基线、100 → 150% 缩放、`system` 跟随经 CDP 触发的真实浏览器默认字号变更、刷新与跨标签页同步、设置页实时预览，以及标准档下详细会话行保持 48px。
    - 使用 Playwright / Headless Chromium 对比 `standard (100%)` 与 `xlarge (130%)` / `xxlarge (150%)` 的真实渲染效果（Markdown 标题与正文、输入框、侧栏快捷切换、设置页实时预览），直接校验 DOM `getComputedStyle(...).fontSize` 数值并输出对比截图。
