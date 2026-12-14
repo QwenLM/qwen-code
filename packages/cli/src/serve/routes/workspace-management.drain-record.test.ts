@@ -64,6 +64,90 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('discovery record write failure past the removal commit point', () => {
+  it('surfaces discoveryRecordWarning in the DELETE response when the real record write fails', async () => {
+    const primaryCwd = path.join(dir, 'primary');
+    const removedCwd = path.join(dir, 'removed');
+    for (const cwd of [primaryCwd, removedCwd]) {
+      fs.mkdirSync(cwd, { recursive: true });
+    }
+    const primary = makeRuntime(primaryCwd, {
+      primary: true,
+      removable: false,
+    });
+    const removed = makeRuntime(removedCwd);
+    const registry = createWorkspaceRegistry([primary, removed]);
+
+    // A real tracker whose record path is occupied by a directory, so both the
+    // initial write and the retry fail on the real filesystem.
+    const blockedDir = path.join(dir, 'blocked');
+    fs.mkdirSync(blockedDir, { recursive: true });
+    const syncErrors: unknown[] = [];
+    const tracker = createDaemonDiscoveryTracker({
+      getPort: () => 4170,
+      dir: blockedDir,
+      // Production passes a logger here; without it the helper rethrows and the
+      // route would treat it as a generic cleanup failure instead of a warning.
+      onSyncError: (error) => syncErrors.push(error),
+    });
+    tracker.publish({
+      v: 1,
+      pid: process.pid,
+      port: 4170,
+      hostname: '127.0.0.1',
+      url: 'http://127.0.0.1:4170',
+      workspaces: [primaryCwd, removedCwd],
+      startupWorkspaces: [primaryCwd, removedCwd],
+      primaryWorkspace: primaryCwd,
+      startedAt: new Date().toISOString(),
+      auth: 'none',
+      web: false,
+      requireAuth: false,
+    } as DaemonDiscoveryRecord);
+    // Replace the published record with a directory: the tracker still holds a
+    // published record, but every real write (and its retry) now fails.
+    const recordPath = path.join(blockedDir, 'daemon-4170.json');
+    fs.rmSync(recordPath, { force: true });
+    fs.mkdirSync(recordPath);
+
+    const app = express();
+    app.use(express.json());
+    registerWorkspaceManagementRoutes(app, {
+      workspaceRegistry: registry,
+      mutate: () => (_req: Request, _res: Response, next: () => void) => next(),
+      safeBody: (req: Request) => (req.body ?? {}) as Record<string, unknown>,
+      runtimeRemoval: {
+        beginDrain: vi.fn(),
+        cancelDrain: vi.fn(),
+        getActivity: vi.fn(() => ({
+          pendingSessionStarts: 0,
+          channelWorkers: 0,
+          voiceSessions: 0,
+        })),
+        disposeRuntime: vi.fn().mockResolvedValue(undefined),
+        completeDrain(runtime: WorkspaceRuntime) {
+          return {
+            discoveryRecordUpdated: tracker.syncWorkspaces(
+              discoveryWorkspaceCwds(registry, runtime.workspaceCwd),
+              runtime.workspaceCwd,
+            ),
+          };
+        },
+      },
+    } as unknown as WorkspaceManagementRouteDeps);
+
+    const res = await request(app).delete(
+      `/workspaces/${encodeURIComponent(removed.workspaceId)}`,
+    );
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      removed: true,
+      discoveryRecordWarning: true,
+    });
+    expect(syncErrors).toHaveLength(1);
+  });
+});
+
 describe('discovery record membership during a workspace drain', () => {
   it('keeps a still-registered workspace in the record when a concurrent registration syncs mid-drain and the removal then rolls back', async () => {
     const primaryCwd = path.join(dir, 'primary');
@@ -102,12 +186,11 @@ describe('discovery record membership during a workspace drain', () => {
 
     // Drive the same membership helper the daemon hooks call, so this fixture
     // witnesses the production predicate rather than a private copy of it.
-    const syncFromRegistry = (removedWorkspace?: string) => {
+    const syncFromRegistry = (removedWorkspace?: string): boolean =>
       tracker.syncWorkspaces(
         discoveryWorkspaceCwds(registry, removedWorkspace),
         removedWorkspace,
       );
-    };
 
     // Persistence is the route's commit point: hold it open so the registry
     // entry stays `draining`, then fail it so the route rolls the drain back.
@@ -149,8 +232,12 @@ describe('discovery record membership during a workspace drain', () => {
           syncFromRegistry();
         },
         completeDrain(runtime: WorkspaceRuntime) {
-          if (runtime.provenance === 'live-conversation') return;
-          syncFromRegistry(runtime.workspaceCwd);
+          if (runtime.provenance === 'live-conversation') {
+            return { discoveryRecordUpdated: true };
+          }
+          return {
+            discoveryRecordUpdated: syncFromRegistry(runtime.workspaceCwd),
+          };
         },
       },
     } as unknown as WorkspaceManagementRouteDeps;

@@ -25,7 +25,7 @@ Although `qwen serve` already implements runtime workspace removal (`DELETE /wor
 
 - Removing the `primary` workspace at runtime or introducing a workspace-less daemon remains out of scope. `WorkspaceRegistry`, persistence scoping (`~/.qwen/daemon/workspaces/<primary-sha256>.json`), and legacy unqualified routes still anchor on a single `primary` runtime.
 - Modifying external launch scripts, systemd units, or launchd plists automatically is out of scope; the daemon informs the user when a removed workspace originated from `--workspace`.
-- Explicitly non-removable internal runtimes (`live-conversation`) and embedded runtimes constructed with `removable: false` continue to reject runtime removal with `409 static_workspace_removal_forbidden`.
+- Internal `live-conversation` runtimes are not addressable through `DELETE /workspaces/:workspace` at all: `resolveManagedRuntime` drops internal runtimes and the path selector skips them, so a DELETE answers `400 workspace_mismatch`. The retained `removable !== true` guard keeps embedder-constructed `removable: false` runtimes at `409 static_workspace_removal_forbidden`.
 
 ## Proposed Solution
 
@@ -62,8 +62,8 @@ Although `qwen serve` already implements runtime workspace removal (`DELETE /wor
   - `qwen daemon workspace list [--port <port>] [--token <token>] [--json]`
   - `qwen daemon workspace add <path> [--port <port>] [--token <token>] [--name <displayName>] [--no-persist] [--json]`
   - `qwen daemon workspace remove <workspace> [--port <port>] [--token <token>] [--force] [--json]`
-- Daemon selection reads `resolveDaemonDiscoveryDir()`, prefers live same-namespace discovery records when `--port` is omitted (so stale discovery files do not block auto-selection), and resolves bearer tokens via `--token` > `QWEN_SERVER_TOKEN` > `readDaemonToken`.
-- `remove` accepts either a workspace ID or a local path (resolving relative/symlinked local paths cleanly), surfaces `409 workspace_busy` counts with a `--force` hint, and prints a startup-script note to stderr when the removed workspace had `startup: true`. A bare token that names an existing local directory is resolved as a path, so `qwen daemon workspace remove my-repo` works from its parent exactly like `./my-repo`; a bare token that names nothing (or names a file) stays a workspace ID.
+- Daemon selection reads `resolveDaemonDiscoveryDir()` and filters records whose process is dead in this PID namespace (alive **and** start-time matching), before honoring `--port`. A record from a namespace this process cannot address is kept because its liveness cannot be proven, so such a stale record still requires `--port`; there is no preference ranking. Bearer tokens resolve via `--token` > `QWEN_SERVER_TOKEN` > `readDaemonToken`, and ambient credentials are only sent to a bearer daemon whose listener identity verifies.
+- `remove` accepts either a workspace ID or a local path (resolving relative/symlinked local paths cleanly), surfaces `409 workspace_busy` counts with a `--force` hint, and prints a startup-script note to stderr when the removed workspace had `startup: true` (stderr, so `--json` callers receive it too), plus a warning when the response carries `discoveryRecordWarning`. A bare token that names an existing local directory is resolved as a path, so `qwen daemon workspace remove my-repo` works from its parent exactly like `./my-repo`; a bare token that names nothing (or names a file) stays a workspace ID.
 
 ## Design Decisions & Rationale
 
@@ -84,6 +84,7 @@ Although `qwen serve` already implements runtime workspace removal (`DELETE /wor
   - `primary` continues to report `removable: false, startup: true` and returns `409 primary_workspace_removal_forbidden`.
   - Dynamic workspace addition updates `workspaces` in `daemon-<port>.json` without adding to `startupWorkspaces`.
   - Trust hot-reload preserves `startup: true`.
+  - A discovery-record write that still fails after one retry past the commit point adds `discoveryRecordWarning: true` to the removal response; a successful write omits the field.
   - A registration that syncs the record while another workspace is `draining` keeps that workspace in `workspaces`, and it is still present after the removal fails before the persistence commit point and rolls back.
 - **Web Shell unit tests:**
   - Sidebar `WorkspaceMenu` renders a disabled Remove item with reason for `primary` (and non-removable) workspaces when `workspace_runtime_removal` is enabled, and hides it when the feature is absent.

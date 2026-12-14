@@ -8306,20 +8306,25 @@ async function runQwenServeImpl(
           );
         }
       },
-      completeDrain(runtimeToDrain: WorkspaceRuntime): void {
+      completeDrain(runtimeToDrain: WorkspaceRuntime): {
+        discoveryRecordUpdated: boolean;
+      } {
         totalSessionAdmission.completeWorkspaceDrain(
           runtimeToDrain.workspaceCwd,
         );
         workspaceVoiceCoordinator.completeWorkspaceDrain(runtimeToDrain);
-        if (runtimeToDrain.provenance !== 'live-conversation') {
-          discoveryTracker.syncWorkspaces(
+        if (runtimeToDrain.provenance === 'live-conversation') {
+          return { discoveryRecordUpdated: true };
+        }
+        return {
+          discoveryRecordUpdated: discoveryTracker.syncWorkspaces(
             discoveryWorkspaceCwds(
               workspaceRegistry,
               runtimeToDrain.workspaceCwd,
             ),
             runtimeToDrain.workspaceCwd,
-          );
-        }
+          ),
+        };
       },
       getActivity(runtimeToDrain: WorkspaceRuntime) {
         return {

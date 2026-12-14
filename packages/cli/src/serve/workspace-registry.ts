@@ -48,7 +48,10 @@ export interface WorkspaceRuntime {
   readonly provenance?: WorkspaceRuntimeProvenance;
   /** Whether this runtime may be removed without restarting the daemon. */
   readonly removable?: boolean;
-  /** Whether this workspace was passed explicitly via `--workspace` at daemon startup. */
+  /**
+   * Membership in the daemon startup set: always the primary (including the
+   * implicit cwd primary), plus every `--workspace` secondary.
+   */
   readonly startup?: boolean;
   /** Persistent registration ids that restore this runtime on daemon startup. */
   registrationIds?: string[];

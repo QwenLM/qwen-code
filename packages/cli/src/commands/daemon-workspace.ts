@@ -71,6 +71,7 @@ export interface DaemonWorkspaceRemoveResponse {
   startup?: boolean;
   forced?: boolean;
   persistedRegistrationRemoved?: boolean;
+  discoveryRecordWarning?: boolean;
   activity?: DaemonWorkspaceRemovalActivity;
 }
 
@@ -135,8 +136,10 @@ export class DaemonWorkspaceCommandError extends Error {
  * ANSI/VT/C0/bidi scrub `attach` applies: a wrong or hostile listener can put
  * escape sequences in an error body, a display name, or a path.
  */
-function sanitizeDaemonText(value: string): string {
-  return sanitizeTerminalText(value).replace(/[\t\n]/g, '');
+function sanitizeDaemonText(value: unknown): string {
+  // A malformed 2xx body can hand us undefined / an object here; report the
+  // entry rather than throwing a TypeError from deep inside the scrubber.
+  return sanitizeTerminalText(String(value ?? '')).replace(/[\t\n]/g, '');
 }
 
 export function selectWorkspaceDaemon(
@@ -234,8 +237,16 @@ export function resolveDaemonWorkspaceToken(
       options.discoveryDir,
     )?.trim();
     return stored || undefined;
-  } catch {
-    return undefined;
+  } catch (error) {
+    // `readDaemonToken` already returns undefined for a missing sidecar, so
+    // anything thrown here is a real I/O failure. Collapsing it into "no token"
+    // would send an unauthenticated request and print advice the operator
+    // already followed.
+    throw new DaemonWorkspaceCommandError(
+      `could not read the daemon token: ${sanitizeDaemonText(
+        error instanceof Error ? error.message : String(error),
+      )}`,
+    );
   }
 }
 
@@ -307,22 +318,29 @@ export function resolveWorkspaceRemoveSelector(
   }
 }
 
+const BUSY_COUNTER_KEYS = [
+  'sessions',
+  'activePrompts',
+  'pendingSessionStarts',
+  'acpConnections',
+  'memoryTasks',
+  'channelWorkers',
+  'voiceSessions',
+  'workspaceRuntime',
+] as const;
+
 function formatBusyActivity(activity: DaemonWorkspaceRemovalActivity): string {
   const parts: string[] = [];
-  if (activity.sessions) parts.push(`sessions=${activity.sessions}`);
-  if (activity.activePrompts)
-    parts.push(`activePrompts=${activity.activePrompts}`);
-  if (activity.pendingSessionStarts)
-    parts.push(`pendingSessionStarts=${activity.pendingSessionStarts}`);
-  if (activity.acpConnections)
-    parts.push(`acpConnections=${activity.acpConnections}`);
-  if (activity.memoryTasks) parts.push(`memoryTasks=${activity.memoryTasks}`);
-  if (activity.channelWorkers)
-    parts.push(`channelWorkers=${activity.channelWorkers}`);
-  if (activity.voiceSessions)
-    parts.push(`voiceSessions=${activity.voiceSessions}`);
-  if (activity.workspaceRuntime)
-    parts.push(`workspaceRuntime=${activity.workspaceRuntime}`);
+  for (const key of BUSY_COUNTER_KEYS) {
+    const count = activity[key];
+    // `activity` is an unchecked cast over response.json(), so a hostile
+    // listener can put any JSON value here. Only a finite positive count may be
+    // rendered: that keeps terminal escapes and `[object Object]` out of stderr
+    // and matches the daemon's own `count > 0` busy predicate.
+    if (typeof count === 'number' && Number.isFinite(count) && count > 0) {
+      parts.push(`${key}=${count}`);
+    }
+  }
   return parts.join(', ');
 }
 
@@ -403,7 +421,7 @@ async function requestDaemonJson<T>(
     });
   }
 
-  if (parsed === null || typeof parsed !== 'object') {
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new DaemonWorkspaceCommandError(
       `Daemon at ${sanitizeDaemonText(record.url)} returned a non-JSON response (HTTP ${response.status}); is it still a qwen daemon?`,
       { status: response.status },
@@ -583,6 +601,18 @@ export async function handleDaemonWorkspaceRemove(
       fetchImpl: deps.fetchImpl,
     },
   );
+  if (result.discoveryRecordWarning) {
+    writeStderrLine(
+      'Warning: the daemon could not update its discovery record. `qwen daemon restart` may still replay this workspace until the record is writable.',
+    );
+  }
+  if (result.startup) {
+    // stderr, so it reaches scripted `--json` callers too: an external launch
+    // script that still passes --workspace will re-register this workspace.
+    writeStderrLine(
+      'Note: this workspace was passed via --workspace at daemon startup. It has been omitted from `qwen daemon restart`; if an external launch script passes --workspace, update it before restarting.',
+    );
+  }
   if (args.json) {
     writeStdoutLine(JSON.stringify(result, null, 2));
     return;
@@ -591,11 +621,6 @@ export async function handleDaemonWorkspaceRemove(
   writeStdoutLine(
     `Removed workspace ${sanitizeDaemonText(result.workspaceId)} (${sanitizeDaemonText(result.workspaceCwd)})${suffix} from port ${record.port}.`,
   );
-  if (result.startup) {
-    writeStderrLine(
-      'Note: this workspace was passed via --workspace at daemon startup. It has been omitted from `qwen daemon restart`; if an external launch script passes --workspace, update it before restarting.',
-    );
-  }
 }
 
 async function report(action: () => Promise<void>): Promise<void> {

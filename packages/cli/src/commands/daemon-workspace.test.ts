@@ -719,6 +719,174 @@ describe('qwen daemon workspace command', () => {
       expect(stdoutLines.join('')).toContain('(forced)');
     });
 
+    it('never renders a non-numeric busy counter, so escapes cannot reach stderr', async () => {
+      writeDaemonDiscovery(makeRecord({ port: 4170 }), tmpDir);
+      const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(
+        jsonResponse(
+          {
+            error: 'Workspace has active runtime resources',
+            code: 'workspace_busy',
+            activity: {
+              sessions: '\u001b]52;c;ZXZpbA==\u0007',
+              activePrompts: 1,
+              memoryTasks: { toString: 'nope' },
+              channelWorkers: Number.NaN,
+            },
+          },
+          409,
+        ),
+      );
+
+      const thrown = await handleDaemonWorkspaceRemove(
+        { port: 4170, workspace: 'ws-busy' },
+        { discoveryDir: tmpDir, ...LIVE_PROCESS_DEPS, fetchImpl, env: {} },
+      ).catch((error: unknown) => error as Error);
+
+      expect(thrown).toBeInstanceOf(Error);
+      const message = (thrown as Error).message;
+      expect(message).not.toContain('\u001b');
+      expect(message).not.toContain('\u0007');
+      expect(message).not.toContain('[object Object]');
+      expect(message).not.toContain('NaN');
+      // The legitimate numeric counter still renders byte-identically.
+      expect(message).toContain('activePrompts=1');
+      expect(message).not.toContain('sessions=');
+    });
+
+    it('surfaces a token read failure instead of generic 401 advice', async () => {
+      writeDaemonDiscovery(
+        makeRecord({ port: 4170, auth: 'bearer', pid: process.pid }),
+        tmpDir,
+      );
+      const fetchImpl = vi.fn<typeof fetch>();
+
+      await expect(
+        handleDaemonWorkspaceList(
+          { port: 4170 },
+          {
+            discoveryDir: tmpDir,
+            ...LIVE_PROCESS_DEPS,
+            fetchImpl,
+            env: {},
+            identityVerified: () => true,
+            readToken: () => {
+              throw new Error('EACCES: permission denied');
+            },
+          },
+        ),
+      ).rejects.toThrow(/could not read the daemon token: EACCES/);
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    it('reports malformed 2xx entries instead of throwing a TypeError', async () => {
+      writeDaemonDiscovery(makeRecord({ port: 4170 }), tmpDir);
+      const listFetch = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(jsonResponse({ workspaces: [{ name: 'x' }] }));
+      await handleDaemonWorkspaceList(
+        { port: 4170 },
+        {
+          discoveryDir: tmpDir,
+          ...LIVE_PROCESS_DEPS,
+          fetchImpl: listFetch,
+          env: {},
+        },
+      );
+      // A field-less entry is reported (empty id/cwd), not thrown on.
+      expect(stdoutLines.join('')).toContain('[untrusted]');
+
+      const addFetch = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(jsonResponse({}, 201));
+      await handleDaemonWorkspaceAdd(
+        { port: 4170, path: './repo' },
+        {
+          discoveryDir: tmpDir,
+          cwd: tmpDir,
+          ...LIVE_PROCESS_DEPS,
+          fetchImpl: addFetch,
+          env: {},
+        },
+      );
+
+      const removeFetch = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(jsonResponse([]));
+      await expect(
+        handleDaemonWorkspaceRemove(
+          { port: 4170, workspace: 'ws-x' },
+          {
+            discoveryDir: tmpDir,
+            ...LIVE_PROCESS_DEPS,
+            fetchImpl: removeFetch,
+            env: {},
+          },
+        ),
+      ).rejects.toThrow(/non-JSON response/);
+    });
+
+    it('prints the startup note to stderr for --json removals, and stays silent otherwise', async () => {
+      writeDaemonDiscovery(makeRecord({ port: 4170 }), tmpDir);
+      const startupFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
+        jsonResponse({
+          removed: true,
+          workspaceId: 'ws-startup',
+          workspaceCwd: '/tmp/startup',
+          startup: true,
+        }),
+      );
+      await handleDaemonWorkspaceRemove(
+        { port: 4170, workspace: 'ws-startup', json: true },
+        {
+          discoveryDir: tmpDir,
+          ...LIVE_PROCESS_DEPS,
+          fetchImpl: startupFetch,
+          env: {},
+        },
+      );
+      expect(JSON.parse(stdoutLines.join(''))).toMatchObject({ startup: true });
+      expect(stderrLines.join('')).toContain('--workspace');
+
+      stdoutLines.length = 0;
+      stderrLines.length = 0;
+      const dynamicFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
+        jsonResponse({
+          removed: true,
+          workspaceId: 'ws-dynamic',
+          workspaceCwd: '/tmp/dynamic',
+        }),
+      );
+      await handleDaemonWorkspaceRemove(
+        { port: 4170, workspace: 'ws-dynamic', json: true },
+        {
+          discoveryDir: tmpDir,
+          ...LIVE_PROCESS_DEPS,
+          fetchImpl: dynamicFetch,
+          env: {},
+        },
+      );
+      expect(stderrLines.join('')).toBe('');
+    });
+
+    it('warns when the daemon could not update its discovery record', async () => {
+      writeDaemonDiscovery(makeRecord({ port: 4170 }), tmpDir);
+      const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(
+        jsonResponse({
+          removed: true,
+          workspaceId: 'ws-warn',
+          workspaceCwd: '/tmp/warn',
+          discoveryRecordWarning: true,
+        }),
+      );
+      await handleDaemonWorkspaceRemove(
+        { port: 4170, workspace: 'ws-warn' },
+        { discoveryDir: tmpDir, ...LIVE_PROCESS_DEPS, fetchImpl, env: {} },
+      );
+      expect(stderrLines.join('')).toContain(
+        'could not update its discovery record',
+      );
+    });
+
     it('reports authentication guidance on HTTP 401', async () => {
       writeDaemonDiscovery(makeRecord({ port: 4170, auth: 'bearer' }), tmpDir);
       const fetchImpl = vi

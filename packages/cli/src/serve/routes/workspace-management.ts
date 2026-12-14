@@ -243,7 +243,9 @@ export interface WorkspaceRuntimeRemovalController {
   runtimeAdded?(runtime: WorkspaceRuntime): Promise<void>;
   beginDrain(runtime: WorkspaceRuntime): void;
   cancelDrain(runtime: WorkspaceRuntime): void;
-  completeDrain(runtime: WorkspaceRuntime): void;
+  completeDrain(
+    runtime: WorkspaceRuntime,
+  ): void | { discoveryRecordUpdated?: boolean };
   getActivity(runtime: WorkspaceRuntime): {
     pendingSessionStarts: number;
     channelWorkers: number;
@@ -2229,6 +2231,10 @@ export function registerWorkspaceManagementRoutes(
           // Cleanup must continue after the persistence commit point.
         }
       };
+      // Set when the discovery record could not be rewritten after the commit
+      // point: the removal succeeded, but `qwen daemon restart` may still replay
+      // the removed --workspace flag, so the caller must be told.
+      let discoveryRecordWarning = false;
       const convergeCommittedRemoval = async (
         removal: NonNullable<typeof committedRemoval>,
       ): Promise<void> => {
@@ -2255,7 +2261,12 @@ export function registerWorkspaceManagementRoutes(
           }
         }
         try {
-          runtimeRemoval.completeDrain(runtime);
+          if (
+            runtimeRemoval.completeDrain(runtime)?.discoveryRecordUpdated ===
+            false
+          ) {
+            discoveryRecordWarning = true;
+          }
         } catch (err) {
           logCleanupFailure(
             `qwen serve: failed to complete workspace admission drain: ${
@@ -2284,6 +2295,7 @@ export function registerWorkspaceManagementRoutes(
           workspaceId: runtime.workspaceId,
           workspaceCwd: runtime.workspaceCwd,
           ...(runtime.startup ? { startup: true } : {}),
+          ...(discoveryRecordWarning ? { discoveryRecordWarning: true } : {}),
           ...removal,
         });
       };

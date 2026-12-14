@@ -25,7 +25,7 @@
 
 - 本次不放开运行时移除 `primary` 主工作区，也不做无主工作区 daemon 重构。`WorkspaceRegistry`、持久化分桶路径（`~/.qwen/daemon/workspaces/<primary-sha256>.json`）以及 legacy 无前缀路由仍锚定在唯一 `primary` 运行时上。
 - 不自动修改外部启动脚本、systemd unit 或 launchd plist；当被移除的工作区来自 `--workspace` 时，由界面与 CLI 明确提示用户自行同步启动参数。
-- 内部保留运行时（`live-conversation`）以及调用方显式构造为 `removable: false` 的嵌入式运行时，仍继续返回 `409 static_workspace_removal_forbidden`。
+- 内部 `live-conversation` 运行时根本无法通过 `DELETE /workspaces/:workspace` 寻址：`resolveManagedRuntime` 丢弃内部运行时、路径选择器也会跳过，因此 DELETE 返回 `400 workspace_mismatch`。保留的 `removable !== true` 守卫使调用方构造的 `removable: false` 运行时仍停在 `409 static_workspace_removal_forbidden`。
 
 ## 方案设计
 
@@ -62,8 +62,8 @@
   - `qwen daemon workspace list [--port <port>] [--token <token>] [--json]`
   - `qwen daemon workspace add <path> [--port <port>] [--token <token>] [--name <displayName>] [--no-persist] [--json]`
   - `qwen daemon workspace remove <workspace> [--port <port>] [--token <token>] [--force] [--json]`
-- 目标 daemon 解析读取 `resolveDaemonDiscoveryDir()`；未指定 `--port` 时自动过滤同 PID 命名空间中已失效的过期记录，避免残留 `daemon-*.json` 阻塞自动选中；鉴权令牌优先级为 `--token` > `QWEN_SERVER_TOKEN` > `readDaemonToken`。
-- `remove` 同时接受工作区 ID 或本地路径（自动规范化相对路径与符号链接），在遇到 `409 workspace_busy` 时输出活跃资源计数并提示 `--force`，在移除 `startup: true` 工作区时向 stderr 输出 `--workspace` 启动参数同步提醒。裸名称若指向已存在的本地目录，则按路径解析，因此在父目录执行 `qwen daemon workspace remove my-repo` 与 `./my-repo` 等效；裸名称若无对应目录（或指向文件）则仍按工作区 ID 处理。
+- 目标 daemon 解析读取 `resolveDaemonDiscoveryDir()`，并在处理 `--port` 之前先过滤本 PID 命名空间中进程已死的记录（须存活**且**启动时间匹配）。来自本进程无法寻址的命名空间的记录会被保留（其存活性无法证明），因此这类过期记录仍需要 `--port`；不存在偏好排序。鉴权令牌优先级为 `--token` > `QWEN_SERVER_TOKEN` > `readDaemonToken`，且环境凭证只发给身份校验通过的 bearer daemon。
+- `remove` 同时接受工作区 ID 或本地路径（自动规范化相对路径与符号链接），在遇到 `409 workspace_busy` 时输出活跃资源计数并提示 `--force`，在移除 `startup: true` 工作区时向 stderr 输出 `--workspace` 启动参数同步提醒（走 stderr，因此 `--json` 调用方同样收到），并在响应带 `discoveryRecordWarning` 时输出告警。裸名称若指向已存在的本地目录，则按路径解析，因此在父目录执行 `qwen daemon workspace remove my-repo` 与 `./my-repo` 等效；裸名称若无对应目录（或指向文件）则仍按工作区 ID 处理。
 
 ## 设计决策与理由
 
@@ -84,6 +84,7 @@
   - `primary` 仍返回 `removable: false, startup: true`，调用 `DELETE` 返回 `409 primary_workspace_removal_forbidden`。
   - 动态新增工作区仅更新 `daemon-<port>.json` 的 `workspaces`，不加入 `startupWorkspaces`。
   - 信任热重载保留 `startup: true`。
+  - 提交点之后发现记录写入失败（重试一次仍失败）时，移除响应带 `discoveryRecordWarning: true`；写入成功则不带该字段。
   - 另一工作区处于 `draining` 时新增工作区触发同步，该工作区仍保留在 `workspaces` 中；且当移除在持久化提交点之前失败并回滚后，它依然存在于记录中。
 - **Web Shell 单元测试：**
   - 启用 `workspace_runtime_removal` 时，侧边栏 `WorkspaceMenu` 对 `primary`（及不可移除项）渲染带原因的禁用态移除项；未启用该能力时隐藏。

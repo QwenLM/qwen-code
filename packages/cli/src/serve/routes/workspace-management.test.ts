@@ -2178,6 +2178,44 @@ describe('DELETE /workspaces/:workspace', () => {
     vi.clearAllMocks();
   });
 
+  it('warns in the removal response when the discovery record write fails after the commit point', async () => {
+    const runtime = makeRuntime(REAL_DIR, { removable: true, startup: true });
+    const failing = createRemovalController();
+    (failing.completeDrain as ReturnType<typeof vi.fn>).mockReturnValue({
+      discoveryRecordUpdated: false,
+    });
+    const failingApp = createApp({
+      workspaceRegistry: createMockRegistry([runtime]),
+      runtimeRemoval: failing,
+    }).app;
+
+    const warned = await request(failingApp).delete(
+      `/workspaces/${encodeURIComponent(runtime.workspaceId)}`,
+    );
+    expect(warned.status).toBe(200);
+    expect(warned.body).toMatchObject({
+      removed: true,
+      startup: true,
+      discoveryRecordWarning: true,
+    });
+
+    // Negative control: a successful record write must not emit the warning.
+    const okRuntime = makeRuntime(REAL_DIR, { removable: true, startup: true });
+    const ok = createRemovalController();
+    (ok.completeDrain as ReturnType<typeof vi.fn>).mockReturnValue({
+      discoveryRecordUpdated: true,
+    });
+    const okApp = createApp({
+      workspaceRegistry: createMockRegistry([okRuntime]),
+      runtimeRemoval: ok,
+    }).app;
+    const clean = await request(okApp).delete(
+      `/workspaces/${encodeURIComponent(okRuntime.workspaceId)}`,
+    );
+    expect(clean.status).toBe(200);
+    expect(clean.body).not.toHaveProperty('discoveryRecordWarning');
+  });
+
   it('validates force and protects primary and static runtimes', async () => {
     const primary = makeRuntime(REAL_DIR, {
       primary: true,

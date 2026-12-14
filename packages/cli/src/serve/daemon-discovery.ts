@@ -338,12 +338,19 @@ export function updateDaemonDiscoveryWorkspaces(
   try {
     writeDaemonDiscovery(nextRecord, options.dir);
     return nextRecord;
-  } catch (error) {
-    if (options.onError) {
-      options.onError(error);
-      return record;
+  } catch {
+    // One retry: a removal is usually the last mutation before a restart, so a
+    // transient write failure must not leave the removed path in the replay set.
+    try {
+      writeDaemonDiscovery(nextRecord, options.dir);
+      return nextRecord;
+    } catch (retryError) {
+      if (options.onError) {
+        options.onError(retryError);
+        return record;
+      }
+      throw retryError;
     }
-    throw error;
   }
 }
 
@@ -365,10 +372,11 @@ export function discoveryWorkspaceCwds(
 
 export interface DaemonDiscoveryTracker {
   publish(record: DaemonDiscoveryRecord): string;
+  /** Returns false when the record could not be written after one retry. */
   syncWorkspaces(
     workspaces: readonly string[],
     removedWorkspace?: string,
-  ): void;
+  ): boolean;
   remove(): void;
 }
 
@@ -386,12 +394,17 @@ export function createDaemonDiscoveryTracker(options: {
       return recordPath;
     },
     syncWorkspaces(workspaces, removedWorkspace) {
-      if (!recordPath || !published) return;
-      published = updateDaemonDiscoveryWorkspaces(published, workspaces, {
+      // No record published (hosted-harness, or already shut down): nothing to
+      // write, and nothing to warn about.
+      if (!recordPath || !published) return true;
+      const next = updateDaemonDiscoveryWorkspaces(published, workspaces, {
         removedWorkspace,
         dir: options.dir,
         onError: options.onSyncError,
       });
+      const written = next !== published;
+      published = next;
+      return written;
     },
     remove() {
       if (!recordPath) return;
