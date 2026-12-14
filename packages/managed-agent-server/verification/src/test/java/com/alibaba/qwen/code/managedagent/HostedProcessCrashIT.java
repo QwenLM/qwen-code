@@ -174,7 +174,7 @@ class HostedProcessCrashIT {
         return jdbc;
     }
 
-    private static ObjectNode outOfOrderSuffix(ObjectNode batch) {
+    static ObjectNode outOfOrderSuffix(ObjectNode batch) {
         long after = batch.path("afterSequence").asLong();
         var events = batch.path("events");
         // Ephemeral text can share the current cursor. Omit a committed event as well to create a real gap.
@@ -191,21 +191,6 @@ class HostedProcessCrashIT {
             }
         }
         return null;
-    }
-
-    @Test
-    void reorderedSuffixSkipsDeltasAnchoredAtTheCurrentCursor() throws Exception {
-        var batch = (ObjectNode) JSON.readTree("""
-                {"afterSequence":6,"throughSequence":7,"events":[{"id":6,"deltaSeq":2},{"id":7}]}
-                """);
-        assertThat(outOfOrderSuffix(batch)).isNull();
-        batch.put("throughSequence", 8);
-        batch.withArray("events").addObject().put("id", 8);
-        var early = outOfOrderSuffix(batch);
-        assertThat(early.path("afterSequence").asLong()).isEqualTo(7);
-        assertThat(early.path("events")).isEqualTo(JSON.readTree("[{\"id\":8}]"));
-        assertThat(batch.path("events").size()).isEqualTo(3);
-        assertThat(batch.path("afterSequence").asLong()).isEqualTo(6);
     }
 
     private final class CoordinatorRestartFixture implements AutoCloseable {
