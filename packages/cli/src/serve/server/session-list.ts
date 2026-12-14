@@ -1510,9 +1510,24 @@ function readPersistedSidecars(
     const controller = new AbortController();
     // A silently missed create must still be discovered by the 15s watchdog.
     if (sidecarExpired) persistedSidecarMasks.delete(session);
-    const read = async () =>
-      enrichSingleRowSidecars(
-        session,
+    const previousSummary =
+      cachedLoad?.settled && !cachedLoad.controller.signal.aborted
+        ? cachedLoad.promise.catch(() => undefined)
+        : undefined;
+    const read = async () => {
+      const previous = previousSummary ? await previousSummary : undefined;
+      const seeded =
+        previous?.worktree !== undefined && session.worktree === undefined
+          ? {
+              ...session,
+              worktree: { ...previous.worktree },
+              ...(previous.dependsOnSessionIds !== undefined
+                ? { dependsOnSessionIds: previous.dependsOnSessionIds }
+                : {}),
+            }
+          : session;
+      return enrichSingleRowSidecars(
+        seeded,
         service,
         archiveState,
         controller.signal,
@@ -1520,6 +1535,7 @@ function readPersistedSidecars(
         sharedGetRuntimeRoots,
         isWatcherHealthy() ? persistedSidecarMasks.get(session) : undefined,
       );
+    };
     const started: PersistedSidecarLoad = {
       controller,
       waiterCount: 0,

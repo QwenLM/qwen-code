@@ -5,7 +5,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import * as fs from 'node:fs';
+import fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
@@ -31,6 +31,7 @@ import {
   type RetentionTestRuntime,
 } from '../../test-utils/worktree-session-retention-fixtures.js';
 import {
+  clearPersistedSessionListCacheForTest,
   enrichWorktreeSidecars,
   isBridgeSessionRetirementFenced,
   listWorkspaceSessionsForResponse,
@@ -385,6 +386,48 @@ describe('worktree restoration preview metadata', () => {
       record.archiveKey,
     );
     expect(retained.worktree?.canRestore).toBe(false);
+  });
+
+  it('keeps a cached removed record disabled when an unwatched revalidation is inconclusive', async () => {
+    clearPersistedSessionListCacheForTest();
+    const watchSpy = vi.spyOn(fs, 'watch').mockImplementation(() => {
+      throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+    });
+    try {
+      const target = makeRetentionRepo(root, 'primary');
+      const record = await removedRecord(target);
+      const bridge = {
+        listWorkspaceSessions: () => [],
+      } as unknown as AcpSessionBridge;
+      const load = async () => {
+        const result = await runWithWorkspaceRuntimeStorage(
+          target.runtime,
+          () =>
+            listWorkspaceSessionsForResponse(
+              bridge,
+              target.repo,
+              { size: 100, view: 'organized' },
+              { runtimeBaseDir: target.runtime.sessionRuntimeBaseDir },
+            ),
+        );
+        return result.sessions.find((row) => row.sessionId === record.id)!;
+      };
+
+      expect((await load()).worktree?.canRestore).toBe(true);
+      coreMocks.read.mockImplementationOnce(async () => {
+        throw new WorktreeSessionReadInconclusiveError(record.sidecarPath);
+      });
+
+      const retained = await load();
+      expect(retained.worktree?.path).toBe(record.worktreePath);
+      expect(retained.worktree?.worktreeRemoved?.archiveKey).toBe(
+        record.archiveKey,
+      );
+      expect(retained.worktree?.canRestore).toBe(false);
+    } finally {
+      watchSpy.mockRestore();
+      clearPersistedSessionListCacheForTest();
+    }
   });
 
   it('preserves an invalid removed binding but clears it for genuine absence', async () => {
