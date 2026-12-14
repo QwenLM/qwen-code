@@ -10664,35 +10664,7 @@ describe('useLlmStream', () => {
       })(),
     );
 
-    mockUseReactToolScheduler.mockReturnValue([
-      [],
-      mockScheduleToolCalls,
-      mockMarkToolsAsSubmitted,
-    ]);
-
-    const { result } = renderHook(() =>
-      useLlmStream(
-        client,
-        [],
-        mockAddItem,
-        mockConfig,
-        true,
-        mockLoadedSettings,
-        mockOnDebugMessage,
-        mockHandleSlashCommand,
-        false,
-        () => 'vscode' as EditorType,
-        () => {},
-        () => Promise.resolve(),
-        false,
-        () => {},
-        () => {},
-        () => {},
-        () => {},
-        80,
-        24,
-      ),
-    );
+    const { result } = renderTestHook([], client);
 
     let submitted!: Promise<void>;
     act(() => {
@@ -12890,37 +12862,8 @@ describe('useLlmStream', () => {
       } as TrackedCompletedToolCall,
     ];
 
-    let currentToolCalls: TrackedToolCall[] = [];
-    mockUseReactToolScheduler.mockImplementation(() => [
-      currentToolCalls,
-      mockScheduleToolCalls,
-      mockMarkToolsAsSubmitted,
-    ]);
-
     const client = new MockedLlmClientClass(mockConfig);
-    const { result, rerender } = renderHook(() =>
-      useLlmStream(
-        client,
-        [],
-        mockAddItem,
-        mockConfig,
-        true,
-        mockLoadedSettings,
-        mockOnDebugMessage,
-        mockHandleSlashCommand,
-        false,
-        () => 'vscode' as EditorType,
-        () => {},
-        () => Promise.resolve(),
-        false,
-        () => {},
-        () => {},
-        () => {},
-        () => {},
-        80,
-        24,
-      ),
-    );
+    const { result, rerenderWithToolCalls } = renderTestHook([], client);
 
     // 1. The scheduler can still be running PreToolUse with no visible calls.
     const { turn } = await startToolTurn(
@@ -12936,18 +12879,11 @@ describe('useLlmStream', () => {
     expect(metadata.onAdmissionFailed).toHaveBeenCalledOnce();
     expect(mockSendMessageStream).not.toHaveBeenCalled();
 
-    currentToolCalls = initialToolCalls;
-    act(() => {
-      rerender();
-    });
+    rerenderWithToolCalls(initialToolCalls);
     expect(result.current.streamingState).toBe(StreamingState.Responding);
 
     // 2. Update the tool calls to completed state and rerender
-    currentToolCalls = completedToolCalls;
-
-    act(() => {
-      rerender();
-    });
+    rerenderWithToolCalls(completedToolCalls);
 
     // 3. The state should *still* be Responding, not Idle.
     // This is because the completed tool's response has not been submitted yet.
@@ -12961,9 +12897,8 @@ describe('useLlmStream', () => {
         yield { type: ServerLlmEventType.Content, value: 'done' };
       })(),
     );
-    currentToolCalls = [];
+    rerenderWithToolCalls([]);
     await settleToolBatch(completedToolCalls);
-    rerender();
 
     // 5. Wait for submitQuery to be called
     await waitFor(() => {
@@ -16647,50 +16582,65 @@ describe('useLlmStream', () => {
       });
     });
 
-    it('should call onCancelSubmit handler when cancelOngoingRequest is called', async () => {
-      const cancelSubmitSpy = vi.fn();
-      const mockStream = (async function* () {
-        yield { type: 'content', value: 'Part 1' };
-        // Keep the stream open
-        await new Promise(() => {});
-      })();
-      mockSendMessageStream.mockReturnValue(mockStream);
-
-      const { result } = renderHook(() =>
-        useLlmStream(
-          mockConfig.getLlmClient(),
+    it.each([false, true])(
+      'reports no foreground tool work on cancel (pending ?btw tool: %s)',
+      async (withSideTool) => {
+        const onCancelSubmit = vi.fn();
+        const { result, client } = renderTestHook(
           [],
-          mockAddItem,
-          mockConfig,
-          true,
-          mockLoadedSettings,
-          mockOnDebugMessage,
-          mockHandleSlashCommand,
-          false,
-          () => 'vscode' as EditorType,
-          () => {},
-          () => Promise.resolve(),
-          false,
-          () => {},
-          () => {},
-          cancelSubmitSpy,
-          () => {},
-          80,
-          24,
-        ),
-      );
+          undefined,
+          undefined,
+          onCancelSubmit,
+        );
+        const main = Promise.withResolvers<void>();
+        mockSendMessageStream.mockReturnValueOnce(
+          (async function* () {
+            await main.promise;
+            yield { type: ServerLlmEventType.UserCancelled };
+          })(),
+        );
+        let turn!: Promise<void>;
+        await act(async () => {
+          turn = result.current.submitQuery('Main query');
+        });
 
-      // Start a query
-      await act(async () => {
-        result.current.submitQuery('test query');
-      });
+        let side: Promise<void> | undefined;
+        if (withSideTool) {
+          askForTools(client, [
+            {
+              callId: 'side-read',
+              name: 'read_file',
+              args: {},
+              isClientInitiated: false,
+              prompt_id: 'side-turn',
+            },
+          ]);
+          await act(async () => {
+            side = result.current.submitQuery('?btw read a file');
+          });
+          await waitFor(() =>
+            expect(mockScheduleToolCalls).toHaveBeenCalledOnce(),
+          );
+        }
 
-      act(() => {
-        result.current.cancelOngoingRequest();
-      });
-
-      expect(cancelSubmitSpy).toHaveBeenCalled();
-    });
+        act(() => {
+          expect(result.current.cancelOngoingRequest()).toBe(true);
+        });
+        expect(onCancelSubmit).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ hasPendingToolWork: false }),
+        );
+        await act(async () => {
+          main.resolve();
+          await turn;
+        });
+        if (side) {
+          await succeedToolBatch();
+          await act(async () => {
+            await side;
+          });
+        }
+      },
+    );
 
     it("attaches the cancelled turn's user prompt to onCancelSubmit info.lastTurnUserItem for normal UserQuery", async () => {
       // The ownership guard in AppContainer's auto-restore depends on

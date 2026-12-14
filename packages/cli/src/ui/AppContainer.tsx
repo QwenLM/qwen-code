@@ -3908,7 +3908,7 @@ export const AppContainer = (props: AppContainerProps) => {
         pendingHistoryItems.some((item) => item.type === 'tool_group')
       ) {
         debugLogger.debug(
-          'auto-restore bail: tool execution is pending or committed',
+          'auto-restore bail: tool work is preparing, executing, or committed',
         );
         return;
       }
