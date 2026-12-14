@@ -743,9 +743,9 @@ describe('session worktree snapshot restore', () => {
 
     const retried = await restore(target, state.id, true, assertion);
     expect(retried.reconstructed).toBe(true);
-    // The closed attempt calls once. The successful retry checks snapshot
-    // creation and both comparisons, then again before binding.
-    expect(assertion).toHaveBeenCalledTimes(4);
+    // The closed attempt calls once at entry. The retry checks at entry,
+    // after the first comparison, before the second, and before binding.
+    expect(assertion).toHaveBeenCalledTimes(5);
     expect(git(target, state.worktreePath, 'rev-parse', 'HEAD')).toBe(
       target.head,
     );

@@ -482,7 +482,11 @@ describe('CLI entry import boundary', () => {
     expect(runServeSource).toContain("import('./server.js')");
     expect(runServeSource).toContain("import('@qwen-code/acp-bridge/bridge')");
     expect(runServeSource).not.toMatch(/import \{ SessionService \} from/);
-    expect(runServeSource).toMatch(
+    const recoverySource = readFileSync(
+      'src/serve/branch-worktree-recovery-tracker.ts',
+      'utf8',
+    );
+    expect(recoverySource).toMatch(
       /await import\(\s*'@qwen-code\/qwen-code-core\/services\/sessionService\.js'/,
     );
     // web-shell-static (express-static/CSP machinery) must stay out of the
