@@ -488,9 +488,9 @@ export const GITHUB_PR_ERROR_MESSAGE_MAX = 512;
 export const GITHUB_PR_LIST_LIMIT = 30;
 
 const GH_PR_LIST_FIELDS =
-  'number,title,url,author,headRefName,isDraft,reviewDecision,statusCheckRollup,updatedAt,state';
+  'number,title,url,author,headRefName,baseRefName,isDraft,reviewDecision,statusCheckRollup,updatedAt,state';
 
-const GH_PR_LIST_FIELDS_SLIM = 'number,url,headRefName,state';
+const GH_PR_LIST_FIELDS_SLIM = 'number,url,headRefName,baseRefName,state';
 
 export type GitHubPullRequestState = 'open' | 'draft' | 'merged' | 'closed';
 
@@ -512,6 +512,11 @@ export interface GitHubPullRequest {
   /** Author login, or empty when the account was deleted. */
   author: string;
   headRefName: string;
+  /**
+   * The branch the PR targets — the upstream a stacked PR builds on. Absent
+   * when gh reports none (a deleted base, or a field set that predates it).
+   */
+  baseRefName?: string;
   state: GitHubPullRequestState;
   reviewDecision: GitHubPullRequestReviewDecision | null;
   /** Aggregated CI rollup — the raw per-check array stays on the daemon. */
@@ -995,6 +1000,7 @@ interface GhPrListEntry {
   url?: string;
   author?: { login?: string } | null;
   headRefName?: string;
+  baseRefName?: string;
   isDraft?: boolean;
   state?: string;
   reviewDecision?: string | null;
@@ -1025,6 +1031,7 @@ function mapEntry(entry: GhPrListEntry): GitHubPullRequest | null {
     url: entry.url ?? '',
     author: entry.author?.login ?? '',
     headRefName: entry.headRefName ?? '',
+    ...(entry.baseRefName ? { baseRefName: entry.baseRefName } : {}),
     state,
     reviewDecision: mapReviewDecision(entry.reviewDecision),
     checks: aggregateChecks(entry.statusCheckRollup),
@@ -1050,9 +1057,9 @@ export interface FetchGitHubPullRequestsOptions {
   /** `open` (default, glanceable panel) or `all` (merged/closed heads too). */
   state?: 'open' | 'all';
   /**
-   * Request only number/url/headRefName/state. The panel's CI rollup field
-   * makes large `--state all` queries hit GitHub GraphQL server timeouts
-   * (504); branch-mapping consumers like PR backfill don't need it.
+   * Request only number/url/headRefName/baseRefName/state. The panel's CI
+   * rollup field makes large `--state all` queries hit GitHub GraphQL server
+   * timeouts (504); branch-mapping consumers like PR backfill don't need it.
    */
   slim?: boolean;
   /**
@@ -1333,7 +1340,7 @@ export async function fetchGitHubPullRequests(
 // ── View one PR ────────────────────────────────────────────
 
 const GH_PR_VIEW_FIELDS =
-  'url,title,headRefOid,mergeable,mergeStateStatus,isDraft,reviewDecision,state,statusCheckRollup';
+  'url,title,headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,isDraft,reviewDecision,state,statusCheckRollup';
 
 /** Upper bound on the failing check names a view reports. */
 export const GITHUB_PR_VIEW_FAILING_CHECKS_MAX = 20;
@@ -1351,6 +1358,13 @@ export interface GitHubPullRequestView {
   title: string;
   /** `headRefOid`: the PR head commit. */
   headSha: string;
+  /**
+   * The PR's head and base branches. Absent when gh reports none, or on a
+   * payload that predates the fields. The base is the upstream a stacked PR
+   * builds on.
+   */
+  headRefName?: string;
+  baseRefName?: string;
   /** Draft PRs are `open` for watch lifecycle transitions; `isDraft` carries draft status for UI. */
   state: SessionPrState;
   /** Present when GitHub reports `isDraft`; absent on legacy fixtures. */
@@ -1414,6 +1428,8 @@ interface GhPrViewEntry {
   url?: unknown;
   title?: unknown;
   headRefOid?: unknown;
+  headRefName?: unknown;
+  baseRefName?: unknown;
   isDraft?: unknown;
   mergeable?: unknown;
   mergeStateStatus?: unknown;
@@ -1468,6 +1484,17 @@ function rollupEntryLabel(
 
 function isOptionalString(value: unknown): boolean {
   return value === undefined || value === null || typeof value === 'string';
+}
+
+/**
+ * A branch ref as gh reports it. An empty or non-string value is not a ref:
+ * GitHub reports one for a deleted branch, and treating it as a name would
+ * make every such PR match every other one. The persisted bound and
+ * control-character gate live in the sidecar validator, which declines the
+ * write instead of storing a hostile name.
+ */
+function ghRefName(value: unknown): string | undefined {
+  return typeof value === 'string' && value !== '' ? value : undefined;
 }
 
 function parseGhPrViewEntry(entry: GhPrViewEntry): GitHubPullRequestView {
@@ -1565,6 +1592,10 @@ function parseGhPrViewEntry(entry: GhPrViewEntry): GitHubPullRequestView {
   if (mergeable === 'MERGEABLE') view.mergeable = 'mergeable';
   else if (mergeable === 'CONFLICTING') view.mergeable = 'conflicting';
   if (typeof entry.isDraft === 'boolean') view.isDraft = entry.isDraft;
+  const headRefName = ghRefName(entry.headRefName);
+  if (headRefName !== undefined) view.headRefName = headRefName;
+  const baseRefName = ghRefName(entry.baseRefName);
+  if (baseRefName !== undefined) view.baseRefName = baseRefName;
   const mergeStateStatus = mapMergeStateStatus(entry.mergeStateStatus);
   if (mergeStateStatus !== null) view.mergeStateStatus = mergeStateStatus;
   const reviewDecision = mapReviewDecision(entry.reviewDecision);
@@ -1784,6 +1815,8 @@ const GH_PR_VIEW_BATCH_FRAGMENT = `fragment PrViewFields on PullRequest {
   url
   title
   headRefOid
+  headRefName
+  baseRefName
   mergeable
   mergeStateStatus
   isDraft

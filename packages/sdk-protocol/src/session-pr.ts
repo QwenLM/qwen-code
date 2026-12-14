@@ -75,6 +75,9 @@ const VERIFICATION_REASONS: ReadonlySet<string> = new Set(
   VERIFICATION_REASON_LIST,
 );
 
+/** Upper bound for a bound PR's head/base branch name. */
+export const MAX_SESSION_PR_REF_NAME_LENGTH = 255;
+
 export interface SessionMetadataInput {
   displayName?: string;
   /** Best-effort initial title for a session without a custom title. */
@@ -101,6 +104,20 @@ function isBindingUrl(value: unknown): value is string {
     typeof value === 'string' &&
     value.length <= MAX_SESSION_PR_URL_LENGTH &&
     /^https?:\/\//i.test(value) &&
+    !hasControlCharacter(value)
+  );
+}
+
+/**
+ * A branch name is rendered as text and matched against other sessions' refs,
+ * so it must be non-empty, bounded and free of control characters. An empty
+ * string is what GitHub reports for a deleted branch, not a name.
+ */
+function isRefName(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= MAX_SESSION_PR_REF_NAME_LENGTH &&
     !hasControlCharacter(value)
   );
 }
@@ -349,6 +366,8 @@ export function isDaemonSessionPrInfo(
       v['state'] === 'merged' ||
       v['state'] === 'closed') &&
     (v['activity'] === undefined || isDaemonSessionPrActivity(v['activity'])) &&
+    (v['headRefName'] === undefined || isRefName(v['headRefName'])) &&
+    (v['baseRefName'] === undefined || isRefName(v['baseRefName'])) &&
     (v['issues'] === undefined ||
       (Array.isArray(v['issues']) &&
         v['issues'].length <= MAX_SESSION_PR_ISSUES &&

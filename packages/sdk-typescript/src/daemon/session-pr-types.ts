@@ -105,6 +105,17 @@ export interface DaemonSessionPrInfo {
    * daemon's refresh sweep; absent until the first sweep after binding.
    */
   issues?: DaemonSessionIssueInfo[];
+  /**
+   * The PR's head branch, snapshotted by the daemon's refresh sweep. Absent on
+   * bindings persisted before branch refs were recorded, and on PRs the sweep
+   * could not list (another repository, or beyond gh's list window).
+   */
+  headRefName?: string;
+  /**
+   * The PR's base branch — the upstream a stacked PR builds on. Same absence
+   * semantics as `headRefName`.
+   */
+  baseRefName?: string;
 }
 
 export interface DaemonSessionIssueInfo {
