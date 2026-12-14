@@ -192,6 +192,7 @@ describe('detectShellOutputRedirectionTarget', () => {
     ],
     ['cat <<< "$value" > /tmp/herestring.log', '/tmp/herestring.log'],
     ['echo [ > /tmp/bracket.log', '/tmp/bracket.log'],
+    ['echo [abc ] > /tmp/literal-bracket.log', '/tmp/literal-bracket.log'],
     ['while true; do date > /tmp/tick.log; sleep 1; done', '/tmp/tick.log'],
     [
       "env FOO=1 sh -lc 'node worker.mjs >> /tmp/nested.log 2>&1'",

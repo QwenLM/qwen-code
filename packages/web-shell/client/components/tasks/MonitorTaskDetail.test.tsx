@@ -312,6 +312,26 @@ describe('MonitorTaskDetail enhancements', () => {
     expect(clipboardSpy.mock.calls[0]![0]).not.toContain('Lint & Static');
   });
 
+  it('computes the idle countdown from daemon timestamps rather than browser/daemon clock difference', () => {
+    vi.useFakeTimers();
+    const daemonNow = 1_700_000_000_000;
+    // Browser clock is offset one hour ahead of the daemon clock.
+    vi.setSystemTime(daemonNow + 3_600_000);
+    const task = makeMonitorTask({
+      startTime: daemonNow - 45_000,
+      runtimeMs: 45_000,
+      eventCount: 12,
+      lastEventTime: daemonNow - 20_000,
+      maxEvents: 100,
+      idleTimeoutMs: 120_000,
+    });
+    const { container } = mount(task);
+    expect(
+      container.querySelector('[data-monitor-idle-countdown="true"]')
+        ?.textContent,
+    ).toContain('1m 40s left');
+  });
+
   it('degrades gracefully when connected to an older daemon without recentEvents and localizes in zh-CN', () => {
     const legacyTask = makeMonitorTask({
       eventCount: 5,

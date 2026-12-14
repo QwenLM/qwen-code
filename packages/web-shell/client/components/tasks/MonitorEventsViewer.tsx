@@ -31,11 +31,9 @@ const AUTO_FOLLOW_BOTTOM_SLOP_PX = 24;
 
 export function MonitorEventsViewer({
   task,
-  now,
   liveRuntimeMs,
 }: {
   task: DaemonSessionMonitorTaskStatus;
-  now: number;
   liveRuntimeMs: number;
 }) {
   const { t, language } = useI18n();
@@ -68,10 +66,12 @@ export function MonitorEventsViewer({
     task.idleTimeoutMs !== undefined &&
     Number.isFinite(task.idleTimeoutMs) &&
     task.idleTimeoutMs > 0;
+  const elapsedSinceSync = Math.max(0, liveRuntimeMs - task.runtimeMs);
   const sinceLastEventMs =
     task.eventCount > 0 && task.lastEventTime > 0
       ? Math.min(
-          Math.max(0, now - task.lastEventTime),
+          Math.max(0, task.startTime + task.runtimeMs - task.lastEventTime) +
+            elapsedSinceSync,
           Math.max(0, liveRuntimeMs),
         )
       : liveRuntimeMs;

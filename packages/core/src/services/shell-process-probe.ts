@@ -514,13 +514,11 @@ function stripTestExpressions(tokens: readonly ShellToken[]): ShellToken[] {
       continue;
     }
     const close =
-      tok.value === '[[' || tok.value.startsWith('[[')
+      tok.value === '[['
         ? ']]'
-        : tok.value === '[' || tok.value.startsWith('[')
+        : tok.value === '['
           ? ']'
-          : tok.value === '((' ||
-              tok.value.startsWith('((') ||
-              (tok.value.startsWith('(') && tok.value.includes('(('))
+          : tok.value === '((' || tok.value.startsWith('((')
             ? '))'
             : null;
     if (!close) {

@@ -91,7 +91,7 @@ export function MonitorTaskDetail({
   }, [task.id, task.status]);
 
   const isRunning = currentTask.status === 'running';
-  const { liveRuntimeMs, now } = useLiveRuntimeMs(
+  const { liveRuntimeMs } = useLiveRuntimeMs(
     currentTask.id,
     isRunning,
     currentTask.runtimeMs,
@@ -431,11 +431,7 @@ export function MonitorTaskDetail({
         </div>
       )}
 
-      <MonitorEventsViewer
-        task={currentTask}
-        now={now}
-        liveRuntimeMs={liveRuntimeMs}
-      />
+      <MonitorEventsViewer task={currentTask} liveRuntimeMs={liveRuntimeMs} />
 
       {currentTask.error && (
         <div className={styles.errorBox}>
