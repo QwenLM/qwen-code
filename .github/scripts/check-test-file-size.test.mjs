@@ -674,7 +674,7 @@ test('ci.yml turns both deferred size guards into one fatal verdict after the st
   const tsBlock = blockOf('Check TypeScript file sizes');
   assert.match(tsBlock, /^ {8}id: 'ts_file_size'$/m);
   assert.match(tsBlock, /^ {8}continue-on-error: true$/m);
-  assert.ok(tsBlock.includes('node scripts/ts-file-size-ratchet.mjs --diff'));
+  assert.ok(tsBlock.includes('node scripts/ts-file-size-ratchet.mjs'));
   assert.equal(
     tsBlock.match(/^ {8}if: "(.*)"$/m)?.[1],
     "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}",
@@ -1028,6 +1028,40 @@ test('a filename containing glob characters is judged, not dropped by pathspec m
     const staged = runGuardCli(work, ['--staged', file, '--json']);
     assert.equal(staged.status, 1, staged.stderr);
     assert.equal(JSON.parse(staged.stdout).red[0].path, rel);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('--staged skips a merge commit: incoming history is not authored growth', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'test-file-size-merge-'));
+  try {
+    const work = join(dir, 'work');
+    const gitSync = initFixture(work);
+    mkdirSync(join(work, 'packages/core/src'), { recursive: true });
+    const file = join(work, 'packages/core/src/big.test.ts');
+    writeFileSync(file, 'line\n'.repeat(2600));
+    gitSync('add', '.');
+    gitSync('commit', '-m', 'base');
+    gitSync('checkout', '-b', 'other');
+    writeFileSync(file, 'line\n'.repeat(2800));
+    gitSync('commit', '-am', 'upstream growth');
+    gitSync('checkout', 'main');
+    gitSync('merge', '--no-commit', '--no-ff', 'other');
+
+    // MERGE_HEAD present: the index carries upstream's +200, which must not
+    // block the merge commit locally.
+    const merged = runGuardCli(work, ['--staged', '--json']);
+    assert.equal(merged.status, 0, merged.stderr);
+    assert.deepEqual(JSON.parse(merged.stdout).red, []);
+
+    gitSync('merge', '--abort');
+    // Control: without MERGE_HEAD the same staged growth is judged.
+    writeFileSync(file, 'line\n'.repeat(2651));
+    gitSync('add', 'packages/core/src/big.test.ts');
+    const authored = runGuardCli(work, ['--staged', '--json']);
+    assert.equal(authored.status, 1, authored.stderr);
+    assert.equal(JSON.parse(authored.stdout).red[0].netDelta, 51);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

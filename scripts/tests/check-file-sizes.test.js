@@ -28,12 +28,6 @@ const CLOSURE = [
   '.github/scripts/check-test-growth.mjs',
 ];
 
-const MANIFEST = {
-  largeFileThreshold: 5000,
-  globalMaxLines: 10000,
-  pins: { 'packages/core/src/pinned.ts': 6000 },
-};
-
 // Hermetic: the host's global core.hooksPath (an AK-scanning pre-push hook)
 // otherwise rejects git operations in these throwaway repositories.
 function seed() {
@@ -50,12 +44,9 @@ function seed() {
     copyFileSync(resolve(REPO_ROOT, rel), join(dir, rel));
   }
   mkdirSync(join(dir, 'packages/core/src'), { recursive: true });
-  writeFileSync(
-    join(dir, 'scripts/ts-file-size-ratchet.json'),
-    JSON.stringify(MANIFEST),
-  );
   const write = (rel, lines) =>
     writeFileSync(join(dir, rel), 'x\n'.repeat(lines));
+  // Above the production hard ceiling (5,000) so per-PR growth budgets apply.
   write('packages/core/src/pinned.ts', 6000);
   write('packages/core/src/big.test.ts', 2600);
   writeFileSync(join(dir, 'README.md'), 'doc\n');
@@ -95,7 +86,7 @@ describe('check-file-sizes unified local entry', () => {
   it('reports BOTH guards when production and test files are over their limits', () => {
     const { dir, write } = seed();
     try {
-      write('packages/core/src/pinned.ts', 6016);
+      write('packages/core/src/pinned.ts', 6031);
       write('packages/core/src/big.test.ts', 2651);
       const result = run(dir, []);
       expect(result.status).toBe(1);
@@ -115,7 +106,7 @@ describe('check-file-sizes unified local entry', () => {
   it('still runs the second guard when only the first one fails', () => {
     const { dir, write } = seed();
     try {
-      write('packages/core/src/pinned.ts', 6016);
+      write('packages/core/src/pinned.ts', 6031);
       // A legal test-file edit, so the second guard demonstrably evaluated it
       // rather than reporting an empty diff.
       write('packages/core/src/big.test.ts', 2610);
@@ -139,7 +130,7 @@ describe('check-file-sizes unified local entry', () => {
       expect(result.status).toBe(1);
       expect(result.stdout).toContain('File size guards FAILED: tests.');
       expect(result.stdout).toMatch(
-        /Production file size check passed \(base [0-9a-f]{12}, 0 changed production file\(s\) within limits\)\./,
+        /TS file-size check passed \(base [0-9a-f]{12}, 0 changed production file\(s\) within limits\)\./,
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -149,7 +140,7 @@ describe('check-file-sizes unified local entry', () => {
   it('--base overrides the resolved merge base and --json aggregates both guards', () => {
     const { dir, git, write } = seed();
     try {
-      write('packages/core/src/pinned.ts', 6016);
+      write('packages/core/src/pinned.ts', 6031);
       write('packages/core/src/big.test.ts', 2651);
       git('commit', '-am', 'grow both');
 
@@ -188,7 +179,7 @@ describe('check-file-sizes unified local entry', () => {
       );
       // The formatter expands both files. lint-staged re-stages only after the
       // whole chain, so the guard must judge the working tree for these paths.
-      write('packages/core/src/pinned.ts', 6016);
+      write('packages/core/src/pinned.ts', 6031);
       write('packages/core/src/big.test.ts', 2651);
 
       const staged = run(dir, [
@@ -199,7 +190,7 @@ describe('check-file-sizes unified local entry', () => {
       ]);
       expect(staged.status).toBe(1);
       const payload = JSON.parse(staged.stdout);
-      expect(payload.guards[0].red[0].headLines).toBe(6016);
+      expect(payload.guards[0].red[0].headLines).toBe(6031);
       expect(payload.guards[1].red[0].headLines).toBe(2651);
 
       const unrelated = run(dir, ['--staged', 'README.md', '--json']);
@@ -269,7 +260,7 @@ describe('check-file-sizes unified local entry', () => {
       expect(clean.status, clean.stderr).toBe(0);
       expect(clean.stdout).toContain('File size guards passed.');
 
-      write('packages/core/src/pinned.ts', 6016);
+      write('packages/core/src/pinned.ts', 6031);
       const red = spawnSync(
         process.execPath,
         [join(alias, 'scripts/check-file-sizes.mjs')],
@@ -298,10 +289,6 @@ describe('check-file-sizes unified local entry', () => {
         mkdirSync(dirname(join(dir, rel)), { recursive: true });
         copyFileSync(resolve(REPO_ROOT, rel), join(dir, rel));
       }
-      writeFileSync(
-        join(dir, 'scripts/ts-file-size-ratchet.json'),
-        JSON.stringify(MANIFEST),
-      );
       writeFileSync(join(dir, 'README.md'), 'doc\n');
       git('add', '.');
       git('commit', '-m', 'base');
@@ -324,7 +311,7 @@ describe('check-file-sizes unified local entry', () => {
     try {
       write('packages/core/src/pinned.ts', 6001);
       git('add', 'packages/core/src/pinned.ts');
-      write('packages/core/src/pinned.ts', 6016);
+      write('packages/core/src/pinned.ts', 6031);
       const result = run(dir, [
         '--staged',
         join(dir, 'packages/core/src/pinned.ts'),
@@ -332,7 +319,7 @@ describe('check-file-sizes unified local entry', () => {
       ]);
       expect(result.status).toBe(1);
       const payload = JSON.parse(result.stdout);
-      expect(payload.guards[0].red[0].headLines).toBe(6016);
+      expect(payload.guards[0].red[0].headLines).toBe(6031);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -2,7 +2,7 @@
 
 [English](2026-12-13-managed-harness-boot-lease.md) | [简体中文](2026-12-13-managed-harness-boot-lease.zh-CN.md)
 
-状态：提案，2026-12-13。实施中：存活判断辅助方法、它的表和各读方先行合入，目前还没有代码写入 boot 记录。现状描述基于 `main` 的 `c25990053e` 核对。本文是 #20215 中写租约续期一项。它修订 [pull-released Sessions](2026-11-27-managed-harness-pull-released-sessions.zh-CN.md) 的存活规则，[journal 租约恢复](2026-10-18-managed-journal-lease-recovery.zh-CN.md) 的 journal fencing 保持不变。
+状态：提案，2026-12-13。实施中：存活判断辅助方法、它的表和各读方先行合入（#20392）。随后控制面在协商了 `boot-lease/1` 的 poll 上续期 boot 记录，获取写租约时记录 epoch，并下发 `bootLease` 和 boot 失效拒绝码；目前还没有 Harness 协商这项特性。现状描述基于 `main` 的 `c25990053e` 核对。本文是 #20215 中写租约续期一项。它修订 [pull-released Sessions](2026-11-27-managed-harness-pull-released-sessions.zh-CN.md) 的存活规则，[journal 租约恢复](2026-10-18-managed-journal-lease-recovery.zh-CN.md) 的 journal fencing 保持不变。
 
 2026-12-13 根据 #20274 的审阅修订。初版声称现有 Store 客户端会在 boot 过期时重新获取租约；实际上它只在自己的租约按本地时钟到期后才会这样做。现在 boot 过期有独立的拒绝码，客户端收到后让本地 grant 立即过期并重新获取；当 poll 应答显示新的 boot epoch 时，Harness 会立即续期它持有的 writer（§4.5）。客户端按实际获得的租约推导续期阈值（§4.4）。`lease_epoch` 的递增按 MySQL 从左到右求值 `SET` 的规则排序（§4.2）。§1 和 §7 正确列出了读方，包括已归档的 Kubernetes 模块；§6 补上了 boot 条件对后台扫描的开销。修订本身的审阅（#20283）又补充了几点：客户端在把拒绝转成错误的地方让 grant 过期，于是每处租约判断都自动跟上；epoch 触发的续期会清掉停滞规则设置的锁存标志；获得的租约变化时重新设定 activation 定时器；没有独立拒绝码时，boot 过期可能让重新获取晚整整一个已获得的租约，而不是 240 秒。
 

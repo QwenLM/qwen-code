@@ -486,6 +486,21 @@ export async function measureWorkingTree({
   paths,
   isTracked = isTrackedTestFile,
 }) {
+  // A merge / cherry-pick commit carries incoming history, not authored
+  // growth; judging it against HEAD would block every merge that brings an
+  // upstream edit to a large file. CI judges the PR diff instead.
+  if (staged) {
+    for (const marker of ['MERGE_HEAD', 'CHERRY_PICK_HEAD']) {
+      const incoming = await runGit(
+        'rev-parse',
+        '-q',
+        '--verify',
+        marker,
+      ).catch(() => '');
+      if (incoming.trim())
+        return { base: 'HEAD', candidate: 'HEAD', records: [] };
+    }
+  }
   // git reports repo-root-relative paths but interprets bare pathspecs and
   // `readLines` against the invocation cwd; anchor both to the toplevel so a
   // run from a subdirectory measures the same change as one from the root.

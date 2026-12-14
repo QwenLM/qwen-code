@@ -2013,9 +2013,10 @@ jobs:
           PR_NUMBER: '${{ github.event.pull_request.number }}'
         run: 'node .github/scripts/check-test-file-size.mjs'
 
-      # Diff-scoped production guard, PRs only; repo-wide drift belongs to the
-      # hygiene lane. Same depth-1 ordering as the test guard. Java-only changes
-      # keep the full lint payload but skip TypeScript tests.
+      # Diff-scoped production guard. PR events only: PR_NUMBER is the sole
+      # source of the large-file-approved bypass, so push/merge_group would
+      # redden main with no way to clear it. Same depth-1 ordering as the test
+      # guard. Java-only changes keep the full lint payload but skip TS tests.
       - name: 'Check TypeScript file sizes'
         id: 'ts_file_size'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}"
@@ -2026,7 +2027,7 @@ jobs:
           BASE_SHA: '${{ github.event.pull_request.base.sha }}'
           HEAD_SHA: '${{ github.event.pull_request.head.sha }}'
           PR_NUMBER: '${{ github.event.pull_request.number }}'
-        run: 'node scripts/ts-file-size-ratchet.mjs --diff'
+        run: 'node scripts/ts-file-size-ratchet.mjs'
 
       # Stays below the steps above that refetch shallow history: a
       # depth-1 fetch of the base ref grafts the commit LINT_BASE_SHA names and
