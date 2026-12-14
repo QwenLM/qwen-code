@@ -869,7 +869,8 @@ class ManagedSessionGuardConvoyIT {
      */
     @Test
     void ordinaryAuthorizationLocksTheSessionRootBeforeTheHead() throws Exception {
-        assertNoDeadlockAgainstOrdinaryWriter("SELECT " + ManagedSchemaProjection.SESSION_HEAD.columns()
+        assertNoDeadlockAgainstOrdinaryWriter("SELECT " + ManagedSchemaProjection.SESSION_HEAD.columns() + ", "
+                        + HeadLiveness.bootLeaseColumn("ma_session_head")
                         + " FROM ma_session_head WHERE tenant_id = ? AND harness_session_id = ? FOR UPDATE",
                 (store, grant) -> {
                     store.authorizeOrdinary(TENANT, "victim", TOKEN,
