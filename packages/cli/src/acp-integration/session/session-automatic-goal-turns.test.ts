@@ -1,0 +1,435 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  setupSessionTests,
+  createEmptyStream,
+  createStreamWithChunks,
+  mockBackgroundTaskRegistry,
+  mockChat,
+  mockChatRecordingService,
+  mockClient,
+  mockConfig,
+  mockGoalRuntime,
+  mockSettings,
+  mockToolRegistry,
+  boundGoalHost,
+  session,
+  setTestSession,
+} from './__tests__/session-test-fixture.js';
+import { describe, it, expect, vi } from 'vitest';
+
+import { Session } from './Session.js';
+
+import * as core from '@qwen-code/qwen-code-core';
+import { createGoalRuntime } from '@qwen-code/qwen-code-core/goals/goal-runtime.js';
+
+const CONTINUE = 'Continue working on the active Goal.';
+
+type ChatRequest = { config: { abortSignal: AbortSignal } };
+
+/** A model stream that stays open until its request is aborted. */
+async function openStream(_model: unknown, request: ChatRequest) {
+  return (async function* () {
+    const { abortSignal } = request.config;
+    if (!abortSignal.aborted) {
+      await new Promise<void>((resolve) =>
+        abortSignal.addEventListener('abort', () => resolve(), { once: true }),
+      );
+    }
+    yield* createEmptyStream();
+  })();
+}
+
+/** A model stream that ends once `gate` settles. */
+function gatedStream(gate: Promise<void>) {
+  return (async function* () {
+    await gate;
+    yield* createEmptyStream();
+  })();
+}
+
+function gate() {
+  let open!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { promise, open };
+}
+
+const chatSends = () => vi.mocked(mockChat.sendMessageStream).mock.calls;
+const sent = (index: number) => JSON.stringify(chatSends()[index]?.[1]);
+const sentPermit = (index: number) => chatSends()[index]?.[3];
+
+async function settle() {
+  for (let i = 0; i < 3; i++) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+}
+
+function notify(modelText = 'background result') {
+  const callback = mockBackgroundTaskRegistry.setNotificationCallback.mock.calls
+    .at(-1)
+    ?.at(0) as (
+    displayText: string,
+    modelText: string,
+    meta: { agentId: string; status: string },
+  ) => void;
+  callback('Background task completed.', modelText, {
+    agentId: 'agent-1',
+    status: 'completed',
+  });
+}
+
+/**
+ * Binds a new session to a real Goal runtime and creates a Goal, then waits
+ * for its first continuation. `started` collects every continuation permit.
+ */
+async function startGoal() {
+  const runtime = createGoalRuntime({
+    journal: {
+      getTranscriptCursor: () => ({ recordId: 'cursor-1' }),
+      recordGoalState: async () => undefined,
+    },
+  });
+  const started: core.GoalTurnPermit[] = [];
+  const delivered = vi.spyOn(runtime, 'markTurnDelivered');
+  mockConfig.getGoalRuntime = vi.fn(() => runtime);
+  mockConfig.getGoalRuntimeReady = vi.fn(async () => runtime);
+  mockConfig.bindGoalTurnHost = vi.fn((host: core.GoalTurnHost) =>
+    runtime.bindHost({
+      ...host,
+      startGoalTurn: (input) => {
+        started.push(input.permit);
+        return host.startGoalTurn(input);
+      },
+    }),
+  );
+  // Every send reaches the model.
+  Object.assign(mockChat, {
+    getUserContentPushCount: vi.fn(() => chatSends().length),
+  });
+  setTestSession(
+    new Session('test-session-id', mockConfig, mockClient, mockSettings),
+  );
+  await runtime.dispatch({ action: 'create', objective: 'ship' });
+  await vi.waitFor(() => {
+    expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
+  });
+  return { runtime, started, delivered };
+}
+
+/** A Goal the static runtime mock reports as active. */
+function activeGoal(
+  activity: core.GoalSnapshotV2['activity'] = 'running',
+): core.GoalSnapshotV2 {
+  return {
+    v: 2,
+    activity,
+    goal: {
+      goalId: 'goal-1',
+      revision: 1,
+      objective: 'check weather',
+      status: 'active',
+      evidenceCursor: { recordId: 'cursor-1' },
+      turnCount: 0,
+      activeTimeMs: 0,
+      tokensUsed: 0,
+      createdAt: 1234,
+      updatedAt: 1234,
+    },
+  };
+}
+
+describe('Session automatic turns under a Goal', () => {
+  setupSessionTests();
+
+  it("runs a background result as the Goal's next turn without delivering it", async () => {
+    const first = gate();
+    mockChat.sendMessageStream = vi
+      .fn()
+      .mockResolvedValueOnce(gatedStream(first.promise))
+      .mockResolvedValueOnce(createEmptyStream())
+      .mockImplementation(openStream);
+    const { runtime, started, delivered } = await startGoal();
+
+    notify();
+    await settle();
+    expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
+    first.open();
+
+    await vi.waitFor(() => {
+      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(3);
+    });
+    // The result took the second turn in place of its continuation.
+    expect(sent(1)).toContain('background result');
+    expect(sent(1)).not.toContain(CONTINUE);
+    expect(sentPermit(1)).toEqual(started[1]);
+    expect(sent(2)).toContain(CONTINUE);
+    expect(sentPermit(2)).toEqual(started[2]);
+    expect(delivered).toHaveBeenCalledWith(`goal-runtime:${started[0].turnId}`);
+    expect(delivered).not.toHaveBeenCalledWith(
+      `goal-runtime:${started[1].turnId}`,
+    );
+    expect(runtime.getSnapshot().goal?.status).toBe('active');
+  });
+
+  it("stamps a background result's tool calls with the Goal turn it took", async () => {
+    mockConfig.getApprovalMode = vi
+      .fn()
+      .mockReturnValue(core.ApprovalMode.YOLO);
+    mockToolRegistry.getTool.mockImplementation((name: string) => ({
+      name,
+      displayName: name,
+      kind: core.Kind.Read,
+      schema: { name, description: name, parameters: {} },
+      validateToolParams: vi.fn().mockReturnValue(null),
+      getDefaultPermission: vi.fn().mockResolvedValue('allow'),
+      getDescription: vi.fn().mockReturnValue(name),
+      toolLocations: vi.fn().mockReturnValue([]),
+      execute: vi
+        .fn()
+        .mockResolvedValue({ llmContent: 'ok', returnDisplay: 'ok' }),
+    }));
+    const first = gate();
+    mockChat.sendMessageStream = vi
+      .fn()
+      .mockResolvedValueOnce(gatedStream(first.promise))
+      .mockResolvedValueOnce(
+        createStreamWithChunks([
+          {
+            type: core.StreamEventType.CHUNK,
+            value: {
+              functionCalls: [
+                { id: 'call-result', name: 'read_file', args: {} },
+              ],
+            },
+          },
+        ]),
+      )
+      .mockResolvedValueOnce(createEmptyStream())
+      .mockImplementation(openStream);
+    const { started } = await startGoal();
+    notify();
+    first.open();
+
+    await vi.waitFor(() => {
+      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(4);
+    });
+    const record = mockChatRecordingService.recordToolResult.mock.calls.find(
+      (call: unknown[]) =>
+        (call[1] as { callId?: string } | undefined)?.callId === 'call-result',
+    );
+    expect(record?.[2]).toEqual({ goalContext: started[1] });
+    // The round after the tool call still runs under the taken turn.
+    expect(sent(2)).not.toContain(CONTINUE);
+    expect(sentPermit(2)).toEqual(started[1]);
+    expect(sentPermit(3)).toEqual(started[2]);
+  });
+
+  it('releases the Goal turn a background result took when the client refuses that turn', async () => {
+    const extMethod = vi.mocked(mockClient.extMethod);
+    const answer = extMethod.getMockImplementation()!;
+    extMethod.mockImplementation(async (method, params) =>
+      method === '_qwencode/start_turn'
+        ? { accepted: false }
+        : answer(method, params),
+    );
+    const first = gate();
+    mockChat.sendMessageStream = vi
+      .fn()
+      .mockResolvedValueOnce(gatedStream(first.promise))
+      .mockImplementation(openStream);
+    const { runtime, started } = await startGoal();
+    notify();
+    first.open();
+
+    // The released turn is minted again and runs as a continuation, while
+    // the deferred result waits for its retry.
+    await vi.waitFor(() => {
+      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
+    });
+    expect(sent(1)).toContain(CONTINUE);
+    expect(sentPermit(1)).toEqual(started[2]);
+    await settle();
+    expect(started).toHaveLength(3);
+    expect(runtime.getSnapshot().goal?.status).toBe('active');
+  });
+
+  it("runs a cron fire as the Goal's next turn", async () => {
+    let fireCron!: (job: { prompt: string; cronExpr: string }) => void;
+    const scheduler = {
+      hasPendingWork: true,
+      enableDurable: vi.fn().mockResolvedValue(undefined),
+      start: vi.fn((callback: typeof fireCron) => {
+        fireCron = callback;
+      }),
+      stop: vi.fn(),
+      list: vi.fn().mockReturnValue([]),
+      getExitSummary: vi.fn().mockReturnValue(undefined),
+    };
+    mockConfig.isCronEnabled = vi.fn().mockReturnValue(true);
+    mockConfig.getCronScheduler = vi.fn().mockReturnValue(scheduler);
+    const first = gate();
+    mockChat.sendMessageStream = vi
+      .fn()
+      .mockResolvedValueOnce(gatedStream(first.promise))
+      .mockResolvedValueOnce(createEmptyStream())
+      .mockImplementation(openStream);
+    const { started } = await startGoal();
+    session.startCronScheduler();
+    await vi.waitFor(() => expect(scheduler.start).toHaveBeenCalled());
+
+    fireCron({ prompt: 'cron work', cronExpr: '* * * * *' });
+    await settle();
+    expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
+    first.open();
+
+    await vi.waitFor(() => {
+      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(3);
+    });
+    expect(sent(1)).toContain('cron work');
+    expect(sent(1)).not.toContain(CONTINUE);
+    expect(sentPermit(1)).toEqual(started[1]);
+    expect(sentPermit(2)).toEqual(started[2]);
+  });
+
+  it('pauses the Goal when a background result running as its turn is cancelled', async () => {
+    const first = gate();
+    mockChat.sendMessageStream = vi
+      .fn()
+      .mockResolvedValueOnce(gatedStream(first.promise))
+      .mockImplementation(openStream);
+    const { runtime, started } = await startGoal();
+    notify();
+    first.open();
+    await vi.waitFor(() => {
+      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
+    });
+    expect(sent(1)).toContain('background result');
+    expect(sentPermit(1)).toEqual(started[1]);
+
+    await session.cancelPendingPrompt();
+    await vi.waitFor(() => {
+      expect(runtime.getSnapshot().goal?.status).toBe('paused');
+    });
+    expect(runtime.getSnapshot().goal?.lastReason).toBe(
+      core.GOAL_PAUSE_REASON_USER_INTERRUPT,
+    );
+    await settle();
+    expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
+  });
+
+  it("hands a background result's Goal turn to a new prompt without pausing", async () => {
+    const first = gate();
+    mockChat.sendMessageStream = vi
+      .fn()
+      .mockResolvedValueOnce(gatedStream(first.promise))
+      .mockImplementationOnce(openStream)
+      .mockResolvedValueOnce(createEmptyStream())
+      .mockImplementation(openStream);
+    const { runtime, started } = await startGoal();
+    notify();
+    first.open();
+    await vi.waitFor(() => {
+      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
+    });
+    expect(sent(1)).toContain('background result');
+    expect(sentPermit(1)).toEqual(started[1]);
+
+    await session.prompt({
+      sessionId: 'test-session-id',
+      prompt: [{ type: 'text', text: 'user input' }],
+    });
+
+    expect(sent(2)).toContain('user input');
+    expect(sentPermit(2)).toBeDefined();
+    expect(started).not.toContainEqual(sentPermit(2));
+    expect(runtime.getSnapshot().goal?.status).toBe('active');
+  });
+
+  it('keeps a background result waiting while an active Goal has no turn queued, until the Goal stops', async () => {
+    mockGoalRuntime.getSnapshot.mockReturnValue(activeGoal('idle'));
+    const onGoalState = mockGoalRuntime.subscribe.mock.calls.at(-1)?.at(0) as (
+      snapshot: core.GoalSnapshotV2,
+    ) => void;
+    mockChat.sendMessageStream = vi.fn().mockResolvedValue(createEmptyStream());
+
+    notify();
+    await settle();
+    expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
+
+    const paused = activeGoal('idle');
+    paused.goal!.status = 'paused';
+    mockGoalRuntime.getSnapshot.mockReturnValue(paused);
+    onGoalState(paused);
+
+    await vi.waitFor(() => {
+      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
+    });
+    expect(sent(0)).toContain('background result');
+    expect(sentPermit(0)).toBeUndefined();
+  });
+
+  describe('a background result started before the Goal', () => {
+    const permit: core.GoalTurnPermit = {
+      goalId: 'goal-1',
+      revision: 1,
+      turnId: 'turn-after-notification',
+    };
+
+    /** Runs a result, then queues a Goal turn behind it. */
+    async function queueGoalTurnBehindNotification(result: Promise<void>) {
+      mockChat.sendMessageStream = vi
+        .fn()
+        .mockResolvedValueOnce(gatedStream(result))
+        .mockResolvedValueOnce(createEmptyStream());
+      notify();
+      await vi.waitFor(() => {
+        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
+      });
+      mockGoalRuntime.getSnapshot.mockReturnValue(activeGoal());
+      mockGoalRuntime.permitForTurn.mockReturnValue(permit);
+      await boundGoalHost!.startGoalTurn({
+        permit,
+        continuationContext: 'check weather',
+      });
+      await settle();
+      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
+    }
+
+    it('drains a queued Goal turn after the result settles', async () => {
+      const result = gate();
+      await queueGoalTurnBehindNotification(result.promise);
+
+      result.open();
+      await vi.waitFor(() => {
+        expect(mockGoalRuntime.finishTurn).toHaveBeenCalledWith(permit);
+      });
+      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
+      expect(sent(1)).toContain(CONTINUE);
+      expect(sentPermit(1)).toEqual(permit);
+    });
+
+    it('pauses a Goal turn queued behind a cancelled result', async () => {
+      const result = gate();
+      await queueGoalTurnBehindNotification(result.promise);
+
+      await session.cancelPendingPrompt();
+      result.open();
+      await settle();
+
+      expect(mockGoalRuntime.dispatch).toHaveBeenCalledWith({
+        action: 'pause',
+        expectedGoalId: permit.goalId,
+        expectedRevision: permit.revision,
+        reason: core.GOAL_PAUSE_REASON_USER_INTERRUPT,
+      });
+      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
+      expect(mockGoalRuntime.finishTurn).not.toHaveBeenCalled();
+    });
+  });
+});
