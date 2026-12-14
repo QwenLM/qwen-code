@@ -217,20 +217,18 @@ import {
   applyAutoModeDecision,
   decorateAutoModeFallbackConfirmation,
   evaluateAutoMode,
-  getAutoModeActionFingerprint,
   getAutoModePermissionDeniedReason,
-  prepareAutoModeFallback,
+  prepareAutoModeEvaluation,
+  recordAutoModeAllow,
   confirmAutomaticReviewOnAllow,
   shouldRequireAutoModeReviewForAllow,
   shouldFirePermissionDeniedForAutoMode,
   shouldRunAutoModeForCall,
 } from '../permissions/autoMode.js';
-import { MAX_TRANSCRIPT_MESSAGES } from '../permissions/classifier-transcript.js';
 import {
   formatDenialStateLog,
   isApproveOutcome,
   isDenialFallbackReason,
-  recordAllow,
   recordFallbackApprove,
 } from '../permissions/denialTracking.js';
 import {
@@ -4203,6 +4201,7 @@ export class CoreToolScheduler {
             defaultPermission,
             finalPermission,
             pmForcedAsk,
+            pmExplicitAllow,
             pmCtx,
             denyMessage,
             requiresUserInteraction,
@@ -4221,13 +4220,20 @@ export class CoreToolScheduler {
             canonicalName === ToolNames.ENTER_PLAN_MODE;
 
           const forceAutoReviewForAllow =
+            finalPermission === 'allow' &&
             approvalMode === ApprovalMode.AUTO &&
-            shouldRequireAutoModeReviewForAllow(
+            (await shouldRequireAutoModeReviewForAllow(
               invocation,
               pmCtx,
               canonicalName,
               this.config,
-            );
+              pmExplicitAllow,
+            ));
+          if (
+            this.cancelPreExecutionIfAborted(reqInfo.callId, signal, toolSpan)
+          ) {
+            continue;
+          }
           const confirmationPermission = getEffectivePermissionForConfirmation(
             finalPermission,
             forceAutoReviewForAllow,
@@ -4415,17 +4421,7 @@ export class CoreToolScheduler {
             // manual approval — confusing UX given the previous allow-rule
             // call just worked silently.
             if (approvalMode === ApprovalMode.AUTO) {
-              const actionFingerprint = getAutoModeActionFingerprint(
-                canonicalName,
-                toolParams,
-                this.config.getCwd(),
-              );
-              this.config.setAutoModeDenialState(
-                recordAllow(
-                  this.config.getAutoModeDenialState(),
-                  actionFingerprint,
-                ),
-              );
+              recordAutoModeAllow(this.config, canonicalName, toolParams);
             }
             this.setToolCallOutcome(
               reqInfo.callId,
@@ -4453,33 +4449,25 @@ export class CoreToolScheduler {
             !preToolUseAsk &&
             shouldRunAutoModeForCall(approvalMode, canonicalName)
           ) {
-            const actionFingerprint = getAutoModeActionFingerprint(
+            const {
+              actionFingerprint,
+              denialState,
+              fallback,
+              ...classifierCtx
+            } = prepareAutoModeEvaluation(
+              this.config,
               canonicalName,
               toolParams,
-              this.config.getCwd(),
             );
-            const { denialState, fallback } = prepareAutoModeFallback(
-              this.config,
-              actionFingerprint,
-            );
-            // `buildClassifierContents` retains only the most recent
-            // MAX_TRANSCRIPT_MESSAGES messages; ask the chat client for
-            // exactly that tail rather than triggering a
-            // `structuredClone` of the whole session on every non-
-            // fast-path AUTO call.
-            const llmClient = this.config.getLlmClient?.();
-            const messages =
-              llmClient?.getHistoryTail(MAX_TRANSCRIPT_MESSAGES, false) ?? [];
-            const trustedUserAnswers =
-              llmClient?.getTrustedUserAnswers?.() ?? [];
             const decision = await this.withToolApiTiming(reqInfo, () =>
               runInRequestGoalContext(reqInfo, () =>
                 evaluateAutoMode({
                   ctx: pmCtx,
                   pmForcedAsk,
+                  forceReview:
+                    invocation.requiresAutoReviewOnAllow?.() === true,
                   toolParams,
-                  messages,
-                  trustedUserAnswers,
+                  ...classifierCtx,
                   config: this.config,
                   signal,
                   skipClassifierReason: fallback.fallback
@@ -9334,8 +9322,13 @@ export class CoreToolScheduler {
         ) {
           continue;
         }
-        const { finalPermission, pmForcedAsk, pmCtx, requiresUserInteraction } =
-          flowResult;
+        const {
+          finalPermission,
+          pmForcedAsk,
+          pmExplicitAllow,
+          pmCtx,
+          requiresUserInteraction,
+        } = flowResult;
 
         if (requiresUserInteraction) {
           continue;
@@ -9344,31 +9337,33 @@ export class CoreToolScheduler {
         // Preserve this contract for future invocation implementations.
         // Named-workspace confirmations are excluded by hideAlwaysAllow above.
         const forceAutoReviewForAllow =
+          finalPermission === 'allow' &&
           this.config.getApprovalMode() === ApprovalMode.AUTO &&
-          shouldRequireAutoModeReviewForAllow(
+          (await shouldRequireAutoModeReviewForAllow(
             pendingTool.invocation,
             pmCtx,
             pendingTool.request.name,
             this.config,
-          );
+            pmExplicitAllow,
+          ));
+        if (!isActive()) return;
+        if (!this.toolCalls.includes(pendingTool)) continue;
+        if (
+          this.cancelPreExecutionIfAborted(pendingTool.request.callId, signal)
+        ) {
+          continue;
+        }
 
         if (finalPermission === 'allow' && forceAutoReviewForAllow) {
           debugLogger.info(
             `Auto mode: pending L4 allow requires AUTO review for ${pendingTool.request.name}`,
           );
-          const actionFingerprint = getAutoModeActionFingerprint(
-            pendingTool.request.name,
-            toolParams,
-            this.config.getCwd(),
-          );
-          const { denialState, fallback } = prepareAutoModeFallback(
-            this.config,
-            actionFingerprint,
-          );
-          const llmClient = this.config.getLlmClient?.();
-          const messages =
-            llmClient?.getHistoryTail(MAX_TRANSCRIPT_MESSAGES, false) ?? [];
-          const trustedUserAnswers = llmClient?.getTrustedUserAnswers?.() ?? [];
+          const { actionFingerprint, denialState, fallback, ...classifierCtx } =
+            prepareAutoModeEvaluation(
+              this.config,
+              pendingTool.request.name,
+              toolParams,
+            );
           const decision = await this.withToolApiTiming(
             pendingTool.request,
             () =>
@@ -9376,9 +9371,11 @@ export class CoreToolScheduler {
                 evaluateAutoMode({
                   ctx: pmCtx,
                   pmForcedAsk,
+                  forceReview:
+                    pendingTool.invocation.requiresAutoReviewOnAllow?.() ===
+                    true,
                   toolParams,
-                  messages,
-                  trustedUserAnswers,
+                  ...classifierCtx,
                   config: this.config,
                   signal,
                   skipClassifierReason: fallback.fallback
