@@ -228,9 +228,10 @@ describe('runQwenServe retention close wiring', () => {
         runtimeStartupTimeoutMs: 0,
       },
     );
-    await expect(handle.close()).rejects.toSatisfy(
-      workspaceShutdown.isWorktreeRetentionFlushError,
-    );
+    // Identity, not the production predicate: exactly one drain rejects here
+    // and the rethrow is as-is, so an independent oracle keeps the precondition
+    // from moving in lockstep with the code it polices.
+    await expect(handle.close()).rejects.toBe(error);
     expect(drainRuns).toBe(1);
     expect(sigterm).toBeDefined();
     return {
@@ -273,11 +274,14 @@ describe('runQwenServe retention close wiring', () => {
   }, 60_000);
 
   it('escalates when the teardown error arrives wrapped (R13-4)', async () => {
-    // The escalation must recurse through an AggregateError wrapper the way
-    // isWorktreeRetentionFlushError does, so a later wrapping change cannot
-    // silently disable it.
+    // A wrapped teardown error must still escalate. Subclass off index 0 also
+    // reds a subclass-only `errors[0]` traversal: the flush gate still passes,
+    // so the abort stays retryable and no force exit happens. A mutant that
+    // degrades the shared traversal fails the flush gate too and force-exits
+    // via finish(), so depth/index coverage there is the predicate unit test.
     const { exitSpy, sigterm, forcedExitLogged } = await startWithDrainError(
       new AggregateError([
+        new Error('bridge shutdown failed'),
         new workspaceShutdown.WorktreeRetentionUncertainTeardownError([
           new Error('child refuses to exit'),
         ]),

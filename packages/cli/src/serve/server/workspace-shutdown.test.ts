@@ -14,8 +14,10 @@ import type {
 import {
   hasPendingForgetClaimsForApp,
   isWorktreeRetentionFlushError,
+  isWorktreeRetentionUncertainTeardownError,
   shutdownWorkspaceBridgesAndDrainRetention,
   WorktreeRetentionFlushError,
+  WorktreeRetentionUncertainTeardownError,
 } from './workspace-shutdown.js';
 
 function makeBridge(shutdownImpl?: () => Promise<void>): AcpSessionBridge {
@@ -132,5 +134,45 @@ describe('workspace shutdown retention drain helper', () => {
       logError: vi.fn(),
     });
     expect(returned).toBe(ordinaryError);
+  });
+
+  it('classifies the uncertain-teardown subclass at any aggregate depth (R1-3)', () => {
+    const teardown = new WorktreeRetentionUncertainTeardownError([
+      new Error('child refuses to exit'),
+    ]);
+    const flushOnly = new WorktreeRetentionFlushError([
+      new Error('claim capture refused'),
+    ]);
+
+    expect(isWorktreeRetentionUncertainTeardownError(teardown)).toBe(true);
+    // Off index 0, so an errors[0]-only implementation cannot pass.
+    expect(
+      isWorktreeRetentionUncertainTeardownError(
+        new AggregateError([new Error('bridge shutdown failed'), teardown]),
+      ),
+    ).toBe(true);
+    // Two levels deep, so a single-level implementation cannot pass.
+    expect(
+      isWorktreeRetentionUncertainTeardownError(
+        new AggregateError([new AggregateError([teardown])]),
+      ),
+    ).toBe(true);
+    // Negative cases: a plain flush error is not the teardown subclass, and an
+    // unrelated aggregate matches neither predicate.
+    expect(isWorktreeRetentionUncertainTeardownError(flushOnly)).toBe(false);
+    expect(
+      isWorktreeRetentionUncertainTeardownError(
+        new AggregateError([new Error('ordinary')]),
+      ),
+    ).toBe(false);
+    expect(isWorktreeRetentionUncertainTeardownError(undefined)).toBe(false);
+    // The invariant the escalation relies on: uncertain ⇒ flush.
+    expect(isWorktreeRetentionFlushError(teardown)).toBe(true);
+    expect(
+      isWorktreeRetentionFlushError(
+        new AggregateError([new Error('bridge shutdown failed'), teardown]),
+      ),
+    ).toBe(true);
+    expect(isWorktreeRetentionFlushError(flushOnly)).toBe(true);
   });
 });

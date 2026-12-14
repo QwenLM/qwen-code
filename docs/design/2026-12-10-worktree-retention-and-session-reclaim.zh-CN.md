@@ -508,6 +508,17 @@ claim 载荷模式与配置的保留层级保持不变；claim 文件名现在�
 - **门禁：** 全仓 build 与 typecheck exit 0；精确 26 文件矩阵 **669 通过 / 0 失败 / 0 跳过**；真实隔离 `qwen serve` rig 确定化集 **4/4 链 exit 0**；棘轮 **4329 生产文件 / 35 pin**；`check:serve-boundary` **PASS**；diff-scoped `check-test-file-size` **red = []**；三个改动文件 ESLint 0 error / 0 warning；Prettier 净。
 - **同类第二处 rig 竞态，公开并消除。** 默认链的 post-forget 会话被归档，使其在 shutdown flush 写入 claim 之前的窗口内可被淘汰；该窗口内的一次 sweep tick 合法删除了 checkout（`retention candidates … count=1` → `worktree cleanup snapshotted checkout action=delete`），rig 下一次 `git -C <cwd>` 以 `spawnSync git ENOENT` 失败。与 §5.11 的 reregister 竞态同根因：`selectWorktreeEvictionOrder` 对 archived 候选一律淘汰、与 `maxRetained` 无关。该场景现保持会话 active（发 prompt、不归档）；确定化后重跑 **4/4 exit 0**。未因此改动产品代码——淘汰策略文件本轮未被触及。
 
+### 5.20 跟进 PR #20406 — 两个保留谓词共用同一次遍历（一致性加固，非缺陷修复）
+
+§5.19 的加固是在 `#19873` 已合入之后才推送的，因此从当前 `main` 单独交付。triage 独立走通了链路，确认上文记录的判断：唯一生产者把该子类直接放进 drain 错误列表，drain helper 原样抛出该元素，而信号处理器就挂在这个 rejection 上。当前 head 没有任何路径会包装该错误，故本 diff 在今天不改变任何可观测行为。因此本 PR 的定性是一致性加固，而非对已观测失败的修复；没有可关联的复现，也不声称有。
+
+- **共用遍历（R1-1）：** 两个谓词改为调用同一个 `containsError(error, matches)` helper，不再各自持有一份同形递归。升级所依赖的不变式——`uncertain ⇒ flush`，因为信号路径先过 flush 谓词那道门——从此由结构保证，而非靠注释。求值顺序不变：先 `matches`，再 `AggregateError.errors.some(…)`。
+- **独立判据（R1-2）：** retention-close helper 改为断言 `rejects.toBe(error)`，不再用 `rejects.toSatisfy(isWorktreeRetentionFlushError)`，前置条件不再与它所监督的谓词同步漂移。该处恰有一次 drain 拒绝，且重抛是原样的。
+- **遍历夹具（R1-3）：** 新增谓词单测，覆盖子类直接抛出、不在 index 0、以及两层 aggregate 深度，并配负例（普通 flush 错误、无关 aggregate、`undefined`）与 `uncertain ⇒ flush` 不变式。`R13-4` 现包装两个元素，子类不在 index 0。
+- **变异见证，以及哪条夹具杀哪个变异。** 五个变异全部 **KILLED**，字节级还原经 SHA-256 校验，但判别夹具取决于变异面。`N4`/`N5` **只**退化子类谓词——即 R1-1 描述的漂移——flush 门仍通过、中止仍可重试：`N4`（只看 `errors[0]`）打红 **R13-4 与新增单测**，`N5`（只递归一层）仅打红单测，因为两元素夹具一层即可命中。`N1`/`N2`/`N3` 退化的是**共享遍历**，flush 门也随之失败，错误走 `finish()`，它保持 `shuttingDown` 为 true，下次信号无论如何都强制退出：此时 R13-4 照绿，判别者是**新增单测**（`N3` 额外打红 flush 重抛断言）。上一轮曾把 `N1`/`N2` 归给 R13-4，那是错的，此处更正而非悄悄略过。
+- **本树门禁：** 全仓 build 与 typecheck exit 0；三个受影响套件 **600 通过 / 0 失败**；真实隔离 `qwen serve` rig **4/4 链 exit 0**（默认持久生命周期、`--retry-signal`、`--reregister`、`--residue`）；棘轮 **4350 生产文件 / 35 pin**；`check:serve-boundary` **PASS**；diff-scoped `check-test-file-size` **red = []**；三个改动文件 ESLint 0 error；Prettier 净。
+- **真实源码 A/B，零 mock。** 探针分别 import 两臂真实的 `workspace-shutdown.ts`，并用各臂自己的类构造错误（跨臂共用同一个类会让所有 `instanceof` 恒 false——初稿正是如此，作为夹具缺陷记录在案）。在当前唯一生产者会抛出的直接子类形态上，main 的裸调用点判定与本分支谓词都触发；在「子类不在 index 0 的包装」与「两层包装」上，main 不触发而本分支触发；在真实 flush 失败上两者都不触发，可修复的重试得以保留。
+
 ## 6. 合入后的回归加固
 
 已合入 `#19834` 的跟进修复补齐新增的修剪、恢复和锚点生命周期边界，不

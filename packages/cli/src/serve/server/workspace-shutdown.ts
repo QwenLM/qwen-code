@@ -18,11 +18,25 @@ export class WorktreeRetentionFlushError extends AggregateError {
   }
 }
 
-export function isWorktreeRetentionFlushError(error: unknown): boolean {
+// One traversal for both predicates: the escalation gates on the flush
+// predicate first, so `uncertain ⇒ flush` must stay an invariant. Two copied
+// traversals could drift (a new wrapper form taught to only one) and silently
+// disable escalation while the flush gate still passes.
+function containsError(
+  error: unknown,
+  matches: (candidate: unknown) => boolean,
+): boolean {
   return (
-    error instanceof WorktreeRetentionFlushError ||
+    matches(error) ||
     (error instanceof AggregateError &&
-      error.errors.some(isWorktreeRetentionFlushError))
+      error.errors.some((candidate) => containsError(candidate, matches)))
+  );
+}
+
+export function isWorktreeRetentionFlushError(error: unknown): boolean {
+  return containsError(
+    error,
+    (candidate) => candidate instanceof WorktreeRetentionFlushError,
   );
 }
 
@@ -36,17 +50,15 @@ export function isWorktreeRetentionFlushError(error: unknown): boolean {
 export class WorktreeRetentionUncertainTeardownError extends WorktreeRetentionFlushError {}
 
 /**
- * Mirrors `isWorktreeRetentionFlushError`'s recursion: the escalation must keep
- * firing if a later change wraps the error in an AggregateError, otherwise a
- * wrapping change would silently disable it.
+ * Shares the flush predicate's traversal so the escalation keeps firing if a
+ * later change wraps the error in an AggregateError.
  */
 export function isWorktreeRetentionUncertainTeardownError(
   error: unknown,
 ): boolean {
-  return (
-    error instanceof WorktreeRetentionUncertainTeardownError ||
-    (error instanceof AggregateError &&
-      error.errors.some(isWorktreeRetentionUncertainTeardownError))
+  return containsError(
+    error,
+    (candidate) => candidate instanceof WorktreeRetentionUncertainTeardownError,
   );
 }
 
