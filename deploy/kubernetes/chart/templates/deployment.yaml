@@ -146,6 +146,8 @@ spec:
               value: {{ default "" .Values.eventTransport.capabilityProbeGroup | toString | trim | quote }}
             - name: QWEN_MANAGED_AGENT_EVENT_TRANSPORT_WAKE_BOOTSTRAP_LITE_TOPIC
               value: {{ default "" .Values.eventTransport.wakeBootstrapLiteTopic | toString | trim | quote }}
+            - name: QWEN_MANAGED_AGENT_EVENT_TRANSPORT_WAKE_BOOTSTRAP_SHARDS
+              value: {{ int .Values.eventTransport.wakeBootstrapShards | quote }}
             - name: QWEN_MANAGED_AGENT_EVENT_TRANSPORT_WAKE_BOOTSTRAP_GROUP
               value: {{ default "" .Values.eventTransport.wakeBootstrapGroup | toString | trim | quote }}
             - name: QWEN_MANAGED_AGENT_EVENT_TRANSPORT_OWNER_GROUP

@@ -322,6 +322,13 @@ type MockConnection = {
   gitStatus?: DaemonWorkspaceGitStatus;
   voiceTarget?: VoiceWorkspaceTarget;
   voiceStatusRevision?: VoiceStatusRevision;
+  backgroundTurn?: {
+    turnId: string;
+    taskId: string;
+    kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer';
+    startedAt: number;
+    label?: string;
+  };
   goalState?: GoalSnapshotV2;
   standaloneSession?: {
     creationRecovery?: {
@@ -2989,12 +2996,16 @@ vi.doMock('../components/StreamingStatus', async () => {
     StreamingStatus: ({
       startedAt,
       hasActivePrompt,
+      backgroundLabel,
+      backgroundKind,
       trailing,
       onCancel,
       cancelArmed,
     }: {
       startedAt?: number;
       hasActivePrompt?: boolean;
+      backgroundLabel?: string;
+      backgroundKind?: string;
       trailing?: import('react').ReactNode;
       onCancel?: () => void;
       cancelArmed?: boolean;
@@ -3005,6 +3016,8 @@ vi.doMock('../components/StreamingStatus', async () => {
           'data-testid': 'streaming-status',
           'data-started-at': startedAt,
           'data-has-active-prompt': String(hasActivePrompt === true),
+          'data-background-label': backgroundLabel,
+          'data-background-kind': backgroundKind,
           'data-has-cancel': String(typeof onCancel === 'function'),
           'data-cancel-armed': String(cancelArmed === true),
         },
@@ -4297,6 +4310,7 @@ beforeEach(() => {
   };
   mockConnection.gitBranch = undefined;
   mockConnection.gitStatus = undefined;
+  mockConnection.backgroundTurn = undefined;
   // A loaded session always carries a Goal snapshot; tests that exercise the
   // hydration window (goalState still unknown) set it back to undefined.
   mockConnection.goalState = { v: 2, activity: 'idle', goal: null };

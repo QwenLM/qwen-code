@@ -13,6 +13,7 @@
 // to English for zh-TW instead of carrying a second full Chinese catalog.
 
 import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
+import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
 
 type MessageValue =
   | string
@@ -3069,6 +3070,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'background.peer': '跨會話訊息',
   'background.details': '檢視詳情',
   'background.processing': (v) => `正在處理 ${v?.label ?? ''} 結果`,
+  'background.peerFrom': (v) => `來自另一個會話（${v?.who ?? ''}）`,
+  'background.peerController': (v) => `控制器（${v?.who ?? ''}）`,
+  'background.peerProcess': (v) => `進程（${v?.who ?? ''}）`,
   'background.source': '來源',
   'background.pending': '等待處理',
   'background.rounds.shell': (v) => `${v?.count ?? 0} 輪後臺 Shell 任務`,
@@ -4501,7 +4505,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'waitingGame.cleared': (v) => `消除 ${v?.count ?? 0} 列 · +${v?.score ?? 0}`,
   'waitingGame.mute': '關閉遊戲音效',
   'waitingGame.unmute': '開啟遊戲音效',
-  'stream.tokens': (v) => `${v?.count ?? 0} tokens`,
+  'stream.tokens': (v) => `${v?.count ?? 0} tok`,
   'theme.current': (v) => `當前：${v?.theme ?? ''}`,
   'theme.auto': '自動',
   'theme.dark': '暗色',
@@ -7129,4 +7133,5 @@ export const ZH_TW: Record<string, MessageValue> = {
   'trajectory.detail.lifecycle': '生命週期',
   'trajectory.detail.copySection': (v) => `複製${v?.section ?? ''}`,
   ...DAEMON_STATUS_MESSAGES_ZH_TW,
+  ...SESSION_STACK_MESSAGES_ZH_TW,
 };

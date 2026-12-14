@@ -111,6 +111,7 @@ public class RocketMqEventClientsTest {
         when(config.getOwnerGroup()).thenReturn("owner-group");
         when(config.getWakeBootstrapGroup()).thenReturn("wake-group");
         when(config.getWakeBootstrapLiteTopic()).thenReturn("qwen-wake-bootstrap");
+        when(config.getWakeBootstrapShards()).thenReturn(WakeBootstrapLanes.DEFAULT_SHARDS);
         settings = mock(ManagedAgentSettings.class);
         when(settings.getEventTransport()).thenReturn(config);
     }
@@ -433,7 +434,10 @@ public class RocketMqEventClientsTest {
         verify(probeOk).subscribeLite(RocketMqEventClients.CAPABILITY_PROBE_LITE);
         verify(probeOk).unsubscribeLite(RocketMqEventClients.CAPABILITY_PROBE_LITE);
         verify(producer).send(any(Message.class));
-        verify(wakeOk).subscribeLite("qwen-wake-bootstrap");
+        for (String shard : WakeBootstrapLanes.liteTopics("qwen-wake-bootstrap",
+                WakeBootstrapLanes.DEFAULT_SHARDS)) {
+            verify(wakeOk).subscribeLite(shard);
+        }
 
         // Subsequent calls while connected are a fast no-op.
         assertFalse(clients.reconnectIfNeeded());
@@ -453,7 +457,7 @@ public class RocketMqEventClientsTest {
         LitePushConsumer owner1 = mock(LitePushConsumer.class);
         LitePushConsumer wake1 = mock(LitePushConsumer.class);
         doThrow(new StatusRuntimeException(org.apache.rocketmq.shaded.io.grpc.Status.DEADLINE_EXCEEDED))
-                .when(wake1).subscribeLite("qwen-wake-bootstrap");
+                .when(wake1).subscribeLite("qwen-wake-bootstrap-3");
 
         LitePushConsumer probe2 = mock(LitePushConsumer.class);
         LitePushConsumer owner2 = mock(LitePushConsumer.class);
@@ -496,7 +500,10 @@ public class RocketMqEventClientsTest {
         clock.addAndGet(Duration.ofSeconds(1).toNanos());
         assertTrue(clients.reconnectIfNeeded());
         assertSame(producer2, pub.current());
-        verify(wake2).subscribeLite("qwen-wake-bootstrap");
+        for (String shard : WakeBootstrapLanes.liteTopics("qwen-wake-bootstrap",
+                WakeBootstrapLanes.DEFAULT_SHARDS)) {
+            verify(wake2).subscribeLite(shard);
+        }
 
         wake.close();
         owner.close();
@@ -761,7 +768,56 @@ public class RocketMqEventClientsTest {
         IllegalStateException missingTopic = assertThrows(IllegalStateException.class,
                 () -> new RocketMqEventClients(provider).producer(settings));
         assertTrue(missingTopic.getMessage().contains("topic"), missingTopic.getMessage());
+
+        when(config.getTopic()).thenReturn(TOPIC);
+        when(config.getWakeBootstrapLiteTopic()).thenReturn("   ");
+        IllegalStateException blankWakeTopic = assertThrows(IllegalStateException.class,
+                () -> new RocketMqEventClients(provider).producer(settings));
+        assertTrue(blankWakeTopic.getMessage().contains("wake-bootstrap-lite-topic"),
+                blankWakeTopic.getMessage());
+
+        when(config.getWakeBootstrapLiteTopic()).thenReturn("qwen-wake-bootstrap");
+        when(config.getWakeBootstrapShards()).thenReturn(0);
+        IllegalStateException zeroShards = assertThrows(IllegalStateException.class,
+                () -> new RocketMqEventClients(provider).producer(settings));
+        assertTrue(zeroShards.getMessage().contains("wake-bootstrap-shards"), zeroShards.getMessage());
+
+        when(config.getWakeBootstrapShards()).thenReturn(WakeBootstrapLanes.MAX_SHARDS + 1);
+        IllegalStateException tooManyShards = assertThrows(IllegalStateException.class,
+                () -> new RocketMqEventClients(provider).producer(settings));
+        assertTrue(tooManyShards.getMessage().contains("wake-bootstrap-shards"), tooManyShards.getMessage());
         verify(provider, never()).newProducerBuilder();
+    }
+
+    @Test
+    public void wakeConsumerSubscribesSingleOrShardedLanesAndClosesOnPartialFailure() throws Exception {
+        ManagedAgentSettings.EventTransport config = settings.getEventTransport();
+        when(config.getWakeBootstrapShards()).thenReturn(1);
+        LitePushConsumer singleWake = mock(LitePushConsumer.class);
+        LitePushConsumerBuilder singleBuilder = mock(LitePushConsumerBuilder.class, RETURNS_SELF);
+        when(singleBuilder.build()).thenReturn(singleWake);
+        when(provider.newLitePushConsumerBuilder()).thenReturn(singleBuilder);
+
+        EventSubscriptions singleSub = new RocketMqEventClients(provider)
+                .wake(settings, (body, id) -> {}, ManagedTracer.NOOP);
+        verify(singleWake).subscribeLite("qwen-wake-bootstrap");
+        singleSub.close();
+
+        when(config.getWakeBootstrapShards()).thenReturn(4);
+        LitePushConsumer failingWake = mock(LitePushConsumer.class);
+        doThrow(new LiteSubscriptionQuotaExceededException(42902, "req-sub", "quota exceeded"))
+                .when(failingWake).subscribeLite("qwen-wake-bootstrap-2");
+        LitePushConsumerBuilder failingBuilder = mock(LitePushConsumerBuilder.class, RETURNS_SELF);
+        when(failingBuilder.build()).thenReturn(failingWake);
+        when(provider.newLitePushConsumerBuilder()).thenReturn(failingBuilder);
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+                () -> new RocketMqEventClients(provider).wake(settings, (body, id) -> {}, ManagedTracer.NOOP));
+        assertTrue(failure.getMessage().contains("qwen-wake-bootstrap-2"), failure.getMessage());
+        assertTrue(failure.getMessage().contains("quota and flow control"), failure.getMessage());
+        verify(failingWake).subscribeLite("qwen-wake-bootstrap-0");
+        verify(failingWake).subscribeLite("qwen-wake-bootstrap-1");
+        verify(failingWake).close();
     }
 
     @Test

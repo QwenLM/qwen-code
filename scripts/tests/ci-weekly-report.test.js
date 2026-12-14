@@ -228,3 +228,50 @@ m['summarize']('pull_request', ['2026-12-09'], set(), make_get(['hit', 'miss', '
     );
   },
 );
+
+it.skipIf(process.platform === 'win32')(
+  'counts web-shell scoped PRs (shard 1 no-AK success, shard 2 skipped) in isolated workspace timings',
+  () => {
+    const output = execFileSync(
+      'python3',
+      [
+        '-I',
+        '-c',
+        `
+import runpy
+m = runpy.run_path('${script}')
+def get(path):
+    if 'workflows/' in path:
+        runs = [dict(id=10, conclusion='success', pull_requests=[{'base': {'ref': 'main'}}],
+                     created_at='2026-12-09T00:00:00Z')]
+        return dict(total_count=1, workflow_runs=runs)
+    if '/annotations?' in path:
+        return []
+    jobs = []
+    for name in m['REQUIRED'] | m['SHARDS'] | m['NO_AK'] | {m['BUILD']}:
+        job = dict(name=name, run_attempt=1, conclusion='success',
+                   started_at='2026-12-09T00:06:00Z', completed_at='2026-12-09T00:08:00Z',
+                   check_run_url='checks/1', steps=[])
+        if name == m['BUILD']:
+            job['steps'] = [dict(name='Build', conclusion='success'),
+                            dict(name='Check serve fast-path bundle closure', conclusion='success')]
+        if name in m['SHARDS']:
+            job['steps'] = [dict(name='Run tests and generate reports', conclusion='success')]
+        if name in m['NO_AK']:
+            shard2 = name.endswith('shard 2/2)')
+            job['steps'] = [dict(name='Run required no-AK integration gate',
+                                 conclusion='skipped' if shard2 else 'success')]
+        jobs.append(job)
+    return dict(total_count=len(jobs), jobs=jobs)
+m['summarize']('pull_request', ['2026-12-09'], set(), get)
+`,
+      ],
+      { cwd: root, encoding: 'utf8' },
+    );
+    expect(output).toContain('Incomplete or failed gate samples: 0.');
+    expect(output).not.toContain('Full PR required CI');
+    expect(output).toContain(
+      'Isolated workspace PR required CI (count / P50 min / P90 min, target 5–10 min): 1 / 8.00 / 8.00',
+    );
+  },
+);
