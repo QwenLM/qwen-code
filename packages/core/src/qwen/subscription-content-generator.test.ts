@@ -16,6 +16,7 @@ import { getErrorMessage } from '../utils/errors.js';
 import { parseAndFormatApiError } from '../utils/errorParsing.js';
 import { retryContext } from '../utils/retryContext.js';
 import { resolveModelConfig } from '../models/modelConfigResolver.js';
+import { observeRequestDispatch } from '../core/loggingContentGenerator/request-dispatch.js';
 import {
   QWEN_SUBSCRIPTION_BASE_URL,
   QWEN_SUBSCRIPTION_MODEL,
@@ -685,4 +686,41 @@ it('sends any selected model ID without a client allowlist', async () => {
   expect(JSON.parse(fetchMock.mock.calls[0][1]?.body as string).model).toBe(
     'future-served-model',
   );
+});
+
+it('marks each SDK retry attempt once within one observed request', async () => {
+  fetchMock
+    .mockResolvedValueOnce(
+      Response.json(
+        { error: { code: 'rate_limited' } },
+        { status: 429, headers: { 'retry-after-ms': '0' } },
+      ),
+    )
+    .mockResolvedValueOnce(completion());
+  const onDispatch = vi.fn();
+  await observeRequestDispatch(onDispatch, () =>
+    generator({ maxRetries: 1 }).generateContent(request, 'prompt'),
+  );
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(onDispatch).toHaveBeenCalledTimes(2);
+});
+
+it('marks one dispatch per SDK attempt even when a 401 refresh resends', async () => {
+  session.getAccessToken
+    .mockResolvedValueOnce('synthetic-old')
+    .mockResolvedValueOnce('synthetic-new');
+  fetchMock
+    .mockResolvedValueOnce(
+      Response.json(
+        { error: { code: 'PROXY_TOKEN_INVALID' } },
+        { status: 401 },
+      ),
+    )
+    .mockResolvedValueOnce(completion());
+  const onDispatch = vi.fn();
+  await observeRequestDispatch(onDispatch, () =>
+    generator().generateContent(request, 'prompt'),
+  );
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(onDispatch).toHaveBeenCalledTimes(1);
 });

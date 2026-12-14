@@ -27,6 +27,7 @@ import { sampleSpeed, type TrendSeries } from './usageTrend';
 import {
   formatCompact,
   formatOutputSpeedTooltip,
+  formatSpeed,
   inputTokens,
   outputSpeed,
   outputTokens,
@@ -305,11 +306,15 @@ function TokenUsageBody({
   const { generation } = totals;
   const speedReading = resolvePrimaryOutputSpeed(status, totals, currentModel);
   const speed = speedReading?.speed;
-  const speedTitle = formatOutputSpeedTooltip(
-    speedReading,
-    (rate) => rate.toFixed(1),
-    t,
-  );
+  const formatRate = speedReading?.isRecent
+    ? formatSpeed
+    : (rate: number) => rate.toFixed(1);
+  const speedTitle = formatOutputSpeedTooltip(speedReading, formatRate, t);
+  const firstTokenMs =
+    speedReading?.firstTokenMs ??
+    (generation.timedRequests > 0
+      ? generation.totalTtftMs / generation.timedRequests
+      : undefined);
   const sessionCacheUnknown =
     status.cacheHitUnknown === true ||
     (totals.hasUnknownCacheBucket &&
@@ -346,18 +351,16 @@ function TokenUsageBody({
       ? [
           {
             label: t('tokenUsage.outputSpeed'),
-            value: t('tokenUsage.tokensPerSecond', { rate: speed.toFixed(1) }),
+            value: t('tokenUsage.tokensPerSecond', { rate: formatRate(speed) }),
             ...(speedTitle ? { title: speedTitle } : {}),
           },
         ]
       : []),
-    ...(generation.timedRequests > 0
+    ...(firstTokenMs !== undefined
       ? [
           {
             label: t('tokenUsage.firstToken'),
-            value: formatDuration(
-              generation.totalTtftMs / generation.timedRequests,
-            ),
+            value: formatDuration(firstTokenMs),
           },
         ]
       : []),
@@ -386,7 +389,13 @@ function TokenUsageBody({
         </div>
         <dl className={styles.hero} data-testid="token-usage-hero">
           {figures.map(({ label, value, wide, title }) => (
-            <div key={label} data-wide={wide} title={title}>
+            <div
+              key={label}
+              data-wide={wide}
+              title={title}
+              role={title ? 'group' : undefined}
+              aria-label={title ? `${label}: ${value}. ${title}` : undefined}
+            >
               <dt>{label}</dt>
               <dd>{value}</dd>
             </div>

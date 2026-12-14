@@ -10,6 +10,7 @@ import {
   RECENT_SPEED_SAMPLE_COUNT,
   resolvePrimaryOutputSpeed,
   summarizeSessionUsage,
+  type SessionUsageModelMetrics,
   type SessionUsageStatsSnapshot,
   type SessionUsageTimingSample,
 } from './tokenUsageTotals';
@@ -41,6 +42,31 @@ function makeSnapshot(
     sessionId: 's-1',
     promptCount: 4,
     models,
+  };
+}
+
+function modelWith(
+  overrides: Partial<SessionUsageModelMetrics> = {},
+): SessionUsageModelMetrics {
+  return {
+    api: { totalRequests: 1, totalErrors: 0, totalLatencyMs: 2_000 },
+    tokens: {
+      prompt: 1_000,
+      candidates: 100,
+      total: 1_100,
+      cached: 0,
+      thoughts: 0,
+    },
+    generation: {
+      timedRequests: 1,
+      totalTtftMs: 1_000,
+      totalGenerationDurationMs: 1_000,
+      totalThroughputOutputTokens: 100,
+      totalTimedGenerationDurationMs: 1_000,
+      totalOutputSpeedTokens: 100,
+      totalOutputSpeedDurationMs: 2_000,
+    },
+    ...overrides,
   };
 }
 
@@ -297,9 +323,201 @@ describe('resolvePrimaryOutputSpeed', () => {
     expect(reading).toEqual({
       speed: 100,
       sessionAverageSpeed: 100,
+      firstTokenMs: 5_000,
       isRecent: false,
       legacy: false,
     });
+  });
+
+  it('uses exactly the newest 10 main samples in timestamp order and drops zero-output samples', () => {
+    const samples = Array.from({ length: 12 }, (_, idx) => {
+      // Newest first in storage; resolvePrimaryOutputSpeed must sort by `at`.
+      const i = 11 - idx;
+      const fast = i >= 5;
+      return makeSample(i, {
+        ttftMs: 0,
+        generationMs: 1_000,
+        outputTokens: fast ? 200 : 50,
+      });
+    });
+    samples.push(
+      makeSample(99, { ttftMs: 5_000, generationMs: 1_000, outputTokens: 0 }),
+    );
+    const snapshot = makeSnapshot({
+      'qwen4-max': modelWith({
+        timingSamples: samples,
+        generation: {
+          timedRequests: 12,
+          totalTtftMs: 0,
+          totalGenerationDurationMs: 12_000,
+          totalThroughputOutputTokens: 2_000,
+          totalTimedGenerationDurationMs: 12_000,
+          totalOutputSpeedTokens: 2_000,
+          totalOutputSpeedDurationMs: 12_000,
+        },
+      }),
+    });
+    const totals = summarizeSessionUsage(snapshot);
+    const reading = resolvePrimaryOutputSpeed(snapshot, totals, 'qwen4-max');
+    expect(RECENT_SPEED_SAMPLE_COUNT).toBe(10);
+    expect(reading?.sampleCount).toBe(10);
+    // Sorted newest ten = 3 slow (50 tok/s) + 7 fast (200 tok/s) => 155 tok/s.
+    // Arrival order gives 125; a five-sample window gives 200.
+    expect(reading?.speed).toBeCloseTo(155, 5);
+  });
+
+  it('matches profile keys and provider suffixes and enforces the 100ms pure-generation floor', () => {
+    const snapshot = makeSnapshot({
+      'qwen-plus::hybrid': modelWith({
+        label: 'Hybrid',
+        timingSamples: [
+          makeSample(0, { ttftMs: 1_000, generationMs: 50, outputTokens: 100 }),
+          makeSample(1, {
+            ttftMs: 1_000,
+            generationMs: 500,
+            outputTokens: 100,
+          }),
+          makeSample(2, {
+            ttftMs: 1_000,
+            generationMs: 1_000,
+            outputTokens: 0,
+          }),
+          makeSample(3, {
+            ttftMs: 1_000,
+            generationMs: 1_000,
+            outputTokens: 100,
+            source: 'explorer',
+          }),
+        ],
+        generation: {
+          timedRequests: 4,
+          totalTtftMs: 4_000,
+          totalGenerationDurationMs: 2_550,
+          totalThroughputOutputTokens: 200,
+          totalTimedGenerationDurationMs: 2_550,
+          totalOutputSpeedTokens: 200,
+          totalOutputSpeedDurationMs: 4_550,
+        },
+      }),
+      'other-model': modelWith({
+        label: 'other-model',
+        timingSamples: Array.from({ length: 5 }, (_, i) =>
+          makeSample(100 + i, {
+            ttftMs: 0,
+            generationMs: 1_000,
+            outputTokens: 900,
+          }),
+        ),
+      }),
+    });
+    const totals = summarizeSessionUsage(snapshot);
+    // `qwen-plus(openai)` must resolve the `qwen-plus::hybrid` bucket; without
+    // profile/prefix matching the newer `other-model` samples win (900 tok/s).
+    const viaSuffix = resolvePrimaryOutputSpeed(
+      snapshot,
+      totals,
+      'qwen-plus(openai)',
+    );
+    expect(viaSuffix?.modelLabel).toBe('Hybrid');
+    expect(viaSuffix?.sampleCount).toBe(2);
+    expect(viaSuffix?.speed).toBeCloseTo(200 / 2.55, 5);
+    expect(viaSuffix?.generationSpeed).toBeCloseTo(200, 5);
+    expect(viaSuffix?.firstTokenMs).toBe(1_000);
+
+    const viaProfile = resolvePrimaryOutputSpeed(snapshot, totals, 'qwen-plus');
+    expect(viaProfile?.modelLabel).toBe('Hybrid');
+    expect(viaProfile?.speed).toBeCloseTo(200 / 2.55, 5);
+  });
+
+  it('matches a provider-suffixed active model by bucket label before fallback', () => {
+    const snapshot = makeSnapshot({
+      'key-a': modelWith({
+        label: 'model-a',
+        timingSamples: [
+          makeSample(0, { ttftMs: 500, generationMs: 500, outputTokens: 50 }),
+        ],
+      }),
+      'key-b': modelWith({
+        label: 'model-b',
+        timingSamples: Array.from({ length: 5 }, (_, i) =>
+          makeSample(100 + i, {
+            ttftMs: 500,
+            generationMs: 500,
+            outputTokens: 900,
+          }),
+        ),
+      }),
+    });
+    const totals = summarizeSessionUsage(snapshot);
+    const reading = resolvePrimaryOutputSpeed(
+      snapshot,
+      totals,
+      'model-a(openai)',
+    );
+    expect(reading?.modelLabel).toBe('model-a');
+    expect(reading?.speed).toBeCloseTo(50, 5);
+  });
+
+  it('falls back to the matched model cumulative rate before the latest active model', () => {
+    const snapshot = makeSnapshot({
+      'key-a': modelWith({
+        label: 'model-a',
+        timingSamples: undefined,
+        generation: {
+          timedRequests: 2,
+          totalTtftMs: 1_000,
+          totalGenerationDurationMs: 1_000,
+          totalThroughputOutputTokens: 1_000,
+          totalTimedGenerationDurationMs: 1_000,
+          totalOutputSpeedTokens: 1_000,
+          totalOutputSpeedDurationMs: 2_000,
+        },
+      }),
+      'key-b': modelWith({
+        label: 'model-b',
+        timingSamples: Array.from({ length: 5 }, (_, i) =>
+          makeSample(100 + i, {
+            ttftMs: 1_000,
+            generationMs: 1_000,
+            outputTokens: 10,
+          }),
+        ),
+      }),
+    });
+    const totals = summarizeSessionUsage(snapshot);
+    const reading = resolvePrimaryOutputSpeed(
+      snapshot,
+      totals,
+      'model-a(openai)',
+    );
+    expect(reading).toMatchObject({
+      modelLabel: 'model-a',
+      isRecent: false,
+      legacy: false,
+    });
+    expect(reading?.speed).toBeCloseTo(500, 5);
+    expect(reading?.firstTokenMs).toBeCloseTo(500, 5);
+  });
+
+  it('omits the internal totals label from fallback readings and tooltips', () => {
+    const snapshot = makeSnapshot({
+      totals: modelWith({
+        timingSamples: [
+          makeSample(0, { ttftMs: 500, generationMs: 500, outputTokens: 200 }),
+        ],
+      }),
+    });
+    const totals = summarizeSessionUsage(snapshot);
+    const reading = resolvePrimaryOutputSpeed(snapshot, totals);
+    expect(reading?.isRecent).toBe(true);
+    expect(reading?.modelLabel).toBeUndefined();
+    const tooltip = formatOutputSpeedTooltip(
+      reading,
+      (rate) => String(Math.round(rate)),
+      catalogTranslator(TOKEN_USAGE_MESSAGES_EN),
+    );
+    expect(tooltip).toContain('Recent 1 main request');
+    expect(tooltip).not.toContain('totals');
   });
 });
 
@@ -329,34 +547,45 @@ describe('formatOutputSpeedTooltip localization', () => {
       TOKEN_USAGE_MESSAGES_EN,
       'deepseek-flash · Recent 5 main requests (incl. TTFT): 200 tok/s · Generation 320 tok/s · Session avg 65 tok/s',
       'managed-a · Recent 1 main request (generation only): 150 tok/s · Session avg 120 tok/s',
+      'deepseek-flash · Model cumulative (incl. TTFT): 200 tok/s · Generation 320 tok/s · Session avg 65 tok/s',
     ],
     [
       'zh-CN',
       TOKEN_USAGE_MESSAGES_ZH,
       'deepseek-flash · 最近 5 次主对话有效速度（含首 token）：200 tok/s · 纯生成 320 tok/s · 会话均值 65 tok/s',
       'managed-a · 最近 1 次主对话生成速度（不含首 token）：150 tok/s · 会话均值 120 tok/s',
+      'deepseek-flash · 该模型累计有效速度（含首 token）：200 tok/s · 纯生成 320 tok/s · 会话均值 65 tok/s',
     ],
     [
       'zh-TW',
       ZH_TW,
       'deepseek-flash · 最近 5 次主對話有效速度（含首 token）：200 tok/s · 純生成 320 tok/s · 會話均值 65 tok/s',
       'managed-a · 最近 1 次主對話生成速度（不含首 token）：150 tok/s · 會話均值 120 tok/s',
+      'deepseek-flash · 該模型累計有效速度（含首 token）：200 tok/s · 純生成 320 tok/s · 會話均值 65 tok/s',
     ],
     [
       'ru',
       TOKEN_USAGE_MESSAGES_RU,
       'deepseek-flash · Последние 5 основных запросов (с учётом TTFT): 200 ток/с · Генерация 320 ток/с · Среднее за сессию 65 ток/с',
-      'managed-a · Последние 1 основной запрос (только генерация): 150 ток/с · Среднее за сессию 120 ток/с',
+      'managed-a · Последний 1 основной запрос (только генерация): 150 ток/с · Среднее за сессию 120 ток/с',
+      'deepseek-flash · Накопленная скорость модели (с учётом TTFT): 200 ток/с · Генерация 320 ток/с · Среднее за сессию 65 ток/с',
     ],
     [
       'ar',
       TOKEN_USAGE_MESSAGES_AR,
       'deepseek-flash · آخر 5 طلبات رئيسية (شامل أول رمز): 200 رمز/ث · التوليد 320 رمز/ث · متوسط الجلسة 65 رمز/ث',
-      'managed-a · آخر 1 طلبات رئيسية (التوليد فقط): 150 رمز/ث · متوسط الجلسة 120 رمز/ث',
+      'managed-a · آخر 1 طلب رئيسي (التوليد فقط): 150 رمز/ث · متوسط الجلسة 120 رمز/ث',
+      'deepseek-flash · السرعة التراكمية للنموذج (شامل أول رمز): 200 رمز/ث · التوليد 320 رمز/ث · متوسط الجلسة 65 رمز/ث',
     ],
   ])(
     'formats recent effective and legacy tooltips in %s',
-    (_locale, catalog, expectedEffective, expectedLegacy) => {
+    (
+      _locale,
+      catalog,
+      expectedEffective,
+      expectedLegacy,
+      expectedCumulative,
+    ) => {
       const t = catalogTranslator(catalog);
       expect(formatOutputSpeedTooltip(reading, fmt, t)).toBe(expectedEffective);
       expect(formatOutputSpeedTooltip(legacyReading, fmt, t)).toBe(
@@ -364,7 +593,36 @@ describe('formatOutputSpeedTooltip localization', () => {
       );
       expect(
         formatOutputSpeedTooltip({ ...reading, isRecent: false }, fmt, t),
+      ).toBe(expectedCumulative);
+      expect(
+        formatOutputSpeedTooltip(
+          {
+            speed: 10,
+            sessionAverageSpeed: 10,
+            isRecent: false,
+            legacy: false,
+          },
+          fmt,
+          t,
+        ),
       ).toBeUndefined();
     },
   );
+
+  it('inflects Russian and Arabic recent-request phrases for counts 1, 2 and 5', () => {
+    const tRu = catalogTranslator(TOKEN_USAGE_MESSAGES_RU);
+    const tAr = catalogTranslator(TOKEN_USAGE_MESSAGES_AR);
+    expect(
+      formatOutputSpeedTooltip({ ...reading, sampleCount: 1 }, fmt, tRu),
+    ).toContain('Последний 1 основной запрос');
+    expect(
+      formatOutputSpeedTooltip({ ...reading, sampleCount: 2 }, fmt, tRu),
+    ).toContain('Последние 2 основных запроса');
+    expect(
+      formatOutputSpeedTooltip({ ...reading, sampleCount: 1 }, fmt, tAr),
+    ).toContain('آخر 1 طلب رئيسي');
+    expect(
+      formatOutputSpeedTooltip({ ...reading, sampleCount: 2 }, fmt, tAr),
+    ).toContain('آخر طلبين رئيسيين');
+  });
 });

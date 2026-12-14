@@ -540,7 +540,9 @@ describe('ComposerUsageStats', () => {
           ...base.models['qwen-plus'],
           timingSamples: [
             {
-              at: 1_000,
+              // Strictly newer than the active model, so dropping currentModel
+              // scoping would fall back to this 50 tok/s bucket.
+              at: 5_000,
               ttftMs: 1_000,
               generationMs: 1_000,
               outputTokens: 100,

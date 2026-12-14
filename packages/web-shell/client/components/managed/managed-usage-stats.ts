@@ -72,7 +72,8 @@ export function managedDiagnosticStatsToUsageSnapshot(
   ) {
     return empty;
   }
-  const totals = stats.statistics.totals;
+  const statistics = stats.statistics;
+  const totals = statistics.totals;
   const hasKnownTokens =
     totals.usageKnown.total > 0 ||
     totals.usageKnown.prompt > 0 ||
@@ -80,44 +81,41 @@ export function managedDiagnosticStatsToUsageSnapshot(
   if (totals.requests.total <= 0 || !hasKnownTokens) {
     return empty;
   }
-  const cacheHitUnknown = hasIncompleteCacheCoverage(stats.statistics);
-  const samples = timedSamples(stats.statistics.recent, () => true);
+  const cacheHitUnknown = hasIncompleteCacheCoverage(statistics);
+  const models: Record<string, SessionUsageModelMetrics> = {};
+  if (statistics.models.length > 0) {
+    const keys = new Set(statistics.models.map((model) => model.key));
+    for (const model of statistics.models) {
+      if (model.metrics.requests.total <= 0) continue;
+      models[model.key] = {
+        ...bucketMetrics(
+          model.metrics,
+          statistics.recent,
+          (key) => key === model.key,
+        ),
+        label: model.name
+          ? model.nameTruncated
+            ? `${model.name}…`
+            : model.name
+          : model.key.slice(0, 12),
+      };
+    }
+    if (statistics.overflow.requests.total > 0) {
+      models.overflow = bucketMetrics(
+        statistics.overflow,
+        statistics.recent,
+        (key) => !keys.has(key),
+      );
+    }
+  }
+  if (Object.keys(models).length === 0) {
+    models.totals = bucketMetrics(totals, statistics.recent, () => true);
+  }
   return {
     sessionId: stats.sessionId,
     promptCount: 0,
     cacheHitUnknown,
-    models: {
-      totals: {
-        api: {
-          totalRequests: totals.requests.total,
-          // requests.total is the sum of success + error + cancelled + interrupted,
-          // so anything other than success counts as a non-succeeding call.
-          totalErrors: Math.max(
-            0,
-            totals.requests.total - totals.requests.success,
-          ),
-          totalLatencyMs: totals.latencyMs,
-        },
-        tokens: {
-          prompt: totals.tokens.prompt,
-          candidates: totals.tokens.candidates,
-          total: totals.tokens.total,
-          cached: totals.usageKnown.cached > 0 ? totals.tokens.cached : 0,
-          thoughts: totals.tokens.thoughts,
-        },
-        // Managed exposes generation-window throughput timing rather than
-        // full-request output-speed duration; omitting totalOutputSpeedDurationMs
-        // selects the matching generation-window rate formula in outputSpeed.
-        generation: {
-          timedRequests: totals.timing.ttftCount,
-          generationWindowCount: totals.timing.generationCount,
-          totalTtftMs: totals.timing.totalTtftMs,
-          totalGenerationDurationMs: totals.timing.totalGenerationMs,
-          totalThroughputOutputTokens: totals.timing.throughputOutputTokens,
-        },
-        ...(samples.length > 0 ? { timingSamples: samples } : {}),
-      },
-    },
+    models,
   };
 }
 

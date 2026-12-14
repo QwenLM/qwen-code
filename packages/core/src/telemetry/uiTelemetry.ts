@@ -1125,6 +1125,7 @@ export class UiTelemetryService extends EventEmitter {
       generationDurationMs === undefined ||
       !Number.isFinite(generationDurationMs) ||
       generationDurationMs < 0 ||
+      event.timing_excluded === true ||
       isAuxiliaryTimingPromptId(event.prompt_id)
     ) {
       return;

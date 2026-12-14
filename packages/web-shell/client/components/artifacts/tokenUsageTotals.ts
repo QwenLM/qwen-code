@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { extractBareModelId } from '../../utils/modelEncoding';
+
 export interface SessionUsageTokens {
   readonly prompt: number;
   readonly candidates: number;
@@ -228,6 +230,12 @@ export function formatCompact(n: number): string {
   return String(n);
 }
 
+/** Whole numbers from 10 tok/s up, one decimal below. */
+export function formatSpeed(speed: number): string {
+  const rounded = speed.toFixed(1);
+  return Number(rounded) >= 10 ? String(Math.round(speed)) : rounded;
+}
+
 function trimZeros(value: string): string {
   return value.replace(/\.?0+$/, '');
 }
@@ -257,8 +265,7 @@ export function outputSpeed(
 /** Recent main-conversation timed requests included in the headline speed. */
 export const RECENT_SPEED_SAMPLE_COUNT = 10;
 
-const LEGACY_MIN_GENERATION_WINDOW_MS = 100;
-const MODEL_PROVIDER_SUFFIX_RE = /^(.+?)\([^()]+\)$/;
+export const LEGACY_MIN_GENERATION_WINDOW_MS = 100;
 
 export interface OutputSpeedReading {
   /** Headline output speed (tok/s). */
@@ -267,6 +274,8 @@ export interface OutputSpeedReading {
   generationSpeed?: number;
   /** Session-wide cumulative average speed (tok/s) across all models. */
   sessionAverageSpeed?: number;
+  /** Average time to first token (ms) over the same population as `speed`. */
+  firstTokenMs?: number;
   /** Display label of the model that produced `speed`, when scoped to one model. */
   modelLabel?: string;
   /** Number of recent main-conversation samples in the window. */
@@ -287,8 +296,7 @@ interface ActiveModelBucket {
 function normalizeModelCandidates(currentModel: string | undefined): string[] {
   const trimmed = currentModel?.trim();
   if (!trimmed) return [];
-  const match = MODEL_PROVIDER_SUFFIX_RE.exec(trimmed);
-  const base = match?.[1]?.trim();
+  const base = extractBareModelId(trimmed).trim();
   return base && base !== trimmed ? [trimmed, base] : [trimmed];
 }
 
@@ -334,8 +342,10 @@ function computeRecentWindowReading(
   let durationMs = 0;
   let genOutputSum = 0;
   let genDurationMs = 0;
+  let ttftSumMs = 0;
   for (const sample of recent) {
     outputSum += sample.outputTokens;
+    ttftSumMs += sample.ttftMs;
     durationMs += legacy
       ? sample.generationMs
       : sample.ttftMs + sample.generationMs;
@@ -357,6 +367,7 @@ function computeRecentWindowReading(
     speed,
     ...(generationSpeed !== undefined ? { generationSpeed } : {}),
     ...(sessionAverageSpeed !== undefined ? { sessionAverageSpeed } : {}),
+    firstTokenMs: ttftSumMs / recent.length,
     ...(modelLabel ? { modelLabel } : {}),
     sampleCount: recent.length,
     isRecent: true,
@@ -366,7 +377,7 @@ function computeRecentWindowReading(
 
 function combinedModelGenerationSpeed(
   buckets: ActiveModelBucket[],
-): { speed: number; legacy: boolean } | undefined {
+): { speed: number; legacy: boolean; firstTokenMs?: number } | undefined {
   let legacy = false;
   let timedRequests = 0;
   let totalTtftMs = 0;
@@ -397,7 +408,9 @@ function combinedModelGenerationSpeed(
     },
     legacy,
   );
-  return speed !== undefined ? { speed, legacy } : undefined;
+  return speed !== undefined
+    ? { speed, legacy, firstTokenMs: totalTtftMs / timedRequests }
+    : undefined;
 }
 
 /**
@@ -451,6 +464,9 @@ export function resolvePrimaryOutputSpeed(
       return {
         speed: cumulative.speed,
         ...(sessionAverageSpeed !== undefined ? { sessionAverageSpeed } : {}),
+        ...(cumulative.firstTokenMs !== undefined
+          ? { firstTokenMs: cumulative.firstTokenMs }
+          : {}),
         modelLabel: label,
         isRecent: false,
         legacy: cumulative.legacy,
@@ -481,12 +497,14 @@ export function resolvePrimaryOutputSpeed(
     )[0];
 
   if (latestMainModel) {
+    const syntheticBucket =
+      latestMainModel.entry.label === latestMainModel.entry.key &&
+      (latestMainModel.entry.key === 'totals' ||
+        latestMainModel.entry.key === 'overflow');
     const recentReading = computeRecentWindowReading(
       latestMainModel.samples,
       latestMainModel.entry.legacy,
-      latestMainModel.entry.key === 'totals'
-        ? undefined
-        : latestMainModel.entry.label,
+      syntheticBucket ? undefined : latestMainModel.entry.label,
       sessionAverageSpeed,
     );
     if (recentReading) return recentReading;
@@ -496,6 +514,12 @@ export function resolvePrimaryOutputSpeed(
   return {
     speed: sessionAverageSpeed,
     sessionAverageSpeed,
+    ...(totals.generation.timedRequests > 0
+      ? {
+          firstTokenMs:
+            totals.generation.totalTtftMs / totals.generation.timedRequests,
+        }
+      : {}),
     isRecent: false,
     legacy: totals.legacySpeed,
   };
@@ -506,20 +530,31 @@ export function formatOutputSpeedTooltip(
   formatRate: (rate: number) => string,
   t: (key: string, vars?: Record<string, string | number>) => string,
 ): string | undefined {
-  if (!reading || !reading.isRecent) return undefined;
+  if (!reading) return undefined;
+  if (!reading.isRecent && !reading.modelLabel) return undefined;
   const formattedSpeed = t('tokenUsage.tokensPerSecond', {
     rate: formatRate(reading.speed),
   });
-  const headline = t(
-    reading.legacy
-      ? 'tokenUsage.bar.speedRecentGeneration'
-      : 'tokenUsage.bar.speedRecentEffective',
-    {
-      model: reading.modelLabel ?? '',
-      count: reading.sampleCount ?? 0,
-      speed: formattedSpeed,
-    },
-  );
+  const headline = reading.isRecent
+    ? t(
+        reading.legacy
+          ? 'tokenUsage.bar.speedRecentGeneration'
+          : 'tokenUsage.bar.speedRecentEffective',
+        {
+          model: reading.modelLabel ?? '',
+          count: reading.sampleCount ?? 0,
+          speed: formattedSpeed,
+        },
+      )
+    : t(
+        reading.legacy
+          ? 'tokenUsage.bar.speedModelGeneration'
+          : 'tokenUsage.bar.speedModelEffective',
+        {
+          model: reading.modelLabel ?? '',
+          speed: formattedSpeed,
+        },
+      );
   const extras: string[] = [];
   if (!reading.legacy && reading.generationSpeed !== undefined) {
     extras.push(

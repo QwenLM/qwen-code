@@ -84,7 +84,7 @@ export function StreamingStatus({
     actualOutputTokens,
     receivingElapsedMs,
     isReceivingContent,
-  } = useStreamingLoadingMetrics(isActive);
+  } = useStreamingLoadingMetrics(isActive, startedAt);
   const { t } = useI18n();
   const estimateDescriptionId = useId();
   const backgroundDescriptionId = useId();

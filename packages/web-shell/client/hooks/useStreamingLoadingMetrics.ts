@@ -5,17 +5,43 @@ import {
 } from '@qwen-code/web-shell/daemon-react-sdk';
 
 export interface LoadingMetrics {
+  /** Smoothed total output estimate for display (assistant, thought, tool, subagents). */
   estimatedOutputTokens: number;
+  /** Unthrottled main-assistant text tokens over the active receiving interval. */
   actualOutputTokens: number;
+  /** Active receiving milliseconds over the same assistant-text interval. */
   receivingElapsedMs: number;
+  /** True while receiving main-assistant or thought text. */
   isReceivingContent: boolean;
 }
 
 interface BlocksScan {
   turnAnchorId: string | null;
-  weightedChars: number;
+  totalWeightedChars: number;
+  assistantWeightedChars: number;
   agentTokens: number;
-  isReceiving: boolean;
+  isReceivingContent: boolean;
+  isAssistantStreaming: boolean;
+}
+
+interface TextWeightCacheEntry {
+  length: number;
+  updatedAt: number;
+  weightedChars: number;
+}
+
+interface ToolWeightCacheEntry {
+  updatedAt: number;
+  rawInput: unknown;
+  rawInputWeightedChars: number;
+  rawOutput: unknown;
+  taskTokens: number | undefined;
+}
+
+interface ScanCache {
+  anchorId: string | null;
+  texts: Map<string, TextWeightCacheEntry>;
+  tools: Map<string, ToolWeightCacheEntry>;
 }
 
 /**
@@ -32,16 +58,111 @@ export function estimateStreamingWeightedChars(text: string): number {
   return units;
 }
 
+interface TextBlockLike {
+  kind: string;
+  id: string;
+  text: string;
+  updatedAt: number;
+}
+
+interface ToolBlockLike {
+  toolCallId: string;
+  updatedAt: number;
+  rawInput?: unknown;
+  rawOutput?: unknown;
+}
+
+function cachedTextWeight(
+  cache: Map<string, TextWeightCacheEntry>,
+  block: TextBlockLike,
+): number {
+  const key = `${block.kind}:${block.id}`;
+  const previous = cache.get(key);
+  if (previous) {
+    if (previous.length === block.text.length) {
+      if (previous.updatedAt === block.updatedAt) {
+        return previous.weightedChars;
+      }
+      const recomputed = estimateStreamingWeightedChars(block.text);
+      previous.weightedChars = recomputed;
+      previous.updatedAt = block.updatedAt;
+      return recomputed;
+    }
+    if (block.text.length > previous.length) {
+      // Transcript deltas append; only weigh the new suffix.
+      const delta = estimateStreamingWeightedChars(
+        block.text.slice(previous.length),
+      );
+      previous.length = block.text.length;
+      previous.updatedAt = block.updatedAt;
+      previous.weightedChars += delta;
+      return previous.weightedChars;
+    }
+  }
+  const weightedChars = estimateStreamingWeightedChars(block.text);
+  cache.set(key, {
+    length: block.text.length,
+    updatedAt: block.updatedAt,
+    weightedChars,
+  });
+  return weightedChars;
+}
+
+function cachedToolWeight(
+  cache: Map<string, ToolWeightCacheEntry>,
+  block: ToolBlockLike,
+): { rawInputWeightedChars: number; taskTokens: number | undefined } {
+  const previous = cache.get(block.toolCallId);
+  if (
+    previous &&
+    previous.updatedAt === block.updatedAt &&
+    previous.rawInput === block.rawInput &&
+    previous.rawOutput === block.rawOutput
+  ) {
+    return {
+      rawInputWeightedChars: previous.rawInputWeightedChars,
+      taskTokens: previous.taskTokens,
+    };
+  }
+  let rawInputWeightedChars = 0;
+  if (block.rawInput !== undefined) {
+    try {
+      rawInputWeightedChars = estimateStreamingWeightedChars(
+        JSON.stringify(block.rawInput),
+      );
+    } catch {
+      // Best-effort
+    }
+  }
+  const taskTokens =
+    previous && block.rawOutput === previous.rawOutput
+      ? previous.taskTokens
+      : getTaskExecutionTokenCount(block.rawOutput);
+  cache.set(block.toolCallId, {
+    updatedAt: block.updatedAt,
+    rawInput: block.rawInput,
+    rawInputWeightedChars,
+    rawOutput: block.rawOutput,
+    taskTokens,
+  });
+  return { rawInputWeightedChars, taskTokens };
+}
+
 /**
  * Streaming loading metrics derived from transcript blocks.
  *
- * Counts main-agent assistant text, thought/reasoning chunks, tool-call
- * arguments, and subagent reported tokens. Smooths the displayed token counter
- * with proportional catch-up (no 125 t/s ceiling), and tracks active receiving
- * duration separately from whole-turn elapsed time so tool execution and
- * approval waits do not deflate live `t/s`.
+ * The token counter estimates assistant text, thought/reasoning chunks,
+ * tool-call arguments, and subagent reported tokens. The live rate numerator
+ * and `receivingElapsedMs` cover the same population: main-assistant streamed
+ * text and the time actually spent receiving it, so thought, tool waits and
+ * subagent output cannot inflate the rate. A mid-turn mount seeds the active
+ * clock from `startedAt` so it reports a turn average rather than tokens over
+ * time-since-mount.
  */
-export function useStreamingLoadingMetrics(isActive?: boolean): LoadingMetrics {
+export function useStreamingLoadingMetrics(
+  isActive?: boolean,
+  startedAt?: number,
+): LoadingMetrics {
   const streamingState = useStreamingState();
   const blocks = useTranscriptBlocks();
   const active = isActive ?? streamingState !== 'idle';
@@ -53,6 +174,14 @@ export function useStreamingLoadingMetrics(isActive?: boolean): LoadingMetrics {
   streamingStateRef.current = streamingState;
   const accumulatedReceivingMsRef = useRef(0);
   const receivingSegmentStartRef = useRef<number | null>(null);
+  const wasActiveRef = useRef(false);
+  const prevSeededAnchorRef = useRef<string | null | undefined>(undefined);
+  const prevSeededStartedAtRef = useRef<number | undefined>(undefined);
+  const cacheRef = useRef<ScanCache>({
+    anchorId: null,
+    texts: new Map(),
+    tools: new Map(),
+  });
 
   const [metrics, setMetrics] = useState<LoadingMetrics>({
     estimatedOutputTokens: 0,
@@ -61,12 +190,12 @@ export function useStreamingLoadingMetrics(isActive?: boolean): LoadingMetrics {
     isReceivingContent: false,
   });
 
-  // Derive metrics from transcript blocks via useMemo (avoids O(n) work in render body).
   const scan = useMemo((): BlocksScan => {
-    let weightedChars = 0;
+    let totalWeightedChars = 0;
+    let assistantWeightedChars = 0;
     let agentTokens = 0;
-    let isReceiving = false;
-    const countedToolIds = new Set<string>();
+    let isReceivingContent = false;
+    let isAssistantStreaming = false;
 
     let lastUserIndex = -1;
     for (let i = blocks.length - 1; i >= 0; i--) {
@@ -76,34 +205,42 @@ export function useStreamingLoadingMetrics(isActive?: boolean): LoadingMetrics {
       }
     }
     const turnAnchorId = lastUserIndex >= 0 ? blocks[lastUserIndex]!.id : null;
+    if (cacheRef.current.anchorId !== turnAnchorId) {
+      cacheRef.current = {
+        anchorId: turnAnchorId,
+        texts: new Map(),
+        tools: new Map(),
+      };
+    }
+    const cache = cacheRef.current;
+    const countedToolIds = new Set<string>();
 
     for (let i = lastUserIndex + 1; i < blocks.length; i++) {
       const block = blocks[i]!;
 
-      // Main agent assistant and thought text (not subagent).
       if (
         (block.kind === 'assistant' || block.kind === 'thought') &&
         !block.parentToolCallId
       ) {
-        weightedChars += estimateStreamingWeightedChars(block.text);
+        const weightedChars = cachedTextWeight(cache.texts, block);
+        totalWeightedChars += weightedChars;
+        if (block.kind === 'assistant') {
+          assistantWeightedChars += weightedChars;
+          if (block.streaming) {
+            isAssistantStreaming = true;
+          }
+        }
         if (block.streaming) {
-          isReceiving = true;
+          isReceivingContent = true;
         }
       }
 
-      // Tool args (like CLI's ToolCallRequest → JSON.stringify(args).length).
-      // Also extract subagent tokenCount (like CLI's Composer agentTokens).
       if (block.kind === 'tool' && !block.parentToolCallId) {
-        if (block.rawInput !== undefined) {
-          try {
-            weightedChars += estimateStreamingWeightedChars(
-              JSON.stringify(block.rawInput),
-            );
-          } catch {
-            // Best-effort
-          }
-        }
-        const taskTokens = getTaskExecutionTokenCount(block.rawOutput);
+        const { rawInputWeightedChars, taskTokens } = cachedToolWeight(
+          cache.tools,
+          block,
+        );
+        totalWeightedChars += rawInputWeightedChars;
         if (taskTokens !== undefined && !countedToolIds.has(block.toolCallId)) {
           agentTokens += taskTokens;
           countedToolIds.add(block.toolCallId);
@@ -111,29 +248,31 @@ export function useStreamingLoadingMetrics(isActive?: boolean): LoadingMetrics {
       }
     }
 
-    return { turnAnchorId, weightedChars, agentTokens, isReceiving };
+    return {
+      turnAnchorId,
+      totalWeightedChars,
+      assistantWeightedChars,
+      agentTokens,
+      isReceivingContent,
+      isAssistantStreaming,
+    };
   }, [blocks]);
 
-  // Sync refs from memoized scan results.
   const scanRef = useRef(scan);
   scanRef.current = scan;
 
-  // Reset per-turn receiving clock when a new user turn begins back-to-back
-  // without `active` dipping to false (e.g. queued follow-up prompts).
   if (scan.turnAnchorId !== prevTurnAnchorRef.current) {
     prevTurnAnchorRef.current = scan.turnAnchorId;
-    displayRef.current = scan.weightedChars;
-    accumulatedReceivingMsRef.current = 0;
-    receivingSegmentStartRef.current = null;
-  } else if (scan.weightedChars < prevCharsRef.current) {
-    displayRef.current = scan.weightedChars;
+    displayRef.current = scan.totalWeightedChars;
+  } else if (scan.totalWeightedChars < prevCharsRef.current) {
+    displayRef.current = scan.totalWeightedChars;
   }
-  prevCharsRef.current = scan.weightedChars;
+  prevCharsRef.current = scan.totalWeightedChars;
 
-  const syncReceivingClock = (isReceiving: boolean): number => {
+  const syncReceivingClock = (isAssistantStreaming: boolean): number => {
     const now = Date.now();
     const activelyReceiving =
-      streamingStateRef.current === 'responding' && isReceiving;
+      streamingStateRef.current === 'responding' && isAssistantStreaming;
     if (activelyReceiving) {
       if (receivingSegmentStartRef.current === null) {
         receivingSegmentStartRef.current = now;
@@ -153,12 +292,41 @@ export function useStreamingLoadingMetrics(isActive?: boolean): LoadingMetrics {
     );
   };
 
+  // Seed or reset the per-turn clock on mount, turn change, or new startedAt so
+  // a mid-turn mount keeps the turn average instead of inflating the rate.
+  useEffect(() => {
+    if (!active) {
+      wasActiveRef.current = false;
+      return;
+    }
+    const anchorChanged = scan.turnAnchorId !== prevSeededAnchorRef.current;
+    const startedChanged = startedAt !== prevSeededStartedAtRef.current;
+    if (!wasActiveRef.current || anchorChanged || startedChanged) {
+      wasActiveRef.current = true;
+      prevSeededAnchorRef.current = scan.turnAnchorId;
+      prevSeededStartedAtRef.current = startedAt;
+      accumulatedReceivingMsRef.current =
+        scanRef.current.assistantWeightedChars > 0 &&
+        startedAt !== undefined &&
+        Number.isFinite(startedAt)
+          ? Math.max(0, Date.now() - startedAt)
+          : 0;
+      receivingSegmentStartRef.current = null;
+    }
+  }, [active, startedAt, scan.turnAnchorId]);
+
   // Anchor/pause the receiving clock immediately on state transitions so
   // segment boundaries do not drift by up to one 100ms poll tick.
   useEffect(() => {
     if (!active) return;
-    syncReceivingClock(scan.isReceiving);
-  }, [active, streamingState, scan.isReceiving, scan.turnAnchorId]);
+    syncReceivingClock(scan.isAssistantStreaming);
+  }, [
+    active,
+    startedAt,
+    streamingState,
+    scan.isAssistantStreaming,
+    scan.turnAnchorId,
+  ]);
 
   // Animation & active-receiving clock loop: 100ms interval.
   useEffect(() => {
@@ -177,21 +345,22 @@ export function useStreamingLoadingMetrics(isActive?: boolean): LoadingMetrics {
 
     const id = setInterval(() => {
       const {
-        weightedChars: realValue,
+        totalWeightedChars: realValue,
+        assistantWeightedChars,
         agentTokens,
-        isReceiving,
+        isReceivingContent,
+        isAssistantStreaming,
       } = scanRef.current;
-      const receivingElapsedMs = syncReceivingClock(isReceiving);
-      const actualOutputTokens = agentTokens + Math.round(realValue / 4);
+      const receivingElapsedMs = syncReceivingClock(isAssistantStreaming);
+      const actualOutputTokens = Math.round(assistantWeightedChars / 4);
 
-      // Snap down on reset.
       if (realValue < displayRef.current) {
         displayRef.current = realValue;
         setMetrics({
-          estimatedOutputTokens: actualOutputTokens,
+          estimatedOutputTokens: agentTokens + Math.round(realValue / 4),
           actualOutputTokens,
           receivingElapsedMs,
-          isReceivingContent: isReceiving,
+          isReceivingContent,
         });
         return;
       }
@@ -205,7 +374,7 @@ export function useStreamingLoadingMetrics(isActive?: boolean): LoadingMetrics {
             prev.estimatedOutputTokens === estimatedOutputTokens &&
             prev.actualOutputTokens === actualOutputTokens &&
             prev.receivingElapsedMs === receivingElapsedMs &&
-            prev.isReceivingContent === isReceiving
+            prev.isReceivingContent === isReceivingContent
           ) {
             return prev;
           }
@@ -213,14 +382,12 @@ export function useStreamingLoadingMetrics(isActive?: boolean): LoadingMetrics {
             estimatedOutputTokens,
             actualOutputTokens,
             receivingElapsedMs,
-            isReceivingContent: isReceiving,
+            isReceivingContent,
           };
         });
         return;
       }
 
-      // Smooth interpolation: small gaps crawl, large gaps catch up proportionally
-      // so fast models (>125 t/s) are never bottlenecked by a fixed step cap.
       let increment: number;
       if (gap < 70) {
         increment = 3;
@@ -237,7 +404,7 @@ export function useStreamingLoadingMetrics(isActive?: boolean): LoadingMetrics {
         estimatedOutputTokens: agentTokens + Math.round(next / 4),
         actualOutputTokens,
         receivingElapsedMs,
-        isReceivingContent: isReceiving,
+        isReceivingContent,
       });
     }, 100);
 

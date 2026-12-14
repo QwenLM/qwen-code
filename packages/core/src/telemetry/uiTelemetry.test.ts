@@ -454,6 +454,25 @@ describe('UiTelemetryService', () => {
       ).toBe(80);
     });
 
+    it('keeps auto-compaction requests under the turn id out of timing when marked', () => {
+      service.addEvent(
+        timedResponse({
+          prompt_id: 'session-1########2',
+          timing_excluded: true,
+        }),
+        'session-1',
+      );
+
+      const metrics = service.getMetricsForSession('session-1');
+      expect(metrics.generation).toBeUndefined();
+      expect(metrics.statsModels?.['qwen3-coder']?.generation).toBeUndefined();
+      expect(
+        metrics.statsModels?.['qwen3-coder']?.timingSamples,
+      ).toBeUndefined();
+      expect(metrics.models['qwen3-coder']?.api.totalRequests).toBe(1);
+      expect(metrics.models['qwen3-coder']?.tokens.candidates).toBe(20);
+    });
+
     it('measures generation time from generation_ms when the event has it', () => {
       service.addEvent(timedResponse({ generation_ms: 300 }));
       service.addEvent(timedResponse({ generation_ms: 0 }));

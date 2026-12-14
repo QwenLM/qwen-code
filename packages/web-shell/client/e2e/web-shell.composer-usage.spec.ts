@@ -425,6 +425,14 @@ test('scopes composer and usage-panel hero speed to the active model recent main
             generationMs: 1_000,
             outputTokens: 100,
           },
+          {
+            // Strictly newer than the active model, so dropping currentModel
+            // scoping would fall back to this 50 tok/s bucket.
+            at: base + 9_000,
+            ttftMs: 1_000,
+            generationMs: 1_000,
+            outputTokens: 100,
+          },
         ],
       },
       'deepseek-flash': {
@@ -502,10 +510,10 @@ test('scopes composer and usage-panel hero speed to the active model recent main
 
   await barButton.click();
   const hero = page.getByTestId('token-usage-hero');
-  await expect(hero).toContainText('200.0 tok/s');
+  await expect(hero).toContainText('200 tok/s');
   const speedCard = hero.locator(':scope > div', { hasText: '输出速度' });
   await expect(speedCard).toHaveAttribute(
     'title',
-    /deepseek-flash · 最近 3 次主对话有效速度（含首 token）：200\.0 tok\/s/,
+    /deepseek-flash · 最近 3 次主对话有效速度（含首 token）：200 tok\/s/,
   );
 });

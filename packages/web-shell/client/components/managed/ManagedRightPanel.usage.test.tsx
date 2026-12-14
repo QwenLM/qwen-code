@@ -59,6 +59,7 @@ describe('ManagedRightPanel usage contribution', () => {
     provider: ManagedAgentProvider,
     capabilities = caps({ diagnostics: true }),
     initialKind?: string,
+    currentModel?: string,
   ) {
     await act(async () => {
       root.render(
@@ -70,6 +71,7 @@ describe('ManagedRightPanel usage contribution', () => {
             running={false}
             sessionId={SESSION}
             clientId="client-a"
+            currentModel={currentModel}
             initialKind={initialKind}
             onClose={vi.fn()}
           />
@@ -377,5 +379,82 @@ describe('ManagedRightPanel usage contribution', () => {
     expect(
       (diagnostics.getStatistics as ReturnType<typeof vi.fn>).mock.calls.length,
     ).toBeGreaterThan(countWhileHiddenStart);
+  });
+
+  it('forwards currentModel into the Managed usage hero speed and first token', async () => {
+    const base = diagnosticStats.statistics!;
+    const keyA = 'a'.repeat(64);
+    const keyB = 'b'.repeat(64);
+    const diagnostics = {
+      getStatistics: vi.fn().mockResolvedValue({
+        ...diagnosticStats,
+        sessionId: SESSION,
+        statistics: {
+          ...base,
+          models: [
+            {
+              key: keyA,
+              name: 'model-a',
+              nameTruncated: false,
+              metrics: base.totals,
+            },
+            {
+              key: keyB,
+              name: 'model-b',
+              nameTruncated: false,
+              metrics: base.totals,
+            },
+          ],
+          recent: [
+            {
+              executionId: 'e-a',
+              source: 'main',
+              modelKey: keyA,
+              at: 5_000,
+              outcome: 'success',
+              durationMs: 1_100,
+              ttftMs: 900,
+              generationMs: 1_000,
+              outputTokens: 50,
+              failureKind: null,
+              statusCode: null,
+              backoffRetryOrdinal: 0,
+            },
+            {
+              executionId: 'e-b',
+              source: 'main',
+              modelKey: keyB,
+              at: 2_000,
+              outcome: 'success',
+              durationMs: 600,
+              ttftMs: 300,
+              generationMs: 500,
+              outputTokens: 150,
+              failureKind: null,
+              statusCode: null,
+              backoffRetryOrdinal: 0,
+            },
+          ],
+        },
+      }),
+    } as unknown as ManagedDiagnosticsProvider;
+    await render(
+      { diagnostics } as ManagedAgentProvider,
+      caps({ diagnostics: true }),
+      'usage',
+      'model-b',
+    );
+    const hero = document.body.querySelector(
+      '[data-testid="token-usage-hero"]',
+    )!;
+    const speedCard = [...hero.children].find((node) =>
+      node.textContent?.startsWith('Output speed'),
+    ) as HTMLElement;
+    expect(speedCard.textContent).toBe('Output speed300 tok/s');
+    expect(speedCard.getAttribute('title')).toContain('model-b');
+    const firstTokenCard = [...hero.children].find((node) =>
+      node.textContent?.startsWith('First token'),
+    ) as HTMLElement;
+    expect(firstTokenCard.textContent).toBe('First token300ms');
   });
 });

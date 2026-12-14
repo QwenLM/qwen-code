@@ -4367,6 +4367,10 @@ export const ZH_TW: Record<string, MessageValue> = {
     `${v?.model ? `${v.model} · ` : ''}最近 ${v?.count ?? 0} 次主對話有效速度（含首 token）：${v?.speed ?? ''}`,
   'tokenUsage.bar.speedRecentGeneration': (v) =>
     `${v?.model ? `${v.model} · ` : ''}最近 ${v?.count ?? 0} 次主對話生成速度（不含首 token）：${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedModelEffective': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}該模型累計有效速度（含首 token）：${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedModelGeneration': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}該模型累計生成速度（不含首 token）：${v?.speed ?? ''}`,
   'tokenUsage.bar.speedGenDetail': (v) => `純生成 ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedSessionAvg': (v) => `會話均值 ${v?.speed ?? ''}`,
   'channelEvents.title': '頻道事件',

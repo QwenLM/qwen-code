@@ -10,6 +10,7 @@ import { useI18n } from '../i18n';
 import {
   formatCompact,
   formatOutputSpeedTooltip,
+  formatSpeed,
   resolvePrimaryOutputSpeed,
   summarizeSessionUsage,
   type SessionUsageStatsSnapshot,
@@ -59,16 +60,14 @@ export function formatCacheHitPercent(
   return '99.999';
 }
 
-/** Whole numbers from 10 tok/s up, one decimal below. */
-export function formatSpeed(speed: number): string {
-  const rounded = speed.toFixed(1);
-  return Number(rounded) >= 10 ? String(Math.round(speed)) : rounded;
-}
+export { formatSpeed };
 
 /**
- * Session-wide reading under the composer: turns and output speed, then
- * total tokens and cache hit. It reads the same stats as the token usage
- * panel, with the same definitions.
+ * Reading under the composer: turns and the active model's recent main-request
+ * output speed, then session token totals and cache hit. It reads the same
+ * stats as the token usage panel, with the same definitions, and falls back to
+ * the latest active main model or session totals when no active-model samples
+ * exist.
  */
 export function ComposerUsageStats({
   sessionId,
@@ -230,7 +229,11 @@ export function ComposerUsageStats({
         className={styles.reading}
         onClick={onOpen}
         disabled={!onOpen}
-        aria-label={`${reading}. ${t('tokenUsage.open')}`}
+        aria-label={
+          speedTooltip
+            ? `${reading}. ${speedTooltip}. ${t('tokenUsage.open')}`
+            : `${reading}. ${t('tokenUsage.open')}`
+        }
         title={title}
       >
         {activity.length > 0 && (

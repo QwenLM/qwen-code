@@ -23,9 +23,12 @@ const INTERNAL_PROMPT_IDS: ReadonlySet<string> = new Set([
  */
 const SIDE_QUERY_PROMPT_PREFIX = 'side-query:';
 
+export const GENERATION_PROMPT_PREFIX = 'generation:';
+export const COMPRESS_PROMPT_PREFIX = 'compress-';
+
 const AUXILIARY_TIMING_PROMPT_PREFIXES: readonly string[] = [
-  'generation:',
-  'compress-',
+  GENERATION_PROMPT_PREFIX,
+  COMPRESS_PROMPT_PREFIX,
 ];
 
 /**

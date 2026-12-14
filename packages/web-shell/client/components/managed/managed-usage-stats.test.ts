@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   outputSpeed,
+  resolvePrimaryOutputSpeed,
   summarizeSessionUsage,
 } from '../artifacts/tokenUsageTotals';
 import { diagnosticStats } from './managed-diagnostics.test-fixtures';
@@ -55,19 +56,93 @@ describe('managedDiagnosticStatsToUsageSnapshot', () => {
       },
     });
     expect(summarizeSessionUsage(snapshot).total).toBe(110);
+    // The fallback aggregate bucket keeps the complete session totals.
+    expect(snapshot.models.totals?.api.totalRequests).toBe(1);
+    expect(snapshot.models.totals?.tokens.total).toBe(110);
+    expect(snapshot.models.totals?.generation?.timedRequests).toBe(1);
+  });
+
+  it('scopes the Managed composer speed to the active model bucket and label', () => {
+    const base = diagnosticStats.statistics!;
+    const keyA = 'a'.repeat(64);
+    const keyB = 'b'.repeat(64);
+    const stats: ManagedDiagnosticStats = {
+      ...diagnosticStats,
+      statistics: {
+        ...base,
+        models: [
+          {
+            key: keyA,
+            name: 'model-a',
+            nameTruncated: false,
+            metrics: base.totals,
+          },
+          {
+            key: keyB,
+            name: 'model-b',
+            nameTruncated: false,
+            metrics: base.totals,
+          },
+        ],
+        recent: [
+          {
+            executionId: 'e-a',
+            source: 'main',
+            modelKey: keyA,
+            at: 5_000,
+            outcome: 'success',
+            durationMs: 1_100,
+            ttftMs: 100,
+            generationMs: 1_000,
+            outputTokens: 50,
+            failureKind: null,
+            statusCode: null,
+            backoffRetryOrdinal: 0,
+          },
+          {
+            executionId: 'e-b',
+            source: 'main',
+            modelKey: keyB,
+            at: 2_000,
+            outcome: 'success',
+            durationMs: 600,
+            ttftMs: 100,
+            generationMs: 500,
+            outputTokens: 150,
+            failureKind: null,
+            statusCode: null,
+            backoffRetryOrdinal: 0,
+          },
+        ],
+      },
+    };
+    const snapshot = managedDiagnosticStatsToUsageSnapshot(stats);
+    const reading = resolvePrimaryOutputSpeed(
+      snapshot,
+      summarizeSessionUsage(snapshot),
+      'model-b',
+    );
+    expect(reading?.modelLabel).toBe('model-b');
+    expect(reading?.speed).toBeCloseTo(300, 5);
+    expect(reading?.sampleCount).toBe(1);
   });
 
   it('marks cacheHitUnknown and zeroes cached when no request reported cached usage', () => {
     const base = diagnosticStats.statistics!;
+    const unknownCache = {
+      ...base.totals,
+      tokens: { ...base.totals.tokens, cached: 50 },
+      usageKnown: { ...base.totals.usageKnown, cached: 0 },
+    };
     const snapshot = managedDiagnosticStatsToUsageSnapshot({
       ...diagnosticStats,
       statistics: {
         ...base,
-        totals: {
-          ...base.totals,
-          tokens: { ...base.totals.tokens, cached: 50 },
-          usageKnown: { ...base.totals.usageKnown, cached: 0 },
-        },
+        totals: unknownCache,
+        models: base.models.map((model) => ({
+          ...model,
+          metrics: unknownCache,
+        })),
       },
     });
     expect(snapshot.cacheHitUnknown).toBe(true);
@@ -172,7 +247,7 @@ describe('managedDiagnosticStatsToUsageSnapshot', () => {
         ],
       },
     });
-    expect(snapshot.models.totals?.timingSamples).toEqual([
+    expect(snapshot.models['a'.repeat(64)]?.timingSamples).toEqual([
       { at: 1_000, ttftMs: 200, generationMs: 1_000, outputTokens: 120 },
     ]);
   });
@@ -631,11 +706,12 @@ describe('managedDiagnosticStatsToPanelSnapshot', () => {
       totalLatencyMs: 5_000,
     });
     const composer = managedDiagnosticStatsToUsageSnapshot(stats);
-    expect(composer.models.totals!.api).toEqual({
+    expect(composer.models[modelKey]!.api).toEqual({
       totalRequests: 10,
       totalErrors: 4,
       totalLatencyMs: 5_000,
     });
+    expect(composer.models.totals).toBeUndefined();
   });
 
   it.each([
@@ -726,8 +802,10 @@ describe('managedDiagnosticStatsToPanelSnapshot', () => {
       totalThroughputOutputTokens: 100,
     });
     const composer = managedDiagnosticStatsToUsageSnapshot(stats);
-    expect(composer.models.totals!.generation!.timedRequests).toBe(5);
-    expect(composer.models.totals!.generation!.generationWindowCount).toBe(2);
+    expect(composer.models[modelKey]!.generation!.timedRequests).toBe(5);
+    expect(composer.models[modelKey]!.generation!.generationWindowCount).toBe(
+      2,
+    );
   });
 
   it('carries the trimmed observation window flag and retained recent size', () => {

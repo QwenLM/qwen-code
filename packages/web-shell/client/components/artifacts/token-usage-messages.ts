@@ -4,7 +4,27 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { ruPlural } from '../../utils/plural.js';
+import { arPlural, ruPlural } from '../../utils/plural.js';
+
+function ruMainRequests(count: string | number | undefined): string {
+  return `${ruPlural(count, 'основной', 'основных', 'основных')} ${ruPlural(count, 'запрос', 'запроса', 'запросов')}`;
+}
+
+function ruLatest(count: string | number | undefined): string {
+  return ruPlural(count, 'Последний', 'Последние', 'Последние');
+}
+
+function arMainRequests(count: string | number | undefined): string {
+  return arPlural(
+    count,
+    '0 طلبات رئيسية',
+    '1 طلب رئيسي',
+    'طلبين رئيسيين',
+    `${Number(count ?? 0)} طلبات رئيسية`,
+    `${Number(count ?? 0)} طلباً رئيسياً`,
+    `${Number(count ?? 0)} طلب رئيسي`,
+  );
+}
 
 type TokenUsageMessage =
   | string
@@ -160,6 +180,10 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
     `${v?.model ? `${v.model} · ` : ''}Recent ${v?.count ?? 0} ${Number(v?.count) === 1 ? 'main request' : 'main requests'} (incl. TTFT): ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedRecentGeneration': (v) =>
     `${v?.model ? `${v.model} · ` : ''}Recent ${v?.count ?? 0} ${Number(v?.count) === 1 ? 'main request' : 'main requests'} (generation only): ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedModelEffective': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}Model cumulative (incl. TTFT): ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedModelGeneration': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}Model cumulative (generation only): ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedGenDetail': (v) => `Generation ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedSessionAvg': (v) => `Session avg ${v?.speed ?? ''}`,
   'tokenUsage.history.title': 'Live history · 1 min',
@@ -319,6 +343,10 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
     `${v?.model ? `${v.model} · ` : ''}最近 ${v?.count ?? 0} 次主对话有效速度（含首 token）：${v?.speed ?? ''}`,
   'tokenUsage.bar.speedRecentGeneration': (v) =>
     `${v?.model ? `${v.model} · ` : ''}最近 ${v?.count ?? 0} 次主对话生成速度（不含首 token）：${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedModelEffective': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}该模型累计有效速度（含首 token）：${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedModelGeneration': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}该模型累计生成速度（不含首 token）：${v?.speed ?? ''}`,
   'tokenUsage.bar.speedGenDetail': (v) => `纯生成 ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedSessionAvg': (v) => `会话均值 ${v?.speed ?? ''}`,
   'tokenUsage.history.title': '实时历史 · 分钟',
@@ -485,9 +513,13 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
   'tokenUsage.bar.detailTokens': (v) =>
     `Всего ${v?.total ?? 0} · Ввод ${v?.input ?? 0} (кэш ${v?.cached ?? 0}) · Вывод ${v?.output ?? 0}`,
   'tokenUsage.bar.speedRecentEffective': (v) =>
-    `${v?.model ? `${v.model} · ` : ''}Последние ${v?.count ?? 0} ${ruPlural(v?.count, 'основной запрос', 'основных запроса', 'основных запросов')} (с учётом TTFT): ${v?.speed ?? ''}`,
+    `${v?.model ? `${v.model} · ` : ''}${ruLatest(v?.count)} ${v?.count ?? 0} ${ruMainRequests(v?.count)} (с учётом TTFT): ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedRecentGeneration': (v) =>
-    `${v?.model ? `${v.model} · ` : ''}Последние ${v?.count ?? 0} ${ruPlural(v?.count, 'основной запрос', 'основных запроса', 'основных запросов')} (только генерация): ${v?.speed ?? ''}`,
+    `${v?.model ? `${v.model} · ` : ''}${ruLatest(v?.count)} ${v?.count ?? 0} ${ruMainRequests(v?.count)} (только генерация): ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedModelEffective': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}Накопленная скорость модели (с учётом TTFT): ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedModelGeneration': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}Накопленная скорость модели (только генерация): ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedGenDetail': (v) => `Генерация ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedSessionAvg': (v) =>
     `Среднее за сессию ${v?.speed ?? ''}`,
@@ -651,9 +683,13 @@ export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
   'tokenUsage.bar.detailTokens': (v) =>
     `الإجمالي ${v?.total ?? 0} · الإدخال ${v?.input ?? 0} (الذاكرة المؤقتة ${v?.cached ?? 0}) · الإخراج ${v?.output ?? 0}`,
   'tokenUsage.bar.speedRecentEffective': (v) =>
-    `${v?.model ? `${v.model} · ` : ''}آخر ${v?.count ?? 0} طلبات رئيسية (شامل أول رمز): ${v?.speed ?? ''}`,
+    `${v?.model ? `${v.model} · ` : ''}آخر ${arMainRequests(v?.count)} (شامل أول رمز): ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedRecentGeneration': (v) =>
-    `${v?.model ? `${v.model} · ` : ''}آخر ${v?.count ?? 0} طلبات رئيسية (التوليد فقط): ${v?.speed ?? ''}`,
+    `${v?.model ? `${v.model} · ` : ''}آخر ${arMainRequests(v?.count)} (التوليد فقط): ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedModelEffective': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}السرعة التراكمية للنموذج (شامل أول رمز): ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedModelGeneration': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}السرعة التراكمية للنموذج (التوليد فقط): ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedGenDetail': (v) => `التوليد ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedSessionAvg': (v) => `متوسط الجلسة ${v?.speed ?? ''}`,
   'tokenUsage.history.title': 'السجل المباشر · دقيقة',
