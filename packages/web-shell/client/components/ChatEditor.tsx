@@ -1793,8 +1793,10 @@ function SlashCommandPanel({
     });
   }, [menu.items, menu.selectedIndex, mobile]);
 
+  // A rebuild is not the pointer leaving: keep the detail if its row survives.
   useEffect(() => {
-    setHoverDetail(null);
+    if (!itemRefs.current.includes(hoverAnchorRef.current))
+      setHoverDetail(null);
   }, [menu.items]);
 
   useLayoutEffect(() => {
