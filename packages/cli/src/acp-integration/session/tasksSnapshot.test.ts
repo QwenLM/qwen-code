@@ -15,7 +15,7 @@ import type {
   WorkflowSnapshot,
   WorkflowTask,
 } from '@qwen-code/qwen-code-core';
-import { snapshotArgsUnavailable } from '@qwen-code/qwen-code-core';
+import { snapshotArgsUnavailable } from '@qwen-code/qwen-code-core/agents/workflow-snapshot.js';
 import {
   buildSessionAgentsStatus,
   buildSessionTasksStatus,
