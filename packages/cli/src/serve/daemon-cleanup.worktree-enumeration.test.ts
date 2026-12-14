@@ -142,6 +142,56 @@ describe('daemon cleanup agent-worktrees enumeration failures', () => {
     expect(fs.existsSync(daemonCleanupMarkerPath(workspace))).toBe(false);
     await controller.stop();
   });
+
+  it.skipIf(!permissionBitsEnforced)(
+    'withholds the marker when a stale worktree cannot be removed',
+    async () => {
+      // Enumeration succeeds and the entry is genuinely stale, but the
+      // worktrees directory is unwritable so `git worktree remove` fails.
+      // A zero count here used to be indistinguishable from "nothing stale".
+      execFileSync('git', ['symbolic-ref', 'HEAD', 'refs/heads/main'], {
+        cwd: workspace,
+      });
+      execFileSync('git', ['config', 'user.email', 't@e.com'], {
+        cwd: workspace,
+      });
+      execFileSync('git', ['config', 'user.name', 't'], { cwd: workspace });
+      execFileSync('git', ['config', 'commit.gpgsign', 'false'], {
+        cwd: workspace,
+      });
+      fs.writeFileSync(path.join(workspace, '.gitignore'), 'node_modules/\n');
+      execFileSync('git', ['add', '.'], { cwd: workspace });
+      execFileSync('git', ['commit', '-qm', 'init', '--no-verify'], {
+        cwd: workspace,
+      });
+      const service = new GitWorktreeService(workspace);
+      const created = await service.createUserWorktree('agent-aabbccd', 'main');
+      expect(created.success).toBe(true);
+      const worktreePath = created.worktree!.path;
+      const aged = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+      fs.utimesSync(worktreePath, aged, aged);
+
+      fs.chmodSync(worktreesDir, 0o500);
+      const controller = makeController();
+      let report;
+      try {
+        report = await controller.runCleanup({ reason: 'scheduled' });
+      } finally {
+        fs.chmodSync(worktreesDir, 0o700);
+      }
+      expect(
+        report.categories.find((entry) => entry.category === 'agent-worktrees'),
+      ).toMatchObject({
+        removed: 0,
+        errors: 1,
+        skipped: true,
+        skipReason: 'enumeration_incomplete',
+      });
+      expect(fs.existsSync(daemonCleanupMarkerPath(workspace))).toBe(false);
+      expect(fs.existsSync(worktreePath)).toBe(true);
+      await controller.stop();
+    },
+  );
 });
 
 // Worktree creators anchor at the git top level, so a daemon workspace

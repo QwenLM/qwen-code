@@ -71,9 +71,11 @@ export interface StaleAgentWorktreeCleanupResult {
   reclaimedBytes: number;
   /**
    * False when the sweep could not enumerate the worktrees directory (invalid
-   * root, unsafe containment, or an unreadable directory). Absent on a
-   * completed sweep, including the common "never used worktrees" case, so a
-   * caller can tell a silent failure from a genuinely empty workspace.
+   * root, unsafe containment, or an unreadable directory) **or** when an
+   * individual entry could not be examined (non-ENOENT stat/realpath failure)
+   * or could not be removed. Absent on a completed sweep, including the common
+   * "never used worktrees" case, so a caller can tell a silent failure from a
+   * genuinely empty workspace.
    */
   completed?: boolean;
 }
@@ -220,6 +222,7 @@ export async function cleanupStaleAgentWorktreesWithStats(
 
   let removed = 0;
   let reclaimedBytes = 0;
+  let completed = true;
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     if (!isEphemeralSlug(entry.name)) continue;
@@ -242,6 +245,9 @@ export async function cleanupStaleAgentWorktreesWithStats(
         debugLogger.warn(
           `cleanupStaleAgentWorktrees: cannot stat ${worktreePath} — skipping: ${error}`,
         );
+        // This entry was never examined. Reporting a clean sweep would let
+        // the caller certify the pass and seal the retry for a full interval.
+        completed = false;
       }
       continue;
     }
@@ -302,6 +308,9 @@ export async function cleanupStaleAgentWorktreesWithStats(
       debugLogger.warn(
         `Failed to remove stale agent worktree ${worktreePath}: ${result.error}`,
       );
+      // The entry is still on disk. A clean-looking result here would let the
+      // caller stamp its throttle marker and stop retrying for a full interval.
+      completed = false;
       continue;
     }
     if (result.branchPreserved || result.keptBranch) {
@@ -327,7 +336,9 @@ export async function cleanupStaleAgentWorktreesWithStats(
         : `cleanupStaleAgentWorktrees: removed ${removed} stale worktree(s)`,
     );
   }
-  return { removed, reclaimedBytes };
+  return completed
+    ? { removed, reclaimedBytes }
+    : { removed, reclaimedBytes, completed: false };
 }
 
 /**
