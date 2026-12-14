@@ -16,6 +16,7 @@ import {
   assertWorktreeRootContainment,
   parseWorktreeRoot,
 } from '../utils/worktree-root.js';
+import { realpathNearestExistingAsync } from '../utils/paths.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 
 const debugLogger = createDebugLogger('WORKTREE_CLEANUP');
@@ -182,8 +183,12 @@ export async function cleanupStaleAgentWorktreesWithStats(
   // other I/O error.
   try {
     await fs.access(worktreesDir);
-  } catch {
-    return { removed: 0, reclaimedBytes: 0 };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { removed: 0, reclaimedBytes: 0 };
+    }
+    debugLogger.warn(`Failed to access ${worktreesDir}: ${error}`);
+    return { removed: 0, reclaimedBytes: 0, completed: false };
   }
 
   let entries;
@@ -201,7 +206,11 @@ export async function cleanupStaleAgentWorktreesWithStats(
     await Promise.all(
       (options.protectedWorkspaceCwds ?? []).map(async (cwd) => {
         try {
-          return await fs.realpath(cwd);
+          // The worktree base below is realpath'd, so a protected cwd must be
+          // canonicalized the same way even when its leaf is gone — a lexical
+          // fallback under a symlinked prefix compares unequal and reaps a
+          // live workspace's checkout.
+          return await realpathNearestExistingAsync(cwd);
         } catch {
           return path.resolve(cwd);
         }

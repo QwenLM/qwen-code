@@ -10,13 +10,16 @@ import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveDaemonCleanupSettings } from './daemon-cleanup.js';
+import { loadSettings, getSettingsWarnings } from '../config/settings.js';
+import { WORKSPACE_RESTRICTED_SETTING_KEYS } from '../config/settingsUtils.js';
+import { arePermissionBitsEnforced } from '@qwen-code/serve/support/test-utils/permission-bits.js';
 
 // Real settings files, no loader mock: the resolver is the only place that
 // decides whether an operator value is honored, and its fail-closed arm must
 // survive a settings file the loader itself cannot read.
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
-const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+const permissionBitsEnforced = arePermissionBitsEnforced();
 
 describe('resolveDaemonCleanupSettings', () => {
   let rootDir: string;
@@ -155,6 +158,27 @@ describe('resolveDaemonCleanupSettings', () => {
     });
   });
 
+  it('is registered as workspace-restricted, stripped and warned', () => {
+    // Named key, not list iteration: the resolver already ignores workspace
+    // scope, but without the registration a repository's value is silently
+    // kept in merged settings and no warning tells the operator it is ignored.
+    expect(WORKSPACE_RESTRICTED_SETTING_KEYS).toContain('serve.cleanup');
+    fs.writeFileSync(settingsPath, JSON.stringify({}));
+    const workspaceSettings = path.join(workspace, '.qwen', 'settings.json');
+    fs.mkdirSync(path.dirname(workspaceSettings), { recursive: true });
+    fs.writeFileSync(
+      workspaceSettings,
+      JSON.stringify({ serve: { cleanup: { enabled: false } } }),
+    );
+    const loaded = loadSettings(workspace);
+    expect(loaded.merged.serve?.cleanup).toBeUndefined();
+    expect(
+      getSettingsWarnings(loaded).some((warning) =>
+        warning.includes('serve.cleanup'),
+      ),
+    ).toBe(true);
+  });
+
   it('fails closed when the settings file cannot be read', () => {
     // A directory at the settings path is unreadable as JSON for any uid.
     fs.mkdirSync(settingsPath);
@@ -171,7 +195,7 @@ describe('resolveDaemonCleanupSettings', () => {
     expect(resolveDaemonCleanupSettings(workspace).enabled).toBe(false);
   });
 
-  it.skipIf(isRoot)(
+  it.skipIf(!permissionBitsEnforced)(
     'fails closed when the settings file is unreadable by permission',
     () => {
       fs.writeFileSync(settingsPath, JSON.stringify({}));

@@ -9,6 +9,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { arePermissionBitsEnforced } from '@qwen-code/serve/support/test-utils/permission-bits.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createDaemonCleanupController,
@@ -20,7 +22,7 @@ import type { WorkspaceRegistry } from './workspace-registry.js';
 // unreadable worktrees directory used to return the same zero counts as a
 // workspace that never used worktrees, which certified the pass and stamped
 // the throttle marker.
-const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+const permissionBitsEnforced = arePermissionBitsEnforced();
 
 describe('daemon cleanup agent-worktrees enumeration failures', () => {
   let rootDir: string;
@@ -80,7 +82,7 @@ describe('daemon cleanup agent-worktrees enumeration failures', () => {
     });
   }
 
-  it.skipIf(isRoot)(
+  it.skipIf(!permissionBitsEnforced)(
     'withholds the throttle marker when the real sweeper cannot enumerate',
     async () => {
       fs.chmodSync(worktreesDir, 0o000);
@@ -138,6 +140,90 @@ describe('daemon cleanup agent-worktrees enumeration failures', () => {
       skipReason: 'enumeration_incomplete',
     });
     expect(fs.existsSync(daemonCleanupMarkerPath(workspace))).toBe(false);
+    await controller.stop();
+  });
+});
+
+// Worktree creators anchor at the git top level, so a daemon workspace
+// registered at a monorepo subdirectory must sweep that same directory. The
+// real sweeper and real git worktrees run here: a subdirectory anchor reads a
+// path that never exists and used to certify a complete, error-free pass.
+describe('daemon cleanup agent-worktrees repository anchor', () => {
+  let rootDir: string;
+  let qwenHome: string;
+  let repo: string;
+  let workspace: string;
+
+  beforeEach(() => {
+    rootDir = fs.mkdtempSync(
+      path.join(fs.realpathSync(os.tmpdir()), 'qwen-cleanup-anchor-'),
+    );
+    qwenHome = path.join(rootDir, 'qwen-home');
+    repo = path.join(rootDir, 'repo');
+    workspace = path.join(repo, 'packages', 'pkg');
+    fs.mkdirSync(qwenHome, { recursive: true });
+    fs.mkdirSync(workspace, { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: repo });
+    execFileSync('git', ['symbolic-ref', 'HEAD', 'refs/heads/main'], {
+      cwd: repo,
+    });
+    execFileSync('git', ['config', 'user.email', 't@e.com'], { cwd: repo });
+    execFileSync('git', ['config', 'user.name', 't'], { cwd: repo });
+    execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: repo });
+    fs.writeFileSync(path.join(repo, '.gitignore'), 'node_modules/\n');
+    execFileSync('git', ['add', '.'], { cwd: repo });
+    execFileSync('git', ['commit', '-q', '-m', 'init', '--no-verify'], {
+      cwd: repo,
+    });
+    vi.stubEnv('QWEN_HOME', qwenHome);
+    vi.stubEnv(
+      'QWEN_CODE_MANAGED_NPM_ROOT',
+      path.join(qwenHome, 'updates/npm'),
+    );
+    vi.stubEnv('QWEN_CODE_MANAGED_NPM_PIN', '');
+    Storage.setRuntimeBaseDir(qwenHome);
+  });
+
+  afterEach(() => {
+    Storage.setRuntimeBaseDir(null);
+    vi.unstubAllEnvs();
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  });
+
+  it('sweeps the repository top level for a workspace below the repo root', async () => {
+    const service = new GitWorktreeService(repo);
+    const created = await service.createUserWorktree('agent-aabbccd', 'main');
+    expect(created.success).toBe(true);
+    const worktreePath = created.worktree!.path;
+    const aged = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+    fs.utimesSync(worktreePath, aged, aged);
+
+    const runtime = {
+      workspaceCwd: workspace,
+      primary: true,
+      trusted: true,
+      sessionRuntimeBaseDir: qwenHome,
+      bridge: { getDaemonStatusSnapshot: () => ({ sessions: [] }) },
+    };
+    const controller = createDaemonCleanupController({
+      primaryWorkspace: workspace,
+      workspaceRegistry: {
+        list: () => [runtime],
+        listAll: () => [runtime],
+      } as unknown as WorkspaceRegistry,
+      isPrimaryWorkspaceTrusted: () => true,
+      readSettings: () => ({
+        enabled: true,
+        intervalMs: 6 * 60 * 60 * 1000,
+        keepUpdateVersions: 2,
+        staleAgentWorktreeMs: 7 * 24 * 60 * 60 * 1000,
+      }),
+    });
+    const report = await controller.runCleanup({ reason: 'scheduled' });
+    expect(
+      report.categories.find((entry) => entry.category === 'agent-worktrees'),
+    ).toMatchObject({ removed: 1, errors: 0 });
+    expect(fs.existsSync(worktreePath)).toBe(false);
     await controller.stop();
   });
 });

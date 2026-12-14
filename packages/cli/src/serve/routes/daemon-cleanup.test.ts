@@ -16,6 +16,7 @@ import {
   type DaemonCleanupController,
 } from '../daemon-cleanup.js';
 import { tagListener } from '../local-control/listener-identity.js';
+import { installJsonBodyParser } from '../server/error-handlers.js';
 import { registerDaemonCleanupRoutes } from './daemon-cleanup.js';
 
 function makeReport(dryRun: boolean): DaemonCleanupReport {
@@ -60,7 +61,10 @@ describe('registerDaemonCleanupRoutes', () => {
     mutate?: (opts?: { strict?: boolean }) => RequestHandler;
   }) {
     const app = express();
-    app.use(express.json({ strict: false }));
+    // Mirror the production mount: `express.json({ limit: '10mb' })` keeps
+    // body-parser's default strict mode, which rejects scalar JSON before the
+    // route's own object validation ever runs.
+    installJsonBodyParser(app);
 
     const runCleanup =
       opts.runCleanup ??
@@ -171,10 +175,6 @@ describe('registerDaemonCleanupRoutes', () => {
 
     for (const badBody of [
       [],
-      'not-an-object',
-      123,
-      null,
-      true,
       { unknownKey: true },
       { dryRun: 'yes' },
       { categories: [] },
@@ -189,6 +189,24 @@ describe('registerDaemonCleanupRoutes', () => {
       expect(((await res.json()) as { code: string }).code).toBe(
         'invalid_cleanup_request',
       );
+    }
+    expect(runCleanup).not.toHaveBeenCalled();
+  });
+
+  it('rejects scalar JSON bodies at the production strict parser', async () => {
+    // The daemon mounts body-parser in its default strict mode, so these never
+    // reach the route's own object validation. Asserting only "400" would also
+    // pass under a `strict: false` parser, where the route answers with its own
+    // error code — a response production does not produce.
+    const { url, runCleanup } = await startApp({});
+    for (const badBody of ['not-an-object', 123, null, true]) {
+      const res = await fetch(`${url}/daemon/cleanup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(badBody),
+      });
+      expect(res.status).toBe(400);
+      expect(await res.text()).not.toContain('invalid_cleanup_request');
     }
     expect(runCleanup).not.toHaveBeenCalled();
   });
@@ -248,6 +266,36 @@ describe('registerDaemonCleanupRoutes', () => {
     expect(((await res.json()) as { code: string }).code).toBe(
       'unsupported_cleanup_media_type',
     );
+    expect(runCleanup).not.toHaveBeenCalled();
+  });
+
+  it('rejects a chunked non-JSON body instead of reading it as no parameters', async () => {
+    // A chunked request carries no content-length, so only the
+    // transfer-encoding half of the unparsed-body guard can catch it. Without
+    // that half this becomes a forced, all-category destructive sweep.
+    const { url, runCleanup } = await startApp({});
+    const { port } = new URL(url);
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = http.request(
+        {
+          host: '127.0.0.1',
+          port: Number(port),
+          path: '/daemon/cleanup',
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'Transfer-Encoding': 'chunked',
+          },
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        },
+      );
+      req.on('error', reject);
+      req.end('{"dryRun":true}');
+    });
+    expect(status).toBe(415);
     expect(runCleanup).not.toHaveBeenCalled();
   });
 

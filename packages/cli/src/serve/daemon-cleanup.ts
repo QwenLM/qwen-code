@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { cleanupStaleAgentWorktreesWithStats } from '@qwen-code/qwen-code-core/services/worktreeCleanup.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { findGitRoot } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import { cleanupOldToolResults } from '@qwen-code/qwen-code-core/utils/toolResultCleanup.js';
 import { InvalidWorktreeRootError } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import {
@@ -143,7 +144,6 @@ export interface DaemonCleanupController {
   stop(): Promise<void>;
   runCleanup(options?: RunDaemonCleanupOptions): Promise<DaemonCleanupReport>;
   notifyDiskPressure(snapshot: DiskSpaceSnapshot): void;
-  getSettings(): ResolvedDaemonCleanupSettings;
   getStatus(): DaemonCleanupSnapshot;
 }
 
@@ -392,8 +392,14 @@ export function createDaemonCleanupController(
                 const root = runWithWorkspaceRuntimeStorage(runtime, () =>
                   readRuntimeWorktreeRootForRoute(runtime),
                 );
+                // The worktree creators anchor at the git top level, so a
+                // workspace registered at a monorepo subdirectory must sweep
+                // the directory they actually write to — otherwise the sweep
+                // reads a path that never exists and certifies a clean pass.
+                const projectRoot =
+                  findGitRoot(runtime.workspaceCwd) ?? runtime.workspaceCwd;
                 const res = await cleanupStaleAgentWorktreesWithStats(
-                  runtime.workspaceCwd,
+                  projectRoot,
                   {
                     cutoffMs: settings.staleAgentWorktreeMs,
                     worktreeRoot: root.normalized,
@@ -680,14 +686,13 @@ export function createDaemonCleanupController(
       // Cheap cooldown test before the forced settings read so a blocked
       // trigger does not pay for a settings reload.
       if (now - lastPressureTriggerAt < pressureCooldownMs) return;
+      // Stamp before the forced settings read: a daemon with cleanup disabled
+      // must not re-read and re-parse the settings files on every pressure
+      // event, which is exactly when the disk is already struggling.
+      lastPressureTriggerAt = now;
       const settings = getCachedSettings(true);
       if (!settings.enabled) return;
-      lastPressureTriggerAt = now;
       triggerBackgroundPass('pressure');
-    },
-
-    getSettings() {
-      return getCachedSettings();
     },
 
     getStatus(): DaemonCleanupSnapshot {

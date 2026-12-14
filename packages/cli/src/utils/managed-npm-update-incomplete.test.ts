@@ -9,6 +9,32 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { pruneManagedNpmUpdateVersions } from './managed-npm-update.js';
+import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
+
+const pruneLogger = vi.hoisted(() => ({
+  isEnabled: () => true,
+  debug: vi.fn(),
+  info: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn(),
+}));
+
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/debugLogger.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/utils/debugLogger.js')
+      >();
+    return {
+      ...actual,
+      createDebugLogger: (tag?: string) =>
+        tag === 'MANAGED_NPM_UPDATE'
+          ? pruneLogger
+          : actual.createDebugLogger(tag),
+    };
+  },
+);
 
 const LAUNCHER_ID = '574c8526593fb595';
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -121,7 +147,100 @@ describe('pruneManagedNpmUpdateVersions incomplete reporting', () => {
     }
   });
 
-  it.skipIf(typeof process.getuid === 'function' && process.getuid() === 0)(
+  it.each([
+    { label: 'a regular file', makeSymlink: false },
+    { label: 'a symlink', makeSymlink: true },
+  ])(
+    'reports a launcher whose versions path is $label instead of certifying',
+    async ({ makeSymlink }) => {
+      const { root, target } = seedLauncher();
+      const oddRoot = path.join(root, 'abcdef0123456789');
+      fs.mkdirSync(oddRoot, { recursive: true });
+      const oddVersions = path.join(oddRoot, 'versions');
+      const outside = path.join(root, 'outside-versions');
+      fs.mkdirSync(path.join(outside, '0.29.0'), { recursive: true });
+      if (makeSymlink) {
+        fs.symlinkSync(outside, oddVersions, 'dir');
+      } else {
+        fs.writeFileSync(oddVersions, 'not a directory');
+      }
+      fs.writeFileSync(
+        path.join(oddRoot, 'active.json'),
+        JSON.stringify({ version: '0.29.4' }),
+      );
+      try {
+        const res = await pruneManagedNpmUpdateVersions({
+          updateRoot: root,
+          keepVersions: 2,
+          minAgeMs: 0,
+          pinned: null,
+        });
+        // The readable sibling is still reclaimed; the unexamined launcher is
+        // not allowed to certify the pass.
+        expect(res.removed).toBe(1);
+        expect(fs.existsSync(target)).toBe(false);
+        expect(res.errors).toBeGreaterThan(0);
+        expect(res.incomplete).toBe(true);
+        expect(res.incompleteReason).toBe('managed_updates_unreadable');
+        expect(fs.existsSync(path.join(outside, '0.29.0'))).toBe(true);
+      } finally {
+        fs.rmSync(oddVersions, { force: true });
+      }
+
+      // Recovery: a real versions tree makes the same launcher examinable.
+      // Three versions so keepVersions: 2 leaves the oldest prunable.
+      for (const version of ['0.29.9', '0.29.8', '0.29.0']) {
+        const dir = path.join(oddVersions, version);
+        fs.mkdirSync(dir, { recursive: true });
+        const old = new Date(Date.now() - 10 * DAY_MS);
+        fs.utimesSync(dir, old, old);
+      }
+      const recovered = await pruneManagedNpmUpdateVersions({
+        updateRoot: root,
+        keepVersions: 2,
+        minAgeMs: 0,
+        pinned: null,
+      });
+      expect(recovered.errors).toBe(0);
+      expect(recovered.incomplete).toBeUndefined();
+      expect(recovered.removed).toBe(1);
+      expect(fs.existsSync(path.join(oddVersions, '0.29.0'))).toBe(false);
+      fs.rmSync(root, { recursive: true, force: true });
+    },
+  );
+
+  it('names the unparseable lease that holds the updates pass incomplete', async () => {
+    const { root } = seedLauncher();
+    const launcherRoot = path.join(root, LAUNCHER_ID);
+    const leasesDir = path.join(launcherRoot, 'leases');
+    fs.mkdirSync(leasesDir, { recursive: true });
+    // A live-looking PID with a corrupt record: the owner cannot be proven, so
+    // the version stays protected. The operator must still be able to find the
+    // file that is holding the whole category incomplete.
+    const leasePath = path.join(leasesDir, `${process.pid}.json`);
+    fs.writeFileSync(leasePath, '{not json');
+    pruneLogger.warn.mockClear();
+    try {
+      const res = await pruneManagedNpmUpdateVersions({
+        updateRoot: root,
+        keepVersions: 2,
+        minAgeMs: 0,
+        pinned: null,
+      });
+      expect(res.incomplete).toBe(true);
+      expect(res.incompleteReason).toBe('managed_updates_unreadable');
+      expect(fs.existsSync(leasePath)).toBe(true);
+      const named = pruneLogger.warn.mock.calls
+        .map((call) => call.map(String).join(' '))
+        .filter((line) => line.includes(leasePath));
+      expect(named.length).toBeGreaterThan(0);
+      expect(named.join('\n')).toContain('unparseable record');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(!arePermissionBitsEnforced())(
     'reports an unexamined launcher instead of certifying the sweep',
     async () => {
       const { root, target } = seedLauncher();

@@ -57,6 +57,7 @@ const mocks = vi.hoisted(() => ({
   mcpRemoveHandler: vi.fn(),
   getCliVersion: vi.fn(),
   installManagedNpmUpdate: vi.fn(),
+  ensureProcessManagedNpmVersionLease: vi.fn(async () => null),
   runWorkspaceRecoveryWorker: vi.fn(),
   runSessionSendMcp: vi.fn(),
   runManagedRuntimeAttestationWorker: vi.fn(),
@@ -110,6 +111,8 @@ vi.mock('./utils/version.js', () => ({
 
 vi.mock('./utils/managed-npm-update.js', () => ({
   installManagedNpmUpdate: mocks.installManagedNpmUpdate,
+  ensureProcessManagedNpmVersionLease:
+    mocks.ensureProcessManagedNpmVersionLease,
 }));
 
 vi.mock('./commands/mcp.js', () => ({

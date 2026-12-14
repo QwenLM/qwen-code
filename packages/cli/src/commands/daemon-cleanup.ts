@@ -196,6 +196,21 @@ export function selectCleanupTarget(
   return { entry: entries[0] };
 }
 
+/**
+ * A pass where every requested category was skipped did no work at all, even
+ * when it reports zero errors (a lock-contended updates sweep skips without
+ * raising an error). Reporting it as "completed … 0 error(s)" with exit 0 would
+ * tell an operator chasing disk usage that the reclaim ran.
+ */
+function everyCategorySkipped(
+  cleanup: DaemonCleanupHttpResponse['cleanup'],
+): boolean {
+  return (
+    cleanup.categories.length > 0 &&
+    cleanup.categories.every((row) => row.skipped === true)
+  );
+}
+
 export function formatCleanupReportLines(
   payload: DaemonCleanupHttpResponse,
 ): string[] {
@@ -203,7 +218,9 @@ export function formatCleanupReportLines(
   const lines: string[] = [];
   const modeLabel = cleanup.dryRun
     ? 'Daemon cleanup dry run (no files deleted):'
-    : `Daemon cleanup completed in ${cleanup.durationMs}ms:`;
+    : everyCategorySkipped(cleanup)
+      ? 'Daemon cleanup incomplete (every category was skipped):'
+      : `Daemon cleanup completed in ${cleanup.durationMs}ms:`;
   lines.push(modeLabel);
   lines.push('CATEGORY          REMOVED   RECLAIMED    ERRORS   NOTE');
   for (const row of cleanup.categories) {
@@ -424,7 +441,11 @@ export async function runDaemonCleanupCommand(
         dispatcher,
       } as RequestInit);
     }
-    text = await response.text().catch(() => '');
+    // A body-read failure (including the client's own timeout abort) must
+    // surface as a failed request, not collapse to an empty string that reads
+    // as a daemon protocol mismatch and sends the operator to update a daemon
+    // that answered correctly.
+    text = await response.text();
   } catch (error) {
     stderr(
       `qwen daemon cleanup: request to ${sanitizeDaemonLogLine(record.url)} failed: ${sanitizeDaemonLogLine(
@@ -464,7 +485,10 @@ export async function runDaemonCleanupCommand(
     return 1;
   }
 
-  const exitCode = payload.cleanup.totalErrors > 0 ? 1 : 0;
+  const exitCode =
+    payload.cleanup.totalErrors > 0 || everyCategorySkipped(payload.cleanup)
+      ? 1
+      : 0;
   if (argv.json === true) {
     stdout(JSON.stringify(payload, null, 2));
     return exitCode;

@@ -26,10 +26,9 @@ const mocks = vi.hoisted(() => {
     stop,
     getStatus,
     runCleanup: vi.fn(),
-    getSettings: vi.fn(),
   }));
   const release = vi.fn(async () => {});
-  const acquireManagedNpmVersionLease = vi.fn(async () => ({ release }));
+  const ensureProcessManagedNpmVersionLease = vi.fn(async () => ({ release }));
   const registerDaemonCleanupRoutes = vi.fn();
   const registerDaemonStatusRoutes = vi.fn();
   const registerDaemonUpdateRoutes = vi.fn();
@@ -40,7 +39,7 @@ const mocks = vi.hoisted(() => {
     getStatus,
     createDaemonCleanupController,
     release,
-    acquireManagedNpmVersionLease,
+    ensureProcessManagedNpmVersionLease,
     registerDaemonCleanupRoutes,
     registerDaemonStatusRoutes,
     registerDaemonUpdateRoutes,
@@ -51,7 +50,8 @@ vi.mock('./daemon-cleanup.js', () => ({
   createDaemonCleanupController: mocks.createDaemonCleanupController,
 }));
 vi.mock('../utils/managed-npm-update.js', () => ({
-  acquireManagedNpmVersionLease: mocks.acquireManagedNpmVersionLease,
+  ensureProcessManagedNpmVersionLease:
+    mocks.ensureProcessManagedNpmVersionLease,
 }));
 vi.mock('./routes/daemon-cleanup.js', () => ({
   registerDaemonCleanupRoutes: mocks.registerDaemonCleanupRoutes,
@@ -114,11 +114,40 @@ describe('registerDaemonControlRoutes', () => {
 
   it('polls the shared disk-space snapshot into notifyDiskPressure', () => {
     vi.useFakeTimers();
-    registerDaemonControlRoutes({} as Application, makeOptions());
+    // Each tick must re-read the shared sampler: a snapshot captured once at
+    // registration would keep delivering the first level forever.
+    const levels: Array<DiskSpaceSnapshot['level']> = [
+      'warning',
+      'critical',
+      'ok',
+    ];
+    let tick = 0;
+    registerDaemonControlRoutes(
+      {} as Application,
+      makeOptions({
+        getDiskSpaceSnapshot: () =>
+          ({
+            ...warnSnapshot,
+            level: levels[Math.min(tick, levels.length - 1)],
+            sampledAtMs: warnSnapshot.sampledAtMs + tick * DISK_SPACE_SAMPLE_MS,
+          }) as DiskSpaceSnapshot,
+      }),
+    );
     expect(mocks.notifyDiskPressure).not.toHaveBeenCalled();
     vi.advanceTimersByTime(DISK_SPACE_SAMPLE_MS);
     expect(mocks.notifyDiskPressure).toHaveBeenCalledTimes(1);
-    expect(mocks.notifyDiskPressure).toHaveBeenCalledWith(warnSnapshot);
+    expect(mocks.notifyDiskPressure).toHaveBeenLastCalledWith(
+      expect.objectContaining({ level: 'warning' }),
+    );
+    tick = 1;
+    vi.advanceTimersByTime(DISK_SPACE_SAMPLE_MS);
+    expect(mocks.notifyDiskPressure).toHaveBeenCalledTimes(2);
+    expect(mocks.notifyDiskPressure).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        level: 'critical',
+        sampledAtMs: warnSnapshot.sampledAtMs + DISK_SPACE_SAMPLE_MS,
+      }),
+    );
     expect(mocks.start).toHaveBeenCalledTimes(1);
   });
 
@@ -191,7 +220,7 @@ describe('registerDaemonControlRoutes', () => {
         serveAppLifecycle: { addAppDrain } as never,
       }),
     );
-    expect(mocks.acquireManagedNpmVersionLease).toHaveBeenCalledTimes(1);
+    expect(mocks.ensureProcessManagedNpmVersionLease).toHaveBeenCalledTimes(1);
     expect(addAppDrain).toHaveBeenCalledWith(handle.stop);
     await handle.stop();
     await handle.stop();

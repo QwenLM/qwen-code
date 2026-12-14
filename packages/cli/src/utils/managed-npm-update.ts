@@ -1371,6 +1371,17 @@ async function readActiveLeasesForPrune(
   }
 
   const versions: string[] = [];
+  // A lease that cannot be parsed proves nothing about its owner, so it keeps
+  // protecting its version (a foreign-namespace process may hold it). That
+  // holds the whole launcher's pass incomplete for as long as the file exists,
+  // so name the file and the reason: without this the operator sees a
+  // permanently skipped updates category with no way to find the cause.
+  const unreadableLease = (name: string, reason: string) => {
+    debugLogger.warn(
+      `Managed npm lease ${path.join(realLeasesDir, name)} cannot be verified (${reason}); its launcher's versions are preserved and the updates pass stays incomplete until the file is repaired or removed.`,
+    );
+    return { status: 'unreadable' } as const;
+  };
   for (const entry of entries) {
     if (LEASE_TMP_FILE_RE.test(entry.name)) {
       if (!dryRun && entry.isFile() && !entry.isSymbolicLink()) {
@@ -1393,7 +1404,7 @@ async function readActiveLeasesForPrune(
     const match = LEASE_FILE_RE.exec(entry.name);
     if (!match) continue;
     if (!entry.isFile() || entry.isSymbolicLink()) {
-      return { status: 'unreadable' };
+      return unreadableLease(entry.name, 'not a regular file');
     }
     const leasePath = path.join(realLeasesDir, entry.name);
     let realLeasePath: string;
@@ -1401,10 +1412,10 @@ async function readActiveLeasesForPrune(
       realLeasePath = await fsPromises.realpath(leasePath);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-      return { status: 'unreadable' };
+      return unreadableLease(entry.name, 'cannot resolve path');
     }
     if (!isStrictlyWithin(realLeasesDir, realLeasePath)) {
-      return { status: 'unreadable' };
+      return unreadableLease(entry.name, 'resolves outside leases/');
     }
 
     let raw: string;
@@ -1412,15 +1423,15 @@ async function readActiveLeasesForPrune(
       raw = await fsPromises.readFile(realLeasePath, 'utf8');
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-      return { status: 'unreadable' };
+      return unreadableLease(entry.name, 'cannot read');
     }
     let record: ManagedNpmLeaseRecord | undefined;
     try {
       record = parseManagedNpmLeaseRecord(JSON.parse(raw), Number(match[1]));
     } catch {
-      return { status: 'unreadable' };
+      return unreadableLease(entry.name, 'unparseable record');
     }
-    if (!record) return { status: 'unreadable' };
+    if (!record) return unreadableLease(entry.name, 'invalid record');
     if (canReclaimManagedNpmLease(record)) {
       if (!dryRun) {
         await fsPromises.unlink(realLeasePath).catch(() => {});
@@ -1578,6 +1589,10 @@ export async function pruneManagedNpmUpdateVersions(
       continue;
     }
     if (!isStrictlyWithin(realUpdateRoot, realLauncherRoot)) {
+      // A well-formed launcher whose real path leaves the update root was never
+      // examined; certifying the pass would seal the retry for a full interval.
+      result.errors++;
+      markIncomplete('managed_updates_unreadable');
       continue;
     }
 
@@ -1597,6 +1612,14 @@ export async function pruneManagedNpmUpdateVersions(
       continue;
     }
     if (!versionsStat.isDirectory() || versionsStat.isSymbolicLink()) {
+      // The versions tree of a well-formed launcher is not a real directory, so
+      // none of its versions were examined. Same rule as the read failures
+      // above: an unexamined launcher must not certify the pass.
+      debugLogger.warn(
+        `Managed npm versions path is not a real directory: ${versionsDir}`,
+      );
+      result.errors++;
+      markIncomplete('managed_updates_unreadable');
       continue;
     }
     let realVersionsDir: string;
@@ -1614,6 +1637,8 @@ export async function pruneManagedNpmUpdateVersions(
       continue;
     }
     if (!isStrictlyWithin(realLauncherRoot, realVersionsDir)) {
+      result.errors++;
+      markIncomplete('managed_updates_unreadable');
       continue;
     }
 

@@ -763,4 +763,167 @@ describe('daemon cleanup command', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it('accepts a populated lastRun and rejects malformed ones', async () => {
+    // A real non-dry-run response carries a populated lastRun; the null branch
+    // alone would leave the validator's populated arm unexercised.
+    const populated = makePayload(false);
+    populated.cleanupStatus.lastRun = {
+      reason: 'scheduled',
+      startedAt: '2026-12-10T11:00:00.000Z',
+      finishedAt: '2026-12-10T11:00:01.000Z',
+      durationMs: 1000,
+      totalRemoved: 1,
+      totalReclaimedBytes: 1024,
+      totalErrors: 0,
+    };
+    const out: string[] = [];
+    const code = await runDaemonCleanupCommand(
+      { json: true },
+      {
+        readDiscoveries: () => ({ entries: [makeEntry(4170)] }),
+        fetchImpl: vi.fn(
+          async () => new Response(JSON.stringify(populated), { status: 200 }),
+        ) as unknown as typeof fetch,
+        env: {},
+        stdout: (line) => out.push(line),
+        stderr: () => {},
+      },
+    );
+    expect(code).toBe(0);
+    expect(JSON.parse(out.join('\n')).cleanupStatus.lastRun.reason).toBe(
+      'scheduled',
+    );
+
+    for (const mutate of [
+      (lastRun: Record<string, unknown>) => {
+        lastRun['reason'] = 'bogus';
+      },
+      (lastRun: Record<string, unknown>) => {
+        lastRun['durationMs'] = -1;
+      },
+      (lastRun: Record<string, unknown>) => {
+        lastRun['startedAt'] = 42;
+      },
+      (lastRun: Record<string, unknown>) => {
+        lastRun['totalErrors'] = '0';
+      },
+      (lastRun: Record<string, unknown>) => {
+        delete lastRun['finishedAt'];
+      },
+    ]) {
+      const wire = JSON.parse(JSON.stringify(populated)) as {
+        cleanupStatus: { lastRun: Record<string, unknown> };
+      };
+      mutate(wire.cleanupStatus.lastRun);
+      const err: string[] = [];
+      const badCode = await runDaemonCleanupCommand(
+        {},
+        {
+          readDiscoveries: () => ({ entries: [makeEntry(4170)] }),
+          fetchImpl: vi.fn(
+            async () => new Response(JSON.stringify(wire), { status: 200 }),
+          ) as unknown as typeof fetch,
+          env: {},
+          stdout: () => {},
+          stderr: (line) => err.push(line),
+        },
+      );
+      expect(badCode).toBe(1);
+      expect(err.join('\n')).toContain('unexpected response payload');
+    }
+  });
+
+  it('fails a pass whose every category was skipped even with zero errors', async () => {
+    // A lock-contended updates sweep skips without raising an error, so
+    // totalErrors alone would print "completed … 0 error(s)" and exit 0 while
+    // nothing was reclaimed.
+    const payload = makePayload(false);
+    payload.cleanup.categories = [
+      {
+        category: 'updates',
+        removed: 0,
+        reclaimedBytes: 0,
+        errors: 0,
+        skipped: true,
+        skipReason: 'managed_updates_lock_contended',
+      },
+    ];
+    payload.cleanup.totalRemoved = 0;
+    payload.cleanup.totalReclaimedBytes = 0;
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runDaemonCleanupCommand(
+      {},
+      {
+        readDiscoveries: () => ({ entries: [makeEntry(4170)] }),
+        fetchImpl: vi.fn(
+          async () => new Response(JSON.stringify(payload), { status: 200 }),
+        ) as unknown as typeof fetch,
+        env: {},
+        stdout: (line) => out.push(line),
+        stderr: (line) => err.push(line),
+      },
+    );
+    expect(code).toBe(1);
+    expect(out.join('\n')).toContain(
+      'Daemon cleanup incomplete (every category was skipped):',
+    );
+    expect(out.join('\n')).not.toContain('Daemon cleanup completed');
+  });
+
+  it('still reports completion when only some categories were skipped', async () => {
+    const payload = makePayload(false);
+    payload.cleanup.categories = [
+      ...payload.cleanup.categories,
+      {
+        category: 'tool-results',
+        removed: 0,
+        reclaimedBytes: 0,
+        errors: 0,
+        skipped: true,
+        skipReason: 'enumeration_incomplete',
+      },
+    ];
+    const out: string[] = [];
+    const code = await runDaemonCleanupCommand(
+      {},
+      {
+        readDiscoveries: () => ({ entries: [makeEntry(4170)] }),
+        fetchImpl: vi.fn(
+          async () => new Response(JSON.stringify(payload), { status: 200 }),
+        ) as unknown as typeof fetch,
+        env: {},
+        stdout: (line) => out.push(line),
+        stderr: () => {},
+      },
+    );
+    expect(code).toBe(0);
+    expect(out.join('\n')).toContain('Daemon cleanup completed in 42ms:');
+  });
+
+  it('reports a body-read failure as a failed request, not a protocol mismatch', async () => {
+    // The client's own timeout abort lands here. Collapsing it to an empty
+    // body would blame the daemon's version for a truncated transfer.
+    const err: string[] = [];
+    const code = await runDaemonCleanupCommand(
+      {},
+      {
+        readDiscoveries: () => ({ entries: [makeEntry(4170)] }),
+        fetchImpl: vi.fn(async () => ({
+          ok: true,
+          status: 200,
+          text: async () => {
+            throw new Error('terminated');
+          },
+        })) as unknown as typeof fetch,
+        env: {},
+        stdout: () => {},
+        stderr: (line) => err.push(line),
+      },
+    );
+    expect(code).toBe(1);
+    expect(err.join('\n')).toContain('failed: terminated');
+    expect(err.join('\n')).not.toContain('unexpected response payload');
+  });
 });

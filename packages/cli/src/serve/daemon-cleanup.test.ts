@@ -19,6 +19,7 @@ import {
 } from './daemon-cleanup.js';
 import type { DiskSpaceSnapshot } from './disk-space-monitor.js';
 import type { WorkspaceRegistry } from './workspace-registry.js';
+import { arePermissionBitsEnforced } from '@qwen-code/serve/support/test-utils/permission-bits.js';
 
 const worktreeSweep = vi.hoisted(() => ({ impl: vi.fn() }));
 vi.mock(
@@ -348,7 +349,9 @@ describe('createDaemonCleanupController', () => {
     expect(controller.getStatus().lastRun?.reason).toBe('pressure');
     clock += 1_000;
     controller.notifyDiskPressure(pressure);
-    await Promise.resolve();
+    // Yield past the background pass's own awaits: a single microtask would
+    // let a deleted cooldown pass this assertion before its sweep landed.
+    await new Promise((resolve) => setTimeout(resolve, 25));
     expect(worktreeSweep.impl).toHaveBeenCalledTimes(1);
     clock += 120_000;
     controller.notifyDiskPressure(pressure);
@@ -356,7 +359,164 @@ describe('createDaemonCleanupController', () => {
     await controller.stop();
   });
 
-  it.skipIf(typeof process.getuid === 'function' && process.getuid() === 0)(
+  it('passes the configured staleness cutoff and byte measurement to the sweep', async () => {
+    const controller = makeController({
+      readSettings: () => settings({ staleAgentWorktreeMs: 3 * 24 * HOUR_MS }),
+    });
+    await controller.runCleanup({ categories: ['agent-worktrees'] });
+    const [, options] = worktreeSweep.impl.mock.calls[0] as [
+      string,
+      { cutoffMs: number; measureBytes: boolean },
+    ];
+    expect(options.cutoffMs).toBe(3 * 24 * HOUR_MS);
+    expect(options.measureBytes).toBe(true);
+    await controller.stop();
+  });
+
+  it('protects registered-but-not-active entries the runtime list omits', async () => {
+    const registeredOnly = path.join(rootDir, 'registered-only');
+    const base = registry([{ cwd: workspace }]);
+    const controller = makeController({
+      registry: {
+        list: () => base.list(),
+        listAll: () => base.listAll(),
+        listAllEntries: () => [
+          {
+            workspaceId: 'w0',
+            workspaceCwd: workspace,
+            state: 'active',
+          },
+          {
+            workspaceId: 'w1',
+            workspaceCwd: registeredOnly,
+            state: 'blocked',
+          },
+        ],
+      } as unknown as WorkspaceRegistry,
+    });
+    await controller.runCleanup({ categories: ['agent-worktrees'] });
+    const [, options] = worktreeSweep.impl.mock.calls[0] as [
+      string,
+      { protectedWorkspaceCwds: string[] },
+    ];
+    expect(options.protectedWorkspaceCwds).toContain(registeredOnly);
+    await controller.stop();
+  });
+
+  it('stamps a per-workspace marker, not one constant filename', async () => {
+    const primaryMarker = daemonCleanupMarkerPath(workspace);
+    const secondaryMarker = daemonCleanupMarkerPath(secondary);
+    expect(primaryMarker).not.toBe(secondaryMarker);
+    const controller = makeController();
+    await controller.runCleanup({ reason: 'scheduled' });
+    expect(fs.existsSync(primaryMarker)).toBe(true);
+    expect(fs.existsSync(secondaryMarker)).toBe(false);
+    await controller.stop();
+  });
+
+  it('sweeps every distinct runtime base, not just the first', async () => {
+    const otherBase = path.join(rootDir, 'other-base');
+    fs.mkdirSync(otherBase, { recursive: true });
+    const seedIn = (base: string): string => {
+      const tempDir = Storage.runWithResolvedRuntimeBaseDir(base, () =>
+        Storage.getGlobalTempDir(),
+      );
+      const file = path.join(tempDir, 'proj', 'tool-results', 'old.txt');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, 'x'.repeat(128));
+      const old = new Date(nowMs - 5 * 24 * HOUR_MS);
+      fs.utimesSync(file, old, old);
+      fs.utimesSync(path.dirname(file), old, old);
+      return file;
+    };
+    const primaryFile = seedIn(qwenHome);
+    const otherFile = seedIn(otherBase);
+    const runtimes = [
+      {
+        workspaceCwd: workspace,
+        primary: true,
+        trusted: true,
+        sessionRuntimeBaseDir: qwenHome,
+        bridge: { getDaemonStatusSnapshot: () => ({ sessions: [] }) },
+      },
+      {
+        workspaceCwd: secondary,
+        primary: false,
+        trusted: true,
+        sessionRuntimeBaseDir: otherBase,
+        bridge: { getDaemonStatusSnapshot: () => ({ sessions: [] }) },
+      },
+    ];
+    const controller = makeController({
+      registry: {
+        list: () => runtimes,
+        listAll: () => runtimes,
+      } as unknown as WorkspaceRegistry,
+    });
+    const report = await controller.runCleanup({
+      categories: ['tool-results'],
+      reason: 'manual',
+    });
+    expect(report.totalErrors).toBe(0);
+    expect(fs.existsSync(primaryFile)).toBe(false);
+    expect(fs.existsSync(otherFile)).toBe(false);
+    await controller.stop();
+  });
+
+  it('reports the updates category skipped when its prune is incomplete', async () => {
+    const { versions } = seedUpdates();
+    const leases = path.join(path.dirname(versions), 'leases');
+    fs.mkdirSync(leases, { recursive: true });
+    // An unparseable lease proves nothing about its owner, so the pruner keeps
+    // the launcher's versions and reports incomplete. That must surface as a
+    // skipped category and withhold the marker, exactly like the other two.
+    fs.writeFileSync(path.join(leases, `${process.pid}.json`), '{not json');
+    const controller = makeController();
+    const report = await controller.runCleanup({ reason: 'scheduled' });
+    expect(
+      report.categories.find((entry) => entry.category === 'updates'),
+    ).toMatchObject({
+      skipped: true,
+      skipReason: 'managed_updates_unreadable',
+    });
+    expect(fs.existsSync(daemonCleanupMarkerPath(workspace))).toBe(false);
+    await controller.stop();
+  });
+
+  it('does not re-read settings on every pressure event while disabled', async () => {
+    let reads = 0;
+    let clock = nowMs;
+    const controller = createDaemonCleanupController({
+      primaryWorkspace: workspace,
+      workspaceRegistry: registry([{ cwd: workspace }]),
+      isPrimaryWorkspaceTrusted: () => true,
+      readSettings: () => {
+        reads++;
+        return settings({ enabled: false });
+      },
+      startupDelayMs: 0,
+      pressureCooldownMs: 60_000,
+      now: () => clock,
+    });
+    const pressure = {
+      enabled: true,
+      level: 'critical',
+    } as DiskSpaceSnapshot;
+    controller.notifyDiskPressure(pressure);
+    const afterFirst = reads;
+    expect(afterFirst).toBeGreaterThan(0);
+    for (let i = 0; i < 5; i++) {
+      clock += 1_000;
+      controller.notifyDiskPressure(pressure);
+    }
+    // The cooldown must throttle the attempt itself, not only the enabled
+    // path: a disabled daemon under disk pressure must not re-parse settings
+    // on every event.
+    expect(reads).toBe(afterFirst);
+    await controller.stop();
+  });
+
+  it.skipIf(!arePermissionBitsEnforced())(
     'withholds the marker when a tool-results subtree reports errors',
     async () => {
       // `completed` is root-scoped: an unreadable project directory surfaces
@@ -384,7 +544,7 @@ describe('createDaemonCleanupController', () => {
     },
   );
 
-  it.skipIf(typeof process.getuid === 'function' && process.getuid() === 0)(
+  it.skipIf(!arePermissionBitsEnforced())(
     'withholds the marker when deletions fail even though enumeration completed',
     async () => {
       // Readable but unwritable subtree: readdir succeeds (so `completed`

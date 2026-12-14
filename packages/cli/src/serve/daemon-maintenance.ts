@@ -5,7 +5,7 @@
  */
 
 import type { Application, RequestHandler } from 'express';
-import { acquireManagedNpmVersionLease } from '../utils/managed-npm-update.js';
+import { ensureProcessManagedNpmVersionLease } from '../utils/managed-npm-update.js';
 import {
   createDaemonCleanupController,
   type DaemonCleanupSnapshot,
@@ -57,9 +57,8 @@ export function registerDaemonControlRoutes(
     // This profile runs no cleanup of its own, but the process may still
     // run an older managed release: hold the version lease so another daemon's
     // pruner cannot delete it mid-run, and release it on graceful app drain.
-    const versionLeasePromise = acquireManagedNpmVersionLease().catch(
-      () => null,
-    );
+    // The process-wide entry point shares one lease with the CLI bootstrap.
+    const versionLeasePromise = ensureProcessManagedNpmVersionLease();
     const hostedHandle: DaemonMaintenanceHandle = {
       getCleanupSnapshot: () => undefined,
       stop: (() => {
@@ -104,7 +103,9 @@ export function registerDaemonControlRoutes(
     mutate,
   });
 
-  const versionLeasePromise = acquireManagedNpmVersionLease().catch(() => null);
+  // Shares the process-wide lease the CLI bootstrap publishes, so a daemon
+  // holds exactly one lease file for its running version.
+  const versionLeasePromise = ensureProcessManagedNpmVersionLease();
 
   const handle: DaemonMaintenanceHandle = {
     getCleanupSnapshot: () => cleanupController.getStatus(),
