@@ -505,6 +505,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_file_read_cursor',
       'workspace_file_write',
       'workspace_file_upload',
+      'session_transcript_compact',
       'workspace_file_delete',
       'workspace_directory_create',
       'workspace_directory_delete',
