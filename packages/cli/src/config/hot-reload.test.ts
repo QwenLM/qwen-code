@@ -22,8 +22,8 @@ import type {
   ModelProvidersConfig,
 } from '@qwen-code/qwen-code-core';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
-import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import { ModelRegistry } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import type { LoadedSettings, Settings } from './settings.js';
 import type {
   SettingsWatcher,
