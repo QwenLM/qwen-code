@@ -308,6 +308,7 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
             // section with closeWorker(): a browser close landing between the
             // test and the store would otherwise pin a worker socket that
             // nothing ever closes.
+            boolean overflow = false;
             synchronized (sendLock) {
                 // The browser may have closed while the worker upgrade was in
                 // flight; do not pin a worker terminal to a dead browser.
@@ -338,9 +339,16 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
                 }
                 worker.set(webSocket);
                 for (PendingSend pending : preAttach) {
-                    chainSend(webSocket, pending.op(), pending.bytes());
+                    if (chainSend(webSocket, pending.op(), pending.bytes())) {
+                        overflow = true;
+                        break;
+                    }
                 }
                 preAttach.clear();
+            }
+            if (overflow) {
+                closeQuietly(browser, CloseStatus.TOO_BIG_TO_PROCESS);
+                return;
             }
             webSocket.request(1);
         }
@@ -427,6 +435,7 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
          * the connection. */
         private void send(Function<WebSocket,
                 CompletionStage<WebSocket>> op, int bytes) {
+            boolean overflow = false;
             synchronized (sendLock) {
                 if (failed) {
                     return;
@@ -435,42 +444,44 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
                     pendingBytes.addAndGet(-bytes);
                     fail();
                     closeWorker();
-                    closeQuietly(browser, CloseStatus.TOO_BIG_TO_PROCESS);
-                    return;
-                }
-                WebSocket webSocket = worker.get();
-                if (webSocket == null) {
-                    // The worker upgrade is still in flight; hold the frame
-                    // (already accounted) until onOpen flushes the queue.
-                    if (preAttach.size() >= MAX_PENDING_ENTRIES) {
-                        pendingBytes.addAndGet(-bytes);
-                        fail();
-                        closeWorker();
-                        closeQuietly(browser, CloseStatus.TOO_BIG_TO_PROCESS);
-                        return;
+                    overflow = true;
+                } else {
+                    WebSocket webSocket = worker.get();
+                    if (webSocket == null) {
+                        // The worker upgrade is still in flight; hold the frame
+                        // (already accounted) until onOpen flushes the queue.
+                        if (preAttach.size() >= MAX_PENDING_ENTRIES) {
+                            pendingBytes.addAndGet(-bytes);
+                            fail();
+                            closeWorker();
+                            overflow = true;
+                        } else {
+                            preAttach.add(new PendingSend(op, bytes));
+                        }
+                    } else {
+                        overflow = chainSend(webSocket, op, bytes);
                     }
-                    preAttach.add(new PendingSend(op, bytes));
-                    return;
                 }
-                chainSend(webSocket, op, bytes);
+            }
+            if (overflow) {
+                closeQuietly(browser, CloseStatus.TOO_BIG_TO_PROCESS);
             }
         }
 
         /** Chains one already-accounted send onto the pending tail; the caller
-         * holds {@code sendLock}. */
-        private void chainSend(WebSocket webSocket,
+         * holds {@code sendLock}. Returns {@code true} when backpressure overflowed. */
+        private boolean chainSend(WebSocket webSocket,
                 Function<WebSocket, CompletionStage<WebSocket>> op,
                 int bytes) {
             if (failed) {
-                return;
+                return false;
             }
             if (chainedEntries.incrementAndGet() > MAX_PENDING_ENTRIES) {
                 chainedEntries.decrementAndGet();
                 pendingBytes.addAndGet(-bytes);
                 fail();
                 closeWorker();
-                closeQuietly(browser, CloseStatus.TOO_BIG_TO_PROCESS);
-                return;
+                return true;
             }
             sendTail = sendTail.thenCompose(ignored -> {
                 if (failed) {
@@ -489,14 +500,13 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
                     closeQuietly(browser, new CloseStatus(TERMINAL_LOST_CLOSE_CODE));
                 }
             });
+            return false;
         }
 
         private void sendToBrowser(WebSocketMessage<?> message) {
             try {
-                synchronized (browser) {
-                    if (browser.isOpen()) {
-                        browser.sendMessage(message);
-                    }
+                if (browser.isOpen()) {
+                    browser.sendMessage(message);
                 }
             } catch (Exception error) {
                 fail();

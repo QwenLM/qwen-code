@@ -27,7 +27,10 @@ import {
   it,
   vi,
 } from 'vitest';
-import type { ToolRegistryFactory } from '@qwen-code/core';
+import type {
+  AttachmentToolUseContext,
+  ToolRegistryFactory,
+} from '@qwen-code/core';
 import type { HookCoordinatorAdapter } from '../../../../../core/src/core/hook-coordinator-types.js';
 import type { SessionStateKeyProvider } from '../../../../../core/src/services/session-state-crypto.js';
 import type {
@@ -48,7 +51,8 @@ const harness = vi.hoisted(() => ({
   calls: [] as Array<{ commands: unknown[] }>,
   businesses: [] as Array<string | undefined>,
   requestSets: [] as string[],
-  observeInput: undefined as undefined
+  observeInput: undefined as
+    | undefined
     | ((context: Record<string, unknown>) => void),
 }));
 
@@ -149,7 +153,6 @@ function createRunnerConfig(sessionId: string): SessionQueryRunnerConfig {
   const hookCoordinator: HookCoordinatorAdapter = {
     fireBefore: vi.fn().mockResolvedValue(null),
     fireAfter: vi.fn().mockResolvedValue(null),
-    drainPendingAsyncContext: vi.fn().mockReturnValue(undefined),
     fireStopFailure: vi.fn().mockResolvedValue(undefined),
     dispose: vi.fn(),
   };
@@ -224,6 +227,57 @@ describe('SessionQueryRunner submitMessage 的 selectedSkills 透传', () => {
   it('未选择 Skill 时合成命令不携带 selectedSkills', async () => {
     const command = await submitAndCapture({});
     expect(command.selectedSkills).toBeUndefined();
+  });
+
+  it('passes the per-query model to attachments without modifying the session model', async () => {
+    const observed: unknown[] = [];
+    harness.observeInput = (context) => observed.push(context['externalContext']);
+    try {
+      await submitAndCapture({ model: 'pdf-text-model' });
+      expect(observed[0]).toMatchObject({ effectiveModel: 'pdf-text-model', modelOverride: 'pdf-text-model' });
+      harness.calls.length = 0;
+      await submitAndCapture({});
+      expect(observed[1]).toMatchObject({ effectiveModel: MODEL_KEY, modelOverride: undefined });
+    } finally {
+      harness.observeInput = undefined;
+    }
+  });
+});
+
+describe('SessionQueryRunner Skill listing reload', () => {
+  it('retains the listing baseline across turns and skill reload', async () => {
+    const runnerConfig = createRunnerConfig('skill-reload');
+    let ctx: AttachmentToolUseContext | undefined;
+    harness.observeInput = (context) => {
+      ctx = context['attachmentCtx'] as AttachmentToolUseContext;
+    };
+    const runner = new SessionQueryRunnerCtor(runnerConfig);
+    try {
+      for (let turn = 0; turn < 2; turn++) {
+        for await (const _message of runner.submitMessage('continue', {
+          promptSuggestions: false,
+        })) {
+          continue;
+        }
+        if (turn === 0) {
+          ctx!.sentSkillFingerprints.set(
+            ctx!.agentId ?? 'main',
+            new Map([['inspect', 'digest']]),
+          );
+          for (const [listener] of vi.mocked(
+            runnerConfig.config.onSkillChange,
+          ).mock.calls) {
+            listener();
+          }
+        }
+      }
+      expect(
+        ctx!.sentSkillFingerprints.get(ctx!.agentId ?? 'main')?.get('inspect'),
+      ).toBe('digest');
+    } finally {
+      harness.observeInput = undefined;
+      runner.dispose();
+    }
   });
 });
 
@@ -314,6 +368,7 @@ describe(
               promptSuggestions: false
             }
           )) {
+            // Drain the request to observe preparation and query-end timing.
           }
           expect(observed?.['businessId']).toBe('original');
           expect(observed?.['requestPreparationTiming']).toBeDefined();

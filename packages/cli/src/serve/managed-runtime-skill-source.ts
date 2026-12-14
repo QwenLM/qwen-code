@@ -330,11 +330,7 @@ export class ManagedRuntimeSkillSources {
             )
               failed('invalid_skill_manifest');
             const observed = await this.scan(root, directory, source, budget);
-            if (
-              observed.files.filter(
-                (file) => file === 'SKILL.md' || file.endsWith('/SKILL.md'),
-              ).length !== 1
-            )
+            if (!observed.files.includes('SKILL.md'))
               failed('invalid_skill_manifest');
             candidate = {
               name: skill.name,
@@ -408,12 +404,7 @@ export class ManagedRuntimeSkillSources {
         bytes: 0,
         entries: 0,
       });
-      if (
-        first.files.filter(
-          (file) => file === 'SKILL.md' || file.endsWith('/SKILL.md'),
-        ).length !== 1
-      )
-        failed('invalid_skill_manifest');
+      if (!first.files.includes('SKILL.md')) failed('invalid_skill_manifest');
       if (first.digest !== op.digest || second.digest !== first.digest)
         failed('source_changed');
       const manifest = path.join(copied, 'SKILL.md');

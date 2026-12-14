@@ -8,7 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { I18nProvider } from '../../i18n';
+import { I18nProvider, type WebShellLanguage } from '../../i18n';
 import type { PermissionRequest } from '../../adapters/types';
 import { AskUserQuestion, type AskUserQuestionDraft } from './AskUserQuestion';
 import { BrowserTurnNotifications } from '../../browser-turn-notifications';
@@ -102,10 +102,11 @@ function rerender(
   req: PermissionRequest = request,
   onAskDetails?: () => void,
   disabled?: boolean,
+  language: WebShellLanguage = 'en',
 ): void {
   act(() =>
     root!.render(
-      <I18nProvider language="en">
+      <I18nProvider language={language}>
         <AskUserQuestion
           request={req}
           onConfirm={onConfirm}
@@ -124,11 +125,12 @@ function render(
   req: PermissionRequest = request,
   onAskDetails?: () => void,
   disabled?: boolean,
+  language: WebShellLanguage = 'en',
 ): void {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
-  rerender(keyboardActive, req, onAskDetails, disabled);
+  rerender(keyboardActive, req, onAskDetails, disabled, language);
 }
 
 function optionButtons(): HTMLButtonElement[] {
@@ -916,6 +918,21 @@ describe('AskUserQuestion multiple questions', () => {
     pressKey(optionButtons()[0]!, 'ArrowRight');
     expect(container!.textContent).toContain('Pick a size');
     expect(container!.textContent).not.toContain('→ next');
+  });
+
+  it('mirrors the horizontal arrows and the previous hint in Arabic', () => {
+    render(undefined, multipleQuestionsRequest, undefined, undefined, 'ar');
+    pressKey(optionButtons()[0]!, 'Enter');
+
+    expect(container!.textContent).toContain('→ السابق');
+    expect(container!.textContent).not.toContain('← السابق');
+
+    pressKey(optionButtons()[0]!, 'ArrowRight');
+    expect(container!.textContent).toContain('Pick a color');
+    expect(container!.textContent).not.toContain('→ السابق');
+
+    pressKey(optionButtons()[0]!, 'ArrowLeft');
+    expect(container!.textContent).toContain('Pick a size');
   });
 
   it('moves between questions with horizontal arrows from an action button', () => {
@@ -2356,6 +2373,91 @@ describe('managed question contract parity', () => {
           text: 'single line answer',
         },
       ],
+    );
+  });
+
+  it('renders localized recommended badges, deduplicates legacy suffixes, and submits raw option labels', () => {
+    const onConfirm = vi.fn().mockResolvedValue(true);
+    const onError = vi.fn();
+    const req: PermissionRequest = {
+      id: 'req-recommended',
+      sessionId: 'sess-1',
+      toolCallId: 'tc-rec',
+      toolName: 'ask_user_question',
+      title: '选择数据库？',
+      content: [],
+      options: [
+        { id: 'submit', label: 'Submit', kind: 'allow_once' },
+        { id: 'cancel', label: 'Cancel', kind: 'reject_once' },
+      ],
+      rawInput: {
+        questions: [
+          {
+            question: '选择数据库？',
+            header: '数据库',
+            options: [
+              {
+                label: 'PostgreSQL (Recommended) ',
+                description: '关系型数据库',
+                recommended: true,
+              },
+              {
+                label: '(Recommended)',
+                description: '仅含旧标记',
+                recommended: true,
+              },
+              {
+                label: 'SQLite (Recommended)',
+                description: '嵌入式数据库',
+                recommended: 'no' as unknown as boolean,
+              },
+            ],
+            multiSelect: false,
+          },
+        ],
+      },
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() =>
+      root!.render(
+        <StrictMode>
+          <I18nProvider language="zh-CN">
+            <AskUserQuestion
+              request={req}
+              onConfirm={onConfirm}
+              onError={onError}
+              keyboardActive={false}
+            />
+          </I18nProvider>
+        </StrictMode>,
+      ),
+    );
+
+    const badges = container.querySelectorAll(
+      '[data-web-shell-recommended-badge]',
+    );
+    expect(badges).toHaveLength(2);
+    expect(badges[0]!.textContent).toBe('推荐');
+    expect(badges[1]!.textContent).toBe('推荐');
+    const firstOption = optionButtons()[0]!;
+    expect(firstOption.textContent).toContain('PostgreSQL');
+    expect(firstOption.textContent).not.toContain('(Recommended)');
+    // Marker-only label displays only the localized badge without repeating English text.
+    const markerOnlyOption = optionButtons()[1]!;
+    expect(markerOnlyOption.textContent).not.toContain('(Recommended)');
+    expect(markerOnlyOption.textContent).toContain('推荐');
+    // Non-boolean recommended must neither render a badge nor alter the label.
+    const thirdOption = optionButtons()[2]!;
+    expect(thirdOption.textContent).toContain('SQLite (Recommended)');
+
+    // Submitting keeps the raw option label untouched.
+    act(() => submitButton()!.click());
+    expect(onConfirm).toHaveBeenCalledExactlyOnceWith(
+      'req-recommended',
+      'submit',
+      { '0': 'PostgreSQL (Recommended) ' },
     );
   });
 });

@@ -31,16 +31,58 @@ permissions:
   actions: 'read'
   contents: 'read'
   issues: 'write'
+  # The PR-gate arm reads commits/{sha}/pulls to confirm a green gate run
+  # belongs to the same PR and commit; without pull-requests read that lookup
+  # 403s and the arm never retires an issue.
+  pull-requests: 'read'
 
 jobs:
-  resolve:
-    name: 'Retire resolved failure issues'
-    # Same main-side events the reporter files from, restricted to green
-    # conclusions. A pull-request run proves nothing about main and must not
-    # retire a main-side issue. SDK Java publishes no push run, so its dispatch
-    # and schedule arms are its only chances to go green.
+  check_pr:
+    name: 'Check for a prior merge of this PR head'
+    # The reporter only files PR failures after merge. A first green run
+    # started before that merge cannot cover an older report for this head.
+    # Keep this read outside the queue shared with the failure reporter.
     if: >-
       ${{ github.repository == 'QwenLM/qwen-code' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow.name == 'Managed Agent gate' &&
+      contains(fromJSON('["pull_request","pull_request_review"]'), github.event.workflow_run.event) &&
+      github.event.workflow_run.run_attempt == 1 }}
+    runs-on: 'ubuntu-latest'
+    timeout-minutes: 5
+    permissions:
+      pull-requests: 'read'
+    outputs:
+      eligible: '${{ steps.pr.outputs.eligible }}'
+    steps:
+      - name: 'Check whether the head merged before the green run started'
+        id: 'pr'
+        env:
+          GH_TOKEN: '${{ github.token }}'
+          RUN_HEAD_SHA: '${{ github.event.workflow_run.head_sha }}'
+          RUN_STARTED_AT: '${{ github.event.workflow_run.run_started_at }}'
+        run: |-
+          set -euo pipefail
+          if [[ -z "${RUN_HEAD_SHA}" || -z "${RUN_STARTED_AT}" ]]; then
+            echo '::warning::Missing the head SHA or run start time; deferring to the resolver.'
+            exit 0
+          fi
+          if eligible="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${RUN_HEAD_SHA}/pulls?per_page=100" |
+            jq -r --arg sha "${RUN_HEAD_SHA}" --arg started "${RUN_STARTED_AT}" '
+              any(.[]; .base.ref == "main" and .head.sha == $sha
+                and .merged_at != null and .merged_at < $started)
+            ')"; then
+            echo "eligible=${eligible}" >> "${GITHUB_OUTPUT}"
+          else
+            echo '::warning::Could not check the merge time; deferring to the resolver.'
+          fi
+
+  resolve:
+    name: 'Retire resolved failure issues'
+    needs: 'check_pr'
+    # Main and reruns skip check_pr. Only a definite negative skips resolution.
+    if: >-
+      ${{ !cancelled() && github.repository == 'QwenLM/qwen-code' &&
       github.event.workflow_run.conclusion == 'success' &&
       ((github.event.workflow_run.head_branch == 'main' &&
       (github.event.workflow_run.event == 'push' ||
@@ -48,7 +90,11 @@ jobs:
       contains(fromJSON('["E2E Tests","Qwen Code CI","SDK Java","Desktop Checks","tui-parity","Managed Agent loop verification"]'), github.event.workflow.name)))) ||
       (github.event.workflow_run.event == 'workflow_dispatch' &&
       github.event.workflow_run.head_branch == 'main' &&
-      github.event.workflow.name == 'SDK Java')) }}
+      github.event.workflow.name == 'SDK Java') ||
+      ((github.event.workflow_run.event == 'pull_request' ||
+      github.event.workflow_run.event == 'pull_request_review') &&
+      github.event.workflow.name == 'Managed Agent gate' &&
+      needs.check_pr.outputs.eligible != 'false')) }}
     runs-on: 'ubuntu-latest'
     timeout-minutes: 10
     concurrency:
@@ -65,6 +111,8 @@ jobs:
           RUN_ID: '${{ github.event.workflow_run.id }}'
           RUN_STARTED_AT: '${{ github.event.workflow_run.run_started_at }}'
           RUN_URL: '${{ github.event.workflow_run.html_url }}'
+          RUN_HEAD_SHA: '${{ github.event.workflow_run.head_sha }}'
+          RUN_EVENT: '${{ github.event.workflow_run.event }}'
         run: |-
           set -euo pipefail
           work="$(mktemp -d)"
@@ -72,7 +120,7 @@ jobs:
 
           # The token only needs to read this run and write issues; the
           # reporting bot's PAT is optional in the reporter and is not used
-          # here. Every issue this job closes must have been reported after
+          # here. Every issue this job closes must have been reported before
           # the run started, so the timestamp comparison below is load-bearing.
           green_jobs="${work}/green-jobs.txt"
           if ! gh api --paginate \
@@ -187,9 +235,34 @@ jobs:
             if [[ "${covered}" != true ]]; then
               continue
             fi
+            # A PR gate is proof only at its own commit, for its own PR.
+            resolved_from_pr=false
+            if [[ "${RUN_EVENT}" == 'pull_request' ||
+              "${RUN_EVENT}" == 'pull_request_review' ]]; then
+              failure_sha="$(printf '%s\n' "${latest_record}" \
+                | grep -oE '· commit `[^`]+`' | head -1 \
+                | sed -e 's/^· commit `//' -e 's/`$//')"
+              if [[ -z "${failure_sha}" || "${RUN_HEAD_SHA}" != "${failure_sha}"* ]]; then
+                continue
+              fi
+              associated_pr="${work}/associated-pr-${number}.json"
+              if ! gh api "repos/${REPO}/commits/${RUN_HEAD_SHA}/pulls" \
+                --jq 'map(select(.base.ref == "main" and .head.sha == "'"${RUN_HEAD_SHA}"'")) | length == 1' \
+                > "${associated_pr}"; then
+                echo "::warning::Could not verify the PR behind #${number}; leaving it open."
+                continue
+              fi
+              if [[ "$(cat "${associated_pr}")" != true ]]; then
+                continue
+              fi
+              resolved_from_pr=true
+            fi
+            close_comment="Main green run ${RUN_URL} covered this report's failed jobs."
+            [[ "${resolved_from_pr}" != true ]] ||
+              close_comment="This PR's green run ${RUN_URL} at the same commit covered this report's failed jobs."
             if gh issue close "${number}" --repo "${REPO}" \
               --reason completed \
-              --comment "Main \`${WORKFLOW_NAME}\` run ${RUN_URL} completed green and covered every job this report's latest failure record named. Closing; the reporter reopens this issue if the signature recurs."; then
+              --comment "${close_comment} Closing; the reporter reopens this issue if the signature recurs."; then
               closed=$((closed + 1))
             else
               echo "::warning::Could not close #${number}."

@@ -124,11 +124,11 @@ export const TEST_AGENTS = {
   }),
 
   /**
-   * An agent with expertise in tracking, analytics, and reporting.
+   * An agent with expertise in tracking, analytics, and metrics.
    */
   ANALYTICS_AGENT: createAgent({
     name: 'analytics-agent',
-    description: 'An expert in tracking, analytics, and reporting.',
+    description: 'An expert in tracking, analytics, and metrics.',
     tools: ['Read', 'Write'],
     body: 'You are the analytics agent.',
   }),

@@ -7,14 +7,29 @@
 
 import { randomUUID } from 'node:crypto';
 import { createAttachmentMessage } from '../../attachments/factory.js';
-import { getAttachmentMessages } from '../../attachments/get-attachments.js';
+import {
+  ATTACHMENT_TIMEOUT_MS,
+  getAttachmentMessages,
+} from '../../attachments/get-attachments.js';
 import { isContextAttachmentMessage } from '../../attachments/context-messages.js';
 import { getEnvironmentAttachments } from '../../attachments/generators/environment-generators.js';
 import { drainHookOutputAttachments } from '../../attachments/generators/hook-generators.js';
 import { getSessionContextAttachments } from '../../attachments/generators/session-context-generators.js';
 import { getSkillListingConfig } from '../../attachments/generators/skill-generators.js';
 import { getDateChangeAttachments } from '../../attachments/generators/system-generators.js';
-import { extractTodosFromHistory } from '../../attachments/generators/todo-generators.js';
+import {
+  getBackgroundTaskStatusAttachments,
+  getTaskReminderAttachments,
+} from '../../attachments/generators/task-generators.js';
+import {
+  getContentBlocks,
+  isToolUseBlock,
+} from '../../compression-v2/message-types.js';
+import {
+  extractTodosFromHistory,
+  getTodoReminderAttachments,
+} from '../../attachments/generators/todo-generators.js';
+import { withTimeout } from '../../attachments/maybe.js';
 import type { SessionContextReason } from '../../attachments/models/session-context-attachment.js';
 import {
   restoreToolFileReadState,
@@ -32,7 +47,6 @@ import {
 } from '../../compression-v2/thresholds.js';
 import { generationFromModelConfig } from '../../config/generation-config.js';
 import type { McpInfo } from '../../mcp/tools/mcp-tool.js';
-import { createUserMessage } from '../../protocol/transcript/conversions.js';
 import type {
   AttachmentMessage,
   Message,
@@ -40,7 +54,8 @@ import type {
 import type { ModelStreamTool } from '../../provider/modelStreamRequest.js';
 import type { QueuedCommand } from '../../services/messageQueueManager.js';
 import { loadLatestSessionUsage } from '../../services/session-state-usage.js';
-import { sessionStatsService } from '../../services/session-stats.js';
+
+import { uiTelemetryService } from '../../services/uiTelemetry.js';
 import {
   TASK_UPDATE_TOOL_NAME,
   WRITE_TODOS_TOOL_NAME,
@@ -85,6 +100,7 @@ import {
 import { isRemoteWorkerMode } from '../../utils/headless.js';
 import { yieldToEventLoop } from '../handler-support.js';
 import { QODER_PROVIDER_ID } from '../../provider/modelProvider.js';
+import type { ModelSelection } from '../../provider/model/modelSelection.js';
 import type { LlmFailureKind } from '../events.js';
 import type {
   PreparedRequest,
@@ -117,7 +133,6 @@ export interface AssembledRequest {
   model: QueryModelState;
   toolSchemas: ModelStreamTool[];
   conversation: ReturnType<typeof prepareRequestConversation>;
-  requestMessagesBuildDurationMs: number;
   projectionOptions: ReturnType<typeof buildModelProjectionOptions>;
   capturedMcpIdentities: Map<string, McpInfo>;
   requestSnapshot: CacheSafeQuerySnapshot;
@@ -173,6 +188,21 @@ export function getToolSchemas(
   modelKey: string,
 ): ModelStreamTool[] {
   return state.input.params.toolRegistry?.getSchema(modelKey) ?? [];
+}
+
+export async function prepareMainModelRequest(
+  state: QueryState,
+  selection: ModelSelection,
+  signal: AbortSignal,
+): Promise<void> {
+  const { config, params, selectInput } = state.input;
+  if (params.isSubagent || selectInput.purpose !== 'main') return;
+  await config.preparePendingSessionTools?.(signal, 'request');
+  await raceWithAbortSignal(
+    config.prepareMainModelRequest?.(selection, signal) ?? Promise.resolve(),
+    signal,
+  );
+  signal.throwIfAborted();
 }
 
 function subagentAgentId(state: QueryState): string | undefined {
@@ -235,6 +265,7 @@ export async function prepareRequest(
     await injectInterTurnAttachments(ctx, work, options.attachmentCtx);
   }
 
+  options.requestPreparationTiming?.turn.phase('request_prepare');
   if (signal.aborted) {
     return {
       kind: 'stopped',
@@ -284,13 +315,7 @@ async function selectInitialModel(
           contextWindow: config.getEffectiveContextWindow(resolution.model),
         }
       : undefined;
-  if (!options.isSubagent && selectInput.purpose === 'main') {
-    await raceWithAbortSignal(
-      config.prepareMainModelRequest?.(resolution, signal) ?? Promise.resolve(),
-      signal,
-    );
-    signal.throwIfAborted();
-  }
+  await prepareMainModelRequest(state, resolution, signal);
   let systemPrompt = options.systemPrompt;
   let promptResult;
   if (options.resolveSystemPrompt) {
@@ -340,7 +365,7 @@ async function selectInitialModel(
     taskId: state.lifecycle!.requestSetId,
     promptText: input.promptText,
     isSubagent: options.isSubagent === true,
-    isWorkflow: Boolean(options.isWorkflowAgent),
+    isWorkflow: Boolean(options.workflowTelemetry),
     isRemoteWorker: isRemoteWorkerMode(),
     trigger: options.taskTrigger,
   });
@@ -357,6 +382,14 @@ function compactParentFor(model: QueryModelState): CompressionRequestModel {
     generation: generationFromModelConfig(model.resolution.config),
     contextWindow: model.contextWindow,
   };
+}
+
+function recordCompaction(state: QueryState, iterationIndex: number): void {
+  const telemetry = state.input.compressionTelemetry;
+  state.input.taskTelemetry.compactionCount++;
+  telemetry.compactSeq++;
+  telemetry.lastCompactIterationIndex = iterationIndex;
+  telemetry.pendingPostCompactSeq = telemetry.compactSeq;
 }
 
 async function runReactiveCompact(
@@ -415,11 +448,13 @@ async function runReactiveCompact(
       ),
       sessionStateStore: options.sessionStateStore,
       requestPrefixMessages: state.lastRequestPrefixMessages,
+      telemetryCtx: input.compressionTelemetry,
     },
   });
   if (!reactiveResult?.newHistory) return false;
 
   work.sessionContextReason = 'compaction';
+  recordCompaction(state, state.requestIndex);
   runLogger.debug(
     `[AgentLoop] PTL: reactive compact succeeded, retrying with compacted history`,
   );
@@ -524,13 +559,54 @@ function getSessionContextMessages(
 
 async function getPostCompactContextMessages(
   ctx: LlmRoundContext,
-  _work: PreparationWork,
+  work: PreparationWork,
   history: readonly Message[],
 ): Promise<AttachmentMessage[]> {
+  // Hosts with onCompressionCompleted already snapshot background tasks inside
+  // finalizePostCompact. Independent subagent loops have no such callback.
+  const { input } = ctx.state;
+  const attachmentCtx = input.params.attachmentCtx;
+  let statusMessages: AttachmentMessage[] = [];
+  if (
+    !input.params.onCompressionCompleted &&
+    attachmentCtx &&
+    input.config.taskRegistry &&
+    work.model
+  ) {
+    try {
+      const names = new Set(
+        getToolSchemas(ctx.state, work.model.key).map((tool) => tool.name),
+      );
+      const statuses = getBackgroundTaskStatusAttachments(
+        input.config,
+        attachmentCtx,
+        { hasToolEnabled: (name) => names.has(name) },
+      );
+      if (statuses.length > 0) {
+        const last = history.at(-1);
+        if (
+          last?.type === 'assistant' &&
+          getContentBlocks(last).some(isToolUseBlock)
+        ) {
+          (attachmentCtx.pendingPostCompactDeltaAttachments ??= []).push(
+            ...statuses,
+          );
+        } else {
+          statusMessages = statuses.map(createAttachmentMessage);
+        }
+      }
+    } catch (error) {
+      runLogger.warn(
+        '[AgentLoop] Failed to snapshot background task status:',
+        error,
+      );
+    }
+  }
   return (
     await Promise.all([
       getEnvironmentMessages(ctx, history),
       getDateChangeMessages(ctx, history),
+      statusMessages,
     ])
   ).flat();
 }
@@ -674,6 +750,7 @@ async function injectInterTurnAttachments(
     }
   }
   const startedMidTurnCommands = removeConsumedMidTurnCommands(midTurnCommands);
+  input.taskTelemetry.recordCommands(startedMidTurnCommands);
   for (const command of startedMidTurnCommands) {
     if (command.uuid) {
       ctx.emit({
@@ -692,6 +769,35 @@ async function injectInterTurnAttachments(
         (cmd) => cmd.commandMode === 'task-notification' && cmd.stopHookActive,
       ),
   };
+}
+
+async function getInitialProgressReminders(
+  { state, signal }: LlmRoundContext,
+  messages: readonly Message[],
+  toolSchemas: readonly ModelStreamTool[],
+): Promise<Attachment[]> {
+  const { config, params } = state.input;
+  const todoReminders = getTodoReminderAttachments(
+    messages,
+    toolSchemas.some((tool) => tool.name === WRITE_TODOS_TOOL_NAME),
+    params.attachmentCtx?.lastKnownTodos,
+  );
+  if (
+    !toolSchemas.some((tool) => tool.name === TASK_UPDATE_TOOL_NAME) ||
+    !config.isTasksEnabled()
+  ) {
+    return todoReminders;
+  }
+  const taskReminders = await raceWithAbortSignal(
+    withTimeout(
+      'getTaskReminderAttachments',
+      async () =>
+        getTaskReminderAttachments(messages, config.getTaskStore(), true),
+      ATTACHMENT_TIMEOUT_MS,
+    ),
+    signal,
+  );
+  return [...todoReminders, ...taskReminders];
 }
 
 async function assembleRequest(
@@ -766,45 +872,35 @@ async function assembleRequest(
   // The durable pending user turn, startup context and hook output must count
   // toward the threshold, but none of them may enter the compressible history
   // or be folded into the compact summary.
+  const toolSchemas = getToolSchemas(state, model.key);
+  const initialProgressReminders =
+    !state.model &&
+    !isSubagent &&
+    selectInput.purpose === 'main' &&
+    options.attachmentCtx
+      ? await getInitialProgressReminders(
+          ctx,
+          work.runtime.messages,
+          toolSchemas,
+        )
+      : undefined;
   const durablePendingTurnMessages = getPendingTurnMessages(work.runtime);
+  // Hooks (including completed async hooks from HookSystem and AgentTeam
+  // mailbox via drainTeammateMailbox) may finish after the initial state has
+  // been materialized. Feed them into requestMessages.prepare() so they are
+  // included in this iteration's threshold input, retained across retries, and
+  // persisted uniformly by requestMessages.commit().
+  const attachmentCtx = options.attachmentCtx;
+  const lateHookAttachments = attachmentCtx
+    ? drainHookOutputAttachments(attachmentCtx, config)
+    : [];
   const { newMessages, pendingTurnMessages } = model.requestMessages.prepare(
     work.runtime,
+    initialProgressReminders,
+    lateHookAttachments,
   );
   for (const message of newMessages) ctx.emit(message);
 
-  // Background (async) hooks may have produced context since the last model
-  // turn. Drain before compression so the threshold sees the same tail that
-  // the provider request will see.
-  if (options.hookCoordinator) {
-    const asyncContext = options.hookCoordinator.drainPendingAsyncContext();
-    if (asyncContext) {
-      runLogger.log(
-        `[AgentLoop] Injecting async hook context (${asyncContext.length} chars)`,
-      );
-      const asyncContextMessage = createUserMessage(asyncContext, {
-        isMeta: true,
-      });
-      ctx.emit(asyncContextMessage);
-      pendingTurnMessages.push(asyncContextMessage);
-    }
-  }
-
-  // Hooks may finish after the initial state has been materialized. Include
-  // those late request-only attachments in this iteration's threshold input.
-  const attachmentCtx = options.attachmentCtx;
-  if (
-    attachmentCtx &&
-    (attachmentCtx.pendingHookOutputs.length > 0 ||
-      attachmentCtx.pendingHookAttachments.length > 0)
-  ) {
-    for (const att of drainHookOutputAttachments(attachmentCtx)) {
-      const msg = createAttachmentMessage(att);
-      ctx.emit(msg);
-      pendingTurnMessages.push(msg);
-    }
-  }
-
-  const toolSchemas = getToolSchemas(state, model.key);
   // 普通历史与 fork 前缀共用准备入口；压缩后只替换 state，再调用同一入口。
   const prepareConversation = (
     latestUsage?: RequestTokenInput['latestUsage'],
@@ -825,11 +921,11 @@ async function assembleRequest(
   let latestUsage: RequestTokenInput['latestUsage'] =
     await loadLatestSessionUsage(options.sessionStateStore).catch(() => null);
   let conversation = prepareConversation(latestUsage);
-  let requestMessagesBuildDurationMs = conversation.messagesBuildDurationMs;
   const compressionPipeline = options.compressionPipeline;
   // Check the exact next request before dispatch. Compaction receives the
   // same count as the capacity guard unless it changes the request history.
   if (compressionPipeline) {
+    input.compressionTelemetry.currentIterationIndex = state.requestIndex;
     // The pending user turn is excluded so the fork-compact summarizer never
     // folds an unsent prompt or its input attachments into the summary. The
     // complete turn still counts toward the threshold.
@@ -881,6 +977,7 @@ async function assembleRequest(
           pendingTurnForThreshold:
             pendingTurnMessages.length > 0 ? pendingTurnMessages : undefined,
           requestPrefixMessages: conversation.prefixMessages,
+          telemetryCtx: input.compressionTelemetry,
         }),
       ),
     );
@@ -896,6 +993,7 @@ async function assembleRequest(
             config.getTargetDir() ??
             process.cwd(),
         );
+      recordCompaction(state, state.requestIndex);
       // Save lastKnownTodos before the pre-compaction history is discarded,
       // in case finalizePostCompact (inside onCompressionCompleted) throws.
       if (attachmentCtx) {
@@ -963,9 +1061,8 @@ async function assembleRequest(
       // 历史已经替换，不复用压缩前的 usage 或投影结果。
       latestUsage = undefined;
       conversation = prepareConversation();
-      requestMessagesBuildDurationMs += conversation.messagesBuildDurationMs;
       if (!isSubagent && conversation.tokenCount.tokens > 0) {
-        sessionStatsService.setLastPromptTokenCount(
+        uiTelemetryService.setLastPromptTokenCount(
           conversation.tokenCount.tokens,
         );
       }
@@ -990,7 +1087,6 @@ async function assembleRequest(
       pendingTurnMessages.push(...sessionContextMessages);
     }
     conversation = prepareConversation(latestUsage);
-    requestMessagesBuildDurationMs += conversation.messagesBuildDurationMs;
   }
 
   const modelRequestId =
@@ -1047,6 +1143,7 @@ async function assembleRequest(
   }
 
   work.runtime = model.requestMessages.commit(work.runtime);
+
   const requestIndex = round.requestIndex;
   const loopId = makeLoopId(promptId, requestIndex);
   const selectedModel = model.resolution.model;
@@ -1078,6 +1175,8 @@ async function assembleRequest(
       ...state.toolUseContext,
       requestId: modelRequestId,
       mcpToolIdentities: capturedMcpIdentities,
+      telemetryTaskId: lifecycle.requestSetId,
+      telemetryIterationIndex: requestIndex,
       modelDisplayName: selectedModel.displayName,
       modelKey: canonicalModelKey,
       modelEntry: selectedModel,
@@ -1165,7 +1264,6 @@ async function assembleRequest(
       model,
       toolSchemas,
       conversation,
-      requestMessagesBuildDurationMs,
       projectionOptions: modelProjectionOptions,
       capturedMcpIdentities,
       requestSnapshot,
@@ -1178,4 +1276,15 @@ async function assembleRequest(
           : undefined,
     },
   };
+}
+
+/** Telemetry for the compaction a request was the first after. */
+export function reportPostCompactionTurnIfPending(
+  state: QueryState,
+  requestIndex: number,
+): void {
+  const telemetry = state.input.compressionTelemetry;
+  if (telemetry.pendingPostCompactSeq <= 0) return;
+
+  telemetry.pendingPostCompactSeq = 0;
 }

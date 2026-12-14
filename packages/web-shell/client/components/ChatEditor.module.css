@@ -250,6 +250,10 @@
   will-change: opacity;
 }
 
+[data-managed-empty] .dacAura {
+  inset: -16px;
+}
+
 .dacAura::before,
 .dacAura::after {
   position: absolute;
@@ -393,6 +397,32 @@
   padding: 6px;
 }
 
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu]) {
+  width: min(
+    var(--radix-popover-trigger-width),
+    var(--radix-popover-content-available-width),
+    calc(100vw - 16px)
+  );
+  max-width: min(
+    var(--radix-popover-trigger-width),
+    var(--radix-popover-content-available-width),
+    calc(100vw - 16px)
+  );
+}
+
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashList {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashItem {
+  min-height: 44px;
+  justify-content: center;
+  padding: 8px 12px;
+}
+
 :global([data-web-shell-slash-detail]) {
   z-index: calc(var(--web-shell-popover-z-index, 1000) + 1);
   width: min(320px, calc(100vw - 24px));
@@ -425,6 +455,18 @@
   white-space: normal;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
+}
+
+:global([data-web-shell-toolbar-popover][data-web-shell-model-picker]) {
+  width: 280px;
+  padding: 8px;
+  gap: 0;
+}
+
+/* Dated snapshots can share a prefix longer than the picker width. */
+.dropdownCheck .dropdownItemLabel {
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 :global(
@@ -492,51 +534,40 @@
   .dropdownItemLabel,
 :global([data-web-shell-toolbar-popover][data-web-shell-mode-popover])
   .dropdownItemDanger
-  .dropdownItemDesc {
+  .dropdownItemDesc,
+:global([data-web-shell-mode-sheet]) .dropdownItemDanger .dropdownItemIcon,
+:global([data-web-shell-mode-sheet]) .dropdownItemDanger .dropdownItemLabel,
+:global([data-web-shell-mode-sheet]) .dropdownItemDanger .dropdownItemDesc {
   color: var(--destructive);
 }
 
-:global([data-web-shell-reasoning-popover]) {
-  overflow-x: hidden;
+:global([data-web-shell-model-submenu][data-web-shell-toolbar-popover]),
+:global([data-web-shell-model-sheet] [data-web-shell-model-submenu]) {
+  z-index: calc(var(--web-shell-popover-z-index, 1000) + 1);
+  width: min(180px, calc(100vw - 24px));
+  padding: 8px;
   overflow-y: auto;
 }
 
-:global([data-web-shell-model-submenu]) {
-  z-index: calc(var(--web-shell-popover-z-index, 1000) + 1);
-  min-width: min(280px, var(--radix-popover-content-available-width));
-}
-
-:global([data-web-shell-model-sheet]) .dropdownItemLabel {
+:global([data-web-shell-mode-sheet]) .dropdownItemLabel,
+:global([data-web-shell-mode-sheet]) .dropdownItemDesc {
   white-space: normal;
   overflow-wrap: anywhere;
 }
 
-/* The sheet is portaled out of .editorShell, so the mobile composer's 44px
-   overrides never reach its controls. The section row keeps its own taller
-   floor. The sheet also stands in for the popover in narrow desktop windows,
-   where a mouse needs none of this, so the floor is keyed on the pointer. */
 @media (hover: none) and (pointer: coarse) {
-  :global([data-web-shell-model-sheet]) .dropdownItem:not(.sheetSectionRow),
-  :global([data-web-shell-model-sheet]) .reasoningThinkingRow,
-  :global([data-web-shell-model-sheet]) .reasoningEffortRow,
-  :global([data-web-shell-model-sheet]) [data-web-shell-model-sheet-done],
-  :global([data-web-shell-model-sheet]) .dropdownSearchRow > button {
+  :global([data-web-shell-mode-sheet]) .dropdownItem,
+  :global([data-web-shell-mode-sheet]) [data-web-shell-mode-sheet-done] {
     min-width: 44px;
     min-height: 44px;
-  }
-
-  /* The Thinking row is not itself a control: its switch is. Growing the row
-     alone would add dead space, so the switch's own hit rect grows with it. */
-  :global([data-web-shell-model-sheet])
-    [data-web-shell-thinking-toggle]::after {
-    inset-block: -13px;
   }
 }
 
 .slashPanel {
   max-height: min(
     460px,
-    calc(var(--radix-popover-content-available-height) - 20px)
+    calc(var(--radix-popover-content-available-height) - 20px),
+    var(--slash-panel-viewport-max-height, 460px)
   );
   overflow: hidden;
   cursor: default;
@@ -623,7 +654,7 @@
   background: transparent;
   color: var(--foreground);
   font: inherit;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
 }
 
@@ -645,7 +676,7 @@
   .slashDescription {
   display: none;
   overflow-wrap: anywhere;
-  text-align: left;
+  text-align: start;
   white-space: normal;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -668,6 +699,54 @@
 :global([data-web-shell-slash-menu][data-web-shell-compact-overlay])
   .slashSectionCount {
   display: none;
+}
+
+/* Mobile density. The visible room above the soft keyboard is only a few
+   rows tall, so spend it on rows instead of chrome: no inter-row gap, no
+   group divider, a one-line group header and a one-line selected description.
+   The 12px reserve mirrors the compact overlay's 6px padding, which the
+   desktop rule's 20px (p-2.5) would over-charge here. */
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashPanel {
+  max-height: min(
+    460px,
+    calc(var(--radix-popover-content-available-height) - 12px),
+    var(--slash-panel-viewport-max-height, 460px)
+  );
+}
+
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashList {
+  gap: 0;
+}
+
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashSection {
+  display: none;
+}
+
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashSectionHeader {
+  padding: 2px 8px 0;
+  line-height: 12px;
+}
+
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashDescription {
+  font-size: 11px;
+  line-height: 16px;
+  -webkit-line-clamp: 1;
+}
+
+/* Real catalogs carry long names and argument hints; letting them wrap makes
+   row height unpredictable and spends the scarce keyboard-room on a second
+   line of one row. Ellipsize like desktop so every row stays one 44px target. */
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashCommand {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow-wrap: normal;
 }
 
 .slashItem:hover,
@@ -787,7 +866,7 @@
   font-size: 12px;
   font-weight: 400;
   line-height: 20px;
-  text-align: left;
+  text-align: start;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -834,7 +913,7 @@
 .atPanel[data-web-shell-compact-overlay] .atItemSubtitle {
   justify-self: start;
   overflow-wrap: anywhere;
-  text-align: left;
+  text-align: start;
   text-overflow: clip;
   white-space: normal;
 }
@@ -967,6 +1046,10 @@
   line-height: 18px;
 }
 
+.atPanel[data-web-shell-mobile-at-mention-panel] .atSearchInput {
+  font-size: 16px;
+}
+
 .atSearchInput::placeholder {
   color: var(--muted-foreground);
 }
@@ -1016,7 +1099,7 @@
   background: transparent;
   color: var(--foreground);
   font: inherit;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
 }
 
@@ -1101,7 +1184,7 @@
 .atItemSubtitle {
   color: var(--muted-foreground);
   justify-self: end;
-  text-align: right;
+  text-align: end;
 }
 
 @keyframes at-item-icon-spin {
@@ -1218,7 +1301,7 @@
   width: 12px;
   height: 12px;
   flex: 0 0 auto;
-  margin-left: 7px;
+  margin-inline-start: 7px;
   background: currentColor;
   mask: var(--composer-tag-icon-url) center / contain no-repeat;
   -webkit-mask: var(--composer-tag-icon-url) center / contain no-repeat;
@@ -1233,26 +1316,28 @@
 }
 
 .tagLabel {
-  padding: 3px 0 3px 7px;
+  padding-block: 3px;
+  padding-inline: 7px 0;
   color: var(--chat-editor-accent-color);
 }
 
 .tagIcon + .tagLabel {
-  padding-left: 0.5ch;
+  padding-inline-start: 0.5ch;
 }
 
 .tagValue {
   max-width: 32ch;
-  padding: 3px 0 3px 0.5ch;
+  padding-block: 3px;
+  padding-inline: 0.5ch 0;
   color: var(--foreground, #e4e4e4);
   opacity: 1;
 }
 
-/* The label and value carry no right padding of their own; the remove button
-   supplies that edge when it is present. A chip without one ends on the
-   content box, so it needs the inset itself. */
+/* The label and value carry no trailing padding of their own; the remove
+   button supplies that edge when it is present. A chip without one ends on
+   the content box, so it needs the inset itself. */
 .tagContent:last-child {
-  padding-right: 7px;
+  padding-inline-end: 7px;
 }
 
 .tagRemove {
@@ -1511,12 +1596,12 @@
 }
 
 .toolbarLeading {
-  margin-left: -5px;
+  margin-inline-start: -5px;
   min-width: 0;
 }
 
 .editorShell[data-web-shell-compact-composer] .toolbarLeading {
-  margin-left: 0;
+  margin-inline-start: 0;
 }
 
 .toolbar[data-mobile-voice-active='true'] .toolbarLeading,
@@ -1525,7 +1610,7 @@
 }
 
 .toolbar[data-mobile-voice-active='true'] .toolbarRight {
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 
 .toolbarStart {
@@ -1644,7 +1729,7 @@
   display: none;
   position: absolute;
   top: var(--git-branch-badge-offset, -2px);
-  right: var(--git-branch-badge-offset, -3px);
+  inset-inline-end: var(--git-branch-badge-offset, -3px);
   width: var(--git-branch-badge-size, 7px);
   height: var(--git-branch-badge-size, 7px);
   border-radius: 50%;
@@ -1800,12 +1885,12 @@
 
 .toolbarRight {
   flex-shrink: 0;
-  margin-right: -5px;
+  margin-inline-end: -5px;
 }
 
 .editorShell[data-web-shell-compact-composer] .toolbarRight {
   gap: 0;
-  margin-right: 0;
+  margin-inline-end: 0;
 }
 
 .editorShell[data-web-shell-compact-composer]
@@ -1900,20 +1985,18 @@
 }
 
 .dropdownSearch {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  position: relative;
+  flex: none;
+  margin-bottom: 8px;
 }
 
-.dropdownSearchRow {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.dropdownSearchRow > :first-child {
-  min-width: 0;
-  flex: 1 1 auto;
+.dropdownSearch > svg {
+  position: absolute;
+  top: 50%;
+  inset-inline-start: 11px;
+  transform: translateY(-50%);
+  color: var(--muted-foreground);
+  pointer-events: none;
 }
 
 .dropdownList {
@@ -1926,8 +2009,13 @@
   overflow-y: auto;
 }
 
-.dropdownListConstrained {
-  max-height: 250px;
+.dropdownCheck {
+  gap: 0;
+  overscroll-behavior: contain;
+}
+
+:global([data-web-shell-model-picker]) .dropdownCheck {
+  max-height: 232px;
 }
 
 .dropdownEmpty {
@@ -1948,7 +2036,7 @@
   font-size: 14px;
   font-weight: 400;
   line-height: 22px;
-  text-align: left;
+  text-align: start;
   border-radius: 4px;
   cursor: pointer;
   white-space: nowrap;
@@ -1964,22 +2052,39 @@
 }
 
 .dropdownCheck .dropdownItem {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 18px;
-  gap: 10px;
+  display: flex;
+  flex: none;
+  gap: 8px;
   align-items: center;
-  padding: 6px 9px;
+  padding: 6px 8px;
+  line-height: 22px;
+  border-radius: 6px;
+}
+
+.modelIndicator {
+  display: inline-flex;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--muted-foreground);
+}
+
+.dropdownCheck .dropdownItemContent {
+  flex: 1;
 }
 
 .dropdownItem[data-disabled] {
-  color: var(--muted-foreground);
   cursor: default;
-  opacity: 0.5;
 }
 
-.dropdownItem[data-disabled] .dropdownItemLabel,
-.dropdownItem[data-disabled] .dropdownItemCheck {
-  color: var(--muted-foreground);
+.dropdownItem[data-disabled]
+  :is(.dropdownItemLabel, .dropdownItemCheck, .modelIndicator) {
+  color: color-mix(in oklab, var(--foreground) 38%, var(--popover));
+}
+
+.dropdownItem[data-disabled] .dropdownItemCheck svg {
+  width: 13px;
+  height: 13px;
 }
 
 .dropdownItem:hover {
@@ -1990,7 +2095,6 @@
 .dropdownItem[data-disabled]:focus-visible,
 .dropdownItem[data-disabled][aria-expanded='true'] {
   background: var(--accent);
-  opacity: 0.7;
 }
 
 .dropdownItemActive {
@@ -2023,16 +2127,89 @@
 }
 
 .dropdownItem.modelPickerRow {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 18px;
-  gap: 10px;
-  align-items: center;
+  position: relative;
 }
 
 .modelPickerContent {
   min-width: 0;
   width: 100%;
   white-space: normal;
+}
+
+.dropdownItem[data-disabled] .modelPickerContent {
+  color: var(--muted-foreground);
+}
+
+.modelPickerContent :global([data-web-shell-model-new]),
+:global([data-web-shell-model-pricing] [aria-current='time'] em) {
+  flex: none;
+  font-size: 12px;
+  font-style: normal;
+  color: color-mix(
+    in oklab,
+    var(--chat-editor-accent-color, #536eef) 80%,
+    var(--foreground)
+  );
+}
+
+.modelPickerContent :global([data-web-shell-model-new]) {
+  padding: 0 8px;
+  line-height: 22px;
+  border-radius: 6px;
+  background: color-mix(in oklab, currentColor 10%, transparent);
+}
+
+.modelPickerContent :global([data-web-shell-model-rate]) {
+  margin-inline-start: auto;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+:global([data-web-shell-model-pricing]) {
+  box-sizing: border-box;
+  width: min(240px, calc(100vw - 16px));
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--popover);
+  color: var(--muted-foreground);
+  font-size: 14px;
+  line-height: 20px;
+  box-shadow:
+    0 0 0 1px var(--border),
+    0 4px 8px #0002;
+  overflow-wrap: anywhere;
+}
+
+:global([data-web-shell-model-pricing] strong) {
+  color: var(--popover-foreground);
+  font-weight: 500;
+}
+
+:global([data-web-shell-model-pricing]:not([hidden])) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  row-gap: 8px;
+}
+
+:global([data-web-shell-model-pricing] > *) {
+  grid-column: 1 / -1;
+}
+
+:global([data-web-shell-model-pricing] dl) {
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: center;
+}
+
+:global([data-web-shell-model-pricing] [aria-current='false']) {
+  opacity: 0.7;
+}
+
+:global([data-web-shell-model-pricing] dd) {
+  margin-inline-start: 8px;
+  font-variant-numeric: tabular-nums;
+  text-align: end;
 }
 
 .dropdownItemLabel {
@@ -2054,127 +2231,152 @@
   text-overflow: ellipsis;
 }
 
-.dropdownSubmenuTrigger {
+.dropdownItem.dropdownSubmenuTrigger {
   display: flex;
   min-height: 34px;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
-.dropdownSubmenuTrigger span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.dropdownSubmenuTrigger span:first-child {
+  margin-inline-end: auto;
+  color: var(--muted-foreground);
+  font-size: 12px;
 }
 
 .dropdownSubmenuTrigger svg {
   width: 16px;
   height: 16px;
-  flex: 0 0 auto;
+  flex: none;
   color: var(--muted-foreground);
 }
 
-.dropdownSubmenuSection {
+:global([data-web-shell-model-picker]) .dropdownSubmenuSection,
+:global([data-web-shell-model-sheet]) .sheetSectionRow {
+  flex: none;
   padding-top: 4px;
+  margin-top: 4px;
   border-top: 1px solid var(--border);
 }
 
 .sheetSectionRow {
-  display: flex;
-  min-height: 48px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  border-top: 1px solid var(--border);
+  position: relative;
+  margin-inline: 12px;
 }
 
-.sheetSectionValue {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 4px;
-  color: var(--muted-foreground);
-  text-align: right;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
-.sheetSectionValue svg {
-  width: 16px;
-  height: 16px;
-  flex: 0 0 auto;
-}
-
-.reasoningOptions {
-  display: flex;
-  flex-direction: column;
-  padding-bottom: 4px;
-}
-
-.reasoningSectionTitle {
-  padding: 4px 9px;
+.modelSectionTitle {
+  padding: 4px 8px;
   color: var(--muted-foreground);
   font-size: 12px;
+  line-height: 20px;
 }
 
 .reasoningThinkingRow,
-.reasoningEffortRow {
+:global([data-web-shell-model-reasoning]) .reasoningEffortRow {
   display: flex;
   min-height: 34px;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 6px 9px;
+  padding: 6px 8px;
+  line-height: 22px;
+}
+
+.reasoningThinkingRow :global([data-web-shell-thinking-toggle]) {
+  width: 36px;
+  height: 20px;
+  padding-inline: 1px;
+  border-radius: 3px;
+}
+
+.reasoningThinkingRow
+  :global([data-web-shell-thinking-toggle][data-state='checked']) {
+  background: var(--chat-editor-accent-color, #536eef);
+}
+
+.reasoningThinkingRow :global([data-slot='switch-thumb']) {
+  border-radius: inherit;
+  box-shadow:
+    0 4px 6px -4px rgb(0 0 0 / 10%),
+    0 10px 15px -3px rgb(0 0 0 / 10%);
+}
+
+.reasoningThinkingRow
+  :global([data-slot='switch-thumb'][data-state='checked']) {
+  translate: 100%;
+}
+
+.reasoningThinkingRow
+  :global([data-slot='switch-thumb'][data-state='checked']:dir(rtl)) {
+  translate: -100%;
 }
 
 .reasoningEffortRow {
   width: 100%;
   border: 0;
-  border-radius: 4px;
+  border-radius: 6px;
   background: transparent;
   color: var(--foreground);
   font: inherit;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
 }
 
-.reasoningEffortRow:hover:not(:disabled) {
+.reasoningEffortRow:hover:not(:disabled, [aria-disabled='true']) {
   background: var(--accent);
 }
 
-.dropdownItemActive,
-.dropdownItemActive:hover,
-.reasoningEffortRowActive,
-.reasoningEffortRowActive:hover:not(:disabled) {
+.dropdownRich .dropdownItemActive,
+.dropdownRich .dropdownItemActive:hover {
   font-weight: 500;
   background: color-mix(in oklab, var(--accent), var(--foreground) 6%);
 }
 
-.dropdownItemActive .dropdownItemLabel {
+.dropdownRich .dropdownItemActive .dropdownItemLabel {
   font-weight: 500;
 }
 
-.reasoningEffortRowActive:disabled {
-  font-weight: inherit;
-  background: transparent;
+.reasoningEffortRowActive .dropdownItemCheck {
+  color: var(--muted-foreground);
 }
 
-.reasoningEffortRow:disabled {
+.reasoningEffortRow:is(:disabled, [aria-disabled='true']) {
   cursor: default;
   opacity: 0.45;
-}
-
-.reasoningDivider {
-  height: 1px;
-  margin: 4px 0;
-  background: var(--border);
 }
 
 .dropdownItemActive .dropdownItemIcon,
 .dropdownItemActive .dropdownItemCheck {
   color: var(--secondary-foreground);
+}
+
+/* The sheet is portaled out of .editorShell, so the mobile composer's 44px
+   overrides never reach its controls. Narrow mouse-driven windows use the
+   same sheet, so only enforce the touch floor for coarse pointers. */
+@media (hover: none) and (pointer: coarse) {
+  :global([data-web-shell-model-sheet]) .dropdownItem,
+  :global([data-web-shell-model-sheet]) .reasoningThinkingRow,
+  :global([data-web-shell-model-sheet]) .reasoningEffortRow,
+  :global([data-web-shell-model-sheet]) [data-web-shell-model-sheet-retry],
+  :global([data-web-shell-model-sheet]) [data-web-shell-model-sheet-done] {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  :global([data-web-shell-model-sheet]) .dropdownSubmenuTrigger {
+    min-height: 48px;
+  }
+
+  /* The Thinking row is not itself a control: its switch is. Growing the row
+     alone would add dead space, so the switch's own hit rect grows with it. */
+  :global([data-web-shell-model-sheet])
+    [data-web-shell-thinking-toggle]::after {
+    inset-block: -13px;
+  }
 }
 
 .toolBtn {
@@ -2551,7 +2753,7 @@
 
 .contextTooltipStats dd {
   margin: 0;
-  text-align: right;
+  text-align: end;
   font-variant-numeric: tabular-nums;
 }
 
@@ -2656,7 +2858,7 @@
   align-items: center;
   justify-content: center;
   padding: 0;
-  margin-left: 4px;
+  margin-inline-start: 4px;
   transition: all 0.2s ease;
 }
 
@@ -2679,6 +2881,32 @@
 
 .sendBtn:not(:disabled):active {
   transform: scale(0.96);
+}
+
+.editorShell[data-web-shell-composer-variant='default']
+  :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn)
+  .toolBtnText {
+  color: color-mix(in srgb, var(--foreground) 76%, var(--background));
+}
+
+.editorShell[data-web-shell-composer-variant='default']
+  .sendBtn:not(.sendBtnRunning) {
+  border-radius: 50%;
+  background-color: var(--foreground);
+  color: var(--background);
+  box-shadow: none;
+}
+
+.editorShell[data-web-shell-composer-variant='default']
+  .sendBtn:not(.sendBtnRunning):disabled {
+  background-color: color-mix(in srgb, var(--foreground) 9%, transparent);
+  color: var(--muted-foreground);
+}
+
+.editorShell[data-web-shell-composer-variant='default'][data-web-shell-mobile-composer]
+  .sendBtn:not(.sendBtnRunning) {
+  border: 4px solid transparent;
+  background-clip: padding-box;
 }
 
 .sendBtnRunning,
@@ -2842,10 +3070,32 @@
   object-fit: cover;
 }
 
+.imageUploadStatus {
+  position: absolute;
+  inset: auto 0 0;
+  display: grid;
+  justify-items: center;
+  padding: 2px;
+  background: var(--chat-editor-bg-primary);
+  color: var(--chat-editor-text-primary);
+  font-size: 10px;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.imageUploadStatus progress {
+  width: 100%;
+  height: 4px;
+}
+
 .imageRemove,
 .fileChipRemove {
   width: 16px;
   height: 16px;
+  min-width: 0;
+  min-height: 0;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2864,7 +3114,7 @@
 .imageRemove {
   position: absolute;
   top: 2px;
-  right: 2px;
+  inset-inline-end: 2px;
 }
 
 .imageRemove svg,
@@ -2926,7 +3176,7 @@
   min-width: 0;
   flex-direction: column;
   gap: 3px;
-  text-align: left;
+  text-align: start;
 }
 
 .fileChipTitle {
@@ -2941,7 +3191,7 @@
   font-size: 14px;
   font-weight: 500;
   line-height: 20px;
-  text-align: left;
+  text-align: start;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -3010,7 +3260,8 @@
   box-sizing: border-box;
   width: 272px;
   max-width: 100%;
-  padding: 8px 32px 8px 8px;
+  padding-block: 8px;
+  padding-inline: 8px 32px;
   border: 1px solid var(--chat-editor-border-color);
   border-radius: 16px;
   color: var(--chat-editor-text-primary);
@@ -3046,112 +3297,12 @@
 .fileChipRemove {
   position: absolute;
   top: 8px;
-  right: 8px;
+  inset-inline-end: 8px;
   z-index: 1;
   width: 20px;
   height: 20px;
   opacity: 1;
   pointer-events: auto;
-}
-
-.searchPanel {
-  display: flex;
-  flex-direction: column;
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 8px - var(--chat-editor-search-shift, 0px));
-  left: 0;
-  z-index: 20;
-  max-height: min(320px, 50vh, var(--chat-editor-search-room, 320px));
-  padding: 8px;
-  border: 1px solid var(--chat-editor-border-color);
-  border-radius: 12px;
-  background: var(--background);
-  box-shadow: 0 8px 24px color-mix(in srgb, #000 12%, transparent);
-  cursor: default;
-}
-
-.searchBar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 2px 6px;
-  font-size: 12px;
-}
-
-.searchLabel {
-  color: var(--chat-editor-text-dimmed);
-  flex-shrink: 0;
-}
-
-.searchInput {
-  flex: 1;
-  background: transparent;
-  border: none;
-  outline: none;
-  color: var(--chat-editor-text-primary);
-  font-family: var(--font-mono);
-  font-size: 12px;
-}
-
-.searchInput::placeholder {
-  color: var(--chat-editor-text-dimmed);
-}
-
-.searchResults {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-height: 0;
-  padding: 2px 0 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
-.searchResult {
-  display: grid;
-  grid-template-columns: 12px minmax(0, 1fr);
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  flex: none;
-  height: 30px;
-  padding: 5px 8px;
-  overflow: hidden;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--chat-editor-text-secondary);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 1.4;
-  text-align: left;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.searchResult:hover,
-.searchResultActive {
-  background: var(--chat-editor-bg-tertiary);
-  color: var(--chat-editor-accent-color);
-}
-
-.searchResultMarker {
-  color: var(--chat-editor-accent-color);
-  line-height: 1.45;
-}
-
-.searchResultText {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.searchEmpty {
-  padding: 4px 2px 0;
-  color: var(--chat-editor-text-dimmed);
-  font-size: 12px;
 }
 
 /* File upload ----------------------------------------------------------- */
@@ -3222,7 +3373,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  text-align: left;
+  text-align: start;
 }
 
 .uploadRowPreview:disabled {
@@ -3326,7 +3477,7 @@
 
 .fileTagIcon {
   flex: 0 0 auto;
-  margin-left: 8px;
+  margin-inline-start: 8px;
   color: var(--muted-foreground);
 }
 
@@ -3343,6 +3494,20 @@
     var(--chat-editor-composer-cap) +
       var(--chat-editor-context-row-height, 36px) + 4px
   );
+}
+
+/* Keep the capped attachments strip + controls row within the same vertical
+   budget above an iOS software keyboard as the single-row toolbar. */
+.editorShell[data-web-shell-mobile-composer]
+  .container:has(.mobileControlsRow) {
+  --chat-editor-attachments-max-height: 96px;
+}
+
+/* The pinned controls row must not squeeze the strip below one readable card. */
+.editorShell[data-web-shell-mobile-composer]
+  .container:has(.mobileControlsRow)
+  .attachments {
+  min-height: 56px;
 }
 
 .editorShell[data-web-shell-mobile-composer] .uploadRowAction,
@@ -3364,7 +3529,7 @@
 .editorShell[data-web-shell-mobile-composer] .toolbarLeading {
   min-width: 0;
   max-width: 100%;
-  margin-left: 0;
+  margin-inline-start: 0;
 }
 
 .editorShell[data-web-shell-mobile-composer]
@@ -3376,6 +3541,215 @@
   flex: 0 1 auto;
 }
 
+.mobileControlsRow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: nowrap;
+  /* The composer height cap must never squeeze this row: overflow-x:auto also
+     makes overflow-y auto, which zeroes its automatic minimum block size. */
+  flex: 0 0 auto;
+  min-height: 44px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.mobileControlsRow::-webkit-scrollbar {
+  display: none;
+}
+
+.mobileControlsRow + .toolbar {
+  padding-top: 0;
+}
+
+.welcome .container {
+  border-radius: 16px;
+  --chat-editor-text-dimmed: color-mix(
+    in srgb,
+    var(--foreground) 62%,
+    var(--background)
+  );
+}
+
+.welcome .container:focus-within:not([data-image-drag-active]) .content {
+  border-color: color-mix(
+    in srgb,
+    var(--chat-editor-accent-color) 72%,
+    var(--foreground)
+  );
+}
+
+.welcome
+  .mobileEditingActions[data-mobile-layout='medium']:has(.mobileContextRow) {
+  order: 1;
+  margin-block: 0 -4px;
+}
+
+.welcome
+  .content:not(:has(textarea:focus, .mobileEditingKeys:focus-within))
+  .mobileEditingActions[data-mobile-layout='medium']:has(.mobileContextRow)
+  .mobileEditingKeys
+  > button,
+.welcome
+  .content:not(:has(textarea:focus, .mobileEditingKeys:focus-within))
+  .mobileEditingActions[data-mobile-layout='medium']:has(.mobileContextRow)
+  .mobileKeyboardPlaceholder {
+  display: none;
+}
+
+.welcome
+  .content:not(:has(textarea:focus, .mobileEditingKeys:focus-within))
+  .mobileEditingActions[data-mobile-layout='medium']:has(.mobileContextRow)
+  [data-web-shell-git-branch-label] {
+  display: block;
+  max-width: 112px;
+  margin-inline-start: 4px;
+}
+
+.welcome
+  .content:has(textarea:focus, .mobileEditingKeys:focus-within)
+  .mobileEditingActions[data-mobile-layout='medium']
+  [data-slot='select-value'] {
+  display: none;
+}
+
+.welcome
+  .content:has(textarea:focus, .mobileEditingKeys:focus-within)
+  .mobileEditingActions[data-mobile-layout='medium']:has(
+    [data-web-shell-git-branch] + button
+  ) {
+  margin-inline: -10px;
+  gap: 2px;
+}
+
+.welcome
+  .content:has(textarea:focus, .mobileEditingKeys:focus-within)
+  .mobileEditingActions[data-mobile-layout='medium']:has(
+    [data-web-shell-git-branch] + button
+  )
+  .mobileEditingKeys,
+.welcome
+  .content:has(textarea:focus, .mobileEditingKeys:focus-within)
+  .mobileEditingActions[data-mobile-layout='medium']:has(
+    [data-web-shell-git-branch] + button
+  )
+  .mobileEditingTail {
+  gap: 0;
+  margin-inline-start: 0;
+}
+
+.welcome:not([data-web-shell-mobile-composer]) .contextRow {
+  margin-top: 0;
+  padding-block: 6px;
+  border: none;
+  background: none;
+}
+
+.welcome .content .mobileEditingActions[data-mobile-layout='narrow'] {
+  order: 1;
+  margin-block: 4px 0;
+  padding-block: 0;
+}
+
+.welcome
+  .content:not(:focus-within)
+  .mobileEditingActions[data-mobile-layout='narrow'] {
+  display: none;
+}
+
+.welcome .toolbar:has(> .mobileControlsRow) {
+  gap: 0;
+  padding-top: 0;
+}
+
+.welcome .toolbar > .mobileControlsRow {
+  order: -1;
+  flex-basis: 100%;
+}
+
+@container (min-width: 330px) {
+  .welcome
+    .toolbar:not(
+      :has(
+        .toolbarRight button:not(.sendBtn),
+        .planControl,
+        .planChip,
+        .toolbarStart,
+        .toolbarEnd,
+        .toolbarRightCustom
+      )
+    )
+    > .mobileControlsRow {
+    order: 0;
+    flex: 1 1 0;
+
+    & .toolBtn:not(.toolBtnCompact) {
+      padding-inline: 3px;
+      gap: 2px;
+    }
+
+    & .modelToolBtn:not(.toolBtnCompact) .toolBtnModelIcon {
+      display: none;
+    }
+  }
+}
+
+.editorShell[data-web-shell-mobile-composer]
+  .mobileControlsRow
+  .dropdownWrapper {
+  flex: 0 1 auto;
+  min-width: 44px;
+  max-width: 100%;
+}
+
+.editorShell[data-web-shell-mobile-composer]
+  .mobileControlsRow
+  .dropdownWrapper:has(.modeToolBtn):not(:last-child) {
+  flex-shrink: 0;
+  max-width: 48%;
+}
+
+.editorShell[data-web-shell-mobile-composer]
+  .mobileControlsRow
+  :is(.modeToolBtn, .modelToolBtn):not(.toolBtnCompact) {
+  width: auto;
+  min-width: 44px;
+  max-width: 100%;
+  padding: 0 6px;
+  justify-content: flex-start;
+}
+
+.editorShell[data-web-shell-mobile-composer]
+  .mobileControlsRow
+  :is(.toolBtnModeIcon, .toolBtnModelIcon, .toolBtnArrow) {
+  flex-shrink: 0;
+}
+
+.editorShell[data-web-shell-mobile-composer] .mobileControlsRow .toolBtnText {
+  display: block;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.editorShell[data-web-shell-mobile-composer]
+  .mobileControlsRow
+  :is(.planChip, .planControl) {
+  flex: 0 1 auto;
+  min-width: 44px;
+  padding: 0 6px;
+}
+
+.editorShell[data-web-shell-mobile-composer]
+  .mobileControlsRow
+  :is(.planChip, .planControl):not(:only-child) {
+  max-width: 34%;
+}
+
 .editorShell[data-web-shell-mobile-composer] .toolbarRight {
   gap: 0;
   min-width: 0;
@@ -3383,8 +3757,8 @@
   flex-shrink: 1;
   flex-wrap: wrap;
   justify-content: flex-end;
-  margin-left: auto;
-  margin-right: 0;
+  margin-inline-start: auto;
+  margin-inline-end: 0;
 }
 
 .editorShell[data-web-shell-mobile-composer] .toolbarLeft {
@@ -3483,7 +3857,7 @@
   display: block;
 }
 
-/* Keep the 6 editing keys strictly on one row alongside any inline context. */
+/* Keep the editing keys on one row alongside any inline context. */
 .mobileEditingKeys {
   display: flex;
   align-items: center;
@@ -3534,9 +3908,8 @@
 .editorShell[data-web-shell-mobile-composer]
   .mobileEditingActions[data-mobile-layout='medium']
   .mobileEditingActionBtn {
-  width: 36px;
-  min-width: 34px;
-  flex: 0 1 36px;
+  width: 34px;
+  flex-basis: 34px;
 }
 
 .mobileEditingActions > button > svg,
@@ -3604,11 +3977,14 @@
     }
   }
 
-  @container (max-width: 260px) {
+  /* Eight 34px keys and their gaps need 286px before composer padding.
+     Use some of the padding and remove the gaps on the narrowest rows. */
+  @container (max-width: 313px) {
     .editorShell[data-web-shell-mobile-composer] .mobileEditingActions {
-      gap: 1px;
+      gap: 0;
       padding-block: 4px;
       margin-block: -4px;
+      margin-inline: -10px;
     }
 
     .editorShell[data-web-shell-mobile-composer]
@@ -3617,18 +3993,18 @@
     }
 
     .editorShell[data-web-shell-mobile-composer] .mobileEditingKeys {
-      gap: 1px;
+      gap: 0;
     }
 
     .editorShell[data-web-shell-mobile-composer] .mobileEditingTail {
       flex: 2 1 0;
-      gap: 1px;
-      margin-inline-start: 1px;
+      gap: 0;
+      margin-inline-start: 0;
     }
 
     .editorShell[data-web-shell-mobile-composer] .mobileEditingActionBtn {
       width: auto;
-      min-width: 26px;
+      min-width: 24px;
       flex: 1 1 0;
     }
 
@@ -3647,11 +4023,47 @@
   }
 }
 
+@container (min-width: 270px) {
+  .editorShell
+    .mobileEditingActions[data-idle='true']:not(:has(:focus-visible)) {
+    align-self: flex-end;
+    position: relative;
+    margin: 4px 0 -48px;
+    padding: 0;
+    height: 44px;
+    flex: none;
+
+    & .mobileEditingKeys > button:not([data-web-shell-mobile-history]),
+    & .mobileKeyboardPlaceholder {
+      display: none;
+    }
+
+    & .mobileEditingActionBtn {
+      min-width: 44px;
+    }
+
+    & ~ .inputRow .editorArea {
+      margin-inline-end: 140px;
+
+      & .mobileTextarea::placeholder {
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
+    }
+  }
+}
+
 .mobileExpandedEditor {
   display: flex;
   width: calc(100% - 16px);
   max-width: 720px;
-  height: 85dvh;
+  /* Cap to the visible room above the software keyboard: on iOS the
+     keyboard overlays the layout viewport and dvh does not shrink for it.
+     With a 0 inset the min() keeps the 85dvh appearance. */
+  height: min(
+    85dvh,
+    calc(100dvh - var(--web-shell-visual-viewport-inset-bottom, 0px) - 16px)
+  );
   max-height: 100%;
   flex-direction: column;
   padding: 12px;
@@ -3677,14 +4089,5 @@
 }
 
 .editorShell[data-web-shell-mobile-composer] .uploadRowPreview {
-  min-height: 44px;
-}
-
-.editorShell[data-web-shell-mobile-composer] .searchInput {
-  min-height: 44px;
-  font-size: 16px;
-}
-
-.editorShell[data-web-shell-mobile-composer] .searchResult {
   min-height: 44px;
 }

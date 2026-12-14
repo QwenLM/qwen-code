@@ -6,77 +6,29 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
+import { promises as fs } from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
-import { isSlowTestHost } from '../test-utils/slow-test-host.js';
-import { comparableBridgeOptions } from '../test-utils/bridge-options.js';
-import {
-  SessionNotFoundError,
-  type AcpSessionBridge,
-  type BridgeFreshSessionAdmission,
-  type BridgeOptions,
-  type BridgeSessionSummary,
+import { isSlowTestHost } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
+import { comparableBridgeOptions } from '@qwen-code/serve/support/test-utils/bridge-options.js';
+import type {
+  BridgeFreshSessionAdmission,
+  BridgeOptions,
 } from './acp-session-bridge.js';
 import type { WorkspaceRegistry } from './workspace-registry.js';
 import type { WorkspaceFileSystemFactory } from './fs/workspace-file-system.js';
-import { Storage } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import type { DaemonLogger } from './daemon-logger.js';
+import type { getServeAppLifecycle } from './serve-app-lifecycle.js';
 import { MAX_SESSION_RESTORE_TIMEOUT_MS } from '@qwen-code/acp-bridge/sessionRestoreTimeout';
 import { ProcessRegistry } from '@qwen-code/acp-bridge/processRegistry';
 import { createChildHeapPolicy } from '@qwen-code/acp-bridge/childHeapPolicy';
 import { resolveDaemonMemoryBudget } from '@qwen-code/acp-bridge/daemonMemoryBudget';
 import type { StartScheduledTaskKeepaliveOptions } from './scheduled-task-keepalive.js';
-
-const WS_BOUND = path.resolve('/work/bound');
-
-function makeBridge(
-  sessionCount = 0,
-  liveSessionIds?: ReadonlySet<string>,
-): AcpSessionBridge {
-  const getSessionSummary = (sessionId: string): BridgeSessionSummary => {
-    if (liveSessionIds && !liveSessionIds.has(sessionId)) {
-      throw new SessionNotFoundError(sessionId);
-    }
-    return {
-      sessionId,
-      workspaceCwd: WS_BOUND,
-      createdAt: '2026-05-17T12:00:00.000Z',
-      clientCount: 1,
-      hasActivePrompt: false,
-    };
-  };
-
-  return {
-    get sessionCount() {
-      return sessionCount;
-    },
-    getSessionSummary,
-    getDaemonStatusSnapshot: () => ({
-      limits: {
-        maxSessions: 20,
-        maxPendingPromptsPerSession: 5,
-        eventRingSize: 8_000,
-        eventRingMaxBytes: 8 * 1024 * 1024,
-        compactedReplayMaxBytes: 4 * 1024 * 1024,
-        maxJournalEvents: 10_000,
-        maxJournalBytes: 8 * 1024 * 1024,
-        journalGrowth: null,
-        channelIdleTimeoutMs: 0,
-        sessionIdleTimeoutMs: 1_800_000,
-        sessionPromptSettledCloseGraceMs: 0,
-      },
-      sessionCount,
-      pendingPermissionCount: 0,
-      channelLive: true,
-      permissionPolicy: 'first-responder',
-      sessions: [],
-    }),
-    activePromptCount: 0,
-    lastActivityAt: null,
-    isChannelLive: () => true,
-    spawnOrAttach: vi.fn(),
-    async shutdown() {},
-    killAllSync() {},
-  } as unknown as AcpSessionBridge;
-}
+import {
+  WS_BOUND,
+  makeBridge,
+} from './server-default-bridge-wiring.test-helpers.js';
 
 // The ecs-qwen pool runs several jobs at once; under that contention these
 // tests pass alone in milliseconds but blow the 15s ceiling without any
@@ -92,6 +44,111 @@ describe('createServeApp default bridge wiring', () => {
     vi.resetModules();
     vi.restoreAllMocks();
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'forwards daemonLog to the embedded workflow-history reader',
+    async () => {
+      const workspaceCwd = WS_BOUND;
+      const runtimeBaseDir = await fs.realpath(
+        await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-embedded-rt-')),
+      );
+      let bridgeOptions: BridgeOptions | undefined;
+      let lifecycle: ReturnType<typeof getServeAppLifecycle> | undefined;
+      const runtimeBaseDirSpy = vi
+        .spyOn(Storage, 'getRuntimeBaseDir')
+        .mockReturnValue(runtimeBaseDir);
+      try {
+        const workflowDir = new Storage(
+          workspaceCwd,
+          runtimeBaseDir,
+        ).getWorkflowRunsDir();
+        await fs.mkdir(path.dirname(workflowDir), { recursive: true });
+        await fs.symlink(workflowDir, workflowDir, 'dir');
+        const daemonLog: DaemonLogger = {
+          info: vi.fn(),
+          warn: vi.fn(),
+          error: vi.fn(),
+          raw: vi.fn(),
+          setPort: vi.fn(),
+          getLogPath: () => '',
+          getDaemonId: () => 'test-daemon',
+          getStatus: () => ({
+            runId: '00000000000000000000000000000000',
+            mode: 'stderr-only',
+            health: 'ok',
+            issues: [],
+            droppedRecords: 0,
+            droppedBytes: 0,
+          }),
+          flush: vi.fn(async () => {}),
+          close: vi.fn(async () => {}),
+        };
+        vi.doMock('./acp-session-bridge.js', async () => {
+          const actual = await vi.importActual<
+            typeof import('./acp-session-bridge.js')
+          >('./acp-session-bridge.js');
+          return {
+            ...actual,
+            createAcpSessionBridge: vi.fn((opts: BridgeOptions) => {
+              bridgeOptions = opts;
+              const bridge = makeBridge();
+              bridge.getSessionTasksStatus = async (
+                sessionId,
+                { includeWorkflows } = {},
+              ) => ({
+                v: 1,
+                sessionId,
+                now: 1,
+                tasks: includeWorkflows
+                  ? await opts.readLocalWorkflowHistory!({
+                      workspaceCwd,
+                      effectiveCwd: workspaceCwd,
+                      anchor: 'workspace',
+                    })
+                  : [],
+              });
+              return bridge;
+            }),
+          };
+        });
+
+        const { createServeApp } = await import('./server.js');
+        const { getServeAppLifecycle: getFreshServeAppLifecycle } =
+          await import('./serve-app-lifecycle.js');
+        const app = createServeApp(
+          {
+            port: 0,
+            hostname: '127.0.0.1',
+            workspace: workspaceCwd,
+          } as Parameters<typeof createServeApp>[0],
+          undefined,
+          { daemonLog, primaryWorkspaceTrusted: true },
+        );
+        lifecycle = getFreshServeAppLifecycle(app);
+        expect(lifecycle).toBeDefined();
+        expect(bridgeOptions).toBeDefined();
+        bridgeOptions!.sessionLifecycle!({
+          type: 'registered',
+          sessionId: 'embedded-history',
+          workspaceCwd,
+          reason: 'spawn',
+        });
+        const response = await request(app)
+          .get('/session/embedded-history/tasks?includeWorkflows=true')
+          .set('Host', '127.0.0.1:0');
+        expect(response.status).toBe(200);
+        expect(response.body.tasks).toEqual([]);
+        expect(daemonLog.warn).toHaveBeenCalledExactlyOnceWith(
+          'skipping unreadable workflow dir',
+          expect.objectContaining({ directory: workflowDir, errno: 'ELOOP' }),
+        );
+      } finally {
+        await lifecycle?.close();
+        runtimeBaseDirSpy.mockRestore();
+        await fs.rm(runtimeBaseDir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('wires the internally-created bridge lifecycle into the workspace registry', async () => {
     let sessionLifecycle: BridgeOptions['sessionLifecycle'];
@@ -757,6 +814,180 @@ describe('createServeApp load admission factory injection', () => {
       reason: 'cpu_load',
     });
   });
+
+  describe('createServeApp load admission failure cleanup', () => {
+    it('disposes the monitor when the default bridge rejects an invalid ring', async () => {
+      vi.doUnmock('./acp-session-bridge.js');
+      vi.resetModules();
+      const [intervalSpy, clearIntervalSpy] = [
+        vi.spyOn(globalThis, 'setInterval'),
+        vi.spyOn(globalThis, 'clearInterval'),
+      ];
+      const [{ createLoadAdmissionMonitor }, { createServeApp }] =
+        await Promise.all([
+          import('./load-admission.js'),
+          import('./server.js'),
+        ]);
+      const monitor = createLoadAdmissionMonitor();
+      const dispose = vi.spyOn(monitor, 'dispose');
+      const factory = vi.fn(() => monitor);
+      try {
+        expect(() =>
+          createServeApp(
+            {
+              workspace: WS_BOUND,
+              hostname: '127.0.0.1',
+              eventRingSize: 0,
+            } as Parameters<typeof createServeApp>[0],
+            () => 0,
+            { createLoadAdmissionMonitor: factory },
+          ),
+        ).toThrow(/Invalid eventRingSize: 0/);
+        expect(factory).toHaveBeenCalledTimes(1);
+        expect(dispose).toHaveBeenCalledTimes(1);
+        const timer = intervalSpy.mock.results.find(
+          (result, index) => intervalSpy.mock.calls[index]?.[1] === 2000,
+        )?.value;
+        expect(timer).toBeDefined();
+        expect(clearIntervalSpy).toHaveBeenCalledWith(timer);
+      } finally {
+        monitor.dispose();
+      }
+    });
+
+    it('rejects unsafe origins before creating the default monitor', async () => {
+      vi.doUnmock('./acp-session-bridge.js');
+      vi.resetModules();
+      const [{ createLoadAdmissionMonitor }, { createServeApp }] =
+        await Promise.all([
+          import('./load-admission.js'),
+          import('./server.js'),
+        ]);
+      const monitor = createLoadAdmissionMonitor();
+      const dispose = vi.spyOn(monitor, 'dispose');
+      const factory = vi.fn(() => monitor);
+      try {
+        expect(() =>
+          createServeApp(
+            {
+              workspace: WS_BOUND,
+              hostname: '127.0.0.1',
+              allowOrigins: ['*'],
+            } as Parameters<typeof createServeApp>[0],
+            () => 0,
+            { createLoadAdmissionMonitor: factory },
+          ),
+        ).toThrow(/Refusing to start with --allow-origin/);
+        expect(factory).not.toHaveBeenCalled();
+        expect(dispose).not.toHaveBeenCalled();
+      } finally {
+        monitor.dispose();
+      }
+    });
+
+    it.each([
+      {
+        scenario: 'missing authentication',
+        requireAuth: false,
+        token: undefined,
+        javaUrl: 'http://127.0.0.1:1',
+        error: /requires an authenticated loopback daemon/,
+      },
+      {
+        scenario: 'invalid Java URL',
+        requireAuth: true,
+        token: 'test-token',
+        javaUrl: 'invalid-url',
+        error: /Invalid URL/,
+      },
+      {
+        scenario: 'non-loopback Java URL',
+        requireAuth: true,
+        token: 'test-token',
+        javaUrl: 'https://example.com',
+        error: /Managed local Java URL must be a loopback HTTP origin/,
+      },
+      {
+        scenario: 'Java URL with non-root path',
+        requireAuth: true,
+        token: 'test-token',
+        javaUrl: 'http://127.0.0.1:8080/prefix',
+        error: /Managed local Java URL must be a loopback HTTP origin/,
+      },
+    ])(
+      'rejects invalid managed local Web settings before creating a monitor: $scenario',
+      async ({ requireAuth, token, javaUrl, error }) => {
+        vi.doUnmock('./acp-session-bridge.js');
+        vi.resetModules();
+        const [{ createLoadAdmissionMonitor }, { createServeApp }] =
+          await Promise.all([
+            import('./load-admission.js'),
+            import('./server.js'),
+          ]);
+        const monitor = createLoadAdmissionMonitor();
+        const dispose = vi.spyOn(monitor, 'dispose');
+        const factory = vi.fn(() => monitor);
+        try {
+          expect(() =>
+            createServeApp(
+              {
+                workspace: WS_BOUND,
+                hostname: '127.0.0.1',
+                requireAuth,
+                token,
+              } as Parameters<typeof createServeApp>[0],
+              () => 0,
+              {
+                managedLocalWeb: {
+                  javaUrl,
+                  signingKey: 'fixture-key',
+                  tenantId: 'fixture-tenant',
+                  actorId: 'fixture-actor',
+                  productScope: 'qwen-code',
+                  agentId: 'fixture-agent',
+                },
+                createLoadAdmissionMonitor: factory,
+              },
+            ),
+          ).toThrow(error);
+          expect(factory).not.toHaveBeenCalled();
+          expect(dispose).not.toHaveBeenCalled();
+        } finally {
+          monitor.dispose();
+        }
+      },
+    );
+
+    it('does not construct a monitor for an opted-out invalid bridge', async () => {
+      vi.doUnmock('./acp-session-bridge.js');
+      vi.resetModules();
+      const [{ createLoadAdmissionMonitor }, { createServeApp }] =
+        await Promise.all([
+          import('./load-admission.js'),
+          import('./server.js'),
+        ]);
+      const factory = vi.fn(() => createLoadAdmissionMonitor());
+      try {
+        expect(() =>
+          createServeApp(
+            {
+              workspace: WS_BOUND,
+              hostname: '127.0.0.1',
+              eventRingSize: 0,
+              loadAdmission: false,
+            } as Parameters<typeof createServeApp>[0],
+            () => 0,
+            { createLoadAdmissionMonitor: factory },
+          ),
+        ).toThrow(/Invalid eventRingSize: 0/);
+        expect(factory).not.toHaveBeenCalled();
+      } finally {
+        factory.mock.results.forEach((result) => {
+          if (result.type === 'return') result.value.dispose();
+        });
+      }
+    });
+  });
 });
 
 describe('createServeApp load admission with injected workspace registry', () => {
@@ -821,5 +1052,76 @@ describe('createServeApp load admission with injected workspace registry', () =>
     expect(res.body.runtime.loadAdmission).toEqual(
       DISABLED_LOAD_ADMISSION_SNAPSHOT,
     );
+  });
+
+  it('wires the disk space monitor factory into /daemon/status and disposes it on app drain', async () => {
+    const GIB = 1024 ** 3;
+    const dispose = vi.fn();
+    const diskSnapshot = {
+      enabled: true,
+      level: 'critical' as const,
+      sampledAtMs: 1_700_000_000_000,
+      mounts: [
+        {
+          deviceKey: 'dev:1',
+          probePath: '/work/bound',
+          paths: ['/work/bound'],
+          roles: ['workspace' as const],
+          level: 'critical' as const,
+          reason: 'bytes' as const,
+          freeBytes: 500 * 1024 ** 2,
+          totalBytes: 100 * GIB,
+          freeRatio: 0.005,
+          freeInodes: null,
+          totalInodes: null,
+          freeInodeRatio: null,
+          warnEnterBytes: 5 * GIB,
+          warnExitBytes: 6 * GIB,
+          critEnterBytes: 1 * GIB,
+          critExitBytes: 1.5 * GIB,
+          warnEnterInodes: null,
+          warnExitInodes: null,
+          critEnterInodes: null,
+          critExitInodes: null,
+        },
+      ],
+    };
+    const diskFactory = vi.fn(() => ({
+      snapshot: () => diskSnapshot,
+      refresh: async () => diskSnapshot,
+      dispose,
+    }));
+
+    const { createServeApp } = await import('./server.js');
+    const app = createServeApp(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        workspace: WS_BOUND,
+        loadAdmission: false,
+      } as Parameters<typeof createServeApp>[0],
+      () => 0,
+      { createDiskSpaceMonitor: diskFactory },
+    );
+    expect(diskFactory).toHaveBeenCalledTimes(1);
+
+    const res = await request(app)
+      .get('/daemon/status')
+      .set('Host', '127.0.0.1:0');
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('error');
+    expect(res.body.runtime.diskSpace).toEqual(diskSnapshot);
+    expect(res.body.issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'daemon_disk_critical',
+          severity: 'error',
+        }),
+      ]),
+    );
+
+    const { getServeAppLifecycle } = await import('./serve-app-lifecycle.js');
+    await getServeAppLifecycle(app).close();
+    expect(dispose).toHaveBeenCalledTimes(1);
   });
 });

@@ -14,13 +14,13 @@ import { type UIState } from '../contexts/UIStateContext.js';
 import { createMockSettings } from '../../test-utils/settings.js';
 import process from 'node:process';
 
-const dialogMocks = vi.hoisted(() => ({
+const telemetryMocks = vi.hoisted(() => ({
   gracefulExit: vi.fn(),
   consentPrompt: vi.fn(),
 }));
 
 vi.mock('../../utils/cleanup.js', () => ({
-  gracefulExit: dialogMocks.gracefulExit,
+  gracefulExit: telemetryMocks.gracefulExit,
 }));
 
 interface CapturedSettingsDialogProps {
@@ -35,7 +35,7 @@ vi.mock('./FolderTrustDialog.js', () => ({
 }));
 vi.mock('./ConsentPrompt.js', () => ({
   ConsentPrompt: (props: unknown) => {
-    dialogMocks.consentPrompt(props);
+    telemetryMocks.consentPrompt(props);
     return <Text>ConsentPrompt</Text>;
   },
 }));
@@ -147,7 +147,7 @@ describe('DialogManager', () => {
   );
 
   it('localizes the manual restart result before exiting', async () => {
-    dialogMocks.gracefulExit.mockClear();
+    telemetryMocks.gracefulExit.mockClear();
     settingsDialogProps = undefined;
     const stderrWrite = vi
       .spyOn(process.stderr, 'write')
@@ -171,7 +171,7 @@ describe('DialogManager', () => {
     expect(stderrWrite).toHaveBeenCalledWith(
       '\n请重启 CLI 以应用更改。\n',
     );
-    expect(dialogMocks.gracefulExit).toHaveBeenCalledWith(0, {
+    expect(telemetryMocks.gracefulExit).toHaveBeenCalledWith(0, {
       exitReason: 'user_quit',
     });
     stderrWrite.mockRestore();
@@ -197,7 +197,7 @@ describe('DialogManager', () => {
       },
     );
 
-    expect(dialogMocks.consentPrompt).toHaveBeenLastCalledWith(
+    expect(telemetryMocks.consentPrompt).toHaveBeenLastCalledWith(
       expect.objectContaining(request),
     );
     unmount();

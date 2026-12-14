@@ -6,6 +6,7 @@
  */
 
 import { vi, describe, it, expect, beforeEach, type Mock } from 'vitest';
+import type { Procedure } from '@vitest/spy';
 import { clearCommand } from './clearCommand.js';
 import { type CommandContext } from './types.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
@@ -13,7 +14,7 @@ import {
   SessionEndReason,
   SessionStartSource,
   refreshSessionRegistryEntry,
-  sessionStatsService,
+  uiTelemetryService,
 } from '@qwen-code/core';
 
 // Shared mock GoalManager — referenced by the vi.mock factory and reset per test.
@@ -30,7 +31,7 @@ const shellCwdMocks = {
   getOriginalCwd: vi.fn(() => '/original/launch-root'),
 };
 
-// Mock the core service
+// Mock the telemetry service
 vi.mock('@qwen-code/core', async () => {
   const actual = await vi.importActual('@qwen-code/core');
   return {
@@ -38,7 +39,8 @@ vi.mock('@qwen-code/core', async () => {
     setCwdAndNotify: (newPath: string, relativeTo?: string) =>
       shellCwdMocks.setCwdAndNotify(newPath, relativeTo),
     getOriginalCwd: () => shellCwdMocks.getOriginalCwd(),
-    sessionStatsService: {
+
+    uiTelemetryService: {
       setLastPromptTokenCount: vi.fn(),
       clear: vi.fn(),
     },
@@ -75,19 +77,21 @@ vi.mock('@qwen-code/core', async () => {
 
 describe('clearCommand', () => {
   let mockContext: CommandContext;
-  let mockSetMessages: ReturnType<typeof vi.fn>;
-  let mockHintClear: ReturnType<typeof vi.fn>;
-  let mockTopicReset: ReturnType<typeof vi.fn>;
+  let mockSetMessages: ReturnType<typeof vi.fn<Procedure>>;
+  let mockHintClear: ReturnType<typeof vi.fn<Procedure>>;
+  let mockTopicReset: ReturnType<typeof vi.fn<Procedure>>;
+  let mockResetPlanSession: ReturnType<typeof vi.fn<Procedure>>;
   let mockPermission: {
-    getRules: ReturnType<typeof vi.fn>;
-    setRules: ReturnType<typeof vi.fn>;
-    clearSessionDirectories: ReturnType<typeof vi.fn>;
+    getRules: ReturnType<typeof vi.fn<Procedure>>;
+    setRules: ReturnType<typeof vi.fn<Procedure>>;
+    clearSessionDirectories: ReturnType<typeof vi.fn<Procedure>>;
   };
 
   beforeEach(() => {
     mockSetMessages = vi.fn();
     mockHintClear = vi.fn();
     mockTopicReset = vi.fn();
+    mockResetPlanSession = vi.fn();
     mockPermission = {
       getRules: vi.fn().mockReturnValue({
         allow: { session: ['Bash(git status)'], userSettings: ['Edit'] },
@@ -98,6 +102,7 @@ describe('clearCommand', () => {
       clearSessionDirectories: vi.fn(),
     };
     vi.clearAllMocks();
+
     mockGoalManagerState.isGoalActive = false;
     mockGoalManagerState.deactivate.mockReset();
     mockGoalManagerState.clearGoal.mockReset();
@@ -115,6 +120,7 @@ describe('clearCommand', () => {
             // SessionStart hook.
             getModel: vi.fn().mockReturnValue('test-model'),
             resetPermissionSession: vi.fn(),
+            resetPlanSession: mockResetPlanSession,
             getHookSystem: vi.fn().mockReturnValue({
               fireSessionEndEvent: vi.fn().mockResolvedValue(undefined),
               fireSessionStartEvent: vi.fn().mockResolvedValue(undefined),
@@ -137,7 +143,7 @@ describe('clearCommand', () => {
   });
 
   // skip: 现存失败
-  it.skip('should set debug message, clear messages, reset stats, clear hints, and clear UI when config is available', async () => {
+  it.skip('should set debug message, clear messages, reset telemetry, clear hints, and clear UI when config is available', async () => {
     if (!clearCommand.action) {
       throw new Error('clearCommand must have an action.');
     }
@@ -161,8 +167,8 @@ describe('clearCommand', () => {
       ask: {},
     });
     expect(mockPermission.clearSessionDirectories).toHaveBeenCalledTimes(1);
-    expect(sessionStatsService.clear).toHaveBeenCalled();
-    expect(sessionStatsService.clear).toHaveBeenCalledTimes(1);
+    expect(uiTelemetryService.clear).toHaveBeenCalled();
+    expect(uiTelemetryService.clear).toHaveBeenCalledTimes(1);
     expect(mockContext.ui.clear).toHaveBeenCalledTimes(1);
     expect(
       mockContext.services.agentContext?.config?.getHookSystem()
@@ -177,14 +183,14 @@ describe('clearCommand', () => {
     const setDebugMessageOrder = (mockContext.ui.setDebugMessage as Mock).mock
       .invocationCallOrder[0];
     const setMessagesOrder = mockSetMessages.mock.invocationCallOrder[0];
-    const resetStatsOrder = (sessionStatsService.clear as Mock).mock
+    const resetTelemetryOrder = (uiTelemetryService.clear as Mock).mock
       .invocationCallOrder[0];
     const clearOrder = (mockContext.ui.clear as Mock).mock
       .invocationCallOrder[0];
 
     expect(setDebugMessageOrder).toBeLessThan(setMessagesOrder);
-    expect(setMessagesOrder).toBeLessThan(resetStatsOrder);
-    expect(resetStatsOrder).toBeLessThan(clearOrder);
+    expect(setMessagesOrder).toBeLessThan(resetTelemetryOrder);
+    expect(resetTelemetryOrder).toBeLessThan(clearOrder);
   });
 
   it('applies the pending output style before the new session starts', async () => {
@@ -232,8 +238,8 @@ describe('clearCommand', () => {
       'Clearing terminal.',
     );
     expect(mockSetMessages).not.toHaveBeenCalled();
-    expect(sessionStatsService.clear).toHaveBeenCalled();
-    expect(sessionStatsService.clear).toHaveBeenCalledTimes(1);
+    expect(uiTelemetryService.clear).toHaveBeenCalled();
+    expect(uiTelemetryService.clear).toHaveBeenCalledTimes(1);
     expect(nullConfigContext.ui.clear).toHaveBeenCalledTimes(1);
   });
 
@@ -298,6 +304,23 @@ describe('clearCommand', () => {
       sessionId: newSessionId,
       name: undefined,
     });
+  });
+
+  // Regression: /clear reuses the same Config. The old session's approved plan
+  // and plan-mode flags must be dropped before the new session starts, or
+  // auto-compaction re-injects the previous plan via plan_file_reference.
+  it('should reset session-scoped plan state before switching session ids', async () => {
+    if (!clearCommand.action) {
+      throw new Error('clearCommand must have an action.');
+    }
+
+    await clearCommand.action(mockContext, '');
+
+    const config = mockContext.services.agentContext?.config;
+    expect(mockResetPlanSession).toHaveBeenCalledTimes(1);
+    expect(mockResetPlanSession.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(config!.setSessionId).mock.invocationCallOrder[0],
+    );
   });
 
   // Regression: the Bash tool's persistent cwd is module-level state in core's

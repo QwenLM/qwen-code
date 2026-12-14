@@ -10,6 +10,8 @@ import {
   deduplicateIdentifiedRootHistory,
   getTimeRangeBounds,
   getTranscriptScope,
+  hasOmittedExecutionIds,
+  hasRequestExecutionIds,
   identifiedConsumptionKey,
   loadPersistedUsageHistory,
   loadUsageHistoryWithLive,
@@ -119,11 +121,11 @@ export interface UsageSkillCall {
   count: number;
 }
 
-/** One day's tokens plus the runs whose record ended on that day. */
+/** One day's tokens plus distinct active sessions recorded on that day. */
 export interface UsageDailyPoint {
   date: string;
   tokens: number;
-  /** Runs ended on this day; a cross-midnight run can differ from token day. */
+  /** Distinct `sessionId`s from ended non-supplement records and ledger rows on this day. */
   sessions: number;
 }
 
@@ -948,7 +950,7 @@ function ledgerCoversModel(
     if (day > endDay) return false;
     if (day < startDay || !ledgerDaily.get(day)?.has(model)) continue;
     if (
-      record.requestExecutionIds?.length &&
+      hasRequestExecutionIds(record) &&
       getTokenUsageUnidentifiedSessionIds(ledgerDaily, day, model)?.has(
         record.sessionId,
       )
@@ -1266,21 +1268,100 @@ export function filterUsageRecordsByLocalDay(
 }
 
 /**
- * Per-day tokens + ended-run counts on a continuous day axis (zero-filled).
- * The two sources can attribute a cross-midnight run to different days: tokens
- * follow each request, while sessions follow the run record's end timestamp.
+ * Counts distinct active `sessionId`s across `[startKey, endKey]` by taking
+ * the union of non-supplement run records ending in the window and every
+ * session recorded in the per-request ledger on days in the window.
+ */
+export function countActiveSessions(
+  records: readonly UsageSummaryRecord[],
+  startKey: string,
+  endKey: string,
+  ledgerDaily?: TokenUsageDailyByModel,
+  runtimeScopes?: readonly UsageDashboardSources[],
+  endMs?: number,
+): number {
+  const sessions = new Set<string>();
+  for (const r of records) {
+    if (
+      r.transcriptSupplement === true ||
+      !Number.isFinite(r.timestamp) ||
+      (endMs !== undefined && r.timestamp > endMs)
+    ) {
+      continue;
+    }
+    const key = localDateKey(r.timestamp);
+    if (key < startKey || key > endKey) continue;
+    if (r.sessionId) sessions.add(r.sessionId);
+  }
+  const ledgerSources = runtimeScopes
+    ? runtimeScopes.map((scope) => scope.ledgerDaily)
+    : ledgerDaily
+      ? [ledgerDaily]
+      : [];
+  for (const ledger of ledgerSources) {
+    for (const [day, models] of ledger) {
+      if (day < startKey || day > endKey) continue;
+      for (const model of models.keys()) {
+        const ids = getLedgerSessionIds(ledger, day, model);
+        if (!ids) continue;
+        for (const id of ids) {
+          if (id) sessions.add(id);
+        }
+      }
+    }
+  }
+  return sessions.size;
+}
+
+/**
+ * Per-day tokens + active-session counts on a continuous day axis (zero-filled).
+ * Each day counts distinct `sessionId`s from ended non-supplement records on
+ * that day unioned with ledger-recorded sessions on that day.
  */
 function buildDaily(
   table: UsageDayModelTable,
   records: UsageSummaryRecord[],
   startMs: number,
   endMs: number,
+  ledgerDaily?: TokenUsageDailyByModel,
+  runtimeScopes?: readonly UsageDashboardSources[],
 ): UsageDailyPoint[] {
-  const sessionByDay = new Map<string, number>();
+  const startKey = localDateKey(startMs);
+  const endKey = localDateKey(endMs);
+  const sessionsByDay = new Map<string, Set<string>>();
+  const addSession = (day: string, sessionId: string) => {
+    if (!sessionId || day < startKey || day > endKey) return;
+    let bucket = sessionsByDay.get(day);
+    if (!bucket) {
+      bucket = new Set<string>();
+      sessionsByDay.set(day, bucket);
+    }
+    bucket.add(sessionId);
+  };
   for (const r of records) {
-    if (r.timestamp > endMs || r.transcriptSupplement === true) continue;
-    const key = localDateKey(r.timestamp);
-    sessionByDay.set(key, (sessionByDay.get(key) ?? 0) + 1);
+    if (
+      !Number.isFinite(r.timestamp) ||
+      r.timestamp > endMs ||
+      r.transcriptSupplement === true
+    ) {
+      continue;
+    }
+    addSession(localDateKey(r.timestamp), r.sessionId);
+  }
+  const ledgerSources = runtimeScopes
+    ? runtimeScopes.map((scope) => scope.ledgerDaily)
+    : ledgerDaily
+      ? [ledgerDaily]
+      : [];
+  for (const ledger of ledgerSources) {
+    for (const [day, models] of ledger) {
+      if (day < startKey || day > endKey) continue;
+      for (const model of models.keys()) {
+        const ids = getLedgerSessionIds(ledger, day, model);
+        if (!ids) continue;
+        for (const id of ids) addSession(day, id);
+      }
+    }
   }
   const out: UsageDailyPoint[] = [];
   const cursor = startOfLocalDay(startMs);
@@ -1292,7 +1373,7 @@ function buildDaily(
     out.push({
       date: key,
       tokens: byModel ? dayTokens(byModel).tokens : 0,
-      sessions: sessionByDay.get(key) ?? 0,
+      sessions: sessionsByDay.get(key)?.size ?? 0,
     });
     cursor.setDate(cursor.getDate() + 1);
   }
@@ -1395,7 +1476,14 @@ export function buildUsageDashboard(
     cachedTokens,
     thoughtsTokens,
     requests,
-    sessions: report.sessionCount,
+    sessions: countActiveSessions(
+      endedRecords,
+      rangeStartKey,
+      todayKey,
+      ledgerDaily,
+      runtimeScopes,
+      now,
+    ),
     toolCalls: report.tools.totalCalls,
     linesAdded: report.files.linesAdded,
     linesRemoved: report.files.linesRemoved,
@@ -1420,7 +1508,14 @@ export function buildUsageDashboard(
     rangeStart.getTime(),
     shiftLocalDays(nowDate, -(MAX_DAILY_DAYS - 1)).getTime(),
   );
-  const daily = buildDaily(table, records, dailyStart, now);
+  const daily = buildDaily(
+    table,
+    records,
+    dailyStart,
+    now,
+    ledgerDaily,
+    runtimeScopes,
+  );
 
   // The heatmap covers the trailing `heatmapDays` (~12 months in the UI),
   // independent of `range`.
@@ -1478,6 +1573,26 @@ export async function loadLedgerOrEmpty(
   }
 }
 
+function collectLedgerRequiredExecutionIdSessions(
+  ledgers: Iterable<TokenUsageDailyByModel>,
+): Set<string> {
+  const required = new Set<string>();
+  for (const ledger of ledgers) {
+    if (!isCompleteLedgerExecutionEvidence(ledger)) continue;
+    for (const [day, models] of ledger) {
+      for (const model of models.keys()) {
+        const sessionIds = getTokenUsageSessionIds(ledger, day, model);
+        if (sessionIds) {
+          for (const sid of sessionIds) {
+            if (sid) required.add(sid);
+          }
+        }
+      }
+    }
+  }
+  return required;
+}
+
 /**
  * Load both dashboard sources: the session history (for sessions, tool calls,
  * changed lines and skills) and the per-request ledger's per-day counters (for
@@ -1494,10 +1609,14 @@ export async function loadUsageDashboardSources(
   const readAt = Date.now();
   const sinceLocalDate = localDateKey(readAt - LEDGER_WINDOW_DAYS * MS_PER_DAY);
   if (!ledgerRuntimeBaseDirs) {
-    const [records, ledgerDaily] = await Promise.all([
-      loadUsageHistoryWithLive({ readAt }),
-      loadLedgerOrEmpty(sinceLocalDate),
-    ]);
+    const ledgerDaily = await loadLedgerOrEmpty(sinceLocalDate);
+    const requiredExecutionIdSessions =
+      collectLedgerRequiredExecutionIdSessions([ledgerDaily]);
+    const records = await loadUsageHistoryWithLive({
+      readAt,
+      omitUnneededExecutionIds: true,
+      requiredExecutionIdSessions,
+    });
     setLedgerTranscriptScope(ledgerDaily, getTranscriptScope(records));
     return { records, ledgerDaily };
   }
@@ -1609,89 +1728,152 @@ export async function loadUsageDashboardSources(
     recordsByRoot.get(owner)!.push(record);
   }
 
-  const futureBackedByRoot = new Map<string, UsageSummaryRecord[]>();
-  const runtimeScopes = await Promise.all(
-    historyRoots.map(async (root): Promise<UsageDashboardSources> => {
-      const futureRecords = recordsByRoot
-        .get(root)!
-        .filter(
-          (record) =>
-            record.transcriptSupplement !== true &&
-            record.runScoped === true &&
-            Number.isFinite(record.timestamp) &&
-            record.timestamp > readAt,
-        );
-      const futureConflicts = identityConflicts(futureRecords);
-      futureBackedByRoot.set(root, [
-        ...dedupBySessionId(
-          futureRecords.filter((r) => !futureConflicts.has(r)),
-        ),
-        ...futureConflicts,
-      ]);
-      const futureSessionKeys = new Set(
-        futureBackedByRoot
-          .get(root)!
-          .map((record) => `${record.sessionId}\0${record.project}`),
-      );
-      const endedDurableRecords = recordsByRoot
-        .get(root)!
-        .filter(
-          (record) =>
-            (record.transcriptSupplement === true ||
-              !Number.isFinite(record.timestamp) ||
-              record.runScoped !== true ||
-              record.timestamp <= readAt) &&
-            !(
-              Number.isFinite(record.timestamp) &&
-              record.timestamp > readAt &&
-              record.transcriptRebuild !== true &&
-              futureSessionKeys.has(`${record.sessionId}\0${record.project}`) &&
-              !identifiedConsumptionKey(record)
-            ),
-        );
-      const [rebuiltRecords, ledgerDaily] = await Promise.all([
-        loadUsageHistoryWithLive({
-          qwenHomeDir: root,
-          persistedRecords: recordsByRoot.get(root),
-          includePersistedRecords: false,
-          hasPersistedHistory: persisted.length > 0,
-          readAt,
-        }),
-        uniqueLedgerRoots.has(root)
-          ? Storage.runWithResolvedRuntimeBaseDir(root, () =>
-              loadLedgerOrEmpty(sinceLocalDate),
-            )
-          : new Map(),
-      ]);
-      const inputRecords = [...rebuiltRecords, ...endedDurableRecords];
-      const conflicts = identityConflicts(inputRecords);
-      const records = dedupBySessionId(
-        inputRecords.filter((record) => !conflicts.has(record)),
-      );
-      // Ordinary rebuild reduction still applies unless presence/absence or
-      // consumption conflicts require the strict per-response proof below.
-      records.push(...conflicts);
-      const scope = getTranscriptScope(rebuiltRecords);
-      if (scope) {
-        withTranscriptScope(records, {
-          ...scope,
-          projectKeysBySession: projectKeysFromRecords(
-            records,
-            scope.projectKeysBySession,
-          ),
-        });
-      }
-      // A bound root without a usable replay summary is unknown, not a
-      // wildcard: legacy coverage must not borrow another project's ledger.
-      setLedgerTranscriptScope(ledgerDaily, {
-        root,
-        pathsBySessionId:
-          getTranscriptScope(records)?.pathsBySessionId ?? new Map(),
-        projectKeysBySession: getTranscriptScope(records)?.projectKeysBySession,
-      });
-      return { records, ledgerDaily };
+  const ledgerDailyByRoot = new Map<string, TokenUsageDailyByModel>();
+  await Promise.all(
+    historyRoots.map(async (root) => {
+      const ledgerDaily = uniqueLedgerRoots.has(root)
+        ? await Storage.runWithResolvedRuntimeBaseDir(root, () =>
+            loadLedgerOrEmpty(sinceLocalDate),
+          )
+        : new Map();
+      ledgerDailyByRoot.set(root, ledgerDaily);
     }),
   );
+  const requiredExecutionIdSessions = collectLedgerRequiredExecutionIdSessions(
+    ledgerDailyByRoot.values(),
+  );
+
+  const futureBackedByRoot = new Map<string, UsageSummaryRecord[]>();
+  const loadRootScope = async (
+    root: string,
+    requiredSessions: ReadonlySet<string>,
+  ): Promise<UsageDashboardSources> => {
+    const futureRecords = recordsByRoot
+      .get(root)!
+      .filter(
+        (record) =>
+          record.transcriptSupplement !== true &&
+          record.runScoped === true &&
+          Number.isFinite(record.timestamp) &&
+          record.timestamp > readAt,
+      );
+    const futureConflicts = identityConflicts(futureRecords);
+    futureBackedByRoot.set(root, [
+      ...dedupBySessionId(futureRecords.filter((r) => !futureConflicts.has(r))),
+      ...futureConflicts,
+    ]);
+    const futureSessionKeys = new Set(
+      futureBackedByRoot
+        .get(root)!
+        .map((record) => `${record.sessionId}\0${record.project}`),
+    );
+    const endedDurableRecords = recordsByRoot
+      .get(root)!
+      .filter(
+        (record) =>
+          (record.transcriptSupplement === true ||
+            !Number.isFinite(record.timestamp) ||
+            record.runScoped !== true ||
+            record.timestamp <= readAt) &&
+          !(
+            Number.isFinite(record.timestamp) &&
+            record.timestamp > readAt &&
+            record.transcriptRebuild !== true &&
+            futureSessionKeys.has(`${record.sessionId}\0${record.project}`) &&
+            !identifiedConsumptionKey(record)
+          ),
+      );
+    const rebuiltRecords = await loadUsageHistoryWithLive({
+      qwenHomeDir: root,
+      persistedRecords: recordsByRoot.get(root),
+      includePersistedRecords: false,
+      hasPersistedHistory: persisted.length > 0,
+      readAt,
+      omitUnneededExecutionIds: true,
+      requiredExecutionIdSessions: requiredSessions,
+    });
+    const ledgerDaily = ledgerDailyByRoot.get(root)!;
+    const inputRecords = [...rebuiltRecords, ...endedDurableRecords];
+    const conflicts = identityConflicts(inputRecords);
+    const records = dedupBySessionId(
+      inputRecords.filter((record) => !conflicts.has(record)),
+    );
+    // Ordinary rebuild reduction still applies unless presence/absence or
+    // consumption conflicts require the strict per-response proof below.
+    records.push(...conflicts);
+    const scope = getTranscriptScope(rebuiltRecords);
+    if (scope) {
+      withTranscriptScope(records, {
+        ...scope,
+        projectKeysBySession: projectKeysFromRecords(
+          records,
+          scope.projectKeysBySession,
+        ),
+      });
+    }
+    // A bound root without a usable replay summary is unknown, not a
+    // wildcard: legacy coverage must not borrow another project's ledger.
+    setLedgerTranscriptScope(ledgerDaily, {
+      root,
+      pathsBySessionId:
+        getTranscriptScope(records)?.pathsBySessionId ?? new Map(),
+      projectKeysBySession: getTranscriptScope(records)?.projectKeysBySession,
+    });
+    return { records, ledgerDaily };
+  };
+
+  let runtimeScopes = await Promise.all(
+    historyRoots.map((root) =>
+      loadRootScope(root, requiredExecutionIdSessions),
+    ),
+  );
+  if (historyRoots.length > 1) {
+    const rootsBySessionId = new Map<string, Set<number>>();
+    const omittedRootsBySessionId = new Map<string, Set<number>>();
+    for (let rootIndex = 0; rootIndex < runtimeScopes.length; rootIndex++) {
+      for (const record of runtimeScopes[rootIndex]!.records) {
+        if (!record.sessionId) continue;
+        const roots = rootsBySessionId.get(record.sessionId) ?? new Set();
+        roots.add(rootIndex);
+        rootsBySessionId.set(record.sessionId, roots);
+        if (hasOmittedExecutionIds(record)) {
+          const omitted =
+            omittedRootsBySessionId.get(record.sessionId) ?? new Set();
+          omitted.add(rootIndex);
+          omittedRootsBySessionId.set(record.sessionId, omitted);
+        }
+      }
+      for (const record of futureBackedByRoot.get(historyRoots[rootIndex]!) ??
+        []) {
+        if (!record.sessionId) continue;
+        const roots = rootsBySessionId.get(record.sessionId) ?? new Set();
+        roots.add(rootIndex);
+        rootsBySessionId.set(record.sessionId, roots);
+      }
+    }
+    const collidingSessions = new Set<string>();
+    const rootsToRefresh = new Set<number>();
+    for (const [sid, roots] of rootsBySessionId) {
+      const omitted = omittedRootsBySessionId.get(sid);
+      if (roots.size > 1 && omitted && omitted.size > 0) {
+        collidingSessions.add(sid);
+        for (const rootIndex of omitted) rootsToRefresh.add(rootIndex);
+      }
+    }
+    if (rootsToRefresh.size > 0) {
+      const hydratedRequired = new Set([
+        ...requiredExecutionIdSessions,
+        ...collidingSessions,
+      ]);
+      runtimeScopes = await Promise.all(
+        runtimeScopes.map((scope, rootIndex) =>
+          rootsToRefresh.has(rootIndex)
+            ? loadRootScope(historyRoots[rootIndex]!, hydratedRequired)
+            : Promise.resolve(scope),
+        ),
+      );
+    }
+  }
   const deduplicatedScopes = deduplicateScopedLedgers(runtimeScopes);
   const ledgerDaily: TokenUsageDailyByModel = new Map();
   for (const scope of deduplicatedScopes) {

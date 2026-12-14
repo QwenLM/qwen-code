@@ -19,7 +19,7 @@
 
 import {
   getErrorMessage,
-  inferMcpTransportType,
+  inferMcpTransportTelemetryType,
   isMcpAppToolVisible,
   isRecord,
   MCPServerStatus,
@@ -211,7 +211,22 @@ export async function callMcpServerTool(
   serverId: string,
   toolName: string,
   args: Record<string, unknown>,
+  options?: {
+    readonly signal?: AbortSignal;
+    readonly _meta?: Record<string, unknown>;
+  },
 ): Promise<McpServerToolCall> {
+  if (
+    options?._meta !== undefined &&
+    (typeof options._meta !== 'object' ||
+      options._meta === null ||
+      Array.isArray(options._meta))
+  ) {
+    throw new DaemonMcpError(
+      'INVALID_CONFIG',
+      '_meta must be an object when provided.',
+    );
+  }
   if (parseServerId(serverId)?.kind === 'enterprise')
     throw new DaemonMcpError(
       'UNSUPPORTED',
@@ -243,10 +258,14 @@ export async function callMcpServerTool(
       `Tool "${toolName}" is not available to apps.`,
     );
   }
-  const result = await client.callMcpTool({
+  const params = {
     name: tool.serverToolName,
     arguments: args,
-  });
+    ...(options?._meta !== undefined ? { _meta: options._meta } : {}),
+  };
+  const result = options?.signal
+    ? await client.callMcpTool(params, { signal: options.signal })
+    : await client.callMcpTool(params);
   return { serverId, result: result as Record<string, unknown> };
 }
 
@@ -255,6 +274,7 @@ export async function listMcpServerResources(
   context: DaemonMcpContext,
   serverId: string,
   cursor?: string,
+  options?: { readonly signal?: AbortSignal },
 ): Promise<McpServerResourceResult> {
   if (parseServerId(serverId)?.kind === 'enterprise')
     throw new DaemonMcpError(
@@ -269,7 +289,9 @@ export async function listMcpServerResources(
       `MCP server "${target.name}" is not connected.`,
     );
   }
-  const result = await client.listResourcesPage(cursor);
+  const result = options?.signal
+    ? await client.listResourcesPage(cursor, { signal: options.signal })
+    : await client.listResourcesPage(cursor);
   return { serverId, result: result as unknown as Record<string, unknown> };
 }
 
@@ -278,6 +300,7 @@ export async function readMcpServerResource(
   context: DaemonMcpContext,
   serverId: string,
   uri: string,
+  options?: { readonly signal?: AbortSignal },
 ): Promise<McpServerResourceResult> {
   if (parseServerId(serverId)?.kind === 'enterprise')
     throw new DaemonMcpError(
@@ -292,8 +315,85 @@ export async function readMcpServerResource(
       `MCP server "${target.name}" is not connected.`,
     );
   }
-  const result = await client.readResource(uri);
+  const result = options?.signal
+    ? await client.readResource(uri, { signal: options.signal })
+    : await client.readResource(uri);
   return { serverId, result: result as unknown as Record<string, unknown> };
+}
+
+export interface McpServerResourceSubscriptionResult {
+  readonly serverId: string;
+  readonly uri: string;
+}
+
+/** Subscribes to resource change notifications on a pooled server, without a Session. */
+export async function subscribeMcpServerResource(
+  context: DaemonMcpContext,
+  serverId: string,
+  uri: string,
+  options?: { readonly signal?: AbortSignal },
+): Promise<McpServerResourceSubscriptionResult> {
+  if (parseServerId(serverId)?.kind === 'enterprise')
+    throw new DaemonMcpError(
+      'UNSUPPORTED',
+      'Use a session to execute enterprise MCP tools and resources.',
+    );
+  const target = resolveServer(context, serverId);
+  const manager = requireManager(context);
+  const client = manager.getClient(target.key);
+  if (!client || !client.isConnected()) {
+    throw new DaemonMcpError(
+      'NOT_CONNECTED',
+      `MCP server "${target.name}" is not connected.`,
+    );
+  }
+  if (typeof manager.subscribeResource === 'function') {
+    await (options?.signal
+      ? manager.subscribeResource(target.key, uri, 'daemon', {
+          signal: options.signal,
+        })
+      : manager.subscribeResource(target.key, uri, 'daemon'));
+  } else {
+    await (options?.signal
+      ? client.subscribeResource(uri, { signal: options.signal })
+      : client.subscribeResource(uri));
+  }
+  return { serverId, uri };
+}
+
+/** Unsubscribes from resource change notifications on a pooled server, without a Session. */
+export async function unsubscribeMcpServerResource(
+  context: DaemonMcpContext,
+  serverId: string,
+  uri: string,
+  options?: { readonly signal?: AbortSignal },
+): Promise<McpServerResourceSubscriptionResult> {
+  if (parseServerId(serverId)?.kind === 'enterprise')
+    throw new DaemonMcpError(
+      'UNSUPPORTED',
+      'Use a session to execute enterprise MCP tools and resources.',
+    );
+  const target = resolveServer(context, serverId);
+  const manager = requireManager(context);
+  const client = manager.getClient(target.key);
+  if (!client || !client.isConnected()) {
+    throw new DaemonMcpError(
+      'NOT_CONNECTED',
+      `MCP server "${target.name}" is not connected.`,
+    );
+  }
+  if (typeof manager.unsubscribeResource === 'function') {
+    await (options?.signal
+      ? manager.unsubscribeResource(target.key, uri, 'daemon', {
+          signal: options.signal,
+        })
+      : manager.unsubscribeResource(target.key, uri, 'daemon'));
+  } else {
+    await (options?.signal
+      ? client.unsubscribeResource(uri, { signal: options.signal })
+      : client.unsubscribeResource(uri));
+  }
+  return { serverId, uri };
 }
 
 /**
@@ -530,7 +630,7 @@ function serverIdOfClient(client: McpClient): string {
 }
 
 function transportOf(config: MCPServerConfig): McpTransport {
-  switch (inferMcpTransportType(config)) {
+  switch (inferMcpTransportTelemetryType(config)) {
     case 'stdio':
       return 'stdio';
     case 'sse':

@@ -1,0 +1,124 @@
+.editor {
+  --defaults-secondary: color-mix(
+    in srgb,
+    var(--foreground) 64%,
+    var(--background)
+  );
+  display: flex;
+  flex-direction: column;
+}
+
+.field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  padding: 0.625rem 0;
+}
+
+.field + .field {
+  border-top: 1px solid var(--border);
+}
+
+.fieldText {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 12rem;
+  flex-direction: column;
+}
+
+.fieldTitle {
+  font-weight: 500;
+}
+
+.fieldDescription,
+.muted,
+.windowUnit {
+  color: var(--defaults-secondary);
+  font-size: 0.75rem;
+}
+
+.fieldDescription {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.5rem;
+}
+
+.fieldControl {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+}
+
+.source {
+  display: inline-flex;
+  gap: 0.5rem;
+}
+
+.reset {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.thinkingToggle[data-state='checked'] {
+  background: var(--agent-blue-500, var(--primary));
+}
+
+.effort {
+  min-width: 8rem;
+}
+
+.windowField {
+  position: relative;
+  inline-size: min(14rem, 100%);
+}
+
+.windowField input {
+  padding-inline-end: 3.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (pointer: coarse) {
+  .windowField input {
+    min-height: 2.75rem;
+    font-size: 1rem;
+  }
+}
+
+.windowUnit {
+  position: absolute;
+  inset-inline-end: 0.625rem;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.error {
+  color: var(--destructive);
+}
+
+p.error {
+  margin: 0;
+  font-size: 0.75rem;
+}
+
+.footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--border);
+}
+
+.footer > .muted {
+  margin-inline-end: auto;
+}

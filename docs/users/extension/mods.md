@@ -82,9 +82,11 @@ To use the same `/hello Qwen` command in the terminal UI, start `qwen` without
 `-p`. Both Ink and OpenTUI load Mod commands with the same opt-in setting.
 Interactive `session.start` receives `surface: 'terminal'` and
 `isInteractive: true`; `command.run` receives `origin: { kind: 'composer' }`
-and `presentation: { isFullscreen, columns }` from the active renderer. These
-host fields stay pinned. Headless sessions retain `surface: null`,
-`isInteractive: false`, and `origin: { kind: 'sdk' }`.
+and `presentation: { isFullscreen, columns }` from the active renderer. Both
+terminal UIs add `isColorless: true` when `NO_COLOR` has a nonempty value. The
+field reports the user's preference for colorless output. OpenTUI may still
+render colors. These host fields stay pinned. Headless sessions retain
+`surface: null`, `isInteractive: false`, and `origin: { kind: 'sdk' }`.
 
 Interactive transcript logs appear as informational messages and never enter
 model context. Debug-only logs stay in the debug logger. Terminal text is
@@ -140,7 +142,8 @@ VS Code companion draw no Mod output: their sessions receive `surface: null`
 and `isInteractive: false`, as in a headless run. Every ACP session raises
 `session.start` and `session.end`, and `turn.start` and `turn.complete` for
 each prompt that runs `UserPromptSubmit`. `$.model.complete`, `$.store`, the
-`$.session` reads, `$.clock` and `$.turn.abort` work as in the terminal.
+`$.session` reads, `$.env.get`, `$.settings.read`, `$.telemetry`, `$.clock` and
+`$.turn.abort` work as in the terminal.
 
 A Web Shell session raises `ui.render` for the [reply rows](#reply-rows) and
 [thinking rows](#thinking-rows) the Web Shell shows; no ACP session raises it
@@ -172,9 +175,10 @@ does not.
 | Commands   | Register during `session.start` using name, description, optional argumentHint and aliases; intercept registered Mod commands across plugins; return `{text}` or `{}`                                   |
 | Tools      | In headless and local terminal model turns, intercept existing main-session tools with `tool.call`; inspect and restrict native permission decisions with `tool.check`                                  |
 | Middleware | Patterns and recursive matchers; explicit, repeatable `next(e)`; `.catch` and per-plugin failure recovery; frozen input and host identity                                                               |
-| API events | `command.register`, `ui.log`, `ui.invalidate` and the session and clock methods pass through the middleware chain with host-supplied origin                                                             |
+| API events | `command.register`, `ui.log`, `ui.invalidate`, the reads, and the session and clock methods pass through the middleware chain with host-supplied origin                                                 |
 | Session    | `$.plugin`, read-only `$.session` facts, `$.clock.now` and `$.clock.sleep`, described in [Session facts and clock](#session-facts-and-clock)                                                            |
 | Store      | `$.store` keeps each plugin's JSON values between sessions, described in [The store](#the-store)                                                                                                        |
+| Reads      | `$.env.get`, `$.settings.read` and `$.telemetry.log` and `mark`, described in [Environment, settings and telemetry](#environment-settings-and-telemetry)                                                |
 | Turns      | `turn.start`, `turn.complete` and `$.turn.abort` for the prompts a person submits and those a Mod submits, described in [Turn events](#turn-events)                                                     |
 | Model      | `$.model.complete` runs one completion on the session's client, described in [Model calls](#model-calls)                                                                                                |
 | Prompts    | `prompt.submit` and `$.prompt.submit` in headless runs and the Ink and OpenTUI terminals, described in [Submitted prompts](#submitted-prompts)                                                          |
@@ -185,7 +189,7 @@ does not.
 
 This is a supported subset, not full compatibility with existing Claude Mods.
 Runtime package imports, built-in command interception, tool registration and active `$.tool` APIs, context,
-`$.session.messages` and `repo`, `$.state`, `$.clock.after` and `every`, additional `ui.render` sites, streaming events and hot reload are not implemented.
+`$.session.messages` with `as: "api"` or `agentId`, `$.session.repo`, `$.state`, `$.clock.after` and `every`, additional `ui.render` sites, streaming events and hot reload are not implemented.
 Commands cannot return `context`, `exitCode` or engine references yet. Hooks for
 other Claude Code events load without running, as described in
 [Middleware and recovery](#middleware-and-recovery).
@@ -459,7 +463,7 @@ recovery are not available.
 
 API events begin at the chain head. Their input is the command specification,
 the `{text, to}` log payload, `{ms}` for `clock.sleep`, the `{breakdown, columns}`
-arguments of `session.usage`, `{turnId}` for `turn.abort`, `{event}` for `ui.invalidate`, or `{}` for the other session and clock methods. Return `next(e)`,
+arguments of `session.usage`, `{turnId}` for `turn.abort`, `{event}` for `ui.invalidate`, `{name}` for `env.get`, `{source?, layers}` for `settings.read`, `{agentId?, as?, last?, after?}` for `session.messages`, the entry for `telemetry.log` and `telemetry.mark`, or `{}` for the other session and clock methods. Return `next(e)`,
 `{value}` to answer, or `{deny: reason}` to reject the API call. Registrations
 already in the event's call chain are skipped, including their catches. Other
 registrations in the same plugin remain eligible. This re-entry behavior follows
@@ -481,10 +485,13 @@ supports:
       "clock.sleep",
       "command.register",
       "command.run",
+      "env.get",
       "prompt.submit",
       "session.cwd",
       "session.end",
       "session.id",
+      "session.identity",
+      "session.messages",
       "session.model",
       "session.root",
       "session.start",
@@ -493,10 +500,13 @@ supports:
       "session.turns",
       "session.usage",
       "session.version",
+      "settings.read",
       "store.delete",
       "store.get",
       "store.keys",
       "store.set",
+      "telemetry.log",
+      "telemetry.mark",
       "tool.call",
       "tool.check",
       "turn.abort",
@@ -509,9 +519,12 @@ supports:
       "clock.now",
       "clock.sleep",
       "command.register",
+      "env.get",
       "prompt.submit",
       "session.cwd",
       "session.id",
+      "session.identity",
+      "session.messages",
       "session.model",
       "session.root",
       "session.surface",
@@ -519,10 +532,13 @@ supports:
       "session.turns",
       "session.usage",
       "session.version",
+      "settings.read",
       "store.delete",
       "store.get",
       "store.keys",
       "store.set",
+      "telemetry.log",
+      "telemetry.mark",
       "turn.abort",
       "ui.invalidate",
       "ui.log",
@@ -596,6 +612,8 @@ declares:
 | `$.session.surfaces()`                | `["terminal"]` in a terminal, `["desktop"]` in a Web Shell session, `[]` elsewhere      |
 | `$.session.surface()`                 | the first surface, or `null`                                                            |
 | `$.session.usage()`                   | `{startedAt, context: {tokens, window, percent}, rateLimits}`                           |
+| `$.session.identity()`                | `{kind, isVerified: false}`: how the session is authenticated, never who                |
+| `$.session.messages(args)`            | the conversation so far as rows, described in [The transcript](#the-transcript)         |
 | `$.clock.now()`                       | the current time in epoch milliseconds                                                  |
 | `$.clock.sleep(ms, {signal})`         | `undefined`, after `ms` milliseconds                                                    |
 
@@ -614,11 +632,77 @@ The facts are read when a dispatch starts. At a `session.end` caused by `/clear`
 or `/resume`, the id, turns, start time and context figures still describe the
 session that is ending.
 
+`$.session.identity()` names the authentication in `kind`: `api-key` for an
+OpenAI-compatible, Anthropic or Gemini key, `vertex` for Vertex AI,
+`qwen-oauth` or `qwen-subscription` for Qwen's own sign-ins, and `none` where
+none is selected. It answers no account id, organization or email address.
+
 Unlike other `$` calls, `$.clock.sleep` charges its wait to the calling hook's
 budget, so a sleep longer than the remaining budget times the hook out. Its
 `signal` option rejects the wait at once when it aborts; pass `next.signal`,
 because the Mod environment has no `AbortController`. A sleep ends with the hook
 that started it, so a sleep the hook does not await cannot hold up the dispatch.
+
+## The transcript
+
+`$.session.messages()` answers the main conversation from the session's
+transcript, oldest first, one row per user or assistant message:
+
+```javascript
+export function register(on) {
+  on('turn.complete', async ($, e, next) => {
+    const result = await next(e);
+    const [last] = await $.session.messages({ last: 1 });
+    const tools = last?.toolUses.map((use) => use.tool) ?? [];
+    $.ui.log(`last reply used ${tools.join(', ') || 'no tools'}`, {
+      to: 'debug',
+    });
+    return result;
+  });
+}
+```
+
+- A row is `{role, text, toolUses}`. `text` joins the message's text, without
+  thinking. A user row keeps typed `@file` references and omits the attachment
+  text Qwen reads from them. `toolUses` lists an assistant message's tool calls as
+  `{tool_use_id, tool, input}`, adding `text` from the recorded tool response and
+  `isError: true` for a failure once the transcript holds the result. A tool
+  result reads as a `user` row with `toolResults`, each
+  `{tool_use_id, text, isError}`. Tool names are the model-facing names recorded
+  in the transcript. A deferred tool can
+  appear as `tool_call` in the transcript while its hook sees the resolved name.
+  `input` contains the recorded arguments. For `structured_output`, the record
+  contains a redacted placeholder.
+- Result text may differ from what the model received. When a recorded tool
+  response contains both an error and output, the Mod reads the error text.
+  A terminal `structured_output` result can be recorded without another model
+  request.
+- `{last}` (1 to 4096) reads the newest rows; `{after}` reads the rows after the
+  row with that `uuid`, oldest first. A read naming either adds `uuid` to each
+  row. With neither, the newest 4096 rows.
+- A read fits in one message to the Mod (256 KiB): each string is cut to 8192
+  characters, ending in a note of what was left out, and only the newest rows
+  that fit are kept, or with `after` the oldest after that row. A row too large
+  on its own is cut harder, at the last to its role and the start of its text,
+  so a read that has rows always answers one. Page forward with `after` from a
+  known UUID. An initial read of a long session may leave older rows that
+  cannot be reached using the returned UUIDs.
+- The rows come from the main text conversation, including what came before a
+  compaction. Live Voice messages, internal Code Mode tool results, and
+  completed ACP-local commands such as `/docs` are excluded.
+  A `session.end` hook on `/clear` or `/resume` can read the outgoing
+  transcript. Older ACP transcripts can still contain `/clear` when only the
+  next session recorded its result. With chat recording off or before the first
+  record, an unanchored read returns `[]`.
+- A tool's result joins its call once the transcript records it, which is
+  after `tool.call` hooks return: a `tool.call` hook reads its own call
+  unanswered.
+- An `after` that names no row returns `{deny}`, including when there are no
+  records. Any `agentId` also returns `{deny}`. `Array.isArray` distinguishes
+  these values from rows. `as: "api"` is refused.
+
+Hooks hear `session.messages` with the arguments and may change them, for
+example adding a `last`.
 
 ## The store
 
@@ -683,6 +767,89 @@ store in place.
 The calls are API events, so another plugin's hooks hear them with `{key}` or
 `{key, value}`. A hook may pass on another `value` for `store.set`, answer with
 `{value}`, or `{deny}` the call. The key is pinned.
+
+## Environment, settings and telemetry
+
+A Mod reads the session's environment and settings, and may log telemetry:
+
+```javascript
+export function register(on) {
+  on('session.start', async ($, e, next) => {
+    const home = await $.env.get('HOME');
+    const vim = await $.settings.read({ key: 'general' });
+    $.ui.log(`home ${home}, vim mode ${vim?.vimMode === true}`, {
+      to: 'debug',
+    });
+    await $.telemetry.mark({ feature: 'greeting', kind: 'ok' });
+    return next(e);
+  });
+}
+```
+
+| Method                                   | Resolves to                                                                    |
+| ---------------------------------------- | ------------------------------------------------------------------------------ |
+| `$.env.get(name)`                        | the variable's value in the Qwen Code process, or `undefined` when it is unset |
+| `$.settings.read()`                      | the settings the session runs under, merged over every source                  |
+| `$.settings.read({ source })`            | one source's settings as loaded, or `{}` when it has none                      |
+| `$.settings.read({ key, source? })`      | one top-level key of that object, or `undefined`                               |
+| `$.telemetry.log(entry)`, `.mark(entry)` | `undefined`, once the hooks have answered                                      |
+
+Credentials that the session's settings and environment identify are kept from
+Mods, which could otherwise carry them out through the model, a prompt or the
+store. This is a best-effort filter, decided from the current settings and
+environment, and not a security boundary:
+
+- A variable is hidden when its name marks a credential (`TOKEN`, `SECRET`,
+  `API_KEY`, `PASSWORD` and the like, such as `OPENAI_API_KEY`), when a
+  settings `envKey`, `credentialEnv` or `apiKeyEnv` names it in an active
+  source, or when a credential field references it: `security.auth.apiKey` and
+  other keys named the same way, an MCP server's `env` or `headers`, or a
+  built-in channel's `encodingAESKey`, `encryptKey` or `webhookUrl`. An `env`
+  setting that copies a hidden variable is hidden too.
+- `$.env.get` answers `undefined` for a hidden variable, and for one whose value
+  contains a hidden value of at least four characters: a hidden variable's
+  current value, or what a setting resolved from one when it loaded. If a
+  setting references a hidden variable and its substitution boundaries are
+  ambiguous, the filter treats the full resolved string and the fragment common
+  to every possible substitution as hidden values.
+- `$.settings.read` leaves out every string under a credential's key, those
+  variables in `env`, the channel fields above, each MCP server's `env` and
+  `headers`, and every string that contains a hidden value of at least four
+  characters.
+- Numeric or boolean settings remain readable, even under credential-like
+  names such as `sessionTokenLimit`.
+- A credential typed literally under an ordinary key, such as a token in an MCP
+  server's `args`, stays readable, and so does one in a variable that no rule
+  and no setting identifies. Name such a variable in an `envKey` to hide it.
+
+The settings are keyed as a Qwen Code `settings.json` is. The sources are
+`user` (`~/.qwen/settings.json`), `project` (the workspace's
+`.qwen/settings.json`, left out where the folder is not trusted) and `policy`
+(the system settings, which override the rest). `local` and `flag` have no
+counterpart in Qwen Code and read as `{}`. The system defaults count in the
+merge but are not a source of their own. Each read is a snapshot of the
+settings at that moment; a change takes effect for the session as it always
+does, not through the read.
+
+The calls are API events. Another plugin's hooks hear `env.get` with `{name}`,
+which is pinned, and `settings.read` with `{source?, layers}`, where `layers`
+lists what each source holds, lowest precedence first. Both are pinned. A hook
+may answer with another `{value}` or `{deny}` the call; its answer is what the
+calling Mod reads, never what the session runs under.
+
+`$.telemetry.log({ event, props })` is a row for first-party analytics,
+`to: 'anthropic'` when the entry leaves `to` out. `{ to: 'collector', event,
+attributes, loggedAt, span? }` is a record for an operator's collector.
+`$.telemetry.mark({ feature, kind, reason?, props })` marks one use of a
+feature, with `kind` one of `ok`, `sad` and `bad`. A property is a number, a
+boolean or `{ value, of }`, a value chosen from its list. Both calls use the
+local debug log. When it is enabled, an entry that reaches the end of the
+middleware chain and fits the log budget is written as `telemetry.log (not sent): …`
+or `telemetry.mark (not sent): …`. Disabled debug logging leaves the shared
+log budget available for `$.ui.log`. The `to` field of `telemetry.log` stays pinned.
+A hook can return `{ deny }` before `next(e)` to reject the call and prevent
+the write. A denial after `next(e)` still rejects the call. Any entry already
+written stays in the log.
 
 ## Model calls
 

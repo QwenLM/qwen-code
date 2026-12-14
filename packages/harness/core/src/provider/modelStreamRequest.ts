@@ -68,6 +68,8 @@ export type ModelStreamToolResultContent =
  */
 export interface ModelStreamToolCall {
   readonly id: string;
+  /** 上游调用关联键可与消息项 id 不同，历史回放需原样保留。 */
+  readonly callId?: string;
   readonly name: string;
   readonly arguments: string;
   /** Opaque provider data (Gemini thought signature) replayed with the call. */

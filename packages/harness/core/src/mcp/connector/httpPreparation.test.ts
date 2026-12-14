@@ -15,6 +15,9 @@ const storage = vi.hoisted(() => ({
 }));
 const forServer = vi.hoisted(() => vi.fn(() => storage));
 const providers = vi.hoisted(() => [] as unknown[]);
+const headersHelper = vi.hoisted(() =>
+  vi.fn(async (): Promise<Record<string, string>> => ({})),
+);
 
 vi.mock('../oauth-token-storage.js', () => ({
   MCPOAuthTokenStorage: { forServer },
@@ -31,7 +34,7 @@ vi.mock('./oauth/token-provider.js', () => ({
   },
 }));
 vi.mock('./transport/headers-helper.js', () => ({
-  getMcpHeadersFromHelper: async () => ({}),
+  getMcpHeadersFromHelper: headersHelper,
 }));
 vi.mock('./transport/support.js', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -42,6 +45,27 @@ vi.mock('./transport/support.js', async (importOriginal) => ({
 import { prepareHttpConnection } from './httpPreparation.js';
 
 describe('prepareHttpConnection', () => {
+  it('does not access OAuth credentials when the headers helper supplies authorization', async () => {
+    forServer.mockClear();
+    order.length = 0;
+    headersHelper.mockResolvedValueOnce({ authorization: 'Bearer helper' });
+    const prepared = await prepareHttpConnection(
+      {
+        serverName: 'github',
+        config: {
+          url: 'https://mcp.example.com/mcp',
+          oauth: { enabled: true },
+        },
+      },
+      {
+        cliConfig: { emitMcpDiagnostic: vi.fn(), sanitizationConfig: {} },
+      } as never,
+    );
+    expect(prepared.transportOptions.authProvider).toBeUndefined();
+    expect(forServer).not.toHaveBeenCalled();
+    expect(order).toEqual([]);
+  });
+
   it('moves legacy credentials to the server identity before any token is read', async () => {
     const config = { url: 'https://mcp.example.com/mcp', oauth: { enabled: true } };
 

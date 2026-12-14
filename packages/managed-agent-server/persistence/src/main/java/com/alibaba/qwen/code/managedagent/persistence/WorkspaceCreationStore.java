@@ -344,7 +344,7 @@ public class WorkspaceCreationStore {
         var source = lock
                 ? registry.resolveOwnedDirectory(tenant, actor, selected.workspaceId(), selected.cwdRelative())
                 : registry.resolveOwnedDirectoryForRead(tenant, actor, selected.workspaceId(), selected.cwdRelative());
-        Path root = guard.verifiedRoot(source.binding());
+        Path root = lock ? guard.verifiedRoot(source.binding()) : guard.verifiedRootForRead(source.binding());
         Path directory = root.resolve(selected.cwdRelative()).normalize();
         if (!Files.isReadable(directory) || !Files.isExecutable(directory)) {
             throw WorkspaceExecutionStore.unavailable();

@@ -6,6 +6,7 @@
 
 import type { Content, Part } from '@google/genai';
 import type { Config } from '../config/config.js';
+import { isAsyncHookContextPartText } from '../hooks/async-hook-context.js';
 import { withoutAutoMemorySnapshots } from '../memory/request-context.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
@@ -81,7 +82,9 @@ export async function generateSessionRecap(
         ...recentHistory,
         { role: 'user', parts: [{ text: RECAP_USER_PROMPT }] },
       ],
-      systemInstruction: RECAP_SYSTEM_PROMPT,
+      systemInstruction: `${RECAP_SYSTEM_PROMPT}
+
+The recap is shown to the user. Apply the output language preference to the text inside the tags. For this preference, the user's input means the human messages in the conversation. The example shows the format and the final request only triggers recap generation.`,
       config: {
         maxOutputTokens: 300,
         temperature: 0.3,
@@ -157,7 +160,8 @@ export function filterToDialog(history: Content[]): Content[] {
         typeof part?.text !== 'string' ||
         part.text.trim() === '' ||
         part.thought ||
-        part.thoughtSignature
+        part.thoughtSignature ||
+        (msg.role === 'user' && isAsyncHookContextPartText(part.text))
       ) {
         continue;
       }

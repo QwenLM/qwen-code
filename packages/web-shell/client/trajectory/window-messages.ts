@@ -16,6 +16,10 @@ export const TRAJECTORY_WINDOW_MESSAGES_EN: Record<string, WindowMessage> = {
   'trajectory.summary.model': 'model',
   'trajectory.summary.requests': (v) => plural(v?.count, 'request'),
   'trajectory.summary.tools': (v) => plural(v?.count, 'tool'),
+  'trajectory.turnSummaryCompact': (v) =>
+    `${v?.requests ?? 0} req · ${plural(v?.tools, 'tool')} · ${v?.duration ?? ''}`,
+  'trajectory.turnSummaryNoRequestsCompact': (v) =>
+    `— · ${plural(v?.tools, 'tool')} · ${v?.duration ?? ''}`,
   'trajectory.summary.tokens': 'tokens',
   'trajectory.summary.failed': (v) => `${v?.count ?? 0} failed`,
   'trajectory.summary.failedFilter': 'Show only failed records',
@@ -82,6 +86,10 @@ export const TRAJECTORY_WINDOW_MESSAGES_ZH: Record<string, WindowMessage> = {
   'trajectory.summary.model': '模型',
   'trajectory.summary.requests': (v) => `${v?.count ?? 0} 次请求`,
   'trajectory.summary.tools': (v) => `${v?.count ?? 0} 次工具`,
+  'trajectory.turnSummaryCompact': (v) =>
+    `${v?.requests ?? 0} 请求 · ${v?.tools ?? 0} 工具 · ${v?.duration ?? ''}`,
+  'trajectory.turnSummaryNoRequestsCompact': (v) =>
+    `— · ${v?.tools ?? 0} 工具 · ${v?.duration ?? ''}`,
   'trajectory.summary.tokens': 'token',
   'trajectory.summary.failed': (v) => `${v?.count ?? 0} 项失败`,
   'trajectory.summary.failedFilter': '只看失败记录',
@@ -144,6 +152,10 @@ export const TRAJECTORY_WINDOW_MESSAGES_RU: Record<string, WindowMessage> = {
     `${v?.count ?? 0} ${ruPlural(v?.count, 'запрос', 'запроса', 'запросов')}`,
   'trajectory.summary.tools': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'инструмент', 'инструмента', 'инструментов')}`,
+  'trajectory.turnSummaryCompact': (v) =>
+    `${v?.requests ?? 0} зап. · ${v?.tools ?? 0} инстр. · ${v?.duration ?? ''}`,
+  'trajectory.turnSummaryNoRequestsCompact': (v) =>
+    `— · ${v?.tools ?? 0} инстр. · ${v?.duration ?? ''}`,
   'trajectory.summary.tokens': 'токены',
   'trajectory.summary.failed': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'ошибка', 'ошибки', 'ошибок')}`,
@@ -204,4 +216,69 @@ export const TRAJECTORY_WINDOW_MESSAGES_RU: Record<string, WindowMessage> = {
   'trajectory.detail.identifiers': 'Идентификаторы',
   'trajectory.detail.lifecycle': 'Жизненный цикл',
   'trajectory.detail.copySection': (v) => `Копировать ${v?.section ?? ''}`,
+};
+
+export const TRAJECTORY_WINDOW_MESSAGES_AR: Record<string, WindowMessage> = {
+  'trajectory.summary.elapsed': 'المنقضي',
+  'trajectory.summary.active': 'النشط',
+  'trajectory.summary.model': 'النموذج',
+  'trajectory.summary.requests': (v) => `${v?.count ?? 0} طلبات`,
+  'trajectory.summary.tools': (v) => `${v?.count ?? 0} أدوات`,
+  'trajectory.turnSummaryCompact': (v) =>
+    `${v?.requests ?? 0} طلبات · ${v?.tools ?? 0} أدوات · ${v?.duration ?? ''}`,
+  'trajectory.turnSummaryNoRequestsCompact': (v) =>
+    `— · ${v?.tools ?? 0} أدوات · ${v?.duration ?? ''}`,
+  'trajectory.summary.tokens': 'الرموز',
+  'trajectory.summary.failed': (v) => `${v?.count ?? 0} فشل`,
+  'trajectory.summary.failedFilter': 'إظهار السجلات الفاشلة فقط',
+  'trajectory.pill.live': 'مباشر',
+  'trajectory.pill.connecting': 'جارٍ الاتصال…',
+  'trajectory.pill.reconnecting': 'جارٍ إعادة الاتصال…',
+  'trajectory.pill.paused': 'متوقف مؤقتاً',
+  'trajectory.pill.returning': 'جارٍ التحديث…',
+  'trajectory.pill.history': 'نافذة أقدم',
+  'trajectory.pill.pause': 'إيقاف المتابعة مؤقتاً',
+  'trajectory.pill.resume': 'العودة إلى الأحدث',
+  'trajectory.jumpLatest': 'الانتقال إلى الأحدث',
+  'trajectory.jumpLatest.updated': 'وصلت تنفيذات جديدة',
+  'trajectory.warnings': 'تحذيرات',
+  'trajectory.about': 'حول هذا العرض',
+  'trajectory.about.scope': (v) =>
+    `تغطي الإجماليات السجلات المحمّلة: ${v?.pages ?? 0} صفحات، ${v?.turns ?? 0} جولات. لا يغيّرها التحديد أو التكبير.`,
+  'trajectory.about.tokens':
+    'الرموز: إدخال الجلسة الرئيسية ← إخراجها. الإدخال المخزن مؤقتاً جزء من الإدخال.',
+  'trajectory.about.numbering': 'يبدأ ترقيم الطلبات من بداية السجلات المحمّلة.',
+  'trajectory.boundary.earlier': 'السجلات الأقدم غير محمّلة',
+  'trajectory.boundary.loadEarlier': 'تحميل الأقدم',
+  'trajectory.boundary.start': 'بداية الجلسة',
+  'trajectory.boundary.newer': 'سجلات أحدث',
+  'trajectory.window.outside': 'السجلات الأقدم خارج هذه النافذة غير محمّلة.',
+  'trajectory.window.return': 'العودة إلى الأحدث',
+  'trajectory.window.released':
+    'تم تحرير إشارات التنقل الأحدث. عد إلى الأحدث لقراءة السجلات الجديدة.',
+  'trajectory.window.changed': 'تغيّرت النافذة. اختر سجلاً لمعاينته.',
+  'trajectory.window.failed': 'فشل التنقل؛ تم الإبقاء على النافذة المعروضة.',
+  'trajectory.window.expired': 'لقطة السجل هذه غير متوفرة. عد إلى الأحدث.',
+  'trajectory.window.protocol':
+    'تعذر متابعة السجل: لم يتقدم مؤشر الصفحة. عد إلى الأحدث.',
+  'trajectory.window.budget': 'تجاوز مؤشر السجل ميزانية التنقل. عد إلى الأحدث.',
+  'trajectory.detail.back': 'العودة إلى السجلات',
+  'trajectory.detail.previous': 'السجل السابق',
+  'trajectory.detail.next': 'السجل التالي',
+  'trajectory.detail.notRecorded': 'غير مسجل',
+  'trajectory.detail.generating': (v) => `${v?.duration ?? ''} قيد التوليد`,
+  'trajectory.detail.tokens': 'الرموز',
+  'trajectory.detail.steps': 'الخطوات',
+  'trajectory.detail.tools': 'الأدوات',
+  'trajectory.detail.modelTime': 'وقت النموذج',
+  'trajectory.detail.resize': 'تغيير حجم التفاصيل',
+  'trajectory.detail.tokenCounts': (v) =>
+    `${v?.input ?? 0} إدخال · ${v?.cached ?? 0} مؤقت · ${v?.output ?? 0} إخراج`,
+  'trajectory.detail.input': 'الإدخال',
+  'trajectory.detail.output': 'الإخراج',
+  'trajectory.detail.text': 'النص',
+  'trajectory.detail.other': 'وسائط وبيانات وصفية أخرى',
+  'trajectory.detail.identifiers': 'المعرّفات',
+  'trajectory.detail.lifecycle': 'دورة الحياة',
+  'trajectory.detail.copySection': (v) => `نسخ ${v?.section ?? ''}`,
 };

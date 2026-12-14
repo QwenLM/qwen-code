@@ -9,11 +9,9 @@
  * @fileoverview Per-turn system prompt resolver shared by every host surface.
  *
  * A turn's prompt depends on the *effective model*, which is only known once the
- * request is about to be sent, while everything else (source, render inputs,
- * policy snapshot) is stable for the turn. So hosts prepare once via
- * `createTurnPromptResolver()` and then call the returned resolver with the
- * model. SessionQueryRunner and the local TUI orchestrator both use this,
- * so the model-aware bundle policy cannot drift between the two entry points.
+ * request is about to be sent. Hosts capture the prompt source and policy via
+ * `createTurnPromptResolver()` and resolve the prompt after request preparation,
+ * when tool availability for the turn is known.
  */
 
 import process from 'node:process';
@@ -38,10 +36,7 @@ import {
   readPromptBehaviorOverrides,
   type PromptBehaviorOverrides,
 } from './behavior-policy.js';
-import {
-  resolveEffectivePromptSource,
-  type ResolvedPromptSource,
-} from './effective-prompt.js';
+import { resolveEffectivePromptSource } from './effective-prompt.js';
 import {
   createMemoryPromptInput,
   createPromptRenderInputs,
@@ -131,17 +126,20 @@ export async function createTurnPromptResolver(
     customSystemPrompt: options.customSystemPrompt,
   });
 
-  // Only assembled sources render sections; override / agent prompts are fixed.
-  // Everything the assembled path needs hangs off one discriminant, so the
-  // resolver below cannot construct a half-populated context.
-  const assembled = prepareAssembledSource(
-    resolvedSource.source,
-    agentLoopContext,
-    promptSurface,
-    sdkMemoryState,
-  );
+  const source = resolvedSource.source;
+  const assembledPolicy =
+    source === 'default'
+      ? {
+          source,
+          policy: getPromptPolicySnapshot(),
+          behaviorOverrides: readPromptBehaviorOverrides(),
+          localMode: resolveLocalPromptMode(process.env[SIMPLE_SYSTEM_PROMPT_ENV]),
+        }
+      : undefined;
+  let cachedAssembly: AssembledPromptPrep | undefined;
+  let assembledModel: Model | string | undefined;
   const fixedSdkMemoryPolicy =
-    assembled === undefined &&
+    assembledPolicy === undefined &&
     sdkMemoryState.owner === 'sdk' &&
     'promptsByBundle' in sdkMemoryState
       ? Object.freeze({
@@ -153,6 +151,21 @@ export async function createTurnPromptResolver(
       : undefined;
 
   return async (effectiveModel, selectedModel) => {
+    const renderModel = selectedModel ?? effectiveModel;
+    if (assembledPolicy && assembledModel !== renderModel) {
+      // A model switch can change the tools available to the next request.
+      cachedAssembly = {
+        ...assembledPolicy,
+        renderInputs: createPromptRenderInputs(
+          agentLoopContext,
+          assembledPolicy.source,
+          promptSurface,
+          sdkMemoryState,
+        ),
+      };
+      assembledModel = renderModel;
+    }
+    const assembled = cachedAssembly;
     let frontendGuidance: PromptAssemblyContext['frontendGuidance'];
     const profile = assembled?.policy.behaviorByModel?.[effectiveModel];
     if (
@@ -225,30 +238,6 @@ type AssembledPromptPrep = {
 
 function isSystemCatalogModel(model: QoderListedModel): boolean {
   return isQwenServerModel(model) && model.catalogSource === 'system';
-}
-
-function prepareAssembledSource(
-  source: ResolvedPromptSource['source'],
-  agentLoopContext: AgentLoopContext,
-  promptSurface: PromptSurface,
-  sdkMemoryState: SdkMemoryPromptState,
-): AssembledPromptPrep | undefined {
-  if (source !== 'default') return undefined;
-  const renderInputs = createPromptRenderInputs(
-    agentLoopContext,
-    source,
-    promptSurface,
-    sdkMemoryState,
-  );
-  const policy = getPromptPolicySnapshot();
-  const behaviorOverrides = readPromptBehaviorOverrides();
-  return {
-    source,
-    renderInputs,
-    policy,
-    behaviorOverrides,
-    localMode: resolveLocalPromptMode(process.env[SIMPLE_SYSTEM_PROMPT_ENV]),
-  };
 }
 
 function buildAssemblyContext(

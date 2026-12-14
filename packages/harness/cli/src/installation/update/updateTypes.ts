@@ -131,7 +131,7 @@ export interface VersionHistoryEntry {
 }
 
 // ---------------------------------------------------------------------------
-// Update trigger
+// Update telemetry
 // ---------------------------------------------------------------------------
 
 /** How the update was triggered */

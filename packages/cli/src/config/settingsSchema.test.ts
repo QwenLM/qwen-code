@@ -6,17 +6,21 @@
 
 import { describe, it, expect, expectTypeOf } from 'vitest';
 import {
-  DEFAULT_QWEN_CUSTOM_IGNORE_FILE_NAMES,
   GOAL_MAX_ACTIVE_MINUTES_CAP,
   GOAL_MAX_TURNS_CAP,
-  HELD_EXPIRY_OPTIONS,
-  HookEventName,
+} from '@qwen-code/qwen-code-core/config/goal-limits.js';
+import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
+import { HELD_EXPIRY_OPTIONS } from '@qwen-code/qwen-code-core/ipc/inbound-gate.js';
+import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
+import {
+  DEFAULT_SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH,
+  SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH_LIMIT,
+} from '@qwen-code/qwen-code-core/telemetry/constants.js';
+import {
   MAX_WEB_SEARCH_MAX_PER_SESSION,
   MAX_WEB_SEARCH_TIMEOUT_MS,
-  DEFAULT_SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH,
-  OutputFormat,
-  SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH_LIMIT,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/tools/web-search-constants.js';
+import { DEFAULT_QWEN_CUSTOM_IGNORE_FILE_NAMES } from '@qwen-code/qwen-code-core/utils/qwenIgnoreParser.js';
 import {
   getSettingsSchema,
   type SettingDefinition,
@@ -78,6 +82,28 @@ describe('SettingsSchema', () => {
     );
   });
 
+  it('declares default-on Web Shell sidebar entry switches', () => {
+    const { sidebar } = getSettingsSchema().ui.properties;
+    expect(sidebar).toMatchObject({
+      type: 'object',
+      category: 'UI',
+      showInDialog: false,
+    });
+    for (const key of [
+      'showPrWatches',
+      'showGoals',
+      'showArtifacts',
+    ] as const) {
+      expect(sidebar.properties?.[key]).toMatchObject({
+        type: 'boolean',
+        default: true,
+        category: 'UI',
+        requiresRestart: false,
+        showInDialog: true,
+      });
+    }
+  });
+
   describe('getSettingsSchema', () => {
     it('declares the operator-scoped model catalog refresh switch', () => {
       expect(getSettingsSchema().model.properties.catalogRefresh).toMatchObject(
@@ -97,6 +123,21 @@ describe('SettingsSchema', () => {
       ).toMatch(/also stops the models.dev catalog refresh/);
     });
 
+    it('declares the workspace-restricted IDE auto-connect switch', () => {
+      expect(getSettingsSchema().ide.properties.enabled).toMatchObject({
+        type: 'boolean',
+        default: false,
+        requiresRestart: true,
+        showInDialog: true,
+      });
+      // The key is workspace-restricted; the description is the only
+      // in-editor signal, so it must say so (mirrored verbatim into the
+      // VSCode schema).
+      expect(getSettingsSchema().ide.properties.enabled.description).toMatch(
+        /values set in Workspace settings are ignored/,
+      );
+    });
+
     it('should describe prompt hooks supported by the runtime', () => {
       const hookProperties =
         getSettingsSchema().hooks.properties.PreToolUse.items.properties?.[
@@ -113,9 +154,11 @@ describe('SettingsSchema', () => {
     });
 
     it('should declare a hooks setting for every hook event', () => {
+      // `disabled` is the only non-event key: the persistent per-hook
+      // disable list consumed by the registry and the hooks listing.
       expect(
         Object.keys(getSettingsSchema().hooks.properties ?? {}).sort(),
-      ).toEqual([...Object.values(HookEventName)].sort());
+      ).toEqual([...Object.values(HookEventName), 'disabled'].sort());
     });
 
     it('should concatenate every hook event across settings scopes', () => {
@@ -134,6 +177,26 @@ describe('SettingsSchema', () => {
           eventNames.map((eventName) => [eventName, MergeStrategy.CONCAT]),
         ),
       );
+    });
+
+    it('should declare the persistent disable list as a UNION-merged array', () => {
+      expect(getSettingsSchema().hooks.properties.disabled).toMatchObject({
+        type: 'array',
+        mergeStrategy: MergeStrategy.UNION,
+        requiresRestart: false,
+      });
+    });
+
+    it('should declare the per-hook enabled switch', () => {
+      const hookProperties =
+        getSettingsSchema().hooks.properties.PreToolUse.items.properties?.[
+          'hooks'
+        ]?.items?.properties;
+      expect(hookProperties?.['enabled']).toMatchObject({ type: 'boolean' });
+    });
+
+    it('should allow toggling disableAllHooks without a restart', () => {
+      expect(getSettingsSchema().disableAllHooks.requiresRestart).toBe(false);
     });
 
     it('should contain all expected top-level settings', () => {
@@ -230,13 +293,17 @@ describe('SettingsSchema', () => {
     });
 
     it('should have accessibility nested properties', () => {
-      expect(
-        getSettingsSchema().ui?.properties?.accessibility?.properties,
-      ).toBeDefined();
-      expect(
-        getSettingsSchema().ui?.properties?.accessibility.properties
-          ?.enableLoadingPhrases.type,
-      ).toBe('boolean');
+      const schema = getSettingsSchema();
+      const enableLoadingPhrases =
+        schema.ui?.properties?.accessibility?.properties?.enableLoadingPhrases;
+      const customWittyPhrases = schema.ui?.properties?.customWittyPhrases;
+      expect(schema.ui?.properties?.accessibility?.properties).toBeDefined();
+      expect(enableLoadingPhrases?.type).toBe('boolean');
+      expect(enableLoadingPhrases?.default).toBe(false);
+      expect(enableLoadingPhrases?.showInDialog).toBe(false);
+      expect(enableLoadingPhrases?.description).toMatch(/^Deprecated\./);
+      expect(customWittyPhrases?.showInDialog).toBe(false);
+      expect(customWittyPhrases?.description).toMatch(/^Deprecated\./);
     });
 
     it('should have fileFiltering nested properties', () => {
@@ -721,6 +788,18 @@ describe('SettingsSchema', () => {
       ]);
     });
 
+    it('defines skills.listing as a restart-required names/full enum defaulting to names', () => {
+      const listing = getSettingsSchema().skills.properties.listing;
+
+      expect(listing.type).toBe('enum');
+      expect(listing.default).toBe('names');
+      expect(listing.requiresRestart).toBe(true);
+      expect(listing.options?.map((option) => option.value)).toEqual([
+        'names',
+        'full',
+      ]);
+    });
+
     it('should have consistent default values for boolean settings', () => {
       const checkBooleanDefaults = (schema: SettingsSchema) => {
         Object.entries(schema).forEach(([, definition]) => {
@@ -875,6 +954,9 @@ describe('SettingsSchema', () => {
       expect(showToolCallDetails.default).toBe(true);
       expect(showToolCallDetails.showInDialog).toBe(true);
       expect(showToolCallDetails.requiresRestart).toBe(false);
+      expect(showToolCallDetails.description).toContain(
+        'click the summary to expand it and the first row of the expanded group to collapse it again',
+      );
     });
 
     it('should have showToolCallArgs in ui settings', () => {

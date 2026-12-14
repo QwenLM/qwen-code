@@ -76,19 +76,247 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // The schema-version narrowing capture adds a further 8 bytes.
 // Including the merged ChatSurface inputs, local builds and the CI merge tree
 // both measure 2,155,023 injected JS bytes, with 2,428,500 bytes of CSS.
-// Merged main through 68388f5d41 plus the focus-stable touch-control changes
-// measures 2,155,573 renderer JS bytes and 2,428,500 CSS bytes on 2026-11-22,
-// across independent local transcript/export builds. Keep the house margins:
-// warning = measurement + 713, hard ceiling = measurement + 1,713.
 // Main CI then measured 2,156,327 on a0dced748e (run 45741862667), 2,156,357
 // after #18437, 2,156,880 after #18009 and 2,157,683 after #18140 (build job
 // 139890640548 on run 45814470900), which crossed the old 2,157,286 ceiling.
 // #18140 adds nine sidebar and workspace-hooks keys to the EN and ZH-CN
 // catalogs; the export entry inlines the whole table (see above), so none of
 // that PR's component code reaches the document entry and the forbidden-input
-// guard still passes. Re-track against the 2,157,683-byte measurement with the
-// same margins: 2,158,396 / 2,159,396.
-const DOCUMENT_RUNTIME_WARNING_BYTES = 2_158_396;
+// guard still passes. Independent same-toolchain A/B builds measured the
+// scheduled-task branch transcript renderer at 2,160,446 bytes locally;
+// merging the overload-indicator slice (#18054) adds the EN/ZH-CN overload
+// catalog entries (+483 bytes), bringing the merged tree to 2,160,929 bytes
+// (component CSS 1,911,270 bytes). The Web Shell /autofix-pr entry point
+// EN/ZH-CN catalog entries (#18607) brought the merged tree to 2,165,146 bytes.
+// Linux verification for #18756 (run 46420367551) measured 2,166,492 bytes on
+// main 94ab4d9c and 2,168,029 with customizable artifact card actions merged.
+// The Arabic catalog is inlined into this same document entry, and #18756's
+// artifact-card actions land in the same bundle. A clean build of that merged
+// tree measures 2,219,969 JS bytes (CSS 1,925,140, unbudgeted). Adding the
+// direct Web Shell /pr command EN/ZH-CN catalog entries (12 keys; AR is
+// interactive-stubbed) on top of origin/main (deed9f31837) measures 2,222,055
+// JS bytes (CSS unchanged at 1,925,140); none of the new command module
+// reaches the document entry and the forbidden-input guard passes. Adding
+// consecutive background wakeup round folding, shell task identity/timing cues,
+// and their EN/ZH-CN/AR catalog entries on merged origin/main (56a5c36cb29)
+// measures 2,234,476 JS bytes (component CSS 1,929,608 bytes; third-party
+// input mix unchanged and FORBIDDEN_DOCUMENT_INPUTS passes). House margins
+// stay 713 / 1,713 (2,235,189 / 2,236,189).
+// Main at 0155cf6e (run 46684028451) and PR #18765's merged tree (run
+// 46689967545) both measure 2,186,081 injected JS bytes with 1,930,296 CSS
+// bytes. The merged streaming-status and Chinese-coverage changes (#18703 and
+// #18709) make this the shared-tree baseline; retain the derived 713 / 1,713
+// byte warning and ceiling margins below.
+// Two unrelated heads now measure 2,187,835 injected JS bytes (CSS 1,932,619)
+// on the same merged tree: PR #18747's `Native Linux CLI boundary` run and
+// PR #18992's `Build unit-test tree` run (2026-12-03T02:56Z and 03:05Z). That
+// is 41 bytes over the derived ceiling but identical across both trees, so the
+// baseline tracks the merged main measurement again instead of the older tree.
+// Merging bc5ca4a32e8 with sidebar multiselect bulk-delete and select-all i18n
+// keys (#18922, 8 keys; third-party input mix unchanged, component CSS
+// unchanged at 1,932,619 bytes, FORBIDDEN_DOCUMENT_INPUTS passes) measures
+// 2,189,651 injected JS bytes; retain the derived 713 / 1,713 byte warning and
+// ceiling margins below.
+// Managed WebShell user-shell status copy (#19560: `managed.userShell.timedOut`
+// and `managed.userShell.exitCode` keys across en/zh-CN/zh-TW/ru/ar plus the
+// managed-session message projection; third-party input mix unchanged,
+// FORBIDDEN_DOCUMENT_INPUTS passes) measures 2,191,367 injected JS bytes;
+// retain the derived 713 / 1,713 byte warning and ceiling margins below.
+// Split View slice 1 i18n keys (10 `splitView.*` keys in the two eager
+// catalogs statically inlined into `transcript.js`, `en` and `zh-CN` — `zh-TW`,
+// `ru`, and `ar` stay lazy-loaded outside the transcript bundle; none of the
+// Split View component code reaches the transcript entry, third-party input
+// mix unchanged, FORBIDDEN_DOCUMENT_INPUTS passes) measured 2,193,140 injected
+// JS bytes against its own base 7bdee4b1cb (#19878), the +1,773 over #19560
+// being those keys plus the web-shell drift up to that base. After merging
+// `bf3a00d2331` (#19849) the same tree measures 2,193,666 — the extra 526 bytes
+// are that merge's own catalog keys, absorbed by the existing margin, so that
+// change deliberately left the constant at its own measurement.
+// Streaming cross-session search (ten `sidebar.search*` keys across
+// en/zh-CN/zh-TW/ru/ar, two of them interpolating functions) measured
+// 2,193,421 injected JS bytes on a local Node 26 build, +2,054 over the
+// previous measurement. The document entry inlines the EN and ZH-CN
+// catalogs wholesale, so catalog keys reach it even though the transcript
+// renderer never reads them; no component code is added to the entry, the
+// forbidden-input guard passes and the third-party input mix is unchanged.
+// Merging main bf3a00d2331 (#19849) moved that build to 2,193,947, +526, and
+// merging again to 7bc6b70b1c6 (#19866, #19747, #19877) to 2,194,013, a further
+// +66. Merging ca882345219 brings Split View slice 1 (#19884) into the same
+// tree, and the two changes' keys together measure 2,194,945 injected JS bytes
+// (component CSS 1,943,644) — +932 over this change's previous merged figure,
+// which is Split View's own contribution. The constant therefore tracks the
+// merged measurement rather than either change's own figure. Merging main
+// d891a1c9165 (searchable-text projection cache #19908 and the rest of that
+// batch) measures 2,195,120 injected JS bytes, a further +175.
+// Retain the derived 713 / 1,713 byte warning and ceiling margins; the
+// install/Node spread this file already tracks may move the lane figure.
+// Main 6467eef0e0bb (CI run 48806168725) measures 2,194,876 JS bytes,
+// 23 above the previous ceiling, after the forbidden-input guard passes.
+// Re-track that measurement with the existing 713 / 1,713 byte margins.
+// Both changes' catalog keys now share one tree, so this constant tracks the
+// merged measurement rather than either side's own change's figure.
+// Same merged tree at a26e5c3f13b, measured on this host's Node 26 build;
+// the earlier ledger rows pin CI build lanes where available, so the next
+// reference-build lane measurement is the portable figure for this head.
+// PR link view catalog keys (`prLinks.*` across EN and ZH-CN) plus main drift
+// up to 20ff43fe8c measure 2,198,189 injected JS bytes on Node 22 with no
+// transcript component additions and the forbidden-input guard passing.
+// Merging main 24ca329d1ad3 measures 2,197,686 JS bytes on main alone
+// (116 below the prior 2,197,802 ceiling) and 2,197,844 JS bytes (+158 from
+// Markdown.tsx streaming PlainMarkdownTable wiring; component CSS 1,956,412)
+// identically on local Node 26.12.1, container Node 22.23.5, and CI Node
+// 22.24.0 (run 49085853395), with identical third-party inputs and
+// FORBIDDEN_DOCUMENT_INPUTS passing. Re-track with the same 713 / 1,713 margins.
+// Merging main 58e41ceba2 measures 2,196,340 injected JS bytes on Node 22
+// (component CSS 1,956,655), +574 over main alone (2,195,766, same CSS) from
+// the prLinks catalog keys inlined into EN and ZH-CN; this batch's table
+// fullscreen and App.tsx skill-helper changes are interactive-only and stay out
+// of the document entry. FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the
+// same 713 / 1,713 margins.
+// Merging main 4e95c91326 measures 2,197,283 injected JS bytes on Node 22
+// (component CSS 1,958,356), +574 over main alone (2,196,709, same CSS) from
+// the prLinks catalog keys inlined into EN and ZH-CN. The +943 rise over the
+// prior 2,196,340 baseline is main's own drift since 58e41ceba2, not this PR.
+// FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
+// Merging main 04c6615483 (including #20220) plus the localized PR-link
+// lifecycle, mergeable, row-kind, and trustedCiBotLogin EN/ZH-CN catalog keys
+// measures 2,201,173 injected JS bytes on Node 22 (component CSS 1,958,479),
+// +2,530 over main alone (2,198,643, CSS 1,958,414), with zero transcript
+// component additions and FORBIDDEN_DOCUMENT_INPUTS passing. Re-track with the
+// same 713 / 1,713 margins.
+// Merging main 04c661548333 (through #20220, #20330, #20400) with S4/S5
+// (`ContextUsageMessage.tsx` optional-field/window-known guards; Usage & Time
+// and Managed interactive modules stay transcript-stubbed) measures 2,198,743
+// JS bytes on Node 22.23.4 x64 (+899 B vs the 2,197,844 baseline above,
+// crossing the prior 2,198,557 warning threshold by +186 B; component CSS
+// 1,958,414, separate), with identical third-party inputs and
+// FORBIDDEN_DOCUMENT_INPUTS passing. Re-track with the same 713 / 1,713 margins.
+// Sub-session stack view + base + lifecycle merged onto main 81b256a5e1.
+// Main alone measured 2,197,844 JS bytes (its row below); the merged tree
+// measures 2,198,703 on this host's Node 22.23.3, component CSS 1,958,696.
+// The +859 is the catalog store's session-scoped workspace-page peek plus the
+// stack catalog keys that survive the transcript stub — all stack view and
+// lifecycle copy stays behind the stub. Re-tracked to the merged measurement
+// with the same 713 / 1,713 byte margins; re-measure in CI before trusting it.
+// Merging main 093cea32b9 (which carries #20296's sub-session stack, #20370's
+// CI fixture split and #20424's ratchet pin correction) into this PR-link
+// branch measures 2,201,233 injected JS bytes on Node 22 (component CSS
+// 1,958,761): +60 over this branch's prior 2,201,173 and +2,530 over the
+// 2,198,703 that #20296 recorded for its own merge. Main alone was not
+// re-measured this round, so those two deltas are against the parents'
+// recorded rows, not a fresh main-only build. The conflict here was adjacent
+// ledger rows plus the pin; both rows are kept and the pin follows the
+// measurement. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
+// The automated main merge d0a7dd2272 brought #20322's composer status row and
+// #20368's Vite gzip scoping on top of 093cea32b9 and kept the pin above
+// without re-measuring. Re-measured on that merge: 2,201,591 injected JS bytes
+// on Node 22 (component CSS 1,959,420), +358 over the 2,201,233 row above.
+// That sat inside the 713 warning margin, so the gate stayed silent while the
+// pin drifted below the real figure; re-tracking restores the margin instead
+// of spending it. Main alone was not re-measured. FORBIDDEN_DOCUMENT_INPUTS
+// passes. Same 713 / 1,713 margins.
+// Merging main df70e3c5edd9 (#20402 tab-close recency mirror, #20296 stacked
+// sub-session worktrees) into S4/S5 measures 2,198,803 JS bytes on Node
+// 22.23.4 x64 (component CSS 1,958,696, separate), +100 over main's own
+// 2,198,703 row above — that row was measured on Node 22.23.3, so the split
+// carries the install spread this ledger already tracks. Third-party inputs
+// are identical and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same
+// 713 / 1,713 margins.
+// Merging main fa3d9413cd32's upstream side (through #20322 composer status row,
+// #20392 Session head liveness, #20441 git-worktree wire types) measures
+// 2,199,161 JS bytes on the same Node 22.23.4 x64 (component CSS 1,959,355,
+// separate), +358 over the row above. The cache-coverage adapter change adds
+// no bytes: Managed interactive modules stay transcript-stubbed. Third-party
+// inputs are identical and FORBIDDEN_DOCUMENT_INPUTS passes.
+// Main 270bb760ac measures 2,198,643 JS bytes (CI run 49137140822). Managed
+// tool-card details (#20386: missing-data notes, the edit/write text fallback
+// and two catalog keys) add 1,414: 2,197,239 against 2,198,653 on base
+// cb47df9f43 (CI runs 49076204862 and 49137421770); merged onto main
+// 87934284a4 the tree measures 2,200,057 (CI run 49199111404). Main
+// e6d3557045 alone measures 2,198,703 and the merged tree 2,200,117, the same
+// +1,414, locally on Node 22.22.2 with FORBIDDEN_DOCUMENT_INPUTS passing.
+// Re-track with the same 713 / 1,713 margins.
+// Merging main 7c4d944c0f (#20386 Managed tool-card details, #20395 pooled MCP
+// instructions) into this branch measures 2,203,005 injected JS bytes on Node
+// 22 (component CSS 1,959,420): +1,414 over the 2,201,591 row above, which is
+// exactly the +1,414 that #20386 recorded for itself, so the rise is main's
+// and not this PR's. Unlike the previous row this one is not merely fidelity:
+// the old pin put the warning threshold at 2,202,304 and the build did warn,
+// leaving only 299 bytes under the 2,203,304 hard gate. Re-tracking clears the
+// warning and restores the margin. The conflict was adjacent ledger rows plus
+// the pin; both sides' rows are kept. Main alone was not re-measured.
+// FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
+// Round-3 review fixes on top of 8998623f64 measure 2,203,067 injected JS bytes
+// on Node 22 (component CSS 1,959,420, unchanged): +62 over the row above. The
+// whole rise is the one new catalog key `prLinks.role.review`, which the
+// bundled renderer carries twice (en and zh-CN): deleting just those two
+// entries measures exactly 2,203,005 again, so every other change here — the
+// dialogs, the navigation hook, the App wiring — contributes zero bytes.
+// Fidelity only, no red/green power: with the old
+// pin the warning threshold was 2,203,718, so the build printed no warning and
+// exited 0. Re-tracking restores the margin rather than spending it. Main alone
+// was not re-measured. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713.
+// Merging main 3c40fb03a6 measures 2,140,244 injected JS bytes on Node 22
+// (component CSS 1,935,331): main shrank the renderer by 62,823 JS and 24,089
+// CSS bytes, and did not touch this file. The old pin sat that far ABOVE the
+// measurement, so it granted unused headroom instead of tracking it; the
+// warning only fires above the pin, hence no red/green power either way.
+// Re-tracking keeps the margin meaningful. FORBIDDEN_DOCUMENT_INPUTS passes.
+// Same 713 / 1,713 margins.
+//
+// PR #20444 (compact mobile turn headers merged onto main 7c4d944c0fe0):
+// single-path monochrome category icons, narrow two-row TurnCollapseLabel with
+// right-aligned duration and cache-percentage tokens, structured tool summary
+// entries, and zh-CN compact tool labels (interactive trajectory compact
+// strings stay behind trajectory/window-messages.transcript-stub.ts) measure
+// 2,205,153 JS bytes identically on host Node 26.12.1 and container Node
+// 22.23.5, with identical third-party inputs and FORBIDDEN_DOCUMENT_INPUTS
+// passing. Re-track with the same 713 / 1,713 margins.
+// Merging main 77b7fea67e (#20444 compact turn headers, #20379 branch-badge
+// width) on top of the 3c40fb03a6 shrink above measures 2,144,922 injected JS
+// bytes on Node 22 (component CSS 1,938,943): +4,678 JS and +3,612 CSS over the
+// row above, both from main's two styling commits. Both sides' ledger rows are
+// kept — main's #20444 row was taken against 7c4d944c0fe0, before the shrink
+// this branch already carries, so neither parent's number describes the merged
+// tree. This re-track is required, not fidelity: with the pre-merge pin the
+// hard ceiling was 2,141,957 and the build FAILED with exit 1 ("expected <=
+// 2141957"), while main's 2,205,153 pin would have passed silently and granted
+// 60,231 bytes of unused headroom. Both arms measured. Main alone was not
+// re-measured. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
+// Merging main 16171eb9385b into S4/S5 measures 2,137,482 JS bytes on Node
+// 22.23.4 x64 (component CSS 1,935,266, separate), 62,635 below the row above.
+// The drop is upstream's, not a shrinking change here: #20361 renders MCP and
+// task status cards from saved snapshots, so the transcript entry no longer
+// pulls the daemon React runtime whose provider guards the previous rows still
+// carried. Reverting this branch's whole net delta on the same host and install
+// measures main alone at 2,137,382, so S4/S5 contribute +100. Third-party inputs
+// are identical and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same
+// 713 / 1,713 margins.
+// Merging main 7fba97e39b26 (through #20461's diff-scoped TS file-size guard)
+// measures 2,137,568 JS bytes on the same Node 22.23.4 x64, component CSS
+// unchanged at 1,935,266. The +86 is main's own: of those eleven commits only
+// three lines reach this bundle (the transcript-loaded zh-CN/zh-TW catalogs and
+// toolFormatting), and this branch's files are unchanged since the row above.
+// Third-party inputs are identical and FORBIDDEN_DOCUMENT_INPUTS passes.
+// Merging main 77b7fea67ec6 (#20444 compact turn headers, #20379 branch badge
+// polish, #20486 cached Managed tool details) measures 2,142,430 JS bytes on the
+// same Node 22.23.4 x64, component CSS 1,938,878. The +4,862 JS / +3,612 CSS is
+// main's own: this branch's content is unchanged across the measurement, and
+// every line the merge touched in the two transcript-loaded zh catalogs equals
+// main's addition line for line. Third-party inputs are identical and
+// FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
+// Merging main d6c3fd66f0 (#20429 chat-record loading, #20309 Managed usage
+// panels, #20521/#20515/#20517 CI and test hygiene, #20487/#20472/#20503
+// web-shell fixes, #20479 hosted harness leases, #20474/#19824 cli barrel and
+// session-reference work) on top of 77b7fea67e measures 2,145,223 injected JS
+// bytes on Node 22 (component CSS 1,938,943, unchanged): +2,793 JS over the
+// 2,144,922 row above. Main alone was not re-measured. This re-track is
+// required, not fidelity: main's own 2,142,430 pin put the hard ceiling at
+// 2,144,143 and the merged build FAILED with exit 1 ("expected <= 2144143");
+// re-tracking to the measurement clears it. Both sides' ledger rows are kept.
+// FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_145_223;
+const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
 // locales plus their mapping) adds 5,139: 2,041,583 against 2,046,722 on main
@@ -165,6 +393,22 @@ const DOCUMENT_RUNTIME_WARNING_BYTES = 2_158_396;
 // to the warning and 1,671 to the ceiling. (A local build against the worktree's
 // own node_modules measures lower — 2,138,797 — but the lane's absolute number
 // is what these constants track.)
+// Arabic transcript strings and RTL runtime wiring are retained in the
+// document bundle; interactive-only Arabic and Traditional Chinese are stubbed.
+// With the same installed dependencies on Node 24.22.3, main d83fa2154e
+// measures 2,146,529 JS bytes and Arabic head 15d3a19824 measures 2,191,830.
+// Their merge plus the RTL fixes measures 2,195,499 (+48,970 over main,
+// +3,669 over the Arabic head). Third-party input bytes are unchanged and
+// the forbidden-input guard passes for all three. The warning sits 501
+// bytes above the merged measurement and the ceiling 1,501 above it.
+// The workspace artifact library copy (nine keys across three locales) is
+// interactive-only: managed-artifact-library-messages.transcript-stub.ts
+// replaces it in transcript mode, so it contributes no bytes here. Merging
+// main c5247e9727 (its transcript-reachable copy since d83fa2154e) measures
+// 2,196,205 JS bytes on Node 22.23.2 with the workflow's installed
+// dependencies (CSS 2,438,122, separate); the forbidden-input guard passes
+// and the third-party input mix is unchanged. Re-track: the warning sits
+// 795 above that measurement and the ceiling 1,795 above it.
 //
 // The restart recovery inbox (#17677: panel copy and state strings across
 // three locales) measures 2,145,251 bytes on the merged 0c28638cc7 tree;
@@ -204,6 +448,26 @@ const DOCUMENT_RUNTIME_WARNING_BYTES = 2_158_396;
 // 713- and 1,713-byte margins above the CI measurement, leaving 430 bytes
 // above the local measurement.
 //
+// Merging main e92f3090e8 into the Arabic branch measures 2,199,754 JS bytes
+// on Node 22.23.2 (CSS 2,439,556, separate); the forbidden-input guard passes
+// and the third-party input mix is unchanged. Re-track: the warning sits 946
+// above that measurement and the ceiling 1,946 above it.
+// A paired local Node 24 build of PR head 27c2ee57 before and after merging
+// main 2421ad2c measures the same 2,138,480 JS and 2,439,280 separate CSS
+// bytes in both trees. This merge keeps the Arabic branch's existing cap.
+//
+// The machine-title provenance work after that measurement (toolFormatting's
+// framing-aware classifier and its emitter/adapter wiring) is transcript
+// reachable and outgrew the cap: CI measures 2,202,708 JS bytes on head
+// b107d7b1d3, identically on the TUI-parity and both Managed-loop lanes, 1,008
+// above the previous 2,201,700 ceiling. A local Node 22.23.2 build of that head
+// measures 2,201,546, and 2,201,617 with this round's framing narrowing (+71);
+// CSS is unchanged at 2,439,556 in both and the forbidden-input guard passes,
+// so the ~1,162-byte spread is the install/Node difference this file already
+// tracks, not new inputs. Re-track against the lane figure: the warning sits
+// 992 above it and the ceiling 1,992 above it, leaving 1,921 above this tree's
+// expected 2,202,779.
+//
 // The ChatSurface chat column (#17952) then grows the transcript dictionary
 // past that ceiling: the Build lane measures 2,151,214 bytes on main
 // 3911b60fc4 (run 44953143515, green) against 2,151,847 on 580108434f
@@ -215,12 +479,14 @@ const DOCUMENT_RUNTIME_WARNING_BYTES = 2_158_396;
 // component graph is not wired into any column and useDaemonChatController
 // has no importer, so no component code reaches the document entry; the
 // forbidden-input guard passes and the third-party input mix is unchanged.
+// Re-track the lane measurement, preserving the 713- and 1,713-byte margins.
+//
 // A normal build at the measured size below is not warned; only further
 // growth is warned. The identity placeholder can change byte length when it
 // is replaced, so the budget measures the actual injected asset below,
 // including the metadata checks: 2,155,023 bytes with ChatSurface merged.
-// The latest measured shared tree also re-tracks this ceiling to 2,157,286,
-// which is 1,713 bytes above its 2,155,573-byte measurement, and stays coupled
+// The latest measured merged tree re-tracks this ceiling to 1,713 bytes above
+// MEASURED_DOCUMENT_RUNTIME_BYTES, and stays coupled
 // to the warning threshold instead of becoming an independent literal.
 const MAX_DOCUMENT_RUNTIME_BYTES = DOCUMENT_RUNTIME_WARNING_BYTES + 1_000;
 
@@ -387,6 +653,20 @@ const { version: exportTranscriptRendererPackageVersion } = JSON.parse(
 );
 const rendererVersionPlaceholder = '__QWEN_RENDERER_BUILD_ID__';
 
+// ponytail: 当前只发布到一个固定域名；迁移 CDN 时同步修改预览与 CSP。
+function describeRendererAsset(file, contentType, contents, bytes) {
+  const digest = createHash('sha384').update(contents).digest();
+  const objectKey = `export-renderer/sha384-${digest.toString('hex').slice(0, 32)}/${file}`;
+  return {
+    file,
+    contentType,
+    objectKey,
+    url: `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/${objectKey}`,
+    integrity: `sha384-${digest.toString('base64')}`,
+    bytes,
+  };
+}
+
 // Source builds may delegate generated documents to a version that already
 // publishes both renderer assets. All three values are required; CI serves the
 // local assets and intentionally leaves delegation disabled.
@@ -439,6 +719,27 @@ if (
       'It is interpolated into the renderer URL, so it is validated rather than trusted.',
   );
 }
+if (rendererDelegateIdentity) {
+  const delegatedVersion = rendererDelegateIdentity.split('+')[0];
+  // Classify the release core, not the exact tag: nightlies of an in-range core
+  // (0.29.7-nightly.…) shipped both assets, while the first core that stopped
+  // shipping them is 0.29.8. The emitted unpkg URL keeps the prerelease because
+  // that is the only version the registry serves, so classifying on the tag would
+  // reject usable nightlies while still accepting the pre-removal cores it names.
+  const [major, minor, patch] = delegatedVersion
+    .split('-')[0]
+    .split('.')
+    .map(Number);
+  const belowFloor = major === 0 && (minor < 23 || (minor === 23 && patch < 3));
+  const aboveCeiling =
+    major > 0 || (major === 0 && (minor > 29 || (minor === 29 && patch > 7)));
+  if (belowFloor || aboveCeiling) {
+    throw new Error(
+      `QWEN_EXPORT_RENDERER_IDENTITY version ${delegatedVersion} is outside the delegated range 0.23.3 through v0.29.7; ` +
+        'only those versions published both renderer assets, so a pin outside the range produces an export that fails closed.',
+    );
+  }
+}
 if (
   rendererDelegateIntegrity &&
   !/^sha384-[A-Za-z0-9+/]{64}={0,2}$/.test(rendererDelegateIntegrity)
@@ -485,6 +786,7 @@ const documentBuildResult = await build({
   loader: { '.css': 'css' },
   define: {
     'process.env.NODE_ENV': '"production"',
+    __QWEN_HTML_EXPORT__: 'true',
     __EXPORT_TRANSCRIPT_RENDERER_VERSION__: JSON.stringify(
       rendererVersionPlaceholder,
     ),
@@ -601,16 +903,34 @@ if (documentRendererJsBytes > DOCUMENT_RUNTIME_WARNING_BYTES) {
     `Document export renderer JS exceeds the ${DOCUMENT_RUNTIME_WARNING_BYTES}-byte warning threshold`,
   );
 }
+const jsAsset = describeRendererAsset(
+  'export-transcript-document.js',
+  'application/javascript; charset=utf-8',
+  documentJs,
+  documentRendererJsBytes,
+);
+const cssAsset = describeRendererAsset(
+  'export-transcript-document.css',
+  'text/css; charset=utf-8',
+  extractedTranscriptCss.css,
+  transcriptCssBytes,
+);
 const exportTranscriptRendererVersion =
   rendererDelegateIdentity ?? localRendererVersion;
-const documentRendererUrl = `https://unpkg.com/@qwen-code/qwen-code@${exportTranscriptRendererVersion.split('+')[0]}/export-transcript-document.js`;
 const documentRendererIntegrity =
-  rendererDelegateIntegrity ??
-  `sha384-${createHash('sha384').update(documentJs).digest('base64')}`;
-const documentRendererCssUrl = `https://unpkg.com/@qwen-code/qwen-code@${exportTranscriptRendererVersion.split('+')[0]}/export-transcript-document.css`;
+  rendererDelegateIntegrity ?? jsAsset.integrity;
 const documentRendererCssIntegrity =
-  rendererDelegateCssIntegrity ??
-  `sha384-${createHash('sha384').update(extractedTranscriptCss.css).digest('base64')}`;
+  rendererDelegateCssIntegrity ?? cssAsset.integrity;
+// Delegated builds point at a renderer already published to npm/unpkg. The
+// delegated identity must name a version published before the renderer left
+// the npm tarball (0.23.3 through v0.29.7). Local builds publish to OSS and
+// derive content-addressed URLs from their own SRI digests.
+const documentRendererUrl = rendererDelegateIdentity
+  ? `https://unpkg.com/@qwen-code/qwen-code@${exportTranscriptRendererVersion.split('+')[0]}/export-transcript-document.js`
+  : jsAsset.url;
+const documentRendererCssUrl = rendererDelegateIdentity
+  ? `https://unpkg.com/@qwen-code/qwen-code@${exportTranscriptRendererVersion.split('+')[0]}/export-transcript-document.css`
+  : cssAsset.url;
 if (rendererDelegateIdentity) {
   console.log(
     `Document export delegates its renderer to ${documentRendererUrl} ` +
@@ -675,5 +995,9 @@ await writeFile(
 await writeFile(
   join(assetsDistDir, 'export-transcript-document.css'),
   extractedTranscriptCss.css,
+);
+await writeFile(
+  join(assetsDistDir, 'export-transcript-renderer-manifest.json'),
+  `${JSON.stringify({ assets: [jsAsset, cssAsset] }, null, 2)}\n`,
 );
 await writeFile(documentTemplateModulePath, documentTemplateModule);

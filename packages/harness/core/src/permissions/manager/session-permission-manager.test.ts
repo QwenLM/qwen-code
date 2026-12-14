@@ -38,7 +38,7 @@ import { _resetPowerShellRuntimeForTest, _setPowerShellRuntimeForTest } from '..
 import { constrainAgentPermissions } from '../agent-tool-constraints.js';
 import { createAskHandler, withPermissionRequestHook, withPermissionRequestHookHandler } from '../ask-handler/ask-handler.js';
 import type { PermissionRequestHookBridge } from '../ask-handler/ask-handler.js';
-import { createAskFactsStore } from '../ask-handler/ask-facts.js';
+import { createAskMetricsStore } from '../ask-handler/permission-ask-metrics.js';
 import { checkInternalRead } from '../file-read.js';
 import type { HostAskHandler } from '../../tools/tool-checkers/checker-reasons.js';
 import type { AskHandler, PermissionMode, PermissionRules } from './decision/index.js';
@@ -2745,7 +2745,7 @@ describe('tool rules', () => {
     ): PermissionRequestHookBridge {
       return {
         permission,
-        askFacts: createAskFactsStore(),
+        askMetrics: createAskMetricsStore(),
         getVerdict: vi.fn(async () => ({ behavior: 'allow' as const })),
       };
     }
@@ -2854,7 +2854,7 @@ describe('read channels', () => {
       fileReadState: createToolFileStateCache(),
       readFileState: createFileStateCacheWithSizeLimit(10),
       loadedNestedMemoryPaths: new Set(),
-      sentSkillNames: new Map(),
+      sentSkillFingerprints: new Map(),
       pendingHookOutputs: [],
       pendingHookAttachments: [],
       postCompactCandidates: null,
