@@ -17,11 +17,9 @@ import {
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import {
-  getSubagentSessionDir,
-  Storage,
-  type ChatRecord,
-} from '@qwen-code/qwen-code-core';
+import type { ChatRecord } from '@qwen-code/qwen-code-core';
+import { getSubagentSessionDir } from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { createVirtualSubagentSessionId } from '../virtual-subagent-sessions.js';
 import {
   AgentSideConnection,

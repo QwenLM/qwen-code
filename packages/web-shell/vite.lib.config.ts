@@ -409,6 +409,10 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/sidebar/pr-attention-messages.transcript-stub.ts',
     ],
     [
+      './client/components/sidebar/session-stack-lifecycle-messages.ts',
+      './client/components/sidebar/session-stack-lifecycle-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/dialogs/daemon-status-controls-messages.ts',
       './client/components/dialogs/daemon-status-controls-messages.transcript-stub.ts',
     ],
@@ -501,6 +505,7 @@ export default defineConfig(({ mode }) => ({
     jsxDev: false,
   },
   build: {
+    reportCompressedSize: process.env['QWEN_CI_TEST_TREE'] !== '1',
     // Only the managed-host pass owns its outDir, so it can safely empty it;
     // the other passes share `dist/` with the app build.
     emptyOutDir: mode === 'managed-host',
