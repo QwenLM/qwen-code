@@ -428,6 +428,74 @@ describe('pruneNeedsHuman & pruneNeedsHumanIfChanged', () => {
       ];
       expect(pruneNeedsHuman(items, ctx)).toEqual([]);
     }
+
+    // On the current head a neutral completed check is neither green nor
+    // active, so it is not pruned until superseded; a green one prunes now.
+    const sameHeadNeutral = buildNeedsHumanPruneContext(
+      basePr({
+        commits: {
+          nodes: [
+            {
+              commit: {
+                oid: SHA2,
+                statusCheckRollup: {
+                  contexts: {
+                    pageInfo: { hasNextPage: false },
+                    nodes: [
+                      {
+                        __typename: 'CheckRun',
+                        name: 'build',
+                        status: 'COMPLETED',
+                        conclusion: 'CANCELLED',
+                        databaseId: 501,
+                      },
+                    ],
+                  },
+                },
+                status: null,
+              },
+            },
+          ],
+        },
+      }),
+      { lastKnownHeadSha: SHA2, pushedShas: [] },
+    );
+    const sameHeadItem: NeedsHumanItem[] = [
+      { sha: SHA2, at: 't1', text: `build@${SHA2}@#123: failed` },
+    ];
+    expect(pruneNeedsHuman(sameHeadItem, sameHeadNeutral)).toEqual(
+      sameHeadItem,
+    );
+    const sameHeadGreen = buildNeedsHumanPruneContext(
+      basePr({
+        commits: {
+          nodes: [
+            {
+              commit: {
+                oid: SHA2,
+                statusCheckRollup: {
+                  contexts: {
+                    pageInfo: { hasNextPage: false },
+                    nodes: [
+                      {
+                        __typename: 'CheckRun',
+                        name: 'build',
+                        status: 'COMPLETED',
+                        conclusion: 'SUCCESS',
+                        databaseId: 502,
+                      },
+                    ],
+                  },
+                },
+                status: null,
+              },
+            },
+          ],
+        },
+      }),
+      { lastKnownHeadSha: SHA2, pushedShas: [] },
+    );
+    expect(pruneNeedsHuman(sameHeadItem, sameHeadGreen)).toEqual([]);
   });
 
   it('keeps check-linked items at reply time when checks were not fetched', () => {
