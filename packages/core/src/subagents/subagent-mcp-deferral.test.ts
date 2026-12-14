@@ -44,6 +44,7 @@ async function launch(
   agent = worker,
   options: Partial<ConfigParameters> = {},
   overrides?: Parameters<SubagentManager['createAgentHeadless']>[2],
+  registeredTool = mcp,
 ) {
   const parent = makeFakeConfig({ skipStartupContext: true, ...options });
   parent['permissionManager'] = new PermissionManager(parent);
@@ -53,7 +54,10 @@ async function launch(
   });
   parent['toolRegistry'] = registry;
   onTestFinished(() => registry.stop());
-  registry.registerTool(mcp);
+  registry.registerTool(registeredTool);
+  if (options.toolSearchThreshold !== undefined) {
+    await parent.getLlmClient().startChat();
+  }
   const manager = new SubagentManager(parent);
   const { subagent, dispose } = await manager.createAgentHeadless(
     agent,
@@ -181,6 +185,31 @@ describe('general-purpose MCP declarations', () => {
       expect(history).not.toContain(mcp.name);
     },
   );
+
+  it('defers an MCP tool in the worker after the parent preloads it', async () => {
+    const { parent, names, history } = await launch(worker, {
+      toolSearchThreshold: 50,
+    });
+
+    expect(parent.getToolRegistry().isDeferredToolRevealed(mcp.name)).toBe(
+      true,
+    );
+    expect(names).not.toContain(mcp.name);
+    expect(history).toContain(mcp.name);
+  });
+
+  it('keeps always-loaded MCP tools declared', async () => {
+    const alwaysLoadedTool = mcp.withSessionConfig(mcp.trust, true);
+    const { names, history } = await launch(
+      worker,
+      {},
+      undefined,
+      alwaysLoadedTool,
+    );
+
+    expect(names).toContain(alwaysLoadedTool.name);
+    expect(history).not.toContain(alwaysLoadedTool.name);
+  });
 
   it('keeps explicitly visible MCP tools declared', async () => {
     const { names, history } = await launch(worker, {
