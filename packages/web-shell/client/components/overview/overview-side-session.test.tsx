@@ -17,6 +17,7 @@ import {
 } from '@qwen-code/sdk/daemon';
 import type { DaemonProductSessionContext } from '../../daemon/session/types';
 import { I18nProvider, type WebShellLanguage } from '../../i18n';
+import { WebShellPortalRootContext } from '../../portalRoot';
 import { OVERVIEW_SIDE_PANEL_STORAGE_KEY } from './overview-side-session-model';
 import type { OverviewSideSessionHost } from './overview-side-session-types';
 
@@ -465,6 +466,7 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
     host?: OverviewSideSessionHost | undefined;
     language?: WebShellLanguage;
     workspaceCwd?: string;
+    portalRoot?: HTMLElement | null;
   }) {
     if (!container) {
       container = document.createElement('div');
@@ -477,13 +479,17 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
         React.createElement(
           I18nProvider,
           { language: options?.language ?? 'en' },
-          React.createElement(SessionOverviewPanel, {
-            onOpenSession,
-            includeOtherWorkspaces: false,
-            workspaceCwd: options?.workspaceCwd,
-            manageLiveState: false,
-            sideSessionHost: host,
-          }),
+          React.createElement(
+            WebShellPortalRootContext.Provider,
+            { value: options?.portalRoot ?? null },
+            React.createElement(SessionOverviewPanel, {
+              onOpenSession,
+              includeOtherWorkspaces: false,
+              workspaceCwd: options?.workspaceCwd,
+              manageLiveState: false,
+              sideSessionHost: host,
+            }),
+          ),
         ),
       );
       await Promise.resolve();
@@ -642,10 +648,32 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
     ).toBe('3 / 3');
     expect(suspendSseCalls.at(-1)).toBe(false);
 
-    // Escape inside the composer input must NOT close the side pane.
+    // Alt+Arrow inside the composer input must NOT switch sessions.
     const composer = container!.querySelector<HTMLInputElement>(
       '[data-testid="mock-composer-input"]',
     )!;
+    act(() => {
+      composer.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'ArrowUp',
+          altKey: true,
+          bubbles: true,
+          composed: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(
+      container
+        .querySelector('[data-web-shell-overview-side-session-id]')
+        ?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('s-idle');
+    expect(
+      container!.querySelector('[data-web-shell-overview-side-counter]')
+        ?.textContent,
+    ).toBe('3 / 3');
+
+    // Escape inside the composer input must NOT close the side pane.
     act(() => {
       composer.dispatchEvent(
         new KeyboardEvent('keydown', {
@@ -936,6 +964,94 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
     expect(
       container!.querySelector('[data-web-shell-overview-side-pane]'),
     ).toBeNull();
+  });
+
+  it('ignores side-pane shortcuts inside editor/terminal targets and modal surfaces inside a shadow root', async () => {
+    const shadowHost = document.createElement('div');
+    document.body.appendChild(shadowHost);
+    const shadow = shadowHost.attachShadow({ mode: 'open' });
+    const portalRoot = document.createElement('div');
+    shadow.appendChild(portalRoot);
+    const shadowInput = document.createElement('input');
+    portalRoot.appendChild(shadowInput);
+    const modal = document.createElement('div');
+    modal.dataset.slot = 'alert-dialog-content';
+    modal.dataset.state = 'open';
+    portalRoot.appendChild(modal);
+
+    try {
+      await renderPanel({ portalRoot });
+      act(() => click(titleButton('Approve work')));
+      const sessionId = () =>
+        container!
+          .querySelector('[data-web-shell-overview-side-session-id]')
+          ?.getAttribute('data-web-shell-overview-side-session-id');
+      expect(sessionId()).toBe('s-approve');
+
+      // Alt+Arrow from an input inside a shadow root keeps its own handling.
+      act(() => {
+        shadowInput.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'ArrowDown',
+            altKey: true,
+            bubbles: true,
+            composed: true,
+            cancelable: true,
+          }),
+        );
+      });
+      expect(sessionId()).toBe('s-approve');
+
+      // Escape from a terminal target is also left alone.
+      const terminal = document.createElement('div');
+      terminal.setAttribute('data-web-terminal', '');
+      container!.appendChild(terminal);
+      act(() => {
+        terminal.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            composed: true,
+            cancelable: true,
+          }),
+        );
+      });
+      expect(
+        container!.querySelector('[data-web-shell-overview-side-pane]'),
+      ).not.toBeNull();
+      terminal.remove();
+
+      // A modal surface inside the shadow-root portal blocks Escape closing.
+      act(() => {
+        window.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      expect(
+        container!.querySelector('[data-web-shell-overview-side-pane]'),
+      ).not.toBeNull();
+
+      // Once the modal closes, Escape closes the side pane again.
+      modal.remove();
+      act(() => {
+        window.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      expect(
+        container!.querySelector('[data-web-shell-overview-side-pane]'),
+      ).toBeNull();
+    } finally {
+      shadowHost.remove();
+    }
   });
 
   it('scopes the side provider to a locked secondary workspace and clears it when the locked workspace changes', async () => {

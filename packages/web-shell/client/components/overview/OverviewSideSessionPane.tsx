@@ -32,6 +32,12 @@ import { WebShellCustomizationProvider } from '../../customization';
 import { useSuspendDaemonSessionEventStream } from '../../daemon/session/session-event-stream.js';
 import { useI18n } from '../../i18n';
 import { McpAppVisibilityContext } from '../../mcpAppHostContext';
+import { useWebShellPortalRoot } from '../../portalRoot';
+import {
+  getShadowAwareActiveElement,
+  hasOpenModalSurface,
+  isEditableTarget,
+} from '../../utils/dom';
 import { randomUUID } from '../../utils/random-uuid.js';
 import { workspaceLabelForCwd } from '../../utils/workspace';
 import { ChatPane } from '../ChatPane';
@@ -85,30 +91,66 @@ function SidePaneArchivedReporter({
   return null;
 }
 
-function isEditableOrTerminalTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  if (
-    target.tagName === 'INPUT' ||
-    target.tagName === 'TEXTAREA' ||
-    target.tagName === 'SELECT' ||
-    target.isContentEditable
-  ) {
-    return true;
-  }
-  return Boolean(
-    target.closest(
-      '[contenteditable="true"], [role="textbox"], .xterm, [data-web-terminal]',
-    ),
+const BLOCKED_KEYBOARD_SCOPE_SELECTOR =
+  '[data-web-terminal], ' +
+  '.xterm, ' +
+  '[role="textbox"], ' +
+  '[data-web-shell-permission-panel], ' +
+  '[data-web-shell-ask-panel], ' +
+  '[role="alertdialog"], ' +
+  '[role="menu"], ' +
+  '[role="listbox"], ' +
+  '[data-slot="popover-content"][data-state="open"]';
+
+function isBlockedKeyboardTarget(node: EventTarget | Element | null): boolean {
+  if (!node) return false;
+  if (isEditableTarget(node)) return true;
+  return (
+    node instanceof Element &&
+    node.closest(BLOCKED_KEYBOARD_SCOPE_SELECTOR) !== null
   );
 }
 
-function hasOpenModalSurface(): boolean {
-  if (typeof document === 'undefined') return false;
-  return Boolean(
-    document.querySelector(
-      '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
-    ),
-  );
+function deepActiveElement(root: Document | ShadowRoot): Element | null {
+  let active = root.activeElement;
+  while (active?.shadowRoot?.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  return active;
+}
+
+function shouldIgnoreSidePaneShortcut(
+  event: KeyboardEvent,
+  portalRoot: HTMLElement | null,
+): boolean {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229) {
+    return true;
+  }
+  if (hasOpenModalSurface(portalRoot)) return true;
+
+  // Window keydown listeners in a shadow-dom host see the retargeted host as
+  // event.target; read composedPath so inputs, terminals, and menus inside a
+  // shadow root still keep their own keyboard handling.
+  const target = event.composedPath?.()[0] ?? event.target;
+  if (isBlockedKeyboardTarget(target)) return true;
+
+  const docActive = deepActiveElement(document);
+  if (docActive && docActive !== target && isBlockedKeyboardTarget(docActive)) {
+    return true;
+  }
+
+  const portalActive = portalRoot
+    ? getShadowAwareActiveElement(portalRoot)
+    : null;
+  if (
+    portalActive &&
+    portalActive !== target &&
+    portalActive !== docActive &&
+    isBlockedKeyboardTarget(portalActive)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function OverviewSidePanelToggle({
@@ -168,6 +210,7 @@ export function OverviewSideSessionPane({
 }: OverviewSideSessionPaneProps) {
   const { t } = useI18n();
   const outerConnection = useConnection();
+  const portalRoot = useWebShellPortalRoot();
   const [instanceId] = useState(() => randomUUID());
   const [liveIdentity, setLiveIdentity] = useState<string | null>(null);
   const [archivedIdentity, setArchivedIdentity] = useState<string | null>(null);
@@ -212,7 +255,7 @@ export function OverviewSideSessionPane({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || event.keyCode === 229) return;
+      if (shouldIgnoreSidePaneShortcut(event, portalRoot)) return;
       if (
         event.altKey &&
         !event.ctrlKey &&
@@ -234,16 +277,13 @@ export function OverviewSideSessionPane({
         !event.metaKey &&
         !event.shiftKey
       ) {
-        if (hasOpenModalSurface() || isEditableOrTerminalTarget(event.target)) {
-          return;
-        }
         event.preventDefault();
         onClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [navigation.next, navigation.previous, onClose, onNavigate]);
+  }, [navigation.next, navigation.previous, onClose, onNavigate, portalRoot]);
 
   const sessionContext = openSessionContext(card);
   const providerWorkspaceCwd = sessionContext

@@ -60,9 +60,9 @@
 - `OverviewSideSessionPane.tsx`：自包含的右侧交互会话容器：
   - 专属顶栏：返回/关闭按钮、会话标题、工作区/分支信息、绑定 `SessionPrBadge`、队列进度与上一条/下一条按钮、**在主窗口打开（全屏）**与**在新标签页打开**（非 standalone 且无同 ID 歧义时可用）。
   - 面板级 `ErrorBoundary`，单会话异常不会拖垮左侧总览。
-  - 独立 `DaemonSessionProvider`：隔离 `clientId`（`overview-side:${instanceId}:${sessionId}`）、按需传 `workspaceCwd` 或 `sessionContext`（`{ kind: 'standalone' }`）、`autoConnect`、`subagentTranscriptMode="summary"` 与 `suppressOwnUserEcho`。
+  - 独立 `DaemonSessionProvider`：隔离 `clientId`（`overview-side:${instanceId}:${kind}:${sessionId}`）、按需传 `workspaceCwd` 或 `sessionContext`（`{ kind: 'standalone' }`）、`autoConnect`、`subagentTranscriptMode="summary"` 与 `suppressOwnUserEcho`。
   - `SidePaneLiveReporter` + `useSuspendDaemonSessionEventStream`：仅在右侧会话已建立健康连接、与外层会话 ID 和产品上下文一致、且外层连接已完成加载与追赶时才挂起外层重复 SSE。
-  - `TerminalArchivedReporter`：当右侧会话收到终态 409 `session_archived` 时通知总览。
+  - `SidePaneArchivedReporter`：检测终态归档状态（409 `session_archived`）并在右侧面板内显示归档提示横幅。
   - `<ChatPane embedded ... />`：提供完整转录、工具权限审批、AskUserQuestion 回答、输入框发消息、回合取消与模型/审批模式控制。
 - `OverviewSplitShell.tsx` 与 `OverviewSideSessionPane.module.css`：
   - 通过外层容器 `ResizeObserver` 判定桌面并排（`width >= 960px`）与窄屏覆盖（`width < 960px`）。
@@ -73,10 +73,10 @@
 
 - **并排态自动切换紧凑列**：桌面分栏激活时，`SessionOverviewPanel` 通过 TanStack Table 的 `columnVisibility` 隐藏 `status`、`updatedAt`、`actions` 列，并开启 `.compactProgressStrip` 让 `OverviewMobileProgressStrip` 直接在标题下方渲染状态、排队数、后台任务、PR 信号、子会话聚合与相对时间，彻底消除左栏横向滚动条。
 - **当前预览行高亮**：右侧打开的行渲染 `.activeRow` 主题强调边框与柔和底色（同步作用于粘性单元格），并在标题按钮上标记 `aria-current="true"`，与批量勾选复选框（`data-state="selected"`）清晰区分。
-- **归档 / 删除同步**：单条或批量归档/删除成功后，若包含当前右侧打开的会话身份，自动关闭右侧面板，避免残留失效连接报错。
+- **归档 / 删除同步**：单条或批量归档/删除成功后，若包含当前右侧打开的会话身份，自动干净地关闭右侧面板，避免残留失效连接报错。
 - **实时语音会话**：始终回退调用 `onOpenSession`，在主窗口完整语音界面中打开。
 - **已移除 Worktree 会话**：继续走现有 `restoreWorktree` 恢复流程。
-- **键盘效率**：右侧会话打开期间支持 `Alt+ArrowUp` / `Alt+ArrowDown` 快速切换队列条目；无弹窗/菜单打开且焦点不在输入框/终端内时按 `Escape` 关闭右侧会话。
+- **键盘效率**：右侧会话打开期间支持 `Alt+ArrowUp` / `Alt+ArrowDown` 快速切换队列条目；按 `Escape` 关闭右侧会话。两个快捷键都会让位于输入框、编辑器、终端、菜单/浮层以及打开的弹层表面（包含 shadow root portal 内的弹层），并通过键盘事件的 composed path 判定，确保 shadow DOM 内部控件保留自己的按键处理。
 
 ## 设计决策与权衡
 

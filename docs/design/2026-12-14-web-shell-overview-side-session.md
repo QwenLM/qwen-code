@@ -60,9 +60,9 @@ To keep `App.tsx` and `SessionOverviewPanel.tsx` well within the repository file
 - `OverviewSideSessionPane.tsx`: Self-contained interactive side pane:
   - Dedicated header bar with back/close button, session title, workspace/branch context, bound `SessionPrBadge`, queue position + Previous/Next buttons, **Open in chat** (full screen), and **Open in new tab** (when non-standalone and unambiguous).
   - `ErrorBoundary` scoped to the side session so a malformed transcript block never white-screens the overview.
-  - `DaemonSessionProvider` configured with an isolated `clientId` (`overview-side:${instanceId}:${sessionId}`), scoped `workspaceCwd` or `sessionContext` (`{ kind: 'standalone' }`), `autoConnect`, `subagentTranscriptMode="summary"`, and `suppressOwnUserEcho`.
+  - `DaemonSessionProvider` configured with an isolated `clientId` (`overview-side:${instanceId}:${kind}:${sessionId}`), scoped `workspaceCwd` or `sessionContext` (`{ kind: 'standalone' }`), `autoConnect`, `subagentTranscriptMode="summary"`, and `suppressOwnUserEcho`.
   - `SidePaneLiveReporter` + `useSuspendDaemonSessionEventStream` to suppress duplicate outer-session SSE only when the side pane is live and matches the outer session's identity and product context AND the outer connection has settled (neither loading nor catching up).
-  - `TerminalArchivedReporter` to notify the overview if the opened session becomes terminally archived (409 `session_archived`).
+  - `SidePaneArchivedReporter` to detect the terminal archived state (409 `session_archived`) and display an archived notice banner inside the side pane.
   - `<ChatPane embedded ... />` providing full interactive transcript, permission approvals, AskUserQuestion handling, composer submission, turn cancellation, and model/mode controls.
 - `OverviewSplitShell.tsx` & `OverviewSideSessionPane.module.css`:
   - Uses `ResizeObserver` on the outer shell to decide between desktop side-by-side (`width >= 960px`) and narrow overlay (`width < 960px`).
@@ -73,10 +73,10 @@ To keep `App.tsx` and `SessionOverviewPanel.tsx` well within the repository file
 
 - **Compact columns while side-by-side:** When desktop side-by-side is active, `SessionOverviewPanel` sets TanStack Table `columnVisibility` to hide `status`, `updatedAt`, and `actions`, and enables `.compactProgressStrip` so `OverviewMobileProgressStrip` renders status, queued count, background badge, PR signal, child aggregate badges, and relative time directly beneath the session title—eliminating horizontal scrollbars in the left pane.
 - **Active row highlight:** The row currently open in the side pane receives the `.activeRow` accent tint/leading bar (applied to sticky cells as well) and `aria-current="true"` on its title button, visually distinct from checkbox bulk selection (`data-state="selected"`).
-- **Bulk / single archive or delete:** When an archive or delete succeeds for the currently previewed session identity, the side pane automatically closes (or advances to the next navigable session if desired; closing cleanly avoids unexpected SSE attaches after destructive cleanup).
+- **Bulk / single archive or delete:** When an archive or delete succeeds for the currently previewed session identity, the side pane automatically closes cleanly to avoid dangling SSE attaches after destructive cleanup.
 - **Live voice sessions:** Always fall back to `onOpenSession` so real-time voice sessions open in their dedicated full surface.
 - **Removed worktrees:** Continue to go through `restoreWorktree` (requiring explicit recovery before attaching).
-- **Keyboard ergonomics:** `Alt+ArrowUp` / `Alt+ArrowDown` step through the queue while a side session is open; `Escape` closes the side pane when no modal/dialog/popover/menu is open and focus is not inside a composer/input/terminal.
+- **Keyboard ergonomics:** `Alt+ArrowUp` / `Alt+ArrowDown` step through the queue while a side session is open; `Escape` closes the side pane. Both shortcuts yield to editable fields, composers, terminals, menus/popovers, and open modal surfaces (including modals inside shadow-root portal roots), checking the keyboard event's composed path so interactions inside shadow DOM keep their own key handling.
 
 ## Design Decisions and Rationale
 
