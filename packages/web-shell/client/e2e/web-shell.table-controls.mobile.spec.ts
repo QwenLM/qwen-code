@@ -2,12 +2,19 @@ import { expect, test } from './utils/test';
 import {
   applyTextFilter,
   openDaemonTable,
+  warmDevServer,
 } from './web-shell.table-controls.fixtures';
 
 // Runs on the mobile-webkit (iPhone 13) and mobile-chromium (Pixel 7) projects,
 // so the device emulation supplies viewport, touch and coarse pointer. Using
 // the `page` fixture keeps baseURL, tracing and the boot-retry wrapper.
 test.describe('Web Shell enhanced table controls on touch devices', () => {
+  test.beforeAll(async ({ browser }, testInfo) => {
+    // Cold Vite transform belongs to the hook budget, not a test's.
+    testInfo.setTimeout(180_000);
+    await warmDevServer(browser, String(testInfo.project.use.baseURL));
+  });
+
   test('@smoke narrow viewport collapses search, keeps a single-row toolbar and hands focus back on Escape', async ({
     page,
   }, testInfo) => {

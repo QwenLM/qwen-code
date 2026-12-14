@@ -3,9 +3,16 @@ import {
   applyTextFilter,
   MANAGED_TABLE_EVENTS,
   openDaemonTable,
+  warmDevServer,
 } from './web-shell.table-controls.fixtures';
 
 test.describe('Web Shell enhanced table controls (Slice A)', () => {
+  test.beforeAll(async ({ browser }, testInfo) => {
+    // Cold Vite transform belongs to the hook budget, not a test's.
+    testInfo.setTimeout(180_000);
+    await warmDevServer(browser, String(testInfo.project.use.baseURL));
+  });
+
   for (const theme of ['dark', 'light'] as const) {
     test(`@smoke desktop ${theme} theme supports scroll edges, header click sort, freeze controls, clear-all filters, and quick search`, async ({
       page,

@@ -94,6 +94,31 @@ export async function openDaemonTable(
   return { scenario, daemon };
 }
 
+/**
+ * Pay Vite's cold transform of the module graph in a `beforeAll` hook instead
+ * of inside the first test. When this spec is the only one running against a
+ * fresh dev server, that transform otherwise consumes the whole per-test
+ * budget before any assertion runs; the hook has its own allowance, so no
+ * assertion or handshake timeout has to be loosened.
+ */
+export async function warmDevServer(
+  browser: import('@playwright/test').Browser,
+  baseURL: string,
+) {
+  const context = await browser.newContext({ baseURL });
+  try {
+    const page = await context.newPage();
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(
+      () => (document.querySelector('#root')?.childElementCount ?? 0) > 0,
+      undefined,
+      { timeout: 120_000 },
+    );
+  } finally {
+    await context.close();
+  }
+}
+
 export async function applyTextFilter(
   page: Page,
   filterLabel: string,
