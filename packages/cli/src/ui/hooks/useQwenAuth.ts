@@ -6,7 +6,7 @@
 
 import { useState, useCallback, useEffect } from 'react';
 import type { DeviceAuthorizationData } from '@qwen-code/qwen-code-core';
-import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import {
   qwenOAuth2Events,
   QwenOAuth2Event,

@@ -15,7 +15,7 @@ import type { CommandContext } from './commands/types.js';
 import { getCliVersion } from '../utils/version.js';
 import { formatAuxModelSelectorForDisplay } from '../utils/aux-model-selector.js';
 import type { LspStatusSnapshot } from '@qwen-code/qwen-code-core';
-import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { IdeClient } from '@qwen-code/qwen-code-core/ide/ide-client.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { formatMemoryUsage } from '@qwen-code/qwen-code-core/utils/formatters.js';

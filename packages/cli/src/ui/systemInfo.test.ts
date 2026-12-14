@@ -329,7 +329,7 @@ describe('systemInfo', () => {
       setExecFileStdout('10.0.0');
 
       const { AuthType } = await import(
-        '@qwen-code/qwen-code-core/core/contentGenerator.js'
+        '@qwen-code/qwen-code-core/utils/auth-type.js'
       );
       // Update the mock context to use OpenAI auth
       mockContext.services.settings.merged.security!.auth!.selectedType =
@@ -373,7 +373,7 @@ describe('systemInfo', () => {
       setExecFileStdout('10.0.0');
 
       const { AuthType } = await import(
-        '@qwen-code/qwen-code-core/core/contentGenerator.js'
+        '@qwen-code/qwen-code-core/utils/auth-type.js'
       );
       vi.mocked(mockContext.services.config!.getAuthType).mockReturnValue(
         AuthType.USE_OPENAI_RESPONSES,

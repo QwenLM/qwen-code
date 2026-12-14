@@ -5,7 +5,7 @@
  */
 
 import { useState, useCallback } from 'react';
-import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import {
   shouldShowStep,
   resolveBaseUrl,

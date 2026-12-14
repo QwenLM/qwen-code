@@ -7,7 +7,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { discoverProviderModels } from '@qwen-code/qwen-code-core/providers/model-discovery.js';
 import {
   CODING_PLAN_CHINA_BASE_URL,
