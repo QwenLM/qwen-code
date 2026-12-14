@@ -4,25 +4,13 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { ManagedRightPanel } from './ManagedRightPanel';
+import {
+  flushManagedPanel as flush,
+  stubMatchMedia,
+} from './managed-right-panel.test-helpers';
 import { artifact, result } from './managed-tool-result.test-fixtures';
 import type { ManagedAgentProvider } from './managed-agent-provider';
 import type { ManagedToolResultReader } from './managed-tool-result-types';
-
-function stubMatchMedia(docked: boolean) {
-  vi.stubGlobal(
-    'matchMedia',
-    vi.fn().mockImplementation((query: string) => ({
-      matches: docked && query.includes('1001'),
-      media: query,
-      onchange: null,
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    })),
-  );
-}
 
 describe('ManagedRightPanel', () => {
   let root: Root;
@@ -65,10 +53,6 @@ describe('ManagedRightPanel', () => {
     container.remove();
     vi.unstubAllGlobals();
   });
-
-  const flush = async () => {
-    for (let i = 0; i < 30; i++) await Promise.resolve();
-  };
 
   async function render(
     sessionId = 'session-1',

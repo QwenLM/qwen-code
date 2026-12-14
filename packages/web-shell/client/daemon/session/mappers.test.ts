@@ -88,17 +88,21 @@ it.each([false, true])(
       contextWindow: 1234,
       models: [{ id: 'qwen3.8-max' }],
     };
-    const after = applySessionConfigContext(current, {
-      v: 1,
-      sessionId: 'observer',
-      workspaceCwd: '/workspace',
-      state: {
-        models: {
-          currentModelId: 'qwen3.8-max',
-          ...(hasCatalog ? { availableModels: [] } : {}),
+    const after = applySessionConfigContext(
+      current,
+      {
+        v: 1,
+        sessionId: 'observer',
+        workspaceCwd: '/workspace',
+        state: {
+          models: {
+            currentModelId: 'qwen3.8-max',
+            ...(hasCatalog ? { availableModels: [] } : {}),
+          },
         },
       },
-    });
+      current.models,
+    );
     expect(after.models).toEqual(hasCatalog ? [] : current.models);
     expect(after.currentModel).toBe(current.currentModel);
     expect(after.contextWindow).toBe(current.contextWindow);
