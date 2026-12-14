@@ -192,9 +192,12 @@ npm run preflight  # Full check: clean → install → format → lint → build
   picks the comparison base. Measured production `.ts`/`.tsx` files may not
   cross 5,000 lines, and a file already at or above 5,000 lines (or pinned in
   `scripts/ts-file-size-ratchet.json`) may grow by at most +15 net lines per
-  change; maintainers can bypass with `large-file-approved`. CI defers both
-  verdicts to the end of `Lint & Static` so a size violation never hides the
-  ESLint/Prettier findings behind it.
+  change; maintainers can bypass with `large-file-approved`. The default local
+  mode also judges untracked new files, so an oversized file is caught before
+  it is staged. CI defers both verdicts to the end of `Lint & Static` so a size
+  violation never hides the ESLint/Prettier findings behind it. Whole-tree pin
+  drift is on-demand (`node scripts/ts-file-size-ratchet.mjs`) until the
+  companion hygiene automation lands.
 - **File naming**: `PascalCase.tsx` for React components, `kebab-case.ts` for
   `.ts` files in `packages/core` and `packages/cli` (enforced by ESLint). Existing camelCase files are allowlisted in `eslint.legacy-filenames.mjs`; rename opportunistically when touching them, updating all imports in the same commit (note: renames lose `git blame` history).
 - **Comments**: Default to none. Add only when _why_ is non-obvious; don't delete existing ones as cleanup.

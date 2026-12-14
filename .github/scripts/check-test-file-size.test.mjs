@@ -689,11 +689,11 @@ test('ci.yml turns both deferred size guards into one fatal verdict after the st
   // Both guards fetch the merge base at depth 1, so both stay above the
   // lint-history fetch whose shallow graft they would otherwise break.
   const fetchAt = job.indexOf("- name: 'Fetch incremental lint history'");
+  assert.ok(fetchAt > 0, 'lint-history fetch step missing');
   for (const name of ['Check test file size', 'Check TypeScript file sizes']) {
-    assert.ok(
-      job.indexOf(`- name: '${name}'`) < fetchAt,
-      `${name} must precede the lint-history fetch`,
-    );
+    const at = job.indexOf(`- name: '${name}'`);
+    assert.ok(at > 0, `${name} missing`);
+    assert.ok(at < fetchAt, `${name} must precede the lint-history fetch`);
   }
 
   const enforceAt = job.indexOf("- name: 'Enforce file size guards'");
@@ -722,10 +722,9 @@ test('ci.yml turns both deferred size guards into one fatal verdict after the st
     'Run i18n check',
     'Run .github/scripts helper tests',
   ]) {
-    assert.ok(
-      enforceAt > job.indexOf(`- name: '${lane}'`),
-      `the verdict must follow ${lane}`,
-    );
+    const laneAt = job.indexOf(`- name: '${lane}'`);
+    assert.ok(laneAt > 0, `${lane} missing`);
+    assert.ok(enforceAt > laneAt, `the verdict must follow ${lane}`);
   }
 
   // Containment proves the wiring, not the verdict: run the shipped body
@@ -782,6 +781,7 @@ function initFixture(dir) {
   gitSync('config', 'user.email', 'test@example.com');
   gitSync('config', 'user.name', 'Test');
   gitSync('config', 'core.hooksPath', '/dev/null');
+  gitSync('config', 'commit.gpgsign', 'false');
   return gitSync;
 }
 
@@ -918,6 +918,122 @@ test('--staged with a file list judges the working tree, catching a formatter re
     const bare = runGuardCli(work, ['--staged', '--json']);
     assert.equal(bare.status, 0, bare.stderr);
     assert.deepEqual(JSON.parse(bare.stdout).red, []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('--local measures the same change from a subdirectory as from the root', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'test-file-size-subdir-'));
+  try {
+    const work = join(dir, 'work');
+    const gitSync = initFixture(work);
+    mkdirSync(join(work, 'packages/core/src/sub'), { recursive: true });
+    const file = join(work, 'packages/core/src/big.test.ts');
+    writeFileSync(file, 'line\n'.repeat(2600));
+    gitSync('add', '.');
+    gitSync('commit', '-m', 'base');
+    gitSync('checkout', '-b', 'feature');
+    writeFileSync(file, 'line\n'.repeat(2800));
+
+    const fromSub = spawnSync(
+      process.execPath,
+      [
+        join(repoRoot, '.github/scripts/check-test-file-size.mjs'),
+        '--local',
+        '--json',
+      ],
+      { cwd: join(work, 'packages/core/src/sub'), encoding: 'utf8' },
+    );
+    assert.equal(fromSub.status, 1, fromSub.stderr);
+    const result = JSON.parse(fromSub.stdout);
+    assert.equal(result.red.length, 1);
+    assert.equal(result.red[0].netDelta, 200);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('--local judges an untracked oversized new test file before it is staged', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'test-file-size-untracked-'));
+  try {
+    const work = join(dir, 'work');
+    const gitSync = initFixture(work);
+    mkdirSync(join(work, 'packages/core/src'), { recursive: true });
+    writeFileSync(join(work, 'README.md'), 'doc\n');
+    gitSync('add', '.');
+    gitSync('commit', '-m', 'base');
+    gitSync('checkout', '-b', 'feature');
+    writeFileSync(
+      join(work, 'packages/core/src/BrandNew.test.ts'),
+      'line\n'.repeat(2600),
+    );
+    const run = runGuardCli(work, ['--local', '--json']);
+    assert.equal(run.status, 1, run.stderr);
+    const result = JSON.parse(run.stdout);
+    assert.equal(result.red.length, 1);
+    assert.equal(result.red[0].path, 'packages/core/src/BrandNew.test.ts');
+    assert.equal(result.red[0].isNew, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('--local judges a -diff-attributed test file instead of dropping its numstat row', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'test-file-size-binary-'));
+  try {
+    const work = join(dir, 'work');
+    const gitSync = initFixture(work);
+    mkdirSync(join(work, 'packages/core/src'), { recursive: true });
+    const file = join(work, 'packages/core/src/big.test.ts');
+    writeFileSync(file, 'line\n'.repeat(2600));
+    gitSync('add', '.');
+    gitSync('commit', '-m', 'base');
+    gitSync('checkout', '-b', 'feature');
+    writeFileSync(join(work, '.gitattributes'), 'packages/core/src/** -diff\n');
+    writeFileSync(file, 'line\n'.repeat(2800));
+    gitSync('add', '.gitattributes');
+    const run = runGuardCli(work, ['--local', '--json']);
+    assert.equal(run.status, 1, run.stderr);
+    const result = JSON.parse(run.stdout);
+    assert.equal(result.red.length, 1);
+    assert.equal(result.red[0].netDelta, 200);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('--local names the resolved base on a pass and warns when it fell through to HEAD~1', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'test-file-size-ladder-'));
+  try {
+    const work = join(dir, 'work');
+    const gitSync = initFixture(work);
+    mkdirSync(join(work, 'packages/core/src'), { recursive: true });
+    const file = join(work, 'packages/core/src/big.test.ts');
+    writeFileSync(file, 'line\n'.repeat(2600));
+    gitSync('add', '.');
+    gitSync('commit', '-m', 'base');
+    // No origin and no main branch: the ladder must fall to HEAD~1 and say so.
+    gitSync('branch', '-m', 'main', 'trunk');
+    gitSync('checkout', '-b', 'feature');
+    writeFileSync(file, 'line\n'.repeat(2800));
+    gitSync('commit', '-am', 'grow');
+    writeFileSync(join(work, 'README.md'), 'doc\n');
+    gitSync('add', '.');
+    gitSync('commit', '-m', 'unrelated');
+
+    const run = runGuardCli(work, ['--local']);
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stderr, /comparing only the last commit \(HEAD~1\)/);
+    assert.match(
+      run.stdout,
+      /Test file size check passed \(base [0-9a-f]{12},/,
+    );
+
+    // An explicit base widens the scope without the fallback warning.
+    const explicit = runGuardCli(work, ['--local', 'HEAD~2']);
+    assert.equal(explicit.status, 1, explicit.stderr);
+    assert.doesNotMatch(explicit.stderr, /HEAD~1\)/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

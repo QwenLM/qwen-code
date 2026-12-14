@@ -11,6 +11,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -43,6 +44,7 @@ function seed() {
   git('config', 'user.email', 'test@example.com');
   git('config', 'user.name', 'Test');
   git('config', 'core.hooksPath', '/dev/null');
+  git('config', 'commit.gpgsign', 'false');
   for (const rel of CLOSURE) {
     mkdirSync(dirname(join(dir, rel)), { recursive: true });
     copyFileSync(resolve(REPO_ROOT, rel), join(dir, rel));
@@ -120,8 +122,8 @@ describe('check-file-sizes unified local entry', () => {
       const result = run(dir, []);
       expect(result.status).toBe(1);
       expect(result.stdout).toContain('== tests file sizes');
-      expect(result.stdout).toContain(
-        'Test file size check passed (1 changed test file(s) within limits).',
+      expect(result.stdout).toMatch(
+        /Test file size check passed \(base [0-9a-f]{12}, 1 changed test file\(s\) within limits\)\./,
       );
       expect(result.stdout).toContain('File size guards FAILED: production.');
     } finally {
@@ -136,8 +138,8 @@ describe('check-file-sizes unified local entry', () => {
       const result = run(dir, []);
       expect(result.status).toBe(1);
       expect(result.stdout).toContain('File size guards FAILED: tests.');
-      expect(result.stdout).toContain(
-        'Production file size check passed (0 changed production file(s) within limits).',
+      expect(result.stdout).toMatch(
+        /Production file size check passed \(base [0-9a-f]{12}, 0 changed production file\(s\) within limits\)\./,
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -242,6 +244,95 @@ describe('check-file-sizes unified local entry', () => {
       const missing = run(dir, ['--base']);
       expect(missing.status).not.toBe(0);
       expect(missing.stderr).toContain('--base requires a ref');
+      const combined = run(dir, ['--base', 'main', '--staged']);
+      expect(combined.status).not.toBe(0);
+      expect(combined.stderr).toContain(
+        '--base cannot be combined with --staged',
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('runs the guards when invoked through a symlinked checkout path', () => {
+    const { dir, write } = seed();
+    const alias = `${dir}-alias`;
+    try {
+      symlinkSync(dir, alias, 'dir');
+      // The no-op signature is exit 0 with empty stdout; assert the guards
+      // actually ran, not merely that the process exited cleanly.
+      const clean = spawnSync(
+        process.execPath,
+        [join(alias, 'scripts/check-file-sizes.mjs')],
+        { cwd: alias, encoding: 'utf8' },
+      );
+      expect(clean.status, clean.stderr).toBe(0);
+      expect(clean.stdout).toContain('File size guards passed.');
+
+      write('packages/core/src/pinned.ts', 6016);
+      const red = spawnSync(
+        process.execPath,
+        [join(alias, 'scripts/check-file-sizes.mjs')],
+        { cwd: alias, encoding: 'utf8' },
+      );
+      expect(red.status).toBe(1);
+      expect(red.stdout).toContain('packages/core/src/pinned.ts');
+    } finally {
+      rmSync(alias, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('--json carries the fail-closed reason when no base resolves', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'check-file-sizes-nobase-'));
+    try {
+      // A single commit on a non-main branch with no origin: every ladder
+      // candidate fails, so both guards must fail closed with a reason.
+      const git = (...args) =>
+        execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+      git('init', '--initial-branch=trunk');
+      git('config', 'user.email', 'test@example.com');
+      git('config', 'user.name', 'Test');
+      git('config', 'commit.gpgsign', 'false');
+      for (const rel of CLOSURE) {
+        mkdirSync(dirname(join(dir, rel)), { recursive: true });
+        copyFileSync(resolve(REPO_ROOT, rel), join(dir, rel));
+      }
+      writeFileSync(
+        join(dir, 'scripts/ts-file-size-ratchet.json'),
+        JSON.stringify(MANIFEST),
+      );
+      writeFileSync(join(dir, 'README.md'), 'doc\n');
+      git('add', '.');
+      git('commit', '-m', 'base');
+
+      const result = run(dir, ['--json']);
+      expect(result.status).toBe(1);
+      const payload = JSON.parse(result.stdout);
+      expect(payload.ok).toBe(false);
+      for (const guard of payload.guards) {
+        expect(guard.status).toBe(1);
+        expect(guard.output).toContain('no local base resolved');
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('--staged accepts the absolute paths lint-staged passes', () => {
+    const { dir, git, write } = seed();
+    try {
+      write('packages/core/src/pinned.ts', 6001);
+      git('add', 'packages/core/src/pinned.ts');
+      write('packages/core/src/pinned.ts', 6016);
+      const result = run(dir, [
+        '--staged',
+        join(dir, 'packages/core/src/pinned.ts'),
+        '--json',
+      ]);
+      expect(result.status).toBe(1);
+      const payload = JSON.parse(result.stdout);
+      expect(payload.guards[0].red[0].headLines).toBe(6016);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

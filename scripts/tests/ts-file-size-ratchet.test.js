@@ -58,6 +58,7 @@ function initFixture(dir) {
   git('config', 'user.email', 'test@example.com');
   git('config', 'user.name', 'Test');
   git('config', 'core.hooksPath', '/dev/null');
+  git('config', 'commit.gpgsign', 'false');
   return git;
 }
 
@@ -448,10 +449,24 @@ describe('repository TypeScript production file-size ratchet', () => {
   // enforces the diff-scoped guard instead; repo-wide drift is tracked by the
   // hygiene lane, and `node scripts/ts-file-size-ratchet.mjs` still runs the
   // full scan on demand.
-  it('loads a manifest the diff-scoped guard can evaluate', () => {
+  it('loads a manifest whose own invariants hold', () => {
     const manifest = loadDefaultManifest(REPO_ROOT);
     expect(Number.isInteger(manifest.largeFileThreshold)).toBe(true);
     expect(manifest.largeFileThreshold).toBeGreaterThan(0);
+    const pins = Object.entries(manifest.pins);
+    expect(pins.length).toBeGreaterThan(0);
+    expect(pins.map(([path]) => path)).toEqual(
+      [...pins.map(([path]) => path)].sort(),
+    );
+    for (const [path, ceiling] of pins) {
+      expect(isMeasuredProductionFile(path), path).toBe(true);
+      expect(Number.isInteger(ceiling), path).toBe(true);
+      expect(ceiling, path).toBeGreaterThan(0);
+      expect(existsSync(join(REPO_ROOT, path)), path).toBe(true);
+    }
+    expect(manifest.globalMaxLines).toBeGreaterThanOrEqual(
+      Math.max(...pins.map(([, ceiling]) => ceiling)),
+    );
     expect(evaluateProductionFileDiff(manifest, [])).toEqual({
       red: [],
       green: [],
@@ -736,82 +751,265 @@ describe('ts-file-size-ratchet diff modes on a real repository', () => {
     }
   });
 
-  it('--diff measures the PR range and honours only the large-file-approved label', () => {
+  // The curl interception is a POSIX PATH shim; on Windows execFile resolves
+  // the real curl.exe through PATHEXT and the case would call api.github.com.
+  it.skipIf(process.platform === 'win32')(
+    '--diff measures the PR range and honours only the large-file-approved label',
+    () => {
+      const { dir, git, write } = seed();
+      try {
+        // The guard shells out to curl for the compare and label endpoints; a
+        // PATH shim answers them so the real CLI runs end to end offline.
+        const bin = join(dir, 'bin');
+        mkdirSync(bin);
+        writeFileSync(
+          join(bin, 'curl'),
+          [
+            '#!/usr/bin/env node',
+            'const url = process.argv.at(-1);',
+            "if (url.includes('/compare/')) {",
+            '  console.log(JSON.stringify({ merge_base_commit: { sha: process.env.FAKE_MERGE_BASE } }));',
+            "} else if (url.includes('/pulls/')) {",
+            "  const names = (process.env.FAKE_PR_LABELS || '').split(',').filter(Boolean);",
+            '  console.log(JSON.stringify({ labels: names.map((name) => ({ name })) }));',
+            '} else { process.exit(22); }',
+          ].join('\n'),
+        );
+        chmodSync(join(bin, 'curl'), 0o755);
+
+        const baseSha = git('rev-parse', 'main');
+        write('packages/core/src/pinned.ts', 6016);
+        git('commit', '-am', 'grow pinned by 16');
+        const headSha = git('rev-parse', 'HEAD');
+        const summaryPath = join(dir, 'step-summary.md');
+        const env = {
+          PATH: `${bin}:${process.env.PATH}`,
+          FAKE_MERGE_BASE: baseSha,
+          GITHUB_TOKEN: 'token',
+          BASE_SHA: baseSha,
+          HEAD_SHA: headSha,
+          GITHUB_REPOSITORY: 'o/r',
+          PR_NUMBER: '42',
+          GITHUB_STEP_SUMMARY: summaryPath,
+        };
+
+        const blocked = runCli(dir, ['--diff', '--json'], {
+          ...env,
+          FAKE_PR_LABELS: '',
+        });
+        expect(blocked.status).toBe(1);
+        expect(JSON.parse(blocked.stdout)).toMatchObject({
+          base: baseSha,
+          bypassed: false,
+        });
+        expect(JSON.parse(blocked.stdout).red[0].netDelta).toBe(16);
+
+        // The sibling guard's label must not bypass this one.
+        const wrongLabel = runCli(dir, ['--diff', '--json'], {
+          ...env,
+          FAKE_PR_LABELS: 'large-test-approved',
+        });
+        expect(wrongLabel.status).toBe(1);
+        expect(JSON.parse(wrongLabel.stdout).bypassed).toBe(false);
+
+        const approved = runCli(dir, ['--diff', '--json'], {
+          ...env,
+          FAKE_PR_LABELS: BYPASS_LABEL,
+        });
+        expect(approved.status, approved.stderr).toBe(0);
+        expect(JSON.parse(approved.stdout).bypassed).toBe(true);
+
+        const annotated = runCli(dir, ['--diff'], {
+          ...env,
+          FAKE_PR_LABELS: '',
+        });
+        expect(annotated.status).toBe(1);
+        expect(annotated.stdout).toContain(
+          '::error file=packages/core/src/pinned.ts,line=1,title=Production file size limit::',
+        );
+        expect(annotated.stdout).toContain('npm run check:file-sizes');
+        expect(readFileSync(summaryPath, 'utf8')).toContain(
+          '### Production file size',
+        );
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    '--diff fails closed when the compare API is unreachable',
+    () => {
+      const { dir, git, write } = seed();
+      try {
+        const bin = join(dir, 'bin');
+        mkdirSync(bin);
+        writeFileSync(
+          join(bin, 'curl'),
+          ['#!/usr/bin/env node', 'process.exit(22);'].join('\n'),
+        );
+        chmodSync(join(bin, 'curl'), 0o755);
+        write('packages/core/src/pinned.ts', 6016);
+        git('commit', '-am', 'grow');
+        const run = runCli(dir, ['--diff'], {
+          PATH: `${bin}:${process.env.PATH}`,
+          GITHUB_TOKEN: 'token',
+          BASE_SHA: git('rev-parse', 'main'),
+          HEAD_SHA: git('rev-parse', 'HEAD'),
+          GITHUB_REPOSITORY: 'o/r',
+          PR_NUMBER: '42',
+        });
+        expect(run.status).toBe(1);
+        expect(run.stdout).toContain(
+          '::error::production file size check could not run',
+        );
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('--local fails closed when no base candidate resolves', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ts-ratchet-nobase-'));
+    try {
+      const git = initFixture(dir);
+      installCli(dir);
+      writeFileSync(
+        join(dir, 'scripts/ts-file-size-ratchet.json'),
+        JSON.stringify({
+          largeFileThreshold: 5000,
+          globalMaxLines: 10000,
+          pins: {},
+        }),
+      );
+      // One commit on a non-main branch, no origin: HEAD~1 has no parent.
+      git('checkout', '-b', 'trunk');
+      writeFileSync(join(dir, 'README.md'), 'doc\n');
+      git('add', '.');
+      git('commit', '-m', 'base');
+      const run = runCli(dir, ['--local']);
+      expect(run.status).toBe(1);
+      expect(run.stderr).toContain('no local base resolved');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('judges a pure move of a pinned file as zero growth, with or without the pin', () => {
     const { dir, git, write } = seed();
     try {
-      // The guard shells out to curl for the compare and label endpoints; a
-      // PATH shim answers them so the real CLI runs end to end offline.
-      const bin = join(dir, 'bin');
-      mkdirSync(bin);
+      git('mv', 'packages/core/src/pinned.ts', 'packages/core/src/moved.ts');
+      git('commit', '-m', 'move');
+      // Pin removed, as the design doc prescribes for renames.
       writeFileSync(
-        join(bin, 'curl'),
-        [
-          '#!/usr/bin/env node',
-          'const url = process.argv.at(-1);',
-          "if (url.includes('/compare/')) {",
-          '  console.log(JSON.stringify({ merge_base_commit: { sha: process.env.FAKE_MERGE_BASE } }));',
-          "} else if (url.includes('/pulls/')) {",
-          "  const names = (process.env.FAKE_PR_LABELS || '').split(',').filter(Boolean);",
-          '  console.log(JSON.stringify({ labels: names.map((name) => ({ name })) }));',
-          '} else { process.exit(22); }',
-        ].join('\n'),
+        join(dir, 'scripts/ts-file-size-ratchet.json'),
+        JSON.stringify({
+          largeFileThreshold: 5000,
+          globalMaxLines: 10000,
+          pins: {},
+        }),
       );
-      chmodSync(join(bin, 'curl'), 0o755);
+      const removed = runCli(dir, ['--local', '--json']);
+      expect(removed.status, removed.stderr).toBe(0);
+      expect(JSON.parse(removed.stdout).red).toEqual([]);
 
-      const baseSha = git('rev-parse', 'main');
+      // Pin carried to the new path: still zero growth, not a 6,000-line add.
+      writeFileSync(
+        join(dir, 'scripts/ts-file-size-ratchet.json'),
+        JSON.stringify({
+          largeFileThreshold: 5000,
+          globalMaxLines: 10000,
+          pins: { 'packages/core/src/moved.ts': 6000 },
+        }),
+      );
+      const moved = runCli(dir, ['--local', '--json']);
+      expect(moved.status, moved.stderr).toBe(0);
+      expect(JSON.parse(moved.stdout).green[0]).toMatchObject({
+        path: 'packages/core/src/moved.ts',
+        netDelta: 0,
+        baseLines: 6000,
+      });
+
+      // An edited move is judged against the source size: +16 blocks.
+      write('packages/core/src/moved.ts', 6016);
+      const edited = runCli(dir, ['--local', '--json']);
+      expect(edited.status).toBe(1);
+      expect(JSON.parse(edited.stdout).red[0].netDelta).toBe(16);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('measures the same change from a subdirectory as from the root', () => {
+    const { dir, write } = seed();
+    try {
       write('packages/core/src/pinned.ts', 6016);
-      git('commit', '-am', 'grow pinned by 16');
-      const headSha = git('rev-parse', 'HEAD');
-      const summaryPath = join(dir, 'step-summary.md');
-      const env = {
-        PATH: `${bin}:${process.env.PATH}`,
-        FAKE_MERGE_BASE: baseSha,
-        GITHUB_TOKEN: 'token',
-        BASE_SHA: baseSha,
-        HEAD_SHA: headSha,
-        GITHUB_REPOSITORY: 'o/r',
-        PR_NUMBER: '42',
+      mkdirSync(join(dir, 'packages/core/src/sub'), { recursive: true });
+      const fromSub = spawnSync(
+        process.execPath,
+        [join(dir, 'scripts/ts-file-size-ratchet.mjs'), '--local', '--json'],
+        { cwd: join(dir, 'packages/core/src/sub'), encoding: 'utf8' },
+      );
+      expect(fromSub.status).toBe(1);
+      expect(JSON.parse(fromSub.stdout).red[0]).toMatchObject({
+        path: 'packages/core/src/pinned.ts',
+        netDelta: 16,
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('judges an untracked oversized new file before it is staged', () => {
+    const { dir, write } = seed();
+    try {
+      write('packages/core/src/BrandNew.ts', 5200);
+      const run = runCli(dir, ['--local', '--json']);
+      expect(run.status).toBe(1);
+      expect(JSON.parse(run.stdout).red[0]).toMatchObject({
+        path: 'packages/core/src/BrandNew.ts',
+        isNew: true,
+        headLines: 5200,
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('judges a -diff-attributed file instead of dropping its numstat row', () => {
+    const { dir, git, write } = seed();
+    try {
+      writeFileSync(
+        join(dir, '.gitattributes'),
+        'packages/core/src/** -diff\n',
+      );
+      write('packages/core/src/pinned.ts', 6016);
+      git('add', '.gitattributes');
+      const run = runCli(dir, ['--local', '--json']);
+      expect(run.status).toBe(1);
+      expect(JSON.parse(run.stdout).red[0]).toMatchObject({
+        path: 'packages/core/src/pinned.ts',
+        netDelta: 16,
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('escapes pipes and backticks in summary cells so a path cannot forge rows', () => {
+    const { dir, write } = seed();
+    try {
+      const crafted = 'packages/core/src/a|b`c.ts';
+      write(crafted, 5200);
+      const summaryPath = join(dir, 'summary.md');
+      const run = runCli(dir, ['--local'], {
         GITHUB_STEP_SUMMARY: summaryPath,
-      };
-
-      const blocked = runCli(dir, ['--diff', '--json'], {
-        ...env,
-        FAKE_PR_LABELS: '',
       });
-      expect(blocked.status).toBe(1);
-      expect(JSON.parse(blocked.stdout)).toMatchObject({
-        base: baseSha,
-        bypassed: false,
-      });
-      expect(JSON.parse(blocked.stdout).red[0].netDelta).toBe(16);
-
-      // The sibling guard's label must not bypass this one.
-      const wrongLabel = runCli(dir, ['--diff', '--json'], {
-        ...env,
-        FAKE_PR_LABELS: 'large-test-approved',
-      });
-      expect(wrongLabel.status).toBe(1);
-      expect(JSON.parse(wrongLabel.stdout).bypassed).toBe(false);
-
-      const approved = runCli(dir, ['--diff', '--json'], {
-        ...env,
-        FAKE_PR_LABELS: BYPASS_LABEL,
-      });
-      expect(approved.status, approved.stderr).toBe(0);
-      expect(JSON.parse(approved.stdout).bypassed).toBe(true);
-
-      const annotated = runCli(dir, ['--diff'], {
-        ...env,
-        FAKE_PR_LABELS: '',
-      });
-      expect(annotated.status).toBe(1);
-      expect(annotated.stdout).toContain(
-        '::error file=packages/core/src/pinned.ts,line=1,title=Production file size limit::',
-      );
-      expect(annotated.stdout).toContain('npm run check:file-sizes');
-      expect(readFileSync(summaryPath, 'utf8')).toContain(
-        '### Production file size',
-      );
+      expect(run.status).toBe(1);
+      const summary = readFileSync(summaryPath, 'utf8');
+      expect(summary).toContain('a\\|b\\`c.ts');
+      // An unescaped pipe would open a forged cell on the same row.
+      expect(summary).not.toContain('`packages/core/src/a|b');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

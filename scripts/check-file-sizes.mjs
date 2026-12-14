@@ -21,6 +21,7 @@
  * No token, no network: the guards resolve a local merge base themselves.
  */
 import { spawnSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -49,6 +50,9 @@ function parseArgs(argv) {
     } else {
       throw new Error(`unknown argument: ${arg}`);
     }
+  }
+  if (options.staged && options.base) {
+    throw new Error('--base cannot be combined with --staged');
   }
   return options;
 }
@@ -80,13 +84,25 @@ function jsonEntry(run) {
   try {
     return { name: run.name, status: run.status, ...JSON.parse(run.stdout) };
   } catch {
-    // A guard that failed closed prints an annotation, not JSON.
-    return { name: run.name, status: run.status, output: run.stdout.trim() };
+    // A guard that failed closed prints an annotation on stdout or a reason on
+    // stderr; keep both so a machine consumer can tell why the run broke.
+    return {
+      name: run.name,
+      status: run.status,
+      output: `${run.stdout}${run.stderr}`.trim(),
+    };
   }
 }
 
 function main() {
-  const options = parseArgs(process.argv.slice(2));
+  let options;
+  try {
+    options = parseArgs(process.argv.slice(2));
+  } catch (error) {
+    console.error(String(error.message).split('\n')[0]);
+    process.exitCode = 1;
+    return;
+  }
   const args = guardArgs(options);
   const runs = GUARDS.map((guard) => runGuard(guard, args));
   const failed = runs.filter((run) => run.status !== 0);
@@ -116,9 +132,21 @@ function main() {
   if (failed.length > 0) process.exitCode = 1;
 }
 
-if (
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
-) {
+// Node realpath-resolves the entry module for import.meta.url but argv[1] keeps
+// the caller's spelling; comparing raw spellings silently skips main() on any
+// symlinked invocation path (stock macOS tmpdir, symlinked workspaces), which
+// would report success without running either guard.
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  let invoked = process.argv[1];
+  try {
+    invoked = realpathSync(invoked);
+  } catch {
+    invoked = resolve(invoked);
+  }
+  return import.meta.url === pathToFileURL(invoked).href;
+}
+
+if (isMainModule()) {
   main();
 }

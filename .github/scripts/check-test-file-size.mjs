@@ -22,8 +22,13 @@
  * production guard. `npm run check:file-sizes` runs both guards locally.
  */
 import { execFile } from 'node:child_process';
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import {
+  appendFileSync,
+  existsSync,
+  readFileSync,
+  realpathSync,
+} from 'node:fs';
+import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { curlJson } from './check-test-growth.mjs';
@@ -78,13 +83,23 @@ export function parseNameStatus(text) {
   return statuses;
 }
 
-/** Parses `git diff --numstat --no-renames -z`, skipping binary files. */
+/**
+ * Parses `git diff --numstat --no-renames -z`. Binary / `-diff`-attributed rows
+ * (`-\t-\tpath`) are kept and flagged so callers can measure them instead of
+ * silently dropping the file; `-z` preserves newlines inside paths, so the path
+ * group must match across lines.
+ */
 export function parseNumstatZ(text) {
   const entries = [];
   for (const chunk of text.split('\0')) {
-    const match = /^(\d+)\t(\d+)\t(.+)$/.exec(chunk);
+    const match = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/.exec(chunk);
     if (match) {
-      entries.push({ added: +match[1], deleted: +match[2], path: match[3] });
+      entries.push({
+        added: match[1] === '-' ? 0 : +match[1],
+        deleted: match[2] === '-' ? 0 : +match[2],
+        path: match[3],
+        binary: match[1] === '-' || match[2] === '-',
+      });
     }
   }
   return entries;
@@ -148,15 +163,27 @@ export function evaluateTestFileSizes(records) {
 const fmt = (n) => Math.abs(n).toLocaleString('en-US');
 const signed = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + fmt(n);
 
-function escapeAnnotation(value) {
+export const firstLine = (message) => String(message).split('\n')[0];
+
+export function escapeAnnotation(value) {
   return String(value)
     .replace(/%/g, '%25')
     .replace(/\r/g, '%0D')
     .replace(/\n/g, '%0A');
 }
 
-function escapeAnnotationProp(value) {
+export function escapeAnnotationProp(value) {
   return escapeAnnotation(value).replace(/:/g, '%3A').replace(/,/g, '%2C');
+}
+
+// GitHub splits table cells on unescaped pipes even inside code spans, and a
+// backtick in a filename breaks out of the span; both let a crafted path forge
+// rows in the summary reviewers read when deciding on a bypass label.
+export function escapeMarkdownCell(value) {
+  return String(value)
+    .replace(/\\/g, '\\\\')
+    .replace(/\|/g, '\\|')
+    .replace(/`/g, '\\`');
 }
 
 export function renderAnnotations(result, { bypassed = false } = {}) {
@@ -196,11 +223,11 @@ export function renderSummary(result, { bypassed = false } = {}) {
   const rows = [
     ...result.red.map(
       (item) =>
-        `| ${bypassed ? 'Bypassed' : 'Blocked'} | \`${item.path}\` | ${item.isNew ? 'new' : fmt(item.baseLines)} | ${fmt(item.headLines)} | ${signed(item.netDelta)} | Split into \`${item.suggestedSplit}\` |`,
+        `| ${bypassed ? 'Bypassed' : 'Blocked'} | \`${escapeMarkdownCell(item.path)}\` | ${item.isNew ? 'new' : fmt(item.baseLines)} | ${fmt(item.headLines)} | ${signed(item.netDelta)} | Split into \`${escapeMarkdownCell(item.suggestedSplit)}\` |`,
     ),
     ...result.yellow.map(
       (item) =>
-        `| Advisory | \`${item.path}\` | ${item.isNew ? 'new' : fmt(item.baseLines)} | ${fmt(item.headLines)} | ${signed(item.netDelta)} | Consider \`${item.suggestedSplit}\` or \`it.each\` |`,
+        `| Advisory | \`${escapeMarkdownCell(item.path)}\` | ${item.isNew ? 'new' : fmt(item.baseLines)} | ${fmt(item.headLines)} | ${signed(item.netDelta)} | Consider \`${escapeMarkdownCell(item.suggestedSplit)}\` or \`it.each\` |`,
     ),
   ];
 
@@ -240,7 +267,7 @@ export async function hasBypassLabel({
   return pr.labels.some((entry) => entry?.name === label);
 }
 
-async function git(...args) {
+export async function runGitCommand(...args) {
   const { stdout } = await execFileAsync('git', args, {
     maxBuffer: 64 * 1024 * 1024,
     timeout: 120_000,
@@ -248,10 +275,63 @@ async function git(...args) {
   return stdout;
 }
 
+const git = runGitCommand;
+
+// `resolve` (not `join`) so callers may pass an absolute path resolved against
+// the repository root rather than the invocation cwd.
 function defaultReadLines(filePath) {
-  const fullPath = join(process.cwd(), filePath);
+  const fullPath = resolve(process.cwd(), filePath);
   if (!existsSync(fullPath)) return 0;
   return countLogicalLines(readFileSync(fullPath, 'utf8'));
+}
+
+/**
+ * Turns name-status + numstat into judgeable records. A `-diff`-attributed or
+ * binary row carries no numeric delta, so its line delta is measured directly
+ * against the base blob; an in-scope path with no numstat row at all fails
+ * closed rather than passing unjudged.
+ */
+async function recordsFromNumstat({
+  runGit,
+  readLines,
+  countLines,
+  base,
+  statuses,
+  candidatePaths,
+  numstatText,
+  useIndex,
+  isTracked,
+}) {
+  const entries = parseNumstatZ(numstatText);
+  const seen = new Set(entries.map((entry) => entry.path));
+  const missing = candidatePaths.filter((path) => !seen.has(path));
+  if (missing.length > 0) {
+    throw new Error(`numstat produced no row for: ${missing.join(', ')}`);
+  }
+
+  const records = [];
+  for (const entry of entries) {
+    const status = statuses.get(entry.path) ?? 'M';
+    if (status === 'D' || !isTracked(entry.path)) continue;
+    const headLines = useIndex
+      ? countLines(await runGit('show', `:${entry.path}`))
+      : readLines(entry.path);
+    let { added, deleted } = entry;
+    if (entry.binary) {
+      let baseLines = 0;
+      if (status !== 'A') {
+        try {
+          baseLines = countLines(await runGit('show', `${base}:${entry.path}`));
+        } catch {
+          baseLines = 0;
+        }
+      }
+      added = Math.max(0, headLines - baseLines);
+      deleted = Math.max(0, baseLines - headLines);
+    }
+    records.push({ path: entry.path, status, added, deleted, headLines });
+  }
+  return records;
 }
 
 /**
@@ -332,18 +412,17 @@ export async function measureDiff({
       ...candidatePaths,
     );
 
-    const records = [];
-    for (const entry of parseNumstatZ(numstatText)) {
-      const status = statuses.get(entry.path) ?? 'M';
-      if (status === 'D' || !isTracked(entry.path)) continue;
-      records.push({
-        path: entry.path,
-        status,
-        added: entry.added,
-        deleted: entry.deleted,
-        headLines: readLines(entry.path),
-      });
-    }
+    const records = await recordsFromNumstat({
+      runGit,
+      readLines,
+      countLines: countLogicalLines,
+      base: mergeBase,
+      statuses,
+      candidatePaths,
+      numstatText,
+      useIndex: false,
+      isTracked,
+    });
 
     return { mergeBase, records };
   } finally {
@@ -364,13 +443,17 @@ export async function measure(options) {
 
 const LOCAL_BASE_CANDIDATES = ['origin/main', 'main', 'HEAD~1'];
 
-/** Resolves the base a local checkout is compared against, without network. */
+/**
+ * Resolves the base a local checkout is compared against, without network.
+ * Returns the winning candidate too so callers can warn when the ladder fell
+ * through to `HEAD~1` and judged only the last commit.
+ */
 export async function resolveLocalBase(runGit, baseRef) {
   const candidates = baseRef ? [baseRef] : LOCAL_BASE_CANDIDATES;
   for (const candidate of candidates) {
     try {
       const sha = (await runGit('merge-base', candidate, 'HEAD')).trim();
-      if (sha) return sha;
+      if (sha) return { base: sha, candidate };
     } catch {
       // Candidate absent (no origin remote, no main branch, root commit).
     }
@@ -403,8 +486,16 @@ export async function measureWorkingTree({
   paths,
   isTracked = isTrackedTestFile,
 }) {
+  // git reports repo-root-relative paths but interprets bare pathspecs and
+  // `readLines` against the invocation cwd; anchor both to the toplevel so a
+  // run from a subdirectory measures the same change as one from the root.
+  const root = (await runGit('rev-parse', '--show-toplevel')).trim();
+  const readAtRoot = (path) => readLines(join(root, path));
   const useIndex = staged && !paths?.length;
-  const base = staged ? 'HEAD' : await resolveLocalBase(runGit, baseRef);
+  const resolved = staged
+    ? { base: 'HEAD', candidate: 'HEAD' }
+    : await resolveLocalBase(runGit, baseRef);
+  const { base, candidate } = resolved;
   const scope = useIndex ? ['--cached'] : [];
   const pathspec = paths?.length ? ['--', ...paths] : [];
   const statuses = parseNameStatus(
@@ -418,42 +509,85 @@ export async function measureWorkingTree({
       ...pathspec,
     ),
   );
+
+  const untracked = [];
+  if (!staged) {
+    // `git diff` never reports untracked paths, so a brand-new oversized file
+    // would otherwise pass the local pre-flight until it is staged.
+    const others = (
+      await runGit(
+        'ls-files',
+        '--others',
+        '--exclude-standard',
+        '--full-name',
+        '-z',
+      )
+    ).split('\0');
+    for (const path of others) {
+      if (path && isTracked(path) && !statuses.has(path)) {
+        statuses.set(path, 'A');
+        untracked.push(path);
+      }
+    }
+  }
+
   const candidatePaths = [...statuses.entries()]
     .filter(([path, status]) => status !== 'D' && isTracked(path))
     .map(([path]) => path);
-  if (candidatePaths.length === 0) return { base, records: [] };
-
-  const numstatText = await runGit(
-    'diff',
-    '--numstat',
-    '--no-renames',
-    '-z',
-    ...scope,
-    base,
-    '--',
-    ...candidatePaths,
+  if (candidatePaths.length === 0) {
+    return { base, candidate, records: [] };
+  }
+  const trackedPaths = candidatePaths.filter(
+    (path) => !untracked.includes(path),
   );
+
   const records = [];
-  for (const entry of parseNumstatZ(numstatText)) {
-    const status = statuses.get(entry.path) ?? 'M';
-    if (status === 'D' || !isTracked(entry.path)) continue;
+  if (trackedPaths.length > 0) {
+    const numstatText = await runGit(
+      'diff',
+      '--numstat',
+      '--no-renames',
+      '-z',
+      ...scope,
+      base,
+      '--',
+      ...trackedPaths.map((path) => `:(top)${path}`),
+    );
+    records.push(
+      ...(await recordsFromNumstat({
+        runGit,
+        readLines: readAtRoot,
+        countLines,
+        base,
+        statuses,
+        candidatePaths: trackedPaths,
+        numstatText,
+        useIndex,
+        isTracked,
+      })),
+    );
+  }
+  for (const path of untracked) {
+    const headLines = readAtRoot(path);
     records.push({
-      path: entry.path,
-      status,
-      added: entry.added,
-      deleted: entry.deleted,
-      headLines: useIndex
-        ? countLines(await runGit('show', `:${entry.path}`))
-        : readLines(entry.path),
+      path,
+      status: 'A',
+      added: headLines,
+      deleted: 0,
+      headLines,
     });
   }
-  return { base, records };
+  return { base, candidate, records };
 }
 
-/** `--local [baseRef]` and `--staged [files...]` select a token-free mode. */
-function parseArgs(argv) {
-  const options = { mode: 'ci', json: false, paths: [] };
-  for (let i = 0; i < argv.length; i++) {
+/**
+ * Shared `--json` / `--local [baseRef]` / `--staged [files...]` arms. Returns
+ * the index of the first token it did not consume so each entry point can
+ * reject unknown arguments instead of silently ignoring them.
+ */
+export function parseScopeArgs(argv, start, options) {
+  let i = start;
+  for (; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--json') options.json = true;
     else if (arg === '--local') {
@@ -466,8 +600,18 @@ function parseArgs(argv) {
       while (argv[i + 1] && !argv[i + 1].startsWith('--')) {
         options.paths.push(argv[++i]);
       }
-    }
+    } else break;
   }
+  if (options.mode === 'staged' && options.baseRef) {
+    throw new Error('--local <ref> cannot be combined with --staged');
+  }
+  return i;
+}
+
+function parseArgs(argv) {
+  const options = { mode: 'ci', json: false, paths: [] };
+  const at = parseScopeArgs(argv, 0, options);
+  if (at < argv.length) throw new Error(`unknown argument: ${argv[at]}`);
   return options;
 }
 
@@ -481,9 +625,8 @@ async function runLocalMode(options, workingTreeFn) {
       paths: options.paths,
     });
   } catch (error) {
-    const reason = String(error.message).split('\n')[0];
     console.error(
-      `test file size check could not run (${reason}); failing the check`,
+      `test file size check could not run (${firstLine(error.message)}); failing the check`,
     );
     process.exitCode = 1;
     return;
@@ -493,12 +636,17 @@ async function runLocalMode(options, workingTreeFn) {
   if (options.json) {
     console.log(JSON.stringify({ base: measured.base, ...result }, null, 2));
   } else {
+    if (!options.baseRef && measured.candidate === 'HEAD~1') {
+      console.error(
+        'warning: neither origin/main nor main resolved; comparing only the last commit (HEAD~1). Pass --local <ref> to widen the base.',
+      );
+    }
     const summary = renderSummary(result);
     if (summary) {
       console.log(`Base ${measured.base.slice(0, 12)}\n\n${summary}`);
     } else {
       console.log(
-        `Test file size check passed (${result.green.length} changed test file(s) within limits).`,
+        `Test file size check passed (base ${measured.base.slice(0, 12)}, ${result.green.length} changed test file(s) within limits).`,
       );
     }
     for (const annotation of renderAnnotations(result)) {
@@ -512,7 +660,14 @@ export async function main({
   measureFn = measure,
   workingTreeFn = measureWorkingTree,
 } = {}) {
-  const options = parseArgs(process.argv.slice(2));
+  let options;
+  try {
+    options = parseArgs(process.argv.slice(2));
+  } catch (error) {
+    console.error(firstLine(error.message));
+    process.exitCode = 1;
+    return;
+  }
   if (options.mode !== 'ci') {
     await runLocalMode(options, workingTreeFn);
     return;
@@ -540,7 +695,7 @@ export async function main({
       headSha: HEAD_SHA,
     });
   } catch (error) {
-    const reason = String(error.message).split('\n')[0];
+    const reason = firstLine(error.message);
     console.log(
       `::error::test file size check could not run (${reason}); failing the check`,
     );
@@ -558,7 +713,7 @@ export async function main({
         prNumber: PR_NUMBER,
       });
     } catch (error) {
-      const reason = String(error.message).split('\n')[0];
+      const reason = firstLine(error.message);
       console.log(
         `::warning::test file size: could not check PR labels (${reason})`,
       );
@@ -589,9 +744,20 @@ export async function main({
   }
 }
 
-if (
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
-) {
+// Node realpath-resolves the entry module for import.meta.url but argv[1] keeps
+// the caller's spelling; comparing the raw spellings silently skips main() on
+// any symlinked invocation path (stock macOS tmpdir, symlinked workspaces).
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  let invoked = process.argv[1];
+  try {
+    invoked = realpathSync(invoked);
+  } catch {
+    invoked = resolve(invoked);
+  }
+  return import.meta.url === pathToFileURL(invoked).href;
+}
+
+if (isMainModule()) {
   await main();
 }

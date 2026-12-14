@@ -4,7 +4,7 @@
 
 ## 状态与范围
 
-- 已实现。在 Pull Request 上，`Lint & Static` 于安装依赖前执行 **diff 范围内**的生产文件门禁（`node scripts/ts-file-size-ratchet.mjs --diff`）；仅涉及 Java 的改动会跳过此检查。全仓四条规则扫描仍是该脚本无参数运行时的默认行为，供手工调用以及负责追踪漂移、收紧清单的 hygiene 车道使用。`npm run check:file-sizes` 可在本地无 token 运行两套文件体积门禁。
+- 已实现。在 Pull Request 上，`Lint & Static` 于安装依赖前执行 **diff 范围内**的生产文件门禁（`node scripts/ts-file-size-ratchet.mjs --diff`）；仅涉及 Java 的改动会跳过此检查。全仓四条规则扫描仍是该脚本无参数运行时的默认行为，供手工调用；把全仓漂移检测重新自动化是配套 hygiene 变更的职责，在其合入前并不存在。`npm run check:file-sizes` 可在本地无 token 运行两套文件体积门禁。
 - 日期：2026-12-03（2026-12-14 增加 diff 范围内 enforcement 与统一本地入口）
 - 范围：`packages/core/src`、`packages/cli/src`、`packages/web-shell/client`、`packages/acp-bridge/src`、`packages/sdk-typescript/src` 以及 `packages/channels/*/src` 下的生产 `.ts` 和 `.tsx` 源码。
 - 基线：`origin/main` `d4c162f9e1a`。
@@ -53,10 +53,10 @@
 该门禁提供三种模式，外加原有的全仓默认行为：
 
 - `--diff` — CI PR 模式。读取 `GITHUB_TOKEN`、`BASE_SHA`、`HEAD_SHA`、`GITHUB_REPOSITORY`、`PR_NUMBER`；通过 compare API 解析 merge base，并使用与测试门禁一致的 depth-1 partial-clone 兜底；缺少必要环境变量或测量异常时 fail-closed；输出 `GITHUB_STEP_SUMMARY` 表格与 Actions annotations。
-- `--local [baseRef]` — 将解析出的 merge base（`origin/main` → `main` → `HEAD~1`）与工作树对比，同时覆盖已提交与未提交改动。无需 token、无需网络。
+- `--local [baseRef]` — 将解析出的 merge base（`origin/main` → `main` → `HEAD~1`）与工作树对比，覆盖已提交、未提交与未跟踪改动（未跟踪的范围内文件按新建判定）。无需 token、无需网络。每次运行都会点名解析出的 base；当候选 ladder 落到 `HEAD~1` 时在 stderr 告警「只判定最后一个提交」，显式 `baseRef` 则短路 ladder 且不告警。
 - `--staged [files...]` — 不带文件列表时，将 `HEAD` 与暂存区对比，并通过 `git show :path` 读取暂存内容，因此未暂存的修改无法掩盖即将提交的内容。带列表时（即 `lint-staged` 的契约），改为对这些路径将 `HEAD` 与工作树对比。在 lint-staged 16.1.6 上实测：任务改写只在**整条链跑完之后**才进入索引，且未暂存修改在此期间被 stash 隐藏，因此任务执行期间工作树才是即将提交的内容，而索引仍是格式化前的内容。此时若读索引，就会放过 `prettier --write` 折行带来的超限增长。
 
-所有模式的行数都保持 `wc -l` 口径（`countNewlines`），与清单上限的单位一致。
+所有模式的行数都保持 `wc -l` 口径（`countNewlines`），与清单上限的单位一致。路径以 `git rev-parse --show-toplevel` 锚定，因此从子目录运行与从根目录运行度量到同一改动。大文件/已登记文件的纯改名通过启用 rename 检测的 name-status 配对并携带 pin 血缘：内容相同的移动为零增长，带编辑的移动按源文件尺寸判定。`-diff` 属性或二进制 numstat 行（`-\t-\tpath`）改为对 base blob 直接度量而非丢弃；范围内路径若完全没有 numstat 行则 fail-closed。Summary 表格单元格转义 `|` 与反引号，构造的文件名无法在 job summary 中伪造行。
 
 ### CI 编排：消除早退
 
@@ -81,7 +81,7 @@
 ## 约束与风险
 
 - **无合并队列下的并发合入**：全仓扫描在 CI 时刻读取清单、也在 CI 时刻读取工作树，但两者只在合入时刻才对账。在几十个并行 PR 的情况下，一次合入耗尽某个零余量 pin，就会让所有触碰该文件的在途 PR 因为自身 diff 之外的原因变红——`main` 自身也会在该合入与下调上限的跟进之间变红。diff 范围内判定消除了这层耦合：PR 只按自身净增被评判，`+15` 的余量吸收对已登记巨石文件（`App.tsx`、`Session.ts`、`acpAgent.ts`、`config.ts`、`routes/session.ts`）的常规修改。大幅膨胀仍须抽离辅助模块到兄弟文件，或显式提出经过评审的上限变更。阈值仍为 `5,000` 行（占纳入度量生产文件不足 1%），不干扰绝大多数常规模块开发。
-- **全仓漂移仍有人记账**：把全仓扫描从 PR 车道移除并不等于放弃这本账。hygiene 车道负责漂移检测与清单收紧；`node scripts/ts-file-size-ratchet.mjs` 仍是随时可用的全量扫描。
+- **配套合入前全仓漂移按需执行**：本变更不留下任何自动化的全仓 enforcement——PR 车道只判 diff，单测断言清单自身不变量（pin 有序、上限为正、每个 pin 都是活的可度量路径、`globalMaxLines` 不低于最大 pin）而非工作树。`node scripts/ts-file-size-ratchet.mjs` 仍是随时可用的全量扫描；配套 hygiene 变更负责把漂移检测与收紧重新自动化。在其合入前，零余量文件上的累积超限靠维护者手工扫描，而不是 CI 结论。
 - **本次变更不自动收紧**：与 `ClassSizeRatchetTest` 一致，上限下调通过经过评审的提交显式完成，避免基线静默漂移。
 
 ## 验证与验收标准

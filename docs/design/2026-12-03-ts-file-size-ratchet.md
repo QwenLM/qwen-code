@@ -4,7 +4,7 @@
 
 ## Status and scope
 
-- Implemented. On pull requests, `Lint & Static` enforces a **diff-scoped** production guard (`node scripts/ts-file-size-ratchet.mjs --diff`) before installing dependencies; Java-only changes skip it. The repo-wide four-rule scan remains the script's default invocation for manual runs and for the hygiene lane that tracks drift and tightens the manifest. `npm run check:file-sizes` runs both file size guards locally without a token.
+- Implemented. On pull requests, `Lint & Static` enforces a **diff-scoped** production guard (`node scripts/ts-file-size-ratchet.mjs --diff`) before installing dependencies; Java-only changes skip it. The repo-wide four-rule scan remains the script's default invocation for manual runs; re-automating whole-tree drift detection is the companion hygiene change's job and is not in place until it lands. `npm run check:file-sizes` runs both file size guards locally without a token.
 - Date: 2026-12-03 (diff-scoped enforcement and the unified local entry added 2026-12-14)
 - Scope: production `.ts` and `.tsx` sources under `packages/core/src`, `packages/cli/src`, `packages/web-shell/client`, `packages/acp-bridge/src`, `packages/sdk-typescript/src`, and `packages/channels/*/src`.
 - Baseline: `origin/main` `d4c162f9e1a`.
@@ -53,10 +53,10 @@ Shrinking, zero growth, and growth within `+15` are always allowed, so a pin wit
 The guard runs in three modes plus the original repo-wide default:
 
 - `--diff` — CI PR mode. Reads `GITHUB_TOKEN`, `BASE_SHA`, `HEAD_SHA`, `GITHUB_REPOSITORY`, `PR_NUMBER`; resolves the merge base through the compare API with the same depth-1 partial-clone fallback as the test guard; fails closed when a required variable is missing or measurement throws; writes a `GITHUB_STEP_SUMMARY` table and Actions annotations.
-- `--local [baseRef]` — compares the resolved merge base (`origin/main` → `main` → `HEAD~1`) with the working tree, covering committed and uncommitted changes. No token, no network.
+- `--local [baseRef]` — compares the resolved merge base (`origin/main` → `main` → `HEAD~1`) with the working tree, covering committed, uncommitted and untracked changes (untracked in-scope files are judged as new). No token, no network. Every run names the resolved base; when the ladder falls through to `HEAD~1` it warns on stderr that only the last commit is judged, and an explicit `baseRef` short-circuits the ladder without that warning.
 - `--staged [files...]` — without a file list, compares `HEAD` with the index and reads staged content through `git show :path`, so unstaged edits cannot mask what the pending commit contains. With a list — the `lint-staged` contract — it compares `HEAD` with the working tree for those paths instead. Measured on lint-staged 16.1.6: task rewrites reach the index only _after_ the whole chain, and unstaged edits are stashed for the duration, so during a task the working tree is what the commit will contain while the index still holds the pre-formatter content. Reading the index there would let a `prettier --write` expansion past the allowance.
 
-Line counts stay in `wc -l` units (`countNewlines`) in every mode, matching the manifest's ceilings.
+Line counts stay in `wc -l` units (`countNewlines`) in every mode, matching the manifest's ceilings. Paths are anchored at `git rev-parse --show-toplevel`, so a run from a subdirectory measures the same change as one from the root. A pure rename of a large or pinned file is paired through a rename-enabled name-status pass and carries the pin lineage, so a content-identical move is zero growth and an edited move is judged against the source's size. A `-diff`-attributed or binary numstat row (`-\t-\tpath`) is measured against the base blob instead of being dropped, and an in-scope path with no numstat row at all fails closed. Summary table cells escape `|` and backticks so a crafted filename cannot forge rows in the job summary.
 
 ### CI ordering: no early exit
 
@@ -81,7 +81,7 @@ Ceilings only ever go **down**. When a pinned file shrinks, lower its ceiling in
 ## Constraints and risks
 
 - **Concurrent merges with no merge queue**: a repo-wide scan reads the manifest at CI time and the tree at CI time, but the two are reconciled only at merge time. With dozens of parallel PRs, one merge exhausts a zero-headroom pin and every other open PR touching that file reddens for a reason outside its own diff — and `main` itself reddens between the merge and the follow-up that lowers the ceiling. Diff-scoping removes that coupling: a PR is judged on its own net growth, and the `+15` allowance absorbs ordinary edits to pinned god files (`App.tsx`, `Session.ts`, `acpAgent.ts`, `config.ts`, `routes/session.ts`). Substantial growth still requires extracting helper logic into sibling modules or an explicit, reviewed ceiling change. The threshold stays at `5,000` lines (<1% of measured production files), so ordinary modules remain unaffected.
-- **Repo-wide drift is still tracked**: dropping the repo-wide scan from the PR lane does not drop the account. The hygiene lane owns drift detection and manifest tightening; `node scripts/ts-file-size-ratchet.mjs` remains the on-demand full scan.
+- **Repo-wide drift is on-demand until the companion lands**: this change leaves no automated whole-tree enforcement — the PR lane judges only the diff, and the unit suite asserts the manifest's own invariants (pins sorted, positive ceilings, every pin a live measured path, `globalMaxLines` above the largest pin) rather than the tree. `node scripts/ts-file-size-ratchet.mjs` remains the on-demand full scan; the companion hygiene change re-automates drift detection and tightening. Until it merges, accumulated overrun on a zero-headroom file is a maintainer-run scan, not a CI verdict.
 - **No auto-tightening in this change**: like `ClassSizeRatchetTest`, pins are lowered explicitly in reviewed commits rather than rewritten automatically.
 
 ## Verification and acceptance criteria

@@ -1998,13 +1998,9 @@ jobs:
           HEAD_SHA: '${{ github.event.pull_request.head.sha }}'
         run: 'node .github/scripts/check-test-growth.mjs'
 
-      # Diff-scoped test file size guard: advises above 1,000 lines on large
-      # additions and blocks new suites above 2,500 lines (bypassable with the
-      # `large-test-approved` label). Must stay above `Fetch incremental lint
-      # history` because it performs a depth-1 merge-base fetch.
-      # Both size guards defer their verdict to `Enforce file size guards` at
-      # the end of the job: an early exit here hid every ESLint/Prettier finding
-      # behind the first size violation and cost 3-4 peel-the-onion rounds.
+      # Diff-scoped test size guard. Depth-1 merge-base fetch: stay above
+      # `Fetch incremental lint history`. Verdict deferred to the end-of-job
+      # enforcement step so an early exit cannot hide lint findings.
       - name: 'Check test file size'
         id: 'test_file_size'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' }}"
@@ -2017,12 +2013,9 @@ jobs:
           PR_NUMBER: '${{ github.event.pull_request.number }}'
         run: 'node .github/scripts/check-test-file-size.mjs'
 
-      # Diff-scoped production guard: only files this PR touches are judged, so
-      # a pin a concurrent merge exhausted cannot redden an unrelated PR. PRs
-      # only — repo-wide drift tracking belongs to the hygiene lane. Sits above
-      # `Fetch incremental lint history` for the same depth-1 merge-base reason
-      # as the test guard, and runs on the runner's Node like its siblings.
-      # Java-only changes use the full lint payload but skip TypeScript tests.
+      # Diff-scoped production guard, PRs only; repo-wide drift belongs to the
+      # hygiene lane. Same depth-1 ordering as the test guard. Java-only changes
+      # keep the full lint payload but skip TypeScript tests.
       - name: 'Check TypeScript file sizes'
         id: 'ts_file_size'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}"
@@ -2384,11 +2377,9 @@ jobs:
           fi
           npm run test:scripts:unit -- "${suites[@]}"
 
-      # Single verdict for both size guards, after every other static check has
-      # reported. `outcome` (not `conclusion`) is what continue-on-error leaves
-      # behind: a failed guard reads 'failure' here while its conclusion is
-      # 'success'. A skipped guard — push, or a profile that does not run it —
-      # reads 'skipped' and passes.
+      # One verdict after every static lane. Reads `outcome` (continue-on-error
+      # leaves 'failure' there), not `conclusion`; a skipped guard reads
+      # 'skipped' and passes.
       - name: 'Enforce file size guards'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' }}"
         env:

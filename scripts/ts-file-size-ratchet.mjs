@@ -25,7 +25,6 @@
  * manual runs and for the drift tracking that tightens the manifest.
  */
 
-import { execFile } from 'node:child_process';
 import {
   appendFileSync,
   existsSync,
@@ -35,11 +34,16 @@ import {
 } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { promisify } from 'node:util';
 import {
+  escapeAnnotation,
+  escapeAnnotationProp,
+  escapeMarkdownCell,
+  firstLine,
   hasBypassLabel,
   measureDiff,
   measureWorkingTree,
+  parseScopeArgs,
+  runGitCommand,
 } from '../.github/scripts/check-test-file-size.mjs';
 import { curlJson } from '../.github/scripts/check-test-growth.mjs';
 
@@ -250,7 +254,7 @@ export function evaluateRatchet(manifest, sizes) {
  * by at most MAX_LARGE_FILE_NET_GROWTH net lines. Shrinking is always allowed.
  * Records carry the same shape as the test-file guard's.
  */
-export function evaluateProductionFileDiff(manifest, records) {
+export function evaluateProductionFileDiff(manifest, records, renames) {
   const threshold = manifest?.largeFileThreshold;
   if (!Number.isInteger(threshold) || threshold <= 0) {
     throw new Error(
@@ -264,10 +268,20 @@ export function evaluateProductionFileDiff(manifest, records) {
   for (const record of records) {
     const { path, status, headLines, added, deleted } = record;
     if (status === 'D' || !isMeasuredProductionFile(path)) continue;
-    const isNew = status === 'A';
-    const netDelta = isNew ? headLines : added - deleted;
-    const baseLines = isNew ? 0 : Math.max(0, headLines - netDelta);
-    const pinned = Object.hasOwn(pins, path);
+    const move = renames?.get(path);
+    const isNew = status === 'A' && !move;
+    const netDelta = move
+      ? headLines - move.oldLines
+      : isNew
+        ? headLines
+        : added - deleted;
+    const baseLines = move
+      ? move.oldLines
+      : isNew
+        ? 0
+        : Math.max(0, headLines - netDelta);
+    const pinned =
+      Object.hasOwn(pins, path) || (move && Object.hasOwn(pins, move.oldPath));
     const wasLarge = pinned || baseLines >= threshold;
     const entry = { path, isNew, pinned, baseLines, headLines, netDelta };
 
@@ -305,34 +319,14 @@ function isMainModule() {
   return pathToFileURL(invokedPath).href === import.meta.url;
 }
 
-const execFileAsync = promisify(execFile);
-
-async function git(...args) {
-  const { stdout } = await execFileAsync('git', args, {
-    maxBuffer: 64 * 1024 * 1024,
-    timeout: 120_000,
-  });
-  return stdout;
-}
+const git = runGitCommand;
 
 // The manifest's ceilings are in `wc -l` units, so head sizes must be counted
 // the same way here rather than with the test guard's logical-line counter.
+// `resolve` lets measureWorkingTree pass paths anchored at the repo root.
 function readWorkingTreeLines(filePath) {
-  const fullPath = join(process.cwd(), filePath);
+  const fullPath = resolve(process.cwd(), filePath);
   return existsSync(fullPath) ? countNewlines(readFileSync(fullPath)) : 0;
-}
-
-const firstLine = (message) => String(message).split('\n')[0];
-
-function escapeAnnotation(value) {
-  return String(value)
-    .replace(/%/g, '%25')
-    .replace(/\r/g, '%0D')
-    .replace(/\n/g, '%0A');
-}
-
-function escapeAnnotationProp(value) {
-  return escapeAnnotation(value).replace(/:/g, '%3A').replace(/,/g, '%2C');
 }
 
 function renderAnnotations(result, { bypassed = false } = {}) {
@@ -352,7 +346,7 @@ function renderSummary(result, { bypassed = false, threshold } = {}) {
   if (result.red.length === 0) return '';
   const rows = result.red.map(
     (item) =>
-      `| ${bypassed ? 'Bypassed' : 'Blocked'} | \`${item.path}\` | ${item.isNew ? 'new' : item.baseLines} | ${item.headLines} | ${item.netDelta > 0 ? '+' : ''}${item.netDelta} | ${item.reason} |`,
+      `| ${bypassed ? 'Bypassed' : 'Blocked'} | \`${escapeMarkdownCell(item.path)}\` | ${item.isNew ? 'new' : item.baseLines} | ${item.headLines} | ${item.netDelta > 0 ? '+' : ''}${item.netDelta} | ${escapeMarkdownCell(item.reason)} |`,
   );
   return [
     '### Production file size',
@@ -366,10 +360,15 @@ function renderSummary(result, { bypassed = false, threshold } = {}) {
   ].join('\n');
 }
 
-function emit(result, { base, bypassed, json, threshold }) {
+function emit(result, { base, bypassed, json, threshold, candidate, baseRef }) {
   if (json) {
     console.log(JSON.stringify({ base, bypassed, ...result }, null, 2));
     return;
+  }
+  if (!baseRef && candidate === 'HEAD~1') {
+    console.error(
+      'warning: neither origin/main nor main resolved; comparing only the last commit (HEAD~1). Pass --local <ref> to widen the base.',
+    );
   }
   const summary = renderSummary(result, { bypassed, threshold });
   if (summary) {
@@ -379,12 +378,44 @@ function emit(result, { base, bypassed, json, threshold }) {
     }
   } else {
     console.log(
-      `Production file size check passed (${result.green.length} changed production file(s) within limits).`,
+      `Production file size check passed (base ${base.slice(0, 12)}, ${result.green.length} changed production file(s) within limits).`,
     );
   }
   for (const annotation of renderAnnotations(result, { bypassed })) {
     console.log(annotation);
   }
+}
+
+/**
+ * A pure move of a large/pinned file surfaces as D(old)+A(new) under
+ * `--no-renames`, which would judge the destination as a brand-new file. Pair
+ * the two through a rename-enabled name-status pass and carry the pin lineage
+ * so a content-identical move is zero growth and an edited move is judged
+ * against the source's size.
+ */
+async function renameLineage(base, head, scope = []) {
+  const args = ['diff', '--name-status', '-M', '-z', ...scope, base];
+  if (head) args.push(head);
+  const parts = (await git(...args)).split('\0');
+  const renames = new Map();
+  let i = 0;
+  while (i < parts.length && parts[i]) {
+    if (parts[i].startsWith('R') && i + 2 < parts.length) {
+      const oldPath = parts[i + 1];
+      const newPath = parts[i + 2];
+      let oldLines = 0;
+      try {
+        oldLines = countNewlines(await git('show', `${base}:${oldPath}`));
+      } catch {
+        oldLines = 0;
+      }
+      renames.set(newPath, { oldPath, oldLines });
+      i += 3;
+    } else {
+      i += 2;
+    }
+  }
+  return renames;
 }
 
 async function runDiffMode(manifest, options) {
@@ -419,7 +450,22 @@ async function runDiffMode(manifest, options) {
     return;
   }
 
-  const result = evaluateProductionFileDiff(manifest, measured.records);
+  let renames;
+  try {
+    renames = await renameLineage(measured.mergeBase, HEAD_SHA);
+  } catch (error) {
+    console.log(
+      `::error::production file size check could not run (${firstLine(error.message)}); failing the check`,
+    );
+    process.exitCode = 1;
+    return;
+  }
+
+  const result = evaluateProductionFileDiff(
+    manifest,
+    measured.records,
+    renames,
+  );
   let bypassed = false;
   if (result.red.length > 0 && PR_NUMBER) {
     try {
@@ -465,39 +511,62 @@ async function runLocalMode(manifest, options) {
     return;
   }
 
-  const result = evaluateProductionFileDiff(manifest, measured.records);
+  let renames;
+  try {
+    renames = await renameLineage(
+      measured.base,
+      undefined,
+      options.mode === 'staged' ? ['--cached'] : [],
+    );
+  } catch (error) {
+    console.error(
+      `production file size check could not run (${firstLine(error.message)}); failing the check`,
+    );
+    process.exitCode = 1;
+    return;
+  }
+
+  const result = evaluateProductionFileDiff(
+    manifest,
+    measured.records,
+    renames,
+  );
   emit(result, {
     base: measured.base,
     bypassed: false,
     json: options.json,
     threshold: manifest.largeFileThreshold,
+    candidate: measured.candidate,
+    baseRef: options.baseRef,
   });
   if (result.red.length > 0) process.exitCode = 1;
 }
 
 function parseArgs(argv) {
   const options = { mode: 'repo', json: false, paths: [] };
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    if (arg === '--json') options.json = true;
-    else if (arg === '--diff') options.mode = 'diff';
-    else if (arg === '--local') {
-      options.mode = 'local';
-      if (argv[i + 1] && !argv[i + 1].startsWith('--')) {
-        options.baseRef = argv[++i];
-      }
-    } else if (arg === '--staged') {
-      options.mode = 'staged';
-      while (argv[i + 1] && !argv[i + 1].startsWith('--')) {
-        options.paths.push(argv[++i]);
-      }
+  let i = 0;
+  while (i < argv.length) {
+    if (argv[i] === '--diff') {
+      options.mode = 'diff';
+      i++;
+      continue;
     }
+    const next = parseScopeArgs(argv, i, options);
+    if (next === i) throw new Error(`unknown argument: ${argv[i]}`);
+    i = next;
   }
   return options;
 }
 
 async function main() {
-  const options = parseArgs(process.argv.slice(2));
+  let options;
+  try {
+    options = parseArgs(process.argv.slice(2));
+  } catch (error) {
+    console.error(firstLine(error.message));
+    process.exitCode = 1;
+    return;
+  }
   const repoRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
   const manifest = loadDefaultManifest(repoRoot);
 
