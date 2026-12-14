@@ -6,10 +6,8 @@
 
 import { useCallback, useEffect, useRef, type MutableRefObject } from 'react';
 import { useStdout } from 'ink';
-import {
-  createDebugLogger,
-  openBrowserSecurely,
-} from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { openBrowserSecurely } from '@qwen-code/qwen-code-core/utils/secure-browser-launcher.js';
 import { useMouseEvents } from '../hooks/useMouseEvents.js';
 import type { MouseEvent } from '../utils/mouse.js';
 import { copyToClipboard } from '../utils/commandUtils.js';
