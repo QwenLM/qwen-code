@@ -55,6 +55,69 @@ afterEach(() => {
 
 describe('persisted-session-list-cache-fs Rust dir-fingerprint dual track', () => {
   it.skipIf(!hasLocalScanner || process.platform === 'win32')(
+    'agrees with the live exported JS relevance predicate over a generated filename matrix',
+    async () => {
+      const dir = makeTempDir('qwen-dirfp-predicate-matrix-');
+      // Newline/CR/backslash and U+2028 are legal in unix filenames and would
+      // break NDJSON framing or a naive JSON string if the emitter mishandled
+      // them; the whole matrix must still round-trip through the helper.
+      const stems = [
+        'plain',
+        'with.dots',
+        '引号"',
+        'sp ace',
+        'UPPER',
+        'new\nline',
+        'back\\slash',
+        'u2028\u2028sep',
+      ];
+      const suffixes = [
+        '.jsonl',
+        '.title.json',
+        '.ledger.jsonl',
+        '.pr.json',
+        '.goal.json',
+        '.artifacts.json',
+        '.worktree.json',
+        '.recency.json',
+        '.prompt-time.json',
+        '.txt',
+        '.jsonl.bak',
+        '',
+      ];
+      const written: string[] = [];
+      for (const stem of stems) {
+        for (const suffix of suffixes) {
+          const name = `${stem}${suffix}`;
+          fs.writeFileSync(path.join(dir, name), '{}');
+          written.push(name);
+        }
+      }
+      // A non-UTF-8 name cannot be created portably; the Rust-side unit test
+      // covers it, and here it would force `unsupported` for the whole matrix.
+      const expected = written.filter(isSessionCatalogRelevantFilename).sort();
+      expect(expected.length).toBeGreaterThan(0);
+
+      vi.stubEnv('QWEN_DIR_FINGERPRINT_MIN_FILES', '0');
+      // Without this the matrix compares the JS predicate to itself whenever
+      // the helper falls back — a stale vendored binary on this architecture
+      // would silently turn the case into a JS-vs-JS tautology.
+      const lstatSpy = vi.spyOn(fsPromises, 'lstat');
+      const state = await captureCatalogDirStateAsync(
+        dir,
+        isSessionCatalogRelevantFilename,
+        50,
+      );
+      expect(state.kind).toBe('fingerprinted');
+      expect(lstatSpy).not.toHaveBeenCalled();
+      if (state.kind !== 'fingerprinted') return;
+      expect([...state.fingerprint.relevantFiles.keys()].sort()).toEqual(
+        expected,
+      );
+    },
+  );
+
+  it.skipIf(!hasLocalScanner || process.platform === 'win32')(
     'produces 100% identical captureCatalogDirStateAsync output for Rust and JS tracks',
     async () => {
       const dir = makeTempDir('qwen-dirfp-parity-');
@@ -478,18 +541,39 @@ describe('persisted-session-list-cache-fs Rust dir-fingerprint dual track', () =
 
   it('stays on JS track below threshold and for custom filename predicates', async () => {
     const dir = makeTempDir('qwen-dirfp-gate-');
-    // 20 sessions -> 68 entries but only 27 relevant: total clears the default
-    // 64 threshold while the relevant count stays below it, so a gate keyed on
-    // all directory entries instead of relevant names goes red here.
+    // The boundary arm below asserts the helper IS invoked, and resolution
+    // happens before the injected execFile is consulted. Without a resolvable
+    // binary this case would fail on any host that ships no vendored helper
+    // (x64-darwin, x64-win32), so pin one instead of relying on the host.
+    const fakeBin = path.join(dir, 'fake-scanner');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\n', { mode: 0o755 });
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', fakeBin);
+    // 20 sessions -> 68 entries but only 27 relevant. The threshold is pinned
+    // between the two counts: the 2048 default sits above both, so leaving it
+    // in place would let a gate keyed on all directory entries instead of
+    // relevant names pass here too.
     populateCatalogDir(dir, 20);
     fs.writeFileSync(path.join(dir, 'custom.keep'), 'hello');
+    vi.stubEnv('QWEN_DIR_FINGERPRINT_MIN_FILES', '32');
 
-    const execSpy = vi.fn();
+    // Must invoke the callback: a bare vi.fn() leaves the exec promise pending
+    // and the boundary capture below would hang instead of falling back.
+    const execSpy = vi.fn(
+      (
+        _file: string,
+        _args: readonly string[],
+        _opts: unknown,
+        cb: (err: Error | null, stdout: string, stderr: string) => void,
+      ) => {
+        cb(new Error('helper unavailable'), '', '');
+        return {};
+      },
+    );
     setSessionScannerExecFileForTesting(
       execSpy as unknown as SessionScannerExecFile,
     );
 
-    // Below threshold (default 64): must not invoke Rust helper.
+    // Below threshold (32 relevant-name gate): must not invoke Rust helper.
     const small = await captureCatalogDirStateAsync(
       dir,
       isSessionCatalogRelevantFilename,
@@ -497,6 +581,21 @@ describe('persisted-session-list-cache-fs Rust dir-fingerprint dual track', () =
     );
     expect(small.kind).toBe('fingerprinted');
     expect(execSpy).not.toHaveBeenCalled();
+
+    // Exactly at the threshold must offload. Without this a `>` comparison
+    // survives every other case: the below-threshold arm stays on JS either
+    // way and the parity arm sits well above the boundary.
+    const relevant =
+      small.kind === 'fingerprinted' ? small.fingerprint.relevantFiles.size : 0;
+    expect(relevant).toBeGreaterThan(0);
+    vi.stubEnv('QWEN_DIR_FINGERPRINT_MIN_FILES', String(relevant));
+    await captureCatalogDirStateAsync(
+      dir,
+      isSessionCatalogRelevantFilename,
+      50,
+    );
+    expect(execSpy).toHaveBeenCalledTimes(1);
+    execSpy.mockClear();
 
     // Above threshold (0), but custom predicate: must stay on JS track.
     vi.stubEnv('QWEN_DIR_FINGERPRINT_MIN_FILES', '0');
@@ -531,6 +630,9 @@ describe('persisted-session-list-cache-fs Rust dir-fingerprint dual track', () =
     fs.writeFileSync(fakeBin, '#!/bin/sh\n', { mode: 0o755 });
     vi.stubEnv('QWEN_SESSION_SCAN_BIN', fakeBin);
 
+    // An execution failure, not `unsupported`: the latter is now negative-cached
+    // per directory state, so it would legitimately skip the second spawn. This
+    // case must keep exercising the fallback on both capture and verify.
     const execStub = vi.fn(
       (
         _file: string,
@@ -538,7 +640,7 @@ describe('persisted-session-list-cache-fs Rust dir-fingerprint dual track', () =
         _opts: unknown,
         cb: (err: Error | null, stdout: string, stderr: string) => void,
       ) => {
-        cb(null, JSON.stringify({ version: 1, kind: 'unsupported' }), '');
+        cb(new Error('helper exited non-zero'), '', 'boom');
       },
     );
     setSessionScannerExecFileForTesting(
