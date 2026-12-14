@@ -1,6 +1,7 @@
 import { getSourceEntries } from './sources/sourceEntries';
 import '../styles/globals.css';
 import '../care-mode/care-mode.css';
+import { applyCareModeAttribute } from '../care-mode/care-mode.js';
 import 'katex/dist/katex.min.css';
 import {
   useLayoutEffect,
@@ -278,11 +279,7 @@ function WebShellTranscriptContent({
       const computedStyle = getComputedStyle(root);
       const nextNames = new Set<string>();
       portalRoot.dataset.webShellShadcn = '';
-      if (careMode) {
-        portalRoot.setAttribute('data-web-shell-care-mode', 'true');
-      } else {
-        portalRoot.removeAttribute('data-web-shell-care-mode');
-      }
+      applyCareModeAttribute([portalRoot], careMode);
       portalRoot.classList.toggle('dark', theme === WebShellThemeId.Dark);
       portalRoot.lang = resolvedLanguage;
       portalRoot.dir = languageDirection(resolvedLanguage);

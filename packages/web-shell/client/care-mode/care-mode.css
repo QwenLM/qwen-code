@@ -170,7 +170,7 @@
     [data-web-shell-root]:where([data-web-shell-shadcn]),
     [data-web-shell-portal-root]:where([data-web-shell-shadcn])
   )[data-web-shell-care-mode='true']
-  :is([class*='Shimmer'], [class*='Pulse']) {
+  [data-pr-attention-pulse] {
   animation: none;
 }
 
@@ -297,7 +297,7 @@
     [data-web-shell-portal-root]:where([data-web-shell-shadcn])
   )[data-web-shell-care-mode='true']
   [data-web-shell-user-row]
-  [class*='chatBubble'] {
+  [data-web-shell-user-bubble] {
   font-size: calc(14px * var(--web-shell-care-font-scale));
   line-height: 1.75;
   border: 1.5px solid var(--border);
@@ -388,7 +388,7 @@
     [data-web-shell-portal-root]:where([data-web-shell-shadcn])
   )[data-web-shell-care-mode='true']
   :is(
-    [data-web-shell-message-row] [class*='messageFooter'],
+    [data-web-shell-message-row] [data-web-shell-message-footer],
     [data-web-shell-message-row]
       > div
       > div:has(> button[type='button'][aria-label])
@@ -406,7 +406,7 @@
     [data-web-shell-portal-root]:where([data-web-shell-shadcn])
   )[data-web-shell-care-mode='true']
   [data-web-shell-message-row]
-  [class*='footerTime'] {
+  [data-web-shell-message-footer-time] {
   opacity: 1;
   font-size: max(14px, calc(11px * var(--web-shell-care-font-scale)));
   color: var(--muted-foreground);
@@ -417,7 +417,7 @@
     [data-web-shell-portal-root]:where([data-web-shell-shadcn])
   )[data-web-shell-care-mode='true']
   :is(
-    [data-web-shell-message-row] [class*='messageFooter'] button,
+    [data-web-shell-message-row] [data-web-shell-message-footer] button,
     [data-web-shell-message-row]
       > div
       > div:has(> button[type='button'][aria-label])
@@ -441,7 +441,7 @@
     [data-web-shell-portal-root]:where([data-web-shell-shadcn])
   )[data-web-shell-care-mode='true']
   :is(
-    [data-web-shell-message-row] [class*='messageFooter'] button svg,
+    [data-web-shell-message-row] [data-web-shell-message-footer] button svg,
     [data-web-shell-message-row]
       > div
       > div:has(> button[type='button'][aria-label])
@@ -468,15 +468,27 @@
   gap: 8px;
 }
 
+/* The turn expand/collapse row is a div[role=button], not a <button>, so it
+   needs its own hit-target rule to reach the same 44px floor. */
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-web-shell-message-row]
+  [role='button'][aria-expanded] {
+  min-height: 44px;
+  padding-block: 8px;
+  box-sizing: border-box;
+}
+
 /* Remove shimmer gradient and transparent text fill on active thinking labels */
 :is(
     [data-web-shell-root]:where([data-web-shell-shadcn]),
     [data-web-shell-portal-root]:where([data-web-shell-shadcn])
   )[data-web-shell-care-mode='true']
-  :is(
-    [data-web-shell-message-row] button[aria-expanded] span,
-    [data-web-shell-message-row] [class*='thinkingSummaryTextActive']
-  ) {
+  [data-web-shell-message-row]
+  button[aria-expanded]
+  span {
   background-image: none;
   background-clip: border-box;
   -webkit-background-clip: border-box;
@@ -494,7 +506,7 @@
     [data-web-shell-message-row]
       button[aria-expanded]
       ~ span[aria-hidden='true'],
-    [data-web-shell-message-row] [class*='thinkingChevron']
+    [data-web-shell-message-row] [data-web-shell-thinking-chevron]
   ) {
   opacity: 1;
   color: var(--foreground);
@@ -506,7 +518,7 @@
   )[data-web-shell-care-mode='true']
   :is(
     [data-web-shell-message-row] button[aria-expanded] ~ button[type='button'],
-    [data-web-shell-message-row] [class*='translateButton']
+    [data-web-shell-message-row] [data-web-shell-thinking-translate]
   ) {
   opacity: 1;
   pointer-events: auto;
@@ -523,7 +535,7 @@
     [data-web-shell-portal-root]:where([data-web-shell-shadcn])
   )[data-web-shell-care-mode='true']
   [data-web-shell-message-row]
-  [class*='expandToggle'] {
+  [data-web-shell-expand-toggle] {
   position: static;
   opacity: 1;
   pointer-events: auto;

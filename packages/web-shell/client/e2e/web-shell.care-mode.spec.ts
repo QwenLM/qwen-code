@@ -138,21 +138,24 @@ function createCareModeScenario(
   });
 }
 
-async function openLightZhSession(
+async function openCareModeSession(
   page: Page,
   scenario: WebShellDaemonScenario,
   testInfo: TestInfo,
+  options: { theme?: 'light' | 'dark'; language?: string } = {},
 ): Promise<void> {
+  const theme = options.theme ?? 'light';
+  const language = options.language ?? 'zh-CN';
   const baseURL = testInfo.project.use.baseURL;
   if (!baseURL) {
     throw new Error('Playwright baseURL is required');
   }
   const daemon = await installMockDaemon(page, scenario, { baseURL });
-  await page.addInitScript(() => {
-    window.localStorage.setItem('qwen-code-web-shell-theme', 'light');
-  });
+  await page.addInitScript((themeId) => {
+    window.localStorage.setItem('qwen-code-web-shell-theme', themeId);
+  }, theme);
   await page.goto(
-    `/session/${encodeURIComponent(scenario.sessionId)}?theme=light&lang=zh-CN`,
+    `/session/${encodeURIComponent(scenario.sessionId)}?theme=${theme}&lang=${language}`,
   );
   await expect(
     page.locator(
@@ -173,6 +176,51 @@ async function openLightZhSession(
   ).toContainText('每日健康提醒清单');
 }
 
+/**
+ * WCAG contrast ratio between an element's text colour and the first opaque
+ * background behind it. Measured in-page so the AAA claim is a real number
+ * rather than a token-name assertion.
+ */
+async function measureTextContrast(
+  page: Page,
+  selector: string,
+): Promise<number> {
+  return page.evaluate((sel) => {
+    const el = document.querySelector<HTMLElement>(sel);
+    if (!el) throw new Error(`contrast target missing: ${sel}`);
+    const parse = (value: string): [number, number, number, number] => {
+      const nums = value.match(/[\d.]+/g)?.map(Number) ?? [];
+      return [nums[0] ?? 0, nums[1] ?? 0, nums[2] ?? 0, nums[3] ?? 1];
+    };
+    const luminance = (rgb: [number, number, number, number]) => {
+      const channel = (c: number) => {
+        const s = c / 255;
+        return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      };
+      return (
+        0.2126 * channel(rgb[0]) +
+        0.7152 * channel(rgb[1]) +
+        0.0722 * channel(rgb[2])
+      );
+    };
+    const fg = parse(getComputedStyle(el).color);
+    let node: HTMLElement | null = el;
+    let bg: [number, number, number, number] = [255, 255, 255, 1];
+    while (node) {
+      const candidate = parse(getComputedStyle(node).backgroundColor);
+      if (candidate[3] > 0.95) {
+        bg = candidate;
+        break;
+      }
+      node = node.parentElement;
+    }
+    const a = luminance(fg);
+    const b = luminance(bg);
+    const [hi, lo] = a > b ? [a, b] : [b, a];
+    return (hi + 0.05) / (lo + 0.05);
+  }, selector);
+}
+
 async function maybeCapture(page: Page, filename: string): Promise<void> {
   if (!CAPTURE_DIR) return;
   mkdirSync(CAPTURE_DIR, { recursive: true });
@@ -186,11 +234,11 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
   test.use({ viewport: { width: 1280, height: 800 } });
   test.setTimeout(120_000);
 
-  test('upgrades typography, contrast, >=44px hitboxes, always-visible actions, Slice 1 scale synergy, persistence, and zero overflow', async ({
+  test('upgrades typography, contrast, >=44px hitboxes, always-visible actions, Slice 1 scale synergy, persistence, and zero overflow @smoke', async ({
     page,
   }, testInfo) => {
     const scenario = createCareModeScenario(false);
-    await openLightZhSession(page, scenario, testInfo);
+    await openCareModeSession(page, scenario, testInfo);
 
     // Keep pointer at top-left so hover-only controls are genuinely non-hovered.
     await page.mouse.move(4, 4);
@@ -468,14 +516,14 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
     await expect(submitButton).toBeVisible();
   });
 
-  test('enlarges approval confirmation/rejection buttons to >= 44px in Care Mode', async ({
+  test('enlarges approval confirmation/rejection buttons to >= 44px in Care Mode @smoke', async ({
     page,
   }, testInfo) => {
     const scenario = createCareModeScenario(true);
     await page.addInitScript(() => {
       window.localStorage.setItem('qwen-code-web-shell-care-mode', 'true');
     });
-    await openLightZhSession(page, scenario, testInfo);
+    await openCareModeSession(page, scenario, testInfo);
 
     const panel = page.locator('[data-web-shell-permission-panel]');
     await expect(panel).toBeVisible();
@@ -496,4 +544,205 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
       expect(height).toBeGreaterThanOrEqual(43.5);
     }
   });
+
+  for (const arm of [
+    { theme: 'light' as const, language: 'zh-CN', dir: 'ltr' },
+    { theme: 'dark' as const, language: 'ar', dir: 'rtl' },
+  ]) {
+    test(`meets AAA text contrast, >=44px targets and RTL-safe switch geometry in ${arm.theme}/${arm.language} @smoke`, async ({
+      page,
+    }, testInfo) => {
+      const scenario = createCareModeScenario(false);
+      await page.addInitScript(() => {
+        window.localStorage.setItem('qwen-code-web-shell-care-mode', 'true');
+      });
+      await openCareModeSession(page, scenario, testInfo, {
+        theme: arm.theme,
+        language: arm.language,
+      });
+      await page.mouse.move(4, 4);
+
+      const root = page.locator('[data-web-shell-root][data-web-shell-shadcn]');
+      await expect(root).toHaveAttribute('data-web-shell-care-mode', 'true');
+      await expect(root).toHaveAttribute('dir', arm.dir);
+      await expect(
+        page.locator('[data-web-shell-portal-root]').first(),
+      ).toHaveAttribute('data-web-shell-care-mode', 'true');
+      const rootClasses =
+        (await root.getAttribute('class'))?.split(/\s+/) ?? [];
+      expect(rootClasses.includes('dark')).toBe(arm.theme === 'dark');
+
+      // WCAG AAA for normal text is 7:1. Measure it, do not assert token names.
+      const bodyContrast = await measureTextContrast(
+        page,
+        '[data-markdown-source="assistant"] p',
+      );
+      const timeContrast = await measureTextContrast(
+        page,
+        '[data-web-shell-message-footer-time]',
+      );
+      console.log(
+        'CARE_MODE_CONTRAST',
+        JSON.stringify({ theme: arm.theme, bodyContrast, timeContrast }),
+      );
+      expect(bodyContrast).toBeGreaterThanOrEqual(7);
+      expect(timeContrast).toBeGreaterThanOrEqual(7);
+
+      const metrics = await page.evaluate(() => {
+        const p = document.querySelector<HTMLElement>(
+          '[data-markdown-source="assistant"] p',
+        )!;
+        const footer = document.querySelector<HTMLElement>(
+          '[data-web-shell-message-footer]',
+        )!;
+        const rect = (sel: string) => {
+          const el = document.querySelector<HTMLElement>(sel);
+          return el ? el.getBoundingClientRect() : null;
+        };
+        const chevron = document.querySelector<HTMLElement>(
+          '[data-web-shell-thinking-chevron]',
+        );
+        const thinkingToggle = document.querySelector<HTMLElement>(
+          '[data-web-shell-message-row] button[aria-expanded]',
+        );
+        const rootEl = document.querySelector<HTMLElement>(
+          '[data-web-shell-root]',
+        )!;
+        const pStyle = getComputedStyle(p);
+        return {
+          fontSize: parseFloat(pStyle.fontSize),
+          lineRatio:
+            parseFloat(pStyle.lineHeight) / parseFloat(pStyle.fontSize),
+          footerOpacity: getComputedStyle(footer).opacity,
+          submit: rect('[data-web-shell-composer-submit]'),
+          copy: rect('[data-web-shell-message-footer] button'),
+          hasChevron: chevron !== null,
+          hasThinkingToggle: thinkingToggle !== null,
+          chevronOpacity: chevron ? getComputedStyle(chevron).opacity : null,
+          thinkingToggleHeight: thinkingToggle
+            ? thinkingToggle.getBoundingClientRect().height
+            : null,
+          docOverflow:
+            document.documentElement.scrollWidth -
+            document.documentElement.clientWidth,
+          rootOverflow: rootEl.scrollWidth - rootEl.clientWidth,
+        };
+      });
+      console.log(
+        'CARE_MODE_THEME_METRICS',
+        JSON.stringify({ theme: arm.theme, ...metrics }),
+      );
+      expect(metrics.fontSize).toBeGreaterThanOrEqual(17.5);
+      expect(metrics.lineRatio).toBeGreaterThanOrEqual(1.7);
+      expect(metrics.footerOpacity).toBe('1');
+      // The thinking summary only renders when the turn carries a thinking
+      // block; assert the chevron/toggle whenever the scenario produced one.
+      if (metrics.hasChevron) {
+        expect(metrics.chevronOpacity).toBe('1');
+      }
+      if (metrics.hasThinkingToggle) {
+        expect(metrics.thinkingToggleHeight!).toBeGreaterThanOrEqual(43.5);
+      }
+      expect(metrics.submit!.height).toBeGreaterThanOrEqual(43.5);
+      expect(metrics.copy!.height).toBeGreaterThanOrEqual(43.5);
+      expect(metrics.copy!.width).toBeGreaterThanOrEqual(43.5);
+      expect(metrics.docOverflow).toBeLessThanOrEqual(1);
+      expect(metrics.rootOverflow).toBeLessThanOrEqual(1);
+
+      await maybeCapture(page, `after-chat-${arm.theme}-${arm.language}.png`);
+
+      // Compact view collapses the turn into a div[role=button] summary row, so
+      // the thinking header (chevron + translate) only mounts after expanding
+      // it. Prove both the row's hit target and the revealed controls.
+      const turnRow = page
+        .locator(
+          '[data-web-shell-message-row] [role="button"][aria-expanded="false"]',
+        )
+        .first();
+      await expect(turnRow).toHaveCount(1, { timeout: 10_000 });
+      const turnRowBox = await turnRow.boundingBox();
+      console.log(
+        'CARE_MODE_TURN_ROW',
+        JSON.stringify({ theme: arm.theme, height: turnRowBox!.height }),
+      );
+      expect(turnRowBox!.height).toBeGreaterThanOrEqual(43.5);
+      await turnRow.click();
+      const chevron = page.locator('[data-web-shell-thinking-chevron]').first();
+      await expect(chevron).toHaveCount(1, { timeout: 10_000 });
+      await page.mouse.move(4, 4);
+      await expect(chevron).toHaveCSS('opacity', '1');
+      const thinkingHeader = page
+        .locator('[data-web-shell-message-row] button[aria-expanded]')
+        .first();
+      await expect(thinkingHeader).toHaveCount(1, { timeout: 10_000 });
+      const headerBox = await thinkingHeader.boundingBox();
+      expect(headerBox!.height).toBeGreaterThanOrEqual(43.5);
+      const overflowAfterExpand = await page.evaluate(() => {
+        const rootEl = document.querySelector<HTMLElement>(
+          '[data-web-shell-root]',
+        )!;
+        return {
+          doc:
+            document.documentElement.scrollWidth -
+            document.documentElement.clientWidth,
+          root: rootEl.scrollWidth - rootEl.clientWidth,
+        };
+      });
+      console.log(
+        'CARE_MODE_EXPANDED',
+        JSON.stringify({
+          theme: arm.theme,
+          headerHeight: headerBox!.height,
+          ...overflowAfterExpand,
+        }),
+      );
+      expect(overflowAfterExpand.doc).toBeLessThanOrEqual(1);
+      expect(overflowAfterExpand.root).toBeLessThanOrEqual(1);
+      await maybeCapture(
+        page,
+        `after-thinking-${arm.theme}-${arm.language}.png`,
+      );
+
+      // The RTL switch arm uses a mirrored translate; prove the thumb stays
+      // inside the track in both directions instead of trusting the CSS.
+      await page
+        .getByRole('button', { name: /设置|الإعدادات/ })
+        .first()
+        .click();
+      const nav = page.getByRole('navigation', { name: /设置|الإعدادات/ });
+      await expect(nav).toBeVisible();
+      await nav.getByRole('button', { name: /界面|الواجهة/ }).click();
+      const careSwitch = page.locator('[data-web-shell-care-mode-switch]');
+      await expect(careSwitch).toHaveAttribute('aria-checked', 'true');
+      const geometry = await page.evaluate(() => {
+        const sw = document.querySelector<HTMLElement>(
+          '[data-web-shell-care-mode-switch]',
+        )!;
+        const thumb = sw.querySelector<HTMLElement>(
+          '[data-slot="switch-thumb"]',
+        )!;
+        const a = sw.getBoundingClientRect();
+        const b = thumb.getBoundingClientRect();
+        return {
+          inside: b.left >= a.left - 0.5 && b.right <= a.right + 0.5,
+          offsetFromStart: b.left - a.left,
+          trackWidth: a.width,
+          thumbWidth: b.width,
+        };
+      });
+      console.log(
+        'CARE_MODE_SWITCH_GEOMETRY',
+        JSON.stringify({ dir: arm.dir, ...geometry }),
+      );
+      expect(geometry.inside).toBe(true);
+      // Checked thumb must sit at the trailing end, mirrored under RTL.
+      expect(geometry.offsetFromStart).toBeGreaterThan(
+        geometry.trackWidth / 2 - geometry.thumbWidth,
+      );
+      await maybeCapture(
+        page,
+        `after-settings-${arm.theme}-${arm.language}.png`,
+      );
+    });
+  }
 });

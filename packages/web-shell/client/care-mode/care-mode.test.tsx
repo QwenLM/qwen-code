@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, useLayoutEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -12,7 +12,7 @@ import {
   writeCareMode,
   type CareModeStorageLike,
 } from './care-mode.js';
-import { useCareMode, useSyncCareModeAttribute } from './useCareMode.js';
+import { useCareMode } from './useCareMode.js';
 
 function createMemoryStorage(
   initial: Record<string, string> = {},
@@ -139,7 +139,7 @@ describe('care-mode persistence and attribute synchronization', () => {
     expect(portalRoot.hasAttribute(CARE_MODE_ATTRIBUTE)).toBe(false);
   });
 
-  it('syncs multiple useCareMode hook consumers and cleans up root/portal attributes on unmount', () => {
+  it('syncs multiple useCareMode consumers and applies/clears root+portal attributes via applyTo', () => {
     const shellRoot = document.createElement('div');
     const portalRoot = document.createElement('div');
     let latestA = false;
@@ -149,10 +149,15 @@ describe('care-mode persistence and attribute synchronization', () => {
     function Probe() {
       const a = useCareMode();
       const b = useCareMode();
+      const { applyTo } = a;
       latestA = a.enabled;
       latestB = b.enabled;
       toggleFromA = a.toggle;
-      useSyncCareModeAttribute(a.enabled, [shellRoot, portalRoot]);
+      // Mirrors the production call site in App.tsx, which applies the
+      // attribute to its portal root from a layout effect.
+      useLayoutEffect(() => {
+        applyTo([shellRoot, portalRoot]);
+      }, [applyTo]);
       return null;
     }
 
@@ -174,34 +179,12 @@ describe('care-mode persistence and attribute synchronization', () => {
     expect(portalRoot.getAttribute(CARE_MODE_ATTRIBUTE)).toBe('true');
 
     act(() => {
-      root!.unmount();
+      toggleFromA();
     });
-    root = null;
+    expect(latestA).toBe(false);
+    expect(latestB).toBe(false);
     expect(shellRoot.hasAttribute(CARE_MODE_ATTRIBUTE)).toBe(false);
     expect(portalRoot.hasAttribute(CARE_MODE_ATTRIBUTE)).toBe(false);
-  });
-
-  it('cleans up stale target elements when useSyncCareModeAttribute swaps targets', () => {
-    const targetA = document.createElement('div');
-    const targetB = document.createElement('div');
-
-    function SwapProbe({ active }: { active: HTMLElement }) {
-      useSyncCareModeAttribute(true, [active]);
-      return null;
-    }
-
-    root = createRoot(host);
-    act(() => {
-      root!.render(<SwapProbe active={targetA} />);
-    });
-    expect(targetA.getAttribute(CARE_MODE_ATTRIBUTE)).toBe('true');
-    expect(targetB.hasAttribute(CARE_MODE_ATTRIBUTE)).toBe(false);
-
-    act(() => {
-      root!.render(<SwapProbe active={targetB} />);
-    });
-    expect(targetA.hasAttribute(CARE_MODE_ATTRIBUTE)).toBe(false);
-    expect(targetB.getAttribute(CARE_MODE_ATTRIBUTE)).toBe('true');
   });
 
   it('honors boolean host override in useCareMode without overwriting storage', () => {

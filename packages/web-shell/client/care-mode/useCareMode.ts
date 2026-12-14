@@ -1,10 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   applyCareModeAttribute,
   readCareMode,
@@ -63,35 +57,4 @@ export function useCareMode(options?: UseCareModeOptions): UseCareModeResult {
   );
 
   return { enabled, setEnabled, toggle, applyTo };
-}
-
-export function useSyncCareModeAttribute(
-  enabled: boolean,
-  targets: readonly (HTMLElement | null | undefined)[],
-): void {
-  const activeTargetsRef = useRef<Set<HTMLElement>>(new Set());
-
-  useLayoutEffect(() => {
-    const nextTargets = new Set<HTMLElement>();
-    for (const target of targets) {
-      if (target) {
-        nextTargets.add(target);
-      }
-    }
-    for (const previous of activeTargetsRef.current) {
-      if (!nextTargets.has(previous)) {
-        applyCareModeAttribute([previous], false);
-      }
-    }
-    applyCareModeAttribute(nextTargets, enabled);
-    activeTargetsRef.current = nextTargets;
-  }, [enabled, targets]);
-
-  useLayoutEffect(
-    () => () => {
-      applyCareModeAttribute(activeTargetsRef.current, false);
-      activeTargetsRef.current.clear();
-    },
-    [],
-  );
 }

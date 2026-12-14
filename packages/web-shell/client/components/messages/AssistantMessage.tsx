@@ -278,6 +278,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         <TooltipProvider delayDuration={300} disableHoverableContent>
           <div
             className={`${styles.messageFooter}${footerAlwaysVisible ? ` ${styles.messageFooterVisible}` : ''}`}
+            data-web-shell-message-footer=""
             data-inline-hook-footer={inlineHookFooter ? '' : undefined}
           >
             {showFooterActions && (
@@ -373,7 +374,11 @@ export const AssistantMessage = memo(function AssistantMessage({
               <TurnSources sources={turnSources} onOpen={onSourceOpen} />
             ) : null}
             {showFooterActions && timestamp !== undefined && (
-              <span className={styles.footerTime} aria-hidden="true">
+              <span
+                className={styles.footerTime}
+                data-web-shell-message-footer-time=""
+                aria-hidden="true"
+              >
                 {formatTimestamp(timestamp)}
               </span>
             )}
@@ -580,6 +585,7 @@ const ThinkingSummaryHeader = memo(function ThinkingSummaryHeader({
             ? styles.thinkingChevronDown
             : styles.thinkingChevronRight
         }
+        data-web-shell-thinking-chevron=""
         aria-hidden="true"
       />
     </div>
@@ -853,6 +859,7 @@ export function ThinkingTranslateButton({
           ref={setTriggerRef}
           type="button"
           className={className}
+          data-web-shell-thinking-translate=""
           title={t(
             mode === 'explain-shell'
               ? 'approval.explain'

@@ -11,7 +11,6 @@ export {
 } from './care-mode.js';
 export {
   useCareMode,
-  useSyncCareModeAttribute,
   type UseCareModeOptions,
   type UseCareModeResult,
 } from './useCareMode.js';
