@@ -361,7 +361,7 @@ test(
 );
 
 test('check report over 1MiB is rejected', async (t) => {
-  const { events, onPhase, journal, kill } = fixture(t, {
+  const { events, onPhase, journal, children, kill } = fixture(t, {
     report: report + 'x'.repeat(1024 * 1024 + 1 - report.length),
   });
   await assert.rejects(upgrade(version, onPhase), {
@@ -375,6 +375,8 @@ test('check report over 1MiB is rejected', async (t) => {
     kill.mock.calls.map((call) => call.arguments),
     [[-12345, 'SIGKILL']],
   );
+  assert.ok(children.at(-1).stdout.destroyed);
+  assert.ok(children.at(-1).stderr.destroyed);
   assert.deepEqual(
     journal.mock.calls.map((call) => call.arguments),
     [['Managed upgrade CLI check: check report too large']],
@@ -405,6 +407,7 @@ test(
       [command, 'check'],
     ]);
     assert.ok(children.at(-1).stdout.destroyed);
+    assert.ok(children.at(-1).stderr.destroyed);
     // fail() disarms the timeout; the group kill must reap a child that
     // stops writing but keeps computing.
     assert.deepEqual(

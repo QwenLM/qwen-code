@@ -118,10 +118,13 @@ function run(file, args) {
         if (error.code !== 'ESRCH') console.error('Upgrade group kill failed');
       }
     }
-    const timer = setTimeout(() => {
-      killGroup();
+    function teardown() {
       child.stdout?.destroy();
       child.stderr.destroy();
+    }
+    const timer = setTimeout(() => {
+      killGroup();
+      teardown();
       fail('timed out');
     }, commandTimeoutMs);
     function fail(detail) {
@@ -147,7 +150,7 @@ function run(file, args) {
       // writing but keeps computing would otherwise linger detached.
       if (stdout.length > 1024 * 1024) {
         killGroup();
-        child.stdout.destroy();
+        teardown();
         fail('check report too large');
       }
     });
