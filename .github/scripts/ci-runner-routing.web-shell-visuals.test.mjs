@@ -59,8 +59,11 @@ describe('web-shell-visuals.yml install and baseline-cache contract', () => {
 
   it('builds only the workspace dependencies the visuals runtime imports', () => {
     // Head and base pnpm installs skip the 40-package root prepare build and
-    // compile only the five workspace dependencies needed by Vite dev and the
-    // visual specs.
+    // compile only the workspace dependencies that Vite dev and the visual
+    // specs import. `@qwen-code/sdk` belongs to that set even though Vite
+    // aliases it to source: the specs' own Node process resolves
+    // `@qwen-code/sdk/daemon` through the package exports, so without its dist
+    // Playwright loads zero specs and both capture arms render nothing.
     const headInstall = steps.find(
       (step) => step.name === 'Install dependencies',
     );
@@ -69,18 +72,33 @@ describe('web-shell-visuals.yml install and baseline-cache contract', () => {
       (step) =>
         step.name === 'Build workspace dependencies for web-shell visuals',
     );
-    for (const pkg of [
-      '@qwen-code/qwen-code-core',
+    const baseInstall = steps.find((step) => step.id === 'base_install');
+    // Tokenised, not `includes`: `--filter @qwen-code/sdk` is a substring of
+    // `--filter @qwen-code/sdk-protocol`, so a plain match would stay green
+    // with the SDK missing.
+    const filters = (text) =>
+      [...String(text).matchAll(/--filter\s+(@[\w./-]+)/g)]
+        .map((match) => match[1])
+        .sort();
+    const expected = [
       '@qwen-code/acp-bridge',
-      '@qwen-code/sdk-protocol',
       '@qwen-code/channel-base',
       '@qwen-code/channel-github',
-    ]) {
-      assert.ok(
-        String(headBuild?.run || '').includes(`--filter ${pkg}`),
-        `head visual dep build must include ${pkg}`,
-      );
-    }
+      '@qwen-code/qwen-code-core',
+      '@qwen-code/sdk',
+      '@qwen-code/sdk-protocol',
+    ];
+    // Both arms render the same before-specs, so both need the same packages.
+    assert.deepEqual(
+      filters(headBuild?.run),
+      expected,
+      'head visual dep build must filter exactly these packages',
+    );
+    assert.deepEqual(
+      filters(baseInstall?.run),
+      expected,
+      'base visual dep build must filter exactly these packages',
+    );
   });
 
   it('reuses an exact baseline cache hit and saves only a clean capture', () => {

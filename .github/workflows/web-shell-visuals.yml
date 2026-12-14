@@ -156,7 +156,10 @@ jobs:
       # Vite dev aliases `@qwen-code/sdk` and `@qwen-code/web-shell/*` directly
       # to source, so skipping root `prepare` avoids rebuilding all 40 packages
       # and the CLI bundle. Only the workspace packages imported at runtime by
-      # the client or visual specs are built below.
+      # the client or visual specs are built below. That alias covers the client
+      # bundle only: the specs' own Node process resolves
+      # `@qwen-code/sdk/daemon` through the package exports, so the SDK is built
+      # even though no browser ever requests its dist.
       - name: 'Install dependencies'
         env:
           QWEN_SKIP_PREPARE: '1'
@@ -166,7 +169,8 @@ jobs:
         run: >-
           corepack pnpm --filter @qwen-code/qwen-code-core --filter
           @qwen-code/acp-bridge --filter @qwen-code/sdk-protocol --filter
-          @qwen-code/channel-base --filter @qwen-code/channel-github run build
+          @qwen-code/sdk --filter @qwen-code/channel-base --filter
+          @qwen-code/channel-github run build
 
       # The pool image bakes Chromium and its system libraries, and it keeps
       # that tree root-owned so a job cannot rewrite a browser. A job's own
@@ -336,7 +340,7 @@ jobs:
         run: |-
           if [ -f pnpm-lock.yaml ]; then
             QWEN_SKIP_PREPARE=1 corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only
-            corepack pnpm --filter @qwen-code/qwen-code-core --filter @qwen-code/acp-bridge --filter @qwen-code/sdk-protocol --filter @qwen-code/channel-base --filter @qwen-code/channel-github run build
+            corepack pnpm --filter @qwen-code/qwen-code-core --filter @qwen-code/acp-bridge --filter @qwen-code/sdk-protocol --filter @qwen-code/sdk --filter @qwen-code/channel-base --filter @qwen-code/channel-github run build
           else
             npm ci --prefer-offline --no-audit --progress=false
           fi
