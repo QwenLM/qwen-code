@@ -98,6 +98,28 @@ describe('derivePrAttention verification and excerpt semantics', () => {
     expect(shortShaFailed.verificationMatchesHead).toBe(true);
     expect(shortShaFailed.hasFailingVerification).toBe(true);
 
+    // Mirrored direction: the ACTIVITY head is the 7-char prefix and the
+    // verification head is full-length, so this pins
+    // verificationHead.startsWith(activityHead) rather than the reverse
+    // disjunct the case above exercises.
+    const shortActivityHeadFailed = derivePrAttention(
+      's1',
+      makePr({
+        observedAt: '2026-12-13T01:00:00Z',
+        commentsObservedAt: '2026-12-13T01:00:00Z',
+        headSha: HEAD_A.slice(0, 7),
+        checks: 'passing',
+        verification: {
+          status: 'failed',
+          reason: 'blocked',
+          headSha: HEAD_A,
+          updatedAt: '2026-12-13T01:00:00Z',
+        },
+      }),
+    );
+    expect(shortActivityHeadFailed.verificationMatchesHead).toBe(true);
+    expect(shortActivityHeadFailed.hasFailingVerification).toBe(true);
+
     const unattributedFailed = derivePrAttention(
       's1',
       makePr({

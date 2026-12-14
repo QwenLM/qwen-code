@@ -73,7 +73,7 @@ export interface SessionPrVerification {
 
 - **`extractCommentExcerpt(rawBody)`**：
   - 先以线性扫描跳过前导 HTML 注释（`<!-- ... -->`）、仅分隔线行与前导折叠 `<details>` 块，再截取有界前缀（`4,096` UTF-16 码元）交由 `marked` 的 CommonMark `Lexer` 解析，确保行内代码中提及 `<details>` 或 `<!--` 时原样保留，且恶意 65 KB 括号/反引号输入在毫秒级完成。
-  - 在三个层面隔离折叠 `<details>` 正文——前导源码预扫描、块级 HTML token 与行内 HTML token——深度统计统一跑在长度保持的掩码（`maskNonContent`）上：空白化 HTML 注释、raw-text 元素体（`script`/`style`/`textarea`/`title` 等）、代码段与围栏代码、以及带引号的属性值。未闭合的围栏或 raw-text 元素与 CommonMark/HTML 解析器一致地吞掉剩余正文，因此其中的字面 `</details>` 绝不可能重新打开折叠正文；仅折叠（非 `open`）的 `<details>` 视为隐藏。summary 回退扫描同样限制在 `4,096` 码元窗口内并原样保留代码段文本。若块外无正文，**仅**回退提取显式 `<summary>` 文本（无 `<summary>` 时返回 `undefined`，绝不泄漏作者折叠的隐藏内容）。
+  - 在三个层面隔离折叠 `<details>` 正文——前导源码预扫描、块级 HTML token 与行内 HTML token——深度统计统一跑在长度保持的掩码（`maskNonContent`）上：空白化 HTML 注释、raw-text 元素体（`script`/`style`/`textarea`/`title` 等）、反引号代码段与围栏代码、以及带引号的属性值。波浪号只用于围栏或删除线，绝不构成代码段，因此被 `~~…~~` 包裹的 `</details>` 仍是真实闭合标签；未闭合的围栏或 raw-text 元素与 CommonMark/HTML 解析器一致地吞掉剩余正文，其中的字面 `</details>` 绝不可能重新打开折叠正文。布尔 `open` 属性按属性**名**精确匹配（`data-open`、任何 `*-open` 或带引号的值都保持折叠），因此只有真正折叠的 `<details>` 才隐藏内容。折叠区域被移除，但与其同属一个 HTML block token 的可见文本会被保留；区域内部原文跨 token 累积，使被空行与闭合标签隔开的 `<summary>` 仍能被收集。summary 回退扫描同样限制在 `4,096` 码元窗口内、原样保留代码段文本，并按**直接子级**门控——已折叠块内嵌套的 `<summary>` 绝不返回。若块外无正文，**仅**回退提取显式的直接子级 `<summary>` 文本（无 `<summary>` 时返回 `undefined`，绝不泄漏作者折叠的隐藏内容）。
   - 剔除 raw-text 元素内容（`script`/`style`/`textarea`/`title` 等）：先移除闭合块，再把剩余未闭合的开标签丢弃至该 HTML 块末尾，确保 `<div><script>var x=1` 这类内嵌标记不会进入摘录；行内 raw-text 元素按 token 跳过，其正文不会以文本形式泄漏。
   - 剥离 Markdown 链接、图片、标题、引用块（含引用块内的围栏代码）、列表与强调格式噪声；在 `sanitizeBoundedText(line, 160)` **之前**执行单趟命名与数字 HTML 实体解码，确保 `&#7;`、`&#x202e;` 等数字实体被清洗剔除而不会绕过 sidecar 校验。
 - **`parseSandboxedVerificationFromComments(comments)`**：

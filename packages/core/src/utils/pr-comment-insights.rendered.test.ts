@@ -203,4 +203,79 @@ describe('extractCommentExcerpt rendered semantics', () => {
     expect(excerpt).toBe('Visible request');
     expectWithinLatencyBudget(elapsedMs, 500, { poolMultiplier: 20 });
   });
+
+  it('keeps a visible line after a strikethrough-wrapped closer', () => {
+    // `~~</details>~~` is strikethrough, not a code span: inside the HTML block
+    // the closer is literal and really closes the details, so the line after it
+    // is visible. Tildes must never be masked as code-span delimiters.
+    expect(
+      extractCommentExcerpt('<details>\n~~</details>~~\n\nVisible request'),
+    ).toBe('Visible request');
+    expect(
+      extractCommentExcerpt(
+        '<details>\n<summary>Logs</summary>\n~~</details>~~\n\nVisible request',
+      ),
+    ).toBe('Visible request');
+  });
+
+  it('treats data-open as collapsed, not the boolean open attribute', () => {
+    expect(
+      extractCommentExcerpt(
+        '<details data-open>\nSecret collapsed line\n</details>',
+      ),
+    ).toBeUndefined();
+    expect(
+      extractCommentExcerpt(
+        '<details data-open>\n<summary>Logs</summary>\nSecret\n</details>',
+      ),
+    ).toBe('Logs');
+    expect(
+      extractCommentExcerpt('<details open>\nVisible expanded\n</details>'),
+    ).toBe('Visible expanded');
+    // `open` must be an attribute NAME, not a substring or a quoted value, and
+    // the boolean attribute expands regardless of its value.
+    expect(
+      extractCommentExcerpt('<details title="open">\nSecret\n</details>'),
+    ).toBeUndefined();
+    expect(
+      extractCommentExcerpt('<details x-open>\nSecret\n</details>'),
+    ).toBeUndefined();
+    expect(
+      extractCommentExcerpt(
+        '<details open=false>\nVisible expanded\n</details>',
+      ),
+    ).toBe('Visible expanded');
+  });
+
+  it('keeps visible text sharing an HTML block token with a non-leading collapsed details', () => {
+    expect(
+      extractCommentExcerpt(
+        '<div>Visible request</div>\n<details>\n<summary>Logs</summary>\nhidden\n</details>',
+      ),
+    ).toBe('Visible request');
+  });
+
+  it('does not return a summary nested inside an already-collapsed block', () => {
+    expect(
+      extractCommentExcerpt(
+        '<details>\n<details>\n<summary>Inner</summary>\ninner hidden\n</details>\nouter hidden\n</details>',
+      ),
+    ).toBeUndefined();
+    expect(
+      extractCommentExcerpt(
+        '<details>\n<summary>Outer</summary>\n<details>\n<summary>Inner</summary>\nx\n</details>\n</details>',
+      ),
+    ).toBe('Outer');
+  });
+
+  it('collects a summary split from its closer across HTML block tokens', () => {
+    // Blank lines inside the details split it into multiple HTML block tokens;
+    // the non-leading collapsed region's summary must still be collected when
+    // the closer arrives in a later token.
+    expect(
+      extractCommentExcerpt(
+        '<div></div>\n<details>\n<summary>Logs</summary>\n\nhidden\n\n</details>',
+      ),
+    ).toBe('Logs');
+  });
 });

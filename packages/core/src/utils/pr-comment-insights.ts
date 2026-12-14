@@ -93,7 +93,6 @@ const VERIFICATION_REASON_SET: ReadonlySet<string> = new Set(
 const DIVIDER_LINE_RE = /^[-=*_~|:\s]+$/;
 const FENCE_LINE_RE = /^(?:`{3,}|~{3,})/;
 const DETAILS_TAG_RE = /<(\/?)details\b[^>]*>/gi;
-const SUMMARY_BLOCK_RE = /<summary\b[^>]*>([\s\S]*?)<\/summary>/gi;
 const BR_TAG_RE = /<br\s*\/?>/gi;
 const KNOWN_HTML_TAG_RE =
   /<\/?(?:details|summary|p|div|span|a|b|strong|i|em|code|pre|sub|sup|img|hr|table|thead|tbody|tr|th|td|ul|ol|li|h[1-6]|blockquote)\b[^>]*>/gi;
@@ -227,12 +226,50 @@ function stripHtmlCommentsLinear(raw: string): string {
   return out;
 }
 
-function collectSummaries(html: string, summaryFallbacks: string[]): void {
-  SUMMARY_BLOCK_RE.lastIndex = 0;
+/**
+ * Collects only the summaries that are DIRECT children of a collapsed region
+ * (nesting depth 0 inside the region). A `<summary>` nested in an inner
+ * `<details>` is hidden by the outer collapse and must never become the
+ * fallback. Depth events come from a code-span-blanked mask so tag-like text
+ * inside a code span is not counted; summary text comes from a code-span-kept
+ * mask so it survives verbatim. Both masks are length-preserving, so positions
+ * align.
+ */
+function collectTopLevelSummaries(
+  regionInner: string,
+  summaryFallbacks: string[],
+): void {
+  const depthMask = maskNonContent(regionInner);
+  const textMask = maskNonContent(regionInner, true);
+  const events: Array<{
+    pos: number;
+    kind: 'open' | 'close' | 'summary';
+    text?: string;
+  }> = [];
+  // Local regex instances: this runs inside removeCollapsedDetails' own
+  // DETAILS_TAG_RE loop, so touching the shared global lastIndex would corrupt
+  // the outer scan and loop forever.
+  const detailsRe = /<(\/?)details\b[^>]*>/gi;
+  const summaryRe = /<summary\b[^>]*>([\s\S]*?)<\/summary>/gi;
   let match: RegExpExecArray | null;
-  while ((match = SUMMARY_BLOCK_RE.exec(html)) !== null) {
+  while ((match = detailsRe.exec(depthMask)) !== null) {
+    events.push({
+      pos: match.index,
+      kind: match[1] === '/' ? 'close' : 'open',
+    });
+  }
+  while ((match = summaryRe.exec(textMask)) !== null) {
     if (match[1] !== undefined) {
-      summaryFallbacks.push(match[1]);
+      events.push({ pos: match.index, kind: 'summary', text: match[1] });
+    }
+  }
+  events.sort((a, b) => a.pos - b.pos);
+  let depth = 0;
+  for (const event of events) {
+    if (event.kind === 'open') depth += 1;
+    else if (event.kind === 'close') depth = Math.max(0, depth - 1);
+    else if (depth === 0 && event.text !== undefined) {
+      summaryFallbacks.push(event.text);
     }
   }
 }
@@ -250,7 +287,11 @@ const RAW_TEXT_UNTERMINATED_RE = new RegExp(
   '<(?:' + RAW_TEXT_TAGS + ')\\b[\\s\\S]*$',
   'i',
 );
-const DETAILS_OPEN_ATTR_RE = /\bopen\b/i;
+// The boolean `open` attribute is an attribute NAME, not a substring: a
+// `data-open` (or any `*-open`) attribute leaves the block collapsed, so match
+// `open` only where an attribute name starts (after whitespace) and ends at a
+// name boundary. Quoted values are already blanked by maskNonContent.
+const DETAILS_OPEN_ATTR_RE = /\sopen(?=[\s=/>]|$)/i;
 
 function blankSpan(span: string): string {
   return ' '.repeat(span.length);
@@ -357,6 +398,13 @@ function maskNonContent(raw: string, keepCodeSpans = false): string {
         i = end;
         continue;
       }
+      if (char === '~') {
+        // Tildes delimit fences (above) or strikethrough, never code spans, so
+        // a `</details>` between two `~~` runs stays a real closer.
+        out += span;
+        i += run;
+        continue;
+      }
       const close = raw.indexOf(span, i + run);
       if (close !== -1) {
         out += blankSpan(raw.slice(i, close + run));
@@ -383,36 +431,6 @@ function maskNonContent(raw: string, keepCodeSpans = false): string {
   return out;
 }
 
-/**
- * Net collapsed-details depth change over a masked fragment. Expanded
- * (`<details open>`) opens and their closers are balanced on a stack so a
- * nested expanded closer can never zero out an enclosing collapsed region.
- */
-function scanDetailsTags(masked: string): {
-  delta: number;
-  sawCollapsedOpen: boolean;
-} {
-  const stack: boolean[] = [];
-  let delta = 0;
-  let sawCollapsedOpen = false;
-  DETAILS_TAG_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = DETAILS_TAG_RE.exec(masked)) !== null) {
-    if (match[1] === '/') {
-      const wasExpanded = stack.pop() ?? false;
-      if (!wasExpanded) delta -= 1;
-    } else {
-      const expanded = DETAILS_OPEN_ATTR_RE.test(match[0]);
-      stack.push(expanded);
-      if (!expanded) {
-        sawCollapsedOpen = true;
-        delta += 1;
-      }
-    }
-  }
-  return { delta, sawCollapsedOpen };
-}
-
 function findDetailsBlockEnd(masked: string, start: number): number {
   // Every open (expanded or collapsed) must be balanced by its closer so a
   // nested closer cannot end the enclosing block early.
@@ -437,6 +455,67 @@ function findDetailsBlockEnd(masked: string, start: number): number {
     i += 1;
   }
   return masked.length;
+}
+
+/**
+ * Returns the raw HTML of a fragment with every collapsed `<details>` region
+ * (and all details tags) removed, so visible text sharing one HTML block token
+ * with a collapsed block is kept instead of discarded. Expanded regions stay
+ * visible. The open collapsed region's inner raw accumulates in
+ * `state.regionInner` across tokens, so a summary split from its closer by a
+ * blank line is still collected (depth-gated to direct children) when the
+ * region closes. Linear: one masked pass plus disjoint region slices.
+ */
+function removeCollapsedDetails(
+  raw: string,
+  state: DetailsScanState,
+  summaryFallbacks: string[],
+): string {
+  const masked = maskNonContent(raw);
+  const stack: boolean[] = [];
+  let collapsedDepth = state.detailsDepth;
+  for (let k = 0; k < collapsedDepth; k += 1) stack.push(false);
+  let regionActive = collapsedDepth > 0;
+  let visible = '';
+  let last = 0;
+  DETAILS_TAG_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = DETAILS_TAG_RE.exec(masked)) !== null) {
+    const tagStart = match.index;
+    const tagEnd = tagStart + match[0].length;
+    const tagRaw = raw.slice(tagStart, tagEnd);
+    const seg = raw.slice(last, tagStart);
+    if (collapsedDepth === 0) visible += seg;
+    if (regionActive) state.regionInner.push(seg);
+    const depthBefore = collapsedDepth;
+    if (match[1] === '/') {
+      const wasExpanded = stack.pop() ?? false;
+      if (!wasExpanded) collapsedDepth = Math.max(0, collapsedDepth - 1);
+      if (depthBefore === 1 && collapsedDepth === 0) {
+        collectTopLevelSummaries(state.regionInner.join(''), summaryFallbacks);
+        state.regionInner.length = 0;
+        regionActive = false;
+      } else if (regionActive) {
+        state.regionInner.push(tagRaw);
+      }
+    } else {
+      const expanded = DETAILS_OPEN_ATTR_RE.test(match[0]);
+      stack.push(expanded);
+      if (!expanded) {
+        collapsedDepth += 1;
+        if (depthBefore === 0) regionActive = true;
+        else if (regionActive) state.regionInner.push(tagRaw);
+      } else if (regionActive) {
+        state.regionInner.push(tagRaw);
+      }
+    }
+    last = tagEnd;
+  }
+  const tail = raw.slice(last);
+  if (collapsedDepth === 0) visible += tail;
+  if (regionActive) state.regionInner.push(tail);
+  state.detailsDepth = collapsedDepth;
+  return visible;
 }
 
 /**
@@ -475,13 +554,13 @@ function skipLeadingCommentsAndDetails(
     const open = /^<details\b[^>]*>/i.exec(masked.slice(cursor, cursor + 256));
     if (open && !DETAILS_OPEN_ATTR_RE.test(open[0])) {
       const blockEnd = findDetailsBlockEnd(masked, cursor);
-      collectSummaries(
-        maskNonContent(
-          rawBody.slice(
-            cursor,
-            Math.min(blockEnd, cursor + MAX_EXCERPT_SCAN_CHARS),
-          ),
-          true,
+      const openerEnd = cursor + open[0].length;
+      const closerRel = masked.slice(cursor, blockEnd).lastIndexOf('</details');
+      const innerEnd = closerRel === -1 ? blockEnd : cursor + closerRel;
+      collectTopLevelSummaries(
+        rawBody.slice(
+          openerEnd,
+          Math.min(innerEnd, openerEnd + MAX_EXCERPT_SCAN_CHARS),
         ),
         summaryFallbacks,
       );
@@ -521,8 +600,8 @@ function finalizeCandidateLine(raw: string): string | undefined {
 
 interface DetailsScanState {
   detailsDepth: number;
-  /** Raw source of the collapsed region currently open, for summary fallback. */
-  detailsRaw: string[];
+  /** Inner raw of the open top-level collapsed region, accumulated across tokens. */
+  regionInner: string[];
 }
 
 interface InlineDetailsContext {
@@ -555,28 +634,19 @@ function extractInlineTokensText(
     }
     if (details) {
       const { state, summaryFallbacks } = details;
-      const insideBefore = state.detailsDepth > 0;
-      if (insideBefore) {
-        state.detailsRaw.push((token as { raw?: string }).raw ?? '');
-      }
       if (token.type === 'html') {
-        const htmlRaw = (token as Tokens.HTML).raw;
-        const depthSource = maskNonContent(htmlRaw);
-        const scan = scanDetailsTags(depthSource);
-        const sawCollapsedOpen = scan.sawCollapsedOpen;
-        state.detailsDepth = Math.max(0, state.detailsDepth + scan.delta);
-        if (insideBefore || sawCollapsedOpen) {
-          if (!insideBefore) state.detailsRaw.push(htmlRaw);
-          if (state.detailsDepth === 0) {
-            collectSummaries(
-              maskNonContent(state.detailsRaw.join(''), true),
-              summaryFallbacks,
-            );
-            state.detailsRaw.length = 0;
-          }
-          continue;
+        const visibleRaw = removeCollapsedDetails(
+          (token as Tokens.HTML).raw,
+          state,
+          summaryFallbacks,
+        );
+        if (BR_TAG_RE.test(visibleRaw)) {
+          out += '\n';
         }
-      } else if (insideBefore) {
+        BR_TAG_RE.lastIndex = 0;
+        continue;
+      }
+      if (state.detailsDepth > 0) {
         continue;
       }
     }
@@ -644,19 +714,12 @@ function extractFirstLineFromBlockTokens(
   for (const token of tokens) {
     if (token.type === 'html') {
       const raw = (token as Tokens.HTML).raw;
-      const hadDetails = state.detailsDepth > 0;
-      // Comments, raw-text bodies, code spans and attribute values are masked
-      // so a literal `</details>` inside one can never reopen a collapsed body.
-      const depthSource = maskNonContent(raw);
-      const scan = scanDetailsTags(depthSource);
-      const sawCollapsedOpen = scan.sawCollapsedOpen;
-      state.detailsDepth = Math.max(0, state.detailsDepth + scan.delta);
-      if (hadDetails || sawCollapsedOpen || state.detailsDepth > 0) {
-        collectSummaries(maskNonContent(raw, true), summaryFallbacks);
-        continue;
-      }
+      // Remove collapsed regions (collecting their direct-child summaries) and
+      // keep visible text sharing this HTML block token with a collapsed block.
+      const visibleRaw = removeCollapsedDetails(raw, state, summaryFallbacks);
+      if (visibleRaw.trim().length === 0) continue;
       const cleanedHtml = decodeHtmlEntities(
-        stripHtmlCommentsLinear(raw)
+        stripHtmlCommentsLinear(visibleRaw)
           .replace(RAW_TEXT_BLOCK_RE, '')
           .replace(RAW_TEXT_UNTERMINATED_RE, '')
           .replace(BR_TAG_RE, '\n')
@@ -768,7 +831,7 @@ export function extractCommentExcerpt(rawBody: string): string | undefined {
     const tokens = Lexer.lex(bounded);
     const primary = extractFirstLineFromBlockTokens(tokens, summaryFallbacks, {
       detailsDepth: 0,
-      detailsRaw: [],
+      regionInner: [],
     });
     if (primary !== undefined) {
       return primary;

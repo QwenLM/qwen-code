@@ -588,4 +588,75 @@ describe('session-pr-refresh verification and excerpt projection', () => {
     expect(newer?.approvedByTotal).toBe(1);
     expect(newer?.commentsObservedAt).toBe('2026-12-13T02:20:00.000Z');
   });
+
+  it('drops stale comment fields the fresher sidecar never learned (older-stamp delete direction)', async () => {
+    const { runtime, watchDir, prPath } = await seedSession('verif-delete');
+    // Bare sidecar at a fresher comment stamp: it never learned approvedBy,
+    // latestComment, verification or the thread counts.
+    await updateSessionPrStates(
+      prPath,
+      new Map([
+        [
+          PR_NUMBER,
+          {
+            url: PR_URL,
+            state: 'open',
+            activity: {
+              observedAt: '2026-12-13T02:10:00.000Z',
+              commentsObservedAt: '2026-12-13T02:10:00.000Z',
+              headSha: HEAD_A,
+              checks: 'passing',
+            },
+          },
+        ],
+      ]),
+    );
+    githubMocks.fetchGitHubPullRequestIssues.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: new Map(),
+    });
+    // An older watch snapshot still carries those fields; they must be dropped
+    // (the six `else { delete activity.<field> }` arms), not republished under
+    // the sidecar's fresher stamp and restored forward on every later sweep.
+    await writePrWatchState(watchDir, WATCH_IDENTITY, {
+      pr: WATCH_IDENTITY,
+      state: 'open',
+      observedAt: '2026-12-13T02:15:00.000Z',
+      detailObservedAt: '2026-12-13T02:15:00.000Z',
+      commentsObservedAt: '2026-12-13T01:05:00.000Z',
+      headSha: HEAD_A,
+      checks: 'passing',
+      approvedBy: ['stale-user'],
+      approvedByTotal: 1,
+      verification: VERIFICATION,
+      latestComment: {
+        id: 'IC_stale',
+        createdAt: '2026-12-13T01:04:00.000Z',
+        author: 'bob',
+        excerpt: 'Stale watch excerpt',
+      },
+      unresolvedReviewThreads: 1,
+      unresolvedReviewThreadsTruncated: true,
+    });
+    await refreshWorkspaceSessionPrStates(
+      runtime,
+      async () => ({ kind: 'ok', pullRequests: [] }),
+      {
+        prWatch: {
+          watchDir,
+          locks: new PathMutexRegistry(),
+          allowedHosts: new Set(['github.com']),
+        },
+        now: () => Date.parse('2026-12-13T02:16:00.000Z'),
+      },
+    );
+    const dropped = (await readSessionPrs(prPath))?.[0]?.activity;
+    expect(dropped?.commentsObservedAt).toBe('2026-12-13T02:10:00.000Z');
+    expect(dropped?.approvedBy).toBeUndefined();
+    expect(dropped?.approvedByTotal).toBeUndefined();
+    expect(dropped?.verification).toBeUndefined();
+    expect(dropped?.latestComment).toBeUndefined();
+    expect(dropped?.unresolvedReviewThreads).toBeUndefined();
+    expect(dropped?.unresolvedReviewThreadsTruncated).toBeUndefined();
+  });
 });

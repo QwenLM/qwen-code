@@ -65,7 +65,7 @@ describe('onUntrustedPublisher reaches the production gh call sites', () => {
         const query = argv.find((a) => a.startsWith('query=')) ?? '';
         const callback = cb as GhExecCallback;
         const payload = query.includes('fragment PrCommentActivityFields')
-          ? graphqlOk({ pr1: activityNode() })
+          ? graphqlOk({ pr0: activityNode(), pr1: activityNode() })
           : graphqlOk({ pullRequest: activityNode() });
         callback(null, payload, '');
         return undefined as never;
@@ -91,15 +91,19 @@ describe('onUntrustedPublisher reaches the production gh call sites', () => {
   });
 
   it('batched fetch forwards the rejected publisher login to the sink', async () => {
+    // Two URLs keep the chunk on the batched path: runGroupedBatch diverts a
+    // chunk of size 1 to the single-PR call, so one URL would never reach the
+    // batch consume handler that forwards options?.onUntrustedPublisher.
     const seen: string[] = [];
     const result = await fetchGitHubPullRequestCommentActivitiesBatch(
-      ['https://github.com/o/r/pull/1'],
+      ['https://github.com/o/r/pull/1', 'https://github.com/o/r/pull/2'],
       tmpDir,
       baseEnv,
       { onUntrustedPublisher: (login) => seen.push(login) },
     );
     expect(result.get('https://github.com/o/r/pull/1')?.kind).toBe('ok');
-    expect(seen).toEqual(['some-random-user']);
+    expect(result.get('https://github.com/o/r/pull/2')?.kind).toBe('ok');
+    expect(seen).toEqual(['some-random-user', 'some-random-user']);
   });
 
   it('omitting the sink keeps the verdict fail-closed without throwing', async () => {
