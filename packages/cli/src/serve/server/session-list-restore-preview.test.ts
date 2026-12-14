@@ -468,11 +468,17 @@ describe('worktree restoration preview metadata', () => {
 
       expect((await load()).worktree?.branch).toBe('qwen/initial');
 
+      // Distinct from originalHeadCommit, or the refresh branch's `||`
+      // fallback masks a dropped worktreeBase.
+      const rewrittenBase = '0123456789abcdef0123456789abcdef01234567';
       await writeWorktreeSession(session.sidecarPath, {
         ...session.sidecar,
         worktreeBranch: 'qwen/rewritten',
+        worktreeBase: rewrittenBase,
       });
-      expect((await load()).worktree?.branch).toBe('qwen/rewritten');
+      const refreshed = await load();
+      expect(refreshed.worktree?.branch).toBe('qwen/rewritten');
+      expect(refreshed.worktree?.baseCommit).toBe(rewrittenBase);
     } finally {
       watchSpy.mockRestore();
       clearPersistedSessionListCacheForTest();
