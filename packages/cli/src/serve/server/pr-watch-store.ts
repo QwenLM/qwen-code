@@ -8,6 +8,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants, promises as fsPromises } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import * as path from 'node:path';
+import {
+  isPrCiFailure,
+  type PrCiFailure,
+} from '@qwen-code/channel-github/pr-ci-failure';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   isValidSessionPrMergeStateStatus,
@@ -49,6 +53,7 @@ export interface PrWatchIdentity {
 }
 
 export interface PrWatchPendingEntry {
+  ciFailure?: PrCiFailure & { endpoint?: string };
   type: PrTransitionType;
   key: string;
   summary: string;
@@ -68,6 +73,7 @@ export interface PrWatchState {
   observedAt?: string;
   detailObservedAt?: string;
   commentsObservedAt?: string;
+  commentsChangedAt?: string;
   state?: 'open' | 'merged' | 'closed';
   title?: string;
   headSha?: string;
@@ -275,6 +281,23 @@ function parsePendingEntry(value: unknown): PrWatchPendingEntry | null {
   }
   return {
     type: entry.type as PrTransitionType,
+    ...(entry.type === 'ci_failure' &&
+    isPrCiFailure(entry.ciFailure) &&
+    (!entry.headSha || entry.headSha === entry.ciFailure.headSha)
+      ? {
+          ciFailure: {
+            endpoint:
+              typeof entry.ciFailure.endpoint === 'string'
+                ? entry.ciFailure.endpoint
+                : undefined,
+            headSha: entry.ciFailure.headSha,
+            runId: entry.ciFailure.runId,
+            runAttempt: entry.ciFailure.runAttempt,
+            workflowName: entry.ciFailure.workflowName,
+            checkName: entry.ciFailure.checkName,
+          },
+        }
+      : {}),
     key: entry.key,
     summary: entry.summary,
     detectedAt: entry.detectedAt,
@@ -306,8 +329,10 @@ export function parsePrWatchState(
     return null;
   }
   if (
-    state.commentsObservedAt !== undefined &&
-    !isTimestamp(state.commentsObservedAt)
+    (state.commentsObservedAt !== undefined &&
+      !isTimestamp(state.commentsObservedAt)) ||
+    (state.commentsChangedAt !== undefined &&
+      !isTimestamp(state.commentsChangedAt))
   ) {
     return null;
   }
@@ -497,6 +522,9 @@ export function parsePrWatchState(
       : {}),
     ...(state.commentsObservedAt !== undefined
       ? { commentsObservedAt: state.commentsObservedAt }
+      : {}),
+    ...(state.commentsChangedAt !== undefined
+      ? { commentsChangedAt: state.commentsChangedAt }
       : {}),
     ...(state.state !== undefined ? { state: state.state } : {}),
     ...(state.title !== undefined ? { title: state.title } : {}),

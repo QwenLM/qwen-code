@@ -82,6 +82,12 @@ import {
   type PersistedSessionStorageMeta,
   type SessionListLoad,
 } from './persisted-session-list-cache.js';
+import {
+  buildPromptTimeFlightScope,
+  hasActivePromptTimeFlight,
+  invalidatePromptTimeFlights,
+  runPromptTimeSingleFlight,
+} from './session-list-prompt-time-flight.js';
 import { runWithConcurrency } from '../concurrency.js';
 import {
   earlierCreationTimestamp,
@@ -108,6 +114,7 @@ const RECENCY_ENRICH_CONCURRENCY = 16;
 const MAX_EMITTED_CURSOR_SESSION_IDS = 64;
 const PERSISTED_SESSION_LIST_CACHE_TTL_MS = 2_000;
 const PERSISTED_SESSION_LIST_WATCHED_TTL_MS = 30_000;
+const PERSISTED_SESSION_LIST_WATCHED_IDLE_EVICT_MS = 300_000;
 const WATCHED_PERSISTED_SIDECAR_TTL_MS = 15_000;
 const snapshotLowerSummaryIndex = new WeakMap<
   PersistedSessionListSnapshot,
@@ -140,6 +147,18 @@ const persistedSessionListCache = new PersistedSessionListCache(
   MAX_ORGANIZED_SESSIONS,
   {
     watchedTtlMs: PERSISTED_SESSION_LIST_WATCHED_TTL_MS,
+    watchedIdleEvictMs: PERSISTED_SESSION_LIST_WATCHED_IDLE_EVICT_MS,
+    onPromptTimeDirty: (scope, sessionId, reason) => {
+      invalidatePromptTimeFlights(
+        buildPromptTimeFlightScope(
+          scope.runtimeBaseDir,
+          scope.workspaceCwd,
+          scope.archiveState,
+        ),
+        sessionId,
+        reason,
+      );
+    },
     onSidecarDirty: (snapshot, sessionId) => {
       const exact = snapshot.summaryById?.get(sessionId);
       if (exact) {
@@ -350,6 +369,7 @@ export function getSessionListCacheClearEpoch(): number {
 export function clearPersistedSessionListCacheForTest(): void {
   sessionListCacheClearEpoch += 1;
   persistedSessionListCache.clear();
+  invalidatePromptTimeFlights();
 }
 
 export function getPersistedSessionListCacheVersions(
@@ -2531,6 +2551,27 @@ interface InternalListWorkspaceSessionsResult {
   recencyBySessionId?: Map<string, PersistedSessionRecencyEntry>;
   recencyInFlight?: Map<string, PersistedSessionRecencyInFlight>;
   liveSessionIds?: ReadonlySet<string>;
+  liveAuthoritativePromptTimes?: ReadonlyMap<string, string>;
+  liveAuthoritativeRecencyTimes?: ReadonlyMap<string, string>;
+}
+
+function collectLiveAuthoritativeTimelines(
+  liveSessions: readonly BridgeSessionSummary[],
+): {
+  promptTimes: Map<string, string>;
+  recencyTimes: Map<string, string>;
+} {
+  const promptTimes = new Map<string, string>();
+  const recencyTimes = new Map<string, string>();
+  for (const live of liveSessions) {
+    if (live.lastUserPromptAt !== undefined) {
+      promptTimes.set(live.sessionId, live.lastUserPromptAt);
+    }
+    if (live.recencyAt !== undefined) {
+      recencyTimes.set(live.sessionId, live.recencyAt);
+    }
+  }
+  return { promptTimes, recencyTimes };
 }
 
 async function listOrganizedWorkspaceSessionsForResponse(
@@ -2688,6 +2729,7 @@ async function listOrganizedWorkspaceSessionsForResponse(
     // both fields even though the UI keeps them mutually exclusive).
     return session.color == null && session.groupId === group;
   });
+  const liveAuthoritative = collectLiveAuthoritativeTimelines(liveRows);
   readOptions.signal?.throwIfAborted();
   if (options.sortBy === 'lastUserPromptAt') {
     await enrichPromptTimes(
@@ -2695,9 +2737,12 @@ async function listOrganizedWorkspaceSessionsForResponse(
       sessionService,
       archiveState,
       readOptions,
+      workspaceCwd,
+      readOptions.runtimeBaseDir,
       true,
       persisted.promptTimesBySessionId,
       liveSessionIds,
+      liveAuthoritative.promptTimes,
     );
     for (const session of filtered)
       persistedTimeById.set(
@@ -2714,6 +2759,7 @@ async function listOrganizedWorkspaceSessionsForResponse(
       persisted.recencyBySessionId,
       liveSessionIds,
       persisted.recencyInFlight,
+      liveAuthoritative.recencyTimes,
     );
     for (const [id, time] of persistedRecency) persistedTimeById.set(id, time);
   }
@@ -2810,6 +2856,8 @@ async function listOrganizedWorkspaceSessionsForResponse(
     recencyBySessionId: persisted.recencyBySessionId,
     recencyInFlight: persisted.recencyInFlight,
     liveSessionIds,
+    liveAuthoritativePromptTimes: liveAuthoritative.promptTimes,
+    liveAuthoritativeRecencyTimes: liveAuthoritative.recencyTimes,
   };
 }
 
@@ -2948,15 +2996,19 @@ async function listWorkspaceSessionsByMetadataForResponse(
           archiveState,
         })
       : undefined;
+  const liveAuthoritative = collectLiveAuthoritativeTimelines(liveRows);
   if (options.sortBy === 'lastUserPromptAt') {
     await enrichPromptTimes(
       matches,
       sessionService,
       archiveState,
       readOptions,
+      workspaceCwd,
+      readOptions.runtimeBaseDir,
       true,
       persisted.promptTimesBySessionId,
       liveSessionIds,
+      liveAuthoritative.promptTimes,
     );
     for (const session of matches)
       persistedTimeById.set(
@@ -2973,6 +3025,7 @@ async function listWorkspaceSessionsByMetadataForResponse(
       persisted.recencyBySessionId,
       liveSessionIds,
       persisted.recencyInFlight,
+      liveAuthoritative.recencyTimes,
     );
     for (const [id, time] of persistedRecency) persistedTimeById.set(id, time);
   }
@@ -3048,6 +3101,8 @@ async function listWorkspaceSessionsByMetadataForResponse(
     recencyBySessionId: persisted.recencyBySessionId,
     recencyInFlight: persisted.recencyInFlight,
     liveSessionIds,
+    liveAuthoritativePromptTimes: liveAuthoritative.promptTimes,
+    liveAuthoritativeRecencyTimes: liveAuthoritative.recencyTimes,
   };
 }
 
@@ -3127,6 +3182,8 @@ export async function listWorkspaceSessionsForResponse(
     recencyBySessionId,
     recencyInFlight,
     liveSessionIds,
+    liveAuthoritativePromptTimes,
+    liveAuthoritativeRecencyTimes,
   } = listed;
   readOptions.signal?.throwIfAborted();
   if (options?.sortBy !== 'lastUserPromptAt') {
@@ -3140,9 +3197,12 @@ export async function listWorkspaceSessionsForResponse(
       }),
       archiveState,
       readOptions,
+      workspaceCwd,
+      runtimeBaseDir,
       false,
       promptTimesBySessionId,
       liveSessionIds,
+      liveAuthoritativePromptTimes,
     );
   }
   if (options?.sortBy !== 'recencyAt') {
@@ -3160,6 +3220,7 @@ export async function listWorkspaceSessionsForResponse(
       recencyBySessionId,
       liveSessionIds,
       recencyInFlight,
+      liveAuthoritativeRecencyTimes,
     );
   }
   if (
@@ -3198,6 +3259,7 @@ async function enrichRecencyTimes(
   recencyCache?: Map<string, PersistedSessionRecencyEntry>,
   liveSessionIds?: ReadonlySet<string>,
   recencyInFlight?: Map<string, PersistedSessionRecencyInFlight>,
+  liveAuthoritativeRecencyTimes?: ReadonlyMap<string, string>,
 ): Promise<Map<string, number>> {
   readOptions.signal?.throwIfAborted();
   const persistedTimes = new Map<string, number>();
@@ -3213,6 +3275,19 @@ async function enrichRecencyTimes(
   };
   const toResolve: BridgeSessionSummary[] = [];
   for (const session of sessions) {
+    const liveAuthoritative = liveAuthoritativeRecencyTimes?.get(
+      session.sessionId,
+    );
+    if (liveAuthoritative !== undefined) {
+      const cachedPersisted = recencyCache?.get(session.sessionId)?.value;
+      const floor = cachedPersisted ?? session.createdAt;
+      persistedTimes.set(session.sessionId, Date.parse(floor) || 0);
+      session.recencyAt = laterActivityTimestamp(
+        laterActivityTimestamp(session.recencyAt, liveAuthoritative),
+        cachedPersisted,
+      );
+      continue;
+    }
     if (recencyCache !== undefined && !liveSessionIds?.has(session.sessionId)) {
       const cached = recencyCache.get(session.sessionId);
       if (cached !== undefined && (!allowSidecarWrite || cached.persisted)) {
@@ -3327,14 +3402,24 @@ async function enrichPromptTimes(
     ListWorkspaceSessionsReadOptions,
     'signal' | 'mergeLive' | 'allowSidecarWrite'
   >,
+  workspaceCwd: string,
+  runtimeBaseDir: string,
   preferCache = false,
   promptTimeCache?: Map<string, PersistedSessionPromptTimeEntry>,
   liveSessionIds?: ReadonlySet<string>,
+  liveAuthoritativePromptTimes?: ReadonlyMap<string, string>,
 ): Promise<void> {
   const allowSidecarWrite =
     readOptions.allowSidecarWrite ?? readOptions.mergeLive !== false;
   const toResolve: BridgeSessionSummary[] = [];
   for (const session of sessions) {
+    const liveAuthoritative = liveAuthoritativePromptTimes?.get(
+      session.sessionId,
+    );
+    if (liveAuthoritative !== undefined) {
+      session.lastUserPromptAt = liveAuthoritative;
+      continue;
+    }
     if (
       promptTimeCache !== undefined &&
       !liveSessionIds?.has(session.sessionId)
@@ -3348,19 +3433,29 @@ async function enrichPromptTimes(
     toResolve.push(session);
   }
   if (toResolve.length === 0) return;
-  const promptReadOptions =
-    preferCache || readOptions.signal || !allowSidecarWrite
-      ? {
-          ...(preferCache ? { preferCache: true } : {}),
-          ...(readOptions.signal ? { signal: readOptions.signal } : {}),
-          ...(!allowSidecarWrite ? { allowSidecarWrite: false } : {}),
-        }
-      : undefined;
-  const batch =
+  const flightScopeKey = buildPromptTimeFlightScope(
+    runtimeBaseDir,
+    workspaceCwd,
+    archiveState,
+  );
+  const batchCandidatesToCollect =
     toResolve.length > 1
+      ? toResolve.filter(
+          (session) =>
+            !hasActivePromptTimeFlight(
+              flightScopeKey,
+              session.sessionId,
+              allowSidecarWrite,
+              preferCache,
+              promptTimeCache,
+            ),
+        )
+      : [];
+  const batch =
+    batchCandidatesToCollect.length > 1
       ? startPromptTimeScanBatch(
           await collectPromptTimeScanBatchCandidates(
-            toResolve.map((session) => session.sessionId),
+            batchCandidatesToCollect.map((session) => session.sessionId),
             (sessionId) =>
               service.resolveColdPromptTimeScanCandidate(
                 sessionId,
@@ -3385,18 +3480,42 @@ async function enrichPromptTimes(
       PROMPT_TIME_ENRICH_CONCURRENCY,
       async (session) => {
         try {
-          const resolved = await waitForQuestionTime(
-            promptReadOptions
-              ? service.getLastUserPromptAt(
-                  session.sessionId,
-                  archiveState,
-                  promptReadOptions,
-                )
-              : service.getLastUserPromptAt(session.sessionId, archiveState),
+          const { value: resolved, stale } = await runPromptTimeSingleFlight(
+            flightScopeKey,
+            session.sessionId,
+            allowSidecarWrite,
+            preferCache,
             readOptions.signal,
+            (flightSignal) => {
+              const flightReadOptions =
+                preferCache || readOptions.signal || !allowSidecarWrite
+                  ? {
+                      ...(preferCache ? { preferCache: true } : {}),
+                      ...(readOptions.signal ? { signal: flightSignal } : {}),
+                      ...(!allowSidecarWrite
+                        ? { allowSidecarWrite: false }
+                        : {}),
+                    }
+                  : undefined;
+              return waitForQuestionTime(
+                flightReadOptions
+                  ? service.getLastUserPromptAt(
+                      session.sessionId,
+                      archiveState,
+                      flightReadOptions,
+                    )
+                  : service.getLastUserPromptAt(
+                      session.sessionId,
+                      archiveState,
+                    ),
+                flightSignal,
+              );
+            },
+            promptTimeCache,
           );
           session.lastUserPromptAt = resolved;
           if (
+            !stale &&
             promptTimeCache !== undefined &&
             !liveSessionIds?.has(session.sessionId)
           ) {
@@ -3569,6 +3688,7 @@ async function listWorkspaceSessionsForResponseInRuntime(
     );
     const liveById = new Map(liveSessions.map((s) => [s.sessionId, s]));
     const liveSessionIds = new Set(liveById.keys());
+    const liveAuthoritative = collectLiveAuthoritativeTimelines(liveSessions);
     const mergedPage: BridgeSessionSummary[] = pageRows.map((row) => {
       const live = liveById.get(row.sessionId);
       return live ? mergeLiveSessionSummary(row, live) : row;
@@ -3606,6 +3726,8 @@ async function listWorkspaceSessionsForResponseInRuntime(
       recencyBySessionId: cachedCatalog.recencyBySessionId,
       recencyInFlight: cachedCatalog.recencyInFlight,
       liveSessionIds,
+      liveAuthoritativePromptTimes: liveAuthoritative.promptTimes,
+      liveAuthoritativeRecencyTimes: liveAuthoritative.recencyTimes,
     };
   }
 
@@ -3659,6 +3781,7 @@ async function listWorkspaceSessionsForResponseInRuntime(
     (session) => !isHiddenCatalogSource(session.sourceType),
   );
   const liveSessionIds = new Set(liveSessions.map((s) => s.sessionId));
+  const liveAuthoritative = collectLiveAuthoritativeTimelines(liveSessions);
   for (const live of liveSessions) {
     const existing = bySessionId.get(live.sessionId);
     if (existing) {
@@ -3693,6 +3816,8 @@ async function listWorkspaceSessionsForResponseInRuntime(
     result: { sessions, nextCursor },
     ...(recencyBySessionId.size > 0 ? { recencyBySessionId } : {}),
     liveSessionIds,
+    liveAuthoritativePromptTimes: liveAuthoritative.promptTimes,
+    liveAuthoritativeRecencyTimes: liveAuthoritative.recencyTimes,
   };
 }
 
