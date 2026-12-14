@@ -26,3 +26,23 @@ With a pagination-capable daemon, check that `/load` requests
 `historyPageSize: 40` and scrolling up requests `/transcript` with `limit=40`.
 Older turns should appear once, in order, without moving the reading position.
 Check that a custom page size still applies to both requests.
+
+## One-page prefetch experiment
+
+After the chat commits a 40-record page, request the next older page if one
+is available. Keep only the response promise. Scrolling up can use it while
+it is pending or after it resolves. Only the regular page loader renders the
+records, checks retention limits and advances the cursor. A completed
+prefetch alone must never trigger another request.
+
+Fetch the raw page first. Resolve referenced images through the session SDK
+only when consuming that page. An older SDK without this separate step keeps
+on-demand paging. Inline images still count toward the page payload. Verify
+that a referenced image in the next page is fetched once, only after paging.
+
+Reuse requires the same session owner, history, pagination generation,
+boundary and replay mode. Discard speculative failures and partial pages so
+a later scroll can retry. The SDK cannot cancel a request already on the
+wire, so switching chats can waste bandwidth. Verify the extra transfer on
+visits without scrolling, the delay at the top of the list, and that the
+last page stops prefetching. Other page sizes and timeline reads are unchanged.

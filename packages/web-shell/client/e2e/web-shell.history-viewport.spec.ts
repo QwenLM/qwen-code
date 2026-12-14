@@ -169,11 +169,11 @@ async function historyScenario(
   };
 }
 
-test('continuous history preserves the original upward loader with global navigation enabled @smoke', async ({
+test('continuous history prefetches one page at a time without displaying it @smoke', async ({
   page,
   baseURL,
 }) => {
-  const { requests } = await historyScenario(page, baseURL, 16);
+  const { count, requests } = await historyScenario(page, baseURL, 16);
   const scroll = page.locator('[data-web-shell-message-list]');
   await expect(page.locator('[data-global-turn-navigation]')).toBeVisible();
   await expect(
@@ -181,11 +181,13 @@ test('continuous history preserves the original upward loader with global naviga
       /Historical snapshot|历史快照|Open earlier history|打开更早历史/,
     ),
   ).toHaveCount(0);
+  await expect.poll(() => requests).toEqual([{ anchored: false, limit: 40 }]);
+  await expect(scroll).not.toContainText('HISTORY');
   await scroll.hover();
   await page.mouse.wheel(0, -100000);
-  await expect
-    .poll(() => requests.find((request) => !request.anchored)?.limit)
-    .toBe(40);
+  await expect(scroll).toContainText(`HISTORY ${count - 1}`);
+  await expect(scroll).not.toContainText(`HISTORY ${count - 17}`);
+  await expect.poll(() => requests).toHaveLength(2);
   await expect(page.locator('[data-history-viewport="live"]')).toBeVisible();
 });
 

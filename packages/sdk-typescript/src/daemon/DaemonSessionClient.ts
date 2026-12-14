@@ -1424,6 +1424,16 @@ export class DaemonSessionClient {
       ...opts,
       clientId: opts.clientId ?? this.clientId,
     });
+    return this.hydrateTranscriptPage(page);
+  }
+
+  /** Resolve image references only when a prefetched page is needed. */
+  async hydrateTranscriptPage(
+    page: DaemonSessionTranscriptPage,
+  ): Promise<DaemonSessionTranscriptPage> {
+    if (page.sessionId !== this.sessionId) {
+      throw new Error('Cannot hydrate a transcript page from another session');
+    }
     return {
       ...page,
       events: await Promise.all(
