@@ -10,10 +10,19 @@ import { closeSync, openSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { writeStderrLine, writeStdoutLine } from '../utils/stdioHelpers.js';
+import { parseAllowOriginPatterns } from './auth.js';
 import {
   HOSTED_HARNESS_HEALTH_FILENAME,
   HOSTED_HARNESS_HEALTH_FORMAT,
 } from './hosted-harness-health.js';
+import {
+  buildFrontDoorRunQwenServeOptions,
+  parseManagedLocalApprovalMode,
+  resolveManagedLocalFrontDoorToken,
+  validateManagedLocalFrontDoorConfig,
+  type ManagedLocalApprovalMode,
+  type ManagedLocalServeOptions,
+} from './managed-local-frontdoor-options.js';
 import {
   resolveManagedLocalRuntime,
   type ManagedLocalRuntime,
@@ -30,21 +39,21 @@ import {
   type ManagedLocalModel,
 } from './managed-local-models.js';
 
-export interface ManagedLocalServeOptions {
-  port: number;
-  dataDirectory?: string;
-}
+export type { ManagedLocalApprovalMode, ManagedLocalServeOptions };
 
 export function managedLocalJavaEnvironment(
   state: ManagedLocalState,
   directory: string,
   runtime: ManagedLocalRuntime,
   models: readonly ManagedLocalModel[] = [],
+  approvalMode: ManagedLocalApprovalMode = 'default',
 ): NodeJS.ProcessEnv {
+  const resolvedApprovalMode = parseManagedLocalApprovalMode(approvalMode);
   const environment = Object.fromEntries(
     Object.entries(process.env).filter(
       ([name]) =>
         !name.startsWith('SPRING_') &&
+        !name.startsWith('SERVER_') &&
         !name.startsWith('QWEN_MANAGED_AGENT_') &&
         !name.startsWith('QWEN_HOSTED_') &&
         name !== 'QWEN_SERVER_TOKEN',
@@ -66,6 +75,7 @@ export function managedLocalJavaEnvironment(
       ],
     }),
     SPRING_PROFILES_ACTIVE: 'managed-local',
+    SERVER_ADDRESS: '127.0.0.1',
     SERVER_PORT: String(state.javaPort),
     QWEN_MANAGED_AGENT_LOCAL_DATA_DIRECTORY: directory,
     QWEN_MANAGED_AGENT_AUTH_MODE: 'signed',
@@ -90,7 +100,10 @@ export function managedLocalJavaEnvironment(
     QWEN_MANAGED_AGENT_CAPABILITY_DIGEST: state.capabilityDigest,
     QWEN_MANAGED_AGENT_WORKSPACE_FILES_ENABLED: 'true',
     QWEN_MANAGED_AGENT_WORKSPACE_SHELL_ENABLED: 'true',
-    QWEN_MANAGED_AGENT_APPROVAL_MODE: 'default',
+    QWEN_MANAGED_AGENT_APPROVAL_MODE: resolvedApprovalMode,
+    // Relaxed-binding property override ensures cached runtime JARs whose
+    // application-managed-local.yml predates the placeholder also honor it.
+    QWEN_MANAGED_AGENT_HARNESS_APPROVAL_MODE: resolvedApprovalMode,
     QWEN_MANAGED_AGENT_RUNTIME_BROKER_ENABLED: 'true',
     QWEN_MANAGED_AGENT_RUNTIME_BROKER_TOKEN: state.brokerToken,
     QWEN_MANAGED_AGENT_RUNTIME_PROVISIONER: 'local-process',
@@ -148,6 +161,10 @@ export async function runManagedLocalServe(
     options.port > 65535
   ) {
     throw new Error('--port must be an integer from 0 to 65535.');
+  }
+  const { approvalMode } = validateManagedLocalFrontDoorConfig(options);
+  if (options.allowOrigins && options.allowOrigins.length > 0) {
+    parseAllowOriginPatterns(options.allowOrigins);
   }
   const runtime = await resolveManagedLocalRuntime();
   const webShellDir = resolveWebShellDir();
@@ -295,7 +312,13 @@ export async function runManagedLocalServe(
       'server',
       runtime.java,
       ['-jar', runtime.serverJar],
-      managedLocalJavaEnvironment(state, directory, runtime, models),
+      managedLocalJavaEnvironment(
+        state,
+        directory,
+        runtime,
+        models,
+        approvalMode,
+      ),
       false,
     );
     await waitFor('Java control plane', async () => {
@@ -372,17 +395,13 @@ export async function runManagedLocalServe(
     await bootstrap.body?.cancel();
     if (failure) throw failure;
     if (closing) throw new Error('Managed startup interrupted.');
+    const { token: frontDoorToken } = resolveManagedLocalFrontDoorToken(
+      options.token,
+      process.env['QWEN_SERVER_TOKEN'],
+      state.publicToken,
+    );
     frontDoor = await runQwenServe(
-      {
-        port: options.port,
-        hostname: '127.0.0.1',
-        mode: 'http-bridge',
-        token: state.publicToken,
-        requireAuth: true,
-        workspace: process.cwd(),
-        serveWebShell: true,
-        requireWebShell: true,
-      },
+      buildFrontDoorRunQwenServeOptions(options, frontDoorToken),
       {
         installSignalHandlers: false,
         preheatBridge: false,
@@ -412,11 +431,11 @@ export async function runManagedLocalServe(
       `Managed workspaces: ${path.join(directory, 'workspaces')}`,
     );
     writeStdoutLine(
-      `WebShell: ${frontDoor.url}/#token=${encodeURIComponent(state.publicToken)}`,
+      `WebShell: ${frontDoor.url}/#token=${encodeURIComponent(frontDoorToken)}`,
     );
     return {
       url: frontDoor.url,
-      resolvedToken: state.publicToken,
+      resolvedToken: frontDoorToken,
       webShellMounted: true,
       finished,
       close: () => shutdown(0),

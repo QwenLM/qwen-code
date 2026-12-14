@@ -1,0 +1,310 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+  buildFrontDoorRunQwenServeOptions,
+  buildManagedLocalServeOptionsFromArgv,
+  normalizeManagedLocalHostname,
+  normalizeManagedLocalWorkspace,
+  parseManagedLocalApprovalMode,
+  resolveManagedLocalFrontDoorToken,
+  validateManagedLocalFlags,
+  type ManagedLocalCliArgv,
+} from './managed-local-frontdoor-options.js';
+
+function baseArgv(
+  overrides: Partial<ManagedLocalCliArgv> = {},
+): ManagedLocalCliArgv {
+  return {
+    port: 4170,
+    hostname: '127.0.0.1',
+    profile: 'default',
+    managed: true,
+    'load-admission': true,
+    'max-pending-prompts-per-session': 5,
+    'max-connections': 256,
+    'event-ring-size': 2000,
+    'event-ring-max-bytes': 16 * 1024 * 1024,
+    'compacted-replay-max-bytes': 16 * 1024 * 1024,
+    'require-auth': false,
+    'enable-session-shell': false,
+    web: true,
+    open: false,
+    'open-with-auth': false,
+    'local-control': false,
+    'http-bridge': true,
+    'allow-private-auth-base-url': false,
+    'experimental-paired-engines': false,
+    'experimental-managed-agents': false,
+    'experimental-managed-runtime-worker': false,
+    'experimental-managed-runtime-auto-local': false,
+    'external-tool-guard-mode': 'off',
+    ...overrides,
+  };
+}
+
+describe('managed-local front-door flag validation', () => {
+  it('allows parity front-door flags for remote bind, TLS, auth, workspaces, tuning, and approval mode', () => {
+    expect(() =>
+      validateManagedLocalFlags([
+        '--managed',
+        '--managed-data-dir=/private/data',
+        '--managed-approval-mode=auto-edit',
+        '--hostname',
+        '0.0.0.0',
+        '--port=8443',
+        '--tls-cert=/etc/tls/cert.pem',
+        '--tls-key=/etc/tls/key.pem',
+        '--allow-origin=https://app.example',
+        '--token=custom-secret',
+        '--require-auth',
+        '--no-token-qr',
+        '--workspace=/repo/one',
+        '--workspace',
+        '/repo/two',
+        '--conversations-dir=/tmp/conversations',
+        '--openai-logging-dir=/tmp/openai-logs',
+        '--event-ring-size=4000',
+        '--event-ring-max-bytes=8388608',
+        '--compacted-replay-max-bytes=8388608',
+        '--max-journal-events=1000',
+        '--max-journal-bytes=4194304',
+        '--max-sessions=32',
+        '--max-total-sessions=64',
+        '--max-sessions-per-child=4',
+        '--max-pending-prompts-per-session=8',
+        '--max-connections=512',
+        '--max-sse-connections=128',
+        '--no-load-admission',
+        '--memory-budget-mb=4096',
+        '--memory-pressure-mode=off',
+        '--child-heap-mode=admit',
+        '--initialize-timeout-ms=20000',
+        '--session-restore-timeout-ms=90000',
+        '--session-reap-interval-ms=30000',
+        '--session-idle-timeout-ms=900000',
+        '--session-prompt-settled-close-grace-ms=45000',
+        '--writer-idle-timeout-ms=30000',
+        '--channel-idle-timeout-ms=60000',
+        '--prompt-deadline-ms=120000',
+        '--permission-response-timeout-ms=60000',
+        '--mcp-client-budget=12',
+        '--mcp-budget-mode=enforce',
+        '--rate-limit',
+        '--rate-limit-prompt=20',
+        '--rate-limit-mutation=40',
+        '--rate-limit-read=200',
+        '--rate-limit-window-ms=60000',
+        '--open-with-auth',
+      ]),
+    ).not.toThrow();
+  });
+
+  it('rejects conflicting execution modes and negated mandatory invariants', () => {
+    for (const flag of [
+      '--profile=hosted-harness',
+      '--profile',
+      '--hosted-harness-capability-digest=sha256:abc',
+      '--no-web',
+      '--web=false',
+      '--no-require-auth',
+      '--require-auth=false',
+      '--no-http-bridge',
+      '--http-bridge=false',
+      '--managed-web-config=/tmp/web.json',
+      '--experimental-paired-engines',
+      '--experimental-managed-agents',
+      '--experimental-managed-runtime-worker',
+      '--experimental-managed-runtime-auto-local',
+      '--experimental-managed-runtime-url=http://127.0.0.1:9',
+      '--experimental-managed-runtime-token=tok',
+      '--managed-runtime-broker-url=http://127.0.0.1:9',
+      '--managed-runtime-broker-token=tok',
+      '--local-control',
+      '--local-control-address=192.168.1.2',
+      '--join=https://example.invalid/join',
+      '--agent-host-server=https://example.invalid',
+      '--agent-host-workspace-id=ws-1',
+      '--channel=feishu',
+      '--enable-session-shell',
+      '--external-tool-guard-mode=required',
+    ]) {
+      expect(() => validateManagedLocalFlags(['--managed', flag])).toThrow(
+        /not supported with --managed/u,
+      );
+    }
+  });
+});
+
+describe('managed-local approval mode, token, hostname, and workspace helpers', () => {
+  it('defaults approval mode to default, accepts auto-edit, and rejects yolo with Hosted Shell explanation', () => {
+    expect(parseManagedLocalApprovalMode(undefined)).toBe('default');
+    expect(parseManagedLocalApprovalMode('default')).toBe('default');
+    expect(parseManagedLocalApprovalMode('AUTO-EDIT')).toBe('auto-edit');
+    expect(() => parseManagedLocalApprovalMode('yolo')).toThrow(
+      /Hosted Workspace Shell requires a deployment default of "default" or "auto-edit".*per session in WebShell/u,
+    );
+    expect(() => parseManagedLocalApprovalMode('plan')).toThrow(
+      /Invalid --managed-approval-mode/u,
+    );
+    expect(() => parseManagedLocalApprovalMode('   ')).toThrow(
+      /Invalid --managed-approval-mode/u,
+    );
+  });
+
+  it('resolves front-door token precedence: --token > QWEN_SERVER_TOKEN > persisted publicToken', () => {
+    expect(
+      resolveManagedLocalFrontDoorToken(' flag-tok ', 'env-tok', 'state-tok'),
+    ).toEqual({ token: 'flag-tok', source: 'flag' });
+    expect(
+      resolveManagedLocalFrontDoorToken(undefined, ' env-tok ', 'state-tok'),
+    ).toEqual({ token: 'env-tok', source: 'env' });
+    expect(
+      resolveManagedLocalFrontDoorToken(undefined, '   ', 'state-tok'),
+    ).toEqual({ token: 'state-tok', source: 'state' });
+    expect(
+      resolveManagedLocalFrontDoorToken(undefined, undefined, 'state-tok'),
+    ).toEqual({ token: 'state-tok', source: 'state' });
+    expect(() =>
+      resolveManagedLocalFrontDoorToken('   ', 'env-tok', 'state-tok'),
+    ).toThrow(/--token must not be empty/u);
+  });
+
+  it('normalizes hostname and multi-workspace arguments while rejecting empty values', () => {
+    expect(normalizeManagedLocalHostname(undefined)).toBe('127.0.0.1');
+    expect(normalizeManagedLocalHostname(' 0.0.0.0 ')).toBe('0.0.0.0');
+    expect(() => normalizeManagedLocalHostname('   ')).toThrow(
+      /--hostname must not be empty/u,
+    );
+
+    expect(normalizeManagedLocalWorkspace(undefined, '/fallback')).toBe(
+      '/fallback',
+    );
+    expect(normalizeManagedLocalWorkspace([], '/fallback')).toBe('/fallback');
+    expect(normalizeManagedLocalWorkspace(['/primary'], '/fallback')).toBe(
+      '/primary',
+    );
+    expect(
+      normalizeManagedLocalWorkspace(['/primary', '/secondary'], '/fallback'),
+    ).toEqual(['/primary', '/secondary']);
+    expect(() =>
+      normalizeManagedLocalWorkspace(['/primary', '   '], '/fallback'),
+    ).toThrow(/--workspace must not be empty/u);
+  });
+});
+
+describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOptions', () => {
+  it('forwards validated front-door options and enforces requireAuth + webShell invariants', () => {
+    const managedOptions = buildManagedLocalServeOptionsFromArgv(
+      baseArgv({
+        port: 8443,
+        hostname: '0.0.0.0',
+        'managed-data-dir': '/private/data',
+        'managed-approval-mode': 'auto-edit',
+        token: 'custom-frontdoor-token',
+        'tls-cert': '/etc/ssl/cert.pem',
+        'tls-key': '/etc/ssl/key.pem',
+        'allow-origin': ['https://app.example'],
+        workspace: ['/repo/a', '/repo/b'],
+        'openai-logging-dir': ['/tmp/old', '/tmp/openai'],
+        'event-ring-size': 4000,
+        'event-ring-max-bytes': 8 * 1024 * 1024,
+        'max-journal-events': 500,
+        'max-journal-bytes': 2 * 1024 * 1024,
+        'max-sessions': 32,
+        'max-total-sessions': 64,
+        'max-sessions-per-child': 4,
+        'memory-budget-mb': 4096,
+        'initialize-timeout-ms': 15000,
+        'mcp-client-budget': 10,
+        'rate-limit': true,
+        'rate-limit-prompt': 15,
+        'rate-limit-window-ms': 30000,
+      }),
+      {},
+    );
+
+    expect(managedOptions.approvalMode).toBe('auto-edit');
+    expect(managedOptions.openaiLoggingDir).toBe('/tmp/openai');
+    expect(managedOptions.mcpBudgetMode).toBe('warn');
+
+    const frontDoor = buildFrontDoorRunQwenServeOptions(
+      managedOptions,
+      'resolved-frontdoor-token',
+      '/fallback-cwd',
+    );
+    expect(frontDoor).toMatchObject({
+      port: 8443,
+      hostname: '0.0.0.0',
+      mode: 'http-bridge',
+      token: 'resolved-frontdoor-token',
+      requireAuth: true,
+      serveWebShell: true,
+      requireWebShell: true,
+      tlsCert: '/etc/ssl/cert.pem',
+      tlsKey: '/etc/ssl/key.pem',
+      allowOrigins: ['https://app.example'],
+      workspace: ['/repo/a', '/repo/b'],
+      openaiLoggingDir: '/tmp/openai',
+      eventRingSize: 4000,
+      eventRingMaxBytes: 8 * 1024 * 1024,
+      maxJournalEvents: 500,
+      maxJournalBytes: 2 * 1024 * 1024,
+      maxSessions: 32,
+      maxTotalSessions: 64,
+      maxSessionsPerChild: 4,
+      memoryBudgetMb: 4096,
+      initializeTimeoutMs: 15000,
+      mcpClientBudget: 10,
+      mcpBudgetMode: 'warn',
+      rateLimit: true,
+      rateLimitPrompt: 15,
+      rateLimitWindowMs: 30000,
+    });
+  });
+
+  it('rejects unpaired TLS flags, out-of-range tuning options, and conflicting argv modes', () => {
+    expect(() =>
+      buildManagedLocalServeOptionsFromArgv(
+        baseArgv({ 'tls-cert': '/only-cert.pem' }),
+      ),
+    ).toThrow(/--tls-cert and --tls-key must be specified together/u);
+    expect(() =>
+      buildManagedLocalServeOptionsFromArgv(
+        baseArgv({ 'memory-budget-mb': 128 }),
+      ),
+    ).toThrow(/memory-budget-mb/u);
+    expect(() =>
+      buildManagedLocalServeOptionsFromArgv(
+        baseArgv({ 'mcp-budget-mode': 'enforce' }),
+      ),
+    ).toThrow(/--mcp-budget-mode=enforce requires --mcp-client-budget=N/u);
+    expect(() =>
+      buildManagedLocalServeOptionsFromArgv(
+        baseArgv({ 'rate-limit': true, 'rate-limit-window-ms': 500 }),
+      ),
+    ).toThrow(/--rate-limit-window-ms must be an integer >= 1000/u);
+    expect(() =>
+      buildManagedLocalServeOptionsFromArgv(
+        baseArgv({ profile: 'hosted-harness' }),
+      ),
+    ).toThrow(/--profile is not supported with --managed/u);
+    expect(() =>
+      buildManagedLocalServeOptionsFromArgv(baseArgv({ web: false })),
+    ).toThrow(/--no-web is not supported with --managed/u);
+    expect(() =>
+      buildManagedLocalServeOptionsFromArgv(
+        baseArgv({ 'experimental-paired-engines': true }),
+      ),
+    ).toThrow(/--experimental-paired-engines is not supported with --managed/u);
+    expect(() =>
+      buildManagedLocalServeOptionsFromArgv(
+        baseArgv({ 'managed-runtime-broker-url': 'http://127.0.0.1:9999' }),
+      ),
+    ).toThrow(/--managed-runtime-broker-url is not supported with --managed/u);
+  });
+});

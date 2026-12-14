@@ -211,10 +211,11 @@ describe('serve command args', () => {
       ).toThrow(/QWEN_MANAGED_HARNESS_WORK_URL/);
     }
     for (const flag of [
-      '--workspace',
-      '--max-sessions=2',
       '--profile=hosted-harness',
-      '--token=secret',
+      '--no-web',
+      '--managed-web-config=/tmp/cfg.json',
+      '--experimental-paired-engines',
+      '--managed-runtime-broker-url=http://127.0.0.1:9',
       '--no-require-auth',
     ]) {
       expect(() => validateManagedLocalFlags(['--managed', flag])).toThrow(
@@ -224,10 +225,11 @@ describe('serve command args', () => {
   });
   it('parses the isolated Managed mode and private data directory', () => {
     const parsed = buildParser().parseSync(
-      '--managed --managed-data-dir /private/data --port 0',
+      '--managed --managed-data-dir /private/data --managed-approval-mode auto-edit --port 0',
     );
     expect(parsed['managed']).toBe(true);
     expect(parsed['managed-data-dir']).toBe('/private/data');
+    expect(parsed['managed-approval-mode']).toBe('auto-edit');
     expect(parsed['port']).toBe(0);
     expect(buildParser().parseSync('')['managed']).toBe(false);
     expect(() => buildParser().parseSync('--managed-data-dir')).toThrow(

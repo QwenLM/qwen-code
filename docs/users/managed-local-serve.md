@@ -73,16 +73,75 @@ machine's Java if its payload is damaged.
 The optional complete `qwen-code-managed-local-<platform>-<arch>.tar.gz` also
 works: extract it and run `./qwen-code/bin/qwen serve --managed --open`.
 
-The application binds to `127.0.0.1:4170`. Use `--port 0` for an available
-port, or select a fixed port. Keep the terminal open; Ctrl+C shuts down the
-ordinary daemon, Java service, and Harness. systemd is optional for operator-managed
-deployments and is not used by this command.
+The front-door daemon binds to `127.0.0.1:4170` by default. Use `--port 0` for
+an available port, or select a fixed port. Keep the terminal open; Ctrl+C shuts
+down the ordinary daemon, Java service, and Harness. systemd is optional for
+operator-managed deployments and is not used by this command.
 An occupied public port follows the ordinary daemon's bounded nearby-port
 retry; use the browser address printed by the launcher.
 
+### Front-door daemon options (remote bind, HTTPS, auth, workspaces, tuning)
+
+Existing `qwen serve` front-door invocations can add `--managed` directly without
+an external reverse proxy. For example:
+
+```sh
+QWEN_SERVER_TOKEN=your-frontdoor-token \
+qwen serve --managed \
+  --hostname 0.0.0.0 \
+  --port 4170 \
+  --tls-cert /path/to/cert.pem \
+  --tls-key /path/to/key.pem \
+  --allow-origin https://app.example \
+  --workspace /path/to/primary-repo \
+  --workspace /path/to/secondary-repo \
+  --max-sessions 64 \
+  --memory-budget-mb 8192 \
+  --managed-approval-mode auto-edit
+```
+
+- **Network & TLS**: `--hostname` (including non-loopback `0.0.0.0`, LAN IPs, or
+  `::`), `--tls-cert`, `--tls-key`, and `--allow-origin` apply **only** to the
+  fused front-door listener. The Java control plane, Hosted Harness, and embedded
+  Runtime Broker always stay pinned to `127.0.0.1` loopback.
+- **Authentication**: Front-door bearer token precedence is `--token` >
+  non-empty `QWEN_SERVER_TOKEN` > persisted `publicToken` in `state.json`.
+  Overriding the front-door token never modifies `state.json`. Whether bound to
+  loopback or a remote interface, the fused front door always enforces
+  `requireAuth: true` (`--no-require-auth` is rejected). Java signing keys and
+  internal credentials never leave the front door.
+- **Multi-workspace**: `--workspace` (repeatable; first is primary, default
+  `process.cwd()`) registers Local Daemon workspaces only. Managed Workspaces
+  never auto-import `--workspace`; add existing directories to Managed explicitly
+  from the UI.
+- **Front-door tuning**: Common daemon options such as `--event-ring-size`,
+  `--event-ring-max-bytes`, `--compacted-replay-max-bytes`,
+  `--max-journal-events`, `--max-journal-bytes`, `--max-sessions`,
+  `--max-total-sessions`, `--max-sessions-per-child`,
+  `--max-pending-prompts-per-session`, `--max-connections`,
+  `--max-sse-connections`, `--load-admission` / `--no-load-admission`,
+  `--memory-budget-mb`, `--memory-pressure-mode`, `--child-heap-mode`,
+  `--initialize-timeout-ms`, `--session-restore-timeout-ms`,
+  `--session-reap-interval-ms`, `--session-idle-timeout-ms`,
+  `--session-prompt-settled-close-grace-ms`, `--writer-idle-timeout-ms`,
+  `--channel-idle-timeout-ms`, `--prompt-deadline-ms`,
+  `--permission-response-timeout-ms`, `--openai-logging-dir`,
+  `--conversations-dir`, `--mcp-client-budget`, `--mcp-budget-mode`,
+  `--rate-limit*`, and `--token-qr` / `--no-token-qr` forward to the front-door
+  daemon.
+- **Approval mode**: `--managed-approval-mode` configures the deployment default
+  for Managed Hosted Sessions (`default` or `auto-edit`, default `default`).
+  Because Managed local enables Hosted Workspace Shell, `yolo` is rejected as a
+  deployment default; select Full Access (`yolo`) per session in WebShell when
+  needed.
+- **Rejected conflicting modes**: `--profile`, `--no-web`, `--no-require-auth`,
+  `--no-http-bridge`, `--managed-web-config`, `--experimental-paired-engines`,
+  `--managed-runtime-broker-*`, `--local-control`, `--join`, `--agent-host-*`,
+  `--channel`, and `--enable-session-shell` cannot be combined with `--managed`.
+
 This one command starts both the ordinary daemon and Managed Agent. The same
 WebShell lists ordinary and Managed workspaces and sessions together under Workspaces, with a Managed label on Managed workspaces and no execution-mode tabs. New session follows the selected workspace or conversation. Local sessions use
-the directory where you ran the command, while Managed sessions use their
+the configured `--workspace` directories (or launch directory when omitted), while Managed sessions use their
 application-created Workspaces or explicitly imported local projects. Both use
 the same authenticated browser origin;
 you do not need a second daemon command or browser page.
@@ -93,22 +152,25 @@ Workspace rows and **New session** show that service, and new sessions inherit t
 selected workspace. The daemon's existing SSH workspace support remains
 available; Managed SSH registration is not integrated into this shared dialog.
 
-The terminal prints a browser URL with a token fragment. Treat it as a local
-password. The browser uses the token to authenticate every API request; Java
-signing keys and internal credentials never reach the browser. The listener is
-loopback-only. For a headless machine, omit `--open` and open the printed URL
-on that machine, or use an authenticated tunnel you manage.
+The terminal prints a browser URL with a token fragment. Treat it as a password
+for the front door. The browser uses the token to authenticate every API request;
+Java signing keys and internal credentials never reach the browser. For remote
+binds (`--hostname 0.0.0.0`), pair with `--tls-cert` and `--tls-key` for HTTPS /
+WSS so credentials stay encrypted on the wire and browser secure-context APIs
+work. For a headless machine, omit `--open` and open the printed URL manually
+(or pass `--open-with-auth` to print the fragment URL).
 
-The unified application currently supports the local loopback page. The full
-shell's existing Mobile access / Local Control entry is not integrated with
-Managed boot: a paired LAN listener cannot open this unified page. Mobile
-sharing needs a separate integration; the ordinary daemon retains its existing
-Local Control behavior.
+The full shell's Mobile access / Local Control pairing listener (`--local-control`)
+is not integrated with Managed boot and remains rejected with `--managed`. To
+reach the unified page from another device, bind the primary front door directly
+with `--hostname` and `--tls-cert`/`--tls-key`; the ordinary daemon retains its
+existing Local Control behavior.
 
 The Harness uses normal Qwen model configuration and provider credentials.
 Configure a model using the usual Qwen CLI setup before sending your first
-prompt. Files and Shell use the `default` approval mode; the Managed UI asks
-for approval before an action that requires it.
+prompt. Files and Shell default to the `default` approval mode (configurable to
+`auto-edit` via `--managed-approval-mode auto-edit`); the Managed UI asks for
+approval before an action that requires it.
 
 A shell-capable Managed Session also offers **Terminal**. The browser obtains
 a one-time ticket and connects through the same authenticated local front
@@ -144,9 +206,10 @@ through the existing idempotent Workspace API. To use an existing local project,
 open **Workspace → Choose existing directory**, browse or enter its absolute
 path, then add the folder. The service grants OWNER access and keeps existing files in place. New tasks start in the selected project. New imports are shared external directories: independent local installations can import the same project without transferring its parent or replacing an existing global storage marker. The parent remains the shared navigation and worktree-layout boundary within each installation. You can also create an empty Workspace.
 
-The launch directory remains available to Local sessions and is not imported
-automatically. `--workspace` remains unsupported in Managed local mode; select
-the project in the UI. New import metadata is private to the installation under `runtime/imported-projects/<storage ID>/.qwen-managed-storage.json`; preserve it with the complete Managed data directory. Existing imports and application-owned storage retain their earlier marker contract; do not edit, delete, stash or commit those markers. Imported project files stay outside the private Managed data directory and require their own backup.
+The launch directory (or any `--workspace` directories passed on the command
+line) remains available to Local sessions only and is never imported into Managed
+storage automatically; select local projects for Managed explicitly in the UI.
+New import metadata is private to the installation under `runtime/imported-projects/<storage ID>/.qwen-managed-storage.json`; preserve it with the complete Managed data directory. Existing imports and application-owned storage retain their earlier marker contract; do not edit, delete, stash or commit those markers. Imported project files stay outside the private Managed data directory and require their own backup.
 
 Shared projects allow the same editing conflicts as independent terminals. Use independent worktrees to isolate edits. Whole-storage migration, physical recovery and exclusive file-history rewind are unavailable for new shared imports; recovery of this installation's own Runtime processes remains available. Earlier imports are not converted automatically. See the [shared-project design](../design/2026-10-28-managed-local-shared-projects.md).
 

@@ -14107,11 +14107,11 @@ describe('ACP WebSocket transport security', () => {
     );
   });
 
-  it('refuses Managed terminal upgrades on a non-loopback primary socket', async () => {
+  it('refuses Managed terminal upgrades on a non-loopback socket when bound to loopback', async () => {
     stdioMocks.writeStderrLine.mockClear();
     const forward = vi.fn();
     await startServer({
-      hostname: '0.0.0.0',
+      hostname: '127.0.0.1',
       token: 'runtime-token',
       webShellToken: 'device-token',
       reportedRemoteAddress: '203.0.113.10',
@@ -14119,11 +14119,8 @@ describe('ACP WebSocket transport security', () => {
     });
     const result = await wsConnectRaw(
       '127.0.0.1',
-      'http://qwen.test:4170',
-      {
-        Host: 'qwen.test:4170',
-        Authorization: 'Bearer device-token',
-      },
+      undefined,
+      { Authorization: 'Bearer device-token' },
       '/api/agent/web-shell/v1/sessions/sess-1/terminal?terminalId=t1&replay=1',
     );
     expect(result.code).toBe(403);
@@ -14154,12 +14151,11 @@ describe('ACP WebSocket transport security', () => {
     expect(forward).not.toHaveBeenCalled();
   });
 
-  it('keeps the Managed terminal Host allowlist on an authenticated non-loopback bind', async () => {
+  it('keeps the Managed terminal Host allowlist on loopback binds and allows same-origin remote upgrades', async () => {
     const forwarded: string[] = [];
     await startServer({
-      hostname: '0.0.0.0',
+      hostname: '127.0.0.1',
       token: 'runtime-token',
-      webShellToken: 'device-token',
       managedTerminalUpgrade: {
         matches: isManagedTerminalUpgradePath,
         forward: (request, socket) => {

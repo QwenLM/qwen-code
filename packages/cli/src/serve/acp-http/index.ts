@@ -1738,12 +1738,7 @@ export function mountAcpHttp(
           socket.destroy();
           return;
         }
-      } else if (
-        // Java terminal tickets must not inherit an authenticated bind's
-        // relaxed Host check.
-        fromLoopback &&
-        (managedTerminalUpgrade !== undefined || !authenticatedRemoteBind)
-      ) {
+      } else if (fromLoopback && !authenticatedRemoteBind) {
         const allowed = new Set([
           `localhost:${localPort}`,
           `127.0.0.1:${localPort}`,
@@ -1824,7 +1819,10 @@ export function mountAcpHttp(
       }
 
       if (managedTerminalUpgrade) {
-        if (upgradeListenerIdentity.kind !== 'primary' || !fromLoopback) {
+        if (
+          upgradeListenerIdentity.kind !== 'primary' ||
+          (!fromLoopback && !authenticatedRemoteBind)
+        ) {
           logReject('managed-terminal-primary-loopback-required');
           socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
           socket.destroy();

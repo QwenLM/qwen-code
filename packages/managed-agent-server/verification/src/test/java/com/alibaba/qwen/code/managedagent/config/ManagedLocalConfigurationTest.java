@@ -58,9 +58,38 @@ class ManagedLocalConfigurationTest {
                     var managed = context.getBean(ManagedAgentProperties.class);
                     assertThat(managed.getRuntimeBroker().getWorkspaceId()).isEqualTo(workspaceId);
                     assertThat(managed.getSessionStore().getWorkspaceId()).isEqualTo(workspaceId);
+                    assertThat(managed.getHarness().getApprovalMode()).isEqualTo("default");
                     assertThat(context.getEnvironment().getProperty("spring.h2.console.enabled")).isEqualTo("false");
                     assertThat(context.getEnvironment().getProperty("management.endpoint.health.probes.enabled"))
                             .isEqualTo("true");
+                });
+    }
+
+    @Test
+    void bindsApprovalModeFromEnvironmentWithinHostedShellLimits() throws Exception {
+        Path directory = temporary.toRealPath();
+        String workspaceId = DigestUtils.sha256Hex(directory.resolve("legacy").toString()).substring(0, 16);
+        ApplicationContextRunner base = new ApplicationContextRunner()
+                .withInitializer(new ConfigDataApplicationContextInitializer())
+                .withConfiguration(AutoConfigurations.of(DataSourceAutoConfiguration.class, FlywayAutoConfiguration.class))
+                .withUserConfiguration(ProfileConfiguration.class)
+                .withPropertyValues("spring.profiles.active=managed-local",
+                        "QWEN_MANAGED_AGENT_LOCAL_DATA_DIRECTORY=" + directory,
+                        "QWEN_MANAGED_AGENT_WORKSPACE_ID=" + workspaceId);
+        base.withPropertyValues("QWEN_MANAGED_AGENT_APPROVAL_MODE=auto-edit")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    var managed = context.getBean(ManagedAgentProperties.class);
+                    assertThat(managed.getHarness().getApprovalMode()).isEqualTo("auto-edit");
+                    managed.validateWorkspaceFiles();
+                });
+        base.withPropertyValues("QWEN_MANAGED_AGENT_APPROVAL_MODE=yolo")
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure())
+                            .hasRootCauseInstanceOf(IllegalStateException.class)
+                            .hasRootCauseMessage("Hosted Workspace Shell requires Workspace files"
+                                    + " and default or auto-edit approval mode");
                 });
     }
 

@@ -1,0 +1,402 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
+import type { ChildProcess } from 'node:child_process';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  HOSTED_HARNESS_HEALTH_FILENAME,
+  HOSTED_HARNESS_HEALTH_FORMAT,
+} from './hosted-harness-health.js';
+import {
+  managedLocalJavaEnvironment,
+  runManagedLocalServe,
+} from './managed-local-serve.js';
+import type { ManagedLocalState } from './managed-local-state.js';
+
+const mocks = vi.hoisted(() => ({
+  spawn: vi.fn(),
+  openState: vi.fn(),
+  resolveRuntime: vi.fn(),
+  startWeb: vi.fn(),
+  stdout: vi.fn(),
+  loadModels: vi.fn(),
+}));
+
+vi.mock('node:child_process', () => ({ spawn: mocks.spawn }));
+vi.mock('./managed-local-runtime.js', () => ({
+  resolveManagedLocalRuntime: mocks.resolveRuntime,
+}));
+vi.mock('./managed-local-state.js', () => ({
+  openManagedLocalState: mocks.openState,
+}));
+vi.mock('./managed-local-web.js', () => ({
+  signedManagedHeaders: () => ({}),
+}));
+vi.mock('./managed-local-models.js', () => ({
+  loadManagedLocalModels: mocks.loadModels,
+}));
+vi.mock('./run-qwen-serve.js', () => ({
+  runQwenServe: mocks.startWeb,
+}));
+vi.mock('./web-shell-resolver.js', () => ({
+  resolveWebShellDir: () => '/package/web-shell',
+}));
+vi.mock('../utils/stdioHelpers.js', () => ({
+  writeStdoutLine: mocks.stdout,
+  writeStderrLine: vi.fn(),
+}));
+
+function sampleState(): ManagedLocalState {
+  return {
+    schemaVersion: 1,
+    installationId: 'local-id',
+    publicToken: 'persisted-public-token',
+    harnessToken: 'private-harness-token',
+    brokerToken: 'private-broker-token',
+    signingKey: 'private-signing-key',
+    writerBindingKey: 'private-writer-key',
+    runtimeCredentialKey: 'private-runtime-key',
+    capabilityDigest: `sha256:${'a'.repeat(64)}`,
+    javaPort: 5011,
+    harnessPort: 5012,
+  };
+}
+
+describe('managedLocalJavaEnvironment front-door isolation and approval mode', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('pins Java to 127.0.0.1 loopback even when ambient SERVER_ADDRESS is non-loopback and forwards auto-edit', () => {
+    vi.stubEnv('SERVER_ADDRESS', '0.0.0.0');
+    vi.stubEnv('QWEN_SERVER_TOKEN', 'custom-frontdoor-token');
+    vi.stubEnv('QWEN_MANAGED_AGENT_APPROVAL_MODE', 'yolo');
+    vi.stubEnv('QWEN_MANAGED_AGENT_HARNESS_APPROVAL_MODE', 'yolo');
+
+    const env = managedLocalJavaEnvironment(
+      sampleState(),
+      '/private/data',
+      {
+        java: '/package/jre/bin/java',
+        serverJar: '/package/server.jar',
+        cliEntry: '/package/cli.js',
+      },
+      [],
+      'auto-edit',
+    );
+
+    expect(env['SERVER_ADDRESS']).toBe('127.0.0.1');
+    expect(env['QWEN_MANAGED_AGENT_SERVER_ADDRESS']).toBe('127.0.0.1');
+    expect(env['QWEN_MANAGED_AGENT_APPROVAL_MODE']).toBe('auto-edit');
+    expect(env['QWEN_MANAGED_AGENT_HARNESS_APPROVAL_MODE']).toBe('auto-edit');
+    expect(env['QWEN_SERVER_TOKEN']).toBeUndefined();
+    expect(env['QWEN_MANAGED_AGENT_HARNESS_TOKEN']).toBe(
+      'private-harness-token',
+    );
+    expect(env['QWEN_MANAGED_AGENT_RUNTIME_BROKER_TOKEN']).toBe(
+      'private-broker-token',
+    );
+  });
+
+  it('rejects unsupported approval modes before building Java env', () => {
+    expect(() =>
+      managedLocalJavaEnvironment(
+        sampleState(),
+        '/private/data',
+        {
+          java: '/package/jre/bin/java',
+          serverJar: '/package/server.jar',
+          cliEntry: '/package/cli.js',
+        },
+        [],
+        'yolo' as unknown as 'default',
+      ),
+    ).toThrow(/Hosted Workspace Shell requires a deployment default/u);
+  });
+});
+
+describe('runManagedLocalServe front-door parity', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    vi.clearAllMocks();
+  });
+
+  it('fails fast on invalid front-door options before resolving runtime or opening state', async () => {
+    await expect(
+      runManagedLocalServe({
+        port: 4170,
+        tlsCert: '/only-cert.pem',
+      }),
+    ).rejects.toThrow(/--tls-cert and --tls-key must be specified together/u);
+    await expect(
+      runManagedLocalServe({
+        port: 4170,
+        allowOrigins: ['not-a-valid-origin'],
+      }),
+    ).rejects.toThrow();
+    await expect(
+      runManagedLocalServe({
+        port: 4170,
+        approvalMode: 'yolo' as unknown as 'default',
+      }),
+    ).rejects.toThrow(/Hosted Workspace Shell requires a deployment default/u);
+
+    expect(mocks.resolveRuntime).not.toHaveBeenCalled();
+    expect(mocks.openState).not.toHaveBeenCalled();
+    expect(mocks.spawn).not.toHaveBeenCalled();
+  });
+
+  it('forwards remote bind, TLS, custom token, multi-workspace, tuning, and approval mode while pinning Java and Harness to loopback', async () => {
+    vi.stubEnv('QWEN_SERVER_TOKEN', 'env-override-token');
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'managed-fd-'));
+    const release = vi.fn(async () => {});
+    const close = vi.fn(async () => {});
+    const children: ChildProcess[] = [];
+    const state = sampleState();
+    await mkdir(path.join(directory, 'logs'));
+    mocks.resolveRuntime.mockResolvedValue({
+      java: '/package/jre/bin/java',
+      serverJar: '/package/server.jar',
+      cliEntry: '/package/cli.js',
+    });
+    mocks.loadModels.mockReturnValue({
+      models: [{ modelId: 'model-a', label: 'Model A' }],
+      defaultModelId: 'model-a',
+    });
+    mocks.openState.mockResolvedValue({ state, directory, release });
+    mocks.spawn.mockImplementation((_command, _args, options) => {
+      const pid = 200_000 + children.length;
+      const child = Object.assign(new EventEmitter(), {
+        pid,
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+        kill: vi.fn(() => {
+          Object.assign(child, { signalCode: 'SIGTERM' });
+          child.emit('exit', null, 'SIGTERM');
+          return true;
+        }),
+      }) as unknown as ChildProcess;
+      if (children.length === 0) {
+        const runtimeDir = (options as { env?: NodeJS.ProcessEnv } | undefined)
+          ?.env?.['QWEN_RUNTIME_DIR'];
+        if (runtimeDir) {
+          mkdirSync(runtimeDir, { recursive: true });
+          writeFileSync(
+            path.join(runtimeDir, HOSTED_HARNESS_HEALTH_FILENAME),
+            JSON.stringify({
+              format: HOSTED_HARNESS_HEALTH_FORMAT,
+              pid,
+              instanceId: 'managed-local',
+              bootId: '11111111-1111-4111-8111-111111111111',
+              state: 'ACCEPTING',
+              pollStatus: 'ok',
+              startedAt: Date.now(),
+              lastPollAt: Date.now(),
+              updatedAt: Date.now(),
+            }),
+          );
+        }
+      }
+      children.push(child);
+      return child;
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(new Response('ready'))
+        .mockResolvedValueOnce(new Response('{}')),
+    );
+    mocks.startWeb.mockResolvedValue({
+      url: 'https://0.0.0.0:8443',
+      server: new EventEmitter(),
+      close,
+    });
+
+    try {
+      const handle = await runManagedLocalServe({
+        port: 8443,
+        hostname: '0.0.0.0',
+        dataDirectory: directory,
+        approvalMode: 'auto-edit',
+        token: 'explicit-flag-token',
+        tlsCert: '/etc/tls/cert.pem',
+        tlsKey: '/etc/tls/key.pem',
+        allowOrigins: ['https://app.example'],
+        workspace: ['/repo/primary', '/repo/secondary'],
+        eventRingSize: 4000,
+        eventRingMaxBytes: 8 * 1024 * 1024,
+        maxJournalEvents: 500,
+        maxJournalBytes: 2 * 1024 * 1024,
+        maxSessions: 32,
+        maxTotalSessions: 64,
+        maxSessionsPerChild: 4,
+        memoryBudgetMb: 4096,
+        initializeTimeoutMs: 20000,
+        openaiLoggingDir: '/tmp/openai-logs',
+      });
+
+      expect(handle.url).toBe('https://0.0.0.0:8443');
+      expect(handle.resolvedToken).toBe('explicit-flag-token');
+      // Persisted state.publicToken must stay untouched when overridden.
+      expect(state.publicToken).toBe('persisted-public-token');
+
+      expect(mocks.startWeb).toHaveBeenCalledWith(
+        expect.objectContaining({
+          port: 8443,
+          hostname: '0.0.0.0',
+          mode: 'http-bridge',
+          token: 'explicit-flag-token',
+          requireAuth: true,
+          serveWebShell: true,
+          requireWebShell: true,
+          tlsCert: '/etc/tls/cert.pem',
+          tlsKey: '/etc/tls/key.pem',
+          allowOrigins: ['https://app.example'],
+          workspace: ['/repo/primary', '/repo/secondary'],
+          eventRingSize: 4000,
+          eventRingMaxBytes: 8 * 1024 * 1024,
+          maxJournalEvents: 500,
+          maxJournalBytes: 2 * 1024 * 1024,
+          maxSessions: 32,
+          maxTotalSessions: 64,
+          maxSessionsPerChild: 4,
+          memoryBudgetMb: 4096,
+          initializeTimeoutMs: 20000,
+          openaiLoggingDir: '/tmp/openai-logs',
+        }),
+        expect.objectContaining({
+          installSignalHandlers: false,
+          preheatBridge: false,
+          managedLocalWeb: expect.objectContaining({
+            javaUrl: 'http://127.0.0.1:5011',
+            signingKey: 'private-signing-key',
+          }),
+        }),
+      );
+
+      // Harness remains pull-mode loopback with its private harnessToken.
+      const harnessEnv = mocks.spawn.mock.calls[0]![2].env;
+      expect(harnessEnv['QWEN_SERVER_TOKEN']).toBe('private-harness-token');
+      expect(harnessEnv['QWEN_MANAGED_HARNESS_WORK_URL']).toBe(
+        'http://127.0.0.1:5011',
+      );
+      expect(harnessEnv['QWEN_MANAGED_RUNTIME_BROKER_URL']).toBe(
+        'http://127.0.0.1:5011',
+      );
+
+      // Java control plane remains loopback-only and does NOT auto-import --workspace.
+      const javaEnv = mocks.spawn.mock.calls[1]![2].env;
+      expect(javaEnv['SERVER_ADDRESS']).toBe('127.0.0.1');
+      expect(javaEnv['QWEN_MANAGED_AGENT_SERVER_ADDRESS']).toBe('127.0.0.1');
+      expect(javaEnv['QWEN_MANAGED_AGENT_APPROVAL_MODE']).toBe('auto-edit');
+      expect(javaEnv['QWEN_MANAGED_AGENT_HARNESS_APPROVAL_MODE']).toBe(
+        'auto-edit',
+      );
+      expect(javaEnv['QWEN_MANAGED_AGENT_WORKSPACE_CWD']).toBe(
+        path.join(directory, 'legacy'),
+      );
+      expect(javaEnv['QWEN_SERVER_TOKEN']).toBeUndefined();
+
+      expect(mocks.stdout.mock.calls.flat().join('\n')).toContain(
+        'WebShell: https://0.0.0.0:8443/#token=explicit-flag-token',
+      );
+
+      await handle.close();
+      expect(close).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('uses QWEN_SERVER_TOKEN when --token is omitted, falling back to persisted publicToken only when env is unset', async () => {
+    vi.stubEnv('QWEN_SERVER_TOKEN', 'env-frontdoor-token');
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'managed-env-tok-'));
+    const release = vi.fn(async () => {});
+    const close = vi.fn(async () => {});
+    const children: ChildProcess[] = [];
+    const state = sampleState();
+    await mkdir(path.join(directory, 'logs'));
+    mocks.resolveRuntime.mockResolvedValue({
+      java: '/package/jre/bin/java',
+      serverJar: '/package/server.jar',
+      cliEntry: '/package/cli.js',
+    });
+    mocks.loadModels.mockReturnValue({ models: [], defaultModelId: undefined });
+    mocks.openState.mockResolvedValue({ state, directory, release });
+    mocks.spawn.mockImplementation((_command, _args, options) => {
+      const pid = 210_000 + children.length;
+      const child = Object.assign(new EventEmitter(), {
+        pid,
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+        kill: vi.fn(() => {
+          Object.assign(child, { signalCode: 'SIGTERM' });
+          child.emit('exit', null, 'SIGTERM');
+          return true;
+        }),
+      }) as unknown as ChildProcess;
+      if (children.length === 0) {
+        const runtimeDir = (options as { env?: NodeJS.ProcessEnv } | undefined)
+          ?.env?.['QWEN_RUNTIME_DIR'];
+        if (runtimeDir) {
+          mkdirSync(runtimeDir, { recursive: true });
+          writeFileSync(
+            path.join(runtimeDir, HOSTED_HARNESS_HEALTH_FILENAME),
+            JSON.stringify({
+              format: HOSTED_HARNESS_HEALTH_FORMAT,
+              pid,
+              instanceId: 'managed-local',
+              bootId: '11111111-1111-4111-8111-111111111111',
+              state: 'ACCEPTING',
+              pollStatus: 'ok',
+              startedAt: Date.now(),
+              lastPollAt: Date.now(),
+              updatedAt: Date.now(),
+            }),
+          );
+        }
+      }
+      children.push(child);
+      return child;
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(new Response('ready'))
+        .mockResolvedValueOnce(new Response('{}')),
+    );
+    mocks.startWeb.mockResolvedValue({
+      url: 'http://127.0.0.1:9001',
+      server: new EventEmitter(),
+      close,
+    });
+
+    try {
+      const handle = await runManagedLocalServe({
+        port: 0,
+        dataDirectory: directory,
+      });
+      expect(handle.resolvedToken).toBe('env-frontdoor-token');
+      expect(mocks.startWeb).toHaveBeenCalledWith(
+        expect.objectContaining({
+          token: 'env-frontdoor-token',
+          requireAuth: true,
+        }),
+        expect.anything(),
+      );
+      await handle.close();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});

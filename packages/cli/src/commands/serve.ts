@@ -11,6 +11,10 @@ import type { Argv, CommandModule } from 'yargs';
 import type { ServeChannelSelection } from '../serve/types.js';
 import type { RunHandle } from '../serve/run-qwen-serve.js';
 import { normalizeServeChannelSelection } from '../serve/channel-selection.js';
+import {
+  buildManagedLocalServeOptionsFromArgv,
+  validateManagedLocalFlags,
+} from '../serve/managed-local-frontdoor-options.js';
 // Type-only imports — no runtime cost. The serve module pulls in express +
 // body-parser + qs + the daemon transport stack; static-importing it from
 // here would tax every `qwen` invocation (interactive, mcp, channel, etc.)
@@ -79,29 +83,7 @@ export function validateHostedHarnessPullFlags(args: readonly string[]): void {
   }
 }
 
-export function validateManagedLocalFlags(args: readonly string[]): void {
-  const supported = new Set([
-    '--managed',
-    '--managed-data-dir',
-    '--port',
-    '--hostname',
-    '--open',
-    '--no-open',
-    '--open-with-auth',
-    '--no-open-with-auth',
-    '--web',
-    '--require-auth',
-    '--http-bridge',
-  ]);
-  const unsupported = args.find(
-    (arg) => arg.startsWith('--') && !supported.has(arg.split('=')[0]!),
-  );
-  if (unsupported) {
-    throw new Error(
-      `${unsupported.split('=')[0]} is not supported with --managed. Use --port, --managed-data-dir, and --open.`,
-    );
-  }
-}
+export { validateManagedLocalFlags };
 
 export function validateManagedWebFlags(args: readonly string[]): void {
   const supported = new Set([
@@ -293,6 +275,7 @@ interface ServeArgs {
   profile: 'default' | 'hosted-harness';
   managed: boolean;
   'managed-data-dir'?: string;
+  'managed-approval-mode'?: string;
   'managed-web-config'?: string;
   'hosted-harness-capability-digest'?: string;
   token?: string;
@@ -412,6 +395,12 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         requiresArg: true,
         description:
           'Private persistent data directory for --managed; defaults to <Qwen home>/managed-local.',
+      })
+      .option('managed-approval-mode', {
+        type: 'string',
+        requiresArg: true,
+        description:
+          'Deployment default approval mode for --managed Hosted Sessions: "default" (default) or "auto-edit". Hosted Workspace Shell disallows "yolo" as the deployment default; select Full Access per session in WebShell.',
       })
       .option('managed-web-config', {
         type: 'string',
@@ -1026,41 +1015,21 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         const serveIndex = process.argv.indexOf('serve');
         if (serveIndex >= 0)
           validateManagedLocalFlags(process.argv.slice(serveIndex + 1));
-        if (
-          argv.hostname !== DEFAULT_SERVE_HOSTNAME ||
-          argv.profile !== 'default' ||
-          !argv.web ||
-          argv.workspace !== undefined ||
-          argv['conversations-dir'] !== undefined ||
-          argv.token !== undefined ||
-          argv['tls-cert'] ||
-          argv['tls-key'] ||
-          argv['local-control'] ||
-          argv.join ||
-          argv['agent-host-server'] ||
-          argv.channel !== undefined ||
-          argv['experimental-paired-engines'] ||
-          argv['experimental-managed-agents'] ||
-          argv['experimental-managed-runtime-worker'] ||
-          argv['experimental-managed-runtime-auto-local'] ||
-          argv['experimental-managed-runtime-url'] !== undefined ||
-          argv['managed-runtime-broker-url'] !== undefined ||
-          argv['managed-runtime-broker-token'] !== undefined ||
-          argv['allow-origin']?.length ||
-          argv['enable-session-shell'] ||
-          !argv['http-bridge']
-        ) {
-          throw new Error(
-            '--managed uses its own loopback services, persistent credentials, and application-owned Workspaces. Use --port, --managed-data-dir, and --open; other deployment, workspace-import, or execution modes cannot be combined.',
+        const managedOptions = buildManagedLocalServeOptionsFromArgv(
+          argv,
+          process.env,
+        );
+        if (argv.token) {
+          writeStderrLine(
+            'qwen serve: --token is visible in the process command line; ' +
+              'prefer the QWEN_SERVER_TOKEN env var for any non-trivial ' +
+              'deployment.',
           );
         }
         const { runManagedLocalServe } = await import(
           '../serve/managed-local-serve.js'
         );
-        const handle = await runManagedLocalServe({
-          port: argv.port,
-          dataDirectory: argv['managed-data-dir'],
-        });
+        const handle = await runManagedLocalServe(managedOptions);
         await maybeOpenWebShellBrowser(
           handle,
           argv.open || argv['open-with-auth'],
@@ -1076,6 +1045,12 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
     }
     if (argv['managed-data-dir'] !== undefined) {
       writeStderrLine('qwen serve: --managed-data-dir requires --managed.');
+      process.exit(1);
+    }
+    if (argv['managed-approval-mode'] !== undefined) {
+      writeStderrLine(
+        'qwen serve: --managed-approval-mode requires --managed.',
+      );
       process.exit(1);
     }
     if (
