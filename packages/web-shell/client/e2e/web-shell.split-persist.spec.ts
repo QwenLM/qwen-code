@@ -768,6 +768,13 @@ test('offers scheduled task bound sessions in the Split View picker', async ({
   );
   scenario.sessions.push({
     ...scenario.sessions[0]!,
+    sessionId: 'waiting-session',
+    displayName: 'Future reminder',
+    sourceType: 'scheduled_task',
+    scheduledTaskPending: true,
+  });
+  scenario.sessions.push({
+    ...scenario.sessions[0]!,
     sessionId: 'channel-session',
     displayName: 'Channel session',
     sourceType: 'channel',
@@ -784,7 +791,12 @@ test('offers scheduled task bound sessions in the Split View picker', async ({
   await expect(
     split.getByRole('option', { name: 'Channel session', exact: true }),
   ).toHaveCount(0);
-  await split.getByRole('option', { name: 'Session B', exact: true }).click();
+  const bound = split.getByRole('option', { name: 'Session B', exact: true });
+  await expect(bound).toBeVisible();
+  await expect(
+    split.getByRole('option', { name: 'Future reminder' }),
+  ).toHaveCount(0);
+  await bound.click();
   await expect(
     page.locator(`[data-pane-session-id="${SESSION_B}"]`),
   ).toBeVisible();
