@@ -74,6 +74,7 @@ import {
   computeTranscriptWindow,
   itemOffsets,
   keepPinnedWindow,
+  windowContains,
   type TranscriptWindow,
 } from './transcript-window.js';
 import { assistantMarkdownForRender } from './markdown-heal.js';
@@ -414,6 +415,11 @@ function useTranscriptWindow(
   // window rather than unmounting the anchor; the view catches up after the
   // drag ends.
   win = keepPinnedWindow(win, pinnedIndex, mountedRef.current);
+  const selectionPinLost =
+    pinnedIndex !== undefined && !windowContains(win, pinnedIndex);
+  useLayoutEffect(() => {
+    if (selectionPinLost) renderer?.clearSelection?.();
+  }, [renderer, selectionPinLost]);
   // Recorded here rather than in the frame handler: the render body is what
   // mounts a window, so it is also what can say which items the move pulled in
   // above the viewport.
@@ -471,11 +477,15 @@ function useTranscriptWindow(
         trailingRows: trailingRowsRef.current,
         pinnedIndex,
       });
-      if (
-        pinnedIndex !== undefined &&
-        !(next.start <= pinnedIndex && pinnedIndex < next.end)
-      ) {
-        return false;
+      if (pinnedIndex !== undefined && !windowContains(next, pinnedIndex)) {
+        if (windowContains(mountedRef.current, pinnedIndex)) {
+          return false;
+        }
+        // Both the live viewport and the last mounted slice lost the anchor.
+        // Clearing here is pre-commit: the next render follows the viewport
+        // instead of freezing on a stale range that paints nothing.
+        renderer?.clearSelection?.();
+        return !sameWindow(next, mountedRef.current, screenReader);
       }
       return !sameWindow(next, mountedRef.current, screenReader);
     };

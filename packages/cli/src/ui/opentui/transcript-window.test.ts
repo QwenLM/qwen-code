@@ -294,6 +294,18 @@ describe('computeTranscriptWindow', () => {
         visibleEnd: 0,
       }),
     ).toBe(next);
+    // The previous window itself no longer holds the anchor; freezing on it
+    // would paint a stale range, so the live window wins and the caller clears.
+    expect(
+      keepPinnedWindow(next, 5, {
+        start: 10,
+        end: 20,
+        topPad: 10,
+        bottomPad: 0,
+        visibleStart: 10,
+        visibleEnd: 20,
+      }),
+    ).toBe(next);
   });
 
   it('does not exceed the mount cap to keep a far-away drag anchor', () => {

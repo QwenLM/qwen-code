@@ -14,6 +14,7 @@ import {
   DISABLED_HOOKS_SETTING,
 } from './hook-settings.js';
 import { SKILL_SETTINGS_PROPERTIES } from './skill-settings-schema.js';
+import { OPEN_TUI_SCROLLBAR_SETTINGS } from './settings-schema-opentui.js';
 import type {
   MCPServerConfig,
   BugCommandSettings,
@@ -1493,16 +1494,7 @@ const SETTINGS_SCHEMA = {
           'Show the auto-hiding scrollbar in the in-app scrollable viewport (Virtualized History). The bar appears while scrolling and fades out when idle. Disable to hide it entirely. The OpenTUI renderer does not read this setting; see ui.showOpenTuiScrollbar.',
         showInDialog: true,
       },
-      showOpenTuiScrollbar: {
-        type: 'boolean',
-        label: 'Show Scrollbar (OpenTUI)',
-        category: 'UI',
-        requiresRestart: true,
-        default: false,
-        description:
-          'Show the native OpenTUI transcript scrollbar. Hidden by default so the conversation can use the extra column; enable and restart to show the bar whenever the transcript overflows. Independent of ui.showScrollbar, which the OpenTUI renderer does not read.',
-        showInDialog: true,
-      },
+      ...OPEN_TUI_SCROLLBAR_SETTINGS,
       mouseTracking: {
         type: 'boolean',
         label: 'Mouse Tracking',
