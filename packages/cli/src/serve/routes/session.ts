@@ -312,6 +312,7 @@ import {
   failedBatchMember,
   isGenerationClosedError,
   MAX_BATCH_WORKSPACES,
+  MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES,
   canonicalizeExistingAncestorAsync,
   canonicalizeIfPresentAsync,
   MAX_MEMBER_BYTES,
@@ -8925,7 +8926,7 @@ export function registerSessionRoutes(
       workspaces: z
         .array(z.string().min(1).max(MAX_SELECTOR_CHARS))
         .min(1)
-        .max(MAX_BATCH_WORKSPACES),
+        .max(MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES),
     })
     .strict();
 
