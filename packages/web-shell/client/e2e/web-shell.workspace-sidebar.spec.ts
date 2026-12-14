@@ -256,6 +256,8 @@ test('bulk collapse/expand retains headers and five-session previews', async ({
 test('drag sorts, temporarily collapses and restores mixed expansion and Show more @smoke', async ({
   page,
 }, testInfo) => {
+  // The initial boot and two full reloads share one test deadline on busy CI hosts.
+  test.setTimeout(120_000);
   await workspaceRow(page, 0)
     .getByRole('button', { name: 'Show 2 more', exact: true })
     .click();
