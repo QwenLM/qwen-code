@@ -268,12 +268,16 @@ describe('runQwenServe retention close wiring', () => {
     // the cached-teardown case: the next signal must not SIGKILL the children.
     // The graceful drain re-entry itself is not observable here — the lifecycle
     // controller short-circuits a repeat close — and is pinned by the real
-    // `--retry-signal` daemon chain instead.
-    const { sigterm, forcedExitLogged } = await startWithDrainError(
+    // `--retry-signal` daemon chain instead. The exitSpy oracle pins that the
+    // handler returns without exiting at all: a catch that falls through to
+    // process.exit(1) never logs "forcing exit", so the warning check alone
+    // would stay green through that regression.
+    const { exitSpy, sigterm, forcedExitLogged } = await startWithDrainError(
       new WorktreeRetentionFlushError([new Error('claim capture refused')]),
     );
     await sigterm('SIGTERM');
     expect(forcedExitLogged()).toBe(false);
+    expect(exitSpy).not.toHaveBeenCalled();
     handle = undefined;
   }, 60_000);
 
