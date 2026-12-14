@@ -93,12 +93,6 @@ interface CloneScanResult {
 }
 
 /**
- * The watch-state file names a worktree's `.qwen/tmp` held, sorted and joined.
- * Names rather than the directory's stat signature: a shared clone's siblings
- * write unrelated scratch into the same directory, and a directory mtime would
- * invalidate the whole clone cache on every such write.
- */
-/**
  * Minimum age of a `.qwen/tmp` directory's mtime before a matching `stat`
  * signature can skip `readdir`. Guards against coarse filesystem timestamp
  * resolution where a watch file is created in the same clock quantum as a
@@ -106,6 +100,12 @@ interface CloneScanResult {
  */
 export const RACY_TMP_DIR_WINDOW_MS = 2_000;
 
+/**
+ * The watch-state file names a worktree's `.qwen/tmp` held, sorted and joined.
+ * Names rather than the directory's stat signature: a shared clone's siblings
+ * write unrelated scratch into the same directory, and a directory mtime would
+ * invalidate the whole clone cache on every such write.
+ */
 interface ObservedTmpWatchNames {
   path: string;
   names: string;

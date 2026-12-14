@@ -242,6 +242,7 @@ function deriveUpstreamRefPath(
     !refName.startsWith('refs/') ||
     refName.includes('..') ||
     refName.includes('\0') ||
+    refName.includes('\\') ||
     path.isAbsolute(refName)
   ) {
     return null;
