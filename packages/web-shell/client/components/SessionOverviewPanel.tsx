@@ -1796,13 +1796,18 @@ function SessionOverviewPanelInner({
     setPagination((prev) =>
       prev.pageIndex === 0 ? prev : { ...prev, pageIndex: 0 },
     );
-    setRowSelection({});
     setDetailsOpen(null);
   }, [excludedWorkspaceCwds, groupByParent, searchQuery, statusFilter]);
+  // Grouping is a view toggle, not a filter: it must not discard the batch.
+  // Sessions genuinely removed by a filter are dropped by the prune below.
   useEffect(() => {
-    const validIds = new Set(
-      displayRows.map((row) => getSessionIdentity(row.card)),
-    );
+    setRowSelection({});
+  }, [excludedWorkspaceCwds, searchQuery, statusFilter]);
+  // Prune against the filtered sessions, not the rendered rows: collapsing a
+  // parent group hides child rows without removing the sessions, and a pure
+  // view toggle must not destroy their selection.
+  useEffect(() => {
+    const validIds = new Set(filteredCards.map(getSessionIdentity));
     setRowSelection((prev) => {
       const next = Object.fromEntries(
         Object.entries(prev).filter(([identity]) => validIds.has(identity)),
@@ -1811,7 +1816,7 @@ function SessionOverviewPanelInner({
         ? prev
         : next;
     });
-  }, [displayRows]);
+  }, [filteredCards]);
   useEffect(() => {
     setPagination((prev) => {
       const lastPageIndex = Math.max(
@@ -1824,17 +1829,41 @@ function SessionOverviewPanelInner({
     });
   }, [displayRows.length]);
 
+  const selectedIdentityCount = useMemo(
+    () =>
+      filteredCards.reduce(
+        (count, card) =>
+          count + (rowSelection[getSessionIdentity(card)] ? 1 : 0),
+        0,
+      ),
+    [filteredCards, rowSelection],
+  );
+
   const columns = useMemo<ColumnDef<OverviewDisplayRow>[]>(
     () => [
       {
         id: 'select',
-        header: ({ table }) => (
+        // Same universe as the batch: rendered rows alone would leave a
+        // collapsed group's selection armed with no way to clear it.
+        header: () => (
           <Checkbox
             checked={
-              table.getIsAllRowsSelected() ||
-              (table.getIsSomeRowsSelected() && 'indeterminate')
+              (filteredCards.length > 0 &&
+                selectedIdentityCount === filteredCards.length) ||
+              (selectedIdentityCount > 0 && 'indeterminate')
             }
-            onCheckedChange={(value) => table.toggleAllRowsSelected(!!value)}
+            onCheckedChange={(value) =>
+              setRowSelection(
+                value
+                  ? Object.fromEntries(
+                      filteredCards.map((card) => [
+                        getSessionIdentity(card),
+                        true,
+                      ]),
+                    )
+                  : {},
+              )
+            }
             aria-label={t('sessionsOverview.selectAll')}
           />
         ),
@@ -2388,6 +2417,7 @@ function SessionOverviewPanelInner({
       canRenameCard,
       cancelRename,
       editingIdentity,
+      filteredCards,
       handleExport,
       isAmbiguousLiveCard,
       isCurrentCard,
@@ -2396,6 +2426,7 @@ function SessionOverviewPanelInner({
       restoreWorktree,
       restoreWorktreeEnabled,
       restoringIds,
+      selectedIdentityCount,
       sessionMetadataEnabled,
       sessionDetailsProps,
       startBindPr,
@@ -2437,10 +2468,22 @@ function SessionOverviewPanelInner({
         : current,
     );
   }, [visibleRows, clampPending, editingIdentity, cancelRename]);
-  const selectedCards = table
+  const visibleSelectedCards = table
     .getSortedRowModel()
     .rows.filter((row) => row.getIsSelected())
     .map((row) => row.original.card);
+  const visibleSelectedIds = new Set(
+    visibleSelectedCards.map(getSessionIdentity),
+  );
+  // Selection is a set of sessions, not of rendered rows: a collapsed group's
+  // selected children stay actionable, matching how paging already behaves.
+  const selectedCards = [
+    ...visibleSelectedCards,
+    ...filteredCards.filter((card) => {
+      const identity = getSessionIdentity(card);
+      return rowSelection[identity] && !visibleSelectedIds.has(identity);
+    }),
+  ];
   const selectedCount = selectedCards.length;
   const canOpenSelection =
     selectedCount > 0 &&
@@ -2746,7 +2789,10 @@ function SessionOverviewPanelInner({
                 : 'sessionsOverview.sessionCount',
               {
                 count: selectedCount,
-                total: displayRows.length,
+                // Denominator is the selection's universe, not the rendered
+                // rows: a collapsed group would otherwise print "2 of 1".
+                total:
+                  selectedCount > 0 ? filteredCards.length : displayRows.length,
               },
             )}
           </span>

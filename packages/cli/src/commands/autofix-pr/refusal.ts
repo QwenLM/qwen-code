@@ -93,6 +93,8 @@ const ROUND_COMMANDS = new Set([
   'push',
   'reply',
   'rerun',
+  'round-begin',
+  'round-finish',
 ]);
 
 export function nextStep(command: string, code: RefusalCode): RefusalNext {
@@ -112,7 +114,9 @@ export function nextStep(command: string, code: RefusalCode): RefusalNext {
       return ROUND_COMMANDS.has(command) ? 'end_task' : 'report';
     case 'worktree_dirty':
       if (command === 'sync') return 'discard';
-      return command === 'push' ? 'needs_human' : 'report';
+      return command === 'push' || command === 'round-finish'
+        ? 'needs_human'
+        : 'report';
     case 'no_failed_job':
       return 'rerun';
     case 'no_background_fix':
@@ -128,7 +132,13 @@ export function nextStep(command: string, code: RefusalCode): RefusalNext {
       // Whatever stopped a push or a re-run, nothing was pushed or re-run
       // for sure: its items need a person. A reply that failed is still
       // owed, and its second run skips what the first one posted.
-      if (command === 'push' || command === 'rerun') return 'needs_human';
+      if (
+        command === 'push' ||
+        command === 'rerun' ||
+        command === 'round-finish'
+      ) {
+        return 'needs_human';
+      }
       return command === 'reply' ? 'retry' : 'report';
     default: {
       const unknown: never = code;

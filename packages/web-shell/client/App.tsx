@@ -232,6 +232,7 @@ import {
   type ComposerChipTask,
 } from './utils/composerTasks';
 import { useOpenRemoteSession } from './hooks/use-open-remote-session';
+import { usePrWatchesNavigation } from './hooks/use-pr-watches-navigation';
 import {
   getScheduledTaskActivityKey,
   getTaskActivityKey,
@@ -1639,7 +1640,7 @@ export interface WebShellProps {
   allowedApprovalModes?: readonly WebShellApprovalMode[];
   /** Composer presentation shared by the main chat, split panes, and side tasks. */
   composerVariant?: 'default' | 'simple';
-  /** Show the composer focus glow and typing animation. Defaults to true. */
+  /** Show the composer focus glow and typing animation. Defaults to false; pass true to enable. */
   composerGlowEnabled?: boolean;
   /** Turn off Up/Down prompt recall for this shell, regardless of the browser preference. */
   disableArrowKeyHistory?: boolean;
@@ -11959,17 +11960,24 @@ export function App({
     closeMobileDrawer,
     setDaemonStatusTabRequest,
   });
-  const openScheduledTasks = useCallback(() => {
-    splitClassificationGenerationRef.current += 1;
-    setActivePanel(null);
-    // Route through showChat so leaving the cockpit strips its ?view=cockpit
-    // deep link — the URL-sync removal branch only fires when the feature is
-    // disabled, and a stale deep link would reopen the cockpit on reload or
-    // Forward navigation instead of the view actually on screen.
-    if (!navigationRef.current) showChat();
-    setMainView('scheduledTasks');
-    navigationRef.current?.openPage('scheduled-tasks');
-  }, [showChat]);
+  const openFullPage = useCallback(
+    (view: MainView, page: WebShellPage) => {
+      splitClassificationGenerationRef.current += 1;
+      setActivePanel(null);
+      // Route through showChat so leaving the cockpit strips its ?view=cockpit
+      // deep link — the URL-sync removal branch only fires when the feature is
+      // disabled, and a stale deep link would reopen the cockpit on reload or
+      // Forward navigation instead of the view actually on screen.
+      if (!navigationRef.current) showChat();
+      setMainView(view);
+      navigationRef.current?.openPage(page);
+    },
+    [showChat],
+  );
+  const openScheduledTasks = useCallback(
+    () => openFullPage('scheduledTasks', 'scheduled-tasks'),
+    [openFullPage],
+  );
   const openWorkflows = useCallback(() => {
     if (!projectFeaturesAvailable || !workflowsEnabled) return;
     splitClassificationGenerationRef.current += 1;
@@ -11985,22 +11993,15 @@ export function App({
       showChat();
     }
   }, [mainView, projectFeaturesAvailable, showChat, workflowsEnabled]);
-  const openGoals = useCallback(() => {
-    splitClassificationGenerationRef.current += 1;
-    setActivePanel(null);
-    // See openScheduledTasks: leaving the cockpit must strip its deep link.
-    if (!navigationRef.current) showChat();
-    setMainView('goals');
-    navigationRef.current?.openPage('goals');
-  }, [showChat]);
-  const openPrWatches = useCallback(() => {
-    splitClassificationGenerationRef.current += 1;
-    setActivePanel(null);
-    // See openScheduledTasks: leaving the cockpit must strip its deep link.
-    if (!navigationRef.current) showChat();
-    setMainView('prWatches');
-    navigationRef.current?.openPage('pr-watches');
-  }, [showChat]);
+  const openGoals = useCallback(
+    () => openFullPage('goals', 'goals'),
+    [openFullPage],
+  );
+  const {
+    target: prLinkTarget,
+    nonce: prLinkTargetNonce,
+    open: openPrWatches,
+  } = usePrWatchesNavigation(closeMobileDrawer, openFullPage);
   // A daemon that stops listing watches (another daemon behind the same
   // origin) leaves no page to show.
   useEffect(() => {
@@ -21412,7 +21413,7 @@ export function App({
           return;
         }
       }
-      openPrWatches();
+      openPrWatches(entry.watch.url);
     },
     [
       autofixPrOperableWorkspaces,
@@ -21442,6 +21443,7 @@ export function App({
             startInNewSession: startAutofixPrFromAction,
             startInSession: startAutofixPrInSession,
             openWatch: openAutofixPrWatch,
+            openPrLinks: openPrWatches,
           }
         : null,
     [
@@ -21451,6 +21453,7 @@ export function App({
       getAutofixWatchListForWorkspace,
       isAutofixWatchStateReadyForWorkspace,
       openAutofixPrWatch,
+      openPrWatches,
       sharedAutofixPrWatches.error,
       sharedAutofixPrWatches.lists,
       sharedAutofixPrWatches.loaded,
@@ -27974,10 +27977,7 @@ export function App({
                     : {})}
                   {...(prWatchesAvailable
                     ? {
-                        onOpenPrWatches: () => {
-                          closeMobileDrawer();
-                          openPrWatches();
-                        },
+                        onOpenPrWatches: () => openPrWatches(),
                       }
                     : {})}
                   onOpenSessions={openSessionsOverviewFromSidebar}
@@ -28968,6 +28968,8 @@ export function App({
                             ? handleOpenLocalControlSettings
                             : undefined
                         }
+                        onOpenSession={handleOpenSessionFromOverview}
+                        currentSessionId={connection.sessionId ?? undefined}
                       />
                     ) : activePanel === 'extensions' ? (
                       <ExtensionsManagerPage
@@ -29401,6 +29403,8 @@ export function App({
                     </div>
                     <div className={styles.fullPageBody}>
                       <AutofixPrWatchesDialog
+                        targetUrl={prLinkTarget}
+                        targetNonce={prLinkTargetNonce}
                         // Stopping runs the skill in the watch's own session,
                         // as a scheduled task's manual run does.
                         onRunPrompt={runTaskManually}

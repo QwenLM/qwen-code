@@ -426,9 +426,10 @@ export function sendWorkspaceRuntimeUnavailable(
   });
 }
 
-// Shared bounds of disk-scanning plural batch routes (`POST /sessions/catalog`,
-// `POST /sessions/restart-recovery`).
+// Shared bounds of the disk-scanning plural batch routes, with a higher bound
+// for `POST /sessions/catalog`.
 export const MAX_BATCH_WORKSPACES = 20;
+export const MAX_CATALOG_BATCH_WORKSPACES = 64;
 
 /**
  * Maximum workspace selectors accepted by `POST /sessions/live-state`.
