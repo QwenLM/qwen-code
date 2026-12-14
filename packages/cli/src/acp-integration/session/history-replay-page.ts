@@ -12,7 +12,7 @@ import type {
   SessionTranscriptCursorState,
   SessionTranscriptRecordPage,
 } from '@qwen-code/qwen-code-core';
-import { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import {
   parseGoalSnapshotV2,
   parseGoalStateCause,
@@ -22,6 +22,11 @@ import {
   restorableAskUserQuestionCallIds,
 } from '@qwen-code/qwen-code-core/core/ask-user-question-restore.js';
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
+import {
+  LOAD_REPLAY_MAX_BYTES,
+  LOAD_REPLAY_MAX_UPDATES,
+  type BridgeLoadReplayEnvelope,
+} from '@qwen-code/acp-bridge/bridgeTypes';
 import type { TranscriptReplayStateV1 } from '@qwen-code/acp-bridge/transcriptReplay';
 import { Buffer } from 'node:buffer';
 import * as path from 'node:path';
@@ -259,6 +264,25 @@ export function degradeReplayEnvelopeAppHtml(
       Buffer.byteLength(JSON.stringify(blanked), 'utf8') -
       Buffer.byteLength(JSON.stringify(update), 'utf8');
     envelope.updates[i] = blanked;
+  }
+}
+
+export function validateLoadReplayEnvelope(
+  sessionId: string,
+  envelope: BridgeLoadReplayEnvelope,
+  maxBytes: number = LOAD_REPLAY_MAX_BYTES,
+): void {
+  if (envelope.updates.length > LOAD_REPLAY_MAX_UPDATES) {
+    throw new HistoryReplayLimitError(
+      sessionId,
+      'updates',
+      envelope.updates.length,
+      LOAD_REPLAY_MAX_UPDATES,
+    );
+  }
+  const pageBytes = Buffer.byteLength(JSON.stringify(envelope), 'utf8');
+  if (pageBytes > maxBytes) {
+    throw new HistoryReplayLimitError(sessionId, 'bytes', pageBytes, maxBytes);
   }
 }
 
@@ -651,6 +675,9 @@ export async function acquireLightweightTranscriptReplayConfig(
       retired: false,
       pending: (async (): Promise<Config | undefined> => {
         try {
+          const { Config } = await import(
+            '@qwen-code/qwen-code-core/config/config.js'
+          );
           const config = new Config({
             sessionId: 'daemon-transcript-replay',
             targetDir: resolvedWorkspaceCwd,

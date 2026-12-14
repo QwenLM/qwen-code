@@ -6,17 +6,21 @@
 
 import { describe, it, expect, expectTypeOf } from 'vitest';
 import {
-  DEFAULT_QWEN_CUSTOM_IGNORE_FILE_NAMES,
   GOAL_MAX_ACTIVE_MINUTES_CAP,
   GOAL_MAX_TURNS_CAP,
-  HELD_EXPIRY_OPTIONS,
-  HookEventName,
+} from '@qwen-code/qwen-code-core/config/goal-limits.js';
+import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
+import { HELD_EXPIRY_OPTIONS } from '@qwen-code/qwen-code-core/ipc/inbound-gate.js';
+import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
+import {
+  DEFAULT_SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH,
+  SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH_LIMIT,
+} from '@qwen-code/qwen-code-core/telemetry/constants.js';
+import {
   MAX_WEB_SEARCH_MAX_PER_SESSION,
   MAX_WEB_SEARCH_TIMEOUT_MS,
-  DEFAULT_SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH,
-  OutputFormat,
-  SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH_LIMIT,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/tools/web-search-constants.js';
+import { DEFAULT_QWEN_CUSTOM_IGNORE_FILE_NAMES } from '@qwen-code/qwen-code-core/utils/qwenIgnoreParser.js';
 import {
   getSettingsSchema,
   type SettingDefinition,
@@ -781,6 +785,18 @@ describe('SettingsSchema', () => {
         'user',
         'extension',
         'bundled',
+      ]);
+    });
+
+    it('defines skills.listing as a restart-required names/full enum defaulting to names', () => {
+      const listing = getSettingsSchema().skills.properties.listing;
+
+      expect(listing.type).toBe('enum');
+      expect(listing.default).toBe('names');
+      expect(listing.requiresRestart).toBe(true);
+      expect(listing.options?.map((option) => option.value)).toEqual([
+        'names',
+        'full',
       ]);
     });
 

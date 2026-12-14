@@ -2126,10 +2126,12 @@ describe('package scripts', () => {
         expect([...retried.calls].sort()).toEqual(
           [
             ...passing.calls,
-            sideWorkspaces.replace(
-              '--workspace=@qwen-code/acp-bridge --workspace=@qwen-code/web-shell --workspace=@qwen-code/sdk',
-              '--workspace=@qwen-code/web-shell',
-            ),
+            sideWorkspaces
+              .replace(
+                '--workspace=@qwen-code/acp-bridge --workspace=@qwen-code/web-shell --workspace=@qwen-code/sdk',
+                '--workspace=@qwen-code/web-shell',
+              )
+              .replace('workers=2/3', 'workers=1/1'),
           ].sort(),
         );
 
@@ -2142,6 +2144,14 @@ describe('package scripts', () => {
         expect(mainRetried.stdout).toContain(
           'Every test passed but Vitest reported the worker RPC timeout',
         );
+
+        expect(
+          mainRetried.calls.find((call) =>
+            call.startsWith(
+              'npm run test:ci --workspace=@qwen-code/qwen-code-core ',
+            ),
+          ),
+        ).toContain('workers=2/3');
 
         // An operator can make the first failure stand without a PR.
         const retryOff = run('rpc-retry-off', {
@@ -2588,15 +2598,14 @@ describe('package scripts', () => {
   );
 
   it.runIf(process.platform === 'linux')(
-    'runs the workspace retry loop for every configured round',
+    'retries only while the latest suite report proves an RPC timeout',
     () => {
       const harness = laneRetryHarness();
       try {
         const { run, rpcReport } = harness;
         // RPC_RETRY is a count: with 2, the affected workspace is attempted
         // three times (the batch plus two re-runs) and a stall that outlives
-        // them still fails, which is the only shape that reaches the loop's
-        // second round and its status reset.
+        // them still fails.
         const twoRounds = run('workspace-two-rounds', {
           report: rpcReport('@qwen-code/web-shell'),
           reportOnce: false,
@@ -2608,6 +2617,22 @@ describe('package scripts', () => {
             call.includes('--workspace=@qwen-code/web-shell'),
           ).length,
         ).toBe(3);
+
+        for (const [name, match] of [
+          ['workspace-error', '--workspace=@qwen-code/web-shell'],
+          ['scripts-error', 'test:scripts:unit'],
+        ]) {
+          const failure = run(name, {
+            report: rpcReport('@qwen-code/web-shell'),
+            reportMatch: match,
+            fail: match,
+            rpcRetry: '2',
+          });
+          expect(failure.rc, failure.stdout).toBe('7');
+          expect(
+            failure.calls.filter((call) => call.includes(match)),
+          ).toHaveLength(2);
+        }
       } finally {
         harness.dispose();
       }

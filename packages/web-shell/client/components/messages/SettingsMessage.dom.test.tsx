@@ -678,6 +678,24 @@ describe('SettingsMessage user-scope editing', () => {
     expect(setValue).toHaveBeenCalledWith('user', 'general.testFlag', true);
   });
 
+  it('allows only user-scope recap edits when workspace settings are unavailable', async () => {
+    const setValue = vi.fn().mockResolvedValue({ requiresRestart: false });
+    const setting = { ...boolSetting(), key: 'general.showSessionRecap' };
+    const container = renderPanel({
+      ...makeState([setting], setValue),
+      workspaceRecapWritable: false,
+    });
+
+    expect(switchButton(container).disabled).toBe(true);
+    clickUserTab(container);
+    expect(switchButton(container).disabled).toBe(false);
+    await act(async () => {
+      switchButton(container).click();
+    });
+    expect(setValue).toHaveBeenCalledOnce();
+    expect(setValue).toHaveBeenCalledWith('user', setting.key, true);
+  });
+
   it('describes an unset boolean switch with its visible badge', () => {
     const container = renderPanel(makeState([unsetBoolSetting()], vi.fn()));
     const control = switchButton(container);
@@ -1453,11 +1471,24 @@ describe('SettingsMessage user-scope editing', () => {
     expect(container.textContent).not.toContain('Fast Model');
     const block = container.querySelector('[data-testid="model-management"]');
     expect(block?.textContent).toContain('GPT-4o');
-    const modelButton = Array.from(block!.querySelectorAll('button')).find(
-      (b) => b.getAttribute('aria-label')?.includes('Set current'),
+    const actions = block!.querySelector<HTMLButtonElement>(
+      'button[aria-label="Model actions · GPT-4o"]',
     );
-    expect(modelButton).toBeTruthy();
-    act(() => modelButton!.click());
+    expect(actions).toBeTruthy();
+    act(() => {
+      actions!.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+    });
+    const setCurrent = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent === 'Set current');
+    expect(setCurrent).toBeTruthy();
+    act(() => {
+      setCurrent!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, button: 0 }),
+      );
+    });
     expect(modelManagementSectionProps.onSelectModel).toHaveBeenCalledWith(
       'gpt-4o(openai)',
     );

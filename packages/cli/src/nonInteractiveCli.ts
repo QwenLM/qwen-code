@@ -7,7 +7,10 @@
 import { t } from './i18n/index.js';
 import { isWrappedSystemReminderPart } from '@qwen-code/qwen-code-core/core/environmentContext.js';
 import { getLastApiPromptCancellation } from '@qwen-code/qwen-code-core/services/session-api-history.js';
-import { UnauthorizedError } from '@qwen-code/qwen-code-core/utils/errors.js';
+import {
+  getErrorStatus,
+  UnauthorizedError,
+} from '@qwen-code/qwen-code-core/utils/errors.js';
 import type { HumanPromptInput } from '@qwen-code/qwen-code-core/core/workflow-intent.js';
 import {
   runAgentLoop,
@@ -17,6 +20,11 @@ import {
   type AgentLoopToolExecutor,
 } from '@qwen-code/qwen-code-core/core/agent-loop.js';
 import type { SendMessageOptions } from '@qwen-code/qwen-code-core/core/client.js';
+import {
+  getStructuredErrorCause,
+  type StructuredError,
+} from '@qwen-code/qwen-code-core/core/turn.js';
+import { isContextLengthExceededError } from '@qwen-code/qwen-code-core/utils/contextLengthError.js';
 import type { CompletedToolCall } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
 import type { WorkflowRunHandle } from '@qwen-code/qwen-code-core/agents/runtime/workflow-runner.js';
 
@@ -89,18 +97,18 @@ import {
   buildGoalContinuationParts,
 } from '@qwen-code/qwen-code-core';
 import type { Content, Part, PartListUnion } from '@google/genai';
+import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
 import type { CLIUserMessage, PermissionMode } from './nonInteractive/types.js';
 import type { JsonOutputAdapterInterface } from './nonInteractive/io/BaseJsonOutputAdapter.js';
 import { JsonOutputAdapter } from './nonInteractive/io/JsonOutputAdapter.js';
 import { StreamJsonOutputAdapter } from './nonInteractive/io/StreamJsonOutputAdapter.js';
 import type { ControlService } from './nonInteractive/control/ControlService.js';
 
-import { handleSlashCommand } from './nonInteractiveCliCommands.js';
 import { ModSession, type ModTurn } from './services/mod-session.js';
 import { frameModPrompt } from './services/mod-prompt-frame.js';
 import type { ModQueuedPrompt } from '@qwen-code/qwen-code-core/mods/types.js';
 import { logAgentLoopEntry } from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
-import { handleAtCommand } from './ui/hooks/atCommandProcessor.js';
+import { SessionReferenceScope } from './runtime/session-references.js';
 import {
   AlreadyReportedError,
   handleError,
@@ -153,6 +161,98 @@ const STRUCTURED_SHUTDOWN_HOLDBACK_MS = 500;
  * `EOF_MEMORY_WAIT_TIMEOUT_MS`; each drain arms its own window.
  */
 const ONE_SHOT_MEMORY_WAIT_TIMEOUT_MS = 5_000;
+
+function completedTurnReason(reason: FinishReason | undefined): string {
+  switch (reason) {
+    case FinishReason.SAFETY:
+    case FinishReason.RECITATION:
+    case FinishReason.BLOCKLIST:
+    case FinishReason.PROHIBITED_CONTENT:
+    case FinishReason.SPII:
+    case FinishReason.IMAGE_SAFETY:
+    case FinishReason.IMAGE_RECITATION:
+    case FinishReason.IMAGE_PROHIBITED_CONTENT:
+    case FinishReason.IMAGE_OTHER:
+      return 'model_refusal';
+    case FinishReason.MAX_TOKENS:
+      return 'max_tokens';
+    default:
+      return 'completed';
+  }
+}
+
+function isStructuredError(error: unknown): error is StructuredError {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'message' in error &&
+    typeof (error as { message?: unknown }).message === 'string'
+  );
+}
+
+function classifyThrownErrorReason(
+  error: unknown,
+): 'prompt_too_long' | 'api_error' | 'execution_error' {
+  const cause = isStructuredError(error)
+    ? (getStructuredErrorCause(error) ?? error)
+    : error;
+  if (isContextLengthExceededError(cause)) {
+    return 'prompt_too_long';
+  }
+  if (
+    getErrorStatus(cause) !== undefined ||
+    (cause instanceof Error &&
+      /^API.*Error$/.test(cause.constructor?.name ?? ''))
+  ) {
+    return 'api_error';
+  }
+  return 'execution_error';
+}
+
+/**
+ * Tracks the finish reason of the round whose text the adapter finalizes.
+ * Each `runOnSharedLoop` call site gets its own tracker: a drained round
+ * delivers its own text, so labelling it with the foreground round's reason
+ * would misreport the outcome the delivered text actually had.
+ */
+function createFinishReasonTracker() {
+  let finishReason: FinishReason | undefined;
+  let authoredText = false;
+  const reasonFor = (stopReason: AgentLoopResult['reason']): string =>
+    stopReason === 'completed' ? completedTurnReason(finishReason) : stopReason;
+  return {
+    saw(event: ServerLlmStreamEvent) {
+      if (event.type === LlmEventType.Finished) {
+        finishReason = event.value.reason;
+      } else if (
+        event.type === LlmEventType.Retry ||
+        event.type === LlmEventType.ModelFallback
+      ) {
+        finishReason = undefined;
+        if (
+          event.type === LlmEventType.ModelFallback ||
+          event.isContinuation !== true
+        ) {
+          authoredText = false;
+        }
+      } else if (event.type === LlmEventType.Content && event.value !== '') {
+        authoredText = true;
+      }
+    },
+    reasonFor,
+    /**
+     * A drained round that authored no text leaves the adapter holding the
+     * previous round's answer, so it may not classify that answer. Explicit
+     * terminal outcomes are run-level rather than text attribution and still
+     * apply.
+     */
+    reasonForDrain(stopReason: AgentLoopResult['reason']): string | undefined {
+      return stopReason !== 'completed' || authoredText
+        ? reasonFor(stopReason)
+        : undefined;
+    },
+  };
+}
 
 function isHeadlessLoopSentinel(prompt: string): boolean {
   return (
@@ -602,6 +702,7 @@ export async function runNonInteractive(
       ).finally(() => clearTimeout(oneShotMemoryWindowTimer));
     };
     let resultEmitted = false;
+    let modelErrorReason: 'prompt_too_long' | 'api_error' | undefined;
     const emitResult = async (
       result: Parameters<JsonOutputAdapterInterface['emitResult']>[0],
     ): Promise<void> => {
@@ -683,6 +784,11 @@ export async function runNonInteractive(
 
     const llmClient = config.getLlmClient();
     const abortController = options.abortController ?? new AbortController();
+    const references = new SessionReferenceScope(
+      config,
+      prompt_id,
+      () => !abortController.signal.aborted,
+    );
     const queuedGoalTurns: HeadlessGoalTurn[] = [];
     let activeGoalTurn: HeadlessGoalTurn | undefined;
     let goalRuntimeUnsubscribe: (() => void) | undefined;
@@ -1321,6 +1427,9 @@ export async function runNonInteractive(
           modSession?.notePersonPrompt();
         let slashHandled = false;
         if (isSlashCommand(input)) {
+          const { handleSlashCommand } = await import(
+            './nonInteractiveCliCommands.js'
+          );
           const slashCommandResult = await handleSlashCommand(
             input,
             abortController,
@@ -1542,22 +1651,34 @@ export async function runNonInteractive(
             }
             promptContext = submitted.context;
           }
-          const { processedQuery, shouldProceed } = await handleAtCommand({
-            query: prompt,
-            config,
-            onDebugMessage: () => {},
-            messageId: Date.now(),
-            signal: abortController.signal,
-          });
-
-          if (!shouldProceed || !processedQuery) {
-            // An error occurred during @include processing (e.g., file not found).
-            // The error message is already logged by handleAtCommand.
-            throw new FatalInputError(
-              'Exiting due to an error processing the @ command.',
+          if (prompt.includes('@')) {
+            const { handleAtCommand } = await import(
+              './ui/hooks/atCommandProcessor.js'
             );
+            const { processedQuery, shouldProceed } = await handleAtCommand({
+              query: prompt,
+              config,
+              onDebugMessage: () => {},
+              messageId: Date.now(),
+              signal: abortController.signal,
+              ...(options.fromTool ||
+              (options.sendMessageType !== undefined &&
+                options.sendMessageType !== SendMessageType.UserQuery)
+                ? { skipSessionReferences: true }
+                : {}),
+            });
+
+            if (!shouldProceed || !processedQuery) {
+              // An error occurred during @include processing (e.g., file not found).
+              // The error message is already logged by handleAtCommand.
+              throw new FatalInputError(
+                'Exiting due to an error processing the @ command.',
+              );
+            }
+            initialPartList = processedQuery as PartListUnion;
+          } else {
+            initialPartList = [{ text: prompt }];
           }
-          initialPartList = processedQuery as PartListUnion;
         }
       }
 
@@ -1644,7 +1765,10 @@ export async function runNonInteractive(
         initialPartList = withReminder(initialPartList, recoveredAgentsNotice);
       }
 
-      let initialParts = normalizePartList(initialPartList);
+      const preparedReferences = await references.prepare(initialPartList);
+      let initialParts = normalizePartList(
+        preparedReferences?.parts ?? initialPartList,
+      );
       let fullTurnModelOverride: string | undefined;
       let fullTurnRuntimeView: RuntimeContentGeneratorView | undefined;
       const emitVisionNotice = (subtype: string, notice: string) => {
@@ -1890,6 +2014,7 @@ export async function runNonInteractive(
       let plainTextPreview = '';
       const PLAIN_TEXT_PREVIEW_LIMIT = 200;
       let loopDetected = false;
+      let terminalReason: string | undefined;
       let loopDetectedMessage = formatLoopDetectedMessage(undefined);
 
       // Shared terminal block for the structured-output success
@@ -1961,6 +2086,7 @@ export async function runNonInteractive(
           usage,
           stats,
           structuredResult: structuredSubmission,
+          terminalReason: 'completed',
         });
         return 0;
       };
@@ -2001,6 +2127,7 @@ export async function runNonInteractive(
           apiDurationMs: totalApiDurationMs,
           numTurns: turnCount,
           errorMessage: loopDetectedMessage,
+          terminalReason: 'loop_detected',
           usage,
           stats,
         });
@@ -2305,6 +2432,12 @@ export async function runNonInteractive(
                 loopDetected = true;
               }
               if (event.type === LlmEventType.Error) {
+                modelErrorReason = isContextLengthExceededError(
+                  getStructuredErrorCause(event.value.error) ??
+                    event.value.error,
+                )
+                  ? 'prompt_too_long'
+                  : 'api_error';
                 const errorText = parseAndFormatApiError(
                   event.value.error,
                   config.getContentGeneratorConfig()?.authType,
@@ -2528,12 +2661,13 @@ export async function runNonInteractive(
             !isSlashCommand(input),
           // The prompt, or the interrupted turn it continues, is a turn the
           // Mods hear once UserPromptSubmit admits it.
-          ...(modSession &&
+          ...((modSession || preparedReferences) &&
             isFirstTurn &&
             (sendType === SendMessageType.UserQuery ||
               options.continueInterrupted) && {
               onPromptAdmitted: () => {
-                modTurn = modSession.startTurn(
+                preparedReferences?.accept();
+                modTurn = modSession?.startTurn(
                   options.continueInterrupted
                     ? ''
                     : (rewrittenText ?? options.humanInput?.text ?? input),
@@ -2615,6 +2749,7 @@ export async function runNonInteractive(
           isFirstTurn = false;
           shouldFinalizeTurn = true;
         } else {
+          const finish = createFinishReasonTracker();
           const result = await runOnSharedLoop(
             {
               parts: currentMessages[0]?.parts || [],
@@ -2643,10 +2778,14 @@ export async function runNonInteractive(
                 isFirstTurn = false;
                 isFirstGoalSegment = false;
               },
-              onEvent: (event) => modTurn?.saw(event),
+              onEvent: (event) => {
+                finish.saw(event);
+                modTurn?.saw(event);
+              },
               tracksPreview: true,
             },
           );
+          terminalReason = finish.reasonFor(result.reason);
           switch (result.reason) {
             case 'surface_ended':
               // Awaited, so the run's finally closes the Mods after it.
@@ -2674,6 +2813,7 @@ export async function runNonInteractive(
             case 'tool_ended_turn': {
               shouldFinalizeTurn = true;
               if (!activeGoalTurn) break;
+              await references.close();
               await modTurn?.complete();
               llmClient.addHistory({ role: 'user', parts: result.parts ?? [] });
               await config.getChatRecordingService?.()?.flush();
@@ -2706,6 +2846,7 @@ export async function runNonInteractive(
           }
         }
         if (shouldFinalizeTurn) {
+          await references.close();
           // The turn ended; a subsequent foreground turn must not inherit a
           // teammate turn's registered prompt id (R8-F2).
           teammateTurnActive = false;
@@ -2899,6 +3040,7 @@ export async function runNonInteractive(
                   todoWorkChainId: item.todoWorkChainId,
                 };
 
+            const itemFinish = createFinishReasonTracker();
             const result = await runOnSharedLoop(
               {
                 parts: itemParts,
@@ -2931,10 +3073,15 @@ export async function runNonInteractive(
                   flushQueuedNotificationsToSdk(localQueue);
                   finalizeOneShotMonitors();
                 },
-                onEvent: (event) => itemTurn?.saw(event),
+                onEvent: (event) => {
+                  itemFinish.saw(event);
+                  itemTurn?.saw(event);
+                },
                 tracksPreview: false,
               },
             );
+            terminalReason =
+              itemFinish.reasonForDrain(result.reason) ?? terminalReason;
             if (result.reason === 'duplicate_provider_call') {
               loopDetectedMessage = emitLoopDetectedMessage(
                 config,
@@ -3196,6 +3343,7 @@ export async function runNonInteractive(
             });
             await emitResult({
               isError: true,
+              terminalReason: 'structured_output_missing',
               durationMs: Date.now() - startTime,
               apiDurationMs: totalApiDurationMs,
               numTurns: turnCount,
@@ -3208,6 +3356,7 @@ export async function runNonInteractive(
 
           await emitResult({
             isError: false,
+            terminalReason,
             durationMs: Date.now() - startTime,
             apiDurationMs: totalApiDurationMs,
             numTurns: turnCount,
@@ -3313,6 +3462,11 @@ export async function runNonInteractive(
           // and continue to the exit handler.
           await emitResult({
             isError: true,
+            terminalReason: budgetExceeded
+              ? 'budget_exceeded'
+              : abortController.signal.aborted
+                ? 'cancelled'
+                : (modelErrorReason ?? classifyThrownErrorReason(error)),
             durationMs: Date.now() - startTime,
             apiDurationMs: totalApiDurationMs,
             numTurns: turnCount,
@@ -3359,6 +3513,7 @@ export async function runNonInteractive(
         outputFormat === OutputFormat.TEXT ? t : undefined,
       );
     } finally {
+      await references.close();
       // A prompt a Mod submitted that this run did not start does not wait
       // for the next one, which a stream-json session runs on the same Mods.
       modSession?.discardSubmittedPrompts();

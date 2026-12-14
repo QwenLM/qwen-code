@@ -8,13 +8,10 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  FileReadCache,
-  ToolNames,
-  ToolRegistry,
-  type LlmClient,
-  type ToolCallRequestInfo,
-} from '@qwen-code/qwen-code-core';
+import type { LlmClient, ToolCallRequestInfo } from '@qwen-code/qwen-code-core';
+import { FileReadCache } from '@qwen-code/qwen-code-core/services/fileReadCache.js';
+import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
+import { ToolRegistry } from '@qwen-code/qwen-code-core/tools/tool-registry.js';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
 import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
@@ -57,6 +54,7 @@ type SchedulerOptions = {
   ) => void;
   isTrustedTool?: (tool: unknown) => boolean;
   readOnlyRefusalMessage?: string;
+  beforeHookContexts?: () => Promise<void>;
 };
 
 const batch = vi.hoisted(() => ({
@@ -454,7 +452,7 @@ describe('runAcpToolBatch', () => {
         isMachineTitleTool: (name: string, args?: Record<string, unknown>) =>
           machineTitleEmitter.isMachineTitleTool(name, args),
       },
-      messageEmitter: { emitAgentMessage: record('message') },
+      messageEmitter: { emitNotice: record('message') },
       sendUpdate: record('update'),
       requestPermission: async (...args: unknown[]) => {
         log.push(['permission', args[0]]);
@@ -519,6 +517,24 @@ describe('runAcpToolBatch', () => {
       duplicates: { handled: new Map(), responded: new Set() },
     });
   }
+
+  it('sends a vision bridge notice as one discrete message', async () => {
+    const result = executed(read);
+    const completed = {
+      ...result,
+      status: 'success' as const,
+      response: { ...result.response, visionBridgeNotice: 'converted image' },
+    };
+    batch.execute = async (_requests, _signal, hooks) => {
+      hooks.beforeLaunch(read, []);
+      batch.options.onToolCallsUpdate([completed]);
+      return [completed];
+    };
+    await runOnKernel([read], new AbortController().signal);
+    expect(log.filter(([name]) => name === 'message')).toEqual([
+      ['message', 'converted image'],
+    ]);
+  });
 
   it('returns at the kernel cancellation deadline while an approved tool is still running', async () => {
     vi.useFakeTimers();
@@ -1225,6 +1241,32 @@ describe('runAcpToolBatch', () => {
       'read-only host refusal for __name__',
     );
   });
+
+  it.each([
+    ['local', true],
+    ['managed', false],
+  ])(
+    'waits for the client before taking hook context on a %s engine: %s',
+    async (engine, waits) => {
+      batch.run = async () => ({ parts: [] });
+      const config = {
+        ...host.ctx.config,
+        getSessionExecutionEngine: () => engine,
+      };
+
+      await runAcpToolBatch(
+        { ...host, ctx: { ...host.ctx, config } } as AcpToolBatchHost,
+        {
+          requests: [read],
+          loop,
+          signal: new AbortController().signal,
+          duplicates: { handled: new Map(), responded: new Set() },
+        },
+      );
+
+      expect(batch.options.beforeHookContexts !== undefined).toBe(waits);
+    },
+  );
 });
 
 describe('startAcpSharedLoopRound streaming tool dispatch gates', () => {

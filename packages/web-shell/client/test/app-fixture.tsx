@@ -126,6 +126,7 @@ vi.mock('../components/managed/ManagedSessionsPage', async () => {
       navigationTarget?: HTMLElement | null;
       archivedNavigationTarget?: HTMLElement | null;
       interactive?: boolean;
+      enableDeploymentUpgrade?: boolean;
       creationSkills?: { workspaceCwd: string };
       workspaceCreationOpen?: boolean;
       onWorkspaceCreationOpenChange?: (open: boolean) => void;
@@ -139,6 +140,7 @@ vi.mock('../components/managed/ManagedSessionsPage', async () => {
           data-session={props.sessionId ?? 'new'}
           data-navigation-target={String(props.navigationTarget)}
           data-interactive={props.interactive}
+          data-enable-upgrade={String(props.enableDeploymentUpgrade)}
           data-skills-workspace={props.creationSkills?.workspaceCwd}
           data-workspace={props.workspaceId}
           data-search={props.navigationSearch}
@@ -320,6 +322,13 @@ type MockConnection = {
   gitStatus?: DaemonWorkspaceGitStatus;
   voiceTarget?: VoiceWorkspaceTarget;
   voiceStatusRevision?: VoiceStatusRevision;
+  backgroundTurn?: {
+    turnId: string;
+    taskId: string;
+    kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer';
+    startedAt: number;
+    label?: string;
+  };
   goalState?: GoalSnapshotV2;
   standaloneSession?: {
     creationRecovery?: {
@@ -2191,6 +2200,7 @@ vi.mock('../components/messages/SettingsMessage', async () => {
           'fast model (user)',
         ),
         ...[
+          'compactionModel',
           'visionModel',
           'modelFallbacks',
           'advisorModel',
@@ -2296,6 +2306,7 @@ vi.mock('../components/dialogs/ModelDialog', async () => {
           'button',
           {
             'data-testid': 'model-select',
+            'data-mode': props.mode ?? 'main',
             // Mirror the real dialog: without an explicit list it offers the
             // session's ACP models, so a scope-gating assertion sees what the
             // user would actually get.
@@ -2320,6 +2331,7 @@ vi.mock('../components/dialogs/ModelDialog', async () => {
               const id =
                 props.mode === 'image' ||
                 props.mode === 'advisor' ||
+                props.mode === 'compaction' ||
                 props.mode === 'vision' ||
                 props.mode === 'voice'
                   ? enabled
@@ -2979,12 +2991,16 @@ vi.doMock('../components/StreamingStatus', async () => {
     StreamingStatus: ({
       startedAt,
       hasActivePrompt,
+      backgroundLabel,
+      backgroundKind,
       trailing,
       onCancel,
       cancelArmed,
     }: {
       startedAt?: number;
       hasActivePrompt?: boolean;
+      backgroundLabel?: string;
+      backgroundKind?: string;
       trailing?: import('react').ReactNode;
       onCancel?: () => void;
       cancelArmed?: boolean;
@@ -2995,6 +3011,8 @@ vi.doMock('../components/StreamingStatus', async () => {
           'data-testid': 'streaming-status',
           'data-started-at': startedAt,
           'data-has-active-prompt': String(hasActivePrompt === true),
+          'data-background-label': backgroundLabel,
+          'data-background-kind': backgroundKind,
           'data-has-cancel': String(typeof onCancel === 'function'),
           'data-cancel-armed': String(cancelArmed === true),
         },
@@ -4107,9 +4125,6 @@ function emitPartialSkillMutation(
   emitSkillMutation(id, skills, 'partial');
 }
 
-// The recap is a single local annotation: the automatic trigger writes the same
-// message the manual one does, so it renders in the messages list rather than as
-// a store status block.
 function visibleRecapTexts(): string[] {
   return (testState.latestMessageListProps?.messages ?? []).flatMap(
     (message) =>
@@ -4119,35 +4134,62 @@ function visibleRecapTexts(): string[] {
   );
 }
 
-async function triggerAutoRecap(supported = true): Promise<{
+function recapSetting(effective: boolean): DaemonSettingDescriptor {
+  return {
+    key: 'general.showSessionRecap',
+    type: 'boolean',
+    label: 'Show Session Recap',
+    category: 'General',
+    requiresRestart: false,
+    default: false,
+    values: { effective },
+  };
+}
+
+function mockRecapAwayCycle() {
+  let hidden = false;
+  let now = 1;
+  vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  return () => {
+    hidden = true;
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    now += 3 * 60 * 1000;
+    hidden = false;
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+  };
+}
+
+async function triggerAutoRecap({
+  supported = true,
+  enabled = true,
+}: {
+  supported?: boolean;
+  enabled?: boolean;
+} = {}): Promise<{
   recap: ReturnType<
     typeof deferred<{ sessionId: string; recap: string | null }>
   >;
   container: HTMLElement;
   rerender: (nextProps?: React.ComponentProps<typeof App>) => void;
+  returnFromAway: () => void;
 }> {
   const recap = deferred<{ sessionId: string; recap: string | null }>();
   mockSessionActions.recapSession.mockReturnValueOnce(recap.promise);
   mockConnection.capabilities.features = supported ? ['session_recap'] : [];
+  mockWorkspace.capabilities = {
+    workspaces: [{ id: 'primary', cwd: '/tmp/project', primary: true }],
+  };
+  testState.settings = [recapSetting(enabled)];
   testState.blocks = [{}, {}, {}, {}];
-  let hidden = true;
-  Object.defineProperty(document, 'hidden', {
-    configurable: true,
-    get: () => hidden,
-  });
-  let now = 1;
-  vi.spyOn(Date, 'now').mockImplementation(() => now);
-
+  const returnFromAway = mockRecapAwayCycle();
   const { container, rerender } = renderApp();
   await flush();
-  act(() => document.dispatchEvent(new Event('visibilitychange')));
-  now += 3 * 60 * 1000;
-  hidden = false;
-  act(() => document.dispatchEvent(new Event('visibilitychange')));
+  returnFromAway();
   expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(
-    supported ? 1 : 0,
+    supported && enabled ? 1 : 0,
   );
-  return { recap, container, rerender };
+  return { recap, container, rerender, returnFromAway };
 }
 
 // A transcript block shaped like extractPendingPermission() expects. Defaults to
@@ -4284,6 +4326,7 @@ beforeEach(() => {
   };
   mockConnection.gitBranch = undefined;
   mockConnection.gitStatus = undefined;
+  mockConnection.backgroundTurn = undefined;
   // A loaded session always carries a Goal snapshot; tests that exercise the
   // hydration window (goalState still unknown) set it back to undefined.
   mockConnection.goalState = { v: 2, activity: 'idle', goal: null };
@@ -5014,6 +5057,8 @@ export {
   emitSkillMutation,
   emitPartialSkillMutation,
   visibleRecapTexts,
+  recapSetting,
+  mockRecapAwayCycle,
   triggerAutoRecap,
   makePendingPermissionBlock,
   makePlanPermissionBlock,

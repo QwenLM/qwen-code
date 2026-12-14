@@ -20,7 +20,7 @@ class FakePeerControllerError extends Error {
   }
 }
 
-vi.mock('@qwen-code/qwen-code-core', () => ({
+vi.mock('@qwen-code/qwen-code-core/ipc/peer-controllers.js', () => ({
   addPeerController: (...args: unknown[]) => addPeerController(...args),
   listPeerControllers: (...args: unknown[]) => listPeerControllers(...args),
   removePeerController: (...args: unknown[]) => removePeerController(...args),
@@ -46,7 +46,7 @@ const {
   LABEL_COL,
 } = await import('./controllers.js');
 const { MAX_CONTROLLER_LABEL_CHARS } = await import(
-  '@qwen-code/qwen-code-core'
+  '@qwen-code/qwen-code-core/ipc/peer-controllers.js'
 );
 
 const TOKEN = `qpc_${'a'.repeat(64)}`;
