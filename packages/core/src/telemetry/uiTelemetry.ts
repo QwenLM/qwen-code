@@ -271,6 +271,7 @@ const createInitialModelMetrics = (): ModelMetrics => ({
  */
 export const MAX_TRACKED_EXECUTION_IDS = 10_000;
 
+const workflowOutputTokensByMetrics = new WeakMap<SessionMetrics, number>();
 const executionIdsByMetrics = new WeakMap<SessionMetrics, Set<string>>();
 const successfulExecutionIdsByMetrics = new WeakMap<
   SessionMetrics,
@@ -329,6 +330,10 @@ function recordRequestExecutionId(
 
 const cloneSessionMetrics = (metrics: SessionMetrics): SessionMetrics => {
   const clone = structuredClone(metrics);
+  const workflowOutputTokens = workflowOutputTokensByMetrics.get(metrics);
+  if (workflowOutputTokens !== undefined) {
+    workflowOutputTokensByMetrics.set(clone, workflowOutputTokens);
+  }
   if (executionIdsOverflowed.has(metrics)) {
     executionIdsOverflowed.add(clone);
   } else {
@@ -396,6 +401,17 @@ const cloneSessionMetrics = (metrics: SessionMetrics): SessionMetrics => {
   }
   return clone;
 };
+
+function isDaemonModelUsage(event: ApiResponseEvent): boolean {
+  // The daemon tags both IDs with the usage source. A prompt ID alone can
+  // belong to a regular model response.
+  const source = event.prompt_id;
+  return (
+    (source === 'voice' || source === 'live') &&
+    typeof event.response_id === 'string' &&
+    event.response_id.startsWith(`${source}-`)
+  );
+}
 
 const createInitialSkillMetrics = (): SkillMetrics => ({
   totalCalls: 0,
@@ -650,19 +666,18 @@ export class UiTelemetryService extends EventEmitter {
   }
 
   /**
-   * Output tokens this session has been charged for so far, across every
-   * model and every source — the main loop and every subagent, because each
-   * content generator logs its API responses under the session that owns it.
-   * Read straight from the live bucket (no clone): the workflow token budget
-   * polls it on every `agent()` dispatch.
+   * Output tokens counted toward workflow budgets for this session, including
+   * the main loop and subagents. Voice and Live usage still contributes to the
+   * per-model session totals.
    */
   getTotalOutputTokens(sessionId: string): number {
     const metrics = this.#sessionMetrics.get(sessionId);
-    let total = this.#sessionOutputBaselines.get(sessionId) ?? 0;
-    for (const model of Object.values(metrics?.models ?? {})) {
-      total += model.tokens.candidates;
-    }
-    return total;
+    const responseTokens = metrics
+      ? workflowOutputTokensByMetrics.get(metrics)
+      : undefined;
+    return (
+      (this.#sessionOutputBaselines.get(sessionId) ?? 0) + (responseTokens ?? 0)
+    );
   }
 
   restoreSessionOutputTokensBaseline(sessionId: string, total: number): void {
@@ -694,6 +709,7 @@ export class UiTelemetryService extends EventEmitter {
       ...createInitialMetrics(),
       models,
     }).models;
+    workflowOutputTokensByMetrics.set(metrics, restoredTotal);
     // Raw history has no per-event convention. Never replace its full estimate
     // with an authoritative count containing only subsequent live requests.
     delete metrics.billableOutputTokens;
@@ -1034,6 +1050,13 @@ export class UiTelemetryService extends EventEmitter {
     sessionId?: string,
   ): void {
     recordRequestExecutionId(metrics, event.execution_id, true);
+    if (sessionId && !isDaemonModelUsage(event)) {
+      workflowOutputTokensByMetrics.set(
+        metrics,
+        (workflowOutputTokensByMetrics.get(metrics) ?? 0) +
+          event.output_token_count,
+      );
+    }
     const modelMetrics = this.#getOrCreateModelMetrics(metrics, event.model);
     const statsModelMetrics = sessionId
       ? this.#getOrCreateStatsModelMetrics(metrics, event.model)

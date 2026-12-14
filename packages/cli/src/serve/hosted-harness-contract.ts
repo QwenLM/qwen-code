@@ -19,6 +19,8 @@ export const HOSTED_HARNESS_CAPABILITY_DIGEST_ENV =
 export const HOSTED_LIFECYCLE_V2_PROFILES_ENV =
   'QWEN_HOSTED_LIFECYCLE_V2_PROFILES';
 export const HOSTED_HARNESS_WORK_URL_ENV = 'QWEN_MANAGED_HARNESS_WORK_URL';
+export const HOSTED_PACKAGE_PREPARATION_PREFIX =
+  '/internal/hosted-harness/v1/managed-packages';
 const LIFECYCLE_V2_PROFILES = [
   CONFINED_SHELL_PROFILE,
   'hosted-workspace-files/1',
@@ -31,6 +33,8 @@ export const HOSTED_HARNESS_PROTOCOL_VERSION = 1 as const;
 export const HOSTED_HARNESS_PROTOCOL_HEADER = 'X-Qwen-Harness-Protocol-Version';
 export const HOSTED_HARNESS_BOOT_ID_HEADER = 'X-Qwen-Harness-Boot-Id';
 export const HOSTED_HARNESS_UPGRADE = 'qwen-hosted-harness/1';
+/** When the work poll received the prompt, in epoch milliseconds. */
+export const HOSTED_TURN_RECEIVED_HEADER = 'x-qwen-turn-received-at';
 
 const CAPABILITY_DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/u;
 const UUID_PATTERN =
@@ -101,13 +105,15 @@ export function createHostedHarnessContract(
             // first placement it also takes claims of Sessions never created,
             // whose create then arrives through its poll. It also prepares
             // packages any poller may take, moving their bytes through
-            // signed object storage links.
+            // signed object storage links. Its polls renew a per-boot lease
+            // that bounds every writer it acquires.
             ...(workPull
               ? [
                   'work-pull/1',
                   'holder-channel/1',
                   'first-placement/1',
                   'managed-package-preparation-link/1',
+                  'boot-lease/1',
                 ]
               : []),
           ]),
@@ -129,6 +135,8 @@ export function createHostedHarnessContract(
       'input-attachments/1',
       'session-skills/1',
       'session-skills/2',
+      // createSession pins workspaceInstructionsRef/userInstructionsRef.
+      'managed-instructions/1',
       'workspace-shell-mcp/1',
       'session-mcp-management/1',
       'client-files/1',

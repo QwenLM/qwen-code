@@ -59,6 +59,10 @@ import { redactUrlCredentials } from './redaction.js';
 import type { LoadExtensionContext } from './variableSchema.js';
 import { Override, type AllExtensionsEnablementConfig } from './override.js';
 import {
+  parseSkillStates,
+  resolveSkillDefaultEnabled,
+} from './skill-states.js';
+import {
   ExtensionPreferencesStore,
   type ExtensionScope,
 } from './extensionPreferences.js';
@@ -426,6 +430,8 @@ export interface CommittedExtensionMutation {
   identity: { id: string; name: string };
   version: string;
   generation: number;
+  versionKey?: string;
+  versionSlot?: string;
   extension?: Extension;
   warnings?: Array<{ code: string; error: string }>;
 }
@@ -1037,10 +1043,11 @@ export class ExtensionManager {
         `Skill "${skillName}" does not belong to extension "${extension.name}".`,
       );
     }
-    const defaults = extension.config.skillStates;
     return {
-      defaultEnabled:
-        defaults && Object.hasOwn(defaults, name) ? defaults[name]! : true,
+      defaultEnabled: resolveSkillDefaultEnabled(
+        extension.config.skillStates,
+        name,
+      ),
       workspaceEnabled: snapshot
         ? this.extensionStore.getSkillWorkspaceOverride(
             snapshot,
@@ -2993,6 +3000,7 @@ export class ExtensionManager {
       scope: 'user',
     },
     signal?: AbortSignal,
+    validateIdentity?: (identity: ExtensionIdentity) => void,
   ): Promise<Extension> {
     if (!previousExtensionConfig) {
       const endMutation = this.beginMutation('installExtension');
@@ -3006,6 +3014,7 @@ export class ExtensionManager {
           ...(cwd ? { cwd } : {}),
           ...(signal ? { signal } : {}),
         });
+        validateIdentity?.(prepared.identity);
         const committed = await this.commitPreparedExtensionInternal(
           prepared,
           false,
@@ -4111,6 +4120,32 @@ export class ExtensionManager {
         )
       : () => undefined;
     try {
+      const logMutation = (outcome: 'success' | 'error') => {
+        const telemetryConfig = this.getTelemetryConfig(prepared.currentDir);
+        if (prepared.operation === 'update' && prepared.previousConfig) {
+          logExtensionUpdateEvent(
+            telemetryConfig,
+            new ExtensionUpdateEvent(
+              prepared.identity.name,
+              prepared.identity.id,
+              prepared.version,
+              prepared.previousConfig.version,
+              prepared.installMetadata.type,
+              outcome,
+            ),
+          );
+        } else {
+          logExtensionInstallEvent(
+            telemetryConfig,
+            new ExtensionInstallEvent(
+              prepared.identity.name,
+              prepared.version,
+              redactUrlCredentials(prepared.installMetadata.source),
+              outcome,
+            ),
+          );
+        }
+      };
       let snapshot: ExtensionStoreSnapshot;
       try {
         if (!prepared.idempotentReuse) {
@@ -4193,30 +4228,7 @@ export class ExtensionManager {
         prepared.gitCredentialActivated = true;
         prepared.settingsActivated = true;
       } catch (error) {
-        const telemetryConfig = this.getTelemetryConfig(prepared.currentDir);
-        if (prepared.operation === 'update' && prepared.previousConfig) {
-          logExtensionUpdateEvent(
-            telemetryConfig,
-            new ExtensionUpdateEvent(
-              prepared.identity.name,
-              prepared.identity.id,
-              prepared.version,
-              prepared.previousConfig.version,
-              prepared.installMetadata.type,
-              'error',
-            ),
-          );
-        } else {
-          logExtensionInstallEvent(
-            telemetryConfig,
-            new ExtensionInstallEvent(
-              prepared.identity.name,
-              prepared.version,
-              redactUrlCredentials(prepared.installMetadata.source),
-              'error',
-            ),
-          );
-        }
+        logMutation('error');
         throw error;
       }
       const warnings: NonNullable<CommittedExtensionMutation['warnings']> = [];
@@ -4251,30 +4263,7 @@ export class ExtensionManager {
         });
       }
 
-      const telemetryConfig = this.getTelemetryConfig(prepared.currentDir);
-      if (prepared.operation === 'update' && prepared.previousConfig) {
-        logExtensionUpdateEvent(
-          telemetryConfig,
-          new ExtensionUpdateEvent(
-            prepared.identity.name,
-            prepared.identity.id,
-            prepared.version,
-            prepared.previousConfig.version,
-            prepared.installMetadata.type,
-            'success',
-          ),
-        );
-      } else {
-        logExtensionInstallEvent(
-          telemetryConfig,
-          new ExtensionInstallEvent(
-            prepared.identity.name,
-            prepared.version,
-            redactUrlCredentials(prepared.installMetadata.source),
-            'success',
-          ),
-        );
-      }
+      logMutation('success');
       try {
         await this.refreshTools();
       } catch (error) {
@@ -4293,6 +4282,10 @@ export class ExtensionManager {
         identity: prepared.identity,
         version: prepared.version,
         generation: snapshot.generation,
+        ...(prepared.installMetadata.versionKey
+          ? { versionKey: prepared.installMetadata.versionKey }
+          : {}),
+        ...(prepared.versionSlot ? { versionSlot: prepared.versionSlot } : {}),
         ...(extension ? { extension } : {}),
         ...(warnings.length > 0 ? { warnings } : {}),
       };
@@ -4432,7 +4425,7 @@ export class ExtensionManager {
       getAllLoadedExtensions: () => this.getAllLoadedExtensions(),
       resolveExpectedId: (name, meta) =>
         getExtensionId({ name, version: '' }, meta),
-      install: (metadata) =>
+      install: (metadata, validateIdentity) =>
         this.installExtension(
           metadata,
           options?.requestConsent,
@@ -4445,6 +4438,8 @@ export class ExtensionManager {
             versioned: true,
             skipManifestWrite: true,
           },
+          undefined,
+          validateIdentity,
         ),
       extractCommittedWarnings: (error) =>
         isExtensionCommittedWithWarningsError(error) ? error : undefined,
@@ -4922,23 +4917,6 @@ export function resolveDeclaredExtensionId(
       declaration,
       workspaceDir,
     ),
-  );
-}
-
-function parseSkillStates(value: unknown): Record<string, boolean> | undefined {
-  if (value === undefined) return undefined;
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error('"skillStates" must be an object of boolean values.');
-  }
-  return Object.fromEntries(
-    Object.entries(value).map(([name, enabled]) => {
-      const normalizedName = name.trim().toLowerCase();
-      validateSkillName(normalizedName);
-      if (typeof enabled !== 'boolean') {
-        throw new Error('"skillStates" must be an object of boolean values.');
-      }
-      return [normalizedName, enabled];
-    }),
   );
 }
 

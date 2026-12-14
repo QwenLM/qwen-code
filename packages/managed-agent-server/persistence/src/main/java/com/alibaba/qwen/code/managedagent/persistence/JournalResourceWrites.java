@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.catalog.AgentDefinitionExtensions;
+import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitResource;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitTransactionRequest;
@@ -19,6 +20,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -55,6 +57,21 @@ final class JournalResourceWrites {
         }
         return publishAgentResource(tenantId, workspaceId, sessionId,
                 "managed-agent-instructions", "agent-instructions-", bytes);
+    }
+
+    ToolResultResourceRef publishSessionInstructions(String tenantId,
+            String workspaceId, String sessionId, String kind, String text) {
+        JournalStoreRows.validateScope(tenantId, workspaceId, sessionId);
+        String prefix = switch (kind) {
+            case InstructionTexts.WORKSPACE_KIND -> "workspace-instructions-";
+            case InstructionTexts.USER_KIND -> "user-instructions-";
+            default -> throw JournalStoreRows.invalid("Unknown instruction resource kind.");
+        };
+        if (InstructionTexts.requireText(text).isEmpty()) {
+            throw JournalStoreRows.invalid("An empty instruction layer publishes no resource.");
+        }
+        return publishAgentResource(tenantId, workspaceId, sessionId, kind, prefix,
+                text.getBytes(StandardCharsets.UTF_8));
     }
 
     ToolResultResourceRef publishAgentSkills(String tenantId,
@@ -290,19 +307,18 @@ final class JournalResourceWrites {
                 }
                 held.put(resource.resourceId(), existing);
             }
-            jdbc.update(
-                    "INSERT INTO ma_resource_ref (owner_kind, owner_ref,"
-                        + " owner_revision, tenant_id, workspace_id, session_id,"
-                        + " journal_revision, resource_id, gmt_create) VALUES ('JOURNAL', ?, ?,"
-                        + " ?, ?, ?, ?, ?, ?)",
-                    ManagedSchemaKeys.identity(ownerRef),
-                    revision,
-                    tenantId,
-                    request.workspaceId(),
-                    sessionId,
-                    revision,
-                    resource.resourceId(),
-                    now.getTime());
+        }
+        if (!held.isEmpty()) {
+            byte[] owner = ManagedSchemaKeys.identity(ownerRef);
+            List<Object> arguments = new ArrayList<>();
+            for (String resourceId : held.keySet()) {
+                arguments.addAll(List.of(owner, revision, tenantId, request.workspaceId(), sessionId,
+                        revision, resourceId, now.getTime()));
+            }
+            jdbc.update("INSERT INTO ma_resource_ref (owner_kind, owner_ref, owner_revision, tenant_id,"
+                    + " workspace_id, session_id, journal_revision, resource_id, gmt_create) VALUES "
+                    + String.join(", ", Collections.nCopies(held.size(), "('JOURNAL', ?, ?, ?, ?, ?, ?, ?, ?)")),
+                    arguments.toArray());
         }
         return held;
     }

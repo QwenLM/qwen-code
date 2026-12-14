@@ -22,8 +22,9 @@ import {
   defaultGh,
   evaluate,
   isExcludedBot,
+  needsMaintainer,
   parseSignalTitle,
-  preservedApprovers,
+  preservedApprovalReviews,
   readPermission,
   resolvePrNumber,
   runGate,
@@ -166,6 +167,10 @@ describe('resolvePrNumber & parseSignalTitle', () => {
     assert.equal(
       resolvePrNumber({ eventName: 'workflow_dispatch', dispatchPr: '202' }),
       '202',
+    );
+    assert.equal(
+      resolvePrNumber({ eventName: 'schedule', dispatchPr: '19891' }),
+      '19891',
     );
     assert.equal(
       resolvePrNumber({
@@ -427,6 +432,80 @@ describe('runMergeGroup', () => {
   });
 });
 
+const reconcileWorkflow = readFileSync(
+  join(repoRoot, '.github/workflows/approval-gate-reconcile.yml'),
+  'utf8',
+);
+const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+const discover = new AsyncFunction(
+  'github',
+  'context',
+  'process = { env: {} }',
+  reconcileWorkflow.split('script: |\n')[1].split('\n\n  reconcile:')[0],
+);
+
+function openHeads(...numbers) {
+  return JSON.stringify(
+    numbers.map((number) => ({
+      data: {
+        repository: {
+          pullRequests: { nodes: [{ number, headRefOid: HEAD }] },
+        },
+      },
+    })),
+  );
+}
+
+function withTeams(
+  fixture,
+  {
+    teamConfig = '{"reviewers":"reviewers","maintainers":"owners"}',
+    threads = [],
+    threadCount = threads.length,
+    failTeams = false,
+  } = {},
+) {
+  return runGate({
+    repo: 'QwenLM/qwen-code',
+    pr: '123',
+    permissionToken: 'pat',
+    teamConfig,
+    reviewBot: 'automation',
+    sleep: () => {},
+    log: () => {},
+    gh(args, token) {
+      const path = args.find((arg) => arg.startsWith('orgs/QwenLM/teams/'));
+      if (path) {
+        assert.equal(token, 'pat');
+        assert.ok(args.includes('--paginate'));
+        if (failTeams) throw new Error('HTTP 403');
+        const users = path.includes('/owners/')
+          ? ['bob']
+          : ['automation', 'ALICE'];
+        return JSON.stringify(users.map((login) => [{ login, type: 'User' }]));
+      }
+      if (args.some((arg) => arg.includes('reviewThreads('))) {
+        assert.equal(token, undefined);
+        assert.ok(args.includes('--paginate'));
+        const pages = threads.length ? threads.map((thread) => [thread]) : [[]];
+        return JSON.stringify(
+          pages.map((nodes) => ({
+            data: {
+              repository: {
+                pullRequest: {
+                  headRefOid: HEAD,
+                  reviewThreads: { totalCount: threadCount, nodes },
+                },
+              },
+            },
+          })),
+        );
+      }
+      return fixture.gh(args, token);
+    },
+  });
+}
+
 describe('runGate', () => {
   function makeFixture({
     pullState = 'open',
@@ -436,6 +515,7 @@ describe('runGate', () => {
     filePages,
     reviews = [],
     reviewPages,
+    siblingReviews,
     permissions = {},
     failOn = null,
     failPullTimes = 0,
@@ -455,7 +535,16 @@ describe('runGate', () => {
     let reviewsCalls = 0;
     const gh = (args, token) => {
       const endpoint = args.find((a) => a.startsWith('repos/'));
-      if (endpoint === 'repos/QwenLM/qwen-code/pulls/123') {
+      if (args[1] === 'graphql') {
+        assert.ok(args.includes('--paginate'));
+        return siblingReviews ? openHeads(123, 124) : openHeads(123);
+      }
+      if (
+        endpoint === 'repos/QwenLM/qwen-code/pulls/124/reviews?per_page=100'
+      ) {
+        return JSON.stringify([siblingReviews]);
+      }
+      if (/^repos\/QwenLM\/qwen-code\/pulls\/12[34]$/.test(endpoint)) {
         pullCalls += 1;
         if (pullCalls <= failPullTimes) {
           const err = new Error(
@@ -492,7 +581,11 @@ describe('runGate', () => {
         statusTokens.push(token);
         return '{}';
       }
-      if (endpoint === 'repos/QwenLM/qwen-code/pulls/123/files?per_page=100') {
+      if (
+        /^repos\/QwenLM\/qwen-code\/pulls\/12[34]\/files\?per_page=100$/.test(
+          endpoint,
+        )
+      ) {
         filesCalls += 1;
         if (filesCalls <= failFilesTimes) {
           throw new Error(`HTTP 502 on files attempt ${filesCalls}`);
@@ -533,6 +626,15 @@ describe('runGate', () => {
     return {
       gh,
       statuses,
+      run: (pr) =>
+        runGate({
+          repo: 'QwenLM/qwen-code',
+          pr,
+          permissionToken: 'pat',
+          gh,
+          log: () => {},
+          sleep: () => {},
+        }),
       permissionCalls,
       statusTokens,
       getPullCalls: () => pullCalls,
@@ -540,6 +642,226 @@ describe('runGate', () => {
       getReviewsCalls: () => reviewsCalls,
     };
   }
+
+  it('escalates sensitive renames and more than 500 production lines', () => {
+    const files = [
+      { filename: 'src/feature.ts', changes: 500 },
+      { filename: 'src/feature.test.ts', changes: 600 },
+    ];
+    assert.equal(needsMaintainer(files), false);
+    assert.equal(
+      needsMaintainer([...files, { filename: 'src/a.ts', changes: 1 }]),
+      true,
+    );
+    assert.equal(needsMaintainer([{ filename: 'src/a.ts' }]), true);
+    assert.equal(
+      needsMaintainer([
+        {
+          filename: 'docs/example.md',
+          previous_filename: '.github/workflows/release.yml',
+          changes: 0,
+        },
+      ]),
+      true,
+    );
+  });
+
+  it('restricts both tiers to human writers on the configured teams', () => {
+    const gate = (login, filename, permission = 'write') =>
+      withTeams(
+        makeFixture({
+          files: [{ filename, changes: 1 }],
+          reviews: [review(login, 'APPROVED')],
+          permissions: { [login]: permission },
+        }),
+      );
+    assert.equal(gate('alice', 'src/helper.ts').state, 'success');
+    assert.equal(gate('alice', 'packages/core/src/helper.ts').state, 'pending');
+    assert.equal(
+      gate('bob', '.github/workflows/security-checks.yml').state,
+      'success',
+    );
+    assert.equal(gate('bob', 'src/helper.ts', 'read').state, 'pending');
+    assert.equal(gate('automation', 'src/helper.ts').state, 'pending');
+    assert.equal(gate('other-writer', 'src/helper.ts').state, 'pending');
+  });
+
+  it('escalates only open review bot Critical roots, including on later pages', () => {
+    const fx = makeFixture({
+      files: [{ filename: 'src/helper.ts', changes: 1 }],
+      reviews: [review('alice', 'APPROVED')],
+      permissions: { alice: 'write' },
+    });
+    const thread = (login, isResolved) => ({
+      isResolved,
+      comments: { nodes: [{ author: { login }, body: '**[Critical]** R1' }] },
+    });
+    const threads = [thread('someone', false), thread('automation', true)];
+    assert.equal(withTeams(fx, { threads }).state, 'success');
+    threads[1].isResolved = false;
+    assert.equal(
+      withTeams(fx, { threads }).description,
+      '0/1 maintainer team approvals',
+    );
+    const root = threads[1].comments.nodes[0];
+    root.body = 'Finding\n\n<!-- qwen-review critical -->\n';
+    assert.equal(withTeams(fx, { threads }).state, 'pending');
+    root.body = 'Quoted <!-- qwen-review critical --> in a suggestion';
+    assert.equal(withTeams(fx, { threads }).state, 'success');
+    assert.throws(
+      () => withTeams(fx, { threads: [], threadCount: 1 }),
+      /Incomplete/,
+    );
+    assert.equal(fx.statuses.at(-1).state, 'pending');
+  });
+
+  it('rechecks a green fork against the latest current-head bot ledger for body-only Criticals', () => {
+    const reviews = [review('alice', 'APPROVED')];
+    const fx = makeFixture({
+      files: [{ filename: 'src/helper.ts', changes: 1 }],
+      reviews,
+      permissions: { alice: 'write' },
+    });
+    const blocker = {
+      ...review('automation', 'COMMENTED'),
+      body: '<!-- qwen-review-ledger {"v":1,"findings":[{"sev":"C","file":"(body)"}]} -->',
+      submitted_at: '2026-12-12T01:00:00Z',
+    };
+    reviews.push({ ...blocker, user: { login: 'someone' } });
+    assert.equal(withTeams(fx).state, 'success');
+    // Without a base SHA we cannot rule out an equivalent older diff.
+    reviews.push({ ...blocker, commit_id: OLD });
+    assert.equal(withTeams(fx).description, '0/1 maintainer team approvals');
+    reviews.push(blocker);
+    assert.equal(withTeams(fx).description, '0/1 maintainer team approvals');
+    // Dismissing the bot's ledger review must not erase its body-only Critical.
+    blocker.state = 'DISMISSED';
+    assert.equal(withTeams(fx).description, '0/1 maintainer team approvals');
+    // A later round can clear body findings. A literal path named (body)
+    // carries k=1 and still relies on thread resolution.
+    reviews.unshift({
+      ...blocker,
+      state: 'COMMENTED',
+      body: '<!-- qwen-review-ledger {"v":1,"findings":[{"sev":"C","file":"(body)","k":1}]} -->',
+      submitted_at: '2026-12-12T02:00:00Z',
+    });
+    assert.equal(withTeams(fx).state, 'success');
+  });
+
+  it('treats a structurally incomplete ledger finding as requiring a maintainer', () => {
+    const reviews = [review('alice', 'APPROVED')];
+    const fx = makeFixture({
+      files: [{ filename: 'src/helper.ts', changes: 1 }],
+      reviews,
+      permissions: { alice: 'write' },
+    });
+    const ledger = {
+      ...review('automation', 'COMMENTED'),
+      submitted_at: '2026-12-12T01:00:00Z',
+      body: '',
+    };
+    reviews.push(ledger);
+    // A complete anchored Critical relies on thread resolution, so its ledger
+    // clears the body-only path instead of escalating.
+    ledger.body =
+      '<!-- qwen-review-ledger {"v":1,"findings":[{"sev":"C","file":"src/helper.ts","line":3}]} -->';
+    assert.equal(withTeams(fx).state, 'success');
+    ledger.body =
+      '<!-- qwen-review-ledger {"v":1,"findings":[{"sev":"C","file":"(unknown)","k":1}]} -->';
+    assert.equal(withTeams(fx).state, 'success');
+    for (const findings of [
+      '[{"sev":"C","file":"(unknown)"}]',
+      '[{"sev":"C"}]',
+      '[{"file":"(body)"}]',
+      '[{"sev":"C","file":"(body)","k":"yes"}]',
+      '[{"sev":"X","file":"(body)"}]',
+    ]) {
+      ledger.body = `<!-- qwen-review-ledger {"v":1,"findings":${findings}} -->`;
+      assert.equal(
+        withTeams(fx).description,
+        '0/1 maintainer team approvals',
+        findings,
+      );
+    }
+  });
+
+  it('clears a prior approval before rejecting bad policy or unreadable rosters', () => {
+    const fx = makeFixture({
+      reviews: [review('bob', 'APPROVED')],
+      permissions: { bob: 'write' },
+    });
+    assert.equal(withTeams(fx).state, 'success');
+    assert.throws(() => withTeams(fx, { teamConfig: '{}' }), /team slugs/);
+    assert.equal(fx.statuses.at(-1).state, 'pending');
+    assert.throws(() => withTeams(fx, { failTeams: true }), /403/);
+    assert.equal(fx.statuses.at(-1).state, 'pending');
+  });
+
+  it('posts one verdict for a shared head regardless of which PR triggers the gate', () => {
+    const siblingReviews = [review('bob', 'DISMISSED')];
+    const { run, statuses } = makeFixture({
+      reviews: [review('alice', 'APPROVED')],
+      siblingReviews,
+      permissions: { alice: 'write', bob: 'write' },
+    });
+    run('124');
+    assert.equal(statuses.at(-1).state, 'pending');
+    run('123');
+    assert.equal(statuses.at(-1).state, 'pending');
+    assert.equal(statuses.at(-1).description, '#124: 0/1 non-bot approvals');
+    assert.ok(statuses.every((s) => s.state !== 'success'));
+    siblingReviews.push(review('bob', 'APPROVED'));
+    run('123');
+    assert.equal(statuses.at(-1).state, 'success');
+  });
+
+  it('recovers a held dismissal after a missed scan window and clears the prior success', async () => {
+    const reviews = [review('alice', 'APPROVED')];
+    const { run, statuses } = makeFixture({
+      reviews,
+      permissions: { alice: 'write' },
+    });
+    run('123');
+    assert.equal(statuses.at(-1).state, 'success');
+    const ago = (hours) => new Date(Date.now() - hours * 3600000).toISOString();
+    statuses[0].created_at = ago(6);
+    statuses[1].created_at = ago(5);
+    reviews[0].state = 'DISMISSED';
+    const dismissed = ago(3);
+    const github = {
+      rest: {
+        actions: {
+          listWorkflowRuns: async ({ workflow_id, status }) => {
+            assert.equal(workflow_id, 'approval-gate-reconcile.yml');
+            assert.equal(status, 'success');
+            return { data: { workflow_runs: [{ created_at: ago(4) }] } };
+          },
+        },
+        repos: {
+          listCommitStatusesForRef: async () => ({
+            data: [...statuses].reverse(),
+          }),
+        },
+      },
+      paginate: async (_, { created }) =>
+        created.slice(2) <= dismissed
+          ? [{ head_branch: 'fork', head_sha: HEAD, created_at: dismissed }]
+          : [],
+      graphql: async () => {
+        const pr = {
+          number: 123,
+          isCrossRepository: true,
+          headRefOid: HEAD,
+          reviews: { nodes: [] },
+          timelineItems: { nodes: [{ createdAt: dismissed }] },
+        };
+        return { repository: { pullRequests: { nodes: [pr] } } };
+      },
+    };
+    for (const { pr } of await discover(github, { repo: {} })) run(pr);
+    assert.equal(statuses.at(-1).state, 'pending');
+    assert.equal(statuses.at(-1).description, '0/1 non-bot approvals');
+  });
 
   it('rejects malformed repo arguments and invalid head SHAs', () => {
     assert.throws(
@@ -616,7 +938,7 @@ describe('runGate', () => {
         sha: HEAD,
         state: 'pending',
         context: CONTEXT,
-        description: 'Evaluating approvals',
+        description: 'Evaluating approvals for all PRs on this commit',
       },
       {
         sha: HEAD,
@@ -689,7 +1011,7 @@ describe('runGate', () => {
         sha: HEAD,
         state: 'pending',
         context: CONTEXT,
-        description: 'Evaluating approvals',
+        description: 'Evaluating approvals for all PRs on this commit',
       },
     ]);
   });
@@ -795,7 +1117,7 @@ describe('runGate', () => {
           sha: HEAD,
           state: 'pending',
           context: CONTEXT,
-          description: 'Evaluating approvals',
+          description: 'Evaluating approvals for all PRs on this commit',
         },
         {
           sha: HEAD,
@@ -927,7 +1249,9 @@ describe('CLI main() entrypoint', () => {
 const args = process.argv.slice(2);
 appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ args, token: process.env.GH_TOKEN }) + '\\n');
 const endpoint = args.find((a) => a.startsWith('repos/')) ?? '';
-if (endpoint === 'repos/QwenLM/qwen-code/pulls/18877') {
+if (args[1] === 'graphql') {
+  console.log(${JSON.stringify(openHeads(18877))});
+} else if (endpoint === 'repos/QwenLM/qwen-code/pulls/18877') {
   console.log(JSON.stringify({ state: 'open', head: { sha: ${JSON.stringify(HEAD)} }, user: { login: 'author' }, changed_files: 1 }));
 } else if (endpoint === 'repos/QwenLM/qwen-code/pulls/18877/files?per_page=100') {
   console.log(JSON.stringify([[{ filename: 'a.ts' }]]));
@@ -1055,6 +1379,119 @@ describe('workflow wiring', () => {
   );
   const runsOnExpression = (yml) => /^\s*runs-on:\s*'(.*)'$/m.exec(yml)?.[1];
 
+  it('recovers held fork approvals and revocations once per stale head', async () => {
+    const workflow = reconcileWorkflow;
+    assert.match(
+      workflow,
+      /uses: '\.\/\.github\/workflows\/approval-gate\.yml'/,
+    );
+    assert.match(workflow, /pr: '\$\{\{ matrix\.pr \}\}'/);
+    assert.match(workflow, /head_sha: '\$\{\{ matrix\.sha \}\}'/);
+    const scanStepStart = workflow.indexOf("      - id: 'scan'\n");
+    assert.notEqual(
+      scanStepStart,
+      -1,
+      'missing scan step in reconcile workflow',
+    );
+    const scanEnv = extractIndentedMap(
+      workflow.slice(scanStepStart),
+      /^ {8}env:\s*$/,
+    );
+    assert.deepEqual(scanEnv, {
+      REVIEW_BOT_LOGIN:
+        "\"${{ vars.APPROVAL_GATE_TEAMS != '' && (vars.REVIEW_BOT_LOGIN || 'qwen-code-review-bot') || '' }}\"",
+    });
+    const run = {
+      head_branch: 'fix/omni',
+      head_sha: HEAD,
+      created_at: '2026-12-12T05:38:33Z',
+      pull_requests: [],
+      display_title: 'Approval gate #999',
+    };
+    const review = {
+      submittedAt: '2026-12-12T05:38:30Z',
+      author: { login: 'maintainer', __typename: 'User' },
+      authorAssociation: 'COLLABORATOR',
+    };
+    const start = {
+      context: CONTEXT,
+      description: 'Evaluating approvals for all PRs on this commit',
+      created_at: '2026-12-11T06:38:55Z',
+    };
+    const gate = {
+      context: CONTEXT,
+      description: '0/1 non-bot approvals',
+      created_at: '2026-12-11T06:38:58Z',
+    };
+    const pr = {
+      number: 19891,
+      isCrossRepository: true,
+      headRefOid: HEAD,
+      reviews: { nodes: [review] },
+      timelineItems: { nodes: [] },
+    };
+    const github = {
+      rest: {
+        actions: {
+          listWorkflowRuns: async () => ({ data: { workflow_runs: [] } }),
+          getWorkflow: async () => ({ data: { created_at: run.created_at } }),
+        },
+        repos: {
+          listCommitStatusesForRef: async ({ ref }) => {
+            assert.equal(ref, HEAD);
+            return { data: [gate, start] };
+          },
+        },
+      },
+      paginate: async (_, options) => {
+        assert.equal(options.workflow_id, 'approval-gate-signal.yml');
+        assert.equal(options.status, 'action_required');
+        return [run, run];
+      },
+      graphql: async (query, { branch, bot, checkBot }) => {
+        assert.equal(branch, run.head_branch);
+        assert.match(
+          query,
+          /botReviews:\s*reviews\(author:\s*\$bot,\s*states:\s*\[COMMENTED,\s*CHANGES_REQUESTED,\s*APPROVED\],\s*last:\s*1\)\s*@include\(if:\s*\$checkBot\)/,
+        );
+        assert.equal(checkBot, Boolean(bot));
+        const node = checkBot ? pr : { ...pr, botReviews: undefined };
+        const nodes = [node, { ...node, number: 20090 }];
+        return { repository: { pullRequests: { nodes } } };
+      },
+    };
+    const scan = (bot = '') =>
+      discover(github, { repo: {} }, { env: { REVIEW_BOT_LOGIN: bot } });
+    const expected = [{ pr: '19891', sha: HEAD }];
+    assert.deepEqual(await scan(), expected);
+    review.author.login = 'qwen-code-review-bot';
+    assert.deepEqual(await scan(), []);
+    // A held comment-only review must also recheck an already green fork.
+    gate.description = '1/1 review team approvals';
+    pr.botReviews = { nodes: [{ ...review, author: { login: 'Automation' } }] };
+    assert.deepEqual(await scan(), []);
+    assert.deepEqual(await scan('other'), []);
+    assert.deepEqual(await scan('automation'), expected);
+    pr.timelineItems.nodes.push({ createdAt: review.submittedAt });
+    assert.deepEqual(await scan(), expected);
+    run.head_sha = OLD;
+    assert.deepEqual(await scan(), []);
+    run.head_sha = HEAD;
+    // A dismissal raced the previous evaluation's final success write.
+    start.created_at = '2026-12-12T05:38:25Z';
+    gate.created_at = '2026-12-12T05:38:36Z';
+    gate.description = '1/1 non-bot approvals';
+    assert.deepEqual(await scan(), expected);
+    start.created_at = '2026-12-12T05:38:50Z';
+    gate.created_at = '2026-12-12T05:39:00Z';
+    assert.deepEqual(await scan(), []);
+    start.description = 'Evaluating approvals';
+    assert.deepEqual(await scan(), expected);
+    start.description = 'Evaluating approvals for all PRs on this commit';
+    gate.description = 'Evaluating approvals';
+    assert.deepEqual(await scan(), expected);
+  });
+
   it('pins the signal run-name, permissions, and whole job if expression', () => {
     const runName = /^run-name:\s*'([^']+)'$/m.exec(signalYml)?.[1];
     assert.equal(
@@ -1074,7 +1511,7 @@ describe('workflow wiring', () => {
     );
     assert.equal(
       extractFoldedScalar(signalYml, /^ {4}if:\s*>-\s*$/),
-      `\${{ github.event.action == 'dismissed' || ((github.event.review.state == 'approved' || github.event.review.state == 'changes_requested') && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.review.author_association)) }}`,
+      `\${{ github.event.action == 'dismissed' || (vars.APPROVAL_GATE_TEAMS != '' && github.event.action == 'submitted' && github.event.review.user.login == (vars.REVIEW_BOT_LOGIN || 'qwen-code-review-bot')) || ((github.event.review.state == 'approved' || github.event.review.state == 'changes_requested') && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.review.author_association)) }}`,
     );
   });
 
@@ -1194,7 +1631,7 @@ describe('workflow wiring', () => {
 
     assert.equal(
       extractFoldedScalar(gateYml, /^ {6}group:\s*>-\s*$/),
-      `\${{ github.event_name == 'merge_group' && format('Approval gate merge-group {0}', github.event.merge_group.head_sha) || (github.event_name == 'pull_request_target' && format('Approval gate #{0}', github.event.pull_request.number) || (github.event_name == 'workflow_dispatch' && format('Approval gate #{0}', github.event.inputs.pr) || (github.event.workflow_run.conclusion != 'skipped' && github.event.workflow_run.conclusion != 'action_required' && (startsWith(github.event.workflow_run.display_title, 'Approval gate #') && github.event.workflow_run.display_title || (github.event.workflow_run.pull_requests[0].number != null && format('Approval gate #{0}', github.event.workflow_run.pull_requests[0].number))) || format('approval-gate-ignored-{0}', github.run_id)))) }}`,
+      `\${{ github.event_name == 'merge_group' && format('Approval gate merge-group {0}', github.event.merge_group.head_sha) || format('Approval gate {0}', github.event.pull_request.head.sha || github.event.workflow_run.head_sha || inputs.head_sha || inputs.pr) }}`,
     );
     assert.equal(
       extractFoldedScalar(gateYml, /^ {4}if:\s*>-\s*$/),
@@ -1212,17 +1649,22 @@ describe('workflow wiring', () => {
     assert.deepEqual(Object.keys(stepEnv).sort(), scriptEnvReads);
     assert.equal(stepEnv.GH_TOKEN, "'${{ github.token }}'");
     assert.equal(stepEnv.PERMISSION_TOKEN, "'${{ secrets.CI_BOT_PAT }}'");
+    assert.equal(
+      stepEnv.APPROVAL_GATE_TEAMS,
+      "'${{ vars.APPROVAL_GATE_TEAMS }}'",
+    );
+    assert.equal(stepEnv.REVIEW_BOT_LOGIN, "'${{ vars.REVIEW_BOT_LOGIN }}'");
     assert.equal(stepEnv.EVENT_NAME, "'${{ github.event_name }}'");
     assert.equal(stepEnv.EVENT_PR, "'${{ github.event.pull_request.number }}'");
     assert.equal(
       stepEnv.EVENT_HEAD_SHA,
-      "'${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}'",
+      "'${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha || github.event.workflow_run.head_sha || inputs.head_sha }}'",
     );
     assert.equal(
       stepEnv.EVENT_WORKFLOW_RUN_PR,
       "'${{ github.event.workflow_run.pull_requests[0].number }}'",
     );
-    assert.equal(stepEnv.DISPATCH_PR, "'${{ github.event.inputs.pr }}'");
+    assert.equal(stepEnv.DISPATCH_PR, "'${{ inputs.pr }}'");
     assert.equal(
       stepEnv.SIGNAL_TITLE,
       "'${{ github.event.workflow_run.display_title }}'",
@@ -1541,6 +1983,7 @@ describe('canonicalDiffHash & no-op sync approval preservation', () => {
     let eventCalls = 0;
     const gh = (args) => {
       const endpoint = args.find((a) => a.startsWith('repos/')) ?? '';
+      if (args[1] === 'graphql') return openHeads(123);
       if (endpoint === 'repos/QwenLM/qwen-code/pulls/123') {
         return JSON.stringify({
           state: 'open',
@@ -1592,6 +2035,137 @@ describe('canonicalDiffHash & no-op sync approval preservation', () => {
     };
     return { gh, statuses, compareCalls, getEventCalls: () => eventCalls };
   }
+
+  it('cannot preserve a stale ordinary approval in the maintainer tier', () => {
+    const fx = makeSyncFixture({
+      files: [{ filename: 'packages/core/src/example.ts', changes: 1 }],
+      reviews: [
+        {
+          ...review('alice', 'APPROVED', OLD),
+          submitted_at: '2026-12-01T10:00:00Z',
+        },
+      ],
+      diffs: { [HEAD]: makeDiff(), [OLD]: makeDiff() },
+    });
+    assert.equal(withTeams(fx).state, 'pending');
+    assert.equal(fx.compareCalls.length, 0);
+  });
+
+  it('keeps a body-only Critical with a preserved approval until a fresh ledger clears it', () => {
+    const reviews = [
+      {
+        ...review('alice', 'APPROVED', OLD),
+        submitted_at: '2026-12-01T10:00:00Z',
+      },
+      {
+        ...review('automation', 'COMMENTED', OLD),
+        body: '<!-- qwen-review-ledger {"v":1,"findings":[{"sev":"C","file":"(body)"}]} -->',
+      },
+    ];
+    const fx = makeSyncFixture({
+      files: [{ filename: 'src/greet.ts', changes: 1 }],
+      reviews,
+      diffs: { [HEAD]: makeDiff(), [OLD]: makeDiff() },
+    });
+    assert.equal(withTeams(fx).description, '0/1 maintainer team approvals');
+    reviews.push({
+      ...review('automation', 'COMMENTED'),
+      body: '<!-- qwen-review-ledger {"v":1,"findings":[]} -->',
+    });
+    assert.deepEqual(withTeams(fx).counted, ['alice']);
+  });
+
+  it('carries a body-only Critical across consecutive no-op syncs to a third equivalent revision', () => {
+    const synced = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
+    const ledger = {
+      ...review('automation', 'COMMENTED', synced),
+      submitted_at: '2026-12-01T10:02:00Z',
+      body: '<!-- qwen-review-ledger {"v":1,"findings":[{"sev":"C","file":"(body)"}]} -->',
+    };
+    const reviews = [
+      {
+        ...review('alice', 'APPROVED', OLD),
+        submitted_at: '2026-12-01T10:00:00Z',
+      },
+      ledger,
+    ];
+    const sameDiff = makeDiff();
+    const fx = makeSyncFixture({
+      files: [{ filename: 'src/greet.ts', changes: 1 }],
+      reviews,
+      diffs: { [HEAD]: sameDiff, [OLD]: sameDiff, [synced]: sameDiff },
+    });
+    // The approval sits on OLD and the Critical on a later no-op sync, so
+    // neither the head nor the approved commit alone carries the finding.
+    assert.equal(withTeams(fx).description, '0/1 maintainer team approvals');
+    ledger.body = '<!-- qwen-review-ledger {"v":1,"findings":[]} -->';
+    assert.deepEqual(withTeams(fx).counted, ['alice']);
+  });
+
+  it('carries a body-only Critical across a no-op sync even when a fresh review-team approval lands on HEAD', () => {
+    const sameDiff = makeDiff();
+    const bodyCriticalLedger = {
+      ...review('automation', 'COMMENTED', OLD),
+      submitted_at: '2026-12-01T10:00:00Z',
+      body: '<!-- qwen-review-ledger {"v":1,"findings":[{"sev":"C","file":"(body)"}]} -->',
+    };
+    const fx = makeSyncFixture({
+      files: [{ filename: 'src/greet.ts', changes: 1 }],
+      reviews: [review('alice', 'APPROVED', HEAD), bodyCriticalLedger],
+      permissions: { alice: 'write', bob: 'write' },
+      diffs: { [HEAD]: sameDiff, [OLD]: sameDiff },
+    });
+    assert.equal(withTeams(fx).description, '0/1 maintainer team approvals');
+
+    // A maintainer approving HEAD still satisfies the escalated tier.
+    const maintainerFx = makeSyncFixture({
+      files: [{ filename: 'src/greet.ts', changes: 1 }],
+      reviews: [review('bob', 'APPROVED', HEAD), bodyCriticalLedger],
+      permissions: { bob: 'write' },
+      diffs: { [HEAD]: sameDiff, [OLD]: sameDiff },
+    });
+    const maintainerRes = withTeams(maintainerFx);
+    assert.equal(maintainerRes.state, 'success');
+    assert.equal(maintainerRes.description, '1/1 maintainer team approvals');
+    assert.deepEqual(maintainerRes.counted, ['bob']);
+  });
+
+  it('fails closed when compare is unreadable for a revision carrying a body-only Critical, without escalating clean ledgers', () => {
+    const synced = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
+    const ledger = {
+      ...review('automation', 'COMMENTED', synced),
+      submitted_at: '2026-12-01T10:02:00Z',
+      body: '<!-- qwen-review-ledger {"v":1,"findings":[{"sev":"C","file":"(body)"}]} -->',
+    };
+    const sameDiff = makeDiff();
+    const fx = makeSyncFixture({
+      files: [{ filename: 'src/greet.ts', changes: 1 }],
+      reviews: [
+        {
+          ...review('alice', 'APPROVED', OLD),
+          submitted_at: '2026-12-01T10:00:00Z',
+        },
+        ledger,
+      ],
+      diffs: {
+        [HEAD]: sameDiff,
+        [OLD]: sameDiff,
+        [synced]: new Error('HTTP 500'),
+      },
+    });
+    assert.equal(withTeams(fx).description, '0/1 maintainer team approvals');
+
+    // An unreadable compare on a revision whose ledger is clean must not
+    // falsely escalate the tier.
+    ledger.body = '<!-- qwen-review-ledger {"v":1,"findings":[]} -->';
+    const cleanRes = withTeams(fx);
+    assert.equal(cleanRes.state, 'success');
+    assert.equal(
+      cleanRes.description,
+      '1/1 review team approvals (preserved across no-op sync)',
+    );
+    assert.deepEqual(cleanRes.counted, ['alice']);
+  });
 
   it('preserves a write-access approval across a no-op main merge/rebase', () => {
     const fx = makeSyncFixture({
@@ -1756,7 +2330,7 @@ describe('canonicalDiffHash & no-op sync approval preservation', () => {
 
     // 6. changed_files exceeds MAX_COMPARE_DIFF_FILES
     assert.deepEqual(
-      preservedApprovers({
+      preservedApprovalReviews({
         repo: 'QwenLM/qwen-code',
         pr: '123',
         pull: {

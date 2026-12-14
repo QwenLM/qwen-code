@@ -152,6 +152,25 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
     const [localRevision, setLocalRevision] = useState(0);
     const [capabilityRefreshFailed, setCapabilityRefreshFailed] =
       useState(false);
+    const probeCoalesceKey = useMemo(
+      () =>
+        target
+          ? JSON.stringify([
+              target.workspaceKey,
+              settingsVersion ?? null,
+              statusRevision.user,
+              statusRevision.workspace,
+              localRevision,
+            ])
+          : undefined,
+      [
+        localRevision,
+        settingsVersion,
+        statusRevision.user,
+        statusRevision.workspace,
+        target,
+      ],
+    );
     const queryKey = useMemo(
       () =>
         target
@@ -221,7 +240,10 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
         return undefined;
       }
 
-      void loadVoiceStatus(workspace.client, requestTarget)
+      void loadVoiceStatus(workspace.client, requestTarget, {
+        includeModels: false,
+        coalesceKey: probeCoalesceKey,
+      })
         .then((voice) => {
           if (current && requestGenerationRef.current === generation) {
             setVoiceGate({
@@ -243,7 +265,13 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
       return () => {
         current = false;
       };
-    }, [capabilityRefreshFailed, captureSupported, queryKey, workspace.client]);
+    }, [
+      capabilityRefreshFailed,
+      captureSupported,
+      probeCoalesceKey,
+      queryKey,
+      workspace.client,
+    ]);
 
     const voiceEnabled =
       captureSupported &&
@@ -283,6 +311,7 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
       target: target
         ? { ownerKey: target.ownerKey, streamPath: target.streamPath }
         : undefined,
+      sessionId: sessionKey,
       onFinal: (text) => {
         if (
           captureSessionKeyRef.current !== sessionKeyRef.current ||

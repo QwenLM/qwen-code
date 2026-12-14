@@ -14,8 +14,8 @@ import {
   createManagedSessionEventInterner,
   decodedManagedSessionEventsDigest,
   managedSessionKeysEqual,
-  parseManagedSessionCommitMarker,
-  parseManagedSessionEvent,
+  parseManagedSessionCommitMarkerFromRecordJson,
+  parseManagedSessionEventFromRecordJson,
   parseManagedSessionHeader,
   parseManagedSessionRecordJson,
   type ManagedSessionCommitMarker,
@@ -146,6 +146,16 @@ export interface ManagedSessionWakeStamp {
 }
 
 /**
+ * The bodies the authority parsed for a transaction it appends: the records
+ * carry these same objects, so a store need not parse them again.
+ */
+export interface ManagedSessionParsedTransaction {
+  readonly events: readonly ManagedSessionEvent[];
+  readonly marker: ManagedSessionCommitMarker;
+  readonly commitDigest: string;
+}
+
+/**
  * Physical writer for one Managed Session journal.
  *
  * A semantic transaction is handed to the store as one batch. The local JSONL
@@ -154,7 +164,10 @@ export interface ManagedSessionWakeStamp {
  */
 export interface ManagedSessionJournalHandle
   extends ManagedSessionJournalReader {
-  appendTransaction(records: readonly unknown[]): Promise<void>;
+  appendTransaction(
+    records: readonly unknown[],
+    parsed?: ManagedSessionParsedTransaction,
+  ): Promise<void>;
   /**
    * Reads committed events after `afterSequence` (up to `limit`) directly from
    * the durable store. Present when the store can serve evicted events (such as
@@ -173,6 +186,11 @@ export interface ManagedSessionJournalHandle
     operation: string,
     commandId: string,
   ): Promise<ManagedSessionCommittedTransaction | undefined>;
+  /**
+   * The lease an activation claims while the writer's boot holds a boot
+   * lease, which lets it take the longest lease; undefined otherwise.
+   */
+  bootLeaseDurationMs?(): number | undefined;
   /** Undefined means the store requires event-based activation renewal. */
   renewActivation?(request: {
     readonly activationId: string;
@@ -381,11 +399,11 @@ export function decodeManagedSessionJournalLine(
     return {
       record,
       byteLength,
-      event: parseManagedSessionEvent(body, intern),
+      event: parseManagedSessionEventFromRecordJson(body, intern),
     } as ManagedSessionJournalLine;
   }
   if (subtype === MANAGED_SESSION_COMMIT_SUBTYPE) {
-    const marker = parseManagedSessionCommitMarker(body);
+    const marker = parseManagedSessionCommitMarkerFromRecordJson(body);
     return {
       record,
       byteLength,

@@ -121,6 +121,11 @@ export interface PermissionEvalResult {
    * higher-priority ask rule.
    */
   pmForcedAsk: boolean;
+  /**
+   * `true` when an explicit `allow` rule matched in PermissionManager (as
+   * opposed to a tool's intrinsic or read-only default `'allow'`).
+   */
+  pmExplicitAllow?: boolean;
 }
 
 /**
@@ -136,6 +141,7 @@ export async function evaluatePermissionRules(
 ): Promise<PermissionEvalResult> {
   let finalPermission = defaultPermission;
   let pmForcedAsk = false;
+  let pmExplicitAllow = false;
 
   if (pm && defaultPermission !== 'deny') {
     if (pm.hasRelevantRules(pmCtx)) {
@@ -146,12 +152,19 @@ export async function evaluatePermissionRules(
         // because ask has higher priority. Hide "Always allow" options.
         if (pmDecision === 'ask' && pm.hasMatchingAskRule(pmCtx)) {
           pmForcedAsk = true;
+        } else if (
+          pmDecision === 'allow' &&
+          (await pm.hasMatchingAllowRule?.(pmCtx))
+        ) {
+          pmExplicitAllow = true;
         }
       }
     }
   }
 
-  return { finalPermission, pmForcedAsk };
+  return pmExplicitAllow
+    ? { finalPermission, pmForcedAsk, pmExplicitAllow: true }
+    : { finalPermission, pmForcedAsk };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -226,6 +239,15 @@ export async function persistPermissionOutcome(
 
   const scope =
     outcome === ToolConfirmationOutcome.ProceedAlwaysUser ? 'user' : 'project';
+
+  // A legacy client can still submit an always-allow payload for a one-time prompt.
+  if (
+    (confirmationDetails.type === 'info' ||
+      confirmationDetails.hideAlwaysAllow) &&
+    confirmationDetails.permissionRules?.length === 0
+  ) {
+    return;
+  }
 
   // Read permissionRules from the stored confirmation details first,
   // falling back to payload for backward compatibility.

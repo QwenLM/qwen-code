@@ -263,6 +263,24 @@ describe('HookPlanner', () => {
       ).toEqual([undefined, 'Bash(rm *)', 'Bash(git *)', 'Bash(rm *)', 'Edit']);
     });
 
+    it('merges a copy whose if is malformed with the copy without one', () => {
+      const guard = (condition?: string) =>
+        entry(PreToolUse, {
+          config: {
+            type: HookType.Command,
+            command: 'guard.sh',
+            if: condition,
+          },
+        });
+      register(guard(), guard('Bash(rm *'), guard('  '), guard('Bash(rm *)'));
+
+      const result = planner.createExecutionPlan(PreToolUse);
+
+      expect(
+        result!.hookConfigs.map((config) => (config as { if?: string }).if),
+      ).toEqual([undefined, 'Bash(rm *)']);
+    });
+
     it.each([
       ...[
         HookEventName.FileChanged,

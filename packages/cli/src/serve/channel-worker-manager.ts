@@ -109,8 +109,20 @@ export interface CreateChannelWorkerManagerOptions {
   onStateChange?: (state: ChannelWorkerControlState) => void;
 }
 
+export interface StartInitialChannelWorkerOptions {
+  /**
+   * Release the pre-reserved service lease atomically inside the control lane
+   * when initial startup fails. Used by background `serve.channels` restore so
+   * cleanup cannot race behind a later operator mutation queued on the lane.
+   */
+  releaseLeaseOnFailure?: boolean;
+}
+
 export interface ChannelWorkerManager {
-  startInitial(selection: ServeChannelSelection): Promise<void>;
+  startInitial(
+    selection: ServeChannelSelection,
+    options?: StartInitialChannelWorkerOptions,
+  ): Promise<void>;
   setSelection(
     selection: ServeChannelSelection,
     requiredOwner?: ChannelWorkerRequiredOwner,
@@ -267,6 +279,7 @@ export function createChannelWorkerManager(
   let pendingSelection: ServeChannelSelection | undefined;
   let transition: ChannelWorkerControlTransition = 'idle';
   let group: ChannelWorkerGroup | undefined;
+  let initialStartingGroup: ChannelWorkerGroup | undefined;
   let leaseReserved = opts.initialLeaseReserved === true;
   let draining = false;
   let hardKilled = false;
@@ -367,8 +380,19 @@ export function createChannelWorkerManager(
     selection: ServeChannelSelection,
     initial: boolean,
     resolvedGroups?: readonly ChannelWorkspaceGroup[],
+    releaseLeaseOnFailure = !initial,
   ): Promise<ChannelWorkerSetResult> => {
-    if (hardKilled) throw drainingError();
+    if ((initial && draining) || hardKilled) {
+      if (releaseLeaseOnFailure && !group) {
+        try {
+          release();
+        } catch {
+          // shutdown() releases the lease again; a throwing release must not
+          // replace the draining code the control route maps to 503.
+        }
+      }
+      throw drainingError();
+    }
     const enabling = !snapshot().enabled;
     const replacing = committedSelection !== undefined;
     const sameSelection = selectionsEqual(committedSelection, selection);
@@ -388,13 +412,34 @@ export function createChannelWorkerManager(
       targetGroups =
         resolvedGroups ??
         (await opts.resolveGroups(selection, initial ? 'initial' : 'set'));
-      if (hardKilled) throw drainingError();
+      if ((initial && draining) || hardKilled) throw drainingError();
       assertChannelControlWorkspaceCapacity(
         targetGroups.map((target) => target.workspaceCwd),
       );
       reserve(selection);
     } catch (error) {
+      let cleanupError: unknown;
+      if (releaseLeaseOnFailure && !group) {
+        try {
+          release();
+        } catch (releaseError) {
+          cleanupError = releaseError;
+        }
+      }
       setTransition('idle');
+      if (cleanupError) {
+        if (
+          error instanceof ChannelWorkerControlError &&
+          error.code === 'daemon_draining'
+        ) {
+          throw error;
+        }
+        throw new ChannelWorkerControlError(
+          'channel_worker_start_failed',
+          errorMessage(error),
+          { rolledBack: false, rollbackError: errorMessage(cleanupError) },
+        );
+      }
       throw error;
     }
 
@@ -404,7 +449,7 @@ export function createChannelWorkerManager(
         candidate = opts.createGroup(targetGroups);
       } catch (error) {
         let cleanupError: unknown;
-        if (!initial) {
+        if (releaseLeaseOnFailure) {
           try {
             release();
           } catch (releaseError) {
@@ -423,7 +468,7 @@ export function createChannelWorkerManager(
           errorMessage(error),
           cleanupError
             ? { rolledBack: false, rollbackError: errorMessage(cleanupError) }
-            : { rolledBack: !initial },
+            : { rolledBack: releaseLeaseOnFailure },
         );
       }
       group = candidate;
@@ -431,8 +476,11 @@ export function createChannelWorkerManager(
         candidate.beginWorkspaceDrain(workspaceCwd);
       }
       notify();
+      if (initial) initialStartingGroup = candidate;
       try {
+        if ((initial && draining) || hardKilled) throw drainingError();
         await candidate.start();
+        if ((initial && draining) || hardKilled) throw drainingError();
       } catch (error) {
         const startupDetails = startupFailureDetails(error);
         let cleanupError: unknown;
@@ -442,16 +490,26 @@ export function createChannelWorkerManager(
           cleanupError = stopError;
         }
         if (!cleanupError) {
-          if (!initial) {
+          if (releaseLeaseOnFailure) {
             try {
               release();
             } catch (releaseError) {
               cleanupError = releaseError;
             }
           }
-          if (!cleanupError) group = undefined;
+          // stop() succeeded, so this candidate is definitively stopped and
+          // reconcile() would hard-reject it forever. Drop it even when the
+          // lease release threw; cleanupError only shapes the reported details.
+          group = undefined;
         }
         setTransition('idle');
+        if (
+          !cleanupError &&
+          error instanceof ChannelWorkerControlError &&
+          error.code === 'daemon_draining'
+        ) {
+          throw error;
+        }
         throw new ChannelWorkerControlError(
           'channel_worker_start_failed',
           errorMessage(error),
@@ -463,6 +521,10 @@ export function createChannelWorkerManager(
               }
             : { rolledBack: true, ...startupDetails },
         );
+      } finally {
+        if (initialStartingGroup === candidate) {
+          initialStartingGroup = undefined;
+        }
       }
       commit(selection, targetGroups);
       return {
@@ -549,10 +611,11 @@ export function createChannelWorkerManager(
   };
 
   const manager: ChannelWorkerManager = {
-    async startInitial(selection) {
+    async startInitial(selection, options = {}) {
       if (draining) throw drainingError();
+      const releaseLeaseOnFailure = options.releaseLeaseOnFailure === true;
       await enqueue(async () => {
-        await applySelection(selection, true);
+        await applySelection(selection, true, undefined, releaseLeaseOnFailure);
       });
     },
     setSelection(selection, requiredOwner) {
@@ -853,6 +916,11 @@ export function createChannelWorkerManager(
     workerChanged: notify,
     shutdown() {
       draining = true;
+      // Interrupt an in-flight initial boot restore immediately so daemon
+      // shutdown does not wait for the full channel worker startup timeout.
+      if (initialStartingGroup) {
+        void initialStartingGroup.stop().catch(() => undefined);
+      }
       return enqueue(async () => {
         if (group || leaseReserved) setTransition('stopping');
         try {

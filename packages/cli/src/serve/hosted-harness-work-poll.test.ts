@@ -219,6 +219,7 @@ describe('Hosted Harness work poll', () => {
     expect(contract.features).toContain('work-pull/1');
     expect(contract.features).toContain('holder-channel/1');
     expect(contract.features).toContain('first-placement/1');
+    expect(contract.features).toContain('boot-lease/1');
     expect(self.loads[0]).toEqual({
       path: `/session/${SESSION_ID}/load`,
       headers: {
@@ -1051,6 +1052,7 @@ describe('Hosted Harness work poll', () => {
     await vi.waitFor(() => expect(loadEvents).toEqual(['claim-start']));
     // An unrelated Session's request runs while the claim load is still open.
     await vi.waitFor(() => expect(otherCalls).toEqual([otherSessionId]));
+    await vi.waitFor(() => expect(java.replies).toHaveLength(1));
     expect(java.replies.map((reply) => reply.target)).toEqual([
       'other-session-call:reply',
     ]);
@@ -1322,6 +1324,42 @@ describe('Hosted Harness work poll', () => {
     expect(logged()).toContain(
       'qwen serve: Harness work poll stalled; stopped writer renewal of 1 held Session(s)',
     );
+  });
+
+  it('renews its held writers once a poll reply carries a new boot lease epoch', async () => {
+    const epochs = [undefined, 1, 1, 2, 2];
+    const java = await controlPlane((poll) =>
+      poll <= epochs.length
+        ? {
+            status: 200,
+            body: {
+              claims: [],
+              ...(epochs[poll - 1] === undefined
+                ? {}
+                : { bootLeaseEpoch: epochs[poll - 1] }),
+            },
+          }
+        : undefined,
+    );
+    const self = await harness();
+    const renewWriters = vi.fn();
+    stops.add(
+      startHostedHarnessWorkPoll({
+        workUrl: java.url,
+        dispatch: self.dispatch,
+        token: 'harness-secret',
+        contract,
+        freeSlots: () => 3,
+        owns: () => true,
+        stopWriterRenewal: () => {},
+        renewWriters,
+        pauseMs: 20,
+      }),
+    );
+
+    await vi.waitFor(() => expect(java.polls).toHaveLength(epochs.length + 1));
+    // The first epoch seen sets the baseline; only the move to 2 renews.
+    expect(renewWriters).toHaveBeenCalledTimes(1);
   });
 
   it('stops writer renewal when a claim load finishes after polls have stalled', async () => {

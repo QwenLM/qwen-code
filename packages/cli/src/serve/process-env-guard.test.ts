@@ -449,6 +449,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/cli/src/serve/__tests__/managed-runtime-session-worker-fixture.ts',
+    {
+      reason:
+        'The fixture launches a real Runtime worker CLI child and builds its environment from a snapshot of the test process environment minus VITEST_*; unlike the *.test.ts cases it was extracted from, this file is inside the scanned roots.',
+      accesses: { whole: 1 },
+    },
+  ],
+  [
     'packages/cli/src/serve/managed-runtime-tool-executor.ts',
     {
       reason:

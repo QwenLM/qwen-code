@@ -835,4 +835,80 @@ describe('cleanupEmptyProjectDirs', () => {
     expect(fs.existsSync(unreadableChats)).toBe(true);
     expect(fs.existsSync(healthy)).toBe(false);
   });
+
+  it('stops before inspecting or removing anything after an AbortSignal is raised', async () => {
+    const oldEmpty = mkProjectTree(projectsDir, 'old-empty', [], oldDate);
+    const abort = new AbortController();
+    abort.abort();
+
+    const result = await cleanupEmptyProjectDirs({
+      projectsDir,
+      cutoffDate: oldDate,
+      signal: abort.signal,
+    });
+
+    expect(result).toEqual({
+      scanned: 0,
+      removed: 0,
+      skipped: 0,
+      errors: 0,
+      completed: false,
+    });
+    expect(fs.existsSync(oldEmpty)).toBe(true);
+  });
+
+  it('stops mid-sweep when the signal is raised while a project subtree is being inspected', async () => {
+    // A single entry keeps the sweep single-worker, so the abort lands inside
+    // that entry's inspection and the post-inspect guard is the only thing
+    // standing between the completed inspection and the removal.
+    const tree = mkProjectTree(projectsDir, 'old-empty', [], oldDate);
+    const abort = new AbortController();
+    const realLstat = fs.promises.lstat;
+    vi.spyOn(fs.promises, 'lstat').mockImplementation((async (
+      p: string,
+      opts: unknown,
+    ) => {
+      if (p !== projectsDir && p.startsWith(`${projectsDir}${path.sep}`)) {
+        abort.abort();
+      }
+      return realLstat(p, opts as never);
+    }) as never);
+
+    const result = await cleanupEmptyProjectDirs({
+      projectsDir,
+      // Newer than the tree's mtime: an equal cutoff makes inspect return
+      // 'skip', which would hide the post-inspect guard entirely.
+      cutoffDate: new Date(oldDate.getTime() + MS_PER_HOUR),
+      signal: abort.signal,
+    });
+
+    expect(result.completed).toBe(false);
+    expect(result.scanned).toBe(1);
+    expect(result.removed).toBe(0);
+    expect(fs.existsSync(tree)).toBe(true);
+  });
+
+  it('returns completed=false when aborted while opendir reports ENOENT', async () => {
+    const missingDir = path.join(path.dirname(projectsDir), 'missing-projects');
+    const abort = new AbortController();
+    const realOpendir = fs.promises.opendir;
+    vi.spyOn(fs.promises, 'opendir').mockImplementationOnce(async (p, opts) => {
+      abort.abort();
+      return realOpendir(p, opts);
+    });
+
+    const result = await cleanupEmptyProjectDirs({
+      projectsDir: missingDir,
+      cutoffDate: oldDate,
+      signal: abort.signal,
+    });
+
+    expect(result).toEqual({
+      scanned: 0,
+      removed: 0,
+      skipped: 0,
+      errors: 0,
+      completed: false,
+    });
+  });
 });

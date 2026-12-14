@@ -241,42 +241,15 @@ describe('Composer tag trailing inset', () => {
   });
 });
 
-describe('Compact model picker labels', () => {
-  // The popover is capped at 360px, so every model row in it must wrap rather
-  // than ellipsize: dated snapshots of one family share a long prefix and are
-  // otherwise indistinguishable in the list (#17435). The reasoning submenu
-  // renders the same rows in its own portaled popover, so the rule also
-  // matches there.
-  const labelRules = entries((selector) =>
-    selector.includes('[data-model-id]'),
-  );
-
-  it('wraps the label of a compact model row', () => {
-    expect(labelRules).toEqual([
+describe('Model picker labels', () => {
+  it('wraps long model names so distinguishing suffixes remain visible', () => {
+    expect(
+      entries((selector) => selector === '.dropdownCheck .dropdownItemLabel'),
+    ).toEqual([
       {
         at: '',
-        selectors: [
-          ':global([data-web-shell-toolbar-popover][data-web-shell-compact-overlay]) .dropdownItem[data-model-id] .dropdownItemLabel',
-          ':global([data-web-shell-toolbar-popover][data-web-shell-model-submenu]) .dropdownItem[data-model-id] .dropdownItemLabel',
-        ],
+        selectors: ['.dropdownCheck .dropdownItemLabel'],
         decls: ['overflow-wrap: anywhere', 'white-space: normal'],
-      },
-    ]);
-  });
-
-  it('wraps the submenu trigger model name in the compact overlay', () => {
-    const triggerRules = entries(
-      (selector) =>
-        selector.includes('[data-web-shell-compact-overlay]') &&
-        selector.includes('.dropdownSubmenuTrigger span'),
-    );
-    expect(triggerRules).toEqual([
-      {
-        at: '',
-        selectors: [
-          ':global([data-web-shell-toolbar-popover][data-web-shell-compact-overlay]) .dropdownSubmenuTrigger span',
-        ],
-        decls: ['white-space: normal', 'overflow-wrap: anywhere'],
       },
     ]);
   });
@@ -308,17 +281,58 @@ describe('Model sheet touch floor', () => {
     );
   });
 
-  it('covers the rows, the footer button, the refresh icon and the switch', () => {
+  it('covers the rows, action buttons, effort trigger and switch', () => {
     const selectors = sizing.flatMap((entry) => entry.selectors).join(' ');
     for (const marker of [
-      '.dropdownItem:not(.sheetSectionRow)',
+      '.dropdownItem',
       '.reasoningThinkingRow',
       '.reasoningEffortRow',
+      '[data-web-shell-model-sheet-retry]',
       '[data-web-shell-model-sheet-done]',
-      '.dropdownSearchRow > button',
+      '.dropdownSubmenuTrigger',
       '[data-web-shell-thinking-toggle]::after',
     ]) {
       expect(selectors).toContain(marker);
+    }
+  });
+});
+
+describe('Mode sheet touch floor', () => {
+  const sizing = entries(
+    (selector) =>
+      selector.includes('[data-web-shell-mode-sheet]') &&
+      !selector.endsWith('.dropdownItemLabel') &&
+      !selector.endsWith('.dropdownItemDesc'),
+  ).filter((entry) =>
+    entry.decls.some((decl) => /^(min-height|min-width):/.test(decl)),
+  );
+
+  it('keeps every mode sheet sizing rule inside the shared touch query', () => {
+    expect(sizing.length).toBeGreaterThan(0);
+    expect(sizing.map((entry) => entry.at)).toEqual(
+      sizing.map(() => `@media ${TOUCH_COMPOSER_QUERY}`),
+    );
+    const selectors = sizing.flatMap((entry) => entry.selectors).join(' ');
+    expect(selectors).toContain('.dropdownItem');
+    expect(selectors).toContain('[data-web-shell-mode-sheet-done]');
+  });
+
+  it('preserves destructive warning styling for danger mode rows inside the mode sheet', () => {
+    const dangerEntries = entries(
+      (selector) =>
+        selector.includes('[data-web-shell-mode-sheet]') &&
+        selector.includes('.dropdownItemDanger'),
+    );
+    const selectors = dangerEntries.flatMap((entry) => entry.selectors);
+    expect(selectors).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('.dropdownItemIcon'),
+        expect.stringContaining('.dropdownItemLabel'),
+        expect.stringContaining('.dropdownItemDesc'),
+      ]),
+    );
+    for (const entry of dangerEntries) {
+      expect(entry.decls).toContain('color: var(--destructive)');
     }
   });
 });
