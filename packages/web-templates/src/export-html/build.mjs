@@ -238,7 +238,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // the forbidden-input guard passes and the third-party input mix is
 // unchanged. Lower the constant to the merged measurement and retain the
 // derived 713 / 1,713 byte warning and ceiling margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_140_260;
+// Merged main 18aee0e1b0ea (#20461 removes the static TS size manifest for a
+// diff-scoped guard, #20323 current-turn tool-result pruning, #20475 review
+// auto-dismiss) with the trajectory branch measures 2,140,346 injected JS
+// bytes on this host's full build; the forbidden-input guard passes and the
+// third-party input mix is unchanged. Re-track the merged measurement and
+// retain the derived 713 / 1,713 byte warning and ceiling margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_140_346;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
