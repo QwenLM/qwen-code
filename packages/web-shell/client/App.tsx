@@ -345,11 +345,7 @@ import {
   SessionPrHeaderStatus,
   useHeaderPrSession,
 } from './components/SessionPrHeaderStatus';
-import {
-  createSessionPrRefreshAction,
-  resolveSessionPrWorkspaceScope,
-  SESSION_PR_REFRESH_FEATURE,
-} from './components/sidebar/session-pr-refresh';
+import { useHostSessionPrRefreshFactory } from './components/sidebar/session-pr-refresh';
 import {
   restoreSessionStatusSummary,
   useSessionPrHeaderSync,
@@ -27255,53 +27251,32 @@ export function App({
     sidebarRailLayout: sidebarRailEnabled,
     sidebarPage,
   });
-  const headerPrRefreshAction = useMemo(() => {
-    const session = currentSessionSummary;
-    if (!session || session.sessionId !== connection.sessionId) {
-      return undefined;
-    }
-    return createSessionPrRefreshAction(
-      {
-        scope: resolveSessionPrWorkspaceScope({
-          sessionWorkspaceCwd: session.workspaceCwd,
-          workspaces,
-          workspaceCatalogAdvertised:
-            workspaces.length > 0 ||
-            workspace.capabilities?.workspaces !== undefined ||
-            connection.capabilities?.workspaces !== undefined,
-          primaryWorkspaceCwd:
-            workspaces.find((entry) => entry.primary)?.cwd ??
-            workspace.capabilities?.workspaceCwd ??
-            connection.workspaceCwd,
-          lockedWorkspaceCwd,
-          allowImplicitPrimaryFallback: true,
-        }),
-        client: workspace.client,
-        sessionPrRefreshEnabled:
-          (
-            connection.capabilities?.features ??
-            workspace.capabilities?.features
-          )?.includes(SESSION_PR_REFRESH_FEATURE) === true,
-        standalone: sessionIsStandalone,
-        refreshWorkspace: sessionCatalogController.refreshWorkspace,
-      },
-      session.sessionId,
-    );
-  }, [
-    connection.capabilities?.features,
-    connection.capabilities?.workspaces,
-    connection.sessionId,
-    connection.workspaceCwd,
-    currentSessionSummary,
-    lockedWorkspaceCwd,
-    sessionCatalogController.refreshWorkspace,
-    sessionIsStandalone,
-    workspace.capabilities?.features,
-    workspace.capabilities?.workspaceCwd,
-    workspace.capabilities?.workspaces,
-    workspace.client,
+  const getHeaderPrRefreshAction = useHostSessionPrRefreshFactory({
     workspaces,
-  ]);
+    workspaceCapabilities: workspace.capabilities,
+    connectionCapabilities: connection.capabilities,
+    connectionWorkspaceCwd: connection.workspaceCwd,
+    lockedWorkspaceCwd,
+    features:
+      connection.capabilities?.features ?? workspace.capabilities?.features,
+    client: workspace.client,
+    refreshWorkspace: sessionCatalogController.refreshWorkspace,
+  });
+  const headerPrRefreshAction = useMemo(
+    () =>
+      currentSessionSummary &&
+      currentSessionSummary.sessionId === connection.sessionId
+        ? getHeaderPrRefreshAction(currentSessionSummary, {
+            standalone: sessionIsStandalone,
+          })
+        : undefined,
+    [
+      connection.sessionId,
+      currentSessionSummary,
+      getHeaderPrRefreshAction,
+      sessionIsStandalone,
+    ],
+  );
   const hasLeadingQrAction = showMobileAccess && workspaceContextActive;
   const resolveUsageNavigation = useUsageNavigation(
     blocks,
