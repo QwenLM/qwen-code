@@ -194,7 +194,7 @@
   min-width: 0;
   font-size: var(--web-shell-text-sm, 13px);
   color: var(--muted-foreground);
-  line-height: var(--web-shell-leading-body, 1.6);
+  line-height: calc(1.5 * var(--web-shell-leading-scale, 1));
 }
 
 .thinkingBody p,
@@ -292,7 +292,7 @@
   overflow-y: auto;
   color: var(--foreground);
   font-size: var(--web-shell-text-base, 14px);
-  line-height: var(--web-shell-leading-body, 1.6);
+  line-height: calc(1.55 * var(--web-shell-leading-scale, 1));
 }
 
 .translationPending {

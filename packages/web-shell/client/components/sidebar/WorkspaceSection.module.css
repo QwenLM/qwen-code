@@ -95,7 +95,7 @@
 }
 
 .badge {
-  font-size: var(--web-shell-text-2xs, 11px);
+  font-size: var(--web-shell-text-3xs, 10px);
   color: var(--muted-foreground);
   background: var(--sidebar-accent);
   padding: 1px 5px;
@@ -176,7 +176,6 @@
   padding: 4px 8px;
   border-radius: 8px;
   color: var(--muted-foreground);
-  font-size: var(--web-shell-text-sm, 13px);
   cursor: default;
 }
 

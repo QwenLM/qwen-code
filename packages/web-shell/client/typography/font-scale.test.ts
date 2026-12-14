@@ -93,6 +93,7 @@ describe('font-scale core calculations', () => {
     const baseline = computeTypographyTokens(1);
     expect(baseline).toEqual({
       scale: 1,
+      text3xs: '10px',
       text2xs: '11px',
       textXs: '12px',
       textSm: '13px',
@@ -101,10 +102,12 @@ describe('font-scale core calculations', () => {
       textLg: '16px',
       textCode: '13px',
       leadingBody: '1.6',
+      leadingScale: '1',
     });
 
     const xxlarge = computeTypographyTokens(1.5);
     // Small tokens accelerate above pure linear scaling (11 * 1.5 = 16.5).
+    expect(parsePx(xxlarge.text3xs)).toBeGreaterThan(15);
     expect(parsePx(xxlarge.text2xs)).toBeGreaterThan(16.5);
     expect(parsePx(xxlarge.textXs)).toBeGreaterThan(18);
     // Base follows the nominal scale exactly.
@@ -113,15 +116,23 @@ describe('font-scale core calculations', () => {
     expect(parsePx(xxlarge.textLg)).toBeLessThan(24);
     expect(Number.parseFloat(xxlarge.leadingBody)).toBeGreaterThanOrEqual(1.75);
     expect(Number.parseFloat(xxlarge.leadingBody)).toBeLessThanOrEqual(1.8);
+    // Surfaces with their own baseline leading relax by the same proportion.
+    expect(Number.parseFloat(xxlarge.leadingScale)).toBeCloseTo(
+      Number.parseFloat(xxlarge.leadingBody) / 1.6,
+      4,
+    );
 
     // Strict monotonic ordering holds across all supported scales.
     for (const s of [1, 1.15, 1.3, 1.5, 1.6]) {
       const t = computeTypographyTokens(s);
+      expect(parsePx(t.text3xs)).toBeLessThan(parsePx(t.text2xs));
       expect(parsePx(t.text2xs)).toBeLessThan(parsePx(t.textXs));
       expect(parsePx(t.textXs)).toBeLessThan(parsePx(t.textSm));
       expect(parsePx(t.textSm)).toBeLessThan(parsePx(t.textBase));
       expect(parsePx(t.textBase)).toBeLessThan(parsePx(t.textMd));
       expect(parsePx(t.textMd)).toBeLessThan(parsePx(t.textLg));
+      // The leading multiplier never moves a standard-preset line box.
+      expect(Number.parseFloat(t.leadingScale)).toBeGreaterThanOrEqual(1);
     }
   });
 
@@ -343,5 +354,68 @@ describe('FontScaleProvider & DOM synchronization', () => {
     expect(ctxA.preference).toBe('xlarge');
     expect(ctxB.preference).toBe('xlarge');
     expect(consoleErrorSpy).not.toHaveBeenCalled();
+  });
+
+  it('re-reads the browser root size for the system preset when the root font size changes, and tears the probe down', () => {
+    const observed: Element[] = [];
+    let fire: (() => void) | undefined;
+    let disconnected = 0;
+    class FakeResizeObserver {
+      constructor(cb: () => void) {
+        fire = cb;
+      }
+      observe(el: Element) {
+        observed.push(el);
+      }
+      disconnect() {
+        disconnected += 1;
+      }
+      unobserve() {}
+    }
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+    document.documentElement.style.fontSize = '16px';
+
+    let ctx!: ReturnType<typeof useFontScale>;
+    function Probe() {
+      ctx = useFontScale();
+      return null;
+    }
+    act(() => {
+      root.render(
+        createElement(
+          FontScaleProvider,
+          { standalone: true },
+          createElement(Probe),
+        ),
+      );
+    });
+    act(() => {
+      ctx.setPreference('system');
+    });
+
+    const probe = document.querySelector('[data-web-shell-font-scale-probe]');
+    expect(probe).not.toBeNull();
+    expect(observed).toContain(probe);
+    expect(ctx.scale).toBe(1);
+
+    // A browser default-font-size change resizes the 1rem probe without any
+    // resize/focus event; the observer must pick it up.
+    document.documentElement.style.fontSize = '20px';
+    act(() => {
+      fire?.();
+    });
+    expect(ctx.scale).toBe(1.25);
+    expect(document.documentElement.style.fontSize).toBe('20px');
+
+    act(() => {
+      root.unmount();
+    });
+    root = createRoot(host);
+    expect(disconnected).toBeGreaterThan(0);
+    expect(
+      document.querySelector('[data-web-shell-font-scale-probe]'),
+    ).toBeNull();
+    document.documentElement.style.fontSize = '';
+    vi.unstubAllGlobals();
   });
 });

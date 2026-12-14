@@ -176,16 +176,35 @@ function FontScaleProviderState({
     if (
       !standalone ||
       preference !== 'system' ||
-      typeof window === 'undefined'
+      typeof window === 'undefined' ||
+      typeof document === 'undefined'
     ) {
       return;
     }
     const bump = () => setSystemTick((tick) => tick + 1);
     window.addEventListener('resize', bump);
     window.addEventListener('focus', bump);
+
+    // Changing the browser's default font size fires neither `resize` nor
+    // `focus`. A 1rem probe box resizes with the root font size, so observing
+    // it catches that change without polling and without touching <html>.
+    let probe: HTMLDivElement | undefined;
+    let observer: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== 'undefined' && document.body) {
+      probe = document.createElement('div');
+      probe.setAttribute('data-web-shell-font-scale-probe', '');
+      probe.setAttribute('aria-hidden', 'true');
+      probe.style.cssText =
+        'position:absolute;width:1rem;height:1rem;top:0;left:0;visibility:hidden;pointer-events:none;';
+      document.body.appendChild(probe);
+      observer = new ResizeObserver(bump);
+      observer.observe(probe);
+    }
     return () => {
       window.removeEventListener('resize', bump);
       window.removeEventListener('focus', bump);
+      observer?.disconnect();
+      probe?.remove();
     };
   }, [preference, standalone]);
 

@@ -36,6 +36,7 @@
   [data-web-shell-portal-root]:where([data-web-shell-shadcn])
 ) {
   --web-shell-font-scale: 1;
+  --web-shell-text-3xs: 10px;
   --web-shell-text-2xs: 11px;
   --web-shell-text-xs: 12px;
   --web-shell-text-sm: 13px;
@@ -44,6 +45,7 @@
   --web-shell-text-lg: 16px;
   --web-shell-text-code: 13px;
   --web-shell-leading-body: 1.6;
+  --web-shell-leading-scale: 1;
   --text-xs: var(--web-shell-text-xs, 12px);
   --text-sm: var(--web-shell-text-base, 14px);
   --text-base: var(--web-shell-text-lg, 16px);

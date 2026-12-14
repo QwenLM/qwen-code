@@ -721,6 +721,13 @@ describe('build artifact — transcript entry (#11031)', () => {
   // without the interactive shell. Nothing here is enforced by tree shaking:
   // the package root injects its stylesheet as a top-level side effect, which
   // no bundler can drop, so the boundary has to be a real entry point.
+  it('excludes strict daemon hooks from the transcript', () => {
+    const bundle = readTranscriptBundle();
+    expect(bundle).not.toContain('useDaemonActions must be used within');
+    expect(bundle).not.toContain('useDaemonConnection must be used within');
+    expect(bundle).not.toContain('useDaemonWorkspace must be used within');
+  });
+
   it('does not pull the editor stack into the transcript entry', () => {
     // Import specifiers of externals survive minification verbatim, so their
     // absence is a reliable signal that the module never entered the graph.

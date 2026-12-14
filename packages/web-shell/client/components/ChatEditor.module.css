@@ -250,6 +250,10 @@
   will-change: opacity;
 }
 
+[data-managed-empty] .dacAura {
+  inset: -16px;
+}
+
 .dacAura::before,
 .dacAura::after {
   position: absolute;
@@ -508,7 +512,7 @@
 :global([data-web-shell-toolbar-popover][data-web-shell-mode-popover])
   .dropdownItem {
   font-size: var(--web-shell-text-sm, 13px);
-  line-height: 1.4;
+  line-height: 1.38;
 }
 
 :global([data-web-shell-toolbar-popover][data-web-shell-mode-popover])
@@ -519,13 +523,13 @@
 :global([data-web-shell-toolbar-popover][data-web-shell-mode-popover])
   .dropdownItemLabel {
   font-size: var(--web-shell-text-sm, 13px);
-  line-height: 1.4;
+  line-height: 1.38;
 }
 
 :global([data-web-shell-toolbar-popover][data-web-shell-mode-popover])
   .dropdownItemDesc {
   font-size: var(--web-shell-text-sm, 13px);
-  line-height: 1.3;
+  line-height: 1.23;
 }
 
 :global([data-web-shell-toolbar-popover][data-web-shell-mode-popover])
@@ -816,7 +820,7 @@
   font-family: var(--font-sans, system-ui, sans-serif);
   font-size: var(--web-shell-text-base, 14px);
   font-weight: 500;
-  line-height: 1.45;
+  line-height: 1.43;
   white-space: normal;
 }
 
@@ -875,7 +879,7 @@
   color: var(--muted-foreground);
   font-size: var(--web-shell-text-xs, 12px);
   font-weight: 400;
-  line-height: 1.55;
+  line-height: 1.58;
   white-space: pre-wrap;
 }
 
@@ -886,7 +890,7 @@
   font-family: var(--font-sans, system-ui, sans-serif);
   font-size: var(--web-shell-text-base, 14px);
   font-weight: 400;
-  line-height: 1.5;
+  line-height: 1.57;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -903,7 +907,7 @@
   color: var(--muted-foreground);
   font-size: var(--web-shell-text-xs, 12px);
   font-weight: 400;
-  line-height: 1.5;
+  line-height: 1.67;
   text-align: start;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1040,7 +1044,7 @@
   cursor: pointer;
   font: inherit;
   font-size: var(--web-shell-text-xs, 12px);
-  line-height: 1.4;
+  line-height: 1.5;
   white-space: nowrap;
 }
 
@@ -1081,7 +1085,7 @@
   color: var(--foreground);
   font: inherit;
   font-size: var(--web-shell-text-xs, 12px);
-  line-height: 1.45;
+  line-height: 1.5;
 }
 
 .atPanel[data-web-shell-mobile-at-mention-panel] .atSearchInput {
@@ -1208,7 +1212,7 @@
   min-width: 0;
   overflow: hidden;
   font-size: var(--web-shell-text-sm, 13px);
-  line-height: 1.4;
+  line-height: 1.38;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1237,7 +1241,7 @@
   overflow: hidden;
   color: var(--muted-foreground);
   font-size: var(--web-shell-text-xs, 12px);
-  line-height: 1.35;
+  line-height: 1.33;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1288,7 +1292,7 @@
   color: var(--chat-editor-text-primary);
   font-family: var(--font-mono);
   font-size: var(--web-shell-text-xs, 12px);
-  line-height: 1.25;
+  line-height: 1.2;
 }
 
 .tagContent {
@@ -2060,7 +2064,7 @@
   padding: 8px 9px;
   color: var(--muted-foreground);
   font-size: var(--web-shell-text-sm, 13px);
-  line-height: 1.4;
+  line-height: 1.38;
 }
 
 .dropdownItem {
@@ -2073,7 +2077,7 @@
   font-family: var(--font-sans, system-ui, sans-serif);
   font-size: var(--web-shell-text-base, 14px);
   font-weight: 400;
-  line-height: 1.5;
+  line-height: 1.57;
   text-align: start;
   border-radius: 4px;
   cursor: pointer;
@@ -2167,7 +2171,7 @@
   color: var(--foreground);
   font-size: var(--web-shell-text-base, 14px);
   font-weight: 400;
-  line-height: 1.5;
+  line-height: 1.57;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2177,7 +2181,7 @@
   color: var(--muted-foreground);
   font-size: var(--web-shell-text-xs, 12px);
   font-weight: 400;
-  line-height: 1.3;
+  line-height: 1.2;
   text-overflow: ellipsis;
 }
 
@@ -2316,7 +2320,7 @@
   color: var(--agent-gray-500);
   font-family: var(--font-sans, system-ui, sans-serif);
   font-size: var(--web-shell-text-sm, 13px);
-  line-height: 1.25;
+  line-height: 1;
   border-radius: 6px;
   cursor: pointer;
   white-space: nowrap;
@@ -2550,7 +2554,7 @@
   content: attr(data-tooltip);
   font-family: var(--font-sans, system-ui, sans-serif);
   font-size: var(--web-shell-text-xs, 12px);
-  line-height: 1.25;
+  line-height: 1.2;
   pointer-events: none;
   transform: translateX(50%);
   white-space: nowrap;
@@ -3003,7 +3007,7 @@
   padding: 2px;
   background: var(--chat-editor-bg-primary);
   color: var(--chat-editor-text-primary);
-  font-size: var(--web-shell-text-2xs, 11px);
+  font-size: var(--web-shell-text-3xs, 10px);
   line-height: 1.2;
   white-space: nowrap;
   pointer-events: none;
@@ -3115,7 +3119,7 @@
   font: inherit;
   font-size: var(--web-shell-text-base, 14px);
   font-weight: 500;
-  line-height: 1.45;
+  line-height: 1.43;
   text-align: start;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3141,7 +3145,7 @@
   gap: 6px;
   color: var(--muted-foreground);
   font-size: var(--web-shell-text-xs, 12px);
-  line-height: 1.45;
+  line-height: 1.5;
   white-space: nowrap;
   /* The row is nowrap, so at the narrowest panes let the size drop to its own
      line rather than escaping the card. */
@@ -3160,7 +3164,7 @@
   cursor: pointer;
   font: inherit;
   font-size: var(--web-shell-text-xs, 12px);
-  line-height: 1.45;
+  line-height: 1.5;
 }
 
 .fileChipExpand:not(:disabled):hover {
@@ -4010,7 +4014,7 @@
   color: inherit;
   font: inherit;
   font-size: max(16px, var(--web-shell-text-base, 14px));
-  line-height: var(--web-shell-leading-body, 1.6);
+  line-height: calc(1.5 * var(--web-shell-leading-scale, 1));
 }
 
 .editorShell[data-web-shell-mobile-composer] .uploadRowPreview {

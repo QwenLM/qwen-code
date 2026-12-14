@@ -42,6 +42,7 @@ export const FIXED_FONT_SCALE_VALUES: Record<FixedFontScalePreference, number> =
 
 export interface TypographyTokens {
   scale: number;
+  text3xs: string;
   text2xs: string;
   textXs: string;
   textSm: string;
@@ -50,10 +51,12 @@ export interface TypographyTokens {
   textLg: string;
   textCode: string;
   leadingBody: string;
+  leadingScale: string;
 }
 
 export const FONT_SCALE_CSS_VAR_NAMES = [
   '--web-shell-font-scale',
+  '--web-shell-text-3xs',
   '--web-shell-text-2xs',
   '--web-shell-text-xs',
   '--web-shell-text-sm',
@@ -62,6 +65,7 @@ export const FONT_SCALE_CSS_VAR_NAMES = [
   '--web-shell-text-lg',
   '--web-shell-text-code',
   '--web-shell-leading-body',
+  '--web-shell-leading-scale',
 ] as const;
 
 function roundTo(value: number, decimals: number): number {
@@ -136,6 +140,7 @@ export function computeTypographyTokens(scale: number): TypographyTokens {
   const leading = Math.min(1.8, roundTo(1.6 + delta * 0.36, 2));
   return {
     scale: s,
+    text3xs: formatPx(10 * (1 + delta * 1.24)),
     text2xs: formatPx(11 * (1 + delta * 1.18)),
     textXs: formatPx(12 * (1 + delta * 1.12)),
     textSm: formatPx(13 * (1 + delta * 1.05)),
@@ -144,6 +149,9 @@ export function computeTypographyTokens(scale: number): TypographyTokens {
     textLg: formatPx(16 * (1 + delta * 0.8)),
     textCode: formatPx(13 * (1 + delta * 0.96)),
     leadingBody: String(leading),
+    // Multiplier for surfaces whose own baseline leading is not 1.6, so they
+    // relax with the scale without moving their standard-preset line box.
+    leadingScale: String(roundTo(leading / 1.6, 4)),
   };
 }
 
@@ -151,6 +159,7 @@ export function getFontScaleCssVars(scale: number): Record<string, string> {
   const tokens = computeTypographyTokens(scale);
   return {
     '--web-shell-font-scale': String(tokens.scale),
+    '--web-shell-text-3xs': tokens.text3xs,
     '--web-shell-text-2xs': tokens.text2xs,
     '--web-shell-text-xs': tokens.textXs,
     '--web-shell-text-sm': tokens.textSm,
@@ -159,6 +168,7 @@ export function getFontScaleCssVars(scale: number): Record<string, string> {
     '--web-shell-text-lg': tokens.textLg,
     '--web-shell-text-code': tokens.textCode,
     '--web-shell-leading-body': tokens.leadingBody,
+    '--web-shell-leading-scale': tokens.leadingScale,
   };
 }
 

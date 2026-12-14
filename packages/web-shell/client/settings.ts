@@ -83,6 +83,8 @@ const SETTING_KEYS = {
   'setting:image-model': 'imageModel',
 } as const;
 
+export const SESSION_RECAP_SETTING_KEY = SETTING_KEYS['setting:session-recap'];
+
 const BUILTIN_IDS = [
   'builtin:chat-width',
   'builtin:font-size',

@@ -16,7 +16,7 @@ import { realpathNearestExisting } from '@qwen-code/qwen-code-core/utils/paths.j
 import { isWithinRoot } from '../../config/path-comparison.js';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
 import {
-  currentUser,
+  configuredReviewIdentity,
   ensureLocalAuth,
   gh,
   isOwnerRepo,
@@ -78,11 +78,171 @@ export interface RepoView {
   defaultBranchRef: { name: string } | null;
 }
 
-const PR_FIELDS =
-  'number,state,url,isDraft,headRefName,headRefOid,baseRefName,' +
-  'isCrossRepository,maintainerCanModify,headRepository,headRepositoryOwner,author';
-
 const WRITE_PERMISSIONS = new Set(['WRITE', 'MAINTAIN', 'ADMIN']);
+
+function buildPrepareQuery(includeViewer: boolean, full: boolean): string {
+  const viewerSelection = includeViewer ? '  viewer { login }\n' : '';
+  const repoSelection = full
+    ? `    viewerPermission
+    defaultBranchRef { name }
+    pullRequest(number: $number) {
+      number
+      state
+      url
+      isDraft
+      headRefName
+      headRefOid
+      baseRefName
+      isCrossRepository
+      maintainerCanModify
+      headRepository { name }
+      headRepositoryOwner { login }
+      author { login }
+    }`
+    : `    pullRequest(number: $number) {
+      headRefOid
+      headRepository { name }
+      headRepositoryOwner { login }
+      author { login }
+    }`;
+  return `query($owner: String!, $name: String!, $number: Int!) {
+${viewerSelection}  repository(owner: $owner, name: $name) {
+${repoSelection}
+  }
+}`;
+}
+
+interface PrepareGraphqlEnvelope<TRepo> {
+  data?: {
+    viewer?: { login?: string | null } | null;
+    repository?: TRepo | null;
+  } | null;
+  errors?: Array<{ message?: string }>;
+}
+
+/**
+ * The one-line diagnosis of a GraphQL `errors` envelope, or null when the
+ * payload carries none. `gh api graphql` prints that envelope on stdout and
+ * exits 1, so this reads both the successful stdout and the failed one.
+ */
+function graphqlErrorsFrom(
+  raw: string,
+  owner: string,
+  repoName: string,
+  prNumber: number,
+): Error | null {
+  let parsed: PrepareGraphqlEnvelope<unknown>;
+  try {
+    parsed = JSON.parse(raw) as PrepareGraphqlEnvelope<unknown>;
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed?.errors) || parsed.errors.length === 0) return null;
+  const detail = parsed.errors
+    .map((e) => e?.message)
+    .filter((m): m is string => typeof m === 'string' && m.length > 0)
+    .join('; ');
+  return new Error(
+    `GitHub GraphQL error for ${owner}/${repoName}#${prNumber}: ${detail || 'unknown error'}`,
+  );
+}
+
+function runPrepareGraphql<TRepo>(
+  owner: string,
+  repoName: string,
+  prNumber: number,
+  full: boolean,
+): { viewer: string; repository: TRepo } {
+  const configured = configuredReviewIdentity();
+  const includeViewer = configured === '';
+  let raw: string;
+  try {
+    raw = gh(
+      'api',
+      'graphql',
+      '-f',
+      `query=${buildPrepareQuery(includeViewer, full)}`,
+      '-f',
+      `owner=${owner}`,
+      '-f',
+      `name=${repoName}`,
+      '-F',
+      `number=${prNumber}`,
+    );
+  } catch (err) {
+    // Without this the user gets `Command failed: gh api graphql -f query=…`
+    // with the whole query embedded instead of the reason GitHub gave.
+    const diagnosed = graphqlErrorsFrom(
+      String((err as { stdout?: unknown }).stdout ?? ''),
+      owner,
+      repoName,
+      prNumber,
+    );
+    throw diagnosed ?? err;
+  }
+  const errors = graphqlErrorsFrom(raw, owner, repoName, prNumber);
+  if (errors) throw errors;
+  const parsed = JSON.parse(raw) as PrepareGraphqlEnvelope<TRepo>;
+  const repository = parsed.data?.repository ?? null;
+  if (!repository) {
+    throw new Error(`repository ${owner}/${repoName} was not found on GitHub.`);
+  }
+  const viewer = includeViewer
+    ? typeof parsed.data?.viewer?.login === 'string'
+      ? parsed.data.viewer.login.trim()
+      : ''
+    : configured;
+  if (!viewer) {
+    throw new Error('could not determine the authenticated GitHub user.');
+  }
+  return { viewer, repository };
+}
+
+function fetchPrepareContext(
+  owner: string,
+  repoName: string,
+  prNumber: number,
+): { pr: PrView; repo: RepoView; viewer: string } {
+  const { viewer, repository } = runPrepareGraphql<{
+    viewerPermission: string | null;
+    defaultBranchRef: { name: string } | null;
+    pullRequest: PrView | null;
+  }>(owner, repoName, prNumber, true);
+  if (!repository.pullRequest) {
+    throw new Error(`PR #${prNumber} was not found in ${owner}/${repoName}.`);
+  }
+  return {
+    pr: repository.pullRequest,
+    repo: {
+      viewerPermission: repository.viewerPermission ?? null,
+      defaultBranchRef: repository.defaultBranchRef ?? null,
+    },
+    viewer,
+  };
+}
+
+function fetchResumeContext(
+  owner: string,
+  repoName: string,
+  prNumber: number,
+): {
+  live: Pick<
+    PrView,
+    'author' | 'headRepository' | 'headRepositoryOwner' | 'headRefOid'
+  >;
+  viewer: string;
+} {
+  const { viewer, repository } = runPrepareGraphql<{
+    pullRequest: Pick<
+      PrView,
+      'author' | 'headRepository' | 'headRepositoryOwner' | 'headRefOid'
+    > | null;
+  }>(owner, repoName, prNumber, false);
+  if (!repository.pullRequest) {
+    throw new Error(`PR #${prNumber} was not found in ${owner}/${repoName}.`);
+  }
+  return { live: repository.pullRequest, viewer };
+}
 
 /** Why this PR cannot be watched and pushed to by `viewer`, or null. */
 export function eligibilityError(
@@ -112,7 +272,9 @@ export function eligibilityError(
       ? null
       : `${viewer} cannot push to this repository (permission: ${repo.viewerPermission ?? 'none'}).`;
   }
-  if (pr.headRepositoryOwner.login === viewer) return null;
+  if (pr.headRepositoryOwner.login.toLowerCase() === viewer.toLowerCase()) {
+    return null;
+  }
   if (canWrite && pr.maintainerCanModify) return null;
   return `${viewer} cannot push to the fork ${pr.headRepositoryOwner.login}/${pr.headRepository.name}: the PR does not allow edits from maintainers.`;
 }
@@ -200,7 +362,7 @@ function remotePushesTo(
  */
 function authorCanPush(slug: string, author: string, viewer: string): boolean {
   if (!author) return false;
-  if (author === viewer) return true;
+  if (author.toLowerCase() === viewer.toLowerCase()) return true;
   try {
     const permission = gh(
       'api',
@@ -543,19 +705,7 @@ function runInPlacePrepare(
   }
 
   ensureLocalAuth();
-  const pr = JSON.parse(
-    gh('pr', 'view', String(prNumber), '-R', args.repo, '--json', PR_FIELDS),
-  ) as PrView;
-  const repo = JSON.parse(
-    gh(
-      'repo',
-      'view',
-      args.repo,
-      '--json',
-      'viewerPermission,defaultBranchRef',
-    ),
-  ) as RepoView;
-  const viewer = currentUser();
+  const { pr, repo, viewer } = fetchPrepareContext(owner, repoName, prNumber);
   const refusal = eligibilityError(pr, repo, viewer);
   if (refusal) {
     throw new AutofixPrRefusal(
@@ -843,20 +993,7 @@ export function runPrepare(args: PrepareArgs): void {
       // not read back from it. Asked first: a failure leaves the watch with
       // the session that has it.
       ensureLocalAuth();
-      const live = JSON.parse(
-        gh(
-          'pr',
-          'view',
-          String(args.pr),
-          '-R',
-          args.repo,
-          '--json',
-          'author,headRepository,headRepositoryOwner,headRefOid',
-        ),
-      ) as Pick<
-        PrView,
-        'author' | 'headRepository' | 'headRepositoryOwner' | 'headRefOid'
-      >;
+      const { live, viewer } = fetchResumeContext(owner, repoName, args.pr);
       if (!live.headRepository || !live.headRepositoryOwner) {
         throw new Error(
           `PR #${args.pr}'s head repository no longer exists; nothing can be pushed to it.`,
@@ -865,7 +1002,7 @@ export function runPrepare(args: PrepareArgs): void {
       const canPush = authorCanPush(
         args.repo,
         live.author?.login ?? '',
-        currentUser(),
+        viewer,
       );
       // So are the remote a round merges from and the push target: this
       // clone must serve the repository the file names.
@@ -922,19 +1059,7 @@ export function runPrepare(args: PrepareArgs): void {
   }
 
   ensureLocalAuth();
-  const pr = JSON.parse(
-    gh('pr', 'view', String(args.pr), '-R', args.repo, '--json', PR_FIELDS),
-  ) as PrView;
-  const repo = JSON.parse(
-    gh(
-      'repo',
-      'view',
-      args.repo,
-      '--json',
-      'viewerPermission,defaultBranchRef',
-    ),
-  ) as RepoView;
-  const viewer = currentUser();
+  const { pr, repo, viewer } = fetchPrepareContext(owner, repoName, args.pr);
   const refusal = eligibilityError(pr, repo, viewer);
   if (refusal) {
     throw new AutofixPrRefusal(

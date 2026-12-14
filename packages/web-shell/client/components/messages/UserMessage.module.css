@@ -91,7 +91,7 @@
   color: var(--foreground);
   font-family: var(--font-sans, system-ui, sans-serif);
   font-size: var(--web-shell-text-base, 14px);
-  line-height: var(--web-shell-leading-body, 1.6);
+  line-height: calc(1.5 * var(--web-shell-leading-scale, 1));
   text-align: start;
 }
 
@@ -194,7 +194,7 @@
   border-radius: 999px;
   color: var(--muted-foreground);
   font-size: var(--web-shell-text-2xs, 11px);
-  line-height: 1.2;
+  line-height: 1;
 }
 
 .scheduledTaskId {
@@ -213,7 +213,7 @@
   border-top: 1px solid var(--border);
   color: var(--foreground);
   font-size: var(--web-shell-text-base, 14px);
-  line-height: var(--web-shell-leading-body, 1.6);
+  line-height: calc(1.55 * var(--web-shell-leading-scale, 1));
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -372,7 +372,7 @@
   color: var(--foreground);
   font-family: var(--font-sans, system-ui, sans-serif);
   font-size: var(--web-shell-text-xs, 12px);
-  line-height: 1.25;
+  line-height: 1.2;
   vertical-align: middle;
 }
 

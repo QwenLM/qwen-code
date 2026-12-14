@@ -15,6 +15,7 @@ import { BrandProvider, type WebShellBrand } from './brandContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import type { ManagedArchivedSessionsStatus } from './components/managed/ManagedArchivedSessions';
 import { ManagedAcpConversation } from './components/managed/ManagedAcpConversation';
+import type { ManagedAcpTransportMode } from './components/managed/managed-acp-client';
 import { ManagedSessionsPage } from './components/managed/ManagedSessionsPage';
 import {
   createJavaManagedAgentProvider,
@@ -101,6 +102,8 @@ export interface ManagedAgentWebShellProps
   baseUrl?: string;
   /** Opt into the text and permission conversation pilot on the MA Java origin. */
   acpConversationCwd?: string;
+  /** Transport mode for `ManagedAcpConversation` (`'http'` default, `'ws'`, or `'auto'`). */
+  acpTransport?: ManagedAcpTransportMode;
   /** Only open the existing Session explicitly selected by the host. */
   hostSessionOnly?: boolean;
   /** Turn off Up/Down prompt recall for this shell, regardless of the browser preference. */
@@ -112,12 +115,21 @@ export interface ManagedAgentWebShellProps
   brand?: WebShellBrand;
   className?: string;
   style?: CSSProperties;
+  /** Change after external CSS updates to refresh both navigation slots. */
+  tokenSyncKey?: string | number;
 }
+
+class MissingManagedProviderError extends Error {}
 
 function shellErrorFallback(language: WebShellLanguage) {
   return function ShellErrorFallback(error: Error, reset: () => void) {
     return (
-      <RootErrorFallback error={error} onRetry={reset} language={language} />
+      <RootErrorFallback
+        error={error}
+        onRetry={reset}
+        language={language}
+        missingManagedProvider={error instanceof MissingManagedProviderError}
+      />
     );
   };
 }
@@ -161,6 +173,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     style,
     baseUrl,
     acpConversationCwd,
+    acpTransport,
     credentials,
     fetch: fetchImpl,
     getHeaders,
@@ -198,28 +211,6 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     archivedStatusRef.current?.(status);
   });
   const callbacksRef = useRef({ fetchImpl, getHeaders, saveArtifact });
-  useLayoutEffect(() => {
-    callbacksRef.current = { fetchImpl, getHeaders, saveArtifact };
-    const previous = archivedStatusRef.current;
-    const changed = previous !== onArchivedSessionsStatusChange;
-    // The child's reporting effect keys on the forwarded identity, which is
-    // frozen, so a swapped handler would never see the already-current
-    // status. Re-emit it — but only when the replaced callback was stable
-    // (the initial one, or one that survived an unchanged commit). Inline
-    // closures change identity every render and never qualify, so this
-    // cannot rebuild the unbounded render loop the frozen identity prevents.
-    if (
-      changed &&
-      previous !== undefined &&
-      previous === stableArchivedCallbackRef.current &&
-      onArchivedSessionsStatusChange &&
-      lastArchivedStatusRef.current
-    ) {
-      onArchivedSessionsStatusChange(lastArchivedStatusRef.current);
-    }
-    if (!changed) stableArchivedCallbackRef.current = previous;
-    archivedStatusRef.current = onArchivedSessionsStatusChange;
-  });
   const hasFetch = fetchImpl !== undefined;
   const hasGetHeaders = getHeaders !== undefined;
   const hasSaveArtifact = saveArtifact !== undefined;
@@ -230,7 +221,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     // plain-JS host can hand over `null` for an unresolved config value, which
     // would otherwise resolve every request against `<origin>/null`.
     if (baseUrl == null)
-      throw new Error(
+      throw new MissingManagedProviderError(
         'ManagedAgentWebShell requires `baseUrl` when no `managedAgentProvider` is supplied.',
       );
     return createJavaManagedAgentProvider({
@@ -264,6 +255,31 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     hasGetHeaders,
     hasSaveArtifact,
   ]);
+  useLayoutEffect(() => {
+    lastArchivedStatusRef.current = undefined;
+  }, [provider.storageKey]);
+  useLayoutEffect(() => {
+    callbacksRef.current = { fetchImpl, getHeaders, saveArtifact };
+    const previous = archivedStatusRef.current;
+    const changed = previous !== onArchivedSessionsStatusChange;
+    // The child's reporting effect keys on the forwarded identity, which is
+    // frozen, so a swapped handler would never see the already-current
+    // status. Re-emit it — but only when the replaced callback was stable
+    // (the initial one, or one that survived an unchanged commit). Inline
+    // closures change identity every render and never qualify, so this
+    // cannot rebuild the unbounded render loop the frozen identity prevents.
+    if (
+      changed &&
+      previous !== undefined &&
+      previous === stableArchivedCallbackRef.current &&
+      onArchivedSessionsStatusChange &&
+      lastArchivedStatusRef.current
+    ) {
+      onArchivedSessionsStatusChange(lastArchivedStatusRef.current);
+    }
+    if (!changed) stableArchivedCallbackRef.current = previous;
+    archivedStatusRef.current = onArchivedSessionsStatusChange;
+  });
   const [selection, setSelection] = useState(() => ({
     storageKey: provider.storageKey,
     hostSessionOnly,
@@ -364,7 +380,15 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
         syncSlot(slot);
     }
   }, [syncSlot, navigationTarget, archivedNavigationTarget]);
-  useLayoutEffect(syncHostSlots, [syncHostSlots, style, portalRoot]);
+  useLayoutEffect(syncHostSlots, [
+    syncHostSlots,
+    style,
+    // A host that re-themes by swapping a class changes what
+    // getComputedStyle(root) reports without touching `style`.
+    className,
+    portalRoot,
+    props.tokenSyncKey,
+  ]);
   const emptyMap = useMemo(() => new Map(), []);
   if (acpConversationCwd !== undefined && baseUrl == null) {
     throw new Error(
@@ -410,6 +434,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
                             key={provider.storageKey}
                             baseUrl={baseUrl}
                             cwd={acpConversationCwd}
+                            transport={acpTransport}
                             credentials={credentials}
                             fetch={fetchImpl}
                             getHeaders={getHeaders}

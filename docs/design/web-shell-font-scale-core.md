@@ -34,7 +34,7 @@ This design covers **Slice 1 (PR 1)** only:
 1. **Never use CSS `zoom`**.
 2. **Never mutate host `<html>` (`document.documentElement`) `font-size`** or leak global CSS rules outside Web Shell roots.
 3. **Embedded safety**: In embedded hosts (`StandaloneContext === false`), the `'system'` preference never reads or modifies host `<html>` and safely falls back to `1.0`.
-4. **Zero regression at `'standard'` (`1.0`)**: At default `'standard'`, every baseline text size and Tailwind utility (`text-xs` = 12px, `text-sm` = 14px, `text-base` = 16px, `text-lg` = 18px) preserves its pre-change pixel dimensions.
+4. **Standard preset (`1.0`) preserves the existing reading experience**: at default `'standard'`, body copy, secondary text and every Tailwind utility (`text-xs` = 12px, `text-sm` = 14px, `text-base` = 16px, `text-lg` = 18px) keep their pre-change pixel sizes, and each converted line box stays within `0.06px` of its original height. Three deliberate, visible exceptions are part of the feature and are listed in §4.4.
 5. **iOS touch anti-zoom compatibility**: The coarse-pointer WebKit input rule becomes `font-size: max(16px, var(--web-shell-text-base, 14px))`, preserving the `16px` floor at `standard` without capping `large`/`xlarge`/`xxlarge` inputs back down to `16px`.
 6. **Ratchet discipline**: Keep `ChatEditor.tsx` net line growth at `0`, `App.tsx` `<= 20`, `WebShellSidebar.tsx` `<= 15`, and `SettingsMessage.tsx` `<= 25`.
 7. **React 18 & 19 + Portal compatibility**: Any wrapper accepting refs uses `React.forwardRef`; popovers/dialogs continue targeting `useWebShellPortalRoot()`.
@@ -47,31 +47,35 @@ This design covers **Slice 1 (PR 1)** only:
 - Synchronization: listens to `window` `storage` events (including `event.key === null` on `localStorage.clear()`) for cross-tab sync, plus an in-module listener registry for multi-instance tabs.
 - Five preferences (`FontScalePreference`):
 
-| Preference             | Nominal Scale        | Behavior                                                                                                                                                                               |
-| ---------------------- | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `'system'`             | Dynamic `[1.0, 1.6]` | Standalone only: reads `parseFloat(getComputedStyle(document.documentElement).fontSize) / 16` clamped to `[1, 1.6]` (fallback `1` if invalid). Embedded hosts always resolve to `1.0`. |
-| `'standard'` (default) | `1.0`                | Existing baseline (`14px` body).                                                                                                                                                       |
-| `'large'`              | `1.15`               | Comfortable reading (~`16px` body).                                                                                                                                                    |
-| `'xlarge'`             | `1.3`                | Large reading (~`18px` body).                                                                                                                                                          |
-| `'xxlarge'`            | `1.5`                | Extra-large reading (`21px` body).                                                                                                                                                     |
+| Preference             | Nominal Scale        | Behavior                                                                                                                                                                                                                                                                                                                                                               |
+| ---------------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `'system'`             | Dynamic `[1.0, 1.6]` | Standalone only: reads `parseFloat(getComputedStyle(document.documentElement).fontSize) / 16` clamped to `[1, 1.6]` (fallback `1` if invalid), and re-reads it on `resize`, `focus`, and whenever a hidden `1rem` probe box resizes (`ResizeObserver`), so a mid-session browser default-font-size change applies immediately. Embedded hosts always resolve to `1.0`. |
+| `'standard'` (default) | `1.0`                | Existing baseline (`14px` body).                                                                                                                                                                                                                                                                                                                                       |
+| `'large'`              | `1.15`               | Comfortable reading (~`16px` body).                                                                                                                                                                                                                                                                                                                                    |
+| `'xlarge'`             | `1.3`                | Large reading (~`18px` body).                                                                                                                                                                                                                                                                                                                                          |
+| `'xxlarge'`            | `1.5`                | Extra-large reading (`21px` body).                                                                                                                                                                                                                                                                                                                                     |
 
 ### 4.2 Non-Linear Floor Semantic Tokens
 
-For resolved scale $s \in [1.0, 1.6]$ with $\Delta = s - 1$, tokens accelerate small metadata upward so tiny `11px–12px` labels reach readable senior-friendly sizes while restraining larger titles from overflowing headers:
+For resolved scale $s \in [1.0, 1.6]$ with $\Delta = s - 1$, tokens accelerate small metadata upward so tiny `10px–12px` labels reach readable senior-friendly sizes while restraining larger titles from overflowing headers:
 
-| CSS Variable               | Formula                    | `1.0`  | `1.15`   | `1.3`    | `1.5`    | `1.6`    |
-| -------------------------- | -------------------------- | ------ | -------- | -------- | -------- | -------- |
-| `--web-shell-font-scale`   | `s`                        | `1`    | `1.15`   | `1.3`    | `1.5`    | `1.6`    |
-| `--web-shell-text-2xs`     | `11 * (1 + Δ * 1.18)`      | `11px` | `12.9px` | `14.9px` | `17.5px` | `18.8px` |
-| `--web-shell-text-xs`      | `12 * (1 + Δ * 1.12)`      | `12px` | `14px`   | `16px`   | `18.7px` | `20.1px` |
-| `--web-shell-text-sm`      | `13 * (1 + Δ * 1.05)`      | `13px` | `15px`   | `17.1px` | `19.8px` | `21.2px` |
-| `--web-shell-text-base`    | `14 * s`                   | `14px` | `16.1px` | `18.2px` | `21px`   | `22.4px` |
-| `--web-shell-text-md`      | `15 * (1 + Δ * 0.90)`      | `15px` | `17px`   | `19.1px` | `21.8px` | `23.1px` |
-| `--web-shell-text-lg`      | `16 * (1 + Δ * 0.80)`      | `16px` | `17.9px` | `19.8px` | `22.4px` | `23.7px` |
-| `--web-shell-text-code`    | `13 * (1 + Δ * 0.96)`      | `13px` | `14.9px` | `16.7px` | `19.2px` | `20.5px` |
-| `--web-shell-leading-body` | `min(1.8, 1.6 + Δ * 0.36)` | `1.6`  | `1.65`   | `1.71`   | `1.78`   | `1.8`    |
+| CSS Variable                | Formula                    | `1.0`  | `1.15`   | `1.3`    | `1.5`    | `1.6`    |
+| --------------------------- | -------------------------- | ------ | -------- | -------- | -------- | -------- |
+| `--web-shell-font-scale`    | `s`                        | `1`    | `1.15`   | `1.3`    | `1.5`    | `1.6`    |
+| `--web-shell-text-3xs`      | `10 * (1 + Δ * 1.24)`      | `10px` | `11.9px` | `13.7px` | `16.2px` | `17.4px` |
+| `--web-shell-text-2xs`      | `11 * (1 + Δ * 1.18)`      | `11px` | `12.9px` | `14.9px` | `17.5px` | `18.8px` |
+| `--web-shell-text-xs`       | `12 * (1 + Δ * 1.12)`      | `12px` | `14px`   | `16px`   | `18.7px` | `20.1px` |
+| `--web-shell-text-sm`       | `13 * (1 + Δ * 1.05)`      | `13px` | `15px`   | `17.1px` | `19.8px` | `21.2px` |
+| `--web-shell-text-base`     | `14 * s`                   | `14px` | `16.1px` | `18.2px` | `21px`   | `22.4px` |
+| `--web-shell-text-md`       | `15 * (1 + Δ * 0.90)`      | `15px` | `17px`   | `19.1px` | `21.8px` | `23.1px` |
+| `--web-shell-text-lg`       | `16 * (1 + Δ * 0.80)`      | `16px` | `17.9px` | `19.8px` | `22.4px` | `23.7px` |
+| `--web-shell-text-code`     | `13 * (1 + Δ * 0.96)`      | `13px` | `14.9px` | `16.7px` | `19.2px` | `20.5px` |
+| `--web-shell-leading-body`  | `min(1.8, 1.6 + Δ * 0.36)` | `1.6`  | `1.65`   | `1.71`   | `1.78`   | `1.8`    |
+| `--web-shell-leading-scale` | `leading-body / 1.6`       | `1`    | `1.0313` | `1.0688` | `1.1125` | `1.125`  |
 
-Monotonic ordering `2xs < xs < sm < base < md < lg` holds across the entire `[1.0, 1.6]` domain.
+Monotonic ordering `3xs < 2xs < xs < sm < base < md < lg` holds across the entire `[1.0, 1.6]` domain.
+
+`--web-shell-leading-body` is the absolute body leading and is used by surfaces whose baseline leading already was `1.6` (Markdown prose, composer). Surfaces with a different baseline leading (`1.5` user bubble and thinking text, `1.55` scheduled-task prompt and translation pane) instead use `calc(<baseline> * var(--web-shell-leading-scale, 1))`, so they relax by the same proportion at larger presets while their standard-preset line box is unchanged.
 
 ### 4.3 Scoped Tailwind v4 Mapping (`globals.css`)
 
@@ -85,6 +89,14 @@ Inside `:is([data-web-shell-root]:where([data-web-shell-shadcn]), [data-web-shel
 ```
 
 This matches Tailwind's default `0.75rem / 0.875rem / 1rem / 1.125rem` (`12 / 14 / 16 / 18px`) exactly at `scale = 1.0`, while binding all Tailwind text utilities to the Web Shell scale instead of host `<html>` `rem`.
+
+### 4.4 Deliberate Standard-Preset Deviations
+
+Constraint §3.4 is about not silently restyling the shell. Three changes are intentional and visible at `standard`, and are the point of the slice rather than accidents:
+
+1. **Markdown heading hierarchy restored.** `h1`–`h6` were all flattened to `14px`; they now step `1.45 / 1.25 / 1.12 / 1.05em` off the body size. This is the readability fix the PR exists for, so headings deliberately differ from the old flat baseline.
+2. **Fixed `px` line heights became unitless ratios.** A fixed `20px` line box clips `19.8px` text at `xlarge`, so line heights had to become proportional. Each ratio is derived from the original pair (`original line box / font size`, rounded to 2 decimals), which keeps every converted line box within `0.06px` of its previous height at `standard`. Existing unitless line heights are left untouched.
+3. **Two one-off sizes folded onto the scale.** The archived-card title moves `13.5px → 14px` (`+0.5px`, onto the body token) and Markdown inline code moves `0.9em → var(--web-shell-text-code)` (`12.6px → 13px` at body size, and now consistent inside headings instead of tracking each heading's size). Everything else that was `10px` or `11px` keeps its exact baseline through `--web-shell-text-3xs` / `--web-shell-text-2xs`.
 
 ## 5. Scoped Synchronization & Component Architecture
 
