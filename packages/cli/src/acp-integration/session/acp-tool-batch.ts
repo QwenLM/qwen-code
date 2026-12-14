@@ -539,7 +539,7 @@ export async function runAcpToolBatch(
     if (response.visionBridgeNotice) {
       const notice = response.visionBridgeNotice;
       emit(
-        () => host.messageEmitter.emitAgentMessage(notice),
+        () => host.messageEmitter.emitNotice(notice),
         'vision bridge notice',
       );
     }
@@ -691,6 +691,11 @@ export async function runAcpToolBatch(
       ...(managed && { getPendingToolSettlement }),
       executor: createSchedulerExecutor(config, {
         validationRetryCounts: sessionRetryCounts(host.ctx),
+        // Hook context is taken only after the results are sent to the
+        // client, so a turn cancelled meanwhile keeps them without it.
+        // Managed cancellation stops waiting for the batch at a deadline, so
+        // a Managed batch finishes without waiting for the client.
+        ...(!managed && { beforeHookContexts: () => emissions }),
         onManagedRuntimeOutcomeUnknown: (error, callId) => {
           runtimeBatchError ??= error;
           closed = true;

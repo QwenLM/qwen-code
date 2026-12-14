@@ -427,6 +427,30 @@ export const RU_PART3: Record<
   'watchManagement.ended': 'Завершены',
   'watchManagement.search': 'Номер, репозиторий или название сеанса',
   'watchManagement.noResults': 'Нет совпадений',
+  'prLinks.bound': 'Привязано',
+  'prLinks.verify': 'Наблюдение Verify',
+  'prLinks.unknown': 'Неизвестно',
+  'prLinks.partial': 'Часть связей PR или истории Channel недоступна.',
+  'prLinks.threads': 'Нерешённые обсуждения',
+  'prLinks.conflicts': 'Состояние слияния',
+  'prLinks.history': 'Недавние Channel',
+  'prLinks.mergeable.mergeable': 'Готов к слиянию',
+  'prLinks.mergeable.conflicting': 'Есть конфликты',
+  'prLinks.lifecycle.link':
+    'Связать задачу (отключить при закрытии или слиянии PR)',
+  'prLinks.lifecycle.pause': 'Приостановить задачу',
+  'prLinks.lifecycle.resume': 'Возобновить задачу',
+  'prLinks.lifecycle.stop': 'Отключить и отвязать',
+  'prLinks.lifecycle.stale': 'Задача изменилась — обновите и повторите.',
+  'prLinks.lifecycle.unlinked': 'Не связано',
+  'prLinks.role.fix': 'Автоисправление',
+  'prLinks.role.review': 'Ревью',
+  'prLinks.role.verify': 'Проверка',
+  'prLinks.state.active': 'Активно',
+  'prLinks.state.paused': 'Пауза',
+  'prLinks.state.closed': 'Закрыт',
+  'prLinks.state.merged': 'Влит',
+  'autofixPrWatches.rowKind': 'Автоисправление',
   'watchManagement.here': 'Этот сеанс',
   'watchManagement.other': 'Другой сеанс',
   'watchManagement.interval': (v) => `Каждые ${v?.minutes} мин`,
@@ -440,7 +464,7 @@ export const RU_PART3: Record<
   'watchManagement.none': 'Нет проверок',
   'autofixPrWatches.title': 'Наблюдение за PR',
   'autofixPrWatches.description':
-    'Наблюдения /autofix-pr ваших рабочих областей: что сделал каждый раунд и что ждёт вас.',
+    'Привязанные сессии, наблюдения Verify и Autofix, а также недавние события GitHub Channel. Наблюдение не означает выполнение.',
   'autofixPrWatches.empty':
     'Наблюдений /autofix-pr ещё нет. Запустите /autofix-pr <PR> в сессии, чтобы начать.',
   'autofixPrWatches.loadFailed': 'Не удалось загрузить наблюдения за PR',
@@ -489,11 +513,6 @@ export const RU_PART3: Record<
     `Запускает /autofix-pr stop ${v?.pr ?? ''} в новой сессии для остановки наблюдения`,
   'autofixPrWatches.resumeFailed': 'Не удалось возобновить наблюдение',
   'autofixPrWatches.startFailed': 'Не удалось запустить /autofix-pr',
-  'autofixPr.action.start': 'Автоисправление',
-  'autofixPr.action.startHint': (v) =>
-    `Запустить /autofix-pr для PR #${v?.number ?? ''} в новой сессии`,
-  'autofixPr.action.startInSessionHint': (v) =>
-    `Запустить /autofix-pr для PR #${v?.number ?? ''} в этой сессии`,
   'autofixPr.action.resume': 'Возобновить',
   'autofixPr.action.resumeHint': (v) =>
     `Возобновить наблюдение /autofix-pr для PR #${v?.number ?? ''}`,
@@ -530,8 +549,6 @@ export const RU_PART3: Record<
     'Для этого пулл-реквеста уже идёт активное наблюдение.',
   'autofixPr.error.workspaceUnavailable':
     'Выбранная рабочая область недоступна или не является доверенной.',
-  'autofixPr.menu.start': (v) =>
-    `Автоисправить PR #${v?.number ?? ''} в этой сессии`,
   'autofixPr.menu.resume': (v) =>
     `Возобновить наблюдение PR #${v?.number ?? ''}`,
   'autofixPr.menu.openWatch': (v) =>
@@ -713,6 +730,9 @@ export const RU_PART3: Record<
   'turnOutputs.closeFileTree': 'Закрыть дерево файлов',
   'turnOutputs.artifactMissing': 'Файл не найден в рабочей области',
   'turnOutputs.artifactChanged': 'Изменён после записи',
+  'turnOutputs.artifactReference': 'Ссылка',
+  'turnOutputs.artifactOversized': 'Слишком большой',
+  'turnOutputs.artifactContentUnavailable': 'Недоступно',
   'turnOutputs.artifactUnavailable': (v) =>
     v?.path
       ? `Файл не найден в рабочей области · ${v.path}`
@@ -748,6 +768,9 @@ export const RU_PART3: Record<
   'sidebar.pinnedSessions': 'Закреплённые',
   'sidebar.sessionSort': 'Сортировка сессий',
   'sidebar.sessionDisplay': 'Параметры отображения',
+  'sidebar.rowLayout': 'Вид сессий',
+  'sidebar.compactRows': 'Компактный',
+  'sidebar.detailedRows': 'Подробный',
   'sidebar.groupBy': 'Группировать по',
   'sidebar.groupWorkspace': 'Рабочая область',
   'sidebar.groupActivityDate': 'Дата активности',
@@ -771,6 +794,12 @@ export const RU_PART3: Record<
   'sidebar.copySessionId': 'Копировать ID сессии',
   'sidebar.copySessionIdFailed': 'Не удалось скопировать ID сессии',
   'sidebar.sessionIdCopied': 'ID сессии скопирован',
+  'sidebar.copySessionLink': 'Копировать ссылку на сессию',
+  'sidebar.sessionLinkCopied': 'Ссылка на сессию скопирована',
+  'sidebar.sessionLinkCopyFailed': 'Не удалось скопировать ссылку на сессию',
+  'sidebar.actionBusy': 'Операция выполняется',
+  'sidebar.pullRequests': 'Запросы на слияние',
+  'sidebar.sessionDetails': 'Сведения о сессии',
   'sidebar.workspaceUntrusted': 'нет доверия',
   'sidebar.manageWorkspaces': 'Управление рабочими областями…',
   'sidebar.collapseAllWorkspaces': 'Свернуть все рабочие области',
@@ -1039,6 +1068,7 @@ export const RU_PART3: Record<
   'sidebar.searchNavigate': 'Перейти',
   'sidebar.searchOpen': 'Открыть',
   'sidebar.rename': 'Переименовать',
+  'sidebar.branch': 'Создать ветку чата',
   'sidebar.export': 'Экспортировать запись диалога',
   'sidebar.exportFailed': 'Не удалось экспортировать сессию',
   'sidebar.delete': 'Удалить',

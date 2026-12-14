@@ -694,3 +694,67 @@ describe('session tree toggle cascade', () => {
     expect(Object.values(resolved)).toContain('28px');
   });
 });
+
+describe('WebShellSidebar reorder glide layering stylesheet', () => {
+  it('gives gliding rows an opaque backing below .currentSession and raises promoted rows', () => {
+    const glideIndex = sidebarCss.indexOf(
+      '.sessionRow:where([data-session-reorder])',
+    );
+    const currentIndex = sidebarCss.indexOf('.currentSession {');
+    expect(glideIndex).toBeGreaterThan(-1);
+    expect(currentIndex).toBeGreaterThan(glideIndex);
+    expect(
+      declsOf('.sessionRow:where([data-session-reorder])').get('background'),
+    ).toBe('var(--session-reorder-bg, var(--sidebar-background))');
+    expect(
+      declsOf(".sessionRow:where([data-session-reorder='promoted'])").get(
+        'z-index',
+      ),
+    ).toBe('1');
+    expect(
+      declsOf('.collapsedSessionPopover').get('--session-reorder-bg'),
+    ).toBe('var(--popover)');
+    expect(sidebarCss).toContain(
+      ".detailedRow:not(.currentSession, [data-session-reorder='promoted']):has(",
+    );
+  });
+});
+
+describe('detailed row branch badge truncation', () => {
+  it('clips from the start with logical alignment that mirrors in RTL', () => {
+    const base = declsOf('.detailedRow .sessionWorktreeBadgeText');
+    expect(base.get('direction')).toBe('rtl');
+    expect(base.get('text-align')).toBe('end');
+    const rtl = declsOf(
+      ":global([dir='rtl']) .detailedRow .sessionWorktreeBadgeText",
+    );
+    expect(rtl.get('text-align')).toBe('start');
+  });
+
+  it('keeps breathing room between a filled badge and the time', () => {
+    const badge = declsOf('.detailedRow .sessionWorktreeBadge');
+    expect(badge.get('margin-inline-end')).toBe('3px');
+    expect(badge.get('max-width')).toBe('none');
+  });
+
+  it('centers the touch status slot on the raised title and guards PR hover tint', () => {
+    expect(
+      declsOf(
+        '.sidebar[data-action-sheet] .detailedRow .sessionStatusSlot',
+      ).get('top'),
+    ).toBe('12px');
+    const prHoverSelector =
+      '.detailedRow .sessionSecondaryMeta [data-web-shell-pr-badge]:hover';
+    const prHover = declsOf(prHoverSelector);
+    expect(prHover.get('padding-inline')).toBe('2px');
+    expect(prHover.get('background')!.replace(/\s+/g, ' ')).toContain(
+      'var(--muted-foreground, #6b7280) 16%',
+    );
+    expect(
+      withoutMedia(/\(hover:\s*hover\)\s+and\s+\(pointer:\s*fine\)/).replace(
+        /\s+/g,
+        ' ',
+      ),
+    ).not.toContain(prHoverSelector);
+  });
+});

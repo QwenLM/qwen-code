@@ -10,7 +10,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   fetchGitDiff,
   fetchGitDiffHunksForFile,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/gitDiff.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { sendBridgeError } from '../server/error-response.js';
 import {
@@ -24,11 +24,16 @@ import {
   registerWorkspaceQualifiedGitDiffRoutes,
 } from './workspace-git-diff.js';
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@qwen-code/qwen-code-core')>()),
-  fetchGitDiff: vi.fn(),
-  fetchGitDiffHunksForFile: vi.fn(),
-}));
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/gitDiff.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/gitDiff.js')
+    >()),
+    fetchGitDiff: vi.fn(),
+    fetchGitDiffHunksForFile: vi.fn(),
+  }),
+);
 
 const fetchGitDiffMock = vi.mocked(fetchGitDiff);
 const fetchGitDiffHunksForFileMock = vi.mocked(fetchGitDiffHunksForFile);
