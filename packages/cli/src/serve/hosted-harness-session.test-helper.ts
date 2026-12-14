@@ -190,6 +190,7 @@ const state = vi.hoisted(() => ({
   /** A fenced writer's resume reports that it does not renew again. */
   writerRenewalFenced: false,
   writerRenewalError: undefined as (() => unknown) | undefined,
+  writerRenewalResume: undefined as (() => Promise<boolean>) | undefined,
   writerRenewalStopError: undefined as (() => unknown) | undefined,
   openedJournals: [] as LocalJsonlManagedSessionJournalHandle[],
   /**
@@ -331,11 +332,17 @@ vi.mock(
           'store factory refused the descriptor.',
         );
       }
+      let locallyStopped = false;
       const resourceStore = LocalManagedSessionResourceStore.create({
         runtimeBaseDir: state.root,
         sessionKey: options.sessionKey,
       });
       resourceStore.publish = async (...args) => {
+        if (locallyStopped) {
+          throw new ManagedSessionRecordError(
+            'the HTTP Managed Session writer is locally stopped.',
+          );
+        }
         const published =
           await LocalManagedSessionResourceStore.prototype.publish.apply(
             resourceStore,
@@ -384,6 +391,11 @@ vi.mock(
         const append = (records: readonly unknown[]) =>
           proto.appendTransaction.call(opened, records);
         opened.appendTransaction = async (records) => {
+          if (locallyStopped) {
+            throw new ManagedSessionRecordError(
+              'the HTTP Managed Session writer is locally stopped.',
+            );
+          }
           if (state.appendFault) {
             const consumed = await state.appendFault(opened, records, append);
             if (consumed) return;
@@ -394,6 +406,13 @@ vi.mock(
           commit: Parameters<typeof opened.seal>[0],
           wake?: unknown,
         ) => {
+          if (locallyStopped) {
+            return Promise.reject(
+              new ManagedSessionRecordError(
+                'the HTTP Managed Session writer is locally stopped.',
+              ),
+            );
+          }
           state.ownershipTransitions.push('seal');
           if (wake) state.wakeStamps.push(wake);
           return proto.seal.call(opened, commit);
@@ -438,6 +457,7 @@ vi.mock(
         },
         close: async () => undefined,
         stopLocal: async () => {
+          locallyStopped = true;
           state.writerLocalStops += 1;
         },
         stopWriterRenewal: () => {
@@ -450,6 +470,8 @@ vi.mock(
         },
         resumeWriterRenewal: async () => {
           state.writerRenewalResumes += 1;
+          if (state.writerRenewalResume !== undefined)
+            return state.writerRenewalResume();
           if (state.writerRenewalError !== undefined)
             throw state.writerRenewalError();
           return !state.writerRenewalFenced;
@@ -653,6 +675,7 @@ beforeEach(({ task }) => {
   state.writerLocalStops = 0;
   state.writerRenewalFenced = false;
   state.writerRenewalError = undefined;
+  state.writerRenewalResume = undefined;
   state.writerRenewalStopError = undefined;
   state.openedJournals.length = 0;
   state.allowUnsealedTakeover = false;

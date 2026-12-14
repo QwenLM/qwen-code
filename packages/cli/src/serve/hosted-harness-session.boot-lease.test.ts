@@ -451,6 +451,15 @@ describe('Hosted Harness boot-lease post-outage placement recovery', () => {
     expect(aborted).toBe(true);
     expect(state.writerLocalStops).toBe(1);
     expect(state.openedJournals[0]?.writerSealed).toBe(false);
+    // Let the aborted epoch-1 Turn's catch/finally unwind; its locally-stopped
+    // store client must not disrupt epoch 2's healthy resident state.
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    const status = await headers(
+      supertest(server).get(`/session/${SESSION_ID}/status`),
+    ).set('X-Qwen-Client-Id', upgraded.body.clientId as string);
+    expect(status.status).toBe(200);
+    expect(status.body.hasActivePrompt).toBe(false);
+    expect(status.body.recoveryBlocked).toBe(false);
   });
 
   it('refuses eviction with closing while an ordinary detach is in flight', async () => {
@@ -537,6 +546,65 @@ describe('Hosted Harness boot-lease post-outage placement recovery', () => {
       random.mockRestore();
     }
     expect(state.writerLocalStops).toBe(1);
+  });
+
+  it('ignores an in-flight writer renewal that resolves after the resident was evicted', async () => {
+    const server = await app(false, 'pod-a');
+    const created = await headers(supertest(server).post('/session')).send({
+      sessionId: SESSION_ID,
+      sessionScope: 'thread',
+      managedSessionStore: {
+        ...store(),
+        writerToken: 'a'.repeat(32),
+      },
+      harnessPlacement: placement(1),
+    });
+    expect(created.status).toBe(200);
+
+    const registration = registrationOf(server);
+    registration.stopWriterRenewal(SESSION_ID);
+
+    let resumeEntered!: () => void;
+    let resolveResume!: (renewing: boolean) => void;
+    const entered = new Promise<void>((resolve) => {
+      resumeEntered = resolve;
+    });
+    state.writerRenewalResume = () =>
+      new Promise<boolean>((resolve) => {
+        resumeEntered();
+        resolveResume = resolve;
+      });
+
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+    try {
+      registration.renewWriters();
+      await entered;
+    } finally {
+      random.mockRestore();
+    }
+    expect(state.writerRenewalResumes).toBe(1);
+
+    const upgraded = await headers(
+      supertest(server).post(`/session/${SESSION_ID}/load`),
+    ).send({
+      managedSessionStore: {
+        ...store(),
+        writerToken: 'b'.repeat(32),
+      },
+      harnessPlacement: placement(2),
+      passiveManagedRuntimeRecovery: true,
+    });
+    expect(upgraded.status).toBe(200);
+    expect(state.writerLocalStops).toBe(1);
+
+    resolveResume(true);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    const status = await headers(
+      supertest(server).get(`/session/${SESSION_ID}/status`),
+    ).set('X-Qwen-Client-Id', upgraded.body.clientId as string);
+    expect(status.status).toBe(200);
+    expect(state.openedJournals[0]?.writerSealed).toBe(false);
   });
 
   it('recovers through a work-poll outage when new Turn demand advances placementEpoch on the first new boot epoch poll', async () => {

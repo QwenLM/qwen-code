@@ -980,16 +980,19 @@ export function createHostedSessionSuspension({
         for (const loop of resident.backgroundLane?.monitorLoops?.values() ??
           [])
           loop.abandonLocal();
-        resident.active?.abort.abort();
         try {
           resident.stores?.stopWriterRenewal();
         } catch {
           // A client already closed or fenced has no renewal timer left to stop.
         }
+        // Fence local Store writes before aborting the Turn so its catch/finally
+        // settlement and file-history drop cannot race the successor's cold open.
+        const localStop = resident.stores?.stopLocal().catch(() => undefined);
+        resident.active?.abort.abort();
         for (const stop of resident.streams) stop();
         clearHostedEphemeralDeltas(resident);
         await resident.managed.stopRenewal().catch(() => undefined);
-        await resident.stores?.stopLocal().catch(() => undefined);
+        await localStop;
         await resident.shell?.publisher?.close().catch(() => undefined);
         await resident.backgroundLane?.publisher
           ?.close()
