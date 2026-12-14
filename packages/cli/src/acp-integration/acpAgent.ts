@@ -254,6 +254,10 @@ import {
   ndJsonStream,
 } from '@qwen-code/acp-bridge/ndJsonStream';
 import { createAcpOutput, emitAcpConfigWarnings } from './acp-output.js';
+import {
+  CLIENT_GENERATION_CANCEL_REASON,
+  runCancellableGeneration,
+} from './generation-cancel.js';
 import type { QwenHookConfig, QwenHookDefinition } from './hook-settings.js';
 import {
   ACP_EVENT_LOOP_STALL_RESTART_MS,
@@ -12853,29 +12857,34 @@ class QwenAgent implements Agent {
         }
         const controller = new AbortController();
         this.workspaceGenerationControllers.set(requestId, controller);
-        const signal = AbortSignal.any([
-          controller.signal,
-          AbortSignal.timeout(GENERATION_TIMEOUT_MS),
-        ]);
-        try {
-          const emit = async (event: GenerationEvent) => {
-            await this.connection.extNotification(
-              'qwen/notify/workspace/generation/event',
-              { v: 1, requestId, event },
-            );
-          };
-          const result = await executeGeneration(
-            this.config,
+        return runCancellableGeneration({
+          controller,
+          timeoutMs: GENERATION_TIMEOUT_MS,
+          label: `[ACP] workspace generation cancelled: requestId=${requestId}`,
+          cancelledFields: { requestId },
+          logger: debugLogger,
+          run: async (signal) => ({
             requestId,
-            prompt.trim(),
-            signal,
-            emit,
-            options,
-          );
-          return { requestId, ...result };
-        } finally {
-          this.workspaceGenerationControllers.delete(requestId);
-        }
+            ...(await executeGeneration(
+              this.config,
+              requestId,
+              prompt.trim(),
+              signal,
+              (event: GenerationEvent) =>
+                this.connection
+                  .extNotification('qwen/notify/workspace/generation/event', {
+                    v: 1,
+                    requestId,
+                    event,
+                  })
+                  .then(() => undefined),
+              options,
+            )),
+          }),
+          onCleanup: () => {
+            this.workspaceGenerationControllers.delete(requestId);
+          },
+        });
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceAgentGenerate: {
         const description = params['description'];
@@ -12911,7 +12920,7 @@ class QwenAgent implements Agent {
         const controller = this.workspaceGenerationControllers.get(requestId);
         const cancelled = controller !== undefined;
         if (cancelled) {
-          controller.abort();
+          controller.abort(CLIENT_GENERATION_CANCEL_REASON);
           this.workspaceGenerationControllers.delete(requestId);
         }
         return { requestId, cancelled };
@@ -14428,38 +14437,41 @@ class QwenAgent implements Agent {
         const session = this.sessionOrThrow(sessionId);
         const controller = new AbortController();
         this.generationControllers.set(requestId, { sessionId, controller });
-        const signal = AbortSignal.any([
-          controller.signal,
-          AbortSignal.timeout(
+        return runCancellableGeneration({
+          controller,
+          timeoutMs:
             purpose === 'btw' ? BTW_STREAM_TIMEOUT_MS : GENERATION_TIMEOUT_MS,
-          ),
-        ]);
-        try {
-          const emit = async (event: BtwGenerationEvent) => {
-            await this.connection.extNotification(
-              'qwen/notify/session/generation/event',
-              { v: 1, sessionId, requestId, event },
-            );
-          };
-          const result =
-            purpose === 'btw'
-              ? await executeBtwGeneration(
-                  session.getConfig(),
-                  prompt,
-                  signal,
-                  emit,
-                )
-              : await executeGeneration(
-                  session.getConfig(),
-                  requestId,
-                  prompt,
-                  signal,
-                  emit,
-                );
-          return { sessionId, requestId, ...result };
-        } finally {
-          this.generationControllers.delete(requestId);
-        }
+          label: `[ACP] session generation cancelled: sessionId=${sessionId} requestId=${requestId}`,
+          cancelledFields: { sessionId, requestId },
+          logger: debugLogger,
+          run: async (signal) => {
+            const emit = async (event: BtwGenerationEvent) => {
+              await this.connection.extNotification(
+                'qwen/notify/session/generation/event',
+                { v: 1, sessionId, requestId, event },
+              );
+            };
+            const result =
+              purpose === 'btw'
+                ? await executeBtwGeneration(
+                    session.getConfig(),
+                    prompt,
+                    signal,
+                    emit,
+                  )
+                : await executeGeneration(
+                    session.getConfig(),
+                    requestId,
+                    prompt,
+                    signal,
+                    emit,
+                  );
+            return { sessionId, requestId, ...result };
+          },
+          onCleanup: () => {
+            this.generationControllers.delete(requestId);
+          },
+        });
       }
       case SERVE_CONTROL_EXT_METHODS.sessionGenerationCancel: {
         const sessionId = params['sessionId'];
@@ -14473,7 +14485,7 @@ class QwenAgent implements Agent {
         const generation = this.generationControllers.get(requestId);
         const cancelled = generation?.sessionId === sessionId;
         if (cancelled) {
-          generation.controller.abort();
+          generation.controller.abort(CLIENT_GENERATION_CANCEL_REASON);
           this.generationControllers.delete(requestId);
         }
         return { sessionId, requestId, cancelled };
