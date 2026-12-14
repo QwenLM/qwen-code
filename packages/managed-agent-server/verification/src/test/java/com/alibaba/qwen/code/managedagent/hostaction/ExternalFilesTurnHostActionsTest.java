@@ -108,6 +108,10 @@ class ExternalFilesTurnHostActionsTest {
         assertThatThrownBy(() -> new HostTurnActionSpec("action", "description", numericEnum, null))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("enum requires a string");
+        assertThatThrownBy(() -> new HostTurnActionSpec("record_artifact", "description",
+                Map.of("type", "object", "properties", Map.of()), null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("reserved host action name");
     }
 
     @Test

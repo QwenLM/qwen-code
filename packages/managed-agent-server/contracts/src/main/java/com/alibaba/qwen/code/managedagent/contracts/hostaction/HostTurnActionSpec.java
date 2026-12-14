@@ -39,7 +39,8 @@ public record HostTurnActionSpec(
             "workflow", "send_message", "ask_user_question", "exit_plan_mode",
             "monitor", "loop_wakeup", "cron_create", "cron_list", "cron_delete",
             "team_create", "team_delete", "task_create", "task_list", "task_update",
-            "request_shutdown", "team_plan_approval", "managed_automation_gate");
+            "request_shutdown", "team_plan_approval", "managed_automation_gate",
+            "record_artifact");
     private static final Set<String> ALLOWED_SCHEMA_TYPES = Set.of(
             "string", "number", "integer", "boolean", "array", "object");
 
