@@ -33,13 +33,13 @@ The existing Web Shell Split View renders all open panes in a single equal-width
 - **Slice 1 concerns** (untouched): `LocalControlQrButton` placement, `handleSplitExit` return target, `Cmd/Ctrl+\` toggle, maximized tab strip, and picker search.
 - **Slice 3 concerns** (untouched): SSE transport layer and outer `DaemonSessionProvider` connection lifecycle.
 - **Optional item 7 — docked right Artifact Panel in split mode (deferred by design)**:
-  - `packages/web-shell/client/App.tsx` (31,282 / 31,354 lines) and `packages/web-shell/client/components/artifacts/ArtifactPanel.tsx` (5,751 / 5,751 lines — zero headroom) are both strictly pinned by `scripts/ts-file-size-ratchet.json`.
+  - `packages/web-shell/client/App.tsx` (31,376 → 31,406 lines; net +30 at the hard ceiling) and `packages/web-shell/client/components/artifacts/ArtifactPanel.tsx` (5,498 lines, unchanged, zero headroom) are strictly enforced by `scripts/ts-file-size-ratchet.mjs`.
   - Existing tests (`AppRuntimeAndPanels.test.tsx`) explicitly assert floating-drawer portal rendering for right-panel tabs opened from Split View.
   - Properly docking a shared multi-session right panel requires source-session provenance chrome inside `ArtifactPanel` and refactoring `ArtifactPanel` below its ratchet ceiling first. Keeping Split View right-panel rendering as the floating drawer keeps `App.tsx` and `ArtifactPanel.tsx` safe and minimizes merge conflicts with parallel slices; docked multi-pane right panel should be handled in a dedicated follow-up after `ArtifactPanel.tsx` modularization.
 
 ## 3. Architecture & Module Design
 
-To minimize merge conflicts in `SplitView.tsx`, `App.tsx`, and `WebShellSidebar.tsx` — and to stay strictly inside the TypeScript file-size ratchet (`WebShellSidebar.tsx` has only 14 lines of headroom) — new logic is isolated into focused modules:
+To minimize merge conflicts in `SplitView.tsx`, `App.tsx`, and `WebShellSidebar.tsx` — and to stay inside the TypeScript file-size ratchet (`WebShellSidebar.tsx`: 11,253 → 11,283 lines, net +30 at the ceiling with zero remaining headroom) — new logic is isolated into focused modules:
 
 | Module                                                                                   | Responsibility                                                                                                                                                                                                                                                                                      |
 | ---------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

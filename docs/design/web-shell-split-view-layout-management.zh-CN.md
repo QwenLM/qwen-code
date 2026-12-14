@@ -33,13 +33,13 @@
 - **切片 1 负责项**（不改动）：`LocalControlQrButton` 位置、`handleSplitExit` 返回目标、`Cmd/Ctrl+\` 快捷键切换、最大化 Tab Strip、选择器搜索。
 - **切片 3 负责项**（不改动）：SSE 传输层与外层 `DaemonSessionProvider` 连接生命周期。
 - **可选增强第 7 项——宽屏/最大化态右侧 Artifact 面板停靠（审慎取舍，延后独立切片）**：
-  - `packages/web-shell/client/App.tsx`（31,282 / 31,354 行）与 `packages/web-shell/client/components/artifacts/ArtifactPanel.tsx`（5,751 / 5,751 行，零余量）均受 `scripts/ts-file-size-ratchet.json` 严格锁定。
+  - `packages/web-shell/client/App.tsx`（31,376 → 31,406 行；净增 +30，刚好达到硬上限）与 `packages/web-shell/client/components/artifacts/ArtifactPanel.tsx`（5,498 行，未变，零余量）均受 `scripts/ts-file-size-ratchet.mjs` 严格约束。
   - 既有测试（`AppRuntimeAndPanels.test.tsx`）明确断言分屏态下打开的右面板以浮层抽屉 portal 形式渲染。
   - 在多窗格场景下正确停靠共享右侧面板，需要在 `ArtifactPanel` 内增加源会话归属标识，并先拆分降低 `ArtifactPanel.tsx` 行数。保持分屏下右面板沿用浮层抽屉，可将 `App.tsx` 改动压到最小、避免触及行数棘轮并减少与并行切片的合并冲突；停靠增强留待 `ArtifactPanel.tsx` 模块化之后以独立切片落地。
 
 ## 3. 架构与模块划分
 
-为了最大限度减少与并行切片 1 在 `SplitView.tsx`、`App.tsx`、`WebShellSidebar.tsx` 中的合并冲突，同时严守 TypeScript 文件行数棘轮（`WebShellSidebar.tsx` 仅剩 14 行余量），新增逻辑全部下沉至独立、高内聚模块：
+为了最大限度减少与并行切片 1 在 `SplitView.tsx`、`App.tsx`、`WebShellSidebar.tsx` 中的合并冲突，同时守住 TypeScript 文件行数棘轮（`WebShellSidebar.tsx`：11,253 → 11,283 行，净增 +30，刚好达到上限且无剩余余量），新增逻辑全部下沉至独立、高内聚模块：
 
 | 模块                                                                                     | 职责                                                                                                                                                                                                                            |
 | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

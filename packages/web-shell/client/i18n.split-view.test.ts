@@ -62,15 +62,12 @@ describe('split view slice 2 catalog parity', () => {
         const translated = getTranslator(language)(key, vars);
         expect(translated).not.toBe(key);
         expect(translated).not.toBe(en);
-        if (vars?.min !== undefined) {
-          expect(translated).toContain(String(vars.min));
+        for (const value of Object.values(vars ?? {})) {
+          expect(translated).toContain(String(value));
         }
-        if (vars?.max !== undefined) {
-          expect(translated).toContain(String(vars.max));
-        }
-        if (vars?.min !== undefined && vars?.max !== undefined) {
-          expect(translated.indexOf(String(vars.min))).toBeLessThan(
-            translated.indexOf(String(vars.max)),
+        if (vars?.left !== undefined && vars?.right !== undefined) {
+          expect(translated.indexOf(String(vars.left))).toBeLessThan(
+            translated.indexOf(String(vars.right)),
           );
         }
         if (language === 'zh-TW') {

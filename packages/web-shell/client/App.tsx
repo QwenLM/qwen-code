@@ -1498,7 +1498,7 @@ export interface WebShellProps {
   onSessionCreated?: (sessionId: string) => Promise<void> | void;
   /** Explicit Managed Agent backend. Omit to keep the daemon provider unchanged. */
   managedAgentProvider?: ManagedAgentProvider;
-  /** Embedded host session adapter, authoritative for pane creation. */
+  /** Embedded host session adapter (native pane creation fails closed). */
   sessionAdapter?: import('./daemon/session/session-adapter.js').SessionAdapter;
   enableDeploymentUpgrade?: boolean;
   /**
@@ -12749,6 +12749,7 @@ export function App({
     reconcileExternalSplitIntentRef: splitIntentRef,
     onSplitSessionIdsChangeRef,
   });
+  const { onPanesChange: splitPanesChange } = splitBridge;
   const addSessionToSplitView = useCallback(
     (sessionId: string) => {
       if (!isLargeScreen || !projectFeaturesAvailable) return;
@@ -12768,17 +12769,16 @@ export function App({
       }
       closeMobileDrawer();
       if (mainView === 'split' && previous) {
-        splitBridge.onPanesChange([...previous, sessionId]);
+        splitPanesChange([...previous, sessionId]);
         return;
       }
-      const requested = Array.from(
-        new Set([...(previous ?? splitSeedIds()), sessionId]),
+      requestSplitWithIds(
+        Array.from(new Set([...(previous ?? splitSeedIds()), sessionId])),
       );
-      requestSplitWithIds(requested);
     },
     [
       closeMobileDrawer,
-      splitBridge,
+      splitPanesChange,
       isLargeScreen,
       mainView,
       projectFeaturesAvailable,
