@@ -12928,9 +12928,11 @@ describe('useLlmStream', () => {
       initialToolCalls.map(({ request }) => request),
     );
     expect(result.current.streamingState).toBe(StreamingState.Responding);
+    const metadata = { onAdmissionFailed: vi.fn() };
     await act(async () => {
-      await result.current.submitQuery('another question');
+      await result.current.submitQuery('next', undefined, undefined, metadata);
     });
+    expect(metadata.onAdmissionFailed).toHaveBeenCalledOnce();
     expect(mockSendMessageStream).not.toHaveBeenCalled();
 
     currentToolCalls = initialToolCalls;
