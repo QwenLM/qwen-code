@@ -26,6 +26,7 @@ const DEFAULT_SHUTDOWN_TIMEOUT_MS = 90_000;
 const LEAKED_ENV_NAMES = new Set([
   'QWEN_CODE_SERVE',
   'QWEN_RUNTIME_DIR',
+  'QWEN_RUNTIME_BASE_DIR',
   'QWEN_VERIFY_CONTEXT',
   'QWEN_CODE_SESSION_ID',
   'QWEN_CODE_WORKSPACE',
@@ -114,8 +115,8 @@ export function resolveCliVersion({
   env = process.env,
 } = {}) {
   const envVersion = env['CLI_VERSION'];
-  if (typeof envVersion === 'string' && envVersion.trim()) {
-    return envVersion.trim();
+  if (typeof envVersion === 'string' && envVersion) {
+    return envVersion;
   }
   const candidatePackages = cliEntry.includes(
     `${path.sep}packages${path.sep}cli${path.sep}`,
@@ -131,8 +132,8 @@ export function resolveCliVersion({
   for (const pkgPath of candidatePackages) {
     if (fs.existsSync(pkgPath)) {
       const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-      if (typeof parsed.version === 'string' && parsed.version.trim()) {
-        return parsed.version.trim();
+      if (typeof parsed.version === 'string' && parsed.version) {
+        return parsed.version;
       }
     }
   }
@@ -195,6 +196,7 @@ export function buildSanitizedChildEnv({
     if (
       LEAKED_ENV_NAMES.has(key) ||
       key.startsWith('QWEN_SERVE_') ||
+      key.startsWith('QWEN_CODE_SERVE_') ||
       key.startsWith('QWEN_E2E_')
     ) {
       continue;

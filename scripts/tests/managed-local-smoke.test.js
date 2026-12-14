@@ -38,9 +38,12 @@ describe('run-managed-local-smoke helpers', () => {
         PATH: '/usr/bin',
         JAVA_HOME: '/opt/jdk-21',
         QWEN_CODE_SERVE: '1',
+        QWEN_CODE_SERVE_URL: 'http://127.0.0.1:4170',
+        QWEN_CODE_SERVE_TOKEN: 'secret',
         QWEN_SERVE_MCP_BUDGET_MODE: 'off',
         QWEN_SERVE_CLIENT_MCP_OVER_WS: '1',
         QWEN_RUNTIME_DIR: '/leaked/runtime',
+        QWEN_RUNTIME_BASE_DIR: '/leaked/base',
         QWEN_VERIFY_CONTEXT: 'ci',
         QWEN_CODE_SESSION_ID: 'session-123',
         QWEN_CODE_WORKSPACE: '/leaked/ws',
@@ -57,9 +60,12 @@ describe('run-managed-local-smoke helpers', () => {
     expect(env.QWEN_MANAGED_LOCAL_RUNTIME_DIR).toBe('/tmp/isolated-runtime');
     for (const leaked of [
       'QWEN_CODE_SERVE',
+      'QWEN_CODE_SERVE_URL',
+      'QWEN_CODE_SERVE_TOKEN',
       'QWEN_SERVE_MCP_BUDGET_MODE',
       'QWEN_SERVE_CLIENT_MCP_OVER_WS',
       'QWEN_RUNTIME_DIR',
+      'QWEN_RUNTIME_BASE_DIR',
       'QWEN_VERIFY_CONTEXT',
       'QWEN_CODE_SESSION_ID',
       'QWEN_CODE_WORKSPACE',
@@ -99,9 +105,16 @@ describe('run-managed-local-smoke helpers', () => {
       resolveCliVersion({
         root,
         cliEntry: bundleEntry,
-        env: { CLI_VERSION: ' 9.9.9-custom  ' },
+        env: { CLI_VERSION: '9.9.9-custom' },
       }),
     ).toBe('9.9.9-custom');
+    expect(
+      resolveCliVersion({
+        root,
+        cliEntry: bundleEntry,
+        env: { CLI_VERSION: '' },
+      }),
+    ).toBe('0.29.10');
   });
 
   it('prefers the fresher built CLI entry and rejects missing builds', () => {
