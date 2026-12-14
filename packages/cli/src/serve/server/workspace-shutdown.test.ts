@@ -157,6 +157,15 @@ describe('workspace shutdown retention drain helper', () => {
         new AggregateError([new AggregateError([teardown])]),
       ),
     ).toBe(true);
+    // Three levels deep, so a traversal capped at two levels cannot pass —
+    // a depth guard is one of the drifts the shared traversal exists to stop.
+    expect(
+      isWorktreeRetentionUncertainTeardownError(
+        new AggregateError([
+          new AggregateError([new AggregateError([teardown])]),
+        ]),
+      ),
+    ).toBe(true);
     // Negative cases: a plain flush error is not the teardown subclass, and an
     // unrelated aggregate matches neither predicate.
     expect(isWorktreeRetentionUncertainTeardownError(flushOnly)).toBe(false);
