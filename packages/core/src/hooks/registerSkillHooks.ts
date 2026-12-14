@@ -33,7 +33,8 @@ const debugLogger = createDebugLogger('SKILL_HOOKS');
  *
  * Hooks are registered as session-scoped hooks that persist for the duration
  * of the session. If a hook has `once: true` in its configuration, it will be
- * automatically removed after its first successful execution.
+ * automatically removed after its first successful execution, and the next
+ * invocation of the skill registers it again.
  *
  * @param sessionHooksManager - The session hooks manager instance
  * @param sessionId - The current session ID
@@ -69,9 +70,13 @@ export function registerSkillHooks(
           continue;
         }
 
-        // Register the hook with skillRoot for environment variable
+        // `once` stays off the runtime config: the HTTP runner would apply
+        // its own per-URL `once`, which a failed run also uses up.
+        const { once, ...declared } = hook as
+          | CommandHookConfig
+          | HttpHookConfig;
         const hookConfig = prepareHookConfig(
-          hook as CommandHookConfig | HttpHookConfig,
+          declared as CommandHookConfig | HttpHookConfig,
           skill.skillRoot,
         );
         const configKey = getSkillHookConfigKey(hookConfig, eventName);
@@ -94,6 +99,7 @@ export function registerSkillHooks(
             entry.eventName === eventName &&
             entry.matcher === matcherPattern &&
             entry.skillRoot === skill.skillRoot &&
+            (entry.once === true) === (once === true) &&
             getSkillHookConfigKey(entry.config, eventName) === configKey,
         );
         if (alreadyRegistered) {
@@ -111,7 +117,11 @@ export function registerSkillHooks(
           eventName,
           matcherPattern,
           hookConfig,
-          { skillRoot: skill.skillRoot, trustGated: skill.level === 'project' },
+          {
+            skillRoot: skill.skillRoot,
+            trustGated: skill.level === 'project',
+            once: once === true,
+          },
         );
 
         const ifProblem = hookIfProblem(hookConfig.if, eventName);

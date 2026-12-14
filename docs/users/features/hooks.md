@@ -197,6 +197,8 @@ HTTP hooks send hook input as POST requests to specified URLs. They support URL 
 | `onFailure`      | `"continue" \| "block"`  | No       | Use the event's blocking behavior                                                         |
 | `if`             | `string`                 | No       | Run only for matching tool calls                                                          |
 
+In skill frontmatter, `once` has another meaning, and command hooks accept it too: the hook is removed after its first successful run. See [Skills](skills.md).
+
 **Security Features:**
 
 - **URL Whitelist**: Configure allowed URL patterns via `allowedUrls`

@@ -236,6 +236,35 @@ describe('registerSkillHooks', () => {
 
     expect(register(skill)).toBe(2);
   });
+
+  it('keeps once on the entry, not on the config the runner sees', () => {
+    const skill = testSkill(
+      preToolUse(
+        'Bash',
+        { ...command('setup.sh'), once: true },
+        { type: HookType.Http, url: 'http://gw.local/hook', once: true },
+        command('setup.sh'),
+      ),
+    );
+
+    expect(register(skill)).toBe(3);
+    const entries = preToolUseHooks();
+    expect(entries.map((entry) => entry.once)).toEqual([true, true, undefined]);
+    for (const entry of entries)
+      expect(entry.config).not.toHaveProperty('once');
+  });
+
+  it('registers a once hook again after it was removed', () => {
+    const skill = testSkill(
+      preToolUse('Bash', { ...command('setup.sh'), once: true }),
+    );
+
+    expect(register(skill)).toBe(1);
+    expect(register(skill)).toBe(0);
+    sessionHooksManager.removeHook(sessionId, preToolUseHooks()[0].hookId);
+    expect(register(skill)).toBe(1);
+    expect(preToolUseHooks()).toHaveLength(1);
+  });
 });
 
 describe('registerSkillHooks — the trust gate travels with the entry', () => {
