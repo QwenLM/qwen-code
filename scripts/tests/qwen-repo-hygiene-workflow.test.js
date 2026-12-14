@@ -357,6 +357,21 @@ describe('repo-hygiene workflow structure', () => {
     );
   });
 
+  it('keeps the push step gated by the credential check', () => {
+    // A step condition holding no status check function gets an implicit
+    // success(), so a failed 'Check bot credentials' skips the push. Adding
+    // always()/failure()/cancelled(), or moving the creds check after the
+    // push, would drop that gate and publish with an unverified PAT.
+    const pushStep = step('Push and open PR');
+    const condition =
+      pushStep.match(/\n\s+if:\s*"?\$\{\{([\s\S]*?)\}\}/)?.[1] ?? '';
+    expect(condition).toContain("needs.fix.outputs.has_bundle == 'true'");
+    expect(condition).not.toMatch(/\b(success|always|cancelled|failure)\s*\(/);
+    expect(job('publish')).toMatch(
+      /- name: 'Check bot credentials'[\s\S]*?- name: 'Push and open PR'/,
+    );
+  });
+
   it.skipIf(!gitAvailable)(
     'transfers a verified branch bundle into a clean bare publisher repo and pushes it',
     () => {
