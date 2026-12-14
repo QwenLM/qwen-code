@@ -416,7 +416,7 @@ class ManagedActionsTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"web_fetch", "read_file", "write_file", "edit", "run_shell_command",
+    @ValueSource(strings = {"web_fetch", "read_file", "write_file", "edit", "run_shell_command", "record_artifact",
             "todo_write", "loop_wakeup", "cron_create", "cron_list", "cron_delete", "context_search", "context_remember", "context_get", "context_forget",
             "team_create", "task_create", "task_update", "workflow",
             "request_shutdown", "exit_plan_mode", "team_plan_approval"})
@@ -429,6 +429,7 @@ class ManagedActionsTest {
             case "write_file" -> "{ \"file_path\" : \"notes.md\", \"content\" : \"\\u4e2d\\n\" }";
             case "edit" -> "{ \"file_path\" : \"notes.md\", \"old_string\" : \"a\", \"new_string\" : \"b\" }";
             case "run_shell_command" -> "{ \"command\" : \"printf 'text'\" }";
+            case "record_artifact" -> "{ \"title\" : \"PR 42\", \"kind\" : \"link\", \"url\" : \"https://example.com/pr/42\" }";
             // #15076: the task list is the only preview this profile adds.
             case "todo_write" -> "{ \"todos\" : [ { \"id\" : \"1\", \"content\" : \"audit\", \"status\" : \"pending\" } ] }";
             case "loop_wakeup" -> "{ \"delaySeconds\" : 60, \"prompt\" : \"/loop tick\" }";
