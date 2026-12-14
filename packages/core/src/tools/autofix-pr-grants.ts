@@ -49,6 +49,9 @@ export interface ConfirmedWatch {
   /** `prepare --in-place`: `worktree` is the user's own checkout, so the
    * watch's files sit in its `.qwen/tmp`, not beside the worktree. */
   inPlace?: boolean;
+  /** `prepare --autonomous`: authorized autonomous rounds (only valid with
+   * `authorCanPush === true`). */
+  autonomous?: boolean;
   /** What GitHub said when `prepare` asked, just now. */
   authorCanPush: boolean;
 }

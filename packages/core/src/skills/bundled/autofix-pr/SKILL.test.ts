@@ -865,4 +865,23 @@ describe('bundled autofix-pr skill', () => {
       'only when **every** `ci_failed` event of that run carries a `jobId`',
     );
   });
+
+  it('documents --auto-workspace, --autonomous, and --audit-on-start with external-author red lines', () => {
+    const { config, body } = loadSkill();
+    expect(config.description).toContain('[--auto-workspace]');
+    expect(config.description).toContain('[--autonomous]');
+    expect(config.description).toContain('[--audit-on-start]');
+    expect(body).toContain('`--auto-workspace` is `auto_workspace: true`');
+    expect(body).toContain('`--autonomous` is `autonomous: true`');
+    expect(body).toContain('`resolvedWorkspaceMode`');
+    expect(body).toContain('`fallbackReason`');
+    expect(body).toContain('**Autonomous start (`--autonomous`):**');
+    expect(body).toContain('**Autonomous in-place watches (`--autonomous`).**');
+    expect(body).toContain(
+      'External PRs (`authorCanPush: false`) never skip confirmation and never run autonomously.',
+    );
+    expect(body).toContain(
+      'skip the start confirmation and skip the per-round `Fix it / Not now / Stop watching` `ask_user_question`',
+    );
+  });
 });

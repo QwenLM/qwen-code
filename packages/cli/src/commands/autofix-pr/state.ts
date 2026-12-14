@@ -82,6 +82,9 @@ export interface AutofixPrState {
   /** `prepare --in-place --watch`: records that the start consented to
    * scheduled in-place rounds so `schedule` refuses one-shot in-place states. */
   inPlaceWatch?: true;
+  /** `prepare --autonomous`: records that autonomous execution was authorized
+   * at start (only allowed when `authorCanPush === true`). */
+  autonomous?: true;
   viewer: string;
   prAuthor: string;
   lastKnownHeadSha: string;
@@ -1260,6 +1263,9 @@ export function stateDefect(state: AutofixPrState): string | null {
   }
   if (state.inPlaceWatch !== undefined && state.inPlaceWatch !== true) {
     return 'inPlaceWatch';
+  }
+  if (state.autonomous !== undefined && state.autonomous !== true) {
+    return 'autonomous';
   }
   return null;
 }

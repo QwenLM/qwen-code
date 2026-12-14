@@ -57,6 +57,10 @@ import {
 import { assertNoFixInFlight, clearAbandonedFix } from './fix.js';
 import { checkoutHoldsWork, isAncestor, networkGit } from './worktree.js';
 import { AutofixPrRefusal } from './refusal.js';
+import {
+  resolveAutoWorkspace,
+  type AutoWorkspaceResolution,
+} from './workspace-resolution.js';
 
 export interface PrView {
   number: number;
@@ -398,6 +402,8 @@ function report(state: AutofixPrState, extra: Record<string, unknown>): void {
       host: state.host,
       preparedAt: state.preparedAt ?? null,
       authorCanPush: state.authorCanPush ?? false,
+      resolvedWorkspaceMode: state.inPlace ? 'in_place' : 'worktree',
+      ...(state.autonomous === true ? { autonomous: true } : {}),
       ...extra,
     }),
   );
@@ -520,8 +526,47 @@ export interface PrepareArgs {
   takeOver?: boolean;
   /** Fix in the user's own checkout of the head branch (`--in-place`). */
   inPlace?: boolean;
-  /** With `--in-place`: consent to scheduled rounds (`--watch`). */
+  /** Automatically choose in-place vs isolated worktree (`--auto-workspace`). */
+  autoWorkspace?: boolean;
+  /** With `--in-place` or `--auto-workspace`: consent to scheduled rounds (`--watch`). */
   watch?: boolean;
+  /** Record autonomous execution (`--autonomous`; requires `authorCanPush === true`). */
+  autonomous?: boolean;
+}
+
+interface PrefetchedPrepareContext {
+  pr: PrView;
+  repo: RepoView;
+  viewer: string;
+  canPush: boolean;
+  remote: string;
+  pushTarget: string;
+  fetchedHeadSha?: string;
+}
+
+function assertAutonomousAllowed(args: PrepareArgs, canPush: boolean): void {
+  if (args.autonomous && !canPush) {
+    throw new Error(
+      `--autonomous requires a PR author who can push to ${args.repo}; external PR #${args.pr} cannot run autonomously.`,
+    );
+  }
+}
+
+function resolutionReportExtra(
+  resolution: Pick<
+    AutoWorkspaceResolution,
+    'mode' | 'action' | 'fallbackReason'
+  >,
+): Record<string, unknown> {
+  return {
+    resolvedWorkspaceMode: resolution.mode,
+    ...(resolution.action
+      ? { workspaceResolutionAction: resolution.action }
+      : {}),
+    ...(resolution.fallbackReason
+      ? { fallbackReason: resolution.fallbackReason }
+      : {}),
+  };
 }
 
 /**
@@ -637,6 +682,10 @@ function runInPlacePrepare(
   owner: string,
   repoName: string,
   host: string,
+  options?: {
+    prefetched?: PrefetchedPrepareContext;
+    resolutionExtra?: Record<string, unknown>;
+  },
 ): void {
   const prNumber = args.pr;
   // The checkout the session sits in.
@@ -704,23 +753,36 @@ function runInPlacePrepare(
     if (!isTakeOver(existing, args.takeOver)) assertOwnedBySession(existing);
   }
 
-  ensureLocalAuth();
-  const { pr, repo, viewer } = fetchPrepareContext(owner, repoName, prNumber);
-  const refusal = eligibilityError(pr, repo, viewer);
-  if (refusal) {
-    throw new AutofixPrRefusal(
-      pr.state === 'OPEN' ? 'failed' : 'pr_closed',
-      refusal,
-    );
+  let pr: PrView;
+  let viewer: string;
+  let canPush: boolean;
+  let remote: string;
+  let pushTarget: string;
+  if (options?.prefetched) {
+    ({ pr, viewer, canPush, remote, pushTarget } = options.prefetched);
+  } else {
+    ensureLocalAuth();
+    const fetched = fetchPrepareContext(owner, repoName, prNumber);
+    pr = fetched.pr;
+    viewer = fetched.viewer;
+    const refusal = eligibilityError(pr, fetched.repo, viewer);
+    if (refusal) {
+      throw new AutofixPrRefusal(
+        pr.state === 'OPEN' ? 'failed' : 'pr_closed',
+        refusal,
+      );
+    }
+    canPush = authorCanPush(args.repo, pr.author?.login ?? '', viewer);
+    assertAutonomousAllowed(args, canPush);
+    ({ remote, pushTarget } = remotesFor(
+      host,
+      owner,
+      repoName,
+      pr.headRepositoryOwner!.login,
+      pr.headRepository!.name,
+    ));
   }
-  const canPush = authorCanPush(args.repo, pr.author?.login ?? '', viewer);
-  const { remote, pushTarget } = remotesFor(
-    host,
-    owner,
-    repoName,
-    pr.headRepositoryOwner!.login,
-    pr.headRepository!.name,
-  );
+  assertAutonomousAllowed(args, canPush);
 
   // The head branch is checked out and tracks the push target.
   const head = gitOpt('-C', checkout, 'symbolic-ref', '-q', 'HEAD');
@@ -778,8 +840,9 @@ function runInPlacePrepare(
       sameInPlaceWatch(current, found!);
       if (isTakeOver(current, args.takeOver)) tookOver = true;
       else assertOwnedBySession(current);
+      const { autonomous: _prevAutonomous, ...currentBase } = current;
       const next: AutofixPrState = {
-        ...current,
+        ...currentBase,
         sessionId: currentSessionId(),
         authorCanPush: canPush,
         remote,
@@ -790,6 +853,9 @@ function runInPlacePrepare(
         worktreePath: checkout,
         ...(args.watch || current.inPlaceWatch || current.watch
           ? { inPlaceWatch: true as const }
+          : {}),
+        ...(canPush && (args.autonomous || current.autonomous === true)
+          ? { autonomous: true as const }
           : {}),
       };
       writeAnchor(current, current.prNumber, repoRoot());
@@ -809,6 +875,7 @@ function runInPlacePrepare(
       isCrossRepository: pr.isCrossRepository,
       ...localCopy({ ...resumedState, lastKnownHeadSha: headSha }),
       ...(tookOver ? { tookOver } : {}),
+      ...(options?.resolutionExtra ?? {}),
     });
     return;
   }
@@ -829,15 +896,27 @@ function runInPlacePrepare(
   // diverged. A behind branch is left for the first round's sync to
   // fast-forward. Not FETCH_HEAD: the user's concurrent fetches (an IDE's
   // autofetch, another terminal) rewrite it in this shared checkout.
-  networkGit([
-    '-C',
-    checkout,
-    'fetch',
-    '--quiet',
-    '--no-recurse-submodules',
-    remote,
-    `+refs/pull/${prNumber}/head:${paths.headRef}`,
-  ]);
+  const preFetchedSha = options?.prefetched?.fetchedHeadSha;
+  if (
+    !preFetchedSha ||
+    gitOpt(
+      '-C',
+      checkout,
+      'rev-parse',
+      '--verify',
+      `${paths.headRef}^{commit}`,
+    ) !== preFetchedSha
+  ) {
+    networkGit([
+      '-C',
+      checkout,
+      'fetch',
+      '--quiet',
+      '--no-recurse-submodules',
+      remote,
+      `+refs/pull/${prNumber}/head:${paths.headRef}`,
+    ]);
+  }
   assertTreeHasNoWatchFiles(checkout, prNumber, paths.headRef);
   const headSha = git('-C', checkout, 'rev-parse', `${paths.headRef}^{commit}`);
   const localSha = git(
@@ -892,6 +971,7 @@ function runInPlacePrepare(
       worktreePath: checkout,
       inPlace: true,
       ...(args.watch ? { inPlaceWatch: true as const } : {}),
+      ...(args.autonomous && canPush ? { autonomous: true as const } : {}),
       viewer,
       prAuthor: pr.author?.login ?? '',
       authorCanPush: canPush,
@@ -925,6 +1005,7 @@ function runInPlacePrepare(
     isDraft: pr.isDraft,
     isCrossRepository: pr.isCrossRepository,
     ...localCopy(state),
+    ...(options?.resolutionExtra ?? {}),
   });
 }
 
@@ -932,9 +1013,12 @@ export function runPrepare(args: PrepareArgs): void {
   if (!isOwnerRepo(args.repo)) {
     throw new TypeError(`--repo must be <owner>/<repo>, got ${args.repo}`);
   }
-  if (args.watch && !args.inPlace) {
+  if (args.autoWorkspace && args.inPlace) {
+    throw new TypeError('--auto-workspace cannot be combined with --in-place.');
+  }
+  if (args.watch && !args.inPlace && !args.autoWorkspace) {
     throw new Error(
-      '--watch is only used with --in-place (worktree watches are scheduled by default).',
+      '--watch is only used with --in-place or --auto-workspace (worktree watches are scheduled by default).',
     );
   }
   const [owner, repoName] = args.repo.split('/');
@@ -942,6 +1026,74 @@ export function runPrepare(args: PrepareArgs): void {
   if (args.inPlace) {
     runInPlacePrepare(args, owner, repoName, host);
     return;
+  }
+
+  let prefetched: PrefetchedPrepareContext | undefined;
+  let resolutionExtra: Record<string, unknown> | undefined;
+  if (args.autoWorkspace) {
+    const existingRoot = findWatchRoot(args.pr);
+    const existingState =
+      existingRoot === null
+        ? null
+        : readState(autofixPrPaths(existingRoot, args.pr).statePath);
+    if (existingState?.inPlace) {
+      runInPlacePrepare(args, owner, repoName, host, {
+        resolutionExtra: { resolvedWorkspaceMode: 'in_place' },
+      });
+      return;
+    }
+    if (existingState) {
+      resolutionExtra = {
+        resolvedWorkspaceMode: 'worktree',
+        fallbackReason: 'existing_worktree_watch',
+      };
+    } else {
+      ensureLocalAuth();
+      const { pr, repo, viewer } = fetchPrepareContext(
+        owner,
+        repoName,
+        args.pr,
+      );
+      const refusal = eligibilityError(pr, repo, viewer);
+      if (refusal) {
+        throw new AutofixPrRefusal(
+          pr.state === 'OPEN' ? 'failed' : 'pr_closed',
+          refusal,
+        );
+      }
+      const canPush = authorCanPush(args.repo, pr.author?.login ?? '', viewer);
+      assertAutonomousAllowed(args, canPush);
+      const { remote, pushTarget } = remotesFor(
+        host,
+        owner,
+        repoName,
+        pr.headRepositoryOwner!.login,
+        pr.headRepository!.name,
+      );
+      const resolution = resolveAutoWorkspace({
+        prNumber: args.pr,
+        headRefName: pr.headRefName,
+        remote,
+        pushTarget,
+      });
+      prefetched = {
+        pr,
+        repo,
+        viewer,
+        canPush,
+        remote,
+        pushTarget,
+        fetchedHeadSha: resolution.fetchedHeadSha,
+      };
+      resolutionExtra = resolutionReportExtra(resolution);
+      if (resolution.mode === 'in_place') {
+        runInPlacePrepare(args, owner, repoName, host, {
+          prefetched,
+          resolutionExtra,
+        });
+        return;
+      }
+    }
   }
   // Resume the watch wherever the clone holds it; a fresh one roots at the
   // session's own worktree. assertSessionCanRunWorktree below still refuses a
@@ -1010,6 +1162,7 @@ export function runPrepare(args: PrepareArgs): void {
         live.author?.login ?? '',
         viewer,
       );
+      assertAutonomousAllowed(args, canPush);
       // So are the remote a round merges from and the push target: this
       // clone must serve the repository the file names.
       const remotes = remotesFor(
@@ -1030,12 +1183,19 @@ export function runPrepare(args: PrepareArgs): void {
         // user asked for it, and the start's confirmation said what the
         // worktree holds. Read here, under the lock that also clears it.
         wasEnded = current.ended;
-        const { ended: _resumed, ...rest } = current;
-        const next = {
+        const {
+          ended: _resumed,
+          autonomous: _prevAutonomous,
+          ...rest
+        } = current;
+        const next: AutofixPrState = {
           ...rest,
           sessionId: currentSessionId(),
           authorCanPush: canPush,
           ...remotes,
+          ...(canPush && (args.autonomous || current.autonomous === true)
+            ? { autonomous: true as const }
+            : {}),
         };
         // Re-confirm the anchor from the current cwd; this also re-establishes
         // it under a new main after a clone move (`git worktree repair`).
@@ -1054,6 +1214,7 @@ export function runPrepare(args: PrepareArgs): void {
           ...localCopy({ ...existing, lastKnownHeadSha: live.headRefOid }),
           ...(tookOver ? { tookOver } : {}),
           ...(wasEnded ? { wasEnded } : {}),
+          ...(resolutionExtra ?? {}),
         },
       );
       return;
@@ -1064,28 +1225,41 @@ export function runPrepare(args: PrepareArgs): void {
     if (!args.takeOver) assertOwnedBySession(existing);
   }
 
-  ensureLocalAuth();
-  const { pr, repo, viewer } = fetchPrepareContext(owner, repoName, args.pr);
-  const refusal = eligibilityError(pr, repo, viewer);
-  if (refusal) {
-    throw new AutofixPrRefusal(
-      pr.state === 'OPEN' ? 'failed' : 'pr_closed',
-      refusal,
-    );
-  }
-  const headOwner = pr.headRepositoryOwner!.login;
-  const headName = pr.headRepository!.name;
-  // Asked before anything is fetched or made: a refusal leaves nothing
-  // behind.
-  const canPush = authorCanPush(args.repo, pr.author?.login ?? '', viewer);
+  let pr: PrView;
+  let viewer: string;
+  let canPush: boolean;
+  let remote: string;
+  let pushTarget: string;
+  if (prefetched) {
+    ({ pr, viewer, canPush, remote, pushTarget } = prefetched);
+  } else {
+    ensureLocalAuth();
+    const fetched = fetchPrepareContext(owner, repoName, args.pr);
+    pr = fetched.pr;
+    viewer = fetched.viewer;
+    const refusal = eligibilityError(pr, fetched.repo, viewer);
+    if (refusal) {
+      throw new AutofixPrRefusal(
+        pr.state === 'OPEN' ? 'failed' : 'pr_closed',
+        refusal,
+      );
+    }
+    const headOwner = pr.headRepositoryOwner!.login;
+    const headName = pr.headRepository!.name;
+    // Asked before anything is fetched or made: a refusal leaves nothing
+    // behind.
+    canPush = authorCanPush(args.repo, pr.author?.login ?? '', viewer);
+    assertAutonomousAllowed(args, canPush);
 
-  const { remote, pushTarget } = remotesFor(
-    host,
-    owner,
-    repoName,
-    headOwner,
-    headName,
-  );
+    ({ remote, pushTarget } = remotesFor(
+      host,
+      owner,
+      repoName,
+      headOwner,
+      headName,
+    ));
+  }
+  assertAutonomousAllowed(args, canPush);
 
   // One start at a time: two sessions starting the same PR would both pass
   // the leftover checks, and the one whose `worktree add` failed would roll
@@ -1209,6 +1383,9 @@ export function runPrepare(args: PrepareArgs): void {
       baseRefName: pr.baseRefName,
       branch: paths.branch,
       worktreePath: paths.worktreePath,
+      ...(canPush && (args.autonomous || existing?.autonomous === true)
+        ? { autonomous: true as const }
+        : {}),
       viewer,
       prAuthor: pr.author?.login ?? '',
       authorCanPush: canPush,
@@ -1276,6 +1453,7 @@ export function runPrepare(args: PrepareArgs): void {
     isCrossRepository: pr.isCrossRepository,
     ...localCopy(state),
     ...(tookOver ? { tookOver } : {}),
+    ...(resolutionExtra ?? {}),
   });
 }
 
@@ -1312,11 +1490,23 @@ export const prepareCommand: CommandModule = {
         describe:
           "Fix in the user's own checkout of the PR head branch: attended, foreground, nothing ever discarded (one round per start; --watch only records consent for scheduled rounds, which `schedule` creates)",
       })
+      .option('auto-workspace', {
+        type: 'boolean',
+        default: false,
+        describe:
+          'Automatically choose in-place (clean PR worktree or attachable detached HEAD) or fall back to an isolated worktree inside the session workspace',
+      })
       .option('watch', {
         type: 'boolean',
         default: false,
         describe:
-          'With --in-place: record that the start consented to scheduled rounds (required by schedule)',
+          'With --in-place or --auto-workspace: record that the start consented to scheduled rounds (required by schedule for in-place watches)',
+      })
+      .option('autonomous', {
+        type: 'boolean',
+        default: false,
+        describe:
+          'Record autonomous execution (skip start and per-round prompts; requires authorCanPush === true)',
       }),
   handler: (argv) => {
     const host = (argv as { host?: string }).host;
@@ -1327,7 +1517,9 @@ export const prepareCommand: CommandModule = {
       host,
       takeOver: Boolean(argv['takeOver']),
       inPlace: Boolean(argv['inPlace']),
+      autoWorkspace: Boolean(argv['autoWorkspace']),
       watch: Boolean(argv['watch']),
+      autonomous: Boolean(argv['autonomous']),
     });
   },
 };

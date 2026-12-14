@@ -95,7 +95,9 @@ export interface AutofixPrParams {
   host?: string;
   take_over?: boolean;
   in_place?: boolean;
+  auto_workspace?: boolean;
   watch?: boolean;
+  autonomous?: boolean;
   task?: string;
   run_id?: string;
   job_ids?: number[];
@@ -117,7 +119,15 @@ type OptionName = Exclude<keyof AutofixPrParams, 'command' | 'pr'>;
 
 /** The options each command takes; any other is a refusal. */
 const OPTIONS: Readonly<Record<AutofixPrCommand, readonly OptionName[]>> = {
-  prepare: ['repo', 'host', 'take_over', 'in_place', 'watch'],
+  prepare: [
+    'repo',
+    'host',
+    'take_over',
+    'in_place',
+    'auto_workspace',
+    'watch',
+    'autonomous',
+  ],
   snapshot: ['repo', 'host', 'task'],
   'ci-log': ['run_id', 'job_ids', 'lines', 'task'],
   push: ['task', 'snapshot_round'],
@@ -157,7 +167,9 @@ const REQUIRED: Partial<Record<AutofixPrCommand, readonly OptionName[]>> = {
 const BOOLEAN_OPTIONS = new Set<OptionName>([
   'take_over',
   'in_place',
+  'auto_workspace',
   'watch',
+  'autonomous',
   'no_post',
   'no_resolve',
   'discard',
@@ -273,10 +285,18 @@ export function validateAutofixPrParams(
   }
   if (
     command === 'prepare' &&
-    params.watch === true &&
-    params.in_place !== true
+    params.auto_workspace === true &&
+    params.in_place === true
   ) {
-    return '"watch" needs "in_place".';
+    return '"auto_workspace" cannot be combined with "in_place".';
+  }
+  if (
+    command === 'prepare' &&
+    params.watch === true &&
+    params.in_place !== true &&
+    params.auto_workspace !== true
+  ) {
+    return '"watch" needs "in_place" or "auto_workspace".';
   }
   if (
     command === 'round-finish' &&
@@ -331,7 +351,9 @@ export function autofixPrArgs(params: AutofixPrParams): string[] {
   value('snapshot-round', params.snapshot_round);
   flag('take-over', params.take_over);
   flag('in-place', params.in_place);
+  flag('auto-workspace', params.auto_workspace);
   flag('watch', params.watch);
+  flag('autonomous', params.autonomous);
   flag('no-post', params.no_post);
   flag('discard', params.discard);
   flag('skip-push', params.skip_push);
@@ -733,6 +755,7 @@ interface PreparedLike {
   tookOver?: unknown;
   inPlace?: unknown;
   inPlaceWatch?: unknown;
+  autonomous?: unknown;
 }
 
 /** How long `cleanup` waits for a stopped fix agent to end. */
@@ -1135,6 +1158,11 @@ class AutofixPrInvocation extends BaseToolInvocation<
           ? `Takes the in-place watch of PR #${pr} over from any other session that holds it: the fix agent works in your own checkout of the PR branch, in the foreground; rounds push what the branch holds — your commits included — and reply on the PR (resolving fixed review threads unless --no-resolve).`
           : `Starts an in-place watch of PR #${pr}: the fix agent works in your own checkout of the PR branch, in the foreground; rounds push what the branch holds — your commits included — and reply on the PR (resolving fixed review threads unless --no-resolve).`;
       }
+      if (this.params.auto_workspace) {
+        return this.params.take_over
+          ? `Takes the watch of PR #${pr} over from any other session that holds it using automatic workspace resolution (clean PR linked worktree in place, otherwise an isolated worktree inside this session); rounds push to the PR branch and reply on the PR without asking (resolving fixed review threads unless --no-resolve).`
+          : `Starts or resumes this session's watch of PR #${pr} using automatic workspace resolution (clean PR linked worktree in place, otherwise an isolated worktree inside this session); rounds push to the PR branch and reply on the PR without asking (resolving fixed review threads unless --no-resolve).`;
+      }
       return this.params.take_over
         ? `Takes the watch of PR #${pr} over from any other session that holds it: from now on its rounds push to the PR branch and reply on the PR without asking (resolving fixed review threads unless --no-resolve).`
         : `Starts or resumes this session's watch of PR #${pr}: from now on its rounds push to the PR branch and reply on the PR without asking (resolving fixed review threads unless --no-resolve).`;
@@ -1188,6 +1216,11 @@ class AutofixPrInvocation extends BaseToolInvocation<
         activeHere &&
         prepared !== undefined &&
         unattendedFixGranted(sessionId, prepared.worktree);
+      watch['autonomous'] =
+        activeHere &&
+        prepared !== undefined &&
+        prepared.autonomous === true &&
+        prepared.authorCanPush === true;
     }
     const unreadable = Array.isArray(parsed.unreadable)
       ? parsed.unreadable
@@ -1234,6 +1267,8 @@ class AutofixPrInvocation extends BaseToolInvocation<
     parsed['unattended'] =
       here &&
       unattendedFixGranted(this.config.getSessionId(), prepared.worktree);
+    parsed['autonomous'] =
+      here && prepared.autonomous === true && prepared.authorCanPush === true;
     return JSON.stringify(parsed);
   }
 
@@ -1557,13 +1592,16 @@ class AutofixPrInvocation extends BaseToolInvocation<
     const before = preparedWatch(this.config, pr);
     const preparedAt =
       typeof reported.preparedAt === 'string' ? reported.preparedAt : null;
+    const nextAuthorCanPush = reported.authorCanPush === true;
+    const nextAutonomous = reported.autonomous === true && nextAuthorCanPush;
     if (
       !before ||
       reported.tookOver === true ||
       before.preparedAt !== preparedAt ||
       before.repo.toLowerCase() !== this.params.repo!.toLowerCase() ||
       before.worktree !== canonicalWorktreePath(reported.worktreePath) ||
-      before.authorCanPush !== (reported.authorCanPush === true)
+      before.authorCanPush !== nextAuthorCanPush ||
+      Boolean(before.autonomous) !== nextAutonomous
     ) {
       revokeUnattendedFixes(sessionId, pr);
     }
@@ -1575,7 +1613,8 @@ class AutofixPrInvocation extends BaseToolInvocation<
       preparedAt,
       worktree: canonicalWorktreePath(reported.worktreePath),
       inPlace: reported.inPlace === true,
-      authorCanPush: reported.authorCanPush === true,
+      ...(nextAutonomous ? { autonomous: true } : {}),
+      authorCanPush: nextAuthorCanPush,
     });
     const allowInitialSchedule =
       reported.authorCanPush === true &&
@@ -1600,6 +1639,12 @@ class AutofixPrInvocation extends BaseToolInvocation<
       };
     };
     if (this.yolo()) {
+      const watch = preparedWatch(this.config, pr);
+      if (watch && !watch.authorCanPush) {
+        return refuse(
+          `the author of PR #${pr} cannot push to the repository, so its code is never run unattended`,
+        );
+      }
       const message = `Nothing recorded: YOLO mode already runs every command without asking.`;
       return { llmContent: message, returnDisplay: message };
     }
@@ -1694,12 +1739,22 @@ export class AutofixPrTool extends BaseDeclarativeTool<
           in_place: {
             type: 'boolean',
             description:
-              "--in-place (prepare): fix in the user's own checkout of the PR head branch — attended, never unattended or background, nothing ever discarded.",
+              "--in-place (prepare): fix in the user's own checkout of the PR head branch — foreground, nothing ever discarded (attended unless prepared with autonomous: true and authorCanPush: true).",
+          },
+          auto_workspace: {
+            type: 'boolean',
+            description:
+              '--auto-workspace (prepare): automatically select in-place in a clean PR linked worktree (or attachable detached HEAD) or fall back to an isolated worktree inside the session workspace.',
           },
           watch: {
             type: 'boolean',
             description:
-              '--watch (prepare, with --in-place): record consent for scheduled in-place rounds.',
+              '--watch (prepare, with --in-place or --auto-workspace): record consent for scheduled rounds.',
+          },
+          autonomous: {
+            type: 'boolean',
+            description:
+              '--autonomous (prepare): authorize autonomous execution without per-round prompts (requires authorCanPush === true).',
           },
           task: {
             type: 'string',
