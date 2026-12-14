@@ -14,7 +14,11 @@ import {
   getMCPServerLastError,
   MCPServerStatus,
 } from '@qwen-code/qwen-code-core/tools/mcp-status.js';
-import { sanitizeStderrText } from '@qwen-code/qwen-code-core/tools/mcp-stderr-buffer.js';
+import {
+  sanitizeStderrText,
+  truncateMiddleSafeUtf16,
+} from '@qwen-code/qwen-code-core/tools/mcp-stderr-buffer.js';
+import { mcpServerRequiresOAuth } from '@qwen-code/qwen-code-core/tools/mcp-client.js';
 import type { ServerDetailStepProps } from '../types.js';
 import {
   getStatusColor,
@@ -36,31 +40,23 @@ function formatDetailErrorSummary(rawError: string): string {
   if (lines.length === 0) {
     return '';
   }
+  // Dropping internal lines must be disclosed: the shape this flow produces is
+  // `base` / `stderr:` / tail, so an unmarked head+tail splice would silently
+  // lose the label and the line naming the cause.
   const boundedLines =
     lines.length > MAX_DETAIL_ERROR_LINES
-      ? [...lines.slice(0, 1), ...lines.slice(-(MAX_DETAIL_ERROR_LINES - 1))]
+      ? [
+          lines[0]!,
+          t('... and {{count}} more', {
+            count: String(lines.length - (MAX_DETAIL_ERROR_LINES - 1)),
+          }),
+          ...lines.slice(-(MAX_DETAIL_ERROR_LINES - 2)),
+        ]
       : lines;
-  const joined = boundedLines.join('\n');
-  if (joined.length <= MAX_DETAIL_ERROR_CHARS) {
-    return joined;
-  }
-  const ellipsis = ' … ';
-  let headEnd = Math.floor((MAX_DETAIL_ERROR_CHARS - ellipsis.length) / 2);
-  if (
-    joined.charCodeAt(headEnd - 1) >= 0xd800 &&
-    joined.charCodeAt(headEnd - 1) <= 0xdbff
-  ) {
-    headEnd--;
-  }
-  const tailBudget = MAX_DETAIL_ERROR_CHARS - headEnd - ellipsis.length;
-  let tailStart = joined.length - tailBudget;
-  if (
-    joined.charCodeAt(tailStart) >= 0xdc00 &&
-    joined.charCodeAt(tailStart) <= 0xdfff
-  ) {
-    tailStart++;
-  }
-  return `${joined.slice(0, headEnd)}${ellipsis}${joined.slice(tailStart)}`;
+  return truncateMiddleSafeUtf16(
+    boundedLines.join('\n'),
+    MAX_DETAIL_ERROR_CHARS,
+  );
 }
 
 type ServerAction =
@@ -101,11 +97,17 @@ export const ServerDetailStep: React.FC<ServerDetailStepProps> = ({
       ? 'yellow'
       : getStatusColor(server.status)
     : 'gray';
+  // Suppress the cause only for an OBSERVED auth failure. `needsAuth` also
+  // covers "OAuth merely configured without a token", which is true for a
+  // server that never spawned — gating on it would hide `spawn ENOENT` behind a
+  // "needs authentication" label.
+  const observedAuthFailure =
+    !!server && mcpServerRequiresOAuth.get(server.name) === true;
   const showLastError =
     !!server &&
     !server.isDisabled &&
     !awaitingApproval &&
-    !needsAuth &&
+    !observedAuthFailure &&
     server.status === MCPServerStatus.DISCONNECTED;
   const rawErrorMessage = showLastError
     ? (server.errorMessage ?? getMCPServerLastError(server.name))

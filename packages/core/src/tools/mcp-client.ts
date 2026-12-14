@@ -547,6 +547,14 @@ export enum MCPDiscoveryState {
 }
 
 /**
+ * Summary thrown when every discovery read came back empty. It is not a cause:
+ * the read helpers swallow permanent errors, so the transport's own error
+ * callback is the only carrier of why the reads failed.
+ */
+const DISCOVERY_EMPTY_SENTINEL =
+  'No prompts, tools, or resources found on the server.';
+
+/**
  * A client for a single MCP server.
  *
  * This class is responsible for connecting to, discovering tools from, and
@@ -603,8 +611,13 @@ export class McpClient {
     // would mis-attribute a fresh transport drop to an old cause.
     this.lastTransportError = undefined;
     this.updateStatus(MCPServerStatus.CONNECTING);
+    // This attempt's transport, held locally: `this.transport` still points at
+    // the previous incarnation when the factory itself throws, which would
+    // decorate a fresh configuration error with an old crash's stderr tail.
+    let attemptTransport: Transport | undefined;
     try {
-      this.transport = await this.createTransport();
+      attemptTransport = await this.createTransport();
+      this.transport = attemptTransport;
 
       this.client.onerror = (error) => {
         // Legacy Streamable HTTP can wrap a JSON-RPC -32601 response in a
@@ -615,7 +628,7 @@ export class McpClient {
         }
         const enriched = enrichErrorWithStderr(
           error,
-          this.transport,
+          attemptTransport,
           getErrorMessage(error),
         );
         // capture the upstream error
@@ -691,18 +704,15 @@ export class McpClient {
       // resurrect a cause entry that `removeMCPServerStatus` already dropped.
       const enriched = enrichErrorWithStderr(
         error,
-        this.transport,
+        attemptTransport,
         getErrorMessage(error),
       );
       if (!this.isDisconnecting) {
-        const priorTransportError = this.getLastTransportError();
-        this.lastTransportError = priorTransportError
-          ? enrichErrorWithStderr(
-              priorTransportError,
-              this.transport,
-              priorTransportError.message,
-            ).error
-          : enriched.error;
+        // `onerror` may already hold a more specific transport cause for this
+        // same attempt; keep it rather than flattening it to the connect error.
+        if (!this.lastTransportError) {
+          this.lastTransportError = enriched.error;
+        }
         if (this.publishesMcpStatus) {
           recordMCPServerLastError(this.serverName, enriched.message);
         }
@@ -853,7 +863,7 @@ export class McpClient {
         resources.length === 0 &&
         !toolDiscovery.hadVisibilityFilteredTools
       ) {
-        throw new Error('No prompts, tools, or resources found on the server.');
+        throw new Error(DISCOVERY_EMPTY_SENTINEL);
       }
 
       return { tools, prompts, resources };
@@ -863,11 +873,19 @@ export class McpClient {
       // consumers (issue #9944). Gated like the status write so a server
       // removed mid-discovery doesn't get an orphan cause entry resurrected.
       if (!this.isDisconnecting && this.publishesMcpStatus) {
-        recordMCPServerLastError(
-          this.serverName,
-          enrichErrorWithStderr(error, this.transport, getErrorMessage(error))
-            .message,
-        );
+        // The empty-discovery summary must not overwrite the specific cause the
+        // transport already reported for this episode (a remote transport that
+        // 500s every read records it via `onerror`, then all reads return []).
+        const keepsTransportCause =
+          getErrorMessage(error) === DISCOVERY_EMPTY_SENTINEL &&
+          this.lastTransportError !== undefined;
+        if (!keepsTransportCause) {
+          recordMCPServerLastError(
+            this.serverName,
+            enrichErrorWithStderr(error, this.transport, getErrorMessage(error))
+              .message,
+          );
+        }
       }
       // Skipped for `preserveStatusOnFailure` callers: "discovery found
       // nothing" is not "the transport is down" — a transient list blip is
@@ -1582,6 +1600,7 @@ export async function connectAndDiscover(
   // transport reference, so reading it from the client after the fact loses
   // the stderr ring that explains the crash.
   let connectedTransport: Transport | undefined;
+  let onErrorRecordedCause = false;
   try {
     mcpClient = await connectToMcpServer(
       mcpServerName,
@@ -1605,6 +1624,7 @@ export async function connectAndDiscover(
         getErrorMessage(error),
       ).message;
       recordMCPServerLastError(mcpServerName, message);
+      onErrorRecordedCause = true;
       debugLogger.error(`MCP ERROR (${mcpServerName}):`, message);
       updateMCPServerStatus(mcpServerName, MCPServerStatus.DISCONNECTED);
     };
@@ -1635,7 +1655,7 @@ export async function connectAndDiscover(
       tools.length === 0 &&
       !toolDiscovery.hadVisibilityFilteredTools
     ) {
-      throw new Error('No prompts, tools, or resources found on the server.');
+      throw new Error(DISCOVERY_EMPTY_SENTINEL);
     }
 
     // If we found anything, the server is connected
@@ -1654,13 +1674,18 @@ export async function connectAndDiscover(
     }
     // `onerror` may already have recorded a stderr-bearing cause for a
     // mid-discovery crash; this catch must not flatten it back to the bare
-    // SDK message.
+    // SDK message, and the empty-discovery summary must not replace it either.
     const message = enrichErrorWithStderr(
       error,
       connectedTransport,
       getErrorMessage(error),
     ).message;
-    recordMCPServerLastError(mcpServerName, message);
+    const keepsOnErrorCause =
+      getErrorMessage(error) === DISCOVERY_EMPTY_SENTINEL &&
+      onErrorRecordedCause;
+    if (!keepsOnErrorCause) {
+      recordMCPServerLastError(mcpServerName, message);
+    }
     debugLogger.error(
       `Error connecting to MCP server '${mcpServerName}': ${message}`,
     );

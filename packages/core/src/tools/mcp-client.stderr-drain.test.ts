@@ -5,6 +5,8 @@
  */
 
 import { spawnSync } from 'node:child_process';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import type { Readable } from 'node:stream';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
@@ -169,6 +171,99 @@ rl.on('line', (line) => {
 });
 `;
 
+/**
+ * Real loopback StreamableHTTP MCP endpoint. A failing POST is what actually
+ * drives `client.onerror`; a malformed stdio frame is silently ignored by the
+ * SDK, so stdio cannot pin the error-callback carrier.
+ */
+async function startHttpProbe(opts: { failAfterInitialize: boolean }): Promise<{
+  url: string;
+  failNow: () => void;
+  close: () => Promise<void>;
+}> {
+  let failing = opts.failAfterInitialize;
+  const server = createServer((req, res) => {
+    if (req.method !== 'POST') {
+      res.writeHead(405).end();
+      return;
+    }
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk;
+    });
+    req.on('end', () => {
+      let msg: {
+        id?: unknown;
+        method?: string;
+        params?: Record<string, unknown>;
+      } = {};
+      try {
+        msg = JSON.parse(body);
+      } catch {
+        // Non-JSON body: fall through to the notification/empty handling.
+      }
+      if (msg.method === 'initialize') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: {
+              protocolVersion: msg.params?.['protocolVersion'] ?? '2025-06-18',
+              capabilities: { tools: {}, prompts: {}, resources: {} },
+              serverInfo: { name: 'http-probe', version: '1.0.0' },
+            },
+          }),
+        );
+        return;
+      }
+      // Notifications must always be accepted, including during connect.
+      if (msg.id === undefined) {
+        res.writeHead(202).end();
+        return;
+      }
+      if (failing) {
+        res.writeHead(500, { 'content-type': 'text/plain' });
+        res.end('probe upstream exploded');
+        return;
+      }
+      const result =
+        msg.method === 'tools/list'
+          ? {
+              tools: [
+                {
+                  name: 'probe_tool',
+                  description: 'probe',
+                  inputSchema: { type: 'object', properties: {} },
+                },
+              ],
+            }
+          : msg.method === 'prompts/list'
+            ? { prompts: [] }
+            : msg.method === 'resources/list'
+              ? { resources: [] }
+              : msg.method === 'resources/templates/list'
+                ? { resourceTemplates: [] }
+                : {};
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${address.port}/mcp`,
+    failNow: () => {
+      failing = true;
+    },
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  };
+}
+
 function createMinimalRegistries() {
   const toolRegistry = {
     registerTool: vi.fn(),
@@ -234,7 +329,7 @@ describe('stdio MCP stderr drain and error propagation (real subprocess)', () =>
       await client.close();
       await transport.close();
     }
-  }, 20_000);
+  });
 
   it('negative control: an undrained StdioClientTransport with stderr="pipe" never completes initialize', async () => {
     // Reproduces the pre-fix behavior when debugMode=false (no stderr listener).
@@ -282,7 +377,7 @@ describe('stdio MCP stderr drain and error propagation (real subprocess)', () =>
       transport.stderr?.on('data', () => {});
       await transport.close().catch(() => {});
     }
-  }, 15_000);
+  });
 
   it('captures sanitized stderr tail in getMCPServerLastError and lastTransportError on startup crash (debugMode=false) without leaking env', async () => {
     // Positive two-arm witness: confirm the raw subprocess actually emits CSI, OSC, and BEL.
@@ -354,7 +449,7 @@ describe('stdio MCP stderr drain and error propagation (real subprocess)', () =>
       removeMCPStatusChangeListener(listener);
       await client.disconnect().catch(() => {});
     }
-  }, 20_000);
+  });
 
   it('bounds the recorded runtime-crash stderr tail to <= 10 lines and <= 1 KiB', async () => {
     const serverName = 'real-runtime-crash-server';
@@ -381,17 +476,17 @@ describe('stdio MCP stderr drain and error propagation (real subprocess)', () =>
       await client.connect();
       expect(client.getStatus()).toBe(MCPServerStatus.CONNECTED);
 
-      // Trigger post-connect traffic so the subprocess emits 25 stderr lines
-      // and a malformed JSON frame to fire client.onerror deterministically.
+      // Post-connect traffic makes the subprocess emit 25 stderr lines and a
+      // malformed JSON frame. The registry entry asserted here is written by
+      // discovery's own catch once the ring holds the burst; this fixture does
+      // not pin `onerror` (see the post-discovery-death case for that carrier).
       const discoverPromise = client.discover(cliConfig).catch(() => {});
 
       await discoverPromise;
 
-      // The registry is the user-visible surface and is written by discovery's
-      // catch once the ring holds the burst. `lastTransportError` is not pinned
-      // here: the child's exit can surface `write EPIPE` before the stderr bytes
-      // land, and discovery's failure path clears it again. The startup-crash
-      // case below pins that field deterministically.
+      // `lastTransportError` is deliberately not pinned here: it is assigned
+      // only inside `connect()`, and the child's exit can surface `write EPIPE`
+      // before the stderr bytes land. The startup-crash case pins that field.
       await vi.waitFor(
         () => {
           expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
@@ -418,9 +513,9 @@ describe('stdio MCP stderr drain and error propagation (real subprocess)', () =>
     } finally {
       await client.disconnect().catch(() => {});
     }
-  }, 20_000);
+  });
 
-  it('keeps the stderr tail when the legacy discovery catch runs after onerror', async () => {
+  it('keeps the stderr tail in the legacy discovery catch when the child dies mid-discovery', async () => {
     const serverName = 'real-legacy-discovery-crash-server';
     serversToClean.push(serverName);
 
@@ -433,8 +528,8 @@ describe('stdio MCP stderr drain and error propagation (real subprocess)', () =>
     } as MCPServerConfig;
 
     // The legacy path swallows the failure, so the registry is the only
-    // witness. onerror records a stderr-bearing cause first; the catch that
-    // follows must not flatten it back to the bare SDK message.
+    // witness. Here the child exits, so the catch is the sole recorder; it must
+    // still attach the ring's tail rather than report the bare SDK message.
     await connectAndDiscover(
       serverName,
       config,
@@ -451,7 +546,7 @@ describe('stdio MCP stderr drain and error propagation (real subprocess)', () =>
     expect(lastError).toContain('\nstderr:\n');
     expect(lastError!.match(/\nstderr:/g)?.length).toBe(1);
     expect(lastError).not.toMatch(DISALLOWED_CONTROL_RE);
-  }, 20_000);
+  });
 
   it('keeps the stderr tail on the legacy path when the connect itself rejects', async () => {
     // Distinct branch: connectToMcpServer throws before a transport is ever
@@ -484,5 +579,161 @@ describe('stdio MCP stderr drain and error propagation (real subprocess)', () =>
     expect(lastError!.match(/\nstderr:/g)?.length).toBe(1);
     expect(lastError).not.toContain('evil-terminal-title');
     expect(lastError).not.toMatch(DISALLOWED_CONTROL_RE);
-  }, 20_000);
+  });
+
+  it('does not let the empty-discovery summary overwrite the cause onerror already recorded', async () => {
+    // The read helpers swallow permanent errors and return [], so a transport
+    // that fails every read ends in the "found nothing" sentinel. That summary
+    // must not replace the specific cause the transport reported.
+    const serverName = 'real-empty-discovery-server';
+    serversToClean.push(serverName);
+
+    const { toolRegistry, promptRegistry, workspaceContext, cliConfig } =
+      createMinimalRegistries();
+    // A real loopback StreamableHTTP server: initialize succeeds, every later
+    // POST 500s. That is what actually drives `client.onerror` (a malformed
+    // stdio frame does not), and the read helpers swallow the failures.
+    const probe = await startHttpProbe({ failAfterInitialize: true });
+    try {
+      const client = new McpClient(
+        serverName,
+        { httpUrl: probe.url, timeout: 10_000 } as MCPServerConfig,
+        toolRegistry,
+        promptRegistry,
+        workspaceContext,
+        false,
+      );
+      try {
+        await client.connect();
+        await client.discover(cliConfig).catch(() => {});
+
+        await vi.waitFor(() => {
+          expect(client.getLastTransportError()).toBeDefined();
+        });
+        const lastError = getMCPServerLastError(serverName)!;
+        expect(lastError).toContain('probe upstream exploded');
+        expect(lastError).not.toContain(
+          'No prompts, tools, or resources found on the server.',
+        );
+      } finally {
+        await client.disconnect().catch(() => {});
+      }
+    } finally {
+      await probe.close();
+    }
+  });
+
+  it('records the cause synchronously on DISCONNECTED when the server dies after discovery completed', async () => {
+    // Only `onerror` covers this state: discovery already succeeded, so no
+    // discovery catch runs to write the registry.
+    const serverName = 'real-post-discovery-death-server';
+    serversToClean.push(serverName);
+
+    const { toolRegistry, promptRegistry, workspaceContext, cliConfig } =
+      createMinimalRegistries();
+    // Discovery succeeds; only the later read fails, so no discovery catch runs.
+    const probe = await startHttpProbe({ failAfterInitialize: false });
+    const seenOnDisconnected: Array<string | undefined> = [];
+    const listener = (name: string, status?: MCPServerStatus) => {
+      if (name === serverName && status === MCPServerStatus.DISCONNECTED) {
+        seenOnDisconnected.push(getMCPServerLastError(name));
+      }
+    };
+    addMCPStatusChangeListener(listener);
+
+    try {
+      const client = new McpClient(
+        serverName,
+        { httpUrl: probe.url, timeout: 10_000 } as MCPServerConfig,
+        toolRegistry,
+        promptRegistry,
+        workspaceContext,
+        false,
+      );
+      try {
+        await client.connect();
+        await client.discover(cliConfig);
+        expect(client.getStatus()).toBe(MCPServerStatus.CONNECTED);
+        removeMCPServerStatus(serverName);
+
+        probe.failNow();
+        await client.readResource('probe://boom').catch(() => {});
+
+        await vi.waitFor(() => {
+          expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
+        });
+
+        expect(
+          seenOnDisconnected.some((cause) =>
+            cause?.includes('probe upstream exploded'),
+          ),
+        ).toBe(true);
+        expect(client.getLastTransportError()?.message).toContain(
+          'probe upstream exploded',
+        );
+      } finally {
+        removeMCPStatusChangeListener(listener);
+        await client.disconnect().catch(() => {});
+      }
+    } finally {
+      await probe.close();
+    }
+  });
+
+  it('does not decorate a fresh config error with the previous incarnation stderr', async () => {
+    // `this.transport` still points at the old transport when the factory
+    // throws, which used to attribute an old crash to a configuration problem.
+    const serverName = 'real-stale-transport-server';
+    serversToClean.push(serverName);
+
+    const { toolRegistry, promptRegistry, workspaceContext } =
+      createMinimalRegistries();
+    const client = new McpClient(
+      serverName,
+      {
+        command: process.execPath,
+        args: ['--input-type=module', '--eval', CRASHING_ANSI_STDIO_SCRIPT],
+        timeout: 10_000,
+      } as MCPServerConfig,
+      toolRegistry,
+      promptRegistry,
+      workspaceContext,
+      false,
+    );
+
+    try {
+      await client.connect().catch(() => {});
+      expect(getMCPServerLastError(serverName)).toContain(
+        'Fatal: missing DATABASE_URL',
+      );
+
+      // Reconnect with a cwd that cannot exist: the factory rejects before any
+      // transport is created.
+      const brokenCwd = new McpClient(
+        serverName,
+        {
+          command: process.execPath,
+          args: ['--input-type=module', '--eval', CRASHING_ANSI_STDIO_SCRIPT],
+          cwd: '/definitely-missing-dir-for-mcp-probe',
+          timeout: 10_000,
+        } as MCPServerConfig,
+        toolRegistry,
+        promptRegistry,
+        workspaceContext,
+        false,
+      );
+      // Reuse the same instance so the stale field is actually present.
+      (client as unknown as { serverConfig: MCPServerConfig }).serverConfig = (
+        brokenCwd as unknown as { serverConfig: MCPServerConfig }
+      ).serverConfig;
+      await client.connect().catch(() => {});
+
+      const second = getMCPServerLastError(serverName)!;
+      expect(second).toContain('cwd');
+      expect(second).not.toContain('Fatal: missing DATABASE_URL');
+      expect(second).not.toContain('\nstderr:');
+    } finally {
+      await client.disconnect().catch(() => {});
+    }
+  });
 });

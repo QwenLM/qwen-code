@@ -22,6 +22,7 @@ import {
   recordMCPServerLastError,
   runWithTimeout,
   sanitizeStderrText,
+  truncateMiddleSafeUtf16,
 } from '@qwen-code/qwen-code-core';
 import { isWorkspaceTrusted } from '../../config/trustedFolders.js';
 import { assembleMcpServers } from '../../config/mcpServers.js';
@@ -39,7 +40,11 @@ const RESET_COLOR = '\u001b[0m';
 const MCP_CONNECT_TIMEOUT_MS = 10_000;
 const MCP_LIST_ERROR_SUMMARY_MAX_CHARS = 300;
 
-function formatListErrorSummary(rawError: string): string {
+/**
+ * Folds a recorded MCP cause into one bounded line. Shared with `mcp reconnect`,
+ * which interpolates the same value into a single-line status sentence.
+ */
+export function formatMcpErrorSummary(rawError: string): string {
   const normalized = sanitizeStderrText(rawError)
     .replace(/\nstderr:\n/g, ' — stderr: ')
     .replace(/\nstderr: /g, ' — stderr: ');
@@ -48,29 +53,7 @@ function formatListErrorSummary(rawError: string): string {
     .map((line) => line.trim())
     .filter((line) => line.length > 0)
     .join(' | ');
-  if (singleLine.length <= MCP_LIST_ERROR_SUMMARY_MAX_CHARS) {
-    return singleLine;
-  }
-  const ellipsis = ' … ';
-  let headEnd = Math.floor(
-    (MCP_LIST_ERROR_SUMMARY_MAX_CHARS - ellipsis.length) / 2,
-  );
-  if (
-    singleLine.charCodeAt(headEnd - 1) >= 0xd800 &&
-    singleLine.charCodeAt(headEnd - 1) <= 0xdbff
-  ) {
-    headEnd--;
-  }
-  const tailBudget =
-    MCP_LIST_ERROR_SUMMARY_MAX_CHARS - headEnd - ellipsis.length;
-  let tailStart = singleLine.length - tailBudget;
-  if (
-    singleLine.charCodeAt(tailStart) >= 0xdc00 &&
-    singleLine.charCodeAt(tailStart) <= 0xdfff
-  ) {
-    tailStart++;
-  }
-  return `${singleLine.slice(0, headEnd)}${ellipsis}${singleLine.slice(tailStart)}`;
+  return truncateMiddleSafeUtf16(singleLine, MCP_LIST_ERROR_SUMMARY_MAX_CHARS);
 }
 
 interface McpConnectionResult {
@@ -271,7 +254,7 @@ export async function listMcpServers(): Promise<void> {
     if (status === MCPServerStatus.DISCONNECTED) {
       const lastError = getMCPServerLastError(serverName);
       if (lastError) {
-        const summary = formatListErrorSummary(lastError);
+        const summary = formatMcpErrorSummary(lastError);
         const redundantTimeout =
           timedOut &&
           !lastError.includes('\nstderr:') &&

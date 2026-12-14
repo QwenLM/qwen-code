@@ -12,16 +12,20 @@ export const DEFAULT_MAX_STDERR_BYTES = 8 * 1024;
 export const DEFAULT_STDERR_TAIL_MAX_LINES = 10;
 export const DEFAULT_STDERR_TAIL_MAX_CHARS = 1024;
 
-const MAX_CHUNK_FRAGMENTS = 64;
+export const MAX_CHUNK_FRAGMENTS = 64;
 const STDERR_MARKER = '\nstderr:';
+const MIDDLE_ELLIPSIS = ' … ';
 
 // Strip string-terminated escape sequences (OSC/DCS/SOS/PM/APC, 7-bit & 8-bit)
 // before stripVTControlCharacters, because stripVTControlCharacters leaves DCS
 // payloads and unterminated sequences (e.g. from ring truncation) behind.
+// Both introducer widths accept either terminator: a 7-bit introducer closed by
+// the 8-bit ST (U+009C) is valid, and stopping only at BEL / ESC \ would swallow
+// the rest of the tail — including the cause this module exists to surface.
 /* eslint-disable no-control-regex */
-const OSC_RE = /\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?/g;
+const OSC_RE = /\u001b\][^\u0007\u001b\u009c]*(?:\u0007|\u001b\\|\u009c)?/g;
 const OSC_8BIT_RE = /\u009d[^\u0007\u001b\u009c]*(?:\u0007|\u001b\\|\u009c)?/g;
-const STRING_SEQ_RE = /\u001b[PX^_][^\u001b]*(?:\u001b\\)?/g;
+const STRING_SEQ_RE = /\u001b[PX^_][^\u001b\u009c]*(?:\u001b\\|\u009c)?/g;
 const STRING_SEQ_8BIT_RE =
   /[\u0090\u0098\u009e\u009f][^\u001b\u009c]*(?:\u001b\\|\u009c)?/g;
 // Residual C0/C1 control chars (including DEL), preserving only LF (\n = 0x0a).
@@ -50,10 +54,26 @@ export function sanitizeStderrText(raw: string): string {
     .replace(STRING_SEQ_RE, '')
     .replace(STRING_SEQ_8BIT_RE, '');
 
-  return stripVTControlCharacters(withoutStrings)
+  const normalized = stripVTControlCharacters(withoutStrings)
     .replace(/\r\n/g, '\n')
-    .replace(/\r/g, '\n')
-    .replace(/\t/g, ' ')
+    .replace(/\t/g, ' ');
+
+  // A bare CR overwrites the current terminal line instead of starting a new
+  // one. Mapping each CR to a newline would let a progress animation (curl,
+  // pip, spinners) spend the whole line budget on frames and evict the cause
+  // printed before them, so keep only the final segment of each line.
+  const collapsed = normalized
+    .split('\n')
+    .map((line) => {
+      if (!line.includes('\r')) {
+        return line;
+      }
+      const segments = line.split('\r').filter((segment) => segment.length > 0);
+      return segments.length > 0 ? segments[segments.length - 1]! : '';
+    })
+    .join('\n');
+
+  return collapsed
     .replace(RESIDUAL_CONTROL_RE, '')
     .replace(BIDI_OVERRIDE_RE, '');
 }
@@ -65,16 +85,55 @@ function utf8ExpectedLength(leadByte: number): number {
   return 1;
 }
 
-function sliceTailSafeUtf16(text: string, maxChars: number): string {
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+/**
+ * Keeps the last `maxChars` UTF-16 units without starting on an unpaired low
+ * surrogate. Callers guarantee `maxChars >= 1`, so advancing past a low half at
+ * the final index yields an empty string rather than a lone surrogate.
+ */
+export function sliceTailSafeUtf16(text: string, maxChars: number): string {
   if (text.length <= maxChars) {
     return text;
   }
   let start = text.length - maxChars;
-  const code = text.charCodeAt(start);
-  if (code >= 0xdc00 && code <= 0xdfff && start + 1 < text.length) {
+  if (isLowSurrogate(text.charCodeAt(start))) {
     start++;
   }
   return text.slice(start);
+}
+
+/**
+ * Bounds an over-long single value by keeping its head and tail around an
+ * explicit elision marker, so a leading error message and a trailing root-cause
+ * line both survive. Never splits a surrogate pair at either cut.
+ */
+export function truncateMiddleSafeUtf16(
+  text: string,
+  maxChars: number,
+): string {
+  if (text.length <= maxChars) {
+    return text;
+  }
+  const budget = maxChars - MIDDLE_ELLIPSIS.length;
+  if (budget <= 0) {
+    return sliceTailSafeUtf16(text, maxChars);
+  }
+  let headEnd = Math.floor(budget / 2);
+  if (headEnd > 0 && isHighSurrogate(text.charCodeAt(headEnd - 1))) {
+    headEnd--;
+  }
+  const tailStart = text.length - (budget - headEnd);
+  const safeTailStart = isLowSurrogate(text.charCodeAt(tailStart))
+    ? tailStart + 1
+    : tailStart;
+  return `${text.slice(0, headEnd)}${MIDDLE_ELLIPSIS}${text.slice(safeTailStart)}`;
 }
 
 /**
@@ -84,6 +143,8 @@ function sliceTailSafeUtf16(text: string, maxChars: number): string {
 export class BoundedStderrBuffer {
   private readonly maxBytes: number;
   private chunks: Buffer[] = [];
+  /** Consumed prefix of `chunks[0]`; advancing it avoids recopying the head. */
+  private headOffset = 0;
   private totalBytes = 0;
   private truncated = false;
 
@@ -97,6 +158,23 @@ export class BoundedStderrBuffer {
 
   get wasTruncated(): boolean {
     return this.truncated;
+  }
+
+  /** Retained fragment count, so compaction is observable to tests. */
+  get chunkCount(): number {
+    return this.chunks.length;
+  }
+
+  /** Retained views without copying; the head is sliced past its consumed prefix. */
+  private retained(): Buffer[] {
+    if (this.chunks.length === 0) {
+      return [];
+    }
+    const head = this.chunks[0]!.subarray(this.headOffset);
+    if (this.chunks.length === 1) {
+      return [head];
+    }
+    return [head, ...this.chunks.slice(1)];
   }
 
   append(chunk: Buffer | Uint8Array | string): void {
@@ -121,6 +199,7 @@ export class BoundedStderrBuffer {
         this.truncated = true;
       }
       this.chunks = [Buffer.from(buf.subarray(sliceStart))];
+      this.headOffset = 0;
       this.totalBytes = this.maxBytes;
       return;
     }
@@ -133,12 +212,16 @@ export class BoundedStderrBuffer {
       this.truncated = true;
       while (excess > 0 && this.chunks.length > 0) {
         const head = this.chunks[0]!;
-        if (excess >= head.length) {
+        const available = head.length - this.headOffset;
+        if (excess >= available) {
           this.chunks.shift();
-          this.totalBytes -= head.length;
-          excess -= head.length;
+          this.headOffset = 0;
+          this.totalBytes -= available;
+          excess -= available;
         } else {
-          this.chunks[0] = Buffer.from(head.subarray(excess));
+          // Consume by offset: a dribbling writer must not recopy the whole
+          // retained head on every byte (O(bytes x maxBytes) of memcpy).
+          this.headOffset += excess;
           this.totalBytes -= excess;
           excess = 0;
         }
@@ -146,7 +229,8 @@ export class BoundedStderrBuffer {
     }
 
     if (this.chunks.length > MAX_CHUNK_FRAGMENTS) {
-      this.chunks = [Buffer.concat(this.chunks, this.totalBytes)];
+      this.chunks = [Buffer.concat(this.retained(), this.totalBytes)];
+      this.headOffset = 0;
     }
   }
 
@@ -154,10 +238,9 @@ export class BoundedStderrBuffer {
     if (this.totalBytes === 0) {
       return '';
     }
+    const parts = this.retained();
     const raw =
-      this.chunks.length === 1
-        ? this.chunks[0]!
-        : Buffer.concat(this.chunks, this.totalBytes);
+      parts.length === 1 ? parts[0]! : Buffer.concat(parts, this.totalBytes);
 
     let start = 0;
     // Skip any leading UTF-8 continuation bytes left over after ring eviction.
@@ -307,15 +390,16 @@ export function appendStderrContext(
   if (!tail) {
     return baseMessage;
   }
-  // Every append below stamps STDERR_MARKER, so the marker alone identifies an
-  // already-enriched message. Matching the raw tail too would silently drop a
-  // short tail that coincidentally occurs in the base message.
-  if (baseMessage.includes(STDERR_MARKER)) {
+  const block = tail.includes('\n')
+    ? `${STDERR_MARKER}\n${tail}`
+    : `${STDERR_MARKER} ${tail}`;
+  // Collapse only a block this module actually appended. Testing for the marker
+  // anywhere in the message would let a server-controlled JSON-RPC error that
+  // merely mentions "stderr:" suppress the genuine captured tail.
+  if (baseMessage.endsWith(block)) {
     return baseMessage;
   }
-  return tail.includes('\n')
-    ? `${baseMessage}${STDERR_MARKER}\n${tail}`
-    : `${baseMessage}${STDERR_MARKER} ${tail}`;
+  return `${baseMessage}${block}`;
 }
 
 /**

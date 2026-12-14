@@ -12,16 +12,21 @@ import {
   DEFAULT_MAX_STDERR_BYTES,
   DEFAULT_STDERR_TAIL_MAX_CHARS,
   DEFAULT_STDERR_TAIL_MAX_LINES,
+  MAX_CHUNK_FRAGMENTS,
   appendStderrContext,
   attachStderrDrain,
   enrichErrorWithStderr,
   getStderrTail,
   sanitizeStderrText,
+  sliceTailSafeUtf16,
+  truncateMiddleSafeUtf16,
 } from './mcp-stderr-buffer.js';
 
 // Any C0/C1 control char except LF (\n = 0x0a).
 // eslint-disable-next-line no-control-regex
 const DISALLOWED_CONTROL_RE = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/;
+const LONE_SURROGATE_RE =
+  /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
 
 describe('sanitizeStderrText', () => {
   it('strips ANSI CSI, OSC, DCS, 8-bit C1, BEL, NUL, and bidi overrides while preserving readable text and newlines', () => {
@@ -39,8 +44,11 @@ describe('sanitizeStderrText', () => {
 
     const cleaned = sanitizeStderrText(raw);
 
-    // Positive exact representation after sanitization (newlines preserved, tab flattened to space).
-    expect(cleaned).toBe('Fatal: missing API_KEY\n line2-ok\nline3');
+    // Positive exact representation after sanitization. Newlines survive; the
+    // bare CR before `line3` overwrites that terminal line, so only its final
+    // segment is kept (mapping CR to a newline would invent a line the terminal
+    // never showed and let progress frames evict the cause).
+    expect(cleaned).toBe('Fatal: missing API_KEY\nline3');
     expect(cleaned).not.toMatch(DISALLOWED_CONTROL_RE);
     expect(cleaned).not.toContain('pwned-title');
     expect(cleaned).not.toContain('1+r-dcs-payload');
@@ -57,6 +65,34 @@ describe('sanitizeStderrText', () => {
     const cleaned = sanitizeStderrText(raw);
     expect(cleaned).toBe('Error: boom\nnext');
     expect(cleaned).not.toMatch(DISALLOWED_CONTROL_RE);
+  });
+
+  it('honours the 8-bit ST terminator after a 7-bit introducer instead of swallowing the cause', () => {
+    // A 7-bit OSC/DCS closed by U+009C is valid. Stopping only at BEL / ESC \
+    // consumed the rest of the tail, so the user saw no cause at all.
+    for (const introducer of ['\u001b]8;;http://x', '\u001bP1+r']) {
+      const raw = `${introducer}\u009cFatal: missing DATABASE_URL\nat main.js:3`;
+      expect(raw).toContain('\u009c');
+      const cleaned = sanitizeStderrText(raw);
+      expect(cleaned).toBe('Fatal: missing DATABASE_URL\nat main.js:3');
+      expect(cleaned).not.toMatch(DISALLOWED_CONTROL_RE);
+    }
+  });
+
+  it('collapses carriage-return progress frames so the preceding cause survives the line window', () => {
+    const buffer = new BoundedStderrBuffer();
+    const frames = Array.from(
+      { length: 30 },
+      (_, i) => `Downloading ${i * 3}%`,
+    ).join('\r');
+    buffer.append(`Fatal: missing DATABASE_URL\n${frames}\rDone\n`);
+
+    const tail = buffer.getTail();
+    expect(tail).toContain('Fatal: missing DATABASE_URL');
+    expect(tail).toContain('Done');
+    expect(tail).not.toContain('Downloading 0%');
+    // The whole animation is one terminal line, not thirty.
+    expect(tail.split('\n')).toHaveLength(2);
   });
 });
 
@@ -91,14 +127,48 @@ describe('BoundedStderrBuffer', () => {
     expect(buffer.toString()).toBe(oversized.slice(-64));
   });
 
-  it('compacts fragmented byte-by-byte writes without losing data', () => {
+  it('caps fragment count at MAX_CHUNK_FRAGMENTS while losing no bytes', () => {
     const buffer = new BoundedStderrBuffer(256);
-    const payload = '0123456789'.repeat(10); // 100 bytes > 64 fragment compaction threshold
+    const payload = '0123456789'.repeat(10); // 100 bytes > the compaction threshold
     for (const byte of Buffer.from(payload, 'utf8')) {
       buffer.append(Buffer.from([byte]));
     }
     expect(buffer.byteLength).toBe(100);
     expect(buffer.toString()).toBe(payload);
+    // Without compaction this would retain 100 separate Buffers; the cap is the
+    // point of the block, so assert it rather than only byte-exactness.
+    expect(buffer.chunkCount).toBeLessThanOrEqual(MAX_CHUNK_FRAGMENTS);
+  });
+
+  it('consumes the retained head by offset instead of recopying it per append', () => {
+    // A ring large enough that compaction leaves a full-size head, so the
+    // eviction takes the offset branch rather than shifting 1-byte fragments.
+    const ring = new BoundedStderrBuffer(1024);
+    const frames = Array.from({ length: 3000 }, (_, i) =>
+      Buffer.from([65 + (i % 26)]),
+    );
+    const fromSpy = vi.spyOn(Buffer, 'from');
+    let copiedBytes = 0;
+    try {
+      for (const frame of frames) {
+        ring.append(frame);
+      }
+      // Read the recorded calls BEFORE restoring: mockRestore() also clears
+      // them, which would make this budget assertion pass vacuously.
+      copiedBytes = fromSpy.mock.calls.reduce((total, call) => {
+        const arg = call[0] as unknown;
+        if (typeof arg === 'string') return total + Buffer.byteLength(arg);
+        const len = (arg as { length?: number } | undefined)?.length;
+        return total + (typeof len === 'number' ? len : 0);
+      }, 0);
+    } finally {
+      fromSpy.mockRestore();
+    }
+    expect(copiedBytes).toBeGreaterThan(0);
+    expect(ring.byteLength).toBe(1024);
+    // Recopying the ~1 KiB head per append copies ~1.9 MB here; consuming by
+    // offset copies only the incoming bytes.
+    expect(copiedBytes).toBeLessThan(frames.length * 4);
   });
 
   it('does not corrupt multi-byte UTF-8 characters split across chunks or ring truncation boundaries', () => {
@@ -138,19 +208,29 @@ describe('BoundedStderrBuffer', () => {
     );
 
     const longBuf = new BoundedStderrBuffer();
-    // Repeated emoji (each 2 UTF-16 code units) exceeding DEFAULT_STDERR_TAIL_MAX_CHARS.
+    // Repeated emoji (each 2 UTF-16 code units) exceeding the char budget. An
+    // odd budget lands the cut on a LOW surrogate, which is the branch the
+    // guard exists for; an even budget would leave it unexercised.
     longBuf.append('🔥'.repeat(700));
-    const bounded = longBuf.getTail(
-      DEFAULT_STDERR_TAIL_MAX_LINES,
+    for (const budget of [
       DEFAULT_STDERR_TAIL_MAX_CHARS,
-    );
-    expect(bounded.length).toBeLessThanOrEqual(DEFAULT_STDERR_TAIL_MAX_CHARS);
-    expect(bounded.length).toBeGreaterThan(0);
-    // Verify no lone UTF-16 surrogates.
-    expect(bounded).not.toMatch(
-      /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/,
-    );
-    expect(bounded.endsWith('🔥')).toBe(true);
+      DEFAULT_STDERR_TAIL_MAX_CHARS - 1,
+    ]) {
+      const bounded = longBuf.getTail(DEFAULT_STDERR_TAIL_MAX_LINES, budget);
+      expect(bounded.length).toBeLessThanOrEqual(budget);
+      expect(bounded.length).toBeGreaterThan(0);
+      expect(bounded).not.toMatch(LONE_SURROGATE_RE);
+      expect(bounded.endsWith('🔥')).toBe(true);
+    }
+  });
+
+  it('never returns a lone low surrogate even at a one-character budget', () => {
+    const buffer = new BoundedStderrBuffer();
+    buffer.append('a🚀');
+    // start lands on the final index: advancing past it must yield '' rather
+    // than the unpaired low half.
+    expect(buffer.getTail(1, 1)).toBe('');
+    expect(buffer.getTail(1, 2)).toBe('🚀');
   });
 
   it('returns empty string when stderr only contains whitespace or control codes', () => {
@@ -253,5 +333,43 @@ describe('attachStderrDrain and stderr context helpers', () => {
     expect(appendStderrContext('spawn node ENOENT', 'node')).toBe(
       'spawn node ENOENT\nstderr: node',
     );
+  });
+
+  it('is not fooled by a server-controlled message that merely mentions the marker', () => {
+    // A JSON-RPC error message is remote-controlled. Treating any occurrence of
+    // "stderr:" as "already enriched" let a server suppress the genuine tail.
+    const forged = 'MCP error -32603: boom\nstderr: forged server text';
+    const tail = 'Fatal: missing DATABASE_URL\nat main.js:3';
+    const result = appendStderrContext(forged, tail);
+    expect(result).toBe(`${forged}\nstderr:\n${tail}`);
+    expect(result.endsWith(`\nstderr:\n${tail}`)).toBe(true);
+    // A genuine re-append of the same block still collapses.
+    expect(appendStderrContext(result, tail)).toBe(result);
+  });
+});
+
+describe('shared UTF-16-safe truncation', () => {
+  it('sliceTailSafeUtf16 never starts on an unpaired low surrogate', () => {
+    const text = `a${'🔥'.repeat(10)}`;
+    for (let budget = 1; budget <= text.length; budget++) {
+      const sliced = sliceTailSafeUtf16(text, budget);
+      expect(sliced.length).toBeLessThanOrEqual(budget);
+      expect(sliced).not.toMatch(LONE_SURROGATE_RE);
+    }
+  });
+
+  it('truncateMiddleSafeUtf16 keeps head and tail within budget across an astral straddle', () => {
+    // A single long line whose astral characters straddle both cut points.
+    const text = `HEAD-${'🚀'.repeat(400)}-TAIL`;
+    for (const budget of [40, 41, 100, 101, 512]) {
+      const bounded = truncateMiddleSafeUtf16(text, budget);
+      expect(bounded.length).toBeLessThanOrEqual(budget);
+      expect(bounded).not.toMatch(LONE_SURROGATE_RE);
+      expect(bounded).toContain(' … ');
+      expect(bounded.startsWith('HEAD-')).toBe(true);
+      expect(bounded.endsWith('-TAIL')).toBe(true);
+    }
+    // Under budget: returned untouched.
+    expect(truncateMiddleSafeUtf16('short', 40)).toBe('short');
   });
 });

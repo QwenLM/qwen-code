@@ -11,6 +11,7 @@ import {
   recordMCPServerLastError,
   removeMCPServerStatus,
 } from '@qwen-code/qwen-code-core/tools/mcp-status.js';
+import { mcpServerRequiresOAuth } from '@qwen-code/qwen-code-core/tools/mcp-client.js';
 import { setLanguageAsync } from '../../../../i18n/index.js';
 import { useKeypress } from '../../../hooks/useKeypress.js';
 import { ServerDetailStep } from './ServerDetailStep.js';
@@ -166,14 +167,6 @@ describe('ServerDetailStep — last error diagnostics', () => {
           errorMessage: 'rejected error',
         },
       ],
-      [
-        'requires auth',
-        {
-          status: MCPServerStatus.DISCONNECTED,
-          requiresAuth: true,
-          errorMessage: '401 unauthorized',
-        },
-      ],
     ];
 
     for (const [_label, overrides] of cases) {
@@ -190,6 +183,51 @@ describe('ServerDetailStep — last error diagnostics', () => {
         expect(frame).not.toContain(overrides.errorMessage);
       }
     }
+  });
+
+  it('hides the cause for an OBSERVED 401 but not for merely-configured OAuth', () => {
+    const name = 'auth-gated-server';
+    registeredServers.push(name);
+    // Observed 401: the marker is the authoritative signal, and the status line
+    // already says "needs authentication".
+    mcpServerRequiresOAuth.set(name, true);
+    try {
+      const { lastFrame } = render(
+        <ServerDetailStep
+          server={server({
+            name,
+            status: MCPServerStatus.DISCONNECTED,
+            requiresAuth: true,
+            errorMessage: '401 unauthorized',
+          })}
+          onViewTools={vi.fn()}
+          onBack={vi.fn()}
+        />,
+      );
+      const frame = lastFrame() ?? '';
+      expect(frame).not.toContain('Error:');
+      expect(frame).not.toContain('401 unauthorized');
+    } finally {
+      mcpServerRequiresOAuth.delete(name);
+    }
+
+    // OAuth configured without a token also sets requiresAuth, but a server
+    // that never spawned must still show its real cause.
+    const { lastFrame } = render(
+      <ServerDetailStep
+        server={server({
+          name,
+          status: MCPServerStatus.DISCONNECTED,
+          requiresAuth: true,
+          errorMessage: 'spawn ENOENT',
+        })}
+        onViewTools={vi.fn()}
+        onBack={vi.fn()}
+      />,
+    );
+    const frame = lastFrame() ?? '';
+    expect(frame).toContain('Error:');
+    expect(frame).toContain('spawn ENOENT');
   });
 
   it('renders the localized Error label in zh locale', async () => {
@@ -210,6 +248,31 @@ describe('ServerDetailStep — last error diagnostics', () => {
     const frame = lastFrame() ?? '';
     expect(frame).toContain('错误：');
     expect(frame).toContain('spawn ENOENT');
+
+    // The elision marker is composed text this component newly emits, so pin it
+    // in a non-English locale too (the key is translated in every catalog).
+    const { lastFrame: lastFrameOversized } = render(
+      <ServerDetailStep
+        server={server({
+          name: 'zh-oversized',
+          status: MCPServerStatus.DISCONNECTED,
+          errorMessage: [
+            'Connection closed',
+            'stderr:',
+            'Fatal: cause',
+            'at a:1',
+            'at b:2',
+            'at c:3',
+            'at d:4',
+          ].join('\n'),
+        })}
+        onViewTools={vi.fn()}
+        onBack={vi.fn()}
+      />,
+    );
+    const oversizedFrame = lastFrameOversized() ?? '';
+    expect(oversizedFrame).toContain('以及其他 2 个');
+    expect(oversizedFrame).not.toContain('and 2 more');
   });
 
   it('bounds oversized multiline errors while preserving leading error and final stderr line', () => {
@@ -240,5 +303,67 @@ describe('ServerDetailStep — last error diagnostics', () => {
     expect(frame).toContain('MCP error -32000: Connection closed');
     expect(frame).toContain('ImportError: missing native binding');
     expect(frame).not.toContain('frame-1:');
+    // Dropping internal lines must be disclosed, not silent: the label and the
+    // head of the tail are exactly what an unmarked splice would lose.
+    expect(frame).toMatch(/and \d+ more/);
+  });
+
+  it('marks the elision when only the line cap applies', () => {
+    const sevenLines = [
+      'MCP error -32000: Connection closed',
+      'stderr:',
+      'Fatal: the line naming the cause',
+      'at a.js:1',
+      'at b.js:2',
+      'at c.js:3',
+      'at d.js:4',
+    ].join('\n');
+
+    const { lastFrame } = render(
+      <ServerDetailStep
+        server={server({
+          name: 'seven-line-err',
+          status: MCPServerStatus.DISCONNECTED,
+          errorMessage: sevenLines,
+        })}
+        onViewTools={vi.fn()}
+        onBack={vi.fn()}
+      />,
+    );
+
+    const frame = lastFrame() ?? '';
+    expect(frame).toContain('MCP error -32000: Connection closed');
+    expect(frame).toContain('at d.js:4');
+    expect(frame).toMatch(/and 2 more/);
+  });
+
+  it('bounds a single long line with an astral character straddling both cuts', () => {
+    // The six-line window leaves this single line intact, so the CHARACTER
+    // branch (and both surrogate guards) is the one under test here.
+    const longLine = `HEAD-${'🚀'.repeat(300)}-TAIL-ImportError`;
+    expect(longLine.length).toBeGreaterThan(512);
+
+    const { lastFrame } = render(
+      <ServerDetailStep
+        server={server({
+          name: 'astral-err',
+          status: MCPServerStatus.DISCONNECTED,
+          errorMessage: longLine,
+        })}
+        onViewTools={vi.fn()}
+        onBack={vi.fn()}
+      />,
+    );
+
+    const frame = lastFrame() ?? '';
+    expect(frame).toContain('Error:');
+    expect(frame).toContain('…');
+    expect(frame).not.toMatch(
+      /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/,
+    );
+    // Ink hard-wraps the long line, so compare against whitespace-stripped text.
+    const flattened = frame.replace(/\s+/g, '');
+    expect(flattened).toContain('HEAD-');
+    expect(flattened).toContain('-TAIL-ImportError');
   });
 });
