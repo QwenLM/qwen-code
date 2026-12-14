@@ -434,3 +434,15 @@ describe('reconcile-failure title matching', () => {
     },
   );
 });
+
+describe('release-vscode-companion credential scoping (Batch 0)', () => {
+  it('does not inject model credentials into the prepare unit-test job', () => {
+    const yml = parse(
+      readFileSync('.github/workflows/release-vscode-companion.yml', 'utf8'),
+    );
+    const prepareText = JSON.stringify(yml.jobs.prepare);
+    expect(prepareText).not.toContain('OPENAI_API_KEY');
+    expect(prepareText).not.toContain('OPENAI_BASE_URL');
+    expect(prepareText).not.toContain('OPENAI_MODEL');
+  });
+});
