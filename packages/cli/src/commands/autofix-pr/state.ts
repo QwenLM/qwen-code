@@ -1598,8 +1598,9 @@ export function readHistory(path: string): AutofixPrHistory | null {
   // A field that is not what it should be is dropped, not the history: the
   // rest still keeps a later watch from answering or re-running twice.
   const revisions = revisionRecord(parsed.commentRevisions);
+  const { commentRevisions: _rawRevisions, ...rest } = parsed;
   return {
-    ...parsed,
+    ...rest,
     handledCommentIds: stringList(parsed.handledCommentIds),
     postedCommentIds: stringList(parsed.postedCommentIds),
     handledChecks: stringList(parsed.handledChecks),
