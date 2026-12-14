@@ -10,9 +10,11 @@ import type { MockInstance } from 'vitest';
 // Mock execFileSync before gh.ts is loaded. vi.mock is hoisted by vitest
 // above all imports, so gh.ts sees the mock when it imports node:child_process.
 const mockExecFileSync = vi.hoisted(() => vi.fn());
+const mockExecFile = vi.hoisted(() => vi.fn());
 vi.mock('node:child_process', () => ({
-  default: { execFileSync: mockExecFileSync },
+  default: { execFileSync: mockExecFileSync, execFile: mockExecFile },
   execFileSync: mockExecFileSync,
+  execFile: mockExecFile,
 }));
 
 import {
@@ -21,6 +23,7 @@ import {
   setGhHost,
   parseNdjson,
   gh,
+  ghAsync,
   ghRaw,
   ghWithInput,
   ghWithInputRetried,
@@ -764,5 +767,103 @@ describe('ensureLocalAuth() & isGhAuthError()', () => {
       ),
     ).toBe(false);
     expect(isGhAuthError(new Error('gh: HTTP 502: Bad Gateway'))).toBe(false);
+  });
+});
+
+describe('ghAsync()', () => {
+  beforeEach(() => {
+    mockExecFile.mockReset();
+  });
+
+  it('normalizes CRLF, trims output, and forwards ghEnv + timeout', async () => {
+    setGhHost('ghe.example.com');
+    try {
+      mockExecFile.mockImplementationOnce(
+        (
+          _bin: string,
+          _args: string[],
+          opts: { env?: Record<string, string>; timeout?: number },
+          cb: (err: Error | null, stdout: string, stderr: string) => void,
+        ) => {
+          expect(opts.env?.['GH_HOST']).toBe('ghe.example.com');
+          expect(opts.timeout).toBeGreaterThan(0);
+          cb(null, 'line1\r\nline2\r\n', '');
+        },
+      );
+      await expect(
+        ghAsync(['api', 'repos/o/r/actions/jobs/1/logs'], { timeoutMs: 5000 }),
+      ).resolves.toBe('line1\nline2');
+    } finally {
+      setGhHost(undefined);
+    }
+  });
+
+  it('does not retry non-transient 404 errors and attaches stderr', async () => {
+    mockExecFile.mockImplementationOnce(
+      (
+        _bin: string,
+        _args: string[],
+        _opts: unknown,
+        cb: (err: Error | null, stdout: string, stderr: string) => void,
+      ) => {
+        cb(new Error('Command failed'), '', 'gh: Not Found (HTTP 404)\n');
+      },
+    );
+    await expect(
+      ghAsync(['api', 'repos/o/r/actions/jobs/99/logs']),
+    ).rejects.toMatchObject({ stderr: 'gh: Not Found (HTTP 404)\n' });
+    expect(mockExecFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts retry when remaining timeoutMs cannot fit the backoff delay', async () => {
+    mockExecFile.mockImplementationOnce(
+      (
+        _bin: string,
+        _args: string[],
+        _opts: unknown,
+        cb: (err: Error | null, stdout: string, stderr: string) => void,
+      ) => {
+        cb(new Error('Command failed'), '', 'Bad Gateway (HTTP 502)');
+      },
+    );
+    await expect(
+      ghAsync(['api', 'repos/o/r/actions/jobs/1/logs'], { timeoutMs: 1000 }),
+    ).rejects.toMatchObject({ stderr: 'Bad Gateway (HTTP 502)' });
+    expect(mockExecFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a transient 502 when timeoutMs allows and succeeds on retry', async () => {
+    vi.useFakeTimers();
+    try {
+      mockExecFile
+        .mockImplementationOnce(
+          (
+            _bin: string,
+            _args: string[],
+            _opts: unknown,
+            cb: (err: Error | null, stdout: string, stderr: string) => void,
+          ) => {
+            cb(new Error('Command failed'), '', 'Bad Gateway (HTTP 502)');
+          },
+        )
+        .mockImplementationOnce(
+          (
+            _bin: string,
+            _args: string[],
+            _opts: unknown,
+            cb: (err: Error | null, stdout: string, stderr: string) => void,
+          ) => {
+            cb(null, 'ok\n', '');
+          },
+        );
+      const pending = ghAsync(['api', 'repos/o/r/actions/jobs/1/logs'], {
+        timeoutMs: 30_000,
+      });
+      await vi.advanceTimersByTimeAsync(3000);
+      await expect(pending).resolves.toBe('ok');
+      expect(mockExecFile).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
