@@ -365,11 +365,12 @@ jobs:
       - name: 'Install dependencies'
         run: 'corepack pnpm install --frozen-lockfile --ignore-scripts --prefer-offline --reporter=append-only'
 
-      - name: 'Build dependency chain (browser-use → core → acp-bridge → sdk → qwen-live)'
+      - name: 'Build dependency chain (browser-use → core → acp-bridge → sdk-protocol → sdk → qwen-live)'
         run: |-
           npm run build --workspace @qwen-code/browser-use
           npm run build --workspace @qwen-code/qwen-code-core
           npm run build --workspace @qwen-code/acp-bridge
+          npm run build --workspace @qwen-code/sdk-protocol
           npm run build --workspace @qwen-code/sdk
           npm run build --workspace @qwen-code/qwen-live
 

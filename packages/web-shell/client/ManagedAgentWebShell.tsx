@@ -90,6 +90,7 @@ export interface ManagedAgentWebShellProps
   extends Omit<JavaManagedAgentProviderOptions, 'baseUrl'>,
     ManagedSessionsNavigationProps {
   managedAgentProvider?: ManagedAgentProvider;
+  enableDeploymentUpgrade?: boolean;
   /**
    * Backend base URL for the built-in Java provider. Required unless
    * `managedAgentProvider` is supplied; a missing value fails loudly instead
@@ -455,6 +456,9 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
                           onSelectSession={selectSession}
                           hostSessionOnly={hostSessionOnly}
                           managedAgentProvider={provider}
+                          enableDeploymentUpgrade={
+                            props.enableDeploymentUpgrade
+                          }
                           navigationTarget={navigationTarget}
                           archivedNavigationTarget={archivedNavigationTarget}
                           onArchivedSessionsStatusChange={
