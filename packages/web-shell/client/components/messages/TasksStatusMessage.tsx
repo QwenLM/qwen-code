@@ -376,6 +376,28 @@ function workflowRefusalMessage(error: unknown): string | undefined {
   return sanitizeControlChars(message.trim());
 }
 
+export function TasksStatusSnapshot({
+  message,
+}: {
+  message: SerializedTasksMessage;
+}) {
+  const { t } = useI18n();
+  const tasks = tasksForView(message.snapshot.tasks, 'all');
+  if (!tasks.length) return <div>{t('tasks.empty')}</div>;
+  return (
+    <div>
+      <strong>{t('tasks.title')}</strong>
+      <ul>
+        {tasks.map((task) => (
+          <li key={task.id}>
+            {rowLabel(task, false)} — {statusLabel(task.status, t)}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export function TasksStatusMessage({
   message,
   embedded = false,

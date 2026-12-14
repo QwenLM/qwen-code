@@ -575,6 +575,59 @@ describe('session-scan split audit CLI', () => {
     }
   });
 
+  it('indexes import tails from the real directory CLI', () => {
+    const root = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'split-audit-use-tail-'),
+    );
+    const baseline = path.join(root, 'baseline');
+    const crate = path.join(root, 'crate');
+    fs.mkdirSync(baseline, { recursive: true });
+    fs.mkdirSync(path.join(crate, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(baseline, 'lib.rs'),
+      'pub use std::{\nfs,\n}; pub use std::io; pub fn helper() -> u32 { 7 }\n',
+    );
+    fs.writeFileSync(
+      path.join(crate, 'src', 'lib.rs'),
+      'pub use std::{\nfs,\n};\n',
+    );
+    const output = [];
+    const errors = [];
+    try {
+      expect(
+        runCli(['--monolith-dir', baseline, '--crate-dir', crate, '--json'], {
+          root,
+          stdout: (line) => output.push(line),
+          stderr: () => {},
+        }),
+      ).toBe(1);
+      const report = JSON.parse(output.join('\n'));
+      expect(report.findings).toContainEqual({
+        kind: 'attribute-stack',
+        key: 'use pub std::io',
+        file: null,
+        stack: null,
+      });
+      expect(report.findings).toContainEqual({
+        kind: 'fn-body',
+        key: 'helper',
+        file: null,
+        body: null,
+      });
+      fs.copyFileSync(
+        path.join(baseline, 'lib.rs'),
+        path.join(crate, 'src', 'lib.rs'),
+      );
+      const cleanCode = runCli(
+        ['--monolith-dir', baseline, '--crate-dir', crate],
+        { root: crate, stdout: () => {}, stderr: (line) => errors.push(line) },
+      );
+      expect({ cleanCode, errors }).toEqual({ cleanCode: 0, errors: [] });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('consumes allocated mismatches and reports the relocation target', () => {
     const root = fs.mkdtempSync(
       path.join(os.tmpdir(), 'split-audit-relocate-'),

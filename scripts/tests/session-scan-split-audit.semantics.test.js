@@ -463,6 +463,7 @@ fn two() {}`;
     const statement =
       'fn one() { let x = 1; /// Contract\nconst Y: usize = 2; }';
     expect(findings(`use std::fs; // note\n${statement}`, statement)).toEqual([
+      'line-multiset: missing 1x "// note"',
       'attribute-stack: item use std::fs absent',
       'import-name: std::fs not imported',
     ]);
@@ -514,6 +515,71 @@ fn two() {}`;
     expect(findings(baseline, changed, 'json.rs')).toEqual([
       'attribute-stack: fn get @ json.rs:3 binds the attributes to a different enclosing scope or ordinal',
       'attribute-stack: fn get @ json.rs:7 binds the attributes to a different enclosing scope or ordinal',
+    ]);
+  });
+
+  it('binds bodyless signatures to their own cfg gate in both directions', () => {
+    const signature = (value, result, wrapped, receiver) =>
+      `fn convert(${wrapped ? '\n' : ''}${receiver ? '&self, ' : ''}value: ${value}${wrapped ? '\n' : ''}) -> ${result};`;
+    for (const wrapped of [false, true]) {
+      for (const container of ['pub trait Convert {', 'extern "C" {']) {
+        const receiver = container.startsWith('pub trait');
+        const first = signature('u8', 'u16', wrapped, receiver);
+        const second = signature('u16', 'u8', wrapped, receiver);
+        const source = (a, b, c, d) =>
+          `${container}\n#[cfg(${a})]\n${b}\n#[cfg(${c})]\n${d}\n}`;
+        const baseline = source('unix', first, 'windows', second);
+        const changed = baseline
+          .replace('#[cfg(unix)]', '#[cfg(TEMP)]')
+          .replace('#[cfg(windows)]', '#[cfg(unix)]')
+          .replace('#[cfg(TEMP)]', '#[cfg(windows)]');
+        for (const reverse of [false, true]) {
+          const actual = audit({
+            monolithLines: baseline.split('\n'),
+            moduleMap: new Map([['s.rs', changed.split('\n')]]),
+            ...(reverse
+              ? { monolithModuleMap: new Map([['s.rs', baseline.split('\n')]]) }
+              : {}),
+            stats: {},
+          });
+          expect({ container, wrapped, reverse, actual }).toEqual({
+            container,
+            wrapped,
+            reverse,
+            actual: [
+              'attribute-stack: fn convert @ s.rs:3 binds the attributes to a different enclosing scope or ordinal',
+              `attribute-stack: fn convert @ s.rs:${4 + first.split('\n').length} binds the attributes to a different enclosing scope or ordinal`,
+            ],
+          });
+        }
+        expect(findings(baseline, baseline)).toEqual([]);
+      }
+    }
+  });
+
+  it('preserves string content whitespace instead of normalizing it as source layout', () => {
+    const program = (middle, raw = true) =>
+      [
+        `static TEXT: &str = ${raw ? 'r#' : ''}"FIRST`,
+        ...middle,
+        `LAST"${raw ? '#' : ''};`,
+        'fn main() { print!("{TEXT}"); }',
+      ].join('\n');
+    for (const raw of [true, false]) {
+      const baseline = program(['  alpha', ' ', 'beta  ', '// a string'], raw);
+      expect(findings(baseline, baseline)).toEqual([]);
+      const changed = program(['alpha', '  ', 'beta', '// a string'], raw);
+      const actual = findings(baseline, changed);
+      expect(actual).toEqual([
+        'line-multiset: missing 1x string content "  alpha"',
+        'line-multiset: missing 1x string content " "',
+        'line-multiset: missing 1x string content "beta  "',
+      ]);
+    }
+    expect(
+      findings(program(['pub(crate) delegated']), program(['delegated'])),
+    ).toEqual([
+      'line-multiset: missing 1x string content "pub(crate) delegated"',
     ]);
   });
 

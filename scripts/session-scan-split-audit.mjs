@@ -144,7 +144,7 @@ const TUPLE_FIELD_RE = new RegExp(`^\\s*${VIS_RE}[A-Za-z0-9_:<>, &\\[\\]()]`);
 // not a delimiter, and an unbalanced one must not pop or pin a container.
 // `///` doc lines are kept verbatim because the attribute-stack comparator
 // compares them; only non-doc `//` tails are blanked.
-function maskComments(lines, documentation = []) {
+function maskComments(lines, documentation = [], literals = []) {
   let depth = 0;
   let documentBlock = null;
   const assertSupportedDocumentationPrefix = (out, i, lineIndex) => {
@@ -164,6 +164,8 @@ function maskComments(lines, documentation = []) {
   let rawHashes = -1;
   const maskedLines = [];
   return lines.map((line, lineIndex) => {
+    let sawLiteral = inStr || rawHashes >= 0;
+    const literalLine = Array(line.length).fill(' ');
     if (
       depth === 0 &&
       !inStr &&
@@ -199,11 +201,15 @@ function maskComments(lines, documentation = []) {
       }
       if (rawHashes >= 0) {
         out[i] = ' ';
+        if (ch !== '"') literalLine[i] = ch;
         if (
           ch === '"' &&
           line.slice(i + 1, i + 1 + rawHashes) === '#'.repeat(rawHashes)
         ) {
-          for (let k = 1; k <= rawHashes; k++) out[i + k] = ' ';
+          for (let k = 0; k <= rawHashes; k++) {
+            out[i + k] = ' ';
+            literalLine[i + k] = ' ';
+          }
           i += rawHashes;
           rawHashes = -1;
         }
@@ -211,6 +217,7 @@ function maskComments(lines, documentation = []) {
       }
       if (inStr) {
         out[i] = ' ';
+        if (ch !== '"' || esc) literalLine[i] = ch;
         if (esc) esc = false;
         else if (ch === '\\') esc = true;
         else if (ch === '"') inStr = false;
@@ -219,6 +226,7 @@ function maskComments(lines, documentation = []) {
       if (ch === 'r' && /^(?:b)?r#*"/.test(line.slice(i))) {
         const m = line.slice(i).match(/^(?:b)?r(#*)"/);
         rawHashes = m[1].length;
+        sawLiteral = true;
         // Blank the opening quote too. Leaving it in place re-examined it as
         // the close, which is vacuously true for a hashes-less raw string and
         // inverted string parity for the rest of the file.
@@ -227,6 +235,7 @@ function maskComments(lines, documentation = []) {
         continue;
       }
       if (ch === '"') {
+        sawLiteral = true;
         inStr = true;
         out[i] = ' ';
         continue;
@@ -273,6 +282,8 @@ function maskComments(lines, documentation = []) {
     // continuation), so the escape never survives the line end. Carrying it
     // made the next line's closing quote read as escaped and blanked the file.
     esc = false;
+    if (sawLiteral)
+      literals.push({ line: lineIndex, text: literalLine.join('') });
     const maskedLine = out.join('');
     maskedLines.push(maskedLine);
     return maskedLine;
@@ -313,8 +324,9 @@ function lexicalMasks(lines) {
   let cached = lexicalMaskCache.get(lines);
   if (!cached) {
     const documentation = [];
-    const code = maskComments(lines, documentation);
-    cached = { code, decl: code.map(maskGenerics), documentation };
+    const literals = [];
+    const code = maskComments(lines, documentation, literals);
+    cached = { code, decl: code.map(maskGenerics), documentation, literals };
     lexicalMaskCache.set(lines, cached);
   }
   return cached;
@@ -470,6 +482,29 @@ function declarationSpan(lines, code, start, firstCode, firstRaw, mode) {
     };
   }
   throw new Error(`declaration at line ${start + 1} has no terminator`);
+}
+
+// Only a completed declaration without a body has a signature to bind.
+// Macro matcher/replacement tokens and const blocks remain owned by the other
+// scanners rather than being reclassified as trait functions.
+function fnSignatureText(lines, code, start, firstCode, firstRaw) {
+  let base;
+  for (let i = start; i < lines.length; i++) {
+    const line = i === start ? firstCode : code[i];
+    if (line.includes('=>')) return undefined;
+    const s = scanCodeLine(line, base, 'fn');
+    if (s.top.brace !== null) return undefined;
+    if (s.top.semi !== null)
+      return declarationSpan(lines, code, start, firstCode, firstRaw, 'scalar')
+        .text;
+    base = {
+      braces: (base?.braces ?? 0) + s.braces,
+      parens: (base?.parens ?? 0) + s.parens,
+      angleBrackets: (base?.angleBrackets ?? 0) + s.angleBrackets,
+      squareBrackets: (base?.squareBrackets ?? 0) + s.squareBrackets,
+    };
+  }
+  return undefined;
 }
 
 function tupleFieldText(lines, code, start, firstCode, firstRaw) {
@@ -799,6 +834,13 @@ function items(lines) {
         arr.push({
           ...pendingFnAttributes,
           sourceLine: sourceLineAt(lines, pendingFnAttributes.line),
+          value: fnSignatureText(
+            lines,
+            code,
+            pendingFnAttributes.line - 1,
+            code[pendingFnAttributes.line - 1],
+            lines[pendingFnAttributes.line - 1],
+          ),
           indent: '',
           ordinal: undefined,
           scope: enclosingScope(pendingFnAttributes.line),
@@ -1067,7 +1109,11 @@ function items(lines) {
             )
           : null;
       record(`${m[2]} ${name}`, start + 1, m[1], {
-        value: scalar ? span.text : undefined,
+        value: scalar
+          ? span.text
+          : m[2] === 'fn' && FN_RE.test(curDecl)
+            ? fnSignatureText(lines, code, i, curCode, cur)
+            : undefined,
         end: scoped ? span.end : undefined,
         scope: scoped ? span.scope : undefined,
       });
@@ -1165,6 +1211,7 @@ function fnBodies(lines, itemIndex = items(lines)) {
       continue;
     const sig = scanCodeLine(code[i], undefined, m ? 'fn' : true);
     let bodyStart = i;
+    let sawBody = sig.top.brace !== null;
     let macroArrow = sig.top.arrow !== null;
     if (
       !m &&
@@ -1229,6 +1276,7 @@ function fnBodies(lines, itemIndex = items(lines)) {
           break;
         }
         if (s.top.brace !== null) {
+          sawBody = true;
           open = s.top.brace;
           break;
         }
@@ -1265,7 +1313,7 @@ function fnBodies(lines, itemIndex = items(lines)) {
         .filter((entry) => entry.line <= bodyStart + 1)
         .at(-1);
       const attrs = item?.attrs ?? [];
-      if (item) item.hasBody = true;
+      if (item) item.hasBody = sawBody;
       const scope = scopeEntries
         .filter((entry) => entry.line <= bodyStart + 1 && entry.end >= j - 1)
         .map((entry) => entry.scope)
@@ -1387,6 +1435,37 @@ function stdNames(lines) {
   return new Set(
     [...importNames(lines)].filter((name) => /^(?:std|core)::/.test(name)),
   );
+}
+
+// A continuation line may terminate an import and begin another declaration.
+// Preserve that tail as a separate physical statement for every comparator.
+function separateTrailingDeclarations(lines) {
+  const { code, literals } = lexicalMasks(lines);
+  const literalLines = new Set(literals.map((entry) => entry.line));
+  const sourceLines = lines.map((_, index) => sourceLineAt(lines, index + 1));
+  const out = [];
+  const mappedSourceLines = [];
+  let inImport = false;
+  for (let i = 0; i < lines.length; i++) {
+    let offset = 0;
+    let remainder = code[i];
+    while (remainder.trim() || inImport) {
+      if (!inImport && !USE_RE.test(stripLeadingAttributes(remainder))) break;
+      const semi = scanCodeLine(remainder).top.semi;
+      inImport = semi === null;
+      if (semi === null) break;
+      out.push(lines[i].slice(offset, offset + semi + 1));
+      mappedSourceLines.push(sourceLines[i]);
+      offset += semi + 1;
+      remainder = remainder.slice(semi + 1);
+    }
+    if (lines[i].trim() || literalLines.has(i)) {
+      out.push(lines[i].slice(offset));
+      mappedSourceLines.push(sourceLines[i]);
+    }
+  }
+  inlineSourceLines.set(out, mappedSourceLines);
+  return out;
 }
 
 // The expanded use-tree declaration comparison owns imports, including aliases,
@@ -1642,6 +1721,20 @@ export function audit({
   allow = [],
   stats,
 }) {
+  monolithLines = separateTrailingDeclarations(monolithLines);
+  moduleMap = new Map(
+    [...moduleMap].map(([file, lines]) => [
+      file,
+      separateTrailingDeclarations(lines),
+    ]),
+  );
+  if (monolithModuleMap)
+    monolithModuleMap = new Map(
+      [...monolithModuleMap].map(([file, lines]) => [
+        file,
+        separateTrailingDeclarations(lines),
+      ]),
+    );
   validateAllow(allow);
   // Deliberate post-migration corrections are exempted by an explicit, reasoned
   // entry; everything else still has to match the monolith byte for byte.
@@ -1668,6 +1761,25 @@ export function audit({
     records.push({ kind, key, file: file ?? null, ...extra });
   };
   const up = tally(withoutImportBlocks(monolithLines));
+  const tallyLiterals = (lines) => {
+    const counts = new Map();
+    for (const { text } of lexicalMasks(lines).literals)
+      counts.set(text, (counts.get(text) ?? 0) + 1);
+    return counts;
+  };
+  const upLiterals = tallyLiterals(monolithLines);
+  const ourLiterals = tallyLiterals([...moduleMap.values()].flat());
+  for (const [literal, count] of upLiterals) {
+    const missing = count - (ourLiterals.get(literal) ?? 0);
+    if (missing > 0)
+      add(
+        'line-multiset',
+        literal,
+        null,
+        `line-multiset: missing ${missing}x string content ${JSON.stringify(literal)}`,
+        { missing },
+      );
+  }
   const ourLines = [...moduleMap.values()].flat();
   const our = tally(withoutImportBlocks(ourLines));
   for (const [k, n] of up) {
@@ -1812,8 +1924,11 @@ export function audit({
             .find((candidate) => candidate.line === entry.line)?.hasBody,
       );
     }
+    const hasValueBinding =
+      key.startsWith('fn ') &&
+      [...bindingUp, ...bindingMine].every((entry) => !entry.hasBody);
     if (
-      (/^(?:doc|use|field|variant) /.test(key) || key.startsWith('fn ')) &&
+      (/^(?:doc|use|field|variant) /.test(key) || hasValueBinding) &&
       (attrSignature(bindingUp) === attrSignature(bindingMine) ||
         new Set([...bindingUp, ...bindingMine].map((e) => e.scope ?? '')).size >
           1)
@@ -1823,10 +1938,19 @@ export function audit({
           e.attrs.slice().sort(),
           e.scope ?? '',
           e.ordinal ?? null,
+          ...(hasValueBinding ? [norm(e.value ?? '')] : []),
         ]);
       const expected = new Set(bindingUp.map(binding));
       for (const e of bindingMine) {
-        if (!expected.has(binding(e)))
+        if (!expected.has(binding(e))) {
+          reportedDrifts.add(
+            driftKey(
+              key,
+              e.file,
+              e.sourceLine ?? e.line,
+              e.attrs.slice().sort().join('|'),
+            ),
+          );
           add(
             'attribute-stack',
             key,
@@ -1834,6 +1958,7 @@ export function audit({
             `attribute-stack: ${key} @ ${e.file}:${e.sourceLine ?? e.line} binds the attributes to a different enclosing scope or ordinal`,
             { stack: e.attrs.join('|'), position: binding(e) },
           );
+        }
       }
     }
   }
@@ -1947,6 +2072,7 @@ export function audit({
     const mine = ourBoundValues.get(key);
     if (
       !mine ||
+      key.startsWith('fn ') ||
       rows.length < 2 ||
       mine.length < 2 ||
       !mine.some((row) => row.attrs.length > 0) ||
@@ -1977,8 +2103,11 @@ export function audit({
         ? JSON.stringify([mismatch.key, mismatch.stack, mismatch.value])
         : null;
     for (const mismatch of unmatchedSourceOwners(expected, actual)) {
+      // With no actual declaration there is no source-module attribute drift
+      // to compare; the item/body/line presence comparators already report it.
+      if (!mismatch.hasCandidate) continue;
       const deduction = signature(mismatch);
-      if (!mismatch.hasCandidate && coveredDeductions.has(deduction)) continue;
+      if (coveredDeductions.has(deduction)) continue;
       if (
         reportedDrifts.has(
           driftKey(

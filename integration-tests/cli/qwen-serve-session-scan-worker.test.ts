@@ -18,6 +18,7 @@
  * witnessed against workspaces whose catalog is still cold.
  */
 
+import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -32,6 +33,14 @@ import {
 
 const WORKER_FILTER = 'qwen-session-scan.*worker';
 const SESSIONS_PER_WORKSPACE = 24;
+// The CPU witness compares whole 10 ms scheduler ticks. With one record per
+// transcript a cold burst can land inside a single tick — measured 0 delta in 3
+// of 10 rounds on a two-thread pool — so the assertion would be a coin flip.
+// Padding gives the scan enough work to clear the tick floor with margin. Row
+// counts, titles and the pinned sidecar row are unchanged; `lastUserPromptAt`
+// does move, because it is taken from the last eligible user record in file
+// order, so the padded stamps must strictly increase after the seed record.
+const RECORDS_PER_SESSION = 64;
 
 interface Fixture {
   readonly root: string;
@@ -70,9 +79,30 @@ function seedWorkspace(
       type: 'user',
       message: { role: 'user', parts: [{ text: `worker rig ${tag} ${i}` }] },
     };
+    const lines = [JSON.stringify(record)];
+    let prevMs = Date.parse(record.timestamp);
+    for (let j = 1; j < RECORDS_PER_SESSION; j += 1) {
+      const stamp = new Date(Date.UTC(2026, 11, 12, i % 10, 10 + j));
+      // lastUserPromptAt is taken from the last eligible user record in file
+      // order, so a stamp that runs backwards moves it before this session's
+      // own createdAt without any row-count assertion noticing.
+      expect(stamp.getTime()).toBeGreaterThan(prevMs);
+      prevMs = stamp.getTime();
+      lines.push(
+        JSON.stringify({
+          ...record,
+          uuid: `u-${tag}-${i}-${j}`,
+          timestamp: stamp.toISOString(),
+          message: {
+            role: 'user',
+            parts: [{ text: `worker rig ${tag} ${i} turn ${j}` }],
+          },
+        }),
+      );
+    }
     fs.writeFileSync(
       path.join(chatsDir, `${sessionId}.jsonl`),
-      `${JSON.stringify(record)}\n`,
+      `${lines.join('\n')}\n`,
       'utf8',
     );
   }
@@ -142,7 +172,35 @@ function buildFixture(): Fixture {
   };
 }
 
-/** utime+stime ticks of a live worker, read from /proc (POSIX only). */
+const hasProcfs = process.platform === 'linux';
+
+// Deliberately outside `describe.skipIf(!hasProcfs)`: a mutation that turns the
+// predicate off would skip that whole suite, including any assertion placed
+// inside it. The expectation reads the platform rather than the predicate, so
+// it also fails if the gate is widened to a POSIX host without procfs.
+it('derives the CPU-witness gate from the platform', () => {
+  expect(hasProcfs).toBe(process.platform === 'linux');
+});
+
+/**
+ * Whole-process CPU ticks (utime+stime) of a live worker. procfs is Linux-only:
+ * macOS is POSIX but has no `/proc`, and its `ps -o time=` resolves to whole
+ * seconds. The CPU witness therefore runs on Linux only; worker reuse, row
+ * parity and the orphan checks below run on every POSIX host.
+ *
+ * This must be the thread-group counter, not a per-thread one. The worker runs
+ * every scan on pool threads and only reads requests / writes frames on its
+ * leader, so `/proc/<pid>/schedstat` (the leader's `sum_exec_runtime`) advances
+ * even for a ping that scans nothing. Summing `/proc/<pid>/task/*\/schedstat`
+ * fixes the coverage but still misses threads that exited before the read —
+ * measured on a child burning 400 ms on a non-leader thread that then exits:
+ * leader 53 ms, task sum 58 ms, process ticks 470 ms. Only `stat` accumulates
+ * reaped threads, so it is the one counter that sees all the scan work.
+ *
+ * Its 10 ms quantum is the reason the burst corpus is padded (see
+ * RECORDS_PER_SESSION): the work has to clear a tick, not the counter have to
+ * get finer.
+ */
 function workerCpuTicks(pid: number): number {
   const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
   const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
@@ -351,7 +409,7 @@ describe.skipIf(
     // a warm workspace is served from the persisted session-list snapshot and
     // performs no native scan at all, so it cannot witness worker concurrency.
     const [burstA, burstB] = activeFixture.coldBurst;
-    const cpuBefore = workerCpuTicks(reusedPid);
+    const cpuBefore = hasProcfs ? workerCpuTicks(reusedPid) : 0;
     const burstRows = await Promise.all([
       listSessionsWhenReady(workerDaemon, burstA),
       listSessionsWhenReady(workerDaemon, burstB),
@@ -368,7 +426,13 @@ describe.skipIf(
     expect(workerPids(workerDaemon.daemon.pid!)).toEqual([reusedPid]);
     // The reused worker must actually have done the scanning: a regression that
     // serialised or bypassed worker-mode concurrency would leave CPU flat.
-    expect(workerCpuTicks(reusedPid)).toBeGreaterThan(cpuBefore);
+    if (hasProcfs) {
+      const cpuAfter = workerCpuTicks(reusedPid);
+      expect(
+        cpuAfter,
+        `worker ${reusedPid} process-wide utime+stime ticks: ${cpuBefore} -> ${cpuAfter}`,
+      ).toBeGreaterThan(cpuBefore);
+    }
 
     const controlDaemon = await startDaemon(activeFixture.warm, {
       QWEN_DISABLE_RUST_SESSION_SCAN_WORKER: '1',
@@ -425,3 +489,64 @@ describe.skipIf(
     await daemon.dispose();
   });
 });
+
+describe.skipIf(!hasProcfs)(
+  'worker CPU counter covers the whole thread group',
+  () => {
+    // The scan runs on pool threads, and `thread::scope` fan-out threads exit
+    // before the counter is read. A leader-only read (`/proc/<pid>/schedstat`)
+    // or a live-thread sum (`task/*/schedstat`) both miss that work; only
+    // `stat`'s utime+stime accumulates reaped threads. This pins the coverage
+    // the burst witness depends on, independently of the vendored helper.
+    it('counts CPU burned on a non-leader thread that has already exited', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cpu-counter-'));
+      const childPath = path.join(dir, 'burn.cjs');
+      fs.writeFileSync(
+        childPath,
+        [
+          "const { Worker, isMainThread, parentPort } = require('node:worker_threads');",
+          'if (isMainThread) {',
+          '  const w = new Worker(__filename);',
+          "  w.on('message', () => process.send('burned'));",
+          '  setInterval(() => {}, 1000);',
+          '} else {',
+          '  const end = Date.now() + 400;',
+          '  let x = 0;',
+          '  while (Date.now() < end) x += Math.sqrt(x + 1);',
+          '  parentPort.postMessage(x);',
+          '}',
+        ].join('\n'),
+        'utf8',
+      );
+      const child = spawn(process.execPath, [childPath], {
+        stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      });
+      try {
+        const pid = child.pid!;
+        expect(
+          await waitFor(() => fs.existsSync(`/proc/${pid}/stat`), 5_000),
+        ).toBe(true);
+        const before = workerCpuTicks(pid);
+        await new Promise<void>((resolve, reject) => {
+          child.once('message', () => resolve());
+          child.once('error', reject);
+          child.once('exit', (code) =>
+            reject(new Error(`burn child exited early: ${code}`)),
+          );
+        });
+        // The burning worker thread has exited by now; its CPU must still count.
+        await sleep(100);
+        const after = workerCpuTicks(pid);
+        // ~400 ms of non-leader CPU. A leader-only or live-thread-sum read sees
+        // single-digit ticks here, so 20 ticks (200 ms) separates them.
+        expect(
+          after - before,
+          `process ticks must include the exited non-leader thread (${before} -> ${after})`,
+        ).toBeGreaterThanOrEqual(20);
+      } finally {
+        child.kill('SIGKILL');
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  },
+);

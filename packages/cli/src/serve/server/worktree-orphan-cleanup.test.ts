@@ -28,13 +28,15 @@ import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import type { WorktreeSession } from '@qwen-code/qwen-code-core';
 import {
   GitWorktreeService,
+  writeWorktreeSessionMarker,
+} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import {
   readWorktreeSnapshotMeta,
   restoreWorktreeSnapshot,
-  writeWorktreeSessionMarker,
-  type WorktreeSession,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
 import {
   checkoutChangeDigestForTesting,
   executeWorktreeCleanup,
