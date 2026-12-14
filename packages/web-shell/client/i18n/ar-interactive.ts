@@ -938,6 +938,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'artifact.previewFailed': (v) =>
     `تعذر تحميل المعاينة: ${v?.['message'] ?? ''}`,
   'artifact.showSource': 'إظهار المصدر',
+  'artifact.field.turn': 'الدور',
+  'artifact.field.revision': 'الإصدار',
+  'artifact.field.content': 'المحتوى',
   'common.na': 'غير متاح',
   'common.auto': 'تلقائي',
   'common.runtime': 'بيئة التشغيل',
@@ -3638,8 +3641,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'contextUsage.refresh': 'تحديث',
   'contextUsage.compress': 'ضغط السياق',
   'contextUsage.compressed': 'اكتمل الضغط. تم تحديث استخدام السياق.',
-  'contextUsage.compressedUnknown':
-    'اكتمل الضغط. سيُرصَد استخدام السياق في الدور التالي.',
+  'contextUsage.compressedUnknown': 'اكتمل الضغط. تم تحديث استخدام السياق.',
   'managed.compression.unconfirmed':
     'الضغط غير مؤكد. تحقق من حالته قبل المتابعة.',
   'managed.compression.recoveryBlocked': 'الضغط بانتظار الاسترداد.',

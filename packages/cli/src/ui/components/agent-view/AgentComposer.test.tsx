@@ -8,12 +8,12 @@ import { render } from 'ink-testing-library';
 import { act, useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  AgentStatus,
-  ApprovalMode,
   getRuntimeContentGenerator,
   runWithRuntimeContentGenerator,
-  tokenLimit,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/agents/runtime/agent-context.js';
+import { AgentStatus } from '@qwen-code/qwen-code-core/agents/runtime/agent-types.js';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { tokenLimit } from '@qwen-code/qwen-code-core/core/tokenLimits.js';
 import {
   useAgentViewActions,
   useAgentViewState,
