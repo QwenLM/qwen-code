@@ -1829,6 +1829,12 @@ ${run}`;
     expect(
       [...stepByName.keys()].filter((name) => ratchetOrder.includes(name)),
     ).toEqual(ratchetOrder);
+    const tsFileSizeStep = stepByName.get(ratchetStep);
+    expect(tsFileSizeStep?.env?.BASE_SHA).toContain('pull_request.base.sha');
+    expect(tsFileSizeStep?.env?.BASE_SHA).toContain('github.event.before');
+    expect(tsFileSizeStep?.env?.HEAD_SHA).toContain('pull_request.head.sha');
+    expect(tsFileSizeStep?.env?.PR_NUMBER).toContain('pull_request.number');
+    expect(tsFileSizeStep?.env?.GITHUB_TOKEN).toContain('secrets.GITHUB_TOKEN');
     // Runner-local Prettier cache under XDG_CACHE_HOME replaces actions/cache:
     // cross-runner restores miss prettier --experimental-cli's absolute-path
     // cacheVersion and recursive hashFiles('**/...') globs cost ~34s per run.
