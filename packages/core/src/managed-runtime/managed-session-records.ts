@@ -692,11 +692,16 @@ export function boundedString(
   return value;
 }
 
+const PRINTABLE_ASCII = /^[ -~]*$/;
+
 export function assertManagedSessionStableId(
   value: ManagedSessionJsonValue | undefined,
   label: string,
 ): string {
   const id = boundedString(value, label, MANAGED_SESSION_LIMITS.maxIdBytes);
+  // ASCII left after the control-character check is printable, and such text
+  // is valid UTF-8 already in NFC.
+  if (PRINTABLE_ASCII.test(id)) return id;
   if (Buffer.from(id, 'utf8').toString('utf8') !== id) {
     fail(`${label} must be valid UTF-8 text.`);
   }
