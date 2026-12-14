@@ -3016,7 +3016,7 @@ button.livePendingSession:hover {
   margin: 0;
   color: var(--muted-foreground);
   font-size: var(--web-shell-text-base, 14px);
-  line-height: var(--web-shell-leading-body, 1.6);
+  line-height: calc(1.57 * var(--web-shell-leading-scale, 1));
 }
 
 .confirmActions {
