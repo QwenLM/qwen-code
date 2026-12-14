@@ -173,11 +173,11 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === '--step') {
       const raw = argv[++i];
-      const value = Number(raw);
-      if (!Number.isInteger(value) || value <= 0) {
+      // Decimal literals only: Number() would also accept 1e3, 0x32 and +50.
+      if (!/^[1-9][0-9]*$/.test(raw ?? '')) {
         throw new Error(`--step requires a positive integer (got ${raw})`);
       }
-      options.step = value;
+      options.step = Number(raw);
     } else if (arg === '--summary-file') {
       const value = argv[++i];
       if (!value) throw new Error('--summary-file requires a path');

@@ -78,7 +78,7 @@ export function stepCeiling(lines, step = DEFAULT_STEP) {
 
 `node scripts/ratchet-step-down.mjs [--step <n>] [--write] [--initialize] [--json] [--markdown] [--summary-file <path>]`
 
-- `--step` 接受正整数（默认 `50`）；非整数、非正数或缺值时以 `1` 退出。
+- `--step` 只接受十进制整数字面量（默认 `50`）。其余一律以 `1` 退出——非正数、小数、缺值，以及 `Number()` 会强转的拼写如 `1e3`、`0x32`、`+50`、`050`。
 - `--write` **仅在清单确实发生变化时**写回 `scripts/ts-file-size-ratchet.json`（2 空格缩进 + 尾随换行）；无变化的运行不触碰该文件。
 - `--json` 输出 `{ step, initialize, changed, wrote, previous, manifest, steppedDown, roundedUp, removedStale, newlyLarge, drifted }`。
 - `--markdown` 打印报告；`--summary-file` 把同一文本写入指定路径。

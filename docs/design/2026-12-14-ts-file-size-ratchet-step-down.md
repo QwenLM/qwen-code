@@ -78,7 +78,7 @@ One-time mode (`initialize: true`) applies `stepCeiling(actual)` to every existi
 
 `node scripts/ratchet-step-down.mjs [--step <n>] [--write] [--initialize] [--json] [--markdown] [--summary-file <path>]`
 
-- `--step` takes a positive integer (default `50`); a non-integer, non-positive, or missing value exits `1`.
+- `--step` takes a plain decimal integer literal (default `50`). Anything else — non-positive, fractional, missing, or a spelling `Number()` would coerce such as `1e3`, `0x32`, `+50`, `050` — exits `1`.
 - `--write` writes `scripts/ts-file-size-ratchet.json` (2-space indent, trailing newline) **only when the manifest actually changes**; a no-op run does not touch the file.
 - `--json` prints `{ step, initialize, changed, wrote, previous, manifest, steppedDown, roundedUp, removedStale, newlyLarge, drifted }`.
 - `--markdown` prints the report; `--summary-file` writes the same text to a path.
