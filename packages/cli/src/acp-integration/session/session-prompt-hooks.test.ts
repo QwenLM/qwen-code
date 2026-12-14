@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   setupSessionTests,
   createEmptyStream,
@@ -3327,15 +3330,17 @@ describe('Session', () => {
           },
         );
 
-        it('keeps PostToolBatch output when a managed turn is cancelled with a pending client update', async () => {
+        it.each([Infinity, 512])('keeps batch output (%s)', async (budget) => {
+          const outputDir = await mkdtemp(join(tmpdir(), 'acp-batch-output-'));
           vi.useFakeTimers();
           mockConfig.getSessionExecutionEngine = vi.fn(
             () => 'managed' as const,
           );
           mockConfig.isEventBusAgentLoopEnabled = vi.fn(() => true);
-          mockConfig.getToolOutputBatchBudget = vi.fn(
-            () => Number.POSITIVE_INFINITY,
-          );
+          mockConfig.getToolOutputBatchBudget = vi.fn(() => budget);
+          mockConfig.getToolResultBytesWritten = vi.fn(() => 0);
+          mockConfig.trackToolResultBytes = vi.fn();
+          mockConfig.storage.getToolResultsDir = vi.fn(() => outputDir);
           mockConfig.hasHooksForEvent = vi.fn(
             (event) => event === HookEventName.PostToolBatch,
           );
@@ -3355,12 +3360,15 @@ describe('Session', () => {
               }
             },
           );
+          const batchContext = Number.isFinite(budget)
+            ? `P02A_BATCH ${'a'.repeat(2048)} P02A_MIDDLE ${'b'.repeat(2048)}`
+            : 'P02A_BATCH';
           const bus = contextBus({
             PreToolUse: preContext(),
             PostToolBatch: {
               hookSpecificOutput: {
                 hookEventName: 'PostToolBatch',
-                additionalContext: 'P02A_BATCH',
+                additionalContext: batchContext,
               },
             },
           });
@@ -3384,7 +3392,9 @@ describe('Session', () => {
             await vi.advanceTimersByTimeAsync(0);
             const cancel = session.cancelPendingPrompt();
             await vi.advanceTimersByTimeAsync(CANCEL_SETTLEMENT_CAP_MS);
-            expect(finished).toHaveBeenCalledWith(expect.anything());
+            await vi.waitFor(() =>
+              expect(finished).toHaveBeenCalledWith(expect.anything()),
+            );
             releaseUpdate();
             await Promise.all([prompt, cancel]);
 
@@ -3397,15 +3407,28 @@ describe('Session', () => {
             expect(
               mockChatRecordingService.recordToolResult,
             ).toHaveBeenCalledOnce();
-            expect(recorded).toContain('file contents');
-            expect(recorded).toContain('P02A_BATCH');
-            expect(history).toContain('P02A_BATCH');
+            if (Number.isFinite(budget)) {
+              const files =
+                mockChatRecordingService.recordToolResult.mock.calls[0]?.[1]
+                  .persistedOutputFiles;
+              expect(files).toHaveLength(1);
+              expect(await readFile(files[0], 'utf8')).toBe(
+                `file contents\n\n${batchContext}`,
+              );
+              expect(history).toContain(JSON.stringify(files[0]).slice(1, -1));
+              expect(history).not.toContain('P02A_MIDDLE');
+            } else {
+              expect(recorded).toContain('file contents');
+              expect(recorded).toContain('P02A_BATCH');
+              expect(history).toContain('P02A_BATCH');
+            }
             expect(recorded).not.toContain('P02A_PRE');
             expect(history).not.toContain('P02A_PRE');
           } finally {
             releaseUpdate();
             await Promise.allSettled([prompt]);
             vi.useRealTimers();
+            await rm(outputDir, { recursive: true, force: true });
           }
         });
 

@@ -22,7 +22,10 @@ import {
   canonicalToolName,
   ToolNames,
 } from '@qwen-code/qwen-code-core/tools/tool-names.js';
-import { enforceFunctionResponseBudget } from '@qwen-code/qwen-code-core/tools/tool-response-finalizer.js';
+import {
+  enforceFunctionResponseBudget,
+  finalizeToolResponses,
+} from '@qwen-code/qwen-code-core/tools/tool-response-finalizer.js';
 import {
   isShellProgressData,
   ToolConfirmationOutcome,
@@ -799,26 +802,48 @@ export async function runAcpToolBatch(
         seen.add(request.callId);
         if (result) completed.push(result);
       }
-      // Budget the saved results without waiting for output persistence.
-      const budgeted = enforceFunctionResponseBudget(
-        completed.map(({ request, response, executionRequest }) => ({
+      const entries = completed.map(
+        ({ request, response, executionRequest }) => ({
           callId: request.callId,
           toolName: executionRequest.name,
           responseParts: response.responseParts,
           persistedOutputFiles: response.persistedOutputFiles,
           artifacts: response.artifacts,
-        })),
-        config.getToolOutputBatchBudget(),
-        false,
-        false,
+        }),
       );
+      // The scheduler has finished the batch hooks, but client delivery
+      // held it before the final budget could save any truncated output.
+      const budgeted =
+        afterBatchHooks.size > 0
+          ? await finalizeToolResponses(
+              config,
+              entries,
+              new Map(
+                completed.map(({ request }) => [
+                  request.callId,
+                  request.prompt_id,
+                ]),
+              ),
+              false,
+            )
+          : enforceFunctionResponseBudget(
+              entries,
+              config.getToolOutputBatchBudget(),
+              false,
+              false,
+            );
       const preserved = preservedQuestionCallIds(completed);
       const kept = completed.map((result, index) => {
-        const { request, response, status, executionRequest } = result;
-        const { responseParts } = budgeted[index];
+        const { request, status, executionRequest } = result;
+        const { responseParts, persistedOutputFiles } = budgeted[index];
+        const response = {
+          ...result.response,
+          responseParts,
+          persistedOutputFiles,
+        };
         const call = latest.get(request.callId);
         if (call && states.get(request.callId)?.runtimeSettled) {
-          settle({ ...call, status, response: { ...response, responseParts } });
+          settle({ ...call, status, response });
         }
         if (!preserved?.has(request.callId)) {
           config.getChatRecordingService()?.recordToolResult(
@@ -836,7 +861,7 @@ export async function runAcpToolBatch(
             goalToolResultProvenance(executionRequest, responseParts),
           );
         }
-        return { ...result, response: { ...response, responseParts } };
+        return { ...result, response };
       });
       drainCompletedUpdates = true;
       return {
