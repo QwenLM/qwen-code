@@ -17,12 +17,22 @@ import globals from 'globals';
 import checkFile from 'eslint-plugin-check-file';
 import noCoreRootBarrelImport, {
   CORE_BARREL_SPECIFIERS,
+  noCoreRootBarrelTypeSideEffect,
 } from './eslint-rules/no-core-root-barrel-import.js';
 import noUtilsUpwardImport from './eslint-rules/no-utils-upward-import.js';
 import noCoreUtilsUpwardImport from './eslint-rules/no-core-utils-upward-import.js';
 import { legacyFilenames } from './eslint.legacy-filenames.mjs';
 import { legacyCoreBarrelImports } from './eslint.legacy-core-barrel-imports.mjs';
 import noConfigObjectCreate from './eslint-rules/no-config-object-create.js';
+
+const architecturePlugin = {
+  rules: {
+    'no-utils-upward-import': noUtilsUpwardImport,
+    'no-core-root-barrel-import': noCoreRootBarrelImport,
+    'no-core-utils-upward-import': noCoreUtilsUpwardImport,
+    'no-core-root-barrel-type-side-effect': noCoreRootBarrelTypeSideEffect,
+  },
+};
 
 // General syntax restrictions applied to every TS/TSX source file. Hoisted so
 // surface-specific overrides (flat config keeps only the last
@@ -203,11 +213,7 @@ export default tseslint.config(
     // cycle. See #9146.
     files: ['packages/cli/src/utils/**/*.{ts,tsx}'],
     plugins: {
-      architecture: {
-        rules: {
-          'no-utils-upward-import': noUtilsUpwardImport,
-        },
-      },
+      architecture: architecturePlugin,
     },
     rules: {
       'architecture/no-utils-upward-import': 'error',
@@ -349,12 +355,7 @@ export default tseslint.config(
     // share this block without redefining the architecture plugin.
     files: ['packages/core/src/**/*.{ts,tsx}'],
     plugins: {
-      architecture: {
-        rules: {
-          'no-core-root-barrel-import': noCoreRootBarrelImport,
-          'no-core-utils-upward-import': noCoreUtilsUpwardImport,
-        },
-      },
+      architecture: architecturePlugin,
     },
     rules: {
       'architecture/no-core-root-barrel-import': 'error',
@@ -378,7 +379,11 @@ export default tseslint.config(
       '**/fixtures/**',
       ...legacyCoreBarrelImports,
     ],
+    plugins: {
+      architecture: architecturePlugin,
+    },
     rules: {
+      'architecture/no-core-root-barrel-type-side-effect': 'error',
       '@typescript-eslint/no-restricted-imports': [
         'error',
         {

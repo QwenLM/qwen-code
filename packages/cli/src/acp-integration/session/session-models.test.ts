@@ -31,7 +31,8 @@ import type {
   ContentGeneratorConfig,
   ProviderModelConfig,
 } from '@qwen-code/qwen-code-core';
-import { AuthType, ModelsConfig } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
+import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 
 import { SettingScope } from '../../config/settings.js';
 

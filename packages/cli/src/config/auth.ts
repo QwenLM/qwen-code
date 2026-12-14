@@ -4,16 +4,18 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type {
+  Config,
+  ModelProvidersConfig,
+  ProviderModelConfig,
+  ProviderProtocolConfig,
+} from '@qwen-code/qwen-code-core';
 import {
   AuthType,
   hasVertexProjectConfigured,
-  resolveModelSelectionAuthType,
-  VERTEX_ADC_HINT,
-  type Config,
-  type ModelProvidersConfig,
-  type ProviderModelConfig,
-  type ProviderProtocolConfig,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/core/contentGenerator.js';
+import { VERTEX_ADC_HINT } from '@qwen-code/qwen-code-core/models/modelConfigErrors.js';
+import { resolveModelSelectionAuthType } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
 import { loadEnvironment, loadSettings, type Settings } from './settings.js';
 import { collectProviderModelsForProtocol } from '../utils/modelConfigUtils.js';
 import { t } from '../i18n/index.js';

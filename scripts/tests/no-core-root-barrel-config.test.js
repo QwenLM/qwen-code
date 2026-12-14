@@ -196,15 +196,76 @@ describe('core root barrel flat-config integration', () => {
           (m) => m.ruleId === '@typescript-eslint/no-restricted-imports',
         ),
       );
+    const hasTypeSideEffectViolation = (results) =>
+      results.some((r) =>
+        r.messages.some(
+          (m) =>
+            m.ruleId === 'architecture/no-core-root-barrel-type-side-effect',
+        ),
+      );
 
     expect(hasViolation(valueImport)).toBe(true);
     expect(hasViolation(reExport)).toBe(true);
     expect(hasViolation(indexSubpath)).toBe(true);
     expect(hasViolation(typeOnly)).toBe(false);
+    expect(hasTypeSideEffectViolation(typeOnly)).toBe(false);
     expect(hasViolation(inlineTypeOnly)).toBe(false);
+    expect(hasTypeSideEffectViolation(inlineTypeOnly)).toBe(true);
     expect(hasViolation(ownerModule)).toBe(false);
     expect(hasViolation(testFile)).toBe(false);
     expect(hasViolation(legacyFile)).toBe(false);
+  });
+
+  it('rejects inline-type-only core root imports and exports that emit side effects under verbatimModuleSyntax', async () => {
+    const eslint = new ESLint({
+      cwd: REPO_ROOT,
+      overrideConfigFile: resolve(REPO_ROOT, 'eslint.config.js'),
+      ruleFilter: ({ ruleId }) =>
+        ruleId === 'architecture/no-core-root-barrel-type-side-effect',
+    });
+    const cliFile = resolve(REPO_ROOT, 'packages/cli/src/ui/fixture-inline.ts');
+    const cases = [
+      [
+        'inline type-only import',
+        "import { type Config } from '@qwen-code/qwen-code-core';\n",
+        true,
+      ],
+      [
+        'inline type-only export',
+        "export { type Config } from '@qwen-code/qwen-code-core';\n",
+        true,
+      ],
+      [
+        'inline type-only index subpath import',
+        "import { type Config } from '@qwen-code/qwen-code-core/index.js';\n",
+        true,
+      ],
+      [
+        'declaration-level import type',
+        "import type { Config } from '@qwen-code/qwen-code-core';\n",
+        false,
+      ],
+      [
+        'declaration-level export type',
+        "export type { Config } from '@qwen-code/qwen-code-core';\n",
+        false,
+      ],
+      [
+        'inline type-only import from owner subpath',
+        "import { type Config } from '@qwen-code/qwen-code-core/config/config.js';\n",
+        false,
+      ],
+    ];
+    for (const [label, code, expected] of cases) {
+      const results = await eslint.lintText(code, { filePath: cliFile });
+      const flagged = results.some((r) =>
+        r.messages.some(
+          (m) =>
+            m.ruleId === 'architecture/no-core-root-barrel-type-side-effect',
+        ),
+      );
+      expect(flagged, label).toBe(expected);
+    }
   });
 
   it('lists only existing in-scope cli production files', () => {

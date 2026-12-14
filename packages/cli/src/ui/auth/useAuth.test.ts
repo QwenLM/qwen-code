@@ -7,18 +7,20 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
+import type { ProviderSetupInputs } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import {
-  AuthType,
   deepseekProvider,
   openRouterProvider,
   tokenPlanProvider,
   customProvider,
   minimaxProvider,
-  generateCustomEnvKey as generateCustomApiKeyEnvKey,
+} from '@qwen-code/qwen-code-core/providers/all-providers.js';
+import { generateCustomEnvKey as generateCustomApiKeyEnvKey } from '@qwen-code/qwen-code-core/providers/presets/custom-provider.js';
+import {
   getDefaultModelIds,
   resolveBaseUrl,
-  type ProviderSetupInputs,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/providers/provider-config.js';
 import {
   useAuthCommand,
   normalizeCustomModelIds,
