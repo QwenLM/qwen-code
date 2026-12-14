@@ -104,10 +104,12 @@ export function TranscriptTooLargeNotice({
   // Hold the before/after feedback on screen briefly so the result is readable
   // before the reopen clears this card; an immediate reload would unmount it
   // before the user ever sees the compaction outcome. The timer is cancelled on
-  // unmount so switching away mid-hold cannot stray-reload the old session.
+  // unmount so switching away mid-hold cannot stray-reload the old session; the
+  // waiter is resolved as well so the compact flow settles instead of hanging.
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
+  const holdResolveRef = useRef<(() => void) | undefined>(undefined);
   const aliveRef = useRef(true);
   useEffect(() => {
     aliveRef.current = true;
@@ -115,12 +117,20 @@ export function TranscriptTooLargeNotice({
       aliveRef.current = false;
       if (holdTimerRef.current !== undefined) {
         clearTimeout(holdTimerRef.current);
+        holdTimerRef.current = undefined;
       }
+      holdResolveRef.current?.();
+      holdResolveRef.current = undefined;
     };
   }, []);
   const reloadAfterFeedback = useCallback(async () => {
     await new Promise<void>((resolve) => {
-      holdTimerRef.current = setTimeout(resolve, COMPACT_FEEDBACK_HOLD_MS);
+      holdResolveRef.current = resolve;
+      holdTimerRef.current = setTimeout(() => {
+        holdTimerRef.current = undefined;
+        holdResolveRef.current = undefined;
+        resolve();
+      }, COMPACT_FEEDBACK_HOLD_MS);
     });
     // A compact request can resolve after the card unmounts (session switch
     // mid-flight); do not stray-reload the session the user already left.

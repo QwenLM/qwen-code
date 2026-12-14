@@ -519,6 +519,28 @@ describe('TranscriptTooLargeNotice', () => {
     expect(state.loadSession).not.toHaveBeenCalled();
   });
 
+  it('settles the compact flow when the card unmounts during the feedback hold', async () => {
+    let compactSettled = false;
+    state.compactMock.mockImplementation(async (opts) => {
+      opts.onCompacted?.(COMPACTED);
+      await opts.reload();
+      compactSettled = true;
+      return { kind: 'success', data: COMPACTED };
+    });
+    await mount();
+    await click('transcript-too-large-compact');
+    expect(query('transcript-too-large-compacted')).not.toBeNull();
+    act(() => root?.unmount());
+    container?.remove();
+    container = null;
+    root = null;
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(compactSettled).toBe(true);
+    expect(state.loadSession).not.toHaveBeenCalled();
+  });
+
   it('does not stray-reload when the card unmounts mid-compact', async () => {
     let finishCompact: () => void = () => {};
     state.compactMock.mockImplementation(
