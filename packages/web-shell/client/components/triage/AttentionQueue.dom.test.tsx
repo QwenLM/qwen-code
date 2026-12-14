@@ -495,6 +495,8 @@ describe('AttentionQueueCoordinator DOM behavior', () => {
 
     // Push a live-state update flipping isWaitingForPermission=true
     const store = getSessionCatalogStore(workspaceRef.current.client);
+    const listingCallsBefore =
+      mockClient.listWorkspaceSessionsPage.mock.calls.length;
     act(() => {
       store.applyLiveState('/repo/alpha', [
         {
@@ -508,6 +510,10 @@ describe('AttentionQueueCoordinator DOM behavior', () => {
     });
     await flush();
 
+    // Waking must stay passive: no listing refetch on a live-state flip.
+    expect(mockClient.listWorkspaceSessionsPage.mock.calls.length).toBe(
+      listingCallsBefore,
+    );
     expect(
       container.querySelector('[data-testid="attention-queue-bar"]')
         ?.textContent,

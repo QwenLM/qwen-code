@@ -38,7 +38,8 @@ When a single Qwen Code daemon operates as a high-concurrency batch engine acros
 - **Global Attention Queue (passive, zero extra polling)**:
   - Subscribes to `SessionCatalogStore` via `useSyncExternalStore` using a monotonic `pagesVersion` counter bumped whenever any workspace catalog page or live-state patch updates.
   - Filters strictly by workspace trust and host lock: when `lockedWorkspaceCwd` is active, only sessions in that workspace are included; untrusted workspaces are excluded.
-  - Ranks each `(workspaceCwd, sessionId)` row by owning listing first, then cursor-less listing head over continuation slices, then commit sequence. A cursored page's rows are fenced by the cursor boundary, so a later-fetched slice must never resurrect a blocker the head already cleared; sessions that only a slice holds still surface.
+  - Ranks each `(workspaceCwd, sessionId)` row by cursor-less listing head first (ahead of any continuation slice, including the owning workspace's own), then the owning listing over rows merged from another workspace's page, then commit sequence. A cursored page's rows are fenced by the cursor boundary, so a later-fetched slice must never resurrect a blocker the head already cleared; sessions that only a slice holds still surface.
+  - The staged reconcile commit (`commitWorkspaceRefresh`) advances the same any-page version as a page commit or live-state patch, so a freshly listed blocker wakes the queue even when the incoming live-state payload already agrees with it.
   - Keys the on-demand detail read on the item's stable id, so an unrelated volatile live-state patch cannot cancel an in-flight hydration and leave the focused card stuck loading.
   - Aggregates four blocker classes across active (non-archived) sessions:
     1. `permission` (`pendingInteractions` with `kind === 'permission'`, or `isWaitingForPermission === true`)

@@ -12,6 +12,7 @@ import type {
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
 import {
+  BATCH_PR_REFRESH_CONCURRENCY,
   executePrCloseout,
   probePrCloseoutPreview,
   runBatchPrRefresh,
@@ -382,6 +383,53 @@ describe('triage-actions PR closeout safety & workspace isolation', () => {
       path: wtPath,
     });
   });
+
+  it('falls back to the legacy primary archive surface when workspace-qualified routes are absent', async () => {
+    const archiveSessionsData = vi.fn(async () => ({
+      archived: ['sess-legacy'],
+      alreadyArchived: [],
+      notFound: [],
+      errors: [],
+    }));
+    const workspaceByCwd = vi.fn();
+    const client = {
+      archiveSessionsData,
+      workspaceByCwd,
+    } as unknown as DaemonClient;
+    const legacyCapabilities: DaemonCapabilities = {
+      ...FULL_CAPABILITIES,
+      features: ['session_archive'],
+    };
+    const wtPath = '/repo/primary/.qwen/worktrees/legacy-wt';
+    const entry = makeMergedEntry('/repo/primary', 'sess-legacy', 701, wtPath);
+
+    const preview = await probePrCloseoutPreview({
+      client,
+      capabilities: legacyCapabilities,
+      workspaces: WORKSPACES,
+      entry,
+    });
+    expect(preview.scopeBlocked).toBe(false);
+    expect(preview.archive.state).toBe('ready');
+    expect(preview.worktree).toEqual({ state: 'unsupported', path: wtPath });
+
+    const outcome = await executePrCloseout({
+      client,
+      capabilities: legacyCapabilities,
+      entry,
+      preview,
+    });
+    expect(outcome.archive).toEqual({ status: 'succeeded', code: 'archived' });
+    expect(outcome.worktree).toEqual({
+      status: 'skipped',
+      code: 'worktree_unsupported',
+      path: wtPath,
+    });
+    expect(archiveSessionsData).toHaveBeenCalledWith(['sess-legacy'], {
+      requireIdle: true,
+    });
+    expect(workspaceByCwd).not.toHaveBeenCalled();
+  });
 });
 
 describe('triage-actions batch PR refresh', () => {
@@ -434,5 +482,59 @@ describe('triage-actions batch PR refresh', () => {
       new Set(['/repo/primary', '/repo/second']),
     );
     expect(progress.at(-1)).toEqual([3, 3]);
+  });
+
+  it('caps in-flight refreshes and reports progress as each finishes', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const gates: Array<() => void> = [];
+    const progress: Array<[number, number]> = [];
+    const client = {
+      workspaceByCwd: () => ({
+        refreshSessionPr: (_sessionId: string, prNumber: number) => {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          return new Promise<DaemonSessionPrInfo>((resolve) => {
+            gates.push(() => {
+              inFlight -= 1;
+              resolve({
+                number: prNumber,
+                url: `https://github.com/QwenLM/qwen-code/pull/${prNumber}`,
+                state: 'open',
+              });
+            });
+          });
+        },
+      }),
+    } as unknown as DaemonClient;
+
+    const entries = Array.from({ length: 6 }, (_, index) =>
+      makeMergedEntry('/repo/primary', `s-${index}`, 700 + index),
+    );
+    const run = runBatchPrRefresh({
+      entries,
+      client,
+      capabilities: FULL_CAPABILITIES,
+      workspaces: WORKSPACES,
+      sessionPrRefreshEnabled: true,
+      onProgress: (done, total) => progress.push([done, total]),
+    });
+
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+    await settle();
+    expect(inFlight).toBe(BATCH_PR_REFRESH_CONCURRENCY);
+    expect(maxInFlight).toBe(BATCH_PR_REFRESH_CONCURRENCY);
+
+    while (gates.length > 0) {
+      gates.shift()?.();
+      await settle();
+      expect(maxInFlight).toBeLessThanOrEqual(BATCH_PR_REFRESH_CONCURRENCY);
+    }
+    const result = await run;
+
+    expect(result.refreshed).toBe(6);
+    expect(result.failedKeys).toEqual([]);
+    expect(maxInFlight).toBe(BATCH_PR_REFRESH_CONCURRENCY);
+    expect(progress.at(-1)).toEqual([6, 6]);
   });
 });

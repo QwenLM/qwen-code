@@ -573,8 +573,10 @@ export class SessionCatalogStore {
   /**
    * Passively aggregates active (non-archived) session summaries across all
    * already-cached workspace pages without triggering any network fetch.
-   * Deduplicates by `(workspaceCwd, sessionId)` using the same commit-sequence
-   * precedence as `peekSessionSummary`.
+   * Deduplicates by `(workspaceCwd, sessionId)`: a cursor-less listing head
+   * outranks a fenced continuation slice, an owning listing outranks a row
+   * merged from another workspace's page, and ties fall back to commit
+   * sequence, health, then timestamp.
    */
   peekAllLoadedActiveSessions(): readonly DaemonSessionSummary[] {
     if (this.cachedLoadedActiveSessions.version === this.pagesVersion) {
@@ -591,13 +593,14 @@ export class SessionCatalogStore {
     const byKey = new Map<string, Ranked>();
     // A cursored page's rows are fenced by the cursor boundary (see
     // `ownsActivityReorder`), so a later-fetched continuation slice must not
-    // resurrect a blocker the listing head already cleared.
+    // resurrect a blocker the listing head already cleared — not even the
+    // owner's own slice, which is why the head fence leads the ladder.
     const outranks = (candidate: Ranked, best: Ranked | undefined): boolean =>
       !best ||
-      (candidate.directOwner !== best.directOwner
-        ? candidate.directOwner
-        : candidate.head !== best.head
-          ? candidate.head
+      (candidate.head !== best.head
+        ? candidate.head
+        : candidate.directOwner !== best.directOwner
+          ? candidate.directOwner
           : candidate.commitSeq > best.commitSeq ||
             (candidate.commitSeq === best.commitSeq &&
               (candidate.healthy !== best.healthy
@@ -1557,6 +1560,7 @@ export class SessionCatalogStore {
       this.resolveWaiters(entry, entry.snapshot.page ?? stagedPage.page);
     }
     if (entries.length > 0) {
+      this.notifyAnyPageListeners();
       this.notifyWorkspacePageListeners(staged.workspaceCwd);
     }
     return true;

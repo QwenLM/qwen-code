@@ -38,7 +38,8 @@
 - **全局 Attention Queue（被动订阅、零额外轮询）**：
   - 通过 `useSyncExternalStore` 订阅 `SessionCatalogStore` 的单调 `pagesVersion`，任意已加载工作区目录页或 live-state 补丁落地时立即刷新。
   - 严格遵守工作区信任边界与宿主锁定：`lockedWorkspaceCwd` 生效时仅聚合锁定工作区，未受信任（untrusted）工作区一律排除。
-  - 每个 `(workspaceCwd, sessionId)` 行按「归属列表优先 → 无 cursor 的列表头优先于续页切片 → commit 序号」排序。cursored 页的行受 cursor 边界围栏，因此后取到的续页切片绝不能把列表头已清除的阻塞态复活；仅存在于续页切片的会话仍会被纳入。
+  - 每个 `(workspaceCwd, sessionId)` 行按「无 cursor 的列表头最优先（先于任何续页切片，包括归属工作区自己的切片）→ 归属列表优先于从其他工作区页合并来的行 → commit 序号」排序。cursored 页的行受 cursor 边界围栏，因此后取到的续页切片绝不能把列表头已清除的阻塞态复活；仅存在于续页切片的会话仍会被纳入。
+  - 分阶段 reconcile 提交（`commitWorkspaceRefresh`）与页面提交、live-state 补丁推进同一个 any-page 版本号，因此即使到达的 live-state 载荷已与新列出的阻塞态一致，新条目仍会唤醒队列。
   - 按需详情读取以条目的稳定 id 为键，因此无关的易变 live-state 补丁不会取消在途补全、让聚焦卡片永久停在加载态。
   - 跨活跃（非归档）会话聚合四类阻塞态：
     1. `permission`（`pendingInteractions` 中 `kind === 'permission'`，或 `isWaitingForPermission === true`）

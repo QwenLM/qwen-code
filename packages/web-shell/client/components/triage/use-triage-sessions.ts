@@ -106,7 +106,6 @@ export interface AllWorkspaceTriageSessionsOptions {
 export interface AllWorkspaceTriageSessionsResult {
   sessions: readonly DaemonSessionSummary[];
   loading: boolean;
-  refreshAll: () => Promise<void>;
   refreshWorkspace: (workspaceCwd: string) => void;
 }
 
@@ -190,17 +189,9 @@ export function useAllWorkspaceTriageSessions({
     [controller],
   );
 
-  const refreshAll = useCallback(async () => {
-    await Promise.all([
-      scoped.reload(),
-      ...(!lockedWorkspaceCwd ? [otherWorkspaces.reload()] : []),
-    ]);
-  }, [lockedWorkspaceCwd, otherWorkspaces, scoped]);
-
   return {
     sessions,
     loading,
-    refreshAll,
     refreshWorkspace,
   };
 }
