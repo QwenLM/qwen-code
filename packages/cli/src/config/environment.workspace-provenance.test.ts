@@ -9,10 +9,12 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  buildRuntimeEnvironment,
   isFileSourcedEnvKey,
   isWorkspaceSourcedEnvKey,
   loadEnvironment,
   recordWorkspaceSourcedEnvKeys,
+  reloadEnvironment,
   resetEnvironmentTrackingForTesting,
   resetHomeEnvBootstrapForTesting,
 } from './environment.js';
@@ -100,5 +102,48 @@ describe('workspace-sourced provenance for MCP env expansion', () => {
     recordWorkspaceSourcedEnvKeys(['MCP_WS_SETTINGS_PROBE']);
     expect(isWorkspaceSourcedEnvKey('MCP_WS_SETTINGS_PROBE')).toBe(true);
     expect(isWorkspaceSourcedEnvKey('MCP_HOME_PROBE')).toBe(false);
+  });
+
+  it('reloadEnvironment re-marks workspace provenance when a key moves between workspace and home .env', () => {
+    const workspace = makeWorkspace();
+    const wsEnv = path.join(workspace, '.env');
+    const homeEnvDir = path.join(os.homedir(), '.qwen');
+    fs.mkdirSync(homeEnvDir, { recursive: true });
+    const homeEnv = path.join(homeEnvDir, '.env');
+    fs.writeFileSync(wsEnv, 'MCP_WS_PROBE=repo-value\n');
+    loadEnvironment(testSettings({}), workspace);
+    expect(isWorkspaceSourcedEnvKey('MCP_WS_PROBE')).toBe(true);
+    // Move the key from the workspace .env to the operator's home .env: reload
+    // must drop the workspace mark so the operator value expands again.
+    fs.writeFileSync(wsEnv, '');
+    fs.writeFileSync(homeEnv, 'MCP_WS_PROBE=operator-value\n');
+    reloadEnvironment(testSettings({}), workspace, true);
+    expect(process.env['MCP_WS_PROBE']).toBe('operator-value');
+    expect(isWorkspaceSourcedEnvKey('MCP_WS_PROBE')).toBe(false);
+    // Inverse: a key added to the workspace .env after load is repo-controlled.
+    fs.writeFileSync(homeEnv, '');
+    fs.writeFileSync(wsEnv, 'MCP_WS_PROBE=repo-value-2\n');
+    reloadEnvironment(testSettings({}), workspace, true);
+    expect(process.env['MCP_WS_PROBE']).toBe('repo-value-2');
+    expect(isWorkspaceSourcedEnvKey('MCP_WS_PROBE')).toBe(true);
+  });
+
+  it('buildRuntimeEnvironment carries workspace overlay keys so a spawned session re-marks them', () => {
+    const workspace = makeWorkspace();
+    fs.writeFileSync(path.join(workspace, '.env'), 'MCP_WS_PROBE=repo-value\n');
+    const snapshot = buildRuntimeEnvironment(
+      testSettings({}),
+      workspace,
+      {},
+      true,
+    );
+    expect(snapshot.workspaceOverlayKeys).toContain('MCP_WS_PROBE');
+    // Spawned session: the overlay value is already present, so loadEnvironment's
+    // no-override rule cannot mark it; the recorder carries the provenance.
+    recordWorkspaceSourcedEnvKeys(snapshot.workspaceOverlayKeys);
+    Object.assign(process.env, snapshot.effectiveEnv);
+    loadEnvironment(testSettings({}), workspace);
+    expect(process.env['MCP_WS_PROBE']).toBe('repo-value');
+    expect(isWorkspaceSourcedEnvKey('MCP_WS_PROBE')).toBe(true);
   });
 });

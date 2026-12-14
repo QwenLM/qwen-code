@@ -707,6 +707,10 @@ function canApplyParsedEnvKey(
 export interface RuntimeEnvironmentSnapshot {
   readonly effectiveEnv: Readonly<NodeJS.ProcessEnv>;
   readonly overlayKeys: readonly string[];
+  // Overlay keys whose winning source is a workspace-supplied file (repo
+  // `.env`), so a spawned session can re-mark them as workspace-sourced and
+  // refuse them during post-approval MCP env expansion.
+  readonly workspaceOverlayKeys: readonly string[];
   readonly envFilePaths: readonly string[];
   readonly envFileReadFailed: boolean;
   readonly envFileReadFailures: readonly EnvFileReadFailure[];
@@ -802,6 +806,7 @@ export function buildRuntimeEnvironment(
   );
   const parsedEnvFiles = parseEnvFiles(envFilePaths, userLevelPaths);
   const effectiveEnv: NodeJS.ProcessEnv = { ...baseEnv };
+  const workspaceOverlayKeySet = new Set<string>();
 
   if (baseEnv['CLOUD_SHELL'] === 'true') {
     setUpCloudShellEnvironmentInEnv(effectiveEnv, parsedEnvFiles.files);
@@ -813,6 +818,14 @@ export function buildRuntimeEnvironment(
     for (const key in envFile.parsedEnv) {
       if (!canApplyParsedEnvKey(envFile, key, excludedVars, { reload: true })) {
         continue;
+      }
+      // Record the winning workspace source so a spawned session can re-mark
+      // these keys (the no-override rule in the child cannot recover them).
+      if (
+        !envFile.isHomeScopedEnvFile &&
+        isEffectivelyUnset(effectiveEnv, key)
+      ) {
+        workspaceOverlayKeySet.add(key);
       }
       setRuntimeEnvIfUnset(effectiveEnv, key, envFile.parsedEnv[key]!);
     }
@@ -842,9 +855,13 @@ export function buildRuntimeEnvironment(
   const overlayKeys = Object.keys(effectiveEnv)
     .filter((key) => effectiveEnv[key] !== baseEnv[key])
     .sort();
+  const workspaceOverlayKeys = overlayKeys.filter((key) =>
+    workspaceOverlayKeySet.has(key),
+  );
   return {
     effectiveEnv: Object.freeze({ ...effectiveEnv }),
     overlayKeys: Object.freeze(overlayKeys),
+    workspaceOverlayKeys: Object.freeze(workspaceOverlayKeys),
     envFilePaths: Object.freeze([...envFilePaths]),
     envFileReadFailed: parsedEnvFiles.readFailed,
     envFileReadFailures: Object.freeze([...parsedEnvFiles.readFailures]),
@@ -999,6 +1016,15 @@ export function reloadEnvironment(
   const dotEnvReadFailed = parsedEnvFiles.readFailed;
   const newDotEnvKeys = new Map<string, string>();
   const newSettingsEnvKeys = new Map<string, string>();
+  // Workspace provenance must be rebuilt on reload exactly like the sibling
+  // sets: a key added to a workspace .env after session load is repo-controlled,
+  // and a key that moves to the operator's home .env must stop being refused.
+  const newWorkspaceKeys = new Set<string>();
+  // settings.env-sourced workspace marks cannot be re-derived from the merged
+  // block here, so carry the surviving ones across the rebuild.
+  const workspaceSettingsKeys = new Set(
+    [...workspaceSourcedKeys].filter((key) => settingsEnvSourcedKeys.has(key)),
+  );
 
   for (const envFile of parsedEnvFiles.files) {
     const excludedVars =
@@ -1009,6 +1035,9 @@ export function reloadEnvironment(
       }
       if (!newDotEnvKeys.has(key)) {
         newDotEnvKeys.set(key, envFile.parsedEnv[key]!);
+        if (!envFile.isHomeScopedEnvFile) {
+          newWorkspaceKeys.add(key);
+        }
       }
     }
     reportRejectedLoaderKeys(
@@ -1084,7 +1113,11 @@ export function reloadEnvironment(
 
   // Frozen values and values retained after an I/O failure keep their provenance.
   if (!dotEnvReadFailed) {
-    for (const sources of [dotEnvSourcedKeys, settingsEnvSourcedKeys]) {
+    for (const sources of [
+      dotEnvSourcedKeys,
+      settingsEnvSourcedKeys,
+      workspaceSourcedKeys,
+    ]) {
       for (const key of sources) {
         if (!isReloadExcludedKey(key)) sources.delete(key);
       }
@@ -1102,6 +1135,12 @@ export function reloadEnvironment(
   }
   for (const key of newSettingsEnvKeys.keys()) {
     settingsEnvSourcedKeys.add(key);
+  }
+  for (const key of newWorkspaceKeys) {
+    workspaceSourcedKeys.add(key);
+  }
+  for (const key of workspaceSettingsKeys) {
+    if (newSettingsEnvKeys.has(key)) workspaceSourcedKeys.add(key);
   }
   Object.assign(process.env, getRelaunchEnvProvenance());
 

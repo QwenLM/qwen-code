@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { MCPServerConfig } from '../config/mcp-server-config.js';
 import { INTERNAL_SECRET_ENV_VARS } from '../utils/sanitize-child-env.js';
 import {
@@ -126,7 +126,6 @@ describe('expandMcpEnvString', () => {
   });
 
   it('leaves file-sourced variables literal when a source filter rejects them', () => {
-    afterEach(() => setMcpEnvSourceFilter(undefined));
     const fileSourced = new Set(['MCP_HOST', 'MCP_BIN']);
     setMcpEnvSourceFilter((key) => !fileSourced.has(key));
     try {

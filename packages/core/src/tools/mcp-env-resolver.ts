@@ -26,8 +26,9 @@ let envSourceAllowed: ((key: string) => boolean) | undefined;
 
 /**
  * Registers the env-source provenance filter consulted during expansion. The
- * CLI wires this to `(key) => !isFileSourcedEnvKey(key)` so file-sourced values
- * stay literal (fail closed, visibly) while operator-exported values expand.
+ * CLI wires this to `(key) => !isWorkspaceSourcedEnvKey(key)` so workspace-
+ * sourced (repo `.env` / workspace `settings.env`) values stay literal (fail
+ * closed, visibly) while operator-exported and home-level values expand.
  * Pass `undefined` to clear (tests).
  */
 export function setMcpEnvSourceFilter(

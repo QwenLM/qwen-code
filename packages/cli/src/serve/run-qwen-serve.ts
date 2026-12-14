@@ -100,6 +100,7 @@ import {
   preResolveServeFastPathHomeEnvOverrides,
   type ServeFastPathSettings,
 } from './fast-path-settings.js';
+import { recordWorkspaceSourcedEnvKeys } from '../config/environment.js';
 import {
   resolveMaxRegisteredWorkspaces,
   resolveWorkspaceInputs,
@@ -5138,6 +5139,7 @@ async function runQwenServeImpl(
       : {
           effectiveEnv: { ...daemonRuntimeBaseEnv },
           overlayKeys: Object.freeze([] as string[]),
+          workspaceOverlayKeys: Object.freeze([] as string[]),
           envFilePaths: Object.freeze([] as string[]),
           envFileReadFailed: false,
           envFileReadFailures: Object.freeze([]),
@@ -5201,6 +5203,11 @@ async function runQwenServeImpl(
       });
     };
     logRuntimeEnvFileReadFailures(boundWorkspace, runtimeEnvSnapshot);
+    // The spawned session inherits these overlay values already present in its
+    // env, so loadEnvironment's no-override rule cannot mark them. Record the
+    // workspace-supplied overlay keys here so the relaunch provenance payload
+    // carries them and the child refuses them during MCP env expansion.
+    recordWorkspaceSourcedEnvKeys(runtimeEnvSnapshot.workspaceOverlayKeys);
     const bindRuntimeEffectiveEnv = (
       workspace: string,
       runtimeBaseDir: string,
