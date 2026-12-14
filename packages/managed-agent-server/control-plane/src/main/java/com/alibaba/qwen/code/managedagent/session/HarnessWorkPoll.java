@@ -72,7 +72,7 @@ public class HarnessWorkPoll {
             "harness-instance-lifecycle/1", "holder-channel/1", "event-ingest/1", "first-placement/1");
     private static final String BOOT_LEASE_FEATURE = "boot-lease/1";
     // A boot lease lapses only after 60 s without a write, so a write skipped within this window hides no lapse.
-    private static final long BOOT_RENEW_NANOS = TimeUnit.SECONDS.toNanos(15);
+    static final long BOOT_RENEW_NANOS = TimeUnit.SECONDS.toNanos(15);
     private static final Set<String> SKIPPED_CLAIMS = Set.of("harness_owner_still_live",
             "harness_placement_changed", "harness_placement_not_admitted", "session_not_found",
             "harness_session_scope_ambiguous", "workspace_lifecycle_claim_fenced", "tenant_guard_contended");
