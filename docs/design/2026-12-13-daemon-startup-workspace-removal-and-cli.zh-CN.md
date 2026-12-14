@@ -50,7 +50,7 @@
 
 - **以明确禁用态替代静默隐藏：**
   - 为 `WorkspaceMenuActions`（`packages/web-shell/client/components/sidebar/WorkspaceMenu.tsx`）新增 `removeDisabledReason?: string`。当缺少 `actions.remove` 但存在 `actions.removeDisabledReason` 时，渲染禁用的“移除工作区”菜单项，并在菜单项内以弱化副文本及 `title` 显示原因（保证移动端触控无 hover 时也清晰可见）。
-  - 在 `packages/web-shell/client/components/workspaces/useWorkspaceRemoval.ts` 提供共享辅助函数，保证 `WebShellSidebar.tsx` 不突破 TS 文件行数棘轮上限，同时在启用 `workspace_runtime_removal` 时为 `primary` 及不可移除行传入 `removeDisabledReason`。
+  - 在 `packages/web-shell/client/components/workspaces/useWorkspaceRemoval.ts` 提供共享辅助函数，保证 `WebShellSidebar.tsx` 不突破 diff 级 TS 文件体积预算，同时在启用 `workspace_runtime_removal` 时为 `primary` 及不可移除行传入 `removeDisabledReason`。
   - 在 `packages/web-shell/client/components/workspaces/WorkspacesOverviewPanel.tsx` 中，当启用 `workspace_runtime_removal` 时，为不可移除行渲染禁用的移除图标按钮，并通过 tooltip 与 `aria-label` 说明不可移除原因。
 - **移除确认弹窗中的启动项提示：**
   - 在 `packages/web-shell/client/components/workspaces/WorkspaceRemovalDialog.tsx` 中，当 `candidate.startup === true` 时展示提示：移除后会立即卸载且不再由 `qwen daemon restart` 恢复；若外部脚本或服务固定传入了 `--workspace`，重启前请同步更新。
@@ -73,7 +73,7 @@
 
 ## 约束与风险
 
-- **文件行数棘轮：** 本 head 实测 `WebShellSidebar.tsx` 为 11,111 行（上限 12,124），`run-qwen-serve.ts` 为 11,809 行（上限 11,878，余 69 行），后者才是紧张的一侧。新增逻辑拆分到 `daemon-discovery.ts`、`daemon-identity.ts`、`useWorkspaceRemoval.ts`、`workspaceOverviewModel.ts` 与 `daemon-workspace.ts`。
+- **文件体积门禁：** 仓库的 TS 门禁已改为 diff 级——超过 5,000 行的生产文件在单个 PR 内最多净增 +30 行。本 head 实测 `run-qwen-serve.ts` 为 11,805 行、净增 +21，`WebShellSidebar.tsx` 为 11,245 行、净减 6，前者才是紧张的一侧。新增逻辑拆分到 `daemon-discovery.ts`、`daemon-identity.ts`、`useWorkspaceRemoval.ts`、`workspaceOverviewModel.ts` 与 `daemon-workspace.ts`。
 - **外部进程管理器重启：** 若用户通过 systemd 或固定脚本持续传入 `--workspace <已移除路径>`，下次经外部管理器重启仍会重新注册该工作区；Web Shell 确认弹窗与 CLI stderr 均对此给出明确提示。
 
 ## 验证计划与验收标准

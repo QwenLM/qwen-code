@@ -50,7 +50,7 @@ Although `qwen serve` already implements runtime workspace removal (`DELETE /wor
 
 - **Explicit disabled state instead of silent hiding:**
   - Extend `WorkspaceMenuActions` (`packages/web-shell/client/components/sidebar/WorkspaceMenu.tsx`) with `removeDisabledReason?: string`. When `actions.remove` is absent but `actions.removeDisabledReason` is set, render a disabled `Remove workspace` menu item showing the reason inline (visible on touch/mobile without hover) and on `title`.
-  - Use a shared helper in `packages/web-shell/client/components/workspaces/useWorkspaceRemoval.ts` so `WebShellSidebar.tsx` stays within its TS file-size ratchet ceiling while passing `removeDisabledReason` for `primary` and non-removable rows when `workspace_runtime_removal` is advertised.
+  - Use a shared helper in `packages/web-shell/client/components/workspaces/useWorkspaceRemoval.ts` so `WebShellSidebar.tsx` stays within the diff-scoped TS file-size budget while passing `removeDisabledReason` for `primary` and non-removable rows when `workspace_runtime_removal` is advertised.
   - In `packages/web-shell/client/components/workspaces/WorkspacesOverviewPanel.tsx`, when `workspace_runtime_removal` is advertised, render a disabled remove button with tooltip and `aria-label` explaining why a non-removable row cannot be removed.
 - **Startup workspace notice in confirmation dialog:**
   - In `packages/web-shell/client/components/workspaces/WorkspaceRemovalDialog.tsx`, when `candidate.startup === true`, display a concise notice explaining that the workspace will unload immediately and be omitted from `qwen daemon restart`, and reminding users with external `--workspace` scripts to update them before restarting.
@@ -73,7 +73,7 @@ Although `qwen serve` already implements runtime workspace removal (`DELETE /wor
 
 ## Constraints & Risks
 
-- **File-size ratchets:** measured at this head, `WebShellSidebar.tsx` is 11,111 of its 12,124 pin and `run-qwen-serve.ts` is 11,809 of its 11,878 pin (69 free lines), so the serve file is the tight one. New logic is placed in `daemon-discovery.ts`, `daemon-identity.ts`, `useWorkspaceRemoval.ts`, `workspaceOverviewModel.ts`, and `daemon-workspace.ts`.
+- **File-size guard:** the repo's TS guard is diff-scoped — a production file above 5,000 lines may grow by at most +30 net lines in one PR. Measured at this head, `run-qwen-serve.ts` is 11,805 lines and grows by +21 net, while `WebShellSidebar.tsx` is 11,245 lines and shrinks by 6, so the serve file is the tight one. New logic is placed in `daemon-discovery.ts`, `daemon-identity.ts`, `useWorkspaceRemoval.ts`, `workspaceOverviewModel.ts`, and `daemon-workspace.ts`.
 - **External supervisor restart:** If an operator runs `qwen serve` under systemd or a wrapper script that still passes `--workspace <removed>`, restarting via that supervisor will re-register the workspace. Both the Web Shell confirmation dialog and CLI stderr output explicitly call this out.
 
 ## Validation Plan & Acceptance Criteria
