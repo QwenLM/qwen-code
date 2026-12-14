@@ -132,6 +132,51 @@ function autofixPrInactiveHint(config: Config): string {
     : AUTOFIX_PR_CRON_DISABLED_HINT;
 }
 
+/**
+ * Decides whether a requested name belongs to an author-hidden skill, so the
+ * disabled-by-user hint can be withheld for it. Suppression follows the skill
+ * the name resolves to, never a flat set of spellings: an extension's authored
+ * alias (`pdf` for a hidden `rust:pdf`) must not swallow the hint of a visible
+ * skill that owns `pdf`, and a hidden `Deploy` must not swallow `deploy`.
+ *
+ * The live discovery cache is consulted because the collected spellings miss
+ * two states that must still answer "not found": a pinned turn snapshot admits
+ * only enabled skills, so a hidden skill the user also disabled never reaches
+ * it, and `refreshSkills` empties the set when a discovery refresh fails. The
+ * collected set remains the fallback for a skill that left the cache after the
+ * last refresh, and carries the authored alias too — the cache can no longer
+ * supply it in that state. Matching only — never display.
+ */
+function authorHiddenResolver(
+  skillManager: SkillManager,
+  hiddenSkillSpellings: ReadonlySet<string>,
+): (name: string) => boolean {
+  const cached = skillManager.getCachedSkills?.() ?? [];
+  const collected = new Set(
+    [...hiddenSkillSpellings].map((name) => name.toLowerCase()),
+  );
+  return (name) => {
+    // Exact registry spelling wins, so `Deploy` and `deploy` stay distinct.
+    const exact = cached.find((skill) => skill.name === name);
+    if (exact) return exact.disableModelInvocation === true;
+    const lower = name.toLowerCase();
+    const owners = cached.filter((skill) => skill.name.toLowerCase() === lower);
+    if (owners.length > 0) {
+      return owners.every((skill) => skill.disableModelInvocation === true);
+    }
+    // No skill owns the name. An authored alias hides it only while every
+    // claimant is hidden — a visible `go:pdf` keeps its hint even when a
+    // hidden `rust:pdf` ships the same authored `pdf`.
+    const claimants = cached.filter((skill) =>
+      skillRestrictionNames(skill).includes(lower),
+    );
+    if (claimants.length > 0) {
+      return claimants.every((skill) => skill.disableModelInvocation === true);
+    }
+    return collected.has(lower);
+  };
+}
+
 function logSkillNotRestored(skill: SkillConfig, reason: string): void {
   // Emptiness, not truthiness: the parser assigns `{}` for an empty or
   // all-unknown `hooks:` block, and such a skill has nothing to lose.
@@ -167,6 +212,7 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
     description: string;
   }> = [];
   private hiddenSkillNames: Set<string> = new Set();
+  private hiddenSkillSpellings: Set<string> = new Set();
   private loadedSkillNames: Set<string> = new Set();
   private loadedTurnSkills = new WeakMap<
     TurnSkillSnapshot,
@@ -305,12 +351,14 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
         collected.pendingConditionalSkillNames;
       this.modelInvocableCommands = collected.modelInvocableCommands;
       this.hiddenSkillNames = collected.hiddenSkillNames ?? new Set();
+      this.hiddenSkillSpellings = collected.hiddenSkillSpellings ?? new Set();
     } catch (error) {
       debugLogger.warn('Failed to load skills for Skills tool:', error);
       this.availableSkills = [];
       this.pendingConditionalSkillNames = new Set();
       this.modelInvocableCommands = [];
       this.hiddenSkillNames = new Set();
+      this.hiddenSkillSpellings = new Set();
       if (options?.throwOnError) throw error;
     }
   }
@@ -427,9 +475,14 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
     // `fileBasedSkillNames` exclusion in `refreshSkills`, a disabled skill
     // no longer shadows a same-named non-skill command, and we don't want
     // this branch to block the legitimate command path.
+    const isAuthorHidden = authorHiddenResolver(
+      this.skillManager,
+      this.hiddenSkillSpellings,
+    )(params.skill);
     if (
-      this.config.getDisabledSkillNames().has(params.skill.toLowerCase()) ||
-      (knownSkill && !this.config.isSkillEnabled(knownSkill))
+      !isAuthorHidden &&
+      (this.config.getDisabledSkillNames().has(params.skill.toLowerCase()) ||
+        (knownSkill && !this.config.isSkillEnabled(knownSkill)))
     ) {
       return `Skill "${params.skill}" is disabled. Re-enable it via /skills or remove it from skills.disabled.`;
     }
@@ -920,7 +973,7 @@ class SkillQueryInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
     _signal?: AbortSignal,
     _updateOutput?: (output: ToolResultDisplay) => void,
   ): Promise<ToolResult> {
-    const { entries, pendingConditionalSkillNames } =
+    const { entries, pendingConditionalSkillNames, hiddenSkillSpellings } =
       await collectAvailableSkillEntries(this.skillManager, this.config);
     const rawQuery = this.params.query ?? '';
     const { matched, dropped, notFound } = searchSkillEntries(
@@ -937,17 +990,22 @@ class SkillQueryInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
     if (notFound.length > 0) {
       const cachedSkills = this.skillManager.getCachedSkills?.();
       const disabledNames = this.config.getDisabledSkillNames?.();
+      const isAuthorHidden = authorHiddenResolver(
+        this.skillManager,
+        hiddenSkillSpellings ?? new Set<string>(),
+      );
       for (const name of notFound) {
         if (pendingConditionalSkillNames.has(name)) {
           gated.push(name);
         } else if (
-          disabledNames?.has(name.toLowerCase()) ||
-          cachedSkills?.some(
-            (s) =>
-              s.name === name &&
-              !s.disableModelInvocation &&
-              !(this.config.isSkillEnabled?.(getSkillSource(s)) ?? true),
-          )
+          !isAuthorHidden(name) &&
+          (disabledNames?.has(name.toLowerCase()) ||
+            cachedSkills?.some(
+              (s) =>
+                s.name === name &&
+                !s.disableModelInvocation &&
+                !(this.config.isSkillEnabled?.(getSkillSource(s)) ?? true),
+            ))
         ) {
           disabled.push(name);
         } else {

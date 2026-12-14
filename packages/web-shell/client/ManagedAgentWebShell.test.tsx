@@ -225,6 +225,7 @@ describe('ManagedAgentWebShell', () => {
         <ManagedAgentWebShell
           baseUrl=""
           acpConversationCwd="/workspaces/ws"
+          acpTransport="http"
           fetch={request}
           getHeaders={() => ({ 'X-Test-Actor': 'actor' })}
           sessionId="s1"
@@ -350,6 +351,7 @@ describe('ManagedAgentWebShell', () => {
         <ManagedAgentWebShell
           baseUrl=""
           acpConversationCwd="/workspaces/ws"
+          acpTransport="http"
           fetch={request}
           getHeaders={() => ({ 'X-Test-Actor': 'actor' })}
           sessionId="s1"
@@ -471,6 +473,7 @@ describe('ManagedAgentWebShell', () => {
         <ManagedAgentWebShell
           baseUrl=""
           acpConversationCwd="/workspaces/ws"
+          acpTransport="http"
           fetch={request}
           getHeaders={() => ({ 'X-Test-Actor': 'actor' })}
           sessionId="s1"

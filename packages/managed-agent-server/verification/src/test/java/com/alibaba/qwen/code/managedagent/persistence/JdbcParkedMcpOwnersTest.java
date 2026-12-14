@@ -26,13 +26,13 @@ class JdbcParkedMcpOwnersTest {
         JdbcDataSource source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:parked-mcp-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        ManagedSchema.initialize(source);
         return source;
     }
 
     @BeforeEach
     void setUp() {
         DataSource source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new JdbcTemplate(source);
         owners = new JdbcParkedMcpOwners(jdbc);
     }
