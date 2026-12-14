@@ -103,6 +103,9 @@ The extractor never loads an entire JSONL file with `fs.readFile`.
     opening user objective), then jumps to `fileSize - MAX_SOURCE_READ_BYTES`
     (discarding the partial leading line up to the first `\n`) to extract the
     most recent turns. Sets `sourceWindowed = true` and `truncated = true`.
+  - Because the middle of a larger file is intentionally unread, metadata
+    written only there (for example a mid-session `custom_title` update) is not
+    recovered; the summary is explicitly a bounded recent-context digest.
 - **Single-line byte cap**: `MAX_LINE_BYTES = 256 KiB`. Any line exceeding this
   cap (for example, an embedded multi-megabyte base64 image or huge tool output)
   is streamed past and discarded without buffering into JS strings, incremented
@@ -141,9 +144,11 @@ The extractor never loads an entire JSONL file with `fs.readFile`.
 ### Serialized Byte Budget and Deterministic Allocation
 
 - Default budget: `DEFAULT_MAX_HANDOFF_BYTES = 16 KiB` (UTF-8 bytes).
-- Hard ceiling: `MAX_ALLOWED_HANDOFF_BYTES = 32 KiB` (both raw UTF-8 byte
-  length and `JSON.stringify(handoffPrompt)` serialized byte length are
-  verified against the budget).
+- Hard ceiling: `MAX_ALLOWED_HANDOFF_BYTES = 32 KiB`, enforced against the
+  JSON-serialized UTF-8 byte length (`Buffer.byteLength(JSON.stringify(text),
+'utf8')`). Since JSON string encoding is never shorter than the raw UTF-8
+  content, this ceiling also upper-bounds the raw UTF-8 byte length reported in
+  `stats.handoffBytes`.
 - Allocation order:
   1. Fixed structured handoff header (explicit read-only fork disclaimer,
      source session ID, git branch if present, extraction summary counts).
@@ -217,8 +222,11 @@ handoffPrompt, deliveryMode: 'draft', ... }`. The WebShell writes
      `POST /api/agent/web-shell/v1/workspaces/get` (`404` /
      `409 target_workspace_unavailable` otherwise).
   3. `handoffPrompt` (if edited by the user) is non-empty, free of NUL bytes,
-     sanitized of dangerous control characters, and within
-     `MAX_ALLOWED_HANDOFF_BYTES` (both raw UTF-8 and JSON-serialized).
+     re-sanitized and re-redacted server-side (`redactHandoffText`, so
+     client-edited secrets never bypass credential redaction), and within the
+     JSON-serialized `MAX_ALLOWED_HANDOFF_BYTES` ceiling. The final redacted
+     prompt is returned to the dialog (for draft seeding) and sent as `input`
+     in `submit` mode.
 - Upstream Managed failures (`409 idempotency_conflict`, `403`, `404`, `502`,
   `504`, etc.) are surfaced verbatim as structured JSON errors; the endpoint
   never silently falls back to Local execution.
@@ -240,16 +248,18 @@ handoffPrompt, deliveryMode: 'draft', ... }`. The WebShell writes
     editable handoff context preview with live UTF-8 byte counter, truncation /
     redaction / omitted-tool badges, and `draft` vs `submit` delivery mode
     selector.
-  - All new UI copy is placed in `fork-to-managed-messages.ts` (with a
-    matching `.transcript-stub.ts` entry in `vite.lib.config.ts`) and wired
-    into all five WebShell catalogs (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`).
+  - All new UI copy lives in `fork-to-managed-messages.ts` and is spread into
+    the existing `daemon-ops-messages.ts` interactive dialog catalog (which is
+    already replaced by an empty stub in the transcript build), so all five
+    WebShell catalogs (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`) receive the
+    translations while the exported transcript bundle gains zero bytes.
 
 ## Acceptance Criteria
 
 1. Large JSONL files (e.g., > 5 MiB with oversized single lines and base64
-   blobs) extract deterministically within the configured UTF-8 and JSON
-   serialized byte budget without OOM, setting `truncated: true` and
-   `sourceWindowed: true`.
+   blobs) extract deterministically within the configured JSON-serialized
+   UTF-8 byte budget (which upper-bounds raw UTF-8) without OOM, setting
+   `truncated: true` and `sourceWindowed: true`.
 2. Embedded secrets (Bearer tokens, API keys, PEM keys, JWTs, URL credentials)
    are replaced with `[REDACTED]` with positive `redactedCount` evidence; raw
    secrets never appear in preview or submitted handoff text.

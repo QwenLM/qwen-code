@@ -85,6 +85,8 @@ Local JSONL 转录全量转换为 Managed 日志格式，既脆弱又容易丢�
     `custom_title`、`gitBranch`、`cwd` 与首条用户目标），再跳转到
     `fileSize - MAX_SOURCE_READ_BYTES`（丢弃至首个 `\n` 之前的残缺首行）提取近期轮次，
     并标记 `sourceWindowed = true`、`truncated = true`。
+  - 由于大文件中部区间刻意为不读取区域，仅写在该区间的元数据（例如会话中途更新的
+    `custom_title`）不会被恢复；本摘要明确是有界的近期上下文摘要。
 - **单行字节上限**：`MAX_LINE_BYTES = 256 KiB`。单行若超过上限（如内嵌数 MB 的
   base64 图片或超长工具输出 JSON），流式跳过该行剩余字节而不在内存中拼接，计入
   `skippedOversizedLines` 并标记 `truncated = true`。
@@ -118,8 +120,9 @@ Local JSONL 转录全量转换为 Managed 日志格式，既脆弱又容易丢�
 ### 序列化字节预算与确定性分配
 
 - 默认预算：`DEFAULT_MAX_HANDOFF_BYTES = 16 KiB`（UTF-8 字节）。
-- 硬上限：`MAX_ALLOWED_HANDOFF_BYTES = 32 KiB`（同时校验原始 UTF-8 字节数与
-  `JSON.stringify(handoffPrompt)` 序列化字节数）。
+- 硬上限：`MAX_ALLOWED_HANDOFF_BYTES = 32 KiB`，按 `JSON.stringify(text)` 的 UTF-8
+  序列化字节数校验（JSON 字符串编码长度恒不小于原 UTF-8 正文长度，因此该上限同时
+  约束 `stats.handoffBytes` 报告的原始 UTF-8 字节数）。
 - 确定性分配顺序：
   1. 固定结构 Handoff 头部（明确声明由本地只读会话 Fork、源 `sessionId`、分支名与
      提取/截断/脱敏统计）。
@@ -178,8 +181,10 @@ Local JSONL 转录全量转换为 Managed 日志格式，既脆弱又容易丢�
   2. 通过服务端签名调用 `POST /api/agent/web-shell/v1/workspaces/get` 核实目标
      Managed 工作区存在、`state === 'active'` 且 `canCreateSession === true`（否则
      返回 `404` 或 `409 target_workspace_unavailable`）。
-  3. 用户确认/编辑后的 `handoffPrompt` 非空、无 NUL 字节、已净化危险控制字符，且原始
-     UTF-8 与 JSON 序列化字节数均不超过 `MAX_ALLOWED_HANDOFF_BYTES`。
+  3. 用户确认/编辑后的 `handoffPrompt` 非空、无 NUL 字节、经服务端二次净化与控制
+     字符/凭据脱敏（`redactHandoffText`，确保客户端编辑内容无法绕过凭据脱敏），且
+     JSON 序列化字节数不超过 `MAX_ALLOWED_HANDOFF_BYTES`。最终脱敏后的正文返回给弹窗
+     （用于草稿填充）并在 `submit` 模式下作为 `input` 提交。
 - Managed 上游错误（`409 idempotency_conflict`、`403`、`404`、`502`、`504` 等）以
   结构化 JSON 明确透传，绝不静默回退到 Local 执行。
 
@@ -198,15 +203,16 @@ Local JSONL 转录全量转换为 Managed 日志格式，既脆弱又容易丢�
   - 展示目标 Managed 工作区匹配状态与选择器、可编辑标题、可编辑 handoff 上下文预览、
     实时 UTF-8 字节计数、截断/脱敏/已剥离工具输出徽章，以及 `draft` / `submit` 交付
     模式单选切换。
-  - 全部新增文案集中在 `fork-to-managed-messages.ts`（并配套
-    `.transcript-stub.ts` 接入 `vite.lib.config.ts`），同步接入全部 5 个 WebShell
-    语言目录（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`）。
+  - 全部新增文案集中在 `fork-to-managed-messages.ts`，并通过既有交互式弹窗目录
+    `daemon-ops-messages.ts` spread 合入（该模块在 transcript 构建中已整体替换为空
+    stub），同步进入全部 5 个 WebShell 语言目录（`en`、`zh-CN`、`zh-TW`、`ru`、
+    `ar`），同时使导出转录包体积保持零字节增量。
 
 ## 验收标准
 
-1. 超大 JSONL（如 > 5 MiB、含超长单行与 base64 二进制块）在严格 UTF-8 与 JSON 序列
-   化字节预算内确定性提取完成，不 OOM，并正确标记 `truncated: true` 与
-   `sourceWindowed: true`。
+1. 超大 JSONL（如 > 5 MiB、含超长单行与 base64 二进制块）在严格 JSON 序列化 UTF-8
+   字节预算（同时上界约束原始 UTF-8 字节数）内确定性提取完成，不 OOM，并正确标记
+   `truncated: true` 与 `sourceWindowed: true`。
 2. 各类敏感凭据（Bearer Token、API Key、PEM 私钥、JWT、URL 凭据）全部脱敏为
    `[REDACTED]` 且具备正向 `redactedCount` 证据，预览与提交正文中零原始凭据残留。
 3. 符号链接 JSONL、符号链接 `chats/` 目录以及 FIFO/目录等非常规文件被 `O_NOFOLLOW`

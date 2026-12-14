@@ -11,13 +11,36 @@ import { ZH_TW } from '../../i18n-zh-tw.js';
 import { RU } from '../../i18n-ru.js';
 import { AR } from '../../i18n-ar.js';
 import * as forkReal from './fork-to-managed-messages.js';
-import * as forkStub from './fork-to-managed-messages.transcript-stub.js';
+import {
+  DAEMON_OPS_MESSAGES_AR,
+  DAEMON_OPS_MESSAGES_EN,
+  DAEMON_OPS_MESSAGES_RU,
+  DAEMON_OPS_MESSAGES_ZH,
+  DAEMON_OPS_MESSAGES_ZH_TW,
+} from './daemon-ops-messages.js';
 
 describe('fork-to-managed-messages catalog parity', () => {
-  it('stub exports the exact same symbol set as the real messages module', () => {
-    expect(Object.keys(forkStub).sort()).toEqual(Object.keys(forkReal).sort());
-    for (const value of Object.values(forkStub)) {
-      expect(value).toEqual({});
+  it('is spread into the already-stubbed interactive daemon-ops dialog catalog for every locale', () => {
+    const pairs: Array<
+      [string, Record<string, unknown>, Record<string, unknown>]
+    > = [
+      ['EN', forkReal.FORK_TO_MANAGED_MESSAGES_EN, DAEMON_OPS_MESSAGES_EN],
+      ['ZH', forkReal.FORK_TO_MANAGED_MESSAGES_ZH, DAEMON_OPS_MESSAGES_ZH],
+      [
+        'ZH_TW',
+        forkReal.FORK_TO_MANAGED_MESSAGES_ZH_TW,
+        DAEMON_OPS_MESSAGES_ZH_TW,
+      ],
+      ['RU', forkReal.FORK_TO_MANAGED_MESSAGES_RU, DAEMON_OPS_MESSAGES_RU],
+      ['AR', forkReal.FORK_TO_MANAGED_MESSAGES_AR, DAEMON_OPS_MESSAGES_AR],
+    ];
+    for (const [name, forkCatalog, daemonOpsCatalog] of pairs) {
+      for (const [key, value] of Object.entries(forkCatalog)) {
+        expect(
+          daemonOpsCatalog[key],
+          `${name} daemon-ops catalog missing ${key}`,
+        ).toBe(value);
+      }
     }
   });
 

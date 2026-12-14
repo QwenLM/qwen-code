@@ -33,6 +33,7 @@ import {
   MAX_FORK_HANDOFF_BYTES,
   MIN_FORK_HANDOFF_BYTES,
   openRegularTranscriptReadOnly,
+  redactHandoffText,
   sanitizeHandoffControlChars,
   type LocalSessionForkExtraction,
   type ManagedForkDeliveryMode,
@@ -931,9 +932,7 @@ export function mountManagedLocalForkRoutes(
             '`handoffPrompt` must not contain NUL bytes.',
           );
         }
-        const cleaned = sanitizeHandoffControlChars(
-          body['handoffPrompt'],
-        ).trim();
+        const cleaned = redactHandoffText(body['handoffPrompt']).text.trim();
         if (!cleaned) {
           throw new ManagedLocalForkError(
             'invalid_handoff_prompt',

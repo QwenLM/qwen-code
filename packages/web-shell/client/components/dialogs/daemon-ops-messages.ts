@@ -5,6 +5,13 @@
  */
 
 import { arPlural, ruPlural } from '../../utils/plural.js';
+import {
+  FORK_TO_MANAGED_MESSAGES_AR,
+  FORK_TO_MANAGED_MESSAGES_EN,
+  FORK_TO_MANAGED_MESSAGES_RU,
+  FORK_TO_MANAGED_MESSAGES_ZH,
+  FORK_TO_MANAGED_MESSAGES_ZH_TW,
+} from './fork-to-managed-messages.js';
 
 type MessageEntry =
   | string
@@ -114,6 +121,7 @@ export const DAEMON_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
     'No configured channels found in this workspace.',
   'daemonOps.channel.failed': (v) =>
     `Channel restart failed: ${v?.['error'] ?? ''}`,
+  ...FORK_TO_MANAGED_MESSAGES_EN,
 };
 
 export const DAEMON_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -207,6 +215,7 @@ export const DAEMON_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
     `已重启 ${v?.['ok'] ?? 0} 个；失败：${v?.['failed'] ?? ''}`,
   'daemonOps.channel.noneConfigured': '该工作区未发现已配置的频道。',
   'daemonOps.channel.failed': (v) => `频道重启失败：${v?.['error'] ?? ''}`,
+  ...FORK_TO_MANAGED_MESSAGES_ZH,
 };
 
 export const DAEMON_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
@@ -302,6 +311,7 @@ export const DAEMON_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     `已重新啟動 ${v?.['ok'] ?? 0} 個；失敗：${v?.['failed'] ?? ''}`,
   'daemonOps.channel.noneConfigured': '此工作區未發現已設定的頻道。',
   'daemonOps.channel.failed': (v) => `頻道重新啟動失敗：${v?.['error'] ?? ''}`,
+  ...FORK_TO_MANAGED_MESSAGES_ZH_TW,
 };
 
 export const DAEMON_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
@@ -416,6 +426,7 @@ export const DAEMON_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
     'В этой рабочей области не найдены настроенные каналы.',
   'daemonOps.channel.failed': (v) =>
     `Не удалось перезапустить канал: ${v?.['error'] ?? ''}`,
+  ...FORK_TO_MANAGED_MESSAGES_RU,
 };
 
 export const DAEMON_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
@@ -528,4 +539,5 @@ export const DAEMON_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
     'لم يتم العثور على قنوات مهيأة في مساحة العمل هذه.',
   'daemonOps.channel.failed': (v) =>
     `فشلت إعادة تشغيل القناة: ${v?.['error'] ?? ''}`,
+  ...FORK_TO_MANAGED_MESSAGES_AR,
 };

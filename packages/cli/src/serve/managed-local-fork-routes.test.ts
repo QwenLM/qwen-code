@@ -507,6 +507,47 @@ describe('POST /managed/local/fork-preview & /fork-to-managed', () => {
       expect(afterStat.mtimeMs).toBe(beforeStat.mtimeMs);
     });
 
+    it('re-sanitizes and re-redacts client-edited handoffPrompt server-side before forwarding to Managed', async () => {
+      const sessionId = 'session-redact-edit-001';
+      await writeFile(
+        path.join(fixture!.chatsDir, `${sessionId}.jsonl`),
+        `${JSON.stringify({ type: 'user', message: { parts: [{ text: 'original local turn' }] } })}\n`,
+        'utf8',
+      );
+
+      const res = await fixture!.post(
+        '/managed/local/fork-to-managed',
+        {
+          sourceSessionId: sessionId,
+          sourceWorkspace: fixture!.workspaceDir,
+          targetWorkspaceId: 'ws-managed-1',
+          title: 'Edited Secret Prompt',
+          handoffPrompt:
+            'Use Authorization: Bearer sk-proj-editSecret0123456789abcdef and \u001b[31mANSI\u001b[0m with ghp_0123456789abcdefghijklmnopqrstuvwxyz',
+          deliveryMode: 'submit',
+        },
+        { 'Idempotency-Key': 'fork-key-edit-redact-1' },
+      );
+      expect(res.status).toBe(201);
+      const body = (await res.json()) as { handoffPrompt: string };
+      expect(body.handoffPrompt).toContain('[REDACTED]');
+      expect(body.handoffPrompt).toContain('ANSI');
+      expect(body.handoffPrompt).not.toContain('\u001b');
+      expect(body.handoffPrompt).not.toContain('sk-proj-editSecret');
+      expect(body.handoffPrompt).not.toContain('ghp_0123456789');
+
+      const createCall = fixture!.calls.find(
+        (c) => c.url === '/api/agent/web-shell/v1/sessions/create',
+      );
+      expect(createCall).toBeDefined();
+      verifyHmacSignature(createCall!);
+      const sentBody = JSON.parse(createCall!.body.toString('utf8')) as {
+        input?: Array<{ type: string; text?: string }>;
+      };
+      expect(sentBody.input?.[0]?.text).toBe(body.handoffPrompt);
+      expect(sentBody.input?.[0]?.text).not.toContain('sk-proj-editSecret');
+    });
+
     it('rejects unavailable target workspaces, oversized prompts, symlinks, and propagates upstream 409 conflicts', async () => {
       const sessionId = 'session-errors-001';
       await writeFile(
