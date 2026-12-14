@@ -12190,6 +12190,7 @@ describe('CoreToolScheduler telemetry spans', () => {
     onToolCallsUpdate?: ReturnType<typeof vi.fn>;
     isFinished?: () => boolean;
     shouldObserveProducer?: (callId: string) => boolean;
+    beforeHookContexts?: () => Promise<void>;
     configOverrides?: Record<string, unknown>;
   };
 
@@ -12248,6 +12249,7 @@ describe('CoreToolScheduler telemetry spans', () => {
         onToolCallsUpdate,
         isFinished: options.isFinished,
         shouldObserveProducer: options.shouldObserveProducer,
+        beforeHookContexts: options.beforeHookContexts,
       },
     );
     return { scheduler, onAllToolCallsComplete, onToolCallsUpdate, ensureTool };
@@ -14359,6 +14361,28 @@ describe('CoreToolScheduler telemetry spans', () => {
     expect(execute).toHaveBeenCalledTimes(1);
     expect(functionResponseIn(call)?.id).toBe('budget-call');
     expect(functionResponseIn(call)?.response?.['output']).toBe(body);
+  });
+
+  it('drops PreToolUse context when the turn is cancelled while the host reports the results', async () => {
+    const execute = vi.fn().mockResolvedValue(textResult('done'));
+    const abortController = new AbortController();
+    const { scheduler, onAllToolCallsComplete } = buildScheduler({
+      execute,
+      hooks: preContextBus({ additionalContext: 'P02A_HOST_CANCEL' }),
+      // Cancel a tick later, so only an awaited callback drops the context.
+      beforeHookContexts: () =>
+        new Promise((resolve) => setTimeout(resolve, 0)).then(() =>
+          abortController.abort(),
+        ),
+    });
+    await scheduler.schedule(
+      [toolRequest('host-call', 'mockTool', {}, 'prompt-host')],
+      abortController.signal,
+    );
+    const [call] = await settledLastBatch(onAllToolCallsComplete);
+
+    expectStatus(call, 'success');
+    expect(functionResponseIn(call)?.response?.['output']).toBe('done');
   });
 
   it('keeps PreToolUse context on its own call within a batch and bounds it', async () => {
