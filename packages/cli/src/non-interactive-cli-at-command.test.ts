@@ -16,6 +16,7 @@ import type {
 import {
   ApprovalMode,
   createGoalRuntime,
+  FatalInputError,
   LlmEventType,
   uiTelemetryService,
 } from '@qwen-code/qwen-code-core';
@@ -318,5 +319,34 @@ describe('runNonInteractive @-command lazy loading', () => {
       'prompt-id-no-at',
       expect.any(Object),
     );
+  });
+
+  it('throws FatalInputError and does not call the model when handleAtCommand fails', async () => {
+    const { handleAtCommand } = await import(
+      './ui/hooks/atCommandProcessor.js'
+    );
+    const mockHandleAtCommand = vi.mocked(handleAtCommand);
+    mockHandleAtCommand.mockReset();
+    mockHandleAtCommand.mockResolvedValue({
+      processedQuery: null,
+      shouldProceed: false,
+    });
+
+    await expect(
+      runNonInteractive(
+        mockConfig,
+        mockSettings,
+        'Summarize @missing.txt',
+        'prompt-id-at-fail',
+      ),
+    ).rejects.toThrow(
+      new FatalInputError('Exiting due to an error processing the @ command.'),
+    );
+
+    expect(mockHandleAtCommand).toHaveBeenCalledTimes(1);
+    expect(mockHandleAtCommand).toHaveBeenCalledWith(
+      expect.objectContaining({ query: 'Summarize @missing.txt' }),
+    );
+    expect(mockLlmClient.sendMessageStream).not.toHaveBeenCalled();
   });
 });
