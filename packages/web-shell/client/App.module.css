@@ -573,6 +573,11 @@
   --primary-foreground: #fafafa;
   --secondary: #f3f3f5;
   --secondary-foreground: #747476;
+  --session-detail-foreground: color-mix(
+    in srgb,
+    var(--secondary-foreground) 90%,
+    var(--foreground)
+  );
   --muted: #f3f3f5;
   --muted-foreground: #a3a3a5;
   --accent: #f3f3f5;
@@ -1178,6 +1183,7 @@
    Firefox 146+), newer than `:has()` (Chrome 105+, Safari 15.4+, Firefox 121+).
    See docs/design/web-shell/web-shell-native-at-scope.md. */
 .composerStatusRow {
+  container-type: inline-size;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1191,8 +1197,39 @@
 }
 
 .composerStatusRow > [data-web-shell-streaming-status] {
+  flex: 0 1 auto;
   min-width: 0;
   max-width: 100%;
+}
+
+/* Let a background-turn status line grow into the free space beside chips so
+   its capped-width `.label` can expand up to its natural width or ellipsize on
+   one line instead of kicking chips onto a second line. */
+.composerStatusRow
+  > [data-web-shell-streaming-status][data-has-background-label] {
+  flex: 1 1 auto;
+}
+
+@supports (container-type: inline-size) {
+  /* Tighten the row's column gap when the enclosing pane container narrows
+     (<= 520px). Because this rule styles `.composerStatusRow` itself, it
+     resolves against the ancestor pane container, not the row's own container. */
+  @container (max-width: 520px) {
+    .composerStatusRow {
+      column-gap: 8px;
+    }
+  }
+
+  /* Once the background label hides inside a row <= 480px, return the status
+     line to its intrinsic width so chips wrap cleanly when space runs out.
+     This rule styles a child, so it resolves against `.composerStatusRow`'s
+     own inline-size container. */
+  @container (max-width: 480px) {
+    .composerStatusRow
+      > [data-web-shell-streaming-status][data-has-background-label] {
+      flex: 0 1 auto;
+    }
+  }
 }
 
 /* Both idle children keep `flex-shrink: 0` for their block-level uses, so as

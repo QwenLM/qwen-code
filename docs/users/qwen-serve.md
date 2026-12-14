@@ -998,7 +998,18 @@ Open a closed worktree session and wait for its working directory to be restored
 
 In Web Shell, a `first-turn` launch shows in the chip above the caller's composer. The chip can stay after the tool stops waiting. It disappears when the turn finishes or the 30-minute observation limit expires, and the target can continue running after that limit. The observation clock pauses while the target waits for input. Click the chip to open the target in the side panel. Approve or answer there only if the target workspace's permission policy allows that client to vote. With `designated`, a request tied to the client that originated the prompt can only be answered or approved by that client. With `local-only`, approval and answer requests must reach the daemon over a loopback connection. Under `consensus`, a panel client that joins after a request was issued cannot approve it or answer the question.
 
-In Web Shell, type `/send [--workspace <name>] [--session-id <id>] <message>` in the composer. Without `--workspace` it goes to the current workspace, and without `--session-id` it starts a new session there; completion lists the trusted workspaces and the sessions of the one you picked. The page stays where it is: a chip above the composer shows while the target works, and clicking it opens the target, live and read-only, in the right panel, where you can also answer its approvals and questions; while it waits for one, the chip says so. The open session shows the message you sent, headed with where it went. When the target finishes, the open session runs a turn headed as a cross-session message from it and tells you what it replied. In the target, the message is headed with the session it came from. This works like a `sent` launch of the tool with the open session as the caller, but as if you typed the message into the target directly: naming the workspace is the approval, so nothing is asked separately; the target keeps its own approval mode; and it works from a sub-session's page too. The open session needs chat recording enabled.
+In Web Shell, use `/send [--workspace <name>] [--session-id <id>] <message>` to send a message to another session on this daemon. Without `--workspace` it goes to the current workspace. Without `--session-id` it starts a new session. The composer suggests trusted workspaces and their sessions. Selecting a workspace approves a local send, the target keeps its own approval mode, and you can send from a sub-session's page too. The chip above the composer opens the local session in the side panel and shows when the session needs an answer or approval.
+
+To send to a linked daemon, name the link and a workspace path or ID on that daemon. To continue the conversation, use the full session ID returned by the linked daemon.
+
+```text
+/send --daemon devbox --workspace "/work/my project" Summarize the failing tests
+/send --daemon devbox --workspace "/work/my project" --session-id <id> Explain the first failure
+```
+
+The remote daemon applies the same permissions as a linked tool call. Only children created under the same grant and caller session can receive follow-ups. The task opens through an existing connection to the remote daemon. The composer does not suggest local workspaces or sessions for a remote target. Upgrade Web Shell and the sending daemon before using `--daemon`. An older Web Shell may treat that option as message text and send it locally.
+
+For both kinds of send, the open session needs chat recording enabled. It shows the outgoing message and reports the reply when the target finishes.
 
 The read-only panel shows saved MCP card output or a summary. If the destination workspace uses the `consensus` permission policy, open the destination session and send the message there.
 

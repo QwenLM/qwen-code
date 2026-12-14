@@ -106,8 +106,8 @@ import {
 } from './session-config-sync.js';
 import {
   eventPromptId,
+  findLiveJournalRepairPlan,
   findLiveJournalRepairSuffix,
-  findLiveJournalRepairTarget,
   type LiveJournalRepairSuffix,
   type LiveJournalRepairTarget,
 } from './live-journal-repair.js';
@@ -165,7 +165,8 @@ import {
   getCurrentMode,
   getPlanExecutionMode,
   getReplayUsageSummary,
-  getSessionDisplayName,
+  getActiveSessionDisplayName,
+  getConnectedDisplayNameFields,
   mapProviderStatus,
   mapSessionContextModels,
   mapSessionContextReasoning,
@@ -229,7 +230,10 @@ import {
   useTurnNotificationBinding,
 } from './turn-notification-context.js';
 import { SESSION_TURN_NAVIGATION_FEATURE } from '../../constants/sessions.js';
-import { isGeneratedUiPolicyEvent } from './generated-ui-policy.js';
+import {
+  isGeneratedUiCurrent,
+  isGeneratedUiPolicyEvent,
+} from './generated-ui-policy.js';
 import { resolveStandaloneApprovalMode } from './standalone-approval-mode.js';
 import {
   createDaemonTurnNavigationStore,
@@ -3364,15 +3368,14 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               repairingEpisode && repairSuffix && markerStillVisible
                 ? repairSuffix.events
                 : replayEvents;
-            const replayTarget = findLiveJournalRepairTarget(
-              activeSession.sessionId,
-              liveJournal,
-              activeSession.lastEventId,
-              activeSession.replayDegraded,
-            );
-            const markerIndex = replayTarget
-              ? sourceEvents.indexOf(replayTarget.marker)
-              : -1;
+            const { target: replayTarget, checkpointIndex } =
+              findLiveJournalRepairPlan(
+                activeSession.sessionId,
+                sourceEvents,
+                liveJournal,
+                activeSession.lastEventId,
+                activeSession.replayDegraded,
+              );
             const notificationReplayEvents: DaemonEvent[] = [];
             const eventGroups: Array<{
               transcript: DaemonUiEvent[];
@@ -3539,13 +3542,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                     },
               );
               let nextCheckpoint: DaemonTranscriptState | undefined;
-              if (markerIndex < 0 && repairingEpisode === undefined) {
+              if (checkpointIndex < 0 && repairingEpisode === undefined) {
                 // Ordinary replay needs no intermediate checkpoint. Dispatch
                 // once so rebuilding a long transcript stays O(B), not O(E×B).
                 replayStore.dispatch(allUiEvents);
               } else {
                 for (const [index, group] of eventGroups.entries()) {
-                  if (index === markerIndex) {
+                  if (index === checkpointIndex) {
                     nextCheckpoint = replayStore.getSnapshot();
                   }
                   replayStore.dispatch(group.transcript);
@@ -3721,7 +3724,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   getTurnNotificationContent(
                     event,
                     store.getSnapshot().blocks,
-                    getSessionDisplayName(activeSession.state),
+                    getActiveSessionDisplayName(activeSession),
                   ),
                 );
               }
@@ -3768,11 +3771,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               activeProductSessionContext.kind === 'standalone'
                 ? getStandaloneConnectionState(activeSession.session)
                 : undefined,
-            displayName:
-              getSessionDisplayName(activeSession.state) ??
-              (current.sessionId === activeSession.sessionId
-                ? current.displayName
-                : undefined),
+            ...getConnectedDisplayNameFields(current, activeSession),
             tokenUsage:
               replayUsage.tokenUsage ??
               (current.sessionId === activeSession.sessionId
@@ -4066,7 +4065,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   ? mapSessionContextReasoning(context)
                   : current.reasoning,
               displayName:
-                getSessionDisplayName(activeSession.state) ??
+                getActiveSessionDisplayName(activeSession) ??
                 current.displayName,
               contextWindow: configSnapshotCurrent
                 ? (sessionContextWindow ?? current.contextWindow)
@@ -4854,7 +4853,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                     store.getSnapshot().blocks,
                     connectionRef.current.sessionId === activeSession.sessionId
                       ? connectionRef.current.displayName
-                      : getSessionDisplayName(activeSession.state),
+                      : getActiveSessionDisplayName(activeSession),
                   );
                 });
               }
@@ -6591,12 +6590,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       eventEpoch: generatedUiEventEpoch,
       captureOwner() {
         const owner = ownerGuardValue.capture({ includeRecovery: true });
+        const rev = generatedUiRevocations.current.get(appSession);
         return {
           isCurrent: () =>
-            // owner.isCurrent() already rejects a recovery that started after
-            // this capture. Comparing with the generation seen at render as
-            // well rejected every attach during a turn: sending a prompt
-            // advances the generation without changing the capability receipt.
+            // Owner rejects later recovery; rev rejects ABA policy flips.
             owner.isCurrent() &&
             !manualSessionClearRef.current &&
             generatedUiScopeRef.current === generatedUiScope &&
@@ -6605,9 +6602,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             appSession.eventEpoch === generatedUiEventEpoch &&
             connectionRef.current.status === 'connected' &&
             connectionRef.current.sessionId === appSession.sessionId &&
-            appSession.session.generatedUi === generatedUi &&
-            generatedUi?.version === 1 &&
-            generatedUi.enabled === true,
+            generatedUiRevocations.current.get(appSession) === rev &&
+            isGeneratedUiCurrent(generatedUi, appSession.session.generatedUi),
         };
       },
     };

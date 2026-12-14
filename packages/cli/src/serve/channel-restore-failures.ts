@@ -5,7 +5,7 @@
  */
 
 import { redactLogCredentials } from '@qwen-code/acp-bridge/logRedaction';
-import { sanitizeLogText } from '@qwen-code/channel-base';
+import { sanitizeLogText } from '@qwen-code/channel-base/sanitize';
 import { normalizeWorkerDiagnostic } from './channel-worker-diagnostics.js';
 
 /**

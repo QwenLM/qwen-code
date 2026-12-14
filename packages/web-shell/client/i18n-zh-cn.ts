@@ -26,6 +26,7 @@ import { ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/managed/managed-artif
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_ZH } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-messages.js';
+import { SESSION_STACK_MESSAGES_ZH } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
@@ -823,6 +824,8 @@ export const ZH: Messages = {
   'toolName.team_plan_approval': '团队计划审批',
   'toolName.loop_wakeup': '循环唤醒',
   'toolName.create_sub_session': '创建子会话',
+  'toolName.list_sub_sessions': '列出子会话',
+  'toolName.wait_sub_sessions': '等待子会话',
   'toolName.read_mcp_resource': '读取 MCP 资源',
   'toolName.artifact': '制品',
   'toolName.record_artifact': '记录制品',
@@ -1395,11 +1398,13 @@ export const ZH: Messages = {
   'send.workspaceLocked': '此视图只能向当前工作区发送消息并打开其中的会话。',
   'send.remoteSessionUnavailable': (v) =>
     `这个子会话运行在关联的 daemon「${v?.['name'] ?? ''}」上。请先把这个浏览器连接到该 daemon，再打开它。`,
-  'send.missingMessage':
-    '请在选项后写上消息：/send [--workspace <名称>] [--session-id <id>] <消息>',
+  'send.daemonUnavailable':
+    '请先升级 Web Shell、SDK 和发起端 daemon，再使用 /send --daemon。',
+  'send.missingMessage': '请输入 /send 消息。',
   'send.missingValue': (v) => `${v?.option ?? ''} 缺少值`,
   'send.duplicateOption': (v) => `${v?.option ?? ''} 重复了`,
-  'send.option.workspace': '发送到哪个 workspace（默认当前）',
+  'send.option.daemon': '连接名（需填 --workspace）',
+  'send.option.workspace': '目标工作区',
   'send.option.sessionId': '发送到哪个会话（默认新建）',
   'at.category.mcpResources': 'MCP 资源',
   'at.category.mcpResources.description': '引用 MCP server 资源',
@@ -2593,6 +2598,9 @@ export const ZH: Messages = {
   'turnOutputs.closeFileTree': '关闭文件树',
   'turnOutputs.artifactMissing': '工作区中未找到该文件',
   'turnOutputs.artifactChanged': '登记后已被修改',
+  'turnOutputs.artifactReference': '参考',
+  'turnOutputs.artifactOversized': '文件过大',
+  'turnOutputs.artifactContentUnavailable': '内容不可用',
   'turnOutputs.artifactUnavailable': (v) =>
     v?.path ? `工作区中未找到该文件 · ${v.path}` : '工作区中未找到该文件',
   'sidebar.label': '工作区侧边栏',
@@ -2650,6 +2658,12 @@ export const ZH: Messages = {
   'sidebar.copySessionId': '复制会话 ID',
   'sidebar.copySessionIdFailed': '复制会话 ID 失败',
   'sidebar.sessionIdCopied': '会话 ID 已复制',
+  'sidebar.copySessionLink': '复制会话链接',
+  'sidebar.sessionLinkCopied': '会话链接已复制',
+  'sidebar.sessionLinkCopyFailed': '复制会话链接失败',
+  'sidebar.actionBusy': '操作进行中',
+  'sidebar.pullRequests': '拉取请求',
+  'sidebar.sessionDetails': '会话详情',
   'sidebar.workspaceUntrusted': '未信任',
   'sidebar.manageWorkspaces': '管理工作区…',
   'sidebar.collapseAllWorkspaces': '收起所有工作区',
@@ -3068,6 +3082,9 @@ export const ZH: Messages = {
   'background.peer': '跨会话消息',
   'background.details': '查看详情',
   'background.processing': (v) => `正在处理 ${v?.label ?? ''} 结果`,
+  'background.peerFrom': (v) => `来自另一个会话（${v?.who ?? ''}）`,
+  'background.peerController': (v) => `控制器（${v?.who ?? ''}）`,
+  'background.peerProcess': (v) => `进程（${v?.who ?? ''}）`,
   'background.source': '来源',
   'background.pending': '等待处理',
   'background.rounds.shell': (v) => `${v?.count ?? 0} 轮后台 Shell 任务`,
@@ -4171,6 +4188,8 @@ export const ZH: Messages = {
   'trajectory.turnPartial': (v) => `第 ${v?.index ?? 0} 轮（接上文）`,
   'trajectory.turnSummary': (v) =>
     `${v?.requests ?? 0} 次请求 · ${v?.tools ?? 0} 次工具 · 主模型累计 ${v?.duration ?? ''}`,
+  'trajectory.turnSummaryNoRequests': (v) =>
+    `— · ${v?.tools ?? 0} 次工具 · 主模型累计 ${v?.duration ?? ''}`,
   'trajectory.request': '模型请求',
   'trajectory.requestFailed': '请求失败',
   'trajectory.toolFailed': '工具失败',
@@ -4320,7 +4339,7 @@ export const ZH: Messages = {
   'waitingGame.cleared': (v) => `消除 ${v?.count ?? 0} 列 · +${v?.score ?? 0}`,
   'waitingGame.mute': '关闭游戏音效',
   'waitingGame.unmute': '开启游戏音效',
-  'stream.tokens': (v) => `${v?.count ?? 0} tokens`,
+  'stream.tokens': (v) => `${v?.count ?? 0} tok`,
   'theme.current': (v) => `当前：${v?.theme ?? ''}`,
   'theme.auto': '自动',
   'theme.dark': '暗色',
@@ -4459,6 +4478,7 @@ export const ZH: Messages = {
   'environment.history': '提交历史',
   'environment.agents': '子智能体',
   'environment.unnamedAgent': (v) => `智能体（${v?.index ?? 0}）`,
+  'environment.subSessions': '子会话',
   'workflow.open': '打开智能体工作流',
   'workflow.mainAgent': '主智能体',
   'workflow.empty': '此工作流中暂无子智能体',
@@ -5441,6 +5461,7 @@ export const ZH: Messages = {
   'localControl.openSettings': '打开设置',
   'welcome.exitShellForSuggestion': '退出 Shell 模式后即可使用任务建议。',
   'welcome.modeHint': 'Shift+Tab 或 /approval-mode',
+  'welcome.placeholder': '描述任务，或用 @ 引用文件',
   'welcome.prompt': '你想构建什么？',
   'welcome.taskSuggestions': '任务建议',
   'welcome.titlePrefix': '欢迎使用',
@@ -5463,6 +5484,7 @@ export const ZH: Messages = {
   ...TRAJECTORY_WINDOW_MESSAGES_ZH,
   ...ARCHIVED_SESSIONS_MESSAGES_ZH,
   ...PR_ATTENTION_MESSAGES_ZH,
+  ...SESSION_STACK_MESSAGES_ZH,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_ZH,
   ...DAEMON_STATUS_MESSAGES_ZH,
 };

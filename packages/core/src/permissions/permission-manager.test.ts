@@ -2474,6 +2474,16 @@ describe('PermissionManager', () => {
       expect(await enabled('autofix_pr')).toBe(true);
     });
 
+    it('coreTools allowlist gates sub-session query tools', async () => {
+      pm = makePm({ coreTools: ['read_file'] });
+      expect(await enabled('list_sub_sessions')).toBe(false);
+      expect(await enabled('wait_sub_sessions')).toBe(false);
+
+      pm = makePm({ coreTools: ['ListSubSessions', 'WaitSubSessions'] });
+      expect(await enabled('list_sub_sessions')).toBe(true);
+      expect(await enabled('wait_sub_sessions')).toBe(true);
+    });
+
     it('coreTools allowlist gates managed memory tools', async () => {
       pm = new PermissionManager(makeConfig({ coreTools: ['read_file'] }));
       pm.initialize();

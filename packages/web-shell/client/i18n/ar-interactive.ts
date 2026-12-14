@@ -2125,6 +2125,12 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.copySessionId': 'نسخ معرّف الجلسة',
   'sidebar.copySessionIdFailed': 'فشل نسخ معرّف الجلسة',
   'sidebar.sessionIdCopied': 'تم نسخ معرّف الجلسة',
+  'sidebar.copySessionLink': 'نسخ رابط الجلسة',
+  'sidebar.sessionLinkCopied': 'تم نسخ رابط الجلسة',
+  'sidebar.sessionLinkCopyFailed': 'فشل نسخ رابط الجلسة',
+  'sidebar.actionBusy': 'العملية قيد التنفيذ',
+  'sidebar.pullRequests': 'طلبات السحب',
+  'sidebar.sessionDetails': 'تفاصيل الجلسة',
   'sidebar.workspaceUntrusted': 'غير موثوقة',
   'sidebar.manageWorkspaces': 'إدارة مساحات العمل…',
   'sidebar.collapseAllWorkspaces': 'طي جميع مساحات العمل',
@@ -2692,6 +2698,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'retry.none': 'لا يوجد طلب فاشل لإعادة محاولته.',
   'background.running': 'تعمل مهام في الخلفية',
   'background.processing': (v) => `جارٍ معالجة نتائج ${v?.['label'] ?? ''}`,
+  'background.peerFrom': (v) => `من جلسة أخرى (${v?.['who'] ?? ''})`,
+  'background.peerController': (v) => `وحدة تحكم (${v?.['who'] ?? ''})`,
+  'background.peerProcess': (v) => `عملية (${v?.['who'] ?? ''})`,
   'branch.failed': 'فشل تفريع الجلسة.',
   'branch.stale': 'لم يعد هذا الرد على مسار السجل النشط. تم تحديث النص.',
   'branch.staleRefreshFailed':
@@ -3669,6 +3678,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'trajectory.turnPartial': (v) => `الدور ${v?.['index'] ?? 0} (متابعة)`,
   'trajectory.turnSummary': (v) =>
     `${arPlural(v?.['requests'], '0 طلبات', 'طلب واحد', 'طلبان', `${v?.['requests']} طلبات`, `${v?.['requests']} طلبًا`, `${v?.['requests']} طلب`)} · ${arPlural(v?.['tools'], '0 أدوات', 'أداة واحدة', 'أداتان', `${v?.['tools']} أدوات`, `${v?.['tools']} أداة`, `${v?.['tools']} أداة`)} · إجمالي النموذج الرئيسي ${v?.['duration'] ?? ''}`,
+  'trajectory.turnSummaryNoRequests': (v) =>
+    `— · ${arPlural(v?.['tools'], '0 أدوات', 'أداة واحدة', 'أداتان', `${v?.['tools']} أدوات`, `${v?.['tools']} أداة`, `${v?.['tools']} أداة`)} · إجمالي النموذج الرئيسي ${v?.['duration'] ?? ''}`,
   'trajectory.request': 'طلب النموذج',
   'trajectory.requestFailed': 'فشل الطلب',
   'trajectory.toolFailed': 'فشلت الأداة',
@@ -3894,6 +3905,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'environment.history': 'سجل الإيداعات',
   'environment.agents': 'الوكلاء الفرعيون',
   'environment.unnamedAgent': (v) => `وكيل (${v?.['index'] ?? 0})`,
+  'environment.subSessions': 'الجلسات الفرعية',
   'workflow.open': 'فتح سير عمل الوكيل',
   'workflow.mainAgent': 'الوكيل الرئيسي',
   'workflow.empty': 'لا يوجد وكلاء فرعيون في سير العمل هذا',
@@ -4754,6 +4766,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'welcome.exitShellForSuggestion':
     'اخرج من وضع سطر الأوامر لاستخدام مهمة مقترحة.',
   'welcome.modeHint': 'Shift+Tab أو /approval-mode',
+  'welcome.placeholder': 'صِف المهمة أو استخدم @ للإشارة إلى ملف',
   'welcome.prompt': 'ما الذي تود فعله؟',
   'welcome.taskSuggestions': 'اقتراحات المهام',
   'welcome.titlePrefix': 'مرحبًا بك في',

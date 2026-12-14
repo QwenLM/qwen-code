@@ -19,7 +19,8 @@ const MAX_CATALOG_HEAD_BYTES: usize = 1024 * 1024;
 const MAX_PROMPT_SCAN_LINES: usize = 10;
 pub(crate) const DEFAULT_MAX_FILES: usize = 10_000;
 const PROMPT_CODE_POINT_CAP: usize = 201;
-const MAX_ANNOTATED_PROMPT_BYTES: usize = LITE_READ_BUF_SIZE;
+// The dual-track catalog contract caps serialized output independently of read buffering.
+const MAX_ANNOTATED_PROMPT_BYTES: usize = 64 * 1024;
 const MAX_TOTAL_ANNOTATED_BYTES: usize = 16 * 1024 * 1024;
 
 const SIDECAR_BIT_PR: u8 = 1 << 0;
@@ -1560,6 +1561,26 @@ fn scan_catalog_to_writer<W: Write>(
     out.write_all(b"]}\n")
 }
 
+pub(crate) fn cmd_scan_catalog_to<W: Write>(
+    dir: &str,
+    threads: usize,
+    max_files: usize,
+    cursor_mtime: Option<f64>,
+    has_cursor_name: bool,
+    sink: W,
+) -> io::Result<()> {
+    let mut out = BufWriter::with_capacity(256 * 1024, sink);
+    scan_catalog_to_writer(
+        dir,
+        threads,
+        max_files,
+        cursor_mtime,
+        has_cursor_name,
+        &mut out,
+    )?;
+    out.flush()
+}
+
 pub(crate) fn cmd_scan_catalog(
     dir: &str,
     threads: usize,
@@ -1692,12 +1713,23 @@ fn scan_one_project_id(chats_dir: &Path, name: String, buf: &mut Vec<u8>) -> Pro
 }
 
 pub(crate) fn cmd_scan_project_ids(dir: &str, threads: usize, max_files: usize) -> io::Result<()> {
+    let stdout = io::stdout();
+    cmd_scan_project_ids_to(dir, threads, max_files, stdout.lock())
+}
+
+pub(crate) fn cmd_scan_project_ids_to<W: Write>(
+    dir: &str,
+    threads: usize,
+    max_files: usize,
+    sink: W,
+) -> io::Result<()> {
     let chats_dir = PathBuf::from(dir);
     let read_dir = match fs::read_dir(&chats_dir) {
         Ok(rd) => rd,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            println!("{{\"version\":1,\"entries\":[]}}");
-            return Ok(());
+            let mut out = sink;
+            out.write_all(b"{\"version\":1,\"entries\":[]}\n")?;
+            return out.flush();
         }
         Err(e) => return Err(e),
     };
@@ -1742,8 +1774,7 @@ pub(crate) fn cmd_scan_project_ids(dir: &str, threads: usize, max_files: usize) 
         }
     });
 
-    let stdout = io::stdout();
-    let mut out = BufWriter::with_capacity(128 * 1024, stdout.lock());
+    let mut out = BufWriter::with_capacity(128 * 1024, sink);
     out.write_all(b"{\"version\":1,\"entries\":[")?;
     for (idx, e) in entries.iter().enumerate() {
         if idx > 0 {
@@ -2064,6 +2095,32 @@ mod tests {
         );
         charge_carriage_budget(&mut entry, &mut exhausted);
         assert_eq!(entry.status, "fallback");
+
+        // Both unannotated shapes must stay native once the budget is spent.
+        for (id_suffix, text, annotations) in [
+            ("113", "plain prompt", ""),
+            ("114", "empty annotations", r#","inputAnnotations":[]"#),
+        ] {
+            let plain_id = format!("11111111-1111-4111-8111-111111111{id_suffix}");
+            let plain_name = format!("{plain_id}.jsonl");
+            let plain_line = format!(
+                r#"{{"sessionId":"{plain_id}","cwd":"/work","timestamp":"2026-12-11T00:00:00.000Z","type":"user","systemPayload":{{"displayText":"{text}"{annotations}}}}}"#,
+            );
+            fs::write(dir.join(&plain_name), plain_line).unwrap();
+            let mut plain = scan_one_catalog_entry(
+                &dir.0,
+                plain_name,
+                1.0,
+                &titles,
+                &recencies,
+                &masks,
+                &mut Vec::new(),
+            );
+            assert!(plain.prompt_input_annotations.is_none());
+            charge_carriage_budget(&mut plain, &mut exhausted);
+            assert_eq!(plain.status, "ok");
+            assert_eq!(plain.prompt_text.as_deref(), Some(text));
+        }
     }
 
     #[test]

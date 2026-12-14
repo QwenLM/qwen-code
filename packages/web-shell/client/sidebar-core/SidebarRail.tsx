@@ -24,6 +24,11 @@ import { shouldShowRailNavigationHint } from '../components/sidebar/mobile-sideb
 import { useI18n } from '../i18n';
 import styles from '../components/sidebar/WebShellSidebar.module.css';
 import type { SidebarNavEntry } from './contract';
+import { useBrandName } from '../brandContext';
+import {
+  SidebarThemeButton,
+  type SidebarFooterThemeControl,
+} from './SidebarFooter';
 import {
   Drawer,
   DrawerContent,
@@ -135,13 +140,32 @@ function NavigationItems({ entries }: { entries: readonly SidebarNavEntry[] }) {
       onClick={entry.onClick}
     >
       <span className={styles.navIcon}>{entry.icon}</span>
-      <span className={styles.footerButtonLabel}>{entry.label}</span>
+      <span className={styles.footerButtonLabel}>
+        {entry.displayLabel ?? entry.label}
+      </span>
       {entry.trailingBadge}
     </button>
   ));
 }
 
+function NavigationGroup({ rows }: { rows: SidebarNavEntry[][] }) {
+  const visible = rows.filter((row) => row.length);
+  if (!visible.length) return null;
+  return (
+    <div className={styles.navigationGroup}>
+      {visible.map((row) => (
+        <div className={styles.navigationPair} key={row[0]!.key}>
+          <NavigationItems entries={row} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function SidebarNavigationSheet({
+  daemonStatus,
+  versionLabel,
+  themeControl,
   entries,
   home,
   settingsActive,
@@ -156,27 +180,35 @@ export function SidebarNavigationSheet({
   diskInRail,
   healthStrips,
   collapseControl,
-}: SidebarRailProps) {
+}: SidebarRailProps & {
+  daemonStatus?: ReactNode;
+  versionLabel?: string;
+  themeControl?: SidebarFooterThemeControl | null;
+}) {
   const { t } = useI18n();
-  const items: SidebarNavEntry[] = [
-    {
-      key: 'home',
-      label: t('sidebar.home'),
-      icon: <HouseIcon size={18} />,
-      active: home.active,
-      onClick: home.onClick,
-    },
-    ...entries,
-  ];
-  if (settingsVisible) {
-    items.push({
-      key: 'settings',
-      label: t('sidebar.settings'),
-      icon: <SettingsIcon size={18} />,
-      active: settingsActive,
-      onClick: onSettingsClick,
+  const brand = useBrandName();
+  const remaining = new Map(entries.map((entry) => [entry.key, entry]));
+  remaining.set('home', {
+    key: 'home',
+    label: t('sidebar.home'),
+    icon: <HouseIcon size={18} />,
+    active: home.active,
+    onClick: home.onClick,
+  });
+  const take = (...keys: string[]) =>
+    keys.flatMap((key) => {
+      const entry = remaining.get(key);
+      remaining.delete(key);
+      return entry ? [entry] : [];
     });
-  }
+  const work = [take('home', 'sessions'), take('goals', 'artifacts')];
+  const automation = [take('scheduledTasks', 'prWatches'), take('workflows')];
+  const tools = [
+    take('channels', 'channel-events'),
+    take('live', 'plugins'),
+    take('agents'),
+  ];
+  for (const entry of remaining.values()) work.push([entry]);
   return (
     <>
       <Drawer open={moreOpen} onOpenChange={onMoreOpenChange} modal={false}>
@@ -197,8 +229,16 @@ export function SidebarNavigationSheet({
           }}
           onInteractOutside={keepPanelOpen}
         >
-          <div className="flex items-center justify-between ps-2">
-            <DrawerTitle>{t('sidebar.navigation')}</DrawerTitle>
+          <div className="flex shrink-0 items-center ps-2">
+            <DrawerTitle className="me-auto">
+              {t('sidebar.navigation')}
+            </DrawerTitle>
+            {themeControl && (
+              <SidebarThemeButton
+                className="grid size-11 shrink-0 place-items-center"
+                control={themeControl}
+              />
+            )}
             <button
               type="button"
               className="grid size-11 place-items-center"
@@ -213,9 +253,40 @@ export function SidebarNavigationSheet({
             aria-label={t('sidebar.navigation')}
           >
             {(overloadInRail || diskInRail) && healthStrips}
-            <NavigationItems entries={items} />
-            {hasBaseMoreContent && moreContent}
-            {collapseControl}
+            <NavigationGroup rows={work} />
+            <NavigationGroup rows={automation} />
+            <NavigationGroup rows={tools} />
+            <div className={styles.navigationSystem}>
+              {hasBaseMoreContent && moreContent}
+              <div className={styles.navigationPair}>
+                {daemonStatus}
+                {settingsVisible && (
+                  <button
+                    type="button"
+                    className={styles.footerButton}
+                    aria-label={t('sidebar.settings')}
+                    aria-current={settingsActive ? 'page' : undefined}
+                    onClick={onSettingsClick}
+                  >
+                    <span className={styles.navIcon}>
+                      <SettingsIcon size={18} />
+                    </span>
+                    <span className={styles.footerButtonLabel}>
+                      {t('sidebar.settings')}
+                    </span>
+                    {versionLabel && (
+                      <span
+                        className={styles.version}
+                        title={`${brand} ${versionLabel}`}
+                      >
+                        {versionLabel}
+                      </span>
+                    )}
+                  </button>
+                )}
+              </div>
+              {collapseControl}
+            </div>
           </nav>
         </DrawerContent>
       </Drawer>

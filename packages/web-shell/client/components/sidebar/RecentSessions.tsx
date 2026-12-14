@@ -103,7 +103,27 @@ async function readRecentPage(
       cursor = undefined;
     }
   } while (cursor && sortRecentSessions(entries, sortBy).length < LIMIT);
-  return sortRecentSessions(entries, sortBy);
+  return entries;
+}
+
+function collectAmbiguousScopes(
+  entries: readonly RecentSessionEntry[],
+): ReadonlyMap<string, ReadonlySet<string | undefined>> {
+  const scopesById = new Map<string, Set<string | undefined>>();
+  for (const entry of entries) {
+    const id = entry.session.sessionId;
+    let scopes = scopesById.get(id);
+    if (!scopes) {
+      scopes = new Set();
+      scopesById.set(id, scopes);
+    }
+    scopes.add(entry.workspaceCwd);
+  }
+  const ambiguous = new Map<string, ReadonlySet<string | undefined>>();
+  for (const [id, scopes] of scopesById) {
+    if (scopes.size >= 2) ambiguous.set(id, scopes);
+  }
+  return ambiguous;
 }
 
 function isBatchCatalogUnsupportedError(error: unknown): boolean {
@@ -375,7 +395,6 @@ async function readBatchedWorkspacePages(
             state.seenCursors.has(nextCursor) ||
             sorted.length >= LIMIT
           ) {
-            state.entries = sorted;
             state.done = true;
           } else {
             state.seenCursors.add(nextCursor);
@@ -423,7 +442,7 @@ interface RecentSessionsProps {
   refreshPaused?: boolean;
   onNewSession: () => void;
   newSessionDisabled: boolean;
-  renderSession: (entry: RecentSessionEntry) => ReactNode;
+  renderSession: (entry: RecentSessionEntry, ambiguousId: boolean) => ReactNode;
   onVisibleRowsChange?: (keys: string) => void;
 }
 
@@ -455,6 +474,9 @@ export function RecentSessions({
     SIDEBAR_SESSION_PREVIEW_LIMIT,
   );
   const [entries, setEntries] = useState<RecentSessionEntry[]>([]);
+  const [ambiguousScopes, setAmbiguousScopes] = useState<
+    ReadonlyMap<string, ReadonlySet<string | undefined>>
+  >(() => new Map());
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -478,6 +500,7 @@ export function RecentSessions({
   useEffect(() => {
     batchPageCacheRef.current.clear();
     setEntries([]);
+    setAmbiguousScopes(new Map());
     setLoading(true);
     setVisibleCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
   }, [
@@ -650,6 +673,14 @@ export function RecentSessions({
           anyFailed = results.some((result) => result.status === 'rejected');
         }
         if (disposed) return;
+        catalogStore.rememberSessionDisplayNames(
+          allEntries.map((entry) => ({
+            sessionId: entry.session.sessionId,
+            displayName: entry.session.displayName,
+            workspaceCwd: entry.workspaceCwd ?? entry.session.workspaceCwd,
+          })),
+        );
+        setAmbiguousScopes(collectAmbiguousScopes(allEntries));
         setEntries(sortRecentSessions(allEntries, sortBy));
         setFailed(anyFailed);
         setLoading(false);
@@ -733,6 +764,18 @@ export function RecentSessions({
       ? includeStandalone
       : workspaceCwds.has(entry.workspaceCwd),
   );
+  const isAmbiguousEntry = (entry: RecentSessionEntry): boolean => {
+    const scopes = ambiguousScopes.get(entry.session.sessionId);
+    if (!scopes) return false;
+    let activeScopes = 0;
+    for (const cwd of scopes) {
+      if (cwd === undefined ? includeStandalone : workspaceCwds.has(cwd)) {
+        activeScopes += 1;
+        if (activeScopes >= 2) return true;
+      }
+    }
+    return false;
+  };
   // Count renderable rows, not raw entries: renderSession returns null for
   // entries this list does not draw (e.g. an optimistically pinned session),
   // and the expand label must promise only rows the click actually reveals.
@@ -740,7 +783,7 @@ export function RecentSessions({
     ? scopedEntries
         .map((entry) => ({
           key: JSON.stringify([entry.workspaceCwd, entry.session.sessionId]),
-          node: renderSession(entry),
+          node: renderSession(entry, isAmbiguousEntry(entry)),
         }))
         .filter((row) => row.node !== null)
     : [];
