@@ -57,6 +57,10 @@ export const TRAJECTORY_WINDOW_MESSAGES_EN: Record<string, WindowMessage> = {
   'trajectory.summary.model': 'model',
   'trajectory.summary.requests': (v) => plural(v?.count, 'request'),
   'trajectory.summary.tools': (v) => plural(v?.count, 'tool'),
+  'trajectory.turnSummaryCompact': (v) =>
+    `${v?.requests ?? 0} req · ${plural(v?.tools, 'tool')} · ${v?.duration ?? ''}`,
+  'trajectory.turnSummaryNoRequestsCompact': (v) =>
+    `— · ${plural(v?.tools, 'tool')} · ${v?.duration ?? ''}`,
   'trajectory.summary.tokens': 'tokens',
   'trajectory.summary.failed': (v) => `${v?.count ?? 0} failed`,
   'trajectory.summary.failedFilter': 'Show only failed records',
@@ -165,6 +169,10 @@ export const TRAJECTORY_WINDOW_MESSAGES_ZH: Record<string, WindowMessage> = {
   'trajectory.summary.model': '模型',
   'trajectory.summary.requests': (v) => `${v?.count ?? 0} 次请求`,
   'trajectory.summary.tools': (v) => `${v?.count ?? 0} 次工具`,
+  'trajectory.turnSummaryCompact': (v) =>
+    `${v?.requests ?? 0} 请求 · ${v?.tools ?? 0} 工具 · ${v?.duration ?? ''}`,
+  'trajectory.turnSummaryNoRequestsCompact': (v) =>
+    `— · ${v?.tools ?? 0} 工具 · ${v?.duration ?? ''}`,
   'trajectory.summary.tokens': 'token',
   'trajectory.summary.failed': (v) => `${v?.count ?? 0} 项失败`,
   'trajectory.summary.failedFilter': '只看失败记录',
@@ -276,6 +284,10 @@ export const TRAJECTORY_WINDOW_MESSAGES_RU: Record<string, WindowMessage> = {
     `${v?.count ?? 0} ${ruPlural(v?.count, 'запрос', 'запроса', 'запросов')}`,
   'trajectory.summary.tools': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'инструмент', 'инструмента', 'инструментов')}`,
+  'trajectory.turnSummaryCompact': (v) =>
+    `${v?.requests ?? 0} зап. · ${v?.tools ?? 0} инстр. · ${v?.duration ?? ''}`,
+  'trajectory.turnSummaryNoRequestsCompact': (v) =>
+    `— · ${v?.tools ?? 0} инстр. · ${v?.duration ?? ''}`,
   'trajectory.summary.tokens': 'токены',
   'trajectory.summary.failed': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'ошибка', 'ошибки', 'ошибок')}`,
@@ -353,6 +365,10 @@ export const TRAJECTORY_WINDOW_MESSAGES_AR: Record<string, WindowMessage> = {
   'trajectory.summary.model': 'النموذج',
   'trajectory.summary.requests': (v) => `${v?.count ?? 0} طلبات`,
   'trajectory.summary.tools': (v) => `${v?.count ?? 0} أدوات`,
+  'trajectory.turnSummaryCompact': (v) =>
+    `${v?.requests ?? 0} طلبات · ${v?.tools ?? 0} أدوات · ${v?.duration ?? ''}`,
+  'trajectory.turnSummaryNoRequestsCompact': (v) =>
+    `— · ${v?.tools ?? 0} أدوات · ${v?.duration ?? ''}`,
   'trajectory.summary.tokens': 'الرموز',
   'trajectory.summary.failed': (v) => `${v?.count ?? 0} فشل`,
   'trajectory.summary.failedFilter': 'إظهار السجلات الفاشلة فقط',

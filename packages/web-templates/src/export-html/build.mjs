@@ -244,7 +244,22 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // bytes on this host's full build; the forbidden-input guard passes and the
 // third-party input mix is unchanged. Re-track the merged measurement and
 // retain the derived 713 / 1,713 byte warning and ceiling margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_140_346;
+//
+// PR #20444 (compact mobile turn headers merged onto main 7c4d944c0fe0):
+// single-path monochrome category icons, narrow two-row TurnCollapseLabel with
+// right-aligned duration and cache-percentage tokens, structured tool summary
+// entries, and zh-CN compact tool labels (interactive trajectory compact
+// strings stay behind trajectory/window-messages.transcript-stub.ts) measure
+// 2,205,153 JS bytes identically on host Node 26.12.1 and container Node
+// 22.23.5, with identical third-party inputs and FORBIDDEN_DOCUMENT_INPUTS
+// passing. Re-track with the same 713 / 1,713 margins.
+// Merged main 77b7fea67ec6 (#20444 compact mobile turn headers, #20379 branch
+// badge row width, #20486 cached Managed tool details) with the trajectory
+// branch measures 2,145,208 injected JS bytes on this host's full build; the
+// forbidden-input guard passes and the third-party input mix is unchanged.
+// Re-track the merged measurement and retain the derived 713 / 1,713 byte
+// warning and ceiling margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_145_208;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

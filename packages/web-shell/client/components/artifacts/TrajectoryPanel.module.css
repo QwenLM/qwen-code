@@ -309,9 +309,21 @@
     display: none;
   }
 }
+@container trajectory (max-width: 479px) {
+  .turnPrompt {
+    flex: 1 1 0;
+  }
+}
 @container trajectory-list (max-width: 479px) {
+  .turnPrompt {
+    flex: 1 1 0;
+  }
   .turnSummary {
-    display: none;
+    flex-shrink: 0;
+    max-width: 62%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 10px;
   }
   .parentNotice,
   .foldCount {

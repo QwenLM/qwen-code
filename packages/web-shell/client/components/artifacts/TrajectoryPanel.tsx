@@ -120,6 +120,9 @@ const ROW_HEIGHT = 34;
 /** From this panel width details sit beside the list instead of over it. */
 const SIDE_DETAIL_MIN_WIDTH = 960;
 
+/** Matches the `@container trajectory (max-width: 479px)` compact header tier. */
+const NARROW_PANEL_MAX_WIDTH = 479;
+
 export interface TrajectoryPanelProps {
   /**
    * Fetches transcript pages for this tab's session. Absent while a restored
@@ -362,10 +365,15 @@ export function TrajectoryPanel({
   // The same tier the container queries pick, for the code that has to choose
   // between covering the list and sitting beside it.
   const [wide, setWide] = useState(false);
+  const [narrow, setNarrow] = useState(false);
   useLayoutEffect(() => {
     const element = panelRef.current;
     if (!element) return;
-    const update = () => setWide(element.clientWidth >= SIDE_DETAIL_MIN_WIDTH);
+    const update = () => {
+      const width = element.clientWidth;
+      setWide(width >= SIDE_DETAIL_MIN_WIDTH);
+      setNarrow(width > 0 && width <= NARROW_PANEL_MAX_WIDTH);
+    };
     update();
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(update);
@@ -1962,6 +1970,7 @@ export function TrajectoryPanel({
                           {entry.kind === 'turn' ? (
                             <TurnHeaderRow
                               requestRecordsAvailable={requestRecordsAvailable}
+                              compactSummary={narrow}
                               turn={entry.turn}
                               prompt={
                                 entry.turn.userRowKey &&
@@ -2082,6 +2091,7 @@ function TurnHeaderRow({
   selected,
   onSelect,
   requestRecordsAvailable,
+  compactSummary = false,
 }: {
   turn: TrajectoryTurn;
   prompt?: TrajectoryRow;
@@ -2091,8 +2101,30 @@ function TurnHeaderRow({
   selected: boolean;
   onSelect: () => void;
   requestRecordsAvailable?: boolean;
+  compactSummary?: boolean;
 }) {
   const { t } = useI18n();
+  const summaryKey =
+    requestRecordsAvailable === false
+      ? 'trajectory.turnSummaryNoRequests'
+      : 'trajectory.turnSummary';
+  const compactSummaryKey =
+    requestRecordsAvailable === false
+      ? 'trajectory.turnSummaryNoRequestsCompact'
+      : 'trajectory.turnSummaryCompact';
+  const summaryVars: Record<string, string | number> =
+    requestRecordsAvailable === false
+      ? { tools: turn.toolCount, duration: '—' }
+      : {
+          requests: turn.requestCount,
+          tools: turn.toolCount,
+          duration:
+            turn.requestCount > 0 ? formatDuration(turn.requestMs) : '—',
+        };
+  const fullSummary = t(summaryKey, summaryVars);
+  const summaryText = compactSummary
+    ? t(compactSummaryKey, summaryVars)
+    : fullSummary;
   // A click selects the turn and opens its details, as on every other row,
   // and is deliberately not a <button>: the grid keeps a single tab stop, and
   // a focusable header would let DOM focus and the selection drift apart.
@@ -2128,18 +2160,8 @@ function TurnHeaderRow({
           {t('trajectory.collapsed', { count: hiddenCount })}
         </span>
       )}
-      <span className={styles.turnSummary}>
-        {requestRecordsAvailable === false
-          ? t('trajectory.turnSummaryNoRequests', {
-              tools: turn.toolCount,
-              duration: '—',
-            })
-          : t('trajectory.turnSummary', {
-              requests: turn.requestCount,
-              tools: turn.toolCount,
-              duration:
-                turn.requestCount > 0 ? formatDuration(turn.requestMs) : '—',
-            })}
+      <span className={styles.turnSummary} title={fullSummary}>
+        {summaryText}
       </span>
     </div>
   );
