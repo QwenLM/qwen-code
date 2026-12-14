@@ -23,8 +23,12 @@ export function buildAuthMethods(): AuthMethod[] {
 
 export function pickAuthMethodsForAuthRequired(
   selectedType?: AuthType | string,
+  enforcedType?: AuthType | string,
 ): AuthMethod[] {
   const authMethods = buildAuthMethods();
+  if (enforcedType) {
+    return authMethods.filter((method) => method.id === enforcedType);
+  }
   if (selectedType) {
     const matched = authMethods.filter((method) => method.id === selectedType);
     return matched.length ? matched : authMethods;
