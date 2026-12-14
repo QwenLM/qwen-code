@@ -7,6 +7,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   writeFileSync,
+  chmodSync,
   symlinkSync,
   lstatSync,
   existsSync,
@@ -20,6 +21,12 @@ import { join } from 'node:path';
 
 const mocks = vi.hoisted(() => ({
   gh: vi.fn((..._args: string[]): string => ''),
+  ghAsync: vi.fn(
+    async (
+      _args: string[],
+      _options?: { timeoutMs?: number },
+    ): Promise<string> => '',
+  ),
   root: '',
   stdout: vi.fn((_line: string) => {}),
 }));
@@ -27,6 +34,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../review/lib/gh.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../review/lib/gh.js')>()),
   gh: mocks.gh,
+  ghAsync: mocks.ghAsync,
   ensureLocalAuth: () => {},
 }));
 
@@ -34,7 +42,12 @@ vi.mock('./state.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./state.js')>()),
   watchRoot: () => mocks.root,
   resolveWatchRoot: () => mocks.root,
-  requireState: () => ({ host: 'github.com', owner: 'o', repo: 'r' }),
+  requireState: () => ({
+    host: 'github.com',
+    owner: 'o',
+    repo: 'r',
+    lastKnownHeadSha: 'a'.repeat(40),
+  }),
   assertOwnedBySession: () => {},
   assertWatching: () => {},
 }));
@@ -44,7 +57,13 @@ vi.mock('../../utils/stdioHelpers.js', () => ({
   writeStderrLineSafe: () => {},
 }));
 
-import { runCiLog, tailJob } from './ci-log.js';
+import {
+  CI_LOG_CONCURRENCY,
+  MAX_DIRECT_JOB_IDS,
+  parseJobIdsOption,
+  runCiLog,
+  tailJob,
+} from './ci-log.js';
 import type { RefusalCode } from './refusal.js';
 
 /** A refusal with its code: what the skill acts on. */
@@ -99,11 +118,56 @@ describe('tailJob', () => {
   });
 });
 
+describe('parseJobIdsOption', () => {
+  it('parses comma-separated and repeated positive integers, deduping in order', () => {
+    expect(parseJobIdsOption(undefined)).toBeUndefined();
+    expect(parseJobIdsOption('101, 202,101,303')).toEqual([101, 202, 303]);
+    expect(parseJobIdsOption(['10,20', 30, '20'])).toEqual([10, 20, 30]);
+  });
+
+  it('treats a blank --job-ids as absent, so the round falls back to the listing', () => {
+    // `--job-ids=` is "no ids", not a crash-class refusal.
+    expect(parseJobIdsOption('')).toBeUndefined();
+    expect(parseJobIdsOption('   ')).toBeUndefined();
+    expect(parseJobIdsOption(['', '  '])).toBeUndefined();
+    expect(parseJobIdsOption(['', '7'])).toEqual([7]);
+  });
+
+  it('rejects ids beyond Number.MAX_SAFE_INTEGER, as the tool does', () => {
+    // `Number.isInteger` alone accepts these and rounds them to another id.
+    for (const bad of ['9007199254740993', '999999999999999999999']) {
+      expect(() => parseJobIdsOption(bad)).toThrow(/positive integer/);
+    }
+    expect(() => parseJobIdsOption([Number.MAX_SAFE_INTEGER + 1])).toThrow(
+      /positive integer/,
+    );
+  });
+
+  it('keeps the CLI cap equal to the tool cap', async () => {
+    const { MAX_JOB_IDS } = await import(
+      '@qwen-code/qwen-code-core/tools/autofix-pr.js'
+    );
+    expect(MAX_DIRECT_JOB_IDS).toBe(MAX_JOB_IDS);
+  });
+
+  it('rejects malformed, zero, negative, or oversized job id lists', () => {
+    for (const bad of ['0', '-5', '12abc', '10,,20', '1.5', '10/../20']) {
+      expect(() => parseJobIdsOption(bad)).toThrow(/positive integer/);
+    }
+    const tooMany = Array.from(
+      { length: MAX_DIRECT_JOB_IDS + 1 },
+      (_, i) => i + 1,
+    ).join(',');
+    expect(() => parseJobIdsOption(tooMany)).toThrow(/at most/);
+  });
+});
+
 describe('runCiLog', () => {
   beforeEach(() => {
     mocks.root = mkdtempSync(join(tmpdir(), 'autofix-ci-log-'));
     mkdirSync(join(mocks.root, '.qwen', 'tmp'), { recursive: true });
     mocks.gh.mockReset();
+    mocks.ghAsync.mockReset();
     mocks.stdout.mockReset();
   });
 
@@ -111,36 +175,40 @@ describe('runCiLog', () => {
     rmSync(mocks.root, { recursive: true, force: true });
   });
 
-  it('refuses a line count that would keep the whole log', () => {
+  it('refuses a line count that would keep the whole log', async () => {
     for (const lines of [0, -5, Number.NaN, 1.5]) {
-      expect(() => runCiLog(7, 1, lines)).toThrow(/positive integer/);
+      await expect(runCiLog(7, 1, lines)).rejects.toThrow(/positive integer/);
     }
   });
 
-  it('refuses a malformed PR number or run id', () => {
-    expect(() => runCiLog(Number.NaN, 1, 200)).toThrow(/PR number/);
-    expect(() => runCiLog(7, 1.5, 200)).toThrow(/run id/);
+  it('refuses a malformed PR number, run id, or direct job id', async () => {
+    await expect(runCiLog(Number.NaN, 1, 200)).rejects.toThrow(/PR number/);
+    await expect(runCiLog(7, 1.5, 200)).rejects.toThrow(/run id/);
+    await expect(runCiLog(7, 1, 200, undefined, [0])).rejects.toThrow(/job id/);
+    await expect(runCiLog(7, 1, 200, undefined, [-3])).rejects.toThrow(
+      /job id/,
+    );
   });
 
   // `gh run view --log-failed` refuses a run that is still in progress, which
   // is when snapshot first reports the failed job.
-  it('reads finished failed jobs one by one while the run is still going', () => {
-    mocks.gh.mockImplementation((...args: string[]) => {
-      if (args.includes('--paginate')) {
-        return [
-          '{"id":1,"name":"Lint","conclusion":"success"}',
-          '{"id":2,"name":"Test","conclusion":"failure"}',
-          '{"id":3,"name":"E2E","conclusion":"timed_out"}',
-        ].join('\n');
-      }
+  it('reads finished failed jobs while the run is still going', async () => {
+    mocks.gh.mockReturnValue(
+      [
+        '{"id":1,"name":"Lint","conclusion":"success"}',
+        '{"id":2,"name":"Test","conclusion":"failure"}',
+        '{"id":3,"name":"E2E","conclusion":"timed_out"}',
+      ].join('\n'),
+    );
+    mocks.ghAsync.mockImplementation(async (args: string[]) => {
       const id = args.at(-1)!.match(/jobs\/(\d+)\/logs/)![1];
       return `\u001b[31merror in job ${id}\u001b[0m`;
     });
-    runCiLog(7, 456, 200);
+    await runCiLog(7, 456, 200);
     expect(mocks.gh.mock.calls[0]).toContain(
       'repos/o/r/actions/runs/456/jobs?per_page=30',
     );
-    expect(mocks.gh.mock.calls.slice(1).map((call) => call.at(-1))).toEqual([
+    expect(mocks.ghAsync.mock.calls.map((call) => call[0].at(-1))).toEqual([
       'repos/o/r/actions/jobs/2/logs',
       'repos/o/r/actions/jobs/3/logs',
     ]);
@@ -151,82 +219,278 @@ describe('runCiLog', () => {
     );
   });
 
-  it('replaces a link planted at its log path instead of writing through it', () => {
-    mocks.gh.mockImplementation((...args: string[]) =>
-      args.includes('--paginate')
-        ? '{"id":2,"name":"Test","conclusion":"failure"}'
-        : 'boom',
+  it('fetches directly by jobIds without paginating run jobs and resolves names from the snapshot', async () => {
+    writeFileSync(
+      join(mocks.root, '.qwen', 'tmp', 'autofix-pr-7-snapshot.json'),
+      JSON.stringify({
+        headSha: 'a'.repeat(40),
+        events: [
+          { type: 'ci_failed', check: 'Unit', runId: 456, jobId: 201 },
+          { type: 'ci_failed', check: 'OtherRun', runId: 999, jobId: 202 },
+        ],
+      }),
     );
+    mocks.ghAsync.mockImplementation(async (args: string[]) => {
+      const id = args.at(-1)!.match(/jobs\/(\d+)\/logs/)![1];
+      return `failed in ${id}`;
+    });
+    await runCiLog(7, 456, 200, undefined, [201, 202, 201]);
+    // Skipped the full paginated run-jobs listing.
+    expect(mocks.gh).not.toHaveBeenCalled();
+    expect(mocks.ghAsync.mock.calls.map((call) => call[0].at(-1))).toEqual([
+      'repos/o/r/actions/jobs/201/logs',
+      'repos/o/r/actions/jobs/202/logs',
+    ]);
+    const { path, jobs } = JSON.parse(mocks.stdout.mock.calls[0][0]);
+    expect(jobs).toEqual(['Unit', 'job-202']);
+    expect(readFileSync(path, 'utf8')).toBe(
+      'Unit\tfailed in 201\njob-202\tfailed in 202\n',
+    );
+  });
+
+  it('handles 404 and empty logs gracefully in direct jobIds mode', async () => {
+    mocks.ghAsync.mockImplementation(async (args: string[]) => {
+      const target = args.at(-1)!;
+      if (target.includes('jobs/301/')) {
+        throw Object.assign(new Error('gh failed'), {
+          stderr: 'gh: Not Found (HTTP 404)\n',
+        });
+      }
+      if (target.includes('jobs/302/')) {
+        return '   \n\t  ';
+      }
+      return 'real error line';
+    });
+    await runCiLog(7, 456, 200, undefined, [301, 302, 303]);
+    expect(mocks.gh).not.toHaveBeenCalled();
+    const { path, jobs } = JSON.parse(mocks.stdout.mock.calls[0][0]);
+    expect(jobs).toEqual(['job-301', 'job-302', 'job-303']);
+    expect(readFileSync(path, 'utf8')).toBe(
+      [
+        'job-301\tlog unavailable: gh: Not Found (HTTP 404)',
+        'job-302\tlog unavailable: empty log (job may still be running or produced no output)',
+        'job-303\treal error line',
+        '',
+      ].join('\n'),
+    );
+  });
+
+  it('bounds every in-flight fetch by the remaining budget, not just the gaps between fetches', async () => {
+    // The clock advances inside the first wave, so a later wave's bound must
+    // be strictly smaller than the whole budget. Pinning the ceiling at the
+    // full budget would pass for a constant too.
+    const now = vi.spyOn(Date, 'now');
+    let clock = 1_000_000;
+    const start = clock;
+    const advanced = 5 * 60_000;
+    now.mockImplementation(() => clock);
+    const ids = [401, 402, 403, 404, 405];
+    mocks.ghAsync.mockImplementation(async (args: string[]) => {
+      const id = Number(args.at(-1)!.match(/jobs\/(\d+)\/logs/)![1]);
+      if (id === 401) clock = start + advanced;
+      return 'boom';
+    });
+    try {
+      await runCiLog(7, 456, 200, undefined, ids);
+    } finally {
+      now.mockRestore();
+    }
+    expect(mocks.ghAsync.mock.calls.length).toBe(ids.length);
+    const bounds = mocks.ghAsync.mock.calls.map(
+      (call) => (call[1] as { timeoutMs?: number } | undefined)?.timeoutMs,
+    );
+    for (const bound of bounds) {
+      expect(typeof bound).toBe('number');
+      expect(bound!).toBeGreaterThan(0);
+      expect(bound!).toBeLessThanOrEqual(8 * 60_000);
+    }
+    // The second wave (id 405) starts after the clock moved.
+    expect(bounds.at(-1)!).toBeLessThanOrEqual(8 * 60_000 - advanced);
+  });
+
+  it('still writes the log with job-<id> names when the snapshot cannot be read', async () => {
+    if (process.platform === 'win32') return;
+    const snapshot = join(
+      mocks.root,
+      '.qwen',
+      'tmp',
+      'autofix-pr-7-snapshot.json',
+    );
+    writeFileSync(
+      snapshot,
+      JSON.stringify({
+        headSha: 'a'.repeat(40),
+        events: [{ type: 'ci_failed', check: 'Unit', runId: 456, jobId: 501 }],
+      }),
+    );
+    // A regular file the open still fails on: `isRegularFile` passes and
+    // `readRegularFile` throws, which must not cost the round its log.
+    chmodSync(snapshot, 0o000);
+    mocks.ghAsync.mockResolvedValue('failed here');
+    try {
+      await runCiLog(7, 456, 200, undefined, [501]);
+    } finally {
+      chmodSync(snapshot, 0o600);
+    }
+    const { path, jobs } = JSON.parse(mocks.stdout.mock.calls[0][0]);
+    expect(jobs).toEqual(['job-501']);
+    expect(readFileSync(path, 'utf8')).toBe('job-501\tfailed here\n');
+  });
+
+  it('downloads failed job logs with bounded concurrency and preserves original job order', async () => {
+    const jobIds = [10, 11, 12, 13, 14, 15];
+    mocks.gh.mockReturnValue(
+      jobIds
+        .map((id) =>
+          JSON.stringify({ id, name: `Job-${id}`, conclusion: 'failure' }),
+        )
+        .join('\n'),
+    );
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const resolvers = new Map<number, (val: string) => void>();
+    mocks.ghAsync.mockImplementation(
+      (args: string[]) =>
+        new Promise<string>((resolve) => {
+          const id = Number(args.at(-1)!.match(/jobs\/(\d+)\/logs/)![1]);
+          inFlight += 1;
+          peakInFlight = Math.max(peakInFlight, inFlight);
+          resolvers.set(id, (val) => {
+            inFlight -= 1;
+            resolve(val);
+          });
+        }),
+    );
+
+    const pending = runCiLog(7, 456, 200);
+    // Allow initial worker batch to launch.
+    await Promise.resolve();
+    expect(peakInFlight).toBe(CI_LOG_CONCURRENCY);
+    expect(inFlight).toBe(CI_LOG_CONCURRENCY);
+    // Resolve in reverse order to prove output order stays stable.
+    resolvers.get(13)!('log 13');
+    resolvers.get(12)!('log 12');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(peakInFlight).toBe(CI_LOG_CONCURRENCY);
+    resolvers.get(15)!('log 15');
+    resolvers.get(14)!('log 14');
+    resolvers.get(11)!('log 11');
+    resolvers.get(10)!('log 10');
+    await pending;
+
+    expect(peakInFlight).toBe(CI_LOG_CONCURRENCY);
+    const { path, jobs } = JSON.parse(mocks.stdout.mock.calls[0][0]);
+    expect(jobs).toEqual(jobIds.map((id) => `Job-${id}`));
+    expect(readFileSync(path, 'utf8')).toBe(
+      `${jobIds.map((id) => `Job-${id}\tlog ${id}`).join('\n')}\n`,
+    );
+  });
+
+  it('replaces a link planted at its log path instead of writing through it', async () => {
+    mocks.gh.mockReturnValue('{"id":2,"name":"Test","conclusion":"failure"}');
+    mocks.ghAsync.mockResolvedValue('boom');
     const outside = join(mocks.root, 'outside.txt');
     writeFileSync(outside, 'keep me');
     const log = join(mocks.root, '.qwen', 'tmp', 'autofix-pr-7-ci-456.log');
     symlinkSync(outside, log);
-    runCiLog(7, 456, 200);
+    await runCiLog(7, 456, 200);
     expect(readFileSync(outside, 'utf8')).toBe('keep me');
     expect(lstatSync(log).isFile()).toBe(true);
     expect(readFileSync(log, 'utf8')).toBe('Test\tboom\n');
   });
 
-  it('falls back for a gh without --allow-escape-sequences', () => {
-    mocks.gh.mockImplementation((...args: string[]) => {
-      if (args.includes('--paginate')) {
-        return '{"id":2,"name":"Test","conclusion":"failure"}';
-      }
+  it('falls back for a gh without --allow-escape-sequences', async () => {
+    mocks.gh.mockReturnValue('{"id":2,"name":"Test","conclusion":"failure"}');
+    // The first attempt burns part of the budget, so the retry's bound must
+    // be strictly smaller than the whole budget — a constant would pass a
+    // ceiling pinned at the full budget.
+    const now = vi.spyOn(Date, 'now');
+    let clock = 1_000_000;
+    const start = clock;
+    const burned = 3 * 60_000;
+    now.mockImplementation(() => clock);
+    mocks.ghAsync.mockImplementation(async (args: string[]) => {
       if (args.includes('--allow-escape-sequences')) {
+        clock = start + burned;
         throw Object.assign(new Error('gh failed'), {
           stderr: 'unknown flag: --allow-escape-sequences',
         });
       }
       return 'boom';
     });
-    runCiLog(7, 456, 200);
-    expect(mocks.gh.mock.calls.at(-1)).toEqual([
+    try {
+      await runCiLog(7, 456, 200);
+    } finally {
+      now.mockRestore();
+    }
+    expect(mocks.ghAsync.mock.calls.at(-1)?.[0]).toEqual([
       'api',
       'repos/o/r/actions/jobs/2/logs',
     ]);
+    // The retry is a second in-flight fetch: it needs the remaining budget
+    // too, or an old gh turns the bounded download back into an unbounded one.
+    expect(mocks.ghAsync.mock.calls).toHaveLength(2);
+    for (const call of mocks.ghAsync.mock.calls) {
+      const options = call[1] as { timeoutMs?: number } | undefined;
+      expect(typeof options?.timeoutMs).toBe('number');
+      expect(options!.timeoutMs!).toBeGreaterThan(0);
+      expect(options!.timeoutMs!).toBeLessThanOrEqual(8 * 60_000);
+    }
+    const retryBound = (
+      mocks.ghAsync.mock.calls.at(-1)![1] as { timeoutMs: number }
+    ).timeoutMs;
+    expect(retryBound).toBeLessThanOrEqual(8 * 60_000 - burned);
     const { path } = JSON.parse(mocks.stdout.mock.calls[0][0]);
     expect(readFileSync(path, 'utf8')).toBe('Test\tboom\n');
   });
 
-  it('lists the jobs left once its time is spent, so the shell never kills it unwritten', () => {
+  it('lists the jobs left once its time is spent, so the shell never kills it unwritten', async () => {
     const now = vi.spyOn(Date, 'now');
     let clock = 1_000_000;
     now.mockImplementation(() => clock);
-    mocks.gh.mockImplementation((...args: string[]) => {
-      if (args.includes('--paginate')) {
-        return [
-          '{"id":2,"name":"Test","conclusion":"failure"}',
-          '{"id":3,"name":"E2E","conclusion":"failure"}',
-        ].join('\n');
-      }
-      clock += 9 * 60_000;
-      return 'boom';
+    const ids = [2, 3, 4, 5, 6];
+    mocks.gh.mockReturnValue(
+      ids
+        .map((id) =>
+          JSON.stringify({ id, name: `Job-${id}`, conclusion: 'failure' }),
+        )
+        .join('\n'),
+    );
+    mocks.ghAsync.mockImplementation(async (args: string[]) => {
+      const id = Number(args.at(-1)!.match(/jobs\/(\d+)\/logs/)![1]);
+      if (id === 2) clock += 9 * 60_000;
+      return `boom ${id}`;
     });
     try {
-      runCiLog(7, 456, 200);
+      await runCiLog(7, 456, 200);
     } finally {
       now.mockRestore();
     }
     const { path, jobs } = JSON.parse(mocks.stdout.mock.calls[0][0]);
-    expect(jobs).toEqual(['Test', 'E2E']);
-    expect(readFileSync(path, 'utf8')).toBe(
-      'Test\tboom\nE2E\tlog unavailable: ci-log ran out of time; the jobs above were read\n',
+    expect(jobs).toEqual(ids.map((id) => `Job-${id}`));
+    const content = readFileSync(path, 'utf8');
+    expect(content).toContain('Job-2\tboom 2\n');
+    expect(content).toContain(
+      'Job-6\tlog unavailable: ci-log ran out of time; the jobs above were read\n',
     );
+    // Job-6 was never fetched once the budget expired.
+    expect(
+      mocks.ghAsync.mock.calls.some((c) => c[0].at(-1)!.includes('jobs/6/')),
+    ).toBe(false);
   });
 
-  it('counts the listing of the jobs in its time', () => {
+  it('counts the listing of the jobs in its time', async () => {
     const now = vi.spyOn(Date, 'now');
     let clock = 1_000_000;
     now.mockImplementation(() => clock);
-    mocks.gh.mockImplementation((...args: string[]) => {
-      if (args.includes('--paginate')) {
-        clock += 9 * 60_000;
-        return '{"id":2,"name":"Test","conclusion":"failure"}';
-      }
-      return 'boom';
+    mocks.gh.mockImplementation(() => {
+      clock += 9 * 60_000;
+      return '{"id":2,"name":"Test","conclusion":"failure"}';
     });
+    mocks.ghAsync.mockResolvedValue('boom');
     try {
-      runCiLog(7, 456, 200);
+      await runCiLog(7, 456, 200);
     } finally {
       now.mockRestore();
     }
@@ -236,16 +500,17 @@ describe('runCiLog', () => {
     );
     // The listing is all that was asked.
     expect(mocks.gh).toHaveBeenCalledTimes(1);
+    expect(mocks.ghAsync).not.toHaveBeenCalled();
   });
 
-  it('keeps the other logs when one cannot be read', () => {
-    mocks.gh.mockImplementation((...args: string[]) => {
-      if (args.includes('--paginate')) {
-        return [
-          '{"id":2,"name":"Test","conclusion":"failure"}',
-          '{"id":3,"name":"E2E","conclusion":"failure"}',
-        ].join('\n');
-      }
+  it('keeps the other logs when one cannot be read', async () => {
+    mocks.gh.mockReturnValue(
+      [
+        '{"id":2,"name":"Test","conclusion":"failure"}',
+        '{"id":3,"name":"E2E","conclusion":"failure"}',
+      ].join('\n'),
+    );
+    mocks.ghAsync.mockImplementation(async (args: string[]) => {
       if (args.at(-1)!.includes('jobs/3/')) {
         throw Object.assign(new Error('gh failed'), {
           stderr: 'HTTP 404: Not Found\n',
@@ -253,7 +518,7 @@ describe('runCiLog', () => {
       }
       return 'boom';
     });
-    runCiLog(7, 456, 200);
+    await runCiLog(7, 456, 200);
     const { path, jobs } = JSON.parse(mocks.stdout.mock.calls[0][0]);
     expect(jobs).toEqual(['Test', 'E2E']);
     expect(readFileSync(path, 'utf8')).toBe(
@@ -261,13 +526,9 @@ describe('runCiLog', () => {
     );
   });
 
-  it('refuses a run with no finished failed job instead of writing an empty log', () => {
-    mocks.gh.mockImplementation((...args: string[]) =>
-      args.includes('--paginate')
-        ? '{"id":1,"name":"Lint","conclusion":"success"}'
-        : '',
-    );
-    expect(() => runCiLog(7, 456, 200)).toThrow(
+  it('refuses a run with no finished failed job instead of writing an empty log', async () => {
+    mocks.gh.mockReturnValue('{"id":1,"name":"Lint","conclusion":"success"}');
+    await expect(runCiLog(7, 456, 200)).rejects.toThrow(
       refused(
         'no_failed_job',
         /run 456 has no finished job that failed or timed out/,

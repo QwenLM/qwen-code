@@ -99,4 +99,4 @@ Existing fields keep their names, types and meanings; the `input` and `truncated
 
 ## Open questions
 
-- Should Managed Web Shell generic and MCP cards load these details on expansion? A follow-up client change can do that.
+- Should Managed Web Shell generic and MCP cards load these details on expansion? Answered: yes, for every card that lacks them; see [Managed Web Shell cards for every recorded tool](2026-12-13-managed-web-shell-tool-details.md).
