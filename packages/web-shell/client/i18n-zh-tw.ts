@@ -3903,6 +3903,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'model.none': '沒有可用模型',
   'model.select': '選擇模型',
   'model.section': '模型',
+  'model.search': '搜尋模型',
   'reasoning.options': '選項',
   'reasoning.thinking': '思考',
   'reasoning.thinkingOff': '思考已關閉',
