@@ -978,7 +978,10 @@ snapshot formats:
     relative `QWEN_HOME` from inside the workspace. Relative homes therefore use
     the same process-base resolution as the normal registration store and its
     existing legacy files, without deriving a second history location from the
-    workspace itself.
+    workspace itself. Empty `HOME`-component entries are ignored rather than
+    treated as the process working directory. An explicit worktree configuration
+    overrides that home during prompt capture; its legacy list is authoritative
+    and does not fall back to `QWEN_HOME` when an entry is absent.
 
     Every trusted activation also re-reads persisted history completeness before
     registry activation. The successful `initializedConsumers` memo is not a

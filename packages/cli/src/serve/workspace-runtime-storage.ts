@@ -19,7 +19,10 @@ import {
   SnapshotAnchorRestoreError,
   WorktreeSnapshotPruneError,
 } from '@qwen-code/qwen-code-core/services/worktree-snapshot-prune.js';
-import { resolveConfigPathLite } from '../config/storage-paths-lite.js';
+import {
+  getGlobalQwenDirLite,
+  resolveConfigPathLite,
+} from '../config/storage-paths-lite.js';
 import { WorkspaceRegistrationStore } from './workspace-registration-store.js';
 import type {
   WorkspaceRegistry,
@@ -311,7 +314,9 @@ export function prepareWorkspaceSnapshotRegistrationStore(
   const configuredHome = env['QWEN_HOME'];
   const home = env['HOME'] ?? env['USERPROFILE'];
   const qwenHome =
-    configuredHome ?? (home ? path.join(home, '.qwen') : undefined);
+    configuredHome === ''
+      ? getGlobalQwenDirLite(env)
+      : (configuredHome ?? (home ? path.join(home, '.qwen') : undefined));
   if (qwenHome === undefined) {
     if (runtime.env.mode !== 'parent-process') return undefined;
     const store = new WorkspaceRegistrationStore(runtime.workspaceCwd);
