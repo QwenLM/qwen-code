@@ -365,6 +365,54 @@ describe('EnhancedMarkdownTable header-label guards', () => {
     expect(rowTeams(container)).not.toEqual(before);
   });
 
+  it('refuses a resize-time sort on the link-header span branch too', () => {
+    const container = renderTable([
+      <thead key="h">
+        <tr>
+          <th>
+            Docs <a href="#ref">ref</a>
+          </th>
+          <th>Score</th>
+        </tr>
+      </thead>,
+      <tbody key="b">
+        <tr>
+          <td>Zebra</td>
+          <td>2</td>
+        </tr>
+        <tr>
+          <td>Apple</td>
+          <td>1</td>
+        </tr>
+      </tbody>,
+    ]);
+    const label = container.querySelector<HTMLElement>(
+      '[data-header-sort-label]',
+    )!;
+    expect(label.tagName).toBe('SPAN');
+    const separator =
+      container.querySelector<HTMLElement>('[role="separator"]')!;
+    act(() => {
+      separator.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, clientX: 100 }),
+      );
+    });
+    // The span branch carries aria-disabled, and `if (disabled) return` in
+    // handleSort is its only barrier — a real `disabled` attribute cannot help.
+    expect(label.getAttribute('aria-disabled')).toBe('true');
+    const before = rowTeams(container);
+    click(label);
+    expect(rowTeams(container)).toEqual(before);
+    expect(ariaSort(container, 0)).toBe('none');
+
+    act(() => {
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+    expect(label.getAttribute('aria-disabled')).toBeNull();
+    click(label);
+    expect(ariaSort(container, 0)).toBe('ascending');
+  });
+
   it('disables both sort affordances during a column resize and restores them after', () => {
     const container = renderTable(TABLE);
     const separator =

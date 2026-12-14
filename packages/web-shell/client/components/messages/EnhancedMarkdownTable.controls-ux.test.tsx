@@ -127,7 +127,9 @@ afterEach(() => {
 });
 
 describe('EnhancedMarkdownTable controls UX', () => {
-  it('synchronizes freeze-first-column across toolbar button, Custom Columns checkbox, and context menu', () => {
+  // The header context-menu leg of the three-way sync is asserted in
+  // EnhancedMarkdownTable.controls-guards.test.tsx, which dispatches contextmenu.
+  it('synchronizes freeze-first-column between the toolbar button and the Custom Columns checkbox', () => {
     const container = renderTable(SAMPLE_TABLE);
     const toolbarToggle = container.querySelector<HTMLButtonElement>(
       '[data-table-freeze-toggle]',

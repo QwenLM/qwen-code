@@ -384,7 +384,7 @@ describe('useTableScrollEdges', () => {
     expect(h.renders).toBeGreaterThan(before);
   });
 
-  it('clears both edges when the scroller is swapped out for null', () => {
+  it('clears both edges when the hook is handed a null scroller', () => {
     class NoopResizeObserver {
       constructor(_cb: ResizeObserverCallback) {}
       observe() {}
@@ -394,8 +394,36 @@ describe('useTableScrollEdges', () => {
     globalThis.ResizeObserver =
       NoopResizeObserver as unknown as typeof ResizeObserver;
 
-    const h = mountHarness(false);
-    const scroller = h.scroller;
+    // The readout must stay mounted while the hook receives null, otherwise
+    // "the flags are gone" would be satisfied by unmounting the whole subtree
+    // and the null-reset branch would never be exercised.
+    let swapToNull: ((value: boolean) => void) | null = null;
+    function NullProbe() {
+      const [isNull, setIsNull] = useState(false);
+      const [node, setNode] = useState<HTMLDivElement | null>(null);
+      swapToNull = setIsNull;
+      const edges = useTableScrollEdges(isNull ? null : node, false, 'k');
+      return (
+        <>
+          <div ref={setNode} data-scroller />
+          <output
+            data-readout
+            data-can-start={String(edges.canScrollStart)}
+            data-can-end={String(edges.canScrollEnd)}
+          />
+        </>
+      );
+    }
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => root!.render(<NullProbe />));
+
+    const scroller =
+      container.querySelector<HTMLDivElement>('[data-scroller]')!;
+    const readout = () =>
+      container!.querySelector<HTMLElement>('[data-readout]')!;
     Object.defineProperties(scroller, {
       scrollWidth: { configurable: true, get: () => 600 },
       clientWidth: { configurable: true, get: () => 300 },
@@ -404,13 +432,15 @@ describe('useTableScrollEdges', () => {
     act(() => {
       scroller.dispatchEvent(new Event('scroll'));
     });
-    expect(scroller.dataset.canStart).toBe('true');
-    expect(scroller.dataset.canEnd).toBe('true');
+    expect(readout().dataset.canStart).toBe('true');
+    expect(readout().dataset.canEnd).toBe('true');
 
-    // Leaving fullscreen detaches the scroller; stale edges must not survive.
-    h.detachScroller();
-    expect(container!.querySelector('[data-unmounted]')).not.toBeNull();
-    expect(container!.querySelector('[data-can-start="true"]')).toBeNull();
+    act(() => swapToNull?.(true));
+    // Readout and scroller are both still in the document.
+    expect(container.querySelector('[data-readout]')).not.toBeNull();
+    expect(container.querySelector('[data-scroller]')).not.toBeNull();
+    expect(readout().dataset.canStart).toBe('false');
+    expect(readout().dataset.canEnd).toBe('false');
   });
 
   it('falls back to window resize when ResizeObserver is unavailable', () => {

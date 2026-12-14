@@ -44,13 +44,48 @@ test.describe('Web Shell enhanced table controls (Slice A)', () => {
       await expect(startEdge).toBeVisible();
       await expect(endEdge).toBeVisible();
 
-      // 2. Freezing the first column suppresses the start scroll shadow.
+      // Fully scrolled right: only the leading shadow remains.
+      await expect
+        .poll(async () =>
+          scroller.evaluate((el) => {
+            el.scrollLeft = el.scrollWidth;
+            return el.scrollWidth - el.clientWidth - el.scrollLeft;
+          }),
+        )
+        .toBeLessThanOrEqual(1);
+      await expect(startEdge).toBeVisible();
+      await expect(endEdge).toHaveCount(0);
+
+      await scroller.evaluate((el) => {
+        el.scrollLeft = 180;
+      });
+      await expect(endEdge).toBeVisible();
+
+      // 2. Freezing the first column suppresses the start scroll shadow and
+      // keeps the pinned header cell at the scroller's leading edge.
       const freezeButton = page.locator('[data-table-freeze-toggle]');
       await expect(freezeButton).toHaveAttribute('aria-pressed', 'false');
       await freezeButton.click();
       await expect(freezeButton).toHaveAttribute('aria-pressed', 'true');
       await expect(startEdge).toHaveCount(0);
       await expect(endEdge).toBeVisible();
+
+      const pinnedStaysPut = await scroller.evaluate((el) => {
+        const header = el.querySelector('thead th[aria-sort]');
+        if (!header) return null;
+        const before = header.getBoundingClientRect().left;
+        el.scrollLeft = 320;
+        const after = header.getBoundingClientRect().left;
+        return { before, after, scrollLeft: el.scrollLeft };
+      });
+      expect(pinnedStaysPut).not.toBeNull();
+      expect(pinnedStaysPut!.scrollLeft).toBeGreaterThan(180);
+      expect(
+        Math.abs(pinnedStaysPut!.after - pinnedStaysPut!.before),
+      ).toBeLessThanOrEqual(1);
+      await scroller.evaluate((el) => {
+        el.scrollLeft = 180;
+      });
 
       await page.getByRole('button', { name: 'Custom columns' }).click();
       const freezeCheckbox = page.locator('[data-table-freeze-checkbox]');
