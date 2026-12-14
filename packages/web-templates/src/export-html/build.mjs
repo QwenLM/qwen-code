@@ -315,7 +315,14 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,144,143 and the merged build FAILED with exit 1 ("expected <= 2144143");
 // re-tracking to the measurement clears it. Both sides' ledger rows are kept.
 // FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_145_223;
+// Merging main 575070c67b (#20535/#20505 and the web-shell work since
+// d6c3fd66f0, which added 105 catalog lines to EN/ZH-CN) with the restart
+// recovery dismissal keys (four keys in the EN and ZH-CN catalogs inlined into
+// the document entry) measures 2,148,021 injected JS bytes on Node 22.23.4 and
+// Node 26.12.1 (component CSS 1,948,296). RestartRecoveryPanel code
+// remains outside the document entry and FORBIDDEN_DOCUMENT_INPUTS passes.
+// Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_148_021;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
