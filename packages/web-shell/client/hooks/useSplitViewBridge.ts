@@ -175,8 +175,10 @@ export function useSplitViewBridge({
         true,
       );
       if (!externalSplitControlled) {
-        setSplitSessionIds(sessionIds);
+        // A failed notification must roll back creation before committing
+        // pane state; otherwise cleanup detaches a pane that then mounts.
         onSplitSessionIdsChangeRef.current?.(sessionIds);
+        setSplitSessionIds(sessionIds);
         return;
       }
       const actual = splitSessionIdsRef.current;

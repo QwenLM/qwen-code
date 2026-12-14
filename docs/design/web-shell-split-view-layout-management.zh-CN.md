@@ -269,7 +269,8 @@ Escape 采用分层语义：单窗格最大化时，第一次 Escape 只关闭�
 
 - App 通过稳定 ref 转发现有的公开 `onSessionCreated` 回调。原生窗格创建与首条 prompt 路径使用同一个 30 秒封装，所以这条路径只有一个截止时间，不叠加两层计时器。回调成功之前不能通过 `onPanesChange` 提议新 ID，也不能挂载 provider、接受 prompt。不新增宿主协议或独立的超时设置。
 - 宿主回调开始前，为当前创建操作登记独立 preparation owner。卸载、只读切换或当前不可接纳的 intent 集合会结束本地等待，只将这次返回的 attachment 恰好释放一次，不发布 pane 提案，也不因取消产生 timeout 错误。迟到的宿主 resolve/reject 不得重新接纳 pane 或重复释放；宿主 Promise 的外部工作仍由宿主负责，因为公开回调没有取消协议。本地 `AbortSignal` 只改变共享封装的等待，不改变公开回调签名。
-- 未被取消的回调拒绝或超时时通过既有本地化错误通路报错并只释放本次 attachment。异步回调前后都重新校验准入，所以迟到的容量变化或 ID 碰撞也不会把 attachment 泄漏到后续接纳。preparation 与 controlled adoption 是独立的归属阶段；不支持的自定义 sessionAdapter 仍禁止原生 daemon 创建。
+- 未被取消的回调拒绝或超时时通过既有本地化错误通路报错并只释放本次 attachment。异步回调前后都重新校验准入，所以迟到的容量变化或 ID 碰撞也不会把 attachment 泄漏到后续接纳。重新校验还读取最新的 adapter、过载、锁定 cwd 和请求目标 workspace 的可信快照：原生请求未决期间出现 adapter，或宿主回调期间所选 workspace 离开可信目录，都会释放本次创建而不发布 pane 提案。没有目录元数据时保留原兼容回退；primary 仍可信不能替代已经移除的 secondary 目标。preparation 与 controlled adoption 是独立的归属阶段；不支持的自定义 sessionAdapter 仍禁止原生 daemon 创建。
+- 普通内部 bridge 状态在通知宿主成功之后才提交本地 pane state。宿主通知同步抛错因而进入创建失败和清理路径时，不会残留排队的插入更新，再用另一个 generic clientId 复活已经 detach 的会话，或触发第二次目录清理通知。外部受控宿主的投影与完整 intent 纠正流程保持不变。
 - 只读切换或真正的 page hide 在恰好一次释放后产生静默的 `cancelled`，而不是错误的「宿主未接纳」提示。卸载还由组件已卸载状态抑制报错。真正的接纳超时、分类拒绝、提案异常、宿主回调拒绝或接纳后的撤回仍是真正的 rejection，沿用既有错误提示。
 - daemon 在 provider 挂载前返回的 attachment 会在宿主创建回调等待之前立即登记到共享的 page-hide tracker，记录创建它的原 daemon 端点。真正离开页面（`persisted=false`）请求 `keepalive` 回收，之后立即的取消清理同样只释放一次。props 中出现 pane ID **不等于**归属交接：provider 仍在等待 attachment 时，创建方继续保留 owner 登记；显式按钮关闭、只读取消、卸载，以及宿主在新 props 中移除上一轮已经包含的 pane ID 时，都会取消该登记。先前未包含的 pending id 不会因一次合法的空态 props 更新而被顺带取消。只有 provider 把返回的 `DaemonSessionClient` 登记到自己的 in-flight 注册表后，才按匹配的 `sessionId`／`clientId` 认领并移除原记录，让 provider 的 page-hide 清理接续处理，避免异步加载窗口无人负责或重复 detach。身份未知或不匹配时不猜测交接。这里的 keepalive 是尽力而为，不保证每个关闭中的浏览器都返回 HTTP 204，后台 idle eviction 仍是最后的回收兜底。
 

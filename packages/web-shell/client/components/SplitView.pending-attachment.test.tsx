@@ -58,6 +58,7 @@ vi.mock('./ChatPane', () => createChatPaneMock());
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
 import { SplitView, type SplitViewProps } from './SplitView';
+import { useSplitViewBridge } from '../hooks/useSplitViewBridge';
 
 describe('SplitView pending provider attachment cleanup', () => {
   let container: HTMLDivElement;
@@ -307,5 +308,187 @@ describe('SplitView pending provider attachment cleanup', () => {
     expect(targetDetachCalls('s-unseen-proposal')).toEqual([
       ['s-unseen-proposal', 'unseen-proposal-client', { keepalive: true }],
     ]);
+  });
+
+  it('does not resurrect a rejected creation when an internal notification throws', async () => {
+    const notificationError = new Error('host notification failed');
+    const notification = vi.fn(() => {
+      throw notificationError;
+    });
+    const onError = vi.fn();
+    workspaceClient.createOrAttachSession.mockResolvedValueOnce({
+      sessionId: 's-notification',
+      clientId: 'notification-client',
+      workspaceCwd: '/repo/primary',
+    });
+
+    function Harness() {
+      const [ids, setIds] = React.useState(['s1', 's2']);
+      const splitSessionIdsRef = React.useRef(ids);
+      splitSessionIdsRef.current = ids;
+      const bridge = useSplitViewBridge({
+        mainView: 'split',
+        overloadPaused: false,
+        sessionId: ids[0],
+        closeUsageTabsRef: React.useRef(vi.fn()),
+        splitSessionIdsRef,
+        externalSplitControlled: false,
+        setSplitSessionIds: setIds,
+        setOuterSplitPanePending: React.useRef(vi.fn()).current,
+        reconcileExternalSplitIntentRef: React.useRef(undefined),
+        onSplitSessionIdsChangeRef: React.useRef(notification),
+      });
+      return (
+        <I18nProvider language="en">
+          <SplitView
+            sessionIds={ids}
+            onPanesChange={bridge.onPanesChange}
+            onError={onError}
+            onExit={vi.fn()}
+            {...bridge.paneProps}
+          />
+        </I18nProvider>
+      );
+    }
+
+    act(() => root.render(<Harness />));
+    let orphanProviderMounts = 0;
+    const observer = new MutationObserver(() => {
+      if (container.querySelector('[data-provider-session="s-notification"]')) {
+        orphanProviderMounts += 1;
+      }
+    });
+    observer.observe(container, { childList: true, subtree: true });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    observer.disconnect();
+
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      notificationError,
+      'Failed to create session',
+    );
+    expect(targetDetachCalls('s-notification')).toEqual([
+      ['s-notification', 'notification-client'],
+    ]);
+    expect(orphanProviderMounts).toBe(0);
+    expect(paneOrder()).toEqual(['s1', 's2']);
+    expect(notification).toHaveBeenCalledOnce();
+  });
+
+  it('retires a native creation when an adapter appears before it resolves', async () => {
+    const creation = createDeferred<{
+      sessionId: string;
+      clientId: string;
+      workspaceCwd: string;
+    }>();
+    workspaceClient.createOrAttachSession.mockReturnValueOnce(creation.promise);
+    const onPanesChange = vi.fn();
+    const onError = vi.fn();
+    const props = { sessionIds: ['s1', 's2'], onPanesChange, onError };
+    renderSplit(props);
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await Promise.resolve();
+    });
+
+    renderSplit({ ...props, sessionAdapter: { supportsWorkspace: true } });
+    expect(
+      container.querySelector<HTMLButtonElement>(
+        '[data-testid="split-new-session"]',
+      )!.disabled,
+    ).toBe(true);
+    await act(async () => {
+      creation.resolve({
+        sessionId: 's-late-adapter',
+        clientId: 'late-adapter-client',
+        workspaceCwd: '/repo/primary',
+      });
+      await Promise.resolve();
+    });
+    expect(onPanesChange).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    expect(targetDetachCalls('s-late-adapter')).toEqual([
+      ['s-late-adapter', 'late-adapter-client'],
+    ]);
+  });
+
+  it('detaches a selected workspace creation when that workspace becomes untrusted during its callback', async () => {
+    const host = createDeferred<void>();
+    const workspaces = [
+      { id: 'w1', cwd: '/repo/primary', primary: true, trusted: true },
+      { id: 'w2', cwd: '/repo/backend', primary: false, trusted: true },
+    ];
+    const onPanesChange = vi.fn();
+    const onSessionCreated = vi.fn(() => host.promise);
+    workspaceClient.createOrAttachSession.mockResolvedValueOnce({
+      sessionId: 's-removed-workspace',
+      clientId: 'removed-workspace-client',
+      workspaceCwd: '/repo/backend',
+    });
+    renderSplit({
+      sessionIds: ['s1', 's2'],
+      workspaces,
+      onPanesChange,
+      onSessionCreated,
+    });
+
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="split-new-session"]',
+    )!;
+    act(() => {
+      trigger.focus();
+      trigger.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          bubbles: true,
+          cancelable: true,
+          key: 'Enter',
+        }),
+      );
+    });
+    const selectedWorkspace = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '[data-testid="split-new-session-menu"] [role="menuitem"]',
+      ),
+    ).find((element) => element.title === '/repo/backend');
+    expect(selectedWorkspace).toBeDefined();
+    await act(async () => {
+      selectedWorkspace!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(
+      workspaceClient.createOrAttachSession,
+    ).toHaveBeenCalledExactlyOnceWith(
+      { sessionScope: 'thread', workspaceCwd: '/repo/backend' },
+      expect.any(String),
+    );
+    expect(onSessionCreated).toHaveBeenCalledExactlyOnceWith(
+      's-removed-workspace',
+    );
+
+    renderSplit({
+      sessionIds: ['s1', 's2'],
+      workspaces: workspaces.filter((entry) => entry.cwd !== '/repo/backend'),
+      onPanesChange,
+      onSessionCreated,
+    });
+    await act(async () => Promise.resolve());
+    expect(onPanesChange).not.toHaveBeenCalled();
+    expect(targetDetachCalls('s-removed-workspace')).toEqual([
+      ['s-removed-workspace', 'removed-workspace-client'],
+    ]);
+
+    await act(async () => {
+      host.resolve();
+      await Promise.resolve();
+    });
+    expect(onPanesChange).not.toHaveBeenCalled();
+    expect(targetDetachCalls('s-removed-workspace')).toHaveLength(1);
   });
 });

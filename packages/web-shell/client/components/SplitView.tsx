@@ -1123,6 +1123,28 @@ export function SplitView({
     workspaceCwd,
     hasSessionAdapter,
   ]);
+  const createEligibilityRef = useRef({
+    hasSessionAdapter,
+    canCreateInTrustedWorkspace,
+    overloadPaused,
+    workspaceCwd,
+    advertisedWorkspaces,
+  });
+  createEligibilityRef.current = {
+    hasSessionAdapter,
+    canCreateInTrustedWorkspace,
+    overloadPaused,
+    workspaceCwd,
+    advertisedWorkspaces,
+  };
+  useEffect(() => {
+    pendingPanePreparationRef.current?.cancelIfInadmissible();
+  }, [
+    canCreateInTrustedWorkspace,
+    overloadPaused,
+    workspaceCwd,
+    advertisedWorkspaces,
+  ]);
 
   const readOnlyPaneList =
     !canAcceptNewPanes || (sessionIdsControlled && !onPanesChange);
@@ -1235,6 +1257,14 @@ export function SplitView({
             });
             const newPaneIsStillAdmissible = () => {
               const currentPaneIds = paneIdsRef.current;
+              const eligibility = createEligibilityRef.current;
+              const targetWorkspace = eligibility.advertisedWorkspaces?.find(
+                (candidate) => candidate.cwd === targetCwd,
+              );
+              const targetIsTrusted =
+                !eligibility.advertisedWorkspaces ||
+                (targetWorkspace?.kind !== 'live' &&
+                  targetWorkspace?.trusted === true);
               const otherPendingCount = (
                 pendingIntentIdsRef?.current ?? currentPaneIds
               ).filter((id) => id !== created.sessionId).length;
@@ -1242,6 +1272,11 @@ export function SplitView({
                 mountedRef.current &&
                 !nativeCreationPageHide.teardownRef.current.pageHidden &&
                 !readOnlyPaneListRef.current &&
+                !eligibility.hasSessionAdapter &&
+                eligibility.canCreateInTrustedWorkspace &&
+                !eligibility.overloadPaused &&
+                eligibility.workspaceCwd === workspaceCwd &&
+                targetIsTrusted &&
                 otherPendingCount < MAX_PANES &&
                 !currentPaneIds.includes(created.sessionId) &&
                 // No own intent has been published yet: a same id here is an
