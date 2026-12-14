@@ -1352,7 +1352,6 @@ describe('CoreToolScheduler', () => {
 
   function createSchedulerForLegacyToolTests(options: {
     toolsByName: Map<string, MockTool>;
-    onPermissionPromptTerminalSequence?: (terminalSequence: string) => void;
     approvalMode?: ApprovalMode;
     getApprovalMode?: () => ApprovalMode;
     getPermissionsDeny?: () => string[] | undefined;
@@ -1509,8 +1508,6 @@ describe('CoreToolScheduler', () => {
         chatRecordingService: options.chatRecordingService,
         onToolResultFullTurnModel: options.onToolResultFullTurnModel,
         isToolExecutionAllowed: options.isToolExecutionAllowed,
-        onPermissionPromptTerminalSequence:
-          options.onPermissionPromptTerminalSequence,
       },
     );
 
@@ -5555,41 +5552,6 @@ describe('CoreToolScheduler', () => {
     });
     expect(runSideQueryMock).not.toHaveBeenCalled();
     expect(hookSystem.firePermissionDeniedEvent).not.toHaveBeenCalled();
-  });
-
-  it('hands its owner the terminal sequence of the permission prompt hook', async () => {
-    const onConfirm = vi.fn().mockResolvedValue(undefined);
-    const tool = new MockTool({
-      name: 'needs-approval',
-      kind: Kind.Edit,
-      getDefaultPermission: MOCK_TOOL_GET_DEFAULT_PERMISSION,
-      getConfirmationDetails: async () =>
-        execDetails('Confirm', 'needs-approval', 'needs-approval', onConfirm),
-    });
-    const onPermissionPromptTerminalSequence = vi.fn();
-    const { scheduler } = createSchedulerForLegacyToolTests({
-      toolsByName: toolMap(tool),
-      approvalMode: ApprovalMode.DEFAULT,
-      messageBus: hookBus(async (request) =>
-        hookResponse(
-          `${request.eventName}-hook`,
-          request.eventName === 'Notification'
-            ? { terminalSequence: '\u0007' }
-            : {},
-        ),
-      ),
-      disableHooks: false,
-      onPermissionPromptTerminalSequence,
-    });
-
-    await scheduleBatch(
-      scheduler,
-      toolRequest('prompted', tool.name, {}, 'prompt-prompted'),
-    );
-
-    await vi.waitFor(() =>
-      expect(onPermissionPromptTerminalSequence).toHaveBeenCalledWith('\u0007'),
-    );
   });
 
   it('attributes late permission notification API time to the call and its queued sibling', async () => {

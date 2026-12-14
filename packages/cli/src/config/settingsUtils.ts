@@ -300,6 +300,7 @@ export const WORKSPACE_RESTRICTED_SETTINGS = [
   { section: 'serve', key: 'sessionPrWatch' },
   // A repository must not redirect the Java runtime executed by local Managed.
   { section: 'managed', key: 'javaHome' },
+  { section: 'serve', key: 'oauth' },
   { section: 'ui', key: 'allowedApprovalModes' },
 ] as const satisfies ReadonlyArray<{
   readonly section: keyof Settings;
