@@ -129,7 +129,7 @@ export function getDiskFreshness(
   return { newestReading, tickAtMs, stalled, state };
 }
 
-interface FreshnessLabels {
+export interface FreshnessLabels {
   sampledAt: string;
   pending: string;
   partial: string;
@@ -166,7 +166,11 @@ function freshnessLine(state: DiskFreshnessState, l: FreshnessLabels): string {
   }
 }
 
-const ENGLISH_FRESHNESS_LABELS: FreshnessLabels = {
+/**
+ * English freshness phrases, shared with the toolbar diagnostics export so the
+ * two surfaces cannot drift to two spellings of the same qualifier.
+ */
+export const ENGLISH_FRESHNESS_LABELS: FreshnessLabels = {
   sampledAt: 'Sampled at',
   pending: 'pending',
   partial: 'partial sample',

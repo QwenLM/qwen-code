@@ -2176,8 +2176,11 @@ ${run}`;
                 ? `${sourceRepo || github.repository}-`
                 : '';
               const refPart = headRef || (isCi ? ref : github.ref_name);
+              // Only ci.yml gives each main push tip its own group; e2e.yml
+              // coalesces queued main pushes per ref to spare the macOS pool.
+              const bySha = isCi && perSha;
               expect(group).toBe(
-                `${workflow.name}-${event}-${repoPart}${perSha ? sha : refPart}`,
+                `${workflow.name}-${event}-${repoPart}${bySha ? sha : refPart}`,
               );
             }
           }

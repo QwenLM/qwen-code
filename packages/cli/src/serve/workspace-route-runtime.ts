@@ -426,9 +426,10 @@ export function sendWorkspaceRuntimeUnavailable(
   });
 }
 
-// Shared bounds of the plural batch routes (`POST /sessions/catalog`,
-// `POST /sessions/live-state`).
+// Shared bounds of the plural batch routes (`POST /sessions/live-state`,
+// `POST /sessions/recovery`), with a higher bound for `POST /sessions/catalog`.
 export const MAX_BATCH_WORKSPACES = 20;
+export const MAX_CATALOG_BATCH_WORKSPACES = 64;
 export const MAX_SELECTOR_CHARS = 4096;
 export const MAX_MEMBER_BYTES = 512 * 1024;
 

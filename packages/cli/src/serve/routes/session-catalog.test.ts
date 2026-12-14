@@ -544,7 +544,7 @@ describe('POST /sessions/catalog', () => {
     { workspaces: [{ workspace: 'workspace-0', unexpected: true }] },
     { workspaces: 'all', options: { cursor: 'wrong-level' } },
     {
-      workspaces: Array.from({ length: 21 }, () => ({
+      workspaces: Array.from({ length: 65 }, () => ({
         workspace: 'workspace-0',
       })),
     },
@@ -581,8 +581,16 @@ describe('POST /sessions/catalog', () => {
     },
   );
 
-  it('rejects all selections over the workspace bound without silently truncating', async () => {
-    const h = setup(21);
+  it('accepts up to 64 workspaces in one catalog batch and rejects 65 without silently truncating', async () => {
+    const ok = setup(64);
+    const okRes = await request(ok.app)
+      .post('/sessions/catalog')
+      .send({ workspaces: 'all' });
+    expect(okRes.status).toBe(200);
+    expect(okRes.body.workspaces).toHaveLength(64);
+
+    list.mockClear();
+    const h = setup(65);
     const res = await request(h.app)
       .post('/sessions/catalog')
       .send({ workspaces: 'all' });
