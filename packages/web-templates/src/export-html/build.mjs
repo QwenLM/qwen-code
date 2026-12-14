@@ -243,7 +243,27 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // warning only fires above the pin, hence no red/green power either way.
 // Re-tracking keeps the margin meaningful. FORBIDDEN_DOCUMENT_INPUTS passes.
 // Same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_140_244;
+//
+// PR #20444 (compact mobile turn headers merged onto main 7c4d944c0fe0):
+// single-path monochrome category icons, narrow two-row TurnCollapseLabel with
+// right-aligned duration and cache-percentage tokens, structured tool summary
+// entries, and zh-CN compact tool labels (interactive trajectory compact
+// strings stay behind trajectory/window-messages.transcript-stub.ts) measure
+// 2,205,153 JS bytes identically on host Node 26.12.1 and container Node
+// 22.23.5, with identical third-party inputs and FORBIDDEN_DOCUMENT_INPUTS
+// passing. Re-track with the same 713 / 1,713 margins.
+// Merging main 77b7fea67e (#20444 compact turn headers, #20379 branch-badge
+// width) on top of the 3c40fb03a6 shrink above measures 2,144,922 injected JS
+// bytes on Node 22 (component CSS 1,938,943): +4,678 JS and +3,612 CSS over the
+// row above, both from main's two styling commits. Both sides' ledger rows are
+// kept — main's #20444 row was taken against 7c4d944c0fe0, before the shrink
+// this branch already carries, so neither parent's number describes the merged
+// tree. This re-track is required, not fidelity: with the pre-merge pin the
+// hard ceiling was 2,141,957 and the build FAILED with exit 1 ("expected <=
+// 2141957"), while main's 2,205,153 pin would have passed silently and granted
+// 60,231 bytes of unused headroom. Both arms measured. Main alone was not
+// re-measured. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_144_922;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
