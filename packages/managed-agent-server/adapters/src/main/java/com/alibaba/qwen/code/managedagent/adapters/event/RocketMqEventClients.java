@@ -69,7 +69,9 @@ public final class RocketMqEventClients {
             String endpoints,
             String topic,
             long reconnectAttempts,
-            String lastError) {
+            String lastError,
+            int bufferedEnvelopes,
+            long droppedEnvelopes) {
     }
 
     record EndpointConfig(
@@ -83,7 +85,8 @@ public final class RocketMqEventClients {
             String wakeBootstrapLiteTopic,
             int wakeBootstrapShards,
             String wakeBootstrapGroup,
-            String ownerGroup) {
+            String ownerGroup,
+            int producerRetryBufferCapacity) {
         static EndpointConfig from(ManagedAgentSettings.EventTransport config) {
             return new EndpointConfig(
                     StringUtils.trimToEmpty(config.getEndpoints()),
@@ -96,7 +99,8 @@ public final class RocketMqEventClients {
                     StringUtils.trimToEmpty(config.getWakeBootstrapLiteTopic()),
                     config.getWakeBootstrapShards(),
                     config.getWakeBootstrapGroup(),
-                    config.getOwnerGroup());
+                    config.getOwnerGroup(),
+                    config.getProducerRetryBufferCapacity());
         }
 
         @Override
@@ -104,6 +108,7 @@ public final class RocketMqEventClients {
             return "EndpointConfig[endpoints=" + endpoints + ", topic=" + topic
                     + ", namespace=" + namespace + ", sslEnabled=" + sslEnabled
                     + ", wakeBootstrapShards=" + wakeBootstrapShards
+                    + ", producerRetryBufferCapacity=" + producerRetryBufferCapacity
                     + ", aclConfigured=" + (StringUtils.isNotBlank(accessKey) && StringUtils.isNotBlank(secretKey))
                     + "]";
         }
@@ -159,14 +164,43 @@ public final class RocketMqEventClients {
     public static final class Publisher implements Closeable {
         private final RocketMqEventClients owner;
         private volatile Producer producer;
+        private final ProducerRetryBuffer retryBuffer;
 
-        private Publisher(RocketMqEventClients owner, Producer producer) {
+        private Publisher(RocketMqEventClients owner, Producer producer, String topic, int retryBufferCapacity) {
             this.owner = owner;
             this.producer = producer;
+            this.retryBuffer = new ProducerRetryBuffer(
+                    this::current, owner.provider, topic, retryBufferCapacity,
+                    owner.nanoClock, Duration.ofNanos(owner.initialBackoffNanos),
+                    Duration.ofNanos(owner.maxBackoffNanos));
         }
 
         Producer current() {
             return producer;
+        }
+
+        ProducerRetryBuffer retryBuffer() {
+            return retryBuffer;
+        }
+
+        void onConnected() {
+            retryBuffer.onProducerConnected();
+        }
+
+        void flush() {
+            retryBuffer.flush();
+        }
+
+        void closeBuffer() {
+            retryBuffer.close();
+        }
+
+        int bufferedCount() {
+            return retryBuffer.bufferedCount();
+        }
+
+        long droppedCount() {
+            return retryBuffer.droppedCount();
         }
 
         void attach(Producer next) {
@@ -239,23 +273,45 @@ public final class RocketMqEventClients {
     }
 
     public StatusSnapshot status() {
+        Publisher pub;
+        State currentState;
+        String endpoints;
+        String topic;
+        long attempts;
+        String error;
         synchronized (lock) {
-            String endpoints = endpointConfig == null ? "" : StringUtils.defaultString(endpointConfig.endpoints());
-            String topic = endpointConfig == null ? "" : StringUtils.defaultString(endpointConfig.topic());
-            return new StatusSnapshot(state, endpoints, topic, reconnectAttempts, lastError);
+            pub = publisherHandle;
+            currentState = state;
+            endpoints = endpointConfig == null ? "" : StringUtils.defaultString(endpointConfig.endpoints());
+            topic = endpointConfig == null ? "" : StringUtils.defaultString(endpointConfig.topic());
+            attempts = reconnectAttempts;
+            error = lastError;
+        }
+        int buffered = pub == null ? 0 : pub.bufferedCount();
+        long dropped = pub == null ? 0L : pub.droppedCount();
+        return new StatusSnapshot(currentState, endpoints, topic, attempts, error, buffered, dropped);
+    }
+
+    /** Triggers a non-blocking flush of buffered envelopes when connected. */
+    public void flushRetryBuffer() {
+        Publisher pub;
+        synchronized (lock) {
+            pub = publisherHandle;
+        }
+        if (pub != null) {
+            pub.flush();
         }
     }
 
     public LiteTopicEventTransport journal(Publisher publisher, ManagedAgentSettings properties) {
         var config = properties.getEventTransport();
-        return new LiteTopicEventTransport(publisher::current, provider, StringUtils.trimToEmpty(config.getTopic()),
+        return new LiteTopicEventTransport(publisher.retryBuffer(),
                 config.getWakeBootstrapLiteTopic(), config.getWakeBootstrapShards());
     }
 
     public LiteTopicPublicEventTransport publicEvents(Publisher publisher, ManagedAgentSettings properties,
             ObjectMapper json, BiFunction<String, String, Optional<String>> workspaceOf) {
-        return new LiteTopicPublicEventTransport(publisher::current, provider,
-                StringUtils.trimToEmpty(properties.getEventTransport().getTopic()), json, workspaceOf);
+        return new LiteTopicPublicEventTransport(publisher.retryBuffer(), json, workspaceOf);
     }
 
     public Publisher producer(ManagedAgentSettings properties) throws ClientException {
@@ -268,14 +324,14 @@ public final class RocketMqEventClients {
             verifyLiteTopicCapability(provider, clientConfig, cfg);
             Producer producer = buildAndVerifyProducer(provider, clientConfig, cfg);
             synchronized (lock) {
-                Publisher handle = new Publisher(this, producer);
+                Publisher handle = new Publisher(this, producer, cfg.topic(), cfg.producerRetryBufferCapacity());
                 this.publisherHandle = handle;
                 this.state = State.CONNECTED;
                 this.lastError = null;
                 return handle;
             }
         } catch (BrokerUnreachableException unreachable) {
-            Publisher handle = new Publisher(this, null);
+            Publisher handle = new Publisher(this, null, cfg.topic(), cfg.producerRetryBufferCapacity());
             enterDegradedUnreachableOnStartup(cfg, unreachable, handle, null, null);
             return handle;
         }
@@ -439,6 +495,9 @@ public final class RocketMqEventClients {
             closeQuietly(unattachedWake, null);
             closeQuietly(unattachedOwner, null);
             closeQuietly(unattachedProducer, null);
+            if (pub != null) {
+                pub.onConnected();
+            }
             LOG.info("event-transport connected to broker at {} on topic {} after {} reconnect attempt(s)",
                     cfg.endpoints(), cfg.topic(), attempts);
             return true;
@@ -552,6 +611,7 @@ public final class RocketMqEventClients {
             state = State.CLOSED;
             detached = handle.detach();
         }
+        handle.closeBuffer();
         if (detached != null) {
             detached.close();
         }
@@ -585,6 +645,7 @@ public final class RocketMqEventClients {
                     "qwen.managed-agent.event-transport.access-key and secret-key must both be set or both be blank");
         }
         WakeBootstrapLanes.validate(config.wakeBootstrapLiteTopic(), config.wakeBootstrapShards());
+        ProducerRetryBuffer.validateCapacity(config.producerRetryBufferCapacity());
         ClientConfigurationBuilder builder = ClientConfiguration.newBuilder()
                 .setEndpoints(config.endpoints())
                 .enableSsl(config.sslEnabled());

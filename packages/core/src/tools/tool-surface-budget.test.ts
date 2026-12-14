@@ -37,6 +37,7 @@ import { LspTool } from './lsp.js';
 import { ManageMemoryTool } from './manage-memory.js';
 import { MonitorTool } from './monitor.js';
 import { NotebookEditTool } from './notebook-edit.js';
+import { PruneToolResultTool } from './prune-tool-result.js';
 import { ReadFileTool } from './read-file.js';
 import { ReadMcpResourceTool } from './read-mcp-resource.js';
 import { RecordArtifactTool } from './record-artifact.js';
@@ -198,6 +199,7 @@ const DEFERRED: ReadonlyArray<[name: string, build: Build]> = [
   ['read_mcp_resource', (c) => new ReadMcpResourceTool(c)],
   ['record_artifact', (c) => new RecordArtifactTool(c)],
   ['record_source', (c) => new RecordSourceTool(c)],
+  ['prune_tool_result', (c) => new PruneToolResultTool(c)],
   ['report_findings', () => new ReportFindingsTool()],
   ['request_shutdown', (c) => new RequestShutdownTool(c)],
   ['send_message', (c) => new SendMessageTool(c)],
