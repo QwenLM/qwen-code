@@ -42,8 +42,9 @@
   传入，因此部署应用走的并不是侧边栏内部兜底分支。
 - 嵌入式 `App` 把缺失的 `footer.items` 归一化为文档约定的 `['collapse']`
   安全网。它与独立壳的完整列表有意不同：嵌入宿主逐项开启底栏功能，部分
-  sidebar 配置不能替宿主额外开启设置、主题、状态视图或桥接。两处默认列表
-  构造点必须共享平台过滤，同时宿主显式条目保持优先。
+  sidebar 配置不能替宿主额外开启设置、主题、状态视图或桥接。宿主显式条目
+  保持优先。§19 取代了原先「两处构造点共享平台过滤」的要求：嵌入兜底只有
+  collapse，不含任何受平台门控的条目，对它做过滤是空转（§4.2）。
 - `DesktopRelayControl` 由 `window.isSecureContext`、daemon 的
   `client_mcp_over_ws` 特性与工作区路由计算 `blocker`，并在弹层打开或连接存活时
   按间隔轮询 `probeDesktopRelay()`。`deriveDesktopRelayStatus` 把 blocker 映射为
@@ -105,8 +106,10 @@
 把 `DEFAULT_FOOTER_ITEMS` 移入新增的 `components/sidebar/footerDefaults.ts`，
 并在那里新增 `resolveDefaultFooterItems()`。此抽取让 `WebShellSidebar.tsx` 保持在
 其 TS 行数棘轮上限之下（棘轮只允许上限下调，并要求超限文件抽取 helper）。侧边栏
-重新导出这两个名字。原先导出的 `DESKTOP_DEFAULT_FOOTER_ITEMS` 已无消费者，也不在
-包的公开 `exports` 之列，因此已被移除（§11）；重新导出面即剩下的两个值名字，外加
+重新导出这两个名字。原先导出的 `DESKTOP_DEFAULT_FOOTER_ITEMS` 在父提交上有两个
+消费者——独立壳显式物化的底栏列表，以及侧边栏自身的内部兜底——本次改动把两处都
+改接 `resolveDefaultFooterItems()`，此后该常量再无读取方。它从来不在包的公开
+`exports` 之列，因此已被移除（§11）；重新导出面即剩下的两个值名字，外加
 `WebShellSidebarFooterItem` 类型（§19）。桌面壳规则位于
 `resolveDefaultFooterItems()` 内部，而不是一个单独的常量。
 
@@ -196,7 +199,7 @@ Managed 设计同样要求用户显式选择目录，并把 Safari 缺少 File S
 - `packages/web-shell/client/i18n.tsx`、`i18n-zh-cn.ts`、`i18n-zh-tw.ts`、
   `i18n-ru-part3.ts`、`i18n/ar-interactive.ts`
 - 测试：`App.custom-sidebar.test.tsx`、`main.test.tsx`、
-  `build-artifact.test.ts`（§17 新增，为 transcript 产物裁剪加门）、
+  `build-artifact.test.ts`（main 上已存在；§17 新增 transcript 裁剪用例）、
   `WebShellSidebar.local-files-footer.test.tsx`、
   `DesktopRelayPanel.test.tsx`、`LocalFilesControl.test.tsx`、
   `LocalFilesPanel.test.tsx`、`ManagedLocalFilesControl.test.tsx`
@@ -204,12 +207,14 @@ Managed 设计同样要求用户显式选择目录，并把 Safari 缺少 File S
   的实测上限；main 合入 `#20227` 将该文件缩至 11,305 行后，§18 已将该文件恢复为
   main 版本，本 PR 不再触碰全局共享棘轮文件）
 
-另有两套未改动但受影响的套件计入 §11/§12/§14–§18：`i18n.test.ts` 语言平价套件
-（新增的 `localFiles.blocker.mobileUnsupported` 与
-`localFiles.blocker.mobileInsecureContext` 键必须在全部五种已发布语言中存在）与
-独立的 `local-files/capabilities.test.ts` 目录选择器能力套件。它们与上面列出的
-九个改动测试文件共同构成十一个受影响套件（§17 新增 `build-artifact.test.ts` 前为
-十个）。
+另有两套未改动但受影响的套件计入 §11/§12/§14–§18：`i18n.test.ts` 语言平价套件，
+其 `localFiles.*` 扫描由 EN 目录推导，因此自动纳入新增的
+`localFiles.blocker.mobileUnsupported` 与 `localFiles.blocker.mobileInsecureContext`
+两键——该扫描比对的是 en 与 zh-CN，而移动端文案的五语言门禁是已改动的
+`LocalFilesPanel.test.tsx` 中两个 `WEB_SHELL_LANGUAGES` 用例——以及独立的
+`local-files/capabilities.test.ts` 目录选择器能力套件。它们与上面列出的九个改动
+测试文件共同构成十一个受影响套件（§17 把 `build-artifact.test.ts` 纳入受影响集合
+前为十个）。
 
 ## 6. 验证
 
@@ -223,8 +228,12 @@ Windows 检查保持手工。
 
 ## 7. 待定问题
 
-无。维护者已批准在所有非桌面 macOS 平台隐藏 `desktopRelay`，并在从 `origin/main`
+维护者已批准在所有非桌面 macOS 平台隐藏 `desktopRelay`，并在从 `origin/main`
 切出的干净分支上实施。
+
+仍有一项待人工签核：§10 披露的匿名 ARM 覆盖边界（评审线程 R1-1/R6-1）。保守限缩
+是用户的明确决定，本次改动刻意不覆盖该形态，而不是仅凭 ARM + 触控就猜成手机；
+该披露边界仍需维护者接受。机器人 resolve 这两条线程不等于已获批准。
 
 ## 8. 行内评审的跟进修正
 
@@ -299,14 +308,24 @@ tooltip 实参后，都观察到了目标断言失败。此边界下三个直接
 真实的 LAN/HTTP 配对。模拟 Firefox UA 及其他输入也不等于验证了真实
 Firefox、手机硬件或目录授权对话框。
 
+另有一处文案边界在此披露而非修复。`localFiles.blocker.mobileUnsupported` 只说移动
+浏览器无法挂载目录并指向桌面 Chrome/Edge；与其兄弟键 `mobileInsecureContext` 不同，
+它没有给出 Android 上升级到 Chrome 132+ 这条路径。对安全来源下的 pre-132 Android
+浏览器，该陈述为真但不完整。该形态经独立壳默认底栏不可达——选择器缺失且来源安全时
+`localFiles` 已被隐藏（§4.2）；但经宿主显式 `footer.items`、以及无平台门的
+`ManagedLocalFilesControl` 渲染面板时可达。收口需要改写全部五种已发布语言的该键，
+故记录为延后的 Suggestion，不在本次改动中扩大范围。
+
 ## 11. 跟进：显式平台优先与空 UA-CH 平台值
 
 对抗审计复现了两类独立于已披露匿名 ARM 边界的分类缺陷。Macintosh UA 加多点触控
 曾覆盖明确的非 Mac `platform`，导致桌面 Local files 被隐藏；现在 Mac 触控回退仅在
 所选平台为空或为 macOS 时生效。此外，UA-CH 允许以 `platform: ''` 表示不提供该值。
 空字符串不再遮蔽有效的旧式 `navigator.platform`，分类器会回退读取它。因此，明确的
-Android 平台会隐藏 Local files，明确的非 Mac 平台不会保留 Desktop Relay 或发起回环探测，
-而桌面模式的 iPad 行为保持不变。§8 的 12104 行上限属于那一轮的历史测量快照；合并
+Android 平台会被判为移动端，明确的非 Mac 平台不会保留 Desktop Relay 或发起回环探测，
+而桌面模式的 iPad 行为保持不变。Android 上 Local files 是否真被隐藏，还取决于
+§14 与 §17 后加的选择器与不安全来源两个例外；此处原先记录的「Android 隐藏
+Local files」平铺措辞早于那两个例外。§8 的 12104 行上限属于那一轮的历史测量快照；合并
 main 曾把 WebShellSidebar 短暂抬到 12105 行，删除无消费者的
 `DESKTOP_DEFAULT_FOOTER_ITEMS` 重新导出后又回到 12104 行，下一次合并 main（设置/会话树
 功能）使其落在 12100 行，pin 随之下调到实测值——仍低于 main 的 12124 上限，并非新增余量。
@@ -655,9 +674,10 @@ here`。真机 iOS/iPadOS/macOS/Windows/Android 核验保持手工，Linux Playw
 并由 `WebShellSidebar.tsx` 重新导出，依赖严格为组件 → helper。此前 helper 从 11k 行
 的组件反向导入该类型，仅因 `import type` 被擦除才运行时安全，首个值导入就会让环成真。
 公开面不变：`index.tsx` 与底栏测试仍从 `WebShellSidebar` 导入该类型，后者改为再导出。
-`WebShellSidebar.local-files-footer.test.tsx` 新增守卫，读取 helper 源码并断言没有任何
-`import`/`export` 语句引用 `./WebShellSidebar`；该守卫忽略注释行，故被注释掉的导入
-无法满足它。
+`WebShellSidebar.local-files-footer.test.tsx` 新增守卫，读取 helper 源码、剥掉块注释
+与行注释，再断言剩余代码中不含 `./WebShellSidebar` 说明符，因此单行与多行回边都
+无法通过，而被注释掉的回边也不能满足它。其初版按行首锚定扫描 `import`/`export`
+语句，会漏掉多行形式；下方对抗审计记录了该缺陷与重写。
 
 **非阻断 2——子集用例**：`platform.test.ts` 的
 `keeps ambiguous ARM touch input in the Local files defaults` 是其下方
@@ -677,7 +697,10 @@ WebShellSidebar.local-files-footer 21、capabilities 6、build-artifact 51），
 ManagedStandaloneSidebar 7 = 28）。全仓 `npm run build`（`0`）与
 `npm run typecheck`（`0`）；Oxlint / ESLint 22 文件 0/0；Prettier 净；
 `ts-file-size-ratchet` **通过**；`check-test-file-size` 0 RED（一条非阻断 advisory）。
-导出文档渲染器实测 **2,196,549 字节**，现已同时低于 2,196,802 警告线与硬上限。
+本轮 head 上导出文档渲染器实测 **2,196,549 字节**，低于当时的 2,196,802 警告线与
+硬上限。两条阈值都由 pin 住的 main 测量值派生、随 main 增长而移动，故该数字是
+快照而非长期声称：后续合并 main 之后渲染器实测 **2,198,643 字节**，对应 2,198,557
+警告线与 2,199,557 硬上限——超警告线 86 字节、距硬上限尚余 914 字节，门禁仍 exit 0。
 
 **7/7 变异全部符合预期**，各有指名见证：重新引入空转的解析器调用击杀两条嵌入兜底
 用例（`N1`）；重新引入类型回边击杀新增方向守卫（`N2`）；**被注释掉的**回边保持绿
@@ -728,3 +751,95 @@ dump 证实抽屉渲染的是 `_railLayout_`，在导航抽屉打开前不存在
 `@qwen-code/sdk-protocol` 根本没有被链接。执行
 `corepack pnpm install --frozen-lockfile` 恢复链接后，全仓 build 与 typecheck 均
 退出 0。无需也未做任何源码改动。
+
+## 20. 跟进：审计延后评审清单——修正八处虚假设计声称、删除死数据
+
+在 head `2fc5fefe0d06` 重新枚举：无新评论（最新一条仍是第 15 轮的归因）、无新
+评审、`mergeable: true` 且无冲突，`origin/main` 仍为 `04c661548333`（0 待合入提交）。
+继承的 `Build unit-test tree` 红仍在，因为上游 `#20394` 尚未合入；`Test` 与
+`Integration Tests` 仍是其级联。本 PR 不夹带任何 SDK 构建修复。
+
+最后一份评审（`6323074259`，锚定 `fc36d9299502`）列出 8 条已报告建议与 6 条延后项。
+本轮逐条按当前树复核，而不是照单接受。
+
+**实测为真，不改。** §14 声称严格 `tsc` 在 `DesktopRelayPanel.test.tsx` 与
+`main.test.tsx` 上零错误——已实测：临时配置继承包内 `tsconfig.json`、只纳入这两个
+文件与环境声明，exit 0、0 错误。此前两次临时调用是无效测量，已丢弃：一次报
+`TS5112`（命令行指定文件会抑制 `tsconfig.json`），改用 `--ignoreConfig` 后报的 343 条
+`TS2307`/`TS2882` 全部是缺失 CSS module 环境声明，不是类型缺陷。解析器 JSDoc 已不再
+点名被删除的嵌入宿主调用方，该项此前即已闭合。
+
+**双语同步修正（八处声称）。**
+
+1. §4.2 称 `DESKTOP_DEFAULT_FOOTER_ITEMS`「已无消费者」。在父提交上它有两个——独立壳
+   显式物化的底栏列表与侧边栏内部兜底——本次改动把两处都改接，此后才无读取方。
+   影响面现归因于本 PR，而不是描述成原本就存在。
+2. §5 把 `build-artifact.test.ts` 记为 §17「新增」。`git log --diff-filter=A` 显示该
+   文件由上游 `13385f5c6d5d`（`#19681`）新增；§17 只是新增了一条用例。
+3. §5 把两个新移动端键的五语言门禁归给 `i18n.test.ts` 平价套件。该扫描由 EN 目录
+   推导，但只比对 en 与 zh-CN；真正的五语言门禁是 `LocalFilesPanel.test.tsx` 中两个
+   `WEB_SHELL_LANGUAGES` 用例。
+4. §2「两处默认列表构造点共享平台过滤」的要求已被 §19 取代：嵌入兜底只有 collapse，
+   对其过滤是空转，故保持不过滤。
+5. §7 写「待定问题：无」，而 §10 的匿名 ARM 边界仍待人工签核。§7 现点名这一项
+   （R1-1/R6-1），并说明机器人 resolve 线程不等于已获批准。
+6. §11「明确的 Android 平台会隐藏 Local files」的平铺措辞早于 §14 选择器与 §17
+   不安全来源两个例外。现改为 Android 被判为移动端，并指向那两个例外。
+7. §19 修复清单把方向守卫描述为按行首锚定扫描 `import`/`export`。实际守卫剥注释后
+   断言说明符不存在；该条现已对齐，被取代的初版留给其下方的对抗审计段落。
+8. §19 渲染器数字原为现在时「现已低于警告线」。现锚定到那一轮的 head，并记录当前
+   实测：**2,198,643 字节**，对应 2,198,557 警告线与 2,199,557 硬上限——超警告线
+   86 字节、距硬上限余 914 字节，门禁 exit 0。
+
+**删除死数据。** `DesktopRelayPanel.test.tsx` 的场景表在三行里都声明并赋值了
+`probeExpected`，却从未读取——断言按 `scenario.mac` 分支。该字段与 `mac` 完全等价，
+故删除。探测断言未变且仍承重：下方 M1 能击杀它们。
+
+**披露而非修复。** `mobileUnsupported` 文案缺口现已连同可达性分析记入 §10：经独立壳
+默认底栏不可达，经宿主显式 `footer.items` 与无平台门的 `ManagedLocalFilesControl`
+可达。收口需改写五种语言，故保持为延后 Suggestion，不在本轮扩大改动。
+
+**无方向与对抗审计，无进一步发现。** 独立复核：抽取保真（`DEFAULT_FOOTER_ITEMS` 与
+`WebShellSidebarFooterItem` 联合经机械比对与父提交逐字节一致）；`packages`、`scripts`
+与非设计类 `docs` 中再无被删常量的引用；`main.tsx` 已不再使用 `isDesktopShell`，故
+移除该导入安全；`getLocalFilesTooltip` 的每个生产调用点与每个 `<LocalFilesPanel>`
+渲染点都传了 `mobile`，且 `packages/web-shell` 之外无消费方，故新增可选参数不是死
+开关；`getLocalFilesDotClass` 对 `unavailable` 返回 `null`，移动端「未连接」标签不会
+与警告色点矛盾；`canConnect` 在 `unavailable` 时为 false，无死连接按钮；中继的
+安装/断开块以 `unknown`/`missing` 为门，在 `unsupported-platform` 下不可达；
+`isDesktopShell()` 有 `typeof window === 'undefined'` 守卫，故解析器全链路 SSR 安全；
+五种语言的 `mobileInsecureContext` 均为纯字符串，故移动端不传 `localPort` 变量袋是
+正确的；嵌入 spy 委托真实解析器，故 `not.toHaveBeenCalled()` 非空转；transcript 裁剪
+断言保留其正对照。
+
+**验证。** 14 套件 **533/533**；`ts-file-size-ratchet` 通过（4352 个生产文件测量、
+35 个 pin）；按当前 merge-base 本地运行 `check-test-file-size` evaluator：**0 RED**，
+一条既有非阻断 advisory（`App.custom-sidebar.test.tsx`，1,094 行）；Oxlint 与 ESLint
+**22 文件 0/0**；Prettier 净；全仓 `npm run build`（`0`）与 `npm run typecheck`
+（`0`），两份日志中 `error TS` 行数均为 0。
+
+**8/8 变异符合预期。** M1 移除中继 `unsupported-platform` 探测间隔守卫，击杀*改过的*
+`DesktopRelayPanel.test.tsx` 中两条不探测用例，证明删死字段没有削弱它；M2 让
+`localFilesBlockerKey` 忽略 `mobile`，击杀移动端文案面板用例；M3 重新启用移动端
+SSH 按钮，击杀 insecure-context 面板用例；M4 删不安全来源例外、M5 把 `=== false`
+改成取反形式、M6 删选择器门，
+各自击杀 `platform.test.ts` 中对应的钉子；M7 多行类型回边击杀方向守卫；M8 被注释掉
+的回边正确保持绿。M5 首次报 `ANCHOR_ERROR count=0`，因为驱动锚点漏了 `return`；已
+修正并重跑。每个变异体都已还原并逐字节校验。
+
+**真实浏览器终门，双引擎全绿。** 真实 Chromium **46 观测 / 406 检查**、容器
+`hooks19964-wk:r6` 真实 Playwright WebKit **32 观测 / 294 检查**，零失败，两臂相等
+（Chromium 23/23、WebKit 16/16），运行于工作树 diff sha256
+`dc2afcc6623ecc68104e5fe9f62e4050ac37226c293e7364eac940afaf5e7863` 与 harness 夹具
+sha256 `55b6b10c0d6e449fd5984d5eb0bdac0fb4d9abc0aae026daf69ada1c598b8116`。
+`packages/web-shell` 的**生产** diff（排除测试文件）在本 head 与上一 head 完全相同，
+sha256 为 `4e14278170dc056d3be4c64b736d42601be389fb359fdaaab68d11e8826d551b`，故这两次
+运行所验证的生产行为与上一轮完全相同。含测试文件的 `packages/web-shell` 全量 diff
+哈希确有变化（`48181a6ce563…` → `c81f212cd741…`），因为本轮唯一的代码改动就是删掉
+测试文件里的死字段：自上一 head 以来改动的三个文件是两份设计记录与
+`DesktopRelayPanel.test.tsx`。
+
+首次 Chromium 尝试 exit 1，触发的是 rig 自己的**产物陈旧守卫**，不是 UI 断言：变异
+驱动改写并还原了五个源文件，使其 mtime 比 `dist` 新。当时基线臂 185 条检查全部通过，
+head 臂根本没跑。重建 `@qwen-code/web-shell`（exit 0，源码与代码 diff 哈希未变）后
+重跑，得到上面干净的 406 检查结果。守卫起了作用，不涉及任何产品缺陷。

@@ -50,8 +50,10 @@ entry" reasoning was never extended to mobile or to non-macOS desktops.
   `['collapse']` safety net. This intentionally differs from the standalone full
   list: embedded hosts opt into footer entries, and a partial sidebar
   configuration must not enable settings, themes, status views, or bridges they
-  did not request. Both default-list construction points need the same platform
-  filtering, while explicit host items retain precedence.
+  did not request. Explicit host items retain precedence. §19 supersedes the
+  original "both construction points share the platform filter" requirement: the
+  embedded fallback is collapse-only and contains no platform-gated entry, so
+  filtering it would be vacuous (§4.2).
 - `DesktopRelayControl` computes a `blocker` from `window.isSecureContext`, the
   daemon `client_mcp_over_ws` feature, and the workspace route, then polls
   `probeDesktopRelay()` on an interval while the popover is open or a connection is
@@ -122,8 +124,11 @@ and add `resolveDefaultFooterItems()` there. The extraction keeps
 `WebShellSidebar.tsx` under its TS file-size ratchet ceiling (the ratchet only
 lets ceilings go down and tells oversized files to extract helpers). The sidebar
 re-exports both names. The formerly exported `DESKTOP_DEFAULT_FOOTER_ITEMS` had
-no consumer and is not part of the package's public `exports`, so it was removed
-(§11); the re-export surface is the two remaining value names plus the
+two consumers at the parent commit — the standalone shell's explicit footer list
+and the sidebar's own internal fallback — and this change rewires both to
+`resolveDefaultFooterItems()`, after which the constant has no reader. It was
+never part of the package's public `exports`, so it was removed (§11); the
+re-export surface is the two remaining value names plus the
 `WebShellSidebarFooterItem` type (§19). The desktop-shell rule lives inside
 `resolveDefaultFooterItems()` rather than in a separate constant.
 
@@ -233,7 +238,7 @@ render-time reads.
 - `packages/web-shell/client/i18n.tsx`, `i18n-zh-cn.ts`, `i18n-zh-tw.ts`,
   `i18n-ru-part3.ts`, `i18n/ar-interactive.ts`
 - Tests: `App.custom-sidebar.test.tsx`, `main.test.tsx`,
-  `build-artifact.test.ts` (added in §17 to gate the transcript-bundle prune),
+  `build-artifact.test.ts` (already on main; §17 added the transcript-prune case),
   `WebShellSidebar.local-files-footer.test.tsx`,
   `DesktopRelayPanel.test.tsx`, `LocalFilesControl.test.tsx`,
   `LocalFilesPanel.test.tsx`, `ManagedLocalFilesControl.test.tsx` (earlier
@@ -243,12 +248,15 @@ render-time reads.
   touches the shared ratchet file)
 
 Two unchanged suites are also affected and are counted in §11/§12/§14–§18: the
-`i18n.test.ts` locale-parity suite (the new `localFiles.blocker.mobileUnsupported`
-and `localFiles.blocker.mobileInsecureContext` keys must exist in all five
-shipped languages) and the independent `local-files/capabilities.test.ts`
-picker-capability suite. Together with the nine changed test files listed above
-they form the eleven affected suites (ten before §17 added
-`build-artifact.test.ts`).
+`i18n.test.ts` locale-parity suite, whose `localFiles.*` sweep is derived from the
+EN catalog and therefore picks up the new `localFiles.blocker.mobileUnsupported`
+and `localFiles.blocker.mobileInsecureContext` keys automatically — that sweep
+compares en against zh-CN, while the all-five-language gate for the mobile copy is
+the two `WEB_SHELL_LANGUAGES` cases in the changed `LocalFilesPanel.test.tsx` —
+and the independent `local-files/capabilities.test.ts` picker-capability suite.
+Together with the nine changed test files listed above they form the eleven
+affected suites (ten before §17 brought `build-artifact.test.ts` into the
+affected set).
 
 ## 6. Verification
 
@@ -265,8 +273,14 @@ harnesses; physical iPhone, macOS, and Windows checks remain manual.
 
 ## 7. Open questions
 
-None. The maintainer approved hiding `desktopRelay` on all non-desktop-macOS
-platforms and implementing on a clean branch from `origin/main`.
+The maintainer approved hiding `desktopRelay` on all non-desktop-macOS platforms
+and implementing on a clean branch from `origin/main`.
+
+One item is still open for human sign-off: the anonymous-ARM coverage boundary in
+§10 (review threads R1-1/R6-1). The conservative limit was the user's explicit
+decision, and this change deliberately leaves that profile uncovered rather than
+guessing a phone from ARM + touch alone; a maintainer still has to accept the
+disclosed limit. It is not closed by a bot resolving those threads.
 
 ## 8. Follow-up after the inline review
 
@@ -367,6 +381,18 @@ resulting UI branch rather than a physical LAN/HTTP pairing. Neither synthetic
 Firefox UA inputs nor other simulated profiles amount to testing physical
 Firefox, phone hardware, or a real picker prompt.
 
+A further copy limit is disclosed rather than fixed here.
+`localFiles.blocker.mobileUnsupported` says the mobile browser cannot mount a
+directory and points at desktop Chrome/Edge; unlike its sibling
+`mobileInsecureContext`, it does not name the Chrome 132+ on Android upgrade
+path. The statement is true but incomplete for a pre-132 Android browser on a
+secure origin. That profile is unreachable through the standalone default
+footer, which withholds `localFiles` when the picker is absent and the origin is
+secure (§4.2); it is reachable through an explicit host `footer.items` and
+through `ManagedLocalFilesControl`, which renders the panel with no platform
+gate. Closing it means rewording the key in all five shipped locales, so it is
+recorded as a deferred Suggestion instead of widening this change.
+
 ## 11. Follow-up: explicit platform precedence and empty UA-CH platforms
 
 Adversarial review produced two distinct, reproducible classification defects
@@ -376,9 +402,12 @@ the Mac-touch heuristic now applies only when the selected platform is empty or
 mac-like. In addition, UA-CH permits `platform: ''` for values the agent
 declines to provide. That empty string no longer masks a valid legacy
 `navigator.platform`: the classifier falls back to it. Explicit Android
-platforms therefore hide Local files, an explicitly non-Mac platform cannot
+platforms therefore classify as mobile, an explicitly non-Mac platform cannot
 retain Desktop Relay or start a loopback probe, and desktop-mode iPad behavior
-is preserved.
+is preserved. Whether Local files is then actually withheld on Android also
+depends on the picker and insecure-origin exceptions added later in §14 and §17;
+the flat "Android hides Local files" wording originally recorded here predated
+them.
 
 The 12104 line ceiling recorded in §8 belongs to that earlier round's measured
 snapshot. Merging main briefly raised WebShellSidebar to 12105 lines; removing
@@ -822,9 +851,12 @@ type back from the 11k-line component; that was runtime-safe only because
 `import type` is erased, and the first value import would have made the cycle
 real. The public surface is unchanged: `index.tsx` and the footer test both
 import the type from `WebShellSidebar`, which now re-exports it. A new guard in
-`WebShellSidebar.local-files-footer.test.tsx` reads the helper's source and
-asserts no `import`/`export` statement references `./WebShellSidebar`; it
-ignores comment lines so a commented-out import cannot satisfy it.
+`WebShellSidebar.local-files-footer.test.tsx` reads the helper's source, strips
+block and line comments, and asserts the `./WebShellSidebar` specifier is absent
+from the remaining code, so neither a single-line nor a multi-line back-edge
+passes while a commented-out one cannot satisfy it. Its first version scanned
+line-anchored `import`/`export` statements and missed the multi-line form; the
+adversarial audit below records that defect and the rewrite.
 
 **Non-blocking 2 — subset test.** `platform.test.ts`'s
 `keeps ambiguous ARM touch input in the Local files defaults` was a strict
@@ -847,8 +879,13 @@ build-artifact 51), plus the three `#20227` sidebar-core suites as a cross-check
 (SidebarFooter 7, parity 14, ManagedStandaloneSidebar 7 = 28). Full workspace
 `npm run build` (`0`) and `npm run typecheck` (`0`); Oxlint / ESLint 22 files 0/0;
 Prettier clean; `ts-file-size-ratchet` **passes**; `check-test-file-size` 0 RED
-(one non-blocking advisory). The exported document renderer measures **2,196,549
-bytes**, now below the 2,196,802 warning threshold as well as the ceiling.
+(one non-blocking advisory). At this round's head the exported document renderer
+measured **2,196,549 bytes**, below that round's 2,196,802 warning threshold and
+ceiling. Both thresholds are derived from a pinned main measurement and move as
+main grows, so that figure is a snapshot, not a standing claim: after the later
+main merges the renderer measures **2,198,643 bytes** against a 2,198,557 warning
+and a 2,199,557 ceiling — 86 bytes over the warning, 914 under the hard ceiling,
+and the gate still exits 0.
 
 **7/7 mutations behaved as expected**, each with a named witness:
 re-introducing the vacuous resolver call kills both embedded safety-net cases
@@ -915,3 +952,129 @@ located the cause outside the diff: the worktree's `node_modules` predated the
 package, so `@qwen-code/sdk-protocol` was simply not linked.
 `corepack pnpm install --frozen-lockfile` restored the link and the full build and
 typecheck then exited 0. No source change was needed or made.
+
+## 20. Follow-up: audit the deferred review list — correct eight false design claims, drop dead test data
+
+Re-enumerated at head `2fc5fefe0d06`: no new issue comment (the newest is still the
+round-15 attribution), no new review, `mergeable: true` with no conflicts, and
+`origin/main` unchanged at `04c661548333` (0 incoming commits). The inherited
+`Build unit-test tree` red persists because upstream `#20394` is still open;
+`Test` and `Integration Tests` remain its cascades. No SDK build fix is carried
+here.
+
+The last review (`6323074259`, anchored at `fc36d9299502`) listed 8 already-reported
+Suggestions and 6 deferred items. Each was re-checked against the current tree
+rather than accepted as written.
+
+**Verified true, no change.** §14's claim that strict `tsc` reports zero errors on
+`DesktopRelayPanel.test.tsx` and `main.test.tsx` was measured: a temporary config
+extending the package `tsconfig.json`, including only those two files plus the
+ambient declarations, exits 0 with 0 errors. Two earlier ad-hoc invocations were
+invalid measurements and are discarded — one failed with `TS5112` (naming files on
+the command line suppresses `tsconfig.json`), and `--ignoreConfig` then produced
+343 `TS2307`/`TS2882` errors that were all missing CSS-module ambient declarations,
+not type defects. The resolver JSDoc no longer names a deleted embedded-host
+caller, so that item was already closed.
+
+**Corrected in both languages (eight claims).**
+
+1. §4.2 said `DESKTOP_DEFAULT_FOOTER_ITEMS` "had no consumer". At the parent commit
+   it had two — the standalone shell's explicit footer list and the sidebar's
+   internal fallback — and this change rewires both, after which it has no reader.
+   The blast radius is now attributed to this PR rather than described as
+   pre-existing.
+2. §5 credited §17 with _adding_ `build-artifact.test.ts`. `git log --diff-filter=A`
+   shows the file was added upstream by `13385f5c6d5d` (`#19681`); §17 added a case
+   to it.
+3. §5 attributed the five-language gate for the two new mobile keys to the
+   `i18n.test.ts` parity suite. That sweep is derived from the EN catalog but
+   compares en against zh-CN only; the all-five-language gate is the two
+   `WEB_SHELL_LANGUAGES` cases in `LocalFilesPanel.test.tsx`.
+4. §2's requirement that both default-list construction points share the platform
+   filter was superseded by §19, which keeps the embedded collapse-only literal
+   unfiltered because filtering it is vacuous.
+5. §7 said "Open questions: None" while §10's anonymous-ARM boundary still awaits
+   human sign-off. §7 now names that one open item (R1-1/R6-1) and states that a
+   bot resolving those threads is not approval.
+6. §11's flat "explicit Android platforms hide Local files" predates the §14 picker
+   and §17 insecure-origin exceptions. It now says Android classifies as mobile
+   and points at the two exceptions.
+7. §19's fix-list bullet described the direction guard as a line-anchored
+   `import`/`export` scan. The shipped guard strips comments and asserts the
+   specifier is absent; the bullet now matches, and the superseded first version
+   is left to the adversarial paragraph below it.
+8. §19's renderer figure was a present-tense "now below the warning threshold". It
+   is anchored to that round's head, and the current measurement is recorded:
+   **2,198,643 bytes** against a 2,198,557 warning and a 2,199,557 ceiling — 86 over
+   the warning, 914 under the ceiling, gate exits 0.
+
+**Dead data removed.** `DesktopRelayPanel.test.tsx`'s scenario table declared and
+populated `probeExpected` in all three rows but never read it — the assertions
+branch on `scenario.mac`. The field is exactly `mac`, so it was deleted. The probe
+assertions are unchanged and still load-bearing: M1 below kills them.
+
+**Disclosed, not fixed.** The `mobileUnsupported` copy gap is now recorded in §10
+with its reachability analysis: unreachable through the standalone default footer,
+reachable through an explicit host `footer.items` and through
+`ManagedLocalFilesControl`, which has no platform gate. Closing it means rewording
+five locales, so it stays a deferred Suggestion rather than widening this change.
+
+**Undirected and adversarial audit, no further findings.** Independently
+re-checked: the extraction is faithful (`DEFAULT_FOOTER_ITEMS` and the
+`WebShellSidebarFooterItem` union are byte-identical to the parent commit's,
+compared mechanically); no reference to the removed constant survives in
+`packages`, `scripts` or non-design `docs`; `main.tsx` no longer uses
+`isDesktopShell`, so dropping that import is safe; every production caller of
+`getLocalFilesTooltip` and every `<LocalFilesPanel>` render site passes `mobile`,
+and no consumer outside `packages/web-shell` exists, so the new optional parameter
+is not a dead switch; `getLocalFilesDotClass` returns `null` for `unavailable`, so
+the mobile "Not connected" label cannot contradict a warning dot; `canConnect` is
+false on `unavailable`, so there is no dead Connect button; the relay's
+install/disconnect blocks are gated on `unknown`/`missing` and unreachable on
+`unsupported-platform`; `isDesktopShell()` guards `typeof window === 'undefined'`,
+so the resolver is SSR-safe end to end; all five locales ship
+`mobileInsecureContext` as a plain string, so withholding the `localPort` vars bag
+on mobile is correct; the embedded spy delegates to the real resolver, so
+`not.toHaveBeenCalled()` is not vacuous; the transcript-prune assertion keeps its
+positive control.
+
+**Verification.** 14 suites **533/533**; `ts-file-size-ratchet` passes (4352
+production files measured, 35 pinned); the `check-test-file-size` evaluator run
+locally against the current merge-base reports **0 RED** with one standing
+non-blocking advisory (`App.custom-sidebar.test.tsx`, 1,094 lines); Oxlint and
+ESLint **0/0 on 22 files**; Prettier clean; full workspace `npm run build` (`0`)
+and `npm run typecheck` (`0`), 0 `error TS` lines in either log.
+
+**8/8 mutations as expected.** M1 removes the relay's `unsupported-platform`
+probe-interval guard and kills both no-probe cases in the _edited_
+`DesktopRelayPanel.test.tsx`, proving the dead-field removal did not weaken it;
+M2 ignores `mobile` in `localFilesBlockerKey` and kills the mobile-copy panel
+cases; M3 re-enables the mobile SSH button and kills the insecure-context panel
+cases; M4 drops the insecure-origin exception, M5 turns
+`=== false` into the negated form, and M6 drops the picker gate, each killing its
+own `platform.test.ts` pins; M7 a multi-line type back-edge kills the direction
+guard; M8 a commented-out back-edge correctly stays green. M5's first attempt
+reported `ANCHOR_ERROR count=0` because the driver's anchor omitted `return`; it
+was corrected and re-run. Every mutant was restored and byte-verified.
+
+**Real-browser terminal gate, both engines green.** Real Chromium **46
+observations / 406 checks** and container `hooks19964-wk:r6` real Playwright WebKit
+**32 observations / 294 checks**, zero failures, arms equal (Chromium 23/23, WebKit
+16/16), on working-tree diff sha256
+`dc2afcc6623ecc68104e5fe9f62e4050ac37226c293e7364eac940afaf5e7863` and harness
+fixture sha256 `55b6b10c0d6e449fd5984d5eb0bdac0fb4d9abc0aae026daf69ada1c598b8116`.
+The `packages/web-shell` **production** diff (test files excluded) is identical at
+this head and the previous one, sha256
+`4e14278170dc056d3be4c64b736d42601be389fb359fdaaab68d11e8826d551b`, so the
+production behaviour these runs exercise is the same one the previous round
+verified. The all-files `packages/web-shell` diff hash does move
+(`48181a6ce563…` → `c81f212cd741…`), because this round's only code edit is the
+dead-field removal in a test file: the three files changed since the previous head
+are the two design records and `DesktopRelayPanel.test.tsx`.
+
+The first Chromium attempt exited 1 on the rig's own **stale-production-dist
+guard**, not on a UI assertion: the mutation driver had rewritten and restored five
+source files, leaving their mtimes newer than `dist`. All 185 base-arm checks
+passed and the head arm never ran. Rebuilding `@qwen-code/web-shell` (exit 0,
+source and code diff hash unchanged) and re-running produced the clean 406-check
+result above. The guard did its job; no product defect was involved.
