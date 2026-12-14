@@ -20,15 +20,15 @@ import type {
   AcpSessionBridge,
   BridgeSessionSummary,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { writeSessionPrs } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import { SessionWriterLostError } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import {
-  ApprovalMode,
   SessionIdCaseConflictError,
   SessionService,
   SessionStorageEntryError,
   SessionTranscriptDurabilityError,
-  SessionWriterLostError,
-  writeSessionPrs,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -2897,79 +2897,88 @@ describe('StandaloneSessionService', () => {
     });
   });
 
-  it('keeps a persisted same-number sibling alongside live bindings and single rebinds', async () => {
-    const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'standalone-prs-'));
-    const sidecar = path.join(temp, `${sessionId}.pr.json`);
-    await writeSessionPrs(sidecar, [
-      {
-        number: 7,
-        url: 'https://example.com/persisted-only',
+  it.each(['repo-a', 'repo-b'])(
+    'keeps sidecar order for same-numbered PRs when only %s is live',
+    async (liveRepo) => {
+      const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'standalone-prs-'));
+      const sidecar = path.join(temp, `${sessionId}.pr.json`);
+      await writeSessionPrs(sidecar, [
+        {
+          number: 7,
+          url: 'https://example.com/repo-a',
+          createdAt: '2026-08-24T00:00:00.000Z',
+        },
+        {
+          number: 7,
+          url: 'https://example.com/repo-b',
+          createdAt: '2026-08-24T00:00:30.000Z',
+        },
+        {
+          number: 8,
+          url: 'https://example.com/persisted-stale',
+          createdAt: '2026-08-24T00:01:00.000Z',
+        },
+      ]);
+      vi.spyOn(
+        SessionService.prototype,
+        'findSessionIdIgnoringCase',
+      ).mockResolvedValue(sessionId);
+      vi.spyOn(
+        SessionService.prototype,
+        'getSessionLocation',
+      ).mockResolvedValue('active');
+      vi.spyOn(
+        SessionService.prototype,
+        'readCreationMetadataIfReadable',
+      ).mockResolvedValue({ sourceType: 'standalone' });
+      vi.spyOn(
+        SessionService.prototype,
+        'getSessionListItem',
+      ).mockResolvedValue({
+        sessionId,
+        cwd: root.canonicalRoot,
+        startTime: '2026-08-24T00:00:00.000Z',
+        mtime: Date.parse('2026-08-24T01:00:00.000Z'),
+        prompt: 'persisted title',
+        filePath: '/transcripts/session.jsonl',
+        sourceType: 'standalone',
+        isArchived: false,
+      });
+      vi.spyOn(
+        SessionService.prototype,
+        'getPrSessionPathForArchiveState',
+      ).mockReturnValue(sidecar);
+      const harness = createHarness();
+      harness.bridge.getSessionSummary.mockReturnValue({
+        sessionId,
+        workspaceCwd: root.canonicalRoot,
         createdAt: '2026-08-24T00:00:00.000Z',
-      },
-      {
-        number: 7,
-        url: 'https://example.com/other-repo',
-        createdAt: '2026-08-24T00:00:30.000Z',
-      },
-      {
-        number: 8,
-        url: 'https://example.com/persisted-stale',
-        createdAt: '2026-08-24T00:01:00.000Z',
-      },
-    ]);
-    vi.spyOn(
-      SessionService.prototype,
-      'findSessionIdIgnoringCase',
-    ).mockResolvedValue(sessionId);
-    vi.spyOn(SessionService.prototype, 'getSessionLocation').mockResolvedValue(
-      'active',
-    );
-    vi.spyOn(
-      SessionService.prototype,
-      'readCreationMetadataIfReadable',
-    ).mockResolvedValue({ sourceType: 'standalone' });
-    vi.spyOn(SessionService.prototype, 'getSessionListItem').mockResolvedValue({
-      sessionId,
-      cwd: root.canonicalRoot,
-      startTime: '2026-08-24T00:00:00.000Z',
-      mtime: Date.parse('2026-08-24T01:00:00.000Z'),
-      prompt: 'persisted title',
-      filePath: '/transcripts/session.jsonl',
-      sourceType: 'standalone',
-      isArchived: false,
-    });
-    vi.spyOn(
-      SessionService.prototype,
-      'getPrSessionPathForArchiveState',
-    ).mockReturnValue(sidecar);
-    const harness = createHarness();
-    harness.bridge.getSessionSummary.mockReturnValue({
-      sessionId,
-      workspaceCwd: root.canonicalRoot,
-      createdAt: '2026-08-24T00:00:00.000Z',
-      sourceType: 'standalone',
-      clientCount: 1,
-      hasActivePrompt: false,
-      prs: [
-        { number: 7, url: 'https://example.com/other-repo/' },
-        { number: 8, url: 'https://example.com/live-current' },
-        { number: 9, url: 'https://example.com/live-only' },
-      ],
-    });
-
-    try {
-      await expect(harness.service.get(sessionId)).resolves.toMatchObject({
+        sourceType: 'standalone',
+        clientCount: 1,
+        hasActivePrompt: false,
         prs: [
-          { number: 7, url: 'https://example.com/persisted-only' },
-          { number: 7, url: 'https://example.com/other-repo/' },
+          { number: 7, url: `https://example.com/${liveRepo}/` },
           { number: 8, url: 'https://example.com/live-current' },
           { number: 9, url: 'https://example.com/live-only' },
         ],
       });
-    } finally {
-      await fs.rm(temp, { recursive: true, force: true });
-    }
-  });
+
+      try {
+        await expect(harness.service.get(sessionId)).resolves.toMatchObject({
+          prs: [
+            ...['repo-a', 'repo-b'].map((repo) => ({
+              number: 7,
+              url: `https://example.com/${repo}${repo === liveRepo ? '/' : ''}`,
+            })),
+            { number: 8, url: 'https://example.com/live-current' },
+            { number: 9, url: 'https://example.com/live-only' },
+          ],
+        });
+      } finally {
+        await fs.rm(temp, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('passes creation order and its cursor to the shared catalog before paging', async () => {
     const page = { sessions: [], nextCursor: 'page3' };

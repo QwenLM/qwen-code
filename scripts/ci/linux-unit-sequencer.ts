@@ -4,11 +4,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { dirname, relative } from 'node:path';
+import { basename, dirname, relative } from 'node:path';
 import { BaseSequencer, type TestSpecification } from 'vitest/node';
 import timings from './linux-unit-weights.json' with { type: 'json' };
 
 const weights: Record<string, number> = timings;
+
+function packagesBase(root: string): string {
+  let dir = dirname(root);
+  while (dir !== dirname(dir)) {
+    if (basename(dir) === 'packages') return dir;
+    dir = dirname(dir);
+  }
+  return dirname(root);
+}
 
 class LinuxUnitSequencer extends BaseSequencer {
   override async shard(files: TestSpecification[]) {
@@ -17,8 +26,9 @@ class LinuxUnitSequencer extends BaseSequencer {
 
     // Both runners must compute the same plan, even with different checkout
     // paths, file discovery order and local Vitest caches.
+    const base = packagesBase(root);
     const ranked = files.map((file) => {
-      const key = relative(dirname(root), file.moduleId).replaceAll('\\', '/');
+      const key = relative(base, file.moduleId).replaceAll('\\', '/');
       return { file, key, seconds: weights[key] ?? 0 };
     });
     ranked.sort(

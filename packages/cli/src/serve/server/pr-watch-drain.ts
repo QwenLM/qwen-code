@@ -6,6 +6,7 @@
 
 import { lstat, readdir, readFile } from 'node:fs/promises';
 import * as path from 'node:path';
+import { ciFailureKey } from '@qwen-code/channel-github/pr-ci-failure';
 import {
   DEFAULT_BOUND_ROLE_GUIDANCE_BY_LANGUAGE,
   resolveBoundActionTemplate,
@@ -13,11 +14,14 @@ import {
   buildBoundEventPrompt,
   type BoundActionValues,
   type BoundPromptLanguage,
-} from '@qwen-code/channel-base';
+} from '@qwen-code/channel-base/bound-session-prompt';
 import type { SessionPrBindingSummary } from '../routes/session-pr-bindings.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { PathMutexRegistry } from '../fs/path-mutex-registry.js';
-import { prWatchIdentityFromUrl } from './pr-watch-observation.js';
+import {
+  prWatchIdentityFromUrl,
+  targetEndpointHost,
+} from './pr-watch-observation.js';
 import { DaemonDrainingError } from './session-archive.js';
 import {
   claimPrWatchOwnership,
@@ -290,6 +294,19 @@ export async function stopPrWatch(
 
 function roleGroupOf(role: PrWatchRecipient['role']): PrWatchRoleGroup {
   return role ?? 'untyped';
+}
+
+function admissionKey(
+  entry: PrWatchPendingEntry,
+  recipient: PrWatchRecipient,
+  fallback: string,
+): string {
+  if (entry.type !== 'ci_failure' || !entry.ciFailure) return fallback;
+  const pr = prWatchIdentityFromUrl(recipient.url);
+  const host = targetEndpointHost(recipient.url);
+  return pr && host && host === entry.ciFailure.endpoint
+    ? ciFailureKey({ ...pr, host }, entry.ciFailure, recipient.role)
+    : fallback;
 }
 
 function groupKey(key: string, group: PrWatchRoleGroup | null): string {
@@ -895,7 +912,12 @@ async function drainEntry(
         group,
       });
       try {
-        await deps.admitPrompt(runtime, recipient.sessionId, promptText, key);
+        await deps.admitPrompt(
+          runtime,
+          recipient.sessionId,
+          promptText,
+          admissionKey(entry, recipient, key),
+        );
       } catch (error) {
         state.inFlight.delete(key);
         log(
@@ -1010,7 +1032,12 @@ async function restoreAndAdmit(
           deps.language,
         );
         try {
-          await deps.admitPrompt(runtime, recipient.sessionId, promptText, key);
+          await deps.admitPrompt(
+            runtime,
+            recipient.sessionId,
+            promptText,
+            admissionKey(liveEntry ?? entry, recipient, key),
+          );
         } catch (error) {
           state.inFlight.delete(key);
           log(

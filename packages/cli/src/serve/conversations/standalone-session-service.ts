@@ -45,21 +45,25 @@ import {
   withPrimedTranscriptTailUuid,
 } from '../prompt-terminal-ledger.js';
 import {
-  createDebugLogger,
-  readSessionPrs,
   SessionIdCaseConflictError,
   SessionStorageEntryError,
   SessionTranscriptDurabilityError,
+} from '@qwen-code/qwen-code-core/services/session-errors.js';
+import { readSessionPrs } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import {
   SessionTranscriptChangedError,
   SessionWriterError,
   SessionWriterLostError,
   SessionWriterUnavailableError,
-  type ApprovalMode,
-  type SessionArchiveState,
-  type SessionListItem,
-  type SessionService,
-  type SessionWriterErrorKind,
-  type SessionWriterLease,
+} from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import type {
+  ApprovalMode,
+  SessionArchiveState,
+  SessionListItem,
+  SessionService,
+  SessionWriterErrorKind,
+  SessionWriterLease,
 } from '@qwen-code/qwen-code-core';
 import {
   AcpChildCapacityExceededError,
@@ -110,6 +114,7 @@ import {
   createWorkspaceRuntimeSessionService,
   runWithWorkspaceRuntimeStorage,
 } from '../workspace-runtime-storage.js';
+import { hydrateSessionDisplayName } from '../server/session-display-name.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { ConversationWorkspace } from './conversation-workspace.js';
 import { ConversationRuntimeOwnershipError } from './conversation-runtime-errors.js';
@@ -662,11 +667,19 @@ function mergeLiveStandaloneSummary(
     isArchived: false,
   };
   if (persisted.prs || live.prs) {
+    const stored = indexSessionPrs(persisted.prs);
     const livePrs = indexSessionPrs(live.prs);
-    merged.prs = [
-      ...unmatchedSessionPrs(indexSessionPrs(persisted.prs), livePrs),
-      ...livePrs.byKey.values(),
-    ];
+    // Preserve binding order for the badge. A one-to-one rebind still
+    // takes its live URL, in the original sidecar slot.
+    merged.prs = Array.from(stored.byKey, ([key, pr]) => {
+      const match = livePrs.byKey.get(key);
+      if (match) return match;
+      if (stored.soleByNumber.get(pr.number)) {
+        return livePrs.soleByNumber.get(pr.number) ?? pr;
+      }
+      return pr;
+    });
+    merged.prs.push(...unmatchedSessionPrs(livePrs, stored));
   }
   return merged;
 }
@@ -3469,9 +3482,18 @@ export class StandaloneSessionService {
                 throw serviceError('working_directory_compromised', sessionId);
               }
             }
+            const hydratedDisplayName = await hydrateSessionDisplayName({
+              liveDisplayName:
+                restored.displayName ?? restoredSummary.displayName,
+              storageSessionId: durable.storageSessionId,
+              sessionService: createWorkspaceRuntimeSessionService(runtime),
+            });
             this.options.assertRuntimeCurrent(runtime);
             const response: RestoredStandaloneSession = {
               ...restored,
+              ...(hydratedDisplayName
+                ? { displayName: hydratedDisplayName }
+                : {}),
               sessionId,
               workspaceCwd: runtime.workspaceCwd,
               currentCwd: prepared.identity.canonicalPath,

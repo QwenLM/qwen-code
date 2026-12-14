@@ -7,7 +7,7 @@
 import { stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { Application, Request, Response } from 'express';
-import { sanitizeLogText } from '@qwen-code/channel-base';
+import { sanitizeLogText } from '@qwen-code/channel-base/sanitize';
 import {
   formatDroppedSessionPrSnapshots,
   isSessionPrRole,
@@ -20,6 +20,12 @@ import {
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import { collectActivePrWatches, prWatchKey } from './session-pr-watches.js';
+import {
+  resolveTrustedRuntime,
+  sendWorkspaceRuntimeUnavailable,
+} from '../workspace-route-runtime.js';
+import { readVerifyLinks, safePrLink } from './pr-links.js';
+import { applyReadHeaders } from './workspace-file-read.js';
 import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import type { BridgeSessionSummary } from '@qwen-code/acp-bridge/bridgeTypes';
 import { isHiddenCatalogSource } from '@qwen-code/serve/support/runtime/agent-session-source.js';
@@ -58,6 +64,7 @@ export interface SessionPrBindingEntry {
   url: string;
   state?: 'open' | 'merged' | 'closed';
   role?: 'review' | 'verify' | 'fix';
+  activity?: SessionPr['activity'];
   /**
    * Whether the session holds an active watch on this PR, derived at scan
    * time. Absent when watch detection failed for the workspace (fail-open:
@@ -143,22 +150,6 @@ function validTimestamp(value: string | undefined): string | undefined {
     : undefined;
 }
 
-function projectPrs(
-  prs: ReadonlyArray<{
-    number: number;
-    url: string;
-    state?: 'open' | 'merged' | 'closed';
-    role?: 'review' | 'verify' | 'fix';
-  }>,
-): SessionPrBindingEntry[] {
-  return prs.map((pr) => ({
-    number: pr.number,
-    url: pr.url,
-    ...(pr.state !== undefined ? { state: pr.state } : {}),
-    ...(pr.role !== undefined ? { role: pr.role } : {}),
-  }));
-}
-
 type Attribution =
   | { kind: 'ok'; sourceType?: string; updatedAt?: string }
   /** Machine-owned task session: never a delivery target. */
@@ -241,7 +232,16 @@ export async function scanWorkspaceBindings(
   runtime: WorkspaceRuntime,
   out: SessionPrBindingSummary[],
   daemonLog?: DaemonLogger,
+  view: 'delivery' | 'links' = 'delivery',
 ): Promise<boolean> {
+  const projectPrs = (prs: readonly SessionPrBindingEntry[]) =>
+    prs.map((pr) => ({
+      number: pr.number,
+      url: pr.url,
+      ...(pr.state !== undefined ? { state: pr.state } : {}),
+      ...(pr.role !== undefined ? { role: pr.role } : {}),
+      ...(view === 'links' && pr.activity ? { activity: pr.activity } : {}),
+    }));
   const sessionService = createWorkspaceRuntimeSessionService(runtime);
   const sessionIds = sessionService.listSessionIdsWithPrSidecar('active');
   // The live list is the only source for a binding that has not reached a
@@ -372,7 +372,7 @@ export async function scanWorkspaceBindings(
       for (const [key, pr] of indexSessionPrs(summary.prs).byKey) {
         // Unlike a display row, this is an event delivery target. A single
         // durable URL can supersede a stale live one even if both are live.
-        if (known.counts.get(pr.number) === 1 || known.byKey.has(key)) continue;
+        if (known.soleByNumber.get(pr.number) || known.byKey.has(key)) continue;
         additions.push(pr);
       }
       row.prs.push(...projectPrs(additions));
@@ -415,6 +415,10 @@ export async function scanWorkspaceBindings(
         cause: err instanceof Error ? err.message : String(err),
       });
     }
+  }
+  if (view === 'links') {
+    out.push(...rows.values());
+    return liveReadFailed || failures.length > 0;
   }
   // Watch detection is a per-workspace scan of the artifacts the watch
   // flows write (autofix-pr state files, verify-pr --watch cron tasks). A
@@ -486,6 +490,46 @@ export function registerSessionPrBindingsRoutes(
   app: Application,
   deps: SessionPrBindingsRouteDeps,
 ): void {
+  app.get('/workspaces/:workspace/pr-links', async (req, res) => {
+    applyReadHeaders(res);
+    const runtime = resolveTrustedRuntime(deps.workspaceRegistry, req, res);
+    if (!runtime) return;
+    const bindings: SessionPrBindingSummary[] = [];
+    const [partial, verify] = await Promise.all([
+      scanWorkspaceBindings(runtime, bindings, deps.daemonLog, 'links').catch(
+        () => true,
+      ),
+      readVerifyLinks(runtime).catch(() => ({ links: [], partial: true })),
+    ]);
+    try {
+      const entry = deps.workspaceRegistry.getEntryByWorkspaceId(
+        runtime.workspaceId,
+      );
+      if (
+        entry?.state !== 'active' ||
+        entry.current?.runtime !== runtime ||
+        entry.current.guard.closed
+      ) {
+        sendWorkspaceRuntimeUnavailable(res);
+        return;
+      }
+      const links = [...verify.links];
+      let incomplete = partial || verify.partial;
+      for (const { sessionId, prs } of bindings) {
+        for (const pr of prs) {
+          const link = safePrLink(sessionId, pr);
+          if (link) links.push(link);
+          else incomplete = true;
+        }
+      }
+      res.json({ links, partial: incomplete });
+    } catch (err) {
+      deps.sendBridgeError(res, err, {
+        route: 'GET /workspaces/:workspace/pr-links',
+      });
+    }
+  });
+
   app.get('/sessions/pr-bindings', async (_req, res) => {
     const route = 'GET /sessions/pr-bindings';
     try {

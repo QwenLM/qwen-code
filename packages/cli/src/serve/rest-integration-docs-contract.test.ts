@@ -7,11 +7,9 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {
-  APPROVAL_MODES,
-  SESSION_TRANSCRIPT_MAX_LIMIT,
-  REASONING_EFFORT_TIERS,
-} from '@qwen-code/qwen-code-core';
+import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { REASONING_EFFORT_TIERS } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import { SESSION_TRANSCRIPT_MAX_LIMIT } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import { DaemonClient, WorkspaceDaemonClient } from '@qwen-code/sdk/daemon';
 import * as ts from 'typescript';
 import { describe, expect, it } from 'vitest';
@@ -28,6 +26,7 @@ import {
 } from './routes/restore-request-fields.js';
 import {
   MAX_BATCH_WORKSPACES,
+  MAX_CATALOG_BATCH_WORKSPACES,
   MAX_MEMBER_BYTES,
   MAX_SELECTOR_CHARS,
 } from './workspace-route-runtime.js';
@@ -987,6 +986,12 @@ describe('REST integration documentation contract', () => {
       `1–${MAX_BATCH_WORKSPACES} explicitly selected registered workspaces`,
     );
     expect(protocol).toContain(`more than ${MAX_BATCH_WORKSPACES} selectors`);
+    expect(protocol).toContain(
+      `1–${MAX_CATALOG_BATCH_WORKSPACES} \`{ workspace, cursor?, etag? }\` entries`,
+    );
+    expect(protocol).toContain(
+      `more than ${MAX_CATALOG_BATCH_WORKSPACES} entries`,
+    );
     expect(protocol).toContain(`longer than ${MAX_SELECTOR_CHARS} characters`);
     expect(protocol).toContain(`exceeding ${MAX_MEMBER_BYTES / 1024} KiB`);
   });

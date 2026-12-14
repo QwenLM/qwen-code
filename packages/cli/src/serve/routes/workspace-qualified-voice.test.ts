@@ -12,9 +12,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
 import {
+  loadSettings,
   SettingScope,
   resetHomeEnvBootstrapForTesting,
 } from '../../config/settings.js';
+import type { WorkspaceSettingsWrites } from '../workspace-service/types.js';
 import { registerWorkspaceQualifiedVoiceRoutes } from './workspace-voice.js';
 import {
   createWorkspaceRegistry,
@@ -61,6 +63,11 @@ async function createApp(
     acquireVoiceLease?: (runtime: WorkspaceRuntime) => VoiceAdmissionResult;
     transcribe?: ReturnType<typeof vi.fn>;
     secondaryEnvMode?: 'parent-process' | 'runtime-overlay';
+    persistSettings?: (
+      workspace: string,
+      writes: WorkspaceSettingsWrites,
+      assertGenerationOpen?: () => void,
+    ) => Promise<void>;
   } = {},
 ): Promise<{
   app: express.Application;
@@ -115,6 +122,7 @@ async function createApp(
     mutate: () => (_req, _res, next) => next(),
     safeBody: (req) => req.body as Record<string, unknown>,
     persistSetting,
+    ...(opts.persistSettings ? { persistSettings: opts.persistSettings } : {}),
     acquireVoiceLease: (target) => acquireVoiceLease(target),
     transcribe,
     parseAndValidateClientId: () => undefined,
@@ -433,5 +441,120 @@ describe('workspace-qualified Voice routes', () => {
     expect(response.body.code).toBe('workspace_draining');
     expect(acquireVoiceLease).toHaveBeenCalledOnce();
     expect(transcribe).not.toHaveBeenCalled();
+  });
+
+  it('isolates voice status caches between primary and secondary workspaces and discards cache on runtime removal', async () => {
+    const { app, secondary, registry } = await createApp();
+    const primary = registry.primaryEntry.current!.runtime;
+    await fsp.mkdir(path.join(primary.workspaceCwd, '.qwen'), {
+      recursive: true,
+    });
+    await fsp.writeFile(
+      path.join(primary.workspaceCwd, '.qwen', 'settings.json'),
+      JSON.stringify({ general: { voice: { enabled: true, mode: 'tap' } } }),
+      'utf8',
+    );
+    await fsp.mkdir(path.join(secondary.workspaceCwd, '.qwen'), {
+      recursive: true,
+    });
+    await fsp.writeFile(
+      path.join(secondary.workspaceCwd, '.qwen', 'settings.json'),
+      JSON.stringify({ general: { voice: { enabled: false, mode: 'hold' } } }),
+      'utf8',
+    );
+
+    const primaryRes = await request(app).get(
+      '/workspaces/primary-id/voice?includeModels=false',
+    );
+    const secondaryRes = await request(app).get(
+      '/workspaces/secondary-id/voice?includeModels=false',
+    );
+    expect(primaryRes.status).toBe(200);
+    expect(primaryRes.body).toMatchObject({
+      workspaceCwd: primary.workspaceCwd,
+      enabled: true,
+      mode: 'tap',
+      availableVoiceModels: [],
+    });
+    expect(secondaryRes.status).toBe(200);
+    expect(secondaryRes.body).toMatchObject({
+      workspaceCwd: secondary.workspaceCwd,
+      enabled: false,
+      mode: 'hold',
+      availableVoiceModels: [],
+    });
+
+    // Removing the secondary runtime closes its generation and prevents stale reads.
+    expect(registry.beginDrain(secondary)).toBe(true);
+    registry.completeDrain(secondary);
+    const removedRes = await request(app).get(
+      '/workspaces/secondary-id/voice?includeModels=false',
+    );
+    expect(removedRes.status).toBe(400);
+    expect(removedRes.body.code).toBe('workspace_mismatch');
+  });
+
+  it('writes inherited user values explicitly into workspace scope and skips repeated same-scope workspace updates', async () => {
+    const committedBatches: unknown[][] = [];
+    const persistSettings = vi.fn(
+      async (
+        workspace: string,
+        writes: WorkspaceSettingsWrites,
+        assertGenerationOpen?: () => void,
+      ) => {
+        assertGenerationOpen?.();
+        const fresh = loadSettings(workspace, {
+          skipLoadEnvironment: true,
+          workspaceTrusted: true,
+        });
+        const resolved = typeof writes === 'function' ? writes(fresh) : writes;
+        if (resolved.length > 0) {
+          committedBatches.push(resolved);
+          fresh.setValues(resolved, undefined, assertGenerationOpen);
+        }
+      },
+    );
+    const { app, secondary } = await createApp({ persistSettings });
+    const activeHome = homes.at(-1)!;
+    await fsp.writeFile(
+      path.join(activeHome, 'settings.json'),
+      JSON.stringify({ general: { voice: { enabled: false, mode: 'tap' } } }),
+      'utf8',
+    );
+
+    // First POST writes inherited values explicitly to workspace scope.
+    const first = await request(app)
+      .post('/workspaces/secondary-id/voice')
+      .send({ enabled: false, mode: 'tap' });
+    expect(first.status).toBe(200);
+    expect(committedBatches).toEqual([
+      [
+        {
+          scope: SettingScope.Workspace,
+          key: 'general.voice.mode',
+          value: 'tap',
+        },
+        {
+          scope: SettingScope.Workspace,
+          key: 'general.voice.enabled',
+          value: false,
+        },
+      ],
+    ]);
+
+    // Once persisted in workspace scope, repeating the same update is a no-op.
+    committedBatches.length = 0;
+    (
+      secondary.bridge.publishWorkspaceEvent as ReturnType<typeof vi.fn>
+    ).mockClear();
+
+    const second = await request(app)
+      .post('/workspaces/secondary-id/voice')
+      .send({ enabled: false, mode: 'tap' });
+    expect(second.status).toBe(200);
+    expect(committedBatches).toEqual([]);
+    expect(
+      secondary.bridge.publishWorkspaceEvent as ReturnType<typeof vi.fn>,
+    ).not.toHaveBeenCalled();
   });
 });
