@@ -201,7 +201,7 @@ describe('remote Shell result publication', () => {
 
     const invalidPublisher = new RemoteShellResultPublisher();
     invalidPublisher.install(installation, boot, {
-      traceparent: 'not-a-valid-traceparent',
+      traceparent: `${validTraceparent}-extra`,
       tracestate: 'vendor=drop',
     });
     const { sink: sink2 } = await invalidPublisher.prepare(request);

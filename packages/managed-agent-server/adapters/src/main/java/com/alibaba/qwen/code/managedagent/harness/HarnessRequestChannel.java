@@ -504,7 +504,7 @@ final class HarnessRequestChannel extends HttpClient {
                         // A holder whose claim reservation or writer lease lapsed can neither renew nor commit;
                         // close now so the caller retries and records the demand a successor claims.
                         Outcome closed = requests.close(tenant, requestId);
-                        return new Wait(closed == null ? GONE : closed, false, true, null);
+                        return new Wait(closed == null ? GONE : closed, true, true, null);
                     }
                 }
                 if (dueToRenew) {

@@ -35,6 +35,7 @@ import {
   managedRuntimeNoStore,
 } from './managed-runtime-attestation-contract.js';
 import type { ManagedContextBoot } from './managed-context-envelope.js';
+import { extractWorkerTraceHeaders } from './worker-trace-headers.js';
 
 export const PUBLICATION_INSTALL_ROUTE = Object.freeze({
   key: 'publication-install',
@@ -137,40 +138,6 @@ async function boundedJson(
     throw new PublicationRejection(response.status, code);
   }
   return body;
-}
-
-const WORKER_TRACEPARENT_RE =
-  /^[0-9a-f]{2}-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}(?:-[\x21-\x7e]+)?$/i;
-const WORKER_TRACESTATE_RE = /^[\x20-\x7e]{1,512}$/;
-
-function extractWorkerTraceHeaders(
-  headers?: Record<string, string | string[] | undefined>,
-): Record<string, string> {
-  if (!headers) return {};
-  const rawParent = headers['traceparent'];
-  const traceparent = Array.isArray(rawParent) ? rawParent[0] : rawParent;
-  if (typeof traceparent !== 'string') return {};
-  const trimmed = traceparent.trim();
-  const match = WORKER_TRACEPARENT_RE.exec(trimmed);
-  if (
-    !match ||
-    trimmed.length > 128 ||
-    trimmed.toLowerCase().startsWith('ff-') ||
-    match[1] === '00000000000000000000000000000000' ||
-    match[2] === '0000000000000000'
-  ) {
-    return {};
-  }
-  const result: Record<string, string> = { traceparent: trimmed.toLowerCase() };
-  const rawState = headers['tracestate'];
-  const tracestate = Array.isArray(rawState) ? rawState[0] : rawState;
-  if (typeof tracestate === 'string') {
-    const trimmedState = tracestate.trim();
-    if (trimmedState && WORKER_TRACESTATE_RE.test(trimmedState)) {
-      result['tracestate'] = trimmedState;
-    }
-  }
-  return result;
 }
 
 class PublicationClient {
