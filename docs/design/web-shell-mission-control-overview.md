@@ -16,7 +16,13 @@ followed on the same design:
   against the rendered rows let a pure view toggle destroy state: collapsing a
   parent group dropped its children's selections. Selection is now pruned
   against the filtered sessions, and collapsed-but-selected children stay
-  counted and actionable, matching how paging already behaves.
+  counted and actionable, matching how paging already behaves. Three surfaces
+  share that one universe: the header select-all (which must also be able to
+  _clear_ an off-screen selection, so an explicit deselect clears everything),
+  the footer ratio (denominator is the filtered session count whenever a
+  selection exists, never the rendered row count), and the reset effect
+  (grouping is a view toggle and no longer clears the batch; only genuine
+  filters do).
 
 ## Problem
 

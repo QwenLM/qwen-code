@@ -815,9 +815,10 @@ describe('SessionOverviewPanel inline & batch stop/release controls', () => {
     expect(bulkButton('stop').disabled).toBe(false);
 
     // Collapsing hides the child rows but must not destroy their selection.
+    // The denominator stays the selection's universe, never the rendered rows.
     act(() => click(expandBtn()));
     expect(rowTitles()).toEqual(['Parent']);
-    expect(footer()).toContain('2 of 1 row(s) selected.');
+    expect(footer()).toContain('2 of 3 row(s) selected.');
     expect(bulkButton('stop').disabled).toBe(false);
 
     // Re-expanding restores the very same checked rows.
@@ -825,8 +826,37 @@ describe('SessionOverviewPanel inline & batch stop/release controls', () => {
     expect(checkState('Child one')).toBe('checked');
     expect(checkState('Child two')).toBe('checked');
 
-    // A batch launched while collapsed still reaches both hidden children.
+    // Toggling grouping is a view change too: it must not discard the batch.
+    const groupToggle = () =>
+      container!.querySelector('[data-web-shell-overview-group-toggle]')!;
+    act(() => click(groupToggle()));
+    expect(footer()).toContain('2 of 3 row(s) selected.');
+    expect(bulkButton('stop').disabled).toBe(false);
+    act(() => click(groupToggle()));
     act(() => click(expandBtn()));
+    expect(rowTitles()).toEqual(['Parent']);
+    expect(footer()).toContain('2 of 3 row(s) selected.');
+
+    // The header must clear off-screen selections, not only arm them.
+    const header = () =>
+      container!.querySelector('thead [data-slot="checkbox"]')!;
+    expect(header().getAttribute('data-state')).toBe('indeterminate');
+    for (
+      let i = 0;
+      i < 3 && header().getAttribute('data-state') !== 'unchecked';
+      i++
+    ) {
+      act(() => click(header()));
+    }
+    expect(header().getAttribute('data-state')).toBe('unchecked');
+    expect(footer()).not.toContain('selected');
+    expect(
+      container!.querySelector('[data-web-shell-overview-bulk-stop]'),
+    ).toBeNull();
+
+    // Re-arm and confirm a batch launched while collapsed reaches both children.
+    act(() => click(header()));
+    expect(footer()).toContain('3 of 3 row(s) selected.');
     act(() => click(bulkButton('stop')));
     act(() =>
       click(document.querySelector('[data-slot="alert-dialog-action"]')!),

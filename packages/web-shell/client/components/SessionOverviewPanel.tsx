@@ -1794,9 +1794,13 @@ function SessionOverviewPanelInner({
     setPagination((prev) =>
       prev.pageIndex === 0 ? prev : { ...prev, pageIndex: 0 },
     );
-    setRowSelection({});
     setDetailsOpen(null);
   }, [excludedWorkspaceCwds, groupByParent, searchQuery, statusFilter]);
+  // Grouping is a view toggle, not a filter: it must not discard the batch.
+  // Sessions genuinely removed by a filter are dropped by the prune below.
+  useEffect(() => {
+    setRowSelection({});
+  }, [excludedWorkspaceCwds, searchQuery, statusFilter]);
   // Prune against the filtered sessions, not the rendered rows: collapsing a
   // parent group hides child rows without removing the sessions, and a pure
   // view toggle must not destroy their selection.
@@ -1823,17 +1827,41 @@ function SessionOverviewPanelInner({
     });
   }, [displayRows.length]);
 
+  const selectedIdentityCount = useMemo(
+    () =>
+      filteredCards.reduce(
+        (count, card) =>
+          count + (rowSelection[getSessionIdentity(card)] ? 1 : 0),
+        0,
+      ),
+    [filteredCards, rowSelection],
+  );
+
   const columns = useMemo<ColumnDef<OverviewDisplayRow>[]>(
     () => [
       {
         id: 'select',
-        header: ({ table }) => (
+        // Same universe as the batch: rendered rows alone would leave a
+        // collapsed group's selection armed with no way to clear it.
+        header: () => (
           <Checkbox
             checked={
-              table.getIsAllRowsSelected() ||
-              (table.getIsSomeRowsSelected() && 'indeterminate')
+              (filteredCards.length > 0 &&
+                selectedIdentityCount === filteredCards.length) ||
+              (selectedIdentityCount > 0 && 'indeterminate')
             }
-            onCheckedChange={(value) => table.toggleAllRowsSelected(!!value)}
+            onCheckedChange={(value) =>
+              setRowSelection(
+                value
+                  ? Object.fromEntries(
+                      filteredCards.map((card) => [
+                        getSessionIdentity(card),
+                        true,
+                      ]),
+                    )
+                  : {},
+              )
+            }
             aria-label={t('sessionsOverview.selectAll')}
           />
         ),
@@ -2387,6 +2415,7 @@ function SessionOverviewPanelInner({
       canRenameCard,
       cancelRename,
       editingIdentity,
+      filteredCards,
       handleExport,
       isAmbiguousLiveCard,
       isCurrentCard,
@@ -2395,6 +2424,7 @@ function SessionOverviewPanelInner({
       restoreWorktree,
       restoreWorktreeEnabled,
       restoringIds,
+      selectedIdentityCount,
       sessionMetadataEnabled,
       sessionDetailsProps,
       startBindPr,
@@ -2757,7 +2787,10 @@ function SessionOverviewPanelInner({
                 : 'sessionsOverview.sessionCount',
               {
                 count: selectedCount,
-                total: displayRows.length,
+                // Denominator is the selection's universe, not the rendered
+                // rows: a collapsed group would otherwise print "2 of 1".
+                total:
+                  selectedCount > 0 ? filteredCards.length : displayRows.length,
               },
             )}
           </span>
