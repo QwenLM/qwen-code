@@ -499,7 +499,7 @@ class ManagedTurnCommandOperationTest {
         Admission held = submit("submit-2", "digest-2");
         Admission cancel = cancel("cancel-1", "cancel-digest-1", held);
         now.addAndGet(Duration.ofMinutes(10).toMillis());
-        assertThat(store.findDeliverableOperations(now.get(), 50)).isEmpty();
+        assertThat(store.findDeliverableOperations(50)).isEmpty();
         assertThat(store.findDeliverableTaskCancels(50)).isEmpty();
         assertThat(store.findParkedOperations(50)).isEmpty();
         // The open Turn still refuses the close, as before D7-1; its pending
@@ -550,7 +550,7 @@ class ManagedTurnCommandOperationTest {
         assertThat(store.findParkedOperations(50)).isEmpty();
         assertThat(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow().status())
                 .isEqualTo("FAILED");
-        assertThat(store.findDeliverableOperations(now.get(), 50)).isEmpty();
+        assertThat(store.findDeliverableOperations(50)).isEmpty();
         assertThat(store.findDeliverableTaskCancels(50)).isEmpty();
     }
 

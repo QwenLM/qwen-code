@@ -10,6 +10,8 @@ import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObje
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedMetrics;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessAttachmentLostFailure;
@@ -46,6 +48,8 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -91,7 +95,18 @@ public class HarnessPoolConnector implements HarnessConnector {
     private long lastAwaitsSyncAtNanos;
     private volatile boolean closed;
     private volatile Runnable demandListener = () -> {};
+    private volatile Consumer<String> requestListener = boot -> {};
     private volatile LinkedPackagePreparation linkedPreparation;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+    private volatile ManagedMetrics metrics = ManagedMetrics.NOOP;
+
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
+
+    public void configureMetrics(ManagedMetrics value) {
+        this.metrics = value == null ? ManagedMetrics.NOOP : value;
+    }
 
     private record Owner(String instanceId, String bootId) {
     }
@@ -248,22 +263,40 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     /** The claim a poller commits while the caller waits, reached through its channel; null when none came. */
     private Selected awaitClaim(String tenant, String session) {
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CLAIM_WAIT_MILLIS);
-        try (var signal = waits.claim(tenant, session)) {
+        long startedAt = System.nanoTime();
+        long claimFoundAt = -1L;
+        long deadline = startedAt + TimeUnit.MILLISECONDS.toNanos(CLAIM_WAIT_MILLIS);
+        String outcome = "closed";
+        try (var span = tracer.spanBuilder("managed_agent.turn.claim_wait")
+                .attribute("managed_agent.tenant_id", tenant)
+                .attribute("session.id", session)
+                .start();
+                var signal = waits.claim(tenant, session)) {
             while (!closed) {
                 long remaining = deadline - System.nanoTime();
                 if (remaining <= 0) {
+                    span.setAttribute("managed_agent.claimed", false);
+                    outcome = "timed_out";
                     return null;
                 }
                 signal.await(remaining);
                 Holder holder = placements.holder(tenant, session);
                 if (pullHeld(holder) && holder.live()) {
+                    claimFoundAt = System.nanoTime();
                     Placement placement = holder.placement();
+                    span.setAttribute("managed_agent.claimed", true);
+                    span.setAttribute("managed_agent.placement_epoch", placement.epoch());
+                    span.setAttribute("managed_agent.harness.instance_id", placement.instanceId());
+                    outcome = "claimed";
                     return new Selected(placement, channel(placement), poolCall(tenant, session, placement));
                 }
             }
         } catch (InterruptedException interrupted) {
+            outcome = "interrupted";
             Thread.currentThread().interrupt();
+        } finally {
+            long endAt = claimFoundAt >= 0 ? claimFoundAt : System.nanoTime();
+            metrics.recordTurnClaimWait(outcome, Math.max(0L, endAt - startedAt));
         }
         return null;
     }
@@ -292,7 +325,7 @@ public class HarnessPoolConnector implements HarnessConnector {
      */
     public void usePackagePreparationLinks(ToolPublicationObjectStore objects, long unclaimedMillis) {
         linkedPreparation = new LinkedPackagePreparation(requests, objects, waits, () -> demandListener.run(),
-                unclaimedMillis);
+                unclaimedMillis, () -> tracer);
     }
 
     /** One SDK client per pull holder process; its capabilities are negotiated through the channel too. */
@@ -320,7 +353,7 @@ public class HarnessPoolConnector implements HarnessConnector {
                 return verifiedChannel(existing);
             }
             var transport = new HarnessRequestChannel(owner.instanceId(), owner.bootId(), placements, requests, waits,
-                    () -> demandListener.run(), () -> polledCapabilities(owner));
+                    () -> requestListener.accept(owner.bootId()), () -> polledCapabilities(owner), tracer, metrics);
             HostedHarnessClient unownedClient = null;
             try {
                 HostedHarnessClient client = transport.forSession(placement.sessionId(),
@@ -634,8 +667,22 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
+    public void onRequestQueued(Consumer<String> listener) {
+        requestListener = listener;
+    }
+
+    @Override
     public void requestAnswered(String tenant, String requestId) {
         waits.answered(tenant, requestId);
+    }
+
+    @Override
+    public void observeTerminal(String tenant, String session, String boot, String prompt) {
+        channels.forEach((owner, channel) -> {
+            if (owner.bootId().equals(boot)) {
+                channel.connector().observeTerminal(tenant, session, boot, prompt);
+            }
+        });
     }
 
     private static ManagedAgentException unavailable() {
@@ -1119,8 +1166,10 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     @Override
     public Admission submit(String tenant, String session, String prompt, List<Map<String, Object>> input,
-            String digest, String ingestTurn) {
-        return call(tenant, session, leaf -> leaf.submit(tenant, session, prompt, input, digest, ingestTurn));
+            String digest, String ingestTurn, BooleanSupplier dispatchLeased) {
+        Selected selected = select(tenant, session, true);
+        return selected.channel().transport().whileLeased(dispatchLeased, () -> call(selected,
+                leaf -> leaf.submit(tenant, session, prompt, input, digest, ingestTurn, dispatchLeased)));
     }
 
     @Override

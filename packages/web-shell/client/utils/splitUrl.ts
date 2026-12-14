@@ -59,6 +59,9 @@ export function parseSplitSessionIds(search: string): string[] {
 
 const SPLIT_STORAGE_KEY = 'qwen-webshell-split-sessions';
 const SPLIT_OWNER_KEY = 'qwen-webshell-split-sessions-for';
+const SPLIT_RETURN_TARGET_KEY = 'qwen-webshell-split-return-target';
+
+export type SplitReturnTarget = 'chat' | 'sessions';
 
 /**
  * The daemon target this document is pointed at.
@@ -130,11 +133,35 @@ export function loadSplitSessions(): string[] {
   }
 }
 
+/** Persist where Split View was entered from so Back survives a refresh. */
+export function saveSplitReturnTarget(target: SplitReturnTarget): void {
+  try {
+    sessionStorage.setItem(SPLIT_RETURN_TARGET_KEY, target);
+    sessionStorage.setItem(SPLIT_OWNER_KEY, splitOwner());
+  } catch {
+    // Private mode / quota / SSR — persistence is best-effort.
+  }
+}
+
+/** Read the persisted return target for the active daemon target, if any. */
+export function loadSplitReturnTarget(): SplitReturnTarget | undefined {
+  try {
+    if (sessionStorage.getItem(SPLIT_OWNER_KEY) !== splitOwner()) {
+      return undefined;
+    }
+    const raw = sessionStorage.getItem(SPLIT_RETURN_TARGET_KEY);
+    return raw === 'chat' || raw === 'sessions' ? raw : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Forget the persisted split (e.g. when the user leaves the split view). */
 export function clearSplitSessions(): void {
   try {
     sessionStorage.removeItem(SPLIT_STORAGE_KEY);
     sessionStorage.removeItem(SPLIT_OWNER_KEY);
+    sessionStorage.removeItem(SPLIT_RETURN_TARGET_KEY);
   } catch {
     // best-effort
   }

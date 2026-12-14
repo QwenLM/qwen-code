@@ -17,6 +17,7 @@ const debugLogger = createDebugLogger('GIT_BRANCHES');
 const execFileAsync = promisify(execFile);
 
 const GIT_TIMEOUT_MS = 30_000;
+const GIT_MAX_BUFFER = 10 * 1024 * 1024;
 const MAX_RECENT_BRANCHES = 20;
 const MAX_REFLOG_ENTRIES = 200;
 
@@ -195,22 +196,29 @@ export function streamGitRecords(
   args: string[],
   onRecord: (record: Buffer) => boolean,
   env?: Readonly<Record<string, string | undefined>>,
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<boolean> {
   return new Promise((resolve, reject) => {
+    if (options.signal?.aborted) {
+      resolve(true);
+      return;
+    }
     const child = spawn('git', args, {
       cwd,
       env: gitEnv(env),
       windowsHide: true,
     });
     let settled = false;
+    const onAbort = () => settle(() => resolve(true));
     const settle = (outcome: () => void) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onAbort);
       child.kill('SIGKILL');
       outcome();
     };
+    options.signal?.addEventListener('abort', onAbort, { once: true });
     // The subcommand, for messages: the arguments begin with `-c` pairs.
     const subcommand =
       args.find((arg, i) => !arg.startsWith('-') && args[i - 1] !== '-c') ??
@@ -278,7 +286,7 @@ export function runGitCapture(
   cwd: string,
   args: string[],
   env?: Readonly<Record<string, string | undefined>>,
-  maxBuffer: number = 10 * 1024 * 1024,
+  maxBuffer: number = GIT_MAX_BUFFER,
 ): Promise<{ stdout: string; stderr: string }> {
   return execFileAsync('git', args, {
     cwd,
@@ -301,50 +309,37 @@ export function runGit(
 
 const SEPARATOR = '\x00';
 
+const BRANCH_AND_TAG_FORMAT =
+  '%(refname)%00%(refname:short)%00%(HEAD)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(committerdate:unix)%00%(subject)%00%(symref)%00%(push:short)%00%(push:track,nobracket)%00%(creatordate:unix)';
+
+const COMBINED_REFS_MAX_BUFFER = 32 * 1024 * 1024;
+
 /**
  * List all local branches, remote branches, tags, and recent branches for
- * the repository at `cwd`. Uses `git for-each-ref` for structured output and
- * `git reflog` for recency.
+ * the repository at `cwd`. Uses a single `git for-each-ref` call across
+ * heads, remotes, and tags plus `git reflog` for recency.
  */
 export async function fetchGitBranches(
   cwd: string,
   env?: Readonly<Record<string, string | undefined>>,
 ): Promise<GitBranchesResult> {
-  // Defining probe: fail fast with a clear error when `cwd` is not inside a
-  // git repository, instead of letting every individual query swallow its
-  // error and returning an empty-but-"available" result.
-  await runGit(cwd, ['rev-parse', '--git-dir'], env);
-
-  const [localRaw, remoteRaw, tagsRaw, headRaw, reflogRaw] = await Promise.all([
+  // Single defining probe across local branches, remote branches, and tags:
+  // fails fast with git's "not a git repository" error outside a repo and
+  // collapses four subprocesses (`rev-parse` + three `for-each-ref` calls)
+  // into one.
+  const [refsRaw, reflogRaw] = await Promise.all([
     runGit(
       cwd,
       [
         'for-each-ref',
-        '--format=%(refname:short)%00%(HEAD)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(committerdate:unix)%00%(subject)%00%(symref)%00%(push:short)%00%(push:track,nobracket)',
+        `--format=${BRANCH_AND_TAG_FORMAT}`,
         'refs/heads/',
-      ],
-      env,
-    ).catch(() => ''),
-    runGit(
-      cwd,
-      [
-        'for-each-ref',
-        '--format=%(refname:short)%00%(HEAD)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(committerdate:unix)%00%(subject)%00%(symref)%00%(push:short)%00%(push:track,nobracket)',
         'refs/remotes/',
-      ],
-      env,
-    ).catch(() => ''),
-    runGit(
-      cwd,
-      [
-        'for-each-ref',
-        '--format=%(refname:short)%00%(creatordate:unix)%00%(subject)',
-        '--sort=-creatordate',
         'refs/tags/',
       ],
       env,
-    ).catch(() => ''),
-    runGit(cwd, ['symbolic-ref', '--short', 'HEAD'], env).catch(() => ''),
+      COMBINED_REFS_MAX_BUFFER,
+    ),
     runGit(
       cwd,
       ['reflog', 'show', '--format=%gs', `-${MAX_REFLOG_ENTRIES}`],
@@ -352,105 +347,130 @@ export async function fetchGitBranches(
     ).catch(() => ''),
   ]);
 
-  const local = parseBranchLines(localRaw);
-  const remote = parseBranchLines(remoteRaw);
-  const tags = parseTagLines(tagsRaw);
-  const recent = parseRecentBranches(reflogRaw, headRaw.trim());
+  const { local, remote, tags, headFromRefs } = parseForEachRefOutput(refsRaw);
 
-  const headTrimmed = headRaw.trim();
-  const detached = !headTrimmed;
+  let head = headFromRefs ?? '';
+  let detached = false;
+  if (!head) {
+    // Only detached HEADs and unborn branches lack a `%(HEAD) === '*'` row in
+    // `refs/heads/`; resolve those lazily instead of spawning `symbolic-ref` on
+    // every normal-branch read.
+    const headTrimmed = (
+      await runGit(cwd, ['symbolic-ref', '--short', 'HEAD'], env).catch(
+        () => '',
+      )
+    ).trim();
+    if (headTrimmed) {
+      head = headTrimmed;
+    } else {
+      detached = true;
+      head = await getDetachedHead(cwd, env);
+    }
+  }
+
+  const recent = parseRecentBranches(reflogRaw, detached ? '' : head);
 
   return {
     local,
     remote,
     tags,
     recent,
-    head: headTrimmed || (await getDetachedHead(cwd, env)),
+    head,
     detached,
   };
 }
 
-function parseBranchLines(raw: string): GitBranchInfo[] {
-  if (!raw.trim()) return [];
-  return (
-    raw
-      .trim()
-      .split('\n')
-      .filter(Boolean)
-      // Filter symbolic refs (e.g. origin/HEAD → origin/main) by their symref
-      // target rather than by a /HEAD name suffix, which would also remove
-      // legitimate user branches like feature/HEAD.
-      .filter((line) => {
-        const parts = line.split(SEPARATOR);
-        return !(parts[6] ?? '');
-      })
-      .map((line) => {
-        const parts = line.split(SEPARATOR);
-        const name = parts[0] ?? '';
-        const isHead = parts[1] === '*';
-        const upstream = parts[2] || undefined;
-        const track = parts[3] ?? '';
-        const commitDate = parseInt(parts[4] ?? '0', 10) || 0;
-        const commitSubject = parts[5] ?? '';
+function parseBranchParts(parts: readonly string[]): GitBranchInfo {
+  const name = parts[1] ?? '';
+  const isHead = parts[2] === '*';
+  const upstream = parts[3] || undefined;
+  const track = parts[4] ?? '';
+  const commitDate = parseInt(parts[5] ?? '0', 10) || 0;
+  const commitSubject = parts[6] ?? '';
 
-        let ahead = 0;
-        let behind = 0;
-        const aheadMatch = /ahead (\d+)/.exec(track);
-        const behindMatch = /behind (\d+)/.exec(track);
-        if (aheadMatch) ahead = parseInt(aheadMatch[1], 10);
-        if (behindMatch) behind = parseInt(behindMatch[1], 10);
-        // `%(upstream:track,nobracket)` prints `gone` when the upstream is
-        // configured but its ref is missing; ahead/behind are meaningless then.
-        const upstreamGone = upstream !== undefined && /\bgone\b/.test(track);
+  let ahead = 0;
+  let behind = 0;
+  const aheadMatch = /ahead (\d+)/.exec(track);
+  const behindMatch = /behind (\d+)/.exec(track);
+  if (aheadMatch) ahead = parseInt(aheadMatch[1], 10);
+  if (behindMatch) behind = parseInt(behindMatch[1], 10);
+  // `%(upstream:track,nobracket)` prints `gone` when the upstream is
+  // configured but its ref is missing; ahead/behind are meaningless then.
+  const upstreamGone = upstream !== undefined && /\bgone\b/.test(track);
 
-        // Push-side counterpart: `%(push)` is git's own answer to "where
-        // would `git push` go", honoring pushRemote/pushDefault — the same
-        // resolution a plain `git push` uses, so no precedence is re-derived
-        // here. Empty when unresolvable (e.g. `push.default` cannot pick).
-        const pushTarget = parts[7] || undefined;
-        const pushTrack = parts[8] ?? '';
-        const pushGone = pushTarget !== undefined && /\bgone\b/.test(pushTrack);
-        let pushAhead: number | undefined;
-        let pushBehind: number | undefined;
-        if (pushTarget !== undefined && !pushGone) {
-          const pa = /ahead (\d+)/.exec(pushTrack);
-          const pb = /behind (\d+)/.exec(pushTrack);
-          pushAhead = pa ? parseInt(pa[1], 10) : 0;
-          pushBehind = pb ? parseInt(pb[1], 10) : 0;
-        }
+  // Push-side counterpart: `%(push)` is git's own answer to "where
+  // would `git push` go", honoring pushRemote/pushDefault — the same
+  // resolution a plain `git push` uses, so no precedence is re-derived
+  // here. Empty when unresolvable (e.g. `push.default` cannot pick).
+  const pushTarget = parts[8] || undefined;
+  const pushTrack = parts[9] ?? '';
+  const pushGone = pushTarget !== undefined && /\bgone\b/.test(pushTrack);
+  let pushAhead: number | undefined;
+  let pushBehind: number | undefined;
+  if (pushTarget !== undefined && !pushGone) {
+    const pa = /ahead (\d+)/.exec(pushTrack);
+    const pb = /behind (\d+)/.exec(pushTrack);
+    pushAhead = pa ? parseInt(pa[1], 10) : 0;
+    pushBehind = pb ? parseInt(pb[1], 10) : 0;
+  }
 
-        return {
-          name,
-          isHead,
-          upstream,
-          ...(upstreamGone ? { upstreamGone } : {}),
-          ahead,
-          behind,
-          ...(pushTarget !== undefined ? { pushTarget } : {}),
-          ...(pushAhead !== undefined ? { pushAhead } : {}),
-          ...(pushBehind !== undefined ? { pushBehind } : {}),
-          ...(pushGone ? { pushGone } : {}),
-          commitDate,
-          commitSubject,
-        };
-      })
-  );
+  return {
+    name,
+    isHead,
+    upstream,
+    ...(upstreamGone ? { upstreamGone } : {}),
+    ahead,
+    behind,
+    ...(pushTarget !== undefined ? { pushTarget } : {}),
+    ...(pushAhead !== undefined ? { pushAhead } : {}),
+    ...(pushBehind !== undefined ? { pushBehind } : {}),
+    ...(pushGone ? { pushGone } : {}),
+    commitDate,
+    commitSubject,
+  };
 }
 
-function parseTagLines(raw: string): GitTagInfo[] {
-  if (!raw.trim()) return [];
-  return raw
-    .trim()
-    .split('\n')
-    .filter(Boolean)
-    .map((line) => {
-      const parts = line.split(SEPARATOR);
-      return {
-        name: parts[0] ?? '',
-        date: parseInt(parts[1] ?? '0', 10) || 0,
-        subject: parts[2] ?? '',
-      };
-    });
+function parseForEachRefOutput(raw: string): {
+  local: GitBranchInfo[];
+  remote: GitBranchInfo[];
+  tags: GitTagInfo[];
+  headFromRefs: string | undefined;
+} {
+  const local: GitBranchInfo[] = [];
+  const remote: GitBranchInfo[] = [];
+  const tags: GitTagInfo[] = [];
+  let headFromRefs: string | undefined;
+  if (!raw) return { local, remote, tags, headFromRefs };
+
+  for (const rawLine of raw.split('\n')) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    if (!line) continue;
+    const parts = line.split(SEPARATOR);
+    const fullRef = parts[0] ?? '';
+    if (fullRef.startsWith('refs/tags/')) {
+      tags.push({
+        name: parts[1] ?? '',
+        date: parseInt(parts[10] ?? '0', 10) || 0,
+        subject: parts[6] ?? '',
+      });
+      continue;
+    }
+    // Filter symbolic refs (e.g. origin/HEAD → origin/main) by their symref
+    // target rather than by a /HEAD name suffix, which would also remove
+    // legitimate user branches like feature/HEAD.
+    if (parts[7]) continue;
+    if (fullRef.startsWith('refs/heads/')) {
+      const branch = parseBranchParts(parts);
+      if (branch.isHead) headFromRefs = branch.name;
+      local.push(branch);
+    } else if (fullRef.startsWith('refs/remotes/')) {
+      remote.push(parseBranchParts(parts));
+    }
+  }
+
+  // Matches `--sort=-creatordate` with stable refname tie-breaking.
+  tags.sort((a, b) => b.date - a.date);
+  return { local, remote, tags, headFromRefs };
 }
 
 function parseRecentBranches(reflogRaw: string, currentHead: string): string[] {
@@ -1116,6 +1136,111 @@ interface StashRestore {
   output: string;
 }
 
+async function applyAutoStash(
+  cwd: string,
+  sha: string,
+  env?: Readonly<Record<string, string | undefined>>,
+): Promise<void> {
+  const git = (...args: string[]) => runGit(cwd, args, env);
+  const [base, staged] = (
+    await git('rev-parse', `${sha}^1^{tree}`, `${sha}^2^{tree}`)
+  )
+    .trim()
+    .split('\n');
+  // Even with a private index, stash apply --index runs a reset that
+  // changes ORIG_HEAD and the HEAD reflog. Restore the two trees separately.
+  const apply = ['-c', 'stash.index=false', 'stash', 'apply', '--quiet', sha];
+  if (base === staged) {
+    await git(...apply);
+    return;
+  }
+
+  // Hold Git's index lock across the check and the replacement so a
+  // concurrent git add cannot be overwritten.
+  const index = (
+    await git('rev-parse', '--path-format=absolute', '--git-path', 'index')
+  ).trimEnd();
+  const lock = `${index}.lock`;
+  await fs.promises.copyFile(index, lock, fs.constants.COPYFILE_EXCL);
+  let conflict: unknown;
+  try {
+    const changed = await git(
+      'diff-index',
+      '--cached',
+      '--name-only',
+      '--ignore-submodules=none',
+      'HEAD',
+      '--',
+    );
+    if (changed) throw new Error('the index changed after the auto-stash');
+
+    const withIndex = (...args: string[]) =>
+      execFileAsync('git', args, {
+        cwd,
+        env: { ...gitEnv(env), GIT_INDEX_FILE: lock },
+        timeout: GIT_TIMEOUT_MS,
+        maxBuffer: GIT_MAX_BUFFER,
+      });
+    const mergeBase = `${sha}^1`;
+    const sides = ['HEAD', `${sha}^2`];
+    let indexTree: string;
+    try {
+      indexTree = await git(
+        'merge-tree',
+        '--write-tree',
+        `--merge-base=${mergeBase}`,
+        ...sides,
+      );
+    } catch (err) {
+      // Git before 2.40 rejects --merge-base. Only accept merges that
+      // need no file-level conflict resolution on those versions.
+      if (exitCode(err) !== 129) throw err;
+      await withIndex(
+        'read-tree',
+        '-i',
+        '-m',
+        '--trivial',
+        '--aggressive',
+        mergeBase,
+        ...sides,
+      );
+      indexTree = (await withIndex('write-tree')).stdout;
+      await fs.promises.copyFile(index, lock);
+    }
+
+    // A merge resolved to HEAD can still be waiting for its commit.
+    await refuseOperationInProgress(cwd, env, 'restore staged changes');
+    try {
+      await withIndex(...apply);
+    } catch (err) {
+      // Keep unmerged entries so commit-all cannot stage conflict markers.
+      // A quiet probe avoids buffering every conflict in a large merge.
+      const unmerged = await withIndex(
+        'diff-index',
+        '--cached',
+        '--quiet',
+        '--diff-filter=U',
+        'HEAD',
+        '--',
+      ).then(
+        () => false,
+        (probeError: unknown) => {
+          if (exitCode(probeError) !== 1) throw probeError;
+          return true;
+        },
+      );
+      if (!unmerged) throw err;
+      conflict = err;
+    }
+    if (!conflict) await withIndex('read-tree', '-i', '-m', indexTree.trim());
+    await fs.promises.rename(lock, index);
+  } catch (err) {
+    await fs.promises.rm(lock, { force: true });
+    throw err;
+  }
+  if (conflict) throw conflict;
+}
+
 /**
  * Restore and drop the auto-stash by identity. Never `stash pop`: it takes
  * whatever sits on top of `refs/stash`, which the user's terminal may have
@@ -1136,9 +1261,25 @@ async function restoreStash(
   // the pull's own output; keep the restore silent unless something is off.
   let output = '';
   try {
-    await runGit(cwd, ['stash', 'apply', sha], env);
+    await applyAutoStash(cwd, sha, env);
   } catch (err) {
-    return { restored: false, output: gitDetail(err) };
+    // --quiet also suppresses conflict messages. Both apply paths leave
+    // the unmerged entries in the real index by the time we get here.
+    output = gitDetail(err);
+    const e = err as { stdout?: string; stderr?: string };
+    if (exitCode(err) === 1 && !e.stdout && !e.stderr) {
+      try {
+        const paths = await runGit(
+          cwd,
+          ['diff', '--cached', '--name-only', '--diff-filter=U', '--'],
+          env,
+        );
+        if (paths) output = `CONFLICT: ${paths.trimEnd()}`;
+      } catch (listError) {
+        output = `stash apply failed and unmerged paths could not be listed:\n${gitDetail(listError)}`;
+      }
+    }
+    return { restored: false, output };
   }
   let entries: StashEntry[];
   try {

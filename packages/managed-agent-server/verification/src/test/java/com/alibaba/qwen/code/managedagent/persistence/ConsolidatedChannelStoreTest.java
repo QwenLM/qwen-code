@@ -1,7 +1,10 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ChannelDeliveryRepository.ChannelDelivery;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ChannelStoreSupport;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import org.junit.jupiter.api.AfterEach;
@@ -80,6 +83,21 @@ class ConsolidatedChannelStoreTest {
                 .providerReceipt()).isEqualTo(receipt);
         assertThat(deliveries.transition("tenant", "channel", "delivery", "unknown", "delivered", "another"))
                 .isNull();
+    }
+
+    @Test
+    void aReplayedDeliveryAndItsReclaimKeepTheFirstTraceContext() {
+        ManagedTracer tracer = new SpanRecorder().tracer;
+        deliveries.configureTracer(tracer);
+        TraceContext first = tracer.spanBuilder("first").call(span -> {
+            deliveries.findOrCreate(planned("channel"));
+            return span.traceContext().orElseThrow();
+        });
+        assertThat(instances.claim("tenant", "channel", "delivery", "session").traceContext()).isEqualTo(first);
+        tracer.spanBuilder("second").call(span -> deliveries.findOrCreate(planned("channel")));
+        assertThat(instances.touchClaim("tenant", "channel", "delivery").traceContext()).isEqualTo(first);
+        assertThat(instances.findExpiredClaims(Long.MAX_VALUE, 100))
+                .singleElement().extracting(claim -> claim.traceContext()).isEqualTo(first);
     }
 
     @Test

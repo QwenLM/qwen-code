@@ -28,7 +28,10 @@ export const SOURCE_ROOTS = [
   'packages/cli/src',
   'packages/web-shell/client',
   'packages/acp-bridge/src',
+  'packages/sdk-protocol/src',
   'packages/sdk-typescript/src',
+  'packages/serve/src',
+  'packages/settings/src',
   'packages/channels',
 ];
 
@@ -37,7 +40,10 @@ const DIRECT_PREFIXES = [
   'packages/cli/src/',
   'packages/web-shell/client/',
   'packages/acp-bridge/src/',
+  'packages/sdk-protocol/src/',
   'packages/sdk-typescript/src/',
+  'packages/serve/src/',
+  'packages/settings/src/',
 ];
 
 const CHANNEL_SRC_RE = /^packages\/channels\/[^/]+\/src\//;

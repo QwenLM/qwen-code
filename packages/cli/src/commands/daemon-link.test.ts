@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { Readable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import yargs from 'yargs';
 import {
@@ -17,6 +18,11 @@ import {
   readDaemonLinkGrants,
   revokeDaemonLinkGrant,
 } from '../serve/daemon-link-grants.js';
+import {
+  addDaemonLink,
+  readDaemonLinks,
+  removeDaemonLink,
+} from '../serve/daemon-links.js';
 import { writeStderrLine, writeStdoutLine } from '../utils/stdioHelpers.js';
 import { daemonCommand } from './daemon.js';
 
@@ -31,6 +37,13 @@ vi.mock('../serve/daemon-link-grants.js', () => ({
   daemonLinkGrantsPath: vi.fn(),
   readDaemonLinkGrants: vi.fn(),
   revokeDaemonLinkGrant: vi.fn(),
+}));
+
+vi.mock('../serve/daemon-links.js', () => ({
+  addDaemonLink: vi.fn(),
+  daemonLinksPath: () => '/home/me/.qwen/daemon-links.json',
+  readDaemonLinks: vi.fn(),
+  removeDaemonLink: vi.fn(),
 }));
 
 vi.mock('../utils/stdioHelpers.js', async (importOriginal) => ({
@@ -93,10 +106,95 @@ describe('qwen daemon link', () => {
     });
     vi.mocked(readDaemonLinkGrants).mockResolvedValue([]);
     vi.mocked(revokeDaemonLinkGrant).mockResolvedValue(true);
+    vi.mocked(readDaemonLinks).mockReturnValue([]);
   });
 
   afterEach(() => {
     process.exitCode = exitCode;
+  });
+
+  function withStdin(stdin: Readable & { isTTY?: boolean }) {
+    const original = Object.getOwnPropertyDescriptor(process, 'stdin')!;
+    Object.defineProperty(process, 'stdin', {
+      value: stdin,
+      configurable: true,
+    });
+    return () => Object.defineProperty(process, 'stdin', original);
+  }
+
+  it('adds a link with the secret from standard input', async () => {
+    vi.mocked(addDaemonLink).mockResolvedValue({
+      name: 'devbox',
+      url: 'https://devbox.example',
+      secret: 's',
+      createdAt: '',
+    });
+    const restore = withStdin(Readable.from(['the-secret\n']));
+    try {
+      await invoke('add', 'devbox', 'https://devbox.example', '--allow-http');
+    } finally {
+      restore();
+    }
+    expect(addDaemonLink).toHaveBeenCalledWith(
+      '/home/me/.qwen/daemon-links.json',
+      {
+        name: 'devbox',
+        url: 'https://devbox.example',
+        secret: 'the-secret\n',
+        allowHttp: true,
+      },
+    );
+    expect(writeStdoutLine).toHaveBeenCalledWith(
+      'Linked "devbox" (https://devbox.example).',
+    );
+    expect(readDaemonDiscoveries).not.toHaveBeenCalled();
+  });
+
+  it('refuses a secret typed at a terminal', async () => {
+    const restore = withStdin(
+      Object.assign(Readable.from([]), { isTTY: true }),
+    );
+    try {
+      await invoke('add', 'devbox', 'https://devbox.example');
+    } finally {
+      restore();
+    }
+    expect(process.exitCode).toBe(1);
+    expect(writeStderrLine).toHaveBeenCalledWith(
+      expect.stringContaining('standard input'),
+    );
+    expect(addDaemonLink).not.toHaveBeenCalled();
+  });
+
+  it('removes a link, and says when none has that name', async () => {
+    vi.mocked(removeDaemonLink).mockResolvedValueOnce(true);
+    await invoke('remove', 'devbox');
+    expect(writeStdoutLine).toHaveBeenCalledWith('Removed "devbox".');
+    vi.mocked(removeDaemonLink).mockResolvedValueOnce(false);
+    await invoke('remove', 'devbox');
+    expect(process.exitCode).toBe(1);
+    expect(writeStderrLine).toHaveBeenCalledWith(
+      expect.stringContaining('no link is named "devbox"'),
+    );
+  });
+
+  it('lists links and grants, never a secret', async () => {
+    vi.mocked(readDaemonLinks).mockReturnValue([
+      {
+        name: 'devbox',
+        url: 'https://devbox.example',
+        secret: 'never-printed',
+        createdAt: '2026-12-03T00:00:00.000Z',
+      },
+    ]);
+    await invoke('list');
+    const printed = vi
+      .mocked(writeStdoutLine)
+      .mock.calls.map(([line]) => line)
+      .join('\n');
+    expect(printed).toContain('Links:\n  devbox  https://devbox.example');
+    expect(printed).toContain('No grants.');
+    expect(printed).not.toContain('never-printed');
   });
 
   it.each([

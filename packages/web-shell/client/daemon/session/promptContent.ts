@@ -38,6 +38,28 @@ export function daemonPromptImageToBlob(image: DaemonPromptImage): Blob {
   });
 }
 
+export function imageAttachmentMimeType(mimeType: string): string {
+  return mimeType.split(';', 1)[0]?.trim().toLowerCase() || mimeType;
+}
+
+export function imageAttachmentName(mimeType: string): string {
+  const extension = imageAttachmentMimeType(mimeType)
+    .slice('image/'.length)
+    .split('+', 1)[0];
+  return `image.${extension === 'jpg' ? 'jpeg' : extension || 'img'}`;
+}
+
+export function normalizePromptImages(
+  images: readonly DaemonPromptImage[] = [],
+) {
+  return images.map((image) => ({
+    image,
+    data: image.data,
+    mimeType:
+      image.mimeType || image.mediaType || image.media_type || 'image/*',
+  }));
+}
+
 export function toDaemonPromptContent(
   text: string,
   images: readonly DaemonPromptImage[] = [],

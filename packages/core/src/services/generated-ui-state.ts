@@ -95,10 +95,13 @@ function parsePayload(value: unknown): GeneratedUiStateRecordPayload | null {
 export function restoreGeneratedUiStates(
   records: readonly StateRecordLike[],
   activeRecordUuids: readonly string[],
+  selectedRecordUuids?: ReadonlySet<string>,
 ) {
-  const selected = new Set(
-    selectActiveGeneratedUiStateRecordUuids(records, activeRecordUuids),
-  );
+  const selected =
+    selectedRecordUuids ??
+    new Set(
+      selectActiveGeneratedUiStateRecordUuids(records, activeRecordUuids),
+    );
   const states = new Map<string, { revision: number; value: unknown }>();
   let maxRevision = 0;
   for (const record of records) {

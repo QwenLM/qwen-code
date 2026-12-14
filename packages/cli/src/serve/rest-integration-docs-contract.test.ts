@@ -7,15 +7,19 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {
-  APPROVAL_MODES,
-  SESSION_TRANSCRIPT_MAX_LIMIT,
-  REASONING_EFFORT_TIERS,
-} from '@qwen-code/qwen-code-core';
+import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { REASONING_EFFORT_TIERS } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import { SESSION_TRANSCRIPT_MAX_LIMIT } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import { DaemonClient, WorkspaceDaemonClient } from '@qwen-code/sdk/daemon';
 import * as ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { SERVE_CAPABILITY_REGISTRY } from './capabilities.js';
+import {
+  DEFAULT_HEARTBEAT_INTERVAL_MS,
+  MAX_SUBSCRIPTIONS_PER_MUX_STREAM,
+  SUBSCRIPTION_ID_RE,
+  WRITER_IDLE_FORCE_CLOSE_GRACE_MS,
+} from './routes/sse-events-multiplex.js';
 import {
   RESTORE_LOAD_REQUEST_FIELDS,
   RESTORE_RESUME_REQUEST_FIELDS,
@@ -50,6 +54,7 @@ const SERVE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const GUIDE_OPERATIONS: readonly string[] = [
   'GET /health',
   'GET /capabilities',
+  'POST /sessions/catalog',
   'POST /session',
   'DELETE /session/:id',
   'POST /session/:id/prompt',
@@ -78,6 +83,7 @@ const GUIDE_OPERATIONS: readonly string[] = [
 const SDK_METHOD_BY_OPERATION: Readonly<Record<string, string>> = {
   'GET /health': 'DaemonClient.health',
   'GET /capabilities': 'DaemonClient.capabilities',
+  'POST /sessions/catalog': 'DaemonClient.listSessionsCatalog',
   'POST /session': 'DaemonClient.createOrAttachSession',
   'DELETE /session/:id': 'DaemonClient.closeSession',
   'POST /session/:id/load': 'DaemonClient.loadSession',
@@ -365,6 +371,8 @@ function sdkMethods(root: object = DaemonClient.prototype): Set<string> {
 }
 
 describe('REST integration documentation contract', () => {
+  const registered = registeredOperations();
+
   it('keeps the guide, OpenAPI document, and daemon registrations aligned', () => {
     const expected = [...GUIDE_OPERATIONS].sort();
     expect(guideOperations().sort()).toEqual(expected);
@@ -374,7 +382,6 @@ describe('REST integration documentation contract', () => {
       routeRows.filter((row) => rowToOperations(row).length === 0),
     ).toEqual([]);
 
-    const registered = registeredOperations();
     expect(GUIDE_OPERATIONS.filter((entry) => !registered.has(entry))).toEqual(
       [],
     );
@@ -982,7 +989,35 @@ describe('REST integration documentation contract', () => {
     expect(protocol).toContain(`exceeding ${MAX_MEMBER_BYTES / 1024} KiB`);
   });
 
+  it('publishes the runtime-owned multiplex bounds in the protocol prose', () => {
+    const protocol = readFileSync(PROTOCOL, 'utf8');
+    expect(protocol).toContain(SUBSCRIPTION_ID_RE.source);
+    expect(protocol).toContain(`over-long (\`> ${MAX_SELECTOR_CHARS}\` chars)`);
+    expect(protocol).toContain(
+      `per stream at \`${MAX_SUBSCRIPTIONS_PER_MUX_STREAM}\``,
+    );
+    expect(protocol).toContain(
+      `${DEFAULT_HEARTBEAT_INTERVAL_MS / 1000} s \`: heartbeat\``,
+    );
+    expect(protocol).toContain(
+      `${WRITER_IDLE_FORCE_CLOSE_GRACE_MS / 1000} s forced-close backstop`,
+    );
+  });
+
+  it('documents when future subscriptions can retry multiplexing', () => {
+    const design = path.join(
+      REPO_ROOT,
+      'docs/design/2026-12-10-web-shell-split-view-sse-multiplex',
+    );
+    expect(readFileSync(`${design}.md`, 'utf8')).toContain(
+      'A successful legacy handshake re-arms the mux probe',
+    );
+    expect(readFileSync(`${design}.zh-CN.md`, 'utf8')).toContain(
+      '单会话 SSE 握手成功后，在通知 ready 回调前允许后续订阅重新探测多路复用',
+    );
+  });
+
   it('still sees the bulk of the route surface', () => {
-    expect(registeredOperations().size).toBeGreaterThan(100);
+    expect(registered.size).toBeGreaterThan(100);
   });
 });

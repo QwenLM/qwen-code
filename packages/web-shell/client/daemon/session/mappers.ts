@@ -11,6 +11,7 @@ import {
 } from '@qwen-code/sdk/daemon';
 import type {
   DaemonAvailableCommand,
+  DaemonClient,
   DaemonEvent,
   DaemonSessionContextStatus,
   DaemonSessionSupportedCommandsStatus,
@@ -20,6 +21,7 @@ import type {
   GoalSnapshotV2,
   ReasoningSelection,
 } from '@qwen-code/sdk/daemon';
+import { peekKnownSessionDisplayName } from '../../session-catalog/session-catalog-store.js';
 import type {
   DaemonCommandInfo,
   DaemonConnectionState,
@@ -376,21 +378,36 @@ export function mapSupportedCommands(
     ...mapCommandMeta(command._meta),
     raw: command,
   }));
-  const skillCommands = status.availableSkills.map((skill) => ({
-    name: skill,
-    description: '',
-    raw: {
-      name: skill,
-      description: '',
-      input: null,
-      _meta: { source: 'skill' },
-    } satisfies DaemonAvailableCommand,
-  }));
-
   return {
-    commands: mergeCommands(commands, skillCommands),
+    commands: mergeAvailableSkills(commands, status.availableSkills),
     skills: status.availableSkills,
   };
+}
+
+function mergeAvailableSkills(
+  commands: DaemonCommandInfo[],
+  skills: readonly string[],
+): DaemonCommandInfo[] {
+  const byName = new Map(commands.map((command) => [command.name, command]));
+  const skillCommands: DaemonCommandInfo[] = [];
+  for (const name of skills) {
+    const command = byName.get(name);
+    // Older daemons report skill membership separately. An explicit non-skill
+    // command wins when a file command and a skill share the same name.
+    if (
+      command?.source === 'builtin-command' ||
+      command?.raw._meta?.['isSkill'] === false
+    ) {
+      continue;
+    }
+    skillCommands.push({
+      name,
+      description: '',
+      displayCategory: 'skill',
+      raw: { name, description: '', input: null, _meta: { source: 'skill' } },
+    });
+  }
+  return mergeCommands(commands, skillCommands);
 }
 
 /**
@@ -419,6 +436,7 @@ export function mapWorkspaceSkills(
   const commands = availableSkills.map((skill) => ({
     name: skill.name,
     description: skill.description || '',
+    displayCategory: 'skill' as const,
     ...(skill.argumentHint ? { argumentHint: skill.argumentHint } : {}),
     raw: {
       name: skill.name,
@@ -487,6 +505,18 @@ export function updateConnectionFromDaemonEvent(
         tokenCount: getTokenCountFromUsage(tokenUsage),
       }));
     }
+    const usageUpdate = getUsageUpdateContext(update);
+    if (usageUpdate) {
+      setConnection((current) => ({
+        ...current,
+        ...(usageUpdate.size !== undefined
+          ? { contextWindow: usageUpdate.size }
+          : {}),
+        ...(usageUpdate.used !== undefined
+          ? { tokenCount: usageUpdate.used }
+          : {}),
+      }));
+    }
     const goalState = getGoalState(update);
     if (goalState) {
       setConnection((current) => ({
@@ -513,18 +543,32 @@ export function updateConnectionFromDaemonEvent(
   switch (event.type) {
     case 'turn_complete':
     case 'turn_error': {
-      const promptId =
-        getString(getRecord(event.data), 'promptId') ?? event.promptId;
-      setConnection((current) =>
-        current.backgroundTurn?.turnId === promptId
-          ? {
-              ...current,
-              backgroundTurn: undefined,
-              finishedBackgroundTurnId: promptId,
-              backgroundTurnObservedAt: performance.now(),
-            }
-          : current,
-      );
+      const data = getRecord(event.data);
+      const promptId = getString(data, 'promptId') ?? event.promptId;
+      const usageUpdate =
+        event.type === 'turn_complete'
+          ? getTurnCompleteUsageUpdate(data)
+          : undefined;
+      setConnection((current) => {
+        const clearBackground = current.backgroundTurn?.turnId === promptId;
+        if (!clearBackground && !usageUpdate) return current;
+        return {
+          ...current,
+          ...(clearBackground
+            ? {
+                backgroundTurn: undefined,
+                finishedBackgroundTurnId: promptId,
+                backgroundTurnObservedAt: performance.now(),
+              }
+            : {}),
+          ...(usageUpdate?.size !== undefined
+            ? { contextWindow: usageUpdate.size }
+            : {}),
+          ...(usageUpdate?.used !== undefined
+            ? { tokenCount: usageUpdate.used }
+            : {}),
+        };
+      });
       break;
     }
     case 'git_branch_changed': {
@@ -563,6 +607,12 @@ export function updateConnectionFromDaemonEvent(
         setConnection((current) => ({
           ...current,
           displayName,
+          ...(displayName
+            ? {
+                displayNameHint: undefined,
+                displayNameHintSessionId: undefined,
+              }
+            : {}),
           titleSource:
             displayName && (titleSource === 'manual' || titleSource === 'auto')
               ? titleSource
@@ -605,14 +655,26 @@ export function updateConnectionFromDaemonEvent(
     }
     case 'approval_mode_changed': {
       const data = getRecord(event.data);
+      const eventSessionId = getString(data, 'sessionId');
       const mode = getString(data, 'next') ?? getString(data, 'mode');
       if (mode) {
-        setConnection((current) => ({
-          ...current,
-          currentMode: mode,
-          planExecutionMode:
-            mode === 'plan' ? getString(data, 'planExecutionMode') : undefined,
-        }));
+        setConnection((current) => {
+          if (
+            eventSessionId &&
+            current.sessionId &&
+            eventSessionId !== current.sessionId
+          ) {
+            return current;
+          }
+          return {
+            ...current,
+            currentMode: mode,
+            planExecutionMode:
+              mode === 'plan'
+                ? getString(data, 'planExecutionMode')
+                : undefined,
+          };
+        });
       }
       break;
     }
@@ -899,9 +961,75 @@ function getGoalState(
 
 export function getSessionDisplayName(
   state: Record<string, unknown> | undefined,
+  session?: { displayName?: string },
 ): string | undefined {
-  const displayName = getString(state, 'displayName');
-  return displayName?.trim() ? displayName : undefined;
+  const stateName = getString(state, 'displayName');
+  if (stateName?.trim()) return stateName;
+  const sessionName =
+    typeof session?.displayName === 'string' ? session.displayName : undefined;
+  return sessionName?.trim() ? sessionName : undefined;
+}
+
+export function getActiveSessionDisplayName(activeSession: {
+  state?: Record<string, unknown>;
+  session?: { displayName?: string };
+}): string | undefined {
+  return getSessionDisplayName(activeSession.state, activeSession.session);
+}
+
+export function resolveSwitchDisplayNameHint(
+  client: DaemonClient | undefined,
+  sessionId: string,
+  targetWorkspaceCwd: string | undefined,
+  explicitHint?: string,
+  restoredDisplayName?: string,
+): Pick<DaemonConnectionState, 'displayNameHint' | 'displayNameHintSessionId'> {
+  const displayNameHint = explicitHint?.trim()
+    ? explicitHint
+    : restoredDisplayName?.trim()
+      ? restoredDisplayName
+      : client
+        ? peekKnownSessionDisplayName(client, sessionId, targetWorkspaceCwd)
+        : undefined;
+  return {
+    displayNameHint,
+    displayNameHintSessionId:
+      displayNameHint !== undefined ? sessionId : undefined,
+  };
+}
+
+export function getConnectedDisplayNameFields(
+  current: DaemonConnectionState,
+  activeSession: {
+    sessionId: string;
+    state?: Record<string, unknown>;
+    session?: { displayName?: string };
+  },
+): Pick<
+  DaemonConnectionState,
+  'displayName' | 'displayNameHint' | 'displayNameHintSessionId'
+> {
+  const displayName =
+    getSessionDisplayName(activeSession.state, activeSession.session) ??
+    (current.sessionId === activeSession.sessionId
+      ? current.displayName
+      : undefined);
+  if (
+    displayName ||
+    current.displayNameHintSessionId !== activeSession.sessionId ||
+    !current.displayNameHint
+  ) {
+    return {
+      displayName,
+      displayNameHint: undefined,
+      displayNameHintSessionId: undefined,
+    };
+  }
+  return {
+    displayName,
+    displayNameHint: current.displayNameHint,
+    displayNameHintSessionId: current.displayNameHintSessionId,
+  };
 }
 
 export function getCurrentMode(
@@ -952,6 +1080,115 @@ export function getTokenCountFromUsage(
     0,
   );
   return total > 0 ? total : undefined;
+}
+
+export function getReplayUsageSummary(events: readonly DaemonEvent[]): {
+  tokenUsage?: DaemonTokenUsage;
+  tokenCount?: number;
+  contextWindow?: number;
+} {
+  const tokenUsage = getReplayTokenUsage(events);
+  const contextUsage = getReplayContextUsage(events);
+  return {
+    tokenUsage,
+    contextWindow: contextUsage?.contextWindow,
+    tokenCount: contextUsage?.tokenCount ?? getTokenCountFromUsage(tokenUsage),
+  };
+}
+
+export function reconcileContextUsageSnapshot(
+  current: DaemonConnectionState,
+  snapshot: {
+    sessionId: string;
+    usage: { totalTokens: number; contextWindowSize: number };
+  },
+  syncCounters: boolean | undefined,
+  syncContextWindow: boolean | undefined,
+): DaemonConnectionState {
+  const shouldBackfillWindow =
+    syncContextWindow === true &&
+    !(current.contextWindow && current.contextWindow > 0);
+  if (
+    !(syncCounters || shouldBackfillWindow) ||
+    snapshot.sessionId !== current.sessionId ||
+    snapshot.usage.contextWindowSize <= 0 ||
+    !(snapshot.usage.totalTokens > 0 || shouldBackfillWindow)
+  ) {
+    return current;
+  }
+  return {
+    ...current,
+    ...(snapshot.usage.totalTokens > 0
+      ? { tokenCount: snapshot.usage.totalTokens }
+      : {}),
+    ...(shouldBackfillWindow
+      ? { contextWindow: snapshot.usage.contextWindowSize }
+      : {}),
+  };
+}
+
+export function getReplayContextUsage(
+  events: readonly DaemonEvent[],
+): { tokenCount?: number; contextWindow?: number } | undefined {
+  let tokenCount: number | undefined;
+  let contextWindow: number | undefined;
+  for (let i = events.length - 1; i >= 0; i--) {
+    try {
+      const event = events[i];
+      const usageUpdate =
+        event.type === 'session_update'
+          ? getUsageUpdateContext(getSessionUpdatePayload(event.data))
+          : event.type === 'turn_complete'
+            ? getTurnCompleteUsageUpdate(getRecord(event.data))
+            : undefined;
+      if (!usageUpdate) continue;
+      tokenCount ??= usageUpdate.used;
+      contextWindow ??= usageUpdate.size;
+      if (tokenCount !== undefined && contextWindow !== undefined) break;
+    } catch {
+      // Skip malformed historical events so session reload stays resilient.
+    }
+  }
+  if (tokenCount === undefined && contextWindow === undefined) return undefined;
+  return {
+    ...(tokenCount !== undefined ? { tokenCount } : {}),
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
+  };
+}
+
+function getTurnCompleteUsageUpdate(
+  data: Record<string, unknown> | undefined,
+): { used?: number; size?: number } | undefined {
+  const meta = getRecord(data?.['_meta']);
+  if (meta?.['parentToolCallId'] !== undefined) return undefined;
+  const usageUpdate = getRecord(meta?.['usageUpdate']);
+  if (!usageUpdate) return undefined;
+  const size = getNumber(usageUpdate, 'size');
+  const used = getNumber(usageUpdate, 'used');
+  const validSize = size !== undefined && size > 0 ? size : undefined;
+  const validUsed = used !== undefined && used >= 0 ? used : undefined;
+  if (validSize === undefined && validUsed === undefined) return undefined;
+  return {
+    ...(validUsed !== undefined ? { used: validUsed } : {}),
+    ...(validSize !== undefined ? { size: validSize } : {}),
+  };
+}
+
+function getUsageUpdateContext(
+  update: Record<string, unknown> | undefined,
+): { used?: number; size?: number } | undefined {
+  if (getString(update, 'sessionUpdate') !== 'usage_update') return undefined;
+  const meta = getRecord(update?.['_meta']);
+  if (meta?.['parentToolCallId'] !== undefined) return undefined;
+  const size = getNumber(update, 'size');
+  const used = getNumber(update, 'used');
+  const validSize = size !== undefined && size > 0 ? size : undefined;
+  const validUsed = used !== undefined && used >= 0 ? used : undefined;
+  if (validSize === undefined && validUsed === undefined) return undefined;
+  return {
+    ...(validUsed !== undefined ? { used: validUsed } : {}),
+    ...(validSize !== undefined ? { size: validSize } : {}),
+  };
 }
 
 export function getReplayTokenUsage(
@@ -1044,26 +1281,15 @@ function mapAvailableCommandsUpdate(
   const skills = rawSkills.filter(
     (skill): skill is string => typeof skill === 'string',
   );
-  const skillCommands = skills.map((skill) => ({
-    name: skill,
-    description: '',
-    raw: {
-      name: skill,
-      description: '',
-      input: null,
-      _meta: { source: 'skill' },
-    } satisfies DaemonAvailableCommand,
-  }));
-
   return {
-    commands: mergeCommands(commands, skillCommands),
+    commands: mergeAvailableSkills(commands, skills),
     skills,
   };
 }
 
 function mapCommandMeta(
   meta: Record<string, unknown> | null | undefined,
-): Pick<DaemonCommandInfo, 'source' | 'altNames'> {
+): Pick<DaemonCommandInfo, 'source' | 'displayCategory' | 'altNames'> {
   const record = meta ?? undefined;
   const source = getString(record, 'source');
   const altNames = Array.isArray(record?.['altNames'])
@@ -1073,6 +1299,7 @@ function mapCommandMeta(
     : [];
   return {
     ...(source ? { source } : {}),
+    ...(record?.['isSkill'] === true ? { displayCategory: 'skill' } : {}),
     ...(altNames.length > 0 ? { altNames } : {}),
   };
 }

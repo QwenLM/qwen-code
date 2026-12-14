@@ -9,11 +9,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { pathToFileURL } from 'node:url';
-import {
-  FatalSandboxError,
-  PRIVATE_ACP_CAPABILITY_ENV,
-  QWEN_DIR,
-} from '@qwen-code/qwen-code-core';
+import { FatalSandboxError } from '@qwen-code/qwen-code-core/utils/errors.js';
+import { PRIVATE_ACP_CAPABILITY_ENV } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
+import { QWEN_DIR } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const spawnMock = vi.hoisted(() => vi.fn());
@@ -33,15 +31,15 @@ vi.mock('node:child_process', async (importOriginal) => {
   };
 });
 
-import { isContainerPathWithinWorkdir } from '../utils/sandbox-path.js';
+import { isContainerPathWithinWorkdir } from '@qwen-code/serve/support/utils/sandbox-path.js';
 import {
   BUILTIN_SEATBELT_PROFILES,
   getSandboxPassthroughEnvArgs,
   resolveSeatbeltProfileFile,
   start_sandbox,
 } from './sandbox.js';
-import { parseSandboxImageName } from '../utils/sandboxImageName.js';
-import { parseSandboxMountSpec } from '../utils/sandboxMounts.js';
+import { parseSandboxImageName } from '@qwen-code/serve/support/utils/sandboxImageName.js';
+import { parseSandboxMountSpec } from '@qwen-code/serve/support/utils/sandboxMounts.js';
 
 afterEach(() => {
   vi.restoreAllMocks();
