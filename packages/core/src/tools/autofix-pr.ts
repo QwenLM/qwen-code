@@ -894,6 +894,49 @@ class AutofixPrInvocation extends BaseToolInvocation<
   }
 
   /**
+   * The shell routes this call runs: its own, and for a composite every
+   * helper it runs in-process. A rule naming `push` names work `round-finish`
+   * does, so matching the top-level command alone would let it through.
+   */
+  private shellCommands(): string[] {
+    const p = this.params;
+    const inner: AutofixPrParams[] = [];
+    if (p.command === 'round-begin') {
+      inner.push(
+        { command: 'sync', pr: p.pr, task: p.task, discard: p.discard },
+        { command: 'snapshot', pr: p.pr, task: p.task },
+        { command: 'ci-log', pr: p.pr, task: p.task, lines: p.lines },
+      );
+    } else if (p.command === 'round-finish') {
+      inner.push({
+        command: 'sync',
+        pr: p.pr,
+        task: p.task,
+        discard: p.discard,
+      });
+      if (p.skip_push !== true) {
+        inner.push({
+          command: 'push',
+          pr: p.pr,
+          task: p.task,
+          snapshot_round: p.snapshot_round,
+        });
+      }
+      inner.push({
+        command: 'reply',
+        pr: p.pr,
+        task: p.task,
+        plan: p.plan,
+        no_post: p.no_post,
+        no_resolve: p.no_resolve,
+      });
+    }
+    return [p, ...inner].map(
+      (params) => `qwen autofix-pr ${autofixPrArgs(params).join(' ')}`,
+    );
+  }
+
+  /**
    * A rule that denies the shell route of this helper — `Bash`, or one
    * naming `qwen autofix-pr` — denies this call too: it runs the same
    * program, with the repository's git hooks.
@@ -901,25 +944,28 @@ class AutofixPrInvocation extends BaseToolInvocation<
   private async asShell(): Promise<{ denial: string | null; asks: boolean }> {
     const pm = this.config.getPermissionManager?.();
     if (!pm) return { denial: null, asks: false };
-    const command = `qwen ${this.getDescription()}`;
-    const ctx = buildPermissionCheckContext(
-      ToolNames.SHELL,
-      { command },
-      this.config.getTargetDir(),
-    );
-    const { finalPermission, pmForcedAsk } = await evaluatePermissionRules(
-      pm,
-      'ask',
-      ctx,
-    );
-    return {
-      denial:
-        finalPermission === 'deny'
-          ? `a permission rule denies \`${command}\` as a shell command, so the tool does not run it either`
-          : null,
+    let asks = false;
+    for (const command of this.shellCommands()) {
+      const ctx = buildPermissionCheckContext(
+        ToolNames.SHELL,
+        { command },
+        this.config.getTargetDir(),
+      );
+      const { finalPermission, pmForcedAsk } = await evaluatePermissionRules(
+        pm,
+        'ask',
+        ctx,
+      );
+      if (finalPermission === 'deny') {
+        return {
+          denial: `a permission rule denies \`${command}\` as a shell command, so the tool does not run it either`,
+          asks,
+        };
+      }
       // An ask rule for it there asks here too: no skill rule overrides it.
-      asks: pmForcedAsk,
-    };
+      asks = asks || pmForcedAsk;
+    }
+    return { denial: null, asks };
   }
 
   override async getDefaultPermission(

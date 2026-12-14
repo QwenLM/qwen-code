@@ -337,7 +337,12 @@ describe('composite round helpers and one-shot initial schedule', () => {
         label: 'task_replaced',
         setup: () => {
           writeWatchState({
-            watch: { every: 2, reply: true, task: 'bbbbbbbbbbbb' },
+            watch: {
+              every: 2,
+              reply: true,
+              instructions: '',
+              task: 'bbbbbbbbbbbb',
+            },
           });
         },
         expectedReason: 'task_replaced',
@@ -711,7 +716,7 @@ describe('composite round helpers and one-shot initial schedule', () => {
     vi.stubEnv('FAKE_IN_PLACE_WATCH', '0');
     vi.stubEnv('FAKE_TOOK_OVER', '0');
     vi.stubEnv('FAKE_WORKTREE', worktree);
-    writeWatchState({ inPlace: false, worktreePath: worktree });
+    writeWatchState({ worktreePath: worktree });
     vi.stubEnv('FAKE_CAN_PUSH', '0');
     await prepare();
     expect(await watchMatchForSchedule()).toBe('confirmed');

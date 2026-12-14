@@ -51,6 +51,15 @@ import { AutofixPrRefusal } from './refusal.js';
  */
 const PUSH_TIMEOUT_MS = 9 * 60_000;
 
+/**
+ * The smallest timeout `pushRef` gives a push. Starting one with less left
+ * than this would hand it that timeout anyway and overrun the call's cap.
+ */
+const PUSH_MIN_MS = 1_000;
+
+const PUSH_BUDGET_REASON =
+  'the call did not have time left to push; run it again in a fresh call';
+
 interface LivePr {
   state: 'OPEN' | 'CLOSED' | 'MERGED';
   headRefName: string;
@@ -130,7 +139,7 @@ export function withLiveBase(
 export interface PushOutcome {
   pushed: boolean;
   /** What the skill does next when nothing was pushed. */
-  action?: 'resync' | 'stop';
+  action?: 'resync' | 'stop' | 'budget';
   sha?: string;
   pushes?: number;
   maxPushes?: number;
@@ -177,7 +186,7 @@ function pushRef(
   headRef: string,
   expected: string,
   deadlineMs?: number,
-): { ok: boolean; stdout: string; stderr: string } {
+): { ok: boolean; stdout: string; stderr: string; timedOut: boolean } {
   try {
     const stdout = execFileSync(
       'git',
@@ -214,7 +223,7 @@ function pushRef(
         env: networkGitEnv(),
       },
     );
-    return { ok: true, stdout, stderr: '' };
+    return { ok: true, stdout, stderr: '', timedOut: false };
   } catch (err) {
     const { stdout, stderr } = err as { stdout?: unknown; stderr?: unknown };
     return {
@@ -222,6 +231,12 @@ function pushRef(
       stdout: typeof stdout === 'string' ? stdout : '',
       stderr:
         typeof stderr === 'string' ? stderr : ((err as Error).message ?? ''),
+      // The same condition `ci-log` reads: a timeout kills the child and
+      // leaves both streams empty, so the streams alone cannot tell it from
+      // a push git refused.
+      timedOut:
+        (err as { killed?: boolean }).killed === true ||
+        (err as { code?: unknown }).code === 'ETIMEDOUT',
     };
   }
 }
@@ -254,6 +269,9 @@ function pushLocked(
   snapshotRound: string | undefined,
   deadlineMs?: number,
 ): PushOutcome {
+  if (deadlineMs !== undefined && deadlineMs - Date.now() < PUSH_MIN_MS) {
+    return { pushed: false, action: 'budget', reason: PUSH_BUDGET_REASON };
+  }
   const state = requireState(paths.statePath, prNumber);
   assertWatching(state, task);
   assertNoFixInFlight(paths, prNumber);
@@ -362,6 +380,13 @@ function pushLocked(
     known,
     deadlineMs,
   );
+  // A push the composite's deadline killed is not a push that failed: the
+  // round retries in a fresh call, which adopts the commit through `sync` if
+  // the remote took it before the kill. Asking the remote here would spend
+  // two more git timeouts past the call's cap.
+  if (!result.ok && result.timedOut && deadlineMs !== undefined) {
+    return { pushed: false, action: 'budget', reason: PUSH_BUDGET_REASON };
+  }
   // A push whose answer was lost (the connection dropped after the remote
   // took it) is a push: the remote already holds the commit.
   const landed =

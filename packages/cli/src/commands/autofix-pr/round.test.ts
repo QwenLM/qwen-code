@@ -1236,6 +1236,108 @@ describe('autofix-pr round helpers', () => {
       expect(mocks.fetchCiLog).not.toHaveBeenCalled();
     });
 
+    // A sync the deadline truncated answers the same `synced: false` real
+    // breakage does. Classifying it as breakage ends a healthy watch
+    // (`blocked`, `stop`) or discards the round's verified fix
+    // (`sync_blocked`), so the deadline is read first on every such path.
+    it('answers budget, not breakage, for a sync the deadline truncated', async () => {
+      const planPath = join(root, '.qwen', 'tmp', 'autofix-pr-12-plan.json');
+      mocks.runSync.mockImplementation(() => {
+        vi.setSystemTime(Date.now() + CAP_MS);
+        return {
+          synced: false,
+          headSha: HEAD,
+          moved: false,
+          reason: 'not clean',
+        };
+      });
+
+      expect(await runRoundBegin({ pr: 12 })).toMatchObject({
+        action: 'budget',
+      });
+      expect(await runRoundFinish({ pr: 12, planPath })).toMatchObject({
+        phase: 'budget',
+        pushed: false,
+      });
+      expect(
+        await runRoundFinish({
+          pr: 12,
+          planPath,
+          skipPush: true,
+          discard: true,
+        }),
+      ).toMatchObject({ phase: 'budget' });
+      expect(mocks.takeSnapshot).not.toHaveBeenCalled();
+      expect(mocks.runPush).not.toHaveBeenCalled();
+
+      // The second sync of the automatic resync retry is bounded the same.
+      mocks.runSync
+        .mockReturnValueOnce({ synced: true, moved: false, headSha: HEAD })
+        .mockImplementation(() => {
+          vi.setSystemTime(Date.now() + CAP_MS);
+          return {
+            synced: false,
+            headSha: HEAD,
+            moved: false,
+            reason: 'not clean',
+          };
+        });
+      mocks.takeSnapshot.mockReturnValue(
+        makeTakeResult(root, { action: 'resync' }),
+      );
+      expect(await runRoundBegin({ pr: 12 })).toMatchObject({
+        action: 'budget',
+      });
+      expect(mocks.takeSnapshot).toHaveBeenCalledTimes(1);
+    });
+
+    it('turns a push the deadline killed into budget, not a failed push', async () => {
+      const planPath = join(root, '.qwen', 'tmp', 'autofix-pr-12-plan.json');
+      mocks.runSync.mockReturnValue({
+        synced: true,
+        headSha: HEAD,
+        moved: false,
+      });
+      mocks.runPush.mockReturnValue({
+        pushed: false,
+        action: 'budget',
+        reason: 'the call did not have time left to push',
+      });
+
+      expect(await runRoundFinish({ pr: 12, planPath })).toMatchObject({
+        phase: 'budget',
+        pushed: false,
+        replied: false,
+      });
+      expect(mocks.runReply).not.toHaveBeenCalled();
+    });
+
+    it('still answers breakage for a sync that failed inside the deadline', async () => {
+      const planPath = join(root, '.qwen', 'tmp', 'autofix-pr-12-plan.json');
+      mocks.runSync.mockReturnValue({
+        synced: false,
+        headSha: HEAD,
+        moved: false,
+        reason: 'not clean',
+      });
+
+      expect(await runRoundBegin({ pr: 12 })).toMatchObject({
+        action: 'blocked',
+      });
+      expect(await runRoundFinish({ pr: 12, planPath })).toMatchObject({
+        phase: 'sync',
+        action: 'sync_blocked',
+      });
+      expect(
+        await runRoundFinish({
+          pr: 12,
+          planPath,
+          skipPush: true,
+          discard: true,
+        }),
+      ).toMatchObject({ phase: 'discard', action: 'stop' });
+    });
+
     it('caps the CI log fetch by what the call has left, not by its own eight minutes', async () => {
       mocks.runSync.mockImplementation(() => {
         vi.setSystemTime(start + CAP_MS - SAFETY_MS - 60_000);

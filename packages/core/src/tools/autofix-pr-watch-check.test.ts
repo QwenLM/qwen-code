@@ -134,9 +134,16 @@ describe('in-process watch security boundaries (inspectConfirmedWatch)', () => {
         owner: 'o',
         repo: 'r',
         prNumber: 12,
+        remote: 'origin',
+        pushTarget: 'origin',
+        headRefName: 'qwen-autofix/pr-12',
+        baseRefName: 'main',
         worktreePath: fx.dir,
         preparedAt: PREPARED_AT,
-        ended: null,
+        lastKnownHeadSha: 'a'.repeat(40),
+        pushedShas: [],
+        handledCommentIds: [],
+        postedCommentIds: [],
         inPlace: true,
       })}\n`,
     );
@@ -532,15 +539,57 @@ describe('the watch-state scan both readers share', () => {
     });
     expect(await probe()).toBeNull();
 
-    // Every other field the preflight decides on follows the same rule: a
-    // value the CLI's reader refuses must not select a skip reason.
+    // The whole state follows the same rule, not only the fields these
+    // decisions read: `stateDefect` refuses a state over any of its fields,
+    // and neither reader may accept one it refuses. Each arm below is a
+    // state the CLI's reader rejects.
+    const validWatch = {
+      every: 2,
+      reply: true,
+      instructions: '',
+      task: 'aaaaaaaaaaaa',
+    };
     for (const overrides of [
       { ended: 'stopped' },
       { ended: { at: '2026-12-14' } },
       { ended: { reason: 'stop' } },
+      { ended: null },
+      { preparedAt: null },
       { inPlace: 'yes' },
+      { inPlace: false },
+      { inPlaceWatch: false },
       { watch: [] },
       { watch: { every: 2, task: 'aaaaaaaaaaaa' } },
+      { watch: { ...validWatch, every: 999 } },
+      { watch: { ...validWatch, instructions: undefined } },
+      { watch: { ...validWatch, instructions: 'x'.repeat(2001) } },
+      { watch: { ...validWatch, instructions: 'a\nb' } },
+      { watch: { ...validWatch, reply: 'yes' } },
+      { lastWatch: { ...validWatch } },
+      { remote: undefined },
+      { remote: '--upload-pack=x' },
+      { remote: 'a b' },
+      { pushTarget: undefined },
+      { headRefName: undefined },
+      { baseRefName: 'a;rm -rf /' },
+      { lastKnownHeadSha: undefined },
+      { lastKnownHeadSha: 'zz' },
+      { pushedShas: undefined },
+      { pushedShas: ['nope'] },
+      { handledCommentIds: undefined },
+      { postedCommentIds: [1] },
+      { handledChecks: 'x' },
+      { rerunChecks: [1] },
+      { heldChecks: null },
+      { deferredRuns: ['12'] },
+      { pendingPosts: [{ where: 'summary' }] },
+      { pushCount: -1 },
+      { lastPush: { sha: 'a'.repeat(40) } },
+      { needsHuman: [{ sha: 'a'.repeat(40) }] },
+      { reportedNeedsHuman: { sha: 'zz', texts: [] } },
+      { failingChecks: [{ identity: 'x' }] },
+      { owner: '.' },
+      { host: '--help' },
     ]) {
       writeWatchState(overrides);
       expect(`${JSON.stringify(overrides)}: ${await probe()}`).toBe(

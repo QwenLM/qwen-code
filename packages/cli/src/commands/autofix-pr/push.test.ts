@@ -8,6 +8,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
+  existsSync,
   symlinkSync,
   mkdirSync,
   mkdtempSync,
@@ -239,24 +240,42 @@ describe('runPush (real git, bare remote)', () => {
     const hooksDir = join(base, 'slow-hooks');
     mkdirSync(hooksDir, { recursive: true });
     const hook = join(hooksDir, 'pre-push');
-    writeFileSync(hook, '#!/bin/sh\nsleep 4\n');
+    // The hook leaves a trace, so "never started" is distinguishable from
+    // "started and killed": both answer `budget` and leave the remote unmoved.
+    const ran = join(base, 'hook-ran');
+    writeFileSync(hook, `#!/bin/sh\necho ran >> ${ran}\nsleep 4\n`);
     chmodSync(hook, 0o755);
     run(repo, 'config', 'core.hooksPath', hooksDir);
     const fix = commitIn(paths.worktreePath, 'slow-hook.txt');
+    const hookRan = () => existsSync(ran);
 
     // A composite shares one call with other stages: the push gets what the
-    // call has left, not its own nine minutes. The floor is one second, so a
-    // deadline already this close still kills the four-second hook.
+    // call has left, not its own nine minutes. Killing it is `budget`, not
+    // `push_failed`: the round retries in a fresh call instead of answering
+    // `needs_human` and discarding the fix. The remote is not asked again
+    // here, so the answer costs no further git timeout past the cap.
     const startedAt = Date.now();
-    expect(() => runPush(7, undefined, undefined, Date.now() + 500)).toThrow(
-      /git push to feat failed/,
-    );
+    expect(runPush(7, undefined, undefined, Date.now() + 1_500)).toMatchObject({
+      pushed: false,
+      action: 'budget',
+    });
     const elapsed = Date.now() - startedAt;
     expect(elapsed).toBeLessThan(3_500);
     expect(remoteFeat()).toBe(featSha);
+    expect(hookRan()).toBe(true);
+
+    // Below the smallest timeout the push would be given, it is not started
+    // at all: it would overrun the call's cap.
+    rmSync(ran, { force: true });
+    expect(runPush(7, undefined, undefined, Date.now() + 500)).toMatchObject({
+      pushed: false,
+      action: 'budget',
+    });
+    expect(remoteFeat()).toBe(featSha);
+    expect(hookRan()).toBe(false);
 
     // Control: with time to spare the same hook runs and the push lands, so
-    // the arm above is the deadline's doing and not a broken hook path.
+    // the arms above are the deadline's doing and not a broken hook path.
     const roomy = runPush(7, undefined, undefined, Date.now() + 60_000);
     expect(roomy).toMatchObject({ pushed: true, sha: fix });
     expect(remoteFeat()).toBe(fix);

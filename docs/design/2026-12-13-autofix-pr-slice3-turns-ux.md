@@ -130,6 +130,32 @@ would report a fresh round as having skipped the replies it just posted, while
 `handledCommentIds` and `handledChecks` count only ids fresh against persisted
 state and do sum.
 
+**The deadline is read before any failure is classified.** Bounding a stage by
+the call's deadline makes running out of time look like the stage's own failure:
+`sync` bounds its submodule fetches by that deadline, and a fetch it had no time
+for answers the same `{synced: false, reason: "… is not clean …"}` real breakage
+does. Both composites therefore test `Date.now() >= deadline` _before_ they
+classify the sync — in `round-begin` on both the first sync and the automatic
+resync retry, and in `round-finish` on the push path and the `--discard` path.
+Otherwise one slow submodule fetch would answer `blocked` (which ends the watch
+through Section "Stop"), `sync_blocked` (which discards the round's verified
+fix) or `stop`, where `budget` keeps the finished work and retries in a fresh
+call. A `synced: false` produced _inside_ the deadline still answers those.
+
+**A push the deadline killed is `budget`, not `push_failed`.** `pushRef` reports
+the `killed`/`ETIMEDOUT` condition `ci-log` already reads, because a timed-out
+child leaves both streams empty and the streams alone cannot tell a kill from a
+push git refused. With a composite deadline, that answer is
+`{pushed: false, action: "budget"}` and `round-finish` turns it into
+`phase: "budget"`; without one (standalone `push`, its own nine minutes) a
+timeout is still a failed push. The killed path returns before the
+`remoteHead`/`remoteHeadMoved` queries, which are bounded only by
+`GIT_TIMEOUT_MS` and would spend two more of them past the call's cap; the fresh
+call adopts a commit the remote took before the kill through `sync`, which then
+reports "nothing to push". A push is not started at all with less than
+`PUSH_MIN_MS` (1 s) left — the smallest timeout `pushRef` would hand it, below
+which the attempt would overrun the cap anyway.
+
 1. **Local state & ownership validation**: `requireState` → `assertWatching` →
    `assertNoFixInFlight`. Rejects `--discard` immediately when
    `state.inPlace === true`.
@@ -301,14 +327,24 @@ Implemented in `packages/cli/src/commands/autofix-pr/round.ts`:
      delete the task; `inspectConfirmedWatch` keeps its own policy — such a
      path is not a watch it can confirm, and its remaining trust checks still
      decide. "Absent in this root" (`lstat` ENOENT) stays normal absence for
-     both. The same rule holds for every field the preflight decides on: a
-     `watch.task` that is not a 12-hex id, an `ended` that is neither absent
-     nor an `{at, reason}` pair, an `inPlace` that is not a boolean, and a
-     `watch` that is not an object carrying a boolean `reply` each make the
-     whole state invalid, as the CLI's reader treats them. Reading
-     such a value as a task, a stop, or a worktree mode would select a skip
-     reason (`task_replaced`, `watch_stopped`, `not_prepared`) that has the
-     round delete a live watch's task over a file the CLI would not trust.
+     both. The same rule holds for the **whole** state, not only the fields
+     these decisions read: `parseWatchState` mirrors every rule of the CLI's
+     `stateDefect`, so a state it refuses over any field is invalid here too.
+     That covers `watch.every` outside `WATCH_INTERVALS`, an `instructions`
+     that is absent, over `MAX_INSTRUCTIONS_CHARS` or carries a control
+     character, a missing or malformed `remote`/`pushTarget`/`headRefName`/
+     `baseRefName`/`lastKnownHeadSha`/`pushedShas`, the id lists and counters,
+     `lastPush`, `needsHuman`, `failingChecks`, and an `inPlace`/`inPlaceWatch`
+     that is present but not `true` — `false` is a defect there, not a worktree
+     watch. The mirror is duplicated rather than shared because core cannot
+     import the CLI package, and it is needed by both readers: the preflight
+     would otherwise select a skip reason (`task_replaced`, `watch_stopped`,
+     `watched_elsewhere`) that has the round delete a live watch's task over a
+     file the CLI would refuse, and `inspectConfirmedWatch` would report that
+     same state as a confirmed watch and let helpers run without a prompt on
+     it. The shared fixture writes a state the CLI's reader accepts, so these
+     arms are rejections of an otherwise valid watch rather than of a fixture
+     that was never readable.
      The task regex coerces its argument, so a 12-digit number is a state the
      CLI's reader accepts while `assertWatching` still refuses the round's
      string task against it; the extraction's string guard is what keeps the
@@ -327,6 +363,21 @@ Implemented in `packages/cli/src/commands/autofix-pr/round.ts`:
      injects `preparedHere` and `unattended` directly onto the JSON result,
      removing the separate pre-round `status` call on both fresh starts and
      scheduled ticks.
+   - **A composite is matched against every shell route it runs.** `asShell`
+     stands the tool call for the shell command it would otherwise run, so a
+     rule denying or asking for that command applies here too. A composite
+     runs its helpers in-process, so matching only the top-level
+     `qwen autofix-pr round-finish <pr> <plan>` would let a rule such as
+     `Bash(qwen autofix-pr push *)` through and push with no prompt — the
+     opposite of what that rule says. `shellCommands()` therefore evaluates
+     the composite's own command plus each helper it runs (`round-begin`:
+     `sync`, `snapshot`, `ci-log`; `round-finish`: `sync`, `push` unless
+     `--skip-push`, `reply`), built from the same `autofixPrArgs` with the
+     round's own arguments. `ci-log`'s per-run id is not known until the
+     snapshot has been read, so its route carries the PR, task and line count
+     only — a rule naming the helper matches it, one naming a single run id
+     cannot be anticipated here. Any denial refuses the call and names the
+     command it matched; any ask rule asks for the call.
 3. **One-shot `watch:initial` for initial `schedule` confirmation**:
    - `autofix-pr-grants.ts` maintains an in-memory `initialSchedules` set per
      `(sessionId, pr)` (leaving `ConfirmedWatch`'s shape unchanged).
@@ -454,7 +505,15 @@ entry-points design (`2026-11-28-web-shell-autofix-pr-entry-points.md`):
    none was given). `round.test.ts` pins both retry admissions — time left but
    below one full pass, and the backoff spending the pass it needed — that
    `postRetried` is absent when no second pass ran, and that the merged counters
-   report the first pass's `skipped` and `ignoredChecks`.
+   report the first pass's `skipped` and `ignoredChecks`. It also pins the
+   ordering on all four paths in both directions: a sync that answers
+   `synced: false` after the deadline is `budget` on `round-begin`, on its
+   resync retry, on `round-finish`'s push path and on its `--discard` path,
+   while the same answer inside the deadline is still `blocked`, `sync_blocked`
+   and `stop`. `push.test.ts` pins the killed push against a real four-second
+   pre-push hook: a deadline that kills it answers `action: "budget"` with the
+   remote unmoved, a deadline below `PUSH_MIN_MS` does not start it, and the
+   roomy-deadline control lands the same hook's push.
 2. CLI integration tests (`packages/cli/src/commands/autofix-pr/chain.integration.test.ts`):
    real temporary git clone + bare remote end-to-end chain through `prepare` →
    `round-begin` → commit → `round-finish` in both worktree mode (leftover
@@ -495,12 +554,25 @@ entry-points design (`2026-11-28-web-shell-autofix-pr-entry-points.md`):
    stays null, `'bbbbbbbbbbbb'` answers `task_replaced`), including a state with
    no `watch` at all, which the CLI's `assertWatching` also refuses, and a
    12-digit numeric task the CLI's regex accepts by coercion but
-   `assertWatching` refuses against the round's string task.
+   `assertWatching` refuses against the round's string task. The state-validity
+   mirror is pinned by a corpus of forty shapes the CLI's `stateDefect`
+   refuses — one per rule it added, from `watch.every: 999` and an oversized or
+   control-character `instructions` to `inPlace: false`, a shell-metacharacter
+   `baseRefName` and a malformed `failingChecks` entry — each asserted to make
+   the preflight defer _and_ `inspectConfirmedWatch` report the state invalid.
+   The composite's shell-rule fold is pinned in
+   `autofix-pr.shell-rules.test.ts` through a real `PermissionManager`: a deny
+   on `Bash(qwen autofix-pr push *)` refuses `round-finish` naming the inner
+   command, the same rule leaves `round-finish --skip-push` at the ordinary
+   `ask`, a deny on `snapshot` refuses `round-begin`, an ask rule on `push`
+   asks for `round-finish`, and a rule naming the composite itself still
+   applies.
    `SKILL.test.ts` pins the flow-list token
    `autofix_pr(command:schedule,watch:initial)` verbatim. The composite
    tool-layer suite lives in
-   `autofix-pr.round-helpers.test.ts` and the transient stamp in
-   `reply.resolve-transient.test.ts`, both siblings reusing the existing
+   `autofix-pr.round-helpers.test.ts`, the transient stamp in
+   `reply.resolve-transient.test.ts` and the shell-rule fold in
+   `autofix-pr.shell-rules.test.ts`, all siblings reusing the existing
    fixtures, so `autofix-pr.test.ts` stays under the test-size ceiling
    (2,481 lines) and `reply.test.ts` takes no additions at all — it is already
    2,565 lines, over the 2,500 hard limit, where the guard blocks any growth

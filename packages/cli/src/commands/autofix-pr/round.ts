@@ -457,11 +457,14 @@ export async function runRoundBegin(
   let abandonedFix = sync.abandonedFix;
   let resyncAttempts = 1;
 
-  if (!sync.synced) {
-    const latestState = requireState(paths.statePath, args.pr);
-    return blockedOutcome(
+  // The deadline first: `sync` bounds its submodule fetches by it, so a fetch
+  // it ran out of time for answers the same `synced: false` real breakage
+  // does. Classifying that as `blocked` would end a healthy watch over one
+  // call; `budget` keeps the sync and retries in a fresh one.
+  if (Date.now() >= deadline) {
+    return budgetOutcome(
       root,
-      latestState,
+      requireState(paths.statePath, args.pr),
       sync,
       autoDiscarded,
       abandonedFix,
@@ -469,10 +472,11 @@ export async function runRoundBegin(
     );
   }
 
-  if (Date.now() >= deadline) {
-    return budgetOutcome(
+  if (!sync.synced) {
+    const latestState = requireState(paths.statePath, args.pr);
+    return blockedOutcome(
       root,
-      requireState(paths.statePath, args.pr),
+      latestState,
       sync,
       autoDiscarded,
       abandonedFix,
@@ -497,21 +501,21 @@ export async function runRoundBegin(
     moved = moved || second.sync.moved;
     autoDiscarded = autoDiscarded || second.autoDiscarded;
     abandonedFix = abandonedFix ?? second.sync.abandonedFix;
-    if (!sync.synced) {
-      const latestState = requireState(paths.statePath, args.pr);
-      return blockedOutcome(
+    if (Date.now() >= deadline) {
+      return budgetOutcome(
         root,
-        latestState,
+        requireState(paths.statePath, args.pr),
         { ...sync, moved },
         autoDiscarded,
         abandonedFix,
         resyncAttempts,
       );
     }
-    if (Date.now() >= deadline) {
-      return budgetOutcome(
+    if (!sync.synced) {
+      const latestState = requireState(paths.statePath, args.pr);
+      return blockedOutcome(
         root,
-        requireState(paths.statePath, args.pr),
+        latestState,
         { ...sync, moved },
         autoDiscarded,
         abandonedFix,
@@ -760,6 +764,17 @@ export async function runRoundFinish(
 
   if (!args.skipPush) {
     sync = runSync(args.pr, false, args.task, deadline);
+    // As in `round-begin`: a sync the deadline truncated is `budget`, not the
+    // `sync_blocked` that has the round discard this round's verified fix.
+    if (Date.now() >= deadline) {
+      return {
+        phase: 'budget',
+        pushed: false,
+        replied: false,
+        sync,
+        reason: BUDGET_REASON,
+      };
+    }
     if (
       !sync.synced ||
       sync.action !== undefined ||
@@ -775,16 +790,18 @@ export async function runRoundFinish(
       };
     }
 
-    if (Date.now() >= deadline) {
+    push = runPush(args.pr, args.task, args.snapshotRound, deadline);
+    // A push the call's own deadline killed is budget too: the fresh call
+    // adopts the commit through `sync` if the remote took it before the kill.
+    if (push.action === 'budget') {
       return {
         phase: 'budget',
         pushed: false,
         replied: false,
         sync,
-        reason: BUDGET_REASON,
+        reason: push.reason ?? BUDGET_REASON,
       };
     }
-    push = runPush(args.pr, args.task, args.snapshotRound, deadline);
     if (!push.pushed) {
       return {
         phase: 'push',
@@ -803,7 +820,9 @@ export async function runRoundFinish(
       push.pushes >= push.maxPushes;
   } else if (args.discard) {
     sync = runSync(args.pr, true, args.task, deadline);
-    if (!sync.synced) {
+    // A discard the deadline truncated falls through to the budget answer
+    // below rather than `stop`, which would end the watch.
+    if (!sync.synced && Date.now() < deadline) {
       return {
         phase: 'discard',
         pushed: false,

@@ -603,6 +603,246 @@ interface ParsedWatchState {
  * it (`packages/cli/src/commands/autofix-pr/state.ts`). */
 const WATCH_TASK_RE = /^[0-9a-f]{12}$/;
 
+const STATE_SHA_RE = /^[0-9a-f]{40,64}$/;
+/** `@qwen-code/serve/support/commands/review/lib/gh-hostname.js`. */
+const STATE_HOSTNAME_RE = /^[A-Za-z0-9][A-Za-z0-9.-]*(?::\d+)?$/;
+const STATE_OWNER_RE = /^(?!-)[A-Za-z0-9._-]+$/;
+const STATE_REPO_RE = /^[A-Za-z0-9._-]+$/;
+const STATE_SHELL_SPECIAL = /[;&|$`<>()'"{}!#]/;
+const STATE_WATCH_INTERVALS: readonly number[] = [1, 2, 5, 10, 15, 30, 60];
+const STATE_MAX_INSTRUCTIONS = 2000;
+
+const stateWord = (v: unknown): v is string =>
+  typeof v === 'string' && v !== '' && !v.startsWith('-');
+const stateObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+const stateSha = (v: unknown): boolean =>
+  typeof v === 'string' && STATE_SHA_RE.test(v);
+const stateStringList = (v: unknown): boolean =>
+  Array.isArray(v) && v.every((item) => typeof item === 'string');
+
+/** `isBranchName` in the CLI's state reader: `git check-ref-format --branch`
+ * without running git. */
+function stateBranchName(v: unknown): boolean {
+  if (typeof v !== 'string') return false;
+  return !(
+    v === '' ||
+    v === '@' ||
+    v.startsWith('-') ||
+    v.endsWith('/') ||
+    v.endsWith('.') ||
+    [...v].some((char) => char.charCodeAt(0) <= 0x20 || char === '\x7f') ||
+    /[~^:?*[\\]/.test(v) ||
+    v.includes('..') ||
+    v.includes('@{') ||
+    v.includes('//') ||
+    v.split('/').some((part) => part.startsWith('.') || part.endsWith('.lock'))
+  );
+}
+
+function stateWatchOptions(v: unknown, saved: boolean): boolean {
+  if (!stateObject(v)) return false;
+  const instructions = v['instructions'];
+  return (
+    STATE_WATCH_INTERVALS.includes(v['every'] as number) &&
+    typeof v['reply'] === 'boolean' &&
+    (v['resolve'] === undefined || typeof v['resolve'] === 'boolean') &&
+    typeof instructions === 'string' &&
+    instructions.length <= STATE_MAX_INSTRUCTIONS &&
+    !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(instructions) &&
+    // `test` coerces, as it does there: a 12-digit number passes the reader
+    // and is refused later by `assertWatching`, not by the state's shape.
+    (v['task'] === undefined || WATCH_TASK_RE.test(String(v['task']))) &&
+    (!saved || v['task'] === undefined)
+  );
+}
+
+/**
+ * Whether the CLI's own reader would refuse this state: the rules of
+ * `stateDefect` (`packages/cli/src/commands/autofix-pr/state.ts`), mirrored
+ * because core cannot import the CLI package. Both readers of a state file
+ * decide on it — the preflight picks a skip reason that has the round delete
+ * a task, and `inspectConfirmedWatch` lets helpers run without a prompt — so
+ * a state the CLI refuses must be refused here too, in every field, not only
+ * the ones these decisions read.
+ */
+function cliRefusesState(r: Record<string, unknown>): boolean {
+  const commandSafe = (v: unknown) =>
+    typeof v === 'string' && !STATE_SHELL_SPECIAL.test(v);
+  if (
+    !stateWord(r['remote']) ||
+    !stateBranchName(r['remote']) ||
+    !commandSafe(r['remote'])
+  ) {
+    return true;
+  }
+  if (!stateWord(r['pushTarget'])) return true;
+  if (!stateWord(r['headRefName']) || !stateBranchName(r['headRefName'])) {
+    return true;
+  }
+  if (
+    !stateWord(r['baseRefName']) ||
+    !stateBranchName(r['baseRefName']) ||
+    !commandSafe(r['baseRefName'])
+  ) {
+    return true;
+  }
+  const owner = r['owner'];
+  const repo = r['repo'];
+  if (
+    typeof owner !== 'string' ||
+    typeof repo !== 'string' ||
+    !STATE_OWNER_RE.test(owner) ||
+    !STATE_REPO_RE.test(repo) ||
+    owner === '.' ||
+    owner === '..' ||
+    repo === '.' ||
+    repo === '..'
+  ) {
+    return true;
+  }
+  if (
+    typeof r['host'] !== 'string' ||
+    !STATE_HOSTNAME_RE.test(r['host']) ||
+    !stateSha(r['lastKnownHeadSha']) ||
+    !Array.isArray(r['pushedShas']) ||
+    !r['pushedShas'].every(stateSha) ||
+    !stateStringList(r['handledCommentIds']) ||
+    !stateStringList(r['postedCommentIds'])
+  ) {
+    return true;
+  }
+  for (const key of ['handledChecks', 'rerunChecks', 'heldChecks']) {
+    if (r[key] !== undefined && !stateStringList(r[key])) return true;
+  }
+  if (
+    r['deferredRuns'] !== undefined &&
+    !(
+      Array.isArray(r['deferredRuns']) &&
+      r['deferredRuns'].every((n) => Number.isInteger(n))
+    )
+  ) {
+    return true;
+  }
+  if (r['pendingPosts'] !== undefined) {
+    const posts = r['pendingPosts'];
+    if (
+      !Array.isArray(posts) ||
+      !posts.every(
+        (post) =>
+          stateObject(post) &&
+          (post['where'] === 'summary' || Number.isInteger(post['where'])) &&
+          stateStringList(post['handled']) &&
+          typeof post['bodyHash'] === 'string' &&
+          typeof post['sha'] === 'string' &&
+          (post['needsHuman'] === undefined ||
+            stateStringList(post['needsHuman'])),
+      )
+    ) {
+      return true;
+    }
+  }
+  if (
+    r['pushCount'] !== undefined &&
+    !(Number.isInteger(r['pushCount']) && (r['pushCount'] as number) >= 0)
+  ) {
+    return true;
+  }
+  const lastPush = r['lastPush'];
+  if (
+    lastPush !== undefined &&
+    !(
+      stateObject(lastPush) &&
+      stateSha(lastPush['sha']) &&
+      typeof lastPush['snapshotRoundId'] === 'string' &&
+      lastPush['snapshotRoundId'].length > 0
+    )
+  ) {
+    return true;
+  }
+  if (r['watch'] !== undefined && !stateWatchOptions(r['watch'], false)) {
+    return true;
+  }
+  if (
+    r['lastWatch'] !== undefined &&
+    !stateWatchOptions(r['lastWatch'], true)
+  ) {
+    return true;
+  }
+  if (
+    r['needsHuman'] !== undefined &&
+    !(
+      Array.isArray(r['needsHuman']) &&
+      r['needsHuman'].every(
+        (item) =>
+          stateObject(item) &&
+          typeof item['sha'] === 'string' &&
+          typeof item['at'] === 'string' &&
+          typeof item['text'] === 'string',
+      )
+    )
+  ) {
+    return true;
+  }
+  const reported = r['reportedNeedsHuman'];
+  if (
+    reported !== undefined &&
+    !(
+      stateObject(reported) &&
+      stateSha(reported['sha']) &&
+      stateStringList(reported['texts'])
+    )
+  ) {
+    return true;
+  }
+  if (
+    r['failingChecks'] !== undefined &&
+    !(
+      Array.isArray(r['failingChecks']) &&
+      r['failingChecks'].every(
+        (check) =>
+          stateObject(check) &&
+          typeof check['identity'] === 'string' &&
+          typeof check['check'] === 'string' &&
+          stateSha(check['head']) &&
+          Number.isInteger(check['pushes']) &&
+          (check['pushes'] as number) >= 0 &&
+          (check['lastPush'] === undefined || stateSha(check['lastPush'])) &&
+          (check['unanswered'] === undefined ||
+            (Array.isArray(check['unanswered']) &&
+              check['unanswered'].every(
+                (entry) =>
+                  stateObject(entry) &&
+                  stateSha(entry['sha']) &&
+                  Number.isInteger(entry['pushes']) &&
+                  (entry['pushes'] as number) >= 0,
+              ))),
+      )
+    )
+  ) {
+    return true;
+  }
+  if (r['preparedAt'] !== undefined && typeof r['preparedAt'] !== 'string') {
+    return true;
+  }
+  const ended = r['ended'];
+  if (
+    ended !== undefined &&
+    !(
+      stateObject(ended) &&
+      typeof ended['at'] === 'string' &&
+      typeof ended['reason'] === 'string'
+    )
+  ) {
+    return true;
+  }
+  // `false` is a defect there, not a worktree watch: only `true` is written.
+  if (r['inPlace'] !== undefined && r['inPlace'] !== true) return true;
+  if (r['inPlaceWatch'] !== undefined && r['inPlaceWatch'] !== true)
+    return true;
+  return false;
+}
+
 function parseWatchState(raw: string): ParsedWatchState | null {
   let obj: unknown;
   try {
@@ -631,51 +871,13 @@ function parseWatchState(raw: string): ParsedWatchState | null {
   ) {
     return null;
   }
+  // The CLI's reader is the authority on the whole state, not only the fields
+  // these decisions read: a value it would refuse must not select a skip
+  // reason that has the round delete a live watch's task, nor be confirmed.
+  if (cliRefusesState(r)) return null;
   const preparedAt = r['preparedAt'];
-  if (
-    preparedAt !== undefined &&
-    preparedAt !== null &&
-    typeof preparedAt !== 'string'
-  ) {
-    return null;
-  }
-  // The same rule for every field this preflight decides on: the CLI's reader
-  // is the authority, and a value it would refuse must not select a skip
-  // reason that has the round delete a live watch's task.
-  const ended = r['ended'];
-  if (
-    ended !== undefined &&
-    ended !== null &&
-    (typeof ended !== 'object' ||
-      Array.isArray(ended) ||
-      typeof (ended as { at?: unknown }).at !== 'string' ||
-      typeof (ended as { reason?: unknown }).reason !== 'string')
-  ) {
-    return null;
-  }
-  if (r['inPlace'] !== undefined && typeof r['inPlace'] !== 'boolean') {
-    return null;
-  }
   const watchObj = r['watch'];
-  if (
-    watchObj !== undefined &&
-    (typeof watchObj !== 'object' ||
-      watchObj === null ||
-      Array.isArray(watchObj) ||
-      typeof (watchObj as { reply?: unknown }).reply !== 'boolean')
-  ) {
-    return null;
-  }
-  const rawTask =
-    watchObj !== null && typeof watchObj === 'object'
-      ? (watchObj as { task?: unknown }).task
-      : undefined;
-  // The CLI's reader is the authority on a task id: a string that is not one
-  // makes the whole state invalid there. Reading it as a task would answer
-  // `task_replaced` and have the round delete a live watch's task.
-  if (rawTask !== undefined && !WATCH_TASK_RE.test(String(rawTask))) {
-    return null;
-  }
+  const rawTask = stateObject(watchObj) ? watchObj['task'] : undefined;
   const watchTask = typeof rawTask === 'string' ? rawTask : null;
   return {
     version: 1,
