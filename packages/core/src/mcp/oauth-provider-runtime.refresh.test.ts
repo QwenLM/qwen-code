@@ -377,6 +377,132 @@ describe('MCPOAuthProvider refresh credential safety and lock degradation', () =
     ).toBe('rt-1');
   });
 
+  it('tells generations apart by access token when neither has an expiry', async () => {
+    const storage = new MCPOAuthTokenStorage();
+    let tokenUrl = '';
+    let answer: 'revoked' | 'refreshed' = 'revoked';
+
+    const tokenServer = await startHttpServer(async (req, res) => {
+      if (req.url === '/token' && req.method === 'POST') {
+        await readBody(req);
+        // A sibling writer outside our lock lands a new access token for the
+        // same non-rotating refresh token. Neither generation carries an expiry,
+        // so the access token is the only remaining discriminator.
+        await storage.saveToken(
+          'noexpiry-server',
+          {
+            accessToken: 'tok-fresh-from-peer',
+            refreshToken: 'rt-1',
+            tokenType: 'Bearer',
+          },
+          'ne-client',
+          tokenUrl,
+          'https://mcp.example/mcp',
+        );
+        if (answer === 'revoked') {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'invalid_grant' }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            access_token: 'tok-our-refresh',
+            token_type: 'Bearer',
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    cleanups.push(tokenServer.close);
+    tokenUrl = `${tokenServer.baseUrl}/token`;
+
+    const provider = new MCPOAuthProvider(storage);
+    const seed = () =>
+      storage.saveToken(
+        'noexpiry-server',
+        {
+          accessToken: 'tok-revoked',
+          refreshToken: 'rt-1',
+          tokenType: 'Bearer',
+        },
+        'ne-client',
+        tokenUrl,
+        'https://mcp.example/mcp',
+      );
+    const forceRuntimeRefresh = () =>
+      provider.getValidToken(
+        'noexpiry-server',
+        { clientId: 'ne-client' },
+        { forceRefreshIfTokenMatches: 'tok-revoked' },
+      );
+
+    // Compare-before-delete: a revocation must not delete the peer's generation.
+    await seed();
+    answer = 'revoked';
+    await expect(forceRuntimeRefresh()).resolves.toBe('tok-fresh-from-peer');
+    expect(
+      (await storage.getCredentials('noexpiry-server'))?.token.accessToken,
+    ).toBe('tok-fresh-from-peer');
+
+    // Compare-before-write: our own answer must not overwrite it either.
+    await seed();
+    answer = 'refreshed';
+    await expect(forceRuntimeRefresh()).resolves.toBe('tok-fresh-from-peer');
+    expect(
+      (await storage.getCredentials('noexpiry-server'))?.token.accessToken,
+    ).toBe('tok-fresh-from-peer');
+  });
+
+  it('frees the store-wide lock when the token endpoint blackholes the refresh', async () => {
+    const storage = new MCPOAuthTokenStorage();
+    // Never answers: the heartbeat keeps the lock fresh for as long as the
+    // fetch hangs, and that lock is the one every server's refresh needs.
+    const tokenServer = await startHttpServer(async (req) => {
+      await readBody(req);
+    });
+    cleanups.push(tokenServer.close);
+
+    await storage.saveToken(
+      'blackhole-server',
+      {
+        accessToken: 'tok-expired',
+        refreshToken: 'rt-1',
+        tokenType: 'Bearer',
+        expiresAt: Date.now() - 60_000,
+      },
+      'bh-client',
+      `${tokenServer.baseUrl}/token`,
+      'https://mcp.example/mcp',
+    );
+
+    const kinds: string[] = [];
+    const provider = new MCPOAuthProvider(storage);
+    const started = Date.now();
+    await expect(
+      provider.getValidToken(
+        'blackhole-server',
+        { clientId: 'bh-client' },
+        { onRefreshFailure: (kind) => kinds.push(kind) },
+      ),
+    ).resolves.toBeNull();
+    // Below the 15s a peer would otherwise wait before degrading to null.
+    expect(Date.now() - started).toBeLessThan(14_000);
+    // A deadline is an outage, not a revocation: the grant must survive.
+    expect(kinds).toEqual(['transient']);
+    expect(
+      (await storage.getCredentials('blackhole-server'))?.token.refreshToken,
+    ).toBe('rt-1');
+
+    const peer = await acquireMcpOAuthRefreshLock(
+      Storage.getMcpOAuthTokensPath(),
+      { waitMs: 500, staleMs: 60_000 },
+    );
+    await peer.release();
+  }, 20_000);
+
   it('reports transient (not revoked) when the lock infrastructure fails', async () => {
     const storage = new MCPOAuthTokenStorage();
     await storage.saveToken(

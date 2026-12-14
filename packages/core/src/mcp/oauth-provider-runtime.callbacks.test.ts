@@ -375,6 +375,106 @@ describe('MCPOAuthProvider callback binding and liveness', () => {
     });
   });
 
+  it('waits for an in-flight bind before rebinding the same port', async () => {
+    const tokenServer = await startHttpServer(async (req, res) => {
+      if (req.url === '/token') {
+        await readBody(req);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            access_token: 'successor-token',
+            token_type: 'Bearer',
+            expires_in: 3600,
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    cleanups.push(tokenServer.close);
+
+    const probe = await startHttpServer((_, res) => res.end());
+    const port = probe.port;
+    await probe.close();
+
+    const realListen = http.Server.prototype.listen;
+    let listenCalls = 0;
+    let heldListenCallback: (() => void) | undefined;
+    vi.spyOn(http.Server.prototype, 'listen').mockImplementation(function (
+      this: http.Server,
+      ...args: unknown[]
+    ) {
+      listenCalls += 1;
+      const callback = args.find((a) => typeof a === 'function') as
+        | (() => void)
+        | undefined;
+      if (listenCalls === 1 && callback) {
+        // The fd really binds, but the listen callback has not run yet: this is
+        // the window where a newer flow used to see no server to wait for.
+        heldListenCallback = callback;
+        return (realListen as (...a: unknown[]) => http.Server).apply(
+          this,
+          args.filter((a) => typeof a !== 'function'),
+        );
+      }
+      return (realListen as (...a: unknown[]) => http.Server).apply(this, args);
+    });
+
+    const baseConfig: MCPOAuthConfig = {
+      enabled: true,
+      clientId: 'owner-client',
+      authorizationUrl: `${tokenServer.baseUrl}/authorize`,
+      tokenUrl: `${tokenServer.baseUrl}/token`,
+      redirectUri: `http://localhost:${port}/oauth/callback`,
+    };
+    const provider = new MCPOAuthProvider(new MCPOAuthTokenStorage());
+
+    const first = provider.authenticate(
+      'inflight-a',
+      baseConfig,
+      undefined,
+      new EventEmitter(),
+    );
+    first.catch(() => {});
+    await vi.waitFor(() => expect(listenCalls).toBe(1));
+
+    let urlB: string | undefined;
+    const eventsB = new EventEmitter();
+    eventsB.on(OAUTH_AUTH_URL_EVENT, (url: string) => {
+      urlB = url;
+    });
+    const second = provider.authenticate(
+      'inflight-b',
+      baseConfig,
+      undefined,
+      eventsB,
+    );
+    let secondError: unknown;
+    second.catch((error: unknown) => {
+      secondError = error;
+    });
+
+    // The successor must park on the pending bind rather than race it into
+    // EADDRINUSE against its own superseded sibling.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(urlB).toBeUndefined();
+    expect(secondError).toBeUndefined();
+
+    heldListenCallback!();
+    await expect(first).rejects.toThrow(/superseded/i);
+    await vi.waitFor(() => expect(urlB).toBeDefined());
+
+    const stateB = new URL(urlB!).searchParams.get('state')!;
+    const callback = await fetch(
+      `http://127.0.0.1:${port}/oauth/callback?code=ok&state=${encodeURIComponent(stateB)}`,
+    );
+    expect(callback.status).toBe(200);
+    await expect(second).resolves.toMatchObject({
+      accessToken: 'successor-token',
+    });
+  });
+
   /** Drives the real request handler of a captured server. */
   function requestStatus(server: http.Server, url: string): number {
     let status = 0;

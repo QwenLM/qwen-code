@@ -50,6 +50,7 @@ let activeCallbackServer: http.Server | null = null;
 let activeCallbackTimeout: ReturnType<typeof setTimeout> | null = null;
 let activeCallbackReject: ((reason?: unknown) => void) | null = null;
 let pendingCallbackClose: Promise<void> | null = null;
+let activeBindSettled: Promise<void> | null = null;
 let activeCallbackGeneration = 0;
 
 // In-process single-flight deduplication keyed by token store path + serverName
@@ -128,6 +129,27 @@ export interface GetValidTokenOptions {
 }
 
 const OAUTH_REDIRECT_HOST = '127.0.0.1';
+
+/** Below DEFAULT_LOCK_WAIT_MS so a stalled endpoint frees the store-wide lock. */
+const REFRESH_FETCH_TIMEOUT_MS = 10_000;
+
+/**
+ * The single definition of "the store still holds the generation this attempt
+ * started from". Compare-before-write and compare-before-delete must agree, or
+ * adding a field to one copy silently reopens the lost-rotation race.
+ */
+function isSameGeneration(
+  candidate: OAuthToken | undefined,
+  startedFrom: OAuthToken,
+  attemptedRefreshToken: string,
+): boolean {
+  return (
+    candidate !== undefined &&
+    candidate.refreshToken === attemptedRefreshToken &&
+    candidate.accessToken === startedFrom.accessToken &&
+    (candidate.expiresAt ?? 0) === (startedFrom.expiresAt ?? 0)
+  );
+}
 
 interface CallbackBinding {
   port: number;
@@ -219,10 +241,17 @@ async function supersedeActiveCallbackServer(): Promise<void> {
   }
 
   const priorClose = pendingCallbackClose;
+  const priorBind = activeBindSettled;
+  activeBindSettled = null;
   if (previousServer) {
     const closePromise = (async () => {
       if (priorClose) {
         await priorClose;
+      }
+      // A bind still in flight has no listening fd yet; wait for it to settle
+      // so the close below observes the real socket.
+      if (priorBind) {
+        await priorBind;
       }
       await closeServerAndWait(previousServer);
     })();
@@ -682,9 +711,18 @@ export class MCPOAuthProvider {
           },
         );
 
+        // Published before listen so a flow that supersedes while this bind is
+        // still in flight can wait for the fd instead of racing it into
+        // EADDRINUSE against its own superseded sibling.
+        let settleBind!: () => void;
+        const bindSettled = new Promise<void>((resolve) => {
+          settleBind = resolve;
+        });
+
         server.on('error', (error: unknown) => {
           clearActiveCallback(server);
           closeServerQuietly(server);
+          settleBind();
           if (!bound) {
             rejectBind(error);
             return;
@@ -692,8 +730,12 @@ export class MCPOAuthProvider {
           settleReject(error);
         });
 
+        activeCallbackServer = server;
+        activeBindSettled = bindSettled;
+
         server.listen({ port: portToTry, host: binding.bindHost }, () => {
           bound = true;
+          settleBind();
           if (generation !== activeCallbackGeneration) {
             closeServerQuietly(server);
             rejectBind(
@@ -1036,6 +1078,10 @@ export class MCPOAuthProvider {
         Accept: 'application/json, application/x-www-form-urlencoded',
       },
       body: params.toString(),
+      // This runs under the store-wide refresh lock and the heartbeat keeps that
+      // lock fresh indefinitely, so a blackholed endpoint would starve every
+      // server's refresh in every process. Bound it below the lock wait budget.
+      signal: AbortSignal.timeout(REFRESH_FETCH_TIMEOUT_MS),
     });
 
     const responseText = await response.text();
@@ -1491,13 +1537,13 @@ export class MCPOAuthProvider {
             // consume a refresh token the re-auth already invalidated.
             const beforeWrite =
               await this.tokenStorage.getCredentials(serverName);
-            const stillOurGeneration =
-              beforeWrite !== null &&
-              beforeWrite.token.refreshToken === attemptedRefreshToken &&
-              beforeWrite.token.accessToken === latestToken.accessToken &&
-              (beforeWrite.token.expiresAt ?? 0) ===
-                (latestToken.expiresAt ?? 0);
-            if (!stillOurGeneration) {
+            if (
+              !isSameGeneration(
+                beforeWrite?.token,
+                latestToken,
+                attemptedRefreshToken,
+              )
+            ) {
               if (beforeWrite && !needsRefresh(beforeWrite.token)) {
                 debugLogger.info(
                   `Keeping credentials written during refresh for MCP server: ${serverName}`,
@@ -1528,12 +1574,13 @@ export class MCPOAuthProvider {
               const currentCredentials =
                 await this.tokenStorage.getCredentials(serverName);
               const currentToken = currentCredentials?.token;
-              const untouched =
-                currentToken !== undefined &&
-                currentToken.refreshToken === attemptedRefreshToken &&
-                currentToken.accessToken === latestToken.accessToken &&
-                (currentToken.expiresAt ?? 0) === (latestToken.expiresAt ?? 0);
-              if (untouched) {
+              if (
+                isSameGeneration(
+                  currentToken,
+                  latestToken,
+                  attemptedRefreshToken,
+                )
+              ) {
                 await this.tokenStorage.deleteCredentials(serverName);
               } else if (currentToken && !needsRefresh(currentToken)) {
                 debugLogger.info(

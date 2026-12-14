@@ -40,7 +40,12 @@ interface LockMetadata {
  * It must never be treated as a lost lock, or a single filesystem hiccup would
  * stop the holder's liveness refresh and let a contender reclaim a live lock.
  */
-type OwnershipState = 'owned' | 'missing' | 'changed' | 'unknown';
+type OwnershipState =
+  | 'owned'
+  | 'owned-inode-only'
+  | 'missing'
+  | 'changed'
+  | 'unknown';
 
 export class McpOAuthLockTimeoutError extends Error {
   readonly code = 'ELOCKED' as const;
@@ -205,10 +210,12 @@ async function checkOwnership(
   try {
     metadata = await readLockMetadata(lockPath);
   } catch {
-    return 'unknown';
+    // lstat already proved the inode is ours, so a sustained metadata read
+    // failure must not age out a live holder.
+    return 'owned-inode-only';
   }
   if (metadata === null) {
-    return 'unknown';
+    return 'owned-inode-only';
   }
   return metadata.ownerId === ownerId ? 'owned' : 'changed';
 }
@@ -250,6 +257,33 @@ async function abandonLock(
   await fs.utimes(lockPath, aged, aged).catch(() => {});
 }
 
+/**
+ * Unlinks only the lock we created. Cleanup runs after the heartbeat stops (or
+ * before it starts), so a stall past staleMs lets a peer reclaim and re-create
+ * the path; a name-only unlink would then delete the peer's fresh lock. The
+ * inode alone is not an identity — filesystems reuse it immediately after a
+ * delete — so the recorded owner must still match too. mtime cannot be part of
+ * this identity because our own heartbeat keeps advancing it.
+ * Errno semantics are preserved for callers that retry on them.
+ */
+async function unlinkIfStillOwned(
+  lockPath: string,
+  ownerId: string,
+  ownIno: number,
+): Promise<void> {
+  if (ownIno !== 0) {
+    const stat = await fs.lstat(lockPath);
+    if (stat.ino !== 0 && stat.ino !== ownIno) {
+      return;
+    }
+  }
+  const metadata = await tryReadLockMetadata(lockPath);
+  if (metadata !== null && metadata.ownerId !== ownerId) {
+    return;
+  }
+  await fs.unlink(lockPath);
+}
+
 async function createOwnedLock(
   lockPath: string,
   ownerId: string,
@@ -269,7 +303,7 @@ async function createOwnedLock(
     ownIno = stat.ino;
   } catch (writeError) {
     await handle.close().catch(() => {});
-    await fs.unlink(lockPath).catch(() => {});
+    await unlinkIfStillOwned(lockPath, ownerId, ownIno).catch(() => {});
     throw writeError;
   }
   try {
@@ -278,7 +312,7 @@ async function createOwnedLock(
     // A delayed write error (NFS EIO/ENOSPC) surfaces here, after the metadata
     // landed. Without cleanup the file keeps a live pid and a fresh createdAt
     // with no heartbeat, so no contender can reclaim it for a full staleMs.
-    await fs.unlink(lockPath).catch(() => {});
+    await unlinkIfStillOwned(lockPath, ownerId, ownIno).catch(() => {});
     throw closeError;
   }
 
@@ -299,7 +333,7 @@ async function createOwnedLock(
         clearInterval(heartbeat);
         return;
       }
-      if (ownership !== 'owned') {
+      if (ownership !== 'owned' && ownership !== 'owned-inode-only') {
         return;
       }
       const now = new Date();
@@ -323,7 +357,7 @@ async function createOwnedLock(
       );
       // An unreadable lock may still be ours. The critical section is over, so
       // age it out rather than leaving contenders to wait out the full TTL.
-      if (ownership === 'unknown') {
+      if (ownership === 'unknown' || ownership === 'owned-inode-only') {
         await abandonLock(lockPath, staleMs, ownerId);
       }
       return;
@@ -332,7 +366,7 @@ async function createOwnedLock(
     let lastError: unknown;
     for (let attempt = 0; attempt < RELEASE_UNLINK_ATTEMPTS; attempt++) {
       try {
-        await fs.unlink(lockPath);
+        await unlinkIfStillOwned(lockPath, ownerId, ownIno);
         released = true;
         return;
       } catch (error) {
@@ -364,9 +398,9 @@ async function createOwnedLock(
 }
 
 /**
- * Drops a reclaim gate whose owner is definitely dead on this host, or that has
- * outlived a short gate TTL. The gate has no heartbeat, so it must not inherit
- * the lock's much longer stale TTL.
+ * Drops a reclaim gate whose owner is definitely dead, or that has outlived its
+ * TTL. The gate has no heartbeat, so an owner whose liveness cannot be probed
+ * gets a short TTL rather than the lock's much longer one.
  */
 async function dropAbandonedReclaimGate(
   reclaimPath: string,
@@ -380,10 +414,18 @@ async function dropAbandonedReclaimGate(
   }
 
   const metadata = await tryReadLockMetadata(reclaimPath);
+  // A gate whose owner is provably alive on this host gets the lock's own
+  // liveness budget, not the short gate TTL: dropping it after 1s would let a
+  // second contender reclaim while the first is still mid-reclaim. It is still
+  // bounded, so a wedged holder cannot block recovery forever. An owner we
+  // cannot probe (another host on a shared lock directory, or a writer that died
+  // before recording one) keeps the short TTL.
   const gateTtlMs = Math.min(staleMs, MAX_RECLAIM_GATE_MS);
   const abandoned =
-    (metadata !== null && isOwnerDefinitelyDead(metadata, Date.now())) ||
-    Date.now() - stat.mtimeMs >= gateTtlMs;
+    metadata !== null && metadata.hostname === os.hostname()
+      ? isOwnerDefinitelyDead(metadata, Date.now()) ||
+        Date.now() - stat.mtimeMs >= staleMs
+      : Date.now() - stat.mtimeMs >= gateTtlMs;
   if (!abandoned) {
     return;
   }
@@ -460,6 +502,22 @@ async function tryReclaimStaleLock(
       return false;
     }
 
+    // Instance-conditional delete: re-read immediately before unlinking so a
+    // contender that was stalled between the comparison and here cannot remove
+    // a lock another process acquired in the meantime.
+    let finalStat: Awaited<ReturnType<typeof fs.stat>>;
+    try {
+      finalStat = await fs.stat(lockPath);
+    } catch (error) {
+      return getErrnoCode(error) === 'ENOENT';
+    }
+    if (
+      finalStat.ino !== currentStat.ino ||
+      finalStat.mtimeMs !== currentStat.mtimeMs
+    ) {
+      return false;
+    }
+
     await fs.unlink(lockPath);
     debugLogger.debug(`Reclaimed stale MCP OAuth lock: ${lockPath}`);
     return true;
@@ -505,9 +563,19 @@ export async function acquireMcpOAuthRefreshLock(
       const code = getErrnoCode(error);
       if (code === 'ENOENT') {
         await fs.mkdir(lockDir, { recursive: true, mode: 0o700 });
-        if (Date.now() >= deadline) {
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) {
           throw new McpOAuthLockTimeoutError(lockKey, waitMs);
         }
+        // Same cadence as every other contention path: a directory that keeps
+        // disappearing must not turn this into a busy-loop for the whole budget.
+        await sleep(
+          Math.min(remainingMs, retryDelayMs + Math.floor(Math.random() * 15)),
+        );
+        retryDelayMs = Math.min(
+          MAX_RETRY_DELAY_MS,
+          Math.round(retryDelayMs * 1.5),
+        );
         continue;
       }
 
