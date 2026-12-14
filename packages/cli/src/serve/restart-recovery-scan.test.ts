@@ -329,66 +329,6 @@ describe('readRestartRecoveryState', () => {
       readRestartRecoveryState(ledgerPath, controller.signal),
     ).rejects.toBe(reason);
   });
-});
-
-describe('hasIntactRecoverySourceTail', () => {
-  it('accepts intact transcripts, rejects torn tails, and refuses symlinks/FIFOs without blocking', async () => {
-    const root = makeScanRoot();
-    const intactPath = path.join(root.root, 'intact.jsonl');
-    writeFileSync(
-      intactPath,
-      `${JSON.stringify({ uuid: 'u1', type: 'user' })}\n`,
-      'utf8',
-    );
-    const tornPath = path.join(root.root, 'torn.jsonl');
-    writeFileSync(tornPath, '{"uuid":"u1","type":', 'utf8');
-
-    expect(await hasIntactRecoverySourceTail(intactPath)).toBe(true);
-    expect(await hasIntactRecoverySourceTail(tornPath)).toBe(false);
-
-    // Bounded 2 x 64 KiB boundary probe: an intact >64 KiB record whose start
-    // falls inside the single prefix window is accepted, while a torn one or a
-    // >128 KiB record starting beyond the bounded probe fails closed.
-    const smallPrefix = `${JSON.stringify({ uuid: 'u0', type: 'system' })}\n`;
-    const large70Path = path.join(root.root, 'intact-70k.jsonl');
-    const large70Record = JSON.stringify({
-      uuid: 'u1',
-      type: 'user',
-      payload: 'x'.repeat(70 * 1024),
-    });
-    writeFileSync(large70Path, `${smallPrefix}${large70Record}\n`, 'utf8');
-    expect(await hasIntactRecoverySourceTail(large70Path)).toBe(true);
-
-    const torn70Path = path.join(root.root, 'torn-70k.jsonl');
-    writeFileSync(
-      torn70Path,
-      `${smallPrefix}${large70Record.slice(0, -16)}`,
-      'utf8',
-    );
-    expect(await hasIntactRecoverySourceTail(torn70Path)).toBe(false);
-
-    const beyondBoundPath = path.join(root.root, 'beyond-128k.jsonl');
-    const beyondBoundRecord = JSON.stringify({
-      uuid: 'u2',
-      type: 'user',
-      payload: 'y'.repeat(130 * 1024),
-    });
-    writeFileSync(
-      beyondBoundPath,
-      `${smallPrefix}${beyondBoundRecord}\n`,
-      'utf8',
-    );
-    expect(await hasIntactRecoverySourceTail(beyondBoundPath)).toBe(false);
-
-    if (process.platform !== 'win32') {
-      const linkPath = path.join(root.root, 'link.jsonl');
-      symlinkSync(intactPath, linkPath);
-      const fifoPath = path.join(root.root, 'pipe.jsonl');
-      execFileSync('mkfifo', [fifoPath]);
-      expect(await hasIntactRecoverySourceTail(linkPath)).toBe(false);
-      expect(await hasIntactRecoverySourceTail(fifoPath)).toBe(false);
-    }
-  });
 
   it('ignores a historical orphan in_flight once a later prompt completes', async () => {
     const root = makeScanRoot();
@@ -503,5 +443,104 @@ describe('hasIntactRecoverySourceTail', () => {
     expect(await readRestartRecoveryState(ledgerPath)).toEqual(
       interrupted(NOW - 1000, 'in_flight'),
     );
+  });
+
+  it('pins the documented bound: a dismissal stops suppressing once its watermark leaves the tail', async () => {
+    const root = makeScanRoot();
+    const ledgerPath = writeLedger(root, 'dismissal-tail-bound', [
+      inFlight('p1', NOW - 5000),
+    ]);
+    await appendPromptLedgerRecoveryDismissedAsync(ledgerPath, NOW - 4000);
+
+    // While the watermark is inside the window a late reconciled terminal for
+    // the dismissed prompt id stays suppressed.
+    appendPromptLedgerRecord(
+      ledgerPath,
+      terminal('p1', NOW - 3500, 'interrupted', 'daemon_lost'),
+    );
+    expect(await readRestartRecoveryState(ledgerPath)).toEqual({
+      kind: 'settled',
+    });
+
+    // Push the watermark out of the 64 KiB classification window with settled
+    // traffic. The scan is deliberately single-read and bounded, so suppression
+    // ends here; a later reconciled terminal for that same id re-surfaces the
+    // row. Both design docs and the protocol reference state this bound.
+    for (let i = 0; i < 600; i += 1) {
+      const id = `filler-${i}`;
+      appendPromptLedgerRecord(ledgerPath, inFlight(id, NOW - 3000 + i));
+      appendPromptLedgerRecord(
+        ledgerPath,
+        terminal(id, NOW - 3000 + i, 'completed'),
+      );
+    }
+    appendPromptLedgerRecord(
+      ledgerPath,
+      terminal('p1', NOW - 1000, 'interrupted', 'daemon_lost'),
+    );
+
+    expect(await readRestartRecoveryState(ledgerPath)).toEqual(
+      interrupted(NOW - 1000, 'daemon_lost'),
+    );
+  });
+});
+
+describe('hasIntactRecoverySourceTail', () => {
+  it('accepts intact transcripts, rejects torn tails, and refuses symlinks/FIFOs without blocking', async () => {
+    const root = makeScanRoot();
+    const intactPath = path.join(root.root, 'intact.jsonl');
+    writeFileSync(
+      intactPath,
+      `${JSON.stringify({ uuid: 'u1', type: 'user' })}\n`,
+      'utf8',
+    );
+    const tornPath = path.join(root.root, 'torn.jsonl');
+    writeFileSync(tornPath, '{"uuid":"u1","type":', 'utf8');
+
+    expect(await hasIntactRecoverySourceTail(intactPath)).toBe(true);
+    expect(await hasIntactRecoverySourceTail(tornPath)).toBe(false);
+
+    // Bounded 2 x 64 KiB boundary probe: an intact >64 KiB record whose start
+    // falls inside the single prefix window is accepted, while a torn one or a
+    // >128 KiB record starting beyond the bounded probe fails closed.
+    const smallPrefix = `${JSON.stringify({ uuid: 'u0', type: 'system' })}\n`;
+    const large70Path = path.join(root.root, 'intact-70k.jsonl');
+    const large70Record = JSON.stringify({
+      uuid: 'u1',
+      type: 'user',
+      payload: 'x'.repeat(70 * 1024),
+    });
+    writeFileSync(large70Path, `${smallPrefix}${large70Record}\n`, 'utf8');
+    expect(await hasIntactRecoverySourceTail(large70Path)).toBe(true);
+
+    const torn70Path = path.join(root.root, 'torn-70k.jsonl');
+    writeFileSync(
+      torn70Path,
+      `${smallPrefix}${large70Record.slice(0, -16)}`,
+      'utf8',
+    );
+    expect(await hasIntactRecoverySourceTail(torn70Path)).toBe(false);
+
+    const beyondBoundPath = path.join(root.root, 'beyond-128k.jsonl');
+    const beyondBoundRecord = JSON.stringify({
+      uuid: 'u2',
+      type: 'user',
+      payload: 'y'.repeat(130 * 1024),
+    });
+    writeFileSync(
+      beyondBoundPath,
+      `${smallPrefix}${beyondBoundRecord}\n`,
+      'utf8',
+    );
+    expect(await hasIntactRecoverySourceTail(beyondBoundPath)).toBe(false);
+
+    if (process.platform !== 'win32') {
+      const linkPath = path.join(root.root, 'link.jsonl');
+      symlinkSync(intactPath, linkPath);
+      const fifoPath = path.join(root.root, 'pipe.jsonl');
+      execFileSync('mkfifo', [fifoPath]);
+      expect(await hasIntactRecoverySourceTail(linkPath)).toBe(false);
+      expect(await hasIntactRecoverySourceTail(fifoPath)).toBe(false);
+    }
   });
 });

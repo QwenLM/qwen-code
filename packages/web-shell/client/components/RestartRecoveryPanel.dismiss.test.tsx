@@ -7,56 +7,27 @@
 
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type {
-  DaemonClient,
-  DaemonRestartRecoveryBatchResult,
-} from '@qwen-code/sdk/daemon';
-import { I18nProvider } from '../i18n';
-import { RestartRecoveryPanel } from './RestartRecoveryPanel';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  RECOVERY_SESSION_A as SESSION_A,
+  RECOVERY_SESSION_B as SESSION_B,
+  createRecoveryClient,
+  recoveryButtonByText,
+  recoveryResult,
+  renderRecoveryPanel,
+  resetRecoveryClient,
+  waitForRecovery,
+  type RecoveryPanelClient,
+} from '../test/restartRecoveryHarness';
 
-const SESSION_A = '11111111-1111-4111-8111-111111111111';
-const SESSION_B = '22222222-2222-4222-8222-222222222222';
-
-const client = {
-  getRestartRecoveries: vi.fn(),
-  continueRestartRecoveries: vi.fn(),
-  dismissRestartRecoveries: vi.fn(),
-};
-
-function recoveryResult(
-  items: Array<{
-    sessionId: string;
-    interruption: string;
-    lastActivityAt?: string;
-  }>,
-): DaemonRestartRecoveryBatchResult {
-  return {
-    workspaces: [
-      {
-        workspace: '/ws',
-        workspaceId: 'workspace-1',
-        cwd: '/ws',
-        v: 1,
-        items: items.map((item) => ({
-          sessionId: item.sessionId,
-          lastActivityAt: item.lastActivityAt ?? '2026-11-17T09:12:31.000Z',
-          interruption: item.interruption,
-        })),
-        truncated: false,
-      },
-    ],
-  };
-}
+const client = createRecoveryClient();
 
 describe('RestartRecoveryPanel dismiss actions', () => {
   let container: HTMLDivElement;
   let root: Root;
 
   beforeEach(() => {
-    client.getRestartRecoveries.mockReset();
-    client.continueRestartRecoveries.mockReset();
-    client.dismissRestartRecoveries.mockReset();
+    resetRecoveryClient(client);
     container = document.createElement('div');
     document.body.append(container);
     root = createRoot(container);
@@ -69,58 +40,30 @@ describe('RestartRecoveryPanel dismiss actions', () => {
 
   function render(
     options: {
-      client?: Pick<
-        DaemonClient,
-        'getRestartRecoveries' | 'continueRestartRecoveries'
-      > &
-        Partial<Pick<DaemonClient, 'dismissRestartRecoveries'>>;
+      client?: RecoveryPanelClient;
+      available?: boolean;
       dismissSupported?: boolean;
       language?: 'en' | 'zh-CN';
     } = {},
   ) {
     const {
       client: panelClient = client,
+      available = true,
       dismissSupported = true,
       language = 'en',
     } = options;
-    act(() => {
-      root.render(
-        <I18nProvider language={language}>
-          <RestartRecoveryPanel
-            client={panelClient}
-            available={true}
-            supported={true}
-            dismissSupported={dismissSupported}
-            workspaceCwds={['/ws']}
-            workspaceLabels={new Map([['/ws', 'workspace-one']])}
-          />
-        </I18nProvider>,
-      );
+    renderRecoveryPanel(root, {
+      client: panelClient,
+      available,
+      dismissSupported,
+      language,
     });
   }
 
-  async function waitFor(check: () => void) {
-    let lastError: unknown;
-    for (let attempt = 0; attempt < 20; attempt += 1) {
-      await act(async () => {
-        await Promise.resolve();
-      });
-      try {
-        check();
-        return;
-      } catch (error) {
-        lastError = error;
-      }
-    }
-    throw lastError;
-  }
+  const waitFor = waitForRecovery;
 
   function buttonByText(text: string): HTMLButtonElement {
-    const button = [...container.querySelectorAll('button')].find(
-      (candidate) => candidate.textContent === text,
-    );
-    expect(button, `button "${text}"`).toBeTruthy();
-    return button as HTMLButtonElement;
+    return recoveryButtonByText(container, text);
   }
 
   it('dismisses a row that failed to continue and clears the panel', async () => {
@@ -394,5 +337,133 @@ describe('RestartRecoveryPanel dismiss actions', () => {
     );
     expect(container.textContent).not.toContain(SESSION_A.slice(0, 8));
     expect(container.textContent).toContain(SESSION_B.slice(0, 8));
+  });
+
+  it('stops Dismiss all after a failed batch instead of sending the next one', async () => {
+    const ids = Array.from(
+      { length: 12 },
+      (_, idx) =>
+        `00000000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`,
+    );
+    client.getRestartRecoveries.mockResolvedValue(
+      recoveryResult(
+        ids.map((sessionId) => ({ sessionId, interruption: 'in_flight' })),
+      ),
+    );
+    client.dismissRestartRecoveries.mockRejectedValueOnce(
+      new Error('network down'),
+    );
+
+    render();
+    await waitFor(() => expect(container.textContent).toContain('Review'));
+    act(() => buttonByText('Review').click());
+    act(() => buttonByText('Dismiss all').click());
+
+    await waitFor(() =>
+      expect(container.textContent).toContain(
+        'No reply from the daemon. Earlier dismissals may already have been saved; refresh before retrying.',
+      ),
+    );
+    // `break` (not `continue`) must keep the second batch unsent.
+    expect(client.dismissRestartRecoveries).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain(ids[11].slice(0, 8));
+  });
+
+  it('drops a dismiss response that lands after the daemon became unavailable', async () => {
+    client.getRestartRecoveries.mockResolvedValue(
+      recoveryResult([{ sessionId: SESSION_A, interruption: 'in_flight' }]),
+    );
+    let resolveDismiss!: (value: {
+      results: Array<{
+        workspace: string;
+        sessionId: string;
+        status: 'dismissed';
+      }>;
+    }) => void;
+    client.dismissRestartRecoveries.mockReturnValue(
+      new Promise((resolve) => {
+        resolveDismiss = resolve;
+      }),
+    );
+
+    render();
+    await waitFor(() => expect(container.textContent).toContain('Review'));
+    act(() => buttonByText('Review').click());
+    act(() => buttonByText('Dismiss').click());
+    await waitFor(() =>
+      expect(client.dismissRestartRecoveries).toHaveBeenCalledTimes(1),
+    );
+
+    // `available` IS an epoch dependency. Bounce it so the epoch advances and
+    // the panel repopulates from a fresh scan, and only THEN let the stale
+    // response land: without `if (!isCurrent()) return false;` it would delete
+    // the freshly listed row.
+    render({ available: false });
+    render({ available: true });
+    await waitFor(() => expect(container.textContent).toContain('Review'));
+    act(() => buttonByText('Review').click());
+    await waitFor(() =>
+      expect(container.textContent).toContain(SESSION_A.slice(0, 8)),
+    );
+
+    await act(async () => {
+      resolveDismiss({
+        results: [
+          { workspace: '/ws', sessionId: SESSION_A, status: 'dismissed' },
+        ],
+      });
+      await Promise.resolve();
+    });
+
+    expect(container.textContent).toContain(SESSION_A.slice(0, 8));
+  });
+
+  it('renders the local Hide fallback (not persistent Dismiss) for cancellation rows on older daemons', async () => {
+    client.getRestartRecoveries.mockResolvedValue(
+      recoveryResult([{ sessionId: SESSION_A, interruption: 'in_flight' }]),
+    );
+    client.continueRestartRecoveries.mockResolvedValue({
+      results: [
+        {
+          workspace: '/ws',
+          sessionId: SESSION_A,
+          status: 'confirmation_required',
+          code: 'cancellation_confirmation',
+        },
+      ],
+    });
+
+    render({ dismissSupported: false });
+    await waitFor(() => expect(container.textContent).toContain('Review'));
+    act(() => buttonByText('Review').click());
+    act(() => buttonByText('Continue').click());
+    await waitFor(() =>
+      expect(container.textContent).toContain(
+        'Open the conversation to confirm this cancellation.',
+      ),
+    );
+
+    expect(
+      container.querySelector('[data-testid="restart-recovery-row-hide"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="restart-recovery-row-dismiss"]'),
+    ).toBeNull();
+
+    // The header also renders a "Hide" collapse button, so target the row's
+    // own testid rather than the first button with that label.
+    act(() =>
+      (
+        container.querySelector(
+          '[data-testid="restart-recovery-row-hide"]',
+        ) as HTMLButtonElement
+      ).click(),
+    );
+    await waitFor(() =>
+      expect(
+        container.querySelector('[data-testid="restart-recovery-panel"]'),
+      ).toBeNull(),
+    );
+    expect(client.dismissRestartRecoveries).not.toHaveBeenCalled();
   });
 });

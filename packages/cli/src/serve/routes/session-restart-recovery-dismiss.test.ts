@@ -13,6 +13,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -22,6 +23,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SessionService, type ChatRecord } from '@qwen-code/qwen-code-core';
 import {
   appendPromptLedgerRecord,
+  isPromptLedgerRecoveryDismissedRecord,
   readPromptLedgerEntriesAsync,
   readPromptLedgerRecordsAsync,
   type PromptLedgerRecord,
@@ -466,8 +468,6 @@ describe('POST /sessions/recovery/dismiss', () => {
         },
       ],
     });
-    expect(untrusted.primaryBridge?.getSessionSummary).not.toHaveBeenCalled();
-
     const draining = makeFixture();
     draining.seed(sessionId, [inFlight('p1', Date.now() - 1000)]);
     draining.archiveRunShared
@@ -507,8 +507,15 @@ describe('POST /sessions/recovery/dismiss', () => {
     const sessionId = randomUUID();
     fixture.seed(sessionId, [inFlight('p1', Date.now() - 1000)]);
     const ledgerPath = fixture.sessionService.getPromptLedgerPath(sessionId);
-    const outsideTarget = path.join(path.dirname(ledgerPath), 'outside.txt');
-    writeFileSync(outsideTarget, 'keep-untouched\n', 'utf8');
+    // The link must hide a *valid interrupted ledger*: with a non-ledger
+    // payload, following the link and refusing it both yield `missing`, so the
+    // refusal would be unwitnessed.
+    const outsideTarget = path.join(
+      path.dirname(ledgerPath),
+      'outside-ledger.jsonl',
+    );
+    appendPromptLedgerRecord(outsideTarget, inFlight('p1', Date.now() - 1000));
+    const beforeTarget = readFileSync(outsideTarget, 'utf8');
     rmSync(ledgerPath);
     symlinkSync(outsideTarget, ledgerPath);
 
@@ -526,7 +533,7 @@ describe('POST /sessions/recovery/dismiss', () => {
       status: 'already_settled',
       code: 'no_evidence',
     });
-    expect(readFileSync(outsideTarget, 'utf8')).toBe('keep-untouched\n');
+    expect(readFileSync(outsideTarget, 'utf8')).toBe(beforeTarget);
   });
 
   it('returns dismiss_failed and logs when a ledger is swapped to a symlink after pre-read, and no_evidence when unlinked after pre-read', async () => {
@@ -715,6 +722,151 @@ describe('POST /sessions/recovery/dismiss', () => {
         .send(payload);
       expect(res.status).toBe(400);
       expect(res.body.code).toBe('invalid_restart_recovery_dismiss_request');
+    }
+  });
+
+  it('resolves a trusted non-primary workspace without ever consulting the primary bridge', async () => {
+    // The untrusted fixture short-circuits before any bridge call, so it cannot
+    // witness the no-primary-fallback rule. A trusted *secondary* runtime can.
+    const fixture = makeFixture({ trusted: true, primary: false });
+    const sessionId = randomUUID();
+    fixture.seed(sessionId, [inFlight('p1', Date.now() - 1000)]);
+
+    const res = await request(fixture.app)
+      .post('/sessions/recovery/dismiss')
+      .send({
+        sessions: [{ workspace: fixture.runtime.workspaceCwd, sessionId }],
+      });
+    expect(res.status).toBe(200);
+    expect(res.body.results[0]).toEqual({
+      workspace: fixture.runtime.workspaceCwd,
+      sessionId,
+      status: 'dismissed',
+    });
+    expect(fixture.runtime.bridge.getSessionSummary).toHaveBeenCalled();
+    expect(fixture.primaryBridge?.getSessionSummary).not.toHaveBeenCalled();
+  });
+
+  it('refuses on the pre-inspection live-active guard alone', async () => {
+    const fixture = makeFixture();
+    const sessionId = randomUUID();
+    fixture.seed(sessionId, [inFlight('p1', Date.now() - 1000)]);
+    // Active on the FIRST summary call only: deleting the guard that runs
+    // before readRestartRecoveryState must turn this red on its own.
+    let calls = 0;
+    vi.mocked(fixture.runtime.bridge.getSessionSummary).mockImplementation(
+      () => {
+        calls += 1;
+        if (calls === 1) {
+          return {
+            hasActivePrompt: true,
+            pendingPromptCount: 1,
+          } as ReturnType<AcpSessionBridge['getSessionSummary']>;
+        }
+        throw new SessionNotFoundError('cold');
+      },
+    );
+
+    const res = await request(fixture.app)
+      .post('/sessions/recovery/dismiss')
+      .send({
+        sessions: [{ workspace: fixture.runtime.workspaceCwd, sessionId }],
+      });
+    expect(res.body.results[0]).toEqual({
+      workspace: fixture.runtime.workspaceCwd,
+      sessionId,
+      status: 'rejected',
+      code: 'session_active',
+    });
+    expect(
+      await readPromptLedgerEntriesAsync(
+        fixture.sessionService.getPromptLedgerPath(sessionId),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('refuses on the post-inspection live-active guard alone', async () => {
+    const fixture = makeFixture();
+    const sessionId = randomUUID();
+    fixture.seed(sessionId, [inFlight('p1', Date.now() - 1000)]);
+    // Call order is guard #1, the source inspection's own summary read (#2),
+    // then the post-inspection re-check (#3). Active only on #3, so deleting
+    // that re-check alone must turn this red.
+    let calls = 0;
+    vi.mocked(fixture.runtime.bridge.getSessionSummary).mockImplementation(
+      () => {
+        calls += 1;
+        if (calls === 3) {
+          return {
+            hasActivePrompt: true,
+            pendingPromptCount: 1,
+          } as ReturnType<AcpSessionBridge['getSessionSummary']>;
+        }
+        throw new SessionNotFoundError('cold');
+      },
+    );
+
+    const res = await request(fixture.app)
+      .post('/sessions/recovery/dismiss')
+      .send({
+        sessions: [{ workspace: fixture.runtime.workspaceCwd, sessionId }],
+      });
+    expect(res.body.results[0]).toEqual({
+      workspace: fixture.runtime.workspaceCwd,
+      sessionId,
+      status: 'rejected',
+      code: 'session_active',
+    });
+    expect(
+      await readPromptLedgerEntriesAsync(
+        fixture.sessionService.getPromptLedgerPath(sessionId),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('does not append a watermark after the client disconnects mid-request', async () => {
+    const fixture = makeFixture();
+    const sessionId = randomUUID();
+    fixture.seed(sessionId, [inFlight('p1', Date.now() - 1000)]);
+    const ledgerPath = fixture.sessionService.getPromptLedgerPath(sessionId);
+
+    const server = fixture.app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) =>
+      server.once('listening', () => resolve()),
+    );
+    try {
+      const address = server.address() as { port: number };
+      // Park inside the archive lock, drop the client socket, and let the
+      // route's abort wiring fire before the locked section proceeds.
+      fixture.archiveRunShared.mockImplementationOnce(
+        async (_ids: readonly string[], fn: () => Promise<unknown>) => {
+          clientRequest.destroy();
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          return await fn();
+        },
+      );
+      const clientRequest = httpRequest({
+        host: '127.0.0.1',
+        port: address.port,
+        method: 'POST',
+        path: '/sessions/recovery/dismiss',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      clientRequest.on('error', () => {
+        // The socket is destroyed on purpose.
+      });
+      clientRequest.end(
+        JSON.stringify({
+          sessions: [{ workspace: fixture.runtime.workspaceCwd, sessionId }],
+        }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 300));
+
+      const entries = await readPromptLedgerEntriesAsync(ledgerPath);
+      expect(entries).toHaveLength(1);
+      expect(entries.some(isPromptLedgerRecoveryDismissedRecord)).toBe(false);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 });

@@ -4,7 +4,7 @@
 
 状态：已实现并合入
 [`b22dccd36d`](https://github.com/QwenLM/qwen-code/commit/b22dccd36d523b8699f4418ddda0208bbcf1b900)。
-包含只读扫描、两个恢复路由、daemon SDK 客户端方法、Web Shell 面板以及 REST
+包含只读扫描、三个恢复路由、daemon SDK 客户端方法、Web Shell 面板以及 REST
 参考/协议条目。下文代码引用使用符号名，不使用行号。
 
 ## 合入与验证记录
@@ -60,10 +60,12 @@ daemon 重启后，正在运行的会话会留下被中断的最后一轮。Web 
   `packages/core/src/core/session-recovery.ts`。
 - prompt 终端 ledger 已经持久化了查找中断会话所需的证据。每个会话在 transcript
   旁边有一个只追加的 `<sessionId>.ledger.jsonl`，见
-  `packages/core/src/services/sessionService.ts` 的 `getPromptLedgerPath`。记录有两种
-  形状：进行中（`{ v, promptId, state: 'in_flight', at, tailUuid? }`）或终态
+  `packages/core/src/services/sessionService.ts` 的 `getPromptLedgerPath`。prompt 记录有
+  两种形状：进行中（`{ v, promptId, state: 'in_flight', at, tailUuid? }`）或终态
   （`{ v, promptId, terminal: 'completed' | 'cancelled' | 'error' | 'interrupted',
-code?, stopReason?, at }`）。两种形状都不包含 prompt 内容，见
+code?, stopReason?, at }`）。另有第三种非 prompt 条目
+  （`{ v, kind: 'recovery_dismissed', at }`）记录收件箱忽略；它不含 `promptId`、
+  不含 `terminal`，因此 prompt 记录读取方会将其过滤掉。所有形状都不包含 prompt 内容，见
   `packages/acp-bridge/src/prompt-ledger.ts`。
 - daemon 正常停机时会为待处理的 prompt 写入 `code: 'daemon_shutdown'` 的终态记录，
   见 `packages/acp-bridge/src/bridge-prompt-ledger.test.ts`。崩溃会留下没有终态的
@@ -117,12 +119,16 @@ JSONL 物理行都由规范读取器使用的 `parseLineTolerantWithIntegrity` �
 会话。该检查不加载会话；这样 Web Shell 在回合运行中打开时，不会把活动回合误标为
 重启中断。
 
-把每个 ledger 按 `promptId` 归约到该 prompt 在尾部内最新的记录。只要尾部内任一
-prompt 仍为 `in_flight`，会话就算中断，即使另一个 prompt 的终态在文件里更晚追加。
-否则由尾部内最新的终态决定：
+把每个 ledger 按 `promptId` 归约到该 prompt 在尾部内最新的记录。当尾部内某个 prompt
+仍为 `in_flight`、且既未被覆盖也未被忽略时，会话才算中断。在单会话 FIFO 执行下，后一个
+prompt 不可能在前一个仍未结算时完成，因此入队早于后续 prompt `completed` 终态的
+`in_flight` 属于历史孤儿，不再让会话保持中断；前序完成时仍在排队的后继、排队中被取消的
+后继，以及入队记录落在尾窗之外的完成态，判定均与原先一致。`recovery_dismissed` 水位线
+会抑制其之前入队的所有 `promptId`，包括冷加载对账后来为同一批 id 补写的终态；该抑制以水位线
+本身仍在该尾窗内为限。否则由尾部内最新的未被忽略终态决定：
 
 - `in_flight`：`interruption: 'in_flight'`。这覆盖崩溃，也覆盖前一个 prompt 已结算、
-  后一个 prompt 仍在排队的会话。
+  后一个 prompt 仍在排队的会话；但不包括被后续已完成 prompt 覆盖的历史孤儿。
 - 终态为 `interrupted`：`interruption` 取记录的 `code`（如 `daemon_shutdown`、
   `daemon_lost`、`channel_closed`），`code` 不存在或不是不超过 64 个字符的小写标识符时
   取 `interrupted`。
@@ -196,11 +202,12 @@ chats 目录且不设文件数上限，因此 `truncated` 仅反映 200 条可�
 
 服务端串行处理列表，每次请求最多 10 个会话。对每个条目：
 
-1. 重新读取该会话的 ledger。如果没有 prompt 仍为 `in_flight`，且最新终态为
-   `completed`、`cancelled` 或无关的 `error`，返回 `not_continuable` 和
-   `code: 'already_moved'`。这覆盖扫描后被其他客户端继续到已结算轮次的会话。新的
-   `in_flight` 记录表示轮次正在执行；第 5 步的 `canContinue` 检查会拒绝它。
-   `daemon_shutdown`、`daemon_lost`、`channel_closed` 终态仍可恢复。
+1. 重新读取该会话的 ledger。若分类器判定为 `settled`，返回 `not_continuable` 和
+   `code: 'already_moved'`。这覆盖扫描后被其他客户端继续到已结算轮次的会话、被后续已完成
+   prompt 覆盖的历史孤儿（其 `in_flight` 记录仍在盘上），以及经忽略路由忽略的会话
+   （其生命周期终态仍在盘上）。新的未被忽略 `in_flight` 记录表示轮次正在执行；第 5 步的
+   `canContinue` 检查会拒绝它。未被忽略的 `daemon_shutdown`、`daemon_lost`、
+   `channel_closed` 终态仍可恢复。
 2. 只从请求指定的 workspace 选择器解析 runtime，应用 workspace 信任、runtime generation
    与 archive 协调守卫；不从会话 id 解析归属，也不回退到主运行环境。与
    `POST /session/:id/continue` 不同，本批量路由不把 standalone 会话转交
@@ -358,7 +365,13 @@ inFlight(p2), terminal(p2, cancelled)]`），以及尾部截断看不到入队�
    终态，避免阅读会话时重新复活），同时不伪造 prompt 终态、不影响
    `readPromptLedgerRecordsAsync` 消费方、不新增 sidecar 文件、也不冷加载
    transcript（因此超过 1 GiB 索引上限的会话也能直接忽略）。只有水位线之后新入队
-   的 `promptId` 再次中断时，该会话才会重新出现在收件箱中。Web Shell 按
+   的 `promptId` 再次中断时，该会话才会重新出现在收件箱中。**该抑制与扫描其余部分一样，
+   以同一个 64 KiB 分类尾窗为界**，并非绝对：扫描刻意保持单次读取，因此当继续使用该会话把
+   水位线挤出该窗口后（按典型记录大小约再产生 470 个已结算 prompt），后续冷加载对账若为已忽略
+   的 `promptId` 补写生命周期终态，该会话可能被重新列出。扩大查找范围要么会给每次中断态扫描
+   增加第二次账本 open（打破缓存已钉住的单次 open 预算），要么要求终态必须可见其入队记录
+   （打破「最新终态决定」这一已钉契约，使 in-flight 记录已滚出窗口的会话判定改变）。因此这里
+   选择把边界写清楚而非取消它，并由扫描器用例钉住。Web Shell 按
    `restart_recovery_dismiss` 能力门控行级“忽略”与顶部“全部忽略”，保持对旧版
    daemon 的兼容。
 
@@ -394,8 +407,8 @@ inFlight(p2), terminal(p2, cancelled)]`），以及尾部截断看不到入队�
 
 ## 文件与边界
 
-- `packages/cli/src/serve`：本次实现 ledger 扫描器和两个恢复路由。聚焦测试覆盖
-  扫描、查询与续接路由。
+- `packages/cli/src/serve`：本次实现 ledger 扫描器和三个恢复路由。聚焦测试覆盖
+  扫描、查询、续接路由与忽略路由。
 - `packages/acp-bridge`：在续接准入时复核调用方已授权的中断类型与 generation，并传递
   已有的派发 fence。未提供这些续接上下文字段的已有调用行为保持不变；真实 bridge 测试覆盖
   延迟分类和排队派发边界。

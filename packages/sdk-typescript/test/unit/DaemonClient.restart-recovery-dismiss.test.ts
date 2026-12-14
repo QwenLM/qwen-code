@@ -89,27 +89,73 @@ describe('DaemonClient.dismissRestartRecoveries', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
-  it('forwards caller abort signals and honors per-call timeout overrides', async () => {
+  it('forwards caller abort signals', async () => {
+    const controller = new AbortController();
+    const fetch = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(
+            init.signal?.reason ?? new DOMException('Aborted', 'AbortError'),
+          );
+        });
+      });
+    }) as unknown as typeof globalThis.fetch;
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+
+    const pending = client.dismissRestartRecoveries(
+      { sessions: [{ workspace: 'workspace-a', sessionId: 'session-1' }] },
+      { signal: controller.signal },
+    );
+    controller.abort(new Error('caller cancelled'));
+    await expect(pending).rejects.toThrow('caller cancelled');
+  });
+
+  it('applies the per-call timeout override rather than the derived batch deadline', async () => {
     vi.useFakeTimers();
     try {
-      const controller = new AbortController();
-      const fetch = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
-        return new Promise<Response>((_resolve, reject) => {
-          init?.signal?.addEventListener('abort', () => {
-            reject(
-              init.signal?.reason ?? new DOMException('Aborted', 'AbortError'),
-            );
-          });
-        });
-      }) as unknown as typeof globalThis.fetch;
-      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      const hangingFetch = vi.fn(
+        (_input: RequestInfo | URL, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              reject(
+                init.signal?.reason ??
+                  new DOMException('Aborted', 'AbortError'),
+              );
+            });
+          }),
+      ) as unknown as typeof globalThis.fetch;
+      const client = new DaemonClient({
+        baseUrl: 'http://daemon',
+        fetch: hangingFetch,
+      });
+      const request = {
+        sessions: [{ workspace: 'workspace-a', sessionId: 'session-1' }],
+      };
 
-      const pending = client.dismissRestartRecoveries(
-        { sessions: [{ workspace: 'workspace-a', sessionId: 'session-1' }] },
-        { signal: controller.signal, timeoutMs: 5_000 },
+      const settled = (p: Promise<unknown>) => {
+        const state = { done: false };
+        p.then(
+          () => {
+            state.done = true;
+          },
+          () => {
+            state.done = true;
+          },
+        );
+        return state;
+      };
+
+      // Short override must fire well before the derived batch deadline.
+      const short = settled(
+        client.dismissRestartRecoveries(request, { timeoutMs: 1_000 }),
       );
-      controller.abort(new Error('caller cancelled'));
-      await expect(pending).rejects.toThrow('caller cancelled');
+      // Control: without the override the derived deadline is far larger, so
+      // the same elapsed time must leave the call pending.
+      const derived = settled(client.dismissRestartRecoveries(request));
+
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(short.done).toBe(true);
+      expect(derived.done).toBe(false);
     } finally {
       vi.useRealTimers();
     }

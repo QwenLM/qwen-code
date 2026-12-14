@@ -524,7 +524,7 @@ export function RestartRecoveryPanel({
                       type="button"
                       size="sm"
                       variant="ghost"
-                      data-testid="restart-recovery-row-dismiss"
+                      data-testid="restart-recovery-row-hide"
                       onClick={() =>
                         setRows((current) =>
                           current.filter(

@@ -4,7 +4,7 @@
 
 Status: implemented and merged in
 [`b22dccd36d`](https://github.com/QwenLM/qwen-code/commit/b22dccd36d523b8699f4418ddda0208bbcf1b900).
-The read-only scan, both recovery routes, the daemon SDK client methods, the
+The read-only scan, all three recovery routes, the daemon SDK client methods, the
 Web Shell panel, and the REST reference/protocol entries are included here.
 Code references below use symbol names rather than line numbers.
 
@@ -79,11 +79,14 @@ this slice and are tracked in Open questions.
   interrupted sessions. Each session has an append-only
   `<sessionId>.ledger.jsonl` next to its transcript
   (`packages/core/src/services/sessionService.ts`, `getPromptLedgerPath`).
-  A record has one of two shapes: in-flight
+  A prompt record has one of two shapes: in-flight
   (`{ v, promptId, state: 'in_flight', at, tailUuid? }`) or terminal
   (`{ v, promptId, terminal: 'completed' | 'cancelled' | 'error' |
-'interrupted', code?, stopReason?, at }`). Neither shape carries prompt
-  content (`packages/acp-bridge/src/prompt-ledger.ts`).
+'interrupted', code?, stopReason?, at }`). A third, non-prompt entry
+  (`{ v, kind: 'recovery_dismissed', at }`) records an inbox dismissal; it
+  carries no `promptId` and no `terminal`, so prompt-record readers filter it
+  out. No shape carries prompt content
+  (`packages/acp-bridge/src/prompt-ledger.ts`).
 - A normal daemon shutdown flushes a terminal record with
   `code: 'daemon_shutdown'` for a pending prompt
   (`packages/acp-bridge/src/bridge-prompt-ledger.test.ts`). A crash leaves the
@@ -156,12 +159,21 @@ not load the session; it keeps a live turn from being mislabeled as a restart
 interruption when Web Shell scans while work is running.
 
 Reduce each ledger by `promptId` to that prompt's latest record in the bounded
-tail. A session is interrupted when any prompt in the tail is still `in_flight`,
-even if a different prompt's terminal was appended later. Otherwise the newest
+tail. A session is interrupted when a prompt in the tail is still `in_flight`
+and is neither superseded nor dismissed. Under single-session FIFO execution a
+later prompt cannot complete while an earlier one is pending, so an `in_flight`
+whose admission precedes a later prompt's `completed` terminal is a historical
+orphan and no longer holds the session interrupted; a queued prompt behind a
+completing predecessor, a queued cancellation, and a completion whose admission
+fell outside the tail all keep their previous answer. A `recovery_dismissed`
+watermark suppresses every `promptId` admitted before it, including terminals
+appended later for those same ids by cold-load reconciliation, for as long as
+the watermark itself remains inside that tail. Otherwise the newest undismissed
 terminal in the tail decides:
 
 - `in_flight`: `interruption: 'in_flight'`. This covers a crash and a queued
-  prompt whose predecessor has already settled.
+  prompt whose predecessor has already settled, but not a historical orphan
+  superseded by a later completed prompt.
 - Terminal `interrupted`: `interruption` is the record's `code` when present
   and shaped as a lowercase identifier of at most 64 characters
   (`daemon_shutdown`, `daemon_lost`, `channel_closed`, ...), otherwise
@@ -247,13 +259,15 @@ from it; this panel identifies a row by its workspace and shortened session id.
 The server processes the list serially, at most 10 sessions per request. For
 each entry:
 
-1. Re-read that session's ledger. If no prompt remains `in_flight` and the
-   newest terminal is `completed`, `cancelled`, or an unrelated `error`,
-   return `not_continuable` with the `already_moved` code. This covers a
-   session that another client continued to a settled turn after the scan. A
-   new `in_flight` record means a turn is active; the `canContinue` check in
-   step 5 rejects it. `daemon_shutdown`, `daemon_lost`, and `channel_closed`
-   terminals remain recoverable.
+1. Re-read that session's ledger. If the classifier answers `settled`, return
+   `not_continuable` with the `already_moved` code. That covers a session
+   another client continued to a settled turn after the scan, a historical
+   orphan superseded by a later completed prompt (which still has an
+   `in_flight` record on disk), and a session dismissed through the dismiss
+   route (which keeps its lifecycle terminal on disk). A new undismissed
+   `in_flight` record means a turn is active; the `canContinue` check in
+   step 5 rejects it. Undismissed `daemon_shutdown`, `daemon_lost`, and
+   `channel_closed` terminals remain recoverable.
 2. Resolve the runtime only from the requested workspace selector, applying
    workspace trust, runtime-generation, and archive-coordination guards; never
    resolve ownership from the session id or fall back to the primary runtime.
@@ -459,7 +473,18 @@ inFlight(p2), terminal(p2, cancelled)]`), and tail-truncated completions
    outcome, breaking `readPromptLedgerRecordsAsync`, creating a new sidecar
    file, or loading oversized transcripts (including transcripts above the 1 GiB
    index limit). Only brand-new prompt ids admitted after the watermark can
-   re-surface the session in the inbox. Web Shell gates per-row `Dismiss` and
+   re-surface the session in the inbox. **Suppression is bounded by the same
+   64 KiB classification tail as the rest of the scan**, not absolute: the scan
+   is deliberately single-read, so once continued use of the session pushes the
+   watermark out of that window (roughly 470 further settled prompts at typical
+   record sizes), a later cold-load reconciliation that appends a lifecycle
+   terminal for an already-dismissed prompt id can list the session again.
+   Widening the lookup would either add a second ledger open per interrupted
+   scan — breaking the cache's pinned single-open budget — or require a terminal
+   whose admission is visible, which breaks the pinned "newest terminal decides"
+   contract for sessions whose in-flight record aged out. The bound is therefore
+   specified rather than removed, and pinned by a scanner test.
+   Web Shell gates per-row `Dismiss` and
    header `Dismiss all` on `restart_recovery_dismiss` so older daemons remain
    unchanged.
 
@@ -507,8 +532,9 @@ inFlight(p2), terminal(p2, cancelled)]`), and tail-truncated completions
 
 ## Files and boundaries
 
-- `packages/cli/src/serve`: the ledger scanner and both recovery routes in this
-  change. Focused tests cover the scan, the query, and the continuation route.
+- `packages/cli/src/serve`: the ledger scanner and all three recovery routes in
+  this change. Focused tests cover the scan, the query, the continuation route,
+  and the dismissal route.
 - `packages/acp-bridge`: internal continuation admission checks for the
   caller-authorized interruption classification and generation, plus forwarding
   of the existing dispatch fence. Existing callers that provide neither
