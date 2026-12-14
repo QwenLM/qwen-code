@@ -129,6 +129,7 @@ export function useActivityCatalog({
     [initialQueries.length],
   );
   const queriesActive = enabled && open;
+  const wasActive = useRef(false);
   const snapshots = useSessionCatalogQueries(
     client,
     queriesActive ? queries : EMPTY_QUERIES,
@@ -140,6 +141,27 @@ export function useActivityCatalog({
         : {}),
     },
   );
+  // Opening Activity must reconcile its roots now. While closed the
+  // subscriptions are released and the store evicts the entries, so a workspace
+  // whose catalog failed loses its error snapshot; re-subscribing only asks the
+  // live-state loop to stage a page this caller has never read, which can leave
+  // the panel on "Checking conversations…" with no failure notice and no Retry.
+  // Reuse the loop's own stage/commit pair so rows land through the identical
+  // merge path, and declare this after the subscription hook so the roots are
+  // already subscribed when the stage runs.
+  useEffect(() => {
+    if (queriesActive && !wasActive.current) {
+      for (const cwd of new Set(
+        initialQueries.map((query) => query.workspaceCwd),
+      )) {
+        void store
+          .stageWorkspaceRefresh(cwd)
+          .then((staged) => store.commitWorkspaceRefresh(staged))
+          .catch(() => undefined);
+      }
+    }
+    wasActive.current = queriesActive;
+  }, [initialQueries, queriesActive, store]);
   useEffect(() => {
     const reachable: SessionCatalogQuery[] = [];
     if (queriesActive) {

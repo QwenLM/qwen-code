@@ -33,6 +33,8 @@ const fixtures = vi.hoisted(() => ({
   patch: vi.fn(),
   invalidate: vi.fn(),
   reload: vi.fn().mockResolvedValue(undefined),
+  stage: vi.fn().mockResolvedValue({ workspaceCwd: '/work', pages: [] }),
+  commit: vi.fn(() => true),
 }));
 vi.mock('./use-closed-activity-attention', () => ({
   useClosedActivityAttention: vi.fn(() => []),
@@ -68,6 +70,8 @@ vi.mock('../../session-catalog/session-catalog-store', () => ({
     invalidateWorkspace: fixtures.invalidate,
     loadOnce: fixtures.reload,
     refresh: fixtures.reload,
+    stageWorkspaceRefresh: fixtures.stage,
+    commitWorkspaceRefresh: fixtures.commit,
   }),
 }));
 
@@ -160,6 +164,8 @@ describe('activity controller', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     fixtures.reload.mockResolvedValue(undefined);
+    fixtures.stage.mockResolvedValue({ workspaceCwd: '/work', pages: [] });
+    fixtures.commit.mockReturnValue(true);
     vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     fixtures.snapshots = [
       {
@@ -356,6 +362,20 @@ describe('activity controller', () => {
     ]);
     await render();
     expect(fixtures.pollIntervals).toEqual([30_000, undefined]);
+  });
+
+  it('REG-1: opening Activity reconciles its roots immediately instead of only arming a refresh request', async () => {
+    open = false;
+    await render();
+    expect(fixtures.stage).not.toHaveBeenCalled();
+
+    open = true;
+    await render();
+    // Arming a live-state refresh is not enough: the entry was evicted while
+    // closed, so a workspace whose catalog fails would never be read and the
+    // panel would sit on "Checking conversations…" with no failure notice.
+    expect(fixtures.stage).toHaveBeenCalledWith('/work');
+    expect(fixtures.commit).toHaveBeenCalled();
   });
 
   it.each(['error', 'truncated', 'liveMergeFailed'] as const)(
