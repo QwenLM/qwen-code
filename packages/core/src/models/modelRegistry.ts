@@ -398,6 +398,7 @@ export class ModelRegistry {
         imageOnly: model.imageOnly,
         subscriptionScenes: model.subscriptionScenes,
         thinkingStrength: model.thinkingStrength,
+        consumeRate: model.consumeRate,
         subscriptionChatModel: model.subscriptionChatModel,
       }));
   }
@@ -591,6 +592,7 @@ export class ModelRegistry {
         name: metadata?.name,
         description: metadata?.description,
         thinkingStrength: metadata?.thinkingStrength,
+        consumeRate: metadata?.consumeRate,
         baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
         subscriptionChatModel: true,
         subscriptionScenes:

@@ -19081,6 +19081,9 @@ class QwenAgent implements Agent {
       description: model.description ?? null,
       _meta: {
         contextLimit: model.contextWindowSize ?? tokenLimit(model.id),
+        ...(model.consumeRate !== undefined
+          ? { 'qwenCode/consumeRate': model.consumeRate }
+          : {}),
         authType: model.authType,
         baseModelId: model.id,
         ...(model.modalities !== undefined
@@ -19163,6 +19166,9 @@ class QwenAgent implements Agent {
         value: modelId,
         name: model.label,
         description: model.description ?? '',
+        ...(model.consumeRate !== undefined
+          ? { _meta: { 'qwenCode/consumeRate': model.consumeRate } }
+          : {}),
       }),
     );
 
