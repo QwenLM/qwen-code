@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import express, { type Response } from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SessionService } from '@qwen-code/qwen-code-core';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { SESSION_TRANSCRIPT_DEFAULT_LIMIT } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import { parseLineTolerantWithIntegrity } from '@qwen-code/qwen-code-core/utils/jsonl-utils.js';
 import {

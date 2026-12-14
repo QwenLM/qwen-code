@@ -5,11 +5,9 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import {
-  AuthType,
-  ModelsConfig,
-  type ProviderModelConfig,
-} from '@qwen-code/qwen-code-core';
+import type { ProviderModelConfig } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
+import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import { resolveModelConfig } from '@qwen-code/qwen-code-core/models/modelConfigResolver.js';
 import {
   collectProviderModelsForProtocol,

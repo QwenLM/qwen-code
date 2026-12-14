@@ -12,7 +12,7 @@ const listLiveSessions = vi.fn();
 const listAgentViewSessionStates = vi.fn();
 const ignoreBrokenPipe = vi.fn();
 
-vi.mock('@qwen-code/qwen-code-core', () => ({
+vi.mock('@qwen-code/qwen-code-core/services/session-registry.js', () => ({
   listLiveSessions: (...args: unknown[]) => listLiveSessions(...args),
   // Stated rather than imported: this suite mocks the whole package to
   // stay a fast command test, and pulling the real barrel in for one pure
