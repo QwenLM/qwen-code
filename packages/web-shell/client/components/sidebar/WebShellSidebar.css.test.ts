@@ -737,16 +737,24 @@ describe('detailed row branch badge truncation', () => {
     expect(badge.get('max-width')).toBe('none');
   });
 
-  it('centers the touch status slot on the raised title and restores PR hover tint', () => {
+  it('centers the touch status slot on the raised title and guards PR hover tint', () => {
     expect(
       declsOf(
         '.sidebar[data-action-sheet] .detailedRow .sessionStatusSlot',
       ).get('top'),
     ).toBe('12px');
-    const prHover = declsOf(
-      '.detailedRow .sessionSecondaryMeta [data-web-shell-pr-badge]:hover',
-    );
+    const prHoverSelector =
+      '.detailedRow .sessionSecondaryMeta [data-web-shell-pr-badge]:hover';
+    const prHover = declsOf(prHoverSelector);
     expect(prHover.get('padding-inline')).toBe('2px');
-    expect(prHover.get('background')).toContain('color-mix');
+    expect(prHover.get('background')!.replace(/\s+/g, ' ')).toContain(
+      'var(--muted-foreground, #6b7280) 16%',
+    );
+    expect(
+      withoutMedia(/\(hover:\s*hover\)\s+and\s+\(pointer:\s*fine\)/).replace(
+        /\s+/g,
+        ' ',
+      ),
+    ).not.toContain(prHoverSelector);
   });
 });

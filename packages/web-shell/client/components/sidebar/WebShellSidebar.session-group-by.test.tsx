@@ -397,10 +397,15 @@ describe('WebShellSidebar session grouping', () => {
     expect(localStorage.getItem(key)).toBe('compact');
   });
 
-  it('abbreviates time beside any secondary metadata and stops reserving PR action width in detailed mode', async () => {
+  it('keeps first-line action width reserved only for parent tree rows in detailed mode', async () => {
     const key = 'web-shell:session-layout';
     const updatedAt = new Date(Date.now() - 180_000).toISOString();
     active.sessions = [
+      activityEntry('parent-row', '/tmp/project', { updatedAt }).session,
+      activityEntry('child-row', '/tmp/project', {
+        updatedAt,
+        parentSessionId: 'parent-row',
+      }).session,
       activityEntry('pr-row', '/tmp/project', {
         updatedAt,
         prs: [
@@ -411,20 +416,30 @@ describe('WebShellSidebar session grouping', () => {
           },
         ],
       }).session,
-      activityEntry('continue-only', '/tmp/project', {
+      activityEntry('goal-row', '/tmp/project', {
         updatedAt,
-        needsContinuation: true,
+        goal: { status: 'active', objective: 'ship', updatedAt },
       }).session,
     ];
     active.data = active.sessions;
     localStorage.setItem(key, 'compact');
     renderSidebar();
     await flushSidebar();
-    const reserved = () =>
-      container.querySelectorAll(
-        '[data-sidebar-workspace] [class*="sessionMetaSlotReserved"]',
-      ).length;
-    expect(reserved()).toBe(1);
+    const workspaceRow = (name: string) =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>(
+          '[data-sidebar-workspace] [data-web-shell-session-title]',
+        ),
+      )
+        .find((el) => el.textContent === name)
+        ?.closest<HTMLElement>('[role="button"]');
+    const isReserved = (name: string) =>
+      Boolean(
+        workspaceRow(name)?.querySelector('[class*="sessionMetaSlotReserved"]'),
+      );
+    expect(isReserved('parent-row')).toBe(true);
+    expect(isReserved('pr-row')).toBe(true);
+    expect(isReserved('goal-row')).toBe(true);
 
     await openDisplayMenu();
     const layout = Array.from(
@@ -442,14 +457,70 @@ describe('WebShellSidebar session grouping', () => {
     await act(async () => clickSidebarElement(detailed, true));
     await flushSidebar();
 
-    expect(reserved()).toBe(0);
-    const continueRow = container
-      .querySelector('[data-web-shell-session-continuation]')
-      ?.closest('[data-web-shell-session-secondary-meta]');
-    const time = continueRow?.querySelector('time');
-    expect(time?.textContent).toBe('3m');
-    expect(time?.title).toBe('3 min ago');
-    expect(time?.getAttribute('aria-label')).toBe('3 min ago');
+    expect(isReserved('parent-row')).toBe(true);
+    expect(isReserved('pr-row')).toBe(false);
+    expect(isReserved('goal-row')).toBe(false);
+  });
+
+  it('abbreviates time beside any secondary metadata in detailed mode and leaves standalone time unchanged', async () => {
+    const updatedAt = new Date(Date.now() - 180_000).toISOString();
+    localStorage.setItem('web-shell:session-layout', 'detailed');
+    active.sessions = [
+      activityEntry('continue-only', '/tmp/project', {
+        updatedAt,
+        needsContinuation: true,
+      }).session,
+      activityEntry('goal-only', '/tmp/project', {
+        updatedAt,
+        goal: { status: 'active', objective: 'ship', updatedAt },
+      }).session,
+      activityEntry('scheduled-only', '/tmp/project', {
+        updatedAt,
+        sourceType: 'scheduled_task',
+      }).session,
+      activityEntry('approval-only', '/tmp/project', {
+        updatedAt,
+        isWaitingForPermission: true,
+      }).session,
+      activityEntry('time-only', '/tmp/project', { updatedAt }).session,
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+
+    const rowTime = (name: string) => {
+      const row = Array.from(
+        container.querySelectorAll<HTMLElement>(
+          '[data-sidebar-workspace] [data-web-shell-session-title]',
+        ),
+      )
+        .find((el) => el.textContent === name)
+        ?.closest<HTMLElement>('[role="button"]');
+      return row?.querySelector('time');
+    };
+    for (const name of [
+      'continue-only',
+      'goal-only',
+      'scheduled-only',
+      'approval-only',
+    ]) {
+      const time = rowTime(name);
+      expect({
+        name,
+        text: time?.textContent,
+        title: time?.title,
+        ariaLabel: time?.getAttribute('aria-label'),
+      }).toEqual({
+        name,
+        text: '3m',
+        title: '3 min ago',
+        ariaLabel: '3 min ago',
+      });
+    }
+    const standalone = rowTime('time-only');
+    expect(standalone?.textContent).toBe('3 min ago');
+    expect(standalone?.title).toBe('');
+    expect(standalone?.getAttribute('aria-label')).toBeNull();
   });
 
   it('displays the active sort timestamp in detailed rows instead of hardcoding updatedAt', async () => {

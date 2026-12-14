@@ -2332,13 +2332,15 @@ button.livePendingSession:hover {
   color: var(--session-detail-foreground, var(--muted-foreground));
 }
 
-.detailedRow .sessionSecondaryMeta [data-web-shell-pr-badge]:hover {
-  padding-inline: 2px;
-  background: color-mix(
-    in srgb,
-    var(--muted-foreground, #6b7280) 16%,
-    transparent
-  );
+@media (hover: hover) and (pointer: fine) {
+  .detailedRow .sessionSecondaryMeta [data-web-shell-pr-badge]:hover {
+    padding-inline: 2px;
+    background: color-mix(
+      in srgb,
+      var(--muted-foreground, #6b7280) 16%,
+      transparent
+    );
+  }
 }
 
 .sidebar[data-action-sheet] .detailedRow:not(.currentSession)::before {
