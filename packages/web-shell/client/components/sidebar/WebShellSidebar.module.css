@@ -2329,7 +2329,7 @@ button.livePendingSession:hover {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
 }
 
 .detailedRow time:not(:only-child) {

@@ -88,6 +88,17 @@ async function readTypography(page: Page) {
     const portal = document.querySelector('[data-web-shell-portal-root]');
     const title = document.querySelector('[data-web-shell-session-title]');
     const composer = document.querySelector('[data-composer] .cm-content');
+    const userRow = document.querySelector('[data-web-shell-user-row]');
+    const bubble = userRow
+      ? Array.from(userRow.querySelectorAll<HTMLElement>('div'))
+          .filter((el) =>
+            el.textContent?.includes('Make the conversation easier to read.'),
+          )
+          .pop()
+      : null;
+    const newTask = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((b) => /^New (chat|session)$/.test(b.textContent?.trim() ?? ''));
     const clipped = Array.from(
       document.querySelectorAll('[data-web-shell-session-title]'),
     ).filter((el) => el.scrollHeight - el.clientHeight > 1).length;
@@ -111,6 +122,9 @@ async function readTypography(page: Page) {
       inlineCode: px(body?.querySelector('code') ?? null),
       composer: px(composer),
       sessionTitle: px(title),
+      userBubble: px(bubble ?? null),
+      userBubbleLeading: lh(bubble ?? null),
+      newTaskButton: px(newTask ?? null),
       clippedTitles: clipped,
     };
   });
@@ -128,6 +142,12 @@ test('standard preset keeps the reading baseline and restores heading hierarchy'
   expect(m.portalAttr).toBe('standard');
   expect(m.body).toBeCloseTo(14, 1);
   expect(m.composer).toBeCloseTo(14, 1);
+  // Surfaces that used to inherit keep inheriting: pinning them smaller would
+  // silently shrink the shell at the default preset.
+  expect(m.newTaskButton).toBeCloseTo(14, 1);
+  // The user bubble keeps its own 1.5 baseline leading (14 * 1.5 = 21px).
+  expect(m.userBubble).toBeCloseTo(14, 1);
+  expect(m.userBubbleLeading).toBeCloseTo(21, 1);
   // The hierarchy is the point of the slice: h1 > h2 > h3 > body.
   expect(m.h1!).toBeGreaterThan(m.h2!);
   expect(m.h2!).toBeGreaterThan(m.h3!);
@@ -167,6 +187,9 @@ test('quick switcher scales every core surface without touching the host root', 
   expect(largest.body).toBeCloseTo(21, 1);
   expect(largest.h1!).toBeGreaterThan(largest.body!);
   expect(largest.clippedTitles).toBe(0);
+  // The bubble's own 1.5 leading relaxes by the shared multiplier instead of
+  // being retuned: 21 * 1.5 * (1.78 / 1.6) = 35.04px.
+  expect(largest.userBubbleLeading).toBeCloseTo(35.04, 0);
   // Hard constraints: the host document is never resized and zoom is never used.
   expect(largest.htmlFontSize).toBe(16);
   expect(largest.rootZoom).toBe('1');
@@ -198,6 +221,70 @@ test('system preset follows a live browser root font-size change', async ({
     document.documentElement.style.fontSize = '40px';
   });
   await expect(page.locator(VALUE).first()).toHaveText('160%');
+  expect(errors).toEqual([]);
+});
+
+test('system preset reacts to a real browser default-font-size change', async ({
+  page,
+  browserName,
+}, testInfo) => {
+  test.skip(browserName !== 'chromium', 'CDP font sizing is Chromium-only.');
+  const { errors } = await openShell(page, testInfo, { stored: 'system' });
+  await expect(page.locator(VALUE).first()).toHaveText('100%');
+
+  // The real stimulus: change the browser's own default font size, which fires
+  // neither `resize` nor `focus` and never touches the page's inline styles.
+  const client = await page.context().newCDPSession(page);
+  await client.send('Page.setFontSizes', {
+    fontSizes: { standard: 20, fixed: 16 },
+  });
+  await expect(page.locator(VALUE).first()).toHaveText('125%');
+  const m = await readTypography(page);
+  expect(m.htmlFontSize).toBeCloseTo(20, 1);
+  expect(m.rootAttr).toBe('system');
+  expect(m.body).toBeCloseTo(17.5, 1);
+  await client.detach();
+  expect(errors).toEqual([]);
+});
+
+test('the chosen preset survives a reload and reaches other tabs', async ({
+  page,
+  context,
+}, testInfo) => {
+  const { errors, scenario } = await openShell(page, testInfo);
+  await page.locator(INCREASE).first().click();
+  await page.locator(INCREASE).first().click();
+  await expect(page.locator(VALUE).first()).toHaveText('130%');
+
+  await page.reload();
+  await expect(
+    page.getByRole('heading', { name: 'Readability heading one' }),
+  ).toBeVisible();
+  await expect(page.locator(VALUE).first()).toHaveText('130%');
+
+  // A second tab on the same origin picks the preference up on load, then
+  // follows a change made in the first tab through the storage event.
+  const other = await context.newPage();
+  const otherDaemon = await installMockDaemon(other, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  await other.goto(
+    `/session/${encodeURIComponent(scenario.sessionId)}?theme=light&lang=en`,
+  );
+  const otherConnection = await otherDaemon.sse.waitForConnection(
+    scenario.sessionId,
+  );
+  await otherDaemon.sendEvent(
+    replayCompleteEvent({
+      sessionId: otherConnection.sessionId,
+      replayedCount: scenario.events.length,
+    }),
+  );
+  await expect(other.locator(VALUE).first()).toHaveText('130%');
+  await page.locator(INCREASE).first().click();
+  await expect(page.locator(VALUE).first()).toHaveText('150%');
+  await expect(other.locator(VALUE).first()).toHaveText('150%');
+  await other.close();
   expect(errors).toEqual([]);
 });
 

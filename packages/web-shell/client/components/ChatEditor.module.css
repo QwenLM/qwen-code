@@ -2643,7 +2643,7 @@
 }
 
 .contextTooltipHeader strong {
-  font-size: 18px;
+  font-size: calc(var(--web-shell-text-lg, 16px) * 1.125);
   font-variant-numeric: tabular-nums;
 }
 
