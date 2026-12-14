@@ -13,6 +13,8 @@ import { Storage } from '../config/storage.js';
 import {
   clearMemoryBootstrapCache,
   getMemoryBootstrapCacheStats,
+  isStatRacy,
+  MIN_RACY_FILE_AGE_MS,
 } from './memory-bootstrap-cache.js';
 import {
   loadServerHierarchicalMemory,
@@ -259,9 +261,18 @@ describe('memory-bootstrap-cache', () => {
       true,
     );
     expect(first.memoryContent).toContain('TOKEN_AAAA');
-    // Freshly written file (< MIN_RACY_FILE_AGE_MS old) must not be stored in
-    // the mtime-validated cache, preventing stale reads on same-tick rewrites.
-    expect(getMemoryBootstrapCacheStats().hierarchicalSnapshots).toBe(0);
+    // Racy window is clock-based, so pin the predicate with explicit times.
+    const fixedNow = 10_000_000;
+    const ns = (ms: number) => BigInt(ms) * 1_000_000n;
+    expect(
+      isStatRacy(
+        { mtimeNs: ns(fixedNow - MIN_RACY_FILE_AGE_MS + 1) },
+        fixedNow,
+      ),
+    ).toBe(true);
+    expect(
+      isStatRacy({ mtimeNs: ns(fixedNow - MIN_RACY_FILE_AGE_MS) }, fixedNow),
+    ).toBe(false);
 
     // Immediately overwrite with exact same byte length inside the racy window.
     fs.writeFileSync(projectFile, 'TOKEN_BBBB\n', 'utf8');

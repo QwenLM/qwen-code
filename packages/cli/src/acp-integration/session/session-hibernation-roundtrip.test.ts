@@ -64,14 +64,14 @@ describe('real Session hibernate -> wake round trip', () => {
       string,
       ReturnType<typeof vi.fn>
     >;
-    recording.flush = vi.fn().mockResolvedValue(undefined);
-    recording.getIdleHibernationInfo = vi.fn().mockReturnValue({
+    recording['flush'] = vi.fn().mockResolvedValue(undefined);
+    recording['getIdleHibernationInfo'] = vi.fn().mockReturnValue({
       canHibernate: true,
       activeBranchRecordCount: 1,
       conversationFilePath: transcript,
       lastRecordUuid: 'anchor-1',
     });
-    recording.releaseIdleBranchRecords = vi.fn().mockReturnValue(1);
+    recording['releaseIdleBranchRecords'] = vi.fn().mockReturnValue(1);
     vi.mocked(
       mockChatRecordingService.readActiveTranscriptChain,
     ).mockResolvedValue([
