@@ -7201,15 +7201,17 @@ describe('loadCliConfig with includeDirectories', () => {
     ]);
   });
 
-  it('should preserve plansDirectory in bare mode', async () => {
+  it('should preserve plansDirectory and todosDirectory in bare mode', async () => {
     process.argv = ['node', 'script.js', '--bare'];
     const argv = await parseArguments();
     const settings: Settings = {
       plansDirectory: './project-plans',
+      todosDirectory: './project-todos',
     };
     const config = await loadCliConfig(settings, argv, undefined, []);
 
     expect(config.getPlansDir()).toContain('project-plans');
+    expect(config.getTodosDir()).toContain('project-todos');
   });
 });
 
@@ -8867,7 +8869,7 @@ describe('loadCliConfig hostPolicy.initialWorkingDir', () => {
     const absPlansDir = path.join(workspaceDir, 'plans');
 
     const config = await loadCliConfig(
-      { plansDirectory: absPlansDir },
+      { plansDirectory: absPlansDir, todosDirectory: './todos' },
       argv,
       workspaceDir,
       undefined,
@@ -8888,6 +8890,8 @@ describe('loadCliConfig hostPolicy.initialWorkingDir', () => {
     expect(config.storage.getProjectRoot()).toBe(workspaceDir);
     expect(config.getSessionService().getProjectRoot()).toBe(workspaceDir);
     expect(config.getPlansDir()).toBe(absPlansDir);
+    expect(config.getTodosDir()).toBe(path.join(workspaceDir, 'todos'));
+    expect(config.getTodosAnchorTargetDir()).toBe(workspaceDir);
     expect(
       (config.getExtensionManager() as unknown as { workspaceDir: string })
         .workspaceDir,
