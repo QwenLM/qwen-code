@@ -307,7 +307,10 @@ export function appendStderrContext(
   if (!tail) {
     return baseMessage;
   }
-  if (baseMessage.includes(STDERR_MARKER) || baseMessage.includes(tail)) {
+  // Every append below stamps STDERR_MARKER, so the marker alone identifies an
+  // already-enriched message. Matching the raw tail too would silently drop a
+  // short tail that coincidentally occurs in the base message.
+  if (baseMessage.includes(STDERR_MARKER)) {
     return baseMessage;
   }
   return tail.includes('\n')

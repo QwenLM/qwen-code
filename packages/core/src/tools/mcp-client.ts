@@ -1578,6 +1578,10 @@ export async function connectAndDiscover(
   updateMCPServerStatus(mcpServerName, MCPServerStatus.CONNECTING);
 
   let mcpClient: Client | undefined;
+  // Held for the failure path: a crashed child makes the SDK drop its own
+  // transport reference, so reading it from the client after the fact loses
+  // the stderr ring that explains the crash.
+  let connectedTransport: Transport | undefined;
   try {
     mcpClient = await connectToMcpServer(
       mcpServerName,
@@ -1586,6 +1590,7 @@ export async function connectAndDiscover(
       workspaceContext,
       sendSdkMcpMessage,
     );
+    connectedTransport = mcpClient.transport;
 
     mcpClient.onerror = (error) => {
       // Match the pooled client path above: a legacy transport may surface an
@@ -1596,7 +1601,7 @@ export async function connectAndDiscover(
       }
       const message = enrichErrorWithStderr(
         error,
-        mcpClient?.transport,
+        connectedTransport,
         getErrorMessage(error),
       ).message;
       recordMCPServerLastError(mcpServerName, message);
@@ -1647,7 +1652,14 @@ export async function connectAndDiscover(
     if (mcpClient) {
       mcpClient.close();
     }
-    const message = getErrorMessage(error);
+    // `onerror` may already have recorded a stderr-bearing cause for a
+    // mid-discovery crash; this catch must not flatten it back to the bare
+    // SDK message.
+    const message = enrichErrorWithStderr(
+      error,
+      connectedTransport,
+      getErrorMessage(error),
+    ).message;
     recordMCPServerLastError(mcpServerName, message);
     debugLogger.error(
       `Error connecting to MCP server '${mcpServerName}': ${message}`,

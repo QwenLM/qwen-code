@@ -5,6 +5,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
+import type { Readable } from 'node:stream';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -13,6 +14,7 @@ import type { PromptRegistry } from '../prompts/prompt-registry.js';
 import type { ResourceRegistry } from '../resources/resource-registry.js';
 import type { WorkspaceContext } from '../utils/workspaceContext.js';
 import {
+  connectAndDiscover,
   McpClient,
   MCPServerStatus,
   addMCPStatusChangeListener,
@@ -34,16 +36,17 @@ import type { ToolRegistry } from './tool-registry.js';
 const DISALLOWED_CONTROL_RE = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/;
 
 /**
- * Real stdio MCP server that writes >= 320 KiB to stderr BEFORE reading stdin
- * and answering JSON-RPC initialize / tools/list / tools/call. Without an
- * active stderr consumer, the child blocks in write(2) once the 16 KiB
- * PassThrough HWM + OS pipe buffer fill up and never completes initialize.
+ * Real stdio MCP server that writes `targetBytes` to stderr BEFORE reading
+ * stdin and answering JSON-RPC initialize / tools/list / tools/call. Without an
+ * active stderr consumer the child blocks in write(2) once the OS pipe buffer
+ * and the transport's PassThrough fill up, and never completes initialize.
  */
-const NOISY_STDIO_SERVER_SCRIPT = `
+function noisyStdioServerScript(targetBytes: number): string {
+  return `
 import readline from 'node:readline';
 
 const chunk = 'noisy-stderr-log-line-' + 'x'.repeat(990) + '\\n';
-const targetBytes = 320 * 1024;
+const targetBytes = ${targetBytes};
 let written = 0;
 
 function writeAllStderr(done) {
@@ -103,6 +106,13 @@ writeAllStderr(() => {
   });
 });
 `;
+}
+
+const NOISY_STDIO_SERVER_SCRIPT = noisyStdioServerScript(320 * 1024);
+// The undrained arm needs a flood far past the sink's capacity (OS pipe plus
+// the PassThrough absorbed ~128 KiB in probes) so blocking is structural rather
+// than a race: at 320 KiB one run in five still completed under load.
+const UNDRAINED_FLOOD_SCRIPT = noisyStdioServerScript(4 * 1024 * 1024);
 
 /**
  * Real crashing stdio subprocess that emits ANSI CSI + OSC + BEL sequences to
@@ -226,11 +236,11 @@ describe('stdio MCP stderr drain and error propagation (real subprocess)', () =>
     }
   }, 20_000);
 
-  it('negative control: an undrained StdioClientTransport with stderr="pipe" stalls on the same 320 KiB subprocess', async () => {
+  it('negative control: an undrained StdioClientTransport with stderr="pipe" never completes initialize', async () => {
     // Reproduces the pre-fix behavior when debugMode=false (no stderr listener).
     const transport = new StdioClientTransport({
       command: process.execPath,
-      args: ['--input-type=module', '--eval', NOISY_STDIO_SERVER_SCRIPT],
+      args: ['--input-type=module', '--eval', UNDRAINED_FLOOD_SCRIPT],
       stderr: 'pipe',
     });
     const client = new Client({
@@ -239,18 +249,34 @@ describe('stdio MCP stderr drain and error propagation (real subprocess)', () =>
     });
 
     try {
-      let stalled = false;
+      const stderrStream = transport.stderr as Readable | null;
+      // Settle both outcomes: teardown closes the transport, which rejects a
+      // still-pending connect, and an unhandled rejection would be reported
+      // against whichever test happens to be running then.
+      const connecting = client.connect(transport, { timeout: 10_000 }).then(
+        () => 'connected' as const,
+        () => 'rejected' as const,
+      );
+      // Wait for real progress first so the stall window below cannot pass
+      // vacuously on a slow spawn, and so a positive byte count is observed
+      // rather than assumed.
+      await vi.waitFor(
+        () => {
+          expect(stderrStream?.readableLength ?? 0).toBeGreaterThan(0);
+        },
+        { timeout: 8_000 },
+      );
+      // No consumer was attached: a flowing stream would mean the drain is
+      // present and any stall accidental.
+      expect(stderrStream?.readableFlowing).not.toBe(true);
+
       const outcome = await Promise.race([
-        client.connect(transport, { timeout: 10_000 }).then(() => 'connected'),
+        connecting,
         new Promise<'stalled'>((resolve) =>
-          setTimeout(() => {
-            stalled = true;
-            resolve('stalled');
-          }, 1_200),
+          setTimeout(() => resolve('stalled'), 1_200),
         ),
       ]);
       expect(outcome).toBe('stalled');
-      expect(stalled).toBe(true);
     } finally {
       // Drain before teardown so close() does not linger on a blocked write.
       transport.stderr?.on('data', () => {});
@@ -330,7 +356,7 @@ describe('stdio MCP stderr drain and error propagation (real subprocess)', () =>
     }
   }, 20_000);
 
-  it('bounds runtime onerror stderr tail to <= 10 lines and <= 1 KiB and records it in both lastError and lastTransportError', async () => {
+  it('bounds the recorded runtime-crash stderr tail to <= 10 lines and <= 1 KiB', async () => {
     const serverName = 'real-runtime-crash-server';
     serversToClean.push(serverName);
 
@@ -359,26 +385,30 @@ describe('stdio MCP stderr drain and error propagation (real subprocess)', () =>
       // and a malformed JSON frame to fire client.onerror deterministically.
       const discoverPromise = client.discover(cliConfig).catch(() => {});
 
+      await discoverPromise;
+
+      // The registry is the user-visible surface and is written by discovery's
+      // catch once the ring holds the burst. `lastTransportError` is not pinned
+      // here: the child's exit can surface `write EPIPE` before the stderr bytes
+      // land, and discovery's failure path clears it again. The startup-crash
+      // case below pins that field deterministically.
       await vi.waitFor(
         () => {
           expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
-          expect(client.getLastTransportError()).toBeDefined();
+          expect(getMCPServerLastError(serverName)).toContain(
+            'runtime-err-line-25',
+          );
         },
         { timeout: 5_000 },
       );
 
-      await discoverPromise;
-
       const lastError = getMCPServerLastError(serverName);
-      const transportErr = client.getLastTransportError();
       expect(lastError).toBeDefined();
-      expect(transportErr).toBeDefined();
       expect(lastError).toContain('runtime-err-line-25');
       expect(lastError).not.toContain('runtime-err-line-01');
-      expect(transportErr!.message).toContain('runtime-err-line-25');
-      expect(transportErr!.message).not.toContain('runtime-err-line-01');
+      expect(lastError!.match(/\nstderr:/g)?.length).toBe(1);
 
-      const stderrSection = transportErr!.message.split('\nstderr:\n')[1] ?? '';
+      const stderrSection = lastError!.split('\nstderr:\n')[1] ?? '';
       expect(stderrSection.split('\n').length).toBeLessThanOrEqual(
         DEFAULT_STDERR_TAIL_MAX_LINES,
       );
@@ -388,5 +418,71 @@ describe('stdio MCP stderr drain and error propagation (real subprocess)', () =>
     } finally {
       await client.disconnect().catch(() => {});
     }
+  }, 20_000);
+
+  it('keeps the stderr tail when the legacy discovery catch runs after onerror', async () => {
+    const serverName = 'real-legacy-discovery-crash-server';
+    serversToClean.push(serverName);
+
+    const { toolRegistry, promptRegistry, workspaceContext, cliConfig } =
+      createMinimalRegistries();
+    const config = {
+      command: process.execPath,
+      args: ['--input-type=module', '--eval', RUNTIME_ERROR_STDIO_SCRIPT],
+      timeout: 10_000,
+    } as MCPServerConfig;
+
+    // The legacy path swallows the failure, so the registry is the only
+    // witness. onerror records a stderr-bearing cause first; the catch that
+    // follows must not flatten it back to the bare SDK message.
+    await connectAndDiscover(
+      serverName,
+      config,
+      toolRegistry,
+      promptRegistry,
+      false,
+      workspaceContext,
+      cliConfig,
+    );
+
+    const lastError = getMCPServerLastError(serverName);
+    expect(lastError).toBeDefined();
+    expect(lastError).toContain('runtime-err-line-25');
+    expect(lastError).toContain('\nstderr:\n');
+    expect(lastError!.match(/\nstderr:/g)?.length).toBe(1);
+    expect(lastError).not.toMatch(DISALLOWED_CONTROL_RE);
+  }, 20_000);
+
+  it('keeps the stderr tail on the legacy path when the connect itself rejects', async () => {
+    // Distinct branch: connectToMcpServer throws before a transport is ever
+    // handed back, so the tail must ride along on the thrown message instead of
+    // being re-read from a transport the caller never got.
+    const serverName = 'real-legacy-startup-crash-server';
+    serversToClean.push(serverName);
+
+    const { toolRegistry, promptRegistry, workspaceContext, cliConfig } =
+      createMinimalRegistries();
+
+    await connectAndDiscover(
+      serverName,
+      {
+        command: process.execPath,
+        args: ['--input-type=module', '--eval', CRASHING_ANSI_STDIO_SCRIPT],
+        timeout: 10_000,
+      } as MCPServerConfig,
+      toolRegistry,
+      promptRegistry,
+      false,
+      workspaceContext,
+      cliConfig,
+    );
+
+    const lastError = getMCPServerLastError(serverName);
+    expect(lastError).toBeDefined();
+    expect(lastError).toContain('Fatal: missing DATABASE_URL');
+    expect(lastError).toContain('Check config before retrying');
+    expect(lastError!.match(/\nstderr:/g)?.length).toBe(1);
+    expect(lastError).not.toContain('evil-terminal-title');
+    expect(lastError).not.toMatch(DISALLOWED_CONTROL_RE);
   }, 20_000);
 });

@@ -158,16 +158,16 @@ async function testMCPConnection(
   } catch (error) {
     const timedOut =
       error instanceof Error && error.message.startsWith('Timed out after ');
-    const tailBeforeClose = getStderrTail(transport);
     try {
       await transport.close();
     } catch {
       // Ignore teardown failures so the original connect error is preserved.
     }
-    const stderrTail = getStderrTail(transport) || tailBeforeClose;
+    // Read after teardown: the ring keeps whatever the child emitted while the
+    // transport was shutting down, which is often the actual failure reason.
     recordMCPServerLastError(
       serverName,
-      appendStderrContext(getErrorMessage(error), stderrTail),
+      appendStderrContext(getErrorMessage(error), getStderrTail(transport)),
     );
     return {
       status: MCPServerStatus.DISCONNECTED,

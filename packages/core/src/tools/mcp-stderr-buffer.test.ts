@@ -238,4 +238,20 @@ describe('attachStderrDrain and stderr context helpers', () => {
     expect(second).toBe(first.message);
     expect(second.match(/\nstderr:/g)?.length).toBe(1);
   });
+
+  it('still appends a short tail that coincidentally occurs in the base message', () => {
+    // Dedupe keys off the marker we stamp, not off raw containment: a one-char
+    // tail like 'd' already occurs in 'closed', and containment-based dedupe
+    // silently dropped the diagnostic instead of labelling it.
+    expect(appendStderrContext('Connection closed', 'd')).toBe(
+      'Connection closed\nstderr: d',
+    );
+    expect(
+      appendStderrContext('MCP error -32000: Connection closed', '0'),
+    ).toBe('MCP error -32000: Connection closed\nstderr: 0');
+    // A longer tail that is a substring of the base message is still labelled.
+    expect(appendStderrContext('spawn node ENOENT', 'node')).toBe(
+      'spawn node ENOENT\nstderr: node',
+    );
+  });
 });
