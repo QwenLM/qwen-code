@@ -4656,6 +4656,17 @@ it('retains historical Hook ownership for cleanup without claiming a live MCP mo
   expect(restored.mountHeld).toBe(false);
 });
 
+function configScopedHooks() {
+  return new HostedHookSession(
+    options,
+    session,
+    pin,
+    undefined,
+    () => false,
+    `extensions-components-${'e'.repeat(64)}`,
+  );
+}
+
 it.each([
   'runtime_session_busy',
   'runtime_session_conflict',
@@ -4669,14 +4680,7 @@ it.each([
     // refuses it. The refusal must be named as recovery-required (the Session
     // stays attached and retryable), never escape as a raw Broker rejection,
     // and never fall back to a terminal release that would tombstone the id.
-    const deterministic = new HostedHookSession(
-      options,
-      session,
-      pin,
-      undefined,
-      () => false,
-      `extensions-components-${'e'.repeat(64)}`,
-    );
+    const deterministic = configScopedHooks();
     await deterministic.acquire();
     expect(deterministic.mountHeld).toBe(true);
     vi.spyOn(HostedWorkspaceBroker.prototype, 'mountClaim').mockReturnValue(
@@ -4694,6 +4698,38 @@ it.each([
   },
 );
 
+it('keeps the explicit detach obligation across a lost reply and releases with the drained claim', async () => {
+  const hooked = configScopedHooks();
+  await hooked.acquire();
+  const claim = vi
+    .spyOn(hooked.broker, 'mountClaim')
+    .mockReturnValue('original');
+  const drain = vi.spyOn(hooked.broker, 'drain').mockResolvedValue();
+  const release = vi.spyOn(hooked.broker, 'releaseMount').mockResolvedValue();
+  hooked.recordBackgroundShell(hooked.broker.runtimeSessionId);
+  await hooked.close({ terminal: false });
+  expect(drain).not.toHaveBeenCalled();
+  await hooked.acquire();
+  release.mockClear();
+  drain.mockRejectedValueOnce(new Error('drain reply lost'));
+  await expect(hooked.close({ detach: true })).rejects.toBeInstanceOf(
+    HostedHookRecoveryRequiredError,
+  );
+  expect(release).not.toHaveBeenCalled();
+  release.mockRejectedValueOnce(new Error('reply lost'));
+  await expect(hooked.close({ detach: true })).rejects.toBeInstanceOf(
+    HostedHookRecoveryRequiredError,
+  );
+  drain.mockImplementationOnce(async () => {
+    claim.mockReturnValue('successor');
+  });
+  await hooked.close({ detach: true });
+  expect(drain).toHaveBeenLastCalledWith('original');
+  expect(release).toHaveBeenLastCalledWith('original');
+  await hooked.close({ detach: true });
+  expect(drain).toHaveBeenCalledTimes(3);
+});
+
 it('names a Broker-restart handback refusal as recovery-required, not a broken close (R15-2)', async () => {
   // A Broker that restarted beside the Harness holds no resident Session
   // Context, so releaseMount answers 503 runtime_reconciliation_required —
@@ -4701,14 +4737,7 @@ it('names a Broker-restart handback refusal as recovery-required, not a broken c
   // Session stays attached and retryable), exactly as the close's held-Runtime
   // drain already tolerates it, never escape as a raw rejection that takes the
   // whole close down, and never be read as a successful handback.
-  const deterministic = new HostedHookSession(
-    options,
-    session,
-    pin,
-    undefined,
-    () => false,
-    `extensions-components-${'e'.repeat(64)}`,
-  );
+  const deterministic = configScopedHooks();
   await deterministic.acquire();
   vi.spyOn(HostedWorkspaceBroker.prototype, 'mountClaim').mockReturnValue(
     'det-claim',

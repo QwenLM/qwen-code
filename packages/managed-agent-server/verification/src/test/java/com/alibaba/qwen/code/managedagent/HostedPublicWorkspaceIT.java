@@ -3000,7 +3000,11 @@ class HostedPublicWorkspaceIT {
 
     private Pin publishParkingExtension() throws Exception {
         Path source = Files.createDirectory(temporary.resolve("extension-source"));
-        Files.writeString(source.resolve("qwen-extension.json"), """
+        Files.writeString(source.resolve("qwen-extension.json"), "background-hook".equals(parkingSlice) ? """
+                {"name":"park-fixture","version":"1.0.0",
+                 "hooks":{"PreToolUse":[{"matcher":"run_shell_command","hooks":[
+                   {"type":"command","command":"echo hook >> detach-hook-proof"}]}]}}
+                """ : """
                 {"name":"park-fixture","version":"1.0.0"}
                 """);
         Path commands = Files.createDirectory(source.resolve("commands"));
@@ -3116,6 +3120,65 @@ class HostedPublicWorkspaceIT {
         } finally {
             linkServer.stop(0);
         }
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    @Timeout(180)
+    void v1DetachDrainsBackgroundShellAndReloadsHookOwnerOnMySql() throws Exception {
+        Path workspace = bootParkingSlice("background-hook");
+        Pin extension = publishParkingExtension();
+        String session = request("POST", "/v1/agents/sessions",
+                Map.of("agent_id", "qwen-code", "input", List.of(), "extensionPins", List.of(extension),
+                        "workspace", Map.of("workspace_id", "workspace-0", "cwd_relative", "child")),
+                "detach-session", "actor", 202).path("id").asText();
+        String turn = submitParkingText(session, "G0_PARK_BACKGROUND");
+        Path hookProof = workspace.resolve("detach-hook-proof");
+        Path started = workspace.resolve("park-background-started");
+        await().atMost(Duration.ofSeconds(35)).untilAsserted(() -> {
+            answerPendingStartAction(session);
+            assertParkingTurnCompleted(session, turn);
+            assertThat(started).exists();
+            assertThat(Files.readAllLines(hookProof)).containsExactly("hook");
+        });
+        ProcessHandle child = ProcessHandle.of(Long.parseLong(Files.readString(started))).orElseThrow();
+        assertThat(HostedProcessLiveness.running(child)).isTrue();
+        String owner = jdbc.queryForObject("""
+                SELECT runtime_session_id FROM ma_tool_execution
+                WHERE harness_session_id = ? AND execution_call_id LIKE '%:process'
+                    AND execution_state NOT IN ('SETTLED', 'ABANDONED')
+                """, String.class, session);
+        assertThat(owner).startsWith("extensions-components-");
+        var connector = spring.getBean(HarnessConnector.class);
+        var ref = attachment(connector, session);
+        assertThat(ref).isNotNull();
+        var client = (HostedHarnessClient) ReflectionTestUtils.getField(connectorHolding(connector, session), "client");
+        assertThat(client.getStatus(ref).hasActivePrompt()).isFalse();
+
+        client.detachSession(ref);
+        assertThat(jdbc.queryForList("""
+                SELECT reply_status FROM ma_harness_request
+                WHERE tenant_id = ? AND session_id = ? AND method = 'POST' AND path = ?
+                """, Integer.class, tenant, session, "/session/" + ref.getHarnessSessionId() + "/detach"))
+                .as("first detach reply").containsExactly(204);
+        assertThat(HostedProcessLiveness.running(child)).isFalse();
+        assertThat(jdbc.queryForObject("""
+                SELECT COUNT(*) FROM ma_runtime_session WHERE tenant_id = ? AND harness_session_id = ?
+                    AND runtime_session_id = ? AND session_state = 'READY' AND execution_storage_id IS NULL
+                """, Integer.class, tenant, session, owner)).isEqualTo(1);
+
+        connector.createOrLoad(tenant, session, true, true);
+        String next = submitParkingText(session, PARK_INPUT);
+        await().atMost(Duration.ofSeconds(35)).untilAsserted(() -> {
+            answerPendingStartAction(session);
+            assertParkingTurnCompleted(session, next);
+            assertThat(Files.readAllLines(hookProof)).containsExactly("hook", "hook");
+        });
+        assertThat(jdbc.queryForList("""
+                SELECT DISTINCT e.runtime_session_id FROM ma_tool_execution e
+                JOIN ma_turn t ON t.session_id = e.harness_session_id AND t.prompt_id = e.turn_id
+                WHERE t.tenant_id = ? AND t.session_id = ? AND t.turn_id = ?
+                """, String.class, tenant, session, next)).containsExactly(owner);
     }
 
     @Test
@@ -3279,18 +3342,18 @@ class HostedPublicWorkspaceIT {
         shell = approvals = definitionApproval = shellLifecycleV2 = true;
         publicChildren = "child".equals(slice);
         if ("Linux".equals(System.getProperty("os.name"))
-                && List.of("background", "monitor", "command-step").contains(slice)) {
+                && List.of("background", "background-hook", "monitor", "command-step").contains(slice)) {
             String delegated = System.getenv("QWEN_MANAGED_HOOK_CGROUP_ROOT");
             assertThat(delegated).as("Run Maven inside a delegated Linux cgroup v2 subtree").isNotBlank();
             hookRoot = Files.createDirectory(Path.of(delegated).resolve("parking-" + UUID.randomUUID()));
         }
         Path workspace = boot().getFirst().resolve("child");
         register("workspace-0", "storage-0");
-        if ("background".equals(slice) || "monitor".equals(slice)) {
+        if (List.of("background", "background-hook", "monitor").contains(slice)) {
             Files.writeString(workspace.resolve("parking.cjs"), """
                     const fs = require('node:fs');
                     const source = process.argv[2];
-                    fs.writeFileSync('park-' + source + '-started', '');
+                    fs.writeFileSync('park-' + source + '-started', String(process.pid));
                     const timer = setInterval(() => {
                       if (!fs.existsSync('park-' + source + '-release')) return;
                       clearInterval(timer);
@@ -4546,7 +4609,8 @@ class HostedPublicWorkspaceIT {
         boolean mysql = database != null;
         String databaseUrl = mysql ? database.url()
                 : "jdbc:h2:mem:" + tenant + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE";
-        boolean detachedParking = "background".equals(parkingSlice) || "monitor".equals(parkingSlice);
+        boolean detachedParking = "background".equals(parkingSlice) || "background-hook".equals(parkingSlice)
+                || "monitor".equals(parkingSlice);
         Path worker = cli;
         if (detachedParking) {
             worker = temporary.resolve("parking-worker.mjs");
@@ -4660,7 +4724,7 @@ class HostedPublicWorkspaceIT {
         if (detachedParking) {
             arguments.add("--qwen.managed-agent.runtime-observation.enabled=true");
         }
-        if ("command-step".equals(parkingSlice)) {
+        if ("command-step".equals(parkingSlice) || "background-hook".equals(parkingSlice)) {
             arguments.addAll(List.of("--qwen.managed-agent.extensions.enabled=true",
                     "--qwen.managed-agent.extensions.self-service-enabled=true",
                     "--qwen.managed-agent.extensions.allowed-actors[0]=actor",
@@ -4836,7 +4900,8 @@ class HostedPublicWorkspaceIT {
                 : parkingStore != null ? parkingStore.uri().toString()
                 : "http://127.0.0.1:" + port);
         if (parkedShellOutcome != null || pullQuestion) {
-            environment.put("QWEN_E2E_IDLE_SUSPEND_MS", successor || rolling ? "60000" : "3000");
+            environment.put("QWEN_E2E_IDLE_SUSPEND_MS",
+                    successor || rolling || "background-hook".equals(parkingSlice) ? "60000" : "3000");
         }
         if (shellLifecycleV2 || confined) {
             environment.remove("QWEN_HOSTED_LIFECYCLE_V2_PROFILES");

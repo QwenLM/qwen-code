@@ -1106,6 +1106,9 @@ CREATE TABLE ma_runtime_session (
     INDEX idx_runtime_session_binding
         (binding_id, runtime_generation, session_state),
     INDEX idx_runtime_session_id (runtime_session_id),
+    mount_claim_hash CHAR(64) COMMENT 'Digest of the latest mount claim for this Runtime Session.',
+    mount_operation_id CHAR(36) COMMENT 'Fencing token of the Broker operation holding the mount.',
+    mount_operation_until BIGINT UNSIGNED COMMENT 'Database-clock expiry of the mount operation in milliseconds.',
     execution_storage_id VARBINARY(512) COMMENT 'Canonical physical storage coordination reference for active execution membership.',
     is_rewind_pending TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Whether this Runtime Session has an active or unconfirmed rewind.',
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',

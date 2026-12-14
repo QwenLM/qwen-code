@@ -223,6 +223,7 @@ final class RuntimeBindingSessionRelease {
                             || current.getVersion() != expected.getVersion()) {
                         return null;
                     }
+                    JdbcRuntimeMountOperations.requireFence(connection, expected);
                     if (current.getState() == RuntimeSessionRecord.State.RELEASING
                             || current.getState() == RuntimeSessionRecord.State.RELEASED) {
                         return current;

@@ -1349,6 +1349,15 @@ export class HostedWorkspaceBroker {
     this.leaseAcquired = false;
   }
 
+  async drain(mountClaimId: string): Promise<void> {
+    const response = await this.request(
+      `/tool-sessions/${encodeURIComponent(this.identity.runtimeSessionId)}:drain`,
+      { mountClaimId },
+    );
+    if (response['drained'] !== true)
+      throw new Error('Runtime Session drain is unconfirmed.');
+  }
+
   // Frees only the Workspace execution mount: unlike release(), the
   // Runtime Session keeps its READY identity for the recovery fleet — a
   // recovery-blocked turn hands its mount back through here (#13800),

@@ -15,7 +15,10 @@ import com.alibaba.qwen.code.runtimebroker.HarnessSessionResolver;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
+import com.alibaba.qwen.code.runtimebroker.RuntimeMountOperation.Mode;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
+import javax.sql.DataSource;
+import org.springframework.jdbc.core.ConnectionCallback;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport;
@@ -75,7 +78,8 @@ class RuntimeObservationPullerTest {
     private static final String TENANT = "tenant";
     private static final String WORKSPACE = "workspace";
 
-    private JdbcDataSource source;
+    private final List<String> workerControls = new CopyOnWriteArrayList<>();
+    private CompletableFuture<Object> pendingStatus;
     private ManagedSchemaJdbcTemplate jdbc;
     private TransactionTemplate tx;
     private JdbcManagedSessionStore sessionStore;
@@ -100,9 +104,13 @@ class RuntimeObservationPullerTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        source = new JdbcDataSource();
+        var source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:obs-puller-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        setUp(source);
+    }
+
+    void setUp(DataSource source) throws Exception {
         ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         tx = new TransactionTemplate(new DataSourceTransactionManager(source));
@@ -139,6 +147,48 @@ class RuntimeObservationPullerTest {
         if (workerServer != null) {
             workerServer.stop(0);
         }
+    }
+
+    @Test
+    void detachCannotStopOrHandBackTheSuccessorAcrossBrokers() throws Exception {
+        var first = newBroker("first");
+        var second = newBroker("second");
+        var owner = first.acquire(harnessSessionId, runtimeSessionId, "bootstrap", null, "first-claim")
+                .toCompletableFuture().join();
+        assertThatThrownBy(() -> runtimeSessionRepo.mountOperations().begin(owner.getSession(), owner.getBindingId(),
+                owner.getRuntimeGeneration(), Mode.INITIAL,
+                "late-initial-claim", Duration.ofMinutes(1))).hasMessageContaining("not acquirable");
+        // A cold replica must adopt the original worker without taking over the holder's claim.
+        assertThat(second.drain(harnessSessionId, runtimeSessionId, "first-claim", null).toCompletableFuture().join()).isTrue();
+        seedBackgroundRun(owner.getBindingId(), owner.getRuntimeGeneration(), "original-call");
+        pendingStatus = new CompletableFuture<>();
+        var oldDrain = first.drain(harnessSessionId, runtimeSessionId, "first-claim", null);
+        assertThat(workerControls).containsExactly("shell-status:original-call");
+        String held = jdbc.queryForObject("SELECT mount_operation_id FROM ma_runtime_session WHERE runtime_session_id = ?",
+                String.class, runtimeSessionId);
+        assertThatThrownBy(() -> second.acquire(harnessSessionId, runtimeSessionId, "bootstrap", null, "next-claim")
+                .toCompletableFuture().join()).hasRootCauseMessage("Another Broker operation holds the mount");
+        // A crashed Broker no longer renews the lease. Its delayed callback must fail closed after takeover.
+        jdbc.update("UPDATE ma_runtime_session SET mount_operation_until = 0 WHERE mount_operation_id = ?", held);
+        second.acquire(harnessSessionId, runtimeSessionId, "bootstrap", null, "next-claim").toCompletableFuture().join();
+        seedBackgroundRun(owner.getBindingId(), owner.getRuntimeGeneration(), "successor-call");
+        var delayedStatus = pendingStatus;
+        pendingStatus = null;
+        delayedStatus.complete(Map.of("state", "running"));
+        assertThatThrownBy(() -> oldDrain.toCompletableFuture().join()).isInstanceOf(java.util.concurrent.CompletionException.class);
+        assertThatThrownBy(() -> first.drain(harnessSessionId, runtimeSessionId, "first-claim", null)
+                .toCompletableFuture().join()).hasRootCauseMessage("Mount claim was superseded by a later acquire");
+        assertThatThrownBy(() -> first.releaseMount(harnessSessionId, runtimeSessionId, "first-claim", null)
+                .toCompletableFuture().join()).hasRootCauseMessage("Mount claim was superseded by a later acquire");
+        tx.executeWithoutResult(status -> jdbc.execute((ConnectionCallback<Void>) conn -> {
+            assertThatThrownBy(() -> JdbcRuntimeMountOperations.requireFence(conn, owner.withMountOperation(held)))
+                    .hasMessageContaining("no longer owns");
+            return null;
+        }));
+        assertThat(workerControls).containsExactly("shell-status:original-call");
+        assertThat(executionRepo.findByExecutionCallId("successor-call:process").isTerminal()).isFalse();
+        assertThat(second.drain(harnessSessionId, runtimeSessionId, "next-claim", null).toCompletableFuture().join()).isTrue();
+        assertThat(executionRepo.findByExecutionCallId("successor-call:process").isTerminal()).isTrue();
     }
 
     @Test
@@ -692,7 +742,7 @@ class RuntimeObservationPullerTest {
         return map;
     }
 
-    private static final class ForwardingV3Transport implements RuntimeTransport {
+    private final class ForwardingV3Transport implements RuntimeTransport {
         private final HttpRuntimeTransport delegate;
 
         private ForwardingV3Transport(HttpRuntimeTransport delegate) {
@@ -740,6 +790,8 @@ class RuntimeObservationPullerTest {
         @Override
         public CompletionStage<Object> control(
                 RuntimeLease lease, RuntimeSession session, Map<String, Object> operation) {
+            workerControls.add(operation.get("kind") + ":" + operation.get("targetOperationId"));
+            if (pendingStatus != null) return pendingStatus;
             return CompletableFuture.completedFuture(
                     Map.of("state", "exited", "evidence", Map.of("exitCode", 0)));
         }

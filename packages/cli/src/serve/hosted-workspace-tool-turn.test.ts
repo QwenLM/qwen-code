@@ -1182,20 +1182,9 @@ it('settles the turn over a held Runtime and owes it to the close (#13856)', asy
   expect(turn.runtimeHeld).toBe(true);
 });
 
-it('never registers a held Runtime for a Hook-configured turn (R27-1 known gap)', async () => {
-  // Every producer of session.heldRuntimeTurns keys on runtimeHeld, and a
-  // Hook turn cannot set it: finish() skips broker.release() when hooks are
-  // configured, so the 409 runtime_session_held catch that assigns `held`
-  // never runs. The v2 close's drain therefore does not reach this shape and
-  // the detach still parks on recovery-required. Pinning the producer fact
-  // keeps that drain from being mistaken for a fix of the Hook shape; lifting
-  // it needs a keep-READY drain, which the terminal release here cannot be
-  // (a deterministic owner would get a RELEASED tombstone, R13-1/R14-1).
-  turn = createTurn(
-    false,
-    undefined,
-    hookSession(vi.fn() as unknown as HostedHookSession['fire']),
-  );
+it('keeps a foreground Hook turn out of both detach and ordinary drain obligations', async () => {
+  const hooks = hookSession(vi.fn() as unknown as HostedHookSession['fire']);
+  turn = createTurn(false, undefined, hooks);
   broker.release.mockRejectedValueOnce(
     new HostedWorkspaceBrokerRejection(409, 'runtime_session_held'),
   );
@@ -1203,6 +1192,7 @@ it('never registers a held Runtime for a Hook-configured turn (R27-1 known gap)'
   await turn.consumeResults();
   await turn.finish();
   expect(broker.release).not.toHaveBeenCalled();
+  expect(hooks.recordBackgroundShell).not.toHaveBeenCalled();
   expect(turn.runtimeHeld).toBe(false);
 });
 
@@ -7973,6 +7963,7 @@ it.each(['decision', 'expiry'])(
 function hookSession(fire: HostedHookSession['fire']): HostedHookSession {
   return {
     fire,
+    recordBackgroundShell: vi.fn(),
     broker: { ...broker, runtimeSessionId: 'prompt' },
     acquire: () => broker.acquire(),
   } as unknown as HostedHookSession;
@@ -13651,7 +13642,8 @@ it('picks the background lane from the input a PreToolUse Hook left, not the mod
         ? replaceWith({ command: 'echo hi', is_background: true })()
         : undefined,
     );
-  const rig = backgroundTurnRig(detached, { lane, hooks: hookSession(fire) });
+  const hooks = hookSession(fire);
+  const rig = backgroundTurnRig(detached, { lane, hooks });
   turn = rig.turn;
   const { call } = backgroundCall();
   const foreground = { ...call, args: { command: 'echo hi' } };
@@ -13673,6 +13665,9 @@ it('picks the background lane from the input a PreToolUse Hook left, not the mod
     executionStatus: 'success',
   });
   expect(broker.registerPublisher).toHaveBeenCalledWith(descriptor, 1);
+  expect(hooks.recordBackgroundShell).toHaveBeenCalledWith(
+    hooks.broker.runtimeSessionId,
+  );
   expect(register).toHaveBeenCalledOnce();
   expect(register.mock.calls[0]![0]).toMatchObject({
     capture: { background: true },
@@ -13848,10 +13843,12 @@ it('records a proven-unstarted background refuse as start_failed and lands the u
         'Background Shell requires a delegated Linux cgroup v2 directory on this Runtime.',
     },
   };
-  const rig = backgroundTurnRig(rejectedStart);
+  const hooks = hookSession(vi.fn().mockResolvedValue(undefined));
+  const rig = backgroundTurnRig(rejectedStart, { hooks });
   turn = rig.turn;
   await turn.execute([call], parts, 'model', new AbortController().signal);
 
+  expect(hooks.recordBackgroundShell).not.toHaveBeenCalled();
   expect(rig.orchestrator.calls.map(([name]) => name)).toEqual([
     'admit',
     'dispatchStarted',

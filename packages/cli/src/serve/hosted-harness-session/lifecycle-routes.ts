@@ -413,18 +413,8 @@ export function registerHostedLifecycleRoutes({
             );
           else if (hasHostedCleanupDebt(session.managed))
             throw new Error('Runtime cleanup remains owed after drain.');
-          // Drain the Runtimes a turn left held, where the v1 close already
-          // does, so a live background run stops before the handback asks for
-          // the mount back (R24-1). Scope: this reaches the obligations a wake
-          // turn's held aftermath and a cleanup hold register. A Hook-
-          // configured turn registers NEITHER — it acquires through
-          // hooks.acquire(), writes no cleanup descriptor, and finish() skips
-          // the broker.release() whose 409 catch is the only assignment of
-          // runtimeHeld — so for that shape this loop is empty and the close
-          // still parks on recovery-required below. That gap is pinned by
-          // 'never registers a held Runtime for a Hook-configured turn' and
-          // needs a keep-READY drain to close: the release used here would
-          // tombstone the deterministic Hook owner (R13-1/R14-1).
+          // The Hook owner's terminal close drains its own background processes.
+          // This loop covers ordinary turn holds and restored cleanup obligations.
           let heldDrainUnproven = false;
           if (brokerOptions)
             for (const heldTurn of [...session.heldRuntimeTurns]) {
@@ -953,6 +943,8 @@ export function registerHostedCloseRoutes({
         // either — the loops below must still settle runtime_lost.
         let heldDrainUnproven = false;
         const reloadStableOwners = sessionReloadStableOwnerIds(session);
+        const restoredHookOwner =
+          req.method === 'POST' ? session.hooks?.claimedDetachOwner : undefined;
         if (brokerOptions) {
           for (const heldTurn of [...session.heldRuntimeTurns]) {
             // Same invariant as the v2 drain, and it predates it: the restore
@@ -963,6 +955,10 @@ export function registerHostedCloseRoutes({
               req.method !== 'DELETE' &&
               reloadStableOwners.has(hostedRuntimeSessionId(heldTurn))
             ) {
+              if (heldTurn === restoredHookOwner) {
+                session.hooks!.recordBackgroundShell(heldTurn);
+                continue;
+              }
               // Unproven, not failed: a detach declines to certify the stop,
               // it must not turn the park into a close failure at the rethrow
               // below.
@@ -1026,7 +1022,12 @@ export function registerHostedCloseRoutes({
         // (R13-1) instead of being tombstoned under the id a reload recomputes.
         // The held-Runtime drain above ran first so a turn's background run no
         // longer fences the non-terminal mount handback (R14-2).
-        await session.hooks?.close({ terminal: req.method === 'DELETE' });
+        await session.hooks?.close({
+          terminal: req.method === 'DELETE',
+          detach: req.method === 'POST',
+        });
+        if (restoredHookOwner !== undefined)
+          session.heldRuntimeTurns.delete(restoredHookOwner);
         if (req.method === 'DELETE')
           heldDrainUnproven =
             (await releaseOrphanedConfigOwners(session)) || heldDrainUnproven;

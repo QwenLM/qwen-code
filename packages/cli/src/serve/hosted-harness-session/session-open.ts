@@ -3509,8 +3509,8 @@ export function registerHostedSessionOpenRoutes({
       // load carries a lifecycle authority, so a bare attach leaves it
       // undefined and this restore runs even for a Session that later settles
       // as v2 (R28-1). A load cannot know which protocol will close it, so the
-      // protection lives at the release instead — both drains skip a
-      // config-scoped owner unless the close is terminal (R13-1/R14-1).
+      // protection lives at release. A v1 detach can drain a restored Hook
+      // owner only with its current mount claim. Terminal close can release it.
       if (
         !create &&
         brokerOptions &&

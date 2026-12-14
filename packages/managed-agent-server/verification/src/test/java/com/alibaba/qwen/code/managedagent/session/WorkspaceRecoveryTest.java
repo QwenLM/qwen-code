@@ -24,6 +24,11 @@ class WorkspaceRecoveryTest {
     @Autowired private JdbcWorkspaceExecutionStore authority;
 
     @Test
+    void lateMountOperationsCannotChangeSuccessorMembership() {
+        WorkspaceRecoveryContract.verifyMountFence(source, jdbc, store, authority);
+    }
+
+    @Test
     void sharedExecutionRetainsEveryPhysicalMaintenanceBlocker() throws Exception {
         WorkspaceRecoveryContract.verifySharedExecution(source, jdbc, store, authority);
     }

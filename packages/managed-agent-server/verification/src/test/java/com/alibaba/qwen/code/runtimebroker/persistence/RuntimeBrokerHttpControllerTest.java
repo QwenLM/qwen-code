@@ -921,6 +921,26 @@ public class RuntimeBrokerHttpControllerTest {
     }
 
     @Test
+    void detachDrainRequiresTheCurrentClaimAndConfirmsOnlyTheDrain() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            fixture.service.acquire("harness", "runtime", "bootstrap", null, "claim").toCompletableFuture().join();
+            var request = new HashMap<String, Object>(Map.of("protocolVersion", 1, "requestId", "drain",
+                    "harnessSessionId", "harness", "runtimeSessionId", "runtime", "mountClaimId", "stale"));
+            String path = "/tool-sessions/runtime:drain";
+            assertEquals(409, fixture.post(path, request).statusCode());
+            request.put("mountClaimId", "claim");
+            var drained = fixture.post(path, request);
+            assertEquals(200, drained.statusCode(), drained.body());
+            var body = JSON.parseObject(drained.body());
+            assertTrue(body.getBooleanValue("drained"));
+            assertFalse(body.containsKey("released"));
+            assertEquals("runtime", body.getString("runtimeSessionId"));
+            request.put("runtimeSessionId", "other");
+            assertEquals(409, fixture.post(path, request).statusCode());
+        }
+    }
+
+    @Test
     void releaseDecodesTheDrainFlagFromTheWire() throws Exception {
         // #13930 R1-19: the close's drain and the routine release differ
         // only by this body flag; a stringified or renamed key must not

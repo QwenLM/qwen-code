@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.runtimebroker.service;
 
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.RuntimeMountOperation.Mode;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
@@ -11,7 +12,6 @@ import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.Bindin
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.SessionContext;
 
 import java.util.HashSet;
-import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
@@ -31,6 +31,7 @@ import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.u
  * the facade's routine release path and the drain cascade.
  */
 final class RuntimeSessionRelease {
+    private final RuntimeMountOperations mounts;
     private final RuntimeBindingRepository bindingRepository;
     private final RuntimeSessionRepository sessionRepository;
     private final ToolExecutionRepository executionRepository;
@@ -47,7 +48,8 @@ final class RuntimeSessionRelease {
             RuntimeTransport transport,
             RuntimeBindingRegistry bindingRegistry,
             RuntimeBindingProvisioning bindingProvisioning,
-            RuntimeExecutionRecovery executionRecovery) {
+            RuntimeExecutionRecovery executionRecovery, RuntimeMountOperations mounts) {
+        this.mounts = mounts;
         this.bindingRepository = bindingRepository;
         this.sessionRepository = sessionRepository;
         this.executionRepository = executionRepository;
@@ -93,48 +95,52 @@ final class RuntimeSessionRelease {
         });
     }
 
-    // Connections close before the mount is handed back, so a stdio server
-    // never writes to storage it no longer holds. A successor's acquire
-    // replaces this claim, which makes the handback refuse.
+    // Keep the mount claimed until the worker closes its stdio connections.
     private CompletionStage<Boolean> reclaimParkedMcp(
             SessionContext context, BooleanSupplier parked, Executor inReclaim) {
-        String claim = UUID.randomUUID().toString();
-        String previous;
-        context.lock();
-        try {
-            previous = context.mountClaim();
-            context.mountClaim(claim);
-        } finally {
-            context.unlock();
-        }
-        // Background work owns the mount until it ends. The observe-only sweep
-        // settles runs that already ended (without the observation capability
-        // nothing else does), then a row still active refuses BEFORE the
-        // transport closes any connection, so a live run keeps its stdio
-        // servers and its storage.
-        CompletionStage<Boolean> reclaimed = !parked.getAsBoolean()
-                ? CompletableFuture.completedFuture(false)
-                : safeStage(() -> executionRecovery.settleUnprovenBackgroundRows(context, false))
-                        .thenComposeAsync(swept -> executionRepository.hasActiveByRuntimeSession(
-                                context.binding().getBindingId(), context.binding().getGeneration(),
-                                context.session().getRuntimeSessionId())
-                                ? CompletableFuture.completedFuture(false)
-                                : safeStage(() -> transport.reclaimMcp(context.lease(), context.session()))
-                                        .thenComposeAsync(ignored -> !parked.getAsBoolean()
-                                                ? CompletableFuture.completedFuture(false)
-                                                : executionRecovery.releaseMountAfterSweep(context, claim,
-                                                        context.session().getRuntimeSessionId()), inReclaim),
-                                inReclaim);
-        return reclaimed.whenComplete((released, error) -> {
-            context.lock();
-            try {
-                if (!Boolean.TRUE.equals(released) && claim.equals(context.mountClaim())) {
-                    context.mountClaim(previous);
-                }
-            } finally {
-                context.unlock();
+        return mounts.run(context, Mode.PARK, null, op -> {
+            if (!parked.getAsBoolean()) {
+                return CompletableFuture.completedFuture(false);
             }
+            return executionRecovery.settleUnprovenBackgroundRows(context, false)
+                    .thenComposeAsync(ignored -> {
+                        if (executionRepository.hasActiveByRuntimeSession(context.binding().getBindingId(),
+                                context.binding().getGeneration(), context.session().getRuntimeSessionId())) {
+                            return CompletableFuture.completedFuture(false);
+                        }
+                        mounts.verify(op);
+                        return transport.reclaimMcp(context.lease(), context.session())
+                                .thenComposeAsync(closed -> parked.getAsBoolean()
+                                        ? executionRecovery.releaseMountAfterSweep(context, op.id())
+                                        : CompletableFuture.completedFuture(false), inReclaim);
+                    }, inReclaim);
         });
+    }
+
+    CompletionStage<Boolean> drainBackgroundProcesses(SessionContext context, String claim) {
+        return mounts.run(context, Mode.CLAIMED, claim, op -> {
+            bindingRegistry.requireReadySessionRecord(context);
+            return executionRecovery.settleUnprovenBackgroundRows(context, true, () -> mounts.verify(op))
+                    .thenApply(ignored -> {
+                        context.lock();
+                        try {
+                            bindingRegistry.requireReadySessionRecord(context);
+                            if (context.hasActiveControl() || executionRepository.hasActiveByRuntimeSession(
+                                    context.binding().getBindingId(), context.binding().getGeneration(),
+                                    context.session().getRuntimeSessionId())) {
+                                throw conflict("runtime_session_busy", "Runtime Session has unfinished work");
+                            }
+                            return true;
+                        } finally {
+                            context.unlock();
+                        }
+                    });
+        });
+    }
+
+    CompletionStage<Boolean> releaseMount(SessionContext context, String claim) {
+        return mounts.run(context, Mode.CLAIMED, claim, op -> executionRecovery.settleUnprovenBackgroundRows(context, false)
+                .thenCompose(ignored -> executionRecovery.releaseMountAfterSweep(context, op.id())));
     }
 
     CompletionStage<Boolean> releaseSession(
@@ -152,12 +158,6 @@ final class RuntimeSessionRelease {
             return failed(unavailable("runtime_reconciliation_required",
                     "Runtime release requires recovery of the original generation"));
         }
-        if (!provisioner.isUsable(context.lease())) {
-            if (parent.isDrainRequested()) {
-                return failed(conflict("workspace_close_identity_unverified", "Original worker cannot release its Session"));
-            }
-            return releaseUnusableSession(context);
-        }
         CompletableFuture<Boolean> attempt = new CompletableFuture<>();
         context.lock();
         try {
@@ -168,8 +168,16 @@ final class RuntimeSessionRelease {
         } finally {
             context.unlock();
         }
-        CompletionStage<Boolean> run = executionRecovery.settleUnprovenBackgroundRows(context, drain)
-                .thenCompose(ignored -> releaseSessionAfterSweep(context, drain));
+        CompletionStage<Boolean> run = mounts.run(context, Mode.RELEASE, null, op -> {
+            if (!provisioner.isUsable(context.lease())) {
+                if (parent.isDrainRequested()) {
+                    return failed(conflict("workspace_close_identity_unverified", "Original worker cannot release its Session"));
+                }
+                return releaseUnusableSession(context);
+            }
+            return executionRecovery.settleUnprovenBackgroundRows(context, drain, () -> mounts.verify(op))
+                        .thenCompose(ignored -> releaseSessionAfterSweep(context, drain, op.id()));
+        });
         run.whenComplete((result, error) -> {
             if (error != null) {
                 context.releaseAttempt(null);
@@ -187,7 +195,7 @@ final class RuntimeSessionRelease {
     }
 
     private CompletionStage<Boolean> releaseSessionAfterSweep(
-            SessionContext context, boolean drain) {
+            SessionContext context, boolean drain, String operation) {
         boolean backgroundBusy;
         context.lock();
         try {
@@ -209,7 +217,7 @@ final class RuntimeSessionRelease {
             context.unlock();
         }
         if (!backgroundBusy) {
-            return completeSessionRelease(context);
+            return completeSessionRelease(context, operation);
         }
         if (!drain) {
             // Routine release: the sweep stopped nothing, so a live hold is
@@ -227,7 +235,7 @@ final class RuntimeSessionRelease {
     }
 
     private CompletionStage<Boolean> completeSessionRelease(
-            SessionContext context) {
+            SessionContext context, String operation) {
         CompletableFuture<Boolean> result;
         RuntimeSessionRecord releasing;
         context.lock();
@@ -242,7 +250,7 @@ final class RuntimeSessionRelease {
                 throw conflict("runtime_session_busy",
                         "Runtime Session has an active operation");
             }
-            releasing = transitionSessionToReleasing(context);
+            releasing = transitionSessionToReleasing(context, operation);
             if (releasing.getState()
                     == RuntimeSessionRecord.State.RELEASED) {
                 bindingRegistry.removeSession(context.session().getRuntimeSessionId());
@@ -284,8 +292,11 @@ final class RuntimeSessionRelease {
                 "Runtime release requires durable proof that old writers stopped"));
     }
 
-    RuntimeSessionRecord transitionSessionToReleasing(
-            SessionContext context) {
+    RuntimeSessionRecord transitionSessionToReleasing(SessionContext context) {
+        return transitionSessionToReleasing(context, null);
+    }
+
+    private RuntimeSessionRecord transitionSessionToReleasing(SessionContext context, String operation) {
         RuntimeSessionRecord current = sessionRepository.findById(
                 context.session().getScope(),
                 context.session().getRuntimeSessionId());
@@ -327,7 +338,7 @@ final class RuntimeSessionRelease {
             // gap between the check and the CAS.
             RuntimeSessionRecord updated =
                     bindingRepository.beginSessionRelease(sessionRepository,
-                            executionRepository, current);
+                            executionRepository, current.withMountOperation(operation));
             if (updated != null) {
                 return updated;
             }

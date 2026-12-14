@@ -1255,6 +1255,18 @@ it('hands the mount back only under the claim its acquire recorded before the re
   await expect(broker.releaseMount(claim!)).rejects.toThrow('unconfirmed');
 });
 
+it('requires an affirmative drain response for the claimed Runtime', async () => {
+  let confirmed = false;
+  const broker = await fixture((path, body) => {
+    expect(path).toBe('/internal/runtime-broker/v1/tool-sessions/turn:drain');
+    expect(body).toMatchObject({ ...identity, mountClaimId: 'claim' });
+    return { body: { ...identity, drained: confirmed } };
+  });
+  await expect(broker.drain('claim')).rejects.toThrow('unconfirmed');
+  confirmed = true;
+  await expect(broker.drain('claim')).resolves.toBeUndefined();
+});
+
 it('retries a cancellation whose transport reply was lost without restarting', async () => {
   const paths: string[] = [];
   let cancellations = 0;

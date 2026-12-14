@@ -1655,6 +1655,11 @@ class DurableRuntimeRecoveryTest {
     private static final class GatedSessionRepository
             implements RuntimeSessionRepository {
         @Override
+        public RuntimeMountOperation.Store mountOperations() {
+            return delegate.mountOperations();
+        }
+
+        @Override
         public RuntimeSessionRecord findHistorical(String tenant, String harness, String runtime) {
             return delegate.findHistorical(tenant, harness, runtime);
         }

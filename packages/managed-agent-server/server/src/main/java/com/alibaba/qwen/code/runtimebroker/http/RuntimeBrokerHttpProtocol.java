@@ -522,6 +522,20 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                             runtimeSessionId, "released", released));
             return;
         }
+        if ("POST".equals(exchange.getRequestMethod()) && suffix.endsWith(":drain")) {
+            String runtimeSessionId = pathId(suffix.substring(0, suffix.length() - ":drain".length()));
+            Map<String, Object> body = requestBody(exchange, "drain request");
+            requireProtocol(body);
+            JsonCodec.requiredString(body, "requestId", "drain request");
+            String harnessSessionId = JsonCodec.requiredString(body, "harnessSessionId", "drain request");
+            if (!runtimeSessionId.equals(JsonCodec.requiredString(body, "runtimeSessionId", "drain request"))) {
+                throw new RuntimeBrokerException(409, "runtime_session_conflict", "Runtime Session identity differs", false);
+            }
+            String claim = JsonCodec.requiredString(body, "mountClaimId", "drain request");
+            complete(exchange, service.drain(harnessSessionId, runtimeSessionId, claim, lifecycleAuthority(exchange)),
+                    drained -> envelope(harnessSessionId, runtimeSessionId, "drained", drained));
+            return;
+        }
         if ("POST".equals(exchange.getRequestMethod())
                 && suffix.endsWith(":release-mount")) {
             String runtimeSessionId = pathId(suffix.substring(0,
@@ -1114,6 +1128,9 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
             }
             if (suffix.endsWith("/control")) {
                 return ROUTE_PREFIX + "/tool-sessions/{id}/control";
+            }
+            if (suffix.endsWith(":drain")) {
+                return ROUTE_PREFIX + "/tool-sessions/{id}:drain";
             }
             if (suffix.endsWith(":release-mount")) {
                 return ROUTE_PREFIX + "/tool-sessions/{id}:release-mount";
