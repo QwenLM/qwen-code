@@ -851,6 +851,7 @@ export const ZH: Messages = {
   'toolName.omni_transcribe_audio': '转写音频',
   'toolName.omni_recall_media_memory': '召回媒体记忆',
   'toolName.display_image': '显示图片',
+  'toolName.prune_tool_result': '精简工具结果',
   // web-shell-only wire aliases (see TOOL_DISPLAY_NAMES in toolFormatting.ts)
   'toolName.bash': '运行命令',
   'toolName.shell': 'Shell 命令',
@@ -1136,6 +1137,9 @@ export const ZH: Messages = {
   'artifact.field.updated': '更新时间',
   'artifact.field.tool': '工具',
   'artifact.field.toolCall': '工具调用',
+  'artifact.field.turn': '轮次',
+  'artifact.field.revision': '版本',
+  'artifact.field.content': '内容',
   'artifact.descriptionSection': '描述',
   'artifact.detailsSection': '详情',
   'artifact.locationSection': '位置',
@@ -4727,22 +4731,35 @@ export const ZH: Messages = {
   'tool.status.failed': '执行失败',
   'toolGroup.moreKinds': (v) => ` +${v?.count ?? 0}`,
   'toolGroup.summary': (v) => `调用了 ${v?.count ?? 0} 个工具`,
-  'toolGroup.summary.ranAgents': (v) => `已运行 ${v?.count ?? 0} 个智能体`,
+  'toolGroup.summary.ranAgents': (v) =>
+    v?.compact
+      ? `智能体 ${v.count ?? 0} 个`
+      : `已运行 ${v?.count ?? 0} 个智能体`,
   'toolGroup.summary.editedFiles': (v) =>
     `${v?.compact ? '' : '已'}编辑文件 ${v?.count ?? 0} 次`,
   'toolGroup.summary.ranCommands': (v) =>
-    v?.compact ? `执行命令 ${v.count} 次` : `已运行 ${v?.count ?? 0} 条命令`,
+    v?.compact
+      ? `执行命令 ${v.count ?? 0} 次`
+      : `已运行 ${v?.count ?? 0} 条命令`,
   'toolGroup.summary.readFiles': (v) =>
     `${v?.compact ? '' : '已'}读取文件 ${v?.count ?? 0} 次`,
   'toolGroup.summary.searched': (v) =>
     `${v?.compact ? '' : '已'}搜索 ${v?.count ?? 0} 次`,
   'toolGroup.summary.updatedTodos': (v) =>
-    Number(v?.count ?? 0) > 1
-      ? `已更新任务清单 ${v?.count ?? 0} 次`
-      : '已更新任务清单',
+    v?.compact
+      ? `更新任务清单 ${v.count ?? 0} 次`
+      : Number(v?.count ?? 0) > 1
+        ? `已更新任务清单 ${v?.count ?? 0} 次`
+        : '已更新任务清单',
   'toolGroup.summary.provideInformation': '补充信息',
-  'toolGroup.summary.askedQuestions': (v) => `已询问 ${v?.count ?? 0} 个问题`,
-  'toolGroup.summary.otherTools': (v) => `调用了 ${v?.count ?? 0} 个工具`,
+  'toolGroup.summary.askedQuestions': (v) =>
+    v?.compact
+      ? `询问 ${v.count ?? 0} 个问题`
+      : `已询问 ${v?.count ?? 0} 个问题`,
+  'toolGroup.summary.otherTools': (v) =>
+    v?.compact
+      ? `其他工具 ${v.count ?? 0} 次`
+      : `调用了 ${v?.count ?? 0} 个工具`,
   'toolGroup.running': (v) =>
     Number(v?.count ?? 0) > 1
       ? `正在执行 ${v?.count ?? 0} 个工具：${v?.name ?? '工具'}`

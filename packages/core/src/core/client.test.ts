@@ -98,6 +98,7 @@ import {
   LlmEventType,
   Turn,
   type ServerLlmStreamEvent,
+  type TurnRunOptions,
 } from './turn.js';
 import { LoopReason, LoopType } from '../telemetry/types.js';
 import { logMemoryRecallDelivery } from '../telemetry/index.js';
@@ -4495,6 +4496,36 @@ describe('Gemini Client (client.ts)', () => {
       );
     });
 
+    it.each([
+      [SessionStartSource.Compact, 1],
+      [SessionStartSource.Clear, 0],
+    ] as const)(
+      'handles pending image reminders across %s',
+      async (source, count) => {
+        const reg = registryMock();
+        const image = { name: ToolNames.IMAGE_GEN };
+        reg.getTool.mockImplementation((name: string) =>
+          name === image.name ? image : bridgeOnly(name),
+        );
+        reg.getFunctionDeclarations.mockReturnValue([image]);
+        await client.setTools();
+        const denial = modelText('image_gen is unavailable.');
+        await client.startChat([denial], source);
+        const addHistory = quietChat();
+        const notices = () =>
+          addHistory.mock.calls.filter(([entry]) =>
+            entry.parts?.[0]?.text?.includes('image_gen is now available'),
+          );
+        await refreshAndRun(SendMessageType.ToolResult);
+        expect(notices()).toHaveLength(0);
+        await runTurn(SendMessageType.Cron);
+        expect(notices()).toHaveLength(count);
+        await runTurn();
+        expect(notices()).toHaveLength(count);
+        expect(client.getHistory()).toContainEqual(denial);
+      },
+    );
+
     it('queues and drains a reminder for newly registered MCP deferred tools', async () => {
       bridgedRegistry(additionTool());
       const setSystemInstructionSpy = vi
@@ -6832,8 +6863,8 @@ describe('Gemini Client (client.ts)', () => {
   describe('tryCompressChatFast', () => {
     let mcTmpDir: string;
 
-    // Real on-disk files so client.ts's `fsPromises.stat(filePath)` succeeds.
-    // `node:fs` is mocked but `node:fs/promises` is not.
+    // Real on-disk files so the disarm path's `fsPromises.stat(filePath)`
+    // succeeds. `node:fs` is mocked but `node:fs/promises` is not.
     beforeEach(async () => {
       mcTmpDir = await mkdtemp(join(tmpdir(), 'qwen-compress-fast-'));
     });
@@ -15271,11 +15302,13 @@ Other open files:
           .mockImplementationOnce(() => {
             throw new Error('setup failed before history push');
           });
+        const onAdmitted = vi.fn();
         const restore = vi.fn();
         const getSteerInput = vi
           .fn<() => Promise<SteerInput | undefined>>()
           .mockResolvedValueOnce({
             parts: [{ text: 'do not lose this' }],
+            onAdmitted,
             accept: vi.fn(),
             restore,
           });
@@ -15288,6 +15321,7 @@ Other open files:
         ).rejects.toThrow('setup failed before history push');
 
         expect(restore).toHaveBeenCalledOnce();
+        expect(onAdmitted).not.toHaveBeenCalled();
       });
 
       /** The live chat's push counter, driven through `counter.n`. */
@@ -15312,14 +15346,23 @@ Other open files:
 
       it('settles an attached ToolResult steer only after history accepts it', async () => {
         const pushes = pushCounter();
-        mockTurnRunFn.mockImplementation((_model, request) => {
-          publishPushSnapshot(request, pushes.n);
-          pushes.n = 1;
-          return textTurn('response');
-        });
         const steer = steerCarrier();
+        const onAdmitted = vi.fn();
+        mockTurnRunFn.mockImplementation(
+          (_model, request, _signal, _prepared, runOptions: TurnRunOptions) => {
+            publishPushSnapshot(request, pushes.n);
+            pushes.n = 1;
+            runOptions?.onStreamReady?.();
+            expect(onAdmitted).toHaveBeenCalledOnce();
+            expect(steer.accept).not.toHaveBeenCalled();
+            return textTurn('response');
+          },
+        );
 
-        await steerRun('prompt-attached-steer-accept', steer.options);
+        await steerRun('prompt-attached-steer-accept', {
+          ...steer.options,
+          steerInput: { ...steer.options.steerInput, onAdmitted },
+        });
 
         expect(steer.accept).toHaveBeenCalledOnce();
         expect(steer.restore).not.toHaveBeenCalled();
