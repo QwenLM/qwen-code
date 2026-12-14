@@ -315,12 +315,15 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,144,143 and the merged build FAILED with exit 1 ("expected <= 2144143");
 // re-tracking to the measurement clears it. Both sides' ledger rows are kept.
 // FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
-// Merging main 575070c67b (#20572) measures 2,147,502 injected JS bytes on
-// Node 22 (component CSS 1,948,296); 575070c67b has no web-shell/web-templates
-// changes over 1f0463a81f, whose post-merge Build unit-test tree run measured
-// the same 2,147,502 (566 bytes above the prior 2,146,936 hard ceiling).
-// This PR adds no transcript bytes (+0 over main). Re-track to the measured
-// 2,147,502 with the same 713 / 1,713 margins.
+// Merging main 575070c67bb6 on top of d6c3fd66f0 measures 2,147,502 injected
+// JS bytes on Node 22.23.4 x64 (component CSS 1,948,296): +2,279 JS over the
+// 2,145,223 row above, all main's own. This branch touches no
+// web-templates/transcript file and none of its changed web-shell identifiers
+// reach the unminified transcript entry, so it contributes 0 bytes. Main alone
+// was not re-measured. This re-track is required, not fidelity: main's own
+// 2,145,223 pin put the hard ceiling at 2,146,936 and the merged build FAILED
+// with exit 1 ("expected <= 2146936"); re-tracking to the measurement clears
+// it. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_147_502;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
