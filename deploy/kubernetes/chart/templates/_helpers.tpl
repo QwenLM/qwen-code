@@ -52,6 +52,14 @@ true
 {{- fail (printf "Set eventTransport.%s when eventTransport.enabled is true." $field) -}}
 {{- end -}}
 {{- end -}}
+{{- $rawWakeShards := $eventTransport.wakeBootstrapShards -}}
+{{- if not (or (kindIs "int" $rawWakeShards) (kindIs "int64" $rawWakeShards) (kindIs "float64" $rawWakeShards) (eq (typeOf $rawWakeShards) "json.Number")) -}}
+{{- fail "Set eventTransport.wakeBootstrapShards to an integer between 1 and 256." -}}
+{{- end -}}
+{{- $wakeShards := int $rawWakeShards -}}
+{{- if or (ne (float64 $wakeShards) (float64 $rawWakeShards)) (lt $wakeShards 1) (gt $wakeShards 256) -}}
+{{- fail "Set eventTransport.wakeBootstrapShards to an integer between 1 and 256." -}}
+{{- end -}}
 {{- if $secretName -}}
 {{- $existing := lookup "v1" "Secret" .Release.Namespace $secretName -}}
 {{- if $existing -}}

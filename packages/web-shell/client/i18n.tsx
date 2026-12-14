@@ -21,6 +21,7 @@ import { ARTIFACT_LIBRARY_MESSAGES_EN } from './components/managed/managed-artif
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages.js';
+import { SESSION_STACK_MESSAGES_EN } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
@@ -3218,6 +3219,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'background.peer': 'Cross-session message',
   'background.details': 'View details',
   'background.processing': (v) => `Processing ${v?.label ?? ''} results`,
+  'background.peerFrom': (v) => `From another session (${v?.who ?? ''})`,
+  'background.peerController': (v) => `Controller (${v?.who ?? ''})`,
+  'background.peerProcess': (v) => `Process (${v?.who ?? ''})`,
   'background.source': 'Source',
   'background.pending': 'Awaiting processing',
   'background.rounds.shell': (v) => `${v?.count ?? 0} background shell rounds`,
@@ -4555,7 +4559,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     if (seconds > 0) parts.push(`${seconds}s`);
     return parts.length > 0 ? parts.join(' ') : '0s';
   },
-  'stream.tokens': (v) => `${v?.count ?? 0} tokens`,
+  'stream.tokens': (v) => `${v?.count ?? 0} tok`,
   'stream.tokensEstimate':
     'Estimated output tokens, derived from streamed characters; includes tool arguments and subagent usage.',
   'waitingGame.title': 'Juust Relax',
@@ -5812,6 +5816,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...TRAJECTORY_WINDOW_MESSAGES_EN,
   ...ARCHIVED_SESSIONS_MESSAGES_EN,
   ...PR_ATTENTION_MESSAGES_EN,
+  ...SESSION_STACK_MESSAGES_EN,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_EN,
   ...DAEMON_STATUS_MESSAGES_EN,
 };

@@ -84,6 +84,11 @@ interface ChatContextHeaderProps {
   secondaryContent?: ReactNode;
   /** Parent session breadcrumb for derived child sessions; hidden when omitted. */
   parentSession?: ChatContextHeaderParentSession;
+  /**
+   * Stacked-session entry rendered beside the title, after the parent
+   * breadcrumb when there is one; hidden when omitted.
+   */
+  stackEntry?: ReactNode;
   /** Names where the chat runs, beside the actions; hidden when omitted. */
   location?: ReactNode;
   /**
@@ -143,6 +148,7 @@ export function ChatContextHeader({
   content,
   secondaryContent,
   parentSession,
+  stackEntry,
   location,
   workspaceName,
   workspacePath,
@@ -254,56 +260,64 @@ export function ChatContextHeader({
         }`}
       >
         <div className={styles.primaryContent}>
-          {parentSession && content ? (
+          {(parentSession || stackEntry) && content ? (
             <div className={styles.titleLine}>
-              {parentSession.onOpen ? (
-                <button
-                  type="button"
-                  className={styles.parentBreadcrumb}
-                  data-testid="chat-header-parent-session"
-                  aria-label={
-                    parentSession.hasResolvedName === false
-                      ? t('sidebar.parentSession')
-                      : t('chatHeader.backToParentSession', {
-                          name: parentSession.label,
-                        })
-                  }
-                  title={
-                    parentSession.hasResolvedName === false
-                      ? t('sidebar.parentSession')
-                      : t('chatHeader.backToParentSession', {
-                          name: parentSession.label,
-                        })
-                  }
-                  onClick={parentSession.onOpen}
-                >
-                  <CornerUpLeftIcon
-                    className="rtl:-scale-x-100"
+              {parentSession ? (
+                <>
+                  {parentSession.onOpen ? (
+                    <button
+                      type="button"
+                      className={styles.parentBreadcrumb}
+                      data-testid="chat-header-parent-session"
+                      aria-label={
+                        parentSession.hasResolvedName === false
+                          ? t('sidebar.parentSession')
+                          : t('chatHeader.backToParentSession', {
+                              name: parentSession.label,
+                            })
+                      }
+                      title={
+                        parentSession.hasResolvedName === false
+                          ? t('sidebar.parentSession')
+                          : t('chatHeader.backToParentSession', {
+                              name: parentSession.label,
+                            })
+                      }
+                      onClick={parentSession.onOpen}
+                    >
+                      <CornerUpLeftIcon
+                        className="rtl:-scale-x-100"
+                        aria-hidden="true"
+                      />
+                      <span className={styles.parentBreadcrumbLabel}>
+                        {parentSession.label}
+                      </span>
+                    </button>
+                  ) : (
+                    <span
+                      className={styles.parentBreadcrumbReadOnly}
+                      data-testid="chat-header-parent-session-readonly"
+                      title={parentSession.label}
+                    >
+                      <CornerUpLeftIcon
+                        className="rtl:-scale-x-100"
+                        aria-hidden="true"
+                      />
+                      <span className={styles.parentBreadcrumbLabel}>
+                        {parentSession.label}
+                      </span>
+                    </span>
+                  )}
+                  <span
+                    className={styles.breadcrumbSeparator}
                     aria-hidden="true"
-                  />
-                  <span className={styles.parentBreadcrumbLabel}>
-                    {parentSession.label}
+                  >
+                    /
                   </span>
-                </button>
-              ) : (
-                <span
-                  className={styles.parentBreadcrumbReadOnly}
-                  data-testid="chat-header-parent-session-readonly"
-                  title={parentSession.label}
-                >
-                  <CornerUpLeftIcon
-                    className="rtl:-scale-x-100"
-                    aria-hidden="true"
-                  />
-                  <span className={styles.parentBreadcrumbLabel}>
-                    {parentSession.label}
-                  </span>
-                </span>
-              )}
-              <span className={styles.breadcrumbSeparator} aria-hidden="true">
-                /
-              </span>
+                </>
+              ) : null}
               <span className={styles.titleText}>{content}</span>
+              {stackEntry}
             </div>
           ) : (
             content
