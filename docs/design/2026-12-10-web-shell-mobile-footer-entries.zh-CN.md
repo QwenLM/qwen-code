@@ -774,8 +774,13 @@ dump 证实抽屉渲染的是 `_railLayout_`，在导航抽屉打开前不存在
 1. §4.2 称 `DESKTOP_DEFAULT_FOOTER_ITEMS`「已无消费者」。在父提交上它有两个——独立壳
    显式物化的底栏列表与侧边栏内部兜底——本次改动把两处都改接，此后才无读取方。
    影响面现归因于本 PR，而不是描述成原本就存在。
-2. §5 把 `build-artifact.test.ts` 记为 §17「新增」。`git log --diff-filter=A` 显示该
-   文件由上游 `13385f5c6d5d`（`#19681`）新增；§17 只是新增了一条用例。
+2. §5 把 `build-artifact.test.ts` 记为 §17「新增」。稳健证据是该文件不在本 PR 的
+   新增文件集合里：`git diff --name-status origin/main...HEAD` 报 `M`，与历史简化
+   无关。在本完整克隆中 `git log --diff-filter=A` 指名 `13385f5c6d5d`（`#19681`，
+   2026-12-10），其对该路径的 stat 正是整份 1,066 行的新增；§17 只是新增了一条
+   用例。某浅克隆 verify 车道报了另一个新增提交（`4bbf319f`，`#19837`）——该提交
+   是单亲提交，在本克隆里根本未触碰该路径，故应依据 `M` 状态，而不是对历史
+   简化敏感的 `--diff-filter=A` 输出。
 3. §5 把两个新移动端键的五语言门禁归给 `i18n.test.ts` 平价套件。该扫描由 EN 目录
    推导，但只比对 en 与 zh-CN；真正的五语言门禁是 `LocalFilesPanel.test.tsx` 中两个
    `WEB_SHELL_LANGUAGES` 用例。
@@ -814,7 +819,9 @@ dump 证实抽屉渲染的是 `_railLayout_`，在导航抽屉打开前不存在
 
 **验证。** 14 套件 **533/533**；`ts-file-size-ratchet` 通过（4352 个生产文件测量、
 35 个 pin）；按当前 merge-base 本地运行 `check-test-file-size` evaluator：**0 RED**，
-一条既有非阻断 advisory（`App.custom-sidebar.test.tsx`，1,094 行）；Oxlint 与 ESLint
+一条既有非阻断 advisory（`App.custom-sidebar.test.tsx`，按门禁自己的
+`countLogicalLines` 为 **1,093** 行；本节早先草稿写 1,094，是因为本地驱动用
+`split('\n').length` 计数，把结尾换行多算了一行）；Oxlint 与 ESLint
 **22 文件 0/0**；Prettier 净；全仓 `npm run build`（`0`）与 `npm run typecheck`
 （`0`），两份日志中 `error TS` 行数均为 0。
 
@@ -843,3 +850,68 @@ sha256 为 `4e14278170dc056d3be4c64b736d42601be389fb359fdaaab68d11e8826d551b`，
 驱动改写并还原了五个源文件，使其 mtime 比 `dist` 新。当时基线臂 185 条检查全部通过，
 head 臂根本没跑。重建 `@qwen-code/web-shell`（exit 0，源码与代码 diff 哈希未变）后
 重跑，得到上面干净的 406 检查结果。守卫起了作用，不涉及任何产品缺陷。
+
+## 21. 跟进：答复 verify 第 24 轮、承接已落地的上游修复、渲染器基线重定
+
+一份新的沙箱 verify 报告（`issuecomment-7685073394`，run `49195150753`，head
+`54e64d1d4e3a`）在上一轮枚举之后到达，判定 **findings**：脚本断言 123/124、14 套件
+550/550、抖动门 9 文件 × 5 轮无分歧。其唯一失败项指向本设计记录，不是行为。
+
+**F1 不复现，引用成立。** 报告称 `13385f5c6d5d` 不存在、`build-artifact.test.ts`
+由 `4bbf319f`（`#19837`）新增。用文件存在性取证即可决定性判定，且不依赖历史简化：
+在 `4bbf319f^` 时该文件**已存在**，故该提交不可能是新增者；在 `13385f5c6d5d^` 时
+**不存在**、在 `13385f5c6d5d` 时存在，其 stat 正是整份 1,066 行新增。`4bbf319f`
+是单亲提交，根本未触碰该路径。两者都是 `origin/main` 的祖先。§20 第 2 条现以
+稳健证据领先——`git diff --name-status` 报该文件为 `M` 而非 `A`——并记录浅克隆
+分歧，不再依赖 `--diff-filter=A`。
+
+**Corrections 的行数 off-by-one 是真的，已修。** §20 原写
+`App.custom-sidebar.test.tsx` 为 1,094 行。门禁自己的 `countLogicalLines` 返回
+**1,093**（base 993、净增 100）；本地驱动此前用 `split('\n').length`，把结尾换行
+多算一行。双语现均写 1,093 并点名计数规则。改用 `countLogicalLines` 重跑 evaluator
+得 **0 RED**、一条 1,093 行的 yellow advisory，与报告完全一致。F2、PF-2、PF-4 即
+同一条既有 advisory 与已披露的 §10 边界，报告本轮不要求动作。
+
+**上游修复已落地，故继承构建红是承接而非夹带。** `#20394` 于
+`2026-12-14T02:21:24Z` 合入（`87934284a4e4`）。已合并 `origin/main`
+`df70e3c5edd9`（19 提交、干净、无冲突；`--remerge-diff` 无手写 hunk）。
+`packages/sdk-typescript/scripts/build.js` 中两条
+`rmSync(join(daemonDir, 'types-sync.d.ts'…))` 已消失，且 `#20394` 是本 head 的祖先。
+该合并还把三份清单里的 `@qwen-code/sdk-protocol` 由 `link:` 改为 `file:`，故重建前
+先跑 `corepack pnpm install --frozen-lockfile`（exit 0）。本 PR 触碰的每个生产文件
+——`platform.ts`、`footerDefaults.ts`、`LocalFilesPanel.tsx`、
+`DesktopRelayControl.tsx`、`main.tsx`——合并前后逐字节一致，`App.tsx` 仍与 main
+逐字节一致（24 改动文件）。
+
+**另一条继承红取代了它。** `ts-file-size-ratchet` 现在红在
+`packages/sdk-typescript/src/daemon/types.ts`：6,854 行对 6,846 上限。该文件、
+`scripts/ts-file-size-ratchet.json` 中的 pin、以及棘轮脚本本身**全部与 main 逐字节
+一致**，且该文件不在本 PR 的 diff 中；它由 `e6d355704580`（`#20296`）增长。故这是
+main 自身的棘轮红，本分支只是继承——只归因，不在此修复。
+
+**渲染器告警条件已消失。** main 把 `MEASURED_DOCUMENT_RUNTIME_BYTES` 重定为
+**2,198,703**，恰等于本树实测：增量 **0 字节**，距 2,199,416 警告线 713、距
+2,200,416 硬上限 1,713，门禁不再打印告警。`build.mjs` 与 main 逐字节一致。唯一
+残留的构建告警是 `sdk-typescript` 的浏览器 daemon SDK 体积（347,935 字节超
+221,184 警告线），该包不在本 PR 改动面。
+
+**本 head 验证。** `corepack pnpm install --frozen-lockfile`（`0`）、全仓
+`npm run build`（`0`）与 `npm run typecheck`（`0`），两份日志 0 条 `error TS`；
+14 套件 **533/533**（按 §20 的清单；报告的 550/550 用了更大的交叉核对集合，两个
+总数不可直接比较）；`check-test-file-size` evaluator **0 RED**，仅那条 1,093 行
+advisory。
+
+**真实浏览器终门按新 merge-base 重跑，双引擎全绿。** 真实 Chromium **46 观测 /
+406 检查**、容器 `hooks19964-wk:r6` 真实 Playwright WebKit **32 观测 / 294 检查**，
+零失败，两臂相等（Chromium 23/23、WebKit 16/16），基线 `df70e3c5edd9`，两者同跑于
+工作树 diff sha256
+`8982b9dc4575ef7759d56fda27b9f995e93b6aac81c37035c3745acc7c6fe18f`。因合并移动了
+基线，本次是**重跑**而非承接上一轮证据。
+
+本轮踩到两处 rig 故障，如实记录而非抹平。基线臂构建先是两次失败且无任何断言失败：
+harness 给该构建的上限是 600 秒，而新 merge-base 需要更久（依赖工作区之后还有三次
+vite、`tsc` 与 notices）。在基线树里手工跑同一条 `build:steps` 退出 0，据此把原因
+定位到时限而非代码，遂把本地 harness 上限提到 1,800 秒。随后一次运行 404/404 检查
+全过，但有一个 **base** 臂单元格（`embedded:rich:arm-no-hints`，等中继弹层 30 秒）
+报 harness 级 `TimeoutError`。base 臂是纯 main，不可能是本 PR 回归；完整重跑一次
+即得 46/406 且无 harness 错误——属瞬时，不归因于本改动。

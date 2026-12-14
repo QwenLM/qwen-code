@@ -983,9 +983,15 @@ caller, so that item was already closed.
    internal fallback — and this change rewires both, after which it has no reader.
    The blast radius is now attributed to this PR rather than described as
    pre-existing.
-2. §5 credited §17 with _adding_ `build-artifact.test.ts`. `git log --diff-filter=A`
-   shows the file was added upstream by `13385f5c6d5d` (`#19681`); §17 added a case
-   to it.
+2. §5 credited §17 with _adding_ `build-artifact.test.ts`. The robust evidence is
+   that the file is not in this PR's added-file set:
+   `git diff --name-status origin/main...HEAD` reports it as `M`, which does not
+   depend on history simplification. In this full clone `git log --diff-filter=A`
+   names `13385f5c6d5d` (`#19681`, 2026-12-10), whose stat for that path is the
+   whole 1,066-line add; §17 added a case to it. A shallow verify clone reported a
+   different add commit (`4bbf319f`, `#19837`) — that commit is single-parent and
+   does not touch the path here at all, so the `M` status is what to rely on
+   rather than the simplification-sensitive `--diff-filter=A` output.
 3. §5 attributed the five-language gate for the two new mobile keys to the
    `i18n.test.ts` parity suite. That sweep is derived from the EN catalog but
    compares en against zh-CN only; the all-five-language gate is the two
@@ -1041,7 +1047,10 @@ positive control.
 **Verification.** 14 suites **533/533**; `ts-file-size-ratchet` passes (4352
 production files measured, 35 pinned); the `check-test-file-size` evaluator run
 locally against the current merge-base reports **0 RED** with one standing
-non-blocking advisory (`App.custom-sidebar.test.tsx`, 1,094 lines); Oxlint and
+non-blocking advisory (`App.custom-sidebar.test.tsx`, **1,093** lines by the
+gate's own `countLogicalLines`; an earlier draft of this section said 1,094
+because the local driver counted `split('\n').length`, which over-counts the
+trailing newline by one); Oxlint and
 ESLint **0/0 on 22 files**; Prettier clean; full workspace `npm run build` (`0`)
 and `npm run typecheck` (`0`), 0 `error TS` lines in either log.
 
@@ -1078,3 +1087,82 @@ source files, leaving their mtimes newer than `dist`. All 185 base-arm checks
 passed and the head arm never ran. Rebuilding `@qwen-code/web-shell` (exit 0,
 source and code diff hash unchanged) and re-running produced the clean 406-check
 result above. The guard did its job; no product defect was involved.
+
+## 21. Follow-up: answer verify round 24, take the landed upstream fix, and re-track the renderer baseline
+
+A new sandboxed verify report (`issuecomment-7685073394`, run `49195150753`, head
+`54e64d1d4e3a`) arrived after the previous round's enumeration and judged
+**findings**: 123/124 scripted assertions, 550/550 across 14 suites, flakiness gate
+9 files × 5 rounds with no divergence. Its single failed assertion targeted this
+design record, not behaviour.
+
+**F1 is not reproduced, and the citation stands.** The report claimed
+`13385f5c6d5d` does not exist and that `4bbf319f` (`#19837`) added
+`build-artifact.test.ts`. File-existence evidence settles it without depending on
+history simplification: at `4bbf319f^` the file **already exists**, so that commit
+cannot be its add; at `13385f5c6d5d^` it **does not exist** and at `13385f5c6d5d`
+it does, with a stat of exactly the 1,066-line add. `4bbf319f` is a single-parent
+commit that does not touch the path at all. Both are ancestors of `origin/main`.
+§20 item 2 now leads with the robust evidence — `git diff --name-status` reports
+the file as `M`, not `A` — and records the shallow-clone discrepancy instead of
+resting on `--diff-filter=A`.
+
+**The Corrections off-by-one was real and is fixed.** §20 said
+`App.custom-sidebar.test.tsx` was 1,094 lines. The gate's own `countLogicalLines`
+returns **1,093** (base 993, +100 net); the local driver had used
+`split('\n').length`, which counts the trailing newline as an extra line. Both
+language versions now state 1,093 and name the counting rule. Re-running the
+evaluator with `countLogicalLines` gives **0 RED**, one yellow advisory at 1,093 —
+matching the report exactly. F2, PF-2 and PF-4 are the same standing advisory and
+the disclosed §10 boundary; the report requests no action on them this round.
+
+**The upstream fix landed, so the inherited build red is taken, not carried.**
+`#20394` merged at `2026-12-14T02:21:24Z` (`87934284a4e4`). Merged `origin/main`
+`df70e3c5edd9` (19 commits, clean, no conflicts; `--remerge-diff` prints no
+hand-written hunk). The two `rmSync(join(daemonDir, 'types-sync.d.ts'…))` lines are
+gone from `packages/sdk-typescript/scripts/build.js`, and `#20394` is an ancestor
+of this head. The merge also switches `@qwen-code/sdk-protocol` from `link:` to
+`file:` in three manifests, so `corepack pnpm install --frozen-lockfile` was run
+before rebuilding (exit 0). Every production file this PR touches —
+`platform.ts`, `footerDefaults.ts`, `LocalFilesPanel.tsx`,
+`DesktopRelayControl.tsx`, `main.tsx` — is byte-identical across the merge, and
+`App.tsx` stays byte-identical to main (24 changed files).
+
+**A different inherited red replaces it.** `ts-file-size-ratchet` now fails on
+`packages/sdk-typescript/src/daemon/types.ts`: 6,854 lines against a 6,846 ceiling.
+That file, the pin in `scripts/ts-file-size-ratchet.json`, and the ratchet script
+itself are all **byte-identical to main**, and the file is not in this PR's diff;
+it grew in `e6d355704580` (`#20296`). So main is red on its own ratchet and this
+branch only inherits it — attributed, not fixed here.
+
+**The renderer warning condition is gone.** Main re-tracked
+`MEASURED_DOCUMENT_RUNTIME_BYTES` to **2,198,703**, which is exactly what this
+tree measures: delta **0 bytes**, 713 below the 2,199,416 warning and 1,713 below
+the 2,200,416 ceiling, so the gate prints no warning. `build.mjs` is byte-identical
+to main. The only remaining build warning is `sdk-typescript`'s browser daemon SDK
+bundle (347,935 bytes over a 221,184 warning), a package this PR does not touch.
+
+**Verification at this head.** `corepack pnpm install --frozen-lockfile` (`0`),
+full workspace `npm run build` (`0`) and `npm run typecheck` (`0`), 0 `error TS`
+lines in either log; 14 suites **533/533** on the §20 list (the report's 550/550
+uses a larger cross-check set, so the two totals are not comparable);
+`check-test-file-size` evaluator **0 RED** with the single 1,093-line advisory.
+
+**Real-browser terminal gate re-run against the new merge-base, both engines
+green.** Real Chromium **46 observations / 406 checks** and container
+`hooks19964-wk:r6` real Playwright WebKit **32 observations / 294 checks**, zero
+failures, arms equal (Chromium 23/23, WebKit 16/16), base `df70e3c5edd9`, both on
+working-tree diff sha256
+`8982b9dc4575ef7759d56fda27b9f995e93b6aac81c37035c3745acc7c6fe18f`. The A/B was
+re-run rather than carried over, because the merge moved the baseline.
+
+Two rig faults were hit and are recorded rather than smoothed over. The base-arm
+build first failed twice with no failing assertion: the harness capped that build
+at 600 s, and the new merge-base needs longer (three vite passes plus `tsc` and
+notices, after the dependency workspaces). Running the same `build:steps` by hand
+in the base tree exits 0, which located the cap rather than the code as the cause;
+the local harness cap was raised to 1,800 s. Then one run finished 404/404 checks
+with a single harness-level `TimeoutError` on a **base**-arm cell
+(`embedded:rich:arm-no-hints`, waiting 30 s for the relay panel). A base arm is
+pure main, so it cannot be a PR regression, and a clean full re-run produced
+46/406 with no harness error — transient, not attributed to the change.
