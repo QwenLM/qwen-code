@@ -88,7 +88,7 @@ Web Shell 默认面向高信息密度的开发者工作流：正文为 `14px`、
 
 ## 约束与风险
 
-- **文件体积门禁**：`scripts/ts-file-size-ratchet.mjs` 执行 `HARD_LIMIT_LINES = 5000` 与 `HARD_MAX_NET_GROWTH = 30`（无静态清单）。本改动为 `App.tsx` 净增 +15 行（31376 → 31391）、为 `SettingsMessage.tsx` 净增 +14 行（2380 → 2394）；`App.tsx` 仍处于 30 行增长上限内。
+- **文件体积门禁**：`scripts/ts-file-size-ratchet.mjs` 执行 `HARD_LIMIT_LINES = 5000` 与 `HARD_MAX_NET_GROWTH = 30`（无静态清单）。本改动为 `App.tsx` 净增 +15 行、为 `SettingsMessage.tsx` 净增 +14 行，仍处于 30 行增长上限内。
 - **CSS Module 类名约定**：仅剩的两个输入框子串钩子仍依赖 Vite 局部类名格式；由构建产物测试在 `dist/` 中钉住这两个名字，并配合真实 Chromium 计算样式断言防漂移。轮次展开/收起行是 `div[role=button]` 而非 `<button>`，因此单独有一条热区规则。
 - **大字号下的窄容器溢出风险**：放大字体与 `>= 44px` 热区可能在窄侧栏或移动端触发横向滚动条；通过 `max-width: 100%; min-width: 0; overflow-wrap: break-word` 约束并在真实 Chromium 中断言 `scrollWidth <= clientWidth`。
 

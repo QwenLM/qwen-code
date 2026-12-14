@@ -88,7 +88,7 @@ Every rule is anchored on:
 
 ## Constraints and Risks
 
-- **File-size guard**: `scripts/ts-file-size-ratchet.mjs` enforces `HARD_LIMIT_LINES = 5000` with `HARD_MAX_NET_GROWTH = 30` (no static manifest). This change adds +15 net lines to `App.tsx` (31376 → 31391) and +14 to `SettingsMessage.tsx` (2380 → 2394); `App.tsx` stays inside the 30-line growth cap.
+- **File-size guard**: `scripts/ts-file-size-ratchet.mjs` enforces `HARD_LIMIT_LINES = 5000` with `HARD_MAX_NET_GROWTH = 30` (no static manifest). This change's net deltas are +15 lines for `App.tsx` and +14 for `SettingsMessage.tsx`, staying inside the 30-line growth cap.
 - **CSS Module class naming**: The two composer substring hooks still rely on Vite's local class name preservation. Mitigated by a build-artifact test that pins both names in `dist/` and by live Chromium computed-style assertions. The turn expand/collapse row is a `div[role=button]`, not a `<button>`, so it has its own hit-target rule.
 - **Horizontal overflow at larger text sizes**: Enlarging typography and button targets to `>= 44px` can cause overflow in narrow sidebars or mobile viewports. Mitigated by bounding widths (`max-width: 100%; min-width: 0; overflow-wrap: break-word`) and verifying `scrollWidth <= clientWidth` in Chromium.
 
