@@ -309,8 +309,7 @@ final class JournalFencing {
                 || !writerId.equals(head.writerId())
                 || !secureEquals(tokenHash(writerToken),
                         head.leaseTokenHash())
-                || requireUnexpired && (head.writerLeaseUntil() == null
-                        || !head.writerLeaseUntil().after(now))) {
+                || requireUnexpired && !HeadLiveness.writerLive(head, now)) {
             throw writerConflict();
         }
     }
@@ -321,8 +320,7 @@ final class JournalFencing {
         if (!"ACTIVE".equals(head.state())
                 || !secureEquals(tokenHash(writerToken),
                         head.leaseTokenHash())
-                || head.writerLeaseUntil() == null
-                || !head.writerLeaseUntil().after(now)) {
+                || !HeadLiveness.writerLive(head, now)) {
             throw writerConflict();
         }
     }
