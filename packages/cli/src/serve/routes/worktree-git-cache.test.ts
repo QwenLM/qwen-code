@@ -278,9 +278,9 @@ describe('worktree-git-cache metadata fingerprinting & invalidation', () => {
       status: makeStatus(`ttl-${++loads}`),
       computedAt: Date.now(),
     });
-    const startedAt = Date.now();
     await cache.getStatus(repo, load);
     expect(loads).toBe(1);
+    const afterFirst = Date.now();
 
     // Purely unstaged working-tree edit: documented to stay cached until TTL.
     writeFileSync(join(repo, 'a.txt'), 'unstaged edit\n');
@@ -290,7 +290,7 @@ describe('worktree-git-cache metadata fingerprinting & invalidation', () => {
 
     const nowSpy = vi
       .spyOn(Date, 'now')
-      .mockReturnValue(startedAt + WORKTREE_GIT_CACHE_TTL_MS + 1);
+      .mockReturnValue(afterFirst + WORKTREE_GIT_CACHE_TTL_MS + 1);
     try {
       await cache.getStatus(repo, load);
       expect(loads).toBe(2);
