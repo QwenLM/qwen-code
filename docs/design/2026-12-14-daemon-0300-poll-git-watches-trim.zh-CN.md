@@ -31,7 +31,7 @@
 
 - `packages/cli/src/serve/routes/autofix-pr-watches.ts`、`packages/cli/src/commands/autofix-pr/state.ts`
 - `packages/cli/src/serve/routes/workspace-git.ts`、新增 `packages/cli/src/serve/routes/worktree-git-cache.ts`、`packages/cli/src/serve/routes/workspace-git-branches.ts`、`packages/cli/src/serve/server/git-ignored.ts`、`packages/cli/src/serve/routes/git-branches-cache.ts`、`packages/core/src/utils/git-branches.ts`
-- `packages/cli/src/serve/workspace-route-runtime.ts`、`packages/cli/src/serve/routes/session.ts`（仅 `POST /sessions/live-state` 校验上限）、`packages/cli/src/serve/routes/capabilities.ts`、`packages/cli/src/serve/types.ts`、`packages/sdk-typescript/src/daemon/types.ts`、`packages/web-shell/client/session-catalog/workspace-session-live-state.ts`、`packages/web-shell/client/session-catalog/use-app-workspace-live-state.ts`、`packages/web-shell/client/components/sidebar/WebShellSidebar.tsx`、`packages/web-shell/client/components/SessionOverviewPanel.tsx`
+- `packages/cli/src/serve/workspace-route-runtime.ts`、`packages/cli/src/serve/routes/session.ts`（仅 `POST /sessions/live-state` 校验上限）、`packages/cli/src/serve/routes/capabilities.ts`、`packages/cli/src/serve/types.ts`、`packages/sdk-typescript/src/daemon/capabilities-types.ts`、`packages/web-shell/client/session-catalog/workspace-session-live-state.ts`、`packages/web-shell/client/session-catalog/use-app-workspace-live-state.ts`、`packages/web-shell/client/components/sidebar/WebShellSidebar.tsx`、`packages/web-shell/client/components/SessionOverviewPanel.tsx`
 - `packages/cli/src/acp-integration/acpAgent.ts`、新增 `packages/cli/src/acp-integration/generation-cancel.ts`、`packages/acp-bridge/src/session-control-plane.ts`
 
 严格禁止触碰（归属兄弟切片）：
@@ -46,7 +46,7 @@
 ### 1. `POST /autofix-pr/watches` 多 Worktree 校验降本
 
 1. **带 racy-mtime 保护的 `stat` 前置校验（`RACY_TMP_DIR_WINDOW_MS = 2_000`）**：
-   - 扫描阶段在 `readdir(tmpPath)` **之前**先执行 `stat(tmpPath)`，确保记录的目录指纹（`ino:size:mtimeNs:ctimeNs`）与 `dirLatestMs = max(mtimeMs, ctimeMs)` 不会掩盖扫描期间的并发写入。
+   - 扫描阶段在 `readdir(tmpPath)` **之前**先执行 `stat(tmpPath)`，确保记录的目录指纹（`ino:size:mtimeMs:ctimeMs`）与 `dirLatestMs = mtimeMs` 不会掩盖扫描期间的并发写入。
    - 缓存命中校验时先执行 `stat(tmpPath)`：
      - 目录不存在（`ENOENT`/`ENOTDIR`）或为普通文件且与 `TMP_DIR_ABSENT` 匹配时，单次 `stat` 即通过，零 `readdir`。
      - 目录存在、指纹未变且已越过 2 秒 racy-mtime 窗口（`observedAtMs - dirLatestMs >= 2_000` 且 `now - dirLatestMs >= 2_000`）时，单次 `stat` 即通过，零 `readdir`、零 `getdents`、零文件名正则扫描与数组分配。
@@ -65,9 +65,9 @@
 
 1. **关联 worktree Git 状态缓存（`worktree-git-cache.ts` + `workspace-git.ts`）**：
    - 将 `WORKTREE_GIT_CACHE_TTL_MS` 从 `2_000` 提升至 `10_000`，并为 `isBranchWorktreeCreationSupported` 单独引入 `WORKTREE_SUPPORT_CACHE_TTL_MS = 30_000`。
-   - 抽离 `packages/cli/src/serve/routes/worktree-git-cache.ts`，使用全异步、`O_NOFOLLOW | O_NONBLOCK` 有界读取计算 git 元数据指纹，覆盖 `<gitDir>/HEAD`、`<gitDir>/index`、`<gitDir>/logs/HEAD`、`<commonDir>/packed-refs`、`<commonDir>/refs/stash` 以及进行中操作标记（`MERGE_HEAD`、`REBASE_HEAD`、`CHERRY_PICK_HEAD`、`REVERT_HEAD`、`BISECT_LOG`）。
-   - 在调用 `getGitWorkingTreeStatus(gitCwd)` **之前**采样指纹，防止探测期间的并发变更污染缓存。10 秒 TTL 窗口内一旦元数据指纹变化立即失效；`wait=1` 始终强制跳过缓存。
-   - 导出 `invalidateWorktreeGitCache(cwd)`，并在 `workspace-git-branches.ts` 全部 git 写操作路由中与 `invalidateGitBranchesCache(cwd)` 同步调用。
+   - 抽离 `packages/cli/src/serve/routes/worktree-git-cache.ts`，使用全异步、`O_NOFOLLOW | O_NONBLOCK` 有界读取计算 git 元数据指纹，覆盖 `<gitDir>/HEAD`、`<gitDir>/index`、`<gitDir>/logs/HEAD`、`<commonDir>/packed-refs`、`<commonDir>/refs/stash`、当前分支 ref、经 git 配置 `branch.<name>.remote/merge` 解析出的 upstream 远程跟踪 ref，以及进行中操作标记（`MERGE_HEAD`、`REBASE_HEAD`、`CHERRY_PICK_HEAD`、`REVERT_HEAD`、`BISECT_LOG`）。
+   - 在调用 `getGitWorkingTreeStatus(gitCwd)` **之前**采样指纹，防止探测期间的并发变更污染缓存。10 秒 TTL 窗口内一旦元数据指纹变化（包括后台 fetch 推进 upstream 远程跟踪 ref）立即失效；`wait=1` 始终强制跳过缓存。
+   - 导出 `invalidateWorktreeGitCache(cwd)`，并在 `workspace-git-branches.ts` 全部 git 写操作路由（checkout、建分支、push、pull、commit）中与 `invalidateGitBranchesCache(cwd)` 同步调用。
 2. **`git-ignored.ts`（`POST /workspaces/:ws/git/check-ignore`）**：
    - 将 `GIT_IGNORED_CACHE_TTL_MS` 从 `10_000` 提升至 `300_000`（5 分钟），与 `AUTOFIX_PR_WATCHES_CACHE_TTL_MS` 对齐；每次命中均校验完整的仓库/配置图/`index`/`HEAD`/祖先 `.gitignore` 指纹，保证任何变更立即可见。
    - 为并发相同的未命中 `git check-ignore` 查询增加带引用计数取消控制的 single-flight 去重：仅当所有等待方都 abort 时才中止底层子进程，且绝不缓存被中止的结果。
@@ -83,7 +83,7 @@
 1. **独立的 live-state 批量上限（`MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES = 100`）**：
    - 在 `packages/cli/src/serve/workspace-route-runtime.ts` 新增 `MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES = 100`（与 `MAX_AUTOFIX_PR_WATCHES_BATCH_WORKSPACES = 100` 对齐），保持 `MAX_BATCH_WORKSPACES = 20` 原样不动以严格隔离 `POST /sessions/catalog` 与 `POST /sessions/restart-recovery`。
    - `packages/cli/src/serve/routes/session.ts` 的 `POST /sessions/live-state` 校验改用 `MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES`。
-   - 通过 `GET /capabilities` 广播 `limits.maxSessionLiveStateBatchWorkspaces`（同步更新 `capabilities.ts`、`serve/types.ts`、`sdk-typescript/src/daemon/types.ts`、协议文档与契约测试）。
+   - 通过 `GET /capabilities` 广播 `limits.maxSessionLiveStateBatchWorkspaces`（同步更新 `capabilities.ts`、`serve/types.ts`、`sdk-typescript/src/daemon/capabilities-types.ts`、协议文档与契约测试）。
 2. **Web Shell 基于 capabilities 的自适应分块与安全降级**：
    - 为 `useWorkspaceSessionLiveState` 增加可选参数 `maxBatchWorkspaces?: number`，并在 `WebShellSidebar.tsx`、`use-app-workspace-live-state.ts` 与 `SessionOverviewPanel.tsx` 透传 `capabilities?.limits?.maxSessionLiveStateBatchWorkspaces`。
    - 该字段缺失时默认回退至 `SESSION_LIVE_STATE_BATCH_MAX_WORKSPACES = 20`，确保连接旧版 daemon 零 400 报错。
@@ -108,7 +108,7 @@
 
 ## 约束与风险
 
-- **TS 文件体积棘轮**：`session.ts`、`acpAgent.ts`、`session-control-plane.ts` 与 `sdk-typescript/src/daemon/types.ts` 均在 `scripts/ts-file-size-ratchet.json` 中被锁定且余量极小（15–27 行）。新增逻辑必须外提独立小模块（`worktree-git-cache.ts`、`generation-cancel.ts`），新增测试按主题拆分独立测试文件。
+- **TS 文件体积门禁**：`session.ts`、`acpAgent.ts` 与 `session-control-plane.ts` 贴近 diff-scoped TS 文件体积门禁上限、余量极小。新增逻辑必须外提独立小模块（`worktree-git-cache.ts`、`generation-cancel.ts`），新增测试按主题拆分独立测试文件。
 - **关联 worktree 仅工作区未暂存编辑**：`WORKTREE_GIT_CACHE_TTL_MS` 由 2s 调整为 10s 后，仅修改工作区文件而不触碰 `.git/index` 或 `.git/HEAD` 的变更在非强制 `GET /workspaces/:ws/git` 下最多延迟 10s 可见；`wait=1` 及一切 git 元数据操作（`add`/`commit`/`checkout`/`stash`）保持立即可见。
 - **跨版本混连兼容**：旧版 daemon 不广播 `limits.maxSessionLiveStateBatchWorkspaces`，Web Shell 自动按 20 分块并在收到 400 `invalid_session_live_state_batch_request` 时动态降级。
 

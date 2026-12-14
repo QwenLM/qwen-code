@@ -32,6 +32,7 @@ export const WORKTREE_SUPPORT_CACHE_TTL_MS = 30_000;
 export const WORKTREE_GIT_CACHE_MAX_ENTRIES = 64;
 
 const MAX_GIT_META_FILE_BYTES = 4096;
+const MAX_GIT_CONFIG_BYTES = 256 * 1024;
 const OPEN_NOFOLLOW_NONBLOCK_FLAGS =
   fs.constants.O_RDONLY |
   (fs.constants.O_NOFOLLOW ?? 0) |
@@ -75,12 +76,15 @@ type SupportSlot =
     }
   | { kind: 'promise'; promise: Promise<boolean> };
 
-async function readBoundedTextFile(filePath: string): Promise<string | null> {
+async function readBoundedTextFile(
+  filePath: string,
+  maxBytes = MAX_GIT_META_FILE_BYTES,
+): Promise<string | null> {
   let handle: fs.promises.FileHandle | undefined;
   try {
     handle = await fs.promises.open(filePath, OPEN_NOFOLLOW_NONBLOCK_FLAGS);
     const st = await handle.stat();
-    if (!st.isFile() || st.size > MAX_GIT_META_FILE_BYTES) {
+    if (!st.isFile() || st.size > maxBytes) {
       return null;
     }
     const buf = Buffer.alloc(st.size);
@@ -170,6 +174,81 @@ function parseSafeHeadRef(headContent: string): string | null {
   return refName;
 }
 
+function unquoteGitConfigValue(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    return trimmed.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+  }
+  return trimmed;
+}
+
+function parseBranchUpstreamFromConfig(
+  configText: string,
+  branchName: string,
+): { remote?: string; merge?: string } | null {
+  let inBranch = false;
+  let remote: string | undefined;
+  let merge: string | undefined;
+  const quotedSection = `branch "${branchName}"`;
+  const legacySection = `branch.${branchName}`;
+  for (const rawLine of configText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line === '' || line.startsWith('#') || line.startsWith(';')) {
+      continue;
+    }
+    if (line.startsWith('[')) {
+      const close = line.indexOf(']');
+      const section = line.slice(1, close === -1 ? undefined : close).trim();
+      inBranch = section === quotedSection || section === legacySection;
+      continue;
+    }
+    if (!inBranch) continue;
+    const eq = line.indexOf('=');
+    if (eq === -1) continue;
+    const key = line.slice(0, eq).trim().toLowerCase();
+    const value = unquoteGitConfigValue(line.slice(eq + 1));
+    if (key === 'remote') remote = value;
+    else if (key === 'merge') merge = value;
+  }
+  return remote || merge ? { remote, merge } : null;
+}
+
+function deriveUpstreamRefPath(
+  commonDir: string,
+  headRef: string | null,
+  configTexts: ReadonlyArray<string | null>,
+): string | null {
+  if (!headRef || !headRef.startsWith('refs/heads/')) return null;
+  const branchName = headRef.slice('refs/heads/'.length);
+  let remote: string | undefined;
+  let merge: string | undefined;
+  for (const text of configTexts) {
+    if (!text) continue;
+    const parsed = parseBranchUpstreamFromConfig(text, branchName);
+    if (!parsed) continue;
+    if (parsed.remote !== undefined) remote = parsed.remote;
+    if (parsed.merge !== undefined) merge = parsed.merge;
+  }
+  if (!remote || !merge) return null;
+  let refName: string;
+  if (remote === '.') {
+    refName = merge;
+  } else {
+    if (!/^[A-Za-z0-9._-]+$/.test(remote)) return null;
+    if (!merge.startsWith('refs/heads/')) return null;
+    refName = `refs/remotes/${remote}/${merge.slice('refs/heads/'.length)}`;
+  }
+  if (
+    !refName.startsWith('refs/') ||
+    refName.includes('..') ||
+    refName.includes('\0') ||
+    path.isAbsolute(refName)
+  ) {
+    return null;
+  }
+  return path.join(commonDir, refName);
+}
+
 export async function readWorktreeGitMetaFingerprint(
   gitCwd: string,
 ): Promise<WorktreeGitMetaFingerprintResult> {
@@ -184,6 +263,17 @@ export async function readWorktreeGitMetaFingerprint(
     return { kind: 'unreadable' };
   }
   const headRef = parseSafeHeadRef(headContent);
+  const [commonConfig, worktreeConfig] = await Promise.all([
+    readBoundedTextFile(path.join(commonDir, 'config'), MAX_GIT_CONFIG_BYTES),
+    readBoundedTextFile(
+      path.join(gitDir, 'config.worktree'),
+      MAX_GIT_CONFIG_BYTES,
+    ),
+  ]);
+  const upstreamRefPath = deriveUpstreamRefPath(commonDir, headRef, [
+    commonConfig,
+    worktreeConfig,
+  ]);
   const pathsToStat = [
     headPath,
     path.join(gitDir, 'index'),
@@ -192,6 +282,7 @@ export async function readWorktreeGitMetaFingerprint(
     path.join(commonDir, 'refs', 'stash'),
     ...GIT_OPERATION_SENTINELS.map((name) => path.join(gitDir, name)),
     ...(headRef ? [path.join(commonDir, headRef)] : []),
+    ...(upstreamRefPath ? [upstreamRefPath] : []),
   ];
   try {
     const sigs = await Promise.all(

@@ -5,7 +5,13 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import fs, { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fs, {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -24,7 +30,11 @@ import {
 } from './worktree-git-cache.js';
 
 function git(cwd: string, ...args: string[]): string {
-  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  return execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1' },
+  }).trim();
 }
 
 function makeStatus(branch: string, staged = 0): GitWorkingTreeStatus {
@@ -172,6 +182,45 @@ describe('worktree-git-cache metadata fingerprinting & invalidation', () => {
     }
   });
 
+  it('invalidates immediately when the upstream remote-tracking ref advances (background fetch)', async () => {
+    const bare = mkdtempSync(join(tmpdir(), 'wt-git-upstream-bare-'));
+    const other = mkdtempSync(join(tmpdir(), 'wt-git-upstream-other-'));
+    try {
+      git(bare, 'init', '--bare', '-q', '-b', 'main');
+      git(repo, 'remote', 'add', 'origin', bare);
+      git(repo, 'push', '-q', '-u', 'origin', 'main');
+
+      const clone = join(other, 'clone');
+      git(other, 'clone', '-q', '--branch', 'main', bare, clone);
+      git(clone, 'config', 'user.email', 't@example.com');
+      git(clone, 'config', 'user.name', 't');
+      writeFileSync(join(clone, 'next.txt'), 'next\n');
+      git(clone, 'add', 'next.txt');
+      git(clone, 'commit', '-q', '-m', 'next');
+      git(clone, 'push', '-q', 'origin', 'HEAD:main');
+
+      const cache = new WorktreeGitCache();
+      let loads = 0;
+      const load = async () => ({
+        status: makeStatus(`upstream-${++loads}`),
+        computedAt: Date.now(),
+      });
+
+      await cache.getStatus(repo, load);
+      expect(loads).toBe(1);
+
+      // Background fetch advances refs/remotes/origin/main outside the
+      // daemon's write routes; the fingerprint must notice immediately.
+      git(repo, 'fetch', '-q', 'origin');
+      const afterFetch = await cache.getStatus(repo, load);
+      expect(loads).toBe(2);
+      expect(afterFetch.status?.branch).toBe('upstream-2');
+    } finally {
+      rmSync(other, { recursive: true, force: true });
+      rmSync(bare, { recursive: true, force: true });
+    }
+  });
+
   it('fails closed without caching when .git is a symlink', async () => {
     const symlinkDir = mkdtempSync(join(tmpdir(), 'wt-git-symlink-'));
     try {
@@ -226,7 +275,7 @@ describe('git-ignored 300s cache & single-flight coalescing', () => {
       const shimPath = join(shimDir, 'git');
       writeFileSync(
         shimPath,
-        `#!/bin/sh\nprintf '%s\\n' "$*" >> "${logFile}"\nsleep 0.08\nexec "${realGit}" "$@"\n`,
+        `#!/bin/sh\nprintf '%s\\n' "$*" >> "${logFile}"\nsleep 0.7\nexec "${realGit}" "$@"\n`,
         { mode: 0o755 },
       );
       const env = {
@@ -269,7 +318,7 @@ describe('git-ignored 300s cache & single-flight coalescing', () => {
       const shimPath = join(shimDir, 'git');
       writeFileSync(
         shimPath,
-        `#!/bin/sh\nprintf '%s\\n' "$*" >> "${logFile}"\nsleep 0.12\nexec "${realGit}" "$@"\n`,
+        `#!/bin/sh\nprintf '%s\\n' "$*" >> "${logFile}"\nsleep 1.5\nexec "${realGit}" "$@"\n`,
         { mode: 0o755 },
       );
       const env = {
@@ -285,7 +334,21 @@ describe('git-ignored 300s cache & single-flight coalescing', () => {
         abortA.signal,
       );
       const pB = getGitIgnoredPaths(repo, ['a.log', 'b.txt'], env);
-      setTimeout(() => abortA.abort(), 20);
+
+      // Wait until the shared probe actually spawned, then give the second
+      // waiter ample time to join before aborting the first caller.
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline) {
+        if (
+          existsSync(logFile) &&
+          readFileSync(logFile, 'utf8').trim() !== ''
+        ) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      await new Promise((r) => setTimeout(r, 500));
+      abortA.abort();
 
       const [resA, resB] = await Promise.all([pA, pB]);
       expect(resA).toEqual([]);

@@ -9,6 +9,7 @@ import {
   mkdirSync,
   mkdtempSync,
   rmSync,
+  statSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
@@ -34,6 +35,13 @@ const fsProbe = vi.hoisted(() => ({
   holdStatForPath: null as string | null,
   statEntered: null as (() => void) | null,
   statGate: null as Promise<void> | null,
+  fakeStatFor: null as {
+    path: string;
+    ino: number;
+    size: number;
+    mtimeMs: number;
+    ctimeMs: number;
+  } | null,
 }));
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -54,6 +62,16 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       if (fsProbe.holdStatForPath === target && fsProbe.statGate) {
         fsProbe.statEntered?.();
         await fsProbe.statGate;
+      }
+      if (fsProbe.fakeStatFor && fsProbe.fakeStatFor.path === target) {
+        const fake = fsProbe.fakeStatFor;
+        return {
+          ino: fake.ino,
+          size: fake.size,
+          mtimeMs: fake.mtimeMs,
+          ctimeMs: fake.ctimeMs,
+          isDirectory: () => true,
+        } as unknown as Awaited<ReturnType<typeof actual.stat>>;
       }
       return actual.stat(...args);
     },
@@ -105,6 +123,7 @@ describe('autofix-pr watches validation optimizations', () => {
     fsProbe.holdStatForPath = null;
     fsProbe.statEntered = null;
     fsProbe.statGate = null;
+    fsProbe.fakeStatFor = null;
     extraDirs = [];
     root = mkdtempSync(join(tmpdir(), 'autofix-watches-perf-'));
     git(root, 'init', '-q', '-b', 'main');
@@ -269,6 +288,38 @@ describe('autofix-pr watches validation optimizations', () => {
     } finally {
       git(root, 'worktree', 'remove', '--force', linked);
     }
+  });
+
+  it('forces readdir for a fresh tmp dir whose stat signature is unchanged (racy-window guard is the sole barrier)', async () => {
+    const paths = autofixPrPaths(root, 7);
+    const tmpPath = dirname(paths.statePath);
+    mkdirSync(tmpPath, { recursive: true });
+    writeState(
+      paths.statePath,
+      watchState({ prNumber: 7, worktreePath: root }),
+    );
+
+    const first = await listAutofixPrWatches(root);
+    expect(first.watches.map((w) => w.pr)).toEqual([7]);
+
+    // Simulate a coarse-timestamp filesystem: the directory was just observed
+    // (inside the 2s racy window) and its stat signature does not change even
+    // though a new watch file was added. Only the age guard can force readdir.
+    const st = statSync(tmpPath);
+    fsProbe.fakeStatFor = {
+      path: tmpPath,
+      ino: st.ino,
+      size: st.size,
+      mtimeMs: st.mtimeMs,
+      ctimeMs: st.ctimeMs,
+    };
+    writeState(
+      join(tmpPath, 'autofix-pr-19-state.json'),
+      watchState({ prNumber: 19, branch: 'autofix-pr-19', worktreePath: root }),
+    );
+
+    const second = await listAutofixPrWatches(root);
+    expect(second.watches.map((w) => w.pr)).toEqual([7, 19]);
   });
 
   it('memoizes confirmed non-git workspaces without re-spawning git, and recovers immediately after git init', async () => {
