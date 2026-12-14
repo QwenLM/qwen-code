@@ -8,7 +8,6 @@ use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
-use std::thread;
 
 use crate::json::{
     BorrowedOrOwnedStr, a_decode_json_str, a_decode_json_str_cow_known, a_parse_u64_val, a_utf16_len, is_js_whitespace, p_parse_object_members_with_stack, parse_strict_iso8601_ms, trim_ascii, write_json_str, write_opt_json_str,
@@ -21,6 +20,7 @@ use crate::platform::{file_dev_ino, find_next_newline_bounded, pread_at_unix};
 use crate::sha256::{
     Sha256, hex_encode,
 };
+use crate::thread_pool::parallel_workers;
 
 // ============================================================================
 // scan-prompt-time: fast dual-track last-user-prompt-time & prefix SHA-256
@@ -1121,37 +1121,36 @@ fn scan_prompt_time_single_file_mt_unix(
         (0..part_count).map(|_| None).collect();
     let results_mutex = Mutex::new(&mut part_results);
     let sha_result: Mutex<Option<Sha256PrefixOutcome>> = Mutex::new(None);
+    let next_task = AtomicUsize::new(0);
+    let total_tasks = part_count + 1;
 
-    thread::scope(|s| {
-        let sha_ref = &sha_result;
-        let abort_ref = &abort_hash;
-        s.spawn(move || {
-            let outcome = sha256_file_prefix_unix(file, req.expected_size, stop, abort_ref);
-            *sha_ref.lock().unwrap() = Some(outcome);
-        });
-
-        for p in 0..part_count {
+    parallel_workers(total_tasks, || loop {
+        let task_idx = next_task.fetch_add(1, Ordering::Relaxed);
+        if task_idx >= total_tasks {
+            break;
+        }
+        if task_idx == 0 {
+            let outcome = sha256_file_prefix_unix(file, req.expected_size, stop, &abort_hash);
+            *sha_result.lock().unwrap() = Some(outcome);
+        } else {
+            let p = task_idx - 1;
             let p_start = boundaries[p];
             let p_end = boundaries[p + 1];
-            let res_ref = &results_mutex;
-            let shared_ref = &shared_estimated;
-            s.spawn(move || {
-                let res = scan_prompt_time_partition_unix(
-                    file,
-                    p_start,
-                    p_end,
-                    &req.expected_session_id,
-                    max_line_bytes,
-                    max_index_bytes,
-                    shared_ref,
-                    stop,
-                );
-                if !matches!(res.stop, PromptPartitionStop::None) || res.truncated {
-                    abort_ref.store(true, Ordering::Relaxed);
-                }
-                let mut guard = res_ref.lock().unwrap();
-                guard[p] = Some(res);
-            });
+            let res = scan_prompt_time_partition_unix(
+                file,
+                p_start,
+                p_end,
+                &req.expected_session_id,
+                max_line_bytes,
+                max_index_bytes,
+                &shared_estimated,
+                stop,
+            );
+            if !matches!(res.stop, PromptPartitionStop::None) || res.truncated {
+                abort_hash.store(true, Ordering::Relaxed);
+            }
+            let mut guard = results_mutex.lock().unwrap();
+            guard[p] = Some(res);
         }
     });
 
@@ -1585,60 +1584,49 @@ pub(crate) fn cmd_scan_prompt_time_with_io<W: Write + Send>(
     let out_mutex = Mutex::new(writer);
     let write_error: Mutex<Option<io::Error>> = Mutex::new(None);
 
-    thread::scope(|s| {
-        for _ in 0..worker_count {
-            let reqs_ref = &requests;
-            let next_ref = &next_idx;
-            let stop_ref = stop;
-            let budget_ref = &batch_budget;
-            let deferred_ref = &deferred;
-            let out_ref = &out_mutex;
-            let err_ref = &write_error;
-            s.spawn(move || loop {
-                if stop_ref.load(Ordering::Relaxed) {
-                    break;
-                }
-                let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                if idx >= total {
-                    break;
-                }
-                let req = &reqs_ref[idx];
-                let mut worker_guard = BatchWorkerGuard::enter(budget_ref, max_index_bytes);
-                let outcome = scan_one_prompt_time_file(
-                    req,
-                    max_line_bytes,
-                    max_index_bytes,
-                    1,
-                    stop_ref,
-                    Some(&mut worker_guard),
-                );
-                if stop_ref.load(Ordering::Relaxed) {
-                    break;
-                }
-                if matches!(outcome, FilePromptTimeOutcome::Deferred) {
-                    drop(outcome);
-                    drop(worker_guard);
-                    deferred_ref.lock().unwrap().push(idx);
-                    continue;
-                }
-                let mut guard = out_ref.lock().unwrap();
-                if let Err(e) = write_prompt_time_result_line(&mut *guard, &req.key, &outcome)
-                    .and_then(|()| guard.flush())
-                {
-                    stop_ref.store(true, Ordering::Relaxed);
-                    if e.kind() != io::ErrorKind::BrokenPipe {
-                        let mut eg = err_ref.lock().unwrap();
-                        if eg.is_none() {
-                            *eg = Some(e);
-                        }
-                    }
-                    break;
-                }
-                drop(guard);
-                drop(outcome);
-                drop(worker_guard);
-            });
+    parallel_workers(worker_count, || loop {
+        if stop.load(Ordering::Relaxed) {
+            break;
         }
+        let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+        if idx >= total {
+            break;
+        }
+        let req = &requests[idx];
+        let mut worker_guard = BatchWorkerGuard::enter(&batch_budget, max_index_bytes);
+        let outcome = scan_one_prompt_time_file(
+            req,
+            max_line_bytes,
+            max_index_bytes,
+            1,
+            stop,
+            Some(&mut worker_guard),
+        );
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        if matches!(outcome, FilePromptTimeOutcome::Deferred) {
+            drop(outcome);
+            drop(worker_guard);
+            deferred.lock().unwrap().push(idx);
+            continue;
+        }
+        let mut guard = out_mutex.lock().unwrap();
+        if let Err(e) = write_prompt_time_result_line(&mut *guard, &req.key, &outcome)
+            .and_then(|()| guard.flush())
+        {
+            stop.store(true, Ordering::Relaxed);
+            if e.kind() != io::ErrorKind::BrokenPipe {
+                let mut eg = write_error.lock().unwrap();
+                if eg.is_none() {
+                    *eg = Some(e);
+                }
+            }
+            break;
+        }
+        drop(guard);
+        drop(outcome);
+        drop(worker_guard);
     });
 
     if let Some(err) = write_error.into_inner().unwrap() {

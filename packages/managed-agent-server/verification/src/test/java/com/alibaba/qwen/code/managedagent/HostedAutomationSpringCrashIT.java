@@ -100,7 +100,7 @@ class HostedAutomationSpringCrashIT {
 
     @Test
     @Timeout(600)
-    void fg11c2SpringFixtureBootsAndScansOnMySql() throws Exception {
+    void fg11c2ScannerFiresOneOccurrenceOnMySql() throws Exception {
         assertThat(System.getProperty("os.name"))
                 .as("FG11c slice 2 sends POSIX signals")
                 .doesNotContainIgnoringCase("windows");
@@ -115,11 +115,10 @@ class HostedAutomationSpringCrashIT {
                         System.getProperty("mysql.password", "")));
         jdbc.setQueryTimeout(10);
         temporary = temporary.toRealPath();
-        String tenant = UUID.randomUUID().toString();
+        String tenantName = UUID.randomUUID().toString();
         startModel();
-        Path root = Files.createDirectories(
-                temporary.resolve("fixture"));
-        startFixture(root, tenant);
+        Path root = Files.createDirectories(temporary.resolve("fire"));
+        startFixture(root, tenantName);
         startHarness();
         // The control plane drives one scanner tick: with no definition
         // armed the tick must succeed and leave the ledger empty, which is
@@ -129,6 +128,21 @@ class HostedAutomationSpringCrashIT {
                 .isZero();
         assertThat(fixture.isAlive()).as("fixture survived the tick").isTrue();
         assertThat(internalUrl).startsWith("http://127.0.0.1:");
+
+        String session = createSession("fire");
+        String definition = apiRequest("POST", "/v1/agent-automations",
+                definition(session, "FG11C2_FIRE"), "fg11c2-def", 202)
+                .path("id").asText();
+        assertThat(definition).startsWith("asch_");
+        // One scanner tick must open a slot for the every-minute definition.
+        control("scan", "");
+        await("occurrence for the definition", 120, () -> {
+            Integer count = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM ma_schedule_occurrence"
+                            + " WHERE tenant_id = ? AND schedule_id = ?",
+                    Integer.class, tenant, definition);
+            return count != null && count > 0 ? true : null;
+        });
     }
 
     private int occurrences(String tenant) {
@@ -395,39 +409,6 @@ class HostedAutomationSpringCrashIT {
                 : "\nlast probe failure: " + lastFailure;
         throw new AssertionError(description + " timed out; harness log:\n"
                 + harnessLogSnapshot() + suffix, lastFailure);
-    }
-
-    @Test
-    @Timeout(600)
-    void fg11c2ScannerFiresOneOccurrenceOnMySql() throws Exception {
-        assertThat(System.getProperty("mysql.url"))
-                .as("FG11c slice 2 requires -Dmysql.url")
-                .startsWith("jdbc:mysql:");
-        jdbc = new com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate(
-                new DriverManagerDataSource(required("mysql.url"),
-                        required("mysql.user"),
-                        System.getProperty("mysql.password", "")));
-        jdbc.setQueryTimeout(10);
-        temporary = temporary.toRealPath();
-        String tenantName = UUID.randomUUID().toString();
-        startModel();
-        Path root = Files.createDirectories(temporary.resolve("fire"));
-        startFixture(root, tenantName);
-        startHarness();
-        String session = createSession("fire");
-        String definition = apiRequest("POST", "/v1/agent-automations",
-                definition(session, "FG11C2_FIRE"), "fg11c2-def", 202)
-                .path("id").asText();
-        assertThat(definition).startsWith("asch_");
-        // One scanner tick must open a slot for the every-minute definition.
-        control("scan", "");
-        await("occurrence for the definition", 120, () -> {
-            Integer count = jdbc.queryForObject(
-                    "SELECT COUNT(*) FROM ma_schedule_occurrence"
-                            + " WHERE tenant_id = ? AND schedule_id = ?",
-                    Integer.class, tenant, definition);
-            return count != null && count > 0 ? true : null;
-        });
     }
 
     private boolean watermarkReached() {

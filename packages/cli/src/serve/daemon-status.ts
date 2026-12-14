@@ -178,6 +178,7 @@ export interface BuildDaemonStatusOptions {
   supportedDeviceFlowProviders: readonly string[];
   deviceFlowRegistry: DeviceFlowRegistry;
   sessionShellCommandEnabled: boolean;
+  oauthEnabled?: boolean;
   startup?: DaemonStartupSnapshot;
   getChannelWorkerSnapshot?: () => ChannelWorkerSnapshot;
   getChannelWorkerSnapshots?: () => ChannelWorkerGroupSnapshot[];
@@ -307,6 +308,7 @@ interface DaemonStatusSecurity {
   allowOriginConfigured: boolean;
   allowOriginMode: string;
   sessionShellCommandEnabled: boolean;
+  oauthEnabled?: boolean;
 }
 
 interface DaemonStatusLimits {
@@ -1297,6 +1299,7 @@ export async function buildDaemonStatusResponse(
         input.opts.allowOrigins.length > 0,
       allowOriginMode: allowOriginMode(input.opts.allowOrigins),
       sessionShellCommandEnabled: input.sessionShellCommandEnabled,
+      ...(input.oauthEnabled ? { oauthEnabled: true } : {}),
     },
     limits: {
       maxRegisteredWorkspaces:
