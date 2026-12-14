@@ -1056,14 +1056,19 @@ describe('McpClientManager', () => {
       })),
     );
 
+    const started = Date.now();
     await manager.discoverAllMcpToolsIncremental(config);
     // The timer has fired and cleared the shared entry; now connect ends.
+    const released = Date.now();
     hung.resolve();
     await vi.waitFor(() => expect(client.discover).toHaveBeenCalled());
 
-    expect(client.discover).toHaveBeenCalledWith(expect.anything(), {
-      discoveryStartedAt: expect.any(Number),
-    });
+    // The original start, not a time taken after the late connect.
+    const { discoveryStartedAt } = client.discover.mock.calls[0][1] as {
+      discoveryStartedAt: number;
+    };
+    expect(discoveryStartedAt).toBeGreaterThanOrEqual(started);
+    expect(discoveryStartedAt).toBeLessThanOrEqual(released - 40);
   });
 
   it('should replace an existing client when re-discovering a server', async () => {
