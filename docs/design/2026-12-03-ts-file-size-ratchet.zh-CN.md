@@ -51,6 +51,7 @@
 ### 本地预检、lint-staged 与 CI 编排（2026-12-14 跟进）
 
 - `npm run check:file-sizes`（`scripts/check-file-sizes.mjs`）把生产门禁与测试门禁全部跑完后再汇总退出码，一次调用报出全部超限的生产与测试文件，而不是停在第一个。支持 `--base <ref>`、`--staged [files...]` 与 `--json`；`--json` 兜底携带 guard 的 stderr，机器消费方能区分「策略违规」与「运行损坏」。三个解析器一致拒绝未知参数以及 `--base` 与 `--staged` 的组合。
+- 轻量 pre-push 钩子（`scripts/pre-push.mjs`，上游 #20505）在推送前通过两套守卫的 `--base`/`--head` revision 模式离线运行；`npm run check:file-sizes` 是手工与 `lint-staged` 入口，额外提供整分支 `--local` 与待提交 `--staged` 模式。
 - 该入口追加在 `lint-staged` 的 `*.{js,jsx,ts,tsx}` 链中 `prettier --write`、`oxlint --fix`、`eslint --fix` 之后，使格式化引起的增长在提交生成前就被拦住。在 lint-staged 16.1.6 上实测：任务改写只在整条链跑完后才进入索引，这正是「带列表的 staged 模式读工作树」的原因。
 - 测试门禁硬缓冲从 `+30` 提升到 2,500 行以上净增 `+50`（1,000 行 / `+80` 软告警不变），并获得同样的无 token `--local` / `--staged` 模式、未跟踪文件覆盖、repo-root 锚定，以及对 `-diff`/二进制 numstat 行按 base blob 度量而非丢弃；范围内路径若完全没有 numstat 行则 fail-closed。两套门禁的 summary 表格单元格转义 `|` 与反引号，构造的文件名无法在 job summary 中伪造行。
 - `lint_and_static` 中两个体积步骤都带 `continue-on-error: true` 并记录自身 `outcome`；在全部静态车道（ESLint、actionlint、shellcheck/yamllint、Prettier、敏感词、i18n、notices、helper 测试）之后由单独的 `Enforce file size guards` 步骤把任一 `failure` outcome 转为该 job 的结论。此前第一个体积违规就中断 job、把其后所有 lint 发现掩盖，造成 3–4 轮剥洋葱返工。两个步骤都位于 `Fetch incremental lint history` 之上，因为它们以 depth-1 抓取 merge base，否则会嫁接增量 lint 范围所依赖的提交。不新增顶层 job，PR 阶段 CI 预算不变。

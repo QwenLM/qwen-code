@@ -173,14 +173,14 @@ const signed = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + fmt(n);
 
 export const firstLine = (message) => String(message).split('\n')[0];
 
-export function escapeAnnotation(value) {
+function escapeAnnotation(value) {
   return String(value)
     .replace(/%/g, '%25')
     .replace(/\r/g, '%0D')
     .replace(/\n/g, '%0A');
 }
 
-export function escapeAnnotationProp(value) {
+function escapeAnnotationProp(value) {
   return escapeAnnotation(value).replace(/:/g, '%3A').replace(/,/g, '%2C');
 }
 
@@ -263,16 +263,11 @@ export function renderSummary(result, { bypassed = false } = {}) {
   return lines.join('\n');
 }
 
-export async function hasBypassLabel({
-  fetchJson,
-  repo,
-  prNumber,
-  label = BYPASS_LABEL,
-}) {
+export async function hasBypassLabel({ fetchJson, repo, prNumber }) {
   if (!prNumber) return false;
   const pr = await fetchJson(`/repos/${repo}/pulls/${prNumber}`);
   if (!Array.isArray(pr?.labels)) return false;
-  return pr.labels.some((entry) => entry?.name === label);
+  return pr.labels.some((label) => label?.name === BYPASS_LABEL);
 }
 
 async function gitWith(env, ...args) {
@@ -474,7 +469,7 @@ const LOCAL_BASE_CANDIDATES = ['origin/main', 'main', 'HEAD~1'];
  * Returns the winning candidate too so callers can warn when the ladder fell
  * through to `HEAD~1` and judged only the last commit.
  */
-export async function resolveLocalBase(runGit, baseRef) {
+async function resolveLocalBase(runGit, baseRef) {
   const candidates = baseRef ? [baseRef] : LOCAL_BASE_CANDIDATES;
   for (const candidate of candidates) {
     try {
@@ -615,32 +610,6 @@ export async function measureWorkingTree({
     });
   }
   return { base, candidate, records };
-}
-
-/**
- * Shared `--json` / `--local [baseRef]` / `--staged [files...]` arms.
- */
-export function parseScopeArgs(argv, start, options) {
-  let i = start;
-  for (; i < argv.length; i++) {
-    const arg = argv[i];
-    if (arg === '--json') options.json = true;
-    else if (arg === '--local') {
-      options.mode = 'local';
-      if (argv[i + 1] && !argv[i + 1].startsWith('--')) {
-        options.baseRef = argv[++i];
-      }
-    } else if (arg === '--staged') {
-      options.mode = 'staged';
-      while (argv[i + 1] && !argv[i + 1].startsWith('--')) {
-        options.paths.push(argv[++i]);
-      }
-    } else break;
-  }
-  if (options.mode === 'staged' && options.baseRef) {
-    throw new Error('--local <ref> cannot be combined with --staged');
-  }
-  return i;
 }
 
 function parseCliArgs(argv) {

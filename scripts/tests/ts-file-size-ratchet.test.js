@@ -872,6 +872,21 @@ describe('token-free --local / --staged modes on a real repository', () => {
     }
   });
 
+  it('escapes pipes and backticks in summary cells so a path cannot forge rows', () => {
+    const { dir, write } = seed();
+    try {
+      const crafted = 'packages/core/src/a|b`c.ts';
+      write(crafted, HARD_LIMIT_LINES + 400);
+      const run = runCli(dir, ['--local']);
+      expect(run.status).toBe(1);
+      expect(run.stdout).toContain('a\\|b\\`c.ts');
+      expect(run.stdout).not.toContain('`packages/core/src/a|b');
+      expect(run.stdout).toContain('npm run check:file-sizes');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('runs when invoked through a symlinked checkout path', () => {
     const { dir } = seed();
     const alias = `${dir}-alias`;

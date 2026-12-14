@@ -35,6 +35,7 @@ import { basename, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import {
+  escapeMarkdownCell,
   firstLine,
   measureWorkingTree as measureSharedWorkingTree,
 } from '../.github/scripts/check-test-file-size.mjs';
@@ -281,7 +282,7 @@ export function renderAnnotations(result, { bypassed = false } = {}) {
       : `Oversized production file grew by ${signed(item.netDelta)} lines to ${fmt(item.headLines)} lines (hard limit ${fmt(HARD_LIMIT_LINES)}, max net growth +${fmt(HARD_MAX_NET_GROWTH)}).`;
     const suffix = bypassed
       ? ` Bypassed by label '${BYPASS_LABEL}'.`
-      : ` Extract new logic into a focused sibling module such as ${item.suggestedSplit} (or apply the '${BYPASS_LABEL}' label if justified).`;
+      : ` Extract new logic into a focused sibling module such as ${item.suggestedSplit} (or apply the '${BYPASS_LABEL}' label if justified). Re-run locally with 'npm run check:file-sizes'.`;
     lines.push(
       `::${level} file=${escapeAnnotationProp(item.path)},line=1,title=${escapeAnnotationProp(title)}::${escapeAnnotation(action + suffix)}`,
     );
@@ -308,11 +309,11 @@ export function renderSummary(result, { bypassed = false } = {}) {
   const rows = [
     ...result.red.map(
       (item) =>
-        `| ${bypassed ? 'Bypassed' : 'Blocked'} | \`${item.path}\` | ${item.isNew ? 'new' : fmt(item.baseLines)} | ${fmt(item.headLines)} | ${signed(item.netDelta)} | Extract into \`${item.suggestedSplit}\` |`,
+        `| ${bypassed ? 'Bypassed' : 'Blocked'} | \`${escapeMarkdownCell(item.path)}\` | ${item.isNew ? 'new' : fmt(item.baseLines)} | ${fmt(item.headLines)} | ${signed(item.netDelta)} | Extract into \`${escapeMarkdownCell(item.suggestedSplit)}\` |`,
     ),
     ...result.yellow.map(
       (item) =>
-        `| Advisory | \`${item.path}\` | ${item.isNew ? 'new' : fmt(item.baseLines)} | ${fmt(item.headLines)} | ${signed(item.netDelta)} | Consider extracting \`${item.suggestedSplit}\` |`,
+        `| Advisory | \`${escapeMarkdownCell(item.path)}\` | ${item.isNew ? 'new' : fmt(item.baseLines)} | ${fmt(item.headLines)} | ${signed(item.netDelta)} | Consider extracting \`${escapeMarkdownCell(item.suggestedSplit)}\` |`,
     ),
   ];
 
