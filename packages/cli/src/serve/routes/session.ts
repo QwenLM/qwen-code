@@ -5,7 +5,7 @@
  */
 
 import { laterActivityTimestamp } from '../server/activity-timestamp.js';
-import { forwardSessionTaskRuntimeRead } from '../../acp-integration/session/shell-task-runtime.js';
+import { forwardSessionTaskRuntimeRead } from './shell-task-runtime-route.js';
 import {
   isSessionStartupConfigError,
   parseSessionStartupConfig,
