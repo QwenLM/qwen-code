@@ -1,9 +1,9 @@
 {
   "name": "qwen-code-vscode-ide-companion",
   "private": true,
-  "displayName": "%qwen-code.displayName%",
-  "description": "%qwen-code.description%",
-  "version": "0.29.9",
+  "displayName": "%qwenCode.displayName%",
+  "description": "%qwenCode.description%",
+  "version": "0.29.10",
   "publisher": "qwenlm",
   "icon": "assets/icon.png",
   "repository": {
@@ -70,62 +70,62 @@
     "commands": [
       {
         "command": "qwen.diff.accept",
-        "title": "%qwen-code.command.acceptDiff%",
+        "title": "%qwenCode.command.acceptDiff%",
         "icon": "$(check)"
       },
       {
         "command": "qwen.diff.cancel",
-        "title": "%qwen-code.command.closeDiff%",
+        "title": "%qwenCode.command.closeDiff%",
         "icon": "$(close)"
       },
       {
         "command": "qwen-code.runQwenCode",
-        "title": "%qwen-code.command.run%"
+        "title": "%qwenCode.command.run%"
       },
       {
         "command": "qwen-code.showNotices",
-        "title": "%qwen-code.command.showNotices%"
+        "title": "%qwenCode.command.showNotices%"
       },
       {
         "command": "qwen-code.openChat",
-        "title": "%qwen-code.command.open%",
+        "title": "%qwenCode.command.open%",
         "icon": "./assets/icon.png"
       },
       {
         "command": "qwen-code.auth",
-        "title": "%qwen-code.command.auth%"
+        "title": "%qwenCode.command.auth%"
       },
       {
         "command": "qwen-code.logout",
-        "title": "%qwen-code.command.logout%"
+        "title": "%qwenCode.command.logout%"
       },
       {
         "command": "qwen-code.upgrade",
-        "title": "%qwen-code.command.upgrade%"
+        "title": "%qwenCode.command.upgrade%"
       },
       {
         "command": "qwen-code.focusChat",
-        "title": "%qwen-code.command.focusChat%"
+        "title": "%qwenCode.command.focusChat%"
       },
       {
         "command": "qwen-code.newConversation",
-        "title": "%qwen-code.command.newConversation%"
+        "title": "%qwenCode.command.newConversation%"
       },
       {
         "command": "qwen-code.showLogs",
-        "title": "%qwen-code.command.showLogs%"
+        "title": "%qwenCode.command.showLogs%"
       },
       {
         "command": "qwen-code.copyMessage",
-        "title": "%qwen-code.copyMessage.title%"
+        "title": "%qwenCode.copyMessage.title%"
       },
       {
         "command": "qwen-code.copyAllMessages",
-        "title": "%qwen-code.copyAllMessages.title%"
+        "title": "%qwenCode.copyAllMessages.title%"
       },
       {
         "command": "qwen-code.copyLastReply",
-        "title": "%qwen-code.copyLastReply.title%"
+        "title": "%qwenCode.copyLastReply.title%"
       }
     ],
     "menus": {

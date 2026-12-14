@@ -6,6 +6,7 @@
 
 import type {
   DaemonDiskSpaceLevel,
+  DaemonDiskSpaceMountSnapshot,
   DaemonDiskSpaceSnapshot,
 } from '../../daemon/index.js';
 import type { WebShellLanguage } from '../../i18n.js';
@@ -48,12 +49,169 @@ export interface DaemonDiskCopy {
   runtimeLabel: string;
   runtimeDisabled: string;
   runtimeSampling: string;
+  runtimeStalled: (lastReading: string) => string;
+  cardFreshness: (state: DiskFreshnessState) => string;
+  mountLastReading: (iso: string) => string;
+  mountInodesLastReading: (iso: string) => string;
   runtimeHealthy: (minFree: string) => string;
   runtimeLow: (free: string, extraCount: number) => string;
   runtimeCritical: (free: string, extraCount: number) => string;
   freeOf: (free: string, total: string, pct: string) => string;
   thresholdSummary: (warn: string, crit: string) => string;
   inodeNotReported: string;
+}
+
+/**
+ * How current a disk snapshot is. `stalled` means the monitor attempted a tick
+ * after the newest reading it holds, so nothing in the snapshot is fresh.
+ */
+export type DiskFreshnessState =
+  | { kind: 'pending'; attempt?: string }
+  | { kind: 'partial'; at?: string }
+  | { kind: 'complete'; at: string }
+  | { kind: 'partialAfterComplete'; at: string; lastComplete: string }
+  | { kind: 'stalled'; at: string; attempt: string }
+  | { kind: 'stalledPartial'; at: string; attempt: string };
+
+export interface DiskFreshness {
+  readonly newestReading: number;
+  readonly tickAtMs: number;
+  readonly stalled: boolean;
+  readonly state: DiskFreshnessState;
+}
+
+export function getDiskFreshness(
+  snapshot: DaemonDiskSpaceSnapshot,
+): DiskFreshness {
+  const newestReading = Math.max(
+    snapshot.sampledAtMs,
+    ...snapshot.mounts.map((m) => m.sampledAtMs ?? 0),
+  );
+  // The attempt clock advances even when every probe fails, so a tick that
+  // carried every device cannot pass as a freshly sampled one.
+  const tickAtMs = snapshot.tickSampledAtMs ?? newestReading;
+  const stalled = tickAtMs > newestReading;
+  const everCompleted = snapshot.sampledAtMs > 0;
+  const iso = (ms: number) => new Date(ms).toISOString();
+  let state: DiskFreshnessState;
+  if (newestReading === 0 && snapshot.mounts.length > 0) {
+    // Older daemons omit per-mount stamps. Mounts with figures mean a sample
+    // did happen, so this is an untimed partial reading, not "pending" — the
+    // toolbar export's fallback already calls it a partial sample.
+    state = { kind: 'partial' };
+  } else if (newestReading === 0) {
+    // A monitor broken since boot must not read like one started a second ago.
+    state =
+      tickAtMs > 0
+        ? { kind: 'pending', attempt: iso(tickAtMs) }
+        : { kind: 'pending' };
+  } else if (stalled) {
+    // Keep the partial qualifier: a host that never completed a sample is not
+    // the same as one that completed at `at` and later went stale.
+    state = everCompleted
+      ? { kind: 'stalled', at: iso(newestReading), attempt: iso(tickAtMs) }
+      : {
+          kind: 'stalledPartial',
+          at: iso(newestReading),
+          attempt: iso(tickAtMs),
+        };
+  } else if (everCompleted && newestReading > snapshot.sampledAtMs) {
+    state = {
+      kind: 'partialAfterComplete',
+      at: iso(newestReading),
+      lastComplete: iso(snapshot.sampledAtMs),
+    };
+  } else if (everCompleted) {
+    state = { kind: 'complete', at: iso(newestReading) };
+  } else {
+    state = { kind: 'partial', at: iso(newestReading) };
+  }
+  return { newestReading, tickAtMs, stalled, state };
+}
+
+interface FreshnessLabels {
+  sampledAt: string;
+  pending: string;
+  partial: string;
+  noReadingSince: (iso: string) => string;
+  /**
+   * Projects the reading timestamp. RTL locales must isolate it: a bare ISO
+   * stamp inside Arabic text is re-laid-out by the bidi algorithm, which puts
+   * the date half to the right of the time half.
+   */
+  at: (iso: string) => string;
+  lastAttempt: (iso: string) => string;
+  lastComplete: (iso: string) => string;
+}
+
+function freshnessLine(state: DiskFreshnessState, l: FreshnessLabels): string {
+  const head = `${l.sampledAt}: `;
+  switch (state.kind) {
+    case 'pending':
+      return state.attempt
+        ? `${head}${l.pending} (${l.lastAttempt(state.attempt)})`
+        : `${head}${l.pending}`;
+    case 'partial':
+      return state.at
+        ? `${head}${l.at(state.at)} (${l.partial})`
+        : `${head}${l.partial}`;
+    case 'complete':
+      return `${head}${l.at(state.at)}`;
+    case 'partialAfterComplete':
+      return `${head}${l.at(state.at)} (${l.lastComplete(state.lastComplete)})`;
+    case 'stalled':
+      return `${head}${l.at(state.at)} (${l.noReadingSince(state.at)}; ${l.lastAttempt(state.attempt)})`;
+    case 'stalledPartial':
+      return `${head}${l.at(state.at)} (${l.partial}; ${l.noReadingSince(state.at)}; ${l.lastAttempt(state.attempt)})`;
+  }
+}
+
+const ENGLISH_FRESHNESS_LABELS: FreshnessLabels = {
+  sampledAt: 'Sampled at',
+  pending: 'pending',
+  partial: 'partial sample',
+  noReadingSince: (iso) => `no reading since ${iso}`,
+  at: (iso) => iso,
+  lastAttempt: (iso) => `last attempt ${iso}`,
+  lastComplete: (iso) => `last complete: ${iso}`,
+};
+
+/**
+ * Bracketed reading-age clauses shared by the card's copied text and the
+ * toolbar diagnostics export, so one snapshot cannot be pasted with two
+ * spellings of the same age. The cli-side issue message uses this wording too.
+ */
+export function formatDiskInodeAgeClause(
+  mount: DaemonDiskSpaceMountSnapshot,
+): string {
+  // Inode figures older than this row's own byte figures: the bytes were
+  // re-read while the inode counts were carried.
+  return mount.inodesSampledAtMs !== undefined &&
+    mount.sampledAtMs !== undefined &&
+    mount.inodesSampledAtMs < mount.sampledAtMs
+    ? ` [inodes last read ${new Date(mount.inodesSampledAtMs).toISOString()}]`
+    : '';
+}
+
+export function formatDiskCarriedAgeClause(
+  mount: DaemonDiskSpaceMountSnapshot,
+  tickAtMs: number,
+): string {
+  // Compare against the attempt clock, not the newest reading: on a tick that
+  // carried every device all stamps equal the sentinel, yet nothing is fresh.
+  return mount.sampledAtMs !== undefined && mount.sampledAtMs < tickAtMs
+    ? ` [last real reading ${new Date(mount.sampledAtMs).toISOString()}]`
+    : '';
+}
+
+/** English `Sampled at:` line for the card's copied diagnostics text. */
+export function formatDiskSampledAtLine(
+  snapshot: DaemonDiskSpaceSnapshot,
+): string {
+  return freshnessLine(
+    getDiskFreshness(snapshot).state,
+    ENGLISH_FRESHNESS_LABELS,
+  );
 }
 
 const LRI = '\u2066';
@@ -64,6 +222,11 @@ function ltr(value: string): string {
 }
 
 export function formatDiskBytes(bytes: number): string {
+  // Compact alert formatter for the sidebar strip, diagnostic card, Runtime disk
+  // row, and the card's copied text (1 decimal GB, rounded MB). Two surfaces
+  // deliberately do NOT use it: the memory chart's `formatBytes`
+  // (daemon-status-format.ts) and the toolbar diagnostics export
+  // (daemon-status-export.ts), which prints IEC binary units for every figure.
   const safe = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
   if (safe >= 1024 ** 4) return `${(safe / 1024 ** 4).toFixed(1)} TB`;
   if (safe >= 1024 ** 3) return `${(safe / 1024 ** 3).toFixed(1)} GB`;
@@ -146,6 +309,10 @@ const COPY: Record<WebShellLanguage, DaemonDiskCopy> = {
     runtimeLabel: 'Disk space',
     runtimeDisabled: 'Disabled',
     runtimeSampling: 'Sampling…',
+    runtimeStalled: (lastReading) => `Stale (last reading ${lastReading})`,
+    cardFreshness: (state) => freshnessLine(state, ENGLISH_FRESHNESS_LABELS),
+    mountLastReading: (iso) => `last real reading ${iso}`,
+    mountInodesLastReading: (iso) => `inodes last read ${iso}`,
     runtimeHealthy: (minFree) => `Healthy (min ${minFree} free)`,
     runtimeLow: (free, extra) => `Low (${free} free${extraSuffix(extra)})`,
     runtimeCritical: (free, extra) =>
@@ -199,6 +366,19 @@ const COPY: Record<WebShellLanguage, DaemonDiskCopy> = {
     runtimeLabel: '磁盘空间',
     runtimeDisabled: '已关闭',
     runtimeSampling: '采样中…',
+    runtimeStalled: (lastReading) => `已停摆（最后读数 ${lastReading}）`,
+    cardFreshness: (state) =>
+      freshnessLine(state, {
+        sampledAt: '采样时间',
+        at: (iso) => iso,
+        pending: '尚未采样',
+        partial: '部分采样',
+        noReadingSince: (iso) => `自 ${iso} 起无新读数`,
+        lastAttempt: (iso) => `最近尝试 ${iso}`,
+        lastComplete: (iso) => `上次完整 ${iso}`,
+      }),
+    mountLastReading: (iso) => `最后真实读数 ${iso}`,
+    mountInodesLastReading: (iso) => `inode 最后读取 ${iso}`,
     runtimeHealthy: (minFree) => `正常（最低剩余 ${minFree}）`,
     runtimeLow: (free, extra) => `偏低（剩余 ${free}${extraSuffix(extra)}）`,
     runtimeCritical: (free, extra) =>
@@ -252,6 +432,19 @@ const COPY: Record<WebShellLanguage, DaemonDiskCopy> = {
     runtimeLabel: '磁碟空間',
     runtimeDisabled: '已停用',
     runtimeSampling: '取樣中…',
+    runtimeStalled: (lastReading) => `已停擺（最後讀數 ${lastReading}）`,
+    cardFreshness: (state) =>
+      freshnessLine(state, {
+        sampledAt: '取樣時間',
+        at: (iso) => iso,
+        pending: '尚未取樣',
+        partial: '部分取樣',
+        noReadingSince: (iso) => `自 ${iso} 起無新讀數`,
+        lastAttempt: (iso) => `最近嘗試 ${iso}`,
+        lastComplete: (iso) => `上次完整 ${iso}`,
+      }),
+    mountLastReading: (iso) => `最後真實讀數 ${iso}`,
+    mountInodesLastReading: (iso) => `inode 最後讀取 ${iso}`,
     runtimeHealthy: (minFree) => `正常（最低剩餘 ${minFree}）`,
     runtimeLow: (free, extra) => `偏低（剩餘 ${free}${extraSuffix(extra)}）`,
     runtimeCritical: (free, extra) =>
@@ -305,6 +498,20 @@ const COPY: Record<WebShellLanguage, DaemonDiskCopy> = {
     runtimeLabel: 'Дисковое пространство',
     runtimeDisabled: 'Отключено',
     runtimeSampling: 'Измерение…',
+    runtimeStalled: (lastReading) =>
+      `Устарело (последнее чтение ${lastReading})`,
+    cardFreshness: (state) =>
+      freshnessLine(state, {
+        sampledAt: 'Замер',
+        at: (iso) => iso,
+        pending: 'ещё не выполнен',
+        partial: 'частичный замер',
+        noReadingSince: (iso) => `новых чтений с ${iso} нет`,
+        lastAttempt: (iso) => `последняя попытка ${iso}`,
+        lastComplete: (iso) => `последний полный ${iso}`,
+      }),
+    mountLastReading: (iso) => `последнее реальное чтение ${iso}`,
+    mountInodesLastReading: (iso) => `inode прочитаны ${iso}`,
     runtimeHealthy: (minFree) => `В норме (мин. ${minFree} свободно)`,
     runtimeLow: (free, extra) => `Мало (${free} свободно${extraSuffix(extra)})`,
     runtimeCritical: (free, extra) =>
@@ -358,6 +565,19 @@ const COPY: Record<WebShellLanguage, DaemonDiskCopy> = {
     runtimeLabel: 'مساحة القرص',
     runtimeDisabled: 'معطّل',
     runtimeSampling: 'جارٍ القياس…',
+    runtimeStalled: (lastReading) => `متوقف (آخر قراءة ${ltr(lastReading)})`,
+    cardFreshness: (state) =>
+      freshnessLine(state, {
+        sampledAt: 'وقت القياس',
+        at: ltr,
+        pending: 'لم يتم بعد',
+        partial: 'قياس جزئي',
+        noReadingSince: (iso) => `لا قراءات جديدة منذ ${ltr(iso)}`,
+        lastAttempt: (iso) => `آخر محاولة ${ltr(iso)}`,
+        lastComplete: (iso) => `آخر قياس كامل ${ltr(iso)}`,
+      }),
+    mountLastReading: (iso) => `آخر قراءة فعلية ${ltr(iso)}`,
+    mountInodesLastReading: (iso) => `آخر قراءة inode ${ltr(iso)}`,
     runtimeHealthy: (minFree) => `سليم (الأدنى ${ltr(minFree)})`,
     runtimeLow: (free, extra) =>
       `منخفض (${ltr(free)}${extra > 0 ? ` ${ltr(`(+${extra})`)}` : ''})`,
@@ -487,31 +707,53 @@ export function formatDiskRuntimeValue(
       : '0 B';
     return copy.runtimeLow(free, extraCount);
   }
-  if (snapshot.mounts.length === 0) return copy.runtimeSampling;
-  const minBytes = Math.min(...snapshot.mounts.map((m) => m.freeBytes));
-  return copy.runtimeHealthy(formatDiskBytes(minBytes));
+  // A carried `ok` snapshot is not health evidence: the alert branches above
+  // still win, but a healthy-looking row must not print hours-old figures.
+  const freshness = getDiskFreshness(snapshot);
+  // Classify before the unsampled return: a host whose first tick read one
+  // device and then failed every probe is stalled, not "just started".
+  if (freshness.stalled && freshness.tickAtMs > 0) {
+    return copy.runtimeStalled(new Date(freshness.newestReading).toISOString());
+  }
+  if (snapshot.sampledAtMs === 0 || snapshot.mounts.length === 0) {
+    return copy.runtimeSampling;
+  }
+  const minMount = snapshot.mounts.reduce((lowest, m) =>
+    m.freeBytes < lowest.freeBytes ? m : lowest,
+  );
+  // The figure this row prints is the lowest filesystem's. When that reading
+  // was carried inside an otherwise fresh tick, name its age instead of
+  // presenting it as the live minimum.
+  if (
+    minMount.sampledAtMs !== undefined &&
+    minMount.sampledAtMs < freshness.tickAtMs
+  ) {
+    return copy.runtimeStalled(new Date(minMount.sampledAtMs).toISOString());
+  }
+  return copy.runtimeHealthy(formatDiskBytes(minMount.freeBytes));
 }
 
 export function formatDiskDiagnosticsText(
   snapshot: DaemonDiskSpaceSnapshot,
 ): string {
+  const { tickAtMs } = getDiskFreshness(snapshot);
   const lines = [
     `Daemon disk space diagnostics (${snapshot.level})`,
-    snapshot.sampledAtMs > 0
-      ? `Sampled at: ${new Date(snapshot.sampledAtMs).toISOString()}`
-      : 'Sampled at: pending',
+    formatDiskSampledAtLine(snapshot),
   ];
   for (const mount of snapshot.mounts) {
     const bytesLine = `${formatDiskBytes(mount.freeBytes)} / ${formatDiskBytes(mount.totalBytes)} (${formatPercent(mount.freeRatio)})`;
+    const inodeAge = formatDiskInodeAgeClause(mount);
     const inodeLine =
       mount.freeInodes !== null &&
       mount.totalInodes !== null &&
       mount.freeInodeRatio !== null
-        ? `, inodes ${mount.freeInodes} / ${mount.totalInodes} (${formatPercent(mount.freeInodeRatio)})`
+        ? `, inodes ${mount.freeInodes} / ${mount.totalInodes} (${formatPercent(mount.freeInodeRatio)})${inodeAge}`
         : '';
     const roles = mount.roles.join(', ');
+    const readingAge = formatDiskCarriedAgeClause(mount, tickAtMs);
     lines.push(
-      `- [${mount.level}${mount.reason ? `:${mount.reason}` : ''}] ${mount.probePath} (${roles}): ${bytesLine}${inodeLine}`,
+      `- [${mount.level}${mount.reason ? `:${mount.reason}` : ''}] ${mount.probePath}${readingAge} (${roles}): ${bytesLine}${inodeLine}`,
     );
     if (mount.paths.length > 0) {
       lines.push(`  paths: ${mount.paths.join(', ')}`);

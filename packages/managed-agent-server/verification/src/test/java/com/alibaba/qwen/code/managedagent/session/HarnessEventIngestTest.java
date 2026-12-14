@@ -633,6 +633,223 @@ class HarnessEventIngestTest {
                         error -> assertThat(error.getStatus()).isEqualTo(400));
     }
 
+    @Test
+    void recordsPureEphemeralDeltaBatchesIdempotentlyAndReportsDeltaCursor() {
+        String msg = "msg-ephemeral-1";
+        elapse(50_000);
+        long before = store.databaseNow();
+
+        IngestReceipt first = ingest(0, 0, null,
+                ephemeralText(0, 1, msg, "Hel"),
+                ephemeralText(0, 2, msg, "lo"));
+        assertThat(first.cursor()).isZero();
+        assertThat(first.deltaCursor()).isEqualTo(2);
+        assertThat(first.terminal()).isFalse();
+
+        TurnRecord afterFirst = store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow();
+        assertThat(afterFirst.harnessLastEventId()).isZero();
+        assertThat(afterFirst.harnessLastDeltaId()).isEqualTo(2);
+        assertLeasedFor60s(afterFirst, before);
+        assertThat(deltaTexts()).containsExactly("Hel", "lo");
+
+        IngestReceipt duplicate = ingest(0, 0, null,
+                ephemeralText(0, 1, msg, "Hel"),
+                ephemeralText(0, 2, msg, "lo"));
+        assertThat(duplicate.cursor()).isZero();
+        assertThat(duplicate.deltaCursor()).isEqualTo(2);
+        assertThat(deltaTexts()).containsExactly("Hel", "lo");
+
+        IngestReceipt partialOverlap = ingest(0, 0, null,
+                ephemeralText(0, 2, msg, "lo"),
+                ephemeralText(0, 3, msg, "!"));
+        assertThat(partialOverlap.deltaCursor()).isEqualTo(3);
+        assertThat(deltaTexts()).containsExactly("Hel", "lo", "!");
+
+        assertThatThrownBy(() -> ingest(1, 2, null, text(2, "skip")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getCode())
+                            .isEqualTo(ManagedSessionStoreModels.ERROR_INGEST_CURSOR_MISMATCH);
+                    assertThat(error.getDetails())
+                            .containsEntry("cursor", 0L)
+                            .containsEntry("deltaCursor", 3L);
+                });
+    }
+
+    @Test
+    void interleavesEphemeralDeltasAcrossToolRoundsAndRetractsOnlyTargetMessage() {
+        jdbc.update("UPDATE ma_session SET harness_boot_id = ? WHERE session_id = ?", WRITER, sessionId);
+        String msgRound0 = "msg-round-0";
+        String msgRound1 = "msg-round-1";
+        String msgRound1Replay = "msg-round-1-replay";
+        Map<String, Object> toolCall = envelope(1, "session_update", turn.promptId(), Map.of("update", Map.of(
+                "sessionUpdate", "tool_call",
+                "toolCallId", "call-ephemeral-1",
+                "name", "read_file",
+                "status", "in_progress")));
+
+        IngestReceipt mid = ingest(0, 1, null,
+                ephemeralText(0, 1, msgRound0, "round-0 "),
+                ephemeralText(0, 2, msgRound0, "kept"),
+                toolCall,
+                ephemeralText(1, 3, msgRound1, "round-1 "),
+                ephemeralText(1, 4, msgRound1, "orphan"));
+        assertThat(mid.cursor()).isEqualTo(1);
+        assertThat(mid.deltaCursor()).isEqualTo(4);
+
+        List<String> eventOrder = jdbc.queryForList("SELECT event_type FROM ma_public_event WHERE tenant_id = ?"
+                        + " AND session_id = ? AND turn_id = ?"
+                        + " AND event_type IN ('item.output_text.delta', 'item.tool_call.updated')"
+                        + " ORDER BY sequence_id",
+                String.class, TENANT, sessionId, turn.turnId());
+        assertThat(eventOrder).containsExactly(
+                "item.output_text.delta",
+                "item.output_text.delta",
+                "item.tool_call.updated",
+                "item.output_text.delta",
+                "item.output_text.delta");
+
+        Map<String, Object> retractRound1 = envelope(2, "message_retracted",
+                turn.promptId(), Map.of("fromSequence", 1, "messageId", msgRound1));
+
+        IngestReceipt settled = ingest(1, 3, null,
+                retractRound1,
+                ephemeralText(2, 5, msgRound1Replay, "recovered"),
+                complete(3));
+        assertThat(settled.terminal()).isTrue();
+        assertThat(settled.cursor()).isEqualTo(3);
+        assertThat(settled.deltaCursor()).isEqualTo(5);
+        assertThat(deltaTexts()).containsExactly("round-0 ", "kept", "", "", "recovered");
+    }
+
+    @Test
+    void retractsCrossProcessEphemeralDeltasAndZeroDeltaTakeoverCleanly() {
+        acceptTurn();
+        String originalBoot = "22222222-2222-4222-8222-222222222222";
+        String originalEpoch = "epoch_0";
+        String orphanMsg = "msg-crashed-1";
+        String zeroDeltaMsg = "msg-crashed-empty";
+        assertThat(store.claimTurn(TENANT, sessionId, turn.turnId(), OWNER, Duration.ofMinutes(1)))
+                .isPresent();
+        assertThat(store.bindHarness(TENANT, sessionId, turn.turnId(), OWNER, originalBoot))
+                .isTrue();
+        store.markSubmissionAttempted(TENANT, sessionId, turn.turnId(), OWNER);
+        store.recordAdmission(TENANT, sessionId, turn.turnId(), OWNER, originalEpoch, 0);
+        var crashedProjection = new HarnessEventProjector().project(
+                new HarnessConnector.SourceEvent(1L, 5L, orphanMsg, "session_update",
+                        Map.of("update", Map.of(
+                                "sessionUpdate", "agent_message_chunk",
+                                "content", Map.of("type", "text", "text", "stale partial"))),
+                        turn.promptId(), Map.of()),
+                turn.turnId());
+        store.recordHarnessEvents(TENANT, sessionId, turn.turnId(), OWNER, originalEpoch, List.of(
+                new HarnessEvent(0, 5, originalBoot + ":" + originalEpoch + ":d:" + orphanMsg + ":5:0",
+                        crashedProjection)));
+        assertThat(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow()
+                .harnessLastDeltaId()).isEqualTo(5L);
+
+        assertThat(store.bindRecoveredHarness(TENANT, sessionId, turn.turnId(), OWNER,
+                originalBoot, WRITER)).isTrue();
+        store.recordRecoveryAdmission(TENANT, sessionId, turn.turnId(), OWNER,
+                originalEpoch, originalEpoch, EPOCH, 0);
+        assertThat(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow()
+                .harnessLastDeltaId()).isZero();
+
+        Map<String, Object> boundedRetract = envelope(2, "message_retracted",
+                turn.promptId(), Map.of(
+                        "fromSequence", 1,
+                        "throughSequence", 1,
+                        "sourceBootId", originalBoot,
+                        "sourceEventEpoch", originalEpoch,
+                        "messageId", orphanMsg));
+
+        Map<String, Object> zeroDeltaRetract = envelope(3, "message_retracted",
+                turn.promptId(), Map.of(
+                        "fromSequence", 1,
+                        "throughSequence", 2,
+                        "sourceBootId", originalBoot,
+                        "sourceEventEpoch", originalEpoch,
+                        "messageId", zeroDeltaMsg));
+
+        IngestReceipt receipt = ingest(0, 3, null,
+                foreign(1),
+                boundedRetract,
+                zeroDeltaRetract,
+                ephemeralText(3, 1, "msg-takeover-clean", "fresh answer"));
+        assertThat(receipt.cursor()).isEqualTo(3);
+        assertThat(receipt.deltaCursor()).isEqualTo(1);
+        assertThat(deltaTexts()).containsExactly("", "fresh answer");
+    }
+
+    @Test
+    void reconcilesCrashTailAndStopHookAssistantTextWithoutDuplicatingLiveDeltas() {
+        String exactMsg = "msg-reconcile-exact";
+        String tailMsg = "msg-reconcile-tail";
+        String stopHookMsg = "msg-reconcile-stophook";
+        String divergentMsg = "msg-reconcile-divergent";
+
+        ingest(0, 0, null,
+                ephemeralText(0, 1, exactMsg, "Hello "),
+                ephemeralText(0, 2, exactMsg, "world"),
+                ephemeralText(0, 3, tailMsg, "Partial "),
+                ephemeralText(0, 4, divergentMsg, "Wrong prefix"));
+        assertThat(deltaTexts()).containsExactly("Hello ", "world", "Partial ", "Wrong prefix");
+
+        ingest(0, 5, null,
+                journalCommitWithReconcile(1, exactMsg, "Hello world"),
+                journalCommitWithReconcile(2, tailMsg, "Partial answer completed"),
+                journalCommitWithReconcile(3, stopHookMsg, "Stop hook reply"),
+                journalCommitWithReconcile(4, divergentMsg, "Clean final"),
+                complete(5));
+
+        assertThat(deltaTexts()).containsExactly(
+                "Hello ",
+                "world",
+                "Partial ",
+                "",
+                "answer completed",
+                "Stop hook reply",
+                "Clean final");
+    }
+
+    @Test
+    void rejectsMalformedEphemeralDeltaEnvelopes() {
+        assertThatThrownBy(() -> ingest(0, 0, null, ephemeralText(0, 0, "msg-1", "bad")))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getStatus()).isEqualTo(400));
+        assertThatThrownBy(() -> ingest(0, 0, null,
+                ephemeralText(0, 2, "msg-1", "a"),
+                ephemeralText(0, 1, "msg-1", "b")))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getStatus()).isEqualTo(400));
+        assertThatThrownBy(() -> ingest(0, 1, null,
+                ephemeralText(1, 1, "msg-1", "ahead-of-previous"),
+                text(1, "durable")))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getStatus()).isEqualTo(400));
+        assertThatThrownBy(() -> ingest(0, 0, null, ephemeralText(0, 1, "   ", "blank-msg")))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getStatus()).isEqualTo(400));
+        Map<String, Object> durableWithMessageId = new LinkedHashMap<>(text(1, "illegal"));
+        durableWithMessageId.put("messageId", "msg-1");
+        assertThatThrownBy(() -> ingest(0, 1, null, durableWithMessageId))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getStatus()).isEqualTo(400));
+        assertThatThrownBy(() -> ingest(0, 0, null, ephemeralText(0, 1, "msg:3", "colon-id")))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getStatus()).isEqualTo(400));
+        ingest(0, 0, null,
+                ephemeralText(0, 1, "M", "keep-1"),
+                ephemeralText(0, 2, "M", "keep-2"),
+                ephemeralText(0, 3, "M", "keep-3"));
+        Map<String, Object> colonRetract = envelope(1, "message_retracted",
+                turn.promptId(), Map.of("fromSequence", 1, "messageId", "M:3"));
+        assertThatThrownBy(() -> ingest(0, 1, null, colonRetract))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getStatus()).isEqualTo(400));
+        ingest(0, 1, null, journalCommitWithReconcile(1, "M:3", "forged-reconcile"));
+        assertThat(deltaTexts()).containsExactly("keep-1", "keep-2", "keep-3");
+    }
+
     private void acceptTurn() {
         sessionId = store.insertSessionCommand(TENANT, "CREATE_SESSION", UUID.randomUUID().toString(), "digest",
                 "qwen-code", null, null, List.of(), null).sessionId();
@@ -739,6 +956,28 @@ class HarnessEventIngestTest {
         return envelope(id, "session_update", turn.promptId(), Map.of("update", Map.of(
                 "sessionUpdate", "agent_message_chunk",
                 "content", Map.of("type", "text", "text", text))));
+    }
+
+    private Map<String, Object> ephemeralText(long anchorId, long deltaSeq, String messageId, String text) {
+        Map<String, Object> env = new LinkedHashMap<>(envelope(anchorId, "session_update", turn.promptId(),
+                Map.of("update", Map.of(
+                        "sessionUpdate", "agent_message_chunk",
+                        "content", Map.of("type", "text", "text", text)))));
+        env.put("deltaSeq", deltaSeq);
+        env.put("messageId", messageId);
+        return env;
+    }
+
+    private Map<String, Object> journalCommitWithReconcile(long id, String messageId, String text) {
+        Map<String, Object> env = new LinkedHashMap<>(envelope(id, "managed_journal_event", turn.promptId(), Map.of(
+                "sessionId", sessionId,
+                "record", Map.of(
+                        "uuid", messageId,
+                        "type", "assistant",
+                        "message", Map.of("role", "model", "parts", List.of(Map.of("text", text)))))));
+        env.put("_meta", Map.of(
+                "reconcileAssistantText", Map.of("messageId", messageId, "text", text)));
+        return env;
     }
 
     private Map<String, Object> foreign(long id) {

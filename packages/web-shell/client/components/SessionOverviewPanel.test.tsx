@@ -11,12 +11,20 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type {
   DaemonCapabilities,
+  DaemonClient,
   DaemonSessionClient,
   DaemonSessionSummary,
   DaemonStandaloneSessionSummary,
   DaemonStatusReportSession,
 } from '@qwen-code/sdk/daemon';
 import type { DaemonProductSessionContext } from '../daemon/session/types';
+import { DaemonAvailabilityContext } from '../daemon/availability-context.js';
+import {
+  DaemonUnavailableError,
+  type DaemonAvailability,
+  type DaemonAvailabilityState,
+} from '../daemon/availability.js';
+import { getSessionCatalogStore } from '../session-catalog/session-catalog-store';
 import { I18nProvider } from '../i18n';
 import {
   McpAppGeneratedUiOwnerContext,
@@ -103,12 +111,25 @@ let workspaceActions: {
 
 const sessionsReload = vi.fn(async () => sessionsState.sessions);
 const statusReload = vi.fn(async () => statusState.report);
+// useDaemonResource arms its fetch from a passive effect keyed on autoLoad, so
+// any commit that renders autoLoad=true issues the request and a later
+// re-render cannot cancel it. Record that arming boundary, not just the last
+// options object.
+const statusAutoLoadFetch = vi.fn();
+let statusAutoLoadArmed = false;
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useConnection: () => connectionState,
   useActions: () => workspaceActions,
   useStatusReport: (options: { autoLoad?: boolean; detail?: string } = {}) => {
     statusReportOptions = options;
+    const autoLoad = options.autoLoad === true;
+    if (autoLoad && !statusAutoLoadArmed) {
+      statusAutoLoadArmed = true;
+      statusAutoLoadFetch();
+    } else if (!autoLoad) {
+      statusAutoLoadArmed = false;
+    }
     return { ...statusState, reload: statusReload };
   },
   useWorkspace: () => ({
@@ -336,6 +357,8 @@ beforeEach(() => {
   };
   sessionsReload.mockClear();
   statusReload.mockClear();
+  statusAutoLoadFetch.mockClear();
+  statusAutoLoadArmed = false;
   onOpenSession = vi.fn();
   onCurrentSessionRemoved = vi.fn(async () => {});
   openSpy = vi.fn().mockReturnValue({ focus: vi.fn() });
@@ -365,18 +388,26 @@ function render(
     manageLiveState?: boolean;
     workspaceCwd?: string;
     onLiveStateWorkspaceCwdsChange?: (cwds: readonly string[]) => void;
+    hostLiveStateWorkspaceCwds?: readonly string[];
+    availability?: DaemonAvailability;
   } = {},
 ): void {
+  const { availability, ...panelProps } = props;
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
   act(() =>
     root!.render(
-      <I18nProvider language="en">
-        <McpAppGeneratedUiOwnerContext.Provider value={generatedUiOwner}>
-          <SessionOverviewPanel onOpenSession={onOpenSession} {...props} />
-        </McpAppGeneratedUiOwnerContext.Provider>
-      </I18nProvider>,
+      <DaemonAvailabilityContext.Provider value={availability}>
+        <I18nProvider language="en">
+          <McpAppGeneratedUiOwnerContext.Provider value={generatedUiOwner}>
+            <SessionOverviewPanel
+              onOpenSession={onOpenSession}
+              {...panelProps}
+            />
+          </McpAppGeneratedUiOwnerContext.Provider>
+        </I18nProvider>
+      </DaemonAvailabilityContext.Provider>,
     ),
   );
 }
@@ -391,15 +422,23 @@ function rerender(
     manageLiveState?: boolean;
     workspaceCwd?: string;
     onLiveStateWorkspaceCwdsChange?: (cwds: readonly string[]) => void;
+    hostLiveStateWorkspaceCwds?: readonly string[];
+    availability?: DaemonAvailability;
   } = {},
 ): void {
+  const { availability, ...panelProps } = props;
   act(() =>
     root!.render(
-      <I18nProvider language="en">
-        <McpAppGeneratedUiOwnerContext.Provider value={generatedUiOwner}>
-          <SessionOverviewPanel onOpenSession={onOpenSession} {...props} />
-        </McpAppGeneratedUiOwnerContext.Provider>
-      </I18nProvider>,
+      <DaemonAvailabilityContext.Provider value={availability}>
+        <I18nProvider language="en">
+          <McpAppGeneratedUiOwnerContext.Provider value={generatedUiOwner}>
+            <SessionOverviewPanel
+              onOpenSession={onOpenSession}
+              {...panelProps}
+            />
+          </McpAppGeneratedUiOwnerContext.Provider>
+        </I18nProvider>
+      </DaemonAvailabilityContext.Provider>,
     ),
   );
 }
@@ -4257,11 +4296,223 @@ describe('SessionOverviewPanel polling', () => {
     sessionsState.sessions = [session('s')];
     render({ manageLiveState: false });
     expect(workspaceLiveStateOptions.enabled).toBe(false);
-    // No duplicate live-state channel — but the panel keeps its own catalog
-    // poll, because the sidebar's channel only covers trusted workspaces and
-    // must not freeze the rest of the overview.
+    // When manageLiveState is false and no external retainer covers /w yet,
+    // the panel falls back to catalog + status polling so it never freezes.
     expect(scopedSessionsOptions.pollIntervalMs).toBe(3000);
     expect(statusReportOptions).toEqual({ autoLoad: true, detail: 'full' });
+  });
+
+  it('skips catalog and full-status polling when manageLiveState is false and the shared store covers all workspaces', async () => {
+    connectionState.capabilities = {
+      features: ['workspace_session_live_state'],
+      workspaceCwd: '/w',
+      workspaces: [
+        { id: 'w0', cwd: '/w', primary: true, trusted: true },
+        { id: 'w1', cwd: '/wsB', primary: false, trusted: true },
+        {
+          id: 'live',
+          cwd: '/conversations/live',
+          primary: false,
+          trusted: true,
+          kind: 'live',
+        },
+      ],
+    };
+    sessionsState.sessions = [session('s')];
+    otherWorkspaceSessions['/wsB'] = [session('b1', { workspaceCwd: '/wsB' })];
+    otherWorkspaceSessions['/conversations/live'] = [];
+    const store = getSessionCatalogStore(
+      workspaceClient as unknown as DaemonClient,
+    );
+    const releasePrimary = store.retainWorkspaceLiveState('/w');
+    const releaseSecondary = store.retainWorkspaceLiveState('/wsB');
+    vi.useFakeTimers();
+    try {
+      render({ manageLiveState: false });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      expect(workspaceLiveStateOptions.enabled).toBe(false);
+      expect(scopedSessionsOptions.pollIntervalMs).toBeUndefined();
+      expect(statusReportOptions).toEqual({ autoLoad: false, detail: 'full' });
+
+      statusReload.mockClear();
+      workspaceClient.listWorkspaceSessionsPage.mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(11_000);
+      });
+      expect(statusReload).not.toHaveBeenCalled();
+      // Only the uncovered live workspace keeps polling on the 3s fallback;
+      // /wsB is covered by live-state so it emits zero catalog polls.
+      const polledCwds =
+        workspaceClient.listWorkspaceSessionsPage.mock.calls.map(
+          (call) => call[0],
+        );
+      expect(polledCwds.length).toBeGreaterThan(0);
+      expect(polledCwds.every((cwd) => cwd === '/conversations/live')).toBe(
+        true,
+      );
+
+      // Manual refresh skips full-status when all non-live workspaces are covered.
+      act(() => click(footerButton('Refresh')!));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(statusReload).not.toHaveBeenCalled();
+
+      // When /wsB loses live-state coverage, fallback resumes cleanly.
+      await act(async () => {
+        releaseSecondary();
+        await Promise.resolve();
+      });
+      expect(statusReportOptions).toEqual({ autoLoad: true, detail: 'full' });
+      workspaceClient.listWorkspaceSessionsPage.mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3100);
+      });
+      expect(
+        workspaceClient.listWorkspaceSessionsPage.mock.calls.map(
+          (call) => call[0],
+        ),
+      ).toContain('/wsB');
+    } finally {
+      releasePrimary();
+      releaseSecondary();
+      store.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('suppresses first-frame full-status fallback when hostLiveStateWorkspaceCwds covers the workspace and restores fallback when withdrawn', () => {
+    connectionState.capabilities = {
+      features: ['workspace_session_live_state'],
+      workspaceCwd: '/w',
+      workspaces: [{ id: 'w0', cwd: '/w', primary: true, trusted: true }],
+    };
+    sessionsState.sessions = [session('s')];
+    render({
+      manageLiveState: false,
+      hostLiveStateWorkspaceCwds: ['/w'],
+    });
+    expect(workspaceLiveStateOptions.enabled).toBe(false);
+    expect(scopedSessionsOptions.pollIntervalMs).toBeUndefined();
+    expect(statusReportOptions).toEqual({ autoLoad: false, detail: 'full' });
+
+    // Host withdraws coverage with `undefined` (matching App.tsx when its poller disables).
+    rerender({
+      manageLiveState: false,
+      hostLiveStateWorkspaceCwds: undefined,
+    });
+    expect(scopedSessionsOptions.pollIntervalMs).toBe(3000);
+    expect(statusReportOptions).toEqual({ autoLoad: true, detail: 'full' });
+  });
+
+  it('never arms a full-status load when the host declares gap coverage on the first commit', async () => {
+    // Sidebar retains only /w; the overview also shows the gap workspace /wsB.
+    // App computes the overview's pollable set itself, so the host prop already
+    // covers /wsB on the panel's first commit — a report-only hand-off would
+    // land after the passive effect armed the fetch.
+    connectionState.capabilities = {
+      features: ['workspace_session_live_state'],
+      workspaceCwd: '/w',
+      workspaces: [
+        { id: 'w0', cwd: '/w', primary: true, trusted: true },
+        { id: 'w1', cwd: '/wsB', primary: false, trusted: true },
+      ],
+    };
+    sessionsState.sessions = [session('s')];
+    otherWorkspaceSessions['/wsB'] = [session('b1', { workspaceCwd: '/wsB' })];
+    const store = getSessionCatalogStore(
+      workspaceClient as unknown as DaemonClient,
+    );
+    const releasePrimary = store.retainWorkspaceLiveState('/w');
+    const onLiveStateWorkspaceCwdsChange = vi.fn();
+    try {
+      render({
+        manageLiveState: false,
+        onLiveStateWorkspaceCwdsChange,
+        hostLiveStateWorkspaceCwds: ['/wsB'],
+      });
+      await flushAsync();
+      expect(onLiveStateWorkspaceCwdsChange).toHaveBeenCalledWith([
+        '/w',
+        '/wsB',
+      ]);
+      expect(statusAutoLoadFetch).not.toHaveBeenCalled();
+      expect(statusReportOptions).toEqual({ autoLoad: false, detail: 'full' });
+    } finally {
+      releasePrimary();
+      store.dispose();
+    }
+  });
+
+  it('arms the full-status load on the first commit for a genuinely uncovered workspace', async () => {
+    connectionState.capabilities = {
+      features: ['workspace_session_live_state'],
+      workspaceCwd: '/w',
+      workspaces: [{ id: 'w0', cwd: '/w', primary: true, trusted: false }],
+    };
+    sessionsState.sessions = [session('s')];
+    const onLiveStateWorkspaceCwdsChange = vi.fn();
+    render({ manageLiveState: false, onLiveStateWorkspaceCwdsChange });
+    await flushAsync();
+    // Coverage that no host declares must not be treated as covered.
+    expect(statusReportOptions).toEqual({ autoLoad: true, detail: 'full' });
+    expect(statusAutoLoadFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('isolates hostLiveStateWorkspaceCwds per workspace without store retainers', async () => {
+    connectionState.capabilities = {
+      features: ['workspace_session_live_state'],
+      workspaceCwd: '/w',
+      workspaces: [
+        { id: 'w0', cwd: '/w', primary: true, trusted: true },
+        { id: 'w1', cwd: '/wsB', primary: false, trusted: true },
+      ],
+    };
+    sessionsState.sessions = [session('s')];
+    otherWorkspaceSessions['/wsB'] = [session('b1', { workspaceCwd: '/wsB' })];
+    vi.useFakeTimers();
+    try {
+      // Partial host coverage: /w is covered, /wsB is uncovered and keeps polling.
+      render({
+        manageLiveState: false,
+        hostLiveStateWorkspaceCwds: ['/w'],
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      expect(scopedSessionsOptions.pollIntervalMs).toBeUndefined();
+      expect(statusReportOptions).toEqual({ autoLoad: true, detail: 'full' });
+
+      workspaceClient.listWorkspaceSessionsPage.mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3100);
+      });
+      expect(
+        workspaceClient.listWorkspaceSessionsPage.mock.calls.map(
+          (call) => call[0],
+        ),
+      ).toEqual(['/wsB']);
+
+      // Expanding host coverage to both workspaces (still zero store retainers)
+      // stops both /wsB catalog polling (pinning shouldPollOtherWorkspace) and full-status.
+      rerender({
+        manageLiveState: false,
+        hostLiveStateWorkspaceCwds: ['/w', '/wsB'],
+      });
+      expect(statusReportOptions).toEqual({ autoLoad: false, detail: 'full' });
+      workspaceClient.listWorkspaceSessionsPage.mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6200);
+      });
+      expect(workspaceClient.listWorkspaceSessionsPage).not.toHaveBeenCalled();
+    } finally {
+      getSessionCatalogStore(
+        workspaceClient as unknown as DaemonClient,
+      ).dispose();
+      vi.useRealTimers();
+    }
   });
 
   it('keeps its own catalog poll when it does not own the live-state channel', () => {
@@ -4293,7 +4544,7 @@ describe('SessionOverviewPanel polling', () => {
     expect(statusReportOptions).toEqual({ autoLoad: true, detail: 'full' });
   });
 
-  it('keeps polling when a Live workspace has no session live-state route', async () => {
+  it('keeps catalog fallback only for a Live workspace while adopting live-state for trusted ordinary workspaces', async () => {
     connectionState.capabilities = {
       features: ['workspace_session_live_state'],
       workspaceCwd: '/w',
@@ -4308,11 +4559,32 @@ describe('SessionOverviewPanel polling', () => {
         },
       ],
     };
-    render();
-    await flushAsync();
-    expect(workspaceLiveStateOptions.enabled).toBe(false);
-    expect(scopedSessionsOptions.pollIntervalMs).toBe(3000);
-    expect(statusReportOptions).toEqual({ autoLoad: true, detail: 'full' });
+    otherWorkspaceSessions['/conversations/live'] = [];
+    vi.useFakeTimers();
+    try {
+      render();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      expect(workspaceLiveStateOptions.enabled).toBe(true);
+      expect(workspaceLiveStateOptions.workspaceCwds).toEqual(['/w']);
+      expect(scopedSessionsOptions.pollIntervalMs).toBeUndefined();
+      // daemon/status?detail=full excludes internal live runtimes, so /w being
+      // covered means no full-status poll is needed.
+      expect(statusReportOptions).toEqual({ autoLoad: false, detail: 'full' });
+
+      workspaceClient.listWorkspaceSessionsPage.mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3100);
+      });
+      expect(
+        workspaceClient.listWorkspaceSessionsPage.mock.calls.map(
+          (call) => call[0],
+        ),
+      ).toEqual(['/conversations/live']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('subscribes live state for every visible workspace', async () => {
@@ -4391,7 +4663,7 @@ describe('SessionOverviewPanel polling', () => {
     ]);
   });
 
-  it('reports the pollable subset when a live workspace shares the catalog (#16355)', () => {
+  it('adopts and reports the pollable subset when a live workspace shares the catalog (#16355)', () => {
     connectionState.capabilities = {
       features: ['workspace_session_live_state'],
       workspaceCwd: '/w',
@@ -4410,17 +4682,16 @@ describe('SessionOverviewPanel polling', () => {
     const onLiveStateWorkspaceCwdsChange = vi.fn();
     render({ onLiveStateWorkspaceCwdsChange });
 
-    // The panel's own adoption stays all-or-nothing: a live entry in the
-    // visible set keeps it on the catalog fallback.
-    expect(workspaceLiveStateOptions.enabled).toBe(false);
-    // ...but the app-level poller still receives the pollable subset.
+    expect(workspaceLiveStateOptions.enabled).toBe(true);
+    expect(workspaceLiveStateOptions.workspaceCwds).toEqual(['/w', '/wsB']);
+    expect(statusReportOptions).toEqual({ autoLoad: false, detail: 'full' });
     expect(onLiveStateWorkspaceCwdsChange).toHaveBeenLastCalledWith([
       '/w',
       '/wsB',
     ]);
   });
 
-  it('reports the displayed set without untrusted or non-absolute entries', () => {
+  it('adopts live-state per workspace and isolates full-status fallback to uncovered workspaces', async () => {
     connectionState.capabilities = {
       features: ['workspace_session_live_state'],
       workspaceCwd: '/w',
@@ -4430,11 +4701,58 @@ describe('SessionOverviewPanel polling', () => {
         { id: 'w2', cwd: 'relative/path', primary: false, trusted: true },
       ],
     };
+    sessionsState.sessions = [
+      session('untrusted-s', {
+        displayName: 'Untrusted',
+        workspaceCwd: '/w',
+      }),
+    ];
+    otherWorkspaceSessions['/wsB'] = [
+      session('covered-s', {
+        displayName: 'Covered',
+        workspaceCwd: '/wsB',
+      }),
+    ];
+    // Stale 10s full-status reports both active: it should apply to the
+    // uncovered untrusted primary, but must NOT override live-state-covered /wsB.
+    statusState = {
+      report: {
+        full: {
+          sessions: [
+            {
+              sessionId: 'untrusted-s',
+              workspaceCwd: '/w',
+              hasActivePrompt: true,
+              pendingPermissionCount: 0,
+            } as DaemonStatusReportSession,
+            {
+              sessionId: 'covered-s',
+              workspaceCwd: '/wsB',
+              hasActivePrompt: true,
+              pendingPermissionCount: 1,
+            } as DaemonStatusReportSession,
+          ],
+        },
+      },
+    };
     const onLiveStateWorkspaceCwdsChange = vi.fn();
     render({ onLiveStateWorkspaceCwdsChange });
+    await flushAsync();
 
-    expect(workspaceLiveStateOptions.enabled).toBe(false);
+    expect(workspaceLiveStateOptions.enabled).toBe(true);
+    expect(workspaceLiveStateOptions.workspaceCwds).toEqual(['/wsB']);
     expect(onLiveStateWorkspaceCwdsChange).toHaveBeenLastCalledWith(['/wsB']);
+    expect(scopedSessionsOptions.pollIntervalMs).toBe(3000);
+    expect(statusReportOptions).toEqual({ autoLoad: true, detail: 'full' });
+
+    const untrustedRow = rows().find((tr) =>
+      tr.textContent?.includes('Untrusted'),
+    )!;
+    const coveredRow = rows().find((tr) =>
+      tr.textContent?.includes('Covered'),
+    )!;
+    expect(untrustedRow.textContent).toContain('Running');
+    expect(coveredRow.textContent).toContain('Idle');
   });
 
   it('falls back to the catalog poll without live-state', () => {
@@ -4661,6 +4979,39 @@ describe('SessionOverviewPanel standalone sessions', () => {
     }
   });
 
+  it('suppresses console warnings when standalone polling fails during a disconnect', async () => {
+    useStandaloneCapabilities();
+    standaloneListPage.mockRejectedValueOnce(new DaemonUnavailableError());
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      render();
+      await flushAsync();
+      expect(warn).not.toHaveBeenCalled();
+
+      // Also silence plain errors if availability flipped unavailable while the walk was in flight.
+      let rejectMidFlight!: (err: Error) => void;
+      standaloneListPage.mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectMidFlight = reject;
+          }),
+      );
+      let state: DaemonAvailabilityState = 'available';
+      const availability = {
+        getSnapshot: () => state,
+        subscribe: () => () => undefined,
+      } as unknown as DaemonAvailability;
+      rerender({ availability });
+      act(() => click(footerButton('Refresh')!));
+      state = 'unavailable';
+      rejectMidFlight(new Error('mid-flight disconnect'));
+      await flushAsync();
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('opens a standalone row with the standalone context', async () => {
     useStandaloneCapabilities();
     standalonePages = [
@@ -4761,11 +5112,11 @@ describe('SessionOverviewPanel standalone sessions', () => {
     vi.useFakeTimers();
     try {
       render();
-      // The initial walk is still in flight when the 3s cadence fires:
-      // the ticks must be skipped, not started as duplicate walks.
-      await vi.advanceTimersByTimeAsync(3000);
+      // Advance past two 15s idle poll ticks while the initial walk is still
+      // in flight: both ticks must be skipped instead of starting duplicates.
+      await vi.advanceTimersByTimeAsync(15_000);
       expect(standaloneListPage).toHaveBeenCalledTimes(1);
-      await vi.advanceTimersByTimeAsync(3000);
+      await vi.advanceTimersByTimeAsync(15_000);
       expect(standaloneListPage).toHaveBeenCalledTimes(1);
       resolveFirstPage({
         sessions: [standaloneSession('st1', { displayName: 'Solo' })],
@@ -4776,6 +5127,157 @@ describe('SessionOverviewPanel standalone sessions', () => {
       expect(rowTitles()).toEqual(['Solo']);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('uses 15s idle backoff for standalone polling, switches to 3s for active or waiting sessions, and decays back to 15s when idle', async () => {
+    useStandaloneCapabilities();
+    let active = false;
+    let waitingPermission = false;
+    let waitingQuestion = false;
+    standaloneListPage.mockImplementation(async () => ({
+      sessions: [
+        standaloneSession('st1', {
+          displayName: 'Solo',
+          hasActivePrompt: active,
+          isWaitingForPermission: waitingPermission,
+          isWaitingForUserQuestion: waitingQuestion,
+        }),
+      ],
+    }));
+    vi.useFakeTimers();
+    try {
+      render();
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(standaloneListPage).toHaveBeenCalledTimes(1);
+
+      // Idle: no poll at 3s or 14s, polls once at 15s.
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(standaloneListPage).toHaveBeenCalledTimes(1);
+
+      // Transition idle -> active (hasActivePrompt): next poll lands at 3s without refiring.
+      active = true;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(standaloneListPage).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(standaloneListPage).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(2900);
+      expect(standaloneListPage).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(standaloneListPage).toHaveBeenCalledTimes(3);
+
+      // Transition active -> idle: decays back to 15s idle cadence.
+      active = false;
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(standaloneListPage).toHaveBeenCalledTimes(4);
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(standaloneListPage).toHaveBeenCalledTimes(4);
+
+      // Permission-waiting standalone session (hasActivePrompt=false) switches to 3s.
+      waitingPermission = true;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(standaloneListPage).toHaveBeenCalledTimes(5);
+      await vi.advanceTimersByTimeAsync(2900);
+      expect(standaloneListPage).toHaveBeenCalledTimes(5);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(standaloneListPage).toHaveBeenCalledTimes(6);
+
+      // User-question-waiting standalone session (hasActivePrompt=false, permission=false) keeps 3s.
+      waitingPermission = false;
+      waitingQuestion = true;
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(standaloneListPage).toHaveBeenCalledTimes(7);
+      await vi.advanceTimersByTimeAsync(2900);
+      expect(standaloneListPage).toHaveBeenCalledTimes(7);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(standaloneListPage).toHaveBeenCalledTimes(8);
+
+      // Clearing waitingQuestion decays back to 15s.
+      waitingQuestion = false;
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(standaloneListPage).toHaveBeenCalledTimes(9);
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(standaloneListPage).toHaveBeenCalledTimes(9);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(standaloneListPage).toHaveBeenCalledTimes(10);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('pauses standalone polling while daemon is unavailable and refreshes on recovery and visibility return', async () => {
+    useStandaloneCapabilities();
+    standaloneListPage.mockImplementation(async () => ({
+      sessions: [standaloneSession('st1', { displayName: 'Solo' })],
+    }));
+    let state: DaemonAvailabilityState = 'unavailable';
+    const listeners = new Set<() => void>();
+    const availability = {
+      getSnapshot: () => state,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    } as unknown as DaemonAvailability;
+    const setAvailability = (next: DaemonAvailabilityState) => {
+      state = next;
+      for (const listener of listeners) listener();
+    };
+    let hidden = false;
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      get: () => hidden,
+    });
+    vi.useFakeTimers();
+    try {
+      render({ availability });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(standaloneListPage).not.toHaveBeenCalled();
+
+      act(() => setAvailability('available'));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(standaloneListPage).toHaveBeenCalledTimes(1);
+
+      // Returning from a hidden tab triggers an immediate standalone refresh.
+      hidden = true;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+      });
+      expect(standaloneListPage).toHaveBeenCalledTimes(1);
+
+      hidden = false;
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(standaloneListPage).toHaveBeenCalledTimes(2);
+
+      // If the availability snapshot flips to unavailable before React re-renders,
+      // the controller check inside reloadStandalone must still block the walk.
+      state = 'unavailable';
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(standaloneListPage).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+      Object.defineProperty(document, 'hidden', {
+        configurable: true,
+        get: () => false,
+      });
     }
   });
 

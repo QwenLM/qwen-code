@@ -5,8 +5,10 @@ import {
   mockWorkspace,
   mockStore,
   qualifiedSetWorkspaceSetting,
+  qualifiedUnsetWorkspaceSetting,
   qualifiedWorkspaceSettings,
   settingsSetValue,
+  settingsUnsetValue,
   testState,
   rawEnqueuePrompt,
   mentionApiSpy,
@@ -84,7 +86,7 @@ describe('App automatic recap', () => {
     expect(getAutoRecap(container)).toBeNull();
   });
 
-  it('reads and writes the active workspace preference for automatic recap', async () => {
+  it('reads, writes, and resets the active workspace preference for automatic recap', async () => {
     mockConnection.workspaceCwd = '/work/secondary';
     mockConnection.capabilities.features = ['session_recap'];
     mockWorkspace.capabilities = {
@@ -142,6 +144,16 @@ describe('App automatic recap', () => {
     );
     returnFromAway();
     expect(mockSessionActions.recapSession).toHaveBeenCalledOnce();
+
+    await testState.latestSettingsState?.unsetValue?.(
+      'workspace',
+      'general.showSessionRecap',
+    );
+    expect(qualifiedUnsetWorkspaceSetting).toHaveBeenCalledWith(
+      'workspace',
+      'general.showSessionRecap',
+    );
+    expect(settingsUnsetValue).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -203,8 +215,13 @@ describe('App automatic recap', () => {
       await expect(
         settingsState.setValue('workspace', 'general.showSessionRecap', true),
       ).rejects.toThrow();
+      await expect(
+        settingsState.unsetValue?.('workspace', 'general.showSessionRecap'),
+      ).rejects.toThrow();
       expect(qualifiedSetWorkspaceSetting).not.toHaveBeenCalled();
+      expect(qualifiedUnsetWorkspaceSetting).not.toHaveBeenCalled();
       expect(settingsSetValue).not.toHaveBeenCalled();
+      expect(settingsUnsetValue).not.toHaveBeenCalled();
       await settingsState.setValue('user', 'general.showSessionRecap', true);
       expect(settingsSetValue).toHaveBeenCalledWith(
         'user',

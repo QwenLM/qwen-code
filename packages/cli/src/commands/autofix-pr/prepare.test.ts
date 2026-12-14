@@ -51,7 +51,7 @@ vi.mock('../review/lib/gh.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../review/lib/gh.js')>()),
   gh: mocks.gh,
   currentUser: () => 'me',
-  ensureAuthenticated: () => {},
+  ensureLocalAuth: () => {},
 }));
 
 vi.mock(
@@ -1638,10 +1638,14 @@ describe('runPrepare (real git)', () => {
       resolve: false,
       instructions: 'keep the API',
     };
+    const activity = {
+      events: [{ kind: 'stopped' as const, at: '2026-10-25T00:00:00.000Z' }],
+    };
     writeState(paths.statePath, {
       ...readState(paths.statePath)!,
       ended,
       lastWatch,
+      activity,
     });
     run(clone, 'worktree', 'remove', '--force', paths.worktreePath);
     runPrepare({ pr: 7, repo: 'o/r' });
@@ -1652,6 +1656,7 @@ describe('runPrepare (real git)', () => {
     });
     expect(readState(paths.statePath)!.ended).toBeUndefined();
     expect(readState(paths.statePath)!.lastWatch).toEqual(lastWatch);
+    expect(readState(paths.statePath)!.activity).toEqual(activity);
   });
 
   it('takes over a watch whose worktree was removed only once the PR passed its checks', () => {

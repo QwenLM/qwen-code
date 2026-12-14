@@ -51,7 +51,7 @@ overrides:
   ws@7: ^7.5.14
   ws@8: ^8.23.0
 
-pnpmfileChecksum: sha256-m2MFE0J9AEoENhFhNG+uLGNm4q7P/lR+KltKWqA+SJg=
+pnpmfileChecksum: sha256-xBtblfRkt8BKE43HUjexc02lokU5QEFkp/qcwctAsCA=
 
 importers:
 
@@ -91,6 +91,9 @@ importers:
       '@qwen-code/sdk':
         specifier: workspace:*
         version: link:packages/sdk-typescript
+      '@qwen-code/sdk-protocol':
+        specifier: workspace:*
+        version: link:packages/sdk-protocol
       '@qwen-code/web-shell':
         specifier: workspace:*
         version: link:packages/web-shell
@@ -2009,6 +2012,25 @@ importers:
         specifier: ^3.1.1
         version: 3.2.7(@types/debug@4.1.13)(@types/node@22.20.1)(jiti@2.7.0)(jsdom@26.1.0(supports-color@7.2.0))(lightningcss@1.32.0)(msw@2.10.4(@types/node@22.20.1)(typescript@5.8.3))(supports-color@7.2.0)(tsx@4.20.3)(yaml@2.9.0)
 
+  packages/sdk-protocol:
+    dependencies:
+      '@qwen-code/acp-bridge':
+        specifier: workspace:*
+        version: link:../acp-bridge
+      '@qwen-code/qwen-code-core':
+        specifier: workspace:*
+        version: link:../core
+    devDependencies:
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.20.1
+      eslint:
+        specifier: ^8.57.0
+        version: 8.57.1(supports-color@7.2.0)
+      typescript:
+        specifier: 5.8.3
+        version: 5.8.3
+
   packages/sdk-typescript:
     dependencies:
       '@modelcontextprotocol/sdk':
@@ -2024,6 +2046,9 @@ importers:
       '@qwen-code/qwen-code-core':
         specifier: workspace:*
         version: link:../core
+      '@qwen-code/sdk-protocol':
+        specifier: workspace:*
+        version: link:../sdk-protocol
       '@types/node':
         specifier: ^22.0.0
         version: 22.20.1
@@ -2060,6 +2085,9 @@ importers:
       '@qwen-code/qwen-code-core':
         specifier: workspace:*
         version: link:../core
+      ansi-regex:
+        specifier: 6.2.2
+        version: 6.2.2
       proper-lockfile:
         specifier: ^4.1.2
         version: 4.1.2
@@ -2072,6 +2100,9 @@ importers:
       unified:
         specifier: ^11.0.0
         version: 11.0.5
+      ws:
+        specifier: ^8.23.0
+        version: 8.23.1
       zod:
         specifier: ^4.6.6
         version: 4.6.6
@@ -2084,6 +2115,13 @@ importers:
         version: 3.2.7(@types/debug@4.1.13)(@types/node@20.19.1)(jiti@2.7.0)(jsdom@26.1.0(supports-color@7.2.0))(lightningcss@1.32.0)(msw@2.10.4(@types/node@20.19.1)(typescript@5.8.3))(supports-color@7.2.0)(tsx@4.20.3)(yaml@2.9.0)
 
   packages/settings:
+    dependencies:
+      '@qwen-code/qwen-code-core':
+        specifier: workspace:*
+        version: link:../core
+      jsonc-parser:
+        specifier: ^3.3.1
+        version: 3.3.1
     devDependencies:
       typescript:
         specifier: 5.8.3
@@ -2327,6 +2365,9 @@ importers:
       '@qwen-code/sdk':
         specifier: workspace:*
         version: link:../sdk-typescript
+      '@qwen-code/sdk-protocol':
+        specifier: workspace:*
+        version: link:../sdk-protocol
       '@tailwindcss/vite':
         specifier: ^4.3.2
         version: 4.3.2(vite@5.4.21(@types/node@22.20.1)(lightningcss@1.32.0))
@@ -8742,6 +8783,7 @@ packages:
   glob@12.0.0:
     resolution: {integrity: sha512-5Qcll1z7IKgHr5g485ePDdHcNQY0k2dtv/bjYy0iuyGxQw2qSOiiXUXJ+AYQpg3HNoUMHqAruX478Jeev7UULw==}
     engines: {node: 20 || >=22}
+    deprecated: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
     hasBin: true
 
   glob@14.0.6:

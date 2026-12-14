@@ -68,8 +68,9 @@ export async function resolveSessionTasksStatus(params: {
         anchor: WorkflowHistoryStorageAnchor;
       }) => Promise<ServeSessionWorkflowTaskStatus[]>)
     | undefined;
-  /** Sampled after the round trip so a session registered (or `cd`-ed) while
-   * the RPC was in flight still anchors this poll to its own cwd. */
+  /** Read the request's captured entry after the round trip, reflecting an
+   * in-place `session/cd`. A new entry registered under the same id must not
+   * replace that request's workspace during close/recreation. */
   lookupEntry: () =>
     | { workspaceCwd?: string; effectiveCwd?: string }
     | undefined;

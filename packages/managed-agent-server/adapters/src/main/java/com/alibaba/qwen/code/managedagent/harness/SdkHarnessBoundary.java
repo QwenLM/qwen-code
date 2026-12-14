@@ -11,6 +11,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /** Converts SDK failures at the adapter boundary, including deferred stream reads. */
@@ -184,6 +185,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     @Override
     public void onClaimDemand(Runnable listener) {
         delegate.onClaimDemand(listener);
+    }
+
+    @Override
+    public void onRequestQueued(Consumer<String> listener) {
+        delegate.onRequestQueued(listener);
     }
 
     @Override

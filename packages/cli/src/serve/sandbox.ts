@@ -42,7 +42,7 @@ import {
   QWEN_CODE_DESKTOP_ENV,
   QWEN_CODE_MANAGED_RUNTIME_ENV,
   QWEN_CODE_SERVE_ENV,
-} from '../config/acp-channel-fallback.js';
+} from '@qwen-code/settings/config/acp-channel-fallback.js';
 
 const execAsync = promisify(exec);
 

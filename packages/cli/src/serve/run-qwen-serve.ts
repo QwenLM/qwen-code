@@ -9,7 +9,7 @@ import {
   readOperatorSandboxSettings,
   InvalidExecutionSandboxConfigError,
 } from '../config/execution-sandbox-settings.js';
-import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '../config/acp-channel-fallback.js';
+import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '@qwen-code/settings/config/acp-channel-fallback.js';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
@@ -30,7 +30,7 @@ import express, {
   type Response,
 } from 'express';
 import { resolveChannelLocale } from '@qwen-code/serve/support/utils/channel-locale.js';
-import { isContainedRelative } from '../utils/path-containment.js';
+import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
 import { writeStderrLine, writeStdoutLine } from '../utils/stdioHelpers.js';
 import {
   isHostedHarnessPullMode,
@@ -51,6 +51,11 @@ import {
 } from './worker-tls-cert-chain.js';
 import { isWithinRoot } from '../config/path-comparison.js';
 import { readSshWorkspace } from './ssh-workspace-store.js';
+import {
+  acquireSessionScannerWorkerMode,
+  isSessionScannerWorkerEnabled,
+  shutdownSessionScannerWorkers,
+} from '@qwen-code/qwen-code-core/services/session-scanner-worker.js';
 import {
   acquireInheritedLoaderEnvScrub,
   clearLoaderKeyRejectionReporterIfCurrent,
@@ -74,6 +79,11 @@ import {
   type BridgeEvent,
 } from '@qwen-code/acp-bridge/eventBus';
 import { resolveSessionRestoreTimeoutMs } from '@qwen-code/acp-bridge/sessionRestoreTimeout';
+import {
+  DEFAULT_SERVE_MAX_SESSIONS_PER_CHILD,
+  deriveShardRssHighWaterBytes,
+  resolveMaxSessionsPerChild,
+} from '@qwen-code/acp-bridge/channelSharding';
 import { MAX_CHANNEL_CONTROL_WORKSPACES } from '@qwen-code/acp-bridge/channelControlTimeouts';
 import { assertChannelControlWorkspaceCapacity } from './channel-control-capacity.js';
 import type { IdleAcpReclaimer } from './idle-acp-reclamation.js';
@@ -82,7 +92,7 @@ import type {
   NdJsonQueueSaturationInfo,
 } from '@qwen-code/acp-bridge/ndJsonStream';
 import { redactLogCredentials } from '@qwen-code/acp-bridge/logRedaction';
-import { getDeviceFlowRegistry } from './auth/device-flow.js';
+import { getDeviceFlowRegistry } from './auth/device-flow-locals.js';
 import { getEnvironmentBeforeLoad } from '@qwen-code/settings/config/environment-snapshot.js';
 import {
   consumeServeFastPathRejectedLoaderKeys,
@@ -95,6 +105,7 @@ import {
   resolveWorkspaceInputs,
 } from './workspace-inputs.js';
 import type { AcpSessionBridge } from '@qwen-code/acp-bridge/bridgeTypes';
+import type { ProcessRegistry } from '@qwen-code/acp-bridge/processRegistry';
 import {
   formatMemoryBudgetStderr,
   resolveDaemonMemoryBudget,
@@ -109,8 +120,6 @@ import {
   translateAndCheckAbsoluteWorkspacePath,
 } from '@qwen-code/acp-bridge/workspacePaths';
 import type {
-  AuthType,
-  ProviderSetupInputs,
   TelemetryRuntimeConfig,
   TelemetrySettings,
 } from '@qwen-code/qwen-code-core';
@@ -140,7 +149,6 @@ import {
 } from './server/self-origin.js';
 import { resolveWebShellDir } from './web-shell-resolver.js';
 import { resolveRemoteServeToken } from './serve-token.js';
-import { createDaemonUpdateRestarter } from './daemon-update-restart.js';
 import {
   printRemoteQuickstart,
   tokenQrNoEffectReason,
@@ -162,15 +170,13 @@ import {
   PermissionAuditRing,
 } from './permission-audit.js';
 import { ClientMcpSenderRegistry } from './acp-http/client-mcp-sender-registry.js';
-import {
-  initDaemonLogger,
-  resolveDaemonLogBaseDir,
-  type DaemonLogger,
-} from './daemon-logger.js';
+import { initDaemonLogger, type DaemonLogger } from './daemon-logger.js';
+import { resolveDaemonLogBaseDirForRun } from './daemon-log-base-dir.js';
 import {
   createDeferredChannelWebhookAuth,
   isChannelWebhookRequest,
-  type ChannelWebhookConfigRuntime,
+  loadChannelWebhookConfigRuntime,
+  type DeferredChannelWebhookAuthenticator,
 } from './deferred-channel-webhook-auth.js';
 import {
   applyDiskSpaceToIssues,
@@ -184,12 +190,14 @@ import {
   SERVE_CAPABILITY_REGISTRY,
 } from './capabilities.js';
 import { reclaimDetachedSessionsUnderMemoryPressure } from './daemon-memory-pressure.js';
-import { isNativeDirectoryPickerAvailable } from './native-directory-picker.js';
-import { isGitAvailable } from './git-availability.js';
 import {
-  isLocalPathOpenAvailable,
-  isLocalTerminalAvailable,
-} from './local-path-open.js';
+  getGitAvailability,
+  primeGitAvailability,
+} from './git-availability.js';
+import {
+  createHostCapabilitiesProbe,
+  type HostCapabilities,
+} from './host-capabilities.js';
 import {
   EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE,
   EXTERNAL_TOOL_GUARD_REQUIRED_VALUE,
@@ -200,7 +208,6 @@ import {
 import {
   CAPABILITIES_SCHEMA_VERSION,
   type CapabilitiesEnvelope,
-  type ServeAuthProviderInstallRequest,
   type ServeAuthProviderInstallResult,
   type ServeOptions,
   type ServeChannelSelection,
@@ -253,13 +260,17 @@ import { getRateLimiter } from './rate-limit.js';
 import { enableSocketKeepalive } from './socket-keepalive.js';
 import type { AcpHttpHandle } from './acp-http/index.js';
 import { resolveAcpHttpEnabled } from './acp-http-enabled.js';
-import { recoverBranchWorktreePreparations } from './branch-worktree-preparation.js';
 import type { ChannelManagementService } from './channel-management-service.js';
-import type { WorkspaceRuntimeRemovalController } from './routes/workspace-management.js';
+import {
+  hasPendingForgetClaimsForApp,
+  isWorktreeRetentionFlushError,
+  shutdownWorkspaceBridgesAndDrainRetention,
+  WorktreeRetentionUncertainTeardownError,
+} from './server/workspace-shutdown.js';
 import {
   allowOriginMode,
   listenerMaxConnections,
-  parseDaemonStatusDetail,
+  parseDaemonStatusQuery,
   positiveFiniteOrNull,
   pushChannelRestoreIssues,
   resolveWriterIdleBudgetMs,
@@ -272,26 +283,23 @@ import {
   type DaemonStartupSnapshot,
   type DaemonStatusResponse,
 } from './daemon-status.js';
-import { inspectSessionScannerHealth } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import { getSseOccupancy } from './sse-occupancy.js';
 import {
+  aggregateManagedChildResources,
   buildDaemonPerfSnapshot,
   createDaemonPerfCounters,
   DaemonMetricsRing,
+  dedupeManagedRuntimesByBridge,
 } from './daemon-metrics-ring.js';
 import { DaemonInFlightTracker } from './server/in-flight-tracker.js';
 import { computeCpuPercent } from '@qwen-code/serve/support/runtime/cpu-percent.js';
 import { createLargePipeFrameObserver } from './large-pipe-frame-observer.js';
 import type {
-  ChannelStartupAttemptFailure,
   ChannelWorkerSupervisor,
   ChannelWorkerSnapshot,
   CreateChannelWorkerSupervisorOptions,
 } from './channel-worker-supervisor.js';
-import {
-  ExtraCaInspectionError,
-  loadableCertificates,
-} from './pem-certificate-blocks.js';
+import { loadableCertificates } from './pem-certificate-blocks.js';
 import { QWEN_SERVER_TOKEN_ENV } from './channel-worker-env.js';
 import { ChannelWebhookEnqueueError } from './channel-webhook-ipc.js';
 import {
@@ -309,8 +317,17 @@ import { channelSelectionNames } from './channel-selection.js';
 import {
   createChannelRestoreFailures,
   type ChannelRestoreFailure,
-  type ChannelRestoreFailureInput,
 } from './channel-restore-failures.js';
+import {
+  buildLateChannelRestoreFailures,
+  buildPendingChannelWorkerControl,
+  buildPendingChannelWorkerSnapshot,
+  buildPendingChannelWorkerSnapshots,
+  createBackgroundChannelStarter,
+  projectPendingChannelWorkerSnapshots,
+  runChannelWorkerTlsTrustCheck,
+  type BackgroundChannelStarter,
+} from './channel-startup.js';
 import {
   resolveChannelWorkspaceGroups,
   type ChannelWorkspaceGroup,
@@ -320,7 +337,7 @@ import {
   resolveStartupChannelSelection,
   type StartupChannelDiagnostic,
 } from './channel-startup-restore.js';
-import { type ChannelWorkerGroupSnapshot } from './channel-worker-group.js';
+import type { ChannelWorkerGroupSnapshot } from './channel-worker-group.js';
 import type {
   ChannelWorkerControlState,
   ChannelWorkerManager,
@@ -336,9 +353,8 @@ import type {
   ServiceInfo,
   ServiceInfoWorker,
 } from '../commands/channel/pidfile.js';
-import { sanitizeLogText } from '@qwen-code/channel-base';
+import { sanitizeLogText } from '@qwen-code/channel-base/sanitize';
 import { isBrowserAutomationMcpAvailable } from './cdp-mcp-command.js';
-import { WorkspaceVoiceCoordinator } from './voice/workspace-voice-coordinator.js';
 import {
   ACCESS_LOG_CONTROLLER_LOCAL,
   type AccessLogAppLocals,
@@ -582,7 +598,7 @@ const DEFAULT_RUNTIME_STARTUP_TIMEOUT_MS = 120_000;
 // Let the first /health response flush before evaluating the runtime graph.
 const FAST_PATH_RUNTIME_START_AFTER_HEALTH_MS = 50;
 // Keep manual/non-probed starts moving; health probes cancel this fallback.
-const FAST_PATH_RUNTIME_START_FALLBACK_MS = 1_000;
+const FAST_PATH_RUNTIME_START_FALLBACK_MS = 500;
 // Cap parked pre-transport upgrades: the park is pre-auth, so without a cap
 // an unauthenticated peer could hold one connection slot per upgrade for the
 // whole boot window.
@@ -593,7 +609,7 @@ const PRE_TRANSPORT_UPGRADE_HOLD_MAX = 32;
 const PRE_TRANSPORT_UPGRADE_HEAD_MAX = 64 * 1024;
 const RUNTIME_STARTUP_TIMEOUT_ENV = 'QWEN_SERVE_RUNTIME_STARTUP_TIMEOUT_MS';
 const MAX_EVENT_RING_SIZE = 1_000_000;
-const DEFAULT_MAX_SESSIONS = 32;
+const DEFAULT_MAX_SESSIONS = 128;
 const DEFAULT_MAX_PENDING_PROMPTS_PER_SESSION = 5;
 const DEFAULT_SESSION_IDLE_TIMEOUT_MS = 30 * 60_000;
 const DEFAULT_SESSION_PROMPT_SETTLED_CLOSE_GRACE_MS = 90_000;
@@ -623,6 +639,15 @@ function isNonNegativeIntegerOrInfinity(value: number): boolean {
     value === Number.POSITIVE_INFINITY ||
     (Number.isFinite(value) && Number.isInteger(value) && value >= 0)
   );
+}
+
+function assertSessionCap(name: string, value: number | undefined): void {
+  if (value !== undefined && !isNonNegativeIntegerOrInfinity(value)) {
+    throw new TypeError(
+      `Invalid ${name}: ${value}. Must be a non-negative integer ` +
+        `(0 / Infinity = unlimited).`,
+    );
+  }
 }
 
 function deriveDefaultMaxTotalSessions(
@@ -1641,7 +1666,6 @@ function hasRetryableChannelWorkerShutdownError(error: unknown): boolean {
 
 type CoreRuntime = typeof import('./core-runtime.js');
 type LiveDiscoveryRuntime = typeof import('./live/discovery.js');
-type ProviderConfig = NonNullable<ReturnType<CoreRuntime['findProviderById']>>;
 type SettingsRuntime = typeof import('../config/settings.js');
 type EnvironmentRuntime = typeof import('../config/environment.js');
 type LoadedSettingsAdapterRuntime =
@@ -1769,45 +1793,6 @@ function channelServiceStartingConflictError(): Error {
   );
 }
 
-function normalizeInstallModelIds(
-  req: ServeAuthProviderInstallRequest,
-  provider: ProviderConfig,
-  getDefaultModelIds: CoreRuntime['getDefaultModelIds'],
-): string[] {
-  const fromRequest = req.modelIds
-    ?.map((id) => id.trim())
-    .filter((id) => id.length > 0);
-  const modelIds =
-    fromRequest && fromRequest.length > 0
-      ? fromRequest
-      : getDefaultModelIds(provider);
-  return [...new Set(modelIds)];
-}
-
-function buildProviderSetupInputs(
-  req: ServeAuthProviderInstallRequest,
-  provider: ProviderConfig,
-  helpers: {
-    getDefaultModelIds: CoreRuntime['getDefaultModelIds'];
-    resolveBaseUrl: CoreRuntime['resolveBaseUrl'];
-  },
-): ProviderSetupInputs {
-  const protocol = (req.protocol ?? provider.protocol) as AuthType;
-  const baseUrl = helpers.resolveBaseUrl(provider, req.baseUrl);
-  return {
-    ...(provider.protocolOptions ? { protocol } : {}),
-    ...(req.wireApi ? { wireApi: req.wireApi } : {}),
-    baseUrl,
-    apiKey: req.apiKey.trim(),
-    modelIds: normalizeInstallModelIds(
-      req,
-      provider,
-      helpers.getDefaultModelIds,
-    ),
-    ...(req.advancedConfig ? { advancedConfig: req.advancedConfig } : {}),
-  };
-}
-
 export interface RunQwenServeDeps {
   /** The application launcher owns signals when it supervises other services. */
   installSignalHandlers?: boolean;
@@ -1930,33 +1915,6 @@ function loadLiveDiscoveryRuntime(): Promise<LiveDiscoveryRuntime> {
   return liveDiscoveryRuntimePromise;
 }
 
-async function resolveDaemonLogBaseDirForRun(input: {
-  deps: RunQwenServeDeps;
-  bootSettings: ServeFastPathSettings | undefined;
-  boundWorkspace: string;
-}): Promise<string> {
-  if (input.deps.daemonLogBaseDir) {
-    return input.deps.daemonLogBaseDir;
-  }
-  if (input.deps.bootSettings === undefined) {
-    const core = await loadCoreRuntime();
-    if (core.Storage.getRuntimeBaseDir() !== core.Storage.getGlobalQwenDir()) {
-      return core.Storage.getGlobalDebugDir();
-    }
-  }
-  if (input.bootSettings?.advanced?.runtimeOutputDir !== undefined) {
-    return resolveDaemonLogBaseDir(
-      input.bootSettings.advanced.runtimeOutputDir,
-      input.boundWorkspace,
-    );
-  }
-  if (input.deps.bootSettings !== undefined) {
-    return resolveDaemonLogBaseDir(undefined, input.boundWorkspace);
-  }
-  const core = await loadCoreRuntime();
-  return core.Storage.getGlobalDebugDir();
-}
-
 let settingsRuntimePromise:
   | Promise<{
       settings: SettingsRuntime;
@@ -1985,26 +1943,7 @@ function loadSettingsRuntimeModules(): Promise<{
   return settingsRuntimePromise;
 }
 
-let channelWebhookConfigRuntimePromise:
-  | Promise<ChannelWebhookConfigRuntime>
-  | undefined;
-function loadChannelWebhookConfigRuntime(): Promise<ChannelWebhookConfigRuntime> {
-  channelWebhookConfigRuntimePromise ??= Promise.all([
-    import('../commands/channel/runtime.js'),
-    import('../commands/channel/config-utils.js'),
-  ])
-    .then(([channelRuntime, configUtils]) => ({
-      loadChannelsConfig: channelRuntime.loadChannelsConfig,
-      parseChannelWebhookConfig: configUtils.parseChannelWebhookConfig,
-    }))
-    .catch((err: unknown) => {
-      channelWebhookConfigRuntimePromise = undefined;
-      throw err;
-    });
-  return channelWebhookConfigRuntimePromise;
-}
-
-async function loadServeRuntimeModules() {
+async function loadServeRuntimeModules(options?: { hostedHarness?: boolean }) {
   const [
     serverModule,
     bridgeModule,
@@ -2014,7 +1953,7 @@ async function loadServeRuntimeModules() {
     workspaceTypesModule,
     daemonStatusProviderModule,
     workspaceProvidersStatusModule,
-    workspaceSkillsStatusModule,
+    lazyRouteModule,
     totalSessionAdmissionModule,
     loadAdmissionModule,
     workspaceRegistryModule,
@@ -2022,6 +1961,8 @@ async function loadServeRuntimeModules() {
     promptLedgerModule,
     sessionExecutionEngineSelectorModule,
     managedExecutionEngineModule,
+    hostedHarnessMountModule,
+    daemonHousekeepingModule,
   ] = await Promise.all([
     import('./server.js'),
     import('@qwen-code/acp-bridge/bridge'),
@@ -2031,7 +1972,7 @@ async function loadServeRuntimeModules() {
     import('./workspace-service/types.js'),
     import('./daemon-status-provider.js'),
     import('./workspace-providers-status.js'),
-    import('./workspace-skills-status.js'),
+    import('./server/lazy-route.js'),
     import('./total-session-admission.js'),
     import('./load-admission.js'),
     import('./workspace-registry.js'),
@@ -2039,6 +1980,10 @@ async function loadServeRuntimeModules() {
     import('./prompt-terminal-ledger.js'),
     import('./session-execution-engine-selector.js'),
     import('./managed-execution-engine.js'),
+    options?.hostedHarness
+      ? import('./hosted-harness-mount.js')
+      : Promise.resolve(undefined),
+    import('./daemon-housekeeping.js'),
   ]);
   return {
     createServeApp: serverModule.createServeApp,
@@ -2058,7 +2003,9 @@ async function loadServeRuntimeModules() {
     createWorkspaceProvidersStatusProvider:
       workspaceProvidersStatusModule.createWorkspaceProvidersStatusProvider,
     createWorkspaceSkillsStatusProvider:
-      workspaceSkillsStatusModule.createWorkspaceSkillsStatusProvider,
+      lazyRouteModule.createLazyWorkspaceSkillsStatusProvider,
+    mountHostedHarnessSubsystem:
+      hostedHarnessMountModule?.mountHostedHarnessSubsystem,
     createTotalSessionAdmissionController:
       totalSessionAdmissionModule.createTotalSessionAdmissionController,
     createLoadAdmissionMonitor: loadAdmissionModule.createLoadAdmissionMonitor,
@@ -2072,10 +2019,12 @@ async function loadServeRuntimeModules() {
     getWorkspaceRuntimeCoordinatorIfSupported:
       workspaceRuntimeCoordinatorModule.getWorkspaceRuntimeCoordinatorIfSupported,
     createPromptLedgerSink: promptLedgerModule.createPromptLedgerSink,
+    bindBridgePromptLedger: promptLedgerModule.bindBridgePromptLedger,
     createPairedExecutionEngines:
       sessionExecutionEngineSelectorModule.createPairedExecutionEngines,
     createManagedExecutionEngine:
       managedExecutionEngineModule.createManagedExecutionEngine,
+    attachHousekeeping: daemonHousekeepingModule.attachServeDaemonHousekeeping,
   };
 }
 
@@ -2111,6 +2060,17 @@ function sessionPromptSettledCloseGraceMs(value: number | undefined): number {
     : DEFAULT_SESSION_PROMPT_SETTLED_CLOSE_GRACE_MS;
 }
 
+function resolvedServeMaxSessionsPerChild(
+  opts: Pick<ServeOptions, 'maxSessionsPerChild' | 'experimentalPairedEngines'>,
+): number | undefined {
+  if (opts.experimentalPairedEngines) return undefined;
+  if (opts.maxSessionsPerChild === undefined) {
+    return DEFAULT_SERVE_MAX_SESSIONS_PER_CHILD;
+  }
+  const resolved = resolveMaxSessionsPerChild(opts.maxSessionsPerChild);
+  return resolved === Infinity ? undefined : resolved;
+}
+
 function currentServeFeaturesForRunQwenServe(
   opts: ServeOptions,
   sessionShellCommandEnabled: boolean,
@@ -2119,9 +2079,8 @@ function currentServeFeaturesForRunQwenServe(
   currentSessionSchedulingAvailable: boolean,
   workspaceGenerationOptionsAvailable: boolean,
   env: Readonly<Record<string, string | undefined>>,
-  nativeDirectoryPickerAvailable: boolean,
-  localPathOpenAvailable: boolean,
-  localTerminalOpenAvailable: boolean,
+  hostCapabilities: HostCapabilities,
+  gitWorkspaceCloneAvailable: boolean,
 ): string[] {
   return getAdvertisedServeFeatures(undefined, {
     requireAuth: opts.requireAuth === true,
@@ -2157,16 +2116,14 @@ function currentServeFeaturesForRunQwenServe(
     // Advertise the same host-conditional and WS feature flags as the runtime
     // path (serve-features.ts) so the bootstrap `/capabilities` window doesn't
     // briefly under-report them.
-    nativeDirectoryPickerAvailable,
+    ...hostCapabilities,
     workspaceRuntimeAvailable,
-    localPathOpenAvailable,
-    localTerminalOpenAvailable,
     // The production wiring below always registers these, so the bootstrap
     // envelope must not under-report them either — the runtime envelope
     // serves all five once the app is up.
     dynamicWorkspaceRegistrationAvailable: true,
     scratchWorkspaceRegistrationAvailable: true,
-    gitWorkspaceCloneAvailable: isGitAvailable(),
+    gitWorkspaceCloneAvailable,
     standaloneSessionsAvailable: true,
     sessionPrRefreshAvailable:
       opts.profile !== 'hosted-harness' && isSessionPrRefreshEnabledByEnv(env),
@@ -2191,9 +2148,8 @@ function createBootstrapCapabilities(input: {
   workspaceGenerationOptionsAvailable: boolean;
   permissionPolicy: PermissionPolicy | undefined;
   env: Readonly<Record<string, string | undefined>>;
-  nativeDirectoryPickerAvailable: boolean;
-  localPathOpenAvailable: boolean;
-  localTerminalOpenAvailable: boolean;
+  hostCapabilities: HostCapabilities;
+  gitWorkspaceCloneAvailable: boolean;
 }): CapabilitiesEnvelope {
   return {
     v: CAPABILITIES_SCHEMA_VERSION,
@@ -2210,9 +2166,8 @@ function createBootstrapCapabilities(input: {
       input.currentSessionSchedulingAvailable,
       input.workspaceGenerationOptionsAvailable,
       input.env,
-      input.nativeDirectoryPickerAvailable,
-      input.localPathOpenAvailable,
-      input.localTerminalOpenAvailable,
+      input.hostCapabilities,
+      input.gitWorkspaceCloneAvailable,
     ),
     modelServices: [],
     workspaceCwd: input.boundWorkspace,
@@ -2356,7 +2311,7 @@ function runtimeStartupEnvelope(runtimeError: string | undefined) {
     : RUNTIME_STARTUP_STARTING_ENVELOPE;
 }
 
-function createBootstrapServeApp(input: {
+export function createBootstrapServeApp(input: {
   opts: ServeOptions;
   getPort: () => number;
   boundWorkspace: string;
@@ -2377,6 +2332,7 @@ function createBootstrapServeApp(input: {
   getChannelWorkerSnapshots: () => ChannelWorkerGroupSnapshot[];
   getChannelRestoreFailures: () => readonly ChannelRestoreFailure[];
   getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
+  hostCapabilities: HostCapabilities;
   onHealthServed?: () => void;
 }): Application {
   const {
@@ -2398,16 +2354,10 @@ function createBootstrapServeApp(input: {
     getChannelWorkerSnapshots,
     getChannelRestoreFailures,
     getDiskSpaceSnapshot,
+    hostCapabilities,
     onHealthServed,
   } = input;
   const app = express();
-  // The probe stats `/dev/console` (macOS) or scans `PATH` for `zenity`
-  // (Linux), and both bootstrap endpoints below rebuild their envelope per
-  // request, so evaluate it once here — the runtime path likewise probes once,
-  // at `createApp` time (server.ts).
-  const nativeDirectoryPickerAvailable = isNativeDirectoryPickerAvailable();
-  const localPathOpenAvailable = isLocalPathOpenAvailable();
-  const localTerminalOpenAvailable = isLocalTerminalAvailable();
 
   installSelfOriginStripMiddleware(app, getPort, opts.hostname);
   // Same admission order as the runtime app (createServeApp): Host gate, then
@@ -2473,6 +2423,11 @@ function createBootstrapServeApp(input: {
       res.status(503).json(runtimeStartupEnvelope(runtimeError));
       return;
     }
+    const [workspaceGenerationOptionsAvailable, gitWorkspaceCloneAvailable] =
+      await Promise.all([
+        getWorkspaceGenerationOptionsAvailable(),
+        getGitAvailability(),
+      ]);
     res.status(200).json(
       createBootstrapCapabilities({
         opts,
@@ -2482,28 +2437,26 @@ function createBootstrapServeApp(input: {
         sessionArtifactsPersistenceAvailable,
         workspaceRuntimeAvailable,
         currentSessionSchedulingAvailable,
-        workspaceGenerationOptionsAvailable:
-          await getWorkspaceGenerationOptionsAvailable(),
+        workspaceGenerationOptionsAvailable,
         permissionPolicy,
         env: process.env,
-        nativeDirectoryPickerAvailable,
-        localPathOpenAvailable,
-        localTerminalOpenAvailable,
+        hostCapabilities,
+        gitWorkspaceCloneAvailable,
       }),
     );
   });
 
   app.get(BOOTSTRAP_DAEMON_STATUS_PATH, async (req: Request, res: Response) => {
-    const detail = parseDaemonStatusDetail(req.query['detail']);
-    if (!detail.ok || !detail.detail) {
-      res.status(400).json({
-        error: 'detail must be one of: summary, full',
-        code: 'invalid_detail',
-      });
+    const detail = parseDaemonStatusQuery(req.query);
+    if (!detail.ok) {
+      res.status(400).json({ error: detail.error, code: detail.code });
       return;
     }
-    const workspaceGenerationOptionsAvailable =
-      await getWorkspaceGenerationOptionsAvailable();
+    const [workspaceGenerationOptionsAvailable, gitWorkspaceCloneAvailable] =
+      await Promise.all([
+        getWorkspaceGenerationOptionsAvailable(),
+        getGitAvailability(),
+      ]);
     const runtimeError = getRuntimeError();
     // Same gate the runtime applies (see runQwenServeImpl): pinned journal
     // flags or a budget with no usable pool disable growth, so the
@@ -2544,6 +2497,9 @@ function createBootstrapServeApp(input: {
           'Daemon file logging is degraded; inspect full status for details.',
       });
     }
+    const { inspectSessionScannerHealth } = await import(
+      '@qwen-code/qwen-code-core/services/session-scanner.js'
+    );
     const nativeScannerStatus = summarizeNativeScannerHealth(
       inspectSessionScannerHealth(),
     );
@@ -2628,6 +2584,7 @@ function createBootstrapServeApp(input: {
         sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
           opts.sessionPromptSettledCloseGraceMs,
         ),
+        maxSessionsPerChild: resolvedServeMaxSessionsPerChild(opts) ?? null,
         acpConnectionCap: null,
         acpPreAttachMaxFramesPerStream: null,
         acpPreAttachMaxFramesPerConnection: null,
@@ -2662,9 +2619,8 @@ function createBootstrapServeApp(input: {
           currentSessionSchedulingAvailable,
           workspaceGenerationOptionsAvailable,
           process.env,
-          nativeDirectoryPickerAvailable,
-          localPathOpenAvailable,
-          localTerminalOpenAvailable,
+          hostCapabilities,
+          gitWorkspaceCloneAvailable,
         ),
       },
       runtime: {
@@ -2756,7 +2712,7 @@ function createDelegatingServeApp(
     startRuntime?: () => boolean;
     runtimeReady?: Promise<void>;
     authenticateDeferredRuntimeRequest?: RequestHandler;
-    authenticateDeferredChannelWebhookRequest?: RequestHandler;
+    authenticateDeferredChannelWebhookRequest?: DeferredChannelWebhookAuthenticator;
     isPreAuthRequest?: (req: Request) => boolean | Promise<boolean>;
   } = {},
 ): Application {
@@ -2777,22 +2733,25 @@ function createDelegatingServeApp(
           startedAt: new Date(),
           path: 'joined',
         };
-        const webhookRequest = isChannelWebhookRequest(req);
-        const authGate = webhookRequest
-          ? (options.authenticateDeferredChannelWebhookRequest ??
-            options.authenticateDeferredRuntimeRequest)
+        const webhookAuth = isChannelWebhookRequest(req)
+          ? options.authenticateDeferredChannelWebhookRequest
+          : undefined;
+        const authGate = webhookAuth
+          ? undefined
           : options.authenticateDeferredRuntimeRequest;
-        // A rejecting predicate must not 500 every deferred request —
-        // fail closed to the bearer gate instead.
         const preAuthExempted =
-          authGate !== undefined &&
+          (webhookAuth !== undefined || authGate !== undefined) &&
           (await Promise.resolve(options.isPreAuthRequest?.(req)).catch(
             () => false,
           )) === true;
-        if (authGate && !preAuthExempted) {
-          if (!runSynchronousRequestGate(authGate, req, res, next)) {
-            return;
+        let webhookPassed = false;
+        if (!preAuthExempted) {
+          if (webhookAuth) {
+            webhookPassed = await webhookAuth(req, res);
+            if (!webhookPassed) return;
           }
+          if (authGate && !runSynchronousRequestGate(authGate, req, res, next))
+            return;
         }
         setDeferredRuntimeRequestTiming(req, timing);
         if (options.startRuntime()) {
@@ -2801,10 +2760,11 @@ function createDelegatingServeApp(
         try {
           await options.runtimeReady;
         } catch {
-          if (preAuthExempted) {
+          if (preAuthExempted || webhookPassed) {
             // The bootstrap app serves the failure envelope only behind its
-            // bearer gate, which a pre-auth navigation cannot pass — answer
-            // here so the browser sees the startup failure, not a 401.
+            // bearer gate, which neither a pre-auth navigation nor a
+            // secret-authenticated webhook can pass — answer here so the
+            // caller sees the startup failure, not a 401.
             res.status(503).json(RUNTIME_STARTUP_FAILED_ENVELOPE);
             return;
           }
@@ -3947,11 +3907,10 @@ async function runQwenServeImpl(
   );
   // Init daemon logger early so all subsequent lifecycle events
   // (bridge spawn diagnostics, shutdown errors) are captured to file.
-  const daemonLogBaseDir = await resolveDaemonLogBaseDirForRun({
-    deps,
-    bootSettings,
-    boundWorkspace,
-  });
+  const daemonLogBaseDir = await resolveDaemonLogBaseDirForRun(
+    { deps, bootSettings, boundWorkspace },
+    loadCoreRuntime,
+  );
   const daemonLog: DaemonLogger = await initDaemonLogger({
     boundWorkspace,
     baseDir: daemonLogBaseDir,
@@ -4243,22 +4202,8 @@ async function runQwenServeImpl(
     }
     assertTimerDelayInRange('promptDeadlineMs', opts.promptDeadlineMs);
   }
-  if (opts.maxSessions !== undefined) {
-    if (Number.isNaN(opts.maxSessions) || opts.maxSessions < 0) {
-      throw new TypeError(
-        `Invalid maxSessions: ${opts.maxSessions}. Must be a number >= 0 ` +
-          `(0 / Infinity = unlimited).`,
-      );
-    }
-  }
-  if (opts.maxTotalSessions !== undefined) {
-    if (!isNonNegativeIntegerOrInfinity(opts.maxTotalSessions)) {
-      throw new TypeError(
-        `Invalid maxTotalSessions: ${opts.maxTotalSessions}. Must be a non-negative integer ` +
-          `(0 / Infinity = unlimited).`,
-      );
-    }
-  }
+  assertSessionCap('maxSessions', opts.maxSessions);
+  assertSessionCap('maxTotalSessions', opts.maxTotalSessions);
   if (opts.maxPendingPromptsPerSession !== undefined) {
     if (!isNonNegativeIntegerOrInfinity(opts.maxPendingPromptsPerSession)) {
       throw new TypeError(
@@ -4325,6 +4270,9 @@ async function runQwenServeImpl(
         `Invalid sessionPromptSettledCloseGraceMs: ${opts.sessionPromptSettledCloseGraceMs}. Must be a non-negative integer (milliseconds, 0 = disabled).`,
       );
     }
+  }
+  if (opts.maxSessionsPerChild !== undefined) {
+    resolveMaxSessionsPerChild(opts.maxSessionsPerChild);
   }
   if (opts.initializeTimeoutMs !== undefined) {
     if (!isPositiveIntegerMs(opts.initializeTimeoutMs)) {
@@ -4501,21 +4449,6 @@ async function runQwenServeImpl(
   // collapses to "did we resolve real assets".
   const webShellMounted = !!webShellDir;
   const serveAppLifecycle = new ServeAppLifecycleController();
-  const restartForUpdate = deps.updateRestartArgv
-    ? createDaemonUpdateRestarter({
-        argv: deps.updateRestartArgv,
-        env: {
-          ...daemonRuntimeBaseEnv,
-          QWEN_CONVERSATIONS_DIR: liveConversationWorkspace.rootPath,
-        },
-        token,
-        externalToolGuardToken: optsIn.externalToolGuard?.token,
-        managedRuntimeBrokerUrl: opts.managedRuntimeBrokerUrl,
-        managedRuntimeBrokerToken: opts.managedRuntimeBrokerToken,
-        getPort: () => actualPort,
-        close: () => serveAppLifecycle.close(),
-      })
-    : undefined;
   const liveDiscoveryStableBaseDir = path.resolve(
     deps.liveDiscoveryStableBaseDir ?? path.join(os.homedir(), '.qwen'),
   );
@@ -4543,12 +4476,7 @@ async function runQwenServeImpl(
     | (typeof import('./workspace-runtime-coordinator.js'))['getWorkspaceRuntimeCoordinatorIfSupported']
     | undefined;
   let bridgeRef: AcpSessionBridge | undefined = deps.bridge;
-  let managedProcessRegistry:
-    | {
-        shutdown(): Promise<void>;
-        killAllSync(): void;
-      }
-    | undefined;
+  let managedProcessRegistry: ProcessRegistry | undefined;
   // Held for daemon status: `observe` mode's whole product is the would-be
   // refusal count, which is useless unless it can be read back out.
   let managedChildHeapPolicy: ChildHeapPolicy | undefined;
@@ -4594,9 +4522,16 @@ async function runQwenServeImpl(
     boundWorkspace,
     () => diskRegistry,
   );
+  const releaseScannerWorkerMode = acquireSessionScannerWorkerMode();
   serveAppLifecycle.addAppDrain(async () => {
     diskSpace.dispose();
     await stopPrWatchOnShutdown?.();
+  });
+  serveAppLifecycle.addAppDrain(async () => {
+    releaseScannerWorkerMode();
+    if (!isSessionScannerWorkerEnabled()) {
+      await shutdownSessionScannerWorkers();
+    }
   });
   let runtimeStartupError: string | undefined;
   let runtimeStarting: Promise<void> | undefined;
@@ -4639,6 +4574,7 @@ async function runQwenServeImpl(
   };
   let channelWorkerManager: ChannelWorkerManager | undefined;
   let channelWorkerManagerStarting: Promise<ChannelWorkerManager> | undefined;
+  let backgroundChannelStarter: BackgroundChannelStarter | undefined;
   let channelControlDraining = false;
   let channelWorkspaceGroups: readonly ChannelWorkspaceGroup[] | undefined;
   const channelWebhookEnvByWorkspace = new Map<
@@ -4683,21 +4619,58 @@ async function runQwenServeImpl(
     };
   };
   let closeServerAfterChannelWorkerStartupFailure = false;
-  const getChannelWorkerSnapshot = (): ChannelWorkerSnapshot =>
-    channelWorkerManager?.primarySnapshot() ?? {
-      enabled: false,
-      state: 'disabled',
-      channels: [],
-    };
-  const getChannelWorkerSnapshots = (): ChannelWorkerGroupSnapshot[] =>
-    channelWorkerManager?.snapshots() ?? [];
-  const getChannelWorkerControl = (): ChannelWorkerControlState =>
-    channelWorkerManager?.state() ?? {
-      enabled: false,
-      selection: null,
-      transition: 'idle',
-      workers: [],
-    };
+  const getChannelWorkerSnapshot = (): ChannelWorkerSnapshot => {
+    const live = channelWorkerManager?.primarySnapshot();
+    if (live && live.state !== 'disabled') return live;
+    const pendingSelection = backgroundChannelStarter?.activeSelection();
+    if (pendingSelection) {
+      const pending = buildPendingChannelWorkerSnapshot(
+        pendingSelection,
+        channelWorkspaceGroups,
+        boundWorkspace,
+      );
+      if (pending) return pending;
+    }
+    return live ?? { enabled: false, state: 'disabled', channels: [] };
+  };
+  const getChannelWorkerSnapshots = (): ChannelWorkerGroupSnapshot[] => {
+    const live = channelWorkerManager?.snapshots() ?? [];
+    const pendingSelection = backgroundChannelStarter?.activeSelection();
+    if (live.length > 0) {
+      return pendingSelection
+        ? projectPendingChannelWorkerSnapshots(live)
+        : live;
+    }
+    if (pendingSelection) {
+      const registry = (runtimeApp ?? runtimeAppForCleanup)?.locals?.[
+        'workspaceRegistry'
+      ] as WorkspaceRegistry | undefined;
+      return buildPendingChannelWorkerSnapshots(
+        pendingSelection,
+        channelWorkspaceGroups,
+        boundWorkspace,
+        registry,
+      );
+    }
+    return [];
+  };
+  const getChannelWorkerControl = (): ChannelWorkerControlState => {
+    const pendingSelection = backgroundChannelStarter?.activeSelection();
+    if (channelWorkerManager) {
+      const state = channelWorkerManager.state();
+      if (state.transition === 'starting' && pendingSelection) {
+        return { ...state, workers: getChannelWorkerSnapshots() };
+      }
+      return state;
+    }
+    if (pendingSelection) {
+      return buildPendingChannelWorkerControl(
+        pendingSelection,
+        getChannelWorkerSnapshots(),
+      );
+    }
+    return { enabled: false, selection: null, transition: 'idle', workers: [] };
+  };
   const daemonDrainingError = () =>
     Object.assign(new Error('Daemon is shutting down.'), {
       code: 'daemon_draining',
@@ -4721,44 +4694,6 @@ async function runQwenServeImpl(
     // is no longer the state anyone needs to act on.
     channelRestoreFailures.clearAll();
     return result;
-  };
-  // What a failed late restore left unhosted. A name the worker itself
-  // reported gets its own error; every other requested name was rolled back
-  // with it (or never started) and carries the restore's error. A name that
-  // is committed anyway — hosted before this restore — did not fail.
-  // The adapter's own error for each channel a failed startup reported, by
-  // channel name. Read structurally: the manager module is loaded lazily, and
-  // these run for errors raised before it exists too.
-  const channelStartupMessages = (err: unknown): Map<string, string> => {
-    const startupFailures = (err as { startupFailures?: unknown } | null)
-      ?.startupFailures;
-    // Keyed by channel alone. The failures belong to one startup attempt, and
-    // the supervisor stamps each with the workspace whose settings define the
-    // channel — which is not the workspace that listed it when a workspace
-    // lists a name another one configures, so matching on that would throw
-    // away exactly the adapter error this record exists to carry.
-    return new Map(
-      (Array.isArray(startupFailures)
-        ? (startupFailures as ChannelStartupAttemptFailure[])
-        : []
-      ).map((failure) => [failure.channel, failure.message] as const),
-    );
-  };
-  const lateRestoreFailures = (
-    workspaceCwd: string,
-    requested: readonly string[],
-    err: unknown,
-  ): ChannelRestoreFailureInput[] => {
-    const committed = new Set(channelWorkerManager?.committedChannelNames());
-    const reported = channelStartupMessages(err);
-    const message = err instanceof Error ? err.message : String(err);
-    return requested
-      .filter((channel) => !committed.has(channel))
-      .map((channel) => ({
-        workspaceCwd,
-        channel,
-        message: reported.get(channel) ?? message,
-      }));
   };
   // The same entry checks as `setChannelWorkerSelection` plus the boot-conflict
   // gate, for a change that adds names instead of replacing the selection: the
@@ -4938,8 +4873,10 @@ async function runQwenServeImpl(
       stopWebTerminalRegistry?: () => void;
       stopHostedMountHandbacks?: () => void;
       stopHostedWorkPoll?: () => void;
+      stopMemoryImport?: () => void;
       stopSubscriptionAuth?: () => void;
       stopWeixinAuth?: () => void;
+      stopDaemonHousekeeping?: () => void;
       subSessionStoppers?: Array<() => void>;
     };
     const stopSafely = (name: string, stop: (() => void) | undefined) => {
@@ -4961,8 +4898,10 @@ async function runQwenServeImpl(
     stopSafely('web terminal registry', locals.stopWebTerminalRegistry);
     stopSafely('Hosted mount handbacks', locals.stopHostedMountHandbacks);
     stopSafely('Hosted work poll', locals.stopHostedWorkPoll);
+    stopSafely('memory import', locals.stopMemoryImport);
     stopSafely('Subscription authorization', locals.stopSubscriptionAuth);
     stopSafely('WeChat authorization', locals.stopWeixinAuth);
+    stopSafely('daemon housekeeping', locals.stopDaemonHousekeeping);
     stopTrustPolicyMonitor(app);
     for (const stop of locals.subSessionStoppers ?? []) {
       stopSafely('sub-session launcher', stop);
@@ -5079,6 +5018,8 @@ async function runQwenServeImpl(
     return { bootTrustSnapshot, trustedWorkspace };
   };
 
+  const getHostCapabilities = createHostCapabilitiesProbe();
+
   const buildRuntime = async (): Promise<{
     app: Application;
     bridge: AcpSessionBridge | undefined;
@@ -5090,13 +5031,17 @@ async function runQwenServeImpl(
       resolvedCliVersion,
       trustPolicy,
       workflowTrust,
+      gitWorkspaceCloneAvailable,
     ] = await Promise.all([
-      loadServeRuntimeModules(),
+      loadServeRuntimeModules({
+        hostedHarness: opts.profile === 'hosted-harness',
+      }),
       loadCoreRuntime(),
       loadSettingsRuntimeModules(),
       cliVersionPromise,
       import('../config/daemon-trust-policy.js'),
       import('./workflow-ancestor-trust.js'),
+      getGitAvailability(),
     ]);
     getWorkspaceRuntimeCoordinatorIfSupported =
       runtime.getWorkspaceRuntimeCoordinatorIfSupported;
@@ -5616,6 +5561,16 @@ async function runQwenServeImpl(
     // (which registers a per-connection `ClientMcpRegistrar`'s sender on
     // `mcp_register`). Inert unless `opts.clientMcpOverWs` is on.
     const clientMcpSenderRegistry = new ClientMcpSenderRegistry();
+    const resolvedMaxPerChild = resolvedServeMaxSessionsPerChild(opts);
+    const shardingBridgeOpts =
+      resolvedMaxPerChild !== undefined
+        ? {
+            maxSessionsPerChild: resolvedMaxPerChild,
+            shardMemoryHighWaterBytes: deriveShardRssHighWaterBytes(
+              childHeapPolicy?.snapshot().perChildCeilingMb,
+            ),
+          }
+        : {};
     const runtimeBridges: AcpSessionBridge[] = [];
     // Epoch sources are deliberately never evicted: a removed workspace
     // that is re-registered under the same cwd must continue from its
@@ -6261,6 +6216,12 @@ async function runQwenServeImpl(
             () => guard.assertOpen(),
           );
         });
+    const primaryPromptLedger = deps.bridge
+      ? undefined
+      : runtime.createPromptLedgerSink(
+          boundWorkspace,
+          primarySessionRuntimeBaseDir,
+        );
     const bridge =
       deps.bridge ??
       runtime.createAcpSessionBridge({
@@ -6288,6 +6249,7 @@ async function runQwenServeImpl(
         // connection that hosts a named client MCP server (#5626).
         clientMcpSender: clientMcpSenderRegistry.lookup,
         onCreateSubSession: subSessionLauncher.launch,
+        onQuerySubSessions: subSessionLauncher.queryOutgoing,
         onResolveSubSessionWorkspace: subSessionLauncher.resolveDestination,
         onCreateCurrentSessionScheduledTask:
           createCurrentSessionScheduledTaskHandler(
@@ -6353,6 +6315,7 @@ async function runQwenServeImpl(
         sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
           opts.sessionPromptSettledCloseGraceMs,
         ),
+        ...shardingBridgeOpts,
         ...(opts.permissionResponseTimeoutMs !== undefined
           ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
           : {}),
@@ -6361,10 +6324,7 @@ async function runQwenServeImpl(
         acquireMcpAuthentication,
         // Prompt terminal ledger: persisted beside the transcript so a
         // restarted daemon can reconcile dangling prompts on cold load.
-        promptLedger: runtime.createPromptLedgerSink(
-          boundWorkspace,
-          primarySessionRuntimeBaseDir,
-        ),
+        promptLedger: primaryPromptLedger,
         sessionShellCommandEnabled,
         childEnvOverrides,
         ...(opts.experimentalPairedEngines
@@ -6407,6 +6367,7 @@ async function runQwenServeImpl(
           allowSameHostToolWritesOutsideWorkspace: deps.fsFactory === undefined,
           isWorkspaceTrusted: () => trustedWorkspace,
           sessionRuntimeBaseDir: primarySessionRuntimeBaseDir,
+          daemonLog,
         }),
         persistApprovalMode: createPersistApprovalMode(
           primaryGenerationGuard,
@@ -6414,6 +6375,7 @@ async function runQwenServeImpl(
         ),
       });
     if (!deps.bridge) {
+      runtime.bindBridgePromptLedger(bridge, primaryPromptLedger);
       bridgeRef = bridge;
       internalRuntimeBridgesForCleanup.push(bridge);
     }
@@ -6573,26 +6535,31 @@ async function runQwenServeImpl(
       },
     ];
     if (trustedWorkspace && opts.profile !== 'hosted-harness') {
-      const recoveryWorktreeRoot = await loadRuntimeWorktreeRootSetting(
-        workspaceRuntimes[0],
-      );
-      await recoverBranchWorktreePreparations({
-        workspaceCwd: boundWorkspace,
-        sessionService: await createBranchRecoverySessionService(
+      try {
+        const recoveryWorktreeRoot = await loadRuntimeWorktreeRootSetting(
           workspaceRuntimes[0],
-          recoveryWorktreeRoot,
-        ),
-        worktreeRoot: recoveryWorktreeRoot,
-        assertGenerationOpen: () => primaryGenerationGuard.assertOpen(),
-        isWorktreeOccupied: (worktreePath) =>
-          bridgeHasLiveSessionWithin(bridge, boundWorkspace, worktreePath),
-        warn: (message, fields) => daemonLog.warn(message, fields),
-      }).catch((error: unknown) => {
+        );
+        const { recoverBranchWorktreePreparations } = await import(
+          './branch-worktree-preparation.js'
+        );
+        await recoverBranchWorktreePreparations({
+          workspaceCwd: boundWorkspace,
+          sessionService: await createBranchRecoverySessionService(
+            workspaceRuntimes[0],
+            recoveryWorktreeRoot,
+          ),
+          worktreeRoot: recoveryWorktreeRoot,
+          assertGenerationOpen: () => primaryGenerationGuard.assertOpen(),
+          isWorktreeOccupied: (worktreePath) =>
+            bridgeHasLiveSessionWithin(bridge, boundWorkspace, worktreePath),
+          warn: (message, fields) => daemonLog.warn(message, fields),
+        });
+      } catch (error) {
         daemonLog.warn('branch worktree recovery sweep failed', {
           workspace: boundWorkspace,
-          error: error instanceof Error ? error.message : String(error),
+          error: deepestErrorMessage(error),
         });
-      });
+      }
     }
 
     const createRuntimeEnvMetadata = (
@@ -6919,6 +6886,10 @@ async function runQwenServeImpl(
         workspaceInput.cwd,
         secondaryEnv.sessionRuntimeBaseDir,
       );
+      const secondaryPromptLedger = runtime.createPromptLedgerSink(
+        workspaceInput.cwd,
+        secondaryEnv.sessionRuntimeBaseDir,
+      );
       const secondaryBridge = runtime.createAcpSessionBridge({
         isWorkflowModeWriteAllowed: createRuntimeWorkflowOwnerCheck(
           workspaceInput.cwd,
@@ -6942,6 +6913,7 @@ async function runQwenServeImpl(
         sessionAttachmentsFallbackRoot: secondaryAttachmentsRoots.fallback,
         clientMcpSender: secondaryClientMcpSenderRegistry.lookup,
         onCreateSubSession: secondarySubSessionLauncher.launch,
+        onQuerySubSessions: secondarySubSessionLauncher.queryOutgoing,
         onResolveSubSessionWorkspace:
           secondarySubSessionLauncher.resolveDestination,
         onCreateCurrentSessionScheduledTask:
@@ -7008,16 +6980,14 @@ async function runQwenServeImpl(
         sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
           opts.sessionPromptSettledCloseGraceMs,
         ),
+        ...shardingBridgeOpts,
         ...(opts.permissionResponseTimeoutMs !== undefined
           ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
           : {}),
         boundWorkspace: workspaceInput.cwd,
         runtimeEpochSource: runtimeEpochSourceFor(workspaceInput.cwd),
         acquireMcpAuthentication,
-        promptLedger: runtime.createPromptLedgerSink(
-          workspaceInput.cwd,
-          secondaryEnv.sessionRuntimeBaseDir,
-        ),
+        promptLedger: secondaryPromptLedger,
         sessionShellCommandEnabled,
         childEnvOverrides,
         ...(opts.experimentalPairedEngines
@@ -7061,12 +7031,14 @@ async function runQwenServeImpl(
           fsFactory: secondaryBridgeFsFactory,
           isWorkspaceTrusted: () => secondaryTrusted,
           sessionRuntimeBaseDir: secondaryEnv.sessionRuntimeBaseDir,
+          daemonLog,
         }),
         persistApprovalMode: createPersistApprovalMode(
           secondaryGenerationGuard,
           () => secondaryTrusted,
         ),
       });
+      runtime.bindBridgePromptLedger(secondaryBridge, secondaryPromptLedger);
       secondaryBridgeRef = secondaryBridge;
       runtimeBridges.push(secondaryBridge);
       internalRuntimeBridgesForCleanup.push(secondaryBridge);
@@ -7255,6 +7227,9 @@ async function runQwenServeImpl(
       workspaceRegistry.primary,
       subSessionLauncher,
     );
+    const { WorkspaceVoiceCoordinator } = await import(
+      './voice/workspace-voice-coordinator.js'
+    );
     const workspaceVoiceCoordinator = new WorkspaceVoiceCoordinator();
 
     core.registerDaemonGaugeCallbacks({
@@ -7276,6 +7251,7 @@ async function runQwenServeImpl(
     // (buildRuntime re-entry) can't leak the old interval + histogram —
     // symmetric with the `daemonEventLoopMonitor?.dispose()` above.
     daemonMetricsSampler?.dispose();
+    const createdAppRef: { current?: Application } = {};
     const metricsLoopDelay = monitorEventLoopDelay({ resolution: 20 });
     metricsLoopDelay.enable();
     // Delta state for the cumulative counters. CPU% = delta CPU-µs over delta
@@ -7327,13 +7303,15 @@ async function runQwenServeImpl(
           prevCpuAt = nowMs;
         }
         // Connections + rate limiter live on `app` (the createServeApp const
-        // just below); read lazily — the first tick is ≥5s out, so the forward
-        // reference is assigned by call time. Guard with `?.` (ACP HTTP and the
-        // limiter are both toggleable).
+        // just below); read via `createdAppRef.current` so an early tick
+        // after a failed createServeApp cannot hit `app`'s temporal dead zone.
+        const currentApp = createdAppRef.current;
         const acp = (
-          app.locals?.['acpHandle'] as AcpHttpHandle | undefined
+          currentApp?.locals?.['acpHandle'] as AcpHttpHandle | undefined
         )?.getSnapshot();
-        const hits = getRateLimiter(app)?.getHitCounts();
+        const hits = currentApp
+          ? getRateLimiter(currentApp)?.getHitCounts()
+          : undefined;
         const rejectedTotal = hits
           ? hits.prompt + hits.mutation + hits.read
           : 0;
@@ -7346,28 +7324,25 @@ async function runQwenServeImpl(
         // and kick an async refresh for the next tick, keeping the sampler
         // sync. Optional-chained: an injected bridge (RunQwenServeDeps.bridge)
         // built against the older contract may not implement these hooks.
-        const primaryEntry = workspaceRegistry.primaryEntry;
-        const primaryRuntimeBridge =
-          primaryEntry.state === 'active'
-            ? primaryEntry.current?.runtime.bridge
-            : undefined;
-        // The ring's `childRssBytes` gauge stays the PRIMARY workspace's
-        // reading — its published meaning is "ACP child process RSS", which on
-        // a paired Bridge is the sum of its engines' children. The aggregate
-        // across every workspace is reported separately, under
-        // `runtime.memory.children` in daemon status.
-        const child = primaryRuntimeBridge?.getChildResourceSnapshot?.();
+        // Aggregate across EVERY managed workspace runtime using the same
+        // deduplicated `listManaged()` process-holding set as
+        // `runtime.memory.children`, so work running in non-primary workspaces
+        // is reflected on the daemon metrics charts instead of reading 0.
+        const managedRuntimes = dedupeManagedRuntimesByBridge(
+          workspaceRegistry.listManaged(),
+        );
+        const child = aggregateManagedChildResources(managedRuntimes);
         // Only poll the child's resources when someone is watching: the
         // staleness guard already drops the reading to 0 when idle, so gating
         // avoids a 5s RPC round-trip (pipe + child CPU) for a chart nobody has
         // open.
         if (runtime.getActiveSseCount() > 0 || (acp?.wsStreams ?? 0) > 0) {
           // Refresh EVERY managed workspace, not just the primary: the caches
-          // this warms are what `runtime.memory.children` sums, and a child
-          // nobody refreshed reads as unmeasured there. No `isChannelLive`
-          // filter is needed — `refreshChildResource` already no-ops without a
-          // live channel and is single-flight per child.
-          for (const managed of workspaceRegistry.listManaged()) {
+          // this warms feed both `runtime.memory.children` and this metrics
+          // ring. No `isChannelLive` filter is needed — `refreshChildResource`
+          // already no-ops without a live channel and is single-flight per
+          // child.
+          for (const managed of managedRuntimes) {
             // The shipped bridge's `refreshChildResource` never rejects: it
             // catches the RPC failure itself, keeps the last good cache, and
             // tees the reason to the serve debug log — which is why this
@@ -7413,8 +7388,8 @@ async function runQwenServeImpl(
           wsConnections: acp?.wsStreams ?? 0,
           acpConnections: acp?.connectionCount ?? 0,
           rateLimitRejected,
-          childCpuPercent: child?.cpuPercent ?? 0,
-          childRssBytes: child?.rssBytes ?? 0,
+          childCpuPercent: child.childCpuPercent,
+          childRssBytes: child.childRssBytes,
         });
       } catch (err) {
         // A gauge getter threw (e.g. process.memoryUsage() in a restricted
@@ -7462,349 +7437,43 @@ async function runQwenServeImpl(
       },
     };
 
-    // Same lifecycle as the metrics sampler above: retire any prior timer
-    // before starting a new one (buildRuntime re-entry), unref'd inside.
-    // Dynamic import on purpose: session-pr-refresh statically pulls the
-    // SessionService chain (glob et al.), which the serve fast-path bundle
-    // closure check forbids in this pre-listen root's static closure.
-    sessionPrRefreshTimer?.dispose();
-    const gen = ++sessionPrRefreshGeneration;
-    let prRefreshBoot: Promise<void> | undefined;
-    if (opts.profile !== 'hosted-harness') {
-      prRefreshBoot = import('./server/session-pr-refresh.js')
-        .then(async (mod) => {
-          if (gen !== sessionPrRefreshGeneration) return;
-          // The module and the channel-config loader are async and loaded
-          // once; the deps are rebuilt whenever the hosted channels change.
-          // Building them only once would freeze the allowed set before the
-          // channels commit at listen — this load usually wins that race — and
-          // would never pick up a channel added later.
-          let prWatchDeps:
-            | import('./server/pr-watch-deps.js').PrWatchDeps
-            | undefined;
-          let prWatchHostsSignature: string | undefined;
-          let prWatchBuildResolved = false;
-          let prWatchSources:
-            | Omit<
-                import('./server/pr-watch-deps.js').PrWatchDepsSources,
-                'hostedGithubChannels' | 'subscription'
-              >
-            | undefined;
-          let createPrWatchDeps:
-            | typeof import('./server/pr-watch-deps.js').createPrWatchDeps
-            | undefined;
-          let releaseOwnedPrWatch:
-            | typeof import('./server/pr-watch-store.js').releaseOwnedPrWatch
-            | undefined;
-          let readHostedGithubChannels:
-            | (() => ReadonlyArray<
-                import('./server/pr-watch-config.js').HostedGithubChannel
-              >)
-            | undefined;
-          let resolvePrWatchSubscription:
-            | typeof import('./server/pr-watch-config.js').resolvePrWatchSubscription
-            | undefined;
-          let prWatchChannelsSignature:
-            | typeof import('./server/pr-watch-config.js').prWatchChannelsSignature
-            | undefined;
-          const resolvePrWatchDeps = () => {
-            if (
-              !createPrWatchDeps ||
-              !prWatchSources ||
-              !readHostedGithubChannels ||
-              !resolvePrWatchSubscription ||
-              !prWatchChannelsSignature
-            ) {
-              return undefined;
-            }
-            const channels = readHostedGithubChannels();
-            // The whole alias input, not only its hosts: editing a channel's
-            // PR Watch Events, its Bound Session Actions or its bound-delivery
-            // switch while the daemon runs must rebuild the subscription, or
-            // the read would be frozen at startup.
-            const signature = prWatchChannelsSignature(channels);
-            // One build shared by both getters: two builds would hand the
-            // observation and the drain different lock registries. A cached
-            // build with no events is a result too, so an unchanged channel
-            // list is not parsed again every tick.
-            if (prWatchBuildResolved && signature === prWatchHostsSignature) {
-              return prWatchDeps;
-            }
-            prWatchBuildResolved = true;
-            prWatchHostsSignature = signature;
-            // Observation backs the Web Shell badge even with no prompt
-            // subscription; drainEnabled independently gates prompt delivery.
-            const subscription = resolvePrWatchSubscription(
-              sessionPrWatchConfig,
-              channels,
-              (message) => daemonLog.warn(message),
-            );
-            const previousWatchDir = prWatchDeps?.watch.watchDir;
-            prWatchDeps = createPrWatchDeps({
-              ...prWatchSources,
-              subscription,
-              hostedGithubChannels: () => channels,
-              // Keep the registry across rebuilds: a channel committing
-              // between the observation's and the drain's read must not hand
-              // them different locks for the same files.
-              ...(prWatchDeps ? { locks: prWatchDeps.watch.locks } : {}),
-            });
-            if (
-              previousWatchDir &&
-              previousWatchDir !== prWatchDeps.watch.watchDir
-            ) {
-              void releaseOwnedPrWatch?.(
-                previousWatchDir,
-                () => prWatchDeps?.watch.watchDir !== previousWatchDir,
-              ).catch((error) => {
-                daemonLog.warn(
-                  'PR watch: failed to release previous watch dir',
-                  { watchDir: previousWatchDir, error: String(error) },
-                );
-              });
-            }
-            return prWatchDeps;
-          };
-          const prWatchDepsReady = (async () => {
-            try {
-              const [
-                depsMod,
-                storeMod,
-                webhookRuntime,
-                settingsRuntime,
-                configMod,
-              ] = await Promise.all([
-                import('./server/pr-watch-deps.js'),
-                import('./server/pr-watch-store.js'),
-                loadChannelWebhookConfigRuntime(),
-                loadSettingsRuntimeModules(),
-                import('./server/pr-watch-config.js'),
-              ]);
-              if (gen !== sessionPrRefreshGeneration) return;
-              createPrWatchDeps = depsMod.createPrWatchDeps;
-              releaseOwnedPrWatch = storeMod.releaseOwnedPrWatch;
-              resolvePrWatchSubscription = configMod.resolvePrWatchSubscription;
-              prWatchChannelsSignature = configMod.prWatchChannelsSignature;
-              const resolveChannelWatchHost =
-                depsMod.resolveGithubChannelWatchHost;
-              prWatchSources = {
-                workspaceRegistry,
-                wakeDormant: sessionPrWatchConfig.wakeDormant,
-                language: sessionPrWatchLanguage,
-                archiveCoordinator: () =>
-                  (
-                    app.locals as {
-                      sessionArchiveCoordinator?: SessionArchiveCoordinator;
-                    }
-                  ).sessionArchiveCoordinator,
-                conversationRuntimeActivity: () =>
-                  (
-                    app.locals as {
-                      conversationRuntimeActivity?: ConversationRuntimeActivityGate;
-                    }
-                  ).conversationRuntimeActivity,
-                restore: async (input) => {
-                  const admission = (
-                    app.locals as {
-                      requestedSessionIdAdmission?: RequestedSessionIdAdmission;
-                    }
-                  ).requestedSessionIdAdmission;
-                  if (!admission) {
-                    throw new Error('PR watch: no session-id admission');
-                  }
-                  const restoreMod = await import(
-                    './server/session-restore.js'
-                  );
-                  return restoreMod.restoreSessionCore({
-                    action: 'resume',
-                    ...input,
-                    requestedSessionIdAdmission: admission,
-                    assertRuntimeGenerationOpen: () =>
-                      input.runtime.generationGuard?.assertOpen(),
-                    daemonLog,
-                    materializeLiveConversationDirectory: (
-                      app.locals as {
-                        materializeLiveConversationDirectory?: (
-                          sessionId: string,
-                        ) => Promise<string>;
-                      }
-                    ).materializeLiveConversationDirectory,
-                    historyPageSize: undefined,
-                    liveReplayMode: undefined,
-                    compactedReplayMode: undefined,
-                    clientId: undefined,
-                    approvalMode: undefined,
-                    restoreSource: {},
-                    isCancelled: () => false,
-                  });
-                },
-                daemonLog,
-                log: (message) => daemonLog.warn(message),
-                // The same operator cap the routes pass to their admissions, so
-                // a relayed prompt cannot outlive a route-admitted one.
-                ...(opts.promptDeadlineMs !== undefined
-                  ? { promptDeadlineMs: opts.promptDeadlineMs }
-                  : {}),
-              };
-              // Only the groups the channel grouping already attributed to a
-              // trusted workspace, so an untrusted workspace's settings never
-              // widen the allowed set or contribute to the alias.
-              readHostedGithubChannels = () => {
-                const channels: Array<
-                  import('./server/pr-watch-config.js').HostedGithubChannel
-                > = [];
-                const runtimes = workspaceRegistry.listAll();
-                for (const group of channelWorkspaceGroups ?? []) {
-                  const runtime = runtimes.find(
-                    (candidate) =>
-                      candidate.workspaceCwd === group.workspaceCwd,
-                  );
-                  if (!runtime) continue;
-                  let merged: Record<string, unknown>;
-                  try {
-                    // loadChannelsConfig defaults its second argument to
-                    // loadSettings(cwd), which loads that workspace's .env
-                    // into process.env — daemon-wide. A GH_CONFIG_DIR there
-                    // would redirect every gh read this daemon makes and so
-                    // widen the watch's allowed hosts. Load settings the way
-                    // the channel grouping does: no env injection, and no
-                    // workspace settings for an untrusted workspace.
-                    const settings = settingsRuntime.settings.loadSettings(
-                      group.workspaceCwd,
-                      {
-                        skipLoadEnvironment: true,
-                        skipWorkspaceSettings: !runtime.trusted,
-                        workspaceTrusted: runtime.trusted,
-                        // This runs on a background timer, so it must never
-                        // rewrite the user's file: without this an invalid
-                        // settings.json takes the corruption-recovery path and
-                        // is moved aside. Every other read-only load in the
-                        // daemon passes it too.
-                        preserveInvalidWorkspaceSettings: true,
-                      },
-                    );
-                    merged = webhookRuntime.loadChannelsConfig(
-                      group.workspaceCwd,
-                      settings,
-                    );
-                  } catch {
-                    continue;
-                  }
-                  // Only the channels this group actually hosts. The grouping
-                  // keys the merged config by channel name, so the selection
-                  // names are the same keys; without this every github entry
-                  // in the workspace would widen the allowed set, including
-                  // channels this daemon was never asked to host.
-                  const selected =
-                    group.selection.mode === 'all'
-                      ? undefined
-                      : new Set(group.selection.names);
-                  for (const [name, entry] of Object.entries(merged)) {
-                    if (selected && !selected.has(name)) continue;
-                    if (!entry || typeof entry !== 'object') continue;
-                    const config = entry as Record<string, unknown>;
-                    if (config['type'] !== 'github') continue;
-                    const host = resolveChannelWatchHost(config['baseUrl']);
-                    if (host === undefined) continue;
-                    channels.push({
-                      name,
-                      host,
-                      prWatchEvents: config['prWatchEvents'],
-                      boundSessionActions: config['boundSessionActions'],
-                      deliverToBoundSessions: config['deliverToBoundSessions'],
-                    });
-                  }
-                }
-                return channels;
-              };
-              // Resolve once here so the subscription is warm and the alias
-              // is logged. The "configured but unobservable" warning cannot
-              // run at this point: the timer handle is assigned after this
-              // block, and the hosted channels commit even later, so the check
-              // is deferred to the listen path below.
-              warnPrWatchWithoutTimer = () => {
-                if (sessionPrRefreshTimer) {
-                  // The timer observes; there is nothing to warn about.
-                  warnPrWatchWithoutTimer = undefined;
-                  return;
-                }
-                let deps: ReturnType<typeof resolvePrWatchDeps>;
-                try {
-                  deps = resolvePrWatchDeps();
-                } catch (error) {
-                  daemonLog.warn(
-                    `PR watch deps unavailable: ${
-                      error instanceof Error ? error.message : String(error)
-                    }`,
-                  );
-                  warnPrWatchWithoutTimer = undefined;
-                  return;
-                }
-                if (!deps?.drainEnabled) {
-                  // No prompt subscription yet. The alias needs the worker's
-                  // committed groups, which land after listen; keep the check
-                  // armed for that callback instead of consuming it here.
-                  if ((channelWorkspaceGroups?.length ?? 0) > 0) {
-                    warnPrWatchWithoutTimer = undefined;
-                  }
-                  return;
-                }
-                warnPrWatchWithoutTimer = undefined;
-                daemonLog.warn(
-                  'PR watch: an effective subscription exists but the session PR refresh timer is not running (QWEN_SESSION_PR_REFRESH_MINUTES=0); no PR-state transition will be observed.',
-                );
-              };
-              // The timer handle exists by now, and the channels may already
-              // have committed before this import finished; run the one-shot
-              // check for that ordering instead of waiting for a callback that
-              // has already fired.
-              warnPrWatchWithoutTimer();
-            } catch (error) {
-              daemonLog.warn(
-                `PR watch deps unavailable: ${error instanceof Error ? error.message : String(error)}`,
-              );
-            }
-          })();
-          sessionPrRefreshTimer = mod.startSessionPrRefreshTimer({
-            workspaceRegistry,
-            daemonLog,
-            trackBackgroundTask: (name) => inFlightTracker.trackTask(name),
-            getArchiveCoordinator: () =>
-              app.locals['sessionArchiveCoordinator'] as
-                | SessionArchiveCoordinator
-                | undefined,
-            getPrWatchDeps: () => resolvePrWatchDeps()?.watch,
-            getPrDrainDeps: () => {
-              const w = resolvePrWatchDeps();
-              return w?.drainEnabled ? w.drain : undefined;
+    const restartForUpdate = deps.updateRestartArgv
+      ? await (async () => {
+          const { closeDaemonForUpdateRestart, createDaemonUpdateRestarter } =
+            await import('./daemon-update-restart.js');
+          return createDaemonUpdateRestarter({
+            argv: deps.updateRestartArgv!,
+            env: {
+              ...daemonRuntimeBaseEnv,
+              QWEN_CONVERSATIONS_DIR: liveConversationWorkspace.rootPath,
             },
+            token,
+            externalToolGuardToken: optsIn.externalToolGuard?.token,
+            managedRuntimeBrokerUrl: opts.managedRuntimeBrokerUrl,
+            managedRuntimeBrokerToken: opts.managedRuntimeBrokerToken,
+            getPort: () => actualPort,
+            close: () =>
+              closeDaemonForUpdateRestart({
+                lifecycle: serveAppLifecycle,
+                deferCloseUntilDrain: () =>
+                  hasPendingForgetClaimsForApp(
+                    runtimeApp ?? runtimeAppForCleanup,
+                  ),
+                hasBlockingShutdownState: () =>
+                  channelWorkerManager?.state().enabled === true,
+                getCleanupTargets: () => [
+                  managedProcessRegistry,
+                  ...getRuntimeBridgesForCleanup(),
+                ],
+                logWarning: writeStderrLine,
+              }),
           });
-          const handle = sessionPrRefreshTimer;
-          stopPrWatchOnShutdown = handle ? () => handle.stopWatch() : undefined;
-          await mod.installSessionPrRefreshLocals(app.locals, {
-            getTimer: () => sessionPrRefreshTimer,
-            handle,
-            daemonLog,
-            depsReady: prWatchDepsReady,
-            isCurrentGeneration: () => gen === sessionPrRefreshGeneration,
-          });
-        })
-        .catch((error) => {
-          if (gen === sessionPrRefreshGeneration) {
-            app.locals['sessionPrRefreshBoot'] = undefined;
-            app.locals['sessionPrRefreshBound'] = undefined;
-          }
-          // Degrade to "no PR-state sweep" instead of leaking an unhandled
-          // rejection: the serve fast path installs no process-level
-          // unhandledRejection handler before this runs, and Node's default
-          // for one is to exit — a failed chunk load (e.g. an in-place
-          // upgrade replacing dist/ under the running daemon) would take
-          // down every runtime, session, and connection the daemon serves.
-          daemonLog.warn(
-            `session-pr-refresh load failed: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        });
-    }
+        })()
+      : undefined;
+
+    // Same lifecycle as the metrics sampler above: retire any prior timer
+    // before building the new app (buildRuntime re-entry).
+    sessionPrRefreshTimer?.dispose();
 
     // Factory for dynamically creating workspace runtimes (POST /workspaces).
     interface WorkspaceRuntimeBuildOptions {
@@ -7981,6 +7650,10 @@ async function runQwenServeImpl(
         resolveWorkspace: subSessionWorkspaces.resolve,
         isTrusted: (bridge) => subSessionWorkspaces.isTrusted(cwd, bridge),
       });
+      const wsPromptLedger =
+        provenance === 'live-conversation'
+          ? undefined
+          : runtime.createPromptLedgerSink(cwd, wsEnv.sessionRuntimeBaseDir);
       let wsBridge: ReturnType<typeof runtime.createAcpSessionBridge>;
       try {
         const wsAttachmentsRoots = sessionAttachmentsRoots(
@@ -8006,6 +7679,7 @@ async function runQwenServeImpl(
           sessionAttachmentsFallbackRoot: wsAttachmentsRoots.fallback,
           clientMcpSender: wsClientMcpRegistry.lookup,
           onCreateSubSession: wsSubSessionLauncher.launch,
+          onQuerySubSessions: wsSubSessionLauncher.queryOutgoing,
           onResolveSubSessionWorkspace: wsSubSessionLauncher.resolveDestination,
           onCreateCurrentSessionScheduledTask:
             createCurrentSessionScheduledTaskHandler(
@@ -8069,6 +7743,7 @@ async function runQwenServeImpl(
           sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
             opts.sessionPromptSettledCloseGraceMs,
           ),
+          ...shardingBridgeOpts,
           ...(opts.permissionResponseTimeoutMs !== undefined
             ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
             : {}),
@@ -8077,14 +7752,7 @@ async function runQwenServeImpl(
           acquireMcpAuthentication,
           // Live-conversation workspaces keep transcripts outside the
           // runtime storage layout, so no ledger sink is wired there.
-          ...(provenance === 'live-conversation'
-            ? {}
-            : {
-                promptLedger: runtime.createPromptLedgerSink(
-                  cwd,
-                  wsEnv.sessionRuntimeBaseDir,
-                ),
-              }),
+          ...(wsPromptLedger ? { promptLedger: wsPromptLedger } : {}),
           sessionShellCommandEnabled,
           // Only the Conversations runtime's children carry the private
           // provenance marker; every other workspace keeps the shared
@@ -8144,6 +7812,7 @@ async function runQwenServeImpl(
             fsFactory: wsFsFactory,
             isWorkspaceTrusted: () => trusted,
             sessionRuntimeBaseDir: wsEnv.sessionRuntimeBaseDir,
+            daemonLog,
           }),
           persistApprovalMode: createPersistApprovalMode(
             generationGuard,
@@ -8154,6 +7823,7 @@ async function runQwenServeImpl(
         wsSubSessionLauncher.stop();
         throw err;
       }
+      runtime.bindBridgePromptLedger(wsBridge, wsPromptLedger);
       wsBridgeRef = wsBridge;
       const enableWorkspaceModelPreferences =
         workspaceModelPreferences && provenance !== 'live-conversation';
@@ -8398,25 +8068,30 @@ async function runQwenServeImpl(
         wsRuntime.trusted &&
         opts.profile !== 'hosted-harness'
       ) {
-        const recoveryWorktreeRoot =
-          await loadRuntimeWorktreeRootSetting(wsRuntime);
-        await recoverBranchWorktreePreparations({
-          workspaceCwd: cwd,
-          sessionService: await createBranchRecoverySessionService(
-            wsRuntime,
-            recoveryWorktreeRoot,
-          ),
-          worktreeRoot: recoveryWorktreeRoot,
-          assertGenerationOpen: () => generationGuard.assertOpen(),
-          isWorktreeOccupied: (worktreePath) =>
-            bridgeHasLiveSessionWithin(wsBridge, cwd, worktreePath),
-          warn: (message, fields) => daemonLog.warn(message, fields),
-        }).catch((error: unknown) => {
+        try {
+          const recoveryWorktreeRoot =
+            await loadRuntimeWorktreeRootSetting(wsRuntime);
+          const { recoverBranchWorktreePreparations } = await import(
+            './branch-worktree-preparation.js'
+          );
+          await recoverBranchWorktreePreparations({
+            workspaceCwd: cwd,
+            sessionService: await createBranchRecoverySessionService(
+              wsRuntime,
+              recoveryWorktreeRoot,
+            ),
+            worktreeRoot: recoveryWorktreeRoot,
+            assertGenerationOpen: () => generationGuard.assertOpen(),
+            isWorktreeOccupied: (worktreePath) =>
+              bridgeHasLiveSessionWithin(wsBridge, cwd, worktreePath),
+            warn: (message, fields) => daemonLog.warn(message, fields),
+          });
+        } catch (error) {
           daemonLog.warn('branch worktree recovery sweep failed', {
             workspace: cwd,
-            error: error instanceof Error ? error.message : String(error),
+            error: deepestErrorMessage(error),
           });
-        });
+        }
       }
       return wsRuntime;
     };
@@ -8547,7 +8222,12 @@ async function runQwenServeImpl(
             // Shutting down is not a restore failure to report.
             if (channelControlDraining) return;
             channelRestoreFailures.record(
-              lateRestoreFailures(workspaceCwd, requested, err),
+              buildLateChannelRestoreFailures(
+                workspaceCwd,
+                requested,
+                channelWorkerManager?.committedChannelNames() ?? [],
+                err,
+              ),
             );
           })
           .finally(() => {
@@ -8686,42 +8366,48 @@ async function runQwenServeImpl(
           }
           if (
             reason !== 'daemon_shutdown' &&
-            channelWorkerManager &&
             runtimeToDrain.provenance !== 'live-conversation'
           ) {
-            await channelWorkerManager
-              .removeWorkspace(runtimeToDrain.workspaceCwd, {
-                permanent: reason === 'workspace_removed',
-              })
-              .catch((err) => {
+            const managerForRemoval =
+              channelWorkerManager ??
+              (channelWorkerManagerStarting
+                ? await channelWorkerManagerStarting.catch(() => undefined)
+                : undefined);
+            if (managerForRemoval) {
+              await managerForRemoval
+                .removeWorkspace(runtimeToDrain.workspaceCwd, {
+                  permanent: reason === 'workspace_removed',
+                })
+                .catch((err) => {
+                  daemonLog.error(
+                    'workspace channel worker cleanup error',
+                    err instanceof Error ? err : null,
+                  );
+                });
+              try {
+                await managerForRemoval.refreshWorkspaces();
+              } catch (err) {
+                channelWorkspaceGroups = (channelWorkspaceGroups ?? []).filter(
+                  (group) => group.workspaceCwd !== runtimeToDrain.workspaceCwd,
+                );
+                channelWebhookConfigVersion += 1;
+                refreshChannelWebhookConfigs?.();
                 daemonLog.error(
-                  'workspace channel worker cleanup error',
+                  'workspace channel worker topology refresh error',
                   err instanceof Error ? err : null,
                 );
-              });
-            try {
-              await channelWorkerManager.refreshWorkspaces();
-            } catch (err) {
-              channelWorkspaceGroups = (channelWorkspaceGroups ?? []).filter(
-                (group) => group.workspaceCwd !== runtimeToDrain.workspaceCwd,
-              );
-              channelWebhookConfigVersion += 1;
-              refreshChannelWebhookConfigs?.();
-              daemonLog.error(
-                'workspace channel worker topology refresh error',
-                err instanceof Error ? err : null,
-              );
-            }
-            writeChannelWorkerPidfile();
-            if (
-              reason === 'trust_reconfigured' &&
-              channelWorkerManager.workspaceActivity(
-                runtimeToDrain.workspaceCwd,
-              ) > 0
-            ) {
-              containmentErrors.push(
-                new Error('Workspace channel workers are still active.'),
-              );
+              }
+              writeChannelWorkerPidfile();
+              if (
+                reason === 'trust_reconfigured' &&
+                managerForRemoval.workspaceActivity(
+                  runtimeToDrain.workspaceCwd,
+                ) > 0
+              ) {
+                containmentErrors.push(
+                  new Error('Workspace channel workers are still active.'),
+                );
+              }
             }
           }
           if (reason !== 'daemon_shutdown') {
@@ -8796,6 +8482,7 @@ async function runQwenServeImpl(
                     'Workspace bridge shutdown could not be confirmed.',
                   );
                 }
+                if (reason !== 'daemon_shutdown') throw shutdownError;
               }
             }
             bridgeStopped = true;
@@ -8922,7 +8609,12 @@ async function runQwenServeImpl(
     };
 
     const app = runtime.createServeApp(opts, () => actualPort, {
+      ...getHostCapabilities(),
+      gitWorkspaceCloneAvailable,
       managedLocalWeb: deps.managedLocalWeb,
+      ...(runtime.mountHostedHarnessSubsystem
+        ? { mountHostedHarnessSubsystem: runtime.mountHostedHarnessSubsystem }
+        : {}),
       restartForUpdate,
       maxChannelControlWorkspaces: MAX_CHANNEL_CONTROL_WORKSPACES,
       serveAppLifecycle,
@@ -9059,19 +8751,17 @@ async function runQwenServeImpl(
           boundWorkspace,
           async (): Promise<ServeAuthProviderInstallResult> => {
             assertGenerationOpen?.();
-            const provider = core.findProviderById(req.providerId);
+            const providers = await core.loadProviderInstallRuntime();
+            const provider = providers.findProviderById(req.providerId);
             if (!provider) {
               throw new Error(`Unsupported auth provider: ${req.providerId}`);
             }
-            const inputs = buildProviderSetupInputs(req, provider, {
-              getDefaultModelIds: core.getDefaultModelIds,
-              resolveBaseUrl: core.resolveBaseUrl,
-            });
+            const inputs = providers.buildProviderSetupInputs(req, provider);
             const fresh = loadSettingsForPersistence(boundWorkspace);
-            const plan = core.buildInstallPlan(
+            const plan = providers.buildInstallPlan(
               provider,
               inputs,
-              core.getModelsForProviderProtocol(
+              providers.getModelsForProviderProtocol(
                 fresh.merged.modelProviders,
                 inputs.protocol ?? provider.protocol,
                 fresh.merged.providerProtocol,
@@ -9092,7 +8782,7 @@ async function runQwenServeImpl(
             const hasConversationAuth =
               adapter.getValue('security.auth.selectedType') ||
               getAuthTypeFromEnv(primaryRuntimeEnv.effectiveEnv);
-            await core.applyProviderInstallPlan(plan, {
+            await providers.applyProviderInstallPlan(plan, {
               settings: adapter,
               doRefreshAuth: false,
             });
@@ -9128,7 +8818,306 @@ async function runQwenServeImpl(
       | IdleAcpReclaimer
       | undefined;
     serveAppForRuntimeLifecycle.current = app;
-    if (prRefreshBoot) app.locals['sessionPrRefreshBoot'] = prRefreshBoot;
+    createdAppRef.current = app;
+    // Start PR-refresh boot only after `app` is initialized so a fast dynamic
+    // import resolution or a failed `createServeApp` can never hit `app`'s
+    // temporal dead zone. Dynamic import on purpose: session-pr-refresh
+    // statically pulls the SessionService chain (glob et al.), which the serve
+    // fast-path bundle closure check forbids in this pre-listen root.
+    const gen = ++sessionPrRefreshGeneration;
+    if (opts.profile !== 'hosted-harness') {
+      const prRefreshBoot = import('./server/session-pr-refresh.js')
+        .then(async (mod) => {
+          if (gen !== sessionPrRefreshGeneration) return;
+          // The module and the channel-config loader are async and loaded
+          // once; the deps are rebuilt whenever the hosted channels change.
+          // Building them only once would freeze the allowed set before the
+          // channels commit at listen — this load usually wins that race — and
+          // would never pick up a channel added later.
+          let prWatchDeps:
+            | import('./server/pr-watch-deps.js').PrWatchDeps
+            | undefined;
+          let prWatchHostsSignature: string | undefined;
+          let prWatchBuildResolved = false;
+          let prWatchSources:
+            | Omit<
+                import('./server/pr-watch-deps.js').PrWatchDepsSources,
+                'hostedGithubChannels' | 'subscription'
+              >
+            | undefined;
+          let createPrWatchDeps:
+            | typeof import('./server/pr-watch-deps.js').createPrWatchDeps
+            | undefined;
+          let releaseOwnedPrWatch:
+            | typeof import('./server/pr-watch-store.js').releaseOwnedPrWatch
+            | undefined;
+          let readHostedGithubChannels:
+            | (() => ReadonlyArray<
+                import('./server/pr-watch-config.js').HostedGithubChannel
+              >)
+            | undefined;
+          let resolvePrWatchSubscription:
+            | typeof import('./server/pr-watch-config.js').resolvePrWatchSubscription
+            | undefined;
+          let prWatchChannelsSignature:
+            | typeof import('./server/pr-watch-config.js').prWatchChannelsSignature
+            | undefined;
+          const resolvePrWatchDeps = () => {
+            if (
+              !createPrWatchDeps ||
+              !prWatchSources ||
+              !readHostedGithubChannels ||
+              !resolvePrWatchSubscription ||
+              !prWatchChannelsSignature
+            ) {
+              return undefined;
+            }
+            const channels = readHostedGithubChannels();
+            const signature = prWatchChannelsSignature(channels);
+            if (prWatchBuildResolved && signature === prWatchHostsSignature) {
+              return prWatchDeps;
+            }
+            prWatchBuildResolved = true;
+            prWatchHostsSignature = signature;
+            const subscription = resolvePrWatchSubscription(
+              sessionPrWatchConfig,
+              channels,
+              (message) => daemonLog.warn(message),
+            );
+            const previousWatchDir = prWatchDeps?.watch.watchDir;
+            prWatchDeps = createPrWatchDeps({
+              ...prWatchSources,
+              subscription,
+              hostedGithubChannels: () => channels,
+              ...(prWatchDeps ? { locks: prWatchDeps.watch.locks } : {}),
+            });
+            if (
+              previousWatchDir &&
+              previousWatchDir !== prWatchDeps.watch.watchDir
+            ) {
+              void releaseOwnedPrWatch?.(
+                previousWatchDir,
+                () => prWatchDeps?.watch.watchDir !== previousWatchDir,
+              ).catch((error) => {
+                daemonLog.warn(
+                  'PR watch: failed to release previous watch dir',
+                  { watchDir: previousWatchDir, error: String(error) },
+                );
+              });
+            }
+            return prWatchDeps;
+          };
+          const prWatchDepsReady = (async () => {
+            try {
+              const [
+                depsMod,
+                storeMod,
+                webhookRuntime,
+                settingsRuntime,
+                configMod,
+              ] = await Promise.all([
+                import('./server/pr-watch-deps.js'),
+                import('./server/pr-watch-store.js'),
+                loadChannelWebhookConfigRuntime(),
+                loadSettingsRuntimeModules(),
+                import('./server/pr-watch-config.js'),
+              ]);
+              if (gen !== sessionPrRefreshGeneration) return;
+              createPrWatchDeps = depsMod.createPrWatchDeps;
+              releaseOwnedPrWatch = storeMod.releaseOwnedPrWatch;
+              resolvePrWatchSubscription = configMod.resolvePrWatchSubscription;
+              prWatchChannelsSignature = configMod.prWatchChannelsSignature;
+              const resolveChannelWatchHost =
+                depsMod.resolveGithubChannelWatchHost;
+              prWatchSources = {
+                workspaceRegistry,
+                wakeDormant: sessionPrWatchConfig.wakeDormant,
+                language: sessionPrWatchLanguage,
+                archiveCoordinator: () =>
+                  (
+                    app.locals as {
+                      sessionArchiveCoordinator?: SessionArchiveCoordinator;
+                    }
+                  ).sessionArchiveCoordinator,
+                conversationRuntimeActivity: () =>
+                  (
+                    app.locals as {
+                      conversationRuntimeActivity?: ConversationRuntimeActivityGate;
+                    }
+                  ).conversationRuntimeActivity,
+                restore: async (input) => {
+                  const admission = (
+                    app.locals as {
+                      requestedSessionIdAdmission?: RequestedSessionIdAdmission;
+                    }
+                  ).requestedSessionIdAdmission;
+                  if (!admission) {
+                    throw new Error('PR watch: no session-id admission');
+                  }
+                  const restoreMod = await import(
+                    './server/session-restore.js'
+                  );
+                  return restoreMod.restoreSessionCore({
+                    action: 'resume',
+                    ...input,
+                    requestedSessionIdAdmission: admission,
+                    assertRuntimeGenerationOpen: () =>
+                      input.runtime.generationGuard?.assertOpen(),
+                    daemonLog,
+                    materializeLiveConversationDirectory: (
+                      app.locals as {
+                        materializeLiveConversationDirectory?: (
+                          sessionId: string,
+                        ) => Promise<string>;
+                      }
+                    ).materializeLiveConversationDirectory,
+                    historyPageSize: undefined,
+                    liveReplayMode: undefined,
+                    compactedReplayMode: undefined,
+                    clientId: undefined,
+                    approvalMode: undefined,
+                    restoreSource: {},
+                    isCancelled: () => false,
+                  });
+                },
+                daemonLog,
+                log: (message) => daemonLog.warn(message),
+                ...(opts.promptDeadlineMs !== undefined
+                  ? { promptDeadlineMs: opts.promptDeadlineMs }
+                  : {}),
+              };
+              readHostedGithubChannels = () => {
+                const channels: Array<
+                  import('./server/pr-watch-config.js').HostedGithubChannel
+                > = [];
+                const runtimes = workspaceRegistry.listAll();
+                for (const group of channelWorkspaceGroups ?? []) {
+                  const runtime = runtimes.find(
+                    (candidate) =>
+                      candidate.workspaceCwd === group.workspaceCwd,
+                  );
+                  if (!runtime) continue;
+                  let merged: Record<string, unknown>;
+                  try {
+                    const settings = settingsRuntime.settings.loadSettings(
+                      group.workspaceCwd,
+                      {
+                        skipLoadEnvironment: true,
+                        skipWorkspaceSettings: !runtime.trusted,
+                        workspaceTrusted: runtime.trusted,
+                        // Polling must not reload workspace .env or reset malformed JSON.
+                        // Preserve malformed workspace settings for local repair.
+                        preserveInvalidWorkspaceSettings: true,
+                      },
+                    );
+                    merged = webhookRuntime.loadChannelsConfig(
+                      group.workspaceCwd,
+                      settings,
+                    );
+                  } catch {
+                    continue;
+                  }
+                  const selected =
+                    group.selection.mode === 'all'
+                      ? undefined
+                      : new Set(group.selection.names);
+                  for (const [name, entry] of Object.entries(merged)) {
+                    if (selected && !selected.has(name)) continue;
+                    if (!entry || typeof entry !== 'object') continue;
+                    const config = entry as Record<string, unknown>;
+                    if (config['type'] !== 'github') continue;
+                    const host = resolveChannelWatchHost(config['baseUrl']);
+                    if (host === undefined) continue;
+                    channels.push({
+                      name,
+                      host,
+                      prWatchEvents: config['prWatchEvents'],
+                      boundSessionActions: config['boundSessionActions'],
+                      deliverToBoundSessions: config['deliverToBoundSessions'],
+                    });
+                  }
+                }
+                return channels;
+              };
+              warnPrWatchWithoutTimer = () => {
+                if (sessionPrRefreshTimer) {
+                  warnPrWatchWithoutTimer = undefined;
+                  return;
+                }
+                let deps: ReturnType<typeof resolvePrWatchDeps>;
+                try {
+                  deps = resolvePrWatchDeps();
+                } catch (error) {
+                  daemonLog.warn(
+                    `PR watch deps unavailable: ${
+                      error instanceof Error ? error.message : String(error)
+                    }`,
+                  );
+                  warnPrWatchWithoutTimer = undefined;
+                  return;
+                }
+                if (!deps?.drainEnabled) {
+                  if ((channelWorkspaceGroups?.length ?? 0) > 0) {
+                    warnPrWatchWithoutTimer = undefined;
+                  }
+                  return;
+                }
+                warnPrWatchWithoutTimer = undefined;
+                daemonLog.warn(
+                  'PR watch: an effective subscription exists but the session PR refresh timer is not running (QWEN_SESSION_PR_REFRESH_MINUTES=0); no PR-state transition will be observed.',
+                );
+              };
+              warnPrWatchWithoutTimer();
+            } catch (error) {
+              daemonLog.warn(
+                `PR watch deps unavailable: ${error instanceof Error ? error.message : String(error)}`,
+              );
+            }
+          })();
+          sessionPrRefreshTimer = mod.startSessionPrRefreshTimer({
+            workspaceRegistry,
+            daemonLog,
+            trackBackgroundTask: (name) => inFlightTracker.trackTask(name),
+            getArchiveCoordinator: () =>
+              app.locals['sessionArchiveCoordinator'] as
+                | SessionArchiveCoordinator
+                | undefined,
+            getPrWatchDeps: () => resolvePrWatchDeps()?.watch,
+            getPrDrainDeps: () => {
+              const w = resolvePrWatchDeps();
+              return w?.drainEnabled ? w.drain : undefined;
+            },
+          });
+          const handle = sessionPrRefreshTimer;
+          stopPrWatchOnShutdown = handle ? () => handle.stopWatch() : undefined;
+          await mod.installSessionPrRefreshLocals(app.locals, {
+            getTimer: () => sessionPrRefreshTimer,
+            handle,
+            daemonLog,
+            depsReady: prWatchDepsReady,
+            isCurrentGeneration: () => gen === sessionPrRefreshGeneration,
+          });
+        })
+        .catch((error) => {
+          if (gen === sessionPrRefreshGeneration) {
+            app.locals['sessionPrRefreshBoot'] = undefined;
+            app.locals['sessionPrRefreshBound'] = undefined;
+          }
+          daemonLog.warn(
+            `session-pr-refresh load failed: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        });
+      app.locals['sessionPrRefreshBoot'] = prRefreshBoot;
+    }
+    if (opts.profile !== 'hosted-harness') {
+      runtime.attachHousekeeping(
+        app,
+        serveAppLifecycle,
+        workspaceRegistry,
+        settingsRuntime.settings.loadSettings,
+        opts.openaiLoggingDir,
+      );
+    }
     invalidatePrimaryServeFeaturesCache =
       (
         app.locals as {
@@ -9418,6 +9407,7 @@ async function runQwenServeImpl(
     getChannelWorkerSnapshots,
     getChannelRestoreFailures: () => channelRestoreFailures.list(),
     getDiskSpaceSnapshot: diskSpace.getSnapshot,
+    hostCapabilities: getHostCapabilities(),
     onHealthServed: deferRuntimeUntilFirstHealth
       ? () => startRuntimeAfterHealth?.()
       : undefined,
@@ -9425,7 +9415,7 @@ async function runQwenServeImpl(
   const deferredChannelWebhookAuth = deferRuntimeUntilFirstHealth
     ? createDeferredChannelWebhookAuth(
         resolveChannelWebhookConfigSource,
-        await loadChannelWebhookConfigRuntime(),
+        loadChannelWebhookConfigRuntime,
         daemonLog,
       )
     : undefined;
@@ -10059,6 +10049,10 @@ async function runQwenServeImpl(
         await unpublishLiveDiscovery();
       };
       let shuttingDown = false;
+      // A retention abort whose failing input is a cached teardown rejection
+      // cannot converge by retrying: the next signal must force-exit instead of
+      // re-entering the same drain. A genuine flush failure stays retryable.
+      let retentionTeardownAborted = false;
       let closePromise: Promise<void> | undefined;
       let runtimeStartupTimer: NodeJS.Timeout | undefined;
       let runtimeStartAfterHealthTimer: NodeJS.Timeout | undefined;
@@ -10117,17 +10111,23 @@ async function runQwenServeImpl(
       };
       const stopChannelWorkerAfterFailedStartup =
         async (): Promise<boolean> => {
-          if (!channelWorkerManager) return true;
-          try {
-            await channelWorkerManager.shutdown();
-            return true;
-          } catch (stopErr) {
-            daemonLog.error(
-              'channel worker stop after runtime startup error failed',
-              stopErr instanceof Error ? stopErr : null,
-            );
-            return false;
+          if (channelWorkerManagerStarting) {
+            await channelWorkerManagerStarting.catch(() => undefined);
           }
+          let stopped = true;
+          if (channelWorkerManager) {
+            try {
+              await channelWorkerManager.shutdown();
+            } catch (stopErr) {
+              daemonLog.error(
+                'channel worker stop after runtime startup error failed',
+                stopErr instanceof Error ? stopErr : null,
+              );
+              stopped = false;
+            }
+          }
+          await backgroundChannelStarter?.waitForSettlement();
+          return stopped;
         };
       const failRuntimeStartup = async (
         err: unknown,
@@ -10287,6 +10287,13 @@ async function runQwenServeImpl(
             );
           }
           const workerRuntime = await ensureChannelRuntime();
+          if (
+            shuttingDown ||
+            channelControlDraining ||
+            runtimeStartupError !== undefined
+          ) {
+            throw daemonDrainingError();
+          }
           // TLS needs the operator spelling for SNI/SAN matching; plain HTTP
           // keeps the DNS-pinned bind address so workers do not resolve again.
           const workerHostname = tlsOptions ? optsIn.hostname : opts.hostname;
@@ -10300,91 +10307,23 @@ async function runQwenServeImpl(
             deps.channelWorkerUrlCertifier ??
             assertChannelWorkerDaemonUrlIsLocal
           )(workerDaemonUrl, workerHostname);
-          if (
-            tlsOptions &&
-            tlsCertPath &&
-            process.env['NODE_TLS_REJECT_UNAUTHORIZED'] === '0'
-          ) {
-            // Workers inherit this variable unscrubbed and dial via fetch,
-            // which honors it — but the handshake probe hardcodes strict
-            // verification, so under ='0' it would fail while every worker
-            // connects fine: a certain-outage log for an outage that never
-            // happens.
-            daemonLog.warn(
-              `NODE_TLS_REJECT_UNAUTHORIZED=0 disables certificate ` +
-                `verification for channel workers; skipping the worker TLS ` +
-                `trust check.`,
-            );
-          } else if (tlsOptions && tlsCertPath) {
-            const operatorCaCertPath = process.env['NODE_EXTRA_CA_CERTS'];
-            let operatorCaCert: Buffer | undefined;
-            let operatorCaCertReadError: string | undefined;
-            if (operatorCaCertPath) {
-              try {
-                operatorCaCert = fs.readFileSync(operatorCaCertPath);
-              } catch (error) {
-                // Unreadable anchors nothing — but WHY it anchors nothing is
-                // not something the contents can say. Swallowing the error
-                // sent the operator after a file that already holds exactly
-                // the issuing CA and is only unreadable (root-owned, mode
-                // 600), with a remedy they had already applied.
-                operatorCaCertReadError =
-                  (error as NodeJS.ErrnoException)?.code ?? 'read failed';
-              }
-            }
-            let predictedGaps: string[] = [];
-            try {
-              predictedGaps = describeWorkerTlsTrustGaps({
-                cert: tlsOptions.cert,
-                certPath: tlsCertPath,
-                certSourcePath: tlsCertPath,
-                daemonUrl: workerDaemonUrl,
-                ...(operatorCaCertPath ? { operatorCaCertPath } : {}),
-                ...(operatorCaCert
-                  ? {
-                      operatorCaCert,
-                      operatorCaCertSourcePath: operatorCaCertPath,
-                    }
-                  : {}),
-                ...(operatorCaCertReadError ? { operatorCaCertReadError } : {}),
-              });
-            } catch (error) {
-              if (!(error instanceof ExtraCaInspectionError)) throw error;
-              // A verdict the inspection cannot reach must not become a boot
-              // failure: the live handshake probe below and the supervisor's
-              // warned fallback still run; only the static prediction is lost.
-              daemonLog.warn(
-                `Channel worker TLS trust-gap inspection could not run: ` +
-                  `${error.message} Continuing with the live handshake ` +
-                  `probe only.`,
-              );
-            }
-            const workerCaCertPath = workerRuntime.resolveWorkerCaCertPath(
+          if (tlsOptions && tlsCertPath) {
+            await runChannelWorkerTlsTrustCheck({
+              tlsCert: tlsOptions.cert,
               tlsCertPath,
-              operatorCaCertPath,
-            );
-            const trustFailure = await (
-              deps.workerTlsTrustVerifier ?? verifyWorkerTlsTrust
-            )({
-              daemonUrl: workerDaemonUrl,
-              caCertPath: workerCaCertPath,
+              workerDaemonUrl,
+              tlsVerificationDisabled:
+                process.env['NODE_TLS_REJECT_UNAUTHORIZED'] === '0',
+              operatorCaCertPath: process.env['NODE_EXTRA_CA_CERTS'],
+              resolveWorkerCaCertPath: workerRuntime.resolveWorkerCaCertPath,
+              describeGaps: describeWorkerTlsTrustGaps,
+              verifyTrust: deps.workerTlsTrustVerifier ?? verifyWorkerTlsTrust,
+              isAborted: () =>
+                shuttingDown ||
+                channelControlDraining ||
+                runtimeStartupError !== undefined,
+              warn: (message) => daemonLog.warn(message),
             });
-            if (shuttingDown || runtimeStartupError !== undefined) {
-              throw new Error(
-                'Daemon stopped while the channel worker TLS trust check was running.',
-              );
-            }
-            if (trustFailure) {
-              if (predictedGaps.length > 0) {
-                for (const gap of predictedGaps) daemonLog.warn(gap);
-              } else {
-                daemonLog.warn(
-                  `Channel worker TLS verification failed against the exact ` +
-                    `CA bundle workers receive (${sanitizeLogText(normalizeWorkerDiagnostic(trustFailure.code), 80)}): ` +
-                    `${sanitizeLogText(normalizeWorkerDiagnostic(trustFailure.message), 300)}`,
-                );
-              }
-            }
           }
           const createSupervisor =
             deps.channelWorkerSupervisorFactory ??
@@ -10440,17 +10379,19 @@ async function runQwenServeImpl(
                 else daemonLog.info(message);
               },
             });
+          if (
+            shuttingDown ||
+            channelControlDraining ||
+            runtimeStartupError !== undefined
+          ) {
+            throw daemonDrainingError();
+          }
           channelWorkerManager = workerRuntime.createChannelWorkerManager({
             resolveGroups: (selection, operation) =>
               resolveRuntimeChannelGroups(selection, candidateApp, operation),
             createGroup,
             reserveLease: reserveChannelServicePidfile,
-            releaseLease: () => {
-              removeCurrentServePidfile();
-              if (channelPidfileReserved) {
-                throw new Error('Failed to release the channel service lease.');
-              }
-            },
+            releaseLease: releaseUnownedChannelLease,
             initialLeaseReserved: channelPidfileReserved,
             onCommittedSelection: (_selection, groups) => {
               channelWorkspaceGroups = groups;
@@ -10474,6 +10415,10 @@ async function runQwenServeImpl(
               if (runtimeStartupSettled) writeChannelWorkerPidfile();
             },
           });
+          // Enqueue deferred `serve.channels` startup synchronously before any
+          // concurrent control request awaiting `ensureChannelWorkerManager`
+          // receives the manager, preserving FIFO ordering on the control lane.
+          backgroundChannelStarter?.attachPending(channelWorkerManager);
           return channelWorkerManager;
         })();
         channelWorkerManagerStarting = starting;
@@ -10491,6 +10436,29 @@ async function runQwenServeImpl(
         );
         return starting;
       };
+      const releaseUnownedChannelLease = (): void => {
+        removeCurrentServePidfile();
+        if (channelPidfileReserved) {
+          throw new Error('Failed to release the channel service lease.');
+        }
+      };
+      backgroundChannelStarter = createBackgroundChannelStarter({
+        ensureManager: () => ensureChannelWorkerManager!(),
+        isDraining: () =>
+          shuttingDown ||
+          channelControlDraining ||
+          runtimeStartupError !== undefined,
+        bootChannelClaimants,
+        boundWorkspace,
+        recordRestoreFailures: (failures) =>
+          channelRestoreFailures.record(failures),
+        clearChannelSelection: () => {
+          opts.channelSelection = undefined;
+        },
+        reportFailure: reportConfiguredChannelStartupFailure,
+        releaseUnownedLease: releaseUnownedChannelLease,
+        onReady: () => writeChannelWorkerPidfile(),
+      });
       const completeRuntimeStartup = async (
         candidateApp: Application,
       ): Promise<void> => {
@@ -10501,62 +10469,30 @@ async function runQwenServeImpl(
           | AcpHttpHandle
           | undefined;
         attachAcpWsTransport(acpHandle);
-        if (opts.channelSelection) {
+        const backgroundChannelSelection =
+          opts.channelSelection && channelSelectionFromSettings
+            ? opts.channelSelection
+            : undefined;
+        if (opts.channelSelection && !channelSelectionFromSettings) {
           closeServerAfterChannelWorkerStartupFailure = true;
-          let manager: ChannelWorkerManager | undefined;
-          try {
-            manager = await ensureChannelWorkerManager!();
-            await manager.startInitial(opts.channelSelection);
-          } catch (error) {
-            if (!channelSelectionFromSettings || runtimeStartupSettled) {
-              throw error;
-            }
-            closeServerAfterChannelWorkerStartupFailure = false;
-            // Recorded before the names are discarded on the next line. This
-            // branch keeps the daemon serving without the channels it was
-            // configured to host, which is the shape a single-workspace
-            // daemon fails in, so leaving it to the log alone is the gap this
-            // record exists to close. An `all` selection carries no names to
-            // attribute and stays log-only.
-            if (opts.channelSelection?.mode === 'names') {
-              const reported = channelStartupMessages(error);
-              const message =
-                error instanceof Error ? error.message : String(error);
-              channelRestoreFailures.record(
-                opts.channelSelection.names.flatMap((channel) => {
-                  const owners = bootChannelClaimants.get(channel) ?? [
-                    boundWorkspace,
-                  ];
-                  return owners.map((workspaceCwd) => ({
-                    workspaceCwd,
-                    channel,
-                    message: reported.get(channel) ?? message,
-                  }));
-                }),
-              );
-            }
-            opts.channelSelection = undefined;
-            reportConfiguredChannelStartupFailure(error);
-            try {
-              if (manager) {
-                await manager.stopSelection();
-              } else {
-                removeCurrentServePidfile();
-                if (channelPidfileReserved) {
-                  throw new Error(
-                    'Failed to release the channel service lease.',
-                  );
-                }
-              }
-            } catch (cleanupError) {
-              reportConfiguredChannelStartupFailure(cleanupError);
-            }
-          }
+          const manager = await ensureChannelWorkerManager!();
+          await manager.startInitial(opts.channelSelection);
           if (runtimeStartupSettled) return;
         }
         if (runtimeStartupSettled) return;
+        // Launch deferred `serve.channels` startup before mounting the runtime
+        // app so no request arriving during `publishLiveDiscovery` can observe
+        // `disabled` or create the manager ahead of the initial restore.
+        if (
+          backgroundChannelSelection &&
+          !shuttingDown &&
+          !channelControlDraining
+        ) {
+          backgroundChannelStarter?.launch(backgroundChannelSelection);
+        }
         markServeAppStartupReady();
         await publishLiveDiscovery(candidateApp);
+        if (runtimeStartupSettled) return;
         runtimeStartupSettled = true;
         clearRuntimeStartupTimer();
         markRuntimeReady();
@@ -10701,7 +10637,7 @@ async function runQwenServeImpl(
       // Forward declaration so handle.close can detach the listener after
       // drain completes. The handler is registered just before `resolve()`.
       const onSignal = async (signal: NodeJS.Signals) => {
-        if (shuttingDown) {
+        if (shuttingDown || retentionTeardownAborted) {
           // Second signal forces exit. During drain (up to
           // ~15s for a stuck child + the 5s force-close timer) an
           // operator's reflexive `^C^C` would otherwise be dropped.
@@ -10744,6 +10680,13 @@ async function runQwenServeImpl(
           process.exit(runtimeStartupError === undefined ? 0 : 1);
         } catch (err) {
           daemonLog.error('shutdown error', err instanceof Error ? err : null);
+          if (isWorktreeRetentionFlushError(err)) {
+            await flushDaemonLogBounded(
+              daemonLog,
+              DAEMON_LOG_FORCED_FLUSH_BUDGET_MS,
+            );
+            return;
+          }
           if (hasRetryableChannelWorkerShutdownError(err)) {
             daemonLog.error(
               'refusing to exit while a channel worker or service lease remains; signal again to retry after the child exits (another signal during that retry forces exit)',
@@ -11052,6 +10995,9 @@ async function runQwenServeImpl(
                 disposeDaemonEventLoopMonitor();
                 // Writer terminals are already in flight. Stop the worker
                 // before tearing down the bridge state it is attached to.
+                if (channelWorkerManagerStarting) {
+                  await channelWorkerManagerStarting.catch(() => undefined);
+                }
                 if (channelWorkerManager) {
                   await channelWorkerManager.shutdown().catch((err) => {
                     daemonLog.error(
@@ -11064,67 +11010,36 @@ async function runQwenServeImpl(
                 } else {
                   removeCurrentServePidfile();
                 }
-                const runtimeRemoval = appForCleanup?.locals?.[
-                  'workspaceRuntimeRemoval'
-                ] as WorkspaceRuntimeRemovalController | undefined;
-                const workspaceRegistry = appForCleanup?.locals?.[
-                  'workspaceRegistry'
-                ] as WorkspaceRegistry | undefined;
-                const managedRuntimeBridges = new Set<AcpSessionBridge>();
-                if (runtimeRemoval && workspaceRegistry) {
-                  const managedRuntimes = workspaceRegistry.listManaged();
-                  for (const workspaceRuntime of managedRuntimes) {
-                    managedRuntimeBridges.add(workspaceRuntime.bridge);
-                  }
-                  await Promise.all(
-                    managedRuntimes.map((workspaceRuntime) =>
-                      runtimeRemoval
-                        .disposeRuntime(workspaceRuntime, 'daemon_shutdown')
-                        .catch((err) => {
-                          daemonLog.error(
-                            'workspace runtime shutdown error',
-                            err instanceof Error ? err : null,
-                          );
-                          bridgeShutdownError =
-                            err instanceof Error ? err : new Error(String(err));
-                          try {
-                            workspaceRuntime.bridge.killAllSync();
-                          } catch {
-                            // Continue shutting down the remaining runtimes.
-                          }
-                        }),
-                    ),
-                  );
-                }
-                for (const bridgeForShutdown of getRuntimeBridgesForCleanup()) {
-                  if (managedRuntimeBridges.has(bridgeForShutdown)) continue;
-                  if (shutdownBridges.has(bridgeForShutdown)) continue;
-                  shutdownBridges.add(bridgeForShutdown);
-                  await bridgeForShutdown.shutdown().catch((err) => {
-                    shutdownBridges.delete(bridgeForShutdown);
-                    daemonLog.error(
-                      'bridge shutdown error',
-                      err instanceof Error ? err : null,
-                    );
-                    bridgeShutdownError =
-                      err instanceof Error ? err : new Error(String(err));
+                await backgroundChannelStarter?.waitForSettlement();
+                const shutdownError =
+                  await shutdownWorkspaceBridgesAndDrainRetention({
+                    locals: appForCleanup?.locals,
+                    runtimeBridges: getRuntimeBridgesForCleanup(),
+                    shutdownBridges,
+                    channelWorkerShutdownError,
+                    processRegistryShutdown,
+                    logError: (message, error) =>
+                      daemonLog.error(message, error),
                   });
-                }
-                const processRegistryError = await processRegistryShutdown;
-                if (processRegistryError) {
-                  daemonLog.error(
-                    'ACP process registry shutdown error',
-                    processRegistryError,
-                  );
-                  bridgeShutdownError ??= processRegistryError;
+                if (shutdownError) {
+                  bridgeShutdownError = shutdownError;
                 }
               })
               .then(
                 () => finish(),
-                (error: unknown) =>
-                  finish(
-                    error instanceof Error ? error : new Error(String(error)),
-                  ),
+                (error: unknown) => {
+                  const err =
+                    error instanceof Error ? error : new Error(String(error));
+                  if (!isWorktreeRetentionFlushError(error)) return finish(err);
+                  if (
+                    error instanceof WorktreeRetentionUncertainTeardownError
+                  ) {
+                    retentionTeardownAborted = true;
+                  }
+                  closePromise = undefined;
+                  shuttingDown = false;
+                  rej(err);
+                },
               );
           });
           return closePromise;
@@ -11132,7 +11047,10 @@ async function runQwenServeImpl(
       };
       closeHost = handle.close;
       handle.close = async () => {
-        await serveAppLifecycle.close();
+        await serveAppLifecycle.close({
+          deferCloseUntilDrain: () =>
+            hasPendingForgetClaimsForApp(runtimeApp ?? runtimeAppForCleanup),
+        });
         removeDiscoveryRecord();
       };
 
@@ -11452,8 +11370,10 @@ async function runQwenServeImpl(
           }
         }
       } else if (deferRuntimeUntilFirstHealth) {
+        void primeGitAvailability();
         scheduleRuntimeStartFallback();
       } else {
+        void primeGitAvailability();
         startRuntime();
       }
 
