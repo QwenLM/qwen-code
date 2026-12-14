@@ -54,10 +54,15 @@ vi.mock('../../utils/stdioHelpers.js', () => ({
   writeStderrLineSafe: () => {},
 }));
 
-vi.mock('../review/lib/remote-match.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../review/lib/remote-match.js')>()),
-  matchRemotes: () => ({ matched: ['origin'] }),
-}));
+vi.mock(
+  '@qwen-code/serve/support/commands/review/lib/remote-match.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/commands/review/lib/remote-match.js')
+    >()),
+    matchRemotes: () => ({ matched: ['origin'] }),
+  }),
+);
 
 import { autofixPrCommand } from '../autofix-pr.js';
 import { setGhHost } from '../review/lib/gh.js';
@@ -373,6 +378,11 @@ describe.skipIf(process.platform === 'win32')(
         'QWEN_CODE_SERVE',
         'FAKE_GH_WORLD',
         'FAKE_GH_LOG',
+        'GH_TOKEN',
+        'GITHUB_TOKEN',
+        'GH_ENTERPRISE_TOKEN',
+        'GITHUB_ENTERPRISE_TOKEN',
+        'REVIEW_IDENTITY_LOGIN',
       ]) {
         savedEnv[key] = process.env[key];
       }
@@ -399,6 +409,19 @@ describe.skipIf(process.platform === 'win32')(
       delete process.env['GH_HOST'];
       process.env['QWEN_CODE_SESSION_ID'] = 'session-a';
       delete process.env['QWEN_CODE_SERVE'];
+      // A runner-exported token or review identity changes which gh calls
+      // prepare makes (local auth skips `auth token`; a configured identity
+      // drops `viewer` and adds a permission read), so the call-count pins
+      // must not depend on the ambient environment.
+      for (const key of [
+        'GH_TOKEN',
+        'GITHUB_TOKEN',
+        'GH_ENTERPRISE_TOKEN',
+        'GITHUB_ENTERPRISE_TOKEN',
+        'REVIEW_IDENTITY_LOGIN',
+      ]) {
+        delete process.env[key];
+      }
 
       const src = join(dir, 'src');
       run(dir, 'init', '-q', '-b', 'main', src);
@@ -657,6 +680,21 @@ describe.skipIf(process.platform === 'win32')(
       expect(await gate(gateCommand)).toMatchObject([
         { action: 'stop', events: [{ type: 'merged' }] },
       ]);
+      expect(await cli('status', '7')).toMatchObject([
+        {
+          watches: [
+            {
+              activity: {
+                events: [
+                  { kind: 'scheduled' },
+                  { kind: 'pushed' },
+                  { kind: 'merged' },
+                ],
+              },
+            },
+          ],
+        },
+      ]);
       expect(await cli('cleanup', '7')).toMatchObject([{ removed: true }]);
       expect(existsSync(worktree)).toBe(false);
       expect(run(clone, 'worktree', 'list')).not.toContain(worktree);
@@ -776,7 +814,21 @@ describe.skipIf(process.platform === 'win32')(
       ]);
       expect(await gate(gateCommand)).toEqual([]);
       expect(await cli('status', '7')).toMatchObject([
-        { watches: [{ pushes: 0, needsHuman: [{ sha: head }] }] },
+        {
+          watches: [
+            {
+              pushes: 0,
+              needsHuman: [{ sha: head }],
+              activity: {
+                events: [
+                  { kind: 'scheduled' },
+                  { kind: 'ciFailed' },
+                  { kind: 'needsHuman' },
+                ],
+              },
+            },
+          ],
+        },
       ]);
       // The user stops the watch (the skill's Section "Stop").
       expect(await cli('cleanup', '7')).toMatchObject([{ removed: true }]);
@@ -929,6 +981,19 @@ describe.skipIf(process.platform === 'win32')(
       // the second head's result.
       expect(await gate(gateCommand)).toMatchObject([
         { action: 'fix', events: [{ type: 'issue_comment', id: 'IC_2' }] },
+      ]);
+      expect(await cli('status', '7')).toMatchObject([
+        {
+          watches: [
+            {
+              activity: {
+                events: expect.arrayContaining([
+                  expect.objectContaining({ kind: 'review' }),
+                ]),
+              },
+            },
+          ],
+        },
       ]);
       await cli('sync', '7', '--task', id);
       expect((await snapshot('--task', id)).events).toMatchObject([
@@ -1117,7 +1182,7 @@ describe.skipIf(process.platform === 'win32')(
         await expect(cli('schedule', '7')).rejects.toMatchObject({
           refused: 'failed',
           next: 'report',
-          message: expect.stringMatching(/only --once is available/),
+          message: expect.stringMatching(/only --once or --audit is available/),
         });
         expect(await cli('cleanup', '7')).toMatchObject([{ removed: true }]);
       }
@@ -1133,6 +1198,612 @@ describe.skipIf(process.platform === 'win32')(
       );
       expect(writes()).toEqual([]);
       expect(checkoutState()).toBe(checkoutBefore);
+    });
+
+    it('runs a scheduled in-place watch end to end: schedule, gate without re-nagging, take-over resume, and cleanup keeping checkout', async () => {
+      // Dedicated clean checkout on the PR head branch tracking origin/feat.
+      const inPlaceDir = join(dir, 'in-place');
+      run(dir, 'clone', '-q', '-b', 'feat', bare, inPlaceDir);
+      process.chdir(inPlaceDir);
+
+      const head = prHead();
+      ci(head, 11, { test: 'FAILURE' }, 'expected 3, got 4\n');
+      const [prep] = await cli(
+        'prepare',
+        '7',
+        '--repo',
+        'o/r',
+        '--host',
+        'ghe.example.com',
+        '--in-place',
+        '--watch',
+      );
+      expect(prep).toMatchObject({
+        inPlace: true,
+        resumed: false,
+        worktreePath: inPlaceDir,
+      });
+
+      const [sched] = await cli('schedule', '7', '--every', '5');
+      const taskId = sched['task'] as string;
+      const gateCmd = sched['gate'] as string;
+      expect(sched).toMatchObject({
+        cron: '*/5 * * * *',
+        recurring: true,
+        prompt: `Run /autofix-pr tick o/r#7 --task ${taskId} --in-place`,
+      });
+
+      // First round handles the initial failing check, commits in the user's
+      // checkout, pushes and replies.
+      expect(await cli('sync', '7', '--task', taskId)).toMatchObject([
+        { synced: true },
+      ]);
+      const [snap1] = await cli('snapshot', '7', '--task', taskId);
+      expect(snap1).toMatchObject({ action: 'fix' });
+      const fixedSha = agentCommits(
+        inPlaceDir,
+        'export const sum = (a, b) => a + b;\n',
+        'Fix sum in place',
+      );
+      expect(await cli('sync', '7', '--task', taskId)).toMatchObject([
+        { synced: true },
+      ]);
+      expect(await cli('push', '7', '--task', taskId)).toMatchObject([
+        { pushed: true, sha: fixedSha },
+      ]);
+      const planPath = join(
+        inPlaceDir,
+        '.qwen',
+        'tmp',
+        'autofix-pr-7-plan.json',
+      );
+      writeFileSync(
+        planPath,
+        JSON.stringify({
+          summary: { body: `Fixed in ${fixedSha.slice(0, 7)}.`, handled: [] },
+        }),
+      );
+      expect(await cli('reply', '7', planPath, '--task', taskId)).toMatchObject(
+        [{ posted: [{ kind: 'summary' }] }],
+      );
+      // Gate stays quiet once CI passes on the pushed head.
+      ci(fixedSha, 12, { test: 'SUCCESS' });
+      expect(await gate(gateCmd)).toEqual([]);
+
+      // New trusted comment arrives: gate wakes once (advancing cursor) and
+      // does not re-nag on the next tick when the user chooses "Not now",
+      // while prepared snapshot still surfaces the unhandled comment.
+      updateWorld((world) => {
+        world.comments.push({
+          id: 'IC_INPLACE_1',
+          databaseId: 701,
+          author: 'alice',
+          authorAssociation: 'MEMBER',
+          body: 'Please also export sub.',
+        });
+      });
+      expect(await gate(gateCmd)).toMatchObject([
+        {
+          action: 'fix',
+          events: [{ type: 'issue_comment', id: 'IC_INPLACE_1' }],
+        },
+      ]);
+      expect(await gate(gateCmd)).toEqual([]);
+      const snap2File = (await cli('snapshot', '7', '--task', taskId))[0]![
+        'snapshot'
+      ] as string;
+      const snap2 = JSON.parse(readFileSync(snap2File, 'utf8')) as {
+        action: string;
+        events: Array<{ type: string; id?: string }>;
+      };
+      expect(snap2.action).toBe('fix');
+      expect(snap2.events).toContainEqual(
+        expect.objectContaining({ type: 'issue_comment', id: 'IC_INPLACE_1' }),
+      );
+
+      // Another session resumes via --in-place --take-over + schedule --again;
+      // the old session's gate stops with watched_elsewhere.
+      process.env['QWEN_CODE_SESSION_ID'] = 'session-b';
+      const [resumed] = await cli(
+        'prepare',
+        '7',
+        '--repo',
+        'o/r',
+        '--host',
+        'ghe.example.com',
+        '--in-place',
+        '--take-over',
+      );
+      expect(resumed).toMatchObject({
+        inPlace: true,
+        resumed: true,
+        tookOver: true,
+      });
+      const [resched] = await cli('schedule', '7', '--again');
+      expect(resched['task']).not.toBe(taskId);
+      expect(resched['prompt']).toBe(
+        `Run /autofix-pr tick o/r#7 --task ${resched['task']} --in-place`,
+      );
+      expect(await gate(gateCmd)).toMatchObject([
+        {
+          action: 'stop',
+          events: [{ type: 'watched_elsewhere' }],
+        },
+      ]);
+
+      // Cleanup keeps the user's checkout, branch and pushed commit.
+      expect(await cli('cleanup', '7')).toMatchObject([
+        { removed: true, inPlace: true },
+      ]);
+      expect(run(inPlaceDir, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('feat');
+      expect(run(inPlaceDir, 'rev-parse', 'HEAD')).toBe(fixedSha);
+      expectPushes([[head, fixedSha]]);
+    });
+
+    it('resolves fixed review threads through reply after push, and keeps them open under --no-resolve', async () => {
+      const head = prHead();
+      updateWorld((world) => {
+        world.threads.push(
+          {
+            id: 'PRRT_FIXED',
+            path: 'sum.js',
+            line: 1,
+            comments: [
+              {
+                id: 'PRRC_801',
+                databaseId: 801,
+                author: 'alice',
+                authorAssociation: 'MEMBER',
+                body: 'Drop the + 1.',
+              },
+            ],
+          },
+          {
+            id: 'PRRT_DECLINED',
+            path: 'sum.js',
+            line: 1,
+            comments: [
+              {
+                id: 'PRRC_802',
+                databaseId: 802,
+                author: 'alice',
+                authorAssociation: 'MEMBER',
+                body: 'Rename sum to add.',
+              },
+            ],
+          },
+        );
+      });
+      const [prep] = await cli(
+        'prepare',
+        '7',
+        '--repo',
+        'o/r',
+        '--host',
+        'ghe.example.com',
+      );
+      const wt = prep['worktreePath'] as string;
+      // Schedule CLI boundary: `schedule --no-resolve` maps argv to watch.resolve === false
+      // and emits `--no-resolve` in the tick prompt (then restore default schedule).
+      const [schedNoRes] = await cli(
+        'schedule',
+        '7',
+        '--every',
+        '2',
+        '--no-resolve',
+      );
+      expect(schedNoRes).toMatchObject({
+        resolve: false,
+        prompt: expect.stringContaining('--no-resolve'),
+      });
+      const [statusNoRes] = await cli('status', '7');
+      expect(
+        (statusNoRes['watches'] as Array<{ watch?: { resolve?: boolean } }>)[0]
+          ?.watch?.resolve,
+      ).toBe(false);
+      await cli('schedule', '7', '--every', '2');
+
+      // Verify fake-gh projects the PullRequestReviewThread query strictly:
+      // omitting `headRefOid` from the selection omits it from the response.
+      const projected = JSON.parse(
+        execFileSync(
+          'gh',
+          [
+            'api',
+            'graphql',
+            '-f',
+            'query=query($id: ID!){ node(id: $id){ ... on PullRequestReviewThread { id pullRequest { state } } } }',
+            '-f',
+            'id=PRRT_FIXED',
+          ],
+          {
+            encoding: 'utf8',
+            env: { ...process.env, GH_HOST: 'ghe.example.com' },
+          },
+        ),
+      ) as { data: { node: { pullRequest: Record<string, unknown> } } };
+      expect(projected.data.node.pullRequest).toEqual({ state: 'OPEN' });
+
+      // fake-gh must reject unresolveReviewThread as unsupported (not match resolveReviewThread).
+      let unresolveStatus: number | null = null;
+      try {
+        execFileSync(
+          'gh',
+          ['api', '--method', 'POST', 'graphql', '--input', '-'],
+          {
+            input: JSON.stringify({
+              query:
+                'mutation($threadId:ID!){unresolveReviewThread(input:{threadId:$threadId}){thread{id isResolved}}}',
+              variables: { threadId: 'PRRT_FIXED' },
+            }),
+            encoding: 'utf8',
+            stdio: ['pipe', 'pipe', 'pipe'],
+            env: {
+              ...process.env,
+              GH_HOST: 'ghe.example.com',
+              FAKE_GH_LOG: join(dir, 'unresolve-probe.log'),
+            },
+          },
+        );
+      } catch (err) {
+        unresolveStatus = (err as { status?: number }).status ?? null;
+      }
+      expect(unresolveStatus).toBe(2);
+
+      const [snap] = await cli('snapshot', '7');
+      expect(snap).toMatchObject({ action: 'fix' });
+      const snap1RoundId = snap['roundId'] as string;
+      expect(snap1RoundId).toMatch(/^[A-Za-z0-9-]+$/);
+
+      const fixedSha = agentCommits(
+        wt,
+        'export const sum = (a, b) => a + b;\n',
+        'Fix sum',
+      );
+      expect(
+        await cli('push', '7', '--snapshot-round', snap1RoundId),
+      ).toMatchObject([
+        {
+          pushed: true,
+          sha: fixedSha,
+        },
+      ]);
+
+      const planPath = join(clone, '.qwen', 'tmp', 'autofix-pr-7-plan.json');
+      writeFileSync(
+        planPath,
+        JSON.stringify({
+          replies: [
+            {
+              replyTo: 801,
+              body: `Fixed in ${fixedSha.slice(0, 7)}: dropped + 1.`,
+              handled: ['PRRC_801'],
+              resolve: true,
+            },
+            {
+              replyTo: 802,
+              body: 'Not changed: public export name.',
+              handled: ['PRRC_802'],
+            },
+          ],
+          summary: { body: `Pushed ${fixedSha.slice(0, 7)}.`, handled: [] },
+        }),
+      );
+      const [replied] = await cli('reply', '7', planPath);
+      expect(replied).toMatchObject({
+        resolvedThreads: ['PRRT_FIXED'],
+        resolveSkipped: [],
+      });
+
+      // World reflects PRRT_FIXED resolved and PRRT_DECLINED still open.
+      const worldAfter = JSON.parse(readFileSync(worldPath, 'utf8')) as {
+        threads: Array<{ id: string; isResolved?: boolean }>;
+      };
+      expect(
+        worldAfter.threads.find((t) => t.id === 'PRRT_FIXED')?.isResolved,
+      ).toBe(true);
+      expect(
+        Boolean(
+          worldAfter.threads.find((t) => t.id === 'PRRT_DECLINED')?.isResolved,
+        ),
+      ).toBe(false);
+
+      // A new thread replied with --no-resolve stays open even when marked resolve: true.
+      updateWorld((world) => {
+        world.threads.push({
+          id: 'PRRT_NORESOLVE',
+          path: 'sum.js',
+          line: 1,
+          comments: [
+            {
+              id: 'PRRC_803',
+              databaseId: 803,
+              author: 'alice',
+              authorAssociation: 'MEMBER',
+              body: 'Add a newline.',
+            },
+          ],
+        });
+      });
+      const [snap2] = await cli('snapshot', '7');
+      expect(snap2).toMatchObject({ action: 'fix' });
+      const snap2RoundId = snap2['roundId'] as string;
+      const sha2 = agentCommits(
+        wt,
+        'export const sum = (a, b) => a + b;\n\n',
+        'Add trailing newline',
+      );
+      expect(
+        await cli('push', '7', '--snapshot-round', snap2RoundId),
+      ).toMatchObject([
+        {
+          pushed: true,
+          sha: sha2,
+        },
+      ]);
+      writeFileSync(
+        planPath,
+        JSON.stringify({
+          replies: [
+            {
+              replyTo: 803,
+              body: `Fixed in ${sha2.slice(0, 7)}: added newline.`,
+              handled: ['PRRC_803'],
+              resolve: true,
+            },
+          ],
+        }),
+      );
+      const [replied2] = await cli('reply', '7', planPath, '--no-resolve');
+      expect(replied2).toMatchObject({
+        resolvedThreads: [],
+        resolveSkipped: [{ replyTo: 803, reason: 'disabled' }],
+      });
+      const worldFinal = JSON.parse(readFileSync(worldPath, 'utf8')) as {
+        threads: Array<{ id: string; isResolved?: boolean }>;
+      };
+      expect(
+        Boolean(
+          worldFinal.threads.find((t) => t.id === 'PRRT_NORESOLVE')?.isResolved,
+        ),
+      ).toBe(false);
+
+      // Rollback scenario: another contributor pushes B on top of sha2, next
+      // round snapshots at B, then the contributor rolls the branch back to
+      // previously-pushed sha2 and `sync` adopts sha2 without this round
+      // pushing. `reply` must refuse to resolve a new thread on sha2.
+      const otherSha = pushFromElsewhere('extra.txt', 'Contributor push B');
+      expect(await cli('sync', '7')).toMatchObject([
+        { synced: true, headSha: otherSha },
+      ]);
+      updateWorld((world) => {
+        world.threads.push({
+          id: 'PRRT_ROLLBACK',
+          path: 'sum.js',
+          line: 1,
+          comments: [
+            {
+              id: 'PRRC_804',
+              databaseId: 804,
+              author: 'alice',
+              authorAssociation: 'MEMBER',
+              body: 'Drop extra.txt.',
+            },
+          ],
+        });
+      });
+      const [snapRollback] = await cli('snapshot', '7');
+      expect(snapRollback).toMatchObject({ action: 'fix', headSha: otherSha });
+      // External rollback back to previously-pushed sha2.
+      run(bare, 'update-ref', 'refs/heads/feat', sha2);
+      run(bare, 'update-ref', 'refs/pull/7/head', sha2);
+      expect(await cli('sync', '7')).toMatchObject([
+        { synced: true, headSha: sha2 },
+      ]);
+      writeFileSync(
+        planPath,
+        JSON.stringify({
+          replies: [
+            {
+              replyTo: 804,
+              body: `Fixed in ${sha2.slice(0, 7)}: rolled back.`,
+              handled: ['PRRC_804'],
+              resolve: true,
+            },
+          ],
+        }),
+      );
+      const [repliedRollback] = await cli('reply', '7', planPath);
+      expect(repliedRollback).toMatchObject({
+        resolvedThreads: [],
+        resolveSkipped: [{ replyTo: 804, reason: 'not_pushed' }],
+      });
+      const worldAfterRollback = JSON.parse(
+        readFileSync(worldPath, 'utf8'),
+      ) as {
+        threads: Array<{ id: string; isResolved?: boolean }>;
+      };
+      expect(
+        Boolean(
+          worldAfterRollback.threads.find((t) => t.id === 'PRRT_ROLLBACK')
+            ?.isResolved,
+        ),
+      ).toBe(false);
+
+      // Two-snapshot interleaving before push (P1 #2): Round 1 snapshots at sha2
+      // (seeing PRRT_805), Round 2 snapshots at sha2 after PRRT_806 arrives, then
+      // Round 1 commits and pushes with Round 1's --snapshot-round -> push succeeds
+      // but withholds lastPush, so Round 2 cannot resolve PRRT_806 without pushing.
+      updateWorld((world) => {
+        world.threads.push({
+          id: 'PRRT_805',
+          path: 'sum.js',
+          line: 1,
+          comments: [
+            {
+              id: 'PRRC_805',
+              databaseId: 805,
+              author: 'alice',
+              authorAssociation: 'MEMBER',
+              body: 'Round 1 item.',
+            },
+          ],
+        });
+      });
+      const [snapR1] = await cli('snapshot', '7');
+      const r1RoundId = snapR1['roundId'] as string;
+      updateWorld((world) => {
+        world.threads.push({
+          id: 'PRRT_806',
+          path: 'sum.js',
+          line: 1,
+          comments: [
+            {
+              id: 'PRRC_806',
+              databaseId: 806,
+              author: 'alice',
+              authorAssociation: 'MEMBER',
+              body: 'Round 2 item.',
+            },
+          ],
+        });
+      });
+      const [snapR2] = await cli('snapshot', '7');
+      expect(snapR2['roundId']).not.toBe(r1RoundId);
+      const sha3 = agentCommits(
+        wt,
+        'export const sum = (a, b) => Number(a) + Number(b);\n',
+        'Round 1 fix',
+      );
+      expect(
+        await cli('push', '7', '--snapshot-round', r1RoundId),
+      ).toMatchObject([{ pushed: true, sha: sha3 }]);
+      writeFileSync(
+        planPath,
+        JSON.stringify({
+          replies: [
+            {
+              replyTo: 806,
+              body: `Claimed fixed in ${sha3.slice(0, 7)}.`,
+              handled: ['PRRC_806'],
+              resolve: true,
+            },
+          ],
+        }),
+      );
+      const [repliedInterleaved] = await cli('reply', '7', planPath);
+      expect(repliedInterleaved).toMatchObject({
+        resolvedThreads: [],
+        resolveSkipped: [{ replyTo: 806, reason: 'not_pushed' }],
+      });
+      const worldAfterInterleave = JSON.parse(
+        readFileSync(worldPath, 'utf8'),
+      ) as {
+        threads: Array<{ id: string; isResolved?: boolean }>;
+      };
+      expect(
+        Boolean(
+          worldAfterInterleave.threads.find((t) => t.id === 'PRRT_806')
+            ?.isResolved,
+        ),
+      ).toBe(false);
+
+      expect(await cli('cleanup', '7')).toMatchObject({
+        0: { removed: true },
+      });
+      expectPushes([
+        [head, fixedSha],
+        [fixedSha, sha2],
+        [sha2, otherSha],
+        [sha2, sha3],
+      ]);
+    });
+
+    it('batches prepare into a single GraphQL call and fetches ci-log directly by snapshot jobIds', async () => {
+      const head = prHead();
+      updateWorld((world) => {
+        world.runs = [
+          {
+            id: 21,
+            workflowId: 10,
+            workflow: 'CI',
+            sha: head,
+            jobs: [
+              {
+                id: 501,
+                name: 'Unit',
+                status: 'COMPLETED',
+                conclusion: 'FAILURE',
+                log: 'Run vitest\nFAIL unit.test.ts\n##[error]exit 1\nPost cleanup\n',
+              },
+              {
+                id: 502,
+                name: 'Lint',
+                status: 'COMPLETED',
+                conclusion: 'FAILURE',
+                log: 'Run eslint\n##[error]lint failed\n',
+              },
+              {
+                id: 503,
+                name: 'SlowE2E',
+                status: 'IN_PROGRESS',
+              },
+            ],
+          },
+        ];
+      });
+
+      const callsBeforePrepare = ghCalls().length;
+      await prepare();
+      const prepareCalls = ghCalls().slice(callsBeforePrepare);
+      // Local auth token check (zero network, from Slice 1) + a single batched
+      // GraphQL query (no pr view / repo view / api user).
+      expect(prepareCalls.map((a) => a.slice(0, 2))).toEqual([
+        ['auth', 'token'],
+        ['api', 'graphql'],
+      ]);
+
+      const { events } = await snapshot();
+      const ciEvents = events.filter((e) => e['type'] === 'ci_failed');
+      expect(ciEvents).toEqual([
+        expect.objectContaining({ check: 'Unit', runId: 21, jobId: 501 }),
+        expect.objectContaining({ check: 'Lint', runId: 21, jobId: 502 }),
+      ]);
+
+      const callsBeforeCiLog = ghCalls().length;
+      const [ciLogOut] = await cli(
+        'ci-log',
+        '7',
+        '21',
+        '--job-ids',
+        '501,502,503',
+      );
+      const ciLogCalls = ghCalls().slice(callsBeforeCiLog);
+      // Skipped the paginated `actions/runs/21/jobs` listing completely.
+      expect(
+        ciLogCalls.some((args) =>
+          args.some((a) => a.includes('actions/runs/21/jobs')),
+        ),
+      ).toBe(false);
+      // Fetched job logs directly.
+      const logTargets = ciLogCalls
+        .filter((args) => args[0] === 'api')
+        .map((args) => args.at(-1))
+        .sort();
+      expect(logTargets).toEqual([
+        'repos/o/r/actions/jobs/501/logs',
+        'repos/o/r/actions/jobs/502/logs',
+        'repos/o/r/actions/jobs/503/logs',
+      ]);
+      // Output preserves requested job order, resolves names from snapshot,
+      // and marks the still-running 404 job as unavailable without failing.
+      expect(ciLogOut['jobs']).toEqual(['Unit', 'Lint', 'job-503']);
+      const logText = readFileSync(ciLogOut['path'] as string, 'utf8');
+      expect(logText).toContain('Unit\t##[error]exit 1');
+      expect(logText).toContain('Lint\t##[error]lint failed');
+      expect(logText).toContain('job-503\tlog unavailable:');
+
+      await cli('cleanup', '7');
     });
   },
 );

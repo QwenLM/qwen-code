@@ -38,6 +38,16 @@ class HostedAgentDefinitionRequestTest {
     }
 
     @Test
+    void instructionReferencesAreSentOnlyWhenSet() {
+        var workspace = Map.<String, Object>of("resourceId", "workspace-instructions-" + "a".repeat(64),
+                "kind", "managed-workspace-instructions", "schemaVersion", 1, "byteLength", 5, "digest", "a".repeat(64));
+        var wire = CreateHarnessSession.builder().harnessSessionId(SESSION)
+                .workspaceInstructionsRef(workspace).userInstructionsRef(null).build().toJson();
+        assertEquals(workspace, wire.get("workspaceInstructionsRef"));
+        assertFalse(wire.containsKey("userInstructionsRef"));
+    }
+
+    @Test
     void shellLoadsRetainTheDefinitionAndSuppressionThroughEveryCopy() {
         Map<String, Object> identity = Map.of("agentId", "agent_" + "a".repeat(32),
                 "revision", "1", "digest", "b".repeat(64));

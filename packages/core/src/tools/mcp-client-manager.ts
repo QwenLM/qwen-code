@@ -46,8 +46,10 @@ import { runWithTimeout } from './mcp-discovery-timeout.js';
 import { warnOnUnmatchedEagerToolEntries } from '../permissions/eager-allowlist-coverage.js';
 import { warnOnUnmatchedDisabledToolEntries } from '../permissions/disabled-tools-coverage.js';
 
+import { RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG } from '../config/mcp-server-config.js';
+export { RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG } from '../config/mcp-server-config.js';
+
 const debugLogger = createDebugLogger('MCP');
-export const RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG = '__qwenRuntimeMcpIfAbsent';
 
 /**
  * Configuration for MCP health monitoring
@@ -538,6 +540,32 @@ export class McpClientManager {
     string,
     import('./mcp-pool-entry.js').PooledConnection
   >();
+  // A session can detach while another still owns the shared connection.
+  // Connection-level teardown markers alone cannot invalidate its old calls.
+  private readonly abortRepairTokens = new Map<string, object>();
+
+  captureAbortRepairToken(serverName: string): object {
+    let token = this.abortRepairTokens.get(serverName);
+    if (!token) {
+      token = {};
+      this.abortRepairTokens.set(serverName, token);
+    }
+    return token;
+  }
+
+  isAbortRepairTokenCurrent(serverName: string, token: object): boolean {
+    return this.abortRepairTokens.get(serverName) === token;
+  }
+
+  invalidateAbortRepairToken(serverName: string, expected?: object): void {
+    if (!expected || this.abortRepairTokens.get(serverName) === expected) {
+      this.abortRepairTokens.delete(serverName);
+    }
+  }
+
+  invalidateAbortRepairTokens(): void {
+    this.abortRepairTokens.clear();
+  }
   /**
    * re-entrancy guard
    * for `discoverAllMcpToolsViaPool`. Two passes interleaving (full
@@ -549,6 +577,8 @@ export class McpClientManager {
    * caller awaits the same promise and sees the resolved state.
    */
   private discoveryInFlight?: Promise<void>;
+  private discoveryInFlightTarget?: { serverName: string; token: object };
+  private poolDiscoveryGeneration = 0;
 
   /**
    * set true by
@@ -1040,9 +1070,12 @@ export class McpClientManager {
 
   /**
    * Single source of truth for the effective server map: the configured
-   * servers plus the `mcpServerCommand`-derived `mcp` server, each stamped
-   * with the session target dir as its cwd. Every discovery entry point
-   * resolves servers through here so the recipe cannot diverge.
+   * servers plus the `mcpServerCommand`-derived `mcp` server. Implicit stdio
+   * servers (no `cwd` of their own) are stamped with the session target dir;
+   * servers that already set `cwd` keep it — the bundled Generated UI server
+   * pins its assets dir to share one pool entry across worktree sessions.
+   * Every discovery entry point resolves servers through here so the recipe
+   * cannot diverge.
    */
   private getEffectiveMcpServers(): Record<string, MCPServerConfig> {
     return populateMcpServerCommand(
@@ -1239,6 +1272,16 @@ export class McpClientManager {
     warnOnUnmatchedDisabledToolEntries(cliConfig);
   }
 
+  /** Restore only the failed pooled server for an owner that is still live. */
+  recoverPooledServerAfterAbort(
+    serverName: string,
+    cliConfig: Config,
+    token: object,
+  ): Promise<void> {
+    if (!this.pool) return Promise.resolve();
+    return this.discoverAllMcpToolsViaPool(cliConfig, { serverName, token });
+  }
+
   /**
    * Connects to a single MCP server and discovers its tools/prompts.
    * The connected client is tracked so it can be closed by {@link stop}.
@@ -1269,6 +1312,7 @@ export class McpClientManager {
         if (!result?.restarted) {
           throw new Error(`Failed to reconnect MCP server '${serverName}'`);
         }
+        this.eventEmitter?.emit('mcp-client-update', this.clients);
       }
       return;
     }
@@ -1544,23 +1588,49 @@ export class McpClientManager {
    * only need to drop the manager's own pool refs because cross-
    * session pool entries still belong to the pool.
    */
-  private discoverAllMcpToolsViaPool(cliConfig: Config): Promise<void> {
-    // Re-entrancy guard : if a pass is in flight, return the
-    // same promise so the caller awaits the in-flight resolution
-    // instead of triggering a parallel pass that races on
-    // `pooledConnections`. Cleanup runs in `.finally` so the next
-    // call (after this pass completes) starts fresh.
-    if (this.discoveryInFlight) return this.discoveryInFlight;
+  private discoverAllMcpToolsViaPool(
+    cliConfig: Config,
+    target?: { serverName: string; token: object },
+  ): Promise<void> {
+    if (
+      target &&
+      !this.isAbortRepairTokenCurrent(target.serverName, target.token)
+    ) {
+      return Promise.resolve();
+    }
+    if (this.discoveryInFlight) {
+      const current = this.discoveryInFlightTarget;
+      if (
+        (!target && !current) ||
+        (target &&
+          current?.serverName === target.serverName &&
+          current.token === target.token)
+      ) {
+        return this.discoveryInFlight;
+      }
+      // A scoped repair may not have visited a different server (and an
+      // in-flight bulk pass may already have passed this one). Serialize the
+      // distinct request, and do not start it after the owner has stopped.
+      const generation = this.poolDiscoveryGeneration;
+      return this.discoveryInFlight.then(() => {
+        if (generation !== this.poolDiscoveryGeneration) return;
+        return this.discoverAllMcpToolsViaPool(cliConfig, target);
+      });
+    }
+    this.discoveryInFlightTarget = target;
     this.discoveryInFlight = this.runDiscoverAllMcpToolsViaPool(
       cliConfig,
+      target,
     ).finally(() => {
       this.discoveryInFlight = undefined;
+      this.discoveryInFlightTarget = undefined;
     });
     return this.discoveryInFlight;
   }
 
   private async runDiscoverAllMcpToolsViaPool(
     cliConfig: Config,
+    target?: { serverName: string; token: object },
   ): Promise<void> {
     if (!this.pool) return; // unreachable; caller already gates
     // reset the
@@ -1597,6 +1667,9 @@ export class McpClientManager {
       const promptRegistry = this.cliConfig.getPromptRegistry();
       const resourceRegistry = this.cliConfig.getResourceRegistry();
       const servers = this.getEffectiveMcpServers();
+      const serverEntries = Object.entries(servers).filter(
+        ([name]) => !target || name === target.serverName,
+      );
       // diff against the
       // current `pooledConnections` instead of releasing all then
       // re-acquiring everything. Pre-fix every incremental discovery
@@ -1618,7 +1691,7 @@ export class McpClientManager {
       // legacy path's `discoverMcpToolsForServer` purges existing
       // entries before rediscovery).
       const desiredIds = new Map<string, ConnectionId>();
-      for (const [name, config] of Object.entries(servers)) {
+      for (const [name, config] of serverEntries) {
         if (cliConfig.isMcpServerDisabled(name)) continue;
         // Trust boundary (#4615): a gated `.mcp.json`/workspace server pending
         // user approval must not be "desired" — otherwise the release loop
@@ -1633,8 +1706,10 @@ export class McpClientManager {
       // Release connections that are stale (no longer wanted, or
       // wanted but with a different fingerprint).
       for (const [name, conn] of [...this.pooledConnections]) {
+        if (target && name !== target.serverName) continue;
         const desired = desiredIds.get(name);
         if (desired === undefined || desired !== conn.transportId) {
+          this.abortRepairTokens.delete(name);
           try {
             conn.release();
           } catch (err) {
@@ -1645,144 +1720,124 @@ export class McpClientManager {
           this.pooledConnections.delete(name);
         }
       }
-      const acquirePromises = Object.entries(servers).map(
-        async ([name, config]) => {
-          if (cliConfig.isMcpServerDisabled(name)) {
-            debugLogger.debug(
-              `Skipping disabled MCP server (pool mode): ${name}`,
-            );
-            return;
-          }
-          // Trust boundary (#4615): never acquire a connection / spawn a
-          // process for a gated server still pending approval. Mirrors the
-          // legacy single-session path and the `desiredIds` filter above.
-          if (cliConfig.isMcpServerPendingApproval?.(name)) {
-            debugLogger.debug(
-              `Skipping pending-approval MCP server (pool mode): ${name}`,
-            );
-            return;
-          }
-          // SDK MCP servers MUST
-          // stay on the legacy McpClientManager path because their
-          // `sendSdkMcpMessage` callback is bound per-session in this
-          // manager's ctor, but the workspace-shared pool was
-          // constructed in `QwenAgent` ctor without it. Routing SDK
-          // MCP through `pool.acquire` would yield an McpClient with
-          // `sendSdkMcpMessage: undefined`, breaking SDK MCP server
-          // tool calls. The legacy path below preserves the
-          // per-session callback wiring and SDK servers continue to
-          // work bit-for-bit identically to the legacy daemon mode.
-          if (isSdkMcpServerConfig(config)) {
-            await this.discoverMcpToolsForServer(name, cliConfig);
-            return;
-          }
-          // A surviving transport still needs its per-session metadata
-          // refreshed. `updateConfig` canonicalizes equivalent filters and
-          // becomes a no-op when nothing semantically changed, avoiding both
-          // transport and registry churn.
-          const existingConnection = this.pooledConnections.get(name);
-          if (existingConnection) {
-            try {
-              existingConnection.updateConfig(config);
-            } catch (err) {
-              // Settings reconciliation is a bulk pass: one session-view
-              // refresh must not prevent sibling servers from refreshing or
-              // connecting. Runtime add/replace keeps its stricter error
-              // propagation because that operation has a single caller-owned
-              // outcome.
-              debugLogger.error(
-                `Pool metadata refresh failed for ${name}: ${getErrorMessage(err)}`,
-              );
-            }
-            return;
-          }
+      const acquirePromises = serverEntries.map(async ([name, config]) => {
+        if (target && !this.isAbortRepairTokenCurrent(name, target.token))
+          return;
+        if (cliConfig.isMcpServerDisabled(name)) {
+          debugLogger.debug(
+            `Skipping disabled MCP server (pool mode): ${name}`,
+          );
+          return;
+        }
+        // Trust boundary (#4615): never acquire a connection / spawn a
+        // process for a gated server still pending approval. Mirrors the
+        // legacy single-session path and the `desiredIds` filter above.
+        if (cliConfig.isMcpServerPendingApproval?.(name)) {
+          debugLogger.debug(
+            `Skipping pending-approval MCP server (pool mode): ${name}`,
+          );
+          return;
+        }
+        // SDK MCP servers MUST
+        // stay on the legacy McpClientManager path because their
+        // `sendSdkMcpMessage` callback is bound per-session in this
+        // manager's ctor, but the workspace-shared pool was
+        // constructed in `QwenAgent` ctor without it. Routing SDK
+        // MCP through `pool.acquire` would yield an McpClient with
+        // `sendSdkMcpMessage: undefined`, breaking SDK MCP server
+        // tool calls. The legacy path below preserves the
+        // per-session callback wiring and SDK servers continue to
+        // work bit-for-bit identically to the legacy daemon mode.
+        if (isSdkMcpServerConfig(config)) {
+          if (!target) await this.discoverMcpToolsForServer(name, cliConfig);
+          return;
+        }
+        // A surviving transport still needs its per-session metadata
+        // refreshed. `updateConfig` canonicalizes equivalent filters and
+        // becomes a no-op when nothing semantically changed, avoiding both
+        // transport and registry churn.
+        const existingConnection = this.pooledConnections.get(name);
+        if (existingConnection) {
           try {
-            const conn = await this.pool!.acquire(
-              name,
-              config,
-              sessionId,
-              this.toolRegistry,
-              promptRegistry,
-              resourceRegistry,
-            );
-            //
-            // subscribe to entry-level events so a `'failed'` event
-            // (entry's restart hit reconnect-budget exhaustion →
-            // terminal failure → entry removed from `pool.entries`)
-            // evicts our stale handle.
-            //
-            // Keep a NAMED listener and unregister it on
-            // 'failed' BEFORE deleting from `pooledConnections`. Pre-
-            // fix the anonymous arrow stayed attached to the entry's
-            // EventEmitter even after we deleted from
-            // `pooledConnections` — the listener's closure pinned
-            // `this` (manager) and `conn` (PooledConnection wrapper),
-            // making cleanup depend on whole-object GC. With named +
-            // self-unregister, the listener detaches as soon as the
-            // 'failed' event fires.
-            //
-            // Idempotent — a second 'failed' event on the same id
-            // is a no-op via `get(name) === conn` guard;
-            // `releaseAllPooledConnections` / `stop` also call
-            // `conn.release()` independently.
-            const onFailed = (e: import('./mcp-pool-events.js').PoolEvent) => {
-              if (e.kind !== 'failed') return;
-              if (this.pooledConnections.get(name) === conn) {
-                this.pooledConnections.delete(name);
-              }
-              conn.off('event', onFailed);
-            };
-            conn.on('event', onFailed);
-            // skip
-            // the set if shutdown already passed its 5s grace cap and
-            // released pool connections. A late-resolving pool.acquire
-            // (whose own 30s stdio timeout exceeds the shutdown cap)
-            // would otherwise repopulate `pooledConnections` AFTER
-            // `releaseAllPooledConnections` cleared it — orphan entry
-            // (refcount never reaches 0, drain timer never fires).
-            // Release the just-acquired connection so the pool's
-            // refcount drops back to where it would have been if the
-            // acquire had been refused.
-            if (this.stopTimedOut) {
-              try {
-                conn.release();
-              } catch {
-                /* best effort — shutdown in progress */
-              }
-              return;
-            }
-            this.pooledConnections.set(name, conn);
+            existingConnection.updateConfig(config);
           } catch (err) {
-            // Pool acquire failure for one server is non-fatal for
-            // siblings (matches the legacy `discoverMcpToolsForServer`
-            // catch behavior). Operator visibility through standard
-            // error logger; status snapshot reflects reality via the
-            // global `serverStatuses` Map (pool's
-            // `aggregateStatusByName` keeps it consistent).
-            //
-            // `BudgetExhaustedError` from the
-            // pool's pre-spawn budget gate is not a "failure" — the
-            // refusal was deliberate, already recorded by the pool's
-            // `recordRefusal`, and will surface as a `refused_batch`
-            // event at end of pass. Log at debug to avoid flooding
-            // operators with one error per refused server.
-            if (err instanceof BudgetExhaustedError) {
-              debugLogger.debug(
-                `Pool refused acquire for ${name} (budget exhausted, ` +
-                  `budget=${err.budget}, reservedCount=${err.reservedCount})`,
-              );
-            } else {
-              // The shared pool is injected by the ACP daemon, where opening
-              // a local browser is invalid. Record the OAuth requirement so a
-              // mediated client can authenticate, but do not auto-retry here.
-              await probeMcpServerForOAuth(name, config);
-              debugLogger.error(
-                `Pool acquire failed for ${name}: ${getErrorMessage(err)}`,
-              );
-            }
+            // Settings reconciliation is a bulk pass: one session-view
+            // refresh must not prevent sibling servers from refreshing or
+            // connecting. Runtime add/replace keeps its stricter error
+            // propagation because that operation has a single caller-owned
+            // outcome.
+            debugLogger.error(
+              `Pool metadata refresh failed for ${name}: ${getErrorMessage(err)}`,
+            );
           }
-        },
-      );
+          return;
+        }
+        try {
+          const acquireToken =
+            target?.token ?? this.captureAbortRepairToken(name);
+          const conn = await this.pool!.acquire(
+            name,
+            config,
+            sessionId,
+            this.toolRegistry,
+            promptRegistry,
+            resourceRegistry,
+          );
+          // skip
+          // the set if shutdown already passed its 5s grace cap and
+          // released pool connections. A late-resolving pool.acquire
+          // (whose own 30s stdio timeout exceeds the shutdown cap)
+          // would otherwise repopulate `pooledConnections` AFTER
+          // `releaseAllPooledConnections` cleared it — orphan entry
+          // (refcount never reaches 0, drain timer never fires).
+          // Release the just-acquired connection so the pool's
+          // refcount drops back to where it would have been if the
+          // acquire had been refused.
+          // A per-session disconnect or stop can also supersede the acquire
+          // while another session keeps the shared transport alive.
+          if (
+            this.stopTimedOut ||
+            !this.isAbortRepairTokenCurrent(name, acquireToken)
+          ) {
+            try {
+              conn.release();
+            } catch {
+              /* best effort — shutdown in progress */
+            }
+            return;
+          }
+          this.attachPooledConnectionLifecycle(name, conn);
+          this.pooledConnections.set(name, conn);
+        } catch (err) {
+          // Pool acquire failure for one server is non-fatal for
+          // siblings (matches the legacy `discoverMcpToolsForServer`
+          // catch behavior). Operator visibility through standard
+          // error logger; status snapshot reflects reality via the
+          // global `serverStatuses` Map (pool's
+          // `aggregateStatusByName` keeps it consistent).
+          //
+          // `BudgetExhaustedError` from the
+          // pool's pre-spawn budget gate is not a "failure" — the
+          // refusal was deliberate, already recorded by the pool's
+          // `recordRefusal`, and will surface as a `refused_batch`
+          // event at end of pass. Log at debug to avoid flooding
+          // operators with one error per refused server.
+          if (err instanceof BudgetExhaustedError) {
+            debugLogger.debug(
+              `Pool refused acquire for ${name} (budget exhausted, ` +
+                `budget=${err.budget}, reservedCount=${err.reservedCount})`,
+            );
+          } else {
+            // The shared pool is injected by the ACP daemon, where opening
+            // a local browser is invalid. Record the OAuth requirement so a
+            // mediated client can authenticate, but do not auto-retry here.
+            await probeMcpServerForOAuth(name, config);
+            debugLogger.error(
+              `Pool acquire failed for ${name}: ${getErrorMessage(err)}`,
+            );
+          }
+        }
+      });
       await Promise.all(acquirePromises);
     } finally {
       poolBudget?.endBulkPass();
@@ -1795,6 +1850,30 @@ export class McpClientManager {
     // Same settled-registry report as the per-session bulk pass (#12435).
     warnOnUnmatchedEagerToolEntries(cliConfig);
     warnOnUnmatchedDisabledToolEntries(cliConfig);
+  }
+
+  private attachPooledConnectionLifecycle(
+    name: string,
+    conn: import('./mcp-pool-entry.js').PooledConnection,
+  ): void {
+    // Keep a named listener so terminal 'failed' detaches immediately rather
+    // than pinning `this` and `conn` on the entry emitter until GC.
+    const onPoolEvent = (e: import('./mcp-pool-events.js').PoolEvent) => {
+      if (e.kind === 'failed') {
+        if (this.pooledConnections.get(name) === conn) {
+          this.pooledConnections.delete(name);
+          this.eventEmitter?.emit('mcp-client-update', this.clients);
+        }
+        conn.off?.('event', onPoolEvent);
+        return;
+      }
+      if (e.kind === 'reconnected') {
+        if (this.pooledConnections.get(name) === conn) {
+          this.eventEmitter?.emit('mcp-client-update', this.clients);
+        }
+      }
+    };
+    conn.on('event', onPoolEvent);
   }
 
   private releaseAllPooledConnections(): void {
@@ -1815,6 +1894,10 @@ export class McpClientManager {
    * This is the cleanup method to be called on application exit.
    */
   async stop(): Promise<void> {
+    this.poolDiscoveryGeneration++;
+    // Invalidate in-flight calls before any await, even when another session
+    // keeps the underlying pooled transport alive.
+    this.invalidateAbortRepairTokens();
     // Stop all health checks first
     this.stopAllHealthChecks();
 
@@ -1940,6 +2023,7 @@ export class McpClientManager {
    * @param serverName The name of the server to disconnect.
    */
   async disconnectServer(serverName: string): Promise<void> {
+    this.abortRepairTokens.delete(serverName);
     // Stop health check for this server
     this.stopHealthCheck(serverName);
 
@@ -1969,6 +2053,8 @@ export class McpClientManager {
         this.serverDiscoveryPromises.delete(serverName);
         this.eventEmitter?.emit('mcp-client-update', this.clients);
       }
+    } else if (pooled) {
+      this.eventEmitter?.emit('mcp-client-update', this.clients);
     }
     // explicit operator-driven disconnect releases the budget
     // slot AND drops the entry from the per-pass refusal log. Outside
@@ -1988,12 +2074,34 @@ export class McpClientManager {
   }
 
   getServerInstructions(): Map<string, string> {
+    // Deliberately NOT filtered on CONNECTED: a transient transport blip
+    // (`onerror`, or a discovery list failure) flips status to DISCONNECTED
+    // while keeping the negotiated text. Dropping it here would make
+    // `queueMcpServerInstructionsReminder` forget the announcement and
+    // re-inject identical instructions as a fresh reminder on every reconnect.
+    // Genuinely gone servers are already absent: disconnect and failed connect
+    // clear `instructions`, terminal pool failure evicts the entry, and
+    // operator disable is filtered below.
     const instructions = new Map<string, string>();
-    for (const [serverName, client] of this.clients) {
+    // One rule for both seating modes so a future change cannot apply to only
+    // one of them.
+    const collect = (
+      serverName: string,
+      client: { getInstructions(): string | undefined },
+    ) => {
+      if (this.cliConfig.isMcpServerDisabled?.(serverName)) {
+        return;
+      }
       const serverInstructions = client.getInstructions();
       if (serverInstructions) {
         instructions.set(serverName, serverInstructions);
       }
+    };
+    for (const [serverName, client] of this.clients) {
+      collect(serverName, client);
+    }
+    for (const [serverName, conn] of this.pooledConnections) {
+      collect(serverName, conn.client);
     }
     return instructions;
   }
@@ -2631,6 +2739,7 @@ export class McpClientManager {
    * Removes a server and its tools
    */
   private async removeServer(serverName: string): Promise<void> {
+    this.abortRepairTokens.delete(serverName);
     const client = this.clients.get(serverName);
     if (client) {
       try {
@@ -3140,6 +3249,8 @@ export class McpClientManager {
       }
     }
 
+    // A runtime replacement supersedes repairs from the old configuration.
+    this.abortRepairTokens.delete(name);
     // Release existing connection for this name (if replacing with
     // different fingerprint)
     const replaced = this.pooledConnections.has(name) || this.clients.has(name);
@@ -3190,7 +3301,9 @@ export class McpClientManager {
           promptRegistry,
           resourceRegistry,
         );
+        this.attachPooledConnectionLifecycle(name, conn);
         this.pooledConnections.set(name, conn);
+        this.eventEmitter?.emit('mcp-client-update', this.clients);
         toolCount = conn.toolsSnapshot.length;
       } else {
         // Standalone mode: create a per-session McpClient
@@ -3286,6 +3399,7 @@ export class McpClientManager {
     if (!wasRuntime) {
       return { name, skipped: true, reason: 'not_present' };
     }
+    this.abortRepairTokens.delete(name);
 
     // Detect whether this was shadowing a settings-layer entry
     const settingsServers = this.cliConfig.getSettingsMcpServers() ?? {};
@@ -3313,6 +3427,8 @@ export class McpClientManager {
         /* best effort */
       }
       this.clients.delete(name);
+      this.eventEmitter?.emit('mcp-client-update', this.clients);
+    } else if (poolConn) {
       this.eventEmitter?.emit('mcp-client-update', this.clients);
     }
 

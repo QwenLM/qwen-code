@@ -4,14 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   getMCPServerLastError,
   isMCPServerTeardownIntent,
   markMCPServerTeardownIntent,
   MCPServerStatus,
+  recordMCPConnectionStatus,
   recordMCPServerLastError,
   removeMCPServerStatus,
+  subscribeMCPConnectionStatus,
   updateMCPServerStatus,
 } from './mcp-status.js';
 
@@ -99,5 +101,54 @@ describe('mcp-status teardown intent (issue #12160)', () => {
     markMCPServerTeardownIntent(serverName);
     removeMCPServerStatus(serverName);
     expect(isMCPServerTeardownIntent(serverName)).toBe(false);
+  });
+});
+
+describe('per-connection status subscriptions', () => {
+  it('notifies only the subscribed connection and stops after unsubscribe', () => {
+    const first = {};
+    const second = {};
+    const firstListener = vi.fn();
+    const secondListener = vi.fn();
+    const unsubscribeFirst = subscribeMCPConnectionStatus(first, firstListener);
+    const unsubscribeSecond = subscribeMCPConnectionStatus(
+      second,
+      secondListener,
+    );
+
+    recordMCPConnectionStatus(first, MCPServerStatus.CONNECTED);
+    recordMCPConnectionStatus(second, MCPServerStatus.DISCONNECTED);
+    unsubscribeFirst();
+    unsubscribeFirst();
+    recordMCPConnectionStatus(first, MCPServerStatus.DISCONNECTED);
+    unsubscribeSecond();
+
+    expect(firstListener).toHaveBeenCalledExactlyOnceWith(
+      MCPServerStatus.CONNECTED,
+    );
+    expect(secondListener).toHaveBeenCalledExactlyOnceWith(
+      MCPServerStatus.DISCONNECTED,
+    );
+  });
+
+  it('uses a listener snapshot when a callback changes subscriptions', () => {
+    const connection = {};
+    const later = vi.fn();
+    const removed = vi.fn();
+    let unsubscribeRemoved = () => {};
+    const unsubscribeFirst = subscribeMCPConnectionStatus(connection, () => {
+      unsubscribeRemoved();
+      subscribeMCPConnectionStatus(connection, later);
+    });
+    unsubscribeRemoved = subscribeMCPConnectionStatus(connection, removed);
+
+    recordMCPConnectionStatus(connection, MCPServerStatus.CONNECTED);
+    expect(removed).toHaveBeenCalledOnce();
+    expect(later).not.toHaveBeenCalled();
+
+    unsubscribeFirst();
+    recordMCPConnectionStatus(connection, MCPServerStatus.DISCONNECTED);
+    expect(removed).toHaveBeenCalledOnce();
+    expect(later).toHaveBeenCalledExactlyOnceWith(MCPServerStatus.DISCONNECTED);
   });
 });

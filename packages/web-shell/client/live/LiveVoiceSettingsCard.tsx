@@ -329,6 +329,7 @@ export function LiveVoiceSettingsCard({
             <Badge variant="outline">
               {t('settings.liveSetup.experimental')}
             </Badge>
+            <Badge variant="outline">{t('settings.scope.daemon')}</Badge>
           </div>
           <p className="max-w-3xl text-sm text-muted-foreground">
             {t(
@@ -415,7 +416,7 @@ export function LiveVoiceSettingsCard({
             >
               {t('settings.liveSetup.apiKey')}
               {keyRequired && (
-                <span className="ml-1 text-destructive" aria-hidden="true">
+                <span className="ms-1 text-destructive" aria-hidden="true">
                   *
                 </span>
               )}

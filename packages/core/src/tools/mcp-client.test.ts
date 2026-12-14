@@ -70,10 +70,6 @@ import {
   removeMCPStatusChangeListener,
   updateMCPServerStatus,
 } from './mcp-client.js';
-import {
-  getMCPConnectionStatus,
-  isMCPServerTeardownIntent,
-} from './mcp-status.js';
 import type { DiscoveredMCPTool } from './mcp-tool.js';
 import type { ToolRegistry } from './tool-registry.js';
 
@@ -541,7 +537,12 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       vi.mocked(MCPOAuthTokenStorage).mockReset();
     });
 
-    const creds = () => ({ clientId: 'client-id' });
+    // Stored credentials now carry the endpoint they were issued for; the
+    // default matches this suite's SSE server, and HTTP cases override it.
+    const creds = (mcpServerUrl = 'http://test-server/sse') => ({
+      clientId: 'client-id',
+      mcpServerUrl,
+    });
     const SSE_EXPIRED =
       "Stored OAuth tokens for SSE server 'sse-server' are expired or could not be refreshed. " +
       getMcpOAuthDialogInstruction('re-authenticate', 'sse-server');
@@ -588,7 +589,9 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
           .mockRejectedValueOnce(connectError)
           .mockResolvedValueOnce(undefined),
       );
-      const getCredentials = mockTokenStorage(sequence(null, creds()));
+      const getCredentials = mockTokenStorage(
+        sequence(null, creds('http://test-server/mcp')),
+      );
       const { authenticate, getValidToken } = mockOAuthProvider({
         authenticate: vi.fn().mockResolvedValue(undefined),
         getValidToken: vi.fn().mockResolvedValue('access-token'),
@@ -719,7 +722,9 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
 
       expect(discoverOAuthConfig).toHaveBeenCalledWith('http://test-server');
       expectAuthenticated(authenticate);
-      expect(getValidToken).toHaveBeenCalledWith('http-server', creds());
+      expect(getValidToken).toHaveBeenCalledWith('http-server', {
+        clientId: 'client-id',
+      });
       expect(connect).toHaveBeenCalledTimes(2);
       const oauthTransport = connect.mock.calls[1][0] as {
         _requestInit?: { headers?: Record<string, string> };
@@ -1401,78 +1406,6 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       );
     });
 
-    it('a completion after a stop does not mark the stopped connect live', async () => {
-      // A stop can run while `connect()` is still awaiting the SDK. The
-      // completion that arrives afterwards belongs to a lifetime the owner
-      // ended: it must not write CONNECTED back locally, into the
-      // per-connection registry, or (via `getStatus()`) admit `discover()`.
-      let finishConnect!: () => void;
-      const connectGate = new Promise<void>((resolve) => {
-        finishConnect = resolve;
-      });
-      const sdkClient = mockStdioClient(
-        { connect: vi.fn(() => connectGate), close: vi.fn() },
-        { close: vi.fn(() => Promise.resolve()) },
-      );
-      const serverName = `late-connect-after-stop-${Date.now()}`;
-      const client = newClient(serverName);
-
-      const connecting = client.connect();
-      await vi.waitFor(() =>
-        expect(sdkClient.connect).toHaveBeenCalledTimes(1),
-      );
-      await client.disconnect();
-      expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
-
-      finishConnect();
-      await connecting;
-
-      expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
-      expect(getMCPConnectionStatus(client['client'])).toBe(
-        MCPServerStatus.DISCONNECTED,
-      );
-      expect(getMCPServerStatus(serverName)).toBe(MCPServerStatus.DISCONNECTED);
-      removeMCPServerStatus(serverName);
-    });
-
-    it('a stop during transport allocation discards the late transport', async () => {
-      // `createTransport()` can await auth-module loading, so a stop can land
-      // before the transport exists for `disconnect()` to close. The factory's
-      // late result is unowned: it must not reach the SDK connect, and it must
-      // be closed rather than left running.
-      let finishTransport!: (transport: Obj) => void;
-      const factoryGate = new Promise<Obj>((resolve) => {
-        finishTransport = resolve;
-      });
-      const transport = { close: vi.fn(() => Promise.resolve()) };
-      const sdkClient = mockClient({ close: vi.fn() });
-      const serverName = `stop-during-allocation-${Date.now()}`;
-      const client = newClient(serverName);
-      const createTransportSpy = vi
-        .spyOn(
-          client as unknown as { createTransport: () => Promise<Obj> },
-          'createTransport',
-        )
-        .mockReturnValue(factoryGate);
-
-      const connecting = client.connect();
-      await vi.waitFor(() =>
-        expect(createTransportSpy).toHaveBeenCalledTimes(1),
-      );
-      await client.disconnect();
-
-      finishTransport(transport);
-      await connecting;
-
-      expect(sdkClient.connect).not.toHaveBeenCalled();
-      expect(transport.close).toHaveBeenCalledTimes(1);
-      expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
-      expect(getMCPConnectionStatus(client['client'])).toBe(
-        MCPServerStatus.DISCONNECTED,
-      );
-      removeMCPServerStatus(serverName);
-    });
-
     it('flips status to DISCONNECTED when discover() throws', async () => {
       // `Config.getFailedMcpServerNames()` filters by `status !== CONNECTED`,
       // so a server that connects but whose `discover()` then crashes (e.g.
@@ -1801,6 +1734,32 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       expect(tools[0].isAppVisible).toBe(false);
       expect(tools[1].isModelVisible).toBe(false);
       expect(tools[1].appVisibility).toEqual(['app']);
+    });
+
+    it('preserves the server output schema through discovery and per-session tool views', async () => {
+      const outputSchema = {
+        type: 'object',
+        properties: { total: { type: 'number' } },
+        required: ['total'],
+      };
+      const listTools = vi.fn().mockResolvedValue({
+        tools: [{ name: 'total', outputSchema }, { name: 'legacy' }],
+      });
+      mockToolDecls('total', 'legacy');
+      const [total, legacy] = await discoverTools(
+        'reports',
+        { command: 'test-command' },
+        { listTools } as unknown as ClientLib.Client,
+        cfgWithResources(),
+      );
+      expect(total.codeModeOutputSchema).toEqual(outputSchema);
+      expect(
+        total
+          .asFullyQualifiedTool()
+          .withAppResourceUi({ prefersBorder: true })
+          .withSessionConfig(true, true).codeModeOutputSchema,
+      ).toEqual(outputSchema);
+      expect(legacy.codeModeOutputSchema).toBeUndefined();
     });
 
     it.each(
@@ -3314,7 +3273,10 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
 
       it('warns when stored OAuth credentials cannot produce a token', async () => {
         const getCredentials = mockTokenStorage(
-          vi.fn().mockResolvedValue({ clientId: 'client-id' }),
+          vi.fn().mockResolvedValue({
+            clientId: 'client-id',
+            mcpServerUrl: 'http://test-server',
+          }),
         );
         const { getValidToken } = mockOAuthProvider({
           getValidToken: vi.fn().mockResolvedValue(null),
@@ -3470,38 +3432,21 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
     const closableClient = (transport: Obj, extra: Obj = {}) =>
       mockStdioClient({ close: vi.fn(), ...extra }, transport);
 
-    it('a stale status update from an in-flight connect cannot resurrect a removed server', async () => {
-      // Race scenario from PR review: `disableMcpServer` removes the entry,
-      // but `McpClient.connect()`'s catch block could still fire afterwards
-      // and call `updateStatus(DISCONNECTED)`. The `isDisconnecting` guard
-      // inside `McpClient.updateStatus` must prevent that resurrection.
-      closableClient(
+    it('a stop during transport creation cannot resurrect a removed server', async () => {
+      // Stop before transport creation finishes. The SDK connect must never
+      // start, and the late transport must not restore a removed status.
+      const sdkClient = closableClient(
         { close: vi.fn() },
         { connect: vi.fn().mockRejectedValue(new Error('connect failed')) },
       );
       const client = newClient('racy-server');
-
-      // Kick off connect() but don't await it; it will reject and run its
-      // catch block which calls updateStatus(DISCONNECTED).
       const connectPromise = client.connect();
 
-      // Simulate the disable path running before connect's catch fires.
       await client.disconnect();
       removeMCPServerStatus('racy-server');
-
-      // The stop claimed this attempt's outcome: `connect()` settles without
-      // rejecting, because its failure is the one `disconnect()` already
-      // turned into a stop. What matters is that it stays silent.
       await expect(connectPromise).resolves.toBeUndefined();
-
-      // The entry must remain absent — no resurrection.
+      expect(sdkClient.connect).not.toHaveBeenCalled();
       expect(getAllMCPServerStatuses().has('racy-server')).toBe(false);
-      // Same invariant for the failure-cause map: the status write is
-      // suppressed by the `isDisconnecting` guard, and the lastError record
-      // in connect()'s catch must be gated the same way — otherwise the
-      // doomed in-flight connect resurrects an orphan cause entry that
-      // `removeMCPServerStatus` already dropped (persisting until process
-      // exit and misattributing to a later re-added incarnation).
       expect(getMCPServerLastError('racy-server')).toBeUndefined();
     });
 
@@ -3527,78 +3472,6 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       // After an intentional disconnect, the global registry MUST reflect
       // DISCONNECTED — otherwise downstream code (failure banner, health
       // pill) treats the server as still healthy.
-      expect(getMCPServerStatus('healthy-server')).toBe(
-        MCPServerStatus.DISCONNECTED,
-      );
-
-      // Cleanup the registry entry so this test doesn't leak.
-      removeMCPServerStatus('healthy-server');
-    });
-
-    it('disconnect() records the teardown intent before it writes DISCONNECTED', async () => {
-      // The abort repair reads this marker inside the status notification, so
-      // the ordering is the contract: writing the status first would let a
-      // listener resurrect a server the operator just stopped.
-      closableClient({ close: vi.fn().mockResolvedValue(undefined) });
-      const client = clientInWorkspace('healthy-server');
-
-      await client.connect();
-      expect(getMCPServerStatus('healthy-server')).toBe(
-        MCPServerStatus.CONNECTED,
-      );
-
-      const seen: boolean[] = [];
-      const listener = (
-        serverName: string,
-        status: MCPServerStatus | undefined,
-      ) => {
-        if (serverName !== 'healthy-server') return;
-        if (status !== MCPServerStatus.DISCONNECTED) return;
-        seen.push(isMCPServerTeardownIntent('healthy-server'));
-      };
-      addMCPStatusChangeListener(listener);
-      try {
-        await client.disconnect();
-      } finally {
-        removeMCPStatusChangeListener(listener);
-      }
-
-      expect(seen).toEqual([true]);
-      expect(getMCPServerStatus('healthy-server')).toBe(
-        MCPServerStatus.DISCONNECTED,
-      );
-
-      // Cleanup the registry entry so this test doesn't leak.
-      removeMCPServerStatus('healthy-server');
-    });
-
-    it('disconnect() leaves the name-keyed stop clear when it is not deliberate', async () => {
-      // Disposing of a failed acquire closes this transport but is not an
-      // owner stop: minting the name-wide marker would veto recovery for a
-      // live sibling connection registered under the same name.
-      closableClient({ close: vi.fn().mockResolvedValue(undefined) });
-      const client = clientInWorkspace('healthy-server');
-
-      await client.connect();
-      const seen: boolean[] = [];
-      const listener = (
-        serverName: string,
-        status: MCPServerStatus | undefined,
-      ) => {
-        if (serverName !== 'healthy-server') return;
-        if (status !== MCPServerStatus.DISCONNECTED) return;
-        seen.push(isMCPServerTeardownIntent('healthy-server'));
-      };
-      addMCPStatusChangeListener(listener);
-      try {
-        await client.disconnect({ deliberate: false });
-      } finally {
-        removeMCPStatusChangeListener(listener);
-      }
-
-      expect(seen).toEqual([false]);
-      expect(isMCPServerTeardownIntent('healthy-server')).toBe(false);
-      // The status still reaches the registry; only the owner stop is absent.
       expect(getMCPServerStatus('healthy-server')).toBe(
         MCPServerStatus.DISCONNECTED,
       );

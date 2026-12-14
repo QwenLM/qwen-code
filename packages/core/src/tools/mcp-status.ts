@@ -77,10 +77,10 @@ export function markMCPServerTeardownIntent(serverName: string): void {
 }
 
 /**
- * Transport generation of each connection, bumped every time that connection
- * reports `CONNECTED`. A restart reuses the same SDK `Client` — and therefore
- * the same marker key — so the generation is what tells the transport
- * lifetime an invocation started in apart from the one now live.
+ * Transport generation of each connection marker, bumped every time that
+ * marker reports `CONNECTED`. A marker can be reused across transport
+ * lifetimes, so the generation tells the lifetime an invocation started in
+ * apart from the one now live.
  */
 const connectionGenerations: WeakMap<object, number> = new WeakMap();
 
@@ -143,11 +143,56 @@ export function isMCPServerTeardownIntent(serverName: string): boolean {
  * attribute a sibling connection's drop to the invocation that armed it.
  */
 const connectionStatuses: WeakMap<object, MCPServerStatus> = new WeakMap();
+const connectionStatusListeners = new WeakMap<
+  object,
+  Set<(status: MCPServerStatus) => void>
+>();
+
+// A failed pooled connection can affect sessions that made no cancelled call.
+// The pool records weakly-owned recovery callbacks before detaching its views;
+// they are invoked only if an abort repair actually observes this failure.
+const pooledAbortRecoveries = new WeakMap<object, () => Promise<void>>();
+
+export function rememberPooledAbortRecovery(
+  connection: object,
+  recover: () => Promise<void>,
+): void {
+  let pending: Promise<void> | undefined;
+  pooledAbortRecoveries.set(connection, () => {
+    pending ??= Promise.resolve().then(recover);
+    return pending;
+  });
+}
+
+export function recoverPooledSessionsAfterAbort(
+  connection: object,
+): Promise<void> | undefined {
+  return pooledAbortRecoveries.get(connection)?.();
+}
+
+/** Observe one connection independently of other servers with the same name. */
+export function subscribeMCPConnectionStatus(
+  connection: object,
+  listener: (status: MCPServerStatus) => void,
+): () => void {
+  const listeners = connectionStatusListeners.get(connection) ?? new Set();
+  connectionStatusListeners.set(connection, listeners);
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (
+      listeners.size === 0 &&
+      connectionStatusListeners.get(connection) === listeners
+    ) {
+      connectionStatusListeners.delete(connection);
+    }
+  };
+}
 
 /**
- * Record the status of one connection. Called by the owner of the SDK
- * `Client` alongside each name-keyed write, so consumers that hold the client
- * can read their own connection's truth rather than the shared name.
+ * Record the status of one connection. Its owner writes this even for an
+ * agent-scoped client that does not publish a name-keyed status, so consumers
+ * holding the client can observe their own connection rather than a sibling.
  */
 export function recordMCPConnectionStatus(
   connection: object,
@@ -155,12 +200,18 @@ export function recordMCPConnectionStatus(
 ): void {
   connectionStatuses.set(connection, status);
   if (status === MCPServerStatus.CONNECTED) {
+    pooledAbortRecoveries.delete(connection);
     // A reachable connection is a new transport lifetime on the same client:
     // bump it so the stop recorded against the old one no longer vetoes
     // repair. Stops filed against older generations stay, because a call
     // pending in one of them can still reject later and must stay cancelled.
     const generation = getMCPConnectionGeneration(connection) + 1;
     connectionGenerations.set(connection, generation);
+  }
+  for (const listener of [
+    ...(connectionStatusListeners.get(connection) ?? []),
+  ]) {
+    listener(status);
   }
 }
 

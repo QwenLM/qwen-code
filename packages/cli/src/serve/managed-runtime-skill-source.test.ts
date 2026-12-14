@@ -180,16 +180,26 @@ describe('Runtime project Skill snapshots', () => {
   it('uses project provider precedence and reports unsupported frontmatter', async () => {
     await skill('.qwen', 'review');
     await skill('.agents', 'other', 'review');
-    await skill('.qwen', 'dynamic', 'dynamic', 'allowed-tools: Read\n');
+    await skill('.qwen', 'dynamic', 'dynamic', 'hooks: {PreToolUse: []}\n');
+    await skill(
+      '.qwen',
+      'ops',
+      'ops',
+      'allowed-tools: Bash\nallowedTools:\n  - Read\n  - Bash(git status)\n',
+    );
     await file('user-skills/not-discovered/SKILL.md', 'outside project roots');
     const found = await candidates();
-    expect(found).toHaveLength(3);
+    expect(found).toHaveLength(4);
     expect(
       found.find((entry) => entry.path === '.qwen/skills/review'),
     ).toMatchObject({ compatible: true, shadowed: false });
     expect(
       found.find((entry) => entry.path === '.agents/skills/other'),
     ).toMatchObject({ compatible: true, shadowed: true });
+    expect(found.find((entry) => entry.name === 'ops')).toMatchObject({
+      compatible: true,
+      shadowed: false,
+    });
     expect(found.find((entry) => entry.name === 'dynamic')).toMatchObject({
       compatible: false,
     });
@@ -316,5 +326,39 @@ describe('Runtime project Skill snapshots', () => {
         source: '/etc',
       }),
     ).toThrow();
+  });
+
+  it('accepts and snapshots workspace Skills containing nested SKILL.md assets', async () => {
+    await skill('.qwen', 'service-toolkit');
+    await file(
+      '.qwen/skills/service-toolkit/modules/service-doctor/SKILL.md',
+      '---\nname: service-doctor\ndescription: Nested helper\nhooks: {PreToolUse: []}\n---\nNested template.',
+    );
+    const found = await candidates();
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({
+      name: 'service-toolkit',
+      path: '.qwen/skills/service-toolkit',
+      compatible: true,
+      shadowed: false,
+    });
+    const { operationId, result } = await snapshot(found[0]);
+    const chunk = await sources.control('session', {
+      kind: 'extension-skill-archive',
+      operationId,
+      preparationId: String(result['preparationId']),
+      offset: 0,
+    });
+    const archive = path.join(temporary, 'nested-runtime-skill.tar.gz');
+    await fs.writeFile(archive, Buffer.from(String(chunk['base64']), 'base64'));
+    const extracted = path.join(temporary, 'extracted-nested');
+    await fs.mkdir(extracted);
+    await tar.x({ file: archive, cwd: extracted });
+    expect(
+      await fs.readFile(
+        path.join(extracted, 'modules/service-doctor/SKILL.md'),
+        'utf8',
+      ),
+    ).toContain('Nested template.');
   });
 });

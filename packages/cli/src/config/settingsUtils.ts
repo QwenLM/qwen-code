@@ -12,8 +12,6 @@ import type {
   SettingsValue,
 } from './settingsSchema.js';
 import { getSettingsSchema } from './settingsSchema.js';
-import { t } from '../i18n/index.js';
-import { isAutoLanguage } from '../i18n/languageUtils.js';
 
 // The schema is now nested, but many parts of the UI and logic work better
 // with a flattened structure and dot-notation keys. This section flattens the
@@ -165,7 +163,7 @@ export function getAllSettingKeys(): string[] {
 const SETTINGS_DIALOG_ORDER: readonly string[] = [
   // Workflow Control - most impactful setting
   'tools.approvalMode',
-  'tools.codeModeOnly',
+  'tools.mode',
 
   // Localization - users often set this first
   'general.language',
@@ -256,6 +254,10 @@ export function validateSettingValue(
   ) {
     return `Value must not be ${String(value)}`;
   }
+  if (def.validate) {
+    const customError = def.validate(value);
+    if (customError) return customError;
+  }
   return undefined;
 }
 
@@ -276,6 +278,8 @@ export function validateSettingValue(
  * runtime import cycle.
  */
 export const WORKSPACE_RESTRICTED_SETTINGS = [
+  { section: 'general', key: 'displayLanguage' },
+  { section: 'ide', key: 'enabled' },
   { section: 'memory', key: 'mem0' },
   { section: 'memory', key: 'agentMaxTurns' },
   { section: 'memory', key: 'agentTimeoutMinutes' },
@@ -453,21 +457,6 @@ export function settingExistsInScope(
   return value !== undefined;
 }
 
-function settingPathExists(key: string, settings: Settings): boolean {
-  let current: unknown = settings;
-  for (const segment of key.split('.')) {
-    if (
-      typeof current !== 'object' ||
-      current === null ||
-      !Object.hasOwn(current, segment)
-    ) {
-      return false;
-    }
-    current = (current as Record<string, unknown>)[segment];
-  }
-  return true;
-}
-
 /**
  * True if any dotted-path segment would let a write climb into the prototype
  * chain. Defense in depth at the utility level: callers like
@@ -512,10 +501,10 @@ export function setNestedPropertyForce(
 
 export function setNestedPropertySafe(
   obj: Record<string, unknown>,
-  path: string,
+  path: string | readonly string[],
   value: unknown,
 ): void {
-  const keys = path.split('.');
+  const keys = typeof path === 'string' ? path.split('.') : [...path];
   // Refuse prototype-chain segments (see pathHasUnsafeSegment).
   if (pathHasUnsafeSegment(keys)) return;
   const lastKey = keys.pop();
@@ -539,22 +528,46 @@ export function setNestedPropertySafe(
 
 export function deleteNestedPropertySafe(
   obj: Record<string, unknown>,
-  path: string,
+  path: string | readonly string[],
+  options?: { pruneEmptyParents?: boolean },
 ): void {
-  const keys = path.split('.');
+  const keys = typeof path === 'string' ? path.split('.') : [...path];
+  if (pathHasUnsafeSegment(keys)) return;
   const lastKey = keys.pop();
   if (!lastKey) return;
 
+  const parents: Array<{ parent: Record<string, unknown>; key: string }> = [];
   let current: Record<string, unknown> = obj;
   for (const key of keys) {
     const next = current[key];
     if (typeof next !== 'object' || next === null) {
       return;
     }
+    parents.push({ parent: current, key });
     current = next as Record<string, unknown>;
   }
 
+  if (!Object.prototype.hasOwnProperty.call(current, lastKey)) {
+    return;
+  }
   delete current[lastKey];
+
+  if (options?.pruneEmptyParents) {
+    for (let i = parents.length - 1; i >= 0; i--) {
+      const { parent, key } = parents[i];
+      const child = parent[key];
+      if (
+        typeof child === 'object' &&
+        child !== null &&
+        !Array.isArray(child) &&
+        Object.keys(child as Record<string, unknown>).length === 0
+      ) {
+        delete parent[key];
+      } else {
+        break;
+      }
+    }
+  }
 }
 
 /**
@@ -629,65 +642,6 @@ export function saveModifiedSettings(
       loadedSettings.setValue(scope, settingKey, value);
     }
   });
-}
-
-/**
- * Get the display value for a setting, showing current scope value with default change indicator
- */
-export function getDisplayValue(
-  key: string,
-  settings: Settings,
-  _mergedSettings: Settings,
-  modifiedSettings: Set<string>,
-  pendingSettings?: Settings,
-): string {
-  // Prioritize pending changes if user has modified this setting
-  const definition = getSettingDefinition(key);
-
-  let value: SettingsValue;
-  if (pendingSettings && settingPathExists(key, pendingSettings)) {
-    // Show the value from the pending (unsaved) edits when it exists
-    value = getEffectiveValue(key, pendingSettings, {});
-  } else if (settingExistsInScope(key, settings)) {
-    // Show the value defined at the current scope if present
-    value = getEffectiveValue(key, settings, {});
-  } else {
-    // Fall back to the schema default when the key is unset in this scope
-    value = getDefaultValue(key);
-  }
-
-  let valueString = value === undefined ? t('(not set)') : String(value);
-
-  // Special handling for outputLanguage 'auto' value
-  if (key === 'general.outputLanguage' && isAutoLanguage(value as string)) {
-    valueString = t('Auto (follow user input)');
-  } else if (
-    value !== undefined &&
-    definition?.type === 'enum' &&
-    definition.options
-  ) {
-    const option = definition.options?.find((option) => option.value === value);
-    if (option?.label) {
-      valueString = t(option.label) || option.label;
-    } else {
-      valueString = `${value}`;
-    }
-  }
-
-  // Check if value is different from default OR if it's in modified settings OR if there are pending changes
-  const defaultValue = getDefaultValue(key);
-  const isChangedFromDefault = value !== defaultValue;
-  const isInModifiedSettings = modifiedSettings.has(key);
-
-  // Mark as modified if setting exists in current scope OR is in modified settings
-  if (settingExistsInScope(key, settings) || isInModifiedSettings) {
-    return `${valueString}*`; // * indicates setting is set in current scope
-  }
-  if (isChangedFromDefault || isInModifiedSettings) {
-    return `${valueString}*`; // * indicates changed from default value
-  }
-
-  return valueString;
 }
 
 export function nextBooleanSettingValue(

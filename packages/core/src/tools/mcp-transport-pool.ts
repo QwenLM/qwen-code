@@ -108,6 +108,13 @@ export class McpTransportPool {
   private readonly spawnInFlight = new Map<ConnectionId, Promise<PoolEntry>>();
   /** Reverse index for O(refs) `releaseSession`. */
   private readonly sessionToEntries = new Map<string, Set<ConnectionId>>();
+  // Entries disappear on failure before a session can be released. Keep weak
+  // owner references until session release so that late release still cancels
+  // that session's pending abort repairs without retaining its registry.
+  private readonly sessionOwners = new Map<
+    string,
+    Set<WeakRef<ToolRegistry>>
+  >();
   /**
    * Drain mutex: when `drainAll` is in progress, new
    * acquires reject so they don't latch onto entries that are about
@@ -148,6 +155,29 @@ export class McpTransportPool {
       entryOptions: options.entryOptions ?? defaultPoolEntryOptions,
       budget: options.budget,
     };
+  }
+
+  private rememberSessionOwner(
+    sessionId: string,
+    registry: ToolRegistry,
+  ): void {
+    const owners = this.sessionOwners.get(sessionId) ?? new Set();
+    let found = false;
+    for (const ref of owners) {
+      const owner = ref.deref();
+      if (!owner) owners.delete(ref);
+      if (owner === registry) found = true;
+    }
+    if (!found) owners.add(new WeakRef(registry));
+    this.sessionOwners.set(sessionId, owners);
+  }
+
+  private forgetSessionOwners(sessionId: string): void {
+    const owners = this.sessionOwners.get(sessionId);
+    this.sessionOwners.delete(sessionId);
+    for (const ref of owners ?? []) {
+      ref.deref()?.getMcpClientManager?.()?.invalidateAbortRepairTokens?.();
+    }
   }
 
   /**
@@ -220,6 +250,7 @@ export class McpTransportPool {
         `McpTransportPool is draining; refusing acquire for ${serverName} (session ${sessionId})`,
       );
     }
+    this.rememberSessionOwner(sessionId, sessionToolRegistry);
 
     // For pooled transports, fast-path attach to an existing entry
     // — that entry's prior reservation already covers the slot, no
@@ -522,6 +553,7 @@ export class McpTransportPool {
    * `acpAgent.killSession` to ensure no leaked refs.
    */
   releaseSession(sessionId: string): void {
+    this.forgetSessionOwners(sessionId);
     const ids = this.sessionToEntries.get(sessionId);
     if (!ids) return;
     // Snapshot the set since detach mutates state.
@@ -720,6 +752,9 @@ export class McpTransportPool {
     // attempting to attach mid-drain doesn't end up holding a handle
     // to an entry that's about to be force-closed.
     this.draining = true;
+    for (const sessionId of this.sessionOwners.keys()) {
+      this.forgetSessionOwners(sessionId);
+    }
     const deadline = Date.now() + timeoutMs;
 
     // Wait for in-flight spawn promises to settle BEFORE taking the

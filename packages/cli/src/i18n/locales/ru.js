@@ -7,6 +7,16 @@
 // Русский перевод для Qwen Code CLI
 // Ключ служит одновременно ключом перевода и текстом по умолчанию
 
+const pluralRules = new Intl.PluralRules('ru');
+
+function counted(one, few, many) {
+  return ({ count }) => {
+    const category = pluralRules.select(Number(count));
+    const noun = category === 'one' ? one : category === 'few' ? few : many;
+    return `{{count}} ${noun}`;
+  };
+}
+
 export default {
   user: 'пользователь',
   assistant: 'ассистент',
@@ -480,6 +490,7 @@ export default {
   'Debug Keystroke Logging': 'Логирование нажатий клавиш для отладки',
   'Language: UI': 'Язык: интерфейс',
   'Language: Model': 'Язык: модель',
+  'Language: Display Translation': 'Язык: перевод отображения',
   'Output Format': 'Формат вывода',
   'Hide Window Title': 'Скрыть заголовок окна',
   'Show Status in Title': 'Показывать статус в заголовке',
@@ -499,7 +510,6 @@ export default {
   'Screen Reader Mode': 'Режим программы чтения с экрана',
   'Max Session Turns': 'Макс. количество ходов сессии',
   'Skip Next Speaker Check': 'Пропустить проверку следующего говорящего',
-  'Skip Loop Detection': 'Пропустить обнаружение циклов',
   'Skip Startup Context': 'Пропустить начальный контекст',
   'Enable OpenAI Logging': 'Включить логирование OpenAI',
   'OpenAI Logging Directory': 'Директория логов OpenAI',
@@ -722,6 +732,7 @@ export default {
     'Расширение "{{name}}" не имеет настроек для конфигурирования.',
   'Settings for "{{name}}":': 'Настройки для "{{name}}":',
   '(workspace)': '(рабочее пространство)',
+  '(workspace default)': '(значение по умолчанию рабочего пространства)',
   '(user)': '(пользователь)',
   '[not set]': '[не задано]',
   '[value stored in keychain]': '[значение хранится в связке ключей]',
@@ -784,8 +795,11 @@ export default {
   // ============================================================================
   'Manage Qwen Code hooks': 'Управлять хуками Qwen Code',
   'List all configured hooks': 'Показать все настроенные хуки',
+  'No hooks were loaded.': 'Ни один хук не был загружен.',
+  'skipped (invalid args)': 'пропущен (недопустимый параметр args)',
   // Hooks - Dialog
   Hooks: 'Хуки',
+  'A hook stopped the turn: {{reason}}': 'Хук остановил ход: {{reason}}',
   'Loading hooks...': 'Загрузка хуков...',
   'Error loading hooks:': 'Ошибка загрузки хуков:',
   'Press Escape to close': 'Нажмите Escape для закрытия',
@@ -798,8 +812,6 @@ export default {
   'No hook events found.': 'События хуков не найдены.',
   '{{count}} hook configured': '{{count}} хук настроен',
   '{{count}} hooks configured': '{{count}} хуков настроено',
-  'This menu is read-only. To add or modify hooks, edit settings.json directly or ask Qwen Code.':
-    'Это меню только для чтения. Чтобы добавить или изменить хуки, отредактируйте settings.json напрямую или спросите Qwen Code.',
   'Reopen this menu to reload hook definitions.':
     'Откройте это меню повторно, чтобы перезагрузить определения хуков.',
   'Hook controls and HTTP security settings require a restart.':
@@ -1211,7 +1223,11 @@ export default {
   'disabled (not approved)': 'отключен (не одобрен)',
   'disabled (rejected)': 'отключен (отклонён)',
   'disabled (folder not trusted)': 'отключен (папка не доверенная)',
+  'disabled (persistently disabled in settings)':
+    'отключен (постоянно отключен в настройках)',
   'disabled (turned off for this session)': 'отключен (выключен в этой сессии)',
+  'disabled (auto-muted after repeated failures)':
+    'отключен (автозаглушение после повторных сбоев)',
   'Server:': 'Сервер:',
   Reconnect: 'Переподключить',
   'View tools': 'Просмотреть инструменты',
@@ -1313,10 +1329,6 @@ export default {
     'Нажмите любую клавишу для возврата к выбору типа авторизации.',
   'Waiting for Qwen OAuth authentication...':
     'Ожидание авторизации Qwen OAuth...',
-  'Authentication timed out. Please try again.':
-    'Время ожидания авторизации истекло. Пожалуйста, попробуйте снова.',
-  'Waiting for auth... (Press ESC or CTRL+C to cancel)':
-    'Ожидание авторизации... (Нажмите ESC или CTRL+C для отмены)',
   'Missing API key for OpenAI-compatible auth. Set settings.security.auth.apiKey, or set the {{envKeyHint}} environment variable.':
     'Отсутствует API Key для аутентификации, совместимой с OpenAI. Укажите settings.security.auth.apiKey или переменную окружения {{envKeyHint}}.',
   '{{envKeyHint}} environment variable not found. Please set it in your .env file or environment variables.':
@@ -1433,7 +1445,7 @@ export default {
   '{{count}} {{name}} file': '{{count}} файл {{name}}',
   '{{count}} {{name}} files': '{{count}} файла(ов) {{name}}',
   '{{count}} MCP server': '{{count}} MCP-сервер',
-  '{{count}} MCP servers': '{{count}} MCP-серверов',
+  '{{count}} MCP servers': counted('MCP-сервер', 'MCP-сервера', 'MCP-серверов'),
   '{{count}} Blocked': '{{count}} заблокирован(о)',
   '(ctrl+t to view)': '(ctrl+t для просмотра)',
   '(ctrl+t to toggle)': '(ctrl+t для переключения)',
@@ -1628,135 +1640,6 @@ export default {
   // ============================================================================
   // Loading Phrases
   // ============================================================================
-  WITTY_LOADING_PHRASES: [
-    'Мне повезёт!',
-    'Доставляем крутизну... ',
-    'Рисуем засечки на буквах...',
-    'Пробираемся через слизевиков..',
-    'Советуемся с цифровыми духами...',
-    'Сглаживание сплайнов...',
-    'Разогреваем ИИ-хомячков...',
-    'Спрашиваем волшебную ракушку...',
-    'Генерируем остроумный ответ...',
-    'Полируем алгоритмы...',
-    'Не торопите совершенство (или мой код)...',
-    'Завариваем свежие байты...',
-    'Пересчитываем электроны...',
-    'Задействуем когнитивные процессоры...',
-    'Ищем синтаксические ошибки во вселенной...',
-    'Секундочку, оптимизируем юмор...',
-    'Перетасовываем панчлайны...',
-    'Распутаваем нейросети...',
-    'Компилируем гениальность...',
-    'Загружаем yumor.exe...',
-    'Призываем облако мудрости...',
-    'Готовим остроумный ответ...',
-    'Секунду, идёт отладка реальности...',
-    'Запутываем варианты...',
-    'Настраиваем космические частоты...',
-    'Создаем ответ, достойный вашего терпения...',
-    'Компилируем единички и нолики...',
-    'Разрешаем зависимости... и экзистенциальные кризисы...',
-    'Дефрагментация памяти... и оперативной, и личной...',
-    'Перезагрузка модуля юмора...',
-    'Кэшируем самое важное (в основном мемы с котиками)...',
-    'Оптимизация для безумной скорости',
-    'Меняем биты... только байтам не говорите...',
-    'Сборка мусора... скоро вернусь...',
-    'Сборка интернетов...',
-    'Превращаем кофе в код...',
-    'Обновляем синтаксис реальности...',
-    'Переподключаем синапсы...',
-    'Ищем лишнюю точку с запятой...',
-    'Смазываем шестерёнки машины...',
-    'Разогреваем серверы...',
-    'Калибруем потоковый накопитель...',
-    'Включаем двигатель невероятности...',
-    'Направляем Силу...',
-    'Выравниваем звёзды для оптимального ответа...',
-    'Так скажем мы все...',
-    'Загрузка следующей великой идеи...',
-    'Минутку, я в потоке...',
-    'Готовлюсь ослепить вас гениальностью...',
-    'Секунду, полирую остроумие...',
-    'Держитесь, создаю шедевр...',
-    'Мигом, отлаживаю вселенную...',
-    'Момент, выравниваю пиксели...',
-    'Секунду, оптимизирую юмор...',
-    'Момент, настраиваю алгоритмы...',
-    'Варп-прыжок активирован...',
-    'Добываем кристаллы дилития...',
-    'Без паники...',
-    'Следуем за белым кроликом...',
-    'Истина где-то здесь... внутри...',
-    'Продуваем картридж...',
-    'Загрузка... Сделай бочку!',
-    'Ждем респауна...',
-    'Делаем Дугу Кесселя менее чем за 12 парсеков...',
-    'Тортик — не ложь, он просто ещё грузится...',
-    'Возимся с экраном создания персонажа...',
-    'Минутку, ищу подходящий мем...',
-    "Нажимаем 'A' для продолжения...",
-    'Пасём цифровых котов...',
-    'Полируем пиксели...',
-    'Ищем подходящий каламбур для экрана загрузки...',
-    'Отвлекаем вас этой остроумной фразой...',
-    'Почти готово... вроде...',
-    'Наши хомячки работают изо всех сил...',
-    'Гладим Облачко по голове...',
-    'Гладим кота...',
-    'Рикроллим начальника...',
-    'Never gonna give you up, never gonna let you down...',
-    'Лабаем бас-гитару...',
-    'Пробуем снузберри на вкус...',
-    'Иду до конца, иду на скорость...',
-    'Is this the real life? Is this just fantasy?...',
-    'У меня хорошее предчувствие...',
-    'Дразним медведя... (Не лезь...)',
-    'Изучаем свежие мемы...',
-    'Думаем, как сделать это остроумнее...',
-    'Хмм... дайте подумать...',
-    'Как называется бумеранг, который не возвращается? Палка...',
-    'Почему компьютер простудился? Потому что оставил окна открытыми...',
-    'Почему программисты не любят гулять на улице? Там среда не настроена...',
-    'Почему программисты предпочитают тёмную тему? Потому что в темноте не видно багов...',
-    'Почему разработчик разорился? Потому что потратил весь свой кэш...',
-    'Что можно делать со сломанным карандашом? Ничего — он тупой...',
-    'Провожу настройку методом тыка...',
-    'Ищем, какой стороной вставлять флешку...',
-    'Следим, чтобы волшебный дым не вышел из проводов...',
-    'Пытаемся выйти из Vim...',
-    'Раскручиваем колесо для хомяка...',
-    'Это не баг, а фича...',
-    'Поехали!',
-    'Я вернусь... с ответом.',
-    'Мой другой процесс — это ТАРДИС...',
-    'Общаемся с духом машины...',
-    'Даем мыслям замариноваться...',
-    'Только что вспомнил, куда положил ключи...',
-    'Размышляю над сферой...',
-    'Я видел такое, что вам, людям, и не снилось... пользователя, читающего эти сообщения.',
-    'Инициируем задумчивый взгляд...',
-    'Что сервер заказывает в баре? Пинг-коладу.',
-    'Почему Java-разработчики не убираются дома? Они ждут сборщик мусора...',
-    'Заряжаем лазер... пиу-пиу!',
-    'Делим на ноль... шучу!',
-    'Ищу взрослых для присмот... в смысле, обрабатываю.',
-    'Делаем бип-буп.',
-    'Буферизация... даже ИИ нужно время подумать.',
-    'Запутываем квантовые частицы для быстрого ответа...',
-    'Полируем хром... на алгоритмах.',
-    'Вы ещё не развлеклись?! Разве вы не за этим сюда пришли?!',
-    'Призываем гремлинов кода... для помощи, конечно же.',
-    'Ждем, пока закончится звук dial-up модема...',
-    'Перекалибровка юморометра.',
-    'Мой другой экран загрузки ещё смешнее.',
-    'Кажется, где-то по клавиатуре гуляет кот...',
-    'Улучшаем... Ещё улучшаем... Всё ещё грузится.',
-    'Это не баг, это фича... экрана загрузки.',
-    'Пробовали выключить и включить снова? (Экран загрузки, не меня!)',
-    'Нужно построить больше пилонов...',
-  ],
 
   // ============================================================================
   // Extension Settings Input
@@ -1931,6 +1814,9 @@ export default {
   'Press Enter to confirm, Esc to cancel':
     'Enter для подтверждения, Esc для отмены',
   'Status:': 'Статус:',
+  'Key:': 'Ключ:',
+  'Mute:': 'Отключение:',
+  'Health:': 'Состояние:',
   'Command:': 'Команда:',
   'Working Directory:': 'Рабочий каталог:',
   'No server selected': 'Сервер не выбран',
@@ -1977,9 +1863,16 @@ export default {
   Cancel: 'Отмена',
   'Your answers:': 'Ваши ответы:',
   '(not answered)': '(не отвечено)',
+  '(Recommended)': '(Рекомендуется)',
   'Ready to submit your answers?': 'Готовы отправить свои ответы?',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     '↑/↓: Навигация | ←/→: Переключение вкладок | Enter: Выбор',
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Навигация | ←/→: Переключение вкладок | Space: Переключить | Enter: Подтвердить | Esc: Отмена',
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    '↑/↓: Навигация | ←/→: Переключение вкладок | Enter: Выбор | Esc: Отмена',
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Навигация | Space: Переключить | Enter: Подтвердить | Esc: Отмена',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓: Навигация | Enter: Выбор | Esc: Отмена',
   'Authenticate using Qwen OAuth': 'Аутентификация через Qwen OAuth',
@@ -2172,6 +2065,8 @@ export default {
   'Loading suggestions...': 'Загрузка предложений...',
   'Show context window usage breakdown. Use "/context detail" for per-item breakdown.':
     'Показать разбивку использования окна контекста. Используйте "/context detail" для детализации по элементам.',
+  'Save the context window for the current model.':
+    'Сохранить размер окна контекста для текущей модели.',
   'Show per-item context usage breakdown.':
     'Показать разбивку использования контекста по элементам.',
 
@@ -2291,6 +2186,8 @@ export default {
     'Невозможно проверить обновления: {{reason}}',
   'Update successful! The new version will be used on your next run.':
     'Обновление успешно! Новая версия будет использована при следующем запуске.',
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    'Обновление уже выполняется. После его завершения перезапустите Qwen Code.',
   'Update downloaded. It will be applied after you exit this session.':
     'Обновление загружено. Оно будет применено после выхода из этого сеанса.',
   'Update failed: {{error}}': 'Ошибка обновления: {{error}}',
@@ -2339,21 +2236,33 @@ export default {
   // reload-plugins command
   // ============================================================================
   '{{count}} extension': '{{count}} расширение',
-  '{{count}} extensions': '{{count}} расширений',
+  '{{count}} extensions': counted('расширение', 'расширения', 'расширений'),
   '{{count}} command': '{{count}} команда',
-  '{{count}} commands': '{{count}} команд',
+  '{{count}} commands': counted('команда', 'команды', 'команд'),
   '{{count}} skill': '{{count}} навык',
-  '{{count}} skills': '{{count}} навыков',
+  '{{count}} skills': counted('навык', 'навыка', 'навыков'),
   '{{count}} agent': '{{count}} агент',
-  '{{count}} agents': '{{count}} агентов',
+  '{{count}} agents': counted('агент', 'агента', 'агентов'),
   '{{count}} workflow': '{{count}} рабочий процесс',
-  '{{count}} workflows': '{{count}} рабочих процессов',
+  '{{count}} workflows': counted(
+    'рабочий процесс',
+    'рабочих процесса',
+    'рабочих процессов',
+  ),
   '{{count}} hook': '{{count}} хук',
-  '{{count}} hooks': '{{count}} хуков',
+  '{{count}} hooks': counted('хук', 'хука', 'хуков'),
   '{{count}} extension MCP server': '{{count}} MCP-сервер расширения',
-  '{{count}} extension MCP servers': '{{count}} MCP-серверов расширения',
+  '{{count}} extension MCP servers': counted(
+    'MCP-сервер расширения',
+    'MCP-сервера расширения',
+    'MCP-серверов расширения',
+  ),
   '{{count}} extension LSP server': '{{count}} LSP-сервер расширения',
-  '{{count}} extension LSP servers': '{{count}} LSP-серверов расширения',
+  '{{count}} extension LSP servers': counted(
+    'LSP-сервер расширения',
+    'LSP-сервера расширения',
+    'LSP-серверов расширения',
+  ),
   'Reload extension changes from disk':
     'Перезагрузить изменения расширений с диска',
   'Reloaded extensions: {{summary}}': 'Перезагружены расширения: {{summary}}',
@@ -2445,12 +2354,14 @@ export default {
     ' Кредиты должны обновиться через {{time}}.',
   '{{days}} and {{hours}}': '{{days}} и {{hours}}',
   '1 day': '1 день',
-  '{{count}} days': '{{count}} дней',
+  '{{count}} days': counted('день', 'дня', 'дней'),
   '1 hour': '1 час',
-  '{{count}} hours': '{{count}} часов',
+  '{{count}} hours': counted('час', 'часа', 'часов'),
   Retry: 'Повторить',
   'Connecting…': 'Подключение…',
   'Loading models from provider…': 'Загрузка моделей провайдера…',
+  'Could not list models. Enter model IDs manually.':
+    'Не удалось получить список моделей. Введите идентификаторы моделей вручную.',
   'Recommended models · provider list unavailable, showing built-ins':
     'Рекомендуемые модели · список провайдера недоступен, показаны встроенные',
   'Cannot disable an extension-provided MCP server here.':
@@ -2634,6 +2545,7 @@ export default {
   'toolDisplayName.RecordSource': 'Записать источник',
   'toolDisplayName.ReportFindings': 'Сообщить о находках',
   'toolDisplayName.DisplayImage': 'Показать изображение',
+  'toolDisplayName.PruneToolResult': 'Сократить результат инструмента',
   'toolDisplayName.Skill': 'Навык',
   'toolDisplayName.EnterPlanMode': 'Войти в режим планирования',
   'toolDisplayName.ExitPlanMode': 'Выйти из режима планирования',
@@ -2648,10 +2560,12 @@ export default {
   'toolDisplayName.AutofixPr': 'Автоисправление PR',
   'toolDisplayName.LoopWakeup': 'Пробуждение цикла',
   'toolDisplayName.CreateSubSession': 'Создать подсессию',
+  'toolDisplayName.ListSubSessions': 'Список подсессий',
+  'toolDisplayName.WaitSubSessions': 'Дождаться подсессий',
   'toolDisplayName.ListAgents': 'Список Agent',
   'toolDisplayName.TaskCreate': 'Создать задачу',
   'toolDisplayName.TaskUpdate': 'Обновить задачу',
-  'toolDisplayName.TaskList': 'Список задач',
+  'toolDisplayName.TaskList': 'Список задач команды',
   'toolDisplayName.TaskStop': 'Остановить задачу',
   'toolDisplayName.TeamCreate': 'Создать команду',
   'toolDisplayName.TeamDelete': 'Удалить команду',
@@ -2727,7 +2641,12 @@ export default {
     'URL страниц YouTube нельзя отправить как нативный видеоввод. Скачайте видео в рабочую область и передайте локальный путь к файлу в /learn.',
   'The local video could not be attached for /learn.':
     'Не удалось прикрепить локальное видео для /learn.',
-  'Code Mode Only (Experimental)': 'Только режим кода (экспериментально)',
+  'Tool Mode': 'Режим вызова инструментов',
+  'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.':
+    'Вызывайте инструменты напрямую, запускайте каждый exec в новой песочнице JavaScript или сохраняйте переменные JavaScript между вызовами exec в основном сеансе. В безопасном и минимальном режимах инструменты вызываются напрямую.',
+  Direct: 'Прямой вызов',
+  'Code Mode': 'Режим кода',
+  'Persistent REPL': 'REPL с сохранением состояния',
   'Mods (Experimental)': 'Mods (экспериментально)',
   'Enable experimental Mods from enabled extensions in trusted local terminal, headless and ACP sessions. Restart required.':
     'Включает экспериментальные Mods из включённых расширений в доверенном локальном терминале, сессиях без интерфейса и ACP. Требуется перезапуск.',
@@ -2842,6 +2761,8 @@ export default {
   'Configure models in settings.modelProviders and ensure the required environment variables are set. In interactive mode, run /auth to configure or switch providers, or run /model --compaction without a model to choose from configured models.':
     'Настройте модели в settings.modelProviders и задайте нужные переменные окружения. В интерактивном режиме выполните /auth, чтобы настроить или сменить провайдера, либо /model --compaction без модели, чтобы выбрать из уже настроенных.',
   'Voice Model': 'Голосовая модель',
+  'No voice detected. Please start speaking':
+    'Речь не обнаружена. Пожалуйста, начните говорить.',
   'Selected compaction model is unavailable.':
     'Выбранная модель сжатия недоступна.',
   'Selected voice model is unavailable.':
@@ -3186,4 +3107,111 @@ export default {
     'Подсказка: используйте /btw, чтобы задать короткий побочный вопрос, не прерывая текущую работу',
   '(The model tried to call {{tool}} instead of answering directly. Try rephrasing or ask in the main conversation.)':
     '(Модель попыталась вызвать {{tool}} вместо прямого ответа. Переформулируйте вопрос или задайте его в основном разговоре.)',
+  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
+    'Использование: /hooks [list | doctor | disable <цель|--broken|--all> | enable <цель|--all> | remove <цель> [--scope <область>]]',
+  'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.':
+    'Нет активной системы hooks для перезагрузки. Изменения настроек hooks вступят в силу после перезапуска этой сессии.',
+  'The all-hooks switch is saved, but its value is read when a session is initialized; restart this session to apply it.':
+    'Переключатель всех hooks сохранён, но его значение читается при инициализации сессии; перезапустите эту сессию, чтобы применить его.',
+  'Settings could not be read; the previous hooks are still active.':
+    'Не удалось прочитать настройки; предыдущие hooks остаются активными.',
+  'System settings could not be read ({{paths}}); hooks from them are unchanged, and other hook edits were applied.':
+    'Не удалось прочитать системные настройки ({{paths}}); их hooks остались без изменений, а остальные правки hooks применены.',
+  'Settings written to {{scope}} could not be reloaded.':
+    'Настройки, записанные в {{scope}}, не удалось перезагрузить.',
+  'Workspace settings are not active here; use --scope user.':
+    'Настройки рабочей области здесь не активны; используйте --scope user.',
+  'No {{event}} hooks are configured in {{scope}} settings.':
+    'В настройках {{scope}} не настроены hooks {{event}}.',
+  'The {{event}} definition no longer exists.':
+    'Определение {{event}} больше не существует.',
+  'Already disabled in user settings: {{key}}.':
+    'Уже отключено в пользовательских настройках: {{key}}.',
+  'All {{count}} broken hook(s) are already disabled in user settings.':
+    'Все {{count}} неисправных hooks уже отключены в пользовательских настройках.',
+  'No matching entry for {{key}} was found in hooks.disabled.':
+    'В hooks.disabled не найдено подходящей записи для {{key}}.',
+  'Kept the name entry {{name}} in hooks.disabled: another hook still uses it.':
+    'Запись имени {{name}} в hooks.disabled сохранена: другой hook всё ещё её использует.',
+  'The same hook is still defined in system settings and keeps running; that file is administrator-owned.':
+    'Тот же hook по-прежнему определён в системных настройках и продолжает выполняться; этот файл принадлежит администратору.',
+  'Remove: /hooks remove {{target}}': 'Удалить: /hooks remove {{target}}',
+  'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
+    'Переключатели отдельных хуков сохраняют настройки; они не гарантируют немедленного изменения в активной сессии.',
+  'A target is required.': 'Требуется цель.',
+  'System hooks live in an administrator-owned settings file and cannot be removed here.':
+    'Системные хуки находятся в файле настроек, принадлежащем администратору, и не могут быть удалены здесь.',
+  'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.':
+    'Полный ключ соответствует нескольким определениям хуков в этой области. Удалите по уникальному имени хука или отредактируйте settings.json.',
+  'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.':
+    'Полный ключ соответствует разным определениям хуков в разных областях. Укажите --scope user или --scope workspace либо удалите по уникальному имени хука.',
+  'Removed {{key}} from {{scope}} settings.':
+    '{{key}} удалён из настроек {{scope}}.',
+  '"{{target}}" matches more than one hook: {{candidates}}':
+    '"{{target}}" соответствует нескольким хукам: {{candidates}}',
+  'No hook matches "{{target}}".': 'Ни один хук не соответствует "{{target}}".',
+  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning(s).':
+    'Состояние хуков: настроено {{total}}, сломано {{broken}}, предупреждений {{warning}}.',
+  'No hook problems found.': 'Проблем с хуками не найдено.',
+  'Disable: /hooks disable {{key}}': 'Отключить: /hooks disable {{key}}',
+  'Disable every broken hook: /hooks disable --broken':
+    'Отключить все сломанные хуки: /hooks disable --broken',
+  'No broken hooks found.': 'Сломанных хуков не найдено.',
+  'Disabled {{count}} broken hook(s) in user settings.':
+    'Отключено сломанных хуков в пользовательских настройках: {{count}}.',
+  'A target is required, or use --broken or --all.':
+    'Требуется цель, либо используйте --broken или --all.',
+  'Added {{key}} to hooks.disabled in user settings.':
+    '{{key}} добавлен в hooks.disabled в пользовательских настройках.',
+  'disableAllHooks set to false in user settings.':
+    'disableAllHooks установлен в false в пользовательских настройках.',
+  'Another scope overrides disableAllHooks with false.':
+    'Другая область переопределяет disableAllHooks как false.',
+  'disableAllHooks set to true in user settings.':
+    'disableAllHooks установлен в true в пользовательских настройках.',
+  'Another scope still sets disableAllHooks: true.':
+    'Другая область всё ещё задаёт disableAllHooks: true.',
+  'A target is required, or use --all.':
+    'Требуется цель, либо используйте --all.',
+  'Still disabled by hooks.disabled in: {{scopes}}.':
+    'Всё ещё отключён через hooks.disabled в: {{scopes}}.',
+  'Failed to update hooks: {{error}}': 'Не удалось обновить хуки: {{error}}',
+  'Hook definitions reloaded.': 'Определения хуков перезагружены.',
+  'Hooks were saved, but reloading failed: {{error}}':
+    'Хуки сохранены, но перезагрузка не удалась: {{error}}',
+  'Session hooks cannot be toggled: they are registered for this session only.':
+    'Хуки сеанса нельзя переключить: они зарегистрированы только для этого сеанса.',
+  'Hook enabled in {{scopes}} settings.':
+    'Хук включён в настройках {{scopes}}.',
+  'Hook disabled in {{scopes}} settings.':
+    'Хук отключён в настройках {{scopes}}.',
+  'Changed hooks.disabled in {{scopes}} settings.':
+    'hooks.disabled изменён в настройках {{scopes}}.',
+  'All hooks are disabled by disableAllHooks.':
+    'Все хуки отключены переключателем disableAllHooks.',
+  'Workspace is untrusted: its hooks are listed but do not run.':
+    'Рабочая область не доверенная: её хуки перечислены, но не выполняются.',
+  'All hooks are still disabled by disableAllHooks: true.':
+    'Все хуки по-прежнему отключены через disableAllHooks: true.',
+  'Failed to toggle hook: {{error}}': 'Не удалось переключить хук: {{error}}',
+  'disabled (hooks.disabled)': 'отключено (hooks.disabled)',
+  'disabled (enabled: false)': 'отключено (enabled: false)',
+  'Project hook settings are not available in this session.':
+    'Настройки хуков проекта недоступны в этой сессии.',
+  'This hook is disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    'Этот хук отключён через "enabled": false в определении расширения; отредактируйте файл хуков расширения, чтобы включить его снова.',
+  'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    'Этот хук отключён через "enabled": false в своём определении; отредактируйте settings.json, чтобы включить его снова.',
+  'Still disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    'По-прежнему отключён через "enabled": false в определении расширения; отредактируйте файл хуков расширения, чтобы включить его снова.',
+  'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    'По-прежнему отключён через "enabled": false в своём определении; отредактируйте settings.json, чтобы включить его снова.',
+  'Space or d to toggle · Enter to select · Esc to go back':
+    'Пробел или d — переключить · Enter — выбрать · Esc — назад',
+  'Press Space or d to toggle this hook.':
+    'Нажмите пробел или d, чтобы переключить этот хук.',
+  'Space or d to toggle · Esc to go back':
+    'Пробел или d — переключить · Esc — назад',
+  'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
+    'Чтобы добавить или изменить хуки, отредактируйте settings.json напрямую или спросите Qwen Code.',
 };

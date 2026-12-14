@@ -69,6 +69,7 @@ export interface DaemonMessageToolCall {
   /** Stable producer identity from the daemon tool-block projection only. */
   generatedUiToolCallId?: string;
   title?: string;
+  titleIsMachine?: boolean;
   content?: readonly DaemonMessageToolCallContent[];
   rawOutput?: unknown;
   toolResult?: components['schemas']['PublicToolResult'];
@@ -195,6 +196,8 @@ export interface DaemonThinkingMessage extends DaemonMessageMeta {
   role: 'thinking';
   content: string;
   isStreaming?: boolean;
+  /** Identifies a subagent's thought rendered without its parent tool card. */
+  parentToolCallId?: string;
 }
 
 export interface DaemonToolGroupMessage extends DaemonMessageMeta {
@@ -210,9 +213,11 @@ export interface DaemonToolGroupMessage extends DaemonMessageMeta {
    * trail the last tool.
    */
   thoughts?: Array<{
+    id?: string;
     content: string;
     isStreaming?: boolean;
     beforeToolCallId?: string;
+    parentToolCallId?: string;
   }>;
 }
 

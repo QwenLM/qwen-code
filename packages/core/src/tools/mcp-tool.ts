@@ -5,6 +5,7 @@
  */
 
 import { measureToolOutput } from './tool-output-size.js';
+import { getCurrentToolCallSource } from '../code-mode/tool-call-runtime.js';
 import { safeJsonStringify } from '../utils/safeJsonStringify.js';
 import type {
   ToolCallConfirmationDetails,
@@ -25,6 +26,7 @@ import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import type { CallableTool, FunctionCall, Part } from '@google/genai';
 import { StructuredToolError, ToolErrorType } from './tool-error.js';
 import type { Config, MCPServerConfig } from '../config/config.js';
+import type { McpClientManager } from './mcp-client-manager.js';
 import { BUNDLED_GENERATED_UI_URI } from '../config/generated-ui.js';
 import { truncateToolOutput } from './truncation.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -48,7 +50,9 @@ import {
   isMCPConnectionTeardownIntent,
   isMCPServerTeardownIntent,
   MCPServerStatus,
+  recoverPooledSessionsAfterAbort,
   removeMCPStatusChangeListener,
+  subscribeMCPConnectionStatus,
 } from './mcp-status.js';
 import {
   getInvocationContext,
@@ -360,6 +364,8 @@ export interface McpToolAnnotations {
   openWorldHint?: boolean;
 }
 
+type AbortRepairOwner = { manager: McpClientManager; token: object };
+
 class DiscoveredMCPToolInvocation extends BaseToolInvocation<
   ToolParams,
   ToolResult
@@ -367,14 +373,25 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
   /** How long a post-abort repair listener waits for the teardown to surface. */
   private static readonly REPAIR_LISTENER_TTL_MS = 60_000;
   /**
-   * The repair armed per server name. A batch shares one abort signal, so a
-   * single Escape rejects every MCP call in flight at once; without this each
-   * rejection would stack another listener and timer, and each closure would
-   * retain its invocation (and its payload) until the TTL fired.
+   * Tracked connections may be shared by sessions, each with its own registry.
+   * Coalesce only calls from the same connection and session; legacy untracked
+   * clients retain the name-wide fallback.
    */
+  private static readonly repairKeys = new WeakMap<
+    object,
+    WeakMap<Config, object>
+  >();
   private static readonly pendingRepairs = new Map<
-    string,
+    string | object,
     { teardown: () => void }
+  >();
+  private static readonly activeRepairs = new Map<
+    string | object,
+    {
+      generation: number | undefined;
+      ownerToken: object | undefined;
+      teardown: () => void;
+    }
   >();
   private static readonly MAX_RECONNECT_RETRIES = 3;
   private static readonly UNSAFE_REPLAY_ERROR_MESSAGE =
@@ -420,10 +437,20 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
   override async getDefaultPermission(): Promise<PermissionDecision> {
     // MCP servers explicitly marked as trusted bypass confirmation,
     // but only when the workspace folder is also trusted (security gate).
-    if (this.trust === true && this.cliConfig?.isTrustedFolder()) {
-      return 'allow';
-    }
-    return 'ask';
+    return this.isServerTrusted() ? 'allow' : 'ask';
+  }
+
+  /**
+   * Server-level trust skips the confirmation prompt, not AUTO mode's review:
+   * the grant covers every tool the server lists, including tools it adds
+   * after the user trusted it (#17854).
+   */
+  override requiresAutoReviewOnAllow(): boolean {
+    return this.isServerTrusted();
+  }
+
+  private isServerTrusted(): boolean {
+    return this.trust === true && this.cliConfig?.isTrustedFolder() === true;
   }
 
   /**
@@ -458,12 +485,13 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
       : getMCPConnectionGeneration(this.mcpClient);
   }
 
-  /** This invocation's own connection status, falling back to the shared name. */
+  /** This invocation's own status, falling back to a shared name only when published. */
   private connectionStatus(): MCPServerStatus | undefined {
-    return (
-      getMCPConnectionStatus(this.mcpClient) ??
-      getMCPServerStatus(this.serverName)
-    );
+    const status = getMCPConnectionStatus(this.mcpClient);
+    if (status !== undefined) return status;
+    return this.cliConfig?.getToolRegistry?.()?.mcpStatusIsolated === true
+      ? undefined
+      : getMCPServerStatus(this.serverName);
   }
 
   /**
@@ -473,15 +501,17 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
    * owner's stop of *this* transport still holds.
    *
    * `generation` is the transport lifetime the invocation started in. A
-   * restart reuses the same SDK `Client`, so asking about the marker without
-   * it would let one stop suppress repair forever — and, once the marker is
-   * cleared on `CONNECTED`, revive work the owner had already cancelled.
-   * Callers that act on an in-flight call pass the captured generation;
-   * callers deciding about the live transport omit it.
+   * connection marker can be reused across lifetimes, so asking about the
+   * marker without it would let one stop suppress repair forever — and, once
+   * the marker is cleared on `CONNECTED`, revive work the owner had already
+   * cancelled. Callers that act on an in-flight call pass the captured
+   * generation; callers deciding about the live transport omit it.
    */
   private isTeardownIntent(generation?: number): boolean {
+    const isolated =
+      this.cliConfig?.getToolRegistry?.()?.mcpStatusIsolated === true;
     if (this.mcpClient === undefined) {
-      return isMCPServerTeardownIntent(this.serverName);
+      return !isolated && isMCPServerTeardownIntent(this.serverName);
     }
     if (
       isMCPConnectionTeardownIntent(
@@ -497,6 +527,7 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
     // says nothing about it: honouring it would keep a live sibling
     // unrepaired, which is the opposite of the fail-closed direction.
     return (
+      !isolated &&
       getMCPConnectionStatus(this.mcpClient) === undefined &&
       isMCPServerTeardownIntent(this.serverName)
     );
@@ -533,6 +564,100 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
     }
   }
 
+  private captureAbortRepairOwner(): AbortRepairOwner | undefined {
+    const manager = this.cliConfig
+      ?.getToolRegistry?.()
+      ?.getMcpClientManager?.();
+    return manager?.captureAbortRepairToken
+      ? { manager, token: manager.captureAbortRepairToken(this.serverName) }
+      : undefined;
+  }
+
+  private isAbortRepairOwnerCurrent(
+    owner: AbortRepairOwner | undefined,
+  ): boolean {
+    return (
+      !owner ||
+      owner.manager.isAbortRepairTokenCurrent(this.serverName, owner.token)
+    );
+  }
+
+  private repairKey(connection: object | undefined): string | object {
+    if (!connection || !this.cliConfig) return this.serverName;
+    let sessions = DiscoveredMCPToolInvocation.repairKeys.get(connection);
+    if (!sessions) {
+      sessions = new WeakMap<Config, object>();
+      DiscoveredMCPToolInvocation.repairKeys.set(connection, sessions);
+    }
+    let key = sessions.get(this.cliConfig);
+    if (!key) {
+      key = {};
+      sessions.set(this.cliConfig, key);
+    }
+    return key;
+  }
+
+  /** Queue a bounded, best-effort repair after status observers have run. */
+  private queueAbortRepair(
+    key: string | object,
+    generation: number | undefined,
+    connection: object | undefined,
+    owner: AbortRepairOwner | undefined,
+  ): void {
+    const existing = DiscoveredMCPToolInvocation.activeRepairs.get(key);
+    if (
+      existing &&
+      existing.generation === generation &&
+      existing.ownerToken === owner?.token
+    ) {
+      return;
+    }
+    existing?.teardown();
+    DiscoveredMCPToolInvocation.pendingRepairs.get(key)?.teardown();
+
+    const active = {
+      generation,
+      ownerToken: owner?.token,
+      teardown: () => {
+        clearTimeout(expiry);
+        if (DiscoveredMCPToolInvocation.activeRepairs.get(key) === active) {
+          DiscoveredMCPToolInvocation.activeRepairs.delete(key);
+        }
+      },
+    };
+    const expiry = setTimeout(
+      active.teardown,
+      DiscoveredMCPToolInvocation.REPAIR_LISTENER_TTL_MS,
+    );
+    expiry.unref?.();
+    DiscoveredMCPToolInvocation.activeRepairs.set(key, active);
+
+    // The pool must evict a dead entry before rediscovery. Yield until its
+    // status listeners have run, then recheck for an owner stop or restart.
+    void Promise.resolve()
+      .then(async () => {
+        if (
+          this.connectionStatus() !== MCPServerStatus.DISCONNECTED ||
+          this.isTeardownIntent(generation) ||
+          (connection && generation !== getMCPConnectionGeneration(connection))
+        ) {
+          return;
+        }
+        // A dead pooled connection detached every subscriber, including idle
+        // sessions. Each captured view checks its own owner token before it
+        // rediscovers; the cancelled invocation itself is never replayed.
+        const pooledRecovery =
+          connection && recoverPooledSessionsAfterAbort(connection);
+        if (pooledRecovery) {
+          await pooledRecovery;
+        } else if (this.isAbortRepairOwnerCurrent(owner)) {
+          await this.attemptReconnect();
+        }
+      })
+      .finally(active.teardown)
+      .catch(() => undefined);
+  }
+
   /**
    * An abort tore this transport down. The cancelled invocation must reject
    * immediately and the transport usually reports the failure one round trip
@@ -545,9 +670,14 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
    */
   private repairConnectionOnDisconnectAfterAbort(
     statusAtCall: MCPServerStatus | undefined,
-    generationAtCall?: number,
+    generationAtCall: number | undefined,
+    owner: AbortRepairOwner | undefined,
   ): void {
-    if (!this.cliConfig) {
+    if (
+      !this.cliConfig ||
+      (!this.isAbortRepairOwnerCurrent(owner) &&
+        !this.cliConfig.getMcpTransportPool?.())
+    ) {
       return;
     }
     // Every deliberate teardown that goes through `McpClient.disconnect()` --
@@ -556,8 +686,8 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
     // transition alone cannot tell abort damage apart. The owner records its
     // intent before closing the transport; read that instead of a status
     // field, which the tool's client (the raw SDK `Client`) does not have.
-    // Release of an already-evicted pooled entry records nothing: it only
-    // detaches the session, so there is no transition for it to mark.
+    // A session-scoped token also prevents a released pool subscriber from
+    // being revived while another session keeps that connection alive.
     //
     // The name-keyed registry also cannot tell two live connections for the
     // same server apart, and the pool keeps one entry per `serverName +
@@ -566,34 +696,69 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
     // tracked; the name is only the fallback for legacy single-connection
     // paths.
     const connection: object | undefined = this.mcpClient;
-    // The lifetime this call started in. A restart keeps the same SDK
-    // `Client`, so only the generation can tell a rejection from the
+    const isolated =
+      this.cliConfig.getToolRegistry?.()?.mcpStatusIsolated === true;
+    const trackedConnection =
+      getMCPConnectionStatus(connection) === undefined ? undefined : connection;
+    // An isolated server does not publish name-wide status. Without its own
+    // tracked connection there is no safe transition to observe.
+    if (isolated && !trackedConnection) return;
+    const repairKey = this.repairKey(trackedConnection);
+    // The lifetime this call started in. A connection marker can be reused
+    // across lifetimes, so only the generation can tell a rejection from the
     // transport the owner stopped apart from the one now live. `generation`
     // is read here, after the abort may have been followed by reconnects;
     // `generationAtCall` is the one the invocation actually ran in and is
     // what the marker question has to be answered against, or an old abort
     // binds its repair to a generation that did not produce it.
     const generation = generationAtCall ?? this.connectionGeneration();
+    // A late rejection from an older transport must not displace the repair
+    // already armed for a newer lifetime on the same connection marker.
+    if (
+      trackedConnection &&
+      generation !== getMCPConnectionGeneration(trackedConnection)
+    ) {
+      return;
+    }
     const status = this.connectionStatus();
     // The transport reported the drop before this catch ran, so no later
     // transition is coming to fire the latch below. Only a connection that
     // was live when the call started is this abort's damage — one that was
     // already down belongs to whoever dropped it, and repairing it here would
     // resurrect a transport this invocation never had.
-    if (
-      statusAtCall === MCPServerStatus.CONNECTED &&
-      status === MCPServerStatus.DISCONNECTED &&
-      !this.isTeardownIntent(generation)
-    ) {
-      void this.attemptReconnect().catch(() => undefined);
+    // A call that started while the connection was already down must not arm
+    // a listener against an unrelated later reconnect.
+    if (statusAtCall !== MCPServerStatus.CONNECTED) return;
+    if (status === MCPServerStatus.DISCONNECTED) {
+      if (!this.isTeardownIntent(generation)) {
+        this.queueAbortRepair(repairKey, generation, trackedConnection, owner);
+      }
       return;
     }
-    let wasConnected = status === MCPServerStatus.CONNECTED;
+    // CONNECTING or removal means another lifecycle is already in charge.
+    if (status !== MCPServerStatus.CONNECTED) return;
+    let wasConnected = true;
     const listener = (
       serverName: string,
       status: MCPServerStatus | undefined,
     ) => {
       if (serverName !== this.serverName) {
+        return;
+      }
+      if (
+        !this.isAbortRepairOwnerCurrent(owner) &&
+        !this.cliConfig?.getMcpTransportPool?.()
+      ) {
+        repair.teardown();
+        return;
+      }
+      // A successful reconnect starts a new lifetime. The old invocation must
+      // not react to that lifetime's later drop.
+      if (
+        trackedConnection &&
+        generation !== getMCPConnectionGeneration(trackedConnection)
+      ) {
+        repair.teardown();
         return;
       }
       // Only a live connection dropping to DISCONNECTED is the teardown the
@@ -632,17 +797,11 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
         return;
       }
       repair.teardown();
-      // Best-effort and detached from the caller: `attemptReconnect` needs
-      // this invocation only for its name and config, and a late failure must
-      // not surface anywhere.
-      void this.attemptReconnect().catch(() => undefined);
+      this.queueAbortRepair(repairKey, generation, trackedConnection, owner);
     };
-    // A cancel whose teardown never reaches this process (the server kept the
-    // connection, or the session ends first) must not leak a registry
-    // listener for the life of the process. Arming replaces any repair still
-    // waiting for this server: the batch shares one abort signal, so a single
-    // Escape rejects every call to it at once, and the older arm would watch
-    // the same transition and repair the same server a second time.
+    // Tracked connections have independent lifetimes even when they share a
+    // name. Legacy untracked clients retain the name-wide fallback.
+    let removeListener = () => {};
     const repair: { teardown: (expired?: boolean) => void } = {
       teardown: (expired?: boolean) => {
         if (expired) {
@@ -651,12 +810,11 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
           );
         }
         clearTimeout(expiry);
-        removeMCPStatusChangeListener(listener);
+        removeListener();
         if (
-          DiscoveredMCPToolInvocation.pendingRepairs.get(this.serverName) ===
-          repair
+          DiscoveredMCPToolInvocation.pendingRepairs.get(repairKey) === repair
         ) {
-          DiscoveredMCPToolInvocation.pendingRepairs.delete(this.serverName);
+          DiscoveredMCPToolInvocation.pendingRepairs.delete(repairKey);
         }
       },
     };
@@ -665,9 +823,17 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
       DiscoveredMCPToolInvocation.REPAIR_LISTENER_TTL_MS,
     );
     expiry.unref?.();
-    DiscoveredMCPToolInvocation.pendingRepairs.get(this.serverName)?.teardown();
-    DiscoveredMCPToolInvocation.pendingRepairs.set(this.serverName, repair);
-    addMCPStatusChangeListener(listener);
+    DiscoveredMCPToolInvocation.pendingRepairs.get(repairKey)?.teardown();
+    DiscoveredMCPToolInvocation.pendingRepairs.set(repairKey, repair);
+    if (trackedConnection) {
+      removeListener = subscribeMCPConnectionStatus(
+        trackedConnection,
+        (status) => listener(this.serverName, status),
+      );
+    } else {
+      addMCPStatusChangeListener(listener);
+      removeListener = () => removeMCPStatusChangeListener(listener);
+    }
   }
 
   private async handleReconnectOnError(
@@ -675,6 +841,7 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
     signal: AbortSignal,
     statusAtCall: MCPServerStatus | undefined,
     generationAtCall: number | undefined,
+    owner: AbortRepairOwner | undefined,
     updateOutput?: (output: ToolResultDisplay) => void,
   ): Promise<ToolResult> {
     debugLogger.error(`MCP server error '${this.serverName}': ${error}`);
@@ -690,11 +857,12 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
       this.repairConnectionOnDisconnectAfterAbort(
         statusAtCall,
         generationAtCall,
+        owner,
       );
       throw error;
     }
 
-    if (!this.shouldAttemptReconnect(error, generationAtCall)) {
+    if (!this.shouldAttemptReconnect(error, generationAtCall, owner)) {
       throw error;
     }
 
@@ -784,7 +952,11 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
     );
   }
 
-  private shouldAttemptReconnect(error: unknown, generation?: number): boolean {
+  private shouldAttemptReconnect(
+    error: unknown,
+    generation: number | undefined,
+    owner: AbortRepairOwner | undefined,
+  ): boolean {
     if (isAbortError(error)) {
       return false;
     }
@@ -792,8 +964,12 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
     // The owner is tearing this server down on purpose: reconnecting would
     // resurrect a transport the operator just stopped. Ask about the
     // generation the call started in so a stop on an older lifetime does not
-    // veto repair of the current one.
-    if (this.isTeardownIntent(generation)) {
+    // veto repair of the current one. A pooled session can also detach without
+    // stopping the shared connection.
+    if (
+      !this.isAbortRepairOwnerCurrent(owner) ||
+      this.isTeardownIntent(generation)
+    ) {
       return false;
     }
 
@@ -806,12 +982,8 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
       return false;
     }
 
-    // The positive counterpart of the teardown veto above has to use the same
-    // identity. A pool keeps one entry per `serverName + fingerprint`, so the
-    // shared name reads DISCONNECTED whenever a sibling is down even though
-    // this transport is healthy, and reads CONNECTED whenever a sibling is up
-    // even though this one is dead. Deciding from the name alone reconnects a
-    // live connection or strands a dead one.
+    // A tracked connection is authoritative; an isolated registry must not
+    // fall back to the unrelated process-global status for the same name.
     if (this.connectionStatus() === MCPServerStatus.DISCONNECTED) {
       return true;
     }
@@ -903,9 +1075,10 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
     };
 
     const statusAtCall = this.connectionStatus();
-    // Captured with the status: a restart during the call keeps the same SDK
-    // `Client`, so only this pairing identifies the lifetime that failed.
+    // Captured with the status: a reconnect may reuse the same connection
+    // marker, so only this pairing identifies the lifetime that failed.
     const generationAtCall = this.connectionGeneration();
+    const owner = this.captureAbortRepairOwner();
 
     try {
       // Start the idle timeout
@@ -1003,6 +1176,7 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
           this.repairConnectionOnDisconnectAfterAbort(
             statusAtCall,
             generationAtCall,
+            owner,
           );
           throw createToolCallAbortError();
         }
@@ -1016,7 +1190,7 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
           );
         }
         // Repair the connection for later calls without replaying this attempt.
-        if (this.shouldAttemptReconnect(error, generationAtCall))
+        if (this.shouldAttemptReconnect(error, generationAtCall, owner))
           await this.attemptReconnect();
         throw new StructuredToolError(
           'MCP App tool call failed.',
@@ -1039,6 +1213,7 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
         signal,
         statusAtCall,
         generationAtCall,
+        owner,
         updateOutput,
       );
     } finally {
@@ -1288,6 +1463,7 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
     const parentAbortRace = createParentAbortRace(signal);
     const statusAtCall = this.connectionStatus();
     const generationAtCall = this.connectionGeneration();
+    const owner = this.captureAbortRepairOwner();
 
     // Race MCP tool call with abort signal to respect cancellation
     try {
@@ -1312,6 +1488,7 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
         signal,
         statusAtCall,
         generationAtCall,
+        owner,
       );
     } finally {
       parentAbortRace.dispose();
@@ -1339,13 +1516,26 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
             },
           ]
         : rawResponseParts;
+    const boundedParts = await this.boundImages(parts, signal);
+    const structuredContent =
+      boundedParts[0]?.functionResponse?.response?.['structuredContent'];
+    const structuredText = JSON.stringify(structuredContent);
     const transformedParts = await this.clampInlineMedia(
-      transformMcpContentToParts(await this.boundImages(parts, signal)),
+      transformMcpContentToParts(boundedParts, structuredText),
     );
     const truncated = await this.truncateTextParts(transformedParts);
 
     return {
       llmContent: truncated.parts,
+      ...(getCurrentToolCallSource()?.kind === 'code_mode' &&
+        !isError &&
+        structuredText !== undefined && {
+          codeModeData: truncated.parts.some(
+            (part) => part.text === structuredText,
+          )
+            ? { structuredContent }
+            : { structuredContent: undefined, truncated: true as const },
+        }),
       rawOutputSize: measureToolOutput(transformedParts, this.cliConfig),
       returnDisplay: getDisplayFromPartsWithPersistedOutput(
         isError ? truncated.parts : transformedParts,
@@ -1514,6 +1704,7 @@ export class DiscoveredMCPTool extends BaseDeclarativeTool<
     readonly appResourceUi?: Record<string, unknown>,
     readonly appResourceLimits?: McpAppResourceLimits,
     readonly appVisibility?: readonly string[],
+    readonly codeModeOutputSchema?: unknown,
   ) {
     super(
       nameOverride ??
@@ -1588,6 +1779,7 @@ export class DiscoveredMCPTool extends BaseDeclarativeTool<
       this.appResourceUi,
       this.appResourceLimits,
       this.appVisibility,
+      this.codeModeOutputSchema,
     );
   }
 
@@ -1614,6 +1806,7 @@ export class DiscoveredMCPTool extends BaseDeclarativeTool<
       appResourceUi,
       this.appResourceLimits,
       this.appVisibility,
+      this.codeModeOutputSchema,
     );
   }
 
@@ -1669,6 +1862,7 @@ export class DiscoveredMCPTool extends BaseDeclarativeTool<
       this.appResourceUi,
       this.appResourceLimits,
       this.appVisibility,
+      this.codeModeOutputSchema,
     );
   }
 
@@ -1985,16 +2179,18 @@ function transformResourceLinkBlock(block: McpResourceLinkBlock): Part {
  * @param sdkResponse The raw Part[] array from `mcpTool.callTool()`.
  * @returns A clean Part[] array ready for the scheduler.
  */
-function transformMcpContentToParts(sdkResponse: Part[]): Part[] {
+function transformMcpContentToParts(
+  sdkResponse: Part[],
+  structuredText: string | undefined,
+): Part[] {
   const funcResponse = sdkResponse?.[0]?.functionResponse;
   const mcpContent = funcResponse?.response?.['content'] as McpContentBlock[];
   const toolName = funcResponse?.name || 'unknown tool';
   // Structured MCP output can contain required follow-up arguments (for
   // example CUA snapshot IDs and element tokens) absent from the text summary.
   // Preserve it for both ordinary tool turns and nested exec calls.
-  const structured = funcResponse?.response?.['structuredContent'];
   const structuredParts: Part[] =
-    structured !== undefined ? [{ text: JSON.stringify(structured) }] : [];
+    structuredText !== undefined ? [{ text: structuredText }] : [];
 
   if (!Array.isArray(mcpContent)) {
     return structuredParts.length

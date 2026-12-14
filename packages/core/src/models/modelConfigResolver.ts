@@ -161,12 +161,7 @@ export function resolveModelConfig(
   const sources: ConfigSources = {};
 
   if (authType === AuthType.QWEN_SUBSCRIPTION) {
-    if (
-      (cli?.baseUrl && cli.baseUrl !== QWEN_SUBSCRIPTION_BASE_URL) ||
-      (modelProvider &&
-        modelProvider.baseUrl &&
-        modelProvider.baseUrl !== QWEN_SUBSCRIPTION_BASE_URL)
-    ) {
+    if (cli?.baseUrl && cli.baseUrl !== QWEN_SUBSCRIPTION_BASE_URL) {
       throw new Error('Qwen Subscription does not support gateway overrides.');
     }
     const model =

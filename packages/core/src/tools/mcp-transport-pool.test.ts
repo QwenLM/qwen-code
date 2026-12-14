@@ -107,7 +107,11 @@ function mkSessionRegistries() {
   const { registerResource, removeResourcesByServer } = spies;
   return {
     spies,
-    tools: { registerTool, removeMcpToolsByServer } as unknown as ToolRegistry,
+    tools: {
+      getSessionConfig: () => cliConfig,
+      registerTool,
+      removeMcpToolsByServer,
+    } as unknown as ToolRegistry,
     prompts: {
       registerPrompt,
       removePromptsByServer,
@@ -726,8 +730,7 @@ describe('McpTransportPool', () => {
       const cfg = new MCPServerConfig('node');
       const acquirePromise = acquire(pool, 'srv', cfg, 's1', r);
 
-      await Promise.resolve();
-      await Promise.resolve();
+      await vi.waitFor(() => expect(mocked.connect).toHaveBeenCalledOnce());
 
       pool.releaseSession('s1');
 
@@ -740,12 +743,9 @@ describe('McpTransportPool', () => {
       expect((err as Error).message).toMatch(
         /draining or unpooled.*was cancelled/,
       );
-      // `connect()` returns silently once the owner stopped, so the failure
-      // that reaches the catch is discovery's status guard. Keeping it as
-      // `cause` is what lets a triager tell this apart from a real timeout.
-      expect(((err as Error & { cause?: Error }).cause as Error).message).toBe(
-        'Client is not connected.',
-      );
+      // The pending SDK connect really rejected after teardown; the pool
+      // reports cancellation while retaining that original error as its cause.
+      expect((err as Error & { cause?: unknown }).cause).toBe(failure);
       expect(pool.getSnapshot().total).toBe(0);
       expect(pool.getSnapshot().byName['srv']).toBeUndefined();
     });

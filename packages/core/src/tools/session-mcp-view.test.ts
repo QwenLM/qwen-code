@@ -68,6 +68,7 @@ function mkResource(uri: string): DiscoveredMCPResource {
 function mkRegistries() {
   const toolMap = new Map<string, DiscoveredMCPTool>();
   const tools = {
+    getSessionConfig: () => undefined,
     registerTool: vi.fn((t: DiscoveredMCPTool) => {
       toolMap.set(t.name, t);
     }),
@@ -309,6 +310,7 @@ describe('SessionMcpView', () => {
   it('applyTools continues when one registration fails', () => {
     const toolMap = new Map<string, DiscoveredMCPTool>();
     const tools = {
+      getSessionConfig: () => undefined,
       registerTool: vi.fn((tool: DiscoveredMCPTool) => {
         if (tool.serverToolName === 'bad') {
           throw new Error('bad tool');
@@ -480,6 +482,46 @@ describe('SessionMcpView', () => {
 
     // updateConfig accepts the same malformed shapes without throwing.
     expect(() => view.updateConfig(excludeMalformed)).not.toThrow();
+  });
+
+  it('a stale view teardown preserves a successor view and its registrations', () => {
+    const { tools, prompts, resources } = mkRegistries();
+    const oldView = new SessionMcpView(
+      tools,
+      prompts,
+      resources,
+      'sid',
+      'srv',
+      cfg,
+    );
+    const newView = new SessionMcpView(
+      tools,
+      prompts,
+      resources,
+      'sid',
+      'srv',
+      cfg,
+    );
+    oldView.applyTools([mkTool('srv', 'old')]);
+    oldView.applyPrompts([mkPrompt('old')]);
+    oldView.applyResources([mkResource('file:///old')]);
+    newView.applyTools([mkTool('srv', 'new')]);
+    newView.applyPrompts([mkPrompt('new')]);
+    newView.applyResources([mkResource('file:///new')]);
+
+    oldView.teardown();
+
+    expect(
+      [...tools._toolMap.values()].map((tool) => tool.serverToolName),
+    ).toEqual(['new']);
+    expect(prompts._list.map((prompt) => prompt.name)).toEqual(['new']);
+    expect(resources._list.map((resource) => resource.uri)).toEqual([
+      'file:///new',
+    ]);
+    newView.teardown();
+    expect(tools._toolMap.size).toBe(0);
+    expect(prompts._list).toEqual([]);
+    expect(resources._list).toEqual([]);
   });
 
   it('teardown drops all three registries (idempotent across calls)', () => {

@@ -254,7 +254,9 @@ describe('HooksManagementDialog', () => {
         );
 
         await vi.waitFor(() => {
-          expect(lastFrame()).toContain('This menu is read-only.');
+          expect(lastFrame()).toContain(
+            'To add or modify hooks, edit settings.json directly',
+          );
         });
         expect(lastFrame()).not.toContain('Reopen this menu');
       },
@@ -333,6 +335,44 @@ describe('HooksManagementDialog', () => {
     pressKey('escape', '\x1b');
     await vi.waitFor(() => {
       expect(lastFrame()).toContain('PreToolUse - Matchers');
+    });
+  });
+
+  it('lists an exec-form command hook with its args and marks invalid args as skipped', async () => {
+    mockSettingsHooks({
+      PreToolUse: [
+        {
+          matcher: 'Bash',
+          hooks: [
+            { type: 'command', command: 'node', args: ['check.js'] },
+            { type: 'command', command: 'python3', args: 'check.py' },
+          ],
+        },
+      ],
+    });
+
+    const { lastFrame } = renderWithProviders(
+      <HooksManagementDialog onClose={mockOnClose} />,
+    );
+
+    await vi.waitFor(() => {
+      expect(lastFrame()).toContain('2 hooks configured');
+    });
+    pressKey('return');
+    await vi.waitFor(() => {
+      expect(lastFrame()).toContain('[User] Bash');
+    });
+    pressKey('return');
+    await vi.waitFor(() => {
+      expect(lastFrame()).toContain('[command] node check.js');
+      expect(lastFrame()).toContain(
+        '[command] skipped (invalid args) · python3',
+      );
+    });
+    pressKey('return');
+    await vi.waitFor(() => {
+      expect(lastFrame()).toContain('Hook details');
+      expect(lastFrame()).toContain('node check.js');
     });
   });
 

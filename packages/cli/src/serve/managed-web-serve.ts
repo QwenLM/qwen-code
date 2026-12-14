@@ -17,7 +17,9 @@ import {
   parseAllowOriginPatterns,
 } from './auth.js';
 import {
+  forwardManagedAcpUpgrade,
   forwardManagedTerminalUpgrade,
+  isManagedAcpUpgradeRequest,
   isManagedTerminalUpgradePath,
   mountManagedLocalWeb,
 } from './managed-local-web.js';
@@ -138,7 +140,9 @@ export async function runManagedWebServe(
   app.use(hostAllowlist(options.hostname, () => port));
   installRemoteSelfOriginMiddleware(app, options.hostname, token);
   app.use(
-    allowOriginCors(parseAllowOriginPatterns(options.allowOrigins ?? [])),
+    allowOriginCors(parseAllowOriginPatterns(options.allowOrigins ?? []), {
+      includeAcpHeaders: true,
+    }),
   );
 
   const assets = express();
@@ -182,6 +186,8 @@ export async function runManagedWebServe(
         head,
         upgradedSockets,
       );
+    } else if (isManagedAcpUpgradeRequest(request, true)) {
+      forwardManagedAcpUpgrade(java, request, socket, head, upgradedSockets);
     } else {
       socket.destroy();
     }

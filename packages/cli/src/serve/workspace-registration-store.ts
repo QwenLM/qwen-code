@@ -587,7 +587,7 @@ export class WorkspaceRegistrationStore {
     mutate: (snapshot: WorkspaceRegistrationSnapshot) => boolean,
   ): Promise<boolean> {
     const { atomicWriteFile } = await import(
-      '../utils/deferred-core-runtime.js'
+      '@qwen-code/qwen-code-core/atomicFileWrite'
     );
     return withInProcessLock(this.filePath, async () => {
       const lock = await acquireFileLock(this.filePath);

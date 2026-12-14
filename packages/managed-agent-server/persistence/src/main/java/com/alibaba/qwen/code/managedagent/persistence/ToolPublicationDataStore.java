@@ -1,32 +1,32 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ArtifactReadLease;
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationStorageException;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ToolPublicationContract;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
-import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.OperationKind;
-import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -35,13 +35,18 @@ import java.security.NoSuchAlgorithmException;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static com.alibaba.qwen.code.managedagent.contracts.persistence.ToolPublicationContract.require;
 import static com.alibaba.qwen.code.managedagent.contracts.persistence.ToolPublicationContract.text;
@@ -52,12 +57,10 @@ public final class ToolPublicationDataStore {
     // Nested read helpers also fence quarantine writes against the executing verifier.
     private final ThreadLocal<VerificationTask> verificationTask = new ThreadLocal<>();
     private volatile Runnable verificationWakeup = () -> {};
+    private volatile boolean verifierAttached;
+    private final ConcurrentHashMap<String, CompletableFuture<Void>> verificationWaiters =
+            new ConcurrentHashMap<>();
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final ObjectMapper ACK_JSON = new ObjectMapper()
-            .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
-            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
-            .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT);
     private static final int MAX_SEGMENT = 16 * 1024 * 1024;
     private static final int MAX_PAGE = 256 * 1024;
     private static final int MAX_MANIFEST = 64 * 1024;
@@ -73,6 +76,7 @@ public final class ToolPublicationDataStore {
     private final ToolPublicationRetentionStore retention;
     private final ToolPublicationSealManifest sealManifest;
     private final DataSource transactionSource;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
 
     public ToolPublicationDataStore(JdbcTemplate jdbc, PlatformTransactionManager manager,
             ToolPublicationStore grants, JdbcManagedSessionStore sessions, ToolPublicationObjectStore objects,
@@ -100,151 +104,6 @@ public final class ToolPublicationDataStore {
         return source != null && jdbc.getDataSource() == source && transactionSource == source
                 && sessions.usesDataSource(source)
                 && grants.usesDataSource(source);
-    }
-
-    static final class VerifiedAcknowledgement {
-        private final String finished;
-        private final String outcome;
-        private final String outcomeRef;
-        private final String captureIdentity;
-        private final String catalog;
-
-        private VerifiedAcknowledgement(JsonNode finished, JsonNode outcome, JsonNode outcomeRef,
-                JsonNode captureIdentity, JsonNode catalog) {
-            this.finished = finished.toString();
-            this.outcome = outcome.toString();
-            this.outcomeRef = outcomeRef.toString();
-            this.captureIdentity = captureIdentity.toString();
-            this.catalog = catalog.toString();
-        }
-
-        JsonNode finished() { return exactAcknowledgementJson(finished.getBytes(StandardCharsets.UTF_8)); }
-        JsonNode outcome() { return exactAcknowledgementJson(outcome.getBytes(StandardCharsets.UTF_8)); }
-        JsonNode outcomeRef() { return exactAcknowledgementJson(outcomeRef.getBytes(StandardCharsets.UTF_8)); }
-        JsonNode captureIdentity() { return exactAcknowledgementJson(captureIdentity.getBytes(StandardCharsets.UTF_8)); }
-        JsonNode catalog() { return exactAcknowledgementJson(catalog.getBytes(StandardCharsets.UTF_8)); }
-    }
-
-    VerifiedAcknowledgement verifyOriginalAcknowledgementResources(ToolExecutionRecord execution) {
-        require(!TransactionSynchronizationManager.isActualTransactionActive()
-                && !TransactionSynchronizationManager.isSynchronizationActive()
-                && !TransactionSynchronizationManager.hasResource(jdbc.getDataSource())
-                && usesDataSource(jdbc.getDataSource())
-                && Boolean.TRUE.equals(jdbc.execute((ConnectionCallback<Boolean>) connection -> connection.getAutoCommit())),
-                "Acknowledgement verification requires native stores outside a transaction");
-        require(execution != null && execution.getState() == ToolExecutionRecord.State.SETTLED
-                && "deferred_v3".equals(execution.getReference().get("dispatchMode")),
-                "Original settled execution is unavailable");
-        JsonNode original = finishedForBroker(execution);
-        require(original != null, "Original finished publication is unavailable");
-        String publicationId = text(original, "publicationId");
-        JsonNode binding = original.path("binding");
-        JsonNode key = binding.path("sessionKey");
-        JsonNode terminal = original.path("terminal");
-        JsonNode catalog = acknowledgementCatalog(key, publicationId, false);
-        byte[] terminalBytes = readResource(key, publicationId, text(terminal, "resourceId"));
-        require(terminalBytes.length == terminal.path("byteLength").longValue()
-                && ToolPublicationContract.sha256(terminalBytes).equals(text(terminal, "digest")),
-                "Original terminal reference changed");
-        ToolPublicationContract.parseToolResult("result", terminalBytes, MAX_TERMINAL);
-        JsonNode result = exactAcknowledgementJson(terminalBytes);
-        require(sameNumericJson(result, JSON.valueToTree(execution.getResult()))
-                && result.path("executionStatus").asText().equals(execution.getExecutionStatus())
-                && !"not_started".equals(text(result, "executionStatus"))
-                && "complete".equals(text(result.path("capture"), "captureStatus"))
-                && "pending".equals(text(result.path("capture"), "deliveryStatus")),
-                "Original complete Broker result conflicts");
-        ((ObjectNode) original).set("result", result);
-        validateFinished(key, publicationId, binding, result, () -> {});
-        JsonNode manifestRef = result.path("capture").path("manifest");
-        byte[] manifestBytes = referencedResource(key, publicationId, manifestRef,
-                "managed-tool-result-manifest", MAX_MANIFEST);
-        JsonNode manifest = ToolPublicationContract.parseToolResult("manifest", manifestBytes, MAX_MANIFEST);
-        ObjectNode capture = JSON.createObjectNode();
-        for (String field : List.of("tenantId", "sessionId", "turnId", "executionCallId", "callId",
-                "invocationDigest", "bindingGeneration", "captureId", "revision")) {
-            capture.set(field, manifest.path(field));
-        }
-        var publication = jdbc.query("SELECT producer_phase, admission_resource_id,"
-                + " CASE WHEN is_quarantined THEN 1 ELSE 0 END AS is_quarantined FROM ma_output_capture"
-                + " WHERE scope_key = ? AND publication_id = ?", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow), scope(key), publicationId).getFirst();
-        require("REFERENCED".equals(publication.get("producer_phase"))
-                && ((Number) publication.get("is_quarantined")).intValue() == 0,
-                "Original publication receipt is unavailable");
-        String admissionId = (String) publication.get("admission_resource_id");
-        byte[] bytes = readResource(key, publicationId, admissionId);
-        JsonNode outcome = exactAcknowledgementJson(bytes);
-        require(outcome.isObject() && outcome.size() == 5
-                && outcome.path("schemaVersion").isIntegralNumber() && outcome.path("schemaVersion").canConvertToLong()
-                && outcome.path("schemaVersion").longValue() == 1
-                && "committed".equals(text(outcome, "decision"))
-                && validAdmissionHistory(outcome.path("history")) && sameNumericJson(outcome.path("envelope"), result)
-                && manifestRef.equals(outcome.path("manifestRef")), "Original committed admission conflicts");
-        JsonNode outcomeRef = JSON.createObjectNode().put("resourceId", admissionId)
-                .put("kind", "managed-tool-outcome").put("schemaVersion", 1)
-                .put("byteLength", bytes.length).put("digest", ToolPublicationContract.sha256(bytes));
-        require(sameNumericJson(catalog, acknowledgementCatalog(key, publicationId, false)),
-                "Original publication resource authorities changed during verification");
-        return new VerifiedAcknowledgement(original, outcome, outcomeRef, capture, catalog);
-    }
-
-    ToolExecutionRecord lockOriginalAcknowledgementResources(VerifiedAcknowledgement verified) {
-        require(verified != null && usesDataSource(jdbc.getDataSource())
-                && TransactionSynchronizationManager.isActualTransactionActive(),
-                "Acknowledgement settlement requires the native transaction");
-        JsonNode finished = verified.finished();
-        JsonNode key = finished.path("binding").path("sessionKey");
-        String publicationId = text(finished, "publicationId");
-        return grants.lockOriginalAcknowledgementResult(key, publicationId, finished);
-    }
-
-    void lockOriginalAcknowledgementCatalog(VerifiedAcknowledgement verified) {
-        require(verified != null && usesDataSource(jdbc.getDataSource())
-                && TransactionSynchronizationManager.isActualTransactionActive(),
-                "Acknowledgement settlement requires the native transaction");
-        JsonNode finished = verified.finished();
-        JsonNode key = finished.path("binding").path("sessionKey");
-        require(sameNumericJson(verified.catalog(), acknowledgementCatalog(key, text(finished, "publicationId"), true)),
-                "Original publication resource authorities changed");
-    }
-
-    private JsonNode acknowledgementCatalog(JsonNode key, String publicationId, boolean locked) {
-        String suffix = locked ? " FOR UPDATE" : "";
-        ObjectNode catalog = JSON.createObjectNode();
-        var objects = jdbc.query("SELECT scope_key, publication_id, slot_key, resource_id, kind AS resource_kind, byte_length, sha256,"
-                + " capture_object_key AS object_key, capture_state AS state, operation_id, inline_bytes FROM ma_resource"
-                + " WHERE scope_key = ? AND publication_id = ? AND kind <> X'6d616e616765642d746f6f6c2d7365616c2d6d616e6966657374' ORDER BY slot_key LIMIT 4097" + suffix, (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow),
-                scope(key), publicationId);
-        require(objects.size() <= 4096, "Original publication catalog exceeds its bound");
-        for (var object : objects) {
-            Object bytes = object.remove("inline_bytes");
-            object.put("inlineDigest", bytes instanceof byte[] inline ? ToolPublicationContract.sha256(inline) : null);
-            require(scope(key).equals(object.get("scope_key")) && publicationId.equals(object.get("publication_id"))
-                    && "VERIFIED".equals(object.get("state")), "Original publication has unresolved objects");
-        }
-        catalog.set("objects", JSON.valueToTree(objects));
-        var seals = sealManifest.sealRows(scope(key), publicationId, null);
-        require(seals.size() <= 2, "Original publication seal catalog conflicts");
-        for (var seal : seals) {
-            require(scope(key).equals(seal.get("scope_key")) && publicationId.equals(seal.get("publication_id")),
-                    "Original publication seal identity conflicts");
-        }
-        catalog.set("seals", JSON.valueToTree(seals));
-        return catalog;
-    }
-
-    static JsonNode exactAcknowledgementJson(byte[] bytes) {
-        try {
-            ToolPublicationContract.readJson(bytes);
-            return ACK_JSON.readTree(bytes);
-        } catch (IOException error) {
-            throw new IllegalArgumentException("Original acknowledgement JSON is unavailable");
-        }
-    }
-
-    static boolean sameNumericJson(JsonNode left, JsonNode right) {
-        return left.equals((a, b) -> a.isNumber() && b.isNumber()
-                ? a.decimalValue().compareTo(b.decimalValue()) : a.equals(b) ? 0 : 1, right);
     }
 
     static boolean validAdmissionHistory(JsonNode history) {
@@ -275,6 +134,72 @@ public final class ToolPublicationDataStore {
 
     void setVerificationWakeup(Runnable wakeup) {
         verificationWakeup = Objects.requireNonNull(wakeup);
+        verifierAttached = false;
+    }
+
+    void attachVerifier(Runnable wakeup) {
+        verificationWakeup = Objects.requireNonNull(wakeup);
+        verifierAttached = true;
+    }
+
+    void detachVerifier() {
+        verifierAttached = false;
+        verificationWakeup = () -> {};
+        verificationWaiters.values().forEach(waiter -> waiter.complete(null));
+    }
+
+    public boolean hasActiveVerifier() {
+        return verifierAttached;
+    }
+
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
+
+    private static String waiterKey(String scope, String publicationId, String operationId) {
+        return scope + "\0" + publicationId + "\0" + operationId;
+    }
+
+    private void signalVerification(String scope, String publicationId, String operationId) {
+        CompletableFuture<Void> waiter = verificationWaiters.remove(
+                waiterKey(scope, publicationId, operationId));
+        if (waiter != null) {
+            waiter.complete(null);
+        }
+    }
+
+    /**
+     * Waits up to {@code timeoutMillis} for an attached verifier to advance a
+     * pending operation, then returns the persisted operation status. Uses
+     * register-then-check so completions racing with registration cannot lose a
+     * wakeup.
+     */
+    public JsonNode awaitVerification(JsonNode key, String publicationId, String token,
+            String operationId, long timeoutMillis) {
+        if (timeoutMillis <= 0) {
+            return operationStatus(key, publicationId, token, operationId);
+        }
+        String scope = scope(key);
+        String waiterKey = waiterKey(scope, publicationId, operationId);
+        CompletableFuture<Void> waiter = verificationWaiters.computeIfAbsent(
+                waiterKey, ignored -> new CompletableFuture<>());
+        try {
+            JsonNode status = operationStatus(key, publicationId, token, operationId);
+            if (!"PENDING".equals(status.path("state").asText())) {
+                return status;
+            }
+            try {
+                waiter.get(timeoutMillis, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return status;
+            } catch (TimeoutException | ExecutionException ignored) {
+                // Return the latest persisted state below (or PENDING if still running).
+            }
+            return operationStatus(key, publicationId, token, operationId);
+        } finally {
+            verificationWaiters.remove(waiterKey, waiter);
+        }
     }
 
     private JsonNode submitVerification(JsonNode key, String publicationId, String token,
@@ -325,7 +250,7 @@ public final class ToolPublicationDataStore {
             }
             inputs.put("bindingDigest", ToolPublicationContract.bindingDigest(authorization.binding()))
                     .put("tokenHash", ToolPublicationContract.tokenHash(token));
-            jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", verification_request_json = ? WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_key = ? AND publication_id = ? AND operation_id = ?", inputs.toString(), scope, publicationId, operationId);
+            jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", verification_request_json = ? WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_kind = 'PUBLICATION' AND scope_id = ? AND publication_id = ? AND operation_id = ?", inputs.toString(), scope, publicationId, operationId);
             return new Submission(epoch, objectKey, null);
         }));
         if (submission.response() != null) {
@@ -333,17 +258,17 @@ public final class ToolPublicationDataStore {
         }
         try {
             if (submission.objectKey() != null) {
-                retention.put(key, scope, publicationId, submission.objectKey(), bytes, objects);
+                putObject(key, scope, publicationId, submission.objectKey(), bytes);
             }
             transactions.executeWithoutResult(status -> {
                 authorize(key, scope, publicationId, token);
                 requireOperationClaim(operation(scope, publicationId, operationId, true), submission.epoch(), now());
                 if (bytes != null && submission.objectKey() == null) {
-                    jdbc.update("UPDATE ma_resource SET inline_bytes = ? WHERE scope_key = ?"
+                    jdbc.update("UPDATE ma_resource SET inline_bytes = ? WHERE scope_ref = ?"
                                     + " AND publication_id = ? AND slot_key = ? AND operation_id = ? AND capture_state = 'CANDIDATE'",
                             bytes, scope, publicationId, slot, operationId);
                 }
-                jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", is_verification_ready = TRUE, verification_next_at = ?, claim_owner = NULL, claim_until = NULL WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_key = ? AND publication_id = ? AND operation_id = ?",
+                jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", is_verification_ready = TRUE, verification_next_at = ?, claim_owner = NULL, claim_until = NULL WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_kind = 'PUBLICATION' AND scope_id = ? AND publication_id = ? AND operation_id = ?",
                         now(), scope, publicationId, operationId);
             });
             verificationWakeup.run();
@@ -355,12 +280,14 @@ public final class ToolPublicationDataStore {
     }
 
     boolean verifyNextOperation() {
-        var candidates = jdbc.query("SELECT scope_key, publication_id, operation_id, claim_generation, verification_request_json FROM ma_operation WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND state = 'PENDING' AND is_verification_ready = TRUE AND verification_next_at <= " + ManagedSchemaTime.SQL_NOW + " ORDER BY verification_next_at, scope_key, publication_id, operation_id LIMIT 32", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow));
+        var candidates = jdbc.query("SELECT scope_id, publication_id, operation_id, claim_generation, verification_request_json, traceparent, tracestate FROM ma_operation WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND state = 'PENDING' AND is_verification_ready = TRUE AND verification_next_at <= " + ManagedSchemaTime.SQL_NOW + " ORDER BY verification_next_at, scope_id, publication_id, operation_id LIMIT 32", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow));
         boolean processed = false;
         for (var candidate : candidates) {
-            String scope = (String) candidate.get("scope_key");
+            String scope = (String) candidate.get("scope_id");
             String publicationId = (String) candidate.get("publication_id");
             String operationId = (String) candidate.get("operation_id");
+            TraceContext trace = TraceContext.parse((String) candidate.get("traceparent"),
+                    (String) candidate.get("tracestate"));
             VerificationTask task;
             try {
                 Object encoded = candidate.get("verification_request_json");
@@ -379,28 +306,30 @@ public final class ToolPublicationDataStore {
                     Operation row = rows.getFirst();
                     if (!row.deadline().after(current)) {
                         expireVerification(scope, publicationId, operationId);
+                        signalVerification(scope, publicationId, operationId);
                         return null;
                     }
                     Timestamp due = jdbc.queryForObject("SELECT verification_next_at FROM ma_operation"
-                            + " WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_key = ? AND publication_id = ? AND operation_id = ?",
+                            + " WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_kind = 'PUBLICATION' AND scope_id = ? AND publication_id = ? AND operation_id = ?",
                             Timestamp.class, scope, publicationId, operationId);
                     if (due == null || due.after(current)) {
                         return null;
                     }
                     String active = jdbc.queryForObject("SELECT active_operation_id FROM ma_output_capture"
-                            + " WHERE scope_key = ? AND publication_id = ?", String.class, scope, publicationId);
+                            + " WHERE scope_ref = ? AND publication_id = ?", String.class, scope, publicationId);
                     requireContract("terminal".equals(row.slot()) || operationId.equals(active), 409,
                             "managed_tool_publication_claim_lost", "Publication operation lost its slot");
                     long epoch = row.epoch() + 1;
                     Timestamp until = new Timestamp(Math.min(row.deadline().getTime(),
                             current.getTime() + claimTimeout.toMillis()));
-                    jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", claim_owner = ?, claim_generation = ?, claim_until = ?, verification_next_at = ? WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_key = ? AND publication_id = ? AND operation_id = ?",
+                    jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", claim_owner = ?, claim_generation = ?, claim_until = ?, verification_next_at = ? WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_kind = 'PUBLICATION' AND scope_id = ? AND publication_id = ? AND operation_id = ?",
                             UUID.randomUUID().toString(), epoch, until, until, scope, publicationId, operationId);
                     Long created = jdbc.queryForObject("SELECT gmt_create FROM ma_operation"
-                            + " WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_key = ? AND publication_id = ? AND operation_id = ?",
+                            + " WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_kind = 'PUBLICATION' AND scope_id = ? AND publication_id = ? AND operation_id = ?",
                             Long.class, scope, publicationId, operationId);
                     return new VerificationTask(scope, publicationId, operationId, row.slot(), epoch,
-                            authorization.binding().path("sessionKey"), inputs, Math.max(0, current.getTime() - created));
+                            authorization.binding().path("sessionKey"), inputs, Math.max(0, current.getTime() - created),
+                            trace);
                 });
             } catch (RuntimeException error) {
                 try {
@@ -411,6 +340,8 @@ public final class ToolPublicationDataStore {
                             scope, operationId, handling);
                     skipPoisonCandidate(scope, publicationId, operationId);
                     processed = true;
+                } finally {
+                    signalVerification(scope, publicationId, operationId);
                 }
                 continue;
             }
@@ -419,41 +350,56 @@ public final class ToolPublicationDataStore {
             }
             long started = System.nanoTime();
             verificationTask.set(task);
-            try {
-                verifyOperation(task);
-                LOG.info("Tool publication verified operation={} queueMillis={} verificationMillis={}",
-                        operationId, task.queueMillis(),
-                        TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
-            } catch (RuntimeException error) {
+            try (var span = verifySpan(task.key(), task.publicationId(), task.operationId(), task.trace()).start()) {
                 try {
-                    deferOrFailVerification(task, error);
-                } catch (RuntimeException handling) {
-                    LOG.warn("Tool publication verification handling failed scope={} operation={}",
-                            task.scope(), task.operationId(), handling);
-                    skipPoisonCandidate(task.scope(), task.publicationId(), task.operationId());
+                    verifyOperation(task, span);
+                    LOG.info("Tool publication verified operation={} queueMillis={} verificationMillis={}",
+                            operationId, task.queueMillis(),
+                            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+                } catch (RuntimeException | Error error) {
+                    span.setError(error.getClass().getSimpleName(), null);
+                    if (error instanceof Error fatal) {
+                        throw fatal;
+                    }
+                    try {
+                        deferOrFailVerification(task, (RuntimeException) error);
+                    } catch (RuntimeException handling) {
+                        LOG.warn("Tool publication verification handling failed scope={} operation={}",
+                                task.scope(), task.operationId(), handling);
+                        skipPoisonCandidate(task.scope(), task.publicationId(), task.operationId());
+                    }
                 }
             } finally {
                 verificationTask.remove();
+                signalVerification(task.scope(), task.publicationId(), task.operationId());
             }
             return true;
         }
         return processed;
     }
 
-    private void verifyOperation(VerificationTask task) {
+    private void verifyOperation(VerificationTask task, ManagedTracer.SpanHandle span) {
         String slot = task.slot();
         if (slot.startsWith("seal:")) {
+            long byteLength = task.inputs().path("byteLength").asLong(-1);
+            if (byteLength >= 0) {
+                span.setAttribute("managed_agent.byte_length", byteLength);
+            }
             seal(task.key(), task.publicationId(), null, task.operationId(), slot.substring(5),
-                    task.inputs().path("segmentCount").asInt(-1), task.inputs().path("byteLength").asLong(-1),
+                    task.inputs().path("segmentCount").asInt(-1), byteLength,
                     text(task.inputs(), "digest"));
         } else if (slot.startsWith("prefix:")) {
-            prefix(task.key(), task.publicationId(), null, task.operationId(), slot.substring(7));
+            JsonNode receipt = prefix(task.key(), task.publicationId(), null, task.operationId(), slot.substring(7));
+            if (receipt != null && receipt.has("byteLength")) {
+                span.setAttribute("managed_agent.byte_length", receipt.path("byteLength").asLong());
+            }
         } else {
             Stored stored = stored(task.scope(), task.publicationId(), slot).getFirst();
+            span.setAttribute("managed_agent.byte_length", stored.length());
             require("CANDIDATE".equals(stored.state()) && task.operationId().equals(stored.operationId()),
                     "Verification candidate changed");
             byte[] inline = stored.objectKey() == null ? jdbc.queryForObject("SELECT inline_bytes FROM ma_resource"
-                    + " WHERE scope_key = ? AND publication_id = ? AND slot_key = ?", byte[].class,
+                    + " WHERE scope_ref = ? AND publication_id = ? AND slot_key = ?", byte[].class,
                     task.scope(), task.publicationId(), slot) : null;
             if ("terminal".equals(slot)) {
                 byte[] bytes = inline;
@@ -487,7 +433,7 @@ public final class ToolPublicationDataStore {
                     }
                 }
                 String kind = jdbc.queryForObject("SELECT kind AS resource_kind FROM ma_resource"
-                        + " WHERE scope_key = ? AND publication_id = ? AND slot_key = ?", String.class,
+                        + " WHERE scope_ref = ? AND publication_id = ? AND slot_key = ?", String.class,
                         task.scope(), task.publicationId(), slot);
                 transactions.executeWithoutResult(status -> install(task.key(), task.scope(), task.publicationId(),
                         null, task.operationId(), new Candidate(stored.objectKey(), stored.resourceId(), task.epoch(), null),
@@ -557,7 +503,7 @@ public final class ToolPublicationDataStore {
                 return false;
             }
             Timestamp due = jdbc.queryForObject("SELECT verification_next_at FROM ma_operation"
-                    + " WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_key = ? AND publication_id = ? AND operation_id = ?",
+                    + " WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_kind = 'PUBLICATION' AND scope_id = ? AND publication_id = ? AND operation_id = ?",
                     Timestamp.class, scope, publicationId, operationId);
             if (due == null || due.after(current)) {
                 return false;
@@ -600,16 +546,16 @@ public final class ToolPublicationDataStore {
     }
 
     private void deferVerification(String scope, String publicationId, String operationId, Timestamp current, Timestamp deadline, RuntimeException error) {
-        jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", claim_owner = NULL, claim_until = NULL, verification_next_at = ? WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_key = ? AND publication_id = ? AND operation_id = ?",
+        jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", claim_owner = NULL, claim_until = NULL, verification_next_at = ? WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_kind = 'PUBLICATION' AND scope_id = ? AND publication_id = ? AND operation_id = ?",
                 new Timestamp(Math.min(current.getTime() + 1000, deadline.getTime())), scope, publicationId, operationId);
         LOG.info("Tool publication verification retry scope={} operation={} cause={}",
                 scope, operationId, error.getClass().getSimpleName());
     }
 
     private String recordVerificationFailure(String scope, String publicationId, String operationId, ManagedAgentException failure) {
-        jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", state = 'FAILED', failure_status = ?, failure_code = ?, claim_owner = NULL, claim_until = NULL, verification_next_at = NULL WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_key = ? AND publication_id = ? AND operation_id = ?",
+        jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", state = 'FAILED', failure_status = ?, failure_code = ?, claim_owner = NULL, claim_until = NULL, verification_next_at = NULL WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_kind = 'PUBLICATION' AND scope_id = ? AND publication_id = ? AND operation_id = ?",
                 failure.getStatus(), failure.getCode(), scope, publicationId, operationId);
-        jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", active_operation_id = NULL WHERE scope_key = ? AND publication_id = ? AND active_operation_id = ?", scope, publicationId, operationId);
+        jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", active_operation_id = NULL WHERE scope_ref = ? AND publication_id = ? AND active_operation_id = ?", scope, publicationId, operationId);
         String objectKey = releaseFailedFinish(scope, publicationId, operationId);
         LOG.info("Tool publication verification failed operation={} code={}", operationId, failure.getCode());
         return objectKey;
@@ -617,7 +563,7 @@ public final class ToolPublicationDataStore {
 
     private void skipPoisonCandidate(String scope, String publicationId, String operationId) {
         try {
-            transactions.executeWithoutResult(status -> jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", verification_next_at = ? WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_key = ? AND publication_id = ? AND operation_id = ? AND state = 'PENDING'",
+            transactions.executeWithoutResult(status -> jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", verification_next_at = ? WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_kind = 'PUBLICATION' AND scope_id = ? AND publication_id = ? AND operation_id = ? AND state = 'PENDING'",
                     new Timestamp(now().getTime() + 1000), scope, publicationId, operationId));
         } catch (RuntimeException error) {
             LOG.warn("Tool publication verification skip failed operation={}", operationId, error);
@@ -632,35 +578,36 @@ public final class ToolPublicationDataStore {
 
     private String releaseFailedFinish(String scope, String publicationId, String operationId) {
         Integer finishing = jdbc.queryForObject("SELECT COUNT(*) FROM ma_output_capture"
-                + " WHERE scope_key = ? AND publication_id = ? AND producer_phase = 'FINISHING'"
+                + " WHERE scope_ref = ? AND publication_id = ? AND producer_phase = 'FINISHING'"
                 + " AND finish_operation_id = ?", Integer.class, scope, publicationId, operationId);
         if (finishing == null || finishing == 0) {
             return null;
         }
-        var terminal = jdbc.query("SELECT resource_key, byte_length, capture_object_key AS object_key FROM ma_resource"
-                + " WHERE scope_key = ? AND publication_id = ? AND slot_key = X'7465726d696e616c' AND operation_id = ?", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow),
+        var terminal = jdbc.query("SELECT resource_id, byte_length, capture_object_key AS object_key FROM ma_resource"
+                + " WHERE scope_ref = ? AND publication_id = ? AND slot_key = 'terminal' AND operation_id = ?", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow),
                 scope, publicationId, operationId);
         long rollback = terminal.isEmpty() ? 0 : ((Number) terminal.get(0).get("byte_length")).longValue();
         String objectKey = terminal.isEmpty() ? null : (String) terminal.get(0).get("object_key");
         if (!terminal.isEmpty()) {
             // A non-VERIFIED row blocks collection forever. Drop it with the
             // charge so a later successful finish can be reclaimed.
-            jdbc.update("DELETE FROM ma_resource_ref WHERE owner_kind = 'CAPTURE' AND owner_key = ?"
-                            + " AND resource_key = ?",
-                    ManagedSchemaKeys.key("capture", scope, publicationId), terminal.getFirst().get("resource_key"));
-            jdbc.update("DELETE FROM ma_resource WHERE scope_key = ?"
-                            + " AND publication_id = ? AND slot_key = X'7465726d696e616c' AND operation_id = ?",
+            jdbc.update("DELETE FROM ma_resource_ref WHERE owner_kind = 'CAPTURE' AND owner_ref = ?"
+                            + " AND resource_id = ?",
+                    ManagedIdentityRefs.ref(ManagedIdentityRefs.OWNER_REF_BYTES, "capture", scope, publicationId),
+                    terminal.getFirst().get("resource_id"));
+            jdbc.update("DELETE FROM ma_resource WHERE scope_ref = ?"
+                            + " AND publication_id = ? AND slot_key = 'terminal' AND operation_id = ?",
                     scope, publicationId, operationId);
         }
-        jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", producer_phase = 'OPEN', finish_operation_id = NULL, finish_predecessor_id = NULL, finish_digest = NULL, producer_used_bytes = CASE WHEN producer_used_bytes >= ? THEN producer_used_bytes - ? ELSE 0 END WHERE scope_key = ? AND publication_id = ? AND producer_phase = 'FINISHING' AND finish_operation_id = ?",
+        jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", producer_phase = 'OPEN', finish_operation_id = NULL, finish_predecessor_id = NULL, finish_digest = NULL, producer_used_bytes = CASE WHEN producer_used_bytes >= ? THEN producer_used_bytes - ? ELSE 0 END WHERE scope_ref = ? AND publication_id = ? AND producer_phase = 'FINISHING' AND finish_operation_id = ?",
                 rollback, rollback, scope, publicationId, operationId);
         return objectKey;
     }
 
     private void expireVerification(String scope, String publicationId, String operationId) {
-        jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", claim_owner = NULL, claim_until = NULL, verification_next_at = NULL WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_key = ? AND publication_id = ? AND operation_id = ?",
+        jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", claim_owner = NULL, claim_until = NULL, verification_next_at = NULL WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_kind = 'PUBLICATION' AND scope_id = ? AND publication_id = ? AND operation_id = ?",
                 scope, publicationId, operationId);
-        jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", active_operation_id = NULL WHERE scope_key = ? AND publication_id = ? AND active_operation_id = ?", scope, publicationId, operationId);
+        jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", active_operation_id = NULL WHERE scope_ref = ? AND publication_id = ? AND active_operation_id = ?", scope, publicationId, operationId);
         LOG.info("Tool publication verification expired operation={}", operationId);
     }
 
@@ -692,7 +639,6 @@ public final class ToolPublicationDataStore {
 
     /** Admits a seal; inside the verifier context, verifies the accepted seal instead. */
     public JsonNode seal(JsonNode key, String publicationId, String token, String operationId, String streamId, int segmentCount, long byteLength, String digest) {
-        requireStagedCall(key, publicationId);
         require("stdout".equals(streamId) || "stderr".equals(streamId), "Invalid stream ID");
         require(segmentCount >= 0 && segmentCount <= 65536 && byteLength >= 0
                 && digest != null && digest.matches("[0-9a-f]{64}"), "Invalid seal");
@@ -746,7 +692,6 @@ public final class ToolPublicationDataStore {
 
     /** Admits a prefix scan; inside the verifier context, performs the accepted scan instead. */
     public JsonNode prefix(JsonNode key, String publicationId, String token, String operationId, String streamId) {
-        requireStagedCall(key, publicationId);
         require("stdout".equals(streamId) || "stderr".equals(streamId), "Invalid stream ID");
         String scope = scope(key);
         String slot = "prefix:" + streamId;
@@ -785,7 +730,7 @@ public final class ToolPublicationDataStore {
         require(operationId != null && operationId.matches("[a-z0-9_-]{1,128}"),
                 "Invalid publication operation ID");
         String scope = scope(key);
-        var rows = jdbc.query("SELECT o.state, o.result_json, o.failure_status, o.failure_code, CASE WHEN o.is_verification_ready THEN 1 ELSE 0 END AS ready, COALESCE(o.recovery_deadline, o.deadline) AS deadline, CASE WHEN o.claim_owner IS NULL OR o.claim_until < " + ManagedSchemaTime.SQL_NOW + " THEN 1 ELSE 0 END AS retryable, p.tenant_id, p.token_hash, p.workspace_id, p.session_id FROM ma_operation o JOIN ma_output_capture p ON p.scope_key = o.scope_key AND p.publication_id = o.publication_id WHERE o.operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND o.scope_key = ? AND o.publication_id = ? AND o.operation_id = ?",
+        var rows = jdbc.query("SELECT o.state, o.result_json, o.failure_status, o.failure_code, CASE WHEN o.is_verification_ready THEN 1 ELSE 0 END AS ready, COALESCE(o.recovery_deadline, o.deadline) AS deadline, CASE WHEN o.claim_owner IS NULL OR o.claim_until < " + ManagedSchemaTime.SQL_NOW + " THEN 1 ELSE 0 END AS retryable, p.tenant_id, p.token_hash, p.workspace_id, p.session_id FROM ma_operation o JOIN ma_output_capture p ON p.scope_ref = o.scope_id AND o.scope_kind = 'PUBLICATION' AND p.publication_id = o.publication_id WHERE o.operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND o.scope_kind = 'PUBLICATION' AND o.scope_id = ? AND o.publication_id = ? AND o.operation_id = ?",
                 (r, n) -> {
                     Map<String, Object> row = new HashMap<>();
                     for (String field : List.of("state", "tenant_id", "workspace_id", "session_id", "token_hash",
@@ -829,7 +774,6 @@ public final class ToolPublicationDataStore {
     }
 
     public JsonNode recoverOperation(JsonNode key, String publicationId, String token, String operationId) {
-        requireStagedCall(key, publicationId);
         require(operationId != null && operationId.matches("[a-z0-9_-]{1,128}"),
                 "Invalid publication operation ID");
         String scope = scope(key);
@@ -837,7 +781,7 @@ public final class ToolPublicationDataStore {
             var authorization = authorizeClaim(key, scope, publicationId, token);
             var publication = jdbc.query("SELECT producer_phase, finish_operation_id,"
                     + " finish_predecessor_id, CASE WHEN is_quarantined THEN 1 ELSE 0 END AS is_quarantined"
-                    + " FROM ma_output_capture WHERE scope_key = ? AND publication_id = ?", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow),
+                    + " FROM ma_output_capture WHERE scope_ref = ? AND publication_id = ?", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow),
                     scope, publicationId).getFirst();
             require(((Number) publication.get("is_quarantined")).intValue() == 0,
                     "Publication is quarantined");
@@ -875,15 +819,15 @@ public final class ToolPublicationDataStore {
             String active = availableActive(scope, publicationId, operationId, current);
             requireContract(active == null || operationId.equals(active), 409,
                     "managed_tool_publication_busy", "Publication is busy");
-            jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", recovery_deadline = ?, claim_generation = claim_generation + 1, claim_owner = NULL, claim_until = NULL WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_key = ? AND publication_id = ? AND operation_id = ?",
+            jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", recovery_deadline = ?, claim_generation = claim_generation + 1, claim_owner = NULL, claim_until = NULL WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_kind = 'PUBLICATION' AND scope_id = ? AND publication_id = ? AND operation_id = ?",
                     new Timestamp(current.getTime() + verificationWindow(scope, publicationId,
                             row.slot()).toMillis()), scope, publicationId, operationId);
             if (row.ready()) {
-                jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", verification_next_at = ? WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_key = ? AND publication_id = ? AND operation_id = ?",
+                jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", verification_next_at = ? WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_kind = 'PUBLICATION' AND scope_id = ? AND publication_id = ? AND operation_id = ?",
                         current, scope, publicationId, operationId);
             }
             if (!"terminal".equals(row.slot())) {
-                jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", active_operation_id = ? WHERE scope_key = ? AND publication_id = ?", operationId, scope, publicationId);
+                jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", active_operation_id = ? WHERE scope_ref = ? AND publication_id = ?", operationId, scope, publicationId);
             }
         });
         verificationWakeup.run();
@@ -904,15 +848,15 @@ public final class ToolPublicationDataStore {
 
     /** Broker-only lookup of the immutable terminal envelope after FINISHED. */
     public JsonNode finishedForBroker(
-            com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord execution) {
+            ToolExecutionRecord execution) {
         String publicationId = (String) execution.getReference().get("publicationId");
         if (publicationId == null) {
             return null;
         }
         var rows = jdbc.query("SELECT tenant_id, workspace_id, session_id, binding_json,"
                 + " producer_phase FROM ma_output_capture WHERE publication_id = ?"
-                + " AND execution_key = ?", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow), publicationId,
-                hash(execution.getExecutionCallId()));
+                + " AND execution_call_id = ?", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow), publicationId,
+                execution.getExecutionCallId());
         require(rows.size() <= 1, "Original publication is ambiguous");
         if (rows.isEmpty()) {
             return null;
@@ -939,7 +883,7 @@ public final class ToolPublicationDataStore {
         return finishedInternal(key, publicationId);
     }
 
-    public JsonNode verifyReceiptForLifecycle(com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord execution) {
+    public JsonNode verifyReceiptForLifecycle(ToolExecutionRecord execution) {
         JsonNode finished = finishedForBroker(execution);
         if (finished == null) {
             return null;
@@ -950,7 +894,7 @@ public final class ToolPublicationDataStore {
     }
 
     public JsonNode receiptForBroker(
-            com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord execution) {
+            ToolExecutionRecord execution) {
         JsonNode finished = finishedForBroker(execution);
         if (finished == null) {
             return null;
@@ -960,7 +904,7 @@ public final class ToolPublicationDataStore {
         String publicationId = text(binding, "publicationId");
         String scope = scope(key);
         var row = jdbc.query("SELECT producer_phase, admission_resource_id, receipt_sequence,"
-                + " receipt_revision FROM ma_output_capture WHERE scope_key = ?"
+                + " receipt_revision FROM ma_output_capture WHERE scope_ref = ?"
                 + " AND publication_id = ?", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow), scope, publicationId).getFirst();
         if (!"REFERENCED".equals(row.get("producer_phase"))) {
             return null;
@@ -1019,7 +963,7 @@ public final class ToolPublicationDataStore {
         var publications = jdbc.query("SELECT producer_phase,"
                 + " CASE WHEN is_quarantined THEN 1 ELSE 0 END AS is_quarantined, binding_json,"
                 + " terminal_resource_id, finish_operation_id FROM ma_output_capture"
-                + " WHERE scope_key = ? AND publication_id = ? AND tenant_id = ?"
+                + " WHERE scope_ref = ? AND publication_id = ? AND tenant_id = ?"
                 + " AND workspace_id = ? AND session_id = ?", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow), scope, publicationId,
                 text(key, "tenantId"), text(key, "workspaceId"), text(key, "sessionId"));
         requireContract(!publications.isEmpty(), 404,
@@ -1049,7 +993,6 @@ public final class ToolPublicationDataStore {
     }
 
     public JsonNode prepareAdmission(JsonNode key, String publicationId, String writerId, long writerGeneration, String writerToken, JsonNode outcome) {
-        requireStagedCall(key, publicationId);
         require(outcome != null && outcome.isObject()
                 && outcome.path("schemaVersion").asInt(-1) == 1,
                 "Invalid admission outcome");
@@ -1074,7 +1017,7 @@ public final class ToolPublicationDataStore {
                     + " CASE WHEN is_quarantined THEN 1 ELSE 0 END AS is_quarantined,"
                     + " admission_bytes, admission_used_bytes,"
                     + " admission_resource_id, terminal_resource_id FROM ma_output_capture"
-                    + " WHERE scope_key = ? AND publication_id = ? AND tenant_id = ?"
+                    + " WHERE scope_ref = ? AND publication_id = ? AND tenant_id = ?"
                     + " AND workspace_id = ? AND session_id = ? FOR UPDATE", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow),
                     scope, publicationId, text(key, "tenantId"), text(key, "workspaceId"), text(key, "sessionId")).getFirst();
             ToolPublicationStore.requireLockedBinding(publication, original.path("binding"));
@@ -1088,7 +1031,7 @@ public final class ToolPublicationDataStore {
                     "Finished root changed");
             String resourceId = "result-" + hash(scope + ":" + publicationId + ":admission").substring(0, 32);
             String objectKey = bytes.length <= 64 * 1024 ? null
-                    : "managed-tool-results/" + scope + "/" + publicationId + "/" + hash("admission");
+                    : ToolPublicationObjectKeys.forSlot(key, publicationId, "admission");
             List<Stored> stored = stored(scope, publicationId, "admission");
             if (stored.isEmpty()) {
                 long used = ((Number) publication.get("admission_used_bytes")).longValue();
@@ -1096,7 +1039,7 @@ public final class ToolPublicationDataStore {
                 requireCapacity(bytes.length, allocated - used);
                 sealManifest.insertCaptureResource(scope, publicationId, "admission", resourceId, "managed-tool-outcome",
                         bytes.length, digest, objectKey, "admission", now());
-                jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", admission_used_bytes = ? WHERE scope_key = ? AND publication_id = ?", used + bytes.length, scope, publicationId);
+                jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", admission_used_bytes = ? WHERE scope_ref = ? AND publication_id = ?", used + bytes.length, scope, publicationId);
             } else {
                 require(stored.get(0).length() == bytes.length && digest.equals(stored.get(0).digest())
                         && resourceId.equals(stored.get(0).resourceId()), "Admission candidate conflicts");
@@ -1108,9 +1051,9 @@ public final class ToolPublicationDataStore {
         });
         require(candidate != null, "Admission candidate is unavailable");
         if (candidate.objectKey() != null) {
-            retention.put(key, scope, publicationId, candidate.objectKey(), bytes, objects);
+            putObject(key, scope, publicationId, candidate.objectKey(), bytes);
             try {
-                verify(scope, publicationId, candidate.objectKey(), bytes.length, digest);
+                verifyObject(key, scope, publicationId, candidate.objectKey(), bytes.length, digest);
             } catch (CorruptObjectException error) {
                 try {
                     if (candidate.verified()) {
@@ -1129,7 +1072,7 @@ public final class ToolPublicationDataStore {
                 grants.lockAdmissionLane(key, publicationId, original, writerId, writerGeneration, writerToken);
                 var publication = jdbc.query("SELECT producer_phase, terminal_resource_id, binding_json, binding_digest,"
                         + " CASE WHEN is_quarantined THEN 1 ELSE 0 END AS is_quarantined"
-                        + " FROM ma_output_capture WHERE scope_key = ? AND publication_id = ? AND tenant_id = ?"
+                        + " FROM ma_output_capture WHERE scope_ref = ? AND publication_id = ? AND tenant_id = ?"
                         + " AND workspace_id = ? AND session_id = ? FOR UPDATE", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow), scope, publicationId,
                         text(key, "tenantId"), text(key, "workspaceId"), text(key, "sessionId")).getFirst();
                 ToolPublicationStore.requireLockedBinding(publication, original.path("binding"));
@@ -1142,13 +1085,13 @@ public final class ToolPublicationDataStore {
                         && row.length() == bytes.length, "Admission candidate changed");
                 if (candidate.objectKey() == null) {
                     jdbc.update("UPDATE ma_resource SET inline_bytes = ?"
-                            + " WHERE scope_key = ? AND publication_id = ? AND slot_key = X'61646d697373696f6e'",
+                            + " WHERE scope_ref = ? AND publication_id = ? AND slot_key = 'admission'",
                             bytes, scope, publicationId);
                 }
                 jdbc.update("UPDATE ma_resource SET capture_state = 'VERIFIED'"
-                        + " WHERE scope_key = ? AND publication_id = ? AND slot_key = X'61646d697373696f6e'",
+                        + " WHERE scope_ref = ? AND publication_id = ? AND slot_key = 'admission'",
                         scope, publicationId);
-                jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", admission_resource_id = ? WHERE scope_key = ? AND publication_id = ?",
+                jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", admission_resource_id = ? WHERE scope_ref = ? AND publication_id = ?",
                         candidate.resourceId(), scope, publicationId);
             });
         }
@@ -1159,7 +1102,6 @@ public final class ToolPublicationDataStore {
 
     /** Admits a finish; inside the verifier context, verifies the accepted terminal instead. */
     public JsonNode finish(JsonNode key, String publicationId, String token, String operationId, byte[] bytes) {
-        requireStagedCall(key, publicationId);
         require(bytes != null, "Missing terminal result");
         JsonNode result = ToolPublicationContract.parseToolResult("result", bytes, MAX_TERMINAL);
         require(!"not_started".equals(text(result, "executionStatus"))
@@ -1215,7 +1157,7 @@ public final class ToolPublicationDataStore {
         Map<String, Object> row = jdbc.query("SELECT producer_phase, active_operation_id,"
                 + " CASE WHEN is_quarantined THEN 1 ELSE 0 END AS is_quarantined,"
                 + " finish_operation_id, finish_predecessor_id, finish_digest, producer_bytes,"
-                + " producer_used_bytes FROM ma_output_capture WHERE scope_key = ?"
+                + " producer_used_bytes FROM ma_output_capture WHERE scope_ref = ?"
                 + " AND publication_id = ?", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow), scope, publicationId).getFirst();
         require(((Number) row.get("is_quarantined")).intValue() == 0,
                 "Publication is quarantined");
@@ -1224,7 +1166,7 @@ public final class ToolPublicationDataStore {
                 "Publication cannot finish");
         String resourceId = "result-" + hash(scope + ":" + publicationId + ":terminal").substring(0, 32);
         String objectKey = length <= 64 * 1024 ? null
-                : "managed-tool-results/" + scope + "/" + publicationId + "/" + hash("terminal");
+                : ToolPublicationObjectKeys.forSlot(key, publicationId, "terminal");
         String requestDigest = requestDigest("terminal", length, digest);
         List<Operation> prior = operation(scope, publicationId, operationId, true);
         if (!prior.isEmpty()) {
@@ -1237,7 +1179,7 @@ public final class ToolPublicationDataStore {
                     && digest.equals(row.get("finish_digest")) && prior.size() == 1
                     && "SUCCEEDED".equals(prior.get(0).state()), "Finished publication conflicts");
             String saved = jdbc.queryForObject("SELECT result_json FROM ma_operation"
-                    + " WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_key = ? AND publication_id = ? AND operation_id = ?",
+                    + " WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_kind = 'PUBLICATION' AND scope_id = ? AND publication_id = ? AND operation_id = ?",
                     String.class, scope, publicationId, operationId);
             return new FinishClaim(0, null, objectKey, resourceId, binding,
                     ToolPublicationContract.readJson(saved.getBytes(StandardCharsets.UTF_8)));
@@ -1269,7 +1211,7 @@ public final class ToolPublicationDataStore {
             requireCapacity(length, allocated - used);
             sealManifest.insertCaptureResource(scope, publicationId, "terminal", resourceId, "managed-tool-terminal",
                     length, digest, objectKey, operationId, now);
-            jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", producer_phase = 'FINISHING', finish_operation_id = ?, finish_predecessor_id = active_operation_id, finish_digest = ?, producer_used_bytes = ? WHERE scope_key = ? AND publication_id = ?",
+            jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", producer_phase = 'FINISHING', finish_operation_id = ?, finish_predecessor_id = active_operation_id, finish_digest = ?, producer_used_bytes = ? WHERE scope_ref = ? AND publication_id = ?",
                     operationId, digest, used + length, scope, publicationId);
         }
         long epoch = prior.isEmpty() ? 1 : prior.get(0).epoch() + 1;
@@ -1279,11 +1221,11 @@ public final class ToolPublicationDataStore {
                     UUID.randomUUID().toString(), epoch, until,
                     new Timestamp(now.getTime() + verificationWindow(scope, publicationId, "terminal").toMillis()), now);
         } else {
-            jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", claim_owner = ?, claim_generation = ?, claim_until = ? WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_key = ? AND publication_id = ? AND operation_id = ?",
+            jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", claim_owner = ?, claim_generation = ?, claim_until = ? WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_kind = 'PUBLICATION' AND scope_id = ? AND publication_id = ? AND operation_id = ?",
                     UUID.randomUUID().toString(), epoch, until, scope, publicationId, operationId);
         }
         String predecessor = jdbc.queryForObject("SELECT finish_predecessor_id FROM ma_output_capture"
-                + " WHERE scope_key = ? AND publication_id = ?", String.class, scope, publicationId);
+                + " WHERE scope_ref = ? AND publication_id = ?", String.class, scope, publicationId);
         return new FinishClaim(epoch, predecessor, objectKey, resourceId, binding, null);
     }
 
@@ -1294,7 +1236,7 @@ public final class ToolPublicationDataStore {
         Map<String, Object> publication = jdbc.query("SELECT producer_phase,"
                 + " CASE WHEN is_quarantined THEN 1 ELSE 0 END AS is_quarantined, finish_operation_id,"
                 + " finish_predecessor_id, finish_digest, active_operation_id, capture_used_bytes,"
-                + " producer_used_bytes FROM ma_output_capture WHERE scope_key = ?"
+                + " producer_used_bytes FROM ma_output_capture WHERE scope_ref = ?"
                 + " AND publication_id = ?", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow), scope, publicationId).getFirst();
         require("FINISHING".equals(publication.get("producer_phase"))
                 && operationId.equals(publication.get("finish_operation_id"))
@@ -1312,19 +1254,19 @@ public final class ToolPublicationDataStore {
                 && digest.equals(terminal.digest()), "Terminal candidate changed");
         if (claim.objectKey() == null) {
             jdbc.update("UPDATE ma_resource SET inline_bytes = ?"
-                    + " WHERE scope_key = ? AND publication_id = ? AND slot_key = X'7465726d696e616c'",
+                    + " WHERE scope_ref = ? AND publication_id = ? AND slot_key = 'terminal'",
                     bytes, scope, publicationId);
         }
         jdbc.update("UPDATE ma_resource SET capture_state = 'VERIFIED'"
-                + " WHERE scope_key = ? AND publication_id = ? AND slot_key = X'7465726d696e616c'",
+                + " WHERE scope_ref = ? AND publication_id = ? AND slot_key = 'terminal'",
                 scope, publicationId);
         ObjectNode ref = JSON.createObjectNode().put("resourceId", claim.resourceId())
                 .put("kind", "managed-tool-terminal").put("schemaVersion", 1)
                 .put("byteLength", bytes.length).put("digest", digest);
         ObjectNode receipt = JSON.createObjectNode().put("producerPhase", "FINISHED");
         receipt.set("terminal", ref);
-        jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", producer_phase = 'FINISHED', terminal_resource_id = ?, capture_held_bytes = capture_used_bytes, producer_held_bytes = producer_used_bytes WHERE scope_key = ? AND publication_id = ?", claim.resourceId(), scope, publicationId);
-        jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", state = 'SUCCEEDED', result_json = ?, claim_owner = NULL, claim_until = NULL WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_key = ? AND publication_id = ? AND operation_id = ?",
+        jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", producer_phase = 'FINISHED', terminal_resource_id = ?, capture_held_bytes = capture_used_bytes, producer_held_bytes = producer_used_bytes WHERE scope_ref = ? AND publication_id = ?", claim.resourceId(), scope, publicationId);
+        jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", state = 'SUCCEEDED', result_json = ?, claim_owner = NULL, claim_until = NULL WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_kind = 'PUBLICATION' AND scope_id = ? AND publication_id = ? AND operation_id = ?",
                 receipt.toString(), scope, publicationId, operationId);
         return receipt;
     }
@@ -1426,7 +1368,7 @@ public final class ToolPublicationDataStore {
         }
         var phase = jdbc.query("SELECT producer_phase, finish_predecessor_id,"
                 + " CASE WHEN is_quarantined THEN 1 ELSE 0 END AS is_quarantined"
-                + " FROM ma_output_capture WHERE scope_key = ? AND publication_id = ?", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow),
+                + " FROM ma_output_capture WHERE scope_ref = ? AND publication_id = ?", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow),
                 scope, publicationId).getFirst();
         require(((Number) phase.get("is_quarantined")).intValue() == 0,
                 "Publication is quarantined");
@@ -1454,7 +1396,7 @@ public final class ToolPublicationDataStore {
                     "Publication operation conflicts");
             if ("SUCCEEDED".equals(row.state())) {
                 String saved = jdbc.queryForObject("SELECT result_json FROM ma_operation"
-                        + " WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_key = ? AND publication_id = ? AND operation_id = ?",
+                        + " WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_kind = 'PUBLICATION' AND scope_id = ? AND publication_id = ? AND operation_id = ?",
                         String.class, scope, publicationId, operationId);
                 return new ScanClaim(0, ToolPublicationContract.readJson(saved.getBytes(StandardCharsets.UTF_8)));
             }
@@ -1475,16 +1417,16 @@ public final class ToolPublicationDataStore {
                     UUID.randomUUID().toString(), epoch, claimUntil,
                     new Timestamp(now.getTime() + verificationWindow(scope, publicationId, slot).toMillis()), now);
         } else {
-            jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", claim_owner = ?, claim_generation = ?, claim_until = ? WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_key = ? AND publication_id = ? AND operation_id = ?",
+            jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", claim_owner = ?, claim_generation = ?, claim_until = ? WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_kind = 'PUBLICATION' AND scope_id = ? AND publication_id = ? AND operation_id = ?",
                     UUID.randomUUID().toString(), epoch, claimUntil, scope, publicationId, operationId);
         }
-        jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", active_operation_id = ? WHERE scope_key = ? AND publication_id = ?", operationId, scope, publicationId);
+        jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", active_operation_id = ? WHERE scope_ref = ? AND publication_id = ?", operationId, scope, publicationId);
         return new ScanClaim(epoch, null);
     }
 
     private void checkScanClaim(String scope, String publicationId, String operationId, long epoch) {
         String active = jdbc.queryForObject("SELECT active_operation_id FROM ma_output_capture"
-                + " WHERE scope_key = ? AND publication_id = ?", String.class, scope, publicationId);
+                + " WHERE scope_ref = ? AND publication_id = ?", String.class, scope, publicationId);
         List<Operation> rows = operation(scope, publicationId, operationId, true);
         requireOperationClaim(rows, epoch, now());
         requireContract(operationId.equals(active), 409,
@@ -1493,12 +1435,12 @@ public final class ToolPublicationDataStore {
 
     private String availableActive(String scope, String publicationId, String operationId, Timestamp current) {
         String active = jdbc.queryForObject("SELECT active_operation_id FROM ma_output_capture"
-                + " WHERE scope_key = ? AND publication_id = ?", String.class, scope, publicationId);
+                + " WHERE scope_ref = ? AND publication_id = ?", String.class, scope, publicationId);
         if (active != null && !active.equals(operationId)) {
             List<Operation> previous = operation(scope, publicationId, active, true);
             require(previous.size() == 1, "Publication active operation is missing");
             if (!previous.get(0).deadline().after(current)) {
-                jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", active_operation_id = NULL WHERE scope_key = ? AND publication_id = ?", scope, publicationId);
+                jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", active_operation_id = NULL WHERE scope_ref = ? AND publication_id = ?", scope, publicationId);
                 active = null;
             }
         }
@@ -1506,9 +1448,9 @@ public final class ToolPublicationDataStore {
     }
 
     private void finishScan(String scope, String publicationId, String operationId, JsonNode receipt) {
-        jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", state = 'SUCCEEDED', result_json = ?, claim_owner = NULL, claim_until = NULL WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_key = ? AND publication_id = ? AND operation_id = ?",
+        jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", state = 'SUCCEEDED', result_json = ?, claim_owner = NULL, claim_until = NULL WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_kind = 'PUBLICATION' AND scope_id = ? AND publication_id = ? AND operation_id = ?",
                 receipt.toString(), scope, publicationId, operationId);
-        jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", active_operation_id = NULL WHERE scope_key = ? AND publication_id = ?", scope, publicationId);
+        jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", active_operation_id = NULL WHERE scope_ref = ? AND publication_id = ?", scope, publicationId);
     }
 
     private void abandonScan(String scope, String publicationId, String operationId, long epoch) {
@@ -1516,9 +1458,9 @@ public final class ToolPublicationDataStore {
             retention.lockRetainedPublication(scope, publicationId);
             List<Operation> rows = operation(scope, publicationId, operationId, true);
             if (rows.size() == 1 && rows.get(0).epoch() == epoch) {
-                jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", claim_owner = NULL, claim_until = NULL WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_key = ? AND publication_id = ? AND operation_id = ?",
+                jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", claim_owner = NULL, claim_until = NULL WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_kind = 'PUBLICATION' AND scope_id = ? AND publication_id = ? AND operation_id = ?",
                         scope, publicationId, operationId);
-                jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", active_operation_id = NULL WHERE scope_key = ? AND publication_id = ? AND active_operation_id = ?",
+                jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", active_operation_id = NULL WHERE scope_ref = ? AND publication_id = ? AND active_operation_id = ?",
                         scope, publicationId, operationId);
             }
         });
@@ -1526,7 +1468,7 @@ public final class ToolPublicationDataStore {
 
     private StreamScan scan(String scope, String publicationId, String streamId, int expectedCount, Runnable heartbeat) {
         List<Stored> rows = jdbc.query("SELECT slot_key, resource_id, byte_length, sha256, capture_object_key AS object_key,"
-                        + " capture_state AS state, operation_id FROM ma_resource WHERE scope_key = ?"
+                        + " capture_state AS state, operation_id FROM ma_resource WHERE scope_ref = ?"
                         + " AND publication_id = ? AND slot_key LIKE ?",
                 (r, n) -> new Stored(r.getString("slot_key"), r.getString("resource_id"),
                         r.getLong("byte_length"), r.getString("sha256"), r.getString("object_key"),
@@ -1593,7 +1535,7 @@ public final class ToolPublicationDataStore {
                     requireOperationClaim(rows, epoch, current);
                     long until = Math.min(rows.get(0).deadline().getTime(),
                             current.getTime() + claimTimeout.toMillis());
-                    jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", claim_until = ?, verification_next_at = ? WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_key = ? AND publication_id = ? AND operation_id = ?",
+                    jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", claim_until = ?, verification_next_at = ? WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_kind = 'PUBLICATION' AND scope_id = ? AND publication_id = ? AND operation_id = ?",
                             new Timestamp(until), new Timestamp(until), scope, publicationId, operationId);
                 });
                 next = System.nanoTime() + interval;
@@ -1623,9 +1565,9 @@ public final class ToolPublicationDataStore {
         transactions.executeWithoutResult(status -> {
             retention.lockRetainedPublication(scope, publicationId);
             requireVerificationClaim(scope, publicationId);
-            jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", is_quarantined = TRUE WHERE scope_key = ? AND publication_id = ?", scope, publicationId);
+            jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", is_quarantined = TRUE WHERE scope_ref = ? AND publication_id = ?", scope, publicationId);
             jdbc.update("UPDATE ma_resource SET capture_state = 'QUARANTINED'"
-                    + " WHERE scope_key = ? AND publication_id = ?"
+                    + " WHERE scope_ref = ? AND publication_id = ?"
                     + " AND slot_key = ? AND capture_state = 'VERIFIED'", scope, publicationId, slot);
         });
     }
@@ -1635,14 +1577,13 @@ public final class ToolPublicationDataStore {
             retention.lockRetainedPublication(scope, publicationId);
             requireVerificationClaim(scope, publicationId);
             jdbc.update("UPDATE ma_resource"
-                    + " SET capture_state = 'QUARANTINED' WHERE scope_key = ? AND publication_id = ?"
+                    + " SET capture_state = 'QUARANTINED' WHERE scope_ref = ? AND publication_id = ?"
                     + " AND slot_key = ? AND operation_id = ? AND capture_state = 'CANDIDATE'",
                     scope, publicationId, slot, operationId);
         });
     }
 
     private JsonNode publish(JsonNode key, String publicationId, String token, String operationId, String slot, String kind, byte[] input, String expectedDigest, int maximum) {
-        requireStagedCall(key, publicationId);
         require(input != null && input.length > 0 && input.length <= maximum, "Invalid publication size");
         require(operationId != null && operationId.matches("[a-z0-9_-]{1,128}"),
                 "Invalid publication operation ID");
@@ -1668,7 +1609,7 @@ public final class ToolPublicationDataStore {
         }
         var phase = jdbc.query("SELECT producer_phase, finish_predecessor_id,"
                 + " CASE WHEN is_quarantined THEN 1 ELSE 0 END AS is_quarantined"
-                + " FROM ma_output_capture WHERE scope_key = ? AND publication_id = ?", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow),
+                + " FROM ma_output_capture WHERE scope_ref = ? AND publication_id = ?", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow),
                 scope, publicationId).getFirst();
         require(((Number) phase.get("is_quarantined")).intValue() == 0,
                 "Publication is quarantined");
@@ -1715,18 +1656,18 @@ public final class ToolPublicationDataStore {
                 "managed_tool_publication_busy", "Publication is busy");
         String resourceId = kind == null ? null : "result-" + hash(scope + ":" + publicationId + ":" + slot).substring(0, 32);
         String objectKey = (kind != null && length <= 64 * 1024) ? null
-                : "managed-tool-results/" + scope + "/" + publicationId + "/" + hash(slot);
+                : ToolPublicationObjectKeys.forSlot(key, publicationId, slot);
         if (saved.isEmpty()) {
             String category = category(slot);
             long allocated = jdbc.queryForObject("SELECT " + category + "_bytes FROM ma_output_capture"
-                    + " WHERE scope_key = ? AND publication_id = ?", Long.class, scope, publicationId);
+                    + " WHERE scope_ref = ? AND publication_id = ?", Long.class, scope, publicationId);
             long used = jdbc.queryForObject("SELECT " + category + "_used_bytes FROM ma_output_capture"
-                    + " WHERE scope_key = ? AND publication_id = ?", Long.class, scope, publicationId);
+                    + " WHERE scope_ref = ? AND publication_id = ?", Long.class, scope, publicationId);
             requireCapacity(length, allocated - used);
             sealManifest.insertCaptureResource(scope, publicationId, slot, resourceId, kind,
                     length, digest, objectKey, operationId, now);
             jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", " + category + "_used_bytes = ?"
-                    + " WHERE scope_key = ? AND publication_id = ?", used + length, scope, publicationId);
+                    + " WHERE scope_ref = ? AND publication_id = ?", used + length, scope, publicationId);
         }
         String owner = UUID.randomUUID().toString();
         long epoch = prior.isEmpty() ? 1 : prior.get(0).epoch() + 1;
@@ -1737,17 +1678,17 @@ public final class ToolPublicationDataStore {
         } else {
             requireContract(prior.get(0).claimUntil() == null || !prior.get(0).claimUntil().after(now),
                     409, "managed_tool_publication_busy", "Publication operation is busy");
-            jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", claim_owner = ?, claim_generation = ?, claim_until = ? WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_key = ? AND publication_id = ? AND operation_id = ?",
+            jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", claim_owner = ?, claim_generation = ?, claim_until = ? WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_kind = 'PUBLICATION' AND scope_id = ? AND publication_id = ? AND operation_id = ?",
                     owner, epoch, claimUntil, scope, publicationId, operationId);
         }
-        jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", active_operation_id = ? WHERE scope_key = ? AND publication_id = ?", operationId, scope, publicationId);
+        jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", active_operation_id = ? WHERE scope_ref = ? AND publication_id = ?", operationId, scope, publicationId);
         return new Candidate(objectKey, resourceId, epoch, null);
     }
 
     private JsonNode install(JsonNode key, String scope, String publicationId, String token, String operationId, Candidate candidate, String kind, int length, byte[] bytes, String digest) {
         JsonNode binding = authorize(key, scope, publicationId, token);
         String active = jdbc.queryForObject("SELECT active_operation_id FROM ma_output_capture"
-                + " WHERE scope_key = ? AND publication_id = ?", String.class, scope, publicationId);
+                + " WHERE scope_ref = ? AND publication_id = ?", String.class, scope, publicationId);
         List<Operation> rows = operation(scope, publicationId, operationId, true);
         requireOperationClaim(rows, candidate.epoch(), now());
         requireContract(operationId.equals(active), 409,
@@ -1757,16 +1698,16 @@ public final class ToolPublicationDataStore {
                 && row.length() == length, "Publication candidate changed");
         if (candidate.objectKey() == null) {
             jdbc.update("UPDATE ma_resource SET inline_bytes = ?"
-                    + " WHERE scope_key = ? AND publication_id = ? AND slot_key = ?",
+                    + " WHERE scope_ref = ? AND publication_id = ? AND slot_key = ?",
                     bytes, scope, publicationId, row.slot());
         }
         JsonNode receipt = receipt(binding, row.slot(), candidate.resourceId(), kind, length, digest);
         jdbc.update("UPDATE ma_resource SET capture_state = 'VERIFIED'"
-                + " WHERE scope_key = ? AND publication_id = ? AND slot_key = ?",
+                + " WHERE scope_ref = ? AND publication_id = ? AND slot_key = ?",
                 scope, publicationId, row.slot());
-        jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", state = 'SUCCEEDED', result_json = ?, claim_owner = NULL, claim_until = NULL WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_key = ? AND publication_id = ? AND operation_id = ?",
+        jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", state = 'SUCCEEDED', result_json = ?, claim_owner = NULL, claim_until = NULL WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_kind = 'PUBLICATION' AND scope_id = ? AND publication_id = ? AND operation_id = ?",
                 receipt.toString(), scope, publicationId, operationId);
-        jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", active_operation_id = NULL WHERE scope_key = ? AND publication_id = ?", scope, publicationId);
+        jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", active_operation_id = NULL WHERE scope_ref = ? AND publication_id = ?", scope, publicationId);
         return receipt;
     }
 
@@ -1799,10 +1740,6 @@ public final class ToolPublicationDataStore {
         return authorization;
     }
 
-    void requireStagedCall(JsonNode key, String publicationId) {
-        grants.requireStagedCall(key, publicationId);
-    }
-
     void lockStagedPlacement(JsonNode key, String publicationId, boolean requirePlacement) {
         grants.lockStagedPlacement(key, publicationId, requirePlacement);
     }
@@ -1811,14 +1748,15 @@ public final class ToolPublicationDataStore {
         return grants.lockPublicationPlacement(key, publicationId, requirePlacement);
     }
 
-    boolean lockOriginalSettledResult(JsonNode key, String publicationId, JsonNode finished) {
-        return grants.lockOriginalSettledResult(key, publicationId, finished);
+    boolean lockPublicationPlacementMatchingBinding(JsonNode key, String publicationId, JsonNode expectedBinding,
+            boolean requirePlacement) {
+        return grants.lockPublicationPlacementMatchingBinding(key, publicationId, expectedBinding, requirePlacement);
     }
 
     private JsonNode exactSucceededReplay(String scope, String publicationId, String operationId, String slot, String requestDigest) {
         var publication = jdbc.query("SELECT producer_phase, finish_operation_id,"
                 + " terminal_resource_id, CASE WHEN is_quarantined THEN 1 ELSE 0 END AS is_quarantined"
-                + " FROM ma_output_capture WHERE scope_key = ? AND publication_id = ?", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow),
+                + " FROM ma_output_capture WHERE scope_ref = ? AND publication_id = ?", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow),
                 scope, publicationId).getFirst();
         require(("FINISHED".equals(publication.get("producer_phase"))
                 || "REFERENCED".equals(publication.get("producer_phase")))
@@ -1845,7 +1783,7 @@ public final class ToolPublicationDataStore {
                     "Original seal conflicts");
         }
         String saved = jdbc.queryForObject("SELECT result_json FROM ma_operation"
-                + " WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_key = ? AND publication_id = ? AND operation_id = ?",
+                + " WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_kind = 'PUBLICATION' AND scope_id = ? AND publication_id = ? AND operation_id = ?",
                 String.class, scope, publicationId, operationId);
         require(saved != null, "Original receipt is missing");
         return ToolPublicationContract.readJson(saved.getBytes(StandardCharsets.UTF_8));
@@ -1857,7 +1795,7 @@ public final class ToolPublicationDataStore {
 
     private List<Stored> stored(String scope, String publicationId, String slot, boolean locked) {
         return jdbc.query("SELECT slot_key, resource_id, byte_length, sha256, capture_object_key AS object_key, capture_state AS state,"
-                        + " operation_id FROM ma_resource WHERE scope_key = ?"
+                        + " operation_id FROM ma_resource WHERE scope_ref = ?"
                         + " AND publication_id = ? AND slot_key = ?" + (locked ? " FOR UPDATE" : ""),
                 (r, n) -> new Stored(r.getString("slot_key"), r.getString("resource_id"),
                         r.getLong("byte_length"), r.getString("sha256"), r.getString("object_key"),
@@ -1870,26 +1808,29 @@ public final class ToolPublicationDataStore {
         String kind = "terminal".equals(slot) ? "OUTPUT_FINISH"
                 : slot.startsWith("seal:") || slot.startsWith("prefix:") ? "OUTPUT_VERIFY" : "OUTPUT_UPLOAD";
         var capture = jdbc.query("SELECT tenant_id, workspace_id, session_id FROM ma_output_capture"
-                + " WHERE scope_key = ? AND publication_id = ?", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow), scope, publicationId).getFirst();
-        jdbc.update("INSERT INTO ma_operation (operation_key, session_scope_key, scope_key, operation_kind, operation_id,"
-                        + " tenant_id, workspace_id, session_id, target_kind, target_key, publication_id,"
+                + " WHERE scope_ref = ? AND publication_id = ?", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow), scope, publicationId).getFirst();
+        TraceContext trace = tracer.currentContext().orElse(null);
+        jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_kind, operation_id,"
+                        + " tenant_id, workspace_id, session_id, target_kind, target_id, publication_id,"
                         + " request_digest, slot_key, phase, state, claim_owner, claim_generation, claim_until,"
-                        + " deadline, request_json, gmt_create, gmt_modified) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'OUTPUT_CAPTURE', ?, ?, ?, ?,"
-                        + " 'VERIFYING', 'PENDING', ?, ?, ?, ?, ?, ?, ?)",
-                ManagedSchemaKeys.operationKey(OperationKind.valueOf(kind), scope, ManagedSchemaKeys.key(publicationId), operationId),
-                ManagedSessionStore.sessionScopeKey((String) capture.get("tenant_id"), (String) capture.get("session_id")),
+                        + " deadline, request_json, gmt_create, gmt_modified, traceparent, tracestate)"
+                        + " VALUES (?, 'PUBLICATION', ?, ?, ?, ?, ?, ?, 'OUTPUT_CAPTURE', ?, ?, ?, ?,"
+                        + " 'VERIFYING', 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                ManagedIdentityRefs.operationRef(OperationKind.valueOf(kind).name(),
+                        (String) capture.get("tenant_id"), "PUBLICATION", scope, publicationId, operationId),
                 scope, kind, operationId, capture.get("tenant_id"), capture.get("workspace_id"),
-                capture.get("session_id"), ManagedSchemaKeys.key(publicationId), publicationId, requestDigest, slot,
+                capture.get("session_id"), publicationId, publicationId, requestDigest, slot,
                 owner, generation, until, deadline, JSON.createObjectNode().put("version", 1).put("slot", slot).toString(),
-                createdAt.getTime(), createdAt.getTime());
+                createdAt.getTime(), createdAt.getTime(),
+                trace == null ? null : trace.traceparent(), trace == null ? null : trace.tracestate());
     }
 
     private List<Operation> operation(String scope, String publicationId, String operationId, boolean locked) {
         return jdbc.query("SELECT request_digest, slot_key, state, claim_generation, claim_until,"
                         + " is_verification_ready,"
                         + " COALESCE(recovery_deadline, deadline) AS deadline"
-                        + " FROM ma_operation WHERE operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH') AND scope_key = ? AND publication_id = ?"
-                        + " AND operation_id = ?" + (locked ? " FOR UPDATE" : ""),
+                        + " FROM ma_operation WHERE scope_kind = 'PUBLICATION' AND scope_id = ? AND publication_id = ?"
+                        + " AND publication_command_id = ?" + (locked ? " FOR UPDATE" : ""),
                 (r, n) -> new Operation(r.getString("request_digest"), r.getString("slot_key"),
                         r.getString("state"), r.getLong("claim_generation"), ManagedSchemaTime.timestamp(r, "claim_until"),
                         ManagedSchemaTime.timestamp(r, "deadline"), r.getBoolean("is_verification_ready")),
@@ -1965,7 +1906,7 @@ public final class ToolPublicationDataStore {
         }
     }
 
-    byte[] readResource(JsonNode key, String publicationId, String resourceId, com.alibaba.qwen.code.managedagent.contracts.artifact.ArtifactReadLease lease, Runnable guard) {
+    byte[] readResource(JsonNode key, String publicationId, String resourceId, ArtifactReadLease lease, Runnable guard) {
         guard.run();
         byte[] bytes = readResourceInternal(key, publicationId, resourceId, lease, guard);
         lease.check();
@@ -1973,14 +1914,14 @@ public final class ToolPublicationDataStore {
         return bytes;
     }
 
-    private byte[] readResourceInternal(JsonNode key, String publicationId, String resourceId, com.alibaba.qwen.code.managedagent.contracts.artifact.ArtifactReadLease lease, Runnable guard) {
+    private byte[] readResourceInternal(JsonNode key, String publicationId, String resourceId, ArtifactReadLease lease, Runnable guard) {
         lease.requireScope(key);
         lease.check();
         String scope = scope(key);
         var rows = jdbc.query("SELECT o.slot_key, o.kind AS resource_kind, o.byte_length, o.sha256, o.capture_object_key AS object_key,"
                         + " o.inline_bytes, o.capture_state AS state FROM ma_resource o"
-                        + " JOIN ma_output_capture p ON p.scope_key = o.scope_key"
-                        + " AND p.publication_id = o.publication_id WHERE o.scope_key = ?"
+                        + " JOIN ma_output_capture p ON p.scope_ref = o.scope_ref"
+                        + " AND p.publication_id = o.publication_id WHERE o.scope_ref = ?"
                         + " AND o.publication_id = ? AND o.resource_id = ? AND p.tenant_id = ?"
                         + " AND p.workspace_id = ? AND p.session_id = ?",
                 (r, n) -> new Resource(r.getString("slot_key"), r.getString("resource_kind"), r.getLong("byte_length"),
@@ -2029,7 +1970,7 @@ public final class ToolPublicationDataStore {
     private byte[] readRangeInternal(JsonNode key, String publicationId,
             JsonNode manifestRef, JsonNode expectedIdentity, String streamId,
             long offset, int length, boolean requireFinished,
-            com.alibaba.qwen.code.managedagent.contracts.artifact.ArtifactReadLease lease, Runnable heartbeat) {
+            ArtifactReadLease lease, Runnable heartbeat) {
         require(offset >= 0 && length >= 0 && length <= MAX_SEGMENT, "Invalid publication range");
         lease.requireScope(key);
         Runnable guard = () -> {
@@ -2042,7 +1983,7 @@ public final class ToolPublicationDataStore {
 
     VerifiedStream openReferencedStream(JsonNode key, String publicationId,
             JsonNode outcomeRef, JsonNode manifestRef, JsonNode expectedIdentity,
-            String streamId, long revision, long sequence, com.alibaba.qwen.code.managedagent.contracts.artifact.ArtifactReadLease lease, Runnable guard) {
+            String streamId, long revision, long sequence, ArtifactReadLease lease, Runnable guard) {
         lease.requireScope(key);
         guard.run();
         requireReferenced(key, publicationId, outcomeRef, revision, sequence);
@@ -2061,7 +2002,7 @@ public final class ToolPublicationDataStore {
     }
 
     Map<String, Map<String, Object>> referencedPublications(JsonNode key, List<String> ids) {
-        Map<String, Map<String, Object>> result = new java.util.HashMap<>();
+        Map<String, Map<String, Object>> result = new HashMap<>();
         if (ids.isEmpty()) {
             return result;
         }
@@ -2070,16 +2011,16 @@ public final class ToolPublicationDataStore {
         arguments.add(text(key, "tenantId"));
         arguments.add(text(key, "workspaceId"));
         arguments.add(text(key, "sessionId"));
-        arguments.add(ToolPublicationRetentionStore.hash(text(key, "tenantId")));
-        arguments.add(ToolPublicationRetentionStore.hash(text(key, "sessionId")));
+        arguments.add(text(key, "tenantId"));
+        arguments.add(text(key, "sessionId"));
         arguments.addAll(ids);
         var rows = jdbc.query("SELECT publication_id, producer_phase, admission_resource_id,"
                 + " receipt_revision, receipt_sequence, CASE WHEN is_quarantined THEN 1 ELSE 0 END AS is_quarantined"
-                + " FROM ma_output_capture WHERE scope_key = ?"
+                + " FROM ma_output_capture WHERE scope_ref = ?"
                 + " AND tenant_id = ? AND workspace_id = ? AND session_id = ?"
                 + " AND NOT EXISTS (SELECT 1 FROM ma_session r"
-                + " WHERE r.tenant_key = ? AND r.session_key = ? AND r.retired_at IS NOT NULL) AND publication_id IN ("
-                + String.join(",", java.util.Collections.nCopies(ids.size(), "?")) + ")", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow), arguments.toArray());
+                + " WHERE r.tenant_id = ? AND r.session_id = ? AND r.retired_at IS NOT NULL) AND publication_id IN ("
+                + String.join(",", Collections.nCopies(ids.size(), "?")) + ")", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow), arguments.toArray());
         for (var row : rows) {
             result.put((String) row.get("publication_id"), row);
         }
@@ -2095,12 +2036,12 @@ public final class ToolPublicationDataStore {
                 && row.get("receipt_sequence") instanceof Number q && q.longValue() == sequence;
     }
 
-    private VerifiedStream verifiedStream(JsonNode key, String publicationId, JsonNode manifestRef, JsonNode expectedIdentity, String streamId, boolean requireFinished, com.alibaba.qwen.code.managedagent.contracts.artifact.ArtifactReadLease lease, Runnable guard) {
+    private VerifiedStream verifiedStream(JsonNode key, String publicationId, JsonNode manifestRef, JsonNode expectedIdentity, String streamId, boolean requireFinished, ArtifactReadLease lease, Runnable guard) {
         guard.run();
         String scope = scope(key);
         var publications = jdbc.query("SELECT binding_json, producer_phase,"
                 + " CASE WHEN is_quarantined THEN 1 ELSE 0 END AS is_quarantined FROM ma_output_capture"
-                + " WHERE scope_key = ? AND publication_id = ? AND tenant_id = ?"
+                + " WHERE scope_ref = ? AND publication_id = ? AND tenant_id = ?"
                 + " AND workspace_id = ? AND session_id = ?", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow), scope, publicationId,
                 text(key, "tenantId"), text(key, "workspaceId"), text(key, "sessionId"));
         requireContract(!publications.isEmpty(), 404,
@@ -2208,10 +2149,10 @@ public final class ToolPublicationDataStore {
         private final String publicationId;
         private final long size;
         private final List<StreamPart> parts;
-        private final com.alibaba.qwen.code.managedagent.contracts.artifact.ArtifactReadLease lease;
+        private final ArtifactReadLease lease;
 
         private VerifiedStream(String scope, String publicationId, long size,
-                List<StreamPart> parts, com.alibaba.qwen.code.managedagent.contracts.artifact.ArtifactReadLease lease) {
+                List<StreamPart> parts, ArtifactReadLease lease) {
             this.scope = scope;
             this.publicationId = publicationId;
             this.size = size;
@@ -2300,7 +2241,7 @@ public final class ToolPublicationDataStore {
         }
     }
 
-    private byte[] referencedResource(JsonNode key, String publicationId, JsonNode ref, String kind, int maximum, com.alibaba.qwen.code.managedagent.contracts.artifact.ArtifactReadLease lease, Runnable guard) {
+    private byte[] referencedResource(JsonNode key, String publicationId, JsonNode ref, String kind, int maximum, ArtifactReadLease lease, Runnable guard) {
         guard.run();
         Resource resource = catalogResource(key, publicationId, text(ref, "resourceId"));
         require(refMatches(resource, ref, kind) && resource.length() <= maximum,
@@ -2321,8 +2262,8 @@ public final class ToolPublicationDataStore {
         String scope = scope(key);
         var rows = jdbc.query("SELECT o.slot_key, o.kind AS resource_kind, o.byte_length, o.sha256, o.capture_object_key AS object_key,"
                         + " o.inline_bytes, o.capture_state AS state FROM ma_resource o"
-                        + " JOIN ma_output_capture p ON p.scope_key = o.scope_key"
-                        + " AND p.publication_id = o.publication_id WHERE o.scope_key = ?"
+                        + " JOIN ma_output_capture p ON p.scope_ref = o.scope_ref"
+                        + " AND p.publication_id = o.publication_id WHERE o.scope_ref = ?"
                         + " AND o.publication_id = ? AND o.resource_id = ? AND p.tenant_id = ?"
                         + " AND p.workspace_id = ? AND p.session_id = ?",
                 (r, n) -> new Resource(r.getString("slot_key"), r.getString("resource_kind"),
@@ -2336,13 +2277,13 @@ public final class ToolPublicationDataStore {
 
     private void copyVerified(Resource resource, String scope, String publicationId,
             long offset, byte[] target, int targetOffset, int length,
-            com.alibaba.qwen.code.managedagent.contracts.artifact.ArtifactReadLease lease, Runnable heartbeat) {
+            ArtifactReadLease lease, Runnable heartbeat) {
         require(offset >= 0 && length >= 0 && offset <= resource.length()
                 && length <= resource.length() - offset, "Publication copy range is invalid");
         MessageDigest hash = sha256();
         lease.check();
         try (InputStream input = resource.objectKey() == null
-                ? new java.io.ByteArrayInputStream(resource.inlineBytes()) : objects.open(resource.objectKey(), () -> {
+                ? new ByteArrayInputStream(resource.inlineBytes()) : objects.open(resource.objectKey(), () -> {
                     lease.check();
                     heartbeat.run();
                 })) {
@@ -2384,7 +2325,7 @@ public final class ToolPublicationDataStore {
     }
 
     static String scope(String tenant, String workspace, String session) {
-        return hash(JSON.createArrayNode().add(tenant).add(workspace).add(session).toString());
+        return ManagedIdentityRefs.publicationScopeRef(tenant, workspace, session);
     }
 
     private static String requestDigest(String slot, long length, String digest) {
@@ -2425,12 +2366,12 @@ public final class ToolPublicationDataStore {
         Long bytes;
         if ("terminal".equals(slot)) {
             bytes = jdbc.queryForObject("SELECT COALESCE(SUM(byte_length), 0) FROM ma_resource"
-                    + " WHERE scope_key = ? AND publication_id = ? AND slot_key <> X'61646d697373696f6e'",
+                    + " WHERE scope_ref = ? AND publication_id = ? AND slot_key <> 'admission'",
                     Long.class, scope, publicationId);
         } else {
             String stream = slot.substring(slot.indexOf(':') + 1);
             bytes = jdbc.queryForObject("SELECT COALESCE(SUM(byte_length), 0) FROM ma_resource"
-                    + " WHERE scope_key = ? AND publication_id = ? AND capture_state = 'VERIFIED'"
+                    + " WHERE scope_ref = ? AND publication_id = ? AND capture_state = 'VERIFIED'"
                     + " AND slot_key LIKE ?", Long.class, scope, publicationId, "segment:" + stream + ":%");
         }
         return verificationBudget.timeout(operationTimeout, bytes);
@@ -2452,10 +2393,49 @@ public final class ToolPublicationDataStore {
         }
     }
 
+    private void putObject(JsonNode key, String scope, String publicationId, String objectKey, byte[] bytes) {
+        tracer.spanBuilder("managed_agent.publication.upload")
+                .kind(ManagedTracer.SpanKind.CLIENT)
+                .attribute("managed_agent.publication_id", publicationId)
+                .attribute("managed_agent.byte_length", bytes.length)
+                .attribute("managed_agent.tenant_id", StringUtils.stripToNull(text(key, "tenantId")))
+                .attribute("session.id", StringUtils.stripToNull(text(key, "sessionId")))
+                .call(span -> {
+                    retention.put(key, scope, publicationId, objectKey, bytes, objects);
+                    return null;
+                });
+    }
+
+    private void verifyObject(JsonNode key, String scope, String publicationId, String objectKey,
+            long length, String digest) {
+        tracer.spanBuilder("managed_agent.publication.verify")
+                .kind(ManagedTracer.SpanKind.INTERNAL)
+                .attribute("managed_agent.publication_id", publicationId)
+                .attribute("managed_agent.byte_length", length)
+                .attribute("managed_agent.tenant_id", StringUtils.stripToNull(text(key, "tenantId")))
+                .attribute("session.id", StringUtils.stripToNull(text(key, "sessionId")))
+                .call(span -> {
+                    verify(scope, publicationId, objectKey, length, digest);
+                    return null;
+                });
+    }
+
+    private ManagedTracer.SpanBuilder verifySpan(JsonNode key, String publicationId, String operationId,
+            TraceContext trace) {
+        return tracer.spanBuilder("managed_agent.publication.verify")
+                .root()
+                .kind(ManagedTracer.SpanKind.INTERNAL)
+                .link(trace)
+                .attribute("managed_agent.publication_id", publicationId)
+                .attribute("managed_agent.operation_id", operationId)
+                .attribute("managed_agent.tenant_id", StringUtils.stripToNull(text(key, "tenantId")))
+                .attribute("session.id", StringUtils.stripToNull(text(key, "sessionId")));
+    }
+
     private record Submission(long epoch, String objectKey, JsonNode response) {}
 
     private record VerificationTask(String scope, String publicationId, String operationId, String slot,
-            long epoch, JsonNode key, JsonNode inputs, long queueMillis) {}
+            long epoch, JsonNode key, JsonNode inputs, long queueMillis, TraceContext trace) {}
 
     private record Candidate(String objectKey, String resourceId, long epoch, JsonNode receipt) {
     }

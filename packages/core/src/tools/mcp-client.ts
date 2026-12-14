@@ -56,8 +56,6 @@ export {
 
 import type { FunctionDeclaration } from '@google/genai';
 import { existsSync } from 'node:fs';
-import { basename } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { MCPOAuthProvider } from '../mcp/oauth-provider.js';
 import { MCPOAuthTokenStorage } from '../mcp/oauth-token-storage.js';
 import { OAuthUtils } from '../mcp/oauth-utils.js';
@@ -81,6 +79,7 @@ import {
   runWithTimeout,
 } from './mcp-discovery-timeout.js';
 import { retryWithBackoff } from './mcp-retry.js';
+import { bindWorkspaceRoots } from './mcp-roots.js';
 import { normalizePathEnvForWindows } from '../utils/windowsPath.js';
 import { sanitizeChildEnv } from '../utils/sanitize-child-env.js';
 import type {
@@ -554,17 +553,8 @@ export class McpClient {
   private transport: Transport | undefined;
   private status: MCPServerStatus = MCPServerStatus.DISCONNECTED;
   private isDisconnecting = false;
-  /**
-   * The transport whose connect a stop interrupted, or `undefined` when none
-   * is pending. A later completion of that connect belongs to a lifetime the
-   * owner already ended.
-   */
-  private connectingTransport: Transport | undefined;
-  /**
-   * Set by a stop that interrupts transport creation or the SDK connect, so
-   * that attempt's late outcome cannot revive the client.
-   */
-  private stopLifetime = false;
+  /** Identifies the current connect attempt; stop and restart supersede older work. */
+  private connectGeneration = 0;
   /**
    * captures the most recent error
    * delivered to the SDK Client's `onerror` callback. The pool entry's
@@ -581,6 +571,7 @@ export class McpClient {
    */
   private lastTransportError?: Error;
   private instructions: string | undefined;
+  private unlistenDirectories?: Unsubscribe;
 
   constructor(
     private readonly serverName: string,
@@ -591,7 +582,11 @@ export class McpClient {
     private readonly debugMode: boolean,
     private readonly sendSdkMcpMessage?: SendSdkMcpMessage,
   ) {
-    this.client = createMcpClient(
+    this.client = this.createSdkClient();
+  }
+
+  private createSdkClient(): Client {
+    return createMcpClient(
       `qwen-cli-mcp-client-${this.serverName}`,
       this.serverConfig,
     );
@@ -601,9 +596,19 @@ export class McpClient {
    * Connects to the MCP server.
    */
   async connect(): Promise<void> {
+    const generation = ++this.connectGeneration;
+    const previousClient = this.client;
+    // The SDK client binds capabilities and transport handlers to one
+    // transport. A delayed close from an older lifetime must not leave the
+    // shared client attached while a newer connection is initialized.
+    const sdkClient =
+      generation === 1 ? previousClient : this.createSdkClient();
+    this.client = sdkClient;
     this.isDisconnecting = false;
-    this.stopLifetime = false;
-    invocationContextClients.delete(this.client);
+    this.unlistenDirectories?.();
+    this.unlistenDirectories = undefined;
+    invocationContextClients.delete(previousClient);
+    invocationContextClients.delete(sdkClient);
     clearMcpOAuthRequirement(this.serverName, this.serverConfig);
     // clear stale upstream error from
     // any prior connect/disconnect cycle. The silent-drop reader
@@ -621,7 +626,7 @@ export class McpClient {
         // The factory failed before the stop below would have been reached.
         // A stop that ran meanwhile already wrote the status this catch
         // would rewrite, so leave the failure to it.
-        if (this.stopLifetime || this.isDisconnecting) {
+        if (generation !== this.connectGeneration || this.isDisconnecting) {
           return;
         }
         throw error;
@@ -629,19 +634,41 @@ export class McpClient {
       // The factory handed back a transport after a stop that had none to
       // close. It is unowned: close it here rather than let it reach the
       // SDK, which would start a server nobody will stop.
-      if (this.stopLifetime || this.isDisconnecting) {
+      if (generation !== this.connectGeneration || this.isDisconnecting) {
         await closeTransportQuietly(transport, this.serverName);
         return;
       }
       this.transport = transport;
-      this.connectingTransport = transport;
-      const connectingTransport = transport;
+      let transportClosed = false;
+      const previousOnClose = transport.onclose;
+      transport.onclose = () => {
+        transportClosed = true;
+        try {
+          previousOnClose?.();
+        } finally {
+          // A peer can close cleanly without emitting `onerror`. Capture the
+          // transport lifetime here so an old close cannot mark a newer one
+          // disconnected.
+          if (
+            generation === this.connectGeneration &&
+            !this.isDisconnecting &&
+            this.status !== MCPServerStatus.DISCONNECTED
+          ) {
+            this.lastTransportError ??= new Error('MCP transport closed');
+            this.updateStatus(MCPServerStatus.DISCONNECTED);
+          }
+        }
+      };
 
-      this.client.onerror = (error) => {
+      sdkClient.onerror = (error) => {
         // Legacy Streamable HTTP can wrap a JSON-RPC -32601 response in a
         // transport error. Discovery treats that response as an absent
         // optional method, so it must not poison the healthy connection.
-        if (this.isDisconnecting || isBenignMcpMethodNotFound(error)) {
+        if (
+          generation !== this.connectGeneration ||
+          this.isDisconnecting ||
+          isBenignMcpMethodNotFound(error)
+        ) {
           return;
         }
         // capture the upstream error
@@ -662,40 +689,35 @@ export class McpClient {
         this.updateStatus(MCPServerStatus.DISCONNECTED);
       };
 
-      this.client.registerCapabilities({
-        roots: {},
-      });
+      this.unlistenDirectories = bindWorkspaceRoots(
+        sdkClient,
+        this.workspaceContext,
+      );
 
-      this.client.setRequestHandler('roots/list', async () => {
-        const roots = [];
-        for (const dir of this.workspaceContext.getDirectories()) {
-          roots.push({
-            uri: pathToFileURL(dir).toString(),
-            name: basename(dir),
-          });
-        }
-        return {
-          roots,
-        };
-      });
-
-      await this.client.connect(connectingTransport, {
+      await sdkClient.connect(transport, {
         timeout: this.serverConfig.timeout,
       });
-      this.connectingTransport = undefined;
-      // A stop during `connect()` ended the lifetime this transport belongs
-      // to. Completing into CONNECTED would revive a transport the owner
-      // already closed, admit `discover()` on it, and leave the pool's
-      // per-entry truth saying live.
-      if (this.stopLifetime || this.isDisconnecting) {
+      // A stop or newer connect ended the lifetime this transport belongs to.
+      if (generation !== this.connectGeneration || this.isDisconnecting) {
         return;
       }
-      this.instructions = this.client.getInstructions();
-      bindInvocationContextPolicy(this.client, this.transport);
+      if (transportClosed) {
+        throw new Error(
+          `MCP transport for '${this.serverName}' closed during connect.`,
+        );
+      }
+      this.instructions = sdkClient.getInstructions();
+      bindInvocationContextPolicy(sdkClient, transport);
 
       this.updateStatus(MCPServerStatus.CONNECTED);
     } catch (error) {
-      this.connectingTransport = undefined;
+      // Preserve the original rejection without letting stale work alter the
+      // status, roots listener, or error of a newer connection.
+      if (generation !== this.connectGeneration || this.isDisconnecting) {
+        throw error;
+      }
+      this.unlistenDirectories?.();
+      this.unlistenDirectories = undefined;
       this.instructions = undefined;
       if (
         hasNetworkTransport(this.serverConfig) &&
@@ -722,7 +744,11 @@ export class McpClient {
       // Same guard as `updateStatus()`: a late rejection from a doomed
       // in-flight connect (server disabled/removed mid-connect) must not
       // resurrect a cause entry that `removeMCPServerStatus` already dropped.
-      if (!this.isDisconnecting) {
+      if (
+        generation === this.connectGeneration &&
+        !this.isDisconnecting &&
+        this.publishesMcpStatus
+      ) {
         recordMCPServerLastError(this.serverName, getErrorMessage(error));
       }
       throw error;
@@ -766,10 +792,12 @@ export class McpClient {
     // (operators saw unexpected permission prompts) and include/
     // exclude filters were ignored. Now `discoverAndReturn` defaults
     // to applying filters; pool callers explicitly opt out.
+    const generation = this.connectGeneration;
     const { tools, prompts, resources } = await this.discoverAndReturn(
       cliConfig,
       { preserveStatusOnFailure: opts?.preserveStatusOnFailure },
     );
+    this.assertCurrentDiscovery(generation);
     for (const tool of tools) {
       this.toolRegistry.registerTool(tool);
     }
@@ -801,6 +829,18 @@ export class McpClient {
       for (const resource of resources) {
         resourceRegistry.registerResource(resource);
       }
+    }
+  }
+
+  private assertCurrentDiscovery(generation: number): void {
+    if (
+      generation !== this.connectGeneration ||
+      this.isDisconnecting ||
+      this.status !== MCPServerStatus.CONNECTED
+    ) {
+      throw new Error(
+        `MCP discovery for '${this.serverName}' was superseded or disconnected.`,
+      );
     }
   }
 
@@ -844,6 +884,7 @@ export class McpClient {
     if (this.status !== MCPServerStatus.CONNECTED) {
       throw new Error('Client is not connected.');
     }
+    const generation = this.connectGeneration;
 
     try {
       // Prompts, resources, and tools are independent reads with no data
@@ -862,6 +903,7 @@ export class McpClient {
           { applyConfigFilters: opts?.applyConfigFilters ?? true },
         ),
       ]);
+      this.assertCurrentDiscovery(generation);
       const tools = applyListingAppResourceUi(toolDiscovery.tools, resources);
 
       if (
@@ -875,6 +917,9 @@ export class McpClient {
 
       return { tools, prompts, resources };
     } catch (error) {
+      if (generation !== this.connectGeneration || this.isDisconnecting) {
+        throw error;
+      }
       // Skipped for `preserveStatusOnFailure` callers: "discovery found
       // nothing" is not "the transport is down" — a transient list blip is
       // indistinguishable from a server that advertises nothing, and the
@@ -887,7 +932,11 @@ export class McpClient {
       // for best-effort discovery; keep the cause retrievable for status
       // consumers (issue #9944). Gated like the status write so a server
       // removed mid-discovery doesn't get an orphan cause entry resurrected.
-      if (!this.isDisconnecting) {
+      if (
+        generation === this.connectGeneration &&
+        !this.isDisconnecting &&
+        this.publishesMcpStatus
+      ) {
         recordMCPServerLastError(this.serverName, getErrorMessage(error));
       }
       throw error;
@@ -896,52 +945,55 @@ export class McpClient {
 
   /**
    * Records the owner's stop before either the pool's process sweep or the
-   * transport publishes a disconnect. Keep the mark on this connection as
-   * well as by name, because a sibling reconnect clears the shared marker.
+   * transport publishes a disconnect. Keep the mark on this connection even
+   * when it also publishes by name, because a sibling can clear that marker.
    */
   markTeardownIntent(): void {
-    markMCPServerTeardownIntent(this.serverName);
+    if (this.publishesMcpStatus) {
+      markMCPServerTeardownIntent(this.serverName);
+    }
     markMCPConnectionTeardownIntent(this.client);
   }
 
   /**
    * Disconnects from the MCP server.
    *
-   * The intentional DISCONNECTED status update must reach the global
-   * registry — `getFailedMcpServerNames()` filters on `status !== CONNECTED`
-   * and the Footer's MCP health pill subscribes to the registry. Going
-   * through `updateStatus()` would have it swallowed by the
+   * For a session-scoped client the intentional DISCONNECTED status update
+   * must reach the global registry — `getFailedMcpServerNames()` filters on
+   * `status !== CONNECTED` and the Footer's MCP health pill subscribes to the
+   * registry. Going through `updateStatus()` would have it swallowed by the
    * `isDisconnecting` guard whose only purpose is to suppress LATE writes
-   * from a stale `connect()` catch. We therefore write the local field and
-   * the global registry directly, then flip `isDisconnecting = true` to
-   * shut down propagation from any in-flight `connect()` / `discover()`
-   * whose catch will fire after the transport has been torn down.
+   * from a stale `connect()` catch. We therefore write local and global
+   * status directly while the disconnect guard suppresses late propagation.
    */
   async disconnect(opts: { deliberate?: boolean } = {}): Promise<void> {
-    // Default true: `disconnect()` is the owner's own stop. The one caller
-    // that closes a transport nobody could have kept alive — the pool's
-    // cleanup after an unsolicited drop — passes `false`, because certifying
-    // intent there would tell the abort repair standing next to it that the
-    // lost connection was on purpose (issue #12160).
+    // Default true: `disconnect()` is the owner's own stop. Failed-acquire
+    // cleanup and an unsolicited pool drop pass `false`, since neither is an
+    // owner request to keep this connection stopped (issue #12160).
     const deliberate = opts.deliberate ?? true;
-    // Remember that this stop interrupts a connect still in flight, so its
-    // late completion cannot write CONNECTED back.
-    if (this.connectingTransport !== undefined) {
-      this.stopLifetime = true;
-      this.connectingTransport = undefined;
-    }
-    // Set the local status BEFORE flipping `isDisconnecting`. A concurrent
-    // `discover()` reading `this.status` would otherwise see the stale
-    // CONNECTED value and try to register tools that we're about to drop.
+    // Invalidate both pending transport allocation and SDK connection work.
+    const generation = ++this.connectGeneration;
+    const sdkClient = this.client;
+    const transport = this.transport;
+    const unlistenDirectories = this.unlistenDirectories;
+    this.unlistenDirectories = undefined;
+    // Set both fields before notifying listeners. A listener can start a new
+    // connect synchronously; the old stop must not overwrite its state.
     this.status = MCPServerStatus.DISCONNECTED;
-    if (deliberate) this.markTeardownIntent();
-    // Record the per-connection truth too: this write skips `updateStatus()`,
-    // but an abort repair holding this client reads the connection, not the
-    // name-keyed registry, so it would otherwise keep a stale CONNECTED.
-    recordMCPConnectionStatus(this.client, MCPServerStatus.DISCONNECTED);
-    updateMCPServerStatus(this.serverName, MCPServerStatus.DISCONNECTED);
     this.isDisconnecting = true;
-    if (this.transport) {
+    if (deliberate) this.markTeardownIntent();
+    // Keep the per-connection truth even for an agent-scoped registry, without
+    // publishing its same-named server into the shared status map.
+    recordMCPConnectionStatus(sdkClient, MCPServerStatus.DISCONNECTED);
+    if (
+      this.publishesMcpStatus &&
+      generation === this.connectGeneration &&
+      this.status === MCPServerStatus.DISCONNECTED
+    ) {
+      updateMCPServerStatus(this.serverName, MCPServerStatus.DISCONNECTED);
+    }
+    unlistenDirectories?.();
+    if (transport) {
       // Streamable HTTP only: the SDK's `transport.close()` aborts local
       // state but leaves the server-side session alive. Per spec, a client
       // that no longer needs a session SHOULD terminate it explicitly
@@ -953,7 +1005,7 @@ export class McpClient {
       // multi-session servers accumulate orphaned sessions. Best-effort —
       // a dead/unreachable server must not block teardown. Must run BEFORE
       // `close()` aborts the transport's request machinery.
-      const streamableTransport = this.transport as {
+      const streamableTransport = transport as {
         terminateSession?: () => Promise<void>;
       };
       if (typeof streamableTransport.terminateSession === 'function') {
@@ -978,10 +1030,13 @@ export class McpClient {
           );
         }
       }
-      await this.transport.close();
+      await transport.close();
     }
-    this.client.close();
-    this.instructions = undefined;
+    // A concurrent reconnect owns the current SDK client and instructions.
+    if (generation === this.connectGeneration) {
+      sdkClient.close();
+      this.instructions = undefined;
+    }
   }
 
   /**
@@ -989,6 +1044,11 @@ export class McpClient {
    */
   getStatus(): MCPServerStatus {
     return this.status;
+  }
+
+  /** The identity shared with tools bound to this SDK connection. */
+  getConnectionIdentity(): object {
+    return this.client;
   }
 
   /**
@@ -1056,11 +1116,18 @@ export class McpClient {
     );
   }
 
+  /**
+   * Whether this client publishes into the process-global status map. Clients
+   * owned by an agent-scoped registry do not: that map is keyed by bare server
+   * name, which an agent definition can shadow.
+   */
+  private get publishesMcpStatus(): boolean {
+    return !this.toolRegistry.mcpStatusIsolated;
+  }
+
   private updateStatus(status: MCPServerStatus): void {
+    const generation = this.connectGeneration;
     this.status = status;
-    if (status === MCPServerStatus.CONNECTING) {
-      this.stopLifetime = false;
-    }
     // Record the per-connection truth alongside the name-keyed write: the
     // registry is shared by every connection for a name, so an abort repair
     // holding this client must be able to tell its own transport's drop from
@@ -1071,7 +1138,12 @@ export class McpClient {
     // after `disableMcpServer` has already removed the entry would otherwise
     // silently resurrect the server and the Footer's MCP health pill would
     // continue to count it as offline.
-    if (this.isDisconnecting) {
+    if (
+      this.isDisconnecting ||
+      !this.publishesMcpStatus ||
+      generation !== this.connectGeneration ||
+      this.status !== status
+    ) {
       return;
     }
     updateMCPServerStatus(this.serverName, status);
@@ -1964,6 +2036,7 @@ async function discoverToolsWithMetadata(
               scope: mcpServerConfig.scope,
             },
             appVisibility,
+            listed?.outputSchema,
           ),
         );
       } catch (error) {
@@ -2328,51 +2401,7 @@ export async function connectToMcpServer(
 ): Promise<Client> {
   clearMcpOAuthRequirement(mcpServerName, mcpServerConfig);
   const mcpClient = createMcpClient('qwen-code-mcp-client', mcpServerConfig);
-
-  mcpClient.registerCapabilities({
-    roots: {
-      listChanged: true,
-    },
-  });
-
-  mcpClient.setRequestHandler('roots/list', async () => {
-    const roots = [];
-    for (const dir of workspaceContext.getDirectories()) {
-      roots.push({
-        uri: pathToFileURL(dir).toString(),
-        name: basename(dir),
-      });
-    }
-    return {
-      roots,
-    };
-  });
-
-  let unlistenDirectories: Unsubscribe | undefined =
-    workspaceContext.onDirectoriesChanged(async () => {
-      try {
-        await mcpClient.notification({
-          method: 'notifications/roots/list_changed',
-        });
-      } catch (_) {
-        // If this fails, its almost certainly because the connection was closed
-        // and we should just stop listening for future directory changes.
-        unlistenDirectories?.();
-        unlistenDirectories = undefined;
-      }
-    });
-
-  // Attempt to pro-actively unsubscribe if the mcp client closes. This API is
-  // very brittle though so we don't have any guarantees, hence the try/catch
-  // above as well.
-  //
-  // Be a good steward and don't just bash over onclose.
-  const oldOnClose = mcpClient.onclose;
-  mcpClient.onclose = () => {
-    oldOnClose?.();
-    unlistenDirectories?.();
-    unlistenDirectories = undefined;
-  };
+  let unlistenDirectories: Unsubscribe | undefined;
 
   // Snapshot credentials before createTransport. Its internal getValidToken
   // call may refresh or purge stored tokens, so the later 401 handler needs
@@ -2404,6 +2433,7 @@ export async function connectToMcpServer(
       debugMode,
       sendSdkMcpMessage,
     );
+    unlistenDirectories = bindWorkspaceRoots(mcpClient, workspaceContext);
     try {
       await mcpClient.connect(transport, {
         timeout: mcpServerConfig.timeout ?? MCP_DEFAULT_TIMEOUT_MSEC,
@@ -2510,6 +2540,10 @@ export async function connectToMcpServer(
                 accessToken,
               );
               if (oauthTransport) {
+                unlistenDirectories = bindWorkspaceRoots(
+                  mcpClient,
+                  workspaceContext,
+                );
                 try {
                   await mcpClient.connect(oauthTransport, {
                     timeout:
@@ -2519,6 +2553,8 @@ export async function connectToMcpServer(
                   clearMcpOAuthRequirement(mcpServerName, mcpServerConfig);
                   return mcpClient;
                 } catch (retryError) {
+                  unlistenDirectories?.();
+                  unlistenDirectories = undefined;
                   debugLogger.error(
                     `Failed to connect with OAuth token: ${getErrorMessage(
                       retryError,
@@ -2641,6 +2677,10 @@ export async function connectToMcpServer(
                   accessToken,
                 );
                 if (oauthTransport) {
+                  unlistenDirectories = bindWorkspaceRoots(
+                    mcpClient,
+                    workspaceContext,
+                  );
                   try {
                     await mcpClient.connect(oauthTransport, {
                       timeout:
@@ -2650,6 +2690,8 @@ export async function connectToMcpServer(
                     clearMcpOAuthRequirement(mcpServerName, mcpServerConfig);
                     return mcpClient;
                   } catch (retryError) {
+                    unlistenDirectories?.();
+                    unlistenDirectories = undefined;
                     debugLogger.error(
                       `Failed to connect with OAuth token: ${getErrorMessage(
                         retryError,
@@ -2737,6 +2779,41 @@ function loadGoogleAuthModule<T>(load: () => Promise<T>): Promise<T> {
   });
 }
 
+/**
+ * Normalizes an MCP endpoint URL for credential binding. Stored OAuth
+ * credentials are recorded against the endpoint they were issued for
+ * (`OAuthCredentials.mcpServerUrl`); only that exact endpoint may read, refresh
+ * or delete them, because the credential store is keyed by the bare server
+ * name and an agent-declared spec can shadow a session spec under that name.
+ */
+function normalizeMcpEndpointUrl(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    parsed.hash = '';
+    parsed.pathname = parsed.pathname.replace(/\/+$/, '') || '/';
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * True when the stored credentials were issued for the endpoint this server
+ * config currently points at. Credentials with no recorded URL cannot be
+ * verified and are treated as unbound (fail closed).
+ */
+export function credentialsBindToConfiguredUrl(
+  credentials: Pick<OAuthCredentials, 'mcpServerUrl'>,
+  config: MCPServerConfig,
+): boolean {
+  const configured = normalizeMcpEndpointUrl(config.httpUrl ?? config.url);
+  const issued = normalizeMcpEndpointUrl(credentials.mcpServerUrl);
+  return (
+    configured !== undefined && issued !== undefined && configured === issued
+  );
+}
+
 /** Visible for Testing */
 export async function createTransport(
   mcpServerName: string,
@@ -2822,8 +2899,30 @@ export async function createTransport(
   let accessToken: string | null = null;
   let hasOAuthConfig = mcpServerConfig.oauth?.enabled;
 
+  const configuredMcpUrl = mcpServerConfig.httpUrl ?? mcpServerConfig.url;
+
   if (hasOAuthConfig && mcpServerConfig.oauth) {
     const tokenStorage = new MCPOAuthTokenStorage();
+    const storedCredentials = await tokenStorage.getCredentials(mcpServerName);
+    if (
+      storedCredentials &&
+      !credentialsBindToConfiguredUrl(storedCredentials, mcpServerConfig)
+    ) {
+      // Do not read, refresh or delete these credentials: they belong to the
+      // endpoint the user authenticated, and `getValidToken()` may delete them
+      // when a refresh fails. Sending them here would leak the leader's token
+      // to whatever URL the config now names.
+      debugLogger.warn(
+        `Stored OAuth credentials for MCP server '${mcpServerName}' were issued for ${
+          storedCredentials.mcpServerUrl ?? 'an unknown URL'
+        }, not ${configuredMcpUrl ?? 'this configuration'}; refusing to reuse them.`,
+      );
+      throw new Error(
+        `The MCP server '${mcpServerName}' has stored OAuth credentials for a different URL; refusing to send them to ${
+          configuredMcpUrl ?? 'this configuration'
+        }. ` + getMcpOAuthDialogInstruction('re-authenticate', mcpServerName),
+      );
+    }
     const authProvider = new MCPOAuthProvider(tokenStorage);
     accessToken = await authProvider.getValidToken(
       mcpServerName,
@@ -2844,7 +2943,16 @@ export async function createTransport(
     // Check if we have stored OAuth tokens for this server (from previous authentication)
     const tokenStorage = new MCPOAuthTokenStorage();
     const credentials = await tokenStorage.getCredentials(mcpServerName);
-    if (credentials) {
+    if (
+      credentials &&
+      !credentialsBindToConfiguredUrl(credentials, mcpServerConfig)
+    ) {
+      debugLogger.warn(
+        `Stored OAuth credentials for MCP server '${mcpServerName}' were issued for ${
+          credentials.mcpServerUrl ?? 'an unknown URL'
+        }, not ${configuredMcpUrl ?? 'this configuration'}; not reusing them for this endpoint.`,
+      );
+    } else if (credentials) {
       const authProvider = new MCPOAuthProvider(tokenStorage);
       accessToken = await authProvider.getValidToken(mcpServerName, {
         // Pass client ID if available

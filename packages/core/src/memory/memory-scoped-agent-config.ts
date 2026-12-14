@@ -19,11 +19,13 @@ import { ToolNames } from '../tools/tool-names.js';
 import { isShellCommandReadOnlyASTInDirectory } from '../utils/shellAstParser.js';
 import { stripShellWrapper } from '../utils/shell-utils.js';
 import {
+  AUTO_MEMORY_ARCHIVE_DIRNAME,
   AUTO_MEMORY_INDEX_FILENAME,
   AUTO_MEMORY_PINNED_DIRNAME,
   getAutoMemoryRoot,
   getAutoMemoryTrustedAnchor,
   getUserAutoMemoryRoot,
+  type ProjectMemoryOwner,
 } from './paths.js';
 
 type MemoryScopedPermissionManager = Pick<
@@ -47,7 +49,7 @@ export interface MemoryScopedAgentConfigOptions {
   restrictReadsToMemoryPaths?: boolean;
 }
 
-interface PinnedMemoryRoot {
+interface ReservedMemoryRoot {
   literalPath: string;
   resolvedPath: string | undefined;
 }
@@ -97,12 +99,14 @@ export function isAllowedMemoryPath(
     MemoryScopedAgentConfigOptions,
     'includeProjectMemory' | 'includeUserMemory'
   > = {},
+  owner?: ProjectMemoryOwner,
 ): boolean {
   if (!filePath) return false;
   return isAllowedResolvedMemoryPath(
     realpathExistingOrNew(filePath),
     projectRoot,
     options,
+    owner,
   );
 }
 
@@ -113,13 +117,14 @@ function isAllowedResolvedMemoryPath(
     MemoryScopedAgentConfigOptions,
     'includeProjectMemory' | 'includeUserMemory'
   > = {},
+  owner?: ProjectMemoryOwner,
 ): boolean {
   if (!resolvedPath) return false;
   const includeProjectMemory = options.includeProjectMemory ?? true;
   const includeUserMemory = options.includeUserMemory ?? true;
   const projectMemoryRoot = resolveTrustedMemoryRoot(
-    getAutoMemoryRoot(projectRoot),
-    getAutoMemoryTrustedAnchor(projectRoot),
+    getAutoMemoryRoot(projectRoot, owner),
+    getAutoMemoryTrustedAnchor(projectRoot, owner),
   );
   const userMemoryRoot = realpathOrResolved(getUserAutoMemoryRoot());
   const isAllowed = (candidate: string): boolean =>
@@ -128,19 +133,21 @@ function isAllowedResolvedMemoryPath(
   return isAllowed(resolvedPath);
 }
 
-function createPinnedMemoryRoots(
+function createReservedMemoryRoots(
   projectRoot: string,
+  dirname: string,
   includeProjectMemory: boolean,
   includeUserMemory: boolean,
-): PinnedMemoryRoot[] {
+  owner?: ProjectMemoryOwner,
+): ReservedMemoryRoot[] {
   const memoryRoots = includeProjectMemory
-    ? [getAutoMemoryRoot(projectRoot)]
+    ? [getAutoMemoryRoot(projectRoot, owner)]
     : [];
   if (includeUserMemory) {
     memoryRoots.push(getUserAutoMemoryRoot());
   }
   return memoryRoots.map((memoryRoot) => {
-    const literalPath = path.resolve(memoryRoot, AUTO_MEMORY_PINNED_DIRNAME);
+    const literalPath = path.resolve(memoryRoot, dirname);
     // Snapshot the resolved root for this agent run. Literal containment still
     // protects the reserved path if it is created later; retargeting symlinks
     // during a run is outside the automatic worker's capabilities.
@@ -151,21 +158,23 @@ function createPinnedMemoryRoots(
   });
 }
 
-function isProtectedPinnedMemoryPath(
+function isProtectedReservedMemoryPath(
   filePath: string | undefined,
-  pinnedRoots: readonly PinnedMemoryRoot[],
+  reservedRoots: readonly ReservedMemoryRoot[],
   resolvedCandidate: string | undefined,
 ): boolean {
   if (!filePath) return false;
   const literalCandidate = path.resolve(filePath);
-  return pinnedRoots.some((pinnedRoot) => {
-    if (isWithinRootCaseInsensitive(literalCandidate, pinnedRoot.literalPath)) {
+  return reservedRoots.some((reservedRoot) => {
+    if (
+      isWithinRootCaseInsensitive(literalCandidate, reservedRoot.literalPath)
+    ) {
       return true;
     }
     return (
       !!resolvedCandidate &&
-      !!pinnedRoot.resolvedPath &&
-      isWithinRootCaseInsensitive(resolvedCandidate, pinnedRoot.resolvedPath)
+      !!reservedRoot.resolvedPath &&
+      isWithinRootCaseInsensitive(resolvedCandidate, reservedRoot.resolvedPath)
     );
   });
 }
@@ -177,11 +186,12 @@ export function isManagedMemoryIndexPath(
     MemoryScopedAgentConfigOptions,
     'includeProjectMemory' | 'includeUserMemory'
   > = {},
+  owner?: ProjectMemoryOwner,
 ): boolean {
   if (!filePath) return false;
   const includedRoots = [
     ...((options.includeProjectMemory ?? true)
-      ? [getAutoMemoryRoot(projectRoot)]
+      ? [getAutoMemoryRoot(projectRoot, owner)]
       : []),
     ...((options.includeUserMemory ?? true) ? [getUserAutoMemoryRoot()] : []),
   ];
@@ -333,7 +343,9 @@ async function evaluateScopedDecision(
   ctx: PermissionCheckContext,
   projectRoot: string,
   opts: Required<MemoryScopedAgentConfigOptions>,
-  pinnedRoots: readonly PinnedMemoryRoot[],
+  pinnedRoots: readonly ReservedMemoryRoot[],
+  archiveRoots: readonly ReservedMemoryRoot[],
+  owner?: ProjectMemoryOwner,
 ): Promise<PermissionDecision> {
   switch (ctx.toolName) {
     case ToolNames.SHELL: {
@@ -350,10 +362,7 @@ async function evaluateScopedDecision(
     case ToolNames.GREP:
     case ToolNames.LS:
       if (!opts.restrictReadsToMemoryPaths) return 'default';
-      return isAllowedMemoryPath(ctx.filePath, projectRoot, {
-        includeProjectMemory: opts.includeProjectMemory,
-        includeUserMemory: opts.includeUserMemory,
-      })
+      return isAllowedMemoryPath(ctx.filePath, projectRoot, opts, owner)
         ? 'allow'
         : 'deny';
     case ToolNames.EDIT:
@@ -363,22 +372,30 @@ async function evaluateScopedDecision(
         : undefined;
       const isPinned =
         opts.protectPinnedMemory &&
-        isProtectedPinnedMemoryPath(
+        isProtectedReservedMemoryPath(
           ctx.filePath,
           pinnedRoots,
           resolvedCandidate,
         );
+      const isArchived = isProtectedReservedMemoryPath(
+        ctx.filePath,
+        archiveRoots,
+        resolvedCandidate,
+      );
       if (
         isPinned ||
+        isArchived ||
         (opts.protectMemoryIndexes &&
-          isManagedMemoryIndexPath(ctx.filePath, projectRoot, opts))
+          isManagedMemoryIndexPath(ctx.filePath, projectRoot, opts, owner))
       ) {
         return 'deny';
       }
-      return isAllowedResolvedMemoryPath(resolvedCandidate, projectRoot, {
-        includeProjectMemory: opts.includeProjectMemory,
-        includeUserMemory: opts.includeUserMemory,
-      })
+      return isAllowedResolvedMemoryPath(
+        resolvedCandidate,
+        projectRoot,
+        opts,
+        owner,
+      )
         ? 'allow'
         : 'deny';
     }
@@ -391,11 +408,15 @@ function getScopedDenyRule(
   ctx: PermissionCheckContext,
   projectRoot: string,
   opts: Required<MemoryScopedAgentConfigOptions>,
-  pinnedRoots: readonly PinnedMemoryRoot[],
+  pinnedRoots: readonly ReservedMemoryRoot[],
+  archiveRoots: readonly ReservedMemoryRoot[],
+  owner?: ProjectMemoryOwner,
 ): string | undefined {
   const allowedRoots = [
     ...(opts.includeUserMemory ? [getUserAutoMemoryRoot()] : []),
-    ...(opts.includeProjectMemory ? [getAutoMemoryRoot(projectRoot)] : []),
+    ...(opts.includeProjectMemory
+      ? [getAutoMemoryRoot(projectRoot, owner)]
+      : []),
   ].join(' or ');
   switch (ctx.toolName) {
     case ToolNames.SHELL:
@@ -421,15 +442,13 @@ function getScopedDenyRule(
       const isAllowed = isAllowedResolvedMemoryPath(
         resolvedCandidate,
         projectRoot,
-        {
-          includeProjectMemory: opts.includeProjectMemory,
-          includeUserMemory: opts.includeUserMemory,
-        },
+        opts,
+        owner,
       );
       if (
         isAllowed &&
         opts.protectPinnedMemory &&
-        isProtectedPinnedMemoryPath(
+        isProtectedReservedMemoryPath(
           ctx.filePath,
           pinnedRoots,
           resolvedCandidate,
@@ -439,8 +458,18 @@ function getScopedDenyRule(
       }
       if (
         isAllowed &&
+        isProtectedReservedMemoryPath(
+          ctx.filePath,
+          archiveRoots,
+          resolvedCandidate,
+        )
+      ) {
+        return `ManagedAutoMemory(${ctx.toolName}: archived memory is read-only)`;
+      }
+      if (
+        isAllowed &&
         opts.protectMemoryIndexes &&
-        isManagedMemoryIndexPath(ctx.filePath, projectRoot, opts)
+        isManagedMemoryIndexPath(ctx.filePath, projectRoot, opts, owner)
       ) {
         return `ManagedAutoMemory(${ctx.toolName}: memory indexes are read-only)`;
       }
@@ -455,6 +484,7 @@ export function createMemoryScopedAgentConfig(
   config: Config,
   projectRoot: string,
   options: MemoryScopedAgentConfigOptions = {},
+  owner = config.getProjectMemoryOwner?.(),
 ): Config {
   const opts: Required<MemoryScopedAgentConfigOptions> = {
     allowShell: options.allowShell ?? false,
@@ -466,12 +496,21 @@ export function createMemoryScopedAgentConfig(
     restrictReadsToMemoryPaths: options.restrictReadsToMemoryPaths ?? false,
   };
   const pinnedRoots = opts.protectPinnedMemory
-    ? createPinnedMemoryRoots(
+    ? createReservedMemoryRoots(
         projectRoot,
+        AUTO_MEMORY_PINNED_DIRNAME,
         opts.includeProjectMemory,
         opts.includeUserMemory,
+        owner,
       )
     : [];
+  const archiveRoots = createReservedMemoryRoots(
+    projectRoot,
+    AUTO_MEMORY_ARCHIVE_DIRNAME,
+    opts.includeProjectMemory,
+    opts.includeUserMemory,
+    owner,
+  );
   const basePm = config.getPermissionManager?.();
   const scopedPm: MemoryScopedPermissionManager = {
     hasRelevantRules(ctx: PermissionCheckContext): boolean {
@@ -483,7 +522,14 @@ export function createMemoryScopedAgentConfig(
       return basePm?.hasMatchingAskRule(ctx) ?? false;
     },
     findMatchingDenyRule(ctx: PermissionCheckContext): string | undefined {
-      const scoped = getScopedDenyRule(ctx, projectRoot, opts, pinnedRoots);
+      const scoped = getScopedDenyRule(
+        ctx,
+        projectRoot,
+        opts,
+        pinnedRoots,
+        archiveRoots,
+        owner,
+      );
       if (scoped) {
         return scoped;
       }
@@ -495,6 +541,8 @@ export function createMemoryScopedAgentConfig(
         projectRoot,
         opts,
         pinnedRoots,
+        archiveRoots,
+        owner,
       );
       if (!basePm) {
         return scopedDecision;
@@ -549,6 +597,10 @@ export function createMemoryScopedAgentConfig(
 
   return deriveConfig(config, {
     getPermissionManager: () => scopedPm as unknown as PermissionManager,
+    ...(owner && {
+      getProjectRoot: () => projectRoot,
+      getProjectMemoryOwner: () => owner,
+    }),
     // Maintenance agents already carry the writer protocol; session routing
     // instructions must not replace access through their scoped file tools.
     getAutoMemoryPrompt: () => '',

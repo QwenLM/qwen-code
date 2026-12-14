@@ -5,9 +5,9 @@
  */
 
 import type { Request } from 'express';
-import { WEB_SHELL_PWA_ASSETS } from '@qwen-code/sdk/daemon';
+import { WEB_SHELL_PWA_ASSETS } from '@qwen-code/sdk/daemon/pwa-assets';
 
-export { WEB_SHELL_PWA_ASSETS } from '@qwen-code/sdk/daemon';
+export { WEB_SHELL_PWA_ASSETS } from '@qwen-code/sdk/daemon/pwa-assets';
 
 /**
  * Dependency-light home of the pre-auth Web Shell request discriminators.
@@ -48,6 +48,7 @@ export const WEB_SHELL_PAGE_PATHS = [
   '/scheduled-tasks',
   '/pr-watches',
   '/goals',
+  '/artifacts',
   '/settings',
 ] as const;
 

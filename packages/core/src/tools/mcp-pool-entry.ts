@@ -17,6 +17,7 @@ import {
   updateMCPServerStatus,
 } from './mcp-client.js';
 import type { DiscoveredMCPTool } from './mcp-tool.js';
+import { rememberPooledAbortRecovery } from './mcp-status.js';
 import {
   connectionIdOf,
   mcpTransportOf,
@@ -402,6 +403,18 @@ export class PoolEntry {
         // Preserves the literal `"silent transport drop"` substring so
         // any operator log-grep tooling that targets the pre-fix marker
         // keeps matching post-fix.
+        // An abort can break a transport shared with idle sessions. Preserve
+        // weak, token-checked recoveries before detaching their views; only an
+        // abort repair for this connection will invoke them.
+        const recoveries = [...this.subscribers.values()].map((view) =>
+          view.captureAbortRecovery(),
+        );
+        rememberPooledAbortRecovery(
+          this.client.getConnectionIdentity(),
+          async () => {
+            await Promise.allSettled(recoveries.map((recover) => recover()));
+          },
+        );
         const upstreamError = this.client.getLastTransportError();
         this.emit({
           kind: 'failed',
@@ -414,7 +427,7 @@ export class PoolEntry {
         // Detach all subscriber views. Snapshot keys
         // because detach mutates `subscribers`.
         for (const [sid] of [...this.subscribers]) {
-          this.detach(sid);
+          this.detach(sid, { preserveAbortRepair: true });
         }
         // Ordering fix: chain `updateGlobalStatus` AFTER
         // `sweepAndDisconnect` resolves. Pre-fix the followup
@@ -665,16 +678,21 @@ export class PoolEntry {
     }
   }
 
+  /** Whether this handle still owns its session's seat. */
+  isCurrentHandle(sessionId: string, handle: PooledConnection): boolean {
+    return this.subscriberHandles.get(sessionId) === handle;
+  }
+
   /**
    * Detach a session subscriber. Tears down the subscriber's
    * registrations via `view.teardown()` and removes the ref.
    * Caller (pool) starts the drain timer when `refs.size === 0`.
    */
-  detach(sessionId: string): void {
+  detach(sessionId: string, options?: { preserveAbortRepair?: boolean }): void {
     const view = this.subscribers.get(sessionId);
     if (view) {
       try {
-        view.teardown();
+        view.teardown(options);
       } catch (err) {
         debugLogger.error(
           `View teardown failed for ${sessionId}/${this.serverName}: ${String(err)}`,
@@ -1360,6 +1378,10 @@ class PooledConnectionImpl implements PooledConnection {
     // review P1 #1 fix: prior to wiring this callback, calling
     // handle.release() was a no-op and leaked refs until the
     // session's `releaseSession` bulk-cleanup fired.
-    this.releaseCallback?.();
+    // A replacement can reuse this entry and session id before an older
+    // acquire returns. Releasing that old handle must not detach the new view.
+    if (this.entry.isCurrentHandle(this.sessionId, this)) {
+      this.releaseCallback?.();
+    }
   }
 }
