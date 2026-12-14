@@ -1105,14 +1105,22 @@ describe('Hosted real-process gates', () => {
     expect(step.run).toContain(`npm run ${script}`);
     expect(step['timeout-minutes']).toBe(10);
     expect(step['continue-on-error']).toBeUndefined();
+    const bundle = job.steps.findIndex(
+      (s) => s.name === 'Install, build and bundle CLI',
+    );
+    const pack = job.steps.findIndex(
+      (s) => s.name === 'Package the Managed Agent server',
+    );
     const install = job.steps.findIndex(
       (s) => s.name === 'Install MySQL binaries for the failover E2E',
     );
-    expect(install).toBeGreaterThan(-1);
-    expect(job.steps.indexOf(step)).toBeGreaterThan(install);
-    expect(step.if).toBe(
-      "${{ !cancelled() && steps.failover_prerequisites.outcome == 'success' }}",
-    );
+    expect(bundle).toBeGreaterThan(-1);
+    expect(pack).toBeGreaterThan(bundle);
+    expect(install).toBeGreaterThan(pack);
+    const smokeIndex = job.steps.indexOf(step);
+    expect(smokeIndex).toBeGreaterThan(pack);
+    expect(smokeIndex).toBeLessThan(install);
+    expect(step.if).toBe('${{ !cancelled() }}');
   });
 
   it.each(failoverArms)(

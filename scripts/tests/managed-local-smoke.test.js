@@ -12,6 +12,7 @@ import {
   buildSanitizedChildEnv,
   parseSmokeArgs,
   parseWebShellReadyLine,
+  redactToken,
   resolveCliEntry,
   resolveCliVersion,
   resolveServerJar,
@@ -49,6 +50,20 @@ describe('run-managed-local-smoke helpers', () => {
         QWEN_CODE_WORKSPACE: '/leaked/ws',
         QWEN_E2E_REGISTER_STORAGE: '1',
         QWEN_E2E_EXTENSION_CGROUP_ROOT: '/sys/fs/cgroup/e2e',
+        NODE_OPTIONS: '--require /nonexistent/preload.cjs',
+        BUN_OPTIONS: '--preload /nonexistent',
+        CLI_VERSION: '9.9.9',
+        QWEN_CODE_RELAUNCH_ARGS: 'serve --port 1',
+        QWEN_CODE_STARTUP_VERSION: '9.9.9',
+        QWEN_CODE_LAUNCHER_PATH: '/opt/qwen/cli.js',
+        QWEN_CODE_MANAGED_NPM_PIN: '0.29.10',
+        QWEN_CODE_MANAGED_NPM_UPDATE_VERSION: '0.29.10',
+        QWEN_SERVER_TOKEN: 'outer-server-token',
+        QWEN_DAEMON_TOKEN: 'outer-daemon-token',
+        QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN: 'outer-guard-token',
+        QWEN_MANAGED_RUNTIME_BROKER_TOKEN: 'outer-broker-token',
+        QWEN_CODE_PRIVATE_ACP_CAPABILITY: 'outer-acp-capability',
+        qwen_daemon_token: 'lowercase-token',
       },
       homeDir: '/tmp/isolated-home',
       qwenHomeDir: '/tmp/isolated-qwen',
@@ -71,12 +86,40 @@ describe('run-managed-local-smoke helpers', () => {
       'QWEN_CODE_WORKSPACE',
       'QWEN_E2E_REGISTER_STORAGE',
       'QWEN_E2E_EXTENSION_CGROUP_ROOT',
+      'NODE_OPTIONS',
+      'BUN_OPTIONS',
+      'CLI_VERSION',
+      'QWEN_CODE_RELAUNCH_ARGS',
+      'QWEN_CODE_STARTUP_VERSION',
+      'QWEN_CODE_LAUNCHER_PATH',
+      'QWEN_CODE_MANAGED_NPM_PIN',
+      'QWEN_CODE_MANAGED_NPM_UPDATE_VERSION',
+      'QWEN_SERVER_TOKEN',
+      'QWEN_DAEMON_TOKEN',
+      'QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN',
+      'QWEN_MANAGED_RUNTIME_BROKER_TOKEN',
+      'QWEN_CODE_PRIVATE_ACP_CAPABILITY',
+      'qwen_daemon_token',
     ]) {
       expect(env[leaked]).toBeUndefined();
     }
   });
 
-  it('mirrors getCliVersion precedence for CLI_VERSION env and package entry', () => {
+  it('redacts managed-local bearer tokens in diagnostics', () => {
+    const redacted = redactToken(
+      'WebShell: http://127.0.0.1:9/#token=SECRET-TOKEN-abc123\n' +
+        'retry: http://127.0.0.1:10/#token=SECOND-TOKEN-xyz789\n',
+    );
+    expect(redacted).toBe(
+      'WebShell: http://127.0.0.1:9/#token=<redacted>\n' +
+        'retry: http://127.0.0.1:10/#token=<redacted>\n',
+    );
+    expect(redacted).not.toContain('SECRET-TOKEN-abc123');
+    expect(redacted).not.toContain('SECOND-TOKEN-xyz789');
+    expect(redacted).toContain('WebShell: http://127.0.0.1:9/');
+  });
+
+  it('resolves CLI version from the matching package entry', () => {
     const root = makeTempDir();
     fs.writeFileSync(
       path.join(root, 'package.json'),
@@ -95,29 +138,13 @@ describe('run-managed-local-smoke helpers', () => {
       'index.js',
     );
     const bundleEntry = path.join(root, 'dist', 'cli.js');
-    expect(resolveCliVersion({ root, cliEntry: workspaceEntry, env: {} })).toBe(
+    expect(resolveCliVersion({ root, cliEntry: workspaceEntry })).toBe(
       '0.29.11',
     );
-    expect(resolveCliVersion({ root, cliEntry: bundleEntry, env: {} })).toBe(
-      '0.29.10',
-    );
-    expect(
-      resolveCliVersion({
-        root,
-        cliEntry: bundleEntry,
-        env: { CLI_VERSION: '9.9.9-custom' },
-      }),
-    ).toBe('9.9.9-custom');
-    expect(
-      resolveCliVersion({
-        root,
-        cliEntry: bundleEntry,
-        env: { CLI_VERSION: '' },
-      }),
-    ).toBe('0.29.10');
+    expect(resolveCliVersion({ root, cliEntry: bundleEntry })).toBe('0.29.10');
   });
 
-  it('prefers the fresher built CLI entry and rejects missing builds', () => {
+  it('prefers the fresher built CLI + WebShell entry set and rejects missing builds', () => {
     const root = makeTempDir();
     expect(() => resolveCliEntry({ root, env: {} })).toThrow(/npm run build/u);
 
@@ -129,14 +156,22 @@ describe('run-managed-local-smoke helpers', () => {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, 'stub');
     }
-    const older = new Date(Date.now() - 60_000);
-    const newer = new Date(Date.now());
-    fs.utimesSync(bundleEntry, older, older);
-    fs.utimesSync(workspaceEntry, newer, newer);
+    const oldTime = new Date(Date.now() - 120_000);
+    const midTime = new Date(Date.now() - 60_000);
+    const newTime = new Date(Date.now());
+    const newest = new Date(Date.now() + 60_000);
+    const setMtime = (file, time) => fs.utimesSync(file, time, time);
+
+    setMtime(bundleEntry, oldTime);
+    setMtime(bundleWeb, oldTime);
+    setMtime(workspaceEntry, midTime);
+    setMtime(workspaceWeb, midTime);
     expect(resolveCliEntry({ root, env: {} })).toBe(workspaceEntry);
 
-    fs.utimesSync(bundleEntry, newer, newer);
-    fs.utimesSync(workspaceEntry, older, older);
+    setMtime(bundleEntry, newTime);
+    setMtime(bundleWeb, newTime);
+    setMtime(workspaceEntry, oldTime);
+    setMtime(workspaceWeb, oldTime);
     expect(resolveCliEntry({ root, env: {} })).toBe(bundleEntry);
 
     const managedServeFile = path.join(
@@ -145,8 +180,18 @@ describe('run-managed-local-smoke helpers', () => {
     );
     fs.mkdirSync(path.dirname(managedServeFile), { recursive: true });
     fs.writeFileSync(managedServeFile, 'stub');
-    const newest = new Date(Date.now() + 5_000);
-    fs.utimesSync(managedServeFile, newest, newest);
+    setMtime(bundleEntry, midTime);
+    setMtime(bundleWeb, midTime);
+    setMtime(workspaceEntry, oldTime);
+    setMtime(workspaceWeb, oldTime);
+    setMtime(managedServeFile, newest);
+    expect(resolveCliEntry({ root, env: {} })).toBe(workspaceEntry);
+
+    setMtime(bundleEntry, midTime);
+    setMtime(bundleWeb, midTime);
+    setMtime(workspaceEntry, oldTime);
+    setMtime(managedServeFile, oldTime);
+    setMtime(workspaceWeb, newest);
     expect(resolveCliEntry({ root, env: {} })).toBe(workspaceEntry);
   });
 

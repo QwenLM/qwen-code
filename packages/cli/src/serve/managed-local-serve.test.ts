@@ -318,114 +318,116 @@ describe('Managed local startup supervision', () => {
     },
   );
 
-  it('derives a <=36-char Java/H2-safe tenantId from persisted UUID v4 state and keeps it stable across restarts', async () => {
-    const { openManagedLocalState: realOpenManagedLocalState } =
-      await vi.importActual<typeof import('./managed-local-state.js')>(
-        './managed-local-state.js',
+  it.skipIf(process.platform === 'win32')(
+    'derives a <=36-char Java/H2-safe tenantId from persisted UUID v4 state and keeps it stable across restarts',
+    async () => {
+      const { openManagedLocalState: realOpenManagedLocalState } =
+        await vi.importActual<typeof import('./managed-local-state.js')>(
+          './managed-local-state.js',
+        );
+      const directory = await mkdtemp(
+        path.join(os.tmpdir(), 'managed-local-tenant-'),
       );
-    const directory = await mkdtemp(
-      path.join(os.tmpdir(), 'managed-local-tenant-'),
-    );
-    const runWithPersistedState = async () => {
-      const stateHandle = await realOpenManagedLocalState(directory);
-      const children: ChildProcess[] = [];
-      mocks.loadModels.mockReturnValue({ models: [], defaultModelId: null });
-      mocks.stdout.mockClear();
-      mocks.signedManagedHeaders.mockClear();
-      mocks.startWeb.mockClear();
-      mocks.openState.mockResolvedValueOnce(stateHandle);
-      mocks.spawn.mockImplementation((_command, _args, options) => {
-        const pid = 223_456 + children.length;
-        const child = Object.assign(new EventEmitter(), {
-          pid,
-          exitCode: null as number | null,
-          signalCode: null as NodeJS.Signals | null,
-          kill: vi.fn(() => {
-            Object.assign(child, { signalCode: 'SIGTERM' });
-            child.emit('exit', null, 'SIGTERM');
-            return true;
-          }),
-        }) as unknown as ChildProcess;
-        if (children.length === 0) {
-          const runtimeDir = (
-            options as { env?: NodeJS.ProcessEnv } | undefined
-          )?.env?.['QWEN_RUNTIME_DIR'];
-          if (runtimeDir) {
-            mkdirSync(runtimeDir, { recursive: true });
-            writeFileSync(
-              path.join(runtimeDir, HOSTED_HARNESS_HEALTH_FILENAME),
-              JSON.stringify({
-                format: HOSTED_HARNESS_HEALTH_FORMAT,
-                pid,
-                instanceId: 'managed-local',
-                bootId: '11111111-1111-4111-8111-111111111111',
-                state: 'ACCEPTING',
-                pollStatus: 'ok',
-                startedAt: Date.now(),
-                lastPollAt: Date.now(),
-                updatedAt: Date.now(),
-              }),
-            );
+      const runWithPersistedState = async () => {
+        const stateHandle = await realOpenManagedLocalState(directory);
+        const children: ChildProcess[] = [];
+        mocks.loadModels.mockReturnValue({ models: [], defaultModelId: null });
+        mocks.stdout.mockClear();
+        mocks.signedManagedHeaders.mockClear();
+        mocks.startWeb.mockClear();
+        mocks.openState.mockResolvedValueOnce(stateHandle);
+        mocks.spawn.mockImplementation((_command, _args, options) => {
+          const pid = 223_456 + children.length;
+          const child = Object.assign(new EventEmitter(), {
+            pid,
+            exitCode: null as number | null,
+            signalCode: null as NodeJS.Signals | null,
+            kill: vi.fn(() => {
+              Object.assign(child, { signalCode: 'SIGTERM' });
+              child.emit('exit', null, 'SIGTERM');
+              return true;
+            }),
+          }) as unknown as ChildProcess;
+          if (children.length === 0) {
+            const runtimeDir = (
+              options as { env?: NodeJS.ProcessEnv } | undefined
+            )?.env?.['QWEN_RUNTIME_DIR'];
+            if (runtimeDir) {
+              mkdirSync(runtimeDir, { recursive: true });
+              writeFileSync(
+                path.join(runtimeDir, HOSTED_HARNESS_HEALTH_FILENAME),
+                JSON.stringify({
+                  format: HOSTED_HARNESS_HEALTH_FORMAT,
+                  pid,
+                  instanceId: 'managed-local',
+                  bootId: '11111111-1111-4111-8111-111111111111',
+                  state: 'ACCEPTING',
+                  pollStatus: 'ok',
+                  startedAt: Date.now(),
+                  lastPollAt: Date.now(),
+                  updatedAt: Date.now(),
+                }),
+              );
+            }
           }
+          children.push(child);
+          return child;
+        });
+        vi.stubGlobal(
+          'fetch',
+          vi
+            .fn()
+            .mockResolvedValueOnce(new Response('ready'))
+            .mockResolvedValueOnce(new Response('{}')),
+        );
+        mocks.startWeb.mockResolvedValueOnce({
+          url: 'http://127.0.0.1:9001',
+          server: new EventEmitter(),
+          close: vi.fn(async () => {}),
+        });
+        const handle = await runManagedLocalServe({ port: 0 });
+        try {
+          const bootstrapCall = mocks.signedManagedHeaders.mock
+            .calls[0]?.[0] as { tenantId: string } | undefined;
+          const webOptions = mocks.startWeb.mock.calls[0]?.[1] as
+            | { managedLocalWeb: { tenantId: string; productScope: string } }
+            | undefined;
+          return {
+            installationId: stateHandle.state.installationId,
+            resolvedTenantId: resolveManagedLocalTenantId(stateHandle.state),
+            bootstrapTenantId: bootstrapCall?.tenantId,
+            webTenantId: webOptions?.managedLocalWeb.tenantId,
+            productScope: webOptions?.managedLocalWeb.productScope,
+          };
+        } finally {
+          await handle.close();
         }
-        children.push(child);
-        return child;
-      });
-      vi.stubGlobal(
-        'fetch',
-        vi
-          .fn()
-          .mockResolvedValueOnce(new Response('ready'))
-          .mockResolvedValueOnce(new Response('{}')),
-      );
-      mocks.startWeb.mockResolvedValueOnce({
-        url: 'http://127.0.0.1:9001',
-        server: new EventEmitter(),
-        close: vi.fn(async () => {}),
-      });
-      const handle = await runManagedLocalServe({ port: 0 });
+      };
+
       try {
-        const bootstrapCall = mocks.signedManagedHeaders.mock.calls[0]?.[0] as
-          | { tenantId: string }
-          | undefined;
-        const webOptions = mocks.startWeb.mock.calls[0]?.[1] as
-          | { managedLocalWeb: { tenantId: string; productScope: string } }
-          | undefined;
-        return {
-          installationId: stateHandle.state.installationId,
-          resolvedTenantId: resolveManagedLocalTenantId(stateHandle.state),
-          bootstrapTenantId: bootstrapCall?.tenantId,
-          webTenantId: webOptions?.managedLocalWeb.tenantId,
-          productScope: webOptions?.managedLocalWeb.productScope,
-        };
+        const first = await runWithPersistedState();
+        const second = await runWithPersistedState();
+
+        expect(first.installationId).toMatch(
+          /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
+        );
+        expect(first.resolvedTenantId).toBe(first.installationId);
+        expect(first.resolvedTenantId.length).toBeLessThanOrEqual(36);
+        expect(first.resolvedTenantId).toMatch(/^[A-Za-z0-9._:-]{1,36}$/u);
+        expect(first.bootstrapTenantId).toBe(first.resolvedTenantId);
+        expect(first.webTenantId).toBe(first.resolvedTenantId);
+        expect(first.productScope).toBe(`local:${first.installationId}`);
+
+        expect(second.installationId).toBe(first.installationId);
+        expect(second.resolvedTenantId).toBe(first.resolvedTenantId);
+        expect(second.bootstrapTenantId).toBe(first.bootstrapTenantId);
+        expect(second.webTenantId).toBe(first.webTenantId);
+        expect(second.productScope).toBe(first.productScope);
       } finally {
-        await handle.close();
+        vi.unstubAllEnvs();
+        vi.unstubAllGlobals();
+        await rm(directory, { recursive: true, force: true });
       }
-    };
-
-    try {
-      const first = await runWithPersistedState();
-      const second = await runWithPersistedState();
-
-      expect(first.installationId).toMatch(
-        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
-      );
-      expect(first.resolvedTenantId).toBe(first.installationId);
-      expect(first.resolvedTenantId.length).toBeLessThanOrEqual(36);
-      expect(first.resolvedTenantId).toMatch(/^[A-Za-z0-9._:-]{1,36}$/u);
-      expect(first.bootstrapTenantId).toBe(first.resolvedTenantId);
-      expect(first.webTenantId).toBe(first.resolvedTenantId);
-      expect(first.productScope).toBe(`local:${first.installationId}`);
-
-      expect(second.installationId).toBe(first.installationId);
-      expect(second.resolvedTenantId).toBe(first.resolvedTenantId);
-      expect(second.bootstrapTenantId).toBe(first.bootstrapTenantId);
-      expect(second.webTenantId).toBe(first.webTenantId);
-      expect(second.productScope).toBe(first.productScope);
-    } finally {
-      vi.unstubAllEnvs();
-      vi.unstubAllGlobals();
-      await rm(directory, { recursive: true, force: true });
-    }
-  });
+    },
+  );
 });

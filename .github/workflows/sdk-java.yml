@@ -1903,6 +1903,11 @@ jobs:
         run: >-
           mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml
           -DskipTests package
+      - name: 'Run managed-local serve smoke E2E'
+        if: '${{ !cancelled() }}'
+        timeout-minutes: 10
+        run: >-
+          npm run test:e2e:managed-local-smoke
       # The arms need a server and its share tree. The hosted leg installs
       # them; a pool host stages the pinned image's binaries instead, never
       # its libc (#14416 and the fs.aio-nr budget), and passes the staged
@@ -1996,11 +2001,6 @@ jobs:
         timeout-minutes: 10
         run: >-
           npm run test:e2e:managed-pr-watch
-      - name: 'Run managed-local serve smoke E2E'
-        if: "${{ !cancelled() && steps.failover_prerequisites.outcome == 'success' }}"
-        timeout-minutes: 10
-        run: >-
-          npm run test:e2e:managed-local-smoke
       - name: 'Run session owner failover E2E'
         if: "${{ !cancelled() && steps.failover_prerequisites.outcome == 'success' }}"
         timeout-minutes: 10

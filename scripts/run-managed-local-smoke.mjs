@@ -23,6 +23,9 @@ const JAVA_TENANT_ID = /^[A-Za-z0-9._:-]{1,36}$/u;
 const DEFAULT_BOOT_TIMEOUT_MS = 180_000;
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 90_000;
 
+// Mirrors the internal-secret list in packages/core/src/utils/sanitize-child-env.ts
+// and the launcher env stamps removed by packages/cli/src/serve/daemon-update-restart.ts
+// and packages/cli/src/ui/standalone-update.ts.
 const LEAKED_ENV_NAMES = new Set([
   'QWEN_CODE_SERVE',
   'QWEN_RUNTIME_DIR',
@@ -30,7 +33,34 @@ const LEAKED_ENV_NAMES = new Set([
   'QWEN_VERIFY_CONTEXT',
   'QWEN_CODE_SESSION_ID',
   'QWEN_CODE_WORKSPACE',
+  'NODE_OPTIONS',
+  'BUN_OPTIONS',
+  'CLI_VERSION',
+  'QWEN_CODE_RELAUNCH_ARGS',
+  'QWEN_CODE_STARTUP_VERSION',
+  'QWEN_CODE_LAUNCHER_PATH',
+  'QWEN_CODE_MANAGED_NPM_PIN',
+  'QWEN_CODE_MANAGED_NPM_UPDATE_VERSION',
+  'QWEN_SERVER_TOKEN',
+  'QWEN_DAEMON_TOKEN',
+  'QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN',
+  'QWEN_MANAGED_RUNTIME_BROKER_TOKEN',
+  'QWEN_CODE_PRIVATE_ACP_CAPABILITY',
 ]);
+
+export function redactToken(text) {
+  return text.replace(/#token=[^\s]+/gu, '#token=<redacted>');
+}
+
+function isLeakedEnvKey(key) {
+  const upper = key.toUpperCase();
+  return (
+    LEAKED_ENV_NAMES.has(upper) ||
+    upper.startsWith('QWEN_SERVE_') ||
+    upper.startsWith('QWEN_CODE_SERVE_') ||
+    upper.startsWith('QWEN_E2E_')
+  );
+}
 
 export function parseSmokeArgs(argv = process.argv.slice(2)) {
   const parsed = {
@@ -92,15 +122,18 @@ export function resolveCliEntry({
   const hasWorkspace =
     fs.existsSync(workspaceEntry) && fs.existsSync(workspaceWebShell);
   if (hasBundle && hasWorkspace) {
+    const bundleMtime = Math.max(
+      fs.statSync(bundleEntry).mtimeMs,
+      fs.statSync(bundleWebShell).mtimeMs,
+    );
     const workspaceMtime = Math.max(
       fs.statSync(workspaceEntry).mtimeMs,
       fs.existsSync(workspaceManagedServe)
         ? fs.statSync(workspaceManagedServe).mtimeMs
         : 0,
+      fs.statSync(workspaceWebShell).mtimeMs,
     );
-    return fs.statSync(bundleEntry).mtimeMs >= workspaceMtime
-      ? bundleEntry
-      : workspaceEntry;
+    return bundleMtime >= workspaceMtime ? bundleEntry : workspaceEntry;
   }
   if (hasBundle) return bundleEntry;
   if (hasWorkspace) return workspaceEntry;
@@ -109,15 +142,7 @@ export function resolveCliEntry({
   );
 }
 
-export function resolveCliVersion({
-  root = REPO_ROOT,
-  cliEntry,
-  env = process.env,
-} = {}) {
-  const envVersion = env['CLI_VERSION'];
-  if (typeof envVersion === 'string' && envVersion) {
-    return envVersion;
-  }
+export function resolveCliVersion({ root = REPO_ROOT, cliEntry } = {}) {
   const candidatePackages = cliEntry.includes(
     `${path.sep}packages${path.sep}cli${path.sep}`,
   )
@@ -193,14 +218,7 @@ export function buildSanitizedChildEnv({
   const env = {};
   for (const [key, value] of Object.entries(baseEnv)) {
     if (value === undefined) continue;
-    if (
-      LEAKED_ENV_NAMES.has(key) ||
-      key.startsWith('QWEN_SERVE_') ||
-      key.startsWith('QWEN_CODE_SERVE_') ||
-      key.startsWith('QWEN_E2E_')
-    ) {
-      continue;
-    }
+    if (isLeakedEnvKey(key)) continue;
     env[key] = value;
   }
   env['HOME'] = homeDir;
@@ -286,10 +304,10 @@ async function launchAndWaitReady({ cliEntry, dataDir, env, label }) {
 
   const formatDiagnostics = () =>
     [
-      `[${label}] stdout:\n${stdout.trim() || '(empty)'}`,
-      `[${label}] stderr:\n${stderr.trim() || '(empty)'}`,
-      `[${label}] server.log tail:\n${readTail(path.join(dataDir, 'logs', 'server.log')) || '(missing)'}`,
-      `[${label}] harness.log tail:\n${readTail(path.join(dataDir, 'logs', 'harness.log')) || '(missing)'}`,
+      `[${label}] stdout:\n${redactToken(stdout.trim()) || '(empty)'}`,
+      `[${label}] stderr:\n${redactToken(stderr.trim()) || '(empty)'}`,
+      `[${label}] server.log tail:\n${redactToken(readTail(path.join(dataDir, 'logs', 'server.log'))) || '(missing)'}`,
+      `[${label}] harness.log tail:\n${redactToken(readTail(path.join(dataDir, 'logs', 'harness.log'))) || '(missing)'}`,
     ].join('\n\n');
 
   child.stdout.on('data', (chunk) => {
@@ -466,6 +484,7 @@ export async function runManagedLocalSmoke(options = {}) {
   fs.mkdirSync(qwenHomeDir, { recursive: true });
 
   const activeInstances = [];
+  let succeeded = false;
   try {
     let runtimeDir =
       options.runtimeDir ?? process.env['QWEN_MANAGED_LOCAL_RUNTIME_DIR'];
@@ -736,7 +755,7 @@ export async function runManagedLocalSmoke(options = {}) {
           .getOutput()
           .stdout.trim()
           .split('\n')
-          .map((line) => line.replace(/#token=[^\s]+/u, '#token=<redacted>')),
+          .map(redactToken),
       },
       boot2: {
         port: boot2.port,
@@ -747,7 +766,7 @@ export async function runManagedLocalSmoke(options = {}) {
           .getOutput()
           .stdout.trim()
           .split('\n')
-          .map((line) => line.replace(/#token=[^\s]+/u, '#token=<redacted>')),
+          .map(redactToken),
       },
       checks: {
         unauthRejected401: true,
@@ -766,10 +785,22 @@ export async function runManagedLocalSmoke(options = {}) {
         `${JSON.stringify(summary, null, 2)}\n`,
       );
     }
+    succeeded = true;
     return summary;
+  } catch (error) {
+    console.error(
+      [
+        `Managed local smoke failed; preserved artifacts at ${tempRoot}`,
+        `server.log tail:\n${redactToken(readTail(path.join(dataDir, 'logs', 'server.log'))) || '(missing)'}`,
+        `harness.log tail:\n${redactToken(readTail(path.join(dataDir, 'logs', 'harness.log'))) || '(missing)'}`,
+      ].join('\n\n'),
+    );
+    throw error;
   } finally {
     await Promise.all(activeInstances.map((instance) => instance.forceKill()));
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    if (succeeded) {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
   }
 }
 
