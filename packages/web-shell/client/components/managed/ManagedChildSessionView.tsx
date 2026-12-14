@@ -15,6 +15,7 @@ import {
   type ToolDetailsLoader,
 } from '../messages/tools/ToolDetailsContext';
 import type { ManagedAgentProvider } from './managed-agent-provider';
+import { managedToolDetailsLoader } from './managed-tool-details';
 import { createManagedMessageProjector } from './managed-session-messages';
 import { useManagedSession } from './use-managed-session';
 import { isManagedSessionRunning } from './managed-agent-provider';
@@ -58,19 +59,12 @@ export function ManagedChildSessionView({
   const loadDetails = useMemo<ToolDetailsLoader | undefined>(() => {
     const reader = provider.toolDetails;
     if (!reader) return undefined;
-    return async (callId, signal) => {
-      const itemId = callId.slice(callId.lastIndexOf(':') + 1);
-      const value = await reader.get(sessionId, itemId, { clientId, signal });
-      return {
-        args: value.input ?? undefined,
-        rawOutput:
-          value.shellResult ??
-          (value.output == null
-            ? undefined
-            : value.output +
-              (value.truncated ? `\n${t('managed.truncated')}` : '')),
-      };
-    };
+    return managedToolDetailsLoader(
+      reader,
+      sessionId,
+      clientId,
+      t('managed.truncated'),
+    );
   }, [provider, clientId, sessionId, t]);
   return (
     <Dialog
