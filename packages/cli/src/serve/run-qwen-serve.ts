@@ -5501,15 +5501,9 @@ async function runQwenServeImpl(
     managedChildHeapPolicy = childHeapPolicy;
     const extraAcpArgs = acpChildExtraArgs(opts);
     managedStandbyPool?.killAllSync();
-    // A user/system-scope relative runtime dir resolves against the directory
-    // it is loaded for: the neutral pre-warm dir here versus each workspace on
-    // claim. That pins a different QWEN_RUNTIME_DIR into the two envs, so the
-    // fingerprints can never match and the parked child would be unclaimable
-    // by every workspace. Skip pre-warming instead of paying for it.
-    // Only the standby pool consumes this, so skip the extra settings read
-    // entirely when pre-warming is off. Tolerant on purpose: startup already
-    // falls back to defaults when settings cannot be read, and this probe must
-    // never abort runtime construction.
+    // A relative user/system runtime dir resolves differently for standby
+    // vs workspace claims (fingerprints never match), so skip pre-warming.
+    // Only the pool consumes this settings probe; tolerate read failures.
     let configuredRuntimeDir: unknown;
     if (shouldPreheat) {
       try {
