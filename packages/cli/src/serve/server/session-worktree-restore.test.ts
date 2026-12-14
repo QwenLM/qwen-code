@@ -719,12 +719,17 @@ describe('session worktree snapshot restore', () => {
         dirty: true,
       }),
     );
-    const assertion = vi
-      .fn()
-      .mockImplementationOnce(() => {
+    let assertions = 0;
+    const assertion = vi.fn(() => {
+      assertions += 1;
+      if (assertions === 2) {
+        expect(fs.existsSync(state.worktreePath)).toBe(true);
+        expect(
+          fs.existsSync(path.join(state.worktreePath, '.qwen-session')),
+        ).toBe(false);
         throw new Error('runtime generation closed');
-      })
-      .mockImplementation(() => {});
+      }
+    });
 
     await expect(restore(target, state.id, true, assertion)).rejects.toThrow(
       'runtime generation closed',
@@ -743,9 +748,9 @@ describe('session worktree snapshot restore', () => {
 
     const retried = await restore(target, state.id, true, assertion);
     expect(retried.reconstructed).toBe(true);
-    // The closed attempt calls once at entry. The retry checks at entry,
-    // after the first comparison, before the second, and before binding.
-    expect(assertion).toHaveBeenCalledTimes(5);
+    // The closed attempt passes entry, then checks after the first snapshot
+    // verification before a marker exists. The retry checks four times.
+    expect(assertion).toHaveBeenCalledTimes(6);
     expect(git(target, state.worktreePath, 'rev-parse', 'HEAD')).toBe(
       target.head,
     );

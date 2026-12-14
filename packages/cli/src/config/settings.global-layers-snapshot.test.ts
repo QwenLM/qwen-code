@@ -64,7 +64,7 @@ import {
   readSettingsSnapshot,
   type Settings,
 } from './settings.js';
-import { FatalConfigError } from '@qwen-code/qwen-code-core';
+import { FatalConfigError } from '@qwen-code/qwen-code-core/utils/errors.js';
 
 const mockDebugLogger = vi.hoisted(() => ({
   debug: vi.fn(),

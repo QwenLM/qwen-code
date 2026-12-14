@@ -53,9 +53,12 @@ with `N`:
   `loadServeFastPathSettings()`.
 - Limit cross-call global-layer snapshot reuse to collaboration/capabilities,
   where a global stat fingerprint validates it. Per-workspace settings remain
-  fresh. Both home `.env` files remain fresh for `loadSettings()` and
-  `loadServeFastPathSettings()` and are not covered by the `O(1)` goal; the
-  collaboration-specific reader deliberately skips `loadEnvironment`.
+  fresh. Ordinary `loadSettings()` calls re-read both home `.env` files on each
+  reuse. The fast-path home-`.env` fallback is instead captured once for one
+  `runQwenServe` startup and shared by its bounded startup scans; later
+  workspace activation keeps fresh reads. Neither form of home `.env` reuse is
+  covered by the `O(1)` goal, and the collaboration-specific reader deliberately
+  skips `loadEnvironment`.
 - Eliminate idle session reaper timers and repeated startup logs across empty
   workspaces (`0` timers and `0` reaper startup logs when idle, at most `1`
   shared daemon timer when one or more workspaces hold active sessions).
@@ -290,15 +293,21 @@ constant-time. Avoiding startup sweeps must not bypass those ownership checks.
 ## Risks & Mitigations
 
 - **Stale global snapshot risk:** `loadSettings()` itself never caches across
-  calls. Boot loops (`resolveStartupChannelSelection`,
-  `resolveChannelWorkspaceGroupsAtListen`, `buildRuntime`, runtime channel
-  grouping) create a snapshot strictly for one synchronous loop and discard it
-  immediately. `agent-collaboration-settings.ts` retains a stat-fingerprint-
-  validated `cachedGlobal` matching its existing per-workspace stat cache
-  (covering `system`, `systemDefaults`, `user`, `~/.env`, and
-  `<qwenHome>/.env`), invalidating immediately on any stat change and clearing
-  on error. All hot-reload and persistence paths keep calling `loadSettings()`
-  without snapshots.
+  calls. The other boot loops (`resolveChannelWorkspaceGroupsAtListen`,
+  `buildRuntime`, runtime channel grouping) pass an explicitly supplied snapshot
+  only within their bounded loading phase. The fast-path startup reader is
+  created afresh per `runQwenServe` call, materializes its global scopes once on
+  first use, and is not a module-global cache. Workspace activation outside
+  these explicitly supplied startup snapshots retains fresh reads.
+  `agent-collaboration-settings.ts` retains a stat-fingerprint-validated
+  `cachedGlobal` matching its existing per-workspace stat cache (covering
+  `system`, `systemDefaults`, `user`, both home `.env` paths, and the operator
+  policy paths from `getOperatorSettingsPaths()`, with duplicate path aliases
+  deduplicated), invalidating immediately on any stat change and clearing on
+  error. The operator paths cover the operator view of the three global
+  settings files; the workspace's own settings file is not a fourth global
+  layer. All hot-reload and persistence paths call `loadSettings()` without
+  snapshots, except for this stat-validated collaboration cache.
 - **Mutable state sharing across `LoadedSettings`:** `readSettingsLayers`
   clones pre-resolved global scope objects with `structuredClone` per workspace
   so mutations cannot bleed across workspaces.
@@ -454,33 +463,35 @@ exact path rather than by a `settings.json` basename bucketed on
 outside `HOME/.qwen` as workspace, so it certified only one of the three global
 scopes. Every deterministic counter below was **identical in all 5 rounds**.
 
-| Metric                                     | 1 Workspace (Base → After) | 23 Workspaces (Base → After) | 23-Workspace Delta                                 |
-| ------------------------------------------ | -------------------------- | ---------------------------- | -------------------------------------------------- |
-| Global user `settings.json` reads          | 37 → 33                    | 257 → 34                     | **-86.8%** (-223)                                  |
-| Global system `settings.json` reads        | 37 → 33                    | 257 → 34                     | **-86.8%** (-223)                                  |
-| Global `system-defaults.json` reads        | 37 → 33                    | 257 → 34                     | **-86.8%** (-223)                                  |
-| All three global scopes combined           | 111 → 99                   | 771 → 102                    | **-86.8%** (-669; 99 at N=1 vs 102 at N=23 → O(1)) |
-| Workspace `.qwen/settings.json` reads      | 14 → 10                    | 168 → 98                     | **-41.7%** (-70)                                   |
-| All settings files combined                | 125 → 109                  | 939 → 200                    | **-78.7%** (-739)                                  |
-| Home `.env` reads (both paths)             | 40 → 42                    | 260 → 176                    | -32.3% (-84) — **still scales with N**, see below  |
-| `.gitignore` reads                         | 2 → 0                      | 24 → 0                       | **-100%**                                          |
-| Startup `session reaper started` log lines | 1 → 0                      | 23 → 0                       | **-100%**                                          |
-| Worktree retention scope sweeps (first 5s) | 1 → 0                      | 1 (all 23 repos) → 0         | **-100%**                                          |
-| `git` subprocess spawns (first 5s)         | 2 → 1                      | 24 → 1                       | **-95.8%** (-23)                                   |
-| Post-ready 3s stabilization-window CPU     | 100 ms → 90 ms             | 100 ms → 100 ms              | -10 ms / 0 ms (no saving claimed)                  |
-| `processToListenMs` (5-round median)       | 470 ms → 467 ms            | 486 ms → 447 ms              | -39 ms (within host variance)                      |
-| `runQwenServeToListenMs` (5-round median)  | 76 ms → 97 ms              | 96 ms → 103 ms               | +7 ms (within host variance)                       |
-| `listenToReadyMs` (5-round median)         | 1413 ms → 1524 ms          | 1686 ms → 1417 ms            | -269 ms (within host variance)                     |
-| Total start → ready (5-round median)       | 2019 ms → 1998 ms          | 2210 ms → 1871 ms            | -339 ms (within host variance)                     |
-| Process-tree CPU at ready (5-round median) | 5130 ms → 5100 ms          | 5760 ms → 5050 ms            | -710 ms (within host variance)                     |
+| Metric                                                            | 1 Workspace (Base → After) | 23 Workspaces (Base → After) | 23-Workspace Delta                                                                    |
+| ----------------------------------------------------------------- | -------------------------- | ---------------------------- | ------------------------------------------------------------------------------------- |
+| Global user `settings.json` reads                                 | 37 → 33                    | 257 → 34                     | **-86.8%** (-223)                                                                     |
+| Global system `settings.json` reads                               | 37 → 33                    | 257 → 34                     | **-86.8%** (-223)                                                                     |
+| Global `system-defaults.json` reads                               | 37 → 33                    | 257 → 34                     | **-86.8%** (-223)                                                                     |
+| All three global scopes combined                                  | 111 → 99                   | 771 → 102                    | **-86.8%** (-669; O(1) means bounded across N, not that 99 and 102 must be identical) |
+| Workspace `.qwen/settings.json` reads                             | 14 → 10                    | 168 → 98                     | **-41.7%** (-70)                                                                      |
+| All settings files combined                                       | 125 → 109                  | 939 → 200                    | **-78.7%** (-739)                                                                     |
+| Home `.env` reads (both paths)                                    | 40 → 42                    | 260 → 176                    | -32.3% (-84) — **still scales with N**, see below                                     |
+| `.gitignore` reads                                                | 2 → 0                      | 24 → 0                       | **-100%**                                                                             |
+| Startup `session reaper started` log lines                        | 1 → 0                      | 23 → 0                       | **-100%**                                                                             |
+| Worktree retention scope sweeps (first 5s)                        | 1 → 0                      | 1 (all 23 repos) → 0         | **-100%**                                                                             |
+| `git` subprocess spawns (first 5s)                                | 2 → 1                      | 24 → 1                       | **-95.8%** (-23)                                                                      |
+| Post-ready CPU increment after 3s stabilization, measured over 5s | 100 ms → 90 ms             | 100 ms → 100 ms              | -10 ms / 0 ms (no saving claimed)                                                     |
+| `processToListenMs` (5-round median)                              | 470 ms → 467 ms            | 486 ms → 447 ms              | -39 ms (within host variance)                                                         |
+| `runQwenServeToListenMs` (5-round median)                         | 76 ms → 97 ms              | 96 ms → 103 ms               | +7 ms (within host variance)                                                          |
+| `listenToReadyMs` (5-round median)                                | 1413 ms → 1524 ms          | 1686 ms → 1417 ms            | -269 ms (within host variance)                                                        |
+| Total start → ready (5-round median)                              | 2019 ms → 1998 ms          | 2210 ms → 1871 ms            | -339 ms (within host variance)                                                        |
+| Process-tree CPU at ready (5-round median)                        | 5130 ms → 5100 ms          | 5760 ms → 5050 ms            | -710 ms (within host variance)                                                        |
 
 **Measurement caveats.** On a shared host with warm OS page cache and small
 local JSON files, cold Node/V8 startup wall-clock variance dominates the timing
 rows (raw samples, not the cells' medians in this table), so the
 timing rows are **not a speed claim** and this branch is not claimed to boot
 faster. The load-bearing result is the deterministic counters: reads of **all three
-global settings files** stop scaling with the workspace count (`257 → 34`, and 34 at N=23 is the
-same constant as 33 at N=1), total settings reads `939 → 200`, idle session
+global settings files** are bounded by a constant across the measured startup
+phases (`257 → 34`). The small difference from N=1's 33 does not require an
+identical integer, and is not a promise about every later fresh-read phase;
+total settings reads `939 → 200`, idle session
 reapers `23 → 0`, `.gitignore` reads before the first FS request `24 → 0`, and
 retention sweeps `1 → 0` and `git` spawns `24 → 1` **in the measured 5s
 window**. The 30s figure is the configured backoff
@@ -490,7 +501,10 @@ log to first candidate log, the two startup repositories took 30.063 s and
 33.169 s, versus 65 ms for the dynamic addition. These are observations of
 this fixture, not guaranteed completion times.
 
-**What is NOT O(1).** The home `.env` fallback is re-read live on every reused
+**What is NOT O(1).** Workspace settings and later request/MCP-status fresh
+reads are outside the bounded startup-counter claim. Deferred recovery and
+provider work still occurs after readiness. The home `.env` fallback is
+re-read live on every reused
 `loadSettings()` load, so its reads still scale: 42 at N=1 versus 176 at N=23
 (base 40 and 260). The percentage describes only that older comparison's N=23
 observation; it is not a guarantee of monotone savings at every input size or
@@ -594,7 +608,7 @@ assertion passed vacuously. The arm now counts barrier entries through a wrapped
 tracker and waits for the route to actually reach the barrier; dropping the
 assignment leaves the count at zero and times out the wait.
 
-### Latest Main-Merge Verification
+### Historical Main-Merge Checkpoint
 
 At executable head `fa8d175fc3eb` (merge-base `c1fe73cca83a`):
 

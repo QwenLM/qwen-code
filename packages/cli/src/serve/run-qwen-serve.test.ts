@@ -63,6 +63,7 @@ import * as nativeDirectoryPicker from './native-directory-picker.js';
 import * as localPathOpen from './local-path-open.js';
 import * as gitAvailability from './git-availability.js';
 import * as branchPreparation from './branch-worktree-preparation.js';
+import * as recoveryTracker from './branch-worktree-recovery-tracker.js';
 import {
   BASE_BRIDGE_SNAPSHOT,
   makeRuntimeBridge,
@@ -8074,6 +8075,14 @@ describe('runQwenServe deployment profiles', () => {
         daemonHousekeeping,
         'attachServeDaemonHousekeeping',
       );
+      const createTracker = recoveryTracker.createBranchWorktreeRecoveryTracker;
+      const trackerFactory = vi
+        .spyOn(recoveryTracker, 'createBranchWorktreeRecoveryTracker')
+        .mockImplementation((options) => {
+          const tracker = createTracker(options);
+          vi.spyOn(tracker, 'schedule');
+          return tracker;
+        });
       const openaiLoggingDir = path.join(workspace, 'custom-openai-logs');
       let handle: RunHandle | undefined;
       let restoreBridge: (() => void) | undefined;
@@ -8115,12 +8124,21 @@ describe('runQwenServe deployment profiles', () => {
           });
         }
         expect(attach).toHaveBeenCalledTimes(hosted ? 0 : 1);
+        const tracker = trackerFactory.mock.results[0]?.value;
         if (hosted) {
+          const scheduledCalls = tracker
+            ? vi.mocked(tracker.schedule).mock.calls.length
+            : 0;
+          expect(scheduledCalls).toBe(0);
           await handle.close();
           handle = undefined;
           expect(recovery).not.toHaveBeenCalled();
           expect(chats).not.toHaveBeenCalled();
         } else {
+          expect(tracker).toBeDefined();
+          await vi.waitFor(() =>
+            expect(vi.mocked(tracker!.schedule)).toHaveBeenCalled(),
+          );
           await vi.waitFor(() => expect(chats).toHaveBeenCalled());
           expect(recovery).toHaveBeenCalled();
           expect(attach.mock.lastCall?.[3]).toBeTypeOf('function');
@@ -8130,6 +8148,7 @@ describe('runQwenServe deployment profiles', () => {
       } finally {
         await handle?.close();
         restoreBridge?.();
+        trackerFactory.mockRestore();
         chats.mockRestore();
         recovery.mockRestore();
         attach.mockRestore();

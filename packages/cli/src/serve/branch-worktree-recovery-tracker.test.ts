@@ -18,6 +18,7 @@ import {
   WorkspaceGenerationClosedError,
 } from './workspace-registry.js';
 import * as branchPreparation from './branch-worktree-preparation.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   createBranchWorktreeJournal,
   getBranchWorktreeJournalPath,
@@ -739,6 +740,70 @@ describe('runBranchWorktreeRecoveryPass', () => {
     expect(recover).toHaveBeenCalledWith(
       expect.objectContaining({ worktreeRoot: expectedRoot }),
     );
+  });
+
+  it('constructs the default recovery service with the runtime workspace and resolved root', async () => {
+    const expectedRoot = '/tmp/default-scheduler-worktree-root';
+    const resolver = vi
+      .spyOn(worktreeRoot, 'resolveRuntimeWorktreeRootSetting')
+      .mockReturnValue(expectedRoot);
+    let recoveredService: SessionService | undefined;
+    const recover = vi
+      .spyOn(branchPreparation, 'recoverBranchWorktreePreparations')
+      .mockImplementation(async (args) => {
+        recoveredService = args.sessionService;
+      });
+    const generationGuard = createWorkspaceGenerationGuard();
+    const tracker = createBranchWorktreeRecoveryTracker();
+    const schedule = vi.spyOn(tracker, 'schedule');
+    const runtime: {
+      workspaceCwd: string;
+      sessionRuntimeBaseDir: string;
+      primary: boolean;
+      trusted: boolean;
+      env: Record<string, string>;
+      waitForBranchWorktreeRecovery?: () => Promise<void>;
+    } = {
+      workspaceCwd: '/tmp/repo-main',
+      sessionRuntimeBaseDir: '/tmp/runtime',
+      primary: true,
+      trusted: true,
+      env: {},
+    };
+
+    try {
+      createBranchWorktreeRecoveryScheduler(tracker, vi.fn())(
+        runtime.workspaceCwd,
+        runtime as never,
+        {} as never,
+        generationGuard,
+      );
+      expect(runtime.waitForBranchWorktreeRecovery).toEqual(
+        expect.any(Function),
+      );
+      await runtime.waitForBranchWorktreeRecovery?.();
+
+      expect(schedule).toHaveBeenCalledWith({
+        workspaceCwd: runtime.workspaceCwd,
+        generationGuard,
+        run: expect.any(Function),
+      });
+      expect(resolver).toHaveBeenCalledWith(runtime);
+      expect(recoveredService).toBeInstanceOf(SessionService);
+      expect(recoveredService?.getProjectRoot()).toBe(runtime.workspaceCwd);
+      expect(recoveredService?.getWorktreeRoot()).toBe(expectedRoot);
+      expect(recover).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionService: recoveredService,
+          workspaceCwd: runtime.workspaceCwd,
+          worktreeRoot: expectedRoot,
+        }),
+      );
+    } finally {
+      recover.mockRestore();
+      resolver.mockRestore();
+      schedule.mockRestore();
+    }
   });
 
   it('binds isWorktreeOccupied to the bridge passed on each call', async () => {

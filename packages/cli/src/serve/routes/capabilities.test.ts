@@ -863,13 +863,12 @@ describe('GET /capabilities caching and ETag / 304', () => {
     resetHomeEnvBootstrapForTesting();
     try {
       const readCollab = createAgentCollaborationSettingsReader();
-      expect(readCollab(goodA)).toBe(true);
-
+      // The reader is cold; reset only the instrumentation baseline.
       globalLayersCapture.calls = 0;
       const mixedPass = readCollab.forPass();
       expect(mixedPass(badA)).toBe(false);
       expect(mixedPass(goodB)).toBe(true);
-      expect(globalLayersCapture.calls).toBe(0);
+      expect(globalLayersCapture.calls).toBe(1);
 
       globalLayersCapture.calls = 0;
       const consecutiveFailures = readCollab.forPass();
