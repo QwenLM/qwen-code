@@ -815,9 +815,12 @@ describe('bundled autofix-pr skill', () => {
     expect(roundSection).toContain("Every stage shares one call's time budget");
     expect(roundSection).toContain('`action: "budget"`');
     expect(roundSection).toContain('`phase: "budget"`');
-    // A push that already landed is never pushed again.
+    // A push that already landed (or was adopted) is never pushed again.
     expect(roundSection).toContain(
-      'when it is true the push already succeeded at `sha`, so **never `sync` or `push` again**',
+      'when either is true the commit is already on the PR at `sha`, so **never `sync` or `push` again**',
+    );
+    expect(roundSection).toContain(
+      'the retry adopts it through `sync` and goes straight to `reply`',
     );
     // The composite path reads the watch's own flags from round-begin.
     expect(roundSection).toContain('`reply`, `resolve`, etc.');

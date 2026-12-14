@@ -130,31 +130,47 @@ would report a fresh round as having skipped the replies it just posted, while
 `handledCommentIds` and `handledChecks` count only ids fresh against persisted
 state and do sum.
 
-**The deadline is read before any failure is classified.** Bounding a stage by
-the call's deadline makes running out of time look like the stage's own failure:
-`sync` bounds its submodule fetches by that deadline, and a fetch it had no time
-for answers the same `{synced: false, reason: "… is not clean …"}` real breakage
-does. Both composites therefore test `Date.now() >= deadline` _before_ they
-classify the sync — in `round-begin` on both the first sync and the automatic
-resync retry, and in `round-finish` on the push path and the `--discard` path.
-Otherwise one slow submodule fetch would answer `blocked` (which ends the watch
-through Section "Stop"), `sync_blocked` (which discards the round's verified
-fix) or `stop`, where `budget` keeps the finished work and retries in a fresh
-call. A `synced: false` produced _inside_ the deadline still answers those.
+**The deadline and sync's own submodule timeout are read before any failure is
+classified.** Bounding a stage makes running out of time look like the stage's
+own failure: `sync` bounds its submodule fetches by both its own 180 s
+`SUBMODULE_FETCH_BUDGET_MS` (and 60 s per-fetch cap) and the caller's deadline,
+and a fetch cut short by either answers the same
+`{synced: false, reason: "… is not clean …"}` real breakage does. `sync`
+therefore marks that outcome `timedOut: true`, and both composites test
+`sync.timedOut === true || Date.now() >= deadline` _before_ they classify the
+sync — in `round-begin` on both the first sync (skipping automatic `--discard`
+escalation too) and the automatic resync retry, and in `round-finish` on the
+push path and the `--discard` path (where it returns `phase: "budget"` directly
+instead of falling through to `reply`). Otherwise one slow submodule fetch
+would answer `blocked` (which ends the watch through Section "Stop"),
+`sync_blocked` (which discards the round's verified fix) or `stop`, where
+`budget` keeps the finished work and retries in a fresh call. A `synced: false`
+without `timedOut` produced _inside_ the deadline still answers those.
 
-**A push the deadline killed is `budget`, not `push_failed`.** `pushRef` reports
-the `killed`/`ETIMEDOUT` condition `ci-log` already reads, because a timed-out
+**A push the deadline killed checks whether it landed first, and otherwise
+answers `budget` — never `push_failed`.** `pushRef` reports the
+`killed`/`ETIMEDOUT` condition `ci-log` already reads, because a timed-out
 child leaves both streams empty and the streams alone cannot tell a kill from a
-push git refused. With a composite deadline, that answer is
-`{pushed: false, action: "budget"}` and `round-finish` turns it into
-`phase: "budget"`; without one (standalone `push`, its own nine minutes) a
-timeout is still a failed push. The killed path returns before the
-`remoteHead`/`remoteHeadMoved` queries, which are bounded only by
-`GIT_TIMEOUT_MS` and would spend two more of them past the call's cap; the fresh
-call adopts a commit the remote took before the kill through `sync`, which then
-reports "nothing to push". A push is not started at all with less than
-`PUSH_MIN_MS` (1 s) left — the smallest timeout `pushRef` would hand it, below
-which the attempt would overrun the cap anyway.
+push git refused. Before returning `budget`, `pushLocked` runs the existing
+`landed` check (`remoteHead === head`) with a short `LANDED_CHECK_TIMEOUT_MS`
+(5 s) cap — well inside the composite's 30 s safety margin, so a commit the
+remote already took before the kill is still recorded (`lastKnownHeadSha`,
+`pushedShas`, `pushCount`, `lastPush` for thread resolution) and `round-finish`
+answers `phase: "budget", pushed: true, sha` so the next call runs `reply`
+only. If it did not land (or the 5 s check itself timed out), the killed path
+skips `remoteHeadMoved` (never burning another 120 s `GIT_TIMEOUT_MS`) and
+returns `{pushed: false, action: "budget"}` → `phase: "budget", pushed: false`;
+without a composite deadline (standalone `push`, its own nine minutes) a
+timeout is still a failed push. As a fallback for the case where the remote did
+take the commit before the kill _and_ the 5 s `ls-remote` also timed out,
+`sync` marks `alreadyOnRemote: true` when the worktree's `HEAD` was already the
+new PR head before `sync` ran (never when `sync` fast-forwarded a no-commit
+worktree to someone else's push), and `round-finish` treats a subsequent
+"nothing to push" with `sync.alreadyOnRemote` as `adopted: true, sha` and goes
+straight to `reply` instead of answering `phase: "push"` / `needs_human`. A
+push is not started at all with less than `PUSH_MIN_MS` (1 s) left — the
+smallest timeout `pushRef` would hand it, below which the attempt would overrun
+the cap anyway.
 
 1. **Local state & ownership validation**: `requireState` → `assertWatching` →
    `assertNoFixInFlight`. Rejects `--discard` immediately when
@@ -370,14 +386,23 @@ Implemented in `packages/cli/src/commands/autofix-pr/round.ts`:
      `qwen autofix-pr round-finish <pr> <plan>` would let a rule such as
      `Bash(qwen autofix-pr push *)` through and push with no prompt — the
      opposite of what that rule says. `shellCommands()` therefore evaluates
-     the composite's own command plus each helper it runs (`round-begin`:
-     `sync`, `snapshot`, `ci-log`; `round-finish`: `sync`, `push` unless
-     `--skip-push`, `reply`), built from the same `autofixPrArgs` with the
-     round's own arguments. `ci-log`'s per-run id is not known until the
-     snapshot has been read, so its route carries the PR, task and line count
-     only — a rule naming the helper matches it, one naming a single run id
-     cannot be anticipated here. Any denial refuses the call and names the
-     command it matched; any ask rule asks for the call.
+     the composite's own command plus each helper it runs:
+     - `round-begin`: **both** plain `sync` and `sync --discard` (because
+       `syncForRoundBegin` escalates leftovers to `sync --discard` outside
+       in-place, and `round-begin --discard` still runs plain `sync` on its
+       automatic resync retry; `asShell` does not read disk or trust a possibly
+       stale in-memory `inPlace` flag, so both variants are always matched),
+       plus `snapshot` and `ci-log`.
+     - `round-finish`: plain `sync` + `push` when `skip_push` is unset;
+       `sync --discard` when `skip_push` and `discard` are both set; **no
+       `sync` and no `push`** on the reply-only path (`skip_push: true` without
+       `discard`, where `runRoundFinish` runs neither); plus `reply`.
+       Each route is built from the same `autofixPrArgs` with the round's own
+       arguments. `ci-log`'s per-run id is not known until the snapshot has been
+       read, so its route carries the PR, task and line count only — a rule
+       naming the helper matches it, one naming a single run id cannot be
+       anticipated here. Any denial refuses the call and names the command it
+       matched; any ask rule asks for the call.
 3. **One-shot `watch:initial` for initial `schedule` confirmation**:
    - `autofix-pr-grants.ts` maintains an in-memory `initialSchedules` set per
      `(sessionId, pr)` (leaving `ConfirmedWatch`'s shape unchanged).
@@ -507,13 +532,24 @@ entry-points design (`2026-11-28-web-shell-autofix-pr-entry-points.md`):
    `postRetried` is absent when no second pass ran, and that the merged counters
    report the first pass's `skipped` and `ignoredChecks`. It also pins the
    ordering on all four paths in both directions: a sync that answers
-   `synced: false` after the deadline is `budget` on `round-begin`, on its
-   resync retry, on `round-finish`'s push path and on its `--discard` path,
-   while the same answer inside the deadline is still `blocked`, `sync_blocked`
-   and `stop`. `push.test.ts` pins the killed push against a real four-second
-   pre-push hook: a deadline that kills it answers `action: "budget"` with the
-   remote unmoved, a deadline below `PUSH_MIN_MS` does not start it, and the
-   roomy-deadline control lands the same hook's push.
+   `synced: false` after the deadline — or inside the deadline with
+   `timedOut: true` from `sync`'s own 180 s submodule budget — is `budget` on
+   `round-begin` (with no automatic `--discard` escalation), on its resync
+   retry, on `round-finish`'s push path and on its `--discard` path (without
+   falling through to `reply`), while a non-timed-out `synced: false` inside
+   the deadline is still `blocked`, `sync_blocked` and `stop`. It further pins
+   the `alreadyOnRemote` fallback (`round-finish` adopts and proceeds to
+   `reply` only when `sync.alreadyOnRemote` is true, and still answers
+   `phase: "push"` when `sync` fast-forwarded to someone else's commit).
+   `sync.test.ts` pins `timedOut: true` on a deadline-truncated submodule fetch
+   (absent on an unreachable commit) and `alreadyOnRemote` in both directions
+   (worktree HEAD already on remote vs fast-forward to someone else's push).
+   `push.test.ts` pins both deadline-killed shapes against real bare-remote
+   hooks: a four-second `pre-push` hook killed before landing answers
+   `action: "budget"` with the remote unmoved (below `PUSH_MIN_MS` the hook
+   never starts; roomy control lands it), and a four-second `post-receive` hook
+   killed _after_ the remote updated the ref is still detected by the bounded
+   `ls-remote` check and recorded as `pushed: true` with `lastPush`.
 2. CLI integration tests (`packages/cli/src/commands/autofix-pr/chain.integration.test.ts`):
    real temporary git clone + bare remote end-to-end chain through `prepare` →
    `round-begin` → commit → `round-finish` in both worktree mode (leftover
@@ -555,18 +591,23 @@ entry-points design (`2026-11-28-web-shell-autofix-pr-entry-points.md`):
    no `watch` at all, which the CLI's `assertWatching` also refuses, and a
    12-digit numeric task the CLI's regex accepts by coercion but
    `assertWatching` refuses against the round's string task. The state-validity
-   mirror is pinned by a corpus of forty shapes the CLI's `stateDefect`
-   refuses — one per rule it added, from `watch.every: 999` and an oversized or
-   control-character `instructions` to `inPlace: false`, a shell-metacharacter
-   `baseRefName` and a malformed `failingChecks` entry — each asserted to make
-   the preflight defer _and_ `inspectConfirmedWatch` report the state invalid.
-   The composite's shell-rule fold is pinned in
-   `autofix-pr.shell-rules.test.ts` through a real `PermissionManager`: a deny
-   on `Bash(qwen autofix-pr push *)` refuses `round-finish` naming the inner
-   command, the same rule leaves `round-finish --skip-push` at the ordinary
-   `ask`, a deny on `snapshot` refuses `round-begin`, an ask rule on `push`
-   asks for `round-finish`, and a rule naming the composite itself still
-   applies.
+   mirror is pinned by a corpus of fifty-six shapes the CLI's `stateDefect`
+   refuses — including inputs chosen so each conjunct (`commandSafe(remote)`,
+   `commandSafe(baseRefName)`, `stateBranchName(headRefName)`,
+   `STATE_OWNER_RE`, `STATE_REPO_RE`, `watch.resolve`, integer bounds,
+   `pendingPosts`, `failingChecks`) is rejected only by itself rather than
+   shadowed by an earlier guard — each asserted to make the preflight defer
+   _and_ `inspectConfirmedWatch` report the state invalid. The composite's
+   shell-rule fold is pinned in `autofix-pr.shell-rules.test.ts` through a real
+   `PermissionManager`: a deny on `Bash(qwen autofix-pr push *)` refuses
+   `round-finish` naming the inner command and leaves `round-finish
+--skip-push` at `ask`; a deny or ask on `Bash(qwen autofix-pr sync 12
+--discard)` matches `round-begin` even without `discard: true`, while a deny
+   on plain `sync 12` matches `round-begin --discard`; a deny on `Bash(qwen
+autofix-pr sync *)` leaves reply-only `round-finish --skip-push` at `ask`
+   while refusing `round-finish --skip-push --discard` and the push path; a
+   deny on `snapshot` refuses `round-begin`, an ask rule on `push` asks for
+   `round-finish`, and a rule naming the composite itself still applies.
    `SKILL.test.ts` pins the flow-list token
    `autofix_pr(command:schedule,watch:initial)` verbatim. The composite
    tool-layer suite lives in

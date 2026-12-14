@@ -587,7 +587,9 @@ describe('runSync (real git, bare remote)', () => {
     );
     run(author, 'commit', '-q', '-m', 'bump to nowhere');
     run(author, 'push', '-q', 'origin', 'feat');
-    expect(runSync(7)).toMatchObject({ synced: false, moved: true });
+    const unreachable = runSync(7);
+    expect(unreachable).toMatchObject({ synced: false, moved: true });
+    expect(unreachable.timedOut).toBeUndefined();
     // The author pushes once more. Discarding cannot check it out either,
     // and says the worktree is still not clean — having adopted the push
     // all the same, which gives a spent check its pushes back.
@@ -657,21 +659,42 @@ describe('runSync (real git, bare remote)', () => {
     run(author, 'push', '-q', 'origin', 'feat');
 
     // A composite shares one call with other stages: with no time left the
-    // fetch is skipped, the reset cannot check the bump out, and sync says
-    // so instead of spending a budget the call does not have.
+    // fetch is skipped, the reset cannot check the bump out, and sync marks
+    // `timedOut: true` so the composite answers `budget` instead of breakage.
     expect(runSync(7, false, undefined, Date.now() - 1)).toMatchObject({
       synced: false,
       moved: true,
+      timedOut: true,
     });
 
     // Control: with time to spare the same bump is fetched and checked out.
     // The branch already moved above, so only the checkout is left to do.
-    expect(runSync(7, false, undefined, Date.now() + 60_000)).toMatchObject({
-      synced: true,
-    });
+    const fetched = runSync(7, false, undefined, Date.now() + 60_000);
+    expect(fetched).toMatchObject({ synced: true });
+    expect(fetched.timedOut).toBeUndefined();
     expect(
       run(join(paths.worktreePath, 'vendor', 'sub'), 'rev-parse', 'HEAD'),
     ).toBe(s2);
+  });
+
+  it('marks alreadyOnRemote only when worktree HEAD was already the new PR head, not when someone else pushed', () => {
+    // Fast-forwarding a no-commit worktree to someone else's push must NOT set
+    // `alreadyOnRemote`, or `round-finish` would mistake it for this round's fix.
+    const theirs = pushFromElsewhere('theirs.txt');
+    const ff = runSync(7);
+    expect(ff).toMatchObject({ synced: true, moved: true, headSha: theirs });
+    expect(ff.alreadyOnRemote).toBeUndefined();
+
+    // When the worktree's commit is already on the remote while state still
+    // holds the prior head, `sync` adopts it and sets `alreadyOnRemote: true`.
+    const fix = commitIn(paths.worktreePath, 'adopted-fix.txt');
+    run(paths.worktreePath, 'push', '-q', 'origin', 'HEAD:feat');
+    expect(runSync(7)).toMatchObject({
+      synced: true,
+      moved: true,
+      headSha: fix,
+      alreadyOnRemote: true,
+    });
   });
 
   it('never recurses into a submodule the worktree has not checked out, whatever submodule.recurse says', () => {

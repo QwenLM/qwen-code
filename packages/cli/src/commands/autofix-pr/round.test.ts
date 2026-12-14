@@ -1312,6 +1312,106 @@ describe('autofix-pr round helpers', () => {
       expect(mocks.runReply).not.toHaveBeenCalled();
     });
 
+    it('adopts a commit sync found already on the remote instead of answering nothing to push', async () => {
+      const planPath = join(root, '.qwen', 'tmp', 'autofix-pr-12-plan.json');
+      const FIX = 'f'.repeat(40);
+      mocks.runSync.mockReturnValue({
+        synced: true,
+        headSha: FIX,
+        moved: true,
+        alreadyOnRemote: true,
+      });
+      mocks.runPush.mockReturnValue({
+        pushed: false,
+        reason: 'nothing to push: HEAD is the PR head',
+      });
+      mocks.runReply.mockReturnValue(makeReplyOutcome());
+
+      expect(await runRoundFinish({ pr: 12, planPath })).toMatchObject({
+        phase: 'done',
+        pushed: false,
+        adopted: true,
+        sha: FIX,
+        replied: true,
+      });
+      expect(mocks.runReply).toHaveBeenCalledTimes(1);
+
+      // Control: when `sync` fast-forwarded to someone else's push (`moved:
+      // true` WITHOUT `alreadyOnRemote`), `nothing to push` really means the
+      // fix agent left no commit — never adopt their commit as ours.
+      mocks.runReply.mockClear();
+      mocks.runSync.mockReturnValue({
+        synced: true,
+        headSha: 'e'.repeat(40),
+        moved: true,
+      });
+      expect(await runRoundFinish({ pr: 12, planPath })).toMatchObject({
+        phase: 'push',
+        pushed: false,
+        replied: false,
+      });
+      expect(mocks.runReply).not.toHaveBeenCalled();
+    });
+
+    it('answers budget without auto-discarding or replying when sync times out on its own submodule budget inside the call deadline', async () => {
+      const planPath = join(root, '.qwen', 'tmp', 'autofix-pr-12-plan.json');
+      // `Date.now()` stays well before `deadline` (simulating `sync`'s own
+      // 180 s submodule budget running out while the 10-minute call has plenty
+      // of time left).
+      mocks.runSync.mockReturnValue({
+        synced: false,
+        headSha: HEAD,
+        moved: false,
+        timedOut: true,
+        reason: 'not clean',
+      });
+
+      expect(await runRoundBegin({ pr: 12 })).toMatchObject({
+        action: 'budget',
+      });
+      // Must NOT escalate to a second `sync --discard` after a timed-out sync.
+      expect(mocks.runSync).toHaveBeenCalledTimes(1);
+      expect(mocks.takeSnapshot).not.toHaveBeenCalled();
+
+      mocks.runSync.mockClear();
+      expect(await runRoundFinish({ pr: 12, planPath })).toMatchObject({
+        phase: 'budget',
+        pushed: false,
+        replied: false,
+      });
+      expect(mocks.runPush).not.toHaveBeenCalled();
+
+      // On `--skip-push --discard`, a timed-out sync must answer `budget`
+      // rather than `stop` AND must not fall through to `reply`.
+      expect(
+        await runRoundFinish({
+          pr: 12,
+          planPath,
+          skipPush: true,
+          discard: true,
+        }),
+      ).toMatchObject({ phase: 'budget', pushed: false, replied: false });
+      expect(mocks.runReply).not.toHaveBeenCalled();
+
+      // The second sync of `round-begin`'s automatic resync retry honors
+      // `timedOut: true` the same way.
+      mocks.runSync
+        .mockReturnValueOnce({ synced: true, moved: false, headSha: HEAD })
+        .mockReturnValueOnce({
+          synced: false,
+          moved: false,
+          headSha: HEAD,
+          timedOut: true,
+          reason: 'not clean',
+        });
+      mocks.takeSnapshot.mockReturnValue(
+        makeTakeResult(root, { action: 'resync' }),
+      );
+      expect(await runRoundBegin({ pr: 12 })).toMatchObject({
+        action: 'budget',
+      });
+    });
+
     it('still answers breakage for a sync that failed inside the deadline', async () => {
       const planPath = join(root, '.qwen', 'tmp', 'autofix-pr-12-plan.json');
       mocks.runSync.mockReturnValue({

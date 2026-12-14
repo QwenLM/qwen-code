@@ -565,13 +565,21 @@ describe('the watch-state scan both readers share', () => {
       { watch: { ...validWatch, instructions: 'x'.repeat(2001) } },
       { watch: { ...validWatch, instructions: 'a\nb' } },
       { watch: { ...validWatch, reply: 'yes' } },
+      { watch: { ...validWatch, resolve: 'yes' } },
       { lastWatch: { ...validWatch } },
       { remote: undefined },
       { remote: '--upload-pack=x' },
       { remote: 'a b' },
+      // Passes `stateWord` and `stateBranchName`, rejected only by `commandSafe`.
+      { remote: 'a!b' },
       { pushTarget: undefined },
       { headRefName: undefined },
-      { baseRefName: 'a;rm -rf /' },
+      // Passes `stateWord`, rejected only by `stateBranchName`.
+      { headRefName: 'a..b' },
+      { baseRefName: undefined },
+      { baseRefName: 'a..b' },
+      // Passes `stateWord` and `stateBranchName`, rejected only by `commandSafe`.
+      { baseRefName: 'feat#1' },
       { lastKnownHeadSha: undefined },
       { lastKnownHeadSha: 'zz' },
       { pushedShas: undefined },
@@ -582,13 +590,58 @@ describe('the watch-state scan both readers share', () => {
       { rerunChecks: [1] },
       { heldChecks: null },
       { deferredRuns: ['12'] },
+      { deferredRuns: [1.5] },
       { pendingPosts: [{ where: 'summary' }] },
+      {
+        pendingPosts: [{ where: 'bad', handled: [], bodyHash: 'h', sha: 's' }],
+      },
+      {
+        pendingPosts: [
+          {
+            where: 'summary',
+            handled: [],
+            bodyHash: 'h',
+            sha: 's',
+            needsHuman: [1],
+          },
+        ],
+      },
       { pushCount: -1 },
+      { pushCount: 1.5 },
       { lastPush: { sha: 'a'.repeat(40) } },
+      { lastPush: { sha: 'zz', snapshotRoundId: 'r1' } },
       { needsHuman: [{ sha: 'a'.repeat(40) }] },
       { reportedNeedsHuman: { sha: 'zz', texts: [] } },
+      { reportedNeedsHuman: { sha: 'a'.repeat(40), texts: [1] } },
       { failingChecks: [{ identity: 'x' }] },
+      {
+        failingChecks: [
+          {
+            identity: 'i',
+            check: 'c',
+            head: 'a'.repeat(40),
+            pushes: 0,
+            lastPush: 'zz',
+          },
+        ],
+      },
+      {
+        failingChecks: [
+          {
+            identity: 'i',
+            check: 'c',
+            head: 'a'.repeat(40),
+            pushes: 0,
+            unanswered: [{ sha: 'zz', pushes: 0 }],
+          },
+        ],
+      },
       { owner: '.' },
+      // Passes `owner !== '.' && owner !== '..'`, rejected only by `STATE_OWNER_RE`.
+      { owner: 'a/b' },
+      { repo: '..' },
+      // Passes `repo !== '.' && repo !== '..'`, rejected only by `STATE_REPO_RE`.
+      { repo: 'a/b' },
       { host: '--help' },
     ]) {
       writeWatchState(overrides);

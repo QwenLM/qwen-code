@@ -281,6 +281,40 @@ describe('runPush (real git, bare remote)', () => {
     expect(remoteFeat()).toBe(fix);
   }, 30_000);
 
+  it('records a deadline-killed push as pushed when the remote already took the ref', () => {
+    // `post-receive` runs on the bare remote AFTER `refs/heads/feat` has been
+    // updated: blocking there simulates the deadline killing `git push` after
+    // the remote accepted the commit. The short `ls-remote` landed check must
+    // still see it and write `lastKnownHeadSha` / `pushedShas` / `lastPush`.
+    const postReceive = join(remote, 'hooks', 'post-receive');
+    writeFileSync(postReceive, '#!/bin/sh\nsleep 4\n');
+    chmodSync(postReceive, 0o755);
+    writeFileSync(
+      paths.snapshotPath,
+      JSON.stringify({ headSha: featSha, roundId: 'round-landed', events: [] }),
+    );
+    const fix = commitIn(paths.worktreePath, 'landed-before-kill.txt');
+
+    const startedAt = Date.now();
+    const outcome = runPush(7, undefined, 'round-landed', Date.now() + 1_500);
+    const elapsed = Date.now() - startedAt;
+
+    expect(elapsed).toBeLessThan(3_500);
+    expect(outcome).toEqual({
+      pushed: true,
+      sha: fix,
+      pushes: 1,
+      maxPushes: MAX_PUSHES,
+    });
+    expect(remoteFeat()).toBe(fix);
+    expect(state()).toMatchObject({
+      lastKnownHeadSha: fix,
+      pushedShas: [fix],
+      pushCount: 1,
+      lastPush: { sha: fix, snapshotRoundId: 'round-landed' },
+    });
+  }, 30_000);
+
   it('has nothing to push while HEAD is the PR head, and asks GitHub nothing', () => {
     expect(runPush(7)).toEqual({
       pushed: false,

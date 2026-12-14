@@ -105,4 +105,72 @@ describe('composite shell-rule equivalence', () => {
       /denies `qwen autofix-pr round-finish 12/,
     );
   });
+
+  it('matches both sync variants for round-begin and skips sync on reply-only round-finish', async () => {
+    const plan = path.join(fx.dir, '.qwen', 'tmp', 'autofix-pr-12-plan.json');
+    const build = (
+      params: Parameters<AutofixPrTool['build']>[0],
+      rules: { deny?: string[]; ask?: string[] },
+    ) => new AutofixPrTool(configFor(rules)).build(params);
+
+    // `round-begin` without `discard` escalates leftovers to `sync --discard`
+    // outside in-place, so a discard-specific deny must refuse it too.
+    const deniesDiscard = {
+      deny: ['Bash(qwen autofix-pr sync 12 --discard)'],
+    };
+    const beginPlain = build({ command: 'round-begin', pr: 12 }, deniesDiscard);
+    expect(await beginPlain.getDefaultPermission(signal())).toBe('allow');
+    expect((await beginPlain.execute(signal())).error?.message).toMatch(
+      /denies `qwen autofix-pr sync 12 --discard` as a shell command/,
+    );
+
+    const asksDiscard = {
+      ask: ['Bash(qwen autofix-pr sync 12 --discard)'],
+    };
+    const beginAsked = build({ command: 'round-begin', pr: 12 }, asksDiscard);
+    await beginAsked.getDefaultPermission(signal());
+    expect(beginAsked.requiresUserInteraction!()).toBe(true);
+
+    // Conversely, `round-begin --discard` still runs a plain `sync` on its
+    // automatic resync retry, so a plain-sync deny must refuse it too.
+    const beginDiscard = build(
+      { command: 'round-begin', pr: 12, discard: true },
+      { deny: ['Bash(qwen autofix-pr sync 12)'] },
+    );
+    expect((await beginDiscard.execute(signal())).error?.message).toMatch(
+      /denies `qwen autofix-pr sync 12` as a shell command/,
+    );
+
+    // Reply-only `round-finish` (`--skip-push` without `--discard`) runs no
+    // `sync` at all, so a `sync` deny must not over-refuse it.
+    const deniesSync = { deny: ['Bash(qwen autofix-pr sync *)'] };
+    const replyOnly = build(
+      { command: 'round-finish', pr: 12, plan, skip_push: true },
+      deniesSync,
+    );
+    expect(await replyOnly.getDefaultPermission(signal())).toBe('ask');
+
+    // Adding `--discard` DOES run `sync --discard`, so it is refused.
+    const discardFinish = build(
+      { command: 'round-finish', pr: 12, plan, skip_push: true, discard: true },
+      deniesSync,
+    );
+    expect((await discardFinish.execute(signal())).error?.message).toMatch(
+      /denies `qwen autofix-pr sync 12 --discard` as a shell command/,
+    );
+
+    // And the push path (`skip_push` unset) runs plain `sync`, not `sync --discard`.
+    const pushFinish = build(
+      { command: 'round-finish', pr: 12, plan },
+      { deny: ['Bash(qwen autofix-pr sync 12)'] },
+    );
+    expect((await pushFinish.execute(signal())).error?.message).toMatch(
+      /denies `qwen autofix-pr sync 12` as a shell command/,
+    );
+    const pushNotDiscard = build(
+      { command: 'round-finish', pr: 12, plan },
+      deniesDiscard,
+    );
+    expect(await pushNotDiscard.getDefaultPermission(signal())).toBe('ask');
+  });
 });

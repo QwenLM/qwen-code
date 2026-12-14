@@ -350,6 +350,8 @@ function syncForRoundBegin(
     !inPlace &&
     !explicitDiscard &&
     !autoDiscarded &&
+    !sync.timedOut &&
+    Date.now() < deadlineMs &&
     (sync.action === 'merge' || !sync.synced || (sync.unpushed ?? 0) > 0)
   ) {
     // The first sync cleared any stale fix marker on disk, so carry its
@@ -457,11 +459,12 @@ export async function runRoundBegin(
   let abandonedFix = sync.abandonedFix;
   let resyncAttempts = 1;
 
-  // The deadline first: `sync` bounds its submodule fetches by it, so a fetch
-  // it ran out of time for answers the same `synced: false` real breakage
-  // does. Classifying that as `blocked` would end a healthy watch over one
-  // call; `budget` keeps the sync and retries in a fresh one.
-  if (Date.now() >= deadline) {
+  // Budget / timeout first: `sync` bounds its submodule fetches by both its
+  // own 180 s budget and the call deadline, so a fetch it ran out of time for
+  // answers the same `synced: false` real breakage does. Classifying that as
+  // `blocked` would end a healthy watch over one call; `budget` keeps the
+  // sync and retries in a fresh one.
+  if (sync.timedOut === true || Date.now() >= deadline) {
     return budgetOutcome(
       root,
       requireState(paths.statePath, args.pr),
@@ -501,7 +504,7 @@ export async function runRoundBegin(
     moved = moved || second.sync.moved;
     autoDiscarded = autoDiscarded || second.autoDiscarded;
     abandonedFix = abandonedFix ?? second.sync.abandonedFix;
-    if (Date.now() >= deadline) {
+    if (sync.timedOut === true || Date.now() >= deadline) {
       return budgetOutcome(
         root,
         requireState(paths.statePath, args.pr),
@@ -670,6 +673,10 @@ export interface RoundFinishArgs {
 export interface RoundFinishOutcome {
   phase: 'done' | 'sync' | 'push' | 'discard' | 'reply_failed' | 'budget';
   pushed: boolean;
+  /** The worktree's commit was already on the PR when `sync` ran (e.g. a
+   * prior push landed before a timeout whose short `ls-remote` check also
+   * timed out), so `round-finish` adopted it and went on to `reply`. */
+  adopted?: true;
   sha?: string;
   pushes?: number;
   maxPushes?: number;
@@ -760,13 +767,15 @@ export async function runRoundFinish(
   let sync: SyncOutcome | undefined;
   let push: PushOutcome | undefined;
   let pushed = false;
+  let adopted = false;
   let reachedMaxPushes = false;
 
   if (!args.skipPush) {
     sync = runSync(args.pr, false, args.task, deadline);
-    // As in `round-begin`: a sync the deadline truncated is `budget`, not the
-    // `sync_blocked` that has the round discard this round's verified fix.
-    if (Date.now() >= deadline) {
+    // As in `round-begin`: a sync truncated by either the call deadline or
+    // its own submodule budget is `budget`, not the `sync_blocked` that has
+    // the round discard this round's verified fix.
+    if (sync.timedOut === true || Date.now() >= deadline) {
       return {
         phase: 'budget',
         pushed: false,
@@ -791,8 +800,10 @@ export async function runRoundFinish(
     }
 
     push = runPush(args.pr, args.task, args.snapshotRound, deadline);
-    // A push the call's own deadline killed is budget too: the fresh call
-    // adopts the commit through `sync` if the remote took it before the kill.
+    // A push the call's own deadline killed without confirming landed is
+    // budget too: the fresh call retries, or adopts the commit through `sync`
+    // if the remote took it before the kill and the short landed check itself
+    // timed out.
     if (push.action === 'budget') {
       return {
         phase: 'budget',
@@ -803,26 +814,44 @@ export async function runRoundFinish(
       };
     }
     if (!push.pushed) {
+      // `sync` saw the worktree's HEAD already on the remote before it moved
+      // `lastKnownHeadSha`, so `push`'s "nothing to push" means this round's
+      // commit is already on the PR (not that the fix agent left no commit).
+      if (push.action === undefined && sync.alreadyOnRemote === true) {
+        adopted = true;
+      } else {
+        return {
+          phase: 'push',
+          pushed: false,
+          replied: false,
+          sync,
+          push,
+          ...(push.action ? { action: push.action } : {}),
+          ...(push.reason ? { reason: push.reason } : {}),
+        };
+      }
+    } else {
+      pushed = true;
+      reachedMaxPushes =
+        push.pushes !== undefined &&
+        push.maxPushes !== undefined &&
+        push.pushes >= push.maxPushes;
+    }
+  } else if (args.discard) {
+    sync = runSync(args.pr, true, args.task, deadline);
+    // A discard truncated by either the call deadline or sync's own submodule
+    // budget is `budget`, never `stop` (which ends a healthy watch) and never
+    // falls through to `reply`.
+    if (sync.timedOut === true || Date.now() >= deadline) {
       return {
-        phase: 'push',
+        phase: 'budget',
         pushed: false,
         replied: false,
         sync,
-        push,
-        ...(push.action ? { action: push.action } : {}),
-        ...(push.reason ? { reason: push.reason } : {}),
+        reason: BUDGET_REASON,
       };
     }
-    pushed = true;
-    reachedMaxPushes =
-      push.pushes !== undefined &&
-      push.maxPushes !== undefined &&
-      push.pushes >= push.maxPushes;
-  } else if (args.discard) {
-    sync = runSync(args.pr, true, args.task, deadline);
-    // A discard the deadline truncated falls through to the budget answer
-    // below rather than `stop`, which would end the watch.
-    if (!sync.synced && Date.now() < deadline) {
+    if (!sync.synced) {
       return {
         phase: 'discard',
         pushed: false,
@@ -834,18 +863,23 @@ export async function runRoundFinish(
     }
   }
 
+  const commitFields = () =>
+    pushed
+      ? {
+          sha: push?.sha,
+          pushes: push?.pushes,
+          maxPushes: push?.maxPushes,
+          reachedMaxPushes,
+        }
+      : adopted
+        ? { adopted: true as const, sha: sync?.headSha }
+        : {};
+
   if (Date.now() >= deadline) {
     return {
       phase: 'budget',
       pushed,
-      ...(pushed
-        ? {
-            sha: push?.sha,
-            pushes: push?.pushes,
-            maxPushes: push?.maxPushes,
-            reachedMaxPushes,
-          }
-        : {}),
+      ...commitFields(),
       ...(sync ? { sync } : {}),
       ...(push ? { push } : {}),
       replied: false,
@@ -868,14 +902,7 @@ export async function runRoundFinish(
   const replyFailed = (err: unknown, retried: boolean): RoundFinishOutcome => ({
     phase: 'reply_failed',
     pushed,
-    ...(pushed
-      ? {
-          sha: push?.sha,
-          pushes: push?.pushes,
-          maxPushes: push?.maxPushes,
-          reachedMaxPushes,
-        }
-      : {}),
+    ...commitFields(),
     ...(sync ? { sync } : {}),
     ...(push ? { push } : {}),
     replied: false,
@@ -937,14 +964,7 @@ export async function runRoundFinish(
   return {
     phase: 'done',
     pushed,
-    ...(pushed
-      ? {
-          sha: push?.sha,
-          pushes: push?.pushes,
-          maxPushes: push?.maxPushes,
-          reachedMaxPushes,
-        }
-      : {}),
+    ...commitFields(),
     ...(sync ? { sync } : {}),
     ...(push ? { push } : {}),
     replied: true,

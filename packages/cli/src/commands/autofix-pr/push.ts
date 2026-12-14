@@ -57,6 +57,14 @@ const PUSH_TIMEOUT_MS = 9 * 60_000;
  */
 const PUSH_MIN_MS = 1_000;
 
+/**
+ * Cap for the `ls-remote` check after a composite deadline kills `git push`.
+ * Well inside the composite's 30 s safety margin, so a commit the remote
+ * already took before the kill is still recorded (with `lastPush` for thread
+ * resolution) without risking a 120 s `GIT_TIMEOUT_MS` overrun.
+ */
+const LANDED_CHECK_TIMEOUT_MS = 5_000;
+
 const PUSH_BUDGET_REASON =
   'the call did not have time left to push; run it again in a fresh call';
 
@@ -175,8 +183,9 @@ function remoteHead(
   worktreePath: string,
   target: string,
   headRef: string,
+  timeoutMs?: number,
 ): string | null | undefined {
-  return remoteRef(target, `refs/heads/${headRef}`, worktreePath);
+  return remoteRef(target, `refs/heads/${headRef}`, worktreePath, timeoutMs);
 }
 
 function pushRef(
@@ -380,19 +389,28 @@ function pushLocked(
     known,
     deadlineMs,
   );
-  // A push the composite's deadline killed is not a push that failed: the
-  // round retries in a fresh call, which adopts the commit through `sync` if
-  // the remote took it before the kill. Asking the remote here would spend
-  // two more git timeouts past the call's cap.
-  if (!result.ok && result.timedOut && deadlineMs !== undefined) {
-    return { pushed: false, action: 'budget', reason: PUSH_BUDGET_REASON };
-  }
-  // A push whose answer was lost (the connection dropped after the remote
-  // took it) is a push: the remote already holds the commit.
+  // A push whose answer was lost (the connection dropped, or the composite's
+  // deadline killed git after the remote already took the ref) is a push:
+  // the remote already holds the commit. On a killed composite push the check
+  // stays inside the safety margin instead of spending another full
+  // GIT_TIMEOUT_MS.
+  const killedAtDeadline = result.timedOut && deadlineMs !== undefined;
   const landed =
     !result.ok &&
-    remoteHead(worktree, state.pushTarget, state.headRefName) === head;
+    remoteHead(
+      worktree,
+      state.pushTarget,
+      state.headRefName,
+      killedAtDeadline ? LANDED_CHECK_TIMEOUT_MS : undefined,
+    ) === head;
   if (!result.ok && !landed) {
+    // A push the composite's deadline killed without landing is budget, not a
+    // failed push: skip `remoteHeadMoved` so no further git timeout runs past
+    // the cap; the fresh call retries (or adopts the commit through `sync` if
+    // the short check itself timed out after the remote took it).
+    if (killedAtDeadline) {
+      return { pushed: false, action: 'budget', reason: PUSH_BUDGET_REASON };
+    }
     // The porcelain summary is one witness; asking the remote is the other,
     // and does not depend on the language git prints in.
     if (

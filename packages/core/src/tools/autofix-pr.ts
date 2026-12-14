@@ -902,24 +902,34 @@ class AutofixPrInvocation extends BaseToolInvocation<
     const p = this.params;
     const inner: AutofixPrParams[] = [];
     if (p.command === 'round-begin') {
+      // `syncForRoundBegin` runs plain `sync` and, outside in-place, escalates
+      // leftovers to `sync --discard`; with `discard: true`, the automatic
+      // resync retry still runs plain `sync`. `asShell` does not read disk or
+      // trust an in-memory `inPlace` flag that could be stale, so both
+      // variants are always matched.
       inner.push(
-        { command: 'sync', pr: p.pr, task: p.task, discard: p.discard },
+        { command: 'sync', pr: p.pr, task: p.task },
+        { command: 'sync', pr: p.pr, task: p.task, discard: true },
         { command: 'snapshot', pr: p.pr, task: p.task },
         { command: 'ci-log', pr: p.pr, task: p.task, lines: p.lines },
       );
     } else if (p.command === 'round-finish') {
-      inner.push({
-        command: 'sync',
-        pr: p.pr,
-        task: p.task,
-        discard: p.discard,
-      });
       if (p.skip_push !== true) {
+        inner.push(
+          { command: 'sync', pr: p.pr, task: p.task },
+          {
+            command: 'push',
+            pr: p.pr,
+            task: p.task,
+            snapshot_round: p.snapshot_round,
+          },
+        );
+      } else if (p.discard === true) {
         inner.push({
-          command: 'push',
+          command: 'sync',
           pr: p.pr,
           task: p.task,
-          snapshot_round: p.snapshot_round,
+          discard: true,
         });
       }
       inner.push({
