@@ -14,8 +14,8 @@ import {
   createManagedSessionEventInterner,
   decodedManagedSessionEventsDigest,
   managedSessionKeysEqual,
-  parseManagedSessionCommitMarker,
-  parseManagedSessionEvent,
+  parseManagedSessionCommitMarkerFromRecordJson,
+  parseManagedSessionEventFromRecordJson,
   parseManagedSessionHeader,
   parseManagedSessionRecordJson,
   type ManagedSessionCommitMarker,
@@ -394,11 +394,11 @@ export function decodeManagedSessionJournalLine(
     return {
       record,
       byteLength,
-      event: parseManagedSessionEvent(body, intern),
+      event: parseManagedSessionEventFromRecordJson(body, intern),
     } as ManagedSessionJournalLine;
   }
   if (subtype === MANAGED_SESSION_COMMIT_SUBTYPE) {
-    const marker = parseManagedSessionCommitMarker(body);
+    const marker = parseManagedSessionCommitMarkerFromRecordJson(body);
     return {
       record,
       byteLength,

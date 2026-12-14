@@ -440,6 +440,78 @@ test('Managed tool details load only after expansion and remain readable after r
   expect(fixture.errors).toEqual([]);
 });
 
+test('Managed MCP, write and other cards load saved details and explain missing data @smoke', async ({
+  page,
+}, testInfo) => {
+  const fixture = await installManagedScenario(page, testInfo);
+  const recorded = {
+    inputStatus: 'available',
+    error: null,
+    truncated: false,
+    resultStatus: 'available',
+    mediaOmitted: false,
+  } as const;
+  fixture.toolDetails.set('item-saved-mcp', {
+    ...recorded,
+    input: { query: 'open pull requests' },
+    output: 'pull request 17',
+  });
+  fixture.toolDetails.set('item-saved-write', {
+    ...recorded,
+    input: { file_path: 'notes.md', content: 'drafted content' },
+    output: 'Wrote notes.md',
+  });
+  fixture.toolDetails.set('item-saved-fetch', {
+    ...recorded,
+    input: null,
+    inputStatus: 'too_large',
+    output: null,
+    resultStatus: 'unavailable',
+    mediaOmitted: true,
+  });
+  for (const [item, name] of [
+    ['item-saved-mcp', `mcp_${'0123456789abcdef'.repeat(2)}`],
+    ['item-saved-write', 'write_file'],
+    ['item-saved-fetch', 'web_fetch'],
+  ]) {
+    await fixture.emit('item.tool_call.updated', {
+      itemId: item,
+      toolCallId: item,
+      name,
+      status: 'completed',
+    });
+  }
+  await fixture.emit('turn.completed');
+  const list = page
+    .getByRole('region', { name: 'Managed conversation' })
+    .locator('[data-web-shell-message-list]');
+  await list.locator('[aria-expanded="false"]').first().click();
+  expect(fixture.detailRequests).toEqual([]);
+  const line = (item: string) =>
+    list.locator(`[data-transcript-tool-call-id="p1:${item}"]`);
+  await line('item-saved-mcp').getByRole('button').first().click();
+  await expect(line('item-saved-mcp')).toContainText('open pull requests');
+  await expect(line('item-saved-mcp')).toContainText('pull request 17');
+  await line('item-saved-write').getByRole('button').first().click();
+  await expect(line('item-saved-write')).toContainText('drafted content');
+  await line('item-saved-fetch').getByRole('button').first().click();
+  await expect(line('item-saved-fetch')).toContainText(
+    'Arguments are too large to show.',
+  );
+  await expect(line('item-saved-fetch')).toContainText(
+    'Output is unavailable for this tool call.',
+  );
+  await expect(line('item-saved-fetch')).toContainText(
+    'Images and files in the result are not shown.',
+  );
+  expect(fixture.detailRequests).toEqual(
+    ['item-saved-mcp', 'item-saved-write', 'item-saved-fetch'].map(
+      (itemId) => ({ sessionId: SESSION_ID, itemId }),
+    ),
+  );
+  expect(fixture.errors).toEqual([]);
+});
+
 for (const scenario of [
   { outcome: 'completed', exitCode: 0, signal: null, status: 'Succeeded' },
   {
