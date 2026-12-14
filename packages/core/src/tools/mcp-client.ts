@@ -548,6 +548,8 @@ export enum MCPDiscoveryState {
  * managing the state of a single MCP server.
  */
 export class McpClient {
+  /** When `connect()` last started; discovery timers cover connect too. */
+  private connectStartedAt: number | undefined;
   private client: Client;
   private transport: Transport | undefined;
   private status: MCPServerStatus = MCPServerStatus.DISCONNECTED;
@@ -588,6 +590,7 @@ export class McpClient {
    * Connects to the MCP server.
    */
   async connect(): Promise<void> {
+    this.connectStartedAt = Date.now();
     this.isDisconnecting = false;
     invocationContextClients.delete(this.client);
     clearMcpOAuthRequirement(this.serverName, this.serverConfig);
@@ -806,7 +809,10 @@ export class McpClient {
       // requests by JSON-RPC id) to save round-trips per server at startup.
       // Each helper retries transient errors internally, then swallows
       // permanent errors and returns [], so Promise.all never rejects here.
-      const pageOptions = discoveryPageOptions(this.serverConfig);
+      const pageOptions = discoveryPageOptions(
+        this.serverConfig,
+        this.connectStartedAt,
+      );
       const [prompts, resources, toolDiscovery] = await Promise.all([
         listMcpPrompts(this.serverName, this.client, pageOptions),
         listMcpResources(this.serverName, this.client, pageOptions),
@@ -1544,6 +1550,7 @@ export async function connectAndDiscover(
   cliConfig: Config,
   sendSdkMcpMessage?: SendSdkMcpMessage,
 ): Promise<void> {
+  const startedAt = Date.now();
   updateMCPServerStatus(mcpServerName, MCPServerStatus.CONNECTING);
 
   let mcpClient: Client | undefined;
@@ -1568,7 +1575,7 @@ export async function connectAndDiscover(
     };
 
     // Attempt to discover prompts, resources, and tools
-    const pageOptions = discoveryPageOptions(mcpServerConfig);
+    const pageOptions = discoveryPageOptions(mcpServerConfig, startedAt);
     const prompts = await discoverPrompts(
       mcpServerName,
       mcpClient,
@@ -2017,20 +2024,30 @@ function canUseModernTypedHelper(
 /** Options for the paged `prompts/list` / `resources/list` walk. */
 export interface ListPagesOptions {
   /**
-   * Epoch ms after which no further page is requested; the pages already
-   * listed are returned. The first page is always requested.
+   * Epoch ms by which every page after the first must finish, retries
+   * included; the pages already listed are returned. The first page is
+   * always requested.
    */
   deadline?: number;
 }
 
 /**
- * Discovery runs under `discoveryTimeoutFor(cfg)`, and a timeout drops the
- * whole server, tools included. Stop paging prompts and resources at half
- * that budget, so the page in flight and registration still fit; a partial
- * list is better than a disconnected server.
+ * Discovery runs under `discoveryTimeoutFor(cfg)`, timed from before the
+ * connect, and a timeout drops the whole server, tools included. Later
+ * prompt/resource pages must finish by 80% of that budget, counted from
+ * `startedAt`, so registration still fits; a partial list is better than a
+ * disconnected server. A `startedAt` older than the budget can't be under
+ * the same timer, so the walk counts from now instead.
  */
-function discoveryPageOptions(cfg: MCPServerConfig): ListPagesOptions {
-  return { deadline: Date.now() + discoveryTimeoutFor(cfg) / 2 };
+function discoveryPageOptions(
+  cfg: MCPServerConfig,
+  startedAt: number | undefined,
+): ListPagesOptions {
+  const budgetMs = discoveryTimeoutFor(cfg);
+  const now = Date.now();
+  const anchor =
+    startedAt !== undefined && now - startedAt < budgetMs ? startedAt : now;
+  return { deadline: anchor + budgetMs * 0.8 };
 }
 
 /**
@@ -2044,6 +2061,7 @@ async function collectPages<T>(
   method: 'prompts/list' | 'resources/list',
   fetchPage: (
     cursor: string | undefined,
+    signal?: AbortSignal,
   ) => Promise<{ items: T[]; nextCursor?: string }>,
   keyOf: (item: T) => string,
   deadline?: number,
@@ -2062,25 +2080,31 @@ async function collectPages<T>(
       stop(`was still paginating after ${MCP_MAX_TOOL_LIST_PAGES} pages`);
       break;
     }
-    if (
-      cursor !== undefined &&
-      deadline !== undefined &&
-      Date.now() >= deadline
-    ) {
+    const remainingMs =
+      deadline === undefined ? undefined : deadline - Date.now();
+    if (cursor !== undefined && remainingMs !== undefined && remainingMs <= 0) {
       stop('was still paginating at the discovery page budget');
       break;
     }
     let page: { items: T[]; nextCursor?: string };
     try {
-      // The caller's retry covers the first page; later pages retry here so
-      // a transient error doesn't cut the listing short.
-      page =
-        cursor === undefined
-          ? await fetchPage(cursor)
-          : await retryWithBackoff(
-              () => fetchPage(cursor),
-              `${mcpServerName}/${method}`,
-            );
+      if (cursor === undefined) {
+        // The caller's retry covers the first page.
+        page = await fetchPage(cursor);
+      } else {
+        // Later pages retry here so a transient error doesn't cut the
+        // listing short, bounded by what is left of the page budget.
+        const signal =
+          remainingMs === undefined
+            ? undefined
+            : AbortSignal.timeout(remainingMs);
+        const pageCursor = cursor;
+        page = await retryWithBackoff(
+          () => fetchPage(pageCursor, signal),
+          `${mcpServerName}/${method}`,
+          { signal },
+        );
+      }
     } catch (error) {
       // The first page keeps the caller's error handling; a later page
       // failing must not discard the pages already listed.
@@ -2150,13 +2174,14 @@ export async function listMcpPrompts(
           : collectPages(
               mcpServerName,
               'prompts/list',
-              async (cursor) => {
+              async (cursor, signal) => {
                 const page = await mcpClient.request(
                   {
                     method: 'prompts/list',
                     params: cursor === undefined ? {} : { cursor },
                   },
                   ListPromptsResultSchema,
+                  signal === undefined ? undefined : { signal },
                 );
                 return { items: page.prompts, nextCursor: page.nextCursor };
               },
@@ -2283,13 +2308,14 @@ export async function listMcpResources(
           : collectPages(
               mcpServerName,
               'resources/list',
-              async (cursor) => {
+              async (cursor, signal) => {
                 const page = await mcpClient.request(
                   {
                     method: 'resources/list',
                     params: cursor === undefined ? {} : { cursor },
                   },
                   ListResourcesResultSchema,
+                  signal === undefined ? undefined : { signal },
                 );
                 return { items: page.resources, nextCursor: page.nextCursor };
               },

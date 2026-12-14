@@ -204,4 +204,30 @@ describe('MCP prompts/list and resources/list pagination', () => {
       expect.stringContaining('discovery page budget'),
     );
   });
+
+  it('bounds a hung later page by the deadline and keeps page 1', async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ prompts: [{ name: 'a' }], nextCursor: 'p2' })
+      .mockImplementationOnce(
+        (_req: unknown, _schema: unknown, opts?: { signal?: AbortSignal }) =>
+          new Promise((_resolve, reject) => {
+            opts?.signal?.addEventListener('abort', () =>
+              reject(opts.signal?.reason),
+            );
+          }),
+      );
+    const started = Date.now();
+    const result = await listMcpPrompts(
+      'hung',
+      legacyClient({ prompts: {} }, request),
+      { deadline: Date.now() + 50 },
+    );
+    expect(result.map((p) => p.name)).toEqual(['a']);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(mockDebugLogger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('failed on a later page'),
+    );
+  });
 });
