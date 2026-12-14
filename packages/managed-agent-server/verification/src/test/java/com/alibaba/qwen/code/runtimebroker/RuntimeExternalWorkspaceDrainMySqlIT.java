@@ -5,6 +5,13 @@ import org.junit.jupiter.api.Test;
 
 class RuntimeExternalWorkspaceDrainMySqlIT {
     @Test
+    void warmReattestsTheOriginalBlockedWorkspaceBeforeItsFirstLease() throws Exception {
+        try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            RuntimeExternalWorkspaceDrainTest.verifyBlockedWorkspaceWarm(database.source());
+        }
+    }
+
+    @Test
     void explicitRetryReattestsTheOriginalWorkspaceBeforeItsFirstLease() throws Exception {
         try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
             RuntimeExternalWorkspaceDrainTest.verifyFirstLeaseRetry(database.source());

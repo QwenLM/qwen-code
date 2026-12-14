@@ -83,11 +83,9 @@ import type {
   SessionArchiveState,
   WorktreeSession,
 } from '@qwen-code/qwen-code-core';
-import {
-  MAX_SUB_SESSION_PROMPT_CHARS,
-  MAX_SUB_SESSION_WORKSPACE_CHARS,
-} from '@qwen-code/acp-bridge/bridgeOptions';
+import { MAX_SUB_SESSION_PROMPT_CHARS } from '@qwen-code/acp-bridge/bridgeOptions';
 import type { SubSessionLauncher } from '../create-sub-session.js';
+import { DaemonLinkError } from '../daemon-link-client.js';
 import {
   normalizeSessionArtifactListFilter,
   type SessionArtifactInput,
@@ -156,6 +154,11 @@ import {
   type BridgePromptContentBlock,
 } from '../acp-session-bridge.js';
 import {
+  MEDIA_CONTENT_MAX_BLOCKS,
+  parseMediaContentBlock,
+  mediaBlockParseError,
+} from './session-media-blocks.js';
+import {
   parseTranscriptLimitQuery,
   parseTranscriptCursorQuery,
   parseTranscriptDirectionQuery,
@@ -170,6 +173,7 @@ import {
   parseReplayMode,
   parseRequestedSessionSource,
   parseSessionRestoreFields,
+  parseSubSessionWorkspace,
 } from './session-request-parsers.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import type { LoadAdmissionSnapshot } from '../load-admission.js';
@@ -282,6 +286,7 @@ import {
   restoreSessionCore,
   type WorktreeRestoreHandoff,
 } from '../server/session-restore.js';
+import { hydrateSessionDisplayName } from '../server/session-display-name.js';
 import {
   assertNotRetirementFenced,
   restoreWorktreeFromSessionSnapshot,
@@ -538,9 +543,6 @@ const ARTIFACT_LIBRARY_CONCURRENCY = 4;
 // Media blocks are resolved into inline bytes at dispatch, so an unbounded
 // content array lets one small request fan out into gigabytes of heap (a
 // repeated reference resolves to the same 8 MiB image once per occurrence).
-// Keep a single request from expanding an unbounded number of content blocks.
-const MEDIA_CONTENT_MAX_BLOCKS = 256;
-
 // The two restoreFailed refusal notes for a handoff-to-local snapshot conflict,
 // chosen from rollback()'s actual result. Named so each arm is greppable by its
 // text (the route tests assert on these substrings).
@@ -549,84 +551,6 @@ const HANDOFF_RESTORE_NOTE_RESTORED =
 const HANDOFF_RESTORE_NOTE_FAILED =
   ' — the local checkout could not be restored and may still hold conflict markers; inspect it before retrying';
 
-// SVG is allowed as an ordinary file resource but never as an inline image.
-// Compare the normalized media type so spelling variants cannot bypass the
-// image-block check.
-function isSvgMimeType(mimeType: string | undefined): boolean {
-  return mimeType?.split(';', 1)[0]?.trim().toLowerCase() === 'image/svg+xml';
-}
-
-// Shared per-block validation for the prompt and mid-turn routes.
-type MediaBlockParseResult =
-  | { valid: true; block: BridgePromptContentBlock }
-  | { valid: false; code: 'not-object' | 'invalid-shape' | 'svg' };
-
-function parseMediaContentBlock(block: unknown): MediaBlockParseResult {
-  if (typeof block !== 'object' || block === null || Array.isArray(block)) {
-    return { valid: false, code: 'not-object' };
-  }
-  const record = block as Record<string, unknown>;
-  const type = record['type'];
-  const data = record['data'];
-  const attachmentId = record['attachmentId'];
-  const mimeType = record['mimeType'];
-  const size = record['size'];
-  const inline = typeof data === 'string' && data.length > 0;
-  const reference =
-    typeof attachmentId === 'string' &&
-    attachmentId.length > 0 &&
-    typeof size === 'number' &&
-    Number.isSafeInteger(size) &&
-    size >= 0 &&
-    (type !== 'image' || size > 0);
-  if (type === 'resource' && !reference) {
-    const resource = record['resource'];
-    if (typeof resource !== 'object' || resource === null) {
-      return { valid: false, code: 'invalid-shape' };
-    }
-    const value = resource as Record<string, unknown>;
-    const hasText = typeof value['text'] === 'string';
-    const hasBlob = typeof value['blob'] === 'string';
-    if (
-      typeof value['uri'] !== 'string' ||
-      value['uri'].length === 0 ||
-      hasText === hasBlob
-    ) {
-      return { valid: false, code: 'invalid-shape' };
-    }
-    return { valid: true, block: block as BridgePromptContentBlock };
-  }
-  if (
-    (type !== 'image' && type !== 'resource') ||
-    (type === 'image' ? inline === reference : inline || !reference) ||
-    typeof mimeType !== 'string' ||
-    (type === 'image' && !mimeType.startsWith('image/'))
-  ) {
-    return { valid: false, code: 'invalid-shape' };
-  }
-  if (type === 'image' && isSvgMimeType(mimeType)) {
-    return { valid: false, code: 'svg' };
-  }
-  return {
-    valid: true,
-    block: inline
-      ? ({ type, data, mimeType } as BridgePromptContentBlock)
-      : ({ type, attachmentId, mimeType, size } as BridgePromptContentBlock),
-  };
-}
-
-function mediaBlockParseError(
-  code: 'not-object' | 'invalid-shape' | 'svg',
-  entryLabel: string,
-): string {
-  if (code === 'not-object') {
-    return `each ${entryLabel} must be a media content block`;
-  }
-  if (code === 'svg') {
-    return 'SVG images are not supported';
-  }
-  return `each ${entryLabel} must be an inline content block or carry \`attachmentId\`, \`size\`, and \`mimeType\``;
-}
 const PRIMARY_OR_INTERNAL_LIVE_SESSION_ROUTES = [
   'POST /session/:id/branch',
   'POST /session/:id/fork',
@@ -2882,6 +2806,9 @@ export function registerSessionRoutes(
               requireIdle,
               assertCanMutate,
               runtimeWorkspaceCwd: runtime.workspaceCwd,
+              isClaimWorkspaceActive: (cwd) =>
+                workspaceRegistry.getByWorkspaceCwd(cwd) !== undefined,
+              workspaceRegistry,
               onError: ({ phase, sessionId, error }) => {
                 writeStderrLine(
                   `qwen serve: ${phase}Session failed for ${safeLogValue(sessionId)}: ${safeLogValue(error)}`,
@@ -7505,29 +7432,21 @@ export function registerSessionRoutes(
           });
           return;
         }
-        const workspace = body['workspace'];
-        if (
-          workspace !== undefined &&
-          (typeof workspace !== 'string' ||
-            workspace.trim().length === 0 ||
-            workspace.length > MAX_SUB_SESSION_WORKSPACE_CHARS ||
-            // eslint-disable-next-line no-control-regex -- rejecting C0 control chars
-            /[\x00-\x1f\x7f]/.test(workspace))
-        ) {
-          res.status(400).json({
-            code: 'invalid_sub_session_workspace',
-            error: `\`workspace\` must be a non-empty string of at most ${MAX_SUB_SESSION_WORKSPACE_CHARS} characters without control characters`,
-          });
-          return;
-        }
+        const destination = parseSubSessionWorkspace(body, res);
+        if (destination === null) return;
         const targetSessionId = body['targetSessionId'];
         if (
           targetSessionId !== undefined &&
-          !isValidCronTaskRoutingId(targetSessionId)
+          (destination.daemon !== undefined
+            ? parseCallerSuppliedSessionId(targetSessionId).kind !== 'valid'
+            : !isValidCronTaskRoutingId(targetSessionId))
         ) {
           res.status(400).json({
             code: 'invalid_sub_session_target',
-            error: `\`targetSessionId\` must be a non-empty string of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters`,
+            error:
+              destination.daemon !== undefined
+                ? '`targetSessionId` must be the full remote session UUID'
+                : `\`targetSessionId\` must be a non-empty string of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters`,
           });
           return;
         }
@@ -7550,16 +7469,16 @@ export function registerSessionRoutes(
           result = await launcher.launchForPerson({
             callerSessionId: sessionId,
             prompt: prompt.trim(),
-            ...(typeof workspace === 'string' ? { workspace } : {}),
+            ...destination,
             ...(typeof targetSessionId === 'string'
               ? { sessionId: targetSessionId }
               : {}),
           });
         } catch (error) {
-          // The launcher refuses with plain errors (untrusted or unknown
-          // workspace, an unknown target, caps), written for the person.
-          // Typed errors keep their usual status.
-          if (!(error instanceof Error) || error.constructor !== Error) {
+          if (
+            !(error instanceof DaemonLinkError) &&
+            (!(error instanceof Error) || error.constructor !== Error)
+          ) {
             throw error;
           }
           res.status(409).json({
@@ -7570,6 +7489,13 @@ export function registerSessionRoutes(
         }
         res.status(202).json({
           sessionId: result.sessionId,
+          ...(result.daemonLink !== undefined
+            ? {
+                daemonLink: result.daemonLink,
+                workspaceId: result.workspaceId,
+                workspaceGeneration: result.workspaceGeneration,
+              }
+            : {}),
           ...(result.workspaceCwd !== undefined
             ? { workspaceCwd: result.workspaceCwd }
             : {}),
@@ -7787,6 +7713,15 @@ export function registerSessionRoutes(
           daemonLog,
         );
         const summary = { ...runtime.bridge.getSessionSummary(sessionId) };
+        if (!summary.displayName?.trim()) {
+          const persistedDisplayName = await hydrateSessionDisplayName({
+            storageSessionId: sessionId,
+            sessionService: service,
+          });
+          if (persistedDisplayName) {
+            summary.displayName = persistedDisplayName;
+          }
+        }
         try {
           summary.lastUserPromptAt =
             runtime.trusted === false

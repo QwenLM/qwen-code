@@ -234,6 +234,59 @@ class RuntimeExternalWorkspaceDrainTest {
     }
 
     @Test
+    void warmReattestsTheOriginalBlockedWorkspaceBeforeItsFirstLease() {
+        verifyBlockedWorkspaceWarm(newDataSource());
+    }
+
+    static void verifyBlockedWorkspaceWarm(DataSource source) {
+        var client = mock(ExternalRuntimeClient.class);
+        when(client.provision(anyMap())).thenAnswer(call -> {
+            Map<String, Object> request = call.getArgument(0);
+            return CompletableFuture.completedFuture(Map.of("protocolVersion", 1, "handle", request.get("handle")));
+        });
+        when(client.observe(anyMap()))
+                .thenReturn(CompletableFuture.completedFuture(Map.of("protocolVersion", 1, "state", "GONE")))
+                .thenReturn(CompletableFuture.completedFuture(Map.of("protocolVersion", 1, "state", "RUNNING",
+                        "endpoint", "http://127.0.0.1:9999")));
+        try (var fixture = new Fixture(source, "workspace", client)) {
+            var broker = fixture.service;
+            var first = assertThrows(CompletionException.class, () -> broker.warm("harness").toCompletableFuture().join());
+            assertEquals("runtime_broker_resource_conflict", ((RuntimeBrokerException) first.getCause()).getCode());
+            var blocked = broker.findBindingForHarnessSession("tenant", "harness").toCompletableFuture().join();
+            assertEquals(RuntimeBindingRecord.State.RECOVERY_BLOCKED, blocked.getState());
+            assertNotNull(blocked.getProvisionSeed());
+            assertNotNull(blocked.getResourceHandle());
+            assertNull(blocked.getLease());
+
+            // Snapshot recovery requires a previously verified endpoint. The first warm never established one.
+            var refused = assertThrows(CompletionException.class, () -> broker.recoverExternalWorkspaceBinding(
+                    blocked.getBindingId(), blocked.getGeneration(), blocked.getVersion()).toCompletableFuture().join());
+            assertEquals("runtime_broker_recovery_blocked", ((RuntimeBrokerException) refused.getCause()).getCode());
+            verify(client).observe(anyMap());
+            assertTrue(fixture.events.isEmpty());
+
+            // A provider saying RUNNING is insufficient until the original Worker itself passes attestation.
+            fixture.mismatchedIncarnation = true;
+            var mismatch = assertThrows(CompletionException.class,
+                    () -> broker.warm("harness").toCompletableFuture().join());
+            assertEquals("runtime_broker_attestation_conflict", ((RuntimeBrokerException) mismatch.getCause()).getCode());
+            assertEquals(RuntimeBindingRecord.State.RECOVERY_BLOCKED, fixture.binding().getState());
+            assertNull(fixture.binding().getLease());
+            fixture.mismatchedIncarnation = false;
+            var ready = broker.warm("harness").toCompletableFuture().join();
+            assertEquals(RuntimeBindingRecord.State.READY, fixture.binding().getState());
+            assertEquals(blocked.getBindingId(), ready.getBindingId());
+            assertEquals(blocked.getGeneration(), ready.getGeneration());
+            assertEquals(blocked.getProvisionSeed(), ready.getProvisionSeed());
+            assertEquals(blocked.getResourceHandle(), ready.getResourceHandle());
+            assertTrue(blocked.getProvisionSeed().matches(ready.getLease()));
+            assertEquals(List.of("attest", "attest"), fixture.events);
+            verify(client).provision(anyMap());
+            verify(client, never()).reattach(anyMap());
+        }
+    }
+
+    @Test
     void explicitRetryReattestsTheOriginalWorkspaceBeforeItsFirstLease() throws Exception {
         verifyFirstLeaseRetry(newDataSource());
     }

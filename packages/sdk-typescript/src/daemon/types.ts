@@ -1637,33 +1637,6 @@ export interface DaemonBackgroundTurn {
   startedAt: number;
 }
 
-export function parseDaemonBackgroundTurn(
-  value: unknown,
-): DaemonBackgroundTurn | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value))
-    return undefined;
-  const record = value as Record<string, unknown>;
-  if (
-    typeof record['turnId'] !== 'string' ||
-    !record['turnId'] ||
-    typeof record['taskId'] !== 'string' ||
-    !record['taskId'] ||
-    (record['kind'] !== 'agent' &&
-      record['kind'] !== 'monitor' &&
-      record['kind'] !== 'shell' &&
-      record['kind'] !== 'workflow' &&
-      record['kind'] !== 'peer') ||
-    typeof record['startedAt'] !== 'number' ||
-    !Number.isFinite(record['startedAt']) ||
-    record['startedAt'] < 0 ||
-    ['toolUseId', 'sourceTurnId', 'label'].some(
-      (key) => record[key] !== undefined && typeof record[key] !== 'string',
-    )
-  )
-    return undefined;
-  return value as DaemonBackgroundTurn;
-}
-
 /** Effective built-in Generated UI state of the owning runtime session. */
 export interface DaemonGeneratedUiStatus {
   version: 1;
@@ -1747,6 +1720,8 @@ export interface DaemonSession {
   supersededSessionLive?: boolean;
   /** Present when the session was created with a new branch. */
   branch?: DaemonBranchInfo;
+  /** Live or persisted session display title when known at attach/restore time. */
+  displayName?: string;
 }
 
 /**
@@ -1868,7 +1843,7 @@ export interface DaemonPersistedBranchedSession {
 }
 
 export interface DaemonBranchedSession
-  extends DaemonRestoredSession,
+  extends Omit<DaemonRestoredSession, 'displayName'>,
     DaemonPersistedBranchedSession {}
 
 export type DaemonBranchSessionResult =
@@ -1901,7 +1876,9 @@ export interface DaemonForkSessionResult {
  */
 export interface SendToSubSessionRequest {
   prompt: string;
-  /** Registered workspace path or id; absent means the session's own. */
+  /** Configured link name on the caller's daemon. Requires `workspace`. */
+  daemon?: string;
+  /** Workspace path or id on the target daemon. Defaults to the caller's only for local sends. */
   workspace?: string;
   /** Any other active session, to send to instead of starting one. */
   targetSessionId?: string;
@@ -1911,8 +1888,12 @@ export interface DaemonSubSessionSendResult {
   sessionId: string;
   /** Set when the target runs in another workspace. */
   workspaceCwd?: string;
-  /** The completion's task id, set for a follow-up. */
+  /** The completion's task id, set for a follow-up or linked launch. */
   taskId?: string;
+  /** Linked targets are identified on that daemon, even when paths match. */
+  daemonLink?: string;
+  workspaceId?: string;
+  workspaceGeneration?: string;
 }
 
 /** Wire-format mirror of the bridge's `BridgeSessionSummary`; keep fields synchronized. */
@@ -2674,37 +2655,11 @@ export type DaemonStatus =
   | 'not_started'
   | 'unknown';
 
-/**
- * Closed taxonomy of structured error categories surfaced on diagnostic
- * status cells (workspace preflight, env, MCP guardrails). SDK consumers
- * can switch on a known set rather than parsing free-form messages.
- */
-export const DAEMON_ERROR_KINDS = [
-  'missing_binary',
-  'blocked_egress',
-  'auth_env_error',
-  'init_timeout',
-  'restore_timeout',
-  'protocol_error',
-  'missing_file',
-  'parse_error',
-  // Budget refusal under `--mcp-budget-mode=enforce`.
-  'budget_exhausted',
-  // Runtime MCP mutation routes (POST/DELETE /workspace/mcp/servers).
-  'mcp_budget_would_exceed',
-  'mcp_server_spawn_failed',
-  'invalid_config',
-  // A prompt exceeded the daemon-configured wallclock cap (or the
-  // request's own `deadlineMs`, capped at the server flag).
-  'prompt_deadline_exceeded',
-  // An SSE writer's write was stuck waiting for `drain` — the consumer
-  // stopped reading — past the daemon's writer-stall budget.
-  'writer_idle_timeout',
-  // The model response stream ended before a complete turn could be read.
-  'model_stream_interrupted',
-  // Tool-call loop protection stopped the current turn.
-  'loop_detected',
-] as const;
+export {
+  DAEMON_ERROR_KINDS,
+  parseDaemonBackgroundTurn,
+} from '@qwen-code/sdk-protocol/turns';
+import type { DAEMON_ERROR_KINDS } from '@qwen-code/sdk-protocol/turns';
 
 export type DaemonErrorKind = (typeof DAEMON_ERROR_KINDS)[number];
 
@@ -4394,6 +4349,42 @@ export interface DaemonSessionStatsSource {
 
 /** Returned from `GET /session/:id/stats`. */
 export interface DaemonSessionStatsStatus {
+  /** Live session only. Occupied UTC minutes, ordered by completion time. */
+  usageHistory?: {
+    truncated: boolean;
+    minutes: ReadonlyArray<{
+      startMs: number;
+      requests: number;
+      errors: number;
+      durationMs: number;
+      cacheInput: number;
+      cached: number;
+      contextTokens?: number;
+      retry: number;
+      compression: number;
+      modelChange: number;
+    }>;
+    turns: ReadonlyArray<{
+      turnId: string;
+      daemonPromptId?: string;
+      startMs: number;
+      requests: number;
+      errors: number;
+      tools: number;
+      slowestMs: number;
+    }>;
+  };
+  /** Last 200 reported intervals in Unix ms. May overlap: tools include approval waits. */
+  executionSpans?: ReadonlyArray<{
+    id: string;
+    kind: 'model' | 'tool' | 'agent' | 'wait';
+    startMs: number;
+    endMs: number;
+    agentId?: string;
+    label?: string;
+    turnId?: string;
+  }>;
+  executionSpansTruncated?: boolean;
   v: 1;
   sessionId: string;
   workspaceCwd: string;
