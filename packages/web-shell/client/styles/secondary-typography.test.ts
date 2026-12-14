@@ -479,6 +479,23 @@ describe('secondary typography floor, scaling, and anti-clipping contracts', () 
       expect(decls.get('height'), `${selector} height`).toBe('auto');
     }
 
+    // EnhancedMarkdownTable merged filter pill/search: scale-aware height
+    const activeFiltersClearButton = getRuleDecls(
+      '../components/messages/EnhancedMarkdownTable.module.css',
+      '.activeFiltersClearButton',
+    )[0]!;
+    expect(activeFiltersClearButton.get('height')).toBe('auto');
+    expect(activeFiltersClearButton.get('min-height')).toBe(
+      'calc(24px * var(--web-shell-font-scale, 1))',
+    );
+    const tableSearchField = getRuleDecls(
+      '../components/messages/EnhancedMarkdownTable.module.css',
+      '.tableSearchField',
+    )[0]!;
+    expect(tableSearchField.get('height')).toBe(
+      'calc(26px * var(--web-shell-font-scale, 1))',
+    );
+
     // ChatContextHeader pills: min-height + height: auto (base rules)
     for (const selector of [
       '.parentBreadcrumb',
