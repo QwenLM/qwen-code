@@ -70,6 +70,8 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
   'tokenUsage.tokenComposition': (v) =>
     `Input ${v?.input ?? 0} (cache rate: ${v?.percent ?? '0.0'}%) · Output ${v?.output ?? 0}`,
   'tokenUsage.uncachedDetail': (v) => `Uncached input: ${v?.count ?? 0}`,
+  'tokenUsage.unknownCacheInput': (v) =>
+    `Input (cache unavailable): ${v?.count ?? 0}`,
   'tokenUsage.outputDetail': (v) =>
     `Output: ${v?.count ?? 0} (reasoning ${v?.thoughts ?? 0})`,
   'tokenUsage.rowCacheRate': (v) => `cache ${v?.percent ?? '0.0'}%`,
@@ -108,6 +110,8 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
   'tokenUsage.tools': 'Tools',
   'tokenUsage.toolAverage': (v) => `avg ${v?.duration ?? ''}`,
   'tokenUsage.timedRequests': (v) => `${v?.count ?? 0} timed requests`,
+  'tokenUsage.trendWindow': (v) =>
+    `showing the last ${Number(v?.count ?? 0).toLocaleString('en-US')} ${Number(v?.count) === 1 ? 'observation' : 'observations'}`,
   'tokenUsage.trendTitle': 'Speed over time',
   'tokenUsage.trendMode': 'Speed metric',
   'tokenUsage.trendSeconds': 'seconds',
@@ -133,6 +137,18 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
   'tokenUsage.speedSpread': (v) =>
     `p50 ${v?.p50 ?? ''} · p10–p90 ${v?.p10 ?? ''}–${v?.p90 ?? ''} tok/s`,
   'tokenUsage.failuresByKind': (v) => `Failed: ${v?.kinds ?? ''}`,
+  'tokenUsage.unknown': 'Unavailable',
+  'tokenUsage.apiTimeOnly': 'API time',
+  'tokenUsage.toolTimeUnavailable':
+    'Tool time is unavailable from this backend.',
+  'tokenUsage.allModels': 'All models',
+  'tokenUsage.otherModels': 'Other models',
+  'tokenUsage.cachedDetailMeasured': (v) =>
+    `Cache: ${v?.count ?? 0} (${v?.percent ?? '0.0'}% of ${v?.measured ?? 0})`,
+  'tokenUsage.tokenCompositionPartialCache': (v) =>
+    `Input ${v?.input ?? 0} (${v?.cached ?? 0} cached of ${v?.measured ?? 0} measured, ${v?.percent ?? '0.0'}%; ${v?.unknown ?? 0} cache unavailable) · Output ${v?.output ?? 0}`,
+  'tokenUsage.tokenCompositionNoCache': (v) =>
+    `Input ${v?.input ?? 0} · Output ${v?.output ?? 0}`,
   'tokenUsage.unavailable': 'Usage is unavailable for this session.',
   'tokenUsage.bar.turns': (v) =>
     `${v?.count ?? 0} ${Number(v?.count) === 1 ? 'turn' : 'turns'}`,
@@ -217,6 +233,7 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
   'tokenUsage.tokenComposition': (v) =>
     `输入 ${v?.input ?? 0}（缓存率 ${v?.percent ?? '0.0'}%） · 输出 ${v?.output ?? 0}`,
   'tokenUsage.uncachedDetail': (v) => `未命中输入：${v?.count ?? 0}`,
+  'tokenUsage.unknownCacheInput': (v) => `输入（缓存未知）：${v?.count ?? 0}`,
   'tokenUsage.outputDetail': (v) =>
     `输出：${v?.count ?? 0}（思考 ${v?.thoughts ?? 0}）`,
   'tokenUsage.rowCacheRate': (v) => `缓存 ${v?.percent ?? '0.0'}%`,
@@ -250,6 +267,7 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
   'tokenUsage.tools': '工具',
   'tokenUsage.toolAverage': (v) => `平均 ${v?.duration ?? ''}`,
   'tokenUsage.timedRequests': (v) => `${v?.count ?? 0} 次计时请求`,
+  'tokenUsage.trendWindow': (v) => `仅显示最近 ${v?.count ?? 0} 次观测`,
   'tokenUsage.trendTitle': '速度趋势',
   'tokenUsage.trendMode': '速度指标',
   'tokenUsage.trendSeconds': '秒',
@@ -274,6 +292,17 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
   'tokenUsage.speedSpread': (v) =>
     `p50 ${v?.p50 ?? ''} · p10–p90 ${v?.p10 ?? ''}–${v?.p90 ?? ''} tok/s`,
   'tokenUsage.failuresByKind': (v) => `失败：${v?.kinds ?? ''}`,
+  'tokenUsage.unknown': '不可用',
+  'tokenUsage.apiTimeOnly': 'API 耗时',
+  'tokenUsage.toolTimeUnavailable': '此后端不提供工具耗时。',
+  'tokenUsage.allModels': '全部模型',
+  'tokenUsage.otherModels': '其他模型',
+  'tokenUsage.cachedDetailMeasured': (v) =>
+    `缓存：${v?.count ?? 0}（已统计 ${v?.measured ?? 0} 的 ${v?.percent ?? '0.0'}%）`,
+  'tokenUsage.tokenCompositionPartialCache': (v) =>
+    `输入 ${v?.input ?? 0}（已统计 ${v?.measured ?? 0} 中缓存 ${v?.cached ?? 0}，${v?.percent ?? '0.0'}%；${v?.unknown ?? 0} 缓存未知） · 输出 ${v?.output ?? 0}`,
+  'tokenUsage.tokenCompositionNoCache': (v) =>
+    `输入 ${v?.input ?? 0} · 输出 ${v?.output ?? 0}`,
   'tokenUsage.unavailable': '当前会话无法读取用量。',
   'tokenUsage.bar.turns': (v) => `${v?.count ?? 0} 轮`,
   'tokenUsage.bar.tokens': (v) => `${v?.count ?? 0} tok`,
@@ -357,6 +386,8 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
   'tokenUsage.tokenComposition': (v) =>
     `Ввод ${v?.input ?? 0} (доля кэша: ${v?.percent ?? '0.0'}%) · Вывод ${v?.output ?? 0}`,
   'tokenUsage.uncachedDetail': (v) => `Ввод без кэша: ${v?.count ?? 0}`,
+  'tokenUsage.unknownCacheInput': (v) =>
+    `Ввод (кэш недоступен): ${v?.count ?? 0}`,
   'tokenUsage.outputDetail': (v) =>
     `Вывод: ${v?.count ?? 0} (рассуждение ${v?.thoughts ?? 0})`,
   'tokenUsage.rowCacheRate': (v) => `кэш ${v?.percent ?? '0.0'}%`,
@@ -395,6 +426,8 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
   'tokenUsage.tools': 'Инструменты',
   'tokenUsage.toolAverage': (v) => `в среднем ${v?.duration ?? ''}`,
   'tokenUsage.timedRequests': (v) => `запросов с замером: ${v?.count ?? 0}`,
+  'tokenUsage.trendWindow': (v) =>
+    `показаны последние ${v?.count ?? 0} ${ruPlural(v?.count, 'наблюдение', 'наблюдения', 'наблюдений')}`,
   'tokenUsage.trendTitle': 'Скорость во времени',
   'tokenUsage.trendMode': 'Показатель скорости',
   'tokenUsage.trendSeconds': 'секунды',
@@ -420,6 +453,18 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
   'tokenUsage.speedSpread': (v) =>
     `p50 ${v?.p50 ?? ''} · p10–p90 ${v?.p10 ?? ''}–${v?.p90 ?? ''} ток/с`,
   'tokenUsage.failuresByKind': (v) => `Ошибки: ${v?.kinds ?? ''}`,
+  'tokenUsage.unknown': 'Недоступно',
+  'tokenUsage.apiTimeOnly': 'Время API',
+  'tokenUsage.toolTimeUnavailable':
+    'Время инструментов для этого бэкенда недоступно.',
+  'tokenUsage.allModels': 'Все модели',
+  'tokenUsage.otherModels': 'Другие модели',
+  'tokenUsage.cachedDetailMeasured': (v) =>
+    `Кэш: ${v?.count ?? 0} (${v?.percent ?? '0.0'}% из ${v?.measured ?? 0})`,
+  'tokenUsage.tokenCompositionPartialCache': (v) =>
+    `Ввод ${v?.input ?? 0} (кэш ${v?.cached ?? 0} из ${v?.measured ?? 0} измеренных, ${v?.percent ?? '0.0'}%; ${v?.unknown ?? 0} — кэш недоступен) · Вывод ${v?.output ?? 0}`,
+  'tokenUsage.tokenCompositionNoCache': (v) =>
+    `Ввод ${v?.input ?? 0} · Вывод ${v?.output ?? 0}`,
   'tokenUsage.unavailable': 'Расход для этой сессии недоступен.',
   'tokenUsage.bar.turns': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'ход', 'хода', 'ходов')}`,
@@ -505,6 +550,8 @@ export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
     `الإدخال ${v?.input ?? 0} (نسبة التخزين المؤقت: ${v?.percent ?? '0.0'}%) · الإخراج ${v?.output ?? 0}`,
   'tokenUsage.uncachedDetail': (v) =>
     `الإدخال غير المخزّن مؤقتاً: ${v?.count ?? 0}`,
+  'tokenUsage.unknownCacheInput': (v) =>
+    `الإدخال (التخزين المؤقت غير متاح): ${v?.count ?? 0}`,
   'tokenUsage.outputDetail': (v) =>
     `الإخراج: ${v?.count ?? 0} (الاستدلال ${v?.thoughts ?? 0})`,
   'tokenUsage.rowCacheRate': (v) => `تخزين مؤقت ${v?.percent ?? '0.0'}%`,
@@ -542,6 +589,7 @@ export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
   'tokenUsage.tools': 'الأدوات',
   'tokenUsage.toolAverage': (v) => `المتوسط ${v?.duration ?? ''}`,
   'tokenUsage.timedRequests': (v) => `طلبات مسجّلة المدة: ${v?.count ?? 0}`,
+  'tokenUsage.trendWindow': (v) => `يعرض آخر ${v?.count ?? 0} مشاهدة`,
   'tokenUsage.trendTitle': 'السرعة عبر الزمن',
   'tokenUsage.trendMode': 'مقياس السرعة',
   'tokenUsage.trendSeconds': 'ثوانٍ',
@@ -566,6 +614,17 @@ export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
   'tokenUsage.speedSpread': (v) =>
     `p50 ${v?.p50 ?? ''} · p10–p90 ${v?.p10 ?? ''}–${v?.p90 ?? ''} رمز/ث`,
   'tokenUsage.failuresByKind': (v) => `فشل: ${v?.kinds ?? ''}`,
+  'tokenUsage.unknown': 'غير متوفر',
+  'tokenUsage.apiTimeOnly': 'وقت API',
+  'tokenUsage.toolTimeUnavailable': 'وقت الأدوات غير متوفر من هذا الخادم.',
+  'tokenUsage.allModels': 'جميع النماذج',
+  'tokenUsage.otherModels': 'نماذج أخرى',
+  'tokenUsage.cachedDetailMeasured': (v) =>
+    `التخزين المؤقت: ${v?.count ?? 0} (${v?.percent ?? '0.0'}% من ${v?.measured ?? 0})`,
+  'tokenUsage.tokenCompositionPartialCache': (v) =>
+    `الإدخال ${v?.input ?? 0} (تخزين مؤقت ${v?.cached ?? 0} من ${v?.measured ?? 0} مُقاسة، ${v?.percent ?? '0.0'}%؛ ${v?.unknown ?? 0} غير متاح) · الإخراج ${v?.output ?? 0}`,
+  'tokenUsage.tokenCompositionNoCache': (v) =>
+    `الإدخال ${v?.input ?? 0} · الإخراج ${v?.output ?? 0}`,
   'tokenUsage.unavailable': 'بيانات الاستخدام غير متوفرة لهذه الجلسة.',
   'tokenUsage.bar.turns': (v) => `${v?.count ?? 0} جولات`,
   'tokenUsage.bar.tokens': (v) => `${v?.count ?? 0} رمز`,

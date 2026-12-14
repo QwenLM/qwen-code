@@ -17,8 +17,13 @@
  * dependency installation and in HELPER_TESTS_DEP_FREE.
  */
 import { execFile } from 'node:child_process';
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import {
+  appendFileSync,
+  existsSync,
+  readFileSync,
+  realpathSync,
+} from 'node:fs';
+import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { curlJson } from './check-test-growth.mjs';
@@ -42,6 +47,15 @@ const PARTIAL = [
   '-c',
   'remote.origin.promisor=true',
 ];
+
+// A blobless clone lazily fetches whatever `git diff`/`git show` asks for, and
+// PARTIAL above opts into that on purpose — so offline mode has to forbid the
+// transport. Same pair scripts/pre-push.mjs hardens its child guards with:
+// GIT_NO_LAZY_FETCH needs Git 2.45+, so GIT_ALLOW_PROTOCOL covers older git.
+const OFFLINE_GIT_ENV = {
+  GIT_NO_LAZY_FETCH: '1',
+  GIT_ALLOW_PROTOCOL: 'none',
+};
 
 export function isTrackedTestFile(filePath) {
   const normalized = filePath.replace(/\\/g, '/');
@@ -230,18 +244,36 @@ export async function hasBypassLabel({ fetchJson, repo, prNumber }) {
   return pr.labels.some((label) => label?.name === BYPASS_LABEL);
 }
 
-async function git(...args) {
+async function gitWith(env, ...args) {
   const { stdout } = await execFileAsync('git', args, {
     maxBuffer: 64 * 1024 * 1024,
     timeout: 120_000,
+    env,
   });
   return stdout;
+}
+
+const git = (...args) => gitWith(undefined, ...args);
+
+function makeOfflineGit(env) {
+  return (...args) => gitWith({ ...env, ...OFFLINE_GIT_ENV }, ...args);
 }
 
 function defaultReadLines(filePath) {
   const fullPath = join(process.cwd(), filePath);
   if (!existsSync(fullPath)) return 0;
   return countLogicalLines(readFileSync(fullPath, 'utf8'));
+}
+
+function makeRevisionLineReader(runGit, revision) {
+  return async (filePath) => {
+    const target = `${revision}:${filePath}`;
+    try {
+      return countLogicalLines(await runGit('show', target));
+    } catch {
+      return countLogicalLines(await runGit(...PARTIAL, 'show', target));
+    }
+  };
 }
 
 export async function measure({
@@ -252,11 +284,25 @@ export async function measure({
   baseSha,
   headSha,
 }) {
-  const compare = await fetchJson(
-    `/repos/${repo}/compare/${baseSha}...${headSha}?per_page=1`,
-  );
-  const mergeBase = compare?.merge_base_commit?.sha;
-  if (!mergeBase) throw new Error('compare API returned no merge base');
+  let mergeBase;
+  if (fetchJson && repo) {
+    const compare = await fetchJson(
+      `/repos/${repo}/compare/${baseSha}...${headSha}?per_page=1`,
+    );
+    mergeBase = compare?.merge_base_commit?.sha;
+    if (!mergeBase) throw new Error('compare API returned no merge base');
+  } else {
+    try {
+      mergeBase = (await runGit('merge-base', baseSha, headSha)).trim();
+    } catch {
+      // handled below
+    }
+    if (!mergeBase) {
+      throw new Error(
+        `could not resolve merge base between ${baseSha} and ${headSha}`,
+      );
+    }
+  }
 
   let partial = false;
   try {
@@ -325,7 +371,7 @@ export async function measure({
         status,
         added: entry.added,
         deleted: entry.deleted,
-        headLines: readLines(entry.path),
+        headLines: await readLines(entry.path),
       });
     }
 
@@ -341,11 +387,44 @@ export async function measure({
   }
 }
 
-export async function main({ measureFn = measure } = {}) {
-  const jsonMode = process.argv.includes('--json');
-  const { GITHUB_TOKEN, BASE_SHA, HEAD_SHA, GITHUB_REPOSITORY, PR_NUMBER } =
-    process.env;
-  if (!GITHUB_TOKEN || !BASE_SHA || !HEAD_SHA || !GITHUB_REPOSITORY) {
+function parseCliArgs(argv) {
+  let base;
+  let head;
+  let json = false;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--json') json = true;
+    else if (arg === '--base' && argv[i + 1]) base = argv[++i];
+    else if (arg === '--head' && argv[i + 1]) head = argv[++i];
+  }
+  return { base, head, json };
+}
+
+export async function main({
+  argv = process.argv.slice(2),
+  env = process.env,
+  runGit,
+  measureFn = measure,
+} = {}) {
+  const args = parseCliArgs(argv);
+  const {
+    GITHUB_TOKEN,
+    BASE_SHA,
+    HEAD_SHA,
+    GITHUB_REPOSITORY,
+    PR_NUMBER,
+    GITHUB_STEP_SUMMARY,
+  } = env;
+
+  const baseSha = args.base || BASE_SHA || '';
+  const headSha = args.head || HEAD_SHA || (args.base ? 'HEAD' : '');
+  const offlineCliMode = Boolean(args.base);
+  const gitRunner = runGit ?? (offlineCliMode ? makeOfflineGit(env) : git);
+
+  if (
+    !offlineCliMode &&
+    (!GITHUB_TOKEN || !baseSha || !headSha || !GITHUB_REPOSITORY)
+  ) {
     console.log(
       '::error::test file size: BASE_SHA, HEAD_SHA, GITHUB_REPOSITORY or ' +
         'GITHUB_TOKEN missing; failing the check',
@@ -354,16 +433,23 @@ export async function main({ measureFn = measure } = {}) {
     return;
   }
 
-  const fetchJson = (path) => curlJson(path, GITHUB_TOKEN);
+  const fetchJson =
+    !offlineCliMode && GITHUB_TOKEN && GITHUB_REPOSITORY
+      ? (path) => curlJson(path, GITHUB_TOKEN)
+      : undefined;
   let measured;
   try {
-    measured = await measureFn({
+    const measureOptions = {
       fetchJson,
-      runGit: git,
+      runGit: gitRunner,
       repo: GITHUB_REPOSITORY,
-      baseSha: BASE_SHA,
-      headSha: HEAD_SHA,
-    });
+      baseSha,
+      headSha,
+    };
+    if (offlineCliMode) {
+      measureOptions.readLines = makeRevisionLineReader(gitRunner, headSha);
+    }
+    measured = await measureFn(measureOptions);
   } catch (error) {
     const reason = String(error.message).split('\n')[0];
     console.log(
@@ -375,7 +461,7 @@ export async function main({ measureFn = measure } = {}) {
 
   const { mergeBase, result } = measured;
   let bypassed = false;
-  if (result.red.length > 0 && PR_NUMBER) {
+  if (result.red.length > 0 && PR_NUMBER && fetchJson && GITHUB_REPOSITORY) {
     try {
       bypassed = await hasBypassLabel({
         fetchJson,
@@ -390,14 +476,14 @@ export async function main({ measureFn = measure } = {}) {
     }
   }
 
-  if (jsonMode) {
+  if (args.json) {
     console.log(JSON.stringify({ mergeBase, bypassed, ...result }, null, 2));
   } else {
     const summary = renderSummary(result, { bypassed });
     if (summary) {
       console.log(`Merge base ${mergeBase.slice(0, 12)}\n\n${summary}`);
-      if (process.env.GITHUB_STEP_SUMMARY) {
-        appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`);
+      if (GITHUB_STEP_SUMMARY) {
+        appendFileSync(GITHUB_STEP_SUMMARY, `${summary}\n`);
       }
     } else {
       console.log(
@@ -414,9 +500,17 @@ export async function main({ measureFn = measure } = {}) {
   }
 }
 
-if (
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
-) {
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  let invokedPath;
+  try {
+    invokedPath = realpathSync(process.argv[1]);
+  } catch {
+    invokedPath = resolve(process.argv[1]);
+  }
+  return pathToFileURL(invokedPath).href === import.meta.url;
+}
+
+if (isMainModule()) {
   await main();
 }
