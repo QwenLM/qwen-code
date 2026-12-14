@@ -30640,8 +30640,16 @@ describe('createAcpSessionBridge', () => {
         modelServiceId: 'standalone-model',
       });
 
+      // The wire now carries an explicit persistDefault; `true` is the value
+      // the agent used to imply by omission. The standalone session stays
+      // session-scoped because the agent forces persistDefault off for a
+      // reserved standalone source, and the bridge skips the broadcast below.
       expect(setModelCalls).toEqual([
-        { sessionId, modelId: 'standalone-model' },
+        {
+          sessionId,
+          modelId: 'standalone-model',
+          _meta: { [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: true },
+        },
       ]);
       const abort = new AbortController();
       const iterator = bridge
