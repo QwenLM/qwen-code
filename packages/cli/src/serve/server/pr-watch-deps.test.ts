@@ -985,5 +985,36 @@ describe('createPrWatchDeps', () => {
         ),
       ).toBe(false);
     });
+
+    it('keys the linked set by lifecycle identity, folding the link URL spelling', async () => {
+      const target = runtime({
+        primary: true,
+        trusted: true,
+        sessionRuntimeBaseDir: dir,
+      });
+      const { watch } = build({
+        config: {
+          events: new Set(['head_change']),
+          explicit: true,
+          wakeDormant: true,
+          actions: new Map([['head_change', 'Handle head']]),
+        },
+        runtimes: [target],
+      });
+      for (const linkUrl of [
+        'https://github.com/o/r/pull/42',
+        'https://www.github.com/o/r/pull/42',
+        'https://github.com:443/o/r/pull/42',
+      ]) {
+        linkedTasksMock.mockResolvedValueOnce([{ url: linkUrl }]);
+        const hook = await watch.lifecycle?.(target, [], false);
+        expect(hook).toBeDefined();
+        // Golden constants, not values derived through lifecyclePrKey: a
+        // regression to an empty or raw-URL set would otherwise agree with
+        // itself and revive the www.github.com miss this set exists to fix.
+        expect([...hook!.keys]).toEqual(['github.com/o/r#42']);
+        expect([...hook!.urls]).toEqual([linkUrl]);
+      }
+    });
   });
 });

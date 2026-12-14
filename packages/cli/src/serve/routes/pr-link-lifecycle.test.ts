@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import {
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -105,6 +106,15 @@ function fix(token: string, cwd = root) {
     },
   });
 }
+function fixEnded(token: string, cwd = root) {
+  fix(token, cwd);
+  const paths = autofixPrPaths(cwd, 7);
+  writeState(paths.statePath, {
+    ...JSON.parse(readFileSync(paths.statePath, 'utf8')),
+    ended: { at: '2026-12-14T00:00:00.000Z', reason: 'merged' },
+  });
+}
+
 async function setup(role: 'fix' | 'verify') {
   runtime = {
     workspaceCwd: root,
@@ -236,6 +246,68 @@ it('rejects Verify mutations after a sibling worktree takes the cursor', async (
     expect(await observe('open', true)).toBe(false);
     expect(await observe('merged')).toBe(false);
     expect(await current()).toEqual(before);
+  } finally {
+    rmSync(sibling, { recursive: true, force: true });
+  }
+});
+
+it('lets a Verify watch link and be disabled while a finished sibling Autofix state remains', async () => {
+  await setup('verify');
+  const sibling = mkdtempSync(join(tmpdir(), 'pr-sibling-ended-'));
+  try {
+    execFileSync('git', [
+      '-C',
+      root,
+      'worktree',
+      'add',
+      '-q',
+      '-b',
+      'sibling-ended',
+      sibling,
+    ]);
+    mkdirSync(join(sibling, '.qwen/tmp'), { recursive: true });
+
+    // A finished watch in a sibling worktree no longer claims the cursor.
+    fixEnded('abcdef012345', sibling);
+    expect(await act('link')).toBe(true);
+    expect(await act('pause')).toBe(true);
+    expect(await act('resume')).toBe(true);
+    // The merged transition that disables the schedule is reachable too.
+    expect(await observe('merged')).toBe(true);
+  } finally {
+    rmSync(sibling, { recursive: true, force: true });
+  }
+});
+
+it('lets a Verify watch link while a finished Autofix state remains in its own root', async () => {
+  await setup('verify');
+  fixEnded('abcdef012345', root);
+  expect(await act('link')).toBe(true);
+});
+
+it('still refuses a Verify link while a live Autofix state remains in its own root', async () => {
+  await setup('verify');
+  fix('abcdef012345', root);
+  expect(await act('link')).toBe(false);
+});
+
+it('refuses a Verify link while a malformed sibling Autofix state still claims the cursor', async () => {
+  await setup('verify');
+  const sibling = mkdtempSync(join(tmpdir(), 'pr-sibling-corrupt-'));
+  try {
+    execFileSync('git', [
+      '-C',
+      root,
+      'worktree',
+      'add',
+      '-q',
+      '-b',
+      'sibling-corrupt',
+      sibling,
+    ]);
+    mkdirSync(join(sibling, '.qwen/tmp'), { recursive: true });
+    writeFileSync(autofixPrPaths(sibling, 7).statePath, '{oops');
+    expect(await act('link')).toBe(false);
   } finally {
     rmSync(sibling, { recursive: true, force: true });
   }

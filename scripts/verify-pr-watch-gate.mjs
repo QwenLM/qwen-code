@@ -90,6 +90,17 @@ function resolveMainWorktree(dir) {
   return listCloneWorktrees(dir).roots[0] ?? null;
 }
 
+/** A worktree root carries `.git` as a directory (main) or a gitfile (linked). */
+function hasGitMarker(dir) {
+  try {
+    return (
+      lstatSync(join(dir, '.git'), { throwIfNoEntry: false }) !== undefined
+    );
+  } catch {
+    return false;
+  }
+}
+
 function sameRealpath(a, b) {
   try {
     return realpathSync(a) === realpathSync(b);
@@ -677,9 +688,13 @@ function main() {
 
   if (args.check) {
     const { roots: worktrees, complete } = listCloneWorktrees(root);
-    // No clone at all means nothing to scan clone-wide; only a partial
-    // enumeration of a real clone can hide an Autofix owner.
-    if (!complete && worktrees.length > 0) refuseIncompleteEnumeration(args.pr);
+    // A root with no `.git` is simply not a clone, so there is nothing to
+    // scan clone-wide. A root that *is* a clone but whose worktrees could not
+    // be enumerated — git absent from the scheduled shell's PATH, or a
+    // dubious-ownership refusal — must not read as "no clone": an Autofix
+    // owner in a linked worktree would be invisible while the claim is written.
+    if (!complete && (worktrees.length > 0 || hasGitMarker(root)))
+      refuseIncompleteEnumeration(args.pr);
     const cloneStates = worktrees.some((wt) => sameRealpath(wt, root))
       ? cloneAutofixStateFiles(worktrees, args.pr)
       : [];

@@ -234,6 +234,21 @@ async function context(runtime: WorkspaceRuntime) {
   };
 }
 
+/**
+ * Whether an Autofix state file owns this PR's shared cursor. Cleanup keeps
+ * the file of a finished watch (with `ended` set), so only a live watch holds
+ * the cursor; an unreadable or malformed state still claims it, mirroring the
+ * gate's `cloneAutofixStateFiles`.
+ */
+function autofixOwnsCursor(statePath: string): boolean {
+  if (!isRegularFile(statePath)) return false;
+  try {
+    return !readState(statePath)?.ended;
+  } catch {
+    return true;
+  }
+}
+
 function authority(
   runtime: WorkspaceRuntime,
   resolve: ResolveOwner,
@@ -269,7 +284,7 @@ function authority(
       ctx.roots.some(
         (other, index) =>
           ctx.rootKeys[index] !== rootKey &&
-          isRegularFile(autofixPrPaths(other, pr).statePath),
+          autofixOwnsCursor(autofixPrPaths(other, pr).statePath),
       )
     )
       return;
@@ -313,7 +328,7 @@ function authority(
     } else {
       const expectedScript = join(root, 'scripts', 'verify-pr-watch-gate.mjs');
       if (
-        state ||
+        (state !== null && !state.ended) ||
         rootKey !== ctx.rootKeys[0] ||
         pathKey(target.script) !== pathKey(expectedScript) ||
         pathKey(realpathSync(target.script)) !== pathKey(expectedScript)

@@ -1511,4 +1511,49 @@ exit 0
     expect(tick().status).toBe(3);
     expect(existsSync(spawnedLog)).toBe(false);
   });
+
+  it('R3: refuses --check --claim when the state root is a clone but git cannot answer', () => {
+    const gitEnv = makeGitEnv(makeRoot());
+    const mainRepo = makeRoot();
+    expect(spawnSync('git', ['init', mainRepo], { env: gitEnv }).status).toBe(
+      0,
+    );
+
+    // git present but unable to answer (dubious ownership, a wrapper refusing
+    // to list worktrees): the root still carries `.git`, so it is a clone whose
+    // linked worktrees could hide an Autofix owner.
+    const realGit = spawnSync('which', ['git'], {
+      encoding: 'utf8',
+    }).stdout.trim();
+    const shimBin = makeRoot();
+    writeFileSync(
+      join(shimBin, 'git'),
+      `#!/usr/bin/env bash
+if [ "$1" = "worktree" ] && [ "$2" = "list" ]; then exit 1; fi
+exec '${realGit}' "$@"
+`,
+      { mode: 0o755 },
+    );
+    const refused = spawnSync(
+      process.execPath,
+      [GATE_SCRIPT, '123', '--check', '--claim', '--state-root', mainRepo],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, PATH: `${shimBin}:${process.env.PATH ?? ''}` },
+      },
+    );
+    expect(refused.status).toBe(3);
+    expect(refused.stderr).toContain('cannot enumerate');
+    expect(existsSync(ownershipPath(mainRepo, 123))).toBe(false);
+
+    // Control: a directory that is not a clone at all has nothing to scan.
+    const plain = makeRoot();
+    const plainRes = spawnSync(
+      process.execPath,
+      [GATE_SCRIPT, '123', '--check', '--claim', '--state-root', plain],
+      { encoding: 'utf8', env: gitEnv },
+    );
+    expect(plainRes.status, plainRes.stderr).toBe(0);
+    expect(existsSync(ownershipPath(plain, 123))).toBe(true);
+  });
 });
