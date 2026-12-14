@@ -506,6 +506,8 @@ type MockComposerHandle = {
   insertText: (text: string) => void;
   selectFollowupChip: (text: string, commitAccepted: () => void) => boolean;
   getText: () => string;
+  isShellMode: () => boolean;
+  saveCurrentDraftToHistory: () => void;
   setText: (text: string) => void;
   restoreImages: (
     images: readonly { data: string; media_type: string }[],
@@ -1069,6 +1071,7 @@ const {
       queuedPrompts: [] as Array<{ id: number; text: string }>,
       queuedPromptSendNow: (async () => {}) as (id: number) => Promise<void>,
       latestQueuedPromptDisplayProps: null as Record<string, unknown> | null,
+      renderRealQueuedPromptDisplay: false,
       transcriptHasMore: false,
       promptSettledListeners: new Set<
         (
@@ -1965,6 +1968,8 @@ vi.mock('../components/ChatEditor', async () => {
               );
               if (accepted) editorCommit();
             },
+            isShellMode: () => false,
+            saveCurrentDraftToHistory: () => {},
             // The panel focus effect calls editorRef.current?.focus() when a
             // panel closes with no pending approval (e.g. resuming a session).
             focus: editorFocus,
@@ -3901,12 +3906,16 @@ vi.doMock('../components/terminal/TerminalPanel', async () => {
       }),
   };
 });
-vi.doMock('../components/QueuedPromptDisplay', async () => {
+vi.doMock('../components/QueuedPromptDisplay', async (importOriginal) => {
   const React = await import('react');
+  const actual =
+    await importOriginal<typeof import('../components/QueuedPromptDisplay')>();
   return {
     QueuedPromptDisplay: (props: Record<string, unknown>) => {
       testState.latestQueuedPromptDisplayProps = props;
-      return React.createElement('div');
+      return testState.renderRealQueuedPromptDisplay
+        ? React.createElement(actual.QueuedPromptDisplay, props as never)
+        : React.createElement('div');
     },
   };
 });
@@ -4581,6 +4590,7 @@ beforeEach(() => {
   testState.queuedPromptHoldHistory = [];
   testState.queuedPrompts = [];
   testState.latestQueuedPromptDisplayProps = null;
+  testState.renderRealQueuedPromptDisplay = false;
   testState.transcriptHasMore = false;
   testState.promptSettledListeners.clear();
   testState.transcriptListeners.clear();

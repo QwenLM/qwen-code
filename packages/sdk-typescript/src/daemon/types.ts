@@ -766,6 +766,12 @@ export interface DaemonCapabilities {
    */
   qwenCodeVersion?: string;
   /**
+   * Shell chosen by the daemon host for direct `!` command execution.
+   * Clients use it for shell-specific argument quoting; older daemons omit it
+   * and clients fall back to POSIX shell quoting.
+   */
+  shell?: 'bash' | 'powershell' | 'cmd';
+  /**
    * Process-wide live-state polling interval in milliseconds. Older daemons
    * omit it; polling consumers should default to 5000 ms.
    */

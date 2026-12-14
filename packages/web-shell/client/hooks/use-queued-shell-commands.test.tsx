@@ -122,6 +122,7 @@ describe('useQueuedShellCommands', () => {
   it('fills an edited shell command back into the editor without executing', () => {
     const editor: QueuedShellCommandEditor = {
       isShellMode: vi.fn(() => true),
+      saveCurrentDraftToHistory: vi.fn(),
       setText: vi.fn(),
       focus: vi.fn(),
     };
@@ -136,14 +137,38 @@ describe('useQueuedShellCommands', () => {
     act(() => latestEdit!(id));
 
     expect(onBeforeEdit).toHaveBeenCalledTimes(1);
+    expect(editor.saveCurrentDraftToHistory).toHaveBeenCalledTimes(1);
+    expect(
+      (editor.saveCurrentDraftToHistory as ReturnType<typeof vi.fn>).mock
+        .invocationCallOrder[0],
+    ).toBeLessThan(
+      (editor.setText as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0]!,
+    );
     expect(editor.setText).toHaveBeenCalledWith('git status');
     expect(editor.focus).toHaveBeenCalledTimes(1);
     expect(latest!.queuedCommands).toEqual([]);
   });
 
+  it('keeps the queue intact when no editor is mounted', () => {
+    const onBeforeEdit = vi.fn();
+    mount({ editorRef: { current: null }, onBeforeEdit });
+    act(() => {
+      latest!.enqueue('git status');
+    });
+    const id = latest!.queuedCommands[0]!.id;
+
+    act(() => latestEdit!(id));
+
+    expect(onBeforeEdit).not.toHaveBeenCalled();
+    expect(latest!.queuedCommands.map((item) => item.command)).toEqual([
+      'git status',
+    ]);
+  });
+
   it('prefixes ! when editing while not in shell mode', () => {
     const editor: QueuedShellCommandEditor = {
       isShellMode: vi.fn(() => false),
+      saveCurrentDraftToHistory: vi.fn(),
       setText: vi.fn(),
       focus: vi.fn(),
     };
@@ -153,6 +178,7 @@ describe('useQueuedShellCommands', () => {
 
     act(() => latestEdit!(id));
 
+    expect(editor.saveCurrentDraftToHistory).toHaveBeenCalledTimes(1);
     expect(editor.setText).toHaveBeenCalledWith('!ls -la');
   });
 });

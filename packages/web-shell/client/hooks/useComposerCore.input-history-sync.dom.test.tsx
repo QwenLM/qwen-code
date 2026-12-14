@@ -34,6 +34,7 @@ let currentWorkspace:
       workspaceCwd?: string;
       capabilities?: {
         features?: string[];
+        shell?: 'bash' | 'powershell' | 'cmd';
         workspaces?: Array<{
           id: string;
           cwd: string;
@@ -493,6 +494,12 @@ describe('useComposerCore cross-device input history sync', () => {
       kind: 'shell',
       workspaceId: undefined,
     });
+    await waitFor(() => {
+      expect(latest!.shellHistoryQuickItems).toEqual([
+        'npm test',
+        'git status',
+      ]);
+    });
 
     act(() => latest!.searchState.openHistorySearch());
     expect(latest!.searchState.searchMatches).toEqual([
@@ -510,6 +517,92 @@ describe('useComposerCore cross-device input history sync', () => {
     };
     await mount({ atWorkspaceCwd: '/repo/a', shellModeEnabled: true });
     expect(loadInputHistory).not.toHaveBeenCalled();
+  });
+
+  it('saves a shell-mode draft to shell history and remote sync as kind shell', async () => {
+    const loadInputHistory = vi.fn().mockResolvedValue({
+      notModified: false,
+      kind: 'shell',
+      entries: [],
+      revision: 'rev-shell',
+    });
+    const recordInputHistory = vi.fn().mockResolvedValue(undefined);
+    currentWorkspace = {
+      workspaceCwd: '/repo/a',
+      capabilities: {
+        features: ['workspace_input_history'],
+        workspaces: [
+          { id: 'ws-a', cwd: '/repo/a', primary: true, trusted: true },
+        ],
+      },
+      actions: { loadInputHistory, recordInputHistory },
+      client: makeFakeClient(),
+    };
+    await mount({ atWorkspaceCwd: '/repo/a', shellModeEnabled: true });
+    await act(async () => {
+      latest!.setShellMode(true);
+      await Promise.resolve();
+    });
+    act(() => {
+      latest!.handle.setText('  git push --force-with-lease  ');
+      latest!.handle.saveCurrentDraftToHistory();
+    });
+    await waitFor(() => {
+      expect(recordInputHistory).toHaveBeenCalledWith({
+        kind: 'shell',
+        workspaceId: undefined,
+        entry: 'git push --force-with-lease',
+        recordUsage: false,
+      });
+    });
+    act(() => latest!.handle.setText(''));
+    await waitFor(() => {
+      expect(latest!.shellHistoryQuickItems).toContain(
+        'git push --force-with-lease',
+      );
+    });
+  });
+
+  it('quotes shell-mode @ paths for the daemon shell kind from capabilities', async () => {
+    currentWorkspace = {
+      workspaceCwd: '/repo/a',
+      capabilities: {
+        shell: 'cmd',
+        features: [],
+        workspaces: [
+          { id: 'ws-a', cwd: '/repo/a', primary: true, trusted: true },
+        ],
+      },
+      client: makeFakeClient(),
+    };
+    const globWorkspace = vi
+      .fn()
+      .mockResolvedValue({ matches: ["src/it's a note.md"] });
+    await mount({
+      atWorkspaceCwd: '/repo/a',
+      shellModeEnabled: true,
+      fileReferenceActions: { globWorkspace },
+    });
+    await act(async () => {
+      latest!.setShellMode(true);
+    });
+    const textarea = document.querySelector('textarea')!;
+    act(() => latest!.pressEditingKey('at'));
+    act(() => {
+      latest!.mobileComposer!.onChange({
+        target: Object.assign(textarea, {
+          value: '@it',
+          selectionStart: 3,
+          selectionEnd: 3,
+        }),
+      } as React.ChangeEvent<HTMLTextAreaElement>);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 180));
+    });
+    expect(latest!.atMenu?.items).toHaveLength(1);
+    act(() => expect(latest!.acceptAtCompletion(0)).toBe(true));
+    expect(latest!.getText()).toBe(`"src/it's a note.md" `);
   });
 
   it('does not refetch on workspace context re-render and queues a follow-up when SSE arrives mid-flight', async () => {

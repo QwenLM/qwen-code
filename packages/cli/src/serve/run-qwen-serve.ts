@@ -2156,6 +2156,7 @@ function createBootstrapCapabilities(input: {
   env: Readonly<Record<string, string | undefined>>;
   hostCapabilities: HostCapabilities;
   gitWorkspaceCloneAvailable: boolean;
+  shell: CapabilitiesEnvelope['shell'];
 }): CapabilitiesEnvelope {
   return {
     v: CAPABILITIES_SCHEMA_VERSION,
@@ -2163,6 +2164,7 @@ function createBootstrapCapabilities(input: {
     ...(input.qwenCodeVersion
       ? { qwenCodeVersion: input.qwenCodeVersion }
       : {}),
+    shell: input.shell,
     mode: input.opts.mode,
     features: currentServeFeaturesForRunQwenServe(
       input.opts,
@@ -2430,11 +2432,15 @@ export function createBootstrapServeApp(input: {
       res.status(503).json(runtimeStartupEnvelope(runtimeError));
       return;
     }
-    const [workspaceGenerationOptionsAvailable, gitWorkspaceCloneAvailable] =
-      await Promise.all([
-        getWorkspaceGenerationOptionsAvailable(),
-        getGitAvailability(),
-      ]);
+    const [
+      workspaceGenerationOptionsAvailable,
+      gitWorkspaceCloneAvailable,
+      { getShellConfiguration },
+    ] = await Promise.all([
+      getWorkspaceGenerationOptionsAvailable(),
+      getGitAvailability(),
+      import('@qwen-code/qwen-code-core/utils/shell-utils.js'),
+    ]);
     res.status(200).json(
       createBootstrapCapabilities({
         opts,
@@ -2449,6 +2455,7 @@ export function createBootstrapServeApp(input: {
         env: process.env,
         hostCapabilities,
         gitWorkspaceCloneAvailable,
+        shell: getShellConfiguration().shell,
       }),
     );
   });

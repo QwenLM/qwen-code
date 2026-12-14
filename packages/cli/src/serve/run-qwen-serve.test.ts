@@ -16379,7 +16379,10 @@ describe('runQwenServe runtime startup failures', () => {
 
       const bootstrapCapabilities = (await (
         await fetch(`${handle.url}/capabilities`)
-      ).json()) as { features: string[] };
+      ).json()) as { features: string[]; shell?: string };
+      expect(['bash', 'powershell', 'cmd']).toContain(
+        bootstrapCapabilities.shell,
+      );
       expect(bootstrapCapabilities.features).toEqual(
         expect.arrayContaining([
           'native_directory_picker',

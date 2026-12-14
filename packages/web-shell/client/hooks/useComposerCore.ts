@@ -89,6 +89,7 @@ import {
 import { useRemoteInputHistory } from './useRemoteInputHistory';
 import type { DaemonInputHistoryKind } from '../daemon/workspace/types';
 import { selectShellHistoryQuickCommands } from '../utils/shellHistoryQuick';
+import { resolveShellKind } from './shell-path-escape';
 import { MAX_INPUT_HISTORY_ENTRY_CHARS } from '@qwen-code/qwen-code-core/utils/input-history.js';
 import type { RankedInputHistoryMatch } from '../utils/inputHistoryTypes';
 import {
@@ -2080,6 +2081,7 @@ export function useComposerCore(
     getTouchEditor: getTouchAtEditor,
     disabledRef,
     shellModeRef,
+    shellKind: resolveShellKind(workspace?.capabilities?.shell),
     workspaceActionsRef,
     workspaceKey: fileReferenceActions?.scopeKey ?? atWorkspaceCwd,
     workspaceClient: workspace?.client,
@@ -3734,11 +3736,24 @@ export function useComposerCore(
       : promptHistoryFallbackStorageKey,
     shellRemoteHistoryEnabled,
   );
-  const [, setShellHistoryRevision] = useState(0);
-  const shellHistoryQuickItems =
-    shellModeEnabled && shellMode && !hasContent
-      ? selectShellHistoryQuickCommands(shellHistory.getItems())
-      : [];
+  const [shellHistoryRevision, setShellHistoryRevision] = useState(0);
+  const getShellHistoryItems = shellHistory.getItems;
+  const shellHistoryQuickItems = useMemo(
+    () =>
+      shellModeEnabled && shellMode && !hasContent
+        ? selectShellHistoryQuickCommands(getShellHistoryItems())
+        : [],
+    // Revision is the invalidation token for the mutable ref-backed store;
+    // getItems is identity-stable and cannot trigger this memo on its own.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      getShellHistoryItems,
+      hasContent,
+      shellHistoryRevision,
+      shellMode,
+      shellModeEnabled,
+    ],
+  );
 
   const { endNavigation } = promptHistory;
   const historyActionsRef = useRef(promptHistory);
@@ -6292,10 +6307,14 @@ export function useComposerCore(
   }, [isTouchComposer]);
 
   const saveCurrentDraftToHistory = useCallback(() => {
-    if (!composerMountedRef.current || shellModeRef.current) return;
+    if (!composerMountedRef.current) return;
     const text = getText().trim();
     if (!text) return;
-    historyActionsRef.current.push(text, {
+    const isShell = shellModeRef.current;
+    const history = isShell
+      ? shellHistoryActionsRef.current
+      : historyActionsRef.current;
+    history.push(text, {
       keepLocalOnRemoteMiss: true,
       recordUsage: false,
     });
@@ -6311,7 +6330,7 @@ export function useComposerCore(
       workspaceRef.current?.actions?.recordInputHistory;
     if (!target || typeof recordInputHistory !== 'function') return;
     void recordInputHistory({
-      kind: 'prompt',
+      kind: isShell ? 'shell' : 'prompt',
       entry: text,
       workspaceId: target.workspaceId,
       recordUsage: false,

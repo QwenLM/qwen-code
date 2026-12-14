@@ -7,6 +7,7 @@
 import { createHash } from 'node:crypto';
 import { constants as zlibConstants, gzipSync } from 'node:zlib';
 import type { Application } from 'express';
+import { getShellConfiguration } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import {
   getServeProtocolVersions,
@@ -144,10 +145,12 @@ export function registerCapabilitiesRoutes(
       };
     });
 
+    const shell = getShellConfiguration().shell;
     const cacheKey = JSON.stringify([
       deps.workspaceRegistry.revision ?? null,
       features,
       permissionPolicy ?? null,
+      shell,
       workspaceSnapshots.map((snapshot) => [
         snapshot.entry.workspaceId,
         snapshot.entry.workspaceCwd,
@@ -171,6 +174,7 @@ export function registerCapabilitiesRoutes(
         ...(deps.qwenCodeVersion
           ? { qwenCodeVersion: deps.qwenCodeVersion }
           : {}),
+        shell,
         mode: deps.mode,
         features,
         sessionLiveStatePollIntervalMs,

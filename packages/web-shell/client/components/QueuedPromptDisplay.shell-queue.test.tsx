@@ -82,15 +82,17 @@ describe('QueuedPromptDisplay shell command queue', () => {
     });
 
     const editButton = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="编辑 Shell 命令"]',
+      'button[aria-label="编辑 Shell 命令: ls -la"]',
     );
     const deleteButton = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="移除 Shell 命令"]',
+      'button[aria-label="移除 Shell 命令: ls -la"]',
     );
     expect(editButton?.getAttribute('title')).toBe('移出队列并填回输入框');
     expect(deleteButton?.getAttribute('title')).toBe(
       '移除这条排队中的 Shell 命令',
     );
+    expect(editButton?.getAttribute('aria-label')).toContain('ls -la');
+    expect(deleteButton?.getAttribute('aria-label')).toContain('ls -la');
 
     act(() => editButton?.click());
     expect(handlers.onShellCommandEdit).toHaveBeenCalledWith(4);

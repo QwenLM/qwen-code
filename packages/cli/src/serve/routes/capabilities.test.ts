@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { getShellConfiguration } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { gzipJsonResponses } from '../gzip-response.js';
 import { resetHomeEnvBootstrapForTesting } from '../../config/environment.js';
@@ -119,6 +120,7 @@ describe('GET /capabilities caching and ETag / 304', () => {
     expect(gzipFirst.headers['cache-control']).toBe('no-cache');
     expect(gzipFirst.headers['vary']).toContain('Accept-Encoding');
     expect(gzipFirst.body.workspaces).toHaveLength(17);
+    expect(gzipFirst.body.shell).toBe(getShellConfiguration().shell);
 
     const etag = gzipFirst.headers['etag'] as string;
 

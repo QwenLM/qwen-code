@@ -45,7 +45,11 @@ import type {
   BuiltinProviderCache,
   McpStatus,
 } from './useAtMentionSources';
-import { shellPathInsertText } from './shell-path-escape';
+import {
+  shellDirectoryInsertText,
+  shellPathInsertText,
+  type ShellKind,
+} from './shell-path-escape';
 
 export {
   FILE_PROVIDER_ID,
@@ -111,6 +115,7 @@ export interface UseAtMentionMenuOptions {
   getTouchEditor?: () => AtMentionEditor | null;
   disabledRef: RefObject<boolean>;
   shellModeRef: RefObject<boolean>;
+  shellKind?: ShellKind;
   workspaceActionsRef: RefObject<AtMentionWorkspaceActions | undefined>;
   workspaceKey?: string;
   workspaceClient?: object;
@@ -385,16 +390,17 @@ function parseAtMention(textBefore: string, lineFrom: number) {
 
 function getShellItemPath(item: AtMentionItem): string | null {
   if (item.kind === 'upload') return null;
-  const targetPath = item.targetPath
-    ? sanitizeInsertText(item.targetPath).trim()
-    : '';
-  if (targetPath) return targetPath;
-  const insertText = item.insertText?.trim();
+  if (item.targetPath) {
+    return sanitizeInsertText(item.targetPath);
+  }
+  const insertText = item.insertText;
   if (!insertText?.startsWith('@')) return null;
-  const path = sanitizeInsertText(
-    unescapeAtReferenceText(insertText.slice(1)),
-  ).trim();
-  return path || null;
+  let body = insertText.slice(1);
+  // fileReferenceInsertText/directoryInsertText append exactly one separator
+  // space; strip only that separator so leading/trailing path spaces survive.
+  if (body.endsWith(' ')) body = body.slice(0, -1);
+  if (!body) return null;
+  return sanitizeInsertText(unescapeAtReferenceText(body));
 }
 
 function nextSelectionIndex(
@@ -412,6 +418,7 @@ export function useAtMentionMenu({
   getTouchEditor,
   disabledRef,
   shellModeRef,
+  shellKind = 'bash',
   workspaceActionsRef,
   workspaceKey,
   workspaceClient,
@@ -1501,10 +1508,14 @@ export function useAtMentionMenu({
           close();
           return true;
         }
+        const isDirectory =
+          item.kind === 'directory' || item.fileKind === 'directory';
         editor.replace({
           from: current.from,
           to: current.to,
-          insert: shellPathInsertText(shellPath),
+          insert: isDirectory
+            ? shellDirectoryInsertText(shellPath, shellKind)
+            : shellPathInsertText(shellPath, shellKind),
           focus: true,
         });
         close({ preserveProviderSelection: true });
@@ -1671,6 +1682,7 @@ export function useAtMentionMenu({
       onUploadRequest,
       workspaceActionsRef,
       shellModeRef,
+      shellKind,
     ],
   );
 

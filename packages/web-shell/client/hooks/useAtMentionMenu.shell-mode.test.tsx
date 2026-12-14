@@ -28,12 +28,14 @@ function makeView(doc: string): EditorView {
 
 function Harness({
   shellMode,
+  shellKind,
   actions,
   view,
   getTouchEditor,
   onUploadRequest,
 }: {
   shellMode: boolean;
+  shellKind?: 'bash' | 'powershell' | 'cmd';
   actions: AtMentionWorkspaceActions;
   view?: EditorView | null;
   getTouchEditor?: () => AtMentionEditor | null;
@@ -44,6 +46,7 @@ function Harness({
     getTouchEditor,
     disabledRef: { current: false },
     shellModeRef: { current: shellMode },
+    shellKind,
     workspaceActionsRef: { current: actions },
     onUploadRequest,
   });
@@ -213,11 +216,84 @@ describe('useAtMentionMenu shell mode path completion', () => {
     act(() => expect(latest!.accept(directoryIndex)).toBe(true));
 
     expect(view.dispatch).toHaveBeenCalledWith({
-      changes: { from: 0, to: 1, insert: 'docs ' },
+      changes: { from: 0, to: 1, insert: 'docs/' },
       selection: { anchor: 5 },
       scrollIntoView: true,
     });
     expect(latest!.state).toBeNull();
+  });
+
+  it('preserves leading and trailing spaces from targetPath and glob insert text', async () => {
+    vi.useFakeTimers();
+    listDirectory.mockResolvedValue({
+      kind: 'list',
+      path: '.',
+      entries: [{ name: ' lead.ts', kind: 'file', ignored: false }],
+      truncated: false,
+    });
+    const view = makeView('@');
+    mount({
+      shellMode: true,
+      actions: { listDirectory },
+      view,
+    });
+    act(() => latest!.refreshForView(view));
+    act(() => latest!.enterCategory(0));
+    await runDebounce();
+    const leadIndex = latest!.state!.items.findIndex(
+      (item) => item.id === 'file: lead.ts',
+    );
+    act(() => expect(latest!.accept(leadIndex)).toBe(true));
+    expect(view.dispatch).toHaveBeenCalledWith({
+      changes: { from: 0, to: 1, insert: "' lead.ts' " },
+      selection: { anchor: 11 },
+      scrollIntoView: true,
+    });
+
+    act(() => root?.unmount());
+    container?.remove();
+    vi.useFakeTimers();
+    const trailView = makeView('@trail');
+    mount({
+      shellMode: true,
+      actions: {
+        globWorkspace: vi.fn().mockResolvedValue({ matches: ['trail.ts '] }),
+      },
+      view: trailView,
+    });
+    act(() => latest!.refreshForView(trailView));
+    await runDebounce();
+    act(() => expect(latest!.accept(0)).toBe(true));
+    expect(trailView.dispatch).toHaveBeenCalledWith({
+      changes: { from: 0, to: 6, insert: "'trail.ts ' " },
+      selection: { anchor: 12 },
+      scrollIntoView: true,
+    });
+  });
+
+  it('quotes paths for the daemon shell kind passed by the composer', async () => {
+    vi.useFakeTimers();
+    const view = makeView('@it');
+    mount({
+      shellMode: true,
+      shellKind: 'cmd',
+      actions: {
+        globWorkspace: vi.fn().mockResolvedValue({
+          matches: ["src/it's a note.md"],
+        }),
+      },
+      view,
+    });
+
+    act(() => latest!.refreshForView(view));
+    await runDebounce();
+    act(() => expect(latest!.accept(0)).toBe(true));
+
+    expect(view.dispatch).toHaveBeenCalledWith({
+      changes: { from: 0, to: 3, insert: `"src/it's a note.md" ` },
+      selection: { anchor: 21 },
+      scrollIntoView: true,
+    });
   });
 
   it('uses the same plain path insertion for the touch textarea editor', async () => {

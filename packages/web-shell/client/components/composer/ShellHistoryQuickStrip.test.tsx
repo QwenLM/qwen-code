@@ -53,6 +53,19 @@ describe('selectShellHistoryQuickCommands', () => {
     ]);
   });
 
+  it('deduplicates entries that fall inside the five-item window', () => {
+    expect(
+      selectShellHistoryQuickCommands([
+        { text: 'a' },
+        { text: 'dup' },
+        { text: 'b' },
+        { text: 'dup' },
+        { text: 'c' },
+        { text: 'd' },
+      ]),
+    ).toEqual(['d', 'c', 'dup', 'b', 'a']);
+  });
+
   it('ignores blank entries and respects a custom limit', () => {
     expect(
       selectShellHistoryQuickCommands(

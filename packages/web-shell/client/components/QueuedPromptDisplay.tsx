@@ -546,7 +546,7 @@ export function QueuedPromptDisplay({
             className={styles.queuedShellCommandEdit}
             onClick={() => onShellCommandEdit?.(queued.id)}
             disabled={!onShellCommandEdit}
-            aria-label={t('queue.shellEdit')}
+            aria-label={`${t('queue.shellEdit')}: ${queued.command}`}
             title={t('queue.shellEditTip')}
           >
             <span className={styles.queuedPromptText}>{queued.command}</span>
@@ -557,7 +557,7 @@ export function QueuedPromptDisplay({
               className={styles.queuedPromptAction}
               onClick={() => onShellCommandDelete?.(queued.id)}
               disabled={!onShellCommandDelete}
-              aria-label={t('queue.shellDelete')}
+              aria-label={`${t('queue.shellDelete')}: ${queued.command}`}
               title={t('queue.shellDeleteTip')}
             >
               <span
