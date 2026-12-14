@@ -134,6 +134,24 @@ describe('main CI failure resolver', () => {
     expect(script).toContain('startswith($family + " on ")');
   });
 
+  it('routes checkout-free resolver jobs to ecs-qwen with hosted fallback and isolated gh config', () => {
+    const expectedRunsOn =
+      '${{ (github.repository == \'QwenLM/qwen-code\' && vars.MAINTAINER_ECS_RUNNER_DISABLED != \'true\') && fromJSON(\'["self-hosted", "linux", "x64", "ecs-qwen"]\') || fromJSON(\'["ubuntu-latest"]\') }}';
+    for (const [name, target] of [
+      ['check_pr', checkPr],
+      ['resolve', job],
+    ]) {
+      expect(target['runs-on'], name).toBe(expectedRunsOn);
+      expect(
+        target.steps.some((step) => step.uses?.startsWith('actions/checkout@')),
+        name,
+      ).toBe(false);
+      const stepRun = target.steps[0].run;
+      expect(stepRun, name).toContain('export GH_HOST=github.com');
+      expect(stepRun, name).toContain('GH_CONFIG_DIR=');
+    }
+  });
+
   function runResolver({
     issues,
     views,
