@@ -534,8 +534,13 @@ describe('AcpHttpTransport', () => {
     it.each(['application/json', 'application/json, text/event-stream'])(
       'rejects connection replies with content type %s after a 202 request',
       async (contentType) => {
-        const response = jsonResponse(200, { error: 'proxy error' });
-        response.headers.set('content-type', contentType);
+        const cancel = vi.fn();
+        const response = new Response(
+          new ReadableStream<Uint8Array>({ cancel }),
+          {
+            headers: { 'content-type': contentType },
+          },
+        );
         const { fetch } = initAwareFetch({
           connectionIdHeader: 'conn-1',
           subsequentReply: (req) =>
@@ -551,6 +556,7 @@ describe('AcpHttpTransport', () => {
           ).rejects.toThrow(
             `expected content-type text/event-stream, got "${contentType}"`,
           );
+          expect(cancel).toHaveBeenCalledOnce();
         } finally {
           transport.dispose();
         }
@@ -1663,6 +1669,7 @@ describe('AcpHttpTransport — session-reply pump (no-subscriber session RPC)', 
   });
 
   it('rejects (does not parse garbage / hang) a no-subscriber session/prompt when the reply pump GET returns a non-SSE content-type (M3pAM)', async () => {
+    const cancel = vi.fn();
     const fetchImpl = vi.fn(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url =
@@ -1706,8 +1713,7 @@ describe('AcpHttpTransport — session-reply pump (no-subscriber session RPC)', 
           method === 'GET' &&
           headers['acp-session-id']
         ) {
-          return new Response('<html>error</html>', {
-            status: 200,
+          return new Response(new ReadableStream<Uint8Array>({ cancel }), {
             headers: { 'content-type': 'text/html' },
           });
         }
@@ -1727,6 +1733,7 @@ describe('AcpHttpTransport — session-reply pump (no-subscriber session RPC)', 
         body: JSON.stringify({ prompt: [{ type: 'text', text: 'hi' }] }),
       }),
     ).rejects.toThrow(/expected content-type/i);
+    expect(cancel).toHaveBeenCalledOnce();
     t.dispose();
   });
 
