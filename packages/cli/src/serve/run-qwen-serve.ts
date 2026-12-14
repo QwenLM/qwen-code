@@ -258,7 +258,11 @@ import type {
   ExternalToolGuardHandler,
 } from '@qwen-code/acp-bridge/bridgeOptions';
 import { getCliVersion } from '../utils/version.js';
-import { getRateLimiter, setRateLimiter } from './rate-limit.js';
+import {
+  disposeRateLimiters,
+  getRateLimitRejectedTotal,
+  setRateLimiter,
+} from './rate-limit.js';
 import { installRateLimiter } from './server/rate-limiter-setup.js';
 import { enableSocketKeepalive } from './socket-keepalive.js';
 import type { AcpHttpHandle } from './acp-http/index.js';
@@ -5011,22 +5015,13 @@ async function runQwenServeImpl(
       }
     }
 
-    for (const limiterApp of new Set(
-      [app, bootstrapApp].filter(Boolean) as Application[],
-    )) {
-      const rateLimiter = getRateLimiter(limiterApp);
-      if (!rateLimiter) continue;
-      try {
-        rateLimiter.setDraining(true);
-        rateLimiter.dispose();
-      } catch (err) {
-        daemonLog.warn(
-          `rate limiter dispose error: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
-      }
-    }
+    disposeRateLimiters([app, bootstrapApp], (err) => {
+      daemonLog.warn(
+        `rate limiter dispose error: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    });
     disposeDaemonEventLoopMonitor();
   };
   const getRuntimeBridgesForCleanup = (): AcpSessionBridge[] => {
@@ -7396,20 +7391,10 @@ async function runQwenServeImpl(
         const acp = (
           currentApp?.locals?.['acpHandle'] as AcpHttpHandle | undefined
         )?.getSnapshot();
-        const currentHits = currentApp
-          ? getRateLimiter(currentApp)?.getHitCounts()
-          : undefined;
-        const bootstrapHits =
-          bootstrapApp && bootstrapApp !== currentApp
-            ? getRateLimiter(bootstrapApp)?.getHitCounts()
-            : undefined;
-        const rejectedTotal =
-          (currentHits
-            ? currentHits.prompt + currentHits.mutation + currentHits.read
-            : 0) +
-          (bootstrapHits
-            ? bootstrapHits.prompt + bootstrapHits.mutation + bootstrapHits.read
-            : 0);
+        const rejectedTotal = getRateLimitRejectedTotal([
+          currentApp,
+          bootstrapApp,
+        ]);
         const rateLimitRejected =
           prevRateRejected === undefined
             ? 0
