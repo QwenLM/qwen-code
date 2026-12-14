@@ -276,6 +276,15 @@ let modeHookForTest:
   | ((event: NativeTranscriptSelectModeEvent) => void)
   | undefined;
 const failedBinaryPaths = new Set<string>();
+// `no_binary` is the expected permanent state on targets that ship ripgrep only
+// (darwin-x64/win32-x64) and for a retired helper; `unsupported_subcommand` is the
+// one-time retirement event, logged where the helper is retired. Neither is a
+// per-request fault, so they are excluded from the fallback warn to keep it a
+// usable signal.
+const PERMANENT_FALLBACK_REASONS = new Set([
+  'no_binary',
+  'unsupported_subcommand',
+]);
 
 export function setNativeTranscriptSelectSpawnForTest(
   fn: NativeTranscriptSelectSpawn | undefined,
@@ -479,8 +488,14 @@ function isValidSegmentEntryTuple(value: unknown): value is SegmentEntryTuple {
 // The helper's stdout is a trust boundary: bounds are checked here, before any
 // Buffer.allocUnsafe, and an empty segment list is rejected rather than letting
 // a selected UUID silently vanish from the projection. Every UUID the builders
-// dereference must also have an entry: a missing one would silently drop records
-// (page) or throw SnapshotUnavailable where the legacy reader would serve it.
+// dereference must have an entry in the map that builder actually reads: the
+// restore builder preads firstRecordUuid/goalUuids and reads
+// runtimeSelected/artifactUuids/sourcesUuid through the union map, but dispatches
+// the role pointers and replay records only from runtimeSelected; the page
+// builder reads solely from `segments`. A missing entry would silently drop
+// records (page) or throw SnapshotUnavailable where the legacy reader serves it.
+// Shape validation (validateSelectRestoreOk / validateSelectPageOk) always runs
+// first at both call sites, so every segment here is already a valid tuple.
 function segmentsWithinBounds(
   raw: object,
   snapshotSize: number,
@@ -488,17 +503,23 @@ function segmentsWithinBounds(
 ): boolean {
   const fields = raw as Record<string, unknown>;
   const entryUuids = new Set<string>();
+  const runtimeUuids = new Set<string>();
+  const pageSegmentUuids = new Set<string>();
   for (const key of ['runtimeSelected', 'extraSegments', 'segments']) {
     const list = fields[key];
     if (!Array.isArray(list)) continue;
     for (const entry of list) {
       if (!Array.isArray(entry) || entry.length < 2) return false;
-      if (typeof entry[0] === 'string') entryUuids.add(entry[0]);
+      const uuid = entry[0];
+      if (typeof uuid === 'string') {
+        entryUuids.add(uuid);
+        if (key === 'runtimeSelected') runtimeUuids.add(uuid);
+        if (key === 'segments') pageSegmentUuids.add(uuid);
+      }
       const segments = entry[entry.length - 1];
       if (!Array.isArray(segments) || segments.length === 0) return false;
       for (const segment of segments) {
-        if (!isValidSegmentTuple(segment)) return false;
-        const [offset, length] = segment;
+        const [offset, length] = segment as SegmentTuple;
         if (length === 0) return false;
         if (length > maxLineBytes) return false;
         if (offset > snapshotSize || length > snapshotSize - offset) {
@@ -507,35 +528,45 @@ function segmentsWithinBounds(
       }
     }
   }
-  const hasEntry = (uuid: unknown): boolean =>
-    uuid === null || (typeof uuid === 'string' && entryUuids.has(uuid));
-  const listHasEntries = (list: unknown): boolean =>
-    Array.isArray(list) && list.every(hasEntry);
+  const inSet =
+    (set: Set<string>) =>
+    (uuid: unknown): boolean =>
+      uuid === null || (typeof uuid === 'string' && set.has(uuid));
+  const hasEntry = inSet(entryUuids);
+  const hasRuntimeEntry = inSet(runtimeUuids);
+  const listEvery = (
+    list: unknown,
+    pred: (uuid: unknown) => boolean,
+  ): boolean => Array.isArray(list) && list.every(pred);
   if (Array.isArray(fields['pageUuids'])) {
-    if (!listHasEntries(fields['pageUuids'])) return false;
-    if (!hasEntry(fields['goalStateBeforeUuid'])) return false;
+    const hasPageEntry = inSet(pageSegmentUuids);
+    if (!listEvery(fields['pageUuids'], hasPageEntry)) return false;
+    if (!hasPageEntry(fields['goalStateBeforeUuid'])) return false;
   }
   if (Array.isArray(fields['runtimeSelected'])) {
     const roles = isObjectRecord(fields['roles']) ? fields['roles'] : {};
+    // Dispatched only when read through runtimeSelected.
     if (
       ![
-        fields['firstRecordUuid'],
         roles['tokenUuid'],
         roles['attributionUuid'],
         roles['parentSessionUuid'],
         roles['sessionSourceUuid'],
         roles['lastAssistantUuid'],
-        roles['sourcesUuid'],
-      ].every(hasEntry)
+      ].every(hasRuntimeEntry)
     ) {
       return false;
     }
+    // Pread, or read through the union map via remainingUuids.
+    if (![fields['firstRecordUuid'], roles['sourcesUuid']].every(hasEntry)) {
+      return false;
+    }
     for (const key of ['goalUuids', 'replayGoalUuids', 'artifactUuids']) {
-      if (!listHasEntries(roles[key])) return false;
+      if (!listEvery(roles[key], hasEntry)) return false;
     }
     const replay = roles['replay'];
     if (isObjectRecord(replay)) {
-      if (!listHasEntries(replay['uuids'])) return false;
+      if (!listEvery(replay['uuids'], hasRuntimeEntry)) return false;
       if (!hasEntry(replay['goalStateBeforeUuid'])) return false;
     }
   }
@@ -723,7 +754,10 @@ async function runNativeSelectCommand<TOk extends { status: 'ok' }>(
   try {
     const response = await spawnSelector<TOk>(args, signal);
     signal?.throwIfAborted();
-    if (response.kind === 'fallback') {
+    if (
+      response.kind === 'fallback' &&
+      !PERMANENT_FALLBACK_REASONS.has(response.reason)
+    ) {
       debugLogger.warn(
         `native transcript select fell back to the legacy reader (${args[0]}): ${response.reason}`,
       );
@@ -856,6 +890,13 @@ async function spawnSelector<TOk>(
       }
       if (code === 2) {
         // Usage error indicates a binary that does not recognize this subcommand.
+        // Log the retirement once here; later calls resolve to the permanent
+        // `no_binary` state, which the per-request fallback warn skips.
+        if (!failedBinaryPaths.has(binaryPath)) {
+          debugLogger.warn(
+            `native transcript select retired the session-scan helper (${args[0]}): unsupported subcommand`,
+          );
+        }
         failedBinaryPaths.add(binaryPath);
         finish({ kind: 'fallback', reason: 'unsupported_subcommand' });
         return;
