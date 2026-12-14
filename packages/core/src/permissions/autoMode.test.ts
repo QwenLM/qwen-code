@@ -740,6 +740,21 @@ describe('evaluateAutoMode', () => {
     expect(classifyAction).toHaveBeenCalledTimes(3);
   });
 
+  it.each([
+    "rg -n 'git reset --hard' notes.txt",
+    "git log --grep='git commit --amend'",
+    "git log -S'git reset --hard'",
+    "grep 'git reset --hard' notes.txt | tee hits.txt",
+    "printf '%s' 'git reset --hard' | tee notes.txt",
+    "cat <<'FIXTURE' | tee notes.txt\ngit reset --hard\nFIXTURE",
+    "git.exe commit -m 'docs mention git commit --amend'",
+    "/bin/echo 'git reset --hard'",
+  ])('routes inert text through the classifier for %s', async (command) => {
+    const decision = await evaluate({ toolName: ToolNames.SHELL, command });
+    expect(decision.via).toBe('classifier');
+    expect(classifyAction).toHaveBeenCalledOnce();
+  });
+
   it('routes shell commands matching presets, non-hard-blocked dangerous commands, or risk=true to the classifier', async () => {
     for (const [command, toolParams] of [
       ['rm -rf build', { command: 'rm -rf build' }],

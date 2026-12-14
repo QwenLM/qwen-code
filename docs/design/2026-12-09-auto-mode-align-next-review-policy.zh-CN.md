@@ -56,7 +56,7 @@ Web Shell（经由 `qwen serve` daemon 以及 `packages/core` / `packages/cli` �
 
 - `evaluateAutoMode` 判定顺序：
   1. 非 Shell 工具命中 `pmForcedAsk` 时使用 `ask_rule` 回退，工作区外编辑、写入及 Notebook 调用使用 `external_write` 回退。白名单中的工具和工作区内普通文件或 Notebook 的编辑可走 `fast-path:non-shell`。待审批的 MCP、委派、任务修改、网络请求、媒体处理及其他白名单之外的工具继续送审。
-  2. 待审批的 Shell 调用（`run_shell_command`、`monitor`）先按可执行命令头检查破坏性命令和 amend。解析器无法确认参数和输入是纯数据时，仍执行原有文本守卫，包括无法解析的解释器输入和启动器。显式 `ask` 规则和工作区外工作目录进入人工确认。
+  2. 待审批的 Shell 调用（`run_shell_command`、`monitor`）先按可执行命令头检查破坏性命令和 amend。对确认只读的命令和已知的纯数据接收方，字面搜索模式、提交消息及重定向文本跳过原文检查。无法解析的解释器输入和启动器仍执行原有文本守卫，包括可能指向工作区代码的相对路径可执行文件。显式 `ask` 规则和工作区外工作目录进入人工确认。
   3. 其余需要送审的调用检查 `skipClassifierReason` 后调用 `classifyAction`。
 - 受保护写入路径（`isAutoModeProtectedWritePath`）：
   - 保留 Next 的 `DANGEROUS_FILES`（`.gitconfig`、`.gitmodules`、`.bashrc`、`.bash_profile`、`.zshrc`、`.zprofile`、`.profile`、`.ripgreprc`、`.mcp.json`）加 `.npmrc`，以及 `DANGEROUS_DIRECTORIES`（`.git`、`.vscode`、`.idea`、`.husky`、`.qwen`）。

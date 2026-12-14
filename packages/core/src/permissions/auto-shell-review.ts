@@ -376,7 +376,7 @@ const KUBECTL_GLOBAL_VALUE_FLAGS: ReadonlySet<string> = new Set([
 
 const MAX_NESTED_SHELL_DEPTH = 4;
 const MAX_WRAPPER_UNWRAP_STEPS = 16;
-const LITERAL_DATA_COMMANDS = new Set(['cat', 'echo', 'grep', 'printf']);
+const LITERAL_DATA_COMMANDS = new Set(['cat', 'echo', 'grep', 'printf', 'tee']);
 // Shell operands cannot contain NUL. Use it only to identify file positions
 // in the lexical operation extractor, without expanding or opening anything.
 const UNRESOLVED_READ_OPERAND = '\0';
@@ -595,12 +595,12 @@ export async function collectShellCommandHeads(
 
 function collectInterpreterRedirects(
   containerNode: SyntaxNode,
-  names: ReadonlySet<string>,
+  { names, resolved }: { names: ReadonlySet<string>; resolved: boolean },
   nestedScripts: string[],
   scriptPayloads: string[],
   legacyGuardInputs: string[],
 ): void {
-  const executables = [...names];
+  const executables = [...names].map(normalizeExecutableName);
   const targetList = executables.some((name) => SHELL_INTERPRETERS.has(name))
     ? nestedScripts
     : executables.some((name) => SCRIPT_INTERPRETERS.has(name))
@@ -608,8 +608,9 @@ function collectInterpreterRedirects(
       : legacyGuardInputs;
   if (
     targetList === legacyGuardInputs &&
+    resolved &&
     executables.length > 0 &&
-    executables.every((name) => LITERAL_DATA_COMMANDS.has(name))
+    [...names].every((name) => isLiteralDataCommand(name))
   ) {
     return;
   }
@@ -642,20 +643,25 @@ function hasInlineInputRedirect(node: SyntaxNode): boolean {
   );
 }
 
-function collectStageExecutableNames(node: SyntaxNode, names: Set<string>) {
+function collectStageExecutableNames(
+  node: SyntaxNode,
+  names: Set<string>,
+): boolean {
+  let resolved = true;
   if (node.type === 'command') {
     const tokens = extractCommandTokens(node);
     if (tokens.length > 0) {
       const stageHeads: ShellCommandHead[] = [];
-      unwrapTokens(tokens, stageHeads, []);
+      resolved = unwrapTokens(tokens, stageHeads, []);
       for (const head of stageHeads) {
-        names.add(normalizeExecutableName(head.name));
+        names.add(head.name);
       }
     }
   }
   for (const child of node.namedChildren) {
-    collectStageExecutableNames(child, names);
+    if (!collectStageExecutableNames(child, names)) resolved = false;
   }
+  return resolved;
 }
 
 function walkAstForCommands(
@@ -680,18 +686,21 @@ function walkAstForCommands(
     );
     for (const [index, stage] of stages.entries()) {
       const stageNames = new Set<string>();
-      collectStageExecutableNames(stage, stageNames);
+      const resolved = collectStageExecutableNames(stage, stageNames);
+      const names = [...stageNames];
+      const executables = names.map(normalizeExecutableName);
       if (
         index > 0 &&
-        evaluateStatementSafety(stage) !== 'read-only' &&
-        (stageNames.size === 0 ||
-          [...stageNames].some((name) => !LITERAL_DATA_COMMANDS.has(name)))
+        (!resolved ||
+          (evaluateStatementSafety(stage) !== 'read-only' &&
+            (names.length === 0 ||
+              names.some((name) => !isLiteralDataCommand(name)))))
       ) {
         lastOpaqueInputStage = index;
       }
       if (
         index > 0 &&
-        [...stageNames].some(
+        executables.some(
           (name) =>
             SHELL_INTERPRETERS.has(name) || SCRIPT_INTERPRETERS.has(name),
         )
@@ -700,7 +709,7 @@ function walkAstForCommands(
         state.parseFailed = true;
         if (sawRemoteFetcher) state.hasRemotePipeToInterpreter = true;
       }
-      if ([...stageNames].some((name) => REMOTE_FETCH_COMMANDS.has(name))) {
+      if (executables.some((name) => REMOTE_FETCH_COMMANDS.has(name))) {
         sawRemoteFetcher = true;
       }
     }
@@ -735,10 +744,10 @@ function walkAstForCommands(
     );
     if (pipeline && evaluateStatementSafety(pipeline) !== 'read-only') {
       const names = new Set<string>();
-      collectStageExecutableNames(pipeline, names);
+      const resolved = collectStageExecutableNames(pipeline, names);
       collectInterpreterRedirects(
         node,
-        names,
+        { names, resolved },
         nestedScripts,
         scriptPayloads,
         state.legacyGuardInputs,
@@ -754,10 +763,10 @@ function walkAstForCommands(
       evaluateStatementSafety(body) !== 'read-only'
     ) {
       const names = new Set<string>();
-      collectStageExecutableNames(body, names);
+      const resolved = collectStageExecutableNames(body, names);
       collectInterpreterRedirects(
         node,
-        names,
+        { names, resolved },
         nestedScripts,
         scriptPayloads,
         state.legacyGuardInputs,
@@ -787,15 +796,18 @@ function walkAstForCommands(
       const commandHeads: ShellCommandHead[] = [];
       const resolved = unwrapTokens(tokens, commandHeads, nestedScripts);
       state.parseFailed ||= !resolved;
-      // Preserve the text floor for this command alone. Text passed to an
-      // unrelated data command in the same compound remains data.
+      // Use the same read-only proof as the pipeline and redirect checks.
+      // The text floor remains active for opaque commands and Git continuations.
       if (
         !resolved ||
-        commandHeads.some(
-          (head) =>
-            !isLiteralDataHead(head) ||
-            (head.name === 'git' && node.text.includes('\\\n')),
-        )
+        (node.text.includes('\\\n') &&
+          commandHeads.some(
+            (head) => normalizeExecutableName(head.name) === 'git',
+          )) ||
+        (commandHeads.some(
+          (head) => !isLiteralDataCommand(head.name, head.args),
+        ) &&
+          evaluateStatementSafety(node) !== 'read-only')
       ) {
         state.legacyGuardInputs.push(node.text);
       }
@@ -804,11 +816,10 @@ function walkAstForCommands(
         hasInlineInputRedirect(node) &&
         evaluateStatementSafety(node) !== 'read-only'
       ) {
+        const names = new Set(commandHeads.map((head) => head.name));
         collectInterpreterRedirects(
           node,
-          new Set(
-            commandHeads.map((head) => normalizeExecutableName(head.name)),
-          ),
+          { names, resolved },
           nestedScripts,
           scriptPayloads,
           state.legacyGuardInputs,
@@ -1210,7 +1221,14 @@ function buildCommandShape(head: ShellCommandHead): string {
   ].join(' ');
 }
 
-function isLiteralDataHead({ name, args }: ShellCommandHead): boolean {
+function isLiteralDataCommand(
+  rawName: string,
+  args: readonly string[] = [],
+): boolean {
+  const systemOrBareName = rawName.replace(/^\/(?:usr\/)?bin\//, '');
+  // A path into a workspace can select a different executable with the same name.
+  if (/[\\/]/.test(systemOrBareName)) return false;
+  const name = normalizeExecutableName(systemOrBareName);
   return (
     (LITERAL_DATA_COMMANDS.has(name) &&
       !(name === 'printf' && args[0]?.startsWith('-v'))) ||

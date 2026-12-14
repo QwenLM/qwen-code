@@ -378,6 +378,7 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
     'fixture-launcher',
     "trap ':' EXIT",
     'git --no-pager status',
+    './echo fixture',
   ])('retains the source for an opaque command: %s', async (command) => {
     const shell = await collectShellCommandHeads(command);
     expect(shell.parseFailed).toBe(false);
@@ -407,11 +408,14 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
 
   it('keeps literal data off the legacy guard when another command needs it', async () => {
     const shell = await collectShellCommandHeads(
-      'echo "git reset --hard" && git status\n' +
+      'echo "git reset --hard" && fixture-inspect\n' +
         "cat <<'FIXTURE'\ngit commit --amend\nFIXTURE\n" +
-        'git status',
+        'fixture-inspect',
     );
-    expect(shell.legacyGuardInputs).toEqual(['git status', 'git status']);
+    expect(shell.legacyGuardInputs).toEqual([
+      'fixture-inspect',
+      'fixture-inspect',
+    ]);
     expect(checkExecutableDestructiveCommand(shell, '')).toBeNull();
     expect(hasExecutableGitAmend(shell)).toBe(false);
   });
@@ -420,17 +424,37 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
     const shell = await collectShellCommandHeads(
       'printf "%s" "git reset --hard" | sort',
     );
-    expect(shell.legacyGuardInputs).toEqual(['sort']);
+    expect(shell.legacyGuardInputs).toEqual([]);
     expect(checkExecutableDestructiveCommand(shell, '')).toBeNull();
   });
 
-  it('keeps downstream data off the guard after an opaque consumer', async () => {
-    const shell = await collectShellCommandHeads(
-      'printf ready | fixture-reader | grep "git reset --hard"',
-    );
-    expect(shell.legacyGuardInputs).toContain('printf ready');
-    expect(checkExecutableDestructiveCommand(shell, '')).toBeNull();
-  });
+  it.each(['fixture-reader', './tee'])(
+    'keeps downstream data off the guard after an opaque consumer %s',
+    async (consumer) => {
+      const shell = await collectShellCommandHeads(
+        `printf ready | ${consumer} | grep "git reset --hard"`,
+      );
+      expect(shell.legacyGuardInputs).toContain('printf ready');
+      expect(checkExecutableDestructiveCommand(shell, '')).toBeNull();
+    },
+  );
+
+  it.each([
+    ['printf ready | sudo -E tee notes.txt', 'printf ready'],
+    [
+      "sudo -E tee notes.txt <<'FIXTURE'\nfixture body\nFIXTURE",
+      'fixture body',
+    ],
+  ])(
+    'keeps input evidence for an unresolved consumer in %s',
+    async (command, input) => {
+      const shell = await collectShellCommandHeads(command);
+      expect(shell.parseFailed).toBe(true);
+      expect(shell.legacyGuardInputs.map((source) => source.trim())).toContain(
+        input,
+      );
+    },
+  );
 
   it('finds subcommands after recognized runtime selectors', () => {
     expect(
