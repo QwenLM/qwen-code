@@ -50,6 +50,15 @@ interface DaemonTraceContext {
   spanId: string;
 }
 
+export interface DaemonLogInfoOptions {
+  /**
+   * Marks the access log's routine per-request record. The emitter opts in
+   * explicitly, so the stderr mirror policy cannot be triggered by an
+   * unrelated caller that happens to log the same message text.
+   */
+  accessLog?: boolean;
+}
+
 const FIXED_CTX_ORDER = [
   'route',
   'sessionId',
@@ -165,17 +174,55 @@ export interface BuildDaemonLogLineArgs {
   now: Date;
   ctx?: DaemonLogContext;
   err?: Error;
+  pid?: number;
+  port?: number;
 }
 
 interface BuildDaemonLogRecordArgs extends BuildDaemonLogLineArgs {
   traceContext?: DaemonTraceContext;
 }
 
+// The daemon's own log identity, shared by reference so the late-bound port
+// (set once listening) reaches every stderr line — including the bare
+// diagnostics that bypass the tee — without each sink keeping its own copy.
+interface DaemonLogIdentity {
+  pid: number;
+  port?: number;
+}
+
+function renderIdentityPrefix(identity: DaemonLogIdentity): string {
+  return identity.port === undefined
+    ? `pid=${identity.pid} `
+    : `pid=${identity.pid} port=${identity.port} `;
+}
+
+// Identity keys belong to the daemon prefix, never to caller context: a
+// worker pid travels as `childPid`, so a stray `pid`/`port`/`runId` in ctx
+// must not produce a second, conflicting key in either sink.
+const IDENTITY_CTX_KEYS: ReadonlySet<string> = new Set([
+  'runId',
+  'pid',
+  'port',
+]);
+
+function stripIdentityCtx(
+  ctx: DaemonLogContext | undefined,
+): DaemonLogContext | undefined {
+  if (!ctx) return undefined;
+  return Object.fromEntries(
+    Object.entries(ctx).filter(([key]) => !IDENTITY_CTX_KEYS.has(key)),
+  );
+}
+
 function formatDaemonLogLine(args: BuildDaemonLogRecordArgs): string {
   const ts = args.now.toISOString();
+  const identityStr =
+    args.pid === undefined
+      ? ''
+      : renderIdentityPrefix({ pid: args.pid, port: args.port });
   const traceStr = renderTraceContext(args.traceContext);
-  const ctxStr = renderCtx(args.ctx);
-  return `${ts} [${args.level}] [DAEMON] ${traceStr}${ctxStr}${args.message}\n${renderErr(args.err)}`;
+  const ctxStr = renderCtx(stripIdentityCtx(args.ctx));
+  return `${ts} [${args.level}] [DAEMON] ${identityStr}${traceStr}${ctxStr}${args.message}\n${renderErr(args.err)}`;
 }
 
 export function buildDaemonLogLine(args: BuildDaemonLogLineArgs): string {
@@ -186,24 +233,27 @@ function buildDaemonFileLogLine(
   args: BuildDaemonLogRecordArgs,
   runId: string,
   pid: number,
+  port?: number,
 ): string {
-  const callerCtx = args.ctx
-    ? Object.fromEntries(
-        Object.entries(args.ctx).filter(
-          ([key]) => key !== 'runId' && key !== 'pid',
-        ),
-      )
-    : undefined;
+  const callerCtx = stripIdentityCtx(args.ctx);
   const traceStr = renderTraceContext(args.traceContext);
   const ctxStr = renderCtx(callerCtx);
-  return `${args.now.toISOString()} [${args.level}] [DAEMON] runId=${runId} pid=${pid} ${traceStr}${ctxStr}${args.message}\n${renderErr(args.err)}`;
+  const portStr = port === undefined ? '' : ` port=${port}`;
+  return `${args.now.toISOString()} [${args.level}] [DAEMON] runId=${runId} pid=${pid}${portStr} ${traceStr}${ctxStr}${args.message}\n${renderErr(args.err)}`;
 }
 
 export interface DaemonLogger {
-  info(message: string, ctx?: DaemonLogContext): void;
+  info(
+    message: string,
+    ctx?: DaemonLogContext,
+    options?: DaemonLogInfoOptions,
+  ): void;
   warn(message: string, ctx?: DaemonLogContext): void;
   error(message: string, err?: Error | null, ctx?: DaemonLogContext): void;
   raw(line: string, level?: 'info' | 'warn' | 'error'): void;
+  // The listening port is only known after listen succeeds (ephemeral port 0,
+  // EADDRINUSE fallback), so it cannot be an init option.
+  setPort(port: number): void;
   getLogPath(): string;
   getDaemonId(): string;
   getStatus(): DaemonLoggerStatus;
@@ -385,6 +435,7 @@ function statusSnapshot(
 
 function createStderrOnlyLogger(input: {
   runId: string;
+  identity: DaemonLogIdentity;
   daemonId: string;
   now: () => Date;
   stderr: (line: string) => void;
@@ -405,6 +456,8 @@ function createStderrOnlyLogger(input: {
         ctx,
         err,
         traceContext,
+        pid: input.identity.pid,
+        port: input.identity.port,
       }).trimEnd(),
     );
   };
@@ -413,6 +466,9 @@ function createStderrOnlyLogger(input: {
     warn: (message, ctx) => tee('WARN', message, ctx),
     error: (message, err, ctx) => tee('ERROR', message, ctx, err ?? undefined),
     raw: () => {},
+    setPort: (value) => {
+      input.identity.port = value;
+    },
     getLogPath: () => '',
     getDaemonId: () => input.daemonId,
     getStatus: () =>
@@ -1023,7 +1079,7 @@ function createConcreteLogger(input: {
   family: DaemonLogFamily;
   state: FileSinkState;
   runId: string;
-  pid: number;
+  identity: DaemonLogIdentity;
   daemonId: string;
   now: () => Date;
   monotonicNow: () => number;
@@ -1050,7 +1106,7 @@ function createConcreteLogger(input: {
       if (!overflowEpisode) {
         overflowEpisode = true;
         input.stderr(
-          'qwen serve: daemon log queue limit reached; dropping file copies until capacity recovers',
+          `${renderIdentityPrefix(input.identity)}qwen serve: daemon log queue limit reached; dropping file copies until capacity recovers`,
         );
       }
     }
@@ -1248,7 +1304,8 @@ function createConcreteLogger(input: {
           ctx: { droppedRecords: records, droppedBytes: bytes },
         },
         input.runId,
-        input.pid,
+        input.identity.pid,
+        input.identity.port,
       ),
       input.policy.maxRecordBytes,
     );
@@ -1311,15 +1368,25 @@ function createConcreteLogger(input: {
     }
   };
 
-  const submitFileRecord = (record: string): void => {
+  const submitFileRecord = (record: string, onLost?: () => void): void => {
     if (!acceptingFileRecords) return;
     const bytes = Buffer.byteLength(record, 'utf8');
     if (!fileMutationAllowed()) {
       markDropped(bytes);
+      onLost?.();
       return;
     }
     enqueueDropSummary();
-    enqueueRecord(record, true);
+    const accepted = enqueueRecord(
+      record,
+      true,
+      onLost
+        ? (outcome) => {
+            if (outcome !== 'written') onLost();
+          }
+        : undefined,
+    );
+    if (!accepted) onLost?.();
   };
 
   const tee = (
@@ -1327,10 +1394,27 @@ function createConcreteLogger(input: {
     message: string,
     ctx?: DaemonLogContext,
     err?: Error,
+    options?: DaemonLogInfoOptions,
   ): void => {
     const timestamp = input.now();
     const traceContext = getActiveTraceContext();
-    input.stderr(
+    // Steady-state polling must not grow an external supervisor's unrotated
+    // stderr capture (launchd/systemd/shell redirection), so the access log's
+    // routine INFO record stays file-only while the stable sink is healthy
+    // and still accepting records. Only `info` accepts the `accessLog`
+    // opt-in, so WARN/ERROR records and every caller that does not pass it
+    // keep their stderr copy, as do fallback runs and a degraded stable run.
+    // Health at emit time is not enough: the file copy can still be refused
+    // or lost afterwards, so a suppressed record carries a drop-point
+    // fallback — a loss the daemon observes must not cost the record its only
+    // copy. A record still queued at process exit has no second copy, and
+    // neither does one whose stderr write itself fails.
+    const mirrorToStderr =
+      options?.accessLog !== true ||
+      input.family.mode !== 'stable' ||
+      input.issues.size > 0 ||
+      !acceptingFileRecords;
+    const stderrLine = () =>
       formatDaemonLogLine({
         level,
         message,
@@ -1338,17 +1422,36 @@ function createConcreteLogger(input: {
         ctx,
         err,
         traceContext,
-      }).trimEnd(),
-    );
+        pid: input.identity.pid,
+        port: input.identity.port,
+      }).trimEnd();
+    if (mirrorToStderr) {
+      input.stderr(stderrLine());
+    }
     submitFileRecord(
       capUtf8Record(
         buildDaemonFileLogLine(
           { level, message, now: timestamp, ctx, err, traceContext },
           input.runId,
-          input.pid,
+          input.identity.pid,
+          input.identity.port,
         ),
         input.policy.maxRecordBytes,
       ),
+      // Only suppressed records get the fallback, so every other record keeps
+      // its synchronous stderr order; a recovered copy lands after the records
+      // queued behind it. It is best-effort: stderr is this record's last
+      // resort, and a dead supervisor pipe must not turn a logging call into
+      // an exception in the request path.
+      mirrorToStderr
+        ? undefined
+        : () => {
+            try {
+              input.stderr(stderrLine());
+            } catch {
+              // Both sinks are gone; there is nowhere left to report it.
+            }
+          },
     );
   };
 
@@ -1379,7 +1482,8 @@ function createConcreteLogger(input: {
   };
 
   const logger: DaemonLogger = {
-    info: (message, ctx) => tee('INFO', message, ctx),
+    info: (message, ctx, options) =>
+      tee('INFO', message, ctx, undefined, options),
     warn: (message, ctx) => tee('WARN', message, ctx),
     error: (message, err, ctx) => tee('ERROR', message, ctx, err ?? undefined),
     raw: (line, level = 'info') => {
@@ -1392,11 +1496,15 @@ function createConcreteLogger(input: {
               now: input.now(),
             },
             input.runId,
-            input.pid,
+            input.identity.pid,
+            input.identity.port,
           ),
           input.policy.maxRecordBytes,
         ),
       );
+    },
+    setPort: (value) => {
+      input.identity.port = value;
     },
     getLogPath: () => input.family.activePath,
     getDaemonId: () => input.daemonId,
@@ -1453,6 +1561,7 @@ export async function initDaemonLogger(
   opts: InitDaemonLoggerOptions,
 ): Promise<DaemonLogger> {
   const pid = opts.pid ?? process.pid;
+  const identity: DaemonLogIdentity = { pid };
   const now = opts.now ?? (() => new Date());
   const monotonicNow = opts.monotonicNow ?? (() => performance.now());
   const stderr = opts.stderr ?? writeStderrLine;
@@ -1467,7 +1576,9 @@ export async function initDaemonLogger(
     if (warned.has(key)) return;
     warned.add(key);
     try {
-      stderr(message);
+      // Bare diagnostics bypass the tee, so they carry the identity here —
+      // the write-failure line is the one an operator greps in a shared sink.
+      stderr(`${renderIdentityPrefix(identity)}${message}`);
     } catch {
       // Internal diagnostics must not bypass lease cleanup paths.
     }
@@ -1476,6 +1587,7 @@ export async function initDaemonLogger(
   if (isOptedOut()) {
     return createStderrOnlyLogger({
       runId,
+      identity,
       daemonId: computeDaemonId(pid),
       now,
       stderr,
@@ -1496,6 +1608,7 @@ export async function initDaemonLogger(
     );
     return createStderrOnlyLogger({
       runId,
+      identity,
       daemonId: computeDaemonId(pid),
       now,
       stderr,
@@ -1570,7 +1683,7 @@ export async function initDaemonLogger(
         family,
         state,
         runId,
-        pid,
+        identity,
         daemonId: computeDaemonId(pid),
         now,
         monotonicNow,
@@ -1767,6 +1880,7 @@ export async function initDaemonLogger(
       });
       return createStderrOnlyLogger({
         runId,
+        identity,
         daemonId: computeDaemonId(pid),
         now,
         stderr,
@@ -1818,6 +1932,7 @@ export async function initDaemonLogger(
     );
     return createStderrOnlyLogger({
       runId,
+      identity,
       daemonId: computeDaemonId(pid),
       now,
       stderr,

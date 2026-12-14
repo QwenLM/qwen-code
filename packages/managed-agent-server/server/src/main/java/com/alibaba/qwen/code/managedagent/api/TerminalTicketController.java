@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.api;
 
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTerminalTicket;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTerminalTicketRequest;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
@@ -16,7 +17,8 @@ import org.springframework.web.bind.annotation.RestController;
  * Mints the short-lived ticket a browser offers on the terminal WebSocket
  * upgrade. The request travels the normal authenticated WebShell surface, so
  * the full terminal admission runs here, where the deployment's authentication
- * headers are available; the upgrade itself then only consumes the ticket.
+ * headers are available; the upgrade itself then only consumes the ticket
+ * and re-reads the binding it names.
  * Mounted only with the Runtime Broker, like the terminal upgrade itself.
  */
 @RestController
@@ -38,9 +40,12 @@ public class TerminalTicketController {
             @Valid @RequestBody WebShellTerminalTicketRequest request) {
         RuntimeBindingRecord binding = relay.admit(tenant.tenantId(),
                 tenant.actorId(), request.sessionId());
+        if (request.terminalId().startsWith("cmd-")) {
+            throw new ManagedAgentException(400, "invalid_input", "Terminal id uses a reserved prefix.");
+        }
         String ticket = tickets.issue(new TerminalTicketStore.Admission(
-                tenant.tenantId(), tenant.actorId(), request.sessionId(),
-                request.terminalId(), binding));
+                tenant.tenantId(), request.sessionId(), request.terminalId(),
+                binding.getBindingId(), binding.getGeneration()));
         return new WebShellTerminalTicket(ticket, TerminalTicketStore.TTL.toSeconds());
     }
 }

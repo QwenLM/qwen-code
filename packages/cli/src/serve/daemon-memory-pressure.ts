@@ -153,6 +153,38 @@ export function computeDaemonMemoryPressure(input: {
   };
 }
 
+export function reclaimDetachedSessionsUnderMemoryPressure(opts: {
+  memoryPressureMode: 'off' | 'observe' | undefined;
+  availableMemoryMb: number;
+  rssBytes: number;
+  heapUsedBytes: number;
+  runtimes: Iterable<{
+    workspaceId: string;
+    bridge: {
+      releaseDetachedRetainedSessions?: () => Promise<void>;
+    };
+  }>;
+  onError: (workspaceId: string, error: unknown) => void;
+}): boolean {
+  if (opts.memoryPressureMode === 'off') return false;
+  const pressure = computeDaemonMemoryPressure({
+    rssBytes: opts.rssBytes,
+    heapUsedBytes: opts.heapUsedBytes,
+    availableBytes: opts.availableMemoryMb * 1024 * 1024,
+  });
+  if (pressure.level !== 'hard' && pressure.level !== 'critical') return false;
+  for (const managed of opts.runtimes) {
+    try {
+      void managed.bridge.releaseDetachedRetainedSessions?.().catch((error) => {
+        opts.onError(managed.workspaceId, error);
+      });
+    } catch (error) {
+      opts.onError(managed.workspaceId, error);
+    }
+  }
+  return true;
+}
+
 /**
  * Coerces a divisor to a usable positive number; NaN/Infinity/<=0 become 0,
  * which every caller reads as "this denominator is not measurable".

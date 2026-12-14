@@ -116,6 +116,9 @@ const ROW_HEIGHT = 34;
 /** From this panel width details sit beside the list instead of over it. */
 const SIDE_DETAIL_MIN_WIDTH = 960;
 
+/** Matches the `@container trajectory (max-width: 479px)` compact header tier. */
+const NARROW_PANEL_MAX_WIDTH = 479;
+
 export interface TrajectoryPanelProps {
   /**
    * Fetches transcript pages for this tab's session. Absent while a restored
@@ -123,6 +126,16 @@ export interface TrajectoryPanelProps {
    */
   loadPage?: TrajectoryPageLoader;
   historyGapRevision?: number;
+  /**
+   * Increment to re-read the latest window once the current read settles.
+   * The Managed view bumps it when a turn settles so measured tool overlays
+   * land without a manual refresh; a reader paged into an older window is
+   * returned to latest, as the panel's own refresh action does. The daemon
+   * entry passes nothing and keeps its existing behavior.
+   */
+  refreshRevision?: number;
+  /** False when the backend never records per-request rows (Managed). */
+  requestRecordsAvailable?: boolean;
 }
 
 function usageSummary(usage: DaemonTurnUsage): string {
@@ -329,16 +342,23 @@ function hasAnyTiming(trajectory: Trajectory): boolean {
 export function TrajectoryPanel({
   loadPage,
   historyGapRevision = 0,
+  refreshRevision,
+  requestRecordsAvailable,
 }: TrajectoryPanelProps) {
-  const { t, language } = useI18n();
+  const { t, language, isRtl } = useI18n();
   const panelRef = useRef<HTMLDivElement>(null);
   // The same tier the container queries pick, for the code that has to choose
   // between covering the list and sitting beside it.
   const [wide, setWide] = useState(false);
+  const [narrow, setNarrow] = useState(false);
   useLayoutEffect(() => {
     const element = panelRef.current;
     if (!element) return;
-    const update = () => setWide(element.clientWidth >= SIDE_DETAIL_MIN_WIDTH);
+    const update = () => {
+      const width = element.clientWidth;
+      setWide(width >= SIDE_DETAIL_MIN_WIDTH);
+      setNarrow(width > 0 && width <= NARROW_PANEL_MAX_WIDTH);
+    };
     update();
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(update);
@@ -425,6 +445,29 @@ export function TrajectoryPanel({
     pendingGapRefresh.current = { revision: historyGapRevision, trajectory };
     refreshWindow();
   }, [historyGapRevision, trajectory, refreshWindow]);
+  const lastRefreshRevision = useRef({
+    loader: loadPage,
+    revision: refreshRevision,
+  });
+  useEffect(() => {
+    if (lastRefreshRevision.current.loader !== loadPage) {
+      lastRefreshRevision.current = {
+        loader: loadPage,
+        revision: refreshRevision,
+      };
+      return;
+    }
+    if (refreshRevision === undefined) return;
+    // A read that started before the settlement need not carry it, so the
+    // revision stays unseen while loading and the refresh lands once idle.
+    if (status === 'loading') return;
+    const previous = lastRefreshRevision.current.revision;
+    lastRefreshRevision.current = {
+      loader: loadPage,
+      revision: refreshRevision,
+    };
+    if (refreshRevision !== previous) refreshWindow();
+  }, [loadPage, refreshRevision, status, refreshWindow]);
   const returnToLatest = useCallback(() => {
     if (!canRefresh) return;
     setFollowState({
@@ -1015,7 +1058,8 @@ export function TrajectoryPanel({
         layout?.groups.has(activeVisualKey) &&
         (hiddenCounts.get(activeVisualKey) ?? 0) > 0
       ) {
-        const wantsCollapsed = event.key === 'ArrowLeft';
+        const wantsCollapsed =
+          event.key === (isRtl ? 'ArrowRight' : 'ArrowLeft');
         if (collapsed.has(activeVisualKey) !== wantsCollapsed) {
           event.preventDefault();
           toggleGroup(activeVisualKey);
@@ -1054,6 +1098,7 @@ export function TrajectoryPanel({
       layout,
       hiddenCounts,
       collapsed,
+      isRtl,
       toggleGroup,
       pauseFollowing,
     ],
@@ -1362,10 +1407,17 @@ export function TrajectoryPanel({
         );
       }
       parts.push(formatDuration(span.end - span.start));
-      if (span.ttftEnd !== undefined) {
+      const ttftMs =
+        span.row.kind === 'request' ? span.row.timing.ttftMs : undefined;
+      if (
+        span.ttftEnd !== undefined &&
+        ttftMs !== undefined &&
+        ttftMs >= 0 &&
+        ttftMs <= span.end - span.start
+      ) {
         parts.push(
           t('trajectory.ttft', {
-            duration: formatDuration(span.ttftEnd - span.start),
+            duration: formatDuration(ttftMs),
           }),
         );
       }
@@ -1527,6 +1579,7 @@ export function TrajectoryPanel({
   const inspectorHidden = inspectorRow && !inspectorTurn;
   const detail = selectedExecution ? (
     <TrajectoryDetail
+      requestRecordsAvailable={requestRecordsAvailable}
       key={selectedExecution.key}
       presentation={detailPresentation}
       execution={selectedExecution}
@@ -1550,6 +1603,7 @@ export function TrajectoryPanel({
     inspectorSelection !== undefined &&
     inspectorSelection.loader === loadPage ? (
     <TrajectoryDetail
+      requestRecordsAvailable={requestRecordsAvailable}
       presentation={detailPresentation}
       row={inspectorRow}
       turn={inspectorTurn}
@@ -1612,6 +1666,7 @@ export function TrajectoryPanel({
     <div ref={panelRef} className={styles.panel} data-testid="trajectory-panel">
       <TrajectorySummaryBar
         summary={summary}
+        requestStatsAvailable={requestRecordsAvailable}
         pill={pill}
         onPill={() => {
           if (pill === 'paused' || pill === 'history') returnToLatest();
@@ -1842,6 +1897,8 @@ export function TrajectoryPanel({
                         >
                           {entry.kind === 'turn' ? (
                             <TurnHeaderRow
+                              requestRecordsAvailable={requestRecordsAvailable}
+                              compactSummary={narrow}
                               turn={entry.turn}
                               prompt={
                                 entry.turn.userRowKey
@@ -1960,6 +2017,8 @@ function TurnHeaderRow({
   onToggle,
   selected,
   onSelect,
+  requestRecordsAvailable,
+  compactSummary = false,
 }: {
   turn: TrajectoryTurn;
   prompt?: TrajectoryRow;
@@ -1968,8 +2027,31 @@ function TurnHeaderRow({
   onToggle: () => void;
   selected: boolean;
   onSelect: () => void;
+  requestRecordsAvailable?: boolean;
+  compactSummary?: boolean;
 }) {
   const { t } = useI18n();
+  const summaryKey =
+    requestRecordsAvailable === false
+      ? 'trajectory.turnSummaryNoRequests'
+      : 'trajectory.turnSummary';
+  const compactSummaryKey =
+    requestRecordsAvailable === false
+      ? 'trajectory.turnSummaryNoRequestsCompact'
+      : 'trajectory.turnSummaryCompact';
+  const summaryVars: Record<string, string | number> =
+    requestRecordsAvailable === false
+      ? { tools: turn.toolCount, duration: '—' }
+      : {
+          requests: turn.requestCount,
+          tools: turn.toolCount,
+          duration:
+            turn.requestCount > 0 ? formatDuration(turn.requestMs) : '—',
+        };
+  const fullSummary = t(summaryKey, summaryVars);
+  const summaryText = compactSummary
+    ? t(compactSummaryKey, summaryVars)
+    : fullSummary;
   // A click selects the turn and opens its details, as on every other row,
   // and is deliberately not a <button>: the grid keeps a single tab stop, and
   // a focusable header would let DOM focus and the selection drift apart.
@@ -2005,13 +2087,8 @@ function TurnHeaderRow({
           {t('trajectory.collapsed', { count: hiddenCount })}
         </span>
       )}
-      <span className={styles.turnSummary}>
-        {t('trajectory.turnSummary', {
-          requests: turn.requestCount,
-          tools: turn.toolCount,
-          duration:
-            turn.requestCount > 0 ? formatDuration(turn.requestMs) : '—',
-        })}
+      <span className={styles.turnSummary} title={fullSummary}>
+        {summaryText}
       </span>
     </div>
   );
@@ -2142,7 +2219,11 @@ function FoldButton({
       }}
     >
       {collapsed ? (
-        <ChevronRightIcon size={13} aria-hidden="true" />
+        <ChevronRightIcon
+          size={13}
+          className="rtl:-scale-x-100"
+          aria-hidden="true"
+        />
       ) : (
         <ChevronDownIcon size={13} aria-hidden="true" />
       )}

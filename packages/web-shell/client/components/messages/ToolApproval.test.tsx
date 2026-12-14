@@ -27,6 +27,15 @@ const request: PermissionRequest = {
   ],
 };
 
+const scopedRequest: PermissionRequest = {
+  ...request,
+  options: [
+    ...request.options,
+    { id: 'proceed_always_project', label: 'Project', kind: 'allow_always' },
+    { id: 'proceed_always_user', label: 'User', kind: 'allow_always' },
+  ],
+};
+
 const execRequest: PermissionRequest = {
   id: 'req-exec',
   content: [],
@@ -77,6 +86,7 @@ function rerender(
   generateContent?: SessionContentGenerator,
   planExecutionMode?: string,
   disabled?: boolean,
+  workspaceCwd?: string,
 ): void {
   act(() =>
     root!.render(
@@ -89,6 +99,7 @@ function rerender(
           generateContent={generateContent}
           planExecutionMode={planExecutionMode}
           disabled={disabled}
+          workspaceCwd={workspaceCwd}
         />
       </I18nProvider>,
     ),
@@ -103,6 +114,7 @@ function render(
   generateContent?: SessionContentGenerator,
   planExecutionMode?: string,
   disabled?: boolean,
+  workspaceCwd?: string,
 ): void {
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -115,6 +127,7 @@ function render(
     generateContent,
     planExecutionMode,
     disabled,
+    workspaceCwd,
   );
 }
 
@@ -134,8 +147,19 @@ function optionLabels(): (string | null | undefined)[] {
 
 function pressKey(target: Element, key: string): void {
   act(() => {
-    target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+    target.dispatchEvent(
+      new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+    );
   });
+}
+
+function menuTrigger(): HTMLButtonElement {
+  return container!.querySelector('button[aria-haspopup="menu"]')!;
+}
+
+function openApprovalMenu(): HTMLElement[] {
+  pressKey(menuTrigger(), 'Enter');
+  return Array.from(document.body.querySelectorAll('[role="menuitem"]'));
 }
 
 describe('ToolApproval accessibility', () => {
@@ -596,6 +620,77 @@ describe('ToolApproval accessibility', () => {
     expect(command?.textContent).toBe('ls -la');
   });
 
+  it.each(['inline', 'floating'] as const)(
+    'renders the resolved workspace and complete prompt in the %s approval body',
+    (variant) => {
+      const workspace = `/repos/${'nested-directory/'.repeat(20)}destination`;
+      const prompt =
+        'Summarize the README.\n'.repeat(10) + 'Include the version.';
+      const approvalText = `Workspace: "${workspace}"\n\n${prompt}`;
+      const adapted = extractPendingPermission([
+        {
+          id: 'permission-delegation',
+          kind: 'permission',
+          requestId: 'request-delegation',
+          sessionId: 'session-delegation',
+          title: `[first-turn] in "${workspace}": Summarize the README…`,
+          options: [
+            {
+              optionId: 'proceed_once',
+              label: 'Allow once',
+              raw: { kind: 'allow_once' },
+            },
+            {
+              optionId: 'cancel',
+              label: 'Reject',
+              raw: { kind: 'reject_once' },
+            },
+          ],
+          toolCall: {
+            kind: 'other',
+            _meta: { toolName: 'create_sub_session' },
+            rawInput: { workspace: 'repo-b-id', prompt },
+            content: [
+              {
+                type: 'content',
+                content: { type: 'text', text: approvalText },
+              },
+            ],
+          },
+          preview: { kind: 'generic' },
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ])!;
+      render();
+      act(() =>
+        root!.render(
+          <I18nProvider language="en">
+            <ToolApproval
+              request={adapted}
+              variant={variant}
+              onConfirm={onConfirm}
+            />
+          </I18nProvider>,
+        ),
+      );
+
+      expect(
+        container!.querySelector(`pre.${styles.content}`)?.textContent,
+      ).toBe(approvalText);
+      expect(adapted.rawInput?.workspace).toBe('repo-b-id');
+      act(() =>
+        optionButtons()
+          .find((button) => button.dataset.optionId === 'proceed_once')!
+          .click(),
+      );
+      expect(onConfirm).toHaveBeenCalledExactlyOnceWith(
+        'request-delegation',
+        'proceed_once',
+      );
+    },
+  );
+
   it('neutralises bidi and C0 controls in the rendered command block', () => {
     // Mirrors what `toManagedPermissionRequest` produces for an exec tool
     // (`rawInput: tool.args` + `contentIsInput: true`), i.e. the shape from
@@ -691,10 +786,12 @@ describe('ToolApproval accessibility', () => {
       content: [{ type: 'text', text: warnings }],
       rawInput: { command: 'ls -la', description: 'List files' },
     });
+    container!.dir = 'rtl';
     const warningPre = Array.from(container!.querySelectorAll('pre')).find(
       (el) => el.textContent!.includes('Runs outside the workspace'),
     )!;
     expect(warningPre).toBeTruthy();
+    expect(warningPre.dir).toBe('ltr');
     const rendered = warningPre.textContent!;
     expect(rendered).not.toContain('\u202e');
     expect(rendered).not.toContain('\u001b');
@@ -1400,6 +1497,7 @@ describe('ToolApproval accessibility', () => {
 
   it('confirms the clicked option', () => {
     render(undefined);
+    expect(menuTrigger()).toBeNull();
     act(() => {
       optionButtons()[1]!.click();
     });
@@ -1408,7 +1506,7 @@ describe('ToolApproval accessibility', () => {
 
   it.each([
     ['en' as const, 'Yes, allow once', 'Allow once and switch to Default mode'],
-    ['zh-CN' as const, '是，允许一次', '允许一次并切换到默认模式'],
+    ['zh-CN' as const, '允许一次', '允许一次并切换到默认模式'],
   ])(
     'distinguishes the switch-to-default approval in %s',
     (language, allowOnceLabel, switchLabel) => {
@@ -1433,13 +1531,15 @@ describe('ToolApproval accessibility', () => {
         language,
       );
 
-      expect(optionLabels()).toEqual([
-        expect.stringContaining(allowOnceLabel),
-        expect.stringContaining(switchLabel),
+      expect(optionLabels()).toEqual([allowOnceLabel]);
+      const items = openApprovalMenu();
+      expect(items.map((item) => item.textContent)).toEqual([
+        allowOnceLabel,
+        switchLabel,
       ]);
 
       act(() => {
-        optionButtons()[1]!.click();
+        items[1].click();
       });
       expect(onConfirm).toHaveBeenCalledWith(
         'req-1',
@@ -1460,6 +1560,89 @@ describe('ToolApproval accessibility', () => {
     render(undefined);
     pressKey(optionButtons()[0]!, 'Escape');
     expect(onConfirm).toHaveBeenCalledWith('req-1', 'reject');
+  });
+
+  it.each(['proceed_always_user', 'proceed_always_project'])(
+    'submits %s only on menu selection and guards duplicate approval',
+    (scope) => {
+      render(undefined, scopedRequest);
+      const [reject, allow] = optionButtons();
+      expect(document.activeElement).toBe(reject);
+      pressKey(reject, '3');
+      const item = openApprovalMenu().find(
+        (option) => option.dataset.optionId === scope,
+      )!;
+      expect(onConfirm).not.toHaveBeenCalled();
+      pressKey(item, '2');
+      expect(onConfirm).not.toHaveBeenCalled();
+      act(() => {
+        item.click();
+        allow.click();
+      });
+      expect(onConfirm).toHaveBeenCalledExactlyOnceWith(
+        scopedRequest.id,
+        scope,
+      );
+    },
+  );
+
+  it('disables all approval controls and clears the menu on request replacement', () => {
+    render(
+      undefined,
+      scopedRequest,
+      undefined,
+      'en',
+      undefined,
+      undefined,
+      true,
+    );
+    expect(menuTrigger().disabled).toBe(true);
+    expect(openApprovalMenu()).toHaveLength(0);
+    expect(onConfirm).not.toHaveBeenCalled();
+
+    rerender(undefined, scopedRequest);
+    expect(openApprovalMenu()).toHaveLength(3);
+    rerender(undefined, { ...scopedRequest, id: 'next' });
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    expect(document.activeElement).toBe(optionButtons()[0]);
+    expect(onConfirm).not.toHaveBeenCalled();
+    act(() => optionButtons()[1].click());
+    expect(onConfirm).toHaveBeenCalledExactlyOnceWith('next', 'proceed');
+  });
+
+  it('keeps unclassified choices and distinct rejection scopes available', () => {
+    render(undefined, {
+      ...scopedRequest,
+      options: [
+        ...scopedRequest.options,
+        { id: 'never', label: 'Never allow', kind: 'reject_always' },
+        { id: 'custom', label: 'Custom decision' },
+      ],
+    });
+    expect(menuTrigger()).toBeNull();
+    expect(optionButtons().map((option) => option.dataset.optionId)).toEqual([
+      'reject',
+      'never',
+      'proceed_always_user',
+      'proceed_always_project',
+      'proceed',
+      'custom',
+    ]);
+    act(() => optionButtons()[1].click());
+    expect(onConfirm).toHaveBeenCalledExactlyOnceWith(request.id, 'never');
+  });
+
+  it('focuses the menu when no direct decision is offered', () => {
+    render(undefined, {
+      ...scopedRequest,
+      options: scopedRequest.options.filter(
+        (option) => option.kind === 'allow_always',
+      ),
+    });
+    expect(optionButtons()).toHaveLength(0);
+    expect(document.activeElement).toBe(menuTrigger());
+    expect(openApprovalMenu()).toHaveLength(2);
+    expect(onConfirm).not.toHaveBeenCalled();
   });
 
   it('moves focus between options with arrow keys (roving tabindex)', () => {
@@ -1545,14 +1728,13 @@ describe('ToolApproval accessibility', () => {
     const opts = optionButtons();
     expect(opts.map((o) => o.getAttribute('data-option-id'))).toEqual([
       'cancel',
-      'proceed_always_user',
-      'proceed_always_project',
       'proceed_once',
     ]);
     // Launching the agent is the proposed next action: focus and initial
     // selection land on the one-shot allow instead of the reject button.
-    expect(document.activeElement).toBe(opts[3]);
-    expect(opts[3]!.tabIndex).toBe(0);
+    expect(document.activeElement).toBe(opts[1]);
+    // The VS Code host finds the selected action by its tab index.
+    expect(opts.map((option) => option.tabIndex)).toEqual([-1, 0]);
   });
 
   it('defaults an agent-launch dialog to Reject when no one-shot allow exists', () => {
@@ -1581,6 +1763,11 @@ describe('ToolApproval accessibility', () => {
     expect(opts[0]!.getAttribute('data-option-id')).toBe('cancel');
     expect(document.activeElement).toBe(opts[0]);
     expect(opts[0]!.tabIndex).toBe(0);
+    expect(opts).toHaveLength(1);
+    expect(openApprovalMenu().map((option) => option.dataset.optionId)).toEqual(
+      ['proceed_always_user', 'proceed_always_project'],
+    );
+    expect(onConfirm).not.toHaveBeenCalled();
   });
 
   it('leaves Enter to native button activation (no double-press guard)', () => {
@@ -1621,14 +1808,11 @@ describe('ToolApproval accessibility', () => {
   });
 
   it.each([
-    [
-      'en' as const,
-      ['Reject', 'Yes, restore previous mode', 'Yes, allow once'],
-    ],
-    ['zh-CN' as const, ['拒绝', '是，恢复之前的模式', '是，允许一次']],
+    ['en' as const, 'Reject', 'Yes, allow once', 'Yes, restore previous mode'],
+    ['zh-CN' as const, '拒绝', '允许一次', '是，恢复之前的模式'],
   ])(
-    'renders plan-mode allow_once options as distinct, localized buttons in %s',
-    (language, expectedLabels) => {
+    'keeps manual approval primary and localizes the plan menu in %s',
+    (language, rejectLabel, allowLabel, restoreLabel) => {
       // plan mode emits two allow_once options (restore_previous +
       // proceed_once). They must stay distinct AND both localize: before
       // restore_previous got its own i18n key, zh-CN leaked the English server
@@ -1636,8 +1820,7 @@ describe('ToolApproval accessibility', () => {
       render(
         undefined,
         {
-          id: 'req-plan',
-          content: [],
+          ...planRequest,
           options: [
             {
               id: 'restore_previous',
@@ -1656,13 +1839,21 @@ describe('ToolApproval accessibility', () => {
         language,
       );
       const opts = optionButtons();
-      expect(opts).toHaveLength(3);
       expect(opts.map((o) => o.getAttribute('data-option-id'))).toEqual([
         'reject',
-        'restore_previous',
         'proceed_once',
       ]);
-      expect(optionLabels()).toEqual(expectedLabels);
+      expect(optionLabels()).toEqual([rejectLabel, allowLabel]);
+      const items = openApprovalMenu();
+      expect(items.map((option) => option.textContent)).toEqual([
+        allowLabel,
+        restoreLabel,
+      ]);
+      act(() => items[1].click());
+      expect(onConfirm).toHaveBeenCalledExactlyOnceWith(
+        planRequest.id,
+        'restore_previous',
+      );
     },
   );
 
@@ -1694,8 +1885,8 @@ describe('ToolApproval accessibility', () => {
         { id: 'reject', label: 'Reject', kind: 'reject_once' },
       ],
     });
-    expect(optionLabels()).toEqual([
-      'Reject',
+    expect(optionLabels()).toEqual(['Reject', 'Yes, allow once']);
+    expect(openApprovalMenu().map((option) => option.textContent)).toEqual([
       'Yes, allow once',
       'Yes, allow once',
     ]);
@@ -1711,7 +1902,11 @@ describe('ToolApproval accessibility', () => {
         { id: 'reject', label: 'Reject', kind: 'reject_once' },
       ],
     });
-    expect(optionLabels()).toEqual(['Reject', 'Allow A', 'Allow B']);
+    expect(optionLabels()).toEqual(['Reject', 'Allow A']);
+    expect(openApprovalMenu().map((option) => option.textContent)).toEqual([
+      'Allow A',
+      'Allow B',
+    ]);
   });
 
   it('re-enables confirmation when a new request arrives', () => {
@@ -2133,5 +2328,194 @@ describe('floating variant scroll layout', () => {
       '[aria-label="File diff"]',
     )!;
     expect(diffRegion.className).not.toContain('linesFill');
+  });
+});
+
+describe('ToolApproval RTL description isolation', () => {
+  it('isolates a machine tool title in the description under an RTL UI', () => {
+    // The transcript row for the same call wraps the daemon title in
+    // MachineText; the approval card must not bidi-reorder the very string
+    // the user is asked to approve.
+    render(
+      undefined,
+      {
+        ...request,
+        toolName: 'write_file',
+        title: 'Writing to مجلد/ملف.ts',
+        rawInput: { file_path: 'مجلد/ملف.ts', content: 'x' },
+      },
+      [],
+      'ar',
+    );
+    container!.dir = 'rtl';
+    const desc = container!.querySelector(`.${styles.desc}`)!;
+    expect(desc.querySelector('bdi[dir="ltr"]')?.textContent).toBe(
+      'Writing to مجلد/ملف.ts',
+    );
+  });
+
+  it('isolates the description when the request carries machine provenance', () => {
+    render(
+      undefined,
+      {
+        ...request,
+        toolName: 'write_file',
+        title: 'WriteFile: مجلد/ملف.ts',
+        titleIsMachine: true,
+      },
+      [],
+      'ar',
+    );
+    container!.dir = 'rtl';
+    const desc = container!.querySelector(`.${styles.desc}`)!;
+    expect(desc.querySelector('bdi[dir="ltr"]')?.textContent).toBe(
+      'WriteFile: مجلد/ملف.ts',
+    );
+  });
+
+  it('isolates a decorated shell command the producer stamped as machine text', () => {
+    // core decorates the command with ` [timeout: …ms]` / ` [in …]` /
+    // ` [background]`; the card shows that whole title, so the provenance the
+    // producer stamps must isolate it rather than the browser re-deriving it.
+    render(
+      undefined,
+      {
+        ...request,
+        toolName: 'run_shell_command',
+        title: 'npm test [timeout: 60000ms]',
+        titleIsMachine: true,
+        rawInput: { command: 'npm test', timeout: 60000 },
+      },
+      [],
+      'ar',
+    );
+    container!.dir = 'rtl';
+    const desc = container!.querySelector(`.${styles.desc}`)!;
+    expect(desc.querySelector('bdi[dir="ltr"]')?.textContent).toBe(
+      'npm test [timeout: 60000ms]',
+    );
+  });
+
+  // Legacy rows and older daemons carry no flag, so the card falls back to the
+  // transcript heuristic. core interpolates the directory raw and keeps every
+  // decoration it appends, while the browser rebuilds a friendly directory and
+  // drops the timeout, so the heuristic must accept the producer's framing.
+  it.each([
+    {
+      name: 'timeout',
+      toolName: 'run_shell_command',
+      title: 'Shell: npm test [timeout: 60000ms]',
+      rawInput: { command: 'npm test', timeout: 60000 },
+    },
+    {
+      name: 'raw directory',
+      toolName: 'run_shell_command',
+      title: 'Shell: ls [in /workspace/مجلد]',
+      rawInput: { command: 'ls', directory: '/workspace/مجلد' },
+    },
+    {
+      name: 'shell alias directory',
+      toolName: 'shell',
+      title: 'Shell Command: ls [in /workspace/مجلد]',
+      rawInput: { command: 'ls', directory: '/workspace/مجلد' },
+    },
+    {
+      name: 'directory and timeout',
+      toolName: 'run_shell_command',
+      title: 'Shell: ls [in /workspace/مجلد] [timeout: 5000ms]',
+      rawInput: {
+        command: 'ls',
+        directory: '/workspace/مجلد',
+        timeout: 5000,
+      },
+    },
+  ])(
+    'isolates a legacy decorated shell command ($name) without provenance',
+    ({ toolName, title, rawInput }) => {
+      render(undefined, { ...request, toolName, title, rawInput }, [], 'ar');
+      container!.dir = 'rtl';
+      const desc = container!.querySelector(`.${styles.desc}`)!;
+      expect(desc.querySelector('bdi[dir="ltr"]')?.textContent).toBe(title);
+    },
+  );
+
+  it('isolates a cwd-relative path title when the workspace is known', () => {
+    render(
+      undefined,
+      {
+        ...request,
+        toolName: 'write_file',
+        title: 'WriteFile: مجلد/ملف.ts',
+        rawInput: { file_path: '/workspace/مجلد/ملف.ts', content: 'x' },
+      },
+      [],
+      'ar',
+      undefined,
+      undefined,
+      undefined,
+      '/workspace',
+    );
+    container!.dir = 'rtl';
+    const desc = container!.querySelector(`.${styles.desc}`)!;
+    expect(desc.querySelector('bdi[dir="ltr"]')?.textContent).toBe(
+      'WriteFile: مجلد/ملف.ts',
+    );
+  });
+
+  it('keeps the description unisolated when the producer says it is prose', () => {
+    render(
+      undefined,
+      {
+        ...request,
+        toolName: 'write_file',
+        title: 'WriteFile: مجلد/ملف.ts',
+        titleIsMachine: false,
+      },
+      [],
+      'ar',
+    );
+    container!.dir = 'rtl';
+    const desc = container!.querySelector(`.${styles.desc}`)!;
+    expect(desc.querySelector('bdi')).toBeNull();
+    expect(desc.textContent).toBe('WriteFile: مجلد/ملف.ts');
+  });
+
+  it('does not isolate model-supplied description prose even with provenance', () => {
+    // The flag describes the daemon title; `rawInput.description` overrides
+    // the shown text with authored prose, which must keep the UI direction.
+    render(
+      undefined,
+      {
+        ...request,
+        toolName: 'write_file',
+        title: 'WriteFile: مجلد/ملف.ts',
+        titleIsMachine: true,
+        rawInput: { description: 'اكتب الملف المطلوب' },
+      },
+      [],
+      'ar',
+    );
+    container!.dir = 'rtl';
+    const desc = container!.querySelector(`.${styles.desc}`)!;
+    expect(desc.querySelector('bdi')).toBeNull();
+    expect(desc.textContent).toBe('اكتب الملف المطلوب');
+  });
+
+  it('does not isolate a prose title without machine framing', () => {
+    render(
+      undefined,
+      {
+        ...request,
+        toolName: 'agent',
+        title: 'Agent: research the codebase',
+        rawInput: { prompt: 'research the codebase' },
+      },
+      [],
+      'ar',
+    );
+    container!.dir = 'rtl';
+    const desc = container!.querySelector(`.${styles.desc}`)!;
+    expect(desc.querySelector('bdi')).toBeNull();
+    expect(desc.textContent).toBe('Agent: research the codebase');
   });
 });

@@ -57,7 +57,7 @@ The frontmatter is optional. Each field has a default:
 
 Custom styles appear in the `/output-style` picker after the built-ins, labelled with their source, and are re-read each time the picker opens or a name is given, so a new file needs no restart. Names are matched case-insensitively and must be unique: a project style overrides a user style of the same name, and either overrides a built-in of that name. A file that cannot be loaded is skipped and reported in the debug log while the other files still load — an empty body, an invalid name, a file larger than 25 kB (a style is a prompt, not a document), one that is not UTF-8 text, or one whose whole body is an HTML comment. HTML comments are stripped from the body, so a note to your teammates is not sent to the model.
 
-A style file may only read itself: a project file that is a symlink is skipped, a user file may be a symlink into your own home (a dotfiles setup) but not outside it, and a hard link is refused at either level.
+A style file may only read itself: a project file that is a symlink is skipped, a user file may be a symlink into your own home (a dotfiles setup) but not outside it, and a hard link is refused at either level. Setting `QWEN_HOME` moves where your styles are read from, not whose files they may name: a style in a relocated `$QWEN_HOME/output-styles/` may still symlink into your home directory, and one pointing outside both is skipped. Because a style's body is sent to the model as part of the system prompt, keep a relocated `QWEN_HOME` somewhere only you can write — on a shared or system-wide config directory, anyone who can write there could point a style at a file in your home.
 
 Custom styles are ignored in `--bare` and `--safe-mode`, which keep the built-ins only.
 

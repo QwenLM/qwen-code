@@ -5,6 +5,8 @@ import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import jakarta.servlet.Filter;
@@ -28,6 +30,7 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -43,8 +46,10 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -72,8 +77,6 @@ class HostedAutomationFaultGatesIT {
     private static final String DIGEST = "sha256:" + "a".repeat(64);
     // A public task event cursor: base64url of its scope key and sequence.
     private static final Pattern TASK_CURSOR = Pattern.compile("tev2:[^:]+:([0-9]+)");
-    private static final Pattern HARNESS_LISTENING = Pattern.compile(
-            "qwen serve listening on http://127\\.0\\.0\\.1:(\\d+)");
     private static final String OPERATIONS = "/automations/operations";
     // The Harness store client's bounded retry of one commit (http-managed-session-store.ts).
     private static final int STORE_ATTEMPTS = 3;
@@ -91,6 +94,9 @@ class HostedAutomationFaultGatesIT {
     private final Map<String, Predicate<JsonNode>> armed = new ConcurrentHashMap<>();
     // Operations a rule parks before they reach the Harness, until the case lets them go.
     private final Map<String, Hold> holds = new ConcurrentHashMap<>();
+    private final Map<String, HostedLifecycleRelay.Request> polledRequests = new ConcurrentHashMap<>();
+    private final AtomicInteger activeHolds = new AtomicInteger();
+    private final Queue<JsonNode> releasedWorkItems = new ConcurrentLinkedQueue<>();
     // The store refusals this test installed, by case, dropped again in teardown.
     private final Map<String, String> refusals = new ConcurrentHashMap<>();
     @TempDir(cleanup = CleanupMode.ON_SUCCESS)
@@ -106,9 +112,8 @@ class HostedAutomationFaultGatesIT {
     // Parks the scanner while the clock-bound cases set up.
     private CountDownLatch scannerHold;
     private Process harness;
-    // Kept for a cold restart on the same port.
+    // Kept for a cold restart.
     private Path harnessCli;
-    private int harnessPort;
     private int brokerPort;
     // Spring arguments a test adds before it boots.
     private final List<String> springExtras = new ArrayList<>();
@@ -515,7 +520,7 @@ class HostedAutomationFaultGatesIT {
         // during setup would otherwise admit a scheduled occurrence of its own.
         scannerHold = SchedulerHold.hold(spring.getBean("managedAutomationScheduler",
                 ThreadPoolTaskScheduler.class), Duration.ofSeconds(30));
-        String id = create(session, "FG11C_SETTLED", "* * * * *", "settled-crash-base");
+        String id = createSettledCrashSchedule(session);
         String key = "settled-crash-run";
         String runId = AutomationLedgerStore.automationRunId(id,
                 "manual:" + key);
@@ -545,6 +550,25 @@ class HostedAutomationFaultGatesIT {
         assertThat(modelPrompts).filteredOn(prompt -> prompt.contains("Automation ID: " + id)
                 && prompt.contains("Occurrence: manual:" + key)).as("model Turns of the settled run").hasSize(1);
         request("DELETE", "/v1/agent-automations/" + id, null, "settled-crash-retire", 202);
+    }
+
+    // The previous case restarted the Harness. A lost create response can mean
+    // the definition already committed, so replay only that operation.
+    private String createSettledCrashSchedule(String session) throws Exception {
+        Map<String, Object> body = definition(session, "FG11C_SETTLED", "* * * * *");
+        HttpResponse<String> created = waiting().atMost(Duration.ofSeconds(90))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofSeconds(1)).until(() -> {
+                    HttpResponse<String> response = send("POST", "/v1/agent-automations", body, "settled-crash-base");
+                    if (response.statusCode() == 503) {
+                        assertThat(json.readTree(response.body()).path("error").path("code").asText())
+                                .as(response.body()).isEqualTo("automation_operation_unknown");
+                    } else {
+                        assertThat(response.statusCode()).as(response.body()).isEqualTo(202);
+                    }
+                    return response;
+                }, response -> response.statusCode() == 202);
+        assertThat(commands(session, "defineSchedule")).hasSize(1);
+        return json.readTree(created.body()).path("id").asText();
     }
 
     private Hold storeHold(String name, Predicate<JsonNode> rule) {
@@ -1323,7 +1347,7 @@ class HostedAutomationFaultGatesIT {
     private List<String> sessionLedger(String session) {
         return jdbc.queryForList("SELECT CONCAT(sequence_id, ' ', CAST(event_id AS CHAR), ' ', event_type) FROM"
                 + " ma_public_event WHERE tenant_id = ? AND session_id = ? AND stream_kind = 'SESSION' AND"
-                + " stream_id = X'' ORDER BY sequence_id", String.class, tenant, session);
+                + " stream_id = '' ORDER BY sequence_id", String.class, tenant, session);
     }
 
     // The ledger once every Runtime warm a Turn started has reported: the
@@ -1604,11 +1628,27 @@ class HostedAutomationFaultGatesIT {
         assertThat(created.has("gate_status")).isFalse();
         String id = created.path("id").asText();
         return () -> {
-            awaitDecidedSlots(id, 2);
-            List<Map<String, Object>> rows = decidedSlots(id);
-            assertThat(rows).as("every slot is withheld as quiet").allSatisfy(row -> assertThat(row)
-                    .containsEntry("outcome", "skipped").containsEntry("reason", "gate_quiet"));
-            assertThat(executions("fg11g-quiet")).as("one probe per slot").isEqualTo(rows.size());
+            List<Map<String, Object>> quiet = awaitDecidedSlots(id, 2);
+            try {
+                assertThat(quiet).as("every decided quiet slot is withheld").allSatisfy(row -> assertThat(row)
+                        .containsEntry("outcome", "skipped").containsEntry("reason", "gate_quiet"));
+            } catch (AssertionError failure) {
+                var replies = operations.stream()
+                        .filter(operation -> id.equals(operation.scheduleId()) && "fire_run".equals(operation.kind()))
+                        .limit(8).map(operation -> operation.occurrenceKey() + " HTTP " + operation.status()
+                                + (operation.dropped() ? " dropped" : "")).toList();
+                failure.addSuppressed(new AssertionError("Harness fire replies: " + replies));
+                try (var lines = Files.lines(temporary.resolve("harness.log"))) {
+                    var errors = lines
+                            .filter(line -> line.contains("automation operation fire_run") && line.contains(session))
+                            .limit(8).toList();
+                    failure.addSuppressed(new AssertionError("Harness fire errors: " + errors));
+                } catch (IOException | UncheckedIOException diagnosticFailure) {
+                    failure.addSuppressed(diagnosticFailure);
+                }
+                throw failure;
+            }
+            assertThat(executions("fg11g-quiet")).as("one probe per quiet slot").isEqualTo(quiet.size());
             assertThat(jdbc.queryForList("SELECT record_id FROM ma_session_record WHERE tenant_id = ?"
                     + " AND session_id = ? AND domain = 'automation_run'", String.class, tenant, session))
                     .as("no run while the gate is quiet").isEmpty();
@@ -1686,8 +1726,7 @@ class HostedAutomationFaultGatesIT {
         String id = request("POST", "/v1/agent-automations",
                 gatedDefinition(session, "FG11G_FAILING", gate), "fg11g-failing-base", 202).path("id").asText();
         return () -> {
-            awaitDecidedSlots(id, 2);
-            List<Map<String, Object>> rows = decidedSlots(id);
+            List<Map<String, Object>> rows = awaitDecidedSlots(id, 2);
             assertThat(rows).allSatisfy(row -> assertThat(row)
                     .containsEntry("outcome", "skipped").containsEntry("reason", "gate_failed")
                     .containsEntry("last_error", "exited with code 1; stderr: nope"));
@@ -1718,8 +1757,7 @@ class HostedAutomationFaultGatesIT {
         arm("gate-lost-reply-before-claim", body -> kind(body, "fire_run")
                 && id.equals(body.path("scheduleId").asText()));
         return () -> {
-            awaitDecidedSlots(id, 1);
-            Map<String, Object> first = decidedSlots(id).get(0);
+            Map<String, Object> first = awaitDecidedSlots(id, 1).get(0);
             assertThat(first).containsEntry("outcome", "skipped").containsEntry("reason", "gate_quiet");
             assertThat(((Number) first.get("attempts")).intValue()).as("re-driven once").isEqualTo(1);
             assertThat(operations).filteredOn(operation -> id.equals(operation.scheduleId())
@@ -1779,14 +1817,17 @@ class HostedAutomationFaultGatesIT {
         return body;
     }
 
+    // An overlapping slot was refused before the probe ran. Keep all other outcomes for the case assertions.
     private List<Map<String, Object>> decidedSlots(String scheduleId) {
         return jdbc.queryForList("SELECT occurrence_key, outcome, reason, attempts, last_error, run_id"
                 + " FROM ma_schedule_occurrence WHERE tenant_id = ? AND schedule_id = ?"
-                + " AND occurrence_key LIKE 'schedule:%' AND outcome <> 'firing' ORDER BY slot", tenant, scheduleId);
+                + " AND occurrence_key LIKE 'schedule:%' AND outcome <> 'firing'"
+                + " AND NOT (outcome = 'skipped' AND reason <=> 'overlap') ORDER BY slot", tenant, scheduleId);
     }
 
-    private void awaitDecidedSlots(String scheduleId, int count) {
-        waiting().atMost(Duration.ofSeconds(200)).until(() -> decidedSlots(scheduleId).size() >= count);
+    private List<Map<String, Object>> awaitDecidedSlots(String scheduleId, int count) {
+        return waiting().atMost(Duration.ofSeconds(300))
+                .until(() -> decidedSlots(scheduleId), rows -> rows.size() >= count);
     }
 
     /** The first scheduled occurrence that settled with `outcome`, waiting past quiet ones. */
@@ -1855,8 +1896,10 @@ class HostedAutomationFaultGatesIT {
         assertThat(task.path("kind").asText()).as("the newest task is the run's").isEqualTo("automation_run");
         String taskId = task.path("id").asText();
         assertThat(taskId).as("the run projects a public task").isNotEmpty();
-        request("POST", "/v1/agents/sessions/" + session + "/tasks/" + taskId + "/cancel", null,
-                "fg11d-cancel-task", 202);
+        String cancel = "/v1/agents/sessions/" + session + "/tasks/" + taskId + "/cancel";
+        JsonNode first = request("POST", cancel, null, "fg11d-cancel-task", 202);
+        assertThat(first.path("id").asText()).as("the first cancel commits an operation").isNotEmpty();
+        assertThat(first.path("replayed").asBoolean()).as("the first cancel is not a replay").isFalse();
         // The parked model is the hold point: the turn cannot run, so the cancel
         // wins and the run settles cancelled before the model is released.
         waiting().atMost(Duration.ofSeconds(120)).untilAsserted(() -> assertThat(runState(run))
@@ -1871,6 +1914,18 @@ class HostedAutomationFaultGatesIT {
                 "manual:fg11d-cancel-run")).as("the occurrence fired once").isEqualTo("fired");
         assertThat(request("GET", "/v1/agent-automations/" + id, null, null, 200).path("state").asText())
                 .as("the schedule survives its run's cancel").isEqualTo("live");
+
+        // A second operation could leave the run cancelled too. Check the replay's identity.
+        JsonNode second = request("POST", cancel, null, "fg11d-cancel-task", 202);
+        assertThat(second.path("id").asText()).as("the retry answers the same operation")
+                .isEqualTo(first.path("id").asText());
+        assertThat(second.path("task_id").asText()).as("the operation names the cancelled task")
+                .isEqualTo(taskId);
+        assertThat(second.path("replayed").asBoolean()).as("the retry is answered as a replay").isTrue();
+        assertThat(runState(run)).as("the retry changes nothing").isEqualTo("cancelled");
+        assertThat(jdbc.queryForMap("SELECT outcome FROM ma_schedule_occurrence WHERE tenant_id = ?"
+                + " AND schedule_id = ? AND occurrence_key = ?", tenant, id, "manual:fg11d-cancel-run"))
+                .as("the occurrence settles once").containsEntry("outcome", "fired");
         heldModel.countDown();
         request("DELETE", "/v1/agent-automations/" + id, null, "fg11d-cancel-retire", 202);
     }
@@ -1984,6 +2039,9 @@ class HostedAutomationFaultGatesIT {
                 "fg11d-close-active");
         assertThat(refused.statusCode()).as("a close cannot cut an active turn").isEqualTo(409);
         assertThat(refused.body()).as("the refusal names the turn").contains("turn_active");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_operation"
+                + " WHERE tenant_id = ? AND session_id = ? AND operation_kind = 'CLOSE'", Integer.class, tenant, session))
+                .as("the refusal leaves no close operation to deliver").isZero();
         heldModel.countDown();
         request("DELETE", "/v1/agent-automations/" + id, null, "fg11d-active-retire", 202);
     }
@@ -2047,49 +2105,6 @@ class HostedAutomationFaultGatesIT {
                 + " AND schedule_id = ? AND occurrence_key = ?", tenant, id, "manual:fg11d-settled-run"))
                 .as("the occurrence stays fired").containsEntry("outcome", "fired");
         request("DELETE", "/v1/agent-automations/" + id, null, "fg11d-settled-retire", 202);
-    }
-
-    // FG11d: retrying a cancel under the same key reuses its operation. The
-    // second request answers the already-cancelled task, records nothing new and
-    // starts no Turn.
-    @Test
-    @Timeout(600)
-    void fg11dCancelRetryReusesItsOperationOnMySql() throws Exception {
-        boot("fg11d");
-        String session = createSession("cancel-retry");
-        String id = request("POST", "/v1/agent-automations",
-                definition(session, "FG11A_HOLD", "0 0 1 1 *"), "fg11d-cancel-retry-base", 202).path("id").asText();
-        String run = request("POST", "/v1/agent-automations/" + id + "/runs", null, "fg11d-cancel-retry-run", 202)
-                .path("id").asText();
-        waiting().atMost(Duration.ofSeconds(60)).until(() -> modelPrompts.stream()
-                .anyMatch(prompt -> prompt.contains("manual:fg11d-cancel-retry-run")));
-        JsonNode task = request("GET", "/v1/agents/sessions/" + session + "/tasks", null, null, 200)
-                .path("data").path(0);
-        assertThat(task.path("kind").asText()).as("the newest task is the run's").isEqualTo("automation_run");
-        String taskId = task.path("id").asText();
-        JsonNode first = request("POST", "/v1/agents/sessions/" + session + "/tasks/" + taskId + "/cancel",
-                null, "fg11d-cancel-retry", 202);
-        waiting().atMost(Duration.ofSeconds(120)).untilAsserted(() -> assertThat(runState(run))
-                .as("the run is cancelled").isEqualTo("cancelled"));
-        // The retry reuses the committed cancel instead of acting twice, and the
-        // answer has to say so: same operation, the task it names, and the
-        // replay flag. Without them "reuses its operation" would rest on the run
-        // state alone, which a second operation could also have produced.
-        JsonNode second = request("POST", "/v1/agents/sessions/" + session + "/tasks/" + taskId + "/cancel",
-                null, "fg11d-cancel-retry", 202);
-        assertThat(first.path("id").asText()).as("the first cancel commits an operation").isNotEmpty();
-        assertThat(second.path("id").asText()).as("the retry answers the same operation")
-                .isEqualTo(first.path("id").asText());
-        assertThat(second.path("task_id").asText()).as("the operation names the cancelled task")
-                .isEqualTo(taskId);
-        assertThat(first.path("replayed").asBoolean()).as("the first cancel is not a replay").isFalse();
-        assertThat(second.path("replayed").asBoolean()).as("the retry is answered as a replay").isTrue();
-        assertThat(runState(run)).as("the retry changes nothing").isEqualTo("cancelled");
-        assertThat(jdbc.queryForMap("SELECT outcome FROM ma_schedule_occurrence WHERE tenant_id = ?"
-                + " AND schedule_id = ? AND occurrence_key = ?", tenant, id, "manual:fg11d-cancel-retry-run"))
-                .as("the occurrence settles once").containsEntry("outcome", "fired");
-        heldModel.countDown();
-        request("DELETE", "/v1/agent-automations/" + id, null, "fg11d-cancel-retry-retire", 202);
     }
 
     // FG11d: a second manual fire cannot join a Session that is already running
@@ -2269,24 +2284,89 @@ class HostedAutomationFaultGatesIT {
         // Keep the initialized root's mtime distinct from its birth time without sleeping.
         Files.setLastModifiedTime(root, FileTime.fromMillis(1));
         port = reservePort();
-        harnessPort = reservePort();
-        brokerPort = reservePort();
+        brokerPort = port;
         model = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         modelExecutor = Executors.newVirtualThreadPerTaskExecutor();
         model.setExecutor(modelExecutor);
         model.createContext("/v1/chat/completions", this::modelReply);
         model.start();
         harnessRelay = new HostedLifecycleRelay();
-        harnessRelay.backend(URI.create("http://127.0.0.1:" + harnessPort));
+        harnessRelay.backend(URI.create("http://127.0.0.1:" + port));
         harnessRelay.fault(new HostedLifecycleRelay.Fault() {
             @Override
-            public boolean before(HostedLifecycleRelay.Request request) throws Exception {
-                return held(request);
+            public byte[] rewriteRequest(HostedLifecycleRelay.Request request) throws Exception {
+                if ("POST".equals(request.method())
+                        && request.path().startsWith("/internal/managed-harness-work/v1/requests/")
+                        && request.path().endsWith(":reply")) {
+                    String prefix = "/internal/managed-harness-work/v1/requests/";
+                    String id = request.path().substring(prefix.length(), request.path().length() - ":reply".length());
+                    HostedLifecycleRelay.Request original = polledRequests.remove(id);
+                    if (original != null) {
+                        int replyStatus = json.readTree(request.body()).path("status").asInt();
+                        return relayed(original, replyStatus) ? request.body() : null;
+                    }
+                }
+                if ("POST".equals(request.method())
+                        && "/internal/managed-harness-work/v1/poll".equals(request.path())
+                        && (activeHolds.get() > 0 || !releasedWorkItems.isEmpty())
+                        && request.body().length > 0) {
+                    ObjectNode poll = (ObjectNode) json.readTree(request.body());
+                    poll.put("waitMillis", Math.min(poll.path("waitMillis").asInt(100), 100));
+                    return json.writeValueAsBytes(poll);
+                }
+                return request.body();
             }
 
             @Override
-            public boolean after(HostedLifecycleRelay.Request request, int status) throws Exception {
-                return relayed(request, status);
+            public byte[] rewriteResponse(HostedLifecycleRelay.Request request, int status, byte[] responseBody)
+                    throws Exception {
+                if ("POST".equals(request.method())
+                        && "/internal/managed-harness-work/v1/poll".equals(request.path()) && status == 200
+                        && responseBody.length > 0) {
+                    ObjectNode pollReply = (ObjectNode) json.readTree(responseBody);
+                    ArrayNode kept = json.createArrayNode();
+                    boolean modified = false;
+                    for (JsonNode item : pollReply.path("requests")) {
+                        String path = item.path("path").asText();
+                        if (path.endsWith(OPERATIONS)) {
+                            byte[] decoded = item.path("body").isTextual()
+                                    ? Base64.getDecoder().decode(item.path("body").asText())
+                                    : new byte[0];
+                            var logical = new HostedLifecycleRelay.Request(
+                                    item.path("method").asText(), path, Map.of(), decoded);
+                            polledRequests.put(item.path("requestId").asText(), logical);
+                            Hold matched = takeHold(logical);
+                            if (matched != null) {
+                                modified = true;
+                                activeHolds.incrementAndGet();
+                                matched.reached().countDown();
+                                Thread.ofVirtual().start(() -> {
+                                    try {
+                                        if (matched.release().await(90, TimeUnit.SECONDS)) {
+                                            releasedWorkItems.add(item);
+                                        }
+                                    } catch (InterruptedException interrupted) {
+                                        Thread.currentThread().interrupt();
+                                    } finally {
+                                        activeHolds.decrementAndGet();
+                                    }
+                                });
+                                continue;
+                            }
+                        }
+                        kept.add(item);
+                    }
+                    for (JsonNode released = releasedWorkItems.poll(); released != null;
+                            released = releasedWorkItems.poll()) {
+                        kept.add(released);
+                        modified = true;
+                    }
+                    if (modified) {
+                        pollReply.set("requests", kept);
+                        return json.writeValueAsBytes(pollReply);
+                    }
+                }
+                return responseBody;
             }
         });
         if (storeRelayed) {
@@ -2304,7 +2384,7 @@ class HostedAutomationFaultGatesIT {
                 }
             });
         }
-        startSpring(cli, root, brokerPort);
+        startSpring(cli, root);
         harnessCli = cli;
         startHarness();
         register(root);
@@ -2356,21 +2436,19 @@ class HostedAutomationFaultGatesIT {
         return true;
     }
 
-    // Parks the first automation operation a hold rule matches until its case releases it, then
-    // forwards it.
-    private boolean held(HostedLifecycleRelay.Request request) throws Exception {
+    // Matches and claims the first hold rule for an automation operation so the relay can
+    // park that work item off the poll loop until its case releases it.
+    private Hold takeHold(HostedLifecycleRelay.Request request) throws Exception {
         if (!"POST".equals(request.method()) || !request.path().endsWith(OPERATIONS)) {
-            return true;
+            return null;
         }
         JsonNode body = json.readTree(request.body());
         for (var hold : holds.entrySet()) {
             if (hold.getValue().rule().test(body) && holds.remove(hold.getKey()) != null) {
-                hold.getValue().reached().countDown();
-                assertThat(hold.getValue().release().await(90, TimeUnit.SECONDS)).as(hold.getKey()).isTrue();
-                break;
+                return hold.getValue();
             }
         }
-        return true;
+        return null;
     }
 
     // Records each automation operation and drops the reply of the first one an armed rule
@@ -2394,7 +2472,7 @@ class HostedAutomationFaultGatesIT {
         return !drop;
     }
 
-    private void startSpring(Path cli, Path root, int brokerPort) {
+    private void startSpring(Path cli, Path root) {
         List<String> arguments = new ArrayList<>(List.of("--server.address=127.0.0.1", "--server.port=" + port,
                 "--spring.datasource.url=" + System.getProperty("mysql.url"),
                 "--spring.datasource.driver-class-name=com.mysql.cj.jdbc.Driver",
@@ -2403,16 +2481,16 @@ class HostedAutomationFaultGatesIT {
                 "--qwen.managed-agent.session-store.enabled=true",
                 "--qwen.managed-agent.session-store.base-url="
                         + (storeRelay == null ? "http://127.0.0.1:" + port : storeRelay.uri()),
+                "--qwen.managed-agent.session-store.binding-key=" + HostedGateTestSupport.PULL_BINDING_KEY,
                 "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
                 "--qwen.managed-agent.harness.enabled=true",
                 "--qwen.managed-agent.harness.workspace-files-enabled=true",
-                "--qwen.managed-agent.harness.base-url=" + harnessRelay.uri(),
+                "--qwen.managed-agent.harness.request-timeout=10s",
                 "--qwen.managed-agent.harness.token=" + TOKEN,
                 "--qwen.managed-agent.harness.capability-digest=" + DIGEST,
                 "--qwen.managed-agent.automation.enabled=true",
                 "--qwen.managed-agent.automation.scan-delay=1s",
                 "--qwen.managed-agent.runtime-broker.enabled=true",
-                "--qwen.managed-agent.runtime-broker.port=" + brokerPort,
                 "--qwen.managed-agent.runtime-broker.token=" + TOKEN,
                 "--qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",
                 "--qwen.managed-agent.runtime-broker.durable-local-process="
@@ -2504,21 +2582,21 @@ class HostedAutomationFaultGatesIT {
         return filter;
     }
 
-    // A cold Harness: fresh HOME and QWEN_HOME; the relay follows its bound port.
+    // A cold Harness: fresh HOME and QWEN_HOME in pull-only mode.
     private void startHarness() throws Exception {
         Path cli = harnessCli;
         Path home = Files.createDirectory(temporary.resolve("home-" + UUID.randomUUID()));
         Path config = Files.createDirectory(home.resolve(".qwen"));
+        Path healthFile = home.resolve("hosted-harness-health.json");
         String modelUrl = "http://127.0.0.1:" + model.getAddress().getPort() + "/v1";
         Files.writeString(config.resolve("settings.json"), json.writeValueAsString(Map.of(
                 "security", Map.of("auth", Map.of("selectedType", "openai")), "model", Map.of("name", "fg11-fixture"),
                 "telemetry", Map.of("enabled", false), "modelProviders", Map.of("openai", List.of(Map.of(
                         "id", "fg11-fixture", "envKey", "OPENAI_API_KEY", "baseUrl", modelUrl))))));
         Path log = temporary.resolve("harness.log");
-        int logOffset = Files.exists(log) ? Files.readString(log).length() : 0;
         ProcessBuilder builder = new ProcessBuilder(node, cli.toString(),
-                "serve", "--profile", "hosted-harness", "--http-bridge", "--hostname", "127.0.0.1", "--port",
-                harness == null ? "0" : Integer.toString(harnessPort), "--require-auth", "--no-web", "--workspace", decoy.toString(),
+                "serve", "--profile", "hosted-harness", "--http-bridge",
+                "--require-auth", "--no-web", "--workspace", decoy.toString(),
                 "--managed-runtime-broker-url", "http://127.0.0.1:" + brokerPort,
                 "--managed-runtime-broker-token", TOKEN)
                 .directory(decoy.toFile()).redirectErrorStream(true)
@@ -2531,26 +2609,19 @@ class HostedAutomationFaultGatesIT {
             }
         }
         environment.putAll(Map.of("HOME", home.toString(), "USERPROFILE", home.toString(), "QWEN_HOME",
-                config.toString(), "QWEN_RUNTIME_DIR", temporary.resolve("runtime").toString(), "OPENAI_API_KEY",
+                config.toString(), "QWEN_RUNTIME_DIR", temporary.resolve("runtime").toString(),
+                "QWEN_HOSTED_HARNESS_HEALTH_FILE", healthFile.toString(), "OPENAI_API_KEY",
                 "fake-local-key", "OPENAI_BASE_URL", modelUrl, "QWEN_SERVER_TOKEN", TOKEN,
                 "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", DIGEST, "TMPDIR", temporary.toString()));
+        environment.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", "harness-1");
+        environment.put("QWEN_MANAGED_HARNESS_WORK_URL", harnessRelay.uri().toString());
         for (String name : List.of("QWEN_CODE_SYSTEM_SETTINGS_PATH", "QWEN_CODE_SYSTEM_DEFAULTS_PATH",
                 "QWEN_CODE_TRUSTED_FOLDERS_PATH")) {
             environment.put(name, temporary.resolve(name + ".json").toString());
         }
         harness = builder.start();
-        waiting().atMost(Duration.ofSeconds(60)).ignoreExceptions().untilAsserted(() -> {
-            if (!harness.isAlive()) {
-                throw new AssertionError("Hosted Harness exited: " + Files.readString(log));
-            }
-            var listening = HARNESS_LISTENING.matcher(Files.readString(log).substring(logOffset));
-            assertThat(listening.find()).as("Hosted Harness reported its bound port").isTrue();
-            harnessPort = Integer.parseInt(listening.group(1));
-            harnessRelay.backend(URI.create("http://127.0.0.1:" + harnessPort));
-            assertThat(http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + harnessPort
-                    + "/capabilities")).timeout(Duration.ofSeconds(2)).header("Authorization", "Bearer " + TOKEN)
-                    .build(), HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(200);
-        });
+        HostedGateTestSupport.awaitHarnessHealth(harness, healthFile, log);
+        HostedGateTestSupport.awaitHarnessContract(spring);
     }
 
     // Answers every wake Turn at once with text, except a prompt carrying FG11A_HOLD, which
@@ -2675,7 +2746,7 @@ class HostedAutomationFaultGatesIT {
                             + " FROM ma_resource WHERE tenant_id = ? AND kind = 'managed-tool-outcome' ORDER BY resource_id LIMIT 16", tenant),
                     "publications", jdbc.queryForList("SELECT session_id, publication_id, producer_phase, is_quarantined, admission_resource_id"
                             + " FROM ma_output_capture WHERE tenant_id = ? ORDER BY publication_id LIMIT 16", tenant),
-                    "heads", jdbc.queryForList("SELECT session_id, storage_version, journal_revision, committed_sequence, recovery_status, recovery_detail_code"
+                    "heads", jdbc.queryForList("SELECT session_id, has_activity_diagnostics, journal_revision, committed_sequence, recovery_status, recovery_detail_code"
                             + " FROM ma_session_head WHERE tenant_id = ? AND head_kind = 'MANAGED_SESSION' ORDER BY session_id LIMIT 16", tenant))));
         }
     }

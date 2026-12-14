@@ -55,6 +55,9 @@ export interface UIActions {
   closeSettingsDialog: () => void;
   closeStatusLineDialog: () => void;
   notifyStatusLineSettingsChanged: (config: StatusLinePresetConfig) => void;
+  setStatusLinePreviewConfig: (
+    config: StatusLinePresetConfig | undefined,
+  ) => void;
   closeMemoryDialog: () => void;
   closeModelDialog: () => void;
   openModelDialog: (options?: {
@@ -80,6 +83,7 @@ export interface UIActions {
     choice: ProjectHooksApprovalChoice,
   ) => void;
   setConstrainHeight: (value: boolean) => void;
+  setInputPrefixWidth?: (width: number) => void;
   onEscapePromptChange: (show: boolean) => void;
   onTabConsumerChange: (active: boolean) => void;
   refreshStatic: () => void;

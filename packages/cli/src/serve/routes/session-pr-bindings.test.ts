@@ -11,11 +11,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PR_BINDING_ROLES } from '@qwen-code/channel-base';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   PR_BINDING_ROLES as CORE_PR_BINDING_ROLES,
-  Storage,
   upsertSessionPr,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import type { BridgeSessionSummary } from '@qwen-code/acp-bridge/bridgeTypes';
 import type {
   WorkspaceEntry,
@@ -23,7 +23,10 @@ import type {
   WorkspaceRuntime,
 } from '../workspace-registry.js';
 import { createWorkspaceGenerationGuard } from '../workspace-registry.js';
-import { registerSessionPrBindingsRoutes } from './session-pr-bindings.js';
+import {
+  hydrateSessionPrsForStatus,
+  registerSessionPrBindingsRoutes,
+} from './session-pr-bindings.js';
 
 const watchMocks = vi.hoisted(() => ({
   collectActivePrWatches: vi.fn(),
@@ -236,6 +239,7 @@ function makeEntry(
 function appHarness(opts: {
   entries: WorkspaceEntry[];
   registryError?: Error;
+  daemonLog?: { warn: ReturnType<typeof vi.fn> };
 }) {
   const app = express();
   const sendBridgeError = vi.fn(
@@ -245,12 +249,15 @@ function appHarness(opts: {
   );
   registerSessionPrBindingsRoutes(app, {
     workspaceRegistry: {
+      getEntryByWorkspaceId: (id: string) =>
+        opts.entries.find((entry) => entry.workspaceId === id),
       listAllEntries: () => {
         if (opts.registryError) throw opts.registryError;
         return opts.entries;
       },
     } as never,
     sendBridgeError: sendBridgeError as never,
+    daemonLog: opts.daemonLog as never,
   });
   return { app, sendBridgeError };
 }
@@ -272,6 +279,80 @@ async function fetchBindings(entries: WorkspaceEntry[]): Promise<BindingsBody> {
   expect(res.status).toBe(200);
   return res.body as BindingsBody;
 }
+
+describe('GET /workspaces/:workspace/pr-links', () => {
+  it('projects only the selected runtime and never exposes URL secrets or comment data', async () => {
+    const cwd = await makeWorkspace();
+    const other = await makeWorkspace();
+    await seedBinding(other, SESSION_B, [99]);
+    liveSessions.set(cwd, [
+      liveSummary(cwd, SESSION_A, {
+        prs: [
+          {
+            number: 4,
+            role: 'review',
+            url: 'https://user:secret@ghe.example:8443/O/R/pull/4/files?token=secret',
+            activity: {
+              observedAt: '2026-01-01T00:00:00Z',
+              checks: 'pending',
+              approvedBy: ['secret'],
+            },
+          },
+        ],
+      }),
+    ]);
+    const { app } = appHarness({
+      entries: [
+        makeEntry(makeRuntime(other, { primary: true })),
+        makeEntry(makeRuntime(cwd)),
+      ],
+    });
+    const res = await request(app)
+      .get(`/workspaces/${encodeURIComponent(cwd)}/pr-links`)
+      .expect(200);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.body).toEqual({
+      partial: false,
+      links: [
+        {
+          sessionId: SESSION_A,
+          kind: 'binding',
+          role: 'review',
+          url: 'https://ghe.example:8443/O/R/pull/4',
+          activity: { observedAt: '2026-01-01T00:00:00Z', checks: 'pending' },
+        },
+      ],
+    });
+    expect(watchMocks.collectActivePrWatches).not.toHaveBeenCalled();
+  });
+
+  it('withholds a scan when its generation closes', async () => {
+    const cwd = await makeWorkspace();
+    const entry = makeEntry(makeRuntime(cwd));
+    await seedBinding(cwd, SESSION_A, [12]);
+    const { app } = appHarness({ entries: [entry] });
+    entry.current!.guard.close();
+    const res = await request(app).get(
+      `/workspaces/${encodeURIComponent(cwd)}/pr-links`,
+    );
+    expect(res.status).toBe(503);
+    expect(res.body.links).toBeUndefined();
+  });
+
+  it('rejects unknown, untrusted primary and draining selectors without fallback', async () => {
+    const { app } = appHarness({
+      entries: [
+        makeEntry(makeRuntime('primary', { primary: true, trusted: false })),
+        makeEntry(makeRuntime('old'), 'draining'),
+      ],
+    });
+    await request(app).get('/workspaces/missing/pr-links').expect(400);
+    await request(app).get('/workspaces/primary/pr-links').expect(403);
+    const res = await request(app).get('/workspaces/old/pr-links');
+    expect(res.status).toBe(503);
+    expect(res.body.links).toBeUndefined();
+  });
+});
 
 describe('GET /sessions/pr-bindings', () => {
   it('keeps the channel-side role vocabulary identical to core', () => {
@@ -1192,5 +1273,97 @@ describe('GET /sessions/pr-bindings', () => {
 
     expect(body.partial).toBe(false);
     expect(body.bindings[0]?.prs[0]).not.toHaveProperty('watching');
+  });
+
+  it('keeps bindings complete and emits one deduped daemonLog warning on malformed sidecar fields', async () => {
+    const cwd = await makeWorkspace();
+    await seedTranscript(cwd, SESSION_A);
+    const prPath = await seedBinding(cwd, SESSION_A, []);
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 19134,
+            url: 'https://github.com/acme/widgets/pull/19134',
+            createdAt: '2026-12-03T22:06:28.323Z',
+            state: 'open',
+            issues: [19110],
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    const daemonLog = { warn: vi.fn() };
+    const { app } = appHarness({
+      entries: [makeEntry(makeRuntime(cwd))],
+      daemonLog,
+    });
+
+    const first = await request(app).get('/sessions/pr-bindings');
+    const second = await request(app).get('/sessions/pr-bindings');
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect((first.body as BindingsBody).partial).toBe(false);
+    expect((first.body as BindingsBody).bindings[0]?.prs[0]?.number).toBe(
+      19134,
+    );
+    expect(daemonLog.warn).toHaveBeenCalledTimes(1);
+    expect(daemonLog.warn).toHaveBeenCalledWith(
+      'session PR sidecar dropped malformed field',
+      { sessionId: SESSION_A, dropped: '#19134 (issues)' },
+    );
+    // The durable marker is sidecar bookkeeping, never a published field.
+    expect(JSON.stringify(first.body)).not.toContain('issuesDropped');
+
+    // The status surface reads the same file, so it must share the dedupe
+    // identity with the scan rather than warn a second time for it.
+    await hydrateSessionPrsForStatus(prPath, SESSION_A, {}, daemonLog as never);
+    expect(daemonLog.warn).toHaveBeenCalledTimes(1);
+
+    const entryOf = (extra: Record<string, unknown>) =>
+      JSON.stringify({
+        prs: [
+          {
+            number: 19134,
+            url: 'https://github.com/acme/widgets/pull/19134',
+            createdAt: '2026-12-03T22:06:28.323Z',
+            state: 'open',
+            ...extra,
+          },
+        ],
+      });
+
+    // A clean read re-arms the session: healing then re-breaking the same
+    // shape must warn again rather than stay silent for the daemon's life.
+    await fsp.writeFile(prPath, entryOf({}), 'utf-8');
+    await request(app).get('/sessions/pr-bindings');
+    expect(daemonLog.warn).toHaveBeenCalledTimes(1);
+    await fsp.writeFile(prPath, entryOf({ issues: [19110] }), 'utf-8');
+    await request(app).get('/sessions/pr-bindings');
+    expect(daemonLog.warn).toHaveBeenCalledTimes(2);
+
+    // A different dropped shape is new information and warns immediately.
+    await fsp.writeFile(
+      prPath,
+      entryOf({ activity: { observedAt: 'not-a-time' } }),
+      'utf-8',
+    );
+    await request(app).get('/sessions/pr-bindings');
+    expect(daemonLog.warn).toHaveBeenCalledTimes(3);
+    expect(daemonLog.warn).toHaveBeenLastCalledWith(
+      'session PR sidecar dropped malformed field',
+      { sessionId: SESSION_A, dropped: '#19134 (activity)' },
+    );
+
+    // Off-vocabulary non-routing metadata flows through the same channel.
+    await fsp.writeFile(prPath, entryOf({ source: 'manual' }), 'utf-8');
+    await request(app).get('/sessions/pr-bindings');
+    expect(daemonLog.warn).toHaveBeenCalledTimes(4);
+    expect(daemonLog.warn).toHaveBeenLastCalledWith(
+      'session PR sidecar dropped malformed field',
+      { sessionId: SESSION_A, dropped: '#19134 (source)' },
+    );
   });
 });

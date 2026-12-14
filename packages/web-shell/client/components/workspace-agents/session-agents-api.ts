@@ -32,7 +32,9 @@ export interface SessionMentionResult {
  * an ordinary chat session.
  */
 export interface SessionAgentsApi {
-  listRuns(sessionId: string): Promise<{ frames: SessionAgentRunFrame[] }>;
+  listRuns(
+    sessionId: string,
+  ): Promise<{ frames: SessionAgentRunFrame[]; authoritative?: boolean }>;
   mention(
     sessionId: string,
     input: { text: string; clientMessageId: string },

@@ -130,7 +130,7 @@ export const NOTIFICATION_LABEL_MAX_LENGTH = 80;
  * the surfaces cannot drift.
  */
 export function truncateNotificationLabel(label: string): string {
-  const normalized = stripDisplayControlChars(label)
+  const normalized = stripDisplayControlChars(label.replace(/[\r\n]+/g, ' '))
     .replace(/\s+/g, ' ')
     .trim();
   const codePoints = [...normalized];
