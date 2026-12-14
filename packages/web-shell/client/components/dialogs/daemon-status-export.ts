@@ -659,7 +659,12 @@ export function formatDaemonDiagnosticsSummary({
                 ? ` (partial sample; sampled ${state.at})`
                 : ' (partial sample)'
               : state.kind === 'partialAfterComplete'
-                ? ` (last complete ${new Date(diskSpace.sampledAtMs).toISOString()})`
+                ? // Same evidence rule as the partial arm above: a mount
+                  // re-read after the last complete sample carries a reading
+                  // time the card prints, and its own row gets no carried-age
+                  // clause because its stamp equals the tick. Without it the
+                  // newest reading appears on no export line at all.
+                  ` (sampled ${state.at}; last complete ${state.lastComplete})`
                 : '';
       lines.push(
         `  Level: ${diskSpace.level} | mounts=${diskSpace.mounts.length}${partialSuffix}`,

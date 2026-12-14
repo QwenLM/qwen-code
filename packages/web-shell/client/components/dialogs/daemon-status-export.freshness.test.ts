@@ -187,12 +187,15 @@ describe('daemon-status-export disk freshness', () => {
       issues: [],
     });
     expect(text).toContain(
-      'Level: warning | mounts=2 (last complete 2026-12-10T09:59:59.000Z)',
+      'Level: warning | mounts=2 (sampled 2026-12-10T10:00:29.000Z; last complete 2026-12-10T09:59:59.000Z)',
     );
     expect(text).toContain(
       '/home/dev [warning] [last real reading 2026-12-10T09:59:59.000Z]',
     );
     expect(text).not.toContain('/tmp [ok] [last real reading');
+    // The re-read mount's stamp equals the tick, so its row carries no age
+    // clause; the header is the only place the newest reading can appear.
+    expect(text).toContain('2026-12-10T10:00:29.000Z');
   });
 
   it('mirrors the pending attempt clock and the stalled partial qualifier', () => {
