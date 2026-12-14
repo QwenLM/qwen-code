@@ -396,6 +396,11 @@ describe('worktree restoration preview metadata', () => {
     try {
       const target = makeRetentionRepo(root, 'primary');
       const record = await removedRecord(target);
+      await writeWorktreeSession(record.sidecarPath, {
+        ...record.sidecar,
+        worktreeRemoved: { archiveKey: record.archiveKey },
+        dependsOnSessionIds: ['upstream-stack'],
+      });
       const bridge = {
         listWorkspaceSessions: () => [],
       } as unknown as AcpSessionBridge;
@@ -424,6 +429,50 @@ describe('worktree restoration preview metadata', () => {
         record.archiveKey,
       );
       expect(retained.worktree?.canRestore).toBe(false);
+      // An inconclusive read returns before the stack link is lifted from the
+      // sidecar, so the seed is the only carrier that keeps it on the row.
+      expect(retained.dependsOnSessionIds).toEqual(['upstream-stack']);
+    } finally {
+      watchSpy.mockRestore();
+      clearPersistedSessionListCacheForTest();
+    }
+  });
+
+  it('refreshes live coordinates when an unwatched re-read succeeds', async () => {
+    clearPersistedSessionListCacheForTest();
+    const watchSpy = vi.spyOn(fs, 'watch').mockImplementation(() => {
+      throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+    });
+    try {
+      const target = makeRetentionRepo(root, 'primary');
+      const session = await makeRetainedSession(target, {
+        slug: 'live-coordinate-refresh',
+        branch: 'qwen/initial',
+      });
+      const bridge = {
+        listWorkspaceSessions: () => [],
+      } as unknown as AcpSessionBridge;
+      const load = async () => {
+        const result = await runWithWorkspaceRuntimeStorage(
+          target.runtime,
+          () =>
+            listWorkspaceSessionsForResponse(
+              bridge,
+              target.repo,
+              { size: 100, view: 'organized' },
+              { runtimeBaseDir: target.runtime.sessionRuntimeBaseDir },
+            ),
+        );
+        return result.sessions.find((row) => row.sessionId === session.id)!;
+      };
+
+      expect((await load()).worktree?.branch).toBe('qwen/initial');
+
+      await writeWorktreeSession(session.sidecarPath, {
+        ...session.sidecar,
+        worktreeBranch: 'qwen/rewritten',
+      });
+      expect((await load()).worktree?.branch).toBe('qwen/rewritten');
     } finally {
       watchSpy.mockRestore();
       clearPersistedSessionListCacheForTest();

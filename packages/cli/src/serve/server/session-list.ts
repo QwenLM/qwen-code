@@ -1516,8 +1516,12 @@ function readPersistedSidecars(
         : undefined;
     const read = async () => {
       const previous = previousSummary ? await previousSummary : undefined;
+      // Only a removed binding is carried forward. Seeding a live projection
+      // would take the anti-tear branch in enrichWorktreeSidecars and freeze
+      // the coordinates this very revalidation just refreshed.
       const seeded =
-        previous?.worktree !== undefined && session.worktree === undefined
+        previous?.worktree?.worktreeRemoved !== undefined &&
+        session.worktree === undefined
           ? {
               ...session,
               worktree: { ...previous.worktree },
