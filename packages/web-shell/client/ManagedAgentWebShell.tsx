@@ -373,6 +373,9 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
   useLayoutEffect(syncHostSlots, [
     syncHostSlots,
     style,
+    // A host that re-themes by swapping a class changes what
+    // getComputedStyle(root) reports without touching `style`.
+    className,
     portalRoot,
     props.tokenSyncKey,
   ]);

@@ -1611,6 +1611,37 @@ describe('ManagedAgentWebShell', () => {
     ).toEqual(['', '']);
   });
 
+  it('refreshes external CSS tokens when the host changes only className', async () => {
+    const provider = { storageKey: 'css-class' } as ManagedAgentProvider;
+    const target = document.createElement('div');
+    const render = (className: string) =>
+      act(async () =>
+        root.render(
+          <ManagedAgentWebShell
+            managedAgentProvider={provider}
+            navigationTarget={target}
+            archivedNavigationTarget={target}
+            className={className}
+          />,
+        ),
+      );
+    await render('brand-a');
+    const shell = container.querySelector<HTMLElement>(
+      '[data-web-shell-root]',
+    )!;
+    expect(shell.className).toContain('brand-a');
+    // jsdom resolves no custom property out of a stylesheet, so what the class
+    // swap does to the root's cascade stands in as an inline declaration here.
+    shell.style.setProperty('--host-accent', 'blue');
+    await render('brand-b');
+    const slots = [
+      ...target.querySelectorAll<HTMLElement>('[data-web-shell-portal-root]'),
+    ];
+    expect(
+      slots.map((slot) => slot.style.getPropertyValue('--host-accent')),
+    ).toEqual(['blue', 'blue']);
+  });
+
   it('drops a host token from the slot when the shell root stops defining it', async () => {
     const provider = { storageKey: 'slot-token-drop' } as ManagedAgentProvider;
     const target = document.createElement('div');
