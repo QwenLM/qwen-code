@@ -1261,6 +1261,27 @@ describe('runAcpToolBatch', () => {
       }),
     ).rejects.toBe(failure);
   });
+
+  it('converts an unknown Managed outcome into a RequestError keeping errorKind', async () => {
+    batch.run = async () => {
+      throw new ManagedRuntimeOutcomeUnknownError('outcome unknown', {
+        cause: new Error('read ECONNRESET'),
+      });
+    };
+
+    await expect(
+      runAcpToolBatch(host, {
+        requests: [read],
+        loop,
+        signal: new AbortController().signal,
+        duplicates: { handled: new Map(), responded: new Set() },
+      }),
+    ).rejects.toMatchObject({
+      code: -32603,
+      message: 'outcome unknown (read ECONNRESET)',
+      data: { errorKind: 'managed_runtime_outcome_unknown' },
+    });
+  });
 });
 
 describe('managedOutcomeUnknownError', () => {
