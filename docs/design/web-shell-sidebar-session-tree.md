@@ -370,7 +370,22 @@ that cwd, the header normalizes it through the same scope resolver as the
 details surfaces, so an empty summary cwd follows their current primary scope
 instead of remaining an empty navigation target. The details `readOnly`
 restriction is an independent action guard, separate from the parent
-workspace's trust classification.
+workspace's trust classification. Parent ownership is independently tracked:
+a parent record cached for a definite workspace is never confused with a generic
+child-cwd fallback. A restricted workspace without that record keeps the generic
+label without an open action until the owner becomes known; the explicit
+primary/current-workspace and no-client details fallbacks retain their prior
+semantics on both surfaces.
+
+The header also subscribes to committed page changes across the catalog, rather
+than only its current workspace or its current-session props. These are passive
+notifications, not new per-parent requests or a polling loop. A parent's real
+summary arriving after the initial breadcrumb render changes both its label and
+navigation owner, even when the page belongs to another workspace. Subscription
+release is tied to the component's external-store lifecycle, and store disposal
+clears its additional page listeners. The committed-page counter invalidates
+the header's cached resolution only; it does not replace the peek index's
+per-entry and snapshot identity checks.
 
 The header no longer re-implements the rule inline: it shares
 `resolveSessionPrWorkspaceScope` and `canOpenParentWorkspace` with the details
@@ -390,6 +405,13 @@ without offering navigation.
 - An untrusted parent workspace is refused on both surfaces.
 - A parent in an unadvertised workspace is refused unless it is the connected
   workspace; a catalog-less primary workspace keeps its parent navigation.
+- With a child in a restricted workspace and no resolved parent record, the
+  header and details surfaces retain lineage text but offer no fallback open
+  action to the child cwd. Once any workspace's committed page supplies the
+  parent, the mounted header resolves both the real display name and its owner.
+- The header's catalog subscription adds no automatic catalog fetch. Its memo
+  invalidates on a later committed page, not on generic re-renders or inline
+  callback identities, and listener cleanup prevents post-unmount updates.
 - A parent in a trusted `kind: 'live'` workspace, and a parent in the primary
   workspace of a catalog-less daemon even when the child runs in another cwd,
   are navigable on both the header and the details surfaces.

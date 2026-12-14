@@ -286,6 +286,8 @@ export class SessionCatalogStore {
     Set<() => void>
   >();
   private readonly workspacePageListeners = new Map<string, Set<() => void>>();
+  private readonly catalogPageListeners = new Set<() => void>();
+  private catalogRevision = 0;
   private commitSeq = 0;
   private activeRequests = 0;
   private activeBackgroundRequests = 0;
@@ -478,6 +480,17 @@ export class SessionCatalogStore {
       }
     }
     return (preferred ?? fallback)?.summary;
+  }
+
+  getCatalogRevision(): number {
+    return this.catalogRevision;
+  }
+
+  subscribeCatalog(listener: () => void): () => void {
+    this.catalogPageListeners.add(listener);
+    return () => {
+      this.catalogPageListeners.delete(listener);
+    };
   }
 
   subscribeWorkspacePages(
@@ -1501,6 +1514,7 @@ export class SessionCatalogStore {
     this.liveSessionListeners.clear();
     this.liveSessionObservationListeners.clear();
     this.workspacePageListeners.clear();
+    this.catalogPageListeners.clear();
     this.knownDisplayNamesByWorkspace.clear();
     this.knownDisplayNamesBySessionId.clear();
     this.entries.clear();
@@ -1900,6 +1914,8 @@ export class SessionCatalogStore {
   }
 
   private notifyWorkspacePageListeners(workspaceCwd: string): void {
+    this.catalogRevision += 1;
+    for (const listener of [...this.catalogPageListeners]) listener();
     const listeners = this.workspacePageListeners.get(workspaceCwd);
     if (!listeners || listeners.size === 0) return;
     for (const listener of [...listeners]) listener();

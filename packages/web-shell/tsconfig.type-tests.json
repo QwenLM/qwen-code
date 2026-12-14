@@ -13,7 +13,8 @@
     // have unchecked historical diagnostics. Keep that legacy App fixture
     // outside this focused project instead of hiding its errors with casts.
     "client/components/sidebar/SessionTreeControls.caller-wiring.test.tsx",
-    "client/components/sidebar/SessionTreeControls.connection-cwd-fallback.test.tsx"
+    "client/components/sidebar/SessionTreeControls.connection-cwd-fallback.test.tsx",
+    "client/components/sidebar/SessionTreeControls.parent-catalog.test.tsx"
   ],
   "exclude": ["node_modules", "dist"]
 }
