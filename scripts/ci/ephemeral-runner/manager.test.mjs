@@ -1602,16 +1602,30 @@ test('starts through a symlink and reports invalid configuration', async (t) => 
   const f = await fixture(t);
   const link = join(f.config.stateDir, 'manager.mjs');
   await symlink(new URL('./manager.mjs', import.meta.url), link);
-  const result = spawnSync(
-    process.execPath,
-    [link, join(f.config.stateDir, 'missing.json')],
-    {
-      env: { ...process.env, GH_TOKEN: 'test-only' },
-      encoding: 'utf8',
-    },
-  );
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /^manager: /);
+  // Egress-proxy runners export NODE_USE_ENV_PROXY=1, causing Node 22 to emit
+  // `[UNDICI-EHPA]` on stderr before manager prints its error line.
+  const nodeOptions =
+    `${process.env.NODE_OPTIONS ?? ''} --disable-warning=UNDICI-EHPA`.trim();
+  for (const extraEnv of [
+    {},
+    { NODE_USE_ENV_PROXY: '1', HTTP_PROXY: 'http://127.0.0.1:8080' },
+  ]) {
+    const result = spawnSync(
+      process.execPath,
+      [link, join(f.config.stateDir, 'missing.json')],
+      {
+        env: {
+          ...process.env,
+          ...extraEnv,
+          NODE_OPTIONS: nodeOptions,
+          GH_TOKEN: 'test-only',
+        },
+        encoding: 'utf8',
+      },
+    );
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /^manager: /);
+  }
 });
 
 test('an orphaned container is reclaimed from its instance label', async (t) => {
