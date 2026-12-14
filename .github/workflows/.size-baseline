@@ -66,6 +66,7 @@
 34114 release-sdk.yml
 20642 release-vscode-companion.yml
 53548 release.yml
+7017 renew-desktop-rpm-root.yml
 44285 repo-hygiene.yml
 1079 scorecard-monthly.yml
 9751 sdk-java-contract-open-prs.yml
