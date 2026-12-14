@@ -751,4 +751,97 @@ describe('appendPromptLedgerRecoveryDismissedAsync + readPromptLedgerEntriesAsyn
       closeSync(readerFd);
     }
   });
+
+  it('enforces symlink, zero-inode, and swap-race checks on the non-O_NOFOLLOW fallback path', async () => {
+    const regularPath = ledgerPath('dismiss-fallback-regular');
+    appendPromptLedgerRecord(regularPath, {
+      v: 1,
+      promptId: 'p1',
+      state: 'in_flight',
+      at: 1000,
+    });
+    const symlinkTarget = ledgerPath('dismiss-fallback-link-target');
+    appendPromptLedgerRecord(symlinkTarget, {
+      v: 1,
+      promptId: 'p2',
+      state: 'in_flight',
+      at: 1000,
+    });
+    const beforeTarget = readFileSync(symlinkTarget, 'utf8');
+    const symlinkPath = ledgerPath('dismiss-fallback-link');
+    if (process.platform !== 'win32') {
+      symlinkSync(symlinkTarget, symlinkPath);
+    }
+
+    let mode: 'normal' | 'zero-ino' | 'swap-ino' = 'normal';
+    vi.resetModules();
+    vi.doMock('node:fs', async () => {
+      const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+      const { O_NOFOLLOW: _omitted, ...restConstants } = actual.constants;
+      const modified = {
+        ...actual,
+        constants: restConstants,
+        promises: {
+          ...actual.promises,
+          lstat: (async (
+            p: Parameters<typeof actual.promises.lstat>[0],
+            opts?: Parameters<typeof actual.promises.lstat>[1],
+          ) => {
+            const real = (await actual.promises.lstat(p, opts)) as BigIntStats;
+            if (mode === 'normal') return real;
+            const patched = Object.create(Object.getPrototypeOf(real));
+            Object.assign(patched, real, {
+              ino:
+                mode === 'zero-ino'
+                  ? typeof real.ino === 'bigint'
+                    ? 0n
+                    : 0
+                  : typeof real.ino === 'bigint'
+                    ? real.ino + 1n
+                    : real.ino + 1,
+            });
+            return patched;
+          }) as typeof actual.promises.lstat,
+        },
+      };
+      return { ...modified, default: modified };
+    });
+
+    try {
+      const mod = await import('./prompt-ledger.js');
+
+      // 1) Legitimate regular file appends cleanly via the lstat->open->fstat path.
+      mode = 'normal';
+      await mod.appendPromptLedgerRecoveryDismissedAsync(regularPath, 2000);
+      expect(await mod.readPromptLedgerEntriesAsync(regularPath)).toEqual([
+        { v: 1, promptId: 'p1', state: 'in_flight', at: 1000 },
+        { v: 1, kind: 'recovery_dismissed', at: 2000 },
+      ]);
+
+      // 2) Symlink refuses with ELOOP without touching target.
+      if (process.platform !== 'win32') {
+        await expect(
+          mod.appendPromptLedgerRecoveryDismissedAsync(symlinkPath, 2500),
+        ).rejects.toMatchObject({ code: 'ELOOP' });
+        expect(readFileSync(symlinkTarget, 'utf8')).toBe(beforeTarget);
+      }
+
+      // 3) Volume reporting ino === 0n fails closed with EUNVERIFIABLE without writing.
+      mode = 'zero-ino';
+      await expect(
+        mod.appendPromptLedgerRecoveryDismissedAsync(symlinkTarget, 3000),
+      ).rejects.toMatchObject({ code: UNVERIFIABLE_IDENTITY_CODE });
+      expect(readFileSync(symlinkTarget, 'utf8')).toBe(beforeTarget);
+
+      // 4) Path swapped between lstat and open fails closed with ELOOP without writing.
+      mode = 'swap-ino';
+      await expect(
+        mod.appendPromptLedgerRecoveryDismissedAsync(symlinkTarget, 4000),
+      ).rejects.toMatchObject({ code: 'ELOOP' });
+      expect(readFileSync(symlinkTarget, 'utf8')).toBe(beforeTarget);
+    } finally {
+      vi.doUnmock('node:fs');
+      vi.resetModules();
+    }
+  });
 });

@@ -271,11 +271,13 @@ export function RestartRecoveryPanel({
       }
       setBusy(true);
       if (options.clearNotice !== false) setNotice(null);
+      // Do not gate settlement on `canDismiss`: `dismissSupported` is not in
+      // the reset effect's deps, so flipping it mid-request would otherwise
+      // skip `setBusy(false)` and leave `Continue` buttons wedged.
       const isCurrent = () =>
         requestEpoch.current === epoch &&
         availabilityRef.current.available &&
-        availabilityRef.current.supported &&
-        availabilityRef.current.canDismiss;
+        availabilityRef.current.supported;
       try {
         const result = await dismiss.call(client, {
           sessions: targets.map((row) => ({

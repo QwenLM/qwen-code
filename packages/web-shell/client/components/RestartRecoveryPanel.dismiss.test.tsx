@@ -340,4 +340,59 @@ describe('RestartRecoveryPanel dismiss actions', () => {
       expect(container.textContent).toContain('无法忽略 (dismiss_failed)'),
     );
   });
+
+  it('clears busy state and applies the settled response if dismissSupported turns false mid-request', async () => {
+    client.getRestartRecoveries.mockResolvedValue(
+      recoveryResult([
+        { sessionId: SESSION_A, interruption: 'in_flight' },
+        { sessionId: SESSION_B, interruption: 'daemon_shutdown' },
+      ]),
+    );
+    let resolveDismiss!: (value: {
+      results: Array<{
+        workspace: string;
+        sessionId: string;
+        status: 'dismissed';
+      }>;
+    }) => void;
+    client.dismissRestartRecoveries.mockReturnValue(
+      new Promise((resolve) => {
+        resolveDismiss = resolve;
+      }),
+    );
+
+    render({ dismissSupported: true });
+    await waitFor(() => expect(container.textContent).toContain('Review'));
+    act(() => buttonByText('Review').click());
+
+    const firstDismiss = container.querySelectorAll(
+      '[data-testid="restart-recovery-row-dismiss"]',
+    )[0] as HTMLButtonElement;
+    act(() => firstDismiss.click());
+    await waitFor(() =>
+      expect(buttonByText('Continue all').disabled).toBe(true),
+    );
+
+    // Capabilities refresh drops `restart_recovery_dismiss` while the request
+    // is still in flight.
+    render({ dismissSupported: false });
+    expect(
+      container.querySelector('[data-testid="restart-recovery-dismiss-all"]'),
+    ).toBeNull();
+
+    await act(async () => {
+      resolveDismiss({
+        results: [
+          { workspace: '/ws', sessionId: SESSION_A, status: 'dismissed' },
+        ],
+      });
+      await Promise.resolve();
+    });
+
+    await waitFor(() =>
+      expect(buttonByText('Continue all').disabled).toBe(false),
+    );
+    expect(container.textContent).not.toContain(SESSION_A.slice(0, 8));
+    expect(container.textContent).toContain(SESSION_B.slice(0, 8));
+  });
 });

@@ -37,6 +37,7 @@ import {
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
 import type { WorkspaceFileSystemFactory } from '../fs/index.js';
+import { RestartRecoveryCache } from '../restart-recovery-cache.js';
 import { createVirtualSubagentSessionId } from '../virtual-subagent-sessions.js';
 import { registerSessionRoutes } from './session.js';
 
@@ -76,6 +77,7 @@ interface Fixture {
   registry: ReturnType<typeof createWorkspaceRegistry>;
   sessionService: SessionService;
   archiveRunShared: ReturnType<typeof vi.fn>;
+  daemonLogError: ReturnType<typeof vi.fn>;
   seed(
     sessionId: string,
     records: readonly PromptLedgerRecord[],
@@ -134,6 +136,7 @@ function makeFixture(
     async (_sessionIds: readonly string[], fn: () => Promise<unknown>) =>
       await fn(),
   );
+  const daemonLogError = vi.fn();
   const app = express();
   app.use(express.json());
   registerSessionRoutes(app, {
@@ -145,6 +148,12 @@ function makeFixture(
     } as unknown as Parameters<
       typeof registerSessionRoutes
     >[1]['archiveCoordinator'],
+    daemonLog: {
+      debug: vi.fn(),
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: daemonLogError,
+    } as unknown as Parameters<typeof registerSessionRoutes>[1]['daemonLog'],
     mutate: () => (_req, _res, next) => next(),
     sendBridgeError: (res: Response, err: unknown) => {
       res.status(500).json({
@@ -163,6 +172,7 @@ function makeFixture(
     registry,
     sessionService,
     archiveRunShared,
+    daemonLogError,
     seed(sessionId, records, seedOpts = {}) {
       const cwd = seedOpts.cwd ?? workspaceDir;
       const transcriptPath = path.join(
@@ -517,6 +527,161 @@ describe('POST /sessions/recovery/dismiss', () => {
       code: 'no_evidence',
     });
     expect(readFileSync(outsideTarget, 'utf8')).toBe('keep-untouched\n');
+  });
+
+  it('returns dismiss_failed and logs when a ledger is swapped to a symlink after pre-read, and no_evidence when unlinked after pre-read', async () => {
+    if (process.platform === 'win32') return;
+    const fixture = makeFixture();
+    const swappedId = randomUUID();
+    const unlinkedId = randomUUID();
+    const now = Date.now();
+    fixture.seed(swappedId, [inFlight('p1', now - 2000)]);
+    fixture.seed(unlinkedId, [inFlight('p2', now - 1000)]);
+
+    const swappedLedger = fixture.sessionService.getPromptLedgerPath(swappedId);
+    const outsideTarget = path.join(
+      path.dirname(swappedLedger),
+      'post-read-outside.txt',
+    );
+    writeFileSync(outsideTarget, 'untouched-after-swap\n', 'utf8');
+    const unlinkedLedger =
+      fixture.sessionService.getPromptLedgerPath(unlinkedId);
+
+    // Swap/unlink inside the second getSessionSummary call (which runs inside
+    // inspectRestartRecoverySession, after readRestartRecoveryState succeeds
+    // and before appendPromptLedgerRecoveryDismissedAsync opens for write).
+    const callsBySession = new Map<string, number>();
+    vi.mocked(fixture.runtime.bridge.getSessionSummary).mockImplementation(
+      (id) => {
+        const count = (callsBySession.get(id) ?? 0) + 1;
+        callsBySession.set(id, count);
+        if (count === 2 && id === swappedId) {
+          rmSync(swappedLedger);
+          symlinkSync(outsideTarget, swappedLedger);
+        }
+        if (count === 2 && id === unlinkedId) {
+          rmSync(unlinkedLedger);
+        }
+        throw new SessionNotFoundError('cold');
+      },
+    );
+
+    const res = await request(fixture.app)
+      .post('/sessions/recovery/dismiss')
+      .send({
+        sessions: [
+          { workspace: fixture.runtime.workspaceCwd, sessionId: swappedId },
+          { workspace: fixture.runtime.workspaceCwd, sessionId: unlinkedId },
+        ],
+      });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      results: [
+        {
+          workspace: fixture.runtime.workspaceCwd,
+          sessionId: swappedId,
+          status: 'error',
+          code: 'dismiss_failed',
+        },
+        {
+          workspace: fixture.runtime.workspaceCwd,
+          sessionId: unlinkedId,
+          status: 'already_settled',
+          code: 'no_evidence',
+        },
+      ],
+    });
+    expect(readFileSync(outsideTarget, 'utf8')).toBe('untouched-after-swap\n');
+    expect(existsSync(unlinkedLedger)).toBe(false);
+    expect(fixture.daemonLogError).toHaveBeenCalledTimes(1);
+    expect(fixture.daemonLogError.mock.calls[0]?.[2]).toMatchObject({
+      route: 'POST /sessions/recovery/dismiss',
+      sessionId: swappedId,
+    });
+  });
+
+  it('returns workspace_runtime_unavailable when the workspace generation closes mid-request', async () => {
+    const fixture = makeFixture();
+    const sessionId = randomUUID();
+    fixture.seed(sessionId, [inFlight('p1', Date.now() - 1000)]);
+    const ledgerPath = fixture.sessionService.getPromptLedgerPath(sessionId);
+
+    // Close the runtime generation inside the first live-active check after the
+    // route has already resolved the workspace entry.
+    let closed = false;
+    vi.mocked(fixture.runtime.bridge.getSessionSummary).mockImplementation(
+      () => {
+        if (!closed) {
+          closed = true;
+          const entry = fixture.registry.getEntryByWorkspaceId(
+            fixture.runtime.workspaceId,
+          );
+          entry!.current!.guard.close();
+        }
+        throw new SessionNotFoundError('cold');
+      },
+    );
+
+    const res = await request(fixture.app)
+      .post('/sessions/recovery/dismiss')
+      .send({
+        sessions: [{ workspace: fixture.runtime.workspaceCwd, sessionId }],
+      });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      results: [
+        {
+          workspace: fixture.runtime.workspaceCwd,
+          sessionId,
+          status: 'error',
+          code: 'workspace_runtime_unavailable',
+        },
+      ],
+    });
+    expect(await readPromptLedgerEntriesAsync(ledgerPath)).toHaveLength(1);
+  });
+
+  it('synchronously invalidates unwatched warm recovery caches on dismiss', async () => {
+    const fixture = makeFixture();
+    const sessionId = randomUUID();
+    const realNow = Date.now();
+    fixture.seed(sessionId, [inFlight('p1', realNow - 5000)]);
+
+    // Simulate unwatched mode (no fs.watch) with a settled clock past the
+    // coarse-clock window so only synchronous `notifyRestartRecoveryLedgerChanged`
+    // can invalidate the warm cache for an in-place ledger append.
+    const virtualNow = realNow + 60_000;
+    const cache = new RestartRecoveryCache({
+      watchDirectory: null,
+      now: () => virtualNow,
+    });
+    try {
+      const before = await cache.scan({
+        sessionService: fixture.sessionService,
+        sinceMs: virtualNow - 24 * 60 * 60 * 1000,
+      });
+      expect(before.map((item) => item.sessionId)).toEqual([sessionId]);
+
+      const dismissRes = await request(fixture.app)
+        .post('/sessions/recovery/dismiss')
+        .send({
+          sessions: [{ workspace: fixture.runtime.workspaceCwd, sessionId }],
+        });
+      expect(dismissRes.status).toBe(200);
+      expect(dismissRes.body.results[0]).toEqual({
+        workspace: fixture.runtime.workspaceCwd,
+        sessionId,
+        status: 'dismissed',
+      });
+
+      const after = await cache.scan({
+        sessionService: fixture.sessionService,
+        sinceMs: virtualNow - 24 * 60 * 60 * 1000,
+      });
+      expect(after).toEqual([]);
+    } finally {
+      cache.close();
+    }
   });
 
   it('rejects invalid request envelopes with 400 invalid_restart_recovery_dismiss_request', async () => {
