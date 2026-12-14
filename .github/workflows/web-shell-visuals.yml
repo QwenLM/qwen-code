@@ -51,6 +51,7 @@ on:
       - '.github/scripts/stage-web-shell-layout.awk'
       - '.github/scripts/web-shell-visuals-cache-key.sh'
       - '.github/scripts/ci-runner-routing.test.mjs'
+      - '.github/scripts/ci-runner-routing.web-shell-visuals.test.mjs'
       # The before/after compositor, so a compose-only change is exercised.
       - '.github/scripts/web-shell-visuals-compose.mjs'
 

@@ -30,6 +30,9 @@ key_hash="$({
     "${WEB_SHELL_VISUALS_BASE_TOUCH_ACTIONS:-0}" \
     "${WEB_SHELL_VISUALS_BASE_CURRENT_LAYOUT:-unknown}" \
     "${before_specs}"
+  # Both lockfiles: the base install uses pnpm when pnpm-lock.yaml exists and
+  # `npm ci` for the older bases that predate it, so hashing only pnpm-lock.yaml
+  # would let two different npm resolutions share one key.
   for p in \
     packages/web-shell \
     packages/sdk-typescript/src \
@@ -38,7 +41,8 @@ key_hash="$({
     packages/acp-bridge \
     packages/sdk-protocol \
     packages/core \
-    pnpm-lock.yaml; do
+    pnpm-lock.yaml \
+    package-lock.json; do
     printf '%s=%s\n' "${p}" "$(git -C base rev-parse --verify -q "HEAD:${p}" || echo missing)"
   done
   git -C base status --porcelain=v1 -uall -- packages/web-shell/client/e2e \

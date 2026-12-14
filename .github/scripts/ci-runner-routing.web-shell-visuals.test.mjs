@@ -2,17 +2,22 @@
 // Split from ci-runner-routing.test.mjs to keep the main routing suite under
 // the diff-scoped test file size ratchet.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 
-const workflowsDir = join(
-  dirname(fileURLToPath(import.meta.url)),
-  '..',
-  'workflows',
-);
+const scriptsDir = dirname(fileURLToPath(import.meta.url));
+const workflowsDir = join(scriptsDir, '..', 'workflows');
 
 describe('web-shell-visuals.yml install and baseline-cache contract', () => {
   const doc = parse(
@@ -28,6 +33,12 @@ describe('web-shell-visuals.yml install and baseline-cache contract', () => {
         '.github/scripts/ci-runner-routing.web-shell-visuals.test.mjs',
       ),
       'ci.yml HELPER_TESTS must run the split web-shell visuals suite',
+    );
+    assert.ok(
+      doc.on.pull_request.paths.includes(
+        '.github/scripts/ci-runner-routing.web-shell-visuals.test.mjs',
+      ),
+      'editing these guards must re-run the workflow they pin',
     );
   });
 
@@ -108,6 +119,109 @@ describe('web-shell-visuals.yml install and baseline-cache contract', () => {
         "steps.base_capture.outcome == 'success'",
       ),
       'before-screenshot cache must only save after a clean base capture',
+    );
+  });
+
+  it('keys the before cache on the spec allowlist the base capture runs', () => {
+    // The key helper and the capture step each spell out the before-spec
+    // allowlist. If only one of them changes, the key stops describing what was
+    // actually rendered and a stale baseline is reused as the "before" panel.
+    const capture = steps.find(
+      (step) => step.name === 'Capture before (base) screenshots',
+    );
+    const specAllowlist = (text) =>
+      [...String(text).matchAll(/[\w.-]+\.spec\.ts/g)]
+        .map((match) => match[0])
+        .sort();
+    const keySpecs = specAllowlist(
+      readFileSync(join(scriptsDir, 'web-shell-visuals-cache-key.sh'), 'utf8'),
+    );
+    assert.ok(keySpecs.length > 0, 'the key helper must list before-specs');
+    assert.deepEqual(
+      keySpecs,
+      specAllowlist(capture?.run),
+      'the cache key and the base capture must run the same before-specs',
+    );
+  });
+});
+
+describe('web-shell-visuals-cache-key.sh before-key invalidation', () => {
+  const keyScript = join(scriptsDir, 'web-shell-visuals-cache-key.sh');
+
+  // Runs the real helper against a scratch merge-base checkout holding only the
+  // given lockfiles. Every other keyed path resolves to `missing` on both runs,
+  // so the emitted key can differ only because the lockfile did.
+  const beforeKey = (lockfiles) => {
+    const scratch = mkdtempSync(join(tmpdir(), 'web-shell-visuals-key-'));
+    try {
+      const base = join(scratch, 'base');
+      mkdirSync(base, { recursive: true });
+      const env = {
+        ...process.env,
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: '/dev/null',
+      };
+      const git = (...args) =>
+        spawnSync('git', args, { cwd: base, env, encoding: 'utf8' });
+      for (const [name, body] of Object.entries(lockfiles)) {
+        writeFileSync(join(base, name), body);
+      }
+      assert.equal(git('init', '-q').status, 0);
+      assert.equal(git('add', '-A').status, 0);
+      assert.equal(
+        git(
+          '-c',
+          'user.name=before-key-test',
+          '-c',
+          'user.email=before-key-test@example.invalid',
+          'commit',
+          '-q',
+          '-m',
+          'base',
+        ).status,
+        0,
+      );
+      const run = spawnSync('bash', [keyScript], {
+        cwd: scratch,
+        env,
+        encoding: 'utf8',
+      });
+      assert.equal(run.status, 0, run.stderr);
+      assert.match(
+        run.stdout.trim(),
+        /^key=web-shell-visuals-before-v1-[0-9a-f]{32}$/,
+      );
+      return run.stdout.trim();
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  };
+
+  it('is deterministic for one merge-base dependency state', () => {
+    const lockfiles = {
+      'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+      'package-lock.json': '{\n  "lockfileVersion": 3\n}\n',
+    };
+    assert.equal(beforeKey(lockfiles), beforeKey(lockfiles));
+  });
+
+  it('changes when only the pnpm lockfile changes', () => {
+    assert.notEqual(
+      beforeKey({ 'pnpm-lock.yaml': "lockfileVersion: '9.0'\n" }),
+      beforeKey({
+        'pnpm-lock.yaml': "lockfileVersion: '9.0'\n  bumped: true\n",
+      }),
+      'a pnpm-lock.yaml-only change must invalidate the before key',
+    );
+  });
+
+  it('changes when only the npm fallback lockfile changes', () => {
+    // A base that predates pnpm-lock.yaml installs with `npm ci`, so
+    // package-lock.json is the resolution its rendered baseline depends on.
+    assert.notEqual(
+      beforeKey({ 'package-lock.json': '{\n  "lockfileVersion": 3\n}\n' }),
+      beforeKey({ 'package-lock.json': '{\n  "lockfileVersion": 2\n}\n' }),
+      'a package-lock.json-only change must invalidate the before key',
     );
   });
 });
