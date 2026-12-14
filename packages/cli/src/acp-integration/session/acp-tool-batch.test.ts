@@ -463,7 +463,6 @@ describe('runAcpToolBatch', () => {
       isTodoPlanApprovalStale: () => false,
       onTodoWriteSettled: vi.fn(),
       continueRelatedAgent: () => undefined,
-      sendTerminalSequence: vi.fn(),
       refuseToolCall: () => undefined,
     } as unknown as AcpToolBatchHost;
   });

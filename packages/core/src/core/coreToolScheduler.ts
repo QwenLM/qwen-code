@@ -1656,8 +1656,6 @@ interface CoreToolSchedulerOptions {
    * `awaiting_approval`.
    */
   readOnlyRefusalMessage?: string;
-  /** The terminal sequence a permission prompt's Notification hook returned. */
-  onPermissionPromptTerminalSequence?: (terminalSequence: string) => void;
 }
 
 // ─── Tool Concurrency Helpers ────────────────────────────────
@@ -5389,19 +5387,11 @@ export class CoreToolScheduler {
                   ),
                 undefined,
                 new PermissionNotificationTiming(),
-              )
-                .then(({ terminalSequence }) => {
-                  if (terminalSequence) {
-                    this.schedulerOptions.onPermissionPromptTerminalSequence?.(
-                      terminalSequence,
-                    );
-                  }
-                })
-                .catch((error) => {
-                  debugLogger.warn(
-                    `Permission prompt notification hook failed: ${error instanceof Error ? error.message : String(error)}`,
-                  );
-                });
+              ).catch((error) => {
+                debugLogger.warn(
+                  `Permission prompt notification hook failed: ${error instanceof Error ? error.message : String(error)}`,
+                );
+              });
             }
           }
         } catch (error) {
