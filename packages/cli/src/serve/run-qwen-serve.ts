@@ -3911,7 +3911,7 @@ async function runQwenServeImpl(
   let remoteOAuthRuntime: RemoteOAuthRuntime | undefined;
   if (
     opts.oauthConfig ||
-    process.env['QWEN_SERVE_OAUTH_CONFIG'] ||
+    daemonRuntimeBaseEnv['QWEN_SERVE_OAUTH_CONFIG'] ||
     bootSettings?.serve?.oauth !== undefined ||
     (opts.requireAuth && !token)
   ) {
