@@ -732,8 +732,29 @@ describe('detailed row branch badge truncation', () => {
   });
 
   it('keeps breathing room between a filled badge and the time', () => {
+    const badge = declsOf('.detailedRow .sessionWorktreeBadge');
+    expect(badge.get('margin-inline-end')).toBe('3px');
+    expect(badge.get('max-width')).toBe('none');
+  });
+
+  it('centers the touch status slot on the raised title and guards PR hover tint', () => {
     expect(
-      declsOf('.detailedRow .sessionWorktreeBadge').get('margin-inline-end'),
-    ).toBe('3px');
+      declsOf(
+        '.sidebar[data-action-sheet] .detailedRow .sessionStatusSlot',
+      ).get('top'),
+    ).toBe('12px');
+    const prHoverSelector =
+      '.detailedRow .sessionSecondaryMeta [data-web-shell-pr-badge]:hover';
+    const prHover = declsOf(prHoverSelector);
+    expect(prHover.get('padding-inline')).toBe('2px');
+    expect(prHover.get('background')!.replace(/\s+/g, ' ')).toContain(
+      'var(--muted-foreground, #6b7280) 16%',
+    );
+    expect(
+      withoutMedia(/\(hover:\s*hover\)\s+and\s+\(pointer:\s*fine\)/).replace(
+        /\s+/g,
+        ' ',
+      ),
+    ).not.toContain(prHoverSelector);
   });
 });
