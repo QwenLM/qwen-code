@@ -160,5 +160,25 @@ describe('usage-scanner discovery frame keys', () => {
       }),
     ).toBeNull();
     expect(crossKindChild?.kill).toHaveBeenCalledWith('SIGKILL');
+
+    // Positive control for the fixture above. `null` + SIGKILL is also what a
+    // malformed frame produces, and parsing happens before the shared-key
+    // check — so if parseRustUsageMeta ever grows a required field, the case
+    // above would stop discriminating without going red. The same file frame
+    // with no preceding disc must resolve non-null.
+    const fileOnlySpy = createFakeSpawn((c) => {
+      c.stdout.end(
+        '{"version":1,"type":"header"}\n' +
+          '{"type":"file","idx":0,"path":"/p/a.jsonl","reg":true,"size":10,"mtimeMs":100,"ms":0,"mn":100000000,"status":"empty"}\n' +
+          '{"type":"done","discovered":1}\n',
+      );
+      c.emit('close', 0, null);
+    });
+    setUsageScannerSpawnForTesting(fileOnlySpy as unknown as typeof spawn);
+    const fileOnly = await discoverAndSummarizeUsageWithRust({
+      projectsDir: '/fake/projects',
+    });
+    expect(fileOnly).not.toBeNull();
+    expect(fileOnly!.entries).toHaveLength(1);
   });
 });
