@@ -180,6 +180,8 @@ Persisted registration files retain schema version 1 and support up to 255 secon
 
 For a workspace's main checkout, `GET /workspace/git` and `GET /workspaces/:workspace/git` normally return the last known status and refresh it in the background. Add `?wait=1` when you need fresh counts. If the refresh fails or times out, the response omits the counts and `computedAt`. Treat missing counts as unknown, even if the branch is present. A later request without `wait=1` can still return the last successful snapshot.
 
+When a refresh of the main checkout returns only the branch, Web Shell keeps showing the last known counts in the composer, sidebar, and workspace overview. It reuses counts only if both the workspace path and branch match. These counts may be stale until the next successful refresh.
+
 When `GET /workspaces/:workspace/git` reads a session worktree, it uses a two-second cache and waits for Git when the cache expires. A failed `?wait=1` refresh discards that worktree's cached snapshot and returns `branch: null`.
 
 The daemon leaves the Git index untouched. If repeated checks are slow in a trusted checkout, running `git status` once in that checkout can refresh the index for subsequent reads.

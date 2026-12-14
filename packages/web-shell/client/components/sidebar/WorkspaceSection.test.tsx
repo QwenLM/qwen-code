@@ -1744,6 +1744,36 @@ describe('WorkspaceSection Git picker entry', () => {
     return dialog;
   }
 
+  it.each([
+    ['focus', 'main', 'main — 2 modified'],
+    ['focus', 'feature', 'feature'],
+    ['picker', 'main', 'main — 2 modified'],
+    ['picker', 'feature', 'feature'],
+  ])(
+    'handles a branch-only %s refresh on %s',
+    async (source, branch, expected) => {
+      const status = { v: 2, workspaceCwd: '/tmp/project', branch: 'main' };
+      workspaceGit
+        .mockResolvedValueOnce({ ...status, unstaged: 2, computedAt: 1 })
+        .mockResolvedValueOnce({ ...status, branch });
+      renderSection({
+        client: makeOverviewClient(),
+        overviewEnabled: true,
+        onOpenGitDiff: vi.fn(),
+      });
+      await showBranchRow();
+      const label = () => gitRow()?.getAttribute('aria-label');
+      expect(label()).toContain('2 modified');
+
+      await act(async () => {
+        if (source === 'picker') gitRow()!.click();
+        else window.dispatchEvent(new Event('focus'));
+      });
+      expect(workspaceGit).toHaveBeenCalledTimes(2);
+      expect(label()).toBe(`Current Git branch: ${expected}`);
+    },
+  );
+
   it('turns the branch row into the picker trigger when Git is wired', async () => {
     workspaceGit.mockResolvedValue({
       v: 2,
