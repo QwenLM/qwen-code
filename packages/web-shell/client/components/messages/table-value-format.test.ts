@@ -520,9 +520,17 @@ describe('getSelectionStatistics and formatSelectionStatistic', () => {
       '1.5 MiB',
     );
 
-    const binWithBase = getSelectionStatistics(
+    const baseThenBin = getSelectionStatistics(
       fullRange(2),
       rowsOf([['512 B'], ['1 KiB']]),
+      [0],
+    )!;
+    expect(baseThenBin.canAggregate).toBe(true);
+    expect(baseThenBin.format).toBe('bytes-bin');
+    // Mirrored order pins the incoming==='bytes-base' fold branch.
+    const binWithBase = getSelectionStatistics(
+      fullRange(2),
+      rowsOf([['1 KiB'], ['512 B']]),
       [0],
     )!;
     expect(binWithBase.canAggregate).toBe(true);
