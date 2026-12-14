@@ -503,6 +503,9 @@ describe('SkillTool query mode', () => {
     expect(validationErr).toContain('not found');
     expect(validationErr).not.toContain('is disabled');
     const queryOut = await execText({ query: 'select:pdf' });
+    // Pin that the name really reached the miss triage; without this the two
+    // absence assertions would also pass on an accidental match.
+    expect(queryOut).toContain('No skills matched the query');
     expect(queryOut).not.toContain('Disabled (re-enable via /skills');
     expect(queryOut).not.toContain('Secret extension description');
   });
