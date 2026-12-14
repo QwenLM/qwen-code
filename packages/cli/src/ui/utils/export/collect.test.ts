@@ -13,11 +13,11 @@ import type {
   GoalStateCause,
 } from '@qwen-code/qwen-code-core';
 import { CompressionStatus } from '@qwen-code/qwen-code-core';
-import { collectSessionData } from './collect.js';
+import { collectSessionData, SessionMetadataAccumulator } from './collect.js';
 import { toJson } from './formatters/json.js';
 import { toJsonl } from './formatters/jsonl.js';
 import { toMarkdown } from './formatters/markdown.js';
-import type { ExportConfig } from './types.js';
+import type { ExportConfig, ExportMetadata } from './types.js';
 
 describe('collectSessionData', () => {
   const config = {
@@ -282,7 +282,37 @@ describe('collectSessionData', () => {
     expect(data.messages[0]?.message?.parts?.[0]?.text).toBe('hello');
   });
 
-  describe('context usage', () => {
+  // The batch export and the daemon's streaming export must agree.
+  describe.each<
+    [string, (messages: ChatRecord[]) => Promise<ExportMetadata | undefined>]
+  >([
+    [
+      'batch',
+      async (messages) =>
+        (
+          await collectSessionData(
+            {
+              sessionId: 'session-usage',
+              startTime: '2025-01-01T00:00:00.000Z',
+              messages,
+            },
+            { getChannel: () => 'cli' },
+          )
+        ).metadata,
+    ],
+    [
+      'streaming',
+      async (messages) => {
+        const accumulator = new SessionMetadataAccumulator(
+          'session-usage',
+          '2025-01-01T00:00:00.000Z',
+          { getChannel: () => 'cli' },
+        );
+        for (const message of messages) accumulator.add(message);
+        return accumulator.finish();
+      },
+    ],
+  ])('context usage (%s export)', (_name, exportUsage) => {
     const reply = (
       uuid: string,
       usageMetadata: Record<string, number>,
@@ -320,18 +350,6 @@ describe('collectSessionData', () => {
           compressedHistory: [],
         },
       }) as ChatRecord;
-
-    const exportUsage = async (messages: ChatRecord[]) =>
-      (
-        await collectSessionData(
-          {
-            sessionId: 'session-usage',
-            startTime: '2025-01-01T00:00:00.000Z',
-            messages,
-          },
-          { getChannel: () => 'cli' },
-        )
-      ).metadata;
 
     it('measures it by the prompt size, not the turn total', async () => {
       const metadata = await exportUsage([
