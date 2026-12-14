@@ -13915,13 +13915,10 @@ export class Config {
       toolName: ToolName,
       factory: ToolFactory,
     ): Promise<void> => this.registerLazyTool(registry, toolName, factory);
-    const registerConfigTool = (
+    const registerConfigTool = <T extends Awaited<ReturnType<ToolFactory>>>(
       toolName: ToolName,
-      load: () => Promise<
-        new (config: Config) => Awaited<ReturnType<ToolFactory>>
-      >,
-    ): Promise<void> =>
-      registerLazy(toolName, async () => new (await load())(this));
+      load: () => Promise<new (config: Config) => T>,
+    ) => registerLazy(toolName, async () => new (await load())(this));
 
     // The synthetic structured_output tool is the terminal contract for
     // --json-schema runs. It must be registered in BOTH the bare-mode
@@ -14133,10 +14130,14 @@ export class Config {
       });
     }
     await registerConfigTool(ToolNames.READ_MCP_RESOURCE, () =>
-      import('../tools/read-mcp-resource.js').then((m) => m.ReadMcpResourceTool),
+      import('../tools/read-mcp-resource.js').then(
+        (m) => m.ReadMcpResourceTool,
+      ),
     );
     await registerConfigTool(ToolNames.PRUNE_TOOL_RESULT, () =>
-      import('../tools/prune-tool-result.js').then((m) => m.PruneToolResultTool),
+      import('../tools/prune-tool-result.js').then(
+        (m) => m.PruneToolResultTool,
+      ),
     );
     await registerConfigTool(ToolNames.AGENT, () =>
       import('../tools/agent/agent.js').then((m) => m.AgentTool),
