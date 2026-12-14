@@ -5,7 +5,6 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n.js';
 import { ShadowDomBoundary } from '../components/ShadowDomBoundary.js';
-import { WebShellTranscript } from '../components/WebShellTranscript.js';
 import { ThinkingTranslateButton } from '../components/messages/AssistantMessage.js';
 import {
   CARE_MODE_ATTRIBUTE,
@@ -307,27 +306,5 @@ describe('CareModeSettingsRow and CareModeQuickToggle', () => {
       writeCareMode(false);
     });
     expect(findMount()!.hasAttribute(CARE_MODE_ATTRIBUTE)).toBe(false);
-  });
-
-  it('synchronizes data-web-shell-care-mode onto both WebShellTranscript root and portal-root', () => {
-    root = createRoot(host);
-    act(() => {
-      root!.render(
-        <WebShellTranscript blocks={[]} language="en" careMode={true} />,
-      );
-    });
-
-    const shellRoot = host.querySelector('[data-web-shell-root]');
-    const portalRoot = document.querySelector('[data-web-shell-portal-root]');
-    expect(shellRoot?.getAttribute(CARE_MODE_ATTRIBUTE)).toBe('true');
-    expect(portalRoot?.getAttribute(CARE_MODE_ATTRIBUTE)).toBe('true');
-
-    act(() => {
-      root!.render(
-        <WebShellTranscript blocks={[]} language="en" careMode={false} />,
-      );
-    });
-    expect(shellRoot?.hasAttribute(CARE_MODE_ATTRIBUTE)).toBe(false);
-    expect(portalRoot?.hasAttribute(CARE_MODE_ATTRIBUTE)).toBe(false);
   });
 });

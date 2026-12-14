@@ -572,24 +572,31 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
       );
       fieldLabel.remove();
 
+      // The standalone shell now defaults composer glow off; attach the same
+      // marker and two direct painting nodes to the real composer surface to
+      // witness the Care Mode suppression selector, then clean them up.
       const glowSurface = document.querySelector<HTMLElement>(
-        '[data-web-shell-composer-surface][data-dac-glow]',
+        '[data-web-shell-composer-surface]',
       );
-      const glowChildren = glowSurface
-        ? [...glowSurface.children].filter(
-            (child): child is HTMLElement =>
-              child instanceof HTMLElement &&
-              child.tagName === 'DIV' &&
-              child.getAttribute('aria-hidden') === 'true',
-          )
-        : [];
-      const glow = {
-        present: glowSurface !== null,
-        total: glowChildren.length,
-        hidden: glowChildren.filter(
+      const glow = { present: false, total: 0, hidden: 0 };
+      if (glowSurface) {
+        const hadGlowMarker = glowSurface.hasAttribute('data-dac-glow');
+        if (!hadGlowMarker) glowSurface.setAttribute('data-dac-glow', '');
+        const aura = document.createElement('div');
+        aura.setAttribute('aria-hidden', 'true');
+        const halo = document.createElement('div');
+        halo.setAttribute('aria-hidden', 'true');
+        glowSurface.append(aura, halo);
+        const glowChildren = [aura, halo];
+        glow.present = true;
+        glow.total = glowChildren.length;
+        glow.hidden = glowChildren.filter(
           (child) => getComputedStyle(child).display === 'none',
-        ).length,
-      };
+        ).length;
+        aura.remove();
+        halo.remove();
+        if (!hadGlowMarker) glowSurface.removeAttribute('data-dac-glow');
+      }
 
       // State colours and disabled dimming: a lower-specificity class must
       // win over Care Mode's structural button rules.

@@ -1,6 +1,5 @@
 import { getSourceEntries } from './sources/sourceEntries';
 import '../styles/globals.css';
-import { applyCareModeAttribute } from '../care-mode/care-mode.js';
 import 'katex/dist/katex.min.css';
 import {
   useLayoutEffect,
@@ -84,12 +83,6 @@ export interface WebShellTranscriptProps {
     | 'ru-ru'
     | 'ar'
     | 'ar-sa';
-  /**
-   * Sets `data-web-shell-care-mode` on the transcript root and its portals.
-   * The host must load the Care Mode stylesheet (bundled in the main shell
-   * entry); the transcript-only entry omits it to keep HTML exports lean.
-   */
-  careMode?: boolean;
   className?: string;
   style?: CSSProperties;
   chatMaxWidth?: number;
@@ -161,7 +154,6 @@ function WebShellTranscriptContent({
   renderMode = 'readonly',
   theme = WebShellThemeId.Dark,
   language,
-  careMode = false,
   className,
   style,
   chatMaxWidth,
@@ -282,7 +274,6 @@ function WebShellTranscriptContent({
       const computedStyle = getComputedStyle(root);
       const nextNames = new Set<string>();
       portalRoot.dataset.webShellShadcn = '';
-      applyCareModeAttribute([portalRoot], careMode);
       portalRoot.classList.toggle('dark', theme === WebShellThemeId.Dark);
       portalRoot.lang = resolvedLanguage;
       portalRoot.dir = languageDirection(resolvedLanguage);
@@ -309,14 +300,7 @@ function WebShellTranscriptContent({
     while (element) {
       observer.observe(element, {
         attributes: true,
-        attributeFilter: [
-          'class',
-          'style',
-          'data-theme',
-          'data-web-shell-care-mode',
-          'lang',
-          'dir',
-        ],
+        attributeFilter: ['class', 'style', 'data-theme', 'lang', 'dir'],
       });
       element = element.parentElement;
     }
@@ -326,7 +310,7 @@ function WebShellTranscriptContent({
       window.removeEventListener('resize', scheduleSync);
       if (frameId !== null) cancelAnimationFrame(frameId);
     };
-  }, [careMode, portalRoot, resolvedLanguage, rootClassName, rootStyle, theme]);
+  }, [portalRoot, resolvedLanguage, rootClassName, rootStyle, theme]);
 
   return (
     <ThemeProvider value={theme}>
@@ -353,9 +337,6 @@ function WebShellTranscriptContent({
                           style={rootStyle}
                           data-web-shell-root
                           data-web-shell-shadcn
-                          data-web-shell-care-mode={
-                            careMode ? 'true' : undefined
-                          }
                           data-transcript-render-mode={renderMode}
                           data-document-expanded={
                             documentMode ? String(documentExpanded) : undefined

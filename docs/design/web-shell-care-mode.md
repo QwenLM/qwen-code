@@ -13,7 +13,7 @@ For older adults and users who need effortless readability, tuning individual fo
 ## Current State
 
 - Web Shell isolates all styling inside `[data-web-shell-root][data-web-shell-shadcn]` and `[data-web-shell-portal-root][data-web-shell-shadcn]`, both in standalone builds and inside embedded library builds (`vite.lib.config.ts` wraps rules in native `@scope`).
-- Theme selection switches `.dark` on both root and portal-root, while `App.tsx`, `ManagedAgentWebShell.tsx`, `WebShellTranscript.tsx`, and `ShadowDomBoundary.tsx` synchronize CSS custom properties and root attributes onto portals and ShadowRoot mounts.
+- Theme selection switches `.dark` on both root and portal-root, while `App.tsx`, `ManagedAgentWebShell.tsx`, and `ShadowDomBoundary.tsx` synchronize CSS custom properties and root attributes onto portals and ShadowRoot mounts.
 - Browser-local UI preferences (`builtin:chat-width`, `builtin:browser-notifications`, `builtin:arrow-key-history`) live under the `UI` category in `SettingsMessage.tsx` and are searchable via `settings-search.ts`.
 - Interactive-only UI copy uses modular message files paired with `.transcript-stub.ts` aliases registered in `vite.lib.config.ts` so `packages/web-templates` document exports stay within their JS runtime byte budget.
 
@@ -36,9 +36,9 @@ For older adults and users who need effortless readability, tuning individual fo
 
 - **Included**:
   - New self-contained module `packages/web-shell/client/care-mode/` (`care-mode.ts`, `useCareMode.ts`, `care-mode.css`, `CareModeSettingsRow.tsx`, `CareModeQuickToggle.tsx`, `care-mode-messages.ts`, `care-mode-messages.transcript-stub.ts`, `index.ts`, and collocated unit tests).
-  - Minimal wiring in `settings.ts` (`builtin:care-mode`), `settings-search.ts`, `SettingsMessage.tsx` (net delta `<= 15` lines), `App.tsx` (net delta `<= 15` lines), `ManagedAgentWebShell.tsx`, `WebShellTranscript.tsx`, `ShadowDomBoundary.tsx`, `vite.lib.config.ts`, and the five `i18n*.ts(x)` catalog files.
+  - Minimal wiring in `settings.ts` (`builtin:care-mode`), `settings-search.ts`, `SettingsMessage.tsx` (net delta `<= 15` lines), `App.tsx` (net delta `<= 15` lines), `ManagedAgentWebShell.tsx`, `ShadowDomBoundary.tsx`, `vite.lib.config.ts`, and the five `i18n*.ts(x)` catalog files.
 - **Explicitly Excluded (Orthogonal to Slices 1 & 2)**:
-  - No edits to `App.module.css`, `globals.css`, `Markdown.module.css`, `UserMessage.module.css`, `AssistantMessage.module.css`, `ChatEditor.tsx`, `ChatEditor.module.css`, `WebShellSidebar.module.css`, `WorkspaceSection.module.css`, `ToolChrome.module.css`, `DiffView.module.css`, `DialogPrimitives.module.css`, `EnhancedMarkdownTable.module.css`, `terminal-surface.ts`, `VoiceButton.module.css` (owns `.iconBtn`), or `LiveVoiceButton.module.css` (owns `.trigger`).
+  - No edits to `App.module.css`, `globals.css`, `Markdown.module.css`, `UserMessage.module.css`, `AssistantMessage.module.css`, `ChatEditor.tsx`, `ChatEditor.module.css`, `WebShellSidebar.module.css`, `WorkspaceSection.module.css`, `ToolChrome.module.css`, `DiffView.module.css`, `DialogPrimitives.module.css`, `EnhancedMarkdownTable.module.css`, `terminal-surface.ts`, `WebShellTranscript.tsx` (no caller passes a Care Mode prop, and leaving the transcript entry untouched protects the document-export JS budget), `VoiceButton.module.css` (owns `.iconBtn`), or `LiveVoiceButton.module.css` (owns `.trigger`).
   - No server-side persistence or daemon API changes (Care Mode is browser-local and works offline or before daemon settings load).
 
 ## Proposed Solution
@@ -77,7 +77,7 @@ Every rule is anchored on:
 
 - Both `CareModeSettingsRow` and `CareModeQuickToggle` use `React.forwardRef` so React 18 and 19 hosts can attach refs safely.
 - `care-mode-messages.ts` is aliased to `care-mode-messages.transcript-stub.ts` in `vite.lib.config.ts` transcript mode so `@qwen-code/web-templates` HTML export bundles incur zero interactive copy overhead.
-- `WebShellTranscript` accepts an optional `careMode?: boolean` prop that sets/removes `data-web-shell-care-mode` on its root and portal-root. Its transcript entry does not import `care-mode.css` (only the interactive shell and managed host do), so exported HTML documents carry no unused Care Mode CSS; a host that passes `careMode` loads the main-shell stylesheet.
+- `WebShellTranscript` is intentionally untouched: no in-repo consumer sets a Care Mode prop, so adding one would ship dead behavior and bytes into every exported HTML document. Its transcript entry does not import `care-mode.css` (only the interactive shell and managed host do), so exported HTML documents carry no unused Care Mode CSS or Care Mode code.
 
 ## Design Decisions and Rationale
 
@@ -97,7 +97,7 @@ Every rule is anchored on:
 1. **Unit tests (Vitest / jsdom)**:
    - `care-mode.test.tsx`: persistence, default-off behavior, malformed/throwing storage fallback, removal on disable, same-tab custom event, cross-tab `storage` event (including `clear()`), `applyCareModeAttribute` sync/cleanup, and multi-consumer apply/clear through the production `applyTo` path.
    - `care-mode-messages.test.ts`: exact key parity across EN / ZH / ZH_TW / RU / AR, non-empty values, no Simplified-only characters in `zh-TW`, and stub export parity.
-   - `CareModeComponents.test.tsx`: `CareModeSettingsRow` and `CareModeQuickToggle` rendering, accessible-name/state behavior, controlled vs uncontrolled cells, ref forwarding, `showWhenOff`, non-English (`zh-CN`) localization, `ShadowDomBoundary` plugin mount sync across recreation, and `WebShellTranscript` root/portal sync.
+   - `CareModeComponents.test.tsx`: `CareModeSettingsRow` and `CareModeQuickToggle` rendering, accessible-name/state behavior, controlled vs uncontrolled cells, ref forwarding, `showWhenOff`, non-English (`zh-CN`) localization, and `ShadowDomBoundary` plugin mount sync across recreation; the transcript bundle carries no Care Mode CSS (`--web-shell-care-font-scale` absent).
    - `care-mode-settings.test.tsx` & `settings.test.ts`: `builtin:care-mode` registration, `UI` category rendering, `includeItems`/`excludeItems` respect, and EN/ZH search queries (`Care mode`, `关怀模式`, `老年`, `accessibility`).
    - `care-mode-managed-sync.test.tsx`, `care-mode-build-artifact.test.ts`, and `build-artifact.test.ts`: `ManagedAgentWebShell` root + host-slot portal sync, plus `@scope` selector rewriting and transcript stub checks in `dist/`.
 2. **Real-browser verification (Playwright / Headless Chromium on an isolated port)**:

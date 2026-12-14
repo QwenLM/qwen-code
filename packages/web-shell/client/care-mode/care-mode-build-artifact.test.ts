@@ -266,6 +266,7 @@ describe('care-mode build artifact scoping and transcript stub checks', () => {
       'utf8',
     );
     expect(transcriptBundle).not.toContain('--web-shell-care-font-scale');
+    expect(transcriptBundle).not.toContain('data-web-shell-care-mode');
     expect(transcriptBundle).not.toContain('One-click senior-friendly preset');
     expect(transcriptBundle).not.toContain('一键开启适老阅读与操作体验');
     expect(transcriptBundle).not.toContain('Режим заботы');

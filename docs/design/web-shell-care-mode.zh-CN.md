@@ -13,7 +13,7 @@ Web Shell 默认面向高信息密度的开发者工作流：正文为 `14px`、
 ## 现状
 
 - Web Shell 在独立站与嵌入式库构建（`vite.lib.config.ts` 通过原生 `@scope` 包裹规则）中均将样式严格隔离在 `[data-web-shell-root][data-web-shell-shadcn]` 与 `[data-web-shell-portal-root][data-web-shell-shadcn]` 之内。
-- 浅/深色主题通过在 root 与 portal-root 上切换 `.dark` 类生效；`App.tsx`、`ManagedAgentWebShell.tsx`、`WebShellTranscript.tsx` 与 `ShadowDomBoundary.tsx` 负责把 CSS 自定义属性及根属性同步到各类 portal 容器与 ShadowRoot 挂载点。
+- 浅/深色主题通过在 root 与 portal-root 上切换 `.dark` 类生效；`App.tsx`、`ManagedAgentWebShell.tsx` 与 `ShadowDomBoundary.tsx` 负责把 CSS 自定义属性及根属性同步到各类 portal 容器与 ShadowRoot 挂载点。
 - 浏览器本地界面偏好（`builtin:chat-width`、`builtin:browser-notifications`、`builtin:arrow-key-history`）挂载于 `SettingsMessage.tsx` 的 `UI` 分组，并通过 `settings-search.ts` 纳入搜索索引。
 - 仅用于交互界面的文案采用模块化消息文件配合 `.transcript-stub.ts` 桩文件，并在 `vite.lib.config.ts` 中登记 alias，以保证 `packages/web-templates` 的离线 HTML 导出不超过运行时 JS 字节门禁。
 
@@ -36,9 +36,9 @@ Web Shell 默认面向高信息密度的开发者工作流：正文为 `14px`、
 
 - **纳入范围**：
   - 新增独立自包含模块 `packages/web-shell/client/care-mode/`（`care-mode.ts`、`useCareMode.ts`、`care-mode.css`、`CareModeSettingsRow.tsx`、`CareModeQuickToggle.tsx`、`care-mode-messages.ts`、`care-mode-messages.transcript-stub.ts`、`index.ts` 与同目录单测）。
-  - 最小化入口接线：`settings.ts`（`builtin:care-mode`）、`settings-search.ts`、`SettingsMessage.tsx`（净增 `<= 15` 行）、`App.tsx`（净增 `<= 15` 行）、`ManagedAgentWebShell.tsx`、`WebShellTranscript.tsx`、`ShadowDomBoundary.tsx`、`vite.lib.config.ts` 以及五个 `i18n*.ts(x)` 目录入口。
+  - 最小化入口接线：`settings.ts`（`builtin:care-mode`）、`settings-search.ts`、`SettingsMessage.tsx`（净增 `<= 15` 行）、`App.tsx`（净增 `<= 15` 行）、`ManagedAgentWebShell.tsx`、`ShadowDomBoundary.tsx`、`vite.lib.config.ts` 以及五个 `i18n*.ts(x)` 目录入口。
 - **明确排除（与切片 1 / 2 保持正交）**：
-  - 不修改 `App.module.css`、`globals.css`、`Markdown.module.css`、`UserMessage.module.css`、`AssistantMessage.module.css`、`ChatEditor.tsx`、`ChatEditor.module.css`、`WebShellSidebar.module.css`、`WorkspaceSection.module.css`、`ToolChrome.module.css`、`DiffView.module.css`、`DialogPrimitives.module.css`、`EnhancedMarkdownTable.module.css`、`terminal-surface.ts`、`VoiceButton.module.css`（拥有 `.iconBtn`）或 `LiveVoiceButton.module.css`（拥有 `.trigger`）。
+  - 不修改 `App.module.css`、`globals.css`、`Markdown.module.css`、`UserMessage.module.css`、`AssistantMessage.module.css`、`ChatEditor.tsx`、`ChatEditor.module.css`、`WebShellSidebar.module.css`、`WorkspaceSection.module.css`、`ToolChrome.module.css`、`DiffView.module.css`、`DialogPrimitives.module.css`、`EnhancedMarkdownTable.module.css`、`terminal-surface.ts`、`WebShellTranscript.tsx`（仓内没有调用方传入关怀模式属性，保持 transcript 入口不动也可守住文档导出 JS 体积预算）、`VoiceButton.module.css`（拥有 `.iconBtn`）或 `LiveVoiceButton.module.css`（拥有 `.trigger`）。
   - 不改动服务端/Daemon 设置持久化与协议（关怀模式为浏览器本地偏好，离线或配置加载前即可即时生效）。
 
 ## 提案方案
@@ -77,7 +77,7 @@ Web Shell 默认面向高信息密度的开发者工作流：正文为 `14px`、
 
 - `CareModeSettingsRow` 与 `CareModeQuickToggle` 均使用 `React.forwardRef`，兼容 React 18 与 React 19 宿主 ref 传递。
 - `vite.lib.config.ts` 的 transcript 构建将 `care-mode-messages.ts` 替换为空桩 `care-mode-messages.transcript-stub.ts`，确保 `@qwen-code/web-templates` 离线 HTML 导出不增加交互文案 JS 体积。
-- `WebShellTranscript` 新增可选 `careMode?: boolean` 属性，在 root 与 portal-root 上透传 `data-web-shell-care-mode`。其 transcript 入口不导入 `care-mode.css`（仅交互式外壳与托管宿主导入），因此离线 HTML 导出不携带未使用的关怀模式 CSS；若宿主传入 `careMode`，需加载主外壳样式表。
+- `WebShellTranscript` 有意保持不动：仓内没有调用方会传入关怀模式属性，新增该属性只会把死代码与额外字节带进每份离线 HTML 导出。其 transcript 入口不导入 `care-mode.css`（仅交互式外壳与托管宿主导入），因此离线 HTML 导出既不携带未使用的关怀模式 CSS，也不携带关怀模式代码。
 
 ## 设计决策与理由
 
@@ -97,7 +97,7 @@ Web Shell 默认面向高信息密度的开发者工作流：正文为 `14px`、
 1. **单元测试（Vitest / jsdom）**：
    - `care-mode.test.tsx`：覆盖持久化读写、默认关闭、存储异常安全降级、关闭清理 key、同标签自定义事件、跨标签 `storage` 事件（含 `clear()`）、`applyCareModeAttribute` 同步与清除，以及经生产 `applyTo` 路径的多消费者施加/清除。
    - `care-mode-messages.test.ts`：校验 EN / ZH / ZH_TW / RU / AR 五语种键集合完全一致、值非空、`zh-TW` 不含简体专用字，以及 transcript-stub 导出集合完整匹配。
-   - `CareModeComponents.test.tsx`：校验 `CareModeSettingsRow` 与 `CareModeQuickToggle` 渲染、可访问名称与状态语义、受控/非受控组合、`forwardRef`、`showWhenOff`、非英语（`zh-CN`）本地化文案、`ShadowDomBoundary` 插件挂载点在重建后的属性同步，以及 `WebShellTranscript` 双根同步。
+   - `CareModeComponents.test.tsx`：校验 `CareModeSettingsRow` 与 `CareModeQuickToggle` 渲染、可访问名称与状态语义、受控/非受控组合、`forwardRef`、`showWhenOff`、非英语（`zh-CN`）本地化文案、以及 `ShadowDomBoundary` 插件挂载点在重建后的属性同步；transcript 产物不含关怀模式 CSS（`--web-shell-care-font-scale` 缺失）。
    - `care-mode-settings.test.tsx` 与 `settings.test.ts`：校验 `builtin:care-mode` 导出、`UI` 分组展示、`includeItems`/`excludeItems` 过滤以及中英文搜索（「关怀模式」「老年」「Care mode」「accessibility」）。
    - `care-mode-managed-sync.test.tsx`、`care-mode-build-artifact.test.ts` 与 `build-artifact.test.ts`：校验 `ManagedAgentWebShell` 双根与宿主插槽 portal 同步，以及 `dist/` 中 `@scope` 规则重写与 transcript 空桩。
 2. **真实浏览器渲染见证（Playwright / Headless Chromium，独立未占用端口）**：
