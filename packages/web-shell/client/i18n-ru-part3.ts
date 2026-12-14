@@ -1068,6 +1068,7 @@ export const RU_PART3: Record<
   'sidebar.searchNavigate': 'Перейти',
   'sidebar.searchOpen': 'Открыть',
   'sidebar.rename': 'Переименовать',
+  'sidebar.branch': 'Создать ветку чата',
   'sidebar.export': 'Экспортировать запись диалога',
   'sidebar.exportFailed': 'Не удалось экспортировать сессию',
   'sidebar.delete': 'Удалить',
