@@ -5,9 +5,11 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
+import type { Client } from '@agentclientprotocol/sdk';
 import { AcpBridge } from './AcpBridge.js';
 import {
   CHANNEL_LOOP_UNAVAILABLE_NOTICE_PREFIX,
+  CLIENT_MCP_MESSAGE_METHOD,
   SESSION_MCP_RUNTIME_ADD_METHOD,
   SESSION_MCP_RUNTIME_REMOVE_METHOD,
 } from './ChannelLoopTools.js';
@@ -41,6 +43,7 @@ const child = vi.hoisted(() => {
   return {
     instances: [] as MockChild[],
     connections: [] as Array<{
+      client: Client;
       initialize: ReturnType<typeof vi.fn>;
       cancel: ReturnType<typeof vi.fn>;
     }>,
@@ -63,14 +66,17 @@ vi.mock('@agentclientprotocol/sdk', async (importOriginal) => ({
   ).RequestError,
   PROTOCOL_VERSION: 1,
   ndJsonStream: vi.fn(() => ({})),
-  ClientSideConnection: vi.fn().mockImplementation(() => {
-    const connection = {
-      initialize: vi.fn().mockResolvedValue(undefined),
-      cancel: vi.fn().mockResolvedValue(undefined),
-    };
-    child.connections.push(connection);
-    return connection;
-  }),
+  ClientSideConnection: vi
+    .fn()
+    .mockImplementation((createClient: () => Client) => {
+      const connection = {
+        client: createClient(),
+        initialize: vi.fn().mockResolvedValue(undefined),
+        cancel: vi.fn().mockResolvedValue(undefined),
+      };
+      child.connections.push(connection);
+      return connection;
+    }),
 }));
 
 type TestableAcpBridge = AcpBridge & {
@@ -382,6 +388,210 @@ describe('AcpBridge — channel_loop MCP bind & notices', () => {
       stderr.mockRestore();
     }
   });
+
+  it.each([
+    'inactive settings',
+    'MCP reload',
+    'rollback pending',
+    'live settings on reload',
+    'reload during successful rollback',
+    'reload during failed rollback',
+  ])('keeps the right channel loop binding after %s', async (scenario) => {
+    vi.useFakeTimers();
+    const bridge = new AcpBridge({ cliEntryPath: '/tmp/qwen', cwd: '/tmp' });
+    const notice = vi.fn();
+    bridge.on('turnNotice', notice);
+    bridge.registerChannelLoopToolHandler({
+      create: vi.fn(),
+      list: vi.fn(),
+      cancel: vi.fn(),
+    });
+    const extMethod = vi.fn().mockResolvedValue({
+      shadowedSettings: true,
+      shadowedLiveSettings: false,
+    });
+    if (scenario === 'MCP reload' || scenario === 'rollback pending') {
+      extMethod.mockResolvedValueOnce({
+        shadowedSettings: true,
+        shadowedLiveSettings: true,
+      });
+      if (scenario === 'rollback pending')
+        extMethod.mockRejectedValueOnce(new Error('rollback failed'));
+      else extMethod.mockResolvedValueOnce({ removed: true });
+    }
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    try {
+      const start = bridge.start();
+      await vi.advanceTimersByTimeAsync(1000);
+      await start;
+      const connection = child.connections.at(-1)!;
+      Object.assign(connection, {
+        extMethod,
+        newSession: async () => ({ sessionId: 's-1' }),
+        prompt: async () => {
+          bridge.emit('textChunk', 's-1', 'Model text');
+          return { stopReason: 'end_turn' };
+        },
+      });
+      await bridge.newSession('/tmp');
+      const client = connection.client;
+      const reload = 'qwen/notify/session/mcp-changed';
+      const methods = () => extMethod.mock.calls.map(([method]) => method);
+      await client.extNotification!(reload, { sessionId: 'unknown' });
+      await client.extNotification!('other', { sessionId: 's-1' });
+      await client.extNotification!(
+        reload,
+        null as unknown as Record<string, unknown>,
+      );
+      expect(methods()).toEqual(
+        scenario === 'MCP reload' || scenario === 'rollback pending'
+          ? [SESSION_MCP_RUNTIME_ADD_METHOD, SESSION_MCP_RUNTIME_REMOVE_METHOD]
+          : [SESSION_MCP_RUNTIME_ADD_METHOD],
+      );
+      const duringRollback = scenario.startsWith('reload during');
+      const removal = Promise.withResolvers<object>();
+      if (scenario === 'live settings on reload' || duringRollback) {
+        extMethod
+          .mockResolvedValueOnce({
+            shadowedSettings: true,
+            shadowedLiveSettings: true,
+          })
+          .mockReturnValueOnce(removal.promise);
+        await client.extNotification!(reload, { sessionId: 's-1' });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(methods()).toEqual([
+          SESSION_MCP_RUNTIME_ADD_METHOD,
+          SESSION_MCP_RUNTIME_ADD_METHOD,
+          SESSION_MCP_RUNTIME_REMOVE_METHOD,
+        ]);
+      }
+      if (scenario === 'live settings on reload') {
+        removal.resolve({ removed: true });
+        await vi.advanceTimersByTimeAsync(0);
+        const conflict = 'conflicts with a configured MCP server';
+        expect(stderr).toHaveBeenCalledWith(expect.stringContaining(conflict));
+        await expect(bridge.prompt('s-1', 'hello')).resolves.toContain(
+          conflict,
+        );
+        expect(notice).toHaveBeenCalledExactlyOnceWith(
+          's-1',
+          expect.stringContaining(conflict),
+        );
+        notice.mockClear();
+      }
+      stderr.mockClear();
+      const beforeReload = methods();
+      await client.extNotification!(reload, { sessionId: 's-1' });
+      await vi.advanceTimersByTimeAsync(0);
+      if (duringRollback) {
+        expect(methods()).toEqual(beforeReload);
+        if (scenario === 'reload during failed rollback') {
+          const error = new Error('remove refused');
+          removal.reject(error);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(methods()).toEqual(beforeReload);
+          expect(stderr).toHaveBeenCalledWith(
+            expect.stringContaining(error.message),
+          );
+          extMethod.mockRejectedValueOnce(error);
+          await expect(bridge.prompt('s-1', 'hello')).resolves.toContain(
+            error.message,
+          );
+          expect(notice).toHaveBeenCalledExactlyOnceWith(
+            's-1',
+            expect.stringContaining(error.message),
+          );
+          expect(stderr).toHaveBeenCalledOnce();
+          return;
+        }
+        removal.resolve({ removed: true });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(stderr).toHaveBeenCalledExactlyOnceWith(
+          expect.stringContaining('conflicts with a configured MCP server'),
+        );
+        stderr.mockClear();
+      }
+      if (scenario === 'rollback pending') {
+        expect(extMethod).toHaveBeenCalledTimes(2);
+        return;
+      }
+      expect(methods()).toEqual([
+        ...beforeReload,
+        SESSION_MCP_RUNTIME_ADD_METHOD,
+      ]);
+      expect(stderr).not.toHaveBeenCalled();
+      await expect(
+        client.extMethod!(CLIENT_MCP_MESSAGE_METHOD, {
+          sessionId: 's-1',
+          server: 'channel_loop',
+          payload: { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+        }),
+      ).resolves.toMatchObject({
+        payload: {
+          result: {
+            tools: expect.arrayContaining([
+              expect.objectContaining({ name: 'channel_loop_list' }),
+            ]),
+          },
+        },
+      });
+      await expect(bridge.prompt('s-1', 'hello')).resolves.toBe('Model text');
+      expect(notice).not.toHaveBeenCalled();
+    } finally {
+      stderr.mockRestore();
+      bridge.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['keep', 'discard', 'reopen'])(
+    'queues MCP reload during a bind (%s session)',
+    async (action) => {
+      vi.useFakeTimers();
+      const bridge = new AcpBridge({ cliEntryPath: '/tmp/qwen', cwd: '/tmp' });
+      bridge.registerChannelLoopToolHandler({
+        create: vi.fn(),
+        list: vi.fn(),
+        cancel: vi.fn(),
+      });
+      const pending = Promise.withResolvers<object>();
+      const extMethod = vi
+        .fn()
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValue({});
+      try {
+        const start = bridge.start();
+        await vi.advanceTimersByTimeAsync(1000);
+        await start;
+        const connection = child.connections.at(-1)!;
+        Object.assign(connection, {
+          extMethod,
+          newSession: async () => ({ sessionId: 's-1' }),
+        });
+        const reload = 'qwen/notify/session/mcp-changed';
+        const opening = bridge.newSession('/tmp');
+        await vi.advanceTimersByTimeAsync(0);
+        const adds = () =>
+          extMethod.mock.calls.filter(
+            ([method]) => method === SESSION_MCP_RUNTIME_ADD_METHOD,
+          );
+        expect(adds()).toHaveLength(1);
+        await connection.client.extNotification!(reload, { sessionId: 's-1' });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(adds()).toHaveLength(1);
+        if (action !== 'keep') await bridge.discardSession('s-1');
+        if (action === 'reopen') await bridge.newSession('/tmp');
+        expect(adds()).toHaveLength(action === 'reopen' ? 2 : 1);
+        pending.resolve({});
+        await opening;
+        await vi.advanceTimersByTimeAsync(0);
+        expect(adds()).toHaveLength(action === 'discard' ? 1 : 2);
+      } finally {
+        bridge.stop();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('rolls back an owning channel loop bind that conflicts with settings', async () => {
     const extMethod = vi

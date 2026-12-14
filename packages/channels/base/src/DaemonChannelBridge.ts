@@ -1152,6 +1152,14 @@ export class DaemonChannelBridge
     event: DaemonChannelEvent,
   ): void {
     switch (event.type) {
+      case 'settings_changed': {
+        if (!isRecord(event.data) || event.data['key'] !== 'mcp') break;
+        const { sessionId } = session;
+        this.channelLoopMcpWarnedReasonBySession.delete(sessionId);
+        this.pendingChannelLoopMcpNoticeBySession.delete(sessionId);
+        void this.reconcileChannelLoopMcpForSession(sessionId, { force: true });
+        break;
+      }
       case 'session_update':
         if (
           isRecord(event.data) &&
@@ -1556,7 +1564,10 @@ export class DaemonChannelBridge
     return session;
   }
 
-  private reconcileChannelLoopMcpForSession(sessionId: string): Promise<void> {
+  private reconcileChannelLoopMcpForSession(
+    sessionId: string,
+    options?: { force?: boolean },
+  ): Promise<void> {
     const targetSession = this.sessions.get(sessionId);
     const previous =
       this.channelLoopMcpOperations.get(sessionId) ?? Promise.resolve();
@@ -1576,6 +1587,7 @@ export class DaemonChannelBridge
           return;
         }
         if (
+          options?.force !== true &&
           this.registeredChannelLoopMcpSessions.has(sessionId) &&
           !this.channelLoopMcpUnregisterFailedSessions.has(sessionId)
         ) {
@@ -1594,6 +1606,7 @@ export class DaemonChannelBridge
       })
       .catch((error: unknown) => {
         this.lastError = error;
+        this.registeredChannelLoopMcpSessions.delete(sessionId);
         if (!targetSession || this.sessions.get(sessionId) !== targetSession)
           return;
         const reason = formatBindError(error);

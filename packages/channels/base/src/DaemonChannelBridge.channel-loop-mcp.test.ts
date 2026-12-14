@@ -123,6 +123,85 @@ function turnCompleteEvent(sessionId = 'session-1'): DaemonChannelEvent {
 }
 
 describe('DaemonChannelBridge — channel_loop MCP reconciliation & notices', () => {
+  it.each(['initial conflict', 'new conflict', 'unrelated change'])(
+    'revalidates on MCP reload after %s',
+    async (scenario) => {
+      const events = new EventQueue();
+      const session = createFakeSession(events);
+      const register = vi.fn().mockResolvedValue(undefined);
+      const unregister = vi.fn();
+      const conflict = new Error(
+        'channel loop MCP server conflicts with a configured MCP server',
+      );
+      if (scenario === 'initial conflict')
+        register.mockRejectedValueOnce(conflict);
+      const bridge = new DaemonChannelBridge({
+        cwd: '/repo',
+        sessionFactory: vi.fn().mockResolvedValue(session),
+        channelLoopMcpHost: { register, unregister },
+      });
+      bridge.registerChannelLoopToolHandler({
+        create: vi.fn(),
+        list: vi.fn(),
+        cancel: vi.fn(),
+      });
+      const notice = vi.fn();
+      bridge.on('turnNotice', notice);
+      session.prompt.mockImplementation(async () => {
+        bridge.emit('textChunk', session.sessionId, 'Model text');
+        events.push(turnCompleteEvent());
+        return { stopReason: 'end_turn' };
+      });
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      const reload = () =>
+        events.push({ v: 1, type: 'settings_changed', data: { key: 'mcp' } });
+      try {
+        await bridge.start();
+        await bridge.newSession('/repo');
+        events.push({ v: 1, type: 'settings_changed', data: { key: 'theme' } });
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(register).toHaveBeenCalledOnce();
+        if (scenario === 'new conflict') {
+          register.mockRejectedValueOnce(conflict);
+          reload();
+          await waitFor(() =>
+            expect(stderr).toHaveBeenCalledWith(
+              expect.stringContaining(conflict.message),
+            ),
+          );
+          await expect(
+            bridge.prompt(session.sessionId, 'conflict'),
+          ).resolves.toContain(conflict.message);
+          expect(notice).toHaveBeenCalledExactlyOnceWith(
+            session.sessionId,
+            expect.stringContaining(conflict.message),
+          );
+          notice.mockClear();
+        }
+        stderr.mockClear();
+        reload();
+        await waitFor(() =>
+          expect(register).toHaveBeenCalledTimes(
+            scenario === 'new conflict' ? 3 : 2,
+          ),
+        );
+        await expect(bridge.prompt(session.sessionId, 'hello')).resolves.toBe(
+          'Model text',
+        );
+        expect(stderr).not.toHaveBeenCalled();
+        expect(notice).not.toHaveBeenCalled();
+        expect(unregister).not.toHaveBeenCalled();
+        await bridge.discardSession(session.sessionId);
+        await waitFor(() =>
+          expect(unregister).toHaveBeenCalledExactlyOnceWith(session.sessionId),
+        );
+      } finally {
+        stderr.mockRestore();
+        bridge.stop();
+      }
+    },
+  );
+
   it('warns when daemon channel loop MCP registration rejects', async () => {
     const events = new EventQueue();
     const session = createFakeSession(events);
@@ -270,15 +349,17 @@ describe('DaemonChannelBridge — channel_loop MCP reconciliation & notices', ()
     }
   });
 
-  it.each([false, true])(
-    'ignores a channel loop reconcile rejection after discarding the session (recreated: %s)',
-    async (recreate) => {
+  it.each(['discard', 'reopen', 'reload then reopen'])(
+    'isolates a late channel loop registration rejection (%s)',
+    async (action) => {
       const events = new EventQueue();
       const replacementEvents = new EventQueue();
       const registration = Promise.withResolvers<void>();
       const replacementRegistration = Promise.withResolvers<void>();
-      const register = vi
-        .fn()
+      const register = vi.fn();
+      if (action === 'reload then reopen')
+        register.mockResolvedValueOnce(undefined);
+      register
         .mockReturnValueOnce(registration.promise)
         .mockReturnValue(replacementRegistration.promise);
       const bridge = new DaemonChannelBridge({
@@ -304,10 +385,16 @@ describe('DaemonChannelBridge — channel_loop MCP reconciliation & notices', ()
       try {
         await bridge.start();
         const creating = bridge.newSession('/repo');
-        await waitFor(() => expect(register).toHaveBeenCalledOnce());
+        if (action === 'reload then reopen') {
+          await creating;
+          events.push({ v: 1, type: 'settings_changed', data: { key: 'mcp' } });
+          await waitFor(() => expect(register).toHaveBeenCalledTimes(2));
+        } else {
+          await waitFor(() => expect(register).toHaveBeenCalledOnce());
+        }
         await bridge.discardSession('s-1');
         expect(bridge.listSessions()).toEqual([]);
-        if (recreate) {
+        if (action !== 'discard') {
           replacement = bridge.newSession('/repo');
           await waitFor(() =>
             expect(bridge.listSessions()).toEqual([
@@ -317,6 +404,11 @@ describe('DaemonChannelBridge — channel_loop MCP reconciliation & notices', ()
         }
         registration.reject(new Error('late registration failure'));
         await creating;
+        if (action === 'reload then reopen') {
+          replacementRegistration.resolve();
+          await expect(replacement).resolves.toBe('s-1');
+          expect(register).toHaveBeenCalledTimes(3);
+        }
 
         expect.soft(stderr).not.toHaveBeenCalled();
         expect

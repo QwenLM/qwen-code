@@ -1242,6 +1242,34 @@ describe('McpClientManager — runtime add/remove & channel_loop', () => {
     },
   );
 
+  it('preserves a first-party binding on a matching pooled fingerprint', async () => {
+    const name = 'channel_loop';
+    const config = makeFakeConfig({
+      mcpServers: { [name]: { command: 'cmd' } },
+      pendingMcpServers: [name],
+    });
+    const manager = mkManager({
+      config,
+      toolRegistry: new ToolRegistry(config),
+    });
+    const conn = mkConn(name, {
+      transportId: connectionIdOf(name, wsSdkServer),
+      updateConfig: vi.fn(),
+    });
+    priv(manager, 'pooledConnections').set(name, conn);
+    await expect(
+      manager.addRuntimeMcpServer(name, wsSdkServer, 'channel', {
+        firstParty: true,
+      }),
+    ).resolves.toMatchObject({
+      replaced: false,
+      shadowedSettings: true,
+      shadowedLiveSettings: false,
+    });
+    expect(config.hasFirstPartyRuntimeMcpBinding(name)).toBe(true);
+    expect(conn.release).not.toHaveBeenCalled();
+  });
+
   it('lets a first-party SDK channel_loop shadow wildcard-excluded settings', async () => {
     const config = makeFakeConfig({
       mcpServers: { channel_loop: { command: 'cmd' } },

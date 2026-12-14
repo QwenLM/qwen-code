@@ -25,7 +25,10 @@ describe('createAcpSessionBridge — session-scoped runtime MCP servers', () => 
                 name: params['name'],
                 transport: 'sdk',
                 replaced: false,
-                shadowedSettings: false,
+                shadowedSettings: params['firstParty'] === true,
+                ...(params['firstParty'] === true
+                  ? { shadowedLiveSettings: false }
+                  : {}),
                 toolCount: 1,
                 originatorClientId: params['originatorClientId'],
               });
@@ -45,16 +48,20 @@ describe('createAcpSessionBridge — session-scoped runtime MCP servers', () => 
     await bridge.spawnOrAttach({ workspaceCwd: WS_A });
     const target = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
 
-    await bridge.addSessionRuntimeMcpServer(
+    const result = await bridge.addSessionRuntimeMcpServer(
       target.sessionId,
-      'channel-loop',
+      'channel_loop',
       { type: 'sdk' },
       'daemon-channel',
       { firstParty: true },
     );
+    expect(result).toMatchObject({
+      shadowedSettings: true,
+      shadowedLiveSettings: false,
+    });
     await bridge.removeSessionRuntimeMcpServer(
       target.sessionId,
-      'channel-loop',
+      'channel_loop',
       'daemon-channel',
       { firstParty: true },
     );
@@ -64,7 +71,7 @@ describe('createAcpSessionBridge — session-scoped runtime MCP servers', () => 
         method: SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd,
         params: {
           sessionId: target.sessionId,
-          name: 'channel-loop',
+          name: 'channel_loop',
           config: { type: 'sdk' },
           originatorClientId: 'daemon-channel',
           firstParty: true,
@@ -74,7 +81,7 @@ describe('createAcpSessionBridge — session-scoped runtime MCP servers', () => 
         method: SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove,
         params: {
           sessionId: target.sessionId,
-          name: 'channel-loop',
+          name: 'channel_loop',
           originatorClientId: 'daemon-channel',
           firstParty: true,
         },

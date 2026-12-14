@@ -253,7 +253,8 @@ const { mockCloseAcpOutput } = vi.hoisted(() => ({
   mockCloseAcpOutput: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
 }));
 
-vi.mock('./acp-output.js', () => ({
+vi.mock('./acp-output.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./acp-output.js')>()),
   createAcpOutput: vi.fn(() => ({
     stream: new WritableStream<Uint8Array>(),
     close: mockCloseAcpOutput,
@@ -1920,7 +1921,14 @@ describe('QwenAgent MCP SSE/HTTP support — channel_loop bootstrap', () => {
       vi.mocked(loadSettings).mockReturnValue(settings);
       const added = { name: 'channel_loop', transport: 'sdk', toolCount: 1 };
       const workspaceAdd = vi.fn().mockResolvedValue(added);
-      const sessionAdd = vi.fn().mockResolvedValue(added);
+      const sessionResult = {
+        ...added,
+        shadowedSettings: true,
+        ...(scope === 'session' && trusted && firstParty
+          ? { shadowedLiveSettings: false }
+          : {}),
+      };
+      const sessionAdd = vi.fn().mockResolvedValue(sessionResult);
       Object.assign(mockConfig, {
         getToolRegistry: () => ({
           getMcpClientManager: () => ({ addRuntimeMcpServer: workspaceAdd }),
@@ -1951,7 +1959,9 @@ describe('QwenAgent MCP SSE/HTTP support — channel_loop bootstrap', () => {
             firstParty,
           },
         );
-        await expect(request).resolves.toEqual(added);
+        await expect(request).resolves.toEqual(
+          scope === 'workspace' ? added : sessionResult,
+        );
         if (scope === 'workspace') {
           expect(workspaceAdd.mock.calls).toEqual([
             ['channel_loop', { type: 'sdk' }, 'channel', undefined],

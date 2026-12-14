@@ -3441,7 +3441,39 @@ export class McpClientManager {
 
     // Detect shadow-over-settings
     const settingsServers = this.cliConfig.getSettingsMcpServers() ?? {};
-    const shadowedSettings = name in settingsServers;
+    const shadowedSettings = Object.hasOwn(settingsServers, name);
+    let shadowedLiveSettings: boolean | undefined;
+    if (isFirstPartyBindingCandidate) {
+      // An existing first-party overlay masks wildcard exclusions and pending
+      // approval in the runtime predicates. Check the settings policy directly.
+      const gating = this.cliConfig.getMcpGating?.();
+      const excludedPatterns =
+        gating?.excluded ?? this.cliConfig.getExcludedMcpServers?.();
+      const allowedPatterns =
+        gating?.allowed ?? this.cliConfig.getAllowedMcpServers?.();
+      if (
+        allowedPatterns !== undefined &&
+        !matchesAnyServerPattern(name, allowedPatterns)
+      ) {
+        throw new InvalidMcpConfigError(
+          name,
+          `server '${name}' is not in allowedMcpServers and cannot be added at runtime`,
+        );
+      }
+      const isPendingSettings =
+        gating !== undefined
+          ? (gating.pending?.includes(name) ?? false)
+          : (this.cliConfig.isMcpServerPendingApproval?.(name) ?? false);
+      const hasExposedSettingsEntry =
+        typeof this.cliConfig.getMcpServers !== 'function' ||
+        Object.hasOwn(this.cliConfig.getMcpServers() ?? {}, name);
+      shadowedLiveSettings =
+        shadowedSettings &&
+        this.cliConfig.isTrustedFolder?.() !== false &&
+        hasExposedSettingsEntry &&
+        !matchesAnyServerPattern(name, excludedPatterns) &&
+        !isPendingSettings;
+    }
 
     // Check for idempotent replace: same name + same fingerprint means
     // no pool churn needed. Compare against the existing pooled
@@ -3479,7 +3511,9 @@ export class McpClientManager {
       // Config overlay. Refreshing first leaves the overlay untouched when
       // the refresh throws, mirroring the spawn-failure rollback below.
       existingConn.updateConfig(config);
-      this.cliConfig.addRuntimeMcpServer(name, config);
+      this.cliConfig.addRuntimeMcpServer(name, config, {
+        firstParty: isFirstPartyBindingCandidate,
+      });
       // Session-visible count, matching the standalone branch below: the
       // refresh above re-filtered the session, so the unfiltered snapshot
       // size would misreport what clients can actually invoke.
@@ -3489,6 +3523,7 @@ export class McpClientManager {
         transport,
         replaced: false,
         shadowedSettings,
+        ...(isFirstPartyBindingCandidate ? { shadowedLiveSettings } : {}),
         toolCount,
         originatorClientId,
       };
@@ -3747,6 +3782,7 @@ export class McpClientManager {
       transport,
       replaced,
       shadowedSettings,
+      ...(isFirstPartyBindingCandidate ? { shadowedLiveSettings } : {}),
       toolCount,
       originatorClientId,
     };
@@ -3865,6 +3901,7 @@ export type AddRuntimeMcpServerResult =
       transport: McpTransportKind;
       replaced: boolean;
       shadowedSettings: boolean;
+      shadowedLiveSettings?: boolean;
       toolCount: number;
       originatorClientId: string;
     }

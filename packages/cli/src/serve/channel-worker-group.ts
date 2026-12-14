@@ -278,14 +278,12 @@ export function createChannelWorkerGroup(
             ownerId,
             { firstParty: true },
           );
-          if ((result as { skipped?: boolean }).skipped) {
-            throw new Error(
-              `runtime MCP add skipped: ${
-                (result as { reason?: string }).reason ?? 'unknown'
-              }`,
-            );
+          if ('skipped' in result) {
+            throw new Error(`runtime MCP add skipped: ${result.reason}`);
           }
-          if ((result as { shadowedSettings?: boolean }).shadowedSettings) {
+          if (
+            (result.shadowedLiveSettings ?? result.shadowedSettings) === true
+          ) {
             throw new Error(
               `channel loop MCP server conflicts with a configured MCP server`,
             );

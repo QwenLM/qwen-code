@@ -249,7 +249,8 @@ const { mockCloseAcpOutput } = vi.hoisted(() => ({
   mockCloseAcpOutput: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
 }));
 
-vi.mock('./acp-output.js', () => ({
+vi.mock('./acp-output.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./acp-output.js')>()),
   createAcpOutput: vi.fn(() => ({
     stream: new WritableStream<Uint8Array>(),
     close: mockCloseAcpOutput,
@@ -1915,7 +1916,10 @@ describe('QwenAgent MCP SSE/HTTP support — channel_loop security', () => {
             ...request,
             config: { type: 'sdk', __clientMcpOverWs: true },
           }),
-        ).resolves.toMatchObject({ shadowedSettings: true });
+        ).resolves.toMatchObject({
+          shadowedSettings: true,
+          ...(firstParty ? { shadowedLiveSettings: !wildcard } : {}),
+        });
         expect(
           registry.getToolsByServer(name).map((tool) => tool.name),
         ).toEqual(['mcp__channel_loop__channel_loop_list']);

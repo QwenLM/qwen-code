@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { type ConfigParameters, type MCPServerConfig } from './config.js';
 import { type Extension } from '../extension/extensionManager.js';
@@ -157,6 +158,10 @@ describe('Config — channel_loop MCP exclusion & first-party runtime', () => {
         config.getActiveExtensions()[0]!.config.mcpServers = {
           channel_loop: { command: 'cmd' },
         };
+        expect(config.getMcpServers()).toHaveProperty('channel_loop');
+        expect(
+          config.getSettingsMcpServers()?.['channel_loop'],
+        ).toBeUndefined();
       }
       if (addRuntime) {
         config.addRuntimeMcpServer(
@@ -201,6 +206,28 @@ describe('Config — channel_loop MCP exclusion & first-party runtime', () => {
     expect(config.isMcpServerDisabled('channel_loop')).toBe(true);
   });
 
+  it('keeps channel_loop hidden and rejects the overlay under a shell sandbox', () => {
+    const config = makeConfig({
+      targetDir: process.cwd(),
+      cwd: process.cwd(),
+      shellExecutionSandbox: {
+        workspace: process.cwd(),
+        installation: path.resolve('/installation'),
+        state: path.resolve('/sandbox-state'),
+        filesystem: 'workspace-write',
+        network: 'closed',
+      },
+    });
+    expect(config.getMcpServers()).not.toHaveProperty('channel_loop');
+    expect(() =>
+      config.addRuntimeMcpServer(
+        'channel_loop',
+        { type: 'sdk' },
+        { firstParty: true },
+      ),
+    ).toThrow(/sandbox does not support MCP/);
+  });
+
   it('does not apply wildcard exclusion or pending approval to a first-party SDK overlay', () => {
     const config = makeConfig({
       excludedMcpServers: ['*'],
@@ -215,6 +242,13 @@ describe('Config — channel_loop MCP exclusion & first-party runtime', () => {
 
     expect(config.isMcpServerDisabled('channel_loop')).toBe(false);
     expect(config.isMcpServerPendingApproval('channel_loop')).toBe(false);
+    expect(config.getMcpGating()).toMatchObject({
+      excluded: ['*'],
+      pending: ['channel_loop'],
+    });
+    config.removeRuntimeMcpServer('channel_loop');
+    expect(config.isMcpServerDisabled('channel_loop')).toBe(true);
+    expect(config.isMcpServerPendingApproval('channel_loop')).toBe(true);
   });
 
   it.each([

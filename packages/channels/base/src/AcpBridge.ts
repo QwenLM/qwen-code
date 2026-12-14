@@ -287,7 +287,23 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
         ): Promise<Record<string, unknown>> =>
           this.handleExtMethod(method, params),
 
-        extNotification: async (): Promise<void> => {},
+        extNotification: async (method, params): Promise<void> => {
+          if (
+            method !== 'qwen/notify/session/mcp-changed' ||
+            typeof params !== 'object' ||
+            params === null
+          )
+            return;
+          const sessionId = params['sessionId'];
+          if (
+            typeof sessionId !== 'string' ||
+            !this.knownSessionIds.has(sessionId) ||
+            (this.channelLoopMcpRollbackPendingSessions.has(sessionId) &&
+              !this.channelLoopMcpBindings.has(sessionId))
+          )
+            return;
+          void this.registerChannelLoopMcpServer(sessionId, { force: true });
+        },
       }),
       stream,
     );
@@ -1071,12 +1087,33 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
    */
   private async registerChannelLoopMcpServer(
     sessionId: string,
+    options?: { force?: boolean },
   ): Promise<boolean> {
     if (!this.connection || !this.channelLoopMcpServer) return false;
     const inFlight = this.channelLoopMcpBindings.get(sessionId);
-    if (inFlight) return inFlight;
-    if (this.hasUsableChannelLoopMcpBinding(sessionId)) return true;
-    const binding = this.bindChannelLoopMcpServer(sessionId).finally(() => {
+    if (options?.force !== true) {
+      if (inFlight) return inFlight;
+      if (this.hasUsableChannelLoopMcpBinding(sessionId)) return true;
+    }
+    const bind = async (): Promise<boolean> => {
+      if (inFlight) {
+        await inFlight.catch(() => false);
+        if (
+          this.channelLoopMcpBindings.get(sessionId) !== binding ||
+          !this.connection ||
+          !this.channelLoopMcpServer ||
+          !this.knownSessionIds.has(sessionId) ||
+          this.channelLoopMcpRollbackPendingSessions.has(sessionId)
+        )
+          return false;
+      }
+      if (options?.force === true) {
+        this.channelLoopMcpWarnedReasonBySession.delete(sessionId);
+        this.pendingChannelLoopMcpNoticeBySession.delete(sessionId);
+      }
+      return this.bindChannelLoopMcpServer(sessionId);
+    };
+    const binding = bind().finally(() => {
       if (this.channelLoopMcpBindings.get(sessionId) === binding) {
         this.channelLoopMcpBindings.delete(sessionId);
       }
@@ -1136,7 +1173,7 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
       if (
         typeof result === 'object' &&
         result !== null &&
-        (result as { shadowedSettings?: boolean }).shadowedSettings === true
+        (result['shadowedLiveSettings'] ?? result['shadowedSettings']) === true
       ) {
         return this.rollbackShadowedChannelLoopMcpServer(
           conn,
