@@ -13,6 +13,13 @@ from pathlib import Path
 from zipfile import ZipFile
 
 
+PACKAGES = (
+    ("cli", "cli"),
+    ("core", "core"),
+    ("web-shell", "web-shell/client"),
+)
+
+
 def read_run(directory, run):
     metadata = json.loads((directory / f"{run}.json").read_text())
     if (
@@ -25,12 +32,18 @@ def read_run(directory, run):
     times = {}
     for shard in (1, 2):
         with ZipFile(directory / f"{run}-{shard}.zip") as reports:
-            for package in ("cli", "core"):
-                root = ET.fromstring(reports.read(f"packages/{package}/junit.xml"))
+            members = set(reports.namelist())
+            for package, key_prefix in PACKAGES:
+                report_path = f"packages/{package}/junit.xml"
+                # Fail closed: the table this prints replaces every weight, so
+                # a scoped run's absent report must not silently drop a package.
+                if report_path not in members:
+                    raise ValueError(f"Expected {report_path} in {reports.filename}")
+                root = ET.fromstring(reports.read(report_path))
                 if not len(root) or root.get("failures") != "0" or root.get("errors") != "0":
                     raise ValueError(f"Expected a passing {package} report in {reports.filename}")
                 for suite in root.findall("testsuite"):
-                    key = f"{package}/{suite.attrib['name']}"
+                    key = f"{key_prefix}/{suite.attrib['name']}"
                     if key in times:
                         raise ValueError(f"Duplicate suite in {run}: {key}")
                     times[key] = float(suite.attrib["time"])

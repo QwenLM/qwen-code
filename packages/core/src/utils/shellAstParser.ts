@@ -737,7 +737,7 @@ function stripOuterQuotes(text: string): string {
   return text;
 }
 
-function hasShellExpansion(node: SyntaxNode): boolean {
+export function hasShellExpansion(node: SyntaxNode): boolean {
   return (
     collectDescendants(node, SHELL_EXPANSION_TYPES).length > 0 ||
     (['word', 'concatenation'].includes(node.type) &&
@@ -1068,6 +1068,22 @@ function evaluateRedirectionSafety(node: SyntaxNode): ShellCommandSafety {
   for (const redirect of node.namedChildren) {
     if (!redirect.type.endsWith('_redirect')) continue;
     result = mergeSafety(result, evaluateSubstitutions(redirect));
+    if (redirect.type === 'heredoc_redirect') {
+      // Tree-sitter attaches the rest of the header line to the heredoc.
+      const headerStatements = redirect.namedChildren.filter(
+        (child) =>
+          !child.type.endsWith('_redirect') &&
+          !['heredoc_start', 'heredoc_body', 'heredoc_end', 'comment'].includes(
+            child.type,
+          ),
+      );
+      result = mergeSafety(
+        result,
+        evaluateRedirectionSafety(redirect),
+        ...headerStatements.map(evaluateStatementSafety),
+      );
+      continue;
+    }
     if (redirect.type !== 'file_redirect') continue;
     const operator = redirect.children.find(
       (child) => child.type !== 'file_descriptor',
@@ -1092,7 +1108,7 @@ function childrenSafety(node: SyntaxNode, floor: Safety = 'read-only'): Safety {
   return mergeSafety(floor, ...node.namedChildren.map(evaluateStatementSafety));
 }
 
-function evaluateStatementSafety(node: SyntaxNode): ShellCommandSafety {
+export function evaluateStatementSafety(node: SyntaxNode): ShellCommandSafety {
   if (node.type === 'command') return evaluateCommandSafety(node);
   if (CHILD_STATEMENT.test(node.type)) return childrenSafety(node);
   if (node.type === 'redirected_statement')
