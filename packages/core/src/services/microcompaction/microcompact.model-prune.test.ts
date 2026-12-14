@@ -424,5 +424,34 @@ describe('microcompactHistory — modelPrune trigger', () => {
     expect(
       replayed[2]?.parts?.[0]?.functionResponse?.response?.['output'],
     ).toBe('[Pruned] grep hit build artifacts');
+
+    const malformedReplayed = structuredClone(history);
+    replayMicrocompactionEdits(malformedReplayed, [
+      {
+        source: 'call:c1',
+        occurrence: 0,
+        kind: 'tool',
+        replacementText: 'not a placeholder',
+      },
+    ]);
+    expect(
+      malformedReplayed[2]?.parts?.[0]?.functionResponse?.response?.['output'],
+    ).toBe(MICROCOMPACT_CLEARED_MESSAGE);
+  });
+
+  it('truncates long astral summaries without splitting UTF-16 surrogate pairs', () => {
+    for (const input of [
+      `${'a'.repeat(MAX_PRUNED_SUMMARY_CHARS - 2)}😀${'b'.repeat(10)}`,
+      '😀'.repeat(MAX_PRUNED_SUMMARY_CHARS),
+    ]) {
+      const formatted = formatPrunedToolResultSummary(input);
+      expect(isPrunedToolResultPlaceholder(formatted)).toBe(true);
+      expect(formatted.endsWith('…')).toBe(true);
+      expect(
+        /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(
+          formatted,
+        ),
+      ).toBe(false);
+    }
   });
 });

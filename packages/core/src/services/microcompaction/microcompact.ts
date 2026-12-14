@@ -25,6 +25,18 @@ const PRUNED_TOOL_RESULT_RE = new RegExp(
   `^${MICROCOMPACT_PRUNED_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} [^\\r\\n]+$`,
 );
 
+function sliceUtf16Safe(text: string, maxUnits: number): string {
+  if (text.length <= maxUnits) return text;
+  let end = maxUnits;
+  if (end > 0) {
+    const lastUnit = text.charCodeAt(end - 1);
+    if (lastUnit >= 0xd800 && lastUnit <= 0xdbff) {
+      end -= 1;
+    }
+  }
+  return text.slice(0, end);
+}
+
 export function formatPrunedToolResultSummary(summary: string): string {
   const singleLine = summary
     .replace(/[\r\n\t]+/g, ' ')
@@ -33,7 +45,7 @@ export function formatPrunedToolResultSummary(summary: string): string {
   if (singleLine.length === 0) return '';
   const bounded =
     singleLine.length > MAX_PRUNED_SUMMARY_CHARS
-      ? `${singleLine.slice(0, MAX_PRUNED_SUMMARY_CHARS - 1).trimEnd()}…`
+      ? `${sliceUtf16Safe(singleLine, MAX_PRUNED_SUMMARY_CHARS - 1).trimEnd()}…`
       : singleLine;
   return `${MICROCOMPACT_PRUNED_PREFIX} ${bounded}`;
 }
