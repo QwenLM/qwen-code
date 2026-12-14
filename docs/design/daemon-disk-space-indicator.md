@@ -386,7 +386,8 @@ The first review of the cherry-picked branch found that the branch immediately b
 ### Round-13 validation counts
 
 - The four named export/copy suites pass 37 tests after the refactor; the compiler oracle above is the acceptance evidence for exhaustiveness.
-- Full `npm run build` and full `npm run typecheck` green at the merged head; the named 15-file selection passes 591 tests; Prettier, ESLint and oxlint clean on every changed file.
+- Full `npm run build` and full `npm run typecheck` green at the merged head; Prettier, ESLint and oxlint clean on every changed file.
+- The named 15-file filter list selects **16** files at this head and passes **598** tests: vitest positional filters are substring matches, so `client/i18n.test.ts` also selects `client/components/overview/overview-i18n.test.ts` (3 tests). The 15 intended files account for 595. CLI 138 tests across 7 files; SDK public-surface 35 tests.
 - Independent real environment re-run on the rebuilt daemon: 12/12 checks passed. Real Chromium on the bundled production components: 8/8.
 
 ## Open Questions

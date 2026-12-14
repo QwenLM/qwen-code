@@ -386,7 +386,8 @@
 ### 第 13 轮验证计数
 
 - 重构后四个具名导出/复制套件 37 项通过；上面的编译器裁判即穷尽性的验收证据。
-- 合并后的 head 上完整 `npm run build` 与完整 `npm run typecheck` 全绿；具名 15 文件选择集 591 项通过；每个改动文件的 Prettier、ESLint 与 oxlint 干净。
+- 合并后的 head 上完整 `npm run build` 与完整 `npm run typecheck` 全绿；每个改动文件的 Prettier、ESLint 与 oxlint 干净。
+- 该具名 15 文件过滤列表在本 head 上实际选中 **16** 个文件、通过 **598** 项：vitest 位置过滤器是子串匹配，故 `client/i18n.test.ts` 也会选中 `client/components/overview/overview-i18n.test.ts`（3 项）。预期的 15 个文件合计 595 项。CLI 7 文件合计 138 项；SDK 公开类型围栏 35 项。
 - 在重建后的 daemon 上重跑独立真实环境：12/12 项通过。真实 Chromium 加载打包后的生产组件：8/8。
 
 ## 开放问题
