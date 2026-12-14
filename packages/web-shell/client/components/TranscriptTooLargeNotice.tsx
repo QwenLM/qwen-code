@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircleIcon,
   ArchiveIcon,
@@ -84,11 +84,23 @@ export function TranscriptTooLargeNotice({
 
   // Hold the before/after feedback on screen briefly so the result is readable
   // before the reopen clears this card; an immediate reload would unmount it
-  // before the user ever sees the compaction outcome.
+  // before the user ever sees the compaction outcome. The timer is cancelled on
+  // unmount so switching away mid-hold cannot stray-reload the old session.
+  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+  useEffect(
+    () => () => {
+      if (holdTimerRef.current !== undefined) {
+        clearTimeout(holdTimerRef.current);
+      }
+    },
+    [],
+  );
   const reloadAfterFeedback = useCallback(async () => {
-    await new Promise((resolve) =>
-      setTimeout(resolve, COMPACT_FEEDBACK_HOLD_MS),
-    );
+    await new Promise<void>((resolve) => {
+      holdTimerRef.current = setTimeout(resolve, COMPACT_FEEDBACK_HOLD_MS);
+    });
     return reload();
   }, [reload]);
 
@@ -114,9 +126,12 @@ export function TranscriptTooLargeNotice({
     if (outcome.kind === 'success') {
       if (outcome.data.status === 'already_compact') {
         setPhase('already_compact');
+      } else if (outcome.data.status === 'dry_run') {
+        // This surface never requests a dry run; if a daemon answers with one,
+        // re-enable the action instead of parking the card in "compacting".
+        setPhase('idle');
       }
-      // 'compacted' already advanced the phase via onCompacted and reloaded;
-      // 'dry_run' is not requested by this surface.
+      // 'compacted' already advanced the phase via onCompacted and reloaded.
     } else if (outcome.kind === 'busy') {
       setPhase('busy');
     } else if (outcome.kind === 'not_found') {
@@ -222,24 +237,26 @@ export function TranscriptTooLargeNotice({
 
         {offerCompact ? (
           <span className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
-            {phase !== 'already_compact' && phase !== 'compacted' && (
-              <Button
-                type="button"
-                className="h-11 min-h-11 px-4"
-                disabled={busy}
-                onClick={() => void handleCompact()}
-                data-testid="transcript-too-large-compact"
-              >
-                {busy ? <Spinner /> : <ArchiveIcon aria-hidden="true" />}
-                <span>
-                  {busy
-                    ? t('transcriptTooLarge.compacting')
-                    : phase === 'busy' || phase === 'error'
-                      ? t('transcriptTooLarge.retry')
-                      : t('transcriptTooLarge.compact')}
-                </span>
-              </Button>
-            )}
+            {phase !== 'already_compact' &&
+              phase !== 'compacted' &&
+              phase !== 'not_found' && (
+                <Button
+                  type="button"
+                  className="h-11 min-h-11 px-4"
+                  disabled={busy}
+                  onClick={() => void handleCompact()}
+                  data-testid="transcript-too-large-compact"
+                >
+                  {busy ? <Spinner /> : <ArchiveIcon aria-hidden="true" />}
+                  <span>
+                    {busy
+                      ? t('transcriptTooLarge.compacting')
+                      : phase === 'busy' || phase === 'error'
+                        ? t('transcriptTooLarge.retry')
+                        : t('transcriptTooLarge.compact')}
+                  </span>
+                </Button>
+              )}
             <Button
               type="button"
               variant="outline"

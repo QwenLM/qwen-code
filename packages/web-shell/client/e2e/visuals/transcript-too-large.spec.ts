@@ -47,8 +47,12 @@ interface SetupOptions {
   capability?: boolean;
   compactStatus?: 'compacted' | 'already_compact';
   busy?: boolean;
-  /** Hold the compact response open so the in-flight spinner can be captured. */
-  hangCompact?: boolean;
+  /**
+   * Delay the compact response (Node-side timer, unaffected by the frozen page
+   * clock) so the in-flight spinner can be captured. The response still fulfills
+   * eventually; a never-resolving handler can stall Playwright's interception.
+   */
+  compactDelayMs?: number;
 }
 
 async function setup413(
@@ -77,10 +81,11 @@ async function setup413(
   await page.route(/\/session\/[^/]+\/events\/?$/, tooLarge);
   await page.route(/\/workspaces\/[^/]+\/session\/[^/]+\/events\/?$/, tooLarge);
 
-  const compact = (route: Route) => {
-    if (options.hangCompact) {
-      // Never fulfill: the card stays in its disabled "Compacting…" state.
-      return new Promise<void>(() => {});
+  const compact = async (route: Route) => {
+    if (options.compactDelayMs) {
+      await new Promise((resolve) =>
+        setTimeout(resolve, options.compactDelayMs),
+      );
     }
     if (options.busy) {
       return route.fulfill({
@@ -126,9 +131,10 @@ async function goto413(
   );
   await freezeWallClock(page);
   await page.goto(`/session/${SESSION_ID}?theme=${theme}&language=${language}`);
+  await page.waitForLoadState('domcontentloaded');
   await expect(
     page.locator('[data-testid="transcript-too-large-notice"]'),
-  ).toBeVisible();
+  ).toBeVisible({ timeout: 30_000 });
   await clearFocus(page);
 }
 
@@ -171,7 +177,7 @@ test('compacting disables the action and shows a spinner', async ({
 }, testInfo) => {
   await setup413(page, resolveBaseURL(testInfo), {
     capability: true,
-    hangCompact: true,
+    compactDelayMs: 60_000,
   });
   await goto413(page, 'dark');
   await page.locator('[data-testid="transcript-too-large-compact"]').click();

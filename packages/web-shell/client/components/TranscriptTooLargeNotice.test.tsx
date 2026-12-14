@@ -293,4 +293,29 @@ describe('TranscriptTooLargeNotice', () => {
       sessionContext: { kind: 'workspace', cwd: '/ws' },
     });
   });
+
+  it('stops offering compaction once the session is not_found', async () => {
+    state.compactMock.mockResolvedValue({ kind: 'not_found' });
+    await mount();
+    await click('transcript-too-large-compact');
+    expect(query('transcript-too-large-not-found')?.textContent).toContain(
+      'no longer exists',
+    );
+    expect(query('transcript-too-large-compact')).toBeNull();
+    expect(query('transcript-too-large-reopen')).not.toBeNull();
+    expect(state.loadSession).not.toHaveBeenCalled();
+  });
+
+  it('re-enables the action if a daemon answers with an unsolicited dry_run', async () => {
+    state.compactMock.mockResolvedValue({
+      kind: 'success',
+      data: { ...COMPACTED, status: 'dry_run' },
+    });
+    await mount();
+    await click('transcript-too-large-compact');
+    const button = query('transcript-too-large-compact') as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    expect(button.textContent).toContain('Compact losslessly & reopen');
+    expect(state.loadSession).not.toHaveBeenCalled();
+  });
 });
