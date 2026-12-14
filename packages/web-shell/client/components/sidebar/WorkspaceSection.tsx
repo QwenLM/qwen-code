@@ -74,6 +74,7 @@ import {
 import { partitionSessionsByColor } from './sessionColorGroups';
 import { groupSessionsByChannelType } from './channelSessionGroups';
 import { useWorkspaceOverview } from './useWorkspaceOverview';
+import { retainComputedTreeSummary } from '../GitBranchIndicator';
 import { WorkspaceDetailsTooltip } from './WorkspaceDetailsTooltip';
 import {
   DEFAULT_WORKSPACE_OVERVIEW_ITEMS,
@@ -742,7 +743,7 @@ export function WorkspaceSection({
         .workspaceGit({ wait: true });
       if (!isCurrent()) return;
       gitPollFailed.current = false;
-      setGitStatus(status);
+      setGitStatus((current) => retainComputedTreeSummary(current, status));
     } catch (err) {
       if (
         !isCurrent() ||
@@ -1364,7 +1365,10 @@ export function WorkspaceSection({
                     onOpenCommit: onOpenCommit
                       ? () => onOpenCommit(workspace.cwd)
                       : undefined,
-                    onStatusRefreshed: setGitStatus,
+                    onStatusRefreshed: (status) =>
+                      setGitStatus((current) =>
+                        retainComputedTreeSummary(current, status),
+                      ),
                     onBranchChanged: () => void loadGitStatus(),
                   }
                 : undefined

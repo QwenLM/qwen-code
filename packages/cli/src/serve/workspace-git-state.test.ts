@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   getGitWorkingTreeStatus,
   type GitWorkingTreeStatus,
@@ -563,7 +563,11 @@ describe('WorkspaceGitState', () => {
     state.dispose();
   });
 
-  it('returns only the branch and logs a rejected refresh', async () => {
+  it('returns only the branch on rejection but retains the cached summary', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     resolveBranchNameMock.mockResolvedValue('main');
     watchRepoBranchMock.mockResolvedValue(() => {});
     getGitWorkingTreeStatusMock.mockResolvedValueOnce(summary({ staged: 1 }));
@@ -585,6 +589,10 @@ describe('WorkspaceGitState', () => {
     expect(writeStderrLineSafeMock).toHaveBeenCalledWith(
       expect.stringContaining('git status failed'),
     );
+    await expect(state.getStatus('/workspace', bridge)).resolves.toMatchObject({
+      staged: 1,
+    });
+    expect(getGitWorkingTreeStatusMock).toHaveBeenCalledTimes(2);
     state.dispose();
   });
 

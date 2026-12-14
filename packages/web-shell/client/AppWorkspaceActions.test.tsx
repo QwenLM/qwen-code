@@ -4257,7 +4257,7 @@ describe('App session callbacks', () => {
     });
   });
 
-  it('keeps the composer off worktree mode when the workspace has no commits', async () => {
+  it('keeps worktree mode off when Git checks time out in an unborn repository', async () => {
     mockConnection.sessionId = undefined;
     testState.settings = [worktreeDefaultSetting(true)];
     mockWorkspace.capabilities = {
@@ -4265,10 +4265,11 @@ describe('App session callbacks', () => {
         { id: 'primary', cwd: '/workspace', primary: true, trusted: true },
       ],
     };
+    const branchOnly = { v: 2, workspaceCwd: '/workspace', branch: 'main' };
+    const unborn = { ...branchOnly, hasHead: false, computedAt: 1 };
+    const workspaceGit = vi.fn().mockResolvedValue(unborn);
     mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
-      workspaceGit: vi
-        .fn()
-        .mockResolvedValue({ branch: 'main', hasHead: false }),
+      workspaceGit,
       workspaceSkills: mockWorkspaceActions.loadSkillsStatus,
     }));
     renderApp();
@@ -4277,6 +4278,17 @@ describe('App session callbacks', () => {
 
     // An unborn HEAD has no worktree base; the create path would refuse
     // with worktree_base_unavailable, so the composer must stay current.
+    expect(testState.latestChatEditorProps?.gitModeIntent).toBeUndefined();
+    expect(
+      testState.latestChatEditorProps?.onGitModeIntentChange,
+    ).toBeUndefined();
+
+    workspaceGit.mockImplementation(async ({ wait }) =>
+      wait ? branchOnly : unborn,
+    );
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+    });
     expect(testState.latestChatEditorProps?.gitModeIntent).toBeUndefined();
     expect(
       testState.latestChatEditorProps?.onGitModeIntentChange,

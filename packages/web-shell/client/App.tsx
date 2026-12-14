@@ -183,6 +183,7 @@ import {
   type SessionGitIntent,
 } from './components/GitModePopover';
 import { gitModeIntentMustReset } from './utils/gitModeIntent';
+import { retainComputedTreeSummary } from './components/GitBranchIndicator';
 import { LocalControlQrButton } from './components/LocalControlQrButton';
 import {
   SESSION_ARCHIVE_BATCH_SIZE,
@@ -26511,6 +26512,15 @@ export function App({
     }
     if (!workspaceGitStatusEnabled || !daemonAvailable) return;
     let cancelled = false;
+    const applyStatus = (status: DaemonWorkspaceGitStatus) => {
+      if (cancelled) return;
+      setSelectedWorkspaceGitStatus((current) => {
+        const next = sessionWorktree
+          ? status
+          : retainComputedTreeSummary(current, status);
+        return isSameGitStatus(current, next) ? current : next;
+      });
+    };
     const fetchStatus = () => {
       const git = workspace.client.workspaceByCwd(activeWorkspaceCwd);
       // Fast path: last-known cache (branch-only on a cold start) paints the
@@ -26520,13 +26530,7 @@ export function App({
           cwd: sessionWorktree?.path,
           sessionId: connection.sessionId,
         })
-        .then((status) => {
-          if (!cancelled) {
-            setSelectedWorkspaceGitStatus((current) =>
-              isSameGitStatus(current, status) ? current : status,
-            );
-          }
-        })
+        .then(applyStatus)
         .catch((err) => {
           if (!cancelled && !isDaemonUnavailableError(err)) {
             setSelectedWorkspaceGitStatus(undefined);
@@ -26542,13 +26546,7 @@ export function App({
       if (!sessionWorktree) {
         void git
           .workspaceGit({ wait: true, sessionId: connection.sessionId })
-          .then((status) => {
-            if (!cancelled) {
-              setSelectedWorkspaceGitStatus((current) =>
-                isSameGitStatus(current, status) ? current : status,
-              );
-            }
-          })
+          .then(applyStatus)
           .catch((err) => {
             if (!cancelled && !isDaemonUnavailableError(err)) {
               console.warn('[web-shell] git status fresh path failed:', err);

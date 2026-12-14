@@ -89,6 +89,27 @@ export function hasComputedTreeSummary(
   return status?.computedAt !== undefined;
 }
 
+/** Keep a computed snapshot when the same checkout only returns its branch. */
+export function retainComputedTreeSummary(
+  current: DaemonWorkspaceGitStatus | undefined,
+  next: DaemonWorkspaceGitStatus,
+): DaemonWorkspaceGitStatus {
+  if (
+    !current ||
+    current.workspaceCwd !== next.workspaceCwd ||
+    current.branch !== next.branch ||
+    next.v !== 2 ||
+    !hasComputedTreeSummary(current) ||
+    hasComputedTreeSummary(next)
+  ) {
+    return next;
+  }
+  return next.worktreeSupported === undefined ||
+    next.worktreeSupported === current.worktreeSupported
+    ? current
+    : { ...current, worktreeSupported: next.worktreeSupported };
+}
+
 /**
  * Severity tone for a status dot. The compact chip's badge and the sidebar
  * details row both read it; null when there is nothing to flag.
