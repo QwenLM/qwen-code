@@ -102,8 +102,14 @@ function body(row: TrajectoryRow): unknown[] {
     case 'error':
     case 'debug':
       return [row.block.text];
-    case 'user_shell':
-      return [row.block.command, row.block.text];
+    case 'user_shell': {
+      const fields = [row.block.command, row.block.text];
+      if (row.block.status) fields.push(row.block.status);
+      if (typeof row.block.exitCode === 'number') {
+        fields.push(`exit ${row.block.exitCode}`);
+      }
+      return fields;
+    }
     case 'permission':
       return [row.block.title];
     case 'prompt_cancelled':

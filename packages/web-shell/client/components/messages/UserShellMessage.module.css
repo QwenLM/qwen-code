@@ -148,9 +148,20 @@
   overflow-wrap: anywhere;
 }
 
-.outputMuted {
-  font-family: inherit;
+.placeholder {
+  margin: 0;
+  padding: 8px 14px 10px;
+  color: var(--muted-foreground);
+  font-size: 12px;
   font-style: italic;
+  line-height: 1.45;
+}
+
+.detail {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .copyError {
@@ -175,7 +186,7 @@
   border: 1px solid transparent;
   border-radius: var(--radius);
   background: transparent;
-  color: var(--muted-foreground);
+  color: var(--foreground);
   font-size: 12px;
   line-height: 1.4;
   cursor: pointer;
@@ -196,7 +207,7 @@
 
 .toggleButton:focus-visible,
 .actionButton:focus-visible {
-  outline: 2px solid var(--border);
+  outline: 2px solid var(--agent-blue-500);
   outline-offset: 1px;
 }
 
@@ -217,6 +228,18 @@
 
 .stopButton {
   color: var(--error-color);
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 @media (max-width: 640px) {

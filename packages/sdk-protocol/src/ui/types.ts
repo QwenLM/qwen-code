@@ -107,6 +107,7 @@ export interface DaemonUiEventBase {
   /** Durable checkpoint UUID for branching from this Assistant response. */
   branchRecordId?: string;
   originatorClientId?: string;
+  shellExecutionId?: string;
   rawEvent?: DaemonEvent;
 }
 
@@ -1234,9 +1235,12 @@ export interface DaemonUserShellTranscriptBlock
   signal?: number | string | null;
   aborted?: boolean;
   timedOut?: boolean;
+  error?: string;
   startedAt?: number;
   completedAt?: number;
   durationMs?: number;
+  originatorClientId?: string;
+  executionId?: string;
 }
 
 export interface DaemonPermissionTranscriptBlock

@@ -834,6 +834,9 @@ function createBase(
     event.promptId ??
     getString(update?.['_meta'], 'promptId') ??
     backgroundTurn?.turnId;
+  const shellExecutionId =
+    (isRecord(event.data) ? getString(event.data, 'executionId') : undefined) ??
+    getString(update?.['_meta'], 'executionId');
   return {
     ...(event.id !== undefined ? { eventId: event.id } : {}),
     ...(serverTimestamp !== undefined ? { serverTimestamp } : {}),
@@ -845,6 +848,7 @@ function createBase(
     ...(event.originatorClientId
       ? { originatorClientId: event.originatorClientId }
       : {}),
+    ...(shellExecutionId ? { shellExecutionId } : {}),
     ...(opts.includeRawEvent
       ? { rawEvent: { ...event, data: redactSensitiveFields(event.data) } }
       : {}),

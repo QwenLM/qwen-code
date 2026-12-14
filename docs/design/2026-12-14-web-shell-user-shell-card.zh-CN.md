@@ -25,27 +25,33 @@ Managed 会话把 `Timed out` / `Exit code: N` / 截断标签硬拼到输出文�
 ### 范围内
 
 - **协议投影（`packages/sdk-protocol`）**：`user.shell.command` 到达时立即创建
-  一个 `running` 状态的 `user_shell` 块，保存 `command`、`cwd`、`startedAt`；
-  流式 `user.shell.output` 增量写入同一块；新的 `user.shell.result` 事件就地
-  结算该块的 `status`（`completed` / `failed` / `aborted` / `timed_out`）、
-  `exitCode`、`signal`、`aborted`、`timedOut`、`completedAt` 与 `durationMs`。
-  不再伪造 `$ cmd` 用户气泡，不再发送孤立状态行。
-- **Bridge 元数据（`packages/acp-bridge`）**：在发布的 `user_shell_result` 数据
-  中加入 `timedOut`，使守护进程超时能与手动中止区分。
+  一个 `running` 状态的 `user_shell` 块，保存 `command`、`cwd`、`startedAt`
+  与执行标识；流式 `user.shell.output` 增量写入同一块；新的 `user.shell.result`
+  事件就地结算该块的 `status`（`completed` / `failed` / `aborted` /
+  `timed_out`）、`exitCode`、`signal`、`aborted`、`timedOut`、`error`、
+  `completedAt` 与 `durationMs`。不再伪造 `$ cmd` 用户气泡，不再发送孤立状态行。
+- **Bridge 元数据（`packages/acp-bridge`）**：在 `user_shell_command`、输出更新
+  与 `user_shell_result` 中加入稳定的 `executionId`，并发布 `timedOut`，使守护
+  进程超时与并发命令都能区分。
 - **适配器结构化字段（`packages/web-shell`）**：给 `DaemonUserShellMessage` 增加
-  可选字段 `status`、`exitCode`、`aborted`、`timedOut`、`truncated`、
-  `durationMs`，从 transcript 块透传；Managed 的 `user_shell` 事件也结构化传递
-  这些字段，而不是拼接到 `output` 文本。
+  可选字段 `status`、`exitCode`、`signal`、`aborted`、`timedOut`、`truncated`、
+  `durationMs`、`originatorClientId`、`error`，从 transcript 块透传；Managed 的
+  `user_shell` 事件也结构化传递 status/exitCode/aborted/timedOut/truncated
+  （不为 Managed 声称 duration），而不是拼接到 `output` 文本。
 - **卡片 UI 与交互（`UserShellMessage`）**：真实状态图标与徽章（运行中显示
   spinner 与「停止」按钮；`exitCode === 0` 或旧历史兼容无 exitCode 显示绿色
-  `✓`；失败显示红色 `✗` 与退出码徽章；已中止/超时显示琥珀色徽章）；头部以
-  紧凑路径展示 `cwd`（完整路径放入 `title`）；输出超过阈值行数时默认折叠并
-  提供展开/收起按钮，同时保留 `data-transcript-render-mode='document'` 全展开
-  契约；快捷动作包含复制命令、复制输出、重新运行、回填编辑命令、失败/超时且
-  可用时在终端中打开，以及运行中的取消按钮。
+  `✓` 并提供可访问的已完成状态；失败显示红色 `✗` 与退出码徽章；已中止/超时
+  显示琥珀色徽章）；头部以紧凑路径展示 `cwd`（完整路径放入 `title`）；按行数
+  或字符数限制折叠并提供展开/收起按钮，同时保留
+  `data-transcript-render-mode='document'` 全展开契约；占位文案遵循文档方向；
+  快捷动作包含复制命令、复制输出、不触碰输入框草稿的重新运行、保存草稿历史后
+  回填编辑命令、失败/超时且可用时在终端中打开，以及仅对归属当前客户端且命令
+  匹配的运行中卡片提供取消按钮。分屏面板自身没有 shell 下发路径，因此刻意不
+  提供这些操作，避免把字面量 `!cmd` 发给模型。
 - **兼容性与下游消费者**：缺少 `status`/`exitCode` 的历史 `user_shell` 块仍可
-  渲染；只有 `user.shell.output` 的边界事件仍能创建兼容块。核查轮次分割、消息
-  删除、轨迹过滤、导出文档与反馈归属不被破坏。
+  渲染；只有 `user.shell.output` 的边界事件仍能创建兼容块。轨迹搜索索引状态与
+  退出码，轨迹标签/详情渲染它们；轮次分割、消息删除、导出文档与反馈归属保持
+  不变。
 
 ### 范围外
 
@@ -57,19 +63,27 @@ Managed 会话把 `Timed out` / `Exit code: N` / 截断标签硬拼到输出文�
 ## 设计决策、约束与风险
 
 - **单块就地结算**：在命令到达时创建块，保证无输出命令也有完整卡片，后续结果
-  字段不会改变行顺序。reducer 从尾部查找最新的运行中（或无状态的历史）
-  `user_shell` 块进行结算，也兼容只含输出事件的重放日志。
+  字段不会改变行顺序。输出与结果事件按执行标识匹配命令；没有标识的历史事件
+  回退到最新的运行中（或无状态历史）输出块，结果结算会跳过已结算块，避免并发
+  结果乱序时丢弃更早的运行中卡片。
 - **向后兼容**：块与消息的 `status` 均为可选；卡片把缺失 status/exitCode 的旧
   历史视为成功（`✓`）。归一化结果事件在原始载荷提供时保留显式 `false` 布尔值
   和 `null` 退出码/信号。
-- **取消路径**：`sendShellCommand` 把 AbortController 注册在
-  `getShellPromptKey(sessionId)` 下；`cancelShellCommand()` 中止该 controller，
-  并把中止结果转成 `{ exitCode: null, output: '', aborted: true }`，避免弹出失败
-  提示。bridge 观察到响应关闭信号后中止底层执行并发布 `aborted` 结果。
+- **取消路径**：`sendShellCommand` 把 AbortController 与命令标识注册在
+  `getShellPromptKey(sessionId)` 下；`cancelShellCommand(command)` 拒绝中止不同
+  命令，并把刻意中止转成 `{ exitCode: null, output: '', aborted: true }`。卡片
+  仅在运行中块的 `originatorClientId` 与当前客户端一致时提供「停止」。bridge
+  观察到响应关闭信号后中止底层执行并发布 `aborted` 结果。
 - **回调接线**：MessageList/MessageItem 只新增一个可选的 `userShellActions`
-  对象（`onRerunCommand`、`onEditCommand`、`onCancelCommand`、
-  `onOpenTerminal`）；App 与 ManagedSessionsPage 构建稳定回调来回填或提交输入
-  框。冻结的历史 transcript 视图清空 `userShellActions`。
+  对象（`clientId`、`onRerunCommand`、`onEditCommand`、`onCancelCommand`、
+  `onOpenTerminal`）。App 的重新运行直接调用既有 shell 提交路径而不消费输入框，
+  草稿与暂存附件得以保留；编辑在回填命令前把当前草稿存入历史。
+  ManagedSessionsPage 的重新运行直接执行 shell，编辑同样保存草稿历史，并在
+  `composerVisible` 不满足时隐藏卡片操作。ChatPane 分屏面板没有 shell 下发
+  路径，因此刻意省略操作；冻结的历史视图清空 `userShellActions`。
+- **可访问性与展示**：完成态卡片提供视觉隐藏的本地化 Completed 文案（不只依赖
+  `aria-hidden` 图标）；本地化占位文案不强制 LTR；操作按钮使用前景色文字，
+  焦点环使用强调蓝色；单行超长输出除 12 行阈值外还受字符上限约束。
 - **文件体积纪律**：逻辑保持在现有模块内且不突破仓库棘轮（`App.tsx` 净增量
   受控，`transcript.ts` 复用现有块辅助函数），新增用例写入独立的聚焦测试文件。
 - **风险**：长输出折叠可能隐藏错误；切换按钮提供明确的展开入口，document 导出
@@ -81,18 +95,27 @@ Managed 会话把 `Timed out` / `Exit code: N` / 截断标签硬拼到输出文�
 1. **协议与 reducer 测试**
    （`packages/sdk-typescript/test/unit/transcript.user-shell.test.ts`）：命令创建
    运行中块；流式输出追加到同一块；结果结算
-   `completed` / `failed` / `aborted` / `timed_out` 及退出码与耗时；无输出命令
-   正常结算；旧的仅输出块仍兼容。
-2. **适配器与 Managed 测试**
+   `completed` / `failed` / `aborted` / `timed_out` 及退出码、信号、错误与耗时；
+   无输出命令正常结算；旧的仅输出块仍兼容；并发命令保留独立块，乱序结果正确
+   结算更早的运行中块。
+2. **Bridge 测试**（`packages/acp-bridge/src/executeShellCommand-timeout.test.ts`）：
+   fake timer 超时发布 `timedOut: true` 与执行标识，正常完成发布
+   `timedOut: false`。
+3. **适配器与 Managed 测试**
    （`packages/web-shell/client/adapters/transcriptToMessages.user-shell.test.ts`、
-   `packages/web-shell/client/components/managed/managed-session-messages.test.ts`）：
-   结构化字段透传；Managed 结果携带 status/exitCode/timedOut/truncated 且不再
-   改写输出文本；标签变化仍会重新投影缓存结果。
-3. **组件测试**（`UserShellMessage.test.tsx`、`MessageItem.user-shell.test.tsx`）：
-   五种语言的状态图标/徽章、紧凑 cwd 与完整 title、折叠与 document 模式全展开、
-   复制/重跑/编辑/停止/终端回调，以及结构化字段变化时的 memo 比较器刷新。
-4. **取消测试**（`actions.shell-cancel.test.ts`）：取消活动 shell 请求会中止其
-   signal，并以刻意中止结果 resolve。
-5. **验证门禁**：完整 `npm run build && npm run typecheck`、定向 SDK / Web Shell /
+   `packages/web-shell/client/components/managed/managed-session-messages.test.ts`、
+   `packages/web-shell/client/components/managed/ManagedSessionsPage.user-shell.test.tsx`）：
+   结构化字段透传（含 signal/error/originator）；Managed 结果携带
+   status/exitCode/timedOut/truncated 且不再改写输出文本；标签变化仍会重新投影
+   缓存结果；composer 不可见时隐藏操作，重新运行不消耗 composer。
+4. **组件与 App 测试**（`UserShellMessage.test.tsx`、
+   `MessageItem.user-shell.test.tsx`、`AppUserShellActions.test.tsx`、
+   `actions.shell-cancel.test.ts`）：五种语言的状态图标/徽章与派生状态、可访问
+   的完成态、紧凑 cwd 与完整 title、按行与字符折叠、document 模式全展开、复制/
+   重跑/编辑/停止/终端回调及其归属与命令匹配校验、重跑保留草稿/附件、编辑保存
+   草稿历史，以及 ChatPane 省略操作。
+5. **轨迹测试**（`filterTrajectory.test.ts`、`TrajectoryDetail.test.tsx`）：
+   user_shell 状态/退出码可被搜索并在详情/标签中渲染。
+6. **验证门禁**：完整 `npm run build && npm run typecheck`、定向 SDK / Web Shell /
    CLI 测试（含 i18n 对齐、RTL CSS、MessageList DOM、导出文档、轨迹/删除/反馈）
    以及文件体积门禁检查。

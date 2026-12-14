@@ -507,6 +507,8 @@ type MockComposerHandle = {
   selectFollowupChip: (text: string, commitAccepted: () => void) => boolean;
   getText: () => string;
   setText: (text: string) => void;
+  isShellMode: () => boolean;
+  saveCurrentDraftToHistory: () => void;
   restoreImages: (
     images: readonly { data: string; media_type: string }[],
   ) => void;
@@ -598,6 +600,7 @@ const {
   editorClear,
   editorCommit,
   editorFocus,
+  editorSaveDraftHistory,
   editorInsertText,
   editorRestoreImages,
   editorRestoreFiles,
@@ -1444,6 +1447,7 @@ const {
     editorClear: vi.fn(),
     editorCommit: vi.fn(),
     editorFocus: vi.fn(),
+    editorSaveDraftHistory: vi.fn(),
     editorInsertText: vi.fn(),
     editorRestoreImages: vi.fn(),
     editorRestoreFiles: vi.fn(),
@@ -1918,6 +1922,8 @@ vi.mock('../components/ChatEditor', async () => {
             setText: (text) => {
               testState.prompt = text;
             },
+            isShellMode: () => false,
+            saveCurrentDraftToHistory: editorSaveDraftHistory,
             restoreImages: editorRestoreImages,
             restoreFiles: editorRestoreFiles,
             restoreInputAnnotations: editorRestoreInputAnnotations,
@@ -4646,6 +4652,7 @@ beforeEach(() => {
   editorClear.mockClear();
   editorCommit.mockClear();
   editorFocus.mockClear();
+  editorSaveDraftHistory.mockClear();
   editorRestoreImages.mockClear();
   editorRestoreFiles.mockClear();
   editorRestoreInputAnnotations.mockClear();
@@ -5012,6 +5019,7 @@ export {
   editorClear,
   editorCommit,
   editorFocus,
+  editorSaveDraftHistory,
   editorInsertText,
   editorRestoreImages,
   editorRestoreFiles,

@@ -16858,10 +16858,11 @@ export function createSessionControlPlane(
       }
       assertSessionAdmitsSideRequest(entry);
       const cwd = entry.effectiveCwd;
+      const executionId = randomUUID();
 
       entry.events.publish({
         type: 'user_shell_command',
-        data: { sessionId, command, cwd },
+        data: { sessionId, command, cwd, executionId },
         ...(originatorClientId ? { originatorClientId } : {}),
       });
 
@@ -16896,6 +16897,7 @@ export function createSessionControlPlane(
                     _meta: {
                       serverTimestamp: Date.now(),
                       source: 'user-shell',
+                      executionId,
                     },
                   },
                 },
@@ -16927,6 +16929,7 @@ export function createSessionControlPlane(
             signal: result.signal,
             aborted,
             timedOut: shellTimedOut,
+            executionId,
             _meta: { serverTimestamp: Date.now() },
           },
           ...(originatorClientId ? { originatorClientId } : {}),
@@ -16967,6 +16970,7 @@ export function createSessionControlPlane(
             aborted: false,
             timedOut: shellTimedOut,
             error: err instanceof Error ? err.message : String(err),
+            executionId,
             _meta: { serverTimestamp: Date.now() },
           },
           ...(originatorClientId ? { originatorClientId } : {}),

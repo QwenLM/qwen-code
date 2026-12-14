@@ -22,6 +22,7 @@ let streamingStateValue: string;
 let pendingPermission: any;
 let blocksState: any[] = [];
 let messagesState: any[];
+let latestTranscriptProps: any;
 let sessionHasActivePromptValue: boolean;
 
 const loadSession = vi.fn(async () => {});
@@ -183,6 +184,7 @@ vi.mock('./TranscriptViewport', () => ({
     props: any,
     ref: any,
   ) {
+    latestTranscriptProps = props;
     useImperativeHandle(ref, () => ({
       scrollToBottom: transcriptScrollToBottom,
     }));
@@ -301,6 +303,7 @@ beforeEach(() => {
   streamingStateValue = 'idle';
   pendingPermission = null;
   blocksState = [];
+  latestTranscriptProps = undefined;
   messagesState = [{ id: 'm1', role: 'user', content: 'hi' }];
   sessionHasActivePromptValue = false;
   loadSession.mockReset();
@@ -339,6 +342,26 @@ function rerender(props: Record<string, unknown> = {}): void {
 }
 
 describe('ChatPane split header and reconnect', () => {
+  it('deliberately omits user shell card actions in panes without shell dispatch', () => {
+    messagesState = [
+      {
+        id: 'sh1',
+        role: 'user_shell',
+        command: 'pwd',
+        output: '/w',
+        status: 'completed',
+        exitCode: 0,
+      },
+    ];
+    render();
+    expect(
+      latestTranscriptProps?.messages?.some(
+        (message: { role?: string }) => message.role === 'user_shell',
+      ),
+    ).toBe(true);
+    expect(latestTranscriptProps?.userShellActions).toBeUndefined();
+  });
+
   it('surfaces a connection-loss banner with a working Reconnect button that guards double-clicks and reports failures', async () => {
     let settleFirst!: () => void;
     let rejectFirst!: (err: Error) => void;

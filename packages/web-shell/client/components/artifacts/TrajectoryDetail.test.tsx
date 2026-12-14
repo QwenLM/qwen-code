@@ -155,6 +155,27 @@ it('reads a shell call as its command and output', async () => {
   expect(section(container, 'other')?.tagName).toBe('DETAILS');
 });
 
+it('renders user_shell status and exit code in the inspector', async () => {
+  const container = await render({
+    key: 'shell:1',
+    kind: 'other',
+    turnIndex: 1,
+    depth: 0,
+    block: {
+      kind: 'user_shell',
+      id: 'sh1',
+      command: 'make test',
+      text: 'boom',
+      status: 'failed',
+      exitCode: 7,
+      clientReceivedAt: 0,
+      createdAt: 0,
+      updatedAt: 0,
+    },
+  });
+  expect(fact(container, 'Status')?.textContent).toContain('exit 7');
+});
+
 it('keeps the selected output while a filter hides its record', async () => {
   const onClearFilter = vi.fn();
   const { container } = await mount({

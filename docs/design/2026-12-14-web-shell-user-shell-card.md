@@ -28,33 +28,41 @@ cards could not render the same status presentation.
 ### In scope
 
 - **Protocol projection (`packages/sdk-protocol`)**: create one running
-  `user_shell` block on `user.shell.command` with `command`, `cwd`, and
-  `startedAt`; append streamed `user.shell.output` chunks in place; settle the
-  same block on the new `user.shell.result` event with `status`
+  `user_shell` block on `user.shell.command` with `command`, `cwd`, `startedAt`,
+  and the execution identity; append streamed `user.shell.output` chunks in
+  place; settle the same block on the new `user.shell.result` event with `status`
   (`completed` / `failed` / `aborted` / `timed_out`), `exitCode`, `signal`,
-  `aborted`, `timedOut`, `completedAt`, and `durationMs`. No synthetic `$ cmd`
-  user bubble and no isolated status row.
-- **Bridge metadata (`packages/acp-bridge`)**: include `timedOut` on published
-  `user_shell_result` data so daemon timeouts are distinguishable from manual
-  aborts.
+  `aborted`, `timedOut`, `error`, `completedAt`, and `durationMs`. No synthetic
+  `$ cmd` user bubble and no isolated status row.
+- **Bridge metadata (`packages/acp-bridge`)**: include `timedOut` and a stable
+  `executionId` across `user_shell_command`, shell output updates, and
+  `user_shell_result`, so daemon timeouts and concurrent commands stay
+  distinguishable.
 - **Structured adapter fields (`packages/web-shell`)**: extend
-  `DaemonUserShellMessage` with optional `status`, `exitCode`, `aborted`,
-  `timedOut`, `truncated`, `durationMs`, and pass them through from transcript
-  blocks and from Managed `user_shell` events instead of concatenating labels
-  into `output`.
+  `DaemonUserShellMessage` with optional `status`, `exitCode`, `signal`,
+  `aborted`, `timedOut`, `truncated`, `durationMs`, `originatorClientId`, and
+  `error`, and pass them through from transcript blocks and from Managed
+  `user_shell` events (status/exitCode/aborted/timedOut/truncated; no duration
+  claim for Managed) instead of concatenating labels into `output`.
 - **Card UI and actions (`UserShellMessage`)**: real status glyphs/badges
-  (spinner + Stop while running, green `✓` for exit 0 or legacy history,
-  red `✗` + exit-code badge for failures, amber badges for aborted/timed out),
-  compact `cwd` with full path in `title`, line-threshold folding with an
-  expand/collapse toggle while preserving the
-  `data-transcript-render-mode='document'` full-expansion contract, and quick
-  actions for copying command/output, rerunning, editing the command back into
-  the composer, opening the web terminal when available, and cancelling a
-  running command.
+  (spinner + Stop while running, green `✓` for exit 0 or legacy history with an
+  accessible Completed label, red `✗` + exit-code badge for failures, amber
+  badges for aborted/timed out), compact `cwd` with full path in `title`,
+  line- or character-bounded folding with an expand/collapse toggle while
+  preserving the `data-transcript-render-mode='document'` full-expansion
+  contract, placeholders that follow document direction, and quick actions for
+  copying command/output, rerunning without touching the composer draft,
+  editing the command back into the composer after saving the draft history,
+  opening the web terminal for failed or timed-out runs when available, and
+  cancelling only a running command owned by this client and matching its
+  command identity. Split panes omit these actions because they have no shell
+  dispatch of their own; a pane submit would route the literal `!cmd` to the
+  model.
 - **Compatibility and downstream consumers**: legacy `user_shell` blocks without
   `status`/`exitCode` remain renderable; standalone `user.shell.output` events
-  still create compatible blocks. Verify turn splitting, message deletion,
-  trajectory filtering, transcript export, and assistant feedback attribution.
+  still create compatible blocks. Trajectory search indexes status and exit
+  code, trajectory labels/detail render them, and turn splitting, message
+  deletion, transcript export, and assistant feedback attribution stay intact.
 
 ### Out of scope
 
@@ -67,23 +75,36 @@ cards could not render the same status presentation.
 
 - **Single block, in-place settlement**: creating the block on command arrival
   means zero-output commands are still first-class cards, and later result
-  fields do not reorder transcript rows. The reducer searches backwards for the
-  latest running (or status-less legacy) `user_shell` block to settle, which
-  also supports replayed logs that only carry output events.
+  fields do not reorder transcript rows. Output and result events match their
+  command by execution identity; legacy events without identity fall back to
+  the latest running (or status-less legacy) output block, and result
+  settlement scans past already-settled blocks so out-of-order concurrent
+  results do not drop an earlier running card.
 - **Backward compatibility**: `status` is optional on the block and message;
   the card treats missing status/exit code as legacy success (`✓`). Normalized
   result events preserve explicit `false` booleans and `null` exit codes/signals
   when supplied.
-- **Cancellation path**: `sendShellCommand` registers its AbortController under
-  `getShellPromptKey(sessionId)`; `cancelShellCommand()` aborts that controller
-  and turns the resulting abort into `{ exitCode: null, output: '', aborted: true }`
-  instead of surfacing a failure notice. The bridge observes the closed response
-  signal and aborts the underlying execution, publishing an `aborted` result.
+- **Cancellation path**: `sendShellCommand` registers its AbortController plus
+  command identity under `getShellPromptKey(sessionId)`; `cancelShellCommand(command)`
+  refuses to abort a different command and turns the intentional abort into
+  `{ exitCode: null, output: '', aborted: true }`. The card offers Stop only
+  when the running block's `originatorClientId` matches the acting client.
+  The bridge observes the closed response signal and aborts the underlying
+  execution, publishing an `aborted` result.
 - **Action wiring**: MessageList/MessageItem take one optional
-  `userShellActions` object (`onRerunCommand`, `onEditCommand`,
-  `onCancelCommand`, `onOpenTerminal`); App and ManagedSessionsPage build stable
-  callbacks that fill or submit the composer. Frozen historical transcript views
-  clear `userShellActions`.
+  `userShellActions` object (`clientId`, `onRerunCommand`, `onEditCommand`,
+  `onCancelCommand`, `onOpenTerminal`). App rerun invokes the existing direct
+  shell submission path instead of consuming the composer, so drafts and
+  staged attachments survive; edit saves the current draft to history before
+  filling the command. ManagedSessionsPage runs shell commands directly for
+  rerun, saves draft history for edit, and gates shell card actions on
+  `composerVisible`. ChatPane panes deliberately omit actions because they have
+  no shell dispatch, and frozen historical views clear `userShellActions`.
+- **Accessibility and presentation**: completed cards expose a visually hidden
+  localized Completed label (not only an `aria-hidden` glyph); localized
+  placeholders do not force LTR; action labels use foreground text and the
+  focus ring uses the accent blue; long single lines are bounded by a character
+  cap in addition to the 12-line threshold.
 - **File-size discipline**: helper logic stays inside existing modules without
   growing oversized files past the repository ratchets (`App.tsx` net growth is
   bounded, `transcript.ts` reuses its existing block helpers), and new tests live
@@ -97,22 +118,31 @@ cards could not render the same status presentation.
 
 1. **Protocol and reducer tests** (`packages/sdk-typescript/test/unit/transcript.user-shell.test.ts`):
    command creates a running block; streamed output appends to it; result
-   settles `completed` / `failed` / `aborted` / `timed_out` with exit code and
-   duration; zero-output commands settle normally; legacy output-only blocks
-   still work.
-2. **Adapter and Managed tests**
+   settles `completed` / `failed` / `aborted` / `timed_out` with exit code,
+   signal, error, and duration; zero-output commands settle normally; legacy
+   output-only blocks still work; concurrent commands keep separate blocks and
+   out-of-order results settle the earlier running block.
+2. **Bridge test** (`packages/acp-bridge/src/executeShellCommand-timeout.test.ts`):
+   fake-timer timeout publishes `timedOut: true` and an execution identity, and
+   normal completion publishes `timedOut: false`.
+3. **Adapter and Managed tests**
    (`packages/web-shell/client/adapters/transcriptToMessages.user-shell.test.ts`,
-   `packages/web-shell/client/components/managed/managed-session-messages.test.ts`):
-   structured fields pass through; Managed results carry status/exitCode/
-   timedOut/truncated without rewriting output text; label changes still
-   re-project cached projections.
-3. **Component tests**
-   (`UserShellMessage.test.tsx`, `MessageItem.user-shell.test.tsx`): status
-   glyphs/badges in all five locales, cwd compact/full title, folding and
-   document-mode full expansion, copy/rerun/edit/stop/terminal callbacks, and
-   memo comparator refresh when structured fields change.
-4. **Cancellation test** (`actions.shell-cancel.test.ts`): cancelling the active
-   shell request aborts its signal and resolves as an intentional abort.
-5. **Verification gates**: full `npm run build && npm run typecheck`, targeted
+   `packages/web-shell/client/components/managed/managed-session-messages.test.ts`,
+   `packages/web-shell/client/components/managed/ManagedSessionsPage.user-shell.test.tsx`):
+   structured fields pass through (including signal/error/originator); Managed
+   results carry status/exitCode/timedOut/truncated without rewriting output
+   text; label changes still re-project cached projections; actions are omitted
+   when the managed composer is not visible and rerun does not consume it.
+4. **Component and App tests**
+   (`UserShellMessage.test.tsx`, `MessageItem.user-shell.test.tsx`,
+   `AppUserShellActions.test.tsx`, `actions.shell-cancel.test.ts`): status
+   glyphs/badges and derived states in all five locales, accessible Completed
+   status, cwd compact/full title, line- and character-bounded folding,
+   document-mode full expansion, copy/rerun/edit/stop/terminal callbacks with
+   owner and command-identity checks, preserved drafts/attachments on rerun,
+   draft-history save on edit, and ChatPane omitting actions.
+5. **Trajectory tests** (`filterTrajectory.test.ts`, `TrajectoryDetail.test.tsx`):
+   user_shell status/exit code searchable and rendered in the inspector/label.
+6. **Verification gates**: full `npm run build && npm run typecheck`, targeted
    SDK/Web Shell/CLI tests (including i18n parity, RTL CSS, MessageList DOM,
    export transcript, trajectory/deletion/feedback), and file-size gate checks.

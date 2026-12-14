@@ -31,6 +31,7 @@ import {
   DAEMON_PLAN_TOOL_CALL_ID,
   isUnrecognizedDiagnosticReason,
 } from './types.js';
+import { userShellEventMetadata } from './userShellMetadata.js';
 import {
   createDaemonToolPreview,
   createDaemonToolResultPreview,
@@ -1658,7 +1659,6 @@ function appendUserShellCommandBlock(
   event: Extract<DaemonUiEvent, { type: 'user.shell.command' }>,
 ): void {
   const blockId = allocateBlockId(state, 'user-shell');
-  const startedAt = event.serverTimestamp ?? state.now;
   const block: DaemonUserShellTranscriptBlock = {
     id: blockId,
     kind: 'user_shell',
@@ -1666,26 +1666,19 @@ function appendUserShellCommandBlock(
     command: event.command,
     ...(event.cwd ? { cwd: event.cwd } : {}),
     status: 'running',
-    startedAt,
+    startedAt: event.serverTimestamp ?? state.now,
     clientReceivedAt: state.now,
     createdAt: state.now,
     updatedAt: state.now,
-    ...(event.eventId !== undefined ? { eventId: event.eventId } : {}),
-    ...(event.backgroundTurn
-      ? {
-          backgroundTurn: event.backgroundTurn,
-          promptId: event.backgroundTurn.turnId,
-        }
+    ...userShellEventMetadata(event),
+    ...(event.originatorClientId
+      ? { originatorClientId: event.originatorClientId }
       : {}),
-    ...(event.serverTimestamp !== undefined
-      ? { serverTimestamp: event.serverTimestamp }
-      : {}),
-    ...(event.segmentId ? { segmentId: event.segmentId } : {}),
+    ...(event.shellExecutionId ? { executionId: event.shellExecutionId } : {}),
   };
   appendBlock(state, block);
   clearActiveText(state);
 }
-
 function settleUserShellBlock(
   state: DaemonTranscriptState,
   event: Extract<DaemonUiEvent, { type: 'user.shell.result' }>,
@@ -1694,9 +1687,12 @@ function settleUserShellBlock(
   for (let index = state.blocks.length - 1; index >= 0; index -= 1) {
     const candidate = state.blocks[index];
     if (candidate?.kind !== 'user_shell') continue;
-    if (candidate.status !== 'running' && candidate.status !== undefined) {
-      return;
-    }
+    const pending =
+      candidate.status === 'running' || candidate.status === undefined;
+    const matches = event.shellExecutionId
+      ? pending && candidate.executionId === event.shellExecutionId
+      : pending;
+    if (!matches) continue;
     target = candidate;
     break;
   }
@@ -1716,6 +1712,7 @@ function settleUserShellBlock(
   if (event.signal !== undefined) writable.signal = event.signal;
   if (event.aborted !== undefined) writable.aborted = event.aborted;
   if (event.timedOut !== undefined) writable.timedOut = event.timedOut;
+  if (event.error !== undefined) writable.error = event.error;
   writable.completedAt = completedAt;
   if (writable.startedAt !== undefined && completedAt >= writable.startedAt) {
     writable.durationMs = completedAt - writable.startedAt;
@@ -1723,7 +1720,6 @@ function settleUserShellBlock(
   writable.updatedAt = state.now;
   if (event.eventId !== undefined) writable.eventId = event.eventId;
 }
-
 function appendUserShellBlock(
   state: DaemonTranscriptState,
   event: Extract<DaemonUiEvent, { type: 'user.shell.output' }>,
@@ -1731,16 +1727,24 @@ function appendUserShellBlock(
   if (!event.text) return;
   for (let index = state.blocks.length - 1; index >= 0; index -= 1) {
     const candidate = state.blocks[index];
-    if (candidate?.kind === 'user_shell' && candidate.status === 'running') {
-      const writable = getWritableBlockById(state, candidate.id);
-      if (writable?.kind === 'user_shell') {
-        writable.text = appendBoundedText(state, writable, event.text);
-        writable.updatedAt = state.now;
-        if (event.eventId !== undefined) writable.eventId = event.eventId;
-      }
-      return;
+    if (candidate?.kind !== 'user_shell' || candidate.status !== 'running') {
+      continue;
     }
+    if (
+      event.shellExecutionId &&
+      candidate.executionId !== event.shellExecutionId
+    ) {
+      continue;
+    }
+    const writable = getWritableBlockById(state, candidate.id);
+    if (writable?.kind === 'user_shell') {
+      writable.text = appendBoundedText(state, writable, event.text);
+      writable.updatedAt = state.now;
+      if (event.eventId !== undefined) writable.eventId = event.eventId;
+    }
+    return;
   }
+  if (event.shellExecutionId) return;
   const last = state.blocks[state.blocks.length - 1];
   if (
     last?.kind === 'user_shell' &&
@@ -1767,18 +1771,7 @@ function appendUserShellBlock(
     clientReceivedAt: state.now,
     createdAt: state.now,
     updatedAt: state.now,
-    ...(event.eventId !== undefined ? { eventId: event.eventId } : {}),
-    ...(event.backgroundTurn
-      ? {
-          backgroundTurn: event.backgroundTurn,
-          promptId: event.backgroundTurn.turnId,
-        }
-      : {}),
-    ...(event.serverTimestamp !== undefined
-      ? { serverTimestamp: event.serverTimestamp }
-      : {}),
-    ...(event.segmentId ? { segmentId: event.segmentId } : {}),
-    ...(event.stream ? { stream: event.stream } : {}),
+    ...userShellEventMetadata(event, event.stream),
   };
   appendBlock(state, block);
   clearActiveText(state);

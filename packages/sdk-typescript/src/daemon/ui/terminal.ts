@@ -252,11 +252,15 @@ export function daemonUiEventToTerminalText(event: DaemonUiEvent): string {
     case 'user.shell.command':
       return '';
     case 'user.shell.result': {
-      const text = event.timedOut
-        ? 'Shell command timed out'
-        : event.aborted
-          ? 'Shell command was aborted'
-          : `Shell command exited with code ${event.exitCode ?? 'unknown'}`;
+      const text = event.error
+        ? `Shell command failed: ${event.error}`
+        : event.signal !== undefined && event.signal !== null
+          ? `Shell command killed by signal ${event.signal}`
+          : event.timedOut
+            ? 'Shell command timed out'
+            : event.aborted
+              ? 'Shell command was aborted'
+              : `Shell command exited with code ${event.exitCode ?? 'unknown'}`;
       return terminalLine('user-shell', text, '2');
     }
     case 'user.image.delta':

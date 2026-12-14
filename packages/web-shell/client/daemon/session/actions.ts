@@ -67,6 +67,10 @@ import {
 } from './httpErrors.js';
 import { noteLocalOnlyRefusal } from './local-only-approvals.js';
 import {
+  cancelActiveShellCommand,
+  getShellPromptKey,
+} from './shell-command-cancel.js';
+import {
   applyConfigOptions,
   applySessionConfigContext,
   getPlanExecutionMode,
@@ -4158,7 +4162,7 @@ export function createDaemonSessionActions({
       const shellKey = getShellPromptKey(session.sessionId);
       setPromptStatus('waiting');
       const ctrl = new AbortController();
-      activePromptsRef.current.set(shellKey, { controller: ctrl });
+      activePromptsRef.current.set(shellKey, { controller: ctrl, command });
       try {
         return await session.shellCommand(command, ctrl.signal);
       } catch (error) {
@@ -4185,13 +4189,12 @@ export function createDaemonSessionActions({
       }
     },
 
-    cancelShellCommand() {
-      const session = sessionRef.current;
-      if (!session) return;
-      activePromptsRef.current
-        .get(getShellPromptKey(session.sessionId))
-        ?.controller.abort();
-    },
+    cancelShellCommand: (command?: string) =>
+      cancelActiveShellCommand(
+        activePromptsRef.current,
+        sessionRef.current?.sessionId,
+        command,
+      ),
 
     async getTasks(opts) {
       const session = sessionRef.current;
@@ -4810,15 +4813,6 @@ function waitForAcceptedPromptCompletion(
     });
     controller.signal.addEventListener('abort', onAbort, { once: true });
   });
-}
-
-/**
- * Key under which a shell command tracks its prompt in the active-prompt map.
- * Shell commands run as their own prompt alongside a conversation turn, so they
- * cannot share the plain session key.
- */
-export function getShellPromptKey(sessionId: string): string {
-  return `${sessionId}:shell`;
 }
 
 /**

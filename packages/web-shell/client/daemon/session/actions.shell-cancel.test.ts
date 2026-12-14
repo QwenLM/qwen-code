@@ -40,6 +40,41 @@ describe('user shell cancellation', () => {
     expect(receivedSignal?.aborted).toBe(true);
   });
 
+  it('does not cancel a different shell command than the card owns', async () => {
+    const session = createMockSession('mismatch-session');
+    let receivedSignal: AbortSignal | undefined;
+    session.shellCommand = vi.fn(
+      (_command: string, signal?: AbortSignal) =>
+        new Promise<never>((_resolve, reject) => {
+          receivedSignal = signal;
+          signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            { once: true },
+          );
+        }),
+    );
+    const { actions } = createActionsHarness({ session });
+    const first = actions.sendShellCommand('first');
+    await vi.waitFor(() =>
+      expect(session.shellCommand).toHaveBeenCalledWith(
+        'first',
+        expect.any(AbortSignal),
+      ),
+    );
+
+    actions.cancelShellCommand?.('other');
+    await Promise.resolve();
+    expect(receivedSignal?.aborted).toBe(false);
+
+    actions.cancelShellCommand?.('first');
+    await expect(first).resolves.toEqual({
+      exitCode: null,
+      output: '',
+      aborted: true,
+    });
+  });
+
   it('ignores cancellation when no shell command is running', () => {
     const session = createMockSession('idle-session');
     const { actions } = createActionsHarness({ session });

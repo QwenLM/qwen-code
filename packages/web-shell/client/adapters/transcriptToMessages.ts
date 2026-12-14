@@ -1288,11 +1288,20 @@ export function transcriptBlocksToDaemonMessages(
           ...(shellBlock.exitCode !== undefined
             ? { exitCode: shellBlock.exitCode }
             : {}),
+          ...(shellBlock.signal !== undefined
+            ? { signal: shellBlock.signal }
+            : {}),
           ...(shellBlock.aborted !== undefined
             ? { aborted: shellBlock.aborted }
             : {}),
           ...(shellBlock.timedOut !== undefined
             ? { timedOut: shellBlock.timedOut }
+            : {}),
+          ...(shellBlock.error !== undefined
+            ? { error: shellBlock.error }
+            : {}),
+          ...(shellBlock.originatorClientId !== undefined
+            ? { originatorClientId: shellBlock.originatorClientId }
             : {}),
           ...(shellBlock.durationMs !== undefined
             ? { durationMs: shellBlock.durationMs }

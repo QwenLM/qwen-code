@@ -63,12 +63,20 @@ describe('MessageItem user_shell integration', () => {
     const { container } = render(
       <I18nProvider language="en">
         <MessageItem
-          message={shellMessage({ status: 'failed', exitCode: 7 })}
+          message={shellMessage({
+            status: 'failed',
+            exitCode: 7,
+            signal: 9,
+            error: 'spawn failed',
+            originatorClientId: 'client-1',
+          })}
           userShellActions={actions}
         />
       </I18nProvider>,
     );
     expect(container.textContent).toContain('exit 7');
+    expect(container.textContent).toContain('spawn failed');
+    expect(container.textContent).toContain('signal 9');
     expect(container.textContent).toContain('…/worktrees/shell-card');
     act(() => buttonByText(container, 'Run again').click());
     expect(actions.onRerunCommand).toHaveBeenCalledWith('make test');

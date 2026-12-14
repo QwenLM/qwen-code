@@ -253,10 +253,13 @@ export interface DaemonUserShellMessage extends DaemonMessageMeta {
   cwd?: string;
   status?: DaemonUserShellStatus;
   exitCode?: number | null;
+  signal?: number | string | null;
   aborted?: boolean;
   timedOut?: boolean;
   truncated?: boolean;
   durationMs?: number;
+  originatorClientId?: string;
+  error?: string;
 }
 
 export interface DaemonBtwMessage extends DaemonMessageMeta {

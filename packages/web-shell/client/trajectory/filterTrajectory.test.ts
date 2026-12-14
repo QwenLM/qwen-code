@@ -287,6 +287,28 @@ describe('filterTrajectory', () => {
     expect(matches(rows, { query: 'hidden' })).toEqual([]);
     expect(matches(rows, { type: 'other', status: 'unknown' })).toEqual([]);
   });
+
+  it('indexes user_shell status and exit code', () => {
+    const row = (status: 'failed' | 'completed', exitCode: number) => ({
+      key: 's',
+      kind: 'other' as const,
+      turnIndex: 1,
+      depth: 0,
+      block: {
+        ...base,
+        id: 's',
+        kind: 'user_shell' as const,
+        command: 'make test',
+        text: 'boom',
+        status,
+        exitCode,
+      },
+    });
+    expect(matches([row('failed', 7)], { query: 'failed' })).toEqual(['s']);
+    expect(matches([row('failed', 7)], { query: '7' })).toEqual(['s']);
+    expect(matches([row('failed', 7)], { query: 'exit 7' })).toEqual(['s']);
+    expect(matches([row('completed', 0)], { query: 'failed' })).toEqual([]);
+  });
 });
 
 describe('buildTrajectorySearchIndex budgets', () => {

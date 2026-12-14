@@ -48,6 +48,7 @@ import {
   type TimelineRange,
 } from '../../trajectory/timelineRange';
 import { summarizeTrajectory } from '../../trajectory/summarizeTrajectory';
+import { userShellStatusLabel } from '../../trajectory/userShellStatus';
 import { formatTimelinePoint, TrajectoryOverview } from './TrajectoryOverview';
 import { TrajectoryDetail } from './TrajectoryDetail';
 import {
@@ -293,11 +294,14 @@ function otherLabel(
         badge: t('trajectory.badge.shell'),
         text: firstLine(block.text),
       };
-    case 'user_shell':
+    case 'user_shell': {
+      const status = userShellStatusLabel(block.status, block.exitCode, t);
       return {
         badge: t('trajectory.badge.shell'),
-        text: firstLine(block.command || block.text),
+        ...(block.status === 'failed' ? { badgeTone: styles.toneError } : {}),
+        text: `${firstLine(block.command || block.text)}${status ? ` · ${status}` : ''}`,
       };
+    }
     case 'permission':
       return {
         badge: t('trajectory.badge.permission'),

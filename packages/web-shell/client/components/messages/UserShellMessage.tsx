@@ -21,9 +21,10 @@ import { formatDuration } from './StatsMessage';
 import styles from './UserShellMessage.module.css';
 
 export interface UserShellMessageActions {
+  clientId?: string;
   onRerunCommand?: (command: string) => void;
   onEditCommand?: (command: string) => void;
-  onCancelCommand?: () => void;
+  onCancelCommand?: (command?: string) => void;
   onOpenTerminal?: () => void;
 }
 
@@ -32,15 +33,19 @@ interface UserShellMessageProps {
   output: string;
   status?: DaemonUserShellStatus;
   exitCode?: number | null;
+  signal?: number | string | null;
   aborted?: boolean;
   timedOut?: boolean;
   truncated?: boolean;
   durationMs?: number;
   cwd?: string;
+  originatorClientId?: string;
+  error?: string;
   actions?: UserShellMessageActions;
 }
 
 const MAX_COLLAPSED_LINES = 12;
+const MAX_COLLAPSED_CHARS = 2000;
 
 function resolveStatus(
   status: DaemonUserShellStatus | undefined,
@@ -76,11 +81,14 @@ export const UserShellMessage = memo(function UserShellMessage({
   output,
   status,
   exitCode,
+  signal,
   aborted,
   timedOut,
   truncated,
   durationMs,
   cwd,
+  originatorClientId,
+  error,
   actions,
 }: UserShellMessageProps) {
   const { t } = useI18n();
@@ -95,12 +103,30 @@ export const UserShellMessage = memo(function UserShellMessage({
   const isWarning =
     resolvedStatus === 'aborted' || resolvedStatus === 'timed_out';
   const outputLines = splitOutputLines(output);
-  const isCollapsible = outputLines.length > MAX_COLLAPSED_LINES;
+  const isCollapsible =
+    outputLines.length > MAX_COLLAPSED_LINES ||
+    output.length > MAX_COLLAPSED_CHARS;
   const showFoldToggle = isCollapsible && !documentMode && !isRunning;
   const collapsed = showFoldToggle && !expanded;
+  const preview =
+    outputLines.length > MAX_COLLAPSED_LINES
+      ? outputLines.slice(0, MAX_COLLAPSED_LINES).join('\n')
+      : output;
   const displayedOutput = collapsed
-    ? outputLines.slice(0, MAX_COLLAPSED_LINES).join('\n')
+    ? preview.slice(0, MAX_COLLAPSED_CHARS)
     : output;
+  const canStop =
+    isRunning &&
+    actions?.onCancelCommand !== undefined &&
+    actions.clientId !== undefined &&
+    originatorClientId === actions.clientId;
+  const detail =
+    [
+      error,
+      signal !== undefined && signal !== null ? `signal ${signal}` : undefined,
+    ]
+      .filter(Boolean)
+      .join(' · ') || undefined;
   const copy = (text: string, flash: () => void) => {
     void writeClipboardText(text)
       .then(() => {
@@ -153,6 +179,9 @@ export const UserShellMessage = memo(function UserShellMessage({
               {t('shell.result.running')}
             </span>
           )}
+          {resolvedStatus === 'completed' && (
+            <span className={styles.srOnly}>{t('shell.result.completed')}</span>
+          )}
           {isFailed && typeof exitCode === 'number' && (
             <span className={`${styles.badge} ${styles.badgeError}`}>
               {t('shell.card.exitCode', { code: exitCode })}
@@ -188,14 +217,19 @@ export const UserShellMessage = memo(function UserShellMessage({
           {displayedOutput}
         </pre>
       ) : isRunning ? (
-        <pre className={`${styles.output} ${styles.outputMuted}`} dir="ltr">
+        <div className={styles.placeholder} data-shell-placeholder>
           {t('shell.result.waiting')}
-        </pre>
+        </div>
       ) : resolvedStatus !== 'completed' ? (
-        <pre className={`${styles.output} ${styles.outputMuted}`} dir="ltr">
+        <div className={styles.placeholder} data-shell-placeholder>
           {t('shell.result.empty')}
-        </pre>
+        </div>
       ) : null}
+      {detail && (
+        <div className={styles.detail} dir="auto">
+          {detail}
+        </div>
+      )}
       {copyError && (
         <div className={styles.copyError} role="status">
           {copyError}
@@ -273,12 +307,12 @@ export const UserShellMessage = memo(function UserShellMessage({
                 <span>{t('shell.card.edit')}</span>
               </button>
             )}
-            {isRunning && actions?.onCancelCommand && (
+            {canStop && (
               <button
                 type="button"
                 className={`${styles.actionButton} ${styles.stopButton}`}
                 title={t('shell.card.stop')}
-                onClick={actions.onCancelCommand}
+                onClick={() => actions.onCancelCommand?.(command)}
               >
                 <SquareIcon aria-hidden="true" />
                 <span>{t('shell.card.stop')}</span>

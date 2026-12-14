@@ -75,6 +75,7 @@ describe('UserShellMessage', () => {
       <UserShellMessage command="ls -la" output="README.md\n" />,
     );
     expect(container.textContent).toContain('✓');
+    expect(container.textContent).toContain('Completed');
     expect(container.textContent).toContain('ls -la');
     expect(container.textContent).toContain('README.md');
     expect(
@@ -84,12 +85,66 @@ describe('UserShellMessage', () => {
   });
 
   it.each([
-    [7, false, false, 'failed', 'exit 7', '✗'],
-    [0, false, true, 'timed_out', 'Timed out', '!'],
-    [-1, true, false, 'aborted', 'Aborted', '!'],
-  ] as const)(
-    'renders structured terminal state exitCode=%s timedOut=%s aborted=%s',
-    (exitCode, aborted, timedOut, status, badge, glyph) => {
+    {
+      label: 'explicit failed status',
+      status: 'failed' as const,
+      exitCode: 7,
+      aborted: false,
+      timedOut: false,
+      expectedStatus: 'failed',
+      badge: 'exit 7',
+      glyph: '✗',
+    },
+    {
+      label: 'explicit timed out status',
+      status: 'timed_out' as const,
+      exitCode: 0,
+      aborted: false,
+      timedOut: true,
+      expectedStatus: 'timed_out',
+      badge: 'Timed out',
+      glyph: '!',
+    },
+    {
+      label: 'explicit aborted status',
+      status: 'aborted' as const,
+      exitCode: -1,
+      aborted: true,
+      timedOut: false,
+      expectedStatus: 'aborted',
+      badge: 'Aborted',
+      glyph: '!',
+    },
+    {
+      label: 'derived timed_out from timedOut flag only',
+      exitCode: null,
+      aborted: false,
+      timedOut: true,
+      expectedStatus: 'timed_out',
+      badge: 'Timed out',
+      glyph: '!',
+    },
+    {
+      label: 'derived aborted from aborted flag only',
+      exitCode: null,
+      aborted: true,
+      timedOut: false,
+      expectedStatus: 'aborted',
+      badge: 'Aborted',
+      glyph: '!',
+    },
+    {
+      label: 'derived failed from nonzero exit code only',
+      exitCode: 7,
+      aborted: false,
+      timedOut: false,
+      expectedStatus: 'failed',
+      badge: 'exit 7',
+      glyph: '✗',
+    },
+  ])(
+    'renders structured terminal state: $label',
+    ({ status, exitCode, aborted, timedOut, expectedStatus, badge, glyph }) => {
       const container = render(
         <UserShellMessage
           command="sleep 100"
@@ -101,7 +156,7 @@ describe('UserShellMessage', () => {
         />,
       );
       expect(
-        container.querySelector(`[data-shell-card-status="${status}"]`),
+        container.querySelector(`[data-shell-card-status="${expectedStatus}"]`),
       ).not.toBeNull();
       expect(container.textContent).toContain(glyph);
       expect(container.textContent).toContain(badge);
@@ -109,7 +164,54 @@ describe('UserShellMessage', () => {
     },
   );
 
-  it('shows the running spinner, stop control, and live output', () => {
+  it('renders queued waiting/empty placeholders and error/signal details', () => {
+    const running = render(
+      <UserShellMessage command="npm test" output="" status="running" />,
+    );
+    const waiting = running.querySelector('[data-shell-placeholder]');
+    expect(waiting?.textContent).toBe('Waiting for output…');
+    expect(waiting?.getAttribute('dir')).toBeNull();
+    expect(waiting?.classList.contains('output')).toBe(false);
+
+    const failed = render(
+      <UserShellMessage
+        command="bad"
+        output=""
+        status="failed"
+        exitCode={null}
+        error="spawn failed"
+      />,
+    );
+    expect(failed.querySelector('[data-shell-placeholder]')?.textContent).toBe(
+      'No output',
+    );
+    expect(failed.textContent).toContain('spawn failed');
+
+    const signalled = render(
+      <UserShellMessage
+        command="kill"
+        output="out"
+        status="failed"
+        exitCode={null}
+        signal={9}
+      />,
+    );
+    expect(signalled.textContent).toContain('signal 9');
+  });
+
+  it('does not force dir=ltr on localized placeholders in RTL', () => {
+    const container = render(
+      <UserShellMessage command="sleep 1" output="" status="running" />,
+      { language: 'ar' },
+    );
+    container.setAttribute('dir', 'rtl');
+    const placeholder = container.querySelector('[data-shell-placeholder]');
+    expect(placeholder).not.toBeNull();
+    expect(placeholder?.getAttribute('dir')).not.toBe('ltr');
+    expect(placeholder?.textContent).toContain('في انتظار المخرجات');
+  });
+
+  it('shows the running spinner, live output, and Stop only for the owning client', () => {
     const onCancelCommand = vi.fn();
     const streaming = Array.from(
       { length: 20 },
@@ -120,17 +222,50 @@ describe('UserShellMessage', () => {
         command="npm test"
         output={streaming}
         status="running"
-        actions={{ onCancelCommand }}
+        originatorClientId="client-a"
+        actions={{ clientId: 'client-a', onCancelCommand }}
       />,
     );
     const spinner = container.querySelector('[role="status"]');
     expect(spinner?.getAttribute('aria-label')).toBe('Running');
     expect(container.textContent).toContain('Running');
-    expect(container.querySelector('pre')?.textContent).toContain('stream-20');
+    const lines =
+      container.querySelector('pre')?.textContent?.split('\n') ?? [];
+    expect(lines[0]).toBe('stream-1');
+    expect(lines.at(-1)).toBe('stream-20');
     expect(container.textContent).not.toContain('Show all');
-    expect(container.querySelector('pre')?.textContent).toContain('stream-1');
     act(() => buttonByText(container, 'Stop').click());
     expect(onCancelCommand).toHaveBeenCalledTimes(1);
+    expect(onCancelCommand).toHaveBeenCalledWith('npm test');
+
+    const foreign = render(
+      <UserShellMessage
+        command="sleep 100"
+        output=""
+        status="running"
+        originatorClientId="client-b"
+        actions={{ clientId: 'client-a', onCancelCommand }}
+      />,
+    );
+    expect(
+      Array.from(foreign.querySelectorAll('button')).some(
+        (button) => button.textContent?.trim() === 'Stop',
+      ),
+    ).toBe(false);
+
+    const legacyUnknownOrigin = render(
+      <UserShellMessage
+        command="sleep 100"
+        output=""
+        status="running"
+        actions={{ clientId: 'client-a', onCancelCommand }}
+      />,
+    );
+    expect(
+      Array.from(legacyUnknownOrigin.querySelectorAll('button')).some(
+        (button) => button.textContent?.trim() === 'Stop',
+      ),
+    ).toBe(false);
   });
 
   it('renders a compact cwd but keeps the full path in the title', () => {
@@ -144,7 +279,7 @@ describe('UserShellMessage', () => {
     );
   });
 
-  it('collapses long output, expands on demand, and fully expands in document mode', () => {
+  it('collapses long output, copies the full text, expands on demand, and fully expands in document mode', async () => {
     const output = Array.from(
       { length: 20 },
       (_, index) => `line-${index + 1}`,
@@ -152,27 +287,46 @@ describe('UserShellMessage', () => {
     const container = render(
       <UserShellMessage command="seq 1 20" output={output} />,
     );
-    const preview = container.querySelector('pre')?.textContent ?? '';
-    expect(preview).toContain('line-12');
-    expect(preview).not.toContain('line-13');
+    const previewLines =
+      container.querySelector('pre')?.textContent?.split('\n') ?? [];
+    expect(previewLines).toHaveLength(12);
+    expect(previewLines[0]).toBe('line-1');
+    expect(previewLines.at(-1)).toBe('line-12');
+    act(() => buttonByText(container, 'Copy output').click());
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(writeClipboardText).toHaveBeenLastCalledWith(output);
     const expand = buttonByText(container, 'Show all');
     expect(expand.getAttribute('aria-expanded')).toBe('false');
     act(() => expand.click());
-    expect(container.querySelector('pre')?.textContent).toContain('line-20');
+    expect(container.querySelector('pre')?.textContent).toBe(output);
     const collapse = buttonByText(container, 'Show less');
     expect(collapse.getAttribute('aria-expanded')).toBe('true');
     act(() => collapse.click());
-    expect(container.querySelector('pre')?.textContent).not.toContain(
-      'line-13',
-    );
+    expect(
+      container.querySelector('pre')?.textContent?.split('\n'),
+    ).toHaveLength(12);
 
     const document = render(
       <UserShellMessage command="seq 1 20" output={output} />,
       { mode: 'document' },
     );
-    expect(document.querySelector('pre')?.textContent).toContain('line-20');
+    expect(document.querySelector('pre')?.textContent).toBe(output);
     expect(document.textContent).not.toContain('Show all');
     expect(document.textContent).not.toContain('Copy command');
+  });
+
+  it('offers folding for a single long line with a bounded preview', () => {
+    const output = 'x'.repeat(20_000);
+    const container = render(
+      <UserShellMessage command="cat file" output={output} />,
+    );
+    const preview = container.querySelector('pre')?.textContent ?? '';
+    expect(preview.length).toBe(2000);
+    const expand = buttonByText(container, 'Show all');
+    act(() => expand.click());
+    expect(container.querySelector('pre')?.textContent).toBe(output);
   });
 
   it('does not show folding below the line threshold', () => {

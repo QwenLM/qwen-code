@@ -24390,29 +24390,31 @@ export function App({
     hasQueuedPrompts,
   ]);
 
-  const userShellActions = useMemo(() => {
-    const withCommand = (command: string) =>
-      editorRef.current?.isShellMode() ? command : `!${command}`;
-    return {
+  const userShellActions = useMemo(
+    () => ({
+      ...(connection.clientId ? { clientId: connection.clientId } : {}),
       onRerunCommand: (command: string) => {
-        expandMobileComposerIfCollapsed();
-        editorRef.current?.submit({ text: withCommand(command) });
+        handleSubmitRef.current(`!${command}`, undefined, undefined, () => {});
       },
       onEditCommand: (command: string) => {
         expandMobileComposerIfCollapsed();
         const editor = editorRef.current;
-        editor?.setText(withCommand(command));
+        editor?.saveCurrentDraftToHistory?.();
+        editor?.setText(editor.isShellMode?.() ? command : `!${command}`);
         editor?.focus();
       },
-      onCancelCommand: () => sessionActions.cancelShellCommand?.(),
+      onCancelCommand: (command?: string) =>
+        sessionActions.cancelShellCommand?.(command),
       ...(webTerminalAvailable ? { onOpenTerminal: openTerminalTab } : {}),
-    };
-  }, [
-    expandMobileComposerIfCollapsed,
-    openTerminalTab,
-    sessionActions,
-    webTerminalAvailable,
-  ]);
+    }),
+    [
+      connection.clientId,
+      expandMobileComposerIfCollapsed,
+      openTerminalTab,
+      sessionActions,
+      webTerminalAvailable,
+    ],
+  );
 
   const handleFocusTaskChips = useCallback((): boolean => {
     if (interactionBlocked) return false;
