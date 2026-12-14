@@ -58,10 +58,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 @Component
 public class HarnessCoordinator {
-    // The one 409 whose wait provably ends on its own: a fenced
+    // The 409s whose wait provably ends on its own: a fenced
     // predecessor's writer lease lapses, so retrying past the budget's
     // window is exactly the wait D9a meant. The exemption is
-    // keyed on the lease's own wire code, never on a catch-all code:
+    // keyed on the lease's own wire codes, never on a catch-all code:
     // `hosted_turn_recovery_required` covers arbitrary takeover failures
     // including refusals no retry can change, so exempting IT wedged a
     // durable refusal in an unbounded retry (R6-1). Every other body shape
@@ -71,8 +71,10 @@ public class HarnessCoordinator {
     // `hosted_prompt_recovery_required` is absent not by oversight: it only
     // arrives after markSubmissionAttempted, where the budget is bypassed
     // anyway, so an entry could never change an outcome.
+    // A boot lapse ends the same way: the writer re-acquires once its boot
+    // polls again, or a successor claims the Session.
     private static final Set<String> LEASE_BOUNDED_409_CODES =
-            Set.of("managed_session_writer_conflict");
+            Set.of("managed_session_writer_conflict", "managed_session_writer_boot_lapsed");
     // Capacity discovery and ownership handoff postpone execution; a
     // waiting Turn has no failed execution attempt to charge.
     private static final Set<String> POOL_OWNERSHIP_WAIT_CODES = Set.of(

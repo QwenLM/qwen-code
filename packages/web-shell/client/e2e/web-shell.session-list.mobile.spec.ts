@@ -89,6 +89,28 @@ test('Detailed session rows keep PR actions and time on one metadata line @smoke
   session.needsContinuation = true;
   scenario.sessions.push(
     {
+      sessionId: 'branch-only',
+      workspaceCwd: session.workspaceCwd,
+      displayName: 'branch-only',
+      updatedAt: new Date(
+        FIXED_CAPTURE_TIME.getTime() - 45 * 60_000,
+      ).toISOString(),
+      worktree: {
+        slug: 'wt-nav',
+        path: '/tmp/wt-nav',
+        branch: 'fix/web-shell-mobile-navigation',
+      },
+    },
+    {
+      sessionId: 'continue-only',
+      workspaceCwd: session.workspaceCwd,
+      displayName: 'continue-only',
+      updatedAt: new Date(
+        FIXED_CAPTURE_TIME.getTime() - 50 * 60_000,
+      ).toISOString(),
+      needsContinuation: true,
+    },
+    {
       sessionId: 'plain',
       workspaceCwd: session.workspaceCwd,
       displayName: 'plain',
@@ -158,11 +180,19 @@ test('Detailed session rows keep PR actions and time on one metadata line @smoke
   const titles = page.locator(
     '[data-sidebar-workspace] [data-web-shell-session-title]:visible',
   );
-  await expect(titles).toHaveCount(3);
-  const plainTitle = titles.nth(1);
+  await expect(titles).toHaveCount(5);
+  const branchOnlyBadge = titles
+    .nth(1)
+    .locator('..')
+    .locator('[data-web-shell-session-worktree]');
+  expect((await branchOnlyBadge.boundingBox())!.width).toBeGreaterThan(140);
+  const continueOnlyTime = titles.nth(2).locator('..').locator('time');
+  await expect(continueOnlyTime).toHaveText('50m');
+  await expect(continueOnlyTime).toHaveAttribute('title', '50 min ago');
+  const plainTitle = titles.nth(3);
   const plainTime = plainTitle.locator('..').locator('time');
   await expect(plainTime).toHaveText('1h ago');
-  const date = titles.nth(2).locator('..').locator('time');
+  const date = titles.nth(4).locator('..').locator('time');
   await expect(date).toBeVisible();
   expect(await date.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
     true,
@@ -190,6 +220,8 @@ test('Detailed session rows keep PR actions and time on one metadata line @smoke
     ),
   ).toEqual([
     [56, false],
+    [56, true],
+    [56, true],
     [56, true],
     [56, false],
   ]);
