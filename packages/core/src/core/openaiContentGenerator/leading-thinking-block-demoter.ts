@@ -61,16 +61,15 @@ function isIndentedCodeLine(line: string): boolean {
 
 type BacktickRun = { index: number; length: number };
 
-function backtickRuns(text: string): BacktickRun[] {
-  const runs: BacktickRun[] = [];
-  let index = 0;
-  while (index < text.length) {
-    if (text[index] !== '`') {
-      index++;
-      continue;
-    }
+function findBacktickRunFrom(
+  text: string,
+  from: number,
+  end: number,
+): BacktickRun | null {
+  let index = text.indexOf('`', from);
+  while (index !== -1 && index < end) {
     const start = index;
-    while (index < text.length && text[index] === '`') index++;
+    while (index < end && text[index] === '`') index++;
     let unescaped = start;
     while (unescaped < index) {
       let escapes = 0;
@@ -79,14 +78,15 @@ function backtickRuns(text: string): BacktickRun[] {
       unescaped++;
     }
     if (unescaped < index) {
-      runs.push({ index: unescaped, length: index - unescaped });
+      return { index: unescaped, length: index - unescaped };
     }
+    index = text.indexOf('`', index);
   }
-  return runs;
+  return null;
 }
 
 function findBacktickRun(text: string): BacktickRun | null {
-  return backtickRuns(text)[0] ?? null;
+  return findBacktickRunFrom(text, 0, text.length);
 }
 
 function findClosingBacktickRun(
@@ -94,8 +94,15 @@ function findClosingBacktickRun(
   length: number,
 ): BacktickRun | null {
   const paragraph = /\r?\n[ \t]*\r?\n/.exec(text);
-  const bounded = paragraph ? text.slice(0, paragraph.index) : text;
-  return backtickRuns(bounded).find((run) => run.length === length) ?? null;
+  const end = paragraph ? paragraph.index : text.length;
+  let from = 0;
+  for (;;) {
+    const run = findBacktickRunFrom(text, from, end);
+    if (!run) return null;
+    if (run.length === length) return run;
+    from = run.index + run.length;
+    if (from >= end) return null;
+  }
 }
 
 export class LeadingThinkingBlockDemoter {
@@ -398,10 +405,12 @@ export class LeadingThinkingBlockDemoter {
         continue;
       }
 
-      const backtick = findBacktickRun(this.pending);
-      THINKING_TAG_GLOBAL_PATTERN.lastIndex = 0;
-      const tag = THINKING_TAG_GLOBAL_PATTERN.exec(this.pending);
       const newline = this.pending.indexOf('\n');
+      const head =
+        newline === -1 ? this.pending : this.pending.slice(0, newline + 1);
+      const backtick = findBacktickRun(head);
+      THINKING_TAG_GLOBAL_PATTERN.lastIndex = 0;
+      const tag = THINKING_TAG_GLOBAL_PATTERN.exec(head);
 
       if (
         backtick &&

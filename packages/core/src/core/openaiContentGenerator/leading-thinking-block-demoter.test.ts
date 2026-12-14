@@ -356,6 +356,20 @@ describe('LeadingThinkingBlockDemoter', () => {
     expect(demoter.flush().unclosed).toBe(false);
   });
 
+  it('demotes a large single-delta inline-code block', () => {
+    const demoter = new LeadingThinkingBlockDemoter();
+    const nl = String.fromCharCode(10);
+    const line = 'reasoning `code` line' + nl;
+    const body = line.repeat(3000);
+    const content = '<thinking>' + body + '</thinking>' + nl + 'Answer';
+
+    const parts = demoter.parse(content, true);
+
+    expect(parts).toHaveLength(2);
+    expect(parts[0]).toEqual({ text: body, thought: true });
+    expect(parts[1]).toEqual({ text: nl + 'Answer' });
+  });
+
   it('rejects an unclosed fence at the end of the block', () => {
     const demoter = new LeadingThinkingBlockDemoter();
     const content = '<thinking>plan\n```html\n</thinking>';
