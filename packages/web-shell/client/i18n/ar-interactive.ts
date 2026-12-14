@@ -3436,6 +3436,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'model.none': 'لا توجد نماذج متاحة',
   'model.select': 'اختيار النموذج',
   'model.section': 'النموذج',
+  'model.search': 'البحث عن النماذج',
   'reasoning.options': 'الخيارات',
   'reasoning.thinking': 'التفكير',
   'reasoning.thinkingOff': 'إيقاف التفكير',

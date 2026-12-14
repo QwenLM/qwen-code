@@ -808,7 +808,7 @@ daemon 参数的完整含义和配置方式见
 | 属性                           | 类型                                                                                                                                  | 说明                                                                                                                                                                         |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `onSessionIdChange`            | `(sessionId: string \| undefined, workspaceId?: string, workspaceCwd?: string, sessionContext?: DaemonProductSessionContext) => void` | 当前 session、工作区或显式产品上下文变化时触发；standalone 和 Live 通过第四个参数上报                                                                                        |
-| `onRefreshModels`              | `({ workspaceCwd: string, sessionId?: string }) => void \| Promise<void>`                                                             | 用户刷新模型选择器时先调用；宿主可拉取并保存平台目录。未提供或返回空值都会继续重载 Qwen 模型目录并回读当前列表；拒绝则保留旧列表并显示错误。不会自动切换模型或通知其他页面。 |
+| `onRefreshModels`              | `({ workspaceCwd: string, sessionId?: string }) => void \| Promise<void>`                                                             | 支持重载的工作区每次打开输入框模型选择器或手动刷新模型对话框时调用。等待宿主同步后重载 Qwen 模型目录，未配置时直接重载。失败保留旧列表并允许重试。刷新不会切换当前选中模型。 |
 | `onPickWorkspaceDirectory`     | `WebShellWorkspaceDirectoryPicker`                                                                                                    | 可选。接入宿主的 daemon 目录选择器，优先于原生选择器；见 [宿主目录选择](#宿主目录选择)。                                                                                     |
 | `onSessionCreated`             | `(sessionId: string) => Promise<void> \| void`                                                                                        | 新 session 创建后触发；完成前会阻塞 session 初始化和 prompt 提交，最长等待 30 秒                                                                                             |
 | `theme`                        | `'dark' \| 'light'`                                                                                                                   | UI 主题，默认 `dark`                                                                                                                                                         |
@@ -1283,9 +1283,31 @@ const modelPicker: WebShellModelPickerOptions = {
 ```
 
 将上面的 `modelPicker` 传给 `WebShell` 或 `WebShellWithProviders`。示例模型和
-`0.5×` 为虚构展示数据。桌面浮层中的头部位于搜索框上方，模型列表进入思考参数
-子菜单时，头部随列表进入。底部面板的搜索框固定在滚动区上方，头部放在模型列表
-的最前面，随模型行滚动。`currentModelId` 始终来自所属输入框实际选中的模型。
+`0.5×` 为虚构展示数据。打开选择器时直接展示模型列表。列表去重后超过 8 行
+（含不可用模型）时在顶部显示搜索框。搜索框和底部的思考强度入口保持固定，
+宿主头部位于滚动列表最前面。`currentModelId` 始终来自所属输入框实际选中的模型。
+
+Web Shell 在模型行左侧显示模型图标或勾号，在不可用行末尾显示锁。宿主可以在
+行内容中使用 `data-web-shell-model-new` 标记新模型标签，用
+`data-web-shell-model-rate` 标记右对齐的倍率（例如「错峰 · 0.8×」）。
+在 `overlayContainer` 内使用 `data-web-shell-model-pricing` 可套用计费卡片样式。
+宿主负责文案、定位和当前时段判断。全天计费只需一个 `dl`，省略 `aria-current` 和 `em`。
+
+```html
+<div data-web-shell-model-pricing>
+  <strong>Credits 消耗系数</strong>
+  <span>Asia/Shanghai</span>
+  <dl aria-current="time">
+    <dt>08:00 – 22:00</dt>
+    <dd>0.8×</dd>
+    <dd><em>当前</em></dd>
+  </dl>
+  <dl aria-current="false">
+    <dt>22:00 – 次日 08:00</dt>
+    <dd>0.5×</dd>
+  </dl>
+</div>
+```
 
 map 的值是可重复挂载的工厂。同一个模型出现在不同输入框时会分别调用，不能共享
 一个 DOM 节点。key 必须与选择器的原始 id 完全一致；未知 key 不会增加模型条目。

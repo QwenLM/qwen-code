@@ -9926,6 +9926,101 @@ describe('model catalog refresh', () => {
     expect(h.getConnection().models).toEqual([{ id: 'old-model' }]);
   });
 
+  it('keeps the old catalog and selection during a failed provider readback', async () => {
+    const h = setup();
+    h.replaceConnection({
+      ...h.getConnection(),
+      workflowModeStatus: 'unsupported',
+    });
+    const before = h.getConnection();
+    const providers =
+      createDeferred<ReturnType<typeof workspaceProvidersStatus>>();
+    h.workspace.workspaceProviders.mockReturnValue(providers.promise);
+    const refresh = h.actions.refreshModels();
+    await vi.waitFor(() =>
+      expect(h.workspace.workspaceProviders).toHaveBeenCalledOnce(),
+    );
+    const pending = h.getConnection();
+    providers.reject(new Error('providers offline'));
+    await expect(refresh).rejects.toThrow('providers offline');
+    for (const state of [pending, h.getConnection()]) {
+      expect(state.models).toBe(before.models);
+      expect(state.currentModel).toBe(before.currentModel);
+    }
+    expect(h.session.context).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a model and its reasoning selected during a background reload', async () => {
+    const h = setup();
+    h.replaceConnection({
+      ...h.getConnection(),
+      models: [{ id: 'old-model' }, { id: 'new-model' }],
+    });
+    const reload = createDeferred<{ status: string }>();
+    h.workspace.reloadModelProviders.mockReturnValue(reload.promise);
+    const refresh = h.actions.refreshModels();
+    await vi.waitFor(() =>
+      expect(h.workspace.reloadModelProviders).toHaveBeenCalledOnce(),
+    );
+    h.context.state.models = {
+      currentModelId: 'new-model',
+      availableModels: [{ modelId: 'new-model' }],
+    };
+    h.context.state.configOptions = reasoningConfigOptions('medium');
+    await h.actions.setModel('new-model');
+    const pending = h.getConnection();
+    reload.resolve({ status: 'applied' });
+    await refresh;
+    for (const state of [pending, h.getConnection()]) {
+      expect(state.currentModel).toBe('new-model');
+      expect(state.reasoning?.effort).toBe('medium');
+    }
+  });
+
+  it('ignores an older context selection after refreshing the catalog', async () => {
+    const h = setup();
+    const stale = createDeferred<DaemonSessionContextStatus>();
+    h.session.context.mockReturnValueOnce(stale.promise);
+    const read = h.actions.getContext({ silent: true });
+    await h.actions.refreshModels();
+    expect(h.getConnection().currentModel).toBe('old-model');
+    stale.resolve(h.context);
+    await read;
+    expect(h.getConnection().currentModel).toBe('old-model');
+  });
+
+  it('keeps a refreshed catalog when an older config read finishes', async () => {
+    const h = setup();
+    h.replaceConnection({
+      ...h.getConnection(),
+      workflowModeStatus: 'unsupported',
+    });
+    const stale = createDeferred<DaemonSessionContextStatus>();
+    h.session.context.mockReturnValueOnce(stale.promise);
+    await h.actions.setReasoningEffort('medium');
+    expect(h.session.context).toHaveBeenCalledOnce();
+    await h.actions.refreshModels();
+    const refreshed = h.getConnection().models;
+    expect(refreshed?.map((model) => model.id)).toEqual([
+      'old-model',
+      'new-model',
+    ]);
+    stale.resolve({
+      ...h.context,
+      state: {
+        configOptions: reasoningConfigOptions('low'),
+        models: {
+          currentModelId: 'old-model',
+          availableModels: [{ modelId: 'old-model' }],
+        },
+      },
+    });
+    await vi.waitFor(() =>
+      expect(h.getConnection().reasoning?.effort).toBe('low'),
+    );
+    expect(h.getConnection().models).toBe(refreshed);
+  });
+
   it('reloads the admission workspace even when context reports a worktree subdirectory', async () => {
     const h = setup();
     const context = h.context;

@@ -318,7 +318,7 @@ test('simple mobile add drawer keeps advanced controls in advanced mode @smoke',
       picker.evaluate((element) => element.contains(document.activeElement)),
     )
     .toBe(true);
-  await expect(picker.locator('input[type="search"]')).not.toBeFocused();
+  await expect(picker.getByRole('searchbox')).toHaveCount(0);
   const modelLabel = picker
     .locator('[data-model-id] [class*="dropdownItemLabel"]')
     .first();
@@ -370,8 +370,6 @@ test('keeps the unavailable-model authorize action reachable inside the mobile s
   await page.locator('[data-web-shell-model-button]').tap();
   const sheet = page.locator('[data-web-shell-model-sheet]');
   await expect(sheet).toBeVisible();
-  const modelSection = sheet.locator('[data-web-shell-model-submenu-trigger]');
-  if (await modelSection.count()) await modelSection.tap();
   const disabled = sheet.locator(
     '[data-web-shell-unavailable-model][data-model-id="qwen-max"]',
   );
@@ -415,6 +413,13 @@ test('model sheet rows and search field stay touch-sized, including on a tablet 
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
   scenario.capabilities.features.push('workspace_model_reload');
+  scenario.state.models = {
+    currentModelId: scenario.currentModel,
+    availableModels: Array.from({ length: 9 }, (_, index) => ({
+      modelId: index ? `qwen-${index}` : scenario.currentModel,
+      name: `Qwen Test ${index}`,
+    })),
+  };
   scenario.state.configOptions = [
     {
       id: 'reasoning_effort',
@@ -430,18 +435,50 @@ test('model sheet rows and search field stay touch-sized, including on a tablet 
     },
   ];
   const daemon = await installScenario(page, scenario, testInfo);
+  await page.route('**/workspaces/*/models/reload', (route) =>
+    route.fulfill({ json: { status: 'applied' } }),
+  );
   await gotoSession(page, scenario, daemon);
 
   await page.locator('[data-web-shell-model-button]').tap();
   const sheet = page.locator('[data-web-shell-model-sheet]');
   await expect(sheet).toBeVisible();
 
+  // The drawer slides up from below the fold. Wait for stable
+  // coordinates before measuring touch targets or tapping the switch.
+  await expect
+    .poll(async () => {
+      const first = (await sheet.boundingBox())!.y;
+      await page.waitForTimeout(120);
+      return (await sheet.boundingBox())!.y === first;
+    })
+    .toBe(true);
+
   const heightsOf = (locator: ReturnType<typeof page.locator>) =>
     locator.evaluateAll((nodes) =>
       nodes.map((node) => node.getBoundingClientRect().height),
     );
 
-  const effortRows = sheet.locator('[data-web-shell-effort]');
+  const list = sheet.locator('[data-web-shell-model-sheet-list]');
+  const rows = list.locator('[data-model-id]');
+  await expect(rows).toHaveCount(9);
+  for (const height of await heightsOf(rows)) {
+    expect(height).toBeGreaterThanOrEqual(44);
+  }
+  const search = list.getByRole('searchbox', { name: 'Search models' });
+  await expect(search).toBeVisible();
+  await expect(search).not.toBeFocused();
+  expect((await search.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await expect(
+    sheet.getByRole('button', { name: 'Refresh models' }),
+  ).toHaveCount(0);
+
+  const section = sheet.locator('[data-web-shell-model-submenu-trigger]');
+  await expect(section).toHaveAttribute('aria-expanded', 'false');
+  expect((await section.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+  await section.tap();
+  const submenu = sheet.locator('[data-web-shell-model-submenu]');
+  const effortRows = submenu.locator('[data-web-shell-effort]');
   await expect(effortRows.first()).toBeVisible();
   const effortHeights = await heightsOf(effortRows);
   expect(effortHeights.length).toBeGreaterThan(0);
@@ -452,17 +489,7 @@ test('model sheet rows and search field stay touch-sized, including on a tablet 
   // The Thinking row is a plain div; the switch inside it is the control, so
   // its own hit rect has to reach 44px. Tap 11px above the track — outside the
   // primitive's 8px pad, inside the sheet's 13px one — and require a toggle.
-  // The drawer slides up from below the fold. Coordinate-based taps must wait
-  // for it to arrive, or they land on whatever scrolled past that point.
-  await expect
-    .poll(async () => {
-      const first = (await sheet.boundingBox())!.y;
-      await page.waitForTimeout(120);
-      return (await sheet.boundingBox())!.y === first;
-    })
-    .toBe(true);
-
-  const thinking = sheet.locator('[data-web-shell-thinking-toggle]');
+  const thinking = submenu.locator('[data-web-shell-thinking-toggle]');
   await expect(thinking).toBeVisible();
   // The reasoning controls arrive asynchronously and the switch is disabled
   // until they do. Anchor on the fixture's settled value (high) rather than
@@ -501,38 +528,23 @@ test('model sheet rows and search field stay touch-sized, including on a tablet 
     value: 'none',
     persistIfUnset: true,
   });
+  await expect(thinking).toHaveAttribute('data-state', 'unchecked');
+  await expect(effortRows).toHaveCount(0);
+  await section.tap();
+  await expect(submenu).toBeHidden();
 
   const done = sheet.locator('[data-web-shell-model-sheet-done]');
   await expect(done).toBeVisible();
   const doneBox = (await done.boundingBox())!;
   expect(doneBox.height).toBeGreaterThanOrEqual(44);
 
-  const section = sheet.locator('[data-web-shell-model-submenu-trigger]');
-  // The section row carries its own taller floor; the row rule must not
-  // shrink it.
-  expect((await section.boundingBox())!.height).toBeGreaterThanOrEqual(48);
-  await section.tap();
-  const rows = sheet.locator('[data-model-id]');
-  await expect(rows.first()).toBeVisible();
-  const rowHeights = await heightsOf(rows);
-  expect(rowHeights.length).toBeGreaterThan(0);
-  for (const height of rowHeights) {
-    expect(height).toBeGreaterThanOrEqual(44);
-  }
-
-  const search = sheet.locator('input[type="search"]');
-  await expect(search).toBeVisible();
-  // Measured at the phone width too: a later 'md:h-11' would keep the tablet
-  // assertion green while putting the phone back at 32px.
-  expect((await search.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-  const refresh = sheet.getByRole('button', {
-    name: 'Refresh models',
-    exact: true,
-  });
-  await expect(refresh).toBeVisible();
-  const refreshBox = (await refresh.boundingBox())!;
-  expect(refreshBox.width).toBeGreaterThanOrEqual(44);
-  expect(refreshBox.height).toBeGreaterThanOrEqual(44);
+  await search.fill('Qwen Test 8');
+  await expect(rows).toHaveCount(1);
+  await rows.tap();
+  await expect.poll(() => daemon.modelRequests().length).toBe(1);
+  await expect(search).toHaveValue('');
+  await expect(rows).toHaveCount(9);
+  await expect(list).toBeFocused();
 
   // A landscape tablet still matches the coarse-pointer half of the sheet
   // query, but now also matches the Input's md: breakpoint.
@@ -543,6 +555,8 @@ test('model sheet rows and search field stay touch-sized, including on a tablet 
   );
   expect(fontSize).toBeGreaterThanOrEqual(16);
   expect((await search.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await done.tap();
+  await expect(sheet).toBeHidden();
 });
 
 test('simple mobile composer switches directly to advanced mode without losing its draft or attachments @smoke', async ({
@@ -3547,11 +3561,8 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
   await modelButton.tap();
   const sheet = page.locator('[data-web-shell-model-sheet]');
   await expect(sheet).toBeVisible();
-  const submenu = sheet.locator('[data-web-shell-model-submenu-trigger]');
-  if (await submenu.count()) await submenu.tap();
   await sheet.locator(`[data-model-id="${longModelId}"]`).tap();
-  const doneButton = sheet.locator('[data-web-shell-model-sheet-done]');
-  if (await doneButton.isVisible()) await doneButton.tap();
+  await sheet.locator('[data-web-shell-model-sheet-done]').tap();
   await expect(sheet).toHaveCount(0);
   await expect(modelButton).toContainText(longModelId);
 

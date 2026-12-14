@@ -18213,8 +18213,10 @@ describe('DaemonSessionProvider', () => {
         workspaceCwd: '/mock-workspace',
         state: {
           models: {
-            currentModelId: readOnly ? modelId : 'catalog-a0',
-            availableModels: [{ modelId }],
+            currentModelId: modelId,
+            availableModels: [
+              { modelId, contextLimit: modelId === 'catalog-a' ? 4096 : 8192 },
+            ],
           },
         },
       });
@@ -18283,6 +18285,7 @@ describe('DaemonSessionProvider', () => {
       expect(connection?.currentModel).toBe(
         readOnly ? 'catalog-b' : 'catalog-a0',
       );
+      expect(connection?.contextWindow).toBe(8192);
       expect(reloadModelProviders).toHaveBeenCalledTimes(readOnly ? 0 : 1);
     },
   );

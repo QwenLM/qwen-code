@@ -4142,6 +4142,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'model.none': 'No models available',
   'model.select': 'Select Model',
   'model.section': 'Model',
+  'model.search': 'Search models',
   'reasoning.options': 'Options',
   'reasoning.thinking': 'Thinking',
   'reasoning.thinkingOff': 'Thinking Off',

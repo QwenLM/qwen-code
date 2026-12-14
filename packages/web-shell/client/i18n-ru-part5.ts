@@ -210,6 +210,7 @@ export const RU_PART5: Record<
   'model.none': 'Нет доступных моделей',
   'model.select': 'Выбрать модель',
   'model.section': 'Модель',
+  'model.search': 'Поиск моделей',
   'reasoning.options': 'Параметры',
   'reasoning.thinking': 'Размышление',
   'reasoning.thinkingOff': 'Размышление выкл.',

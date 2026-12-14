@@ -103,11 +103,26 @@ Web Shell does not substitute the first row.
 
 ## Presentation and interaction
 
-In the desktop popover, the header appears immediately above the model search
-field. When the model list is inside the reasoning submenu, the header belongs
-to that submenu and the reasoning controls stay in the outer popover. Mount the
-header only while the model list is open. An omitted or declined header leaves
-no empty region.
+Open the model list directly. A second step to reach models makes switching
+slower and leaves little space for the list on small screens. In `ChatEditor`,
+pin search above the list only when the unfiltered, deduplicated catalog has
+more than eight rows, including unavailable models. Clear the query if a reload
+shrinks the list to eight or fewer. Keep the host header inside the scrolling
+list so even a tall header leaves the search field and effort control reachable.
+An omitted or declined header leaves no empty region.
+
+On each open, use `useModelRefresh` to invoke the host's `onRefreshModels`
+before the existing workspace reload when supported. Coalesce pending requests.
+Keep the previous rows and offer a retry on failure. The composer has no
+persistent refresh action. The separate `/model` dialog keeps its own action.
+
+When reasoning is available, pin its current value below the list. The footer
+opens a side popover for the thinking switch and enabled effort levels. The
+36 × 20 px track and 16 × 16 px thumb both have 3 px corner radii. Use a
+check in place of the leading model icon for the current model. Unavailable
+rows have a trailing lock and a muted label. Hosts supply localized badges,
+rates, billing details and administrative actions through existing mounts.
+Web Shell provides optional styles for that content without calculating prices.
 
 Rows retain their native selection button and selected or disabled indicator.
 The host replaces the display region between those boundaries and controls its
@@ -127,7 +142,7 @@ model. A host that consumes a touch gesture must prevent its click in a native
 listener; Web Shell respects `event.defaultPrevented`. Disabled rows remain
 unselectable.
 
-![Fictional host content and an interactive overlay in the reasoning submenu](assets/web-shell-model-picker-content.png)
+![Earlier host content and interactive overlay example](assets/web-shell-model-picker-content.png)
 
 Browser acceptance with fictional models and prices, a light theme, and a Shadow
 DOM portal root.
@@ -136,10 +151,9 @@ DOM portal root.
 
 On devices matching `(hover: none) and (pointer: coarse)`, and in viewports
 narrower than 640px, the composer model picker uses a modal bottom sheet instead
-of the desktop nested popovers. Reasoning controls stay in the sheet. The Model
-row opens the model list as a floating card immediately above that row;
-selecting a model collapses only the card so reasoning controls remain
-available. Done closes the sheet and restores focus to the model trigger.
+of the desktop popover. Show the list directly with the effort control at the
+bottom. Selecting a model clears the search and keeps the sheet open so the
+user can adjust reasoning. Done closes it and restores focus to the trigger.
 
 The search field stays above the scrollable model list. The host header appears
 at the top of the list and scrolls with the models.
@@ -235,6 +249,9 @@ example using an owner, signals, `render`, and disposal.
 
 ## Validation and acceptance
 
+- Eight and nine rows, filtering to one match, resizing the catalog, one
+  refresh per opening, retry after a failure, pinned controls while scrolling
+  and a working effort selector with thinking enabled and disabled.
 - Exact id matching, unknown keys, native fallback, synchronous failures, and
   unchanged disabled-state enforcement.
 - Header placement with and without reasoning controls, following the selected

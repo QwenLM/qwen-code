@@ -36,6 +36,13 @@ test('a narrow mouse-driven window gets the sheet without touch sizing @smoke', 
   await page.setViewportSize({ width: 600, height: 800 });
   const scenario = createWebShellDaemonScenario();
   scenario.capabilities.features.push('workspace_model_reload');
+  scenario.state.models = {
+    currentModelId: scenario.currentModel,
+    availableModels: Array.from({ length: 9 }, (_, index) => ({
+      modelId: index ? `qwen-${index}` : scenario.currentModel,
+      name: `Qwen Test ${index}`,
+    })),
+  };
   scenario.state.configOptions = [
     {
       id: 'reasoning_effort',
@@ -51,6 +58,9 @@ test('a narrow mouse-driven window gets the sheet without touch sizing @smoke', 
     },
   ];
   const daemon = await installScenario(page, scenario, testInfo);
+  await page.route('**/workspaces/*/models/reload', (route) =>
+    route.fulfill({ json: { status: 'applied' } }),
+  );
   await page.goto(`/session/${encodeURIComponent(scenario.sessionId)}`);
   await expect(
     page.locator('[data-web-shell-root]:not([data-web-shell-gate])'),
@@ -75,40 +85,38 @@ test('a narrow mouse-driven window gets the sheet without touch sizing @smoke', 
   const sheet = page.locator('[data-web-shell-model-sheet]');
   await expect(sheet).toBeVisible();
 
-  const effort = sheet.locator('[data-web-shell-effort]').first();
-  await expect(effort).toBeVisible();
-  expect((await effort.boundingBox())!.height).toBeLessThan(44);
-
   const done = sheet.locator('[data-web-shell-model-sheet-done]');
   await expect(done).toBeVisible();
   expect((await done.boundingBox())!.height).toBeLessThan(44);
 
-  await sheet.locator('[data-web-shell-model-submenu-trigger]').click();
-  const row = sheet.locator('[data-model-id]').first();
+  const list = sheet.locator('[data-web-shell-model-sheet-list]');
+  const row = list.locator('[data-model-id]').first();
   await expect(row).toBeVisible();
   expect((await row.boundingBox())!.height).toBeLessThan(44);
 
-  const search = sheet.locator('input[type="search"]');
+  const search = list.getByRole('searchbox', { name: 'Search models' });
   await expect(search).toBeVisible();
   expect((await search.boundingBox())!.height).toBeLessThan(44);
   // Spell-check stays on for a mouse-driven field.
   expect(await search.getAttribute('spellcheck')).toBeNull();
   expect(await search.getAttribute('enterkeyhint')).toBeNull();
 
-  const thinkingRow = sheet.locator('[data-web-shell-thinking-row]');
+  await expect(
+    sheet.getByRole('button', { name: 'Refresh models' }),
+  ).toHaveCount(0);
+
+  const trigger = sheet.locator('[data-web-shell-model-submenu-trigger]');
+  await trigger.press('ArrowRight');
+  const submenu = sheet.locator('[data-web-shell-model-submenu]');
+  const effort = submenu.locator('[data-web-shell-effort]').first();
+  await expect(effort).toBeVisible();
+  expect((await effort.boundingBox())!.height).toBeLessThan(44);
+
+  const thinkingRow = submenu.locator('[data-web-shell-thinking-row]');
   await expect(thinkingRow).toBeVisible();
   expect((await thinkingRow.boundingBox())!.height).toBeLessThan(44);
 
-  // The refresh icon and the switch's hit pad are gated by the same block;
-  // without these reads, hoisting either rule out of it stays green here.
-  const refresh = sheet.getByRole('button', {
-    name: 'Refresh models',
-    exact: true,
-  });
-  await expect(refresh).toBeVisible();
-  expect((await refresh.boundingBox())!.height).toBeLessThan(44);
-
-  const pad = await sheet
+  const pad = await submenu
     .locator('[data-web-shell-thinking-toggle]')
     .evaluate((node) =>
       parseFloat(getComputedStyle(node, '::after').insetBlockStart),
@@ -116,4 +124,11 @@ test('a narrow mouse-driven window gets the sheet without touch sizing @smoke', 
   // The primitive's own pad, not a threshold: a threshold would also pass a
   // mutation that zeroes it.
   expect(Math.abs(pad)).toBe(8);
+  await page.keyboard.press('ArrowLeft');
+  await expect(submenu).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await trigger.click();
+  await expect(submenu).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
 });
