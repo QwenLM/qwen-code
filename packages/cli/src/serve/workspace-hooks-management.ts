@@ -47,17 +47,44 @@ export class WorkspaceHookConflictError extends Error {
   }
 }
 
-function readDisabledList(
+interface DisabledEntry {
+  raw: string;
+  resolved: string;
+}
+
+/**
+ * The `hooks.disabled` list as written and as the loader resolves it. Both are
+ * kept positionally because `${VAR}` may appear in an entry as well as in a
+ * hook's `name`; deleting by index removes the entry whichever spelling it
+ * uses.
+ */
+function readDisabledEntries(
   settings: LoadedSettings,
   scope: SettingScope,
-): string[] {
-  const hooks = settings.forScope(scope).originalSettings.hooks as
+): DisabledEntry[] {
+  const fork = settings.forScope(scope);
+  const rawHooks = fork.originalSettings.hooks as
     | Record<string, unknown>
     | undefined;
-  const disabled = hooks?.['disabled'];
-  return Array.isArray(disabled)
-    ? disabled.filter((key): key is string => typeof key === 'string' && !!key)
+  const raw = Array.isArray(rawHooks?.['disabled'])
+    ? (rawHooks['disabled'] as unknown[])
     : [];
+  const resolvedHooks = fork.settings.hooks as
+    | Record<string, unknown>
+    | undefined;
+  const resolved = Array.isArray(resolvedHooks?.['disabled'])
+    ? (resolvedHooks['disabled'] as unknown[])
+    : [];
+  const entries: DisabledEntry[] = [];
+  raw.forEach((value, index) => {
+    if (typeof value !== 'string' || value === '') return;
+    const resolvedValue = resolved[index];
+    entries.push({
+      raw: value,
+      resolved: typeof resolvedValue === 'string' ? resolvedValue : value,
+    });
+  });
+  return entries;
 }
 
 const DISABLED_SCOPES = [
@@ -66,77 +93,6 @@ const DISABLED_SCOPES = [
   SettingScope.System,
   SettingScope.SystemDefaults,
 ] as const;
-
-/**
- * `disableAllHooks` writes the top-level key; `disable`/`enable` add/remove
- * hookKeys in `hooks.disabled` (dedup, order-preserving). The list lives
- * beside the event arrays, so re-injecting the original entry into
- * `hooks.<Event>` cannot resurrect a disabled hook.
- */
-export function buildHooksStateWrites(
-  settings: LoadedSettings,
-  change: HooksStateChange,
-): WorkspaceSettingsWrite[] {
-  const writes: WorkspaceSettingsWrite[] = [];
-  if (typeof change.disableAllHooks === 'boolean') {
-    writes.push({
-      scope: change.scope,
-      key: 'disableAllHooks',
-      value: change.disableAllHooks,
-    });
-  }
-  const disable = change.disable ?? [];
-  const enable = change.enable ?? [];
-  if (disable.length > 0 || enable.length > 0) {
-    const current = readDisabledList(settings, change.scope);
-    const next = new Set(current);
-    const identities = new Map(
-      enable.map((key) => [key, hookDisabledIdentities(settings, key)]),
-    );
-    // A key is already absent only when none of its identities is listed: a
-    // hook disabled by its `name` stays disabled until that entry is removed.
-    const missing = enable.filter((key) => {
-      const ids = identities.get(key)!;
-      return ![...ids].some((id) => next.has(id));
-    });
-    if (missing.length > 0) {
-      const missingIdentities = new Set(
-        missing.flatMap((key) => [...identities.get(key)!]),
-      );
-      for (const scope of DISABLED_SCOPES) {
-        if (scope === SettingScope.Workspace && !settings.isTrusted) continue;
-        if (
-          scope !== change.scope &&
-          readDisabledList(settings, scope).some((key) =>
-            missingIdentities.has(key),
-          )
-        ) {
-          throw new WorkspaceHookConflictError('hook_disabled_in_other_scope');
-        }
-      }
-    }
-    for (const key of disable) next.add(key);
-    for (const key of enable) {
-      for (const id of identities.get(key)!) next.delete(id);
-    }
-    const filtered = [...next];
-    if (JSON.stringify(filtered) !== JSON.stringify(current)) {
-      writes.push({
-        scope: change.scope,
-        key: 'hooks.disabled',
-        value: filtered.length > 0 ? filtered : undefined,
-      });
-    }
-  }
-  return writes;
-}
-
-interface HookPosition {
-  config: HookContractConfig;
-  eventName: string;
-  definitionIndex: number;
-  hookIndex: number;
-}
 
 const VALID_HOOK_EVENTS = new Set<string>(Object.values(HookEventName));
 
@@ -162,32 +118,25 @@ function isKeyableHook(
   }
 }
 
-function isRawHookCompatible(
-  hook: Record<string, unknown>,
-  expectedType: string,
-): boolean {
-  if (hook['type'] === expectedType && isKeyableHook(hook)) return true;
-  // A raw entry whose `type` is an env placeholder (e.g. `${HOOK_TYPE}`)
-  // expands to a valid hook in the resolved layer; still validate its fields
-  // against the resolved hook type so a drifted malformed object is refused.
-  return (
-    typeof hook['type'] === 'string' &&
-    /\$(?:\w+|\{[^}]+\})/.test(hook['type']) &&
-    isKeyableHook({ ...hook, type: expectedType })
-  );
+interface HookIdentityIndex {
+  /** Per v1 key: the hooks' non-empty names, and whether a project hook holds it. */
+  byKey: Map<string, { names: Set<string>; project: boolean }>;
+  /** Which keys claim each name. */
+  nameOwners: Map<string, Set<string>>;
+  /** Every v1 key minted by any scanned hook. */
+  keys: Set<string>;
 }
 
 /**
- * Every `hooks.disabled` entry that addresses one hook: its stable key and the
- * hook's non-empty `name`, the two forms `isHookDisabledByList` matches.
- * Names are read from each scope's resolved hooks because that is the config
- * the runtime compares against.
+ * Index the hooks a `hooks.disabled` entry can address. An entry matches a
+ * hook's v1 key or its non-empty `name`, and a workspace-tier list reaches
+ * only project hooks — both facts are read from each scope's resolved hooks
+ * once per write.
  */
-function hookDisabledIdentities(
-  settings: LoadedSettings,
-  hookKey: string,
-): Set<string> {
-  const identities = new Set<string>([hookKey]);
+function indexHookIdentities(settings: LoadedSettings): HookIdentityIndex {
+  const byKey = new Map<string, { names: Set<string>; project: boolean }>();
+  const nameOwners = new Map<string, Set<string>>();
+  const keys = new Set<string>();
   for (const scope of DISABLED_SCOPES) {
     if (scope === SettingScope.Workspace && !settings.isTrusted) continue;
     const resolvedHooks = settings.forScope(scope).settings.hooks as
@@ -208,15 +157,154 @@ function hookDisabledIdentities(
           if (!hook || typeof hook !== 'object') continue;
           const config = hook as Record<string, unknown>;
           if (!isKeyableHook(config)) continue;
-          if (computeHookKey(event, matcher, config) !== hookKey) continue;
+          const key = computeHookKey(event, matcher, config);
+          keys.add(key);
+          const entry = byKey.get(key) ?? {
+            names: new Set<string>(),
+            project: false,
+          };
+          if (scope === SettingScope.Workspace) entry.project = true;
           if (typeof config['name'] === 'string' && config['name'] !== '') {
-            identities.add(config['name']);
+            entry.names.add(config['name']);
+            const owners = nameOwners.get(config['name']) ?? new Set<string>();
+            owners.add(key);
+            nameOwners.set(config['name'], owners);
           }
+          byKey.set(key, entry);
         }
       }
     }
   }
+  return { byKey, nameOwners, keys };
+}
+
+/**
+ * Entries an `enable` may remove for one key: the key itself, plus a name held
+ * by a hook with that key only when no other hook claims it (as a name or as a
+ * key). Removing a shared name would re-enable a hook the caller never named —
+ * the same rule the CLI toggle applies.
+ */
+function removableIdentities(
+  index: HookIdentityIndex,
+  key: string,
+): Set<string> {
+  const identities = new Set<string>([key]);
+  const names = index.byKey.get(key)?.names;
+  if (!names) return identities;
+  for (const name of names) {
+    const owners = index.nameOwners.get(name) ?? new Set<string>();
+    const shared = [...owners].some((owner) => owner !== key);
+    if (shared || (index.keys.has(name) && name !== key)) continue;
+    identities.add(name);
+  }
   return identities;
+}
+
+/**
+ * `disableAllHooks` writes the top-level key; `disable`/`enable` add/remove
+ * hookKeys in `hooks.disabled` (dedup, order-preserving). The list lives
+ * beside the event arrays, so re-injecting the original entry into
+ * `hooks.<Event>` cannot resurrect a disabled hook.
+ */
+export function buildHooksStateWrites(
+  settings: LoadedSettings,
+  change: HooksStateChange,
+): WorkspaceSettingsWrite[] {
+  const writes: WorkspaceSettingsWrite[] = [];
+  if (typeof change.disableAllHooks === 'boolean') {
+    writes.push({
+      scope: change.scope,
+      key: 'disableAllHooks',
+      value: change.disableAllHooks,
+    });
+  }
+  const disable = change.disable ?? [];
+  const enable = change.enable ?? [];
+  if (disable.length > 0 || enable.length > 0) {
+    const currentEntries = readDisabledEntries(settings, change.scope);
+    const current = currentEntries.map((entry) => entry.raw);
+    const index = indexHookIdentities(settings);
+    const removable = new Map(
+      enable.map((key) => [key, removableIdentities(index, key)]),
+    );
+    // A scope's list only reaches the hooks the runtime lets it reach, so an
+    // enable another scope still holds refuses rather than reporting success.
+    for (const scope of DISABLED_SCOPES) {
+      if (scope === SettingScope.Workspace && !settings.isTrusted) continue;
+      if (scope === change.scope) continue;
+      const held = readDisabledEntries(settings, scope);
+      if (held.length === 0) continue;
+      for (const key of enable) {
+        const ids = removable.get(key)!;
+        const tier = index.byKey.get(key);
+        // Only a hook known to live outside the project tier is out of reach
+        // of a workspace list.
+        if (scope === SettingScope.Workspace && tier && !tier.project) {
+          continue;
+        }
+        // A key that matches no hook anywhere keeps the previous rule: refuse
+        // only when this scope had nothing to clear.
+        if (
+          !tier &&
+          currentEntries.some(
+            (entry) => ids.has(entry.raw) || ids.has(entry.resolved),
+          )
+        ) {
+          continue;
+        }
+        if (
+          held.some((entry) => ids.has(entry.raw) || ids.has(entry.resolved))
+        ) {
+          throw new WorkspaceHookConflictError('hook_disabled_in_other_scope');
+        }
+      }
+    }
+    const drop = new Set<string>();
+    for (const ids of removable.values()) for (const id of ids) drop.add(id);
+    const next: string[] = [];
+    const seen = new Set<string>();
+    for (const entry of currentEntries) {
+      if (drop.has(entry.raw) || drop.has(entry.resolved)) continue;
+      if (seen.has(entry.raw)) continue;
+      seen.add(entry.raw);
+      next.push(entry.raw);
+    }
+    for (const key of disable) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+      next.push(key);
+    }
+    if (JSON.stringify(next) !== JSON.stringify(current)) {
+      writes.push({
+        scope: change.scope,
+        key: 'hooks.disabled',
+        value: next.length > 0 ? next : undefined,
+      });
+    }
+  }
+  return writes;
+}
+
+interface HookPosition {
+  config: HookContractConfig;
+  eventName: string;
+  definitionIndex: number;
+  hookIndex: number;
+}
+
+function isRawHookCompatible(
+  hook: Record<string, unknown>,
+  expectedType: string,
+): boolean {
+  if (hook['type'] === expectedType && isKeyableHook(hook)) return true;
+  // A raw entry whose `type` is an env placeholder (e.g. `${HOOK_TYPE}`)
+  // expands to a valid hook in the resolved layer; still validate its fields
+  // against the resolved hook type so a drifted malformed object is refused.
+  return (
+    typeof hook['type'] === 'string' &&
+    /\$(?:\w+|\{[^}]+\})/.test(hook['type']) &&
+    isKeyableHook({ ...hook, type: expectedType })
+  );
 }
 
 /**

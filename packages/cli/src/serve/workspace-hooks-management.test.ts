@@ -149,6 +149,89 @@ describe('buildHooksStateWrites', () => {
     ).toThrow(/disabled in a different scope/);
   });
 
+  it('refuses an enable when the target holds the key and another scope the name', () => {
+    const hook = { type: 'command', command: './lint.sh', name: 'lint-guard' };
+    const key = computeHookKey('PreToolUse', 'Bash', hook);
+    const hooks = { PreToolUse: [{ matcher: 'Bash', hooks: [hook] }] };
+    writeUserSettings({ hooks: { ...hooks, disabled: ['lint-guard'] } });
+    writeWorkspaceSettings({ hooks: { ...hooks, disabled: [key] } });
+    expect(() =>
+      buildHooksStateWrites(load(), {
+        scope: SettingScope.Workspace,
+        enable: [key],
+      }),
+    ).toThrow(/disabled in a different scope/);
+  });
+
+  it('leaves a disable entry other hooks also claim by name', () => {
+    const first = { type: 'command', command: './a.sh', name: 'guard' };
+    const second = { type: 'command', command: './b.sh', name: 'guard' };
+    const key = computeHookKey('PreToolUse', 'Bash', first);
+    writeWorkspaceSettings({
+      hooks: {
+        disabled: ['guard'],
+        PreToolUse: [{ matcher: 'Bash', hooks: [first, second] }],
+      },
+    });
+    // Removing the shared name would re-enable the other hook, so the enable
+    // changes nothing rather than acting on a hook the caller did not name.
+    expect(
+      buildHooksStateWrites(load(), {
+        scope: SettingScope.Workspace,
+        enable: [key],
+      }),
+    ).toEqual([]);
+  });
+
+  it('ignores a workspace name entry when enabling a user-tier hook', () => {
+    const hook = { type: 'command', command: './lint.sh', name: 'lint-guard' };
+    const key = computeHookKey('PreToolUse', 'Bash', hook);
+    writeUserSettings({
+      hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [hook] }] },
+    });
+    writeWorkspaceSettings({ hooks: { disabled: ['lint-guard'] } });
+    // A workspace-tier list only reaches project hooks, so it does not hold
+    // this user hook and must not refuse its enable.
+    expect(
+      buildHooksStateWrites(load(), {
+        scope: SettingScope.User,
+        enable: [key],
+      }),
+    ).toEqual([]);
+  });
+
+  it('removes an env-expanded name entry by its raw spelling', () => {
+    const hook = {
+      type: 'command',
+      command: './lint.sh',
+      name: '${HOOK_GUARD}',
+    };
+    const key = computeHookKey('PreToolUse', 'Bash', hook);
+    writeWorkspaceSettings({
+      hooks: {
+        disabled: ['${HOOK_GUARD}'],
+        PreToolUse: [{ matcher: 'Bash', hooks: [hook] }],
+      },
+    });
+    vi.stubEnv('HOOK_GUARD', 'lint-guard');
+    try {
+      expect(
+        buildHooksStateWrites(load(), {
+          scope: SettingScope.Workspace,
+          enable: [key],
+        }),
+      ).toEqual([
+        {
+          scope: SettingScope.Workspace,
+          key: 'hooks.disabled',
+          value: undefined,
+        },
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('clears a user-owned key without clearing its workspace copy', () => {
     const seed = { hooks: { disabled: ['k1'] } };
     writeUserSettings(seed);
