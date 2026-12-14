@@ -697,6 +697,21 @@ Clients pre-flight `autofix_pr_watches_batch` once before batching polls and
 retain the single-workspace `GET` routes for single-workspace daemons and older
 daemons.
 
+**Autofix PR fleet control (`process-global` scope).** The daemon also mounts
+three authenticated process-global routes governing the shared autofix PR
+repair concurrency gate (`serve.autofixPr`):
+
+- `GET /autofix-pr/fleet` (`read` rate-limit tier, `Cache-Control: no-store`):
+  returns `{ v: 1, paused, maxConcurrentRounds, centralDriverEnabled, running, queued }`
+  where each `running` entry carries `{ prKey, sessionId, workspaceCwd, startedAt }`
+  and each `queued` entry carries `{ prKey, sessionId, workspaceCwd, enqueuedAt, reason }`.
+- `POST /autofix-pr/fleet/pause` (`mutation` rate-limit tier): idempotently
+  freezes further dispatches from the wait queue without interrupting rounds
+  already running, answering `200` `{ ok: true, paused: true }`.
+- `POST /autofix-pr/fleet/resume` (`mutation` rate-limit tier): idempotently
+  clears the pause and drains queued PRs in FIFO order up to
+  `maxConcurrentRounds`, answering `200` `{ ok: true, paused: false }`.
+
 **Conditional tags.** These feature tags are advertised only when their deployment toggle, runtime wiring, or availability condition is active. Tag presence means the documented behavior is available; absence means either an older daemon predating the tag or a current daemon where that condition is false. Currently:
 
 <!-- conditional-serve-features:start -->

@@ -115,6 +115,32 @@ export interface PrWatchDrainDeps {
    * was persisted in the detection language by the observation.
    */
   language?: BoundPromptLanguage;
+  /**
+   * Optional daemon central PR watch driver (Slice 3). When supplied, handles
+   * merged-PR closeout and, when `isEnabled()` is true, routes actionable
+   * transitions and review deltas through the global concurrency gate.
+   */
+  autofixCentralDriver?: {
+    isEnabled(): boolean;
+    handlePrWatchState(observation: {
+      state: PrWatchState;
+      recipient: {
+        sessionId: string;
+        workspaceCwd: string;
+        url: string;
+        worktreePath?: string;
+      };
+      pending: readonly PrWatchPendingEntry[];
+    }): Promise<{
+      handledPendingKeys: Set<string>;
+      deferredPendingKeys?: Set<string>;
+      suppressedPendingKeys?: Set<string>;
+    }>;
+  };
+  /** Optional resolver for a session's dedicated worktree path (used for post-merge closeout). */
+  resolveSessionWorktreePath?: (
+    recipient: PrWatchRecipient,
+  ) => string | undefined;
   now?: () => number;
   log?: (message: string) => void;
 }
@@ -714,11 +740,92 @@ async function drainOnePr(
     }
 
     const pending = current.pending ?? [];
-    const remaining: PrWatchPendingEntry[] = [];
+    const freshPending: PrWatchPendingEntry[] = [];
     for (const entry of pending) {
       if (now() - Date.parse(entry.detectedAt) > PR_WATCH_PENDING_AGE_MS) {
         log(`PR watch drain: dropping aged pending ${entry.key}`);
         dropped += 1;
+        continue;
+      }
+      freshPending.push(entry);
+    }
+
+    const handledByCentralDriver = new Set<string>();
+    const deferredByCentralDriver = new Set<string>();
+    const suppressedByCentralDriver = new Set<string>();
+    if (deps.autofixCentralDriver) {
+      const centralBinders = bindersOf(rows, identity).filter((b) => {
+        if (b.summary.sourceType === 'channel') return false;
+        const goneAt = state.gone.get(b.summary.sessionId);
+        return (
+          goneAt === undefined || now() - goneAt >= PR_WATCH_GONE_REJOIN_MS
+        );
+      });
+      const primaryBinder =
+        centralBinders.find((b) => b.role === 'fix' || b.role === undefined) ??
+        centralBinders[0];
+      if (primaryBinder) {
+        const chosen = toRecipient(primaryBinder);
+        let driverPending = freshPending;
+        if (
+          deps.autofixCentralDriver.isEnabled() &&
+          freshPending.some((entry) => entry.type === 'head_change')
+        ) {
+          const pushed = await deps.readPushedHeads(chosen);
+          if (pushed && pushed.size > 0) {
+            driverPending = [];
+            for (const entry of freshPending) {
+              const head = entry.headSha ?? current.headSha;
+              if (entry.type === 'head_change' && head && pushed.has(head)) {
+                log(
+                  `PR watch drain: self-pushed head suppressed for ${chosen.sessionId}`,
+                );
+                recordKey(current, entry.key);
+                handledByCentralDriver.add(entry.key);
+                continue;
+              }
+              driverPending.push(entry);
+            }
+          }
+        }
+        const worktreePath = deps.resolveSessionWorktreePath?.(chosen);
+        const centralOutcome =
+          await deps.autofixCentralDriver.handlePrWatchState({
+            state: current,
+            recipient: {
+              sessionId: chosen.sessionId,
+              workspaceCwd: chosen.workspaceCwd,
+              url: chosen.url,
+              ...(worktreePath ? { worktreePath } : {}),
+            },
+            pending: driverPending,
+          });
+        for (const handledKey of centralOutcome.handledPendingKeys) {
+          recordKey(current, handledKey);
+          handledByCentralDriver.add(handledKey);
+          delivered += 1;
+        }
+        for (const deferredKey of centralOutcome.deferredPendingKeys ?? []) {
+          deferredByCentralDriver.add(deferredKey);
+        }
+        for (const suppressedKey of centralOutcome.suppressedPendingKeys ??
+          []) {
+          suppressedByCentralDriver.add(suppressedKey);
+          dropped += 1;
+        }
+      }
+    }
+
+    const remaining: PrWatchPendingEntry[] = [];
+    for (const entry of freshPending) {
+      if (
+        handledByCentralDriver.has(entry.key) ||
+        suppressedByCentralDriver.has(entry.key)
+      ) {
+        continue;
+      }
+      if (deferredByCentralDriver.has(entry.key)) {
+        remaining.push(entry);
         continue;
       }
       const outcome = await drainEntry(

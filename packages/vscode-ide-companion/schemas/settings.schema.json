@@ -70,6 +70,35 @@
               "additionalProperties": true
             }
           }
+        },
+        "autofixPr": {
+          "description": "Daemon-wide autofix PR concurrency cap, central watch driver, and post-merge closeout policy. Honored from operator scopes only.",
+          "type": "object",
+          "properties": {
+            "maxConcurrentRounds": {
+              "description": "Maximum number of autofix PR repair rounds allowed to run concurrently across the daemon (integer 1-16, default 2).",
+              "type": "number",
+              "default": 2
+            },
+            "centralDriver": {
+              "description": "Drive autofix rounds from the daemon central PR watch scheduler instead of per-session keepalive crons.",
+              "type": "boolean",
+              "default": false
+            },
+            "onMerged": {
+              "description": "Post-merge handling when an observed PR transitions to merged: notify_only (default) or safe_closeout. Options: notify_only, safe_closeout",
+              "enum": [
+                "notify_only",
+                "safe_closeout"
+              ],
+              "default": "notify_only"
+            },
+            "deleteMergedBranch": {
+              "description": "In safe_closeout mode, delete the local PR branch using its pinned OID after detaching a clean dedicated linked worktree.",
+              "type": "boolean",
+              "default": false
+            }
+          }
         }
       }
     },

@@ -157,6 +157,15 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
         route: 'POST /autofix-pr/watches',
       });
     }
+    expect(
+      resolveDaemonTelemetryRoute(mockReq('GET', '/autofix-pr/fleet')),
+    ).toEqual({ route: 'GET /autofix-pr/fleet' });
+    expect(
+      resolveDaemonTelemetryRoute(mockReq('POST', '/autofix-pr/fleet/pause')),
+    ).toEqual({ route: 'POST /autofix-pr/fleet/pause' });
+    expect(
+      resolveDaemonTelemetryRoute(mockReq('POST', '/autofix-pr/fleet/resume')),
+    ).toEqual({ route: 'POST /autofix-pr/fleet/resume' });
   });
 
   it('includes deferred runtime wait in the request span', () => {

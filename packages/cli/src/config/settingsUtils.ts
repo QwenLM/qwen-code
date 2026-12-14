@@ -298,6 +298,9 @@ export const WORKSPACE_RESTRICTED_SETTINGS = [
   // A repository must not spend daemon-wide gh budget or inject prompts into
   // sessions across workspaces; the trust-gated channel alias is its path.
   { section: 'serve', key: 'sessionPrWatch' },
+  // A repository must not raise daemon autofix concurrency, enable the central
+  // driver, or opt into automated worktree detach / branch cleanup.
+  { section: 'serve', key: 'autofixPr' },
   { section: 'ui', key: 'allowedApprovalModes' },
 ] as const satisfies ReadonlyArray<{
   readonly section: keyof Settings;

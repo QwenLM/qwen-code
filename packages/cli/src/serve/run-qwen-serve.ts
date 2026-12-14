@@ -3903,6 +3903,23 @@ async function runQwenServeImpl(
     process.env,
     writeStderrLine,
   );
+  const autofixPrConfig = prWatchConfigMod.resolveAutofixPrConfig(
+    bootSettings?.serve?.autofixPr,
+    writeStderrLine,
+  );
+  const { AutofixConcurrencyGate } = await import(
+    './server/autofix-concurrency-gate.js'
+  );
+  const autofixConcurrencyGate = new AutofixConcurrencyGate({
+    maxConcurrentRounds: autofixPrConfig.maxConcurrentRounds,
+    centralDriverEnabled: autofixPrConfig.centralDriver,
+    onLeaseExpired: (e) =>
+      writeStderrLine(`[daemon] autofix lease expired: ${e.prKey}`),
+    onRunnerError: (e, err) =>
+      writeStderrLine(
+        `[daemon] autofix round error (${e.prKey}): ${String(err)}`,
+      ),
+  });
   // One locale for both PR-watch seams, read once at boot like the channel
   // worker reads it at startup. The resolver is import-free so it stays out of
   // the channel runtime's dependency chain.
@@ -4534,6 +4551,7 @@ async function runQwenServeImpl(
   const releaseScannerWorkerMode = acquireSessionScannerWorkerMode();
   serveAppLifecycle.addAppDrain(async () => {
     diskSpace.dispose();
+    autofixConcurrencyGate.dispose();
     await stopPrWatchOnShutdown?.();
   });
   serveAppLifecycle.addAppDrain(async () => {
@@ -8645,6 +8663,7 @@ async function runQwenServeImpl(
 
     const app = runtime.createServeApp(opts, () => actualPort, {
       ...getHostCapabilities(),
+      autofixFleet: autofixConcurrencyGate,
       gitWorkspaceCloneAvailable,
       managedLocalWeb: deps.managedLocalWeb,
       ...(runtime.mountHostedHarnessSubsystem
@@ -8925,6 +8944,11 @@ async function runQwenServeImpl(
               ...prWatchSources,
               subscription,
               hostedGithubChannels: () => channels,
+              autofixPr: autofixPrConfig,
+              autofixGate: autofixConcurrencyGate,
+              ...(prWatchDeps?.autofixCentralDriver
+                ? { autofixCentralDriver: prWatchDeps.autofixCentralDriver }
+                : {}),
               ...(prWatchDeps ? { locks: prWatchDeps.watch.locks } : {}),
             });
             if (

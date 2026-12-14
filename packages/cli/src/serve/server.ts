@@ -375,6 +375,11 @@ import {
   registerAutofixPrWatchesRoutes,
   registerWorkspaceQualifiedAutofixPrWatchesRoutes,
 } from './routes/autofix-pr-watches.js';
+import { registerAutofixPrFleetRoutes } from './routes/autofix-pr-fleet.js';
+import {
+  AutofixConcurrencyGate,
+  type AutofixPrFleetController,
+} from './server/autofix-concurrency-gate.js';
 import { registerWorkspaceQualifiedGitWorktreeRoutes } from './routes/workspace-git-worktrees.js';
 import { registerWorkspaceLocalOpenRoutes } from './routes/workspace-local-open.js';
 import { WorkspaceGitState } from './workspace-git-state.js';
@@ -835,6 +840,7 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   validateLiveProviderCredential?: (
     credential: LiveProviderCredential,
   ) => Promise<void>;
+  autofixFleet?: AutofixPrFleetController;
 }
 
 /**
@@ -4220,6 +4226,9 @@ export function createServeApp(
     boundWorkspace: primaryBoundWorkspace,
     isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
     captureGenerationAssertion: capturePrimaryGenerationAssertion,
+  });
+  registerAutofixPrFleetRoutes(app, {
+    fleet: deps.autofixFleet ?? new AutofixConcurrencyGate(),
   });
 
   // Being joined as a runtime (`hosts/service`, `hosts/connect`) needs only

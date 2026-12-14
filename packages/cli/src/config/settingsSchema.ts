@@ -14,6 +14,7 @@ import {
   DISABLED_HOOKS_SETTING,
 } from './hook-settings.js';
 import { SKILL_SETTINGS_PROPERTIES } from './skill-settings-schema.js';
+import { SERVE_AUTOFIX_PR_SETTING } from './serve-autofix-pr-schema.js';
 import type {
   MCPServerConfig,
   BugCommandSettings,
@@ -466,6 +467,7 @@ const SETTINGS_SCHEMA = {
           },
         },
       },
+      autofixPr: SERVE_AUTOFIX_PR_SETTING,
     },
   },
 
