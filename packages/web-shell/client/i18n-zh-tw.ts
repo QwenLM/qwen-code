@@ -13,8 +13,10 @@
 // to English for zh-TW instead of carrying a second full Chinese catalog.
 
 import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
+import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages.js';
 import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { DAEMON_OPS_MESSAGES_ZH_TW } from './components/dialogs/daemon-ops-messages.js';
 
 type MessageValue =
   | string
@@ -252,6 +254,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.queue.claimed': '正在準備投遞',
   'managed.queue.blocked': '投遞需要恢復',
   'managed.queue.imagesIdleOnly': '請等待當前 Turn 結束後再傳送圖片。',
+  'managed.acp.attachments.imageUnsupported': '目前工作階段不支援圖片附件。',
+  'managed.acp.attachments.fileUnsupported': '目前工作階段不支援檔案附件。',
+  'managed.acp.attachments.fileNotUtf8': (v) =>
+    `檔案附件「${v?.name ?? ''}」無法作為 UTF-8 文字傳送。`,
   'managed.queue.placeholder': '向進行中的 Turn 補充訊息',
   'managed.runtime': '執行環境',
   'managed.unavailable': '當前 daemon 未啟用託管 Agent。',
@@ -2192,6 +2198,29 @@ export const ZH_TW: Record<string, MessageValue> = {
   'watchManagement.ended': '已結束',
   'watchManagement.search': '搜尋編號、儲存庫或工作階段標題',
   'watchManagement.noResults': '找不到符合的監視',
+  'prLinks.bound': '已綁定',
+  'prLinks.verify': 'Verify 監視',
+  'prLinks.unknown': '未知',
+  'prLinks.partial': '部分 PR 關聯或 Channel 歷史不可用。',
+  'prLinks.threads': '未解決審查討論串',
+  'prLinks.conflicts': '合併狀態',
+  'prLinks.history': '近期 Channel',
+  'prLinks.mergeable.mergeable': '可合併',
+  'prLinks.mergeable.conflicting': '有衝突',
+  'prLinks.lifecycle.link': '關聯任務（PR 關閉或合併時停用）',
+  'prLinks.lifecycle.pause': '暫停任務',
+  'prLinks.lifecycle.resume': '恢復任務',
+  'prLinks.lifecycle.stop': '停用並解除關聯',
+  'prLinks.lifecycle.stale': '任務狀態已變更，請重新整理後重試。',
+  'prLinks.lifecycle.unlinked': '未關聯',
+  'prLinks.role.fix': '自動修復',
+  'prLinks.role.review': '評審',
+  'prLinks.role.verify': '驗證',
+  'prLinks.state.active': '執行中',
+  'prLinks.state.paused': '已暫停',
+  'prLinks.state.closed': '已關閉',
+  'prLinks.state.merged': '已合併',
+  'autofixPrWatches.rowKind': '自動修復',
   'watchManagement.here': '本工作階段',
   'watchManagement.other': '其他工作階段',
   'watchManagement.interval': (v) => `每 ${v?.minutes} 分鐘`,
@@ -2205,7 +2234,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'watchManagement.none': '無檢查',
   'autofixPrWatches.title': 'PR 監視',
   'autofixPrWatches.description':
-    '各工作區的 /autofix-pr 監視：每一輪做了什麼，哪些事在等你決定。',
+    '查看綁定會話、Verify 與 Autofix 監視及近期 GitHub Channel 事件。監視不等於正在執行。',
   'autofixPrWatches.empty':
     '還沒有 /autofix-pr 監視。在會話裡執行 /autofix-pr <PR> 即可開始。',
   'autofixPrWatches.loadFailed': '載入 PR 監視失敗',
@@ -5382,6 +5411,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'channels.editor.field.github.prCommentWatch': 'PR 評論監視',
   'channels.editor.field.github.prCommentWatch.description':
     '輪詢已繫結 PR 上同帳號的對話與行內評審評論，並把每條新評論投遞給每個未釋出它的繫結會話。預設開啟；關閉即可停用。需開啟「投遞到 PR 繫結會話」。',
+  'channels.editor.field.github.trustedCiBotLogin': '受信任 CI 機器人登入名',
+  'channels.editor.field.github.trustedCiBotLogin.description':
+    '選填：受信任 CI 失敗巡邏機器人的 GitHub 登入名。與「投遞到 PR 繫結會話」同時啟用時，經核驗的 CI 失敗公告會與背景程式 PR 監視共用私有去重回執。',
   'channels.editor.field.github.prWatchEvents': 'PR 狀態監視事件',
   'channels.editor.field.github.prWatchEvents.description':
     '已棄用。PR 狀態躍遷現由 daemon 檢測：請在 daemon 設定裡配置 serve.sessionPrWatch。為相容保留一個 minor 版本：當該設定未配置且已開啟"投遞到 PR 繫結會話"時，本鍵按 host 作為別名，用於本頻道 web host 上的 PR。',
@@ -7177,6 +7209,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'trajectory.detail.lifecycle': '生命週期',
   'trajectory.detail.copySection': (v) => `複製${v?.section ?? ''}`,
   ...DAEMON_STATUS_MESSAGES_ZH_TW,
+  ...MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW,
   ...OVERVIEW_MESSAGES_ZH_TW,
   ...SESSION_STACK_MESSAGES_ZH_TW,
+  ...DAEMON_OPS_MESSAGES_ZH_TW,
 };

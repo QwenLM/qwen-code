@@ -392,6 +392,13 @@ class SshRuntimeProvisionerTest {
         assertEquals(provisionCallerSpanId, provisionWorkerCall.getParentSpanId());
         assertEquals("00-" + traceId + "-" + provisionWorkerCall.getSpanId() + "-01", lastAttestTraceparent.get());
         assertEquals("vendor=ssh", lastAttestTracestate.get());
+        assertTrue(SpanRecorder.longAttribute(provisionWorkerCall, "managed_agent.runtime.worker_call.prepare_ms") >= 0L);
+        assertTrue(SpanRecorder.longAttribute(provisionWorkerCall, "managed_agent.runtime.worker_call.response_headers_ms") >= 0L);
+        assertTrue(SpanRecorder.longAttribute(provisionWorkerCall, "managed_agent.runtime.worker_call.response_body_ms") >= 0L);
+        assertEquals("ok", SpanRecorder.attribute(provisionWorkerCall, "managed_agent.runtime.worker_call.outcome"));
+        assertEquals(null, SpanRecorder.longAttribute(provisionWorkerCall, "managed_agent.runtime.worker_call.dns_ms"));
+        assertEquals(null, SpanRecorder.longAttribute(provisionWorkerCall, "managed_agent.runtime.worker_call.connect_ms"));
+        assertEquals(null, SpanRecorder.longAttribute(provisionWorkerCall, "managed_agent.runtime.worker_call.tls_ms"));
         lastAttestTraceparent.set(null);
         lastAttestTracestate.set(null);
 
@@ -413,6 +420,27 @@ class SshRuntimeProvisionerTest {
         assertEquals(confirmCallerSpanId, confirmWorkerCall.getParentSpanId());
         assertEquals("00-" + traceId + "-" + confirmWorkerCall.getSpanId() + "-01", lastAttestTraceparent.get());
         assertEquals("vendor=ssh", lastAttestTracestate.get());
+
+        // Exercise the SSH adapter endpoint-resolution seam inside worker_call.
+        URI localServer = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
+        HttpRuntimeTransport sshWiredTransport = new HttpRuntimeTransport(lease -> {
+            connections.resolveEndpoint(lease);
+            return localServer;
+        }).withTracer(spans.tracer);
+        await(sshWiredTransport.attest(leaseRef.get(), request, seed));
+        await(sshWiredTransport.attest(leaseRef.get(), request, seed));
+        var sshResolveSpans = spans.spans("managed_agent.runtime.ssh.resolve_endpoint");
+        assertEquals(2, sshResolveSpans.size());
+        workerCalls = spans.spans("managed_agent.runtime.worker_call");
+        assertEquals(4, workerCalls.size());
+        assertEquals(workerCalls.get(2).getSpanId(), sshResolveSpans.get(0).getParentSpanId());
+        assertEquals(Boolean.FALSE, SpanRecorder.booleanAttribute(sshResolveSpans.get(0),
+                "managed_agent.runtime.ssh.forward_reused"));
+        assertTrue(SpanRecorder.longAttribute(sshResolveSpans.get(0), "managed_agent.runtime.ssh.forward_ms") >= 0L);
+        assertEquals(workerCalls.get(3).getSpanId(), sshResolveSpans.get(1).getParentSpanId());
+        assertEquals(Boolean.TRUE, SpanRecorder.booleanAttribute(sshResolveSpans.get(1),
+                "managed_agent.runtime.ssh.forward_reused"));
+        assertEquals(null, SpanRecorder.longAttribute(sshResolveSpans.get(1), "managed_agent.runtime.ssh.forward_ms"));
     }
 
     private SshRuntimeProvisioner provisioner() {
