@@ -190,6 +190,17 @@ public class WakeRecoveryStoreTest {
     }
 
     @Test
+    void aWriterWhoseBootLapsedStopsHoldingItsSessionFromRecovery() {
+        jdbc.update("INSERT INTO ma_harness_boot (boot_id, instance_id, lease_until, lease_epoch, gmt_create,"
+                + " gmt_modified) VALUES ('boot-a', 'pod-a', ?, 1, 1, 1)", Long.MAX_VALUE);
+        jdbc.update("UPDATE ma_session_head SET writer_id = 'boot-a', writer_boot_epoch = 1, writer_lease_until = ?",
+                Long.MAX_VALUE);
+        assertThat(store.findPending("workspace", 8)).isEmpty();
+        jdbc.update("UPDATE ma_harness_boot SET lease_until = 1");
+        assertThat(store.findPending("workspace", 8)).hasSize(1);
+    }
+
+    @Test
     void tenantAndWorkspaceChangesCannotHideOrConsumeAnotherScope() {
         var before = candidate();
         jdbc.update("UPDATE ma_session_head SET workspace_id = 'other'");

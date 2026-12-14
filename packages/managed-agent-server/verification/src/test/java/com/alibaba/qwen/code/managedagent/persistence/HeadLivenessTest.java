@@ -126,15 +126,15 @@ public class HeadLivenessTest {
     @Test
     void aBootLapseStaysDurableUntilTheWriterReacquires() {
         Placement owner = place();
-        var grant = tx.execute(status -> store.acquireWriter(TENANT, SESSION, token(owner),
-                new ManagedSessionStoreModels.AcquireWriterRequest(WORKSPACE, "boot-a", 60_000L)));
         long now = JdbcHarnessPlacementStore.now(jdbc);
         bootRow(now + 60_000, 1);
-        jdbc.update("UPDATE ma_session_head SET writer_boot_epoch = 1 WHERE tenant_id = ? AND harness_session_id = ?",
-                TENANT, SESSION);
+        var grant = tx.execute(status -> store.acquireWriter(TENANT, SESSION, token(owner),
+                new ManagedSessionStoreModels.AcquireWriterRequest(WORKSPACE, "boot-a", 60_000L)));
+        assertThat(grant.bootLease()).isTrue();
+        assertThat(headEpoch()).isEqualTo(1);
         var renew = new ManagedSessionStoreModels.RenewWriterRequest(WORKSPACE, "boot-a", grant.writerGeneration(),
                 60_000L);
-        tx.execute(status -> store.renewWriter(TENANT, SESSION, token(owner), renew));
+        assertThat(tx.execute(status -> store.renewWriter(TENANT, SESSION, token(owner), renew)).bootLease()).isTrue();
         assertThat(store.hasLiveWriter(TENANT, SESSION)).isTrue();
 
         // A poll after the lapse moves the boot to a new epoch; the head keeps the old one.
@@ -142,12 +142,48 @@ public class HeadLivenessTest {
         assertThat(store.hasLiveWriter(TENANT, SESSION)).isFalse();
         assertThatThrownBy(() -> tx.execute(status -> store.renewWriter(TENANT, SESSION, token(owner), renew)))
                 .isInstanceOf(ManagedAgentException.class).extracting("code")
-                .isEqualTo(ManagedSessionStoreModels.ERROR_WRITER_CONFLICT);
+                .isEqualTo(ManagedSessionStoreModels.ERROR_WRITER_BOOT_LAPSED);
 
         var reacquired = tx.execute(status -> store.acquireWriter(TENANT, SESSION, token(owner),
                 new ManagedSessionStoreModels.AcquireWriterRequest(WORKSPACE, "boot-a", 60_000L)));
         assertThat(reacquired.writerGeneration()).isEqualTo(grant.writerGeneration() + 1);
+        assertThat(reacquired.bootLease()).isTrue();
+        assertThat(headEpoch()).isEqualTo(2);
         assertThat(store.hasLiveWriter(TENANT, SESSION)).isTrue();
+    }
+
+    @Test
+    void aWriterWhoseBootLeaseLapsedIsRefusedWithItsOwnCodeUntilItsBootPollsAgain() {
+        Placement owner = place();
+        long now = JdbcHarnessPlacementStore.now(jdbc);
+        var grant = tx.execute(status -> store.acquireWriter(TENANT, SESSION, token(owner),
+                new ManagedSessionStoreModels.AcquireWriterRequest(WORKSPACE, "boot-a", 60_000L)));
+        assertThat(grant.bootLease()).isFalse();
+        assertThat(headEpoch()).isNull();
+
+        // A live writer that re-acquires after its boot negotiated boot leases records the boot's epoch.
+        bootRow(now + 60_000, 3);
+        var bounded = tx.execute(status -> store.acquireWriter(TENANT, SESSION, token(owner),
+                new ManagedSessionStoreModels.AcquireWriterRequest(WORKSPACE, "boot-a", 60_000L)));
+        assertThat(bounded.writerGeneration()).isEqualTo(grant.writerGeneration());
+        assertThat(bounded.bootLease()).isTrue();
+        assertThat(headEpoch()).isEqualTo(3);
+
+        jdbc.update("UPDATE ma_harness_boot SET lease_until = 1 WHERE boot_id = 'boot-a'");
+        var renew = new ManagedSessionStoreModels.RenewWriterRequest(WORKSPACE, "boot-a", grant.writerGeneration(),
+                60_000L);
+        assertThatThrownBy(() -> tx.execute(status -> store.renewWriter(TENANT, SESSION, token(owner), renew)))
+                .isInstanceOf(ManagedAgentException.class).extracting("code")
+                .isEqualTo(ManagedSessionStoreModels.ERROR_WRITER_BOOT_LAPSED);
+        assertThatThrownBy(() -> tx.execute(status -> store.acquireWriter(TENANT, SESSION, token(owner),
+                new ManagedSessionStoreModels.AcquireWriterRequest(WORKSPACE, "boot-a", 60_000L))))
+                .isInstanceOf(ManagedAgentException.class).extracting("code")
+                .isEqualTo(ManagedSessionStoreModels.ERROR_WRITER_BOOT_LAPSED);
+        var stale = new ManagedSessionStoreModels.RenewWriterRequest(WORKSPACE, "boot-a", grant.writerGeneration() + 1,
+                60_000L);
+        assertThatThrownBy(() -> tx.execute(status -> store.renewWriter(TENANT, SESSION, token(owner), stale)))
+                .isInstanceOf(ManagedAgentException.class).extracting("code")
+                .isEqualTo(ManagedSessionStoreModels.ERROR_WRITER_CONFLICT);
     }
 
     @Test
@@ -192,6 +228,11 @@ public class HeadLivenessTest {
         tx.executeWithoutResult(status -> store.acquireWriter(TENANT, SESSION, token(owner),
                 new ManagedSessionStoreModels.AcquireWriterRequest(WORKSPACE, "boot-a", 60_000L)));
         return owner;
+    }
+
+    private Long headEpoch() {
+        return jdbc.queryForObject("SELECT writer_boot_epoch FROM ma_session_head WHERE tenant_id = ?"
+                + " AND harness_session_id = ?", Long.class, TENANT, SESSION);
     }
 
     private void bootRow(Long leaseUntil, long epoch) {

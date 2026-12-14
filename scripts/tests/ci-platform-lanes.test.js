@@ -1857,6 +1857,19 @@ ${run}`;
     expect(
       [...stepByName.keys()].filter((name) => ratchetOrder.includes(name)),
     ).toEqual(ratchetOrder);
+    const tsFileSizeStep = stepByName.get(ratchetStep);
+    // Whole literal, not a substring: the step is pull_request-only, so a
+    // `github.event.before` or `merge_group.base_sha` arm here would mean a
+    // post-merge run reached it with PR_NUMBER empty and the bypass label it
+    // depends on unreachable.
+    expect(tsFileSizeStep?.env?.BASE_SHA).toBe(
+      '${{ github.event.pull_request.base.sha }}',
+    );
+    expect(tsFileSizeStep?.env?.HEAD_SHA).toBe(
+      '${{ github.event.pull_request.head.sha }}',
+    );
+    expect(tsFileSizeStep?.env?.PR_NUMBER).toContain('pull_request.number');
+    expect(tsFileSizeStep?.env?.GITHUB_TOKEN).toContain('secrets.GITHUB_TOKEN');
     // Runner-local Prettier cache under XDG_CACHE_HOME replaces actions/cache:
     // cross-runner restores miss prettier --experimental-cli's absolute-path
     // cacheVersion and recursive hashFiles('**/...') globs cost ~34s per run.
@@ -1950,7 +1963,11 @@ ${run}`;
     // documentation-only change contains nothing ESLint opens. Both widened
     // gates still contain the `ci_profile == 'full'` substring, so both stay
     // in FULL_PAYLOAD above; only the literals differ. The TypeScript size
-    // check excludes Java-only changes, which use the full lint profile.
+    // check excludes Java-only changes, which use the full lint profile. It is
+    // also the one payload step deliberately narrowed to `pull_request`: it
+    // budgets growth per PR, `PR_NUMBER` (its only bypass source) exists on no
+    // other event, and a post-merge push spanning two compliant PRs would add
+    // their budgets together and redden main with no way to clear it.
     const FULL_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}";
     const PRETTIER_GATE =
@@ -1959,7 +1976,7 @@ ${run}`;
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}";
     const PROFILE_GATES = {
       [ratchetStep]:
-        "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}",
+        "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}",
       'Run Prettier': PRETTIER_GATE,
       'Run ESLint': ESLINT_GATE,
     };
