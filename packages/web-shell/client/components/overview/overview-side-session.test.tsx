@@ -626,7 +626,7 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
 
     // Alt+ArrowDown skips s-voice (live voice) and lands directly on s-idle.
     act(() => {
-      window.dispatchEvent(
+      document.body.dispatchEvent(
         new KeyboardEvent('keydown', {
           key: 'ArrowDown',
           altKey: true,
@@ -689,7 +689,7 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
 
     // Escape outside editable targets closes the side pane.
     act(() => {
-      window.dispatchEvent(
+      document.body.dispatchEvent(
         new KeyboardEvent('keydown', {
           key: 'Escape',
           bubbles: true,
@@ -1023,7 +1023,7 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
 
       // A modal surface inside the shadow-root portal blocks Escape closing.
       act(() => {
-        window.dispatchEvent(
+        document.body.dispatchEvent(
           new KeyboardEvent('keydown', {
             key: 'Escape',
             bubbles: true,
@@ -1038,7 +1038,7 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
       // Once the modal closes, Escape closes the side pane again.
       modal.remove();
       act(() => {
-        window.dispatchEvent(
+        document.body.dispatchEvent(
           new KeyboardEvent('keydown', {
             key: 'Escape',
             bubbles: true,
@@ -1051,6 +1051,57 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
       ).toBeNull();
     } finally {
       shadowHost.remove();
+    }
+  });
+
+  it('keeps side-pane Escape from reaching the underlying overview panel close handler', async () => {
+    const windowEscapes: string[] = [];
+    const onWindowEscape = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      windowEscapes.push(event.key);
+    };
+    window.addEventListener('keydown', onWindowEscape);
+    try {
+      await renderPanel();
+      act(() => click(titleButton('Approve work')));
+
+      // Escape owned by the composer must stay inside the composer/side pane.
+      const composer = container!.querySelector<HTMLInputElement>(
+        '[data-testid="mock-composer-input"]',
+      )!;
+      act(() => {
+        composer.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      expect(
+        container!.querySelector('[data-web-shell-overview-side-pane]'),
+      ).not.toBeNull();
+      expect(windowEscapes).toEqual([]);
+
+      // Escape outside editable targets closes only the side pane, not the
+      // overview panel that App's global activePanel handler would close.
+      act(() => {
+        container!
+          .querySelector('[data-web-shell-overview-side-title]')!
+          .dispatchEvent(
+            new KeyboardEvent('keydown', {
+              key: 'Escape',
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+      });
+      expect(
+        container!.querySelector('[data-web-shell-overview-side-pane]'),
+      ).toBeNull();
+      expect(windowEscapes).toEqual([]);
+    } finally {
+      window.removeEventListener('keydown', onWindowEscape);
     }
   });
 

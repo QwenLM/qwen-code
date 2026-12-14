@@ -76,7 +76,7 @@ To keep `App.tsx` and `SessionOverviewPanel.tsx` well within the repository file
 - **Bulk / single archive or delete:** When an archive or delete succeeds for the currently previewed session identity, the side pane automatically closes cleanly to avoid dangling SSE attaches after destructive cleanup.
 - **Live voice sessions:** Always fall back to `onOpenSession` so real-time voice sessions open in their dedicated full surface.
 - **Removed worktrees:** Continue to go through `restoreWorktree` (requiring explicit recovery before attaching).
-- **Keyboard ergonomics:** `Alt+ArrowUp` / `Alt+ArrowDown` step through the queue while a side session is open; `Escape` closes the side pane. Both shortcuts yield to editable fields, composers, terminals, menus/popovers, and open modal surfaces (including modals inside shadow-root portal roots), checking the keyboard event's composed path so interactions inside shadow DOM keep their own key handling.
+- **Keyboard ergonomics:** `Alt+ArrowUp` / `Alt+ArrowDown` step through the queue while a side session is open; `Escape` closes only the side pane and stops the event before App's global `activePanel` Escape handler can also close the underlying overview panel. Both shortcuts yield to editable fields, composers, terminals, menus/popovers, and open modal surfaces (including modals inside shadow-root portal roots), checking the keyboard event's composed path so interactions inside shadow DOM keep their own key handling.
 
 ## Design Decisions and Rationale
 

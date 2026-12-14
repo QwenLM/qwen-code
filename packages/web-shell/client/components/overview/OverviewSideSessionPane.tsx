@@ -255,7 +255,15 @@ export function OverviewSideSessionPane({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (shouldIgnoreSidePaneShortcut(event, portalRoot)) return;
+      if (shouldIgnoreSidePaneShortcut(event, portalRoot)) {
+        // Editable targets and open modal surfaces have already seen the
+        // bubbling Escape; keep App's global activePanel Escape handler from
+        // closing the overview underneath the side pane as well.
+        if (event.key === 'Escape' && !event.defaultPrevented) {
+          event.stopPropagation();
+        }
+        return;
+      }
       if (
         event.altKey &&
         !event.ctrlKey &&
@@ -267,6 +275,7 @@ export function OverviewSideSessionPane({
           event.key === 'ArrowUp' ? navigation.previous : navigation.next;
         if (!target) return;
         event.preventDefault();
+        event.stopPropagation();
         onNavigate(target);
         return;
       }
@@ -278,11 +287,15 @@ export function OverviewSideSessionPane({
         !event.shiftKey
       ) {
         event.preventDefault();
+        event.stopPropagation();
         onClose();
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    // Bubble on document (after the focused control, before App's window
+    // Escape listener) so closing the side pane cannot also close the whole
+    // overview panel.
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
   }, [navigation.next, navigation.previous, onClose, onNavigate, portalRoot]);
 
   const sessionContext = openSessionContext(card);

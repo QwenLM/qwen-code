@@ -76,7 +76,7 @@
 - **归档 / 删除同步**：单条或批量归档/删除成功后，若包含当前右侧打开的会话身份，自动干净地关闭右侧面板，避免残留失效连接报错。
 - **实时语音会话**：始终回退调用 `onOpenSession`，在主窗口完整语音界面中打开。
 - **已移除 Worktree 会话**：继续走现有 `restoreWorktree` 恢复流程。
-- **键盘效率**：右侧会话打开期间支持 `Alt+ArrowUp` / `Alt+ArrowDown` 快速切换队列条目；按 `Escape` 关闭右侧会话。两个快捷键都会让位于输入框、编辑器、终端、菜单/浮层以及打开的弹层表面（包含 shadow root portal 内的弹层），并通过键盘事件的 composed path 判定，确保 shadow DOM 内部控件保留自己的按键处理。
+- **键盘效率**：右侧会话打开期间支持 `Alt+ArrowUp` / `Alt+ArrowDown` 快速切换队列条目；按 `Escape` 仅关闭右侧会话，并阻止事件继续触发 App 全局 `activePanel` 的 Escape 关闭逻辑（避免一并关掉底层会话总览）。两个快捷键都会让位于输入框、编辑器、终端、菜单/浮层以及打开的弹层表面（包含 shadow root portal 内的弹层），并通过键盘事件的 composed path 判定，确保 shadow DOM 内部控件保留自己的按键处理。
 
 ## 设计决策与权衡
 
