@@ -36,10 +36,6 @@ import type {
   ToolResultDisplay,
 } from '../index.js';
 import type { PermissionDecision } from '../permissions/types.js';
-import {
-  emitHookTerminalSequences,
-  setHookTerminalSequenceSink,
-} from '../hooks/hook-terminal-sequence.js';
 import { ToolCallEvent } from '../telemetry/types.js';
 import { QwenLogger } from '../telemetry/qwen-logger/qwen-logger.js';
 import { DEFAULT_MAX_SUBAGENT_DEPTH } from '../config/config.js';
@@ -102,11 +98,7 @@ import {
 } from '../hooks/hook-execution-context.js';
 import { MessageBusType } from '../confirmation-bus/types.js';
 import type { HookExecutionResponse } from '../confirmation-bus/types.js';
-import {
-  HookEventName,
-  HookType,
-  type NotificationType,
-} from '../hooks/types.js';
+import { type NotificationType } from '../hooks/types.js';
 import { InputFormat } from '../output/types.js';
 import { unescapePath } from '../utils/paths.js';
 import type { MessageBus } from '../confirmation-bus/message-bus.js';
@@ -1360,7 +1352,6 @@ describe('CoreToolScheduler', () => {
 
   function createSchedulerForLegacyToolTests(options: {
     toolsByName: Map<string, MockTool>;
-    shouldEmitPermissionPromptTerminalSequence?: () => boolean;
     approvalMode?: ApprovalMode;
     getApprovalMode?: () => ApprovalMode;
     getPermissionsDeny?: () => string[] | undefined;
@@ -1517,8 +1508,6 @@ describe('CoreToolScheduler', () => {
         chatRecordingService: options.chatRecordingService,
         onToolResultFullTurnModel: options.onToolResultFullTurnModel,
         isToolExecutionAllowed: options.isToolExecutionAllowed,
-        shouldEmitPermissionPromptTerminalSequence:
-          options.shouldEmitPermissionPromptTerminalSequence,
       },
     );
 
@@ -5564,67 +5553,6 @@ describe('CoreToolScheduler', () => {
     expect(runSideQueryMock).not.toHaveBeenCalled();
     expect(hookSystem.firePermissionDeniedEvent).not.toHaveBeenCalled();
   });
-
-  it.each([true, false])(
-    'forwards a permission notification only while its batch is open (%s)',
-    async (batchOpen) => {
-      const notification = deferred();
-      const notificationFinished = deferred();
-      let open = true;
-      const { scheduler, onToolCallsUpdate, onAllToolCallsComplete } =
-        createSchedulerForLegacyToolTests({
-          toolsByName: toolMap(askingTool()),
-          approvalMode: ApprovalMode.DEFAULT,
-          disableHooks: false,
-          shouldEmitPermissionPromptTerminalSequence: () => open,
-          messageBus: hookBus(async (request) => {
-            if (request.eventName === 'Notification') {
-              await notification.promise;
-              emitHookTerminalSequences(scheduler['config'], [
-                {
-                  hookConfig: { type: HookType.Command, command: 'true' },
-                  eventName: HookEventName.Notification,
-                  success: true,
-                  duration: 0,
-                  output: { terminalSequence: '\x07' },
-                },
-              ]);
-              notificationFinished.resolve();
-            }
-            return hookResponse(`${request.eventName}-hook`, {});
-          }),
-        });
-      const sink = vi.fn();
-      const remove = setHookTerminalSequenceSink(scheduler['config'], sink);
-      try {
-        await scheduleBatch(
-          scheduler,
-          shellRequest('permission-notice', 'true'),
-        );
-        const waiting = await waitForApproval(onToolCallsUpdate);
-        if (!batchOpen) {
-          await waiting.confirmationDetails.onConfirm(
-            ToolConfirmationOutcome.Cancel,
-          );
-          await vi.waitFor(() =>
-            expect(onAllToolCallsComplete).toHaveBeenCalledOnce(),
-          );
-          open = false;
-        }
-        notification.resolve();
-        await notificationFinished.promise;
-        expect(sink.mock.calls).toEqual(batchOpen ? [['\x07']] : []);
-        if (batchOpen) {
-          await waiting.confirmationDetails.onConfirm(
-            ToolConfirmationOutcome.Cancel,
-          );
-        }
-      } finally {
-        notification.resolve();
-        remove();
-      }
-    },
-  );
 
   it('attributes late permission notification API time to the call and its queued sibling', async () => {
     let now = Date.now();
