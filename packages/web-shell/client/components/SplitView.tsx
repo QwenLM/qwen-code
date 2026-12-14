@@ -133,9 +133,9 @@ function isStandaloneSessionConflictError(error: unknown): boolean {
 
 /**
  * Reports, from inside a pane's own provider, the moment the connection
- * parks on the daemon's terminal `session_archived` answer (409). SplitView
- * acts on it whether or not the catalog page is complete: it is the pane's
- * own authoritative answer.
+ * reaches a terminal state: the daemon's `session_archived` answer (409) or
+ * an authoritative `session_closed`. SplitView acts on it whether or not the
+ * catalog page is complete: it is the pane's own authoritative answer.
  */
 function TerminalArchivedReporter({
   sessionId,
@@ -145,15 +145,16 @@ function TerminalArchivedReporter({
   onReport: (sessionId: string, archived: boolean) => void;
 }) {
   const { connection } = useSession();
-  const archived =
-    connection.sessionArchived === true &&
+  const terminal =
+    (connection.sessionArchived === true ||
+      connection.sessionClosed === true) &&
     connection.status === 'disconnected' &&
     connection.sessionId === undefined;
   useEffect(() => {
-    if (!archived) return;
+    if (!terminal) return;
     onReport(sessionId, true);
     return () => onReport(sessionId, false);
-  }, [archived, onReport, sessionId]);
+  }, [terminal, onReport, sessionId]);
   return null;
 }
 

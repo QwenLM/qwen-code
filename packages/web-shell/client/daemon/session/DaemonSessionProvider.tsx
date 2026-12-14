@@ -2369,6 +2369,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   undefined,
                   current.errorStatus,
                 ),
+                sessionClosed: undefined,
               }));
             }
             const getWorkspaceCapabilities =
@@ -2685,6 +2686,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 errorStatus: undefined,
                 missingSession: false,
                 sessionArchived: undefined,
+                sessionClosed: undefined,
                 loadingTranscript: true,
               }));
             }
@@ -3741,6 +3743,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             workflowModePending: false,
             status: 'connected',
             sessionId: activeSession.sessionId,
+            sessionClosed: undefined,
             sessionContext: activeProductSessionContext,
             ...(activeSession.clientId
               ? { clientId: activeSession.clientId }
@@ -5063,6 +5066,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               errorStatus: undefined,
               missingSession: false,
               sessionArchived: undefined,
+              sessionClosed: true,
             }));
             return;
           }
@@ -5396,6 +5400,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   current.errorStatus,
                 ),
                 missingSession: false,
+                sessionClosed: undefined,
                 capabilities: capabilities ?? current.capabilities,
                 loadingTranscript: undefined,
                 catchingUp: undefined,
@@ -5435,6 +5440,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               missingSession:
                 missingLoadedSession || current.missingSession === true,
               sessionArchived: isSessionArchivedHttpError(error) || undefined,
+              sessionClosed: undefined,
               capabilities: capabilities ?? current.capabilities,
               loadingTranscript: undefined,
               catchingUp: undefined,
@@ -5511,6 +5517,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             ),
             missingSession: false,
             sessionArchived: undefined,
+            sessionClosed: undefined,
             loadingTranscript: undefined,
           }));
         }
@@ -5811,6 +5818,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                     current.errorStatus,
                   ),
                   missingSession,
+                  sessionClosed: undefined,
                   ...(authFailure || missingSession
                     ? {
                         sessionId: undefined,

@@ -448,6 +448,7 @@ export function getConnectionAfterSessionClear(
     delete next.backgroundTurn;
     delete next.finishedBackgroundTurnId;
     delete next.backgroundTurnObservedAt;
+    delete next.sessionClosed;
     delete next.standaloneSession;
     // Drop the session-scoped raw snapshots (both carry the cleared
     // sessionId), which also makes the effect's canReuseSessionMetadata
@@ -3320,6 +3321,7 @@ export function createDaemonSessionActions({
             error: undefined,
             errorStatus: undefined,
             missingSession: false,
+            sessionClosed: undefined,
           };
         });
         return nextSession;
@@ -3457,6 +3459,7 @@ export function createDaemonSessionActions({
         missingSession: false,
         error: undefined,
         errorStatus: undefined,
+        sessionClosed: undefined,
       }));
       setNewSessionNonce((nonce) => nonce + 1);
     },

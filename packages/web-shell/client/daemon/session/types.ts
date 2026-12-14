@@ -233,6 +233,8 @@ export interface DaemonConnectionState {
    * `session_archived` answer for the session it tried to load.
    */
   sessionArchived?: boolean;
+  /** True after the daemon authoritatively closed this attachment. */
+  sessionClosed?: boolean;
 }
 
 export interface DaemonReasoningControls {
