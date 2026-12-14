@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Message } from '../adapters/types';
 import type { DaemonSessionActions } from '@qwen-code/web-shell/daemon-react-sdk';
+import { useOptionalDaemonPromptSettled } from '../daemon/session/DaemonSessionProvider.js';
 
 const MIN_PROMPT_LENGTH = 12;
 const MIN_BTW_MESSAGE_COUNT = 2;
@@ -66,7 +67,8 @@ export interface NewSessionSuggestionState {
 
 export interface UseNewSessionSuggestionOptions {
   enabled: boolean;
-  messages: Message[];
+  messages?: readonly Message[];
+  getMessages?: () => readonly Message[];
   sessionId?: string;
   contextUsageRatio: number;
   isRunning: boolean;
@@ -100,7 +102,7 @@ type VisibleConversationMessage = Extract<
 };
 
 function summarizeMessages(
-  messages: Message[],
+  messages: readonly Message[],
 ): Array<{ role: 'user' | 'assistant'; text: string }> {
   const visible = messages.filter(
     (message): message is VisibleConversationMessage =>
@@ -193,6 +195,7 @@ function parseDecision(text: string): ComposerSuggestionDecision | null {
 export function useNewSessionSuggestion({
   enabled,
   messages,
+  getMessages,
   sessionId,
   contextUsageRatio,
   isRunning,
@@ -209,10 +212,14 @@ export function useNewSessionSuggestion({
   const suggestionRef = useRef<NewSessionSuggestionState | null>(null);
   const latestSessionIdRef = useRef(sessionId);
 
-  const recentMessages = useMemo(() => summarizeMessages(messages), [messages]);
+  const recentMessages = useMemo(
+    () => (messages ? summarizeMessages(messages) : null),
+    [messages],
+  );
   const optionsRef = useRef({
     enabled,
     recentMessages,
+    getMessages,
     sessionId,
     contextUsageRatio,
     isRunning,
@@ -223,6 +230,7 @@ export function useNewSessionSuggestion({
   optionsRef.current = {
     enabled,
     recentMessages,
+    getMessages,
     sessionId,
     contextUsageRatio,
     isRunning,
@@ -262,7 +270,8 @@ export function useNewSessionSuggestion({
       clearPending();
       const {
         enabled: currentEnabled,
-        recentMessages: currentRecentMessages,
+        recentMessages: currentMemoizedMessages,
+        getMessages: currentGetMessages,
         sessionId: currentSessionId,
         contextUsageRatio: currentContextUsageRatio,
         isRunning: currentIsRunning,
@@ -284,6 +293,9 @@ export function useNewSessionSuggestion({
         clearSuggestion();
         return;
       }
+      const currentRecentMessages =
+        currentMemoizedMessages ??
+        summarizeMessages(currentGetMessages ? currentGetMessages() : []);
       const allowBtw =
         currentHasAttachments === false &&
         currentRecentMessages.length >= MIN_BTW_MESSAGE_COUNT;
@@ -363,6 +375,26 @@ export function useNewSessionSuggestion({
       }, REQUEST_DEBOUNCE_MS);
     },
     [clearPending, clearSuggestion],
+  );
+
+  // A settled turn can advance messages without changing isRunning. Refresh
+  // only this getter path, then use the normal input/debounce/cancel flow.
+  useOptionalDaemonPromptSettled(
+    useCallback(
+      (event) => {
+        if (
+          event.sessionId !== latestSessionIdRef.current ||
+          event.replay ||
+          !optionsRef.current.enabled ||
+          !optionsRef.current.getMessages ||
+          currentInputRef.current.trim().length < MIN_PROMPT_LENGTH
+        ) {
+          return;
+        }
+        scheduleInput(currentInputRef.current);
+      },
+      [scheduleInput],
+    ),
   );
 
   const updateInput = useCallback(

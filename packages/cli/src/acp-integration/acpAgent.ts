@@ -6002,6 +6002,7 @@ class QwenAgent implements Agent {
     this.clientCapabilities = args.clientCapabilities;
     const authMethods = pickAuthMethodsForAuthRequired(
       this.config.getCurrentAuthType?.() ?? this.config.getAuthType?.(),
+      this.settings.merged.security?.auth?.enforcedType,
     );
     const version = process.env['CLI_VERSION'] || process.version;
 
@@ -6128,6 +6129,13 @@ class QwenAgent implements Agent {
 
   async authenticate({ methodId }: AuthenticateRequest): Promise<void> {
     const method = z.nativeEnum(AuthType).parse(methodId);
+    const enforcedAuthType = this.settings.merged.security?.auth?.enforcedType;
+    if (enforcedAuthType && method !== enforcedAuthType) {
+      throw RequestError.invalidParams(
+        { errorKind: 'auth_type_enforced' },
+        'Authentication is restricted by policy.',
+      );
+    }
     const currentAuthType =
       this.config.getCurrentAuthType?.() ?? this.config.getAuthType?.();
     // The wire resolver throws on a hand-edited invalid `wireApi` anywhere in
@@ -6138,7 +6146,7 @@ class QwenAgent implements Agent {
     let authType = method;
     if (method === AuthType.USE_OPENAI) {
       const seeded =
-        currentAuthType === AuthType.USE_OPENAI_RESPONSES
+        !enforcedAuthType && currentAuthType === AuthType.USE_OPENAI_RESPONSES
           ? currentAuthType
           : method;
       try {
@@ -6152,6 +6160,12 @@ class QwenAgent implements Agent {
       } catch {
         authType = seeded;
       }
+    }
+    if (enforcedAuthType && authType !== enforcedAuthType) {
+      throw RequestError.invalidParams(
+        { errorKind: 'auth_type_enforced' },
+        'Authentication is restricted by policy.',
+      );
     }
 
     let authUri: string | undefined;
@@ -6176,7 +6190,8 @@ class QwenAgent implements Agent {
       this.settings.setValue(
         SettingScope.User,
         'security.auth.selectedType',
-        method === AuthType.USE_OPENAI &&
+        !enforcedAuthType &&
+          method === AuthType.USE_OPENAI &&
           this.settings.forScope(SettingScope.User).settings.security?.auth
             ?.selectedType === AuthType.USE_OPENAI_RESPONSES
           ? AuthType.USE_OPENAI_RESPONSES
@@ -18249,6 +18264,7 @@ class QwenAgent implements Agent {
         projection,
         authenticate,
         subscriptionFallbackModel,
+        settings.merged.security?.auth?.enforcedType,
       );
     } catch (error) {
       const auth = settings.merged.security?.auth;
@@ -18318,10 +18334,13 @@ class QwenAgent implements Agent {
     settings: LoadedSettings,
     allowSubscriptionStartupFallback = false,
   ): Promise<void> {
+    const enforcedType = settings.merged.security?.auth?.enforcedType;
     const selectedType = config.getModelsConfig().getCurrentAuthType();
     if (!selectedType) {
       throw RequestError.authRequired(
-        { authMethods: pickAuthMethodsForAuthRequired() },
+        {
+          authMethods: pickAuthMethodsForAuthRequired(undefined, enforcedType),
+        },
         'Use /auth to sign in or configure a model first.',
       );
     }
@@ -18341,7 +18360,10 @@ class QwenAgent implements Agent {
       debugLogger.error(`Authentication failed: ${e}`);
       const error = RequestError.authRequired(
         {
-          authMethods: pickAuthMethodsForAuthRequired(selectedType),
+          authMethods: pickAuthMethodsForAuthRequired(
+            selectedType,
+            enforcedType,
+          ),
         },
         'Authentication failed: ' + (e as Error).message,
       );
