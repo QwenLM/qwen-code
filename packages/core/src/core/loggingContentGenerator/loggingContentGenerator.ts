@@ -7,19 +7,19 @@
 import { randomUUID } from 'node:crypto';
 import { startRequestLifecycle } from '../../telemetry/request-lifecycle.js';
 import { startModelInvocationObservation } from '../../telemetry/model-observation.js';
-import {
-  GenerateContentResponse,
-  type Content,
-  type EmbedContentParameters,
-  type EmbedContentResponse,
-  type GenerateContentParameters,
-  type GenerateContentResponseUsageMetadata,
-  type ContentListUnion,
-  type ContentUnion,
-  type Part,
-  type PartUnion,
-  type FinishReason,
+import type {
+  Content,
+  EmbedContentParameters,
+  EmbedContentResponse,
+  GenerateContentParameters,
+  GenerateContentResponseUsageMetadata,
+  ContentListUnion,
+  ContentUnion,
+  Part,
+  PartUnion,
+  FinishReason,
 } from '@google/genai';
+import { GenerateContentResponse } from '../genai-compat.js';
 import type OpenAI from 'openai';
 import { context, type Span } from '@opentelemetry/api';
 import {

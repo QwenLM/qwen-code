@@ -18,6 +18,15 @@ import {
   formatPressureRatio,
 } from './daemon-status-format';
 import { Card, Row, enumLabel } from './daemon-status-ui';
+import {
+  ChannelRecoveryAction,
+  type ChannelRecoveryFeedback,
+} from './daemon-ops/ChannelRecoveryAction';
+import {
+  isChannelWorkerUnhealthy,
+  resolveWorkerRecoveryTarget,
+  type ChannelRecoveryTarget,
+} from './daemon-ops/daemon-ops-model';
 import styles from './DaemonStatusDialog.module.css';
 
 const STANDARD_LISTENER_ORDER = [
@@ -458,8 +467,12 @@ export function WorkspacesCard({
 
 export function ChannelWorkersCard({
   workers,
+  channelRecoveryState,
+  onRestartChannelTarget,
 }: {
   workers?: DaemonStatusReport['runtime']['channelWorkers'];
+  channelRecoveryState?: Record<string, ChannelRecoveryFeedback>;
+  onRestartChannelTarget?: (target: ChannelRecoveryTarget) => void;
 }) {
   const { t } = useI18n();
   if (!workers || workers.length === 0) return null;
@@ -486,6 +499,10 @@ export function ChannelWorkersCard({
               : worker.enabled
                 ? t('daemon.none')
                 : undefined;
+          const target = onRestartChannelTarget
+            ? resolveWorkerRecoveryTarget(worker)
+            : null;
+          const unhealthy = isChannelWorkerUnhealthy(worker);
 
           return (
             <li
@@ -526,6 +543,14 @@ export function ChannelWorkersCard({
               )}
               {worker.error && (
                 <div className={styles.workspaceError}>{worker.error}</div>
+              )}
+              {target && onRestartChannelTarget && (
+                <ChannelRecoveryAction
+                  target={target}
+                  variant={unhealthy ? 'retry' : 'restart'}
+                  feedback={channelRecoveryState?.[target.key]}
+                  onTrigger={onRestartChannelTarget}
+                />
               )}
             </li>
           );
