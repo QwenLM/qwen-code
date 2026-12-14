@@ -34,9 +34,12 @@ import { runNonInteractive } from './nonInteractiveCli.js';
 import { _resetCleanupFunctionsForTest } from './utils/cleanup.js';
 import { _resetExitLatchForTest } from './utils/errors.js';
 
-vi.mock('./ui/hooks/atCommandProcessor.js', () => ({
-  handleAtCommand: vi.fn(),
-}));
+const atCommandModuleEvaluations = vi.hoisted(() => ({ count: 0 }));
+
+vi.mock('./ui/hooks/atCommandProcessor.js', () => {
+  atCommandModuleEvaluations.count += 1;
+  return { handleAtCommand: vi.fn() };
+});
 
 vi.mock('./services/review-worktree-lease.js', () => ({
   cleanupReviewWorktreeLeases: vi.fn(),
@@ -288,6 +291,9 @@ describe('runNonInteractive @-command lazy loading', () => {
   });
 
   it('skips handleAtCommand when the prompt contains no @ mention', async () => {
+    // The no-@ path must not evaluate atCommandProcessor at all, so the lazy
+    // import stays lazy even if the mock is never invoked.
+    expect(atCommandModuleEvaluations.count).toBe(0);
     const { handleAtCommand } = await import(
       './ui/hooks/atCommandProcessor.js'
     );
