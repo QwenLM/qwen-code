@@ -44,21 +44,36 @@ public class LiteTopicEventTransport implements JournalEventTransport {
     private final ClientServiceProvider provider;
     private final String topic;
     private final String wakeBootstrapLiteTopic;
+    private final int wakeBootstrapShards;
     private volatile ManagedTracer tracer = ManagedTracer.NOOP;
 
     public LiteTopicEventTransport(Producer producer,
             ClientServiceProvider provider, String topic,
             String wakeBootstrapLiteTopic) {
-        this(() -> producer, provider, topic, wakeBootstrapLiteTopic);
+        this(() -> producer, provider, topic, wakeBootstrapLiteTopic, 1);
+    }
+
+    public LiteTopicEventTransport(Producer producer,
+            ClientServiceProvider provider, String topic,
+            String wakeBootstrapLiteTopic, int wakeBootstrapShards) {
+        this(() -> producer, provider, topic, wakeBootstrapLiteTopic, wakeBootstrapShards);
     }
 
     LiteTopicEventTransport(Supplier<Producer> producer,
             ClientServiceProvider provider, String topic,
             String wakeBootstrapLiteTopic) {
+        this(producer, provider, topic, wakeBootstrapLiteTopic, 1);
+    }
+
+    LiteTopicEventTransport(Supplier<Producer> producer,
+            ClientServiceProvider provider, String topic,
+            String wakeBootstrapLiteTopic, int wakeBootstrapShards) {
+        WakeBootstrapLanes.validate(wakeBootstrapLiteTopic, wakeBootstrapShards);
         this.producer = producer;
         this.provider = provider;
         this.topic = topic;
-        this.wakeBootstrapLiteTopic = wakeBootstrapLiteTopic;
+        this.wakeBootstrapLiteTopic = wakeBootstrapLiteTopic.trim();
+        this.wakeBootstrapShards = wakeBootstrapShards;
     }
 
     public void configureTracer(ManagedTracer value) {
@@ -80,7 +95,9 @@ public class LiteTopicEventTransport implements JournalEventTransport {
             publish(envelope, envelope.sessionId());
             if (ManagedEventEnvelopes.KIND_WAKE_REQUESTED.equals(
                     envelope.kind())) {
-                publish(envelope, wakeBootstrapLiteTopic);
+                publish(envelope, WakeBootstrapLanes.liteTopicFor(
+                        wakeBootstrapLiteTopic, wakeBootstrapShards,
+                        envelope.sessionId()));
             }
         }
     }
