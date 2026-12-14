@@ -46,6 +46,7 @@ const anchorRestoreFailures = vi.hoisted(() => ({
   currentRef: '',
   deletedRefs: new Set<string>(),
   flippedRefs: new Set<string>(),
+  racingAnchor: new Map<string, string>(),
 }));
 
 vi.mock(
@@ -65,6 +66,20 @@ vi.mock(
           anchorRestoreFailures.currentRef = ref;
         }
 
+        if (
+          args.includes('update-ref') &&
+          !args.includes('-d') &&
+          anchorRestoreFailures.racingAnchor.has(ref)
+        ) {
+          const object = anchorRestoreFailures.racingAnchor.get(ref)!;
+          anchorRestoreFailures.racingAnchor.delete(ref);
+          const updateRef = args.indexOf('update-ref');
+          await actual.runGit(repoDir, [
+            ...args.slice(0, updateRef + 1),
+            ref,
+            object,
+          ]);
+        }
         if (
           anchorRestoreFailures.refs.has(ref) &&
           args.includes('update-ref') &&
@@ -95,6 +110,7 @@ afterEach(() => {
   anchorRestoreFailures.refs.clear();
   anchorRestoreFailures.deletedRefs.clear();
   anchorRestoreFailures.flippedRefs.clear();
+  anchorRestoreFailures.racingAnchor.clear();
   anchorRestoreFailures.currentRef = '';
   anchorRestoreFailures.injectedAttempts = [];
   vi.restoreAllMocks();
@@ -374,5 +390,142 @@ describe('pruned ref restoration', () => {
         `${newObject}:new-base.txt`,
       ),
     ).toBe('new-base');
+  });
+
+  it('accepts an anchor published between the restore check and CAS', async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-anchor-cas-race-'));
+    const target = makeRetentionRepo(root, 'primary');
+    const registry = createWorkspaceRegistry([target.runtime]);
+    await withWorkspaceSnapshotConsumerMutation(
+      registry,
+      target.runtime,
+      undefined,
+      () => undefined,
+    );
+    const sessionId = 'aggregate-cas-race';
+    const ref = `refs/qwen-worktree-snapshots/${sessionId}`;
+    const capturedCommit = async (label: string): Promise<string> => {
+      const worktree = path.join(root, `detached-${label}`);
+      git(target.repo, target.home, 'worktree', 'add', '--detach', worktree);
+      fs.writeFileSync(path.join(worktree, `${label}.txt`), `${label}\n`);
+      git(worktree, target.home, 'add', '.');
+      git(worktree, target.home, 'commit', '-qm', label, '--no-verify');
+      const commit = git(worktree, target.home, 'rev-parse', 'HEAD');
+      git(target.repo, target.home, 'worktree', 'remove', '--force', worktree);
+      expect(
+        await anchorDetachedSnapshotCommit(target.repo, sessionId, commit),
+      ).toBe(true);
+      return commit;
+    };
+
+    const oldObject = await capturedCommit('old-cas');
+    anchorRestoreFailures.refs.add(ref);
+    const deletionFailure = await withWorkspaceSnapshotConsumers(
+      registry,
+      target.repo,
+      async () => {
+        await unanchorDetachedSnapshotCommitWithRestore(
+          target.repo,
+          sessionId,
+          () => !anchorRestoreFailures.deletedRefs.has(ref),
+        );
+      },
+    ).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(deletionFailure).toMatchObject({ ref, previousObject: oldObject });
+    expect(anchorRestoreFailures.injectedAttempts).toEqual([ref]);
+
+    const newObject = await capturedCommit('new-cas');
+    git(target.repo, target.home, 'update-ref', '-d', ref);
+    anchorRestoreFailures.racingAnchor.set(ref, newObject);
+    const callback = vi.fn(async () => {});
+    await withWorkspaceSnapshotConsumers(registry, target.repo, callback);
+    expect(callback).toHaveBeenCalledOnce();
+    expect(git(target.repo, target.home, 'rev-parse', '--verify', ref)).toBe(
+      newObject,
+    );
+    const nextCallback = vi.fn(async () => {});
+    await withWorkspaceSnapshotConsumers(registry, target.repo, nextCallback);
+    expect(nextCallback).toHaveBeenCalledOnce();
+    expect(git(target.repo, target.home, 'rev-parse', '--verify', ref)).toBe(
+      newObject,
+    );
+    git(target.repo, target.home, 'reflog', 'expire', '--expire=now', '--all');
+    git(target.repo, target.home, 'gc', '--aggressive', '--prune=now');
+    expect(
+      git(
+        target.repo,
+        target.home,
+        'cat-file',
+        '-p',
+        `${newObject}:new-cas.txt`,
+      ),
+    ).toBe('new-cas');
+  });
+
+  it('drops an owed restore once its object has been pruned instead of wedging the repository', async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-anchor-pruned-'));
+    const target = makeRetentionRepo(root, 'primary');
+    const registry = createWorkspaceRegistry([target.runtime]);
+    await withWorkspaceSnapshotConsumerMutation(
+      registry,
+      target.runtime,
+      undefined,
+      () => undefined,
+    );
+    const sessionId = 'aggregate-pruned';
+    const ref = `refs/qwen-worktree-snapshots/${sessionId}`;
+    const worktree = path.join(root, 'detached-pruned');
+    git(target.repo, target.home, 'worktree', 'add', '--detach', worktree);
+    fs.writeFileSync(path.join(worktree, 'base.txt'), 'base\n');
+    git(worktree, target.home, 'add', '.');
+    git(worktree, target.home, 'commit', '-qm', 'pruned-base', '--no-verify');
+    const oldObject = git(worktree, target.home, 'rev-parse', 'HEAD');
+    git(target.repo, target.home, 'worktree', 'remove', '--force', worktree);
+    expect(
+      await anchorDetachedSnapshotCommit(target.repo, sessionId, oldObject),
+    ).toBe(true);
+    anchorRestoreFailures.refs.add(ref);
+    const deletionFailure = await withWorkspaceSnapshotConsumers(
+      registry,
+      target.repo,
+      async () => {
+        await unanchorDetachedSnapshotCommitWithRestore(
+          target.repo,
+          sessionId,
+          () => !anchorRestoreFailures.deletedRefs.has(ref),
+        );
+      },
+    ).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(deletionFailure).toMatchObject({ ref, previousObject: oldObject });
+
+    git(target.repo, target.home, 'reflog', 'expire', '--expire=now', '--all');
+    git(target.repo, target.home, 'gc', '--aggressive', '--prune=now');
+    const missing = await withWorkspaceSnapshotConsumers(
+      registry,
+      target.repo,
+      vi.fn(),
+    ).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(missing).toMatchObject({ ref, retryable: false });
+    const callback = vi.fn(async () => {});
+    await withWorkspaceSnapshotConsumers(registry, target.repo, callback);
+    expect(callback).toHaveBeenCalledOnce();
+    expect(
+      git(
+        target.repo,
+        target.home,
+        'for-each-ref',
+        '--format=%(objectname)',
+        ref,
+      ),
+    ).toBe('');
   });
 });

@@ -16,9 +16,11 @@ import {
 } from '../workspace-registry.js';
 import {
   acquireWorkspaceSnapshotConsumerIntent,
+  retainWorkspaceSnapshotConsumerIntent,
   withWorkspaceSnapshotConsumerMutation,
   withWorkspaceSnapshotConsumers,
 } from '../workspace-runtime-storage.js';
+import { worktreeSnapshotAnchorKey } from '@qwen-code/qwen-code-core/services/worktree-snapshot-anchor-lock.js';
 import { unanchorDetachedSnapshotCommitWithRestore } from '@qwen-code/qwen-code-core/services/worktree-snapshot-prune.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
@@ -658,5 +660,77 @@ describe('workspace snapshot registration intents', () => {
     git(target.repo, target.home, 'reflog', 'expire', '--expire=now', '--all');
     git(target.repo, target.home, 'gc', '--aggressive', '--prune=now');
     expect(readRef(target.repo, target.home, sessionId)).toBe(base);
+  });
+
+  it('releases a retained registration intent when directory recording fails after publication', async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-register-release-'));
+    const target = makeRetentionRepo(root, 'primary');
+    const registry = createWorkspaceRegistry([target.runtime]);
+    const release = vi.fn();
+    const retained = Object.assign(release, {
+      repoCommonDir: await worktreeSnapshotAnchorKey(target.repo),
+    });
+    const oldRepoRelease = vi.fn();
+    expect(
+      retainWorkspaceSnapshotConsumerIntent(
+        registry,
+        target.repo,
+        Object.assign(oldRepoRelease, {
+          repoCommonDir: '/previous/repository/common-dir',
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      retainWorkspaceSnapshotConsumerIntent(registry, target.repo, retained),
+    ).toBe(true);
+    vi.spyOn(
+      WorkspaceRegistrationStore.prototype,
+      'recordSnapshotConsumerDirectories',
+    ).mockRejectedValueOnce(new Error('injected recording failure'));
+    const publish = vi.fn();
+    await withWorkspaceSnapshotConsumerMutation(
+      registry,
+      target.runtime,
+      undefined,
+      publish,
+      { registration: true },
+    );
+    expect(publish).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledOnce();
+    expect(oldRepoRelease).toHaveBeenCalledOnce();
+  });
+
+  it('does not invalidate history when a non-Git registration fails persistence', async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-non-git-retain-'));
+    const target = makeRetentionRepo(root, 'primary');
+    const registry = createWorkspaceRegistry([target.runtime]);
+    await withWorkspaceSnapshotConsumerMutation(
+      registry,
+      target.runtime,
+      undefined,
+      () => undefined,
+    );
+    const nonGit = path.join(root, 'non-git-workspace');
+    fs.mkdirSync(nonGit);
+    const intent = await acquireWorkspaceSnapshotConsumerIntent(
+      registry,
+      nonGit,
+    );
+    try {
+      expect(
+        retainWorkspaceSnapshotConsumerIntent(registry, nonGit, intent),
+      ).toBe(false);
+    } finally {
+      intent();
+    }
+    await withWorkspaceSnapshotConsumers(
+      registry,
+      target.repo,
+      async (directories, canUnanchor, repositoryState) => {
+        expect(repositoryState).toBe('git');
+        expect(directories?.length).toBeGreaterThan(0);
+        expect(canUnanchor()).toBe(true);
+      },
+    );
   });
 });

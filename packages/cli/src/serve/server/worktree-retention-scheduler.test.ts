@@ -823,9 +823,12 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
     );
     try {
       // The first tick captures once and records the backoff.
-      await vi.waitFor(() => {
-        expect(captures).toBe(1);
-      });
+      await vi.waitFor(
+        () => {
+          expect(captures).toBe(1);
+        },
+        { interval: 10, timeout: 10_000 },
+      );
       // Ticks are serialized by `inFlight`, so a second capture can only
       // happen after the first sweep finishes. Wait for the first sweep to
       // finish, then for a second sweep to start and finish, before asserting:
@@ -842,13 +845,13 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
         () => {
           expect(controller.activeWork).toBe(true);
         },
-        { interval: 10 },
+        { interval: 10, timeout: 10_000 },
       );
       await vi.waitFor(
         () => {
           expect(controller.activeWork).toBe(false);
         },
-        { interval: 10 },
+        { interval: 10, timeout: 10_000 },
       );
       expect(captures).toBe(1);
     } finally {

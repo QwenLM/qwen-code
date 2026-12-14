@@ -249,6 +249,7 @@ export class SnapshotAnchorRestoreError extends Error {
     readonly sessionId: string,
     readonly previousObject: string,
     cause: unknown,
+    readonly retryable = true,
   ) {
     super(`Failed to restore snapshot ref ${ref} in ${repoDir}`, { cause });
     this.name = 'SnapshotAnchorRestoreError';
@@ -261,8 +262,8 @@ export async function restoreDetachedSnapshotAnchorCommit(
   previousObject: string,
 ): Promise<void> {
   const ref = `${SNAPSHOT_REF_PREFIX}${sessionId}`;
-  try {
-    const current = (
+  const readRef = async () =>
+    (
       await runGit(repoDir, [
         ...NO_EXEC_CONFIG,
         'for-each-ref',
@@ -270,16 +271,50 @@ export async function restoreDetachedSnapshotAnchorCommit(
         ref,
       ])
     ).trim();
-    if (current) return;
+  try {
+    if (await readRef()) return;
     // A failed deletion can share its sessionId with a later capture.
-    await runGit(repoDir, [
-      ...NO_EXEC_CONFIG,
-      'update-ref',
-      ref,
-      previousObject,
-      '0'.repeat(previousObject.length),
-    ]);
+    try {
+      await runGit(repoDir, [
+        ...NO_EXEC_CONFIG,
+        'update-ref',
+        ref,
+        previousObject,
+        '0'.repeat(previousObject.length),
+      ]);
+    } catch (error) {
+      if (await readRef()) return;
+      try {
+        await runGit(repoDir, [
+          ...NO_EXEC_CONFIG,
+          'cat-file',
+          '-e',
+          `${previousObject}^{commit}`,
+        ]);
+      } catch (missingObjectError) {
+        const message =
+          missingObjectError instanceof Error
+            ? missingObjectError.message
+            : String(missingObjectError);
+        if (
+          /(?:not a valid object name|bad object|invalid object|does not exist)/i.test(
+            message,
+          )
+        ) {
+          throw new SnapshotAnchorRestoreError(
+            repoDir,
+            ref,
+            sessionId,
+            previousObject,
+            missingObjectError,
+            false,
+          );
+        }
+      }
+      throw error;
+    }
   } catch (error) {
+    if (error instanceof SnapshotAnchorRestoreError) throw error;
     throw new SnapshotAnchorRestoreError(
       repoDir,
       ref,

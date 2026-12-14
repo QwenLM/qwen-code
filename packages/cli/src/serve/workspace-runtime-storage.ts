@@ -81,6 +81,7 @@ export type SnapshotConsumerOperation<T> = (
 
 export type WorkspaceSnapshotConsumerIntent = (() => void) & {
   repoCommonDir?: string;
+  knownNonGit?: boolean;
 };
 
 const unassignedMembershipIntents = new WeakMap<WorkspaceRegistry, number>();
@@ -164,10 +165,9 @@ export async function acquireWorkspaceSnapshotConsumerIntent(
     intent.bindCommonDir(commonDir);
     release.repoCommonDir = commonDir;
   } catch (error) {
-    if (
-      !isNonGitSnapshotAnchorError(error) &&
-      !isMissingSnapshotGitBackend(error)
-    ) {
+    if (isNonGitSnapshotAnchorError(error)) {
+      release.knownNonGit = true;
+    } else if (!isMissingSnapshotGitBackend(error)) {
       intent.release();
       throw error;
     }
@@ -181,7 +181,9 @@ export function retainWorkspaceSnapshotConsumerIntent(
   intent: WorkspaceSnapshotConsumerIntent,
 ): boolean {
   if (intent.repoCommonDir === undefined) {
-    markWorkspaceSnapshotConsumerHistoryUnavailable(registry);
+    if (!intent.knownNonGit) {
+      markWorkspaceSnapshotConsumerHistoryUnavailable(registry);
+    }
     return false;
   }
   let workspaces = retainedSnapshotRegistrations.get(registry);
@@ -203,13 +205,23 @@ export function retainWorkspaceSnapshotConsumerIntent(
 function releaseRetainedSnapshotRegistration(
   registry: WorkspaceRegistry,
   workspaceCwd: string,
-  repoCommonDir: string,
+  repoCommonDir?: string,
 ): void {
   const repos = retainedSnapshotRegistrations.get(registry);
-  const intents = repos?.get(workspaceCwd)?.get(repoCommonDir);
-  if (!intents) return;
-  repos?.get(workspaceCwd)?.delete(repoCommonDir);
-  for (const intent of intents) intent();
+  const byRepo = repos?.get(workspaceCwd);
+  if (!byRepo) return;
+  const matching =
+    repoCommonDir === undefined
+      ? [...byRepo.values()]
+      : [byRepo.get(repoCommonDir)];
+  if (repoCommonDir === undefined) {
+    repos?.delete(workspaceCwd);
+  } else if (matching[0]) {
+    byRepo.delete(repoCommonDir);
+  }
+  for (const intents of matching) {
+    for (const intent of intents ?? []) intent();
+  }
 }
 
 function waitForUnassignedSnapshotIntents(
@@ -290,11 +302,21 @@ async function withSnapshotMembership<T>(
     .then(async () => {
       const pending = pendingAnchorRestores.get(registry)?.get(repoCommonDir);
       for (const [ref, error] of pending ?? []) {
-        await restoreDetachedSnapshotAnchorCommit(
-          error.repoDir,
-          error.sessionId,
-          error.previousObject,
-        );
+        try {
+          await restoreDetachedSnapshotAnchorCommit(
+            error.repoDir,
+            error.sessionId,
+            error.previousObject,
+          );
+        } catch (restoreError) {
+          if (
+            restoreError instanceof SnapshotAnchorRestoreError &&
+            !restoreError.retryable
+          ) {
+            pending?.delete(ref);
+          }
+          throw restoreError;
+        }
         pending?.delete(ref);
       }
       return operation(repoCommonDir, false);
@@ -316,6 +338,7 @@ async function withSnapshotMembership<T>(
       }
       for (const failure of failures) {
         if (!(failure instanceof SnapshotAnchorRestoreError)) continue;
+        if (!failure.retryable) continue;
         const byRepo = pendingAnchorRestores.get(registry) ?? new Map();
         pendingAnchorRestores.set(registry, byRepo);
         const byRef = byRepo.get(repoCommonDir) ?? new Map();
@@ -425,11 +448,14 @@ export function withWorkspaceSnapshotConsumers<T>(
               ? repoCommonDir
               : await worktreeSnapshotAnchorKey(runtime.workspaceCwd);
         } catch (error) {
-          if (isNonGitSnapshotAnchorError(error)) continue;
           if (
-            isMissingSnapshotGitBackend(error) &&
-            (await isMissingSnapshotWorkspace(runtime.workspaceCwd))
+            isNonGitSnapshotAnchorError(error) ||
+            (isMissingSnapshotGitBackend(error) &&
+              (await isMissingSnapshotWorkspace(runtime.workspaceCwd)))
           ) {
+            for (const directory of workspaceChatsDirs(runtime)) {
+              directories.add(directory);
+            }
             continue;
           }
           throw error;
@@ -469,6 +495,12 @@ export async function readWorkspaceSnapshotConsumerHistoryCompleteness(
     await worktreeSnapshotAnchorKey(workspaceCwd);
   } catch (error) {
     if (isNonGitSnapshotAnchorError(error)) return undefined;
+    if (
+      isMissingSnapshotGitBackend(error) &&
+      (await isMissingSnapshotWorkspace(workspaceCwd))
+    ) {
+      return undefined;
+    }
     throw error;
   }
   return (
@@ -494,9 +526,16 @@ export async function withWorkspaceSnapshotConsumerMutation<T>(
   return withSnapshotMembership(
     registry,
     runtime.workspaceCwd,
-    async (repoCommonDir, backendUnavailable) => {
+    async (repoCommonDir, backendUnavailable, workspaceMissing) => {
+      const publishMutation = async () => {
+        const result = await mutation();
+        if (options?.registration) {
+          releaseRetainedSnapshotRegistration(registry, runtime.workspaceCwd);
+        }
+        return result;
+      };
       if (repoCommonDir === undefined) {
-        if (backendUnavailable) {
+        if (backendUnavailable && !workspaceMissing) {
           snapshotHistoryUnavailable.add(registry);
           const store = prepareWorkspaceSnapshotRegistrationStore(registry);
           if (store) {
@@ -507,12 +546,12 @@ export async function withWorkspaceSnapshotConsumerMutation<T>(
             }
           }
         }
-        return mutation();
+        return publishMutation();
       }
       const store = prepareWorkspaceSnapshotRegistrationStore(registry);
       if (!store) {
         snapshotHistoryUnavailable.add(registry);
-        return mutation();
+        return publishMutation();
       }
       for (const candidate of previousRuntime
         ? [previousRuntime, runtime]
@@ -529,21 +568,13 @@ export async function withWorkspaceSnapshotConsumerMutation<T>(
           } catch {
             // In-memory unknown also protects refs when the marker cannot persist.
           }
-          const result = await mutation();
+          const result = await publishMutation();
           if (options?.throwAfterMutation) throw error;
           return result;
         }
       }
       snapshotHistoryUnavailable.delete(registry);
-      const result = await mutation();
-      if (options?.registration) {
-        releaseRetainedSnapshotRegistration(
-          registry,
-          runtime.workspaceCwd,
-          repoCommonDir,
-        );
-      }
-      return result;
+      return publishMutation();
     },
     true,
   );

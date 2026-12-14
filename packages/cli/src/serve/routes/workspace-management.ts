@@ -422,6 +422,8 @@ export function registerWorkspaceManagementRoutes(
       activity: WorkspaceRemovalActivity;
     }
   >();
+  const completedCommittedRemovals = new WeakSet<object>();
+  const committedRemovalRuntimes = new Map<string, WorkspaceRuntime>();
   // Owned Conversations publications ride the same in-flight serialization
   // map (they must keep colliding on cwd and nesting), but they are daemon
   // infrastructure: the capacity projection skips them just like it skips
@@ -2036,11 +2038,16 @@ export function registerWorkspaceManagementRoutes(
   const resolveManagedRuntime = (
     req: Request,
     res: Response,
+    allowCommittedRemoval = false,
   ): WorkspaceRuntime | undefined => {
     const selector = String(req.params['workspace'] ?? '');
     const byId = workspaceRegistry.getManagedByWorkspaceId(selector);
     if (byId && !isInternalWorkspaceRuntime(byId)) return byId;
     if (!isPortableAbsolutePath(selector)) {
+      const committedRemoval = allowCommittedRemoval
+        ? committedRemovalRuntimes.get(selector)
+        : undefined;
+      if (committedRemoval) return committedRemoval;
       res.status(400).json({
         error: '`workspace` must decode to a workspace id or absolute path',
         code: 'workspace_mismatch',
@@ -2052,6 +2059,16 @@ export function registerWorkspaceManagementRoutes(
       selector,
     );
     if (runtime) return runtime;
+    if (allowCommittedRemoval) {
+      const canonicalSelector = canonicalizeIfPresent(selector);
+      const committedRemoval =
+        committedRemovalRuntimes.get(selector) ??
+        [...committedRemovalRuntimes.values()].find(
+          (candidate) =>
+            canonicalizeIfPresent(candidate.workspaceCwd) === canonicalSelector,
+        );
+      if (committedRemoval) return committedRemoval;
+    }
     res.status(400).json({
       error:
         'Workspace mismatch: the requested workspace is not registered with this daemon.',
@@ -2102,6 +2119,13 @@ export function registerWorkspaceManagementRoutes(
       }
       const runtime = resolveManagedRuntime(req, res);
       if (!runtime) return;
+      if (committedRemovals.has(runtime)) {
+        res.status(409).json({
+          error: 'Workspace removal is in progress',
+          code: 'workspace_removal_in_progress',
+        });
+        return;
+      }
       if (inFlight.has(runtime.workspaceCwd)) {
         res.status(409).json({
           error: 'Workspace registration is in progress',
@@ -2184,7 +2208,7 @@ export function registerWorkspaceManagementRoutes(
         sendSealed(res);
         return;
       }
-      const runtime = resolveManagedRuntime(req, res);
+      const runtime = resolveManagedRuntime(req, res, true);
       if (!runtime) return;
       if (runtime.primary) {
         res.status(409).json({
@@ -2337,6 +2361,7 @@ export function registerWorkspaceManagementRoutes(
             runtime,
             undefined,
             () => {
+              if (completedCommittedRemovals.has(removal)) return;
               try {
                 runtimeRemoval.completeDrain(runtime);
               } catch (err) {
@@ -2349,6 +2374,7 @@ export function registerWorkspaceManagementRoutes(
               workspaceRegistry.completeDrain(runtime);
               persistedForgetAwaitingRestart.delete(runtime);
               deps.onWorkspaceRemoved?.(runtime.workspaceCwd);
+              completedCommittedRemovals.add(removal);
             },
             { throwAfterMutation: true },
           );
@@ -2365,6 +2391,7 @@ export function registerWorkspaceManagementRoutes(
         acpDraining = false;
         runtimeCoordinatorDraining = false;
         committedRemovals.delete(runtime);
+        committedRemovalRuntimes.delete(runtime.workspaceId);
         res.status(200).json({
           removed: true,
           workspaceId: runtime.workspaceId,
@@ -2459,6 +2486,7 @@ export function registerWorkspaceManagementRoutes(
           activity,
         };
         committedRemovals.set(runtime, committedRemoval);
+        committedRemovalRuntimes.set(runtime.workspaceId, runtime);
         try {
           workspaceRegistry.commitDrain(runtime);
         } catch (err) {

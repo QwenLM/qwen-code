@@ -16,9 +16,11 @@ import {
   createWorkspaceRuntimeSessionService,
   markWorkspaceSnapshotConsumerHistoryUnavailable,
   prepareWorkspaceSnapshotRegistrationStore,
+  readWorkspaceSnapshotConsumerHistoryCompleteness,
   runWithWorkspaceRuntimeStorage,
   withWorkspaceSnapshotConsumerMutation,
   withWorkspaceSnapshotConsumers,
+  workspaceChatsDirs,
   type SnapshotConsumerOperation,
 } from '../workspace-runtime-storage.js';
 import { releaseDetachedSnapshotAnchorsIfUnused } from './worktree-snapshot-anchor-cleanup.js';
@@ -542,17 +544,37 @@ describe('snapshot directory and store availability', () => {
     expect(preserve).not.toHaveBeenCalled();
   });
 
-  it('silently completes a deleted-root mutation and preserves incomplete history', async () => {
+  it('silently completes a deleted-root mutation without poisoning other repositories', async () => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-deleted-root-quiet-'));
     const target = makeRetentionRepo(root, 'primary');
-    const registry = createWorkspaceRegistry([target.runtime]);
-    await withWorkspaceSnapshotConsumerMutation(
-      registry,
+    const healthy = makeRetentionRepo(root, 'healthy');
+    const nonGitCwd = path.join(root, 'registered-non-git-sibling');
+    fs.mkdirSync(nonGitCwd);
+    const nonGitRuntime = {
+      ...healthy.runtime,
+      workspaceId: 'registered-non-git-sibling',
+      workspaceCwd: nonGitCwd,
+    };
+    const registry = createWorkspaceRegistry([
       target.runtime,
-      undefined,
-      () => undefined,
-    );
+      healthy.runtime,
+      nonGitRuntime,
+    ]);
+    for (const runtime of [target.runtime, healthy.runtime]) {
+      await withWorkspaceSnapshotConsumerMutation(
+        registry,
+        runtime,
+        undefined,
+        () => undefined,
+      );
+    }
     fs.rmSync(target.repo, { recursive: true, force: true });
+    expect(
+      await readWorkspaceSnapshotConsumerHistoryCompleteness(
+        registry,
+        target.runtime.workspaceCwd,
+      ),
+    ).toBeUndefined();
     const mutation = vi.fn();
     await withWorkspaceSnapshotConsumerMutation(
       registry,
@@ -562,7 +584,21 @@ describe('snapshot directory and store availability', () => {
     );
     expect(mutation).toHaveBeenCalledOnce();
     const store = prepareWorkspaceSnapshotRegistrationStore(registry);
-    expect((await store?.readSnapshotConsumerHistory())?.complete).toBe(false);
+    expect((await store?.readSnapshotConsumerHistory())?.complete).toBe(true);
+    await withWorkspaceSnapshotConsumers(
+      registry,
+      healthy.repo,
+      async (directories, canUnanchor, repositoryState) => {
+        expect(repositoryState).toBe('git');
+        expect(directories).toEqual(
+          expect.arrayContaining([
+            ...workspaceChatsDirs(target.runtime),
+            ...workspaceChatsDirs(nonGitRuntime),
+          ]),
+        );
+        expect(canUnanchor()).toBe(true);
+      },
+    );
     const preserve = vi.fn();
     await releaseDetachedSnapshotAnchorsIfUnused({
       service: target.service,

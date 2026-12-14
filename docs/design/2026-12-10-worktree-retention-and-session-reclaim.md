@@ -819,9 +819,18 @@ snapshot formats:
     recording fails after runtime disposal, quarantine retains a process-local
     disposed marker and retries finalization only for the same registered
     runtime; workspace deletion propagates the error rather than reporting a
-    false success, and preserves the committed-removal retry context. This
-    in-memory retry marker is not a promise of quarantine recovery after a
-    daemon restart.
+    false success, and preserves the committed-removal retry context. Retrying
+    that committed removal reuses the pending context and skips already
+    completed drain/removal notifications while retrying consumer persistence.
+    A newer anchor already present when a pending restore's compare-and-swap
+    fails satisfies the obligation instead of retaining stale restoration work.
+    A vanished workspace directory takes the repository-local quiet path
+    without persisting registry-wide unavailable history while its known chats
+    directories remain conservative consumers for every repository scan. A
+    restore whose object no longer exists surfaces a non-retryable failure once
+    and is not requeued. Retrying committed removal does not reconstruct
+    persisted completeness already marked incomplete. This in-memory retry
+    marker is not a promise of quarantine recovery after a daemon restart.
 
     The registration tests cover a held publication validation, an unrelated
     known repository intent, and an unresolved intent becoming known. They
