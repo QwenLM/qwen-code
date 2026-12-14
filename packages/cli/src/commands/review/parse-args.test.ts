@@ -15,7 +15,7 @@ import {
 } from 'vitest';
 import yargs from 'yargs';
 import { join } from 'node:path';
-import { atomicWriteFileSync } from '@qwen-code/qwen-code-core';
+import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import {
   deadlineOption,
   parseArgsCommand,
@@ -84,16 +84,21 @@ vi.mock('node:fs', async (importOriginal) => {
   return { ...mock, default: mock };
 });
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    atomicWriteFileSync: vi.fn((path: unknown, data: unknown) => {
-      fsState.written.set(String(path), String(data));
-    }),
-  };
-});
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/atomicFileWrite.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/utils/atomicFileWrite.js')
+      >();
+    return {
+      ...actual,
+      atomicWriteFileSync: vi.fn((path: unknown, data: unknown) => {
+        fsState.written.set(String(path), String(data));
+      }),
+    };
+  },
+);
 
 vi.mock('../../utils/stdioHelpers.js', () => ({
   writeStdoutLine: vi.fn(),
