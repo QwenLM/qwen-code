@@ -9,7 +9,7 @@ import * as path from 'node:path';
 import { promises as fsp } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
-import { hashDaemonWorkspace } from '@qwen-code/qwen-code-core';
+import { hashDaemonWorkspace } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import { createServeApp } from './server.js';
 import {
   HOOK_PUBLIC_PROJECTION,

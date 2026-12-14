@@ -10,12 +10,14 @@ import type {
   ContentGeneratorConfigSources,
 } from '@qwen-code/qwen-code-core';
 import {
-  buildInstallPlan,
-  findProviderById,
   REASONING_EFFORT_TIERS,
   parseModelReasoningCapabilities,
+} from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import { findProviderById } from '@qwen-code/qwen-code-core/providers/all-providers.js';
+import {
+  buildInstallPlan,
   resolveBaseUrl,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/providers/provider-config.js';
 import {
   resolveReasoningCapabilities,
   resolveReasoningForModel,
