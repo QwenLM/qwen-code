@@ -59,6 +59,72 @@ describe('parseNumericValue', () => {
     });
   });
 
+  it('accepts trailing-symbol currency and space-grouped thousands, rejects leading-zero groups', () => {
+    expect(parseNumericValue('5 €')).toEqual({
+      value: 5,
+      dimension: 'currency',
+      currencySymbol: '€',
+    });
+    expect(parseNumericValue('950 €')).toEqual({
+      value: 950,
+      dimension: 'currency',
+      currencySymbol: '€',
+    });
+    expect(parseNumericValue('-1 234')).toEqual({
+      value: -1234,
+      dimension: 'number',
+    });
+    expect(parseNumericValue('1 200.50')).toEqual({
+      value: 1200.5,
+      dimension: 'number',
+    });
+    for (const ambiguous of ['0,123', '00,123', '0,123.5', '0 123']) {
+      expect(parseNumericValue(ambiguous)).toBeNull();
+    }
+  });
+
+  it('pins the comparator ordering rules: numeric before text, then family rank', () => {
+    expect(compareCellText('42', 'abc')).toBeLessThan(0);
+    expect(compareCellText('abc', '42')).toBeGreaterThan(0);
+    expect(compareCellText('900 ms', '2 KB')).toBeLessThan(0);
+    expect(compareCellText('2 KB', '1.5x')).toBeLessThan(0);
+    expect(compareCellText('42', '900 ms')).toBeLessThan(0);
+    expect(compareCellText('1.5x', '900 ms')).toBeGreaterThan(0);
+  });
+
+  it('skips blank cells when judging mostly-numeric columns at the 0.7 boundary', () => {
+    // Counting blanks would give 3/5 = 0.6 and drop the numeric treatment;
+    // skipping them keeps 3/3 = 1.0 above the 0.7 cut.
+    expect(
+      isMostlyNumericColumn(rowsOf([['1'], ['2'], ['3'], [''], ['']]), 0),
+    ).toBe(true);
+    expect(isMostlyNumericColumn(rowsOf([['1'], ['2'], ['3'], ['']]), 0)).toBe(
+      true,
+    );
+    expect(
+      isMostlyNumericColumn(rowsOf([['1'], ['2'], ['x'], [''], ['']]), 0),
+    ).toBe(false);
+  });
+
+  it('filters percent cells on the normalized fraction scale', () => {
+    expect(matchesNumberFilter('75%', { operator: 'gte', value: '0.75' })).toBe(
+      true,
+    );
+    expect(matchesNumberFilter('75%', { operator: 'gt', value: '0.75' })).toBe(
+      false,
+    );
+    expect(
+      matchesNumberFilter('75%', {
+        operator: 'between',
+        value: '0.5',
+        valueTo: '0.8',
+      }),
+    ).toBe(true);
+    expect(matchesNumberFilter('40%', { operator: 'gte', value: '0.5' })).toBe(
+      false,
+    );
+  });
+
   it('normalizes signed zero to positive zero at parse time', () => {
     for (const token of [
       '-0',
@@ -521,17 +587,47 @@ describe('getSelectionStatistics and formatSelectionStatistic', () => {
     expect(mixedMultiplierPercent.canAggregate).toBe(false);
   });
 
-  it('keeps scalar currency and percent compatibility and normalizes negative zero', () => {
+  it('only aggregates uniform scalar selections and normalizes negative zero', () => {
     const mixedCurrency = getSelectionStatistics(
       fullRange(2),
       rowsOf([['$10'], ['€20']]),
       [0],
     )!;
-    expect(mixedCurrency.canAggregate).toBe(true);
-    expect(mixedCurrency.format).toBe('number');
+    expect(mixedCurrency.numericCount).toBe(2);
+    expect(mixedCurrency.canAggregate).toBe(false);
+
+    const sameCurrency = getSelectionStatistics(
+      fullRange(2),
+      rowsOf([['$10'], ['$20']]),
+      [0],
+    )!;
+    expect(sameCurrency.canAggregate).toBe(true);
+    expect(sameCurrency.format).toBe('currency');
+    expect(formatSelectionStatistic(sameCurrency.sum, sameCurrency, 'en')).toBe(
+      '$30',
+    );
+
+    const percentPlusPlain = getSelectionStatistics(
+      fullRange(2),
+      rowsOf([['50%'], ['42']]),
+      [0],
+    )!;
+    expect(percentPlusPlain.numericCount).toBe(2);
+    expect(percentPlusPlain.canAggregate).toBe(false);
+
+    const tinyNegativePercent = getSelectionStatistics(
+      fullRange(3),
+      rowsOf([['70%'], ['-30%'], ['-40%']]),
+      [0],
+    )!;
+    expect(tinyNegativePercent.canAggregate).toBe(true);
     expect(
-      formatSelectionStatistic(mixedCurrency.sum, mixedCurrency, 'en'),
-    ).toBe('30');
+      formatSelectionStatistic(
+        tinyNegativePercent.sum,
+        tinyNegativePercent,
+        'en',
+      ),
+    ).toBe('0%');
 
     const negZeroDuration = getSelectionStatistics(
       fullRange(1),

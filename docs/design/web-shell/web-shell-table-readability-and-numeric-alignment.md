@@ -3,11 +3,11 @@
 > 中文版：[web-shell-table-readability-and-numeric-alignment.zh-CN.md](./web-shell-table-readability-and-numeric-alignment.zh-CN.md)
 
 - **Status:** Implemented
-- **Scope:** `packages/web-shell/client/components/messages/` (Slice B of the Web Shell Markdown table usability improvements)
+- **Scope:** `packages/web-shell/client/components/messages/` plus its collocated tests, `packages/web-shell/client/e2e/` specs and `packages/web-shell/client/test/` (Slice B of the Web Shell Markdown table usability improvements). Interactive Web Shell only: exported HTML transcripts force the basic table renderer (`PlainMarkdownTable`), so the clamped cells, tabular numerals, unit sorting and cell dialog described here do not appear in exported documents; the exported-transcript JS budget still gates the shared bundle.
 
 ## 1. Problem Statement
 
-`EnhancedMarkdownTable` powers Markdown tables across interactive Web Shell sessions and exported HTML transcripts. Three readability and numeric-usability gaps degrade real-world engineering tables (benchmark summaries, PR tables, latency/memory reports, error matrices):
+`EnhancedMarkdownTable` powers Markdown tables in interactive Web Shell sessions (exported HTML transcripts force the basic renderer and are out of scope for these behaviors). Three readability and numeric-usability gaps degrade real-world engineering tables (benchmark summaries, PR tables, latency/memory reports, error matrices):
 
 1. **60-character truncation cliff:** Data cells previously gated collapsing and overflow tooltips on a hardcoded `value.length > 60 || lineCount > 3` predicate, and then applied `-webkit-line-clamp: 1`. A 55-character cell wrapped across 3–4 full lines in a narrow column with no overflow tooltip, while a 61-character cell abruptly collapsed to a single line.
 2. **Cramped bold cell-details dialog & rotated-only touch double-tap:** Double-clicking a cell opened a dialog whose value box rendered with `font-semibold` inside a fixed `max-h-[200px]` scroll container, making long explanations, stack traces, and code snippets tiring to read even on large displays. On touch devices, synthesized double-tap opening was gated on `isLandscapeRotated`, leaving ordinary portrait inline and portrait fullscreen tables unresponsive on iOS/WebKit (which does not reliably synthesize `dblclick` from two touch taps).
@@ -40,6 +40,7 @@
   1. A static text heuristic (`value.length > 60 || lineCount > DENSITY_MAX_LINES[density]`) so layout-free environments (such as jsdom) keep full backward compatibility.
   2. Live DOM overflow measurement (`hasMeasuredOverflow`) piggybacked onto the existing header `ResizeObserver` callback (zero extra `ResizeObserver` instances and zero tear-down during resize-drag frames) plus a `useLayoutEffect` on layout/data dependencies.
   3. Keeping the `Collapse text` action mounted while `longTextExpanded` is active on a non-empty table.
+     The static character heuristic only drives the affordance when no layout is available (e.g. jsdom); in a real browser the affordance follows measured overflow only, so a long single-line cell that fits its column offers no Expand control. Expanding resets the measured-overflow flag so an empty filtered table never keeps offering Collapse.
 
 ### 3.2 Cell Details Dialog & All-Touch Double-Tap
 
@@ -54,15 +55,16 @@
 
 ### 3.3 Dimension-Aware Numeric Module, Tabular Numerals, and Auto End-Alignment
 
-- Extract `packages/web-shell/client/components/messages/table-value-format.ts` containing `parseNumericValue`, `parseNumber`, `areDimensionsComparable`, `compareCellText`, `matchesNumberFilter`, `isMostlyNumericColumn`, `getSelectionRowBounds`, `getSelectedColumnIndexes`, `getSelectionStatistics`, and `formatSelectionStatistic`.
+- Extract `packages/web-shell/client/components/messages/table-value-format.ts` containing `parseNumericValue`, `areDimensionsComparable`, `compareCellText`, `matchesNumberFilter`, `isMostlyNumericColumn`, `getSelectionRowBounds`, `getSelectedColumnIndexes`, `getSelectionStatistics`, and `formatSelectionStatistic`.
 - **Supported dimensions & normalization:**
-  - `number`: signed plain numbers (`+`, `-`, Unicode `−`), leading-dot decimals (`.5`), valid thousand-separated numbers (`1,234.56`).
+  - `number`: signed plain numbers (`+`, `-`, Unicode `−`), leading-dot decimals (`.5`), comma- or space-grouped thousands without leading-zero groups (`1,234.56`, `1 200.50`; `0,123` is rejected as ambiguous).
   - `percent`: signed percentages normalized as fractions (`75%` → `0.75`, `+3.5%` → `0.035`).
-  - `currency`: single leading currency symbol (`$`, `€`, `£`, `¥`, `₹`) with optional single sign before or after the symbol (`-$10`, `$-10`, `+$25`).
+  - `currency`: single leading or trailing currency symbol (`$`, `€`, `£`, `¥`, `₹`) with an optional single sign (`-$10`, `$-10`, `+$25`, `950 €`).
   - `duration`: case-sensitive `ns`, `µs`, `μs`, `us`, `ms`, `s`, `min` normalized to milliseconds.
   - `bytes-base` (`B`), `bytes-dec` (`KB`, `kB`, `MB`, `GB`, `TB`, base 1000), and `bytes-bin` (`KiB`, `MiB`, `GiB`, `TiB`, base 1024), normalized to bytes.
   - `multiplier`: `x`, `X`, `×` preserving `×` when uniform.
 - **Strict false-positive guards:** All matchers are full-string anchored and case-sensitive. Non-numeric or ambiguous tokens (`v2.0`, `#123`, `2026-12-14`, `10a`, `foo12ms`, bare `s`/`B`, `10b`, `10kb`, `10Mb`, `10S`, `10m`, `10h`, `1.2.3`, `1,2`, `12 34`, `$$10`, `-$-10`, `1e5`) return `null`.
+- **Scalar addability and percent filtering:** within the `scalar` family, sums/averages are published only when every selected cell is the same kind (all plain, all percent, or all one currency symbol); mixing `$10` with `€20` or `50%` with `42` reports counts but no aggregate. Percent cells keep the legacy normalized-fraction filter scale (`0.75` matches `75%`), and a number filter whose dimension cannot compare against the column's own dimension is treated as inactive rather than blanking the table.
 - **Dimension safety in comparison, filtering, and selection statistics:**
   - `compareCellText` is a lexicographic total order: numeric cells sort before text cells, and numeric cells order by dimension-family rank (`scalar`, `duration`, `bytes`, `multiplier`) then normalized magnitude, with locale as tie-break. Mixing per-pair numeric and locale comparisons across families would make the comparator non-transitive (e.g. `900 ms < 1.2 s < 2 KB < 900 ms`) and leave `Array.sort` order engine-dependent; the total order keeps mixed-family column sorting deterministic. `matchesNumberFilter` compares normalized values only when dimensions belong to the same comparison family.
   - `getSelectionStatistics` computes `canAggregate`: same-family selections aggregate and format adaptively (e.g., `900 ms + 1.2 s` → `2.1 s`, `120 KB + 1.5 MB` → `1.62 MB`, `512 KiB + 1.5 MiB` → `2 MiB`, with `B` folding cleanly into either pure decimal or pure binary byte selections). Incompatible mixed-dimension selections (e.g., `duration + bytes`, `bytes-dec + bytes-bin`, `duration + number`) keep `selectedCount`, `nonEmptyCount`, and `numericCount` visible while setting `canAggregate = false` so `Sum`/`Average`/`Min`/`Max` are safely omitted.

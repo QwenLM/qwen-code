@@ -3460,7 +3460,7 @@ describe('EnhancedMarkdownTable', () => {
     expect(container.textContent).not.toContain('--$');
   });
 
-  it('uses plain number formatting for mixed currencies', () => {
+  it('omits aggregates for mixed currencies that were never converted', () => {
     const container = renderTableContent([
       <thead key="head">
         <tr>
@@ -3479,10 +3479,9 @@ describe('EnhancedMarkdownTable', () => {
 
     dragCells(dataCell(container, 0, 0), dataCell(container, 1, 0));
 
-    expect(container.textContent).toContain('Sum 30');
-    expect(container.textContent).toContain('Average 15');
-    expect(container.textContent).not.toContain('Sum $');
-    expect(container.textContent).not.toContain('Sum €');
+    expect(container.textContent).toContain('Numeric 2');
+    expect(container.textContent).not.toContain('Sum ');
+    expect(container.textContent).not.toContain('Average ');
   });
 
   it('normalizes negative zero in selection statistics', () => {

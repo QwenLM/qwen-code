@@ -66,7 +66,7 @@ async function openTableSession(
 }
 
 test.describe('table readability, numeric typography, and touch double-tap', () => {
-  test('clamps long text softly without a 60-char cliff and supports unit-aware sorting and stats', async ({
+  test('clamps long text softly without a 60-char cliff and supports unit-aware sorting and stats @smoke', async ({
     page,
   }, testInfo) => {
     expect(TEXT_55.length).toBe(55);
@@ -268,7 +268,7 @@ test.describe('table readability, numeric typography, and touch double-tap', () 
     expect(boxMetrics.height).toBeLessThanOrEqual(484);
   });
 
-  test('opens cell details on portrait inline touch double-tap without rotated fullscreen', async ({
+  test('opens cell details on portrait inline touch double-tap without rotated fullscreen @smoke', async ({
     browser,
   }, testInfo) => {
     const context = await browser.newContext({
@@ -506,5 +506,35 @@ test.describe('table readability, numeric typography, and touch double-tap', () 
     } finally {
       await touch.close();
     }
+  });
+
+  test('offers no Expand affordance for long single-line text that fits its column', async ({
+    page,
+  }, testInfo) => {
+    const longSingleLine = 'A'.repeat(70);
+    const markdown = [
+      '## Fits Column',
+      '',
+      '| Note |',
+      '| --- |',
+      `| ${longSingleLine} |`,
+    ].join('\n');
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await openTableSession(page, testInfo, markdown, 'Fits Column');
+    const shell = page.locator('[data-selection-copy-table]').first();
+    await expect(shell).toBeVisible();
+    const metrics = await shell
+      .locator(
+        'td[data-row-index="0"][data-column-index="0"] [data-overflow-tooltip="cell"]',
+      )
+      .first()
+      .evaluate((el) => ({
+        sh: el.scrollHeight,
+        ch: el.clientHeight,
+      }));
+    expect(metrics.sh).toBeLessThanOrEqual(metrics.ch);
+    await expect(page.getByRole('button', { name: 'Expand text' })).toHaveCount(
+      0,
+    );
   });
 });

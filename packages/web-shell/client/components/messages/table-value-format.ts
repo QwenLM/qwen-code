@@ -68,9 +68,9 @@ export interface TableRowCellsLike {
 }
 
 const NUMBER_BODY =
-  '(?:\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|\\d+(?:\\.\\d+)?|\\.\\d+)';
+  '(?:[1-9]\\d{0,2}(?:,\\d{3})+(?:\\.\\d+)?|[1-9]\\d{0,2}(?: \\d{3})+(?:\\.\\d+)?|\\d+(?:\\.\\d+)?|\\.\\d+)';
 const CURRENCY_RE = new RegExp(
-  `^([+\\-\\u2212])?\\s*([$€£¥₹])\\s*([+\\-\\u2212])?\\s*(${NUMBER_BODY})$`,
+  `^([+\\-\\u2212])?\\s*(?:([$€£¥₹])\\s*([+\\-\\u2212])?\\s*(${NUMBER_BODY})|(${NUMBER_BODY})\\s*([$€£¥₹]))$`,
 );
 const PERCENT_RE = new RegExp(`^([+\\-\\u2212])?(${NUMBER_BODY})\\s*%$`);
 const UNIT_VALUE_RE = new RegExp(
@@ -109,7 +109,7 @@ function parseSignedMagnitude(
   sign: string | undefined,
   body: string,
 ): number | null {
-  const magnitude = Number(body.replace(/,/g, ''));
+  const magnitude = Number(body.replace(/[,\s]/g, ''));
   if (!Number.isFinite(magnitude)) return null;
   const isNegative = sign === '-' || sign === '\u2212';
   const signed = isNegative ? -magnitude : magnitude;
@@ -122,8 +122,18 @@ export function parseNumericValue(value: string): ParsedNumericValue | null {
 
   const currencyMatch = CURRENCY_RE.exec(trimmed);
   if (currencyMatch) {
-    const [, signBefore, symbol, signAfter, body] = currencyMatch;
+    const [
+      ,
+      signBefore,
+      symbolLead,
+      signAfter,
+      bodyLead,
+      bodyTrail,
+      symbolTrail,
+    ] = currencyMatch;
     if (signBefore && signAfter) return null;
+    const symbol = symbolLead ?? symbolTrail;
+    const body = bodyLead ?? bodyTrail;
     const parsed = parseSignedMagnitude(signBefore ?? signAfter, body!);
     if (parsed === null) return null;
     return {
@@ -262,7 +272,9 @@ export function matchesNumberFilter(
   ) {
     return false;
   }
-
+  // Percent cells keep the legacy normalized-fraction filter scale: a filter
+  // of `0.75` matches `75%`. Cross-dimension filters are rejected upstream by
+  // normalizeFilter so they cannot blank the table.
   switch (filter.operator) {
     case 'gt':
       return cellParsed.value > filterParsed.value;
@@ -378,8 +390,8 @@ export function getSelectionStatistics(
   let min = Infinity;
   let max = -Infinity;
   let family: StatFamily | null = null;
-  let allPercent = true;
-  let allCurrency = true;
+  let scalarKind: 'percent' | 'currency' | 'number' | null = null;
+  let scalarUniform = true;
   let currencySymbol: string | undefined;
   let allTimesSign = true;
 
@@ -402,13 +414,29 @@ export function getSelectionStatistics(
       min = Math.min(min, parsed.value);
       max = Math.max(max, parsed.value);
 
-      allPercent = allPercent && parsed.dimension === 'percent';
-      if (parsed.dimension !== 'currency' || !parsed.currencySymbol) {
-        allCurrency = false;
-      } else if (currencySymbol === undefined) {
-        currencySymbol = parsed.currencySymbol;
-      } else if (currencySymbol !== parsed.currencySymbol) {
-        allCurrency = false;
+      if (
+        parsed.dimension === 'number' ||
+        parsed.dimension === 'percent' ||
+        parsed.dimension === 'currency'
+      ) {
+        const kind =
+          parsed.dimension === 'percent'
+            ? 'percent'
+            : parsed.dimension === 'currency'
+              ? 'currency'
+              : 'number';
+        if (scalarKind === null) {
+          scalarKind = kind;
+        } else if (scalarKind !== kind) {
+          scalarUniform = false;
+        }
+        if (parsed.dimension === 'currency') {
+          if (currencySymbol === undefined) {
+            currencySymbol = parsed.currencySymbol;
+          } else if (currencySymbol !== parsed.currencySymbol) {
+            scalarUniform = false;
+          }
+        }
       }
       if (parsed.dimension === 'multiplier') {
         allTimesSign = allTimesSign && parsed.multiplierSymbol === '×';
@@ -418,16 +446,25 @@ export function getSelectionStatistics(
 
   if (selectedCount === 0) return null;
   const canAggregate =
-    numericCount > 0 && family !== null && family !== 'mixed';
+    numericCount > 0 &&
+    family !== null &&
+    family !== 'mixed' &&
+    (family !== 'scalar' || scalarUniform);
 
   let format: SelectionStatisticsFormat = 'number';
-  if (numericCount > 0 && family !== null && family !== 'mixed') {
+  if (
+    numericCount > 0 &&
+    family !== null &&
+    family !== 'mixed' &&
+    (family !== 'scalar' || scalarUniform)
+  ) {
     if (family === 'scalar') {
-      format = allPercent
-        ? 'percent'
-        : allCurrency && currencySymbol
-          ? 'currency'
-          : 'number';
+      format =
+        scalarKind === 'percent'
+          ? 'percent'
+          : scalarKind === 'currency' && currencySymbol
+            ? 'currency'
+            : 'number';
     } else if (family === 'bytes-base' || family === 'bytes-dec') {
       format = 'bytes-dec';
     } else {
@@ -504,10 +541,12 @@ export function formatSelectionStatistic(
   const normalizedValue = Object.is(value, -0) ? 0 : value;
   const locale = language === 'en' ? 'en-US' : language;
   if (statistics.format === 'percent') {
+    const roundedPercent =
+      Math.abs(normalizedValue) < 5e-7 ? 0 : normalizedValue;
     return new Intl.NumberFormat(locale, {
       style: 'percent',
       maximumFractionDigits: 6,
-    }).format(normalizedValue);
+    }).format(roundedPercent);
   }
   if (statistics.format === 'duration') {
     return formatDurationStatistic(normalizedValue, locale);

@@ -3,11 +3,11 @@
 > English version: [web-shell-table-readability-and-numeric-alignment.md](./web-shell-table-readability-and-numeric-alignment.md)
 
 - **状态：** 已实现
-- **范围：** `packages/web-shell/client/components/messages/`（Web Shell Markdown 表格体验改进切片 B）
+- **范围：** `packages/web-shell/client/components/messages/` 及其同置测试、`packages/web-shell/client/e2e/` 规格与 `packages/web-shell/client/test/`（Web Shell Markdown 表格体验改进切片 B）。仅交互式 Web Shell：导出 HTML 转录强制基础表格渲染器（`PlainMarkdownTable`），本文描述的截断单元格、等宽数字、量纲排序与单元格弹窗不出现在导出文档中；导出转录 JS 体积门仍约束共享 bundle。
 
 ## 1. 背景与问题
 
-`EnhancedMarkdownTable` 同时服务于交互式 Web Shell 会话与导出 HTML 转录文档。在真实工程表格（评测基准汇总、PR 列表、耗时/内存报表、错误矩阵）中，当前存在三类体验缺口：
+`EnhancedMarkdownTable` 服务于交互式 Web Shell 会话（导出 HTML 转录强制基础渲染器，不在这些行为范围内）。在真实工程表格（评测基准汇总、PR 列表、耗时/内存报表、错误矩阵）中，当前存在三类体验缺口：
 
 1. **60 字符截断断崖：** 数据单元格原先以硬编码阈值 `value.length > 60 || lineCount > 3` 决定是否折叠和挂载溢出提示，且折叠后统一施加 `-webkit-line-clamp: 1`。这导致 55 字符单元格在窄列中折成 3–4 行完整展示且无溢出提示，而 61 字符单元格反而骤然压成单行。
 2. **单元格详情弹窗排版压抑 & 触屏双轻点仅限旋转横屏：** 双击打开单元格详情弹窗时，内容框固定使用 `font-semibold` 和 `max-h-[200px]`，长段说明、报错堆栈与代码片段全部加粗且在大屏/全屏下也被限制在 200px 高度内滚动。此外，触屏合成双轻点仅在 `isLandscapeRotated` 为真时启用，普通竖屏内联表和竖屏全屏表在 iOS/WebKit（不保证由两次触摸合成 `dblclick`）下双击单元格常常无响应。
@@ -40,6 +40,7 @@
   1. 静态文本估算（`value.length > 60 || lineCount > DENSITY_MAX_LINES[density]`），保证在无真实布局引擎的 jsdom 环境下与既有单测契约完全兼容；
   2. 真实 DOM 溢出测量（`hasMeasuredOverflow`），复用到既有的表头 `ResizeObserver` 回调中（零新增 `ResizeObserver` 实例、列宽拖拽帧零拆建）并配合 `useLayoutEffect` 在结构/密度/列宽变化时重测；
   3. 展开态（`longTextExpanded === true`）且表格非空时保持「收起文本」按钮可见。
+     静态字符启发式仅在无布局环境（如 jsdom）驱动该 affordance；真实浏览器中 affordance 只跟随实测溢出，故适配列宽的长单行单元格不提供 Expand。展开时复位实测溢出标志，使空过滤表不再残留 Collapse。
 
 ### 3.2 单元格详情弹窗排版与全触屏双轻点
 
@@ -54,15 +55,16 @@
 
 ### 3.3 量纲感知数值模块、等宽数字与自动右对齐
 
-- 抽出 `packages/web-shell/client/components/messages/table-value-format.ts`，集中承载 `parseNumericValue`、`parseNumber`、`areDimensionsComparable`、`compareCellText`、`matchesNumberFilter`、`isMostlyNumericColumn`、`getSelectionRowBounds`、`getSelectedColumnIndexes`、`getSelectionStatistics` 与 `formatSelectionStatistic`。
+- 抽出 `packages/web-shell/client/components/messages/table-value-format.ts`，集中承载 `parseNumericValue`、`areDimensionsComparable`、`compareCellText`、`matchesNumberFilter`、`isMostlyNumericColumn`、`getSelectionRowBounds`、`getSelectedColumnIndexes`、`getSelectionStatistics` 与 `formatSelectionStatistic`。
 - **支持量纲与基准换算：**
-  - `number`：支持 `+`、`-`、Unicode `−` 符号、无前导零小数（`.5`）及合法千分位逗号（`1,234.56`）。
+  - `number`：支持 `+`、`-`、Unicode `−` 符号、无前导零小数（`.5`）、逗号或空格千分位且首组无前导零（`1,234.56`、`1 200.50`；`0,123` 视为歧义拒绝）。
   - `percent`：带符号百分比换算为小数比例（`75%` → `0.75`、`+3.5%` → `0.035`）。
-  - `currency`：单一前置货币符号（`$`、`€`、`£`、`¥`、`₹`），允许符号前后至多一个正负号（`-$10`、`$-10`、`+$25`）。
+  - `currency`：单一前置或后置货币符号（`$`、`€`、`£`、`¥`、`₹`），允许至多一个正负号（`-$10`、`$-10`、`+$25`、`950 €`）。
   - `duration`：大小写敏感的 `ns`、`µs`、`μs`、`us`、`ms`、`s`、`min`，统一换算至毫秒。
   - `bytes-base`（`B`）、`bytes-dec`（`KB`、`kB`、`MB`、`GB`、`TB`，1000 进制）与 `bytes-bin`（`KiB`、`MiB`、`GiB`、`TiB`，1024 进制），换算至字节。
   - `multiplier`：`x`、`X`、`×`，全选 `×` 时保留 `×` 符号。
 - **严格防误伤守卫：** 所有解析正则均整串锚定且区分大小写。非数值或歧义文本（`v2.0`、`#123`、`2026-12-14`、`10a`、`foo12ms`、单独 `s`/`B`、`10b`、`10kb`、`10Mb`、`10S`、`10m`、`10h`、`1.2.3`、`1,2`、`12 34`、`$$10`、`-$-10`、`1e5` 等）统一返回 `null`。
+- **scalar 可加性与 percent 过滤：** scalar 族内仅当选区全为同一种（全纯数、全 percent、或同一货币符号）才发布总和/均值；`$10` 混 `€20`、`50%` 混 `42` 只报计数不给聚合。percent 单元格沿用legacy归一化分数过滤刻度（`0.75` 匹配 `75%`）；与列自身量纲不可比较的数字过滤视为未生效，而非把表滤空。
 - **排序、筛选与统计的量纲隔离：**
   - `compareCellText` 为字典式全序：数值单元格排在文本单元格之前，数值单元格按量纲族秩（`scalar`、`duration`、`bytes`、`multiplier`）再按换算后量值排序，locale 仅作同值 tie-break。若跨族逐对混用数值与 locale 比较会使比较器非传递（如 `900 ms < 1.2 s < 2 KB < 900 ms`），导致 `Array.sort` 顺序依赖引擎；全序保证混族列排序确定。`matchesNumberFilter` 仅在同比较族内按换算后基准值比较。
   - `getSelectionStatistics` 输出 `canAggregate`：同族选区自动聚合与自适应单位格式化（如 `900 ms + 1.2 s` → `2.1 s`、`120 KB + 1.5 MB` → `1.62 MB`、`512 KiB + 1.5 MiB` → `2 MiB`，`B` 可自然融入纯十进制或纯二进制字节选区）；不同量纲混选（如耗时 + 字节、十进制字节 + 二进制字节、耗时 + 纯数字）保留 `Selected`、`Non-empty`、`Numeric` 计数，同时置 `canAggregate = false` 安全隐藏 `Sum`/`Average`/`Min`/`Max`，避免跨量纲乱加总。

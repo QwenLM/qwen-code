@@ -755,3 +755,178 @@ describe('numeric auto right-alignment, engineering unit sorting, and safe stati
     expect(rowTexts(container)).toEqual(['cold|1.2 s|1.5 MB|1.5x']);
   });
 });
+
+describe('double-tap window cancel points and overflow affordance root cause', () => {
+  const bench = [
+    <thead key="h">
+      <tr>
+        <th>Case</th>
+        <th>Latency</th>
+      </tr>
+    </thead>,
+    <tbody key="b">
+      <tr>
+        <td>cold</td>
+        <td>1.2 s</td>
+      </tr>
+      <tr>
+        <td>warm</td>
+        <td>900 ms</td>
+      </tr>
+    </tbody>,
+  ];
+
+  function tap(element: Element) {
+    act(() => {
+      element.dispatchEvent(
+        touchEvent('touchstart', [{ clientX: 10, clientY: 10 }]),
+      );
+      element.dispatchEvent(touchEvent('touchend', []));
+    });
+  }
+
+  it('clears the pending tap on sort, filter confirm, touchcancel and the hold timer', () => {
+    vi.useFakeTimers();
+    const { container, portalRoot } = renderTable(bench);
+    const cell = dataCell(container, 0, 1);
+    const dialogOpen = () =>
+      portalRoot.querySelector('[role="dialog"]') !== null;
+
+    tap(cell);
+    click(container.querySelector('button[aria-label="Sort by Latency"]')!);
+    vi.advanceTimersByTime(120);
+    tap(cell);
+    expect(dialogOpen()).toBe(false);
+
+    vi.advanceTimersByTime(400);
+    tap(cell);
+    click(container.querySelector('button[aria-label="Filter Latency"]')!);
+    act(() => {
+      vi.advanceTimersByTime(100);
+    });
+    click(textButton(portalRoot, 'Confirm'));
+    vi.advanceTimersByTime(120);
+    tap(cell);
+    expect(dialogOpen()).toBe(false);
+
+    vi.advanceTimersByTime(400);
+    tap(cell);
+    act(() => {
+      cell.dispatchEvent(touchEvent('touchcancel', []));
+    });
+    vi.advanceTimersByTime(120);
+    tap(cell);
+    expect(dialogOpen()).toBe(false);
+
+    vi.advanceTimersByTime(400);
+    act(() => {
+      cell.dispatchEvent(
+        touchEvent('touchstart', [{ clientX: 10, clientY: 10 }]),
+      );
+      vi.advanceTimersByTime(320);
+      cell.dispatchEvent(touchEvent('touchend', []));
+    });
+    vi.advanceTimersByTime(120);
+    tap(cell);
+    expect(dialogOpen()).toBe(false);
+
+    // Positive control: an uninterrupted quick pair still opens the dialog.
+    vi.advanceTimersByTime(400);
+    tap(cell);
+    vi.advanceTimersByTime(120);
+    tap(cell);
+    expect(dialogOpen()).toBe(true);
+  });
+
+  it('offers no Expand affordance for long single-line text that fits when layout is available', () => {
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          resizeCallbacks.push(callback);
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const longSingleLine = 'A'.repeat(70);
+    const { container } = renderTable([
+      <thead key="h">
+        <tr>
+          <th>Note</th>
+        </tr>
+      </thead>,
+      <tbody key="b">
+        <tr>
+          <td>{longSingleLine}</td>
+        </tr>
+      </tbody>,
+    ]);
+    const cellText = dataCell(container, 0, 0).querySelector<HTMLElement>(
+      '[data-overflow-tooltip="cell"]',
+    )!;
+    Object.defineProperty(cellText, 'clientHeight', {
+      configurable: true,
+      value: 40,
+    });
+    Object.defineProperty(cellText, 'scrollHeight', {
+      configurable: true,
+      value: 40,
+    });
+    act(() => {
+      for (const cb of resizeCallbacks) cb([], {} as ResizeObserver);
+    });
+    expect(container.textContent).not.toContain('Expand text');
+  });
+
+  it('drops the Collapse affordance when filtering every row away while expanded', () => {
+    const { container, portalRoot } = renderTable([
+      <thead key="h">
+        <tr>
+          <th>Note</th>
+        </tr>
+      </thead>,
+      <tbody key="b">
+        <tr>
+          <td>{'B'.repeat(80)}</td>
+        </tr>
+      </tbody>,
+    ]);
+    click(textButton(container, 'Expand text'));
+    expect(textButton(container, 'Collapse text')).toBeDefined();
+    click(container.querySelector('button[aria-label="Filter Note"]')!);
+    const textInput = portalRoot.querySelector<HTMLInputElement>(
+      'input[name="markdown-table-text-filter-0"]',
+    )!;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )?.set;
+    act(() => {
+      setter?.call(textInput, 'zzz-no-match');
+      textInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    click(textButton(portalRoot, 'Confirm'));
+    expect(container.textContent).not.toContain('Collapse text');
+  });
+
+  it('treats a number filter that cannot compare against the column dimension as inactive', () => {
+    const { container, portalRoot } = renderTable(bench);
+    click(container.querySelector('button[aria-label="Filter Latency"]')!);
+    const numberInput = portalRoot.querySelector<HTMLInputElement>(
+      'input[name="markdown-table-number-filter-1"]',
+    )!;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )?.set;
+    act(() => {
+      setter?.call(numberInput, '500');
+      numberInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    click(textButton(portalRoot, 'Confirm'));
+    expect(rowTexts(container)).toEqual(['cold|1.2 s', 'warm|900 ms']);
+  });
+});

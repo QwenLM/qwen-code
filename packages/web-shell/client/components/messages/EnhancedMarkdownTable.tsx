@@ -871,8 +871,17 @@ function normalizeFilter(
       filter.numberFilter.operator === 'between'
         ? parseNumericValue(valueTo ?? '')
         : null;
-    if (
+    // A number filter that cannot compare against the column's own dimension
+    // would blank the table with no message; treat it as inactive instead.
+    const columnFamily = allOptionValues
+      .map((option) => parseNumericValue(option))
+      .find((parsed) => parsed !== null)?.dimension;
+    const comparable =
       parsedValue !== null &&
+      (columnFamily === undefined ||
+        areDimensionsComparable(parsedValue.dimension, columnFamily));
+    if (
+      comparable &&
       (filter.numberFilter.operator !== 'between' ||
         (parsedValueTo !== null &&
           areDimensionsComparable(
@@ -2102,6 +2111,7 @@ export function EnhancedTable({
   const [cellDialog, setCellDialog] = useState<CellDialogState | null>(null);
   const [longTextExpanded, setLongTextExpanded] = useState(false);
   const [hasMeasuredOverflow, setHasMeasuredOverflow] = useState(false);
+  const [hasLayoutAvailable, setHasLayoutAvailable] = useState(false);
   const [density, setDensity] = useState<TableDensity>('standard');
   const [frozenColumnShadowLeft, setFrozenColumnShadowLeft] = useState<
     number | null
@@ -2501,6 +2511,7 @@ export function EnhancedTable({
     setCellDialog(null);
     setLongTextExpanded(false);
     setHasMeasuredOverflow(false);
+    setHasLayoutAvailable(false);
     setDensity('standard');
     resetCopiedVisible();
     resetCopiedSelection();
@@ -3206,7 +3217,12 @@ export function EnhancedTable({
   const resizingColumnRef = useRef(resizingColumn);
   resizingColumnRef.current = resizingColumn;
   const measureCellOverflow = useCallback(() => {
-    if (longTextExpandedRef.current) return;
+    if (longTextExpandedRef.current) {
+      // Expanded cells are not clamped; drop any stale overflow flag so an
+      // empty filtered table does not keep offering "Collapse text".
+      setHasMeasuredOverflow(false);
+      return;
+    }
     // Column widths commit once per animation frame during a resize drag;
     // measuring every frame would rescan every cell for a non-final width.
     if (resizingColumnRef.current !== null) return;
@@ -3219,12 +3235,16 @@ export function EnhancedTable({
       '[data-overflow-tooltip="cell"], [data-overflow-tooltip="detail-value"]',
     );
     let overflowing = false;
+    let layoutAvailable = false;
     for (const node of nodes) {
+      if (node.clientHeight > 0) layoutAvailable = true;
       if (isElementOverflowing(node)) {
         overflowing = true;
-        break;
       }
     }
+    setHasLayoutAvailable((current) =>
+      current === layoutAvailable ? current : layoutAvailable,
+    );
     setHasMeasuredOverflow((current) =>
       current === overflowing ? current : overflowing,
     );
@@ -3716,7 +3736,7 @@ export function EnhancedTable({
     visibleRows,
   ]);
   const hasLongText =
-    hasStaticLongText ||
+    (hasStaticLongText && !hasLayoutAvailable) ||
     hasMeasuredOverflow ||
     (longTextExpanded &&
       visibleRows.length > 0 &&

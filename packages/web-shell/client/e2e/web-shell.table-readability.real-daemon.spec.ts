@@ -49,6 +49,8 @@ async function openTableSession(
 }
 
 test.describe('real daemon + real browser table readability', () => {
+  // Cold daemon boot + REST turn + browser render can exceed the default 60 s.
+  test.setTimeout(240_000);
   test('serves clamping, numeric alignment, unit sorting, stats and cell dialog from a real serve process', async ({
     page,
   }) => {

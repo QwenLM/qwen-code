@@ -10,16 +10,11 @@ import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../../../..');
-
-function dirname(p: string): string {
-  const i = p.lastIndexOf('/');
-  return i <= 0 ? '/' : p.slice(0, i);
-}
 
 function startStubModel(markdown: string, port: number): Promise<Server> {
   const server = createServer((req, res) => {
@@ -79,7 +74,8 @@ function startStubModel(markdown: string, port: number): Promise<Server> {
       res.end(JSON.stringify(payload));
     });
   });
-  return new Promise((resolveListen) => {
+  return new Promise((resolveListen, rejectListen) => {
+    server.once('error', rejectListen);
     server.listen(port, '127.0.0.1', () => resolveListen(server));
   });
 }
@@ -98,14 +94,16 @@ export function buildDaemonEnv(
   const env = { ...base };
   for (const key of Object.keys(env)) {
     if (
-      key.startsWith('QWEN_CODE_') ||
-      key.startsWith('QWEN_SERVER_') ||
+      key.startsWith('QWEN_') ||
       key.startsWith('OPENAI_') ||
-      key === 'QWEN_MODEL' ||
-      key === 'QWEN_HOME' ||
-      key === 'QWEN_CONFIG_DIR' ||
-      key === 'QWEN_CLI_HOME' ||
-      key === 'QWEN_CONFIG_DIR_NAME'
+      key === 'HTTP_PROXY' ||
+      key === 'HTTPS_PROXY' ||
+      key === 'ALL_PROXY' ||
+      key === 'http_proxy' ||
+      key === 'https_proxy' ||
+      key === 'all_proxy' ||
+      key === 'NO_PROXY' ||
+      key === 'no_proxy'
     )
       delete env[key];
   }
@@ -114,6 +112,10 @@ export function buildDaemonEnv(
   // config homes inside the temp root so the stub settings are the ones read.
   env.QWEN_HOME = join(home, '.qwen');
   env.QWEN_RUNTIME_DIR = join(home, '.qwen');
+  // The daemon must reach the loopback wire stub directly, never via a
+  // developer-shell corporate proxy.
+  env.NO_PROXY = '127.0.0.1,localhost';
+  env.no_proxy = '127.0.0.1,localhost';
   return env;
 }
 
@@ -199,38 +201,44 @@ export async function startRealDaemon({
   // the daemon itself writes the transcript and streams SSE; the browser then
   // only renders. Avoids composer/contenteditable input variability.
   const sessionId = randomUUID();
-  const createRes = await globalThis.fetch(`${baseUrl}/session`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      cwd: workspace,
-      sessionId,
-      approvalMode: 'yolo',
-      sourceType: 'web-shell',
-      sourceId: 'real-daemon-e2e',
-    }),
-  });
-  if (!createRes.ok) {
+  const cleanup = () => {
     child.kill('SIGKILL');
     stub.close();
     rmSync(root, { recursive: true, force: true });
-    throw new Error(`create session failed: ${createRes.status}`);
-  }
-  const promptRes = await globalThis.fetch(
-    `${baseUrl}/session/${sessionId}/prompt`,
-    {
+  };
+  try {
+    const createRes = await globalThis.fetch(`${baseUrl}/session`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(30_000),
       body: JSON.stringify({
-        prompt: [{ type: 'text', text: 'Show the benchmark table.' }],
+        cwd: workspace,
+        sessionId,
+        approvalMode: 'yolo',
+        sourceType: 'web-shell',
+        sourceId: 'real-daemon-e2e',
       }),
-    },
-  );
-  if (!promptRes.ok) {
-    child.kill('SIGKILL');
-    stub.close();
-    rmSync(root, { recursive: true, force: true });
-    throw new Error(`prompt failed: ${promptRes.status}`);
+    });
+    if (!createRes.ok) {
+      throw new Error(`create session failed: ${createRes.status}`);
+    }
+    const promptRes = await globalThis.fetch(
+      `${baseUrl}/session/${sessionId}/prompt`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(30_000),
+        body: JSON.stringify({
+          prompt: [{ type: 'text', text: 'Show the benchmark table.' }],
+        }),
+      },
+    );
+    if (!promptRes.ok) {
+      throw new Error(`prompt failed: ${promptRes.status}`);
+    }
+  } catch (error) {
+    cleanup();
+    throw error;
   }
   return {
     baseUrl,
