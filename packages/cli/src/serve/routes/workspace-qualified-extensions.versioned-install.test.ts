@@ -10,12 +10,12 @@ import { promises as fsp } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import { ExtensionStore } from '@qwen-code/qwen-code-core/extension/extension-store.js';
-import {
-  ExtensionManager,
-  hashDaemonWorkspace,
-  type Extension,
-  type ExtensionStoreSnapshot,
+import type {
+  Extension,
+  ExtensionStoreSnapshot,
 } from '@qwen-code/qwen-code-core';
+import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import { hashDaemonWorkspace } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import { createServeApp } from '../server.js';
 import { ClientMcpSenderRegistry } from '../acp-http/client-mcp-sender-registry.js';
 import {

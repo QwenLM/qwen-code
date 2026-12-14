@@ -18,7 +18,7 @@ vi.mock('@opentui/core', () => ({
   MouseButton: { LEFT: 0 },
 }));
 
-import { CompressionStatus } from '@qwen-code/qwen-code-core';
+import { CompressionStatus } from '@qwen-code/qwen-code-core/core/turn.js';
 import { compactionText, compactionView } from './session-compaction.js';
 import { C } from './theme.js';
 import type { CompactionViewProps } from './session-compaction.js';
