@@ -315,19 +315,15 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,144,143 and the merged build FAILED with exit 1 ("expected <= 2144143");
 // re-tracking to the measurement clears it. Both sides' ledger rows are kept.
 // FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
-// Merging main 24aab3c1e4a1 (33 commits since a4ebcbd4c354, including #20478
-// GitHub/OIDC OAuth login, #20404 enhanced table controls, #20494 live
-// timelines, #20133 ACP standby, and the #20427/#20483 Web Shell updates) on
-// top of 55e26bfbb0e0 measures 2,147,502 injected JS bytes on Node 22.23.4
-// x64 (component CSS 1,948,499, separate): +2,279 JS over the 2,145,223 row
-// above. This branch contributes 0 bytes to the document entry: its new
-// interactive modules are outside the transcript graph, overview-messages.ts
-// is transcript-stubbed, and no transcript-reachable file differs from main.
-// Main alone was not re-measured; the +2,279 matches main's own post-pin
-// interactive i18n growth in the inlined EN/ZH-CN catalogs. The old pin put
-// the hard ceiling at 2,146,936 and the merged build FAILED with exit 1
-// ("expected <= 2146936"); re-tracking to the measurement clears it.
-// FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
+// Merging main 575070c67bb6 on top of d6c3fd66f0 measures 2,147,502 injected
+// JS bytes on Node 22.23.4 x64 (component CSS 1,948,296): +2,279 JS over the
+// 2,145,223 row above, all main's own. This branch touches no
+// web-templates/transcript file and none of its changed web-shell identifiers
+// reach the unminified transcript entry, so it contributes 0 bytes. Main alone
+// was not re-measured. This re-track is required, not fidelity: main's own
+// 2,145,223 pin put the hard ceiling at 2,146,936 and the merged build FAILED
+// with exit 1 ("expected <= 2146936"); re-tracking to the measurement clears
+// it. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_147_502;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
