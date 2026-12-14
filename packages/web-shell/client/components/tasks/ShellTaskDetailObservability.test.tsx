@@ -292,7 +292,6 @@ describe('ShellTaskDetail observability enhancements', () => {
         processState: 'S',
         outputBytes: 12,
         outputTail: 'tail',
-        outputRedirectedTarget: '/tmp/watch.log',
         outputAgeMs: 90_000,
         // Deliberately skewed browser-side mtime far in the past.
         outputModifiedAt: 1,
@@ -312,10 +311,35 @@ describe('ShellTaskDetail observability enhancements', () => {
     expect(
       container.querySelector('[data-quiet-warning="true"]'),
     ).not.toBeNull();
+  });
+
+  it('keeps the redirect notice but hides the duplicate quiet badge when a redirected stream has captured bytes', async () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_600_000;
+    vi.setSystemTime(now);
+    actions.getTaskRuntime.mockResolvedValue(
+      runtimeResponse({
+        processState: 'S',
+        outputBytes: 64,
+        outputTail: 'npm warn something on stderr',
+        outputAgeMs: 90_000,
+        outputRedirectedTarget: '/tmp/build.log',
+      }),
+    );
+    const { container } = mount(
+      makeShellTask({
+        command: 'npm run build > /tmp/build.log 2>&1',
+        startTime: now - 120_000,
+        runtimeMs: 120_000,
+      }),
+    );
+    await flush();
     expect(
       container.querySelector('[data-shell-redirected-notice="true"]')
         ?.textContent,
-    ).toContain('/tmp/watch.log');
+    ).toContain('/tmp/build.log');
+    expect(container.querySelector('[data-quiet-duration="true"]')).toBeNull();
+    expect(container.querySelector('[data-quiet-warning="true"]')).toBeNull();
   });
 
   it('filters and highlights output, keeps the region accessible, loads 64 KB once, and downloads the log', async () => {

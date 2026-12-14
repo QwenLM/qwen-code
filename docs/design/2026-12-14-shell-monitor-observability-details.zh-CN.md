@@ -66,7 +66,7 @@ export interface ShellProcessHealthSnapshot {
 - **Windows 回退路径**：复用现有仅采样 RSS 的 PowerShell `Win32_Process` 采样器（`sampleProcessTreeRssBytes`），只返回有界 RSS；`processState`、`cpuTimeMs`、`childProcesses` 等字段被安全省略且绝不抛错。共享的 POSIX `ps` 解析与采样位于 `packages/core/src/utils/process-resources.ts`，同时供 RSS 采样器与更丰富的健康探针使用。
 - **活跃进程状态选取**：按活跃度优先级 `R > D > S > T > Z` 优先取子进程/叶进程状态，再回退到根壳进程，避免外层休眠的 `bash` 掩盖内部活跃工作的 `node` 子进程。
 - **有界子进程摘要**：最多返回 `MAX_CHILD_PROCESS_SUMMARIES = 5` 个非根后代进程，按活跃度及深度/PID 排序，命令经控制字符清洗与长度截断；`childProcessCount` 提供后代进程总数以支持 `N of M` 展示。
-- **纯静态 stdout 重定向提示（`detectShellOutputRedirectionTarget`）**：对 `command` 做纯静态词法扫描（支持剥离 `sh -c "..."` / `bash -c "..."` 包裹），绝不执行命令也不访问文件系统。识别顶层 stdout 重定向符（`>`、`>>`、`1>`、`1>>`、`&>`、`&>>`、`>|` 及文件目标形式的 `>&`），忽略仅 stderr 重定向（`2>`）和 fd 复制（`>&2`、`1>&2`），跳过测试/算术表达式（`[[ ... ]]`、`[ ... ]`、`(( ... ))`）与 heredoc 正文但仍检查 heredoc 命令行，清洗控制字符但保留目标路径内部空白不折叠，并截断至 200 字符。它只是提示，绝不用于压制其他独立的存活信号。
+- **纯静态 stdout 重定向提示（`detectShellOutputRedirectionTarget`）**：对 `command` 做纯静态词法扫描（支持剥离 `sh -c "..."` / `bash -c "..."` 包裹），绝不执行命令也不访问文件系统。识别顶层 stdout 重定向符（`>`、`>>`、`1>`、`1>>`、`&>`、`&>>`、`>|` 及文件目标形式的 `>&`），忽略仅 stderr 重定向（`2>`）和 fd 复制（`>&2`、`1>&2`），跳过测试/算术表达式（`[[ ... ]]`、`[ ... ]`、`(( ... ))`）与 heredoc 正文但仍检查 heredoc 命令行，清洗控制字符但保留目标路径内部空白不折叠，并截断至 200 字符。它只是提示：检测到目标时重定向提示始终展示；捕获流仍为空时静默警告独立保留；而重定向流一旦已有捕获字节（例如 stderr），则抑制重复的静默徽标/警告，避免一个 stderr 字节重新触发虚假的卡死警告。
 
 ### 2. 有界日志尾部读取（`packages/core/src/services/backgroundShellRegistry.ts` 与 `packages/cli/src/acp-integration/session/shell-task-runtime.ts`）
 
@@ -87,13 +87,13 @@ export interface ShellProcessHealthSnapshot {
 
 - **基于锚点的平滑计时（`useLiveRuntimeMs`）**：使用 `useSharedNow(status === 'running')` 结合快照同步锚点 `(baseRuntimeMs, syncedAt)` 按秒递增，运行中 1 秒走秒、终态即刻锁定，不受客户端/服务端时钟偏差或测试合成时间戳影响。
 - **`ShellTaskDetail`（`ShellTaskDetail.tsx`、`ShellRuntimeHealthStrip.tsx`、`ShellOutputViewer.tsx`）**：
-  - 顶部平滑 1 秒计时 + 健康状态条：进程状态徽标、CPU 累计耗时与采样增量（`+X ms`）、子进程树摘要（超过上限时显示 `N of M`）、基于 daemon `outputAgeMs` 的距上次输出静默时长（60 秒提示不会因启发式重定向提示而被压制）。
+  - 顶部平滑 1 秒计时 + 健康状态条：进程状态徽标、CPU 累计耗时与采样增量（`+X ms`）、子进程树摘要（超过上限时显示 `N of M`）、基于 daemon `outputAgeMs` 的距上次输出静默时长（捕获输出仍为空时即使有重定向提示也保留 60 秒警告；重定向流已有捕获字节时抑制重复静默提示）。
   - 存在 `outputRedirectedTarget` 时展示提示条，说明命令包含指向该提示目标路径的 stdout 重定向。
   - 输出区工具条：自动滚底/暂停跟随切换（用户上滚自动暂停，支持一键恢复跟随）、日志关键字实时过滤与高亮计数、截断时按需拉取更大尾部（`64 KiB`）、一键下载 `.log` / `.partial.log` 日志（截断时优先尝试拉取 `64 KiB` 尾部，失败则优雅回退下载当前已加载日志，仍截断时文件标记为 partial）。
   - Stop 按钮在等待终态期间展示明确「正在停止…」过渡态，失败时清晰回退并报错。
   - 尊重 `useDaemonAvailability()` / `useDaemonAvailabilityController()`。
 - **`MonitorTaskDetail`（`MonitorTaskDetail.tsx`、`MonitorEventsViewer.tsx`）**：
-  - 独立 3 秒轮询（`actions.getTasks({ silent: true })`），尊重 `daemonAvailability`，防重叠请求，随会话/任务切换取消，进入终态自动停止轮询。
+  - 独立 3 秒轮询（`actions.getTasks({ silent: true, includeMonitorEvents: true })`），尊重 `daemonAvailability`，防重叠请求，随会话/任务切换取消，进入终态自动停止轮询。
   - 补齐与 `ShellTaskDetail` 对等的元信息：`startedAt`、`endedAt`、平滑耗时、带复制按钮的 `command`、可选 `cwd`（带复制按钮）、`pid`、`exitCode`、`droppedLines`。
   - 展示 `eventCount / maxEvents` 配额进度条（`>= 80%` 警告高亮）、距上次事件静默时长与 1 秒刷新的 `idleTimeoutMs` 空闲超时倒计时。
   - 实时事件流面板：展示带时间戳的 `recentEvents`，支持自动跟随切换、关键字过滤高亮与一键复制；连接旧 daemon 无 `recentEvents` 时优雅降级提示。

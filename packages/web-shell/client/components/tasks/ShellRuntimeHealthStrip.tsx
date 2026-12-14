@@ -31,13 +31,22 @@ export function ShellRuntimeHealthStrip({
   if (!runtime) return null;
 
   const redirectedTarget = runtime.outputRedirectedTarget;
+  const isEmptyCapturedOutput =
+    !runtime.outputTail &&
+    (runtime.outputBytes === undefined || runtime.outputBytes === 0);
+  const suppressQuietForRedirectedStream =
+    Boolean(redirectedTarget) && !isEmptyCapturedOutput;
   const stateKey = running ? processStateI18nKey(runtime.processState) : null;
   const hasCpu = running && runtime.cpuTimeMs !== undefined;
   const children = running ? (runtime.childProcesses ?? []) : [];
   const childCount = running
     ? (runtime.childProcessCount ?? children.length)
     : 0;
-  const showQuietBadge = running && quietMs !== undefined && quietMs >= 1000;
+  const showQuietBadge =
+    running &&
+    quietMs !== undefined &&
+    quietMs >= 1000 &&
+    !suppressQuietForRedirectedStream;
   const showQuietWarning =
     showQuietBadge && quietMs >= SHELL_SILENCE_WARNING_THRESHOLD_MS;
 
