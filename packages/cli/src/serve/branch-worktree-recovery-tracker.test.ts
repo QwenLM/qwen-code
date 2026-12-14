@@ -26,6 +26,7 @@ import {
 import * as worktreeRoot from './server/worktree-root.js';
 import {
   createBranchWorktreeRecoveryTracker,
+  createBranchWorktreeRecoveryScheduler,
   runBranchWorktreeRecoveryPass,
 } from './branch-worktree-recovery-tracker.js';
 
@@ -287,6 +288,38 @@ describe('createBranchWorktreeRecoveryTracker', () => {
     expect(generationGuard.assertOpen).toHaveBeenCalledTimes(1);
     expect(reachedAfterAssertion).toBe(false);
     expect(onError).not.toHaveBeenCalled();
+  });
+});
+
+describe('runtime recovery scheduler binding', () => {
+  it('preserves the supplied workspace identity and installs its barrier', () => {
+    const tracker = createBranchWorktreeRecoveryTracker();
+    const barrier = async () => {};
+    const schedule = vi.spyOn(tracker, 'schedule').mockReturnValue(barrier);
+    const runtime: {
+      workspaceCwd: string;
+      waitForBranchWorktreeRecovery?: () => Promise<void>;
+    } = { workspaceCwd: '/tmp/canonical-runtime' };
+    const generationGuard = createWorkspaceGenerationGuard();
+    const bridge = { marker: 'bridge' } as never;
+    const warn = vi.fn();
+    try {
+      createBranchWorktreeRecoveryScheduler(tracker, warn)(
+        '/tmp/requested-workspace-alias',
+        runtime as never,
+        bridge,
+        generationGuard,
+      );
+      expect(runtime.waitForBranchWorktreeRecovery).toBe(barrier);
+      expect(schedule).toHaveBeenCalledWith({
+        workspaceCwd: '/tmp/requested-workspace-alias',
+        generationGuard,
+        run: expect.any(Function),
+      });
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      schedule.mockRestore();
+    }
   });
 });
 
