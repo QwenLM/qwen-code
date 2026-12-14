@@ -2198,7 +2198,14 @@ export function audit({
     const coveredDeductions = new Set();
     const signature = (mismatch) =>
       /^(?:const|static|type) /.test(mismatch.key)
-        ? JSON.stringify([mismatch.key, mismatch.stack, mismatch.value])
+        ? JSON.stringify([
+            mismatch.key,
+            mismatch.stack,
+            mismatch.value,
+            // An exemption for one actual owner must not absorb a second
+            // relocated declaration merely because its content is identical.
+            mismatch.position,
+          ])
         : null;
     for (const mismatch of unmatchedSourceOwners(expected, actual)) {
       // With no actual declaration there is no source-module attribute drift

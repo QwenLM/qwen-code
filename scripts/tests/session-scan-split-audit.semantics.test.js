@@ -851,6 +851,45 @@ fn two() {}`;
     );
   });
 
+  it('scopes scalar relocation exemptions to the actual source owner', () => {
+    const baseline = new Map([
+      ['a.rs', ['const A: u8 = 1;']],
+      ['b.rs', ['const A: u8 = 1;']],
+    ]);
+    const actual = new Map([
+      ['c.rs', ['pub(crate) const A: u8 = 1;']],
+      ['d.rs', ['pub(crate) const A: u8 = 1;']],
+    ]);
+    const run = (allow) => {
+      const stats = {};
+      const result = audit({
+        monolithLines: [...baseline.values()].flat(),
+        monolithModuleMap: baseline,
+        moduleMap: actual,
+        allow,
+        stats,
+      });
+      return { result, stats };
+    };
+    expect(run([]).result).toEqual([
+      'attribute-stack: const A @ c.rs:1 binds the attributes to a different source module',
+      'attribute-stack: const A @ d.rs:1 binds the attributes to a different source module',
+    ]);
+    expect(
+      run([
+        {
+          kind: 'item',
+          key: 'const A',
+          file: 'c.rs',
+          stack: '',
+          reason: 'only c.rs relocation is reviewed',
+        },
+      ]).result,
+    ).toEqual([
+      'attribute-stack: const A @ d.rs:1 binds the attributes to a different source module',
+    ]);
+  });
+
   it('keeps four-slash comments out of the documentation stack', () => {
     const baseline = '//// Alpha\nfn one() {}\n//// Beta\nfn two() {}';
     const changed = '//// Beta\nfn one() {}\n//// Alpha\nfn two() {}';
