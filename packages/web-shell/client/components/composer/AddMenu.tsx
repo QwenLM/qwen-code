@@ -837,7 +837,7 @@ export function AddMenu({
                         />
                       </Button>
                     ))}
-                  {!disabled && !simpleMode && (
+                  {!disabled && (!simpleMode || mobileActions.shellMode) && (
                     <>
                       <div
                         className={`my-1 border-t ${menuStyles.mobileSeparator}`}

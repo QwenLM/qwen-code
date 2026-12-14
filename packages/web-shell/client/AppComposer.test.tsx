@@ -2990,6 +2990,16 @@ describe('App queued prompt send-now', () => {
 });
 
 describe('App shell command queueing', () => {
+  beforeEach(() => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: [
+        ...(mockWorkspace.capabilities?.features ?? []),
+        'session_shell_command',
+      ],
+    } as typeof mockWorkspace.capabilities;
+  });
+
   it('skips prompt preparation for locally handled slash and shell commands', async () => {
     const prepareSubmit = vi.fn(async () => undefined);
     const onThemeChange = vi.fn();

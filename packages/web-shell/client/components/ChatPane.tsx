@@ -70,6 +70,7 @@ import {
 } from '../customization';
 import {
   SESSION_MONITOR_TOOL_CORRELATION_FEATURE,
+  SESSION_SHELL_COMMAND_FEATURE,
   SESSION_TRANSCRIPT_PAGINATION_FEATURE,
 } from '../constants/sessions';
 import { useAnimationFrameTranscriptSnapshot } from '../hooks/useAnimationFrameTranscriptBlocks';
@@ -1458,6 +1459,28 @@ export function ChatPane({
           goalState: connection.goalState,
         });
       if (commandBlockedByGoal) return false;
+      if (
+        connectionRef.current.capabilities?.features.includes(
+          SESSION_SHELL_COMMAND_FEATURE,
+        ) === true &&
+        text.startsWith('!')
+      ) {
+        const command = text.slice(1).trim();
+        if (!command) return false;
+        const owner = sessionOwnerGuard.capture();
+        void actions
+          .sendShellCommand(command)
+          .then(() => {
+            if (catalogOwnerCwd) {
+              sessionCatalogController.invalidateWorkspace(catalogOwnerCwd);
+            }
+          })
+          .catch((error: unknown) => {
+            if (!owner.isCurrent()) return;
+            reportError(error, 'Failed to execute shell command');
+          });
+        return true;
+      }
       if (
         streamingStateRef.current === 'idle' &&
         !sessionHasActivePromptRef.current
@@ -2898,7 +2921,7 @@ export function ChatPane({
                       sessionId: connection.sessionId,
                       shellModeEnabled:
                         connection.capabilities?.features.includes(
-                          'session_shell_command',
+                          SESSION_SHELL_COMMAND_FEATURE,
                         ) === true,
                       oneShotShellMode: true,
                       isRunning: isResponding || sessionHasActivePrompt,

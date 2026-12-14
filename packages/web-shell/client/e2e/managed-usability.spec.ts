@@ -199,9 +199,9 @@ for (const width of [1280, 390]) {
       .click();
     await expect(editor.locator('.cm-line')).toHaveText(['!inspect', 'x']);
     await expect(page.locator('#managed-workspace-cwd')).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Run command' })).toHaveCount(
-      0,
-    );
+    await page.getByTestId('composer-add-menu-trigger').click();
+    await expect(page.getByTestId('composer-add-menu-shell')).toHaveCount(0);
+    await page.keyboard.press('Escape');
     await editor.press('Enter');
     if (width === 390) {
       await expect(

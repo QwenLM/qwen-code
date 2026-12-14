@@ -24,6 +24,7 @@ export const SESSION_TURN_NAVIGATION_FEATURE = 'session_turn_navigation';
 export const SESSION_TIMELINE_MIN_VISIBLE_ENTRIES = 4;
 export const SESSION_MONITOR_TOOL_CORRELATION_FEATURE =
   'session_monitor_tool_correlation';
+export const SESSION_SHELL_COMMAND_FEATURE = 'session_shell_command';
 export const SESSION_SIDE_TASK_FEATURE = 'session_side_task';
 export const SESSION_SUB_SESSION_SEND_FEATURE = 'session_sub_session_send';
 export const SESSION_SUB_SESSION_SEND_DAEMON_FEATURE =

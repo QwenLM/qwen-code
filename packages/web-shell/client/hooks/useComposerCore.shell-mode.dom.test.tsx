@@ -109,6 +109,10 @@ function changeTextarea(
   target.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
+function getSessionDraftKey(sessionId: string): string {
+  return `qwen-web-shell-session-draft:${encodeURIComponent(sessionId)}`;
+}
+
 describe('useComposerCore shell mode input transitions', () => {
   it('enters shell mode for half-width and full-width bangs on an empty editor', async () => {
     const { harness, core } = await mount();
@@ -190,6 +194,57 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(core().getText()).toContain('!git\nstatus');
   });
 
+  it('retries an IME composition commit after CodeMirror applies the composed text', async () => {
+    const { harness, core } = await mount();
+    const content = harness.getCodeMirrorContent() as HTMLElement;
+    act(() => {
+      content.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+      content.dispatchEvent(new Event('compositionend', { bubbles: true }));
+    });
+    act(() => {
+      editorView(harness).dispatch({ changes: { from: 0, insert: '！' } });
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(core().shellMode).toBe(true);
+    expect(core().getText()).toBe('');
+  });
+
+  it('marks shell paste as input so draft persistence resumes after history browse', async () => {
+    const sessionId = 'session-history';
+    const { harness, core } = await mount({ sessionId });
+    act(() => core().setShellMode(true));
+    act(() => {
+      core().setText('stored cmd');
+      core().submitText();
+    });
+    act(() => core().setText('shell draft'));
+    act(() => {
+      window.dispatchEvent(new Event('pagehide'));
+    });
+    expect(localStorage.getItem(getSessionDraftKey(sessionId))).toBe(
+      'shell draft',
+    );
+
+    pressEditorKey(harness, 'ArrowUp');
+    expect(core().getText()).toBe('stored cmd');
+    act(() => {
+      const view = editorView(harness);
+      view.dispatch({
+        selection: { anchor: 0, head: view.state.doc.length },
+      });
+    });
+    dispatchEditorPaste(harness, '!git status');
+    expect(core().getText()).toBe('git status');
+    act(() => {
+      window.dispatchEvent(new Event('pagehide'));
+    });
+    expect(localStorage.getItem(getSessionDraftKey(sessionId))).toBe(
+      'git status',
+    );
+  });
+
   it('resets shell mode when the session or workspace changes', async () => {
     const { harness, core } = await mount({
       sessionId: 'session-a',
@@ -245,7 +300,8 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(textarea.value).toBe('');
 
     act(() => core().setShellMode(false));
-    act(() => changeTextarea(textarea, '!git status'));
+    act(() => changeTextarea(textarea, ''));
+    act(() => changeTextarea(textarea, '!git status\n'));
     expect(core().shellMode).toBe(true);
     expect(core().mobileComposer!.value).toBe('git status');
 

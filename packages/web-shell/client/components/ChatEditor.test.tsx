@@ -7637,7 +7637,14 @@ describe('ChatEditor mobile composer actions', () => {
     composerCoreState.shellMode = true;
     const onCancel = vi.fn();
     renderChatEditor({ isRunning: true, onCancel });
-    await clickButton('Exit shell mode');
+    const toggle = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Exit shell mode"]:not([data-web-shell-shell-mode-exit])',
+    );
+    expect(toggle).not.toBeNull();
+    await act(async () => {
+      toggle!.click();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
     expect(composerCoreState.toggleShellMode).toHaveBeenCalledOnce();
     expect(onCancel).not.toHaveBeenCalled();
   });

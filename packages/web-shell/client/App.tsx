@@ -182,6 +182,7 @@ import {
   SESSION_ARCHIVE_BATCH_SIZE,
   SESSION_LIST_PAGE_SIZE,
   SESSION_MONITOR_TOOL_CORRELATION_FEATURE,
+  SESSION_SHELL_COMMAND_FEATURE,
   SESSION_SIDE_TASK_FEATURE,
   SESSION_SUB_SESSION_SEND_DAEMON_FEATURE,
   SESSION_SUB_SESSION_SEND_FEATURE,
@@ -23828,7 +23829,12 @@ export function App({
         // Local slash commands above stay reachable during an outage; only
         // network submissions are gated.
         return false;
-      } else if (text.startsWith('!')) {
+      } else if (
+        workspace.capabilities?.features?.includes(
+          SESSION_SHELL_COMMAND_FEATURE,
+        ) === true &&
+        text.startsWith('!')
+      ) {
         const cmd = text.slice(1).trim();
         if (!cmd) return false;
         const needsSession = !connectionRef.current.sessionId;
@@ -30653,7 +30659,7 @@ export function App({
                             !hiddenCommands.has('btw'),
                           shellModeEnabled:
                             workspace.capabilities?.features?.includes(
-                              'session_shell_command',
+                              SESSION_SHELL_COMMAND_FEATURE,
                             ) === true,
                           oneShotShellMode: true,
                           onImageIngestionNotice: pushToast,

@@ -29,6 +29,7 @@ const daemonActions = {
   refreshModels: vi.fn(async () => undefined),
   loadSession,
   sendPrompt: vi.fn(async () => ({})),
+  sendShellCommand: vi.fn(async () => ({})),
   submitPermission: vi.fn(),
   respondToPermission: vi.fn(),
   cancel: vi.fn(),
@@ -279,6 +280,9 @@ beforeEach(() => {
   latestChatEditorProps = undefined;
   loadSession.mockReset();
   loadSession.mockResolvedValue(undefined);
+  daemonActions.sendPrompt.mockClear();
+  daemonActions.sendShellCommand.mockClear();
+  catalogController.invalidateWorkspace.mockClear();
   transcriptScrollToBottom.mockClear();
 });
 
@@ -322,6 +326,33 @@ describe('ChatPane shell capability gating', () => {
     render();
     expect(latestChatEditorProps.shellModeEnabled).toBe(true);
     expect(latestChatEditorProps.oneShotShellMode).toBe(true);
+  });
+
+  it('dispatches shell-mode bang submissions through sendShellCommand when enabled', async () => {
+    connectFeatures(['session_shell_command']);
+    render();
+    let accepted: boolean | void;
+    await act(async () => {
+      accepted = latestChatEditorProps.onSubmit('!ls');
+      await Promise.resolve();
+    });
+    expect(accepted).toBe(true);
+    expect(daemonActions.sendShellCommand).toHaveBeenCalledWith('ls');
+    expect(daemonActions.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it('keeps bang-prefixed text on the ordinary prompt path when the capability is absent', async () => {
+    connectFeatures([]);
+    render();
+    await act(async () => {
+      latestChatEditorProps.onSubmit('!ls');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(daemonActions.sendShellCommand).not.toHaveBeenCalled();
+    expect(daemonActions.sendPrompt).toHaveBeenCalledWith(
+      '!ls',
+      expect.anything(),
+    );
   });
 });
 

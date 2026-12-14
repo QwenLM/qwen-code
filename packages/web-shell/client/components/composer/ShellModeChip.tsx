@@ -14,8 +14,7 @@ export interface ShellModeChipProps {
   mobile?: boolean;
   showExitHint?: boolean;
   onExit: () => void;
-  onFocus?: () => void;
-  onBlur?: () => void;
+  onFocusChange?: (focused: boolean) => void;
 }
 
 export function ShellModeChip({
@@ -24,8 +23,7 @@ export function ShellModeChip({
   mobile,
   showExitHint,
   onExit,
-  onFocus,
-  onBlur,
+  onFocusChange,
 }: ShellModeChipProps) {
   const { t } = useI18n();
   const label = t('composerAdd.shell.chipLabel');
@@ -61,10 +59,10 @@ export function ShellModeChip({
               data-mobile={mobile ? '' : undefined}
               data-web-shell-shell-mode-exit
               disabled={disabled}
-              aria-label={exitLabel}
+              aria-label={`${label}: ${exitLabel}`}
               title={cwd ? `${exitLabel} · ${cwd}` : exitLabel}
-              onFocus={onFocus}
-              onBlur={onBlur}
+              onFocus={() => onFocusChange?.(true)}
+              onBlur={() => onFocusChange?.(false)}
               onClick={(event) => {
                 event.stopPropagation();
                 if (disabled) return;

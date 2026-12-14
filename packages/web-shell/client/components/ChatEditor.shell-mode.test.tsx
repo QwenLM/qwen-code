@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { I18nProvider } from '../i18n';
+import { I18nProvider, type WebShellLanguage } from '../i18n';
 import { TOUCH_COMPOSER_QUERY } from '../hooks/useIsTouchComposer';
 import { WebShellPortalRootContext } from '../portalRoot';
 import { ChatEditor } from './ChatEditor';
@@ -12,6 +12,8 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 let portalRoot: HTMLDivElement | null = null;
+let renderedProps: Partial<ComponentProps<typeof ChatEditor>> = {};
+let renderedLanguage: WebShellLanguage = 'en';
 
 function stubMatchMedia(coarse: boolean) {
   Object.defineProperty(window, 'matchMedia', {
@@ -42,19 +44,14 @@ afterEach(() => {
 
 stubMatchMedia(false);
 
-function render(
-  props: Partial<ComponentProps<typeof ChatEditor>> = {},
-): HTMLDivElement {
-  container = document.createElement('div');
-  container.dataset.webShellRoot = '';
-  portalRoot = document.createElement('div');
-  portalRoot.dataset.webShellPortalRoot = '';
-  document.body.append(container, portalRoot);
-  root = createRoot(container);
+function draw(
+  props: Partial<ComponentProps<typeof ChatEditor>>,
+  language: WebShellLanguage,
+): void {
   act(() =>
     root!.render(
       <WebShellPortalRootContext.Provider value={portalRoot}>
-        <I18nProvider language="en">
+        <I18nProvider language={language}>
           <ChatEditor
             onSubmit={vi.fn()}
             commands={[]}
@@ -67,7 +64,29 @@ function render(
       </WebShellPortalRootContext.Provider>,
     ),
   );
+}
+
+function render(
+  props: Partial<ComponentProps<typeof ChatEditor>> = {},
+  language: WebShellLanguage = 'en',
+): HTMLDivElement {
+  renderedProps = props;
+  renderedLanguage = language;
+  container = document.createElement('div');
+  container.dataset.webShellRoot = '';
+  portalRoot = document.createElement('div');
+  portalRoot.dataset.webShellPortalRoot = '';
+  document.body.append(container, portalRoot);
+  root = createRoot(container);
+  draw(props, language);
   return container;
+}
+
+function rerender(
+  props: Partial<ComponentProps<typeof ChatEditor>> = {},
+): void {
+  renderedProps = { ...renderedProps, ...props };
+  draw(renderedProps, renderedLanguage);
 }
 
 async function openAddMenu(): Promise<void> {
@@ -121,7 +140,7 @@ describe('ChatEditor shell mode visual state and entry', () => {
       '[data-web-shell-shell-mode-exit]',
     ) as HTMLButtonElement;
     expect(exit).not.toBeNull();
-    expect(exit.getAttribute('aria-label')).toBe('Exit shell mode');
+    expect(exit.getAttribute('aria-label')).toBe('Shell: Exit shell mode');
     expect(exit.title).toContain('/repo/demo');
     expect(chip.textContent).toContain('!');
     expect(chip.textContent).toContain('Shell');
@@ -161,6 +180,108 @@ describe('ChatEditor shell mode visual state and entry', () => {
     expect(
       portalRoot!.querySelector('[data-testid="composer-add-menu-file"]'),
     ).not.toBeNull();
+    expect(view.querySelector('[data-web-shell-shell-mode-chip]')).toBeNull();
+  });
+
+  it('announces the visible chip label in the exit accessible name across locales', async () => {
+    stubMatchMedia(true);
+    const view = render(
+      { visibleToolbarActions: ['addMenu'], shellModeEnabled: true },
+      'zh-CN',
+    );
+    await openAddMenu();
+    const menuRow = portalRoot!.querySelector(
+      '[data-testid="composer-add-menu-shell"]',
+    ) as HTMLElement;
+    await act(async () => menuRow.click());
+    await settle();
+    const exit = view.querySelector(
+      '[data-web-shell-shell-mode-exit]',
+    ) as HTMLButtonElement;
+    expect(exit.getAttribute('aria-label')).toContain('Shell');
+    expect(exit.getAttribute('aria-label')).toContain('退出命令模式');
+  });
+
+  it('hands focus back to the composer once after the focused chip unmounts', async () => {
+    const view = render({
+      visibleToolbarActions: ['addMenu', 'approvalMode', 'model'],
+      shellModeEnabled: true,
+    });
+    await openAddMenu();
+    await act(async () =>
+      (
+        portalRoot!.querySelector(
+          '[data-testid="composer-add-menu-shell"]',
+        ) as HTMLElement
+      ).click(),
+    );
+    await settle();
+    const exit = view.querySelector(
+      '[data-web-shell-shell-mode-exit]',
+    ) as HTMLButtonElement;
+    act(() => exit.focus());
+    expect(document.activeElement).toBe(exit);
+    await act(async () => {
+      rerender({ sessionId: 'session-b' });
+      await new Promise((resolve) => setTimeout(resolve, 80));
+    });
+    expect(view.querySelector('[data-web-shell-shell-mode-chip]')).toBeNull();
+    const cm = view.querySelector('.cm-content') as HTMLElement;
+    expect(cm).not.toBeNull();
+    expect(
+      cm === document.activeElement || cm.contains(document.activeElement),
+    ).toBe(true);
+    act(() => (document.activeElement as HTMLElement).blur());
+    expect(document.activeElement).toBe(document.body);
+    rerender({ disabled: true });
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('keeps shell mode exit and the shell marker in the expanded mobile editor', async () => {
+    stubMatchMedia(true);
+    const view = render({
+      visibleToolbarActions: ['addMenu'],
+      shellModeEnabled: true,
+    });
+    await openAddMenu();
+    await act(async () =>
+      (
+        portalRoot!.querySelector(
+          '[data-testid="composer-add-menu-shell"]',
+        ) as HTMLElement
+      ).click(),
+    );
+    await settle();
+    const expand = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('button'),
+    ).find(
+      (button) =>
+        button.textContent === 'Expand editor' ||
+        button.getAttribute('aria-label') === 'Expand editor',
+    );
+    expect(expand).toBeDefined();
+    await act(async () => {
+      expand!.click();
+      await new Promise((resolve) => setTimeout(resolve, 80));
+    });
+    const dialog = document.querySelector(
+      '[data-web-shell-expanded-editor]',
+    ) as HTMLElement;
+    expect(dialog).not.toBeNull();
+    expect(dialog.hasAttribute('data-web-shell-shell-mode')).toBe(true);
+    const textarea = dialog.querySelector('textarea') as HTMLTextAreaElement;
+    expect(textarea).not.toBeNull();
+    await act(async () => {
+      textarea.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Backspace',
+          code: 'Backspace',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 80));
+    });
     expect(view.querySelector('[data-web-shell-shell-mode-chip]')).toBeNull();
   });
 

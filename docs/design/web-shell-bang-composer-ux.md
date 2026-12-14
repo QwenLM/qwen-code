@@ -26,8 +26,9 @@ Add a “Run command” entry to the desktop Add menu and align the mobile Add m
 with the same terminal icon, action label, and one-line description, plus the
 `!` shortcut hint on desktop. While shell mode is active, both menus show the
 selected/exit state and hide incompatible items (attachments/upload, file
-references, sessions, skills, extensions, MCP, BTW, Plan, Workflow, Live voice),
-keeping the shell toggle and input history available.
+references, sessions, skills, extensions, MCP, BTW, Plan, Workflow, Live voice,
+and the mobile slash-command palette), keeping the shell toggle and input
+history available.
 
 Replace the static `!` prefix with an interactive mode chip: `!` glyph, short
 label, a clickable `×` exit button, a tooltip with the working directory when

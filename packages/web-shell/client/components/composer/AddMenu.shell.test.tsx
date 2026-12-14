@@ -218,6 +218,11 @@ describe('AddMenu shell mode', () => {
     const props = mobileProps({
       btw: { onSelect: vi.fn() },
       plan: { checked: false, onToggle: vi.fn() },
+      workflow: {
+        workflowModeStatus: 'ready',
+        workflowMode: { requested: false, available: true, effective: false },
+        onWorkflowModeChange: vi.fn(),
+      },
       getWorkspaceActions: workspaceActions,
       onSkillsOpenChange: vi.fn(),
       mobileActions: {
@@ -230,24 +235,28 @@ describe('AddMenu shell mode', () => {
     });
     renderWith(props);
     await openMenu();
+    for (const id of [
+      'composer-add-menu-reference-file',
+      'composer-add-menu-sessions',
+      'composer-add-menu-extensions',
+      'composer-add-menu-mcp',
+      'composer-add-menu-skills',
+      'composer-add-menu-btw',
+      'composer-add-menu-plan',
+      'composer-add-menu-workflow',
+    ]) {
+      expect(menuItem(id)).toBeNull();
+    }
     for (const text of [
       'Photos',
       'Take photo',
       'Attach files',
       'Upload to workspace',
-      'Reference file',
-      'Sessions',
-      'Extensions',
-      'MCP',
-      'Skills',
-      'BTW',
-      'Plan',
-      'Live',
+      'All commands',
+      'Open Live Voice',
     ]) {
       const row = Array.from(portalRoot!.querySelectorAll('button')).find(
-        (button) =>
-          button.textContent === text ||
-          button.getAttribute('aria-label') === text,
+        (button) => button.textContent === text,
       );
       expect(row).toBeUndefined();
     }
@@ -259,6 +268,27 @@ describe('AddMenu shell mode', () => {
     await act(async () => shell.click());
     await settle();
     expect(onToggle).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the exit row and input history reachable in simple mode while shell mode is active', async () => {
+    const onToggle = vi.fn();
+    renderWith(
+      mobileProps({
+        simpleMode: true,
+        mobileActions: {
+          commands: [],
+          onHistory: vi.fn(),
+          onToggleShell: onToggle,
+          shellMode: true,
+        },
+        shell: { active: true, onToggle },
+      }),
+    );
+    await openMenu();
+    const shell = menuItem('composer-add-menu-shell')!;
+    expect(shell).not.toBeNull();
+    expect(shell.getAttribute('aria-label')).toBe('Exit shell mode');
+    expect(portalRoot!.textContent).toContain('Input history');
   });
 });
 

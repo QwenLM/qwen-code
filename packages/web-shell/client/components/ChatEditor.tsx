@@ -4066,10 +4066,7 @@ export const ChatEditor = memo(
             shellModeEnabled
               ? {
                   active: core.shellMode,
-                  onToggle: () => {
-                    core.toggleShellMode();
-                    core.focus();
-                  },
+                  onToggle: () => core.toggleShellMode(),
                 }
               : undefined
           }
@@ -4651,8 +4648,9 @@ export const ChatEditor = memo(
               mobile={isMobile}
               showExitHint={!isMobile && !isSimple}
               onExit={() => core.toggleShellMode()}
-              onFocus={() => (shellChipHadFocusRef.current = true)}
-              onBlur={() => (shellChipHadFocusRef.current = false)}
+              onFocusChange={(focused) =>
+                (shellChipHadFocusRef.current = focused)
+              }
             />
           )}
           {core.mobileComposer ? (
@@ -5831,6 +5829,7 @@ export const ChatEditor = memo(
               aria-describedby={undefined}
               showCloseButton={false}
               data-web-shell-expanded-editor
+              data-web-shell-shell-mode={core.shellMode ? '' : undefined}
               onOpenAutoFocus={(event) => {
                 event.preventDefault();
                 core.mobileComposer?.expandedTextareaRef.current?.focus();
@@ -5877,6 +5876,7 @@ export const ChatEditor = memo(
                 onChange={core.mobileComposer.onChange}
                 onCompositionStart={() => core.setComposing(true)}
                 onCompositionEnd={() => core.setComposing(false)}
+                onKeyDown={core.mobileComposer.onKeyDown}
                 onPasteCapture={core.imageTransferHandlers.onPasteCapture}
                 onFocus={() => core.mobileComposer?.onFocus?.()}
                 onBlur={(event) => {

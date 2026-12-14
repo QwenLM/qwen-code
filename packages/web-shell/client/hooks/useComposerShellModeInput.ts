@@ -148,6 +148,7 @@ export function useComposerShellModeInput(
       view.dispatch({
         ...view.state.replaceSelection(change.text),
         scrollIntoView: true,
+        userEvent: 'input.paste',
       });
       if (change.enter) current.enterShellModeFromBang();
       else view.focus();

@@ -20,8 +20,9 @@ ChatPane 从已上报的 features 计算 `shellModeEnabled`，并设置
 
 桌面端 Add 菜单新增“运行命令”入口，移动端 Add 菜单对齐相同的终端图标、
 动作标签与单行说明，桌面端额外显示 `!` 快捷键提示。Shell 模式激活时，两端
-菜单显示选中/退出态，并隐藏不兼容项（附件/上传、文件引用、会话、Skills、
-Extensions、MCP、BTW、Plan、Workflow、Live voice），保留 Shell 切换与输入历史。
+菜单显示选中/退出态，并隐藏不兼容项（附件/上传、文件引用、会话、移动端斜杠
+命令面板、Skills、Extensions、MCP、BTW、Plan、Workflow、Live voice），保留
+Shell 切换与输入历史。
 
 将静态 `!` 前缀升级为可交互模式 Chip：展示 `!` 字符、简短标签、可点击的 `×`
 退出按钮；tooltip 在可用时显示工作目录；桌面端提供轻量

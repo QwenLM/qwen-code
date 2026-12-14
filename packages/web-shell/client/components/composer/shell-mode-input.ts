@@ -29,18 +29,19 @@ export function resolveMobileShellChange({
   composing: boolean;
 }): ShellMobileChange | null {
   if (!shellModeEnabled || composing) return null;
+  const normalized = nextValue.replace(/\r?\n$/, '');
   if (shellMode) {
-    if (!startsWithShellBang(nextValue)) return null;
-    return { text: stripLeadingShellBang(nextValue), enter: false };
+    if (!startsWithShellBang(normalized)) return null;
+    return { text: stripLeadingShellBang(normalized), enter: false };
   }
   if (previousValue !== '') return null;
-  if (isShellBang(nextValue)) return { text: '', enter: true };
+  if (isShellBang(normalized)) return { text: '', enter: true };
   if (
-    nextValue.startsWith('!') &&
-    nextValue.length > 1 &&
-    !/[\r\n]/.test(nextValue)
+    normalized.startsWith('!') &&
+    normalized.length > 1 &&
+    !/[\r\n]/.test(normalized)
   ) {
-    return { text: stripLeadingShellBang(nextValue), enter: true };
+    return { text: stripLeadingShellBang(normalized), enter: true };
   }
   return null;
 }
@@ -97,12 +98,7 @@ export function resolveShellPaste({
     if (!startsWithShellBang(normalized) || selectionStart !== 0) return null;
     return { text: stripLeadingShellBang(normalized), enter: false };
   }
-  if (
-    draft !== '' ||
-    selectionStart !== 0 ||
-    selectionEnd !== 0 ||
-    !normalized.startsWith('!')
-  ) {
+  if (draft !== '' || selectionEnd !== 0 || !normalized.startsWith('!')) {
     return null;
   }
   return { text: stripLeadingShellBang(normalized), enter: true };

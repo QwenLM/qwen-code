@@ -214,8 +214,12 @@
   );
 }
 
-.editorShell[data-web-shell-shell-mode] .container .content,
-.editorShell[data-web-shell-shell-mode] .container:focus-within .content {
+.editorShell[data-web-shell-shell-mode]
+  .container:not([data-image-drag-active])
+  .content,
+.editorShell[data-web-shell-shell-mode]
+  .container:focus-within:not([data-image-drag-active])
+  .content {
   border-color: color-mix(in srgb, var(--warning-color) 72%, transparent);
   background: color-mix(
     in srgb,
@@ -224,8 +228,10 @@
   );
 }
 
-.editorShell[data-web-shell-shell-mode] .editorArea .cm-content,
-.editorShell[data-web-shell-shell-mode] .mobileTextarea {
+.editorShell[data-web-shell-shell-mode] .editorArea :global(.cm-content),
+.editorShell[data-web-shell-shell-mode] .mobileTextarea,
+.editorShell[data-web-shell-shell-mode] .mobileExpandedTextarea,
+.mobileExpandedEditor[data-web-shell-shell-mode] .mobileExpandedTextarea {
   font-family: var(--font-mono, ui-monospace, monospace);
 }
 

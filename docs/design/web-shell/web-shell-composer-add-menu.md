@@ -19,10 +19,10 @@ The `+` is an **entry point, not a capability**. It surfaces what already exists
 ### Positioning
 
 - **Front-end only.** No new backend capability, no daemon route changes, no message-structure changes.
-- **Additive.** Existing toolbar controls (model, approval mode, voice, workspace, git branch, context usage, width) keep their current position and behavior. The one later exception is Plan: when the host also lists `plan`, its entry lives in this menu and the permanent Plan switch leaves the toolbar. See "Plan mode" below.
+- **Additive.** Existing toolbar controls (model, approval mode, voice, workspace, git branch, context usage, width) keep their current position and behavior. Two later mode entries live in this menu: Plan, when the host also lists `plan` and supplies a toggle, whose permanent switch leaves the toolbar (see "Plan mode" below); and Shell, as a capability-gated Run command row when the daemon advertises `session_shell_command` (see "Run command" below and [Web Shell `!` shell-command composer UX](../web-shell-bang-composer-ux.md)).
 - **Off by default, via the toolbar item list.** Web Shell already lets the host declare which built-in toolbar controls to render. `addMenu` joins that list as an opt-in identifier and is absent from the default list, so existing embedders see no change.
 - The standalone host appends `addMenu`, alongside the `plan` it already listed, to the context-sensitive defaults so empty-state Git controls are preserved. Split-view panes opt in through their pane list, which omits the width control because pane sizing owns their width, and carries the workspace chip only when one is shown.
-- **"Add to message", plus one mode row.** An earlier draft also carried a "this task's context" group (context usage, session recap, Goal, shell mode). It was removed as unrelated to what `+` means, and it stays removed. Plan mode was admitted later as a single row below a separator, which widens `+` from "add to this message" to "add to this message, or choose how it is handled". The reasons are specific to Plan: it is chosen rarely, yet its switch was the heaviest control on the toolbar and the only switch in the row; it must not return to the permission menu, because planning and execution permission are independent (see [DAC Chat Plan toggle](../dac-plan-toggle.md)); and chat composers such as Codex already put this kind of per-task mode behind `+`, so that is where people look for it. The rejected group's items each have another home (the context ring, slash commands); Plan had none that was quiet. Management surfaces (MCP servers, tools, agents, settings) stay out deliberately — they already have sidebar entry points, and repeating them turns a discoverability fix into navigation redundancy.
+- **"Add to message", plus mode rows.** An earlier draft also carried a "this task's context" group (context usage, session recap, Goal, shell mode). It was removed as unrelated to what `+` means, and that group stays removed. Two narrow exceptions were admitted later as rows below a separator, widening `+` from "add to this message" to "add to this message, or choose how it is handled": Plan mode and Run command. Plan's reasons are specific to the toolbar switch it replaced: it is chosen rarely, yet its switch was the heaviest control on the toolbar and the only switch in the row; it must not return to the permission menu, because planning and execution permission are independent (see [DAC Chat Plan toggle](../dac-plan-toggle.md)); and chat composers such as Codex already put this kind of per-task mode behind `+`, so that is where people look for it. Run command had no quiet desktop entry either, and hiding it when the daemon does not advertise session shell commands keeps the menu honest; its full interaction is specified in [Web Shell `!` shell-command composer UX](../web-shell-bang-composer-ux.md). The rejected group's other items each have another home (the context ring, slash commands); Plan and Run command had none that was quiet. Management surfaces (MCP servers, tools, agents, settings) stay out deliberately — they already have sidebar entry points, and repeating them turns a discoverability fix into navigation redundancy.
 
 ### Menu contents
 
@@ -49,18 +49,22 @@ When the host lists `plan` as well as `addMenu` and supplies a Plan toggle, the 
 | --------- | --------------------------------- | ------------------------------------------------------------------------ |
 | Plan mode | Plan first, run after you approve | Checkbox row, not a submenu; checked while Plan is on; toggles Plan once |
 
-- It is the last row, and the only one that is not a submenu, the only one with a leading icon, and the only one with a second line. The description hides below the small-screen breakpoint like the other secondary descriptions.
+- It is one of the non-submenu rows below a separator, with a leading icon and a second line. The description hides below the small-screen breakpoint like the other secondary descriptions.
 - Choosing it closes the menu, toggles Plan exactly once, and returns focus to the composer input, like the insert rows.
 - While mode controls are busy (a mode change or a plan-approval handoff) the row is disabled and states the reason, "Switching mode", in the place the other rows show "Unavailable".
 - It does not depend on the workspace, so it still shows under the empty-state row when no add action is available.
 - The trigger keeps its "Add to message" accessible name, so the row is not discoverable from the trigger alone. Plan stays reachable through `/plan`, and the toolbar chip reports its state; the toolbar side is specified in [DAC Chat Plan toggle](../dac-plan-toggle.md).
-- A host that lists `addMenu` without `plan`, or passes no toggle, gets no Plan row and the menu is exactly the five items above.
+- A host that lists `addMenu` without `plan`, or passes no toggle, gets no Plan row.
+
+### Run command
+
+When the host lists `addMenu` and the daemon advertises `session_shell_command`, the menu also carries a capability-gated Run command row (desktop and the touch drawer share the terminal icon, action label, and one-line description; desktop shows the `!` shortcut hint). The row shows the selected exit state while shell mode is active, and active shell mode hides incompatible rows (attachments/upload, references, sessions, skills, extensions, MCP, BTW, Plan, Workflow, Live voice, and the mobile slash-command palette) while keeping the shell toggle and input history available. The composer shell-mode entry, visual state, chip, and input transitions are specified in [Web Shell `!` shell-command composer UX](../web-shell-bang-composer-ux.md). Without the capability the row is absent and `!` remains ordinary text.
 
 ### Layout and interaction
 
 - The trigger is an icon-only button, first built-in control in the toolbar row, after the host's toolbar-start slot.
 - **`+` visibility is decided by the host toolbar item list alone.** When `addMenu` is in the list, `+` is present; when not, it is absent. It does not disappear because the five inner capabilities are all unavailable in the current workspace — that would make the entry point flicker across workspace switches and defeat discoverability precisely when it is needed most. If the host has opted in but every inner capability is unavailable, `+` opens to an empty-state row explaining that no add actions are available here.
-- All "Add to message" items are one line. Roughly six rows total for five items plus a separator, and two more (a separator and the two-line Plan row) when the host enables the Plan entry.
+- All "Add to message" items are one line. Roughly six rows total for five items plus a separator, plus the capability-gated Run command row and the two-line Plan row when their entries are enabled.
 - Submenus open as a **separate flyout to the right of the row on hover**, not as in-place expansion. Expanding in place makes the panel tall and hides the whole picture.
 - Long lists inside a submenu scroll rather than growing past the viewport.
 - **The menu must never lie.** An item either works when clicked or is not shown, or is shown disabled with a stated reason. Silent no-ops are the primary failure mode this design guards against.
@@ -107,12 +111,12 @@ and command prefixes preserve the native textarea draft.
 ## Non-goals
 
 - Backend changes, new capabilities, message-structure changes.
-- The "this task's context" group (context usage, session recap, Goal, shell mode). Plan mode is the one later exception, for the reasons under Positioning.
+- The "this task's context" group (context usage, session recap, Goal, shell mode). Plan mode and the capability-gated Run command row are the two narrow later exceptions, for the reasons under Positioning and "Run command".
 - An "all commands" entry. Typing `/` already covers it, and dropping this row also removes the draft-state problem that came with it.
 - Management pages.
 - MCP resource-level references.
 - **Subagent targeting.** There is no way to deterministically route a message to a named subagent: no agent kind exists among referenceable objects, agent selection is a model-side tool argument, the session request carries no related field, and no backend path maps user text to an agent. The only available form is natural language begging the model to comply, which guarantees nothing and violates the never-lie rule.
-- A host-facing API for registering custom `+` items. Five fixed add items plus the Plan row, gated by the existing toolbar item list mechanism.
+- A host-facing API for registering custom `+` items. Five fixed add items plus the Plan and Run command rows, gated by the existing toolbar item list and daemon capability mechanisms.
 - Restructuring the existing touch-only actions surface, or restructuring `ChatEditor`.
 
 ## Risks
