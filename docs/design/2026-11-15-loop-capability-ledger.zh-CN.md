@@ -204,4 +204,4 @@
 
 - C10：Stop hook 的 `continue: false` 应结束这一轮，而不是让模型继续；
 - C14 和 T11：PostToolUse 或 PreToolUse 的 `stop` 应结束这一轮，而不是只让这个调用失败（2026-11-25 已完成，见[工具 hook 结束 turn](2026-11-25-tool-hook-continue-false.zh-CN.md)）；
-- C28：headless 在请求失败时应像 TUI、ACP 和 Hosted Harness 一样触发 StopFailure。
+- C28：上表记录的是基线行为。现在 headless 收到终止本轮的 API 错误事件或捕获到抛出的认证错误时，会像 TUI 和 ACP 一样触发 `StopFailure`，无需等待钩子完成，也不使用其返回值。

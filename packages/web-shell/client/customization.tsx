@@ -1,5 +1,10 @@
 import type { WebShellApprovalMode } from './utils/planMode';
 import type { ArtifactFilter } from './components/artifacts/TurnOutputs';
+import type {
+  WebShellArtifactClickHandler,
+  WebShellArtifactMetaResolver,
+  WebShellArtifactsProvider,
+} from './components/artifacts/session-artifact-contract';
 import {
   createContext,
   useContext,
@@ -17,6 +22,7 @@ import type {
   DaemonInputAnnotation,
   DaemonSessionArtifact,
   DaemonSessionAttachmentReference,
+  DaemonSessionPrInfo,
   SessionSource,
   GoalSnapshotV2,
 } from '@qwen-code/sdk/daemon';
@@ -199,12 +205,29 @@ export type WelcomeFooterRenderer = (props: WelcomeHeaderProps) => ReactNode;
 
 export type WebShellChatHeaderItem =
   | 'title'
+  | 'sessionPr'
   | 'environment'
   | 'rightPanel'
   | 'scheduledTasks'
   | 'artifacts'
   | 'tokenUsage'
   | 'contextUsage';
+
+/**
+ * Exhaustive key record checked by `tsc` (production code, unlike test files):
+ * adding a union member without listing it here fails typecheck. The shipped
+ * standalone shell builds its header item list from these keys in order.
+ */
+export const ALL_CHAT_HEADER_ITEMS: Record<WebShellChatHeaderItem, true> = {
+  title: true,
+  sessionPr: true,
+  environment: true,
+  rightPanel: true,
+  scheduledTasks: true,
+  artifacts: true,
+  tokenUsage: true,
+  contextUsage: true,
+};
 
 export interface WebShellChatHeaderOptions {
   /** Show the mobile-access QR entry in chat headers. Defaults to false. */
@@ -231,6 +254,7 @@ export type WebShellEnvironmentPanelItem =
   | 'environment'
   | 'sources'
   | 'subagents'
+  | 'subSessions'
   | 'backgroundTasks'
   | 'scheduledTasks'
   /** Legacy attachment-only view in the Sources section. */
@@ -297,6 +321,19 @@ export interface ChatHeaderRenderInfo {
   onOpenScheduledTasks?: () => void;
   /** Opens Settings deep-linked to Local Control (Daemon category). */
   onOpenLocalControlSettings?: () => void;
+  /**
+   * Openable PR bindings of the active chat session. Populated only when
+   * `'sessionPr'` is enabled and that session resolves with at least one
+   * openable binding, whatever the session list's visibility. `undefined`
+   * means there is nothing to show — the item is disabled, no chat session is
+   * active, or the session has no openable binding — not "zero bindings".
+   */
+  sessionPrs?: readonly DaemonSessionPrInfo[];
+  /**
+   * Triggers a lightweight single-session status refresh for bound PRs.
+   * Populated exactly when `sessionPrs` is.
+   */
+  onRefreshSessionPrs?: () => void;
 }
 
 /**
@@ -461,8 +498,8 @@ export interface ArtifactActionsRenderInfo {
   download?: () => Promise<void>;
   /** Built-in download button node, or null when the artifact cannot be downloaded. */
   defaultDownloadAction: ReactNode | null;
-  /** Built-in open/preview action node (anchor for external URLs, button otherwise). */
-  defaultOpenAction: ReactNode;
+  /** Built-in open/preview action node (anchor for external URLs, button otherwise), or null when no open action is rendered. */
+  defaultOpenAction: ReactNode | null;
   /** Combined built-in actions node (defaultDownloadAction + defaultOpenAction). */
   defaultActions: ReactNode;
 }
@@ -480,6 +517,17 @@ export type ArtifactActionsRenderer = (
 export interface WebShellArtifactCustomization {
   renderImage?: ArtifactImageRenderer;
   renderActions?: ArtifactActionsRenderer;
+  /**
+   * Pure-data metadata overrides for artifact cards. Safe to pass across React
+   * major-version boundaries in embedded or module-federated hosts.
+   */
+  resolveMeta?: WebShellArtifactMetaResolver;
+  /**
+   * Pure-data click handler for artifact cards. Return `true` when the host
+   * handles navigation/preview; return `false` or `undefined` to fall back to
+   * WebShell's built-in open/preview flow.
+   */
+  onClick?: WebShellArtifactClickHandler;
 }
 
 export type WebShellBuiltinComposerTagKind =
@@ -845,6 +893,8 @@ export interface WebShellCustomization {
   artifact?: WebShellArtifactCustomization;
   /** Optional backend capability gates and compression override for custom session adapters. */
   backendCapabilities?: WebShellBackendCapabilities;
+  /** Optional transport-agnostic artifact provider replacing daemon `actions.loadArtifacts()`. */
+  artifactsProvider?: WebShellArtifactsProvider;
   /** Host-specific label for the Ask User Question free-text choice. */
   askUserFreeTextLabel?: string;
   renderToolHeaderExtra?: ToolHeaderExtraRenderer;

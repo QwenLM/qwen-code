@@ -1583,7 +1583,10 @@ describe('SessionService', () => {
       expect(loaded?.conversation.messages).toHaveLength(2);
       expect(vi.mocked(jsonl.read)).toHaveBeenCalledWith(
         expect.stringContaining(`/chats/archive/${sessionIdB}.jsonl`),
-        { onIncompleteRead: expect.any(Function) },
+        {
+          maxBytes: SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
+          onIncompleteRead: expect.any(Function),
+        },
       );
       expect(statSyncSpy).toHaveBeenCalledTimes(1);
     });
@@ -2013,8 +2016,8 @@ describe('SessionService', () => {
 
       expect(assertCanMutate).toHaveBeenCalledOnce();
       // One fence check per cleanup step: main's goal + artifact-summary +
-      // branch sidecars (11) plus prompt-time sidecar removal (1) → 12.
-      expect(assertCleanupOwned).toHaveBeenCalledTimes(12);
+      // branch sidecars (11) plus prompt-time (1) and attribution (1) → 13.
+      expect(assertCleanupOwned).toHaveBeenCalledTimes(13);
       expect(removeOrganizationSpy).toHaveBeenCalledWith(sessionIdA, {
         assertCanCommit: assertCleanupOwned,
       });

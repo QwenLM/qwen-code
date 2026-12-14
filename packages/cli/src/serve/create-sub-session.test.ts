@@ -4008,7 +4008,11 @@ describe('following up a sub-session', () => {
   it('first-turn: queues the prompt on its own sub-session and returns only that turn', async () => {
     const { fake, launcher } = ownChild();
     const res = await followUp(launcher);
-    expect(res).toMatchObject({ sessionId: 'kid', result: 'follow-up answer' });
+    expect(res).toMatchObject({
+      sessionId: 'kid',
+      taskId: `kid:${fake.prompts[0]!.promptId}`,
+      result: 'follow-up answer',
+    });
     expect(fake.spawns).toEqual([]);
     expect(fake.resumes).toEqual([
       expect.objectContaining({
@@ -4665,6 +4669,7 @@ describe('following up a sub-session', () => {
     });
     expect(a.notifications[0]!.notification).toMatchObject({
       taskId: res.taskId,
+      modelText: expect.stringContaining(`<task-id>${res.taskId}</task-id>`),
       status: 'completed',
     });
   });
@@ -5298,6 +5303,19 @@ describe('launches on a linked daemon', () => {
     });
     return { url, launches };
   }
+
+  it('refuses a follow-up before posting the prompt to an older daemon', async () => {
+    const { url, launches } = await scriptedTarget('');
+    const { launcherA } = caller(url);
+    await expect(
+      launcherA.launch({ ...launchInfo('sent'), sessionId: randomUUID() }),
+    ).rejects.toMatchObject({
+      code: 'follow_up_unsupported',
+      mayHaveStarted: false,
+    });
+    expect(launches).toEqual([]);
+    expect(launcherA.listOutgoing('caller')).toEqual([]);
+  });
 
   it('says a first-turn launch may still be running when contact is lost, and never resends', async () => {
     const { url, launches } = await scriptedTarget('');

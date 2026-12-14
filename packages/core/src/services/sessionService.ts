@@ -5,9 +5,12 @@
  */
 
 import {
+  finalizeSessionRecencyFallback,
   initializeSessionRecency,
   readSessionRecency,
+  readSessionRecencyOutcomeAsync,
   sessionRecencyPath,
+  type SessionRecencyReadOptions,
 } from './session-recency.js';
 
 import {
@@ -16,6 +19,7 @@ import {
 } from './session-transcript-prefix-hash.js';
 import {
   CATALOG_HEAD_WINDOW_BUF_SIZE,
+  catalogPromptText,
   getRustSessionScanMinFiles,
   readCatalogHeadWindow,
   scanCatalogWithRust,
@@ -23,12 +27,14 @@ import {
 } from './session-scanner.js';
 import {
   searchSessionContentInDir,
-  type SessionContentSearchHit,
   type SessionContentSearchOptions,
+  type SessionContentSearchResult,
 } from './session-search-scanner.js';
 export type {
   SessionContentSearchHit,
   SessionContentSearchOptions,
+  SessionContentSearchProgress,
+  SessionContentSearchResult,
 } from './session-search-scanner.js';
 import {
   ARTIFACT_LIBRARY_MAX_RETAINED_ESTIMATE_BYTES,
@@ -66,7 +72,7 @@ export {
 };
 
 import { Storage } from '../config/storage.js';
-import { removeWorktreeSnapshotsForSessionSync } from './worktree-snapshot-prune.js';
+import { removeWorktreeSidecarsAndSnapshotsSync } from './worktree-snapshot-prune.js';
 import {
   commitUsageBeforeTranscriptDeletion,
   prepareUsageBeforeTranscriptDeletion,
@@ -172,6 +178,14 @@ import {
   deleteSessionGoalSidecar,
   moveSessionGoalSidecar,
 } from './session-goal-sidecar.js';
+import {
+  copyForkAttributionSidecar,
+  moveSessionAttributionSidecar,
+  readSessionAttributionSidecarAsync,
+  removeSessionAttributionSidecar,
+  sessionAttributionSidecarPath,
+} from './session-attribution-sidecar.js';
+import type { AttributionSnapshot } from './commitAttribution.js';
 import {
   SESSION_FILE_PATTERN,
   compareSessionStorageOrder,
@@ -315,6 +329,8 @@ export interface SessionListItem {
   gitBranch?: string;
   /** Full path to the session file */
   filePath: string;
+  recencyAt?: string;
+  sidecarMask?: number;
   /**
    * Number of unique-UUID user/assistant messages, when known. Listing
    * does NOT compute this — counting requires a full readline pass over
@@ -414,6 +430,7 @@ export interface ListSessionsOptions {
   excludeSourceTypes?: readonly string[];
   /** Use the bounded reader for daemon catalog scans. */
   forCatalog?: boolean;
+  includeSidecarMask?: boolean;
 }
 
 interface CatalogTranscriptMetadata {
@@ -557,6 +574,8 @@ export interface ResumedSessionData
   fileHistorySnapshots?: FileHistorySnapshot[];
   /** Persisted session artifact metadata reconstructed from JSONL records. */
   artifactSnapshot?: RebuiltSessionArtifactSnapshot;
+  /** Latest commit attribution snapshot loaded from the session sidecar. */
+  attributionSnapshot?: AttributionSnapshot;
   /**
    * Breaks in the persisted parentUuid chain that were detected during
    * reconstruction (an earlier segment of history was physically lost and could
@@ -2012,28 +2031,13 @@ export class SessionService {
   }
 
   private removeWorktreeSidecars(sessionId: string): void {
-    for (const state of ['active', 'archived'] as const) {
-      const sidecar = this.getWorktreeSessionPathForState(sessionId, state);
-      let present = false;
-      try {
-        present =
-          fs.lstatSync(sidecar, { throwIfNoEntry: false }) !== undefined;
-      } catch {
-        present = false;
-      }
-      if (present) {
-        try {
-          this.removeFileIfExists(sidecar);
-        } catch (error) {
-          this.warn(
-            `worktree sidecar not removed: ${sidecar}: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          );
-        }
-      }
-      removeWorktreeSnapshotsForSessionSync(path.dirname(sidecar), sessionId);
-    }
+    removeWorktreeSidecarsAndSnapshotsSync(
+      (['active', 'archived'] as const).map((state) =>
+        this.getWorktreeSessionPathForState(sessionId, state),
+      ),
+      sessionId,
+      (message) => this.warn(message),
+    );
   }
 
   private removePrSidecars(sessionId: string): void {
@@ -2051,46 +2055,6 @@ export class SessionService {
       if (fs.existsSync(sidecar)) {
         this.removeFileIfExists(sidecar);
       }
-    }
-  }
-
-  private removeSessionTitleSidecars(sessionId: string): void {
-    for (const state of ['active', 'archived'] as const) {
-      removeSessionTitleSidecar(
-        this.getSessionTitleSidecarPathForState(sessionId, state),
-      );
-    }
-  }
-
-  private removeSessionRecencySidecars(sessionId: string): void {
-    for (const state of ['active', 'archived'] as const) {
-      removeSessionBranchSidecar(
-        sessionRecencyPath(this.getChatsDirForState(state), sessionId),
-      );
-    }
-  }
-
-  private removeSessionBranchSidecars(sessionId: string): void {
-    for (const state of ['active', 'archived'] as const) {
-      removeSessionBranchSidecar(
-        this.getSessionBranchSidecarPathForState(sessionId, state),
-      );
-    }
-  }
-
-  private removeArtifactSummarySidecars(sessionId: string): void {
-    for (const state of ['active', 'archived'] as const) {
-      removeSessionArtifactSummarySidecar(
-        this.getArtifactSummaryPathForState(sessionId, state),
-      );
-    }
-  }
-
-  private removePromptTimeSidecars(sessionId: string): void {
-    for (const state of ['active', 'archived'] as const) {
-      removeSessionPromptTimeSidecar(
-        this.getPromptTimeSidecarPathForState(sessionId, state),
-      );
     }
   }
 
@@ -2245,6 +2209,12 @@ export class SessionService {
     removeSessionPromptTimeSidecar(
       this.getPromptTimeSidecarPathForState(sessionId, droppedState),
     );
+    removeSessionAttributionSidecar(
+      sessionAttributionSidecarPath(
+        this.getChatsDirForState(droppedState),
+        sessionId,
+      ),
+    );
   }
 
   // The kept transcript's Goal is authoritative. Unlike a title label, an
@@ -2382,66 +2352,55 @@ export class SessionService {
         `${action}Sessions: failed to move prompt ledger for ${sessionId} from ${sourceLedger} to ${destinationLedger}: ${error}`,
       );
     }
-    try {
-      assertCleanupOwned?.();
+    const moveOptionalSidecar = (label: string, move: () => void): void => {
+      try {
+        assertCleanupOwned?.();
+        move();
+      } catch (error) {
+        assertCleanupOwned?.();
+        this.warn(
+          `${action}Sessions: failed to move ${label} for ${sessionId}: ${error}`,
+        );
+      }
+    };
+    const srcChatsDir = from.getChatsDirForState(sourceState);
+    const dstChatsDir = to.getChatsDirForState(destinationState);
+    moveOptionalSidecar('title sidecar', () =>
       moveSessionTitleSidecar(
         from.getSessionTitleSidecarPathForState(sessionId, sourceState),
         to.getSessionTitleSidecarPathForState(sessionId, destinationState),
-      );
-    } catch (error) {
-      assertCleanupOwned?.();
-      this.warn(
-        `${action}Sessions: failed to move title sidecar for ${sessionId}: ${error}`,
-      );
-    }
-    try {
-      assertCleanupOwned?.();
+      ),
+    );
+    moveOptionalSidecar('recency', () =>
       moveSessionBranchSidecar(
-        sessionRecencyPath(from.getChatsDirForState(sourceState), sessionId),
-        sessionRecencyPath(to.getChatsDirForState(destinationState), sessionId),
-      );
-    } catch (error) {
-      assertCleanupOwned?.();
-      this.warn(
-        `${action}Sessions: failed to move recency for ${sessionId}: ${error}`,
-      );
-    }
-    try {
-      assertCleanupOwned?.();
+        sessionRecencyPath(srcChatsDir, sessionId),
+        sessionRecencyPath(dstChatsDir, sessionId),
+      ),
+    );
+    moveOptionalSidecar('branch sidecar', () =>
       moveSessionBranchSidecar(
         from.getSessionBranchSidecarPathForState(sessionId, sourceState),
         to.getSessionBranchSidecarPathForState(sessionId, destinationState),
-      );
-    } catch (error) {
-      assertCleanupOwned?.();
-      this.warn(
-        `${action}Sessions: failed to move branch sidecar for ${sessionId}: ${error}`,
-      );
-    }
-    try {
-      assertCleanupOwned?.();
+      ),
+    );
+    moveOptionalSidecar('artifact summary sidecar', () =>
       moveSessionArtifactSummarySidecar(
         from.getArtifactSummaryPathForState(sessionId, sourceState),
         to.getArtifactSummaryPathForState(sessionId, destinationState),
-      );
-    } catch (error) {
-      assertCleanupOwned?.();
-      this.warn(
-        `${action}Sessions: failed to move artifact summary sidecar for ${sessionId}: ${error}`,
-      );
-    }
-    try {
-      assertCleanupOwned?.();
+      ),
+    );
+    moveOptionalSidecar('prompt-time sidecar', () =>
       moveSessionPromptTimeSidecar(
         from.getPromptTimeSidecarPathForState(sessionId, sourceState),
         to.getPromptTimeSidecarPathForState(sessionId, destinationState),
-      );
-    } catch (error) {
-      assertCleanupOwned?.();
-      this.warn(
-        `${action}Sessions: failed to move prompt-time sidecar for ${sessionId}: ${error}`,
-      );
-    }
+      ),
+    );
+    moveOptionalSidecar('attribution sidecar', () =>
+      moveSessionAttributionSidecar(
+        sessionAttributionSidecarPath(srcChatsDir, sessionId),
+        sessionAttributionSidecarPath(dstChatsDir, sessionId),
+      ),
+    );
   }
 
   private sessionFileMoveError(
@@ -2915,7 +2874,7 @@ export class SessionService {
   async searchSessionContent(
     query: string,
     options: SessionContentSearchOptions = {},
-  ): Promise<SessionContentSearchHit[]> {
+  ): Promise<SessionContentSearchResult> {
     return searchSessionContentInDir({
       chatsDir: this.getChatsDirForState('active'),
       query,
@@ -3176,12 +3135,10 @@ export class SessionService {
     );
     if (forCatalog && matchingNames.length >= getRustSessionScanMinFiles()) {
       const rustResult = await this.listSessionsWithRustCatalog({
+        ...options,
         chatsDir,
         isArchived,
-        cursor,
         size,
-        excludeSourceTypes,
-        signal,
       });
       if (rustResult !== undefined) {
         return rustResult;
@@ -3516,14 +3473,13 @@ export class SessionService {
     }
   }
 
-  private async listSessionsWithRustCatalog(options: {
-    chatsDir: string;
-    isArchived: boolean;
-    cursor: number | string | undefined;
-    size: number;
-    excludeSourceTypes: readonly string[] | undefined;
-    signal: AbortSignal | undefined;
-  }): Promise<ListSessionsResult | undefined> {
+  private async listSessionsWithRustCatalog(
+    options: ListSessionsOptions & {
+      chatsDir: string;
+      isArchived: boolean;
+      size: number;
+    },
+  ): Promise<ListSessionsResult | undefined> {
     const { chatsDir, isArchived, cursor, size, excludeSourceTypes, signal } =
       options;
     const bound = cursor !== undefined ? parseSessionCursor(cursor) : undefined;
@@ -3594,9 +3550,7 @@ export class SessionService {
         ) {
           continue;
         }
-        const prompt = entry.promptText
-          ? this.truncatePromptForDisplay(entry.promptText)
-          : '';
+        const prompt = this.truncatePromptForDisplay(catalogPromptText(entry));
         const sidecar =
           prompt && entry.customTitle ? undefined : entry.titleSidecar;
         const fallbackPrompt =
@@ -3609,6 +3563,7 @@ export class SessionService {
         const fallbackTitleSource =
           entry.titleSource ??
           (sidecar && sidecar.source !== 'prompt' ? sidecar.source : undefined);
+        const mask = options.includeSidecarMask ? entry.sidecarMask : undefined;
         items.push({
           sessionId: entry.sessionId,
           cwd: entry.cwd,
@@ -3617,6 +3572,10 @@ export class SessionService {
           prompt: fallbackPrompt,
           gitBranch: entry.gitBranch,
           filePath,
+          ...(entry.recencyAt !== undefined
+            ? { recencyAt: entry.recencyAt }
+            : {}),
+          ...(mask !== undefined ? { sidecarMask: mask } : {}),
           customTitle: fallbackTitle,
           goalObjective: undefined,
           titleSource: fallbackTitleSource,
@@ -3736,34 +3695,30 @@ export class SessionService {
 
   async getSessionRecencyAt(
     sessionId: string,
-    archiveState: SessionArchiveState = 'active',
-    options: { signal?: AbortSignal; allowSidecarWrite?: boolean } = {},
+    state: SessionArchiveState = 'active',
+    options: SessionRecencyReadOptions = {},
   ): Promise<string | undefined> {
-    options.signal?.throwIfAborted();
+    const { signal, allowSidecarWrite } = options;
+    signal?.throwIfAborted();
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
-    const existing = this.readSessionRecencyAt(sessionId, archiveState);
-    if (existing !== undefined) return existing;
-    const item = await this.getSessionListItem(sessionId, archiveState);
-    options.signal?.throwIfAborted();
+    const file = sessionRecencyPath(this.getChatsDirForState(state), sessionId);
+    const lookup = await readSessionRecencyOutcomeAsync(file, options);
+    if (lookup.kind === 'valid') {
+      options.onSidecarRead?.();
+      return lookup.value;
+    }
+    const item = await this.getSessionListItem(sessionId, state);
+    signal?.throwIfAborted();
     if (!item) return undefined;
-    const prompt = await this.getLastUserPromptAt(
-      sessionId,
-      archiveState,
+    const opts = { signal, allowSidecarWrite };
+    const prompt = await this.getLastUserPromptAt(sessionId, state, opts);
+    signal?.throwIfAborted();
+    return finalizeSessionRecencyFallback(
+      lookup,
+      item.startTime,
+      prompt,
       options,
-    );
-    options.signal?.throwIfAborted();
-    const created = Date.parse(item.startTime);
-    const lastPrompt = Date.parse(prompt ?? '');
-    const time = Math.max(
-      Number.isFinite(created) ? created : 0,
-      Number.isFinite(lastPrompt) ? lastPrompt : 0,
-    );
-    if (time <= 0) return undefined;
-    const fallback = new Date(time).toISOString();
-    if (options.allowSidecarWrite === false) return fallback;
-    return (
-      this.initializeSessionRecencyAt(sessionId, fallback, archiveState) ??
-      fallback
+      (fallback) => this.initializeSessionRecencyAt(sessionId, fallback, state),
     );
   }
 
@@ -4740,7 +4695,7 @@ export class SessionService {
   private async loadSessionFromState(
     sessionId: string,
     state: SessionArchiveState,
-    { throwOnNonEnoentError }: SessionLoadOptions,
+    { throwOnNonEnoentError, maxBytes }: SessionLoadOptions,
     stats?: fs.Stats,
   ): Promise<ResumedSessionData | undefined> {
     const filePath = this.getSessionFilePath(sessionId, state);
@@ -4752,7 +4707,7 @@ export class SessionService {
 
     const { records, sourceReadComplete } = await readSessionRestoreTranscript(
       filePath,
-      { throwOnNonEnoentError },
+      { throwOnNonEnoentError, maxBytes },
     );
     if (records.length === 0) {
       return;
@@ -4767,6 +4722,11 @@ export class SessionService {
     ) {
       return;
     }
+    const attributionSnapshot = (
+      await readSessionAttributionSidecarAsync(
+        sessionAttributionSidecarPath(path.dirname(filePath), sessionId),
+      )
+    )?.snapshot;
     if (archiveReadIdentity) {
       assertSessionArchiveReadIdentity(
         filePath,
@@ -4892,6 +4852,7 @@ export class SessionService {
         ? restoreSessionSources(records, firstRecord.sessionId)
         : { sourcesUnavailable: true as const }),
       ...(artifactSnapshot ? { artifactSnapshot } : {}),
+      ...(attributionSnapshot ? { attributionSnapshot } : {}),
       historyGaps: gaps.length > 0 ? gaps : undefined,
     };
   }
@@ -5306,15 +5267,33 @@ export class SessionService {
     this.removePrSidecars(sessionId);
     assertCleanupOwned?.();
     this.removeGoalSidecars(sessionId);
-    assertCleanupOwned?.();
-    this.removeSessionTitleSidecars(sessionId);
-    assertCleanupOwned?.();
-    this.removeSessionBranchSidecars(sessionId);
-    this.removeSessionRecencySidecars(sessionId);
-    assertCleanupOwned?.();
-    this.removeArtifactSummarySidecars(sessionId);
-    assertCleanupOwned?.();
-    this.removePromptTimeSidecars(sessionId);
+    const removeSidecar = (remove: (dir: string) => void): void => {
+      assertCleanupOwned?.();
+      for (const s of ['active', 'archived'] as const)
+        remove(this.getChatsDirForState(s));
+    };
+    removeSidecar((d) =>
+      removeSessionTitleSidecar(sessionTitleSidecarPath(d, sessionId)),
+    );
+    removeSidecar((d) => {
+      removeSessionBranchSidecar(sessionBranchSidecarPath(d, sessionId));
+      removeSessionBranchSidecar(sessionRecencyPath(d, sessionId));
+    });
+    removeSidecar((d) =>
+      removeSessionArtifactSummarySidecar(
+        sessionArtifactSummarySidecarPath(d, sessionId),
+      ),
+    );
+    removeSidecar((d) =>
+      removeSessionPromptTimeSidecar(
+        sessionPromptTimeSidecarPath(d, sessionId),
+      ),
+    );
+    removeSidecar((d) =>
+      removeSessionAttributionSidecar(
+        sessionAttributionSidecarPath(d, sessionId),
+      ),
+    );
     assertCleanupOwned?.();
     this.removePromptLedgers(sessionId);
     assertCleanupOwned?.();
@@ -6310,6 +6289,7 @@ export class SessionService {
             record.subtype === 'parent_session' ||
             record.subtype === 'session_source' ||
             record.subtype === 'turn_result' ||
+            record.subtype === 'attribution_snapshot' ||
             (options.source && record.subtype === 'custom_title'))
         ),
     );
@@ -6602,6 +6582,14 @@ export class SessionService {
           );
         }
       }
+      await copyForkAttributionSidecar({
+        chatsDir,
+        sourceSessionId,
+        newSessionId,
+        activeMessages,
+        atRecordId: options.atRecordId,
+        warn: (message) => this.warn(message),
+      });
       try {
         await fsyncDirectoryBestEffort(chatsDir);
       } catch (error) {

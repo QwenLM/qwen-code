@@ -395,6 +395,9 @@
 .emptyAction {
   appearance: none;
   display: flex;
+  /* Grid items default to min-width:auto; a long nowrap hint would otherwise
+     push the chevron out of the panel instead of ellipsizing. */
+  min-width: 0;
   min-height: 36px;
   align-items: center;
   gap: 10px;

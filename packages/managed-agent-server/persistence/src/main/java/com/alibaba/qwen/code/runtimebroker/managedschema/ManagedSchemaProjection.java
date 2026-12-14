@@ -191,7 +191,8 @@ public enum ManagedSchemaProjection {
                     + "authorized_binding_version, traceparent, tracestate, shared_dispatch_class"),
     TURN(
             "tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest, status, "
-                    + "is_submission_attempted, harness_event_epoch, harness_last_event_id, dispatch_owner, "
+                    + "is_submission_attempted, harness_event_epoch, harness_last_event_id, "
+                    + "harness_last_delta_id, dispatch_owner, "
                     + "dispatch_lease_until, error_code, error_message, gmt_create, gmt_modified, "
                     + "completed_at, version, retry_count, consecutive_failures, "
                     + "budget_exempt_failures, retry_after, model_id, model_revision, "

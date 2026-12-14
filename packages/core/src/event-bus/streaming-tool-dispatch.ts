@@ -549,7 +549,11 @@ export class StreamingToolDispatchController {
     let invocation;
     try {
       invocation = tool.build(call.args);
-    } catch {
+    } catch (error) {
+      debugLogger.debug(
+        `Skipping early dispatch for ${call.name} (${call.callId}): tool.build threw:`,
+        error,
+      );
       attemptState.prefixClosed = true;
       return;
     }
@@ -563,7 +567,11 @@ export class StreamingToolDispatchController {
         call.args,
         attemptState.controller.signal,
       );
-    } catch {
+    } catch (error) {
+      debugLogger.debug(
+        `Skipping early dispatch for ${call.name} (${call.callId}): evaluatePermissionFlow threw:`,
+        error,
+      );
       attemptState.prefixClosed = true;
       return;
     }
