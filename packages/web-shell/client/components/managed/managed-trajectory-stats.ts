@@ -33,7 +33,7 @@ function isUsableStats(
       stats.schemaVersion === 1 &&
       (stats.availability === 'available' ||
         stats.availability === 'partial') &&
-      stats.statistics !== null,
+      Boolean(stats.statistics),
   );
 }
 

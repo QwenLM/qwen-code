@@ -207,6 +207,27 @@ describe('V2 managed right panel layout, transcript-only reachability, and embed
     expect(
       document.body.querySelector('[data-managed-right-panel-fullscreen]'),
     ).toBeTruthy();
+    // A topmost modal dialog's bubble-phase Escape handler (preventDefault)
+    // takes priority over shrinking the fullscreen panel.
+    const modalChild = document.createElement('div');
+    document.body.appendChild(modalChild);
+    const modalEscape = (event: KeyboardEvent) => event.preventDefault();
+    modalChild.addEventListener('keydown', modalEscape);
+    await act(async () => {
+      modalChild.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await flush();
+    });
+    expect(
+      document.body.querySelector('[data-managed-right-panel-fullscreen]'),
+    ).toBeTruthy();
+    modalChild.removeEventListener('keydown', modalEscape);
+    modalChild.remove();
     await renderPanel({ interactive: false, initialKind: 'trajectory' });
     expect(
       document.body.querySelector('[data-managed-right-panel-fullscreen]'),

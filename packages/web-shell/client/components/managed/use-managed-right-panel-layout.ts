@@ -354,12 +354,16 @@ export function useManagedRightPanelLayout({
       ) {
         return;
       }
+      const target = event.target;
+      if (target instanceof Element && target.closest('[data-sidebar-shell]')) {
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       setFullscreen(false);
     };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, [fullscreen, interactive, active]);
 
   const dragCleanupRef = useRef<(() => void) | null>(null);
