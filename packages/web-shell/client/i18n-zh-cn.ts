@@ -1442,6 +1442,8 @@ export const ZH: Messages = {
   'restartRecovery.hide': '收起',
   'restartRecovery.continue': '继续',
   'restartRecovery.continueAll': '全部继续',
+  'restartRecovery.dismiss': '忽略',
+  'restartRecovery.dismissAll': '全部忽略',
   'restartRecovery.confirmToolTurn': '确认并继续',
   'restartRecovery.toolTurnHint':
     '任务在工具调用中中断；继续会先把未完成的调用标记为失败，再由模型接续。',
@@ -1451,8 +1453,11 @@ export const ZH: Messages = {
   'restartRecovery.cancellationNeedsConversation': '请打开会话确认这次取消。',
   'restartRecovery.notContinuable': '该任务已不再等待恢复。',
   'restartRecovery.failed': '无法继续',
+  'restartRecovery.dismissFailed': '无法忽略',
   'restartRecovery.batchStopped':
     'Daemon 未回复；前面的会话可能已在运行，请先确认会话状态再重试。',
+  'restartRecovery.dismissBatchStopped':
+    'Daemon 未回复；前面的忽略操作可能已生效，请刷新后再重试。',
   'restartRecovery.loadFailed': '无法读取中断任务',
   'restartRecovery.retry': '重试',
   'restartRecovery.truncated':

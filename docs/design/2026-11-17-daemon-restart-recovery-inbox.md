@@ -425,11 +425,43 @@ later.
 
 ### SDK client
 
-`DaemonClient.getRestartRecoveries` wraps `POST /sessions/recovery`, and
+`DaemonClient.getRestartRecoveries` wraps `POST /sessions/recovery`,
 `DaemonClient.continueRestartRecoveries` wraps
-`POST /sessions/recovery/continue`. Both use the native REST transport and
-accept `{ signal, timeoutMs }`; an older daemon surfaces the route's HTTP error
-instead of falling back to another endpoint.
+`POST /sessions/recovery/continue`, and
+`DaemonClient.dismissRestartRecoveries` wraps
+`POST /sessions/recovery/dismiss` (gated on the independent
+`restart_recovery_dismiss` capability). All three use the native REST transport
+and accept `{ signal, timeoutMs }`; an older daemon surfaces the route's HTTP
+error instead of falling back to another endpoint.
+
+### Historical orphan supersession and persistent dismissal
+
+Follow-up hardening closes two failure modes observed on long-lived daemons
+where rows could stay stuck in the inbox with no way to execute or cancel them:
+
+1. **FIFO completion supersession in `readRestartRecoveryState`.** Under
+   single-session FIFO prompt execution, a later prompt admitted after an
+   earlier prompt cannot reach `terminal: 'completed'` while the earlier prompt
+   is still pending. An earlier dangling `in_flight` whose admission precedes
+   a later `completed` prompt (for example, a past crash whose cold-load
+   reconciliation failed closed) is therefore ignored as a historical orphan
+   instead of permanently marking the session `in_flight`. Queued prompts
+   behind a completing predecessor (`[inFlight(p1), inFlight(p2),
+terminal(p1, completed)]`), queued cancellations (`[inFlight(p1),
+inFlight(p2), terminal(p2, cancelled)]`), and tail-truncated completions
+   without a visible admission stay unaffected.
+2. **Persistent dismissal via `POST /sessions/recovery/dismiss` and Web Shell
+   Dismiss / Dismiss all.** Appending a non-terminal ledger watermark
+   `{"v":1,"kind":"recovery_dismissed","at":<ms>}` to the existing regular
+   `<sessionId>.ledger.jsonl` via no-follow append suppresses every `promptId`
+   present before the watermark (including any terminal appended for those same
+   prompt ids by later cold-load reconciliation) without forging a prompt
+   outcome, breaking `readPromptLedgerRecordsAsync`, creating a new sidecar
+   file, or loading oversized transcripts (including transcripts above the 1 GiB
+   index limit). Only brand-new prompt ids admitted after the watermark can
+   re-surface the session in the inbox. Web Shell gates per-row `Dismiss` and
+   header `Dismiss all` on `restart_recovery_dismiss` so older daemons remain
+   unchanged.
 
 ## Design decisions
 

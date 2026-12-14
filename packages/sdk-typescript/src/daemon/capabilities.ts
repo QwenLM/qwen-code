@@ -655,6 +655,11 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // resumes a selected batch. The scan is read-only; continuation reuses the
   // ordinary restore and live-session-owner continuation paths.
   restart_recovery: { since: 'v1' },
+  // Persistent dismissal for restart-recovery inbox entries via
+  // `POST /sessions/recovery/dismiss`. Independent from `restart_recovery`:
+  // released daemons can advertise `restart_recovery` without implementing
+  // this route, so clients must pre-flight `restart_recovery_dismiss` directly.
+  restart_recovery_dismiss: { since: 'v1' },
   // Workspace-qualified metadata updates for active, inactive, and archived
   // persisted sessions.
   workspace_session_metadata: { since: 'v1' },

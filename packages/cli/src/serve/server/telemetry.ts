@@ -63,6 +63,12 @@ export const legacySessionTelemetryRoutes = [
   },
   {
     method: 'POST',
+    path: '/sessions/recovery/dismiss',
+    attribution: 'handler_resolved',
+    route: 'POST /sessions/recovery/dismiss',
+  },
+  {
+    method: 'POST',
     path: '/sessions/catalog',
     attribution: 'handler_resolved',
     route: 'POST /sessions/catalog',

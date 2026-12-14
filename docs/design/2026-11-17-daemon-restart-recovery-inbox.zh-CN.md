@@ -332,9 +332,35 @@ create 结束后即清除——届时重试该成员即可。另一 runtime 的 
 
 `DaemonClient.getRestartRecoveries` 封装 `POST /sessions/recovery`，
 `DaemonClient.continueRestartRecoveries` 封装
-`POST /sessions/recovery/continue`。两者都使用原生 REST 传输，接受
-`{ signal, timeoutMs }`；旧版 daemon 会返回该路由的 HTTP 错误，而不是回退到其他
-端点。
+`POST /sessions/recovery/continue`，
+`DaemonClient.dismissRestartRecoveries` 封装
+`POST /sessions/recovery/dismiss`（由独立能力标签 `restart_recovery_dismiss`
+门控）。三者都使用原生 REST 传输，接受 `{ signal, timeoutMs }`；旧版 daemon 会
+返回该路由的 HTTP 错误，而不是回退到其他端点。
+
+### 历史孤儿覆盖与持久化忽略
+
+后续加固收口了长驻 daemon 上观察到的两类“收件箱条目既无法继续也无法取消”的问题：
+
+1. **`readRestartRecoveryState` 中的 FIFO 完成态覆盖。** 在单会话严格 FIFO
+   执行模型下，后入队的 prompt 不可能在前一个 prompt 仍在等待时先到达
+   `terminal: 'completed'`。因此，若某条较早的悬空 `in_flight` 记录（例如过往
+   崩溃中冷加载对账 fail-closed 留下的历史孤儿）位于后续已 `completed` prompt
+   的入队记录之前，扫描器不再将其当作当前中断，而是将其视为已被后续完成轮次覆盖的
+   历史孤儿。前序完成时仍在排队的后继 prompt（`[inFlight(p1), inFlight(p2),
+terminal(p1, completed)]`）、排队中被取消的后继 prompt（`[inFlight(p1),
+inFlight(p2), terminal(p2, cancelled)]`），以及尾部截断看不到入队记录的
+   完成态均保持原有判定不受影响。
+2. **通过 `POST /sessions/recovery/dismiss` 与 Web Shell 忽略 / 全部忽略实现持久化
+   取消。** 该路由通过 no-follow 方式向已有常规 `<sessionId>.ledger.jsonl` 追加
+   非终态水位线 `{"v":1,"kind":"recovery_dismissed","at":<ms>}`，抑制该水位线
+   之前出现过的所有 `promptId`（包含后续冷加载对账为同一批 `promptId` 补写的
+   终态，避免阅读会话时重新复活），同时不伪造 prompt 终态、不影响
+   `readPromptLedgerRecordsAsync` 消费方、不新增 sidecar 文件、也不冷加载
+   transcript（因此超过 1 GiB 索引上限的会话也能直接忽略）。只有水位线之后新入队
+   的 `promptId` 再次中断时，该会话才会重新出现在收件箱中。Web Shell 按
+   `restart_recovery_dismiss` 能力门控行级“忽略”与顶部“全部忽略”，保持对旧版
+   daemon 的兼容。
 
 ## 设计决策
 

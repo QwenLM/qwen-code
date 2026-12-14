@@ -5,8 +5,14 @@
  */
 
 import {
+  appendFileSync,
+  closeSync,
+  constants as fsConstants,
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
+  readFileSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -21,8 +27,11 @@ import * as noFollowOpen from '@qwen-code/qwen-code-core/utils/no-follow-open.js
 import { UNVERIFIABLE_IDENTITY_CODE } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 import {
   appendPromptLedgerRecord,
+  appendPromptLedgerRecoveryDismissedAsync,
   danglingInFlightPromptIds,
+  isPromptLedgerRecoveryDismissedRecord,
   isPromptLedgerTerminalRecord,
+  readPromptLedgerEntriesAsync,
   readPromptLedgerRecordsAsync,
   recentPromptTerminalRecords,
   type PromptLedgerRecord,
@@ -640,6 +649,106 @@ describe('readPromptLedgerRecordsAsync safety and cancellation', () => {
     } finally {
       vi.doUnmock('node:fs');
       vi.resetModules();
+    }
+  });
+});
+
+describe('appendPromptLedgerRecoveryDismissedAsync + readPromptLedgerEntriesAsync', () => {
+  const ledgerPath = (name: string) =>
+    path.join(tmpRoot, `${name}.ledger.jsonl`);
+
+  it('appends a recovery_dismissed watermark invisible to prompt-record readers', async () => {
+    const filePath = ledgerPath('dismiss-roundtrip');
+    appendPromptLedgerRecord(filePath, {
+      v: 1,
+      promptId: 'p1',
+      state: 'in_flight',
+      at: 1000,
+    });
+    await appendPromptLedgerRecoveryDismissedAsync(filePath, 2000);
+
+    const entries = await readPromptLedgerEntriesAsync(filePath);
+    expect(entries).toEqual([
+      { v: 1, promptId: 'p1', state: 'in_flight', at: 1000 },
+      { v: 1, kind: 'recovery_dismissed', at: 2000 },
+    ]);
+    expect(isPromptLedgerRecoveryDismissedRecord(entries[1]!)).toBe(true);
+    expect(isPromptLedgerTerminalRecord(entries[1]!)).toBe(false);
+
+    // Prompt-record consumers must never mistake a dismissal for a prompt outcome.
+    const records = await readPromptLedgerRecordsAsync(filePath);
+    expect(records).toEqual([
+      { v: 1, promptId: 'p1', state: 'in_flight', at: 1000 },
+    ]);
+    expect(danglingInFlightPromptIds(records)).toEqual(['p1']);
+    expect(recentPromptTerminalRecords(records)).toEqual([]);
+  });
+
+  it('seals a torn tail before appending a dismissal without losing it', async () => {
+    const filePath = ledgerPath('dismiss-torn-tail');
+    appendPromptLedgerRecord(filePath, {
+      v: 1,
+      promptId: 'p1',
+      state: 'in_flight',
+      at: 1000,
+    });
+    appendFileSync(filePath, '{"v":1,"promptId":"p2","state":"in_fl', 'utf8');
+
+    await appendPromptLedgerRecoveryDismissedAsync(filePath, 2000);
+    const entries = await readPromptLedgerEntriesAsync(filePath);
+    expect(entries).toEqual([
+      { v: 1, promptId: 'p1', state: 'in_flight', at: 1000 },
+      { v: 1, kind: 'recovery_dismissed', at: 2000 },
+    ]);
+  });
+
+  it('refuses to create a missing file or append to non-regular targets', async () => {
+    const missingPath = ledgerPath('dismiss-missing');
+    await expect(
+      appendPromptLedgerRecoveryDismissedAsync(missingPath, 2000),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(existsSync(missingPath)).toBe(false);
+
+    await expect(
+      appendPromptLedgerRecoveryDismissedAsync(missingPath, Number.NaN),
+    ).rejects.toThrow(RangeError);
+
+    const dirPath = path.join(tmpRoot, 'dismiss-dir');
+    mkdirSync(dirPath, { recursive: true });
+    await expect(
+      appendPromptLedgerRecoveryDismissedAsync(dirPath, 2000),
+    ).rejects.toMatchObject({ code: 'EISDIR' });
+
+    if (process.platform === 'win32') return;
+    const target = ledgerPath('dismiss-symlink-target');
+    appendPromptLedgerRecord(target, {
+      v: 1,
+      promptId: 'p1',
+      state: 'in_flight',
+      at: 1000,
+    });
+    const beforeTarget = readFileSync(target, 'utf8');
+    const link = ledgerPath('dismiss-symlink');
+    symlinkSync(target, link);
+    await expect(
+      appendPromptLedgerRecoveryDismissedAsync(link, 2000),
+    ).rejects.toMatchObject({ code: 'ELOOP' });
+    expect(readFileSync(target, 'utf8')).toBe(beforeTarget);
+
+    const fifoPath = ledgerPath('dismiss-fifo');
+    execFileSync('mkfifo', [fifoPath]);
+    // Hold a non-blocking read end open so O_WRONLY|O_NONBLOCK succeeds and
+    // exercises the post-open `writeStat.isFile()` regular-file check (EINVAL).
+    const readerFd = openSync(
+      fifoPath,
+      fsConstants.O_RDONLY | fsConstants.O_NONBLOCK,
+    );
+    try {
+      await expect(
+        appendPromptLedgerRecoveryDismissedAsync(fifoPath, 2000),
+      ).rejects.toMatchObject({ code: 'EINVAL' });
+    } finally {
+      closeSync(readerFd);
     }
   });
 });

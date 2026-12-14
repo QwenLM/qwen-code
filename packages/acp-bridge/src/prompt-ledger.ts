@@ -16,7 +16,9 @@ import {
 import type { FileHandle } from 'node:fs/promises';
 import * as path from 'node:path';
 import {
+  isSameFileIdentity,
   openNoFollow,
+  openNoFollowWrite,
   readRangeAsync,
 } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 
@@ -74,8 +76,32 @@ export type PromptLedgerRecord =
   | PromptLedgerInFlightRecord
   | PromptLedgerTerminalRecord;
 
+/**
+ * Operator dismissal watermark for the restart-recovery inbox.
+ *
+ * Deliberately carries no `promptId` and no `terminal`: it is invisible to
+ * {@link readPromptLedgerRecordsAsync}, so prompt-terminal replay and
+ * dangling-prompt reconciliation never mistake an inbox dismissal for a prompt
+ * outcome, and older daemons ignore the line.
+ */
+export interface PromptLedgerRecoveryDismissedRecord {
+  v: 1;
+  kind: 'recovery_dismissed';
+  at: number;
+}
+
+export type PromptLedgerEntry =
+  | PromptLedgerRecord
+  | PromptLedgerRecoveryDismissedRecord;
+
+export function isPromptLedgerRecoveryDismissedRecord(
+  entry: PromptLedgerEntry,
+): entry is PromptLedgerRecoveryDismissedRecord {
+  return 'kind' in entry && entry.kind === 'recovery_dismissed';
+}
+
 export function isPromptLedgerTerminalRecord(
-  record: PromptLedgerRecord,
+  record: PromptLedgerEntry,
 ): record is PromptLedgerTerminalRecord {
   return 'terminal' in record;
 }
@@ -168,6 +194,111 @@ function coercePromptLedgerRecord(
   };
 }
 
+function coercePromptLedgerEntry(
+  value: unknown,
+): PromptLedgerEntry | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const record = value as Record<string, unknown>;
+  const at = record['at'];
+  if (
+    record['v'] === 1 &&
+    record['kind'] === 'recovery_dismissed' &&
+    typeof at === 'number' &&
+    Number.isFinite(at)
+  ) {
+    return { v: 1, kind: 'recovery_dismissed', at };
+  }
+  return coercePromptLedgerRecord(value);
+}
+
+/**
+ * Append a `recovery_dismissed` watermark to an existing regular ledger file
+ * without following symlinks, blocking on FIFOs, or creating missing files.
+ */
+export async function appendPromptLedgerRecoveryDismissedAsync(
+  filePath: string,
+  at: number = Date.now(),
+): Promise<void> {
+  if (!Number.isFinite(at) || Math.abs(at) > 8.64e15) {
+    throw new RangeError(`Invalid dismissal timestamp: ${String(at)}`);
+  }
+  const handle = await openNoFollowWrite(filePath, {
+    access: 'append',
+    createExclusive: false,
+    nonBlocking: true,
+  });
+  let writeSucceeded = false;
+  try {
+    const writeStat = await handle.stat({ bigint: true });
+    if (!writeStat.isFile()) {
+      throw createNonRegularLedgerError(filePath, writeStat.isDirectory());
+    }
+
+    let needsSeal = false;
+    if (writeStat.size > 0n) {
+      let readHandle: FileHandle | undefined;
+      try {
+        readHandle = await openNoFollow(filePath, { nonBlocking: true });
+        const readStat = await readHandle.stat({ bigint: true });
+        if (
+          readStat.isFile() &&
+          isSameFileIdentity(writeStat, readStat) &&
+          readStat.size > 0n &&
+          readStat.size <= BigInt(Number.MAX_SAFE_INTEGER)
+        ) {
+          const lastByte = Buffer.alloc(1);
+          const { bytesRead } = await readHandle.read(
+            lastByte,
+            0,
+            1,
+            Number(readStat.size - 1n),
+          );
+          needsSeal = bytesRead !== 1 || lastByte[0] !== 0x0a;
+        } else {
+          needsSeal = true;
+        }
+      } catch {
+        needsSeal = true;
+      } finally {
+        await readHandle?.close().catch(() => {
+          // Best-effort close on the auxiliary tail probe.
+        });
+      }
+    }
+
+    const record: PromptLedgerRecoveryDismissedRecord = {
+      v: 1,
+      kind: 'recovery_dismissed',
+      at,
+    };
+    const payload = Buffer.from(
+      `${needsSeal ? '\n' : ''}${JSON.stringify(record)}\n`,
+      'utf8',
+    );
+    let offset = 0;
+    while (offset < payload.length) {
+      const { bytesWritten } = await handle.write(
+        payload,
+        offset,
+        payload.length - offset,
+      );
+      if (bytesWritten === 0) {
+        throw new Error(`Short write while appending dismissal to ${filePath}`);
+      }
+      offset += bytesWritten;
+    }
+    writeSucceeded = true;
+  } finally {
+    if (writeSucceeded) {
+      await handle.close();
+    } else {
+      await handle.close().catch(() => {
+        // Preserve the primary write or validation error.
+      });
+    }
+  }
+}
+
 /** Options for {@link readPromptLedgerRecordsAsync}. */
 export interface ReadPromptLedgerOptions {
   /**
@@ -217,11 +348,11 @@ function createOversizedLedgerError(
   return error;
 }
 
-function parsePromptLedgerContents(
+function parsePromptLedgerEntries(
   contents: string,
   dropFirstLine: boolean,
-): PromptLedgerRecord[] {
-  const records: PromptLedgerRecord[] = [];
+): PromptLedgerEntry[] {
+  const entries: PromptLedgerEntry[] = [];
   const lines = contents.split('\n');
   for (let i = dropFirstLine ? 1 : 0; i < lines.length; i++) {
     const line = lines[i];
@@ -232,14 +363,15 @@ function parsePromptLedgerContents(
     } catch {
       continue;
     }
-    const record = coercePromptLedgerRecord(parsed);
-    if (record !== undefined) records.push(record);
+    const entry = coercePromptLedgerEntry(parsed);
+    if (entry !== undefined) entries.push(entry);
   }
-  return records;
+  return entries;
 }
 
 /**
- * Read all records in file order asynchronously without blocking the Node.js
+ * Read all ledger entries (prompt lifecycle records and restart-recovery
+ * dismissal markers) in file order asynchronously without blocking the Node.js
  * event loop, refusing symlinks and non-regular files (such as FIFOs or
  * directories). A torn tail (crash mid-append) or any malformed line is
  * dropped rather than fatal: the ledger is advisory evidence, and
@@ -253,10 +385,10 @@ function parsePromptLedgerContents(
  * With `options.maxBytes`, files exceeding the ceiling fail closed with
  * `code: 'EFBIG'` without allocating more than `maxBytes + 1` bytes.
  */
-export async function readPromptLedgerRecordsAsync(
+export async function readPromptLedgerEntriesAsync(
   filePath: string,
   options?: ReadPromptLedgerOptions,
-): Promise<PromptLedgerRecord[]> {
+): Promise<PromptLedgerEntry[]> {
   const signal = options?.signal;
   signal?.throwIfAborted();
   let handle: FileHandle | undefined;
@@ -338,7 +470,22 @@ export async function readPromptLedgerRecordsAsync(
       // Closing a read-only descriptor must not replace the read result/error.
     });
   }
-  return parsePromptLedgerContents(contents, dropFirstLine);
+  return parsePromptLedgerEntries(contents, dropFirstLine);
+}
+
+/**
+ * Read all prompt lifecycle records in file order, excluding restart-recovery
+ * dismissal markers so terminal replay and reconciliation stay unaffected.
+ */
+export async function readPromptLedgerRecordsAsync(
+  filePath: string,
+  options?: ReadPromptLedgerOptions,
+): Promise<PromptLedgerRecord[]> {
+  const entries = await readPromptLedgerEntriesAsync(filePath, options);
+  return entries.filter(
+    (entry): entry is PromptLedgerRecord =>
+      !isPromptLedgerRecoveryDismissedRecord(entry),
+  );
 }
 
 /**

@@ -17,6 +17,7 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   appendPromptLedgerRecord,
+  appendPromptLedgerRecoveryDismissedAsync,
   type PromptLedgerRecord,
 } from '@qwen-code/acp-bridge/promptLedger';
 import {
@@ -387,5 +388,120 @@ describe('hasIntactRecoverySourceTail', () => {
       expect(await hasIntactRecoverySourceTail(linkPath)).toBe(false);
       expect(await hasIntactRecoverySourceTail(fifoPath)).toBe(false);
     }
+  });
+
+  it('ignores a historical orphan in_flight once a later prompt completes', async () => {
+    const root = makeScanRoot();
+    const ledgerPath = writeLedger(root, 'orphan-superseded-by-completed', [
+      inFlight('p1', NOW - 5000),
+      inFlight('p2', NOW - 4000),
+      terminal('p2', NOW - 3000, 'error', 'daemon_shutdown'),
+      inFlight('p3', NOW - 2000),
+      terminal('p3', NOW - 1000, 'completed'),
+    ]);
+
+    expect(await readRestartRecoveryState(ledgerPath)).toEqual({
+      kind: 'settled',
+    });
+  });
+
+  it('treats an orphan followed by a completed prompt and a later cancellation as settled', async () => {
+    const root = makeScanRoot();
+    const ledgerPath = writeLedger(root, 'orphan-completed-then-cancelled', [
+      inFlight('p1', NOW - 5000),
+      inFlight('p2', NOW - 4000),
+      terminal('p2', NOW - 3000, 'completed'),
+      inFlight('p3', NOW - 2000),
+      terminal('p3', NOW - 1000, 'cancelled'),
+    ]);
+
+    expect(await readRestartRecoveryState(ledgerPath)).toEqual({
+      kind: 'settled',
+    });
+  });
+
+  it('reports a later lifecycle interruption instead of a superseded orphan in_flight', async () => {
+    const root = makeScanRoot();
+    const ledgerPath = writeLedger(root, 'orphan-superseded-then-shutdown', [
+      inFlight('p1', NOW - 5000),
+      inFlight('p2', NOW - 4000),
+      terminal('p2', NOW - 3000, 'completed'),
+      inFlight('p3', NOW - 2000),
+      terminal('p3', NOW - 1000, 'error', 'daemon_shutdown'),
+    ]);
+
+    expect(await readRestartRecoveryState(ledgerPath)).toEqual(
+      interrupted(NOW - 1000, 'daemon_shutdown'),
+    );
+  });
+
+  it('keeps an earlier in_flight when a later queued prompt is only cancelled', async () => {
+    const root = makeScanRoot();
+    const ledgerPath = writeLedger(root, 'queued-cancel-does-not-supersede', [
+      inFlight('p1', NOW - 3000),
+      inFlight('p2', NOW - 2000),
+      terminal('p2', NOW - 1000, 'cancelled'),
+    ]);
+
+    expect(await readRestartRecoveryState(ledgerPath)).toEqual(
+      interrupted(NOW - 1000, 'in_flight'),
+    );
+  });
+
+  it('does not supersede an in_flight when the completed prompt admission fell outside the tail', async () => {
+    const root = makeScanRoot();
+    const ledgerPath = writeLedger(root, 'tail-truncated-completed', [
+      inFlight('p2', NOW - 2000),
+      terminal('p1', NOW - 1000, 'completed'),
+    ]);
+
+    expect(await readRestartRecoveryState(ledgerPath)).toEqual(
+      interrupted(NOW - 1000, 'in_flight'),
+    );
+  });
+
+  it('treats a dismissed interruption as settled and does not resurrect it on late reconciliation', async () => {
+    const root = makeScanRoot();
+    const inFlightLedger = writeLedger(root, 'dismissed-in-flight', [
+      inFlight('p1', NOW - 4000),
+    ]);
+    await appendPromptLedgerRecoveryDismissedAsync(inFlightLedger, NOW - 3000);
+    expect(await readRestartRecoveryState(inFlightLedger)).toEqual({
+      kind: 'settled',
+    });
+
+    // Opening the dismissed session later can append a reconciled terminal for
+    // the same promptId; that must not resurrect the dismissed inbox entry.
+    appendPromptLedgerRecord(
+      inFlightLedger,
+      terminal('p1', NOW - 2000, 'interrupted', 'daemon_lost'),
+    );
+    expect(await readRestartRecoveryState(inFlightLedger)).toEqual({
+      kind: 'settled',
+    });
+
+    const shutdownLedger = writeLedger(root, 'dismissed-shutdown', [
+      inFlight('p1', NOW - 4000),
+      terminal('p1', NOW - 3000, 'error', 'daemon_shutdown'),
+    ]);
+    await appendPromptLedgerRecoveryDismissedAsync(shutdownLedger, NOW - 2000);
+    expect(await readRestartRecoveryState(shutdownLedger)).toEqual({
+      kind: 'settled',
+    });
+  });
+
+  it('re-surfaces a dismissed session when a newer prompt id is interrupted later', async () => {
+    const root = makeScanRoot();
+    const ledgerPath = writeLedger(root, 'dismissed-then-new-crash', [
+      // Skewed future timestamp on the dismissed prompt must not leak into the
+      // later prompt's lastActivityAt.
+      inFlight('p1', NOW + 60_000),
+    ]);
+    await appendPromptLedgerRecoveryDismissedAsync(ledgerPath, NOW - 2000);
+    appendPromptLedgerRecord(ledgerPath, inFlight('p2', NOW - 1000));
+
+    expect(await readRestartRecoveryState(ledgerPath)).toEqual(
+      interrupted(NOW - 1000, 'in_flight'),
+    );
   });
 });

@@ -1432,6 +1432,8 @@ const EN: Messages = {
   'restartRecovery.hide': 'Hide',
   'restartRecovery.continue': 'Continue',
   'restartRecovery.continueAll': 'Continue all',
+  'restartRecovery.dismiss': 'Dismiss',
+  'restartRecovery.dismissAll': 'Dismiss all',
   'restartRecovery.confirmToolTurn': 'Confirm and continue',
   'restartRecovery.toolTurnHint':
     'This task stopped during a tool call. Continuing closes the unfinished call as failed before the model resumes.',
@@ -1443,8 +1445,11 @@ const EN: Messages = {
   'restartRecovery.notContinuable':
     'This task is no longer waiting for recovery.',
   'restartRecovery.failed': 'Could not continue',
+  'restartRecovery.dismissFailed': 'Could not dismiss',
   'restartRecovery.batchStopped':
     'No reply from the daemon. Earlier sessions may already be running; check their state before retrying.',
+  'restartRecovery.dismissBatchStopped':
+    'No reply from the daemon. Earlier dismissals may already have been saved; refresh before retrying.',
   'restartRecovery.loadFailed': 'Could not read interrupted tasks',
   'restartRecovery.retry': 'Retry',
   'restartRecovery.truncated':

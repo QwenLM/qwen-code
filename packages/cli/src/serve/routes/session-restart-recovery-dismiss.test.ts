@@ -1,0 +1,555 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import * as path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import express, { type Response } from 'express';
+import request from 'supertest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SessionService, type ChatRecord } from '@qwen-code/qwen-code-core';
+import {
+  appendPromptLedgerRecord,
+  readPromptLedgerEntriesAsync,
+  readPromptLedgerRecordsAsync,
+  type PromptLedgerRecord,
+} from '@qwen-code/acp-bridge/promptLedger';
+import {
+  SessionArchivingError,
+  SessionNotFoundError,
+  type AcpSessionBridge,
+} from '../acp-session-bridge.js';
+import { DaemonDrainingError } from '../server/session-archive.js';
+import {
+  createWorkspaceRegistry,
+  type WorkspaceRuntime,
+} from '../workspace-registry.js';
+import type { WorkspaceFileSystemFactory } from '../fs/index.js';
+import { createVirtualSubagentSessionId } from '../virtual-subagent-sessions.js';
+import { registerSessionRoutes } from './session.js';
+
+const roots: string[] = [];
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  for (const root of roots.splice(0)) {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+function inFlight(promptId: string, at: number): PromptLedgerRecord {
+  return { v: 1, promptId, state: 'in_flight', at };
+}
+
+function terminal(
+  promptId: string,
+  at: number,
+  outcome: 'completed' | 'error' | 'interrupted',
+  code?: string,
+): PromptLedgerRecord {
+  return {
+    v: 1,
+    promptId,
+    terminal: outcome,
+    ...(code !== undefined ? { code } : {}),
+    at,
+  };
+}
+
+interface Fixture {
+  runtime: WorkspaceRuntime;
+  primaryRuntime?: WorkspaceRuntime;
+  primaryBridge?: AcpSessionBridge;
+  app: express.Express;
+  registry: ReturnType<typeof createWorkspaceRegistry>;
+  sessionService: SessionService;
+  archiveRunShared: ReturnType<typeof vi.fn>;
+  seed(
+    sessionId: string,
+    records: readonly PromptLedgerRecord[],
+    options?: {
+      cwd?: string;
+      sourceType?: string;
+      tornTranscript?: boolean;
+    },
+  ): void;
+}
+
+function makeFixture(
+  options: { trusted?: boolean; primary?: boolean } = {},
+): Fixture {
+  const { trusted = true, primary = true } = options;
+  const root = mkdtempSync(
+    path.join(tmpdir(), 'session-restart-recovery-dismiss-'),
+  );
+  roots.push(root);
+  const workspaceDir = path.join(root, 'workspace');
+  const runtimeBaseDir = path.join(root, 'runtime');
+  mkdirSync(workspaceDir, { recursive: true });
+  const runtime = {
+    workspaceId: randomUUID(),
+    workspaceCwd: workspaceDir,
+    sessionRuntimeBaseDir: runtimeBaseDir,
+    primary,
+    trusted,
+    bridge: {
+      getSessionSummary: vi.fn(() => {
+        throw new SessionNotFoundError('cold');
+      }),
+    } as unknown as AcpSessionBridge,
+    routeFileSystemFactory: {
+      forRequest: vi.fn(),
+      assertCanWrite: vi.fn(),
+    } as WorkspaceFileSystemFactory,
+  } as WorkspaceRuntime;
+  const sessionService = new SessionService(workspaceDir, { runtimeBaseDir });
+  const primaryBridge = {
+    getSessionSummary: vi.fn(() => {
+      throw new SessionNotFoundError('cold');
+    }),
+  } as unknown as AcpSessionBridge;
+  const primaryRuntime = {
+    ...runtime,
+    workspaceId: randomUUID(),
+    workspaceCwd: path.join(root, 'primary'),
+    primary: true as const,
+    bridge: primaryBridge,
+  };
+  const registry = createWorkspaceRegistry(
+    primary ? [runtime] : [primaryRuntime, runtime],
+  );
+  const archiveRunShared = vi.fn(
+    async (_sessionIds: readonly string[], fn: () => Promise<unknown>) =>
+      await fn(),
+  );
+  const app = express();
+  app.use(express.json());
+  registerSessionRoutes(app, {
+    boundWorkspace: workspaceDir,
+    bridge: runtime.bridge,
+    workspaceRegistry: registry,
+    archiveCoordinator: {
+      runSharedMany: archiveRunShared,
+    } as unknown as Parameters<
+      typeof registerSessionRoutes
+    >[1]['archiveCoordinator'],
+    mutate: () => (_req, _res, next) => next(),
+    sendBridgeError: (res: Response, err: unknown) => {
+      res.status(500).json({
+        error: 'test bridge error',
+        detail:
+          err instanceof Error ? `${err.name}: ${err.message}` : String(err),
+      });
+    },
+    sessionShellCommandEnabled: true,
+    languageCodes: ['en'],
+  });
+  return {
+    runtime,
+    ...(primary ? {} : { primaryRuntime, primaryBridge }),
+    app,
+    registry,
+    sessionService,
+    archiveRunShared,
+    seed(sessionId, records, seedOpts = {}) {
+      const cwd = seedOpts.cwd ?? workspaceDir;
+      const transcriptPath = path.join(
+        path.dirname(sessionService.getPromptLedgerPath(sessionId)),
+        `${sessionId}.jsonl`,
+      );
+      mkdirSync(path.dirname(transcriptPath), { recursive: true });
+      if (seedOpts.sourceType !== undefined) {
+        writeFileSync(
+          transcriptPath,
+          `${JSON.stringify({
+            uuid: 'source-1',
+            parentUuid: null,
+            sessionId,
+            timestamp: new Date().toISOString(),
+            type: 'system',
+            subtype: 'session_source',
+            systemPayload: { sourceType: seedOpts.sourceType },
+            cwd,
+            version: '1.0.0',
+          })}\n`,
+          'utf8',
+        );
+      }
+      const record: ChatRecord = {
+        uuid: 'u1',
+        parentUuid: null,
+        sessionId,
+        timestamp: new Date().toISOString(),
+        type: 'user',
+        provenance: 'real_user',
+        cwd,
+        version: '1.0.0',
+        message: { role: 'user', parts: [{ text: 'hello' }] },
+      };
+      writeFileSync(
+        transcriptPath,
+        seedOpts.tornTranscript
+          ? '{"uuid":"u1","type":"user","broken'
+          : `${JSON.stringify(record)}\n`,
+        { encoding: 'utf8', flag: 'a' },
+      );
+      const ledgerPath = sessionService.getPromptLedgerPath(sessionId);
+      for (const ledgerRecord of records) {
+        appendPromptLedgerRecord(ledgerPath, ledgerRecord);
+      }
+    },
+  };
+}
+
+describe('POST /sessions/recovery/dismiss', () => {
+  it('dismisses interrupted sessions, immediately clears the warm recovery scan, and re-surfaces on a newer interruption', async () => {
+    const fixture = makeFixture();
+    const sessionA = randomUUID();
+    const sessionB = randomUUID();
+    const now = Date.now();
+    fixture.seed(sessionA, [inFlight('p1', now - 2000)]);
+    fixture.seed(sessionB, [
+      inFlight('p2', now - 3000),
+      terminal('p2', now - 1000, 'error', 'daemon_shutdown'),
+    ]);
+
+    // Warm the recovery cache first.
+    const before = await request(fixture.app)
+      .post('/sessions/recovery')
+      .send({ workspaces: [fixture.runtime.workspaceCwd] });
+    expect(before.status).toBe(200);
+    expect(
+      before.body.workspaces[0].items.map(
+        (item: { sessionId: string }) => item.sessionId,
+      ),
+    ).toEqual([sessionB, sessionA]);
+
+    const dismissRes = await request(fixture.app)
+      .post('/sessions/recovery/dismiss')
+      .send({
+        sessions: [
+          { workspace: fixture.runtime.workspaceCwd, sessionId: sessionA },
+          { workspace: fixture.runtime.workspaceCwd, sessionId: sessionB },
+          // Duplicate in the same batch becomes already_settled without appending twice.
+          { workspace: fixture.runtime.workspaceCwd, sessionId: sessionA },
+        ],
+      });
+    expect(dismissRes.status).toBe(200);
+    expect(dismissRes.headers['cache-control']).toBe('no-store');
+    expect(dismissRes.body).toEqual({
+      results: [
+        {
+          workspace: fixture.runtime.workspaceCwd,
+          sessionId: sessionA,
+          status: 'dismissed',
+        },
+        {
+          workspace: fixture.runtime.workspaceCwd,
+          sessionId: sessionB,
+          status: 'dismissed',
+        },
+        {
+          workspace: fixture.runtime.workspaceCwd,
+          sessionId: sessionA,
+          status: 'already_settled',
+          code: 'already_moved',
+        },
+      ],
+    });
+
+    // Warm cache must observe dismissal immediately without waiting for TTL.
+    const after = await request(fixture.app)
+      .post('/sessions/recovery')
+      .send({ workspaces: [fixture.runtime.workspaceCwd] });
+    expect(after.status).toBe(200);
+    expect(after.body.workspaces[0].items).toEqual([]);
+
+    // Prompt-record readers must not see a fake prompt terminal.
+    const ledgerA = fixture.sessionService.getPromptLedgerPath(sessionA);
+    expect(await readPromptLedgerRecordsAsync(ledgerA)).toEqual([
+      inFlight('p1', now - 2000),
+    ]);
+    const entriesA = await readPromptLedgerEntriesAsync(ledgerA);
+    expect(entriesA).toHaveLength(2);
+    expect(entriesA[1]).toMatchObject({ v: 1, kind: 'recovery_dismissed' });
+
+    // A brand-new prompt crashing later must surface again.
+    appendPromptLedgerRecord(ledgerA, inFlight('p3', Date.now()));
+    const resurfaced = await request(fixture.app)
+      .post('/sessions/recovery')
+      .send({ workspaces: [fixture.runtime.workspaceCwd] });
+    expect(resurfaced.status).toBe(200);
+    expect(resurfaced.body.workspaces[0].items).toHaveLength(1);
+    expect(resurfaced.body.workspaces[0].items[0].sessionId).toBe(sessionA);
+  });
+
+  it('reports already_settled without creating a missing ledger file', async () => {
+    const fixture = makeFixture();
+    const missingId = randomUUID();
+    const settledId = randomUUID();
+    const now = Date.now();
+    fixture.seed(settledId, [
+      inFlight('p1', now - 2000),
+      terminal('p1', now - 1000, 'completed'),
+    ]);
+
+    const res = await request(fixture.app)
+      .post('/sessions/recovery/dismiss')
+      .send({
+        sessions: [
+          { workspace: fixture.runtime.workspaceCwd, sessionId: missingId },
+          { workspace: fixture.runtime.workspaceCwd, sessionId: settledId },
+        ],
+      });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      results: [
+        {
+          workspace: fixture.runtime.workspaceCwd,
+          sessionId: missingId,
+          status: 'already_settled',
+          code: 'no_evidence',
+        },
+        {
+          workspace: fixture.runtime.workspaceCwd,
+          sessionId: settledId,
+          status: 'already_settled',
+          code: 'already_moved',
+        },
+      ],
+    });
+    expect(
+      existsSync(fixture.sessionService.getPromptLedgerPath(missingId)),
+    ).toBe(false);
+  });
+
+  it('rejects active, hidden, torn-metadata, virtual-subagent, and invalid-id sessions without writing to the ledger', async () => {
+    const fixture = makeFixture();
+    const activeId = randomUUID();
+    const hiddenId = randomUUID();
+    const tornId = randomUUID();
+    const now = Date.now();
+    fixture.seed(activeId, [inFlight('p1', now - 1000)]);
+    fixture.seed(hiddenId, [inFlight('p2', now - 1000)], {
+      sourceType: 'agent',
+    });
+    fixture.seed(tornId, [inFlight('p3', now - 1000)], {
+      tornTranscript: true,
+    });
+    vi.mocked(fixture.runtime.bridge.getSessionSummary).mockImplementation(
+      (id) => {
+        if (id === activeId) {
+          return {
+            hasActivePrompt: true,
+            pendingPromptCount: 1,
+          } as ReturnType<AcpSessionBridge['getSessionSummary']>;
+        }
+        throw new SessionNotFoundError('cold');
+      },
+    );
+
+    const virtualSubagentId = createVirtualSubagentSessionId(
+      activeId,
+      'child-1',
+    );
+    const res = await request(fixture.app)
+      .post('/sessions/recovery/dismiss')
+      .send({
+        sessions: [
+          { workspace: fixture.runtime.workspaceCwd, sessionId: activeId },
+          { workspace: fixture.runtime.workspaceCwd, sessionId: hiddenId },
+          { workspace: fixture.runtime.workspaceCwd, sessionId: tornId },
+          {
+            workspace: fixture.runtime.workspaceCwd,
+            sessionId: virtualSubagentId,
+          },
+          {
+            workspace: fixture.runtime.workspaceCwd,
+            sessionId: '../escape',
+          },
+        ],
+      });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      results: [
+        {
+          workspace: fixture.runtime.workspaceCwd,
+          sessionId: activeId,
+          status: 'rejected',
+          code: 'session_active',
+        },
+        {
+          workspace: fixture.runtime.workspaceCwd,
+          sessionId: hiddenId,
+          status: 'rejected',
+          code: 'hidden_session',
+        },
+        {
+          workspace: fixture.runtime.workspaceCwd,
+          sessionId: tornId,
+          status: 'rejected',
+          code: 'metadata_unreadable',
+        },
+        {
+          workspace: fixture.runtime.workspaceCwd,
+          sessionId: virtualSubagentId,
+          status: 'rejected',
+          code: 'virtual_subagent',
+        },
+        {
+          workspace: fixture.runtime.workspaceCwd,
+          sessionId: '../escape',
+          status: 'rejected',
+          code: 'invalid_session_id',
+        },
+      ],
+    });
+
+    // None of those ledgers should have a dismissal record appended.
+    for (const id of [activeId, hiddenId, tornId]) {
+      const entries = await readPromptLedgerEntriesAsync(
+        fixture.sessionService.getPromptLedgerPath(id),
+      );
+      expect(entries).toHaveLength(1);
+    }
+  });
+
+  it('enforces workspace trust, workspace ownership without primary fallback, and draining/archiving errors', async () => {
+    const untrusted = makeFixture({ trusted: false, primary: false });
+    const sessionId = randomUUID();
+    untrusted.seed(sessionId, [inFlight('p1', Date.now() - 1000)]);
+
+    const res = await request(untrusted.app)
+      .post('/sessions/recovery/dismiss')
+      .send({
+        sessions: [
+          { workspace: untrusted.runtime.workspaceCwd, sessionId },
+          { workspace: '/does/not/exist', sessionId },
+        ],
+      });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      results: [
+        {
+          workspace: untrusted.runtime.workspaceCwd,
+          sessionId,
+          status: 'error',
+          code: 'untrusted_workspace',
+        },
+        {
+          workspace: '/does/not/exist',
+          sessionId,
+          status: 'error',
+          code: 'workspace_not_found',
+        },
+      ],
+    });
+    expect(untrusted.primaryBridge?.getSessionSummary).not.toHaveBeenCalled();
+
+    const draining = makeFixture();
+    draining.seed(sessionId, [inFlight('p1', Date.now() - 1000)]);
+    draining.archiveRunShared
+      .mockRejectedValueOnce(new DaemonDrainingError())
+      .mockRejectedValueOnce(new SessionArchivingError(sessionId));
+
+    const errRes = await request(draining.app)
+      .post('/sessions/recovery/dismiss')
+      .send({
+        sessions: [
+          { workspace: draining.runtime.workspaceCwd, sessionId },
+          { workspace: draining.runtime.workspaceCwd, sessionId },
+        ],
+      });
+    expect(errRes.status).toBe(200);
+    expect(errRes.body).toEqual({
+      results: [
+        {
+          workspace: draining.runtime.workspaceCwd,
+          sessionId,
+          status: 'error',
+          code: 'daemon_draining',
+        },
+        {
+          workspace: draining.runtime.workspaceCwd,
+          sessionId,
+          status: 'error',
+          code: 'session_archiving',
+        },
+      ],
+    });
+  });
+
+  it('refuses symlinked ledgers without writing through the link', async () => {
+    if (process.platform === 'win32') return;
+    const fixture = makeFixture();
+    const sessionId = randomUUID();
+    fixture.seed(sessionId, [inFlight('p1', Date.now() - 1000)]);
+    const ledgerPath = fixture.sessionService.getPromptLedgerPath(sessionId);
+    const outsideTarget = path.join(path.dirname(ledgerPath), 'outside.txt');
+    writeFileSync(outsideTarget, 'keep-untouched\n', 'utf8');
+    rmSync(ledgerPath);
+    symlinkSync(outsideTarget, ledgerPath);
+
+    const res = await request(fixture.app)
+      .post('/sessions/recovery/dismiss')
+      .send({
+        sessions: [{ workspace: fixture.runtime.workspaceCwd, sessionId }],
+      });
+    expect(res.status).toBe(200);
+    // Symlink read fails closed in readRestartRecoveryState -> no_evidence, and
+    // outsideTarget must remain untouched.
+    expect(res.body.results[0]).toEqual({
+      workspace: fixture.runtime.workspaceCwd,
+      sessionId,
+      status: 'already_settled',
+      code: 'no_evidence',
+    });
+    expect(readFileSync(outsideTarget, 'utf8')).toBe('keep-untouched\n');
+  });
+
+  it('rejects invalid request envelopes with 400 invalid_restart_recovery_dismiss_request', async () => {
+    const fixture = makeFixture();
+    const tooMany = Array.from({ length: 11 }, () => ({
+      workspace: fixture.runtime.workspaceCwd,
+      sessionId: randomUUID(),
+    }));
+    for (const payload of [
+      {},
+      { sessions: [] },
+      { sessions: tooMany },
+      {
+        sessions: [
+          {
+            workspace: fixture.runtime.workspaceCwd,
+            sessionId: randomUUID(),
+            extra: true,
+          },
+        ],
+      },
+      {
+        sessions: [
+          { workspace: fixture.runtime.workspaceCwd, sessionId: randomUUID() },
+        ],
+        unknownKey: 1,
+      },
+    ]) {
+      const res = await request(fixture.app)
+        .post('/sessions/recovery/dismiss')
+        .send(payload);
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('invalid_restart_recovery_dismiss_request');
+    }
+  });
+});

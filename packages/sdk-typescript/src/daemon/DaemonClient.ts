@@ -160,6 +160,8 @@ import type {
   DaemonRestartRecoveryBatchResult,
   DaemonRestartRecoveryContinueRequest,
   DaemonRestartRecoveryContinueBatchResult,
+  DaemonRestartRecoveryDismissRequest,
+  DaemonRestartRecoveryDismissBatchResult,
   DaemonSessionSearchOptions,
   DaemonSessionSearchResult,
   DaemonWorkspaceSessionInfo,
@@ -3947,6 +3949,31 @@ export class DaemonClient {
     return this.jsonRequest<DaemonRestartRecoveryContinueBatchResult>(
       '/sessions/recovery/continue',
       'POST /sessions/recovery/continue',
+      {
+        method: 'POST',
+        body: request,
+        mode: 'rest',
+        signal: opts?.signal,
+        timeoutMs: this.resolveRestartRecoveryTimeoutMs(
+          opts?.timeoutMs,
+          request.sessions.length,
+        ),
+      },
+    );
+  }
+
+  /**
+   * Persist dismissal of selected restart-recovery entries via
+   * `POST /sessions/recovery/dismiss` without loading or continuing them.
+   * Requires `restart_recovery_dismiss` in daemon capabilities.
+   */
+  dismissRestartRecoveries(
+    request: DaemonRestartRecoveryDismissRequest,
+    opts?: { signal?: AbortSignal; timeoutMs?: number },
+  ): Promise<DaemonRestartRecoveryDismissBatchResult> {
+    return this.jsonRequest<DaemonRestartRecoveryDismissBatchResult>(
+      '/sessions/recovery/dismiss',
+      'POST /sessions/recovery/dismiss',
       {
         method: 'POST',
         body: request,

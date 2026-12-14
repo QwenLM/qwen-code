@@ -27710,6 +27710,11 @@ export function App({
                           'restart_recovery',
                         ) ?? false
                       }
+                      dismissSupported={
+                        connection.capabilities?.features?.includes(
+                          'restart_recovery_dismiss',
+                        ) ?? false
+                      }
                       workspaceCwds={recoveryWorkspaceCwds}
                       workspaceLabels={recoveryWorkspaceLabels}
                     />

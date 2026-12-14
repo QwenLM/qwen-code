@@ -2382,6 +2382,27 @@ export interface DaemonRestartRecoveryContinueBatchResult {
   results: DaemonRestartRecoveryContinueResult[];
 }
 
+export interface DaemonRestartRecoveryDismissRequest {
+  sessions: DaemonRestartRecoverySessionRef[];
+}
+
+export type DaemonRestartRecoveryDismissStatus =
+  | 'dismissed'
+  | 'already_settled'
+  | 'rejected'
+  | 'error';
+
+export interface DaemonRestartRecoveryDismissResult {
+  workspace: string;
+  sessionId: string;
+  status: DaemonRestartRecoveryDismissStatus;
+  code?: string;
+}
+
+export interface DaemonRestartRecoveryDismissBatchResult {
+  results: DaemonRestartRecoveryDismissResult[];
+}
+
 export interface DaemonWorkspaceSessionInfo {
   active: number;
   archived: number;
