@@ -2325,7 +2325,7 @@ export const ChatEditor = memo(
       fileUploadDirectory,
       fileDropAction,
       composerVariant = 'default',
-      composerGlowEnabled = !welcomeComposer,
+      composerGlowEnabled = false,
       modelPicker,
     } = useWebShellCustomization();
     const [advancedMode, setAdvancedMode] = useState(false);
