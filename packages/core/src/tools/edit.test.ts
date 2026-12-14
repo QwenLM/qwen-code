@@ -1518,6 +1518,32 @@ describe('EditTool', () => {
       expect(display.diffStat).toStrictEqual(modelDiffStat(3, 3, 24, 24));
     });
 
+    it('shows a newline-only change in the confirmation and result diff', async () => {
+      const original = 'a\nb\n';
+      const updated = 'a\r\nb\n';
+      fs.writeFileSync(filePath, original, 'utf8');
+      seedPriorRead(filePath);
+      const invocation = tool.build({
+        file_path: filePath,
+        old_string: 'a\nb',
+        new_string: 'a\r\nb',
+      });
+      const signal = new AbortController().signal;
+
+      const confirmation = await invocation.getConfirmationDetails(signal);
+      const result = await invocation.execute(signal);
+
+      expect(result.error).toBeUndefined();
+      expect(fs.readFileSync(filePath, 'utf8')).toBe(updated);
+      const proposed = expect.objectContaining({
+        fileDiff: expect.stringContaining('+a\r'),
+        originalContent: original,
+        newContent: updated,
+      });
+      expect.soft(confirmation).toEqual(proposed);
+      expect.soft(result.returnDisplay).toEqual(proposed);
+    });
+
     // Edit normalises CRLF to LF so matching and the confirmation diff
     // are line-ending agnostic. It must not let that normalisation reach
     // disk: a file that mixes endings keeps every line the edit did not

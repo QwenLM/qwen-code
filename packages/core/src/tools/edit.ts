@@ -182,6 +182,7 @@ interface CalculatedEdit {
   projectMemoryRoot?: string;
   owner?: ProjectMemoryOwner;
   currentContent: string | null;
+  rawContent?: string | null;
   /** Write payload with the original line endings outside changed ranges. */
   contentForWrite: string;
   occurrences: number;
@@ -193,6 +194,25 @@ interface CalculatedEdit {
   bom: boolean;
   recoveredFromStale?: boolean;
   staleSnapshot?: StaleFileSnapshot;
+}
+
+function previewContents(edit: CalculatedEdit, normalizedWriteContent: string) {
+  // Keep the usual LF diff for text edits; show the actual bytes when that
+  // view would hide a change to line endings from the person approving it.
+  if (
+    normalizedWriteContent === edit.currentContent &&
+    edit.rawContent != null &&
+    edit.rawContent !== edit.contentForWrite
+  ) {
+    return {
+      originalContent: edit.rawContent,
+      newContent: edit.contentForWrite,
+    };
+  }
+  return {
+    originalContent: edit.currentContent,
+    newContent: normalizedWriteContent,
+  };
 }
 
 class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
@@ -615,6 +635,7 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
 
     return {
       currentContent,
+      rawContent,
       contentForWrite,
       sandboxFileVersion,
       projectMemoryRoot,
@@ -699,15 +720,18 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
       throw new StructuredToolError(editData.error.raw, editData.error.type);
     }
 
-    const newContent = editData.contentForWrite.replace(/\r\n/g, '\n');
+    const preview = previewContents(
+      editData,
+      editData.contentForWrite.replace(/\r\n/g, '\n'),
+    );
     this.confirmationCompleted = true;
     this.confirmedStaleSnapshot = editData.staleSnapshot;
 
     const fileName = path.basename(this.params.file_path);
     const fileDiff = createPatchSmart(
       fileName,
-      editData.currentContent ?? '',
-      newContent,
+      preview.originalContent ?? '',
+      preview.newContent,
       'Current',
       'Proposed',
     );
@@ -717,8 +741,7 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
       fileName,
       filePath: this.params.file_path,
       fileDiff,
-      originalContent: editData.currentContent,
-      newContent,
+      ...preview,
       ...(editData.recoveredFromStale
         ? {
             warnings: [
@@ -1029,10 +1052,11 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
         newContent,
       );
 
+      const preview = previewContents(editData, newContent);
       const fileDiff = createPatchSmart(
         fileName,
-        editData.currentContent ?? '',
-        newContent,
+        preview.originalContent ?? '',
+        preview.newContent,
         'Current',
         'Proposed',
       );
@@ -1040,8 +1064,7 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
         fileDiff,
         fileName,
         filePath: this.params.file_path,
-        originalContent: editData.currentContent,
-        newContent,
+        ...preview,
         diffStat,
       };
 
