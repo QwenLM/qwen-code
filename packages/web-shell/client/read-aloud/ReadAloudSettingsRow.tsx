@@ -35,6 +35,7 @@ const AUTO_VOICE_VALUE = '__auto__';
 export function ReadAloudSettingsRow() {
   const { t } = useI18n();
   const localOnlyId = useId();
+  const localOnlyHintId = useId();
   const { supported, preferences, persistent, voices } = useReadAloud();
 
   useEffect(() => {
@@ -71,8 +72,10 @@ export function ReadAloudSettingsRow() {
 
   const description = [
     t('readAloud.settings.description'),
+    persistent
+      ? t('readAloud.settings.saved')
+      : t('readAloud.settings.temporary'),
     statusText,
-    ...(!persistent ? [t('readAloud.settings.temporary')] : []),
   ].join(' ');
 
   return (
@@ -88,21 +91,29 @@ export function ReadAloudSettingsRow() {
         <FieldDescription className="max-w-3xl">{description}</FieldDescription>
       </FieldContent>
       <div className="flex min-w-0 flex-col items-end gap-2.5 max-md:items-start">
-        <div className="flex items-center gap-2.5">
-          <label
-            htmlFor={localOnlyId}
-            className="text-xs text-muted-foreground"
-            title={t('readAloud.settings.localOnlyHint')}
+        <div className="flex flex-col items-end gap-1 max-md:items-start">
+          <div className="flex items-center gap-2.5">
+            <label
+              htmlFor={localOnlyId}
+              className="text-xs text-muted-foreground"
+            >
+              {t('readAloud.settings.localOnly')}
+            </label>
+            <Switch
+              id={localOnlyId}
+              aria-label={t('readAloud.settings.localOnly')}
+              aria-describedby={localOnlyHintId}
+              checked={preferences.localOnly}
+              disabled={!supported}
+              onCheckedChange={setReadAloudLocalOnly}
+            />
+          </div>
+          <p
+            id={localOnlyHintId}
+            className="max-w-xs text-end text-[11px] leading-snug text-muted-foreground max-md:text-start"
           >
-            {t('readAloud.settings.localOnly')}
-          </label>
-          <Switch
-            id={localOnlyId}
-            aria-label={t('readAloud.settings.localOnly')}
-            checked={preferences.localOnly}
-            disabled={!supported}
-            onCheckedChange={setReadAloudLocalOnly}
-          />
+            {t('readAloud.settings.localOnlyHint')}
+          </p>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2 max-md:justify-start">
           <Select

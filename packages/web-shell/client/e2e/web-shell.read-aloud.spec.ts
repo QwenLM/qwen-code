@@ -127,6 +127,14 @@ test('reads assistant messages aloud with a local voice and toggles stop @smoke'
         { id: 2 },
       ),
       turnCompleteEvent('prompt-1', { id: 3 }),
+      // Add a second turn so the first assistant message does not receive
+      // `.messageFooterVisible` and relies on `:has([data-read-aloud-active])`.
+      userTextEvent('Anything else?', {
+        id: 4,
+        promptId: 'prompt-2',
+      }),
+      assistantTextEvent('That covers the core flow.', { id: 5 }),
+      turnCompleteEvent('prompt-2', { id: 6 }),
     ],
   });
   const daemon = await installMockDaemon(page, scenario, {
@@ -140,9 +148,13 @@ test('reads assistant messages aloud with a local voice and toggles stop @smoke'
     'The reader uses on-device speech synthesis for privacy.',
   );
   await expect(reply).toBeVisible();
-  await reply.hover();
 
-  const readButton = page.getByRole('button', { name: 'Read aloud' });
+  const readButton = page.getByRole('button', { name: 'Read aloud' }).first();
+  const footer = readButton.locator('xpath=..');
+  await page.mouse.move(0, 0);
+  await expect(footer).toHaveCSS('opacity', '0');
+
+  await reply.hover();
   await expect(readButton).toBeVisible();
   await readButton.click();
 
@@ -153,6 +165,7 @@ test('reads assistant messages aloud with a local voice and toggles stop @smoke'
   // Move pointer away to verify footer remains visible while actively speaking.
   await page.mouse.move(0, 0);
   await expect(stopButton).toBeVisible();
+  await expect(stopButton.locator('xpath=..')).toHaveCSS('opacity', '1');
 
   const calls = await page.evaluate(() => window.__readAloudCalls);
   expect(calls.length).toBeGreaterThanOrEqual(1);
@@ -168,9 +181,12 @@ test('reads assistant messages aloud with a local voice and toggles stop @smoke'
   }
 
   await stopButton.click();
-  await expect(
-    page.getByRole('button', { name: 'Read aloud' }),
-  ).toHaveAttribute('aria-pressed', 'false');
+  const stoppedButton = page
+    .getByRole('button', { name: 'Read aloud' })
+    .first();
+  await expect(stoppedButton).toHaveAttribute('aria-pressed', 'false');
+  await page.mouse.move(0, 0);
+  await expect(stoppedButton.locator('xpath=..')).toHaveCSS('opacity', '0');
   expect(
     await page.evaluate(() => window.__readAloudCancelCount),
   ).toBeGreaterThan(0);
@@ -197,6 +213,14 @@ test('fails closed when local-only is enabled without local voices, and lets Set
       }),
       assistantTextEvent('Private notes stay on device by default.', { id: 2 }),
       turnCompleteEvent('prompt-1', { id: 3 }),
+      // Second turn ensures the first footer has opacity 0 unless the
+      // `:has([data-read-aloud-error])` rule keeps the fail-closed notice visible.
+      userTextEvent('Noted', {
+        id: 4,
+        promptId: 'prompt-2',
+      }),
+      assistantTextEvent('Standing by.', { id: 5 }),
+      turnCompleteEvent('prompt-2', { id: 6 }),
     ],
   });
   const daemon = await installMockDaemon(page, scenario, {
@@ -208,10 +232,20 @@ test('fails closed when local-only is enabled without local voices, and lets Set
 
   const reply = page.getByText('Private notes stay on device by default.');
   await expect(reply).toBeVisible();
-  await reply.hover();
 
-  await page.getByRole('button', { name: 'Read aloud' }).click();
-  await expect(page.getByText(/No local\/offline voice/)).toBeVisible();
+  const readButton = page.getByRole('button', { name: 'Read aloud' }).first();
+  const footer = readButton.locator('xpath=..');
+  await page.mouse.move(0, 0);
+  await expect(footer).toHaveCSS('opacity', '0');
+
+  await reply.hover();
+  await readButton.click();
+
+  const errorNotice = page.getByText(/No local\/offline voice/);
+  await expect(errorNotice).toBeVisible();
+  await page.mouse.move(0, 0);
+  await expect(errorNotice).toBeVisible();
+  await expect(errorNotice.locator('xpath=..')).toHaveCSS('opacity', '1');
   expect(await page.evaluate(() => window.__readAloudCalls)).toEqual([]);
 
   // Open Settings -> UI -> Read aloud and toggle off Local / offline voices only.
@@ -237,7 +271,7 @@ test('fails closed when local-only is enabled without local voices, and lets Set
   await daemon.sse.waitForConnection(scenario.sessionId);
   await expect(reply).toBeVisible();
   await reply.hover();
-  await page.getByRole('button', { name: 'Read aloud' }).click();
+  await page.getByRole('button', { name: 'Read aloud' }).first().click();
 
   const calls = await page.evaluate(() => window.__readAloudCalls);
   expect(calls).toHaveLength(1);

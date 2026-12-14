@@ -105,6 +105,26 @@ describe('extractSpeechText', () => {
     expect(extractSpeechText(markdown)).toBe('Before.\n\nAfter.');
   });
 
+  it('normalizes markdown nested inside blockquotes including fenced code and headings', () => {
+    const quotedWithProse = [
+      'Here is the fix.',
+      '',
+      '> ```ts',
+      '> const secret = computeValue();',
+      '> ```',
+      '',
+      'Restart afterwards.',
+    ].join('\n');
+
+    expect(extractSpeechText(quotedWithProse)).toBe(
+      'Here is the fix.\n\nRestart afterwards.',
+    );
+    expect(extractSpeechText('> ### Quoted heading\n> - Quoted item')).toBe(
+      'Quoted heading\nQuoted item',
+    );
+    expect(extractSpeechText('> ```bash\n> echo hi\n> ```')).toBe('echo hi');
+  });
+
   it('stays linear on long runs of fence characters', () => {
     // The backtracking patterns this replaced took over ten seconds on 64K
     // backticks and froze the Read aloud click handler; this bound still fails
@@ -153,6 +173,25 @@ describe('splitSpeechChunks', () => {
     }
     expect(chunks.join(' ')).toContain('First sentence is clear.');
     expect(chunks.join(' ')).toContain('第三句收尾？');
+  });
+
+  it('preserves versions, filenames, decimals, and CJK spacing across long paragraphs', () => {
+    const latin =
+      'Node v1.2.3 ships with the file foo.test.ts and pi 3.14159 plus marker a;b inside one sentence. The second sentence explains how to verify the release artifact. The third sentence ensures this paragraph comfortably exceeds the default chunk limit for splitting.';
+    const chunks = splitSpeechChunks(latin, 120);
+
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks[0]).toContain('v1.2.3');
+    expect(chunks[0]).toContain('foo.test.ts');
+    expect(chunks[0]).toContain('3.14159');
+    expect(chunks[0]).toContain('a;b');
+    expect(chunks.join(' ')).toBe(latin);
+
+    const cjk =
+      '第一句总结了整体架构。第二句补充了本地语音与隐私保护细节！第三句说明超时与回退行为？第四句作为收尾确认超过分块长度限制。';
+    const cjkChunks = splitSpeechChunks(cjk, 40);
+    expect(cjkChunks.length).toBeGreaterThan(1);
+    expect(cjkChunks.join('')).toBe(cjk);
   });
 
   it('splits an oversized single sentence without dropping characters', () => {

@@ -38,7 +38,6 @@ export interface ReadAloudVoiceInfo {
   name: string;
   lang: string;
   localService: boolean;
-  isDefault: boolean;
 }
 
 export interface ReadAloudSnapshot {
@@ -148,7 +147,6 @@ function toVoiceInfoList(
       name: voice.name,
       lang: voice.lang,
       localService: Boolean(voice.localService),
-      isDefault: Boolean(voice.default),
     });
   }
   return list;
@@ -387,20 +385,10 @@ export function setReadAloudLocalOnly(localOnly: boolean): void {
   if (localOnly && state.activeId !== null && activeVoiceIsLocal !== true) {
     stopReadAloud();
   }
-  updatePreferences((current) => {
-    let voiceURI = current.voiceURI;
-    if (localOnly && voiceURI) {
-      const match = state.voices.find((voice) => voice.voiceURI === voiceURI);
-      if (match && !match.localService) {
-        voiceURI = '';
-      }
-    }
-    return {
-      ...current,
-      localOnly,
-      voiceURI,
-    };
-  });
+  updatePreferences((current) => ({
+    ...current,
+    localOnly,
+  }));
 }
 
 export function setReadAloudVoiceURI(voiceURI: string): void {

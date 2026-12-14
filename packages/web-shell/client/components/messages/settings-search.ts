@@ -195,6 +195,9 @@ export function matchesLocalSettingQuery(
       t('readAloud.settings.description'),
       t('readAloud.settings.localOnly'),
       t('readAloud.settings.localOnlyHint'),
+      t('readAloud.settings.voice'),
+      t('readAloud.settings.voiceAuto'),
+      t('readAloud.settings.rate'),
     ];
     return terms.some((term) => term.toLowerCase().includes(normalizedQuery));
   }

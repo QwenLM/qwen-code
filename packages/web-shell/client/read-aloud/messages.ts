@@ -24,7 +24,8 @@ export const READ_ALOUD_MESSAGES_EN: Record<string, ReadAloudMessage> = {
   'readAloud.error.synthesisFailed': 'Unable to play speech right now.',
   'readAloud.settings.title': 'Read aloud',
   'readAloud.settings.description':
-    'Speak assistant responses aloud using browser or OS text-to-speech. Saved for this browser site only.',
+    'Speak assistant responses aloud using browser or OS text-to-speech.',
+  'readAloud.settings.saved': 'Saved for this browser site only.',
   'readAloud.settings.localOnly': 'Local / offline voices only',
   'readAloud.settings.localOnlyHint':
     'Keep text on this device by using only local system voices.',
@@ -52,7 +53,8 @@ export const READ_ALOUD_MESSAGES_ZH: Record<string, ReadAloudMessage> = {
   'readAloud.error.synthesisFailed': '暂时无法播放语音朗读。',
   'readAloud.settings.title': '语音朗读',
   'readAloud.settings.description':
-    '使用浏览器或系统自带的文字转语音朗读助手回复。设置仅保存在当前浏览器站点。',
+    '使用浏览器或系统自带的文字转语音朗读助手回复。',
+  'readAloud.settings.saved': '设置仅保存在当前浏览器站点。',
   'readAloud.settings.localOnly': '仅使用本地/离线语音',
   'readAloud.settings.localOnlyHint':
     '仅调用设备本地语音合成，不将回复文本上传至云端。',
@@ -78,7 +80,8 @@ export const READ_ALOUD_MESSAGES_ZH_TW: Record<string, ReadAloudMessage> = {
   'readAloud.error.synthesisFailed': '暫時無法播放語音朗讀。',
   'readAloud.settings.title': '語音朗讀',
   'readAloud.settings.description':
-    '使用瀏覽器或系統內建的文字轉語音朗讀助手回覆。設定僅儲存在目前瀏覽器站點。',
+    '使用瀏覽器或系統內建的文字轉語音朗讀助手回覆。',
+  'readAloud.settings.saved': '設定僅儲存在目前瀏覽器站點。',
   'readAloud.settings.localOnly': '僅使用本機/離線語音',
   'readAloud.settings.localOnlyHint':
     '僅呼叫裝置本機語音合成，不將回覆文字上傳至雲端。',
@@ -105,7 +108,8 @@ export const READ_ALOUD_MESSAGES_RU: Record<string, ReadAloudMessage> = {
   'readAloud.error.synthesisFailed': 'Не удалось воспроизвести речь.',
   'readAloud.settings.title': 'Чтение вслух',
   'readAloud.settings.description':
-    'Озвучивание ответов ассистента с помощью синтеза речи браузера или ОС. Сохраняется только для этого сайта в браузере.',
+    'Озвучивание ответов ассистента с помощью синтеза речи браузера или ОС.',
+  'readAloud.settings.saved': 'Сохраняется только для этого сайта в браузере.',
   'readAloud.settings.localOnly': 'Только локальные/офлайн голоса',
   'readAloud.settings.localOnlyHint':
     'Текст остаётся на устройстве — используются только локальные системные голоса.',
@@ -133,7 +137,8 @@ export const READ_ALOUD_MESSAGES_AR: Record<string, ReadAloudMessage> = {
   'readAloud.error.synthesisFailed': 'تعذر تشغيل الصوت حاليًا.',
   'readAloud.settings.title': 'القراءة بصوت عالٍ',
   'readAloud.settings.description':
-    'نطق ردود المساعد باستخدام تحويل النص إلى كلام في المتصفح أو النظام. يُحفظ لهذا الموقع في المتصفح فقط.',
+    'نطق ردود المساعد باستخدام تحويل النص إلى كلام في المتصفح أو النظام.',
+  'readAloud.settings.saved': 'يُحفظ لهذا الموقع في المتصفح فقط.',
   'readAloud.settings.localOnly': 'أصوات محلية / دون اتصال فقط',
   'readAloud.settings.localOnlyHint':
     'يبقى النص على جهازك باستخدام الأصوات المحلية للنظام فقط.',

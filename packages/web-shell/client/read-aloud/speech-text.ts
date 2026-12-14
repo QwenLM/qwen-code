@@ -8,6 +8,21 @@ const DEFAULT_MAX_CHUNK_CHARS = 240;
 
 const MIN_FENCE_LENGTH = 3;
 
+function stripBlockquotePrefix(line: string): { text: string; depth: number } {
+  let i = 0;
+  let depth = 0;
+  while (i < line.length) {
+    let j = i;
+    while (j < line.length && (line[j] === ' ' || line[j] === '\t')) j += 1;
+    if (line[j] !== '>') break;
+    depth += 1;
+    j += 1;
+    if (line[j] === ' ' || line[j] === '\t') j += 1;
+    i = j;
+  }
+  return { text: i === 0 ? line : line.slice(i), depth };
+}
+
 function openingFence(line: string): { char: string; length: number } | null {
   const stripped = line.replace(/^[ \t]+/, '');
   const char = stripped[0];
@@ -33,19 +48,27 @@ function closingFenceLength(line: string, char: string): number {
  */
 function stripFencedCodeBlocks(text: string): string {
   const kept: string[] = [];
-  let openFence: { char: string; length: number } | null = null;
+  let openFence: { char: string; length: number; depth: number } | null = null;
 
   for (const line of text.split('\n')) {
+    const { text: unquoted, depth } = stripBlockquotePrefix(line);
     if (openFence) {
-      if (closingFenceLength(line, openFence.char) >= openFence.length) {
+      if (depth < openFence.depth) {
         openFence = null;
-        kept.push('');
+      } else {
+        if (
+          depth === openFence.depth &&
+          closingFenceLength(unquoted, openFence.char) >= openFence.length
+        ) {
+          openFence = null;
+          kept.push('');
+        }
+        continue;
       }
-      continue;
     }
-    const fence = openingFence(line);
+    const fence = openingFence(unquoted);
     if (fence) {
-      openFence = fence;
+      openFence = { ...fence, depth };
       kept.push('');
       continue;
     }
@@ -130,7 +153,7 @@ function cleanMarkdownLines(raw: string): string {
   const out: string[] = [];
 
   for (const rawLine of lines) {
-    let line = rawLine.trimEnd();
+    let line = stripBlockquotePrefix(rawLine.trimEnd()).text;
     const trimmed = line.trim();
 
     if (!trimmed) {
@@ -153,10 +176,9 @@ function cleanMarkdownLines(raw: string): string {
       line = cells.join(', ');
     }
 
-    // Strip heading, blockquote, and list prefixes.
+    // Strip heading and list prefixes after container prefixes are removed.
     line = line
       .replace(/^[ \t]*#{1,6}[ \t]+/, '')
-      .replace(/^(?:[ \t]*>[ \t]?)+/, '')
       .replace(/^[ \t]*(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?/, '');
 
     // Convert images and links to their readable text.
@@ -197,37 +219,108 @@ export function extractSpeechText(markdown: string): string {
   if (prose) return prose;
 
   const unwrappedCode = normalized
-    .replace(/^[ \t]*(?:`{3,}|~{3,})[^\n]*$/gm, '')
+    .split('\n')
+    .map((line) => stripBlockquotePrefix(line).text)
+    .filter((line) => !openingFence(line))
+    .join('\n')
     .replace(/[ \t]{2,}/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
   return unwrappedCode;
 }
 
+interface TextSegment {
+  text: string;
+  hasSpaceAfter: boolean;
+}
+
+function splitByTerminators(
+  text: string,
+  asciiTerms: string,
+  cjkTerms: string,
+): TextSegment[] {
+  const parts: TextSegment[] = [];
+  let start = 0;
+  let i = 0;
+
+  while (i < text.length) {
+    const ch = text[i]!;
+    const isCjk = cjkTerms.includes(ch);
+    const isAscii = !isCjk && asciiTerms.includes(ch);
+    if (!isCjk && !isAscii) {
+      i += 1;
+      continue;
+    }
+
+    let end = i + 1;
+    let hasCjk = isCjk;
+    while (end < text.length) {
+      const next = text[end]!;
+      if (cjkTerms.includes(next)) {
+        hasCjk = true;
+        end += 1;
+      } else if (asciiTerms.includes(next)) {
+        end += 1;
+      } else {
+        break;
+      }
+    }
+
+    // ASCII terminators only break at whitespace or end-of-text so version
+    // numbers (v1.2.3), filenames (foo.test.ts), and decimals stay intact.
+    const nextChar = text[end];
+    const followedByWhitespace = nextChar !== undefined && /\s/.test(nextChar);
+    if (hasCjk || end === text.length || followedByWhitespace) {
+      const piece = text.slice(start, end).trim();
+      let nextStart = end;
+      while (nextStart < text.length && /\s/.test(text[nextStart]!)) {
+        nextStart += 1;
+      }
+      if (piece) {
+        parts.push({ text: piece, hasSpaceAfter: nextStart > end });
+      }
+      start = nextStart;
+      i = nextStart;
+    } else {
+      i = end;
+    }
+  }
+
+  const tail = text.slice(start).trim();
+  if (tail) {
+    parts.push({ text: tail, hasSpaceAfter: false });
+  }
+  return parts;
+}
+
 function splitLongSegment(segment: string, maxChars: number): string[] {
   if (segment.length <= maxChars) return [segment];
 
   // Try splitting on clause boundaries first.
-  const clauses = segment.match(/[^,，、:：]+[,，、:：]*\s*/g) ?? [segment];
+  const clauses = splitByTerminators(segment, ',:', '，、：');
   const results: string[] = [];
   let current = '';
+  let pendingSpace = false;
 
   const flush = () => {
     const trimmed = current.trim();
     if (trimmed) results.push(trimmed);
     current = '';
+    pendingSpace = false;
   };
 
-  for (const rawClause of clauses) {
-    const clause = rawClause.trim();
+  for (const { text: clause, hasSpaceAfter } of clauses) {
     if (!clause) continue;
-    if (current && current.length + 1 + clause.length <= maxChars) {
-      current = `${current} ${clause}`;
+    const joiner = pendingSpace ? ' ' : '';
+    if (current && current.length + joiner.length + clause.length <= maxChars) {
+      current = `${current}${joiner}${clause}`;
+      pendingSpace = hasSpaceAfter;
       continue;
     }
     flush();
     if (clause.length <= maxChars) {
       current = clause;
+      pendingSpace = hasSpaceAfter;
       continue;
     }
     // Fall back to word boundaries, then hard slicing.
@@ -254,6 +347,7 @@ function splitLongSegment(segment: string, maxChars: number): string[] {
         }
       }
     }
+    pendingSpace = hasSpaceAfter;
   }
   flush();
   return results;
@@ -281,24 +375,29 @@ export function splitSpeechChunks(
       continue;
     }
 
-    const sentences = paragraph.match(/[^.!?。！？;；]+[.!?。！？;；]*/g) ?? [
-      paragraph,
-    ];
+    const sentences = splitByTerminators(paragraph, '.!?;', '。！？；');
     let current = '';
+    let pendingSpace = false;
 
-    for (const rawSentence of sentences) {
-      const sentence = rawSentence.trim();
+    for (const { text: sentence, hasSpaceAfter } of sentences) {
       if (!sentence) continue;
-      if (current && current.length + 1 + sentence.length <= limit) {
-        current = `${current} ${sentence}`;
+      const joiner = pendingSpace ? ' ' : '';
+      if (
+        current &&
+        current.length + joiner.length + sentence.length <= limit
+      ) {
+        current = `${current}${joiner}${sentence}`;
+        pendingSpace = hasSpaceAfter;
         continue;
       }
       if (current) {
         chunks.push(current);
         current = '';
+        pendingSpace = false;
       }
       if (sentence.length <= limit) {
         current = sentence;
+        pendingSpace = hasSpaceAfter;
       } else {
         chunks.push(...splitLongSegment(sentence, limit));
       }

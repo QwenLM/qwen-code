@@ -52,7 +52,7 @@ export function ReadAloudButton({
   const { supported, activeId, error } = useReadAloud();
 
   const isSpeaking = activeId === playbackId;
-  const messageError = error?.id === playbackId ? error.code : null;
+  const messageError = error?.id === playbackId ? error : null;
 
   useEffect(() => {
     return () => {
@@ -114,9 +114,9 @@ export function ReadAloudButton({
           role="status"
           aria-live="polite"
           className={errorClassName}
-          data-read-aloud-error={messageError}
+          data-read-aloud-error={messageError.code}
         >
-          {t(ERROR_KEYS[messageError])}
+          {t(ERROR_KEYS[messageError.code])}
         </span>
       )}
     </>

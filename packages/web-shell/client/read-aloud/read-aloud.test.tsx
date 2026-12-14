@@ -5,6 +5,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -79,6 +82,7 @@ function installMockSpeechSynthesis(
   let voices = [...initialVoices];
   const utterances: MockUtterance[] = [];
   const listeners = new Map<string, Set<EventListener>>();
+  let activeUtterance: MockUtterance | null = null;
 
   const synth = {
     speaking: false,
@@ -87,11 +91,21 @@ function installMockSpeechSynthesis(
     getVoices: vi.fn(() => voices),
     speak: vi.fn((utterance: MockUtterance) => {
       synth.speaking = true;
+      activeUtterance = utterance;
       utterances.push(utterance);
     }),
     cancel: vi.fn(() => {
+      const canceled = activeUtterance;
+      activeUtterance = null;
       synth.speaking = false;
       synth.pending = false;
+      if (canceled) {
+        queueMicrotask(() => {
+          canceled.onerror?.({
+            error: 'canceled',
+          } as SpeechSynthesisErrorEvent);
+        });
+      }
     }),
     pause: vi.fn(),
     resume: vi.fn(),
@@ -265,7 +279,7 @@ describe('AssistantMessage ReadAloudButton', () => {
     expect(button?.getAttribute('aria-pressed')).toBe('false');
   });
 
-  it('switches active playback cleanly from one assistant message to another', () => {
+  it('switches active playback cleanly from one assistant message to another', async () => {
     const harness = installMockSpeechSynthesis([
       makeVoice('local-en', 'Samantha', 'en-US', true, true),
     ]);
@@ -288,12 +302,16 @@ describe('AssistantMessage ReadAloudButton', () => {
     expect(buttons[0]?.getAttribute('aria-pressed')).toBe('true');
     expect(buttons[1]?.getAttribute('aria-pressed')).toBe('false');
 
-    act(() => {
+    await act(async () => {
       buttons[1]!.click();
+      // Flush the async `canceled` error from message A's aborted utterance so
+      // stale-token guards are exercised against real engine event ordering.
+      await Promise.resolve();
     });
     expect(harness.cancel).toHaveBeenCalled();
     expect(buttons[0]?.getAttribute('aria-pressed')).toBe('false');
     expect(buttons[1]?.getAttribute('aria-pressed')).toBe('true');
+    expect(getReadAloudSnapshot().activeId).not.toBeNull();
     expect(harness.utterances.at(-1)?.text).toBe('Second answer.');
   });
 
@@ -455,10 +473,61 @@ describe('AssistantMessage ReadAloudButton', () => {
     expect(button?.getAttribute('aria-pressed')).toBe('false');
     expect(getReadAloudSnapshot().preferences.localOnly).toBe(true);
   });
+
+  it('re-arms the error auto-dismiss timer when the same error repeats', () => {
+    vi.useFakeTimers();
+    installMockSpeechSynthesis([
+      makeVoice('remote-en', 'Google US English', 'en-US', false, true),
+    ]);
+    const container = render(
+      <AssistantMessage content="Confidential answer." showFooterActions />,
+    );
+    const button = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Read aloud"]',
+    );
+
+    act(() => {
+      button!.click();
+    });
+    expect(container.querySelector('[data-read-aloud-error]')).not.toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(5_000);
+    });
+    act(() => {
+      button!.click();
+    });
+    act(() => {
+      vi.advanceTimersByTime(1_500);
+    });
+    // Still visible 6.5 s after the first click because the second click reset
+    // the 6 s dismiss timer.
+    expect(container.querySelector('[data-read-aloud-error]')).not.toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(4_500);
+    });
+    expect(container.querySelector('[data-read-aloud-error]')).toBeNull();
+  });
+
+  it('pins AssistantMessage footer visibility rules for active and error states', () => {
+    const cssPath = resolve(
+      dirname(fileURLToPath(import.meta.url)),
+      '../components/messages/AssistantMessage.module.css',
+    );
+    const css = readFileSync(cssPath, 'utf8');
+    const opacityRule = css.match(/[^{}]*\{\s*opacity:\s*1;\s*\}/);
+    expect(opacityRule?.[0]).toContain(
+      ".messageFooter:has([data-read-aloud-active='true'])",
+    );
+    expect(opacityRule?.[0]).toContain(
+      '.messageFooter:has([data-read-aloud-error])',
+    );
+  });
 });
 
 describe('ReadAloudSettingsRow & persistence', () => {
-  it('renders local-only toggle, voice status, and persists rate and voiceURI', () => {
+  it('renders local-only toggle with accessible hint, voice status, and persists rate and voiceURI', () => {
     installMockSpeechSynthesis([
       makeVoice('local-en', 'Samantha', 'en-US', true, true),
       makeVoice('remote-en', 'Google US English', 'en-US', false, false),
@@ -466,12 +535,24 @@ describe('ReadAloudSettingsRow & persistence', () => {
 
     const container = render(<ReadAloudSettingsRow />);
     expect(container.textContent).toContain('Read aloud');
+    expect(container.textContent).toContain(
+      'Saved for this browser site only.',
+    );
     expect(container.textContent).toContain('1 local voice available.');
 
     const toggle = container.querySelector<HTMLButtonElement>(
       'button[role="switch"][aria-label="Local / offline voices only"]',
     );
     expect(toggle?.getAttribute('aria-checked')).toBe('true');
+
+    const describedById = toggle?.getAttribute('aria-describedby');
+    expect(describedById).toBeTruthy();
+    const hintEl = describedById
+      ? document.getElementById(describedById)
+      : null;
+    expect(hintEl?.textContent).toContain(
+      'Keep text on this device by using only local system voices.',
+    );
 
     act(() => {
       toggle!.click();
@@ -491,6 +572,59 @@ describe('ReadAloudSettingsRow & persistence', () => {
       voiceURI: 'local-en',
       rate: 1.5,
     });
+  });
+
+  it('preserves a pinned remote voiceURI across toggling local-only on and off', () => {
+    installMockSpeechSynthesis([
+      makeVoice('local-en', 'Samantha', 'en-US', true, false),
+      makeVoice('remote-en', 'Google US English', 'en-US', false, true),
+    ]);
+
+    act(() => {
+      setReadAloudLocalOnly(false);
+      setReadAloudVoiceURI('remote-en');
+    });
+    expect(getReadAloudSnapshot().preferences.voiceURI).toBe('remote-en');
+
+    act(() => {
+      setReadAloudLocalOnly(true);
+    });
+    expect(getReadAloudSnapshot().preferences).toMatchObject({
+      localOnly: true,
+      voiceURI: 'remote-en',
+    });
+
+    act(() => {
+      setReadAloudLocalOnly(false);
+    });
+    expect(getReadAloudSnapshot().preferences).toMatchObject({
+      localOnly: false,
+      voiceURI: 'remote-en',
+    });
+    expect(
+      JSON.parse(window.localStorage.getItem(READ_ALOUD_STORAGE_KEY) ?? '{}')
+        .voiceURI,
+    ).toBe('remote-en');
+  });
+
+  it('omits the saved-to-site claim when storage is unavailable', () => {
+    installMockSpeechSynthesis([
+      makeVoice('local-en', 'Samantha', 'en-US', true, true),
+    ]);
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('storage blocked');
+    });
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('storage blocked');
+    });
+
+    const container = render(<ReadAloudSettingsRow />);
+    expect(container.textContent).toContain(
+      'Preference applies to this session only.',
+    );
+    expect(container.textContent).not.toContain(
+      'Saved for this browser site only.',
+    );
   });
 
   it('keeps transcript stubs empty for exported HTML documents', () => {
