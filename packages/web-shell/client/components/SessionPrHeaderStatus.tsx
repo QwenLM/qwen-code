@@ -39,6 +39,7 @@ import {
   type SessionActionSheetItem,
 } from './sidebar/SessionActionSheet';
 import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
+import { SessionStackSyncCard } from './sidebar/SessionStackSyncCard';
 import {
   useAutofixPrOptional,
   type AutofixPrContextValue,
@@ -121,6 +122,19 @@ export function resolveHeaderPrSession(
 }
 
 /**
+ * Hands focus to a still-connected header control. A presentation destroyed
+ * without an open→false transition runs neither vaul's finishClose nor the
+ * popover's onCloseAutoFocus, and the tooltip's own restore needs a
+ * `[data-web-shell-session-panel]` ancestor the chat header does not have.
+ */
+function focusFirstHeaderControl(): void {
+  document
+    .querySelector('[data-testid="chat-context-header"]')
+    ?.querySelector<HTMLButtonElement>('button:not([disabled])')
+    ?.focus();
+}
+
+/**
  * Resolves the header PR session once per summary change and derives its
  * openable bindings alongside it, so a streaming turn's per-token App renders
  * neither rebuild the session object nor re-filter the binding list.
@@ -194,16 +208,24 @@ interface SessionPrHeaderStatusProps {
   session: DaemonSessionSummary;
   label: string;
   compact: boolean;
+  hidePrSummary?: boolean;
   actionClassName?: string;
   onOpen: () => void;
+  /** Absent on hosts that cannot send a follow-up; the stack card then stays out. */
+  onSendSyncFollowUp?: (
+    targetSessionId: string,
+    prompt: string,
+  ) => Promise<void>;
 }
 
 export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
   session,
   label,
   compact,
+  hidePrSummary = false,
   actionClassName,
   onOpen,
+  onSendSyncFollowUp,
 }: SessionPrHeaderStatusProps) {
   const { t } = useI18n();
   const autofixPr = useAutofixPrOptional();
@@ -219,10 +241,7 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
       // onCloseAutoFocus runs and focus would fall to <body> (the tooltip's own
       // fallback needs a `[data-web-shell-session-panel]` ancestor the chat
       // header does not have); hand it to a still-connected header control.
-      document
-        .querySelector('[data-testid="chat-context-header"]')
-        ?.querySelector<HTMLButtonElement>('button:not([disabled])')
-        ?.focus();
+      focusFirstHeaderControl();
     },
     [],
   );
@@ -262,6 +281,15 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
       setOpenForCompact(null);
     }
   }, [compact, openForCompact]);
+  // Hiding the trigger unmounts the presentation without an open→false
+  // transition. Leaving the open state set would re-open the popover by itself
+  // the next time the trigger renders (collapse the sidebar, then expand it).
+  useEffect(() => {
+    if (!hidePrSummary || !presentationOpenRef.current) return;
+    presentationOpenRef.current = false;
+    setOpenForCompact(null);
+    focusFirstHeaderControl();
+  }, [hidePrSummary]);
   if (!primary || !attention || !described) return null;
 
   const detailsOpen = openForCompact === compact;
@@ -394,18 +422,27 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
   // instance instead and hands focus off via the `presentationOpenRef` cleanup.
   return (
     <>
-      {trigger}
-      <SessionActionSheet
-        open={compact && detailsOpen}
-        onOpenChange={handleOpenChange}
-        session={session}
-        label={label}
-        time=""
-        completedUnread={false}
-        showDetails
-        actions={NO_SESSION_ACTIONS}
-        returnFocusEl={summaryElement}
-      />
+      {hidePrSummary ? null : trigger}
+      {onSendSyncFollowUp ? (
+        <SessionStackSyncCard
+          session={session}
+          compact={compact}
+          onSendSyncFollowUp={onSendSyncFollowUp}
+        />
+      ) : null}
+      {hidePrSummary ? null : (
+        <SessionActionSheet
+          open={compact && detailsOpen}
+          onOpenChange={handleOpenChange}
+          session={session}
+          label={label}
+          time=""
+          completedUnread={false}
+          showDetails
+          actions={NO_SESSION_ACTIONS}
+          returnFocusEl={summaryElement}
+        />
+      )}
     </>
   );
 });
