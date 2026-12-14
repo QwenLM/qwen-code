@@ -22,14 +22,16 @@ import type {
   AcpSessionBridge,
   BridgeSessionSummary,
 } from '../acp-session-bridge.js';
-import { isHiddenCatalogSource } from '@qwen-code/serve/support/runtime/agent-session-source.js';
 import { runWithConcurrency } from '../concurrency.js';
+import {
+  computeLiveFingerprint,
+  hashLiveSessions,
+} from './session-list-live-fingerprint.js';
 import { matchesIfNoneMatch } from './if-none-match.js';
 import {
   getPersistedSessionListCacheVersions,
   getSessionListCacheClearEpoch,
   hasActivePersistedSessionsCached,
-  isBridgeSessionRetirementFenced,
   isPersistedSessionCursor,
   listLiveWorkspaceSessionsForResponse,
   listWorkspaceSessionsForResponse,
@@ -106,6 +108,8 @@ export interface SessionListEtagContext {
   mergeLive: boolean;
   allowSidecarWrite: boolean;
   options: ListWorkspaceSessionsOptions;
+  paginateMerged?: boolean;
+  includeGroups?: boolean;
   signal?: AbortSignal;
 }
 
@@ -149,6 +153,8 @@ function buildFastEtagCacheKey(
     ctx.liveOnly ? 1 : 0,
     ctx.mergeLive ? 1 : 0,
     ctx.allowSidecarWrite ? 1 : 0,
+    ctx.paginateMerged ? 1 : 0,
+    ctx.includeGroups ? 1 : 0,
     ctx.worktreeRoot ?? '',
     o.size ?? '',
     o.cursor ?? '',
@@ -162,80 +168,14 @@ function buildFastEtagCacheKey(
   ]);
 }
 
-function hashLiveSessions(
-  bridge: AcpSessionBridge,
-  rawLiveSessions: readonly BridgeSessionSummary[] | undefined,
-  mergeLive: boolean,
-  liveOnly: boolean,
-  archiveState: SessionArchiveState,
-  pageSessionIds?: readonly string[],
-): string | undefined {
-  if (!liveOnly && (!mergeLive || archiveState === 'archived')) {
-    if (!pageSessionIds || pageSessionIds.length === 0) return 'no-live';
-    const fenced = pageSessionIds
-      .filter((id) => isBridgeSessionRetirementFenced(bridge, id))
-      .sort();
-    return fenced.length === 0 ? 'no-live' : `fenced:${fenced.join(',')}`;
-  }
-  if (rawLiveSessions === undefined) return undefined;
-  const visible = rawLiveSessions
-    .filter((session) => !isHiddenCatalogSource(session.sourceType))
-    .sort((a, b) => a.sessionId.localeCompare(b.sessionId));
-  const fencedIds = pageSessionIds
-    ? pageSessionIds
-        .filter((id) => isBridgeSessionRetirementFenced(bridge, id))
-        .sort()
-    : [];
-  const hash = createHash('sha256');
-  hash.update(JSON.stringify(visible));
-  if (fencedIds.length > 0) {
-    hash.update('|f:');
-    hash.update(fencedIds.join(','));
-  }
-  return hash.digest('hex').slice(0, 24);
-}
-
-function computeLiveFingerprint(
-  bridge: AcpSessionBridge,
-  workspaceCwd: string,
-  mergeLive: boolean,
-  liveOnly: boolean,
-  archiveState: SessionArchiveState,
-  pageSessionIds?: readonly string[],
-): string | undefined {
-  if (!liveOnly && (!mergeLive || archiveState === 'archived')) {
-    return hashLiveSessions(
-      bridge,
-      undefined,
-      mergeLive,
-      liveOnly,
-      archiveState,
-      pageSessionIds,
-    );
-  }
-  let rawLiveSessions: readonly BridgeSessionSummary[];
-  try {
-    rawLiveSessions = bridge.listWorkspaceSessions(workspaceCwd);
-  } catch {
-    return undefined;
-  }
-  return hashLiveSessions(
-    bridge,
-    rawLiveSessions,
-    mergeLive,
-    liveOnly,
-    archiveState,
-    pageSessionIds,
-  );
-}
-
 async function readOrgStamp(
   workspaceCwd: string,
   resolvedRuntimeBaseDir: string,
   view: ListWorkspaceSessionsOptions['view'],
+  includeGroups: boolean | undefined,
   signal?: AbortSignal,
 ): Promise<string> {
-  if (view !== 'organized') return 'none';
+  if (view !== 'organized' && includeGroups !== true) return 'none';
   signal?.throwIfAborted();
   const storePath = Storage.runWithResolvedRuntimeBaseDir(
     resolvedRuntimeBaseDir,
@@ -485,12 +425,12 @@ function getChatsDirForContext(
   );
 }
 
-interface FastEtagCheckResult {
+export interface FastEtagCheckResult {
   etag?: string;
   orgStamp?: string;
 }
 
-async function checkFastSessionListNotModified(
+export async function checkFastSessionListNotModified(
   ifNoneMatch: string | undefined,
   ctx: SessionListEtagContext,
 ): Promise<FastEtagCheckResult> {
@@ -535,6 +475,7 @@ async function checkFastSessionListNotModified(
     ctx.workspaceCwd,
     resolvedRuntimeBaseDir,
     ctx.options.view,
+    ctx.includeGroups,
     ctx.signal,
   );
   if (orgStamp !== record.orgStamp) {
@@ -631,6 +572,7 @@ export async function captureSessionListEtagBefore(
         ctx.workspaceCwd,
         resolvedRuntimeBaseDir,
         ctx.options.view,
+        ctx.includeGroups,
         ctx.signal,
       )))
     : 'none';
@@ -669,6 +611,12 @@ export async function recordSessionListResponseEtag(
 ): Promise<void> {
   if (result.liveMergeFailed || result.truncated || !ctx.usePersisted) return;
   if (observedCatalogVersions === undefined) return;
+  // A run can change visibility without touching the transcript or live state.
+  if (
+    result.sessions.some((session) => session.sourceType === 'scheduled_task')
+  ) {
+    return;
+  }
 
   const pageSessionIds = result.sessions.map((s) => s.sessionId);
   const liveFingerprintWithFence = hashLiveSessions(
@@ -685,6 +633,7 @@ export async function recordSessionListResponseEtag(
     ctx.workspaceCwd,
     capture.resolvedRuntimeBaseDir,
     ctx.options.view,
+    ctx.includeGroups,
     ctx.signal,
   );
   if (orgStamp !== capture.orgStampBefore) return;
@@ -916,7 +865,7 @@ export async function resolveUsePersistedForSessionList(params: {
   const { options, signal } = params;
   const hasPersistedFilter =
     options.view === 'organized' ||
-    options.sortBy === 'lastUserPromptAt' ||
+    (options.sortBy ?? 'updatedAt') !== 'updatedAt' ||
     options.archiveState === 'archived' ||
     options.parentSessionId !== undefined ||
     options.sourceType !== undefined;
@@ -966,6 +915,7 @@ export async function sendSessionListWithEtag(
   if (res.destroyed) return;
   if (fastCheck.etag !== undefined) {
     res.setHeader('ETag', fastCheck.etag);
+    res.setHeader('Cache-Control', 'private, no-cache');
     res.status(304).end();
     return;
   }
@@ -1036,6 +986,7 @@ export async function sendSessionListWithEtag(
   if (res.destroyed) return;
 
   res.setHeader('ETag', etag);
+  res.setHeader('Cache-Control', 'private, no-cache');
   if (matchesIfNoneMatch(ifNoneMatch, etag)) {
     res.status(304).end();
     return;

@@ -8,7 +8,7 @@ Status: composer-first implementation for [#19549](https://github.com/QwenLM/qwe
 
 In an eligible idle Managed session, `!cmd` in the WebShell composer runs one foreground command without invoking a model. The command, a bounded text preview and the exit status appear inline and in reloaded conversation history. A nonzero exit is a command result, not an HTTP transport failure. No new interactive terminal behavior is needed.
 
-This slice is WebShell-only. Public REST, external workers, full output artifacts, and Hosted model-context projection are follow-ups. ACP alignment remains under [#19386](https://github.com/QwenLM/qwen-code/issues/19386).
+This feature is WebShell-only. It covers eligible local workers and the explicitly opted-in external workers described below. Public REST, full output artifacts, and Hosted model-context projection are follow-ups. ACP alignment remains under [#19386](https://github.com/QwenLM/qwen-code/issues/19386).
 
 Do not change model tool approval, open another PTY surface, route unsupported `!cmd` input to the model, or grant shell access to a new account, workspace, or worker implicitly.
 
@@ -22,13 +22,15 @@ Do not change model tool approval, open another PTY surface, route unsupported `
 
 1. The authenticated WebShell command takes the existing user-terminal admission path, including its opt-in, OPERATOR or OWNER role and exact READY binding capability. It never falls back to the control-plane host or another runtime. The composer enables the existing shell mode only when the server advertises `userShell`; a refusal leaves the draft intact.
 2. Create a Broker terminal hold with a server-issued command identity before taking the same SQL Session lock as Turn admission. The command sees earlier Turns, and later Turns see the hold. Refuse active turns, pending recovery, conflicting operations and concurrent commands. Recheck the bound generation before dispatch. Settle ambiguous replies through the original worker's terminal control, not by assuming the HTTP failure killed it.
-3. The worker serves the route only on terminal-capable bindings and uses the same lease authentication and PTY registry as existing user terminals. Resolve the Session's persisted relative directory under its pinned mount. Start one foreground shell with the existing terminal environment, no interactive socket and no raw-process fallback. The worker terminates it after 45 seconds, on relay disconnect, or through Broker drain; the command identity fences duplicate or late starts.
+3. The worker serves the route only on the allowed local terminal and external Shell bindings and uses the same lease authentication and PTY registry as existing user terminals. Resolve the Session's persisted relative directory under its pinned mount. Start one foreground shell with the existing terminal environment, no interactive socket and no raw-process fallback. The worker terminates it after 45 seconds, on relay disconnect, or through Broker drain; the command identity fences duplicate or late starts.
 4. Commit one session event with at most 8192 characters of output preview. Both the live event and materialized history render a `user_shell` row without a synthetic Turn. Do not log command output. Keep full capture and model-context injection out of this slice.
 5. Register only the composer endpoint in WebShell's contract and surface registry. Parity evidence denotes that surface, not the model shell tool or the interactive terminal.
 
 ## External authorization decision
 
-Direct commands remain unavailable on `hosted-workspace-external-shell/1`. A later increment needs explicit external user-shell authorization and must preserve Broker dispatch, worker identity, capture and original-worker drain proof. The separate external model Shell is unchanged.
+External Shell workers (`hosted-workspace-external-shell/1` and developer-capability `hosted-workspace-shell/1`) admit `!cmd` only behind the explicit, default-off deployment opt-in `qwen.managed-agent.runtime-broker.external-user-shell`. The `admitUserShell` path accepts a READY, undrained binding whose capability is the exact terminal digest (under `web-terminal`) or one of the two external digests (under `external-user-shell`). The two opt-ins stay independent: enabling one never grants the other, and interactive WebSocket terminal admission is unchanged. Broker dispatch, worker identity, capture and original-worker drain proof are preserved; the separate external model Shell is unchanged.
+
+The Session response advertises `userShell` separately from `terminal`: an eligible external binding can enable the composer without enabling the interactive terminal. The hint is based on the recorded binding; dispatch still rechecks admission and generation.
 
 ## Acceptance evidence
 

@@ -19,9 +19,12 @@ import {
   emptyMcpResourceText,
   formatMcpResourceContents,
   summarizeMcpResource,
-  SessionService,
-  SessionReferenceService,
 } from '@qwen-code/qwen-code-core';
+import { normalizeSessionIdForLookup } from '../../config/session-id.js';
+import {
+  createSessionReferencePart,
+  resolveSessionReferences,
+} from '../../runtime/session-references.js';
 import type {
   HistoryItemToolGroup,
   HistoryItemWithoutId,
@@ -57,6 +60,7 @@ export interface ResolveAtCommandParams {
   onDebugMessage: (message: string) => void;
   messageId: number;
   signal: AbortSignal;
+  skipSessionReferences?: boolean;
 }
 
 interface HandleAtCommandParams extends ResolveAtCommandParams {
@@ -249,6 +253,7 @@ export async function resolveAtCommandQuery({
   onDebugMessage,
   messageId: userMessageTimestamp,
   signal,
+  skipSessionReferences,
 }: ResolveAtCommandParams): Promise<ResolveAtCommandResult> {
   const commandParts = parseAllAtCommands(query);
   const atPathCommandParts = commandParts.filter(
@@ -323,9 +328,7 @@ export async function resolveAtCommandQuery({
     extension: Extension;
   }> = [];
 
-  // Session references (`@session:<id|title>`) collected during the loop and
-  // resolved after it. Each resolves to a slimmed, read-only block of a prior
-  // session's history injected as reference context (never a fork/resume).
+  // Session references resolve to identifiers for the turn-scoped read tool.
   const sessionMentions: Array<{
     originalAtPath: string;
     ref: { id?: string; title?: string };
@@ -398,11 +401,12 @@ export async function resolveAtCommandQuery({
     // Session reference (`@session:<id|title>`): detected BEFORE MCP and
     // filesystem resolution so the ':' in the token isn't mistaken for a path
     // or intercepted by an MCP server literally named "session". Resolution
-    // (load + slim) happens after the loop; here we only collect and normalize
+    // uses workspace metadata after the loop; here we collect and normalize
     // escaped title delimiters in the prompt text.
     const sessionRef = parseSessionRef(pathName);
     if (sessionRef) {
       if (
+        !skipSessionReferences &&
         !sessionMentions.some(
           (m) =>
             (m.ref.id ?? m.ref.title) === (sessionRef.id ?? sessionRef.title),
@@ -1007,149 +1011,46 @@ export async function resolveAtCommandQuery({
     });
   }
 
-  // Resolve session references: load + deterministically slim a prior session
-  // and inject it as a read-only reference block. A miss (not-found / ambiguous
-  // title) surfaces an error card and leaves the `@session:` token as literal
-  // text (already retained above), never aborting the turn.
-  const resolvedSessionIds = new Set<string>();
+  const ambiguousReferences = new Set<string>();
+  const references = sessionMentions.length
+    ? await resolveSessionReferences(
+        sessionMentions.map(({ originalAtPath }) => originalAtPath.slice(1)),
+        config,
+        signal,
+        (token, ambiguous) => {
+          if (ambiguous) ambiguousReferences.add(token);
+        },
+      )
+    : [];
+  const displayedSessionIds = new Set<string>();
   for (let i = 0; i < sessionMentions.length; i++) {
     const { originalAtPath, ref } = sessionMentions[i];
-    const callId = `client-session-${userMessageTimestamp}-${i}`;
-
-    let sessionId = ref.id;
-    if (!sessionId && ref.title) {
-      let matches: Array<{ sessionId: string }> = [];
-      try {
-        matches = await new SessionService(config.getProjectRoot(), {
-          worktreeRoot: config.getWorktreeRoot?.(),
-        }).findSessionsByTitle(ref.title);
-      } catch (error: unknown) {
-        const reason = `Could not look up sessions matching "@${originalAtPath.substring(1)}" (${getErrorMessage(error)}); try a session id instead.`;
-        onDebugMessage(reason);
-        scopedMentionEntries.push({
-          originalAtPath,
-          part: { text: '' },
-          label: buildSessionRef(ref.title ?? originalAtPath),
-          display: {
-            callId,
-            name: 'Referenced Session',
-            description: `Reference session "${ref.title ?? ''}"`,
-            status: ToolCallStatus.Error,
-            resultDisplay: reason,
-            confirmationDetails: undefined,
-          },
-        });
-        continue;
-      }
-      if (matches.length === 1) {
-        sessionId = matches[0].sessionId;
-      } else {
-        const reason =
-          matches.length === 0
-            ? `No session matches "@${originalAtPath.substring(1)}".`
-            : `"@${originalAtPath.substring(1)}" is ambiguous (${matches.length} matches); use the picker or a session id.`;
-        onDebugMessage(reason);
-        scopedMentionEntries.push({
-          originalAtPath,
-          part: { text: '' },
-          label: buildSessionRef(ref.title),
-          display: {
-            callId,
-            name: 'Referenced Session',
-            description: `Reference session "${ref.title}"`,
-            status: ToolCallStatus.Error,
-            resultDisplay: reason,
-            confirmationDetails: undefined,
-          },
-        });
-        continue;
-      }
+    const reference = references.find((candidate) =>
+      ref.id
+        ? candidate.session_id === normalizeSessionIdForLookup(ref.id)
+        : candidate.title?.toLowerCase() === ref.title?.toLowerCase(),
+    );
+    if (reference) {
+      if (displayedSessionIds.has(reference.session_id)) continue;
+      displayedSessionIds.add(reference.session_id);
     }
-
-    if (!sessionId) {
-      const reason = `Session reference "@${originalAtPath.substring(1)}" could not be resolved.`;
-      onDebugMessage(reason);
-      scopedMentionEntries.push({
-        originalAtPath,
-        part: { text: '' },
-        label: buildSessionRef(ref.title ?? ref.id ?? originalAtPath),
-        display: {
-          callId,
-          name: 'Referenced Session',
-          description: `Reference session "${ref.title ?? ref.id ?? ''}"`,
-          status: ToolCallStatus.Error,
-          resultDisplay: reason,
-          confirmationDetails: undefined,
-        },
-      });
-      continue;
-    }
-
-    // Cross-form dedup: a UUID ref and a title ref may resolve to the
-    // same session — skip if already injected.
-    if (resolvedSessionIds.has(sessionId)) {
-      onDebugMessage(
-        `Session reference "@${originalAtPath.substring(1)}" resolves to session ${sessionId}, which was already referenced; skipping duplicate.`,
-      );
-      continue;
-    }
-    resolvedSessionIds.add(sessionId);
-
-    let resolved;
-    try {
-      resolved = await new SessionReferenceService(config.getProjectRoot(), {
-        worktreeRoot: config.getWorktreeRoot?.(),
-      }).resolve(sessionId, ref.title ? { title: ref.title } : {});
-    } catch (error: unknown) {
-      const reason = `Failed to load session "${sessionId}" (${getErrorMessage(error)}); the transcript may be corrupted or unreadable.`;
-      onDebugMessage(reason);
-      scopedMentionEntries.push({
-        originalAtPath,
-        part: { text: '' },
-        label: buildSessionRef(sessionId),
-        display: {
-          callId,
-          name: 'Referenced Session',
-          description: `Reference session ${sessionId}`,
-          status: ToolCallStatus.Error,
-          resultDisplay: reason,
-          confirmationDetails: undefined,
-        },
-      });
-      continue;
-    }
-
-    if ('notFound' in resolved) {
-      const reason = `Session "${sessionId}" not found in this project.`;
-      onDebugMessage(reason);
-      scopedMentionEntries.push({
-        originalAtPath,
-        part: { text: '' },
-        label: buildSessionRef(sessionId),
-        display: {
-          callId,
-          name: 'Referenced Session',
-          description: `Reference session ${sessionId}`,
-          status: ToolCallStatus.Error,
-          resultDisplay: reason,
-          confirmationDetails: undefined,
-        },
-      });
-      continue;
-    }
-
+    const reason = reference
+      ? undefined
+      : ambiguousReferences.has(originalAtPath.slice(1))
+        ? `"${originalAtPath}" is ambiguous; use the picker or a session id.`
+        : `Session reference "${originalAtPath}" is unavailable in this project.`;
+    if (reason) onDebugMessage(reason);
+    const label = reference?.session_id ?? ref.id ?? ref.title!;
     scopedMentionEntries.push({
       originalAtPath,
-      part: { text: resolved.text },
-      label: buildSessionRef(sessionId),
+      part: { text: '' },
+      label: buildSessionRef(label),
       display: {
-        callId,
+        callId: `client-session-${userMessageTimestamp}-${i}`,
         name: 'Referenced Session',
-        description: `Referenced session "${resolved.meta.title}"${
-          resolved.truncated ? ' (truncated)' : ''
-        }`,
-        status: ToolCallStatus.Success,
-        resultDisplay: undefined,
+        description: `Reference session "${ref.title ?? label}"`,
+        status: reason ? ToolCallStatus.Error : ToolCallStatus.Success,
+        resultDisplay: reason,
         confirmationDetails: undefined,
       },
     });
@@ -1316,6 +1217,9 @@ export async function resolveAtCommandQuery({
   ]);
   const processedQueryParts: PartListUnion = [
     { text: initialQueryText },
+    ...(references.length > 0
+      ? [createSessionReferencePart(config, references)]
+      : []),
     ...scopedMentionParts,
     ...fileParts,
     ...resourceParts,

@@ -22,7 +22,7 @@ import {
   type WatchTimeInputs,
 } from '../../commands/autofix-pr/status.js';
 import * as autofixPrState from '../../commands/autofix-pr/state.js';
-import { sanitizedGitEnv } from '../../commands/review/lib/worktree.js';
+import { sanitizedGitEnv } from '@qwen-code/serve/support/commands/review/lib/sanitized-git-env.js';
 import { runWithConcurrency } from '../concurrency.js';
 import { setBoundedLru, statSigAsync, touchLru } from '../stat-cache-utils.js';
 import {
@@ -53,7 +53,19 @@ const GIT_TIMEOUT_MS = 10_000;
 const WORKTREE_SCAN_CONCURRENCY = 16;
 const BATCH_CLONE_CONCURRENCY = 4;
 const MAX_GIT_POINTER_BYTES = 4096;
-export const AUTOFIX_PR_WATCHES_CACHE_TTL_MS = 10_000;
+/**
+ * Hard ceiling on a cached snapshot's age, not the freshness signal: every hit
+ * re-validates clone membership, each worktree's watch-state file names, and
+ * every watch file's stat signature. It only backstops changes that validation
+ * does not observe: an in-place edit keeping inode, size, mtime and ctime on a
+ * coarse-granularity filesystem, or a change that makes git itself refuse the
+ * repository while every recorded signature stays put.
+ *
+ * Five times the Web Shell's slowest ambient cadence
+ * (`AUTOFIX_PR_WATCHES_BACKGROUND_RELOAD_MS = 60_000`), so steady polling lands
+ * inside the window instead of expiring on every poll.
+ */
+export const AUTOFIX_PR_WATCHES_CACHE_TTL_MS = 300_000;
 const MAX_CLONE_CACHE_ENTRIES = 64;
 
 /**
@@ -77,14 +89,25 @@ const autofixPrWatchesBatchRequestSchema = z
 
 interface CloneScanResult {
   snapshot: StatusAsyncSnapshot;
-  tmpDirSigs: ObservedWatchFileSig[] | null;
+  tmpWatchNames: ObservedTmpWatchNames[] | null;
+}
+
+/**
+ * The watch-state file names a worktree's `.qwen/tmp` held, sorted and joined.
+ * Names rather than the directory's stat signature: a shared clone's siblings
+ * write unrelated scratch into the same directory, and a directory mtime would
+ * invalidate the whole clone cache on every such write.
+ */
+interface ObservedTmpWatchNames {
+  path: string;
+  names: string;
 }
 
 interface CachedCloneWatchesEntry {
   commonDir: string;
   realWorktrees: string[];
   worktreesDirSig: string;
-  tmpDirSigs: ObservedWatchFileSig[];
+  tmpWatchNames: ObservedTmpWatchNames[];
   watchFileSigs: ObservedWatchFileSig[];
   baseView: AutofixPrWatchesView;
   watchTimeInputs: WatchTimeInputs[];
@@ -93,9 +116,10 @@ interface CachedCloneWatchesEntry {
 
 // Single-flight coalescing across concurrent requests for workspaces sharing
 // the same git clone, paired with a fingerprint-validated cache keyed by
-// canonical `commonDir`. Every hit verifies `<commonDir>/worktrees`, every
-// worktree's `.qwen/tmp`, and every observed watch file's stat signature plus
-// the 10 s TTL ceiling before serving a time-refreshed view.
+// canonical `commonDir`. Every hit verifies `<commonDir>/worktrees`, the
+// watch-state file names of every worktree's `.qwen/tmp`, and every observed
+// watch file's stat signature plus the TTL ceiling before serving a
+// time-refreshed view.
 const inFlightCloneScans = new Map<string, Promise<CloneScanResult>>();
 const cloneWatchesCache = new Map<string, CachedCloneWatchesEntry>();
 
@@ -103,28 +127,72 @@ export function clearAutofixPrWatchesCacheForTesting(): void {
   cloneWatchesCache.clear();
 }
 
+/**
+ * A `.qwen/tmp` that is not there, as distinct from one that is there and holds
+ * no watch. Collapsing the two hides a worktree whose directory disappeared:
+ * `git worktree move` rewrites the admin entry's `gitdir` without touching the
+ * admin directory's own signature, so for a worktree that had a `.qwen/tmp` the
+ * disappearance is the only signal that the cached worktree list went stale. A
+ * worktree that never had one stays absent across a move and is not caught here;
+ * that shape is bounded by the ceiling and disclosed in the design. No name join
+ * can equal this — file names are non-empty and cannot contain NUL.
+ */
+const TMP_DIR_ABSENT = '\u0000absent';
+
+/**
+ * Watch-state file names under `tmpPath`, or `null` when the path cannot be
+ * observed at all. An absent directory costs one failed `readdir` and nothing
+ * else.
+ *
+ * A directory that can be stat'ed but not listed reads as no names: it holds no
+ * watch this listing could read, because `runStatusAsync` skips a non-primary
+ * root it cannot list. Refusing to cache over it would let one such sibling on a
+ * shared clone force a full cold scan on every poll.
+ */
+async function observeTmpWatchNames(tmpPath: string): Promise<string | null> {
+  let entries: string[];
+  try {
+    entries = await readdir(tmpPath);
+  } catch (err) {
+    const code =
+      err && typeof err === 'object' && 'code' in err ? err.code : undefined;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return TMP_DIR_ABSENT;
+    try {
+      return (await stat(tmpPath)).isDirectory() ? '' : null;
+    } catch {
+      return null;
+    }
+  }
+  return entries
+    .filter((name) => STATE_FILE_RE.test(name))
+    .sort()
+    .join('\0');
+}
+
 async function scanCloneWatchesAsync(
   worktrees: string[],
 ): Promise<CloneScanResult> {
-  // Capture pre-scan `.qwen/tmp` signatures for every worktree before vouching
-  // and reading so any concurrent or later addition/removal invalidates the
-  // cache immediately, and skip `readdir` for siblings whose `.qwen/tmp` is
-  // already observed as missing.
-  const tmpSigByRoot = new Map<string, string>();
-  const tmpDirSigs: ObservedWatchFileSig[] = new Array(worktrees.length);
-  let tmpDirSigsOk = true;
+  // Capture pre-scan watch-state names for every worktree before vouching and
+  // reading, so any concurrent or later addition/removal invalidates the cache
+  // immediately, and reuse them to pick the siblings worth reading.
+  const namesByRoot = new Map<string, string[]>();
+  const tmpWatchNames: ObservedTmpWatchNames[] = new Array(worktrees.length);
+  let tmpNamesOk = true;
   await runWithConcurrency(
     worktrees,
     WORKTREE_SCAN_CONCURRENCY,
     async (wt, idx) => {
       const tmpPath = join(wt, '.qwen', 'tmp');
-      try {
-        const sig = await statSigAsync(tmpPath, true);
-        tmpSigByRoot.set(wt, sig);
-        tmpDirSigs[idx] = { path: tmpPath, followSymlinks: true, sig };
-      } catch {
-        tmpDirSigsOk = false;
+      const names = await observeTmpWatchNames(tmpPath);
+      if (names === null) {
+        tmpNamesOk = false;
+        tmpWatchNames[idx] = { path: tmpPath, names: '' };
+        return;
       }
+      if (names !== '' && names !== TMP_DIR_ABSENT) {
+        namesByRoot.set(wt, names.split('\0'));
+      }
+      tmpWatchNames[idx] = { path: tmpPath, names };
     },
   );
 
@@ -137,42 +205,25 @@ async function scanCloneWatchesAsync(
         observedFileSigs: [],
         cacheable: true,
       },
-      tmpDirSigs: tmpDirSigsOk ? tmpDirSigs : null,
+      tmpWatchNames: tmpNamesOk ? tmpWatchNames : null,
     };
   }
   const primary = scanRoots[0]!;
-  const siblings = scanRoots.slice(1);
-  const hasWatch = new Array<boolean>(siblings.length).fill(false);
-  await runWithConcurrency(
-    siblings,
-    WORKTREE_SCAN_CONCURRENCY,
-    async (root, idx) => {
-      if (tmpSigByRoot.get(root) === 'missing') {
-        hasWatch[idx] = false;
-        return;
-      }
-      try {
-        const entries = await readdir(join(root, '.qwen', 'tmp'));
-        hasWatch[idx] = entries.some((name) => STATE_FILE_RE.test(name));
-      } catch {
-        hasWatch[idx] = false;
-      }
-    },
-  );
   // Always include `primary` first so a primary `.qwen/tmp` read failure still
   // surfaces from `runStatusAsync` identically to the synchronous path.
   const candidateRoots = [
     primary,
-    ...siblings.filter((_, idx) => hasWatch[idx]),
+    ...scanRoots.slice(1).filter((root) => namesByRoot.has(root)),
   ];
   const snapshot = await runStatusAsync({
     roots: candidateRoots,
     session: null,
     preVouched: true,
+    preScanNames: namesByRoot,
   });
   return {
     snapshot,
-    tmpDirSigs: tmpDirSigsOk ? tmpDirSigs : null,
+    tmpWatchNames: tmpNamesOk ? tmpWatchNames : null,
   };
 }
 
@@ -217,26 +268,39 @@ async function tryReadCachedCloneWatches(
     return null;
   }
 
-  const allTargets = [...entry.tmpDirSigs, ...entry.watchFileSigs];
   let mismatched = false;
+  const shouldStop = () => mismatched;
   await runWithConcurrency(
-    allTargets,
+    entry.tmpWatchNames,
     WORKTREE_SCAN_CONCURRENCY,
     async (target) => {
-      try {
-        const currentSig = await statSigAsync(
-          target.path,
-          target.followSymlinks,
-        );
-        if (currentSig !== target.sig) {
-          mismatched = true;
-        }
-      } catch {
+      const names = await observeTmpWatchNames(target.path);
+      if (names === null || names !== target.names) {
         mismatched = true;
       }
     },
-    { shouldStop: () => mismatched },
+    { shouldStop },
   );
+  if (!mismatched) {
+    await runWithConcurrency(
+      entry.watchFileSigs,
+      WORKTREE_SCAN_CONCURRENCY,
+      async (target) => {
+        try {
+          const currentSig = await statSigAsync(
+            target.path,
+            target.followSymlinks,
+          );
+          if (currentSig !== target.sig) {
+            mismatched = true;
+          }
+        } catch {
+          mismatched = true;
+        }
+      },
+      { shouldStop },
+    );
+  }
   if (mismatched) {
     return null;
   }
@@ -253,17 +317,77 @@ async function tryReadCachedCloneWatches(
   return { view: refreshedView, realWorktrees: entry.realWorktrees };
 }
 
+async function resolveRealWorktrees(worktrees: string[]): Promise<string[]> {
+  return (
+    await Promise.all(
+      worktrees.map((wt) => realpath(wt).catch(() => undefined)),
+    )
+  ).filter((wt): wt is string => wt !== undefined);
+}
+
+/**
+ * Sole owner of the store-side guards shared by the single and batch listing
+ * paths: a scan is cached only when its pre-scan signatures survived, the
+ * primary worktree still resolves to the same clone, and (when the caller
+ * requires it) the requested cwd is inside the clone. `cacheable` is judged
+ * here alone so a future pre-scan signature is added in one place.
+ */
+async function maybeStoreCloneWatches(params: {
+  commonDir: string;
+  worktrees: string[];
+  /**
+   * The batch path already resolved these to split verified from unverified
+   * members before scanning. The single path leaves it unset so the realpath
+   * fan-out stays behind the cheap guards below and runs alongside the
+   * clone re-resolve, rather than on every refused poll.
+   */
+  realWorktrees?: string[];
+  worktreesDirSigBefore: string | null;
+  scan: CloneScanResult;
+  view: AutofixPrWatchesView;
+  containedCwd?: string;
+}): Promise<void> {
+  const { worktreesDirSigBefore, scan } = params;
+  if (
+    worktreesDirSigBefore === null ||
+    scan.tmpWatchNames === null ||
+    !scan.snapshot.cacheable ||
+    params.worktrees.length === 0
+  ) {
+    return;
+  }
+  const [realWorktrees, primary] = await Promise.all([
+    params.realWorktrees ?? resolveRealWorktrees(params.worktrees),
+    resolveGitCommonDirAsync(params.worktrees[0]!),
+  ]);
+  if (realWorktrees.length === 0 || primary?.commonDir !== params.commonDir) {
+    return;
+  }
+  const containedCwd = params.containedCwd;
+  if (
+    containedCwd !== undefined &&
+    !realWorktrees.some((wt) => isPathWithinOrEqual(containedCwd, wt))
+  ) {
+    return;
+  }
+  storeCachedCloneWatches({
+    commonDir: params.commonDir,
+    realWorktrees,
+    worktreesDirSig: worktreesDirSigBefore,
+    tmpWatchNames: scan.tmpWatchNames,
+    snapshot: scan.snapshot,
+    view: params.view,
+  });
+}
+
 function storeCachedCloneWatches(params: {
   commonDir: string;
   realWorktrees: string[];
   worktreesDirSig: string;
-  tmpDirSigs: ObservedWatchFileSig[];
+  tmpWatchNames: ObservedTmpWatchNames[];
   snapshot: StatusAsyncSnapshot;
   view: AutofixPrWatchesView;
 }): void {
-  if (!params.snapshot.cacheable || params.realWorktrees.length === 0) {
-    return;
-  }
   setBoundedLru(
     cloneWatchesCache,
     params.commonDir,
@@ -271,7 +395,7 @@ function storeCachedCloneWatches(params: {
       commonDir: params.commonDir,
       realWorktrees: params.realWorktrees,
       worktreesDirSig: params.worktreesDirSig,
-      tmpDirSigs: params.tmpDirSigs,
+      tmpWatchNames: params.tmpWatchNames,
       watchFileSigs: params.snapshot.observedFileSigs,
       baseView: params.view,
       watchTimeInputs: params.snapshot.watchTimeInputs,
@@ -618,37 +742,19 @@ export async function listAutofixPrWatches(
   const worktrees = await cloneWorktreesOf(cwd);
   assertGenerationOpen?.();
   if (worktrees.length === 0) return { v: 1, available: false, watches: [] };
-  const { snapshot, tmpDirSigs } = await coalesceCloneScan(worktrees);
+  const scan = await coalesceCloneScan(worktrees);
   assertGenerationOpen?.();
-  const view = buildWatchesView(worktrees, snapshot.outcome);
+  const view = buildWatchesView(worktrees, scan.snapshot.outcome);
 
-  if (
-    commonDir &&
-    resolved.realCwd &&
-    worktreesDirSigBefore !== null &&
-    tmpDirSigs !== null &&
-    snapshot.cacheable
-  ) {
-    const [realWorktreesRaw, primaryResolved] = await Promise.all([
-      Promise.all(worktrees.map((wt) => realpath(wt).catch(() => undefined))),
-      resolveGitCommonDirAsync(worktrees[0]!),
-    ]);
-    const realWorktrees = realWorktreesRaw.filter(
-      (wt): wt is string => wt !== undefined,
-    );
-    if (
-      primaryResolved?.commonDir === commonDir &&
-      realWorktrees.some((wt) => isPathWithinOrEqual(resolved.realCwd, wt))
-    ) {
-      storeCachedCloneWatches({
-        commonDir,
-        realWorktrees,
-        worktreesDirSig: worktreesDirSigBefore,
-        tmpDirSigs,
-        snapshot,
-        view,
-      });
-    }
+  if (commonDir && resolved.realCwd) {
+    await maybeStoreCloneWatches({
+      commonDir,
+      worktrees,
+      worktreesDirSigBefore,
+      scan,
+      view,
+      containedCwd: resolved.realCwd,
+    });
   }
   return view;
 }
@@ -987,11 +1093,7 @@ export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
           }
           if (stillLive.length === 0) return;
 
-          const realWorktrees = (
-            await Promise.all(
-              worktrees.map((wt) => realpath(wt).catch(() => undefined)),
-            )
-          ).filter((wt): wt is string => wt !== undefined);
+          const realWorktrees = await resolveRealWorktrees(worktrees);
 
           const verified: BatchActiveTarget[] = [];
           const unverified: BatchActiveTarget[] = [];
@@ -1010,26 +1112,17 @@ export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
 
           if (verified.length > 0 && !controller.signal.aborted) {
             try {
-              const { snapshot, tmpDirSigs } =
-                await coalesceCloneScan(worktrees);
+              const scan = await coalesceCloneScan(worktrees);
               if (!controller.signal.aborted) {
-                const view = buildWatchesView(worktrees, snapshot.outcome);
-                if (
-                  worktreesDirSigBefore !== null &&
-                  tmpDirSigs !== null &&
-                  snapshot.cacheable &&
-                  (await resolveGitCommonDirAsync(worktrees[0]!))?.commonDir ===
-                    commonDir
-                ) {
-                  storeCachedCloneWatches({
-                    commonDir,
-                    realWorktrees,
-                    worktreesDirSig: worktreesDirSigBefore,
-                    tmpDirSigs,
-                    snapshot,
-                    view,
-                  });
-                }
+                const view = buildWatchesView(worktrees, scan.snapshot.outcome);
+                await maybeStoreCloneWatches({
+                  commonDir,
+                  worktrees,
+                  realWorktrees,
+                  worktreesDirSigBefore,
+                  scan,
+                  view,
+                });
                 for (const member of verified) {
                   recordAvailable(member, view);
                 }

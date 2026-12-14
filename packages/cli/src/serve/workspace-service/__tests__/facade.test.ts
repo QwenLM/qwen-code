@@ -2162,6 +2162,7 @@ describe('createDaemonWorkspaceService', () => {
         const svc = createDaemonWorkspaceService(
           makeDeps({
             workspaceProvidersStatusProvider: vi.fn().mockResolvedValue(local),
+            workspaceModelPreferences: true,
             queryWorkspaceStatus,
             invokeWorkspaceCommand,
             preheatAcpChild,
@@ -2199,6 +2200,7 @@ describe('createDaemonWorkspaceService', () => {
         expect(queryWorkspaceStatus).toHaveBeenCalledWith(
           'qwen/status/workspace/providers',
           expect.any(Function),
+          { workspaceModelPreferences: true },
         );
         identity.mockReturnValue('account-b');
         expect(await svc.getWorkspaceProvidersStatus(makeCtx())).toEqual(local);

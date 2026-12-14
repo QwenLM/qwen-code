@@ -21,11 +21,8 @@ import { act, useReducer, useRef } from 'react';
 import { render } from 'ink-testing-library';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { waitFor } from '@testing-library/react';
-import {
-  ExtensionUpdateState,
-  type Config,
-  type Extension,
-} from '@qwen-code/qwen-code-core';
+import type { Config, Extension } from '@qwen-code/qwen-code-core';
+import { ExtensionUpdateState } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
 import { KeypressProvider } from '../../../contexts/KeypressContext.js';
 import {
   extensionUpdatesReducer,

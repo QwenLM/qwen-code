@@ -1257,6 +1257,8 @@ describe('updateSessionPrStates', () => {
       mergeable: 'conflicting' as const,
       checks: 'failing' as const,
       failingChecks: ['CI / unit'],
+      pendingChecks: ['CI / e2e'],
+      pendingChecksTotal: 3,
       latestComment: {
         id: 'IC_abc',
         createdAt: '2026-12-01T09:55:00Z',
@@ -1278,6 +1280,56 @@ describe('updateSessionPrStates', () => {
     });
   });
 
+  it('writes pending-only activity changes and rejects malformed pending fields', async () => {
+    const base = {
+      observedAt: '2026-12-01T10:00:00Z',
+      checks: 'failing' as const,
+      failingChecks: ['CI / unit'],
+      pendingChecks: ['CI / e2e'],
+      pendingChecksTotal: 3,
+    };
+    await seed({ ...entry(100), state: 'open', activity: base });
+
+    const renamed = { ...base, pendingChecks: ['CI / browser'] };
+    expect(
+      await update([
+        100,
+        { url: entry(100).url, state: 'open', activity: renamed },
+      ]),
+    ).toBe(1);
+
+    const recounted = { ...renamed, pendingChecksTotal: 4 };
+    expect(
+      await update([
+        100,
+        { url: entry(100).url, state: 'open', activity: recounted },
+      ]),
+    ).toBe(1);
+    expect((await read())?.[0]?.activity).toEqual(recounted);
+    await expectUntouched(async () => {
+      expect(
+        await update([
+          100,
+          { url: entry(100).url, state: 'open', activity: { ...recounted } },
+        ]),
+      ).toBe(0);
+    });
+
+    for (const invalid of [
+      { ...recounted, pendingChecks: ['a', 'b', 'c', 'd', 'e', 'f'] },
+      { ...recounted, pendingChecksTotal: 0 },
+      { ...recounted, pendingChecksTotal: 10_001 },
+    ]) {
+      expect(
+        await update([
+          100,
+          { url: entry(100).url, state: 'open', activity: invalid },
+        ]),
+      ).toBe(0);
+      expect((await read())?.[0]?.activity).toEqual(recounted);
+    }
+  });
+
   it('preserves activity when a lifecycle-only refresh omits it', async () => {
     const activity = {
       observedAt: '2026-12-01T10:00:00Z',
@@ -1286,6 +1338,33 @@ describe('updateSessionPrStates', () => {
     await seed({ ...entry(100), state: 'open', activity });
     expect(await update(stamp(100, 'merged'))).toBe(1);
     expect((await read())?.[0]?.activity).toEqual(activity);
+  });
+
+  it('clears historical activity only when a terminal view explicitly supplies null', async () => {
+    await seed({
+      ...entry(100),
+      state: 'closed',
+      activity: {
+        observedAt: '2026-12-01T10:00:00Z',
+        checks: 'failing' as const,
+        failingChecks: ['CI / unit'],
+      },
+    });
+    expect(
+      await update([
+        100,
+        { url: entry(100).url, state: 'closed', activity: null },
+      ]),
+    ).toBe(1);
+    expect((await read())?.[0]).toEqual({ ...entry(100), state: 'closed' });
+    await expectUntouched(async () => {
+      expect(
+        await update([
+          100,
+          { url: entry(100).url, state: 'closed', activity: null },
+        ]),
+      ).toBe(0);
+    });
   });
 
   it('rejects malformed activity updates in updateSessionPrStates without corrupting the sidecar', async () => {

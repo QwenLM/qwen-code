@@ -34,6 +34,7 @@ const SETTING_KEYS = {
   'setting:sidebar-artifacts': 'ui.sidebar.showArtifacts',
   'setting:usage-statistics': 'privacy.usageStatisticsEnabled',
   'setting:fast-model': 'fastModel',
+  'setting:compaction-model': 'compactionModel',
   'setting:advisor-model': 'advisorModel',
   'setting:advisor-session-call-limit': 'advisorMaxUses',
   'setting:vision-model': 'visionModel',
@@ -75,11 +76,14 @@ const SETTING_KEYS = {
   'setting:mods': 'experimental.mods',
   'setting:unified-agent-loop': 'experimental.unifiedAgentLoop',
   'setting:event-bus-agent-loop': 'experimental.eventBusAgentLoop',
+  'setting:streaming-tool-dispatch': 'experimental.streamingToolDispatch',
   'setting:model-availability-tracking':
     'experimental.modelAvailabilityTracking',
   'setting:voice-model': 'voiceModel',
   'setting:image-model': 'imageModel',
 } as const;
+
+export const SESSION_RECAP_SETTING_KEY = SETTING_KEYS['setting:session-recap'];
 
 const BUILTIN_IDS = [
   'builtin:chat-width',

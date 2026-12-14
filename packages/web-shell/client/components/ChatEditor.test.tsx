@@ -35,6 +35,7 @@ import {
 import { ChatEditor, type ComposerToolbarAction } from './ChatEditor';
 import type { ComposerIntegrations } from './composer/composer-integrations';
 import styles from './ChatEditor.module.css';
+import type { LiveVoiceButtonHandle } from '../live/LiveVoiceButton';
 import type { VoiceButtonHandle } from '../voice/VoiceButton';
 import type {
   WebShellUnavailableModel,
@@ -49,6 +50,20 @@ import type {
 } from '../model-picker';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const extraModels = Array.from({ length: 7 }, (_, index) => ({
+  id: `extra-${index}`,
+}));
+
+function openEffortMenu() {
+  act(() =>
+    document
+      .querySelector<HTMLButtonElement>(
+        '[data-web-shell-model-submenu-trigger]',
+      )!
+      .click(),
+  );
+}
 
 Element.prototype.scrollIntoView = vi.fn();
 
@@ -219,6 +234,15 @@ const uploadWorkspaceState = vi.hoisted(() => ({
 
 const voiceButtonState = vi.hoisted(() => ({
   onActiveChange: undefined as ((active: boolean) => void) | undefined,
+  onAvailableChange: undefined as ((available: boolean) => void) | undefined,
+  onInsert: undefined as
+    | ((text: string, options?: { focus?: boolean }) => void)
+    | undefined,
+  onSend: undefined as (() => void) | undefined,
+  onSendTranscript: undefined as ((text: string) => void) | undefined,
+  sessionKey: undefined as string | undefined,
+  portalContainer: undefined as HTMLElement | null | undefined,
+  portalVariant: undefined as 'collapsed' | undefined,
   flush: vi.fn(async () => ''),
 }));
 
@@ -359,7 +383,12 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
   };
 });
 
-const liveVoiceState = { supported: false };
+const liveVoiceState = {
+  supported: false,
+  active: false,
+  portalVariant: undefined as 'sidebar' | 'collapsed' | undefined,
+  prepareOpenFromGesture: vi.fn(),
+};
 
 const TestBranchPickerPopover: NonNullable<
   ComposerIntegrations['BranchPickerPopover']
@@ -376,21 +405,54 @@ const TestBranchPickerPopover: NonNullable<
 const TestVoiceButton = forwardRef<
   VoiceButtonHandle,
   ComponentProps<NonNullable<ComposerIntegrations['VoiceButton']>>
->(function TestVoiceButton({ onActiveChange }, ref) {
+>(function TestVoiceButton(
+  {
+    onActiveChange,
+    onAvailableChange,
+    onInsert,
+    onSend,
+    onSendTranscript,
+    sessionKey,
+    portalContainer,
+    portalVariant,
+  },
+  ref,
+) {
   voiceButtonState.onActiveChange = onActiveChange;
+  voiceButtonState.onAvailableChange = onAvailableChange;
+  voiceButtonState.onInsert = onInsert;
+  voiceButtonState.onSend = onSend;
+  voiceButtonState.onSendTranscript = onSendTranscript;
+  voiceButtonState.sessionKey = sessionKey;
+  voiceButtonState.portalContainer = portalContainer;
+  voiceButtonState.portalVariant = portalVariant;
   useImperativeHandle(ref, () => ({ flush: voiceButtonState.flush }), []);
   return <span data-testid="voice-button" />;
 });
 
-const TestLiveVoiceButton: NonNullable<
-  ComposerIntegrations['LiveVoiceButton']
-> = ({ open, onSupportedChange }) => {
+const TestLiveVoiceButton = forwardRef<
+  LiveVoiceButtonHandle,
+  ComponentProps<NonNullable<ComposerIntegrations['LiveVoiceButton']>>
+>(function TestLiveVoiceButton(
+  { open, onSupportedChange, onActiveChange, portalVariant },
+  ref,
+) {
   const supported = liveVoiceState.supported;
+  const active = liveVoiceState.active;
+  liveVoiceState.portalVariant = portalVariant;
+  useImperativeHandle(
+    ref,
+    () => ({ prepareOpenFromGesture: liveVoiceState.prepareOpenFromGesture }),
+    [],
+  );
   useEffect(() => {
     onSupportedChange?.(supported);
   }, [onSupportedChange, supported]);
+  useEffect(() => {
+    onActiveChange?.(supported && active);
+  }, [onActiveChange, active, supported]);
   return <span data-testid="live-voice-button" data-open={open} />;
-};
+});
 
 const TEST_COMPOSER_INTEGRATIONS: ComposerIntegrations = {
   BranchPickerPopover: TestBranchPickerPopover,
@@ -441,8 +503,18 @@ afterEach(() => {
   composerCoreState.imageDragActive = false;
   composerCoreState.onFileUploadRequest = undefined;
   voiceButtonState.onActiveChange = undefined;
+  voiceButtonState.onAvailableChange = undefined;
+  voiceButtonState.onInsert = undefined;
+  voiceButtonState.onSend = undefined;
+  voiceButtonState.onSendTranscript = undefined;
+  voiceButtonState.sessionKey = undefined;
+  voiceButtonState.portalContainer = undefined;
+  voiceButtonState.portalVariant = undefined;
   voiceButtonState.flush.mockReset().mockResolvedValue('');
   liveVoiceState.supported = false;
+  liveVoiceState.active = false;
+  liveVoiceState.portalVariant = undefined;
+  liveVoiceState.prepareOpenFromGesture.mockReset();
   for (const { root, container, portalRoot } of mounted.splice(0)) {
     act(() => root.unmount());
     container.remove();
@@ -461,6 +533,7 @@ interface ChatEditorRenderProps
     | 'btwEnabled'
     | 'isPreparing'
     | 'contextChipPlacement'
+    | 'mobileControlsRow'
     | 'gitContextControl'
     | 'standaloneTargetSupported'
     | 'onSelectStandaloneTarget'
@@ -849,7 +922,7 @@ describe('ChatEditor simple composer', () => {
     },
   );
 
-  it('keeps advanced and host controls out of the simple menu', async () => {
+  it('keeps advanced and host controls out of the simple composer and menu', async () => {
     const props: ChatEditorRenderProps = {
       customization: {
         ...simple,
@@ -866,14 +939,16 @@ describe('ChatEditor simple composer', () => {
 
     expect(container.querySelector('[data-web-shell-mode-button]')).toBeNull();
     expect(container.querySelector('[data-web-shell-model-button]')).toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-context-usage]'),
+    ).toBeNull();
     expect(container.textContent).not.toContain('Host start action');
+    expect(container.textContent).not.toContain('Host end action');
+    expect(container.textContent).not.toContain('Host right action');
+
     const menu = await openSimpleMenu(container);
     expect(menu.querySelector('[data-web-shell-mode-button]')).toBeNull();
     expect(menu.querySelector('[data-web-shell-model-button]')).toBeNull();
-    expect(menu.querySelector('[data-web-shell-context-usage]')).toBeNull();
-    expect(menu.textContent).not.toContain('Host start action');
-    expect(menu.textContent).not.toContain('Host end action');
-    expect(menu.textContent).not.toContain('Host right action');
 
     rerenderChatEditor(container, {
       ...props,
@@ -4622,28 +4697,29 @@ describe('ChatEditor toolbar popovers', () => {
     }
   });
 
-  it('refreshes only the local catalog each time the model popover opens', () => {
+  it('refreshes the catalog each time the model popover opens', () => {
     const refresh = vi.fn().mockResolvedValue(undefined);
-    const refreshLocal = vi.fn().mockResolvedValue(undefined);
     const container = renderChatEditor({
       visibleToolbarActions: ['model'],
       availableModels: [{ id: 'qwen-plus', label: 'Qwen Plus' }],
-      modelRefresh: { refresh, refreshLocal, refreshing: false },
+      modelRefresh: { refresh, refreshing: false },
     });
     const openButton = container.querySelector<HTMLButtonElement>(
       '[data-web-shell-model-button]',
     )!;
 
     act(() => openButton.click());
-    expect(refreshLocal).toHaveBeenCalledTimes(1);
-    expect(refresh).not.toHaveBeenCalled();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(
+      document.querySelector('button[aria-label="Refresh models"]'),
+    ).toBeNull();
+    expect(document.querySelector('input[type="search"]')).toBeNull();
 
     act(() => openButton.click());
-    expect(refreshLocal).toHaveBeenCalledTimes(1);
+    expect(refresh).toHaveBeenCalledTimes(1);
 
     act(() => openButton.click());
-    expect(refreshLocal).toHaveBeenCalledTimes(2);
-    expect(refresh).not.toHaveBeenCalled();
+    expect(refresh).toHaveBeenCalledTimes(2);
   });
 
   it('opens a searchable model popover and selects the filtered model', () => {
@@ -4651,6 +4727,7 @@ describe('ChatEditor toolbar popovers', () => {
     const container = renderChatEditor({
       visibleToolbarActions: ['model'],
       availableModels: [
+        ...extraModels,
         { id: 'qwen-plus', label: 'Qwen Plus' },
         { id: 'qwen-max', label: 'Qwen Max' },
       ],
@@ -4757,6 +4834,7 @@ describe('ChatEditor toolbar popovers', () => {
           .querySelector<HTMLButtonElement>('[data-web-shell-model-button]')
           ?.click(),
       );
+      openEffortMenu();
       const toggle = document.querySelector<HTMLButtonElement>(
         '[data-web-shell-thinking-toggle]',
       );
@@ -4799,6 +4877,7 @@ describe('ChatEditor toolbar popovers', () => {
           .querySelector<HTMLButtonElement>('[data-web-shell-model-button]')
           ?.click(),
       );
+      openEffortMenu();
       const controls = document.querySelector(
         '[data-web-shell-model-reasoning]',
       );
@@ -4854,6 +4933,35 @@ describe('ChatEditor toolbar popovers', () => {
     },
   );
 
+  it('ignores a second effort change while the first is pending', async () => {
+    const write = Promise.withResolvers<void>();
+    const onSelectReasoningEffort = vi.fn(() => write.promise);
+    const container = renderChatEditor({
+      visibleToolbarActions: ['model'],
+      currentModel: 'reasoning-model',
+      availableModels: [{ id: 'reasoning-model' }],
+      reasoning: { enabled: true, effort: 'high', efforts: ['low', 'high'] },
+      onSelectReasoningEffort,
+    });
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[data-web-shell-model-button]')!
+        .click(),
+    );
+    openEffortMenu();
+    const low = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-effort="low"]',
+    )!;
+    const high = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-effort="high"]',
+    )!;
+    act(() => low.click());
+    expect(high.getAttribute('aria-disabled')).toBe('true');
+    act(() => high.click());
+    expect(onSelectReasoningEffort.mock.calls).toEqual([['low']]);
+    await act(async () => write.resolve());
+  });
+
   it('localizes every fixed effort tier after a runtime language change', () => {
     const props: ChatEditorRenderProps = {
       visibleToolbarActions: ['model'],
@@ -4872,23 +4980,13 @@ describe('ChatEditor toolbar popovers', () => {
         .querySelector<HTMLButtonElement>('[data-web-shell-model-button]')
         ?.click();
     });
-    let controls = document.querySelector('[data-web-shell-model-reasoning]');
+    openEffortMenu();
+    const controls = document.querySelector('[data-web-shell-model-reasoning]');
     expect(controls?.textContent).toContain('High');
     expect(controls?.textContent).toContain('Max');
     expect(controls?.textContent).not.toContain('reasoning.effort.');
 
-    act(() => {
-      document.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
-      );
-    });
     rerenderChatEditor(container, { ...props, language: 'zh-CN' });
-    act(() => {
-      container
-        .querySelector<HTMLButtonElement>('[data-web-shell-model-button]')
-        ?.click();
-    });
-    controls = document.querySelector('[data-web-shell-model-reasoning]');
     expect(controls?.textContent).toContain('高');
     expect(controls?.textContent).toContain('最高');
     expect(controls?.textContent).not.toContain('High');
@@ -4915,6 +5013,7 @@ describe('ChatEditor toolbar popovers', () => {
     expect(modelButton?.textContent).not.toContain('reasoning.effort.');
 
     act(() => modelButton?.click());
+    openEffortMenu();
     const controls = document.querySelector('[data-web-shell-model-reasoning]');
     expect(controls?.textContent).not.toContain('Default');
     expect(
@@ -5109,7 +5208,10 @@ describe('ChatEditor toolbar popovers', () => {
     const container = renderChatEditor({
       visibleToolbarActions: ['model'],
       currentModel: 'qwen-plus',
-      availableModels: [{ id: 'qwen-plus', label: 'Qwen Plus' }],
+      availableModels: [
+        ...extraModels,
+        { id: 'qwen-plus', label: 'Qwen Plus' },
+      ],
       unavailableModels: [{ id: 'qwen-max', label: 'Qwen Max' }],
     });
 
@@ -5121,15 +5223,16 @@ describe('ChatEditor toolbar popovers', () => {
     const search = document.querySelector<HTMLInputElement>(
       '[data-web-shell-toolbar-popover] input[type="search"]',
     );
+    expect(search).not.toBeNull();
     act(() => {
-      if (!search) return;
       const valueSetter = Object.getOwnPropertyDescriptor(
         HTMLInputElement.prototype,
         'value',
       )?.set;
       valueSetter?.call(search, 'Max');
-      search.dispatchEvent(new Event('input', { bubbles: true }));
+      search!.dispatchEvent(new Event('input', { bubbles: true }));
     });
+    expect(document.querySelector('[data-model-id="qwen-plus"]')).toBeNull();
     expect(
       document.querySelector(
         '[data-web-shell-unavailable-model][data-model-id="qwen-max"]',
@@ -5159,9 +5262,7 @@ describe('ChatEditor toolbar popovers', () => {
     });
     expect(modelButton?.getAttribute('aria-expanded')).toBe('true');
     expect(
-      document.querySelector(
-        '[data-web-shell-toolbar-popover] input[type="search"]',
-      ),
+      document.querySelector('[data-web-shell-model-picker]'),
     ).not.toBeNull();
 
     await act(async () => {
@@ -5169,11 +5270,7 @@ describe('ChatEditor toolbar popovers', () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     expect(modeButton?.getAttribute('aria-expanded')).toBe('true');
-    expect(
-      document.querySelector(
-        '[data-web-shell-toolbar-popover] input[type="search"]',
-      ),
-    ).toBeNull();
+    expect(document.querySelector('[data-web-shell-model-picker]')).toBeNull();
   });
 
   it('localizes the approval-mode button accessible name', () => {
@@ -5469,7 +5566,7 @@ describe('ChatEditor model picker host content', () => {
     const container = renderChatEditor({
       visibleToolbarActions: ['model'],
       currentModel: first.id,
-      availableModels: [first, second],
+      availableModels: [first, second, ...extraModels],
       customization: {
         modelPicker: { displayContentByModelId: { [first.id]: mount } },
       },
@@ -5521,7 +5618,31 @@ describe('ChatEditor model picker host content', () => {
     expect(mountHeader.mock.calls[1]![1].sessionId).toBe('next-session');
   });
 
-  it('mounts the header with the reasoning submenu and follows only its composer selection', () => {
+  it('counts distinct unfiltered rows and clears a hidden query after a reload', () => {
+    const eight: ChatEditorRenderProps = {
+      visibleToolbarActions: ['model'],
+      availableModels: [modelA, ...extraModels],
+      unavailableModels: [modelA],
+    };
+    const nine = { ...eight, unavailableModels: [modelA, modelB] };
+    const container = renderChatEditor(eight);
+    open(container);
+    const search = () =>
+      document.querySelector<HTMLInputElement>('input[type="search"]');
+    expect(search()).toBeNull();
+    rerenderChatEditor(container, nine);
+    filter('anthropic');
+    expect(search()?.value).toBe('anthropic');
+    expect(document.querySelectorAll('[data-model-id]')).toHaveLength(1);
+    rerenderChatEditor(container, eight);
+    expect(search()).toBeNull();
+    expect(document.querySelectorAll('[data-model-id]')).toHaveLength(8);
+    rerenderChatEditor(container, nine);
+    expect(search()?.value).toBe('');
+    expect(document.querySelectorAll('[data-model-id]')).toHaveLength(9);
+  });
+
+  it('mounts the header before model rows and follows only its composer selection', () => {
     const update = vi.fn<(context: WebShellModelPickerContext) => void>();
     const mountHeader = vi.fn<
       WebShellModelPickerMount<WebShellModelPickerContext>
@@ -5540,24 +5661,14 @@ describe('ChatEditor model picker host content', () => {
     };
     const container = renderChatEditor(props);
     open(container);
-    expect(mountHeader).not.toHaveBeenCalled();
-    act(() =>
-      document
-        .querySelector<HTMLButtonElement>(
-          '[data-web-shell-model-submenu-trigger]',
-        )!
-        .click(),
-    );
     const header = document.querySelector(
       '[data-testid="custom-model-header"]',
     )!;
-    expect(header.closest('[data-web-shell-model-submenu]')).not.toBeNull();
-    const search = header
-      .closest('[data-web-shell-model-submenu]')!
-      .querySelector('input[type="search"]')!;
     expect(
-      header.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING,
+      header.compareDocumentPosition(row(modelA.id)) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+    openEffortMenu();
     expect(mountHeader.mock.calls[0]![1]).toMatchObject({
       ...scope,
       currentModelId: modelA.id,
@@ -5579,7 +5690,7 @@ describe('ChatEditor model picker host content', () => {
       const props: ChatEditorRenderProps = {
         visibleToolbarActions: ['model'],
         currentModel: modelA.id,
-        availableModels: [modelA, modelB],
+        availableModels: [modelA, modelB, ...extraModels],
         onSelectModel,
         reasoning: { enabled: true, effort: 'high', efforts: ['low', 'high'] },
       };
@@ -5598,13 +5709,12 @@ describe('ChatEditor model picker host content', () => {
       const sectionTrigger = sheet.querySelector<HTMLButtonElement>(
         '[data-web-shell-model-submenu-trigger]',
       )!;
-      act(() => sectionTrigger.click());
       const list = sheet.querySelector<HTMLElement>(
         '[data-web-shell-model-sheet-list]',
       )!;
       expect(list.contains(document.activeElement)).toBe(true);
       expect(
-        sectionTrigger.compareDocumentPosition(list) &
+        list.compareDocumentPosition(sectionTrigger) &
           Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
       expect(
@@ -5635,54 +5745,30 @@ describe('ChatEditor model picker host content', () => {
           .click(),
       );
       expect(onSelectModel).toHaveBeenCalledWith(modelB.id);
-      expect(document.activeElement).toBe(sectionTrigger);
+      expect(document.activeElement).toBe(
+        sheet.querySelector('[data-web-shell-model-sheet-footer]'),
+      );
       expect(
         document.querySelector('[data-web-shell-model-sheet]'),
       ).not.toBeNull();
-      expect(
-        sheet.querySelector('[data-web-shell-model-sheet-list]'),
-      ).toBeNull();
+      expect(sheet.querySelector('[data-web-shell-model-sheet-list]')).toBe(
+        list,
+      );
       rerenderChatEditor(container, { ...props, modelControlsDisabled: true });
       expect(
         document.querySelector('[data-web-shell-model-sheet]'),
       ).not.toBeNull();
       rerenderChatEditor(container, props);
-
+      expect(search.value).toBe('');
+      expect(sheet.querySelectorAll('[data-model-id]')).toHaveLength(9);
       act(() => sectionTrigger.click());
       expect(
-        sheet.querySelector<HTMLInputElement>('input[type="search"]')!.value,
-      ).toBe('');
-      expect(
-        sheet.querySelector(`[data-model-id="${modelA.id}"]`),
-      ).not.toBeNull();
-      expect(
-        sheet.querySelector(`[data-model-id="${modelB.id}"]`),
-      ).not.toBeNull();
-      act(() => {
-        const search = sheet.querySelector<HTMLInputElement>(
-          'input[type="search"]',
-        )!;
-        Object.getOwnPropertyDescriptor(
-          HTMLInputElement.prototype,
-          'value',
-        )!.set!.call(search, 'anthropic');
-        search.dispatchEvent(new Event('input', { bubbles: true }));
-      });
-      act(() => sectionTrigger.click());
-      expect(sheet.querySelector('[data-model-id]')).toBeNull();
-      expect(document.activeElement).toBe(sectionTrigger);
-      act(() => sectionTrigger.click());
-      expect(
-        sheet.querySelector<HTMLInputElement>('input[type="search"]')!.value,
-      ).toBe('');
-      expect(
-        sheet.querySelector(`[data-model-id="${modelA.id}"]`),
-      ).not.toBeNull();
-      expect(
-        sheet.querySelector(`[data-model-id="${modelB.id}"]`),
+        sheet.querySelector('[data-web-shell-model-reasoning]'),
       ).not.toBeNull();
       act(() => sectionTrigger.click());
-      expect(sheet.querySelector('[data-model-id]')).toBeNull();
+      expect(
+        sheet.querySelector('[data-web-shell-model-reasoning]'),
+      ).toBeNull();
 
       await act(async () => {
         sheet
@@ -5709,7 +5795,7 @@ describe('ChatEditor model picker host content', () => {
       const container = renderChatEditor({
         visibleToolbarActions: ['model'],
         currentModel: modelA.id,
-        availableModels: [modelA, modelB],
+        availableModels: [modelA, modelB, ...extraModels],
       });
       open(container);
       const sheet = document.querySelector('[data-web-shell-model-sheet]')!;
@@ -5738,7 +5824,7 @@ describe('ChatEditor model picker host content', () => {
     const container = renderChatEditor({
       visibleToolbarActions: ['model'],
       currentModel: modelA.id,
-      availableModels: [modelA, modelB],
+      availableModels: [modelA, modelB, ...extraModels],
     });
     open(container);
     const search = document.querySelector<HTMLInputElement>(
@@ -5759,7 +5845,7 @@ describe('ChatEditor model picker host content', () => {
       const container = renderChatEditor({
         visibleToolbarActions: ['model'],
         currentModel: modelA.id,
-        availableModels: [modelA, modelB],
+        availableModels: [modelA, modelB, ...extraModels],
       });
       open(container);
       const sheet = document.querySelector('[data-web-shell-model-sheet]')!;
@@ -5777,13 +5863,15 @@ describe('ChatEditor model picker host content', () => {
     }
   });
 
-  it('keeps the mode picker as a popover on coarse pointers', () => {
+  it('opens the mode picker as a bottom sheet on coarse pointers and closes on selection', () => {
     const restoreMedia = mockCoarsePointerMedia();
+    const onSelectMode = vi.fn();
     try {
       const container = renderChatEditor({
         visibleToolbarActions: ['approvalMode'],
         currentMode: 'default',
         availableModes: ['default', 'auto-edit'],
+        onSelectMode,
       });
       act(() =>
         container
@@ -5793,7 +5881,18 @@ describe('ChatEditor model picker host content', () => {
       expect(document.querySelector('[data-web-shell-model-sheet]')).toBeNull();
       expect(
         document.querySelector('[data-web-shell-mode-popover]'),
-      ).not.toBeNull();
+      ).toBeNull();
+      const modeSheet = document.querySelector('[data-web-shell-mode-sheet]');
+      expect(modeSheet).not.toBeNull();
+      const options = Array.from(
+        modeSheet!.querySelectorAll<HTMLButtonElement>('button'),
+      ).filter(
+        (button) => !button.hasAttribute('data-web-shell-mode-sheet-done'),
+      );
+      expect(options.length).toBe(2);
+      act(() => options[1]!.click());
+      expect(onSelectMode).toHaveBeenCalledWith('auto-edit');
+      expect(document.querySelector('[data-web-shell-mode-sheet]')).toBeNull();
     } finally {
       restoreMedia();
     }
@@ -5820,13 +5919,6 @@ describe('ChatEditor model picker host content', () => {
         customization: { modelPicker: { mountHeader } },
       });
       open(container);
-      act(() =>
-        document
-          .querySelector<HTMLButtonElement>(
-            '[data-web-shell-model-submenu-trigger]',
-          )!
-          .click(),
-      );
       const overlayRoot = document.querySelector<HTMLElement>(
         '[data-web-shell-model-picker-overlays]',
       )!;
@@ -5886,13 +5978,6 @@ describe('ChatEditor model picker host content', () => {
       act(() =>
         container
           .querySelector<HTMLButtonElement>('[data-web-shell-model-button]')!
-          .click(),
-      );
-      act(() =>
-        document
-          .querySelector<HTMLButtonElement>(
-            '[data-web-shell-model-submenu-trigger]',
-          )!
           .click(),
       );
       const backdrop = document.querySelector<HTMLElement>(
@@ -7563,6 +7648,499 @@ describe('ChatEditor mobile composer actions', () => {
     expect(
       container.querySelector('[data-mobile-voice-active="true"]'),
     ).toBeNull();
+  });
+
+  it('places mode, plan, and model on a dedicated labelled row on narrow new-session mobile viewports only', () => {
+    mobileComposer('draft');
+    const mediaSpy = vi.mocked(window.matchMedia).mockImplementation(
+      (query: string) =>
+        ({
+          matches: query === TOUCH_COMPOSER_QUERY,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        }) as unknown as MediaQueryList,
+    );
+    const { observers, restore } = captureResizeObservers();
+    let containerWidth = 350;
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.matches('[data-web-shell-composer-surface]')) {
+          return { width: containerWidth } as DOMRect;
+        }
+        return { width: 0 } as DOMRect;
+      });
+    try {
+      const baseProps: ChatEditorRenderProps = {
+        mobileControlsRow: true,
+        currentMode: 'yolo',
+        availableModes: ['default', 'yolo'],
+        currentModel: 'qwen3.5-plus',
+        availableModels: [{ id: 'qwen3.5-plus', label: 'qwen3.5-plus' }],
+        planMode: true,
+        onTogglePlan: vi.fn(),
+        visibleToolbarActions: ['addMenu', 'approvalMode', 'plan', 'model'],
+      };
+      const container = renderChatEditor(baseProps);
+
+      const controlsRow = container.querySelector(
+        '[data-web-shell-mobile-controls-row]',
+      )!;
+      expect(controlsRow).not.toBeNull();
+      const modeButton = controlsRow.querySelector<HTMLButtonElement>(
+        '[data-web-shell-mode-button]',
+      )!;
+      const planButton = controlsRow.querySelector<HTMLButtonElement>(
+        '[data-web-shell-plan-button]',
+      )!;
+      const modelButton = controlsRow.querySelector<HTMLButtonElement>(
+        '[data-web-shell-model-button]',
+      )!;
+      expect(modeButton.textContent).toContain('Full Access');
+      expect(modeButton.className).not.toContain('toolBtnCompact');
+      expect(planButton.textContent).toContain('Plan');
+      expect(modelButton.textContent).toContain('qwen3.5-plus');
+      expect(modelButton.className).not.toContain('toolBtnCompact');
+      // Each session control must render once (in the dedicated row only, never
+      // duplicated into the bottom toolbar).
+      expect(
+        container.querySelectorAll('[data-web-shell-mode-button]'),
+      ).toHaveLength(1);
+      expect(
+        container.querySelectorAll('[data-web-shell-plan-button]'),
+      ).toHaveLength(1);
+      expect(
+        container.querySelectorAll('[data-web-shell-model-button]'),
+      ).toHaveLength(1);
+      // Add menu stays in the bottom action toolbar below the controls row.
+      const toolbarLeading = container.querySelector(
+        '[data-web-shell-toolbar-leading]',
+      )!;
+      expect(toolbarLeading.contains(modeButton)).toBe(false);
+      expect(
+        toolbarLeading.querySelector('[data-web-shell-mode-button]'),
+      ).toBeNull();
+      expect(
+        toolbarLeading.querySelector('[data-web-shell-model-button]'),
+      ).toBeNull();
+      expect(
+        toolbarLeading.querySelector(
+          '[data-testid="composer-add-menu-trigger"]',
+        ),
+      ).not.toBeNull();
+
+      // Pending model label stays compact until modelLabelReady becomes true.
+      rerenderChatEditor(container, {
+        ...baseProps,
+        currentModel: '',
+        availableModels: [],
+      });
+      const pendingModel = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-mobile-controls-row] [data-web-shell-model-button]',
+      )!;
+      expect(pendingModel.className).toContain('toolBtnCompact');
+      expect(pendingModel.textContent?.trim()).toBe('');
+
+      // Focus handoff inside the dedicated controls row moves to the model
+      // button when the focused approval mode control becomes disabled.
+      rerenderChatEditor(container, baseProps);
+      const activeMode = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-mobile-controls-row] [data-web-shell-mode-button]',
+      )!;
+      act(() => activeMode.focus());
+      expect(document.activeElement).toBe(activeMode);
+      rerenderChatEditor(container, {
+        ...baseProps,
+        planMode: false,
+        modeControlsDisabled: true,
+      });
+      expect(document.activeElement).toBe(
+        container.querySelector(
+          '[data-web-shell-mobile-controls-row] [data-web-shell-model-button]',
+        ),
+      );
+
+      // Focus handoff when an open mode picker loses its control while the
+      // dedicated row is mounted, while transitioning to the single-row
+      // toolbar, or while both row and toolbarLeading unmount into simple mode.
+      rerenderChatEditor(container, { ...baseProps, planMode: false });
+      act(() =>
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-mobile-controls-row] [data-web-shell-mode-button]',
+          )!
+          .click(),
+      );
+      const openRowInControlsRow = document.querySelector<HTMLElement>(
+        '[data-web-shell-mode-popover] button[title]',
+      )!;
+      expect(openRowInControlsRow).not.toBeNull();
+      act(() => openRowInControlsRow.focus());
+      rerenderChatEditor(container, {
+        ...baseProps,
+        planMode: false,
+        modeControlsDisabled: true,
+      });
+      expect(
+        document.querySelector('[data-web-shell-mode-popover]'),
+      ).toBeNull();
+      expect(document.activeElement).toBe(
+        container.querySelector(
+          '[data-web-shell-mobile-controls-row] [data-web-shell-model-button]',
+        ),
+      );
+
+      // Simultaneous first-send transition (dedicated row unmounts as the
+      // session starts and mode controls lock) still closes the picker and
+      // hands focus to the single-row toolbar's model trigger.
+      rerenderChatEditor(container, { ...baseProps, planMode: false });
+      act(() =>
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-mobile-controls-row] [data-web-shell-mode-button]',
+          )!
+          .click(),
+      );
+      const openRowOnSend = document.querySelector<HTMLElement>(
+        '[data-web-shell-mode-popover] button[title]',
+      )!;
+      act(() => openRowOnSend.focus());
+      rerenderChatEditor(container, {
+        ...baseProps,
+        planMode: false,
+        mobileControlsRow: false,
+        modeControlsDisabled: true,
+      });
+      expect(
+        container.querySelector('[data-web-shell-mobile-controls-row]'),
+      ).toBeNull();
+      expect(
+        document.querySelector('[data-web-shell-mode-popover]'),
+      ).toBeNull();
+      expect(document.activeElement).toBe(
+        container.querySelector(
+          '[data-web-shell-toolbar-leading] [data-web-shell-model-button]',
+        ),
+      );
+
+      // Prop-driven row unmount (first send) with the MODEL trigger focused and
+      // mode controls still enabled: focus must follow the moved control.
+      rerenderChatEditor(container, { ...baseProps, planMode: false });
+      act(() =>
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-mobile-controls-row] [data-web-shell-model-button]',
+          )!
+          .focus(),
+      );
+      rerenderChatEditor(container, {
+        ...baseProps,
+        planMode: false,
+        mobileControlsRow: false,
+      });
+      expect(document.activeElement).toBe(
+        container.querySelector(
+          '[data-web-shell-toolbar-leading] [data-web-shell-model-button]',
+        ),
+      );
+
+      // When both mobileControlsRowRef and toolbarLeadingRef unmount (entering
+      // simple mode) while mode locks, toolbarRef keeps focus handoff intact
+      // (returns to composer) and never steals focus from an unrelated element.
+      rerenderChatEditor(container, { ...baseProps, planMode: false });
+      act(() =>
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-mobile-controls-row] [data-web-shell-mode-button]',
+          )!
+          .click(),
+      );
+      const openRowBeforeSimple = document.querySelector<HTMLElement>(
+        '[data-web-shell-mode-popover] button[title]',
+      )!;
+      act(() => openRowBeforeSimple.focus());
+      composerCoreState.focus.mockClear();
+      rerenderChatEditor(container, {
+        ...baseProps,
+        planMode: false,
+        customization: { composerVariant: 'simple' },
+        modeControlsDisabled: true,
+      });
+      expect(
+        container.querySelector('[data-web-shell-mobile-controls-row]'),
+      ).toBeNull();
+      expect(
+        container.querySelector('[data-web-shell-toolbar-leading]'),
+      ).toBeNull();
+      expect(composerCoreState.focus).toHaveBeenCalled();
+
+      // External focus must NOT be stolen when both refs unmount and mode locks,
+      // even if hadFocus stayed true after a body-level blur prior to external focus.
+      const externalButton = document.createElement('button');
+      document.body.appendChild(externalButton);
+      try {
+        rerenderChatEditor(container, { ...baseProps, planMode: false });
+        act(() =>
+          container
+            .querySelector<HTMLButtonElement>(
+              '[data-web-shell-mobile-controls-row] [data-web-shell-mode-button]',
+            )!
+            .click(),
+        );
+        const openRowBeforeExternal = document.querySelector<HTMLElement>(
+          '[data-web-shell-mode-popover] button[title]',
+        )!;
+        act(() => openRowBeforeExternal.focus());
+        // Emulate a body-level blur (relatedTarget === null) that leaves
+        // modeControlHadFocusRef true before focus lands on an external button.
+        act(() => openRowBeforeExternal.blur());
+        act(() => externalButton.focus());
+        composerCoreState.focus.mockClear();
+        rerenderChatEditor(container, {
+          ...baseProps,
+          planMode: false,
+          customization: { composerVariant: 'simple' },
+          modeControlsDisabled: true,
+        });
+        expect(document.activeElement).toBe(externalButton);
+        expect(composerCoreState.focus).not.toHaveBeenCalled();
+      } finally {
+        externalButton.remove();
+      }
+
+      // Focus handoff when the focused Plan chip turns off inside the row.
+      rerenderChatEditor(container, baseProps);
+      const activePlan = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-mobile-controls-row] [data-web-shell-plan-button]',
+      )!;
+      act(() => activePlan.focus());
+      rerenderChatEditor(container, { ...baseProps, planMode: false });
+      expect(document.activeElement).toBe(
+        container.querySelector(
+          '[data-web-shell-mobile-controls-row] [data-web-shell-mode-button]',
+        ),
+      );
+
+      // Resizing across the 420px boundary preserves focus on the moved
+      // mode/model control in both directions instead of dropping to body.
+      const surface = container.querySelector<HTMLElement>(
+        '[data-web-shell-composer-surface]',
+      )!;
+      expect(document.activeElement).toBe(
+        container.querySelector(
+          '[data-web-shell-mobile-controls-row] [data-web-shell-mode-button]',
+        ),
+      );
+      containerWidth = 500;
+      act(() => fireResize(observers, surface));
+      expect(
+        container.querySelector('[data-web-shell-mobile-controls-row]'),
+      ).toBeNull();
+      const wideModeButton = container.querySelector(
+        '[data-web-shell-toolbar-leading] [data-web-shell-mode-button]',
+      );
+      expect(wideModeButton).not.toBeNull();
+      expect(document.activeElement).toBe(wideModeButton);
+
+      // Returning to narrow restores the row and keeps focus on mode.
+      containerWidth = 350;
+      act(() => fireResize(observers, surface));
+      const narrowModeButton = container.querySelector(
+        '[data-web-shell-mobile-controls-row] [data-web-shell-mode-button]',
+      );
+      expect(narrowModeButton).not.toBeNull();
+      expect(document.activeElement).toBe(narrowModeButton);
+
+      // Model trigger focus also survives narrow -> wide rotation.
+      const narrowModelButton = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-mobile-controls-row] [data-web-shell-model-button]',
+      )!;
+      act(() => narrowModelButton.focus());
+      expect(document.activeElement).toBe(narrowModelButton);
+      containerWidth = 500;
+      act(() => fireResize(observers, surface));
+      expect(document.activeElement).toBe(
+        container.querySelector(
+          '[data-web-shell-toolbar-leading] [data-web-shell-model-button]',
+        ),
+      );
+
+      // Blurring a trigger to body before rotating must NOT restore focus back
+      // onto the trigger on the subsequent tier change.
+      containerWidth = 350;
+      act(() => fireResize(observers, surface));
+      const blurredModel = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-mobile-controls-row] [data-web-shell-model-button]',
+      )!;
+      act(() => blurredModel.focus());
+      act(() => blurredModel.blur());
+      expect(document.activeElement).toBe(document.body);
+      containerWidth = 500;
+      act(() => fireResize(observers, surface));
+      expect(document.activeElement).toBe(document.body);
+
+      // Returning to narrow restores the row, and existing sessions
+      // (mobileControlsRow: false) or empty control sets never render it.
+      containerWidth = 350;
+      act(() => fireResize(observers, surface));
+      expect(
+        container.querySelector('[data-web-shell-mobile-controls-row]'),
+      ).not.toBeNull();
+
+      rerenderChatEditor(container, { ...baseProps, mobileControlsRow: false });
+      expect(
+        container.querySelector('[data-web-shell-mobile-controls-row]'),
+      ).toBeNull();
+
+      rerenderChatEditor(container, {
+        ...baseProps,
+        mobileControlsRow: true,
+        visibleToolbarActions: ['addMenu'],
+      });
+      expect(
+        container.querySelector('[data-web-shell-mobile-controls-row]'),
+      ).toBeNull();
+    } finally {
+      rectSpy.mockRestore();
+      restore();
+      mediaSpy.mockImplementation(
+        () =>
+          ({
+            matches: false,
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+          }) as unknown as MediaQueryList,
+      );
+    }
+  });
+
+  it('suppresses the touch mousedown default on row controls so a press cannot blur the editor', () => {
+    mobileComposer('draft');
+    const mediaSpy = vi.mocked(window.matchMedia).mockImplementation(
+      (query: string) =>
+        ({
+          matches: query === TOUCH_COMPOSER_QUERY,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        }) as unknown as MediaQueryList,
+    );
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.matches('[data-web-shell-composer-surface]')) {
+          return { width: 350 } as DOMRect;
+        }
+        return { width: 0 } as DOMRect;
+      });
+    try {
+      const container = renderChatEditor({
+        mobileControlsRow: true,
+        currentMode: 'yolo',
+        availableModes: ['default', 'yolo'],
+        currentModel: 'qwen3.5-plus',
+        availableModels: [{ id: 'qwen3.5-plus', label: 'qwen3.5-plus' }],
+        visibleToolbarActions: ['addMenu', 'approvalMode', 'model'],
+      });
+      const row = container.querySelector(
+        '[data-web-shell-mobile-controls-row]',
+      )!;
+      for (const attr of [
+        'data-web-shell-mode-button',
+        'data-web-shell-model-button',
+      ]) {
+        const trigger = row.querySelector<HTMLButtonElement>(`[${attr}]`)!;
+        expect(trigger).not.toBeNull();
+        // A finger press: pointerdown(touch) then the compatibility mousedown.
+        // Without the guard the mousedown blurs the editor, the keyboard
+        // placeholder collapses, and the row shifts out from under the finger
+        // before mouseup — the click then retargets to an ancestor and the
+        // control is dead.
+        const pointerDown = new MouseEvent('pointerdown', {
+          bubbles: true,
+          cancelable: true,
+        });
+        Object.defineProperty(pointerDown, 'pointerType', { value: 'touch' });
+        act(() => {
+          trigger.dispatchEvent(pointerDown);
+        });
+        const mouseDown = new MouseEvent('mousedown', {
+          bubbles: true,
+          cancelable: true,
+        });
+        act(() => {
+          trigger.dispatchEvent(mouseDown);
+        });
+        expect(mouseDown.defaultPrevented).toBe(true);
+      }
+    } finally {
+      rectSpy.mockRestore();
+      mediaSpy.mockImplementation(
+        () =>
+          ({
+            matches: false,
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+          }) as unknown as MediaQueryList,
+      );
+    }
+  });
+
+  it('keeps the dedicated row off for embedders that never pass mobileControlsRow', () => {
+    mobileComposer('draft');
+    const mediaSpy = vi.mocked(window.matchMedia).mockImplementation(
+      (query: string) =>
+        ({
+          matches: query === TOUCH_COMPOSER_QUERY,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        }) as unknown as MediaQueryList,
+    );
+    const { observers, restore } = captureResizeObservers();
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.matches('[data-web-shell-composer-surface]')) {
+          return { width: 350 } as DOMRect;
+        }
+        return { width: 0 } as DOMRect;
+      });
+    try {
+      // Deliberately omit mobileControlsRow: flipping the embedder-facing
+      // default to true must fail here even though every other suite passes
+      // the prop explicitly.
+      const container = renderChatEditor({
+        currentMode: 'yolo',
+        availableModes: ['default', 'yolo'],
+        currentModel: 'qwen3.5-plus',
+        availableModels: [{ id: 'qwen3.5-plus', label: 'qwen3.5-plus' }],
+        planMode: true,
+        onTogglePlan: vi.fn(),
+        visibleToolbarActions: ['addMenu', 'approvalMode', 'plan', 'model'],
+      });
+      const surface = container.querySelector<HTMLElement>(
+        '[data-web-shell-composer-surface]',
+      )!;
+      act(() => fireResize(observers, surface));
+      expect(
+        container.querySelector('[data-web-shell-mobile-controls-row]'),
+      ).toBeNull();
+      expect(
+        container.querySelector(
+          '[data-web-shell-toolbar-leading] [data-web-shell-mode-button]',
+        ),
+      ).not.toBeNull();
+    } finally {
+      rectSpy.mockRestore();
+      restore();
+      mediaSpy.mockImplementation(
+        () =>
+          ({
+            matches: false,
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+          }) as unknown as MediaQueryList,
+      );
+    }
   });
 
   it('switches mobile context placement across wide (iPad), medium (split), and narrow (phone 3A) widths', () => {
@@ -9875,5 +10453,119 @@ describe('ChatEditor composerIntegrations boundary', () => {
     act(() => entry.root.unmount());
     mounted.splice(mounted.indexOf(entry), 1);
     expect(onSubmitBlockedChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it('bridges collapsed voice availability, inserts without focusing to auto-expand, and keeps Direct Send collapsed via flush', async () => {
+    const slot = document.createElement('div');
+    document.body.appendChild(slot);
+    const onStateChange = vi.fn();
+    const onTranscriptInserted = vi.fn();
+    liveVoiceState.supported = true;
+    liveVoiceState.active = true;
+
+    renderChatEditor({
+      sessionId: 'session-collapsed-1',
+      visibleToolbarActions: ['voice'],
+      composerIntegrations: TEST_COMPOSER_INTEGRATIONS,
+      liveVoicePortalContainer: slot,
+      collapsedVoice: {
+        livePortalVariant: 'collapsed',
+        voicePortalContainer: slot,
+        onStateChange,
+        onTranscriptInserted,
+      },
+    });
+    const entry = mounted[mounted.length - 1]!;
+
+    expect(liveVoiceState.portalVariant).toBe('collapsed');
+    expect(voiceButtonState.portalContainer).toBe(slot);
+    expect(voiceButtonState.portalVariant).toBe('collapsed');
+
+    act(() => {
+      voiceButtonState.onAvailableChange?.(true);
+      voiceButtonState.onActiveChange?.(true);
+    });
+    expect(onStateChange).toHaveBeenLastCalledWith({
+      voiceAvailable: true,
+      voiceActive: true,
+      liveAvailable: true,
+      liveActive: true,
+    });
+
+    // Normal dictation stop while collapsed: insert text WITHOUT focusing the
+    // textarea and invoke onTranscriptInserted to expand the composer.
+    composerCoreState.focus.mockClear();
+    composerCoreState.insertText.mockClear();
+    act(() => voiceButtonState.onInsert?.('hello from collapsed mic'));
+    expect(composerCoreState.insertText).toHaveBeenCalledWith(
+      'hello from collapsed mic ',
+    );
+    expect(composerCoreState.focus).not.toHaveBeenCalled();
+    expect(onTranscriptInserted).toHaveBeenCalledOnce();
+
+    // Collapsed Direct Send: calls core.submitText, and prepareSubmit flushes
+    // without focusing or expanding.
+    onTranscriptInserted.mockClear();
+    composerCoreState.focus.mockClear();
+    composerCoreState.insertText.mockClear();
+    voiceButtonState.flush.mockResolvedValue('direct send phrase');
+    act(() => voiceButtonState.onSend?.());
+    expect(composerCoreState.submitText).toHaveBeenCalledOnce();
+    const prepareSubmit = latestComposerCoreOptions.current?.prepareSubmit as
+      | (() => Promise<void>)
+      | undefined;
+    expect(prepareSubmit).toBeTypeOf('function');
+    await act(async () => {
+      await prepareSubmit!();
+    });
+    expect(voiceButtonState.flush).toHaveBeenCalledOnce();
+    expect(composerCoreState.insertText).toHaveBeenCalledWith(
+      'direct send phrase ',
+    );
+    expect(composerCoreState.focus).not.toHaveBeenCalled();
+    expect(onTranscriptInserted).not.toHaveBeenCalled();
+
+    // Collapsed Review Card Send: inserts without focusing or expanding and submits directly.
+    composerCoreState.submitText.mockClear();
+    composerCoreState.focus.mockClear();
+    composerCoreState.insertText.mockClear();
+    onTranscriptInserted.mockClear();
+    act(() => voiceButtonState.onSendTranscript?.('reviewed collapsed prompt'));
+    expect(composerCoreState.insertText).toHaveBeenCalledWith(
+      'reviewed collapsed prompt ',
+    );
+    expect(composerCoreState.submitText).toHaveBeenCalledOnce();
+    expect(composerCoreState.focus).not.toHaveBeenCalled();
+    expect(onTranscriptInserted).not.toHaveBeenCalled();
+
+    // Switching sessions mid-flush discards the stale flushed transcript instead of inserting into the new session.
+    let resolveStaleFlush!: (text: string) => void;
+    voiceButtonState.flush.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveStaleFlush = resolve;
+        }),
+    );
+    composerCoreState.insertText.mockClear();
+    const staleFlushPending = prepareSubmit!();
+    renderChatEditorInto(entry.root, entry.portalRoot, {
+      sessionId: 'session-collapsed-2',
+      visibleToolbarActions: ['voice'],
+      composerIntegrations: TEST_COMPOSER_INTEGRATIONS,
+      liveVoicePortalContainer: slot,
+      collapsedVoice: {
+        livePortalVariant: 'collapsed',
+        voicePortalContainer: slot,
+        onStateChange,
+        onTranscriptInserted,
+      },
+    });
+    await act(async () => {
+      resolveStaleFlush('must not insert into session 2');
+      await staleFlushPending;
+    });
+    expect(composerCoreState.insertText).not.toHaveBeenCalled();
+
+    slot.remove();
   });
 });

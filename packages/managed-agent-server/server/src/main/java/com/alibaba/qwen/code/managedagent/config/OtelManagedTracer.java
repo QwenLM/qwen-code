@@ -58,6 +58,16 @@ final class OtelManagedTracer implements ManagedTracer {
     }
 
     @Override
+    public Scope makeCurrent(TraceContext context) {
+        Context extracted = extractContext(context, true);
+        if (extracted == null || !Span.fromContext(extracted).getSpanContext().isValid()) {
+            return () -> {};
+        }
+        io.opentelemetry.context.Scope active = activateContext(extracted);
+        return active::close;
+    }
+
+    @Override
     public SpanBuilder spanBuilder(String name) {
         return new OtelSpanBuilder(name);
     }
@@ -315,12 +325,6 @@ final class OtelManagedTracer implements ManagedTracer {
             }
             span.setStatus(StatusCode.ERROR,
                     StringUtils.truncate(StringUtils.defaultString(message), MAX_ERROR_MESSAGE_LENGTH));
-            return this;
-        }
-
-        @Override
-        public SpanHandle setOk() {
-            span.setStatus(StatusCode.OK);
             return this;
         }
 

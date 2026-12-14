@@ -105,7 +105,10 @@ import type {
 } from '@qwen-code/qwen-code-core/core/agent-loop.js';
 import { findPlanModeEntryBatchBoundaryIndex } from '@qwen-code/qwen-code-core/core/plan-mode-entry-policy.js';
 import { logAgentLoopEntry } from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
-import { startSharedLoopRound } from './shared-loop-round.js';
+import {
+  startInkSharedLoopRound,
+  type SharedLoopRound,
+} from './shared-loop-round.js';
 import type { InteractiveToolCall } from '../../services/interactive-mod-tool-scheduler.js';
 import { createInkToolExecutor } from './ink-tool-executor.js';
 import { type Part, type PartListUnion, FinishReason } from '@google/genai';
@@ -176,6 +179,7 @@ import { t } from '../../i18n/index.js';
 import { useDualOutput } from '../../dualOutput/DualOutputContext.js';
 import { shouldDisplayGoalStateCause } from '../utils/goal-runtime.js';
 import { sanitizeDisplayText } from '../../utils/extension-mention.js';
+import { useSessionReferences } from './use-session-references.js';
 import process from 'node:process';
 import {
   GOAL_COMMAND_RE,
@@ -383,58 +387,16 @@ function extractToolResultText(parts: Part[] | Part | undefined): unknown {
   return chunks;
 }
 
-/**
- * Checks if image parts have supported formats and returns unsupported ones
- */
-function checkImageFormatsSupport(parts: PartListUnion): {
-  hasImages: boolean;
-  hasUnsupportedFormats: boolean;
-  unsupportedMimeTypes: string[];
-} {
-  const unsupportedMimeTypes: string[] = [];
-  let hasImages = false;
-
-  if (typeof parts === 'string') {
-    return {
-      hasImages: false,
-      hasUnsupportedFormats: false,
-      unsupportedMimeTypes: [],
-    };
-  }
-
-  const partsArray = Array.isArray(parts) ? parts : [parts];
-
-  for (const part of partsArray) {
-    if (typeof part === 'string') continue;
-
-    let mimeType: string | undefined;
-
-    // Check inlineData
-    if (
-      'inlineData' in part &&
-      part.inlineData?.mimeType?.startsWith('image/')
-    ) {
-      hasImages = true;
-      mimeType = part.inlineData.mimeType;
-    }
-
-    // Check fileData
-    if ('fileData' in part && part.fileData?.mimeType?.startsWith('image/')) {
-      hasImages = true;
-      mimeType = part.fileData.mimeType;
-    }
-
-    // Check if the mime type is supported
-    if (mimeType && !isSupportedImageMimeType(mimeType)) {
-      unsupportedMimeTypes.push(mimeType);
-    }
-  }
-
-  return {
-    hasImages,
-    hasUnsupportedFormats: unsupportedMimeTypes.length > 0,
-    unsupportedMimeTypes,
-  };
+function hasUnsupportedImageFormat(parts: PartListUnion): boolean {
+  return normalizePartList(parts).some((part) => {
+    const fileMime = part.fileData?.mimeType;
+    const mimeType = fileMime?.startsWith('image/')
+      ? fileMime
+      : part.inlineData?.mimeType;
+    return Boolean(
+      mimeType?.startsWith('image/') && !isSupportedImageMimeType(mimeType),
+    );
+  });
 }
 
 enum StreamProcessingStatus {
@@ -512,7 +474,7 @@ interface SharedToolBatch {
   responded: Set<string>;
   releaseReplayReservations: () => void;
   /** The round's loop call, whose batch waits for this one. */
-  loop: ReturnType<typeof startSharedLoopRound>;
+  loop: SharedLoopRound;
 }
 
 /** A shared tool batch's results, for `handleCompletedTools`. */
@@ -585,7 +547,7 @@ interface SharedModelRound {
   client: LlmClient;
   round: AgentLoopRound;
   signal: AbortSignal;
-  loop?: ReturnType<typeof startSharedLoopRound>;
+  loop?: SharedLoopRound;
 }
 
 /** Ends a shared model round from inside its event callback. */
@@ -1713,6 +1675,14 @@ export const useLlmStream = (
   useEffect(() => {
     if (streamingState === StreamingState.Idle) finishModTurn();
   }, [streamingState, modTurnId, finishModTurn]);
+  const { prepare: prepareSessionReferences, close: closeSessionReferences } =
+    useSessionReferences(
+      config,
+      sessionStates.sessionId,
+      streamingState === StreamingState.Idle,
+      isSubmittingQueryRef,
+      turnCancelledRef,
+    );
   useEffect(() => {
     setWorkflowKeywordActive(false);
   }, [config, sessionStates.sessionId]);
@@ -1791,6 +1761,7 @@ export const useLlmStream = (
     // would race with stream chunks that haven't re-rendered yet.
     const pendingItemAtCancel = pendingHistoryItemRef.current;
     turnCancelledRef.current = true;
+    void closeSessionReferences();
     submissionLeaseGenerationRef.current += 1;
     setSubmissionInFlight(false);
     const foregroundAbortController = abortControllerRef.current;
@@ -1917,6 +1888,7 @@ export const useLlmStream = (
     config,
     getPromptCount,
     setSubmissionInFlight,
+    closeSessionReferences,
   ]);
   // `$.turn.abort` arrives from the Mod worker, outside any render.
   useLayoutEffect(() => {
@@ -2378,6 +2350,9 @@ export const useLlmStream = (
             messageId: userMessageTimestamp,
             signal: abortSignal,
             addItem,
+            ...(submitType === SendMessageType.Cron && {
+              skipSessionReferences: true,
+            }),
           });
 
           if (!atCommandResult.shouldProceed) {
@@ -3728,19 +3703,15 @@ export const useLlmStream = (
       flushBufferedStreamEventsRef.current.add(flushBufferedStreamEvents);
       dualOutput?.startAssistantMessage();
       try {
-        const useEventBus = config.isEventBusAgentLoopEnabled?.('ink') === true;
         debugLogger.debug(
           `[processLlmStreamEvents] model round on the shared agent loop (prompt ${source.round.promptId})`,
         );
-        source.loop = startSharedLoopRound(source.client, source.round, {
+        source.loop = startInkSharedLoopRound({
+          client: source.client,
+          round: source.round,
           config,
           signal: source.signal,
-          // The batch's tools run under the turn's signal, as the
-          // scheduler's do.
           toolSignal: signal,
-          // The TUI records only the results it sends, in its own session.
-          deferRecording: true,
-          useEventBus,
           onModelEvent: (event) => {
             const ended = handleStreamEvent(event);
             if (ended) throw new StreamProcessingEnded(ended);
@@ -4138,8 +4109,7 @@ export const useLlmStream = (
             createUserPromptSubmitContextPart(decision.additionalContext),
           );
         }
-        const formatCheck = checkImageFormatsSupport(messageParts);
-        if (formatCheck.hasUnsupportedFormats) {
+        if (hasUnsupportedImageFormat(messageParts)) {
           sideEffects.push(() =>
             addItem(
               {
@@ -4399,6 +4369,7 @@ export const useLlmStream = (
       // Set the flag to indicate we're now executing
       acquireSubmissionLease();
       const submissionGeneration = submissionLeaseGenerationRef.current;
+      const submissionSessionId = config.getSessionId();
 
       // loopDetectedRef now gates tool-call scheduling (see processLlmStream
       // events), so it must reflect only this turn's state. Reset it
@@ -4698,6 +4669,30 @@ export const useLlmStream = (
           return;
         }
 
+        const references = await prepareSessionReferences(queryToSend, {
+          promptId: prompt_id!,
+          type: submitType,
+          signal: abortSignal,
+          foreground:
+            !allowConcurrentBtwDuringResponse && !isDetachedToolContinuation,
+          steerInput: metadata?.steerInput,
+          getSteerInput: midTurnDrainRef ? drainSteerAtBoundary : undefined,
+        });
+        if (
+          abortSignal.aborted ||
+          inheritedToolContinuationOwner?.signal.aborted ||
+          config.getSessionId() !== submissionSessionId ||
+          workflowConfigRef.current !== config ||
+          (foregroundAbortController &&
+            submissionGeneration !== submissionLeaseGenerationRef.current)
+        ) {
+          await releaseUndeliveredGoalTurn(metadata?.userAdmission?.turnKey);
+          releaseSubmissionLease();
+          if (metadata?.onDeliveryFailed) metadata.onDeliveryFailed();
+          else references.steerInput?.restore();
+          return;
+        }
+
         await goalQueueRef?.current?.waitForReservationSettlement?.();
 
         if (!queuedGoal && metadata?.claimGoalTurn) {
@@ -4792,8 +4787,7 @@ export const useLlmStream = (
           submitType === SendMessageType.Cron ||
           submitType === SendMessageType.Teammate
         ) {
-          const formatCheck = checkImageFormatsSupport(queryToSend);
-          if (formatCheck.hasUnsupportedFormats) {
+          if (hasUnsupportedImageFormat(queryToSend)) {
             addItem(
               {
                 type: MessageType.INFO,
@@ -4804,7 +4798,7 @@ export const useLlmStream = (
           }
         }
 
-        const finalQueryToSend = queryToSend;
+        const finalQueryToSend = references.parts;
         goalTerminalErrorRef.current = false;
         if (submitType !== SendMessageType.Goal) {
           lastPromptRef.current = finalQueryToSend;
@@ -4930,9 +4924,11 @@ export const useLlmStream = (
             type: submitType,
             ...(promptHook ? { skipUserPromptSubmit: true as const } : {}),
             ...(workflowModeEligible ? { workflowModeEligible: true } : {}),
-            ...(startsModTurn
+            ...(startsModTurn || references.onPromptAdmitted
               ? {
                   onPromptAdmitted: () => {
+                    references.onPromptAdmitted?.();
+                    if (!startsModTurn) return;
                     // One the stream never left idle for ends first.
                     finishModTurn();
                     // Each tool round has its own controller; this one
@@ -4960,7 +4956,7 @@ export const useLlmStream = (
             notificationDisplayText: metadata?.notificationDisplayText,
             todoWorkChainId: metadata?.todoWorkChainId,
             modelOverride: modelOverrideRef.current,
-            steerInput: metadata?.steerInput,
+            steerInput: references.steerInput,
             ...(allowConcurrentBtwDuringResponse
               ? { isConcurrentSideQuery: true }
               : {}),
@@ -4995,11 +4991,7 @@ export const useLlmStream = (
                     }
                   },
                 }),
-            ...(!allowConcurrentBtwDuringResponse &&
-            !isDetachedToolContinuation &&
-            midTurnDrainRef
-              ? { getSteerInput: drainSteerAtBoundary }
-              : {}),
+            getSteerInput: references.getSteerInput,
           };
           if (submitType === SendMessageType.Goal && goalBinding) {
             try {
@@ -5449,6 +5441,7 @@ export const useLlmStream = (
       retainSubmissionActivity,
       setSubmissionInFlight,
       finishModTurn,
+      prepareSessionReferences,
     ],
   );
 

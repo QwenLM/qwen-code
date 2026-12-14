@@ -166,13 +166,8 @@ public final class ApiModels {
             @JsonInclude(JsonInclude.Include.NON_NULL) Boolean rename, boolean contextCompression,
             @JsonInclude(JsonInclude.Include.NON_NULL) Boolean childAgents, boolean btw, boolean recap,
             @JsonInclude(JsonInclude.Include.NON_NULL) Boolean terminal,
+            @JsonInclude(JsonInclude.Include.NON_NULL) @JsonProperty("userShell") Boolean userShell,
             boolean clientFiles) {
-        @JsonProperty("userShell")
-        @JsonInclude(JsonInclude.Include.NON_NULL)
-        public Boolean userShell() {
-            return terminal;
-        }
-
         @JsonProperty("diagnostics")
         public boolean diagnostics() {
             return tasks;
@@ -332,6 +327,9 @@ public final class ApiModels {
     }
 
     public record WebShellTerminalTicket(String ticket, long expiresInSeconds) {
+    }
+
+    public record WebShellAcpTicket(String ticket, long expiresInSeconds) {
     }
 
     public record WebShellUserShellRequest(
@@ -1003,7 +1001,8 @@ public final class ApiModels {
 
     public record ToolResultResponse(JsonNode result, ArtifactAccess access) { }
 
-    public record WebShellToolDetails(JsonNode input, String output, boolean truncated,
+    public record WebShellToolDetails(JsonNode input, String inputStatus, String output, String error,
+            boolean truncated, String resultStatus, boolean mediaOmitted,
             @JsonInclude(JsonInclude.Include.NON_NULL) WebShellShellResult shellResult) { }
 
     public record WebShellShellResult(String type, int version, String text, String output,
@@ -1039,6 +1038,15 @@ public final class ApiModels {
         @JsonAnySetter
         public void rejectUnknown(String name, JsonNode value) {
             throw new IllegalArgumentException("Unknown diagnostic trace request field: " + name);
+        }
+    }
+
+    public record WebShellDiagnosticStatsRequest(@NotBlank String sessionId,
+            Boolean includeChildren) {
+        @JsonAnySetter
+        public void rejectUnknown(String name, JsonNode value) {
+            throw new IllegalArgumentException(
+                    "Unknown diagnostic statistics request field: " + name);
         }
     }
 

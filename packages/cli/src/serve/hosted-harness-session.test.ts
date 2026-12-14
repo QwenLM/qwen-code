@@ -40,7 +40,7 @@ import {
   HostedWorkspaceToolTurn,
 } from './hosted-workspace-tool-turn.js';
 import * as stdio from '../utils/stdioHelpers.js';
-import { isSlowTestHost } from '../test-utils/slow-test-host.js';
+import { isSlowTestHost } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
 import { HostedChildAgentSession } from './hosted-child-agent-session.js';
 import { HostedContextCompression } from './hosted-context-compression.js';
 import { hostedTurnStoreFetch } from './hosted-turn-timing.js';
@@ -143,9 +143,11 @@ describe('Hosted Harness no-tool session', () => {
         .filter((line) => line.startsWith(openPrefix))
         .map((line) => JSON.parse(line.slice(openPrefix.length)));
     await vi.waitFor(() => expect(opens()).toHaveLength(1));
-    expect(opens()[0]).toMatchObject({ sessionId: SESSION_ID });
+    expect(opens()[0]).toMatchObject({ sessionId: SESSION_ID, status: 200 });
     expect(Object.keys(opens()[0].marks)).toEqual([
       'slot',
+      'writer',
+      'journal',
       'recovered',
       'ended',
     ]);

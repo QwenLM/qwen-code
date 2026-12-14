@@ -25,7 +25,8 @@ import {
 } from '@qwen-code/qwen-code-core/agents/workspace-agents/external-intake.js';
 import { updateSessionAgents } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
 import type { AgentAdapterTurnResult } from '@qwen-code/qwen-code-core/agents/session-agents/contract.js';
-import { Storage, type A2ASessionPort } from '@qwen-code/qwen-code-core';
+import type { A2ASessionPort } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   createWorkspaceRegistry,
@@ -537,6 +538,10 @@ describe('the default session port factory', () => {
         new Error(`EIO reading ${transcript}`),
         { code: 'EIO', syscall: 'read' },
       );
+      const expectedStreamArgs =
+        location === 'archived'
+          ? [transcript, { end: 64 * 1024 * 1024 }]
+          : [transcript];
       const createReadStream = nodeFs.createReadStream;
       const stream = vi
         .spyOn(nodeFs, 'createReadStream')
@@ -565,7 +570,7 @@ describe('the default session port factory', () => {
         ] as const) {
           stream.mockClear();
           const response = await call(method, params);
-          expect(stream).toHaveBeenCalledWith(transcript);
+          expect(stream).toHaveBeenCalledWith(...expectedStreamArgs);
           expect(response.body.error).toMatchObject({
             code: -32012,
             message: 'Agents are not available in this workspace right now.',

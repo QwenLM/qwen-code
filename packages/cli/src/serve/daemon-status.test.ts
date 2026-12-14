@@ -4,33 +4,23 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import fs from 'node:fs';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
-import type { Application, Request, RequestHandler, Response } from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { SessionScannerHealth } from '@qwen-code/qwen-code-core/services/session-scanner.js';
-import { warnIfNativeSessionScannerUnavailable } from './core-runtime.js';
-import { registerDaemonStatusRoutes } from './routes/daemon-status.js';
-import type { WorkspaceRegistry } from './workspace-registry.js';
-import type {
-  AcpHttpConnectionDiagnostic,
-  AcpHttpHandle,
-  AcpHttpSnapshot,
-} from './acp-http/index.js';
-import type {
-  AcpSessionBridge,
-  BridgeDaemonStatusSnapshot,
-} from './acp-session-bridge.js';
-import { DeviceFlowRegistry } from './auth/device-flow.js';
+import { resetSessionScannerCacheForTesting } from '@qwen-code/qwen-code-core/services/session-scanner.js';
+import type { AcpHttpConnectionDiagnostic } from './acp-http/index.js';
+import type { AcpSessionBridge } from './acp-session-bridge.js';
 import {
   buildDaemonStatusResponse,
   sseMaxConnections,
   type BuildDaemonStatusOptions,
   type DaemonMetricsBucket,
 } from './daemon-status.js';
-import type { ChannelWorkerSnapshot } from './channel-worker-supervisor.js';
-import type { RateLimiterInstance, RateLimitTier } from './rate-limit.js';
+import {
+  BASE_BRIDGE_SNAPSHOT,
+  BASE_WORKSPACE,
+  makeOptions,
+  okStatus,
+} from './daemon-status.test-helpers.js';
+import type { DiskSpaceSnapshot } from './disk-space-monitor.js';
 import type { DaemonWorkspaceService } from './workspace-service/index.js';
 import type { DaemonLogger } from './daemon-logger.js';
 import {
@@ -40,59 +30,10 @@ import {
 import { createChildHeapPolicy } from '@qwen-code/acp-bridge/childHeapPolicy';
 import { resolveDaemonMemoryBudget } from '@qwen-code/acp-bridge/daemonMemoryBudget';
 
-const BASE_WORKSPACE = '/work/status';
-
-const BASE_BRIDGE_SNAPSHOT: BridgeDaemonStatusSnapshot = {
-  limits: {
-    maxSessions: 20,
-    maxPendingPromptsPerSession: 5,
-    eventRingSize: 8_000,
-    eventRingMaxBytes: 8 * 1024 * 1024,
-    compactedReplayMaxBytes: 4 * 1024 * 1024,
-    maxJournalEvents: 10_000,
-    maxJournalBytes: 8 * 1024 * 1024,
-    journalGrowth: null,
-    channelIdleTimeoutMs: 0,
-    sessionIdleTimeoutMs: 1_800_000,
-    sessionPromptSettledCloseGraceMs: 0,
-  },
-  sessionCount: 0,
-  pendingPermissionCount: 0,
-  channelLive: true,
-  permissionPolicy: 'first-responder',
-  sessions: [],
-};
-
-// Passthrough by default so the route tests keep exercising real resolution;
-// only the cross-platform gating cases pin a synthetic health object.
-const scannerHealthOverride = vi.hoisted(() => ({
-  value: undefined as
-    | import('@qwen-code/qwen-code-core/services/session-scanner.js').SessionScannerHealth
-    | undefined,
-}));
-
-vi.mock(
-  '@qwen-code/qwen-code-core/services/session-scanner.js',
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import('@qwen-code/qwen-code-core/services/session-scanner.js')
-      >();
-    return {
-      ...actual,
-      inspectSessionScannerHealth: (
-        ...args: Parameters<typeof actual.inspectSessionScannerHealth>
-      ): SessionScannerHealth =>
-        scannerHealthOverride.value ??
-        actual.inspectSessionScannerHealth(...args),
-    };
-  },
-);
-
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
-  scannerHealthOverride.value = undefined;
+  resetSessionScannerCacheForTesting();
 });
 
 describe('buildDaemonStatusResponse', () => {
@@ -1295,6 +1236,81 @@ describe('buildDaemonStatusResponse', () => {
     const response = await buildDaemonStatusResponse('summary', makeOptions());
 
     expect(response.runtime.loadAdmission).toBeUndefined();
+    expect(response.runtime.diskSpace).toBeUndefined();
+  });
+
+  it('projects runtime.diskSpace and raises warning/error issues on low and critical mounts', async () => {
+    const GIB = 1024 ** 3;
+    const baseMount = {
+      deviceKey: 'dev:1',
+      probePath: '/home/dev',
+      paths: ['/home/dev/.qwen', '/home/dev/repo'],
+      roles: ['qwen_home', 'workspace'] as const,
+      freeBytes: 2 * GIB,
+      totalBytes: 200 * GIB,
+      freeRatio: 0.01,
+      freeInodes: 400_000,
+      totalInodes: 2_000_000,
+      freeInodeRatio: 0.2,
+      warnEnterBytes: 5 * GIB,
+      warnExitBytes: 6 * GIB,
+      critEnterBytes: 1 * GIB,
+      critExitBytes: 1.5 * GIB,
+      warnEnterInodes: 50_000,
+      warnExitInodes: 60_000,
+      critEnterInodes: 10_000,
+      critExitInodes: 15_000,
+    };
+
+    const warnSnapshot: DiskSpaceSnapshot = {
+      enabled: true,
+      level: 'warning',
+      sampledAtMs: 1_700_000_000_000,
+      mounts: [{ ...baseMount, level: 'warning', reason: 'bytes' }],
+    };
+    const warnRes = await buildDaemonStatusResponse(
+      'summary',
+      makeOptions({ diskSpaceSnapshot: warnSnapshot }),
+    );
+    expect(warnRes.runtime.diskSpace).toEqual(warnSnapshot);
+    expect(warnRes.status).toBe('warning');
+    expect(warnRes.issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'daemon_disk_low',
+          severity: 'warning',
+        }),
+      ]),
+    );
+
+    const critSnapshot: DiskSpaceSnapshot = {
+      enabled: true,
+      level: 'critical',
+      sampledAtMs: 1_700_000_001_000,
+      mounts: [
+        {
+          ...baseMount,
+          level: 'critical',
+          reason: 'bytes',
+          freeBytes: 512 * 1024 ** 2,
+          freeRatio: 0.0025,
+        },
+      ],
+    };
+    const critRes = await buildDaemonStatusResponse(
+      'summary',
+      makeOptions({ diskSpaceSnapshot: critSnapshot }),
+    );
+    expect(critRes.runtime.diskSpace).toEqual(critSnapshot);
+    expect(critRes.status).toBe('error');
+    expect(critRes.issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'daemon_disk_critical',
+          severity: 'error',
+        }),
+      ]),
+    );
   });
 
   it('uses total admission live count for total session capacity warnings', async () => {
@@ -2616,196 +2632,6 @@ function makeAcpDiagnostic(
   };
 }
 
-interface MakeOptionsInput {
-  bridgeSnapshot?: BridgeDaemonStatusSnapshot;
-  acpSnapshot?: ReturnType<AcpHttpHandle['registry']['getSnapshot']>;
-  acpAggregate?: AcpHttpSnapshot;
-  rateLimitHits?: Record<RateLimitTier, number>;
-  rateLimitEnabled?: boolean;
-  mcpStatus?: unknown;
-  toolsStatus?: unknown;
-  hooksStatus?: unknown;
-  extensionsStatus?: unknown;
-  channelWorkerSnapshot?: ChannelWorkerSnapshot;
-  perfSnapshot?: {
-    eventLoop: { meanMs: number; p50Ms: number; p99Ms: number; maxMs: number };
-    promptQueueWait: {
-      count: number;
-      meanMs: number;
-      maxMs: number;
-      lastMs: number | null;
-    };
-    pipe: {
-      inbound: { count: number; totalBytes: number; maxBytes: number };
-      outbound: { count: number; totalBytes: number; maxBytes: number };
-    };
-  };
-  activePromptCount?: number;
-  pendingPromptTotal?: number;
-  lastActivityAt?: number | null;
-  totalAdmissionLiveCount?: number;
-  totalAdmissionInFlight?: number;
-  loadAdmissionSnapshot?: LoadAdmissionSnapshot;
-  daemonLog?: DaemonLogger;
-  writerIdleTimeoutMs?: number;
-}
-
-function makeOptions(input: MakeOptionsInput = {}): BuildDaemonStatusOptions {
-  const registry = new DeviceFlowRegistry({
-    events: { publish: () => {} },
-    resolveProvider: () => undefined,
-    scheduleInterval: () => fakeInterval(),
-    clearScheduledInterval: () => {},
-  });
-  const bridge = {
-    getDaemonStatusSnapshot: () => input.bridgeSnapshot ?? BASE_BRIDGE_SNAPSHOT,
-    getWorkspaceToolsStatus: async () =>
-      input.toolsStatus ?? okStatus({ tools: [] }),
-    activePromptCount: input.activePromptCount ?? 0,
-    pendingPromptTotal: input.pendingPromptTotal,
-    lastActivityAt: input.lastActivityAt ?? null,
-  } as unknown as AcpSessionBridge;
-  const workspace = {
-    getWorkspaceMcpStatus: async () =>
-      input.mcpStatus ?? okStatus({ servers: [] }),
-    getWorkspaceSkillsStatus: async () => okStatus({ skills: [] }),
-    getWorkspaceProvidersStatus: async () => okStatus({ providers: [] }),
-    getWorkspaceEnvStatus: async () => okStatus({ cells: [] }),
-    getWorkspacePreflightStatus: async () => okStatus({ cells: [] }),
-    getWorkspaceHooksStatus: async () =>
-      input.hooksStatus ?? okStatus({ hooks: [], events: {} }),
-    getWorkspaceExtensionsStatus: async () =>
-      input.extensionsStatus ?? okStatus({ extensions: [] }),
-  } as unknown as DaemonWorkspaceService;
-
-  return {
-    opts: {
-      hostname: '127.0.0.1',
-      port: 4170,
-      mode: 'http-bridge',
-      rateLimit: input.rateLimitEnabled,
-      writerIdleTimeoutMs: input.writerIdleTimeoutMs,
-    },
-    boundWorkspace: BASE_WORKSPACE,
-    bridge,
-    workspace,
-    qwenCodeVersion: 'test',
-    daemonLog: input.daemonLog,
-    ...(input.acpSnapshot
-      ? {
-          acpHandle: {
-            registry: { getSnapshot: () => input.acpSnapshot },
-            getSnapshot: () =>
-              input.acpAggregate ?? {
-                connectionCount: input.acpSnapshot!.connectionCount,
-                connectionStreams: input.acpSnapshot!.connectionStreams,
-                sessionStreams: input.acpSnapshot!.sessionStreams,
-                sseStreams: input.acpSnapshot!.sseStreams,
-                wsStreams: input.acpSnapshot!.wsStreams,
-                pendingClientRequests: input.acpSnapshot!.pendingClientRequests,
-                bufferedConnectionFrames:
-                  input.acpSnapshot!.bufferedConnectionFrames,
-                bufferedSessionFrames: input.acpSnapshot!.bufferedSessionFrames,
-                pendingDeliveryFrames: input.acpSnapshot!.pendingDeliveryFrames,
-                preAttach: {
-                  usedFrames: input.acpSnapshot!.preAttachOwnedFrames,
-                  usedBytes: input.acpSnapshot!.preAttachOwnedBytes,
-                  pendingDeliveryFrames:
-                    input.acpSnapshot!.pendingDeliveryFrames,
-                  highWaterFrames: input.acpSnapshot!.preAttachOwnedFrames,
-                  highWaterBytes: input.acpSnapshot!.preAttachOwnedBytes,
-                  guardFailures: input.acpSnapshot!.preAttachGuardFailures,
-                },
-                mounts: [
-                  {
-                    workspaceId: null,
-                    primary: true,
-                    connectionCount: input.acpSnapshot!.connectionCount,
-                    wsStreams: input.acpSnapshot!.wsStreams,
-                    preAttachGuardFailures:
-                      input.acpSnapshot!.preAttachGuardFailures,
-                  },
-                ],
-                connections: [],
-              },
-          } as unknown as AcpHttpHandle,
-        }
-      : {}),
-    ...(input.rateLimitHits
-      ? { rateLimiter: makeRateLimiter(input.rateLimitHits) }
-      : {}),
-    getRestSseActive: () => 0,
-    getStreamOccupancy: () => ({
-      total: 0,
-      bySurface: {
-        restEvents: 0,
-        agentEvents: 0,
-        generation: 0,
-        artifactLibrary: 0,
-        hostedEvents: 0,
-        acpSse: 0,
-        acpWs: 0,
-        daemonLink: 0,
-      },
-      byListener: { primary: 0, 'local-control': 0, 'remote-access': 0 },
-    }),
-    features: ['health', 'daemon_status'],
-    protocolVersions: { current: 'v1', supported: ['v1'] },
-    supportedDeviceFlowProviders: ['qwen-oauth'],
-    deviceFlowRegistry: registry,
-    sessionShellCommandEnabled: false,
-    ...(input.channelWorkerSnapshot
-      ? { getChannelWorkerSnapshot: () => input.channelWorkerSnapshot! }
-      : {}),
-    ...(input.perfSnapshot
-      ? { getPerfSnapshot: () => input.perfSnapshot! }
-      : {}),
-    ...(input.totalAdmissionInFlight === undefined
-      ? {}
-      : {
-          getTotalSessionAdmissionSnapshot: () => ({
-            liveCount:
-              input.totalAdmissionLiveCount ??
-              (input.bridgeSnapshot ?? BASE_BRIDGE_SNAPSHOT).sessionCount,
-            inFlight: input.totalAdmissionInFlight!,
-          }),
-        }),
-    ...(input.loadAdmissionSnapshot
-      ? { getLoadAdmissionSnapshot: () => input.loadAdmissionSnapshot! }
-      : {}),
-  };
-}
-
-function okStatus(extra: Record<string, unknown>): Record<string, unknown> {
-  return {
-    v: 1,
-    workspaceCwd: BASE_WORKSPACE,
-    initialized: true,
-    ...extra,
-  };
-}
-
-function makeRateLimiter(
-  hits: Record<RateLimitTier, number>,
-): RateLimiterInstance {
-  const middleware: RequestHandler = (_req, _res, next) => next();
-  return {
-    middleware,
-    checkRate: () => true,
-    reset: () => {},
-    setDraining: () => {},
-    dispose: () => {},
-    getHitCounts: () => hits,
-  };
-}
-
-function fakeInterval(): ReturnType<typeof setInterval> {
-  return {
-    ref: () => {},
-    unref: () => {},
-  } as unknown as ReturnType<typeof setInterval>;
-}
-
 describe('SSE capacity normalization and effective writer-stall budget', () => {
   it('derives the SSE cap from the listener headroom', () => {
     expect(sseMaxConnections(256, undefined)).toBe(204);
@@ -2848,173 +2674,5 @@ describe('SSE capacity normalization and effective writer-stall budget', () => {
       makeOptions({ writerIdleTimeoutMs: 0 }),
     );
     expect(disabled.limits.writerIdleTimeoutMs).toBeNull();
-  });
-
-  it('includes runtime.nativeScanner when supplied and omits it otherwise', async () => {
-    const omitted = await buildDaemonStatusResponse('summary', makeOptions());
-    expect(omitted.runtime.nativeScanner).toBeUndefined();
-
-    const degraded = await buildDaemonStatusResponse('summary', {
-      ...makeOptions(),
-      getNativeScannerHealth: () => ({
-        available: false,
-        disabled: false,
-        sessionScanShipped: true,
-        expectedPackage: '@qwen-code/native-linux-x64',
-      }),
-    });
-    expect(degraded.runtime.nativeScanner).toEqual({
-      available: false,
-      disabled: false,
-      sessionScanShipped: true,
-      expectedPackage: '@qwen-code/native-linux-x64',
-    });
-  });
-
-  it('wires runtime.nativeScanner through /daemon/status without leaking host paths', async () => {
-    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
-    vi.stubEnv('QWEN_SESSION_SCAN_BIN', '/nonexistent/home/qwen-session-scan');
-
-    let routeHandler:
-      | ((req: Request, res: Response) => Promise<void>)
-      | undefined;
-    const app = {
-      get: (_path: string, handler: typeof routeHandler) => {
-        routeHandler = handler;
-      },
-    } as unknown as Application;
-    const base = makeOptions();
-    registerDaemonStatusRoutes(app, {
-      opts: base.opts,
-      boundWorkspace: base.boundWorkspace,
-      bridge: base.bridge,
-      workspaceRegistry: {
-        list: () => [],
-        listAll: () => [],
-      } as unknown as WorkspaceRegistry,
-      workspace: base.workspace,
-      getAcpHandle: () => undefined,
-      getRateLimiter: () => undefined,
-      getRestSseActive: base.getRestSseActive,
-      getStreamOccupancy: base.getStreamOccupancy,
-      currentServeFeatures: () => [],
-      getSupportedDeviceFlowProviders: () => [],
-      deviceFlowRegistry: base.deviceFlowRegistry,
-      sessionShellCommandEnabled: false,
-    });
-
-    let statusCode = 0;
-    let payload: Record<string, unknown> | undefined;
-    const res = {
-      status(code: number) {
-        statusCode = code;
-        return this;
-      },
-      json(body: Record<string, unknown>) {
-        payload = body;
-        return this;
-      },
-    } as unknown as Response;
-
-    await routeHandler!({ query: {} } as unknown as Request, res);
-    expect(statusCode).toBe(200);
-    const nativeScanner = (payload?.['runtime'] as Record<string, unknown>)?.[
-      'nativeScanner'
-    ] as Record<string, unknown>;
-    expect(nativeScanner).toMatchObject({
-      available: false,
-      disabled: false,
-    });
-    expect(nativeScanner).not.toHaveProperty('retired');
-    expect(nativeScanner).not.toHaveProperty('retiredReason');
-    expect(nativeScanner).not.toHaveProperty('expectedPath');
-    expect(nativeScanner).not.toHaveProperty('resolvedPath');
-
-    // When the helper was retired at runtime, /daemon/status projects retired
-    // and the path-free retiredReason while still withholding host paths.
-    scannerHealthOverride.value = {
-      available: false,
-      disabled: false,
-      sessionScanShipped: true,
-      expectedPackage: '@qwen-code/native-darwin-arm64',
-      expectedPath: '/secret/home/qwen-session-scan',
-      retired: true,
-      retiredReason: '2 consecutive empty-stdout SIGKILL exits (scan-catalog)',
-    };
-    await routeHandler!({ query: {} } as unknown as Request, res);
-    expect(statusCode).toBe(200);
-    const retiredNativeScanner = (
-      payload?.['runtime'] as Record<string, unknown>
-    )?.['nativeScanner'] as Record<string, unknown>;
-    expect(retiredNativeScanner).toEqual({
-      available: false,
-      disabled: false,
-      sessionScanShipped: true,
-      expectedPackage: '@qwen-code/native-darwin-arm64',
-      retired: true,
-      retiredReason: '2 consecutive empty-stdout SIGKILL exits (scan-catalog)',
-    });
-    expect(retiredNativeScanner).not.toHaveProperty('expectedPath');
-    expect(retiredNativeScanner).not.toHaveProperty('resolvedPath');
-  });
-
-  it('warns at daemon startup only when native session-scan is unexpectedly unavailable', () => {
-    const warn = vi.fn();
-    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
-    vi.stubEnv('QWEN_SESSION_SCAN_BIN', '/nonexistent/qwen-session-scan');
-
-    warnIfNativeSessionScannerUnavailable({ warn });
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledWith(
-      'native session-scan helper unavailable; falling back to JS scanners',
-      expect.objectContaining({
-        expectedPath: '/nonexistent/qwen-session-scan',
-      }),
-    );
-
-    warn.mockClear();
-    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '1');
-    warnIfNativeSessionScannerUnavailable({ warn });
-    expect(warn).not.toHaveBeenCalled();
-  });
-
-  it('stays silent on a healthy install', () => {
-    const dir = fs.mkdtempSync(path.join(tmpdir(), 'scan-warn-healthy-'));
-    try {
-      const helper = path.join(dir, 'qwen-session-scan');
-      fs.writeFileSync(helper, '#!/bin/sh\nexit 0\n');
-      fs.chmodSync(helper, 0o755);
-      const warn = vi.fn();
-      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
-      vi.stubEnv('QWEN_SESSION_SCAN_BIN', helper);
-
-      warnIfNativeSessionScannerUnavailable({ warn });
-
-      expect(warn).not.toHaveBeenCalled();
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('stays silent on ripgrep-only targets but warns on a failed override there', () => {
-    const warn = vi.fn();
-    // darwin-x64 / win32-x64 ship ripgrep only: absence is by design.
-    scannerHealthOverride.value = {
-      available: false,
-      disabled: false,
-      sessionScanShipped: false,
-    };
-    warnIfNativeSessionScannerUnavailable({ warn });
-    expect(warn).not.toHaveBeenCalled();
-
-    // An operator override that cannot resolve is still a real degradation.
-    scannerHealthOverride.value = {
-      available: false,
-      disabled: false,
-      sessionScanShipped: false,
-      expectedPath: '/nonexistent/qwen-session-scan',
-    };
-    warnIfNativeSessionScannerUnavailable({ warn });
-    expect(warn).toHaveBeenCalledTimes(1);
   });
 });

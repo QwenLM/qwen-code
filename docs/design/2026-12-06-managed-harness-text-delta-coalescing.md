@@ -2,7 +2,7 @@
 
 [English](2026-12-06-managed-harness-text-delta-coalescing.md) | [简体中文](2026-12-06-managed-harness-text-delta-coalescing.zh-CN.md)
 
-Status: implemented with this design, 2026-12-06. Current-state claims describe `main` at `4a8f0abbf8`, before this change. The load test of §8 has not been run. This is the delta part of item C in #19232. It replaces one decision of [Hosted Turn failover](2026-09-30-hosted-turn-failover-e2e.md): "every model chunk commits immediately".
+Status: implemented with this design, 2026-12-06. Current-state claims describe `main` at `4a8f0abbf8`, before this change. The load test of §8 has run, and its results are recorded in #19232. This is the delta part of item C in #19232. It replaces one decision of [Hosted Turn failover](2026-09-30-hosted-turn-failover-e2e.md): "every model chunk commits immediately".
 
 ## 1. Problem and current state
 
@@ -185,9 +185,11 @@ Existing gates: the Hosted session, recovery and takeover suites; the latency ba
 Load test, using the #19230 setup with a mock model that sends 20 chunks/s, with old and new builds alternating on the same host:
 
 - At most 5 delta transactions per second of streaming, plus 2 per message.
-- At 15/s, the P95 from `POST /events` to the first committed text does not rise.
+- At the highest offered rate that both builds sustain, with matching actual submissions and completions, the P95 from `POST /events` to the first committed text does not rise. Above that rate, the new build completes at least as many Turns in the window.
 - Harness CPU per completed Turn falls.
 - Every Turn completes, and its concatenated deltas equal its final message text.
+
+The latency criterion replaced a gate at 15/s on 2026-12-09. With 20 chunks/s of output, the old build fell behind between 1 and 2 offered Turns/s, and at 15/s offered it completed no Turns in the window, so the two builds could not be compared at a matched 15/s.
 
 ## 9. Risks, open questions and follow-ups
 

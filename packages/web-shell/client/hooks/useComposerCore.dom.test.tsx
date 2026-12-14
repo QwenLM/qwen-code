@@ -1558,11 +1558,17 @@ describe('useComposerCore history and drafts', () => {
     expect(latest!.searchState.searchMatches).toEqual([]);
   });
 
-  it('keeps submitted slash commands out of desktop history search matches', async () => {
+  it('hides unpinned bare slash commands on desktop while retaining parameterized and pinned slash commands', async () => {
     const workspaceCwd = '/workspace/desktop-slash-filter';
     localStorage.setItem(
       getPromptHistoryStorageKey(workspaceCwd),
-      JSON.stringify(['/theme dark', 'plain prompt']),
+      JSON.stringify(['/help', '/clear', '/theme dark', 'plain prompt']),
+    );
+    localStorage.setItem(
+      `${getPromptHistoryStorageKey(workspaceCwd)}:meta`,
+      JSON.stringify({
+        '/clear': { count: 1, lastUsedAt: 1000, pinned: true, pinnedAt: 1000 },
+      }),
     );
     await mount({
       sessionId: 'session-desktop-slash',
@@ -1570,10 +1576,14 @@ describe('useComposerCore history and drafts', () => {
     });
 
     act(() => latest!.searchState.openHistorySearch());
-    // The desktop panel hides slash entries because the slash completion
-    // menu re-offers them; only the touch backend lists them (pinned by the
-    // mobile suite).
-    expect(latest!.searchState.searchMatches).toEqual(['plain prompt']);
+    // Bare unpinned slash commands like `/help` stay hidden because the slash
+    // menu re-offers them; parameterized commands (`/theme dark`) and pinned
+    // slash entries (`/clear`) remain searchable on desktop.
+    expect(latest!.searchState.searchMatches).toEqual([
+      '/clear',
+      'plain prompt',
+      '/theme dark',
+    ]);
   });
 
   it('keeps the stored draft when a history panel recall is followed by a session switch', async () => {
@@ -5913,5 +5923,34 @@ describe('useComposerCore prepareSubmit gate', () => {
     } finally {
       process.off('unhandledRejection', onUnhandled);
     }
+  });
+
+  it('carries an unsent empty-state draft to an empty target workspace and preserves an occupied target draft', async () => {
+    const mounted = await mount({ atWorkspaceCwd: '/work/a' });
+    act(() => latest!.setText('carry me'));
+
+    await act(async () => {
+      await latest!.handle.carryDraftToWorkspace?.('/work/b');
+    });
+    mounted.switchSession(undefined, '/work/b');
+    expect(latest!.getText()).toBe('carry me');
+    expect(localStorage.getItem(getPendingTaskDraftKey('/work/b'))).toBe(
+      'carry me',
+    );
+    expect(localStorage.getItem(getPendingTaskDraftKey('/work/a'))).toBeNull();
+
+    // Switching into a workspace that already has a draft preserves both.
+    localStorage.setItem(getPendingTaskDraftKey('/work/c'), 'draft c');
+    await act(async () => {
+      await latest!.handle.carryDraftToWorkspace?.('/work/c');
+    });
+    mounted.switchSession(undefined, '/work/c');
+    expect(latest!.getText()).toBe('draft c');
+    expect(localStorage.getItem(getPendingTaskDraftKey('/work/b'))).toBe(
+      'carry me',
+    );
+    expect(localStorage.getItem(getPendingTaskDraftKey('/work/c'))).toBe(
+      'draft c',
+    );
   });
 });

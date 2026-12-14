@@ -47,8 +47,8 @@ import {
   HostedToolRecoveryRequiredError,
   type HostedWorkspaceToolTurn,
 } from './hosted-workspace-tool-turn.js';
-import { isSlowTestHost } from '../test-utils/slow-test-host.js';
-import { createSettleTimeout } from '../test-utils/settle-timeout.js';
+import { isSlowTestHost } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
+import { createSettleTimeout } from '@qwen-code/serve/support/test-utils/settle-timeout.js';
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type {
   ManagedHookCatalog,
@@ -162,10 +162,12 @@ const state = vi.hoisted(() => ({
   root: '',
   wakeDispatch: false,
   actionParking: false,
+  actionParkIdleMs: undefined as number | undefined,
   runtimeObservation: false,
   backgroundActionParking: false,
   wakeActionParking: false,
   suspensionPlacementRelease: false,
+  ephemeralTextDeltas: false,
   wakeStamps: [] as unknown[],
   assertWritable: vi.fn(async () => undefined),
   toolResults: null as DurableToolResultResourceStore | null,
@@ -182,6 +184,10 @@ const state = vi.hoisted(() => ({
       ) => Promise<void> | void)
     | undefined,
   writerRenewalStops: 0,
+  writerRenewalPauses: 0,
+  writerRenewalResumes: 0,
+  /** A fenced writer's resume reports that it does not renew again. */
+  writerRenewalFenced: false,
   setLifecycleAuthority: vi.fn(),
   modelConfig: vi.fn(),
   memory: vi.fn(),
@@ -380,11 +386,13 @@ vi.mock(
       return {
         supportsWakeDispatch: () => state.wakeDispatch,
         supportsActionParking: () => state.actionParking,
+        actionParkIdleMs: () => state.actionParkIdleMs,
         supportsRuntimeObservation: () => state.runtimeObservation,
         supportsBackgroundActionParking: () => state.backgroundActionParking,
         supportsWakeActionParking: () => state.wakeActionParking,
         supportsSuspensionPlacementRelease: () =>
           state.suspensionPlacementRelease,
+        supportsEphemeralTextDeltas: () => state.ephemeralTextDeltas,
         journalStore,
         resourceStore,
         toolResultResources: state.toolResults ?? resourceStore,
@@ -416,6 +424,15 @@ vi.mock(
         stopWriterRenewal: () => {
           state.writerRenewalStops += 1;
         },
+        pauseWriterRenewal: () => {
+          state.writerRenewalPauses += 1;
+        },
+        resumeWriterRenewal: async () => {
+          state.writerRenewalResumes += 1;
+          return !state.writerRenewalFenced;
+        },
+        longestWriterLeaseMs: () =>
+          (options as { leaseDurationMs?: number }).leaseDurationMs ?? 60_000,
         quiesceOwnership: async (
           placement: Record<string, unknown> & { placementEpoch: number },
         ) => {
@@ -602,11 +619,15 @@ beforeEach(({ task }) => {
     'resolveCapabilities',
   ).mockResolvedValue();
   state.approvalSelections.clear();
+  state.actionParkIdleMs = undefined;
   state.approvalQueries.length = 0;
   state.skillGrantAuthorizations.clear();
   state.skillGrantQueries.length = 0;
   state.appendFault = undefined;
   state.writerRenewalStops = 0;
+  state.writerRenewalPauses = 0;
+  state.writerRenewalResumes = 0;
+  state.writerRenewalFenced = false;
   state.automationCreates.length = 0;
   state.automationRetires.length = 0;
   state.modelConfig.mockReset();
@@ -1098,10 +1119,6 @@ function runnerApiHistory(input: {
 }
 
 async function setupHostedTextSession() {
-  vi.spyOn(
-    HostedWorkspaceBroker.prototype,
-    'workspaceContext',
-  ).mockResolvedValue([]);
   resetManagedRuntimeDispatchGatesForTest();
   vi.spyOn(HostedWorkspaceBroker.prototype, 'fileHistory').mockResolvedValue({
     ownerSessionId: SESSION_ID,
@@ -1111,6 +1128,7 @@ async function setupHostedTextSession() {
   state.root = await mkdtemp(path.join(tmpdir(), 'hosted-harness-test-'));
   state.toolResults = null;
   state.suspensionPlacementRelease = false;
+  state.ephemeralTextDeltas = false;
   state.ownershipQuiesces.length = 0;
   state.ownershipReleases.length = 0;
   state.ownershipTransitions.length = 0;

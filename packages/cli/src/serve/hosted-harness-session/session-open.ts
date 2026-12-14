@@ -55,7 +55,9 @@ import {
   type HostedAgentDefinition,
   HostedModelUnavailableError,
   parseHostedAgentDefinition,
+  parseHostedInstructionsRef,
   readHostedAgentInstructions,
+  readHostedInstructions,
   sameHostedAgentDefinition,
 } from '../hosted-agent-definition.js';
 import {
@@ -162,6 +164,7 @@ import {
   hostedTurnStoreFetch,
   markHostedOpen,
   runHostedOpenTiming,
+  timedHostedJournalStore,
 } from '../hosted-turn-timing.js';
 import {
   HostedWorkspaceBroker,
@@ -271,6 +274,8 @@ export function registerHostedSessionOpenRoutes({
   epoch,
   acceptingWork,
   suspensionStats,
+  recordApprovalColdOpen,
+  recordApprovalRecoveryStart,
   suspension,
   ownership,
   extensionsManager,
@@ -286,6 +291,8 @@ export function registerHostedSessionOpenRoutes({
   epoch: string;
   acceptingWork: () => boolean;
   suspensionStats: HostedSuspensionStats;
+  recordApprovalColdOpen: (storeMs: number, totalMs: number) => void;
+  recordApprovalRecoveryStart: (durationMs: number) => void;
   suspension: Pick<
     HostedSessionSuspension,
     'suspensions' | 'dropSuspension' | 'armFor' | 'noteActivity'
@@ -322,7 +329,10 @@ export function registerHostedSessionOpenRoutes({
     suspensionStats.coldOpens += 1;
     suspensionStats.coldOpenTotalMs += totalMs;
     suspensionStats.coldOpenStoreMs += storeMs;
-    finishHostedOpenTiming('ended');
+    if (res.locals['coldOpenApprovalResume'] === true && res.statusCode < 400) {
+      recordApprovalColdOpen(storeMs, totalMs);
+    }
+    finishHostedOpenTiming('ended', res.statusCode);
   };
 
   // E2E fault injection only (QWEN_E2E_DROP_LOAD_REPLY=<sessionId>, set by the
@@ -529,12 +539,29 @@ export function registerHostedSessionOpenRoutes({
     let modelConfigDigest: string | undefined;
     let memoryStoreId: string | undefined;
     let sessionSkillsRef: ManagedSessionDurableRef | undefined;
+    let workspaceInstructionsRef: ManagedSessionDurableRef | undefined;
+    let userInstructionsRef: ManagedSessionDurableRef | undefined;
     try {
       modelConfigDigest = parseHostedModelConfigDigest(
         body?.['modelConfigDigest'],
       );
       memoryStoreId = parseHostedMemoryStoreId(body?.['memoryStoreId']);
       sessionSkillsRef = parseSessionSkillsRef(body?.['sessionSkillsRef']);
+      // Pinned once at creation; reopen and takeover read the saved copies.
+      if (
+        !create &&
+        (body?.['workspaceInstructionsRef'] !== undefined ||
+          body?.['userInstructionsRef'] !== undefined)
+      )
+        throw new Error('Instruction references are creation-only.');
+      workspaceInstructionsRef = parseHostedInstructionsRef(
+        body?.['workspaceInstructionsRef'],
+        'workspace',
+      );
+      userInstructionsRef = parseHostedInstructionsRef(
+        body?.['userInstructionsRef'],
+        'user',
+      );
       agentDefinition = parseHostedAgentDefinition(
         body?.['agentDefinition'],
         create,
@@ -1788,6 +1815,10 @@ export function registerHostedSessionOpenRoutes({
                     : {}),
                   ...(initialSelection ? { initialSelection } : {}),
                   ...(sessionSkillsRef ? { sessionSkillsRef } : {}),
+                  ...(workspaceInstructionsRef
+                    ? { workspaceInstructionsRef }
+                    : {}),
+                  ...(userInstructionsRef ? { userInstructionsRef } : {}),
                   ...(toolProfile ? { toolProfile } : {}),
                   ...(foregroundOnly ? { foregroundOnly: true } : {}),
                   ...(mcpServers ? { mcpServers } : {}),
@@ -1833,7 +1864,9 @@ export function registerHostedSessionOpenRoutes({
         version: 'hosted-harness/1',
         workerId: contract.bootId,
         activationLeaseDurationMs: store.leaseDurationMs,
-        journalStore: stores.journalStore,
+        journalStore: isServeDebugMode()
+          ? timedHostedJournalStore(stores.journalStore)
+          : stores.journalStore,
         resourceStore: stores.resourceStore,
         ...(refs
           ? { create: refs, requireNew: true }
@@ -1841,10 +1874,14 @@ export function registerHostedSessionOpenRoutes({
       });
       res.locals['coldOpenStoreMs'] = Date.now() - storeRecoveryStart;
       markHostedOpen('recovered');
-      if (stores.supportsModelDiagnostics?.())
+      if (stores.supportsModelDiagnostics?.()) {
         await enableManagedSessionDiagnostics(managed);
-      if (stores.supportsExecutionDiagnostics?.())
+        markHostedOpen('sessionDiagnostics');
+      }
+      if (stores.supportsExecutionDiagnostics?.()) {
         await enableManagedExecutionDiagnostics(managed);
+        markHostedOpen('executionDiagnostics');
+      }
       if (!acceptingWork()) {
         await managed.close();
         error(res, 409, 'hosted_harness_quiescing');
@@ -1917,6 +1954,8 @@ export function registerHostedSessionOpenRoutes({
       let savedAgentDefinition: HostedAgentDefinition | undefined;
       let savedSessionSkillsRef: ManagedSessionDurableRef | undefined;
       let skills: HostedSkillCatalog | undefined;
+      let workspaceInstructions: string | undefined;
+      let userInstructions: string | undefined;
       try {
         if (
           parseHostedModelConfigDigest(definition?.['modelConfigDigest']) !==
@@ -1941,6 +1980,20 @@ export function registerHostedSessionOpenRoutes({
           throw new Error('Agent definition identity changed.');
         await readHostedAgentInstructions(
           savedAgentDefinition,
+          managed.resources,
+        );
+        workspaceInstructions = await readHostedInstructions(
+          parseHostedInstructionsRef(
+            definition?.['workspaceInstructionsRef'],
+            'workspace',
+          ),
+          managed.resources,
+        );
+        userInstructions = await readHostedInstructions(
+          parseHostedInstructionsRef(
+            definition?.['userInstructionsRef'],
+            'user',
+          ),
           managed.resources,
         );
         const effectiveSkillsRef =
@@ -2118,12 +2171,16 @@ export function registerHostedSessionOpenRoutes({
           ? { sessionSkillsRef: savedSessionSkillsRef }
           : {}),
         ...(skills ? { skills } : {}),
+        // The Session's pinned layers are known before any Turn starts.
+        workspaceContext: workspaceInstructions ?? '',
+        ...(userInstructions ? { userInstructions } : {}),
         clientId: randomUUID(),
         cwd,
         streams: new Set(),
         admissions: new Map(),
         blocked: false,
         childConsumption: new Set(),
+        onApprovalRecoveryStart: recordApprovalRecoveryStart,
         heldRuntimeTurns: new Set(),
         mcpRecovering: 0,
         waiters: new HostedApprovalWaiters(),
@@ -2953,6 +3010,7 @@ export function registerHostedSessionOpenRoutes({
               throw new HostedToolRecoveryRequiredError(
                 'Original Prompt is missing.',
               );
+            res.locals['coldOpenApprovalResume'] = true;
             resume = { promptId: unsettled, text, parts: [] };
           }
         }
@@ -3540,11 +3598,13 @@ export function registerHostedSessionOpenRoutes({
         error(res, 409, cause.code);
       } else if (
         cause instanceof ManagedSessionStoreHttpError &&
-        cause.remoteCode === 'managed_session_writer_conflict'
+        (cause.remoteCode === 'managed_session_writer_conflict' ||
+          cause.remoteCode === 'managed_session_writer_boot_lapsed')
       ) {
-        // A fenced-but-alive predecessor's writer lease is the one 409 whose
-        // wait self-heals when the lease lapses; it must not collapse into
-        // the generic open failure, or the wait dies at the budget instead.
+        // A fenced-but-alive predecessor's writer lease, or this boot's own
+        // lapsed boot lease, is a 409 whose wait self-heals when the lease
+        // lapses or the boot polls again; it must not collapse into the
+        // generic open failure, or the wait dies at the budget instead.
         error(res, 409, cause.remoteCode);
       } else if (cause instanceof ManagedSessionAlreadyExistsError) {
         error(res, 409, 'managed_session_already_exists');
