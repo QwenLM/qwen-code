@@ -10,6 +10,7 @@ import type { LoadedSettings } from '../../config/settings.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { captureHookExecutionOwner } from '@qwen-code/qwen-code-core/hooks/hook-execution-context.js';
 import { fireNotificationHook } from '@qwen-code/qwen-code-core/core/toolHookTriggers.js';
+import { setHookTerminalSequenceSink } from '@qwen-code/qwen-code-core/hooks/hook-terminal-sequence.js';
 import { NotificationType } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type { TerminalNotification } from './useTerminalNotification.js';
 import type {
@@ -67,6 +68,15 @@ export const useAttentionNotifications = ({
       ? 'task-complete'
       : 'all';
   const approvalNotificationsEnabled = notificationMode === 'all';
+
+  // Hook `terminalSequence` values from every event are written while the
+  // UI is mounted; the writer rejects anything outside the allowlist.
+  useEffect(() => {
+    if (!config) return;
+    return setHookTerminalSequenceSink(config, (sequence) => {
+      terminal.writeTerminalSequence(sequence);
+    });
+  }, [config, terminal]);
 
   const awaitingNotificationSentRef = useRef(false);
   const respondingElapsedRef = useRef(0);
@@ -227,15 +237,9 @@ export const useAttentionNotifications = ({
             'Waiting for input',
             undefined,
             captureHookExecutionOwner(config, null),
-          )
-            .then((hookResult) => {
-              if (hookResult.terminalSequence) {
-                terminal.writeTerminalSequence(hookResult.terminalSequence);
-              }
-            })
-            .catch(() => {
-              // Silently ignore errors - fireNotificationHook has internal error handling
-            });
+          ).catch(() => {
+            // Silently ignore errors - fireNotificationHook has internal error handling
+          });
         }
         idleNotificationSentRef.current = true;
       }

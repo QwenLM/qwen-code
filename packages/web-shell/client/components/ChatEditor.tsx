@@ -206,6 +206,7 @@ import {
   resolveToolbarModelLabel,
   type ToolbarDropdownItem,
 } from './toolbarDropdown';
+import { ToolbarPopoverTooltip } from './ToolbarPopoverTooltip';
 import styles from './ChatEditor.module.css';
 import popoverStyles from './GitModePopover.module.css';
 
@@ -1369,16 +1370,11 @@ function ToolbarPopover({
       }}
     >
       {tooltip ? (
-        <TooltipProvider delayDuration={300}>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <PopoverTrigger ref={triggerRef} asChild>
-                {trigger}
-              </PopoverTrigger>
-            </TooltipTrigger>
-            <TooltipContent side="top">{tooltip}</TooltipContent>
-          </Tooltip>
-        </TooltipProvider>
+        <ToolbarPopoverTooltip open={open} content={tooltip}>
+          <PopoverTrigger ref={triggerRef} asChild>
+            {trigger}
+          </PopoverTrigger>
+        </ToolbarPopoverTooltip>
       ) : (
         <PopoverTrigger ref={triggerRef} asChild>
           {trigger}
@@ -2229,7 +2225,7 @@ export const ChatEditor = memo(
       fileUploadDirectory,
       fileDropAction,
       composerVariant = 'default',
-      composerGlowEnabled = !welcomeComposer,
+      composerGlowEnabled = false,
       modelPicker,
     } = useWebShellCustomization();
     const [advancedMode, setAdvancedMode] = useState(false);
