@@ -5,6 +5,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -59,6 +61,7 @@ function makeStatus(
     storage: {
       status: 'ok',
       dataDirectoryBytes: 18 * 1024 * 1024,
+      dataDirectoryBytesTruncated: false,
       databaseBytes: 12 * 1024 * 1024,
       logsBytes: 512 * 1024,
       diskFreeBytes: 42 * 1024 * 1024 * 1024,
@@ -73,6 +76,8 @@ function makeStatus(
       retiring: 0,
       retired: 1,
       stale: 0,
+      truncated: false,
+      itemsTruncated: false,
       items: [
         {
           id: 'abcdef012345',
@@ -237,11 +242,21 @@ describe('ManagedLocalOpsCard', () => {
     const logPre = container.querySelector(
       '[data-managed-local-log-output="true"]',
     );
+    expect(logPre?.getAttribute('dir')).toBe('ltr');
     expect(logPre?.textContent).toContain('[server] boot complete');
     expect(logPre?.textContent).toContain('Bearer <redacted>');
     expect(
       container.querySelector('[data-managed-local-log-redacted="1"]'),
     ).not.toBeNull();
+
+    const serverSourceBtn = container.querySelector<HTMLButtonElement>(
+      '[data-managed-local-log-source="server"]',
+    );
+    const harnessSourceBtn = container.querySelector<HTMLButtonElement>(
+      '[data-managed-local-log-source="harness"]',
+    );
+    expect(serverSourceBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(harnessSourceBtn?.getAttribute('aria-pressed')).toBe('false');
 
     // Copy button writes sanitized lines to clipboard.
     const copyBtn = container.querySelector<HTMLButtonElement>(
@@ -255,11 +270,8 @@ describe('ManagedLocalOpsCard', () => {
     );
 
     // Switching log source while open fetches harness.log immediately.
-    const harnessBtn = container.querySelector<HTMLButtonElement>(
-      '[data-managed-local-log-source="harness"]',
-    );
     await act(async () => {
-      harnessBtn!.click();
+      harnessSourceBtn!.click();
     });
     expect(requestedPaths).toContain(
       '/managed/local/ops/logs?source=harness&tailLines=200',
@@ -268,6 +280,149 @@ describe('ManagedLocalOpsCard', () => {
       container.querySelector('[data-managed-local-log-output="true"]')
         ?.textContent,
     ).toContain('[harness] boot complete');
+    expect(serverSourceBtn?.getAttribute('aria-pressed')).toBe('false');
+    expect(harnessSourceBtn?.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('clears the previous source payload when fetching another source fails', async () => {
+    const request = vi.fn(async (reqPath: string) => {
+      if (reqPath === '/managed/local/ops/status') {
+        return new Response(JSON.stringify(makeStatus()), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (reqPath === '/managed/local/ops/logs?source=server&tailLines=200') {
+        return new Response(JSON.stringify(makeLogsPayload('server')), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (reqPath === '/managed/local/ops/logs?source=harness&tailLines=200') {
+        return new Response(JSON.stringify({ error: 'log_read_failed' }), {
+          status: 500,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    });
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedLocalOpsCard request={request} />
+        </I18nProvider>,
+      );
+    });
+    const fetchBtn = container.querySelector<HTMLButtonElement>(
+      '[data-managed-local-log-fetch="true"]',
+    );
+    await act(async () => {
+      fetchBtn!.click();
+    });
+    expect(
+      container.querySelector('[data-managed-local-log-output="true"]')
+        ?.textContent,
+    ).toContain('[server] boot complete');
+
+    const harnessBtn = container.querySelector<HTMLButtonElement>(
+      '[data-managed-local-log-source="harness"]',
+    );
+    await act(async () => {
+      harnessBtn!.click();
+    });
+    expect(container.textContent).toContain('Failed to load logs');
+    expect(container.textContent).toContain('log_read_failed');
+    expect(
+      container.querySelector('[data-managed-local-log-output="true"]'),
+    ).toBeNull();
+    expect(container.textContent).not.toContain('[server] boot complete');
+  });
+
+  it('refetches when the refreshKey prop advances', async () => {
+    const request = vi.fn(
+      async () =>
+        new Response(JSON.stringify(makeStatus()), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    );
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedLocalOpsCard request={request} refreshKey={0} />
+        </I18nProvider>,
+      );
+    });
+    expect(request).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedLocalOpsCard request={request} refreshKey={1} />
+        </I18nProvider>,
+      );
+    });
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it('discloses partial storage walks and bounded worker scans', async () => {
+    const partial = makeStatus({
+      storage: {
+        ...makeStatus().storage,
+        dataDirectoryBytesTruncated: true,
+      },
+      workers: {
+        ...makeStatus().workers,
+        truncated: true,
+      },
+    });
+    const request = vi.fn(
+      async () =>
+        new Response(JSON.stringify(partial), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    );
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedLocalOpsCard request={request} />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      container.querySelector('[data-managed-local-storage-partial="true"]')
+        ?.textContent,
+    ).toContain('Partial');
+    expect(
+      container.querySelector('[data-managed-local-workers-truncated="true"]')
+        ?.textContent,
+    ).toContain('256');
+  });
+
+  it('uses theme-distinct secondary surfaces and LTR isolation in the stylesheet', () => {
+    const css = readFileSync(
+      resolve(__dirname, 'ManagedLocalOpsCard.module.css'),
+      'utf8',
+    );
+    const block = (selector: string) => {
+      const start = css.indexOf(selector);
+      expect(start).toBeGreaterThanOrEqual(0);
+      return css.slice(start, css.indexOf('}', start) + 1);
+    };
+    for (const selector of [
+      '.subcard {',
+      '.workerChip {',
+      '.logPre {',
+      '.button:hover:not(:disabled) {',
+    ]) {
+      const body = block(selector);
+      expect(body).toContain('--secondary');
+      expect(body).not.toContain('--muted');
+    }
+    const logPre = block('.logPre {');
+    expect(logPre).toContain('direction: ltr');
+    expect(logPre).toContain('unicode-bidi: isolate');
+    expect(logPre).toContain('text-align: left');
   });
 
   it('hides cleanly when the daemon returns 404 for /managed/local/ops/status', async () => {
@@ -325,6 +480,7 @@ describe('ManagedLocalOpsCard', () => {
       storage: {
         status: 'unavailable',
         dataDirectoryBytes: null,
+        dataDirectoryBytesTruncated: false,
         databaseBytes: null,
         logsBytes: null,
         diskFreeBytes: null,
@@ -340,6 +496,8 @@ describe('ManagedLocalOpsCard', () => {
         retiring: 0,
         retired: 0,
         stale: 0,
+        truncated: false,
+        itemsTruncated: false,
         items: [],
         error: 'runtime_directory_symlink_refused',
       },

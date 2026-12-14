@@ -6,7 +6,12 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
-import type { DaemonClient } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonClient,
+  ManagedLocalLogSource,
+  ManagedLocalOpsLogsResponse,
+  ManagedLocalOpsStatusResponse,
+} from '@qwen-code/sdk/daemon';
 import { getDaemonToken } from '../../config/daemon';
 import { createDaemonRestRequest } from '../../daemon/rest-request.js';
 import { useCopiedFlash } from '../../hooks/useCopiedFlash';
@@ -17,98 +22,13 @@ import {
 } from '../../utils/clipboard';
 import styles from './ManagedLocalOpsCard.module.css';
 
-export type ManagedLocalLogSource = 'server' | 'harness';
-
-export interface ManagedLocalOpsStatus {
-  schemaVersion: 1;
-  generatedAt: string;
-  overallStatus: 'ok' | 'degraded' | 'error';
-  dataDirectory: string | null;
-  java: {
-    status: 'up' | 'down' | 'degraded' | 'unreachable';
-    ready: boolean;
-    httpStatus: number | null;
-    pid: number | null;
-    pidAlive: boolean | null;
-    actuatorStatus: string | null;
-    components: Record<string, string>;
-    checkedAt: string;
-    latencyMs: number;
-    error?: string;
-  };
-  harness: {
-    status: 'ok' | 'draining' | 'degraded' | 'unavailable';
-    state: string | null;
-    pollStatus: string | null;
-    pid: number | null;
-    pidAlive: boolean | null;
-    instanceId: string | null;
-    startedAt: string | null;
-    lastPollAt: string | null;
-    updatedAt: string | null;
-    stale: boolean;
-    error?: string;
-  };
-  storage: {
-    status: 'ok' | 'unavailable';
-    dataDirectoryBytes: number | null;
-    databaseBytes: number | null;
-    logsBytes: number | null;
-    diskFreeBytes: number | null;
-    diskTotalBytes: number | null;
-    diskUsedPercent: number | null;
-    error?: string;
-  };
-  workers: {
-    status: 'ok' | 'unavailable';
-    total: number;
-    alive: number;
-    ready: number;
-    retiring: number;
-    retired: number;
-    stale: number;
-    items: Array<{
-      id: string;
-      state: string;
-      pid: number;
-      alive: boolean;
-      sameBoot: boolean | null;
-      version: number;
-    }>;
-    error?: string;
-  };
-  takeover: {
-    startedAt: string | null;
-    uptimeMs: number | null;
-    writerLeaseDurationMs: number;
-    leaseTakeoverRemainingMs: number;
-    leaseTakeoverActive: boolean;
-    phase: 'settling' | 'steady';
-    adoptableWorkers: number;
-  };
-  logs: {
-    sources: Array<{
-      source: ManagedLocalLogSource;
-      available: boolean;
-      sizeBytes: number | null;
-      updatedAt: string | null;
-    }>;
-  };
-}
-
-export interface ManagedLocalOpsLogsPayload {
-  schemaVersion: 1;
-  source: ManagedLocalLogSource;
-  tailLines: number;
-  maxTailLines: number;
-  maxBytes: number;
-  sizeBytes: number;
-  truncatedByBytes: boolean;
-  truncatedByLines: boolean;
-  redactedLines: number;
-  updatedAt: string;
-  lines: string[];
-}
+export type {
+  ManagedLocalLogSource,
+  ManagedLocalOpsLogsResponse,
+  ManagedLocalOpsStatusResponse,
+} from '@qwen-code/sdk/daemon';
+export type ManagedLocalOpsStatus = ManagedLocalOpsStatusResponse;
+export type ManagedLocalOpsLogsPayload = ManagedLocalOpsLogsResponse;
 
 export interface ManagedLocalOpsCardProps {
   request?: (path: string, init?: RequestInit) => Promise<Response>;
@@ -477,6 +397,16 @@ export function ManagedLocalOpsCard({
                   {formatBytes(status.storage.dataDirectoryBytes)}
                 </span>
               </div>
+              {status.storage.dataDirectoryBytesTruncated && (
+                <div
+                  className={styles.row}
+                  data-managed-local-storage-partial="true"
+                >
+                  <span className={styles.rowValue}>
+                    {t('managedLocalOps.storage.partial')}
+                  </span>
+                </div>
+              )}
               <div className={styles.row}>
                 <span className={styles.rowLabel}>
                   {t('managedLocalOps.storage.databaseSize')}
@@ -588,6 +518,16 @@ export function ManagedLocalOpsCard({
                   ))}
                 </div>
               )}
+              {(status.workers.truncated || status.workers.itemsTruncated) && (
+                <div
+                  className={styles.muted}
+                  data-managed-local-workers-truncated="true"
+                >
+                  {status.workers.truncated
+                    ? t('managedLocalOps.workers.truncated')
+                    : t('managedLocalOps.workers.itemsTruncated')}
+                </div>
+              )}
             </div>
           </div>
 
@@ -606,6 +546,7 @@ export function ManagedLocalOpsCard({
                     <button
                       key={source}
                       type="button"
+                      aria-pressed={active}
                       className={`${styles.button} ${active ? styles.buttonActive : ''}`}
                       data-managed-local-log-source={source}
                       onClick={() => {
@@ -713,6 +654,7 @@ export function ManagedLocalOpsCard({
                       </div>
                     ) : (
                       <pre
+                        dir="ltr"
                         className={styles.logPre}
                         data-managed-local-log-output="true"
                       >

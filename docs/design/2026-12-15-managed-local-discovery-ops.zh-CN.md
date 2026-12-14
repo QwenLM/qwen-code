@@ -88,16 +88,17 @@
 
 #### `GET /managed/local/ops/status`
 
-并发汇总以下只读诊断切片，各切片独立容错降级（单个探针异常不拖垮整体状态响应）：
+并发汇总以下六个只读诊断切片，各切片独立容错降级（单个探针异常不拖垮整体状态响应）：
 
-1. **Java 控制面（`java`）：** 以 2 秒超时、`redirect: 'manual'` 探测 `${javaUrl}/actuator/health/readiness`，提取顶层状态与组件安全状态（`readinessState`、`db`、`harnessContract`），并在已知 `javaPid` 时核查进程存活。
-2. **Hosted Harness（`harness`）：** 以 `O_NOFOLLOW` + 常规文件校验 + 64 KiB 上限读取 `<dataDir>/harness/hosted-harness-health.json`，返回 `state`、`pollStatus`、`pid`、`pidAlive`、`instanceId`、`startedAt`、`lastPollAt`、`updatedAt` 以及陈旧判定（距 `updatedAt` 超 `60s` 或进程已退出）。
-3. **存储与磁盘（`storage`）：** 通过 `lstat` 有界遍历 `<dataDir>`（绝不跟随软链、限制深度与条目数）统计 `dataDirectoryBytes`、`databaseBytes`（`<dataDir>/database`）与 `logsBytes`（`<dataDir>/logs`），并通过 `fs.promises.statfs(dataDirectory)` 计算磁盘可用/总容量与已用百分比。
-4. **持久化 Runtime Worker（`workers`）：** 扫描 Java `LocalRuntimeStore` 写入的 `<dataDir>/runtime/*.json`（拒绝软链、单文件上限 64 KiB、最多 256 个文件）。Linux 下对 `ticks:<n>` 核对 `/proc/<pid>/stat` 启动 ticks 并排除僵尸/退出态（避免 PID 复用误判），非 Linux 回退至 `isProcessAlive(pid)`。汇总 `total`、`alive`、`ready`、`retiring`、`retired`、`stale` 及至多 50 条 worker 摘要。
-5. **优雅重启与 SQL Writer 租约接管（`takeover`）：** 基于 `startedAt` 与默认 SQL writer 租约周期 `DEFAULT_SQL_WRITER_LEASE_DURATION_MS`（`60_000ms`，与 `application.yml` 中 `qwen.managed-agent.session-store.writer-lease-duration: 60s` 对齐）计算：
+1. **Java 控制面（`java`）：** 以 2 秒超时、`redirect: 'manual'` 探测 `${javaUrl}/actuator/health/readiness`，并用流式读取限制响应体最多 `64 KiB`（达到上限即取消 reader，而非无界 `response.text()` 全量缓冲），提取顶层状态与组件安全状态（`readinessState`、`db`、`harnessContract`），并在已知 `javaPid` 时核查进程存活。
+2. **Hosted Harness（`harness`）：** 以 `O_NOFOLLOW` + 常规文件校验 + 64 KiB 上限读取 `<dataDir>/harness/hosted-harness-health.json`，返回 `state`（生产端状态 `ACCEPTING | QUIESCING | DRAINED`）、`pollStatus`、`pid`、`pidAlive`、`instanceId`、带范围校验的时间戳字段（越界数值归一为 `null` 而不抛异常）以及陈旧判定（距 `updatedAt` 超 `60s` 或进程已退出）。`QUIESCING`/`DRAINED` 映射为 `status: 'draining'`；`DRAINED` 或进程退出使 `overallStatus` 升为 `'error'`。
+3. **存储与磁盘（`storage`）：** 独立统计 `<dataDir>/database` 与 `<dataDir>/logs`，再与其余 `<dataDir>` 条目的有界 `lstat` 遍历（绝不跟随软链、跳过已统计的顶层目录、限制深度 4 与 2000 条目）相加；当有界遍历被截断时置 `dataDirectoryBytesTruncated: true`，保证总计绝不小于已测量子项。通过 `fs.promises.statfs(dataDirectory)` 计算磁盘可用/总容量与已用百分比。
+4. **持久化 Runtime Worker（`workers`）：** 扫描 Java `LocalRuntimeStore` 写入的 `<dataDir>/runtime/*.json`（拒绝软链、单文件上限 64 KiB、最多读取 256 个文件）。当记录文件超过 256 个时按 `lstat` mtime 降序挑选最新记录，并通过 `truncated` / `itemsTruncated` 披露 256 文件与 50 条摘要上限。Linux 下对 `ticks:<n>` 核对 `/proc/<pid>/stat` 启动 ticks 并排除僵尸/退出态（避免 PID 复用误判），非 Linux 回退至 `isProcessAlive(pid)`。启动前的 `INTENT` / `LAUNCHING` 记录（`pid: 0`）不计为陈旧。汇总 `total`、`alive`、`ready`、`retiring`、`retired`、`stale` 及至多 50 条 worker 摘要。
+5. **优雅重启与 SQL Writer 租约接管（`takeover`）：** 基于 `startedAt`（在启动 Java 控制面进程前捕获）与默认 SQL writer 租约周期 `DEFAULT_SQL_WRITER_LEASE_DURATION_MS`（`60_000ms`，与 `application.yml` 中 `qwen.managed-agent.session-store.writer-lease-duration: 60s` 对齐）计算：
    - `uptimeMs`、`writerLeaseDurationMs`、`leaseTakeoverRemainingMs`、`leaseTakeoverActive`
    - `phase: 'settling' | 'steady'`
-   - `adoptableWorkers`：可由新 Broker 接管的存活持久化 worker 数量。
+   - `adoptableWorkers`：可被新 Broker 接管的存活 `READY` 持久化 worker 数量（`workers.ready`）。
+   - 接管窗口仅在 `adoptableWorkers > 0` 时启用；无存活可接管 worker 的冷启动返回 `leaseTakeoverRemainingMs: 0`、`leaseTakeoverActive: false`、`phase: 'steady'`。
 6. **日志可用性（`logs.sources`）：** 通过安全 `lstat` 返回 `server` 与 `harness` 日志的 `available`、`sizeBytes` 与 `updatedAt`。
 
 #### `GET /managed/local/ops/logs?source=server|harness&tailLines=200`
@@ -105,22 +106,22 @@
 - **来源白名单：** 仅允许 `'server'`（`logs/server.log`）与 `'harness'`（`logs/harness.log`），其余一律返回 `400 { error: 'invalid_log_source' }`。
 - **行数约束：** 默认 `200`，范围 `[1, 1000]`；非正整数返回 `400 { error: 'invalid_tail_lines' }`。
 - **文件系统加固：**
-  - 通过 `lstat` 确认 `<dataDir>` 与 `<dataDir>/logs` 均为非软链目录。
+  - 通过 `lstat` 确认 `<dataDir>` 与 `<dataDir>/logs` 均为非软链目录：软链 -> `403 log_symlink_refused`、不存在 -> `404 log_not_found`、非常规目录 -> `403 log_not_regular_file`、其余 I/O 错误 -> `500 log_read_failed`（不再误报为篡改拒绝）。
   - 以 `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` 打开日志文件（不支持 `O_NOFOLLOW` 的平台辅以 `lstat` 与 `(dev, ino)` 校验）。
   - 校验 `fh.stat().isFile()`，拒绝软链（`403 log_symlink_refused`）及 FIFO/目录/套接字等非常规文件（`403 log_not_regular_file`），且不会因无写者 FIFO 阻塞。
   - 在 `finally` 中通过 best-effort `fh.close().catch(() => {})` 释放文件描述符。
-- **有界读取：** 最多从文件末尾读取 `256 KiB`，若从文件中段起读则丢弃首条残行，单行超过 4 KiB 截断，剥离控制字符并对每行执行 `redactManagedLocalLogLine`。
+- **有界读取：** 最多从文件末尾读取 `256 KiB`；若从文件中段起读则丢弃首条残行，若窗口内完全没有换行则保留该残行最新的一段截断尾部而非最旧字节。单行超过 4 KiB 在脱敏后再截断；剥离 ANSI/CSI/OSC 转义、C0/C1/DEL 控制字符、格式字符（`\p{Cf}`，含双向覆盖与零宽字符）、行/段分隔符 `U+2028`/`U+2029` 与变体选择符，并对每行执行 `redactManagedLocalLogLine`（精确字面量 + 模式 + URL 编码形态）。
 
 ### 5.3 WebShell 运维视图（`ManagedLocalOpsCard.tsx`）
 
-- 新建独立组件 `packages/web-shell/client/components/managed/ManagedLocalOpsCard.tsx`、配套样式模块 `ManagedLocalOpsCard.module.css` 及支持 transcript stub 剥离的多语言目录 `managed-local-ops-messages.ts` / `.transcript-stub.ts`（完整覆盖 `en`、`zh-CN`、`zh-TW`、`ru`、`ar` 5 种语言），注册进 `vite.lib.config.ts` 并接入各语言 catalog。
+- 新建独立组件 `packages/web-shell/client/components/managed/ManagedLocalOpsCard.tsx`、配套样式模块 `ManagedLocalOpsCard.module.css` 及支持 transcript stub 剥离的多语言目录 `managed-local-ops-messages.ts` / `.transcript-stub.ts`（完整覆盖 `en`、`zh-CN`、`zh-TW`、`ru`、`ar` 5 种语言），注册进 `vite.lib.config.ts` 并接入各语言 catalog。`/managed/local/ops` 的 DTO 统一定义在 `@qwen-code/sdk/daemon` 并由 CLI 生产端与 WebShell 消费端共同导入。卡片表面色使用 `--secondary`（在明暗主题均不同于 `--card`），等宽日志 `<pre>` 同时设置 `dir="ltr"` 与 `direction: ltr; unicode-bidi: isolate`，保证 RTL 语言下日志仍可正常阅读。
 - 在 `DaemonStatusDialog.tsx` 的总览标签页以最小接线挂载（仅当 `managedLocalOpsEnabled` 为真时渲染，默认读取 `hasManagedAppMarker()`，并由 `App.tsx` 在 `managedAgentProvider` 激活时传入），对普通非 Managed Daemon 零额外请求。
 - 功能包含：
   - 整体健康状态徽标与手动刷新按钮；
   - Java 控制面 readiness 与组件摘要、Hosted Harness `state`/`pollStatus`/`pid`；
-  - 数据目录、H2 数据库、日志体积与磁盘余量；
-  - 持久化 runtime worker 存活摘要与重启后 SQL writer 租约接管倒计时提示；
-  - 按需拉取 `server.log` / `harness.log` 尾部日志（含刷新、复制与截断/脱敏提示）。
+  - 数据目录（含部分统计披露）、H2 数据库、日志体积与磁盘余量；
+  - 持久化 runtime worker 存活摘要（含截断披露）与门控后的 SQL writer 租约接管倒计时提示；
+  - 按需拉取 `server.log` / `harness.log` 尾部日志（含来源 `aria-pressed` 状态、刷新、复制与截断/脱敏提示）。
 
 ## 6. 验收标准
 

@@ -23,12 +23,11 @@ const MODULE = './client/components/managed/managed-local-ops-messages.ts';
 const STUB =
   './client/components/managed/managed-local-ops-messages.transcript-stub.ts';
 
+const EN_KEYS = Object.keys(realCatalog.MANAGED_LOCAL_OPS_MESSAGES_EN).sort();
+
 describe('managed-local-ops i18n catalog parity & transcript stub', () => {
   it('defines every key across all five locale packs and spreads them into the catalogs', () => {
-    const enKeys = Object.keys(
-      realCatalog.MANAGED_LOCAL_OPS_MESSAGES_EN,
-    ).sort();
-    expect(enKeys.length).toBeGreaterThan(20);
+    expect(EN_KEYS.length).toBeGreaterThan(20);
 
     for (const [name, pack] of [
       ['ZH', realCatalog.MANAGED_LOCAL_OPS_MESSAGES_ZH],
@@ -37,7 +36,7 @@ describe('managed-local-ops i18n catalog parity & transcript stub', () => {
       ['AR', realCatalog.MANAGED_LOCAL_OPS_MESSAGES_AR],
     ] as const) {
       expect(`${name}:${Object.keys(pack).sort().join(',')}`).toBe(
-        `${name}:${enKeys.join(',')}`,
+        `${name}:${EN_KEYS.join(',')}`,
       );
     }
 
@@ -47,7 +46,7 @@ describe('managed-local-ops i18n catalog parity & transcript stub', () => {
       ['RU', RU],
       ['AR', AR],
     ] as const) {
-      for (const key of enKeys) {
+      for (const key of EN_KEYS) {
         expect(`${name}:${key}:${Object.hasOwn(catalog, key)}`).toBe(
           `${name}:${key}:true`,
         );
@@ -55,44 +54,100 @@ describe('managed-local-ops i18n catalog parity & transcript stub', () => {
     }
   });
 
-  it('translates every non-invariant key away from English and keeps zh-TW strictly traditional', () => {
-    const vars = {
-      ms: 14,
-      pid: 4242,
-      free: '42 GiB',
-      total: '100 GiB',
-      percent: 58,
-      alive: 2,
-      ready: 2,
-      stale: 1,
-      retired: 1,
-      seconds: 60,
-      remaining: 35,
-      workers: 2,
-      lines: 20,
-      size: '12 KiB',
-      count: 3,
+  it('translates every non-invariant key away from English, preserves placeholders, and keeps zh-TW strictly traditional', () => {
+    const varsA = {
+      ms: 883,
+      pid: 864201,
+      free: '911 GiB',
+      total: 907,
+      percent: 61.7,
+      alive: 711,
+      ready: 733,
+      stale: 757,
+      retired: 787,
+      seconds: 617,
+      remaining: 641,
+      workers: 709,
+      lines: 503,
+      size: '947 KiB',
+      count: 421,
     };
-    const invariant = new Set([
-      'managedLocalOps.java.title',
-      'managedLocalOps.harness.title',
-    ]);
-    for (const key of Object.keys(realCatalog.MANAGED_LOCAL_OPS_MESSAGES_EN)) {
-      const en = getTranslator('en')(key, vars);
-      expect(en).not.toBe(key);
+    const varsB = {
+      ms: 887,
+      pid: 864203,
+      free: '929 GiB',
+      total: 919,
+      percent: 67.9,
+      alive: 811,
+      ready: 833,
+      stale: 857,
+      retired: 887,
+      seconds: 631,
+      remaining: 653,
+      workers: 719,
+      lines: 509,
+      size: '953 KiB',
+      count: 431,
+    };
+    const paramNames = [
+      'ms',
+      'pid',
+      'free',
+      'total',
+      'percent',
+      'alive',
+      'ready',
+      'stale',
+      'retired',
+      'seconds',
+      'remaining',
+      'workers',
+      'lines',
+      'size',
+      'count',
+    ] as const;
+    // Only `zh-CN` intentionally shares the untranslated Harness product name.
+    const invariantByLocale = new Set(['zh-CN:managedLocalOps.harness.title']);
+
+    let interpolatedKeyCount = 0;
+
+    for (const key of EN_KEYS) {
+      const enA = getTranslator('en')(key, varsA);
+      const enB = getTranslator('en')(key, varsB);
+      expect(enA).not.toBe(key);
+
+      const activeParams = paramNames.filter(
+        (param) =>
+          enA.includes(String(varsA[param])) &&
+          enB.includes(String(varsB[param])) &&
+          enA !== enB,
+      );
+      if (activeParams.length > 0) {
+        interpolatedKeyCount += 1;
+      }
+
       for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
-        const translated = getTranslator(language)(key, vars);
-        expect(translated).not.toBe(key);
-        if (!invariant.has(key)) {
-          expect(`${language}:${key}:${translated}`).not.toBe(
-            `${language}:${key}:${en}`,
+        const translatedA = getTranslator(language)(key, varsA);
+        const translatedB = getTranslator(language)(key, varsB);
+        expect(translatedA, `${language}:${key}`).not.toBe(key);
+        if (!invariantByLocale.has(`${language}:${key}`)) {
+          expect(translatedA, `${language}:${key}`).not.toBe(enA);
+        }
+        for (const param of activeParams) {
+          expect(translatedA, `${language}:${key}:${param}`).toContain(
+            String(varsA[param]),
+          );
+          expect(translatedB, `${language}:${key}:${param}`).toContain(
+            String(varsB[param]),
           );
         }
         if (language === 'zh-TW') {
-          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+          expect(`${key}: ${translatedA}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
         }
       }
     }
+
+    expect(interpolatedKeyCount).toBeGreaterThanOrEqual(11);
   });
 
   it('keeps one empty transcript stub per real export and registers it in vite.lib.config.ts', () => {

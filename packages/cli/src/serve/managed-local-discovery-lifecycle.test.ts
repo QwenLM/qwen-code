@@ -137,5 +137,34 @@ describe('managed local front-door discovery lifecycle', () => {
 
     expect(fs.existsSync(discoveryPath)).toBe(false);
     expect(readDaemonDiscoveries(discoveryDir).entries).toEqual([]);
+
+    const plainHandle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        workspace: workspaceDir,
+        token: publicToken,
+        mode: 'http-bridge',
+        requireAuth: true,
+        serveWebShell: false,
+      },
+      {
+        bridge: makeFakeBridge(),
+        installSignalHandlers: false,
+        preheatBridge: false,
+      },
+    );
+    try {
+      const plainPort = Number(new URL(plainHandle.url).port);
+      const plainEntries = readDaemonDiscoveries(discoveryDir).entries;
+      const plainRecord = plainEntries.find(
+        (item) => item.record.port === plainPort,
+      )?.record;
+      expect(plainRecord).toBeDefined();
+      expect('managedLocal' in plainRecord!).toBe(false);
+      expect(plainRecord!.managedLocal).toBeUndefined();
+    } finally {
+      await plainHandle.close();
+    }
   });
 });

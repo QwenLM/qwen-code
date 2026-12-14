@@ -16,6 +16,11 @@ import {
 import path from 'node:path';
 import type { Application } from 'express';
 import { redactLogCredentials } from '@qwen-code/acp-bridge/logRedaction';
+import type {
+  ManagedLocalLogSource,
+  ManagedLocalOpsLogsResponse,
+  ManagedLocalOpsStatusResponse,
+} from '@qwen-code/sdk/daemon';
 import { isProcessAlive } from './daemon-discovery.js';
 import {
   HOSTED_HARNESS_HEALTH_FILENAME,
@@ -26,120 +31,35 @@ import {
   type ManagedLocalWebOptions,
 } from './managed-local-web.js';
 
+export type {
+  ManagedLocalLogSource,
+  ManagedLocalOpsLogsResponse,
+  ManagedLocalOpsStatusResponse,
+  ManagedLocalOpsWorkerItem,
+} from '@qwen-code/sdk/daemon';
+
 export const DEFAULT_SQL_WRITER_LEASE_DURATION_MS = 60_000;
 export const DEFAULT_LOG_TAIL_LINES = 200;
 export const MAX_LOG_TAIL_LINES = 1_000;
 export const MAX_LOG_READ_BYTES = 256 * 1024;
+export const STORAGE_WALK_MAX_DEPTH = 4;
+export const STORAGE_WALK_MAX_ENTRIES = 2_000;
+export const MAX_RUNTIME_WORKER_FILES = 256;
+export const MAX_RUNTIME_WORKER_ITEMS = 50;
+export const MAX_ACTUATOR_BODY_BYTES = 64 * 1024;
 
 const MAX_LINE_LENGTH = 4_096;
 const MAX_JSON_RECORD_BYTES = 64 * 1024;
-const MAX_ACTUATOR_BODY_BYTES = 64 * 1024;
 const JAVA_PROBE_TIMEOUT_MS = 2_000;
 const HARNESS_STALE_THRESHOLD_MS = 60_000;
-const STORAGE_WALK_MAX_DEPTH = 4;
-const STORAGE_WALK_MAX_ENTRIES = 2_000;
-const MAX_RUNTIME_WORKER_FILES = 256;
-const MAX_RUNTIME_WORKER_ITEMS = 50;
 const MIN_EXACT_SECRET_LENGTH = 8;
 const REDACTED = '<redacted>';
+const MEASURED_TOP_LEVEL_DIRS = new Set(['database', 'logs']);
 
-const LOG_SOURCES = {
+const LOG_SOURCES: Record<ManagedLocalLogSource, string> = {
   server: 'server.log',
   harness: 'harness.log',
-} as const;
-
-export type ManagedLocalLogSource = keyof typeof LOG_SOURCES;
-
-export interface ManagedLocalOpsStatusResponse {
-  schemaVersion: 1;
-  generatedAt: string;
-  overallStatus: 'ok' | 'degraded' | 'error';
-  dataDirectory: string | null;
-  java: {
-    status: 'up' | 'down' | 'degraded' | 'unreachable';
-    ready: boolean;
-    httpStatus: number | null;
-    pid: number | null;
-    pidAlive: boolean | null;
-    actuatorStatus: string | null;
-    components: Record<string, string>;
-    checkedAt: string;
-    latencyMs: number;
-    error?: string;
-  };
-  harness: {
-    status: 'ok' | 'draining' | 'degraded' | 'unavailable';
-    state: string | null;
-    pollStatus: string | null;
-    pid: number | null;
-    pidAlive: boolean | null;
-    instanceId: string | null;
-    startedAt: string | null;
-    lastPollAt: string | null;
-    updatedAt: string | null;
-    stale: boolean;
-    error?: string;
-  };
-  storage: {
-    status: 'ok' | 'unavailable';
-    dataDirectoryBytes: number | null;
-    databaseBytes: number | null;
-    logsBytes: number | null;
-    diskFreeBytes: number | null;
-    diskTotalBytes: number | null;
-    diskUsedPercent: number | null;
-    error?: string;
-  };
-  workers: {
-    status: 'ok' | 'unavailable';
-    total: number;
-    alive: number;
-    ready: number;
-    retiring: number;
-    retired: number;
-    stale: number;
-    items: Array<{
-      id: string;
-      state: string;
-      pid: number;
-      alive: boolean;
-      sameBoot: boolean | null;
-      version: number;
-    }>;
-    error?: string;
-  };
-  takeover: {
-    startedAt: string | null;
-    uptimeMs: number | null;
-    writerLeaseDurationMs: number;
-    leaseTakeoverRemainingMs: number;
-    leaseTakeoverActive: boolean;
-    phase: 'settling' | 'steady';
-    adoptableWorkers: number;
-  };
-  logs: {
-    sources: Array<{
-      source: ManagedLocalLogSource;
-      available: boolean;
-      sizeBytes: number | null;
-      updatedAt: string | null;
-    }>;
-  };
-}
-
-export interface ManagedLocalOpsLogsResponse {
-  schemaVersion: 1;
-  source: ManagedLocalLogSource;
-  tailLines: number;
-  maxTailLines: number;
-  maxBytes: number;
-  sizeBytes: number;
-  truncatedByBytes: boolean;
-  truncatedByLines: boolean;
-  redactedLines: number;
-  updatedAt: string;
-  lines: string[];
-}
+};
 
 export interface ManagedLocalDiagnosticsDeps {
   now?: () => number;
@@ -154,8 +74,9 @@ export interface ManagedLocalDiagnosticsDeps {
 /* eslint-disable no-control-regex */
 const ANSI_CSI_RE = /\u001b\[[0-?]*[ -/]*[@-~]/gu;
 const ANSI_OSC_RE = /\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/gu;
-const UNSAFE_CONTROL_RE = /[\u0000-\u0008\u000b-\u001f\u007f]/gu;
+const UNSAFE_CONTROL_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu;
 /* eslint-enable no-control-regex */
+const UNSAFE_INVISIBLE_RE = /[\p{Cf}\u2028\u2029]|\p{Variation_Selector}/gu;
 
 const MANAGED_SECRET_PATTERNS: ReadonlyArray<{
   pattern: RegExp;
@@ -213,7 +134,8 @@ export function redactManagedLocalLogLine(
   const cleaned = line
     .replace(ANSI_OSC_RE, '')
     .replace(ANSI_CSI_RE, '')
-    .replace(UNSAFE_CONTROL_RE, '');
+    .replace(UNSAFE_CONTROL_RE, '')
+    .replace(UNSAFE_INVISIBLE_RE, '');
   let result = cleaned;
   for (const secret of exactSecrets) {
     if (secret.length >= MIN_EXACT_SECRET_LENGTH && result.includes(secret)) {
@@ -470,6 +392,31 @@ async function isDurableWorkerAlive(
   return processAlive(pid);
 }
 
+async function readBoundedResponseText(
+  response: Response,
+  maxBytes: number,
+): Promise<string> {
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (total < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      const remaining = maxBytes - total;
+      const slice =
+        value.byteLength <= remaining ? value : value.subarray(0, remaining);
+      chunks.push(slice);
+      total += slice.byteLength;
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  return Buffer.concat(chunks, total).toString('utf8');
+}
+
 async function probeJavaControlPlane(
   javaBaseUrl: URL,
   javaPid: number | undefined,
@@ -494,7 +441,10 @@ async function probeJavaControlPlane(
     let actuatorStatus: string | null = null;
     const components: Record<string, string> = {};
     try {
-      const raw = (await response.text()).slice(0, MAX_ACTUATOR_BODY_BYTES);
+      const raw = await readBoundedResponseText(
+        response,
+        MAX_ACTUATOR_BODY_BYTES,
+      );
       if (raw.trim().startsWith('{')) {
         const parsed: unknown = JSON.parse(raw);
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
@@ -564,14 +514,17 @@ async function probeJavaControlPlane(
 }
 
 function toIsoTimestamp(value: unknown): string | null {
-  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-    return new Date(value).toISOString();
+  let ms: number;
+  if (typeof value === 'number') {
+    ms = value;
+  } else if (typeof value === 'string' && value.trim().length > 0) {
+    ms = Date.parse(value);
+  } else {
+    return null;
   }
-  if (typeof value === 'string' && value.trim().length > 0) {
-    const parsed = Date.parse(value);
-    return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
-  }
-  return null;
+  if (!Number.isFinite(ms) || ms <= 0) return null;
+  const date = new Date(ms);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
 function unavailableHarness(
@@ -679,7 +632,7 @@ async function readHarnessHealthSummary(
     (updatedAtMs !== null && nowMs - updatedAtMs > HARNESS_STALE_THRESHOLD_MS);
 
   const status =
-    state === 'DRAINING'
+    state === 'QUIESCING' || state === 'DRAINED'
       ? 'draining'
       : state === 'ACCEPTING' && pollStatus === 'ok' && !stale
         ? 'ok'
@@ -699,24 +652,39 @@ async function readHarnessHealthSummary(
   };
 }
 
+interface DirWalkResult {
+  bytes: number;
+  truncated: boolean;
+}
+
 async function computeDirectoryBytesNoFollow(
   dirPath: string,
   budget: { remaining: number },
   depth: number = 0,
-): Promise<number> {
-  if (depth > STORAGE_WALK_MAX_DEPTH || budget.remaining <= 0) return 0;
+  skipTopLevelNames?: ReadonlySet<string>,
+): Promise<DirWalkResult> {
+  if (depth > STORAGE_WALK_MAX_DEPTH || budget.remaining <= 0) {
+    return { bytes: 0, truncated: true };
+  }
   const dirStatus = await assertNoSymlinkDir(dirPath);
-  if (dirStatus !== 'ok') return 0;
+  if (dirStatus !== 'ok') {
+    return { bytes: 0, truncated: dirStatus === 'error' };
+  }
 
   let total = 0;
+  let truncated = false;
   let names: string[];
   try {
     names = await readdir(dirPath);
   } catch {
-    return 0;
+    return { bytes: 0, truncated: true };
   }
   for (const name of names) {
-    if (budget.remaining <= 0) break;
+    if (budget.remaining <= 0) {
+      truncated = true;
+      break;
+    }
+    if (depth === 0 && skipTopLevelNames?.has(name)) continue;
     budget.remaining -= 1;
     const entryPath = path.join(dirPath, name);
     try {
@@ -724,18 +692,24 @@ async function computeDirectoryBytesNoFollow(
       if (info.isSymbolicLink()) continue;
       if (info.isFile()) {
         total += info.size;
-      } else if (info.isDirectory() && depth < STORAGE_WALK_MAX_DEPTH) {
-        total += await computeDirectoryBytesNoFollow(
-          entryPath,
-          budget,
-          depth + 1,
-        );
+      } else if (info.isDirectory()) {
+        if (depth < STORAGE_WALK_MAX_DEPTH) {
+          const sub = await computeDirectoryBytesNoFollow(
+            entryPath,
+            budget,
+            depth + 1,
+          );
+          total += sub.bytes;
+          if (sub.truncated) truncated = true;
+        } else {
+          truncated = true;
+        }
       }
     } catch {
       // Skip entries removed or rotated during scan.
     }
   }
-  return total;
+  return { bytes: total, truncated };
 }
 
 function unavailableStorage(
@@ -744,6 +718,7 @@ function unavailableStorage(
   return {
     status: 'unavailable',
     dataDirectoryBytes: null,
+    dataDirectoryBytesTruncated: false,
     databaseBytes: null,
     logsBytes: null,
     diskFreeBytes: null,
@@ -768,19 +743,26 @@ async function readStorageSummary(
   }
 
   try {
-    const [dataDirectoryBytes, databaseBytes, logsBytes, fsStats] =
-      await Promise.all([
-        computeDirectoryBytesNoFollow(dataDirectory, {
-          remaining: STORAGE_WALK_MAX_ENTRIES,
-        }),
-        computeDirectoryBytesNoFollow(path.join(dataDirectory, 'database'), {
-          remaining: STORAGE_WALK_MAX_ENTRIES,
-        }),
-        computeDirectoryBytesNoFollow(path.join(dataDirectory, 'logs'), {
-          remaining: STORAGE_WALK_MAX_ENTRIES,
-        }),
-        statfs(dataDirectory).catch(() => null),
-      ]);
+    const [databaseWalk, logsWalk, otherWalk, fsStats] = await Promise.all([
+      computeDirectoryBytesNoFollow(path.join(dataDirectory, 'database'), {
+        remaining: STORAGE_WALK_MAX_ENTRIES,
+      }),
+      computeDirectoryBytesNoFollow(path.join(dataDirectory, 'logs'), {
+        remaining: STORAGE_WALK_MAX_ENTRIES,
+      }),
+      computeDirectoryBytesNoFollow(
+        dataDirectory,
+        { remaining: STORAGE_WALK_MAX_ENTRIES },
+        0,
+        MEASURED_TOP_LEVEL_DIRS,
+      ),
+      statfs(dataDirectory).catch(() => null),
+    ]);
+    const databaseBytes = databaseWalk.bytes;
+    const logsBytes = logsWalk.bytes;
+    const dataDirectoryBytes = databaseBytes + logsBytes + otherWalk.bytes;
+    const dataDirectoryBytesTruncated =
+      databaseWalk.truncated || logsWalk.truncated || otherWalk.truncated;
 
     let diskFreeBytes: number | null = null;
     let diskTotalBytes: number | null = null;
@@ -814,6 +796,7 @@ async function readStorageSummary(
     return {
       status: 'ok',
       dataDirectoryBytes,
+      dataDirectoryBytesTruncated,
       databaseBytes,
       logsBytes,
       diskFreeBytes,
@@ -846,6 +829,8 @@ function emptyWorkers(
     retiring: 0,
     retired: 0,
     stale: 0,
+    truncated: false,
+    itemsTruncated: false,
     items: [],
     ...(error ? { error } : {}),
   };
@@ -888,10 +873,31 @@ async function readRuntimeWorkersSummary(
       readdir(runtimeDir),
       readBootId(),
     ]);
-    const jsonFiles = names
-      .filter((name) => name.endsWith('.json'))
-      .sort()
-      .slice(0, MAX_RUNTIME_WORKER_FILES);
+    const jsonNames = names.filter((name) => name.endsWith('.json'));
+    const truncated = jsonNames.length > MAX_RUNTIME_WORKER_FILES;
+    let jsonFiles: string[];
+    if (truncated) {
+      const withTimes = await Promise.all(
+        jsonNames.map(async (name) => {
+          try {
+            const info = await lstat(path.join(runtimeDir, name));
+            return {
+              name,
+              mtimeMs:
+                info.isFile() && !info.isSymbolicLink() ? info.mtimeMs : -1,
+            };
+          } catch {
+            return { name, mtimeMs: -1 };
+          }
+        }),
+      );
+      jsonFiles = withTimes
+        .sort((a, b) => b.mtimeMs - a.mtimeMs || a.name.localeCompare(b.name))
+        .slice(0, MAX_RUNTIME_WORKER_FILES)
+        .map((entry) => entry.name);
+    } else {
+      jsonFiles = jsonNames.sort();
+    }
 
     let total = 0;
     let aliveCount = 0;
@@ -953,7 +959,11 @@ async function readRuntimeWorkersSummary(
       if (alive) {
         aliveCount += 1;
         if (state === 'READY') readyCount += 1;
-      } else if (state !== 'RETIRED') {
+      } else if (
+        state !== 'RETIRED' &&
+        state !== 'INTENT' &&
+        state !== 'LAUNCHING'
+      ) {
         staleCount += 1;
       }
       if (state === 'RETIRING') retiringCount += 1;
@@ -985,20 +995,12 @@ async function readRuntimeWorkersSummary(
       retiring: retiringCount,
       retired: retiredCount,
       stale: staleCount,
+      truncated,
+      itemsTruncated: items.length > MAX_RUNTIME_WORKER_ITEMS,
       items: items.slice(0, MAX_RUNTIME_WORKER_ITEMS),
     };
   } catch (error) {
-    return {
-      status: 'unavailable',
-      total: 0,
-      alive: 0,
-      ready: 0,
-      retiring: 0,
-      retired: 0,
-      stale: 0,
-      items: [],
-      error: sanitizeErrorText(error, exactSecrets),
-    };
+    return emptyWorkers('unavailable', sanitizeErrorText(error, exactSecrets));
   }
 }
 
@@ -1101,15 +1103,19 @@ export async function collectManagedLocalOpsStatus(
   const uptimeMs = Number.isFinite(startedAtMs)
     ? Math.max(0, nowMs - startedAtMs)
     : null;
+  const adoptableWorkers = workers.ready;
   const leaseTakeoverRemainingMs =
-    uptimeMs !== null ? Math.max(0, writerLeaseDurationMs - uptimeMs) : 0;
+    adoptableWorkers > 0 && uptimeMs !== null
+      ? Math.max(0, writerLeaseDurationMs - uptimeMs)
+      : 0;
   const leaseTakeoverActive = leaseTakeoverRemainingMs > 0;
 
   const hasConfiguredDataDir = Boolean(dataDirectory);
   const overallStatus: ManagedLocalOpsStatusResponse['overallStatus'] =
     java.status === 'down' ||
     java.status === 'unreachable' ||
-    harness.state === 'STOPPED' ||
+    harness.state === 'DRAINED' ||
+    harness.pidAlive === false ||
     (hasConfiguredDataDir && harness.status === 'unavailable')
       ? 'error'
       : java.status === 'degraded' ||
@@ -1137,7 +1143,7 @@ export async function collectManagedLocalOpsStatus(
       leaseTakeoverRemainingMs,
       leaseTakeoverActive,
       phase: leaseTakeoverActive ? 'settling' : 'steady',
-      adoptableWorkers: workers.alive,
+      adoptableWorkers,
     },
     logs,
   };
@@ -1181,8 +1187,11 @@ export async function readManagedLocalLogTail(
   if (logsDirCheck === 'missing') {
     return { ok: false, status: 404, error: 'log_not_found' };
   }
-  if (logsDirCheck !== 'ok') {
+  if (logsDirCheck === 'not_dir') {
     return { ok: false, status: 403, error: 'log_not_regular_file' };
+  }
+  if (logsDirCheck === 'error') {
+    return { ok: false, status: 500, error: 'log_read_failed' };
   }
 
   const fileName = LOG_SOURCES[source];
@@ -1218,10 +1227,13 @@ export async function readManagedLocalLogTail(
     );
     let text = rawBuffer.toString('utf8');
     const truncatedByBytes = startOffset > 0;
+    let singlePartialLine = false;
     if (truncatedByBytes) {
       const firstNewline = text.indexOf('\n');
       if (firstNewline >= 0) {
         text = text.slice(firstNewline + 1);
+      } else {
+        singlePartialLine = true;
       }
     }
 
@@ -1248,9 +1260,11 @@ export async function readManagedLocalLogTail(
         exactSecrets,
       );
       if (redacted) redactedLines += 1;
-      return safeLine.length > MAX_LINE_LENGTH
-        ? `${safeLine.slice(0, MAX_LINE_LENGTH)}… [truncated]`
-        : safeLine;
+      if (safeLine.length <= MAX_LINE_LENGTH) return safeLine;
+      if (singlePartialLine) {
+        return `… ${safeLine.slice(-(MAX_LINE_LENGTH - 2))}`;
+      }
+      return `${safeLine.slice(0, MAX_LINE_LENGTH)}… [truncated]`;
     });
 
     return {
@@ -1331,16 +1345,20 @@ export function mountManagedLocalDiagnostics(
       return;
     }
 
-    const result = await readManagedLocalLogTail(
-      options,
-      source,
-      tailLines,
-      deps,
-    );
-    if (!result.ok) {
-      res.status(result.status).json({ error: result.error });
-      return;
+    try {
+      const result = await readManagedLocalLogTail(
+        options,
+        source,
+        tailLines,
+        deps,
+      );
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      res.json(result.payload);
+    } catch {
+      res.status(500).json({ error: 'log_read_failed' });
     }
-    res.json(result.payload);
   });
 }

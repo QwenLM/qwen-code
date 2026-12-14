@@ -291,6 +291,7 @@ export async function runManagedLocalServe(
       },
       true,
     );
+    const startedAt = new Date().toISOString();
     const serverChild = start(
       'server',
       runtime.java,
@@ -372,7 +373,6 @@ export async function runManagedLocalServe(
     await bootstrap.body?.cancel();
     if (failure) throw failure;
     if (closing) throw new Error('Managed startup interrupted.');
-    const startedAt = new Date().toISOString();
     frontDoor = await runQwenServe(
       {
         port: options.port,

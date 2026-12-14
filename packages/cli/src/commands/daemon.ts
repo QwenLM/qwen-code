@@ -33,6 +33,7 @@ import {
   writeStdoutLine,
 } from '../utils/stdioHelpers.js';
 import { sanitizeTerminalText } from '../ui/utils/textUtils.js';
+import { shellQuotePath } from './review/lib/shell-quote.js';
 
 const HEALTH_TIMEOUT_MS = 1_000;
 const DETAIL_TIMEOUT_MS = 1_500;
@@ -1518,7 +1519,7 @@ export function buildDaemonRestartPlan(
 ): DaemonRestartPlan {
   if (record.managedLocal?.enabled) {
     const dataDirArg = record.managedLocal.dataDirectory
-      ? ` --managed-data-dir ${JSON.stringify(record.managedLocal.dataDirectory)}`
+      ? ` --managed-data-dir ${shellQuotePath(record.managedLocal.dataDirectory)}`
       : '';
     return {
       error:

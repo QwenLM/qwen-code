@@ -86,7 +86,7 @@
 }
 
 .button:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--muted) 65%, transparent);
+  background: var(--secondary);
 }
 
 .button:disabled {
@@ -132,7 +132,7 @@
   padding: 10px 12px;
   border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
   border-radius: 8px;
-  background: color-mix(in srgb, var(--muted) 24%, transparent);
+  background: color-mix(in srgb, var(--secondary) 65%, transparent);
   min-width: 0;
 }
 
@@ -193,7 +193,7 @@
   border: 1px solid var(--border);
   font-size: 11px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  background: var(--card);
+  background: var(--secondary);
 }
 
 .logsSection {
@@ -235,11 +235,14 @@
   overflow: auto;
   border-radius: 8px;
   border: 1px solid var(--border);
-  background: color-mix(in srgb, var(--muted) 40%, var(--card));
+  background: var(--secondary);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 11px;
   line-height: 1.5;
   white-space: pre;
+  direction: ltr;
+  unicode-bidi: isolate;
+  text-align: left;
   color: var(--foreground);
 }
 

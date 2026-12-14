@@ -5,7 +5,15 @@
  */
 
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -19,6 +27,9 @@ import {
   HOSTED_HARNESS_HEALTH_FORMAT,
 } from './hosted-harness-health.js';
 import {
+  MAX_ACTUATOR_BODY_BYTES,
+  MAX_RUNTIME_WORKER_FILES,
+  STORAGE_WALK_MAX_ENTRIES,
   collectManagedLocalOpsStatus,
   mountManagedLocalDiagnostics,
   readManagedLocalLogTail,
@@ -247,17 +258,31 @@ describe('managed-local diagnostics routes & helpers', () => {
       }),
     );
     await writeFile(
-      path.join(dataDir, 'runtime', 'worker-recycled.json'),
+      path.join(dataDir, 'runtime', 'worker-intent.json'),
       JSON.stringify({
         version: 1,
         handle: JSON.stringify({
           resourceId: '1111222233334444',
           bootId: 'boot-current',
         }),
-        state: 'READY',
-        pid: 5002,
-        started: 'ticks:11111',
-        endpoint: 'http://127.0.0.1:49998',
+        state: 'INTENT',
+        pid: 0,
+        started: '',
+        endpoint: '',
+      }),
+    );
+    await writeFile(
+      path.join(dataDir, 'runtime', 'worker-launching.json'),
+      JSON.stringify({
+        version: 1,
+        handle: JSON.stringify({
+          resourceId: '2222333344445555',
+          bootId: 'boot-current',
+        }),
+        state: 'LAUNCHING',
+        pid: 0,
+        started: '',
+        endpoint: '',
       }),
     );
     await writeFile(
@@ -286,14 +311,11 @@ describe('managed-local diagnostics routes & helpers', () => {
       }),
       {
         now: () => nowMs,
-        processAlive: (pid) =>
-          pid === 4001 || pid === 4242 || pid === 5001 || pid === 5002,
+        processAlive: (pid) => pid === 4001 || pid === 4242 || pid === 5001,
         readLinuxBootId: async () => 'boot-current',
         readLinuxProcStat: async (pid) => {
           const pad = Array.from({ length: 18 }, () => '0').join(' ');
           if (pid === 5001) return `5001 (node) S ${pad} 98765 0`;
-          // Recycled PID has different start ticks -> must be classified stale.
-          if (pid === 5002) return `5002 (node) S ${pad} 77777 0`;
           return '';
         },
       },
@@ -314,17 +336,20 @@ describe('managed-local diagnostics routes & helpers', () => {
     expect(status.harness.pidAlive).toBe(true);
     expect(status.harness.stale).toBe(false);
     expect(status.storage.status).toBe('ok');
+    expect(status.storage.dataDirectoryBytesTruncated).toBe(false);
     expect(status.storage.databaseBytes).toBe(4096);
     expect(status.storage.logsBytes).toBeGreaterThan(0);
     expect(status.storage.dataDirectoryBytes).toBeGreaterThanOrEqual(4096);
     expect(status.storage.diskFreeBytes).toBeGreaterThan(0);
     expect(status.workers).toMatchObject({
       status: 'ok',
-      total: 3,
+      total: 4,
       alive: 1,
       ready: 1,
-      stale: 1,
+      stale: 0,
       retired: 1,
+      truncated: false,
+      itemsTruncated: false,
     });
     expect(status.workers.items[0]).toEqual({
       id: 'abcdef012345',
@@ -375,32 +400,185 @@ describe('managed-local diagnostics routes & helpers', () => {
     expect(steady.takeover.leaseTakeoverRemainingMs).toBe(0);
   });
 
-  it('marks degraded/error states when Java is down or Harness is draining/stale', async () => {
+  it.skipIf(process.platform !== 'linux')(
+    'classifies a recycled PID with mismatched Linux start ticks as stale',
+    async () => {
+      await rm(path.join(dataDir, 'runtime'), { recursive: true, force: true });
+      await mkdir(path.join(dataDir, 'runtime'), { recursive: true });
+      await writeFile(
+        path.join(dataDir, 'runtime', 'worker-recycled.json'),
+        JSON.stringify({
+          version: 1,
+          handle: JSON.stringify({
+            resourceId: '1111222233334444',
+            bootId: 'boot-current',
+          }),
+          state: 'READY',
+          pid: 5002,
+          started: 'ticks:11111',
+        }),
+      );
+      const pad = Array.from({ length: 18 }, () => '0').join(' ');
+      const status = await collectManagedLocalOpsStatus(makeOptions(), {
+        now: () => 1_800_000_020_000,
+        processAlive: () => true,
+        readLinuxBootId: async () => 'boot-current',
+        readLinuxProcStat: async (pid) =>
+          pid === 5002 ? `5002 (node) S ${pad} 77777 0` : '',
+      });
+      expect(status.workers.total).toBe(1);
+      expect(status.workers.alive).toBe(0);
+      expect(status.workers.stale).toBe(1);
+      expect(status.workers.items[0]?.alive).toBe(false);
+    },
+  );
+
+  it('treats a cold start with no runtime records as steady and counts only READY workers as adoptable', async () => {
+    const nowMs = 1_800_000_200_000;
+    await rm(path.join(dataDir, 'runtime'), { recursive: true, force: true });
+    await mkdir(path.join(dataDir, 'runtime'), { recursive: true });
+
+    const cold = await collectManagedLocalOpsStatus(
+      makeOptions({
+        localOps: {
+          startedAt: new Date(nowMs).toISOString(),
+          javaPid: process.pid,
+          harnessPid: process.pid,
+        },
+      }),
+      {
+        now: () => nowMs,
+        processAlive: () => true,
+        readLinuxBootId: async () => 'boot-current',
+      },
+    );
+    expect(cold.takeover).toMatchObject({
+      phase: 'steady',
+      leaseTakeoverActive: false,
+      leaseTakeoverRemainingMs: 0,
+      adoptableWorkers: 0,
+    });
+
+    for (const [name, state, pid] of [
+      ['ready.json', 'READY', 6001],
+      ['retiring.json', 'RETIRING', 6002],
+    ] as const) {
+      await writeFile(
+        path.join(dataDir, 'runtime', name),
+        JSON.stringify({
+          version: 1,
+          handle: JSON.stringify({ resourceId: `${name}-resource` }),
+          state,
+          pid,
+          started: '',
+        }),
+      );
+    }
+    const restart = await collectManagedLocalOpsStatus(
+      makeOptions({
+        localOps: {
+          startedAt: new Date(nowMs - 20_000).toISOString(),
+          javaPid: process.pid,
+          harnessPid: process.pid,
+        },
+      }),
+      {
+        now: () => nowMs,
+        processAlive: () => true,
+        readLinuxBootId: async () => 'boot-current',
+      },
+    );
+    expect(restart.workers).toMatchObject({ ready: 1, retiring: 1, alive: 2 });
+    expect(restart.takeover).toMatchObject({
+      adoptableWorkers: 1,
+      phase: 'settling',
+      leaseTakeoverActive: true,
+      leaseTakeoverRemainingMs: 40_000,
+    });
+  });
+
+  it('maps producer Harness states, detects staleness and dead PIDs, and tolerates out-of-range timestamps', async () => {
+    const nowMs = 1_800_000_300_000;
+    const harnessFile = path.join(
+      dataDir,
+      'harness',
+      HOSTED_HARNESS_HEALTH_FILENAME,
+    );
+    const writeHealth = (patch: Record<string, unknown>) =>
+      writeFile(
+        harnessFile,
+        JSON.stringify({
+          format: HOSTED_HARNESS_HEALTH_FORMAT,
+          pid: 4242,
+          instanceId: 'managed-local',
+          state: 'ACCEPTING',
+          pollStatus: 'ok',
+          updatedAt: nowMs - 2_000,
+          ...patch,
+        }),
+      );
+
+    await writeHealth({ state: 'QUIESCING' });
+    const quiescing = await collectManagedLocalOpsStatus(makeOptions(), {
+      now: () => nowMs,
+      processAlive: () => true,
+    });
+    expect(quiescing.java.status).toBe('up');
+    expect(quiescing.harness.status).toBe('draining');
+    expect(quiescing.overallStatus).toBe('degraded');
+
+    await writeHealth({ state: 'DRAINED' });
+    const drained = await collectManagedLocalOpsStatus(makeOptions(), {
+      now: () => nowMs,
+      processAlive: () => true,
+    });
+    expect(drained.harness.status).toBe('draining');
+    expect(drained.overallStatus).toBe('error');
+
+    await writeHealth({ updatedAt: nowMs - 65_000 });
+    const stale = await collectManagedLocalOpsStatus(makeOptions(), {
+      now: () => nowMs,
+      processAlive: () => true,
+    });
+    expect(stale.harness.stale).toBe(true);
+    expect(stale.harness.status).toBe('degraded');
+    expect(stale.overallStatus).toBe('degraded');
+
+    await writeHealth({ updatedAt: nowMs - 1_000 });
+    const deadPid = await collectManagedLocalOpsStatus(makeOptions(), {
+      now: () => nowMs,
+      processAlive: (pid) => pid !== 4242,
+    });
+    expect(deadPid.harness.pidAlive).toBe(false);
+    expect(deadPid.harness.stale).toBe(true);
+    expect(deadPid.overallStatus).toBe('error');
+
+    await writeHealth({
+      startedAt: 1e16,
+      lastPollAt: 9e15,
+      updatedAt: 1e16,
+    });
+    const outOfRange = await collectManagedLocalOpsStatus(makeOptions(), {
+      now: () => nowMs,
+      processAlive: () => true,
+    });
+    expect(outOfRange.harness.startedAt).toBeNull();
+    expect(outOfRange.harness.lastPollAt).toBeNull();
+    expect(outOfRange.harness.updatedAt).toBeNull();
+  });
+
+  it('marks error states when Java is down', async () => {
     javaHandler = (_req, res) => {
       res.statusCode = 503;
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({ status: 'DOWN' }));
     };
-    const nowMs = 1_800_000_100_000;
-    await writeFile(
-      path.join(dataDir, 'harness', HOSTED_HARNESS_HEALTH_FILENAME),
-      JSON.stringify({
-        format: HOSTED_HARNESS_HEALTH_FORMAT,
-        pid: 4242,
-        instanceId: 'managed-local',
-        state: 'DRAINING',
-        pollStatus: 'backoff',
-        updatedAt: nowMs - 2_000,
-      }),
-    );
-
     const status = await collectManagedLocalOpsStatus(makeOptions(), {
-      now: () => nowMs,
+      now: () => 1_800_000_400_000,
       processAlive: () => true,
     });
     expect(status.java.status).toBe('down');
     expect(status.java.ready).toBe(false);
-    expect(status.harness.status).toBe('draining');
     expect(status.overallStatus).toBe('error');
   });
 
@@ -477,6 +655,17 @@ describe('managed-local diagnostics routes & helpers', () => {
       `${entries.join('\n')}\n`,
     );
 
+    // The 260-byte window starts mid-line inside entry 31; with tailLines=10
+    // the dropped partial line must leave exactly the 8 complete lines.
+    const wide = await readManagedLocalLogTail(makeOptions(), 'harness', 10, {
+      maxLogReadBytes: 260,
+    });
+    expect(wide.ok).toBe(true);
+    if (!wide.ok) return;
+    expect(wide.payload.truncatedByBytes).toBe(true);
+    expect(wide.payload.truncatedByLines).toBe(false);
+    expect(wide.payload.lines).toEqual(entries.slice(32));
+
     const res = await readManagedLocalLogTail(makeOptions(), 'harness', 5, {
       maxLogReadBytes: 260,
     });
@@ -487,83 +676,269 @@ describe('managed-local diagnostics routes & helpers', () => {
     expect(res.payload.lines).toEqual(entries.slice(-5));
   });
 
-  it('refuses symlink log files, symlink logs directories, and FIFOs (both unwrited and writer-fed)', async () => {
-    if (process.platform === 'win32') return;
+  it('keeps the newest capped tail when the tail window is a single overlong line without newline', async () => {
+    const tailMarker = 'DISTINCTIVE-TAIL-MARKER';
+    const longLine = `${'head-'.repeat(2000)}${tailMarker}`;
+    await writeFile(path.join(dataDir, 'logs', 'server.log'), longLine);
 
-    const secretOutside = path.join(rootDir, 'outside-secret.txt');
-    await writeFile(secretOutside, 'top-secret-file\n');
-
-    // 1. Symlink log file
-    const serverLog = path.join(dataDir, 'logs', 'server.log');
-    await symlink(secretOutside, serverLog);
-    const symFileRes = await readManagedLocalLogTail(
+    const smallWindow = await readManagedLocalLogTail(
       makeOptions(),
       'server',
-      50,
+      20,
+      { maxLogReadBytes: 512 },
     );
-    expect(symFileRes).toEqual({
-      ok: false,
-      status: 403,
-      error: 'log_symlink_refused',
-    });
-    await rm(serverLog);
+    expect(smallWindow.ok).toBe(true);
+    if (!smallWindow.ok) return;
+    expect(smallWindow.payload.truncatedByBytes).toBe(true);
+    expect(smallWindow.payload.lines).toHaveLength(1);
+    expect(smallWindow.payload.lines[0]!.endsWith(tailMarker)).toBe(true);
+    expect(smallWindow.payload.lines[0]!.startsWith('head-')).toBe(false);
 
-    // 2. Unwrited FIFO -> must not hang (O_NONBLOCK) and must be rejected
-    const fifoPath = path.join(dataDir, 'logs', 'harness.log');
-    execFileSync('mkfifo', [fifoPath]);
-    const unwritedFifoRes = await readManagedLocalLogTail(
+    const largerWindow = await readManagedLocalLogTail(
       makeOptions(),
-      'harness',
-      50,
+      'server',
+      20,
+      { maxLogReadBytes: 6000 },
     );
-    expect(unwritedFifoRes).toEqual({
-      ok: false,
-      status: 403,
-      error: 'log_not_regular_file',
-    });
+    expect(largerWindow.ok).toBe(true);
+    if (!largerWindow.ok) return;
+    expect(largerWindow.payload.lines).toHaveLength(1);
+    expect(largerWindow.payload.lines[0]!.length).toBeLessThanOrEqual(4096);
+    expect(largerWindow.payload.lines[0]!.endsWith(tailMarker)).toBe(true);
+  });
 
-    // 3. Writer-fed FIFO -> arms the regular-file check after open succeeds
-    const writer = spawn(
-      process.execPath,
-      [
-        '-e',
-        `const fs = require('node:fs'); const fd = fs.openSync(${JSON.stringify(fifoPath)}, 'r+'); fs.writeSync(fd, 'hello\\n'); setTimeout(() => fs.closeSync(fd), 3000);`,
-      ],
-      { stdio: 'ignore' },
+  it('strips C1 controls, bidi overrides, zero-width format chars, line separators, and variation selectors', () => {
+    const { text } = redactManagedLocalLogLine(
+      'keep\tdrop\u009b\u202e\u200b\u2028\u2029\ufe0fend',
     );
+    expect(text).toBe('keep\tdropend');
+  });
+
+  it('caps streamed actuator health bodies at MAX_ACTUATOR_BODY_BYTES and cancels the reader', async () => {
+    const chunkSize = 16 * 1024;
+    let pulledBytes = 0;
+    let cancelled = false;
+    const fakeFetch = vi.fn(
+      async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              pulledBytes += chunkSize;
+              controller.enqueue(new Uint8Array(chunkSize).fill(0x20));
+            },
+            cancel() {
+              cancelled = true;
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+    );
+    const status = await collectManagedLocalOpsStatus(makeOptions(), {
+      now: () => 1_800_000_400_000,
+      fetchImpl: fakeFetch as unknown as typeof fetch,
+      processAlive: () => true,
+      readLinuxBootId: async () => null,
+    });
+    expect(status.java.status).toBe('up');
+    expect(status.java.ready).toBe(true);
+    expect(pulledBytes).toBeLessThanOrEqual(
+      MAX_ACTUATOR_BODY_BYTES + chunkSize,
+    );
+    expect(pulledBytes).toBeLessThan(MAX_ACTUATOR_BODY_BYTES * 4);
+    expect(cancelled).toBe(true);
+  });
+
+  it('flags truncated storage walks while keeping the total at least the measured database and logs', async () => {
+    await writeFile(
+      path.join(dataDir, 'database', 'managed.mv.db'),
+      Buffer.alloc(4096, 0x41),
+    );
+    await writeFile(path.join(dataDir, 'logs', 'server.log'), 'x'.repeat(1024));
+    const deepDir = path.join(dataDir, 'other', 'a', 'b', 'c', 'd', 'too-deep');
+    await mkdir(deepDir, { recursive: true });
+    await writeFile(path.join(deepDir, 'file.bin'), Buffer.alloc(128, 0x42));
+
+    const status = await collectManagedLocalOpsStatus(makeOptions(), {
+      now: () => 1_800_000_500_000,
+      processAlive: () => true,
+      readLinuxBootId: async () => null,
+    });
+    expect(status.storage.status).toBe('ok');
+    expect(status.storage.dataDirectoryBytesTruncated).toBe(true);
+    expect(status.storage.dataDirectoryBytes!).toBeGreaterThanOrEqual(
+      status.storage.databaseBytes! + status.storage.logsBytes!,
+    );
+
+    // More entries than the bounded budget also sets the flag.
+    const wideDir = path.join(dataDir, 'wide');
+    await mkdir(wideDir, { recursive: true });
+    for (let offset = 0; offset < STORAGE_WALK_MAX_ENTRIES; offset += 200) {
+      await Promise.all(
+        Array.from(
+          { length: Math.min(200, STORAGE_WALK_MAX_ENTRIES - offset) },
+          (_, index) =>
+            writeFile(path.join(wideDir, `entry-${offset + index}.txt`), 'x'),
+        ),
+      );
+    }
+    const wide = await collectManagedLocalOpsStatus(makeOptions(), {
+      now: () => 1_800_000_500_000,
+      processAlive: () => true,
+      readLinuxBootId: async () => null,
+    });
+    expect(wide.storage.dataDirectoryBytesTruncated).toBe(true);
+    expect(wide.storage.dataDirectoryBytes!).toBeGreaterThanOrEqual(
+      wide.storage.databaseBytes! + wide.storage.logsBytes!,
+    );
+  });
+
+  it('selects the newest 256 worker records by mtime and reports truncation', async () => {
+    await rm(path.join(dataDir, 'runtime'), { recursive: true, force: true });
+    await mkdir(path.join(dataDir, 'runtime'), { recursive: true });
+    const oldTime = new Date(1_000_000_000_000);
+    const newTime = new Date(1_800_000_000_000);
+    const oldNames: string[] = [];
+    for (let index = 0; index < MAX_RUNTIME_WORKER_FILES; index += 1) {
+      const name = `worker-${String(index).padStart(3, '0')}.json`;
+      oldNames.push(name);
+      await writeFile(
+        path.join(dataDir, 'runtime', name),
+        JSON.stringify({
+          version: 1,
+          handle: JSON.stringify({ resourceId: `old-${index}` }),
+          state: 'RETIRED',
+          pid: 0,
+          started: '',
+        }),
+      );
+      await utimes(path.join(dataDir, 'runtime', name), oldTime, oldTime);
+    }
+    // Sort-last filename so alphabetical selection would drop the live worker.
+    const liveName = 'zzz-live.json';
+    await writeFile(
+      path.join(dataDir, 'runtime', liveName),
+      JSON.stringify({
+        version: 1,
+        handle: JSON.stringify({
+          resourceId: 'zzzzzzzzzzzz9999',
+          bootId: 'boot-current',
+        }),
+        state: 'READY',
+        pid: 7001,
+        started: '',
+      }),
+    );
+    await utimes(path.join(dataDir, 'runtime', liveName), newTime, newTime);
+
+    const status = await collectManagedLocalOpsStatus(makeOptions(), {
+      now: () => 1_800_000_600_000,
+      processAlive: (pid) => pid === 7001,
+      readLinuxBootId: async () => 'boot-current',
+    });
+    expect(status.workers.total).toBe(MAX_RUNTIME_WORKER_FILES);
+    expect(status.workers.truncated).toBe(true);
+    expect(status.workers.itemsTruncated).toBe(true);
+    expect(status.workers.alive).toBe(1);
+    expect(status.workers.ready).toBe(1);
+    expect(status.workers.items[0]?.id).toBe('zzzzzzzzzzzz');
+  });
+
+  it('returns 500 log_read_failed when the logs directory probe hits a permission error', async (ctx) => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) {
+      ctx.skip();
+      return;
+    }
+    await chmod(dataDir, 0o600);
     try {
-      await new Promise((resolve) => setTimeout(resolve, 150));
-      const writerFifoRes = await readManagedLocalLogTail(
+      const res = await readManagedLocalLogTail(makeOptions(), 'server', 50);
+      expect(res).toEqual({
+        ok: false,
+        status: 500,
+        error: 'log_read_failed',
+      });
+    } finally {
+      await chmod(dataDir, 0o700);
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses symlink log files, symlink logs directories, and FIFOs (both unwrited and writer-fed)',
+    async () => {
+      const secretOutside = path.join(rootDir, 'outside-secret.txt');
+      await writeFile(secretOutside, 'top-secret-file\n');
+
+      // 1. Symlink log file
+      const serverLog = path.join(dataDir, 'logs', 'server.log');
+      await symlink(secretOutside, serverLog);
+      const symFileRes = await readManagedLocalLogTail(
+        makeOptions(),
+        'server',
+        50,
+      );
+      expect(symFileRes).toEqual({
+        ok: false,
+        status: 403,
+        error: 'log_symlink_refused',
+      });
+      await rm(serverLog);
+
+      // 2. Unwrited FIFO -> must not hang (O_NONBLOCK) and must be rejected
+      const fifoPath = path.join(dataDir, 'logs', 'harness.log');
+      execFileSync('mkfifo', [fifoPath]);
+      const unwritedFifoRes = await readManagedLocalLogTail(
         makeOptions(),
         'harness',
         50,
       );
-      expect(writerFifoRes).toEqual({
+      expect(unwritedFifoRes).toEqual({
         ok: false,
         status: 403,
         error: 'log_not_regular_file',
       });
-    } finally {
-      writer.kill('SIGKILL');
-    }
 
-    // 4. Symlink logs directory
-    const outsideDir = path.join(rootDir, 'outside-logs');
-    await mkdir(outsideDir);
-    await writeFile(path.join(outsideDir, 'server.log'), 'outside\n');
-    await rm(path.join(dataDir, 'logs'), { recursive: true, force: true });
-    await symlink(outsideDir, path.join(dataDir, 'logs'));
-    const symDirRes = await readManagedLocalLogTail(
-      makeOptions(),
-      'server',
-      50,
-    );
-    expect(symDirRes).toEqual({
-      ok: false,
-      status: 403,
-      error: 'log_symlink_refused',
-    });
-  });
+      // 3. Writer-fed FIFO -> arms the regular-file check after open succeeds
+      const writer = spawn(
+        process.execPath,
+        [
+          '-e',
+          `const fs = require('node:fs'); const fd = fs.openSync(${JSON.stringify(fifoPath)}, 'r+'); fs.writeSync(fd, 'hello\\n'); setTimeout(() => fs.closeSync(fd), 3000);`,
+        ],
+        { stdio: 'ignore' },
+      );
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        const writerFifoRes = await readManagedLocalLogTail(
+          makeOptions(),
+          'harness',
+          50,
+        );
+        expect(writerFifoRes).toEqual({
+          ok: false,
+          status: 403,
+          error: 'log_not_regular_file',
+        });
+      } finally {
+        writer.kill('SIGKILL');
+      }
+
+      // 4. Symlink logs directory
+      const outsideDir = path.join(rootDir, 'outside-logs');
+      await mkdir(outsideDir);
+      await writeFile(path.join(outsideDir, 'server.log'), 'outside\n');
+      await rm(path.join(dataDir, 'logs'), { recursive: true, force: true });
+      await symlink(outsideDir, path.join(dataDir, 'logs'));
+      const symDirRes = await readManagedLocalLogTail(
+        makeOptions(),
+        'server',
+        50,
+      );
+      expect(symDirRes).toEqual({
+        ok: false,
+        status: 403,
+        error: 'log_symlink_refused',
+      });
+    },
+  );
 
   it('redacts a secret straddling the 4 KiB line truncation boundary before truncating', async () => {
     const padding = 'a'.repeat(4_085);
@@ -613,7 +988,7 @@ describe('managed-local diagnostics routes & helpers', () => {
     expect(text).toBe('Authorization: <redacted> X-Qwen-Signature: <redacted>');
   });
 
-  it('rejects secondary listener requests with 401 for primary token and 403 primary_listener_required for valid secondary token', async () => {
+  it('rejects secondary listener requests with 401 for primary token and 403 primary_listener_required for valid secondary token', async (ctx) => {
     const primaryUrl = await startFrontDoor(makeOptions());
     const primaryHeaders = {
       Authorization: `Bearer ${SECRETS.publicToken}`,
@@ -629,7 +1004,7 @@ describe('managed-local diagnostics routes & helpers', () => {
     };
     const iface = raStatus.interfaces[0];
     if (!iface) {
-      // Loopback-only container fallback: still prove tagged secondary listener rejects primary token.
+      ctx.skip();
       return;
     }
 

@@ -89,16 +89,17 @@ The following process-local Managed credentials **must never** appear in `daemon
 
 #### `GET /managed/local/ops/status`
 
-Aggregates five read-only diagnostic slices concurrently, failing open per section (degrading only the affected section rather than failing the whole response):
+Aggregates six read-only diagnostic slices concurrently, failing open per section (degrading only the affected section rather than failing the whole response):
 
-1. **Java Control Plane (`java`):** Fetches `${javaUrl}/actuator/health/readiness` with a 2 s timeout and `redirect: 'manual'`. Parses `status` and safe component statuses (`readinessState`, `db`, `harnessContract`). Also checks `javaPid` liveness when known.
-2. **Hosted Harness (`harness`):** Reads `<dataDir>/harness/hosted-harness-health.json` with `O_NOFOLLOW` + regular-file check + 64 KiB cap. Reports `state`, `pollStatus`, `pid`, `pidAlive`, `instanceId`, `startedAt`, `lastPollAt`, `updatedAt`, and staleness (`> 60s` since `updatedAt` or dead PID).
-3. **Storage (`storage`):** Walks `<dataDir>` with `lstat` (never following symlinks, bounded depth/entries) to compute `dataDirectoryBytes`, `databaseBytes` (`<dataDir>/database`), and `logsBytes` (`<dataDir>/logs`), and invokes `fs.promises.statfs(dataDirectory)` for `diskFreeBytes`, `diskTotalBytes`, and `diskUsedPercent`.
-4. **Durable Runtime Workers (`workers`):** Scans `<dataDir>/runtime/*.json` (symlink-refused, 64 KiB/file cap, max 256 files) written by Java `LocalRuntimeStore`. Verifies process liveness using Linux `/proc/<pid>/stat` start-ticks comparison + non-zombie check when `started` uses `ticks:<n>` (preventing recycled-PID false positives), falling back to `isProcessAlive(pid)` elsewhere. Summarizes `total`, `alive`, `ready`, `retiring`, `retired`, `stale`, and up to 50 worker items.
-5. **Graceful Restart & SQL Writer Lease Takeover (`takeover`):** Uses `startedAt` and `DEFAULT_SQL_WRITER_LEASE_DURATION_MS` (`60_000`, matching `qwen.managed-agent.session-store.writer-lease-duration: 60s`) to report:
+1. **Java Control Plane (`java`):** Fetches `${javaUrl}/actuator/health/readiness` with a 2 s timeout and `redirect: 'manual'`. Streams the response body with a 64 KiB byte cap (`ReadableStream` reader cancelled once reached) rather than buffering an unbounded `response.text()`. Parses `status` and safe component statuses (`readinessState`, `db`, `harnessContract`). Also checks `javaPid` liveness when known.
+2. **Hosted Harness (`harness`):** Reads `<dataDir>/harness/hosted-harness-health.json` with `O_NOFOLLOW` + regular-file check + 64 KiB cap. Reports `state` (producer states `ACCEPTING | QUIESCING | DRAINED`), `pollStatus`, `pid`, `pidAlive`, `instanceId`, timestamp fields with range validation (out-of-range numeric timestamps normalize to `null` rather than throwing), and staleness (`> 60s` since `updatedAt` or dead PID). `QUIESCING`/`DRAINED` map to `status: 'draining'`; `DRAINED` or dead PID raises `overallStatus` to `'error'`.
+3. **Storage (`storage`):** Measures `<dataDir>/database` and `<dataDir>/logs` independently, adds them to a bounded `lstat` walk of the remaining `<dataDir>` entries (never following symlinks, skipping the already-measured top-level directories, bounded depth-4 / 2,000 entries), and sets `dataDirectoryBytesTruncated: true` whenever the bounded walk was cut short so the total never silently undercuts its measured parts. Invokes `fs.promises.statfs(dataDirectory)` for `diskFreeBytes`, `diskTotalBytes`, and `diskUsedPercent`.
+4. **Durable Runtime Workers (`workers`):** Scans `<dataDir>/runtime/*.json` (symlink-refused, 64 KiB/file cap, max 256 files). When more than 256 record files exist, candidates are ordered by `lstat` mtime descending so live/newest records are inspected first, and `truncated` / `itemsTruncated` disclose the 256-file and 50-item caps. Verifies process liveness using Linux `/proc/<pid>/stat` start-ticks comparison + non-zombie check when `started` uses `ticks:<n>` (preventing recycled-PID false positives), falling back to `isProcessAlive(pid)` elsewhere. Pre-spawn `INTENT` / `LAUNCHING` records (`pid: 0`) are not counted as stale. Summarizes `total`, `alive`, `ready`, `retiring`, `retired`, `stale`, and up to 50 worker items.
+5. **Graceful Restart & SQL Writer Lease Takeover (`takeover`):** Uses `startedAt` (captured before Java control-plane spawn) and `DEFAULT_SQL_WRITER_LEASE_DURATION_MS` (`60_000`, matching `qwen.managed-agent.session-store.writer-lease-duration: 60s`) to report:
    - `uptimeMs`, `writerLeaseDurationMs`, `leaseTakeoverRemainingMs`, `leaseTakeoverActive`
    - `phase: 'settling' | 'steady'`
-   - `adoptableWorkers`: count of surviving alive durable workers ready for Broker adoption.
+   - `adoptableWorkers`: count of alive `READY` durable workers eligible for Broker adoption (`workers.ready`).
+   - The settling window is gated on `adoptableWorkers > 0`; a cold start with no surviving adoptable workers reports `leaseTakeoverRemainingMs: 0`, `leaseTakeoverActive: false`, and `phase: 'steady'`.
 6. **Log Availability (`logs.sources`):** Safe `lstat` metadata (`available`, `sizeBytes`, `updatedAt`) for `server` and `harness`.
 
 #### `GET /managed/local/ops/logs?source=server|harness&tailLines=200`
@@ -106,22 +107,22 @@ Aggregates five read-only diagnostic slices concurrently, failing open per secti
 - **Source allowlist:** Only `'server'` (`logs/server.log`) and `'harness'` (`logs/harness.log`). Any other value returns `400 { error: 'invalid_log_source' }`.
 - **Line bounds:** Default `200`, minimum `1`, maximum `1000`. Non-positive or non-integer values return `400 { error: 'invalid_tail_lines' }`.
 - **Filesystem hardening:**
-  - Verifies `<dataDir>` and `<dataDir>/logs` are non-symlink directories (`lstat`).
+  - Verifies `<dataDir>` and `<dataDir>/logs` are non-symlink directories (`lstat`): symlink -> `403 log_symlink_refused`, missing -> `404 log_not_found`, non-directory -> `403 log_not_regular_file`, other I/O errors -> `500 log_read_failed` (not misreported as tampering).
   - Opens log file with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` (POSIX; fallback `lstat` + `(dev, ino)` match where `O_NOFOLLOW` is unavailable).
   - Verifies `fh.stat().isFile()` so symlinks (`403 log_symlink_refused`), FIFOs, sockets, and directories (`403 log_not_regular_file`) are rejected without blocking.
   - Always closes the descriptor via best-effort `fh.close().catch(() => {})` in `finally`.
-- **Bounded read:** Reads at most `256 KiB` from the tail of the file, drops a leading partial line when starting mid-file, truncates lines > 4 KiB, strips control characters, and runs `redactManagedLocalLogLine` over every line.
+- **Bounded read:** Reads at most `256 KiB` from the tail of the file; drops a leading partial line when starting mid-file, or — when the window contains no newline at all — keeps the newest capped tail of that partial line rather than its oldest bytes. Single lines > 4 KiB are truncated after redaction, stripping ANSI/CSI/OSC escapes, C0/C1/DEL controls, format characters (`\p{Cf}`, including bidi overrides and zero-width chars), line/paragraph separators `U+2028`/`U+2029`, and variation selectors, and running `redactManagedLocalLogLine` (exact-literal + pattern + URL-encoded scrubbing) over every line.
 
 ### 5.3 WebShell Ops View (`ManagedLocalOpsCard.tsx`)
 
-- New self-contained component `packages/web-shell/client/components/managed/ManagedLocalOpsCard.tsx` + dedicated CSS module `ManagedLocalOpsCard.module.css` + dedicated transcript-stubbed i18n catalog `managed-local-ops-messages.ts` / `.transcript-stub.ts` (all 5 locales: `en`, `zh-CN`, `zh-TW`, `ru`, `ar`), registered in `vite.lib.config.ts` and spread into all 5 locale bundles.
+- New self-contained component `packages/web-shell/client/components/managed/ManagedLocalOpsCard.tsx` + dedicated CSS module `ManagedLocalOpsCard.module.css` + dedicated transcript-stubbed i18n catalog `managed-local-ops-messages.ts` / `.transcript-stub.ts` (all 5 locales: `en`, `zh-CN`, `zh-TW`, `ru`, `ar`), registered in `vite.lib.config.ts` and spread into all 5 locale bundles. The `/managed/local/ops` DTOs live once in `@qwen-code/sdk/daemon` and are imported by both the CLI producer and the WebShell consumer. Card surfaces use the `--secondary` token (distinct from `--card` in both themes), and the monospace log `<pre>` sets `dir="ltr"` plus `direction: ltr; unicode-bidi: isolate` so logs stay readable in RTL locales.
 - Minimal integration in `DaemonStatusDialog.tsx` (Overview tab, rendered only when `managedLocalOpsEnabled` is true — defaulting to `hasManagedAppMarker()`, also passed from `App.tsx` when `managedAgentProvider` is active).
 - Features:
   - Rolled-up health badge + manual refresh button
   - Java control-plane readiness & actuator component statuses + Hosted Harness state / `pollStatus` / PID
-  - Storage metrics (Managed data directory, H2 database size, logs size, free disk space)
-  - Durable runtime worker summary (`alive` / `ready` / `stale` / `retired`) + active SQL writer lease takeover countdown banner during the post-restart settling window
-  - On-demand log drawer/section with source selector (`server.log` / `harness.log`), refresh button, copy button, truncation/redaction indicators, and bounded scrollable monospace viewer.
+  - Storage metrics (Managed data directory with partial-scan disclosure, H2 database size, logs size, free disk space)
+  - Durable runtime worker summary (`alive` / `ready` / `stale` / `retired`, truncation disclosure) + gated SQL writer lease takeover countdown banner during the post-restart settling window
+  - On-demand log drawer/section with source selector (`server.log` / `harness.log`, `aria-pressed` state), refresh button, copy button, truncation/redaction indicators, and bounded scrollable monospace viewer.
 
 ## 6. Acceptance Criteria
 

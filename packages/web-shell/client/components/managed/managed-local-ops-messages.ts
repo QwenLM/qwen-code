@@ -55,11 +55,16 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'managedLocalOps.storage.diskFree': 'Disk available',
   'managedLocalOps.storage.diskUsage': (v) =>
     `${v?.['free'] ?? ''} free of ${v?.['total'] ?? ''} (${v?.['percent'] ?? 0}% used)`,
+  'managedLocalOps.storage.partial': 'Partial (bounded scan)',
   'managedLocalOps.workers.title': 'Durable workers & lease takeover',
   'managedLocalOps.workers.summary': 'Persisted workers',
   'managedLocalOps.workers.summaryCounts': (v) =>
     `${v?.['alive'] ?? 0} alive / ${v?.['total'] ?? 0} total (${v?.['ready'] ?? 0} ready, ${v?.['stale'] ?? 0} stale, ${v?.['retired'] ?? 0} retired)`,
   'managedLocalOps.workers.none': 'No persisted durable workers recorded yet.',
+  'managedLocalOps.workers.truncated':
+    'Scan bounded to the 256 newest worker records',
+  'managedLocalOps.workers.itemsTruncated':
+    'Showing the first 50 summarized workers',
   'managedLocalOps.workers.aliveTag': 'alive',
   'managedLocalOps.workers.staleTag': 'stale',
   'managedLocalOps.takeover.phase': 'SQL writer lease',
@@ -129,11 +134,14 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'managedLocalOps.storage.diskFree': '磁盘余量',
   'managedLocalOps.storage.diskUsage': (v) =>
     `可用 ${v?.['free'] ?? ''} / 共 ${v?.['total'] ?? ''}（已用 ${v?.['percent'] ?? 0}%）`,
+  'managedLocalOps.storage.partial': '部分统计（有界扫描）',
   'managedLocalOps.workers.title': '持久化 Worker 与租约接管',
   'managedLocalOps.workers.summary': '持久化 Worker',
   'managedLocalOps.workers.summaryCounts': (v) =>
     `存活 ${v?.['alive'] ?? 0} / 总计 ${v?.['total'] ?? 0}（就绪 ${v?.['ready'] ?? 0}、陈旧 ${v?.['stale'] ?? 0}、已退役 ${v?.['retired'] ?? 0}）`,
   'managedLocalOps.workers.none': '尚无持久化 Runtime Worker 记录。',
+  'managedLocalOps.workers.truncated': '仅扫描最新 256 条 Worker 记录',
+  'managedLocalOps.workers.itemsTruncated': '仅展示前 50 条 Worker 摘要',
   'managedLocalOps.workers.aliveTag': '存活',
   'managedLocalOps.workers.staleTag': '陈旧',
   'managedLocalOps.takeover.phase': 'SQL Writer 租约',
@@ -204,11 +212,14 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'managedLocalOps.storage.diskFree': '磁碟可用空間',
   'managedLocalOps.storage.diskUsage': (v) =>
     `可用 ${v?.['free'] ?? ''} / 共 ${v?.['total'] ?? ''}（已用 ${v?.['percent'] ?? 0}%）`,
+  'managedLocalOps.storage.partial': '部分統計（有界掃描）',
   'managedLocalOps.workers.title': '持久化 Worker 與租約接管',
   'managedLocalOps.workers.summary': '持久化 Worker',
   'managedLocalOps.workers.summaryCounts': (v) =>
     `存活 ${v?.['alive'] ?? 0} / 總計 ${v?.['total'] ?? 0}（就緒 ${v?.['ready'] ?? 0}、陳舊 ${v?.['stale'] ?? 0}、已退役 ${v?.['retired'] ?? 0}）`,
   'managedLocalOps.workers.none': '尚無持久化 Runtime Worker 紀錄。',
+  'managedLocalOps.workers.truncated': '僅掃描最新 256 筆 Worker 紀錄',
+  'managedLocalOps.workers.itemsTruncated': '僅顯示前 50 筆 Worker 摘要',
   'managedLocalOps.workers.aliveTag': '存活',
   'managedLocalOps.workers.staleTag': '陳舊',
   'managedLocalOps.takeover.phase': 'SQL Writer 租約',
@@ -279,11 +290,16 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
   'managedLocalOps.storage.diskFree': 'Свободно на диске',
   'managedLocalOps.storage.diskUsage': (v) =>
     `Свободно ${v?.['free'] ?? ''} из ${v?.['total'] ?? ''} (занято ${v?.['percent'] ?? 0}%)`,
+  'managedLocalOps.storage.partial': 'Частично (ограниченный обход)',
   'managedLocalOps.workers.title': 'Постоянные воркеры и аренда',
   'managedLocalOps.workers.summary': 'Постоянные воркеры',
   'managedLocalOps.workers.summaryCounts': (v) =>
     `${v?.['alive'] ?? 0} активных / ${v?.['total'] ?? 0} всего (${v?.['ready'] ?? 0} готово, ${v?.['stale'] ?? 0} устарело, ${v?.['retired'] ?? 0} выведено)`,
   'managedLocalOps.workers.none': 'Постоянные воркеры ещё не зарегистрированы.',
+  'managedLocalOps.workers.truncated':
+    'Обход ограничен 256 самыми новыми записями воркеров',
+  'managedLocalOps.workers.itemsTruncated':
+    'Показаны первые 50 сводок по воркерам',
   'managedLocalOps.workers.aliveTag': 'активен',
   'managedLocalOps.workers.staleTag': 'устарел',
   'managedLocalOps.takeover.phase': 'Аренда SQL-записи',
@@ -355,11 +371,14 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
   'managedLocalOps.storage.diskFree': 'المساحة المتاحة على القرص',
   'managedLocalOps.storage.diskUsage': (v) =>
     `متاح ${v?.['free'] ?? ''} من ${v?.['total'] ?? ''} (المستخدم ${v?.['percent'] ?? 0}%)`,
+  'managedLocalOps.storage.partial': 'جزئي (مسح محدود)',
   'managedLocalOps.workers.title': 'العمّال الدائمون وتولي عقد الإيجار',
   'managedLocalOps.workers.summary': 'العمّال الدائمون',
   'managedLocalOps.workers.summaryCounts': (v) =>
     `${v?.['alive'] ?? 0} نشط / ${v?.['total'] ?? 0} إجمالي (${v?.['ready'] ?? 0} جاهز، ${v?.['stale'] ?? 0} قديم، ${v?.['retired'] ?? 0} متقاعد)`,
   'managedLocalOps.workers.none': 'لا توجد سجلات لعمّال دائمين بعد.',
+  'managedLocalOps.workers.truncated': 'اقتصر المسح على أحدث 256 سجل عامل',
+  'managedLocalOps.workers.itemsTruncated': 'تعرض أول 50 ملخصاً للعمّال',
   'managedLocalOps.workers.aliveTag': 'نشط',
   'managedLocalOps.workers.staleTag': 'قديم',
   'managedLocalOps.takeover.phase': 'عقد إيجار كاتب SQL',
