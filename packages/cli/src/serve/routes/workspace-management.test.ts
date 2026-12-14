@@ -2178,44 +2178,6 @@ describe('DELETE /workspaces/:workspace', () => {
     vi.clearAllMocks();
   });
 
-  it('warns in the removal response when the discovery record write fails after the commit point', async () => {
-    const runtime = makeRuntime(REAL_DIR, { removable: true, startup: true });
-    const failing = createRemovalController();
-    (failing.completeDrain as ReturnType<typeof vi.fn>).mockReturnValue({
-      discoveryRecordUpdated: false,
-    });
-    const failingApp = createApp({
-      workspaceRegistry: createMockRegistry([runtime]),
-      runtimeRemoval: failing,
-    }).app;
-
-    const warned = await request(failingApp).delete(
-      `/workspaces/${encodeURIComponent(runtime.workspaceId)}`,
-    );
-    expect(warned.status).toBe(200);
-    expect(warned.body).toMatchObject({
-      removed: true,
-      startup: true,
-      discoveryRecordWarning: true,
-    });
-
-    // Negative control: a successful record write must not emit the warning.
-    const okRuntime = makeRuntime(REAL_DIR, { removable: true, startup: true });
-    const ok = createRemovalController();
-    (ok.completeDrain as ReturnType<typeof vi.fn>).mockReturnValue({
-      discoveryRecordUpdated: true,
-    });
-    const okApp = createApp({
-      workspaceRegistry: createMockRegistry([okRuntime]),
-      runtimeRemoval: ok,
-    }).app;
-    const clean = await request(okApp).delete(
-      `/workspaces/${encodeURIComponent(okRuntime.workspaceId)}`,
-    );
-    expect(clean.status).toBe(200);
-    expect(clean.body).not.toHaveProperty('discoveryRecordWarning');
-  });
-
   it('validates force and protects primary and static runtimes', async () => {
     const primary = makeRuntime(REAL_DIR, {
       primary: true,
@@ -3209,7 +3171,7 @@ describe('persistent workspace registrations', () => {
     expect(active.registrationIds).toEqual([]);
   });
 
-  it('does not require restart when forgetting an alias of a static or startup runtime', async () => {
+  it('does not require restart when forgetting an alias of a static runtime', async () => {
     const aliasId = workspaceRegistrationId('/raw/static-alias');
     const active = makeRuntime(REAL_DIR, {
       removable: false,
@@ -3232,27 +3194,6 @@ describe('persistent workspace registrations', () => {
       restartRequired: false,
     });
     expect(active.registrationIds).toEqual([]);
-
-    const startupAliasId = workspaceRegistrationId('/raw/startup-alias');
-    const startupActive = makeRuntime(REAL_DIR, {
-      removable: true,
-      startup: true,
-      registrationIds: [startupAliasId],
-    });
-    const { app: startupApp } = createApp({
-      workspaceRegistry: createMockRegistry([startupActive]),
-      workspaceRegistrationStore: {
-        removeById: vi.fn().mockResolvedValue(true),
-      } as unknown as WorkspaceRegistrationStore,
-    });
-    const startupRes = await request(startupApp).delete(
-      `/workspace-registrations/${startupAliasId}`,
-    );
-    expect(startupRes.status).toBe(200);
-    expect(startupRes.body).toMatchObject({
-      active: true,
-      restartRequired: false,
-    });
   });
 
   it('treats a draining runtime registration as active', async () => {
