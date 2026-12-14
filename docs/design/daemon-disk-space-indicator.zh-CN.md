@@ -2,7 +2,7 @@
 
 [English](daemon-disk-space-indicator.md) | [简体中文](daemon-disk-space-indicator.zh-CN.md)
 
-状态：已随 #19842 合入（2026-12-10）；合入后第 2–10 轮评审加固（2026-12-11 → 2026-12-13）。
+状态：已随 #19842 合入（2026-12-10）；合入后第 2–14 轮评审加固（2026-12-11 → 2026-12-14）。
 
 ## 问题
 
@@ -216,7 +216,7 @@
 - **携带读数的时间注解现在能在真实 monitor 载荷上触发（R5-1 / F-1）。** 因为 `snapshot.sampledAtMs` 只在完整采样时推进，单调时钟下 `mount.sampledAtMs < snapshot.sampledAtMs` 永不成立。`formatDiskDiagnosticsText` 改为取同一快照中的最新读数 `newestReading = Math.max(snapshot.sampledAtMs, ...mounts.map(m => m.sampledAtMs ?? 0))`，对 `mount.sampledAtMs < newestReading` 的携带挂载点标注 `[last real reading: ...]`（第 5 轮规则，第 6 轮已改为与尝试时钟 `tickAtMs` 比较——全部设备被携带时只有它才可能成立），并在部分采样时于顶部 `Sampled at:` 行标注 `(last complete: ...)` 或 `(partial sample)`。
 - **保留 inode 告警时同步携带上次实测的 inode 数值与阈值（R5-3）。** 既有 inode 告警的设备在下一拍返回有效字节但无可用 inode 数据时（`hasInodes` 要求 `files` 与 `ffree` 均为有限数、`files >= 1_000` 且 `0 <= ffree <= files`，因此非有限读数或 `ffree > files` 同样走该分支），监测器同步携带上次实测的 `freeInodes`/`totalInodes`/`freeInodeRatio` 与 inode 阈值，避免 daemon issue、侧栏提示条、Runtime 行与诊断卡片退回字节措辞（把剩余一半空间的磁盘说成字节不足）。`ok` 状态挂载点在无可用 inode 数据时仍保持 `null`。
 - **Runtime 概览行在冷启动部分采样且 `level === 'ok'` 时不再宣称「健康」（F-4）。** `formatDiskRuntimeValue` 在 `level === 'ok'` 且 `sampledAtMs === 0 || mounts.length === 0` 时统一返回 `Sampling…`，消除与保留的危急 issue 行和错误徽章的矛盾，同时部分采样已检出 `critical`/`warning` 时仍正常显示告警级别。
-- **剪贴板诊断导出（`#19883`）对齐未采样与部分采样规则。** `DaemonStatusDialog` 的 `exportIssues` 在更新的 summary 本拍尚未完整采样时保留缓存 full 报告中的 `daemon_disk_*` 与 `system_overloaded` 行（第 5 轮用的是 `enabled === true && sampledAtMs === 0`；第 6–7 轮把已删除的 `!showDiskSpaceCard` 合取项换成严重度比较，并把该判断改为按本拍判定）；`daemon-status-export.ts` 在 `sampledAtMs === 0 && mounts.length > 0` 时展示挂载点并标注 `(partial sample)`，不再被 `Level: not yet sampled` 隐藏。
+- **剪贴板诊断导出（`#19883`）对齐未采样与部分采样规则。** `DaemonStatusDialog` 的 `exportIssues` 在更新的 summary 本拍尚未完整采样时保留缓存 full 报告中的 `daemon_disk_*` 与 `system_overloaded` 行（第 5 轮用的是 `enabled === true && sampledAtMs === 0`；第 6–7 轮把已删除的 `!showDiskSpaceCard` 合取项换成严重度比较，并把该判断改为按本拍判定）；`daemon-status-export.ts` 在 `sampledAtMs === 0 && mounts.length > 0` 时展示挂载点并标注 `(partial sample)`，不再被 `Level: not yet sampled` 隐藏（第 11–12 轮已把该裸限定词换成由分类状态推导：本拍已 stamped 的部分拍现在还会打印 `sampled <iso>`，只有无时间戳的旧版形态保留裸 `(partial sample)`）。
 - **两条清理环路（`lastDeviceByPath` 与 `lastMounts`）均被独立观测且各自承重（R6-2）。** 仅删 `lastDeviceByPath` 清理会在共享设备一条路径先离开、兄弟路径随后离开且先离开路径以失败 `stat()` 重入时复活危急态；仅删 `lastMounts` 清理会在新路径解析到已离开设备且 `statfs()` 失败时复活旧挂载点。
 - **夹具保真与断言收紧（R5-2、R5-4、R5-5 / F-2、R4-7 / F-3）。** 删除 `DaemonStatusDialog.test.tsx` 中遮蔽共享导入的本地 `topBadgeText`；把 rate-limit 拒绝数断言改为精准读取 `Rate-limit rejects` 行的数值 `<span>`（`'29'`，不再被 `http://localhost:4170` 误满足）；将 `DaemonStatusDialog.freshness.test.tsx` 中强改标签的恢复夹具替换为真实 20 GiB 恢复读数并在工厂中强制校验 `warnExitBytes <= freeBytes`；补上一条磁盘监控清除臂（其 `enabled: false` 载荷已在第 6 轮改为生产者真正会发出的「省略 `diskSpace`」形状）；中英文设计文档同步标注第 3 轮已被第 4 轮取代的 `sampledAtMs` 规则。
 
@@ -340,7 +340,72 @@
 ### 本 head 的 CI 归因
 
 - **`web-shell E2E Smoke` 是继承红，不是回归。** 四条失败全在同一个关于转录/输入框对齐与时间线居中的 spec，断言以 strict-mode violation 失败：导航 rail 的 `action` 属性是两个带 title 按钮（「Conversation outline」与「Search this conversation」）的 fragment，故 `:scope > button[title]` 匹配到两个。三条证据：该 spec、导航组件、传入该 fragment 的 viewport、应用外壳及其样式表在本 PR 的 base 与 head 之间**全部逐字节相同**；本机双臂跑该 spec，在 head 与「把本 PR 触碰的每个文件还原成 base 提交」两种情形下都复现同一 strict-mode violation，且 base 臂失败的正是 CI 失败的那四条；本 PR 的 diff 不在该渲染路径上。首次本机尝试被丢弃而非计入：两臂都因缺共享库而未能启动浏览器，那是环境失败、不是复现。
-- **Java 车道的 `Hosted failover E2E` 失败属基础设施。** 它报 Spring 服务从未就绪，而其自身日志显示服务已启动并绑定端口；同时伴随 Maven 校验和验证失败。本 PR 不改任何 Java 或 managed-agent 文件。
+- **Java 车道的失败属基础设施，且由上游跟踪。** 不同运行上出现两种签名：`Hosted failover E2E` 报 Spring 服务从未就绪而其自身日志显示已启动并绑定端口（伴随 Maven 校验和验证失败）；以及 `HostedProcessCrashIT.harnessIngestResumesPublicSseAfterAdmittingJavaDiesAndAckIsLostOnMySql` 期望 `["RESTART_", "OK"]` 却只收到 `["RESTART_"]`。后者由 issue #20213 跟踪，而该 issue 是从一次 **main** CI 运行开出的；失败测试文件的 blob 在本 PR 的 base 与 head 之间逐字节相同。本 PR 不改任何 Java 或 managed-agent 文件，整个模块 diff 为空。
+- **watcher 可能计为红的三行其实是 cancelled，不是失败。** `PR lifecycle review / publish-review`、`PR lifecycle review / review-pr` 与 `pr-self-report-label / label` 被同一并发组中更新的运行取代。只有按 conclusion 过滤 `check-runs` 才能把它们与真失败区分开。
+
+## 第 11 轮：导出不再丢弃它已持有的读数时间（2026-12-13）
+
+在本 head 上重新做的「仅 Critical」复审**批准**了该增量、未发现阻断合入的缺陷，并独立得出关于 E2E smoke 红的相同结论，还点名了跟踪该用例的开放 issue。最新一轮沙箱验证同样通过，并记录三条非阻塞观察。其中一条是当前 daemon 就会产生的形态上的真实信息丢失，本轮修复；另两条在下方披露，而不扩成新的表面。
+
+- **已修：导出丢弃了「有时间戳的首个部分拍」已知的读数时间。** 尚无完整采样落地时聚合哨兵为 0，但本拍 stamped 的挂载带有客户端已持有的读数时间。卡片打印 `Sampled at: <iso> (partial sample)`，而导出的 `sampledAtMs === 0` 兜底排在分类器时间戳之前，只打印裸的 `(partial sample)`。现在该后缀由分类状态推导，有时间戳就保留，因此无时间戳的旧版形态保留裸限定词，有时间戳的形态不再丢失证据。
+- **披露：Runtime 行对「level 为 ok 的每一种部分采样」都读作 `Sampling…`，不只是旧版形态。** `formatDiskRuntimeValue` 只要 `sampledAtMs === 0 || mounts.length === 0` 就返回 `runtimeSampling`，且排在 critical/warning 与 stalled 分支之后，因此该分歧同时覆盖当前 daemon 产生的「本拍已 stamped 的部分拍」与旧 daemon 产生的无时间戳形态。实测：有时间戳形态下卡片为 `Sampled at: <iso> (partial sample)`、导出为 `(partial sample; sampled <iso>)`，而两种形态的 Runtime 行都读 `Sampling…`。这是第三个磁盘面，在本 PR 之前就已分歧，且不打印时间戳也不打印过期数值。既有用例刻意钉住「部分冷启动采样不得在保留的危急 issue 旁声称 Healthy」，故 critical/warning 分支必须继续优先；对齐该行需为五种语言新增复制键并给出不声称健康的限定词，因此留作已知边界而不在此扩展。
+- **披露：`reason: 'both'` 的 issue 文案不点明 inode 年龄，`(+N more)` 折叠不点明次级挂载的年龄。** 两者都是完整性缺口而非错误陈述——`both` 文案只打印字节数值，因此绝不会把过期 inode 数值当作新鲜值呈现。
+
+### 第 11 轮验证计数
+
+- 实测于 `fda251fef2b9`（本改动 cherry-pick 前的 base）：CLI 7 文件合计 138 个用例；Web Shell 589 个用例；SDK 公开类型围栏 35 个用例。完整 `npm run build` 与完整 `npm run typecheck` 全绿。该 Web Shell 数字是 15 文件的 daemon-status/overload 选择集，不是整包总数：`client/components/dialogs` 下的十一个套件 `daemon-disk-copy`、`DaemonStatusDialog.freshness`、`DaemonStatusDialog.freshness.export`、`daemon-status-export.freshness`、`daemon-status-export`、`daemon-status-format`、`DaemonStatusDialog`、`DaemonStatusDialog.toolbar`、`DaemonStatusDialog.metrics-sync`、`daemon-status-contracts`、`daemon-overload-copy`，外加 `client/components/sidebar/WebShellSidebar.overload-strip`、`client/i18n`、`client/AppPresentation` 与 `client/daemon/workspace/hooks/useDaemonOverloadPause`。第 12 轮在 cherry-pick 后的 head 上重测同一选择集。
+- 「再次丢弃时间戳」的生产变异被新用例击杀，且字节级还原。
+- 重跑独立真实环境：12/12 项通过。真实 Chromium 加载打包后的生产组件：7/7，含跨面从句比对。
+- 每个改动文件的 Prettier、ESLint 与 oxlint 均干净。
+
+## 第 12 轮：完整采样之后被重读的读数适用同一证据规则（2026-12-14）
+
+对 cherry-pick 后分支的首轮评审发现：第 11 轮所修分支的紧邻下一个分支仍在丢弃最新读数时间，且第 11 轮记录里的两处交叉引用已与出厂代码不符。三条本轮全部处理。
+
+- **已修：`partialAfterComplete` 丢弃最新读数时间。** 完整采样落在 T1、随后某一拍把其中一个挂载重读为 T2 而聚合哨兵仍为 T1 时，分类器返回 `partialAfterComplete { at: T2, lastComplete: T1 }`。卡片打印 `Sampled at: <T2> (last complete: <T1>)`，导出却只打印 `(last complete <T1>)`，且被重读挂载自身那一行因其时间戳等于本拍而拿不到年龄从句——于是 T2 在导出里完全不出现。修前实测：头部 `Level: warning | mounts=2 (last complete 2026-12-10T09:59:59.000Z)`，被重读行 `- /tmp [ok]: free=2.00 GiB / 100.00 GiB`。现在后缀为 `(sampled <T2>; last complete <T1>)`，两个值都与卡片一样取自分类状态。原先钉住旧头部的用例改为钉住新头部，并额外断言最新读数确实出现。
+- **已更正：Runtime 行披露的范围写窄了。** 原文只点名无时间戳的旧版形态、并称对齐它是仅旧版的收益，而 `formatDiskRuntimeValue` 对 level 为 `ok` 的每一种部分采样都返回 `Sampling…`，包含本拍已 stamped 的当前 daemon 形态。披露现在写明真实判据与两种形态的实测输出，不再与本文件前面记录的第 5 轮规则自相矛盾。
+- **已更正：第 5 轮导出规则标注为被取代，第 11 轮计数标注其实测 head 与选择集。** 第 11 轮的数字测于 cherry-pick 前的 base；第 12 轮在 cherry-pick 后的 head 上重测同一具名 15 文件选择集，使设计记录与 PR 描述可以对齐，而不是各引一个未标注的数字。
+
+### 第 12 轮验证计数
+
+- 在 cherry-pick 后的 head 上、按上面第 11 轮具名的选择集实测：Web Shell 该 15 文件合计 591 个用例；CLI 7 文件合计 138 个用例；SDK 公开类型围栏 35 个用例；本改动直接触及的四个导出/复制套件——`daemon-disk-copy`、`daemon-status-export`、`daemon-status-export.freshness`、`DaemonStatusDialog.freshness.export`——合计 37 个用例通过（把其中之一换成 `daemon-status-format` 会得 38，故具名而非泛称）。
+- 完整 `npm run build` 与完整 `npm run typecheck` 全绿；每个改动文件的 Prettier、ESLint 与 oxlint 均干净。
+- 两条生产变异被击杀且字节级还原：删掉新的 `partialAfterComplete` 从句，以及删掉第 11 轮 `partial` 从句的反向对照——两个分支各由自己的用例钉住。
+- 在重建后的 daemon 上重跑独立真实环境：12/12 项通过。真实 Chromium 加载打包后的生产组件：8/8，新增一条检查——完整采样之后被重读的读数在卡片与导出两侧都保留其读数时间，而被重读行自身不带年龄从句。
+
+## 第 13 轮：导出的新鲜度渲染改为穷尽（2026-12-14）
+
+本分支合并了 `main`，带入 #20394（闭合 #20220 的合入后评审跟进）——打红本 PR 构建车道的继承 `TS5055` 断链已消失，且合并后本 PR 的四个文件逐字节未变。随后第 2 轮评审提出一条结构性建议，本轮处理。
+
+- **结构性修复：导出的新鲜度后缀现在对状态联合穷尽。** 原后缀是以 `: ''` 收尾的三元链，因此它没有命中的 `DiskFreshnessState` kind 能编译通过，并**静默**导出没有任何新鲜度限定词的 `Level: … | mounts=N`。卡片侧 `freshnessLine` 对同一联合做无 `default` 的 switch，故新增 kind 在那里已是编译错误、在这里却不是。正是这一不对称使该链在第 5–7、11、12 轮被反复手工补丁。现在改为 `diskFreshnessSuffix` helper，用无 `default` 的穷尽 `switch`，并把 `complete` 与 `pending` 保留为显式的「无后缀」分支。
+- **验收检查用编译器当裁判，而非靠读代码。** 完整树：`tsc -p packages/web-shell/tsconfig.json --noEmit` 干净、零 `TS2366`。给联合加第七种 kind：**两条** `TS2366`，一条在卡片 `freshnessLine`、一条在新的 `diskFreshnessSuffix`——改动前只有卡片侧报错。把联合还原为六种后重新 typecheck 干净，两个文件均字节级还原。四个导出/复制套件仍 37 项通过，故该重构保持行为不变。
+- **披露：`complete` 快照在导出里仍不打印读数时间**，而卡片打印。这是既有形态、在 base 上同样如此。该界是**有条件的、不是普适的**：它只对携带 `tickSampledAtMs` 的载荷成立——此时 `complete` 意味着尝试时钟未超过最新读数，而监测每 30 秒采样一次，故读数至多比导出自身的 `Generated at:` 行旧一个采样间隔。**省略**尝试时钟的载荷会让 `tickAtMs` 回退为最新读数，于是无论读数多旧 `stalled` 都为假、状态仍是 `complete`。实测：一个 347 天前、无尝试时钟的读数被判为 `complete`，导出为 `Level: ok | mounts=1`，任何位置都没有读数时间。评审自己建议的形状也把 `complete` 保留为显式无后缀分支，且既有断言钉住该裸头部，故留作已知边界而不在此闭合。
+- **披露：一个等价类变异存活，落在生产者发不出的两种形态上。** 把 `partial` 分支的 `state.at` 换成尝试时钟的 ISO 串，只会改变「显式 `tickSampledAtMs: 0」与「挂载时间戳晚于尝试时钟」这两种快照。监测在一拍开始时取尝试时钟并用同一值给每个挂载打戳，故所有生产形态上两者相等；旧 daemon 是省略该字段而非发 0。要钉住它就得断言一个自相矛盾的夹具，因此记为覆盖缺口，而不用合成用例去闭合。
+- **已更正：第 12 轮「四个导出/复制套件」的标签现已具名。** 把其中之一换成 `daemon-status-format` 会得 38 而非 37，故记录改为具名选择集而非泛称。
+
+### 第 13 轮验证计数
+
+- 重构后四个具名导出/复制套件 37 项通过；上面的编译器裁判即穷尽性的验收证据。
+- 合并后的 head 上完整 `npm run build` 与完整 `npm run typecheck` 全绿；每个改动文件的 Prettier、ESLint 与 oxlint 干净。
+- 该具名 15 文件过滤列表在本 head 上实际选中 **16** 个文件、通过 **598** 项：vitest 位置过滤器是子串匹配，故 `client/i18n.test.ts` 也会选中 `client/components/overview/overview-i18n.test.ts`（3 项）。预期的 15 个文件合计 595 项。CLI 7 文件合计 138 项；SDK 公开类型围栏 35 项。
+- 在重建后的 daemon 上重跑独立真实环境：12/12 项通过。真实 Chromium 加载打包后的生产组件：8/8。
+
+## 第 14 轮：分类只有一个权威，措辞只有一个来源（2026-12-14）
+
+下一轮评审针对上一轮引入的 helper 提了两条结构性建议，另有两条延后项。四条本轮全部处理。
+
+- **已修：导出改为从分类器的时刻与共享措辞渲染。** `diskFreshnessSuffix` 原先重算 `new Date(newestReading|tickAtMs).toISOString()`，尽管 `state.at` / `state.attempt` 已携带这些时刻；它还重新拼装了卡片标签表里已有的措辞。分歧已可见：导出打印 `last complete <iso>`，共享标签打印 `last complete: <iso>`，两者各被不同套件钉住。现在 helper 只接收 `state`，每个措辞都取自为此导出的 `ENGLISH_FRESHNESS_LABELS`，导出只保留顺序与标点。唯一有意的拼写变化是 `last complete:` 补上冒号，其断言同步移动。见证：改动共享的 `lastComplete` 措辞会**同时**打红两个面的套件——这正是单一来源的含义。
+- **已修：`pending` 判定只有一个权威。** 导出原先在调用 helper 之前就把 `sampledAtMs === 0 && mounts.length === 0` 分流为 `Level: not yet sampled`——正是分类器自己的 `pending` 判据——于是该判定存在于两处，而 helper 的 `pending` 分支不可达、落在穷尽性保证之外。现在该分支以 `getDiskFreshness(...).state.kind === 'pending'` 为条件，并用 `state.attempt` 拼文案，保留被钉住的措辞。helper 的 `pending` 分支注明本调用点会先行拦截。见证：把分类器 pending 的尝试时刻平移一秒会打红导出的 pending 断言，证明导出跟随分类器而非自留一份拷贝。
+- **已修（延后项）：`stalledPartial` 分支的两个时刻现已钉住。** 该分支原先只断言 `(partial sample; no reading since` 前缀，因此交换读数与尝试两处插值能在全部四个套件下照常通过。现在断言具名两个不同时刻，该交换被击杀。
+- **已更正（延后项）：`complete` 的年龄界是有条件的、不是普适的。** 上一轮披露称读数至多旧一个采样间隔。这只对携带 `tickSampledAtMs` 的载荷成立；省略它的载荷会回退为最新读数，于是无论读数多旧 `stalled` 都为假。用一个 347 天前、无尝试时钟的读数实测：状态 `complete`、导出 `Level: ok | mounts=1`、任何位置都无读数时间。披露现在写明该条件与该实测。
+
+### 第 14 轮验证计数
+
+- 改动后四个具名导出/复制套件 37 项通过。
+- 三条生产变异被击杀且字节级还原：交换 `stalledPartial` 两时刻；改动共享 `lastComplete` 措辞（打红两个面，证明单一来源）；平移分类器 pending 的尝试时刻（打红导出 pending 断言，证明单一权威）。
+- 完整 `npm run build` 与完整 `npm run typecheck` 全绿、零 TS 错误；每个改动文件的 Prettier、ESLint 与 oxlint 干净。具名 15 路径过滤列表选中 16 个文件、通过 598 项；CLI 7 文件 138 项；SDK 公开类型围栏 35 项。
+- 在重建后的 daemon 上重跑独立真实环境：12/12 项通过。真实 Chromium 加载打包后的生产组件：8/8。
+- 有一次套件运行被丢弃而非计入：它与全量构建并发，构建正在重写 `packages/core/dist`，导致六个文件解析不到 `@qwen-code/qwen-code-core/utils/input-history.js`。构建结束后重跑，16 个文件全部通过。
 
 ## 开放问题
 

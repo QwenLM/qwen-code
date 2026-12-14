@@ -30,7 +30,9 @@ import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-mess
 import { SESSION_STACK_MESSAGES_ZH } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
+import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_ZH } from './components/overview/overview-messages.js';
+import { DAEMON_OPS_MESSAGES_ZH } from './components/dialogs/daemon-ops-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
 import type { Messages, MessageValue } from './i18n.js';
 import { WEB_SHELL_LANGUAGES } from './i18n-language.js';
@@ -200,6 +202,20 @@ export const ZH: Messages = {
   'remoteAccess.copied': '已复制。',
   'remoteAccess.copyFailed': '复制失败，请显示并选中内容后手动复制。',
 
+  'oauthSession.title': 'OAuth 登录会话',
+  'oauthSession.description': '通过第三方 OAuth 签发的浏览器登录会话。',
+  'oauthSession.signedInAs': '当前登录身份',
+  'oauthSession.viaBearer':
+    '当前标签页通过 Bearer Token 认证，下方列出活跃的 OAuth 浏览器会话。',
+  'oauthSession.currentDevice': '当前会话',
+  'oauthSession.signOut': '退出登录',
+  'oauthSession.signOutOthers': '退出其他会话',
+  'oauthSession.revoke': '撤销',
+  'oauthSession.noSessions': '当前没有活跃的 OAuth 浏览器会话。',
+  'oauthSession.actionFailed': '无法更新 OAuth 会话。',
+  'oauthSession.provider': '身份提供商',
+  'oauthSession.expiresAt': '过期时间',
+
   'capacityChoice.persistenceUnconfirmed':
     '无法确认最后一轮被中断内容是否已保存。',
   'capacityChoice.title': '选择要停止的工作区',
@@ -313,6 +329,10 @@ export const ZH: Messages = {
   'managed.queue.claimed': '正在准备投递',
   'managed.queue.blocked': '投递需要恢复',
   'managed.queue.imagesIdleOnly': '请等待当前 Turn 结束后再发送图片。',
+  'managed.acp.attachments.imageUnsupported': '当前会话不支持图片附件。',
+  'managed.acp.attachments.fileUnsupported': '当前会话不支持文件附件。',
+  'managed.acp.attachments.fileNotUtf8': (v) =>
+    `文件附件“${v?.name ?? ''}”无法作为 UTF-8 文本发送。`,
   'managed.queue.placeholder': '向进行中的 Turn 补充消息',
   'managed.runtime': '执行环境',
   'managed.unavailable': '当前 daemon 未启用托管 Agent。',
@@ -2336,7 +2356,30 @@ export const ZH: Messages = {
       } satisfies Messages)),
   'autofixPrWatches.title': 'PR 监视',
   'autofixPrWatches.description':
-    '各工作区的 /autofix-pr 监视：每一轮做了什么，哪些事在等你决定。',
+    '查看绑定会话、Verify 和 Autofix 监听及近期 GitHub Channel 事件。监听不等于正在执行。',
+  'prLinks.bound': '已绑定',
+  'prLinks.verify': 'Verify 监听',
+  'prLinks.unknown': '未知',
+  'prLinks.partial': '部分 PR 关联或 Channel 历史不可用。',
+  'prLinks.threads': '未解决评审线程',
+  'prLinks.conflicts': '合并状态',
+  'prLinks.history': '近期 Channel',
+  'prLinks.mergeable.mergeable': '可合并',
+  'prLinks.mergeable.conflicting': '有冲突',
+  'prLinks.lifecycle.link': '关联任务（PR 关闭或合并时停用）',
+  'prLinks.lifecycle.pause': '暂停任务',
+  'prLinks.lifecycle.resume': '恢复任务',
+  'prLinks.lifecycle.stop': '停用并解除关联',
+  'prLinks.lifecycle.stale': '任务状态已变更，请刷新后重试。',
+  'prLinks.lifecycle.unlinked': '未关联',
+  'prLinks.role.fix': '自动修复',
+  'prLinks.role.review': '评审',
+  'prLinks.role.verify': '验证',
+  'prLinks.state.active': '运行中',
+  'prLinks.state.paused': '已暂停',
+  'prLinks.state.closed': '已关闭',
+  'prLinks.state.merged': '已合并',
+  'autofixPrWatches.rowKind': '自动修复',
   'autofixPrWatches.empty':
     '还没有 /autofix-pr 监视。在会话里运行 /autofix-pr <PR> 即可开始。',
   'autofixPrWatches.loadFailed': '加载 PR 监视失败',
@@ -5206,6 +5249,9 @@ export const ZH: Messages = {
   'channels.editor.field.github.prCommentWatch': 'PR 评论监视',
   'channels.editor.field.github.prCommentWatch.description':
     '轮询绑定 PR 上同账号的会话评论与行内评审评论，并把每条新评论投递给未发布它的每个绑定会话。默认开启；关闭即禁用。需开启「投递到 PR 绑定会话」。',
+  'channels.editor.field.github.trustedCiBotLogin': '受信任 CI 机器人登录名',
+  'channels.editor.field.github.trustedCiBotLogin.description':
+    '可选：受信任 CI 失败巡逻机器人的 GitHub 登录名。与「投递到 PR 绑定会话」同时启用时，经核验的 CI 失败公告会与守护进程 PR 监视共享私有去重回执。',
   'channels.editor.field.github.prWatchEvents': 'PR 状态监视事件',
   'channels.editor.field.github.prWatchEvents.description':
     '已弃用。PR 状态跃迁现由 daemon 检测：请在 daemon 设置里配置 serve.sessionPrWatch。为兼容保留一个 minor 版本：当该设置未配置且已开启"投递到 PR 绑定会话"时，本键按 host 作为别名，用于本渠道 web host 上的 PR。',
@@ -5515,5 +5561,7 @@ export const ZH: Messages = {
   ...SESSION_STACK_MESSAGES_ZH,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_ZH,
   ...DAEMON_STATUS_MESSAGES_ZH,
+  ...MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH,
   ...OVERVIEW_MESSAGES_ZH,
+  ...DAEMON_OPS_MESSAGES_ZH,
 };

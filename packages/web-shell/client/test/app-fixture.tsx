@@ -620,6 +620,7 @@ const {
   mockUseDaemonActivePromptBridge,
   mockPeekSessionCatalogDisplayName,
 } = vi.hoisted(() => {
+  const transcriptListeners = new Set<() => void>();
   const connection: MockConnection = {
     status: 'connected',
     sessionId: 'session-1',
@@ -1015,6 +1016,12 @@ const {
     },
     mockStore: {
       getSnapshot: vi.fn(() => ({ blocks: testState.blocks })),
+      subscribe: vi.fn((listener: () => void) => {
+        transcriptListeners.add(listener);
+        return () => {
+          transcriptListeners.delete(listener);
+        };
+      }),
       dispatch: vi.fn(),
       reset: vi.fn(),
       appendLocalUserMessage: vi.fn(),
@@ -1028,6 +1035,7 @@ const {
       latestOnAccept: undefined as ((suggestion: string) => void) | undefined,
     },
     testState: {
+      transcriptListeners,
       turnChoices:
         [] as import('@qwen-code/sdk/daemon').DaemonSessionTurnIndexEntry[],
       turnLocations: new Map<
@@ -1696,8 +1704,30 @@ vi.mock('../components/ConversationSearch', () => ({
 vi.mock('../hooks/useMessages', () => ({
   projectStreamingTailMessages: () => testState.streamingTailMessages,
   useMessages: () => testState.messages,
-  useMessagesFromBlocks: () => testState.messages,
+  useMessagesFromBlocks: (_t: unknown, blocks?: unknown) =>
+    blocks === testState.liveBlocks && testState.streamingTailMessages
+      ? testState.streamingTailMessages
+      : testState.messages,
 }));
+
+vi.mock('../hooks/useAppTranscriptSummary', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../hooks/useAppTranscriptSummary')>();
+  const { useMockAppTranscriptSummary } = await import(
+    './mock-app-transcript-summary'
+  );
+  return {
+    ...actual,
+    useAppTranscriptSummary: (
+      opts: import('../hooks/useAppTranscriptSummary').UseAppTranscriptSummaryOptions,
+    ) =>
+      useMockAppTranscriptSummary(
+        testState.blocks as import('@qwen-code/sdk/daemon').DaemonTranscriptBlock[],
+        testState.messages as import('../adapters/types').Message[],
+        opts,
+      ),
+  };
+});
 
 vi.mock('../session-catalog/workspace-session-live-state', () => ({
   useWorkspaceSessionLiveState: mockUseWorkspaceSessionLiveState,
@@ -4561,6 +4591,7 @@ beforeEach(() => {
   testState.latestQueuedPromptDisplayProps = null;
   testState.transcriptHasMore = false;
   testState.promptSettledListeners.clear();
+  testState.transcriptListeners.clear();
   testState.queuedPromptStreamingState = 'idle';
   testState.queuedPromptSessionHasActivePrompt = false;
   testState.chatEditorRenderCount = 0;
@@ -4991,6 +5022,11 @@ function armVoiceWorkspacePicker() {
   qualifiedWorkspaceVoice.mockReturnValue(voiceResult.promise);
   return { voiceStatus, voiceResult };
 }
+export function notifyTranscriptUpdate(blocks: unknown[]): void {
+  testState.blocks = blocks;
+  for (const listener of testState.transcriptListeners) listener();
+}
+
 export {
   notificationScrollToBottom,
   messageListScrollToMessage,
