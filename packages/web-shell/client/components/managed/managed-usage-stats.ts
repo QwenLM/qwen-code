@@ -21,13 +21,18 @@ type ManagedRecentCall = NonNullable<
 >['recent'][number];
 
 /**
- * `usageKnown` counts the requests that reported each field, not tokens, so a
- * bucket's cached/prompt ratio is exact only when the same requests reported
- * both. A failed request that reported no usage leaves both counts equal and
- * the rate certifiable; a request that reported prompt without cache does not.
+ * `usageKnown` counts the requests that reported each field, not tokens. Equal
+ * prompt and cache counts bound the two populations to the same size, the
+ * strongest evidence this envelope carries: the core producer reads both fields
+ * off one usage payload, so equal counts there mean the same requests. Zero
+ * counts mean nothing was measured and there is no rate to certify; a
+ * usage-less failure beside measured requests keeps the counts equal.
  */
 function bucketCacheKnown(bucket: ManagedModelBucket): boolean {
-  return bucket.usageKnown.cached === bucket.usageKnown.prompt;
+  return (
+    bucket.usageKnown.prompt > 0 &&
+    bucket.usageKnown.cached === bucket.usageKnown.prompt
+  );
 }
 
 function hasIncompleteCacheCoverage(
