@@ -9,11 +9,9 @@ import * as path from 'node:path';
 import { promises as fsp, realpathSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
-import {
-  getTokenUsageFilePath,
-  hashDaemonWorkspace,
-  Storage,
-} from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { getTokenUsageFilePath } from '@qwen-code/qwen-code-core/services/tokenUsageService.js';
+import { hashDaemonWorkspace } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import { createServeApp } from './server.js';
 import { ClientMcpSenderRegistry } from './acp-http/client-mcp-sender-registry.js';
 import type { AcpHttpHandle } from './acp-http/index.js';
