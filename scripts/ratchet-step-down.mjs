@@ -15,7 +15,12 @@
  *
  * It never raises a ceiling to absorb growth: a file that outgrew its pin is
  * reported as drift (non-blocking, exit 0) and keeps its old ceiling as the
- * split debt it already was. See
+ * split debt it already was. Weekly mode also never raises `globalMaxLines`:
+ * an unpinned file whose grid ceiling would exceed it is left unpinned and
+ * reported (`overGlobal`), because the gate already fails on it (rule 3) and
+ * absorbing it would silently green and loosen main's debt. Only the one-time
+ * `--initialize` baseline may move ceilings up, and only onto the grid of the
+ * measured size. See
  * docs/design/2026-12-14-ts-file-size-ratchet-step-down.md.
  */
 
@@ -44,6 +49,7 @@ export function computeRatchetUpdate(
   const roundedUp = [];
   const removedStale = [];
   const newlyLarge = [];
+  const overGlobal = [];
   const drifted = [];
   const nextPins = {};
 
@@ -71,6 +77,10 @@ export function computeRatchetUpdate(
   for (const [file, actual] of sizes.entries()) {
     if (Object.hasOwn(nextPins, file) || actual < largeFileThreshold) continue;
     const candidate = stepCeiling(actual, step);
+    if (!initialize && candidate > manifest.globalMaxLines) {
+      overGlobal.push({ file, actual, next: candidate });
+      continue;
+    }
     nextPins[file] = candidate;
     newlyLarge.push({ file, actual, next: candidate });
   }
@@ -92,6 +102,7 @@ export function computeRatchetUpdate(
     roundedUp,
     removedStale,
     newlyLarge,
+    overGlobal,
     drifted,
   };
 }
@@ -103,6 +114,7 @@ export function formatMarkdownReport(update, previousManifest, step) {
     roundedUp,
     removedStale,
     newlyLarge,
+    overGlobal,
     drifted,
   } = update;
   const lines = [
@@ -150,6 +162,14 @@ export function formatMarkdownReport(update, previousManifest, step) {
     ['File', 'Actual', 'New ceiling'],
     (r) => [`\`${r.file}\``, r.actual, r.next],
   );
+  if (overGlobal.length > 0) {
+    table(
+      'Over-global unpinned files — left unpinned, gate stays red (non-blocking)',
+      overGlobal,
+      ['File', 'Actual', 'Would-be ceiling'],
+      (r) => [`\`${r.file}\``, r.actual, r.next],
+    );
+  }
   table(
     'Drifted files — over ceiling, split required (non-blocking)',
     drifted,
@@ -168,6 +188,7 @@ function parseArgs(argv) {
     json: false,
     markdown: false,
     summaryFile: undefined,
+    repoRoot: undefined,
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -182,6 +203,12 @@ function parseArgs(argv) {
       const value = argv[++i];
       if (!value) throw new Error('--summary-file requires a path');
       options.summaryFile = value;
+    } else if (arg === '--repo-root') {
+      // The patrol runs a pre-agent staged copy of this script, so the tree
+      // to measure and rewrite must be passed explicitly.
+      const value = argv[++i];
+      if (!value) throw new Error('--repo-root requires a path');
+      options.repoRoot = value;
     } else if (arg === '--write') options.write = true;
     else if (arg === '--initialize') options.initialize = true;
     else if (arg === '--json') options.json = true;
@@ -203,7 +230,6 @@ function isMainModule() {
 }
 
 if (isMainModule()) {
-  const repoRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
   let options;
   try {
     options = parseArgs(process.argv.slice(2));
@@ -211,6 +237,9 @@ if (isMainModule()) {
     console.error(error.message);
     process.exit(1);
   }
+  const repoRoot = resolve(
+    options.repoRoot ?? fileURLToPath(new URL('..', import.meta.url)),
+  );
 
   const manifestPath = join(repoRoot, 'scripts/ts-file-size-ratchet.json');
   const manifest = loadDefaultManifest(repoRoot);

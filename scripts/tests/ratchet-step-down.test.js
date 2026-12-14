@@ -7,6 +7,7 @@
 import { spawnSync } from 'node:child_process';
 import {
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -276,6 +277,42 @@ describe('computeRatchetUpdate', () => {
     expect(evaluateRatchet(update.manifest, sizes)).toEqual([]);
   });
 
+  it('leaves an over-global unpinned file unpinned in weekly mode', () => {
+    const manifest = manifestWith({ 'packages/core/src/a.ts': 6100 }, 6100);
+    const sizes = sizesOf({
+      'packages/core/src/a.ts': 6100,
+      'packages/core/src/new.ts': 6100,
+    });
+    const update = computeRatchetUpdate(manifest, sizes);
+    expect(update.newlyLarge).toEqual([]);
+    expect(update.overGlobal).toEqual([
+      { file: 'packages/core/src/new.ts', actual: 6100, next: 6150 },
+    ]);
+    expect(update.manifest.pins).not.toHaveProperty('packages/core/src/new.ts');
+    expect(update.manifest.globalMaxLines).toBe(6100);
+    // The gate stays red on rule 3: the debt is named, not absorbed.
+    expect(
+      evaluateRatchet(update.manifest, sizes).some((v) =>
+        v.startsWith('packages/core/src/new.ts'),
+      ),
+    ).toBe(true);
+  });
+
+  it('admits an over-global unpinned file only in initialize mode', () => {
+    const manifest = manifestWith({ 'packages/core/src/a.ts': 6100 }, 6100);
+    const sizes = sizesOf({
+      'packages/core/src/a.ts': 6100,
+      'packages/core/src/new.ts': 6100,
+    });
+    const update = computeRatchetUpdate(manifest, sizes, { initialize: true });
+    expect(update.overGlobal).toEqual([]);
+    expect(update.newlyLarge).toEqual([
+      { file: 'packages/core/src/new.ts', actual: 6100, next: 6150 },
+    ]);
+    expect(update.manifest.globalMaxLines).toBe(6150);
+    expect(evaluateRatchet(update.manifest, sizes)).toEqual([]);
+  });
+
   it('honors a custom step', () => {
     const update = computeRatchetUpdate(
       manifestWith({ 'packages/core/src/a.ts': 6100 }),
@@ -397,6 +434,21 @@ describe('formatMarkdownReport', () => {
     expect(markdown).toContain('_None._');
     // The one-time raise section stays out of the weekly report.
     expect(markdown).not.toContain('Rounded up to the step grid');
+  });
+
+  it('names over-global unpinned debt without absorbing it', () => {
+    const manifest = manifestWith({ 'packages/core/src/a.ts': 6100 }, 6100);
+    const sizes = sizesOf({
+      'packages/core/src/a.ts': 6100,
+      'packages/core/src/new.ts': 6100,
+    });
+    const update = computeRatchetUpdate(manifest, sizes);
+    const markdown = formatMarkdownReport(update, manifest, DEFAULT_STEP);
+    expect(markdown).toContain(
+      '### Over-global unpinned files — left unpinned, gate stays red (non-blocking) (1)',
+    );
+    expect(markdown).toContain('| `packages/core/src/new.ts` | 6100 | 6150 |');
+    expect(markdown).toContain('### Newly large files (0)');
   });
 
   it('lists step-downs, stale removals, new pins, and initialize raises', () => {
@@ -598,6 +650,48 @@ describe('ratchet-step-down CLI', () => {
     }
   });
 
+  it('--repo-root measures and rewrites the given tree, not the script dir', () => {
+    const root = fixtureRepo({
+      files: { 'packages/core/src/a.ts': 5900 },
+      manifest: manifestWith({ 'packages/core/src/a.ts': 6100 }, 6100),
+    });
+    const staged = mkdtempSync(join(tmpdir(), 'ratchet-staged-'));
+    try {
+      // Mirrors the patrol: a pre-agent copy lives outside the workspace.
+      mkdirSync(join(staged, 'scripts'), { recursive: true });
+      for (const name of [
+        'ts-file-size-ratchet.mjs',
+        'ratchet-step-down.mjs',
+      ]) {
+        copyFileSync(
+          resolve(REPO_ROOT, 'scripts', name),
+          join(staged, 'scripts', name),
+        );
+      }
+      const result = spawnSync(
+        process.execPath,
+        [
+          join(staged, 'scripts', 'ratchet-step-down.mjs'),
+          '--repo-root',
+          root,
+          '--write',
+          '--json',
+        ],
+        { cwd: staged, encoding: 'utf8' },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout).wrote).toBe(true);
+      expect(readManifest(root).pins['packages/core/src/a.ts']).toBe(5950);
+      // Nothing was written next to the staged copy.
+      expect(
+        existsSync(join(staged, 'scripts/ts-file-size-ratchet.json')),
+      ).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(staged, { recursive: true, force: true });
+    }
+  });
+
   it('rejects a non-positive or non-integer step and unknown flags', () => {
     const root = fixtureRepo({
       files: { 'packages/core/src/a.ts': 5900 },
@@ -637,21 +731,37 @@ describe('repository ratchet baseline', () => {
   const manifest = loadDefaultManifest(REPO_ROOT);
   const sizes = measureProductionFiles(REPO_ROOT);
 
-  it('has no stale pins and passes the untouched ratchet gate', () => {
+  it('has no stale pins and no violation beyond inherited drift', () => {
     for (const file of Object.keys(manifest.pins)) {
       expect(sizes.has(file), `stale pin ${file}`).toBe(true);
     }
-    expect(evaluateRatchet(manifest, sizes)).toEqual([]);
-  });
-
-  it('keeps every ceiling on the step grid', () => {
-    for (const [file, ceiling] of Object.entries(manifest.pins)) {
-      expect(ceiling % DEFAULT_STEP, `${file} ceiling ${ceiling}`).toBe(0);
-      expect(ceiling).toBeGreaterThan(0);
+    // main can be self-red on a pinned file (its own ceiling below its own
+    // line count); a merge inherits that debt verbatim rather than absorbing
+    // it. Every violation must therefore be a drifted file the report names.
+    const update = computeRatchetUpdate(manifest, sizes);
+    for (const violation of evaluateRatchet(manifest, sizes)) {
+      expect(
+        update.drifted.some((d) => violation.startsWith(d.file)),
+        violation,
+      ).toBe(true);
     }
   });
 
-  it('never raises a ceiling in weekly mode, and blames only reported drift', () => {
+  it('keeps every non-drifted ceiling on the step grid', () => {
+    for (const [file, ceiling] of Object.entries(manifest.pins)) {
+      const actual = sizes.get(file);
+      // A drifted pin tracks inherited debt and keeps main's exact value
+      // until main fixes itself; it is deliberately off-grid.
+      if (actual !== undefined && actual > ceiling) continue;
+      expect(ceiling % DEFAULT_STEP, `${file} ceiling ${ceiling}`).toBe(0);
+      expect(ceiling).toBeGreaterThan(0);
+    }
+    expect(manifest.globalMaxLines).toBe(
+      Math.max(manifest.largeFileThreshold, ...Object.values(manifest.pins)),
+    );
+  });
+
+  it('never raises a ceiling or the global ceiling in weekly mode', () => {
     const update = computeRatchetUpdate(manifest, sizes);
     for (const [file, ceiling] of Object.entries(update.manifest.pins)) {
       if (Object.hasOwn(manifest.pins, file)) {
@@ -659,8 +769,10 @@ describe('repository ratchet baseline', () => {
           manifest.pins[file],
         );
       }
-      expect(ceiling % DEFAULT_STEP, `${file} off grid`).toBe(0);
     }
+    expect(update.manifest.globalMaxLines).toBeLessThanOrEqual(
+      manifest.globalMaxLines,
+    );
     expect(update.roundedUp).toEqual([]);
     // Any gate failure left in the output must be pre-existing drift the
     // report names, never something the step-down introduced.

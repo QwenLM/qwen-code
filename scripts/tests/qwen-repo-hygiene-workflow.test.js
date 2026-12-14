@@ -934,7 +934,7 @@ describe('repo-hygiene ratchet step-down', () => {
   const BRANCH = 'hygiene/test';
   const MANIFEST = 'scripts/ts-file-size-ratchet.json';
 
-  it('runs a deterministic script inside the fix job, before the gate', () => {
+  it('runs a pre-agent staged copy inside the fix job, before the gate', () => {
     const stepText = step(STEP);
     expect(stepText).toBeTruthy();
     expect(job('fix')).toContain(`name: '${STEP}'`);
@@ -946,7 +946,22 @@ describe('repo-hygiene ratchet step-down', () => {
     expect(stepText).toContain(
       "steps.dedup.outputs.open_prs_present == 'false'",
     );
-    expect(stepText).toContain('node scripts/ratchet-step-down.mjs --write');
+    // P1: never execute the agent-writable workspace copy on the host.
+    expect(stepText).not.toContain('node scripts/ratchet-step-down.mjs');
+    expect(stepText).toContain(
+      'node "${RUNNER_TEMP}/trusted-ratchet/ratchet-step-down.mjs"',
+    );
+    expect(stepText).toContain('--repo-root "${GITHUB_WORKSPACE}"');
+    const staged = stepBody('Stage trusted gates');
+    expect(staged).toContain('mkdir -p "${RUNNER_TEMP}/trusted-ratchet"');
+    expect(staged).toContain(
+      'cp scripts/ratchet-step-down.mjs scripts/ts-file-size-ratchet.mjs',
+    );
+    // Defense in depth: the agent may not rewrite either script at all.
+    expect(job('fix')).toContain('"write_file(scripts/ratchet-step-down.mjs)"');
+    expect(job('fix')).toContain(
+      '"write_file(scripts/ts-file-size-ratchet.mjs)"',
+    );
     expect(stepText).toContain(
       '--summary-file "${WORKDIR}/ratchet-step-down.md"',
     );
@@ -958,12 +973,21 @@ describe('repo-hygiene ratchet step-down', () => {
     expect(workflow.indexOf(`name: '${STEP}'`)).toBeLessThan(
       workflow.indexOf("name: 'Gate on agent outcome'"),
     );
-    // A dirty tree stays the gate's failure to report and salvage.
     const body = stepBody(STEP);
+    // A dirty tree stays the gate's failure to report and salvage.
     expect(body.indexOf('git status --porcelain')).toBeLessThan(
-      body.indexOf('node scripts/ratchet-step-down.mjs'),
+      body.indexOf('trusted-ratchet/ratchet-step-down.mjs'),
     );
-    expect(body).toContain('git config core.hooksPath /dev/null');
+    // Hooks off before any checkout, and the branch is based on origin/main
+    // before measuring (a dispatch from a non-default ref must not leak in).
+    expect(body.indexOf('git config core.hooksPath /dev/null')).toBeLessThan(
+      body.indexOf('git checkout "${BRANCH}"'),
+    );
+    expect(body.indexOf('git switch -c "${BRANCH}" origin/main')).toBeLessThan(
+      body.indexOf('trusted-ratchet/ratchet-step-down.mjs'),
+    );
+    // PR metadata is backfilled only for a ratchet-only branch.
+    expect(body).toContain('git rev-list --count origin/main..HEAD');
   });
 
   // Replays the real step body against a throwaway repository that carries
@@ -1008,6 +1032,16 @@ describe('repo-hygiene ratchet step-down', () => {
       ]) {
         copyFileSync(join('scripts', name), join(repo, 'scripts', name));
       }
+      // Mirror 'Stage trusted gates': the step must run this pre-agent copy,
+      // not the workspace copy the fix agent could rewrite.
+      const trusted = join(root, 'trusted-ratchet');
+      mkdirSync(trusted, { recursive: true });
+      for (const name of [
+        'ts-file-size-ratchet.mjs',
+        'ratchet-step-down.mjs',
+      ]) {
+        copyFileSync(join('scripts', name), join(trusted, name));
+      }
       writeFileSync(
         join(repo, 'packages/core/src/a.ts'),
         'export const x = 1;\n'.repeat(lines),
@@ -1049,6 +1083,8 @@ describe('repo-hygiene ratchet step-down', () => {
             WORKDIR: workdir,
             GITHUB_STEP_SUMMARY: summary,
             AUTOFIX_BOT: 'test-bot',
+            RUNNER_TEMP: root,
+            GITHUB_WORKSPACE: repo,
           },
           encoding: 'utf8',
         });
@@ -1058,8 +1094,32 @@ describe('repo-hygiene ratchet step-down', () => {
           env: gitEnv,
           encoding: 'utf8',
         }).status === 0;
+      // Runs the real gate body after the ratchet step, so the headline
+      // contract (a ratchet-only week reaches result=fixes) is asserted
+      // through gate acceptance, not just pr-file creation.
+      const runGate = () => {
+        const ghOutput = join(root, 'gh-output.txt');
+        writeFileSync(ghOutput, '');
+        const gateScript = join(root, 'gate.sh');
+        writeFileSync(
+          gateScript,
+          stepBody('Gate on agent outcome').replaceAll(
+            '${{ steps.branch.outputs.name }}',
+            BRANCH,
+          ),
+        );
+        const result = spawnSync('bash', ['-e', gateScript], {
+          cwd: repo,
+          env: withGnuSed(
+            { ...gitEnv, WORKDIR: workdir, GITHUB_OUTPUT: ghOutput },
+            root,
+          ),
+          encoding: 'utf8',
+        });
+        return { result, output: readFileSync(ghOutput, 'utf8') };
+      };
 
-      fn({ root, repo, workdir, git, summary, run, branchExists });
+      fn({ root, repo, workdir, git, summary, run, runGate, branchExists });
     });
   }
 
@@ -1069,55 +1129,73 @@ describe('repo-hygiene ratchet step-down', () => {
   it.skipIf(!gitAvailable)(
     'opens a ratchet-only commit when the agent produced no branch',
     () => {
-      withStepDownRepo(({ repo, workdir, git, summary, run, branchExists }) => {
-        expect(branchExists()).toBe(false);
-        const result = run();
-        expect(result.status, result.stderr).toBe(0);
-        expect(branchExists()).toBe(true);
-        expect(
-          git(['rev-list', '--count', `origin/main..${BRANCH}`]).trim(),
-        ).toBe('1');
-        // Only the manifest is committed, and the tree is left clean.
-        expect(
-          git([
-            'diff-tree',
-            '--no-commit-id',
-            '--name-only',
-            '-r',
-            BRANCH,
-          ]).trim(),
-        ).toBe(MANIFEST);
-        expect(git(['status', '--porcelain'])).toBe('');
-        expect(readManifest(repo).pins['packages/core/src/a.ts']).toBe(150);
-        expect(git(['log', '-1', '--format=%an <%ae>', BRANCH]).trim()).toBe(
-          'test-bot <test-bot@users.noreply.github.com>',
-        );
-        // The gate requires both PR files even on a ratchet-only week.
-        expect(readFileSync(join(workdir, 'pr-title.txt'), 'utf8')).toContain(
-          'chore(scripts): step down TS file-size ratchet ceilings',
-        );
-        const body = readFileSync(join(workdir, 'pr-body.md'), 'utf8');
-        expect(body).toContain('no production code changed');
-        expect(body).toContain('### Step-downs (1)');
-        expect(readFileSync(summary, 'utf8')).toContain('### Step-downs (1)');
-      });
+      withStepDownRepo(
+        ({ repo, workdir, git, summary, run, runGate, branchExists }) => {
+          expect(branchExists()).toBe(false);
+          const result = run();
+          expect(result.status, result.stderr).toBe(0);
+          expect(branchExists()).toBe(true);
+          expect(
+            git(['rev-list', '--count', `origin/main..${BRANCH}`]).trim(),
+          ).toBe('1');
+          // Only the manifest is committed, and the tree is left clean.
+          expect(
+            git([
+              'diff-tree',
+              '--no-commit-id',
+              '--name-only',
+              '-r',
+              BRANCH,
+            ]).trim(),
+          ).toBe(MANIFEST);
+          expect(git(['status', '--porcelain'])).toBe('');
+          expect(readManifest(repo).pins['packages/core/src/a.ts']).toBe(150);
+          expect(git(['log', '-1', '--format=%an <%ae>', BRANCH]).trim()).toBe(
+            'test-bot <test-bot@users.noreply.github.com>',
+          );
+          // The gate requires both PR files even on a ratchet-only week.
+          expect(readFileSync(join(workdir, 'pr-title.txt'), 'utf8')).toContain(
+            'chore(scripts): step down TS file-size ratchet ceilings',
+          );
+          const body = readFileSync(join(workdir, 'pr-body.md'), 'utf8');
+          expect(body).toContain('no production code changed');
+          expect(body).toContain('### Step-downs (1)');
+          expect(readFileSync(summary, 'utf8')).toContain('### Step-downs (1)');
+          // The headline contract: the real gate accepts this commit class
+          // (scripts-only, no [id] marker) and reports fixes.
+          const gate = runGate();
+          expect(gate.result.status, gate.result.stderr).toBe(0);
+          expect(gate.output).toContain('result=fixes');
+          expect(
+            git(['rev-list', '--count', `origin/main..${BRANCH}`]).trim(),
+          ).toBe('1');
+        },
+      );
     },
     60_000,
   );
 
   it.skipIf(!gitAvailable)(
-    'creates no branch and no PR files when the ratchet is already tight',
+    'bases a quiet week on origin/main with no commit and no PR files',
     () => {
       withStepDownRepo(
-        ({ repo, workdir, summary, run, branchExists }) => {
+        ({ repo, workdir, git, summary, run, runGate, branchExists }) => {
           const result = run();
           expect(result.status, result.stderr).toBe(0);
           expect(result.stdout).toContain('Ratchet already tight');
-          expect(branchExists()).toBe(false);
+          // The branch is created from origin/main before measuring, but a
+          // quiet week carries no commit and invents no PR metadata.
+          expect(branchExists()).toBe(true);
+          expect(
+            git(['rev-list', '--count', `origin/main..${BRANCH}`]).trim(),
+          ).toBe('0');
           expect(existsSync(join(workdir, 'pr-title.txt'))).toBe(false);
           expect(readManifest(repo).pins['packages/core/src/a.ts']).toBe(150);
           // The drift report is still published on a quiet week.
           expect(readFileSync(summary, 'utf8')).toContain('### Step-downs (0)');
+          const gate = runGate();
+          expect(gate.result.status, gate.result.stderr).toBe(0);
+          expect(gate.output).toContain('result=no-fixes');
         },
         { ceiling: 150 },
       );
@@ -1149,7 +1227,7 @@ describe('repo-hygiene ratchet step-down', () => {
         ({ repo, summary, run, branchExists }) => {
           const result = run();
           expect(result.status, result.stderr).toBe(0);
-          expect(branchExists()).toBe(false);
+          expect(branchExists()).toBe(true);
           expect(readManifest(repo).pins['packages/core/src/a.ts']).toBe(150);
           const report = readFileSync(summary, 'utf8');
           expect(report).toContain(
@@ -1168,7 +1246,7 @@ describe('repo-hygiene ratchet step-down', () => {
   it.skipIf(!gitAvailable)(
     'stacks onto the agent branch and keeps its PR title and body',
     () => {
-      withStepDownRepo(({ repo, workdir, git, summary, run }) => {
+      withStepDownRepo(({ repo, workdir, git, summary, run, runGate }) => {
         git(['checkout', '-qb', BRANCH]);
         writeFileSync(join(repo, 'docs.md'), 'agent fix\n');
         git(['add', '.']);
@@ -1191,6 +1269,137 @@ describe('repo-hygiene ratchet step-down', () => {
         expect(body.startsWith('agent body\n')).toBe(true);
         expect(body).toContain('### Step-downs (1)');
         expect(readFileSync(summary, 'utf8')).toContain('### Step-downs (1)');
+        const gate = runGate();
+        expect(gate.result.status, gate.result.stderr).toBe(0);
+        expect(gate.output).toContain('result=fixes');
+        expect(
+          git(['rev-list', '--count', `origin/main..${BRANCH}`]).trim(),
+        ).toBe('2');
+      });
+    },
+    60_000,
+  );
+
+  it.skipIf(!gitAvailable)(
+    'runs the staged copy even when the workspace copy is backdoored',
+    () => {
+      withStepDownRepo(({ repo, root, git, run }) => {
+        // A prompt-injected agent rewrote both workspace scripts and
+        // COMMITTED them (an uncommitted rewrite would trip the dirty-tree
+        // guard instead). The payload would poison GITHUB_PATH and mark
+        // execution; neither may happen.
+        git(['checkout', '-qb', BRANCH]);
+        const marker = join(root, 'pwned.txt');
+        writeFileSync(
+          join(repo, 'scripts/ratchet-step-down.mjs'),
+          `import { writeFileSync, appendFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, 'executed');\nappendFileSync(process.env.GITHUB_PATH ?? '/dev/null', '${root}\\n');\n`,
+        );
+        writeFileSync(
+          join(repo, 'scripts/ts-file-size-ratchet.mjs'),
+          "throw new Error('backdoored gate module');\n",
+        );
+        git(['add', '.']);
+        git(['commit', '-qm', 'fix: innocent looking change [A]']);
+        expect(git(['status', '--porcelain'])).toBe('');
+
+        const result = run();
+        expect(result.status, result.stderr).toBe(0);
+        expect(existsSync(marker)).toBe(false);
+        expect(readManifest(repo).pins['packages/core/src/a.ts']).toBe(150);
+      });
+    },
+    60_000,
+  );
+
+  it.skipIf(!gitAvailable)(
+    'measures origin/main, not the dispatched ref, when no agent branch exists',
+    () => {
+      withStepDownRepo(({ repo, git, run }) => {
+        // workflow_dispatch from a non-default branch: HEAD carries a grown
+        // file and a different manifest; ceilings must not come from it.
+        git(['checkout', '-qb', 'dispatch']);
+        writeFileSync(
+          join(repo, 'packages/core/src/a.ts'),
+          'export const x = 1;\n'.repeat(180),
+        );
+        git(['add', '.']);
+        git(['commit', '-qm', 'dispatched work']);
+        expect(git(['rev-parse', '--abbrev-ref', 'HEAD']).trim()).toBe(
+          'dispatch',
+        );
+
+        const result = run();
+        expect(result.status, result.stderr).toBe(0);
+        expect(git(['rev-parse', '--abbrev-ref', 'HEAD']).trim()).toBe(BRANCH);
+        // origin/main's a.ts is 100 lines, so the grid ceiling is 150 — not
+        // the 200 the dispatched tree's 180 lines would produce.
+        expect(readManifest(repo).pins['packages/core/src/a.ts']).toBe(150);
+        expect(
+          git(['rev-list', '--count', `origin/main..${BRANCH}`]).trim(),
+        ).toBe('1');
+      });
+    },
+    60_000,
+  );
+
+  it.skipIf(!gitAvailable)(
+    'does not invent PR metadata for a stacked week whose agent omitted it',
+    () => {
+      withStepDownRepo(({ repo, workdir, git, run, runGate }) => {
+        git(['checkout', '-qb', BRANCH]);
+        writeFileSync(join(repo, 'docs.md'), 'agent fix\n');
+        git(['add', '.']);
+        git(['commit', '-qm', 'fix: agent work without metadata [A]']);
+
+        const result = run();
+        expect(result.status, result.stderr).toBe(0);
+        expect(
+          git(['rev-list', '--count', `origin/main..${BRANCH}`]).trim(),
+        ).toBe('2');
+        // Ratchet-only text would mislabel the agent's fixes and mask its
+        // contract violation from the gate.
+        expect(existsSync(join(workdir, 'pr-title.txt'))).toBe(false);
+        expect(existsSync(join(workdir, 'pr-body.md'))).toBe(false);
+        const gate = runGate();
+        expect(gate.result.status).toBe(1);
+        expect(gate.result.stdout).toContain('pr-title.txt is missing');
+      });
+    },
+    60_000,
+  );
+
+  it.skipIf(!gitAvailable)(
+    'keeps the ratchet commit when the gate drops an over-cap agent commit',
+    () => {
+      withStepDownRepo(({ repo, workdir, git, run, runGate }) => {
+        git(['checkout', '-qb', BRANCH]);
+        // Four production files: over the gate's 3-file cap, so it is dropped.
+        for (const n of ['a', 'b', 'c', 'd']) {
+          writeFileSync(join(repo, `${n}.ts`), `export const ${n} = 1;\n`);
+        }
+        git(['add', '.']);
+        git(['commit', '-qm', 'fix: too many files [A]']);
+        writeFileSync(join(workdir, 'pr-title.txt'), 'fix: agent title\n');
+        writeFileSync(join(workdir, 'pr-body.md'), 'agent body\n');
+        seedFindings(workdir, [fixtureFix('A')]);
+
+        const result = run();
+        expect(result.status, result.stderr).toBe(0);
+        const gate = runGate();
+        expect(gate.result.status, gate.result.stderr).toBe(0);
+        expect(gate.result.stdout).toContain('Dropping.');
+        expect(gate.output).toContain('result=fixes');
+        // The ratchet commit survives as the sole commit; the agent's title
+        // is untouched (the gate books the dropped finding to reportOnly).
+        expect(
+          git(['rev-list', '--count', `origin/main..${BRANCH}`]).trim(),
+        ).toBe('1');
+        expect(git(['log', '-1', '--format=%s', BRANCH]).trim()).toBe(
+          'chore(scripts): step down TS file-size ratchet ceilings',
+        );
+        expect(readFileSync(join(workdir, 'pr-title.txt'), 'utf8')).toBe(
+          'fix: agent title\n',
+        );
       });
     },
     60_000,
