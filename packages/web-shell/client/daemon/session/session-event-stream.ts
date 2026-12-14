@@ -343,19 +343,27 @@ const createdPanePageHideHandoffs = new Map<
   { sessionId: string; handoff: () => boolean }
 >();
 
+function createdPanePageHideHandoffKey(
+  baseUrl: string | undefined,
+  clientId: string,
+): string {
+  return JSON.stringify([baseUrl ?? null, clientId]);
+}
+
 export function registerCreatedPanePageHideHandoff(opts: {
   clientId?: string;
   sessionId: string;
+  baseUrl?: string;
   handoff: () => boolean;
 }): () => void {
-  const { clientId, sessionId, handoff } = opts;
-  if (!clientId || createdPanePageHideHandoffs.has(clientId)) {
-    return () => undefined;
-  }
-  createdPanePageHideHandoffs.set(clientId, { sessionId, handoff });
+  const { clientId, sessionId, baseUrl, handoff } = opts;
+  if (!clientId) return () => undefined;
+  const key = createdPanePageHideHandoffKey(baseUrl, clientId);
+  if (createdPanePageHideHandoffs.has(key)) return () => undefined;
+  createdPanePageHideHandoffs.set(key, { sessionId, handoff });
   return () => {
-    if (createdPanePageHideHandoffs.get(clientId)?.handoff === handoff) {
-      createdPanePageHideHandoffs.delete(clientId);
+    if (createdPanePageHideHandoffs.get(key)?.handoff === handoff) {
+      createdPanePageHideHandoffs.delete(key);
     }
   };
 }
@@ -363,11 +371,13 @@ export function registerCreatedPanePageHideHandoff(opts: {
 export function claimCreatedPanePageHideHandoff(opts: {
   sessionId: string;
   clientId?: string;
+  baseUrl?: string;
 }): boolean {
   if (!opts.clientId) return false;
-  const pending = createdPanePageHideHandoffs.get(opts.clientId);
+  const key = createdPanePageHideHandoffKey(opts.baseUrl, opts.clientId);
+  const pending = createdPanePageHideHandoffs.get(key);
   if (!pending || pending.sessionId !== opts.sessionId) return false;
-  createdPanePageHideHandoffs.delete(opts.clientId);
+  createdPanePageHideHandoffs.delete(key);
   return pending.handoff();
 }
 
@@ -390,7 +400,12 @@ export function createInFlightSessionGuard<
     },
     attach(session: Session) {
       this.set(session);
-      claimCreatedPanePageHideHandoff(session);
+      const { sessionId, clientId } = session;
+      claimCreatedPanePageHideHandoff({
+        sessionId,
+        clientId,
+        baseUrl: endpoint.baseUrl,
+      });
     },
     take(expectedSession: Session): boolean {
       if (owned === expectedSession) owned = undefined;

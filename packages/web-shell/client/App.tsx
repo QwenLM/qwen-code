@@ -1498,7 +1498,7 @@ export interface WebShellProps {
   onSessionCreated?: (sessionId: string) => Promise<void> | void;
   /** Explicit Managed Agent backend. Omit to keep the daemon provider unchanged. */
   managedAgentProvider?: ManagedAgentProvider;
-  /** Embedded host session protocol, used to fail closed for unsupported pane creation. */
+  /** Embedded host session adapter, authoritative for pane creation. */
   sessionAdapter?: import('./daemon/session/session-adapter.js').SessionAdapter;
   enableDeploymentUpgrade?: boolean;
   /**
@@ -12703,8 +12703,7 @@ export function App({
       const kept = result.kept;
       const reconciledIntents =
         splitIntentRef.current?.(requested, kept) ?? kept;
-      // Reconciliation also retains unclassified proposals for admission and
-      // host correction. Classification must not mount them before acceptance.
+      // Keep unclassified proposals for admission; mount only accepted panes.
       const accepted = new Set(requested);
       const paneSessionIds = reconciledIntents.filter((id) => accepted.has(id));
       setSplitSessionIds((previous) =>
@@ -12750,7 +12749,6 @@ export function App({
     reconcileExternalSplitIntentRef: splitIntentRef,
     onSplitSessionIdsChangeRef,
   });
-  const { onPanesChange: splitPanesChange } = splitBridge;
   const addSessionToSplitView = useCallback(
     (sessionId: string) => {
       if (!isLargeScreen || !projectFeaturesAvailable) return;
@@ -12770,7 +12768,7 @@ export function App({
       }
       closeMobileDrawer();
       if (mainView === 'split' && previous) {
-        splitPanesChange([...previous, sessionId]);
+        splitBridge.onPanesChange([...previous, sessionId]);
         return;
       }
       const requested = Array.from(
@@ -12780,7 +12778,7 @@ export function App({
     },
     [
       closeMobileDrawer,
-      splitPanesChange,
+      splitBridge,
       isLargeScreen,
       mainView,
       projectFeaturesAvailable,
@@ -29770,7 +29768,7 @@ export function App({
                         // and re-entering restores the same panes. Keep this
                         // callback stable to avoid looping SplitView's reporting
                         // effect.
-                        onPanesChange={splitPanesChange}
+                        onPanesChange={splitBridge.onPanesChange}
                         onSessionCreated={onSplitSessionCreated}
                         onPaneWorkspacesChange={reportSplitPaneWorkspaces}
                         onPendingPanesChange={splitBridge.onPendingPanesChange}

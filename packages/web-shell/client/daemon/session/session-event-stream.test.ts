@@ -890,7 +890,7 @@ describe('session-event-stream helpers', () => {
       } as unknown as DaemonSessionClient;
       adapterOwned.add(attachment);
       const creatorState = createSessionPageHideState(
-        'http://creator.invalid',
+        'http://provider.invalid',
         'creator-token',
       );
       const providerState = createSessionPageHideState(
@@ -909,6 +909,7 @@ describe('session-event-stream helpers', () => {
       const forgetHandoff = registerCreatedPanePageHideHandoff({
         sessionId: attachment.sessionId,
         clientId: attachment.clientId,
+        baseUrl: 'http://provider.invalid',
         handoff,
       });
       creatorGuard.set(attachment);
@@ -959,6 +960,60 @@ describe('session-event-stream helpers', () => {
         forgetHandoff();
         releaseCreator();
         releaseProvider();
+      }
+    });
+
+    it('keeps same-name handoffs isolated per daemon endpoint', () => {
+      const create = () =>
+        vi.fn(() => {
+          handoffCalls.push(created);
+          return true;
+        });
+      const handoffCalls: string[] = [];
+      let created = 'a';
+      const handoffA = create();
+      created = 'b';
+      const handoffB = create();
+      const identity = {
+        sessionId: 'same-session',
+        clientId: 'same-client',
+      };
+      const forgetA = registerCreatedPanePageHideHandoff({
+        ...identity,
+        baseUrl: 'https://daemon-a.invalid',
+        handoff: handoffA,
+      });
+      const forgetB = registerCreatedPanePageHideHandoff({
+        ...identity,
+        baseUrl: 'https://daemon-b.invalid',
+        handoff: handoffB,
+      });
+      try {
+        expect(
+          claimCreatedPanePageHideHandoff({
+            ...identity,
+            baseUrl: 'https://daemon-c.invalid',
+          }),
+        ).toBe(false);
+        expect(handoffA).not.toHaveBeenCalled();
+        expect(
+          claimCreatedPanePageHideHandoff({
+            ...identity,
+            baseUrl: 'https://daemon-b.invalid',
+          }),
+        ).toBe(true);
+        expect(handoffA).not.toHaveBeenCalled();
+        expect(handoffB).toHaveBeenCalledOnce();
+        expect(
+          claimCreatedPanePageHideHandoff({
+            ...identity,
+            baseUrl: 'https://daemon-a.invalid',
+          }),
+        ).toBe(true);
+        expect(handoffA).toHaveBeenCalledOnce();
+      } finally {
+        forgetA();
+        forgetB();
       }
     });
   });

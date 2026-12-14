@@ -769,4 +769,222 @@ describe('SplitView pending provider attachment cleanup', () => {
       ['s-duplicate-registry', 'duplicate-registry-client'],
     ]);
   });
+
+  it('rejects an old-endpoint create after the workspace switches daemon', async () => {
+    const create = createDeferred<{
+      sessionId: string;
+      clientId: string;
+      workspaceCwd: string;
+    }>();
+    workspaceClient.baseUrl = 'https://daemon-a.invalid';
+    workspaceClient.token = 'token-a';
+    workspaceClient.createOrAttachSession.mockReturnValueOnce(create.promise);
+    const originalClient = workspaceClient;
+    const onPanesChange = vi.fn();
+    renderSplit({ sessionIds: ['s1', 's2'], onPanesChange });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await Promise.resolve();
+    });
+    expect(originalClient.createOrAttachSession).toHaveBeenCalledOnce();
+    workspaceClient = {
+      baseUrl: 'https://daemon-b.invalid',
+      token: 'token-b',
+      getStandaloneSession: vi.fn().mockRejectedValue(new Error('not found')),
+      createOrAttachSession: vi.fn(),
+      detachSession: vi.fn().mockResolvedValue(undefined),
+    };
+    renderSplit({ sessionIds: ['s1', 's2'], onPanesChange });
+    await act(async () => {
+      create.resolve({
+        sessionId: 'created-on-a',
+        clientId: 'create-time-client',
+        workspaceCwd: '/repo/primary',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onPanesChange).not.toHaveBeenCalled();
+    expect(originalClient.detachSession).toHaveBeenCalledExactlyOnceWith(
+      'created-on-a',
+      'create-time-client',
+    );
+    expect(workspaceClient.detachSession).not.toHaveBeenCalledWith(
+      'created-on-a',
+      'create-time-client',
+      expect.anything(),
+    );
+  });
+
+  it('keeps same-endpoint handoff valid after client credentials rotate', async () => {
+    workspaceClient.baseUrl = 'https://same-daemon.invalid';
+    workspaceClient.token = 'token-old';
+    const originalClient = workspaceClient;
+    workspaceClient.createOrAttachSession.mockResolvedValueOnce({
+      sessionId: 'created-same-endpoint',
+      clientId: 'same-endpoint-client',
+      workspaceCwd: '/repo/primary',
+    });
+    const onPanesChange = vi.fn();
+    const props = { sessionIds: ['s1', 's2'], onPanesChange };
+    renderSplit(props);
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onPanesChange).toHaveBeenCalledExactlyOnceWith([
+      's1',
+      's2',
+      'created-same-endpoint',
+    ]);
+    const rotatedClient: SplitViewCreationWorkspaceClient = {
+      baseUrl: 'https://same-daemon.invalid',
+      token: 'token-new',
+      getStandaloneSession: vi.fn().mockRejectedValue(new Error('not found')),
+      createOrAttachSession: vi.fn(),
+      detachSession: vi.fn().mockResolvedValue(undefined),
+    };
+    workspaceClient = rotatedClient;
+    renderSplit({
+      sessionIds: ['s1', 's2', 'created-same-endpoint'],
+      onPanesChange,
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(
+      container
+        .querySelector('[data-provider-session="created-same-endpoint"]')
+        ?.getAttribute('data-clientid'),
+    ).toBe('same-endpoint-client');
+    expect(originalClient.detachSession).not.toHaveBeenCalledWith(
+      'created-same-endpoint',
+      'same-endpoint-client',
+    );
+
+    await dispatchPageHide(false);
+    expect(
+      rotatedClient.detachSession.mock.calls.filter(
+        (call) => call[0] === 'created-same-endpoint',
+      ),
+    ).toEqual([
+      ['created-same-endpoint', 'same-endpoint-client', { keepalive: true }],
+    ]);
+  });
+
+  it('cancels an unclaimed same-endpoint creation through the rotated client', async () => {
+    workspaceClient.baseUrl = 'https://same-daemon.invalid';
+    workspaceClient.token = 'token-old';
+    const originalClient = workspaceClient;
+    originalClient.createOrAttachSession.mockResolvedValueOnce({
+      sessionId: 'rotate-before-claim',
+      clientId: 'rotate-client',
+      workspaceCwd: '/repo/primary',
+    });
+    renderSplit({ sessionIds: ['s1', 's2'], onPanesChange: vi.fn() });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const rotatedClient: SplitViewCreationWorkspaceClient = {
+      baseUrl: 'https://same-daemon.invalid',
+      token: 'token-new',
+      getStandaloneSession: vi.fn().mockRejectedValue(new Error('not found')),
+      createOrAttachSession: vi.fn(),
+      detachSession: vi.fn().mockResolvedValue(undefined),
+    };
+    workspaceClient = rotatedClient;
+    renderSplit({ sessionIds: ['s1', 's2'] });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(originalClient.detachSession).not.toHaveBeenCalledWith(
+      'rotate-before-claim',
+      'rotate-client',
+      expect.anything(),
+    );
+    expect(rotatedClient.detachSession).toHaveBeenCalledExactlyOnceWith(
+      'rotate-before-claim',
+      'rotate-client',
+    );
+  });
+
+  it('abandons a proposed endpoint-A pane when the daemon switches before acceptance', async () => {
+    workspaceClient.baseUrl = 'https://daemon-a.invalid';
+    workspaceClient.token = 'token-a';
+    const originalClient = workspaceClient;
+    originalClient.createOrAttachSession.mockResolvedValueOnce({
+      sessionId: 'proposed-on-a',
+      clientId: 'proposed-a-client',
+      workspaceCwd: '/repo/primary',
+    });
+    const onPanesChange = vi.fn();
+    const onError = vi.fn();
+    const onPaneCreationAbandoned = vi.fn();
+    renderSplit({
+      sessionIds: ['s1', 's2'],
+      onPanesChange,
+      onError,
+      onPaneCreationAbandoned,
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onPanesChange).toHaveBeenCalledExactlyOnceWith([
+      's1',
+      's2',
+      'proposed-on-a',
+    ]);
+    expect(originalClient.detachSession).not.toHaveBeenCalled();
+
+    const nextClient: SplitViewCreationWorkspaceClient = {
+      baseUrl: 'https://daemon-b.invalid',
+      token: 'token-b',
+      getStandaloneSession: vi.fn().mockRejectedValue(new Error('not found')),
+      createOrAttachSession: vi.fn(),
+      detachSession: vi.fn().mockResolvedValue(undefined),
+    };
+    workspaceClient = nextClient;
+    // Same commit: the daemon changes and the host includes the old proposal.
+    renderSplit({
+      sessionIds: ['s1', 's2', 'proposed-on-a'],
+      onPanesChange,
+      onError,
+      onPaneCreationAbandoned,
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(originalClient.detachSession).toHaveBeenCalledExactlyOnceWith(
+      'proposed-on-a',
+      'proposed-a-client',
+    );
+    expect(nextClient.detachSession).not.toHaveBeenCalledWith(
+      'proposed-on-a',
+      'proposed-a-client',
+      expect.anything(),
+    );
+    expect(
+      onPanesChange.mock.calls.filter(([ids]) => ids.includes('proposed-on-a')),
+    ).toEqual([[['s1', 's2', 'proposed-on-a']]]);
+    expect(onPaneCreationAbandoned).toHaveBeenCalledExactlyOnceWith(
+      'proposed-on-a',
+    );
+    expect(onError).not.toHaveBeenCalled();
+  });
 });

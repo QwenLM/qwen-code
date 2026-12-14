@@ -24,7 +24,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type CSSProperties,
   type ComponentPropsWithoutRef,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -52,12 +51,7 @@ import {
   type SessionMetadataResult,
 } from '@qwen-code/sdk/daemon';
 import type { ManagedArchivedSessionsStatus } from '../managed/ManagedArchivedSessions';
-import {
-  buildSidebarSplitActionSheetItems,
-  getSidebarSplitMenuState,
-  SidebarSplitIndicator,
-} from './SidebarSplitIndicator';
-import { MAX_SPLIT_PANES } from '../../utils/splitUrl';
+import { useSidebarSplitCoordination } from '../../hooks/useSidebarSplitCoordination';
 import type { SplitViewProps } from '../SplitView';
 import {
   ListChecksIcon,
@@ -3086,39 +3080,14 @@ export function WebShellSidebar({
       workspaces,
     ],
   );
-  const subscribeToPendingSplitIntents = useCallback(
-    (listener: () => void) =>
-      pendingIntentIdsRef?.subscribe?.(listener) ?? (() => {}),
-    [pendingIntentIdsRef],
-  );
-  const readPendingSplitIntents = useCallback(
-    () => pendingIntentIdsRef?.current?.length,
-    [pendingIntentIdsRef],
-  );
-  const pendingIntentCount = useSyncExternalStore(
-    subscribeToPendingSplitIntents,
-    readPendingSplitIntents,
-    readPendingSplitIntents,
-  );
-  const pendingSplitPaneCount = pendingIntentIdsRef
-    ? Math.max(
-        0,
-        (pendingIntentCount ?? splitSessionIds?.length ?? 0) -
-          (splitSessionIds?.length ?? 0),
-      )
-    : 0;
-  const latestSplitFocusRef = useRef({
-    splitSessionIds,
-    splitPaneWorkspaceCwds,
-    onFocusSplitPane,
-  });
-  useLayoutEffect(() => {
-    latestSplitFocusRef.current = {
+  const { appendTouchItems, appendMenuItem, getRowIndicator } =
+    useSidebarSplitCoordination({
       splitSessionIds,
+      pendingIntentIdsRef,
       splitPaneWorkspaceCwds,
       onFocusSplitPane,
-    };
-  }, [splitSessionIds, splitPaneWorkspaceCwds, onFocusSplitPane]);
+      onAddSessionToSplitView,
+    });
   const getSessionWorkspaceCwd = useCallback(
     (session: DaemonSessionSummary) =>
       resolveSessionWorkspaceScope(session).cwd,
@@ -6657,9 +6626,6 @@ export function WebShellSidebar({
       const branchAction = !standalone && getBranchAction(session);
       if (branchAction) items.push(branchAction);
       const scope = resolveSessionWorkspaceScope(session);
-      const paneWorkspaceCwd = splitPaneWorkspaceCwds?.get(session.sessionId);
-      const canFocusExistingPane =
-        paneWorkspaceCwd !== undefined && paneWorkspaceCwd === scope.cwd;
       const identity = getIdentityForSession(session);
       const standaloneBusy = standalone
         ? standalone.busy || standalone.actionsBusy
@@ -6754,76 +6720,31 @@ export function WebShellSidebar({
           ));
       const collidesStandalone =
         !standalone && standaloneSessionIds.has(session.sessionId);
-      if (
-        !recent &&
-        touch &&
+      const splitEligible =
         !standalone &&
         !ambiguousId &&
         !conflictsPrimary &&
         !collidesStandalone &&
         (session.sessionId !== connection.sessionId || isCurrent) &&
         canUseWorkspaceQualifiedActions(scope) &&
-        isSplitViewSessionSource(session.sourceType)
-      ) {
-        items.push(
-          ...buildSidebarSplitActionSheetItems({
-            sessionId: session.sessionId,
-            isCurrent,
-            busy,
-            splitSessionIds,
-            pendingPaneCount: pendingSplitPaneCount,
-            onFocusSplitPane:
-              canFocusExistingPane && onFocusSplitPane
-                ? () => {
-                    const current = latestSplitFocusRef.current;
-                    const paneCwd = current.splitPaneWorkspaceCwds?.get(
-                      session.sessionId,
-                    );
-                    if (
-                      paneCwd !== undefined &&
-                      paneCwd === scope.cwd &&
-                      current.splitSessionIds?.includes(session.sessionId) &&
-                      current.onFocusSplitPane
-                    ) {
-                      current.onFocusSplitPane(session.sessionId);
-                      return true;
-                    }
-                    return false;
-                  }
-                : undefined,
-            onAddSessionToSplitView,
-            t,
-          }),
-        );
+        isSplitViewSessionSource(session.sourceType);
+      const splitContext = {
+        sessionId: session.sessionId,
+        isCurrent,
+        busy,
+        t,
+      };
+      if (splitEligible && !recent && touch) {
+        appendTouchItems(items, splitContext, scope.cwd);
       }
       if (
-        !standalone &&
+        splitEligible &&
         !isArchived &&
-        !ambiguousId &&
-        !conflictsPrimary &&
-        !collidesStandalone &&
         (!recent || scope.kind === 'primary') &&
-        (session.sessionId !== connection.sessionId || isCurrent) &&
-        canUseWorkspaceQualifiedActions(scope) &&
-        isSplitViewSessionSource(session.sourceType) &&
         canOpenSplitView &&
-        onAddSessionToSplitView &&
         sessionActionItems.has('split')
       ) {
-        const splitMenu = getSidebarSplitMenuState(
-          session.sessionId,
-          isCurrent,
-          splitSessionIds,
-          t,
-          pendingSplitPaneCount,
-        );
-        items.push({
-          id: 'split',
-          label: t('sidebar.addToSplitView'),
-          disabled: busy || splitMenu.disabled,
-          disabledTitle: splitMenu.disabledTitle,
-          onSelect: () => onAddSessionToSplitView(session.sessionId),
-        });
+        appendMenuItem(items, splitContext);
       }
       if (
         standalone
@@ -7014,15 +6935,12 @@ export function WebShellSidebar({
       registeredPrimaryWorkspace?.id,
       t,
       canOpenSplitView,
-      onAddSessionToSplitView,
-      onFocusSplitPane,
       canUseWorkspaceQualifiedActions,
       sessions,
       primaryPinnedSessions,
       standaloneSessionIds,
-      splitSessionIds,
-      pendingSplitPaneCount,
-      splitPaneWorkspaceCwds,
+      appendTouchItems,
+      appendMenuItem,
       canRenameSession,
       openRenameDialog,
       handleRenameFromMenu,
@@ -7143,15 +7061,6 @@ export function WebShellSidebar({
         hasGoalMarker && session.goal ? (
           <SessionGoalMarker goal={session.goal} />
         ) : null;
-      const paneWorkspaceCwd = splitPaneWorkspaceCwds?.get(session.sessionId);
-      const canFocusExistingPane =
-        paneWorkspaceCwd !== undefined &&
-        paneWorkspaceCwd === resolveSessionWorkspaceScope(session).cwd;
-      const showSplitIndicator =
-        !standalone &&
-        !selectionMode &&
-        !options.ambiguousId &&
-        (!splitSessionIds?.includes(session.sessionId) || canFocusExistingPane);
       const resolvedCwd =
         nonEmptyCwd(getSessionWorkspaceCwd(session)) ?? session.workspaceCwd;
       const detailsReadOnly =
@@ -7485,17 +7394,13 @@ export function WebShellSidebar({
         (item) => !inlineActions.includes(item),
       );
       const hasSplitAction = actions.some((action) => action.id === 'split');
-      const hasSplitIndicator = Boolean(
-        showSplitIndicator &&
-          splitSessionIds &&
-          (canFocusExistingPane ||
-            (!splitSessionIds.includes(session.sessionId) &&
-              hasSplitAction &&
-              !useActionSheet &&
-              !busy &&
-              splitSessionIds.length + (pendingSplitPaneCount ?? 0) <
-                MAX_SPLIT_PANES)),
-      );
+      const { indicator: splitIndicator, hasSplitIndicator } = getRowIndicator({
+        sessionId: session.sessionId,
+        sessionLabel: label,
+        workspaceCwd: resolveSessionWorkspaceScope(session).cwd,
+        allowIndicator: !standalone && !selectionMode && !options.ambiguousId,
+        canAddToSplit: hasSplitAction && !useActionSheet && !busy,
+      });
       const showMoreActions = menuActions.length > 0;
       const sessionActionCount =
         (recent ? 2 : inlineActions.length) + Number(showMoreActions);
@@ -7696,19 +7601,7 @@ export function WebShellSidebar({
               <SessionRowMeta
                 details={details}
                 useActionSheet={useActionSheet}
-                splitIndicator={
-                  showSplitIndicator ? (
-                    <SidebarSplitIndicator
-                      sessionId={session.sessionId}
-                      sessionLabel={label}
-                      splitSessionIds={splitSessionIds}
-                      pendingPaneCount={pendingSplitPaneCount}
-                      canAddToSplit={hasSplitAction && !useActionSheet && !busy}
-                      onFocusSplitPane={onFocusSplitPane}
-                      onAddToSplit={onAddSessionToSplitView}
-                    />
-                  ) : undefined
-                }
+                splitIndicator={splitIndicator}
                 reserveActionsWidth={reserveActionsWidth}
                 actionsWidthPx={
                   useActionSheet
@@ -7957,11 +7850,7 @@ export function WebShellSidebar({
       openGroupMenuFromAnchor,
       invalidateGroupCatalogRequests,
       currentSessionActive,
-      onAddSessionToSplitView,
-      onFocusSplitPane,
-      splitSessionIds,
-      pendingSplitPaneCount,
-      splitPaneWorkspaceCwds,
+      getRowIndicator,
       resolveSessionWorkspaceScope,
       saveRename,
       sessionActionItems,

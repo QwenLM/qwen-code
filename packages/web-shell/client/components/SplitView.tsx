@@ -670,6 +670,7 @@ export function SplitView({
       string,
       {
         sessionId: string;
+        endpoint: { baseUrl: string | undefined; token: string | undefined };
         handoff: () => boolean;
         cancel: () => void;
       }
@@ -738,6 +739,23 @@ export function SplitView({
     },
     [],
   );
+  useEffect(() => {
+    let endpointChanged = false;
+    for (const pending of Array.from(
+      nativeCreationHandoffsRef.current.values(),
+    )) {
+      if (pending.endpoint.baseUrl !== workspace.baseUrl) {
+        endpointChanged = true;
+        pending.cancel();
+      } else {
+        pending.endpoint.token = workspace.token;
+      }
+    }
+    if (endpointChanged) {
+      pendingPanePreparationRef.current?.cancelIfInadmissible();
+      settleControlledPane(false, true);
+    }
+  }, [workspace.baseUrl, workspace.token, settleControlledPane]);
   cancelUnmountedNativeCreationRef.current = () => {
     for (const pending of Array.from(
       nativeCreationHandoffsRef.current.values(),
@@ -1144,6 +1162,8 @@ export function SplitView({
     overloadPaused,
     workspaceCwd,
     advertisedWorkspaces,
+    baseUrl: workspace.baseUrl,
+    client: workspace.client,
   });
   createEligibilityRef.current = {
     hasSessionAdapter,
@@ -1151,6 +1171,8 @@ export function SplitView({
     overloadPaused,
     workspaceCwd,
     advertisedWorkspaces,
+    baseUrl: workspace.baseUrl,
+    client: workspace.client,
   };
   useEffect(() => {
     pendingPanePreparationRef.current?.cancelIfInadmissible();
@@ -1203,13 +1225,18 @@ export function SplitView({
         return false;
       }
       const creationEpoch = paneInteractionEpochRef.current;
+      const creationClient = workspace.client;
+      const creationEndpoint = {
+        baseUrl: workspace.baseUrl,
+        token: workspace.token,
+      };
       const targetCwd =
         workspaceCwd ?? requestedWorkspaceCwd ?? workspace.workspaceCwd;
       const paneClientId = `split-pane:${instanceId}:new:${++createSeqRef.current}`;
 
       creatingPaneRef.current = true;
       setCreatingPane(true);
-      return workspace.client
+      return creationClient
         .createOrAttachSession(
           {
             sessionScope: 'thread',
@@ -1223,17 +1250,29 @@ export function SplitView({
             const pageHideSession = {
               sessionId: created.sessionId,
               clientId: attachedClientId,
-              detach: (opts?: { keepalive?: boolean }) =>
-                workspace.client.detachSession(
-                  created.sessionId,
-                  attachedClientId,
-                  opts,
-                ),
+              detach: (opts?: { keepalive?: boolean }) => {
+                const eligibility = createEligibilityRef.current;
+                const detachClient =
+                  eligibility.baseUrl === creationEndpoint.baseUrl
+                    ? eligibility.client
+                    : creationClient;
+                return opts
+                  ? detachClient.detachSession(
+                      created.sessionId,
+                      attachedClientId,
+                      opts,
+                    )
+                  : detachClient.detachSession(
+                      created.sessionId,
+                      attachedClientId,
+                    );
+              },
             };
             nativeCreationPageHide.adapterOwnedSessions.add(pageHideSession);
             const pageHideGuard = createInFlightSessionGuard(
               nativeCreationPageHide.teardownRef.current,
               nativeCreationPageHide.adapterOwnedSessions,
+              creationEndpoint,
             );
             pageHideGuard.set(pageHideSession);
             const handoff = () => {
@@ -1246,6 +1285,7 @@ export function SplitView({
             const unregisterHandoff = registerCreatedPanePageHideHandoff({
               clientId: attachedClientId,
               sessionId: created.sessionId,
+              baseUrl: creationEndpoint.baseUrl,
               handoff,
             });
             let detached = false;
@@ -1257,15 +1297,8 @@ export function SplitView({
               if (handoff()) {
                 const detach = nativeCreationPageHide.teardownRef.current
                   .pageHidden
-                  ? workspace.client.detachSession(
-                      created.sessionId,
-                      attachedClientId,
-                      { keepalive: true },
-                    )
-                  : workspace.client.detachSession(
-                      created.sessionId,
-                      attachedClientId,
-                    );
+                  ? pageHideSession.detach({ keepalive: true })
+                  : pageHideSession.detach();
                 void detach.catch(() => undefined);
               }
               if (!ownsMetadata) return;
@@ -1276,6 +1309,7 @@ export function SplitView({
             };
             nativeCreationHandoffsRef.current.set(paneClientId, {
               sessionId: created.sessionId,
+              endpoint: creationEndpoint,
               handoff,
               cancel: detachCreated,
             });
@@ -1302,6 +1336,7 @@ export function SplitView({
                 !eligibility.hasSessionAdapter &&
                 eligibility.canCreateInTrustedWorkspace &&
                 !eligibility.overloadPaused &&
+                eligibility.baseUrl === creationEndpoint.baseUrl &&
                 eligibility.workspaceCwd === workspaceCwd &&
                 targetIsTrusted &&
                 otherPendingCount < MAX_PANES &&
@@ -1449,6 +1484,8 @@ export function SplitView({
       settleControlledPane,
       instanceId,
       nativeCreationPageHide,
+      workspace.baseUrl,
+      workspace.token,
       onError,
       onPanesChange,
       onPaneCreationAbandoned,

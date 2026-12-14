@@ -23,6 +23,8 @@ export interface SplitViewCreationMockBindings {
 }
 
 export interface SplitViewCreationWorkspaceClient {
+  baseUrl?: string;
+  token?: string;
   getStandaloneSession: ReturnType<typeof vi.fn>;
   createOrAttachSession: ReturnType<typeof vi.fn>;
   detachSession: ReturnType<typeof vi.fn>;
@@ -126,8 +128,8 @@ export function createDaemonReactSdkMock(
           },
           teardownRef: {
             current: createSessionPageHideState(
-              'http://pagehide-fixture.invalid',
-              'fixture-token',
+              bindings.getWorkspaceClient().baseUrl,
+              bindings.getWorkspaceClient().token,
             ),
           },
           eventStreamRef: { current: undefined },
@@ -174,6 +176,8 @@ export function createDaemonReactSdkMock(
     useConnection: () => bindings.getConnectionState(),
     useWorkspace: () => ({
       client: bindings.getWorkspaceClient(),
+      baseUrl: bindings.getWorkspaceClient().baseUrl,
+      token: bindings.getWorkspaceClient().token,
       capabilities: bindings.getConnectionState().capabilities,
       workspaceCwd: bindings.getConnectionState().workspaceCwd,
     }),
