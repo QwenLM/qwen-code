@@ -366,7 +366,7 @@ function resolveCallbackBinding(
       throw new Error(
         `OAuth redirectUri "${config.redirectUri}" must include an explicit port ` +
           `(for example http://localhost:${OAUTH_REDIRECT_PORT}${OAUTH_REDIRECT_PATH}); ` +
-          `without one the browser would be sent to the protocol default port while the local listener uses ${OAUTH_REDIRECT_PORT}.`,
+          `a portless URI advertises the protocol default port and port 0 is not dialable, so the browser could never reach the local listener.`,
       );
     }
     return {
