@@ -120,6 +120,8 @@ export interface CommandHookConfig {
   statusMessage?: string;
   onFailure?: HookOnFailure;
   if?: string;
+  /** Skill frontmatter only: remove the hook after its first successful run. */
+  once?: boolean;
 }
 
 /**
