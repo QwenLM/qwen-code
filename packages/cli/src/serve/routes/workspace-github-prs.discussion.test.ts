@@ -405,7 +405,7 @@ describe('GET /workspaces/:workspace/github/prs/:number/discussion', () => {
 
   it('never caches error / not_found / not_a_repo responses and redacts absolute paths in 502 errors', async () => {
     const raw =
-      'spawn /Users/alice/.local/bin/gh EACCES in /work/main and /srv/git-root/sub';
+      'spawn /Users/alice/.local/bin/gh EACCES in /work/main and /srv/git-root/sub via /opt/other/bin/gh';
     fetchDiscussionMock
       .mockResolvedValueOnce({
         kind: 'failed',
@@ -431,6 +431,7 @@ describe('GET /workspaces/:workspace/github/prs/:number/discussion', () => {
     expect(failedRes.body.error).not.toContain('/Users/alice');
     expect(failedRes.body.error).not.toContain('/work/main');
     expect(failedRes.body.error).not.toContain('/srv/git-root');
+    expect(failedRes.body.error).not.toContain('/opt/other');
     expect(mockDebugLogger.debug).toHaveBeenCalledWith(
       'GitHub PR discussion failed',
       {

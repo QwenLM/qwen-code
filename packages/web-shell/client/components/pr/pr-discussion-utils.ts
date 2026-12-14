@@ -121,9 +121,10 @@ export function extractPrDiscussionErrorMessage(error: unknown): string {
     (httpBody as { error: string }).error.trim()
       ? (httpBody as { error: string }).error.trim()
       : undefined;
+  if (error instanceof Error && error.message.trim()) return error.message;
   if (bodyError) return bodyError;
   if (httpStatus !== undefined) return `HTTP ${httpStatus}`;
-  return error instanceof Error ? error.message : String(error);
+  return String(error);
 }
 
 const PREFILL_EXCERPT_LIMIT = 800;
@@ -257,6 +258,13 @@ export function formatThreadPrefillPrompt(
   }
   if (thread.url) {
     lines.push(t('prDiscussion.prefill.link', { url: thread.url }));
+  }
+  if (thread.commentCount > 2) {
+    lines.push(
+      t('prDiscussion.prefill.omittedMiddleNote', {
+        count: thread.commentCount,
+      }),
+    );
   }
   lines.push('', trimPrefillBody(thread.firstComment.body));
   if (thread.latestComment) {

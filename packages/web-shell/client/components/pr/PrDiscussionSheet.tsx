@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { useIsLargeScreen } from '../../hooks/useIsLargeScreen';
+import { MODEL_SHEET_QUERY } from '../../hooks/useIsTouchComposer';
 import { useI18n } from '../../i18n';
 import { isExternalOpenUrl } from '../../utils/externalOpen';
 import { Markdown } from '../messages/Markdown';
@@ -56,7 +57,6 @@ import {
 } from './pr-discussion-utils';
 import styles from './PrDiscussionSheet.module.css';
 
-const MOBILE_SHEET_QUERY = '(max-width: 767px), (pointer: coarse)';
 const KNOWN_REVIEW_STATES = new Set([
   'APPROVED',
   'CHANGES_REQUESTED',
@@ -739,7 +739,7 @@ export function PrDiscussionSheet({
   onPrefillPrompt,
 }: PrDiscussionSheetProps) {
   const { t } = useI18n();
-  const mobile = useIsLargeScreen(MOBILE_SHEET_QUERY);
+  const mobile = useIsLargeScreen(MODEL_SHEET_QUERY);
   const [activeTab, setActiveTab] = useState<PrDiscussionTab>('verification');
   const initializedKeyRef = useRef<string | null>(null);
   const scrollRegionRef = useRef<HTMLDivElement | null>(null);

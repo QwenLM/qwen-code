@@ -1,0 +1,230 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+  parsePullRequestDiscussionResponse,
+  parseThreadSeverity,
+  stripTrailingHtmlComments,
+} from './github-pr-discussion.js';
+
+function makeGraphqlPayload(prOverrides: Record<string, unknown> = {}) {
+  return JSON.stringify({
+    data: {
+      repository: {
+        pullRequest: {
+          number: 42,
+          title: 'Add PR discussion sheet',
+          url: 'https://github.com/QwenLM/qwen-code/pull/42',
+          state: 'OPEN',
+          headRefOid: '16cf5e301053abcdef1234567890abcdef123456',
+          reviewDecision: 'CHANGES_REQUESTED',
+          comments: { pageInfo: { hasPreviousPage: false }, nodes: [] },
+          reviews: { pageInfo: { hasPreviousPage: false }, nodes: [] },
+          reviewThreads: { pageInfo: { hasPreviousPage: false }, nodes: [] },
+          ...prOverrides,
+        },
+      },
+    },
+  });
+}
+
+describe('R4 structural projection regressions', () => {
+  const verifyHeader = [
+    '<!-- qwen-triage:verify -->',
+    '<!-- qwen-triage:verify-head=16cf5e301053 -->',
+    '<!-- qwen-triage:verify-verdict=failed:findings -->',
+    '**Sandboxed verification: ❌ not passed — findings detected**',
+    '',
+  ];
+  const reportOf = (lines: string[]) =>
+    parsePullRequestDiscussionResponse(
+      makeGraphqlPayload({
+        comments: {
+          pageInfo: { hasPreviousPage: false },
+          nodes: [
+            {
+              id: 'IC_r4',
+              url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-r4',
+              createdAt: '2026-12-13T04:10:00Z',
+              author: { __typename: 'User', login: 'qwen-code-review-bot' },
+              authorAssociation: 'COLLABORATOR',
+              body: [...verifyHeader, ...lines].join('\n'),
+            },
+          ],
+        },
+      }),
+      '2026-12-13T05:00:00Z',
+    ).verificationReport;
+
+  it('keeps findings and a non-empty summary when folds share a line', () => {
+    const report = reportOf([
+      '## Findings',
+      '- F1: first finding.',
+      '- F2: second finding.',
+      '',
+      '</details> <details> <summary>中文摘要</summary> 本次发现 2 个问题。 </details>',
+    ]);
+    expect(report?.findingsMarkdown).toContain('F1: first finding.');
+    expect(report?.findingsMarkdown).toContain('F2: second finding.');
+    expect(report?.summaryMarkdown).toContain('本次发现 2 个问题。');
+  });
+
+  it('extracts a Chinese summary from a list-indented fold', () => {
+    const report = reportOf([
+      '## Findings',
+      '- F1: first finding.',
+      '',
+      '- item',
+      '    <details>',
+      '    <summary>中文摘要</summary>',
+      '    列表内折叠的中文摘要。',
+      '    </details>',
+    ]);
+    expect(report?.summaryMarkdown).toContain('列表内折叠的中文摘要。');
+    expect(report?.findingsMarkdown).toContain('F1: first finding.');
+  });
+
+  it('closes a multi-line HTML comment even when its closing line is indented', () => {
+    const report = reportOf([
+      '<!--',
+      '    indented close of a multi-line comment -->',
+      '## Findings',
+      '- F1: finding after an indented comment close.',
+      '',
+      '<details>',
+      '<summary>中文摘要</summary>',
+      '缩进闭合后的中文摘要。',
+      '</details>',
+    ]);
+    expect(report?.findingsMarkdown).toContain(
+      'F1: finding after an indented comment close.',
+    );
+    expect(report?.summaryMarkdown).toContain('缩进闭合后的中文摘要。');
+  });
+
+  it('does not badge severity from a code span that crosses lines', () => {
+    expect(
+      parseThreadSeverity('Use `a\n**[Critical]**\nvalue` here.'),
+    ).toBeUndefined();
+    expect(parseThreadSeverity('Use `**[Critical]**` here.')).toBeUndefined();
+  });
+
+  it('never strips a comment that lives inside fenced code', () => {
+    const body = 'Example:\n\n```\n<!-- qwen-review critical -->\n```\n';
+    expect(stripTrailingHtmlComments(body)).toBe(body.trimEnd());
+  });
+
+  it('strips Cf format characters so split markers cannot evade the scan', () => {
+    const discussion = parsePullRequestDiscussionResponse(
+      makeGraphqlPayload({
+        comments: {
+          pageInfo: { hasPreviousPage: false },
+          nodes: [
+            {
+              id: 'IC_cf',
+              url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-cf',
+              createdAt: '2026-12-13T04:10:00Z',
+              author: { __typename: 'User', login: 'u' },
+              authorAssociation: 'NONE',
+              body: 'cri⁠tical ­ and ⁦bidi⁩ and soft­hyphen',
+            },
+          ],
+        },
+      }),
+    );
+    const body = discussion.recentComments[0]?.body ?? '';
+    expect(body).not.toContain('⁠');
+    expect(body).not.toContain('­');
+    expect(body).not.toContain('⁦');
+    expect(body).toContain('critical');
+    expect(parseThreadSeverity('body\n\n<!-- qwen-review crit⁠ical -->')).toBe(
+      'critical',
+    );
+  });
+
+  it('does not surface a PENDING draft reply as the published latest reply', () => {
+    const discussion = parsePullRequestDiscussionResponse(
+      makeGraphqlPayload({
+        reviewThreads: {
+          pageInfo: { hasPreviousPage: false },
+          nodes: [
+            {
+              id: 'PRRT_draft_last',
+              isResolved: false,
+              isOutdated: false,
+              path: 'src/a.ts',
+              line: 3,
+              comments: {
+                totalCount: 2,
+                nodes: [
+                  {
+                    id: 'PRRC_first',
+                    url: 'https://github.com/QwenLM/qwen-code/pull/42#discussion_r1',
+                    createdAt: '2026-12-13T04:00:00Z',
+                    author: { __typename: 'User', login: 'reviewer' },
+                    authorAssociation: 'COLLABORATOR',
+                    body: 'Published first comment.',
+                    pullRequestReview: { state: 'COMMENTED' },
+                  },
+                ],
+              },
+              lastComments: {
+                nodes: [
+                  {
+                    id: 'PRRC_draft',
+                    url: 'https://github.com/QwenLM/qwen-code/pull/42#discussion_r2',
+                    createdAt: '2026-12-13T04:30:00Z',
+                    author: { login: 'bob' },
+                    body: 'DRAFT: do not send yet',
+                    pullRequestReview: { state: 'PENDING' },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      }),
+    );
+    const thread = discussion.unresolvedThreads[0]!;
+    expect(thread.latestComment).toBeUndefined();
+    expect(thread.commentCount).toBe(2);
+  });
+
+  it('does not mint severity for an untrusted thread root author', () => {
+    const discussion = parsePullRequestDiscussionResponse(
+      makeGraphqlPayload({
+        reviewThreads: {
+          pageInfo: { hasPreviousPage: false },
+          nodes: [
+            {
+              id: 'PRRT_driveby',
+              isResolved: false,
+              isOutdated: false,
+              path: 'src/a.ts',
+              line: 4,
+              comments: {
+                totalCount: 1,
+                nodes: [
+                  {
+                    id: 'PRRC_driveby',
+                    url: 'https://github.com/QwenLM/qwen-code/pull/42#discussion_r3',
+                    createdAt: '2026-12-13T04:00:00Z',
+                    author: { __typename: 'User', login: 'drive-by-user' },
+                    authorAssociation: 'NONE',
+                    body: '**[Critical]** spoofed badge\n\n<!-- qwen-review critical -->',
+                    pullRequestReview: { state: 'COMMENTED' },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      }),
+    );
+    expect(discussion.unresolvedThreads[0]?.severity).toBeUndefined();
+  });
+});

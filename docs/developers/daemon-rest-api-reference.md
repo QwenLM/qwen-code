@@ -94,19 +94,27 @@ runtime as it does for an already-resolved vote.
 
 ## Read-only workspace context
 
-| Operation                                                                                                                               | Capability                       | Scope              | TypeScript SDK                                         |
-| --------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- | ------------------ | ------------------------------------------------------ |
-| [`GET /workspace/tools`](./qwen-serve-protocol.md#get-workspacetools)                                                                   | —                                | `legacy-primary`   | `DaemonClient.workspaceTools`                          |
-| [`GET /file`](./qwen-serve-protocol.md#get-file)                                                                                        | `workspace_file_read`            | `legacy-primary`   | `DaemonClient.readWorkspaceFile`                       |
-| [`GET /file/bytes`](./qwen-serve-protocol.md#get-filebytes)                                                                             | `workspace_file_bytes`           | `legacy-primary`   | `DaemonClient.readWorkspaceFileBytes`                  |
-| [`GET /stat`](./qwen-serve-protocol.md#get-stat)                                                                                        | `workspace_file_read`            | `legacy-primary`   | `DaemonClient.fileStat`                                |
-| [`GET /list`](./qwen-serve-protocol.md#get-list)                                                                                        | `workspace_file_read`            | `legacy-primary`   | `DaemonClient.dirList`                                 |
-| [`GET /glob`](./qwen-serve-protocol.md#get-glob)                                                                                        | `workspace_file_read`            | `legacy-primary`   | `DaemonClient.glob`                                    |
-| [`GET /workspaces/:workspace/github/prs/:number/discussion`](./qwen-serve-protocol.md#get-workspacesworkspacegithubprsnumberdiscussion) | `workspace_github_pr_discussion` | `selected-runtime` | `WorkspaceDaemonClient.getGitHubPullRequestDiscussion` |
+| Operation                                                             | Capability             | Scope            | TypeScript SDK                        |
+| --------------------------------------------------------------------- | ---------------------- | ---------------- | ------------------------------------- |
+| [`GET /workspace/tools`](./qwen-serve-protocol.md#get-workspacetools) | —                      | `legacy-primary` | `DaemonClient.workspaceTools`         |
+| [`GET /file`](./qwen-serve-protocol.md#get-file)                      | `workspace_file_read`  | `legacy-primary` | `DaemonClient.readWorkspaceFile`      |
+| [`GET /file/bytes`](./qwen-serve-protocol.md#get-filebytes)           | `workspace_file_bytes` | `legacy-primary` | `DaemonClient.readWorkspaceFileBytes` |
+| [`GET /stat`](./qwen-serve-protocol.md#get-stat)                      | `workspace_file_read`  | `legacy-primary` | `DaemonClient.fileStat`               |
+| [`GET /list`](./qwen-serve-protocol.md#get-list)                      | `workspace_file_read`  | `legacy-primary` | `DaemonClient.dirList`                |
+| [`GET /glob`](./qwen-serve-protocol.md#get-glob)                      | `workspace_file_read`  | `legacy-primary` | `DaemonClient.glob`                   |
 
 These singular routes target the primary workspace. Integrations that expose
 multiple registered workspaces should use the workspace-qualified counterparts
 documented in the full protocol and preflight `workspace_qualified_rest_core`.
+
+### Read-only selected-runtime context
+
+| Route                                                                                                                                   | Capability                       | Scope              | SDK                                                    |
+| --------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- | ------------------ | ------------------------------------------------------ |
+| [`GET /workspaces/:workspace/github/prs/:number/discussion`](./qwen-serve-protocol.md#get-workspacesworkspacegithubprsnumberdiscussion) | `workspace_github_pr_discussion` | `selected-runtime` | `WorkspaceDaemonClient.getGitHubPullRequestDiscussion` |
+
+This route resolves the workspace named in the path and never falls back to the
+primary runtime; an unresolvable selector answers `400 workspace_mismatch`.
 
 ## Additional documented APIs
 

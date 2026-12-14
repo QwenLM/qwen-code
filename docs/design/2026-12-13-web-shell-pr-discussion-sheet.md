@@ -89,8 +89,10 @@ Executes one `gh api graphql` call (never paginating):
   contiguous leading HTML comment block includes `<!-- qwen-triage:verify -->`
   **and** whose author passes the fail-closed identity gate (`author.__typename
 === 'Bot'` or `authorAssociation` in `'OWNER' | 'MEMBER' | 'COLLABORATOR'`).
-  Exposes `verificationReportWindowTruncated: boolean` when no trusted report
-  appears in the 20-comment window and older comments exist. Extracts `status`,
+  The discussion root always carries `verificationReportWindowTruncated:
+  boolean` (a required sibling of `verificationReport?`, `true` when no trusted
+  report appears in the 20-comment window and older comments exist, else
+  `false`). Extracts `status`,
   optional `reason`, `headSha`, `matchesHead` (case-insensitive prefix/exact
   match of length >= 7 against PR `headRefOid`), `assertionsSummary`,
   `targetedGatesSummary` (matching parenthetical `Targeted gates (...):` lines),
@@ -110,10 +112,12 @@ Executes one `gh api graphql` call (never paginating):
   `unresolvedThreadsWindowTruncated` (`hasPreviousPage`). Extracts `severity?:
 'critical' | 'suggestion'` from leading or trailing anchored review markers
   and visible prose (ignoring inline/fenced/indented code, blockquotes, HTML
-  comments, and non-severity markers). First and latest comments strip boundary
-  markers (preserving 4+ column indented code blocks and blockquotes) and
-  bidi/zero-width controls and are each capped at **1,200 characters** with
-  per-comment `truncated`.
+  comments, and non-severity markers), and only when the thread root author
+  passes the same fail-closed identity gate; `PENDING` draft replies are never
+  surfaced as the published latest reply. First and latest comments strip
+  boundary markers (preserving 4+ column indented code blocks and blockquotes)
+  and bidi/zero-width controls (Unicode `Cc`/`Cf`/`Cs` category filter) and are
+  each capped at **1,200 characters** with per-comment `truncated`.
 - **`recentComments`**: merges top-level issue comments and non-empty submitted
   review bodies (`state !== 'PENDING'`), classified as `'verify' | 'review' |
 'comment'`, sorted descending by timestamp, capped at **10** entries with
@@ -162,8 +166,8 @@ runtime.env.effectiveEnv)` followed by `generationGuard?.assertOpen()`.
 
 ### 4.3 Capability & OpenAPI Contract
 
-- Capability tag: `workspace_github_pr_discussion` (`since: 1`), registered in
-  `SERVE_CAPABILITY_REGISTRY`, `capability-parity.ts` (`managed: 'none'`),
+- Capability tag: `workspace_github_pr_discussion` (`since: 'v1'`), registered in
+  `SERVE_CAPABILITY_REGISTRY`, `capability-parity.ts` (`standing: 'absent'`),
   `server.test.ts`, and `DAEMON_CHAT_CAPABILITY_MAP`.
 - Documented in `docs/developers/daemon-rest-api.openapi.json` (additive path
   and discussion schemas only; `SessionPrActivity` untouched),

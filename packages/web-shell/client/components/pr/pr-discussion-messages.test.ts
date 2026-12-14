@@ -61,6 +61,17 @@ describe('pr-discussion-messages locale parity & transcript stub', () => {
     }
   });
 
+  it('routes the Arabic comment count through CLDR arPlural forms', () => {
+    const t = getTranslator('ar');
+    const two = t('prDiscussion.threads.commentCount', { count: 2 });
+    const fifteen = t('prDiscussion.threads.commentCount', { count: 15 });
+    const three = t('prDiscussion.threads.commentCount', { count: 3 });
+    expect(two).not.toBe(three);
+    expect(fifteen).not.toBe(three);
+    expect(two).toContain('تعليقان');
+    expect(fifteen).toContain('تعليقاً');
+  });
+
   it('transcript stub exports the exact same empty catalog symbols as the real module', () => {
     expect(Object.keys(stubMessages).sort()).toEqual(
       Object.keys(realMessages).sort(),

@@ -2645,8 +2645,11 @@ Query parameters (all optional):
 Unknown, removed, untrusted (`403 untrusted_workspace`), or draining/stopped
 runtimes fail closed and never fall back to the primary runtime. Returns `200`
 with `available: false` outside a git repository (when no `repo` is supplied),
-`400 parse_error` for invalid parameters or disallowed hosts, `404
-github_pr_not_found` when the pull request does not exist, and `502`
+`400 parse_error` for invalid parameters or disallowed hosts, `400
+workspace_mismatch` for an unresolvable workspace selector, `400 invalid_cwd`
+(body `{error, message}`, no `errorKind`) for a cwd outside the resolved
+workspace, `503 workspace_runtime_unavailable` for a registered-but-inactive
+runtime, `404 github_pr_not_found` when the pull request does not exist, and `502`
 (`github_cli_unavailable` or sanitized `github_pr_discussion_failed`) on host
 CLI or GraphQL failures. Responses carry `Cache-Control: no-store` and
 `X-Content-Type-Options: nosniff`. The TypeScript SDK method is

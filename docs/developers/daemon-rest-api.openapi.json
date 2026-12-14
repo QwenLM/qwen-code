@@ -3090,7 +3090,7 @@
             }
           },
           "400": {
-            "description": "Invalid PR number, cwd, refresh flag, repo slug, or disallowed Enterprise host.",
+            "description": "Invalid PR number, refresh flag, repo slug, or disallowed Enterprise host (parse_error); an unresolvable workspace selector (workspace_mismatch); or a cwd outside the resolved workspace (invalid_cwd, body {error, message} without errorKind).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3110,7 +3110,7 @@
             }
           },
           "404": {
-            "description": "The workspace runtime or pull request was not found.",
+            "description": "The pull request was not found (github_pr_not_found).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3130,7 +3130,7 @@
             }
           },
           "503": {
-            "description": "The selected workspace runtime is draining or closed.",
+            "description": "The selected workspace runtime is draining or closed (workspace_runtime_unavailable).",
             "content": {
               "application/json": {
                 "schema": {

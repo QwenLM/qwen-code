@@ -43,8 +43,8 @@
 
 ### 3.2 结构化提取与硬边界
 
-- **`verificationReport?`**：取最新 20 条评论中最新一条首部连续注释含 `<!-- qwen-triage:verify -->` **且**通过 fail-closed 作者身份门控（`author.__typename === 'Bot'` 或 `authorAssociation ∈ {'OWNER', 'MEMBER', 'COLLABORATOR'}`）的评论；当最新 20 条中无受信任报告且存在更早评论时置 `verificationReportWindowTruncated: true`。提取 `status`、可选 `reason`、`headSha`、`matchesHead`（与 PR `headRefOid` 进行不区分大小写、长度 ≥ 7 的前缀/精确比对）、`assertionsSummary`、`targetedGatesSummary`（兼容括号说明形式 `Targeted gates (...):`）、`flakinessGateSummary`、`summaryMarkdown`（优先提取 `中文摘要` `<details>` 区块，无中文时回退英文摘要并剥离重复 CI 指标行）与 `findingsMarkdown`（代码块之外的 `Findings` / `发现` 节正文，基于配对块级 `<details>` 区间保留嵌套折叠并剥离重复中文摘要折叠块，使正文/HTML 注释/引用块/行内代码中的 `</details>` 提及不会提前截断小节，且未闭合 `<details>` 不会吞入后续同级标题）。报告合并正文硬上限 **4,000 字符** 并附 `truncated: boolean`。
-- **`unresolvedThreads`**：仅保留 `isResolved === false` 且首条评论不属 `PENDING` 评审的线程；按 `critical` 优先、再按未过期与最新活跃时间倒序排列。最多返回 **20** 条，附 `totalUnresolvedThreads`（窗口内计数）、`unresolvedThreadsTruncated`（超 20 条或 `reviewThreads.pageInfo.hasPreviousPage`）与 `unresolvedThreadsWindowTruncated`（`hasPreviousPage`）。从首部/尾部锚定评审标记及可见正文提取 `severity?: 'critical' | 'suggestion'`（忽略行内/围栏/缩进代码、引用块、HTML 注释与非严重级别标记）。首条与末条评论剥离首尾注释（保留 ≥4 列缩进代码块与引用块）与 bidi/零宽控制符，单条上限 **1,200 字符** 并各自标记 `truncated`。
+- **`verificationReport?`**：取最新 20 条评论中最新一条首部连续注释含 `<!-- qwen-triage:verify -->` **且**通过 fail-closed 作者身份门控（`author.__typename === 'Bot'` 或 `authorAssociation ∈ {'OWNER', 'MEMBER', 'COLLABORATOR'}`）的评论；讨论根对象始终携带必填兄弟字段 `verificationReportWindowTruncated: boolean`（最新 20 条中无受信任报告且存在更早评论时为 `true`，否则 `false`，与 `verificationReport` 是否存在无关）。提取 `status`、可选 `reason`、`headSha`、`matchesHead`（与 PR `headRefOid` 进行不区分大小写、长度 ≥ 7 的前缀/精确比对）、`assertionsSummary`、`targetedGatesSummary`（兼容括号说明形式 `Targeted gates (...):`）、`flakinessGateSummary`、`summaryMarkdown`（优先提取 `中文摘要` `<details>` 区块，无中文时回退英文摘要并剥离重复 CI 指标行）与 `findingsMarkdown`（代码块之外的 `Findings` / `发现` 节正文，基于配对块级 `<details>` 区间保留嵌套折叠并剥离重复中文摘要折叠块，使正文/HTML 注释/引用块/行内代码中的 `</details>` 提及不会提前截断小节，且未闭合 `<details>` 不会吞入后续同级标题）。报告合并正文硬上限 **4,000 字符** 并附 `truncated: boolean`。
+- **`unresolvedThreads`**：仅保留 `isResolved === false` 且首条评论不属 `PENDING` 评审的线程；按 `critical` 优先、再按未过期与最新活跃时间倒序排列。最多返回 **20** 条，附 `totalUnresolvedThreads`（窗口内计数）、`unresolvedThreadsTruncated`（超 20 条或 `reviewThreads.pageInfo.hasPreviousPage`）与 `unresolvedThreadsWindowTruncated`（`hasPreviousPage`）。仅当线程根评论作者通过同一 fail-closed 身份门控时，才从首部/尾部锚定评审标记及可见正文提取 `severity?: 'critical' | 'suggestion'`（忽略行内/围栏/缩进代码、引用块、HTML 注释与非严重级别标记）；`PENDING` 草稿回复不作为已发布最新回复。首条与末条评论剥离首尾注释（保留 ≥4 列缩进代码块与引用块）与 bidi/零宽控制符（按 Unicode `Cc`/`Cf`/`Cs` 类别过滤），单条上限 **1,200 字符** 并各自标记 `truncated`。
 - **`recentComments`**：合并顶层评论与非空已提交评审正文（`state !== 'PENDING'`），分类为 `'verify' | 'review' | 'comment'`，按时间倒序最多保留 **10** 条并附 `recentCommentsTruncated`。每条提供剥离 bidi/零宽控制符的有界 `body`（≤ **2,000 字符** + `truncated`）。
 - 所有对外 URL 均校验 `http:` / `https:` 协议白名单。
 
@@ -73,7 +73,7 @@
 
 ### 4.3 能力位与 OpenAPI 契约
 
-- 能力位：`workspace_github_pr_discussion`（`since: 1`），注册于 `SERVE_CAPABILITY_REGISTRY`、`capability-parity.ts`（`managed: 'none'`）、`server.test.ts` 与 `DAEMON_CHAT_CAPABILITY_MAP`。
+- 能力位：`workspace_github_pr_discussion`（`since: 'v1'`），注册于 `SERVE_CAPABILITY_REGISTRY`、`capability-parity.ts`（`standing: 'absent'`）、`server.test.ts` 与 `DAEMON_CHAT_CAPABILITY_MAP`。
 - 同步更新 `docs/developers/daemon-rest-api.openapi.json`（只增新路径与讨论 schema，不触碰 `SessionPrActivity`）、`docs/developers/rest-api-integration.md`、`docs/developers/daemon-rest-api-reference.md` 与 `docs/developers/qwen-serve-protocol.md`，由 `rest-integration-docs-contract.test.ts` 和 `rest-integration-docs-contract.discussion.test.ts` 钉死契约。
 
 ## 5. TypeScript SDK（`packages/sdk-typescript`）

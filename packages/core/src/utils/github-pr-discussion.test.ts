@@ -660,7 +660,8 @@ describe('unresolved threads & recent comments extraction', () => {
             id: `PRRC_${i}`,
             url: `https://github.com/QwenLM/qwen-code/pull/42#discussion_r${i}`,
             createdAt: `2026-12-13T01:${String(i).padStart(2, '0')}:00Z`,
-            author: { login: 'reviewer' },
+            author: { __typename: 'User', login: 'qwen-code-review-bot' },
+            authorAssociation: 'COLLABORATOR',
             body:
               i === 5
                 ? `${longBody}\n\n<!-- qwen-review critical -->`
@@ -951,6 +952,42 @@ describe('unresolved threads & recent comments extraction', () => {
       }),
     );
     expect(discussion.recentComments[0]?.url).toBe(
+      'https://github.com/QwenLM/qwen-code/pull/42',
+    );
+  });
+
+  it('rejects javascript: URLs in thread roots as well', () => {
+    const discussion = parsePullRequestDiscussionResponse(
+      makeGraphqlPayload({
+        reviewThreads: {
+          pageInfo: { hasPreviousPage: false },
+          nodes: [
+            {
+              id: 'PRRT_bad_url',
+              isResolved: false,
+              isOutdated: false,
+              path: 'src/a.ts',
+              line: 1,
+              comments: {
+                totalCount: 1,
+                nodes: [
+                  {
+                    id: 'PRRC_bad_url',
+                    url: 'javascript:alert(1)',
+                    createdAt: '2026-12-13T04:00:00Z',
+                    author: { __typename: 'User', login: 'u' },
+                    authorAssociation: 'NONE',
+                    body: 'hi',
+                    pullRequestReview: { state: 'COMMENTED' },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      }),
+    );
+    expect(discussion.unresolvedThreads[0]?.url).toBe(
       'https://github.com/QwenLM/qwen-code/pull/42',
     );
   });

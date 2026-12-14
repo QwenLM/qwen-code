@@ -11,6 +11,7 @@ import type { DaemonGitHubPullRequestDiscussion } from '@qwen-code/sdk/daemon';
 import { getTranslator, I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import { PrDiscussionSheet } from './PrDiscussionSheet';
+import { MODEL_SHEET_QUERY } from '../../hooks/useIsTouchComposer';
 import {
   formatThreadPrefillPrompt,
   formatVerificationPrefillPrompt,
@@ -20,11 +21,15 @@ import {
 
 const mockState = vi.hoisted(() => ({
   isMobile: false,
+  lastSheetQuery: '' as string,
   openExternalLink: vi.fn(() => false),
 }));
 
 vi.mock('../../hooks/useIsLargeScreen', () => ({
-  useIsLargeScreen: () => mockState.isMobile,
+  useIsLargeScreen: (query: string) => {
+    mockState.lastSheetQuery = query;
+    return mockState.isMobile;
+  },
 }));
 
 vi.mock('../../hooks/useExternalLinkOpener', () => ({
@@ -356,7 +361,7 @@ describe('PrDiscussionSheet', () => {
     expect(commentEl.textContent).toContain('请求修改');
     expect(commentEl.textContent).not.toContain('CHANGES_REQUESTED');
     expect(commentEl.querySelector('script')).toBeNull();
-    expect((window as unknown as { __xss?: number }).__xss).toBeUndefined();
+    expect(commentEl.innerHTML).toContain('&lt;script&gt;');
   });
 
   it('distinguishes stale HEAD mismatch from unrecorded headSha without false warning', () => {
@@ -519,6 +524,7 @@ describe('PrDiscussionSheet', () => {
 
   it('renders mobile drawer with ! max-height override and coarse-pointer touch targets', () => {
     mockState.isMobile = true;
+    mockState.lastSheetQuery = '';
     renderSheet({ onPrefillPrompt: vi.fn(), onRefresh: vi.fn() });
     const drawer = document.querySelector('[data-slot="drawer-content"]');
     expect(drawer).not.toBeNull();
@@ -535,5 +541,6 @@ describe('PrDiscussionSheet', () => {
         '[data-testid="pr-discussion-sheet"] [role="tablist"]',
       )?.className,
     ).toContain('h-[52px]!');
+    expect(mockState.lastSheetQuery).toBe(MODEL_SHEET_QUERY);
   });
 });
