@@ -24,7 +24,9 @@ import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-mess
 import { SESSION_STACK_MESSAGES_EN } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
+import { MARKDOWN_TABLE_CONTROLS_MESSAGES_EN } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_EN } from './components/overview/overview-messages.js';
+import { DAEMON_OPS_MESSAGES_EN } from './components/dialogs/daemon-ops-messages.js';
 import { TRIAGE_MESSAGES_EN } from './components/triage/triage-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
 import {
@@ -321,6 +323,12 @@ const EN: Messages = {
   'managed.queue.blocked': 'Delivery needs recovery',
   'managed.queue.imagesIdleOnly':
     'Wait for the current Turn to finish before sending images.',
+  'managed.acp.attachments.imageUnsupported':
+    'Image attachments are not supported by this session.',
+  'managed.acp.attachments.fileUnsupported':
+    'File attachments are not supported by this session.',
+  'managed.acp.attachments.fileNotUtf8': (v) =>
+    `File attachment "${v?.name ?? ''}" cannot be sent as UTF-8 text.`,
   'managed.queue.placeholder': 'Add guidance to the running Turn',
   'managed.runtime': 'Environment',
   'managed.unavailable': 'Managed Agents is unavailable on this daemon.',
@@ -5862,7 +5870,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...SESSION_STACK_MESSAGES_EN,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_EN,
   ...DAEMON_STATUS_MESSAGES_EN,
+  ...MARKDOWN_TABLE_CONTROLS_MESSAGES_EN,
   ...OVERVIEW_MESSAGES_EN,
+  ...DAEMON_OPS_MESSAGES_EN,
   ...TRIAGE_MESSAGES_EN,
 };
 

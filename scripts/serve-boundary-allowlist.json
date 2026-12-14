@@ -25,7 +25,6 @@
     "packages/cli/src/config/hook-approvals.ts",
     "packages/cli/src/config/loadedSettingsAdapter.ts",
     "packages/cli/src/config/managed-compatibility.ts",
-    "packages/cli/src/config/migration/versions/v1-to-v2-shared.ts",
     "packages/cli/src/config/modelProvidersScope.ts",
     "packages/cli/src/config/path-comparison.ts",
     "packages/cli/src/config/permission-settings.ts",

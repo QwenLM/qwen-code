@@ -70,14 +70,15 @@ class WorkspaceFileUploadStoreTest {
     String workspace;
 
     protected DataSource source() {
-        return new DriverManagerDataSource("jdbc:h2:mem:uploads-" + UUID.randomUUID()
+        var source = new DriverManagerDataSource("jdbc:h2:mem:uploads-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
+        ManagedSchema.initialize(source);
+        return source;
     }
 
     @BeforeEach
     void setUp() throws Exception {
         DataSource source = source();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         properties = new ManagedAgentProperties();
         properties.getRuntimeBroker().setEnabled(true);
