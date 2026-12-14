@@ -71,6 +71,11 @@
             }
           }
         },
+        "oauth": {
+          "description": "Built-in third-party OAuth (GitHub and standard OIDC) login for qwen serve. Honored from user, system, and system-defaults settings only — a workspace settings file must not enable OAuth, point at another issuer, or alter the identity allowlist. Can also be supplied via --oauth-config or QWEN_SERVE_OAUTH_CONFIG.",
+          "type": "object",
+          "additionalProperties": true
+        },
         "autofixPr": {
           "description": "Daemon-wide autofix PR concurrency cap, central watch driver, and post-merge closeout policy. Honored from operator scopes only.",
           "type": "object",

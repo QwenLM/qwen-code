@@ -28,7 +28,7 @@ import {
   getSystemDefaultsPath,
   getSystemSettingsPath,
   SETTINGS_DIRECTORY_NAME,
-} from '../config/storage-paths-lite.js';
+} from '@qwen-code/settings/config/storage-paths-lite.js';
 import { getPathComparisonVariants } from '../config/path-comparison.js';
 import {
   buildTrustPrecedenceRules,
@@ -61,6 +61,7 @@ export type ServeFastPathSettings = Pick<
     tokenQr?: unknown;
     maxSessions?: unknown;
     sessionPrWatch?: unknown;
+    oauth?: unknown;
     autofixPr?: unknown;
   };
   /**
@@ -494,6 +495,9 @@ function readSettingsSummary(
     if (serveSection['sessionPrWatch'] !== undefined) {
       ignoredKeys.push('serve.sessionPrWatch');
     }
+    if (serveSection['oauth'] !== undefined) {
+      ignoredKeys.push('serve.oauth');
+    }
     if (serveSection['autofixPr'] !== undefined) {
       ignoredKeys.push('serve.autofixPr');
     }
@@ -737,12 +741,14 @@ function pickFastPathSettings(
     const sessionPrWatch = includeOperatorServe
       ? serve['sessionPrWatch']
       : undefined;
+    const oauth = includeOperatorServe ? serve['oauth'] : undefined;
     const autofixPr = includeOperatorServe ? serve['autofixPr'] : undefined;
     if (
       channels !== undefined ||
       tokenQr !== undefined ||
       maxSessions !== undefined ||
       sessionPrWatch !== undefined ||
+      oauth !== undefined ||
       autofixPr !== undefined
     ) {
       out.serve = {
@@ -750,6 +756,7 @@ function pickFastPathSettings(
         ...(tokenQr !== undefined ? { tokenQr } : {}),
         ...(maxSessions !== undefined ? { maxSessions } : {}),
         ...(sessionPrWatch !== undefined ? { sessionPrWatch } : {}),
+        ...(oauth !== undefined ? { oauth } : {}),
         ...(autofixPr !== undefined ? { autofixPr } : {}),
       };
     }
@@ -814,11 +821,13 @@ function mergeFastPathSettings(
       merged.policy = { ...(merged.policy ?? {}), ...source.policy };
     }
     if (source.serve) {
-      const { tokenQr, maxSessions, sessionPrWatch, autofixPr } = source.serve;
+      const { tokenQr, maxSessions, sessionPrWatch, oauth, autofixPr } =
+        source.serve;
       if (
         tokenQr !== undefined ||
         maxSessions !== undefined ||
         sessionPrWatch !== undefined ||
+        oauth !== undefined ||
         autofixPr !== undefined
       ) {
         merged.serve = {
@@ -826,6 +835,7 @@ function mergeFastPathSettings(
           ...(tokenQr !== undefined ? { tokenQr } : {}),
           ...(maxSessions !== undefined ? { maxSessions } : {}),
           ...(sessionPrWatch !== undefined ? { sessionPrWatch } : {}),
+          ...(oauth !== undefined ? { oauth } : {}),
           ...(autofixPr !== undefined ? { autofixPr } : {}),
         };
       }

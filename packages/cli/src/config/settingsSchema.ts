@@ -15,6 +15,7 @@ import {
 } from './hook-settings.js';
 import { SKILL_SETTINGS_PROPERTIES } from './skill-settings-schema.js';
 import { SERVE_AUTOFIX_PR_SETTING } from './serve-autofix-pr-schema.js';
+import { SERVE_OAUTH_SETTING_SCHEMA } from './serve-oauth-settings-schema.js';
 import type {
   MCPServerConfig,
   BugCommandSettings,
@@ -467,6 +468,7 @@ const SETTINGS_SCHEMA = {
           },
         },
       },
+      oauth: SERVE_OAUTH_SETTING_SCHEMA,
       autofixPr: SERVE_AUTOFIX_PR_SETTING,
     },
   },
