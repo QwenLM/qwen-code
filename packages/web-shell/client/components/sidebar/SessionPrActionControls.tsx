@@ -87,6 +87,10 @@ export function useSessionPrRowActions({
     setDismissDialogOpen(false);
     setUpdatingBranch(false);
     setFeedback(undefined);
+    return () => {
+      genRef.current += 1;
+      updatingBranchRef.current = false;
+    };
   }, [sessionId, catalogPr.url, resetSignal]);
 
   const enabled =
@@ -98,7 +102,14 @@ export function useSessionPrRowActions({
     attention.reviewDecision === 'approved' || attention.approvedByCount > 0;
 
   const runUpdateBranch = useCallback(async () => {
-    if (!prActions || updatingBranchRef.current || hasConflict) return;
+    if (!prActions || updatingBranchRef.current) return;
+    if (hasConflict) {
+      setFeedback({
+        kind: 'error',
+        text: t('sidebar.sessionPrUpdateBranchConflictHint'),
+      });
+      return;
+    }
     const gen = genRef.current;
     updatingBranchRef.current = true;
     setUpdatingBranch(true);
@@ -315,6 +326,14 @@ export function useSessionPrRowActions({
             <DialogDescription>
               {t('sidebar.sessionPrUpdateBranchConfirmDesc')}
             </DialogDescription>
+            {hasConflict && (
+              <p
+                className="text-xs text-destructive"
+                data-web-shell-update-branch-confirm-conflict=""
+              >
+                {t('sidebar.sessionPrUpdateBranchConflictHint')}
+              </p>
+            )}
           </DialogHeader>
           <DialogFooter>
             <Button
@@ -328,10 +347,11 @@ export function useSessionPrRowActions({
             </Button>
             <Button
               type="button"
-              disabled={updatingBranch}
+              disabled={updatingBranch || hasConflict}
               className="max-md:min-h-11"
               data-web-shell-update-branch-confirm-submit=""
               onClick={() => {
+                if (hasConflict) return;
                 setConfirmUpdateOpen(false);
                 void runUpdateBranch();
               }}

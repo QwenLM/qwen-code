@@ -917,8 +917,14 @@ export function SessionDetailsTooltip({
   const setOpen = onOpenChange ?? setUncontrolledOpen;
   const openTimerRef = useRef<number | undefined>(undefined);
   const closeTimerRef = useRef<number | undefined>(undefined);
+  const pointerInsideRef = useRef(false);
   const anchorRef = useRef<HTMLElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const [contentNode, setContentNode] = useState<HTMLDivElement | null>(null);
+  const setPopoverContentRef = useCallback((node: HTMLDivElement | null) => {
+    contentRef.current = node;
+    setContentNode(node);
+  }, []);
   const copyButtonRef = useRef<HTMLButtonElement>(null);
   const restoreFocusRef = useRef(false);
   const hoverSuppressionActive = useContext(SidebarHoverSuppressionContext);
@@ -961,7 +967,7 @@ export function SessionDetailsTooltip({
   // the panel root here — otherwise the browser drops it to <body>.
   useLayoutEffect(() => {
     return () => {
-      // eslint-disable-next-line react-hooks/exhaustive-deps -- read at unmount, a mount-time copy would always be null
+      // Read at unmount; a mount-time copy would always be null.
       const content = contentRef.current;
       if (!content) return;
       let active: Element | null = content.ownerDocument.activeElement;
@@ -1038,21 +1044,104 @@ export function SessionDetailsTooltip({
         '[data-web-shell-session-pr-action-open="true"]',
       ),
     );
-  const closeAfterDelay = () => {
+  const hasActiveSubOverlay = useCallback(
+    () =>
+      Boolean(
+        contentRef.current?.querySelector(
+          '[data-autofix-pr-state][aria-expanded="true"], [data-web-shell-session-pr-action-open="true"]',
+        ),
+      ),
+    [],
+  );
+  const closeAfterDelay = useCallback(() => {
     cancelOpenTimer();
     cancelClose();
     closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = undefined;
       // Moving into the portaled watch details or a PR action menu/dialog
       // leaves the parent hover box; keep the card mounted until it closes.
-      if (
-        contentRef.current?.querySelector(
-          '[data-autofix-pr-state][aria-expanded="true"], [data-web-shell-session-pr-action-open="true"]',
-        )
-      )
-        return;
+      if (hasActiveSubOverlay()) return;
       close();
     }, 100);
-  };
+  }, [cancelClose, cancelOpenTimer, close, hasActiveSubOverlay]);
+
+  useEffect(() => {
+    if (openOnClick || !open || !contentNode) return undefined;
+    if (typeof MutationObserver === 'undefined') return undefined;
+
+    let overlayActive = hasActiveSubOverlay();
+    let lastPointer: { x: number; y: number } | null = null;
+    let trackingWindowPointer = false;
+
+    const recordPointer = (event: PointerEvent) => {
+      lastPointer = { x: event.clientX, y: event.clientY };
+    };
+    const startPointerTracking = () => {
+      if (trackingWindowPointer) return;
+      trackingWindowPointer = true;
+      lastPointer = null;
+      window.addEventListener('pointermove', recordPointer, true);
+      window.addEventListener('pointerdown', recordPointer, true);
+    };
+    const stopPointerTracking = () => {
+      if (!trackingWindowPointer) return;
+      trackingWindowPointer = false;
+      window.removeEventListener('pointermove', recordPointer, true);
+      window.removeEventListener('pointerdown', recordPointer, true);
+    };
+    const isPointInside = (
+      el: HTMLElement | null,
+      pt: { x: number; y: number },
+    ) => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) return false;
+      return (
+        pt.x >= r.left && pt.x <= r.right && pt.y >= r.top && pt.y <= r.bottom
+      );
+    };
+
+    if (overlayActive) startPointerTracking();
+
+    // Modal menus/dialogs set `body { pointer-events: none }`, which suppresses
+    // `pointerleave` on the hover card while the pointer moves into the dialog.
+    // Track overlay open -> close transitions and re-arm hover close whenever
+    // the pointer is already outside both the anchor and the card.
+    const observer = new MutationObserver(() => {
+      const nextActive = hasActiveSubOverlay();
+      if (nextActive && !overlayActive) {
+        overlayActive = true;
+        startPointerTracking();
+        return;
+      }
+      if (!nextActive && overlayActive) {
+        overlayActive = false;
+        const pointerSnapshot = lastPointer;
+        stopPointerTracking();
+        const pointerStillInside = pointerSnapshot
+          ? isPointInside(anchorRef.current, pointerSnapshot) ||
+            isPointInside(contentRef.current, pointerSnapshot)
+          : pointerInsideRef.current;
+        if (!pointerStillInside) {
+          pointerInsideRef.current = false;
+          closeAfterDelay();
+        }
+      }
+    });
+    observer.observe(contentNode, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: [
+        'data-web-shell-session-pr-action-open',
+        'aria-expanded',
+      ],
+    });
+    return () => {
+      observer.disconnect();
+      stopPointerTracking();
+    };
+  }, [closeAfterDelay, contentNode, hasActiveSubOverlay, open, openOnClick]);
   const isInsidePrBadgeOrTooltip = (target: EventTarget | null) =>
     target instanceof Element &&
     Boolean(
@@ -1089,6 +1178,7 @@ export function SessionDetailsTooltip({
           asChild
           onPointerEnter={(event) => {
             if (event.pointerType === 'touch') return;
+            pointerInsideRef.current = true;
             if (isInsidePrBadgeOrTooltip(event.target)) return;
             if (event.currentTarget.contains(event.target as Node)) {
               openAfterDelay();
@@ -1114,7 +1204,10 @@ export function SessionDetailsTooltip({
               openAfterDelay();
             }
           }}
-          onPointerLeave={closeAfterDelay}
+          onPointerLeave={() => {
+            pointerInsideRef.current = false;
+            closeAfterDelay();
+          }}
           onPointerDownCapture={close}
           onClick={() => handleOpenChange(false)}
         >
@@ -1122,7 +1215,7 @@ export function SessionDetailsTooltip({
         </PopoverAnchor>
       )}
       <PopoverContent
-        ref={contentRef}
+        ref={setPopoverContentRef}
         side={side}
         align="start"
         sideOffset={0}
@@ -1141,7 +1234,14 @@ export function SessionDetailsTooltip({
             copyButtonRef.current?.scrollIntoView({ block: 'nearest' });
           });
         }}
-        onPointerEnter={openOnClick ? undefined : cancelClose}
+        onPointerEnter={
+          openOnClick
+            ? undefined
+            : () => {
+                pointerInsideRef.current = true;
+                cancelClose();
+              }
+        }
         onCloseAutoFocus={(event) => {
           if (!restoreFocusRef.current) event.preventDefault();
         }}
@@ -1150,7 +1250,14 @@ export function SessionDetailsTooltip({
             event.preventDefault();
           }
         }}
-        onPointerLeave={openOnClick ? undefined : closeAfterDelay}
+        onPointerLeave={
+          openOnClick
+            ? undefined
+            : () => {
+                pointerInsideRef.current = false;
+                closeAfterDelay();
+              }
+        }
         onClick={(event) => event.stopPropagation()}
         className={`${styles.sessionDetailsTooltip} max-h-(--radix-popover-content-available-height)`}
       >

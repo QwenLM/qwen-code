@@ -28289,6 +28289,7 @@ export function App({
                             label={headerPrLabel}
                             compact={false}
                             standalone={connection.sessionContext?.kind === 'standalone'}
+                            capabilityFeatures={connection.capabilities?.features}
                             onOpen={refreshCurrentSessionStatus}
                           />
                         ) : undefined
@@ -28389,6 +28390,7 @@ export function App({
                                     label={headerPrLabel}
                                     compact
                                     standalone={connection.sessionContext?.kind === 'standalone'}
+                                    capabilityFeatures={connection.capabilities?.features}
                                     actionClassName={actionClassName}
                                     onOpen={refreshCurrentSessionStatus}
                                   />

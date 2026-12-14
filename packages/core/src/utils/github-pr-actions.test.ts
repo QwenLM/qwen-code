@@ -82,7 +82,6 @@ describe('github-pr-actions', () => {
           'https://github.com/QwenLM/qwen-code/pull/1234/files',
         ),
       ).toEqual({
-        canonicalUrl: 'https://github.com/QwenLM/qwen-code/pull/1234',
         host: 'github.com',
         hostname: 'github.com',
         hasPort: false,
@@ -95,7 +94,6 @@ describe('github-pr-actions', () => {
           'https://ghe.example.com:8443/org/repo/pull/77',
         ),
       ).toEqual({
-        canonicalUrl: 'https://ghe.example.com:8443/org/repo/pull/77',
         host: 'ghe.example.com:8443',
         hostname: 'ghe.example.com',
         hasPort: true,
@@ -173,6 +171,23 @@ describe('github-pr-actions', () => {
         'expected_head_sha=deadbeef1234',
       ]);
       expect(call.options.cwd).toBe(tmpDir);
+      expect(call.options.timeout).toBe(30_000);
+    });
+
+    it('truncates oversized update-branch response messages to 300 characters', async () => {
+      mockExecOnce({
+        stdout: JSON.stringify({
+          message: 'y'.repeat(400),
+        }),
+      });
+      const res = await updateGitHubPullRequestBranch(
+        'https://github.com/QwenLM/qwen-code/pull/42',
+        tmpDir,
+      );
+      expect(res.kind).toBe('ok');
+      if (res.kind === 'ok') {
+        expect(res.message).toHaveLength(300);
+      }
     });
 
     it('routes port-bearing enterprise hosts through GH_HOST instead of --hostname', async () => {
@@ -320,6 +335,19 @@ describe('github-pr-actions', () => {
         'https://github.com/QwenLM/qwen-code/pull/100',
         tmpDir,
       );
+      const call = getLastCall();
+      expect(call.args.slice(0, 4)).toEqual([
+        'api',
+        'graphql',
+        '--hostname',
+        'github.com',
+      ]);
+      expect(call.args).toContain('-f');
+      expect(call.args).toContain('owner=QwenLM');
+      expect(call.args).toContain('repo=qwen-code');
+      expect(call.args).toContain('-F');
+      expect(call.args).toContain('number=100');
+      expect(call.options.timeout).toBe(15_000);
       expect(res).toEqual({
         kind: 'ok',
         state: 'open',
@@ -343,6 +371,156 @@ describe('github-pr-actions', () => {
           },
         ],
       });
+    });
+
+    it('routes port-bearing hosts through GH_HOST, caps bodyExcerpt at 280 chars, and maps MERGED/CLOSED/unknown states', async () => {
+      mockExecOnce({
+        stdout: JSON.stringify({
+          data: {
+            repository: {
+              pullRequest: {
+                state: 'OPEN',
+                headRefOid: 'c'.repeat(40),
+                latestOpinionatedReviews: {
+                  pageInfo: { hasPreviousPage: false },
+                  nodes: [
+                    {
+                      fullDatabaseId: '6311345510',
+                      state: 'CHANGES_REQUESTED',
+                      submittedAt: '2026-12-13T10:00:00Z',
+                      body: 'x'.repeat(400),
+                      author: { login: 'reviewer' },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        }),
+      });
+      const openRes = await fetchGitHubPullRequestBlockingReviews(
+        'https://ghe.example.com:8443/org/repo/pull/42',
+        tmpDir,
+        { env: { PATH: process.env['PATH'] } },
+      );
+      const call = getLastCall();
+      expect(call.args).not.toContain('--hostname');
+      expect(call.options.env?.['GH_HOST']).toBe('ghe.example.com:8443');
+      expect(call.options.timeout).toBe(15_000);
+      expect(openRes.kind).toBe('ok');
+      if (openRes.kind === 'ok') {
+        expect(openRes.reviews[0]?.bodyExcerpt).toHaveLength(280);
+      }
+
+      for (const [rawState, expectedState] of [
+        ['MERGED', 'merged'],
+        ['CLOSED', 'closed'],
+      ] as const) {
+        mockExecOnce({
+          stdout: JSON.stringify({
+            data: {
+              repository: {
+                pullRequest: {
+                  state: rawState,
+                  headRefOid: 'd'.repeat(40),
+                  latestOpinionatedReviews: {
+                    pageInfo: { hasPreviousPage: false },
+                    nodes: [],
+                  },
+                },
+              },
+            },
+          }),
+        });
+        const terminalRes = await fetchGitHubPullRequestBlockingReviews(
+          'https://github.com/o/r/pull/10',
+          tmpDir,
+        );
+        expect(terminalRes).toEqual({
+          kind: 'ok',
+          state: expectedState,
+          headSha: 'd'.repeat(40),
+          reviews: [],
+        });
+      }
+
+      mockExecOnce({
+        stdout: JSON.stringify({
+          data: {
+            repository: {
+              pullRequest: {
+                state: 'DRAFT',
+                latestOpinionatedReviews: { nodes: [] },
+              },
+            },
+          },
+        }),
+      });
+      const unknownState = await fetchGitHubPullRequestBlockingReviews(
+        'https://github.com/o/r/pull/10',
+        tmpDir,
+      );
+      expect(unknownState).toMatchObject({
+        kind: 'error',
+        reason: 'failed',
+        message: 'GitHub returned an unrecognized pull request state.',
+      });
+    });
+
+    it('rejects invalid URL, missing cwd, or pre-aborted signal without spawning gh', async () => {
+      const badUrl = await fetchGitHubPullRequestBlockingReviews(
+        'https://gitlab.com/a/b/-/merge_requests/1',
+        tmpDir,
+      );
+      expect(badUrl).toMatchObject({ kind: 'error', reason: 'invalid_url' });
+
+      const missing = path.join(tmpDir, 'does-not-exist');
+      const missingCwd = await fetchGitHubPullRequestBlockingReviews(
+        'https://github.com/o/r/pull/1',
+        missing,
+      );
+      expect(missingCwd).toMatchObject({
+        kind: 'error',
+        reason: 'failed',
+        message: 'The session workspace directory does not exist.',
+      });
+      if (missingCwd.kind === 'error') {
+        expect(missingCwd.message).not.toContain('gh pr view');
+      }
+
+      const controller = new AbortController();
+      controller.abort();
+      const abortedRead = await fetchGitHubPullRequestBlockingReviews(
+        'https://github.com/o/r/pull/1',
+        tmpDir,
+        { signal: controller.signal },
+      );
+      expect(abortedRead).toMatchObject({
+        kind: 'error',
+        reason: 'failed',
+        message: 'The GitHub request was aborted.',
+      });
+      const abortedUpdate = await updateGitHubPullRequestBranch(
+        'https://github.com/o/r/pull/1',
+        tmpDir,
+        { signal: controller.signal },
+      );
+      expect(abortedUpdate).toMatchObject({
+        kind: 'error',
+        reason: 'failed',
+        message: 'The GitHub request was aborted.',
+      });
+      const abortedDismiss = await dismissGitHubPullRequestReview(
+        'https://github.com/o/r/pull/1',
+        tmpDir,
+        { reviewId: '12345', message: 'Resolved', signal: controller.signal },
+      );
+      expect(abortedDismiss).toMatchObject({
+        kind: 'error',
+        reason: 'failed',
+        message: 'The GitHub request was aborted.',
+      });
+      expect(execFile).not.toHaveBeenCalled();
     });
 
     it('returns not_found when pullRequest is null and parses GraphQL errors on non-zero exit', async () => {
@@ -456,6 +634,7 @@ describe('github-pr-actions', () => {
         '-f',
         'event=DISMISS',
       ]);
+      expect(call.options.timeout).toBe(30_000);
     });
 
     it('rejects non-numeric reviewId or empty message without calling gh', async () => {

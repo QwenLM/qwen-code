@@ -10,7 +10,7 @@ import {
   ghEnv,
   ghErrorMessage,
   isGitHubRateLimitMessage,
-  pullRequestViewUrl,
+  parsePullRequestViewUrlParts,
   runGh,
   runGhRaw,
   sanitizeBoundedText,
@@ -26,7 +26,6 @@ const GITHUB_API_HEADERS = [
   'X-GitHub-Api-Version: 2022-11-28',
 ] as const;
 
-const TARGET_PATH_RE = /^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)$/;
 const HEAD_SHA_RE = /^[0-9a-f]{7,64}$/i;
 const REVIEW_ID_RE = /^[1-9]\d{0,24}$/;
 const REVIEW_BODY_EXCERPT_MAX = 280;
@@ -34,7 +33,6 @@ const UPDATE_BRANCH_MESSAGE_MAX = 300;
 export const GITHUB_PR_DISMISS_MESSAGE_MAX = 1000;
 
 export interface GitHubPullRequestTarget {
-  canonicalUrl: string;
   host: string;
   hostname: string;
   hasPort: boolean;
@@ -148,37 +146,15 @@ export function normalizeDismissReviewMessage(raw: string): string | undefined {
 export function parseGitHubPullRequestTarget(
   url: string,
 ): GitHubPullRequestTarget | undefined {
-  const canonicalUrl = pullRequestViewUrl(url);
-  if (!canonicalUrl) return undefined;
-  let parsed: URL;
-  try {
-    parsed = new URL(canonicalUrl);
-  } catch {
-    return undefined;
-  }
-  const match = TARGET_PATH_RE.exec(parsed.pathname);
-  if (!match) return undefined;
-  const owner = match[1]!;
-  const repo = match[2]!;
-  const number = Number(match[3]);
-  if (
-    owner === '.' ||
-    owner === '..' ||
-    repo === '.' ||
-    repo === '..' ||
-    !Number.isSafeInteger(number) ||
-    number < 1
-  ) {
-    return undefined;
-  }
+  const parts = parsePullRequestViewUrlParts(url);
+  if (!parts) return undefined;
   return {
-    canonicalUrl,
-    host: parsed.host,
-    hostname: parsed.hostname,
-    hasPort: parsed.port.length > 0,
-    owner,
-    repo,
-    number,
+    host: parts.host,
+    hostname: parts.hostname,
+    hasPort: parts.hasPort,
+    owner: parts.owner,
+    repo: parts.repo,
+    number: parts.number,
   };
 }
 
@@ -234,6 +210,7 @@ function classifyGhFailure(
   const binaryField = fallbackBinaryField(ghEnv(env), cwd);
   const failure = error as {
     code?: unknown;
+    name?: unknown;
     killed?: unknown;
   } | null;
   if (failure?.code === 'ENOENT') {
@@ -241,6 +218,14 @@ function classifyGhFailure(
       kind: 'error',
       reason: 'cli_unavailable',
       message: 'GitHub CLI (`gh`) is not available on this host.',
+      ...binaryField,
+    };
+  }
+  if (failure?.code === 'ABORT_ERR' || failure?.name === 'AbortError') {
+    return {
+      kind: 'error',
+      reason: 'failed',
+      message: 'The GitHub request was aborted.',
       ...binaryField,
     };
   }

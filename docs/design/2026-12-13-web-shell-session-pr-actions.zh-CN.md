@@ -103,24 +103,24 @@ Daemon Web Shell 已在会话详情面板（`SessionDetailsContent`，由桌面�
    - 必填解除理由输入框，并附快捷填充短语芯片（`已在最新提交中修复`、`评审意见已过时`、`不再阻断合并`）。
    - 按顺序逐条提交，任意成功即刷新 `SessionDetailsContent`；若部分失败则保持弹窗打开，仅保留失败条目与逐条错误原因。
 4. **悬停浮层保活**：
-   - 当 PR 溢出菜单、Update Branch 确认弹窗、Dismiss Review 弹窗任一打开或 `Update branch` 请求进行中时（`data-web-shell-session-pr-action-open="true"`），`SessionDetailsTooltip` 抑制 `pointerLeave` 自动关闭，防止指针移出时卸载当前弹窗或丢失操作反馈。
+   - 当 PR 溢出菜单、Update Branch 确认弹窗、Dismiss Review 弹窗任一打开或 `Update branch` 请求进行中时（`data-web-shell-session-pr-action-open="true"`），`SessionDetailsTooltip` 抑制 `pointerLeave` 自动关闭，并通过 `MutationObserver` 监听上述属性/子树清除，在弹层关闭且指针未重新进入时自动恢复正常关闭延迟，既避免误卸载也不留下常驻卡片。
 5. **国际化**：
    - 新增文案全部放在 `packages/web-shell/client/components/sidebar/pr-attention-messages.ts`（EN / ZH / RU）、`packages/web-shell/client/i18n-zh-tw.ts` 与 `packages/web-shell/client/i18n/ar-interactive.ts`，借助既有 `pr-attention-messages.transcript-stub.ts` 保持文档导出运行包体积增量严格为 `0 B`。
 
 ## 约束与风险
 
-- **悬停 Popover 卸载竞态**：桌面侧栏悬停卡片会在 `pointerLeave` 时延迟关闭，portaled 子菜单和弹窗必须在打开期间保活父级 Popover。
+- **悬停 Popover 卸载竞态**：桌面侧栏悬停卡片会在 `pointerLeave` 时延迟关闭，portaled 子菜单和弹窗必须在打开期间保活父级 Popover，并在关闭后恢复自动收起。
 - **移动端布局与触摸热区**：`SessionActionSheet` 内的控件在 `320 px` / `390 px` 宽度下不得横向溢出，并保持可用触摸高度。
 - **禁止静默解除**：批量解除可能出现部分成功、部分失败；必须保留未成功项并明确报错，不能静默关闭。
 - **pre-listen 打包边界与 TS 行数棘轮**：新增路由和前端组件放入独立模块，使 `routes/session.ts` 和 `SessionDetailsTooltip.tsx` 保持在棘轮与可维护性余量内，核心导入一律走子路径。
 
 ## 验证计划与验收标准
 
-1. **Core 单元测试**（`github-pr-actions.test.ts`）：验证 URL 校验、无端口 `--hostname`（`www.github.com` 折叠为 `github.com`）与带端口 `GH_HOST` 分发、`expected_head_sha` 传递与拒绝、错误分类（`invalid_url`、`invalid_input`、`merge_conflict`、`head_mismatch`、`forbidden`、`not_found`、`unprocessable`、`rate_limited`、`timed_out`、`cli_unavailable`）、GraphQL `latestOpinionatedReviews` 过滤/排序/截断/`BigInt` `fullDatabaseId` 校验（含非零退出 GraphQL `errors`），以及 REST `dismissals` 载荷与校验。
-2. **Daemon 路由与能力测试**（`session-pr-actions-route.test.ts`、`server.test.ts`）：验证受信任工作区隔离、untrusted/unknown/draining fail-closed 拒绝、strict mutation 强制、未知字段拒绝、host 白名单校验、未绑定/重复/损坏/非 GitHub/终态 PR 拒绝、读与写超时的可重试语义区分、写后尽力而为单 PR 刷新、路径脱敏，以及 `session_pr_actions` 条件广播（排除 `hostedHarness`）。
-3. **SDK 测试**（`DaemonClient.session-pr-actions.test.ts`、`daemon-public-surface.test.ts`）：验证请求形状、运行时响应守卫以及 `SESSION_PR_ACTIONS_CAPABILITY` 导出。
-4. **Web Shell 单元与组件测试**（`session-pr-actions.test.ts`、`SessionPrActionControls.test.tsx`、`DismissPrReviewDialog.test.tsx`、`SessionActionSheet.test.tsx`、`i18n.test.ts`）：验证能力与作用域门控、上下文显示条件、冲突禁用、已批准二次确认、多评审勾选与部分失败及非 happy 态、Popover 层级 z-index 叠放、悬停 Popover 保活（弹层与在途更新）、移动端抽屉转发，以及顶栏 `onRefreshPr` + `prActions` 接线。
-5. **真实环境 E2E 与视觉验证**：Playwright 桌面与移动端 Chromium 测试，以及真实 `dist/cli.js serve` + fake `gh` + Chromium 端到端探针和前后对比截图。
+1. **Core 单元测试**（`github-pr-actions.test.ts`）：验证共享 URL 解析、无端口 `--hostname`（`www.github.com` 折叠为 `github.com`）与带端口 `GH_HOST` 分发、`expected_head_sha` 传递与拒绝、读写超时预算（`15_000 ms` / `30_000 ms`）、`AbortSignal` 取消、错误分类（`invalid_url`、`invalid_input`、`merge_conflict`、`head_mismatch`、`forbidden`、`not_found`、`unprocessable`、`rate_limited`、`timed_out`、`cli_unavailable`）、GraphQL `latestOpinionatedReviews` 过滤/排序/截断/状态映射/`BigInt` `fullDatabaseId` 校验（含非零退出 GraphQL `errors`）、返回文本长度上限，以及 REST `dismissals` 载荷与校验。
+2. **Daemon 路由与能力测试**（`session-pr-actions-route.test.ts`、`session-pr-actions-route-guards.test.ts`、`server.test.ts`）：验证三路由的受信任工作区隔离、untrusted/unknown/draining（含 await 期间 generation 关闭）fail-closed 拒绝、strict mutation 强制、未知字段与非法入参拒绝、`allowWorkspaceRemote: false` host 白名单校验、客户端断开 `AbortSignal` 传播、未绑定/重复/损坏/非 GitHub/终态 PR 拒绝、读与写超时的可重试语义区分、`sessionPrRefreshBoot` 有界等待与写后尽力而为单 PR 刷新、统一路径脱敏，以及 `session_pr_actions` 在 bootstrap 与运行期能力包中的条件广播（排除 `hostedHarness`）。
+3. **SDK 测试**（`DaemonClient.session-pr-actions.test.ts`、`daemon-public-surface.test.ts`）：验证请求形状、显式 `60_000 ms` 写操作超时预算、严格 `@qwen-code/sdk-protocol` 运行时响应守卫以及 `SESSION_PR_ACTIONS_CAPABILITY` 导出。
+4. **Web Shell 单元与组件测试**（`session-pr-actions.test.ts`、`SessionPrActionControls.test.tsx`、`SessionPrActionOverlays.test.tsx`、`DismissPrReviewDialog.test.tsx`、`SessionActionSheet.test.tsx`、`ChatPane.pr-actions.test.tsx`、`SessionOverviewPanel.pr-actions.test.tsx`、`i18n.test.ts`）：验证能力与作用域门控及 `finally` 目录对账、上下文显示条件、冲突禁用（含确认弹窗开启期间实时到达冲突）、已批准二次确认、溢出菜单交互、多评审勾选与部分失败/空列表截断提示/非 happy 态、Popover 层级 z-index 叠放、悬停 Popover 保活与关闭后自动收起、移动端抽屉转发，以及 `SessionPrHeaderStatus`、`ChatPane`、`SessionOverviewPanel` 的次工作区路由接线。
+5. **真实环境探针与视觉验证**：本地通过真实 `dist/cli.js serve` + 隔离 fake `gh` shim + 无头 Chromium 在桌面（`1280×800`）与移动端（`390×844` / `320 px`）视口做端到端验证，实测 z-index 命中（`elementFromPoint`）、线级 `gh` 调用参数及前后对比截图（本 PR 不额外新增自动化 `client/e2e/*.spec.ts` Playwright 用例）。
 6. **仓库门禁**：`npm run build`、`npm run typecheck`、`npm run bundle`、Prettier、ESLint/oxlint、TS 文件行数棘轮、diff 级测试体积门与双语设计文档检查全部通过。
 
 ## 待决问题

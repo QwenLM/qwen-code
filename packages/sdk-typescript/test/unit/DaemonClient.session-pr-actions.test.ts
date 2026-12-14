@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { DaemonClient } from '../../src/daemon/DaemonClient.js';
 
 interface RecordedCall {
@@ -198,5 +198,35 @@ describe('WorkspaceDaemonClient session PR actions', () => {
         .dismissSessionPrReview('s-1', 42, '../other', { message: 'Fixed' }),
     ).rejects.toThrow('reviewId must be a positive numeric GitHub review id');
     expect(calls).toHaveLength(0);
+  });
+
+  it('passes an explicit 60s timeout budget to updateSessionPrBranch and dismissSessionPrReview', async () => {
+    const { fetch } = recordingFetch((call) =>
+      call.url.endsWith('/update-branch')
+        ? jsonResponse(200, { updated: true, message: 'Updating.' })
+        : jsonResponse(200, { dismissed: true, reviewId: '6311345541' }),
+    );
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+    const reqSpy = vi.spyOn(client, 'workspaceJsonRequest');
+
+    await client.workspaceById('ws-1').updateSessionPrBranch('s-1', 42);
+    await client
+      .workspaceById('ws-1')
+      .dismissSessionPrReview('s-1', 42, '6311345541', { message: 'Fixed' });
+
+    expect(reqSpy).toHaveBeenNthCalledWith(
+      1,
+      expect.anything(),
+      '/session/s-1/prs/42/update-branch',
+      expect.any(String),
+      expect.objectContaining({ timeoutMs: 60_000 }),
+    );
+    expect(reqSpy).toHaveBeenNthCalledWith(
+      2,
+      expect.anything(),
+      '/session/s-1/prs/42/reviews/6311345541/dismiss',
+      expect.any(String),
+      expect.objectContaining({ timeoutMs: 60_000 }),
+    );
   });
 });

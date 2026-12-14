@@ -290,163 +290,162 @@ export function DismissPrReviewDialog({
           </div>
         )}
 
-        {!loading &&
-          !loadError &&
-          data?.state === 'open' &&
-          reviews.length === 0 && (
-            <div
-              className="rounded-lg border border-border/60 bg-muted/40 p-3 text-xs text-muted-foreground"
-              data-web-shell-dismiss-review-empty=""
-            >
-              {t('sidebar.sessionPrDismissReviewEmpty')}
-            </div>
-          )}
-
-        {!loading &&
-          !loadError &&
-          data?.state === 'open' &&
-          reviews.length > 0 && (
-            <div className="flex flex-col gap-3">
-              {data.truncated && (
-                <div className="text-xs text-muted-foreground">
-                  {t('sidebar.sessionPrDismissReviewTruncated')}
-                </div>
-              )}
-
+        {!loading && !loadError && data?.state === 'open' && (
+          <div className="flex flex-col gap-3">
+            {data.truncated && (
               <div
-                className="flex max-h-52 flex-col gap-1.5 overflow-y-auto pr-0.5"
-                role="group"
-                aria-label={t('sidebar.sessionPrDismissReviewTitle', {
-                  number: pr.number,
-                })}
+                className="text-xs text-muted-foreground"
+                data-web-shell-dismiss-review-truncated=""
               >
-                {reviews.map((review) => {
-                  const checked = selectedIds.has(review.id);
-                  const shortSha = review.commitSha?.slice(0, 7);
-                  const isStale = Boolean(
-                    review.commitSha &&
-                      data.headSha &&
-                      review.commitSha !== data.headSha,
-                  );
-                  const itemError = reviewErrors[review.id];
-                  return (
-                    <label
-                      key={review.id}
-                      className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border/70 bg-background/80 p-2.5 text-xs hover:bg-accent/40"
-                      data-web-shell-blocking-review={review.id}
-                    >
-                      <Checkbox
-                        checked={checked}
-                        disabled={submitting}
-                        className="mt-0.5"
-                        onCheckedChange={(value) =>
-                          toggleReview(review.id, value === true)
-                        }
-                      />
-                      <div className="flex min-w-0 flex-1 flex-col gap-1">
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                          <span className="font-medium text-foreground">
-                            @{review.author}
-                          </span>
-                          <span className="text-muted-foreground">
-                            {formatRelativeTime(review.submittedAt, t)}
-                          </span>
-                          {shortSha && (
-                            <span
-                              className={
-                                isStale
-                                  ? 'rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-700 dark:text-amber-300'
-                                  : 'rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground'
-                              }
-                            >
-                              {t(
-                                isStale
-                                  ? 'sidebar.sessionPrDismissReviewStaleCommit'
-                                  : 'sidebar.sessionPrDismissReviewCurrentCommit',
-                                { sha: shortSha },
-                              )}
+                {t('sidebar.sessionPrDismissReviewTruncated')}
+              </div>
+            )}
+
+            {reviews.length === 0 ? (
+              <div
+                className="rounded-lg border border-border/60 bg-muted/40 p-3 text-xs text-muted-foreground"
+                data-web-shell-dismiss-review-empty=""
+              >
+                {t('sidebar.sessionPrDismissReviewEmpty')}
+              </div>
+            ) : (
+              <>
+                <div
+                  className="flex max-h-52 flex-col gap-1.5 overflow-y-auto pr-0.5"
+                  role="group"
+                  aria-label={t('sidebar.sessionPrDismissReviewTitle', {
+                    number: pr.number,
+                  })}
+                >
+                  {reviews.map((review) => {
+                    const checked = selectedIds.has(review.id);
+                    const shortSha = review.commitSha?.slice(0, 7);
+                    const isStale = Boolean(
+                      review.commitSha &&
+                        data.headSha &&
+                        review.commitSha !== data.headSha,
+                    );
+                    const itemError = reviewErrors[review.id];
+                    return (
+                      <label
+                        key={review.id}
+                        className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border/70 bg-background/80 p-2.5 text-xs hover:bg-accent/40"
+                        data-web-shell-blocking-review={review.id}
+                      >
+                        <Checkbox
+                          checked={checked}
+                          disabled={submitting}
+                          className="mt-0.5"
+                          onCheckedChange={(value) =>
+                            toggleReview(review.id, value === true)
+                          }
+                        />
+                        <div className="flex min-w-0 flex-1 flex-col gap-1">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <span className="font-medium text-foreground">
+                              @{review.author}
                             </span>
+                            <span className="text-muted-foreground">
+                              {formatRelativeTime(review.submittedAt, t)}
+                            </span>
+                            {shortSha && (
+                              <span
+                                className={
+                                  isStale
+                                    ? 'rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-700 dark:text-amber-300'
+                                    : 'rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground'
+                                }
+                              >
+                                {t(
+                                  isStale
+                                    ? 'sidebar.sessionPrDismissReviewStaleCommit'
+                                    : 'sidebar.sessionPrDismissReviewCurrentCommit',
+                                  { sha: shortSha },
+                                )}
+                              </span>
+                            )}
+                          </div>
+                          {review.bodyExcerpt && (
+                            <div className="line-clamp-2 text-muted-foreground [overflow-wrap:anywhere]">
+                              {review.bodyExcerpt}
+                            </div>
+                          )}
+                          {itemError && (
+                            <div
+                              role="alert"
+                              className="text-destructive [overflow-wrap:anywhere]"
+                              data-web-shell-blocking-review-error={review.id}
+                            >
+                              {itemError}
+                            </div>
                           )}
                         </div>
-                        {review.bodyExcerpt && (
-                          <div className="line-clamp-2 text-muted-foreground [overflow-wrap:anywhere]">
-                            {review.bodyExcerpt}
-                          </div>
-                        )}
-                        {itemError && (
-                          <div
-                            role="alert"
-                            className="text-destructive [overflow-wrap:anywhere]"
-                            data-web-shell-blocking-review-error={review.id}
-                          >
-                            {itemError}
-                          </div>
-                        )}
-                      </div>
-                    </label>
-                  );
-                })}
-              </div>
-
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor={reasonId} className="text-xs">
-                  {t('sidebar.sessionPrDismissReviewReasonLabel')}
-                </Label>
-                <div className="flex flex-wrap gap-1.5">
-                  {PRESET_REASON_KEYS.map((key) => {
-                    const presetText = t(key);
-                    return (
-                      <Button
-                        key={key}
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={submitting}
-                        className="h-auto px-2 py-1 text-xs max-md:min-h-9"
-                        data-web-shell-dismiss-reason-preset={key}
-                        onClick={() => setReason(presetText)}
-                      >
-                        {presetText}
-                      </Button>
+                      </label>
                     );
                   })}
                 </div>
-                <Textarea
-                  id={reasonId}
-                  value={reason}
-                  disabled={submitting}
-                  maxLength={1000}
-                  rows={2}
-                  placeholder={t(
-                    'sidebar.sessionPrDismissReviewReasonPlaceholder',
-                  )}
-                  data-web-shell-dismiss-reason-input=""
-                  onChange={(event) => setReason(event.target.value)}
-                />
-              </div>
 
-              {data.viewerLogin && (
-                <div
-                  className="text-xs text-muted-foreground"
-                  data-web-shell-dismiss-review-actor=""
-                >
-                  {t('sidebar.sessionPrDismissReviewActor', {
-                    login: data.viewerLogin,
-                  })}
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor={reasonId} className="text-xs">
+                    {t('sidebar.sessionPrDismissReviewReasonLabel')}
+                  </Label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {PRESET_REASON_KEYS.map((key) => {
+                      const presetText = t(key);
+                      return (
+                        <Button
+                          key={key}
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={submitting}
+                          className="h-auto px-2 py-1 text-xs max-md:min-h-9"
+                          data-web-shell-dismiss-reason-preset={key}
+                          onClick={() => setReason(presetText)}
+                        >
+                          {presetText}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                  <Textarea
+                    id={reasonId}
+                    value={reason}
+                    disabled={submitting}
+                    maxLength={1000}
+                    rows={2}
+                    placeholder={t(
+                      'sidebar.sessionPrDismissReviewReasonPlaceholder',
+                    )}
+                    data-web-shell-dismiss-reason-input=""
+                    onChange={(event) => setReason(event.target.value)}
+                  />
                 </div>
-              )}
 
-              {submitSummaryError && (
-                <div
-                  role="alert"
-                  className="text-xs text-destructive [overflow-wrap:anywhere]"
-                  data-web-shell-dismiss-review-submit-error=""
-                >
-                  {submitSummaryError}
-                </div>
-              )}
-            </div>
-          )}
+                {data.viewerLogin && (
+                  <div
+                    className="text-xs text-muted-foreground"
+                    data-web-shell-dismiss-review-actor=""
+                  >
+                    {t('sidebar.sessionPrDismissReviewActor', {
+                      login: data.viewerLogin,
+                    })}
+                  </div>
+                )}
+
+                {submitSummaryError && (
+                  <div
+                    role="alert"
+                    className="text-xs text-destructive [overflow-wrap:anywhere]"
+                    data-web-shell-dismiss-review-submit-error=""
+                  >
+                    {submitSummaryError}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
 
         <DialogFooter>
           <Button

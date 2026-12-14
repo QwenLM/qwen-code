@@ -16,8 +16,8 @@ import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { sendBridgeError } from '../server/error-response.js';
 import type { RefreshBoundSessionPrResult } from '../server/session-pr-refresh.js';
 import {
+  createWorkspaceGenerationGuard,
   createWorkspaceRegistry,
-  WorkspaceGenerationClosedError,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
@@ -39,6 +39,10 @@ function createRuntimeWithDirs(
   const bridge = {
     markSessionCatalogChanged: vi.fn(),
   } as unknown as AcpSessionBridge;
+  const generationGuard = createWorkspaceGenerationGuard();
+  if (generationClosed) {
+    generationGuard.close();
+  }
   return {
     workspaceId: randomUUID(),
     workspaceCwd,
@@ -51,15 +55,7 @@ function createRuntimeWithDirs(
       effectiveEnv: { PATH: process.env['PATH'], CUSTOM_WS: name },
     },
     bridge,
-    generationGuard: {
-      id: `gen-${name}`,
-      isOpen: () => !generationClosed,
-      assertOpen: () => {
-        if (generationClosed) {
-          throw new WorkspaceGenerationClosedError(`gen-${name}`);
-        }
-      },
-    },
+    generationGuard,
   } as unknown as WorkspaceRuntime;
 }
 
@@ -264,6 +260,7 @@ describe('session-pr-actions-route', () => {
       {
         expectedHeadSha: 'a'.repeat(40),
         env: secondaryRuntime.env.effectiveEnv,
+        signal: expect.any(AbortSignal),
       },
     );
     expect(refresh).toHaveBeenCalledWith(secondaryRuntime, sessionId, 42);
@@ -578,6 +575,15 @@ describe('session-pr-actions-route', () => {
     );
     expect(res.status).toBe(200);
     expect(res.headers['cache-control']).toBe('no-store');
+    expect(listBlockingReviews).toHaveBeenCalledWith(
+      'https://github.com/QwenLM/qwen-code/pull/42',
+      primaryRuntime.workspaceCwd,
+      {
+        env: primaryRuntime.env.effectiveEnv,
+        signal: expect.any(AbortSignal),
+      },
+    );
+    expect('truncated' in res.body).toBe(false);
     expect(res.body).toEqual({
       state: 'open',
       headSha: 'd'.repeat(40),
@@ -635,6 +641,7 @@ describe('session-pr-actions-route', () => {
         reviewId: '6311345541',
         message: 'Addressed in latest commit',
         env: primaryRuntime.env.effectiveEnv,
+        signal: expect.any(AbortSignal),
       },
     );
     expect(res.body).toEqual({

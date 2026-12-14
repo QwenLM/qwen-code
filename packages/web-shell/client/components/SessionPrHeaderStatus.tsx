@@ -43,13 +43,7 @@ import {
   type SessionDetailsContentProps,
 } from './sidebar/SessionDetailsTooltip';
 import {
-  SESSION_PR_REFRESH_FEATURE,
-  createSessionPrRefreshAction,
-  resolveSessionPrWorkspaceScope,
-} from './sidebar/session-pr-refresh';
-import {
-  SESSION_PR_ACTIONS_FEATURE,
-  createSessionPrActions,
+  createSessionPrWorkspaceBindings,
   type SessionPrActionHandlers,
 } from './sidebar/session-pr-actions';
 import { useSessionCatalogController } from '../session-catalog/session-catalog-hooks';
@@ -213,6 +207,7 @@ interface SessionPrHeaderStatusProps {
   actionClassName?: string;
   standalone?: boolean;
   readOnly?: boolean;
+  capabilityFeatures?: readonly string[];
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
   prActions?: SessionPrActionHandlers;
   onOpen: () => void;
@@ -223,84 +218,57 @@ function SessionPrHeaderStatusWithWorkspace({
   ...props
 }: SessionPrHeaderStatusProps & { workspace: DaemonWorkspaceContextValue }) {
   const { refreshWorkspace } = useSessionCatalogController(workspace.client);
-  const { session, standalone = false, onOpen } = props;
-  const scope = useMemo(
+  const { session, standalone = false, capabilityFeatures, onOpen } = props;
+  const features = capabilityFeatures ?? workspace.capabilities?.features;
+  const primaryWorkspaceCwd =
+    workspace.capabilities?.workspaces?.find((entry) => entry.primary)?.cwd ??
+    workspace.capabilities?.workspaceCwd ??
+    workspace.workspaceCwd;
+
+  const derived = useMemo(
     () =>
-      resolveSessionPrWorkspaceScope({
+      createSessionPrWorkspaceBindings({
+        sessionId: session.sessionId,
         sessionWorkspaceCwd: session.workspaceCwd,
         workspaces: workspace.capabilities?.workspaces,
-        primaryWorkspaceCwd:
-          workspace.capabilities?.workspaces?.find((entry) => entry.primary)
-            ?.cwd ??
-          workspace.capabilities?.workspaceCwd ??
-          workspace.workspaceCwd,
+        primaryWorkspaceCwd,
+        features,
+        standalone,
+        client: workspace.client,
+        refreshWorkspace: async (cwd) => {
+          refreshWorkspace(cwd);
+          onOpen();
+        },
       }),
     [
+      features,
+      onOpen,
+      primaryWorkspaceCwd,
+      refreshWorkspace,
+      session.sessionId,
       session.workspaceCwd,
-      workspace.capabilities?.workspaceCwd,
+      standalone,
       workspace.capabilities?.workspaces,
-      workspace.workspaceCwd,
+      workspace.client,
     ],
   );
-  const features = workspace.capabilities?.features;
   const derivedReadOnly =
-    props.readOnly ?? (standalone || scope.kind === 'untrusted');
-  const derivedRefreshPr = useMemo(() => {
-    if (props.onRefreshPr !== undefined) return props.onRefreshPr;
-    if (derivedReadOnly) return undefined;
-    return createSessionPrRefreshAction(
-      {
-        scope,
-        client: workspace.client,
-        sessionPrRefreshEnabled:
-          features?.includes(SESSION_PR_REFRESH_FEATURE) === true,
-        standalone,
-        refreshWorkspace: async (cwd) => {
-          refreshWorkspace(cwd);
-          onOpen();
-        },
-      },
-      session.sessionId,
-    );
-  }, [
-    derivedReadOnly,
-    features,
-    onOpen,
-    props.onRefreshPr,
-    refreshWorkspace,
-    scope,
-    session.sessionId,
-    standalone,
-    workspace.client,
-  ]);
-  const derivedPrActions = useMemo(() => {
-    if (props.prActions !== undefined) return props.prActions;
-    if (derivedReadOnly) return undefined;
-    return createSessionPrActions(
-      {
-        scope,
-        client: workspace.client,
-        sessionPrActionsEnabled:
-          features?.includes(SESSION_PR_ACTIONS_FEATURE) === true,
-        standalone,
-        refreshWorkspace: async (cwd) => {
-          refreshWorkspace(cwd);
-          onOpen();
-        },
-      },
-      session.sessionId,
-    );
-  }, [
-    derivedReadOnly,
-    features,
-    onOpen,
-    props.prActions,
-    refreshWorkspace,
-    scope,
-    session.sessionId,
-    standalone,
-    workspace.client,
-  ]);
+    props.readOnly ??
+    (standalone ||
+      derived.scope.kind === 'untrusted' ||
+      derived.scope.kind === 'unknown');
+  const derivedRefreshPr =
+    props.onRefreshPr !== undefined
+      ? props.onRefreshPr
+      : derivedReadOnly
+        ? undefined
+        : derived.onRefreshPr;
+  const derivedPrActions =
+    props.prActions !== undefined
+      ? props.prActions
+      : derivedReadOnly
+        ? undefined
+        : derived.prActions;
 
   return (
     <SessionPrHeaderStatusView

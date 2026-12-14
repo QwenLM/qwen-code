@@ -1581,17 +1581,24 @@ export function parseGhPrView(stdout: string): GitHubPullRequestView {
 const PULL_REQUEST_URL_PATH =
   /^\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:\/|\.diff$|\.patch$|$)/;
 
+export interface ParsedPullRequestViewUrl {
+  host: string;
+  hostname: string;
+  hasPort: boolean;
+  owner: string;
+  repo: string;
+  number: number;
+  canonicalUrl: string;
+}
+
 /**
- * The URL to hand `gh pr view`: `<scheme>//<host>/<owner>/<repo>/pull/<n>`
- * rebuilt from the parsed input, or undefined when the input is not an
- * http(s) pull request URL. Rebuilding drops credentials, a query, a
- * fragment, any tab path or `.diff` / `.patch` suffix and leading zeros of
- * the number, and anything
- * outside the accepted spellings — an issue URL, `/PULL/7` or `/pull/0`
- * (which `gh` would take as a branch name), a percent-encoded name — never
- * reaches it.
+ * Parse an http(s) pull request URL into validated components and its rebuilt
+ * `<scheme>//<host>/<owner>/<repo>/pull/<n>` form, or undefined when the input
+ * is not a valid pull request URL.
  */
-export function pullRequestViewUrl(url: string): string | undefined {
+export function parsePullRequestViewUrlParts(
+  url: string,
+): ParsedPullRequestViewUrl | undefined {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -1605,7 +1612,32 @@ export function pullRequestViewUrl(url: string): string | undefined {
   const number = match ? Number(match[3]) : Number.NaN;
   if (!match || !Number.isSafeInteger(number) || number < 1) return undefined;
   const [, owner, repo] = match;
-  return `${parsed.protocol}//${parsed.host}/${owner}/${repo}/pull/${number}`;
+  if (owner === '.' || owner === '..' || repo === '.' || repo === '..') {
+    return undefined;
+  }
+  return {
+    host: parsed.host,
+    hostname: parsed.hostname,
+    hasPort: parsed.port.length > 0,
+    owner: owner!,
+    repo: repo!,
+    number,
+    canonicalUrl: `${parsed.protocol}//${parsed.host}/${owner}/${repo}/pull/${number}`,
+  };
+}
+
+/**
+ * The URL to hand `gh pr view`: `<scheme>//<host>/<owner>/<repo>/pull/<n>`
+ * rebuilt from the parsed input, or undefined when the input is not an
+ * http(s) pull request URL. Rebuilding drops credentials, a query, a
+ * fragment, any tab path or `.diff` / `.patch` suffix and leading zeros of
+ * the number, and anything
+ * outside the accepted spellings — an issue URL, `/PULL/7` or `/pull/0`
+ * (which `gh` would take as a branch name), a percent-encoded name — never
+ * reaches it.
+ */
+export function pullRequestViewUrl(url: string): string | undefined {
+  return parsePullRequestViewUrlParts(url)?.canonicalUrl;
 }
 
 /** Why `cwd` cannot host a `gh pr view`, or undefined when it can. */

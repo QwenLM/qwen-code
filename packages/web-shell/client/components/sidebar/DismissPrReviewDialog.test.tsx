@@ -8,13 +8,15 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type {
-  DaemonAutofixPrWatchList,
   DaemonClient,
   DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DaemonWorkspaceContextValue } from '../../daemon/workspace/types';
+import type {
+  DaemonAutofixPrWatchList,
+  DaemonWorkspaceContextValue,
+} from '../../daemon/workspace/types';
 import { I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import { WorkspaceRuntimeContext } from '../../utils/workspace-context';
@@ -184,12 +186,13 @@ describe('DismissPrReviewDialog non-happy states', () => {
     ).toBeNull();
   });
 
-  it('renders empty state when no active blocking reviews remain', async () => {
+  it('renders empty state when no active blocking reviews remain and preserves truncation caveat when truncated', async () => {
     const prActions: SessionPrActionHandlers = {
       updateBranch: vi.fn(),
       listBlockingReviews: vi.fn(async () => ({
         state: 'open',
         reviews: [],
+        truncated: true,
       })),
       dismissReview: vi.fn(),
     };
@@ -202,6 +205,10 @@ describe('DismissPrReviewDialog non-happy states', () => {
       portalRoot.querySelector('[data-web-shell-dismiss-review-empty]')
         ?.textContent,
     ).toContain('No active');
+    expect(
+      portalRoot.querySelector('[data-web-shell-dismiss-review-truncated]')
+        ?.textContent,
+    ).toContain('50 most recent');
     expect(
       portalRoot.querySelector('[data-web-shell-dismiss-review-submit]'),
     ).toBeNull();
@@ -241,6 +248,7 @@ describe('SessionPrHeaderStatus workspace-derived readOnly and capability negati
     trusted: boolean;
     standalone?: boolean;
     features?: readonly string[];
+    capabilityFeatures?: readonly string[];
   }) {
     const pr = makePr();
     const session: DaemonSessionSummary = {
@@ -292,6 +300,7 @@ describe('SessionPrHeaderStatus workspace-derived readOnly and capability negati
                   label={session.displayName!}
                   compact={false}
                   standalone={options.standalone}
+                  capabilityFeatures={options.capabilityFeatures}
                   onOpen={vi.fn()}
                 />
               </AutofixPrContext.Provider>
@@ -369,5 +378,49 @@ describe('SessionPrHeaderStatus workspace-derived readOnly and capability negati
       ),
     ).toBeNull();
     expect(portalRoot.querySelector('[data-autofix-pr-state]')).not.toBeNull();
+  });
+
+  it('gates refresh and PR actions independently when only one capability is advertised', () => {
+    const refreshOnly = mountHeader({
+      trusted: true,
+      features: [SESSION_PR_REFRESH_FEATURE],
+    });
+    expect(
+      refreshOnly.portalRoot.querySelector(
+        `[data-web-shell-session-pr-refresh="${refreshOnly.pr.url}"]`,
+      ),
+    ).not.toBeNull();
+    expect(
+      refreshOnly.portalRoot.querySelector(
+        `[data-web-shell-session-pr-actions-trigger="${refreshOnly.pr.url}"]`,
+      ),
+    ).toBeNull();
+
+    const actionsOnly = mountHeader({
+      trusted: true,
+      features: [SESSION_PR_ACTIONS_FEATURE],
+    });
+    expect(
+      actionsOnly.portalRoot.querySelector(
+        `[data-web-shell-session-pr-refresh="${actionsOnly.pr.url}"]`,
+      ),
+    ).toBeNull();
+    expect(
+      actionsOnly.portalRoot.querySelector(
+        `[data-web-shell-session-pr-actions-trigger="${actionsOnly.pr.url}"]`,
+      ),
+    ).not.toBeNull();
+
+    // Explicit capabilityFeatures prop takes precedence over workspace features.
+    const overridden = mountHeader({
+      trusted: true,
+      features: [],
+      capabilityFeatures: [SESSION_PR_ACTIONS_FEATURE],
+    });
+    expect(
+      overridden.portalRoot.querySelector(
+        `[data-web-shell-session-pr-actions-trigger="${overridden.pr.url}"]`,
+      ),
+    ).not.toBeNull();
   });
 });

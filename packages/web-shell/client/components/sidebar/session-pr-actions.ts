@@ -5,8 +5,14 @@ import type {
   DaemonSessionPrDismissReviewResult,
   DaemonSessionPrInfo,
   DaemonSessionPrUpdateBranchResult,
+  DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
-import type { SessionPrWorkspaceScope } from './session-pr-refresh';
+import {
+  SESSION_PR_REFRESH_FEATURE,
+  createSessionPrRefreshAction,
+  resolveSessionPrWorkspaceScope,
+  type SessionPrWorkspaceScope,
+} from './session-pr-refresh';
 
 export const SESSION_PR_ACTIONS_FEATURE = 'session_pr_actions' as const;
 
@@ -98,27 +104,78 @@ export function createSessionPrActions(
   };
   return {
     updateBranch: async (pr) => {
-      const result = await options.client
-        .workspaceByCwd(cwd)
-        .updateSessionPrBranch(sessionId, pr.number, {
-          ...(pr.activity?.headSha
-            ? { expectedHeadSha: pr.activity.headSha }
-            : {}),
-        });
-      await reconcileCatalog();
-      return result;
+      try {
+        return await options.client
+          .workspaceByCwd(cwd)
+          .updateSessionPrBranch(sessionId, pr.number, {
+            ...(pr.activity?.headSha
+              ? { expectedHeadSha: pr.activity.headSha }
+              : {}),
+          });
+      } finally {
+        await reconcileCatalog();
+      }
     },
     listBlockingReviews: (pr) =>
       options.client
         .workspaceByCwd(cwd)
         .listSessionPrBlockingReviews(sessionId, pr.number),
     dismissReview: async (pr, reviewId, message) => {
-      const result = await options.client
-        .workspaceByCwd(cwd)
-        .dismissSessionPrReview(sessionId, pr.number, reviewId, { message });
-      await reconcileCatalog();
-      return result;
+      try {
+        return await options.client
+          .workspaceByCwd(cwd)
+          .dismissSessionPrReview(sessionId, pr.number, reviewId, { message });
+      } finally {
+        await reconcileCatalog();
+      }
     },
+  };
+}
+
+export function createSessionPrWorkspaceBindings(options: {
+  sessionId: string;
+  sessionWorkspaceCwd?: string;
+  workspaces?: readonly DaemonWorkspaceCapability[];
+  primaryWorkspaceCwd?: string;
+  features?: readonly string[];
+  standalone?: boolean;
+  client: Pick<DaemonClient, 'workspaceByCwd'>;
+  refreshWorkspace: (cwd: string) => Promise<void> | void;
+}): {
+  scope: SessionPrWorkspaceScope;
+  onRefreshPr?: (pr: DaemonSessionPrInfo) => Promise<DaemonSessionPrInfo>;
+  prActions?: SessionPrActionHandlers;
+} {
+  const scope = resolveSessionPrWorkspaceScope({
+    sessionWorkspaceCwd: options.sessionWorkspaceCwd,
+    workspaces: options.workspaces,
+    primaryWorkspaceCwd: options.primaryWorkspaceCwd,
+  });
+  const standalone = Boolean(options.standalone);
+  return {
+    scope,
+    onRefreshPr: createSessionPrRefreshAction(
+      {
+        scope,
+        client: options.client,
+        sessionPrRefreshEnabled:
+          options.features?.includes(SESSION_PR_REFRESH_FEATURE) === true,
+        standalone,
+        refreshWorkspace: options.refreshWorkspace,
+      },
+      options.sessionId,
+    ),
+    prActions: createSessionPrActions(
+      {
+        scope,
+        client: options.client,
+        sessionPrActionsEnabled:
+          options.features?.includes(SESSION_PR_ACTIONS_FEATURE) === true,
+        standalone,
+        refreshWorkspace: options.refreshWorkspace,
+      },
+      options.sessionId,
+    ),
   };
 }
 

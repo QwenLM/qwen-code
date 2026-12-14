@@ -6,15 +6,33 @@
  */
 
 import { renderHook } from '@testing-library/react';
-import type { DaemonClient, DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonClient,
+  DaemonSessionPrInfo,
+  DaemonWorkspaceCapability,
+} from '@qwen-code/sdk/daemon';
 import { describe, expect, it, vi } from 'vitest';
 import {
   SESSION_PR_ACTIONS_FEATURE,
   canPerformSessionPrActions,
   createSessionPrActions,
+  createSessionPrActionsFactory,
   useSessionPrActionsFactory,
 } from './session-pr-actions';
 import type { SessionPrWorkspaceScope } from './session-pr-refresh';
+
+function makeWorkspace(
+  cwd: string,
+  overrides: Partial<DaemonWorkspaceCapability> = {},
+): DaemonWorkspaceCapability {
+  return {
+    id: `ws-${cwd.replace(/[^a-z0-9]/gi, '-')}`,
+    cwd,
+    primary: false,
+    trusted: true,
+    ...overrides,
+  };
+}
 
 function makeClient() {
   const updateSessionPrBranch = vi.fn(async () => ({
@@ -128,10 +146,12 @@ describe('session-pr-actions', () => {
       expectedHeadSha: 'a'.repeat(40),
     });
     expect(updateResult.updated).toBe(true);
-    expect(refreshWorkspace).toHaveBeenCalledWith('/work/primary');
+    expect(refreshWorkspace).toHaveBeenCalledTimes(1);
+    expect(refreshWorkspace).toHaveBeenLastCalledWith('/work/primary');
 
     await handlers!.listBlockingReviews(openPr);
     expect(listSessionPrBlockingReviews).toHaveBeenCalledWith('sess-1', 42);
+    expect(refreshWorkspace).toHaveBeenCalledTimes(1);
 
     const dismissResult = await handlers!.dismissReview(
       openPr,
@@ -145,6 +165,21 @@ describe('session-pr-actions', () => {
       { message: 'Fixed' },
     );
     expect(dismissResult.dismissed).toBe(true);
+    expect(refreshWorkspace).toHaveBeenCalledTimes(2);
+    expect(refreshWorkspace).toHaveBeenLastCalledWith('/work/primary');
+
+    // Rejected writes still reconcile the catalog in `finally` while rethrowing.
+    updateSessionPrBranch.mockRejectedValueOnce(new Error('head_mismatch'));
+    await expect(handlers!.updateBranch(openPr)).rejects.toThrow(
+      'head_mismatch',
+    );
+    expect(refreshWorkspace).toHaveBeenCalledTimes(3);
+
+    dismissSessionPrReview.mockRejectedValueOnce(new Error('github_timeout'));
+    await expect(
+      handlers!.dismissReview(openPr, '6311345541', 'Fixed'),
+    ).rejects.toThrow('github_timeout');
+    expect(refreshWorkspace).toHaveBeenCalledTimes(4);
 
     // Fail-closed gates
     expect(
@@ -174,7 +209,11 @@ describe('session-pr-actions', () => {
     expect(
       createSessionPrActions(
         {
-          scope: { kind: 'untrusted', cwd: '/work/untrusted' },
+          scope: {
+            kind: 'untrusted',
+            cwd: '/work/untrusted',
+            workspace: makeWorkspace('/work/untrusted', { trusted: false }),
+          },
           client,
           sessionPrActionsEnabled: true,
           standalone: false,
@@ -186,7 +225,7 @@ describe('session-pr-actions', () => {
     expect(
       createSessionPrActions(
         {
-          scope: { kind: 'locked', cwd: '/work/secondary' },
+          scope: { kind: 'unknown', cwd: '/work/unknown' },
           client,
           sessionPrActionsEnabled: true,
           standalone: false,
@@ -194,7 +233,42 @@ describe('session-pr-actions', () => {
         },
         'sess-1',
       ),
-    ).toBeDefined();
+    ).toBeUndefined();
+
+    // Non-primary trusted scopes (`locked` and `restricted`) route exclusively
+    // to their selected secondary workspace cwd, never back to primary.
+    for (const kind of ['locked', 'restricted'] as const) {
+      workspaceByCwd.mockClear();
+      const secondaryHandlers = createSessionPrActions(
+        {
+          scope: {
+            kind,
+            cwd: '/work/secondary',
+            workspace: makeWorkspace('/work/secondary', { trusted: true }),
+          },
+          client,
+          sessionPrActionsEnabled: true,
+          standalone: false,
+          refreshWorkspace,
+        },
+        'sess-2',
+      );
+      expect(secondaryHandlers).toBeDefined();
+      await secondaryHandlers!.updateBranch(openPr);
+      await secondaryHandlers!.dismissReview(openPr, '6311345541', 'Fixed');
+      expect(workspaceByCwd).toHaveBeenCalledWith('/work/secondary');
+      expect(workspaceByCwd).not.toHaveBeenCalledWith('/work/primary');
+    }
+
+    // Factory forwards `standalone` to suppress actions on standalone sessions.
+    const factory = createSessionPrActionsFactory({
+      resolveScope: () => primaryScope,
+      features: [SESSION_PR_ACTIONS_FEATURE],
+      client,
+      refreshWorkspace,
+    });
+    expect(factory({ sessionId: 's-1' }, { standalone: false })).toBeDefined();
+    expect(factory({ sessionId: 's-1' }, { standalone: true })).toBeUndefined();
   });
 
   it('useSessionPrActionsFactory rebuilds when each dependency changes individually', () => {

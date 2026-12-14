@@ -64,6 +64,11 @@ export async function refreshWorkspaceSessionPr(
   return pr;
 }
 
+// Covers the 30 s GitHub mutation budget, up to 5 s bounded refresh boot wait,
+// and the best-effort post-action PR refresh without hitting DaemonClient's
+// 30 s default fetch timeout and leaving the UI with an ambiguous abort.
+const SESSION_PR_ACTION_TIMEOUT_MS = 60_000;
+
 function parseOptionalRefreshedPr(
   raw: unknown,
   prNumber: number,
@@ -95,7 +100,12 @@ export async function updateWorkspaceSessionPrBranch(
     workspaceSelector,
     `/session/${encodeURIComponent(sessionId)}/prs/${prNumber}/update-branch`,
     'POST /workspaces/:workspace/session/:id/prs/:number/update-branch',
-    { method: 'POST', body: payload, mode: 'rest' },
+    {
+      method: 'POST',
+      body: payload,
+      mode: 'rest',
+      timeoutMs: SESSION_PR_ACTION_TIMEOUT_MS,
+    },
   );
   if (typeof body !== 'object' || body === null) {
     throw new Error('Daemon returned an invalid PR branch update response');
@@ -160,7 +170,12 @@ export async function dismissWorkspaceSessionPrReview(
     workspaceSelector,
     `/session/${encodeURIComponent(sessionId)}/prs/${prNumber}/reviews/${encodeURIComponent(trimmedReviewId)}/dismiss`,
     'POST /workspaces/:workspace/session/:id/prs/:number/reviews/:reviewId/dismiss',
-    { method: 'POST', body: { message: options.message }, mode: 'rest' },
+    {
+      method: 'POST',
+      body: { message: options.message },
+      mode: 'rest',
+      timeoutMs: SESSION_PR_ACTION_TIMEOUT_MS,
+    },
   );
   if (typeof body !== 'object' || body === null) {
     throw new Error('Daemon returned an invalid PR review dismissal response');

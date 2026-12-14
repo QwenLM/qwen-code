@@ -322,6 +322,25 @@ async function refreshBoundPrBestEffort(
   }
 }
 
+function createRequestAbortScope(res: Response): {
+  signal: AbortSignal;
+  dispose: () => void;
+} {
+  const controller = new AbortController();
+  const onClose = (): void => {
+    if (!res.writableEnded) {
+      controller.abort();
+    }
+  };
+  res.once('close', onClose);
+  return {
+    signal: controller.signal,
+    dispose: () => {
+      res.off('close', onClose);
+    },
+  };
+}
+
 export function registerSessionPrActionsRoutes(
   app: Application,
   deps: SessionPrActionsRouteDeps,
@@ -395,6 +414,7 @@ export function registerSessionPrActionsRoutes(
         expectedHeadSha = body['expectedHeadSha'].trim();
       }
 
+      const abortScope = createRequestAbortScope(res);
       try {
         const resolved = await resolveBoundGitHubPrForAction(
           runtime,
@@ -402,6 +422,9 @@ export function registerSessionPrActionsRoutes(
           prNumber,
           { isAllowedHost },
         );
+        if (abortScope.signal.aborted || res.writableEnded || res.destroyed) {
+          return;
+        }
         if (resolved.kind === 'error') {
           sendActionError(res, resolved.error);
           return;
@@ -412,8 +435,10 @@ export function registerSessionPrActionsRoutes(
           {
             ...(expectedHeadSha ? { expectedHeadSha } : {}),
             env: runtime.env.effectiveEnv,
+            signal: abortScope.signal,
           },
         );
+        if (res.writableEnded || res.destroyed) return;
         if (outcome.kind === 'error') {
           sendActionError(
             res,
@@ -433,18 +458,22 @@ export function registerSessionPrActionsRoutes(
           prNumber,
           refreshBootWaitMs,
         );
+        if (res.writableEnded || res.destroyed) return;
         res.status(200).json({
           updated: true,
           message: outcome.message,
           ...(refreshed ? { pr: refreshed } : {}),
         });
       } catch (error) {
+        if (res.writableEnded || res.destroyed) return;
         if (sendGenerationClosedError(res, error)) return;
         deps.sendBridgeError(res, error, {
           route,
           sessionId,
           fallback: 'Could not update the pull request branch',
         });
+      } finally {
+        abortScope.dispose();
       }
     },
   );
@@ -473,6 +502,7 @@ export function registerSessionPrActionsRoutes(
       const prNumber = parsePrNumberParam(req, res);
       if (prNumber === null) return;
 
+      const abortScope = createRequestAbortScope(res);
       try {
         const resolved = await resolveBoundGitHubPrForAction(
           runtime,
@@ -480,6 +510,9 @@ export function registerSessionPrActionsRoutes(
           prNumber,
           { isAllowedHost },
         );
+        if (abortScope.signal.aborted || res.writableEnded || res.destroyed) {
+          return;
+        }
         if (resolved.kind === 'error') {
           sendActionError(res, resolved.error);
           return;
@@ -488,8 +521,9 @@ export function registerSessionPrActionsRoutes(
           await listBlockingReviews(
             resolved.binding.url,
             runtime.workspaceCwd,
-            { env: runtime.env.effectiveEnv },
+            { env: runtime.env.effectiveEnv, signal: abortScope.signal },
           );
+        if (res.writableEnded || res.destroyed) return;
         if (outcome.kind === 'error') {
           sendActionError(
             res,
@@ -510,12 +544,15 @@ export function registerSessionPrActionsRoutes(
           ...(outcome.truncated ? { truncated: true } : {}),
         });
       } catch (error) {
+        if (res.writableEnded || res.destroyed) return;
         if (sendGenerationClosedError(res, error)) return;
         deps.sendBridgeError(res, error, {
           route,
           sessionId,
           fallback: 'Could not list blocking pull request reviews',
         });
+      } finally {
+        abortScope.dispose();
       }
     },
   );
@@ -587,6 +624,7 @@ export function registerSessionPrActionsRoutes(
         return;
       }
 
+      const abortScope = createRequestAbortScope(res);
       try {
         const resolved = await resolveBoundGitHubPrForAction(
           runtime,
@@ -594,6 +632,9 @@ export function registerSessionPrActionsRoutes(
           prNumber,
           { isAllowedHost },
         );
+        if (abortScope.signal.aborted || res.writableEnded || res.destroyed) {
+          return;
+        }
         if (resolved.kind === 'error') {
           sendActionError(res, resolved.error);
           return;
@@ -603,7 +644,9 @@ export function registerSessionPrActionsRoutes(
             reviewId: rawReviewId,
             message: normalizedMessage,
             env: runtime.env.effectiveEnv,
+            signal: abortScope.signal,
           });
+        if (res.writableEnded || res.destroyed) return;
         if (outcome.kind === 'error') {
           sendActionError(
             res,
@@ -623,18 +666,22 @@ export function registerSessionPrActionsRoutes(
           prNumber,
           refreshBootWaitMs,
         );
+        if (res.writableEnded || res.destroyed) return;
         res.status(200).json({
           dismissed: true,
           reviewId: outcome.reviewId,
           ...(refreshed ? { pr: refreshed } : {}),
         });
       } catch (error) {
+        if (res.writableEnded || res.destroyed) return;
         if (sendGenerationClosedError(res, error)) return;
         deps.sendBridgeError(res, error, {
           route,
           sessionId,
           fallback: 'Could not dismiss the pull request review',
         });
+      } finally {
+        abortScope.dispose();
       }
     },
   );

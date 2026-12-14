@@ -104,20 +104,24 @@ function sweepAbsolutePaths(message: string): string {
 }
 
 /**
- * Redact workspace, resolved fallback binary, and any remaining absolute-path
- * tokens from a GitHub CLI failure message before truncating to the wire cap.
+ * Redact resolved fallback binary, workspace, optional git root, and any
+ * remaining absolute-path tokens from a GitHub CLI failure message before
+ * truncating to the wire cap.
  */
 export function sanitizeGitHubPrErrorMessage(
   rawMessage: string,
   workspaceCwd: string,
   binary?: string,
+  gitRoot?: string,
 ): string {
-  const sanitized = sweepAbsolutePaths(
-    redactKnownValue(sanitizeMessage(rawMessage, workspaceCwd), binary),
+  let sanitized = sanitizeMessage(
+    redactKnownValue(rawMessage, binary),
+    workspaceCwd,
   );
-  return sanitized.length > GITHUB_PR_ERROR_MESSAGE_MAX
-    ? `${sanitized.slice(0, GITHUB_PR_ERROR_MESSAGE_MAX - 1)}…`
-    : sanitized;
+  if (gitRoot) {
+    sanitized = sanitizeMessage(sanitized, gitRoot);
+  }
+  return sweepAbsolutePaths(sanitized).slice(0, GITHUB_PR_ERROR_MESSAGE_MAX);
 }
 
 export function registerWorkspaceQualifiedGitHubPrsRoutes(
@@ -253,15 +257,12 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
           });
           // Sanitize workspace paths before truncating so a path straddling
           // the display boundary is redacted rather than cut mid-token.
-          const error = sweepAbsolutePaths(
-            sanitizeMessage(
-              sanitizeMessage(
-                redactKnownValue(result.message, result.binary),
-                runtime.workspaceCwd,
-              ),
-              result.gitRoot,
-            ),
-          ).slice(0, GITHUB_PR_ERROR_MESSAGE_MAX);
+          const error = sanitizeGitHubPrErrorMessage(
+            result.message,
+            runtime.workspaceCwd,
+            result.binary,
+            result.gitRoot,
+          );
           res.status(502).json({
             error,
             code: 'github_prs_failed',
@@ -520,15 +521,12 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
               gitRoot: result.gitRoot,
               message: result.message,
             });
-            const error = sweepAbsolutePaths(
-              sanitizeMessage(
-                sanitizeMessage(
-                  redactKnownValue(result.message, result.binary),
-                  runtime.workspaceCwd,
-                ),
-                result.gitRoot,
-              ),
-            ).slice(0, GITHUB_PR_ERROR_MESSAGE_MAX);
+            const error = sanitizeGitHubPrErrorMessage(
+              result.message,
+              runtime.workspaceCwd,
+              result.binary,
+              result.gitRoot,
+            );
             res.status(502).json({
               error,
               code: 'github_pr_files_failed',
@@ -627,15 +625,12 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
             // Sanitize both the workspace cwd and the git root (gh runs at the
             // git root, which may be a parent of the workspace) before truncating.
             res.status(502).json({
-              error: sweepAbsolutePaths(
-                sanitizeMessage(
-                  sanitizeMessage(
-                    redactKnownValue(result.message, result.binary),
-                    runtime.workspaceCwd,
-                  ),
-                  result.gitRoot,
-                ),
-              ).slice(0, GITHUB_PR_ERROR_MESSAGE_MAX),
+              error: sanitizeGitHubPrErrorMessage(
+                result.message,
+                runtime.workspaceCwd,
+                result.binary,
+                result.gitRoot,
+              ),
               code: 'github_pr_create_failed',
             });
             return;
