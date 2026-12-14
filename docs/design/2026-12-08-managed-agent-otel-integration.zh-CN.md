@@ -2,7 +2,7 @@
 
 [English](2026-12-08-managed-agent-otel-integration.md) | [简体中文](2026-12-08-managed-agent-otel-integration.zh-CN.md)
 
-状态：一期与二期（Java/TS 全子系统追踪与 OTLP 指标导出）已实现，2026-12-12。初始现状基线核对基于 `main` 提交 `cfd2193af7b`。
+状态：一期、二期与二点五期（Java/TS 全子系统追踪、OTLP 指标导出与审计加固）已实现，2026-12-14。初始现状基线核对基于 `main` 提交 `cfd2193af7b`。
 
 ## 1. 问题背景与现状
 
@@ -257,12 +257,12 @@ MA 独有 Span 统一使用 `managed_agent.*` 命名空间，并按需附加低�
 
 1. `V1__managed_schema.sql`：为 `ma_tool_execution`、`ma_delivery`、`ma_side_query`、`ma_schedule_occurrence` 增加 `traceparent`/`tracestate`。
 2. Runtime Broker 深度 Span（`attest`、`adopt`、`drain`、`observation_pull`、`mcp_reclaim`）、EventTransport（RocketMQ）上下文传播、Tool Publication / OSS / Artifact / Package Preparation Span。
-   - `observation_pull` 覆盖 Broker 观测拉取器为后台运行发起的每一次拉取，包括只做确认的拉取。每次拉取是一个根 Span，Link 到该运行存储的上下文，本次拉取的 `worker_call` 是它的子 Span。拉取是长轮询，所以空闲的运行每次拉取仍会产生一条很小的 Trace，与此前单独的 `worker_call` 相同。
-   - `tool_execute` 只用于受理或启动工具调用的请求。状态查询、批量读取、取消、确认以及不支持的 `:resolve` 都是 `broker_request`，被轮询的执行不再显示为多次执行。
+   - `observation_pull` 仅在有效拉取（返回非空分片或拉取失败）时开启根 Span 并 Link 到该运行的 `ma_tool_execution.traceparent`；空闲空轮询、空尾确认（final ack）以及 `attached`/`missing`/`superseded` 冷却轮询不再产出 Span，且 `JdbcRuntimeStageStore.findPullableRuns()` 排除 `terminal-attach:*:process` 终端占位，避免 Web Terminal / `!cmd` 触发无效轮询。有效 Span 记录 `session.id`、`managed_agent.tenant_id`、`managed_agent.runtime.binding_id`、`managed_agent.runtime.generation`、`managed_agent.execution_call_id`、`managed_agent.observation.status`、`managed_agent.observation.entry_count`、`managed_agent.observation.duration_ms` 与 `http.route`。
+   - `tool_execute` 只用于受理或启动工具调用的请求。状态查询、批量读取、取消、确认以及不支持的 `:resolve` 都是 `broker_request`，被轮询的执行不再显示为多次执行。`/internal/runtime-broker/v1/**` 已从 Spring MVC `ServerHttpObservationFilter` 排除，由 `RuntimeBrokerHttpProtocol` 独占单条 `SERVER` Span，并富化 `managed_agent.surface`、`session.id`、`managed_agent.runtime.session_id`、`managed_agent.execution_call_id`、`tool.call_id`、`managed_agent.turn_id`、`managed_agent.request_id`、`gen_ai.tool.name`、`managed_agent.runtime.binding_id`、`managed_agent.runtime.generation` 与 `managed_agent.error_code`。
    - `attest` 覆盖 Broker 每一次 Worker 证明（`transport.attest` 及身份校验）：持久化制备期间挂在 `provision` 下，排空续跑制备期间挂在 `drain` 下，会话接管恢复绑定期间挂在 `adopt` 下，对账或扩展属主观测期间挂在对应 Broker 请求下。
    - `adopt` 覆盖将尚未驻留本 Broker 内存的持久化 `READY` 会话（及按需恢复其活跃绑定）接管进来的过程；已驻留内存的热路径不产生 `adopt` Span。
    - `drain` 覆盖认领并排空非 `RELEASED` 绑定的过程，将单次排空中的会话释放、停机回执、已退休存储清理及续跑制备证明统一归在同一 Span 下。
-   - `mcp_reclaim` 为本 Broker 副本实际拥有的每次停放 MCP 回收开启根 Span，记录 `session.id` 与 `managed_agent.runtime.reclaimed`，并将清扫、`reclaimMcp` 与 `releaseMount` 调用挂在其下；非属主或旧 generation 跳过时不产生 Span。与 `observation_pull` 一致，`provision`、`attest`、`adopt`、`drain`、`mcp_reclaim` 失败时仅记录异常类型。
+   - `mcp_reclaim` 为本 Broker 副本实际拥有的每次停放 MCP 回收开启根 Span，记录 `session.id` 与 `managed_agent.runtime.reclaimed`，并将清扫、`reclaimMcp` 与 `releaseMount` 调用挂在其下；非属主或旧 generation 跳过时不产生 Span。控制面、持久化、适配器与 Runtime Broker 的失败统一记录异常类型（`error.type`）、安全低基数领域错误码（`managed_agent.error_code`）与 `managed_agent.outcome`，不记录原始异常消息或堆栈。
    - `publication.upload` 包裹产物发布提交与对象存储 admission 准备期间的对象存储写入；≤ 64 KiB 内联写入、`seal`/`prefix` 扫描以及幂等提交重放不产生上传 Span（对象存储 `prepareAdmission` 重放仍会回检对象存储以防数据损坏，因此会照常产出上传/校验 Span）。新受理的发布操作将 `traceparent`/`tracestate` 写入 `ma_operation` 可空列，不参与 `request_digest` 且重放时不覆写。
    - `publication.verify` 仅在后台校验器实际认领到待校验任务后开启根 Span（空闲轮询与未认领跳过不产生 Span），Link 到 `ma_operation.traceparent`，并按分片、资源、终态、seal、prefix 记录校验字节数 `managed_agent.byte_length`；同步对象存储 admission 回读校验则作为子 Span 挂在当前请求下。
    - `artifact.read` 仅在会话与制品鉴权、revision/ETag/Range 校验及并发读取信号量全部通过后开启（拒绝、非法参数或限流请求不产生 Span），记录 `managed_agent.artifact_id`、`managed_agent.publication_id` 以及实际输出的 `managed_agent.byte_length`。
@@ -277,6 +277,20 @@ MA 独有 Span 统一使用 `managed_agent.*` 命名空间，并按需附加低�
    - `server/pom.xml` 引入 `<optional>true</optional>` 的 `io.micrometer:micrometer-registry-otlp`；`application.yml` 显式关闭 Spring Boot 默认的 `management.otlp.metrics.export.enabled`，在 `qwen.managed-agent.telemetry.metrics-export-enabled=true` 前保持零导出。
    - `otlp-metrics-endpoint`（`OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`）原样直连不拼 `/v1/metrics`；缺省时由 `otlp-endpoint` 在无指标信号后缀时补全 `/v1/metrics`。当 `metrics-export-enabled=true` 且 `otlp-protocol=grpc` 且未显式配置 `otlp-metrics-endpoint` 时，启动校验直接拒绝。
    - `contracts` 暴露零依赖 `ManagedMetrics`（`ManagedMetrics.NOOP`），`server` 通过 `MicrometerManagedMetrics` 桥接到当前生效的 `MeterRegistry`（随 `HarnessClaimDemandGauges` 与 Spring Boot HTTP/JDBC/JVM 指标一并导出）。`JdbcHarnessRequestStore.find` 直接从现有 `ma_harness_request` 列（`gmt_create`、`delivered_at`、`gmt_modified`）计算数据库时钟下的 `queueWaitMillis` 与 `executionMillis`，无需改动表结构。
+
+### 二点五期（审计加固与排障体验升级，2026-12-14）
+
+1. **关闭态零开销与单 `BatchSpanProcessor`**：独立服务端 `ManagedAgentServerApplication` 默认排除 Spring Boot 的 `OpenTelemetryAutoConfiguration`、`OpenTelemetryTracingAutoConfiguration` 与 `MicrometerTracingAutoConfiguration`，仅在 `qwen.managed-agent.telemetry.enabled=true` 时通过条件配置桥接导入，彻底消除关闭态的后台 OTel 线程、10% 随机采样与 `MDC["traceId"]` 覆写问题。`ManagedTelemetryConfiguration` 将 `BatchSpanProcessor` 与 `ContextPropagators` 暴露为 Bean，避免开启态创建重复处理器。`OtelManagedTracer` 在 `context.makeCurrent()` 前读取旧 MDC、在 `Context.root()` 时清理残留 MDC，并在包装执行器中透传 `MDC["requestId"]`。
+2. **断链、假绿与错误码修复**：
+   - `LocalProcessRuntimeProvisioner` 实现 `configureTracer` 并包装 `submit()`；修复 `RuntimeBindingProvisioning.ensureBinding`、`RuntimeExecutionRecovery`、`RuntimeExecutionExternalShell`、`ExternalShellPublicationProducer`、`HttpRuntimeTransport.installExtensionPackage`/`.orTimeout` 与 `HarnessCoordinator` 丢租取消回调的异步上下文透传。
+   - `ProducerRetryBuffer` 为缓冲消息捕获 `TraceContext` 以保持重试发送链路连续；`EventTransportConsumer` 在保持无条件 ACK 的前提下将解析/处理失败、结果状态与消息投递次数/延迟写入 `managed_agent.event_transport.consume`。
+   - `HarnessCoordinator` 区分 `managed_agent.terminal` 与租约保持，在非抛异常的失败/延后/阻塞分支准确标记 `managed_agent.outcome` 与 `managed_agent.error_code`；`SessionLifecycleCoordinator`、`ActionResponseCoordinator`、`TaskCancelCoordinator`、`HarnessRequestChannel`、`HarnessPoolConnector.awaitClaim` 与 `ClientFilesRelayService` 补齐结果/错误码记录及关闭清理。
+   - Hosted Harness 侧在 `telemetry.ts` 补齐 8 条 `/internal/hosted-harness/v1/managed-packages/*`（及 `/workspaces/:workspace/managed-packages/*`）路由，为 `wake-scheduler.ts` 与 `hosted-side-query.ts` 补齐 `withInteractionSpan`，在 `hosted-hook-session.ts` 补齐 `qwen-code.hook`，在 `managed-side-query-model.ts` 补齐 `qwen-code.llm_request`，在 `QueryStore.request` 注入内部 trace 头，并为 daemon/Harness 的 `writeStderrLineSafe` 自动附加 `[trace_id=... span_id=...]`。
+3. **去噪、HTTP/Broker 富化、Druid 连接池指标与端到端关联**：
+   - `ManagedTelemetryConfiguration` 改用 `PublicSurface.pathWithinApplication` 过滤 6 条 SSE 长连接、`/internal/runtime-broker/v1/**`、`/actuator/health*`、`/actuator/info`、`/internal/managed-harness-work/v1/poll`、`*/heartbeat`、`writers:renew`、`user-messages:claim`、`events:ingest`、`deliveries:claim`；新增 `ManagedServerRequestObservationConvention`（低基数 `managed_agent.surface`；高基数仅进 Span 的 `managed_agent.tenant_id`、`session.id`、`managed_agent.request_id`）；新增 Druid 连接池 `MeterBinder`（`jdbc.connections.active`/`idle`/`max`/`min`、`druid.connections.wait_threads`/`connect_error_count`）。
+   - Node 侧 `UndiciInstrumentation` 忽略 `/internal/managed-harness-work/v1/poll`，`HttpInstrumentation` 忽略内存 `x-qwen-local-dispatch: 1` 重复 Span；`config.ts` 兼容读取 `OTEL_EXPORTER_OTLP_PROTOCOL` 并将 `http/protobuf` / `http/json` 归一为 `'http'`。
+   - Runtime Worker 保持零 OTel SDK 边界，仅校验并轻量透传入站 `traceparent`/`tracestate` 至内部回调（`remote-shell-result-publication.ts` → Java 工具发布、`managed-shell-publisher.ts` → Hosted Harness shell-publisher）。
+   - 新增 `TraceIdResponseFilter` 回传 `X-Trace-Id`、`ApiExceptionHandler` 错误体附带可选 `trace_id`；`managed-local-serve.ts` 放行 `QWEN_MANAGED_AGENT_TELEMETRY_*` 并区分 Harness `OTEL_SERVICE_NAME`；`managed-local-web.ts` 与 CORS 透传 `traceparent`/`tracestate`/`X-Request-Id`/`X-Trace-Id`；WebShell 在 HTTP 错误详情中展示 `traceId`。
 
 ### 三期（压测加固与运维生态）
 

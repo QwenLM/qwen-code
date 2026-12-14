@@ -297,6 +297,8 @@ public class SessionLifecycleCoordinator {
                             leaseDuration),
                     ignored -> {});
         } catch (RejectedExecutionException stopped) {
+            span.setAttribute("managed_agent.outcome", "shutdown_abandoned");
+            span.recordSafeError(stopped);
             // The coordinator is shutting down; the claim's lease lets the
             // recovery scan re-drive this operation after restart, once a
             // scan tick has room under its page limit.
@@ -317,27 +319,38 @@ public class SessionLifecycleCoordinator {
         try {
             if (claimed.kind() == OperationKind.CWD_CHANGE) {
                 settleCwdChange(claimed);
+                span.setAttribute("managed_agent.outcome", "completed");
                 return;
             }
             harnessConfirmed = settle(claimed, harnessSettled);
             if (!renewal.isLive()) {
+                span.setAttribute("managed_agent.outcome", "lease_lost");
+                span.setAttribute("managed_agent.error_code", "operation_lease_lost");
+                span.setError("operation_lease_lost", null);
                 return;
             }
             if (!store.completeOperation(tenantId, sessionId, operationId,
                     owner, claimed.claimGeneration(), harnessConfirmed)) {
+                span.setAttribute("managed_agent.outcome", "cas_lost");
+                span.setAttribute("managed_agent.error_code", "operation_cas_lost");
+                span.setError("operation_cas_lost", null);
                 LOG.warn("Managed Session operation was claimed by another"
                                 + " worker tenant={} session={} operation={}",
                         tenantId, sessionId, operationId);
-            } else if (claimed.kind() == OperationKind.DELETE && resourceGcWakeup != null) {
-                try {
-                    resourceGcWakeup.retired(tenantId, sessionId);
-                } catch (RuntimeException failure) {
-                    LOG.warn("Session resource collection wakeup failed tenant={} session={}",
-                            tenantId, sessionId, failure);
+            } else {
+                span.setAttribute("managed_agent.outcome", "completed");
+                if (claimed.kind() == OperationKind.DELETE && resourceGcWakeup != null) {
+                    try {
+                        resourceGcWakeup.retired(tenantId, sessionId);
+                    } catch (RuntimeException failure) {
+                        LOG.warn("Session resource collection wakeup failed tenant={} session={}",
+                                tenantId, sessionId, failure);
+                    }
                 }
             }
         } catch (RuntimeException error) {
-            span.recordError(error);
+            span.setAttribute("managed_agent.outcome", "failed");
+            span.recordSafeError(error);
             // A capability digest mismatch lands here too: nothing may be
             // completed honestly (completing unconfirmed would flip the
             // session while skipping the drain and record a clean row),

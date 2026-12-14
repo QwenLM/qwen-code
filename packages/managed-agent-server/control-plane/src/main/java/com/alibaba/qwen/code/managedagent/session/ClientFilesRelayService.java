@@ -72,7 +72,7 @@ public class ClientFilesRelayService {
 
     @Autowired(required = false)
     public void configureTracer(ManagedTracer value) {
-        this.tracer = value;
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
     }
 
     /**
@@ -109,6 +109,13 @@ public class ClientFilesRelayService {
     @PreDestroy
     void shutdown() {
         waiterPoller.shutdownNow();
+        waiters.forEach((key, list) -> {
+            if (waiters.remove(key, list)) {
+                for (Waiter waiter : list) {
+                    settle(waiter, null, "client_files_shutdown");
+                }
+            }
+        });
     }
 
     private record WaiterKey(String tenant, String session, long generation, String requestId) { }
@@ -370,7 +377,7 @@ public class ClientFilesRelayService {
         // A null answer means failure; each waiter keeps its original id node
         // so a numeric JSON-RPC id is not coerced to a string.
         completeWaiters(tenant, session, binding.generation(), requestId,
-                answer ? responseJson : null);
+                answer ? responseJson : null, answer ? null : errorCode);
     }
 
     /**
@@ -408,11 +415,12 @@ public class ClientFilesRelayService {
         ManagedTracer.SpanHandle span = tracer.spanBuilder("managed_agent.client_files.relay")
                 .attribute("managed_agent.tenant_id", tenant)
                 .attribute("session.id", session)
+                .attribute("managed_agent.client_files.method", method.asText())
                 .startDetached();
         try {
             return forward(binding, request.get("id"), body, span);
         } catch (RuntimeException refused) {
-            span.setError(refused.getClass().getSimpleName(), null);
+            span.recordSafeError(refused);
             span.end();
             throw refused;
         }
@@ -422,7 +430,10 @@ public class ClientFilesRelayService {
             ManagedTracer.SpanHandle span) {
         long now = System.currentTimeMillis();
         if (id == null || id.isNull()) {
-            enqueue(binding, "n-" + UUID.randomUUID(), body, now);
+            try (var ignored = span.makeCurrent()) {
+                enqueue(binding, "n-" + UUID.randomUUID(), body, now);
+            }
+            span.setAttribute("managed_agent.outcome", "notification_enqueued");
             span.end();
             return CompletableFuture.completedFuture(null);
         }
@@ -430,7 +441,8 @@ public class ClientFilesRelayService {
         if (requestId.isBlank() || requestId.length() > 128) {
             throw error(400, "client_files_invalid");
         }
-        try {
+        span.setAttribute("managed_agent.request_id", requestId);
+        try (var ignored = span.makeCurrent()) {
             enqueue(binding, requestId, body, now);
         } catch (DuplicateKeyException retried) {
             // A retried JSON-RPC id attaches to the existing queue row; the
@@ -461,8 +473,10 @@ public class ClientFilesRelayService {
         waiters.forEach((key, list) -> {
             for (Waiter waiter : list) {
                 String answer;
+                String failureCode = null;
                 if (now >= waiter.deadline) {
                     answer = null;
+                    failureCode = "client_files_timeout";
                 } else {
                     QueuedRequest row;
                     try {
@@ -478,9 +492,13 @@ public class ClientFilesRelayService {
                     }
                     answer = row != null && ClientFilesModels.REQUEST_ANSWERED.equals(row.state())
                             ? row.responseJson() : null;
+                    if (answer == null) {
+                        failureCode = row != null && row.errorCode() != null && !row.errorCode().isBlank()
+                                ? row.errorCode() : ClientFilesModels.ERROR_OFFLINE;
+                    }
                 }
                 list.remove(waiter);
-                settle(waiter, answer);
+                settle(waiter, answer, failureCode);
             }
             // Remove only if still empty, atomically against a concurrent mcp()
             // compute that may have added a waiter to this same list.
@@ -489,19 +507,25 @@ public class ClientFilesRelayService {
     }
 
     private void completeWaiters(String tenant, String session, long generation,
-            String requestId, String responseJson) {
+            String requestId, String responseJson, String failureCode) {
         List<Waiter> list = waiters.remove(new WaiterKey(tenant, session, generation, requestId));
         if (list != null) {
             for (Waiter waiter : list) {
-                settle(waiter, responseJson);
+                settle(waiter, responseJson, failureCode);
             }
         }
     }
 
     /** Completes one waiter; a null response is the structured offline error. */
-    private void settle(Waiter waiter, String responseJson) {
+    private void settle(Waiter waiter, String responseJson, String failureCode) {
         if (responseJson == null) {
+            String code = failureCode == null || failureCode.isBlank()
+                    ? ClientFilesModels.ERROR_OFFLINE : failureCode;
+            waiter.span.setAttribute("managed_agent.outcome", "failed");
+            waiter.span.setAttribute("managed_agent.error_code", code);
             waiter.span.setError(ClientFilesModels.ERROR_OFFLINE, null);
+        } else {
+            waiter.span.setAttribute("managed_agent.outcome", "answered");
         }
         waiter.span.end();
         waiter.future.complete(responseJson != null ? responseJson : offlineError(waiter.id));

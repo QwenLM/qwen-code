@@ -130,6 +130,8 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
 
     public void configureTracer(ManagedTracer tracer) {
         bindingProvisioning.configureTracer(tracer);
+        executionRecovery.configureTracer(tracer);
+        executionDispatcher.configureTracer(tracer);
     }
 
     public void configureMetrics(ManagedMetrics metrics) {

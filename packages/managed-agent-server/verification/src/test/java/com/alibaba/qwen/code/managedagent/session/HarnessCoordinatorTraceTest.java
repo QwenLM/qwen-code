@@ -176,8 +176,10 @@ class HarnessCoordinatorTraceTest {
         };
 
         var executor = Executors.newSingleThreadExecutor();
+        var recorder = new SpanRecorder();
         var coordinator = new HarnessCoordinator(store, harness, new HarnessEventProjector(),
                 mock(RuntimeWarmer.class), executor, Clock.systemUTC(), new ManagedAgentProperties());
+        coordinator.configureTracer(recorder.tracer);
         coordinator.configureMetrics(metrics);
         try {
             coordinator.dispatch("tenant", "session", "turn");
@@ -187,6 +189,14 @@ class HarnessCoordinatorTraceTest {
             coordinator.close();
         }
         assertThat(retries).containsExactly("harness_disabled");
+        assertThat(recorder.spans("managed_agent.turn.dispatch")).hasSize(1);
+        SpanData deferred = recorder.spans("managed_agent.turn.dispatch").getFirst();
+        assertThat(deferred.getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);
+        assertThat(SpanRecorder.attribute(deferred, "managed_agent.outcome")).isEqualTo("deferred_outage");
+        assertThat(SpanRecorder.attribute(deferred, "managed_agent.error_code")).isEqualTo("harness_disabled");
+        assertThat(deferred.getAttributes().get(
+                io.opentelemetry.api.common.AttributeKey.booleanKey("managed_agent.terminal")))
+                .isFalse();
 
         TurnRecord parked = new TurnRecord("tenant", "session", "turn-2", "prompt-2", List.of(), "digest",
                 "RUNNING", true, "epoch-1", 1L, "owner", Long.MAX_VALUE, 1, 0, 0, null,

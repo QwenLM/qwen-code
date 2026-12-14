@@ -346,10 +346,10 @@ export function allowOriginCors(
   // (DAEMON-001): it must survive preflight AND be readable from the
   // response, or cross-origin clients silently lose stale-cursor detection.
   const allowedHeaders =
-    'Authorization, Content-Type, Cache-Control, X-Qwen-Client-Id, Last-Event-ID, X-Qwen-Event-Epoch, X-Qwen-Mux-Stream-Token, If-None-Match';
+    'Authorization, Content-Type, Cache-Control, X-Qwen-Client-Id, Last-Event-ID, X-Qwen-Event-Epoch, X-Qwen-Mux-Stream-Token, If-None-Match, traceparent, tracestate, X-Request-Id';
   const maxAgeSeconds = '86400';
   const exposedHeaders =
-    'Retry-After, ETag, X-Qwen-Event-Epoch, X-Qwen-SSE-Stream-Id, X-Qwen-Mux-Stream-Token';
+    'Retry-After, ETag, X-Qwen-Event-Epoch, X-Qwen-SSE-Stream-Id, X-Qwen-Mux-Stream-Token, X-Request-Id, X-Trace-Id';
   return (req: Request, res: Response, next: NextFunction) => {
     const origin = req.headers.origin;
     if (!origin) {

@@ -1045,11 +1045,16 @@ function ManagedSessionsContent({
         t('chat.failedToSend'),
         httpError ? httpError.serverMessage : submitError.message,
         httpError &&
-          t('managed.errorDetails', {
-            status: httpError.status,
-            code: httpError.code,
-            requestId: httpError.requestId ?? '',
-          }),
+          [
+            t('managed.errorDetails', {
+              status: httpError.status,
+              code: httpError.code,
+              requestId: httpError.requestId ?? '',
+            }),
+            httpError.traceId ? `Trace ID: ${httpError.traceId}` : undefined,
+          ]
+            .filter(Boolean)
+            .join(' · '),
       ]
         .filter(Boolean)
         .join('\n')
@@ -2403,11 +2408,18 @@ function ManagedSessionsContent({
             <span className="block">{t('managed.listLoadFailed')}</span>
             {listError.httpError && (
               <span className="block break-words text-xs">
-                {t('managed.errorDetails', {
-                  status: listError.httpError.status,
-                  code: listError.httpError.code,
-                  requestId: listError.httpError.requestId ?? '',
-                })}
+                {[
+                  t('managed.errorDetails', {
+                    status: listError.httpError.status,
+                    code: listError.httpError.code,
+                    requestId: listError.httpError.requestId ?? '',
+                  }),
+                  listError.httpError.traceId
+                    ? `Trace ID: ${listError.httpError.traceId}`
+                    : undefined,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
               </span>
             )}
           </span>

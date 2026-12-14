@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.service;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.ExecutionReconciliation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -18,6 +19,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
 
@@ -39,6 +42,16 @@ final class RuntimeExecutionRecovery {
     private final RuntimeExecutionReconciler executionReconciler;
     private final AtomicBoolean closed;
     private volatile BiFunction<String, String, CompletionStage<SessionContext>> adoptedSessions;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+
+    void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
+
+    private Executor asyncExecutor() {
+        Executor inCaller = tracer.inCurrentContext();
+        return task -> ForkJoinPool.commonPool().execute(() -> inCaller.execute(task));
+    }
 
     RuntimeExecutionRecovery(RuntimeBindingRegistry bindingRegistry,
             RuntimeExecutionState executionState,
@@ -192,6 +205,7 @@ final class RuntimeExecutionRecovery {
         List<ToolExecutionRecord> batch = executionRepository.findUnsettled(
                 session, afterExecutionCallId, 100);
         CompletionStage<Void> scanned = CompletableFuture.completedFuture(null);
+        Executor async = asyncExecutor();
         for (ToolExecutionRecord candidate : batch) {
             // A timed-out lookup completes on the JVM's timeout thread;
             // the next repository read must not block that thread.
@@ -201,7 +215,7 @@ final class RuntimeExecutionRecovery {
                 return current.needsReconciliation()
                         ? executionReconciler.reconcileInContext(context, current, true).thenApply(result -> null)
                         : CompletableFuture.completedFuture(null);
-            });
+            }, async);
         }
         // Yield between pages even when every status completes synchronously.
         return scanned.thenComposeAsync(ignored -> {
@@ -211,7 +225,7 @@ final class RuntimeExecutionRecovery {
             }
             return scanExecutions(context, session,
                     batch.get(batch.size() - 1).getExecutionCallId());
-        });
+        }, async);
     }
 
     /**
@@ -247,7 +261,7 @@ final class RuntimeExecutionRecovery {
             ToolExecutionRecord parent = invocation;
             CompletableFuture.completedFuture(null)
                     .thenComposeAsync(ignored -> observeScannedProcessRow(
-                            context, parent, row))
+                            context, parent, row), asyncExecutor())
                     .exceptionally(failure -> null);
         }
     }

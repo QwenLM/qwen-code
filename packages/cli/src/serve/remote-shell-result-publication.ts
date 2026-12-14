@@ -139,12 +139,49 @@ async function boundedJson(
   return body;
 }
 
+const WORKER_TRACEPARENT_RE =
+  /^[0-9a-f]{2}-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}(?:-[\x21-\x7e]+)?$/i;
+const WORKER_TRACESTATE_RE = /^[\x20-\x7e]{1,512}$/;
+
+function extractWorkerTraceHeaders(
+  headers?: Record<string, string | string[] | undefined>,
+): Record<string, string> {
+  if (!headers) return {};
+  const rawParent = headers['traceparent'];
+  const traceparent = Array.isArray(rawParent) ? rawParent[0] : rawParent;
+  if (typeof traceparent !== 'string') return {};
+  const trimmed = traceparent.trim();
+  const match = WORKER_TRACEPARENT_RE.exec(trimmed);
+  if (
+    !match ||
+    trimmed.length > 128 ||
+    trimmed.toLowerCase().startsWith('ff-') ||
+    match[1] === '00000000000000000000000000000000' ||
+    match[2] === '0000000000000000'
+  ) {
+    return {};
+  }
+  const result: Record<string, string> = { traceparent: trimmed.toLowerCase() };
+  const rawState = headers['tracestate'];
+  const tracestate = Array.isArray(rawState) ? rawState[0] : rawState;
+  if (typeof tracestate === 'string') {
+    const trimmedState = tracestate.trim();
+    if (trimmedState && WORKER_TRACESTATE_RE.test(trimmedState)) {
+      result['tracestate'] = trimmedState;
+    }
+  }
+  return result;
+}
+
 class PublicationClient {
   private readonly base: URL;
   private readonly key: Record<string, unknown>;
   private tail: Promise<void> = Promise.resolve();
 
-  constructor(private readonly installed: InstalledPublication) {
+  constructor(
+    private readonly installed: InstalledPublication,
+    private readonly traceHeaders: Record<string, string> = {},
+  ) {
     this.base = endpoint(installed.serviceBaseUrl);
     this.key = record(installed.binding['sessionKey']);
   }
@@ -173,6 +210,7 @@ class PublicationClient {
         'X-Qwen-Tool-Publication-Token': this.installed.publicationToken,
         'X-Qwen-Tool-Publication-Operation': operationId,
         'Cache-Control': 'no-store',
+        ...this.traceHeaders,
         ...headers,
       },
       ...(body ? { body: body as BodyInit } : {}),
@@ -350,7 +388,11 @@ export class RemoteShellResultPublisher {
     return this.grants.has(executionCallId);
   }
 
-  install(value: unknown, boot: ManagedContextBoot): void {
+  install(
+    value: unknown,
+    boot: ManagedContextBoot,
+    traceHeaders: Record<string, string> = {},
+  ): void {
     const body = record(value);
     if (
       !same(Object.keys(body).sort(), [
@@ -396,7 +438,7 @@ export class RemoteShellResultPublisher {
     if (!prior)
       this.clients.set(
         binding['executionCallId'],
-        new PublicationClient(grant),
+        new PublicationClient(grant, extractWorkerTraceHeaders(traceHeaders)),
       );
   }
 
@@ -660,7 +702,7 @@ export class RemoteShellResultPublisher {
         try {
           if (!admissionOpen())
             throw new Error('Publication admission is sealed.');
-          this.install(req.body, boot);
+          this.install(req.body, boot, extractWorkerTraceHeaders(req.headers));
           res.json({
             protocolVersion: 3,
             publication: 'managed-tool-publication/1',

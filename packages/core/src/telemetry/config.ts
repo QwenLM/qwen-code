@@ -205,10 +205,20 @@ export async function resolveTelemetrySettings(options: {
   const rawProtocol =
     (argv.telemetryOtlpProtocol as string | undefined) ??
     env['QWEN_TELEMETRY_OTLP_PROTOCOL'] ??
+    env['OTEL_EXPORTER_OTLP_PROTOCOL'] ??
     settings.otlpProtocol;
-  const otlpProtocol = (['grpc', 'http'] as const).find(
-    (p) => p === rawProtocol,
-  );
+  const normalizedProtocol =
+    typeof rawProtocol === 'string'
+      ? rawProtocol.trim().toLowerCase()
+      : rawProtocol;
+  const otlpProtocol: 'grpc' | 'http' | undefined =
+    normalizedProtocol === 'grpc'
+      ? 'grpc'
+      : normalizedProtocol === 'http' ||
+          normalizedProtocol === 'http/json' ||
+          normalizedProtocol === 'http/protobuf'
+        ? 'http'
+        : undefined;
   if (rawProtocol !== undefined && otlpProtocol === undefined) {
     throw new FatalConfigError(
       `Invalid telemetry OTLP protocol: ${String(

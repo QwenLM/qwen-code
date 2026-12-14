@@ -13328,6 +13328,11 @@
                 "type": "string",
                 "maxLength": 128
               },
+              "trace_id": {
+                "type": "string",
+                "maxLength": 32,
+                "description": "Optional W3C OpenTelemetry trace identifier when tracing or inbound traceparent correlation is active."
+              },
               "retryable": {
                 "type": "boolean",
                 "description": "Present on Runtime Broker refusals; true permits retry, false is a definite refusal. Other errors may omit this field."

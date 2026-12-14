@@ -153,6 +153,68 @@ describe('remote Shell result publication', () => {
     expect(operations.size).toBe(1);
   });
 
+  it('forwards valid W3C traceparent/tracestate on publication requests and drops invalid ones', async () => {
+    const seenHeaders: Array<{
+      traceparent: string | null;
+      tracestate: string | null;
+    }> = [];
+    const bytes = Buffer.from('traced');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: URL, init: RequestInit) => {
+        const headers = new Headers(init.headers);
+        seenHeaders.push({
+          traceparent: headers.get('traceparent'),
+          tracestate: headers.get('tracestate'),
+        });
+        return new Response(
+          succeeded({
+            captureId: 'capture-a',
+            streamId: 'stdout',
+            ordinal: 0,
+            byteLength: bytes.length,
+            digest: digest(bytes),
+          }),
+          { status: 200 },
+        );
+      }),
+    );
+    const validTraceparent =
+      '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const publisher = new RemoteShellResultPublisher();
+    publisher.install(installation, boot, {
+      traceparent: validTraceparent,
+      tracestate: 'vendor=worker',
+    });
+    const { sink } = await publisher.prepare(request);
+    const store = Reflect.get(sink, 'store') as ToolResultSegmentStore;
+    await store.publish({
+      captureId: 'capture-a',
+      streamId: 'stdout',
+      ordinal: 0,
+      bytes,
+    });
+    expect(seenHeaders[0]).toEqual({
+      traceparent: validTraceparent,
+      tracestate: 'vendor=worker',
+    });
+
+    const invalidPublisher = new RemoteShellResultPublisher();
+    invalidPublisher.install(installation, boot, {
+      traceparent: 'not-a-valid-traceparent',
+      tracestate: 'vendor=drop',
+    });
+    const { sink: sink2 } = await invalidPublisher.prepare(request);
+    const store2 = Reflect.get(sink2, 'store') as ToolResultSegmentStore;
+    await store2.publish({
+      captureId: 'capture-a',
+      streamId: 'stdout',
+      ordinal: 0,
+      bytes,
+    });
+    expect(seenHeaders[1]).toEqual({ traceparent: null, tracestate: null });
+  });
+
   it.each([
     { status: 507, code: 'managed_tool_publication_quota_exhausted' },
     { status: 403, code: 'managed_tool_publication_storage_denied' },

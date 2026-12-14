@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.service;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
@@ -107,6 +108,10 @@ final class RuntimeExecutionDispatcher {
                 executionState, bindingRepository, executionRepository, scheduler,
                 renewalScheduler, this::dispatchClaimed, brokerOwnerId,
                 dispatchLeaseDuration, v3ResultWindow, clock, closed);
+    }
+
+    void configureTracer(ManagedTracer tracer) {
+        externalShellLane.configureTracer(tracer);
     }
 
     void setSharedSlotOccupantReconciler(
