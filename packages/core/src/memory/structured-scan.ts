@@ -395,6 +395,9 @@ export function validateStructuredAutoMemoryDocument(
 
 const VALID_AUTO_MEMORY_TYPES_LIST = AUTO_MEMORY_TYPES.join(', ');
 
+// Must not clip the longest category name the message tells callers to reuse.
+const MAX_ERROR_TYPE_CHARS = 64;
+
 export function diagnoseAutoMemoryTopicFrontmatter(
   content: string,
 ): AutoMemoryTopicFrontmatterIssue | null {
@@ -445,9 +448,13 @@ export function formatAutoMemoryTopicFrontmatterError(
   if (issue.kind === 'type-missing') {
     return `Memory topic frontmatter is missing required \`type\`, so it will not be indexed in MEMORY.md. Set \`type\` to one of: ${VALID_AUTO_MEMORY_TYPES_LIST}.`;
   }
+  const displayType = sanitizeAutoMemoryPromptField(
+    issue.rawType,
+    MAX_ERROR_TYPE_CHARS,
+  );
   return issue.isCategory
-    ? `Invalid memory frontmatter \`type\`: "${issue.rawType}" is a memory category, not a type, so this file will not be indexed in MEMORY.md. Set \`type\` to one of: ${VALID_AUTO_MEMORY_TYPES_LIST} (and set \`category: ${issue.rawType}\`).`
-    : `Invalid memory frontmatter \`type\`: "${issue.rawType}" is not a valid memory type, so this file will not be indexed in MEMORY.md. Set \`type\` to one of: ${VALID_AUTO_MEMORY_TYPES_LIST}.`;
+    ? `Invalid memory frontmatter \`type\`: "${displayType}" is a memory category, not a type, so this file will not be indexed in MEMORY.md. Set \`type\` to one of: ${VALID_AUTO_MEMORY_TYPES_LIST} (and set \`category: ${displayType}\`).`
+    : `Invalid memory frontmatter \`type\`: "${displayType}" is not a valid memory type, so this file will not be indexed in MEMORY.md. Set \`type\` to one of: ${VALID_AUTO_MEMORY_TYPES_LIST}.`;
 }
 
 export function parseAutoMemoryTopicDocument(

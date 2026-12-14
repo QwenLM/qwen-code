@@ -636,6 +636,19 @@ describe('auto-memory topic scanning', () => {
     ).toEqual({ kind: 'frontmatter-malformed' });
   });
 
+  it('bounds and single-lines the raw type echoed into the write error', () => {
+    for (const content of [
+      `---\nname: Long\ntype: ${'x'.repeat(5000)}\n---\nBody`,
+      `---\nname: Block\ntype: |\n  tool_experience\n  ${'y'.repeat(2000)}\n---\nBody`,
+    ]) {
+      const issue = diagnoseAutoMemoryTopicFrontmatter(content);
+      expect(issue?.kind).toBe('type-invalid');
+      const message = formatAutoMemoryTopicFrontmatterError(issue!);
+      expect(message.split('\n')).toHaveLength(1);
+      expect(message.length).toBeLessThan(400);
+    }
+  });
+
   it('reports validation-skipped topic files in scanAutoMemoryIndexDocumentsFromRoot', async () => {
     const root = getAutoMemoryRoot(projectRoot);
     await fs.mkdir(path.join(root, 'tool_experience'), { recursive: true });

@@ -128,10 +128,24 @@ describe('managed memory write and edit guards', () => {
           content: 'No frontmatter at all',
         }),
       ).toThrow(/YAML frontmatter/i);
+      // `path.extname('.md')` is '', yet the scanner still indexes this name.
+      expect(() =>
+        writeTool.build({
+          file_path: path.join(root, '.md'),
+          content: 'No frontmatter at all',
+        }),
+      ).toThrow(/YAML frontmatter/i);
       expect(() =>
         writeTool.build({
           file_path: path.join(root, 'reference', 'ok.md'),
           content: validContent,
+        }),
+      ).not.toThrow();
+      // A Windows checkout yields CRLF; a valid topic must still be accepted.
+      expect(() =>
+        writeTool.build({
+          file_path: path.join(root, 'reference', 'crlf.md'),
+          content: validContent.replaceAll('\n', '\r\n'),
         }),
       ).not.toThrow();
       expect(() =>

@@ -155,7 +155,8 @@ export function managedMemoryTopicWriteError(
   projectRoot: string,
   options: ManagedMemoryWriteGuardOptions = {},
 ): string | undefined {
-  if (path.extname(filePath) !== '.md') {
+  // The scanner indexes any name ending in `.md`, but `path.extname('.md')` is ''.
+  if (!path.basename(filePath).endsWith('.md')) {
     return undefined;
   }
   const followAliases = options.followAliases ?? true;
