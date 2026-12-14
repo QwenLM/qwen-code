@@ -235,6 +235,8 @@ test('multi-replica render with optional EventTransport injects server-only env 
     '--set',
     'eventTransport.wakeBootstrapLiteTopic=wake-prod',
     '--set',
+    'eventTransport.wakeBootstrapShards=32',
+    '--set',
     'eventTransport.wakeBootstrapGroup=wake-group-prod',
     '--set',
     'eventTransport.ownerGroup=owner-group-prod',
@@ -286,6 +288,10 @@ test('multi-replica render with optional EventTransport injects server-only env 
     serverEnv.QWEN_MANAGED_AGENT_EVENT_TRANSPORT_WAKE_BOOTSTRAP_LITE_TOPIC
       .value,
     'wake-prod',
+  );
+  assert.equal(
+    serverEnv.QWEN_MANAGED_AGENT_EVENT_TRANSPORT_WAKE_BOOTSTRAP_SHARDS.value,
+    '32',
   );
   assert.equal(
     serverEnv.QWEN_MANAGED_AGENT_EVENT_TRANSPORT_WAKE_BOOTSTRAP_GROUP.value,
@@ -485,6 +491,61 @@ test('fails closed on invalid EventTransport values', async () => {
         'eventTransport.ownerGroup=',
       ],
       /Set eventTransport\.ownerGroup when eventTransport\.enabled is true/,
+    ],
+    [
+      [
+        '--set',
+        'eventTransport.enabled=true',
+        '--set',
+        'eventTransport.endpoints=rmq-proxy:8081',
+        '--set',
+        'eventTransport.wakeBootstrapShards=0',
+      ],
+      /Set eventTransport\.wakeBootstrapShards to an integer between 1 and 256/,
+    ],
+    [
+      [
+        '--set',
+        'eventTransport.enabled=true',
+        '--set',
+        'eventTransport.endpoints=rmq-proxy:8081',
+        '--set',
+        'eventTransport.wakeBootstrapShards=257',
+      ],
+      /Set eventTransport\.wakeBootstrapShards to an integer between 1 and 256/,
+    ],
+    [
+      [
+        '--set',
+        'eventTransport.enabled=true',
+        '--set',
+        'eventTransport.endpoints=rmq-proxy:8081',
+        '--set',
+        'eventTransport.wakeBootstrapShards=1.5',
+      ],
+      /Set eventTransport\.wakeBootstrapShards to an integer between 1 and 256/,
+    ],
+    [
+      [
+        '--set',
+        'eventTransport.enabled=true',
+        '--set',
+        'eventTransport.endpoints=rmq-proxy:8081',
+        '--set-string',
+        'eventTransport.wakeBootstrapShards=16',
+      ],
+      /Set eventTransport\.wakeBootstrapShards to an integer between 1 and 256/,
+    ],
+    [
+      [
+        '--set',
+        'eventTransport.enabled=true',
+        '--set',
+        'eventTransport.endpoints=rmq-proxy:8081',
+        '--set',
+        'eventTransport.wakeBootstrapShards=null',
+      ],
+      /Set eventTransport\.wakeBootstrapShards to an integer between 1 and 256/,
     ],
   ];
   for (const [args, pattern] of invalidCases) {
