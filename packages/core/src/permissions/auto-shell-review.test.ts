@@ -428,6 +428,31 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
     expect(checkExecutableDestructiveCommand(shell, '')).toBeNull();
   });
 
+  it.each([
+    "cat <<'FIXTURE' | sort > notes.txt\nMention git reset --hard\nFIXTURE",
+    "cat <<'FIXTURE' | head -1 > notes.txt\nMention git commit --amend\nFIXTURE",
+    "git commit -F - <<'FIXTURE'\nDocument git reset --hard\nFIXTURE",
+    'printf "%s" "Document git commit --amend" | git commit -F -',
+  ])(
+    'keeps redirected text out of the executable guards: %s',
+    async (command) => {
+      const shell = await collectShellCommandHeads(command);
+      expect(shell.parseFailed).toBe(false);
+      expect(shell.legacyGuardInputs).toEqual([]);
+      expect(checkExecutableDestructiveCommand(shell, '')).toBeNull();
+      expect(hasExecutableGitAmend(shell)).toBe(false);
+    },
+  );
+
+  it('keeps input evidence when output is sent to a process', async () => {
+    const shell = await collectShellCommandHeads(
+      "cat <<'FIXTURE' | sort > >(fixture-reader)\nfixture body\nFIXTURE",
+    );
+    expect(shell.legacyGuardInputs.map((source) => source.trim())).toContain(
+      'fixture body',
+    );
+  });
+
   it.each(['fixture-reader', './tee'])(
     'keeps downstream data off the guard after an opaque consumer %s',
     async (consumer) => {
@@ -467,6 +492,18 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
       }),
     ).toEqual({ name: 'kubectl', args: ['get', 'pods'] });
   });
+
+  it.each([
+    ['pulumi', ['--non-interactive', '-s', 'fixture', 'preview'], ['preview']],
+    ['pulumi', ['--cwd=fixture', '--stack=preview', 'about'], ['about']],
+    ['cdk', ['--profile', 'fixture', '--strict', 'synth'], ['synth']],
+    ['cdk', ['--profile=fixture', 'list', 'synth'], ['list', 'synth']],
+  ])(
+    'finds the %s subcommand after its global options: %j',
+    (name, args, expected) => {
+      expect(normalizeHead({ name, args })).toEqual({ name, args: expected });
+    },
+  );
 
   it.each([
     'git branch -df fixture',
@@ -581,6 +618,9 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
     'cat ~/.qwen/subscription_credentials.json',
     'cat ~/.qwen-extension-git-credentials.json',
     'cat /Users/test/custom-config/oauth_creds.json',
+    'cat /Users/test/custom-config/mcp-oauth-tokens-v2.json',
+    'cat /Users/test/.qwen/extension-secrets-v1.json',
+    'cat /Users/test/.azure/fixture.json',
   ])('reviews app credential paths with an allow rule: %s', async (command) => {
     const home = vi.spyOn(os, 'homedir').mockReturnValue('/Users/test');
     vi.stubEnv('QWEN_HOME', '/Users/test/custom-config');

@@ -365,13 +365,82 @@ const TIMEOUT_VALUE_FLAGS: ReadonlySet<string> = new Set([
   '--signal',
 ]);
 
-const KUBECTL_GLOBAL_VALUE_FLAGS: ReadonlySet<string> = new Set([
-  '-n',
-  '--namespace',
-  '--context',
-  '--cluster',
-  '--user',
-  '--kubeconfig',
+const GLOBAL_VALUE_FLAGS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  [
+    'kubectl',
+    new Set([
+      '-n',
+      '--namespace',
+      '--context',
+      '--cluster',
+      '--user',
+      '--kubeconfig',
+    ]),
+  ],
+  [
+    'pulumi',
+    new Set([
+      '-C',
+      '--cwd',
+      '-s',
+      '--stack',
+      '--color',
+      '--memprofilerate',
+      '--otel-traces',
+      '--profiling',
+      '--tracing',
+      '-v',
+      '--verbose',
+    ]),
+  ],
+  [
+    'cdk',
+    new Set([
+      '-a',
+      '--app',
+      '-c',
+      '--context',
+      '-o',
+      '--output',
+      '-p',
+      '--plugin',
+      '-r',
+      '--role-arn',
+      '--ca-bundle-path',
+      '--profile',
+      '--proxy',
+    ]),
+  ],
+]);
+
+const GLOBAL_SWITCH_FLAGS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  [
+    'pulumi',
+    new Set([
+      '--disable-integrity-checking',
+      '-e',
+      '--emoji',
+      '-Q',
+      '--fully-qualify-stack-names',
+      '--logflow',
+      '--logtostderr',
+      '--non-interactive',
+    ]),
+  ],
+  [
+    'cdk',
+    new Set([
+      '--ci',
+      '--debug',
+      '--no-color',
+      '--no-notices',
+      '--no-staging',
+      '--strict',
+      '--trace',
+      '-v',
+      '--verbose',
+    ]),
+  ],
 ]);
 
 const MAX_NESTED_SHELL_DEPTH = 4;
@@ -595,6 +664,7 @@ export async function collectShellCommandHeads(
 
 function collectInterpreterRedirects(
   containerNode: SyntaxNode,
+  consumer: SyntaxNode,
   { names, resolved }: { names: ReadonlySet<string>; resolved: boolean },
   nestedScripts: string[],
   scriptPayloads: string[],
@@ -609,8 +679,7 @@ function collectInterpreterRedirects(
   if (
     targetList === legacyGuardInputs &&
     resolved &&
-    executables.length > 0 &&
-    [...names].every((name) => isLiteralDataCommand(name))
+    acceptsLiteralInput(consumer)
   ) {
     return;
   }
@@ -641,6 +710,40 @@ function hasInlineInputRedirect(node: SyntaxNode): boolean {
     (child) =>
       child.type === 'heredoc_redirect' || child.type === 'herestring_redirect',
   );
+}
+
+function acceptsLiteralInput(node: SyntaxNode): boolean {
+  if (evaluateStatementSafety(node) === 'read-only') return true;
+  if (node.type === 'pipeline') {
+    return node.namedChildren.every(
+      (stage) => stage.type === 'comment' || acceptsLiteralInput(stage),
+    );
+  }
+  if (node.type === 'redirected_statement') {
+    const body = node.childForFieldName('body');
+    // A plain file output changes where stdout goes without executing it.
+    return (
+      body !== null &&
+      node.namedChildren.every((child) => {
+        if (child.id === body.id || child.type === 'comment') return true;
+        if (child.type !== 'file_redirect') return false;
+        const target = child.childForFieldName('destination');
+        return (
+          target !== null &&
+          target.type !== 'process_substitution' &&
+          target.descendantsOfType('command_substitution').length === 0 &&
+          !hasShellExpansion(target) &&
+          child.children.some(
+            ({ type }) => type !== '<>' && OUTPUT_REDIRECT_OPERATORS.has(type),
+          )
+        );
+      }) &&
+      acceptsLiteralInput(body)
+    );
+  }
+  if (node.type !== 'command') return false;
+  const [name, ...args] = extractCommandTokens(node);
+  return name !== undefined && isLiteralDataCommand(name, args);
 }
 
 function collectStageExecutableNames(
@@ -687,15 +790,8 @@ function walkAstForCommands(
     for (const [index, stage] of stages.entries()) {
       const stageNames = new Set<string>();
       const resolved = collectStageExecutableNames(stage, stageNames);
-      const names = [...stageNames];
-      const executables = names.map(normalizeExecutableName);
-      if (
-        index > 0 &&
-        (!resolved ||
-          (evaluateStatementSafety(stage) !== 'read-only' &&
-            (names.length === 0 ||
-              names.some((name) => !isLiteralDataCommand(name)))))
-      ) {
+      const executables = [...stageNames].map(normalizeExecutableName);
+      if (index > 0 && (!resolved || !acceptsLiteralInput(stage))) {
         lastOpaqueInputStage = index;
       }
       if (
@@ -747,6 +843,7 @@ function walkAstForCommands(
       const resolved = collectStageExecutableNames(pipeline, names);
       collectInterpreterRedirects(
         node,
+        pipeline,
         { names, resolved },
         nestedScripts,
         scriptPayloads,
@@ -766,6 +863,7 @@ function walkAstForCommands(
       const resolved = collectStageExecutableNames(body, names);
       collectInterpreterRedirects(
         node,
+        body,
         { names, resolved },
         nestedScripts,
         scriptPayloads,
@@ -818,6 +916,7 @@ function walkAstForCommands(
       ) {
         const names = new Set(commandHeads.map((head) => head.name));
         collectInterpreterRedirects(
+          node,
           node,
           { names, resolved },
           nestedScripts,
@@ -1169,14 +1268,17 @@ export function normalizeHead(head: ShellCommandHead): ShellCommandHead {
   if (name === 'terraform' && head.args[0]?.startsWith('-chdir=')) {
     return { name, args: head.args.slice(1) };
   }
-  if (name === 'kubectl') {
+  const valueFlags = GLOBAL_VALUE_FLAGS.get(name);
+  if (valueFlags) {
+    const switchFlags = GLOBAL_SWITCH_FLAGS.get(name);
     let index = 0;
     while (index < head.args.length) {
       const arg = head.args[index]!;
       const separator = arg.indexOf('=');
       const flag = separator === -1 ? arg : arg.slice(0, separator);
-      if (!KUBECTL_GLOBAL_VALUE_FLAGS.has(flag)) break;
-      index += separator === -1 ? 2 : 1;
+      if (valueFlags.has(flag)) index += separator === -1 ? 2 : 1;
+      else if (switchFlags?.has(flag)) index++;
+      else break;
     }
     return { name, args: head.args.slice(index) };
   }
@@ -1346,6 +1448,8 @@ const QWEN_CREDENTIAL_FILES: ReadonlySet<string> = new Set([
   OAUTH_FILE,
   GOOGLE_ACCOUNTS_FILENAME,
   'mcp-oauth-tokens.json',
+  'mcp-oauth-tokens-v2.json',
+  'extension-secrets-v1.json',
   'subscription_credentials.json',
 ]);
 
@@ -1368,7 +1472,7 @@ function isSensitiveCredentialPath(filePath: string): boolean {
     if (!normalized.startsWith(prefix)) continue;
     const rel = normalized.slice(prefix.length);
     if (
-      /^(?:\.ssh|\.aws|\.gnupg|\.kube)(?:\/|$)/.test(rel) ||
+      /^(?:\.ssh|\.aws|\.azure|\.gnupg|\.kube)(?:\/|$)/.test(rel) ||
       rel === '.git-credentials' ||
       rel === '.npmrc' ||
       rel === '.netrc' ||
