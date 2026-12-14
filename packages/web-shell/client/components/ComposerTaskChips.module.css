@@ -19,19 +19,23 @@
 .chip {
   display: inline-flex;
   max-width: 100%;
-  height: 26px;
+  min-height: 26px;
+  height: auto;
   box-sizing: border-box;
   align-items: center;
   gap: 6px;
-  padding-block: 0;
+  padding-block: 3px;
   padding-inline: 8px 10px;
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--background);
   color: var(--foreground);
   font: inherit;
-  font-size: 12.5px;
-  line-height: 1;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12.5px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
   cursor: pointer;
 }
 
@@ -69,7 +73,10 @@
 
 .waitingTag {
   flex-shrink: 0;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .chipLabel {
@@ -110,7 +117,11 @@
 .listTitle {
   padding: 4px 8px 6px;
   color: var(--muted-foreground);
-  font-size: 12.5px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12.5px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
 }
 
 .listRow {
@@ -145,7 +156,11 @@
   background: transparent;
   color: var(--foreground);
   font: inherit;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   text-align: start;
   cursor: pointer;
 }
@@ -235,6 +250,9 @@
 .elapsed {
   flex-shrink: 0;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-variant-numeric: tabular-nums;
 }
