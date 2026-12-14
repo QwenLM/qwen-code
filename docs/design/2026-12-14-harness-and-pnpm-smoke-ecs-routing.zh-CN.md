@@ -2,7 +2,7 @@
 
 [English](2026-12-14-harness-and-pnpm-smoke-ecs-routing.md) | [简体中文](2026-12-14-harness-and-pnpm-smoke-ecs-routing.zh-CN.md)
 
-**状态：** 已在本 PR 实现（本地验证含 `actionlint` 已完成；真 ARM64 ECS 线上执行待 PR CI 验证）
+**状态：** 已在本 PR 实现（本地门禁与 `actionlint` 均已通过；真 ARM64 `ecs-qwen` 线上执行已在 PR #20515 的 `ecs-qwen-hz18-17` 与 `ecs-qwen-hz14-3` 实测通过）
 **日期：** 2026-12-14
 
 ## 问题背景
@@ -25,7 +25,7 @@
 
 - **`ECS_RELEASE_HOST_RUNNER_ENABLED`（保持 `false`）**：仓库级 runner 普查（286 台）显示 `ecs-qwen-release-host` 为 0 台（组织级 runner API 因缺 `admin:org` 返回 `HTTP 403`，PR #20375 亦独立确认当前在线数为 0）。开启该开关会导致发布 OSS 任务无限排队；复用到 `ecs-qwen` 则违反 `docs/design/2026-10-16-release-jobs-off-hosted-pool.md` 规定的凭据隔离边界。
 - **`.github/workflows/verify-landlock-helper.yml` 与 `.github/workflows/verify-session-scan-helper.yml`**：线上 runner 标签普查证实 240+ 台在线 `ecs-qwen-hz7..23` 节点的只读真实 CPU 架构均为 `ARM64`（`X64` 为人工添加的自定义标签）。将原生 `x64` 二进制校验发往 `["self-hosted", "linux", "x64", "ecs-qwen"]` 会落到 ARM64 机器上无法执行；且 `verify-landlock-helper.yml` 会执行 `sudo apt-get install` 与 `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`，不适合裸跑在共享持久节点上。
-- **`.github/workflows/ci.yml`**：对 PR #20271 的 `Classify PR` 完整日志（job `151450554454`）核查确认，其落到 hosted 源于显式传入 `DISPATCH_LINUX_RUNNER: hosted`，并非路由回归；改动 `ci.yml` 对日均 hosted 消耗减负为 0。
+- **`.github/workflows/ci.yml` 路由逻辑**：对 PR #20271 的 `Classify PR` 完整日志（job `151450554454`）核查确认，其落到 hosted 源于显式传入 `DISPATCH_LINUX_RUNNER: hosted`，并非路由回归；改动 `ci.yml` 路由对日均 hosted 消耗减负为 0。本 PR 对 `.github/workflows/ci.yml` 的唯一改动仅是在 `HELPER_TESTS` 注册新拆出的兄弟路由测试文件。
 - **`pnpm-worktree-smoke.yml` 的 macOS 与 Windows 腿**：继续保留在 `macos-latest` 与 `windows-latest`，因为仓库无 macOS ECS 池且当前在线 `ecs-win` 为 0 台。
 
 ## 实施方案
@@ -74,8 +74,9 @@
 
 - `.github/workflows/harness-ci.yml`
 - `.github/workflows/pnpm-worktree-smoke.yml`
+- `.github/workflows/ci.yml`
 - `.github/workflows/.size-baseline`
-- `.github/scripts/ci-runner-routing.test.mjs`
+- `.github/scripts/ci-runner-routing.harness-pnpm-smoke.test.mjs`
 - `scripts/tests/qwen-runner-checkout-workflow.test.js`
 - `docs/design/2026-12-14-harness-and-pnpm-smoke-ecs-routing.md`
 - `docs/design/2026-12-14-harness-and-pnpm-smoke-ecs-routing.zh-CN.md`
@@ -92,12 +93,13 @@
 
 ### 验证步骤
 
-- `actionlint .github/workflows/harness-ci.yml .github/workflows/pnpm-worktree-smoke.yml`
+- `actionlint .github/workflows/harness-ci.yml .github/workflows/pnpm-worktree-smoke.yml .github/workflows/ci.yml`
 - `node .github/scripts/check-ci-budget.mjs`
 - `bash .github/scripts/check-workflow-size.sh`
-- `node --test .github/scripts/ci-runner-routing.test.mjs`
-- `node --test .github/scripts/check-ci-budget.test.mjs .github/scripts/harness-skip-parity.test.mjs .github/scripts/check-reusable-workflow-permissions.test.mjs`
-- `npx vitest run --config ./scripts/tests/vitest.config.ts --coverage.enabled=false scripts/tests/qwen-runner-checkout-workflow.test.js scripts/tests/package-scripts.test.js scripts/tests/workflow-size.test.js scripts/tests/trusted-workflow-run-runners.test.js`
+- 对 `77b7fea67ec6..HEAD` 运行 `.github/scripts/check-test-file-size.mjs` 的 `measure` / `evaluateTestFileSizes`
+- `node --test .github/scripts/ci-runner-routing.harness-pnpm-smoke.test.mjs`
+- `node --test .github/scripts/check-test-file-size.test.mjs .github/scripts/check-lint-gate-freshness.test.mjs .github/scripts/check-ci-budget.test.mjs .github/scripts/harness-skip-parity.test.mjs .github/scripts/check-reusable-workflow-permissions.test.mjs`
+- `npx vitest run --config ./scripts/tests/vitest.config.ts --coverage.enabled=false scripts/tests/qwen-runner-checkout-workflow.test.js scripts/tests/ci-platform-lanes.test.js scripts/tests/package-scripts.test.js scripts/tests/workflow-size.test.js scripts/tests/trusted-workflow-run-runners.test.js`
 - 对全部改动文件运行 `npx prettier --check` 与 `npx eslint`
 - PR CI 上实时验证 `harness-ci.yml` 与 `pnpm-worktree-smoke.yml` 在在线 ARM64 `ecs-qwen` 节点跑通
 

@@ -2,7 +2,7 @@
 
 [English](2026-12-14-harness-and-pnpm-smoke-ecs-routing.md) | [简体中文](2026-12-14-harness-and-pnpm-smoke-ecs-routing.zh-CN.md)
 
-**Status:** Implemented in this PR (local verification including `actionlint` complete; live ARM64 ECS execution pending PR CI)
+**Status:** Implemented in this PR (local gates and `actionlint` passed; live ARM64 `ecs-qwen` execution verified on `ecs-qwen-hz18-17` and `ecs-qwen-hz14-3` in PR #20515)
 **Date:** 2026-12-14
 
 ## Problem Statement
@@ -25,7 +25,7 @@ With 100+ pull requests merging daily on `QwenLM/qwen-code`, GitHub-hosted runne
 
 - **`ECS_RELEASE_HOST_RUNNER_ENABLED` (remains `false`)**: Repository-level runner inventory (`286` runners) contains zero `ecs-qwen-release-host` runners (org-level runner API returned `HTTP 403` without `admin:org`, while PR #20375 independently confirmed zero online `ecs-qwen-release-host` runners). Enabling the switch would queue release OSS jobs indefinitely, and reusing `ecs-qwen` violates the credential isolation boundary documented in `docs/design/2026-10-16-release-jobs-off-hosted-pool.md`.
 - **`.github/workflows/verify-landlock-helper.yml` and `.github/workflows/verify-session-scan-helper.yml`**: Live runner inspection showed that the 240+ online `ecs-qwen-hz7..23` hosts carry read-only `ARM64` CPU labels with a custom `X64` label. Sending native `x64` binary verification to `["self-hosted", "linux", "x64", "ecs-qwen"]` would land on ARM64 hosts and fail to execute `x64` binaries; additionally, `verify-landlock-helper.yml` runs `sudo apt-get install` and `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, which is unsuitable for bare shared persistent runners.
-- **`.github/workflows/ci.yml`**: Audited PR #20271's `Classify PR` log (job `151450554454`) confirmed hosted execution came from an explicit `DISPATCH_LINUX_RUNNER: hosted` dispatch input rather than a routing regression. Changing `ci.yml` would yield zero daily hosted savings.
+- **`.github/workflows/ci.yml` routing logic**: Audited PR #20271's `Classify PR` log (job `151450554454`) confirmed hosted execution came from an explicit `DISPATCH_LINUX_RUNNER: hosted` dispatch input rather than a routing regression. Changing `ci.yml` routing would yield zero daily hosted savings; the only edit to `.github/workflows/ci.yml` in this PR registers the split sibling routing test suite in `HELPER_TESTS`.
 - **macOS and Windows legs of `pnpm-worktree-smoke.yml`**: Kept on `macos-latest` and `windows-latest` because no macOS ECS pool exists and zero `ecs-win` runners are online.
 
 ## Proposed Solution
@@ -74,8 +74,9 @@ With 100+ pull requests merging daily on `QwenLM/qwen-code`, GitHub-hosted runne
 
 - `.github/workflows/harness-ci.yml`
 - `.github/workflows/pnpm-worktree-smoke.yml`
+- `.github/workflows/ci.yml`
 - `.github/workflows/.size-baseline`
-- `.github/scripts/ci-runner-routing.test.mjs`
+- `.github/scripts/ci-runner-routing.harness-pnpm-smoke.test.mjs`
 - `scripts/tests/qwen-runner-checkout-workflow.test.js`
 - `docs/design/2026-12-14-harness-and-pnpm-smoke-ecs-routing.md`
 - `docs/design/2026-12-14-harness-and-pnpm-smoke-ecs-routing.zh-CN.md`
@@ -92,14 +93,15 @@ With 100+ pull requests merging daily on `QwenLM/qwen-code`, GitHub-hosted runne
 
 ### Validation Steps
 
-- `actionlint .github/workflows/harness-ci.yml .github/workflows/pnpm-worktree-smoke.yml`
+- `actionlint .github/workflows/harness-ci.yml .github/workflows/pnpm-worktree-smoke.yml .github/workflows/ci.yml`
 - `node .github/scripts/check-ci-budget.mjs`
 - `bash .github/scripts/check-workflow-size.sh`
-- `node --test .github/scripts/ci-runner-routing.test.mjs`
-- `node --test .github/scripts/check-ci-budget.test.mjs .github/scripts/harness-skip-parity.test.mjs .github/scripts/check-reusable-workflow-permissions.test.mjs`
-- `npx vitest run --config ./scripts/tests/vitest.config.ts --coverage.enabled=false scripts/tests/qwen-runner-checkout-workflow.test.js scripts/tests/package-scripts.test.js scripts/tests/workflow-size.test.js scripts/tests/trusted-workflow-run-runners.test.js`
+- `measure` / `evaluateTestFileSizes` from `.github/scripts/check-test-file-size.mjs` against `77b7fea67ec6..HEAD`
+- `node --test .github/scripts/ci-runner-routing.harness-pnpm-smoke.test.mjs`
+- `node --test .github/scripts/check-test-file-size.test.mjs .github/scripts/check-lint-gate-freshness.test.mjs .github/scripts/check-ci-budget.test.mjs .github/scripts/harness-skip-parity.test.mjs .github/scripts/check-reusable-workflow-permissions.test.mjs`
+- `npx vitest run --config ./scripts/tests/vitest.config.ts --coverage.enabled=false scripts/tests/qwen-runner-checkout-workflow.test.js scripts/tests/ci-platform-lanes.test.js scripts/tests/package-scripts.test.js scripts/tests/workflow-size.test.js scripts/tests/trusted-workflow-run-runners.test.js`
 - `npx prettier --check` and `npx eslint` on all touched files
-- Live PR CI verification of `harness-ci.yml` and `pnpm-worktree-smoke.yml` executing on an online ARM64 `ecs-qwen` host
+- Live PR CI verification of `harness-ci.yml` and `pnpm-worktree-smoke.yml` executing on online ARM64 `ecs-qwen` hosts
 
 ## Follow-up Work
 
