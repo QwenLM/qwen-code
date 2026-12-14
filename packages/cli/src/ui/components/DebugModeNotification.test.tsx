@@ -10,7 +10,13 @@ import type { Config } from '@qwen-code/qwen-code-core';
 import { ConfigContext } from '../contexts/ConfigContext.js';
 import { DebugModeNotification } from './DebugModeNotification.js';
 
-vi.mock('@qwen-code/qwen-code-core', () => ({
+vi.mock('@qwen-code/qwen-code-core/config/storage.js', () => ({
+  Storage: {
+    getDebugLogPath: (sessionId: string) => `/tmp/qwen-debug/${sessionId}.txt`,
+  },
+}));
+
+vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
   createDebugLogger: () => ({
     isEnabled: () => false,
     debug: () => undefined,
@@ -18,9 +24,6 @@ vi.mock('@qwen-code/qwen-code-core', () => ({
     warn: () => undefined,
     error: () => undefined,
   }),
-  Storage: {
-    getDebugLogPath: (sessionId: string) => `/tmp/qwen-debug/${sessionId}.txt`,
-  },
   isDebugLoggingDegraded: () => false,
   isDebugLogFileEnabled: () => {
     const value = process.env['QWEN_DEBUG_LOG_FILE'];
