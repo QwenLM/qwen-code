@@ -67,7 +67,7 @@
 
 - **风险**：`release.yml`（`workspace_tests` 或 `quality_scripts`）或 `release-vscode-companion.yml` 中某个单元测试可能在运行时隐式依赖 `OPENAI_API_KEY`。
   - **缓解**：静态排查确认 `packages/vscode-ide-companion` 测试仅使用硬编码桩值（`sk-old`、`sk-openai`、`manual-key`）；`release.yml` 的 5 个非集成作业仅跑 lint/build/typecheck/单测/脚本测；真实集成测试作业（`integration_none`、`integration_docker`）仍保留 `&release_test_env`。
-- **约束**：`scripts/tests/release-workflow.test.js` 与 `scripts/tests/release-fanout-workflows.test.js` 中的既有元测试必须全部通过。零密钥边界本身由 `scripts/tests/release-workflow.batch0-credentials.test.js`（`release.yml` 的全部作业 + 工作流级 `env`）与 `scripts/tests/release-fanout-workflows.test.js` 中的 `release-vscode-companion credential scoping (Batch 0)` 用例锁定。
+- **约束**：`scripts/tests/release-workflow.test.js` 与 `scripts/tests/release-fanout-workflows.test.js` 中的既有元测试必须全部通过。§1 边界中的模型密钥一半由 `scripts/tests/release-workflow.batch0-credentials.test.js`（`release.yml` 的全部作业 + 工作流级 `env`）与 `scripts/tests/release-fanout-workflows.test.js` 中的 `release-vscode-companion credential scoping (Batch 0)` 用例锁定；两者只扫描 `OPENAI_API_KEY`、`OPENAI_BASE_URL` 与 `OPENAI_MODEL`。§1 的写 PAT 禁令在 Batch 0 是人工核查结论而非测试结论（`release.yml` 中只有 `publish` 持有 `CI_BOT_PAT`，5 个质量作业不持有任何 secret）。要把它做成 fail-closed，需要改用发布者白名单而非当前的作业枚举，归入 Batch 3 / Batch 4。
 
 ## 验证计划与验收标准
 
