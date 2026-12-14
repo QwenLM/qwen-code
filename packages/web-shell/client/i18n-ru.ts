@@ -28,6 +28,7 @@ import { DAEMON_STATUS_CONTROLS_MESSAGES_RU } from './components/dialogs/daemon-
 import { DAEMON_STATUS_MESSAGES_RU } from './components/dialogs/daemon-status-messages.js';
 import { FONT_SCALE_MESSAGES_RU } from './typography/font-scale-messages.js';
 import { OVERVIEW_MESSAGES_RU } from './components/overview/overview-messages.js';
+import { DAEMON_OPS_MESSAGES_RU } from './components/dialogs/daemon-ops-messages.js';
 import { MANAGED_MCP_MESSAGES_RU } from './components/managed/managed-mcp-messages.js';
 // The Russian catalog is split so `--mode transcript` can stub these
 // modules (see vite.lib.config.ts). Exported HTML would otherwise ship a
@@ -74,4 +75,5 @@ export const RU: Messages = {
   ...DAEMON_STATUS_MESSAGES_RU,
   ...FONT_SCALE_MESSAGES_RU,
   ...OVERVIEW_MESSAGES_RU,
+  ...DAEMON_OPS_MESSAGES_RU,
 };
