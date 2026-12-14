@@ -451,6 +451,9 @@ describe('sub-session queries', () => {
     // 26 units each: room 5 after the 21-unit separator, so head 1 and tail 4
     // both fall below the six units one control character needs.
     const threshold = overhead + 20 * 26;
+    // Over budget, so the whole-snapshot reply comes from the erasure check
+    // rather than from the already-fits early return.
+    expect(JSON.stringify(snapshot).length).toBeGreaterThan(threshold);
     const res = await new WaitSubSessionsTool(
       config(
         vi.fn(async () => snapshot),

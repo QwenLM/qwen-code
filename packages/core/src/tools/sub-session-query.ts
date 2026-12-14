@@ -276,8 +276,8 @@ export class WaitSubSessionsTool extends BaseDeclarativeTool<
   static readonly Name = ToolNames.WAIT_SUB_SESSIONS;
 
   // Self-managed: boundWaitResults bounds the body, and a body that fits marks
-  // outputBudgetApplied to stand the persistence gate down. A body it cannot
-  // bring inside the budget stays unmarked for that gate to own.
+  // outputBudgetApplied to stand the persistence gate down. A body it will not
+  // shrink without erasing answers stays unmarked for that gate to own.
   override get maxOutputChars(): number {
     return Infinity;
   }
