@@ -111,6 +111,7 @@ import { logAgentLoopEntry } from '@qwen-code/qwen-code-core/config/agent-loop-r
 import { SessionReferenceScope } from './runtime/session-references.js';
 import {
   AlreadyReportedError,
+  buildMaxTurnsExceededMessage,
   handleError,
   handleToolError,
   handleCancellationError,
@@ -723,6 +724,34 @@ export async function runNonInteractive(
         await drainPendingMemoryTasks(!result.isError);
       }
     };
+    const emitRefusedTurnResult = async (
+      refusal: NonNullable<
+        ReturnType<NonNullable<JsonOutputAdapterInterface['getRefusedTurn']>>
+      >,
+      exitCode = 1,
+    ): Promise<1 | 53> => {
+      endActiveInteraction('error', {
+        errorMessage: refusal.message,
+        errorType: refusal.subtype,
+      });
+      const metrics = uiTelemetryService.getMetrics();
+      const usage = computeUsageFromMetrics(metrics);
+      const stats =
+        outputFormat === OutputFormat.JSON
+          ? uiTelemetryService.getMetrics()
+          : undefined;
+      await emitResult({
+        isError: true,
+        durationMs: Date.now() - startTime,
+        apiDurationMs: totalApiDurationMs,
+        numTurns: turnCount,
+        errorMessage: refusal.message,
+        subtype: refusal.subtype,
+        usage,
+        stats,
+      });
+      return exitCode === 53 ? 53 : 1;
+    };
 
     // Get readonly values once at the start
     const sessionId = config.getSessionId();
@@ -746,14 +775,17 @@ export async function runNonInteractive(
     // A refusal the client reported for the main turn. Captured inside that
     // turn's event loop because the terminal result is emitted only after the
     // drain items run, and a drain item's refusal ends the run by itself.
-    let mainTurnRefusal: ReturnType<
-      NonNullable<JsonOutputAdapterInterface['getRefusedTurn']>
-    > = null;
+    type TurnRefusalState = NonNullable<
+      ReturnType<NonNullable<JsonOutputAdapterInterface['getRefusedTurn']>>
+    > | null;
+    const mainTurnRefusalState: { current: TurnRefusalState } = {
+      current: null,
+    };
     // The same, for a drain turn. Kept apart from the main turn's so the
     // exit code still follows the main turn.
-    let drainTurnRefusal: ReturnType<
-      NonNullable<JsonOutputAdapterInterface['getRefusedTurn']>
-    > = null;
+    const drainTurnRefusalState: { current: TurnRefusalState } = {
+      current: null,
+    };
     let totalApiDurationMs = 0;
     const startTime = Date.now();
     let activeInteractionPromptId = prompt_id;
@@ -2813,9 +2845,32 @@ export async function runNonInteractive(
               // Awaited, so a recoverable interrupt reaches the catch below and
               // ends with its result, as on the current loop.
               return await routeAbort();
-            case 'max_session_turns':
+            case 'max_session_turns': {
               // The client counts turns across the whole session (#15325).
-              return await exitForSessionTurnLimit();
+              if (outputFormat === OutputFormat.TEXT) {
+                return await exitForSessionTurnLimit();
+              }
+              const refusal = adapter.getRefusedTurn?.() ?? {
+                subtype: 'error_max_turns' as const,
+                message: buildMaxTurnsExceededMessage(config),
+              };
+              mainTurnRefusalState.current ??= refusal;
+              adapter.clearRefusedTurn?.();
+              return await emitRefusedTurnResult(refusal, 53);
+            }
+            case 'session_token_limit': {
+              mainTurnRefusalState.current ??=
+                adapter.getRefusedTurn?.() ?? null;
+              adapter.clearRefusedTurn?.();
+              if (mainTurnRefusalState.current) {
+                return await emitRefusedTurnResult(
+                  mainTurnRefusalState.current,
+                  1,
+                );
+              }
+              shouldFinalizeTurn = true;
+              break;
+            }
             case 'next_round':
               currentMessages = [{ role: 'user', parts: result.parts ?? [] }];
               hasUnsentToolResponse = true;
@@ -3008,8 +3063,8 @@ export async function runNonInteractive(
             // A drain turn keeps its own end-of-run path, so a refusal it
             // records must not be mistaken for the main turn's — but a
             // refusal already recorded for the main turn still ends the run.
-            if (mainTurnRefusal) return;
-            mainTurnRefusal = null;
+            if (mainTurnRefusalState.current) return;
+            mainTurnRefusalState.current = null;
             // The adapter keeps one latch for the whole session, so a refusal
             // left over from an earlier drain batch would otherwise be sampled
             // again here and reported against this batch.
@@ -3111,7 +3166,22 @@ export async function runNonInteractive(
             } else if (result.reason === 'cancelled') {
               await routeAbort();
             } else if (result.reason === 'max_session_turns') {
-              await exitForSessionTurnLimit();
+              if (outputFormat === OutputFormat.TEXT) {
+                await exitForSessionTurnLimit();
+              }
+              drainTurnRefusalState.current ??= adapter.getRefusedTurn?.() ?? {
+                subtype: 'error_max_turns',
+                message: buildMaxTurnsExceededMessage(config),
+              };
+              adapter.clearRefusedTurn?.();
+              await itemTurn?.complete('error');
+              return;
+            } else if (result.reason === 'session_token_limit') {
+              drainTurnRefusalState.current ??=
+                adapter.getRefusedTurn?.() ?? null;
+              adapter.clearRefusedTurn?.();
+              await itemTurn?.complete('error');
+              return;
             }
             // Every exit above (loop stop, structured submission, plain
             // break) ends this drain turn, so sample the refusal here: the
@@ -3119,7 +3189,8 @@ export async function runNonInteractive(
             // present now was recorded by this batch. The post-drain emit
             // reports it as the run's error; leaving it on the adapter would
             // let it fail the next message as well.
-            drainTurnRefusal ??= adapter.getRefusedTurn?.() ?? null;
+            drainTurnRefusalState.current ??=
+              adapter.getRefusedTurn?.() ?? null;
             adapter.clearRefusedTurn?.();
             // A duplicate provider call raises no LoopDetected event, so the
             // turn ends as an error here.
@@ -3144,7 +3215,7 @@ export async function runNonInteractive(
                 // A refused main turn ends the run with the refusal; drain
                 // items only carry the rest of a run that continues, and
                 // running one would clear the refusal before it is reported.
-                if (mainTurnRefusal) return;
+                if (mainTurnRefusalState.current) return;
                 // Stop draining once a queued item's structured_output
                 // call captured the terminal contract — no point running
                 // more queued prompts that can't influence the result.
@@ -3393,26 +3464,15 @@ export async function runNonInteractive(
           // instead. A drain item records its own refusal the same way; it is
           // reported here as the run's error, but it does not take the
           // main-turn exit code (53 for the turn cap).
-          const refusedTurn = mainTurnRefusal ?? drainTurnRefusal;
+          const refusedTurn =
+            mainTurnRefusalState.current ?? drainTurnRefusalState.current;
           if (refusedTurn) {
-            endActiveInteraction('error', {
-              errorMessage: refusedTurn.message,
-              errorType: refusedTurn.subtype,
-            });
-            await emitResult({
-              isError: true,
-              durationMs: Date.now() - startTime,
-              apiDurationMs: totalApiDurationMs,
-              numTurns: turnCount,
-              errorMessage: refusedTurn.message,
-              subtype: refusedTurn.subtype,
-              usage,
-              stats,
-            });
-            if (mainTurnRefusal) {
-              return mainTurnRefusal.subtype === 'error_max_turns' ? 53 : 1;
-            }
-            return 1;
+            const refusedExitCode: 1 | 53 =
+              mainTurnRefusalState.current !== null &&
+              mainTurnRefusalState.current.subtype === 'error_max_turns'
+                ? 53
+                : 1;
+            return await emitRefusedTurnResult(refusedTurn, refusedExitCode);
           }
 
           await emitResult({
