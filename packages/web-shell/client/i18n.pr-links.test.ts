@@ -29,6 +29,7 @@ describe('PR-link card catalog parity', () => {
         'prLinks.lifecycle.stale',
         'prLinks.lifecycle.unlinked',
         'prLinks.role.fix',
+        'prLinks.role.review',
         'prLinks.role.verify',
         'prLinks.state.active',
         'prLinks.state.paused',

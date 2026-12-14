@@ -165,6 +165,45 @@ describe('Verify-only links', () => {
     expect(cursor).not.toHaveBeenCalled();
   });
 
+  it('matches a gate script in a sibling worktree reported through a symlink', async () => {
+    const other = join(root, '..', 'other');
+    const scripts = join(other, 'scripts');
+    await mkdir(scripts, { recursive: true });
+    const script = join(scripts, 'verify-pr-watch-gate.mjs');
+    await writeFile(script, '');
+    tasks.mockResolvedValue([
+      { ...task, gate: `node '${script}' 12 --repo O/R` },
+    ]);
+    cursor.mockResolvedValue({
+      prNumber: 12,
+      owner: 'o',
+      repo: 'r',
+      host: 'enterprise.test',
+    });
+    const alias = join(root, '..', 'other-alias');
+    await symlink(other, alias, 'junction');
+    vi.mocked(cloneWorktreesOf).mockResolvedValueOnce([root, alias]);
+    expect((await readVerifyLinks(runtime())).links[0]?.url).toBe(
+      'https://enterprise.test/O/R/pull/12',
+    );
+  });
+
+  it('accepts a worktree root whose reported spelling differs from its resolved path', async () => {
+    const alias = join(root, '..', 'alias');
+    await symlink(root, alias, 'junction');
+    listing.mockResolvedValue({ root: alias, available: true, watches: [] });
+    expect(await readVerifyLinks(runtime('github.com'))).toEqual({
+      links: [
+        {
+          sessionId: task.sessionId,
+          url: 'https://github.com/O/R/pull/12',
+          kind: 'verify',
+        },
+      ],
+      partial: false,
+    });
+  });
+
   it('uses the selected environment and omits commands and disabled tasks', async () => {
     tasks.mockResolvedValue([
       task,

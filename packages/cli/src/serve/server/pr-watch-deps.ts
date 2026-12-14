@@ -8,7 +8,11 @@ import type { BoundPromptLanguage } from '@qwen-code/channel-base';
 import { fetchGitHubPullRequestCommentActivity } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
-import { changeLink, linkedTasks } from '../routes/pr-link-lifecycle.js';
+import {
+  changeLink,
+  lifecyclePrKey,
+  linkedTasks,
+} from '../routes/pr-link-lifecycle.js';
 import { resolvePrRecipients } from './pr-watch-drain.js';
 import { resolveGithubWebOrigin } from '@qwen-code/channel-github/web-origin';
 import { defaultPrWatchDir, defaultPrWatchUiDir } from './pr-watch-store.js';
@@ -260,6 +264,11 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
       const rows = new Map(bindings.map((row) => [row.sessionId, row]));
       return {
         urls: new Set(links.map((link) => link.url)),
+        keys: new Set(
+          links
+            .map((link) => lifecyclePrKey(link.url))
+            .filter((key): key is string => key !== undefined),
+        ),
         async apply(
           view,
           startedAt,

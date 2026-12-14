@@ -370,4 +370,70 @@ describe('AutofixPrWatchesDialog PR-link regressions (R1-3, R1-6, R1-8, R1-9, R1
       ).not.toBeNull();
     });
   });
+
+  it('clears a leftover filter and needle when a deep link re-opens the PR already targeted (R2 P2)', async () => {
+    actions.listAutofixPrWatches.mockResolvedValue({
+      available: true,
+      watches: [
+        makeWatch({
+          pr: 1,
+          url: 'https://github.com/o/r/pull/1',
+          needsHuman: [{ kind: 'conflict', summary: 'conflict' } as never],
+        }),
+        makeWatch({
+          pr: 2,
+          url: 'https://github.com/o/r/pull/2',
+          stopped: { at: '2026-12-13T00:00:00Z', reason: 'done' } as never,
+        }),
+      ],
+    });
+    const workspaces = [
+      {
+        id: 'w1',
+        cwd: '/repo',
+        primary: true,
+        trusted: true,
+        kind: 'ordinary' as const,
+      },
+    ];
+    const page = (nonce: number) => (
+      <I18nProvider language="en">
+        <AutofixPrWatchesDialog
+          workspaces={workspaces}
+          targetUrl="https://github.com/o/r/pull/2"
+          targetNonce={nonce}
+          onOpenSession={vi.fn()}
+          onError={vi.fn()}
+        />
+      </I18nProvider>
+    );
+    await act(async () => root.render(page(1)));
+    expect(
+      container.querySelector('[data-pr-link="github.com/o/r#2"]'),
+    ).not.toBeNull();
+
+    const attention = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.startsWith('Needs attention'),
+    )!;
+    await act(async () => attention.click());
+    const input = container.querySelector<HTMLInputElement>(
+      'input[type="search"]',
+    )!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, 'no-such-pr');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(
+      container.querySelector('[data-pr-link="github.com/o/r#2"]'),
+    ).toBeNull();
+
+    await act(async () => root.render(page(2)));
+    expect(
+      container.querySelector('[data-pr-link="github.com/o/r#2"]'),
+    ).not.toBeNull();
+    expect(input.value).toBe('');
+  });
 });

@@ -5,6 +5,7 @@
  */
 
 import { useState } from 'react';
+import { DaemonHttpError } from '@qwen-code/sdk/daemon';
 import {
   useWorkspaceActions,
   type DaemonScheduledTask,
@@ -45,7 +46,7 @@ export function PrLifecycleControls({
           ? t('prLinks.state.closed')
           : link.state === 'merged'
             ? t('prLinks.state.merged')
-            : undefined;
+            : t('prLinks.lifecycle.unlinked');
   const button = (action: keyof typeof labels) => (
     <Button
       type="button"
@@ -57,7 +58,17 @@ export function PrLifecycleControls({
         try {
           await changePrLifecycle(task, action, workspaceId);
         } catch (error) {
-          onError(error, labels[action]);
+          // The route answers 409 for an unavailable live owner too, so the
+          // code — not the status — identifies the stale-revision race whose
+          // daemon text is English-only.
+          onError(
+            error instanceof DaemonHttpError &&
+              (error.body as { code?: string } | null)?.code ===
+                'pr_lifecycle_stale_revision'
+              ? new Error(t('prLinks.lifecycle.stale'))
+              : error,
+            labels[action],
+          );
         } finally {
           setBusy(false);
           reload();
@@ -70,8 +81,7 @@ export function PrLifecycleControls({
   return (
     <div className="flex flex-wrap items-center gap-2 text-sm min-w-0">
       <span className="min-w-0 break-words">
-        {roleLabel} · {link.repo}#{link.pr} · {task.id}
-        {stateLabel ? ` ${stateLabel}` : ''}
+        {roleLabel} · {link.repo}#{link.pr} · {task.id} {stateLabel}
       </span>
       {!link.state && button('link')}
       {link.state === 'active' && button('pause')}

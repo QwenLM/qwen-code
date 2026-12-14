@@ -50,6 +50,9 @@ import styles from './AutofixPrWatchesDialog.module.css';
 
 interface AutofixPrWatchesDialogProps {
   targetUrl?: string;
+  /** Bumped on every deep-link open, so re-opening the URL already targeted
+   * still clears the filter/query that would hide its card. */
+  targetNonce?: number;
   /** Run a prompt in a session of this Web Shell, as the scheduled-tasks
    * page runs a task: `/autofix-pr stop <n>` in the watch's own session. */
   onRunPrompt: (
@@ -128,6 +131,7 @@ export function AutofixPrWatchesDialog({
   workspaces,
   lockedWorkspace,
   targetUrl,
+  targetNonce,
   onError,
 }: AutofixPrWatchesDialogProps) {
   const { t } = useI18n();
@@ -135,6 +139,13 @@ export function AutofixPrWatchesDialog({
   const { client } = useWorkspace();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Group | 'all'>('all');
+  // The page stays mounted between deep links, so a filter or needle left
+  // over from the last visit would hide the very card being navigated to.
+  useEffect(() => {
+    if (!targetUrl) return;
+    setFilter('all');
+    setQuery('');
+  }, [targetUrl, targetNonce]);
   const sharedWatches = useAutofixPrOptional();
   const workspaceList = useMemo(() => workspaces ?? [], [workspaces]);
   const isMultiWorkspace = !lockedWorkspace && workspaceList.length > 1;

@@ -444,6 +444,7 @@ export const RU_PART3: Record<
   'prLinks.lifecycle.stale': 'Задача изменилась — обновите и повторите.',
   'prLinks.lifecycle.unlinked': 'Не связано',
   'prLinks.role.fix': 'Автоисправление',
+  'prLinks.role.review': 'Ревью',
   'prLinks.role.verify': 'Проверка',
   'prLinks.state.active': 'Активно',
   'prLinks.state.paused': 'Пауза',

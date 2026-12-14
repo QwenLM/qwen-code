@@ -2414,6 +2414,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'prLinks.lifecycle.stale': 'Task changed — refresh and retry.',
   'prLinks.lifecycle.unlinked': 'Unlinked',
   'prLinks.role.fix': 'Autofix',
+  'prLinks.role.review': 'Review',
   'prLinks.role.verify': 'Verify',
   'prLinks.state.active': 'Active',
   'prLinks.state.paused': 'Paused',

@@ -11980,10 +11980,11 @@ export function App({
     () => openFullPage('goals', 'goals'),
     [openFullPage],
   );
-  const { target: prLinkTarget, open: openPrWatches } = usePrWatchesNavigation(
-    closeMobileDrawer,
-    openFullPage,
-  );
+  const {
+    target: prLinkTarget,
+    nonce: prLinkTargetNonce,
+    open: openPrWatches,
+  } = usePrWatchesNavigation(closeMobileDrawer, openFullPage);
   // A daemon that stops listing watches (another daemon behind the same
   // origin) leaves no page to show.
   useEffect(() => {
@@ -29265,6 +29266,7 @@ export function App({
                     <div className={styles.fullPageBody}>
                       <AutofixPrWatchesDialog
                         targetUrl={prLinkTarget}
+                        targetNonce={prLinkTargetNonce}
                         // Stopping runs the skill in the watch's own session,
                         // as a scheduled task's manual run does.
                         onRunPrompt={runTaskManually}

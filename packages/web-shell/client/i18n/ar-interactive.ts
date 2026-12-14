@@ -1872,6 +1872,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'prLinks.lifecycle.stale': 'تغيّرت المهمة — حدّث وأعد المحاولة.',
   'prLinks.lifecycle.unlinked': 'غير مرتبطة',
   'prLinks.role.fix': 'إصلاح تلقائي',
+  'prLinks.role.review': 'مراجعة',
   'prLinks.role.verify': 'تحقق',
   'prLinks.state.active': 'نشطة',
   'prLinks.state.paused': 'متوقفة مؤقتًا',

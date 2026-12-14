@@ -60,6 +60,23 @@ function lifecycleHostsEqual(a: string, b: string): boolean {
 }
 
 /**
+ * The PR key lifecycle authority accepts: `host/owner/repo#number` with the
+ * host folded exactly as `normalizeLifecycleHost` folds it. The store's
+ * `prWatchFileKey` drops the port, so it cannot key this comparison — two
+ * enterprise ports are different PRs here.
+ */
+export function lifecyclePrKey(url: string): string | undefined {
+  const parsed = URL.parse(url);
+  if (!parsed || !['https:', 'http:'].includes(parsed.protocol))
+    return undefined;
+  const match = /^\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)(?=[/.]|$)/i.exec(
+    parsed.pathname,
+  );
+  if (!match) return undefined;
+  return `${normalizeLifecycleHost(parsed.host)}/${match[1].toLowerCase()}#${Number(match[2])}`;
+}
+
+/**
  * Platform-aware path comparison key so git's POSIX-spelled worktree paths
  * match `realpathSync.native` / `join` paths on Windows too (R1-31).
  */
@@ -244,7 +261,7 @@ function authority(
     const tmpDir = join(root, '.qwen', 'tmp');
     if (
       !ctx.rootKeys.includes(rootKey) ||
-      pathKey(realpathSync(tmpDir)) !== pathKey(tmpDir)
+      realpathSync(tmpDir) !== join(realpathSync(root), '.qwen', 'tmp')
     )
       return;
     // The snapshot gate discovers an Autofix owner clone-wide by PR number.

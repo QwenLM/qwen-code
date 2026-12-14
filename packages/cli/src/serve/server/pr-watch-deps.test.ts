@@ -41,7 +41,8 @@ vi.mock('../routes/session-prompt-admission.js', () => ({
 vi.mock('../routes/autofix-pr-watches.js', () => ({
   cloneWorktreesOf: cloneWorktreesOfMock,
 }));
-vi.mock('../routes/pr-link-lifecycle.js', () => ({
+vi.mock('../routes/pr-link-lifecycle.js', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   linkedTasks: linkedTasksMock,
   changeLink: changeLinkMock,
 }));

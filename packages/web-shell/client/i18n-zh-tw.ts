@@ -2201,6 +2201,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'prLinks.lifecycle.stale': '任務狀態已變更，請重新整理後重試。',
   'prLinks.lifecycle.unlinked': '未關聯',
   'prLinks.role.fix': '自動修復',
+  'prLinks.role.review': '評審',
   'prLinks.role.verify': '驗證',
   'prLinks.state.active': '執行中',
   'prLinks.state.paused': '已暫停',

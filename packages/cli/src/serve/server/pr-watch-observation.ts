@@ -34,6 +34,7 @@ import {
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import type { SessionPrBindingSummary } from '../routes/session-pr-bindings.js';
 import { scanWorkspaceBindings } from '../routes/session-pr-bindings.js';
+import { lifecyclePrKey } from '../routes/pr-link-lifecycle.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import {
@@ -678,7 +679,14 @@ export function prWatchIdentityFromUrl(
 }
 
 interface LinkedObservation {
+  /** The links' own URL spellings, used only to prefer one binding variant. */
   urls: Set<string>;
+  /**
+   * Lifecycle-folded PR keys. A binding may keep any accepted host spelling
+   * (`www.`, trailing dot, `:443`), so recognise the link by identity, not by
+   * the stored string.
+   */
+  keys: Set<string>;
   apply(
     view: GitHubPullRequestView,
     startedAt: number,
@@ -932,12 +940,13 @@ export async function observeWorkspacePrBindings(
       const identity = prWatchIdentityFromUrl(entry.url);
       if (!identity) continue;
       const key = prWatchFileKey(identity);
-      const linked = deps.linked?.urls.has(entry.url.toLowerCase()) ?? false;
+      const linked =
+        deps.linked?.keys.has(lifecyclePrKey(entry.url) ?? '') ?? false;
       const existingTarget = targets.get(key);
       if (existingTarget) {
         if (
-          linked &&
-          !deps.linked?.urls.has(existingTarget.url.toLowerCase())
+          deps.linked?.urls.has(entry.url) &&
+          !deps.linked.urls.has(existingTarget.url)
         ) {
           existingTarget.url = entry.url;
         }
@@ -1259,8 +1268,8 @@ export async function observeWorkspacePrBindings(
         if (
           !suppressed &&
           !options.signal?.aborted &&
-          deps.linked?.urls.has(target.url.toLowerCase()) &&
-          target.url.toLowerCase() === viewData.url.toLowerCase()
+          deps.linked?.keys.has(lifecyclePrKey(target.url) ?? '') &&
+          lifecyclePrKey(target.url) === lifecyclePrKey(viewData.url)
         ) {
           await deps.linked
             .apply(
@@ -1316,7 +1325,7 @@ export async function observeWorkspacePrBindings(
       const retry = deps.viewFailures?.get(target.key)?.nextRetryAt;
       if (
         (options.viewedThisTick?.has(target.key) &&
-          !deps.linked?.urls.has(target.url.toLowerCase())) ||
+          !deps.linked?.keys.has(lifecyclePrKey(target.url) ?? '')) ||
         (retry !== undefined && now() < retry) ||
         rateLimitedScopes.has(rateLimitScopeKey(target.identity.host, deps.env))
       ) {

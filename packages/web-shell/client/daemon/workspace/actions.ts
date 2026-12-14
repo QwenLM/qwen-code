@@ -989,7 +989,17 @@ export function createDaemonWorkspaceActions({
         }),
         'PR automation timed out',
       );
-      if (!res.ok) throw new Error(await readDaemonError(res, `POST ${path}`));
+      if (!res.ok) {
+        const body = (await res
+          .clone()
+          .json()
+          .catch(() => undefined)) as unknown;
+        throw new DaemonHttpError(
+          res.status,
+          body,
+          await readDaemonError(res, `POST ${path}`),
+        );
+      }
     },
 
     async createScheduledTask(req, workspaceId) {

@@ -1335,8 +1335,12 @@ exit 0
       ).status,
     ).toBe(0);
 
-    // R1-21: non-`-z` fallback returns only the first (main) worktree so a
-    // newline-containing worktree path cannot fabricate a decoy root outside the clone.
+    // R1-21 / R2-2: the non-`-z` fallback returns only the first (main)
+    // worktree, so a newline-containing path cannot fabricate a decoy root —
+    // and a main-only list must fail closed rather than authorise the
+    // clone-wide guard, because an Autofix owner in a linked worktree would be
+    // invisible. No Autofix state exists at this point, so the refusal below
+    // can only come from the incomplete enumeration.
     const decoyRoot = makeRoot();
     mkdirSync(join(decoyRoot, '.qwen', 'tmp'), { recursive: true });
     writeFileSync(join(decoyRoot, '.qwen', 'tmp', stateName), '{"version":1}');
@@ -1372,6 +1376,139 @@ exec '${realGit}' "$@"
         env: { ...process.env, PATH: `${shimBin}:${process.env.PATH ?? ''}` },
       },
     );
-    expect(fallbackCheck.status).toBe(0);
+    expect(fallbackCheck.status).toBe(3);
+    expect(fallbackCheck.stderr).toContain('cannot enumerate');
+    expect(fallbackCheck.stderr).not.toContain(decoyRoot);
+
+    const shimEnv = {
+      ...process.env,
+      PATH: `${shimBin}:${process.env.PATH ?? ''}`,
+    };
+    const fallbackClaim = spawnSync(
+      process.execPath,
+      [GATE_SCRIPT, '123', '--check', '--claim', '--state-root', mainRepo],
+      { encoding: 'utf8', env: shimEnv },
+    );
+    expect(fallbackClaim.status).toBe(3);
+    expect(existsSync(ownershipPath(mainRepo, 123))).toBe(false);
+
+    const fallbackTick = spawnSync(
+      process.execPath,
+      [
+        GATE_SCRIPT,
+        '123',
+        '--repo',
+        'QwenLM/qwen-code',
+        '--cli',
+        stubCli,
+        '--state-root',
+        mainRepo,
+      ],
+      { encoding: 'utf8', env: shimEnv },
+    );
+    expect(fallbackTick.status).toBe(3);
+    expect(fallbackTick.stderr).toContain('cannot enumerate');
+    expect(existsSync(spawnedLog)).toBe(false);
+  });
+
+  it('R2-4: an ended Autofix watch no longer blocks Verify, a live one still does', () => {
+    const gitEnv = makeGitEnv(makeRoot());
+    const mainRepo = makeRoot();
+    expect(spawnSync('git', ['init', mainRepo], { env: gitEnv }).status).toBe(
+      0,
+    );
+    writeFileSync(join(mainRepo, 'README'), 'x');
+    expect(
+      spawnSync('git', ['-C', mainRepo, 'add', '.'], { env: gitEnv }).status,
+    ).toBe(0);
+    expect(
+      spawnSync(
+        'git',
+        [
+          '-C',
+          mainRepo,
+          '-c',
+          'user.email=t@e',
+          '-c',
+          'user.name=T',
+          'commit',
+          '-m',
+          'i',
+        ],
+        { env: gitEnv },
+      ).status,
+    ).toBe(0);
+    const linkedWt = makeRoot();
+    rmSync(linkedWt, { recursive: true, force: true });
+    expect(
+      spawnSync(
+        'git',
+        ['-C', mainRepo, 'worktree', 'add', linkedWt, '-b', 'wt-ended'],
+        { env: gitEnv },
+      ).status,
+    ).toBe(0);
+
+    const [, stateName] = ownedStateFiles(321);
+    const stateFile = join(linkedWt, '.qwen', 'tmp', stateName);
+    mkdirSync(join(linkedWt, '.qwen', 'tmp'), { recursive: true });
+    const spawnedLog = join(mainRepo, 'ended-probe-spawned.txt');
+    const stubCli = join(mainRepo, 'stub-qwen-ended');
+    writeFileSync(
+      stubCli,
+      `#!/usr/bin/env bash
+printf 'spawned\\n' > '${spawnedLog}'
+exit 0
+`,
+      { mode: 0o755 },
+    );
+    const tick = () =>
+      spawnSync(
+        process.execPath,
+        [
+          GATE_SCRIPT,
+          '321',
+          '--repo',
+          'QwenLM/qwen-code',
+          '--cli',
+          stubCli,
+          '--state-root',
+          mainRepo,
+        ],
+        { encoding: 'utf8', env: gitEnv },
+      );
+
+    // Cleanup keeps the file of a finished watch: Verify must resume.
+    writeFileSync(
+      stateFile,
+      JSON.stringify({
+        version: 1,
+        ended: { at: '2026-12-14T00:00:00Z', reason: 'merged' },
+      }),
+    );
+    const ended = tick();
+    expect(ended.status, ended.stderr).toBe(0);
+    expect(existsSync(spawnedLog)).toBe(true);
+    expect(
+      spawnSync(
+        process.execPath,
+        [GATE_SCRIPT, '321', '--check', '--state-root', mainRepo],
+        {
+          encoding: 'utf8',
+          env: gitEnv,
+        },
+      ).status,
+    ).toBe(0);
+
+    // A live watch keeps refusing, and an unreadable state fails closed.
+    rmSync(spawnedLog, { force: true });
+    writeFileSync(stateFile, '{"version":1}');
+    const live = tick();
+    expect(live.status).toBe(3);
+    expect(live.stderr).toContain(stateName);
+    expect(existsSync(spawnedLog)).toBe(false);
+
+    writeFileSync(stateFile, 'not json');
+    expect(tick().status).toBe(3);
+    expect(existsSync(spawnedLog)).toBe(false);
   });
 });

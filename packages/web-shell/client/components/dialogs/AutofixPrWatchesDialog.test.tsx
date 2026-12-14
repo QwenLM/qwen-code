@@ -217,7 +217,8 @@ describe('AutofixPrWatchesDialog', () => {
     expect(actions.listPrLinks).not.toHaveBeenCalledWith('/main');
     const cards = container!.querySelectorAll('[data-pr-link]');
     expect(cards).toHaveLength(2);
-    expect(cards[0]!.textContent).toContain('Bound · review');
+    expect(cards[0]!.textContent).toContain('Bound · Review');
+    expect(cards[0]!.textContent).not.toContain('Bound · review');
     expect(cards[0]!.textContent).toContain('bot · /locked');
     expect(cards[0]!.textContent).toContain(
       'CI failing · Unresolved threads: 2+ · Merge status: Conflicting',

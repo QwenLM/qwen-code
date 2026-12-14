@@ -118,7 +118,12 @@ export async function readVerifyLinks(runtime: WorkspaceRuntime) {
     listing ??= await listAutofixPrWatches(runtime.workspaceCwd, () =>
       runtime.generationGuard?.assertOpen(),
     );
-    const root = listing.root;
+    // Git reports a worktree root in its own spelling, which can differ from
+    // the resolved path (junction, 8.3 name, drive-letter case). Every probe
+    // below compares against resolved paths, so canonicalize the root once.
+    const root = listing.root
+      ? await realpath(listing.root).catch(() => undefined)
+      : undefined;
     let stateRoot: string | undefined;
     for (let i = 0; i < words.length; i++) {
       if (words[i] === '--state-root') {
@@ -149,9 +154,11 @@ export async function readVerifyLinks(runtime: WorkspaceRuntime) {
       const matches = (cwd: string) =>
         path === join(cwd, 'scripts', 'verify-pr-watch-gate.mjs');
       if (path && !matches(root)) {
-        worktrees ??= await cloneWorktreesOf(runtime.workspaceCwd).catch(
-          () => [],
-        );
+        worktrees ??= await cloneWorktreesOf(runtime.workspaceCwd)
+          .catch(() => [])
+          .then((roots) =>
+            Promise.all(roots.map((r) => realpath(r).catch(() => r))),
+          );
       }
       if (!path || (!matches(root) && !worktrees?.some(matches))) {
         partial = true;

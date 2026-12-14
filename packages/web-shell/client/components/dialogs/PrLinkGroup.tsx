@@ -84,53 +84,63 @@ export function usePrGroups(
         });
     }
   }, [scope, refresh]);
-  const data = scope.targets.flatMap(([id]) =>
-    result?.scope === scope ? (result.snapshots.get(id) ?? []) : [],
+  const data = useMemo(
+    () =>
+      scope.targets.flatMap(([id]) =>
+        result?.scope === scope ? (result.snapshots.get(id) ?? []) : [],
+      ),
+    [scope, result],
   );
-  const groups = new Map<string, Group>();
-  const group = (rawKey: string, url: string): Group => {
-    const key = canonicalKey(rawKey);
-    let entry = groups.get(key);
-    if (!entry) {
-      entry = { key, url, rows: [], links: [], channels: new Set() };
-      groups.set(key, entry);
+  const grouped = useMemo(() => {
+    const byKey = new Map<string, Group>();
+    const group = (rawKey: string, url: string): Group => {
+      const key = canonicalKey(rawKey);
+      let entry = byKey.get(key);
+      if (!entry) {
+        entry = { key, url, rows: [], links: [], channels: new Set() };
+        byKey.set(key, entry);
+      }
+      return entry;
+    };
+    for (const row of rows)
+      group(watchPrUrlKey(row.watch) ?? row.key, row.watch.url).rows.push(row);
+    let anyPartial = hasUntrusted;
+    for (const { links, cwd, partial: incomplete } of data) {
+      if (incomplete) anyPartial = true;
+      for (const link of links) {
+        const key = normalizePrUrlKey(link.url);
+        if (key) group(key, link.url).links.push({ ...link, cwd });
+        else anyPartial = true;
+      }
     }
-    return entry;
-  };
-  for (const row of rows)
-    group(watchPrUrlKey(row.watch) ?? row.key, row.watch.url).rows.push(row);
-  let partial = hasUntrusted;
-  for (const { links, cwd, partial: incomplete } of data) {
-    if (incomplete) partial = true;
-    for (const link of links) {
-      const key = normalizePrUrlKey(link.url);
-      if (key) group(key, link.url).links.push({ ...link, cwd });
-      else partial = true;
+    for (const { journal, cwd } of data) {
+      for (const event of journal?.events ?? []) {
+        if (event.thread?.startsWith('issue:')) continue;
+        const url = githubEventWebUrl(
+          event,
+          journal?.channelLinkMeta?.[event.channel],
+        );
+        const key =
+          url && normalizePrUrlKey(url.replace(/\/issues\/(\d+)$/, '/pull/$1'));
+        if (key)
+          byKey
+            .get(canonicalKey(key))
+            ?.channels.add(`${event.channel} · ${cwd}`);
+      }
     }
-  }
-  for (const { journal, cwd } of data) {
-    for (const event of journal?.events ?? []) {
-      if (event.thread?.startsWith('issue:')) continue;
-      const url = githubEventWebUrl(
-        event,
-        journal?.channelLinkMeta?.[event.channel],
+    const target =
+      targetUrl && canonicalKey(normalizePrUrlKey(targetUrl) ?? '');
+    const ordered = [...byKey.values()];
+    if (target)
+      ordered.sort(
+        (a, b) => Number(b.key === target) - Number(a.key === target),
       );
-      const key =
-        url && normalizePrUrlKey(url.replace(/\/issues\/(\d+)$/, '/pull/$1'));
-      if (key)
-        groups
-          .get(canonicalKey(key))
-          ?.channels.add(`${event.channel} · ${cwd}`);
-    }
-  }
-  const target = targetUrl && canonicalKey(normalizePrUrlKey(targetUrl) ?? '');
-  const ordered = [...groups.values()];
-  if (target)
-    ordered.sort((a, b) => Number(b.key === target) - Number(a.key === target));
+    return { groups: ordered, targetKey: target || undefined, anyPartial };
+  }, [rows, data, targetUrl, hasUntrusted]);
   return {
-    groups: ordered,
-    targetKey: target || undefined,
-    partial,
+    groups: grouped.groups,
+    targetKey: grouped.targetKey,
+    partial: grouped.anyPartial,
     loading: !!listPrLinks && data.length < scope.targets.length,
   };
 }
@@ -140,6 +150,12 @@ const prLinkCheckLabels = {
   none: 'watchManagement.none',
   failing: 'sidebar.sessionPrCiFailed',
   pending: 'sidebar.sessionPrCiPending',
+} as const;
+
+const prLinkRoleLabels = {
+  review: 'prLinks.role.review',
+  verify: 'prLinks.role.verify',
+  fix: 'prLinks.role.fix',
 } as const;
 
 const prLinkMergeableLabels = {
@@ -195,27 +211,34 @@ export function PrLinkGroup({
           {t('prLinks.history')}: {channels || unknown}
         </div>
       )}
-      {group.links.map((link, index) => (
-        <div
-          key={index}
-          className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs min-w-0"
-        >
-          <span className="shrink-0">
-            {link.kind === 'verify'
-              ? t('prLinks.verify')
-              : `${t('prLinks.bound')} · ${link.role ?? unknown}`}
-          </span>
-          <Button
-            type="button"
-            size="sm"
-            variant="link"
-            className="h-auto min-w-0 max-w-full shrink whitespace-normal break-all px-0 py-0.5 text-left"
-            onClick={() => onOpenSession(link.sessionId, link.cwd)}
+      {group.links.map((link, index) => {
+        // The daemon owns this enum: a role it adds later must still print
+        // its own name rather than the translator's undefined fallback.
+        const roleKey = link.role && prLinkRoleLabels[link.role];
+        return (
+          <div
+            key={index}
+            className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs min-w-0"
           >
-            {link.cwd} · {link.sessionId}
-          </Button>
-        </div>
-      ))}
+            <span className="shrink-0">
+              {link.kind === 'verify'
+                ? t('prLinks.verify')
+                : `${t('prLinks.bound')} · ${
+                    roleKey ? t(roleKey) : (link.role ?? unknown)
+                  }`}
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="link"
+              className="h-auto min-w-0 max-w-full shrink whitespace-normal break-all px-0 py-0.5 text-left"
+              onClick={() => onOpenSession(link.sessionId, link.cwd)}
+            >
+              {link.cwd} · {link.sessionId}
+            </Button>
+          </div>
+        );
+      })}
     </>
   );
 }

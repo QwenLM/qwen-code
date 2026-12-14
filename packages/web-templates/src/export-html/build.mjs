@@ -226,7 +226,17 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // warning and restores the margin. The conflict was adjacent ledger rows plus
 // the pin; both sides' rows are kept. Main alone was not re-measured.
 // FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_203_005;
+// Round-3 review fixes on top of 8998623f64 measure 2,203,067 injected JS bytes
+// on Node 22 (component CSS 1,959,420, unchanged): +62 over the row above. The
+// whole rise is the one new catalog key `prLinks.role.review`, which the
+// bundled renderer carries twice (en and zh-CN): deleting just those two
+// entries measures exactly 2,203,005 again, so every other change here — the
+// dialogs, the navigation hook, the App wiring — contributes zero bytes.
+// Fidelity only, no red/green power: with the old
+// pin the warning threshold was 2,203,718, so the build printed no warning and
+// exited 0. Re-tracking restores the margin rather than spending it. Main alone
+// was not re-measured. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_203_067;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

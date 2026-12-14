@@ -16,13 +16,17 @@ export function usePrWatchesNavigation(
   openFullPage: (view: 'prWatches', page: 'pr-watches') => void,
 ) {
   const [target, setTarget] = useState<string>();
+  const [nonce, setNonce] = useState(0);
   const open = useCallback(
     (url?: string) => {
       closeMobileDrawer();
       setTarget(url);
+      // Re-opening the PR already targeted must still clear the page's
+      // filter/query, and an unchanged URL alone cannot signal that.
+      if (url) setNonce((n) => n + 1);
       openFullPage('prWatches', 'pr-watches');
     },
     [closeMobileDrawer, openFullPage],
   );
-  return { target, open } as const;
+  return { target, nonce, open } as const;
 }

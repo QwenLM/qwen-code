@@ -5,16 +5,36 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act, useMemo } from 'react';
+import { act, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { it, expect, vi } from 'vitest';
+import type { DaemonScheduledTask } from '@qwen-code/web-shell/daemon-react-sdk';
 import { I18nProvider } from '../../i18n';
 import { PrLinkGroup, usePrGroups } from './PrLinkGroup';
+import type { Row } from './AutofixPrWatchesDialog';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const load = vi.hoisted(() => vi.fn());
+const changeLifecycle = vi.hoisted(() => vi.fn());
+const journalUrl = vi.hoisted(() => vi.fn());
+vi.mock('../channels/channel-platform', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../channels/channel-platform')>();
+  return {
+    ...actual,
+    githubEventWebUrl: (
+      ...args: Parameters<typeof actual.githubEventWebUrl>
+    ) => {
+      journalUrl(...args);
+      return actual.githubEventWebUrl(...args);
+    },
+  };
+});
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
-  useWorkspaceActions: () => ({ listPrLinks: load }),
+  useWorkspaceActions: () => ({
+    listPrLinks: load,
+    changePrLifecycle: changeLifecycle,
+  }),
 }));
 
 function View({ ids }: { ids: string[] }) {
@@ -33,6 +53,30 @@ function View({ ids }: { ids: string[] }) {
     'https://github.com/o/r/pull/2',
   );
   return <>{groups.map((g) => g.key).join(',')}</>;
+}
+
+const noRows: Row[] = [];
+function MemoView() {
+  const [, bump] = useState(0);
+  const workspaces = useMemo(
+    () => [
+      {
+        id: 'w1',
+        cwd: '/w1',
+        trusted: true,
+        primary: false,
+        kind: 'ordinary' as const,
+      },
+    ],
+    [],
+  );
+  const refresh = useMemo(() => new Map([['w1', true]]), []);
+  const { groups } = usePrGroups(noRows, workspaces, refresh);
+  return (
+    <button type="button" onClick={() => bump((n) => n + 1)}>
+      {groups.map((g) => `${g.key}:${[...g.channels].join('|')}`).join(',')}
+    </button>
+  );
 }
 
 it('does not starve slow reads across refreshes, and drops results after a scope switch', async () => {
@@ -170,14 +214,7 @@ it('marks untrusted scopes partial, merges dotted ported hosts with baseUrl chan
   }
 });
 
-it('localizes PrLinkGroup enums and PrLifecycleControls in zh-TW and hides Unknown header for watch-only cards (R1-3, R1-5, R1-22)', async () => {
-  const { PrLifecycleControls } = await import('./PrLifecycleControls');
-  const changePrLifecycle = vi.fn().mockResolvedValue(undefined);
-  const { useWorkspaceActions } = await import(
-    '@qwen-code/web-shell/daemon-react-sdk'
-  );
-  vi.mocked(useWorkspaceActions as unknown as ReturnType<typeof vi.fn>);
-
+it('localizes PrLinkGroup enums in zh-TW and hides Unknown header for watch-only cards (R1-3, R1-5, R1-22)', async () => {
   const container = document.createElement('div');
   const root = createRoot(container);
   try {
@@ -238,6 +275,191 @@ it('localizes PrLinkGroup enums and PrLifecycleControls in zh-TW and hides Unkno
   } finally {
     act(() => root.unmount());
   }
-  expect(PrLifecycleControls).toBeDefined();
-  expect(changePrLifecycle).toBeDefined();
+});
+
+it('localizes every bound role enum, including review, instead of printing it raw', async () => {
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  try {
+    for (const [role, label] of [
+      ['review', '评审'],
+      ['verify', '验证'],
+      ['fix', '自动修复'],
+    ] as const) {
+      await act(async () =>
+        root.render(
+          <I18nProvider language="zh-CN">
+            <PrLinkGroup
+              group={{
+                key: 'github.com/o/r#9',
+                url: 'https://github.com/o/r/pull/9',
+                rows: [],
+                links: [
+                  {
+                    url: 'https://github.com/o/r/pull/9',
+                    kind: 'binding',
+                    role,
+                    sessionId: 's1',
+                    cwd: '/repo',
+                  },
+                ],
+                channels: new Set(),
+              }}
+              onOpenSession={vi.fn()}
+            />
+          </I18nProvider>,
+        ),
+      );
+      expect(container.textContent).toContain(`已绑定 · ${label}`);
+      expect(container.textContent).not.toContain(role);
+    }
+
+    // A role the daemon adds later still prints its own name, not undefined.
+    await act(async () =>
+      root.render(
+        <I18nProvider language="zh-CN">
+          <PrLinkGroup
+            group={{
+              key: 'github.com/o/r#9',
+              url: 'https://github.com/o/r/pull/9',
+              rows: [],
+              links: [
+                {
+                  url: 'https://github.com/o/r/pull/9',
+                  kind: 'binding',
+                  role: 'triage' as never,
+                  sessionId: 's1',
+                  cwd: '/repo',
+                },
+              ],
+              channels: new Set(),
+            }}
+            onOpenSession={vi.fn()}
+          />
+        </I18nProvider>,
+      ),
+    );
+    expect(container.textContent).toContain('已绑定 · triage');
+    expect(container.textContent).not.toContain('undefined');
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it('renders the unlinked state, runs the lifecycle action, and localizes a stale-revision conflict', async () => {
+  const { PrLifecycleControls } = await import('./PrLifecycleControls');
+  const { DaemonHttpError } = await import('@qwen-code/sdk/daemon');
+  const task: DaemonScheduledTask = {
+    id: 't1',
+    name: null,
+    cron: '*/2 * * * *',
+    prompt: 'tick',
+    recurring: true,
+    enabled: true,
+    createdAt: 1,
+    lastFiredAt: null,
+    nextRunAt: null,
+    sessionId: 's1',
+    runs: [],
+    lifecycle: { role: 'verify', repo: 'o/r', pr: 7, revision: 'r1' },
+  };
+  const onError = vi.fn();
+  const reload = vi.fn();
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const render = () =>
+    act(async () =>
+      root.render(
+        <I18nProvider language="zh-CN">
+          <PrLifecycleControls
+            task={task}
+            workspaceId="w1"
+            reload={reload}
+            onError={onError}
+          />
+        </I18nProvider>,
+      ),
+    );
+  try {
+    changeLifecycle.mockReset();
+    changeLifecycle.mockResolvedValue(undefined);
+    await render();
+    expect(container.textContent).toContain('未关联');
+    const link = [...container.querySelectorAll('button')].find((button) =>
+      button.textContent?.startsWith('关联任务'),
+    );
+    expect(link).toBeDefined();
+    await act(async () => link!.click());
+    expect(changeLifecycle.mock.calls).toEqual([[task, 'link', 'w1']]);
+    expect(onError).not.toHaveBeenCalled();
+
+    changeLifecycle.mockRejectedValue(
+      new DaemonHttpError(
+        409,
+        {
+          error: 'Watch ownership or schedule changed. Refresh the watch.',
+          code: 'pr_lifecycle_stale_revision',
+        },
+        'Watch ownership or schedule changed. Refresh the watch.',
+      ),
+    );
+    await act(async () => link!.click());
+    expect(onError.mock.calls).toHaveLength(1);
+    expect((onError.mock.calls[0]![0] as Error).message).toBe(
+      '任务状态已变更，请刷新后重试。',
+    );
+
+    // The same status also means the live owner is gone: that is different
+    // guidance and must keep the daemon's own text.
+    changeLifecycle.mockRejectedValue(
+      new DaemonHttpError(
+        409,
+        { error: 'Live watch owner unavailable' },
+        'Live watch owner unavailable',
+      ),
+    );
+    await act(async () => link!.click());
+    expect((onError.mock.calls[1]![0] as Error).message).toBe(
+      'Live watch owner unavailable',
+    );
+
+    changeLifecycle.mockRejectedValue(new Error('daemon exploded'));
+    await act(async () => link!.click());
+    expect((onError.mock.calls[2]![0] as Error).message).toBe(
+      'daemon exploded',
+    );
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it('groups once per snapshot instead of rescanning the journal on every render', async () => {
+  load.mockReset();
+  journalUrl.mockReset();
+  load.mockResolvedValue({
+    links: [
+      {
+        url: 'https://github.com/o/r/pull/5',
+        kind: 'verify',
+        sessionId: 's1',
+      },
+    ],
+    partial: false,
+    journal: {
+      events: [{ channel: 'gh', thread: 'pr:5', repository: 'o/r' }],
+      channelLinkMeta: { gh: { type: 'github' } },
+    },
+  });
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<MemoView />));
+    expect(container.textContent).toBe('github.com/o/r#5:gh · /w1');
+    expect(journalUrl.mock.calls.length).toBe(1);
+    await act(async () => container.querySelector('button')!.click());
+    expect(container.textContent).toBe('github.com/o/r#5:gh · /w1');
+    expect(journalUrl.mock.calls.length).toBe(1);
+  } finally {
+    act(() => root.unmount());
+  }
 });

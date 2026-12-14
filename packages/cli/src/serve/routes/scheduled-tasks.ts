@@ -1211,8 +1211,12 @@ function registerScheduledTaskCrudRoutes(
         });
         return;
       }
+      // 409 is overloaded on this route: the owner-unavailable refusal above
+      // shares the status, so the client needs a discriminator to localize
+      // only the stale-revision race.
       res.status(409).json({
         error: 'Watch ownership or schedule changed. Refresh the watch.',
+        code: 'pr_lifecycle_stale_revision',
       });
     }),
   );

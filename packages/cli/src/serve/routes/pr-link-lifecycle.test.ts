@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -193,6 +194,22 @@ beforeEach(() => {
 afterEach(() => {
   Storage.setRuntimeBaseDir(null);
   rmSync(root, { recursive: true, force: true });
+});
+
+it('refuses a .qwen/tmp that is a symlink out of the worktree', async () => {
+  const foreign = mkdtempSync(join(tmpdir(), 'pr-foreign-tmp-'));
+  try {
+    const tmp = join(root, '.qwen/tmp');
+    rmSync(tmp, { recursive: true });
+    symlinkSync(foreign, tmp, 'junction');
+    await setup('verify');
+    // The owner record is reachable through the link, so the symlink itself
+    // is the only reason left to refuse.
+    expect(await act('link')).toBe(false);
+    expect(await observe('merged')).toBe(false);
+  } finally {
+    rmSync(foreign, { recursive: true, force: true });
+  }
 });
 
 it('rejects Verify mutations after a sibling worktree takes the cursor', async () => {

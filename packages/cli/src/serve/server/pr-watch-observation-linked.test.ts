@@ -15,6 +15,7 @@ import {
   type FetchGitHubPullRequestViewResult,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
+import { lifecyclePrKey } from '../routes/pr-link-lifecycle.js';
 import {
   scanWorkspaceBindings,
   type SessionPrBindingSummary,
@@ -99,7 +100,11 @@ describe('linked PR watch observation', () => {
   let deps: PrWatchObservationDeps;
   const scanMock = vi.mocked(scanWorkspaceBindings);
   const apply = vi.fn(async () => {});
-  const linked = { urls: new Set([prUrl(42)]), apply };
+  const linked = {
+    urls: new Set([prUrl(42)]),
+    keys: new Set([lifecyclePrKey(prUrl(42))!]),
+    apply,
+  };
 
   beforeEach(() => {
     dir = mkdtempSync(path.join(os.tmpdir(), 'pr-watch-linked-'));
@@ -383,6 +388,52 @@ describe('linked PR watch observation', () => {
       false,
       undefined,
     );
+  });
+
+  it('recognises a linked task whose binding kept an accepted alternate host spelling', async () => {
+    // The link is stored canonically; the binding sidecar keeps what the user
+    // bound. Matching raw strings would leave this watch active forever.
+    scanMock.mockImplementation(async (_, out) => {
+      out.push(binding(42, 'https://www.github.com/o/r/pull/42'));
+      return false;
+    });
+    const merged = viewResult(prUrl(42), 'SUCCESS', ['Unit'], 'MERGED');
+    const tick = { intervalMs: 300_000, sweepOffsets: new Map() };
+    const result = await runPrWatchObservationTick(
+      [runtime('/linked')],
+      {
+        ...deps,
+        viewPullRequest: async () => merged,
+        lifecycle: async () => linked,
+      },
+      tick,
+    );
+    expect(result.observed).toBe(1);
+    expect(apply).toHaveBeenCalledTimes(1);
+
+    // A different enterprise port is a different PR and must not match.
+    apply.mockClear();
+    const otherPortUrl = 'https://ghe.example:8443/o/r/pull/42';
+    const otherPort = {
+      urls: new Set([otherPortUrl]),
+      keys: new Set([lifecyclePrKey(otherPortUrl)!]),
+      apply,
+    };
+    scanMock.mockImplementation(async (_, out) => {
+      out.push(binding(42, 'https://ghe.example/o/r/pull/42'));
+      return false;
+    });
+    await runPrWatchObservationTick(
+      [runtime('/linked')],
+      {
+        ...deps,
+        allowedHosts: new Set(['ghe.example']),
+        viewPullRequest: async (url) => viewResult(url),
+        lifecycle: async () => otherPort,
+      },
+      tick,
+    );
+    expect(apply).not.toHaveBeenCalled();
   });
 
   it('still applies terminal views when another workspace is unavailable', async () => {

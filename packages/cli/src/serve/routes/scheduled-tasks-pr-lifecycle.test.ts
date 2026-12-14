@@ -107,6 +107,9 @@ describe('scheduled-tasks PR lifecycle routes', () => {
       .send({ action: 'pause', sessionId: SESSION_ID, revision: 'r1' });
     expect(res.status).toBe(409);
     expect(res.body.error).toContain('Live watch owner unavailable');
+    // The client localizes only the stale-revision race, so this refusal must
+    // not carry that code.
+    expect(res.body.code).toBeUndefined();
   });
 
   it('maps non-SessionNotFoundError thrown by resolveLiveSessionOwner to 500 with code and route stderr', async () => {
@@ -140,6 +143,7 @@ describe('scheduled-tasks PR lifecycle routes', () => {
       .post('/scheduled-tasks/task-1/pr-lifecycle')
       .send({ action: 'pause', sessionId: SESSION_ID, revision: 'r-stale' });
     expect(stale.status).toBe(409);
+    expect(stale.body.code).toBe('pr_lifecycle_stale_revision');
   });
 
   it('clears prLink when PATCH edits gate or prompt on a linked task', async () => {

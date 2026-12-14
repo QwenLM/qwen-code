@@ -2345,6 +2345,7 @@ export const ZH: Messages = {
   'prLinks.lifecycle.stale': '任务状态已变更，请刷新后重试。',
   'prLinks.lifecycle.unlinked': '未关联',
   'prLinks.role.fix': '自动修复',
+  'prLinks.role.review': '评审',
   'prLinks.role.verify': '验证',
   'prLinks.state.active': '运行中',
   'prLinks.state.paused': '已暂停',
