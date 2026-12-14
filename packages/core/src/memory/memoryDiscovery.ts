@@ -666,7 +666,9 @@ export async function loadServerHierarchicalMemory(
   if (dedupedFilePaths.length > 0) {
     const loadReason = callerLoadReason;
     for (const filePath of dedupedFilePaths) {
-      watchedPaths.add(path.resolve(filePath));
+      const resolved = path.resolve(filePath);
+      watchedPaths.add(resolved);
+      watchedPaths.add(path.dirname(resolved));
     }
     const contentsWithPaths = await readMemoryFiles(
       dedupedFilePaths,
@@ -679,7 +681,12 @@ export async function loadServerHierarchicalMemory(
       ),
       async (notification) => {
         recordedNotifications.push(notification);
-        watchedPaths.add(path.resolve(notification.filePath));
+        // Watch the containing directory too: deleting or renaming a file
+        // bumps that directory, which is the only signal when the file itself
+        // is gone (an @import may live in an otherwise unwatched subtree).
+        const resolved = path.resolve(notification.filePath);
+        watchedPaths.add(resolved);
+        watchedPaths.add(path.dirname(resolved));
         await options.onInstructionsLoaded?.(notification);
       },
       loadReason,

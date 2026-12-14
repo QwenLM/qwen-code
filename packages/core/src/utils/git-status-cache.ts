@@ -21,7 +21,9 @@ const MAX_CACHE_ENTRIES = 32;
 
 // Mirrors gitUtils.ts NO_EXEC_CONFIG without importing new symbols from gitUtils
 // (keeping partial vi.mock('../utils/gitUtils.js') consumers unaffected).
-const NO_EXEC_CONFIG_ARGS = [
+// The parity test pins this copy so it cannot drift when upstream adds another
+// program-valued config guard.
+export const NO_EXEC_CONFIG_ARGS = [
   '-c',
   'core.fsmonitor=',
   '-c',

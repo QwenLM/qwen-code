@@ -340,6 +340,51 @@ describe('memory-bootstrap-cache', () => {
     expect(third.revision).not.toBe(first.revision);
   });
 
+  it('never caches a snapshot whose imported file was deleted during the load', async () => {
+    const { root, projectA } = createWorkspaceFixture();
+    const subDir = path.join(projectA, 'docs', 'nested');
+    fs.mkdirSync(subDir, { recursive: true });
+    const importedFile = path.join(subDir, 'imported.md');
+    fs.writeFileSync(importedFile, 'IMPORTED_BODY instructions\n', 'utf8');
+    fs.writeFileSync(
+      path.join(projectA, 'QWEN.md'),
+      'ROOT instructions\n@./docs/nested/imported.md\n',
+      'utf8',
+    );
+    await ageTreeBackAndSettle(root);
+    const fileService = new FileDiscoveryService(projectA);
+
+    let removed = false;
+    const first = await loadServerHierarchicalMemory(
+      projectA,
+      [],
+      fileService,
+      [],
+      true,
+      'tree',
+      [],
+      {
+        onInstructionsLoaded: async (n) => {
+          if (removed || !n.filePath.endsWith('imported.md')) return;
+          removed = true;
+          fs.unlinkSync(importedFile);
+          await new Promise((resolve) => setTimeout(resolve, 120));
+        },
+      },
+    );
+    expect(first.memoryContent).toContain('IMPORTED_BODY');
+    expect(removed).toBe(true);
+
+    const second = await loadServerHierarchicalMemory(
+      projectA,
+      [],
+      fileService,
+      [],
+      true,
+    );
+    expect(second.memoryContent).not.toContain('IMPORTED_BODY');
+  });
+
   it('never caches a snapshot whose watched file changed after its content was read', async () => {
     const { root, projectA } = createWorkspaceFixture();
     const projectFile = path.join(projectA, 'QWEN.md');

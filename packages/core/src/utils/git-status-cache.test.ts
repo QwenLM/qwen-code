@@ -13,8 +13,9 @@ import {
   clearRecentGitStatusCache,
   ClientGitStatusState,
   getRecentGitStatusAsync,
+  NO_EXEC_CONFIG_ARGS,
 } from './git-status-cache.js';
-import { getRecentGitStatus } from './gitUtils.js';
+import { getRecentGitStatus, NO_EXEC_CONFIG } from './gitUtils.js';
 
 function initTempGitRepo(prefix: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -35,6 +36,12 @@ function initTempGitRepo(prefix: string): string {
   });
   return dir;
 }
+
+describe('git-status-cache hardening parity', () => {
+  it('carries exactly the program-valued config guards gitUtils applies', () => {
+    expect([...NO_EXEC_CONFIG_ARGS]).toEqual([...NO_EXEC_CONFIG]);
+  });
+});
 
 describe('git-status-cache', () => {
   const tempDirs: string[] = [];
