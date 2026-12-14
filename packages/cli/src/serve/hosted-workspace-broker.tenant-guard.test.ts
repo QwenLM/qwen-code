@@ -27,6 +27,7 @@ let server: Server | undefined;
 afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   server?.closeAllConnections();
   if (server)
     await new Promise<void>((resolve) => server!.close(() => resolve()));
@@ -163,6 +164,12 @@ it.each([
 
 it('bounds tenant_guard_contended retries to one request budget and preserves the refusal in executeV3', async () => {
   vi.useFakeTimers({ now: 1_790_000_000_000 });
+  const timeoutArgs: number[] = [];
+  const realAbortSignalTimeout = AbortSignal.timeout.bind(AbortSignal);
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms: number) => {
+    timeoutArgs.push(ms);
+    return realAbortSignalTimeout(ms);
+  });
   let starts = 0;
   let statusReads = 0;
   vi.stubGlobal(
@@ -213,6 +220,8 @@ it('bounds tenant_guard_contended retries to one request budget and preserves th
   expect(starts).toBeGreaterThan(3);
   expect(starts).toBeLessThanOrEqual(120);
   expect(statusReads).toBe(0);
+  expect(timeoutArgs[0]).toBe(30_000);
+  expect(timeoutArgs[1]).toBe(29_750);
 });
 
 it('bounds tenant_guard_contended retries to one request budget and preserves the refusal in execute', async () => {
@@ -546,6 +555,59 @@ it('cancels the prepared reservation instead of retrying tenant_guard_contended 
     '{"toolName":"run_shell_command","input":{}}',
     'publication',
     'token',
+    controller.signal,
+  );
+  await vi.advanceTimersByTimeAsync(100);
+  controller.abort();
+  await vi.advanceTimersByTimeAsync(500);
+
+  await expect(execution).resolves.toMatchObject({
+    executionStatus: 'cancelled',
+  });
+  expect(paths).toEqual([
+    '/internal/runtime-broker/v1/executions/execution:start',
+    '/internal/runtime-broker/v1/executions/execution:cancel',
+  ]);
+});
+
+it('cancels the prepared reservation instead of retrying tenant_guard_contended when aborted in execute', async () => {
+  vi.useFakeTimers({ now: 1_790_000_000_000 });
+  const paths: string[] = [];
+  const controller = new AbortController();
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof fetch>(async (input) => {
+      const pathname = new URL(String(input)).pathname;
+      paths.push(pathname);
+      if (pathname.endsWith(':cancel')) {
+        return Response.json({
+          ...identity,
+          executionCallId: 'execution',
+          status: {
+            state: 'settled',
+            result: { executionStatus: 'cancelled', responseParts: [] },
+          },
+        });
+      }
+      return Response.json(
+        {
+          error: 'Tenant guard is contended; retry.',
+          code: 'tenant_guard_contended',
+          retryable: true,
+        },
+        { status: 503 },
+      );
+    }),
+  );
+
+  const broker = new HostedWorkspaceBroker(
+    { baseUrl: 'http://127.0.0.1:8080', token: 'broker-token' },
+    key,
+    'turn',
+  );
+  const execution = broker.execute(
+    'execution',
+    '{"toolName":"run_shell_command","input":{}}',
     controller.signal,
   );
   await vi.advanceTimersByTimeAsync(100);
