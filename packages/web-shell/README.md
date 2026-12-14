@@ -53,6 +53,9 @@ const shell = renderManagedAgentWebShell(container, {
 也在发布产物之外）。
 `navigationTarget` / `archivedNavigationTarget` 指向 shell 容器之外的宿主插槽时，
 入口会把列表包进带作用域标记的容器并同步主题变量，宿主无需自行引入 CSS。
+宿主通过外部类名或样式表切换主题时，请在样式生效后更新 `tokenSyncKey`（字符串或数字），
+两个插槽会重新读取根节点的 CSS 变量并清除已移除的变量，详见
+[托管宿主导航与空会话设计](../../docs/design/managed-host-slots.zh-CN.md)。
 自定义 provider 的 `storageKey` 必须包含租户/账号身份；切换身份时更换 provider 与
 storageKey，旧 scope 沿用的 ID 会先丢弃，再由宿主显式给出新选择。详见
 [宿主接入设计](../../docs/design/2026-10-29-managed-host-webshell.zh-CN.md)。
