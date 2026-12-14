@@ -27,6 +27,7 @@ import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-me
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_EN } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_EN } from './components/overview/overview-messages.js';
 import { DAEMON_OPS_MESSAGES_EN } from './components/dialogs/daemon-ops-messages.js';
+import { MONITOR_MESSAGES_EN } from './components/monitor/monitor-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_EN } from './components/workspaces/workspace-removal-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
 import {
@@ -5888,6 +5889,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_EN,
   ...OVERVIEW_MESSAGES_EN,
   ...DAEMON_OPS_MESSAGES_EN,
+  ...MONITOR_MESSAGES_EN,
   ...WORKSPACE_REMOVAL_MESSAGES_EN,
 };
 
