@@ -54,6 +54,7 @@ export interface AutofixPrContextValue {
   startInSession: (request: AutofixPrInSessionRequest) => Promise<void>;
   /** Open an active watch's owning Web Shell session, or the PR watches page. */
   openWatch: (entry: IndexedAutofixPrWatch) => Promise<void>;
+  openPrLinks?: (url: string) => void;
 }
 
 /** True only when watch state for `workspaceCwd` is known (loaded without error). */
