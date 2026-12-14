@@ -3378,29 +3378,11 @@ describe('Session', () => {
       });
 
       it('drains a queued Goal turn after a background notification settles', async () => {
-        pinLegacyLoop();
         const permit: core.GoalTurnPermit = {
           goalId: 'goal-1',
           revision: 1,
           turnId: 'turn-after-notification',
         };
-        mockGoalRuntime.getSnapshot.mockReturnValue({
-          v: 2,
-          activity: 'running',
-          goal: {
-            goalId: 'goal-1',
-            revision: 1,
-            objective: 'check weather',
-            status: 'active',
-            evidenceCursor: { recordId: 'cursor-1' },
-            turnCount: 0,
-            activeTimeMs: 0,
-            tokensUsed: 0,
-            createdAt: 1234,
-            updatedAt: 1234,
-          },
-        });
-        mockGoalRuntime.permitForTurn.mockReturnValue(permit);
         let releaseNotification!: () => void;
         const notificationGate = new Promise<void>((resolve) => {
           releaseNotification = resolve;
@@ -3429,6 +3411,23 @@ describe('Session', () => {
         await vi.waitFor(() => {
           expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
         });
+        mockGoalRuntime.getSnapshot.mockReturnValue({
+          v: 2,
+          activity: 'running',
+          goal: {
+            goalId: 'goal-1',
+            revision: 1,
+            objective: 'check weather',
+            status: 'active',
+            evidenceCursor: { recordId: 'cursor-1' },
+            turnCount: 0,
+            activeTimeMs: 0,
+            tokensUsed: 0,
+            createdAt: 1234,
+            updatedAt: 1234,
+          },
+        });
+        mockGoalRuntime.permitForTurn.mockReturnValue(permit);
         await boundGoalHost!.startGoalTurn({
           permit,
           continuationContext: 'check weather',
@@ -3447,34 +3446,19 @@ describe('Session', () => {
           expect.any(Object),
           expect.any(String),
           permit,
-          { isSessionTurn: true, retractToolCallsOnRetry: true },
+          expect.objectContaining({
+            isSessionTurn: true,
+            retractToolCallsOnRetry: true,
+          }),
         );
       });
 
       it('pauses a Goal turn queued behind a cancelled notification', async () => {
-        pinLegacyLoop();
         const permit: core.GoalTurnPermit = {
           goalId: 'goal-1',
           revision: 1,
           turnId: 'turn-cancelled-behind-notification',
         };
-        mockGoalRuntime.getSnapshot.mockReturnValue({
-          v: 2,
-          activity: 'running',
-          goal: {
-            goalId: 'goal-1',
-            revision: 1,
-            objective: 'check weather',
-            status: 'active',
-            evidenceCursor: { recordId: 'cursor-1' },
-            turnCount: 0,
-            activeTimeMs: 0,
-            tokensUsed: 0,
-            createdAt: 1234,
-            updatedAt: 1234,
-          },
-        });
-        mockGoalRuntime.permitForTurn.mockReturnValue(permit);
         let releaseNotification!: () => void;
         const notificationGate = new Promise<void>((resolve) => {
           releaseNotification = resolve;
@@ -3503,6 +3487,23 @@ describe('Session', () => {
         await vi.waitFor(() => {
           expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
         });
+        mockGoalRuntime.getSnapshot.mockReturnValue({
+          v: 2,
+          activity: 'running',
+          goal: {
+            goalId: 'goal-1',
+            revision: 1,
+            objective: 'check weather',
+            status: 'active',
+            evidenceCursor: { recordId: 'cursor-1' },
+            turnCount: 0,
+            activeTimeMs: 0,
+            tokensUsed: 0,
+            createdAt: 1234,
+            updatedAt: 1234,
+          },
+        });
+        mockGoalRuntime.permitForTurn.mockReturnValue(permit);
         await boundGoalHost!.startGoalTurn({
           permit,
           continuationContext: 'check weather',

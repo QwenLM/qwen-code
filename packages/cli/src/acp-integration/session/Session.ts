@@ -43,6 +43,22 @@ import {
   LoopReason,
 } from '@qwen-code/qwen-code-core/telemetry/types.js';
 import { SessionToolSpanState } from './session-tool-span.js';
+import {
+  MID_TURN_SEND_NOW_ABORT_REASON,
+  NEW_PROMPT_ABORT_REASON,
+  SESSION_DISPOSE_ABORT_REASON,
+  acquireAutomaticGoalTurnLease,
+  buildSharedGoalRoundOptions,
+  canStartAutomaticTurnUnderGoal,
+  claimGoalTurn,
+  isGoalTurnHeld,
+  runWithOptionalGoalContext,
+  sameGoalPermit,
+  settleAcpGoalTurn,
+  shouldWakeAutomaticQueuesForGoalSnapshot,
+  type AcpGoalTurn,
+  type AutomaticGoalTurnLease,
+} from './session-goal-turns.js';
 import { createAgentHostToolInvocationGuard } from '@qwen-code/qwen-code-core/agents/workspace-agents/capability.js';
 import {
   getToolResultErrorMessage,
@@ -53,7 +69,6 @@ import {
   TOOL_INTERRUPTED_FOR_USER_MESSAGE,
   TRUNCATION_EDIT_REJECTION,
   TRUNCATION_RETRY_LOOP_DIRECTIVE,
-  USER_MESSAGE_INTERRUPT_ABORT_REASON,
 } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
 import type { ShellAbortReason } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
 import type { ShellToolInvocation } from '@qwen-code/qwen-code-core/tools/shell.js';
@@ -161,8 +176,6 @@ import {
   type GoalSnapshotV2,
   type GoalStateCause,
   type GoalTurnHost,
-  type GoalContinuationTurn,
-  type GoalTurnPermit,
   type ToolCallRequestInfo,
   type ToolCallResponseInfo,
   type ToolExecutionStatus,
@@ -298,15 +311,12 @@ import {
   refreshMemoryAfterManagedWrite,
   refreshMemoryInstruction,
   GoalPersistenceUnavailableError,
-  GOAL_PAUSE_REASON_SESSION_TOKEN_LIMIT,
   GOAL_PAUSE_REASON_SESSION_DISPOSED,
-  GOAL_PAUSE_REASON_MANAGED_SESSION_BLOCKED,
   GOAL_PAUSE_REASON_STOP_HOOK_CAP,
   GOAL_PAUSE_REASON_USER_INTERRUPT,
   applyPendingGoalProposal,
   formatProposeGoalRecoveryFailed,
   formatProposeGoalRecoveryNotStarted,
-  goalPauseReasonForFailure,
   ambientGoalToolResultProvenance,
   goalTurnContext,
   sessionIdContext,
@@ -652,8 +662,6 @@ const debugLogger = createDebugLogger('SESSION');
 const MAX_RETAINED_SESSION_ROUTE_COUNTS = 8;
 /** Idempotency keys `appendExternalRecord` remembers (oldest dropped first). */
 const MAX_EXTERNAL_RECORD_KEYS = 1_024;
-const NEW_PROMPT_ABORT_REASON = 'qwen:new-prompt';
-const SESSION_DISPOSE_ABORT_REASON = 'qwen:session-dispose';
 const MOD_TURN_ABORT_REASON = 'qwen:mod-turn-abort';
 // Cuts a streaming model response short so queued user input the user asked
 // to send now reaches the model; the turn itself goes on (see
@@ -663,11 +671,6 @@ const MID_TURN_INPUT_ABORT_REASON = 'qwen:mid-turn-input';
 // the turn to the session, which goes on to answer the input the round took
 // (see `#openResponseInterrupt`).
 const MID_TURN_INPUT_KEPT_ABORT_REASON = 'qwen:mid-turn-input-kept';
-// Ends a turn whose tool calls keep queued user input the user asked to send
-// now from reaching the model; the host then sends the input as the next
-// prompt. Unlike a user cancel, it leaves cron jobs, background notifications
-// and the Goal running.
-const MID_TURN_SEND_NOW_ABORT_REASON = USER_MESSAGE_INTERRUPT_ABORT_REASON;
 
 interface MovableShell {
   /** The turn whose tool batch runs the shell. */
@@ -678,8 +681,6 @@ interface MovableShell {
   settle(): void;
   move?: { shellId?: string; stopRequested?: true };
 }
-/** The failure a Goal turn stopped by loop protection pauses with. */
-const GOAL_LOOP_STOP_FAILURE = 'loop detected';
 const GOAL_HELD_RECOVERY_COMMANDS =
   'Run:\n/goal pause\nThen, when ready:\n/goal resume';
 const DAEMON_RETRY_META_KEY = 'qwen.daemon.retry';
@@ -843,75 +844,6 @@ type BeforeModelSendDecision =
 type BeforeModelSendContext = {
   compressionFailed: boolean;
 };
-
-interface AcpGoalTurn extends GoalContinuationTurn {
-  permit: GoalTurnPermit;
-  turnKey: string;
-  controller: AbortController;
-  origin: 'runtime' | 'user';
-  modelStarted: boolean;
-  endingToolCallId?: string;
-  /** On the shared loop, loop protection stopped the turn: it pauses. */
-  loopStopped?: boolean;
-}
-
-function sameGoalPermit(
-  left: GoalTurnPermit | undefined,
-  right: GoalTurnPermit,
-): boolean {
-  return (
-    left?.goalId === right.goalId &&
-    left.revision === right.revision &&
-    left.turnId === right.turnId
-  );
-}
-
-async function claimGoalTurn(
-  runtime: GoalRuntime,
-  turnKey: string,
-  signal: AbortSignal,
-): Promise<GoalTurnPermit | undefined> {
-  // Checked before the immediate path, not only inside the wait: a prompt
-  // aborted while its preempted turn settles as a handoff would otherwise
-  // claim the permit the handoff just promoted to it, and then take
-  // `prompt()`'s aborted early-exit — which releases only when no goal
-  // turn was claimed. The permit would be held by nobody, forever.
-  if (signal.aborted) return undefined;
-  const immediate =
-    runtime.permitForTurn(turnKey) ?? runtime.beginTurn(turnKey);
-  if (immediate || runtime.getSnapshot().goal?.status !== 'active') {
-    return immediate;
-  }
-
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    let unsubscribe = () => {};
-    const finish = (permit: GoalTurnPermit | undefined, error?: unknown) => {
-      if (settled) return;
-      settled = true;
-      unsubscribe();
-      signal.removeEventListener('abort', onAbort);
-      if (error !== undefined) reject(error);
-      else resolve(permit);
-    };
-    const inspect = () => {
-      try {
-        const permit = runtime.permitForTurn(turnKey);
-        if (permit || runtime.getSnapshot().goal?.status !== 'active') {
-          finish(permit);
-        }
-      } catch (error) {
-        finish(undefined, error);
-      }
-    };
-    const onAbort = () => finish(undefined);
-
-    unsubscribe = runtime.subscribe(inspect);
-    signal.addEventListener('abort', onAbort, { once: true });
-    if (signal.aborted) onAbort();
-    else inspect();
-  });
-}
 
 type PendingToolResultRecord = {
   ordinal: number;
@@ -2795,6 +2727,7 @@ export class Session implements SessionContext {
       this.goalRuntimeUnsubscribe = runtime.subscribe((snapshot, cause) => {
         const previousGoal = this.lastGoalSnapshot?.goal ?? null;
         this.lastGoalSnapshot = snapshot;
+        let heldCleared = false;
         if (
           this.heldGoalProposal &&
           (snapshot.goal?.goalId !== this.heldGoalProposal.goalId ||
@@ -2803,6 +2736,20 @@ export class Session implements SessionContext {
             cause === 'resume')
         ) {
           this.heldGoalProposal = undefined;
+          heldCleared = true;
+        }
+        if (
+          !this.disposed &&
+          !this.closing &&
+          shouldWakeAutomaticQueuesForGoalSnapshot(
+            snapshot,
+            heldCleared,
+            this.goalQueue.length > 0,
+          )
+        ) {
+          void this.#drainNotificationQueue();
+          void this.#drainCronQueue();
+          if (heldCleared) void this.#drainGoalQueue();
         }
         void this.#queueGoalState(snapshot, cause, previousGoal).catch(
           (error) =>
@@ -3064,12 +3011,16 @@ export class Session implements SessionContext {
       return;
     }
     const next = this.goalQueue[0];
-    if (
-      this.heldGoalProposal &&
-      next?.permit.goalId === this.heldGoalProposal.goalId &&
-      next.permit.revision === this.heldGoalProposal.revision
-    ) {
-      return;
+    if (isGoalTurnHeld(this.heldGoalProposal, next)) return;
+    if (next && this.config.isUnifiedAgentLoopEnabled?.('acp') === true) {
+      if (this.#hasReadyNotificationForGoal()) {
+        void this.#drainNotificationQueue();
+        return;
+      }
+      if (this.#hasReadyCronForGoal()) {
+        void this.#drainCronQueue();
+        return;
+      }
     }
     const turn = this.goalQueue.shift();
     if (!turn) return;
@@ -3184,204 +3135,69 @@ export class Session implements SessionContext {
     result: PromptResponse | undefined,
     failureMessage: string | undefined,
   ): Promise<void> {
-    try {
-      const runtime = await this.config.getGoalRuntimeReady();
-      if (!sameGoalPermit(runtime.permitForTurn(turn.turnKey), turn.permit)) {
-        return;
-      }
-      if (!turn.modelStarted) {
-        // A blocked Managed session refuses every turn before the model, so
-        // a continuation would be refused again at once, without end.
-        const managedSessionBlock = this.config.getManagedSessionBlock?.();
-        const pauseReason =
-          turn.controller.signal.reason === SESSION_DISPOSE_ABORT_REASON
-            ? GOAL_PAUSE_REASON_SESSION_DISPOSED
-            : turn.controller.signal.reason === USER_CANCEL_ABORT_REASON ||
-                turn.controller.signal.reason ===
-                  INTERRUPTED_PROMPT_ABORT_REASON
-              ? GOAL_PAUSE_REASON_USER_INTERRUPT
-              : managedSessionBlock
-                ? GOAL_PAUSE_REASON_MANAGED_SESSION_BLOCKED
-                : undefined;
-        if (
-          pauseReason !== undefined &&
-          runtime.getSnapshot().goal?.status === 'active'
-        ) {
-          try {
-            await runtime.dispatch({
-              action: 'pause',
-              expectedGoalId: turn.permit.goalId,
-              expectedRevision: turn.permit.revision,
-              reason: pauseReason,
-            });
-          } catch (error) {
-            debugLogger.warn(
-              `Failed to record pre-model ACP Goal turn settlement: ${
-                error instanceof Error ? error.message : String(error)
-              }`,
-            );
-            await runtime.releaseTurn(turn.turnKey, { requeue: false });
-          }
-        } else if (managedSessionBlock) {
-          await runtime.releaseTurn(turn.turnKey, { requeue: false });
-        } else {
-          await runtime.releaseTurn(turn.turnKey);
-        }
-        return;
-      }
-
-      // Settling has to survive a failed flush. `ChatRecordingService`
-      // latches a write failure permanently (a taken-over transcript lease,
-      // for one), so from then on every `flush()` re-throws it — and an
-      // exception here would skip finishTurn/pause/releaseTurn and strand
-      // the runtime's current permit, hanging every later goal turn. The
-      // headless path (`failClosedActiveGoalTurn`) already isolates the
-      // same flush for the same reason.
-      try {
-        await this.config.getChatRecordingService()?.flush();
-      } catch (error) {
-        debugLogger.warn(
-          `Failed to flush ACP Goal turn: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
-      }
-      const cancelledTurn =
-        result?.stopReason === 'cancelled' &&
-        (turn.controller.signal.reason === USER_CANCEL_ABORT_REASON ||
-          turn.controller.signal.reason === INTERRUPTED_PROMPT_ABORT_REASON);
-      // A turn preempted by a newly arrived user prompt is a handoff, not a
-      // failure. `this.pendingPrompt` is the goal turn's own controller while
-      // a goal turn is in flight, so a new prompt aborts it with
-      // NEW_PROMPT_ABORT_REASON -- and whether that abort surfaced as a clean
-      // `cancelled` stop reason or as a throw from the model network await is
-      // pure timing. Without this, the same user action persists the goal as
-      // either active-with-handoff or paused depending on where the abort
-      // landed, and the paused branch silently stops the autonomous loop.
-      const interruptedForUserInput =
-        turn.controller.signal.reason === MID_TURN_SEND_NOW_ABORT_REASON;
-      const supersededByNewPrompt =
-        turn.controller.signal.reason === NEW_PROMPT_ABORT_REASON ||
-        interruptedForUserInput;
-      // One list, not two: the cause that decides whether to pause is the same
-      // cause that names the pause. Enumerating them separately means a fifth
-      // cause can compile, pause correctly, and fall through to the failure
-      // arm -- mislabelling the stop in the journal, the `_meta.goalState`
-      // update and the card, with no test able to see it. The two cancels in
-      // that list pause alike but do not read alike: the interrupted abort
-      // reason means the client or host cancelled the prompt, so only a user
-      // cancel may name the user.
-      const pauseReason = supersededByNewPrompt
-        ? undefined
-        : cancelledTurn
-          ? GOAL_PAUSE_REASON_USER_INTERRUPT
-          : result?.stopReason === 'max_tokens'
-            ? GOAL_PAUSE_REASON_SESSION_TOKEN_LIMIT
-            : turn.controller.signal.reason === SESSION_DISPOSE_ABORT_REASON
-              ? GOAL_PAUSE_REASON_SESSION_DISPOSED
-              : failureMessage !== undefined
-                ? this.#goalFailurePauseReason(failureMessage)
-                : turn.loopStopped
-                  ? this.#goalFailurePauseReason(GOAL_LOOP_STOP_FAILURE)
-                  : undefined;
-      // Same latched-write-failure hazard as the flush above, one step later:
-      // `pause` and `finishTurn` both persist through
-      // `appendRecordStrict`, which re-throws the latched failure forever.
-      // Letting that escape would leave `currentPermit` set and the runtime
-      // `running`, so every later prompt hangs in `claimGoalTurn`. Fall back
-      // to the in-memory-only `releaseTurn`; a turn that was meant to pause
-      // must not be requeued when persisting that pause fails.
-      try {
-        if (
-          pauseReason !== undefined &&
-          runtime.getSnapshot().goal?.status === 'active'
-        ) {
-          await runtime.dispatch({
-            action: 'pause',
-            expectedGoalId: turn.permit.goalId,
-            expectedRevision: turn.permit.revision,
-            reason: pauseReason,
-          });
-          return;
-        }
-        if (interruptedForUserInput) {
-          await runtime.finishTurn(turn.permit, { interruptedForUserInput });
-        } else {
-          await runtime.finishTurn(turn.permit);
-        }
-      } catch (error) {
-        debugLogger.warn(
-          `Failed to record ACP Goal turn settlement: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
-        if (pauseReason !== undefined) {
-          await runtime.releaseTurn(turn.turnKey, { requeue: false });
-        } else {
-          await runtime.releaseTurn(turn.turnKey);
-        }
-      }
-      if (
-        turn.endingToolCallId &&
-        result?.stopReason === 'end_turn' &&
-        failureMessage === undefined &&
-        !turn.controller.signal.aborted
-      ) {
-        const recorder = this.config.getChatRecordingService();
-        if (recorder) {
-          try {
-            await recorder.recordGoalTurnEnd(
-              turn.endingToolCallId,
-              turn.permit,
-            );
-            const chat = this.#getCurrentChat();
-            chat.setCompletedToolCallIds([
-              ...chat.getCompletedToolCallIds(),
-              turn.endingToolCallId,
-            ]);
-          } catch (error) {
-            debugLogger.warn('Failed to record ACP Goal turn end:', error);
-          }
-        }
-      }
-    } catch (error) {
-      debugLogger.warn(
-        `Failed to settle ACP Goal turn: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
-    }
+    await settleAcpGoalTurn({
+      config: this.config,
+      turn,
+      result,
+      failureMessage,
+      recordCompletedToolCallId: (toolCallId) => {
+        const chat = this.#getCurrentChat();
+        chat.setCompletedToolCallIds([
+          ...chat.getCompletedToolCallIds(),
+          toolCallId,
+        ]);
+      },
+    });
   }
 
-  /** The reason a Goal turn that failed pauses with. */
-  #goalFailurePauseReason(failure: string): string {
-    return this.config.getManagedSessionBlock?.()
-      ? GOAL_PAUSE_REASON_MANAGED_SESSION_BLOCKED
-      : goalPauseReasonForFailure(failure);
-  }
-
-  /**
-   * The send options that run a Goal turn's model round on the shared loop
-   * under its permit. The round's own signal is the Goal signal, so the
-   * client leaves a cancelled or cut-short round to `#settleGoalTurn`, and
-   * pauses a Goal itself only when the round fails, loops or hits a cap.
-   */
   #sharedGoalRoundOptions(
     turn: AcpGoalTurn,
     roundSignal: AbortSignal,
   ): Partial<SendMessageOptions> {
-    return {
-      goalPermit: turn.permit,
-      goalTurnKey: turn.turnKey,
-      goalSignal: roundSignal,
-      goalOrigin: turn.origin,
-      getInterruptedGoalPauseReason: (interruption) =>
-        interruption?.cause === 'stop-hook-cap'
-          ? GOAL_PAUSE_REASON_STOP_HOOK_CAP
-          : this.#goalFailurePauseReason(
-              interruption?.failure ?? 'the turn was interrupted',
-            ),
-    };
+    return buildSharedGoalRoundOptions(this.config, turn, roundSignal);
+  }
+
+  #canStartAutomaticTurnUnderGoal(): boolean {
+    return canStartAutomaticTurnUnderGoal(
+      this.config,
+      this.goalQueue,
+      this.heldGoalProposal,
+    );
+  }
+
+  #hasReadyNotificationForGoal(): boolean {
+    return (
+      this.#nextNotificationQueueIndex() >= 0 &&
+      !this.pendingDeletedApiPromptIds &&
+      !this.notificationsPaused &&
+      !this.notificationAdmissionDeferred &&
+      !this.config.getManagedSessionBlock?.()
+    );
+  }
+
+  #hasReadyCronForGoal(): boolean {
+    return (
+      this.#nextCronQueueIndex() >= 0 &&
+      !this.pendingDeletedApiPromptIds &&
+      !this.config.getManagedSessionBlock?.()
+    );
+  }
+
+  #acquireAutomaticGoalTurnLease(automaticAbort: AbortController) {
+    return acquireAutomaticGoalTurnLease({
+      config: this.config,
+      goalQueue: this.goalQueue,
+      heldGoalProposal: this.heldGoalProposal,
+      automaticAbort,
+      onBindActive: (turn) => {
+        this.activeGoalTurn = turn;
+      },
+      onUnbindActive: (turn) => {
+        if (this.activeGoalTurn === turn) this.activeGoalTurn = undefined;
+      },
+      settleGoalTurn: (turn, result, failureMessage) =>
+        this.#settleGoalTurn(turn, result, failureMessage),
+    });
   }
 
   /**
@@ -5370,13 +5186,13 @@ export class Session implements SessionContext {
     this.goalHostUnbind = undefined;
     this.goalRuntimeUnsubscribe?.();
     this.goalRuntimeUnsubscribe = undefined;
-    this.notificationAbortController?.abort();
+    this.notificationAbortController?.abort(SESSION_DISPOSE_ABORT_REASON);
     this.notificationAbortController = null;
     this.notificationProcessing = false;
     this.notificationCompletion = null;
 
     if (this.cronAbortController) {
-      this.cronAbortController.abort();
+      this.cronAbortController.abort(SESSION_DISPOSE_ABORT_REASON);
       this.cronAbortController = null;
     }
     this.cronProcessing = false;
@@ -5882,14 +5698,14 @@ export class Session implements SessionContext {
 
     // Cancel any in-progress cron execution
     if (this.cronAbortController) {
-      this.cronAbortController.abort();
+      this.cronAbortController.abort(abortReason);
       this.cronAbortController = null;
       this.cronQueue = [];
       this.cronProcessing = false;
     }
 
     if (this.notificationAbortController) {
-      this.notificationAbortController.abort();
+      this.notificationAbortController.abort(abortReason);
       this.notificationAbortController = null;
     }
     this.notificationsPaused = true;
@@ -6352,7 +6168,7 @@ export class Session implements SessionContext {
     }
     // Abort any in-progress cron execution (user prompt takes priority)
     if (this.cronAbortController) {
-      this.cronAbortController.abort();
+      this.cronAbortController.abort(NEW_PROMPT_ABORT_REASON);
       this.cronAbortController = null;
       this.cronQueue = [];
       this.cronProcessing = false;
@@ -6379,7 +6195,7 @@ export class Session implements SessionContext {
     // prompt. Abort it before awaiting the drain so user input is not blocked
     // behind notification tool calls.
     if (this.notificationAbortController) {
-      this.notificationAbortController.abort();
+      this.notificationAbortController.abort(NEW_PROMPT_ABORT_REASON);
       this.notificationAbortController = null;
       this.notificationProcessing = false;
     }
@@ -9495,6 +9311,8 @@ export class Session implements SessionContext {
     signal: AbortSignal;
     responseCapture: AgentResponseCapture;
     label: string;
+    /** Claimed Goal turn permit when running while a Goal owns the model. */
+    goalTurn?: AcpGoalTurn;
     /**
      * Called once the turn's message reached history: sent, before its
      * response is recorded, or kept whole when it was not.
@@ -9555,6 +9373,11 @@ export class Session implements SessionContext {
         );
         let stoppedShort = false;
         let requestUnsent = () => true;
+        const responseInterrupt = this.#openResponseInterrupt(
+          signal,
+          () => true,
+          false,
+        );
         const round = await this.#runSharedRound({
           message,
           promptId,
@@ -9568,6 +9391,11 @@ export class Session implements SessionContext {
               interactionSpan: turn.interactionSpan,
             }),
             ...(first && turn.options),
+            ...(turn.goalTurn &&
+              this.#sharedGoalRoundOptions(
+                turn.goalTurn,
+                responseInterrupt.signal,
+              )),
           },
           stopPolicies,
           sharedToolBatch,
@@ -9577,11 +9405,7 @@ export class Session implements SessionContext {
           signal,
           signalAbortedBySession: true,
           responseCapture,
-          responseInterrupt: this.#openResponseInterrupt(
-            signal,
-            () => true,
-            false,
-          ),
+          responseInterrupt,
           functionCalls,
           toolRequests,
           preparationTracker,
@@ -9595,8 +9419,17 @@ export class Session implements SessionContext {
             emitResponseUsage = open.emitResponseUsage;
           },
           // Kept as the first event of its response arrives, before the
-          // client records the response.
+          // client records the response. Do not mark the Goal continuation
+          // delivered: the notification/cron text replaced it, so the
+          // Goal's own notice stays owed to the next continuation.
           onModelStarted: () => {
+            if (
+              turn.goalTurn &&
+              !turn.goalTurn.modelStarted &&
+              !requestUnsent()
+            ) {
+              turn.goalTurn.modelStarted = true;
+            }
             if (first && !requestUnsent()) keepMessage(true);
           },
           onSettled: (pushed) => {
@@ -9605,6 +9438,7 @@ export class Session implements SessionContext {
           onContinuation: resetToolLoopState,
           onLoopStop: () => {
             stoppedShort = true;
+            if (turn.goalTurn) turn.goalTurn.loopStopped = true;
             return 'end_turn';
           },
         });
@@ -9660,6 +9494,7 @@ export class Session implements SessionContext {
         nextMessage = next.message;
         if (toolRun.loopDetected) {
           this.todoStopGuard.suspend();
+          if (turn.goalTurn) turn.goalTurn.loopStopped = true;
           await this.#preserveStoppedToolRun(toolRun, signal);
           return {
             stopReason: getAbortAwareEndTurnStopReason(signal),
@@ -13230,6 +13065,7 @@ export class Session implements SessionContext {
     if (this.goalProcessing) return;
     if (this.notificationProcessing) return;
     if (this.#deferAutomaticQueueDrainUntilTurnsSettle()) return;
+    if (!this.#canStartAutomaticTurnUnderGoal()) return;
     if (this.#nextCronQueueIndex() < 0) return;
     await this.runExclusiveAutomaticHistoryMutation(() =>
       this.#drainCronQueueExclusive(),
@@ -13242,6 +13078,7 @@ export class Session implements SessionContext {
     if (this.#isAutomaticWorkHeld()) return;
     if (this.pendingPrompt || this.notificationProcessing) return;
     if (this.#deferAutomaticQueueDrainUntilTurnsSettle()) return;
+    if (!this.#canStartAutomaticTurnUnderGoal()) return;
     if (this.#nextCronQueueIndex() < 0) return;
     try {
       await this.assertCanStartTurn();
@@ -13258,6 +13095,7 @@ export class Session implements SessionContext {
       this.pendingPrompt ||
       this.goalProcessing ||
       this.notificationProcessing ||
+      !this.#canStartAutomaticTurnUnderGoal() ||
       this.#nextCronQueueIndex() < 0
     ) {
       return;
@@ -13273,6 +13111,7 @@ export class Session implements SessionContext {
 
     try {
       while (this.cronQueue.length > 0) {
+        if (!this.#canStartAutomaticTurnUnderGoal()) break;
         const nextIndex = this.#nextCronQueueIndex();
         if (nextIndex < 0) break;
         const [item] = this.cronQueue.splice(nextIndex, 1);
@@ -13375,6 +13214,9 @@ export class Session implements SessionContext {
           this.config.getSessionId() + '########cron' + Date.now();
         let cronHadError = false;
         let cronCompleted = false;
+        let goalLease: AutomaticGoalTurnLease | undefined;
+        let cronGoalResult: PromptResponse | undefined;
+        let cronFailureMessage: string | undefined;
         const responseCapture: AgentResponseCapture = {
           ...(item.deliveryTargets
             ? { channelDelivery: { finalText: '' } }
@@ -13520,6 +13362,19 @@ export class Session implements SessionContext {
                       // autonomous branch above, so there is no "not present" echo.
                       'Loop tick — loop.md temporarily unavailable';
 
+              const acquiredGoal = this.#acquireAutomaticGoalTurnLease(ac);
+              if (acquiredGoal.status === 'unavailable') {
+                this.cronQueue.unshift(item);
+                return;
+              }
+              if (acquiredGoal.status === 'acquired') {
+                goalLease = acquiredGoal.lease;
+                if (ac.signal.aborted) {
+                  this.cronQueue.unshift(item);
+                  return;
+                }
+              }
+
               // Echo the cron prompt as a user message so the client sees it
               await this.sendUpdate({
                 sessionUpdate: 'user_message_chunk',
@@ -13539,30 +13394,36 @@ export class Session implements SessionContext {
                   message: [{ text: modelText }],
                   displayText: echoText,
                 };
-                const result = await this.#runAutomaticTurnOnSharedLoop({
-                  message: { role: 'user', parts: [{ text: modelText }] },
-                  type: SendMessageType.Cron,
-                  options: {
-                    userTurn: { promptId },
-                    todoWorkChainId: item.todoWorkChainId,
-                  },
-                  interactionSpan: getActiveInteractionSpan(promptId),
-                  promptId,
-                  signal: ac.signal,
-                  responseCapture,
-                  label: 'cron/loop tick',
-                  onMessageKept: (sent) => {
-                    recordUserTurn(this.config, cronRecord);
-                    // Committed once the block reached the model, so the next
-                    // tick can tell it unchanged.
-                    if (sent && loopTick) {
-                      this.loopTickResolver?.markDelivered();
-                    }
-                  },
-                  onRound: () => {
-                    turnCount++;
-                  },
-                });
+                const result = await runWithOptionalGoalContext(
+                  goalLease?.turn,
+                  () =>
+                    this.#runAutomaticTurnOnSharedLoop({
+                      message: { role: 'user', parts: [{ text: modelText }] },
+                      type: SendMessageType.Cron,
+                      options: {
+                        userTurn: { promptId },
+                        todoWorkChainId: item.todoWorkChainId,
+                      },
+                      interactionSpan: getActiveInteractionSpan(promptId),
+                      promptId,
+                      signal: ac.signal,
+                      responseCapture,
+                      label: 'cron/loop tick',
+                      ...(goalLease ? { goalTurn: goalLease.turn } : {}),
+                      onMessageKept: (sent) => {
+                        recordUserTurn(this.config, cronRecord);
+                        // Committed once the block reached the model, so the next
+                        // tick can tell it unchanged.
+                        if (sent && loopTick) {
+                          this.loopTickResolver?.markDelivered();
+                        }
+                      },
+                      onRound: () => {
+                        turnCount++;
+                      },
+                    }),
+                );
+                cronGoalResult = { stopReason: result.stopReason };
                 if (result.stopReason === 'max_tokens') {
                   this.#stopCronAfterTokenLimit();
                 }
@@ -13844,14 +13705,17 @@ export class Session implements SessionContext {
               }
               this.todoStopGuard.pauseForTrustedRetry();
               cronHadError = true;
+              cronFailureMessage =
+                error instanceof Error ? error.message : String(error);
               debugLogger.error('Error processing cron prompt:', error);
-              const msg = `[${item.source} error] ${
-                error instanceof Error ? error.message : String(error)
-              }`;
+              const msg = `[${item.source} error] ${cronFailureMessage}`;
               await this.messageEmitter.emitNotice(msg);
             } finally {
               await this.messageEmitter.flushBestEffort();
               await this.#keepUnsentEarlyMidTurnInput(ac.signal);
+              if (goalLease) {
+                await goalLease.settle(cronGoalResult, cronFailureMessage);
+              }
               this.config.endAutomaticActiveTodoWorkChain(promptId);
               if (this.cronAbortController === ac) {
                 this.cronAbortController = null;
@@ -14705,6 +14569,7 @@ export class Session implements SessionContext {
       return;
     }
     if (this.#deferAutomaticQueueDrainUntilTurnsSettle()) return;
+    if (!this.#canStartAutomaticTurnUnderGoal()) return;
     if (this.notificationQueue.length === 0) return;
     if (this.#nextNotificationQueueIndex() < 0) return;
 
@@ -14722,6 +14587,7 @@ export class Session implements SessionContext {
       return;
     }
     if (this.#deferAutomaticQueueDrainUntilTurnsSettle()) return;
+    if (!this.#canStartAutomaticTurnUnderGoal()) return;
     if (this.notificationQueue.length === 0) return;
     if (this.#nextNotificationQueueIndex() < 0) return;
 
@@ -14736,6 +14602,7 @@ export class Session implements SessionContext {
         this.#deferBackgroundAdmission(
           this.notificationQueue.splice(index, 1)[0],
         );
+      void this.#drainGoalQueue();
       return;
     }
     if (
@@ -14746,6 +14613,7 @@ export class Session implements SessionContext {
       this.goalProcessing ||
       this.cronProcessing ||
       this.cronAbortController ||
+      !this.#canStartAutomaticTurnUnderGoal() ||
       this.#nextNotificationQueueIndex() < 0
     ) {
       return;
@@ -14768,7 +14636,8 @@ export class Session implements SessionContext {
           this.pendingPrompt ||
           this.goalProcessing ||
           this.cronProcessing ||
-          this.cronAbortController
+          this.cronAbortController ||
+          !this.#canStartAutomaticTurnUnderGoal()
         ) {
           break;
         }
@@ -14871,7 +14740,8 @@ export class Session implements SessionContext {
         !this.pendingPrompt &&
         !this.goalProcessing &&
         !this.cronProcessing &&
-        !this.cronAbortController
+        !this.cronAbortController &&
+        this.#canStartAutomaticTurnUnderGoal()
       ) {
         void this.#drainNotificationQueue();
       }
@@ -14914,6 +14784,9 @@ export class Session implements SessionContext {
         let responseSegmentEmitted = false;
         let responseTurnComplete = false;
         let admitted = false;
+        let goalLease: AutomaticGoalTurnLease | undefined;
+        let notificationGoalResult: PromptResponse | undefined;
+        let notificationFailureMessage: string | undefined;
         const finishBackgroundNotificationTurn = async (
           reason: PromptResponse['stopReason'],
           partial = false,
@@ -15013,6 +14886,22 @@ export class Session implements SessionContext {
             await finishBackgroundNotificationTurn('cancelled', true);
             return;
           }
+          const acquiredGoal = this.#acquireAutomaticGoalTurnLease(ac);
+          if (acquiredGoal.status === 'unavailable') {
+            delete item.turn;
+            this.notificationQueue.unshift(item);
+            await finishBackgroundNotificationTurn('cancelled', true);
+            return;
+          }
+          if (acquiredGoal.status === 'acquired') {
+            goalLease = acquiredGoal.lease;
+            if (ac.signal.aborted) {
+              delete item.turn;
+              this.notificationQueue.unshift(item);
+              await finishBackgroundNotificationTurn('cancelled', true);
+              return;
+            }
+          }
           this.config.startAutomaticActiveTodoWorkChain(
             promptId,
             item.todoWorkChainId,
@@ -15111,21 +15000,28 @@ export class Session implements SessionContext {
           // as one background message once it ended.
           logAgentLoopEntry(this.config, 'acp');
           if (this.config.isUnifiedAgentLoopEnabled?.('acp') === true) {
-            const result = await this.#runAutomaticTurnOnSharedLoop({
-              message: nextMessage,
-              type: SendMessageType.Notification,
-              options: {
-                userTurn: { promptId },
-                todoWorkChainId: item.todoWorkChainId,
-              },
-              promptId,
-              signal: ac.signal,
-              responseCapture: {
-                agentOutput: new AgentOutputMessageCapture(this.config),
-                backgroundResponse: emitBackgroundResponse,
-              },
-              label: 'background notification',
-            });
+            const initialMessage = nextMessage;
+            const result = await runWithOptionalGoalContext(
+              goalLease?.turn,
+              () =>
+                this.#runAutomaticTurnOnSharedLoop({
+                  message: initialMessage,
+                  type: SendMessageType.Notification,
+                  options: {
+                    userTurn: { promptId },
+                    todoWorkChainId: item.todoWorkChainId,
+                  },
+                  promptId,
+                  signal: ac.signal,
+                  responseCapture: {
+                    agentOutput: new AgentOutputMessageCapture(this.config),
+                    backgroundResponse: emitBackgroundResponse,
+                  },
+                  label: 'background notification',
+                  ...(goalLease ? { goalTurn: goalLease.turn } : {}),
+                }),
+            );
+            notificationGoalResult = { stopReason: result.stopReason };
             await finishBackgroundNotificationTurn(
               ac.signal.aborted ? 'cancelled' : result.stopReason,
               ac.signal.aborted ||
@@ -15375,6 +15271,7 @@ export class Session implements SessionContext {
           this.todoStopGuard.pauseForTrustedRetry();
           debugLogger.error('Error processing background notification:', error);
           const msg = error instanceof Error ? error.message : String(error);
+          notificationFailureMessage = msg;
           try {
             await this.messageEmitter.emitNotice(`[notification error] ${msg}`);
           } catch (emitError) {
@@ -15387,6 +15284,12 @@ export class Session implements SessionContext {
           }
         } finally {
           await this.messageEmitter.flushBestEffort();
+          if (goalLease) {
+            await goalLease.settle(
+              notificationGoalResult,
+              notificationFailureMessage,
+            );
+          }
           this.config.endAutomaticActiveTodoWorkChain(promptId);
           if (admitted && !channelTask)
             this.finishedBackgroundTurnId = promptId;
@@ -15683,7 +15586,11 @@ export class Session implements SessionContext {
       };
     }
     const goalTurnId = goalTurnContext.getStore()?.turnId;
-    if (goalTurnId && goalTurnId === this.activeGoalTurn?.permit.turnId) {
+    if (
+      this.goalProcessing &&
+      goalTurnId &&
+      goalTurnId === this.activeGoalTurn?.permit.turnId
+    ) {
       return { ...params, _meta: { ...params._meta, goalTurnId } };
     }
     return params;
