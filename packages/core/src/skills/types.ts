@@ -323,8 +323,10 @@ export function parseAllowedToolsField(
  * depends on. Accepts a single string or a list of strings; entries are
  * trimmed and comma-joined shorthand (`mcp: "github, notion"`) is split,
  * so padded or comma-separated values never invent a server name no
- * configuration can match (#17323 F4). Anything else is ignored so
- * malformed entries never break skill loading (#17317).
+ * configuration can match (#17323 F4). Brackets around a flow-style list
+ * (`mcp: [jira, confluence]`) are dropped for the same reason: the simple
+ * parser used as a fallback hands that shape over as one string. Anything
+ * else is ignored so malformed entries never break skill loading (#17317).
  */
 export function parseMcpServersField(
   frontmatter: Record<string, unknown>,
@@ -332,6 +334,7 @@ export function parseMcpServersField(
   const raw = frontmatter['mcp'];
   const normalize = (v: string): string[] =>
     v
+      .replace(/^\[|\]$/g, '')
       .split(',')
       .map((part) => part.trim())
       .filter((part) => part.length > 0);

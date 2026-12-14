@@ -517,9 +517,10 @@ Accepted shapes:
 - A list of server names: `mcp: [jira, confluence]`
 - Comma-separated shorthand is accepted, and surrounding whitespace is ignored: `mcp: "jira, confluence"`
 
-The check distinguishes two cases:
+The check distinguishes three cases:
 
 - **Not configured**: the server name does not appear in any `mcpServers` block — the warning says to add it to `settings.json` and restart.
-- **Configured but unusable**: the server is in your configuration but has been excluded (`mcp.excluded`) or is blocked by an allow-list (`mcp.allowed`) — the warning says to remove the exclusion or add to the allow-list, not to re-add the server.
+- **Configured but unusable**: the server is in your configuration but its tools are kept out of the session — it is excluded (`mcp.excluded`), not on the allow-list (`mcp.allowed`) or awaiting approval in `/mcp` — or it was removed from the configuration earlier in this session. The warning names the reason and the step that lifts it.
+- **Configured but not loaded**: sessions that run tools in a sandbox or a managed engine load no MCP servers, and safe mode loads only the servers passed with `--mcp-config`. The warning says so, since there is nothing to add to the configuration.
 
 This is a presence check only: installing or enabling servers remains a manual configuration step.

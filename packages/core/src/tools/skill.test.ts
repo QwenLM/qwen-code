@@ -352,6 +352,25 @@ describe('SkillTool', () => {
     expect(text).not.toContain('not configured');
   });
 
+  it('reports a configured but unloaded dependency (#17323 R12-1)', async () => {
+    const skill = mcpSkill('mcp-unloaded', ['github', 'missing-server']);
+    setSkills([skill]);
+    loads(skill);
+    // Sandbox / managed / safe-mode shape: github is in the merged map and
+    // carries no admission reason, but the session loads no servers.
+    setMcpServers();
+    setUnavailableReasons({});
+    (
+      config as unknown as { getMcpServerNames: ReturnType<typeof vi.fn> }
+    ).getMcpServerNames = vi.fn().mockReturnValue(['github']);
+
+    const text = await execText('mcp-unloaded');
+    expect(text).toContain('configured but not loaded in this session: github');
+    // "Add it to settings.json" is advice for missing-server alone.
+    expect(text).toContain('not configured: missing-server');
+    expect(text).not.toContain('not configured: github');
+  });
+
   it('adds no MCP warning when all declared servers are registered (#17317)', async () => {
     const skill = mcpSkill('mcp-satisfied', ['github']);
     setSkills([skill]);

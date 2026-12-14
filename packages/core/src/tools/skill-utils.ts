@@ -120,6 +120,10 @@ const UNAVAILABLE_GUIDANCE: Record<McpServerUnavailableReason, string> = {
  * an excluded dependency as usable (#17323 F1). Only names with no
  * unavailable reason AND no registration are "not configured" (#17323 F2:
  * an allow-list-blocked server must not be told to edit settings.json).
+ * A name that is configured but absent from what this session loaded is
+ * "not loaded": sandboxed and managed sessions load no MCP servers and
+ * safe mode loads only the caller's own, so `getMcpServers()` is empty or
+ * partial there while the configuration still lists the name.
  */
 export function buildMcpDependencyWarning(
   config: Config,
@@ -127,7 +131,9 @@ export function buildMcpDependencyWarning(
 ): string {
   if (!skill.mcpServers || skill.mcpServers.length === 0) return '';
   const usable = new Set(Object.keys(config.getMcpServers?.() ?? {}));
+  const configured = new Set(config.getMcpServerNames?.() ?? []);
   const missing: string[] = [];
+  const notLoaded: string[] = [];
   const unusable: Array<{ name: string; reason: McpServerUnavailableReason }> =
     [];
   for (const name of skill.mcpServers) {
@@ -135,7 +141,7 @@ export function buildMcpDependencyWarning(
     if (reason) {
       unusable.push({ name, reason });
     } else if (!usable.has(name)) {
-      missing.push(name);
+      (configured.has(name) ? notLoaded : missing).push(name);
     }
   }
   let warning = '';
@@ -145,6 +151,14 @@ export function buildMcpDependencyWarning(
       `${missing.join(', ')}. Add them to settings.json ` +
       `"mcpServers" (or the equivalent managed config) and restart, or ` +
       `skill tool calls that need them will fail.`;
+  }
+  if (notLoaded.length > 0) {
+    warning +=
+      ` Warning: this skill declares MCP dependencies that are configured ` +
+      `but not loaded in this session: ${notLoaded.join(', ')}. They are ` +
+      `already in your MCP configuration — sandboxed and managed sessions ` +
+      `load no MCP servers, and safe mode loads only the servers passed ` +
+      `with --mcp-config — so skill tool calls that need them will fail.`;
   }
   if (unusable.length > 0) {
     const guidance = [

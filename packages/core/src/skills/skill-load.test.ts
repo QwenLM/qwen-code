@@ -95,7 +95,9 @@ describe('skill-load', () => {
               ? 'github'
               : yamlString.includes('mcp: jira, ')
                 ? 'jira, '
-                : ' github, notion ';
+                : yamlString.includes('mcp: [jira, confluence]')
+                  ? '[jira, confluence]'
+                  : ' github, notion ';
         return { ...base, mcp };
       }
       return { ...base }; // Default case
@@ -133,6 +135,13 @@ describe('skill-load', () => {
       expect(parse({ extra: ['mcp: " github, notion "'] }).mcpServers).toEqual([
         'github',
         'notion',
+      ]);
+      // A flow-style list reaches this field as one bracketed string when the
+      // frontmatter falls back to the simple YAML parser; the brackets must
+      // not end up inside the names.
+      expect(parse({ extra: ['mcp: [jira, confluence]'] }).mcpServers).toEqual([
+        'jira',
+        'confluence',
       ]);
       // A malformed value never breaks loading.
       expect(
