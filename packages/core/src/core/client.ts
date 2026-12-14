@@ -28,6 +28,7 @@ import type {
   PartListUnion,
   Tool,
 } from '@google/genai';
+import { ImageGenerationReminder } from './image-generation-reminder.js';
 import { buildAdvisorReminder } from './advisor-policy.js';
 import { isDeferredToolBridgeAvailable } from '../tools/tool-search.js';
 import { createUserContent } from './genai-compat.js';
@@ -814,6 +815,7 @@ export class LlmClient {
   private eagerlyRevealedMcpToolNames = new Set<string>();
   private pendingAddedMcpTools = new Map<string, DeferredToolSummary>();
   private pendingRemovedMcpToolNames = new Set<string>();
+  private readonly imageReminder = new ImageGenerationReminder();
   private announcedMcpServerInstructions = new Map<string, string>();
   private pendingMcpServerInstructions = new Map<string, string>();
   private warnedAboutUnreachableEagerTools = false;
@@ -3326,6 +3328,10 @@ export class LlmClient {
         this.setTools({ skipHistoryReveal: true }),
       );
       signal?.throwIfAborted();
+      // Compaction retains the session, including any not-yet-announced change.
+      if (sessionStartSource !== SessionStartSource.Compact) {
+        this.imageReminder.reset(this.config);
+      }
 
       finishProfile(true);
       return this.chat;
@@ -5235,6 +5241,7 @@ export class LlmClient {
         } catch (error) {
           debugLogger.warn('drainPendingAddedMcpToolsReminder failed', error);
         }
+        this.imageReminder.drain(this.config, this.getChat());
         try {
           await this.drainSkillAndCommandReminders();
         } catch (error) {
