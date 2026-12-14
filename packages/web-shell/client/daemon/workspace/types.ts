@@ -114,6 +114,7 @@ import type {
   DaemonSessionExportFormat,
   DaemonSessionExportResult,
   DaemonStatusReport,
+  DaemonStatusHealthReport,
   DaemonStatusReportDetail,
   DaemonStatusRequestOptions,
   DaemonUsageDashboard,
@@ -778,9 +779,17 @@ export interface DaemonWorkspaceActions
 
   // Daemon status (read-only)
   loadDaemonStatus(
-    detail?: DaemonStatusReportDetail,
+    detail: 'health',
+    options?: DaemonStatusRequestOptions,
+  ): Promise<DaemonStatusHealthReport>;
+  loadDaemonStatus(
+    detail?: 'summary' | 'full',
     options?: DaemonStatusRequestOptions,
   ): Promise<DaemonStatusReport>;
+  loadDaemonStatus(
+    detail?: DaemonStatusReportDetail,
+    options?: DaemonStatusRequestOptions,
+  ): Promise<DaemonStatusReport | DaemonStatusHealthReport>;
 
   // Token-usage dashboard (read-only)
   loadUsageDashboard(opts?: {

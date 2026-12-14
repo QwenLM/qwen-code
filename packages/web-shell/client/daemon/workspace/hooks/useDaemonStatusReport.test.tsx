@@ -13,12 +13,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // The real provider memoizes its actions object; mirror that with a stable
 // reference so `load`/`reload` identities stay put (a fresh object each render
 // would loop the resource effect).
-const { loadDaemonStatus, actions } = vi.hoisted(() => {
+const { loadDaemonStatus, actions, workspace } = vi.hoisted(() => {
   const fn = vi.fn();
-  return { loadDaemonStatus: fn, actions: { loadDaemonStatus: fn } };
+  const act = { loadDaemonStatus: fn };
+  return {
+    loadDaemonStatus: fn,
+    actions: act,
+    workspace: {
+      actions: act,
+      capabilities: undefined as { features: string[] } | undefined,
+      client: {} as object,
+    },
+  };
 });
 vi.mock('../DaemonWorkspaceProvider.js', () => ({
   useDaemonWorkspaceActions: () => actions,
+  useOptionalDaemonWorkspace: () => workspace,
 }));
 
 const { useDaemonStatusReport } = await import('./useDaemonStatusReport.js');
@@ -32,6 +42,8 @@ describe('useDaemonStatusReport', () => {
     document.body.appendChild(container);
     root = createRoot(container);
     loadDaemonStatus.mockReset();
+    workspace.capabilities = undefined;
+    workspace.client = {};
   });
 
   afterEach(() => {
@@ -82,5 +94,90 @@ describe('useDaemonStatusReport', () => {
       root.render((<Default />) as ReactNode);
     });
     expect(loadDaemonStatus).toHaveBeenCalledWith('summary');
+  });
+
+  it('requests incremental metricsSince on subsequent polls and resyncs full series on daemon runId change', async () => {
+    workspace.capabilities = {
+      features: ['daemon_status', 'daemon_status_lightweight'],
+    };
+    const makeBucket = (t: number) => ({
+      t,
+      reqCount: 1,
+      req4xx: 0,
+      req5xx: 0,
+      reqP95Ms: 5,
+      prompts: 0,
+      inTok: 0,
+      outTok: 0,
+      cachedTok: 0,
+      thoughtTok: 0,
+      rssBytes: 100,
+      childRssBytes: 0,
+      heapBytes: 50,
+      lagP99Ms: 20,
+      activeSess: 1,
+      activePrompts: 0,
+      sse: 0,
+    });
+    const makeReport = (runId: string, ts: number[]) => ({
+      v: 1,
+      detail: 'summary',
+      status: 'ok',
+      issues: [],
+      daemon: {
+        pid: 1,
+        uptimeMs: 1000,
+        mode: 'http-bridge',
+        workspaceCwd: '/w',
+        runId,
+      },
+      runtime: { metrics: { series: ts.map(makeBucket) } },
+    });
+
+    loadDaemonStatus
+      .mockResolvedValueOnce(makeReport('run-1', [10_000, 15_000]))
+      .mockResolvedValueOnce(makeReport('run-1', [20_000]))
+      // Daemon restarted: incremental response carries new runId -> triggers full resync.
+      .mockResolvedValueOnce(makeReport('run-2', [30_000]))
+      .mockResolvedValueOnce(makeReport('run-2', [25_000, 30_000]));
+
+    let latest: ReturnType<typeof useDaemonStatusReport> | undefined;
+    function Incremental() {
+      latest = useDaemonStatusReport({
+        autoLoad: true,
+        detail: 'summary',
+        incrementalMetrics: true,
+      });
+      return null;
+    }
+
+    await act(async () => {
+      root.render((<Incremental />) as ReactNode);
+    });
+    expect(loadDaemonStatus).toHaveBeenNthCalledWith(1, 'summary');
+    expect(latest?.report?.runtime.metrics?.series.map((b) => b.t)).toEqual([
+      10_000, 15_000,
+    ]);
+
+    await act(async () => {
+      await latest!.reload();
+    });
+    expect(loadDaemonStatus).toHaveBeenNthCalledWith(2, 'summary', {
+      metricsSince: 15_000,
+    });
+    expect(latest?.report?.runtime.metrics?.series.map((b) => b.t)).toEqual([
+      10_000, 15_000, 20_000,
+    ]);
+
+    await act(async () => {
+      await latest!.reload();
+    });
+    expect(loadDaemonStatus).toHaveBeenNthCalledWith(3, 'summary', {
+      metricsSince: 20_000,
+    });
+    expect(loadDaemonStatus).toHaveBeenNthCalledWith(4, 'summary');
+    expect(latest?.report?.runtime.metrics?.series.map((b) => b.t)).toEqual([
+      25_000, 30_000,
+    ]);
   });
 });

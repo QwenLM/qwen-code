@@ -625,6 +625,19 @@ Validation and authorization failures are synchronous HTTP errors using `{ "erro
 `daemon_status` advertises `GET /daemon/status`, the consolidated read-only
 operator diagnostic snapshot documented below.
 
+`daemon_status_lightweight` advertises lightweight polling options on
+`GET /daemon/status` (on both the ready runtime and bootstrap apps):
+`?detail=health` returns a compact `<1.5 KB` health envelope (`v`, `detail`,
+`generatedAt`, `status`, `issues`, compact `daemon`, and
+`runtime.{activity, memory.pressure, loadAdmission, diskSpace}` with
+`diskSpace.mounts` filtered to non-`ok` alerting mounts) with the exact
+same issue rollup as `detail=summary` while omitting `capabilities`, `limits`,
+`workspaces`, `security`, and `runtime.metrics`; `?metricsSince=<timestampMs>`
+(strict non-negative finite integer; invalid values return `400
+invalid_metrics_since`) filters `runtime.metrics.series` to buckets with
+`t > metricsSince` while keeping `runtime.metrics` present so incremental
+pollers can merge new buckets into a local 180-bucket window.
+
 `daemon_update` advertises the process-global `GET /daemon/update`,
 `POST /daemon/update/prepare`, and `POST /daemon/update/restart` surface.
 
@@ -3027,7 +3040,12 @@ names only; clients must not expect skill bodies or paths over this route.
 }
 ```
 
-This route is a read-only out-of-band snapshot. It is intentionally not a
+This route is a read-only out-of-band snapshot. Both `GET /session/:id/tasks`
+and `GET /session/:id/stats` emit deterministic weak `ETag` validators with
+`Cache-Control: private, no-cache` and return `304 Not Modified` on matching
+`If-None-Match` (excluding wall-clock derived fields `now`, running-task
+`runtimeMs`, and `durationMs` from the digest so steady-state polls revalidate
+without resending full JSON bodies). It is intentionally not a
 prompt and can be queried while the session is streaming. Agent, shell, and
 monitor registry entries contain only whitelisted metadata; controllers,
 timers, offsets, pending messages, and raw registry objects are never
