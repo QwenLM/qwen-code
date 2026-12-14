@@ -2518,6 +2518,15 @@ describe('git extension helpers', () => {
         'GitHub release-based extensions are not supported for SSH. You must use an HTTPS URI with a personal access token to download releases from private repositories. You can set your personal access token in the GITHUB_TOKEN environment variable and install the extension via SSH.',
       ));
 
+    it.each([
+      'git@gitlab.com:owner/repo.git',
+      'git@owned.invalid:owner/repo.git',
+      'git@github.com.evil.com:owner/repo.git',
+      'ssh-user@corp.example:owner/repo.git',
+    ])('should fail on a non-GitHub SCP SSH URL (%s)', (source) =>
+      expectInvalid(source),
+    );
+
     it('should fail on a non-GitHub URL', () =>
       expectInvalid('https://example.com/owner/repo.git'));
 

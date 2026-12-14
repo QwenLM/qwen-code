@@ -75,6 +75,7 @@ import type {
 import { SettingScope } from '../../config/settings.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import { loadMcpApprovals } from '../../config/mcpApprovals.js';
+import { getDisplayMcpServerConfig } from '../../config/mcpServers.js';
 import { getPersistScopeForModelSelection } from '../../config/modelProvidersScope.js';
 import { switchPrimaryModel } from '../models/primary-model-switch.js';
 import { t } from '../../i18n/index.js';
@@ -934,7 +935,8 @@ export function buildMcpServers(
   const resourceRegistry = config?.getResourceRegistry?.();
   const infos: McpServerInfo[] = [];
   for (const [name, serverConfig] of Object.entries(servers)) {
-    const typedConfig = serverConfig as {
+    const displayConfig = getDisplayMcpServerConfig(config, name, serverConfig);
+    const typedConfig = displayConfig as {
       extensionName?: string;
       scope?: string;
       command?: string;

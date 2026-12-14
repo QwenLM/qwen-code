@@ -286,6 +286,8 @@ export default {
   'toolDisplayName.AutofixPr': 'toolDisplayName.AutofixPr',
   'toolDisplayName.LoopWakeup': 'toolDisplayName.LoopWakeup',
   'toolDisplayName.CreateSubSession': 'toolDisplayName.CreateSubSession',
+  'toolDisplayName.ListSubSessions': 'toolDisplayName.ListSubSessions',
+  'toolDisplayName.WaitSubSessions': 'toolDisplayName.WaitSubSessions',
   'toolDisplayName.ListAgents': 'toolDisplayName.ListAgents',
   'toolDisplayName.TaskCreate': 'toolDisplayName.TaskCreate',
   'toolDisplayName.TaskUpdate': 'toolDisplayName.TaskUpdate',
@@ -780,6 +782,9 @@ export default {
   'Stopped because': 'Stopped because',
   'Version:': 'Version:',
   'Status:': 'Status:',
+  'Key:': 'Key:',
+  'Mute:': 'Mute:',
+  'Health:': 'Health:',
   'Are you sure you want to uninstall extension "{{name}}"?':
     'Are you sure you want to uninstall extension "{{name}}"?',
   'This action cannot be undone.': 'This action cannot be undone.',
@@ -798,8 +803,12 @@ export default {
   'disabled (not approved)': 'disabled (not approved)',
   'disabled (rejected)': 'disabled (rejected)',
   'disabled (folder not trusted)': 'disabled (folder not trusted)',
+  'disabled (persistently disabled in settings)':
+    'disabled (persistently disabled in settings)',
   'disabled (turned off for this session)':
     'disabled (turned off for this session)',
+  'disabled (auto-muted after repeated failures)':
+    'disabled (auto-muted after repeated failures)',
   'View Details': 'View Details',
   'Update failed:': 'Update failed:',
   'Updating {{name}}...': 'Updating {{name}}...',
@@ -1126,6 +1135,7 @@ export default {
     'Extension "{{name}}" has no settings to configure.',
   'Settings for "{{name}}":': 'Settings for "{{name}}":',
   '(workspace)': '(workspace)',
+  '(workspace default)': '(workspace default)',
   '(user)': '(user)',
   '[not set]': '[not set]',
   '[value stored in keychain]': '[value stored in keychain]',
@@ -1207,8 +1217,6 @@ export default {
   'No hook events found.': 'No hook events found.',
   '{{count}} hook configured': '{{count}} hook configured',
   '{{count}} hooks configured': '{{count}} hooks configured',
-  'This menu is read-only. To add or modify hooks, edit settings.json directly or ask Qwen Code.':
-    'This menu is read-only. To add or modify hooks, edit settings.json directly or ask Qwen Code.',
   'Reopen this menu to reload hook definitions.':
     'Reopen this menu to reload hook definitions.',
   'Hook controls and HTTP security settings require a restart.':
@@ -2850,6 +2858,8 @@ export default {
     'Unable to check for updates: {{reason}}',
   'Update successful! The new version will be used on your next run.':
     'Update successful! The new version will be used on your next run.',
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    'An update is already in progress. Restart Qwen Code when it finishes.',
   'Update downloaded. It will be applied after you exit this session.':
     'Update downloaded. It will be applied after you exit this session.',
   'Update failed: {{error}}': 'Update failed: {{error}}',
@@ -3058,6 +3068,112 @@ export default {
     'Tip: Use /btw to ask a quick side question without interrupting the current work',
   '(The model tried to call {{tool}} instead of answering directly. Try rephrasing or ask in the main conversation.)':
     '(The model tried to call {{tool}} instead of answering directly. Try rephrasing or ask in the main conversation.)',
+  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
+    'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]',
+  'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.':
+    'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.',
+  'The all-hooks switch is saved, but its value is read when a session is initialized; restart this session to apply it.':
+    'The all-hooks switch is saved, but its value is read when a session is initialized; restart this session to apply it.',
+  'Settings could not be read; the previous hooks are still active.':
+    'Settings could not be read; the previous hooks are still active.',
+  'System settings could not be read ({{paths}}); hooks from them are unchanged, and other hook edits were applied.':
+    'System settings could not be read ({{paths}}); hooks from them are unchanged, and other hook edits were applied.',
+  'Settings written to {{scope}} could not be reloaded.':
+    'Settings written to {{scope}} could not be reloaded.',
+  'Workspace settings are not active here; use --scope user.':
+    'Workspace settings are not active here; use --scope user.',
+  'No {{event}} hooks are configured in {{scope}} settings.':
+    'No {{event}} hooks are configured in {{scope}} settings.',
+  'The {{event}} definition no longer exists.':
+    'The {{event}} definition no longer exists.',
+  'Already disabled in user settings: {{key}}.':
+    'Already disabled in user settings: {{key}}.',
+  'All {{count}} broken hook(s) are already disabled in user settings.':
+    'All {{count}} broken hook(s) are already disabled in user settings.',
+  'No matching entry for {{key}} was found in hooks.disabled.':
+    'No matching entry for {{key}} was found in hooks.disabled.',
+  'Kept the name entry {{name}} in hooks.disabled: another hook still uses it.':
+    'Kept the name entry {{name}} in hooks.disabled: another hook still uses it.',
+  'The same hook is still defined in system settings and keeps running; that file is administrator-owned.':
+    'The same hook is still defined in system settings and keeps running; that file is administrator-owned.',
+  'Remove: /hooks remove {{target}}': 'Remove: /hooks remove {{target}}',
+  'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
+    'Per-hook switches persist settings; they do not guarantee an immediate live-session change.',
+  'A target is required.': 'A target is required.',
+  'System hooks live in an administrator-owned settings file and cannot be removed here.':
+    'System hooks live in an administrator-owned settings file and cannot be removed here.',
+  'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.':
+    'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.',
+  'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.':
+    'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.',
+  'Removed {{key}} from {{scope}} settings.':
+    'Removed {{key}} from {{scope}} settings.',
+  '"{{target}}" matches more than one hook: {{candidates}}':
+    '"{{target}}" matches more than one hook: {{candidates}}',
+  'No hook matches "{{target}}".': 'No hook matches "{{target}}".',
+  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning(s).':
+    'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning(s).',
+  'No hook problems found.': 'No hook problems found.',
+  'Disable: /hooks disable {{key}}': 'Disable: /hooks disable {{key}}',
+  'Disable every broken hook: /hooks disable --broken':
+    'Disable every broken hook: /hooks disable --broken',
+  'No broken hooks found.': 'No broken hooks found.',
+  'Disabled {{count}} broken hook(s) in user settings.':
+    'Disabled {{count}} broken hook(s) in user settings.',
+  'A target is required, or use --broken or --all.':
+    'A target is required, or use --broken or --all.',
+  'Added {{key}} to hooks.disabled in user settings.':
+    'Added {{key}} to hooks.disabled in user settings.',
+  'disableAllHooks set to false in user settings.':
+    'disableAllHooks set to false in user settings.',
+  'Another scope overrides disableAllHooks with false.':
+    'Another scope overrides disableAllHooks with false.',
+  'disableAllHooks set to true in user settings.':
+    'disableAllHooks set to true in user settings.',
+  'Another scope still sets disableAllHooks: true.':
+    'Another scope still sets disableAllHooks: true.',
+  'A target is required, or use --all.': 'A target is required, or use --all.',
+  'Still disabled by hooks.disabled in: {{scopes}}.':
+    'Still disabled by hooks.disabled in: {{scopes}}.',
+  'Failed to update hooks: {{error}}': 'Failed to update hooks: {{error}}',
+  'Hook definitions reloaded.': 'Hook definitions reloaded.',
+  'Hooks were saved, but reloading failed: {{error}}':
+    'Hooks were saved, but reloading failed: {{error}}',
+  'Session hooks cannot be toggled: they are registered for this session only.':
+    'Session hooks cannot be toggled: they are registered for this session only.',
+  'Hook enabled in {{scopes}} settings.':
+    'Hook enabled in {{scopes}} settings.',
+  'Hook disabled in {{scopes}} settings.':
+    'Hook disabled in {{scopes}} settings.',
+  'Changed hooks.disabled in {{scopes}} settings.':
+    'Changed hooks.disabled in {{scopes}} settings.',
+  'All hooks are disabled by disableAllHooks.':
+    'All hooks are disabled by disableAllHooks.',
+  'Workspace is untrusted: its hooks are listed but do not run.':
+    'Workspace is untrusted: its hooks are listed but do not run.',
+  'All hooks are still disabled by disableAllHooks: true.':
+    'All hooks are still disabled by disableAllHooks: true.',
+  'Failed to toggle hook: {{error}}': 'Failed to toggle hook: {{error}}',
+  'disabled (hooks.disabled)': 'disabled (hooks.disabled)',
+  'disabled (enabled: false)': 'disabled (enabled: false)',
+  'Project hook settings are not available in this session.':
+    'Project hook settings are not available in this session.',
+  'This hook is disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    'This hook is disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.',
+  'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
+  'Still disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    'Still disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.',
+  'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
+  'Space or d to toggle · Enter to select · Esc to go back':
+    'Space or d to toggle · Enter to select · Esc to go back',
+  'Press Space or d to toggle this hook.':
+    'Press Space or d to toggle this hook.',
+  'Space or d to toggle · Esc to go back':
+    'Space or d to toggle · Esc to go back',
+  'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
+    'To add or modify hooks, edit settings.json directly or ask Qwen Code.',
   'Jump to bottom (ctrl+End)': 'Jump to bottom (ctrl+End)',
   'Copied {{count}} chars': 'Copied {{count}} chars',
   'Copied 1 char': 'Copied 1 char',

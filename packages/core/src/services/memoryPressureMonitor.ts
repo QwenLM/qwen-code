@@ -736,6 +736,11 @@ export class MemoryPressureMonitor extends EventEmitter {
             },
           );
           if (result.meta) {
+            if (result.meta.tokensSaved > 0) {
+              this.coreConfig
+                .getChatRecordingService()
+                ?.recordMicrocompaction(history, result.history);
+            }
             chat.setHistory(result.history, chat.getCompletedToolCallIds());
             const memoryManager = this.coreConfig.getMemoryManager();
             if (result.meta.unresolvedEvictedMemoryBodies > 0) {

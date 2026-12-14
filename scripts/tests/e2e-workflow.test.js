@@ -29,21 +29,50 @@ describe('specialized workflow triggers', () => {
       const workflow = parse(
         readFileSync('.github/workflows/verify-landlock-helper.yml', 'utf8'),
       );
-      expect(workflow.on[event].paths).toEqual(
-        expect.arrayContaining(['package.json', 'pnpm-lock.yaml']),
-      );
+      expect(workflow.on[event].paths).toEqual([
+        '.github/workflows/verify-landlock-helper.yml',
+        'packages/core/vendor/landlock-run/**',
+        'scripts/build_landlock_run.mjs',
+        'scripts/tests/stdio-relay.test.py',
+        'scripts/tests/sandbox-stdio.test.py',
+        'scripts/tests/native-sandbox-cli.mjs',
+        'scripts/tests/managed-private-root-bwrap-linux.test.mjs',
+        'packages/core/src/sandbox/**',
+        'packages/cli/src/commands/sandbox*',
+        'packages/cli/src/config/**',
+        'packages/settings/src/config/**',
+        'packages/cli/src/utils/write-with-backup*',
+        'packages/settings/src/utils/write-with-backup*',
+        'packages/cli/src/utils/flush-output*',
+        'integration-tests/fake-openai-server.ts',
+        'packages/core/src/services/shellExecutionService.ts',
+        'packages/core/src/tools/shell.ts',
+        'packages/cli/src/nonInteractive/io/BaseJsonOutputAdapter.ts',
+        'esbuild.config.js',
+        'scripts/copy_bundle_assets.js',
+        'scripts/prepare.js',
+        'package.json',
+        'pnpm-lock.yaml',
+        '!**/*.md',
+        '!packages/**/*.test.*',
+        '!packages/**/*.spec.*',
+        '!packages/**/__tests__/**',
+        '!packages/**/__snapshots__/**',
+      ]);
     },
   );
 
   it.each(['mobile-shell', 'sdk-python', 'verify-landlock-helper'])(
-    'groups %s PR updates together and keeps distinct push commits queued',
+    'groups %s by PR, push commit or individual manual run',
     (file) => {
       const workflow = parse(
         readFileSync(`.github/workflows/${file}.yml`, 'utf8'),
       );
       expect(workflow.concurrency).toEqual({
         group:
-          '${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}',
+          file === 'sdk-python'
+            ? '${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}'
+            : "${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'workflow_dispatch' && github.run_id) || github.sha }}",
         'cancel-in-progress': "${{ github.event_name == 'pull_request' }}",
       });
     },
@@ -165,6 +194,31 @@ describe('TUI product evidence', () => {
       ['component', 'render'],
     ],
     ['packages/core/src/telemetry/uiTelemetry.ts', ['component', 'render']],
+    [
+      'packages/serve/src/support/utils/escape-ansi-ctrl-codes.ts',
+      ['component', 'render'],
+    ],
+    [
+      'packages/serve/src/support/utils/escape-ansi-ctrl-codes.test.ts',
+      ['component', 'render'],
+    ],
+    [
+      'packages/serve/src/support/ui/voice/voice-stream-session.ts',
+      ['component', 'recovery'],
+    ],
+    [
+      'packages/serve/src/support/ui/voice/qwen-asr-realtime-session.test.ts',
+      ['component', 'recovery'],
+    ],
+    [
+      'packages/serve/src/support/ui/voice/voice-stream-retry.ts',
+      ['component'],
+    ],
+    ['packages/settings/src/utils/jsonc-editor.ts', ['component', 'input']],
+    [
+      'packages/settings/src/utils/jsonc-editor.test.ts',
+      ['component', 'input'],
+    ],
     ['packages/cli/src/ui/opentui/clipboard.ts', ['component', 'input']],
     [
       'packages/cli/src/ui/components/shared/text-buffer.ts',
@@ -340,7 +394,7 @@ describe('TUI product evidence', () => {
     expect(outputs.reason).not.toContain(filename);
   });
 
-  it('fails the classifier on API errors but routes all downstream full steps even without outputs', async () => {
+  it('fails the classifier on API errors with sanitized status/message detail and routes all downstream full steps', async () => {
     const { outputs, core } = await impact(
       [],
       0,
@@ -348,7 +402,13 @@ describe('TUI product evidence', () => {
       new Error('API unavailable'),
     );
     expect(core.setFailed).toHaveBeenCalledOnce();
+    expect(core.setFailed).toHaveBeenCalledWith(
+      'Cannot classify a complete PR diff (API unavailable); full acceptance requested',
+    );
     expect(outputs).toMatchObject(flags(lanes));
+    expect(outputs.reason).toBe(
+      'Impact detection failed: conservative full acceptance',
+    );
     for (const values of [outputs, {}]) {
       for (const [job, prefixes] of [
         [
@@ -373,6 +433,27 @@ describe('TUI product evidence', () => {
       expect(
         condition(named('parity', 'Targeted product').if, values, 'failure'),
       ).toBe(false);
+    }
+
+    const rateLimitError = Object.assign(
+      new Error('API rate limit exceeded for installation.\n\u202ESee docs'),
+      { status: 403 },
+    );
+    const rateLimited = await impact([], 0, 'pull_request', rateLimitError);
+    expect(rateLimited.core.setFailed).toHaveBeenCalledWith(
+      'Cannot classify a complete PR diff (HTTP 403: API rate limit exceeded for installation. See docs); full acceptance requested',
+    );
+    expect(rateLimited.outputs.reason).toBe(
+      'Impact detection failed: conservative full acceptance',
+    );
+    for (const err of [
+      { status: 502, message: { nested: true } },
+      { status: 502, message: ' \n\u202E\t ' },
+    ]) {
+      const res = await impact([], 0, 'pull_request', err);
+      expect(res.core.setFailed).toHaveBeenCalledWith(
+        'Cannot classify a complete PR diff (HTTP 502); full acceptance requested',
+      );
     }
   });
 
@@ -1167,7 +1248,27 @@ describe('e2e workflow', () => {
       e2eRunScript.match(/--exclude '\*\*\/sdk-typescript\/\*\*'/g),
     ).toHaveLength(1);
     expect(e2eRunScript).toContain(
-      'run_vitest sdk-typescript cli/qwen-serve-routes.test.ts cli/qwen-serve-liveness-grace.test.ts --poolOptions.forks.maxForks=1',
+      'serial_suites=(sdk-typescript cli/qwen-serve-routes.test.ts)',
+    );
+    expect(e2eRunScript).toContain(
+      'serial_suites+=(cli/qwen-serve-liveness-grace.test.ts)',
+    );
+    expect(e2eRunScript).toContain(
+      'run_vitest "${serial_suites[@]}" --poolOptions.forks.maxForks=1',
+    );
+    // qwen-serve-liveness-grace is host-only and excluded from the container
+    // lane by containerSandboxExcludes (integration-tests/vitest.config.ts),
+    // so the isolated re-run lists it only outside the docker leg — re-listing
+    // it there would be silently dropped by vitest's discovery-time exclude.
+    expect(e2eRunScript).toContain(
+      'if [ "$sandbox" != \'sandbox:docker\' ]; then',
+    );
+    // The append must sit inside the docker-exclusion guard, not merely be
+    // present: re-listing qwen-serve-liveness-grace in the docker leg would be
+    // silently dropped by vitest's discovery-time exclude, losing the serial
+    // coverage this guard exists to preserve.
+    expect(e2eRunScript).toMatch(
+      /if \[ "\$sandbox" != 'sandbox:docker' \]; then[ \t]*\n(?:[ \t]*#[^\n]*\n)*[ \t]*serial_suites\+=\(cli\/qwen-serve-liveness-grace\.test\.ts\)[ \t]*\n[ \t]*fi/,
     );
     expect(e2eRunScript).not.toContain('--poolOptions.forks.singleFork');
     // The arrangement is load-bearing: the batch must run first and the
@@ -1176,7 +1277,7 @@ describe('e2e workflow', () => {
     // the pattern tolerates formatting-only rewrites (continuations, comment
     // lines, trailing spaces) so a benign edit cannot turn CI red.
     expect(e2eRunScript).toMatch(
-      /run_vitest "\$\{bulk_args\[@\]\}"[ \t]*&&[ \t]*\\?\n?(?:[ \t]*#[^\n]*\n)*[ \t]*run_vitest sdk-typescript cli\/qwen-serve-routes\.test\.ts cli\/qwen-serve-liveness-grace\.test\.ts --poolOptions\.forks\.maxForks=1[ \t]*\n\}/,
+      /run_vitest "\$\{bulk_args\[@\]\}"[ \t]*&&[ \t]*\\?\n?(?:[ \t]*#[^\n]*\n)*[ \t]*run_vitest "\$\{serial_suites\[@\]\}" --poolOptions\.forks\.maxForks=1[ \t]*\n\}/,
     );
     // Text pins never touch the tree: renaming the file or directory these
     // filters name silently returns the suites to the three-fork batch.

@@ -35,7 +35,13 @@ import type {
   SessionExecutionEngineAccumulatorSnapshot,
   SessionExecutionEngineState,
 } from './session-execution-engine.js';
-import type { FinalizedPrefixHashState } from './session-transcript-prefix-hash.js';
+import {
+  isValidPrefixChunkDigest,
+  PREFIX_CHUNK_SIZE,
+  toPrefixChunkDigest,
+  type FinalizedPrefixHashState,
+  type PrefixChunkDigest,
+} from './session-transcript-prefix-hash.js';
 import type { SessionTurnRecordHint } from './session-turn-state.js';
 
 export type PersistedTranscriptNavigationTurnKind =
@@ -46,6 +52,19 @@ export type PersistedTranscriptNavigationTurnKind =
 export interface PersistedTranscriptFileIdentity {
   dev: number;
   ino: number;
+}
+
+export function makeTranscriptSnapshotCacheKey(
+  filePath: string,
+  fileIdentity: PersistedTranscriptFileIdentity,
+  snapshotSize: number,
+  lastUpdated: string,
+): string {
+  // `lastUpdated` (file mtime) is part of the key so an in-place rewrite that
+  // preserves the inode AND byte length (e.g. `rsync --inplace`, a redaction
+  // pass) still invalidates cached snapshot entries instead of serving stale
+  // byte offsets that now point at different records.
+  return `${filePath}:${fileIdentity.dev}:${fileIdentity.ino}:${snapshotSize}:${lastUpdated}`;
 }
 
 export interface PersistedRecordSegment {
@@ -121,6 +140,7 @@ export interface PersistedTranscriptIndex {
 
 export interface PersistedIncrementalIndexState
   extends FinalizedPrefixHashState {
+  chunkDigest?: PrefixChunkDigest;
   branchPointRecords: Map<string, BranchPointRecord>;
   executionEngine: SessionExecutionEngineAccumulatorSnapshot;
   firstRecordTimestamp?: string;
@@ -146,7 +166,7 @@ export interface PersistedIndexHeapBudget {
   transientHeapPressure: boolean;
 }
 
-interface PersistedIndexHeaderV2 {
+export interface PersistedIndexHeaderV2 {
   filePath: string;
   fileIdentity: PersistedTranscriptFileIdentity;
   snapshotSize: number;
@@ -155,7 +175,7 @@ interface PersistedIndexHeaderV2 {
   bodySha256: string;
 }
 
-export const PERSISTED_INDEX_CACHE_VERSION = 3;
+export const PERSISTED_INDEX_CACHE_VERSION = 4;
 export const PERSISTED_INDEX_CACHE_MIN_SNAPSHOT_BYTES = 1 * 1024 * 1024;
 export const PERSISTED_INDEX_CACHE_MAX_FILE_BYTES = 32 * 1024 * 1024;
 export const PERSISTED_INDEX_CACHE_MAX_FILES = 32;
@@ -175,8 +195,9 @@ const MAX_PENDING_RELEASE_LOCKS = 32;
 const MAX_RECLAIM_GUARD_HOPS = 32;
 const DISABLE_ENV_VAR = 'QWEN_DISABLE_PERSISTED_TRANSCRIPT_INDEX_CACHE';
 const CACHE_SUBDIR = path.join('cache', 'transcript-index');
-const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
-const VERSIONED_CACHE_FILE_RE = /\.v(\d+)\.json$/;
+export const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+const HEX_EVEN_RE = /^(?:[0-9a-f]{2})*$/;
+const VERSIONED_CACHE_FILE_RE = /\.v(\d+)(\.proj)?\.json$/;
 
 // Read fs.constants lazily at file-open time so test files that mock `node:fs`
 // without exporting `constants` do not throw when importing this module.
@@ -197,7 +218,7 @@ const RECORD_TYPE_TO_CODE = new Map<TranscriptRecordType, number>(
   RECORD_TYPES.map((t, i) => [t, i]),
 );
 
-const NAV_KINDS: readonly PersistedTranscriptNavigationTurnKind[] = [
+export const NAV_KINDS: readonly PersistedTranscriptNavigationTurnKind[] = [
   'prompt',
   'realtime',
   'scheduled',
@@ -421,7 +442,18 @@ export function persistedTranscriptIndexCachePath(
   );
 }
 
-function isNonNegativeInt(value: unknown): value is number {
+export function persistedTranscriptTurnProjectionCachePath(
+  runtimeBaseDir: string,
+  filePath: string,
+): string {
+  const digest = crypto.createHash('sha256').update(filePath).digest('hex');
+  return path.join(
+    persistedTranscriptIndexCacheDir(runtimeBaseDir),
+    `${digest}.v${PERSISTED_INDEX_CACHE_VERSION}.proj.json`,
+  );
+}
+
+export function isNonNegativeInt(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
@@ -429,11 +461,11 @@ function isNonNegativeFileId(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0;
 }
 
-function isNonEmptyString(value: unknown): value is string {
+export function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
 }
 
-function isIsoTimestamp(value: unknown): value is string {
+export function isIsoTimestamp(value: unknown): value is string {
   if (!isNonEmptyString(value)) return false;
   return Number.isFinite(Date.parse(value));
 }
@@ -606,7 +638,7 @@ function decodeBranchParts(raw: unknown): Part[] | undefined | null {
   return parts;
 }
 
-function parseHeaderLine(
+export function parseHeaderLine(
   line: string,
   expectedFilePath: string,
 ): PersistedIndexHeaderV2 | undefined {
@@ -672,7 +704,7 @@ function canonicalHeaderPayload(fields: {
   });
 }
 
-function computeEnvelopeIntegritySha256(
+export function computeEnvelopeIntegritySha256(
   fields: {
     filePath: string;
     fileIdentity: PersistedTranscriptFileIdentity;
@@ -694,6 +726,56 @@ function computeEnvelopeIntegritySha256(
   return hash.digest('hex');
 }
 
+export function encodeChunkDigestFields(
+  digest: PrefixChunkDigest | undefined,
+  snapshotSize: number,
+): { cs: number; cr: string; fch: string } | undefined {
+  if (
+    !isValidPrefixChunkDigest(digest, snapshotSize) ||
+    digest.chunkSize !== PREFIX_CHUNK_SIZE
+  ) {
+    return undefined;
+  }
+  return {
+    cs: digest.chunkSize,
+    cr: digest.chunkRoot,
+    fch: digest.fullChunkHashes.toString('hex'),
+  };
+}
+
+export function decodeChunkDigestFields(
+  rec: Record<string, unknown>,
+  snapshotSize: number,
+): PrefixChunkDigest | undefined | null {
+  const cs = rec['cs'];
+  const cr = rec['cr'];
+  const fch = rec['fch'];
+  if (cs === undefined && cr === undefined && fch === undefined) {
+    return undefined;
+  }
+  if (
+    cs !== PREFIX_CHUNK_SIZE ||
+    typeof cr !== 'string' ||
+    !SHA256_HEX_RE.test(cr) ||
+    typeof fch !== 'string' ||
+    !HEX_EVEN_RE.test(fch)
+  ) {
+    return null;
+  }
+  const expectedFullHexLen = Math.floor(snapshotSize / cs) * 64;
+  if (fch.length !== expectedFullHexLen) {
+    return null;
+  }
+  const fullChunkHashes = Buffer.from(fch, 'hex');
+  const digest: PrefixChunkDigest = {
+    chunkSize: cs,
+    totalLength: snapshotSize,
+    fullChunkHashes,
+    chunkRoot: cr,
+  };
+  return isValidPrefixChunkDigest(digest, snapshotSize) ? digest : null;
+}
+
 function encodeRecordTypeCode(type: ChatRecord['type']): number {
   const code = RECORD_TYPE_TO_CODE.get(type);
   if (code === undefined) {
@@ -702,7 +784,7 @@ function encodeRecordTypeCode(type: ChatRecord['type']): number {
   return code;
 }
 
-function encodeNavKindCode(
+export function encodeNavKindCode(
   kind: PersistedTranscriptNavigationTurnKind,
 ): number {
   const code = NAV_KIND_TO_CODE.get(kind);
@@ -712,13 +794,121 @@ function encodeNavKindCode(
   return code;
 }
 
+function encodeUuidIndexRuns(
+  uuids: readonly string[],
+  uuidToIdx: ReadonlyMap<string, number>,
+): Array<number | [number, number]> {
+  const runs: Array<number | [number, number]> = [];
+  let i = 0;
+  while (i < uuids.length) {
+    const startIdx = uuidToIdx.get(uuids[i]!);
+    if (startIdx === undefined) {
+      throw new Error(`UUID missing from byUuid table: ${uuids[i]}`);
+    }
+    let count = 1;
+    while (
+      i + count < uuids.length &&
+      uuidToIdx.get(uuids[i + count]!) === startIdx + count
+    ) {
+      count += 1;
+    }
+    if (count >= 2) {
+      runs.push([startIdx, count]);
+    } else {
+      runs.push(startIdx);
+    }
+    i += count;
+  }
+  return runs;
+}
+
+function decodeUuidIndexRuns(
+  raw: unknown,
+  uuidList: readonly string[],
+): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const maxLen = uuidList.length;
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item === 'number') {
+      if (!isNonNegativeInt(item) || item >= maxLen || out.length >= maxLen) {
+        return undefined;
+      }
+      out.push(uuidList[item]!);
+    } else if (Array.isArray(item) && item.length === 2) {
+      const [startIdx, count] = item;
+      if (
+        !isNonNegativeInt(startIdx) ||
+        !isNonNegativeInt(count) ||
+        count < 2 ||
+        startIdx + count > maxLen ||
+        out.length + count > maxLen
+      ) {
+        return undefined;
+      }
+      for (let j = 0; j < count; j++) {
+        out.push(uuidList[startIdx + j]!);
+      }
+    } else {
+      return undefined;
+    }
+  }
+  return out;
+}
+
+function decodeUuidRef(
+  raw: unknown,
+  uuidList: readonly string[],
+): string | null | undefined {
+  if (raw === null) return null;
+  if (typeof raw === 'number') {
+    if (!isNonNegativeInt(raw) || raw >= uuidList.length) return undefined;
+    return uuidList[raw]!;
+  }
+  if (typeof raw === 'string') return raw;
+  return undefined;
+}
+
+function decodeSubtypeRef(
+  raw: unknown,
+  subs: readonly string[],
+): string | null | undefined {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'number') {
+    if (!isNonNegativeInt(raw) || raw >= subs.length) return undefined;
+    return subs[raw]!;
+  }
+  return undefined;
+}
+
 export function serializePersistedTranscriptIndex(
   index: PersistedTranscriptIndex,
   incrementalState?: PersistedIncrementalIndexState,
   estimatedIndexBytes = 0,
 ): string {
+  const subs: string[] = [];
+  const subToIdx = new Map<string, number>();
+  const internSubtype = (subtype: string): number => {
+    let idx = subToIdx.get(subtype);
+    if (idx === undefined) {
+      idx = subs.length;
+      subs.push(subtype);
+      subToIdx.set(subtype, idx);
+    }
+    return idx;
+  };
+
+  const uuidToIdx = new Map<string, number>();
+  const byEntries: Array<[string, PersistedUuidIndexEntry]> = [];
+  for (const pair of index.byUuid) {
+    uuidToIdx.set(pair[0], byEntries.length);
+    byEntries.push(pair);
+  }
+  const encodeUuidRef = (uuid: string): number | string =>
+    uuidToIdx.get(uuid) ?? uuid;
+
   const by: unknown[] = [];
-  for (const [uuid, entry] of index.byUuid) {
+  for (const [uuid, entry] of byEntries) {
     const flatSegments: number[] = [];
     for (const seg of entry.segments) {
       flatSegments.push(
@@ -728,13 +918,13 @@ export function serializePersistedTranscriptIndex(
         seg.fragmentIndex,
       );
     }
-    by.push([
+    const row: unknown[] = [
       uuid,
-      entry.parentUuid,
+      entry.parentUuid === null ? null : encodeUuidRef(entry.parentUuid),
       encodeRecordTypeCode(entry.type),
       encodeFlags(entry),
       flatSegments,
-      entry.subtype ?? null,
+      entry.subtype !== undefined ? internSubtype(entry.subtype) : null,
       entry.lastUserPromptAt ?? null,
       entry.navigationKind !== undefined
         ? encodeNavKindCode(entry.navigationKind)
@@ -746,14 +936,89 @@ export function serializePersistedTranscriptIndex(
       ...(entry.backgroundNotificationReplayTaskId
         ? [entry.backgroundNotificationReplayTaskId]
         : []),
-    ]);
+    ];
+    while (row.length > 5 && row[row.length - 1] === null) {
+      row.pop();
+    }
+    by.push(row);
   }
 
-  const phys = index.physicalRecords.map((rec) =>
-    rec.subtype !== undefined
-      ? [rec.uuid, rec.parentUuid, encodeRecordTypeCode(rec.type), rec.subtype]
-      : [rec.uuid, rec.parentUuid, encodeRecordTypeCode(rec.type)],
-  );
+  // Reconstruct physicalRecords from byUuid segments when sequence numbers form
+  // a bijection over [0 .. physicalRecords.length - 1]; record sparse `po`
+  // overrides only when a physical fragment differs from its byUuid entry.
+  const physLen = index.physicalRecords.length;
+  let physBijection = physLen > 0;
+  const slotToUuidIdx = new Int32Array(physLen).fill(-1);
+  let totalSegments = 0;
+  if (physBijection) {
+    for (let uIdx = 0; uIdx < byEntries.length; uIdx++) {
+      const segs = byEntries[uIdx]![1].segments;
+      totalSegments += segs.length;
+      for (const seg of segs) {
+        if (
+          seg.sequence < 0 ||
+          seg.sequence >= physLen ||
+          slotToUuidIdx[seg.sequence] !== -1
+        ) {
+          physBijection = false;
+          break;
+        }
+        slotToUuidIdx[seg.sequence] = uIdx;
+      }
+      if (!physBijection) break;
+    }
+    if (totalSegments !== physLen) {
+      physBijection = false;
+    }
+  }
+
+  let physOverrides: unknown[] | undefined;
+  let explicitPhys: unknown[] | undefined;
+  if (physBijection) {
+    for (let seq = 0; seq < physLen; seq++) {
+      const rec = index.physicalRecords[seq]!;
+      const [byUuidKey, byEntry] = byEntries[slotToUuidIdx[seq]!]!;
+      if (
+        rec.uuid !== byUuidKey ||
+        rec.parentUuid !== byEntry.parentUuid ||
+        rec.type !== byEntry.type ||
+        rec.subtype !== byEntry.subtype
+      ) {
+        physOverrides ??= [];
+        physOverrides.push(
+          rec.subtype !== undefined
+            ? [
+                seq,
+                encodeUuidRef(rec.uuid),
+                rec.parentUuid === null ? null : encodeUuidRef(rec.parentUuid),
+                encodeRecordTypeCode(rec.type),
+                internSubtype(rec.subtype),
+              ]
+            : [
+                seq,
+                encodeUuidRef(rec.uuid),
+                rec.parentUuid === null ? null : encodeUuidRef(rec.parentUuid),
+                encodeRecordTypeCode(rec.type),
+              ],
+        );
+      }
+    }
+  } else {
+    explicitPhys = index.physicalRecords.map((rec) =>
+      rec.subtype !== undefined
+        ? [
+            encodeUuidRef(rec.uuid),
+            rec.parentUuid === null ? null : encodeUuidRef(rec.parentUuid),
+            encodeRecordTypeCode(rec.type),
+            internSubtype(rec.subtype),
+          ]
+        : [
+            encodeUuidRef(rec.uuid),
+            rec.parentUuid === null ? null : encodeUuidRef(rec.parentUuid),
+            encodeRecordTypeCode(rec.type),
+          ],
+    );
+  }
 
   let del: Record<string, string[]> | undefined;
   if (index.deletedTelemetry) {
@@ -765,6 +1030,14 @@ export function serializePersistedTranscriptIndex(
       }
     }
   }
+
+  const rt = encodeUuidIndexRuns(index.runtimeUuids, uuidToIdx);
+  const rpSameAsRt =
+    index.replayUuids.length === index.runtimeUuids.length &&
+    index.replayUuids.every((u, i) => u === index.runtimeUuids[i]);
+  const rp = rpSameAsRt
+    ? null
+    : encodeUuidIndexRuns(index.replayUuids, uuidToIdx);
 
   const nav = index.navigationTurns.map((t) => [
     t.turnId,
@@ -787,39 +1060,52 @@ export function serializePersistedTranscriptIndex(
         ]
       : ['u', index.executionEngine.sessionId, index.executionEngine.reason];
 
-  // Persist only the one-way prefixSha256 digest (never SHA-256 midstate tail
-  // buffers, which can retain up to 63 raw bytes from the transcript tail).
+  // Persist only one-way SHA-256 digests (prefixSha256 and/or chunk hashes);
+  // never persist SHA-256 midstate tail buffers, which can retain up to 63 raw
+  // bytes from the transcript tail.
   let inc: Record<string, unknown> | undefined;
-  if (incrementalState && SHA256_HEX_RE.test(incrementalState.prefixSha256)) {
-    const bpr: unknown[] = [];
-    for (const rec of incrementalState.branchPointRecords.values()) {
-      bpr.push([
-        rec.uuid,
-        rec.parentUuid,
-        encodeRecordTypeCode(rec.type),
-        rec.subtype ?? null,
-        encodeBranchParts(rec.message?.parts),
-        rec.systemPayload ?? null,
-      ]);
+  if (incrementalState) {
+    const validSha = SHA256_HEX_RE.test(incrementalState.prefixSha256)
+      ? incrementalState.prefixSha256
+      : undefined;
+    const chunkSource =
+      incrementalState.chunkState ?? incrementalState.chunkDigest;
+    const chunkFields = encodeChunkDigestFields(
+      chunkSource ? toPrefixChunkDigest(chunkSource) : undefined,
+      index.snapshotSize,
+    );
+    if (validSha !== undefined || chunkFields !== undefined) {
+      const bpr: unknown[] = [];
+      for (const rec of incrementalState.branchPointRecords.values()) {
+        bpr.push([
+          encodeUuidRef(rec.uuid),
+          rec.parentUuid === null ? null : encodeUuidRef(rec.parentUuid),
+          encodeRecordTypeCode(rec.type),
+          rec.subtype !== undefined ? internSubtype(rec.subtype) : null,
+          encodeBranchParts(rec.message?.parts),
+          rec.systemPayload ?? null,
+        ]);
+      }
+      inc = {
+        ...(validSha !== undefined ? { sha: validSha } : {}),
+        ...(chunkFields ?? {}),
+        nl: incrementalState.endsWithNewline ? 1 : 0,
+        leb: incrementalState.loopEstimatedBytes,
+        ...(incrementalState.firstRecordTimestamp !== undefined
+          ? { frt: incrementalState.firstRecordTimestamp }
+          : {}),
+        ...(incrementalState.rawStartTime !== undefined
+          ? { rst: incrementalState.rawStartTime }
+          : {}),
+        ee: [
+          incrementalState.executionEngine.engine ?? null,
+          incrementalState.executionEngine.reason ?? null,
+          incrementalState.executionEngine.hasRecords ? 1 : 0,
+          incrementalState.executionEngine.complete ? 1 : 0,
+        ],
+        bpr,
+      };
     }
-    inc = {
-      sha: incrementalState.prefixSha256,
-      nl: incrementalState.endsWithNewline ? 1 : 0,
-      leb: incrementalState.loopEstimatedBytes,
-      ...(incrementalState.firstRecordTimestamp !== undefined
-        ? { frt: incrementalState.firstRecordTimestamp }
-        : {}),
-      ...(incrementalState.rawStartTime !== undefined
-        ? { rst: incrementalState.rawStartTime }
-        : {}),
-      ee: [
-        incrementalState.executionEngine.engine ?? null,
-        incrementalState.executionEngine.reason ?? null,
-        incrementalState.executionEngine.hasRecords ? 1 : 0,
-        incrementalState.executionEngine.complete ? 1 : 0,
-      ],
-      bpr,
-    };
   }
 
   const est = isNonNegativeInt(estimatedIndexBytes) ? estimatedIndexBytes : 0;
@@ -836,10 +1122,13 @@ export function serializePersistedTranscriptIndex(
     first: index.firstRecordUuid,
     src: index.sourceReadComplete ? 1 : 0,
     eng,
-    phys,
+    ...(subs.length > 0 ? { subs } : {}),
+    ...(explicitPhys !== undefined
+      ? { phys: explicitPhys }
+      : { pl: physLen, ...(physOverrides ? { po: physOverrides } : {}) }),
     ...(del ? { del } : {}),
-    rt: index.runtimeUuids,
-    rp: index.replayUuids,
+    rt,
+    rp,
     nav,
     gsp: index.goalStatePositions,
     gaps,
@@ -958,32 +1247,52 @@ function parsePersistedTranscriptIndexBody(
     return undefined;
   }
 
-  const rawBy = obj['by'];
-  if (!Array.isArray(rawBy) || rawBy.length === 0) return undefined;
-  const byUuid = new Map<string, PersistedUuidIndexEntry>();
-  for (const row of rawBy) {
-    if (!Array.isArray(row) || (row.length !== 12 && row.length !== 13)) {
+  const rawSubs = obj['subs'];
+  let subs: string[] = [];
+  if (rawSubs !== undefined) {
+    if (
+      !Array.isArray(rawSubs) ||
+      !rawSubs.every((s): s is string => typeof s === 'string')
+    ) {
       return undefined;
     }
-    const [
-      uuid,
-      parentUuid,
-      typeCode,
-      flags,
-      flatSegs,
-      subtype,
-      lastUserPromptAt,
-      navKindCode,
-      navOrdinal,
-      turnResultPromptId,
-      daemonPromptId,
-      rawTurnHint,
-      backgroundNotificationReplayTaskId,
-    ] = row;
+    subs = rawSubs;
+  }
+
+  const rawBy = obj['by'];
+  if (!Array.isArray(rawBy) || rawBy.length === 0) return undefined;
+  const uuidList: string[] = [];
+  const seenUuids = new Set<string>();
+  for (const row of rawBy) {
+    if (!Array.isArray(row) || row.length < 5 || row.length > 13) {
+      return undefined;
+    }
+    const uuid = row[0];
+    if (!isNonEmptyString(uuid) || seenUuids.has(uuid)) {
+      return undefined;
+    }
+    seenUuids.add(uuid);
+    uuidList.push(uuid);
+  }
+
+  const byUuid = new Map<string, PersistedUuidIndexEntry>();
+  for (const row of rawBy as unknown[][]) {
+    const uuid = row[0] as string;
+    const parentUuid = decodeUuidRef(row[1], uuidList);
+    const typeCode = row[2];
+    const flags = row[3];
+    const flatSegs = row[4];
+    const subtype = row.length > 5 ? decodeSubtypeRef(row[5], subs) : null;
+    const lastUserPromptAt = row.length > 6 ? row[6] : null;
+    const navKindCode = row.length > 7 ? row[7] : null;
+    const navOrdinal = row.length > 8 ? row[8] : null;
+    const turnResultPromptId = row.length > 9 ? row[9] : null;
+    const daemonPromptId = row.length > 10 ? row[10] : null;
+    const rawTurnHint = row.length > 11 ? row[11] : null;
+    const backgroundNotificationReplayTaskId =
+      row.length > 12 ? row[12] : undefined;
     if (
-      !isNonEmptyString(uuid) ||
-      byUuid.has(uuid) ||
-      (parentUuid !== null && typeof parentUuid !== 'string') ||
+      parentUuid === undefined ||
       typeof typeCode !== 'number' ||
       !Number.isInteger(typeCode) ||
       typeCode < 0 ||
@@ -993,7 +1302,8 @@ function parsePersistedTranscriptIndexBody(
       (flags & ~VALID_PERSISTED_UUID_FLAGS_MASK) !== 0 ||
       !Array.isArray(flatSegs) ||
       flatSegs.length === 0 ||
-      flatSegs.length % 4 !== 0
+      flatSegs.length % 4 !== 0 ||
+      subtype === undefined
     ) {
       return undefined;
     }
@@ -1015,7 +1325,6 @@ function parsePersistedTranscriptIndexBody(
       }
       segments.push({ offset, length, sequence, fragmentIndex });
     }
-    if (subtype !== null && typeof subtype !== 'string') return undefined;
     if (lastUserPromptAt !== null && typeof lastUserPromptAt !== 'string') {
       return undefined;
     }
@@ -1038,11 +1347,12 @@ function parsePersistedTranscriptIndexBody(
     if (daemonPromptId !== null && typeof daemonPromptId !== 'string') {
       return undefined;
     }
-    if (
-      row.length === 13 &&
-      !isNonEmptyString(backgroundNotificationReplayTaskId)
-    ) {
-      return undefined;
+    let bgTaskId: string | undefined;
+    if (row.length === 13) {
+      if (!isNonEmptyString(backgroundNotificationReplayTaskId)) {
+        return undefined;
+      }
+      bgTaskId = backgroundNotificationReplayTaskId;
     }
     const turnHint = decodeTurnHint(rawTurnHint);
     if (!turnHint) return undefined;
@@ -1068,8 +1378,8 @@ function parsePersistedTranscriptIndexBody(
       ...(navOrdinal !== null ? { navigationOrdinal: navOrdinal } : {}),
       ...(turnResultPromptId !== null ? { turnResultPromptId } : {}),
       ...(daemonPromptId !== null ? { daemonPromptId } : {}),
-      ...(backgroundNotificationReplayTaskId !== undefined
-        ? { backgroundNotificationReplayTaskId }
+      ...(bgTaskId !== undefined
+        ? { backgroundNotificationReplayTaskId: bgTaskId }
         : {}),
     });
   }
@@ -1078,31 +1388,109 @@ function parsePersistedTranscriptIndexBody(
     return undefined;
   }
 
-  const rawPhys = obj['phys'];
-  if (!Array.isArray(rawPhys) || rawPhys.length === 0) return undefined;
   const physicalRecords: PersistedPhysicalRecordHint[] = [];
-  for (const row of rawPhys) {
-    if (!Array.isArray(row) || (row.length !== 3 && row.length !== 4)) {
+  const rawPl = obj['pl'];
+  const rawPhys = obj['phys'];
+  if (rawPl !== undefined && rawPhys === undefined) {
+    let expectedSlots = 0;
+    for (const entry of byUuid.values()) {
+      expectedSlots += entry.segments.length;
+    }
+    if (!isNonNegativeInt(rawPl) || rawPl === 0 || rawPl !== expectedSlots) {
       return undefined;
     }
-    const [uuid, parentUuid, typeCode, subtype] = row;
-    if (
-      !isNonEmptyString(uuid) ||
-      (parentUuid !== null && typeof parentUuid !== 'string') ||
-      typeof typeCode !== 'number' ||
-      !Number.isInteger(typeCode) ||
-      typeCode < 0 ||
-      typeCode >= RECORD_TYPES.length ||
-      (row.length === 4 && typeof subtype !== 'string')
-    ) {
-      return undefined;
+    const slots: Array<PersistedPhysicalRecordHint | undefined> = new Array(
+      rawPl,
+    );
+    let filled = 0;
+    for (const [uuid, entry] of byUuid) {
+      for (const seg of entry.segments) {
+        if (seg.sequence >= rawPl || slots[seg.sequence] !== undefined) {
+          return undefined;
+        }
+        slots[seg.sequence] = {
+          uuid,
+          parentUuid: entry.parentUuid,
+          type: entry.type,
+          ...(entry.subtype !== undefined ? { subtype: entry.subtype } : {}),
+        };
+        filled += 1;
+      }
     }
-    physicalRecords.push({
-      uuid,
-      parentUuid,
-      type: RECORD_TYPES[typeCode]!,
-      ...(row.length === 4 ? { subtype } : {}),
-    });
+    if (filled !== rawPl) return undefined;
+    const rawPo = obj['po'];
+    if (rawPo !== undefined) {
+      if (!Array.isArray(rawPo)) return undefined;
+      for (const row of rawPo) {
+        if (!Array.isArray(row) || (row.length !== 4 && row.length !== 5)) {
+          return undefined;
+        }
+        const [seq, uuidRef, parentRef, typeCode, subtypeRef] = row;
+        const uuid = decodeUuidRef(uuidRef, uuidList);
+        const parentUuid = decodeUuidRef(parentRef, uuidList);
+        const subtype =
+          row.length === 5 ? decodeSubtypeRef(subtypeRef, subs) : null;
+        if (
+          !isNonNegativeInt(seq) ||
+          seq >= rawPl ||
+          !isNonEmptyString(uuid) ||
+          parentUuid === undefined ||
+          typeof typeCode !== 'number' ||
+          !Number.isInteger(typeCode) ||
+          typeCode < 0 ||
+          typeCode >= RECORD_TYPES.length ||
+          (row.length === 5 && (subtype === undefined || subtype === null))
+        ) {
+          return undefined;
+        }
+        slots[seq] = {
+          uuid,
+          parentUuid,
+          type: RECORD_TYPES[typeCode]!,
+          ...(row.length === 5 && subtype !== null ? { subtype } : {}),
+        };
+      }
+    }
+    for (let i = 0; i < rawPl; i++) {
+      const slot = slots[i];
+      if (!slot) return undefined;
+      physicalRecords.push(slot);
+    }
+  } else if (
+    rawPhys !== undefined &&
+    rawPl === undefined &&
+    obj['po'] === undefined
+  ) {
+    if (!Array.isArray(rawPhys) || rawPhys.length === 0) return undefined;
+    for (const row of rawPhys) {
+      if (!Array.isArray(row) || (row.length !== 3 && row.length !== 4)) {
+        return undefined;
+      }
+      const [uuidRef, parentRef, typeCode, subtypeRef] = row;
+      const uuid = decodeUuidRef(uuidRef, uuidList);
+      const parentUuid = decodeUuidRef(parentRef, uuidList);
+      const subtype =
+        row.length === 4 ? decodeSubtypeRef(subtypeRef, subs) : null;
+      if (
+        !isNonEmptyString(uuid) ||
+        parentUuid === undefined ||
+        typeof typeCode !== 'number' ||
+        !Number.isInteger(typeCode) ||
+        typeCode < 0 ||
+        typeCode >= RECORD_TYPES.length ||
+        (row.length === 4 && (subtype === undefined || subtype === null))
+      ) {
+        return undefined;
+      }
+      physicalRecords.push({
+        uuid,
+        parentUuid,
+        type: RECORD_TYPES[typeCode]!,
+        ...(row.length === 4 && subtype !== null ? { subtype } : {}),
+      });
+    }
+  } else {
+    return undefined;
   }
 
   let deletedTelemetry:
@@ -1133,16 +1521,13 @@ function parsePersistedTranscriptIndexBody(
     }
   }
 
-  const rawRt = obj['rt'];
-  const rawRp = obj['rp'];
-  if (
-    !Array.isArray(rawRt) ||
-    !Array.isArray(rawRp) ||
-    !rawRt.every((u): u is string => isNonEmptyString(u) && byUuid.has(u)) ||
-    !rawRp.every((u): u is string => isNonEmptyString(u) && byUuid.has(u))
-  ) {
-    return undefined;
-  }
+  const runtimeUuids = decodeUuidIndexRuns(obj['rt'], uuidList);
+  if (!runtimeUuids) return undefined;
+  const replayUuids =
+    obj['rp'] === null
+      ? [...runtimeUuids]
+      : decodeUuidIndexRuns(obj['rp'], uuidList);
+  if (!replayUuids) return undefined;
 
   const rawNav = obj['nav'];
   if (!Array.isArray(rawNav)) return undefined;
@@ -1155,7 +1540,7 @@ function parsePersistedTranscriptIndexBody(
       !isNonEmptyString(turnId) ||
       !byUuid.has(turnId) ||
       !isNonNegativeInt(replayPosition) ||
-      replayPosition >= rawRp.length ||
+      replayPosition >= replayUuids.length ||
       typeof kindCode !== 'number' ||
       !Number.isInteger(kindCode) ||
       kindCode < 0 ||
@@ -1179,7 +1564,9 @@ function parsePersistedTranscriptIndexBody(
   const rawGsp = obj['gsp'];
   if (
     !Array.isArray(rawGsp) ||
-    !rawGsp.every((p): p is number => isNonNegativeInt(p) && p < rawRp.length)
+    !rawGsp.every(
+      (p): p is number => isNonNegativeInt(p) && p < replayUuids.length,
+    )
   ) {
     return undefined;
   }
@@ -1235,8 +1622,15 @@ function parsePersistedTranscriptIndexBody(
     const rawEe = incRec['ee'];
     const rawBpr = incRec['bpr'];
     if (
-      typeof sha !== 'string' ||
-      !SHA256_HEX_RE.test(sha) ||
+      sha !== undefined &&
+      (typeof sha !== 'string' || !SHA256_HEX_RE.test(sha))
+    ) {
+      return undefined;
+    }
+    const chunkDigest = decodeChunkDigestFields(incRec, snapshotSize);
+    if (chunkDigest === null) return undefined;
+    if (sha === undefined && chunkDigest === undefined) return undefined;
+    if (
       (nl !== 0 && nl !== 1) ||
       !isNonNegativeInt(leb) ||
       (frt !== undefined && typeof frt !== 'string') ||
@@ -1255,16 +1649,20 @@ function parsePersistedTranscriptIndexBody(
     const branchPointRecords = new Map<string, BranchPointRecord>();
     for (const row of rawBpr) {
       if (!Array.isArray(row) || row.length !== 6) return undefined;
-      const [uuid, parentUuid, typeCode, subtype, rawParts, rawPayload] = row;
+      const [uuidRef, parentRef, typeCode, subtypeRef, rawParts, rawPayload] =
+        row;
+      const uuid = decodeUuidRef(uuidRef, uuidList);
+      const parentUuid = decodeUuidRef(parentRef, uuidList);
+      const subtype = decodeSubtypeRef(subtypeRef, subs);
       if (
         !isNonEmptyString(uuid) ||
         branchPointRecords.has(uuid) ||
-        (parentUuid !== null && typeof parentUuid !== 'string') ||
+        parentUuid === undefined ||
         typeof typeCode !== 'number' ||
         !Number.isInteger(typeCode) ||
         typeCode < 0 ||
         typeCode >= RECORD_TYPES.length ||
-        (subtype !== null && typeof subtype !== 'string')
+        subtype === undefined
       ) {
         return undefined;
       }
@@ -1281,7 +1679,9 @@ function parsePersistedTranscriptIndexBody(
         uuid,
         parentUuid,
         type: RECORD_TYPES[typeCode]!,
-        ...(subtype !== null ? { subtype } : {}),
+        ...(subtype !== null
+          ? { subtype: subtype as BranchPointRecord['subtype'] }
+          : {}),
         ...(parts !== undefined && parts.length > 0
           ? { message: { parts } }
           : {}),
@@ -1302,7 +1702,8 @@ function parsePersistedTranscriptIndexBody(
       ...(frt !== undefined ? { firstRecordTimestamp: frt } : {}),
       ...(incRst !== undefined ? { rawStartTime: incRst } : {}),
       loopEstimatedBytes: leb,
-      prefixSha256: sha,
+      prefixSha256: sha ?? '',
+      ...(chunkDigest ? { chunkDigest } : {}),
       endsWithNewline: nl === 1,
     };
   }
@@ -1318,8 +1719,8 @@ function parsePersistedTranscriptIndexBody(
       physicalRecords,
       ...(deletedTelemetry ? { deletedTelemetry } : {}),
       sourceReadComplete: src === 1,
-      runtimeUuids: rawRt,
-      replayUuids: rawRp,
+      runtimeUuids,
+      replayUuids,
       navigationTurns,
       goalStatePositions: rawGsp,
       gaps,
@@ -1514,8 +1915,24 @@ export type PersistedIndexLookupResult =
     }
   | { kind: 'miss' };
 
-export async function lookupPersistedTranscriptIndex(params: {
+export type AuthenticatedPersistedCacheBodyResult =
+  | {
+      kind: 'body';
+      isExact: boolean;
+      header: PersistedIndexHeaderV2;
+      bodyText: string;
+    }
+  | {
+      kind: 'budget_exceeded';
+      measuredBytes: number;
+      limitBytes: number;
+      retryable: boolean;
+    }
+  | { kind: 'miss' };
+
+export async function readAuthenticatedPersistedCacheBody(params: {
   runtimeBaseDir: string;
+  cachePath: string;
   filePath: string;
   fileIdentity: PersistedTranscriptFileIdentity;
   snapshotSize: number;
@@ -1523,17 +1940,14 @@ export async function lookupPersistedTranscriptIndex(params: {
   minPrefixSize?: number;
   heapBudget?: PersistedIndexHeapBudget;
   signal?: AbortSignal;
-}): Promise<PersistedIndexLookupResult> {
+}): Promise<AuthenticatedPersistedCacheBodyResult> {
   lookupEntryHookForTest?.(params.filePath);
   params.signal?.throwIfAborted();
   if (isPersistedTranscriptIndexCacheDisabled()) return { kind: 'miss' };
   if (!(await isCacheAncestrySafeForRead(params.runtimeBaseDir))) {
     return { kind: 'miss' };
   }
-  const cachePath = persistedTranscriptIndexCachePath(
-    params.runtimeBaseDir,
-    params.filePath,
-  );
+  const { cachePath } = params;
   if (!(await isSafeRegularFileForRead(cachePath))) return { kind: 'miss' };
   const { maxFileBytes } = getEffectiveLimits();
   let fh: fsp.FileHandle | undefined;
@@ -1623,25 +2037,12 @@ export async function lookupPersistedTranscriptIndex(params: {
     }
 
     await bodyDecodeHookForTest?.(params.filePath);
-    const hydrated = parsePersistedTranscriptIndexBody(
-      bodyBuf.toString('utf8'),
+    return {
+      kind: 'body',
+      isExact,
       header,
-    );
-    if (!hydrated) return { kind: 'miss' };
-
-    if (isExact) {
-      return { kind: 'exact', hydrated };
-    }
-    if (
-      hydrated.incrementalState?.endsWithNewline === true &&
-      hydrated.incrementalState.prefixSha256.length > 0
-    ) {
-      return {
-        kind: 'prefix',
-        base: { index: hydrated.index, state: hydrated.incrementalState },
-      };
-    }
-    return { kind: 'miss' };
+      bodyText: bodyBuf.toString('utf8'),
+    };
   } catch (error) {
     if (params.signal?.aborted) throw params.signal.reason;
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
@@ -1656,6 +2057,50 @@ export async function lookupPersistedTranscriptIndex(params: {
   } finally {
     await fh?.close().catch(() => {});
   }
+}
+
+export async function lookupPersistedTranscriptIndex(params: {
+  runtimeBaseDir: string;
+  filePath: string;
+  fileIdentity: PersistedTranscriptFileIdentity;
+  snapshotSize: number;
+  lastUpdated: string;
+  minPrefixSize?: number;
+  heapBudget?: PersistedIndexHeapBudget;
+  signal?: AbortSignal;
+}): Promise<PersistedIndexLookupResult> {
+  const cachePath = persistedTranscriptIndexCachePath(
+    params.runtimeBaseDir,
+    params.filePath,
+  );
+  const res = await readAuthenticatedPersistedCacheBody({
+    ...params,
+    cachePath,
+  });
+  if (res.kind !== 'body') return res;
+
+  let hydrated: HydratedPersistedTranscriptIndex | undefined;
+  try {
+    hydrated = parsePersistedTranscriptIndexBody(res.bodyText, res.header);
+  } catch {
+    return { kind: 'miss' };
+  }
+  if (!hydrated) return { kind: 'miss' };
+
+  if (res.isExact) {
+    return { kind: 'exact', hydrated };
+  }
+  if (
+    hydrated.incrementalState?.endsWithNewline === true &&
+    (hydrated.incrementalState.prefixSha256.length > 0 ||
+      hydrated.incrementalState.chunkDigest !== undefined)
+  ) {
+    return {
+      kind: 'prefix',
+      base: { index: hydrated.index, state: hydrated.incrementalState },
+    };
+  }
+  return { kind: 'miss' };
 }
 
 type ExistingCacheHeaderResult =
@@ -2329,7 +2774,12 @@ async function prunePersistedIndexCacheDir(
   try {
     const names = await fsp.readdir(cacheDir);
     const now = Date.now();
-    const entries: Array<{ name: string; size: number; mtimeMs: number }> = [];
+    const entries: Array<{
+      name: string;
+      size: number;
+      mtimeMs: number;
+      isProj: boolean;
+    }> = [];
     for (const name of names) {
       const fullPath = path.join(cacheDir, name);
       let st: fs.Stats;
@@ -2424,20 +2874,55 @@ async function prunePersistedIndexCacheDir(
         continue;
       }
       if (fileVersion !== PERSISTED_INDEX_CACHE_VERSION) continue;
-      entries.push({ name, size: st.size, mtimeMs: st.mtimeMs });
+      entries.push({
+        name,
+        size: st.size,
+        mtimeMs: st.mtimeMs,
+        isProj: versionMatch[2] === '.proj',
+      });
     }
-    let totalBytes = entries.reduce((sum, e) => sum + e.size, 0);
-    if (entries.length <= maxFiles && totalBytes <= maxTotalBytes) return;
+    const keepVersionIdx = keepFilename.indexOf('.v');
+    const keepPrefix =
+      keepVersionIdx > 0 ? keepFilename.slice(0, keepVersionIdx) : '';
+    const isProtected = (name: string): boolean =>
+      name === keepFilename ||
+      (keepPrefix.length > 0 && name.startsWith(`${keepPrefix}.v`));
+    let indexCount = 0;
+    let projCount = 0;
+    let totalBytes = 0;
+    for (const e of entries) {
+      if (e.isProj) projCount += 1;
+      else indexCount += 1;
+      totalBytes += e.size;
+    }
+    if (
+      indexCount <= maxFiles &&
+      projCount <= maxFiles &&
+      totalBytes <= maxTotalBytes
+    ) {
+      return;
+    }
     entries.sort((a, b) => a.mtimeMs - b.mtimeMs);
-    let remainingCount = entries.length;
     for (const entry of entries) {
-      if (remainingCount <= maxFiles && totalBytes <= maxTotalBytes) break;
-      if (entry.name === keepFilename) continue;
+      if (
+        indexCount <= maxFiles &&
+        projCount <= maxFiles &&
+        totalBytes <= maxTotalBytes
+      ) {
+        break;
+      }
+      const overBytes = totalBytes > maxTotalBytes;
+      const overKind = entry.isProj
+        ? projCount > maxFiles
+        : indexCount > maxFiles;
+      if (!overBytes && !overKind) continue;
+      if (isProtected(entry.name)) continue;
       try {
         const entryPath = path.join(cacheDir, entry.name);
         await evictUnlinkHookForTest?.(entryPath);
         await fsp.unlink(entryPath);
-        remainingCount -= 1;
+        if (entry.isProj) projCount -= 1;
+        else indexCount -= 1;
         totalBytes -= entry.size;
       } catch (error) {
         debugLogger.debug(
@@ -2504,42 +2989,32 @@ function schedulePersistedIndexCacheMaintenance(
   void run.catch(() => {});
 }
 
-export async function writePersistedTranscriptIndex(params: {
+export async function publishPersistedCacheFile(params: {
   runtimeBaseDir: string;
-  index: PersistedTranscriptIndex;
-  incrementalState?: PersistedIncrementalIndexState;
-  estimatedIndexBytes?: number;
+  targetPath: string;
+  filePath: string;
+  fileIdentity: PersistedTranscriptFileIdentity;
+  snapshotSize: number;
+  lastUpdated: string;
+  serialized: string;
+  logTag?: string;
 }): Promise<boolean> {
   if (isPersistedTranscriptIndexCacheDisabled()) return false;
-  if (params.index.projectedRecords !== undefined) return false;
-  if (params.index.snapshotSize < getPersistedTranscriptIndexCacheMinBytes()) {
+  if (params.snapshotSize < getPersistedTranscriptIndexCacheMinBytes()) {
     return false;
   }
   const { maxFiles, maxTotalBytes, maxFileBytes } = getEffectiveLimits();
-  let serialized: string;
-  try {
-    serialized = serializePersistedTranscriptIndex(
-      params.index,
-      params.incrementalState,
-      params.estimatedIndexBytes,
-    );
-  } catch {
-    return false;
-  }
-  const byteLength = Buffer.byteLength(serialized, 'utf8');
+  const byteLength = Buffer.byteLength(params.serialized, 'utf8');
   if (byteLength <= 0 || byteLength > maxFileBytes) {
     debugLogger.debug(
-      `persisted index cache write skipped oversized bytes=${byteLength} limit=${maxFileBytes}`,
+      `${params.logTag ?? 'persisted index cache'} write skipped oversized bytes=${byteLength} limit=${maxFileBytes}`,
     );
     return false;
   }
   const cacheDir = await ensureSafeCacheDir(params.runtimeBaseDir);
   if (!cacheDir) return false;
 
-  const targetPath = persistedTranscriptIndexCachePath(
-    params.runtimeBaseDir,
-    params.index.filePath,
-  );
+  const { targetPath } = params;
   const tmpName = `.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
   const tmpPath = path.join(cacheDir, tmpName);
   const lockPath = `${targetPath}.lock`;
@@ -2549,14 +3024,11 @@ export async function writePersistedTranscriptIndex(params: {
   let releaseAttempted = false;
   try {
     fh = await fsp.open(tmpPath, getOpenFlags('createExclusive'), 0o600);
-    await fh.writeFile(serialized, 'utf8');
+    await fh.writeFile(params.serialized, 'utf8');
     await fh.close();
     fh = undefined;
 
-    await beforePublishLockHookForTest?.(
-      params.index.filePath,
-      params.index.snapshotSize,
-    );
+    await beforePublishLockHookForTest?.(params.filePath, params.snapshotSize);
 
     // Serialize header inspection, live transcript stat, and atomic rename
     // across concurrent processes targeting the same cache entry.
@@ -2567,25 +3039,22 @@ export async function writePersistedTranscriptIndex(params: {
     }
     acquiredSlot = true;
 
-    await insidePublishLockHookForTest?.(
-      params.index.filePath,
-      params.index.snapshotSize,
-    );
+    await insidePublishLockHookForTest?.(params.filePath, params.snapshotSize);
 
     let liveStats: fs.Stats;
     try {
-      liveStats = await fsp.stat(params.index.filePath);
+      liveStats = await fsp.stat(params.filePath);
     } catch {
       await fsp.unlink(tmpPath).catch(() => {});
       return false;
     }
     const liveLastUpdated = new Date(liveStats.mtimeMs).toISOString();
     if (
-      liveStats.dev !== params.index.fileIdentity.dev ||
-      liveStats.ino !== params.index.fileIdentity.ino ||
-      liveStats.size < params.index.snapshotSize ||
-      (liveStats.size === params.index.snapshotSize &&
-        liveLastUpdated !== params.index.lastUpdated)
+      liveStats.dev !== params.fileIdentity.dev ||
+      liveStats.ino !== params.fileIdentity.ino ||
+      liveStats.size < params.snapshotSize ||
+      (liveStats.size === params.snapshotSize &&
+        liveLastUpdated !== params.lastUpdated)
     ) {
       await fsp.unlink(tmpPath).catch(() => {});
       return false;
@@ -2593,7 +3062,7 @@ export async function writePersistedTranscriptIndex(params: {
 
     const existingResult = await readExistingCacheHeader(
       targetPath,
-      params.index.filePath,
+      params.filePath,
       maxFileBytes,
     );
     if (existingResult.kind === 'unreadable') {
@@ -2602,11 +3071,9 @@ export async function writePersistedTranscriptIndex(params: {
     }
     if (
       existingResult.kind === 'valid' &&
-      existingResult.header.fileIdentity.dev ===
-        params.index.fileIdentity.dev &&
-      existingResult.header.fileIdentity.ino ===
-        params.index.fileIdentity.ino &&
-      existingResult.header.snapshotSize > params.index.snapshotSize &&
+      existingResult.header.fileIdentity.dev === params.fileIdentity.dev &&
+      existingResult.header.fileIdentity.ino === params.fileIdentity.ino &&
+      existingResult.header.snapshotSize > params.snapshotSize &&
       liveStats.size >= existingResult.header.snapshotSize
     ) {
       await fsp.unlink(tmpPath).catch(() => {});
@@ -2647,14 +3114,14 @@ export async function writePersistedTranscriptIndex(params: {
       maxTotalBytes,
     );
     debugLogger.debug(
-      `persisted index cache written file=${params.index.filePath} snapshotSize=${params.index.snapshotSize} cacheBytes=${byteLength}`,
+      `${params.logTag ?? 'persisted index cache'} written file=${params.filePath} snapshotSize=${params.snapshotSize} cacheBytes=${byteLength}`,
     );
     return true;
   } catch (error) {
     await fh?.close().catch(() => {});
     await fsp.unlink(tmpPath).catch(() => {});
     debugLogger.debug(
-      `persisted index cache write skipped path=${targetPath}: ${
+      `${params.logTag ?? 'persisted index cache'} write skipped path=${targetPath}: ${
         error instanceof Error ? error.message : String(error)
       }`,
     );
@@ -2675,4 +3142,39 @@ export async function writePersistedTranscriptIndex(params: {
       activePublishLockSlots = Math.max(0, activePublishLockSlots - 1);
     }
   }
+}
+
+export async function writePersistedTranscriptIndex(params: {
+  runtimeBaseDir: string;
+  index: PersistedTranscriptIndex;
+  incrementalState?: PersistedIncrementalIndexState;
+  estimatedIndexBytes?: number;
+}): Promise<boolean> {
+  if (isPersistedTranscriptIndexCacheDisabled()) return false;
+  if (params.index.projectedRecords !== undefined) return false;
+  if (params.index.snapshotSize < getPersistedTranscriptIndexCacheMinBytes()) {
+    return false;
+  }
+  let serialized: string;
+  try {
+    serialized = serializePersistedTranscriptIndex(
+      params.index,
+      params.incrementalState,
+      params.estimatedIndexBytes,
+    );
+  } catch {
+    return false;
+  }
+  return publishPersistedCacheFile({
+    runtimeBaseDir: params.runtimeBaseDir,
+    targetPath: persistedTranscriptIndexCachePath(
+      params.runtimeBaseDir,
+      params.index.filePath,
+    ),
+    filePath: params.index.filePath,
+    fileIdentity: params.index.fileIdentity,
+    snapshotSize: params.index.snapshotSize,
+    lastUpdated: params.index.lastUpdated,
+    serialized,
+  });
 }

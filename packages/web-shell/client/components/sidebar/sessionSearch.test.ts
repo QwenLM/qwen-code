@@ -110,6 +110,17 @@ describe('sessionMatchesSource', () => {
     ).toBe(false);
   });
 
+  it('keeps daemon-attributed sub-sessions in the default tab', () => {
+    for (const sourceType of ['sub_session', 'workspace_send']) {
+      expect(sessionMatchesSource(session({ sourceType }), 'default')).toBe(
+        true,
+      );
+      expect(sessionMatchesSource(session({ sourceType }), 'channel')).toBe(
+        false,
+      );
+    }
+  });
+
   it('includes Qwen Live tasks without treating them as channels', () => {
     const task = session({ sourceType: 'qwen-live' });
     expect(sessionMatchesSource(task, 'default')).toBe(true);

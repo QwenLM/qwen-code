@@ -55,7 +55,9 @@ import {
   type HostedAgentDefinition,
   HostedModelUnavailableError,
   parseHostedAgentDefinition,
+  parseHostedInstructionsRef,
   readHostedAgentInstructions,
+  readHostedInstructions,
   sameHostedAgentDefinition,
 } from '../hosted-agent-definition.js';
 import {
@@ -157,7 +159,13 @@ import {
   readHostedApprovalDefinition,
 } from '../hosted-tool-approval.js';
 import { hasHostedCleanupDebt } from '../hosted-turn-cleanup.js';
-import { hostedTurnStoreFetch } from '../hosted-turn-timing.js';
+import {
+  finishHostedOpenTiming,
+  hostedTurnStoreFetch,
+  markHostedOpen,
+  runHostedOpenTiming,
+  timedHostedJournalStore,
+} from '../hosted-turn-timing.js';
 import {
   HostedWorkspaceBroker,
   type HostedWorkspaceBrokerOptions,
@@ -266,6 +274,8 @@ export function registerHostedSessionOpenRoutes({
   epoch,
   acceptingWork,
   suspensionStats,
+  recordApprovalColdOpen,
+  recordApprovalRecoveryStart,
   suspension,
   ownership,
   extensionsManager,
@@ -281,6 +291,8 @@ export function registerHostedSessionOpenRoutes({
   epoch: string;
   acceptingWork: () => boolean;
   suspensionStats: HostedSuspensionStats;
+  recordApprovalColdOpen: (storeMs: number, totalMs: number) => void;
+  recordApprovalRecoveryStart: (durationMs: number) => void;
   suspension: Pick<
     HostedSessionSuspension,
     'suspensions' | 'dropSuspension' | 'armFor' | 'noteActivity'
@@ -317,6 +329,10 @@ export function registerHostedSessionOpenRoutes({
     suspensionStats.coldOpens += 1;
     suspensionStats.coldOpenTotalMs += totalMs;
     suspensionStats.coldOpenStoreMs += storeMs;
+    if (res.locals['coldOpenApprovalResume'] === true && res.statusCode < 400) {
+      recordApprovalColdOpen(storeMs, totalMs);
+    }
+    finishHostedOpenTiming('ended', res.statusCode);
   };
 
   // E2E fault injection only (QWEN_E2E_DROP_LOAD_REPLY=<sessionId>, set by the
@@ -523,12 +539,29 @@ export function registerHostedSessionOpenRoutes({
     let modelConfigDigest: string | undefined;
     let memoryStoreId: string | undefined;
     let sessionSkillsRef: ManagedSessionDurableRef | undefined;
+    let workspaceInstructionsRef: ManagedSessionDurableRef | undefined;
+    let userInstructionsRef: ManagedSessionDurableRef | undefined;
     try {
       modelConfigDigest = parseHostedModelConfigDigest(
         body?.['modelConfigDigest'],
       );
       memoryStoreId = parseHostedMemoryStoreId(body?.['memoryStoreId']);
       sessionSkillsRef = parseSessionSkillsRef(body?.['sessionSkillsRef']);
+      // Pinned once at creation; reopen and takeover read the saved copies.
+      if (
+        !create &&
+        (body?.['workspaceInstructionsRef'] !== undefined ||
+          body?.['userInstructionsRef'] !== undefined)
+      )
+        throw new Error('Instruction references are creation-only.');
+      workspaceInstructionsRef = parseHostedInstructionsRef(
+        body?.['workspaceInstructionsRef'],
+        'workspace',
+      );
+      userInstructionsRef = parseHostedInstructionsRef(
+        body?.['userInstructionsRef'],
+        'user',
+      );
       agentDefinition = parseHostedAgentDefinition(
         body?.['agentDefinition'],
         create,
@@ -1758,6 +1791,7 @@ export function registerHostedSessionOpenRoutes({
     coldOpensInFlight += 1;
     res.locals['coldOpenSlot'] = true;
     res.locals['coldOpenStart'] = Date.now();
+    markHostedOpen('slot');
     openings.inFlight.add(sessionId);
     let managed: ManagedSession | undefined;
     try {
@@ -1781,6 +1815,10 @@ export function registerHostedSessionOpenRoutes({
                     : {}),
                   ...(initialSelection ? { initialSelection } : {}),
                   ...(sessionSkillsRef ? { sessionSkillsRef } : {}),
+                  ...(workspaceInstructionsRef
+                    ? { workspaceInstructionsRef }
+                    : {}),
+                  ...(userInstructionsRef ? { userInstructionsRef } : {}),
                   ...(toolProfile ? { toolProfile } : {}),
                   ...(foregroundOnly ? { foregroundOnly: true } : {}),
                   ...(mcpServers ? { mcpServers } : {}),
@@ -1826,17 +1864,24 @@ export function registerHostedSessionOpenRoutes({
         version: 'hosted-harness/1',
         workerId: contract.bootId,
         activationLeaseDurationMs: store.leaseDurationMs,
-        journalStore: stores.journalStore,
+        journalStore: isServeDebugMode()
+          ? timedHostedJournalStore(stores.journalStore)
+          : stores.journalStore,
         resourceStore: stores.resourceStore,
         ...(refs
           ? { create: refs, requireNew: true }
           : { retainVerifiedResources: true }),
       });
       res.locals['coldOpenStoreMs'] = Date.now() - storeRecoveryStart;
-      if (stores.supportsModelDiagnostics?.())
+      markHostedOpen('recovered');
+      if (stores.supportsModelDiagnostics?.()) {
         await enableManagedSessionDiagnostics(managed);
-      if (stores.supportsExecutionDiagnostics?.())
+        markHostedOpen('sessionDiagnostics');
+      }
+      if (stores.supportsExecutionDiagnostics?.()) {
         await enableManagedExecutionDiagnostics(managed);
+        markHostedOpen('executionDiagnostics');
+      }
       if (!acceptingWork()) {
         await managed.close();
         error(res, 409, 'hosted_harness_quiescing');
@@ -1909,6 +1954,8 @@ export function registerHostedSessionOpenRoutes({
       let savedAgentDefinition: HostedAgentDefinition | undefined;
       let savedSessionSkillsRef: ManagedSessionDurableRef | undefined;
       let skills: HostedSkillCatalog | undefined;
+      let workspaceInstructions: string | undefined;
+      let userInstructions: string | undefined;
       try {
         if (
           parseHostedModelConfigDigest(definition?.['modelConfigDigest']) !==
@@ -1933,6 +1980,20 @@ export function registerHostedSessionOpenRoutes({
           throw new Error('Agent definition identity changed.');
         await readHostedAgentInstructions(
           savedAgentDefinition,
+          managed.resources,
+        );
+        workspaceInstructions = await readHostedInstructions(
+          parseHostedInstructionsRef(
+            definition?.['workspaceInstructionsRef'],
+            'workspace',
+          ),
+          managed.resources,
+        );
+        userInstructions = await readHostedInstructions(
+          parseHostedInstructionsRef(
+            definition?.['userInstructionsRef'],
+            'user',
+          ),
           managed.resources,
         );
         const effectiveSkillsRef =
@@ -2110,12 +2171,16 @@ export function registerHostedSessionOpenRoutes({
           ? { sessionSkillsRef: savedSessionSkillsRef }
           : {}),
         ...(skills ? { skills } : {}),
+        // The Session's pinned layers are known before any Turn starts.
+        workspaceContext: workspaceInstructions ?? '',
+        ...(userInstructions ? { userInstructions } : {}),
         clientId: randomUUID(),
         cwd,
         streams: new Set(),
         admissions: new Map(),
         blocked: false,
         childConsumption: new Set(),
+        onApprovalRecoveryStart: recordApprovalRecoveryStart,
         heldRuntimeTurns: new Set(),
         mcpRecovering: 0,
         waiters: new HostedApprovalWaiters(),
@@ -2945,6 +3010,7 @@ export function registerHostedSessionOpenRoutes({
               throw new HostedToolRecoveryRequiredError(
                 'Original Prompt is missing.',
               );
+            res.locals['coldOpenApprovalResume'] = true;
             resume = { promptId: unsettled, text, parts: [] };
           }
         }
@@ -3568,15 +3634,19 @@ export function registerHostedSessionOpenRoutes({
   };
 
   app.post('/session', (req, res) => {
-    void open(req, res, true).finally(() => releaseColdOpenSlot(res));
+    runHostedOpenTiming(req.body?.['sessionId'], () => {
+      void open(req, res, true).finally(() => releaseColdOpenSlot(res));
+    });
   });
   app.post('/session/:id/load', (req, res) => {
     let held: HostedSession | undefined;
-    void open(req, res, false, (session) => {
-      held = session;
-    }).finally(() => {
-      if (held) held.hooksBusy = false;
-      releaseColdOpenSlot(res);
+    runHostedOpenTiming(req.params['id'], () => {
+      void open(req, res, false, (session) => {
+        held = session;
+      }).finally(() => {
+        if (held) held.hooksBusy = false;
+        releaseColdOpenSlot(res);
+      });
     });
   });
 

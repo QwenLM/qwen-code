@@ -16,6 +16,7 @@ import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core';
 import { renderWithProviders } from '../../../test-utils/render.js';
 import { setLanguageAsync } from '../../../i18n/index.js';
 import stripAnsi from 'strip-ansi';
+import { act } from 'react';
 
 const wait = (ms = 50) => new Promise((resolve) => setTimeout(resolve, ms));
 const writeText = async (
@@ -1167,13 +1168,23 @@ describe('<AskUserQuestionDialog />', () => {
         });
 
         // Q2 single-select: choose custom input and type "A" (exact match to recommended option 1)
-        stdin.write('\x1B[B');
-        await wait();
-        stdin.write('\x1B[B');
-        await wait();
-        stdin.write('A');
+        // act() flushes the effect that subscribes TextInput to keypresses. A raw
+        // write can be broadcast before that subscription exists, and the key is
+        // then dropped even though the row already renders its '>' prompt.
+        act(() => {
+          stdin.write('\x1B[B');
+        });
+        act(() => {
+          stdin.write('\x1B[B');
+        });
+        act(() => {
+          stdin.write('A');
+        });
         await waitForFrame(() => {
-          expect(clean(lastFrame())).toContain('3. > A');
+          // Anchor on the custom-input row: the option list already renders
+          // 'A', so a bare toContain('A') passes before the keystroke lands.
+          // [ \t] not \s: clean() only strips ANSI, so \s would span rows.
+          expect(clean(lastFrame())).toMatch(/3\.[ \t]*>[ \t]*A/);
         });
         stdin.write('\r');
         await waitForFrame(() => {

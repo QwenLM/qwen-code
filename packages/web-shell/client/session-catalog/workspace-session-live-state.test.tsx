@@ -26,6 +26,7 @@ import {
 } from './workspace-session-live-state';
 
 import { DaemonAvailabilityContext } from '../daemon/availability-context.js';
+import { DaemonUnavailableError } from '../daemon/availability.js';
 import { offlineDaemon } from '../daemon/availability.test-fixtures.js';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -1459,6 +1460,326 @@ describe('useWorkspaceSessionLiveState', () => {
       expect(getSessionsLiveState).not.toHaveBeenCalled();
       expect(getLiveState).toHaveBeenCalledWith('/work/a');
       expect(getLiveState).toHaveBeenCalledWith('/work/b');
+    });
+
+    it('invokes onCatalogVersionChange only after an accepted catalogVersion changes, not on initial load or steady ticks', async () => {
+      vi.useFakeTimers();
+      let revision = 1;
+      const getLiveState = vi.fn(async () => liveState(revision));
+      const client = {
+        getWorkspaceSessionLiveState: getLiveState,
+        listWorkspaceSessionsPage: vi.fn().mockResolvedValue({ sessions: [] }),
+        workspaceByCwd: vi.fn(() => ({
+          listWorkspaceSessionsPage: vi
+            .fn()
+            .mockResolvedValue({ sessions: [] }),
+          listSessionGroups: vi.fn().mockResolvedValue({
+            groups: [],
+            colorOptions: [],
+          }),
+        })),
+      } as unknown as DaemonClient;
+      const onCatalogVersionChange = vi.fn();
+
+      function Probe() {
+        useWorkspaceSessionLiveState(client, {
+          enabled: true,
+          workspaceCwds: ['/work/a'],
+          groupWorkspaceCwds: [],
+          onCatalogVersionChange,
+        });
+        return null;
+      }
+
+      await act(async () => {
+        root.render(<Probe />);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(onCatalogVersionChange).not.toHaveBeenCalled();
+
+      // Steady tick with same revision does not notify.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_000);
+      });
+      expect(onCatalogVersionChange).not.toHaveBeenCalled();
+
+      // Advancing revision triggers reconcile and notifies once with the workspace cwd.
+      revision = 2;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_000);
+      });
+      expect(onCatalogVersionChange).toHaveBeenCalledTimes(1);
+      expect(onCatalogVersionChange).toHaveBeenCalledWith('/work/a');
+
+      // Subsequent steady ticks do not fire again.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_000);
+      });
+      expect(onCatalogVersionChange).toHaveBeenCalledTimes(1);
+    });
+
+    it('invokes onCatalogVersionChange when volatile live session state changes with an unchanged catalogVersion, but ignores clientCount-only churn', async () => {
+      vi.useFakeTimers();
+      let liveSessions: DaemonWorkspaceSessionLiveState['sessions'] = [
+        {
+          sessionId: 's1',
+          clientCount: 1,
+          hasActivePrompt: false,
+          isWaitingForPermission: false,
+          isWaitingForUserQuestion: false,
+          updatedAt: '2026-10-20T10:00:00Z',
+          recencyAt: '2026-10-20T10:00:00Z',
+        },
+      ];
+      const getLiveState = vi.fn(async () => ({
+        v: 1 as const,
+        catalogVersion: { generation: 'generation-a', revision: 1 },
+        sessions: liveSessions,
+      }));
+      const client = {
+        getWorkspaceSessionLiveState: getLiveState,
+        listWorkspaceSessionsPage: vi.fn().mockResolvedValue({ sessions: [] }),
+        workspaceByCwd: vi.fn(() => ({
+          listWorkspaceSessionsPage: vi
+            .fn()
+            .mockResolvedValue({ sessions: [] }),
+          listSessionGroups: vi.fn().mockResolvedValue({
+            groups: [],
+            colorOptions: [],
+          }),
+        })),
+      } as unknown as DaemonClient;
+      const onCatalogVersionChange = vi.fn();
+
+      function Probe() {
+        useWorkspaceSessionLiveState(client, {
+          enabled: true,
+          workspaceCwds: ['/work/a'],
+          groupWorkspaceCwds: [],
+          onCatalogVersionChange,
+        });
+        return null;
+      }
+
+      await act(async () => {
+        root.render(<Probe />);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(onCatalogVersionChange).not.toHaveBeenCalled();
+
+      // clientCount-only change must NOT wake RecentSessions.
+      liveSessions = [{ ...liveSessions[0]!, clientCount: 3 }];
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6_000);
+      });
+      expect(onCatalogVersionChange).not.toHaveBeenCalled();
+
+      // Starting a prompt (without bumping catalogVersion) must notify once.
+      liveSessions = [
+        {
+          ...liveSessions[0]!,
+          hasActivePrompt: true,
+          recencyAt: '2026-10-20T10:05:00Z',
+        },
+      ];
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6_000);
+      });
+      expect(onCatalogVersionChange).toHaveBeenCalledTimes(1);
+      expect(onCatalogVersionChange).toHaveBeenCalledWith('/work/a');
+
+      // Steady while still running does not re-notify.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6_000);
+      });
+      expect(onCatalogVersionChange).toHaveBeenCalledTimes(1);
+
+      // Entering permission wait notifies once.
+      liveSessions = [{ ...liveSessions[0]!, isWaitingForPermission: true }];
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6_000);
+      });
+      expect(onCatalogVersionChange).toHaveBeenCalledTimes(2);
+    });
+
+    it('guards volatile live-state notifications on reconcile failure against disposal and daemon outage, while still notifying when active', async () => {
+      vi.useFakeTimers();
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        let revision = 1;
+        let hasActivePrompt = false;
+        let holdLiveB = false;
+        let rejectLiveB: ((err: Error) => void) | undefined;
+
+        const makeClient = () => {
+          let callInTick = 0;
+          return {
+            getWorkspaceSessionLiveState: vi.fn(() => {
+              callInTick += 1;
+              if (holdLiveB && callInTick === 2) {
+                return new Promise<DaemonWorkspaceSessionLiveState>(
+                  (_resolve, reject) => {
+                    rejectLiveB = reject;
+                  },
+                );
+              }
+              return Promise.resolve({
+                v: 1 as const,
+                catalogVersion: { generation: 'gen-a', revision },
+                sessions: [
+                  {
+                    sessionId: 's1',
+                    clientCount: 1,
+                    hasActivePrompt,
+                    isWaitingForPermission: false,
+                    isWaitingForUserQuestion: false,
+                    updatedAt: '2026-10-20T10:00:00Z',
+                  },
+                ],
+              });
+            }),
+            listWorkspaceSessionsPage: vi
+              .fn()
+              .mockResolvedValue({ sessions: [] }),
+            workspaceByCwd: vi.fn(() => ({
+              listWorkspaceSessionsPage: vi
+                .fn()
+                .mockResolvedValue({ sessions: [] }),
+              listSessionGroups: vi.fn().mockResolvedValue({
+                groups: [],
+                colorOptions: [],
+              }),
+            })),
+            resetTick: () => {
+              callInTick = 0;
+            },
+          };
+        };
+
+        const clientA = makeClient();
+        const clientB = makeClient();
+        const onCatalogVersionChange = vi.fn();
+
+        function Probe({ activeClient }: { activeClient: DaemonClient }) {
+          useWorkspaceSessionLiveState(activeClient, {
+            enabled: true,
+            workspaceCwds: ['/work/a'],
+            groupWorkspaceCwds: [],
+            onCatalogVersionChange,
+          });
+          return null;
+        }
+
+        // 1. Prime initial reconcile on clientA
+        await act(async () => {
+          root.render(
+            <Probe activeClient={clientA as unknown as DaemonClient} />,
+          );
+          await Promise.resolve();
+          await Promise.resolve();
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        expect(onCatalogVersionChange).not.toHaveBeenCalled();
+
+        // 2. Wait past the 10s reconcile cooldown while idle, then mutate BOTH
+        //    revision and liveDigest on a single 5s poll tick so it enters reconcile
+        //    immediately and holds on liveB. Switch to clientB (disposing clientA)
+        //    before rejecting clientA's liveB: must NOT fire onCatalogVersionChange.
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(10_000);
+        });
+        expect(onCatalogVersionChange).not.toHaveBeenCalled();
+
+        clientA.resetTick();
+        holdLiveB = true;
+        revision = 2;
+        hasActivePrompt = true;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5_000);
+        });
+        expect(rejectLiveB).toBeDefined();
+        const rejectClientA = rejectLiveB!;
+        rejectLiveB = undefined;
+        holdLiveB = false;
+
+        await act(async () => {
+          root.render(
+            <Probe activeClient={clientB as unknown as DaemonClient} />,
+          );
+          await Promise.resolve();
+          await Promise.resolve();
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        await act(async () => {
+          rejectClientA(new Error('transport closed'));
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        expect(onCatalogVersionChange).not.toHaveBeenCalled();
+
+        // 3. On live clientB, wait past cooldown while idle, then enter reconcile
+        //    and reject with DaemonUnavailableError: must NOT notify.
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(10_000);
+        });
+        expect(onCatalogVersionChange).not.toHaveBeenCalled();
+
+        clientB.resetTick();
+        holdLiveB = true;
+        revision = 3;
+        hasActivePrompt = false;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5_000);
+        });
+        expect(rejectLiveB).toBeDefined();
+        const rejectOutage = rejectLiveB!;
+        rejectLiveB = undefined;
+        await act(async () => {
+          rejectOutage(new DaemonUnavailableError());
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        expect(onCatalogVersionChange).not.toHaveBeenCalled();
+
+        // 4. Positive control: wait past cooldown while idle (matching clientB's
+        //    retained digest), then enter reconcile with a volatile change and
+        //    reject with a 500 error: MUST still notify once.
+        holdLiveB = false;
+        revision = 2;
+        hasActivePrompt = true;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(10_000);
+        });
+        expect(onCatalogVersionChange).not.toHaveBeenCalled();
+
+        clientB.resetTick();
+        holdLiveB = true;
+        revision = 4;
+        hasActivePrompt = false;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5_000);
+        });
+        expect(rejectLiveB).toBeDefined();
+        const reject500 = rejectLiveB!;
+        rejectLiveB = undefined;
+        await act(async () => {
+          reject500(Object.assign(new Error('server error'), { status: 500 }));
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        expect(onCatalogVersionChange).toHaveBeenCalledTimes(1);
+        expect(onCatalogVersionChange).toHaveBeenCalledWith('/work/a');
+      } finally {
+        warnSpy.mockRestore();
+      }
     });
   });
 });

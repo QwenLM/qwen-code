@@ -124,8 +124,9 @@ export const NON_CONVERSATION_RECORD_SUBTYPES: ReadonlySet<string> = new Set([
   ...MANAGED_SESSION_RECORD_SUBTYPES,
 ]);
 
-const KNOWN_RECORD_SUBTYPES = new Set([
+export const KNOWN_RECORD_SUBTYPES: ReadonlySet<string> = new Set([
   'chat_compression',
+  'microcompaction',
   'memory_catalog_snapshot',
   'permission_context_snapshot',
   'slash_command',

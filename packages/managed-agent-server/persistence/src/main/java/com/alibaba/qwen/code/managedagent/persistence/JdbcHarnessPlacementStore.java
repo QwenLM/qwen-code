@@ -425,6 +425,15 @@ public class JdbcHarnessPlacementStore
                 tenant, session);
     }
 
+    /**
+     * Drops the demand of a Turn that ended before its submission, so no poller opens the Session for it. The caller
+     * holds the Session row lock. Any other work still waiting for the Session records demand again when it retries.
+     */
+    static void withdrawDemand(JdbcTemplate jdbc, String tenant, String session) {
+        jdbc.update("UPDATE ma_session SET harness_claim_requested_at = NULL WHERE tenant_id = ? AND session_id = ?"
+                + " AND harness_claim_requested_at IS NOT NULL", tenant, session);
+    }
+
     private Claim reserveClaim(String tenant, String session, Placement expected, String instance, String boot,
             LifecycleClaim lifecycle) {
         identity(instance);
@@ -501,15 +510,15 @@ public class JdbcHarnessPlacementStore
                 tenant, workspace, session, token, writer, newWork);
     }
 
-    record SessionRoot(Placement placement, String storageId, boolean registered, boolean retired) {
+    record SessionRoot(Placement placement, String status, String storageId, boolean registered, boolean retired) {
     }
 
     static SessionRoot lockRoot(JdbcTemplate jdbc, String tenant, String session) {
-        var rows = jdbc.query("SELECT " + COLUMNS + ", workspace_storage_id, is_publication_retention_registered, retired_at"
+        var rows = jdbc.query("SELECT " + COLUMNS + ", status, workspace_storage_id, is_publication_retention_registered, retired_at"
                         + " FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
                 (row, index) -> new SessionRoot(new Placement(row.getString(1), row.getString(2), row.getString(3),
                         row.getString(4), row.getString(5), row.getLong(6), row.getString(7)),
-                        row.getString(8), row.getBoolean(9), row.getObject(10) != null), tenant, session);
+                        row.getString(8), row.getString(9), row.getBoolean(10), row.getObject(11) != null), tenant, session);
         return rows.isEmpty() ? null : rows.getFirst();
     }
 

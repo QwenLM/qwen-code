@@ -573,7 +573,12 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
         }
         if (managed(session)) {
             Context selected = context(lease, session, false);
-            if (external(selected) && !isExternalWorkspaceExecutionRequest(selected.runtime().getRequest())) {
+            // Recovery of an existing user-shell hold must reach its original worker,
+            // even after public shell admission is disabled or the binding is draining.
+            boolean externalUserShellRecovery = ManagedTerminalProtocol.isRecovery(operation)
+                    && WorkspaceTerminalRelayService.isExternalUserShellDigest(session.getScope().getCapabilityDigest());
+            if (external(selected) && !isExternalWorkspaceExecutionRequest(selected.runtime().getRequest())
+                    && !externalUserShellRecovery) {
                 requireExternalControl(operation, session);
                 // Snapshot settles capture debt on the original holder even after public admission is disabled.
                 Context original = "snapshot".equals(operation.get("action")) ? selected : context(lease, session, true);
@@ -591,8 +596,8 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
                     && (ManagedMcpProtocol.isOperation(operation) || ManagedHookProtocol.isOperation(operation)
                             || ManagedExtensionCommandProtocol.isOperation(operation));
             if (RuntimeProviderKinds.SSH_PROCESS.equals(selected.runtime().getRequest().getProvisionerKind())
-                    && !extensionControl
-                    && !Set.of("history", "raw-file-history", "workspace-context").contains(operation.get("kind"))) {
+                    && !extensionControl && !externalUserShellRecovery
+                    && !Set.of("history", "raw-file-history").contains(operation.get("kind"))) {
                 throw new RuntimeBrokerException(501, "ssh_runtime_control_unsupported",
                         "SSH Runtime supports files and foreground Shell only.", false);
             }
@@ -845,9 +850,8 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
     }
 
     private static void requireExternalControl(Map<String, Object> operation, RuntimeSession session) {
-        if (!("workspace-context".equals(operation.get("kind"))
-                || "raw-file-history".equals(operation.get("kind"))
-                        && Set.of("bind", "prepare", "snapshot").contains(String.valueOf(operation.get("action"))))) {
+        if (!("raw-file-history".equals(operation.get("kind"))
+                && Set.of("bind", "prepare", "snapshot").contains(String.valueOf(operation.get("action"))))) {
             throw new RuntimeBrokerException(501, "external_runtime_control_unsupported",
                     "External Workspace control is not qualified.", false);
         }

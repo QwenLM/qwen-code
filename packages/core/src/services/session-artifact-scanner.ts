@@ -14,10 +14,17 @@ import * as jsonl from '../utils/jsonl-utils.js';
 import type { ChatRecord } from './chatRecordingService.js';
 import { isSessionArtifactRecord } from './session-artifact-persistence.js';
 import {
+  MAX_EMPTY_STDOUT_LINES,
   isRustSessionScanDisabled,
+  recordSessionScannerOutcome,
   resolveSessionScanner,
 } from './session-scanner.js';
 import {
+  isSessionScannerWorkerEnabled,
+  runSessionScannerWorker,
+} from './session-scanner-worker.js';
+import {
+  READ_CHUNK_SIZE as ARTIFACT_JS_STREAM_HIGH_WATER_MARK,
   SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
   SessionTranscriptTooLargeError,
   getSessionTranscriptMaxLineBytes,
@@ -330,6 +337,174 @@ export async function scanSessionArtifactsBatchWithRust(
     args.push('--threads', String(options.threads));
   }
 
+  const encodeArtifactPayload = (
+    items: readonly RustArtifactScanTarget[],
+  ): string =>
+    items
+      .map((t) =>
+        JSON.stringify({
+          key: t.key,
+          path: t.filePath,
+          expectedSessionId: t.expectedSessionId,
+          expectedSize: t.expectedSize,
+          ...(t.expectedDev !== undefined
+            ? { expectedDev: t.expectedDev }
+            : {}),
+          ...(t.expectedIno !== undefined
+            ? { expectedIno: t.expectedIno }
+            : {}),
+        }),
+      )
+      .join('\n') + '\n';
+
+  let oneShotTargets = wireTargets;
+  if (spawnImpl === spawn && isSessionScannerWorkerEnabled()) {
+    let sawHeader = false;
+    let sawDone = false;
+    let protocolInvalid = false;
+    let consecutiveEmptyLines = 0;
+    let pending = '';
+    const workerAbort = new AbortController();
+    const forwardAbort = () => workerAbort.abort();
+    signal?.addEventListener('abort', forwardAbort, { once: true });
+
+    const handleWorkerLine = (rawLine: string): boolean => {
+      if (!rawLine) {
+        consecutiveEmptyLines += 1;
+        if (consecutiveEmptyLines > MAX_EMPTY_STDOUT_LINES) {
+          protocolInvalid = true;
+          workerAbort.abort();
+          return false;
+        }
+        return true;
+      }
+      consecutiveEmptyLines = 0;
+      const event = parseRustArtifactStreamLine(rawLine, expectedKeys);
+      if (!event) {
+        protocolInvalid = true;
+        workerAbort.abort();
+        return false;
+      }
+      if (!sawHeader) {
+        if (event.type !== 'header') {
+          protocolInvalid = true;
+          workerAbort.abort();
+          return false;
+        }
+        sawHeader = true;
+        return true;
+      }
+      if (event.type === 'header') {
+        protocolInvalid = true;
+        workerAbort.abort();
+        return false;
+      }
+      if (event.type === 'done') {
+        if (sawDone) {
+          protocolInvalid = true;
+          workerAbort.abort();
+          return false;
+        }
+        sawDone = true;
+        return true;
+      }
+      if (sawDone || seenResultKeys.has(event.key)) {
+        protocolInvalid = true;
+        workerAbort.abort();
+        return false;
+      }
+      seenResultKeys.add(event.key);
+      const { type: _type, ...fileResult } = event;
+      if (onResult) {
+        onResult(fileResult, rawLine.length);
+      } else {
+        results.set(fileResult.key, fileResult);
+      }
+      return true;
+    };
+
+    const workerResult = await runSessionScannerWorker({
+      binaryPath: binary,
+      op: 'scan-artifacts',
+      args: args.slice(1),
+      stdin: encodeArtifactPayload(wireTargets),
+      stream: true,
+      timeoutMs: ARTIFACT_SCAN_IDLE_TIMEOUT_MS,
+      signal: workerAbort.signal,
+      onChunk: (text) => {
+        if (protocolInvalid || signal?.aborted) return;
+        let offset = 0;
+        while (offset < text.length) {
+          const nl = text.indexOf('\n', offset);
+          if (nl === -1) {
+            const tail = text.slice(offset);
+            if (pending.length + tail.length > maxStdoutLineChars) {
+              protocolInvalid = true;
+              workerAbort.abort();
+              return;
+            }
+            pending += tail;
+            return;
+          }
+          const segment = text.slice(offset, nl);
+          if (pending.length + segment.length > maxStdoutLineChars) {
+            protocolInvalid = true;
+            workerAbort.abort();
+            return;
+          }
+          const line = pending ? pending + segment : segment;
+          pending = '';
+          const clean = line.endsWith('\r') ? line.slice(0, -1) : line;
+          if (!handleWorkerLine(clean)) return;
+          offset = nl + 1;
+        }
+      },
+    });
+    signal?.removeEventListener('abort', forwardAbort);
+
+    if (pending && !protocolInvalid && !signal?.aborted) {
+      const clean = pending.endsWith('\r') ? pending.slice(0, -1) : pending;
+      pending = '';
+      handleWorkerLine(clean);
+    }
+    if (signal?.aborted) {
+      return undefined;
+    }
+    if (
+      workerResult.kind === 'ok' &&
+      !protocolInvalid &&
+      sawHeader &&
+      sawDone
+    ) {
+      recordSessionScannerOutcome(binary, 'healthy');
+      return results;
+    }
+    if (workerResult.kind === 'error') {
+      if (workerResult.exitCode === 2) {
+        retireArtifactScanBinary(binary, `exit code 2`);
+      }
+      recordSessionScannerOutcome(binary, 'healthy');
+      return undefined;
+    }
+    if (workerResult.kind === 'fallback' && workerResult.reason === 'timeout') {
+      recordSessionScannerOutcome(binary, 'healthy');
+      return undefined;
+    }
+    // Worker unavailable / busy / crashed / oversized: fall back to one-shot.
+    if (onResult) {
+      oneShotTargets = wireTargets.filter((t) => !seenResultKeys.has(t.key));
+      if (oneShotTargets.length === 0) {
+        recordSessionScannerOutcome(binary, 'healthy');
+        return results;
+      }
+    } else {
+      for (const t of wireTargets) {
+        seenResultKeys.delete(t.key);
+        results.delete(t.key);
+      }
+    }
+  }
+
   let child: ReturnType<SessionArtifactScanSpawn>;
   try {
     child = spawnImpl(binary, args, {
@@ -346,6 +521,7 @@ export async function scanSessionArtifactsBatchWithRust(
     ) {
       retireArtifactScanBinary(binary, code);
     }
+    recordSessionScannerOutcome(binary, 'healthy');
     return undefined;
   }
 
@@ -357,6 +533,7 @@ export async function scanSessionArtifactsBatchWithRust(
       let exitSignal: NodeJS.Signals | null = null;
       let sawHeader = false;
       let sawDone = false;
+      let sawStdout = false;
       let protocolInvalid = false;
       let timedOut = false;
       let helperExited = false;
@@ -381,6 +558,7 @@ export async function scanSessionArtifactsBatchWithRust(
 
       const failAndKill = () => {
         protocolInvalid = true;
+        recordSessionScannerOutcome(binary, 'healthy');
         clearInactivityTimer();
         killHelperChild(child);
         child.stdout?.destroy();
@@ -392,6 +570,7 @@ export async function scanSessionArtifactsBatchWithRust(
         if (helperExited || signal?.aborted || settled) return;
         timeoutTimer = setTimeout(() => {
           timedOut = true;
+          recordSessionScannerOutcome(binary, 'healthy');
           debugLogger.warn(
             `Rust session-artifact helper ${binary} made no stream progress for ${ARTIFACT_SCAN_IDLE_TIMEOUT_MS}ms; killing and falling back to JS.`,
           );
@@ -486,6 +665,7 @@ export async function scanSessionArtifactsBatchWithRust(
       };
 
       child.stdout.on('data', (chunk: Buffer | string) => {
+        if (chunk.length > 0) sawStdout = true;
         armInactivityTimer();
         const text = typeof chunk === 'string' ? chunk : decoder.write(chunk);
         processTextChunk(text);
@@ -521,6 +701,7 @@ export async function scanSessionArtifactsBatchWithRust(
         ) {
           retireArtifactScanBinary(binary, code);
         }
+        recordSessionScannerOutcome(binary, 'healthy');
         finish(undefined);
       });
 
@@ -528,48 +709,51 @@ export async function scanSessionArtifactsBatchWithRust(
         helperExited = true;
         exitCode = code;
         exitSignal = sig;
+        if (signal?.aborted) {
+          if (
+            helperExited &&
+            !spawnError &&
+            exitCode === 0 &&
+            exitSignal === null
+          ) {
+            recordSessionScannerOutcome(binary, 'healthy');
+          }
+          finish(undefined);
+          return;
+        }
         if (
-          !signal?.aborted &&
           !timedOut &&
           (exitCode === 2 || exitCode === 126 || exitCode === 127)
         ) {
           retireArtifactScanBinary(binary, `exit code ${exitCode}`);
-        }
-        if (
-          spawnError ||
-          signal?.aborted ||
-          timedOut ||
-          protocolInvalid ||
-          !sawHeader ||
-          !sawDone ||
-          exitCode !== 0 ||
-          exitSignal !== null
-        ) {
+          recordSessionScannerOutcome(binary, 'healthy');
           finish(undefined);
           return;
         }
+        if (spawnError || timedOut || protocolInvalid) {
+          finish(undefined);
+          return;
+        }
+        if (!sawHeader || !sawDone || exitCode !== 0 || exitSignal !== null) {
+          if (exitSignal === 'SIGKILL' && !sawStdout) {
+            recordSessionScannerOutcome(
+              binary,
+              'sigkill-empty',
+              'scan-artifacts',
+            );
+          } else {
+            recordSessionScannerOutcome(binary, 'healthy');
+          }
+          finish(undefined);
+          return;
+        }
+        recordSessionScannerOutcome(binary, 'healthy');
         finish(results);
       });
 
       armInactivityTimer();
 
-      const payload =
-        wireTargets
-          .map((t) =>
-            JSON.stringify({
-              key: t.key,
-              path: t.filePath,
-              expectedSessionId: t.expectedSessionId,
-              expectedSize: t.expectedSize,
-              ...(t.expectedDev !== undefined
-                ? { expectedDev: t.expectedDev }
-                : {}),
-              ...(t.expectedIno !== undefined
-                ? { expectedIno: t.expectedIno }
-                : {}),
-            }),
-          )
-          .join('\n') + '\n';
+      const payload = encodeArtifactPayload(oneShotTargets);
       child.stdin.end(payload, 'utf8');
     },
   );
@@ -1009,6 +1193,7 @@ export async function readArtifactLibraryRecordsWithJs(params: {
     const input = handle.createReadStream({
       start: 0,
       end: size - 1,
+      highWaterMark: ARTIFACT_JS_STREAM_HIGH_WATER_MARK,
       autoClose: false,
     });
     try {

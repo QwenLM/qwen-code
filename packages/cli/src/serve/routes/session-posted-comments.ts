@@ -9,7 +9,7 @@ import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { getSubagentSessionDir } from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
-import { isValidSessionId } from '../../config/session-id.js';
+import { isValidSessionId } from '@qwen-code/serve/support/config/session-id.js';
 import { postedCommentIdsForTranscript } from '../server/posted-comment-attribution.js';
 import {
   createWorkspaceRuntimeSessionService,

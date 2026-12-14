@@ -36,17 +36,50 @@ export type SessionPrReviewDecision =
   | 'changes_requested'
   | 'review_required';
 
+export type SessionPrMergeStateStatus =
+  | 'behind'
+  | 'blocked'
+  | 'clean'
+  | 'dirty'
+  | 'draft'
+  | 'has_hooks'
+  | 'unknown'
+  | 'unstable';
+
+export function isValidSessionPrMergeStateStatus(
+  value: unknown,
+): value is SessionPrMergeStateStatus {
+  return (
+    value === 'behind' ||
+    value === 'blocked' ||
+    value === 'clean' ||
+    value === 'dirty' ||
+    value === 'draft' ||
+    value === 'has_hooks' ||
+    value === 'unknown' ||
+    value === 'unstable'
+  );
+}
+
 export interface SessionPrActivity {
   observedAt: string;
   /** Last successful comment-activity query; absent when never read or failing. */
   commentsObservedAt?: string;
   headSha?: string;
+  isDraft?: boolean;
   mergeable?: 'mergeable' | 'conflicting' | 'unknown';
+  mergeStateStatus?: SessionPrMergeStateStatus;
   checks?: 'none' | 'passing' | 'failing' | 'pending';
   failingChecks?: string[];
   failingChecksTotal?: number;
+  pendingChecks?: string[];
+  pendingChecksTotal?: number;
   reviewDecision?: SessionPrReviewDecision;
+  approvedBy?: string[];
+  approvedByTotal?: number;
   latestComment?: SessionPrCommentActivity;
+  unresolvedReviewThreads?: number;
+  unresolvedReviewThreadsTruncated?: true;
 }
 
 export interface SessionPr {
@@ -131,6 +164,8 @@ export const SESSION_PR_LIST_LIMIT = 10;
 export const SESSION_PR_URL_MAX_LENGTH = 2048;
 export const SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT = 5;
 export const SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH = 512;
+export const SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT = 5;
+export const SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH = 100;
 
 interface SessionPrList {
   prs: SessionPr[];
@@ -218,10 +253,13 @@ function isValidActivity(value: unknown): value is SessionPrActivity {
     (v['headSha'] === undefined ||
       (typeof v['headSha'] === 'string' &&
         /^[0-9a-f]{7,64}$/i.test(v['headSha']))) &&
+    (v['isDraft'] === undefined || typeof v['isDraft'] === 'boolean') &&
     (v['mergeable'] === undefined ||
       v['mergeable'] === 'mergeable' ||
       v['mergeable'] === 'conflicting' ||
       v['mergeable'] === 'unknown') &&
+    (v['mergeStateStatus'] === undefined ||
+      isValidSessionPrMergeStateStatus(v['mergeStateStatus'])) &&
     (v['checks'] === undefined ||
       v['checks'] === 'none' ||
       v['checks'] === 'passing' ||
@@ -231,6 +269,21 @@ function isValidActivity(value: unknown): value is SessionPrActivity {
       v['reviewDecision'] === 'approved' ||
       v['reviewDecision'] === 'changes_requested' ||
       v['reviewDecision'] === 'review_required') &&
+    (v['approvedBy'] === undefined ||
+      (Array.isArray(v['approvedBy']) &&
+        v['approvedBy'].length <= SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT &&
+        v['approvedBy'].every(
+          (login) =>
+            typeof login === 'string' &&
+            login.length > 0 &&
+            login.length <= SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH &&
+            !hasControlCharacter(login),
+        ))) &&
+    (v['approvedByTotal'] === undefined ||
+      (typeof v['approvedByTotal'] === 'number' &&
+        Number.isInteger(v['approvedByTotal']) &&
+        v['approvedByTotal'] > 0 &&
+        v['approvedByTotal'] <= 10_000)) &&
     (v['failingChecks'] === undefined ||
       (Array.isArray(v['failingChecks']) &&
         v['failingChecks'].length <= SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT &&
@@ -246,8 +299,32 @@ function isValidActivity(value: unknown): value is SessionPrActivity {
         Number.isInteger(v['failingChecksTotal']) &&
         v['failingChecksTotal'] > 0 &&
         v['failingChecksTotal'] <= 10_000)) &&
+    (v['pendingChecks'] === undefined ||
+      (Array.isArray(v['pendingChecks']) &&
+        v['pendingChecks'].length <= SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT &&
+        v['pendingChecks'].every(
+          (name) =>
+            typeof name === 'string' &&
+            name.length > 0 &&
+            name.length <= SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH &&
+            !hasControlCharacter(name),
+        ))) &&
+    (v['pendingChecksTotal'] === undefined ||
+      (typeof v['pendingChecksTotal'] === 'number' &&
+        Number.isInteger(v['pendingChecksTotal']) &&
+        v['pendingChecksTotal'] > 0 &&
+        v['pendingChecksTotal'] <= 10_000)) &&
     (v['latestComment'] === undefined ||
-      isValidCommentActivity(v['latestComment']))
+      isValidCommentActivity(v['latestComment'])) &&
+    (v['unresolvedReviewThreads'] === undefined ||
+      (typeof v['unresolvedReviewThreads'] === 'number' &&
+        Number.isInteger(v['unresolvedReviewThreads']) &&
+        v['unresolvedReviewThreads'] > 0 &&
+        v['unresolvedReviewThreads'] <= 10_000)) &&
+    (v['unresolvedReviewThreadsTruncated'] === undefined ||
+      (v['unresolvedReviewThreadsTruncated'] === true &&
+        typeof v['unresolvedReviewThreads'] === 'number' &&
+        v['unresolvedReviewThreads'] > 0))
   );
 }
 
@@ -1125,7 +1202,7 @@ function sameIssues(
   );
 }
 
-function sameActivity(
+export function sameSessionPrActivity(
   left: SessionPrActivity | undefined,
   right: SessionPrActivity | undefined,
 ): boolean {
@@ -1138,14 +1215,29 @@ function sameActivity(
     left.observedAt === right.observedAt &&
     left.commentsObservedAt === right.commentsObservedAt &&
     left.headSha === right.headSha &&
+    left.isDraft === right.isDraft &&
     left.mergeable === right.mergeable &&
+    left.mergeStateStatus === right.mergeStateStatus &&
     left.checks === right.checks &&
     left.failingChecksTotal === right.failingChecksTotal &&
+    left.pendingChecksTotal === right.pendingChecksTotal &&
     left.reviewDecision === right.reviewDecision &&
+    left.approvedByTotal === right.approvedByTotal &&
+    left.unresolvedReviewThreads === right.unresolvedReviewThreads &&
+    left.unresolvedReviewThreadsTruncated ===
+      right.unresolvedReviewThreadsTruncated &&
     sameComment &&
     (left.failingChecks ?? []).length === (right.failingChecks ?? []).length &&
     (left.failingChecks ?? []).every(
       (name, index) => name === right.failingChecks?.[index],
+    ) &&
+    (left.pendingChecks ?? []).length === (right.pendingChecks ?? []).length &&
+    (left.pendingChecks ?? []).every(
+      (name, index) => name === right.pendingChecks?.[index],
+    ) &&
+    (left.approvedBy ?? []).length === (right.approvedBy ?? []).length &&
+    (left.approvedBy ?? []).every(
+      (login, index) => login === right.approvedBy?.[index],
     )
   );
 }
@@ -1170,7 +1262,8 @@ export function updateSessionPrStates(
       state?: SessionPrState;
       url: string;
       issues?: SessionPrIssue[];
-      activity?: SessionPrActivity;
+      /** Null clears activity for a known terminal view; undefined preserves it. */
+      activity?: SessionPrActivity | null;
     }
   >,
   options: { assertCanCommit?: () => void } = {},
@@ -1189,11 +1282,14 @@ export function updateSessionPrStates(
       }
       const state = fetched.state ?? entry.state;
       const issues = fetched.issues ?? entry.issues;
-      const activity = fetched.activity ?? entry.activity;
+      const activity =
+        fetched.activity === null
+          ? undefined
+          : (fetched.activity ?? entry.activity);
       if (
         state === entry.state &&
         sameIssues(issues, entry.issues) &&
-        sameActivity(activity, entry.activity)
+        sameSessionPrActivity(activity, entry.activity)
       ) {
         return entry;
       }
@@ -1203,6 +1299,7 @@ export function updateSessionPrStates(
         ...(issues ? { issues } : {}),
         ...(activity ? { activity } : {}),
       };
+      if (fetched.activity === null) delete candidate.activity;
       // A fetched snapshot answers the question the drop left open.
       if (fetched.issues !== undefined) delete candidate.issuesDropped;
       if (!isValidSessionPr(candidate)) {

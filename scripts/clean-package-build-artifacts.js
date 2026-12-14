@@ -33,6 +33,7 @@ const CLI_BUILD_PACKAGE_PATHS = [
   'packages/acp-bridge',
   'packages/sdk-typescript',
   'packages/serve',
+  'packages/settings',
   'packages/cli',
 ];
 

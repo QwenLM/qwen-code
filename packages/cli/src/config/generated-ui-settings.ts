@@ -74,6 +74,9 @@ export function prepareBundledGeneratedUi(
     server: {
       command: process.execPath,
       args: [join(assetsDir, entry)],
+      // Pin cwd to the bundled asset directory so populateMcpServerCommand does
+      // not stamp each session's worktree cwd and defeat MCP transport pooling.
+      cwd: assetsDir,
       includeTools: ['generated_ui_show'],
       trust: false,
       // Declared up front: the model should see the view as an option when it

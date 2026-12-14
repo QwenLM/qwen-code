@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 import { setupConversationSearch as setup } from './utils/conversationSearchScenario';
 
 const searchButton = (page: Page) =>

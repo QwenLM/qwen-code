@@ -1902,6 +1902,7 @@ describe('Session', () => {
               _meta: {
                 argumentHint: '[path]',
                 source: 'builtin-command',
+                isSkill: false,
                 sourceLabel: 'Built-in',
                 supportedModes: ['interactive', 'non_interactive', 'acp'],
                 subcommands: ['visible'],
@@ -1998,6 +1999,7 @@ describe('Session', () => {
               _meta: {
                 argumentHint: undefined,
                 source: 'skill-dir-command',
+                isSkill: true,
                 sourceLabel: '用户',
                 supportedModes: ['acp'],
                 subcommands: [],
@@ -2083,6 +2085,7 @@ describe('Session', () => {
               _meta: {
                 argumentHint: undefined,
                 source: undefined,
+                isSkill: false,
                 sourceLabel: undefined,
                 supportedModes: ['interactive'],
                 subcommands: ['md'],
@@ -2201,6 +2204,7 @@ describe('Session', () => {
               _meta: {
                 argumentHint: undefined,
                 source: undefined,
+                isSkill: false,
                 sourceLabel: undefined,
                 supportedModes: ['interactive'],
                 subcommands: [],
@@ -2261,6 +2265,7 @@ describe('Session', () => {
               _meta: {
                 argumentHint: '<operation> <file-pattern>',
                 source: undefined,
+                isSkill: true,
                 sourceLabel: undefined,
                 supportedModes: ['interactive', 'non_interactive', 'acp'],
                 subcommands: [],

@@ -633,14 +633,10 @@ class HostedPublicWorkspaceIT {
                 .isEqualTo("hosted_harness_capacity_unavailable");
         assertThat(terminalEvents(waiting, unclaimed)).containsExactly("turn.failed");
         assertThat(placements.get(tenant, waiting)).isNull();
+        assertThat(placements.unclaimedDemandAgeMillis(tenant, waiting)).isNull();
 
-        // A poller that frees a slot claims the demand the failed Turn left, and the next Turn completes.
+        // The failed Turn left no demand. Once a poller frees a slot, it claims the next Turn's, and that completes.
         recoveryClaimsByA = true;
-        await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
-            assertThat(modelFailure.get()).isNull();
-            assertThat(placements.get(tenant, waiting)).isNotNull()
-                    .extracting(HarnessPlacementStore.Placement::instanceId).isEqualTo("pool-a");
-        });
         String recovered = request("POST", "/v1/agents/sessions/" + waiting + "/events",
                 Map.of("type", "agent.session.input.message",
                         "input", List.of(Map.of("type", "input_text", "text", "G0_PULL_ONLY_RECOVERED"))),

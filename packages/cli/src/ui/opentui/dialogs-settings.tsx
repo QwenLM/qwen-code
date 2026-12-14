@@ -36,7 +36,6 @@ import {
   nextBooleanSettingValue,
   setPendingSettingValueAny,
   saveModifiedSettings,
-  getDisplayValue,
   isDefaultValue,
   requiresRestart,
   getRestartRequiredFromModified,
@@ -44,6 +43,7 @@ import {
   getNestedValue,
   validateSettingValue,
 } from '../../config/settingsUtils.js';
+import { getDisplayValue } from '../utils/settings-display-value.js';
 import {
   isNumericSettingType,
   TOGGLE_TYPES,

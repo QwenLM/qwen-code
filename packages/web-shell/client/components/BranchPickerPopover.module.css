@@ -559,3 +559,51 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+.sheet {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* Focus target for the open sheet: a non-editable container, so entering the
+   modal never claims activeElement on an input (which on iOS would take focus
+   without raising the keyboard). */
+.sheetBody {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  outline: none;
+}
+
+.sheetFooter {
+  flex-shrink: 0;
+  padding: 8px 12px 0;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  :global([data-web-shell-branch-picker-sheet]) .list {
+    scroll-padding-block: 56px 56px;
+  }
+
+  :global([data-web-shell-branch-picker-sheet]) .searchWrap {
+    padding: 8px 12px;
+  }
+
+  :global([data-web-shell-branch-picker-sheet]) .searchInput,
+  :global([data-web-shell-branch-picker-sheet]) .inlineInputField {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  :global([data-web-shell-branch-picker-sheet]) .item,
+  :global([data-web-shell-branch-picker-sheet]) .actionItem,
+  :global([data-web-shell-branch-picker-sheet]) .backButton,
+  :global([data-web-shell-branch-picker-sheet]) .remoteRemove,
+  :global([data-web-shell-branch-picker-sheet]) .addRemoteButton,
+  :global([data-web-shell-branch-picker-sheet]) .sectionHeader,
+  :global([data-web-shell-branch-picker-sheet]) .pullBlockedButton {
+    min-height: 44px;
+  }
+}
