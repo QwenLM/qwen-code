@@ -76,7 +76,7 @@ While standalone daemon Web Shell enables `EnhancedMarkdownTable` by default (`m
 
 - All new strings use the `markdownTable.controls.*` prefix across `en`, `zh-CN`, `zh-TW`, `ru`, and `ar` (using `plural`, `ruPlural`, and CLDR 6-form `arPlural`). The freeze/unfreeze labels are **not** redeclared here: the toolbar, the popover checkbox and the header context menu all read the shared `markdownTable.freezeFirstColumn` / `unfreezeFirstColumn` keys so they cannot drift per locale.
 - `markdown-table-controls-messages.en.ts` holds the English fallback in its own module. `packages/web-shell/vite.lib.config.ts` (`TRANSCRIPT_STUBS`) swaps the aggregate catalog for `markdown-table-controls-messages.transcript-stub.ts`, which keeps that English fallback and empties only the other locales: `EnhancedMarkdownTable` stays in the transcript bundle, so emptying English too would render `markdownTable.controls.*` literally for a readonly transcript host that opts into advanced tables.
-- Measured cost of keeping the English fallback: **388 bytes** of document-export renderer JS (2,198,703 → 2,199,091). The warning threshold was already exceeded by `main` alone at 2,198,703, and the merged tree stays under the 2,199,557-byte ceiling.
+- Measured cost of keeping the English fallback: **388 bytes** of document-export renderer JS (2,142,559 → 2,142,947 on the merged tree). `main`'s tracked warning threshold is 2,143,143 bytes with a 2,144,143-byte ceiling, so the merged tree sits 196 bytes under the warning and 1,196 bytes under the ceiling.
 
 ## Acceptance Criteria
 

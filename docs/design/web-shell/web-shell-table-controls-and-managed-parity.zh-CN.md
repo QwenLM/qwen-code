@@ -74,7 +74,7 @@
 
 - 新增文案统一使用 `markdownTable.controls.*` 前缀，覆盖 `en`、`zh-CN`、`zh-TW`、`ru`、`ar` 五套语言（复用 `plural`、`ruPlural` 与 CLDR 六形态 `arPlural`）。冻结/取消冻结文案**不在此重复声明**：工具栏、弹窗复选框与表头右键菜单统一读共享的 `markdownTable.freezeFirstColumn` / `unfreezeFirstColumn`，避免逐语言漂移。
 - `markdown-table-controls-messages.en.ts` 单独持有英文兜底。`packages/web-shell/vite.lib.config.ts` 的 `TRANSCRIPT_STUBS` 把聚合目录换成 `markdown-table-controls-messages.transcript-stub.ts`，该 stub 保留英文兜底、只清空其余语言：`EnhancedMarkdownTable` 仍在 transcript bundle 内，若连英文一起清空，选择增强表格的 readonly 转录宿主会看到裸 `markdownTable.controls.*` 键名。
-- 保留英文兜底的实测成本：导出文档渲染器 JS **388 字节**（2,198,703 → 2,199,091）。告警阈值在 `main` 单独构建时（2,198,703）已被越过，合并后仍低于 2,199,557 字节硬上限。
+- 保留英文兜底的实测成本：导出文档渲染器 JS **388 字节**（合并后的树 2,142,559 → 2,142,947）。`main` 追踪的告警阈值为 2,143,143 字节、硬上限为 2,144,143 字节，合并后距告警 196 字节、距硬上限 1,196 字节。
 
 ## 验收标准
 

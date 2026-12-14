@@ -1081,6 +1081,11 @@ describe('build artifact — transcript entry (#11031)', () => {
     expect(transcript).not.toContain('搜索表格…');
     expect(transcript).not.toContain('沒有符合搜尋條件的行。');
     expect(transcript).not.toContain('ابحث في الجدول…');
+    // Each stub pair needs its own two-item array: a merged entry destructures
+    // only the first pair and silently leaves the other module unstubbed.
+    expect(transcript).not.toContain(
+      'Fold sub-sessions under their parent session within each workspace',
+    );
 
     const interactive = readPackageJavascript();
     expect(interactive).toContain('搜索表格…');
