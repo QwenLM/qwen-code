@@ -222,6 +222,10 @@ jobs:
           DISPATCH_LINUX_RUNNER: '${{ github.event.inputs.linux_runner }}'
         run: |-
           ubuntu_runner='["ubuntu-latest"]'
+          # A fork can have same-repo PRs but cannot use the upstream pools.
+          if [[ "${GITHUB_REPOSITORY:-}" != "QwenLM/qwen-code" ]]; then
+            ECS_DISABLED=true
+          fi
           trusted_author=false
           case "${AUTHOR_ASSOCIATION}" in
             OWNER|MEMBER|COLLABORATOR) trusted_author=true ;;
@@ -2191,17 +2195,18 @@ jobs:
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
         run: 'npm run check:lockfile'
 
-      - name: 'Check desktop workspace isolation'
+      # On #20178, desktop + TUI took 13s and serve took 14s. All three
+      # read the checkout. Limit the overlap to two processes and join both.
+      - name: 'Check package boundaries'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
-        run: 'npm run check:desktop-isolation'
-
-      - name: 'Check TUI dependency direction'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
-        run: 'npm run check:tui-dep-direction'
-
-      - name: 'Check serve package boundary'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
-        run: 'npm run check:serve-boundary'
+        run: |-
+          npm run check:serve-boundary &
+          serve_pid=$!
+          rc=0
+          npm run check:desktop-isolation || rc=$?
+          npm run check:tui-dep-direction || rc=$?
+          wait "$serve_pid" || rc=$?
+          exit "$rc"
 
       - name: 'Install linters'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
@@ -2226,13 +2231,15 @@ jobs:
         timeout-minutes: 5
         run: 'node scripts/lint.js --actionlint'
 
-      - name: 'Run shellcheck'
+      - name: 'Run shellcheck and yamllint'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
-        run: 'node scripts/lint.js --shellcheck'
-
-      - name: 'Run yamllint'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
-        run: 'node scripts/lint.js --yamllint'
+        run: |-
+          node scripts/lint.js --shellcheck &
+          shell_pid=$!
+          rc=0
+          node scripts/lint.js --yamllint || rc=$?
+          wait "$shell_pid" || rc=$?
+          exit "$rc"
 
       # Also run on docs_only and github_ci_only: the post-merge push lint
       # checks every file with the lockfile's Prettier, so a profile that skips
@@ -2364,7 +2371,7 @@ jobs:
         if: '${{ always() }}'
         run: 'h="${RUNNER_TEMP}/qwen-lint-home-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"; { [ -f .github/scripts/ci/reap-isolated-home.sh ] && bash .github/scripts/ci/reap-isolated-home.sh "$h"; } || rm -rf -- "$h" || true'
 
-      # State-at-failure dump for the 19 substantive steps after install: the
+      # State-at-failure dump for the substantive steps after install: the
       # install sampler is reaped by that step's `trap … EXIT`, so a death in
       # ESLint or the bundle-closure build would otherwise upload an artifact
       # holding only install-window samples. `tee -a` appends — a bare `>`
@@ -3021,7 +3028,7 @@ jobs:
           if [ "$RC" -ne 0 ]; then df -hT 2>/dev/null || df -h 2>/dev/null || true; df -i 2>/dev/null || true; grep -E 'MemTotal|MemAvailable|SwapTotal|SwapFree' /proc/meminfo 2>/dev/null || true; fi
           exit "$RC"
 
-  # Windows counterpart of test_macos (see that job's note). ECS is the default
+  # Windows counterpart of test_macos (see that job's note). Upstream ECS is the default
   # with a windows-2022 kill-switch fallback; the check name stays unchanged so
   # it matches the required-status-check context. The `!= 'pull_request'` arm
   # of `runs-on` is inert while the pull-request trigger is off, and stays for
@@ -3043,7 +3050,7 @@ jobs:
           github.event_name == 'workflow_dispatch'
         )
       }}
-    runs-on: '${{ vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && github.event_name != ''pull_request'' && fromJSON(''["self-hosted", "Windows", "X64", "ecs-win"]'') || fromJSON(''["windows-2022"]'') }}'
+    runs-on: '${{ vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && github.repository == ''QwenLM/qwen-code'' && github.event_name != ''pull_request'' && fromJSON(''["self-hosted", "Windows", "X64", "ecs-win"]'') || fromJSON(''["windows-2022"]'') }}'
     timeout-minutes: 60
     permissions:
       contents: 'read'
@@ -3519,6 +3526,18 @@ jobs:
             node --input-type=module -e 'import { copyOpenTuiAssets } from "./scripts/copy_bundle_assets.js"; copyOpenTuiAssets();'
           fi
 
+      # Only the first shard typechecks. Keep no-emit compiler state private
+      # to a single same-repository PR. A miss still runs the identical gate.
+      - name: 'Cache integration typecheck state'
+        if: "${{ needs.test_build.result == 'success' && steps.ci_profile.outputs.ci_profile == 'full' && matrix.shard == 1 && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}"
+        uses: 'actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830' # v4.3.0
+        continue-on-error: true
+        timeout-minutes: 1
+        with:
+          path: 'node_modules/.cache/ci-integration.tsbuildinfo'
+          key: "integration-ts-v1-${{ runner.os }}-${{ github.event.number }}-${{ hashFiles('pnpm-lock.yaml', 'package.json', 'tsconfig.json', 'integration-tests/tsconfig.json') }}-${{ github.event.pull_request.head.sha }}"
+          restore-keys: "integration-ts-v1-${{ runner.os }}-${{ github.event.number }}-${{ hashFiles('pnpm-lock.yaml', 'package.json', 'tsconfig.json', 'integration-tests/tsconfig.json') }}-"
+
       - name: 'Run required no-AK integration gate'
         if: "${{ needs.test_build.result == 'success' && steps.ci_profile.outputs.ci_profile == 'full' }}"
         timeout-minutes: 20
@@ -3574,7 +3593,8 @@ jobs:
             case "${RUNNER_NAME:-}" in
               ecs-qwen-*) typecheck_heap=('NODE_OPTIONS=--max-old-space-size=4096') ;;
             esac
-            env "${typecheck_heap[@]}" npm run typecheck:integration
+            env "${typecheck_heap[@]}" npm run typecheck:integration -- \
+              --noEmit --incremental --tsBuildInfoFile node_modules/.cache/ci-integration.tsbuildinfo
           else
             node docs/verification/batch-api/workflow-e2e.mjs "$PWD/dist/cli.js"
           fi

@@ -523,7 +523,7 @@
   height: auto;
 }
 
-.navigationGroup {
+.navigationPair {
   display: flex;
   flex-wrap: wrap;
   column-gap: 8px;
@@ -536,14 +536,21 @@
   border-top: 1px solid var(--border);
 }
 
-.navigationSheet .navigationGroup .footerButton {
+.navigationPair > div {
+  display: contents;
+}
+
+.navigationSheet .navigationPair button {
   flex: 1 0 max-content;
   width: auto;
-  min-width: min(100%, max(156px, 50% - 4px));
+  min-width: calc(50% - 4px);
   max-width: 100%;
 }
 
-.navigationSheet .navigationGroup .footerButtonLabel {
+.navigationSheet .navigationPair .footerButtonLabel,
+.navigationSheet .navigationPair .collapseButton > span,
+.navigationSheet .navigationPair .moreLocalFiles::after,
+.navigationSheet .navigationPair .version {
   flex-basis: auto;
   white-space: normal;
   overflow-wrap: anywhere;
@@ -1212,6 +1219,14 @@ button.livePendingSession:hover {
   cursor: pointer;
 }
 
+.sessionRow:where([data-session-reorder]) {
+  background: var(--session-reorder-bg, var(--sidebar-background));
+}
+
+.sessionRow:where([data-session-reorder='promoted']) {
+  z-index: 1;
+}
+
 .sessionRow[data-pressing='true'] {
   background: var(--sidebar-accent);
   transform: scale(0.99);
@@ -1361,6 +1376,7 @@ button.livePendingSession:hover {
 }
 
 .collapsedSessionPopover {
+  --session-reorder-bg: var(--popover);
   z-index: max(1, calc(var(--web-shell-dialog-backdrop-z-index, 50) - 10));
   overscroll-behavior: contain;
   width: min(
@@ -1596,6 +1612,16 @@ button.livePendingSession:hover {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.sessionDetailsPrRow {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.sessionDetailsPrRow a {
+  flex: 0 0 auto;
+  max-width: 100%;
 }
 
 .sessionDetailsPrAttention {
@@ -2192,7 +2218,7 @@ button.livePendingSession:hover {
   line-height: 18px;
 }
 
-.detailedRow:not(.currentSession):has(
+.detailedRow:not(.currentSession, [data-session-reorder='promoted']):has(
     + .detailedRow:not(.currentSession)
   )::before {
   content: '';
@@ -2234,12 +2260,45 @@ button.livePendingSession:hover {
 }
 
 .detailedRow .sessionWorktreeBadge {
+  container-type: inline-size;
   order: 1;
   flex: 1 1 0;
   min-width: 0;
+  /* A filled badge otherwise ends 3px from the time, reading as a collision. */
+  margin-inline-end: 3px;
   padding: 0;
   overflow: hidden;
   background: none;
+}
+
+/* Clip from the start without reversing punctuation in the branch name. */
+.detailedRow .sessionWorktreeBadgeText {
+  direction: rtl;
+  text-align: end;
+}
+
+/* The clipper forces rtl, so logical values resolve against it, not the
+   locale; start keeps short labels beside the mirrored icon in RTL. */
+:global([dir='rtl']) .detailedRow .sessionWorktreeBadgeText {
+  text-align: start;
+}
+
+@container (max-width: 70px) {
+  .detailedRow .sessionWorktreeBadge > svg {
+    display: none;
+  }
+}
+
+@container (min-width: 100px) {
+  .sessionWorktreeBadgeText > bdi {
+    display: flex;
+  }
+
+  .branchTail {
+    direction: rtl;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 }
 
 .detailedRow time {
