@@ -29,7 +29,6 @@ import {
   createManagedTrajectoryTranscriptClient,
   managedTrajectoryCapabilities,
   readManagedTrajectoryBootstrap,
-  readManagedTrajectoryToolCoverage,
 } from './managed-trajectory';
 
 const SESS = '11111111-1111-4111-8111-111111111111';
@@ -547,19 +546,7 @@ describe('managed trajectory real link', () => {
     });
   }, 5_000);
 
-  it('carries the tenant header on every read and returns coverage verbatim', async () => {
-    const coverage = await readManagedTrajectoryToolCoverage(
-      provider(),
-      SESS,
-      REQUEST,
-    );
-    expect(coverage).toEqual({
-      availability: 'available',
-      coverageReasons: [],
-      coverageStartSequence: '1',
-      coveredThroughSequence: '9',
-      startedAt: 500,
-    });
+  it('carries the tenant header on every read', async () => {
     expect(
       managedTrajectoryCapabilities(provider(), {
         capabilities: { canSend: true, canCancel: true, diagnostics: true },

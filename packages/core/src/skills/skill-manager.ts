@@ -61,6 +61,13 @@ import {
   type HookOnFailure,
 } from '../hooks/types.js';
 import { hasInvalidCommandHookArgs } from '../hooks/hookRegistry.js';
+import {
+  autofixPrWatchGate,
+  hasConfirmedWatch,
+  hasRecordedWatchTask,
+  isBundledAutofixPr,
+  watchStateConfirmsTask,
+} from '../tools/autofix-pr-grants.js';
 
 const debugLogger = createDebugLogger('SKILL_MANAGER');
 const SKILLS_CONFIG_DIR = 'skills';
@@ -605,15 +612,55 @@ export class SkillManager {
    * Whether the given skill is currently eligible to appear in the SkillTool
    * listing. Unconditional skills are always eligible; conditional skills
    * become eligible only after a tool invocation touches a file matching
-   * their `paths:` globs.
+   * their `paths:` globs. The bundled `/autofix-pr` skill is eligible only
+   * while this session holds a watch.
    */
   isSkillActive(skill: SkillConfig, liveOnly?: boolean): boolean {
+    if (isBundledAutofixPr(skill)) {
+      return this.hasAutofixPrWatch();
+    }
     if (!skill.paths || skill.paths.length === 0) return true;
     const registry =
       (!liveOnly &&
         getTurnSkillActivation(this.config.getProjectRoot(), this)) ||
       this.activationRegistry;
     return registry?.isActivated(skill.name) ?? false;
+  }
+
+  /**
+   * Whether this session holds an `/autofix-pr` watch: one its own `prepare`
+   * confirmed from this directory, or a scheduled task whose probe names this
+   * session AND matches a record the helper wrote. The task outlives a
+   * restart, so a rehydrated round still finds the skill; the confirmed watch
+   * covers a start before its task exists, and one rooted outside this
+   * session's directory (a terminal session in a linked worktree watches from
+   * the clone's main worktree).
+   *
+   * The probe's shape is not authorization on its own: `cron_create` takes the
+   * gate from the model, so a watch-free session could otherwise hand-write a
+   * probe naming itself and have the skill — with its `allowedTools` — offered
+   * without asking. The task id must therefore come from `schedule`'s own
+   * record, or from the state file `prepare`/`schedule` leave behind, which is
+   * what survives a restart. That file is the weaker of the two — the
+   * workspace can write it — so it re-offers the skill across a restart and
+   * grants nothing else.
+   */
+  private hasAutofixPrWatch(): boolean {
+    const sessionId = this.config.getSessionId();
+    const targetDir = this.config.getTargetDir();
+    if (hasConfirmedWatch(sessionId, targetDir)) return true;
+    if (!this.config.isCronEnabled()) return false;
+    return this.config
+      .getCronScheduler()
+      .list()
+      .some((job) => {
+        const probe = autofixPrWatchGate(job.gate);
+        if (!probe || probe.session !== sessionId) return false;
+        return (
+          hasRecordedWatchTask(sessionId, probe.pr, probe.task) ||
+          watchStateConfirmsTask(targetDir, probe.pr, sessionId, probe.task)
+        );
+      });
   }
 
   /**
