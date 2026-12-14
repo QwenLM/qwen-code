@@ -4198,6 +4198,10 @@ export function WebShellSidebar({
     onRemoved: reconcileRemovedWorkspace,
     onError,
     errorMessage: t('sidebar.removeWorkspaceError'),
+    onWarning: (message) => onError(new Error(message), message),
+    discoveryRecordWarningMessage: t(
+      'sidebar.removeWorkspaceDiscoveryRecordWarning',
+    ),
     // The forced retry cannot target the workspace the active session lives
     // in; the dialog explains and disables it, the hook enforces it against
     // a stale click.

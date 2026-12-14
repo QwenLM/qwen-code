@@ -421,7 +421,12 @@ async function requestDaemonJson<T>(
     });
   }
 
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+  if (
+    parsed === null ||
+    typeof parsed !== 'object' ||
+    Array.isArray(parsed) ||
+    Object.keys(parsed).length === 0
+  ) {
     throw new DaemonWorkspaceCommandError(
       `Daemon at ${sanitizeDaemonText(record.url)} returned a non-JSON response (HTTP ${response.status}); is it still a qwen daemon?`,
       { status: response.status },
@@ -522,9 +527,15 @@ export async function handleDaemonWorkspaceList(
     timeoutMs: LIST_TIMEOUT_MS,
     fetchImpl: deps.fetchImpl,
   });
-  const userWorkspaces = (caps.workspaces ?? []).filter(
-    (ws) => ws.kind !== 'live',
-  );
+  // The bootstrap envelope answers 200 before the runtime app exists and has
+  // no `workspaces` at all; reading that as an empty registry would report a
+  // starting daemon as drained.
+  if (!Array.isArray(caps.workspaces)) {
+    throw new DaemonWorkspaceCommandError(
+      `Daemon at ${sanitizeDaemonText(record.url)} returned no workspace list (HTTP 200); is it still a qwen daemon, and is its runtime still starting?`,
+    );
+  }
+  const userWorkspaces = caps.workspaces.filter((ws) => ws.kind !== 'live');
   if (args.json) {
     writeStdoutLine(
       JSON.stringify(
@@ -609,8 +620,11 @@ export async function handleDaemonWorkspaceRemove(
   if (result.startup) {
     // stderr, so it reaches scripted `--json` callers too: an external launch
     // script that still passes --workspace will re-register this workspace.
+    const replayClaim = result.discoveryRecordWarning
+      ? 'The stale discovery record may still replay it.'
+      : 'It has been omitted from `qwen daemon restart`.';
     writeStderrLine(
-      'Note: this workspace was passed via --workspace at daemon startup. It has been omitted from `qwen daemon restart`; if an external launch script passes --workspace, update it before restarting.',
+      `Note: this workspace was passed via --workspace at daemon startup. ${replayClaim} If an external launch script passes --workspace, update it before restarting.`,
     );
   }
   if (args.json) {

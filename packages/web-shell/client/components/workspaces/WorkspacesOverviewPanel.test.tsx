@@ -507,6 +507,37 @@ describe('WorkspacesOverviewPanel', () => {
     ).toBe(false);
   });
 
+  it('reports a stale discovery record after a removal that committed', async () => {
+    const onError = vi.fn();
+    removeWorkspace.mockResolvedValueOnce({
+      removed: true,
+      discoveryRecordWarning: true,
+    });
+    await render({ onError });
+    const removeButton = Array.from(
+      rowByLabel('API').querySelectorAll('button'),
+    ).find(
+      (button) => button.getAttribute('aria-label') === 'Remove workspace',
+    )!;
+    await act(async () => {
+      removeButton.click();
+    });
+    const confirm = Array.from(document.body.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Remove workspace',
+    )!;
+    await act(async () => {
+      confirm.click();
+    });
+
+    // The removal succeeded, so the startup notice's promise that the
+    // workspace is omitted from `qwen daemon restart` is now false; the user
+    // must be told the record is stale.
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0]![1]).toBe(
+      'The workspace was removed, but the daemon could not update its discovery record. `qwen daemon restart` may still replay it until the record is writable.',
+    );
+  });
+
   it('hides Remove entirely without the daemon feature', async () => {
     connectionState.capabilities = {
       qwenCodeVersion: '1.2.3',

@@ -265,4 +265,71 @@ describe('runQwenServe startup workspace runtime removal', () => {
       await handle.close();
     }
   });
+
+  it('reports discoveryRecordWarning when the live record cannot be rewritten after the removal commits', async () => {
+    const primary = path.join(tmpDir, 'primary');
+    const secondary = path.join(tmpDir, 'secondary');
+    fs.mkdirSync(primary, { recursive: true });
+    fs.mkdirSync(secondary, { recursive: true });
+    const canonicalPrimary = fs.realpathSync.native(primary);
+    const canonicalSecondary = fs.realpathSync.native(secondary);
+
+    vi.spyOn(acpBridge, 'createAcpSessionBridge').mockImplementation(() =>
+      makeFakeBridge(),
+    );
+
+    const handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace: [primary, secondary],
+        maxSessions: 1,
+        serveWebShell: false,
+      },
+      {
+        preheatBridge: false,
+        daemonLogBaseDir: path.join(tmpDir, 'debug'),
+      },
+    );
+
+    try {
+      const caps = (await (
+        await fetch(`${handle.url}/capabilities`)
+      ).json()) as {
+        workspaces: Array<{ id: string; cwd: string }>;
+      };
+      const secondaryCap = caps.workspaces.find(
+        (w) => w.cwd === canonicalSecondary,
+      );
+      const recordPath = readDaemonDiscoveries().entries.find(
+        (entry) => entry.record.primaryWorkspace === canonicalPrimary,
+      )?.path;
+      expect(recordPath).toBeDefined();
+
+      // Occupying the record path with a directory defeats the atomic rename
+      // on both attempts, which is the post-commit write failure the route
+      // must disclose rather than swallow.
+      fs.rmSync(recordPath!);
+      fs.mkdirSync(recordPath!);
+
+      const res = await fetch(
+        `${handle.url}/workspaces/${encodeURIComponent(secondaryCap!.id)}`,
+        {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ force: false }),
+        },
+      );
+
+      expect(res.status).toBe(200);
+      await expect(res.json()).resolves.toMatchObject({
+        removed: true,
+        startup: true,
+        discoveryRecordWarning: true,
+      });
+    } finally {
+      await handle.close();
+    }
+  });
 });

@@ -9,6 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  createDaemonDiscoveryTracker,
   daemonDiscoveryFilePath,
   daemonDiscoveryUrl,
   daemonTokenFilePath,
@@ -258,5 +259,18 @@ describe('daemon discovery records', () => {
 
   it('reports liveness for the current process', () => {
     expect(isProcessAlive(process.pid)).toBe(true);
+  });
+
+  it('syncs nothing and reports success when no record was published', () => {
+    // Hosted-harness mode, or a tracker already shut down: there is no record
+    // to rewrite, and that is not a stale-record warning.
+    const tracker = createDaemonDiscoveryTracker({
+      getPort: () => 4170,
+      dir,
+    });
+
+    expect(tracker.syncWorkspaces(['/tmp/primary'], '/tmp/removed')).toBe(true);
+    expect(fs.existsSync(daemonDiscoveryFilePath(4170, dir))).toBe(false);
+    expect(readDaemonDiscoveries(dir).entries).toEqual([]);
   });
 });

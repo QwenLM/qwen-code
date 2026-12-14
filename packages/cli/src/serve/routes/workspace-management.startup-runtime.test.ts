@@ -19,6 +19,7 @@ import { workspaceRegistrationId } from '../workspace-registration-store.js';
 import type { WorkspaceRegistrationStore } from '../workspace-registration-store.js';
 import {
   registerWorkspaceManagementRoutes,
+  type WorkspaceManagementHandle,
   type WorkspaceManagementRouteDeps,
 } from './workspace-management.js';
 
@@ -45,15 +46,18 @@ function makeRuntime(
   } as unknown as WorkspaceRuntime;
 }
 
-function makeApp(deps: Record<string, unknown>): express.Express {
+function makeApp(deps: Record<string, unknown>): {
+  app: express.Express;
+  handle: WorkspaceManagementHandle;
+} {
   const app = express();
   app.use(express.json());
-  registerWorkspaceManagementRoutes(app, {
+  const handle = registerWorkspaceManagementRoutes(app, {
     mutate: () => (_req: Request, _res: Response, next: () => void) => next(),
     safeBody: (req: Request) => (req.body ?? {}) as Record<string, unknown>,
     ...deps,
   } as unknown as WorkspaceManagementRouteDeps);
-  return app;
+  return { app, handle };
 }
 
 function makeRemovalController(discoveryRecordUpdated: boolean) {
@@ -98,7 +102,7 @@ describe('startup runtime removal response', () => {
         removable: false,
       });
       const removed = makeRuntime(removedCwd);
-      const app = makeApp({
+      const { app } = makeApp({
         workspaceRegistry: createWorkspaceRegistry([primary, removed]),
         runtimeRemoval: makeRemovalController(discoveryRecordUpdated),
       });
@@ -139,7 +143,7 @@ describe('forgetting an alias of a startup runtime', () => {
         startup,
         registrationIds: [aliasId],
       });
-      const app = makeApp({
+      const { app, handle } = makeApp({
         workspaceRegistry: createWorkspaceRegistry([primary, active]),
         workspaceRegistrationStore: {
           removeById: vi.fn().mockResolvedValue(true),
@@ -157,6 +161,36 @@ describe('forgetting an alias of a startup runtime', () => {
         restartRequired,
       });
       expect(active.registrationIds).toEqual([]);
+      // A startup runtime survives the restart, so no retention bookkeeping
+      // may be scheduled for it: nothing would ever retire those claims.
+      expect(handle.hasPendingForgetClaims?.()).toBe(restartRequired);
     },
   );
+});
+
+describe('startup projection on the removal response', () => {
+  it('omits startup for a dynamically registered removable runtime', async () => {
+    const primaryCwd = path.join(dir, 'primary');
+    const removedCwd = path.join(dir, 'dynamic');
+    for (const cwd of [primaryCwd, removedCwd]) {
+      fs.mkdirSync(cwd, { recursive: true });
+    }
+    const primary = makeRuntime(primaryCwd, {
+      primary: true,
+      removable: false,
+    });
+    const removed = makeRuntime(removedCwd, { startup: undefined });
+    const { app } = makeApp({
+      workspaceRegistry: createWorkspaceRegistry([primary, removed]),
+      runtimeRemoval: makeRemovalController(true),
+    });
+
+    const res = await request(app).delete(
+      `/workspaces/${encodeURIComponent(removed.workspaceId)}`,
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.body.removed).toBe(true);
+    expect(res.body).not.toHaveProperty('startup');
+  });
 });

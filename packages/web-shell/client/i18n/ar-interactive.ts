@@ -2349,6 +2349,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'لا يمكن إزالة مساحة العمل هذه أثناء التشغيل',
   'sidebar.removeWorkspaceStartupNotice':
     'تم تمرير مساحة العمل هذه عبر --workspace عند بدء التشغيل. ستؤدي إزالتها إلى إلغاء تحميلها فورًا واستبعادها من qwen daemon restart؛ إذا كان سكربت التشغيل الخارجي يمرر --workspace فحدّثه قبل إعادة التشغيل.',
+  'sidebar.removeWorkspaceDiscoveryRecordWarning':
+    'تمت إزالة مساحة العمل، لكن تعذّر على الخادم تحديث سجل الاكتشاف. قد تعيدها الأمر qwen daemon restart حتى يصبح السجل قابلاً للكتابة.',
   'sidebar.removeWorkspaceError': 'فشلت إزالة مساحة العمل',
   'sidebar.removeWorkspaceSessions': (v) => `الجلسات: ${v?.['count'] ?? 0}`,
   'sidebar.removeWorkspacePrompts': (v) =>

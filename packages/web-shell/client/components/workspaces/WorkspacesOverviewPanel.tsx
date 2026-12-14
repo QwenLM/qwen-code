@@ -351,6 +351,10 @@ export function WorkspacesOverviewPanel({
     },
     onError: reportError,
     errorMessage: t('sidebar.removeWorkspaceError'),
+    onWarning: (message) => reportError(new Error(message), message),
+    discoveryRecordWarningMessage: t(
+      'sidebar.removeWorkspaceDiscoveryRecordWarning',
+    ),
     blockForce: (candidate) =>
       Boolean(connection.sessionId) &&
       connection.workspaceCwd === candidate.cwd,

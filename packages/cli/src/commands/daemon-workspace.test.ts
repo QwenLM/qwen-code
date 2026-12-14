@@ -496,6 +496,49 @@ describe('qwen daemon workspace command', () => {
       expect(stderrLines.join('')).toContain('qwen daemon restart');
     });
 
+    it('does not promise omission when the discovery record write failed', async () => {
+      writeDaemonDiscovery(makeRecord({ port: 4170 }), tmpDir);
+      const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(
+        jsonResponse({
+          removed: true,
+          workspaceId: 'ws-startup',
+          workspaceCwd: '/tmp/startup-sec',
+          startup: true,
+          discoveryRecordWarning: true,
+          forced: false,
+          persistedRegistrationRemoved: true,
+        }),
+      );
+
+      await handleDaemonWorkspaceRemove(
+        { port: 4170, workspace: 'ws-startup', force: false },
+        { discoveryDir: tmpDir, ...LIVE_PROCESS_DEPS, fetchImpl, env: {} },
+      );
+
+      const stderr = stderrLines.join('');
+      expect(stderr).toContain('could not update its discovery record');
+      expect(stderr).not.toContain('It has been omitted');
+      expect(stderr).toContain('may still replay it');
+      expect(stderr).toContain('external launch script');
+    });
+
+    it('refuses a bootstrap capabilities body that carries no workspace list', async () => {
+      writeDaemonDiscovery(makeRecord({ port: 4170 }), tmpDir);
+      const fetchImpl = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(
+          jsonResponse({ v: 1, workspaceCwd: '/tmp/primary', features: [] }),
+        );
+
+      await expect(
+        handleDaemonWorkspaceList(
+          { port: 4170, json: true },
+          { discoveryDir: tmpDir, ...LIVE_PROCESS_DEPS, fetchImpl, env: {} },
+        ),
+      ).rejects.toThrow(/no workspace list/);
+      expect(stdoutLines.join('')).toBe('');
+    });
+
     it('surfaces busy counts and a --force hint on 409 workspace_busy', async () => {
       writeDaemonDiscovery(makeRecord({ port: 4170 }), tmpDir);
       const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(
@@ -795,19 +838,24 @@ describe('qwen daemon workspace command', () => {
       // A field-less entry is reported (empty id/cwd), not thrown on.
       expect(stdoutLines.join('')).toContain('[untrusted]');
 
+      // A field-less body is not a registration: it must fail with the
+      // command's own diagnostic rather than report a success that never
+      // happened.
       const addFetch = vi
         .fn<typeof fetch>()
         .mockResolvedValueOnce(jsonResponse({}, 201));
-      await handleDaemonWorkspaceAdd(
-        { port: 4170, path: './repo' },
-        {
-          discoveryDir: tmpDir,
-          cwd: tmpDir,
-          ...LIVE_PROCESS_DEPS,
-          fetchImpl: addFetch,
-          env: {},
-        },
-      );
+      await expect(
+        handleDaemonWorkspaceAdd(
+          { port: 4170, path: './repo' },
+          {
+            discoveryDir: tmpDir,
+            cwd: tmpDir,
+            ...LIVE_PROCESS_DEPS,
+            fetchImpl: addFetch,
+            env: {},
+          },
+        ),
+      ).rejects.toThrow(DaemonWorkspaceCommandError);
 
       const removeFetch = vi
         .fn<typeof fetch>()

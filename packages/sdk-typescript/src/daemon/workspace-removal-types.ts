@@ -21,6 +21,8 @@ export interface DaemonWorkspaceRemovalResult {
   workspaceCwd: string;
   /** Present when the removed workspace was passed via `--workspace` at startup. */
   startup?: boolean;
+  /** Present when the daemon could not rewrite its discovery record after the removal committed. */
+  discoveryRecordWarning?: boolean;
   forced: boolean;
   persistedRegistrationRemoved: boolean;
   activity: DaemonWorkspaceRemovalActivity;
