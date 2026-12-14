@@ -39,8 +39,12 @@ describe('createSessionPrRefreshAction', () => {
       expect(action).toBeUndefined();
     }
     const previousReleaseFactory = createSessionPrRefreshFactory({
-      workspaces: undefined,
-      primaryWorkspaceCwd: '/repo/legacy',
+      resolveScope: (session) =>
+        resolveSessionPrWorkspaceScope({
+          sessionWorkspaceCwd: session.workspaceCwd,
+          workspaces: undefined,
+          primaryWorkspaceCwd: '/repo/legacy',
+        }),
       features: ['workspace_qualified_rest_core'],
       client,
       refreshWorkspace: vi.fn(),
@@ -52,8 +56,12 @@ describe('createSessionPrRefreshAction', () => {
       }),
     ).toBeUndefined();
     const currentReleaseFactory = createSessionPrRefreshFactory({
-      workspaces: undefined,
-      primaryWorkspaceCwd: '/repo/legacy',
+      resolveScope: (session) =>
+        resolveSessionPrWorkspaceScope({
+          sessionWorkspaceCwd: session.workspaceCwd,
+          workspaces: undefined,
+          primaryWorkspaceCwd: '/repo/legacy',
+        }),
       features: ['workspace_qualified_rest_core', SESSION_PR_REFRESH_FEATURE],
       client,
       refreshWorkspace: vi.fn(),
@@ -211,11 +219,15 @@ describe('resolveSessionPrWorkspaceScope', () => {
     ).toEqual({ kind: 'unknown', cwd: '/repo/other' });
   });
 
-  it('forwards allowImplicitPrimaryFallback and honors host-supplied resolveScope in createSessionPrRefreshFactory', () => {
+  it('uses resolveScope as the single resolution path in createSessionPrRefreshFactory', () => {
     const client = { workspaceByCwd: vi.fn() };
     const strictFactory = createSessionPrRefreshFactory({
-      workspaces: [],
-      primaryWorkspaceCwd: '/repo/primary',
+      resolveScope: (session) =>
+        resolveSessionPrWorkspaceScope({
+          sessionWorkspaceCwd: session.workspaceCwd,
+          workspaces: [],
+          primaryWorkspaceCwd: '/repo/primary',
+        }),
       features: [SESSION_PR_REFRESH_FEATURE],
       client,
       refreshWorkspace: vi.fn(),
@@ -223,9 +235,13 @@ describe('resolveSessionPrWorkspaceScope', () => {
     expect(strictFactory({ sessionId: 's1' })).toBeUndefined();
 
     const fallbackFactory = createSessionPrRefreshFactory({
-      workspaces: [],
-      primaryWorkspaceCwd: '/repo/primary',
-      allowImplicitPrimaryFallback: true,
+      resolveScope: (session) =>
+        resolveSessionPrWorkspaceScope({
+          sessionWorkspaceCwd: session.workspaceCwd,
+          workspaces: [],
+          primaryWorkspaceCwd: '/repo/primary',
+          allowImplicitPrimaryFallback: true,
+        }),
       features: [SESSION_PR_REFRESH_FEATURE],
       client,
       refreshWorkspace: vi.fn(),

@@ -265,50 +265,70 @@ it('diagnoses consumer TypeErrors without declaring a healthy daemon unavailable
 });
 
 it.each([
-  '/workspace/input-history?kind=prompt',
-  '/workspaces/secondary%2Fworkspace/input-history?kind=prompt',
-])('allows permission replies while probing after %s', async (path) => {
-  const baseUrl = 'https://daemon/proxy/daemon';
-  let releaseHealth!: (response: Response) => void;
-  const native = vi
-    .fn<typeof fetch>()
-    .mockImplementationOnce(
-      () =>
-        new Promise<Response>((resolve) => {
-          releaseHealth = resolve;
+  { path: '/workspace/input-history?kind=prompt', method: 'GET' },
+  {
+    path: '/workspaces/secondary%2Fworkspace/input-history?kind=prompt',
+    method: 'GET',
+  },
+  { path: '/workspace/input-history', method: 'PATCH' },
+  {
+    path: '/workspaces/secondary%2Fworkspace/input-history',
+    method: 'PATCH',
+  },
+  { path: '/workspace/input-history', method: 'DELETE' },
+  {
+    path: '/workspaces/secondary%2Fworkspace/input-history',
+    method: 'DELETE',
+  },
+])(
+  'allows permission replies while probing after $method $path',
+  async ({ path, method }) => {
+    const baseUrl = 'https://daemon/proxy/daemon';
+    let releaseHealth!: (response: Response) => void;
+    const native = vi
+      .fn<typeof fetch>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            releaseHealth = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(capabilities());
+    const connection = connectionWith(native, baseUrl);
+    const network = vi
+      .fn<typeof fetch>()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(Response.json({}));
+    const client = createDaemonClient({ baseUrl, fetch: network }, connection);
+
+    await expect(client.requestRest(path, { method })).rejects.toThrow(
+      'Failed to fetch',
+    );
+    expect(native.mock.calls.map(([url]) => url)).toEqual([
+      `${baseUrl}/health`,
+    ]);
+    const check = connection.check();
+    try {
+      await expect(
+        client.respondToSessionPermission('session', 'request', {
+          outcome: { outcome: 'selected', optionId: 'allow_once' },
+          answers: { '0': 'yes' },
         }),
-    )
-    .mockResolvedValueOnce(capabilities());
-  const connection = connectionWith(native, baseUrl);
-  const network = vi
-    .fn<typeof fetch>()
-    .mockRejectedValueOnce(new TypeError('Failed to fetch'))
-    .mockResolvedValueOnce(Response.json({}));
-  const client = createDaemonClient({ baseUrl, fetch: network }, connection);
+      ).resolves.toBe(true);
+    } finally {
+      releaseHealth(health());
+      await check;
+    }
 
-  await expect(client.requestRest(path)).rejects.toThrow('Failed to fetch');
-  expect(native.mock.calls.map(([url]) => url)).toEqual([`${baseUrl}/health`]);
-  const check = connection.check();
-  try {
-    await expect(
-      client.respondToSessionPermission('session', 'request', {
-        outcome: { outcome: 'selected', optionId: 'allow_once' },
-        answers: { '0': 'yes' },
-      }),
-    ).resolves.toBe(true);
-  } finally {
-    releaseHealth(health());
-    await check;
-  }
-
-  expect(connection.getSnapshot()).toBe('available');
-  expect(
-    network.mock.calls.map(([url, init]) => [url, init?.method ?? 'GET']),
-  ).toEqual([
-    [`${baseUrl}${path}`, 'GET'],
-    [`${baseUrl}/session/session/permission/request`, 'POST'],
-  ]);
-});
+    expect(connection.getSnapshot()).toBe('available');
+    expect(
+      network.mock.calls.map(([url, init]) => [url, init?.method ?? 'GET']),
+    ).toEqual([
+      [`${baseUrl}${path}`, method],
+      [`${baseUrl}/session/session/permission/request`, 'POST'],
+    ]);
+  },
+);
 
 it('closes the gate when a custom transport fetch rejects with TypeError', async () => {
   const native = vi.fn().mockRejectedValue(new TypeError('offline'));
@@ -785,4 +805,34 @@ it('clears cached /capabilities ETag when a 200 response body is null or unparse
     ],
   ).toBeUndefined();
   expect(connection.recoveredCapabilities?.features).toEqual(['c']);
+});
+
+it('forwards setMultiplexEnabled through wrapTransport when capabilities advertise session_events_multiplex (R1-15)', () => {
+  const native = vi.fn<typeof fetch>().mockImplementation(async () => health());
+  const connection = connectionWith(native);
+  const rest = new RestSseTransport('https://daemon', undefined, native);
+  const setMuxSpy = vi.spyOn(rest, 'setMultiplexEnabled');
+  const wrapped = new AutoReconnectTransport({
+    baseUrl: 'https://daemon',
+    initial: rest,
+  });
+
+  const client = createDaemonClient(
+    {
+      baseUrl: 'https://daemon',
+      transport: wrapped,
+      initialCapabilities: {
+        v: 1,
+        features: ['session_events', 'session_events_multiplex'],
+      },
+    },
+    connection,
+  );
+  try {
+    expect(setMuxSpy).toHaveBeenCalledWith(true);
+    client.seedCapabilities({ v: 1, features: ['session_events'] });
+    expect(setMuxSpy).toHaveBeenLastCalledWith(false);
+  } finally {
+    client.transport.dispose();
+  }
 });

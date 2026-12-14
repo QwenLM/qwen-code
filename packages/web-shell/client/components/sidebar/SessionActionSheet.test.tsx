@@ -114,8 +114,17 @@ describe('SessionActionSheet', () => {
       },
     });
 
-    expect(portalRoot.textContent).toContain('#43');
     expect(portalRoot.textContent).toContain('#99');
+    expect(portalRoot.textContent).not.toContain('#43');
+    expect(portalRoot.textContent).not.toContain('#44');
+    const toggle = portalRoot.querySelector<HTMLButtonElement>(
+      '[data-web-shell-session-pr-terminal-toggle]',
+    );
+    expect(toggle?.textContent).toBe('Merged / closed PRs (2)');
+    act(() => {
+      toggle?.click();
+    });
+    expect(portalRoot.textContent).toContain('#43');
     expect(portalRoot.textContent).toContain('#44');
     for (const number of [43, 99, 44]) {
       expect(
@@ -123,6 +132,31 @@ describe('SessionActionSheet', () => {
       ).toBeNull();
     }
     expect(onRefreshPr).not.toHaveBeenCalled();
+  });
+
+  it('keeps the disabled reason out of the touch action button accessible name', () => {
+    renderSheet({
+      actions: [
+        {
+          id: 'split',
+          label: 'Add to Split View',
+          disabled: true,
+          disabledTitle: 'This session is already open in Split View',
+          onSelect: vi.fn(),
+        },
+      ],
+    });
+    const button = screen.getByRole('button', {
+      name: 'Add to Split View',
+      exact: true,
+    });
+    const reason = button.querySelector(
+      '[data-web-shell-action-disabled-reason]',
+    );
+    expect(reason?.textContent).toBe(
+      'This session is already open in Split View',
+    );
+    expect(reason?.getAttribute('aria-hidden')).toBe('true');
   });
 
   it('renders embedded session details and action items inside the portal root', () => {
@@ -428,6 +462,38 @@ describe('SessionActionSheet', () => {
     trigger.remove();
   });
 
+  it('skips empty groups and shows the current group and busy reason', () => {
+    renderSheet({
+      showDetails: false,
+      actions: [
+        { id: 'delete', label: 'Delete', destructive: true, onSelect: vi.fn() },
+        {
+          id: 'group',
+          label: 'Group',
+          trailingLabel: 'Work',
+          onSelect: vi.fn(),
+        },
+        {
+          id: 'copyLink',
+          label: 'Copy link',
+          disabled: true,
+          onSelect: vi.fn(),
+        },
+      ],
+    });
+    expect(screen.getAllByRole('group').map((el) => el.textContent)).toEqual([
+      'Copy linkAction in progress',
+      'GroupWork',
+      'Delete',
+    ]);
+    expect(screen.getAllByRole('separator')).toHaveLength(2);
+    expect(
+      screen
+        .getByRole('button', { name: 'Delete' })
+        .classList.contains('text-destructive'),
+    ).toBe(true);
+  });
+
   it('renders disabled reasons visibly for disabled standard and destructive items', () => {
     renderSheet({
       actions: [
@@ -512,5 +578,286 @@ describe('SessionActionSheet', () => {
         /^data-\[state=closed\]:z-\[calc\(/.test(cls),
       ),
     ).toBe(true);
+  });
+
+  it('navigates into the Pull requests subpage, returns via Back, and hands off Bind PR after close', async () => {
+    vi.useFakeTimers();
+    try {
+      const onWatch = vi.fn();
+      const onBind = vi.fn();
+      const onOpenChange = vi.fn();
+      renderSheet({
+        onOpenChange,
+        actions: [
+          {
+            id: 'group',
+            label: 'Group',
+            trailingLabel: 'Work',
+            trailingColor: 'green',
+            opensGroupSubpage: true,
+            onSelect: vi.fn(),
+          },
+          {
+            id: 'pullRequests',
+            label: 'Pull requests',
+            trailingLabel: '#20284 +1',
+            subpageId: 'pullRequests',
+            subActions: [
+              {
+                key: 'p1',
+                id: 'autofixStart',
+                label: 'Watch and fix PR #20284 in this session',
+                onSelect: onWatch,
+              },
+              {
+                key: 'p2',
+                id: 'autofixOpen',
+                label: 'PR #20281 watch (Watching)',
+                onSelect: vi.fn(),
+              },
+              {
+                id: 'bindPr',
+                label: 'Bind PR',
+                opensDialog: true,
+                onSelect: onBind,
+              },
+            ],
+            onSelect: vi.fn(),
+          },
+          {
+            id: 'archive',
+            label: 'Archive',
+            disabled: true,
+            disabledTitle: 'The current session cannot be archived',
+            onSelect: vi.fn(),
+          },
+        ],
+      });
+
+      const dot = portalRoot.querySelector(
+        '[data-web-shell-action-trailing-color="green"]',
+      );
+      expect(dot?.className).toContain('size-2');
+      const archiveBtn = screen.getByRole('button', {
+        name: 'Archive',
+        exact: true,
+      });
+      expect(archiveBtn.className).toContain('items-start');
+
+      const prBtn = screen.getByRole('button', {
+        name: /Pull requests.*#20284 \+1/,
+      });
+      act(() => {
+        fireEvent.click(prBtn);
+      });
+      const subMenu = portalRoot.querySelector('[role="menu"]');
+      expect(subMenu?.getAttribute('aria-label')).toBe('Pull requests');
+      expect(
+        Array.from(
+          subMenu!.querySelectorAll('[role="menuitem"]'),
+          (n) => n.textContent,
+        ),
+      ).toEqual([
+        'Watch and fix PR #20284 in this session',
+        'PR #20281 watch (Watching)',
+        'Bind PR',
+      ]);
+      expect(subMenu!.querySelectorAll('[role="separator"]')).toHaveLength(1);
+
+      act(() => {
+        fireEvent.click(screen.getByRole('button', { name: 'back' }));
+      });
+      expect(portalRoot.querySelector('[role="menu"]')).toBeNull();
+
+      act(() => {
+        fireEvent.click(
+          screen.getByRole('button', { name: /Pull requests.*#20284 \+1/ }),
+        );
+      });
+      act(() => {
+        fireEvent.click(
+          screen.getByRole('menuitem', { name: 'Bind PR', exact: true }),
+        );
+      });
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+      expect(onBind).not.toHaveBeenCalled();
+      act(() => {
+        vi.runAllTimers();
+      });
+      expect(onBind).toHaveBeenCalledOnce();
+      expect(onWatch).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps subpage focus on the user-selected item across unrelated parent re-renders', async () => {
+    const onLoad = vi.fn().mockResolvedValue(true);
+    let bumpParent = () => {};
+    function Wrapper() {
+      const [, setTick] = useState(0);
+      bumpParent = () => setTick((tick) => tick + 1);
+      return (
+        <I18nProvider initialLanguage="en">
+          <WebShellPortalRootContext.Provider value={portalRoot}>
+            <SessionActionSheet
+              open
+              onOpenChange={vi.fn()}
+              session={baseSession}
+              label={baseSession.displayName!}
+              time="2m ago"
+              completedUnread={false}
+              showDetails={false}
+              actions={[
+                {
+                  id: 'group',
+                  label: 'Group',
+                  opensGroupSubpage: true,
+                  onSelect: vi.fn(),
+                },
+              ]}
+              groupPicker={{
+                loading: false,
+                groups: [{ id: 'g1', name: 'Work', color: 'blue' }],
+                colorOptions: ['red', 'blue'],
+                selectedGroupId: null,
+                selectedColor: null,
+                onLoad,
+                onAssignGroup: vi.fn(),
+                onAssignColor: vi.fn(),
+                onCreateGroup: vi.fn(),
+              }}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>
+      );
+    }
+    act(() => {
+      root.render(<Wrapper />);
+    });
+    const sheet = portalRoot.querySelector(
+      '[data-web-shell-session-action-sheet]',
+    )!;
+    const groupButton = Array.from(sheet.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Group'),
+    )!;
+    await act(async () => {
+      groupButton.click();
+      await Promise.resolve();
+    });
+    // Let the one-shot subpage focus rAF land, then move focus to the third item.
+    await act(async () => {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+    const items = Array.from(
+      sheet.querySelectorAll<HTMLElement>(
+        '[role="menuitemradio"], [role="menuitem"]',
+      ),
+    );
+    expect(items.length).toBeGreaterThan(2);
+    // The one-shot focus still lands on the first item when the subpage opens.
+    expect(document.activeElement).toBe(items[0]);
+    act(() => {
+      items[2].focus();
+    });
+    expect(document.activeElement).toBe(items[2]);
+
+    // An unrelated parent update rebuilds the subpages record; focus must stay.
+    act(() => {
+      bumpParent();
+    });
+    await act(async () => {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+    expect(document.activeElement).toBe(items[2]);
+  });
+
+  it('isolates per-subpage loading so a pending Group load does not disable Pull requests', async () => {
+    let releaseLoad = (_loaded: boolean) => {};
+    const onLoad = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          releaseLoad = resolve;
+        }),
+    );
+    const onWatch = vi.fn();
+    renderSheet({
+      actions: [
+        {
+          id: 'group',
+          label: 'Group',
+          opensGroupSubpage: true,
+          onSelect: vi.fn(),
+        },
+        {
+          id: 'pullRequests',
+          label: 'Pull requests',
+          subpageId: 'pullRequests',
+          subActions: [
+            {
+              key: 'p1',
+              id: 'autofixStart',
+              label: 'Watch and fix PR #1 in this session',
+              onSelect: onWatch,
+            },
+            {
+              key: 'p2',
+              id: 'autofixOpen',
+              label: 'PR #2 watch (Watching)',
+              onSelect: vi.fn(),
+            },
+          ],
+          onSelect: vi.fn(),
+        },
+      ],
+      groupPicker: {
+        loading: false,
+        groups: [],
+        colorOptions: ['red'],
+        selectedGroupId: null,
+        selectedColor: null,
+        onLoad,
+        onAssignGroup: vi.fn(),
+        onAssignColor: vi.fn(),
+        onCreateGroup: vi.fn(),
+      },
+    });
+
+    const groupButton = screen.getByRole('button', {
+      name: 'Group',
+      exact: true,
+    });
+    await act(async () => {
+      groupButton.click();
+      await Promise.resolve();
+    });
+    expect(onLoad).toHaveBeenCalledTimes(1);
+    expect(groupButton).toHaveProperty('disabled', true);
+    expect(
+      groupButton.querySelector('[data-web-shell-action-disabled-reason]')
+        ?.textContent,
+    ).toBe('Action in progress');
+
+    // The synchronous Pull requests subpage must stay usable during the load.
+    const prButton = screen.getByRole('button', {
+      name: 'Pull requests',
+      exact: true,
+    });
+    expect(prButton).toHaveProperty('disabled', false);
+    act(() => {
+      prButton.click();
+    });
+    expect(
+      portalRoot.querySelector('[role="menu"]')?.getAttribute('aria-label'),
+    ).toBe('Pull requests');
+
+    // A stale Group load resolving later must not yank navigation back.
+    await act(async () => {
+      releaseLoad(true);
+      await Promise.resolve();
+    });
+    expect(
+      portalRoot.querySelector('[role="menu"]')?.getAttribute('aria-label'),
+    ).toBe('Pull requests');
   });
 });

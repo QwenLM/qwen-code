@@ -103,6 +103,15 @@ function setState(key: string, state: TransientFailureState): void {
         }
       }
     }
+    // Hard cap: when every slot is held by an in-flight probe, evict the oldest
+    // entry unconditionally so the map stays bounded; its stale probe token
+    // will safely no-op on settle/release.
+    if (transientFailureStates.size >= MAX_TRANSIENT_FAILURE_ENTRIES) {
+      const oldestKey = transientFailureStates.keys().next().value;
+      if (oldestKey !== undefined) {
+        transientFailureStates.delete(oldestKey);
+      }
+    }
   }
   transientFailureStates.set(key, state);
 }
@@ -132,7 +141,11 @@ export function resetSessionScanGateForTesting(): void {
   evictedGenerationFloor = 0;
 }
 
-export type SessionScanOutcome = 'healthy' | 'transient' | 'unclassified';
+export type SessionScanOutcome =
+  | 'healthy'
+  | 'transient'
+  | 'sigkill-empty'
+  | 'unclassified';
 
 export interface SessionScanAttempt {
   /**
@@ -214,7 +227,7 @@ export function admitSessionScan(
       return;
     }
 
-    if (outcome === 'transient') {
+    if (outcome === 'transient' || outcome === 'sigkill-empty') {
       const cur = transientFailureStates.get(key);
       // Probes must still own their slot; foreground attempts must still match
       // the generation watermark they observed, so a concurrent wave or a stale
@@ -230,6 +243,32 @@ export function admitSessionScan(
       }
       clearProbeOwner();
       const latest = transientFailureStates.get(key);
+      if (outcome === 'sigkill-empty') {
+        const previousFailures = latest?.consecutiveFailures ?? 0;
+        // Empty-output SIGKILL is owned by the binary-wide 5-minute retirement
+        // window, not the exponential ladder: keep prior ladder credit intact
+        // while arming only the 60s base cooldown once at threshold so the next
+        // kill still lands inside the 5-minute streak window.
+        const consecutiveFailures =
+          previousFailures >= SCAN_TRANSIENT_FAILURE_THRESHOLD
+            ? previousFailures
+            : previousFailures + 1;
+        const shouldCooldown =
+          consecutiveFailures >= SCAN_TRANSIENT_FAILURE_THRESHOLD;
+        setState(key, {
+          consecutiveFailures,
+          cooldownUntil: shouldCooldown
+            ? Date.now() + SCAN_TRANSIENT_COOLDOWN_MS
+            : (latest?.cooldownUntil ?? 0),
+        });
+        if (shouldCooldown) {
+          recordGeneration(`k\0${key}`);
+          debugLogger.debug(
+            `session-scan cooldown armed for ${SCAN_TRANSIENT_COOLDOWN_MS}ms (${subcommand} ${targetDir}) after empty-output SIGKILL (base cooldown, ladder preserved)${cause}`,
+          );
+        }
+        return;
+      }
       const consecutiveFailures = (latest?.consecutiveFailures ?? 0) + 1;
       const shouldCooldown =
         consecutiveFailures >= SCAN_TRANSIENT_FAILURE_THRESHOLD;

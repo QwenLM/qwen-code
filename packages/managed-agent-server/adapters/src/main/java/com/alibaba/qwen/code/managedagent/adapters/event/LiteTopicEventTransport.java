@@ -12,8 +12,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
+import java.util.function.Supplier;
 
 /**
  * Publishes {@code authoritative_journal} envelopes to per-Session LiteTopics
@@ -38,20 +41,43 @@ public class LiteTopicEventTransport implements JournalEventTransport {
     // different subtype and are not events.
     private static final String EVENT_SUBTYPE = "managed_session_event_v1";
 
-    // Shared with the public-event transport; the configuration closes it.
-    private final Producer producer;
-    private final ClientServiceProvider provider;
-    private final String topic;
+    private final ProducerRetryBuffer buffer;
     private final String wakeBootstrapLiteTopic;
+    private final int wakeBootstrapShards;
     private volatile ManagedTracer tracer = ManagedTracer.NOOP;
 
     public LiteTopicEventTransport(Producer producer,
             ClientServiceProvider provider, String topic,
             String wakeBootstrapLiteTopic) {
-        this.producer = producer;
-        this.provider = provider;
-        this.topic = topic;
-        this.wakeBootstrapLiteTopic = wakeBootstrapLiteTopic;
+        this(() -> producer, provider, topic, wakeBootstrapLiteTopic, 1);
+    }
+
+    public LiteTopicEventTransport(Producer producer,
+            ClientServiceProvider provider, String topic,
+            String wakeBootstrapLiteTopic, int wakeBootstrapShards) {
+        this(() -> producer, provider, topic, wakeBootstrapLiteTopic, wakeBootstrapShards);
+    }
+
+    LiteTopicEventTransport(Supplier<Producer> producer,
+            ClientServiceProvider provider, String topic,
+            String wakeBootstrapLiteTopic) {
+        this(producer, provider, topic, wakeBootstrapLiteTopic, 1);
+    }
+
+    LiteTopicEventTransport(Supplier<Producer> producer,
+            ClientServiceProvider provider, String topic,
+            String wakeBootstrapLiteTopic, int wakeBootstrapShards) {
+        this(new ProducerRetryBuffer(producer, provider, topic, 0,
+                System::nanoTime, Duration.ofSeconds(1), Duration.ofSeconds(15)),
+                wakeBootstrapLiteTopic, wakeBootstrapShards);
+    }
+
+    LiteTopicEventTransport(ProducerRetryBuffer buffer,
+            String wakeBootstrapLiteTopic, int wakeBootstrapShards) {
+        WakeBootstrapLanes.validate(wakeBootstrapLiteTopic, wakeBootstrapShards);
+        this.buffer = Objects.requireNonNull(buffer, "buffer");
+        this.wakeBootstrapLiteTopic = wakeBootstrapLiteTopic.trim();
+        this.wakeBootstrapShards = wakeBootstrapShards;
     }
 
     public void configureTracer(ManagedTracer value) {
@@ -73,7 +99,9 @@ public class LiteTopicEventTransport implements JournalEventTransport {
             publish(envelope, envelope.sessionId());
             if (ManagedEventEnvelopes.KIND_WAKE_REQUESTED.equals(
                     envelope.kind())) {
-                publish(envelope, wakeBootstrapLiteTopic);
+                publish(envelope, WakeBootstrapLanes.liteTopicFor(
+                        wakeBootstrapLiteTopic, wakeBootstrapShards,
+                        envelope.sessionId()));
             }
         }
     }
@@ -100,17 +128,7 @@ public class LiteTopicEventTransport implements JournalEventTransport {
     }
 
     private void publish(ManagedEventEnvelope envelope, String liteTopic) {
-        RocketMqMessages.publishAsync(producer, provider, topic, liteTopic, envelope, tracer,
-                failure -> LOG.warn("could not build the envelope message eventId={}",
-                        envelope.eventId(), failure),
-                failure -> dropped(envelope, liteTopic, failure));
-    }
-
-    private static void dropped(ManagedEventEnvelope envelope,
-            String liteTopic, Throwable failure) {
-        LOG.warn("dropped authoritative_journal envelope eventId={}"
-                + " sessionId={} liteTopic={}", envelope.eventId(),
-                envelope.sessionId(), liteTopic, failure);
+        buffer.publish(liteTopic, envelope, tracer);
     }
 
     private static JsonNode readLine(String line) {

@@ -38,6 +38,7 @@ import { ExtensionPreferencesStore } from './extensionPreferences.js';
 import {
   readWorkspaceExtensionsManifest,
   writeWorkspaceExtensionsManifest,
+  type WorkspaceExtensionsManifest,
 } from './workspace-extension-manifest.js';
 import {
   AGENT_PLUGIN_MCP_SCHEMA,
@@ -1422,6 +1423,10 @@ describe('extension tests', () => {
       expect(
         policy?.workspaceOverrides[fs.realpathSync.native(tempWorkspaceDir)],
       ).toBeUndefined();
+      // The terminal commit result carries the resolved slot identity the
+      // protocol contract documents, not just the policy generation.
+      expect(committed.versionKey).toBe(prepared.installMetadata.versionKey);
+      expect(committed.versionSlot).toBe(prepared.versionSlot);
       await manager.disposePreparedExtension(prepared);
     });
 
@@ -2725,6 +2730,76 @@ describe('extension tests', () => {
       });
       expect(extensions.map((e) => e.name)).toEqual(['ext-a']);
       expect(manager.getLoadedExtensions()).toEqual([]);
+    });
+  });
+
+  describe('failed refresh keeps the previous workspace declaration', () => {
+    const declaration = (
+      settings: Record<string, string>,
+    ): WorkspaceExtensionsManifest => ({
+      version: 1,
+      extensions: {
+        'cfg-ext': {
+          source: { type: 'local', source: 'cfg-ext' },
+          versionKey: 'local:default:cfg-ext',
+          enabled: true,
+          settings,
+        },
+      },
+    });
+
+    it('does not publish a new declaration when a full refresh fails', async () => {
+      addExt({ name: 'cfg-ext' });
+      await writeWorkspaceExtensionsManifest(
+        tempWorkspaceDir,
+        declaration({ API_BASE_URL: 'https://a.example.com' }),
+      );
+
+      const manager = createExtensionManager();
+      await manager.refreshCache();
+      expect(
+        manager.getWorkspaceExtensionManifest()?.extensions['cfg-ext']
+          ?.settings,
+      ).toEqual({ API_BASE_URL: 'https://a.example.com' });
+
+      await writeWorkspaceExtensionsManifest(
+        tempWorkspaceDir,
+        declaration({ API_BASE_URL: 'https://b.example.com' }),
+      );
+
+      const load = vi
+        .spyOn(manager, 'loadExtension')
+        .mockRejectedValue(new Error('refresh failed'));
+      try {
+        await expect(manager.refreshCache()).rejects.toThrow('refresh failed');
+      } finally {
+        load.mockRestore();
+      }
+
+      // The failed refresh must not leave the new declaration published:
+      // settings readback (`getExtensionSettingsPathOptions`) still resolves
+      // defaults from the previous manifest.
+      expect(
+        manager.getWorkspaceExtensionManifest()?.extensions['cfg-ext']
+          ?.settings,
+      ).toEqual({ API_BASE_URL: 'https://a.example.com' });
+      // Pin the readback path itself, not only the published manifest: a stub
+      // carrying the declared name is all `getExtensionSettingsPathOptions`
+      // needs, so a resolver that re-read the manifest from disk (where
+      // b.example.com is already written) fails here.
+      const declaredExt: Pick<
+        Extension,
+        'id' | 'name' | 'path' | 'installDir' | 'config'
+      > = {
+        id: 'cfg-ext',
+        name: 'cfg-ext',
+        path: path.join(userExtensionsDir, 'cfg-ext'),
+        installDir: path.join(userExtensionsDir, 'cfg-ext'),
+        config: { name: 'cfg-ext', version: '1.0.0' },
+      };
+      expect(
+        manager.getExtensionSettingsPathOptions(declaredExt).projectDefaults,
+      ).toEqual({ API_BASE_URL: 'https://a.example.com' });
     });
   });
 

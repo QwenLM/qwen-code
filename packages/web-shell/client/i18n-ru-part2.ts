@@ -92,7 +92,12 @@ export const RU_PART2: Record<
     `${v?.count ?? 0} ${ruPlural(v?.count, 'параллельный агент', 'параллельных агента', 'параллельных агентов')}`,
   'timeline.noActivity': 'Нет активности',
   'timeline.sessionTimeline': 'Лента сессии',
+  'timeline.outline': 'Оглавление беседы',
+  'turn.failedCalls': (v) => `Неудачных вызовов: ${v?.count ?? 0}`,
   'timeline.turnPrefix': (v) => `Ход ${v?.index ?? 0}`,
+  'timeline.chapter': 'Глава беседы',
+  'timeline.chapterTurns': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'ход', 'хода', 'ходов')}`,
   'timeline.currentTurn': 'Текущий ход',
   'timeline.kind.thought': 'размышление',
   'timeline.kind.commentary': 'обновление ассистента',
@@ -318,12 +323,13 @@ export const RU_PART2: Record<
     'Здесь можно отправлять сообщения и открывать сеансы только в текущем рабочем пространстве.',
   'send.remoteSessionUnavailable': (v) =>
     `Этот подсеанс выполняется на связанном демоне «${v?.['name'] ?? ''}». Подключите этот браузер к этому демону, чтобы открыть его.`,
-  'send.missingMessage':
-    'Добавьте сообщение после параметров: /send [--workspace <имя>] [--session-id <id>] <сообщение>',
+  'send.daemonUnavailable':
+    'Чтобы использовать /send --daemon, обновите Web Shell, SDK и демон отправителя.',
+  'send.missingMessage': 'Добавьте сообщение после параметров /send.',
   'send.missingValue': (v) => `Для ${v?.option ?? ''} нужно значение`,
   'send.duplicateOption': (v) => `${v?.option ?? ''} указан дважды`,
-  'send.option.workspace':
-    'Рабочее пространство для отправки (по умолчанию текущее)',
+  'send.option.daemon': 'Имя связанного демона (требуется --workspace)',
+  'send.option.workspace': 'Рабочее пространство для отправки',
   'send.option.sessionId': 'Сеанс для отправки (по умолчанию новый)',
   'at.category.mcpResources': 'Ресурсы MCP',
   'at.category.mcpResources.description': 'Ссылаться на ресурсы сервера MCP',
@@ -759,7 +765,7 @@ export const RU_PART2: Record<
   'daemon.runtime.channelDown': 'недоступен',
   'daemon.runtime.startingUp': 'Runtime запускается...',
   'daemon.runtime.startFailed': 'Не удалось запустить Runtime',
-  'daemon.runtime.channelWorker': 'Воркер канала',
+  'daemon.runtime.channelWorker': 'Воркер каналов сообщений',
   'daemon.runtime.channelWorkerRestarts': 'Перезапуски воркера',
   'daemon.runtime.memory': 'Память (RSS / куча)',
   'daemon.transport.title': 'Транспорт',
@@ -785,7 +791,7 @@ export const RU_PART2: Record<
   'daemon.limits.maxConnections': 'Макс. подключений слушателя',
   'daemon.limits.eventRing': 'Размер кольца событий',
   'daemon.limits.promptDeadline': 'Дедлайн промпта',
-  'daemon.limits.sessionIdle': 'Таймаут простоя сессии',
+  'daemon.limits.sessionIdle': 'Тайм-аут простоя сессии',
   'daemon.capabilities.title': 'Возможности',
   'daemon.capabilities.titleCount': (v) => `Возможности (${v?.count ?? 0})`,
   'daemon.full.sessions.title': 'Сессии',
@@ -840,6 +846,12 @@ export const RU_PART2: Record<
   'daemon.charts.tokensIn': 'Вход',
   'daemon.charts.tokensOut': 'Выход',
   'daemon.charts.peak': 'пик',
+  'daemon.charts.syncBarLabel': 'Синхронизированная шкала времени',
+  'daemon.charts.syncLive': 'В реальном времени',
+  'daemon.charts.syncComparing': 'Сравнение',
+  'daemon.charts.syncPinned': 'Закреплено',
+  'daemon.charts.syncHint': 'Наведите или коснитесь графика для синхронизации',
+  'daemon.charts.syncClear': 'Сбросить',
   'daemon.charts.concurrency.help':
     'Живая нагрузка на каждой выборке: промпты, которые выполняются сейчас, промпты в очереди (приняты, но ещё не отправлены) и активные сессии. Рост очереди выше активных — это обратное давление.',
   'daemon.charts.requests.help':

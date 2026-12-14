@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
 import * as path from 'node:path';
 import { z } from 'zod';
+import { serializeFileOperation } from '../omni/json-cache-file.js';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { PREFIX_CHUNK_SIZE } from './session-transcript-prefix-hash.js';
 
@@ -547,40 +548,77 @@ export function isSameOrRicherPromptTimeSidecar(
 
 export async function writeSessionPromptTimeSidecarIfFreshAsync(
   sidecarPath: string,
-  currentStats: { dev: number; ino: number; size: number } | undefined,
-  existing: SessionPromptTimeSidecar | undefined,
+  transcriptPath: string,
   pending: Omit<SessionPromptTimeSidecar, 'version'>,
 ): Promise<'written' | 'skipped' | 'failed'> {
-  if (
-    !currentStats ||
-    currentStats.dev !== pending.fileIdentity.dev ||
-    currentStats.ino !== pending.fileIdentity.ino ||
-    currentStats.size < pending.snapshotSize
-  ) {
-    return 'skipped';
-  }
-  if (
-    existing &&
-    ((existing.fileIdentity.dev === pending.fileIdentity.dev &&
-      existing.fileIdentity.ino === pending.fileIdentity.ino &&
-      existing.snapshotSize > pending.snapshotSize &&
-      currentStats.size >= existing.snapshotSize) ||
-      isSameOrRicherPromptTimeSidecar(existing, pending))
-  ) {
-    return 'skipped';
-  }
-  return (await writeSessionPromptTimeSidecarAsync(sidecarPath, pending))
-    ? 'written'
-    : 'failed';
+  onSidecarWriteEnqueueHookForTest?.(sidecarPath, pending.snapshotSize);
+  return serializeFileOperation(path.resolve(sidecarPath), async () => {
+    // Read inside the serialized section so the decision cannot be made
+    // against a snapshot that another write already superseded.
+    const [currentStats, existing] = await Promise.all([
+      fsPromises.stat(transcriptPath).catch(() => undefined),
+      readSessionPromptTimeSidecarAsync(sidecarPath),
+    ]);
+    if (
+      !currentStats ||
+      currentStats.dev !== pending.fileIdentity.dev ||
+      currentStats.ino !== pending.fileIdentity.ino ||
+      currentStats.size < pending.snapshotSize
+    ) {
+      return 'skipped';
+    }
+    if (
+      existing &&
+      ((existing.fileIdentity.dev === pending.fileIdentity.dev &&
+        existing.fileIdentity.ino === pending.fileIdentity.ino &&
+        existing.snapshotSize > pending.snapshotSize &&
+        currentStats.size >= existing.snapshotSize) ||
+        isSameOrRicherPromptTimeSidecar(existing, pending))
+    ) {
+      return 'skipped';
+    }
+    return (await writeSidecarPayloadAsync(sidecarPath, pending))
+      ? 'written'
+      : 'failed';
+  });
 }
 
-export async function writeSessionPromptTimeSidecarAsync(
+// Fixture-only unconditional serialized writer. Production writers must use
+// writeSessionPromptTimeSidecarIfFreshAsync so recency and transcript
+// dev/ino/size are verified inside the same queue.
+export async function writeSessionPromptTimeSidecarUncheckedForTesting(
+  filePath: string,
+  data: Omit<SessionPromptTimeSidecar, 'version'>,
+): Promise<boolean> {
+  onSidecarWriteEnqueueHookForTest?.(filePath, data.snapshotSize);
+  return serializeFileOperation(path.resolve(filePath), () =>
+    writeSidecarPayloadAsync(filePath, data),
+  );
+}
+
+let beforeSidecarWriteHookForTest:
+  | ((sidecarPath: string) => Promise<void> | void)
+  | undefined;
+let onSidecarWriteEnqueueHookForTest:
+  | ((sidecarPath: string, snapshotSize: number) => void)
+  | undefined;
+
+export function setPromptTimeSidecarBeforeWriteHookForTest(
+  hook: ((sidecarPath: string) => Promise<void> | void) | undefined,
+  onEnqueue?: (sidecarPath: string, snapshotSize: number) => void,
+): void {
+  beforeSidecarWriteHookForTest = hook;
+  onSidecarWriteEnqueueHookForTest = onEnqueue;
+}
+
+async function writeSidecarPayloadAsync(
   filePath: string,
   data: Omit<SessionPromptTimeSidecar, 'version'>,
 ): Promise<boolean> {
   const payload = buildSessionPromptTimeSidecarPayload(data);
   if (!payload) return false;
   try {
+    await beforeSidecarWriteHookForTest?.(filePath);
     await fsPromises.mkdir(path.dirname(filePath), { recursive: true });
     await atomicWriteFile(filePath, `${JSON.stringify(payload, null, 2)}\n`, {
       mode: 0o600,

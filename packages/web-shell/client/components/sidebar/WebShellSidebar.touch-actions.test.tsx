@@ -396,6 +396,43 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     expect(sheet?.textContent).toContain('Delete');
   });
 
+  it('uses the host action list for branching on touch', async () => {
+    setTouchMedia(true);
+    workspace.capabilities = {
+      ...fullCapabilities,
+      workspaceCwd: '/tmp/project',
+      features: [...fullCapabilities.features, 'session_branch'],
+    };
+    const onBranchSession = vi.fn(async () => undefined);
+    const props = {
+      onBranchSession,
+      workspaces: [
+        { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+      ],
+    };
+    renderSidebar({ ...props, sessionActions: { items: ['rename'] } });
+    await flushSidebar();
+    const moreActions = () =>
+      sessionRow('Alpha touch session').querySelector<HTMLButtonElement>(
+        'button[aria-label="More actions"]',
+      )!;
+    const branchAction = () =>
+      Array.from(actionSheet().querySelectorAll('button')).find(
+        (button) => button.textContent?.trim() === 'Branch chat',
+      );
+    act(() => click(moreActions()));
+    expect(branchAction()).toBeUndefined();
+
+    renderSidebar({ ...props, sessionActions: { items: ['branch'] } });
+    expect(branchAction()).toBeDefined();
+    await act(async () => click(branchAction()!));
+    expect(onBranchSession).toHaveBeenCalledExactlyOnceWith(
+      'alpha',
+      '/tmp/project',
+    );
+    expect(loadSession).not.toHaveBeenCalled();
+  });
+
   it('routes touch rename through SessionRenameDialog and ignores double-click inline rename', async () => {
     vi.useFakeTimers();
     setTouchMedia(true);
@@ -971,13 +1008,16 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     expect(document.activeElement).toBe(moreBtn);
   });
 
-  it('aligns --session-actions-width with containerWidth <= 280px data-narrow', async () => {
+  it('aligns --session-actions-width with the <=280px ultra-narrow host', async () => {
     setTouchMedia(true);
     renderSidebar({ containerWidth: 260 });
     await flushSidebar();
 
     const aside = container.querySelector('aside')!;
-    expect(aside.hasAttribute('data-narrow')).toBe(true);
+    // This is a docked embedded host, so `data-ultra-narrow` is what drives the
+    // compact controls. `data-narrow` is drawer-scoped — every rule consuming it
+    // sits under `.sidebar.mobileOpen` — so it is not the attribute to pin here.
+    expect(aside.hasAttribute('data-ultra-narrow')).toBe(true);
     const metaSlot = container.querySelector<HTMLElement>(
       '[class*="sessionMetaSlot"]',
     )!;
@@ -1060,7 +1100,8 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     ).not.toBeNull();
     const autofixAction = Array.from(sheet.querySelectorAll('button')).find(
       (b) =>
-        b.textContent?.includes('#9501') && b.textContent?.includes('Autofix'),
+        b.textContent?.includes('#9501') &&
+        b.textContent?.includes('Watch and fix'),
     );
     expect(autofixAction).toBeDefined();
     act(() => {

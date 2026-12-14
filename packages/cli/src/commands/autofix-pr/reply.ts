@@ -16,7 +16,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
 import {
-  ensureAuthenticated,
+  ensureLocalAuth,
   gh,
   ghWithInput,
   isTransientGhError,
@@ -49,6 +49,7 @@ import {
   type PendingPost,
 } from './state.js';
 import { assertNoFixInFlight, roundSnapshotPath } from './fix.js';
+import { appendActivity } from './activity.js';
 import { AutofixPrRefusal } from './refusal.js';
 
 /** GitHub refuses a comment body longer than this. */
@@ -393,9 +394,7 @@ function postComment(path: string, body: string): { id: string; url: string } {
   return { id: response.node_id, url: response.html_url ?? '' };
 }
 
-const RECHECK_REVIEW_THREAD_QUERY = `
-  query($id: ID!) {
-    node(id: $id) {
+const LIVE_THREAD_FIELDS = `
       ... on PullRequestReviewThread {
         id
         isResolved
@@ -423,9 +422,27 @@ const RECHECK_REVIEW_THREAD_QUERY = `
           }
         }
       }
+`;
+
+const RECHECK_REVIEW_THREAD_QUERY = `
+  query($id: ID!) {
+    node(id: $id) {
+      ${LIVE_THREAD_FIELDS}
     }
   }
 `;
+
+const RECHECK_REVIEW_THREADS_QUERY = `
+  query($ids: [ID!]!) {
+    nodes(ids: $ids) {
+      ${LIVE_THREAD_FIELDS}
+    }
+  }
+`;
+
+/** Max thread IDs per GraphQL `nodes(ids: [...])` batch (safely under GitHub's
+ * 100-node limit and keeps query cost bounded). */
+export const MAX_RECHECK_BATCH_SIZE = 50;
 
 interface LiveThreadSnapshot {
   id: string;
@@ -444,9 +461,20 @@ interface LiveThreadSnapshot {
   };
 }
 
-function fetchLiveThread(
-  threadId: string,
-): { ok: true; thread: LiveThreadSnapshot | null } | { ok: false } {
+type LiveThreadResult =
+  | { ok: true; thread: LiveThreadSnapshot | null }
+  | { ok: false };
+
+function toValidLiveThread(
+  node: LiveThreadSnapshot | null | undefined,
+): LiveThreadSnapshot | null {
+  if (!node || typeof node.id !== 'string' || !node.pullRequest) {
+    return null;
+  }
+  return node;
+}
+
+function fetchLiveThread(threadId: string): LiveThreadResult {
   try {
     const response = JSON.parse(
       gh(
@@ -464,14 +492,227 @@ function fetchLiveThread(
     if (Array.isArray(response.errors) && response.errors.length > 0) {
       return { ok: false };
     }
-    const node = response.data?.node;
-    if (!node || typeof node.id !== 'string' || !node.pullRequest) {
-      return { ok: true, thread: null };
-    }
-    return { ok: true, thread: node };
+    return { ok: true, thread: toValidLiveThread(response.data?.node) };
   } catch {
     return { ok: false };
   }
+}
+
+interface GraphQlErrorEntry {
+  type?: string;
+  message?: string;
+  path?: unknown[];
+}
+
+const NON_ISOLATABLE_GRAPHQL_ERROR_TYPES = new Set([
+  'RATE_LIMITED',
+  'INTERNAL',
+  'SERVICE_UNAVAILABLE',
+  'MAX_NODE_LIMIT_EXCEEDED',
+]);
+
+/**
+ * Only per-node lookup errors (e.g. one deleted thread returning `NOT_FOUND`
+ * at `path: ["nodes", idx]`) warrant per-thread fallback isolation. Whole-field
+ * errors (`path: ["nodes"]` such as SAML `FORBIDDEN`) and global/backend errors
+ * (`RATE_LIMITED`, `INTERNAL`, `SERVICE_UNAVAILABLE`) must fail closed without
+ * amplifying into N individual requests.
+ */
+function isPerNodeLookupErrors(errors: unknown[]): boolean {
+  return (
+    errors.length > 0 &&
+    errors.every((entry) => {
+      const e = (entry ?? {}) as GraphQlErrorEntry;
+      if (NON_ISOLATABLE_GRAPHQL_ERROR_TYPES.has(e.type ?? '')) return false;
+      return (
+        e.type === 'NOT_FOUND' ||
+        (Array.isArray(e.path) &&
+          e.path[0] === 'nodes' &&
+          typeof e.path[1] === 'number') ||
+        /Could not resolve to a node/i.test(e.message ?? '')
+      );
+    })
+  );
+}
+
+function isGraphQlPerNodeError(err: unknown): boolean {
+  const stdout =
+    typeof (err as { stdout?: unknown } | null)?.stdout === 'string'
+      ? (err as { stdout: string }).stdout
+      : '';
+  if (stdout) {
+    try {
+      const parsed = JSON.parse(stdout) as { errors?: unknown[] };
+      if (Array.isArray(parsed.errors) && parsed.errors.length > 0) {
+        return isPerNodeLookupErrors(parsed.errors);
+      }
+    } catch {
+      // Non-JSON stdout indicates a transport error.
+    }
+  }
+  const stderr =
+    typeof (err as { stderr?: unknown } | null)?.stderr === 'string'
+      ? (err as { stderr: string }).stderr
+      : '';
+  const msg = err instanceof Error ? err.message : '';
+  return (
+    /Could not resolve to a node/i.test(stderr) ||
+    /Could not resolve to a node/i.test(msg)
+  );
+}
+
+/**
+ * Batch live thread recheck via GraphQL `nodes(ids: [...])`.
+ * - Single-thread batches call `fetchLiveThread` directly.
+ * - Multi-thread batches are chunked at `MAX_RECHECK_BATCH_SIZE`.
+ * - If a chunk hits a per-node lookup error (e.g. one deleted thread causing
+ *   `NOT_FOUND`), that chunk falls back to per-thread `fetchLiveThread` so a
+ *   bad ID never blocks valid sibling threads.
+ * - Global GraphQL errors (`RATE_LIMITED`, `INTERNAL`) and pure transport
+ *   errors fail closed for the chunk without amplifying into N failing calls.
+ */
+function fetchLiveThreadsBatch(
+  threadIds: string[],
+): Map<string, LiveThreadResult> {
+  const unique = [...new Set(threadIds)];
+  const results = new Map<string, LiveThreadResult>();
+  if (unique.length === 0) return results;
+  if (unique.length === 1) {
+    results.set(unique[0], fetchLiveThread(unique[0]));
+    return results;
+  }
+  for (let i = 0; i < unique.length; i += MAX_RECHECK_BATCH_SIZE) {
+    const chunk = unique.slice(i, i + MAX_RECHECK_BATCH_SIZE);
+    if (chunk.length === 1) {
+      results.set(chunk[0], fetchLiveThread(chunk[0]));
+      continue;
+    }
+    try {
+      const response = JSON.parse(
+        gh(
+          'api',
+          'graphql',
+          '-f',
+          `query=${RECHECK_REVIEW_THREADS_QUERY}`,
+          ...chunk.flatMap((id) => ['-f', `ids[]=${id}`]),
+        ),
+      ) as {
+        errors?: unknown[];
+        data?: { nodes?: Array<LiveThreadSnapshot | null> };
+      };
+      if (Array.isArray(response.errors) && response.errors.length > 0) {
+        if (isPerNodeLookupErrors(response.errors)) {
+          for (const id of chunk) results.set(id, fetchLiveThread(id));
+        } else {
+          for (const id of chunk) results.set(id, { ok: false });
+        }
+        continue;
+      }
+      if (
+        !Array.isArray(response.data?.nodes) ||
+        response.data.nodes.length !== chunk.length
+      ) {
+        for (const id of chunk) results.set(id, { ok: false });
+        continue;
+      }
+      for (let idx = 0; idx < chunk.length; idx += 1) {
+        results.set(chunk[idx], {
+          ok: true,
+          thread: toValidLiveThread(response.data.nodes[idx]),
+        });
+      }
+    } catch (err) {
+      if (isGraphQlPerNodeError(err)) {
+        for (const id of chunk) results.set(id, fetchLiveThread(id));
+      } else {
+        for (const id of chunk) results.set(id, { ok: false });
+      }
+    }
+  }
+  return results;
+}
+
+function evaluateLiveThreadGuards(args: {
+  liveResult: LiveThreadResult;
+  initialThread: PrData['reviewThreads']['nodes'][number];
+  reply: Required<ReplyPlan>['replies'][number];
+  pr: PrData;
+  prNumber: number;
+  expectedRepo: string;
+  head: string;
+  state: AutofixPrState;
+  done: Set<string>;
+}): { ok: true; threadId: string } | { ok: false; reason: ResolveSkipReason } {
+  const {
+    liveResult,
+    initialThread,
+    reply,
+    pr,
+    prNumber,
+    expectedRepo,
+    head,
+    state,
+    done,
+  } = args;
+  if (!liveResult.ok) return { ok: false, reason: 'recheck_failed' };
+  const live = liveResult.thread;
+  if (
+    !live ||
+    live.id !== initialThread.id ||
+    live.pullRequest.number !== prNumber ||
+    live.pullRequest.repository?.nameWithOwner?.toLowerCase() !==
+      expectedRepo ||
+    live.root?.nodes?.[0]?.databaseId !== reply.replyTo
+  ) {
+    return { ok: false, reason: 'thread_not_found' };
+  }
+  if (live.pullRequest.state !== 'OPEN') {
+    return { ok: false, reason: 'pr_not_open' };
+  }
+  if (live.pullRequest.headRefOid !== head) {
+    return { ok: false, reason: 'head_mismatch' };
+  }
+  if (live.isResolved) {
+    return { ok: false, reason: 'already_resolved' };
+  }
+  if (live.comments.pageInfo.hasPreviousPage) {
+    return { ok: false, reason: 'incomplete_history' };
+  }
+  const replyBodyHash = bodyHash(reply.body);
+  const replied = live.comments.nodes.some(
+    (node) =>
+      isOwnReply(node, state.viewer) && bodyHash(node.body) === replyBodyHash,
+  );
+  if (!replied || !reply.handled.every((id) => done.has(id))) {
+    return { ok: false, reason: 'not_replied' };
+  }
+  const liveThreadNode: PrData['reviewThreads']['nodes'][number] = {
+    id: live.id,
+    isResolved: live.isResolved,
+    isOutdated: initialThread.isOutdated,
+    path: initialThread.path,
+    line: initialThread.line,
+    root: live.root,
+    comments: live.comments,
+  };
+  const singleThreadPr: PrData = {
+    ...pr,
+    state: live.pullRequest.state,
+    headRefOid: live.pullRequest.headRefOid,
+    author: live.pullRequest.author,
+    reviewThreads: {
+      pageInfo: { hasNextPage: false },
+      nodes: [liveThreadNode],
+    },
+    reviews: { pageInfo: { hasPreviousPage: false }, nodes: [] },
+    comments: { pageInfo: { hasPreviousPage: false }, nodes: [] },
+  };
+  const freshOffer = actionable(buildSnapshot(singleThreadPr, state));
+  const threadOpen = freshOffer.threads.get(reply.replyTo);
+  if (threadOpen && [...threadOpen].some((id) => !done.has(id))) {
+    return { ok: false, reason: 'new_comment_in_thread' };
+  }
+  return { ok: true, threadId: live.id };
 }
 
 const RESOLVE_REVIEW_THREAD_MUTATION = `
@@ -607,11 +848,25 @@ function replyLocked(
     );
   }
   setGhHost(state.host);
-  ensureAuthenticated();
+  ensureLocalAuth();
+  // The head the watch knows — `sync` and `push` read it from the branch —
+  // rather than the API's, which can lag a push by some seconds.
+  const head = state.lastKnownHeadSha;
+  const knownChecks = new Set(state.handledChecks ?? []);
+  // Only fetch `statusCheckRollup` and `checkSuites` (and paginate them) when
+  // the plan actually asks to mark a live check on the current head handled.
+  const needsChecks = plan.handledChecks.some(
+    (key) => keyHead(key) === head && !knownChecks.has(key),
+  );
   // Every bot thread the plan may name was asked about by the round's
   // snapshot; one opened since is not the plan's, so it waits for the gate
   // rather than fail the replies to the rest.
-  const { pr } = fetchPrData(state, roundReplyCheck(state, false));
+  const { pr } = fetchPrData(
+    state,
+    roundReplyCheck(state, false),
+    Number.POSITIVE_INFINITY,
+    { includeChecks: needsChecks },
+  );
   if (pr.state !== 'OPEN') {
     throw new AutofixPrRefusal(
       'pr_closed',
@@ -622,9 +877,6 @@ function replyLocked(
     state = { ...state, ...patch };
     writeState(paths.statePath, state);
   };
-  // The head the watch knows — `sync` and `push` read it from the branch —
-  // rather than the API's, which can lag a push by some seconds.
-  const head = state.lastKnownHeadSha;
 
   // Replies an earlier run was posting when it stopped: each one on the PR
   // was posted although its answer was lost, and is recorded with exactly
@@ -735,12 +987,11 @@ function replyLocked(
   // A failure of another head — the round pushed past it, or someone else
   // pushed while it ran — is history: prepared snapshots read only the
   // current head, so it is not recorded.
-  const knownChecks = new Set(state.handledChecks ?? []);
   // The round of a background fix claimed its snapshot under another
   // name, and no round prepared one since.
   const roundSnap = roundSnapshot(roundSnapshotPath(paths, args.pr));
   const roundChecks = roundSnap.checks;
-  const held = heldKeys(pr, state);
+  const held = needsChecks ? heldKeys(pr, state) : new Set<string>();
   const currentChecks: string[] = [];
   let ignoredChecks = 0;
   for (const key of new Set(plan.handledChecks)) {
@@ -793,7 +1044,11 @@ function replyLocked(
     ...(state.needsHuman ?? []),
     ...freshNeedsHuman.map((text) => ({ sha: head, at: now, text })),
   ].slice(-MAX_NEEDS_HUMAN);
-  if (needsHuman.length > 0) record({ needsHuman });
+  if (freshNeedsHuman.length > 0)
+    record({
+      needsHuman,
+      activity: appendActivity(state.activity, 'needsHuman'),
+    });
 
   // What this plan asks to report, against what a summary that reached the PR
   // already reported on this head. Deliberately not `freshNeedsHuman`: the
@@ -991,10 +1246,21 @@ function replyLocked(
       }
     } else {
       const expectedRepo = `${state.owner}/${state.repo}`.toLowerCase();
-      for (const reply of resolveCandidates) {
-        const initialThread = pr.reviewThreads.nodes.find(
+      const matched: Array<{
+        reply: Required<ReplyPlan>['replies'][number];
+        initialThread: PrData['reviewThreads']['nodes'][number] | undefined;
+      }> = resolveCandidates.map((reply) => ({
+        reply,
+        initialThread: pr.reviewThreads.nodes.find(
           (t) => t.root.nodes[0]?.databaseId === reply.replyTo,
-        );
+        ),
+      }));
+      const batchLive = fetchLiveThreadsBatch(
+        matched
+          .map((item) => item.initialThread?.id)
+          .filter((id): id is string => typeof id === 'string' && id !== ''),
+      );
+      for (const { reply, initialThread } of matched) {
         if (!initialThread || !initialThread.id) {
           outcome.resolveSkipped.push({
             replyTo: reply.replyTo,
@@ -1003,106 +1269,34 @@ function replyLocked(
           continue;
         }
         // Retry at most once on a transient mutation transport error, always
-        // re-running `fetchLiveThread` and every live guard before attempting
-        // the mutation again.
+        // re-running single-thread `fetchLiveThread` and every live guard
+        // before attempting the mutation again.
         for (let attempt = 0; attempt < 2; attempt += 1) {
-          const liveResult = fetchLiveThread(initialThread.id);
-          if (!liveResult.ok) {
+          const liveResult =
+            attempt === 0
+              ? (batchLive.get(initialThread.id) ?? { ok: false })
+              : fetchLiveThread(initialThread.id);
+          const guard = evaluateLiveThreadGuards({
+            liveResult,
+            initialThread,
+            reply,
+            pr,
+            prNumber: args.pr,
+            expectedRepo,
+            head,
+            state,
+            done,
+          });
+          if (!guard.ok) {
             outcome.resolveSkipped.push({
               replyTo: reply.replyTo,
-              reason: 'recheck_failed',
+              reason: guard.reason,
             });
             break;
           }
-          const live = liveResult.thread;
-          if (
-            !live ||
-            live.id !== initialThread.id ||
-            live.pullRequest.number !== args.pr ||
-            live.pullRequest.repository?.nameWithOwner?.toLowerCase() !==
-              expectedRepo ||
-            live.root?.nodes?.[0]?.databaseId !== reply.replyTo
-          ) {
-            outcome.resolveSkipped.push({
-              replyTo: reply.replyTo,
-              reason: 'thread_not_found',
-            });
-            break;
-          }
-          if (live.pullRequest.state !== 'OPEN') {
-            outcome.resolveSkipped.push({
-              replyTo: reply.replyTo,
-              reason: 'pr_not_open',
-            });
-            break;
-          }
-          if (live.pullRequest.headRefOid !== head) {
-            outcome.resolveSkipped.push({
-              replyTo: reply.replyTo,
-              reason: 'head_mismatch',
-            });
-            break;
-          }
-          if (live.isResolved) {
-            outcome.resolveSkipped.push({
-              replyTo: reply.replyTo,
-              reason: 'already_resolved',
-            });
-            break;
-          }
-          if (live.comments.pageInfo.hasPreviousPage) {
-            outcome.resolveSkipped.push({
-              replyTo: reply.replyTo,
-              reason: 'incomplete_history',
-            });
-            break;
-          }
-          const replyBodyHash = bodyHash(reply.body);
-          const replied = live.comments.nodes.some(
-            (node) =>
-              isOwnReply(node, state.viewer) &&
-              bodyHash(node.body) === replyBodyHash,
-          );
-          if (!replied || !reply.handled.every((id) => done.has(id))) {
-            outcome.resolveSkipped.push({
-              replyTo: reply.replyTo,
-              reason: 'not_replied',
-            });
-            break;
-          }
-          const liveThreadNode: PrData['reviewThreads']['nodes'][number] = {
-            id: live.id,
-            isResolved: live.isResolved,
-            isOutdated: initialThread.isOutdated,
-            path: initialThread.path,
-            line: initialThread.line,
-            root: live.root,
-            comments: live.comments,
-          };
-          const singleThreadPr: PrData = {
-            ...pr,
-            state: live.pullRequest.state,
-            headRefOid: live.pullRequest.headRefOid,
-            author: live.pullRequest.author,
-            reviewThreads: {
-              pageInfo: { hasNextPage: false },
-              nodes: [liveThreadNode],
-            },
-            reviews: { pageInfo: { hasPreviousPage: false }, nodes: [] },
-            comments: { pageInfo: { hasPreviousPage: false }, nodes: [] },
-          };
-          const freshOffer = actionable(buildSnapshot(singleThreadPr, state));
-          const threadOpen = freshOffer.threads.get(reply.replyTo);
-          if (threadOpen && [...threadOpen].some((id) => !done.has(id))) {
-            outcome.resolveSkipped.push({
-              replyTo: reply.replyTo,
-              reason: 'new_comment_in_thread',
-            });
-            break;
-          }
-          const resolved = resolveReviewThread(live.id);
+          const resolved = resolveReviewThread(guard.threadId);
           if (resolved.resolved) {
-            outcome.resolvedThreads.push(live.id);
+            outcome.resolvedThreads.push(guard.threadId);
             break;
           }
           if (

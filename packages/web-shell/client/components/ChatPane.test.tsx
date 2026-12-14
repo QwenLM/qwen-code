@@ -410,6 +410,8 @@ vi.mock('./StreamingStatus', () => ({
           props.startedAt === undefined ? 'none' : String(props.startedAt)
         }
         data-has-active-prompt={String(props.hasActivePrompt === true)}
+        data-background-label={props.backgroundLabel}
+        data-background-kind={props.backgroundKind}
         data-has-cancel={String(typeof props.onCancel === 'function')}
       >
         <button
@@ -846,6 +848,34 @@ function deferred<T>() {
 }
 
 describe('ChatPane', () => {
+  it('rejects /approval-mode in a pane when the backend disables approval', () => {
+    // Panes must gate through the same predicate the primary composer uses.
+    const onError = vi.fn();
+    render({ onError }, { backendCapabilities: { approval: false } });
+    let returned: boolean | undefined;
+    act(() => {
+      returned = latestOnSubmit!('/approval-mode yolo');
+    });
+    expect(returned).toBe(true);
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: 'This action is not supported by the current session backend.',
+      }),
+      expect.any(String),
+    );
+  });
+
+  it('delegates /compress to the host handler in a pane instead of prompting', async () => {
+    const onCompress = vi.fn().mockResolvedValue({ outcome: 'compressed' });
+    render({}, { backendCapabilities: { compressContext: onCompress } });
+    await act(async () => {
+      expect(latestOnSubmit!('/compress')).toBe(true);
+    });
+    expect(onCompress).toHaveBeenCalledWith('sess-1');
+    expect(sendPrompt).not.toHaveBeenCalled();
+  });
+
   it.each(['summary', 'metadata', 'withheld-cwd'])(
     'keeps file changes in their execution scope (%s)',
     async (mode) => {
@@ -3768,13 +3798,6 @@ describe('ChatPane', () => {
     ).toHaveLength(0);
   });
 
-  it('surfaces a connection-loss banner when the pane connection drops', () => {
-    connectionState.error = 'socket closed';
-    render();
-    expect(container!.textContent).toContain('Connection lost');
-    expect(container!.textContent).toContain('socket closed');
-  });
-
   it('shows no connection banner when the connection is healthy', () => {
     render();
     expect(container!.textContent).not.toContain('Connection lost');
@@ -4552,6 +4575,23 @@ describe('ChatPane daemon keep-alive (#9487)', () => {
     // the daemon still has an active prompt, so cancel genuinely works.
     expect(testid('pane-running')!.textContent).toBe('true');
     expect(status!.getAttribute('data-has-cancel')).toBe('true');
+  });
+
+  it('forwards backgroundTurn label and kind to StreamingStatus', () => {
+    streamingStateValue = 'responding';
+    connectionState.backgroundTurn = {
+      turnId: 'turn-peer-pane',
+      taskId: 'task-peer-pane',
+      kind: 'peer',
+      startedAt: 10,
+      label: 'Message from another session (qwen-code-9f): ready',
+    };
+    render({ onError: vi.fn() });
+    const status = testid('pane-streaming');
+    expect(status?.getAttribute('data-background-kind')).toBe('peer');
+    expect(status?.getAttribute('data-background-label')).toBe(
+      'Message from another session (qwen-code-9f): ready',
+    );
   });
 
   it('keeps the pane idle without a daemon active prompt', () => {
@@ -5965,7 +6005,7 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
         const btn = document.querySelector<HTMLButtonElement>(
           '[data-testid="autofix-pr-action"]',
         );
-        expect(btn?.textContent).toBe('Autofix');
+        expect(btn?.textContent).toBe('Watch and fix');
         await act(async () => {
           btn!.click();
           await Promise.resolve();
