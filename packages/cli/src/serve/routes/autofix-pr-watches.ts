@@ -93,6 +93,14 @@ interface CloneScanResult {
 }
 
 /**
+ * Minimum age of a `.qwen/tmp` directory's mtime before a matching `stat`
+ * signature can skip `readdir`. Guards against coarse filesystem timestamp
+ * resolution where a watch file is created in the same clock quantum as a
+ * prior observation (the classic racy-git window).
+ */
+export const RACY_TMP_DIR_WINDOW_MS = 2_000;
+
+/**
  * The watch-state file names a worktree's `.qwen/tmp` held, sorted and joined.
  * Names rather than the directory's stat signature: a shared clone's siblings
  * write unrelated scratch into the same directory, and a directory mtime would
@@ -101,6 +109,9 @@ interface CloneScanResult {
 interface ObservedTmpWatchNames {
   path: string;
   names: string;
+  dirSig: string;
+  dirLatestMs: number | null;
+  observedAtMs: number;
 }
 
 interface CachedCloneWatchesEntry {
@@ -116,15 +127,42 @@ interface CachedCloneWatchesEntry {
 
 // Single-flight coalescing across concurrent requests for workspaces sharing
 // the same git clone, paired with a fingerprint-validated cache keyed by
-// canonical `commonDir`. Every hit verifies `<commonDir>/worktrees`, the
-// watch-state file names of every worktree's `.qwen/tmp`, and every observed
-// watch file's stat signature plus the TTL ceiling before serving a
-// time-refreshed view.
+// canonical `commonDir`. Every hit verifies `<commonDir>/worktrees`, each
+// worktree's `.qwen/tmp` (`stat`-first with a racy-mtime guard, falling back
+// to `readdir` when dirty or fresh), and every observed watch file's stat
+// signature plus the TTL ceiling before serving a time-refreshed view.
 const inFlightCloneScans = new Map<string, Promise<CloneScanResult>>();
+const inFlightCloneValidations = new WeakMap<
+  CachedCloneWatchesEntry,
+  Promise<boolean>
+>();
 const cloneWatchesCache = new Map<string, CachedCloneWatchesEntry>();
+const nonGitWorkspaceCache = new Map<string, number>();
+const NON_GIT_WORKSPACE_CACHE_MAX_ENTRIES = 128;
 
 export function clearAutofixPrWatchesCacheForTesting(): void {
   cloneWatchesCache.clear();
+  nonGitWorkspaceCache.clear();
+}
+
+function isConfirmedNonGitWorkspace(realCwd: string): boolean {
+  const expiresAt = nonGitWorkspaceCache.get(realCwd);
+  if (expiresAt === undefined) return false;
+  if (Date.now() >= expiresAt) {
+    nonGitWorkspaceCache.delete(realCwd);
+    return false;
+  }
+  touchLru(nonGitWorkspaceCache, realCwd, expiresAt);
+  return true;
+}
+
+function recordConfirmedNonGitWorkspace(realCwd: string): void {
+  setBoundedLru(
+    nonGitWorkspaceCache,
+    realCwd,
+    Date.now() + AUTOFIX_PR_WATCHES_CACHE_TTL_MS,
+    NON_GIT_WORKSPACE_CACHE_MAX_ENTRIES,
+  );
 }
 
 /**
@@ -138,6 +176,38 @@ export function clearAutofixPrWatchesCacheForTesting(): void {
  * can equal this — file names are non-empty and cannot contain NUL.
  */
 const TMP_DIR_ABSENT = '\u0000absent';
+const TMP_DIR_UNSTAT = '\u0000unstat';
+
+type TmpDirProbe =
+  | { kind: 'absent' }
+  | { kind: 'dir'; dirSig: string; dirLatestMs: number }
+  | { kind: 'error' };
+
+async function probeTmpDirStat(tmpPath: string): Promise<TmpDirProbe> {
+  try {
+    const st = await stat(tmpPath);
+    if (!st.isDirectory()) return { kind: 'absent' };
+    return {
+      kind: 'dir',
+      dirSig: `${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`,
+      dirLatestMs: st.mtimeMs,
+    };
+  } catch (err) {
+    const code =
+      err && typeof err === 'object' && 'code' in err ? err.code : undefined;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { kind: 'absent' };
+    return { kind: 'error' };
+  }
+}
+
+function isSettledDirSig(
+  observedAtMs: number,
+  dirLatestMs: number | null,
+): boolean {
+  return (
+    dirLatestMs !== null && observedAtMs - dirLatestMs >= RACY_TMP_DIR_WINDOW_MS
+  );
+}
 
 /**
  * Watch-state file names under `tmpPath`, or `null` when the path cannot be
@@ -169,6 +239,69 @@ async function observeTmpWatchNames(tmpPath: string): Promise<string | null> {
     .join('\0');
 }
 
+async function observeTmpWatchTarget(
+  tmpPath: string,
+): Promise<ObservedTmpWatchNames | null> {
+  // Capture `stat` BEFORE `readdir` so a concurrent write during enumeration
+  // cannot be stamped with a post-write directory signature.
+  const observedAtMs = Date.now();
+  const probe = await probeTmpDirStat(tmpPath);
+  if (probe.kind === 'absent') {
+    return {
+      path: tmpPath,
+      names: TMP_DIR_ABSENT,
+      dirSig: TMP_DIR_ABSENT,
+      dirLatestMs: null,
+      observedAtMs,
+    };
+  }
+  const names = await observeTmpWatchNames(tmpPath);
+  if (names === null) return null;
+  if (names === TMP_DIR_ABSENT) {
+    return {
+      path: tmpPath,
+      names: TMP_DIR_ABSENT,
+      dirSig: TMP_DIR_ABSENT,
+      dirLatestMs: null,
+      observedAtMs,
+    };
+  }
+  return {
+    path: tmpPath,
+    names,
+    dirSig: probe.kind === 'dir' ? probe.dirSig : TMP_DIR_UNSTAT,
+    dirLatestMs: probe.kind === 'dir' ? probe.dirLatestMs : null,
+    observedAtMs,
+  };
+}
+
+async function validateTmpWatchTarget(
+  target: ObservedTmpWatchNames,
+): Promise<boolean> {
+  const probe = await probeTmpDirStat(target.path);
+  if (probe.kind === 'absent') {
+    return target.names === TMP_DIR_ABSENT;
+  }
+  if (
+    probe.kind === 'dir' &&
+    target.names !== TMP_DIR_ABSENT &&
+    probe.dirSig === target.dirSig &&
+    isSettledDirSig(target.observedAtMs, target.dirLatestMs)
+  ) {
+    return true;
+  }
+  const names = await observeTmpWatchNames(target.path);
+  if (names === null || names !== target.names) {
+    return false;
+  }
+  if (probe.kind === 'dir') {
+    target.dirSig = probe.dirSig;
+    target.dirLatestMs = probe.dirLatestMs;
+    target.observedAtMs = Date.now();
+  }
+  return true;
+}
+
 async function scanCloneWatchesAsync(
   worktrees: string[],
 ): Promise<CloneScanResult> {
@@ -183,20 +316,28 @@ async function scanCloneWatchesAsync(
     WORKTREE_SCAN_CONCURRENCY,
     async (wt, idx) => {
       const tmpPath = join(wt, '.qwen', 'tmp');
-      const names = await observeTmpWatchNames(tmpPath);
-      if (names === null) {
+      const observed = await observeTmpWatchTarget(tmpPath);
+      if (observed === null) {
         tmpNamesOk = false;
-        tmpWatchNames[idx] = { path: tmpPath, names: '' };
+        tmpWatchNames[idx] = {
+          path: tmpPath,
+          names: '',
+          dirSig: TMP_DIR_UNSTAT,
+          dirLatestMs: null,
+          observedAtMs: 0,
+        };
         return;
       }
-      if (names !== '' && names !== TMP_DIR_ABSENT) {
-        namesByRoot.set(wt, names.split('\0'));
+      if (observed.names !== '' && observed.names !== TMP_DIR_ABSENT) {
+        namesByRoot.set(wt, observed.names.split('\0'));
       }
-      tmpWatchNames[idx] = { path: tmpPath, names };
+      tmpWatchNames[idx] = observed;
     },
   );
 
-  const scanRoots = await autofixPrState.vouchedScanRootsAsync(worktrees);
+  const scanRoots = await autofixPrState.vouchedScanRootsAsync(worktrees, {
+    onlyRoots: new Set(namesByRoot.keys()),
+  });
   if (scanRoots.length === 0) {
     return {
       snapshot: {
@@ -240,32 +381,20 @@ function coalesceCloneScan(worktrees: string[]): Promise<CloneScanResult> {
   return pending;
 }
 
-async function tryReadCachedCloneWatches(
-  commonDir: string,
-  realCwd: string,
-): Promise<{ view: AutofixPrWatchesView; realWorktrees: string[] } | null> {
-  const entry = cloneWatchesCache.get(commonDir);
-  if (!entry) return null;
-  const now = Date.now();
-  if (now >= entry.expiresAt) {
-    cloneWatchesCache.delete(commonDir);
-    return null;
-  }
-  if (!entry.realWorktrees.some((wt) => isPathWithinOrEqual(realCwd, wt))) {
-    return null;
-  }
-
+async function validateCachedCloneEntry(
+  entry: CachedCloneWatchesEntry,
+): Promise<boolean> {
   let currentWorktreesDirSig: string;
   try {
     currentWorktreesDirSig = await statSigAsync(
-      join(commonDir, 'worktrees'),
+      join(entry.commonDir, 'worktrees'),
       false,
     );
   } catch {
-    return null;
+    return false;
   }
   if (currentWorktreesDirSig !== entry.worktreesDirSig) {
-    return null;
+    return false;
   }
 
   let mismatched = false;
@@ -274,8 +403,7 @@ async function tryReadCachedCloneWatches(
     entry.tmpWatchNames,
     WORKTREE_SCAN_CONCURRENCY,
     async (target) => {
-      const names = await observeTmpWatchNames(target.path);
-      if (names === null || names !== target.names) {
+      if (!(await validateTmpWatchTarget(target))) {
         mismatched = true;
       }
     },
@@ -301,7 +429,40 @@ async function tryReadCachedCloneWatches(
       { shouldStop },
     );
   }
-  if (mismatched) {
+  return !mismatched;
+}
+
+function coalesceCloneValidation(
+  entry: CachedCloneWatchesEntry,
+): Promise<boolean> {
+  const existing = inFlightCloneValidations.get(entry);
+  if (existing) return existing;
+  const pending = validateCachedCloneEntry(entry).finally(() => {
+    if (inFlightCloneValidations.get(entry) === pending) {
+      inFlightCloneValidations.delete(entry);
+    }
+  });
+  inFlightCloneValidations.set(entry, pending);
+  return pending;
+}
+
+async function tryReadCachedCloneWatches(
+  commonDir: string,
+  realCwd: string,
+): Promise<{ view: AutofixPrWatchesView; realWorktrees: string[] } | null> {
+  const entry = cloneWatchesCache.get(commonDir);
+  if (!entry) return null;
+  const now = Date.now();
+  if (now >= entry.expiresAt) {
+    cloneWatchesCache.delete(commonDir);
+    return null;
+  }
+  if (!entry.realWorktrees.some((wt) => isPathWithinOrEqual(realCwd, wt))) {
+    return null;
+  }
+
+  const valid = await coalesceCloneValidation(entry);
+  if (!valid || cloneWatchesCache.get(commonDir) !== entry) {
     return null;
   }
 
@@ -540,7 +701,10 @@ async function resolveCommonDirFromGitDirAsync(
  */
 export async function resolveGitCommonDirAsync(
   cwd: string,
-): Promise<{ realCwd: string; commonDir?: string } | undefined> {
+): Promise<
+  | { realCwd: string; commonDir?: string; definitelyNotRepo?: boolean }
+  | undefined
+> {
   let realCwd: string;
   let startDev: number | bigint;
   try {
@@ -570,10 +734,16 @@ export async function resolveGitCommonDirAsync(
         return commonDir ? { realCwd, commonDir } : { realCwd };
       }
       const parent = dirname(dir);
-      if (parent === dir) return { realCwd };
+      if (parent === dir) return { realCwd, definitelyNotRepo: true };
       try {
         if ((await stat(parent)).dev !== startDev) {
-          return { realCwd };
+          return {
+            realCwd,
+            // Read through the sanitized git env (same env passed to git
+            // children) instead of direct process.env, per serve env guard.
+            definitelyNotRepo:
+              !sanitizedGitEnv()['GIT_DISCOVERY_ACROSS_FILESYSTEM'],
+          };
         }
       } catch {
         return { realCwd };
@@ -727,6 +897,13 @@ export async function listAutofixPrWatches(
 ): Promise<AutofixPrWatchesView> {
   assertGenerationOpen?.();
   const resolved = await resolveGitCommonDirAsync(cwd);
+  if (
+    resolved?.definitelyNotRepo &&
+    isConfirmedNonGitWorkspace(resolved.realCwd)
+  ) {
+    assertGenerationOpen?.();
+    return { v: 1, available: false, watches: [] };
+  }
   const commonDir = resolved?.commonDir;
   if (commonDir && resolved.realCwd) {
     const cached = await tryReadCachedCloneWatches(commonDir, resolved.realCwd);
@@ -741,7 +918,12 @@ export async function listAutofixPrWatches(
     : null;
   const worktrees = await cloneWorktreesOf(cwd);
   assertGenerationOpen?.();
-  if (worktrees.length === 0) return { v: 1, available: false, watches: [] };
+  if (worktrees.length === 0) {
+    if (resolved?.definitelyNotRepo) {
+      recordConfirmedNonGitWorkspace(resolved.realCwd);
+    }
+    return { v: 1, available: false, watches: [] };
+  }
   const scan = await coalesceCloneScan(worktrees);
   assertGenerationOpen?.();
   const view = buildWatchesView(worktrees, scan.snapshot.outcome);
@@ -1004,6 +1186,11 @@ export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
           } else {
             cloneGroups.set(resolved.commonDir, [target]);
           }
+        } else if (
+          resolved?.definitelyNotRepo &&
+          isConfirmedNonGitWorkspace(resolved.realCwd)
+        ) {
+          recordAvailable(target, { v: 1, available: false, watches: [] });
         } else {
           ungrouped.push(target);
         }
