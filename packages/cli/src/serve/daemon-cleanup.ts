@@ -361,6 +361,10 @@ export function createDaemonCleanupController(
               keepVersions: settings.keepUpdateVersions,
               dryRun,
               now: nowFn,
+              // The pruner's own debug logger is silent without an active
+              // session, so a condition that holds this category incomplete
+              // would otherwise never reach the operator.
+              onWarning: (message) => options.daemonLog?.warn(message),
             });
             reports.push(
               res.incomplete

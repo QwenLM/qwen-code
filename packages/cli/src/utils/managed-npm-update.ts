@@ -1284,6 +1284,13 @@ export interface PruneManagedNpmUpdatesOptions {
   now?: () => number;
   /** Override for the running process's pinned launcher/version (defaults to `QWEN_CODE_MANAGED_NPM_PIN`). */
   pinned?: { launcherId: string; version: string } | null;
+  /**
+   * Diagnostic sink for conditions that hold the pass incomplete. The module's
+   * debug logger is a no-op without an active session, which is exactly the
+   * daemon cleanup context, so a caller that owns a durable log must inject it
+   * or the operator sees a permanently skipped category with no cause.
+   */
+  onWarning?: (message: string) => void;
 }
 
 export interface PruneManagedNpmUpdatesResult {
@@ -1330,6 +1337,7 @@ async function readActiveLeasesForPrune(
   realLauncherRoot: string,
   dryRun: boolean,
   nowMs: number,
+  onWarning?: (message: string) => void,
 ): Promise<PruneLeasesResult | { status: 'unreadable' }> {
   const leasesDir = path.join(realLauncherRoot, LEASES_DIR_NAME);
   let dirStat: fs.Stats;
@@ -1377,9 +1385,9 @@ async function readActiveLeasesForPrune(
   // so name the file and the reason: without this the operator sees a
   // permanently skipped updates category with no way to find the cause.
   const unreadableLease = (name: string, reason: string) => {
-    debugLogger.warn(
-      `Managed npm lease ${path.join(realLeasesDir, name)} cannot be verified (${reason}); its launcher's versions are preserved and the updates pass stays incomplete until the file is repaired or removed.`,
-    );
+    const message = `Managed npm lease ${path.join(realLeasesDir, name)} cannot be verified (${reason}); its launcher's versions are preserved and the updates pass stays incomplete until the file is repaired or removed.`;
+    debugLogger.warn(message);
+    onWarning?.(message);
     return { status: 'unreadable' } as const;
   };
   for (const entry of entries) {
@@ -1506,6 +1514,10 @@ export async function pruneManagedNpmUpdateVersions(
     result.incomplete = true;
     result.incompleteReason ??= reason;
   };
+  const warn = (message: string) => {
+    debugLogger.warn(message);
+    options.onWarning?.(message);
+  };
 
   const dryRun = options.dryRun === true;
   const keepVersions =
@@ -1615,9 +1627,7 @@ export async function pruneManagedNpmUpdateVersions(
       // The versions tree of a well-formed launcher is not a real directory, so
       // none of its versions were examined. Same rule as the read failures
       // above: an unexamined launcher must not certify the pass.
-      debugLogger.warn(
-        `Managed npm versions path is not a real directory: ${versionsDir}`,
-      );
+      warn(`Managed npm versions path is not a real directory: ${versionsDir}`);
       result.errors++;
       markIncomplete('managed_updates_unreadable');
       continue;
@@ -1688,9 +1698,10 @@ export async function pruneManagedNpmUpdateVersions(
         realLauncherRoot,
         dryRun,
         nowMs,
+        options.onWarning,
       );
       if (leasesRead.status === 'unreadable') {
-        debugLogger.warn(
+        warn(
           `Skipping managed npm update prune for ${launcherEntry.name}: unreadable live lease`,
         );
         markIncomplete('managed_updates_unreadable');
@@ -1930,7 +1941,12 @@ export async function pruneManagedNpmUpdateVersions(
             try {
               const [freshActive, freshLeases] = await Promise.all([
                 readActiveVersionForPrune(activeFile),
-                readActiveLeasesForPrune(realLauncherRoot, false, nowMs),
+                readActiveLeasesForPrune(
+                  realLauncherRoot,
+                  false,
+                  nowMs,
+                  options.onWarning,
+                ),
               ]);
               if (
                 freshActive.status === 'unreadable' ||

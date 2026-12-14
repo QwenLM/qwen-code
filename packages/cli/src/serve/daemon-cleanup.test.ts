@@ -84,6 +84,10 @@ describe('createDaemonCleanupController', () => {
       startupDelayMs?: number;
       registry?: WorkspaceRegistry;
       onCleanupFinished?: (report: DaemonCleanupReport) => void;
+      daemonLog?: {
+        info: (message: string) => void;
+        warn: (message: string) => void;
+      };
     } = {},
   ) {
     return createDaemonCleanupController({
@@ -93,6 +97,7 @@ describe('createDaemonCleanupController', () => {
       readSettings: overrides.readSettings ?? (() => settings()),
       startupDelayMs: overrides.startupDelayMs ?? 60 * 1000,
       onCleanupFinished: overrides.onCleanupFinished,
+      daemonLog: overrides.daemonLog as never,
     });
   }
 
@@ -480,6 +485,29 @@ describe('createDaemonCleanupController', () => {
       skipReason: 'managed_updates_unreadable',
     });
     expect(fs.existsSync(daemonCleanupMarkerPath(workspace))).toBe(false);
+    await controller.stop();
+  });
+
+  it('routes the pruner diagnostic to the daemon log, not only the debug logger', async () => {
+    // The pruner's own debugLogger is a no-op without an active session, which
+    // is exactly this context. Without the injected sink the operator sees a
+    // permanently skipped updates category with no way to find the cause.
+    const { versions } = seedUpdates();
+    const leases = path.join(path.dirname(versions), 'leases');
+    fs.mkdirSync(leases, { recursive: true });
+    const leasePath = path.join(leases, `${process.pid}.json`);
+    fs.writeFileSync(leasePath, '{not json');
+    const warnings: string[] = [];
+    const controller = makeController({
+      daemonLog: { info: () => {}, warn: (message) => warnings.push(message) },
+    });
+    const report = await controller.runCleanup({ reason: 'scheduled' });
+    expect(
+      report.categories.find((entry) => entry.category === 'updates'),
+    ).toMatchObject({ skipped: true });
+    const named = warnings.filter((line) => line.includes(leasePath));
+    expect(named.length).toBeGreaterThan(0);
+    expect(named.join('\n')).toContain('unparseable record');
     await controller.stop();
   });
 

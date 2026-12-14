@@ -11,31 +11,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { pruneManagedNpmUpdateVersions } from './managed-npm-update.js';
 import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
 
-const pruneLogger = vi.hoisted(() => ({
-  isEnabled: () => true,
-  debug: vi.fn(),
-  info: vi.fn(),
-  warn: vi.fn(),
-  error: vi.fn(),
-}));
-
-vi.mock(
-  '@qwen-code/qwen-code-core/utils/debugLogger.js',
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import('@qwen-code/qwen-code-core/utils/debugLogger.js')
-      >();
-    return {
-      ...actual,
-      createDebugLogger: (tag?: string) =>
-        tag === 'MANAGED_NPM_UPDATE'
-          ? pruneLogger
-          : actual.createDebugLogger(tag),
-    };
-  },
-);
-
 const LAUNCHER_ID = '574c8526593fb595';
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -219,20 +194,21 @@ describe('pruneManagedNpmUpdateVersions incomplete reporting', () => {
     // file that is holding the whole category incomplete.
     const leasePath = path.join(leasesDir, `${process.pid}.json`);
     fs.writeFileSync(leasePath, '{not json');
-    pruneLogger.warn.mockClear();
+    // The daemon's own log is the injected sink: the module's debug logger is
+    // a no-op without an active session, which is exactly the cleanup context.
+    const injected: string[] = [];
     try {
       const res = await pruneManagedNpmUpdateVersions({
         updateRoot: root,
         keepVersions: 2,
         minAgeMs: 0,
         pinned: null,
+        onWarning: (message) => injected.push(message),
       });
       expect(res.incomplete).toBe(true);
       expect(res.incompleteReason).toBe('managed_updates_unreadable');
       expect(fs.existsSync(leasePath)).toBe(true);
-      const named = pruneLogger.warn.mock.calls
-        .map((call) => call.map(String).join(' '))
-        .filter((line) => line.includes(leasePath));
+      const named = injected.filter((line) => line.includes(leasePath));
       expect(named.length).toBeGreaterThan(0);
       expect(named.join('\n')).toContain('unparseable record');
     } finally {

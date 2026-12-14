@@ -51,7 +51,7 @@ const PIN_KEY = 'QWEN_CODE_MANAGED_NPM_PIN';
 
 describe('CLI bootstrap managed-version lease', () => {
   let savedPin: string | undefined;
-  let savedExitCode: number | undefined;
+  let savedExitCode: typeof process.exitCode;
 
   beforeEach(() => {
     vi.clearAllMocks();
