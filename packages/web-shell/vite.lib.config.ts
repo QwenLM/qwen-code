@@ -308,6 +308,10 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/streaming-tail.transcript-stub.ts',
     ],
     [
+      './client/components/session-reading.ts',
+      './client/components/session-reading.transcript-stub.ts',
+    ],
+    [
       './client/components/messages/HookStatistics.tsx',
       './client/components/messages/HookStatistics.transcript-stub.tsx',
     ],
@@ -419,6 +423,10 @@ const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/dialogs/daemon-status-messages.ts',
       './client/components/dialogs/daemon-status-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/overview/overview-messages.ts',
+      './client/components/overview/overview-messages.transcript-stub.ts',
     ],
     [
       './client/components/workspaces/workspace-removal-messages.ts',

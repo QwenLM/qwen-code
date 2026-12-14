@@ -12,6 +12,7 @@ import org.mockito.ArgumentCaptor;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -215,5 +216,25 @@ class LiteTopicPublicEventTransportTest {
         holder.set(producer);
         transport.publish(List.of(event("s1", 2, "turn.completed")));
         verify(producer, times(1)).sendAsync(any());
+    }
+
+    @Test
+    void publishBuffersWhileDegradedAndFlushesWhenRetryBufferEnabled() {
+        Producer producer = acceptingProducer();
+        AtomicReference<Producer> holder = new AtomicReference<>();
+        ProducerRetryBuffer retryBuffer = new ProducerRetryBuffer(
+                holder::get, ClientServiceProvider.loadService(), TOPIC, 16,
+                System::nanoTime, Duration.ofSeconds(1), Duration.ofSeconds(15));
+        LiteTopicPublicEventTransport transport = new LiteTopicPublicEventTransport(
+                retryBuffer, JSON, (tenant, session) -> Optional.of("w1"), DIRECT);
+
+        transport.publish(List.of(event("s1", 1, "turn.started"), event("s1", 2, "turn.completed")));
+        verify(producer, never()).sendAsync(any());
+        assertEquals(2, retryBuffer.bufferedCount());
+
+        holder.set(producer);
+        retryBuffer.onProducerConnected();
+        verify(producer, times(2)).sendAsync(any());
+        assertEquals(0, retryBuffer.bufferedCount());
     }
 }
