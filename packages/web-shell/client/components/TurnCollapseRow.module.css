@@ -1,13 +1,13 @@
 .collapseRow {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   width: 100%;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 58%, transparent);
   padding-bottom: 10px;
   padding-top: 10px;
   font-size: 12px;
-  line-height: 1.2;
+  line-height: 1.35;
   color: color-mix(in srgb, var(--muted-foreground) 45%, var(--foreground));
 }
 
@@ -26,16 +26,46 @@
 }
 
 .processedLabel {
+  flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  row-gap: 3px;
   font-size: 14px;
+  line-height: 1.35;
+}
+
+.statusSegment,
+.executionGroup {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  row-gap: 3px;
+  min-width: 0;
 }
 
 .summaryMetrics {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  row-gap: 2px;
+  min-width: 0;
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
   color: color-mix(in srgb, var(--muted-foreground) 65%, var(--foreground));
+}
+
+.summaryItem {
+  white-space: nowrap;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.itemSep,
+.metricsLeadSep {
+  white-space: pre;
+  color: color-mix(in srgb, var(--muted-foreground) 65%, transparent);
 }
 
 .collapseIcon {
@@ -43,6 +73,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  height: 19px;
 }
 
 .chevronRight,
@@ -102,6 +133,10 @@
   color: var(--foreground);
 }
 
+.backgroundRoundSep {
+  flex-shrink: 0;
+}
+
 .backgroundRoundDetail {
   min-width: 0;
   flex: 1;
@@ -115,4 +150,61 @@
   flex-shrink: 0;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+
+@container turn-status (max-width: 599px) {
+  .processedLabel {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+    font-size: 13px;
+  }
+
+  .collapseIcon {
+    height: 18px;
+  }
+
+  .statusSegment,
+  .executionGroup {
+    column-gap: 10px;
+    row-gap: 3px;
+  }
+
+  .summaryMetrics {
+    display: flex;
+    column-gap: 10px;
+    row-gap: 2px;
+  }
+
+  .itemSep,
+  .metricsLeadSep {
+    display: none;
+  }
+
+  .backgroundRoundRow {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  .backgroundRoundSep {
+    display: none;
+  }
+
+  .backgroundRoundDetail {
+    order: 3;
+    flex: 1 0 100%;
+    box-sizing: border-box;
+    padding-inline-start: 15px;
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+}
+
+@media (pointer: coarse) {
+  .collapseRowClickable,
+  .backgroundRoundRow {
+    min-height: 44px;
+  }
 }

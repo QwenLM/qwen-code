@@ -204,6 +204,8 @@
 }
 .turnStatusRow {
   padding-bottom: 4px;
+  container-type: inline-size;
+  container-name: turn-status;
 }
 
 .turnAnswerRow {

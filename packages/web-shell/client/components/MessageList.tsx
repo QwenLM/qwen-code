@@ -111,7 +111,7 @@ import {
   ToolRevealProvider,
   useToolRevealStore,
 } from '../toolRevealContext';
-import { TurnExecution } from './TurnExecution';
+import { TurnExecution, TurnSummaryItems } from './TurnExecution';
 import turnCollapseStyles from './TurnCollapseRow.module.css';
 import flashStyles from './MessageLocateFlash.module.css';
 import styles from './MessageList.module.css';
@@ -2961,6 +2961,19 @@ function durationMetricText(
     : '';
 }
 
+function turnHeaderDurationText(
+  elapsedMs: number | undefined,
+  t: Translate,
+  isLive: boolean,
+): string {
+  if (elapsedMs === undefined || elapsedMs < 0) return '';
+  const totalSeconds = Math.max(0, Math.ceil(elapsedMs / 1000));
+  if (!isLive && totalSeconds >= 3600) {
+    return formatTurnDuration(Math.floor(totalSeconds / 60) * 60_000, t);
+  }
+  return formatTurnDuration(elapsedMs, t);
+}
+
 function tokenMetricText(collapse: TurnCollapseHead, t: Translate): string {
   if (
     collapse.inputTokens === undefined ||
@@ -2980,12 +2993,12 @@ function tokenMetricText(collapse: TurnCollapseHead, t: Translate): string {
   )}`;
 }
 
-function turnMetricsText(
+function turnMetricParts(
   collapse: TurnCollapseHead,
   t: Translate,
   duration: string,
   includeCount = true,
-): string {
+): string[] {
   const parts: string[] = duration ? [duration] : [];
   const tokenMetric = tokenMetricText(collapse, t);
   if (tokenMetric) parts.push(tokenMetric);
@@ -2995,7 +3008,16 @@ function turnMetricsText(
   if (collapse.thinkingCount !== undefined && collapse.thinkingCount > 0) {
     parts.push(t('turn.thinkingCount', { count: collapse.thinkingCount }));
   }
-  return parts.join(' · ');
+  return parts;
+}
+
+function turnMetricsText(
+  collapse: TurnCollapseHead,
+  t: Translate,
+  duration: string,
+  includeCount = true,
+): string {
+  return turnMetricParts(collapse, t, duration, includeCount).join(' · ');
 }
 
 function hasNonDurationMetrics(collapse: TurnCollapseHead): boolean {
@@ -3053,12 +3075,14 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
   }
 
   if (!showMetadataRow) return null;
-  const duration = durationMetricText(displayElapsedMs, t);
-  const actionFirst = tools.length > 0 && liveStartedAt === undefined;
-  const summaryMetrics = turnMetricsText(
+  const isLive = liveStartedAt !== undefined;
+  const fullDuration = durationMetricText(displayElapsedMs, t);
+  const displayDuration = turnHeaderDurationText(displayElapsedMs, t, isLive);
+  const actionFirst = tools.length > 0 && !isLive;
+  const summaryMetricParts = turnMetricParts(
     turnCollapse,
     t,
-    actionFirst ? duration : '',
+    actionFirst ? displayDuration : '',
     false,
   );
   const toggleExpanded = () => {
@@ -3119,22 +3143,31 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
       )}
       <span
         className={turnCollapseStyles.processedLabel}
-        title={turnMetricsText(turnCollapse, t, duration)}
+        title={turnMetricsText(turnCollapse, t, fullDuration)}
       >
         {!actionFirst && (
-          <>
-            {liveStartedAt !== undefined
-              ? t('turn.processing')
-              : t('turn.processed')}
-            {duration && ` ${duration}`}
-            {tools.length > 0 && ' · '}
-          </>
+          <span className={turnCollapseStyles.statusSegment}>
+            <span className={turnCollapseStyles.summaryItem}>
+              {isLive ? t('turn.processing') : t('turn.processed')}
+              {displayDuration && ` ${displayDuration}`}
+            </span>
+            {tools.length > 0 && (
+              <span className={turnCollapseStyles.itemSep} aria-hidden="true">
+                {' · '}
+              </span>
+            )}
+          </span>
         )}
         {tools.length > 0 && <TurnExecution tools={tools} />}
-        {summaryMetrics && (
+        {summaryMetricParts.length > 0 && (
           <span className={turnCollapseStyles.summaryMetrics}>
-            {' '}
-            · {summaryMetrics}
+            <span
+              className={turnCollapseStyles.metricsLeadSep}
+              aria-hidden="true"
+            >
+              {' · '}
+            </span>
+            <TurnSummaryItems items={summaryMetricParts} />
           </span>
         )}
       </span>
@@ -3208,7 +3241,12 @@ const BackgroundRoundCollapseRow = memo(function BackgroundRoundCollapseRow({
       </span>
       {summary.label && (
         <>
-          <span aria-hidden="true">·</span>
+          <span
+            className={turnCollapseStyles.backgroundRoundSep}
+            aria-hidden="true"
+          >
+            ·
+          </span>
           <span
             className={turnCollapseStyles.backgroundRoundDetail}
             title={summary.label}

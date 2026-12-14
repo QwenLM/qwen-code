@@ -974,21 +974,19 @@ function SingleToolSummary({
   );
 }
 
-export function formatCompletedToolSummary(
+export function formatCompletedToolSummaryParts(
   tools: ACPToolCall[],
   t: ReturnType<typeof useI18n>['t'],
   summarizeAgents: boolean,
   compact = false,
-): string {
+): string[] {
   const agents = summarizeAgents ? tools.filter(isSubAgentToolCall).length : 0;
   if (agents > 0) {
     const otherTools = tools.length - agents;
     return [
       t('toolGroup.summary.ranAgents', { count: agents }),
       otherTools ? t('toolGroup.summary', { count: otherTools }) : '',
-    ]
-      .filter(Boolean)
-      .join(' · ');
+    ].filter(Boolean);
   }
 
   let edited = 0;
@@ -1035,8 +1033,12 @@ export function formatCompletedToolSummary(
   }
 
   const part = (key: string, count: number) =>
-    count &&
-    t(`toolGroup.summary.${key}`, compact ? { count, compact: 1 } : { count });
+    count
+      ? t(
+          `toolGroup.summary.${key}`,
+          compact ? { count, compact: 1 } : { count },
+        )
+      : '';
   return [
     part('editedFiles', edited),
     part('ranCommands', commands),
@@ -1046,9 +1048,24 @@ export function formatCompletedToolSummary(
     part('updatedTodos', todos),
     part('askedQuestions', askedQuestions),
     part('otherTools', other),
-  ]
-    .filter(Boolean)
-    .join(compact ? ' · ' : ' ');
+  ].filter(Boolean);
+}
+
+export function formatCompletedToolSummary(
+  tools: ACPToolCall[],
+  t: ReturnType<typeof useI18n>['t'],
+  summarizeAgents: boolean,
+  compact = false,
+): string {
+  const parts = formatCompletedToolSummaryParts(
+    tools,
+    t,
+    summarizeAgents,
+    compact,
+  );
+  const joinWithDot =
+    compact || (summarizeAgents && tools.some(isSubAgentToolCall));
+  return parts.join(joinWithDot ? ' · ' : ' ');
 }
 
 function getAskUserQuestionCount(tool: ACPToolCall): number {
