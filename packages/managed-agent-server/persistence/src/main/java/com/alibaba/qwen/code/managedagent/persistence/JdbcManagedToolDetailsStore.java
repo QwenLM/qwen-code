@@ -14,6 +14,7 @@ import org.springframework.stereotype.Repository;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -51,20 +52,24 @@ public class JdbcManagedToolDetailsStore
         String prompt = items.getFirst()[0];
         JsonNode attributes = parse(items.getFirst()[1].getBytes(StandardCharsets.UTF_8));
         String name = attributes.path("name").asText(attributes.path("toolName").asText());
-        if (!List.of("read_file", "run_shell_command").contains(name)) {
-            throw unavailable();
-        }
         String callId = attributes.path("toolCallId").asText(attributes.path("callId").asText());
-        if (callId.isEmpty()) {
+        if (name.isEmpty() || callId.isEmpty()) {
             throw unavailable();
         }
+        boolean called = false;
+        boolean answered = false;
         JsonNode input = null;
         String output = null;
+        String error = null;
         boolean truncated = false;
+        boolean omitted = false;
+        boolean media = false;
         WebShellShellResult shellResult = null;
         long before = beforeRevision(tenant, workspace, session, itemId, attributes);
         int remaining = READ_LIMIT;
-        for (int page = 0; page < 512; page++) {
+        // A call commits before its result, so once the newest-first scan has
+        // finished the transaction holding the call, no older one can answer it.
+        for (int page = 0; page < 512 && !called; page++) {
             List<Journal> rows = jdbc.query("SELECT journal_revision, record_digest,"
                             + " CASE WHEN OCTET_LENGTH(record_bytes) <= ? THEN record_bytes END AS record_bytes,"
                             + " byte_length, record_bytes IS NULL AS is_packed"
@@ -114,13 +119,15 @@ public class JdbcManagedToolDetailsStore
                     }
                     for (JsonNode part : record.path("message").path("parts")) {
                         JsonNode call = part.path("functionCall");
-                        if (input == null && callId.equals(call.path("id").asText())
+                        if (!called && callId.equals(call.path("id").asText())
                                 && name.equals(call.path("name").asText()) && call.path("args").isObject()) {
+                            called = true;
                             input = input(name, call.path("args"));
                         }
                         JsonNode response = part.path("functionResponse");
-                        if (output == null && callId.equals(response.path("id").asText())
+                        if (!answered && callId.equals(response.path("id").asText())
                                 && name.equals(response.path("name").asText())) {
+                            answered = true;
                             JsonNode value = response.path("response");
                             JsonNode result = record.path("toolCallResult");
                             if ("run_shell_command".equals(name) && callId.equals(result.path("callId").asText())) {
@@ -133,21 +140,34 @@ public class JdbcManagedToolDetailsStore
                             }
                             if (text != null) {
                                 output = ManagedToolResultProjector.boundPreview(text);
-                                truncated = truncated || !output.equals(text) || value.path("previewTruncated").asBoolean()
-                                        || value.path("capture").path("previewTruncated").asBoolean();
+                                truncated = truncated || !output.equals(text);
+                            }
+                            String recordedError = value.path("error").textValue();
+                            if (recordedError != null) {
+                                error = ManagedToolResultProjector.boundPreview(recordedError);
+                                truncated = truncated || !error.equals(recordedError);
+                            }
+                            truncated = truncated || value.path("previewTruncated").asBoolean()
+                                    || value.path("capture").path("previewTruncated").asBoolean()
+                                    || value.path("outputTruncated").asBoolean();
+                            omitted = value.path("outputOmitted").asBoolean();
+                            for (JsonNode item : response.path("parts")) {
+                                media = media || item.has("inlineData") || item.has("fileData");
                             }
                         }
                     }
-                    if (input != null && output != null) {
-                        return new WebShellToolDetails(input, output, truncated, shellResult);
+                    if (called && answered) {
+                        break;
                     }
                 }
             }
         }
-        if (input == null && output == null) {
+        if (!called && !answered) {
             throw unavailable();
         }
-        return new WebShellToolDetails(input, output, truncated, shellResult);
+        String inputStatus = !called ? "unavailable" : input == null ? "too_large" : "available";
+        String resultStatus = !answered ? "unavailable" : omitted ? "omitted" : "available";
+        return new WebShellToolDetails(input, inputStatus, output, error, truncated, resultStatus, media, shellResult);
     }
 
     private WebShellShellResult shellResult(JsonNode display) {
@@ -219,17 +239,46 @@ public class JdbcManagedToolDetailsStore
     }
 
     private JsonNode input(String name, JsonNode args) {
-        var input = json.createObjectNode();
-        var keys = "read_file".equals(name) ? List.of("file_path", "path")
-                : List.of("command", "directory", "timeout");
-        for (String key : keys) {
-            JsonNode value = args.path(key);
-            boolean numeric = "timeout".equals(key);
-            if (numeric ? value.isNumber() && Double.isFinite(value.doubleValue()) : value.isTextual()) {
-                input.set(key, value);
+        JsonNode input = args;
+        if (List.of("read_file", "run_shell_command").contains(name)) {
+            var allowed = json.createObjectNode();
+            var keys = "read_file".equals(name) ? List.of("file_path", "path")
+                    : List.of("command", "directory", "timeout");
+            for (String key : keys) {
+                JsonNode value = args.path(key);
+                boolean numeric = "timeout".equals(key);
+                if (numeric ? value.isNumber() && Double.isFinite(value.doubleValue()) : value.isTextual()) {
+                    allowed.set(key, value);
+                }
             }
+            input = allowed;
         }
-        return input.toString().getBytes(StandardCharsets.UTF_8).length <= 4096 ? input : json.nullNode();
+        return fits(input) ? input : null;
+    }
+
+    private boolean fits(JsonNode input) {
+        var counter = new OutputStream() {
+            private int bytes;
+
+            @Override
+            public void write(int value) throws IOException {
+                write(new byte[] {(byte) value}, 0, 1);
+            }
+
+            @Override
+            public void write(byte[] buffer, int offset, int length) throws IOException {
+                bytes += length;
+                if (bytes > 4096) {
+                    throw new IOException("Tool input exceeds the display limit");
+                }
+            }
+        };
+        try {
+            json.writeValue(counter, input);
+            return true;
+        } catch (IOException error) {
+            return false;
+        }
     }
 
     private static String text(JsonNode response) {

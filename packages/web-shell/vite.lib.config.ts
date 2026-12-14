@@ -385,6 +385,10 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/managed/managed-mcp-messages.transcript-stub.ts',
     ],
     [
+      './client/i18n/ar-interactive.ts',
+      './client/i18n/ar-interactive.transcript-stub.ts',
+    ],
+    [
       './client/components/managed/managed-artifact-library-messages.ts',
       './client/components/managed/managed-artifact-library-messages.transcript-stub.ts',
     ],
@@ -393,8 +397,28 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/artifacts/workspace-artifact-library-messages.transcript-stub.ts',
     ],
     [
+      './client/components/artifacts/turn-output-snapshot-download.ts',
+      './client/components/artifacts/turn-output-snapshot-download.transcript-stub.ts',
+    ],
+    [
       './client/components/sidebar/archived-sessions-messages.ts',
       './client/components/sidebar/archived-sessions-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/sidebar/pr-attention-messages.ts',
+      './client/components/sidebar/pr-attention-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/sidebar/session-stack-lifecycle-messages.ts',
+      './client/components/sidebar/session-stack-lifecycle-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/dialogs/daemon-status-controls-messages.ts',
+      './client/components/dialogs/daemon-status-controls-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/dialogs/daemon-status-messages.ts',
+      './client/components/dialogs/daemon-status-messages.transcript-stub.ts',
     ],
     ['./client/i18n-catalogs.ts', './client/i18n-catalogs.eager.ts'],
     ['./client/i18n-zh-tw.ts', './client/i18n-zh-tw.transcript-stub.ts'],
@@ -477,6 +501,7 @@ export default defineConfig(({ mode }) => ({
     jsxDev: false,
   },
   build: {
+    reportCompressedSize: process.env['QWEN_CI_TEST_TREE'] !== '1',
     // Only the managed-host pass owns its outDir, so it can safely empty it;
     // the other passes share `dist/` with the app build.
     emptyOutDir: mode === 'managed-host',

@@ -32,6 +32,12 @@ vi.mock('../../utils/cleanup.js', () => ({
   runExitCleanupWithTimeout: mocks.runCleanup,
   gracefulExit: vi.fn(async () => {}),
 }));
+vi.mock('../../telemetry/startupTelemetry.js', () => ({
+  startupTelemetry: {
+    endCliStartup: vi.fn(),
+    reportCliStartedEvent: vi.fn(),
+  },
+}));
 vi.mock('../route/routeLogging.js', () => ({ logRouteEntered: vi.fn() }));
 vi.mock('../../acp/acpServer.js', () => ({ runAcpServer: mocks.acp }));
 

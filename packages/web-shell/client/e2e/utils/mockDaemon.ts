@@ -15,6 +15,7 @@ import {
   type DaemonSessionGroup,
   type DaemonSessionGroupCatalog,
   type DaemonSessionCatalogVersion,
+  type DaemonSessionPrInfo,
   type DaemonSessionState,
   type DaemonSessionSummary,
   type DaemonRestoredStandaloneSession,
@@ -52,6 +53,14 @@ export interface MockTranscriptPage {
   hasMore?: boolean;
   nextCursor?: string;
 }
+
+/** PR binding roles supported by the session metadata route. */
+export type SessionPrRole = 'review' | 'verify' | 'fix';
+
+/** Session PR entry widened with the route's closed-vocabulary `role` field. */
+export type SessionPrWithRole = DaemonSessionPrInfo & {
+  role?: SessionPrRole;
+};
 
 /** Cursors whose one-off failure has already been served, per scenario. */
 const failedTranscriptReads = new WeakMap<object, Set<string>>();
@@ -110,6 +119,7 @@ export interface WebShellDaemonScenario {
   sessionCatalogVersion: DaemonSessionCatalogVersion;
   events: DaemonEvent[];
   state: DaemonSessionState;
+  savedReasoningDefault?: string;
   contextDelayMs?: number;
   providersDelayMs?: number;
   /** Artifact list returned by `GET /session/:id/artifacts`. */
@@ -166,6 +176,8 @@ export interface WebShellDaemonScenario {
   gitLog?: unknown;
   /** Response for `POST /session/:id/btw`. */
   btwAnswer?: string;
+  /** Text streamed back by `POST /session/:id/generate`. */
+  generationAnswer?: string;
   goalSnapshot: GoalSnapshotV2;
   /**
    * Per-workspace goal listings for `GET /workspaces/:id/goals`, keyed by
@@ -305,6 +317,17 @@ export function applyScenarioCurrentModel(
   };
 }
 
+export const DEFAULT_DAEMON_CAPABILITIES_FEATURES = [
+  'session_events',
+  'permission_vote',
+  'session_permission_vote',
+  'session_scope_override',
+  'session_source_metadata',
+  'session_btw_stream',
+  'workspace_settings',
+  'workspace_voice',
+] as const;
+
 export function createWebShellDaemonScenario(
   overrides: ScenarioOverrides = {},
 ): WebShellDaemonScenario {
@@ -342,16 +365,7 @@ export function createWebShellDaemonScenario(
   const capabilities: DaemonCapabilities = {
     v: 1,
     mode: 'http-bridge',
-    features: [
-      'session_events',
-      'permission_vote',
-      'session_permission_vote',
-      'session_scope_override',
-      'session_source_metadata',
-      'session_btw_stream',
-      'workspace_settings',
-      'workspace_voice',
-    ],
+    features: [...DEFAULT_DAEMON_CAPABILITIES_FEATURES],
     modelServices: ['qwen-test'],
     transports: ['rest-sse'],
     workspaceCwd,
@@ -544,6 +558,7 @@ export function createWebShellDaemonScenario(
     gitDiff: overrides.gitDiff,
     gitLog: overrides.gitLog,
     btwAnswer: overrides.btwAnswer,
+    generationAnswer: overrides.generationAnswer,
     goalSnapshot: overrides.goalSnapshot ?? {
       v: 2,
       goal: null,
@@ -965,7 +980,7 @@ function isDaemonPath(path: string): boolean {
     /^\/session\/[^/]+\/mid-turn-message\/?$/.test(path) ||
     /^\/session\/[^/]+\/mid-turn-messages(?:\/[^/]+)?\/?$/.test(path) ||
     /^\/session\/[^/]+\/btw\/stream(?:\/[^/]+)?\/?$/.test(path) ||
-    /^\/session\/[^/]+\/(load|resume|branch|prompt|permission\/[^/]+|context|supported-commands|events|model|config-option|approval-mode|heartbeat|cancel|detach|btw)\/?$/.test(
+    /^\/session\/[^/]+\/(load|resume|branch|prompt|permission\/[^/]+|context|supported-commands|events|model|config-option|approval-mode|heartbeat|cancel|detach|btw|generate)\/?$/.test(
       path,
     )
   );
@@ -993,7 +1008,7 @@ function isDaemonRoute(method: string, path: string): boolean {
   if (method === 'POST' && path === '/workspaces') return true;
   if (method === 'POST' && path === '/remote-workspaces') return true;
   if (
-    (method === 'GET' || method === 'POST') &&
+    (method === 'GET' || method === 'POST' || method === 'DELETE') &&
     path === '/workspace/settings'
   ) {
     return true;
@@ -1018,7 +1033,7 @@ function isDaemonRoute(method: string, path: string): boolean {
   if (method === 'GET' && path === '/workspace/mcp') return true;
   if (method === 'GET' && path === '/workspace/voice') return true;
   if (
-    (method === 'GET' || method === 'POST') &&
+    (method === 'GET' || method === 'POST' || method === 'DELETE') &&
     /^\/workspaces\/[^/]+\/settings\/?$/.test(path)
   ) {
     return true;
@@ -1126,6 +1141,8 @@ function isDaemonRoute(method: string, path: string): boolean {
   if (method === 'POST' && /^\/workspace\/github\/prs\/create\/?$/.test(path))
     return true;
   if (method === 'POST' && /^\/session\/[^/]+\/btw(?:\/stream)?\/?$/.test(path))
+    return true;
+  if (method === 'POST' && /^\/session\/[^/]+\/generate\/?$/.test(path))
     return true;
   if (
     method === 'DELETE' &&
@@ -1604,6 +1621,31 @@ async function handleDaemonRoute(
     });
     return;
   }
+  if (method === 'DELETE' && path === '/workspace/settings') {
+    const scope = deleteSettingField(body, searchParams, 'scope');
+    const key = deleteSettingField(body, searchParams, 'key');
+    if (scope !== 'workspace' && scope !== 'user') {
+      await json(
+        route,
+        {
+          error: 'scope must be one of: workspace, user',
+          code: 'invalid_scope',
+        },
+        400,
+      );
+      return;
+    }
+    if (!key) {
+      await json(
+        route,
+        { error: 'key is required and must be a string', code: 'invalid_key' },
+        400,
+      );
+      return;
+    }
+    await json(route, { key, scope, unset: true, requiresRestart: false });
+    return;
+  }
   if (method === 'GET' && path === '/workspace/models') {
     await json(route, { models: [] });
     return;
@@ -1676,6 +1718,28 @@ async function handleDaemonRoute(
       value: getRecordValue(body, 'value'),
       requiresRestart: false,
     });
+    return;
+  }
+  if (method === 'DELETE' && /^\/workspaces\/[^/]+\/settings\/?$/.test(path)) {
+    const scope = deleteSettingField(body, searchParams, 'scope');
+    const key = deleteSettingField(body, searchParams, 'key');
+    if (scope !== 'workspace') {
+      await json(
+        route,
+        { error: 'scope must be one of: workspace', code: 'invalid_scope' },
+        400,
+      );
+      return;
+    }
+    if (!key) {
+      await json(
+        route,
+        { error: 'key is required and must be a string', code: 'invalid_key' },
+        400,
+      );
+      return;
+    }
+    await json(route, { key, scope, unset: true, requiresRestart: false });
     return;
   }
   if (method === 'GET' && /^\/workspace\/mcp\/[^/]+\/tools\/?$/.test(path)) {
@@ -2198,6 +2262,20 @@ async function handleDaemonRoute(
     );
     return;
   }
+  if (method === 'POST' && /^\/session\/[^/]+\/generate\/?$/.test(path)) {
+    const requestId = 'generation-e2e';
+    const text = scenario.generationAnswer ?? '{"suggestion":"none"}';
+    const events = [
+      `event: delta\ndata: ${JSON.stringify({ v: 1, type: 'delta', requestId, seq: 0, text })}\n\n`,
+      `event: done\ndata: ${JSON.stringify({ v: 1, type: 'done', requestId, model: 'qwen-test', modelSource: 'fast' })}\n\n`,
+    ];
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      body: events.join(''),
+    });
+    return;
+  }
   if (method === 'POST' && /^\/session\/[^/]+\/btw\/stream\/?$/.test(path)) {
     const requestId = (body as Record<string, unknown>)['requestId'];
     const answer = scenario.btwAnswer ?? 'A side answer.';
@@ -2491,18 +2569,20 @@ async function handleDaemonRoute(
       // The route matches on the canonical URL; the fixture uses exact equality
       // because the bind URLs here are already canonical. A different URL is a
       // different PR and carries nothing across (no known entry matches).
-      const known = prs.find((p) => p.number === number && p.url === url);
+      const known = prs.find((p) => p.number === number && p.url === url) as
+        | SessionPrWithRole
+        | undefined;
       const mergedState =
         state === 'open' || state === 'merged' || state === 'closed'
           ? state
           : known?.state;
-      const mergedRole =
+      const mergedRole: SessionPrRole | undefined =
         role === undefined
           ? known?.role
           : role === 'review' || role === 'verify' || role === 'fix'
             ? role
             : undefined;
-      const entry = {
+      const entry: SessionPrWithRole = {
         number,
         url,
         ...(mergedState ? { state: mergedState } : {}),
@@ -2727,12 +2807,34 @@ async function handleDaemonRoute(
     const statusAlloc = scenario.allocatedSessions.find(
       (session) => session.sessionId === statusSessionId,
     );
+    // The daemon hydrates persisted bindings into this response as well. The
+    // identity fields must come from the same addressed entry: answering a
+    // secondary session's bindings under the primary's sessionId defeats the
+    // client's cross-session guard and folds foreign bindings into the current
+    // summary.
+    const statusEntry = scenario.sessions?.find(
+      (session) => session.sessionId === statusSessionId,
+    );
     await json(route, {
-      sessionId: statusAlloc ? statusAlloc.sessionId : scenario.sessionId,
+      // Branch on the addressed entry rather than a ?? chain: an allocated
+      // session's displayName is legitimately null, and falling through would
+      // answer the primary's name under the new session's id.
+      sessionId: statusAlloc
+        ? statusAlloc.sessionId
+        : statusEntry
+          ? statusEntry.sessionId
+          : scenario.sessionId,
       workspaceCwd: statusAlloc
         ? statusAlloc.workspaceCwd
-        : scenario.workspaceCwd,
-      displayName: statusAlloc ? statusAlloc.displayName : scenario.displayName,
+        : statusEntry
+          ? statusEntry.workspaceCwd
+          : scenario.workspaceCwd,
+      displayName: statusAlloc
+        ? statusAlloc.displayName
+        : statusEntry
+          ? statusEntry.displayName
+          : scenario.displayName,
+      ...(statusEntry?.prs ? { prs: statusEntry.prs } : {}),
     });
     return;
   }
@@ -2975,6 +3077,7 @@ async function handleDaemonRoute(
       const configId = readStringField(body, 'configId');
       const value = readStringField(body, 'value');
       const persist = getRecordValue(body, 'persist');
+      const persistIfUnset = getRecordValue(body, 'persistIfUnset');
       if (configId === 'workflow_mode') {
         const currentConfigOptions = Array.isArray(scenario.state.configOptions)
           ? scenario.state.configOptions
@@ -2988,7 +3091,8 @@ async function handleDaemonRoute(
         );
         if (
           (value !== 'on' && value !== 'off') ||
-          (isRecord(body) && 'persist' in body) ||
+          persist !== undefined ||
+          persistIfUnset !== undefined ||
           !isRecord(metadata) ||
           typeof metadata['available'] !== 'boolean' ||
           (value === 'on' && !metadata['available'])
@@ -3018,7 +3122,9 @@ async function handleDaemonRoute(
       if (
         configId !== 'reasoning_effort' ||
         !value ||
-        (persist !== undefined && typeof persist !== 'boolean')
+        (persist !== undefined && typeof persist !== 'boolean') ||
+        (persistIfUnset !== undefined && typeof persistIfUnset !== 'boolean') ||
+        (persistIfUnset === true && persist !== undefined)
       ) {
         await badRequest(route, 'Invalid config-option request.');
         return;
@@ -3062,7 +3168,17 @@ async function handleDaemonRoute(
           : option,
       );
       scenario.state.configOptions = configOptions;
-      await json(route, { configOptions, persisted: persist === true });
+      const persisted =
+        persist === true ||
+        (persistIfUnset === true &&
+          scenario.savedReasoningDefault === undefined &&
+          value !== 'none' &&
+          value !== 'default');
+      if (persisted) {
+        scenario.savedReasoningDefault =
+          value === 'default' ? undefined : value;
+      }
+      await json(route, { configOptions, persisted });
       return;
     }
     if (action === 'approval-mode') {
@@ -3342,6 +3458,21 @@ function isApprovalMode(mode: string): mode is DaemonApprovalMode {
 function getRecordValue(body: unknown, key: string): unknown {
   if (!isRecord(body)) return undefined;
   return body[key];
+}
+
+// Mirrors the route's per-field resolution: a body own-property wins for that
+// field, the query fills the other. A present-but-non-string value (e.g. null)
+// must stay non-string so the caller refuses it instead of defaulting.
+function deleteSettingField(
+  body: unknown,
+  searchParams: URLSearchParams,
+  field: 'scope' | 'key',
+): string | undefined {
+  const raw =
+    isRecord(body) && Object.prototype.hasOwnProperty.call(body, field)
+      ? body[field]
+      : searchParams.get(field);
+  return typeof raw === 'string' ? raw : undefined;
 }
 
 function isRecord(body: unknown): body is Record<string, unknown> {

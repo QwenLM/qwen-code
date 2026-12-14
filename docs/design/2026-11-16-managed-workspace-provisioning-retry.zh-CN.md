@@ -12,10 +12,9 @@
 
 ## 执行顺序
 
-1. 保留可选的 Session 创建时异步预热，让准备工作可以提前开始。
-2. 未提交且不在取消中的 Workspace Turn 加载 Harness 前，启动或加入 Broker 已有的 warm 操作，并等待完成。
-3. 等待 warm 及其 `environment.ready` 事件发布完成后，加载 Harness Session。load 仍会检查 daemon Workspace 是否 active；Broker warm 完成本身不证明 daemon 已激活。
-4. 通过现有 admission 和 journal fencing 提交原 Turn。
+1. 未提交且不在取消中的 Workspace Turn 加载 Harness 前，启动或加入 Broker 已有的 warm 操作，并等待完成。
+2. 等待 warm 及其 `environment.ready` 事件发布完成后，加载 Harness Session。load 仍会检查 daemon Workspace 是否 active；Broker warm 完成本身不证明 daemon 已激活。
+3. 通过现有 admission 和 journal fencing 提交原 Turn。
 
 生产派发器已经使用虚拟线程。有时限的 future 等待不会占用固定的派发工作线程池，现有独立调度器继续为 Turn 续租。
 

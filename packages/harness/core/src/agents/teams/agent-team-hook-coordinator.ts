@@ -14,6 +14,7 @@ import type {
   HookBeforeResult,
   HookCoordinatorAdapter,
 } from '../../core/hook-coordinator-types.js';
+import { TeammateMailboxAttachment } from '../../attachments/models/agent-attachments.js';
 import type { HookAttachment } from '../../attachments/types.js';
 import { NoopHookCoordinator } from '../../hooks/coordinators.js';
 import type { HookSystem } from '../../hooks/hookSystem.js';
@@ -186,13 +187,15 @@ export class AgentTeamHookCoordinator implements HookCoordinatorAdapter {
     return result;
   }
 
-  drainPendingAsyncContext(): string | undefined {
-    const innerContext = this.inner.drainPendingAsyncContext();
-    const mailboxContext = this.takeMailboxContext();
-    if (innerContext && mailboxContext) {
-      return `${innerContext}\n\n${mailboxContext}`;
-    }
-    return innerContext ?? mailboxContext;
+  drainMailboxAttachments(): TeammateMailboxAttachment[] {
+    const content = this.takeMailboxContext();
+    if (!content) return [];
+    return [
+      new TeammateMailboxAttachment({
+        type: 'teammate_mailbox',
+        content,
+      }),
+    ];
   }
 
   private takeMailboxContext(): string | undefined {

@@ -26,15 +26,17 @@ vi.mock('@qwen-code/core', async (importOriginal) => {
     await importOriginal<typeof import('@qwen-code/core')>();
   return {
     ...actual,
-    Logger: vi.fn().mockImplementation((id: string) => ({
-      initialize: vi.fn().mockImplementation(
-        () =>
-          new Promise((resolve) => {
-            deferredInit = { resolve };
-          }),
-      ),
-      sessionId: id,
-    })),
+    Logger: vi.fn().mockImplementation(function Mock (id: string) {
+      return {
+        initialize: vi.fn().mockImplementation(
+          () =>
+            new Promise((resolve) => {
+              deferredInit = { resolve };
+            }),
+        ),
+        sessionId: id,
+      };
+    }),
   };
 });
 

@@ -6,6 +6,9 @@
  */
 
 import {
+  switchModel,
+  modelSwitchSaved,
+  type ModelSwitchContext,
   generateRemoteSessionTitleForMessages,
   parseSdkInputBlock,
   parseReasoningEffortLevel,
@@ -79,7 +82,16 @@ type LocalUserMessage = Parameters<
 
 /** Native sources owned by the existing executor, before session/UI conversion. */
 export interface LocalTuiSessionSource {
-  changeModel?: (config: Config, model: string) => Promise<boolean>;
+  changeModel?: (
+    config: Config,
+    model: string,
+    options?: ModelSwitchContext & {
+      isTemporary?: boolean;
+      persisted?: boolean;
+    },
+  ) => Promise<boolean>;
+  /** Product-owned display projection of this session's model snapshot. Omit credentials. */
+  projectSessionModels?: (models: readonly Model[]) => SessionModelInfo[];
   config: Config;
   settings?: LoadedSettings;
   runtime: Pick<
@@ -808,11 +820,12 @@ export class LocalTuiSessionAdapter implements LocalSessionHandle {
       }
     }
   };
-  readonly interrupt: SessionPort['interrupt'] = async () => {
+  readonly interrupt: SessionPort['interrupt'] = async (options) => {
     const source = this.source();
     if (
+      !options &&
       source.projection.getStreamingState() ===
-      StreamingState.WaitingForConfirmation
+        StreamingState.WaitingForConfirmation
     ) {
       const prompt = source.permissionQueue?.getSnapshot()[0];
       if (prompt) {
@@ -820,7 +833,10 @@ export class LocalTuiSessionAdapter implements LocalSessionHandle {
         return;
       }
     }
-    source.runtime.cancelOngoingRequest();
+    source.runtime.cancelOngoingRequest(
+      options?.source ?? 'remote_interrupt',
+      options?.origin ?? 'user',
+    );
   };
   readonly start = async () => {
     const source = this.source(true);
@@ -907,11 +923,28 @@ export class LocalTuiSessionAdapter implements LocalSessionHandle {
     const bindingRevision = this.bindingRevision;
     const identity = this.config.getModelRequestIdentity();
     const sessionId = this.config.getSessionId();
-    const saved = options
-      ? await this.config.setModel(model, options.sessionOnly)
-      : source.changeModel
-        ? await source.changeModel(this.config, model)
-        : await this.config.setModel(model, true);
+    const switchOptions = {
+      signal: options?.signal,
+      isTemporary: options?.sessionOnly ?? true,
+      persisted: options?.sessionOnly === false,
+      isCurrent: () =>
+        !this.released &&
+        !this.ended &&
+        this.modelRevision === revision &&
+        this.bindingRevision === bindingRevision &&
+        this.readSource()?.config === this.config &&
+        this.config.getModelRequestIdentity() === identity &&
+        this.config.getSessionId() === sessionId,
+    };
+    const target =
+      (await this.config.getModelProviderManager().getModel(model))?.key ?? model;
+    if (switchOptions.signal?.aborted || !switchOptions.isCurrent()) {
+      if (options) return false;
+      throw new Error('会话目标已变化，模型更新已取消。');
+    }
+    const saved = source.changeModel
+      ? await source.changeModel(this.config, model, switchOptions)
+      : modelSwitchSaved(await switchModel(this.config, model, switchOptions));
     if (!options || effort !== undefined || contextWindow !== undefined) {
       if (
         this.released ||
@@ -919,7 +952,7 @@ export class LocalTuiSessionAdapter implements LocalSessionHandle {
         this.modelRevision !== revision ||
         this.bindingRevision !== bindingRevision ||
         this.readSource()?.config !== this.config ||
-        this.config.getModel() !== model ||
+        this.config.getModel() !== target ||
         this.config.getModelRequestIdentity() !== identity ||
         this.config.getSessionId() !== sessionId
       ) {
@@ -934,7 +967,7 @@ export class LocalTuiSessionAdapter implements LocalSessionHandle {
             ? { context: { contextWindow } }
             : {}),
         },
-        { model, persist: options?.sessionOnly === false },
+        { model: target, persist: options?.sessionOnly === false },
       );
       if (contextWindow !== undefined) {
         this.config.noteExplicitContextWindowChange();
@@ -1022,6 +1055,7 @@ export class LocalTuiSessionAdapter implements LocalSessionHandle {
         throw new TypeError('model must be a string');
       await this.setModel(requestedModel, undefined, undefined, {
         sessionOnly: true,
+        signal: options?.signal,
       });
       assertOwner();
     }
@@ -1152,7 +1186,7 @@ export class LocalTuiSessionAdapter implements LocalSessionHandle {
     const sessionId = this.config.getSessionId();
     const model = this.config.getModel();
     const identity = this.config.getModelRequestIdentity();
-    const models = projectSessionListedModels(
+    const models = (source.projectSessionModels ?? projectSessionListedModels)(
       await source.config
         .getModelProviderManager()
         .listModels({ skipCache: true }),

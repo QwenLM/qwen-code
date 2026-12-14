@@ -16,6 +16,7 @@ import { runLogger } from './runLogger.js';
 import { getErrorStatus, ModelNotFoundError } from './httpErrors.js';
 import { disableKeepAlive } from './fetch.js';
 import { isPeerSocketClosedMessage } from '../client/utils/networkUtils.js';
+import { collectErrorCodes, collectErrorMessages } from './errors.js';
 import type { RetryAvailabilityContext } from '../availability/modelPolicy.js';
 
 export type { RetryAvailabilityContext };
@@ -103,23 +104,25 @@ export const SOCKET_CLOSED_MESSAGE =
   'socket connection was closed unexpectedly';
 
 /** Stale connection error codes that indicate keep-alive pool corruption. */
-const STALE_CONNECTION_CODES = ['ECONNRESET', 'EPIPE', 'UND_ERR_SOCKET'];
+const STALE_CONNECTION_CODES = [
+  'ECONNRESET',
+  'EPIPE',
+  'UND_ERR_SOCKET',
+  'ERR_SOCKET_CLOSED',
+];
 
 /**
  * Checks if an error is caused by a stale keep-alive socket (ECONNRESET/EPIPE,
  * undici's UND_ERR_SOCKET, or any runtime's "peer closed the socket" message).
  */
 export function isStaleConnectionError(error: unknown): boolean {
-  const code = getNetworkErrorCode(error);
-  if (code && STALE_CONNECTION_CODES.includes(code)) {
-    return true;
-  }
-  if (error instanceof Error) {
-    if (isPeerSocketClosedMessage(error.message)) {
-      return true;
-    }
-  }
-  return false;
+  // Modern client/provider wrappers have their own classification code. Inspect
+  // the cause graph so that code cannot hide the runtime's stale socket code.
+  return (
+    collectErrorCodes(error).some((code) =>
+      STALE_CONNECTION_CODES.includes(code.toUpperCase()),
+    ) || collectErrorMessages(error).some(isPeerSocketClosedMessage)
+  );
 }
 
 /**
@@ -141,6 +144,44 @@ export function isRetryableNetworkError(error: unknown): boolean {
     }
   }
   return false;
+}
+
+/**
+ * Categorizes an error for retry telemetry purposes.
+ * Returns a safe string without PII.
+ */
+export function getRetryErrorType(error: unknown): string {
+  if (error === 'Invalid content') {
+    return 'INVALID_CONTENT';
+  }
+
+  const errorCode = getNetworkErrorCode(error);
+  if (errorCode && RETRYABLE_NETWORK_CODES.includes(errorCode)) {
+    return errorCode;
+  }
+
+  if (error instanceof Error) {
+    const lowerMessage = error.message.toLowerCase();
+    if (lowerMessage.includes(FETCH_FAILED_MESSAGE)) {
+      return 'FETCH_FAILED';
+    }
+    if (lowerMessage.includes(INCOMPLETE_JSON_MESSAGE)) {
+      return 'INCOMPLETE_JSON';
+    }
+  }
+
+  const status = getErrorStatus(error);
+  if (status !== undefined) {
+    if (status === 429) return 'QUOTA_EXCEEDED';
+    if (status >= 500 && status < 600) return 'SERVER_ERROR';
+    return `HTTP_${status}`;
+  }
+
+  if (error instanceof Error) {
+    return error.name;
+  }
+
+  return 'UNKNOWN';
 }
 
 /**

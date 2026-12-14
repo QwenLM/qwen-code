@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs/promises';
@@ -1039,6 +1040,7 @@ export async function processMediaForOmniDelivery(
  * media Parts (structurally mirrors ProcessedFileReadResult's media case
  * without importing fileUtils, which would create a cycle). */
 export interface OmniMediaReadResult {
+  codeModeData?: import('../tools/tools.js').ToolResult['codeModeData'];
   llmContent:
     | string
     | Array<
@@ -1111,6 +1113,7 @@ export async function readMediaViaOmniDelivery(params: {
     // still recovers the handle from the path (resolveByFileRef). Path-less
     // sources (tool/URL media, whose fileRef is an internal object-store
     // locator) keep the handle form — no usable path exists to show.
+    let visibleResourceId: string | undefined;
     const handleParts: Array<{ text: string }> = (() => {
       if (!delivery.resourceId) return [];
       const binding = config
@@ -1124,6 +1127,7 @@ export async function readMediaViaOmniDelivery(params: {
         // can tell it from a byte-identical user paste.
         return [harnessPathAnnotationPart(filePath)];
       }
+      visibleResourceId = delivery.resourceId;
       return [
         { text: formatResourceHandleText(displayName, delivery.resourceId) },
       ];
@@ -1147,6 +1151,8 @@ export async function readMediaViaOmniDelivery(params: {
                 ...transcriptParts,
               ]
             : omissionPart.text,
+        ...(visibleResourceId &&
+          codeModeFields(() => ({ resourceId: visibleResourceId }))),
         returnDisplay: `Media omitted by the omni transport guard: ${relativePathForDisplay}`,
         tokenEstimate: delivery.tokenEstimate,
       };
@@ -1167,6 +1173,8 @@ export async function readMediaViaOmniDelivery(params: {
           ...additionalParts,
           ...transcriptParts,
         ],
+        ...(visibleResourceId &&
+          codeModeFields(() => ({ resourceId: visibleResourceId }))),
         returnDisplay: `Read ${delivery.recognized.modality} as transcript (omni policy): ${relativePathForDisplay}`,
         tokenEstimate: delivery.tokenEstimate,
       };
@@ -1215,6 +1223,8 @@ export async function readMediaViaOmniDelivery(params: {
     const llmContent = parts.length === 1 ? fileDataPart : parts;
     return {
       llmContent,
+      ...(visibleResourceId &&
+        codeModeFields(() => ({ resourceId: visibleResourceId }))),
       returnDisplay: `Read ${delivery.recognized.modality} file (omni upload): ${relativePathForDisplay}`,
       tokenEstimate: delivery.tokenEstimate,
     };

@@ -13,6 +13,7 @@ import { terminateReasonMessage } from '../agents/runtime/terminate-reason.js';
 import * as path from 'node:path';
 import { Storage } from '../config/storage.js';
 import {
+  AUTO_MEMORY_ARCHIVE_DIRNAME,
   AUTO_MEMORY_INDEX_FILENAME,
   AUTO_MEMORY_PINNED_DIRNAME,
   getAutoMemoryRoot,
@@ -41,6 +42,7 @@ Synthesize what you've learned recently into durable, well-organized memories so
 Rules:
 - Treat files under the top-level \`${AUTO_MEMORY_PINNED_DIRNAME}/\` directory as protected read-only records. Never modify, overwrite, rename, merge into, or delete them.
 - Leave \`${AUTO_MEMORY_PINNED_DIRNAME}/\` out of consolidation analysis; do not list, read, or compare its files during Dream.
+- Leave the top-level \`${AUTO_MEMORY_ARCHIVE_DIRNAME}/\` directory out of consolidation; never modify, merge, or delete archived files.
 - Merge semantically duplicate entries among writable topic files. Write the surviving topic and schedule the redundant files for runtime deletion.
 - Preserve all durable information; do not delete content that is still accurate.
 - Fix contradicted or stale facts only when the evidence is clear from the existing memory content or recent transcript signal.
@@ -113,6 +115,7 @@ export function buildConsolidationTaskPrompt(
     `- Read \`${memoryRoot}/${AUTO_MEMORY_INDEX_FILENAME}\` to understand the current index`,
     '- Skim topic subdirectories (`user/`, `project/`, `feedback/`, `reference/`)',
     `- Skip \`${AUTO_MEMORY_PINNED_DIRNAME}/\` during Dream; do not list or read files there`,
+    `- Skip \`${AUTO_MEMORY_ARCHIVE_DIRNAME}/\` during Dream; archived files are opted out of active memory`,
     '- If `logs/` or `sessions/` subdirectories exist, review recent entries there',
     '',
     '## Phase 2 — Gather recent signal',

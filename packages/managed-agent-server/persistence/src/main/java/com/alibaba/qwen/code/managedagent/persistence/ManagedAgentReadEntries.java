@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalSelection;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellLifecycleOperation;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelContext;
@@ -7,9 +8,15 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.CommandRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.LeasedTurn;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.MaterializationTarget;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayFloorTarget;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayWindow;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
@@ -22,17 +29,33 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
-/** Read-only Session, Turn, Workspace, and event delegates. Transactional entries stay on the facade. */
+/**
+ * Read-only Session, Turn, Workspace, event, message-projection and dispatch-scan delegates. Transactional
+ * entries stay on the facade.
+ */
 class ManagedAgentReadEntries {
     private final AgentSessionCommands sessionCommands;
     private final AgentSessionQueries sessionQueries;
     private final AgentEventJournal eventJournal;
+    private final AgentMessageProjection messageProjection;
+    private final AgentTurnExecution turnExecution;
+    private final AgentTurnHandOff turnHandOff;
+    private final AgentStoreRows storeRows;
 
     ManagedAgentReadEntries(AgentSessionCommands sessionCommands, AgentSessionQueries sessionQueries,
-            AgentEventJournal eventJournal) {
+            AgentEventJournal eventJournal, AgentMessageProjection messageProjection,
+            AgentTurnExecution turnExecution, AgentTurnHandOff turnHandOff, AgentStoreRows storeRows) {
         this.sessionCommands = sessionCommands;
         this.sessionQueries = sessionQueries;
         this.eventJournal = eventJournal;
+        this.messageProjection = messageProjection;
+        this.turnExecution = turnExecution;
+        this.turnHandOff = turnHandOff;
+        this.storeRows = storeRows;
+    }
+
+    ActionParkingMetrics actionParkingMetrics() {
+        return storeRows.actionParkingMetrics();
     }
 
     public Admission replayCommand(String tenantId, String operation,
@@ -51,6 +74,22 @@ class ManagedAgentReadEntries {
 
     public Optional<SessionRecord> findSessionById(String sessionId) {
         return sessionQueries.findSessionById(sessionId);
+    }
+
+    public JdbcSessionWorktreeStore.Descriptor findSessionWorktree(String tenantId, String sessionId) {
+        return sessionQueries.findSessionWorktree(tenantId, sessionId);
+    }
+
+    public Map<String, JdbcSessionWorktreeStore.Descriptor> findSessionWorktrees(String tenantId, List<String> sessionIds) {
+        return sessionQueries.findSessionWorktrees(tenantId, sessionIds);
+    }
+
+    public String findChildWorkspaceCwd(String tenantId, String parentSessionId, String childRunId) {
+        return sessionQueries.findChildWorkspaceCwd(tenantId, parentSessionId, childRunId);
+    }
+
+    public SessionLineage findChildLineage(String tenantId, String sessionId) {
+        return sessionQueries.findChildLineage(tenantId, sessionId);
     }
 
     public SessionPage listSessions(String tenantId, String actorId,
@@ -171,5 +210,45 @@ class ManagedAgentReadEntries {
 
     public EventPage findTranscriptEvents(String tenantId, String sessionId, Long beforeSequence, int limit) {
         return eventJournal.findTranscriptEvents(tenantId, sessionId, beforeSequence, limit);
+    }
+
+    public Map<String, Long> findMessageCoveredSequences(String tenantId, List<String> sessionIds) {
+        return messageProjection.findMessageCoveredSequences(tenantId, sessionIds);
+    }
+
+    public ReplayWindow findReplayWindow(String tenantId, String sessionId) {
+        return messageProjection.findReplayWindow(tenantId, sessionId);
+    }
+
+    public List<ReplayFloorTarget> findReplayFloorTargets(int limit) {
+        return messageProjection.findReplayFloorTargets(limit);
+    }
+
+    public List<MaterializationTarget> findMaterializationTargets(int limit) {
+        return messageProjection.findMaterializationTargets(limit);
+    }
+
+    public List<DispatchTarget> findDispatchable(int limit) {
+        return turnExecution.findDispatchable(limit);
+    }
+
+    public List<DispatchTarget> findRuntimeRecoveryParked(int limit) {
+        return turnExecution.findRuntimeRecoveryParked(limit);
+    }
+
+    public List<DispatchTarget> findPullHeldCancels(int limit) {
+        return turnHandOff.findPullHeldCancels(limit);
+    }
+
+    public long databaseNow() {
+        return turnExecution.databaseNow();
+    }
+
+    public Optional<LeasedTurn> findLeasedTurn(String tenantId, String sessionId, String turnId) {
+        return turnExecution.findLeasedTurn(tenantId, sessionId, turnId);
+    }
+
+    public boolean isHarnessSettledPrompt(String tenantId, String sessionId, String promptId) {
+        return turnExecution.isHarnessSettledPrompt(tenantId, sessionId, promptId);
     }
 }

@@ -23,18 +23,20 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useKeyboard, useTerminalDimensions } from '@opentui/react';
+import type {
+  AgentStatsSummary,
+  ArenaAgentResult,
+  ArenaAgentState,
+  Config,
+  InProcessBackend,
+} from '@qwen-code/qwen-code-core';
+import { ArenaSessionStatus } from '@qwen-code/qwen-code-core/agents/arena/types.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { DISPLAY_MODE } from '@qwen-code/qwen-code-core/agents/backends/types.js';
 import {
-  ArenaSessionStatus,
-  AuthType,
-  DISPLAY_MODE,
   isSettledStatus,
   isSuccessStatus,
-  type AgentStatsSummary,
-  type ArenaAgentResult,
-  type ArenaAgentState,
-  type Config,
-  type InProcessBackend,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/agents/runtime/agent-types.js';
 import { formatDuration } from '../utils/formatters.js';
 import { getArenaStatusLabel } from '../utils/displayUtils.js';
 import { toOriginalKey } from './key-map.js';

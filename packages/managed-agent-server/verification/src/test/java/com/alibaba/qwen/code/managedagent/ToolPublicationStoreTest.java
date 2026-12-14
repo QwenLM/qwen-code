@@ -637,9 +637,7 @@ class ToolPublicationStoreTest {
                 objects.putIfAbsent(key, bytes.clone());
                 entered.countDown();
                 try {
-                    if (!release.await(10, java.util.concurrent.TimeUnit.SECONDS)) {
-                        throw new IllegalStateException("Held writer timed out");
-                    }
+                    release.await();
                 } catch (InterruptedException error) {
                     Thread.currentThread().interrupt();
                     throw new IllegalStateException(error);
@@ -672,8 +670,9 @@ class ToolPublicationStoreTest {
             try {
                 assertThat(entered.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
                 String column = expired ? "deadline" : "claim_until";
-                jdbc.update("UPDATE ma_operation SET " + column
-                        + " = (" + ManagedSchemaTime.SQL_NOW + " + -1000) WHERE operation_id = 'held'");
+                assertThat(jdbc.update("UPDATE ma_operation SET " + column
+                        + " = (" + ManagedSchemaTime.SQL_NOW + " - 1000) WHERE operation_id = 'held'"))
+                        .isEqualTo(1);
                 assertThat(data.operationStatus(key, "pub-1", PUBLICATION_TOKEN, "held").path("state").asText())
                         .isEqualTo(expired ? "EXPIRED" : "RETRYABLE");
                 var candidate = jdbc.queryForMap(

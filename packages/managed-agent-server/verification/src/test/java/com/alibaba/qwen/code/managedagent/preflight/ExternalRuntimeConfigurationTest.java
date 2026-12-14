@@ -202,6 +202,37 @@ class ExternalRuntimeConfigurationTest {
     }
 
     @Test
+    void externalFilesAdmitPackageManagementWithoutWorkerExecution() {
+        var properties = properties("external-workspace");
+        properties.getHarness().setEnabled(true);
+        properties.getSessionStore().setEnabled(true);
+        properties.getHarness().setWorkspaceFilesEnabled(true);
+        properties.getExtensions().setEnabled(true);
+        properties.validateForPreflight();
+        assertTrue(properties.isExternalWorkspaceFilesConfigured());
+        assertFalse(properties.isExternalWorkspaceExecutionConfigured());
+
+        // Package management is control-plane only. Managed extension execution is
+        // what stays charged for the worker profile, in every mode: no mode admits
+        // an external worker without the complete developer-process-group config.
+        for (String mode : List.of("linux-cgroup", "developer-process-group", "content-only")) {
+            properties.getManagedExtensions().setEnabled(true);
+            properties.getManagedExtensions().setMode(mode);
+            assertThrows(IllegalStateException.class, () -> new com.alibaba.qwen.code.runtimebroker.provisioning.external
+                    .ExternalRuntimeProviderFactory().validate(properties));
+            properties.getManagedExtensions().setEnabled(false);
+        }
+
+        properties.getHarness().setWorkspaceShellEnabled(true);
+        assertThrows(IllegalStateException.class, properties::validateForPreflight);
+        properties.getHarness().setWorkspaceShellEnabled(false);
+        // Admitting this files-only configuration depends on the refusal arm charging
+        // the execution switch only; restore the package switch there and it throws.
+        properties.getExtensions().setEnabled(false);
+        properties.validateForPreflight();
+    }
+
+    @Test
     void theOperatorVisibleTextOfBothExternalKindsIsPinned() {
         var workspace = brokerCheck(properties(
                 com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.EXTERNAL_WORKSPACE));

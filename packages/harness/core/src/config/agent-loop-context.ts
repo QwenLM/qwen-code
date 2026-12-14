@@ -44,7 +44,7 @@ export interface AgentLoopContext {
   /** Current subagent nesting depth. The main session is depth 0. */
   readonly agentDepth?: number;
 
-  /** Subagent type label used by tool gate reports. */
+  /** Subagent type label used by tool gate telemetry. */
   readonly agentType?: string;
 
   /** UI observer for terminal tool calls; invoked by the owning executor. */
@@ -64,6 +64,9 @@ export interface AgentLoopContext {
   /** The registry of tools available to the agent in this context. */
   readonly toolRegistry: ToolRegistry;
 
+  /** Model-facing denial messages for inherited tools refused before lookup. */
+  readonly deniedToolMessages?: ReadonlyMap<string, string>;
+
   /** Tool-call lifecycle snapshots for UI and remote observers. */
   readonly toolCallSnapshots: ToolCallSnapshotStore;
 
@@ -80,7 +83,7 @@ export interface AgentLoopContext {
   /**
    * The permission object for this execution context: mode, rules, trusted
    * directories, the tool check table and the ask handler all live behind it,
-   * and `checkPermission` is the only gate a tool call passes through.
+   * and `checkPermission` authorizes registered tool calls.
    *
    * Shared by reference rather than copied, so a mode switch or a rule written
    * from a prompt is immediately visible to every holder — including subagents

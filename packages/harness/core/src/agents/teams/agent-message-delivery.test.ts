@@ -9,6 +9,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentLoopContext } from '../../config/agent-loop-context.js';
 import type { Config } from '../../config/config.js';
 import { wrapTextByOrigin } from '../../input/origin-content-wrapping.js';
+import { dequeueAllMatching } from '../../services/messageQueueManager.js';
+import { parseTaskNotificationXml } from '../../services/taskNotification.js';
 import { TaskRegistry } from '../../tasks/task-registry.js';
 import type { AgentUnifiedTask } from '../../tasks/unified-task.js';
 import { resumeBackgroundAgentWithMessage } from './agent-message-delivery.js';
@@ -40,11 +42,30 @@ function makeRecipient(): AgentUnifiedTask {
   };
 }
 
+function makeContext(taskRegistry: TaskRegistry): AgentLoopContext {
+  const config = {
+    getSessionId: () => 'session-root',
+    getAgentRegistry: () => ({
+      getDefinition: () => ({
+        kind: 'local',
+        name: 'Reviewer',
+      }),
+    }),
+    getActiveModel: () => 'ultimate',
+    getModel: () => 'ultimate',
+  } as unknown as Config;
+  return {
+    config,
+    taskRegistry,
+  } as AgentLoopContext;
+}
+
 describe('resumeBackgroundAgentWithMessage', () => {
   beforeEach(() => {
     vi.mocked(runLocalAgentInvocation).mockReset();
     vi.mocked(runLocalAgentInvocation).mockImplementation(async (params) => {
       params.onTaskRegistered?.({
+        executionId: 1002,
         agentId: 'agent-reviewer',
         taskId: 'agent-reviewer',
         outputPath: '/tmp/agent-reviewer.output',
@@ -56,21 +77,7 @@ describe('resumeBackgroundAgentWithMessage', () => {
 
   it('resumes the same transcript, worktree, and saved model after the parent switches', async () => {
     const taskRegistry = new TaskRegistry();
-    const config = {
-      getSessionId: () => 'session-root',
-      getAgentRegistry: () => ({
-        getDefinition: () => ({
-          kind: 'local',
-          name: 'Reviewer',
-        }),
-      }),
-      getActiveModel: () => 'ultimate',
-      getModel: () => 'ultimate',
-    } as unknown as Config;
-    const context = {
-      config,
-      taskRegistry,
-    } as AgentLoopContext;
+    const context = makeContext(taskRegistry);
 
     await resumeBackgroundAgentWithMessage({
       context,
@@ -85,6 +92,8 @@ describe('resumeBackgroundAgentWithMessage', () => {
       expect.objectContaining({
         agentId: 'agent-reviewer',
         resumeFromTranscript: true,
+        emitSdkSideEvents: true,
+        emitSdkTaskNotification: false,
         cwdOverride: '/tmp/reviewer-worktree',
         modelOverride: 'auto',
         agentArgs: {
@@ -96,4 +105,43 @@ describe('resumeBackgroundAgentWithMessage', () => {
       }),
     );
   });
+  it.each([
+    { aborted: false, claimed: false, expected: ['failed'] },
+    { aborted: true, claimed: false, expected: ['stopped'] },
+    { aborted: true, claimed: true, expected: [] },
+  ])('delivers once using the wake task ID, including a concurrent stop: %o', async ({ aborted, claimed, expected }) => {
+    const registry = new TaskRegistry();
+    const recipient = makeRecipient();
+    const wake = { ...recipient, taskId: 'new-task', executionId: 1002, notified: false };
+    let delivered: Promise<void> | undefined;
+    vi.mocked(runLocalAgentInvocation).mockImplementationOnce(async (params) => {
+      delivered = params.terminationBarrier;
+      registry.register({ ...wake, status: 'running' });
+      params.onTaskRegistered?.({ ...wake, outputPath: '/new.output', transcriptPath: '' });
+      if (claimed) expect(registry.claimAgentStoppedNotification(wake.id, wake.executionId)).toBe(true);
+      registry.update(wake.id, { status: aborted ? 'killed' : 'failed' });
+      throw aborted ? new DOMException('cancelled', 'AbortError') : new Error('provider failed');
+    });
+
+    const result = await resumeBackgroundAgentWithMessage({
+      context: makeContext(registry), recipient, message: 'continue', origin: { kind: 'coordinator' },
+    });
+    expect(result.taskId).toBe(wake.taskId);
+    await delivered;
+    const queue = dequeueAllMatching((item) => item.sessionId === 'session-root');
+    const notifications = queue.map((item) => parseTaskNotificationXml(String(item.prompt)));
+    expect(notifications.map((item) => item?.status)).toEqual(expected);
+    for (const item of notifications) expect(item?.taskId).toBe(wake.taskId);
+    expect(registry.get(wake.id)?.notified).toBe(true);
+  });
+
+  it('reports a pre-registration failure to SendMessage without notifying the previous task', async () => {
+    vi.mocked(runLocalAgentInvocation).mockRejectedValueOnce(new Error('startup failed'));
+    await expect(resumeBackgroundAgentWithMessage({
+      context: makeContext(new TaskRegistry()), recipient: makeRecipient(),
+      message: 'continue', origin: { kind: 'coordinator' },
+    })).rejects.toThrow('startup failed');
+    expect(dequeueAllMatching((item) => item.sessionId === 'session-root')).toEqual([]);
+  });
+
 });

@@ -153,6 +153,7 @@ export class TranscriptStore {
       options.repository ??
       new TranscriptRepository({
         beforeStrongRead: (filePath) => this.coordinator.barrier(filePath),
+        captureCommittedEnd: (filePath) => this.coordinator.captureCommittedEnd(filePath),
       });
     // 注入缝仅保留给普通 Writer；生产缺省状态读取统一走有界恢复入口。
     this.stateSource = options.stateSource;

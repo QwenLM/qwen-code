@@ -3,7 +3,9 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { execFileSync, spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { wrapSpawn } from './ShellCommand.js';
+import { execFileSync, spawnSync, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -13,6 +15,7 @@ import {
   prepareWindowsBashTermination,
   selectMsysProcesses,
   parentsFirst,
+  type MsysProcess,
 } from './windowsBashTermination.js';
 import {
   readWindowsProcessSnapshot,
@@ -92,6 +95,34 @@ function fixture() {
   return controller;
 }
 
+const MARKER_SNAPSHOT_STOP = '# qoder-stop:snapshot+stop';
+const MARKER_SNAPSHOT = '# qoder-stop:snapshot';
+const MARKER_VERIFY = '# qoder-stop:verify';
+const STOPPED_MARKER = '#qoder-stop:stopped';
+
+function snapshotTable(members: MsysProcess[]) {
+  return members
+    .map(
+      (p) => `${p.windowsPid}\t${stat(p.pid, p.parent, p.group, p.started)}`,
+    )
+    .join('\n');
+}
+
+function verifyOutput(args: string[], members: MsysProcess[]) {
+  const values = args.slice(5);
+  const lines: string[] = [];
+  for (let index = 0; index < values.length; index += 3) {
+    const pid = Number(values[index]);
+    const started = values[index + 1];
+    const winpid = Number(values[index + 2]);
+    const member = members.find(
+      (p) => p.pid === pid && p.started === started && p.windowsPid === winpid,
+    );
+    if (member) lines.push(`${pid}\t${started}\t${winpid}`);
+  }
+  return lines.join('\n');
+}
+
 it('retains the supervisor until a newly orphaned descendant has been reclaimed', async () => {
   const controller = fixture();
   let members = [root, child];
@@ -99,22 +130,21 @@ it('retains the supervisor until a newly orphaned descendant has been reclaimed'
   const killed: number[] = [];
   vi.mocked(spawnAsync).mockImplementation(async (_exe, args) => {
     const script = args[3]!;
-    if (script.includes('for entry')) {
+    if (script.includes(MARKER_VERIFY))
+      return { stdout: verifyOutput(args, members), stderr: '' };
+    if (script.includes(MARKER_SNAPSHOT_STOP)) {
+      ownerSuspended = true;
       return {
-        stdout: members
-          .map(
-            (p) =>
-              `${p.windowsPid}\t${stat(p.pid, p.parent, p.group, p.started)}`,
-          )
-          .join('\n'),
+        stdout: `${snapshotTable(members)}\n${STOPPED_MARKER}`,
         stderr: '',
       };
     }
+    if (script.includes(MARKER_SNAPSHOT))
+      return { stdout: snapshotTable(members), stderr: '' };
     const pids = args
       .slice(5)
       .filter((_, i) => i % 3 === 0)
       .map(Number);
-    if (script.includes('kill -STOP')) ownerSuspended = true;
     if (script.includes('kill -KILL')) {
       expect(ownerSuspended).toBe(true);
       for (const pid of pids) {
@@ -135,14 +165,16 @@ it('retains the supervisor until a newly orphaned descendant has been reclaimed'
       expect(killed).toEqual([child.pid, orphan.pid, root.pid]);
     }
   });
-  await controller.kill();
+  const onLeaderSignaled = vi.fn();
+  await controller.kill(onLeaderSignaled);
+  expect(onLeaderSignaled).toHaveBeenCalledOnce();
   expect(killed).toEqual([child.pid, orphan.pid, root.pid]);
 });
 
 it('does not kill descendants when suspending the owner fails', async () => {
   const controller = fixture();
   vi.mocked(spawnAsync).mockImplementation(async (_exe, args) => {
-    if (args[3]!.includes('kill -STOP')) throw new Error('STOP failed');
+    if (args[3]!.includes(MARKER_SNAPSHOT_STOP)) throw new Error('STOP failed');
     return { stdout: `9000\t${stat(100, 1)}\n`, stderr: '' };
   });
   await expect(controller.kill()).rejects.toThrow('STOP failed');
@@ -155,9 +187,13 @@ it('does not kill descendants when suspending the owner fails', async () => {
 
 it('resumes the same supervisor after snapshot failure without hiding the error', async () => {
   const controller = fixture();
-  vi.mocked(spawnAsync).mockResolvedValue({
-    stdout: `9000\t${stat(100, 1)}\n`,
-    stderr: '',
+  vi.mocked(spawnAsync).mockImplementation(async (_exe, args) => {
+    if (args[3]!.includes(MARKER_SNAPSHOT_STOP))
+      return {
+        stdout: `9000\t${stat(100, 1)}\n${STOPPED_MARKER}`,
+        stderr: '',
+      };
+    return { stdout: '', stderr: '' };
   });
   vi.mocked(readWindowsProcessSnapshot).mockRejectedValueOnce(
     new Error('CIM unavailable'),
@@ -188,11 +224,19 @@ it.skipIf(process.platform === 'win32')(
 
 it('stops orphaned MSYS members and waits for captured native descendants', async () => {
   const controller = fixture();
-  const table = `9000\t${stat(100, 1)}\n9020\t${stat(102, 1)}\n9900\t${stat(200, 1, 200)}\n`;
+  const table = snapshotTable([root, orphan, stranger]);
   let reads = 0;
   vi.mocked(spawnAsync).mockImplementation(async (_exe, args) => {
     const script = args[3]!;
-    if (script.includes('for entry'))
+    if (script.includes(MARKER_VERIFY))
+      return {
+        stdout: verifyOutput(args, [root, orphan, stranger]),
+        stderr: '',
+      };
+    if (
+      script.includes(MARKER_SNAPSHOT_STOP) ||
+      script.includes(MARKER_SNAPSHOT)
+    )
       return { stdout: reads++ < 2 ? table : '', stderr: '' };
     if (script.includes('kill -KILL') && args.length > 5)
       expect(args.slice(5)).toEqual(['102', '42', '9020']);
@@ -221,6 +265,37 @@ it('stops orphaned MSYS members and waits for captured native descendants', asyn
   }
 });
 
+it.each([
+  { code: 0, nativeChild: false },
+  { code: 7, nativeChild: false },
+  { code: 0, nativeChild: true },
+])('preserves a shell exit during the first MSYS snapshot: %j', async ({ code, nativeChild }) => {
+  const controller = fixture();
+  const child = Object.assign(new EventEmitter(), {
+    pid: 9000, stdin: null, stdout: null, stderr: null,
+  }) as ChildProcess;
+  const command = wrapSpawn(child, new AbortController().signal, 0, false, undefined, 'bash', controller.kill);
+  command.background('shell');
+  vi.mocked(spawnAsync).mockImplementationOnce(async () => {
+    await Promise.resolve();
+    child.emit('exit', code, null);
+    return { stdout: '', stderr: '' };
+  });
+  vi.mocked(readWindowsProcessSnapshot).mockResolvedValueOnce(
+    nativeChild ? [{ pid: 9050, parent: 9000, created: '1' }] : [],
+  );
+  try {
+    const stop = command.kill('user_shell_stop');
+    if (nativeChild) await expect(stop).rejects.toThrow('ownership');
+    else await stop;
+    await expect(command.result).resolves.toMatchObject({ code, interrupted: false });
+    expect(spawnAsync).toHaveBeenCalledOnce();
+    expect(terminateWindowsProcesses).not.toHaveBeenCalled();
+  } finally {
+    command.cleanup();
+  }
+});
+
 it('does not kill a reused root or report it as stopped', async () => {
   const controller = fixture();
   vi.mocked(spawnAsync).mockResolvedValue({
@@ -241,13 +316,17 @@ it('propagates enumeration failure instead of treating it as an empty tree', asy
 it('keeps verifying native descendants after all MSYS members disappear', async () => {
   const controller = fixture();
   let reads = 0;
-  vi.mocked(spawnAsync).mockImplementation(async (_exe, args) => ({
-    stdout:
-      args[3]!.includes('for entry') && reads++ < 2
-        ? `9000\t${stat(100, 1)}\n`
-        : '',
-    stderr: '',
-  }));
+  vi.mocked(spawnAsync).mockImplementation(async (_exe, args) => {
+    const script = args[3]!;
+    if (script.includes(MARKER_VERIFY))
+      return { stdout: verifyOutput(args, [root]), stderr: '' };
+    const snapshotProbe =
+      script.includes(MARKER_SNAPSHOT_STOP) || script.includes(MARKER_SNAPSHOT);
+    return {
+      stdout: snapshotProbe && reads++ < 2 ? snapshotTable([root]) : '',
+      stderr: '',
+    };
+  });
   const parent = { pid: 9000, parent: 8000, created: '1' };
   const nativeChild = { pid: 9001, parent: 9000, created: '2' };
   vi.mocked(readWindowsProcessSnapshot)

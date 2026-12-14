@@ -34,6 +34,50 @@ export interface AskUserParams {
   questions: Question[];
   answers?: Record<string, QuestionAnswer>;
   annotations?: Record<string, QuestionAnnotation>;
+  metadata?: { source?: string };
+}
+
+/**
+ * Fallback for callers that omit the structured `recommended` field: only the
+ * legacy trailing parenthetical counts, matching what the display strippers
+ * remove. Bare language stems also match negations ("Nicht empfohlen", "非推奨").
+ */
+const RECOMMENDED_LABEL_MARKER =
+  /[（(]\s*(?:recommended|推荐|推薦|推奨|おすすめ|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)][\s.。!！?？,，、;；:：]*$/iu;
+
+/**
+ * Derives telemetry about which option the user picked, without recording any option text.
+ *
+ * Returns the picked option's position for the first question -- `"1".."N"`, `"other"` for a
+ * free-text answer, or `"notes_only"` -- and whether that option was flagged as recommended
+ * (preferring the structured `recommended` field, falling back to legacy label markers).
+ * Empty when there is no answer to read.
+ */
+export function describeAskUserSelection(
+  input: Record<string, unknown> | undefined,
+): { selectedOption?: string; selectedIsRecommended?: boolean } {
+  const questions = input?.['questions'] as Question[] | undefined;
+  const answers = input?.['answers'] as
+    | Record<string, QuestionAnswer>
+    | undefined;
+  if (!Array.isArray(questions) || questions.length === 0 || !answers) return {};
+  const question = questions[0];
+  const raw = answers[question.question];
+  const primary = (Array.isArray(raw) ? raw[0] : raw)?.split(', ')[0];
+  if (primary === undefined) return {};
+  if (primary === NOTES_ONLY_ANSWER) {
+    return { selectedOption: 'notes_only', selectedIsRecommended: false };
+  }
+  const index = (question.options ?? []).findIndex((o) => o.label === primary);
+  if (index < 0) return { selectedOption: 'other', selectedIsRecommended: false };
+  const pickedOption = question.options[index];
+  return {
+    selectedOption: String(index + 1),
+    selectedIsRecommended:
+      typeof pickedOption.recommended === 'boolean'
+        ? pickedOption.recommended
+        : RECOMMENDED_LABEL_MARKER.test(pickedOption.label),
+  };
 }
 
 const NO_OPTION_SELECTED = '(no option selected)';
@@ -86,6 +130,9 @@ export function projectQuestions(questions: readonly Question[]): Question[] {
       label: option.label,
       description: option.description,
       ...(option.preview === undefined ? {} : { preview: option.preview }),
+      ...(option.recommended === undefined
+        ? {}
+        : { recommended: option.recommended }),
     })),
     multiSelect: question.multiSelect ?? false,
   }));
@@ -122,6 +169,14 @@ function projectKnownFields(params: AskUserParams): void {
         },
       ]),
     );
+  }
+
+  if (params.metadata) {
+    params.metadata = {
+      ...(params.metadata.source === undefined
+        ? {}
+        : { source: params.metadata.source }),
+    };
   }
 }
 

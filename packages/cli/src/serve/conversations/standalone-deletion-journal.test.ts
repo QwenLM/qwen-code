@@ -9,7 +9,7 @@ import type { PathLike } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getConversationDirectoryName } from '../../utils/conversation-directory-identity.js';
+import { getConversationDirectoryName } from '@qwen-code/serve/support/utils/conversation-directory-identity.js';
 import { ConversationWorkspace } from './conversation-workspace.js';
 import {
   StandaloneDeletionJournal,

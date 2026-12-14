@@ -28,7 +28,7 @@ function createCtx(): AttachmentToolUseContext {
     ),
     cwd: '/project',
     loadedNestedMemoryPaths: new Set(),
-    sentSkillNames: new Map(),
+    sentSkillFingerprints: new Map(),
     pendingHookOutputs: [],
     pendingHookAttachments: [],
     postCompactCandidates: null,

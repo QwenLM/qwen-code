@@ -66,6 +66,10 @@ export class ComposerDraftSession {
     return this.loading && !this.discardStored;
   }
 
+  get isShared() {
+    return this.ingestionCounts.size > 1;
+  }
+
   constructor(
     readonly key: string,
     public content: ComposerDraftContent,

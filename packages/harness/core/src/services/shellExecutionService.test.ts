@@ -135,6 +135,7 @@ function setupMockShellExec(pid = 12345) {
   let outputFileRedundant = false;
   let timedOut = false;
   let backgrounded = false;
+  let exited = false;
   const countLinesFn = vi.fn((enabled: boolean) => { countLinesEnabled = enabled; });
   const killFn = vi.fn();
   const backgroundFn = vi.fn<ShellCommand['background']>(() => {
@@ -163,6 +164,7 @@ function setupMockShellExec(pid = 12345) {
         result: resultPromise,
         kill: killFn,
         get status() {
+          if (exited) return 'completed';
           return backgrounded ? 'backgrounded' : 'running';
         },
         get timedOut() {
@@ -207,6 +209,7 @@ function setupMockShellExec(pid = 12345) {
     > {
       return capturedOptions?.transformSpawn;
     },
+    markExited() { exited = true; },
     resolve(result: ExecResult) {
       resolveResult?.(result);
     },
@@ -222,6 +225,7 @@ function setupMockShellExec(pid = 12345) {
     setOutputFileRedundant(value: boolean) {
       outputFileRedundant = value;
     },
+    readOutput: mockGetStdout,
     markTimedOut() {
       timedOut = true;
     },
@@ -265,6 +269,141 @@ describe('ShellExecutionService', () => {
     const result = await handle.result;
     return { result, handle, abortController, mock };
   };
+
+  it('keeps both Bash executions managed when a natural exit is flushing and its PID is reused', async () => {
+    const pid = 28284;
+    const start = (name: string) => ShellExecutionService.execute(
+      name, '/test/dir', onOutputEventMock, new AbortController().signal, shellExecutionConfig,
+    );
+    const old = setupMockShellExec(pid);
+    let finishRead!: (text: string) => void;
+    old.readOutput.mockImplementationOnce(() => new Promise<string>((resolve) => { finishRead = resolve; }));
+    const first = await start('old');
+    old.resolve({ code: 0, interrupted: false, stdout: '', stderr: '' });
+    await vi.waitFor(() => expect(old.readOutput).toHaveBeenCalledOnce());
+
+    const next = setupMockShellExec(pid);
+    const second = await start('new');
+    expect(second.processId).toBe(pid);
+    expect(second.pid).toBeDefined();
+    expect(second.pid).not.toBe(first.pid);
+    finishRead('old output');
+    await expect(first.result).resolves.toMatchObject({ output: 'old output', exitCode: 0 });
+    expect(ShellExecutionService.isActive(second.pid!)).toBe(true);
+    next.setFinalOutput('new output');
+    next.resolve({ code: 0, interrupted: false, stdout: '', stderr: '' });
+    await expect(second.result).resolves.toMatchObject({ output: 'new output', exitCode: 0 });
+    expect(next.killFn).not.toHaveBeenCalled();
+  });
+
+  it('joins final output delivery when a stop races a natural Bash exit', async () => {
+    const pid = 28285;
+    const shell = setupMockShellExec(pid);
+    const completed = vi.fn();
+    ExecutionLifecycleService.onBackgroundComplete(completed);
+    let finishRead!: (text: string) => void;
+    shell.readOutput.mockImplementationOnce(() => new Promise<string>((resolve) => { finishRead = resolve; }));
+    try {
+      const handle = await ShellExecutionService.execute(
+        'probe', '/test/dir', onOutputEventMock, new AbortController().signal,
+        { ...shellExecutionConfig, taskKind: 'bash', taskId: 'probe', startInBackground: { reason: 'model' } },
+      );
+      await handle.result;
+      shell.markExited();
+      shell.resolve({ code: 0, interrupted: false, stdout: '', stderr: '' });
+      await vi.waitFor(() => expect(shell.readOutput).toHaveBeenCalledOnce());
+      expect(ShellExecutionService.isFinishingOutput(pid)).toBe(true);
+      const stopping = ExecutionLifecycleService.kill(pid);
+      await Promise.resolve();
+      expect(completed).not.toHaveBeenCalled();
+      finishRead('all output');
+      await stopping;
+      expect(completed).toHaveBeenCalledTimes(1);
+      expect(completed.mock.calls[0][0]).toMatchObject({ taskId: 'probe', exitCode: 0, output: 'all output' });
+    } finally {
+      finishRead?.('all output');
+      ExecutionLifecycleService.offBackgroundComplete(completed);
+    }
+  });
+
+  it('ignores late Bash output and settlement after the PID has a new owner', async () => {
+    const pid = 28283;
+    const completed = vi.fn();
+    ExecutionLifecycleService.onBackgroundComplete(completed);
+    const start = (taskId: string) => ShellExecutionService.execute(
+      taskId, '/test/dir', onOutputEventMock, new AbortController().signal,
+      { ...shellExecutionConfig, taskKind: 'bash', taskId, startInBackground: { reason: 'model' } },
+    );
+    try {
+      const old = setupMockShellExec(pid);
+      await (await start('old')).result;
+      await ShellExecutionService.kill(pid);
+      const next = setupMockShellExec(pid);
+      await (await start('new')).result;
+      const events = vi.fn();
+      const unsubscribe = ExecutionLifecycleService.subscribe(pid, events);
+      try {
+        old.emitProgress('late progress');
+        old.setFinalOutput('old output');
+        old.resolve({ stdout: '', stderr: '', code: 137, interrupted: true });
+        await vi.waitFor(() => expect(onOutputEventMock).toHaveBeenCalledWith(
+          expect.objectContaining({ type: 'exit', exitCode: 137 }),
+        ));
+        expect(events.mock.calls.flat()).not.toContainEqual(expect.objectContaining({ chunk: 'late progress' }));
+        expect(completed).toHaveBeenCalledTimes(1);
+        expect(completed.mock.calls[0][0]).toMatchObject({ taskId: 'old', exitCode: 130 });
+        next.setFinalOutput('new output');
+        next.resolve({ stdout: '', stderr: '', code: 0, interrupted: false });
+        await vi.waitFor(() => expect(completed).toHaveBeenCalledTimes(2));
+        expect(completed.mock.calls[1][0]).toMatchObject({ taskId: 'new', output: 'new output', exitCode: 0 });
+      } finally {
+        unsubscribe();
+      }
+    } finally {
+      ExecutionLifecycleService.offBackgroundComplete(completed);
+    }
+  });
+
+  it.each([
+    [0, undefined, 'completed'],
+    [143, 15, 'killed'],
+  ] as const)(
+    'preserves an existing background exit (%s, signal %s) during output processing',
+    async (code, signal, status) => {
+      const mock = setupMockShellExec();
+      const controller = new AbortController();
+      const sessionId = `exit-before-stop-${code}`;
+      const handle = await ShellExecutionService.execute(
+        'command',
+        '/test/dir',
+        onOutputEventMock,
+        controller.signal,
+        {
+          ...shellExecutionConfig,
+          sessionId,
+          taskKind: 'bash',
+          startInBackground: { reason: 'model' },
+        },
+      );
+      expect((await handle.result).backgrounded).toBe(true);
+      mock.markExited();
+      mock.resolve({
+        code,
+        signal,
+        stdout: '',
+        stderr: '',
+        interrupted: false,
+        backgroundTaskId: 'shell',
+      });
+      controller.abort();
+      await ExecutionLifecycleService.stopShellForUser(mock.pid);
+      const notifications = getCommandQueueSnapshot().filter(
+        (entry) => entry.sessionId === sessionId,
+      );
+      expect(notifications).toHaveLength(1);
+      expect(notifications[0].prompt).toContain(`<status>${status}</status>`);
+    },
+  );
 
   it('preserves process-exit timing after background return and output processing', async () => {
     const mock = setupMockShellExec();
@@ -628,6 +767,7 @@ describe('ShellExecutionService', () => {
       expect(result.stdout).toBe('original stdout');
       expect(result.stderr).toContain('original stderr');
       expect(result.stderr).toContain('termination failed');
+      expect(result.terminationError).toBe('termination failed');
       expect(result.aborted).toBe(true);
     });
 

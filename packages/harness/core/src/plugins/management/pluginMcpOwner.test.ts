@@ -14,13 +14,14 @@ function plugin(overrides: Partial<LoadedPlugin> = {}): LoadedPlugin {
     name: 'demo',
     source: 'market',
     path: '/plugins/demo',
+    manifest: { name: 'demo', version: '0.1.7' },
     mcpServers: { first: { url: 'https://mcp.example.com/mcp' } },
     ...overrides,
   } as LoadedPlugin;
 }
 
 describe('toMcpPluginOwner', () => {
-  it('projects the loader identity and the declared servers', () => {
+  it('projects the loader identity, version, and the declared servers', () => {
     const loaded = plugin();
 
     expect(toMcpPluginOwner(loaded)).toEqual({
@@ -28,7 +29,16 @@ describe('toMcpPluginOwner', () => {
       path: '/plugins/demo',
       mcpServers: { first: { url: 'https://mcp.example.com/mcp' } },
       id: getLoadedPluginId(loaded),
+      version: '0.1.7',
     });
+  });
+
+  it('omits the version when the manifest has none', () => {
+    const loaded = plugin({
+      manifest: { name: 'demo' } as LoadedPlugin['manifest'],
+    });
+
+    expect(toMcpPluginOwner(loaded)).not.toHaveProperty('version');
   });
 
   it('keeps a plugin without MCP servers valid for an owner', () => {

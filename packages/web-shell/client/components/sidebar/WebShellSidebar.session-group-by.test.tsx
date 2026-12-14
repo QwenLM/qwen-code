@@ -350,6 +350,113 @@ afterEach(() => {
 });
 
 describe('WebShellSidebar session grouping', () => {
+  it('moves branch metadata below the title and restores compact rows', async () => {
+    const key = 'web-shell:session-layout';
+    localStorage.setItem(key, 'unknown');
+    active.sessions = [
+      activityEntry('alpha', '/tmp/project', {
+        branch: { name: 'feat/sidebar', baseBranch: 'main' },
+        updatedAt: new Date(Date.now() - 180_000).toISOString(),
+      }).session,
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    const meta = () =>
+      container.querySelector('[data-web-shell-session-secondary-meta]');
+    expect(meta()).toBeNull();
+    await openDisplayMenu();
+    const layout = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent?.startsWith('Session layout'))!;
+    await act(async () => {
+      layout.focus();
+      layout.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+      );
+    });
+    const detailed = document.querySelector<HTMLElement>(
+      '[role="menuitemradio"][data-state="unchecked"]',
+    )!;
+    expect(detailed.textContent).toBe('Detailed');
+    await act(async () => clickSidebarElement(detailed, true));
+    await flushSidebar();
+    expect(meta()?.textContent).toContain('feat/sidebar');
+    const time = meta()?.querySelector('time');
+    expect(time?.textContent).toBe('3m');
+    expect(time?.title).toBe('3 min ago');
+    expect(time?.getAttribute('aria-label')).toBe('3 min ago');
+    expect(localStorage.getItem(key)).toBe('detailed');
+    await openDisplayMenu();
+    const reset = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent === 'Restore defaults')!;
+    await act(async () => clickSidebarElement(reset, true));
+    await flushSidebar();
+    expect(meta()).toBeNull();
+    expect(localStorage.getItem(key)).toBe('compact');
+  });
+
+  it('displays the active sort timestamp in detailed rows instead of hardcoding updatedAt', async () => {
+    const now = Date.now();
+    const ago = (minutes: number) =>
+      new Date(
+        now - minutes * 60_000 - (minutes > 0 ? 5_000 : 0),
+      ).toISOString();
+    connection.capabilities = {
+      ...capabilities,
+      features: [
+        ...capabilities.features,
+        'session_recency_sort',
+        'session_created_at_sort',
+        'session_last_user_prompt_sort',
+      ],
+    };
+    workspace.capabilities = connection.capabilities;
+    localStorage.setItem('web-shell:session-layout', 'detailed');
+    localStorage.setItem(
+      `web-shell:session-sort:${window.location.origin}`,
+      'createdAt',
+    );
+    active.sessions = [
+      activityEntry('alpha', '/tmp/project', {
+        createdAt: ago(3 * 24 * 60),
+        updatedAt: ago(0),
+        recencyAt: ago(15),
+        lastUserPromptAt: ago(45),
+      }).session,
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    const rowTime = () =>
+      container.querySelector('[data-web-shell-session-secondary-meta] time')
+        ?.textContent;
+    expect(rowTime()).toBe('3d ago');
+
+    // Switching sort to Recent follows recencyAt rather than updatedAt.
+    localStorage.setItem(
+      `web-shell:session-sort:${window.location.origin}`,
+      'recencyAt',
+    );
+    act(() => root.unmount());
+    root = createRoot(container);
+    renderSidebar();
+    await flushSidebar();
+    expect(rowTime()).toBe('15 min ago');
+
+    // Switching sort to Last question follows lastUserPromptAt.
+    localStorage.setItem(
+      `web-shell:session-sort:${window.location.origin}`,
+      'lastUserPromptAt',
+    );
+    act(() => root.unmount());
+    root = createRoot(container);
+    renderSidebar();
+    await flushSidebar();
+    expect(rowTime()).toBe('45 min ago');
+  });
+
   it('renders cross-workspace date groups with full rows and preserves search and outer sections', async () => {
     connection.capabilities = {
       ...capabilities,

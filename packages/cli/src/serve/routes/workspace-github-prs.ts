@@ -5,17 +5,24 @@
  */
 
 import type { Application, RequestHandler } from 'express';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { isValidSessionPrUrl } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import {
   GITHUB_PR_ERROR_MESSAGE_MAX,
-  fetchGitHubPullRequests,
-  fetchGitHubPullRequestFiles,
   createGitHubPullRequest,
+  fetchGitHubPullRequestFiles,
+  fetchGitHubPullRequests,
+  fetchPullRequestByReference,
+  canonicalGhRepoArg,
+  canonicalGhRepoHost,
   getDefaultBranch,
-  type FetchGitHubPullRequestsResult,
+  ghRepoArgHost,
+  pullRequestViewUrl,
   type FetchGitHubPullRequestFilesResult,
-} from '@qwen-code/qwen-code-core';
-import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+  type FetchGitHubPullRequestsResult,
+} from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import type { SendBridgeError } from '../server/error-response.js';
+import { isAllowedPrSelectorHost } from '../server/pr-watch-gh-hosts.js';
 import { safeBody } from '../server/request-helpers.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 import {
@@ -27,7 +34,42 @@ import {
 import { applyReadHeaders } from './workspace-file-read.js';
 
 const DEFAULT_CACHE_TTL_MS = 60_000;
+const BARE_PR_NUMBER_PATTERN = /^[1-9]\d{0,8}$/;
+const HASH_PR_NUMBER_PATTERN = /^#([1-9]\d*)$/;
 const debugLogger = createDebugLogger('GITHUB_PRS');
+
+type ParsedResolvePrReference =
+  | { kind: 'number'; value: string }
+  | { kind: 'url'; value: string; host: string };
+
+function parseResolvePrReference(
+  rawRef: unknown,
+): ParsedResolvePrReference | undefined {
+  if (typeof rawRef !== 'string') return undefined;
+  const trimmed = rawRef.trim();
+  if (!trimmed) return undefined;
+  if (BARE_PR_NUMBER_PATTERN.test(trimmed)) {
+    return { kind: 'number', value: trimmed };
+  }
+  const hashMatch = HASH_PR_NUMBER_PATTERN.exec(trimmed);
+  if (hashMatch?.[1]) {
+    const number = Number(hashMatch[1]);
+    return Number.isSafeInteger(number) && number > 0
+      ? { kind: 'number', value: String(number) }
+      : undefined;
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    const canonical = pullRequestViewUrl(trimmed);
+    if (!canonical || !isValidSessionPrUrl(canonical)) return undefined;
+    try {
+      const host = canonicalGhRepoHost(new URL(canonical).host);
+      return host ? { kind: 'url', value: canonical, host } : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
 
 function sanitizeMessage(message: string, workspaceCwd: string): string {
   return message.split(workspaceCwd).join('<workspace>');
@@ -220,6 +262,103 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     }
   });
 
+  app.get('/workspaces/:workspace/github/prs/resolve', async (req, res) => {
+    const route = 'GET /workspaces/:workspace/github/prs/resolve';
+    const runtime = resolveWorkspaceRuntimeFromParam(
+      deps.workspaceRegistry,
+      req,
+      res,
+    );
+    if (!runtime) return;
+    if (!requireTrustedWorkspaceRuntime(runtime, res)) return;
+    try {
+      runtime.generationGuard?.assertOpen();
+    } catch (err) {
+      if (sendGenerationClosedError(res, err)) return;
+      deps.sendBridgeError(res, err, { route });
+      return;
+    }
+
+    const validatedRef = parseResolvePrReference(req.query['ref']);
+    if (!validatedRef) {
+      res.status(400).json({
+        errorKind: 'parse_error',
+        error: 'ref must be a positive PR number or http(s) pull request URL',
+        code: 'invalid_pr_reference',
+        status: 400,
+      });
+      return;
+    }
+
+    const cwd = await resolveSessionManagedGitCwdForRoute(
+      req,
+      res,
+      runtime,
+      route,
+      deps.sendBridgeError,
+    );
+    if (cwd === undefined) return;
+
+    if (validatedRef.kind === 'url') {
+      const hostAllowed = await isAllowedPrSelectorHost(
+        validatedRef.host,
+        cwd,
+        runtime.env.effectiveEnv,
+      );
+      try {
+        runtime.generationGuard?.assertOpen();
+      } catch (err) {
+        if (sendGenerationClosedError(res, err)) return;
+        deps.sendBridgeError(res, err, { route });
+        return;
+      }
+      if (!hostAllowed) {
+        res.status(400).json({
+          errorKind: 'parse_error',
+          error: 'pull request host is not configured for this workspace',
+          code: 'invalid_pr_reference',
+          status: 400,
+        });
+        return;
+      }
+    }
+
+    applyReadHeaders(res);
+    try {
+      const resolved = await fetchPullRequestByReference(
+        cwd,
+        validatedRef.value,
+        runtime.env.effectiveEnv,
+      );
+      runtime.generationGuard?.assertOpen();
+      if (
+        resolved.status === 'pr' &&
+        Number.isSafeInteger(resolved.number) &&
+        resolved.number > 0 &&
+        isValidSessionPrUrl(resolved.url)
+      ) {
+        res.status(200).json({
+          v: 1,
+          workspaceCwd: runtime.workspaceCwd,
+          status: 'pr',
+          number: resolved.number,
+          url: resolved.url,
+          state: resolved.state,
+        });
+        return;
+      }
+      res.status(200).json({
+        v: 1,
+        workspaceCwd: runtime.workspaceCwd,
+        status: 'error',
+        reason: resolved.status === 'error' ? resolved.reason : 'failed',
+      });
+    } catch (err) {
+      if (sendGenerationClosedError(res, err)) return;
+      deps.sendBridgeError(res, err, { route });
+    }
+  });
+
   app.get(
     '/workspaces/:workspace/github/prs/:number/files',
     async (req, res) => {
@@ -272,13 +411,50 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
         repo = rawRepo;
       }
 
+      // A host-qualified slug names the endpoint gh presents its credential to,
+      // so it passes the same trust gate as the resolve route BEFORE any spawn.
+      // A hostless owner/repo resolves against github.com or GH_HOST and needs
+      // none; a malformed slug is left to the core helper's argv gate so it
+      // keeps its own invalid_repo answer.
+      const repoHost = repo === undefined ? undefined : ghRepoArgHost(repo);
+      if (repoHost !== undefined) {
+        // ghRepoArgHost already returns the URL-normalised spelling the gate's
+        // allowed set uses, so an explicit default port compares equal.
+        const hostAllowed = await isAllowedPrSelectorHost(
+          repoHost,
+          cwd,
+          runtime.env.effectiveEnv,
+        );
+        try {
+          runtime.generationGuard?.assertOpen();
+        } catch (err) {
+          if (sendGenerationClosedError(res, err)) return;
+          deps.sendBridgeError(res, err, { route });
+          return;
+        }
+        if (!hostAllowed) {
+          res.status(400).json({
+            errorKind: 'parse_error',
+            error: 'pull request host is not configured for this workspace',
+            code: 'invalid_pr_reference',
+            status: 400,
+          });
+          return;
+        }
+      }
+
       applyReadHeaders(res);
       try {
         const result = await getPrFiles(
           cwd,
           number,
           runtime.env.effectiveEnv,
-          repo,
+          // gh builds its API base from the selector's host verbatim, so an
+          // explicit default port would reach `https://host:443/api/graphql`
+          // and answer 422. Hostless and malformed slugs pass through.
+          // Uses the same endpoint spelling (`canonicalGhRepoHost`) the trust
+          // gate above checked so gate and spawn cannot diverge.
+          repo === undefined ? undefined : (canonicalGhRepoArg(repo) ?? repo),
         );
         switch (result.kind) {
           case 'ok':

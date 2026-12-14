@@ -5,6 +5,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { SettingsContext } from '../contexts/SettingsContext.js';
+import { I18nTestProvider as UiI18nProvider } from '../../test-utils/I18nTestProvider.js';
+
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { act, type ReactNode } from 'react';
 import { renderHook } from '../../test-utils/render.js';
@@ -19,14 +22,14 @@ import {
 } from '../commands/types.js';
 import { SettingScope } from '../../config/settings.js';
 import { createMockSettings } from '../../test-utils/settings.js';
-import { SettingsContext } from '../contexts/SettingsContext.js';
-import { I18nTestProvider as UiI18nProvider } from '../../test-utils/I18nTestProvider.js';
+
 import { MessageType } from '../types.js';
 import { BuiltinCommandLoader } from '../../services/BuiltinCommandLoader.js';
 import { McpPromptLoader } from '../../services/McpPromptLoader.js';
 import { PluginCommandLoader } from '../../services/PluginCommandLoader.js';
 import { WorkflowCommandLoader } from '../../services/WorkflowCommandLoader.js';
 import {
+  SlashCommandStatus,
   MCPDiscoveryState,
   CoreEvent,
   makeFakeConfig,
@@ -36,6 +39,7 @@ import {
   type Message,
   type LoadHistoryActionReturn,
   runLogger,
+  sessionLogger,
 } from '@qwen-code/core';
 
 const {
@@ -76,33 +80,43 @@ vi.mock('node:process', () => {
 });
 
 vi.mock('../../services/BuiltinCommandLoader.js', () => ({
-  BuiltinCommandLoader: vi.fn(() => ({
-    loadCommands: mockBuiltinLoadCommands,
-  })),
+  BuiltinCommandLoader: vi.fn(function Mock () {
+    return {
+      loadCommands: mockBuiltinLoadCommands,
+    };
+  }),
 }));
 
 vi.mock('../../services/McpPromptLoader.js', () => ({
-  McpPromptLoader: vi.fn(() => ({
-    loadCommands: mockMcpLoadCommands,
-  })),
+  McpPromptLoader: vi.fn(function Mock () {
+    return {
+      loadCommands: mockMcpLoadCommands,
+    };
+  }),
 }));
 
 vi.mock('../../services/PluginCommandLoader.js', () => ({
-  PluginCommandLoader: vi.fn(() => ({
-    loadCommands: mockPluginLoadCommands,
-  })),
+  PluginCommandLoader: vi.fn(function Mock () {
+    return {
+      loadCommands: mockPluginLoadCommands,
+    };
+  }),
 }));
 
 vi.mock('../../services/WorkflowCommandLoader.js', () => ({
-  WorkflowCommandLoader: vi.fn(() => ({
-    loadCommands: mockWorkflowLoadCommands,
-  })),
+  WorkflowCommandLoader: vi.fn(function Mock () {
+    return {
+      loadCommands: mockWorkflowLoadCommands,
+    };
+  }),
 }));
 
 vi.mock('../../services/SkillCommandLoader.js', () => ({
-  SkillCommandLoader: vi.fn(() => ({
-    loadCommands: mockSkillLoadCommands,
-  })),
+  SkillCommandLoader: vi.fn(function Mock () {
+    return {
+      loadCommands: mockSkillLoadCommands,
+    };
+  }),
 }));
 
 vi.mock('../contexts/SessionContext.js', () => ({
@@ -972,9 +986,9 @@ describe('useSlashCommandProcessor', () => {
     });
 
     it('should show MCP loading warning for unknown commands when MCP is loading', async () => {
-      vi.spyOn(mockConfig, 'getMcpClientManager').mockReturnValue({
+      vi.spyOn(mockConfig, 'getSessionMcpManager').mockReturnValue({
         getDiscoveryState: () => MCPDiscoveryState.IN_PROGRESS,
-      } as ReturnType<typeof mockConfig.getMcpClientManager>);
+      } as ReturnType<typeof mockConfig.getSessionMcpManager>);
 
       const result = await setupProcessorHook();
       await waitFor(() => expect(result.current.slashCommands).toBeDefined());
@@ -1002,9 +1016,9 @@ describe('useSlashCommandProcessor', () => {
     });
 
     it('treats an absolute-path prompt as regular input while MCP is loading', async () => {
-      vi.spyOn(mockConfig, 'getMcpClientManager').mockReturnValue({
+      vi.spyOn(mockConfig, 'getSessionMcpManager').mockReturnValue({
         getDiscoveryState: () => MCPDiscoveryState.IN_PROGRESS,
-      } as ReturnType<typeof mockConfig.getMcpClientManager>);
+      } as ReturnType<typeof mockConfig.getSessionMcpManager>);
 
       const result = await setupProcessorHook();
       await waitFor(() => expect(result.current.slashCommands).toBeDefined());
@@ -1695,6 +1709,196 @@ describe('useSlashCommandProcessor', () => {
       unmount();
 
       expect(abortSpy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('Slash Command Logging', () => {
+    const mockCommandAction = vi.fn().mockResolvedValue({ type: 'handled' });
+    let loggingTestCommands: SlashCommand[];
+
+    beforeEach(() => {
+      vi.spyOn(sessionLogger, 'event').mockImplementation(() => {});
+      mockCommandAction.mockClear();
+
+      loggingTestCommands = [
+        createTestCommand({
+          name: 'logtest',
+          action: vi
+            .fn()
+            .mockResolvedValue({ type: 'message', content: 'hello world' }),
+        }),
+        createTestCommand({
+          name: 'logwithsub',
+          subCommands: [
+            createTestCommand({
+              name: 'sub',
+              action: mockCommandAction,
+            }),
+          ],
+        }),
+        createTestCommand({
+          name: 'fail',
+          action: vi.fn().mockRejectedValue(new Error('oh no!')),
+        }),
+        createTestCommand({
+          name: 'logalias',
+          altNames: ['la'],
+          action: mockCommandAction,
+        }),
+      ];
+    });
+
+    it.each([
+      {
+        command: '/logtest',
+        expectedLog: {
+          command: 'logtest',
+          subcommand: undefined,
+          status: SlashCommandStatus.SUCCESS,
+        },
+        desc: 'simple slash command',
+      },
+      {
+        command: '/fail',
+        expectedLog: {
+          command: 'fail',
+          status: SlashCommandStatus.ERROR,
+          subcommand: undefined,
+        },
+        desc: 'failure event for failed command',
+      },
+      {
+        command: '/logwithsub sub',
+        expectedLog: {
+          command: 'logwithsub',
+          subcommand: 'sub',
+        },
+        desc: 'slash command with subcommand',
+      },
+      {
+        command: '/la',
+        expectedLog: {
+          command: 'logalias',
+          is_alias: true,
+        },
+        desc: 'command path when alias is used',
+      },
+    ])('should log $desc', async ({ command, expectedLog }) => {
+      const result = await setupProcessorHook({
+        builtinCommands: loggingTestCommands,
+      });
+      await waitFor(() => expect(result.current.slashCommands).toBeDefined());
+
+      await act(async () => {
+        await result.current.handleSlashCommand(command);
+      });
+
+      await waitFor(() => {
+        expect(sessionLogger.event).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: 'input.slash_command.finished',
+            data: expect.objectContaining({
+              command_path: [
+                expectedLog.command,
+                'subcommand' in expectedLog
+                  ? expectedLog.subcommand
+                  : undefined,
+              ]
+                .filter(Boolean)
+                .join(' '),
+              ...('status' in expectedLog
+                ? { status: expectedLog.status }
+                : {}),
+            }),
+          }),
+        );
+      });
+    });
+
+    it.each([
+      { command: '/bogusbogusbogus', desc: 'bogus command' },
+      { command: '/unknown', desc: 'unknown command' },
+    ])('should not log for $desc', async ({ command }) => {
+      const result = await setupProcessorHook({
+        builtinCommands: loggingTestCommands,
+      });
+      await waitFor(() => expect(result.current.slashCommands).toBeDefined());
+
+      await act(async () => {
+        await result.current.handleSlashCommand(command);
+      });
+    });
+
+    it('correlates one resolved attempt with one terminal event', async () => {
+      const result = await setupProcessorHook({
+        builtinCommands: loggingTestCommands,
+      });
+      await waitFor(() => expect(result.current.slashCommands).toBeDefined());
+
+      await act(async () => {
+        await result.current.handleSlashCommand('/logtest');
+      });
+    });
+
+    it('records a declined confirmation as one cancelled terminal event', async () => {
+      const command = createTestCommand({
+        name: 'confirm-cancel',
+        action: vi.fn().mockResolvedValue({
+          type: 'confirm_action',
+          prompt: 'Continue?',
+          showCancelOption: true,
+          originalInvocation: { raw: '/confirm-cancel' },
+        }),
+      });
+      const result = await setupProcessorHook({ builtinCommands: [command] });
+      await waitFor(() => expect(result.current.slashCommands).toBeDefined());
+
+      let handlePromise: Promise<unknown> | undefined;
+      await act(async () => {
+        handlePromise = result.current.handleSlashCommand('/confirm-cancel');
+        await Promise.resolve();
+      });
+      await waitFor(() =>
+        expect(result.current.confirmationRequest).not.toBeNull(),
+      );
+      await act(async () => {
+        result.current.confirmationRequest?.onConfirm(false);
+        await handlePromise;
+      });
+    });
+
+    it('keeps one lifecycle and the replay outcome after confirmation', async () => {
+      const action = vi
+        .fn()
+        .mockResolvedValueOnce({
+          type: 'confirm_action',
+          prompt: 'Continue?',
+          showCancelOption: true,
+          originalInvocation: { raw: '/confirm-replay' },
+        })
+        .mockResolvedValueOnce({
+          type: 'message',
+          messageType: 'error',
+          content: 'replay failed',
+        });
+      const command = createTestCommand({ name: 'confirm-replay', action });
+      const result = await setupProcessorHook({ builtinCommands: [command] });
+      await waitFor(() => expect(result.current.slashCommands).toBeDefined());
+
+      let handlePromise: Promise<unknown> | undefined;
+      await act(async () => {
+        handlePromise = result.current.handleSlashCommand('/confirm-replay');
+        await Promise.resolve();
+      });
+      await waitFor(() =>
+        expect(result.current.confirmationRequest).not.toBeNull(),
+      );
+      await act(async () => {
+        result.current.confirmationRequest?.onConfirm(true);
+        await handlePromise;
+      });
+
+      expect(action).toHaveBeenCalledTimes(2);
     });
   });
 

@@ -37,10 +37,15 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -49,6 +54,8 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -386,6 +393,150 @@ class ManagedExtensionPackageServiceTest {
                     assertThat(error.getCode()).isEqualTo("extension_source_invalid");
                 });
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_extension_package", Integer.class)).isZero();
+    }
+
+    @Test
+    void callerDeadlineBoundsPreparationAndPreservesRetryAndSettledReceiptSemantics() throws Exception {
+        var provider = sourceProvider();
+        var seenSourceDeadline = new AtomicReference<Instant>();
+        org.mockito.Mockito.doAnswer(call -> {
+            ManagedExtensionSource.Context context = call.getArgument(0);
+            seenSourceDeadline.set(context.deadline());
+            return new ManagedExtensionSource.Resolved(call.getArgument(1), "private/object", null);
+        }).when(provider).resolve(any(), any());
+        var harness = mock(HarnessConnector.class);
+        when(harness.supportsPackagePreparation()).thenReturn(true);
+        var seenHarnessDeadline = new AtomicReference<Instant>();
+        var attempts = new AtomicInteger();
+        when(harness.preparePackage(anyMap(), any(), any(Instant.class))).thenAnswer(call -> {
+            Instant deadline = call.getArgument(2);
+            seenHarnessDeadline.set(deadline);
+            if (attempts.incrementAndGet() == 1) {
+                throw new ManagedAgentException(504, "extension_import_deadline_exceeded",
+                        "Extension source import exceeded the caller deadline.");
+            }
+            return new HarnessConnector.PreparedPackage(
+                    Map.of("manifest", json.convertValue(manifest, Map.class), "packageDigest", DigestUtils.sha256Hex(bytes)),
+                    new ByteArrayInputStream(bytes));
+        });
+        service.configurePreparation(harness);
+
+        var command = new SourceImport(new ManagedExtensionSource.Reference("business", "skill", "skill_1", "1"), manifest.target());
+        Instant shortDeadline = Instant.now().plusSeconds(5);
+        assertThatThrownBy(() -> service.importSource("tenant", "operator", "workspace", "bounded-key", command, shortDeadline))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(504);
+                    assertThat(error.getCode()).isEqualTo("extension_import_deadline_exceeded");
+                });
+        assertThat(seenSourceDeadline.get()).isEqualTo(shortDeadline);
+        assertThat(seenHarnessDeadline.get()).isEqualTo(shortDeadline);
+        var pending = service.lookupSourceImport("tenant", "operator", "workspace", "bounded-key");
+        assertThat(pending.state()).isEqualTo("pending");
+        assertThat(pending.pin()).isNull();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_extension_package", Integer.class)).isZero();
+
+        Instant retryDeadline = Instant.now().plusSeconds(600);
+        Instant beforeRetry = Instant.now();
+        var settled = service.importSource("tenant", "operator", "workspace", "bounded-key", command, retryDeadline);
+        assertThat(seenSourceDeadline.get()).isBeforeOrEqualTo(beforeRetry.plusSeconds(121));
+        assertThat(seenHarnessDeadline.get()).isEqualTo(retryDeadline);
+        assertThat(settled.state()).isEqualTo("settled");
+        assertThat(settled.pin().packageDigest()).isEqualTo(DigestUtils.sha256Hex(bytes));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_extension_package", Integer.class)).isEqualTo(1);
+
+        clearInvocations(provider, harness);
+        var replayed = service.importSource("tenant", "operator", "workspace", "bounded-key", command,
+                Instant.now().minusSeconds(5));
+        assertThat(replayed).isEqualTo(settled);
+        verifyNoInteractions(provider);
+        verify(harness, never()).preparePackage(anyMap(), any(), any());
+        verify(harness, never()).preparePackage(anyMap(), any());
+    }
+
+    @Test
+    void twoUncachedPackagesExceedingPageBudgetBoundSecondImportAndSettleOnRetry() throws Exception {
+        sourceProvider();
+        var harness = mock(HarnessConnector.class);
+        when(harness.supportsPackagePreparation()).thenReturn(true);
+        when(harness.preparePackage(anyMap(), any(), any(Instant.class))).thenAnswer(call -> {
+            Instant deadline = call.getArgument(2);
+            long remainingMs = Duration.between(Instant.now(), deadline).toMillis();
+            if (remainingMs < 350) {
+                if (remainingMs > 0) {
+                    Thread.sleep(remainingMs);
+                }
+                throw new ManagedAgentException(504, "extension_import_deadline_exceeded",
+                        "Extension source import exceeded the caller deadline.");
+            }
+            Thread.sleep(350);
+            InputStream source = call.getArgument(1);
+            byte[] content = source.readAllBytes();
+            return new HarnessConnector.PreparedPackage(
+                    Map.of("manifest", json.convertValue(manifest, Map.class), "packageDigest", DigestUtils.sha256Hex(content)),
+                    new ByteArrayInputStream(content));
+        });
+        service.configurePreparation(harness);
+
+        var firstCommand = new SourceImport(new ManagedExtensionSource.Reference("business", "skill", "skill_a", "1"), manifest.target());
+        var secondCommand = new SourceImport(new ManagedExtensionSource.Reference("business", "skill", "skill_b", "1"), manifest.target());
+        Instant pageDeadline = Instant.now().plusMillis(600);
+
+        var first = service.importSource("tenant", "operator", "workspace", "page-pkg-1", firstCommand, pageDeadline);
+        assertThat(first.state()).isEqualTo("settled");
+        assertThatThrownBy(() -> service.importSource("tenant", "operator", "workspace", "page-pkg-2", secondCommand, pageDeadline))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(504);
+                    assertThat(error.getCode()).isEqualTo("extension_import_deadline_exceeded");
+                });
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_extension_package", Integer.class)).isEqualTo(1);
+
+        var retried = service.importSource("tenant", "operator", "workspace", "page-pkg-2", secondCommand,
+                Instant.now().plusSeconds(5));
+        assertThat(retried.state()).isEqualTo("settled");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_extension_package", Integer.class)).isEqualTo(2);
+    }
+
+    @Test
+    void callerDeadlineExpiredDuringSourceReadFailsWithDeadlineExceeded() throws Exception {
+        var provider = sourceProvider();
+        var readEntered = new AtomicBoolean();
+        org.mockito.Mockito.doAnswer(call -> {
+            ManagedExtensionSource.Context context = call.getArgument(0);
+            return new InputStream() {
+                private boolean readOnce;
+
+                @Override
+                public int read() throws IOException {
+                    if (!readOnce) {
+                        readOnce = true;
+                        readEntered.set(true);
+                        long waitMs = Math.max(0L, Duration.between(Instant.now(), context.deadline()).toMillis()) + 20L;
+                        try {
+                            Thread.sleep(waitMs);
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            throw new IOException(interrupted);
+                        }
+                        return 'a';
+                    }
+                    return -1;
+                }
+            };
+        }).when(provider).open(any(), any());
+
+        var harness = mock(HarnessConnector.class);
+        when(harness.supportsPackagePreparation()).thenReturn(true);
+        service.configurePreparation(harness);
+        var command = new SourceImport(new ManagedExtensionSource.Reference("business", "skill", "slow_skill", "1"), manifest.target());
+        assertThatThrownBy(() -> service.importSource("tenant", "operator", "workspace", "slow-source", command,
+                Instant.now().plusMillis(300)))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(504);
+                    assertThat(error.getCode()).isEqualTo("extension_import_deadline_exceeded");
+                });
+        assertThat(readEntered.get()).isTrue();
+        verify(harness, never()).preparePackage(anyMap(), any(), any());
+        verify(harness, never()).preparePackage(anyMap(), any());
     }
 
     private ManagedExtensionSource sourceProvider() throws Exception {

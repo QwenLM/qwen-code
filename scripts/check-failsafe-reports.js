@@ -5,7 +5,7 @@
  */
 
 // The Java integration-test jobs split `*IT.java` by name: `Hosted*IT` runs
-// only in the Hosted MySQL job, and every other `*IT` runs in the MySQL 8.4
+// only in the Hosted MySQL jobs, and every other `*IT` runs in the MySQL 8.4
 // mysql-integration job.
 // Maven still passes when a profile's <includes>, or -Dit.test in MAVEN_ARGS
 // or .mvn/maven.config, narrows that selection, so after a job's tests this
@@ -13,9 +13,8 @@
 // `*IT` class of the job's family must have run at least one test (so an
 // abstract base class must not end in IT), and no other test class may have
 // run. The reports also record Maven's user properties, so a run under
-// -Dit.test or -Dfailsafe.includesFile/excludesFile given on the command line,
-// in MAVEN_ARGS or in .mvn/maven.config fails too, even one that keeps a
-// single method of every class, and so does a report without properties.
+// -Dit.test or -Dfailsafe.includesFile/excludesFile fails too. The Hosted
+// shards require the exact class-only selector from their validated manifest.
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -23,6 +22,8 @@ import path from 'node:path';
 const isHosted = (className) => /^Hosted.*IT$/.test(className);
 const isGate = (className) => /^Hosted.*Gate$/.test(className);
 const [family, ...modules] = process.argv.slice(2);
+const sharded = family === 'hosted-shard' || family === 'hosted-shard-selector';
+const shard = sharded ? modules.shift() : undefined;
 const gcMqClass = 'SessionResourceCollectionMySqlIT';
 const optIn = new Map([
   ['o4-mysql', ['O4MySqlGate']],
@@ -34,20 +35,57 @@ const inFamily = optIn
   ? (className) => optIn.includes(className)
   : new Map([
       ['hosted', isHosted],
+      ['hosted-shard', isHosted],
+      ['hosted-shard-selector', isHosted],
       [
         'non-hosted',
         (className) => /IT$/.test(className) && !isHosted(className),
       ],
       ['hosted-gates', isGate],
     ]).get(family);
-if (!inFamily || modules.length === 0) {
+if (!inFamily || modules.length === 0 || (sharded && modules.length !== 1)) {
   console.error(
-    'usage: node scripts/check-failsafe-reports.js hosted|non-hosted|hosted-gates|o4-mysql|o4-oss|event-transport|event-transport-multi-node <maven-module-dir>...',
+    'usage: node scripts/check-failsafe-reports.js hosted|non-hosted|hosted-gates|o4-mysql|o4-oss|event-transport|event-transport-multi-node <maven-module-dir>...\n' +
+      '       node scripts/check-failsafe-reports.js hosted-shard|hosted-shard-selector <shard> <maven-module-dir>',
   );
   process.exit(2);
 }
 
 const simpleName = (className) => className.split('.').at(-1);
+
+function hostedShardClasses(expected) {
+  const roster = JSON.parse(
+    readFileSync(
+      new URL('./hosted-failsafe-shards.json', import.meta.url),
+      'utf8',
+    ),
+  );
+  if (!Object.hasOwn(roster, shard)) {
+    throw new Error(`Unknown Hosted shard: ${shard}`);
+  }
+  const owners = new Set();
+  for (const [name, classes] of Object.entries(roster)) {
+    if (!Array.isArray(classes) || classes.length === 0) {
+      throw new Error(`Hosted shard ${name} has no classes`);
+    }
+    for (const className of classes) {
+      if (!/^\w+(?:\.\w+)+$/.test(className) || !expected.includes(className)) {
+        throw new Error(
+          `Hosted shard ${name} names an unknown class: ${className}`,
+        );
+      }
+      if (owners.has(className)) {
+        throw new Error(`Hosted class ${className} is assigned more than once`);
+      }
+      owners.add(className);
+    }
+  }
+  const missing = expected.filter((name) => !owners.has(name));
+  if (missing.length > 0) {
+    throw new Error(`Unassigned Hosted classes: ${missing.join(', ')}`);
+  }
+  return roster[shard];
+}
 
 // A module can bind an `*IT` class to a surefire execution instead of failsafe.
 // Such a class is then excluded from the mysql-integration failsafe (so it can
@@ -59,15 +97,29 @@ const SUREFIRE_BOUND = new Map([
   ['packages/managed-agent-server/verification', ['ManagedAgentPackagingIT']],
 ]);
 
+// A class gated by `@EnabledIfSystemProperty` runs only when an operator asks
+// for it, so the mysql-integration job can never report it while the class
+// still matches the non-hosted roster. Name each such class with the property
+// that enables it, and keep the annotation in agreement: the check below fails
+// when the source loses it, so a class that became unconditional is spotted
+// instead of silently skipped.
+const OPT_IN = new Map([
+  [
+    'packages/managed-agent-server/verification',
+    { ManagedSqlPerformanceMySqlIT: 'sqlperf.enabled' },
+  ],
+]);
+
 // The module argument is whatever the job passed to Maven: relative on CI,
 // absolute in the meta-tests, so match its trailing segments.
-const boundNames = (module) => {
+const moduleValue = (table, module) => {
   const normalized = path.normalize(module).split(path.sep).join('/');
-  for (const [dir, names] of SUREFIRE_BOUND) {
-    if (normalized === dir || normalized.endsWith(`/${dir}`)) return names;
+  for (const [dir, value] of table) {
+    if (normalized === dir || normalized.endsWith(`/${dir}`)) return value;
   }
-  return [];
+  return undefined;
 };
+const boundNames = (module) => moduleValue(SUREFIRE_BOUND, module) ?? [];
 
 const rosterExempt = (module, name) => boundNames(module).includes(name);
 
@@ -94,7 +146,7 @@ for (const requestedModule of modules) {
     path.basename(path.resolve(requestedModule)) === 'managed-agent-server'
       ? path.join(requestedModule, 'verification')
       : requestedModule;
-  const expected = javaFiles(path.join(module, 'src', 'test', 'java'))
+  const sources = javaFiles(path.join(module, 'src', 'test', 'java'))
     .filter((file) => file.endsWith('.java'))
     .map((file) => file.slice(0, -'.java'.length))
     .filter((className) => inFamily(simpleName(className)))
@@ -102,6 +154,31 @@ for (const requestedModule of modules) {
       const name = simpleName(className);
       if (!rosterExempt(module, name)) return true;
       console.log(`${module}: ${name} runs under surefire, not failsafe`);
+      return false;
+    })
+    .filter((className) => {
+      const name = simpleName(className);
+      const property = (moduleValue(OPT_IN, module) ?? {})[name];
+      if (property === undefined) return true;
+      const annotation = `@EnabledIfSystemProperty(named = "${property}", matches = "true")`;
+      const source = readFileSync(
+        `${path.join(module, 'src', 'test', 'java', ...className.split('.'))}.java`,
+        'utf8',
+      );
+      const header = source
+        .replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, ' ')
+        .split('{', 1)[0];
+      const gate = header.match(
+        /^\s*@EnabledIfSystemProperty\s*\(\s*named\s*=\s*"([^"]+)"\s*,\s*matches\s*=\s*"true"\s*\)/m,
+      );
+      if (gate?.[1] !== property) {
+        failed = true;
+        console.error(
+          `::error::${module}: ${name} is listed as opt-in but no longer carries ${annotation}`,
+        );
+        return true;
+      }
+      console.log(`${module}: ${name} runs only with -D${property}=true`);
       return false;
     });
   for (const name of boundNames(module)) {
@@ -111,6 +188,13 @@ for (const requestedModule of modules) {
         `::error::${module}: ${name} is listed as surefire-bound but its pom no longer binds it to a surefire include and a failsafe exclude`,
       );
     }
+  }
+  const expected = sharded ? hostedShardClasses(sources) : sources;
+  const selector = sharded ? expected.join(',') : undefined;
+  if (family === 'hosted-shard-selector') {
+    if (failed) process.exit(1);
+    console.log(selector);
+    continue;
   }
   if (expected.length === 0) {
     failed = true;
@@ -150,6 +234,12 @@ for (const requestedModule of modules) {
         `::error::${module}: ${file} contains a skipped or failed gate case`,
       );
     }
+    if (sharded && (count('failure') || count('error'))) {
+      failed = true;
+      console.error(
+        `::error::${module}: ${file} contains a failed Hosted case`,
+      );
+    }
     if (
       family === 'event-transport-multi-node' &&
       simpleName(className) === gcMqClass &&
@@ -168,10 +258,21 @@ for (const requestedModule of modules) {
       (ran.get(className) ?? 0) + count('testcase') - count('skipped'),
     );
     if (!/<properties\b/.test(report)) unrecorded.push(file);
+    let selectorRecorded = false;
     for (const [, name, value] of report.matchAll(
       /<property name="(it\.test|failsafe\.(?:in|ex)cludesFile)" value="([^"]*)"/g,
     )) {
-      filters.add(`-D${name}=${value}`);
+      if (sharded && name === 'it.test' && value === selector) {
+        selectorRecorded = true;
+      } else {
+        filters.add(`-D${name}=${value}`);
+      }
+    }
+    if (sharded && !selectorRecorded) {
+      failed = true;
+      console.error(
+        `::error::${module}: ${file} did not record the ${shard} selector`,
+      );
     }
   }
   for (const filter of filters) {
@@ -197,6 +298,11 @@ for (const requestedModule of modules) {
       failed = true;
       console.error(
         `::error::${module}: ${className} ran outside the ${family} family`,
+      );
+    } else if (sharded && !expected.includes(className)) {
+      failed = true;
+      console.error(
+        `::error::${module}: ${className} ran outside the ${shard} shard`,
       );
     }
   }

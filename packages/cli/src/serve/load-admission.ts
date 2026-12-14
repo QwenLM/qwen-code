@@ -21,6 +21,17 @@ export type LoadAdmissionReason =
   | 'event_loop_lag'
   | 'observation_gap';
 
+export interface LoadAdmissionThresholds {
+  readonly loadRatioEnter: number;
+  readonly loadRatioExit: number;
+  readonly loadCorroborationEnterMs: number;
+  readonly loadCorroborationExitMs: number;
+  readonly eventLoopLagEnterMs: number;
+  readonly eventLoopLagExitMs: number;
+  readonly sustainSamples: number;
+  readonly sampleIntervalMs: number;
+}
+
 export interface LoadAdmissionSnapshot {
   readonly enabled: boolean;
   readonly overloaded: boolean;
@@ -29,6 +40,8 @@ export interface LoadAdmissionSnapshot {
   readonly eventLoopLagP99Ms: number;
   /** 0 until the first interval tick lands. */
   readonly sampledAtMs: number;
+  /** Active monitor thresholds (omitted when disabled or on older daemons). */
+  readonly thresholds?: LoadAdmissionThresholds;
 }
 
 export interface LoadAdmissionSignals {
@@ -197,6 +210,17 @@ export function createLoadAdmissionMonitor(
   const timer = setInterval(tick, sampleMs);
   timer.unref();
 
+  const thresholds: LoadAdmissionThresholds = {
+    loadRatioEnter: LOAD_RATIO_ENTER,
+    loadRatioExit: LOAD_RATIO_EXIT,
+    loadCorroborationEnterMs: LOAD_CORROBORATION_ENTER_MS,
+    loadCorroborationExitMs: LOAD_CORROBORATION_EXIT_MS,
+    eventLoopLagEnterMs: EVENT_LOOP_LAG_ENTER_MS,
+    eventLoopLagExitMs: EVENT_LOOP_LAG_EXIT_MS,
+    sustainSamples: LOAD_ADMISSION_SUSTAIN_SAMPLES,
+    sampleIntervalMs: sampleMs,
+  };
+
   let frozen: LoadAdmissionSnapshot | null = null;
   const snapshot = (): LoadAdmissionSnapshot => {
     // A disposed monitor is dead: freeze its last verdict instead of
@@ -219,6 +243,7 @@ export function createLoadAdmissionMonitor(
       loadRatio: latest.loadRatio,
       eventLoopLagP99Ms: latest.eventLoopLagP99Ms,
       sampledAtMs,
+      thresholds,
     };
     frozen = verdict;
     return verdict;

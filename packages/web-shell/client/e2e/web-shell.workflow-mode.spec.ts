@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 import type { DaemonEvent } from '@qwen-code/sdk/daemon';
 import {
   createWebShellDaemonScenario,
@@ -156,7 +156,7 @@ test('toggles only session Workflow, remains usable while busy, and preserves ef
   expect(daemon.configOptionRequests()[1]?.body).toEqual({
     configId: 'reasoning_effort',
     value: 'low',
-    persist: true,
+    persistIfUnset: true,
   });
   const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
   await editor.fill('DW04B busy fixture');
