@@ -495,4 +495,40 @@ describe('ComposerUsageStats', () => {
     expect(container.textContent).not.toContain('turn');
     expect(container.querySelector('button')?.getAttribute('title')).toBeNull();
   });
+
+  it('suppresses cache hit when a per-model bucket marks cacheHitUnknown (partial coverage)', async () => {
+    const { container } = render({
+      loadStats: vi.fn(async () => ({
+        sessionId: 's-1',
+        promptCount: 0,
+        models: {
+          known: {
+            api: { totalRequests: 2, totalErrors: 0, totalLatencyMs: 1_000 },
+            tokens: {
+              prompt: 100_000,
+              candidates: 10_000,
+              total: 110_000,
+              cached: 40_000,
+              thoughts: 0,
+            },
+          },
+          unknown: {
+            cacheHitUnknown: true,
+            api: { totalRequests: 2, totalErrors: 0, totalLatencyMs: 1_000 },
+            tokens: {
+              prompt: 100_000,
+              candidates: 5_000,
+              total: 105_000,
+              cached: 0,
+              thoughts: 0,
+            },
+          },
+        },
+      })),
+    });
+    await flush();
+    expect(container.textContent).toContain('215K tok');
+    expect(container.textContent).not.toContain('cache hit');
+    expect(container.querySelector('button')?.getAttribute('title')).toBeNull();
+  });
 });
