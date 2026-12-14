@@ -334,7 +334,10 @@ function lexicalMasks(lines) {
       const macroDefinition = /^\s*macro_rules\s*!/.test(
         stripLeadingAttributes(line),
       );
-      if (macroDepth !== null || macroDefinition) macroBodies.add(index);
+      // Include only lines that start within the macro body, not the
+      // declaration following a macro that already ended on the previous line.
+      if (macroDefinition || (macroDepth !== null && before >= macroDepth))
+        macroBodies.add(index);
       braceDepth += scanCodeLine(line).braces;
       // A nested replacement must not clear the outer macro's body ownership.
       if (macroDefinition && macroDepth === null) macroDepth = before + 1;
@@ -510,7 +513,7 @@ function declarationSpan(lines, code, start, firstCode, firstRaw, mode) {
 // scanners rather than being reclassified as trait functions.
 function fnSignatureText(lines, code, start, firstCode, firstRaw) {
   const { macroBodies } = lexicalMasks(lines);
-  if (macroBodies.has(sourceLineAt(lines, start + 1) - 1)) return undefined;
+  if (macroBodies.has(start)) return undefined;
   let base;
   for (let i = start; i < lines.length; i++) {
     const line = i === start ? firstCode : code[i];
@@ -2150,6 +2153,7 @@ export function audit({
         // One actual declaration can absorb multiple baseline copies only
         // when their scalar declarations, apart from visibility, are identical.
         if (
+          deduction !== null &&
           mismatch.hasCandidate &&
           mismatch.value !== undefined &&
           mismatch.value === mismatch.candidateValue

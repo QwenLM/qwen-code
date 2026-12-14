@@ -656,6 +656,107 @@ fn two() {}`;
     check(nested('u8'), nested('u16'));
   });
 
+  it('keeps macro matching in expanded enum line indices', () => {
+    const trait = (result) =>
+      `#[cfg(unix)]\ntrait T {\nfn real_sig(&self, value: u8) -> ${result};\n}`;
+    const program = (result, macroResult = 'u8') =>
+      `enum E { A { x: u32, }, B }\nmacro_rules! m {\n() => {\nfn macroed(&self) -> ${macroResult};\n};\n}\n${trait(result)}`;
+    const run = (result, macroResult, allow = []) =>
+      audit({
+        monolithLines: program('u16').split('\n'),
+        moduleMap: new Map([
+          ['json.rs', program(result, macroResult).split('\n')],
+        ]),
+        allow,
+        stats: {},
+      });
+    expect(run('u16')).toEqual([]);
+    expect(
+      run('u8', 'u8', [
+        {
+          kind: 'line',
+          key: 'fn real_sig(&self, value: u8) -> u16;',
+          reason: 'waiver for only the original textual signature drift',
+        },
+      ]),
+    ).toEqual([
+      'attribute-stack: fn real_sig @ json.rs:9 binds the attributes to a different enclosing scope or ordinal',
+    ]);
+    const stats = {};
+    expect(
+      audit({
+        monolithLines: program('u16').split('\n'),
+        moduleMap: new Map([['json.rs', program('u16', 'u16').split('\n')]]),
+        stats,
+      }),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('line-multiset:'),
+        expect.stringContaining('order: macro m body'),
+      ]),
+    );
+    expect(
+      stats.records.filter(
+        (record) =>
+          record.kind === 'attribute-stack' && record.key === 'fn macroed',
+      ),
+    ).toEqual([]);
+  });
+
+  it('does not own the declaration following a macro as its body', () => {
+    const oneLineMacro = 'macro_rules! m { () => { fn helper(); }; }';
+    const program = (result) =>
+      `${oneLineMacro}\nfn real_sig(&self) -> ${result};`;
+    const run = (result, allow = []) =>
+      audit({
+        monolithLines: program('u16').split('\n'),
+        moduleMap: new Map([['json.rs', program(result).split('\n')]]),
+        allow,
+        stats: {},
+      });
+    expect(run('u16')).toEqual([]);
+    expect(
+      run('u8', [
+        {
+          kind: 'line',
+          key: 'fn real_sig(&self) -> u16;',
+          reason:
+            'waiver for only the original signature text, not its ownership',
+        },
+      ]),
+    ).toEqual([
+      'attribute-stack: fn real_sig @ json.rs:2 binds the attributes to a different enclosing scope or ordinal',
+    ]);
+  });
+
+  it('never uses a null deduction to hide later non-scalar drift', () => {
+    expect(
+      audit({
+        monolithLines: ['fn alpha();', 'fn beta();'],
+        monolithModuleMap: new Map([
+          ['a.rs', ['fn alpha();']],
+          ['b.rs', ['fn beta();']],
+        ]),
+        moduleMap: new Map([
+          ['a.rs', ['fn beta();']],
+          ['b.rs', ['fn alpha();']],
+        ]),
+        allow: [
+          {
+            kind: 'item',
+            key: 'fn alpha',
+            stack: '',
+            file: 'b.rs',
+            reason: 'alpha intentionally moves into the existing b.rs module',
+          },
+        ],
+        stats: {},
+      }),
+    ).toEqual([
+      'attribute-stack: fn beta @ a.rs:1 binds the attributes to a different source module',
+    ]);
+  });
+
   it('does not duplicate a module binding for a body-bearing sibling', () => {
     const baseline = [
       'mod a {',
