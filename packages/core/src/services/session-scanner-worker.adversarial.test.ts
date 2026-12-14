@@ -671,6 +671,64 @@ if (sub === 'worker') {
       }
     });
 
+    it('rejects a worker stream the tail flush invalidates after the request already resolved', async () => {
+      // The worker resolves kind:'ok', then stream.finish() flushes a trailing
+      // unterminated frame that violates the envelope. The abort lands after
+      // the request settled, so `!stream.invalid` is the only thing that stops
+      // the arm handing back a truncated map as a complete scan. The one-shot
+      // arm serves a distinguishable prompt so the assertion can tell which
+      // arm produced the result.
+      const dir = makeTempDir('qwen-worker-prcmd-tail-');
+      const bin = path.join(dir, 'prcmd-tail.mjs');
+      const files = [path.join(dir, 's0.jsonl')];
+      writeExecutableScript(
+        bin,
+        `#!${process.execPath}
+import readline from 'node:readline';
+const sub = process.argv[2];
+if (sub === 'worker') {
+  process.stdout.write(JSON.stringify({
+    id: 0, type: 'ready', version: 1, sourceSha256: 'test', poolThreads: 1,
+    capabilities: ['scan-pr-commands'],
+  }) + '\\n');
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on('line', (line) => {
+    if (!line.trim()) return;
+    const req = JSON.parse(line);
+    if (req.op === 'shutdown') process.exit(0);
+    const body = JSON.stringify({ version: 1, type: 'header' }) + '\\n' +
+      JSON.stringify({ type: 'file', idx: 0, status: 'ok', prompts: ['/worker'] }) + '\\n' +
+      JSON.stringify({ type: 'done' }) + '\\n' +
+      JSON.stringify({ type: 'file', idx: 0, status: 'skip' });
+    process.stdout.write(JSON.stringify({ id: req.id, type: 'chunk', data: body }) + '\\n');
+    process.stdout.write(JSON.stringify({ id: req.id, type: 'done' }) + '\\n');
+  });
+} else {
+  let raw = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (c) => { raw += c; });
+  process.stdin.on('end', () => {
+    process.stdout.write(JSON.stringify({ version: 1, type: 'header' }) + '\\n');
+    process.stdout.write(JSON.stringify({ type: 'file', idx: 0, status: 'ok', prompts: ['/one-shot'] }) + '\\n');
+    process.stdout.write(JSON.stringify({ type: 'done' }) + '\\n');
+  });
+}
+`,
+      );
+      setPrCommandScannerBinaryResolverForTesting(() => bin);
+      const release = acquireSessionScannerWorkerMode();
+      try {
+        const res = await scanPrCommandsWithRust(files);
+        expect(res?.get(files[0]!)).toEqual({
+          status: 'ok',
+          prompts: ['/one-shot'],
+        });
+      } finally {
+        release();
+        resetPrCommandScannerForTesting();
+      }
+    });
+
     it('maps skip/fallback/ok pr-command statuses identically in worker and one-shot mode and retires on exit 2', async () => {
       const dir = makeTempDir('qwen-worker-prcmd-status-');
       const bin = path.join(dir, 'prcmd-status.mjs');
