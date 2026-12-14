@@ -586,8 +586,10 @@ describe('SkillTool query mode', () => {
     );
 
     // Validation path against a stale refresh-time set: the skill was removed
-    // from disk after the refresh, so only `hiddenSkillNames` still knows it,
-    // verbatim. This is what pins lower-casing of the collected spellings.
+    // from disk after the refresh, so only `hiddenSkillSpellings` still knows
+    // it. What this pins is folding of the requested name before the fallback
+    // lookup — the collected spellings arrive already normalized by
+    // `skillRestrictionNames`, whose contract `skills/types.test.ts` pins.
     caches(mockSkills);
     const validationErr = skillTool.validateToolParams({
       skill: 'MCP-PROMPT-A',
