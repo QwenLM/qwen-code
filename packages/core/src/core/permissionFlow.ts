@@ -59,6 +59,8 @@ export interface PermissionFlowResult {
   finalPermission: PermissionFlowPermission;
   /** Whether PM forced 'ask' (hides "Always Allow" buttons) */
   pmForcedAsk: boolean;
+  /** Whether an explicit PM allow rule matched this invocation */
+  pmExplicitAllow?: boolean;
   /** Deny message (only set when finalPermission === 'deny') */
   denyMessage?: string;
   /** Permission check context (needed for injectPermissionRulesIfMissing) */
@@ -100,11 +102,8 @@ export async function evaluatePermissionFlow(
     invocation.permissionAliases,
     invocation.mcpIdentity,
   );
-  const { finalPermission, pmForcedAsk } = await evaluatePermissionRules(
-    pm,
-    defaultPermission,
-    pmCtx,
-  );
+  const { finalPermission, pmForcedAsk, pmExplicitAllow } =
+    await evaluatePermissionRules(pm, defaultPermission, pmCtx);
   const requiresUserInteraction =
     invocation.requiresUserInteraction?.() === true;
   const effectivePermission =
@@ -117,6 +116,7 @@ export async function evaluatePermissionFlow(
     defaultPermission,
     finalPermission: effectivePermission as PermissionFlowPermission,
     pmForcedAsk,
+    pmExplicitAllow,
     pmCtx,
     requiresUserInteraction,
   };
