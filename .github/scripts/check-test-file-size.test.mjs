@@ -1003,6 +1003,36 @@ test('--local judges a -diff-attributed test file instead of dropping its numsta
   }
 });
 
+test('a filename containing glob characters is judged, not dropped by pathspec matching', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'test-file-size-glob-'));
+  try {
+    const work = join(dir, 'work');
+    const gitSync = initFixture(work);
+    mkdirSync(join(work, 'packages/core/src'), { recursive: true });
+    const rel = 'packages/core/src/br[1]cket.test.ts';
+    const file = join(work, rel);
+    writeFileSync(file, 'line\n'.repeat(2600));
+    gitSync('add', '.');
+    gitSync('commit', '-m', 'base');
+    gitSync('checkout', '-b', 'feature');
+    writeFileSync(file, 'line\n'.repeat(2800));
+
+    const local = runGuardCli(work, ['--local', '--json']);
+    assert.equal(local.status, 1, local.stderr);
+    const result = JSON.parse(local.stdout);
+    assert.equal(result.red.length, 1);
+    assert.equal(result.red[0].path, rel);
+    assert.equal(result.red[0].netDelta, 200);
+
+    gitSync('add', rel);
+    const staged = runGuardCli(work, ['--staged', file, '--json']);
+    assert.equal(staged.status, 1, staged.stderr);
+    assert.equal(JSON.parse(staged.stdout).red[0].path, rel);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('--local names the resolved base on a pass and warns when it fell through to HEAD~1', () => {
   const dir = mkdtempSync(join(tmpdir(), 'test-file-size-ladder-'));
   try {

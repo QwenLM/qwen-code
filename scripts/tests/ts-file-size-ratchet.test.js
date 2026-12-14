@@ -935,6 +935,17 @@ describe('ts-file-size-ratchet diff modes on a real repository', () => {
       const edited = runCli(dir, ['--local', '--json']);
       expect(edited.status).toBe(1);
       expect(JSON.parse(edited.stdout).red[0].netDelta).toBe(16);
+
+      // Mixed control: a plain modification alongside the rename must not be
+      // mis-paired by the rename-status stride, and must still be judged.
+      write('packages/core/src/moved.ts', 6000);
+      write('packages/core/src/small.ts', 5000);
+      const mixed = runCli(dir, ['--local', '--json']);
+      expect(mixed.status).toBe(1);
+      const mixedRed = JSON.parse(mixed.stdout).red;
+      expect(mixedRed.map((r) => r.path)).toEqual([
+        'packages/core/src/small.ts',
+      ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -971,6 +982,11 @@ describe('ts-file-size-ratchet diff modes on a real repository', () => {
         isNew: true,
         headLines: 5200,
       });
+      // Negative control: the pending commit does not contain untracked files,
+      // so bare --staged must not judge it.
+      const staged = runCli(dir, ['--staged', '--json']);
+      expect(staged.status, staged.stderr).toBe(0);
+      expect(JSON.parse(staged.stdout).red).toEqual([]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
