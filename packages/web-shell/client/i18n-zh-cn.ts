@@ -4157,7 +4157,7 @@ export const ZH: Messages = {
   'contextUsage.compress': '手动压缩',
   'contextUsage.compressing': '正在压缩…',
   'contextUsage.compressed': '压缩完成，已刷新上下文用量。',
-  'contextUsage.compressedUnknown': '压缩完成，下一轮会重新观测上下文用量。',
+  'contextUsage.compressedUnknown': '压缩完成，已刷新上下文用量。',
   'managed.compression.unconfirmed':
     '尚未确认压缩结果，请先查询状态再继续操作。',
   'managed.compression.recoveryBlocked': '压缩正在等待恢复。',
