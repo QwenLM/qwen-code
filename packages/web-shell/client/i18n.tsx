@@ -28,6 +28,7 @@ import { MARKDOWN_TABLE_CONTROLS_MESSAGES_EN } from './components/messages/markd
 import { OVERVIEW_MESSAGES_EN } from './components/overview/overview-messages.js';
 import { TRANSCRIPT_TOO_LARGE_MESSAGES_EN } from './components/transcript-too-large-messages.js';
 import { DAEMON_OPS_MESSAGES_EN } from './components/dialogs/daemon-ops-messages.js';
+import { MONITOR_MESSAGES_EN } from './components/monitor/monitor-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
 import {
   createContext,
@@ -5889,6 +5890,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...OVERVIEW_MESSAGES_EN,
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_EN,
   ...DAEMON_OPS_MESSAGES_EN,
+  ...MONITOR_MESSAGES_EN,
 };
 
 /**
