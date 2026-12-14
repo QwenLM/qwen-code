@@ -20,10 +20,7 @@ import {
 } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import { GENERATED_UI_CARD_ID_PATTERN } from '@qwen-code/qwen-code-core/services/generated-ui-state.js';
 import { writeSessionBranchSidecar } from '@qwen-code/qwen-code-core/services/session-branch-sidecar.js';
-import {
-  SESSION_TRANSCRIPT_DEFAULT_LIMIT,
-  SessionTranscriptReader,
-} from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
+import { SessionTranscriptReader } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { parseGoalControlRequest } from '@qwen-code/qwen-code-core/goals/goal-reducer.js';
 import {
@@ -175,9 +172,14 @@ import {
 import { registerSessionPrRefreshRoute } from './session-pr-refresh-route.js';
 import {
   HiddenRestartRecoverySessionError,
-  isOversizedReplayRejection,
   mapRestartRecoveryContinueError,
 } from './session-restart-recovery-continue-error.js';
+import {
+  RecoveryContinuePermanentFailureCache,
+  RESTART_RECOVERY_CONTINUE_CONCURRENCY,
+  restoreColdSessionForRecoveryContinue,
+  runRestartRecoveryContinueBatch,
+} from './session-restart-recovery-continue.js';
 import {
   refuseStaleWorkspaceGeneration,
   type ParsedSessionRestoreFields,
@@ -568,9 +570,12 @@ export function registerSessionRoutes(
   const btwStreams = new BtwStreamRequests();
   const skillPreparations = new Map<string, Promise<void>>();
   const restartRecoveryCache = new RestartRecoveryCache();
+  const recoveryContinueFailureCache =
+    new RecoveryContinuePermanentFailureCache();
   try {
     getServeAppLifecycleController(app).addAppDrain(async () => {
       restartRecoveryCache.close();
+      recoveryContinueFailureCache.clear();
     });
   } catch {
     // Bare express() instances in isolated route tests do not install ServeAppLifecycle.
@@ -9312,6 +9317,14 @@ export function registerSessionRoutes(
       }
 
       const confirmToolTurn = parsed.data.confirmToolTurn === true;
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      const onClose = () => {
+        if (!res.writableEnded) abort();
+      };
+      req.once('aborted', abort);
+      res.once('close', onClose);
+      if (req.aborted || res.destroyed) abort();
 
       const continueOne = async (requested: {
         workspace: string;
@@ -9389,6 +9402,7 @@ export function registerSessionRoutes(
               runtime,
               sessionService,
               requested.sessionId,
+              controller.signal,
             );
           if (!isCurrent()) {
             return {
@@ -9417,49 +9431,42 @@ export function registerSessionRoutes(
             | undefined;
           let restoredSessionId: string | undefined;
           if (!loaded) {
-            const restoreFor = (historyPageSize: number | undefined) =>
-              restoreSessionCore({
-                action: 'load',
-                runtime,
-                workspaceCwd: runtime.workspaceCwd,
-                sessionId: requested.sessionId,
-                archiveCoordinator,
-                requestedSessionIdAdmission,
-                assertRuntimeGenerationOpen:
-                  captureRuntimeGenerationAssertion(runtime),
-                daemonLog,
-                materializeLiveConversationDirectory:
-                  deps.materializeLiveConversationDirectory,
-                historyPageSize,
-                liveReplayMode: undefined,
-                compactedReplayMode: undefined,
-                clientId: undefined,
-                approvalMode: undefined,
-                restoreSource: {},
-                isCancelled: () => false,
-              });
-            // Unpaged first: ordinary sessions seed their whole replay into the
-            // window an unpaged attach and rewind both read, instead of a
-            // 100-record page. Only a transcript the unpaged envelope refuses —
-            // the all-replay cap or the envelope's own byte/update budget —
-            // retries with a bounded recent page, which still seeds recent
-            // history and a pagination anchor for clients attaching during
-            // continuation.
-            const outcome = await restoreFor(undefined).catch(
-              (error: unknown) => {
-                if (!isOversizedReplayRejection(error)) throw error;
-                daemonLog?.info(
-                  'restart recovery retrying with a bounded page',
-                  {
-                    route,
-                    workspaceId: entry.workspaceId,
-                    sessionId: requested.sessionId,
-                    historyPageSize: SESSION_TRANSCRIPT_DEFAULT_LIMIT,
-                  },
-                );
-                return restoreFor(SESSION_TRANSCRIPT_DEFAULT_LIMIT);
-              },
-            );
+            const isCancelled = () =>
+              controller.signal.aborted || isClientDisconnected(res);
+            const outcome = await restoreColdSessionForRecoveryContinue({
+              sessionId: requested.sessionId,
+              activeChatsDir:
+                sessionService.getChatsDirForArchiveState('active'),
+              route,
+              workspaceId: entry.workspaceId,
+              daemonLog,
+              failureCache: recoveryContinueFailureCache,
+              isCancelled,
+              restoreFor: (historyPageSize) =>
+                restoreSessionCore({
+                  action: 'load',
+                  runtime,
+                  workspaceCwd: runtime.workspaceCwd,
+                  sessionId: requested.sessionId,
+                  archiveCoordinator,
+                  requestedSessionIdAdmission,
+                  assertRuntimeGenerationOpen:
+                    captureRuntimeGenerationAssertion(runtime),
+                  daemonLog,
+                  materializeLiveConversationDirectory:
+                    deps.materializeLiveConversationDirectory,
+                  historyPageSize,
+                  liveReplayMode: undefined,
+                  compactedReplayMode: undefined,
+                  clientId: undefined,
+                  approvalMode: undefined,
+                  restoreSource: {},
+                  isCancelled,
+                }),
+            });
+            if (outcome.kind === 'short_circuited') {
+              return { ...base, status: 'error', code: 'continue_failed' };
+            }
             if (outcome.kind === 'cancelled') {
               return { ...base, status: 'error', code: 'cancelled' };
             }
@@ -9627,25 +9634,16 @@ export function registerSessionRoutes(
         }
       };
 
-      const controller = new AbortController();
-      const abort = () => controller.abort();
-      const onClose = () => {
-        if (!res.writableEnded) abort();
-      };
-      req.once('aborted', abort);
-      res.once('close', onClose);
-      if (req.aborted || res.destroyed) abort();
-
-      const results: Array<Record<string, unknown>> = [];
       try {
-        for (const requested of parsed.data.sessions) {
-          if (controller.signal.aborted) return;
-          results.push(await continueOne(requested));
-          // Loading and continuing are serial disk/bridge work; yield so a
-          // client disconnect is observed between sessions.
-          await new Promise((resolve) => setImmediate(resolve));
-        }
-        if (controller.signal.aborted) return;
+        const results = await runRestartRecoveryContinueBatch(
+          parsed.data.sessions,
+          continueOne,
+          {
+            concurrency: RESTART_RECOVERY_CONTINUE_CONCURRENCY,
+            signal: controller.signal,
+          },
+        );
+        if (!results || controller.signal.aborted) return;
         addDaemonRequestAttribute(
           'qwen-code.daemon.restart_recovery_continue_batch.members',
           results.length,
