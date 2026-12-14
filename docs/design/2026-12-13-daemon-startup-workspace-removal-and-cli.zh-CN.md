@@ -43,7 +43,7 @@
   - 一旦关闭流程清空 `discoveryRecordPath`（或处于不写发现记录的 `hosted-harness` 模式），绝不重新创建发现文件。
 - **增量协议字段：**
   - 在 `CapabilitiesEnvelope.workspaces[]`（`packages/cli/src/serve/routes/capabilities.ts`、`packages/cli/src/serve/types.ts`）和 `DaemonWorkspaceCapability`（`packages/sdk-typescript/src/daemon/workspace-capability.ts`）上新增可选字段 `startup?: boolean`（仅在为 `true` 时输出），并纳入 `/capabilities` 的 ETag 缓存键。
-  - 在 `DELETE /workspaces/:workspace` 的 `200` 响应体（`packages/cli/src/serve/routes/workspace-management.ts`）及 `DaemonWorkspaceRemovalResult`（`packages/sdk-typescript/src/daemon/types.ts`）中新增 `startup?: boolean`（仅在为 `true` 时输出）。
+  - 在 `DELETE /workspaces/:workspace` 的 `200` 响应体（`packages/cli/src/serve/routes/workspace-management.ts`）及 `DaemonWorkspaceRemovalResult`（`packages/sdk-typescript/src/daemon/workspace-removal-types.ts`，并由 `packages/sdk-typescript/src/daemon/types.ts` 再导出，使两个公共子路径保持可解析）中新增 `startup?: boolean`（仅在为 `true` 时输出）。
   - `DELETE /workspace-registrations/:id` 的 `restartRequired` 调整为 `active && runtime?.removable === true && !runtime?.startup`，因为仅遗忘持久化记录并不会去掉外部显式传入的 `--workspace` 参数。
 
 ### 2. Web Shell UI

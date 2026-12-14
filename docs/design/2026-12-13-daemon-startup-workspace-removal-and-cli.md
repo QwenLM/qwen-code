@@ -43,7 +43,7 @@ Although `qwen serve` already implements runtime workspace removal (`DELETE /wor
   - Never rewrite the discovery file once shutdown has cleared `discoveryRecordPath` (or in `hosted-harness` mode where no discovery file is written).
 - **Additive wire metadata:**
   - Expose `startup?: boolean` (present only when `true`) on `CapabilitiesEnvelope.workspaces[]` (`packages/cli/src/serve/routes/capabilities.ts`, `packages/cli/src/serve/types.ts`) and `DaemonWorkspaceCapability` (`packages/sdk-typescript/src/daemon/workspace-capability.ts`), included in the `/capabilities` ETag cache key.
-  - Include `startup?: boolean` (present only when `true`) in the `200` response body of `DELETE /workspaces/:workspace` (`packages/cli/src/serve/routes/workspace-management.ts`) and `DaemonWorkspaceRemovalResult` (`packages/sdk-typescript/src/daemon/types.ts`).
+  - Include `startup?: boolean` (present only when `true`) in the `200` response body of `DELETE /workspaces/:workspace` (`packages/cli/src/serve/routes/workspace-management.ts`) and `DaemonWorkspaceRemovalResult` (`packages/sdk-typescript/src/daemon/workspace-removal-types.ts`, re-exported from `packages/sdk-typescript/src/daemon/types.ts` so both public subpaths keep resolving).
   - Keep `DELETE /workspace-registrations/:id` returning `restartRequired: active && runtime?.removable === true && !runtime?.startup`, because forgetting only the persisted record does not remove an explicit `--workspace` launch flag.
 
 ### 2. Web Shell UI
