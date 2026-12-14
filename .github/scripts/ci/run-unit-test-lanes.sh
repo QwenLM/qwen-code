@@ -315,6 +315,11 @@ suite_args=("$@")
 # test closure (web-shell, vscode-ide-companion, CLI export/manifest tests, and
 # web-shell/web-templates contract script tests) across both Linux shards with
 # normal failure propagation and RPC retry handling.
+#
+# The classifier's manifest audit only sees package dependencies, so the
+# closure also names the suites that reach `packages/web-shell/client/`
+# sources through a relative path at runtime: the CLI cross-package parity
+# tests and the core repo-wide envelope consumer scan.
 if [ "${QWEN_CI_WORKSPACE:-}" = 'packages/web-shell' ]; then
   rc=0
   NODE_OPTIONS="$workspace_node_options" run_lane_suites \
@@ -324,10 +329,23 @@ if [ "${QWEN_CI_WORKSPACE:-}" = 'packages/web-shell' ]; then
     npm run test:ci --workspace=packages/cli -- \
     src/ui/utils/export/formatters/html.test.ts \
     src/commands/review/lib/manifest-repository-context.committed.test.ts \
+    src/commands/channel/session-scope-parity.test.ts \
+    src/serve/routes/autofix-pr-watches.test.ts \
+    src/serve/routes/weixin-auth.test.ts \
+    src/serve/routes/workspace-settings-i18n.test.ts \
+    src/serve/routes/workspace-settings.test.ts \
     "${suite_args[@]}"
   cli_rc=$?
   if [ "$rc" -eq 0 ] && [ "$cli_rc" -ne 0 ]; then
     rc=$cli_rc
+  fi
+  NODE_OPTIONS="$workspace_node_options" run_suite \
+    npm run test:ci --workspace=packages/core -- \
+    src/managed-runtime/managed-event-envelope.test.ts \
+    "${suite_args[@]}"
+  core_rc=$?
+  if [ "$rc" -eq 0 ] && [ "$core_rc" -ne 0 ]; then
+    rc=$core_rc
   fi
   scripts_args=("${suite_args[@]}")
   if [ "${GITHUB_JOB:-}" = test ] && [ -z "${VITEST:-}" ]; then
