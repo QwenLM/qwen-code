@@ -82,6 +82,11 @@ import {
   writeSessionArtifactSummarySidecar,
 } from './session-artifact-summary-sidecar.js';
 import {
+  removeSessionCwdSidecar,
+  sessionCwdSidecarPath,
+  writeSessionCwdSidecar,
+} from './session-cwd-sidecar.js';
+import {
   sessionAttributionSidecarPath,
   writeFencedSessionAttributionSidecar,
 } from './session-attribution-sidecar.js';
@@ -1313,6 +1318,7 @@ export class ChatRecordingService {
   private turnPromptIds: Array<string | undefined> = [];
   private turnDaemonPromptIds: Array<string | undefined> = [];
   private chatsDirEnsured = false;
+  private cwdSidecarKey: string | undefined;
   private cachedConversationFile: string | undefined;
   private prefixUuidBloom: PromptUuidBloomState | undefined;
   private prefixUuidBloomPath: string | undefined;
@@ -1551,6 +1557,27 @@ export class ChatRecordingService {
       this.chatsDirEnsured = false;
     }
     return chatsDir;
+  }
+
+  private syncCwdSidecar(cwd: string): void {
+    if (this.managedSink) return;
+    const sessionId = this.getSessionId();
+    if (!/^[a-zA-Z0-9._-]+$/.test(sessionId)) return;
+    const chatsDir = path.join(this.config.storage.getProjectDir(), 'chats');
+    const filePath = sessionCwdSidecarPath(chatsDir, sessionId);
+    const key = `${filePath}\0${cwd}`;
+    if (this.cwdSidecarKey === key) return;
+    if (writeSessionCwdSidecar(filePath, cwd)) {
+      this.cwdSidecarKey = key;
+    } else {
+      this.cwdSidecarKey = undefined;
+      removeSessionCwdSidecar(filePath);
+    }
+  }
+
+  /** Refreshes the durable cwd marker right after a relocation. */
+  writeWorkingDirectoryMarker(cwd: string): void {
+    this.syncCwdSidecar(cwd);
   }
 
   /** Resolve the existing local transcript without initializing a writer. */
@@ -2848,6 +2875,7 @@ export class ChatRecordingService {
     const pendingWrite = this.operationTail.then(async () => {
       if (this.writeFailure) throw this.writeFailure;
       const managedSink = this.managedSink;
+      if (!managedSink) this.syncCwdSidecar(record.cwd);
       try {
         const lease = this.binding?.lease;
         if (managedSink) {
@@ -3777,6 +3805,7 @@ export class ChatRecordingService {
       throw new SessionWriterUnavailableError();
     }
     this.chatsDirEnsured = false;
+    this.cwdSidecarKey = undefined;
     this.cachedConversationFile = undefined;
     this.clearPrefixUuidBloom();
     this.resetExternalRecordIndex();

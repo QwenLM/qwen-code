@@ -13,6 +13,10 @@ import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import type { AcpSessionBridge } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
+  sessionCwdSidecarPathForTranscript,
+  writeSessionCwdSidecar,
+} from '@qwen-code/qwen-code-core/services/session-cwd-sidecar.js';
+import {
   resolveRefWorktreeBase,
   resolveSessionWorktreeBase,
 } from './sub-session-worktree-base.js';
@@ -100,6 +104,7 @@ describe('resolveSessionWorktreeBase plain base determinism', () => {
   async function writeTranscript(
     root: string,
     cwds: readonly string[],
+    markerCwd: string | null = cwds[cwds.length - 1] ?? null,
   ): Promise<string> {
     const chats = path.join(root, 'chats');
     await fs.mkdir(chats, { recursive: true });
@@ -112,6 +117,14 @@ describe('resolveSessionWorktreeBase plain base determinism', () => {
         )
         .join('\n') + '\n',
     );
+    if (markerCwd !== null) {
+      expect(
+        writeSessionCwdSidecar(
+          sessionCwdSidecarPathForTranscript(filePath),
+          markerCwd,
+        ),
+      ).toBe(true);
+    }
     return filePath;
   }
 
@@ -132,11 +145,14 @@ describe('resolveSessionWorktreeBase plain base determinism', () => {
     },
   } as unknown as AcpSessionBridge;
 
-  function liveBridge(root: string): AcpSessionBridge {
+  function liveBridge(
+    root: string,
+    effectiveCwd: string = root,
+  ): AcpSessionBridge {
     return {
       getSessionExecutionSnapshot: () => ({
         workspaceCwd: root,
-        effectiveCwd: root,
+        effectiveCwd,
       }),
     } as unknown as AcpSessionBridge;
   }
@@ -176,6 +192,114 @@ describe('resolveSessionWorktreeBase plain base determinism', () => {
         service: service(root, { cwd: root, filePath }),
       }),
     ).resolves.toBeNull();
+  });
+
+  it('refuses a cold base whose durable cwd marker moved without a later transcript record', async () => {
+    const root = await makeRepo(['origin']);
+    const other = await makeRepo(['origin']);
+    // /cd updates the marker without appending a transcript record, so the
+    // transcript still looks stationary at the creation directory.
+    const filePath = await writeTranscript(root, [root], other);
+    await expect(
+      resolveSessionWorktreeBase({
+        bridge: coldBridge,
+        workspaceCwd: root,
+        baseSessionId: SESSION_ID,
+        service: service(root, { cwd: root, filePath }),
+      }),
+    ).resolves.toBeNull();
+  });
+
+  it('refuses a cold base with no durable cwd marker', async () => {
+    const root = await makeRepo(['origin']);
+    const filePath = await writeTranscript(root, [root], null);
+    await expect(
+      resolveSessionWorktreeBase({
+        bridge: coldBridge,
+        workspaceCwd: root,
+        baseSessionId: SESSION_ID,
+        service: service(root, { cwd: root, filePath }),
+      }),
+    ).resolves.toBeNull();
+  });
+
+  it('refuses a cold base whose durable cwd marker is unreadable or invalid', async () => {
+    const root = await makeRepo(['origin']);
+    const filePath = await writeTranscript(root, [root], null);
+    await fs.writeFile(
+      sessionCwdSidecarPathForTranscript(filePath),
+      'not json',
+    );
+    await expect(
+      resolveSessionWorktreeBase({
+        bridge: coldBridge,
+        workspaceCwd: root,
+        baseSessionId: SESSION_ID,
+        service: service(root, { cwd: root, filePath }),
+      }),
+    ).resolves.toBeNull();
+  });
+
+  it('resolves a stationary base whose marker points at a workspace subdirectory identically live and cold', async () => {
+    const root = await makeRepo(['origin']);
+    const subdir = path.join(root, 'packages');
+    await fs.mkdir(subdir);
+    const filePath = await writeTranscript(root, [root], subdir);
+    const args = {
+      workspaceCwd: root,
+      baseSessionId: SESSION_ID,
+      service: service(root, { cwd: root, filePath }),
+    };
+    const live = await resolveSessionWorktreeBase({
+      ...args,
+      bridge: liveBridge(root, subdir),
+    });
+    const cold = await resolveSessionWorktreeBase({
+      ...args,
+      bridge: coldBridge,
+    });
+    expect(live).not.toBeNull();
+    expect(cold).toEqual(live);
+  });
+
+  it('resolves from the durable marker when the final transcript record exceeds the tail window', async () => {
+    const root = await makeRepo(['origin']);
+    const chats = path.join(root, 'chats');
+    await fs.mkdir(chats, { recursive: true });
+    const filePath = path.join(chats, `${SESSION_ID}.jsonl`);
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({ sessionId: SESSION_ID, type: 'user', cwd: root }) +
+        '\n' +
+        JSON.stringify({
+          sessionId: SESSION_ID,
+          type: 'assistant',
+          cwd: root,
+          message: { parts: [{ text: 'x'.repeat(200_000) }] },
+        }) +
+        '\n',
+    );
+    expect(
+      writeSessionCwdSidecar(
+        sessionCwdSidecarPathForTranscript(filePath),
+        root,
+      ),
+    ).toBe(true);
+    const args = {
+      workspaceCwd: root,
+      baseSessionId: SESSION_ID,
+      service: service(root, { cwd: root, filePath }),
+    };
+    const live = await resolveSessionWorktreeBase({
+      ...args,
+      bridge: liveBridge(root),
+    });
+    const cold = await resolveSessionWorktreeBase({
+      ...args,
+      bridge: coldBridge,
+    });
+    expect(live).not.toBeNull();
+    expect(cold).toEqual(live);
   });
 
   it('still refuses a cold base whose transcript records another checkout', async () => {

@@ -35,7 +35,7 @@
 
 新模块 `packages/cli/src/serve/sub-session-worktree-base.ts` 提供两个解析器，都返回 `BranchWorktreeBaseCheckout` 或 `null`。
 
-`baseSessionId`：先读 live bridge 的执行快照。会话不活跃时（被空闲回收或本次运行未打开），读它的 `.worktree.json` sidecar 合成快照。归档会话的 sidecar 已移出活跃目录，读取落空即拒绝。普通会话在两种状态下都不写 sidecar，因此 sidecar 缺失时改从它活跃转录中**最新记录的 cwd** 解析：该 cwd 规范化后必须等于工作区检出，读取失败或落在窗口之外即拒绝，绝不回退到创建记录。创建时的 cwd 不是当前检出的证据——`/cd` 迁移会话时不会改写首条记录。工作树会话在那里记录的是工作树路径，所以 sidecar 丢失仍然拒绝，不会落到另一个检出上。两条路径都交给 `resolveBranchWorktreeBaseCheckout` 校验仓库归属、工作树根包含关系与归属标记。只读已提交的 HEAD，不恢复、不移动、不修改基点会话。
+`baseSessionId`：先读 live bridge 的执行快照。会话不活跃时（被空闲回收或本次运行未打开），读它的 `.worktree.json` sidecar 合成快照。归档会话的 sidecar 已移出活跃目录，读取落空即拒绝。普通会话在两种状态下都不写 worktree sidecar，因此 sidecar 缺失时改从转录旁的持久化 `.cwd.json` 标记解析：记录器在首条记录写入时创建该标记，并在每次 `/cd` 迁移时刷新，所以迁移后没有后续回合就被回收的会话仍带有新 cwd。标记必须可读、写明绝对路径，且规范化后落在工作区检出内；缺失、无效或在检出路外的标记一律拒绝，嵌套仓库由下方的检出校验拒绝。工作区的子目录解析结果与 live 快照一致，超大末条转录记录也不再遮住路径。没有标记的历史普通会话在冷路径上直接拒绝，不信任其创建记录。worktree sidecar 丢失的工作树会话同样拒绝：其标记指向工作树检出，缺少绑定时过不了仓库归属校验。两条路径都交给 `resolveBranchWorktreeBaseCheckout` 校验仓库归属、工作树根包含关系与归属标记。只读已提交的 HEAD，不恢复、不移动、不修改基点会话。
 
 `baseRef`：先用 `isValidSubSessionBaseRef` 拒绝前导 `-`、空白、控制字符、`..`、`@{`、反斜杠、结尾 `.` 与 `.lock`。再在工作区仓库执行 `git rev-parse --verify --end-of-options <ref>^{commit}`。`--end-of-options` 终止旗标解析，`^{commit}` 把 tag 剥到 commit。只有 `refs/heads/` 与 `refs/remotes/` 记录规范化后的 `baseBranch`；tag 与裸 SHA 记录空串。远端跟踪 ref 记录分支尾：按 ref 布局结构化剪掉第一段路径（即远端名），因为栈消费方只剥 `origin/`，fork 的 `upstream/feat/a` 否则永远匹配不上上游会话的 `feat/a`。未配置为远端的跟踪 ref 同样覆盖；本地分支合法地包含斜杠，保持原样。
 

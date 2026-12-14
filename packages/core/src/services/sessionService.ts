@@ -228,6 +228,11 @@ import {
   sessionBranchSidecarPath,
 } from './session-branch-sidecar.js';
 import {
+  moveSessionCwdSidecar,
+  removeSessionCwdSidecar,
+  sessionCwdSidecarPath,
+} from './session-cwd-sidecar.js';
+import {
   moveSessionArtifactSummarySidecar,
   readSessionArtifactSummarySidecar,
   removeSessionArtifactSummarySidecar,
@@ -2258,6 +2263,9 @@ export class SessionService {
         sessionId,
       ),
     );
+    removeSessionCwdSidecar(
+      sessionCwdSidecarPath(this.getChatsDirForState(droppedState), sessionId),
+    );
   }
 
   // The kept transcript's Goal is authoritative. Unlike a title label, an
@@ -2442,6 +2450,12 @@ export class SessionService {
       moveSessionAttributionSidecar(
         sessionAttributionSidecarPath(srcChatsDir, sessionId),
         sessionAttributionSidecarPath(dstChatsDir, sessionId),
+      ),
+    );
+    moveOptionalSidecar('cwd sidecar', () =>
+      moveSessionCwdSidecar(
+        sessionCwdSidecarPath(srcChatsDir, sessionId),
+        sessionCwdSidecarPath(dstChatsDir, sessionId),
       ),
     );
   }
@@ -5249,6 +5263,9 @@ export class SessionService {
       removeSessionAttributionSidecar(
         sessionAttributionSidecarPath(d, sessionId),
       ),
+    );
+    removeSidecar((d) =>
+      removeSessionCwdSidecar(sessionCwdSidecarPath(d, sessionId)),
     );
     assertCleanupOwned?.();
     this.removePromptLedgers(sessionId);

@@ -22,13 +22,14 @@ import * as fs from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { readWorktreeSessionStrict } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
+import {
+  readSessionCwdSidecar,
+  sessionCwdSidecarPathForTranscript,
+} from '@qwen-code/qwen-code-core/services/session-cwd-sidecar.js';
 import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
 import { NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
-import {
-  isSinglePathSegment,
-  readLastMatchingLineFieldSync,
-} from '@qwen-code/qwen-code-core/utils/sessionStorageUtils.js';
+import { isSinglePathSegment } from '@qwen-code/qwen-code-core/utils/sessionStorageUtils.js';
 import { isValidSubSessionBaseRef } from '@qwen-code/qwen-code-core/subSessionConstants';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import type {
@@ -36,6 +37,7 @@ import type {
   BridgeSessionExecutionSnapshot,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
+import { isWithinRoot } from '../config/path-comparison.js';
 import {
   resolveBranchWorktreeBaseCheckout,
   type BranchWorktreeBaseCheckout,
@@ -104,37 +106,42 @@ export async function resolveSessionWorktreeBase(args: {
         },
       };
     } else {
-      // A plain session never writes a sidecar, so refusing here would make the
-      // same call succeed while the base is live and fail after a restart. But
-      // the catalog row's cwd is the transcript's creation record, while the
-      // live snapshot carries the cwd the session has since moved to (`/cd`
-      // mutates it in place without rewriting that first record). A creation
-      // directory is not evidence of the current checkout: compare the latest
-      // recorded cwd instead, and refuse when it cannot be read rather than
-      // falling back to the first record. A worktree session records the
-      // worktree path there, so a lost sidecar still refuses rather than
-      // silently basing on a different checkout. An archived transcript is not
-      // in the active directory and reads as absent.
+      // A plain session never writes a worktree sidecar, so refusing here
+      // would make the same call succeed while the base is live and fail after
+      // a restart. The durable current-cwd marker is written beside the
+      // transcript on its first record and refreshed on every `/cd`, so it
+      // distinguishes a stationary session from one relocated without a later
+      // turn; a bounded transcript tail read cannot. A missing or unreadable
+      // marker refuses rather than trusting the creation record. The resolved
+      // path may be a subdirectory of the workspace checkout, but a different
+      // checkout (or a nested repository) is refused by the base checkout
+      // validation below. An archived transcript is not in the active
+      // directory and reads as absent.
       if (read.state !== 'missing') return null;
       const item = await args.service.readCatalogSessionItem(
         sessionId,
         'active',
       );
       if (!item) return null;
-      const recorded = readLastMatchingLineFieldSync(
-        item.filePath,
-        '"cwd":',
-        'cwd',
+      const marker = readSessionCwdSidecar(
+        sessionCwdSidecarPathForTranscript(item.filePath),
       );
-      if (!recorded.matched || !recorded.value) return null;
+      const markerCwd = marker?.cwd;
+      if (!markerCwd) return null;
       const [workspaceReal, sessionReal] = await Promise.all([
         fs.realpath(args.workspaceCwd).catch(() => null),
-        fs.realpath(recorded.value).catch(() => null),
+        fs.realpath(markerCwd).catch(() => null),
       ]);
-      if (workspaceReal === null || sessionReal !== workspaceReal) return null;
+      if (
+        workspaceReal === null ||
+        sessionReal === null ||
+        !isWithinRoot(sessionReal, workspaceReal)
+      ) {
+        return null;
+      }
       snapshot = {
         workspaceCwd: args.workspaceCwd,
-        effectiveCwd: args.workspaceCwd,
+        effectiveCwd: sessionReal,
       };
     }
   }
