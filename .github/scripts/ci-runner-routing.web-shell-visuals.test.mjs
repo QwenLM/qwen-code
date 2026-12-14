@@ -167,9 +167,9 @@ describe('web-shell-visuals-cache-key.sh before-key invalidation', () => {
   const keyScript = join(scriptsDir, 'web-shell-visuals-cache-key.sh');
 
   // Runs the real helper against a scratch merge-base checkout holding only the
-  // given lockfiles. Every other keyed path resolves to `missing` on both runs,
-  // so the emitted key can differ only because the lockfile did.
-  const beforeKey = (lockfiles) => {
+  // given files. Every other keyed path resolves to `missing` on both runs, so
+  // the emitted key can differ only because one of them did.
+  const beforeKey = (files) => {
     const scratch = mkdtempSync(join(tmpdir(), 'web-shell-visuals-key-'));
     try {
       const base = join(scratch, 'base');
@@ -181,8 +181,10 @@ describe('web-shell-visuals-cache-key.sh before-key invalidation', () => {
       };
       const git = (...args) =>
         spawnSync('git', args, { cwd: base, env, encoding: 'utf8' });
-      for (const [name, body] of Object.entries(lockfiles)) {
-        writeFileSync(join(base, name), body);
+      for (const [name, body] of Object.entries(files)) {
+        const target = join(base, name);
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, body);
       }
       assert.equal(git('init', '-q').status, 0);
       assert.equal(git('add', '-A').status, 0);
@@ -240,6 +242,18 @@ describe('web-shell-visuals-cache-key.sh before-key invalidation', () => {
       beforeKey({ 'package-lock.json': '{\n  "lockfileVersion": 3\n}\n' }),
       beforeKey({ 'package-lock.json': '{\n  "lockfileVersion": 2\n}\n' }),
       'a package-lock.json-only change must invalidate the before key',
+    );
+  });
+
+  it('changes when only a dependency patch changes', () => {
+    // postinstall runs patch-package even with prepare skipped, and the
+    // @pierre/trees patch changes what the file browser renders, so a baseline
+    // captured before a patch edit must not be reused after it.
+    const patch = 'patches/@pierre+trees+1.0.0-beta.6.patch';
+    assert.notEqual(
+      beforeKey({ [patch]: 'a\n' }),
+      beforeKey({ [patch]: 'b\n' }),
+      'a patches/-only change must invalidate the before key',
     );
   });
 });

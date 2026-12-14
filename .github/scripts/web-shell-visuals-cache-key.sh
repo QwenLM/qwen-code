@@ -32,7 +32,9 @@ key_hash="$({
     "${before_specs}"
   # Both lockfiles: the base install uses pnpm when pnpm-lock.yaml exists and
   # `npm ci` for the older bases that predate it, so hashing only pnpm-lock.yaml
-  # would let two different npm resolutions share one key.
+  # would let two different npm resolutions share one key. `patches/` is hashed
+  # for the same reason: postinstall runs patch-package even with prepare
+  # skipped, and the @pierre/trees patch changes what the file browser renders.
   for p in \
     packages/web-shell \
     packages/sdk-typescript/src \
@@ -41,6 +43,7 @@ key_hash="$({
     packages/acp-bridge \
     packages/sdk-protocol \
     packages/core \
+    patches \
     pnpm-lock.yaml \
     package-lock.json; do
     printf '%s=%s\n' "${p}" "$(git -C base rev-parse --verify -q "HEAD:${p}" || echo missing)"
