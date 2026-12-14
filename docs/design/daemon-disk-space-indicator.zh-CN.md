@@ -407,12 +407,12 @@
 - 在重建后的 daemon 上重跑独立真实环境：12/12 项通过。真实 Chromium 加载打包后的生产组件：8/8。
 - 有一次套件运行被丢弃而非计入：它与全量构建并发，构建正在重写 `packages/core/dist`，导致六个文件解析不到 `@qwen-code/qwen-code-core/utils/input-history.js`。构建结束后重跑，16 个文件全部通过。
 
-## 第 15 轮：最后一处手写措辞（2026-12-14）
+## 第 15 轮：最后一处手抄的共享措辞（2026-12-14）
 
 批准评审在 #20405 合入前一分钟落了一条 P2，因此它随其余改动一起进入了 `main`。在当前 `main` tip 上核实仍成立：导出的 `not yet sampled` 行手写 `last attempt ${state.attempt}`，而同文件的 `stalled` / `stalledPartial` 分支与卡片的 pending 分支都已取自 `ENGLISH_FRESHNESS_LABELS.lastAttempt`。今日输出逐字节相同，但将来改动共享措辞会更新那三处、却静默落下这一处——正是第 14 轮闭合的那类漂移。
 
-- **已修：该行也改为取自共享措辞。** `not yet sampled` 保持字面量，因为卡片按设计把该状态拼作 `pending`；只有括号里的尝试从句归标签表所有。
-- **见证：** 改动共享 `lastAttempt` 措辞现在会在同一次运行中打红**两面共四处**断言，含导出的 pending 断言。修前该处保留自己的字面量，同一变异下会保持绿。源码字节级还原。
+- **已修：该行也改为取自共享措辞。** 在 `packages/**` 全量扫这些标签表措辞，没有别的磁盘新鲜度站点手抄其中任何一条；Load admission 段自带的 `Sampled at:` 行属另一个既有域，不读这张表。两处导出专用字面量刻意保持字面量：`not yet sampled`，因为卡片按设计把该状态拼作 `pending`；以及 `partial` / `partialAfterComplete` 分支里的 `sampled <iso>`，因为卡片把同一证据印成自己的 `Sampled at:` 头部——两者都没有可取用的共享对应项。
+- **见证：两臂实测，而非推断。** 改动共享 `lastAttempt` 措辞，在两臂上都打红 `daemon-status-export.freshness` 与 `daemon-disk-copy` 里**同样的四个用例**；差别在于**哪条断言**失败。在本 head 上，pending 用例失败于它的导出断言，实收 `Level: not yet sampled (LASTATTEMPT ...)`。把导出还原成修前版本、施加同一变异后，该用例改为失败于它的 `stalledPartial` 断言，而 pending 的导出断言通过——也就是说修前没有任何断言抓得住导出自己那份抄写。两个文件均字节级还原，随后四个具名套件重新 37 项通过。
 - 四个具名导出/复制套件 37 项通过、计数不变——该修复保持输出不变。完整 `npm run build` 与完整 `npm run typecheck` 全绿、零 TS 错误；Prettier、ESLint 与 oxlint 干净。具名 15 路径过滤列表在本 head 选中 16 个文件、通过 599 项；CLI 7 文件 138 项；SDK 公开类型围栏 35 项。
 - 在重建后的 daemon 上重跑独立真实环境：12/12 项通过。真实 Chromium 加载打包后的生产组件：8/8。
 
