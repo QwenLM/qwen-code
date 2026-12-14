@@ -16,7 +16,7 @@ import {
   AUTO_MEMORY_INDEX_FILENAME,
   clearAutoMemoryRootCache,
   getAutoMemoryRoot,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/memory/paths.js';
 import { MemoryDialog } from './MemoryDialog.js';
 import { useConfig } from '../contexts/ConfigContext.js';
 import { useSettings } from '../contexts/SettingsContext.js';
@@ -127,6 +127,7 @@ describe('MemoryDialog', () => {
     mockedUseConfig.mockReturnValue({
       getWorkingDir: vi.fn(() => '/tmp/project'),
       getProjectRoot: vi.fn(() => '/tmp/project'),
+      getProjectAutoMemoryRoot: () => getAutoMemoryRoot('/tmp/project'),
       getBareMode: vi.fn(() => false),
       isSafeMode: vi.fn(() => false),
       // Stale snapshot getters — the dialog must NOT read its toggle state
@@ -526,6 +527,7 @@ describe('MemoryDialog', () => {
     mockedUseConfig.mockReturnValue({
       getWorkingDir: vi.fn(() => '/tmp/project'),
       getProjectRoot: vi.fn(() => '/tmp/project'),
+      getProjectAutoMemoryRoot: () => getAutoMemoryRoot('/tmp/project'),
       getBareMode: vi.fn(() => true),
       isSafeMode: vi.fn(() => false),
       getManagedAutoMemoryEnabled: vi.fn(() => false),
@@ -562,6 +564,7 @@ describe('MemoryDialog', () => {
     mockedUseConfig.mockReturnValue({
       getWorkingDir: vi.fn(() => '/tmp/project'),
       getProjectRoot: vi.fn(() => '/tmp/project'),
+      getProjectAutoMemoryRoot: () => getAutoMemoryRoot('/tmp/project'),
       getBareMode: vi.fn(() => true),
       isSafeMode: vi.fn(() => false),
       getManagedAutoMemoryEnabled: vi.fn(() => false),

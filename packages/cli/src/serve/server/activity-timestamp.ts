@@ -34,3 +34,25 @@ export function laterActivityTimestamp(
   if (persistedValid) return persisted;
   return live ?? persisted;
 }
+
+/**
+ * Picks the earlier of a live and a persisted creation timestamp. The persisted
+ * value is the transcript's first record, which a session created but never
+ * prompted does not have yet: its first turn writes that record later than the
+ * bridge registered the session. Preferring the persisted value alone would
+ * move the creation anchor forward on the first prompt and reorder a
+ * creation-sorted list. An absent or unparseable live value never displaces the
+ * stored anchor; when neither parses, the stored value passes through so bad
+ * data is reported rather than invented.
+ */
+export function earlierCreationTimestamp(
+  live: string | undefined,
+  persisted: string,
+): string {
+  if (live === undefined) return persisted;
+  const liveTime = Date.parse(live);
+  if (!Number.isFinite(liveTime)) return persisted;
+  const persistedTime = Date.parse(persisted);
+  if (!Number.isFinite(persistedTime)) return live;
+  return liveTime <= persistedTime ? live : persisted;
+}

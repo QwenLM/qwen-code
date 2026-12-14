@@ -237,6 +237,9 @@ export const RU_PART1: Record<
   'managed.refresh': 'Обновить',
   'managed.empty': 'Управляемых задач пока нет.',
   'managed.loading': 'Загрузка…',
+  'managed.toolDetails.inputTooLarge': 'Аргументы слишком велики для показа.',
+  'managed.toolDetails.mediaOmitted':
+    'Изображения и файлы из результата не показаны.',
   'managed.listLoadFailed': 'Не удалось загрузить управляемые сессии.',
   'managed.listRetry': 'Повторить загрузку сессий',
   'managed.errorDetails': (v) =>
@@ -261,6 +264,12 @@ export const RU_PART1: Record<
   'managed.queue.blocked': 'Доставка требует восстановления',
   'managed.queue.imagesIdleOnly':
     'Дождитесь окончания текущего Turn, прежде чем отправлять изображения.',
+  'managed.acp.attachments.imageUnsupported':
+    'Вложения изображений не поддерживаются в этой сессии.',
+  'managed.acp.attachments.fileUnsupported':
+    'Вложения файлов не поддерживаются в этой сессии.',
+  'managed.acp.attachments.fileNotUtf8': (v) =>
+    `Файловое вложение «${v?.name ?? ''}» нельзя отправить как текст UTF-8.`,
   'managed.queue.placeholder': 'Добавить указания к текущему Turn',
   'managed.runtime': 'Среда',
   'managed.unavailable': 'Управляемые агенты недоступны на этом daemon.',
@@ -285,7 +294,6 @@ export const RU_PART1: Record<
   'managed.newRequired':
     'Начните новую задачу, чтобы отправить другое сообщение.',
   'managed.truncated': '[Подробности обрезаны]',
-  'managed.question.title': 'Ответьте на вопросы',
   'managed.actions.title': 'Ожидающие запросы',
   'managed.actions.root': 'Эта сессия',
   'managed.actions.child': (v) => `Дочерняя сессия · ${v?.session}`,
@@ -522,6 +530,13 @@ export const RU_PART1: Record<
   'branchPicker.section.remote': 'Удалённые',
   'branchPicker.section.tags': 'Теги',
   'branchPicker.checkedOut': (v) => `Переключено на ${v?.branch ?? ''}`,
+  'branchPicker.checkoutBlocked':
+    'Переключение блокируют незафиксированные изменения',
+  'branchPicker.checkoutStash': 'Отложить изменения в stash и переключиться',
+  'branchPicker.checkoutDiscard': 'Отбросить изменения и переключиться…',
+  'branchPicker.checkoutDiscardGo': 'Отбросить и переключиться',
+  'branchPicker.checkoutStashKept': (v) =>
+    `Переключено на ${v?.branch ?? ''}. Ваши изменения сохранены в записи stash ${String(v?.sha ?? '').slice(0, 12) || '(см. git stash list)'} — восстановите их командой git stash apply, когда потребуется.`,
   'branchPicker.createdBranch': (v) => `Создана ветка ${v?.branch ?? ''}`,
   'branchPicker.pushSuccess': 'Успешно отправлено',
   'branchPicker.pullSuccess': 'Успешно обновлено',

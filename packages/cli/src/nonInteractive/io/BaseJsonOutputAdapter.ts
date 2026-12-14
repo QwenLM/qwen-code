@@ -68,6 +68,7 @@ export interface MessageState {
  */
 export interface ResultOptions {
   readonly isError: boolean;
+  readonly terminalReason?: string;
   readonly errorMessage?: string;
   readonly durationMs: number;
   readonly apiDurationMs: number;
@@ -1375,6 +1376,9 @@ export abstract class BaseJsonOutputAdapter {
 
     const baseUuid = randomUUID();
     const baseSessionId = this.getSessionId();
+    const terminal = options.terminalReason
+      ? { terminal_reason: options.terminalReason }
+      : {};
 
     if (resultOptions.isError) {
       const errorMessage = resultOptions.errorMessage ?? 'Unknown error';
@@ -1386,6 +1390,7 @@ export abstract class BaseJsonOutputAdapter {
         uuid: baseUuid,
         session_id: baseSessionId,
         is_error: true,
+        ...terminal,
         duration_ms: resultOptions.durationMs,
         duration_api_ms: resultOptions.apiDurationMs,
         num_turns: resultOptions.numTurns,
@@ -1423,6 +1428,7 @@ export abstract class BaseJsonOutputAdapter {
         uuid: baseUuid,
         session_id: baseSessionId,
         is_error: false,
+        ...terminal,
         duration_ms: resultOptions.durationMs,
         duration_api_ms: resultOptions.apiDurationMs,
         num_turns: resultOptions.numTurns,

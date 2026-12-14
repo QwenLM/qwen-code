@@ -220,13 +220,9 @@ export function renderGoalContinuationPrompt(
     );
   }
   // The sentence routes through exec, which a deny rule can unregister.
-  if (
-    codeModeOnly &&
-    toolNames.includes(ToolNames.TOOL_SEARCH) &&
-    toolNames.includes(ToolNames.EXEC)
-  ) {
+  if (codeModeOnly && toolNames.includes(ToolNames.EXEC)) {
     discoveryLines.push(
-      'In Code Mode, discover missing Goal tools with tool_search and invoke them through exec using the returned JavaScript name.',
+      'In Code Mode, discover missing Goal tools by inspecting ALL_TOOLS inside exec. Emit the matching signatures with text(), then call the returned JavaScript name.',
     );
   }
   const lines = [

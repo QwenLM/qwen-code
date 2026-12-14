@@ -57,6 +57,7 @@ export function TrajectorySummaryBar({
   failuresOn,
   onToggleFailures,
   about,
+  requestStatsAvailable,
 }: {
   summary?: TrajectorySummary;
   pill: TrajectoryPillState;
@@ -71,6 +72,8 @@ export function TrajectorySummaryBar({
   failuresOn: boolean;
   onToggleFailures: () => void;
   about: TrajectoryAboutInfo;
+  /** False when the backend never records per-request rows (Managed). */
+  requestStatsAvailable?: boolean;
 }) {
   const { t, language } = useI18n();
   const labelFirst = language.startsWith('zh');
@@ -135,15 +138,17 @@ export function TrajectorySummaryBar({
           data-testid="trajectory-totals"
         >
           <span className={styles.value}>
-            {t('trajectory.summary.requests', {
-              count: summary?.requestCount ?? 0,
-            })}
+            {requestStatsAvailable === false
+              ? '—'
+              : t('trajectory.summary.requests', {
+                  count: summary?.requestCount ?? 0,
+                })}
           </span>
           <span className={styles.value}>
             {t('trajectory.summary.tools', { count: summary?.toolCount ?? 0 })}
           </span>
         </span>
-        {summary?.tokens && (
+        {summary?.tokens && requestStatsAvailable !== false && (
           <span className={`${styles.stat} ${styles.wide}`}>
             {stat(
               t('trajectory.summary.tokens'),

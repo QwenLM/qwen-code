@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isAbsolute } from 'node:path';
 import { readCronTasks } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import {
   fetchRemoteWebUrl,
@@ -176,6 +177,15 @@ export type VerifyPrWatchGateParse =
  * consume the following word, the first non-flag positional is the PR
  * number, and `--check`/`--claim`/`--release` are one-shot probe
  * invocations (setup/teardown), never a standing watch.
+ *
+ * Every argv shape that script rejects is `none` here too — an unknown
+ * flag, a second positional, a value flag whose value is missing, empty or
+ * flag-shaped, a relative `--state-root`, or `--reset-cursor` without
+ * `--release`. Reading such a gate as a watch would stamp `watching: true`
+ * on a PR whose gate exits 2 on every tick, gating off bound delivery for a
+ * watch that never fires. Refusals that depend on the filesystem rather
+ * than argv (a `--state-root` that is not the clone's main worktree) cannot
+ * be mirrored here and stay `watch`.
  */
 export function parseVerifyPrWatchGate(
   gate: string | undefined,
@@ -194,8 +204,10 @@ export function parseVerifyPrWatchGate(
   // the node interpreter, skipping leading environment assignments. A name
   // embedded in another word (a lookalike script, another command's quoted
   // argument) is not the executed command and must not read as a watch.
-  const isScriptWord = (token: string): boolean =>
-    token === SCRIPT || token.endsWith(`/${SCRIPT}`);
+  const isScriptWord = (token: string): boolean => {
+    const normalized = token.replace(/\\/g, '/');
+    return normalized === SCRIPT || normalized.endsWith(`/${SCRIPT}`);
+  };
   let commandIndex = 0;
   while (
     commandIndex < tokens.length &&
@@ -204,14 +216,16 @@ export function parseVerifyPrWatchGate(
     commandIndex += 1;
   }
   const command = tokens[commandIndex];
+  const normalizedCommand = command?.replace(/\\/g, '/');
   let scriptIndex = -1;
   if (command !== undefined && isScriptWord(command)) {
     scriptIndex = commandIndex;
   } else if (
-    command !== undefined &&
-    (command === 'node' ||
-      command === 'node.exe' ||
-      command.endsWith('/node')) &&
+    normalizedCommand !== undefined &&
+    (normalizedCommand === 'node' ||
+      normalizedCommand === 'node.exe' ||
+      normalizedCommand.endsWith('/node') ||
+      normalizedCommand.endsWith('/node.exe')) &&
     tokens[commandIndex + 1] !== undefined &&
     isScriptWord(tokens[commandIndex + 1]!)
   ) {
@@ -230,26 +244,45 @@ export function parseVerifyPrWatchGate(
   }
   let pr: number | undefined;
   let repo: string | undefined;
+  let resetCursor = false;
+  let release = false;
   for (let i = scriptIndex + 1; i < tokens.length; i++) {
     const token = tokens[i]!;
     if (token === '--check' || token === '--claim' || token === '--release') {
-      return { kind: 'none' };
+      if (token === '--release') release = true;
+      else return { kind: 'none' };
+      continue;
+    }
+    if (token === '--reset-cursor') {
+      resetCursor = true;
+      continue;
     }
     if (token === '--repo' || token === '--cli' || token === '--state-root') {
       const value = tokens[++i];
+      if (
+        value === undefined ||
+        value.trim() === '' ||
+        value.startsWith('-') ||
+        (token === '--state-root' && !isAbsolute(value))
+      ) {
+        return { kind: 'none' };
+      }
       if (token === '--repo') repo = value;
       continue;
     }
-    if (!token.startsWith('-') && pr === undefined) {
-      // The script takes the FIRST non-flag positional unconditionally and
-      // throws unless it is a positive integer — a gate it cannot run is no
-      // watch, so a non-numeric first positional must not fall through to a
-      // later number.
-      const value = Number(token);
-      if (!Number.isInteger(value) || value <= 0) return { kind: 'none' };
-      pr = value;
-    }
+    if (token.startsWith('-')) return { kind: 'none' };
+    if (pr !== undefined) return { kind: 'none' };
+    // The script takes the FIRST non-flag positional unconditionally and
+    // throws unless it is a positive integer — a gate it cannot run is no
+    // watch, so a non-numeric first positional must not fall through to a
+    // later number.
+    const value = Number(token);
+    if (!Number.isInteger(value) || value <= 0) return { kind: 'none' };
+    pr = value;
   }
+  // A standing watch carries neither teardown flag: --release is a one-shot
+  // invocation and --reset-cursor without --release is a usage error.
+  if (release || resetCursor) return { kind: 'none' };
   if (pr === undefined) return { kind: 'none' };
   if (!repo || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
     return { kind: 'none' };

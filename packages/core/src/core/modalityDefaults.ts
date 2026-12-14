@@ -57,6 +57,10 @@ const MODALITY_PATTERNS: Array<[RegExp, InputModalities]> = [
   [/^qwen3\.8-plus/, { image: true, video: true }],
   [/^qwen3\.8-max$/, { image: true, video: true }],
   [/^qwen3\.8-max/, { image: true }],
+  // qwen4-max is native multimodal (text/image/video input). Named ahead of
+  // the text-only /^qwen/ fallback so a served id without catalog metadata
+  // still accepts media.
+  [/^qwen4-max/, { image: true, video: true }],
   [/^coder-model$/, { image: true, video: true }],
 
   // Qwen VL (vision-language) models: image + video
@@ -97,9 +101,9 @@ const MODALITY_PATTERNS: Array<[RegExp, InputModalities]> = [
   [/^glm-/, {}],
 
   // -------------------
-  // MiniMax — M3 supports image + video input; older models default to text-only
+  // MiniMax — M3 and M4 support image + video input; older models default to text-only
   // -------------------
-  [/^minimax-m3/i, { image: true, video: true }],
+  [/^minimax-m[34]/i, { image: true, video: true }],
   [/^minimax-/, {}],
 
   // -------------------
@@ -196,7 +200,8 @@ export function isTieredEffortQwenPrefix(model: string | undefined): boolean {
 
 /**
  * A configured Qwen reasoning protocol takes precedence over the legacy
- * qwen3.8-max family fallback. Other providers use independent wire rules.
+ * qwen3.8-max/flash family fallback. Other providers use independent wire
+ * rules.
  */
 export function isTieredEffortWireModel(
   model: string | undefined,
@@ -213,8 +218,10 @@ export function isTieredEffortWireModel(
       reasoning.disableField === 'reasoning_effort'
     );
   }
+  const normalized = model.toLowerCase();
   return (
-    model.toLowerCase().startsWith('qwen3.8-max') ||
+    normalized.startsWith('qwen3.8-max') ||
+    normalized.startsWith('qwen3.8-flash') ||
     isTieredEffortQwenPrefix(model)
   );
 }

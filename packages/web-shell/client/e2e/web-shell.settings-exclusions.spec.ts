@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import type { DaemonWorkspaceSettingsStatus } from '@qwen-code/sdk/daemon';
 import {
   spawnDaemon,

@@ -551,6 +551,34 @@ describe('useAutoAcceptIndicator', () => {
     );
   });
 
+  it('reports retained Auto rules after a mode change without repeating on rerender', () => {
+    const addItem = vi.fn();
+    const manager = {
+      getStrippedDangerousRules: () => ({
+        persistent: [{ raw: 'Bash(*)' }],
+        session: [],
+      }),
+    };
+    const config = Object.assign(mockConfigInstance, {
+      getPermissionManager: () => manager,
+    });
+    mockConfigInstance.getApprovalMode.mockReturnValue(ApprovalMode.AUTO);
+    const { rerender } = renderHook(() =>
+      useAutoAcceptIndicator({
+        config: config as unknown as ActualConfigType,
+        settings: createMockSettings(true),
+        addItem,
+      }),
+    );
+    addItem.mockClear();
+    mockConfigInstance.getApprovalMode.mockReturnValue(ApprovalMode.DEFAULT);
+    rerender();
+    expect(addItem).toHaveBeenCalledOnce();
+    expect(addItem.mock.calls[0][0].text).toContain('last Auto owner exits');
+    rerender();
+    expect(addItem).toHaveBeenCalledOnce();
+  });
+
   it('should fall back to readable English when the entry notice key is not loaded', async () => {
     const stderrWrite = vi
       .spyOn(process.stderr, 'write')

@@ -57,6 +57,10 @@ export const RU_PART5: Record<
     `Не показано: ${v?.count ?? 0} ${ruPlural(v?.count, 'рабочая область', 'рабочие области', 'рабочих областей')} (нет доверия или удалённый доступ).`,
   'goals.notYetEvaluated': 'ещё не оценено',
   'goals.openSessionHint': 'Открыть сессию этой цели',
+  'goals.viewAll': 'Все цели',
+  'goals.budget.turns': 'Ходы',
+  'goals.budget.tokens': 'Токены',
+  'goals.budget.time': 'Активное время',
   'goals.error.emptyCondition': 'Введите условие для цели.',
   'goals.error.clearKeyword': (v) =>
     `"${v?.word ?? ''}" снимает цель, а не задаёт её. Опишите условие, к которому нужно работать.`,
@@ -206,6 +210,7 @@ export const RU_PART5: Record<
   'model.none': 'Нет доступных моделей',
   'model.select': 'Выбрать модель',
   'model.section': 'Модель',
+  'model.search': 'Поиск моделей',
   'reasoning.options': 'Параметры',
   'reasoning.thinking': 'Размышление',
   'reasoning.thinkingOff': 'Размышление выкл.',
@@ -234,6 +239,11 @@ export const RU_PART5: Record<
   'model.useMain': 'Использовать основную модель',
   'model.disabled': 'Отключено',
   'model.setVision': 'Задать модель зрения',
+  'model.setVisionTimeout': 'Задать тайм-аут визуального моста',
+  'model.invalidOption': (v) =>
+    `Недопустимый параметр /model «${v?.option ?? ''}».`,
+  'model.invalidVisionTimeout': (v) =>
+    `Недопустимое значение --timeout "${v?.value ?? ''}". Укажите целое положительное число секунд, например 60, 60s или 90000ms.`,
   'model.switch': 'Сменить модель',
   'model.unknown': 'неизвестно',
   'resume.current': 'текущая',
@@ -450,7 +460,7 @@ export const RU_PART5: Record<
   'contextUsage.compressing': 'Сжатие…',
   'contextUsage.compressed': 'Сжатие завершено. Расход контекста обновлён.',
   'contextUsage.compressedUnknown':
-    'Сжатие завершено. Расход контекста будет измерен на следующем ходе.',
+    'Сжатие завершено. Расход контекста обновлён.',
   'managed.compression.unconfirmed':
     'Сжатие не подтверждено. Проверьте его статус, прежде чем продолжать.',
   'managed.compression.recoveryBlocked': 'Сжатие ожидает восстановления.',
@@ -504,6 +514,8 @@ export const RU_PART5: Record<
   'trajectory.turnPartial': (v) => `Ход ${v?.index ?? 0} (продолжение)`,
   'trajectory.turnSummary': (v) =>
     `${v?.requests ?? 0} ${ruPlural(v?.requests, 'запрос', 'запроса', 'запросов')} · ${v?.tools ?? 0} ${ruPlural(v?.tools, 'инструмент', 'инструмента', 'инструментов')} · основная модель всего ${v?.duration ?? ''}`,
+  'trajectory.turnSummaryNoRequests': (v) =>
+    `— · ${v?.tools ?? 0} ${ruPlural(v?.tools, 'инструмент', 'инструмента', 'инструментов')} · основная модель всего ${v?.duration ?? ''}`,
   'trajectory.request': 'Запрос модели',
   'trajectory.requestFailed': 'Запрос не выполнен',
   'trajectory.toolFailed': 'Инструмент не выполнен',
@@ -619,8 +631,19 @@ export const RU_PART5: Record<
   'status.disconnected': 'Нет соединения',
   'stream.cancel': 'esc — отмена',
   'stream.cancelArmed': 'Нажмите Esc ещё раз, чтобы остановить',
-  'stream.tokens': (v) =>
-    `${v?.count ?? 0} ${ruPlural(v?.count, 'токен', 'токена', 'токенов')}`,
+  'stream.duration': (v) => {
+    const hours = Number(v?.hours ?? 0);
+    const minutes = Number(v?.minutes ?? 0);
+    const seconds = Number(v?.seconds ?? 0);
+    const parts: string[] = [];
+    if (hours > 0) parts.push(`${hours} ч`);
+    if (minutes > 0) parts.push(`${minutes} мин`);
+    if (seconds > 0) parts.push(`${seconds} с`);
+    return parts.length > 0 ? parts.join(' ') : '0 с';
+  },
+  'stream.tokens': (v) => `${v?.count ?? 0} ток`,
+  'stream.tokensEstimate':
+    'Приблизительная оценка выходных токенов по символам потока; включает аргументы инструментов и расход субагентов.',
   'waitingGame.title': 'Juust Relax',
   'waitingGame.activityTitle': 'Активность вопросов и ответов',
   'waitingGame.usageTitle': 'Расход токенов',
@@ -768,7 +791,24 @@ export const RU_PART5: Record<
   'status.mode': 'Режим одобрения',
   'chat.scrollToBottom': 'Прокрутить вниз',
   'chatHeader.toggleEnvironment': 'Переключить сведения об окружении',
+  'chatHeader.backToParentSession': (v) =>
+    `Вернуться к родительской сессии: ${v?.['name'] ?? ''}`,
   'chatHeader.toggleRightPanel': 'Переключить правую панель',
+  'chatHeader.openScheduledTasks': (v) =>
+    `${ruPlural(v?.count, 'Задача', 'Задачи', 'Задач')} по расписанию (${v?.count ?? 0})`,
+  'chatHeader.scheduledTasksPaused': (v) =>
+    `${ruPlural(v?.count, 'Задача', 'Задачи', 'Задач')} по расписанию (${v?.count ?? 0}, приостановлено)`,
+  'environment.scheduledTasks': 'Задачи по расписанию',
+  'environment.scheduledTasks.scopeDurable': 'Постоянная',
+  'environment.scheduledTasks.scopeSession': 'Только текущая сессия',
+  'environment.scheduledTasks.scopeWakeup': 'Пробуждение цикла',
+  'environment.scheduledTasks.statusActive': 'Активна',
+  'environment.scheduledTasks.statusPaused': 'Приостановлена',
+  'environment.scheduledTasks.nextRun': (v) => `Через ${v?.when ?? ''}`,
+  'scheduledTasks.durableHistoricalSnapshot':
+    'Это постоянная задача по расписанию. Показан снимок при создании: текущее состояние недоступно.',
+  'environment.scheduledTasks.stop': 'Остановить',
+  'environment.scheduledTasks.viewAll': 'Управление всеми',
   'environment.title': 'Окружение',
   'environment.changes': 'Изменения',
   'environment.changeCount': (v) =>
@@ -779,6 +819,7 @@ export const RU_PART5: Record<
   'environment.history': 'История коммитов',
   'environment.agents': 'Субагенты',
   'environment.unnamedAgent': (v) => `Агент (${v?.index ?? 0})`,
+  'environment.subSessions': 'Подсессии',
   'workflow.open': 'Открыть воркфлоу агента',
   'workflow.mainAgent': 'Основной агент',
   'workflow.empty': 'В этом воркфлоу нет субагентов',
@@ -819,8 +860,12 @@ export const RU_PART5: Record<
     `Не удалось восстановить панель: ${v?.error ?? 'Неизвестная ошибка'}`,
   'userMessage.showMore': 'Показать ещё',
   'userMessage.showLess': 'Свернуть',
-  'userMessage.sendFailed': 'Не удалось отправить',
-  'userMessage.retrySend': 'Повторить отправку сообщения',
+  'userMessage.automatic.title': 'Автоматическое срабатывание',
+  'userMessage.retrySend': 'Отправить снова',
+  'userMessage.retryUncertain':
+    'Возможно, не доставлено — нажмите, чтобы отправить снова',
+  'userMessage.deliveryUncertain':
+    'Сообщение могло не дойти. Нажмите ! слева, чтобы отправить снова.',
   'userMessage.edit': 'Изменить сообщение',
   'message.moreActions': 'Другие действия с сообщением',
   'userMessage.editSubmit': 'Отправить',

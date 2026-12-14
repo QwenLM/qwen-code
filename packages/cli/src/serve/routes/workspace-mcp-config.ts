@@ -4,9 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { matchesAnyServerPattern } from '@qwen-code/qwen-code-core';
+import { matchesAnyServerPattern } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import type { Application, Request, RequestHandler, Response } from 'express';
-import { redactMcpServersSetting } from '../../config/mcp-server-secrets.js';
+import { redactMcpServersSetting } from '@qwen-code/serve/support/config/mcp-server-secrets.js';
 import { loadSettings, SettingScope } from '../../config/settings.js';
 import {
   getSettingDefinition,

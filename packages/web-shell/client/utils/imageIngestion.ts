@@ -1,5 +1,19 @@
 import type { PromptFile, PromptImage } from '../adapters/promptTypes';
 
+export function createImageIngestionLane() {
+  const activeReaders = new Set<FileReader>();
+  return {
+    tail: Promise.resolve(),
+    pendingBatches: 0,
+    onReaderCreated: (reader: FileReader) => activeReaders.add(reader),
+    onReaderSettled: (reader: FileReader) => activeReaders.delete(reader),
+    abortReaders() {
+      for (const reader of activeReaders) reader.abort();
+      activeReaders.clear();
+    },
+  };
+}
+
 export type ImageIngestionRejectionReason =
   | 'unavailable'
   | 'too-large'
@@ -40,6 +54,7 @@ export interface FileIngestionBatchResult {
 interface ReaderLifecycle {
   onReaderCreated?: (reader: FileReader) => void;
   onReaderSettled?: (reader: FileReader) => void;
+  isCancelled?: () => boolean;
   maxBytes?: number;
 }
 
@@ -386,6 +401,7 @@ export async function readImageTransfer(
   let nextIndex = 0;
   const readNext = async () => {
     while (nextIndex < candidates.length) {
+      if (lifecycle.isCancelled?.()) break;
       const index = nextIndex++;
       try {
         settled[index] = {

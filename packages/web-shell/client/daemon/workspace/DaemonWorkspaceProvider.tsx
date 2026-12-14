@@ -5,7 +5,6 @@
  */
 
 import {
-  createContext,
   useCallback,
   useContext,
   useEffect,
@@ -13,12 +12,9 @@ import {
   useRef,
   useState,
 } from 'react';
-import type {
-  DaemonBrand,
-  DaemonCapabilities,
-  DaemonClient,
-} from '@qwen-code/sdk/daemon';
-import { DaemonHttpError } from '@qwen-code/sdk/daemon';
+import { ComposerWorkspaceProvider } from '../../hooks/useComposerWorkspace.js';
+import type { DaemonBrand, DaemonCapabilities } from '@qwen-code/sdk/daemon';
+import { DaemonClient, DaemonHttpError } from '@qwen-code/sdk/daemon';
 import {
   DaemonAvailability,
   createDaemonClient,
@@ -28,6 +24,7 @@ import { DaemonAvailabilityContext } from '../availability-context.js';
 import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store.js';
 import { createDaemonWorkspaceActions } from './actions.js';
 import { setBoundedMapEntry } from '../../utils/bounded-map.js';
+import { WorkspaceRuntimeContext } from '../../utils/workspace-context.js';
 import type {
   DaemonWorkspaceContextValue,
   DaemonWorkspaceProviderProps,
@@ -35,9 +32,7 @@ import type {
   DaemonWorkspaceStatus,
 } from './types.js';
 
-const DaemonWorkspaceContext = createContext<
-  DaemonWorkspaceContextValue | undefined
->(undefined);
+const DaemonWorkspaceContext = WorkspaceRuntimeContext;
 
 // Module-copy marker for diagnosing "must be used within" failures. When the
 // page ends up with two copies of this module (a Vite dev module-graph hiccup,
@@ -91,7 +86,85 @@ function recordProviderCopy(id: string, provided: boolean): void {
  */
 export const BRAND_RETRY_DELAY_MS = 2_000;
 
+function stripTrailingSlashes(url: string): string {
+  let end = url.length;
+  while (end > 0 && url.charCodeAt(end - 1) === 0x2f /* '/' */) end--;
+  return end === url.length ? url : url.slice(0, end);
+}
+
+function normalizeCapabilitiesBaseUrl(baseUrl: string): string {
+  const trimmed = baseUrl.trim();
+  if (!trimmed) return '';
+  if (typeof window !== 'undefined') {
+    try {
+      return stripTrailingSlashes(new URL(trimmed, window.location.href).href);
+    } catch {
+      // Fall through to standalone URL / raw string handling (e.g. about:blank).
+    }
+  }
+  try {
+    return stripTrailingSlashes(new URL(trimmed).href);
+  } catch {
+    return stripTrailingSlashes(trimmed);
+  }
+}
+
+function isUsableInitialCapabilities(
+  value: unknown,
+): value is DaemonCapabilities {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const candidate = value as Record<string, unknown>;
+  if (candidate['v'] !== 1) return false;
+  if (typeof candidate['mode'] !== 'string' || candidate['mode'].length === 0) {
+    return false;
+  }
+  if (
+    !Array.isArray(candidate['features']) ||
+    !candidate['features'].every((feature) => typeof feature === 'string')
+  ) {
+    return false;
+  }
+  if (
+    !Array.isArray(candidate['modelServices']) ||
+    !candidate['modelServices'].every((service) => typeof service === 'string')
+  ) {
+    return false;
+  }
+  const workspaces = candidate['workspaces'];
+  if (workspaces !== undefined) {
+    return (
+      Array.isArray(workspaces) &&
+      workspaces.length > 0 &&
+      workspaces.every((workspace) => {
+        if (
+          typeof workspace !== 'object' ||
+          workspace === null ||
+          Array.isArray(workspace)
+        ) {
+          return false;
+        }
+        const entry = workspace as Record<string, unknown>;
+        return (
+          typeof entry['id'] === 'string' &&
+          entry['id'].trim().length > 0 &&
+          typeof entry['cwd'] === 'string' &&
+          entry['cwd'].trim().length > 0 &&
+          typeof entry['primary'] === 'boolean' &&
+          typeof entry['trusted'] === 'boolean'
+        );
+      })
+    );
+  }
+  return (
+    typeof candidate['workspaceCwd'] === 'string' &&
+    candidate['workspaceCwd'].trim().length > 0
+  );
+}
+
 export type {
+  DaemonInitialCapabilities,
   DaemonWorkspaceActions,
   DaemonWorkspaceContextValue,
   DaemonWorkspaceProviderProps,
@@ -102,26 +175,67 @@ export function DaemonWorkspaceProvider({
   token,
   workspaceCwd,
   autoConnect = true,
+  initialCapabilities,
+  sessionAdapter,
   transport,
   children,
 }: DaemonWorkspaceProviderProps) {
   // Render-phase so the breadcrumb exists before any child can throw, and
   // recorded even when no client is built (autoConnect={false}).
   recordProviderCopy(moduleInstanceId, false);
+  const hasSessionAdapter = sessionAdapter !== undefined;
+  const sessionAdapterRef = useRef(sessionAdapter);
+  sessionAdapterRef.current = sessionAdapter;
+  const initialCapabilitiesRef = useRef(initialCapabilities);
+  initialCapabilitiesRef.current = initialCapabilities;
+  const consumedBaseUrlsRef = useRef(new Set<string>());
   const availability = useMemo(
     () =>
-      autoConnect
+      autoConnect && !hasSessionAdapter
         ? new DaemonAvailability(baseUrl, token, transport?.restFetch)
         : undefined,
-    [baseUrl, token, transport, autoConnect],
+    [baseUrl, token, transport, autoConnect, hasSessionAdapter],
   );
-  const client = useMemo(
-    () =>
-      autoConnect && availability
-        ? createDaemonClient({ baseUrl, token, transport }, availability)
-        : undefined,
-    [autoConnect, baseUrl, token, transport, availability],
-  );
+  const { client, seededCapabilities, normalizedBaseUrl } = useMemo(() => {
+    if (!autoConnect) {
+      return {
+        client: undefined,
+        seededCapabilities: undefined,
+        normalizedBaseUrl: '',
+      };
+    }
+    const nextNormalizedBaseUrl = normalizeCapabilitiesBaseUrl(baseUrl);
+    const seed = initialCapabilitiesRef.current;
+    const normalizedSeedBaseUrl =
+      typeof seed?.baseUrl === 'string'
+        ? normalizeCapabilitiesBaseUrl(seed.baseUrl)
+        : '';
+    const matchedSeed =
+      seed &&
+      nextNormalizedBaseUrl.length > 0 &&
+      normalizedSeedBaseUrl === nextNormalizedBaseUrl &&
+      !consumedBaseUrlsRef.current.has(nextNormalizedBaseUrl) &&
+      isUsableInitialCapabilities(seed.data)
+        ? seed.data
+        : undefined;
+    const options = {
+      baseUrl,
+      token,
+      transport,
+      ...(matchedSeed ? { initialCapabilities: matchedSeed } : {}),
+    };
+    const nextClient =
+      hasSessionAdapter && sessionAdapterRef.current
+        ? sessionAdapterRef.current.createClient(options, DaemonClient)
+        : availability
+          ? createDaemonClient(options, availability)
+          : undefined;
+    return {
+      client: nextClient,
+      seededCapabilities: nextClient ? matchedSeed : undefined,
+      normalizedBaseUrl: nextNormalizedBaseUrl,
+    };
+  }, [autoConnect, baseUrl, token, transport, availability, hasSessionAdapter]);
   const pendingDisposeRef = useRef(new Set<DaemonClient>());
   const clientRef = useRef<DaemonClient | undefined>(client);
   clientRef.current = client;
@@ -132,17 +246,48 @@ export function DaemonWorkspaceProvider({
   const capabilitiesGenerationRef = useRef(0);
   const resolvedCwdRef = useRef<string | undefined>(workspaceCwd);
 
-  const [capabilities, setCapabilities] = useState<
-    DaemonCapabilities | undefined
-  >(undefined);
+  const [capabilitiesSnapshot, setCapabilitiesSnapshot] = useState<
+    | {
+        client: DaemonClient;
+        capabilities: DaemonCapabilities;
+      }
+    | undefined
+  >(() =>
+    client && seededCapabilities
+      ? { client, capabilities: seededCapabilities }
+      : undefined,
+  );
+  const capabilities =
+    capabilitiesSnapshot?.client === client
+      ? capabilitiesSnapshot?.capabilities
+      : undefined;
   const [brand, setBrand] = useState<DaemonBrand | undefined>(undefined);
   const [brandSettled, setBrandSettled] = useState(false);
-  const [status, setStatus] = useState<DaemonWorkspaceStatus>(
-    autoConnect ? 'connecting' : 'idle',
+  const [status, setStatus] = useState<DaemonWorkspaceStatus>(() =>
+    client && seededCapabilities
+      ? 'connected'
+      : autoConnect
+        ? 'connecting'
+        : 'idle',
   );
   const statusRef = useRef(status);
   statusRef.current = status;
   const [error, setError] = useState<Error | undefined>(undefined);
+
+  const [connectionClient, setConnectionClient] = useState<
+    DaemonClient | undefined
+  >(client);
+  if (connectionClient !== client) {
+    setConnectionClient(client);
+    setError(undefined);
+    if (client && seededCapabilities) {
+      setCapabilitiesSnapshot({ client, capabilities: seededCapabilities });
+      setStatus('connected');
+    } else {
+      setCapabilitiesSnapshot(undefined);
+      setStatus(client ? 'connecting' : 'idle');
+    }
+  }
 
   // Reset the brand in the RENDER that observes a new client, not in the
   // passive effect: children's effects run before this provider's, so an
@@ -163,7 +308,9 @@ export function DaemonWorkspaceProvider({
     }
     if (capabilitiesClientRef.current !== client) {
       capabilitiesClientRef.current = client;
-      capabilitiesPromiseRef.current = undefined;
+      capabilitiesPromiseRef.current = seededCapabilities
+        ? Promise.resolve(seededCapabilities)
+        : undefined;
       capabilitiesGenerationRef.current++;
     }
     if (!capabilitiesPromiseRef.current) {
@@ -176,11 +323,11 @@ export function DaemonWorkspaceProvider({
       capabilitiesPromiseRef.current = promise;
     }
     return capabilitiesPromiseRef.current;
-  }, [client]);
+  }, [client, seededCapabilities]);
 
   // Force a fresh capabilities fetch and update state. `getCapabilities`
-  // memoizes its first in-flight promise and only feeds `setCapabilities`
-  // from the mount effect, so callers that mutate capabilities at runtime
+  // memoizes its first in-flight promise and only updates state from the
+  // mount effect, so callers that mutate capabilities at runtime
   // (e.g. registering a workspace) would otherwise see no change until a
   // full reload. This bypasses the cache, replaces the cached promise so
   // later `getCapabilities` callers see the new value too, and pushes the
@@ -217,7 +364,7 @@ export function DaemonWorkspaceProvider({
         ) {
           return followAcceptedSuccessor();
         }
-        setCapabilities(caps);
+        setCapabilitiesSnapshot({ client, capabilities: caps });
         setStatus('connected');
         setError(undefined);
         return caps;
@@ -240,9 +387,6 @@ export function DaemonWorkspaceProvider({
 
   useEffect(() => {
     if (!client) return undefined;
-    setStatus('connecting');
-    setError(undefined);
-    setCapabilities(undefined);
 
     // Cancel any pending deferred disposal from a previous cleanup (handles
     // React StrictMode double-invocation: the first cleanup schedules a
@@ -251,6 +395,38 @@ export function DaemonWorkspaceProvider({
     pending.delete(client);
 
     let disposed = false;
+    const disposeClient = () => {
+      disposed = true;
+      // Defer disposal by one microtask. In StrictMode the synchronous
+      // re-mount cancels disposal before the microtask fires, preserving
+      // the memoized client. On real unmount or client replacement no
+      // cancellation occurs and disposal proceeds.
+      pending.add(client);
+      queueMicrotask(() => {
+        if (pending.delete(client)) {
+          client.dispose();
+          availability?.dispose();
+        }
+      });
+    };
+
+    if (normalizedBaseUrl.length > 0) {
+      consumedBaseUrlsRef.current.add(normalizedBaseUrl);
+    }
+
+    if (seededCapabilities) {
+      if (capabilitiesClientRef.current !== client) {
+        capabilitiesClientRef.current = client;
+        capabilitiesPromiseRef.current = Promise.resolve(seededCapabilities);
+        capabilitiesGenerationRef.current++;
+      }
+      return disposeClient;
+    }
+
+    setStatus('connecting');
+    setError(undefined);
+    setCapabilitiesSnapshot(undefined);
+
     const initialPromise = getCapabilities();
     const initialGeneration = capabilitiesGenerationRef.current;
     void initialPromise
@@ -262,7 +438,7 @@ export function DaemonWorkspaceProvider({
           capabilitiesClientRef.current === client &&
           capabilitiesPromiseRef.current === initialPromise
         ) {
-          setCapabilities(caps);
+          setCapabilitiesSnapshot({ client, capabilities: caps });
           setStatus('connected');
         }
       })
@@ -278,21 +454,14 @@ export function DaemonWorkspaceProvider({
         }
       });
 
-    return () => {
-      disposed = true;
-      // Defer disposal by one microtask. In StrictMode the synchronous
-      // re-mount cancels disposal before the microtask fires, preserving
-      // the memoized client. On real unmount or client replacement no
-      // cancellation occurs and disposal proceeds.
-      pending.add(client);
-      queueMicrotask(() => {
-        if (pending.delete(client)) {
-          client.dispose();
-          availability?.dispose();
-        }
-      });
-    };
-  }, [client, getCapabilities, availability]);
+    return disposeClient;
+  }, [
+    client,
+    normalizedBaseUrl,
+    seededCapabilities,
+    getCapabilities,
+    availability,
+  ]);
 
   // Brand is fetched beside capabilities but deliberately stays out of the
   // connection status machine. An older daemon without `GET /brand`, a logo the
@@ -426,10 +595,11 @@ export function DaemonWorkspaceProvider({
       // snapshot overwrite a newer refreshCapabilities result. Only a probe
       // that repairs the connection may replace the cached capabilities.
       if (caps && (recovered || statusRef.current !== 'connected')) {
+        client.seedCapabilities?.(caps, 'live');
         capabilitiesClientRef.current = client;
         capabilitiesGenerationRef.current++;
         capabilitiesPromiseRef.current = Promise.resolve(caps);
-        setCapabilities(caps);
+        setCapabilitiesSnapshot({ client, capabilities: caps });
         setStatus('connected');
         setError(undefined);
         if (recovered) refreshBrandRef.current();
@@ -474,6 +644,7 @@ export function DaemonWorkspaceProvider({
       client,
       token,
       baseUrl,
+      restFetch: transport?.restFetch,
       workspaceCwd: capabilities?.workspaceCwd ?? workspaceCwd,
       status,
       error,
@@ -489,6 +660,7 @@ export function DaemonWorkspaceProvider({
     client,
     token,
     baseUrl,
+    transport,
     workspaceCwd,
     status,
     error,
@@ -506,7 +678,9 @@ export function DaemonWorkspaceProvider({
       value={client ? availability : undefined}
     >
       <DaemonWorkspaceContext.Provider value={contextValue}>
-        {children}
+        <ComposerWorkspaceProvider value={contextValue}>
+          {children}
+        </ComposerWorkspaceProvider>
       </DaemonWorkspaceContext.Provider>
     </DaemonAvailabilityContext.Provider>
   );
