@@ -65,9 +65,9 @@
 #### 有界并发执行器（`worktree-cleanup-runner.ts`）与向导（`WorktreeCleanupWizard.tsx`）
 
 - 在 `GitWorktreesDialog` 内部渲染三段式内联向导面板（`preview` → `running` → `summary`），避免在 `DialogShell` 内嵌套多层弹窗：
-  1. **预览阶段（`preview`）**：展示待清理清单与总数，支持逐项取消勾选，同时显示自动跳过的受保护条目统计，并明确说明使用 `force: false` 安全删除。
+  1. **预览阶段（`preview`）**：展示待清理清单与总数，支持逐项取消勾选，同时显示自动跳过的受保护条目统计，并明确说明使用 `force: false` 安全删除。预览进行期间，底层行复选框与顶部批量清理入口均锁定，确保预览清单是本次批次的唯一目标来源。
   2. **执行阶段（`running`）**：以有界并发（默认 `4` 路）调用 `workspaceGitRemoveWorktree(path, { force: false })`，实时更新进度条与计数，提供「停止剩余任务」中止按钮（在途请求平稳收敛，未启动项计入跳过）。
-  3. **结果汇总阶段（`summary`）**：汇总「已移除 / 已跳过 / 被拒或失败」数量，逐条展示被拒/失败项的路径与原因（保留 `worktree_dirty`、`worktree_in_use`、`worktree_locked`、`worktree_submodules` 等结构化拒绝码及 `directoryRemains` 提示），完成后自动刷新列表。
+  3. **结果汇总阶段（`summary`）**：汇总「已移除 / 已跳过 / 被拒或失败」数量，逐条展示被拒/失败项的路径与原因（保留 `worktree_dirty`、`worktree_in_use`、`worktree_locked`、`worktree_nested_repository` 等结构化拒绝码及 `directoryRemains` 提示），完成后自动刷新列表。
 - 保留既有单行垃圾桶按钮与被拒后的二次强制删除确认（`Remove anyway`），行为零退化。
 
 ### 2. Daemon Status 可控运维台（`components/dialogs/daemon-ops/*`）
@@ -82,8 +82,8 @@
   - 存在待审批权限请求（`pendingPermissionCount > 0`，告警色调徽标）
 - **原地控制动作**：
   - **跳转会话**：`App.tsx` 传入 `onOpenSession` 时，点击会话名称或「打开」按钮调用 `onOpenSession(session.sessionId, session.workspaceCwd)`，显式携带所属 `session.workspaceCwd`。
-  - **中止回合**（运行中会话）：点击后行内二次确认 → 调用 `client.cancel(session.sessionId, undefined, { cancelReason: 'user' })`，呈现忙碌态与结果反馈并刷新 Diagnostics。
-  - **释放加载态**（空闲会话）：对当前标签页正在查看的会话（`currentSessionId`）加保护禁用；其余空闲会话点击后行内二次确认 → 再次校验非运行态后调用 `client.closeSession(session.sessionId)`，严格按 `session.workspaceCwd` 调用 `getSessionCatalogStore(client).invalidateWorkspace(session.workspaceCwd)`（绝不误刷 primary），展示反馈并刷新 Diagnostics。
+  - **中止回合**（运行中会话）：点击后行内二次确认 → 调用 `client.cancel(session.sessionId, undefined, { cancelReason: 'user' })`，呈现忙碌态与结果反馈并刷新 Diagnostics。若确认前会话已停止运行，已展开的确认条自动撤除，之后不会重新出现。
+  - **释放加载态**（空闲会话）：对当前标签页正在查看的会话（`currentSessionId`）加保护禁用；其余空闲会话点击后行内二次确认 → 再次校验非运行态后调用 `client.closeSession(session.sessionId)`，严格按 `session.workspaceCwd` 调用 `getSessionCatalogStore(client).invalidateWorkspace(session.workspaceCwd)`（绝不误刷 primary），展示反馈并刷新 Diagnostics。若确认前会话重新变为活跃，已展开的确认条自动撤除而不是在重新空闲后复活。
 
 #### 异常告警与频道工作进程原地恢复（`daemon-ops-model.ts`、`daemon-ops-actions.ts`、`ChannelRecoveryAction.tsx`）
 
@@ -92,9 +92,9 @@
   - `ChannelWorkersCard` 中每条 `DaemonChannelWorkerGroupSnapshot` 直接携带所属 `workspaceCwd`。
   - `IssuesCard` 通过 `resolveRecoverableChannelIssue` 匹配 `report.runtime.channelWorkers`、`report.workspaces` 以及告警文案中的 `for workspace <cwd>`（按最长前缀优先匹配）。在多工作区报文（存在 `report.runtime.channelWorkers`）中，若无法解析出所属 `workspaceCwd`，返回 `null` 不展示恢复按钮，**绝不回退到 primary 工作区**；单工作区报文（无 `channelWorkers`）则显式使用 `report.daemon.workspaceCwd`。
 - **目标频道确定策略**：
-  - 部分连接失败时优先重启缺失/失败频道（`startupFailures` ∪ `requestedChannels \ channels`）；worker 退出/失败时重启全部去重后的 `requestedChannels`/`channels`/`startupFailures`。
-  - 若状态报文未列出频道名（如被截断的 `channel_restore_failed`），先通过 `client.workspaceByCwd(workspaceCwd).workspaceChannels()` 发现该工作区已配置频道后再逐个调用 `restartWorkspaceChannel(name)`。
-- 执行时展示单目标忙碌态，完成后展示行内成功/部分失败/失败反馈，并触发状态刷新而不改动后台轮询定时器。
+  - 部分连接失败时优先重启缺失/失败频道（`startupFailures` ∪ `requestedChannels \ channels`）；worker 退出/失败时重启全部去重后的 `requestedChannels`/`channels`/`startupFailures`。保留的启动选择哨兵 `all` 绝不作为频道实例名参与重启。
+  - 若状态报文未列出频道名（如被截断的 `channel_restore_failed`），先通过 `client.workspaceByCwd(workspaceCwd).workspaceChannels()` 返回的 `instances` 映射发现该工作区已配置频道（优先 `startsWithServe === true`）后再逐个调用 `restartWorkspaceChannel(name)`。解析恢复失败文案时只在顶层分号处切分，避免适配器错误括号内的分号产生幽灵频道名。
+- 执行时展示单目标忙碌态，完成后展示行内成功/部分失败/失败反馈，并触发状态刷新而不改动后台轮询定时器。在途重启结果与发起请求绑定，若解析前目标工作区（`baseUrl`）切换则丢弃旧结果。
 
 ### 3. 独立 i18n 模块（`daemon-ops-messages.ts`）
 

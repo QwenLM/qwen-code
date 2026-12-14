@@ -9,11 +9,13 @@ import type { ChannelRecoveryTarget } from './daemon-ops-model';
 
 export interface DaemonOpsWorkspaceChannelClient {
   workspaceChannels?: () => Promise<{
-    channels?: ReadonlyArray<{
-      name: string;
-      enabled?: boolean;
-      startup?: string;
-    }>;
+    instances?: Record<
+      string,
+      {
+        name?: string;
+        startsWithServe?: boolean;
+      }
+    >;
   }>;
   restartWorkspaceChannel?: (name: string) => Promise<unknown>;
 }
@@ -91,6 +93,18 @@ export async function releaseDiagnosticsSession(
   }
 }
 
+function uniqueValidChannelNames(names: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of names) {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed === 'all' || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
 /**
  * Restarts target channel(s) strictly through `client.workspaceByCwd(target.workspaceCwd)`.
  * When the status payload omitted channel names, queries `workspaceChannels()`
@@ -112,18 +126,22 @@ export async function restartWorkspaceChannels(
     throw new Error('Workspace client does not support channel restart');
   }
 
-  let channelNames = [...target.channelNames];
+  let channelNames = uniqueValidChannelNames(target.channelNames);
   if (
     channelNames.length === 0 &&
     typeof wsClient.workspaceChannels === 'function'
   ) {
     const snapshot = await wsClient.workspaceChannels();
-    const list = snapshot?.channels ?? [];
-    const preferred = list.filter(
-      (ch) => ch.startup === 'auto' || ch.enabled === true,
-    );
+    const instances = snapshot?.instances ?? {};
+    const list = Object.entries(instances)
+      .map(([key, instance]) => ({
+        name: (instance?.name ?? key).trim(),
+        startsWithServe: instance?.startsWithServe === true,
+      }))
+      .filter((instance) => instance.name !== '');
+    const preferred = list.filter((instance) => instance.startsWithServe);
     const chosen = preferred.length > 0 ? preferred : list;
-    channelNames = chosen.map((ch) => ch.name).filter((name) => Boolean(name));
+    channelNames = uniqueValidChannelNames(chosen.map((item) => item.name));
   }
 
   if (channelNames.length === 0) {

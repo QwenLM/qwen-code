@@ -41,16 +41,21 @@ const {
     }
     return {
       restartWorkspaceChannel: restart,
-      workspaceChannels: vi.fn(async () => ({ channels: [] })),
+      workspaceChannels: vi.fn(async () => ({
+        revision: 'rev-1',
+        instances: {},
+      })),
     };
   });
   const invalidateWorkspaceMock = vi.fn();
   const stateRef: {
     summaryReport: unknown;
     fullReport: unknown;
+    baseUrl: string;
   } = {
     summaryReport: null,
     fullReport: null,
+    baseUrl: 'http://localhost:4170',
   };
   const workspaceClient = {
     cancel: cancelMock,
@@ -78,7 +83,7 @@ vi.mock('../../../session-catalog/session-catalog-store.js', () => ({
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspace: () => ({
-    baseUrl: 'http://localhost:4170',
+    baseUrl: stateRef.baseUrl,
     status: 'connected' as const,
     client: workspaceClient,
   }),
@@ -265,6 +270,7 @@ beforeEach(() => {
   const reports = buildReports();
   stateRef.summaryReport = reports.summary;
   stateRef.fullReport = reports.full;
+  stateRef.baseUrl = 'http://localhost:4170';
   restartWorkspaceChannelByCwd.clear();
   vi.clearAllMocks();
 });
@@ -506,6 +512,91 @@ describe('DaemonStatusDialog operational controls', () => {
         '[data-testid="diagnostics-session-confirm-sess-idle-secondary"]',
       ),
     ).toBeNull();
+
+    // Returning to idle must not resurrect the cleared confirmation.
+    stateRef.fullReport = buildReports().full;
+    act(() => {
+      root.render(
+        <DaemonAvailabilityContext.Provider value="available">
+          <I18nProvider language="en">
+            <DaemonStatusDialog
+              initialTab="diagnostics"
+              currentSessionId="sess-current"
+            />
+          </I18nProvider>
+        </DaemonAvailabilityContext.Provider>,
+      );
+    });
+    expect(
+      container.querySelector(
+        '[data-testid="diagnostics-session-confirm-sess-idle-secondary"]',
+      ),
+    ).toBeNull();
+  });
+
+  it('clears a cancellation confirmation when the turn stops and does not rearm it when it resumes', () => {
+    mount({
+      initialTab: 'diagnostics',
+      currentSessionId: 'sess-current',
+    });
+
+    const runningRow = container.querySelector(
+      '[data-testid="diagnostics-session-row-sess-running"]',
+    )!;
+    act(() => {
+      Array.from(runningRow.querySelectorAll('button'))
+        .find((b) => b.textContent === 'Stop turn')!
+        .click();
+    });
+    expect(
+      container.querySelector(
+        '[data-testid="diagnostics-session-confirm-sess-running"]',
+      ),
+    ).not.toBeNull();
+
+    const idleReport = buildReports();
+    const idleSession = idleReport.full.full.sessions.find(
+      (s) => s.sessionId === 'sess-running',
+    )!;
+    idleSession.hasActivePrompt = false;
+    idleSession.pendingPromptCount = 0;
+    stateRef.fullReport = idleReport.full;
+    act(() => {
+      root.render(
+        <DaemonAvailabilityContext.Provider value="available">
+          <I18nProvider language="en">
+            <DaemonStatusDialog
+              initialTab="diagnostics"
+              currentSessionId="sess-current"
+            />
+          </I18nProvider>
+        </DaemonAvailabilityContext.Provider>,
+      );
+    });
+    expect(
+      container.querySelector(
+        '[data-testid="diagnostics-session-confirm-sess-running"]',
+      ),
+    ).toBeNull();
+
+    stateRef.fullReport = buildReports().full;
+    act(() => {
+      root.render(
+        <DaemonAvailabilityContext.Provider value="available">
+          <I18nProvider language="en">
+            <DaemonStatusDialog
+              initialTab="diagnostics"
+              currentSessionId="sess-current"
+            />
+          </I18nProvider>
+        </DaemonAvailabilityContext.Provider>,
+      );
+    });
+    expect(
+      container.querySelector(
+        '[data-testid="diagnostics-session-confirm-sess-running"]',
+      ),
+    ).toBeNull();
   });
 
   // The standalone Web Shell entry wraps the app in React.StrictMode, which
@@ -551,6 +642,74 @@ describe('DaemonStatusDialog operational controls', () => {
 
     expect(closeSessionMock).toHaveBeenCalledWith('sess-idle-secondary');
     expect(idleRow.textContent).toContain('Session unloaded from memory.');
+  });
+
+  it('drops an in-flight channel restart result after the workspace baseUrl changes', async () => {
+    const deferred = () => {
+      let resolve!: (value: { restarted: boolean }) => void;
+      const promise = new Promise<{ restarted: boolean }>((res) => {
+        resolve = res;
+      });
+      return { promise, resolve };
+    };
+    const first = deferred();
+    const second = deferred();
+    const firstRestart = vi.fn(() => first.promise);
+    const secondRestart = vi.fn(() => second.promise);
+    const workspaceChannels = vi.fn(async () => ({
+      revision: 'rev-1',
+      instances: {},
+    }));
+    workspaceByCwdMock
+      .mockImplementationOnce(() => ({
+        restartWorkspaceChannel: firstRestart,
+        workspaceChannels,
+      }))
+      .mockImplementationOnce(() => ({
+        restartWorkspaceChannel: secondRestart,
+        workspaceChannels,
+      }));
+
+    mount({ initialTab: 'overview' });
+    const recovery = () =>
+      container.querySelector(
+        '[data-testid="channel-recovery-issue:channel_restore_failed:/work/secondary"]',
+      )!;
+
+    act(() => {
+      recovery().querySelector('button')!.click();
+    });
+    expect(firstRestart).toHaveBeenCalledWith('github');
+
+    stateRef.baseUrl = 'http://localhost:5174';
+    act(() => {
+      root.render(
+        <DaemonAvailabilityContext.Provider value="available">
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" />
+          </I18nProvider>
+        </DaemonAvailabilityContext.Provider>,
+      );
+    });
+    act(() => {
+      recovery().querySelector('button')!.click();
+    });
+    expect(secondRestart).toHaveBeenCalledWith('github');
+
+    await act(async () => {
+      first.resolve({ restarted: true });
+      await first.promise;
+    });
+    await flush();
+    expect(recovery().textContent).not.toContain('Restarted: github');
+    expect(recovery().textContent).toContain('Restarting');
+
+    await act(async () => {
+      second.resolve({ restarted: true });
+      await second.promise;
+    });
+    await flush();
+    expect(recovery().textContent).toContain('Restarted: github');
   });
 
   it('releases a session once when confirm is activated twice in the same tick', async () => {

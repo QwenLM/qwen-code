@@ -1119,7 +1119,7 @@ function DaemonStatusDialogInner({
   const [channelRecoveryState, setChannelRecoveryState] = useState<
     Record<string, ChannelRecoveryFeedback>
   >({});
-  const channelBusyRef = useRef<Set<string>>(new Set());
+  const channelBusyRef = useRef<Map<string, symbol>>(new Map());
   const prevBaseUrlRef = useRef(workspace.baseUrl);
   useEffect(() => {
     if (prevBaseUrlRef.current === workspace.baseUrl) return;
@@ -1160,14 +1160,18 @@ function DaemonStatusDialogInner({
     }
     return (target: ChannelRecoveryTarget) => {
       if (channelBusyRef.current.has(target.key)) return;
-      channelBusyRef.current.add(target.key);
+      const requestToken = Symbol(target.key);
+      channelBusyRef.current.set(target.key, requestToken);
+      const isCurrentRequest = () =>
+        mountedRef.current &&
+        channelBusyRef.current.get(target.key) === requestToken;
       setChannelRecoveryState((prev) => ({
         ...prev,
         [target.key]: { status: 'busy' },
       }));
       void restartWorkspaceChannels(opsClient, target)
         .then((outcome) => {
-          if (!mountedRef.current) return;
+          if (!isCurrentRequest()) return;
           if (outcome.noneConfigured) {
             setChannelRecoveryState((prev) => ({
               ...prev,
@@ -1220,7 +1224,7 @@ function DaemonStatusDialogInner({
           }));
         })
         .catch((err: unknown) => {
-          if (!mountedRef.current) return;
+          if (!isCurrentRequest()) return;
           setChannelRecoveryState((prev) => ({
             ...prev,
             [target.key]: {
@@ -1232,7 +1236,9 @@ function DaemonStatusDialogInner({
           }));
         })
         .finally(() => {
-          channelBusyRef.current.delete(target.key);
+          if (channelBusyRef.current.get(target.key) === requestToken) {
+            channelBusyRef.current.delete(target.key);
+          }
         });
     };
   }, [opsClient, refreshAll, t]);

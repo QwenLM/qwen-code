@@ -165,7 +165,9 @@ function uniqueNames(names: readonly (string | undefined)[]): string[] {
   const out: string[] = [];
   for (const raw of names) {
     const trimmed = raw?.trim();
-    if (!trimmed || seen.has(trimmed)) continue;
+    // `all` is the startup-selection sentinel, never a restartable channel
+    // instance name — the daemon rejects it as invalid_channel_instance_name.
+    if (!trimmed || trimmed === 'all' || seen.has(trimmed)) continue;
     seen.add(trimmed);
     out.push(trimmed);
   }
@@ -237,22 +239,42 @@ export function resolveWorkerRecoveryTarget(
   };
 }
 
+function splitRestoreFailureEntries(raw: string): string[] {
+  const entries: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (ch === '(') depth += 1;
+    else if (ch === ')' && depth > 0) depth -= 1;
+    else if (ch === ';' && depth === 0) {
+      entries.push(raw.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  entries.push(raw.slice(start).trim());
+  return entries;
+}
+
 function parseRestoreFailedIssue(message: string): {
   workspaceCwd: string;
   channelNames: string[];
 } | null {
-  const match =
-    /^serve\.channels for workspace (.+?) were not restored:\s*(.+?)\.?$/.exec(
-      message.trim(),
-    );
-  if (!match?.[1]) return null;
-  const workspaceCwd = match[1].trim();
+  const prefix = 'serve.channels for workspace ';
+  const marker = ' were not restored: ';
+  const trimmed = message.trim();
+  if (!trimmed.startsWith(prefix)) return null;
+  const markerIdx = trimmed.indexOf(marker, prefix.length);
+  if (markerIdx < 0) return null;
+  const workspaceCwd = trimmed.slice(prefix.length, markerIdx).trim();
   if (!workspaceCwd) return null;
-  const parts = (match[2] ?? '').split(';').map((part) => part.trim());
   const names: string[] = [];
-  for (const part of parts) {
-    if (!part || /^and \d+ more$/i.test(part)) continue;
-    const parenIdx = part.indexOf('(');
+  for (const part of splitRestoreFailureEntries(
+    trimmed.slice(markerIdx + marker.length),
+  )) {
+    if (!part || /^and \d+ more\.?$/i.test(part)) continue;
+    const spacedParen = part.indexOf(' (');
+    const parenIdx = spacedParen >= 0 ? spacedParen : part.indexOf('(');
     const channel = (parenIdx >= 0 ? part.slice(0, parenIdx) : part).trim();
     if (channel) names.push(channel);
   }

@@ -93,6 +93,17 @@ export function DiagnosticsSessionControls({
     [entries, filter],
   );
 
+  useEffect(() => {
+    if (!confirming) return;
+    const entry = entries.find(
+      (item) => item.session.sessionId === confirming.sessionId,
+    );
+    const stillAllowed =
+      entry !== undefined &&
+      (confirming.action === 'cancel' ? entry.canCancel : entry.canRelease);
+    if (!stillAllowed) setConfirming(null);
+  }, [confirming, entries]);
+
   const runSessionAction = async (
     session: DaemonStatusReportSession,
     action: 'cancel' | 'release',

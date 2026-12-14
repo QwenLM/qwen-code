@@ -119,12 +119,16 @@ describe('daemon-ops-actions', () => {
     const workspaceChannels = vi
       .fn()
       .mockResolvedValueOnce({
-        channels: [
-          { name: 'github', startup: 'auto', enabled: true },
-          { name: 'manual-bot', startup: 'manual', enabled: false },
-        ],
+        revision: 'rev-1',
+        instances: {
+          github: { name: 'github', startsWithServe: true },
+          'manual-bot': { name: 'manual-bot', startsWithServe: false },
+        },
       })
-      .mockResolvedValueOnce({ channels: [] });
+      .mockResolvedValueOnce({
+        revision: 'rev-2',
+        instances: {},
+      });
     const workspaceByCwd = vi.fn(() => ({
       workspaceChannels,
       restartWorkspaceChannel,
@@ -154,5 +158,33 @@ describe('daemon-ops-actions', () => {
     );
     expect(empty.noneConfigured).toBe(true);
     expect(empty.succeeded).toEqual([]);
+  });
+
+  it('ignores the all selection sentinel and discovers concrete instances instead', async () => {
+    const restartWorkspaceChannel = vi.fn(async () => ({}));
+    const workspaceChannels = vi.fn(async () => ({
+      revision: 'rev-1',
+      instances: {
+        telegram: { name: 'telegram', startsWithServe: true },
+      },
+    }));
+    const workspaceByCwd = vi.fn(() => ({
+      workspaceChannels,
+      restartWorkspaceChannel,
+    }));
+
+    const discovered = await restartWorkspaceChannels(
+      { workspaceByCwd },
+      {
+        key: 'worker:/work/secondary',
+        workspaceCwd: '/work/secondary',
+        channelNames: ['all'],
+      },
+    );
+
+    expect(workspaceChannels).toHaveBeenCalledTimes(1);
+    expect(restartWorkspaceChannel).toHaveBeenCalledWith('telegram');
+    expect(restartWorkspaceChannel).not.toHaveBeenCalledWith('all');
+    expect(discovered.succeeded).toEqual(['telegram']);
   });
 });

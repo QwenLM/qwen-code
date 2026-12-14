@@ -65,9 +65,9 @@ Each worktree row is classified using its `DaemonGitWorktree`, loaded `DaemonGit
 #### Bounded Batch Runner (`worktree-cleanup-runner.ts`) & Wizard (`WorktreeCleanupWizard.tsx`)
 
 - Three inline stages (`preview` -> `running` -> `summary`) inside `GitWorktreesDialog` (avoiding nested modal dialogs):
-  1. **Preview**: lists every safe target with per-row checkboxes so the operator can deselect individual entries, shows the count of protected/skipped worktrees, and explicitly states `force: false`.
+  1. **Preview**: lists every safe target with per-row checkboxes so the operator can deselect individual entries, shows the count of protected/skipped worktrees, and explicitly states `force: false`. While preview is active, the underlying row checkboxes and the bar's top-level cleanup trigger are locked so the preview list remains the single source of truth for the batch.
   2. **Running**: executes `workspaceGitRemoveWorktree(path, { force: false })` with bounded concurrency (`4`), live progress bar/counters, and a **Stop remaining** abort button (in-flight requests finish cleanly; unstarted targets are reported as skipped/aborted).
-  3. **Summary**: reports counts for **Removed**, **Skipped**, and **Refused / Failed** (preserving structured daemon refusal codes such as `worktree_dirty`, `worktree_in_use`, `worktree_locked`, `worktree_submodules`, plus `directoryRemains` notices), and reloads the worktree list automatically.
+  3. **Summary**: reports counts for **Removed**, **Skipped**, and **Refused / Failed** (preserving structured daemon refusal codes such as `worktree_dirty`, `worktree_in_use`, `worktree_locked`, `worktree_nested_repository`, plus `directoryRemains` notices), and reloads the worktree list automatically.
 - Existing single-row trash button and its two-step force-remove confirmation (`Remove anyway`) remain unchanged.
 
 ### 2. Daemon Status Operational Controls (`components/dialogs/daemon-ops/*`)
@@ -82,8 +82,8 @@ Each worktree row is classified using its `DaemonGitWorktree`, loaded `DaemonGit
   - Pending permissions (`pendingPermissionCount > 0`, warning tone)
 - **In-place controls**:
   - **Open**: calls `onOpenSession(session.sessionId, session.workspaceCwd)` when wired by `App.tsx`, explicitly passing `session.workspaceCwd`.
-  - **Stop turn** (running sessions): inline two-step confirmation -> calls `client.cancel(session.sessionId, undefined, { cancelReason: 'user' })` with busy state, inline feedback, and Diagnostics reload.
-  - **Release** (idle sessions): guarded against releasing the currently open session (`currentSessionId`); inline two-step confirmation -> refuses if active/queued, calls `client.closeSession(session.sessionId)`, invalidates `session.workspaceCwd` in `SessionCatalogStore` (never primary), shows inline feedback, and reloads Diagnostics.
+  - **Stop turn** (running sessions): inline two-step confirmation -> calls `client.cancel(session.sessionId, undefined, { cancelReason: 'user' })` with busy state, inline feedback, and Diagnostics reload. The armed confirmation is cleared automatically if the session stops running before confirmation, so it cannot resurrect later.
+  - **Release** (idle sessions): guarded against releasing the currently open session (`currentSessionId`); inline two-step confirmation -> refuses if active/queued, calls `client.closeSession(session.sessionId)`, invalidates `session.workspaceCwd` in `SessionCatalogStore` (never primary), shows inline feedback, and reloads Diagnostics. If the session becomes active before confirmation, the armed confirmation is cleared rather than re-appearing once it is idle again.
 
 #### Recoverable Channel Actions (`daemon-ops-model.ts`, `daemon-ops-actions.ts`, `ChannelRecoveryAction.tsx`)
 
@@ -92,9 +92,9 @@ Each worktree row is classified using its `DaemonGitWorktree`, loaded `DaemonGit
   - On `ChannelWorkersCard`, each `DaemonChannelWorkerGroupSnapshot` carries its exact `workspaceCwd`.
   - On `IssuesCard`, `resolveRecoverableChannelIssue` matches the workspace from `report.runtime.channelWorkers`, `report.workspaces`, or the structured `for workspace <cwd>` issue text (longest-prefix match first). In multi-workspace reports (`report.runtime.channelWorkers` present), an unresolvable workspace yields `null` and renders no action button rather than ever falling back to the primary workspace. In single-workspace reports without `channelWorkers`, `report.daemon.workspaceCwd` is used explicitly.
 - **Target channel resolution**:
-  - Prefer failed/missing channels (`startupFailures` + `requestedChannels \ channels`) for partial connects; restart all distinct `requestedChannels`/`channels`/`startupFailures` for exited/failed workers.
-  - If status provides no channel names (e.g., `channel_restore_failed` with truncated message), discover configured channels via `client.workspaceByCwd(workspaceCwd).workspaceChannels()` before calling `restartWorkspaceChannel(name)`.
-- Shows per-target busy state and inline success/partial-failure/error feedback, then triggers report reload without altering background polling timers.
+  - Prefer failed/missing channels (`startupFailures` + `requestedChannels \ channels`) for partial connects; restart all distinct `requestedChannels`/`channels`/`startupFailures` for exited/failed workers. The reserved `all` startup-selection sentinel is never treated as a channel instance name.
+  - If status provides no channel names (e.g., `channel_restore_failed` with truncated message), discover configured channels from the `instances` map returned by `client.workspaceByCwd(workspaceCwd).workspaceChannels()` (preferring `startsWithServe === true`) before calling `restartWorkspaceChannel(name)`. Restore-failure message parsing splits entries only at top-level semicolons so semicolons inside adapter error parentheses cannot produce phantom channel names.
+- Shows per-target busy state and inline success/partial-failure/error feedback, then triggers report reload without altering background polling timers. In-flight restart outcomes are tagged to their request and dropped when the workspace target (`baseUrl`) changes before they resolve.
 
 ### 3. Standalone i18n Module (`daemon-ops-messages.ts`)
 

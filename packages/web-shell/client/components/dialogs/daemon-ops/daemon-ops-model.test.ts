@@ -138,15 +138,40 @@ describe('daemon-ops-model: channel recovery resolution', () => {
         code: 'channel_restore_failed',
         severity: 'warning',
         message:
-          'serve.channels for workspace /work/secondary were not restored: github (403 rate limit); dingtalk (timeout); and 2 more.',
+          'serve.channels for workspace /work/secondary were not restored: telegram (connect ECONNREFUSED 127.0.0.1:443; retried 3 times); github (403 rate limit); and 2 more.',
       },
       report,
     );
     expect(target).toEqual({
       key: 'issue:channel_restore_failed:/work/secondary',
       workspaceCwd: '/work/secondary',
-      channelNames: ['github', 'dingtalk'],
+      channelNames: ['telegram', 'github'],
       issueCode: 'channel_restore_failed',
+    });
+  });
+
+  it('drops the all selection sentinel from worker restart targets', () => {
+    expect(
+      resolveRestartTargetChannels(
+        makeWorker({
+          state: 'failed',
+          channels: ['all'],
+          requestedChannels: ['all'],
+        }),
+      ),
+    ).toEqual([]);
+    expect(
+      resolveWorkerRecoveryTarget(
+        makeWorker({
+          state: 'failed',
+          channels: ['all'],
+          requestedChannels: ['all'],
+        }),
+      ),
+    ).toEqual({
+      key: 'worker:/work/primary',
+      workspaceCwd: '/work/primary',
+      channelNames: [],
     });
   });
 

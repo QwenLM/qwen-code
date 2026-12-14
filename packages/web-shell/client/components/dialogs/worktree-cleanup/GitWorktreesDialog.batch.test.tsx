@@ -332,11 +332,30 @@ describe('GitWorktreesDialog batch governance & safe cleanup', () => {
     )!;
     expect(panel.textContent).toContain('预览安全清理 (2)');
 
+    // While previewing, the row checkbox mirrors the preview target and is
+    // locked; the bar's top-level trigger cannot re-seed the batch.
+    const triggerWhilePreviewing = container.querySelector<HTMLButtonElement>(
+      '[data-testid="worktree-safe-cleanup-trigger"]',
+    )!;
+    expect(triggerWhilePreviewing.disabled).toBe(true);
+    const orphanRow = Array.from(
+      container.querySelectorAll('[data-testid="git-worktree-row"]'),
+    ).find((row) => row.textContent?.includes('orphan-wt'))!;
+    const rowOrphanCheckbox = orphanRow.querySelector<HTMLButtonElement>(
+      'button[role="checkbox"]',
+    )!;
+    expect(rowOrphanCheckbox.disabled).toBe(true);
+    expect(rowOrphanCheckbox.dataset['state']).toBe('checked');
+
     // Uncheck orphan-wt inside preview so only merged-wt is deleted.
     const previewOrphanCheckbox = panel.querySelector<HTMLButtonElement>(
       'button[role="checkbox"][aria-label="选择工作树 orphan-wt"]',
     )!;
     act(() => previewOrphanCheckbox.click());
+    expect(panel.textContent).toContain('预览安全清理 (1)');
+    expect(rowOrphanCheckbox.dataset['state']).toBe('unchecked');
+
+    act(() => triggerWhilePreviewing.click());
     expect(panel.textContent).toContain('预览安全清理 (1)');
 
     const confirmBtn = panel.querySelector<HTMLButtonElement>(

@@ -933,7 +933,7 @@ export function GitWorktreesContent({
     visibleSafeEntries.every((entry) =>
       effectiveSelectedSafePaths.has(entry.worktree.path),
     );
-  const batchBusy = wizard.stage === 'running';
+  const batchBusy = wizard.stage === 'running' || wizard.stage === 'preview';
 
   const toggleSelectPath = useCallback((path: string) => {
     setSelectedPaths((prev) => {
@@ -1087,6 +1087,8 @@ export function GitWorktreesContent({
       ? removal
       : null;
 
+  const previewTargetPaths =
+    wizard.stage === 'preview' ? new Set(wizard.targetPaths) : null;
   // A refusal or failure being shown keeps the list on screen for it to be
   // read in, even when the refresh behind it failed.
   const answerOnScreen = Boolean(
@@ -1128,7 +1130,11 @@ export function GitWorktreesContent({
               status={statuses[worktree.path]}
               sessions={sessionsByPath.get(worktree.path) ?? NO_SESSIONS}
               governance={entry}
-              selected={effectiveSelectedSafePaths.has(worktree.path)}
+              selected={
+                previewTargetPaths
+                  ? previewTargetPaths.has(worktree.path)
+                  : effectiveSelectedSafePaths.has(worktree.path)
+              }
               batchBusy={batchBusy}
               removal={removal?.path === worktree.path ? removal : null}
               busy={removing.includes(worktree.path) || batchBusy}
