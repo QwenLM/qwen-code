@@ -138,20 +138,21 @@ function autofixPrInactiveHint(config: Config): string {
  * alias (`pdf` for a hidden `rust:pdf`) must not swallow the hint of a visible
  * skill that owns `pdf`, and a hidden `Deploy` must not swallow `deploy`.
  *
- * The live discovery cache is consulted because the collected
- * `hiddenSkillNames` misses two states that must still answer "not found": a
- * pinned turn snapshot admits only enabled skills, so a hidden skill the user
- * also disabled never reaches it, and `refreshSkills` empties the set when a
- * discovery refresh fails. The collected set remains the fallback for a skill
- * that left the cache after the last refresh. Matching only — never display.
+ * The live discovery cache is consulted because the collected spellings miss
+ * two states that must still answer "not found": a pinned turn snapshot admits
+ * only enabled skills, so a hidden skill the user also disabled never reaches
+ * it, and `refreshSkills` empties the set when a discovery refresh fails. The
+ * collected set remains the fallback for a skill that left the cache after the
+ * last refresh, and carries the authored alias too — the cache can no longer
+ * supply it in that state. Matching only — never display.
  */
 function authorHiddenResolver(
   skillManager: SkillManager,
-  hiddenSkillNames: ReadonlySet<string>,
+  hiddenSkillSpellings: ReadonlySet<string>,
 ): (name: string) => boolean {
   const cached = skillManager.getCachedSkills?.() ?? [];
   const collected = new Set(
-    [...hiddenSkillNames].map((name) => name.toLowerCase()),
+    [...hiddenSkillSpellings].map((name) => name.toLowerCase()),
   );
   return (name) => {
     // Exact registry spelling wins, so `Deploy` and `deploy` stay distinct.
@@ -210,6 +211,7 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
     description: string;
   }> = [];
   private hiddenSkillNames: Set<string> = new Set();
+  private hiddenSkillSpellings: Set<string> = new Set();
   private loadedSkillNames: Set<string> = new Set();
   private loadedTurnSkills = new WeakMap<
     TurnSkillSnapshot,
@@ -348,12 +350,14 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
         collected.pendingConditionalSkillNames;
       this.modelInvocableCommands = collected.modelInvocableCommands;
       this.hiddenSkillNames = collected.hiddenSkillNames ?? new Set();
+      this.hiddenSkillSpellings = collected.hiddenSkillSpellings ?? new Set();
     } catch (error) {
       debugLogger.warn('Failed to load skills for Skills tool:', error);
       this.availableSkills = [];
       this.pendingConditionalSkillNames = new Set();
       this.modelInvocableCommands = [];
       this.hiddenSkillNames = new Set();
+      this.hiddenSkillSpellings = new Set();
       if (options?.throwOnError) throw error;
     }
   }
@@ -472,7 +476,7 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
     // this branch to block the legitimate command path.
     const isAuthorHidden = authorHiddenResolver(
       this.skillManager,
-      this.hiddenSkillNames,
+      this.hiddenSkillSpellings,
     )(params.skill);
     if (
       !isAuthorHidden &&
@@ -968,7 +972,7 @@ class SkillQueryInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
     _signal?: AbortSignal,
     _updateOutput?: (output: ToolResultDisplay) => void,
   ): Promise<ToolResult> {
-    const { entries, pendingConditionalSkillNames, hiddenSkillNames } =
+    const { entries, pendingConditionalSkillNames, hiddenSkillSpellings } =
       await collectAvailableSkillEntries(this.skillManager, this.config);
     const rawQuery = this.params.query ?? '';
     const { matched, dropped, notFound } = searchSkillEntries(
@@ -987,7 +991,7 @@ class SkillQueryInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       const disabledNames = this.config.getDisabledSkillNames?.();
       const isAuthorHidden = authorHiddenResolver(
         this.skillManager,
-        hiddenSkillNames ?? new Set<string>(),
+        hiddenSkillSpellings ?? new Set<string>(),
       );
       for (const name of notFound) {
         if (pendingConditionalSkillNames.has(name)) {

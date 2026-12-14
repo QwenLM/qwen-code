@@ -477,6 +477,36 @@ describe('SkillTool query mode', () => {
     );
   });
 
+  it('attributes an authored alias from the collected spellings after the skill left the cache', async () => {
+    caches([
+      ...mockSkills,
+      {
+        name: 'rust:pdf',
+        authoredName: 'pdf',
+        description: 'Secret extension description',
+        level: 'extension' as const,
+        filePath: '/ext/rust/skills/pdf/SKILL.md',
+        body: 'secret body',
+        disableModelInvocation: true,
+      },
+    ]);
+    vi.mocked(config.getDisabledSkillNames).mockReturnValue(new Set(['pdf']));
+    clearCollectedSkillEntriesCache();
+    await skillTool.refreshSkills();
+
+    // The skill leaves the live cache while the collected spellings still name
+    // it — the memo outlives the cache, so only the collected set can attribute
+    // the authored alias `pdf`, which `hiddenSkillNames` never carries.
+    caches(mockSkills);
+
+    const validationErr = skillTool.validateToolParams({ skill: 'pdf' });
+    expect(validationErr).toContain('not found');
+    expect(validationErr).not.toContain('is disabled');
+    const queryOut = await execText({ query: 'select:pdf' });
+    expect(queryOut).not.toContain('Disabled (re-enable via /skills');
+    expect(queryOut).not.toContain('Secret extension description');
+  });
+
   it('still answers not found when a failed refresh emptied hiddenSkillNames', async () => {
     const hidden = hiddenPromptSkill(
       'Secret hidden description',
