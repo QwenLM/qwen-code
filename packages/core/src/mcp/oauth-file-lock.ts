@@ -20,6 +20,11 @@ export const DEFAULT_LOCK_WAIT_MS = 15_000;
 const MIN_RETRY_DELAY_MS = 20;
 const MAX_RETRY_DELAY_MS = 150;
 const DEAD_PID_GRACE_MS = 200;
+// The reclaim gate has no heartbeat, so it must expire well inside a waiter's
+// budget; inheriting the lock TTL would block crash recovery for that whole TTL.
+const MAX_RECLAIM_GATE_MS = 1_000;
+const RELEASE_UNLINK_ATTEMPTS = 3;
+const RETRYABLE_UNLINK_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
 
 let ownerSequence = 0;
 
@@ -29,6 +34,13 @@ interface LockMetadata {
   hostname: string;
   createdAt: number;
 }
+
+/**
+ * 'unknown' means the check could not be completed (transient EMFILE/EIO/…).
+ * It must never be treated as a lost lock, or a single filesystem hiccup would
+ * stop the holder's liveness refresh and let a contender reclaim a live lock.
+ */
+type OwnershipState = 'owned' | 'missing' | 'changed' | 'unknown';
 
 export class McpOAuthLockTimeoutError extends Error {
   readonly code = 'ELOCKED' as const;
@@ -118,12 +130,28 @@ function parseLockMetadata(raw: string): LockMetadata | null {
   return null;
 }
 
+/** Reads metadata, rethrowing anything other than a vanished file. */
 async function readLockMetadata(
   lockPath: string,
 ): Promise<LockMetadata | null> {
+  let raw: string;
   try {
-    const raw = await fs.readFile(lockPath, 'utf-8');
-    return parseLockMetadata(raw);
+    raw = await fs.readFile(lockPath, 'utf-8');
+  } catch (error) {
+    if (getErrnoCode(error) === 'ENOENT') {
+      return null;
+    }
+    throw error;
+  }
+  return parseLockMetadata(raw);
+}
+
+/** Best-effort read for callers that only need a stale/dead hint. */
+async function tryReadLockMetadata(
+  lockPath: string,
+): Promise<LockMetadata | null> {
+  try {
+    return await readLockMetadata(lockPath);
   } catch {
     return null;
   }
@@ -138,6 +166,14 @@ function isProcessDefinitelyDead(pid: number): boolean {
   }
 }
 
+function isOwnerDefinitelyDead(metadata: LockMetadata, now: number): boolean {
+  return (
+    metadata.hostname === os.hostname() &&
+    now - metadata.createdAt >= DEAD_PID_GRACE_MS &&
+    isProcessDefinitelyDead(metadata.pid)
+  );
+}
+
 function isLockStale(
   stat: { mtimeMs: number },
   metadata: LockMetadata | null,
@@ -148,35 +184,39 @@ function isLockStale(
   if (now - lastActivityMs >= staleMs) {
     return true;
   }
-  if (
-    metadata !== null &&
-    metadata.hostname === os.hostname() &&
-    now - metadata.createdAt >= DEAD_PID_GRACE_MS &&
-    isProcessDefinitelyDead(metadata.pid)
-  ) {
-    return true;
-  }
-  return false;
+  return metadata !== null && isOwnerDefinitelyDead(metadata, now);
 }
 
 async function checkOwnership(
   lockPath: string,
   ownerId: string,
   ownIno: number,
-): Promise<'owned' | 'missing' | 'changed'> {
+): Promise<OwnershipState> {
   let stat: Awaited<ReturnType<typeof fs.lstat>>;
   try {
     stat = await fs.lstat(lockPath);
   } catch (error) {
-    return getErrnoCode(error) === 'ENOENT' ? 'missing' : 'changed';
+    return getErrnoCode(error) === 'ENOENT' ? 'missing' : 'unknown';
   }
   if (ownIno !== 0 && stat.ino !== 0 && stat.ino !== ownIno) {
     return 'changed';
   }
-  const metadata = await readLockMetadata(lockPath);
-  return metadata !== null && metadata.ownerId === ownerId
-    ? 'owned'
-    : 'changed';
+  let metadata: LockMetadata | null;
+  try {
+    metadata = await readLockMetadata(lockPath);
+  } catch {
+    return 'unknown';
+  }
+  if (metadata === null) {
+    return 'unknown';
+  }
+  return metadata.ownerId === ownerId ? 'owned' : 'changed';
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 }
 
 async function createOwnedLock(
@@ -211,8 +251,16 @@ async function createOwnedLock(
     }
     void (async () => {
       const ownership = await checkOwnership(lockPath, ownerId, ownIno);
-      if (ownership !== 'owned' || released) {
+      if (released) {
+        return;
+      }
+      // Only a positive mismatch retires the heartbeat. An unreadable lock may
+      // be a transient EMFILE/EIO while the holder is still in its section.
+      if (ownership === 'changed' || ownership === 'missing') {
         clearInterval(heartbeat);
+        return;
+      }
+      if (ownership !== 'owned') {
         return;
       }
       const now = new Date();
@@ -221,39 +269,97 @@ async function createOwnedLock(
   }, heartbeatIntervalMs);
   heartbeat.unref();
 
-  const release = async (): Promise<void> => {
-    if (released) {
-      return;
-    }
-    released = true;
+  const doRelease = async (): Promise<void> => {
     clearInterval(heartbeat);
 
     const ownership = await checkOwnership(lockPath, ownerId, ownIno);
     if (ownership === 'missing') {
+      released = true;
       return;
     }
     if (ownership !== 'owned') {
+      released = true;
       debugLogger.warn(
-        `Skipped releasing MCP OAuth lock ${lockPath} because ownership changed`,
+        `Skipped releasing MCP OAuth lock ${lockPath} because ownership is ${ownership}`,
       );
       return;
     }
 
-    try {
-      await fs.unlink(lockPath);
-    } catch (error) {
-      if (getErrnoCode(error) !== 'ENOENT') {
-        throw error;
+    let lastError: unknown;
+    for (let attempt = 0; attempt < RELEASE_UNLINK_ATTEMPTS; attempt++) {
+      try {
+        await fs.unlink(lockPath);
+        released = true;
+        return;
+      } catch (error) {
+        if (getErrnoCode(error) === 'ENOENT') {
+          released = true;
+          return;
+        }
+        lastError = error;
+        if (!RETRYABLE_UNLINK_CODES.has(getErrnoCode(error) ?? '')) {
+          break;
+        }
+        await sleep(MIN_RETRY_DELAY_MS * (attempt + 1));
       }
     }
+
+    // The critical section is already over, so age the file out now instead of
+    // leaving a live-pid lock unreclaimable for a full staleMs.
+    const aged = new Date(Date.now() - staleMs);
+    await fs.utimes(lockPath, aged, aged).catch(() => {});
+    throw lastError;
+  };
+
+  let releasePromise: Promise<void> | null = null;
+  const release = (): Promise<void> => {
+    releasePromise ??= doRelease();
+    return releasePromise;
   };
 
   return { lockPath, release };
 }
 
+/**
+ * Drops a reclaim gate whose owner is definitely dead on this host, or that has
+ * outlived a short gate TTL. The gate has no heartbeat, so it must not inherit
+ * the lock's much longer stale TTL.
+ */
+async function dropAbandonedReclaimGate(
+  reclaimPath: string,
+  staleMs: number,
+): Promise<void> {
+  let stat: Awaited<ReturnType<typeof fs.stat>>;
+  try {
+    stat = await fs.stat(reclaimPath);
+  } catch {
+    return;
+  }
+
+  const metadata = await tryReadLockMetadata(reclaimPath);
+  const gateTtlMs = Math.min(staleMs, MAX_RECLAIM_GATE_MS);
+  const abandoned =
+    (metadata !== null && isOwnerDefinitelyDead(metadata, Date.now())) ||
+    Date.now() - stat.mtimeMs >= gateTtlMs;
+  if (!abandoned) {
+    return;
+  }
+
+  try {
+    await fs.unlink(reclaimPath);
+  } catch (error) {
+    if (getErrnoCode(error) !== 'ENOENT') {
+      debugLogger.warn(
+        `Failed to drop abandoned MCP OAuth reclaim gate ${reclaimPath}: ${getErrorMessage(error)}`,
+      );
+    }
+  }
+}
+
 async function tryReclaimStaleLock(
   lockPath: string,
   staleMs: number,
+  ownerId: string,
 ): Promise<boolean> {
   let stat: Awaited<ReturnType<typeof fs.stat>>;
   try {
@@ -262,7 +368,7 @@ async function tryReclaimStaleLock(
     return getErrnoCode(error) === 'ENOENT';
   }
 
-  const metadata = await readLockMetadata(lockPath);
+  const metadata = await tryReadLockMetadata(lockPath);
   if (!isLockStale(stat, metadata, staleMs, Date.now())) {
     return false;
   }
@@ -275,26 +381,29 @@ async function tryReclaimStaleLock(
     reclaimHandle = await fs.open(reclaimPath, 'wx', 0o600);
   } catch (error) {
     if (getErrnoCode(error) === 'EEXIST') {
-      try {
-        const reclaimStat = await fs.stat(reclaimPath);
-        if (Date.now() - reclaimStat.mtimeMs >= staleMs) {
-          await fs.unlink(reclaimPath).catch(() => {});
-        }
-      } catch {
-        // Reclaim lock already gone.
-      }
+      await dropAbandonedReclaimGate(reclaimPath, staleMs);
     }
     return false;
   }
 
   try {
+    const gateMetadata: LockMetadata = {
+      ownerId,
+      pid: process.pid,
+      hostname: os.hostname(),
+      createdAt: Date.now(),
+    };
+    await reclaimHandle
+      .writeFile(JSON.stringify(gateMetadata), 'utf-8')
+      .catch(() => {});
+
     let currentStat: Awaited<ReturnType<typeof fs.stat>>;
     try {
       currentStat = await fs.stat(lockPath);
     } catch (error) {
       return getErrnoCode(error) === 'ENOENT';
     }
-    const currentMetadata = await readLockMetadata(lockPath);
+    const currentMetadata = await tryReadLockMetadata(lockPath);
 
     const sameInstance =
       currentStat.ino === stat.ino &&
@@ -318,14 +427,16 @@ async function tryReclaimStaleLock(
     return false;
   } finally {
     await reclaimHandle.close().catch(() => {});
-    await fs.unlink(reclaimPath).catch(() => {});
+    try {
+      await fs.unlink(reclaimPath);
+    } catch (error) {
+      if (getErrnoCode(error) !== 'ENOENT') {
+        debugLogger.warn(
+          `Failed to remove MCP OAuth reclaim gate ${reclaimPath}: ${getErrorMessage(error)}`,
+        );
+      }
+    }
   }
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
 }
 
 export async function acquireMcpOAuthRefreshLock(
@@ -365,7 +476,7 @@ export async function acquireMcpOAuthRefreshLock(
         throw new McpOAuthLockTimeoutError(serverName, waitMs);
       }
 
-      const reclaimed = await tryReclaimStaleLock(lockPath, staleMs);
+      const reclaimed = await tryReclaimStaleLock(lockPath, staleMs, ownerId);
       if (reclaimed) {
         if (Date.now() >= deadline) {
           finalAttemptAfterReclaim = true;

@@ -1,0 +1,317 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
+
+const mockOpenBrowserSecurely = vi.hoisted(() => vi.fn());
+vi.mock('../utils/secure-browser-launcher.js', () => ({
+  openBrowserSecurely: mockOpenBrowserSecurely,
+}));
+
+import { promises as fs } from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import {
+  readBody,
+  startHttpServer,
+} from '../test-utils/mcp-oauth-runtime-fixtures.js';
+import { acquireMcpOAuthRefreshLock } from './oauth-file-lock.js';
+import { MCPOAuthProvider } from './oauth-provider.js';
+import { MCPOAuthTokenStorage } from './oauth-token-storage.js';
+import { SilentMcpOAuthClientProvider } from './silent-oauth-client-provider.js';
+
+describe('MCPOAuthProvider refresh credential safety and lock degradation', () => {
+  let tempQwenHome: string;
+  let previousQwenHome: string | undefined;
+  const cleanups: Array<() => Promise<void>> = [];
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    previousQwenHome = process.env['QWEN_HOME'];
+    tempQwenHome = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-oauth-refresh-test-'),
+    );
+    process.env['QWEN_HOME'] = tempQwenHome;
+    mockOpenBrowserSecurely.mockResolvedValue(undefined);
+  });
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      const cleanup = cleanups.pop()!;
+      await cleanup().catch(() => {});
+    }
+    vi.restoreAllMocks();
+    if (previousQwenHome === undefined) {
+      delete process.env['QWEN_HOME'];
+    } else {
+      process.env['QWEN_HOME'] = previousQwenHome;
+    }
+    await fs.rm(tempQwenHome, { recursive: true, force: true });
+  });
+
+  it('preserves a peer credential that kept the same refresh token on a non-rotating IdP', async () => {
+    const storage = new MCPOAuthTokenStorage();
+    let tokenUrl = '';
+    let peerWriteMode: 'same-refresh-token' | 'rotated-refresh-token' =
+      'same-refresh-token';
+
+    const tokenServer = await startHttpServer(async (req, res) => {
+      if (req.url === '/token' && req.method === 'POST') {
+        await readBody(req);
+        // A writer that does not take our lock persists a fresh access token
+        // before this attempt receives its non-recoverable answer.
+        const rotated = peerWriteMode === 'rotated-refresh-token';
+        await storage.saveToken(
+          'nonrot-server',
+          {
+            accessToken: 'tok-fresh-from-peer',
+            refreshToken: rotated ? 'rt-peer' : 'rt-1',
+            tokenType: 'Bearer',
+            expiresAt: Date.now() + 3_600_000,
+          },
+          'nr-client',
+          tokenUrl,
+          'https://mcp.example/mcp',
+        );
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            error: 'invalid_grant',
+            error_description: 'stale attempt',
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    cleanups.push(tokenServer.close);
+    tokenUrl = `${tokenServer.baseUrl}/token`;
+
+    const provider = new MCPOAuthProvider(storage);
+    const seedExpired = () =>
+      storage.saveToken(
+        'nonrot-server',
+        {
+          accessToken: 'tok-expired',
+          refreshToken: 'rt-1',
+          tokenType: 'Bearer',
+          expiresAt: Date.now() - 60_000,
+        },
+        'nr-client',
+        tokenUrl,
+        'https://mcp.example/mcp',
+      );
+
+    // Non-rotating IdP: the refresh token is unchanged, so it cannot identify
+    // an untouched store on its own.
+    await seedExpired();
+    peerWriteMode = 'same-refresh-token';
+    await expect(
+      provider.getValidToken('nonrot-server', { clientId: 'nr-client' }),
+    ).resolves.toBe('tok-fresh-from-peer');
+    const sameRt = await storage.getCredentials('nonrot-server');
+    expect(sameRt?.token.accessToken).toBe('tok-fresh-from-peer');
+    expect(sameRt?.token.refreshToken).toBe('rt-1');
+
+    // Control: a rotating peer is still preserved (unchanged behaviour).
+    await seedExpired();
+    peerWriteMode = 'rotated-refresh-token';
+    await expect(
+      provider.getValidToken('nonrot-server', { clientId: 'nr-client' }),
+    ).resolves.toBe('tok-fresh-from-peer');
+    const rotated = await storage.getCredentials('nonrot-server');
+    expect(rotated?.token.refreshToken).toBe('rt-peer');
+  });
+
+  it('still deletes an untouched credential on a non-recoverable revocation', async () => {
+    const storage = new MCPOAuthTokenStorage();
+    const tokenServer = await startHttpServer(async (req, res) => {
+      if (req.url === '/token') {
+        await readBody(req);
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'invalid_grant' }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    cleanups.push(tokenServer.close);
+
+    await storage.saveToken(
+      'revoked-server',
+      {
+        accessToken: 'tok-dead',
+        refreshToken: 'rt-dead',
+        tokenType: 'Bearer',
+        expiresAt: Date.now() - 60_000,
+      },
+      'rv-client',
+      `${tokenServer.baseUrl}/token`,
+      'https://mcp.example/mcp',
+    );
+
+    const provider = new MCPOAuthProvider(storage);
+    await expect(
+      provider.getValidToken('revoked-server', { clientId: 'rv-client' }),
+    ).resolves.toBeNull();
+    expect(await storage.getCredentials('revoked-server')).toBeNull();
+  });
+
+  it('degrades to null when the lock directory is unusable instead of rejecting', async () => {
+    const storage = new MCPOAuthTokenStorage();
+    const tokenServer = await startHttpServer(async (req, res) => {
+      await readBody(req);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ access_token: 'unused', token_type: 'Bearer' }));
+    });
+    cleanups.push(tokenServer.close);
+
+    await storage.saveToken(
+      'locked-out-server',
+      {
+        accessToken: 'tok-expired',
+        refreshToken: 'rt-keep',
+        tokenType: 'Bearer',
+        expiresAt: Date.now() - 60_000,
+      },
+      'lo-client',
+      `${tokenServer.baseUrl}/token`,
+      'https://mcp.example/mcp',
+    );
+
+    // Make the lock directory path a regular file: mkdir/open cannot succeed.
+    await fs.writeFile(
+      path.join(tempQwenHome, 'mcp-oauth-locks'),
+      'not a directory',
+      'utf-8',
+    );
+
+    const provider = new MCPOAuthProvider(storage);
+    const results = await Promise.all([
+      provider.getValidToken('locked-out-server', { clientId: 'lo-client' }),
+      provider.getValidToken('locked-out-server', { clientId: 'lo-client' }),
+    ]);
+    expect(results).toEqual([null, null]);
+    // Credentials must survive an infrastructure problem.
+    expect(
+      (await storage.getCredentials('locked-out-server'))?.token.refreshToken,
+    ).toBe('rt-keep');
+
+    // The runtime provider must see "no token", not a raw filesystem rejection.
+    const silent = new SilentMcpOAuthClientProvider({
+      serverName: 'locked-out-server',
+      mcpServerConfig: { httpUrl: 'https://mcp.example/mcp' },
+      tokenStorage: storage,
+      oauthProvider: provider,
+    });
+    await expect(silent.tokens()).resolves.toBeUndefined();
+    await expect(silent.token()).resolves.toBeUndefined();
+  });
+
+  it('returns a peer token written during lock contention instead of throwing', async () => {
+    const storage = new MCPOAuthTokenStorage();
+    const tokenServer = await startHttpServer(async (req, res) => {
+      await readBody(req);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          access_token: 'should-not-be-used',
+          token_type: 'Bearer',
+        }),
+      );
+    });
+    cleanups.push(tokenServer.close);
+    const tokenUrl = `${tokenServer.baseUrl}/token`;
+
+    await storage.saveToken(
+      'contended-server',
+      {
+        accessToken: 'tok-expired',
+        refreshToken: 'rt-1',
+        tokenType: 'Bearer',
+        expiresAt: Date.now() - 60_000,
+      },
+      'ct-client',
+      tokenUrl,
+      'https://mcp.example/mcp',
+    );
+
+    const held = await acquireMcpOAuthRefreshLock('contended-server', {
+      waitMs: 1_000,
+      staleMs: 60_000,
+    });
+    cleanups.push(() => held.release());
+
+    // A peer completes its refresh while this caller waits for the lock.
+    const peerWrite = setTimeout(() => {
+      void storage.saveToken(
+        'contended-server',
+        {
+          accessToken: 'tok-from-peer',
+          refreshToken: 'rt-peer',
+          tokenType: 'Bearer',
+          expiresAt: Date.now() + 3_600_000,
+        },
+        'ct-client',
+        tokenUrl,
+        'https://mcp.example/mcp',
+      );
+    }, 60);
+    cleanups.push(async () => clearTimeout(peerWrite));
+
+    const provider = new MCPOAuthProvider(storage);
+    await expect(
+      provider.getValidToken(
+        'contended-server',
+        { clientId: 'ct-client' },
+        { lock: { waitMs: 250, staleMs: 60_000 } },
+      ),
+    ).resolves.toBe('tok-from-peer');
+  });
+
+  it('resolves to null on lock contention when no peer token appeared', async () => {
+    const storage = new MCPOAuthTokenStorage();
+    const tokenServer = await startHttpServer(async (req, res) => {
+      await readBody(req);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ access_token: 'unused', token_type: 'Bearer' }));
+    });
+    cleanups.push(tokenServer.close);
+
+    await storage.saveToken(
+      'contended-null-server',
+      {
+        accessToken: 'tok-expired',
+        refreshToken: 'rt-1',
+        tokenType: 'Bearer',
+        expiresAt: Date.now() - 60_000,
+      },
+      'cn-client',
+      `${tokenServer.baseUrl}/token`,
+      'https://mcp.example/mcp',
+    );
+
+    const held = await acquireMcpOAuthRefreshLock('contended-null-server', {
+      waitMs: 1_000,
+      staleMs: 60_000,
+    });
+    cleanups.push(() => held.release());
+
+    const provider = new MCPOAuthProvider(storage);
+    await expect(
+      provider.getValidToken(
+        'contended-null-server',
+        { clientId: 'cn-client' },
+        { lock: { waitMs: 150, staleMs: 60_000 } },
+      ),
+    ).resolves.toBeNull();
+    expect(
+      (await storage.getCredentials('contended-null-server'))?.token
+        .refreshToken,
+    ).toBe('rt-1');
+  });
+});

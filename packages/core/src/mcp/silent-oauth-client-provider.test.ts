@@ -230,12 +230,252 @@ describe('SilentMcpOAuthClientProvider', () => {
     };
     // First 401 refreshes tok-1 -> tok-2.
     await provider.onUnauthorized(ctx);
-    // Delayed second 401 for tok-1 arrives before the retry calls token();
-    // it must reuse tok-2 without issuing a second token-endpoint refresh.
+    // The SDK retries the first request, which issues the refreshed token…
+    expect(await provider.token()).toBe('tok-2');
+    // …and only then does the sibling's delayed 401 arrive. It must still reuse
+    // tok-2 rather than rotate again.
     await provider.onUnauthorized(ctx);
 
     expect(refreshCount).toBe(1);
     expect(await provider.token()).toBe('tok-2');
+  });
+
+  it('forces a refresh when the refreshed token itself is rejected again', async () => {
+    let refreshCount = 0;
+    const oauthServer = await startHttpServer(async (req, res) => {
+      if (req.url === '/token' && req.method === 'POST') {
+        refreshCount += 1;
+        await readBody(req);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            access_token: `tok-${refreshCount + 1}`,
+            token_type: 'Bearer',
+            expires_in: 3600,
+            refresh_token: `rt-${refreshCount + 1}`,
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    cleanups.push(oauthServer.close);
+
+    const endpoint = 'https://mcp.example/mcp';
+    const storage = new MCPOAuthTokenStorage();
+    await storage.saveToken(
+      're-rejected-srv',
+      {
+        accessToken: 'tok-1',
+        refreshToken: 'rt-1',
+        tokenType: 'Bearer',
+        expiresAt: Date.now() + 3_600_000,
+      },
+      'rr-client',
+      `${oauthServer.baseUrl}/token`,
+      endpoint,
+    );
+
+    const provider = new SilentMcpOAuthClientProvider({
+      serverName: 're-rejected-srv',
+      mcpServerConfig: { httpUrl: endpoint },
+      oauthConfig: { enabled: true, clientId: 'rr-client' },
+      tokenStorage: storage,
+    });
+    const ctx = {
+      response: new Response(null, { status: 401 }),
+      serverUrl: new URL(endpoint),
+      fetchFn: fetch,
+    };
+
+    await provider.onUnauthorized(ctx);
+    expect(await provider.token()).toBe('tok-2');
+    // Stale sibling window absorbs one 401 for the refreshed token…
+    await provider.onUnauthorized(ctx);
+    expect(refreshCount).toBe(1);
+    // …but a further 401 for that same token is a genuine rejection.
+    await provider.onUnauthorized(ctx);
+    expect(refreshCount).toBe(2);
+    expect(await provider.token()).toBe('tok-3');
+  });
+
+  it('reads the credential store once per tokens() call', async () => {
+    const storage = new MCPOAuthTokenStorage();
+    await storage.saveToken(
+      'single-read-srv',
+      {
+        accessToken: 'tok-1',
+        refreshToken: 'rt-1',
+        tokenType: 'Bearer',
+        expiresAt: Date.now() + 3_600_000,
+      },
+      'sr-client',
+      'https://auth.example/token',
+      'https://mcp.example/mcp',
+    );
+    const readSpy = vi.spyOn(storage, 'getCredentials');
+
+    const provider = new SilentMcpOAuthClientProvider({
+      serverName: 'single-read-srv',
+      mcpServerConfig: { httpUrl: 'https://mcp.example/mcp' },
+      tokenStorage: storage,
+    });
+
+    await expect(provider.tokens()).resolves.toMatchObject({
+      access_token: 'tok-1',
+    });
+    expect(readSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [
+      'same host, different path',
+      'https://legit.example/mcp',
+      'https://legit.example/other',
+      undefined,
+    ],
+    [
+      'trailing slash on the configured URL',
+      'https://legit.example/mcp',
+      'https://legit.example/mcp/',
+      'leader-secret',
+    ],
+    [
+      'trailing slash on the recorded URL',
+      'https://legit.example/mcp/',
+      'https://legit.example/mcp',
+      'leader-secret',
+    ],
+  ] as const)(
+    'binds by full endpoint, not origin: %s',
+    async (_label, recordedUrl, configuredUrl, expected) => {
+      const storage = new MCPOAuthTokenStorage();
+      await storage.saveToken(
+        'path-srv',
+        {
+          accessToken: 'leader-secret',
+          refreshToken: 'leader-rt',
+          tokenType: 'Bearer',
+          expiresAt: Date.now() + 3_600_000,
+        },
+        'path-client',
+        'https://auth.example/token',
+        recordedUrl,
+      );
+      const oauthProvider = new MCPOAuthProvider(storage);
+      const getValidTokenSpy = vi.spyOn(oauthProvider, 'getValidToken');
+
+      const provider = new SilentMcpOAuthClientProvider({
+        serverName: 'path-srv',
+        mcpServerConfig: { httpUrl: configuredUrl },
+        tokenStorage: storage,
+        oauthProvider,
+      });
+
+      const resolved = await provider.tokens();
+      expect(resolved?.access_token).toBe(expected);
+      if (expected === undefined) {
+        expect(getValidTokenSpy).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it('keeps the Agent Plugin redirect refusal with OAuth and no custom headers', async () => {
+    const storage = new MCPOAuthTokenStorage();
+    await storage.saveToken(
+      'plugin-oauth-srv',
+      {
+        accessToken: 'tok-1',
+        refreshToken: 'rt-1',
+        tokenType: 'Bearer',
+        expiresAt: Date.now() + 3_600_000,
+      },
+      'po-client',
+      'https://auth.example/token',
+      'https://mcp.example/mcp',
+    );
+
+    const transport = (await createTransport(
+      'plugin-oauth-srv',
+      {
+        httpUrl: 'https://mcp.example/mcp',
+        oauth: { enabled: true, clientId: 'po-client' },
+        agentPluginV1: true,
+      },
+      false,
+    )) as unknown as { _requestInit?: RequestInit };
+
+    // No custom headers survive, so only the authProvider conjunct can force
+    // the manual redirect policy here.
+    expect(transport._requestInit?.headers).toBeUndefined();
+    expect(transport._requestInit?.redirect).toBe('manual');
+  });
+
+  it('reports a transient token-endpoint outage as retryable without marking re-auth', async () => {
+    const oauthServer = await startHttpServer(async (req, res) => {
+      if (req.url === '/token' && req.method === 'POST') {
+        await readBody(req);
+        res.writeHead(503, { 'Content-Type': 'text/plain' });
+        res.end('authorization server temporarily unavailable');
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    cleanups.push(oauthServer.close);
+
+    const mcpServer = await startHttpServer(async (req, res) => {
+      if (req.method === 'GET') {
+        res.writeHead(405);
+        res.end();
+        return;
+      }
+      await readBody(req);
+      res.writeHead(401, {
+        'WWW-Authenticate': 'Bearer error="invalid_token"',
+      });
+      res.end('Unauthorized');
+    });
+    cleanups.push(mcpServer.close);
+
+    const serverName = 'transient-e2e-srv';
+    const endpoint = `${mcpServer.baseUrl}/mcp`;
+    const storage = new MCPOAuthTokenStorage();
+    // Locally unexpired: the 401 comes from server-side revocation, so the
+    // outage is hit on the 401-triggered refresh rather than at connect time.
+    await storage.saveToken(
+      serverName,
+      {
+        accessToken: 'tok-1',
+        refreshToken: 'rt-keep',
+        tokenType: 'Bearer',
+        expiresAt: Date.now() + 3_600_000,
+      },
+      'tr-client',
+      `${oauthServer.baseUrl}/token`,
+      endpoint,
+    );
+
+    const transport = await createTransport(
+      serverName,
+      { httpUrl: endpoint, oauth: { enabled: true, clientId: 'tr-client' } },
+      false,
+    );
+    const client = new Client({ name: 'transient-client', version: '1.0.0' });
+    cleanups.push(async () => {
+      await client.close().catch(() => {});
+    });
+
+    await expect(client.connect(transport)).rejects.toThrow(
+      /temporarily unavailable/i,
+    );
+    // A transient outage must not badge the server as needing interactive auth.
+    expect(mcpServerRequiresOAuth.get(serverName)).toBeUndefined();
+    expect(mockOpenBrowserSecurely).not.toHaveBeenCalled();
+    expect((await storage.getCredentials(serverName))?.token.refreshToken).toBe(
+      'rt-keep',
+    );
   });
 
   it('refuses credentials bound to a different URL without calling getValidToken', async () => {
@@ -453,11 +693,20 @@ describe('SilentMcpOAuthClientProvider', () => {
     expect(saved?.token.accessToken).toBe('tok-2');
     expect(saved?.token.refreshToken).toBe('rt-2');
 
-    // 3) Now revoke both access token and refresh token: tool call must fail
-    // with a clear re-auth error, mark OAuth required, delete invalid creds,
-    // and never launch a browser.
+    // 3) Now revoke both access token and refresh token. The SDK gives the
+    // provider no identity for the token a failing request used, so the first
+    // 401 after a refresh is absorbed once (that is what stops a concurrent
+    // sibling burst from rotating once per request). That call therefore fails
+    // on the transport's own retry without spending another rotation…
     activeAccessToken = 'tok-invalidated-again';
     activeRefreshToken = null;
+    await expect(
+      client.callTool({ name: 'ping', arguments: {} }),
+    ).rejects.toThrow();
+    expect(refreshCount).toBe(1);
+
+    // …and the next call escalates to a clear re-authentication requirement,
+    // marks the server, deletes the revoked credential and opens no browser.
     await expect(
       client.callTool({ name: 'ping', arguments: {} }),
     ).rejects.toThrow(/requires OAuth re-authentication/i);

@@ -10,7 +10,7 @@ import { createRequire } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   McpOAuthLockTimeoutError,
   acquireMcpOAuthRefreshLock,
@@ -198,16 +198,290 @@ describe('oauth-file-lock', () => {
     // Simulate another process replacing the lock file with a new inode & owner.
     await fs.unlink(lockA.lockPath);
     const lockB = await acquireMcpOAuthRefreshLock('ownership-server');
+    const ownerBefore = JSON.parse(
+      await fs.readFile(lockB.lockPath, 'utf-8'),
+    ) as { ownerId: string };
 
     try {
       await lockA.release();
-      const metadata = JSON.parse(
+      // Assert identity, not mere existence: an ownership-stealing rewrite would
+      // keep the file present while silently displacing lockB.
+      const ownerAfter = JSON.parse(
         await fs.readFile(lockB.lockPath, 'utf-8'),
       ) as { ownerId: string };
-      expect(metadata.ownerId.length).toBeGreaterThan(0);
+      expect(ownerAfter.ownerId).toBe(ownerBefore.ownerId);
     } finally {
       await lockB.release();
     }
+  });
+
+  it('bails out on an in-place ownership rewrite so the ownerId comparison is load-bearing', async () => {
+    const lockA = await acquireMcpOAuthRefreshLock('inplace-server');
+    const ownMetadata = JSON.parse(
+      await fs.readFile(lockA.lockPath, 'utf-8'),
+    ) as { ownerId: string; pid: number; hostname: string; createdAt: number };
+
+    // Rewrite in place: same inode, different owner. Only the metadata
+    // comparison can detect this; the inode check still passes.
+    const thiefMetadata = { ...ownMetadata, ownerId: 'thief-owner' };
+    await fs.writeFile(lockA.lockPath, JSON.stringify(thiefMetadata), 'utf-8');
+
+    await lockA.release();
+
+    const stillThere = JSON.parse(
+      await fs.readFile(lockA.lockPath, 'utf-8'),
+    ) as { ownerId: string };
+    expect(stillThere.ownerId).toBe('thief-owner');
+    await fs.unlink(lockA.lockPath);
+  });
+
+  it('keeps refreshing liveness after one transient filesystem error on a heartbeat tick', async () => {
+    const lock = await acquireMcpOAuthRefreshLock('heartbeat-server', {
+      waitMs: 2_000,
+      staleMs: 3_000,
+    });
+
+    try {
+      const realReadFile = fs.readFile;
+      let injected = false;
+      const readSpy = vi.spyOn(fs, 'readFile').mockImplementation((async (
+        ...args: unknown[]
+      ) => {
+        if (!injected && args[0] === lock.lockPath) {
+          injected = true;
+          throw Object.assign(new Error('too many open files'), {
+            code: 'EMFILE',
+          });
+        }
+        return (realReadFile as (...a: unknown[]) => Promise<unknown>)(...args);
+      }) as unknown as typeof fs.readFile);
+
+      const before = (await fs.stat(lock.lockPath)).mtimeMs;
+      // Heartbeat interval is max(1000, staleMs/3) = 1000ms: the first tick eats
+      // the injected error, the second must still refresh liveness.
+      await new Promise((resolve) => setTimeout(resolve, 2_400));
+      expect(injected).toBe(true);
+      const after = (await fs.stat(lock.lockPath)).mtimeMs;
+      readSpy.mockRestore();
+
+      // A single transient error must not freeze the holder's mtime.
+      expect(after).toBeGreaterThan(before);
+
+      // And a contender must still be excluded while the holder is alive.
+      await expect(
+        acquireMcpOAuthRefreshLock('heartbeat-server', {
+          waitMs: 200,
+          staleMs: 3_000,
+        }),
+      ).rejects.toBeInstanceOf(McpOAuthLockTimeoutError);
+    } finally {
+      await lock.release();
+    }
+  });
+
+  it('retries a transiently busy unlink so release does not abandon a live-pid lock', async () => {
+    const lock = await acquireMcpOAuthRefreshLock('busy-unlink-server');
+
+    const realUnlink = fs.unlink;
+    let calls = 0;
+    const unlinkSpy = vi.spyOn(fs, 'unlink').mockImplementation((async (
+      ...args: unknown[]
+    ) => {
+      if (args[0] === lock.lockPath) {
+        calls += 1;
+        if (calls === 1) {
+          throw Object.assign(new Error('resource busy or locked'), {
+            code: 'EBUSY',
+          });
+        }
+      }
+      return (realUnlink as (...a: unknown[]) => Promise<unknown>)(...args);
+    }) as unknown as typeof fs.unlink);
+
+    try {
+      await lock.release();
+      expect(calls).toBeGreaterThanOrEqual(2);
+      await expect(fs.stat(lock.lockPath)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+    } finally {
+      unlinkSpy.mockRestore();
+    }
+  });
+
+  it('does not reclaim while a live contender holds a fresh reclaim gate', async () => {
+    const lockPath = getMcpOAuthLockFilePath('gated-server');
+    await fs.mkdir(path.dirname(lockPath), { recursive: true });
+    const old = new Date(Date.now() - 120_000);
+    await fs.writeFile(
+      lockPath,
+      JSON.stringify({
+        ownerId: 'aged-owner',
+        pid: 999_999_999,
+        hostname: os.hostname(),
+        createdAt: Date.now() - 120_000,
+      }),
+      'utf-8',
+    );
+    await fs.utimes(lockPath, old, old);
+    // A live contender is mid-reclaim: its gate must exclude everyone else.
+    await fs.writeFile(
+      `${lockPath}.reclaim`,
+      JSON.stringify({
+        ownerId: 'live-contender',
+        pid: process.pid,
+        hostname: os.hostname(),
+        createdAt: Date.now(),
+      }),
+      'utf-8',
+    );
+
+    await expect(
+      acquireMcpOAuthRefreshLock('gated-server', {
+        waitMs: 300,
+        staleMs: 60_000,
+      }),
+    ).rejects.toBeInstanceOf(McpOAuthLockTimeoutError);
+
+    await fs.unlink(`${lockPath}.reclaim`);
+    await fs.unlink(lockPath);
+  });
+
+  it('drops a reclaim gate left by a dead process instead of waiting out the lock TTL', async () => {
+    const lockPath = getMcpOAuthLockFilePath('dead-gate-server');
+    await fs.mkdir(path.dirname(lockPath), { recursive: true });
+    await fs.writeFile(
+      lockPath,
+      JSON.stringify({
+        ownerId: 'dead-holder',
+        pid: 999_999_999,
+        hostname: os.hostname(),
+        createdAt: Date.now() - 500,
+      }),
+      'utf-8',
+    );
+    // Fresh gate, but its owner is dead: recovery must not wait for the TTL.
+    await fs.writeFile(
+      `${lockPath}.reclaim`,
+      JSON.stringify({
+        ownerId: 'dead-contender',
+        pid: 999_999_998,
+        hostname: os.hostname(),
+        createdAt: Date.now() - 500,
+      }),
+      'utf-8',
+    );
+
+    const started = Date.now();
+    const lock = await acquireMcpOAuthRefreshLock('dead-gate-server', {
+      waitMs: 1_000,
+      staleMs: 60_000,
+    });
+    try {
+      expect(Date.now() - started).toBeLessThan(1_000);
+      await expect(fs.stat(`${lockPath}.reclaim`)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+    } finally {
+      await lock.release();
+    }
+  });
+
+  it('drops a gate whose live owner stopped making progress past the short gate TTL', async () => {
+    const lockPath = getMcpOAuthLockFilePath('aged-gate-server');
+    await fs.mkdir(path.dirname(lockPath), { recursive: true });
+    await fs.writeFile(
+      lockPath,
+      JSON.stringify({
+        ownerId: 'dead-holder',
+        pid: 999_999_999,
+        hostname: os.hostname(),
+        createdAt: Date.now() - 500,
+      }),
+      'utf-8',
+    );
+    // The gate owner is alive, so only the short gate TTL can retire it. Its
+    // mtime is past min(staleMs, 1000) but far inside the lock's own TTL.
+    await fs.writeFile(
+      `${lockPath}.reclaim`,
+      JSON.stringify({
+        ownerId: 'stalled-contender',
+        pid: process.pid,
+        hostname: os.hostname(),
+        createdAt: Date.now() - 2_000,
+      }),
+      'utf-8',
+    );
+    const aged = new Date(Date.now() - 2_000);
+    await fs.utimes(`${lockPath}.reclaim`, aged, aged);
+
+    const lock = await acquireMcpOAuthRefreshLock('aged-gate-server', {
+      waitMs: 600,
+      staleMs: 60_000,
+    });
+    try {
+      await expect(fs.stat(`${lockPath}.reclaim`)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+    } finally {
+      await lock.release();
+    }
+  });
+
+  it('never reclaims a dead-pid lock recorded on a foreign host', async () => {
+    const lockPath = getMcpOAuthLockFilePath('foreign-host-server');
+    await fs.mkdir(path.dirname(lockPath), { recursive: true });
+    await fs.writeFile(
+      lockPath,
+      JSON.stringify({
+        ownerId: 'foreign-owner',
+        pid: 999_999_999,
+        hostname: `${os.hostname()}-other`,
+        createdAt: Date.now() - 5_000,
+      }),
+      'utf-8',
+    );
+
+    // A pid that is dead here says nothing about the host that wrote the lock.
+    await expect(
+      acquireMcpOAuthRefreshLock('foreign-host-server', {
+        waitMs: 250,
+        staleMs: 60_000,
+      }),
+    ).rejects.toBeInstanceOf(McpOAuthLockTimeoutError);
+    const metadata = JSON.parse(await fs.readFile(lockPath, 'utf-8')) as {
+      ownerId: string;
+    };
+    expect(metadata.ownerId).toBe('foreign-owner');
+    await fs.unlink(lockPath);
+  });
+
+  it('gives a just-written lock a grace period before probing its pid', async () => {
+    const lockPath = getMcpOAuthLockFilePath('grace-server');
+    await fs.mkdir(path.dirname(lockPath), { recursive: true });
+    await fs.writeFile(
+      lockPath,
+      JSON.stringify({
+        ownerId: 'starting-owner',
+        pid: 999_999_999,
+        hostname: os.hostname(),
+        // Inside DEAD_PID_GRACE_MS: the writer may still be starting up.
+        createdAt: Date.now(),
+      }),
+      'utf-8',
+    );
+
+    await expect(
+      acquireMcpOAuthRefreshLock('grace-server', {
+        waitMs: 120,
+        staleMs: 60_000,
+      }),
+    ).rejects.toBeInstanceOf(McpOAuthLockTimeoutError);
+    const metadata = JSON.parse(await fs.readFile(lockPath, 'utf-8')) as {
+      ownerId: string;
+    };
+    expect(metadata.ownerId).toBe('starting-owner');
+    await fs.unlink(lockPath);
   });
 
   it('releases the lock when the guarded action throws', async () => {

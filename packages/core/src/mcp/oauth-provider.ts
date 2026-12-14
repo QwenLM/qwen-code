@@ -10,14 +10,14 @@ import { URL } from 'node:url';
 import type { EventEmitter } from 'node:events';
 import { Storage } from '../config/storage.js';
 import { openBrowserSecurely } from '../utils/secure-browser-launcher.js';
-import type { OAuthToken } from './token-storage/types.js';
+import type { OAuthCredentials, OAuthToken } from './token-storage/types.js';
 import { MCPOAuthTokenStorage } from './oauth-token-storage.js';
 import { getErrnoCode, getErrorMessage } from '../utils/errors.js';
 import { OAuthUtils } from './oauth-utils.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
-  McpOAuthLockTimeoutError,
   withMcpOAuthRefreshLock,
+  type McpOAuthLockOptions,
 } from './oauth-file-lock.js';
 import {
   MCP_OAUTH_CLIENT_NAME,
@@ -87,6 +87,9 @@ export class OAuthTokenRefreshError extends Error {
   }
 }
 
+/** Why a refresh produced no token, so callers can pick retry vs re-auth. */
+export type OAuthRefreshFailureKind = 'transient' | 'revoked';
+
 export interface GetValidTokenOptions {
   /**
    * Forces a locked refresh when the currently stored access token still
@@ -94,6 +97,16 @@ export interface GetValidTokenOptions {
    * server-side revocation or clock skew).
    */
   forceRefreshIfTokenMatches?: string;
+  /**
+   * Already-loaded credentials to reuse for the binding/freshness decision, so
+   * a per-request caller does not read the store (or the OS keychain) twice.
+   * The post-lock re-read stays a live read.
+   */
+  credentials?: OAuthCredentials | null;
+  /** Lock tuning, primarily so contention handling is testable. */
+  lock?: McpOAuthLockOptions;
+  /** Reports why a refresh yielded no token (transient outage vs revocation). */
+  onRefreshFailure?: (kind: OAuthRefreshFailureKind) => void;
 }
 
 interface CallbackBinding {
@@ -107,7 +120,8 @@ interface CallbackServerHandle {
   port: number;
   redirectUri: string;
   waitForCallback: Promise<OAuthAuthorizationResponse>;
-  isSuperseded: () => boolean;
+  /** False once superseded, timed out, or settled by a socket error. */
+  isActive: () => boolean;
   close: () => void;
 }
 
@@ -246,17 +260,22 @@ function getRefreshDedupeKey(serverName: string): string {
   return `${Storage.getMcpOAuthTokensPath()}\0${serverName}`;
 }
 
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
 function resolveCallbackBinding(
   config: MCPOAuthConfig,
   hasPreRegisteredClientId: boolean,
 ): CallbackBinding {
   if (config.redirectUri) {
     const parsed = new URL(config.redirectUri);
-    const port = parsed.port
-      ? Number(parsed.port)
-      : parsed.protocol === 'https:'
-        ? 443
-        : 80;
+    // A public redirectUri is reverse-proxied to the local listener (see
+    // docs/users/features/mcp.md), so only a loopback URI may pick its own port;
+    // otherwise the public URI flows into the OAuth URLs and we keep listening
+    // on the historical local port.
+    const port =
+      LOOPBACK_HOSTS.has(parsed.hostname) && parsed.port
+        ? Number(parsed.port)
+        : OAUTH_REDIRECT_PORT;
     return {
       port,
       callbackPath: parsed.pathname || OAUTH_REDIRECT_PATH,
@@ -484,7 +503,6 @@ export class MCPOAuthProvider {
     const bindServer = (portToTry: number): Promise<CallbackServerHandle> =>
       new Promise((resolveBind, rejectBind) => {
         let settled = false;
-        let superseded = false;
         let bound = false;
         let boundPort = portToTry;
         let resolveCallback!: (value: OAuthAuthorizationResponse) => void;
@@ -635,15 +653,10 @@ export class MCPOAuthProvider {
             `OAuth callback server listening on port ${boundPort}`,
           );
 
-          const supersedeReject = (reason?: unknown) => {
-            superseded = true;
-            settleReject(reason);
-          };
-
           // Track the active server so a newer authentication attempt can
           // supersede and reject this flow cleanly.
           activeCallbackServer = server;
-          activeCallbackReject = supersedeReject;
+          activeCallbackReject = settleReject;
 
           // Timeout after 5 minutes
           const timeoutHandle = setTimeout(
@@ -677,7 +690,7 @@ export class MCPOAuthProvider {
             port: boundPort,
             redirectUri,
             waitForCallback,
-            isSuperseded: () => superseded,
+            isActive: () => !settled,
             close,
           });
         });
@@ -1194,7 +1207,7 @@ export class MCPOAuthProvider {
         );
       }
 
-      if (!callbackServer.isSuperseded()) {
+      if (callbackServer.isActive()) {
         // Build authorization URL
         const authUrl = this.buildAuthorizationUrl(
           effectiveConfig,
@@ -1302,113 +1315,129 @@ export class MCPOAuthProvider {
     serverName: string,
     config: MCPOAuthConfig,
     needsRefresh: (token: OAuthToken) => boolean,
+    options?: GetValidTokenOptions,
   ): Promise<string | null> {
+    const reportFailure = (kind: OAuthRefreshFailureKind): void => {
+      options?.onRefreshFailure?.(kind);
+    };
     try {
-      return await withMcpOAuthRefreshLock(serverName, async () => {
-        // Double-check after acquiring the cross-process lock: a peer process
-        // may already have refreshed and persisted a new token.
-        const latestCredentials =
-          await this.tokenStorage.getCredentials(serverName);
-        if (!latestCredentials) {
-          return null;
-        }
+      return await withMcpOAuthRefreshLock(
+        serverName,
+        async () => {
+          // Double-check after acquiring the cross-process lock: a peer process
+          // may already have refreshed and persisted a new token.
+          const latestCredentials =
+            await this.tokenStorage.getCredentials(serverName);
+          if (!latestCredentials) {
+            return null;
+          }
 
-        const latestToken = latestCredentials.token;
-        if (!needsRefresh(latestToken)) {
-          debugLogger.debug(
-            `Returning token refreshed by another process for server: ${serverName}`,
-          );
-          return latestToken.accessToken;
-        }
-
-        const attemptedRefreshToken = latestToken.refreshToken;
-        const effectiveClientId = config.clientId || latestCredentials.clientId;
-        const tokenUrl = latestCredentials.tokenUrl || config.tokenUrl;
-        if (!attemptedRefreshToken || !effectiveClientId || !tokenUrl) {
-          return null;
-        }
-
-        try {
-          debugLogger.info(
-            `Refreshing expired token for MCP server: ${serverName}`,
-          );
-
-          const newTokenResponse = await this.refreshAccessToken(
-            { ...config, clientId: effectiveClientId },
-            attemptedRefreshToken,
-            tokenUrl,
-            latestCredentials.mcpServerUrl,
-          );
-
-          if (!newTokenResponse.access_token) {
-            throw new Error(
-              'No access token received from token refresh endpoint',
+          const latestToken = latestCredentials.token;
+          if (!needsRefresh(latestToken)) {
+            debugLogger.debug(
+              `Returning token refreshed by another process for server: ${serverName}`,
             );
+            return latestToken.accessToken;
           }
 
-          // Update stored token
-          const newToken: OAuthToken = {
-            accessToken: newTokenResponse.access_token,
-            tokenType: newTokenResponse.token_type,
-            refreshToken:
-              newTokenResponse.refresh_token || attemptedRefreshToken,
-            scope: newTokenResponse.scope || latestToken.scope,
-          };
-
-          const expiresIn = parseExpiresIn(newTokenResponse.expires_in);
-          if (expiresIn !== undefined) {
-            newToken.expiresAt = Date.now() + expiresIn * 1000;
+          const attemptedRefreshToken = latestToken.refreshToken;
+          const effectiveClientId =
+            config.clientId || latestCredentials.clientId;
+          const tokenUrl = latestCredentials.tokenUrl || config.tokenUrl;
+          if (!attemptedRefreshToken || !effectiveClientId || !tokenUrl) {
+            reportFailure('revoked');
+            return null;
           }
 
-          await this.tokenStorage.saveToken(
-            serverName,
-            newToken,
-            effectiveClientId,
-            tokenUrl,
-            latestCredentials.mcpServerUrl,
-          );
+          try {
+            debugLogger.info(
+              `Refreshing expired token for MCP server: ${serverName}`,
+            );
 
-          return newToken.accessToken;
-        } catch (error) {
-          debugLogger.error(
-            `Failed to refresh token: ${getErrorMessage(error)}`,
-          );
-          if (isNonRecoverableRefreshError(error)) {
-            // Compare-before-delete: never delete credentials rotated by a
-            // concurrent peer process after we started our failed attempt.
-            const currentCredentials =
-              await this.tokenStorage.getCredentials(serverName);
-            if (
-              currentCredentials &&
-              currentCredentials.token.refreshToken === attemptedRefreshToken
-            ) {
-              await this.tokenStorage.deleteCredentials(serverName);
-            } else if (
-              currentCredentials &&
-              !needsRefresh(currentCredentials.token)
-            ) {
-              debugLogger.info(
-                `Preserving freshly rotated OAuth credentials for MCP server: ${serverName}`,
+            const newTokenResponse = await this.refreshAccessToken(
+              { ...config, clientId: effectiveClientId },
+              attemptedRefreshToken,
+              tokenUrl,
+              latestCredentials.mcpServerUrl,
+            );
+
+            if (!newTokenResponse.access_token) {
+              throw new Error(
+                'No access token received from token refresh endpoint',
               );
-              return currentCredentials.token.accessToken;
             }
+
+            // Update stored token
+            const newToken: OAuthToken = {
+              accessToken: newTokenResponse.access_token,
+              tokenType: newTokenResponse.token_type,
+              refreshToken:
+                newTokenResponse.refresh_token || attemptedRefreshToken,
+              scope: newTokenResponse.scope || latestToken.scope,
+            };
+
+            const expiresIn = parseExpiresIn(newTokenResponse.expires_in);
+            if (expiresIn !== undefined) {
+              newToken.expiresAt = Date.now() + expiresIn * 1000;
+            }
+
+            await this.tokenStorage.saveToken(
+              serverName,
+              newToken,
+              effectiveClientId,
+              tokenUrl,
+              latestCredentials.mcpServerUrl,
+            );
+
+            return newToken.accessToken;
+          } catch (error) {
+            debugLogger.error(
+              `Failed to refresh token: ${getErrorMessage(error)}`,
+            );
+            if (isNonRecoverableRefreshError(error)) {
+              // Compare-before-delete against the whole generation this attempt
+              // started from: a non-rotating IdP keeps the same refresh token,
+              // so the refresh token alone cannot identify an untouched store.
+              const currentCredentials =
+                await this.tokenStorage.getCredentials(serverName);
+              const currentToken = currentCredentials?.token;
+              const untouched =
+                currentToken !== undefined &&
+                currentToken.refreshToken === attemptedRefreshToken &&
+                currentToken.accessToken === latestToken.accessToken &&
+                (currentToken.expiresAt ?? 0) === (latestToken.expiresAt ?? 0);
+              if (untouched) {
+                await this.tokenStorage.deleteCredentials(serverName);
+              } else if (currentToken && !needsRefresh(currentToken)) {
+                debugLogger.info(
+                  `Preserving freshly rotated OAuth credentials for MCP server: ${serverName}`,
+                );
+                return currentToken.accessToken;
+              }
+              reportFailure('revoked');
+            } else {
+              reportFailure('transient');
+            }
+            return null;
           }
-          return null;
-        }
-      });
+        },
+        options?.lock,
+      );
     } catch (error) {
-      if (error instanceof McpOAuthLockTimeoutError) {
-        debugLogger.warn(
-          `Could not acquire OAuth refresh lock for MCP server '${serverName}': ${getErrorMessage(error)}`,
-        );
-        const currentCredentials =
-          await this.tokenStorage.getCredentials(serverName);
-        if (currentCredentials && !needsRefresh(currentCredentials.token)) {
-          return currentCredentials.token.accessToken;
-        }
-        return null;
+      // Lock contention and lock-infrastructure failures (EACCES/EROFS/ENOTDIR
+      // on the lock directory, EMFILE, …) must degrade to "no token" rather than
+      // reject: getValidToken() promises a token or null, and the rejecting
+      // promise would otherwise be handed to every coalesced caller.
+      debugLogger.warn(
+        `MCP OAuth refresh for '${serverName}' failed before reaching the token endpoint: ${getErrorMessage(error)}`,
+      );
+      const currentCredentials =
+        await this.tokenStorage.getCredentials(serverName);
+      if (currentCredentials && !needsRefresh(currentCredentials.token)) {
+        return currentCredentials.token.accessToken;
       }
-      throw error;
+      reportFailure('transient');
+      return null;
     }
   }
 
@@ -1426,7 +1455,10 @@ export class MCPOAuthProvider {
     options?: GetValidTokenOptions,
   ): Promise<string | null> {
     debugLogger.debug(`Getting valid token for server: ${serverName}`);
-    const credentials = await this.tokenStorage.getCredentials(serverName);
+    const credentials =
+      options?.credentials !== undefined
+        ? options.credentials
+        : await this.tokenStorage.getCredentials(serverName);
 
     if (!credentials) {
       debugLogger.debug(`No credentials found for server: ${serverName}`);
@@ -1451,6 +1483,7 @@ export class MCPOAuthProvider {
     const effectiveClientId = config.clientId || credentials.clientId;
     const tokenUrl = credentials.tokenUrl || config.tokenUrl;
     if (!token.refreshToken || !effectiveClientId || !tokenUrl) {
+      options?.onRefreshFailure?.('revoked');
       return null;
     }
 
@@ -1470,6 +1503,7 @@ export class MCPOAuthProvider {
       serverName,
       config,
       needsRefresh,
+      options,
     ).finally(() => {
       if (inFlightRefreshes.get(dedupeKey) === refreshPromise) {
         inFlightRefreshes.delete(dedupeKey);

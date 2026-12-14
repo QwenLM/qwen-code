@@ -15,10 +15,15 @@ import { spawn } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import * as http from 'node:http';
 import { createRequire } from 'node:module';
-import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  canBindPort,
+  occupyPort,
+  readBody,
+  startHttpServer,
+} from '../test-utils/mcp-oauth-runtime-fixtures.js';
 import { OAUTH_REDIRECT_PORT } from './constants.js';
 import { MCPOAuthProvider, type MCPOAuthConfig } from './oauth-provider.js';
 import { MCPOAuthTokenStorage } from './oauth-token-storage.js';
@@ -31,87 +36,6 @@ const oauthProviderModuleUrl = pathToFileURL(
     'oauth-provider.ts',
   ),
 ).href;
-
-interface LocalServerHandle {
-  server: http.Server;
-  port: number;
-  baseUrl: string;
-  close: () => Promise<void>;
-}
-
-async function startHttpServer(
-  handler: http.RequestListener,
-  port = 0,
-): Promise<LocalServerHandle> {
-  const server = http.createServer(handler);
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen({ port, host: '127.0.0.1' }, () => {
-      server.removeListener('error', reject);
-      resolve();
-    });
-  });
-  const addr = server.address() as net.AddressInfo;
-  return {
-    server,
-    port: addr.port,
-    baseUrl: `http://127.0.0.1:${addr.port}`,
-    close: () =>
-      new Promise<void>((resolve) => {
-        server.closeAllConnections?.();
-        server.close(() => resolve());
-      }),
-  };
-}
-
-async function readBody(req: http.IncomingMessage): Promise<string> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks).toString('utf-8');
-}
-
-async function canBindPort(port: number): Promise<boolean> {
-  const probe = net.createServer();
-  try {
-    await new Promise<void>((resolve, reject) => {
-      probe.once('error', reject);
-      probe.listen({ port, host: '127.0.0.1' }, () => resolve());
-    });
-    return true;
-  } catch {
-    return false;
-  } finally {
-    await new Promise<void>((resolve) => {
-      if (probe.listening) {
-        probe.close(() => resolve());
-      } else {
-        resolve();
-      }
-    });
-  }
-}
-
-async function occupyPort(port: number): Promise<(() => Promise<void>) | null> {
-  const blocker = net.createServer();
-  try {
-    await new Promise<void>((resolve, reject) => {
-      blocker.once('error', reject);
-      blocker.listen({ port, host: '127.0.0.1' }, () => resolve());
-    });
-    return () =>
-      new Promise<void>((resolve) => {
-        blocker.close(() => resolve());
-      });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE') {
-      // Port is already occupied externally on the host; still satisfies EADDRINUSE.
-      return null;
-    }
-    throw error;
-  }
-}
 
 describe('MCPOAuthProvider real-server runtime behavior', () => {
   let tempQwenHome: string;

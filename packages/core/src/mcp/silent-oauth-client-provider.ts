@@ -8,7 +8,11 @@ import type { AuthProvider } from '@modelcontextprotocol/client';
 import type { OAuthTokens } from '@modelcontextprotocol/sdk/shared/auth.js';
 import type { MCPServerConfig } from '../config/config.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
-import { MCPOAuthProvider, type MCPOAuthConfig } from './oauth-provider.js';
+import {
+  MCPOAuthProvider,
+  type MCPOAuthConfig,
+  type OAuthRefreshFailureKind,
+} from './oauth-provider.js';
 import { MCPOAuthTokenStorage } from './oauth-token-storage.js';
 import type { OAuthCredentials } from './token-storage/types.js';
 
@@ -67,6 +71,25 @@ export class McpOAuthReauthRequiredError extends Error {
   }
 }
 
+/**
+ * A refresh could not be completed because the authorization server or the
+ * lock infrastructure was temporarily unavailable. Credentials are intact, so
+ * this must stay retryable and must not mark the server as needing interactive
+ * re-authentication.
+ */
+export class McpOAuthRefreshUnavailableError extends Error {
+  readonly serverName: string;
+  readonly retryable = true as const;
+
+  constructor(serverName: string) {
+    super(
+      `MCP server '${serverName}' could not refresh its OAuth access token because the authorization server is temporarily unavailable; stored credentials were preserved, retry once it recovers.`,
+    );
+    this.name = 'McpOAuthRefreshUnavailableError';
+    this.serverName = serverName;
+  }
+}
+
 export interface SilentMcpOAuthClientProviderOptions {
   serverName: string;
   mcpServerConfig: MCPServerConfig;
@@ -97,6 +120,12 @@ export class SilentMcpOAuthClientProvider implements AuthProvider {
   private readonly onAuthRequired?: (wwwAuthenticate: string) => void;
   private readonly onAuthRecovered?: () => void;
   private lastIssuedAccessToken?: string;
+  /** Access token produced by the most recent 401-triggered refresh. */
+  private lastRefreshedTo?: string;
+  /** Whether a 401 arrived after that refreshed token became current. */
+  private sawUnauthorizedSinceRefresh = false;
+  /** Stored access token when a refresh last failed transiently. */
+  private transientFailureForToken?: string;
 
   constructor(options: SilentMcpOAuthClientProviderOptions) {
     this.serverName = options.serverName;
@@ -148,14 +177,28 @@ export class SilentMcpOAuthClientProvider implements AuthProvider {
       return undefined;
     }
 
+    let failureKind: OAuthRefreshFailureKind | undefined;
     const accessToken = await this.oauthProvider.getValidToken(
       this.serverName,
       effectiveOAuthConfig,
+      {
+        // Reuse the snapshot so a per-request call reads the store (and on
+        // macOS the keychain) once instead of twice.
+        credentials,
+        onRefreshFailure: (kind) => {
+          failureKind = kind;
+        },
+      },
     );
     if (!accessToken) {
+      this.transientFailureForToken =
+        failureKind === 'transient'
+          ? credentials?.token?.accessToken
+          : undefined;
       return undefined;
     }
 
+    this.transientFailureForToken = undefined;
     this.lastIssuedAccessToken = accessToken;
     return {
       access_token: accessToken,
@@ -184,26 +227,69 @@ export class SilentMcpOAuthClientProvider implements AuthProvider {
       this.redirectToAuthorization(ctx.serverUrl, wwwAuthenticate);
     }
 
-    const rejectedToken =
-      this.lastIssuedAccessToken ?? credentials?.token?.accessToken;
+    const storedAccessToken = credentials?.token?.accessToken;
 
+    // `tokens()` already tried and failed transiently for this exact stored
+    // token; do not spend a second token-endpoint POST on the same outage.
+    if (
+      this.transientFailureForToken !== undefined &&
+      this.transientFailureForToken === storedAccessToken
+    ) {
+      // The compatibility fetch already flagged this 401; an outage is not a
+      // re-authentication requirement, so drop that transient flag.
+      this.onAuthRecovered?.();
+      throw new McpOAuthRefreshUnavailableError(this.serverName);
+    }
+
+    // A refresh already produced the token that is current now. The SDK retries
+    // once per request, so a sibling request that was still in flight with the
+    // old token reports its 401 after that retry; forcing another refresh here
+    // would cost one rotation per sibling. Let the retry use the fresh token
+    // first, and only force a refresh if a 401 arrives for it again.
+    const staleSiblingWindow =
+      this.lastRefreshedTo !== undefined &&
+      storedAccessToken === this.lastRefreshedTo &&
+      !this.sawUnauthorizedSinceRefresh;
+
+    const rejectedToken = this.lastIssuedAccessToken ?? storedAccessToken;
+    let failureKind: OAuthRefreshFailureKind | undefined;
     const refreshedToken = await this.oauthProvider.getValidToken(
       this.serverName,
       effectiveOAuthConfig,
-      rejectedToken ? { forceRefreshIfTokenMatches: rejectedToken } : undefined,
+      {
+        credentials,
+        onRefreshFailure: (kind) => {
+          failureKind = kind;
+        },
+        ...(staleSiblingWindow || rejectedToken === undefined
+          ? {}
+          : { forceRefreshIfTokenMatches: rejectedToken }),
+      },
     );
 
-    if (
-      !refreshedToken ||
-      (rejectedToken !== undefined && refreshedToken === rejectedToken)
-    ) {
+    if (!refreshedToken) {
+      if (failureKind === 'transient') {
+        this.transientFailureForToken = storedAccessToken;
+        this.onAuthRecovered?.();
+        throw new McpOAuthRefreshUnavailableError(this.serverName);
+      }
       this.redirectToAuthorization(ctx.serverUrl, wwwAuthenticate);
     }
 
-    // Do not overwrite lastIssuedAccessToken until token() actually issues the
-    // refreshed token on the retry request, so a concurrent sibling request
-    // arriving with a delayed 401 for the old token still compares against the
-    // old token and reuses the fresh credential without triggering a second refresh.
+    if (staleSiblingWindow) {
+      this.sawUnauthorizedSinceRefresh = true;
+      this.onAuthRecovered?.();
+      return;
+    }
+
+    if (rejectedToken !== undefined && refreshedToken === rejectedToken) {
+      this.redirectToAuthorization(ctx.serverUrl, wwwAuthenticate);
+    }
+
+    this.lastRefreshedTo = refreshedToken;
+    this.sawUnauthorizedSinceRefresh = false;
+    // Leave lastIssuedAccessToken untouched until token() actually issues the
+    // refreshed token on the retry request.
     this.onAuthRecovered?.();
   }
 
