@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as fs from 'node:fs';
+import fs from 'node:fs';
 import * as path from 'node:path';
 import { atomicWriteFileSync } from '../utils/atomicFileWrite.js';
 import { openSyncNoFollow } from '../utils/no-follow-open.js';
@@ -99,6 +99,21 @@ export function writeSessionCwdSidecar(filePath: string, cwd: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function copySessionCwdSidecar(
+  chatsDir: string,
+  sourceSessionId: string,
+  targetSessionId: string,
+): boolean {
+  const source = readSessionCwdSidecar(
+    sessionCwdSidecarPath(chatsDir, sourceSessionId),
+  );
+  if (!source) return true;
+  return writeSessionCwdSidecar(
+    sessionCwdSidecarPath(chatsDir, targetSessionId),
+    source.cwd,
+  );
 }
 
 export function removeSessionCwdSidecar(filePath: string): void {

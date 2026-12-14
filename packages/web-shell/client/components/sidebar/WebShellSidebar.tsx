@@ -161,7 +161,8 @@ import {
   useSessionStackDetails,
   useSidebarSessionTree,
 } from './SessionTreeControls';
-import { deriveSessionStacks, type SessionStackInfo } from './session-stack';
+import type { SessionStackInfo } from './session-stack';
+import { deriveSidebarStacks } from './session-stack-map';
 import { WorkspaceMenu, type WorkspaceMenuActions } from './WorkspaceMenu';
 import {
   moveWorkspace,
@@ -6183,20 +6184,14 @@ export function WebShellSidebar({
         ),
     [applyOptimisticPin, selectedSessionSource, rows],
   );
-  const stackContextSessions = useMemo(() => {
-    if (pinnedSessions.length === 0) return sourceScopedSessions;
-    const byIdentity = new Map<string, DaemonSessionSummary>();
-    for (const session of sourceScopedSessions) {
-      byIdentity.set(getIdentityForSession(session), session);
-    }
-    for (const session of pinnedSessions) {
-      byIdentity.set(getIdentityForSession(session), session);
-    }
-    return [...byIdentity.values()];
-  }, [getIdentityForSession, pinnedSessions, sourceScopedSessions]);
   const stacksById = useMemo(
-    () => deriveSessionStacks(stackContextSessions),
-    [stackContextSessions],
+    () =>
+      deriveSidebarStacks(
+        sourceScopedSessions,
+        pinnedSessions,
+        getIdentityForSession,
+      ),
+    [getIdentityForSession, pinnedSessions, sourceScopedSessions],
   );
   const isPinnedSectionMember = useCallback(
     (session: DaemonSessionSummary) =>

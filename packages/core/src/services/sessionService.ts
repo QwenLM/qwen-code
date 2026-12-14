@@ -228,11 +228,10 @@ import {
   sessionBranchSidecarPath,
 } from './session-branch-sidecar.js';
 import {
+  copySessionCwdSidecar,
   moveSessionCwdSidecar,
-  readSessionCwdSidecar,
   removeSessionCwdSidecar,
   sessionCwdSidecarPath,
-  writeSessionCwdSidecar,
 } from './session-cwd-sidecar.js';
 import {
   moveSessionArtifactSummarySidecar,
@@ -6557,16 +6556,7 @@ export class SessionService {
           );
         }
       }
-      const sourceCwdMarker = readSessionCwdSidecar(
-        sessionCwdSidecarPath(chatsDir, sourceSessionId),
-      );
-      if (
-        sourceCwdMarker &&
-        !writeSessionCwdSidecar(
-          sessionCwdSidecarPath(chatsDir, newSessionId),
-          sourceCwdMarker.cwd,
-        )
-      ) {
+      if (!copySessionCwdSidecar(chatsDir, sourceSessionId, newSessionId)) {
         this.warn(
           `branch committed session=${newSessionId} but its cwd sidecar could not be copied from ${sourceSessionId}`,
         );

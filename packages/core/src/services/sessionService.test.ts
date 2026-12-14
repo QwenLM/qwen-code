@@ -68,10 +68,6 @@ import {
   moveSessionPromptTimeSidecar,
   removeSessionPromptTimeSidecar,
 } from './session-prompt-time-sidecar.js';
-import {
-  moveSessionCwdSidecar,
-  removeSessionCwdSidecar,
-} from './session-cwd-sidecar.js';
 import { SessionWriterLostError } from './session-writer-lease.js';
 import {
   collectMicrocompactionEdits,
@@ -136,19 +132,6 @@ vi.mock('./session-prompt-time-sidecar.js', async (importOriginal) => {
     ),
     moveSessionPromptTimeSidecar: vi.fn((from: string, to: string) =>
       actual.moveSessionPromptTimeSidecar(from, to),
-    ),
-  };
-});
-vi.mock('./session-cwd-sidecar.js', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('./session-cwd-sidecar.js')>();
-  return {
-    ...actual,
-    moveSessionCwdSidecar: vi.fn((from: string, to: string) =>
-      actual.moveSessionCwdSidecar(from, to),
-    ),
-    removeSessionCwdSidecar: vi.fn((filePath: string) =>
-      actual.removeSessionCwdSidecar(filePath),
     ),
   };
 });
@@ -2485,12 +2468,9 @@ describe('SessionService', () => {
     },
     movesCwdSidecar: async (kind: MoveKind) => {
       const m = seeded(kind, '.cwd.json');
-
       const result = await m.run();
-
-      expect(result.moved).toEqual([sessionIdA]);
-      expect(result.errors).toEqual([]);
-      expect(moveSessionCwdSidecar).toHaveBeenCalledWith(
+      expect(result).toMatchObject({ moved: [sessionIdA], errors: [] });
+      expect(renameSyncSpy).toHaveBeenCalledWith(
         m.from('.cwd.json'),
         m.to('.cwd.json'),
       );
@@ -2626,9 +2606,10 @@ describe('SessionService', () => {
         droppedPromptTime,
         expect.anything(),
       );
-      const droppedCwd =
-        kind === 'archive' ? inChats('.cwd.json') : inArchive('.cwd.json');
-      expect(removeSessionCwdSidecar).toHaveBeenCalledWith(droppedCwd);
+      expect(rmSyncSpy).toHaveBeenCalledWith(
+        kind === 'archive' ? inChats('.cwd.json') : inArchive('.cwd.json'),
+        { force: true },
+      );
     },
     warnsOnWorktreeSidecarFailure: async (kind: MoveKind) => {
       const m = seeded(kind, '.worktree.json');
