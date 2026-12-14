@@ -55,20 +55,15 @@ const { mockDebugWarn } = vi.hoisted(() => ({
   mockDebugWarn: vi.fn(),
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    createDebugLogger: () => ({
-      isEnabled: () => true,
-      debug: vi.fn(),
-      info: vi.fn(),
-      warn: mockDebugWarn,
-      error: vi.fn(),
-    }),
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
+  createDebugLogger: () => ({
+    isEnabled: () => true,
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: mockDebugWarn,
+    error: vi.fn(),
+  }),
+}));
 
 vi.mock('chokidar', () => ({
   watch: mockWatch,

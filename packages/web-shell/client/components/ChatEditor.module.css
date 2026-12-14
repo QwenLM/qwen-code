@@ -258,6 +258,10 @@
   will-change: opacity;
 }
 
+[data-managed-empty] .dacAura {
+  inset: -16px;
+}
+
 .dacAura::before,
 .dacAura::after {
   position: absolute;

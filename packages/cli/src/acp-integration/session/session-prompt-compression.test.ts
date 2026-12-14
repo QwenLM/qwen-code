@@ -34,7 +34,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { Session } from './Session.js';
-import * as sessionReferences from './session-references.js';
+import * as sessionReferences from '../../runtime/session-references.js';
 
 import { TEXT_ATTACHMENT_METADATA } from '@qwen-code/qwen-code-core/services/text-attachment-context.js';
 
@@ -1616,13 +1616,15 @@ describe('Session', () => {
         expect(midTurnIndex).toBeGreaterThan(reminderIndex);
         const reference = nextMessage[midTurnIndex + 1];
         expect(reference).toEqual({
-          text: expect.stringContaining(JSON.stringify(references)),
+          text: expect.stringContaining(
+            JSON.stringify([{ session_id: referenceId }]),
+          ),
         });
         expect(mockToolRegistry.unregisterTool).toHaveBeenCalledWith(
           'read_session',
         );
         expect(resolveReference).toHaveBeenCalledWith(
-          text,
+          ['session:Prior'],
           mockConfig,
           expect.any(AbortSignal),
         );
