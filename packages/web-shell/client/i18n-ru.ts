@@ -9,6 +9,7 @@ import { MESSAGE_DELETION_MESSAGES_RU } from './components/message-deletion-mess
 import { TRAJECTORY_EXECUTION_MESSAGES_RU } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_RU } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_RU } from './components/artifacts/token-usage-messages.js';
+import { COMPOSER_COMPRESSION_STRIP_MESSAGES_RU } from './components/composer/composer-compression-strip-messages.js';
 import { TRAJECTORY_FILTER_MESSAGES_RU } from './trajectory/filter-messages.js';
 import { TRAJECTORY_WINDOW_MESSAGES_RU } from './trajectory/window-messages.js';
 import { VOICE_MESSAGES_RU } from './voice/messages.js';
@@ -50,6 +51,7 @@ export const RU: Messages = {
   ...RU_REMAINDER,
   ...FILES_MESSAGES_RU,
   ...TOKEN_USAGE_MESSAGES_RU,
+  ...COMPOSER_COMPRESSION_STRIP_MESSAGES_RU,
   ...MESSAGE_DELETION_MESSAGES_RU,
   ...BROWSER_NOTIFICATION_MESSAGES_RU,
   ...MCP_APP_MESSAGES_RU,

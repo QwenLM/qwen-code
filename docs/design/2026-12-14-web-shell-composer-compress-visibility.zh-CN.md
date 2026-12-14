@@ -1,0 +1,95 @@
+# Web Shell 输入框手动压缩可见性（切片 2）
+
+[English](2026-12-14-web-shell-composer-compress-visibility.md) | [简体中文](2026-12-14-web-shell-composer-compress-visibility.zh-CN.md)
+
+状态：已在切片 2 中实现。
+
+## 问题
+
+Web Shell 输入框的手动上下文压缩是一次同步 LLM 调用，但输入框几乎没有就地反馈。压缩进行时上下文圆环保持静态、鼠标移出圆环后浮层结果可能随即消失、没有前后对比数值或耗时、失败后没有就地重试入口，高上下文占用也缺乏温和引导。移动端尤其是极简输入框布局下，用户完全看不到压缩状态。
+
+## 当前状态
+
+本切片之前：
+
+- 上下文圆环是 `ChatEditor.tsx` 内的内联 SVG，只消费百分比和严重级别，不读取 `contextUsageControls.compressing` 或 `contextUsageControls.result`。
+- 压缩反馈只存在于悬停/触屏浮层和右侧上下文面板，输入框上方没有常驻条。
+- 输入框上方状态栈只渲染排队消息和当前目标，宿主也只按这两个条件挂载。
+- 输入框没有针对高上下文占用的主动引导。
+
+## 目标
+
+- 将上下文圆环按钮抽离为可复用组件，透传 ref 与展开属性到底层原生按钮，保留全部既有钩子和无障碍契约，并缩减 `ChatEditor.tsx`。
+- 在圆环上显示清晰的运行态（`aria-busy`、`data-compressing`、遵守减少动态效果的旋转加载弧，以及宽容器下紧凑的本地化「压缩中…」文案），并在压缩成功后显示约 1.5 秒的完成高亮。
+- 在输入框上方新增紧凑单行压缩条，由状态栈承载，从而在桌面端、触屏端及移动端极简输入框都可见。
+- 压缩条按优先级呈现三种互斥状态：运行中带耗时和可选取消/查看操作；完成/无需压缩的瞬态反馈或失败/取消/中断/刷新失败的常驻反馈并带对应操作；以及 80% 以上的高水位主动引导和按会话隔离的忽略记忆。
+- 压缩条不依赖切片 1 的压缩 hook 改动，而是在本地记住压缩前读数并消费现有 `ContextCompressionControls` 契约。
+
+## 非目标
+
+- 不修改压缩 hook、浮层、浮层去重，也不改变桌面端点击圆环打开右侧面板的行为（切片 1/3）。
+- 不支持手动压缩时一次性选择模型。
+- 不修改斜杠命令解析或 Managed 后端契约。
+
+## 设计
+
+### 上下文圆环按钮
+
+新组件负责渲染按钮和 SVG 圆环。它仍是浮层锚点的直接子元素，通过 `React.forwardRef` 将锚点 ref 透传到原生 `<button>`，并展开锚点的事件与 ARIA 属性。按钮保留 `data-hide-during-mobile-voice`、`data-web-shell-context-usage`、禁用规则以及原有点击行为契约。
+
+新增可选属性 `compressing` 与 `resultKind`。压缩进行时，按钮设置 `aria-busy="true"` 和 `data-compressing="true"`，圆环切换为旋转的局部弧线，无障碍标签切换为压缩进行中文案，宽容器下将百分比文字替换为紧凑的本地化「压缩中…」。当 `compressing` 从 true 变为 false 且结果为 `completed` 或 `compressed` 时，按钮设置 `data-just-compressed="true"` 持续 1.5 秒，配合平滑的 `stroke-dashoffset` 过渡和成功色高亮。旋转动画和过渡在 `prefers-reduced-motion: reduce` 下禁用。
+
+圆环专属样式迁移到独立 CSS 模块；移动端内边距重置通过 `:global([data-web-shell-mobile-composer])` 限定，使迁移后的样式仍与移动端输入框外壳一致。
+
+### 压缩条
+
+新组件 `ComposerCompressionStrip` 按优先级渲染三种互斥状态之一：
+
+1. **进行中**：旋转指示器、本地化「正在压缩上下文…」文案、耗时秒数（如 `6s`）；提供 `onCancelCompress` 时显示紧凑「取消」按钮，提供 `onOpenContextUsage` 时显示「查看」按钮。
+2. **结果**：
+   - `completed` / `compressed`：当压缩前读数和压缩后读数都存在时，按本地化模板显示 `上下文已压缩：84.2% → 21.5%（释放 62.7k tokens）`；否则显示本地化完成文案。约 5 秒后自动收起，也支持立即关闭。
+   - `noop`：本地化「当前上下文无需压缩」文案，4 秒后自动收起，也可手动关闭。
+   - `failed` / `cancelled` / `interrupted` / `refreshFailed`：常驻直到用户关闭或再次发起压缩。`failed` 附带就地「重试」按钮，仅在 `controls.canCompress` 为真时可用。`refreshFailed` 在提供 `onOpenContextUsage` 时附带「查看详情」按钮。所有结果状态都有关闭按钮。
+3. **高水位**：仅在非压缩中、没有未关闭的结果条、`controls.canCompress` 为真、用量已知且百分比不低于 80% 时显示。展示当前百分比、「立即压缩」按钮和「忽略」控件。
+
+压缩条在压缩开始时用 ref 记住压缩前的 `tokenCount` 与 `contextWindow`，因此完成前后对比不依赖切片 1。对于 `completed` 结果且携带有效 daemon 用量时，压缩后读数取自结果的 usage，并要求会话一致；否则在 props 读数已知时回退到当前 props 读数。释放的 token 数使用现有上下文 token 格式化器（小写 `k` / `M`，保留一位小数）。
+
+### 高水位记忆
+
+水位阈值为 80%、90%、100%。忽略引导会记录当前会话 ID 与当时所处的最高阈值。同一会话在同一阈值或更低时引导保持隐藏；当用量继续上涨跨越下一个更高阈值（例如从低于 90% 涨到至少 90%）时再次出现。会话 ID 变化时清除记忆。压缩结果为 `completed` 或 `compressed` 时同样清除记忆，使用量再次回升到 80% 以上时可以重新引导。
+
+### 可见性 helper 与宿主接线
+
+无依赖策略模块提供 `shouldShowComposerCompressionStrip(...)`、`buildComposerCompressionStripProps(...)`、百分比/阈值辅助函数以及 80/90/100 阈值。只要 controls 存在且满足以下任一条件，helper 返回 true：压缩进行中、存在结果，或高水位前提成立（controls 可压缩、用量已知且百分比不低于 80%）。
+
+`ComposerStatusStack` 新增可选 `compression` 插槽，在排队提示条和目标提示条之后渲染压缩条。其共享子元素重置和分隔线规则纳入新条，`.root:empty` 在压缩条是唯一候选且当前返回 null 时隐藏状态栈。主 App 界面与分屏 ChatPane 用现有 `contextUsageControls`、token 计数、上下文窗口、会话 ID、取消处理器及可选打开上下文用量回调构建属性，并将 `shouldShowComposerCompressionStrip(...)` 加入状态栈挂载条件。输入框属性中的原有 token/window/controls 表达式与圆环点击接线改为复用同一份归一化数值，使两个宿主文件各只净增 11 行。
+
+### 移动端与无障碍
+
+压缩条挂载在输入框外壳之外的输入框上方，因此即使承载圆环的次级工具栏在移动端极简输入框中被隐藏，压缩条仍可见。触控控件在 `@media (pointer: coarse)` 下使用 44px 最小宽高。状态条使用 `role="status"`，失败和刷新失败反馈使用 `role="alert"`。纯图标控件带有本地化无障碍标签与标题。
+
+### 本地化
+
+独立消息模块为英文、简体中文、繁体中文、俄文和阿拉伯文提供 `composerCompression.*` 键。该模块接入全部语言目录，并配置只读 transcript 构建的 stub 别名，使只读 transcript 包不携带交互式输入框文案。
+
+## 约束与风险
+
+- 本切片刻意不修改 `useContextUsageControls.ts`、`ContextUsagePopover.tsx`、`ContextCompressionFeedback.tsx`、`ContextUsagePanel.tsx` 或 `localCommands.ts`，以避免与并行切片 1/3 冲突。
+- `ChatEditor.tsx` 必须比之前更小；App 与 ChatPane 须控制在 +15 行切片预算内，并远低于 5000 行文件增长门禁。
+- 响应动效依赖 CSS 过渡；在减少动态效果模式下状态仍可见但无动画。
+- 本地压缩前读数绑定会话 ID，切换会话时会连同瞬态结果与忽略状态一起清除。
+
+## 验证计划
+
+- 圆环按钮新增单测覆盖 ref/属性透传、禁用与未知标签、压缩钩子、`completed` 与 `compressed` 的 1.5 秒完成高亮、失败不高亮，以及减少动态效果/移动端样式契约。
+- 压缩条新增单测覆盖进行态、耗时、可选取消/查看操作、完成前后对比与自动收起、无需压缩自动收起、失败/取消/中断/刷新失败常驻反馈、重试启用条件、高水位门控与阈值/会话行为、压缩完成后的重置、五语种一致性与目录接线，以及粗指针 44px 与减少动态效果样式契约。
+- 输入框状态栈测试覆盖新插槽顺序与 CSS 选择器。
+- 运行现有 `i18n.test.ts`、`build-artifact.test.ts`、相关 ChatEditor/ChatPane/ContextUsagePopover 测试、改动文件 ESLint、TypeScript 文件行数棘轮、web-shell 类型检查与包构建；真实浏览器 Playwright 检查覆盖桌面与窄屏移动视图。
+
+## 验收标准
+
+- 压缩进行时，圆环和压缩条都显示运行态，压缩条显示耗时秒数，可选取消/查看操作可用。
+- 压缩成功时，在两次读数都可用时显示前后对比，约 5 秒后自动收起且可立即关闭；无需压缩约 4 秒后自动收起；失败常驻直到关闭，并可在允许压缩时重试。
+- 达到 80% 以上时，高水位引导即使在移动端极简输入框也出现；点击忽略后当前会话当前阈值内不再显示，跨入下一阈值或切换会话会重新显示，完成一次压缩后也可重新显示。
+- 全部五语种均包含新文案，且只读 transcript 构建中通过 stub 排除。
+- 既有圆环点击/浮层行为、移动端属性与测试保持完整，本地文件行数棘轮通过。

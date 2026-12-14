@@ -1,0 +1,157 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+type ComposerCompressionMessage =
+  | string
+  | ((vars?: Record<string, string | number>) => string);
+
+export const COMPOSER_COMPRESSION_STRIP_MESSAGES_EN: Record<
+  string,
+  ComposerCompressionMessage
+> = {
+  'composerCompression.ringCompressingShort': 'Compressing…',
+  'composerCompression.ringCompressingLabel': 'Compressing context',
+  'composerCompression.stripCompressing': 'Compressing context…',
+  'composerCompression.elapsed': (v) => `${v?.seconds ?? 0}s`,
+  'composerCompression.cancel': 'Cancel',
+  'composerCompression.view': 'View',
+  'composerCompression.completedComparison': (v) =>
+    `Context compressed: ${v?.from ?? ''}% → ${v?.to ?? ''}% (released ${v?.released ?? ''} tokens)`,
+  'composerCompression.completedComparisonNoRelease': (v) =>
+    `Context compressed: ${v?.from ?? ''}% → ${v?.to ?? ''}%`,
+  'composerCompression.completedFallback': 'Context compression completed.',
+  'composerCompression.noop': 'No compression needed.',
+  'composerCompression.failed': 'Context compression failed.',
+  'composerCompression.cancelled': 'Context compression cancelled.',
+  'composerCompression.interrupted': 'Context compression was interrupted.',
+  'composerCompression.refreshFailed':
+    'Context compression completed, but usage could not be refreshed.',
+  'composerCompression.retry': 'Retry',
+  'composerCompression.viewDetails': 'View details',
+  'composerCompression.dismiss': 'Dismiss',
+  'composerCompression.highWatermark': (v) =>
+    `Context usage is ${v?.percent ?? '0.0'}%. Compress manually to keep responses responsive.`,
+  'composerCompression.compressNow': 'Compress now',
+  'composerCompression.ignore': 'Ignore',
+};
+
+export const COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH: Record<
+  string,
+  ComposerCompressionMessage
+> = {
+  'composerCompression.ringCompressingShort': '压缩中…',
+  'composerCompression.ringCompressingLabel': '正在压缩上下文',
+  'composerCompression.stripCompressing': '正在压缩上下文…',
+  'composerCompression.elapsed': (v) => `${v?.seconds ?? 0}s`,
+  'composerCompression.cancel': '取消',
+  'composerCompression.view': '查看',
+  'composerCompression.completedComparison': (v) =>
+    `上下文已压缩：${v?.from ?? ''}% → ${v?.to ?? ''}%（释放 ${v?.released ?? ''} tokens）`,
+  'composerCompression.completedComparisonNoRelease': (v) =>
+    `上下文已压缩：${v?.from ?? ''}% → ${v?.to ?? ''}%`,
+  'composerCompression.completedFallback': '上下文压缩已完成。',
+  'composerCompression.noop': '当前上下文无需压缩',
+  'composerCompression.failed': '上下文压缩失败。',
+  'composerCompression.cancelled': '上下文压缩已取消。',
+  'composerCompression.interrupted': '上下文压缩已中断。',
+  'composerCompression.refreshFailed': '上下文压缩已完成，但用量刷新失败。',
+  'composerCompression.retry': '重试',
+  'composerCompression.viewDetails': '查看详情',
+  'composerCompression.dismiss': '关闭',
+  'composerCompression.highWatermark': (v) =>
+    `上下文已用 ${v?.percent ?? '0.0'}%，建议手动压缩以保持响应质量`,
+  'composerCompression.compressNow': '立即压缩',
+  'composerCompression.ignore': '忽略',
+};
+
+export const COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH_TW: Record<
+  string,
+  ComposerCompressionMessage
+> = {
+  'composerCompression.ringCompressingShort': '壓縮中…',
+  'composerCompression.ringCompressingLabel': '正在壓縮上下文',
+  'composerCompression.stripCompressing': '正在壓縮上下文…',
+  'composerCompression.elapsed': (v) => `${v?.seconds ?? 0}s`,
+  'composerCompression.cancel': '取消',
+  'composerCompression.view': '檢視',
+  'composerCompression.completedComparison': (v) =>
+    `上下文已壓縮：${v?.from ?? ''}% → ${v?.to ?? ''}%（釋放 ${v?.released ?? ''} tokens）`,
+  'composerCompression.completedComparisonNoRelease': (v) =>
+    `上下文已壓縮：${v?.from ?? ''}% → ${v?.to ?? ''}%`,
+  'composerCompression.completedFallback': '上下文壓縮已完成。',
+  'composerCompression.noop': '目前上下文無需壓縮',
+  'composerCompression.failed': '上下文壓縮失敗。',
+  'composerCompression.cancelled': '上下文壓縮已取消。',
+  'composerCompression.interrupted': '上下文壓縮已中斷。',
+  'composerCompression.refreshFailed': '上下文壓縮已完成，但用量重新整理失敗。',
+  'composerCompression.retry': '重試',
+  'composerCompression.viewDetails': '檢視詳情',
+  'composerCompression.dismiss': '關閉',
+  'composerCompression.highWatermark': (v) =>
+    `上下文已用 ${v?.percent ?? '0.0'}%，建議手動壓縮以保持回應品質`,
+  'composerCompression.compressNow': '立即壓縮',
+  'composerCompression.ignore': '忽略',
+};
+
+export const COMPOSER_COMPRESSION_STRIP_MESSAGES_RU: Record<
+  string,
+  ComposerCompressionMessage
+> = {
+  'composerCompression.ringCompressingShort': 'Сжатие…',
+  'composerCompression.ringCompressingLabel': 'Сжатие контекста',
+  'composerCompression.stripCompressing': 'Сжатие контекста…',
+  'composerCompression.elapsed': (v) => `${v?.seconds ?? 0} с`,
+  'composerCompression.cancel': 'Отмена',
+  'composerCompression.view': 'Просмотр',
+  'composerCompression.completedComparison': (v) =>
+    `Контекст сжат: ${v?.from ?? ''}% → ${v?.to ?? ''}% (освобождено ${v?.released ?? ''} tokens)`,
+  'composerCompression.completedComparisonNoRelease': (v) =>
+    `Контекст сжат: ${v?.from ?? ''}% → ${v?.to ?? ''}%`,
+  'composerCompression.completedFallback': 'Сжатие контекста завершено.',
+  'composerCompression.noop': 'Сжатие контекста не требуется.',
+  'composerCompression.failed': 'Сжатие контекста не удалось.',
+  'composerCompression.cancelled': 'Сжатие контекста отменено.',
+  'composerCompression.interrupted': 'Сжатие контекста было прервано.',
+  'composerCompression.refreshFailed':
+    'Сжатие контекста завершено, но не удалось обновить расход.',
+  'composerCompression.retry': 'Повторить',
+  'composerCompression.viewDetails': 'Подробнее',
+  'composerCompression.dismiss': 'Закрыть',
+  'composerCompression.highWatermark': (v) =>
+    `Использовано ${v?.percent ?? '0.0'}% контекста. Сожмите вручную, чтобы ответы оставались быстрыми.`,
+  'composerCompression.compressNow': 'Сжать сейчас',
+  'composerCompression.ignore': 'Игнорировать',
+};
+
+export const COMPOSER_COMPRESSION_STRIP_MESSAGES_AR: Record<
+  string,
+  ComposerCompressionMessage
+> = {
+  'composerCompression.ringCompressingShort': 'جارٍ الضغط…',
+  'composerCompression.ringCompressingLabel': 'جارٍ ضغط السياق',
+  'composerCompression.stripCompressing': 'جارٍ ضغط السياق…',
+  'composerCompression.elapsed': (v) => `${v?.seconds ?? 0} ث`,
+  'composerCompression.cancel': 'إلغاء',
+  'composerCompression.view': 'عرض',
+  'composerCompression.completedComparison': (v) =>
+    `تم ضغط السياق: ${v?.from ?? ''}% → ${v?.to ?? ''}% (تم تحرير ${v?.released ?? ''} tokens)`,
+  'composerCompression.completedComparisonNoRelease': (v) =>
+    `تم ضغط السياق: ${v?.from ?? ''}% → ${v?.to ?? ''}%`,
+  'composerCompression.completedFallback': 'اكتمل ضغط السياق.',
+  'composerCompression.noop': 'لا حاجة إلى ضغط السياق.',
+  'composerCompression.failed': 'فشل ضغط السياق.',
+  'composerCompression.cancelled': 'تم إلغاء ضغط السياق.',
+  'composerCompression.interrupted': 'تمت مقاطعة ضغط السياق.',
+  'composerCompression.refreshFailed':
+    'اكتمل ضغط السياق، لكن تعذّر تحديث الاستخدام.',
+  'composerCompression.retry': 'إعادة المحاولة',
+  'composerCompression.viewDetails': 'عرض التفاصيل',
+  'composerCompression.dismiss': 'إغلاق',
+  'composerCompression.highWatermark': (v) =>
+    `تم استخدام ${v?.percent ?? '0.0'}% من السياق. اضغط السياق يدويًا للحفاظ على سرعة الاستجابات.`,
+  'composerCompression.compressNow': 'ضغط الآن',
+  'composerCompression.ignore': 'تجاهل',
+};

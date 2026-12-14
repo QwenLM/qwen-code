@@ -146,6 +146,30 @@ describe('ComposerStatusStack', () => {
     expect(node.querySelector('[data-web-shell-queued-prompts]')).toBeNull();
   });
 
+  it('mounts the compression strip as the last direct child', () => {
+    render({
+      queued: queuedProps,
+      goal: goalProps,
+      compression: {
+        controls: {
+          canCompress: true,
+          compressing: false,
+          compress: vi.fn().mockResolvedValue(undefined),
+        },
+        tokenCount: 84_200,
+        contextWindow: 100_000,
+        known: true,
+        sessionId: 's1',
+      },
+    });
+    const node = stack();
+    expect(node.children).toHaveLength(3);
+    expect(
+      node.children[2].hasAttribute('data-web-shell-composer-compression'),
+    ).toBe(true);
+    expect(node.textContent).toContain('84.2%');
+  });
+
   it('defines a live root rule and the child-coupling selectors in the stylesheet', () => {
     // Without test.css, vitest resolves `styles.<key>` from an emulated map
     // regardless of the file's contents, so the className assertion above
@@ -178,7 +202,8 @@ describe('ComposerStatusStack', () => {
         tidy.some(
           (selector) =>
             selector.includes('[data-web-shell-queued-prompts]') ||
-            selector.includes('[data-web-shell-goal-status]'),
+            selector.includes('[data-web-shell-goal-status]') ||
+            selector.includes('[data-web-shell-composer-compression]'),
         )
       ) {
         coupling.push(rule);
@@ -191,8 +216,18 @@ describe('ComposerStatusStack', () => {
     );
     expect(selectors).toContain('.root > [data-web-shell-goal-status]');
     expect(selectors).toContain(
+      '.root > [data-web-shell-composer-compression]',
+    );
+    expect(selectors).toContain(
       '.root > :global([data-web-shell-queued-prompts]) + [data-web-shell-goal-status]',
     );
+    expect(selectors).toContain(
+      '.root > :global([data-web-shell-queued-prompts]) + [data-web-shell-composer-compression]',
+    );
+    expect(selectors).toContain(
+      '.root > [data-web-shell-goal-status] + [data-web-shell-composer-compression]',
+    );
+    expect(selectors).toContain('.root:empty');
     // The reset and divider rules must still carry their declarations.
     expect(coupling.length).toBeGreaterThan(0);
     for (const rule of coupling) {

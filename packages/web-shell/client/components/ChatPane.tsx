@@ -174,6 +174,10 @@ import { DaemonStatusCardsContext } from './messages/daemon-status-cards-context
 import { DAEMON_STATUS_CARD_RENDERERS } from './messages/daemon-status-cards';
 import { SessionRecoveryBanner } from './SessionRecoveryBanner';
 import { ComposerStatusStack } from './ComposerStatusStack';
+import {
+  buildComposerCompressionStripProps,
+  shouldShowComposerCompressionStrip,
+} from './composer/composer-compression-strip-policy';
 import { GoalEditDialog } from './dialogs/GoalEditDialog';
 import { nextApprovalMode, parsePlanCommand } from '../utils/planMode';
 import { useApprovalModes } from '../hooks/useApprovalModes';
@@ -2425,8 +2429,20 @@ export function ChatPane({
       : paneStatus === 'approval'
         ? styles.paneStatusApproval
         : styles.paneStatusRunning;
+  const compression = buildComposerCompressionStripProps(
+    onOpenContextUsage ? contextUsageControls : undefined,
+    observedContextUsageAvailable ? (connection.tokenCount ?? 0) : 0,
+    observedContextUsageAvailable ? (connection.contextWindow ?? 0) : 0,
+    connection.sessionId,
+    handleStatusLineCancel,
+    contextUsageAvailable && onOpenContextUsage
+      ? handleOpenContextUsage
+      : undefined,
+  );
+  const showCompression = shouldShowComposerCompressionStrip(compression);
   const showComposerStatus =
-    !readOnly && (queuedPrompts.length > 0 || liveGoalSnapshot?.goal);
+    !readOnly &&
+    (queuedPrompts.length > 0 || liveGoalSnapshot?.goal || showCompression);
   const headerPrWorkspaces =
     workspace.capabilities?.workspaces ?? connection.capabilities?.workspaces;
   const headerPrFeatures =
@@ -2851,6 +2867,7 @@ export function ChatPane({
                         />
                         {showComposerStatus && (
                           <ComposerStatusStack
+                            compression={compression}
                             queued={{
                               prompts: queuedPrompts,
                               t,
@@ -2901,18 +2918,12 @@ export function ChatPane({
                       queuedMessages: queuedTexts,
                       onPopQueuedMessages: editLastQueuedPrompt,
                       onClearQueuedMessages: clearQueuedPrompts,
-                      tokenCount: observedContextUsageAvailable
-                        ? (connection.tokenCount ?? 0)
-                        : 0,
-                      contextWindow: observedContextUsageAvailable
-                        ? (connection.contextWindow ?? 0)
-                        : 0,
+                      tokenCount: compression.tokenCount,
+                      contextWindow: compression.contextWindow,
                       onShowContextUsage: contextUsageAvailable
                         ? handleShowContextUsage
                         : undefined,
-                      contextUsageControls: onOpenContextUsage
-                        ? contextUsageControls
-                        : undefined,
+                      contextUsageControls: compression.controls,
                       onOpenContextUsage:
                         contextUsageAvailable && onOpenContextUsage
                           ? handleOpenContextUsage

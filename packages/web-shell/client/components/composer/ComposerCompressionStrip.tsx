@@ -1,0 +1,328 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useEffect, useRef, useState } from 'react';
+import type { ContextCompressionControls } from '../../hooks/useContextUsageControls';
+import { useI18n } from '../../i18n';
+import { formatContextTokens } from '../../utils/formatTokenCount';
+import {
+  COMPOSER_COMPRESSION_HIGH_WATERMARK_PCT,
+  composerCompressionHighWatermarkLevel,
+  composerCompressionPercentage,
+  isComposerCompressionUsageKnown,
+} from './composer-compression-strip-policy';
+import styles from './ComposerCompressionStrip.module.css';
+
+const COMPLETED_AUTO_HIDE_MS = 5000;
+const NOOP_AUTO_HIDE_MS = 4000;
+
+interface CompressionReading {
+  tokenCount: number;
+  contextWindow: number;
+  sessionId?: string;
+}
+
+export interface ComposerCompressionStripProps {
+  controls?: ContextCompressionControls;
+  tokenCount?: number;
+  contextWindow?: number;
+  known?: boolean;
+  sessionId?: string;
+  onCancelCompress?: () => void;
+  onOpenContextUsage?: () => void;
+}
+
+function resolveAfterReading(
+  result: ContextCompressionControls['result'],
+  propsReading: CompressionReading & { known: boolean },
+): CompressionReading | undefined {
+  if (result?.kind === 'completed') {
+    const status = result.usage;
+    if (
+      status.usage.contextWindowSize > 0 &&
+      (!propsReading.sessionId || status.sessionId === propsReading.sessionId)
+    ) {
+      return {
+        tokenCount: status.usage.totalTokens,
+        contextWindow: status.usage.contextWindowSize,
+        sessionId: status.sessionId,
+      };
+    }
+  }
+  return propsReading.known ? propsReading : undefined;
+}
+
+export function ComposerCompressionStrip({
+  controls,
+  tokenCount = 0,
+  contextWindow = 0,
+  known,
+  sessionId,
+  onCancelCompress,
+  onOpenContextUsage,
+}: ComposerCompressionStripProps) {
+  const { t } = useI18n();
+  const compressing = Boolean(controls?.compressing);
+  const result = controls?.result;
+  const resultKind = result?.kind;
+  const usageKnown = isComposerCompressionUsageKnown({
+    tokenCount,
+    contextWindow,
+    known,
+  });
+  const percentage = composerCompressionPercentage(tokenCount, contextWindow);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [dismissedResult, setDismissedResult] =
+    useState<ContextCompressionControls['result']>();
+  const [dismissedHighWatermark, setDismissedHighWatermark] = useState<{
+    sessionId?: string;
+    level: number;
+  }>();
+  const beforeReadingRef = useRef<CompressionReading | undefined>(undefined);
+  const wasCompressingRef = useRef(false);
+  const previousSessionRef = useRef(sessionId);
+
+  useEffect(() => {
+    if (previousSessionRef.current === sessionId) return;
+    previousSessionRef.current = sessionId;
+    beforeReadingRef.current = undefined;
+    setDismissedResult(undefined);
+    setDismissedHighWatermark(undefined);
+  }, [sessionId]);
+
+  useEffect(() => {
+    const wasCompressing = wasCompressingRef.current;
+    wasCompressingRef.current = compressing;
+    if (wasCompressing || !compressing) return;
+    setDismissedResult(undefined);
+    beforeReadingRef.current = usageKnown
+      ? { tokenCount, contextWindow, sessionId }
+      : undefined;
+  }, [compressing, usageKnown, tokenCount, contextWindow, sessionId]);
+
+  useEffect(() => {
+    if (!compressing) {
+      setElapsedSeconds(0);
+      return undefined;
+    }
+    const startedAt = Date.now();
+    setElapsedSeconds(0);
+    const timer = window.setInterval(() => {
+      setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [compressing]);
+
+  const resultDismissed = Boolean(result) && result === dismissedResult;
+  useEffect(() => {
+    if (!result || result === dismissedResult) return undefined;
+    if (
+      result.kind !== 'completed' &&
+      result.kind !== 'compressed' &&
+      result.kind !== 'noop'
+    ) {
+      return undefined;
+    }
+    const delay =
+      result.kind === 'noop' ? NOOP_AUTO_HIDE_MS : COMPLETED_AUTO_HIDE_MS;
+    const timer = window.setTimeout(() => {
+      setDismissedResult(result);
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [result, dismissedResult]);
+
+  useEffect(() => {
+    if (resultKind === 'completed' || resultKind === 'compressed') {
+      setDismissedHighWatermark(undefined);
+    }
+  }, [result, resultKind]);
+
+  if (!controls) return null;
+
+  if (compressing) {
+    return (
+      <div
+        className={styles.root}
+        data-web-shell-composer-compression=""
+        data-state="compressing"
+        role="status"
+      >
+        <span className={styles.spinner} aria-hidden="true" />
+        <span className={styles.message}>
+          {t('composerCompression.stripCompressing')}
+        </span>
+        <span className={styles.elapsed}>
+          {t('composerCompression.elapsed', { seconds: elapsedSeconds })}
+        </span>
+        <div className={styles.actions}>
+          {onCancelCompress && (
+            <button
+              type="button"
+              className={styles.action}
+              onClick={onCancelCompress}
+            >
+              {t('composerCompression.cancel')}
+            </button>
+          )}
+          {onOpenContextUsage && (
+            <button
+              type="button"
+              className={styles.action}
+              onClick={onOpenContextUsage}
+            >
+              {t('composerCompression.view')}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (result && !resultDismissed) {
+    const isAlert = resultKind === 'failed' || resultKind === 'refreshFailed';
+    let text: string;
+    if (resultKind === 'completed' || resultKind === 'compressed') {
+      const before = beforeReadingRef.current;
+      const after = resolveAfterReading(result, {
+        tokenCount,
+        contextWindow,
+        known: usageKnown,
+        sessionId,
+      });
+      if (before && after) {
+        const from = composerCompressionPercentage(
+          before.tokenCount,
+          before.contextWindow,
+        ).toFixed(1);
+        const to = composerCompressionPercentage(
+          after.tokenCount,
+          after.contextWindow,
+        ).toFixed(1);
+        const released = before.tokenCount - after.tokenCount;
+        text =
+          released > 0
+            ? t('composerCompression.completedComparison', {
+                from,
+                to,
+                released: formatContextTokens(released),
+              })
+            : t('composerCompression.completedComparisonNoRelease', {
+                from,
+                to,
+              });
+      } else {
+        text = t('composerCompression.completedFallback');
+      }
+    } else if (resultKind === 'noop') {
+      text = t('composerCompression.noop');
+    } else if (resultKind === 'cancelled') {
+      text = t('composerCompression.cancelled');
+    } else if (resultKind === 'interrupted') {
+      text = t('composerCompression.interrupted');
+    } else if (resultKind === 'refreshFailed') {
+      text = t('composerCompression.refreshFailed');
+    } else {
+      text = t('composerCompression.failed');
+    }
+
+    return (
+      <div
+        className={styles.root}
+        data-web-shell-composer-compression=""
+        data-state="result"
+        data-result={resultKind}
+        role={isAlert ? 'alert' : 'status'}
+      >
+        <span className={styles.message}>{text}</span>
+        <div className={styles.actions}>
+          {resultKind === 'failed' && (
+            <button
+              type="button"
+              className={styles.action}
+              disabled={!controls.canCompress}
+              onClick={() => void controls.compress()}
+            >
+              {t('composerCompression.retry')}
+            </button>
+          )}
+          {resultKind === 'refreshFailed' && onOpenContextUsage && (
+            <button
+              type="button"
+              className={styles.action}
+              onClick={onOpenContextUsage}
+            >
+              {t('composerCompression.viewDetails')}
+            </button>
+          )}
+          <button
+            type="button"
+            className={styles.iconButton}
+            aria-label={t('composerCompression.dismiss')}
+            title={t('composerCompression.dismiss')}
+            onClick={() => setDismissedResult(result)}
+          >
+            <span aria-hidden="true">×</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const highWatermarkDismissed =
+    dismissedHighWatermark !== undefined &&
+    dismissedHighWatermark.sessionId === sessionId &&
+    composerCompressionHighWatermarkLevel(percentage) <=
+      dismissedHighWatermark.level;
+
+  if (
+    controls.canCompress &&
+    usageKnown &&
+    percentage >= COMPOSER_COMPRESSION_HIGH_WATERMARK_PCT &&
+    !highWatermarkDismissed
+  ) {
+    return (
+      <div
+        className={styles.root}
+        data-web-shell-composer-compression=""
+        data-state="high-watermark"
+        role="status"
+      >
+        <span className={styles.message}>
+          {t('composerCompression.highWatermark', {
+            percent: percentage.toFixed(1),
+          })}
+        </span>
+        <div className={styles.actions}>
+          <button
+            type="button"
+            className={styles.primaryAction}
+            disabled={!controls.canCompress}
+            onClick={() => void controls.compress()}
+          >
+            {t('composerCompression.compressNow')}
+          </button>
+          <button
+            type="button"
+            className={styles.ignoreAction}
+            aria-label={t('composerCompression.ignore')}
+            title={t('composerCompression.ignore')}
+            onClick={() =>
+              setDismissedHighWatermark({
+                sessionId,
+                level: composerCompressionHighWatermarkLevel(percentage),
+              })
+            }
+          >
+            <span aria-hidden="true">×</span>
+            <span>{t('composerCompression.ignore')}</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return null;
+}

@@ -2665,32 +2665,6 @@
   height: 18px;
 }
 
-.contextUsageBtn {
-  flex-shrink: 0;
-  gap: 5px;
-  padding: 0 6px;
-}
-
-.contextUsagePercentage {
-  display: none;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-}
-
-.contextUsagePercentage[data-level='normal'] {
-  color: var(--chat-editor-text-secondary);
-}
-
-.contextUsagePercentage[data-level='warning'] {
-  color: var(--warning-color);
-}
-
-.contextUsagePercentage[data-level='error'] {
-  color: var(--error-color);
-}
-
 .contextTooltip {
   --muted-foreground: var(--chat-editor-text-secondary);
   --destructive: var(--error-color);
@@ -2760,37 +2734,6 @@
 .contextTooltipHint {
   padding-top: 8px;
   border-top: 1px solid var(--border);
-}
-
-@supports (container-type: inline-size) {
-  @container (min-width: 521px) {
-    .contextUsagePercentage {
-      display: inline;
-    }
-  }
-}
-
-.contextRingTrack {
-  stroke: var(--border);
-}
-
-.contextRingValue {
-  stroke: var(--agent-blue-500);
-  transition: stroke-dashoffset 0.25s ease;
-}
-
-.contextRingValueWarning {
-  stroke: var(--warning-color);
-}
-
-.contextRingValueError {
-  stroke: var(--error-color);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .contextRingValue {
-    transition: none;
-  }
 }
 
 .widthModeBtn .toolBtnIcon svg {
@@ -3769,10 +3712,6 @@
 
 .editorShell[data-web-shell-mobile-composer] .toolBtn {
   justify-content: center;
-}
-
-.editorShell[data-web-shell-mobile-composer] .contextUsageBtn {
-  padding: 0;
 }
 
 .mobileEditingActions,
