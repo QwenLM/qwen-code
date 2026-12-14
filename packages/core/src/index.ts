@@ -121,6 +121,7 @@ export * from './tools/tools.js';
 
 // Individual tools — MCP/SDK infrastructure only (tool classes are lazy-loaded)
 export * from './tools/mcp-client.js';
+export * from './tools/mcp-stderr-buffer.js';
 export * from './tools/mcp-client-manager.js';
 export {
   expandMcpEnvString,

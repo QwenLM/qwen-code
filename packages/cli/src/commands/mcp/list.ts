@@ -11,11 +11,18 @@ import { writeStdoutLine } from '../../utils/stdioHelpers.js';
 import type { MCPServerConfig } from '@qwen-code/qwen-code-core';
 import {
   MCPServerStatus,
+  appendStderrContext,
   createMcpClient,
   createTransport,
   ExtensionManager,
+  getErrorMessage,
+  getMCPServerLastError,
+  getStderrTail,
   isGatedMcpScope,
+  recordMCPServerLastError,
   runWithTimeout,
+  sanitizeStderrText,
+  truncateMiddleSafeUtf16,
 } from '@qwen-code/qwen-code-core';
 import { resolveProjectMcpServerEnvVars } from '@qwen-code/qwen-code-core/tools/mcp-env-resolver.js';
 import { matchesAnyServerPattern } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
@@ -34,6 +41,54 @@ const RESET_COLOR = '\u001b[0m';
 // budget for that handshake, or silent legacy servers time out as
 // Disconnected after R13-1 started sharing the session factory.
 const MCP_CONNECT_TIMEOUT_MS = 10_000;
+const MCP_LIST_ERROR_SUMMARY_MAX_CHARS = 300;
+const ERROR_SUMMARY_STDERR_SEPARATOR = ' — stderr: ';
+
+function foldLines(text: string): string {
+  return text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .join(' | ');
+}
+
+/**
+ * Folds a recorded MCP cause into one bounded line. Shared with `mcp reconnect`,
+ * which interpolates the same value into a single-line status sentence.
+ */
+export function formatMcpErrorSummary(rawError: string): string {
+  const normalized = sanitizeStderrText(rawError);
+  const markerMatch = /\nstderr:(?:\n| )/.exec(normalized);
+  if (markerMatch && markerMatch.index !== undefined) {
+    const base = foldLines(normalized.slice(0, markerMatch.index));
+    const tail = foldLines(
+      normalized.slice(markerMatch.index + markerMatch[0].length),
+    );
+    if (tail) {
+      const combined = `${base}${base ? ERROR_SUMMARY_STDERR_SEPARATOR : ''}${tail}`;
+      if (combined.length <= MCP_LIST_ERROR_SUMMARY_MAX_CHARS) {
+        return combined;
+      }
+      const separator = base ? ERROR_SUMMARY_STDERR_SEPARATOR : '';
+      const maxBase = Math.min(
+        base.length,
+        Math.floor((MCP_LIST_ERROR_SUMMARY_MAX_CHARS - separator.length) / 2),
+      );
+      const boundedBase = truncateMiddleSafeUtf16(base, maxBase);
+      const tailBudget = Math.max(
+        1,
+        MCP_LIST_ERROR_SUMMARY_MAX_CHARS -
+          boundedBase.length -
+          separator.length,
+      );
+      return `${boundedBase}${separator}${truncateMiddleSafeUtf16(tail, tailBudget)}`;
+    }
+  }
+  return truncateMiddleSafeUtf16(
+    foldLines(normalized),
+    MCP_LIST_ERROR_SUMMARY_MAX_CHARS,
+  );
+}
 
 interface McpConnectionResult {
   status: MCPServerStatus;
@@ -105,7 +160,8 @@ async function testMCPConnection(
   try {
     // Use the same transport creation logic as core
     transport = await createTransport(serverName, config, false);
-  } catch (_error) {
+  } catch (error) {
+    recordMCPServerLastError(serverName, getErrorMessage(error));
     await client.close();
     return { status: MCPServerStatus.DISCONNECTED, timedOut: false };
   }
@@ -125,11 +181,22 @@ async function testMCPConnection(
     await client.close();
     return { status: MCPServerStatus.CONNECTED, timedOut: false };
   } catch (error) {
-    await transport.close();
+    const timedOut =
+      error instanceof Error && error.message.startsWith('Timed out after ');
+    try {
+      await transport.close();
+    } catch {
+      // Ignore teardown failures so the original connect error is preserved.
+    }
+    // Read after teardown: the ring keeps whatever the child emitted while the
+    // transport was shutting down, which is often the actual failure reason.
+    recordMCPServerLastError(
+      serverName,
+      appendStderrContext(getErrorMessage(error), getStderrTail(transport)),
+    );
     return {
       status: MCPServerStatus.DISCONNECTED,
-      timedOut:
-        error instanceof Error && error.message.startsWith('Timed out after '),
+      timedOut,
     };
   }
 }
@@ -280,6 +347,19 @@ export async function listMcpServers(argv?: {
     }
 
     writeStdoutLine(`${statusIndicator} ${serverInfo} - ${statusText}`);
+    if (status === MCPServerStatus.DISCONNECTED) {
+      const lastError = getMCPServerLastError(serverName);
+      if (lastError) {
+        const summary = formatMcpErrorSummary(lastError);
+        const redundantTimeout =
+          timedOut &&
+          !lastError.includes('\nstderr:') &&
+          summary.startsWith(`Timed out after ${MCP_CONNECT_TIMEOUT_MS}ms`);
+        if (summary && !redundantTimeout) {
+          writeStdoutLine(`  Error: ${summary}`);
+        }
+      }
+    }
   }
 }
 

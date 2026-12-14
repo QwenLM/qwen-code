@@ -7,6 +7,7 @@
 import type {
   DaemonStatusReport,
   DaemonStatusReportSection,
+  DaemonStatusReportSession,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
 import {
@@ -18,6 +19,7 @@ import {
   resolveRelativeAnchorMs,
 } from './daemon-status-format';
 import { Card, Row, levelClass } from './daemon-status-ui';
+import { DiagnosticsSessionControls } from './daemon-ops/DiagnosticsSessionControls';
 import styles from './DaemonStatusDialog.module.css';
 
 function preheatBadgeClass(status: string): string {
@@ -223,8 +225,16 @@ export function LogsAndStartupCard({
 
 export function DaemonStatusDiagnosticsDetail({
   report,
+  currentSessionId,
+  onOpenSession,
+  onCancelSession,
+  onReleaseSession,
 }: {
   report: DaemonStatusReport;
+  currentSessionId?: string;
+  onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
+  onCancelSession?: (session: DaemonStatusReportSession) => Promise<void>;
+  onReleaseSession?: (session: DaemonStatusReportSession) => Promise<void>;
 }) {
   const { t } = useI18n();
   const full = report.full;
@@ -274,101 +284,15 @@ export function DaemonStatusDiagnosticsDetail({
   return (
     <>
       <Card title={t('daemon.full.sessions.title')}>
-        {full.sessions.length === 0 ? (
-          <div className={styles.empty}>{t('daemon.full.sessions.empty')}</div>
-        ) : (
-          full.sessions.map((session) => {
-            const lastSeen =
-              typeof session.lastSeenAt === 'number' &&
-              Number.isFinite(session.lastSeenAt)
-                ? formatLastSeen(session.lastSeenAt)
-                : null;
-            const evicted = session.eventRingEvictedEvents ?? 0;
-            const hasDiagnosticMeta = Boolean(
-              session.currentModelId ||
-                session.currentApprovalMode ||
-                typeof session.eventRingBytes === 'number' ||
-                evicted > 0 ||
-                typeof session.maxJournalBytes === 'number',
-            );
-
-            return (
-              <div key={session.sessionId} className={styles.sessionRow}>
-                <div className={styles.sessionHead}>
-                  <div className={styles.sessionName}>
-                    {session.displayName || session.sessionId}
-                  </div>
-                  {lastSeen && (
-                    <span
-                      className={styles.sessionLastSeen}
-                      title={lastSeen.title}
-                    >
-                      {`${t('daemon.full.session.lastSeen')}: ${lastSeen.label}`}
-                    </span>
-                  )}
-                </div>
-                {session.workspaceCwd && (
-                  <div className={styles.itemPath} title={session.workspaceCwd}>
-                    <bdi>{session.workspaceCwd}</bdi>
-                  </div>
-                )}
-                <div className={styles.sessionMeta}>
-                  <span>
-                    {t('common.clients', { count: session.clientCount })}
-                  </span>
-                  <span>
-                    {t('daemon.full.session.pendingPrompts', {
-                      count: session.pendingPromptCount,
-                    })}
-                  </span>
-                  <span>
-                    {t('daemon.full.session.pendingPermissions', {
-                      count: session.pendingPermissionCount,
-                    })}
-                  </span>
-                  {session.hasActivePrompt && (
-                    <span className={styles.activePrompt}>
-                      {t('daemon.full.session.prompting')}
-                    </span>
-                  )}
-                </div>
-                {hasDiagnosticMeta && (
-                  <div className={styles.chipRow}>
-                    {session.currentModelId && (
-                      <span className={styles.summaryChip}>
-                        {`${t('daemon.full.session.model')}: `}
-                        <bdi dir="ltr">{session.currentModelId}</bdi>
-                      </span>
-                    )}
-                    {session.currentApprovalMode && (
-                      <span className={styles.summaryChip}>
-                        {`${t('daemon.full.session.approval')}: `}
-                        <bdi dir="ltr">{session.currentApprovalMode}</bdi>
-                      </span>
-                    )}
-                    {typeof session.eventRingBytes === 'number' && (
-                      <span className={styles.summaryChip}>
-                        {`${t('daemon.full.session.eventRing')}: ${formatBytes(session.eventRingBytes)}`}
-                      </span>
-                    )}
-                    {evicted > 0 && (
-                      <span
-                        className={`${styles.badge} ${styles.levelWarning}`}
-                      >
-                        {t('daemon.full.session.evicted', { count: evicted })}
-                      </span>
-                    )}
-                    {typeof session.maxJournalBytes === 'number' && (
-                      <span className={styles.summaryChip}>
-                        {`${t('daemon.full.session.journalCap')}: ${formatBytes(session.maxJournalBytes)}`}
-                      </span>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })
-        )}
+        <DiagnosticsSessionControls
+          sessions={full.sessions}
+          currentSessionId={currentSessionId}
+          formatBytes={formatBytes}
+          formatLastSeen={formatLastSeen}
+          onOpenSession={onOpenSession}
+          onCancelSession={onCancelSession}
+          onReleaseSession={onReleaseSession}
+        />
       </Card>
 
       <Card title={t('daemon.full.workspace.title')}>

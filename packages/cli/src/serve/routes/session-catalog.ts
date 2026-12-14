@@ -36,7 +36,7 @@ import {
   captureWorkspaceEntryCurrency,
   failedBatchMember,
   isGenerationClosedError,
-  MAX_BATCH_WORKSPACES,
+  MAX_CATALOG_BATCH_WORKSPACES,
   MAX_MEMBER_BYTES,
   MAX_SELECTOR_CHARS,
   resolveWorkspaceEntryBySelector,
@@ -77,7 +77,7 @@ const catalogRequestSchema = z
             .strict(),
         )
         .min(1)
-        .max(MAX_BATCH_WORKSPACES),
+        .max(MAX_CATALOG_BATCH_WORKSPACES),
     ]),
     options: z
       .object({
@@ -284,10 +284,10 @@ export function registerSessionCatalogRoutes(
             etag: undefined,
           }))
         : parsed.data.workspaces;
-    if (selections.length > MAX_BATCH_WORKSPACES) {
+    if (selections.length > MAX_CATALOG_BATCH_WORKSPACES) {
       res.status(400).json({
         code: 'too_many_workspaces',
-        error: `Select at most ${MAX_BATCH_WORKSPACES} workspaces per request.`,
+        error: `Select at most ${MAX_CATALOG_BATCH_WORKSPACES} workspaces per request.`,
       });
       return;
     }
