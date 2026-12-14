@@ -122,9 +122,10 @@ other identity core matches. Names are resolved from the settings scopes the
 daemon can see, and a name another hook claims (as a name or as a key) is left
 alone, so the write never re-enables a hook the caller did not name — the same
 rule the CLI toggle applies. In that shared-name case the list is unchanged and
-the response is an ordinary 200 with nothing to write; hooks that no settings
-scope declares (extension and session hooks) are outside this identity set, so
-their name-form entries are never pruned by an `enable`.
+the response is an ordinary 200 with nothing to write. Hooks outside the
+scopes this write can see — extension and session hooks, and another registered
+runtime's project hooks — are outside this identity set, so their name-form
+entries are never pruned by an `enable`.
 
 ### Read-only static health
 

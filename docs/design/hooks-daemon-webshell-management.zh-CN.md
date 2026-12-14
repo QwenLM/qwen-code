@@ -102,9 +102,9 @@ core 的 `HookRegistry`：workspace 列表只作用于 `project` hook，user/sys
 `enable` 还会清除以 hook 非空 `name` 写下的禁用项——那是 core 匹配的另一种
 身份。名字取自 daemon 可见的设置作用域，若该名字被别的 hook 以名字或键占用，
 则保持不动，因此写入不会重新启用调用方没有点名的 hook（与 CLI 开关同一规则）。
-这种共享名字的情形下列表不变，响应仍是普通的 200，只是无可写入；不由任何设置
-作用域声明的 hook（扩展与 session hook）不在此身份集合内，它们的 name 形式
-禁用项不会被 `enable` 清除。
+这种共享名字的情形下列表不变，响应仍是普通的 200，只是无可写入。处在本次写入
+可见作用域之外的 hook——扩展与 session hook，以及另一个已注册 runtime 的
+project hook——不在此身份集合内，它们的 name 形式禁用项不会被 `enable` 清除。
 
 ### 只读静态健康
 
