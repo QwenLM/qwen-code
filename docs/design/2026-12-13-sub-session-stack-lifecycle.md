@@ -175,6 +175,11 @@ depends on. The stale step then reads "Rebase this branch so it includes
 upstream commit `<sha>`" — the sha still comes from the matched binding. A
 recorded base or checkout can be remote-qualified, so the prompt strips a
 leading `origin/` before adding its own and never reads `origin/origin/main`.
+This strip is `origin/` only: a legacy sidecar that recorded a prefix from a
+different remote keeps it as recorded, so the prompt would read
+`origin/<remote>/<branch>`. The stacked-base resolver now records the branch
+tail for every remote-tracking ref, so such a prefix comes from metadata
+written before that change or by another creation path.
 
 ## UI
 

@@ -149,7 +149,10 @@ head ref 被丢弃时只去掉分支从句，绝不改用上游**当前**的检�
 这条边所依赖的分支。此时落后步骤读作「Rebase this branch so it includes
 upstream commit `<sha>`」，sha 仍来自命名该边的绑定。记录的基线或检出可能带
 远端前缀，因此 prompt 先剥掉前导 `origin/` 再补自己的，绝不会写成
-`origin/origin/main`。
+`origin/origin/main`。该剥离只认 `origin/`：更早写入的 sidecar 若记录了其他
+远端前缀则原样保留，prompt 会读作 `origin/<remote>/<branch>`。堆叠基线解析器
+现在会为任意远端跟踪 ref 只记录分支尾，因此这种前缀来自该改动之前写入的元数据
+或其他创建路径。
 
 ## 界面
 

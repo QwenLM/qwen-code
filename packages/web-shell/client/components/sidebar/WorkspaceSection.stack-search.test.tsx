@@ -148,7 +148,11 @@ async function flush() {
   }
 }
 
-async function render(sessions: DaemonSessionSummary[], searchQuery: string) {
+async function render(
+  sessions: DaemonSessionSummary[],
+  searchQuery: string,
+  mapSession?: (session: DaemonSessionSummary) => DaemonSessionSummary,
+) {
   act(() => {
     root.render(
       <I18nProvider language="en">
@@ -160,6 +164,7 @@ async function render(sessions: DaemonSessionSummary[], searchQuery: string) {
           sourceType="default"
           searchQuery={searchQuery}
           renderSession={stackRow}
+          mapSession={mapSession}
           onError={() => {}}
         />
       </I18nProvider>,
@@ -218,6 +223,31 @@ describe('WorkspaceSection stack derivation under an active search', () => {
     // Deriving from the unfiltered page must not resurrect a session the page
     // itself hides until its first run.
     expect(container.querySelector('[data-session-id="d"]')).toBeNull();
+    expect(row('b').getAttribute('data-stack')).toBe('2/3');
+    expect(row('b').getAttribute('data-chain')).toBe('a,b,c');
+  });
+
+  it('derives the stack from the mapped catalog row', async () => {
+    // The raw row carries no edge to A; only mapSession's base branch restores
+    // the three-member chain, so dropping the mapping from the scoped memo
+    // leaves B at the bottom of a two-member stack instead.
+    const raw = stackedSessions().map((session) =>
+      session.sessionId === 'b'
+        ? ({
+            ...session,
+            worktree: { ...session.worktree!, baseBranch: undefined },
+            prs: [],
+          } as unknown as DaemonSessionSummary)
+        : session,
+    );
+    const mapSession = (session: DaemonSessionSummary) =>
+      session.sessionId === 'b'
+        ? {
+            ...session,
+            worktree: { ...session.worktree!, baseBranch: 'feat/a' },
+          }
+        : session;
+    await render(raw, '', mapSession);
     expect(row('b').getAttribute('data-stack')).toBe('2/3');
     expect(row('b').getAttribute('data-chain')).toBe('a,b,c');
   });
