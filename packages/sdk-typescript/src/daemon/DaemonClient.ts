@@ -1648,10 +1648,16 @@ export class DaemonClient {
     }
     if (opts.refresh) params.set('refresh', '1');
     const query = params.toString();
+    const timeoutOpt =
+      opts.timeoutMs !== undefined
+        ? { timeoutMs: opts.timeoutMs }
+        : this.hasExplicitFetchTimeout
+          ? {}
+          : { timeoutMs: 60_000 };
     return await this.jsonRequest<DaemonUsageDashboard>(
       `/usage/dashboard${query ? `?${query}` : ''}`,
       'GET /usage/dashboard',
-      { timeoutMs: opts.timeoutMs ?? 60_000 },
+      timeoutOpt,
     );
   }
 

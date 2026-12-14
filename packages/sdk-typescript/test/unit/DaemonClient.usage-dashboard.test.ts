@@ -78,4 +78,44 @@ describe('DaemonClient.usageDashboard', () => {
       vi.useRealTimers();
     }
   });
+
+  it('respects explicit client fetchTimeoutMs (0 disables, shorter/longer preserved) over the 60s default', async () => {
+    vi.useFakeTimers();
+    try {
+      const runWithClientTimeout = async (
+        fetchTimeoutMs: number,
+        advanceMs: number,
+      ): Promise<boolean> => {
+        let aborted = false;
+        const fetch = vi.fn(
+          (_input: RequestInfo | URL, init?: RequestInit) =>
+            new Promise<Response>((_resolve, reject) => {
+              init?.signal?.addEventListener('abort', () => {
+                aborted = true;
+                reject(new DOMException('Aborted', 'AbortError'));
+              });
+            }),
+        );
+        const client = new DaemonClient({
+          baseUrl: 'http://daemon',
+          token: 'secret',
+          fetch,
+          fetchTimeoutMs,
+        });
+        const pending = client.usageDashboard({ range: 'today' });
+        pending.catch(() => {});
+        await vi.advanceTimersByTimeAsync(advanceMs);
+        return aborted;
+      };
+
+      // fetchTimeoutMs: 0 disables timeouts entirely — must not abort at 60s or 120s.
+      expect(await runWithClientTimeout(0, 120_000)).toBe(false);
+      // Explicit shorter client timeout (5s) must abort at 5s rather than stretching to 60s.
+      expect(await runWithClientTimeout(5_000, 5_001)).toBe(true);
+      // Explicit longer client timeout (300s) must not be cut short at 60s.
+      expect(await runWithClientTimeout(300_000, 90_000)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

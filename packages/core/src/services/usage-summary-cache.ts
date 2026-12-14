@@ -613,11 +613,17 @@ async function writeAllBytes(
   }
 }
 
-/**
- * Streamed so a multi-MB snapshot never blocks the daemon event loop for the
- * whole read + hash + validate pass. Entries are committed only after the
- * trailing checksum matches, so a corrupt snapshot still yields nothing.
- */
+const migratedLegacySnapshots = new WeakSet<
+  Map<string, PersistedUsageSummaryCacheEntry>
+>();
+
+/** True when `readPersistedUsageSummaryCache` normalized at least one legacy key. */
+export function hasMigratedLegacyCacheEntries(
+  entries: Map<string, PersistedUsageSummaryCacheEntry>,
+): boolean {
+  return migratedLegacySnapshots.has(entries);
+}
+
 /**
  * Migrate legacy v2 cache entries whose `excludedRequestIdsKey` was stored as
  * a sorted JSON array string into the compact `sha256:` digest on load so
@@ -643,6 +649,11 @@ function normalizeExcludedRequestIdsKey(
   return raw;
 }
 
+/**
+ * Streamed so a multi-MB snapshot never blocks the daemon event loop for the
+ * whole read + hash + validate pass. Entries are committed only after the
+ * trailing checksum matches, so a corrupt snapshot still yields nothing.
+ */
 export async function readPersistedUsageSummaryCache(
   root: string,
 ): Promise<Map<string, PersistedUsageSummaryCacheEntry>> {
@@ -689,6 +700,7 @@ export async function readPersistedUsageSummaryCache(
     let carry: Buffer = Buffer.alloc(0);
     let headerChecked = false;
     let headerOk = false;
+    let migratedAny = false;
     let pos = preamble.length;
     let truncated = false;
     const takeLine = (line: string): void => {
@@ -712,23 +724,28 @@ export async function readPersistedUsageSummaryCache(
       const normalizedKey = normalizeExcludedRequestIdsKey(
         value.excludedRequestIdsKey,
       );
-      const entry: DiskUsageSummaryCacheEntry =
-        normalizedKey === value.excludedRequestIdsKey
-          ? value
-          : {
-              ...value,
-              excludedRequestIdsKey: normalizedKey,
-              ...(value.summarized
-                ? {
-                    summarized: {
-                      ...value.summarized,
-                      excludedRequestIdsKey: normalizeExcludedRequestIdsKey(
-                        value.summarized.excludedRequestIdsKey,
-                      ),
-                    },
-                  }
-                : {}),
-            };
+      const summaryObj = value.summarized ?? null;
+      const normalizedSummaryKey = summaryObj
+        ? normalizeExcludedRequestIdsKey(summaryObj.excludedRequestIdsKey)
+        : undefined;
+      const migrated =
+        normalizedKey !== value.excludedRequestIdsKey ||
+        (summaryObj !== null &&
+          normalizedSummaryKey !== summaryObj.excludedRequestIdsKey);
+      const entry: DiskUsageSummaryCacheEntry = !migrated
+        ? value
+        : {
+            ...value,
+            excludedRequestIdsKey: normalizedKey,
+            ...(summaryObj !== null
+              ? {
+                  summarized: {
+                    ...summaryObj,
+                    excludedRequestIdsKey: normalizedSummaryKey,
+                  },
+                }
+              : {}),
+          };
       const r = entry.rawRustData;
       if (r) {
         if (
@@ -761,6 +778,7 @@ export async function readPersistedUsageSummaryCache(
             ))
         )
           return;
+        if (migrated) migratedAny = true;
         if (entry.excludedRequestIdsKey !== undefined) {
           // Excluded-ID sets are stored only as digests on disk; defer
           // supplement filtering until replay supplies the live ID set.
@@ -776,6 +794,7 @@ export async function readPersistedUsageSummaryCache(
           });
         }
       } else if (entry.summarized !== undefined) {
+        if (migrated) migratedAny = true;
         entries.set(key, { ...entry, summarized: entry.summarized });
       }
     };
@@ -818,6 +837,9 @@ export async function readPersistedUsageSummaryCache(
     }
     if (carry.length) takeLine(carry.toString('utf8'));
     if (!headerOk) entries.clear();
+    else if (migratedAny && entries.size > 0) {
+      migratedLegacySnapshots.add(entries);
+    }
   } catch {
     entries.clear();
   } finally {

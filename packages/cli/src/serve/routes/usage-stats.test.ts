@@ -283,6 +283,7 @@ describe('usage-stats route (cache + range + clamping)', () => {
       const baseTime = new Date('2026-12-14T12:00:00Z').getTime();
       vi.setSystemTime(baseTime);
       let loads = 0;
+      let resolveThird: (r: UsageDashboardSources) => void = () => {};
       const app = mount({
         cacheTtlMs: 1_000,
         staleWhileRevalidateMs: 10_000,
@@ -296,6 +297,11 @@ describe('usage-stats route (cache + range + clamping)', () => {
           if (loads === 2) {
             throw new Error('transient bg failure');
           }
+          if (loads === 3) {
+            return await new Promise<UsageDashboardSources>((resolve) => {
+              resolveThird = resolve;
+            });
+          }
           return sources([
             rec({ sessionId: 'a', timestamp: baseTime, totalTokens: 77 }),
           ]);
@@ -305,7 +311,7 @@ describe('usage-stats route (cache + range + clamping)', () => {
       const r1 = await request(app).get('/usage/dashboard');
       expect(r1.body.summary.totalTokens).toBe(15);
 
-      // Background failure keeps the settled snapshot available.
+      // Background failure starts on r2 and settles asynchronously.
       vi.setSystemTime(baseTime + 2_000);
       const r2 = await request(app).get('/usage/dashboard');
       expect(r2.status).toBe(200);
@@ -313,11 +319,26 @@ describe('usage-stats route (cache + range + clamping)', () => {
       await Promise.resolve();
       await Promise.resolve();
 
-      // Explicit ?refresh=1 awaits a fresh foreground load.
+      // After the rejection settles, a non-forced GET still receives the
+      // preserved settled snapshot immediately (without waiting on load #3).
+      const rAfterFail = await request(app).get('/usage/dashboard');
+      expect(rAfterFail.status).toBe(200);
+      expect(rAfterFail.body.summary.totalTokens).toBe(15);
+      expect(loads).toBe(3);
+
+      // Complete load #3, then verify explicit ?refresh=1 awaits a fresh load #4.
+      resolveThird(
+        sources([
+          rec({ sessionId: 'a', timestamp: baseTime, totalTokens: 55 }),
+        ]),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+
       const r3 = await request(app).get('/usage/dashboard?refresh=1');
       expect(r3.status).toBe(200);
       expect(r3.body.summary.totalTokens).toBe(77);
-      expect(loads).toBe(3);
+      expect(loads).toBe(4);
     } finally {
       vi.useRealTimers();
     }

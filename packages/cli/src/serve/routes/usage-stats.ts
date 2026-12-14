@@ -85,51 +85,80 @@ function parseRefresh(raw: unknown): boolean {
   return raw === '1' || raw === 'true';
 }
 
+function serializeRootsKey(
+  roots: readonly string[] | undefined,
+): string | null {
+  if (roots === undefined) return null;
+  return JSON.stringify([...new Set(roots)].sort());
+}
+
 export function registerUsageStatsRoutes(
   app: Application,
   deps: RegisterUsageStatsRoutesDeps = {},
 ): void {
-  const loadSources =
-    deps.loadSources ??
-    (() =>
-      loadUsageDashboardSources(deps.getLedgerRuntimeBaseDirs?.(), {
-        persistCacheInBackground: true,
-      }));
   const ttlMs = deps.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
   const staleTtlMs =
-    deps.staleWhileRevalidateMs ??
-    (ttlMs > 0 ? Math.max(ttlMs * 10, DEFAULT_STALE_WHILE_REVALIDATE_MS) : 0);
+    ttlMs > 0
+      ? Math.max(
+          0,
+          deps.staleWhileRevalidateMs ??
+            Math.max(ttlMs * 10, DEFAULT_STALE_WHILE_REVALIDATE_MS),
+        )
+      : 0;
 
   // Closure-scoped, range-independent source cache (one daemon per process).
-  // Concurrent cold requests coalesce onto one in-flight load. Once a snapshot
-  // settles, requests within `ttlMs` hit memory directly, and requests between
-  // `ttlMs` and `staleTtlMs` return the last settled snapshot immediately while
-  // kicking off one background refresh so opening the Usage tab never stalls
-  // behind a multi-second transcript rescan. Passing `?refresh=1` waits for a
-  // fresh load.
+  // Concurrent cold requests coalesce onto one in-flight load for the same
+  // resolved ledger root set. Once a snapshot settles, requests within `ttlMs`
+  // hit memory directly, and requests within `staleTtlMs` after `ttlMs` return
+  // the last settled snapshot immediately while kicking off one background
+  // refresh so opening the Usage tab never stalls behind a multi-second
+  // transcript rescan. If `getLedgerRuntimeBaseDirs` changes (e.g. workspace
+  // trust is revoked), the cached snapshot is treated as expired immediately.
+  // Passing `?refresh=1` waits for a fresh load.
   interface SettledSources {
     sources: UsageDashboardSources;
     settledAt: number;
+    rootsKey: string | null;
     dashboards: Map<string, UsageDashboard>;
   }
+  interface InFlightRefresh {
+    promise: Promise<SettledSources>;
+    rootsKey: string | null;
+  }
   let settled: SettledSources | null = null;
-  let inFlight: Promise<SettledSources> | null = null;
+  let settledSeq = 0;
+  let nextLoadSeq = 0;
+  let inFlight: InFlightRefresh | null = null;
 
-  const startRefresh = (background: boolean): Promise<SettledSources> => {
-    if (inFlight) return inFlight;
-    const pending = loadSources().then((sources) => {
+  const startRefresh = (
+    background: boolean,
+    roots: readonly string[] | undefined,
+    rootsKey: string | null,
+  ): Promise<SettledSources> => {
+    if (inFlight && inFlight.rootsKey === rootsKey) return inFlight.promise;
+    const seq = ++nextLoadSeq;
+    const loadPromise = deps.loadSources
+      ? deps.loadSources()
+      : loadUsageDashboardSources(roots, { persistCacheInBackground: true });
+    const pending = loadPromise.then((sources) => {
       const entry: SettledSources = {
         sources,
         settledAt: Date.now(),
+        rootsKey,
         dashboards: new Map(),
       };
-      settled = entry;
+      if (seq >= settledSeq) {
+        settled = entry;
+        settledSeq = seq;
+      }
       return entry;
     });
+    const entryRef: InFlightRefresh = { promise: pending, rootsKey };
     const tracked = pending.finally(() => {
-      if (inFlight === tracked) inFlight = null;
+      if (inFlight === entryRef) inFlight = null;
     });
-    inFlight = tracked;
+    entryRef.promise = tracked;
+    inFlight = entryRef;
     if (background) {
       void tracked.catch((err) => {
         writeStderrLine(
@@ -143,23 +172,29 @@ export function registerUsageStatsRoutes(
   };
 
   const getSourcesEntry = (forceRefresh: boolean): Promise<SettledSources> => {
+    const roots = deps.getLedgerRuntimeBaseDirs?.();
+    const rootsKey = serializeRootsKey(roots);
     if (forceRefresh) {
-      return startRefresh(false);
+      return startRefresh(false, roots, rootsKey);
     }
-    if (inFlight && settled === null) {
-      return inFlight;
+    if (
+      inFlight &&
+      inFlight.rootsKey === rootsKey &&
+      (settled === null || settled.rootsKey !== rootsKey)
+    ) {
+      return inFlight.promise;
     }
-    if (settled !== null) {
+    if (settled !== null && settled.rootsKey === rootsKey) {
       const age = Date.now() - settled.settledAt;
       if (age < ttlMs) {
         return Promise.resolve(settled);
       }
-      if (staleTtlMs > 0 && age < staleTtlMs) {
-        void startRefresh(true);
+      if (staleTtlMs > 0 && age < ttlMs + staleTtlMs) {
+        void startRefresh(true, roots, rootsKey);
         return Promise.resolve(settled);
       }
     }
-    return startRefresh(false);
+    return startRefresh(false, roots, rootsKey);
   };
 
   app.get('/usage/dashboard', async (req, res) => {

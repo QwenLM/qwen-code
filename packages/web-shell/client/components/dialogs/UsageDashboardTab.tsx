@@ -241,7 +241,7 @@ export function UsageDashboardTab() {
             <button
               type="button"
               className={styles.refresh}
-              onClick={() => void reload()}
+              onClick={() => void reload({ refresh: false })}
               disabled={loading}
             >
               {t('common.retry')}

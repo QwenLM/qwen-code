@@ -31,35 +31,36 @@
 ### 1. Core 计算与 I/O 快路径（`packages/core`）
 
 - **`ledgerCoversModel` / `hasScopedExecutionEvidence` / `buildUsageDayTable`**（`usage-dashboard-service.ts`）：在无任何表具备完整执行证据时先于 `successfulRequestIds` 短路，并在单次 `buildUsageDayTable` 中按 `(root, project)` 复用 `SessionService`。
-- **单 root 跳过 `stat` 与历史月账本缓存**（`usage-dashboard-service.ts`）：`historyRoots.length === 1` 时直接归属唯一 root；引入有界模块级 `TokenUsageCompletedMonthCache`（上限 128 个文件，由 `tokenUsageService.ts` 按 `mtimeMs`/`size` 校验）传给 `loadLedgerOrEmpty`。
+- **单 root 跳过 `stat` 与历史月账本 LRU 缓存**（`usage-dashboard-service.ts`、`tokenUsageService.ts`）：`historyRoots.length === 1` 时直接归属唯一 root；引入有界 LRU 模块级 `TokenUsageCompletedMonthCache`（基线 512 文件，随根目录数按 `min(2048, max(512, roots * 14))` 伸缩，命中刷新顺序并在加载完成后连同签名表一并裁剪）传给 `loadLedgerOrEmpty`。
 - **身份校验与去重快路径**（`usageHistoryService.ts`、`usage-dashboard-service.ts`）：拆分免排序/免序列化的 `hasValidIdentifiedConsumption()`；`deduplicateIdentifiedRootHistory` 与 `identityConflicts` 先按 `(sessionId, project, ids.length)` 预分桶，单条桶跳过排序和 `JSON.stringify`；`rebuildCoversRun` 改用 `Set.has` 替代 `Array.prototype.includes`。
-- **专用克隆与按根串行后台落盘**（`usageHistoryService.ts`、`usage-dashboard-service.ts`）：用类型化 `cloneUsageSummaryRecord` 替换 `structuredClone`（保持对调用方的完整写隔离）；新增 `persistCacheInBackground?: boolean`（直接调用与单测默认 `false`，由 `usage-stats.ts` 的 `GET /usage/dashboard` 显式开启），按根串行合并写盘并在测试重置时用 epoch 隔离。
+- **专用克隆与按根串行后台落盘**（`usageHistoryService.ts`、`usage-dashboard-service.ts`）：用类型化 `cloneUsageSummaryRecord` 替换 `structuredClone`（保持对调用方的完整写隔离）；新增 `persistCacheInBackground?: boolean`（直接调用与单测默认 `false`，由 `usage-stats.ts` 的 `GET /usage/dashboard` 显式开启），按根串行合并写盘并配 epoch 与驻留守卫，确保已被淘汰的 root 不会在写盘完成后复活进 `lastPersistedSnapshotByRoot`。
 
 ### 2. 紧凑 v2 摘要缓存与零 miss 升级迁移（`packages/core`）
 
 - **`computeExcludedRequestIdsKey`**（`usage-scanner.ts`）：将排序后的明文 JSON ID 数组替换为长度前缀编码后的固定 71 字节 `sha256:<64-hex>` 摘要，且在 `rebuildFromSessionJsonl` 内按 `projectKey` 仅计算一次。
 - **带 `afterMs` / `excludedRequestIdsKey` 条目紧凑落盘 `rawRustData`**（`usage-summary-cache.ts`、`usageHistoryService.ts`）：当 `beforeMs` 与 `futureOwnedRequestIdsKey` 为空且 `projectKey` / `executionIdsOmitted` 一致时以紧凑 `rawRustData` 落盘。读盘水合时，带 `excludedRequestIdsKey` 的条目保留 `rawRustData` 并延迟到首次命中缓存拿到实时 `knownRequestIdsBySession` 后再水合 `summarized`。
-- **零 miss 迁移**（`usage-summary-cache.ts`）：读取旧版以 JSON 数组字符串（`[...]`）保存 `excludedRequestIdsKey` 的 v2 条目时，水合阶段当场归一化为对应 `sha256:` 摘要，避免升级后首次打开触发几十 GB 冷重扫。
+- **零 miss 迁移与磁盘写回**（`usage-summary-cache.ts`、`usageHistoryService.ts`）：读取旧版以 JSON 数组字符串（`[...]`）保存 `excludedRequestIdsKey` 的 v2 条目时，水合阶段当场归一化为对应 `sha256:` 摘要并标记该 root 在下一次加载后强制重写一次 `mergedDisk`，既避免升级后触发几十 GB 冷重扫，又保证空闲 root 的旧文件也能落盘瘦身。
 
 ### 3. Daemon SWR 路由与快照级结果缓存（`packages/cli`）
 
 - **`registerUsageStatsRoutes`**（`packages/cli/src/serve/routes/usage-stats.ts`）：
-  - 保留最近一次成功的源快照；超过 `cacheTtlMs` 但在 `staleWhileRevalidateMs`（默认 `max(ttlMs * 10, 10m)`，`cacheTtlMs === 0` 时关闭）内立即返回旧快照并触发单路后台刷新。后台刷新失败只记日志，不覆盖已有快照。
+  - 保留最近一次成功的源快照；超过 `cacheTtlMs` 但在随后的 `staleWhileRevalidateMs` 持续时间内（即 `age < ttlMs + staleTtlMs`，默认 `max(ttlMs * 10, 10m)`，`cacheTtlMs <= 0` 时关闭）立即返回旧快照并触发单路后台刷新。后台刷新失败只记日志，不覆盖已有快照。
+  - 每次加载记录 `getLedgerRuntimeBaseDirs` 解析出的受信根目录集合，一旦根集合发生变化（如中途撤销工作区信任）立即视为快照过期并重新加载，避免继续在陈旧窗口内暴露已撤销工作区的数据。
   - 支持 `?refresh=1`（或 `true`）绕过 SWR 并等待新鲜加载完成。
   - 在每个源快照上按 `(localDateKey, range, heatmapDays)` 缓存已构建的 `UsageDashboard`（上限 32 条，跨本地午夜自动失效）。
 
 ### 4. SDK 与 Web Shell（`packages/sdk-typescript`、`packages/web-shell`）
 
-- **`DaemonClient.usageDashboard`**：支持 `refresh?: boolean`（透传 `?refresh=1`）与 `timeoutMs?: number`（默认 `60_000`ms）。
+- **`DaemonClient.usageDashboard`**：支持 `refresh?: boolean`（透传 `?refresh=1`）与 `timeoutMs?: number`；仅在调用方与客户端（`fetchTimeoutMs`）均未显式设定超时时才应用 60 秒默认值。
 - **`createDaemonWorkspaceActions.loadUsageDashboard`**：按 `DaemonClient` 实例（`WeakMap`）合并相同 `(range, heatmapDays, refresh)` 的在途并发请求，并将 `withActionTimeout` 对齐到 60 秒。
 - **`DaemonStatusDialog` / `UsageDashboardTab` / `useDaemonUsageDashboard`**：
   - 将弹窗预取参数统一为 `{ range: 'today', heatmapDays: USAGE_DASHBOARD_HEATMAP_DAYS }`（365），使预取与打开 Usage 标签共享同一请求。
-  - 手动点击刷新/重试（`reload()`）时传递 `refresh: true`，初始加载与切换时间窗走常规 SWR 与请求合并。
-  - 在 `UsageDashboardTab` 加载失败态展示重试按钮（复用全语言 `common.retry`）。
+  - 统一包装 `reload()` 与 `reloadWithOutcome()`（显式刷新默认 `refresh: true`，同时支持传 `{ refresh: false }`）。
+  - 在 `UsageDashboardTab` 加载失败态展示重试按钮（复用全语言 `common.retry`），点击时调用 `reload({ refresh: false })` 以直接复用守护进程刚算好的快照，避免客户端超时后点击重试再次触发整轮冷扫。
 
 ## 约束与风险
 
-- **升级兼容**：读盘自动归一化旧版明文 `excludedRequestIdsKey`，防止升级时缓存雪崩；旧版 Daemon 若读取新版 v2 文件，会安全忽略带 `afterMs`/`excludedRequestIdsKey` 的 `rawRustData` 行而不会丢弃整个快照。
+- **升级、降级与混跑兼容**：读盘自动归一化旧版明文 `excludedRequestIdsKey` 并触发一次强制写回，既防止升级时缓存雪崩，又确保空闲目录的磁盘文件完成瘦身。保留 v2 格式可让所有非 `afterMs` 条目平滑复用，但存在已知的降级/混跑权衡：旧版 Daemon 读取新版 `usage-summary.v2.json` 时会逐条跳过带 `afterMs` 或 `excludedRequestIdsKey` 的紧凑 `rawRustData` 行（不会丢弃整个文件），导致旧版重新扫描这些会话并以展开形式写回，使文件再次膨胀逼近 64 MiB 上限。因此应避免不同版本 Daemon 共用同一份 `~/.qwen/cache/usage-summary/usage-summary.v2.json`；若需永久回滚到旧版，该文件属可丢弃派生缓存，可直接删除或由旧版单次重写。
 - **测试确定性**：`loadUsageHistoryWithLive` 默认仍同步落盘（`persistCacheInBackground` 默认 `false`），`usage-stats` 在 `cacheTtlMs === 0` 时自动关闭 SWR。
 - **SWR 语义权衡**：在 60 秒 TTL 后的 10 分钟 SWR 窗口内，打开 Usage 会立即展示上一份快照并后台静默更新；需要立等最新数值时可点击「刷新」（`?refresh=1`）。
 

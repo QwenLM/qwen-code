@@ -306,6 +306,7 @@ describe('UsageDashboardTab', () => {
       retryBtn!.click();
     });
     expect(reload).toHaveBeenCalledTimes(1);
+    expect(reload).toHaveBeenCalledWith({ refresh: false });
   });
 
   it('renders localized retry label in zh-CN when the load fails', () => {

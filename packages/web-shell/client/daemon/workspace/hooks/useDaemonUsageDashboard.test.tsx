@@ -59,15 +59,21 @@ afterEach(() => {
 });
 
 describe('useDaemonUsageDashboard', () => {
-  it('omits refresh on autoLoad and range switches, but sets refresh: true on manual reload()', async () => {
-    let currentReload: (() => Promise<unknown>) | undefined;
+  it('forces refresh on reload() and reloadWithOutcome(), honors { refresh: false }, and omits refresh on autoLoad/range switches', async () => {
+    let currentReload:
+      | ((opts?: { refresh?: boolean }) => Promise<unknown>)
+      | undefined;
+    let currentReloadWithOutcome:
+      | ((opts?: { refresh?: boolean }) => Promise<unknown>)
+      | undefined;
     function Harness({ range }: { range: DaemonUsageRange }) {
-      const { reload } = useDaemonUsageDashboard({
+      const { reload, reloadWithOutcome } = useDaemonUsageDashboard({
         range,
         heatmapDays: 365,
         autoLoad: true,
       });
       currentReload = reload;
+      currentReloadWithOutcome = reloadWithOutcome;
       return null;
     }
 
@@ -94,11 +100,39 @@ describe('useDaemonUsageDashboard', () => {
       refresh: true,
     });
 
+    await act(async () => {
+      await currentReload!({ refresh: false });
+    });
+    expect(loadUsageDashboard).toHaveBeenCalledTimes(3);
+    expect(loadUsageDashboard).toHaveBeenLastCalledWith({
+      range: 'today',
+      heatmapDays: 365,
+    });
+
+    await act(async () => {
+      await currentReloadWithOutcome!();
+    });
+    expect(loadUsageDashboard).toHaveBeenCalledTimes(4);
+    expect(loadUsageDashboard).toHaveBeenLastCalledWith({
+      range: 'today',
+      heatmapDays: 365,
+      refresh: true,
+    });
+
+    await act(async () => {
+      await currentReloadWithOutcome!({ refresh: false });
+    });
+    expect(loadUsageDashboard).toHaveBeenCalledTimes(5);
+    expect(loadUsageDashboard).toHaveBeenLastCalledWith({
+      range: 'today',
+      heatmapDays: 365,
+    });
+
     // Subsequent range change must not inherit refresh: true.
     await act(async () => {
       root!.render(<Harness range="week" />);
     });
-    expect(loadUsageDashboard).toHaveBeenCalledTimes(3);
+    expect(loadUsageDashboard).toHaveBeenCalledTimes(6);
     expect(loadUsageDashboard).toHaveBeenLastCalledWith({
       range: 'week',
       heatmapDays: 365,

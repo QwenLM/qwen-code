@@ -41,6 +41,7 @@ import {
   type RustUsageTranscriptData,
 } from './usage-scanner.js';
 import {
+  hasMigratedLegacyCacheEntries,
   loadPersistedUsageHistoryCached,
   readPersistedUsageSummaryCache,
   resetPersistedUsageHistoryCacheForTesting,
@@ -1499,6 +1500,7 @@ const lastPersistedSnapshotByRoot = new Map<
   string,
   Map<string, ReplayCacheEntry>
 >();
+const pendingLegacyMigrationRoots = new Set<string>();
 let replayCacheResetEpoch = 0;
 const pendingDiskWriteByRoot = new Map<string, Promise<void>>();
 const queuedDiskWriteByRoot = new Map<
@@ -1506,6 +1508,7 @@ const queuedDiskWriteByRoot = new Map<
   {
     snapshot: Map<string, ReplayCacheEntry>;
     hasRustScanned: boolean;
+    force: boolean;
     epoch: number;
   }
 >();
@@ -1514,12 +1517,14 @@ function scheduleBackgroundDiskWrite(
   root: string,
   snapshot: Map<string, ReplayCacheEntry>,
   hasRustScanned: boolean,
+  force = false,
 ): void {
   const epoch = replayCacheResetEpoch;
   const prevQueued = queuedDiskWriteByRoot.get(root);
   queuedDiskWriteByRoot.set(root, {
     snapshot,
     hasRustScanned: hasRustScanned || prevQueued?.hasRustScanned === true,
+    force: force || prevQueued?.force === true,
     epoch,
   });
   if (pendingDiskWriteByRoot.has(root)) return;
@@ -1537,10 +1542,18 @@ function scheduleBackgroundDiskWrite(
               string,
               PersistedUsageSummaryCacheEntry
             >,
-            { hasRustScanned: next.hasRustScanned },
+            {
+              hasRustScanned: next.hasRustScanned,
+              ...(next.force ? { force: true } : {}),
+            },
           );
-          if (wrote && next.epoch === replayCacheResetEpoch) {
-            lastPersistedSnapshotByRoot.set(root, next.snapshot);
+          if (next.epoch === replayCacheResetEpoch) {
+            if (wrote || next.force) {
+              pendingLegacyMigrationRoots.delete(root);
+            }
+            if (wrote && replayCachesByRoot.has(root)) {
+              lastPersistedSnapshotByRoot.set(root, next.snapshot);
+            }
           }
         } catch (err) {
           debugLogger.debug(
@@ -1572,6 +1585,9 @@ function hydrateReplayCacheFromDisk(root: string): Promise<void> {
     }
     setReplayCacheForRoot(root, hydratedMap);
     lastPersistedSnapshotByRoot.set(root, new Map(hydratedMap));
+    if (hasMigratedLegacyCacheEntries(hydrated)) {
+      pendingLegacyMigrationRoots.add(root);
+    }
   })().finally(() => {
     replayHydrationsByRoot.delete(root);
   });
@@ -1602,6 +1618,7 @@ function setReplayCacheForRoot(
     if (oldest !== undefined) {
       replayCachesByRoot.delete(oldest);
       lastPersistedSnapshotByRoot.delete(oldest);
+      pendingLegacyMigrationRoots.delete(oldest);
     }
   }
 }
@@ -1675,10 +1692,25 @@ function scopedProjectChatsDirs(
 export function _resetReplayCacheForTest(): void {
   replayCacheResetEpoch++;
   queuedDiskWriteByRoot.clear();
+  pendingLegacyMigrationRoots.clear();
   replayCachesByRoot.clear();
   lastPersistedSnapshotByRoot.clear();
   replayHydrationsByRoot.clear();
   resetPersistedUsageHistoryCacheForTesting();
+}
+
+/** Test-only: inspect retained replay and persisted-snapshot root counts. */
+export function _getReplayCacheStatsForTest(): {
+  replayRoots: number;
+  persistedSnapshotRoots: number;
+  hasPersistedSnapshot: (root: string) => boolean;
+} {
+  return {
+    replayRoots: replayCachesByRoot.size,
+    persistedSnapshotRoots: lastPersistedSnapshotByRoot.size,
+    hasPersistedSnapshot: (root: string) =>
+      lastPersistedSnapshotByRoot.has(root),
+  };
 }
 
 /** Test-only: await any in-flight background usage-summary cache writes. */
@@ -3119,12 +3151,17 @@ async function rebuildFromSessionJsonl(
         diskDirty = true;
       }
     }
-    if (diskDirty && (mergedDisk.size > 0 || prevDisk !== undefined)) {
+    const needsLegacyRewrite = pendingLegacyMigrationRoots.has(replayCacheRoot);
+    if (
+      (diskDirty || needsLegacyRewrite) &&
+      (mergedDisk.size > 0 || prevDisk !== undefined)
+    ) {
       if (persistCacheInBackground) {
         scheduleBackgroundDiskWrite(
           replayCacheRoot,
           mergedDisk,
           hasRustScannedInRun,
+          needsLegacyRewrite,
         );
       } else {
         const priorWrite = pendingDiskWriteByRoot.get(replayCacheRoot);
@@ -3135,9 +3172,15 @@ async function rebuildFromSessionJsonl(
         const wrote = await writePersistedUsageSummaryCache(
           replayCacheRoot,
           mergedDisk as ReadonlyMap<string, PersistedUsageSummaryCacheEntry>,
-          { hasRustScanned: hasRustScannedInRun },
+          {
+            hasRustScanned: hasRustScannedInRun,
+            ...(needsLegacyRewrite ? { force: true } : {}),
+          },
         );
-        if (wrote) {
+        if (wrote || needsLegacyRewrite) {
+          pendingLegacyMigrationRoots.delete(replayCacheRoot);
+        }
+        if (wrote && replayCachesByRoot.has(replayCacheRoot)) {
           lastPersistedSnapshotByRoot.set(replayCacheRoot, mergedDisk);
         }
       }

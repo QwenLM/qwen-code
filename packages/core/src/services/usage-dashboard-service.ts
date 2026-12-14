@@ -30,6 +30,7 @@ import {
   loadTokenUsageDailyByModel,
   mergeTokenUsageExecutionIds,
   mergeTokenUsageSessionIds,
+  pruneCompletedMonthCache,
   subtractTokenUsageFromDailyByModel,
   type TokenUsageCompletedMonthCache,
   type TokenUsageDailyByModel,
@@ -1609,21 +1610,34 @@ function collectLedgerRequiredExecutionIdSessions(
   return required;
 }
 
-const MAX_COMPLETED_MONTH_CACHE_FILES = 128;
+const MIN_COMPLETED_MONTH_CACHE_FILES = 512;
+const MAX_COMPLETED_MONTH_CACHE_FILES = 2048;
+const MONTHS_PER_ROOT_CACHE_BUDGET = 14;
 const dashboardCompletedMonthCache: TokenUsageCompletedMonthCache = new Map();
 
-function getDashboardCompletedMonthCache(): TokenUsageCompletedMonthCache {
-  while (dashboardCompletedMonthCache.size > MAX_COMPLETED_MONTH_CACHE_FILES) {
-    const oldest = dashboardCompletedMonthCache.keys().next().value;
-    if (oldest === undefined) break;
-    dashboardCompletedMonthCache.delete(oldest);
-  }
-  return dashboardCompletedMonthCache;
+function trimDashboardCompletedMonthCache(rootCount: number): void {
+  const limit = Math.min(
+    MAX_COMPLETED_MONTH_CACHE_FILES,
+    Math.max(
+      MIN_COMPLETED_MONTH_CACHE_FILES,
+      rootCount * MONTHS_PER_ROOT_CACHE_BUDGET,
+    ),
+  );
+  pruneCompletedMonthCache(dashboardCompletedMonthCache, limit);
 }
 
 /** Test-only: clear cached completed-month ledger aggregates between cases. */
 export function _resetDashboardCompletedMonthCacheForTest(): void {
   dashboardCompletedMonthCache.clear();
+}
+
+export interface LoadUsageDashboardSourcesOptions {
+  /**
+   * Persist dirty usage-summary disk cache snapshots asynchronously in a
+   * serialized per-root queue instead of awaiting disk serialization on the
+   * request critical path.
+   */
+  persistCacheInBackground?: boolean;
 }
 
 /**
@@ -1636,28 +1650,24 @@ export function _resetDashboardCompletedMonthCacheForTest(): void {
  * instead of mixing a coincidental ambient ledger into it. Without the list,
  * the current runtime root is used.
  */
-export interface LoadUsageDashboardSourcesOptions {
-  /**
-   * Persist dirty usage-summary disk cache snapshots asynchronously in a
-   * serialized per-root queue instead of awaiting disk serialization on the
-   * request critical path.
-   */
-  persistCacheInBackground?: boolean;
-}
-
 export async function loadUsageDashboardSources(
   ledgerRuntimeBaseDirs?: readonly string[],
   options?: LoadUsageDashboardSourcesOptions,
 ): Promise<UsageDashboardSources> {
   const readAt = Date.now();
   const sinceLocalDate = localDateKey(readAt - LEDGER_WINDOW_DAYS * MS_PER_DAY);
-  const completedMonthCache = getDashboardCompletedMonthCache();
+  const completedMonthCache = dashboardCompletedMonthCache;
   const persistCacheInBackground = options?.persistCacheInBackground ?? false;
   if (!ledgerRuntimeBaseDirs) {
-    const ledgerDaily = await loadLedgerOrEmpty(
-      sinceLocalDate,
-      completedMonthCache,
-    );
+    let ledgerDaily: TokenUsageDailyByModel;
+    try {
+      ledgerDaily = await loadLedgerOrEmpty(
+        sinceLocalDate,
+        completedMonthCache,
+      );
+    } finally {
+      trimDashboardCompletedMonthCache(1);
+    }
     const requiredExecutionIdSessions =
       collectLedgerRequiredExecutionIdSessions([ledgerDaily]);
     const records = await loadUsageHistoryWithLive({
@@ -1787,16 +1797,20 @@ export async function loadUsageDashboardSources(
   }
 
   const ledgerDailyByRoot = new Map<string, TokenUsageDailyByModel>();
-  await Promise.all(
-    historyRoots.map(async (root) => {
-      const ledgerDaily = uniqueLedgerRoots.has(root)
-        ? await Storage.runWithResolvedRuntimeBaseDir(root, () =>
-            loadLedgerOrEmpty(sinceLocalDate, completedMonthCache),
-          )
-        : new Map();
-      ledgerDailyByRoot.set(root, ledgerDaily);
-    }),
-  );
+  try {
+    await Promise.all(
+      historyRoots.map(async (root) => {
+        const ledgerDaily = uniqueLedgerRoots.has(root)
+          ? await Storage.runWithResolvedRuntimeBaseDir(root, () =>
+              loadLedgerOrEmpty(sinceLocalDate, completedMonthCache),
+            )
+          : new Map();
+        ledgerDailyByRoot.set(root, ledgerDaily);
+      }),
+    );
+  } finally {
+    trimDashboardCompletedMonthCache(Math.max(1, uniqueLedgerRoots.size));
+  }
   const requiredExecutionIdSessions = collectLedgerRequiredExecutionIdSessions(
     ledgerDailyByRoot.values(),
   );

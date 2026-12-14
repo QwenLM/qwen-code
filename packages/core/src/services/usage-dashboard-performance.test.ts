@@ -22,6 +22,7 @@ import {
 } from './usage-summary-cache.js';
 import {
   _flushPendingUsageSummaryCacheWritesForTest,
+  _getReplayCacheStatsForTest,
   _resetReplayCacheForTest,
   deduplicateIdentifiedRootHistory,
   hasValidIdentifiedConsumption,
@@ -235,13 +236,40 @@ describe('usage dashboard performance & compact cache', () => {
         /^sha256:[0-9a-f]{64}$/,
       );
 
-      // Cold start reads the compact entry lazily and produces identical supplements.
+      // Cold start reads the compact entry lazily and produces identical supplements
+      // without reopening/rescanning the transcript file (verified by both zero JS
+      // opens and a cache-only marker token count on the compact rawRustData entry).
       const diskMap = await readPersistedUsageSummaryCache(root);
       const diskEntry = diskMap.get(file);
       expect(diskEntry?.rawRustData).toBeDefined();
       expect(diskEntry?.summarized).toBeUndefined();
 
+      // Mutate the cached postRunApiEvents token count to a cache-only marker (777)
+      // while preserving the file stamp: a rescan (Rust or JS) would return 91,
+      // whereas lazy hydration from disk rawRustData returns 777.
+      const markerEntry: PersistedUsageSummaryCacheEntry = {
+        ...diskEntry!,
+        rawRustData: {
+          ...diskEntry!.rawRustData!,
+          postRunApiEvents: diskEntry!.rawRustData!.postRunApiEvents?.map(
+            (ev) =>
+              ev.executionId === 'post-exec-3'
+                ? { ...ev, inputTokens: 776, outputTokens: 1, totalTokens: 777 }
+                : ev,
+          ),
+        },
+      };
+      expect(
+        await writePersistedUsageSummaryCache(
+          root,
+          new Map([[file, markerEntry]]),
+          { force: true },
+        ),
+      ).toBe(true);
+
       _resetReplayCacheForTest();
+      const openSpy = vi.spyOn(fs.promises, 'open');
+      const streamSpy = vi.spyOn(fs, 'createReadStream');
       const second = await loadUsageHistoryWithLive({
         qwenHomeDir: root,
         persistedRecords: persisted,
@@ -251,13 +279,19 @@ describe('usage dashboard performance & compact cache', () => {
         sinceMs: 0,
         omitUnneededExecutionIds: true,
       });
+      expect(
+        openSpy.mock.calls.filter(([p]) => String(p) === file),
+      ).toHaveLength(0);
+      expect(
+        streamSpy.mock.calls.filter(([p]) => String(p) === file),
+      ).toHaveLength(0);
       const secondSupps = second.filter((r) => r.transcriptSupplement === true);
       expect(secondSupps).toHaveLength(1);
-      expect(secondSupps[0]!.models['qwen-max']!.totalTokens).toBe(91);
+      expect(secondSupps[0]!.models['qwen-max']!.totalTokens).toBe(777);
     },
   );
 
-  it('migrates legacy raw-JSON excludedRequestIdsKey in v2 disk cache without invalidating cached entries', async () => {
+  it('migrates legacy raw-JSON excludedRequestIdsKey in v2 disk cache and rewrites the digested key on a cache-hit load', async () => {
     const file = path.join(chatsDir, 'sess-legacy.jsonl');
     fs.writeFileSync(
       file,
@@ -270,21 +304,23 @@ describe('usage dashboard performance & compact cache', () => {
     );
     const st = fs.statSync(file, { bigint: true });
     const legacyKey = JSON.stringify(['exec-a', 'exec-b']);
+    const afterMs = Date.parse('2026-12-10T10:00:00.000Z');
     const legacyEntry: PersistedUsageSummaryCacheEntry = {
       size: Number(st.size),
       mtimeMs: Number(st.mtimeNs) / 1_000_000,
+      ctime: String(st.ctimeNs),
       nativeMtimeSecs: Number(st.mtimeNs / 1_000_000_000n),
       nativeMtimeNanos: Number(st.mtimeNs % 1_000_000_000n),
       dev: String(st.dev),
       ino: String(st.ino),
       projectKey: 'sess-legacy\0/proj',
-      afterMs: Date.parse('2026-12-10T10:00:00.000Z'),
+      afterMs,
       excludedRequestIdsKey: legacyKey,
       lastAccessedAt: Date.now(),
       summarized: {
         sessionId: 'sess-legacy',
         projectKey: 'sess-legacy\0/proj',
-        afterMs: Date.parse('2026-12-10T10:00:00.000Z'),
+        afterMs,
         excludedRequestIdsKey: legacyKey,
         record: null,
       },
@@ -304,6 +340,48 @@ describe('usage dashboard performance & compact cache', () => {
     );
     expect(migrated?.excludedRequestIdsKey).toBe(expectedDigest);
     expect(migrated?.summarized?.excludedRequestIdsKey).toBe(expectedDigest);
+
+    // One true cache-hit load (zero transcript opens, zero transcript edits)
+    // must rewrite the on-disk v2 snapshot so legacy raw JSON arrays do not
+    // linger on idle roots.
+    _resetReplayCacheForTest();
+    const openSpy = vi.spyOn(fs.promises, 'open');
+    const persisted = [
+      makeRunRecord({
+        sessionId: 'sess-legacy',
+        timestamp: afterMs,
+        startTime: Date.parse('2026-12-10T09:00:00.000Z'),
+        requestExecutionIds: ['exec-a', 'exec-b'],
+        successfulRequestExecutionIds: ['exec-a', 'exec-b'],
+      }),
+    ];
+    await loadUsageHistoryWithLive({
+      qwenHomeDir: root,
+      persistedRecords: persisted,
+      includePersistedRecords: false,
+      hasPersistedHistory: true,
+      readAt: Date.parse('2026-12-10T11:00:00.000Z'),
+      sinceMs: 0,
+      omitUnneededExecutionIds: true,
+    });
+    expect(openSpy.mock.calls.filter(([p]) => String(p) === file)).toHaveLength(
+      0,
+    );
+    const rewrittenRaw = fs.readFileSync(
+      getUsageSummaryCachePath(root),
+      'utf8',
+    );
+    const entryLine = rewrittenRaw
+      .split('\n')
+      .slice(2)
+      .find((l) => l.includes('sess-legacy.jsonl'));
+    expect(entryLine).toBeDefined();
+    const [, diskObj] = JSON.parse(entryLine!) as [
+      string,
+      Record<string, unknown>,
+    ];
+    expect(diskObj['excludedRequestIdsKey']).toBe(expectedDigest);
+    expect(String(diskObj['excludedRequestIdsKey'])).not.toContain('[');
   });
 
   it.skipIf(!native)(
@@ -449,5 +527,270 @@ describe('usage dashboard performance & compact cache', () => {
       second.runtimeScopes,
     );
     expect(dash2.heatmap[prevDay]?.tokens).toBe(550);
+  });
+
+  it.skipIf(!native)(
+    'serializes concurrent background cache writes for the same root and persists the latest coalesced snapshot',
+    async () => {
+      const makeTranscript = (id: string, tokens: number) =>
+        [
+          JSON.stringify({
+            sessionId: id,
+            cwd: '/proj',
+            timestamp: '2026-12-10T09:00:00.000Z',
+            type: 'user',
+          }),
+          JSON.stringify({
+            sessionId: id,
+            cwd: '/proj',
+            timestamp: '2026-12-10T09:05:00.000Z',
+            type: 'system',
+            subtype: 'ui_telemetry',
+            systemPayload: {
+              uiEvent: {
+                'event.name': 'qwen-code.api_response',
+                'event.timestamp': '2026-12-10T09:05:00.000Z',
+                execution_id: `${id}-1`,
+                model: 'qwen-max',
+                duration_ms: 10,
+                input_token_count: tokens,
+                output_token_count: 0,
+                total_token_count: tokens,
+                cached_content_token_count: 0,
+                thoughts_token_count: 0,
+              },
+            },
+          }),
+        ].join('\n') + '\n';
+
+      const fileA = path.join(chatsDir, 'sess-co-a.jsonl');
+      const fileB = path.join(chatsDir, 'sess-co-b.jsonl');
+      fs.writeFileSync(fileA, makeTranscript('sess-co-a', 100));
+
+      const cachePath = getUsageSummaryCachePath(root);
+      const origRename = fs.promises.rename.bind(fs.promises);
+      let activeRenames = 0;
+      let maxConcurrentRenames = 0;
+      let renameCount = 0;
+      let releaseFirstRename: () => void = () => {};
+      const firstRenameGate = new Promise<void>((resolve) => {
+        releaseFirstRename = resolve;
+      });
+      let firstRenameEntered: () => void = () => {};
+      const waitFirstRenameEntered = new Promise<void>((resolve) => {
+        firstRenameEntered = resolve;
+      });
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+        if (String(dst) === cachePath) {
+          renameCount++;
+          activeRenames++;
+          maxConcurrentRenames = Math.max(maxConcurrentRenames, activeRenames);
+          if (renameCount === 1) {
+            firstRenameEntered();
+            await firstRenameGate;
+          }
+          try {
+            return await origRename(src, dst);
+          } finally {
+            activeRenames--;
+          }
+        }
+        return origRename(src, dst);
+      });
+
+      // Load 1 schedules background write #1 (contains only fileA).
+      await loadUsageHistoryWithLive({
+        qwenHomeDir: root,
+        sinceMs: 0,
+        omitUnneededExecutionIds: true,
+        persistCacheInBackground: true,
+      });
+      await waitFirstRenameEntered;
+
+      // While write #1 is gated, add fileB and trigger load 2 (queues write #2).
+      fs.writeFileSync(fileB, makeTranscript('sess-co-b', 250));
+      await loadUsageHistoryWithLive({
+        qwenHomeDir: root,
+        sinceMs: 0,
+        omitUnneededExecutionIds: true,
+        persistCacheInBackground: true,
+      });
+      // Yield macrotasks so an unserialized second drain would have time to
+      // open/write/close its tmp file and enter rename while write #1 is gated.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      // Second rename must NOT have entered while write #1 is still gated.
+      expect(renameCount).toBe(1);
+      expect(maxConcurrentRenames).toBe(1);
+
+      releaseFirstRename();
+      await _flushPendingUsageSummaryCacheWritesForTest();
+      expect(maxConcurrentRenames).toBe(1);
+      expect(renameCount).toBe(2);
+
+      // Final on-disk cache must include BOTH fileA and fileB.
+      const disk = await readPersistedUsageSummaryCache(root);
+      expect(disk.has(fileA)).toBe(true);
+      expect(disk.has(fileB)).toBe(true);
+    },
+  );
+
+  it.skipIf(!native)(
+    'does not resurrect an evicted root into lastPersistedSnapshotByRoot when its background write finishes late',
+    async () => {
+      const rootsDir = fs.mkdtempSync(path.join(tmpdir(), 'usage-evict-'));
+      try {
+        const makeRoot = (idx: number): string => {
+          const r = path.join(rootsDir, `r-${idx}`);
+          const dir = path.join(
+            new Storage('/proj', r).getProjectDir(),
+            'chats',
+          );
+          fs.mkdirSync(dir, { recursive: true });
+          fs.writeFileSync(
+            path.join(dir, `s-${idx}.jsonl`),
+            [
+              JSON.stringify({
+                sessionId: `s-${idx}`,
+                cwd: '/proj',
+                timestamp: '2026-12-10T09:00:00.000Z',
+                type: 'user',
+              }),
+              JSON.stringify({
+                sessionId: `s-${idx}`,
+                cwd: '/proj',
+                timestamp: '2026-12-10T09:05:00.000Z',
+                type: 'system',
+                subtype: 'ui_telemetry',
+                systemPayload: {
+                  uiEvent: {
+                    'event.name': 'qwen-code.api_response',
+                    'event.timestamp': '2026-12-10T09:05:00.000Z',
+                    execution_id: `ev-${idx}`,
+                    model: 'qwen-max',
+                    duration_ms: 5,
+                    input_token_count: 10,
+                    output_token_count: 0,
+                    total_token_count: 10,
+                    cached_content_token_count: 0,
+                    thoughts_token_count: 0,
+                  },
+                },
+              }),
+            ].join('\n') + '\n',
+          );
+          return r;
+        };
+
+        const root0 = makeRoot(0);
+        const root0CachePath = getUsageSummaryCachePath(root0);
+        const origRename = fs.promises.rename.bind(fs.promises);
+        let releaseRoot0: () => void = () => {};
+        const root0Gate = new Promise<void>((resolve) => {
+          releaseRoot0 = resolve;
+        });
+        vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+          if (String(dst) === root0CachePath) {
+            await root0Gate;
+          }
+          return origRename(src, dst);
+        });
+
+        await loadUsageHistoryWithLive({
+          qwenHomeDir: root0,
+          sinceMs: 0,
+          omitUnneededExecutionIds: true,
+          persistCacheInBackground: true,
+        });
+
+        // Drive 64 additional roots (total 65 > MAX_REPLAY_CACHE_ROOTS = 64) to evict root0.
+        for (let i = 1; i <= 64; i++) {
+          const ri = makeRoot(i);
+          await loadUsageHistoryWithLive({
+            qwenHomeDir: ri,
+            sinceMs: 0,
+            omitUnneededExecutionIds: true,
+            persistCacheInBackground: false,
+          });
+        }
+        expect(_getReplayCacheStatsForTest().replayRoots).toBe(64);
+        expect(_getReplayCacheStatsForTest().hasPersistedSnapshot(root0)).toBe(
+          false,
+        );
+
+        // Completing root0's delayed background write must NOT resurrect root0 in memory.
+        releaseRoot0();
+        await _flushPendingUsageSummaryCacheWritesForTest();
+        const stats = _getReplayCacheStatsForTest();
+        expect(stats.hasPersistedSnapshot(root0)).toBe(false);
+        expect(stats.persistedSnapshotRoots).toBeLessThanOrEqual(64);
+      } finally {
+        fs.rmSync(rootsDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('retains completed-month ledger cache across 12 roots x 11 interior completed months (> old 128 cap) without thrashing', async () => {
+    vi.stubEnv('QWEN_TOKEN_LEDGER_MIN_BYTES', String(Number.MAX_SAFE_INTEGER));
+    const multiDir = fs.mkdtempSync(path.join(tmpdir(), 'usage-multi-months-'));
+    try {
+      const now = new Date();
+      // Pick 11 strictly interior completed months (1..11 months ago, all strictly
+      // after sinceLocalDate = 366 days ago so reusableLatestDayEvidence is not hit).
+      // 12 roots x 11 months = 132 files, exceeding the old 128-file FIFO cap.
+      const months: Array<{ month: string; day: string; iso: string }> = [];
+      for (let m = 1; m <= 11; m++) {
+        const d = new Date(now.getFullYear(), now.getMonth() - m, 15);
+        const month = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+        months.push({ month, day: `${month}-15`, iso: d.toISOString() });
+      }
+      const roots: string[] = [];
+      const seededLedgerPaths = new Set<string>();
+      for (let r = 0; r < 12; r++) {
+        const rr = path.join(multiDir, `root-${r}`);
+        fs.mkdirSync(rr, { recursive: true });
+        roots.push(rr);
+        await Storage.runWithResolvedRuntimeBaseDir(rr, async () => {
+          for (const m of months) {
+            const p = getTokenUsageFilePath(m.month);
+            fs.mkdirSync(path.dirname(p), { recursive: true });
+            const row: TokenUsageRecord = {
+              schemaVersion: 1,
+              id: `r${r}-${m.month}`,
+              timestamp: m.iso,
+              localDate: m.day,
+              localMonth: m.month,
+              sessionId: `s-${r}-${m.month}`,
+              model: 'qwen-max',
+              authType: 'qwen-oauth',
+              source: 'main',
+              inputTokens: 10,
+              outputTokens: 5,
+              cachedTokens: 0,
+              thoughtsTokens: 0,
+              totalTokens: 15,
+              apiDurationMs: 5,
+            };
+            fs.writeFileSync(p, JSON.stringify(row) + '\n');
+            seededLedgerPaths.add(p);
+          }
+        });
+      }
+
+      const streamSpy = vi.spyOn(fs, 'createReadStream');
+      await loadUsageDashboardSources(roots);
+      const load1Reads = streamSpy.mock.calls.filter(([p]) =>
+        seededLedgerPaths.has(String(p)),
+      ).length;
+      expect(load1Reads).toBe(12 * 11);
+
+      streamSpy.mockClear();
+      await loadUsageDashboardSources(roots);
+      const load2Reads = streamSpy.mock.calls.filter(([p]) =>
+        seededLedgerPaths.has(String(p)),
+      ).length;
+      expect(load2Reads).toBe(0);
+    } finally {
+      fs.rmSync(multiDir, { recursive: true, force: true });
+    }
   });
 });
