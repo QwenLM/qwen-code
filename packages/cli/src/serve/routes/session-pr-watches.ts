@@ -204,8 +204,10 @@ export function parseVerifyPrWatchGate(
   // the node interpreter, skipping leading environment assignments. A name
   // embedded in another word (a lookalike script, another command's quoted
   // argument) is not the executed command and must not read as a watch.
-  const isScriptWord = (token: string): boolean =>
-    token === SCRIPT || token.endsWith(`/${SCRIPT}`);
+  const isScriptWord = (token: string): boolean => {
+    const normalized = token.replace(/\\/g, '/');
+    return normalized === SCRIPT || normalized.endsWith(`/${SCRIPT}`);
+  };
   let commandIndex = 0;
   while (
     commandIndex < tokens.length &&
@@ -214,14 +216,16 @@ export function parseVerifyPrWatchGate(
     commandIndex += 1;
   }
   const command = tokens[commandIndex];
+  const normalizedCommand = command?.replace(/\\/g, '/');
   let scriptIndex = -1;
   if (command !== undefined && isScriptWord(command)) {
     scriptIndex = commandIndex;
   } else if (
-    command !== undefined &&
-    (command === 'node' ||
-      command === 'node.exe' ||
-      command.endsWith('/node')) &&
+    normalizedCommand !== undefined &&
+    (normalizedCommand === 'node' ||
+      normalizedCommand === 'node.exe' ||
+      normalizedCommand.endsWith('/node') ||
+      normalizedCommand.endsWith('/node.exe')) &&
     tokens[commandIndex + 1] !== undefined &&
     isScriptWord(tokens[commandIndex + 1]!)
   ) {

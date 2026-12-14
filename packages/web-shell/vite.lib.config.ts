@@ -429,8 +429,16 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/artifacts/spreadsheet-messages.transcript-stub.ts',
     ],
     [
+      './client/components/messages/markdown-table-controls-messages.ts',
+      './client/components/messages/markdown-table-controls-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/overview/overview-messages.ts',
       './client/components/overview/overview-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/dialogs/daemon-ops-messages.ts',
+      './client/components/dialogs/daemon-ops-messages.transcript-stub.ts',
     ],
     ['./client/i18n-catalogs.ts', './client/i18n-catalogs.eager.ts'],
     ['./client/i18n-zh-tw.ts', './client/i18n-zh-tw.transcript-stub.ts'],

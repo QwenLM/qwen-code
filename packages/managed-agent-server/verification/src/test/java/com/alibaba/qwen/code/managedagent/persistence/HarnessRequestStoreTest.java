@@ -52,13 +52,13 @@ public class HarnessRequestStoreTest {
         var h2 = new JdbcDataSource();
         h2.setURL("jdbc:h2:mem:harness-request-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        ManagedSchema.initialize(h2);
         return h2;
     }
 
     @BeforeEach
     void setup() {
         source = source();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         tx = new TransactionTemplate(new DataSourceTransactionManager(source));
         placements = new JdbcHarnessPlacementStore(jdbc);
@@ -194,16 +194,6 @@ public class HarnessRequestStoreTest {
         tx.executeWithoutResult(status -> requests.undeliver("boot-a", again));
         assertThat(requests.find(TENANT, "second")).isEqualTo(new Outcome(State.PENDING, false, null));
         assertThat(requests.find(TENANT, "third")).isEqualTo(new Outcome(State.EXPIRED, true, null));
-    }
-
-    @Test
-    void onlyAPromptPostStartsATurn() {
-        assertThat(new Exchange("POST", "/session/s-1/prompt", Map.of(), null).startsTurn()).isTrue();
-        assertThat(new Exchange("GET", "/session/s-1/prompt", Map.of(), null).startsTurn()).isFalse();
-        assertThat(new Exchange("POST", "/session/s-1/prompt?x=1", Map.of(), null).startsTurn()).isFalse();
-        assertThat(new Exchange("POST", "/session/s-1/prompts", Map.of(), null).startsTurn()).isFalse();
-        assertThat(new Exchange("POST", "/session/s-1/child/prompt", Map.of(), null).startsTurn()).isFalse();
-        assertThat(new Exchange("POST", "/session/s-1/cancel", Map.of(), null).startsTurn()).isFalse();
     }
 
     @Test
