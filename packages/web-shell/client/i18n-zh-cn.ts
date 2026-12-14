@@ -28,6 +28,7 @@ import { ARCHIVED_SESSIONS_MESSAGES_ZH } from './components/sidebar/archived-ses
 import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-messages.js';
 import { SESSION_STACK_MESSAGES_ZH } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-status-controls-messages.js';
+import { OAUTH_SESSION_MESSAGES_ZH } from './components/oauth-session-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_ZH } from './components/overview/overview-messages.js';
@@ -200,20 +201,6 @@ export const ZH: Messages = {
   'remoteAccess.apply': '应用来源',
   'remoteAccess.copied': '已复制。',
   'remoteAccess.copyFailed': '复制失败，请显示并选中内容后手动复制。',
-
-  'oauthSession.title': 'OAuth 登录会话',
-  'oauthSession.description': '通过第三方 OAuth 签发的浏览器登录会话。',
-  'oauthSession.signedInAs': '当前登录身份',
-  'oauthSession.viaBearer':
-    '当前标签页通过 Bearer Token 认证，下方列出活跃的 OAuth 浏览器会话。',
-  'oauthSession.currentDevice': '当前会话',
-  'oauthSession.signOut': '退出登录',
-  'oauthSession.signOutOthers': '退出其他会话',
-  'oauthSession.revoke': '撤销',
-  'oauthSession.noSessions': '当前没有活跃的 OAuth 浏览器会话。',
-  'oauthSession.actionFailed': '无法更新 OAuth 会话。',
-  'oauthSession.provider': '身份提供商',
-  'oauthSession.expiresAt': '过期时间',
 
   'capacityChoice.persistenceUnconfirmed':
     '无法确认最后一轮被中断内容是否已保存。',
@@ -5558,6 +5545,7 @@ export const ZH: Messages = {
   ...PR_ATTENTION_MESSAGES_ZH,
   ...SESSION_STACK_MESSAGES_ZH,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_ZH,
+  ...OAUTH_SESSION_MESSAGES_ZH,
   ...DAEMON_STATUS_MESSAGES_ZH,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH,
   ...OVERVIEW_MESSAGES_ZH,

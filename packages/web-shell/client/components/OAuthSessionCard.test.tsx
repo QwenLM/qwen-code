@@ -6,6 +6,14 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider, getTranslator, WEB_SHELL_LANGUAGES } from '../i18n';
 import { OAuthSessionCard } from './OAuthSessionCard';
+import {
+  OAUTH_SESSION_MESSAGES_AR,
+  OAUTH_SESSION_MESSAGES_EN,
+  OAUTH_SESSION_MESSAGES_RU,
+  OAUTH_SESSION_MESSAGES_ZH,
+  OAUTH_SESSION_MESSAGES_ZH_TW,
+} from './oauth-session-messages';
+import * as oauthSessionStub from './oauth-session-messages.transcript-stub';
 
 const workspaceState = {
   baseUrl: 'http://localhost:4170',
@@ -79,6 +87,22 @@ describe('OAuthSessionCard', () => {
         expect(val).not.toBe(en(key));
       }
     }
+    for (const messages of [
+      OAUTH_SESSION_MESSAGES_EN,
+      OAUTH_SESSION_MESSAGES_ZH,
+      OAUTH_SESSION_MESSAGES_ZH_TW,
+      OAUTH_SESSION_MESSAGES_RU,
+      OAUTH_SESSION_MESSAGES_AR,
+    ]) {
+      expect(Object.keys(messages).sort()).toEqual(
+        [...OAUTH_SESSION_KEYS].sort(),
+      );
+    }
+    expect(oauthSessionStub.OAUTH_SESSION_MESSAGES_EN).toEqual({});
+    expect(oauthSessionStub.OAUTH_SESSION_MESSAGES_ZH).toEqual({});
+    expect(oauthSessionStub.OAUTH_SESSION_MESSAGES_ZH_TW).toEqual({});
+    expect(oauthSessionStub.OAUTH_SESSION_MESSAGES_RU).toEqual({});
+    expect(oauthSessionStub.OAUTH_SESSION_MESSAGES_AR).toEqual({});
   });
 
   it('renders nothing when the daemon returns 404 or enabled:false for OAuth sessions', async () => {
