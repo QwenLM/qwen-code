@@ -7,15 +7,28 @@ const ESCAPE_BLOCKING_SELECTOR =
   '[role="dialog"], [role="alertdialog"], [data-keyboard-scope], [data-sidebar-shell], [data-web-terminal]';
 
 const OPEN_MODAL_SELECTOR =
-  '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]';
+  '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], ' +
+  '[data-slot="dialog-content"][data-state="open"], ' +
+  '[data-slot="alert-dialog-content"][data-state="open"], ' +
+  '[data-slot="drawer-content"][data-state="open"], ' +
+  '[data-slot="popover-content"][data-state="open"], ' +
+  '[data-slot="dropdown-menu-content"][data-state="open"], ' +
+  '[data-slot="dropdown-menu-sub-content"][data-state="open"], ' +
+  '[data-slot="select-content"][data-state="open"]';
 
 function isBlockedEscapeTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
   return Boolean(target.closest(ESCAPE_BLOCKING_SELECTOR));
 }
 
-function hasOpenModalOverlay(): boolean {
-  return Boolean(document.querySelector(OPEN_MODAL_SELECTOR));
+export function hasOpenBlockingModal(root: HTMLElement | null): boolean {
+  if (document.querySelector(OPEN_MODAL_SELECTOR)) return true;
+  const node = root?.getRootNode();
+  return (
+    (node instanceof Document || node instanceof ShadowRoot) &&
+    node !== document &&
+    node.querySelector(OPEN_MODAL_SELECTOR) !== null
+  );
 }
 
 export interface ManagedEscapeCancelOptions {
@@ -106,7 +119,12 @@ export function useManagedEscapeCancel({
         blockedRef.current ||
         !inScope ||
         isBlockedEscapeTarget(target) ||
-        hasOpenModalOverlay();
+        hasOpenBlockingModal(pageRefRef.current.current);
+
+      if (overlayBlocking) {
+        resetEscapeState();
+        return;
+      }
 
       const intent = decideEscapeIntent({
         blocked: overlayBlocking,

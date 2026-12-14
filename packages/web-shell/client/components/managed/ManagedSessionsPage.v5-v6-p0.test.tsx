@@ -430,6 +430,90 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     );
   });
 
+  it('P0-A: restores the retry affordance when a retry submission is rejected and allows retrying again', async () => {
+    const summary = makeManagedSessionSummary('s1', {
+      phase: 'failed',
+      capabilities: { canSend: true, canCancel: false },
+      failure: {
+        code: 'model_request_timeout',
+        message: 'Upstream model timed out',
+      },
+    });
+    const submitPrompt = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Temporary service unavailable'))
+      .mockResolvedValueOnce({ sessionId: 's1', turnId: 't-retry-2' });
+    const provider = makeProvider(summary, {
+      submitPrompt,
+      getTranscript: vi.fn().mockResolvedValue({
+        ...makeManagedSessionTranscript('s1'),
+        events: [
+          {
+            id: 1,
+            sessionId: 's1',
+            turnId: 't1',
+            type: 'accepted',
+            at: 1000,
+            data: { prompt: [{ type: 'text', text: 'Retry after failure' }] },
+          },
+          {
+            id: 2,
+            sessionId: 's1',
+            turnId: 't1',
+            type: 'failed',
+            at: 2000,
+            data: { message: 'Upstream model timed out' },
+          },
+        ],
+      }),
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            managedAgentProvider={provider}
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+
+    const firstRetry = container.querySelector<HTMLButtonElement>(
+      '[data-testid="mock-retry-btn"]',
+    );
+    expect(firstRetry).not.toBeNull();
+
+    await act(async () => {
+      firstRetry!.click();
+      await flush();
+    });
+    expect(submitPrompt).toHaveBeenCalledTimes(1);
+
+    // The failed retry must keep a retry affordance available rather than
+    // leaving it hidden behind the previously attempted error id.
+    await act(async () => {
+      await flush();
+    });
+    const secondRetry = container.querySelector<HTMLButtonElement>(
+      '[data-testid="mock-retry-btn"]',
+    );
+    expect(secondRetry).not.toBeNull();
+
+    await act(async () => {
+      secondRetry!.click();
+      await flush();
+    });
+    expect(submitPrompt).toHaveBeenCalledTimes(2);
+    expect(submitPrompt).toHaveBeenLastCalledWith(
+      's1',
+      { text: 'Retry after failure' },
+      expect.any(Object),
+    );
+  });
+
   it('P0-A: supports Ctrl+Y shortcut to retry a failed Turn', async () => {
     const summary = makeManagedSessionSummary('s1', {
       phase: 'failed',

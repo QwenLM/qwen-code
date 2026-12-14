@@ -100,7 +100,10 @@ import { isManagedSessionRunning } from './managed-agent-provider';
 import { ManagedRightPanel } from './ManagedRightPanel';
 import { useIsLargeScreen } from '../../hooks/useIsLargeScreen';
 import { useIsTouchComposer } from '../../hooks/useIsTouchComposer';
-import { useManagedEscapeCancel } from './use-managed-escape-cancel';
+import {
+  hasOpenBlockingModal,
+  useManagedEscapeCancel,
+} from './use-managed-escape-cancel';
 import {
   findRetryableManagedTurnError,
   markRetryableManagedTurnError,
@@ -1164,7 +1167,7 @@ function ManagedSessionsContent({
         )
         .map((content): Message => {
           const isTurnError =
-            content === failureMessage || content === detail.stoppedReason;
+            summary?.phase === 'failed' && content === failureMessage;
           return {
             id: `managed-error:${sessionId ?? 'new'}:${content}`,
             role: 'system',
@@ -1188,6 +1191,7 @@ function ManagedSessionsContent({
     requestError,
     submitMessage,
     failureMessage,
+    summary?.phase,
     recoveryError,
     recoveryNotice,
     sessionId,
@@ -1296,6 +1300,7 @@ function ManagedSessionsContent({
     recoveryCanSend !== false &&
     !sendsBlocked &&
     summary?.sessionId === sessionId &&
+    summary?.phase === 'failed' &&
     summary?.capabilities.canSend === true;
   const retryableTurnTarget = useMemo(
     () =>
@@ -1447,6 +1452,7 @@ function ManagedSessionsContent({
         !(target instanceof Node) ||
         (target !== document.body && !pageRef.current?.contains(target)) ||
         editableElsewhere ||
+        hasOpenBlockingModal(pageRef.current) ||
         (target instanceof Element &&
           target.closest('[role="dialog"], [role="alertdialog"]'))
       )
@@ -1859,8 +1865,10 @@ function ManagedSessionsContent({
       modelChange.isBlocked() ||
       approvalChange.isBlocked() ||
       compression.isBlocked()
-    )
+    ) {
+      setRetriedTurnErrorId(undefined);
       return;
+    }
     setDiscarded(false);
     let attempt = pendingRef.current;
     const ownerSession = attempt ? attempt.sessionId : sessionId;
@@ -1873,8 +1881,10 @@ function ManagedSessionsContent({
       if (
         (!submittedText.trim() && !images?.length && !files?.length) ||
         sendsBlocked
-      )
+      ) {
+        setRetriedTurnErrorId(undefined);
         return;
+      }
       let input: ManagedInputBlock[];
       encoding.current = true;
       setBusy(true);
@@ -1895,6 +1905,7 @@ function ManagedSessionsContent({
         input = await encodeManagedInput(prepared.text, images, prepared.files);
         fileReferences.assertCurrent();
       } catch (failure) {
+        setRetriedTurnErrorId(undefined);
         setError(
           failure instanceof Error ? failure.message : String(failure),
           false,
@@ -1931,6 +1942,7 @@ function ManagedSessionsContent({
       encoding.current = false;
       if (abort.signal.aborted) return;
       if (!persisted) {
+        setRetriedTurnErrorId(undefined);
         setError(t('managed.workspaceStorageUnavailable'), false, ownerSession);
         setBusy(false);
         return;
@@ -2066,6 +2078,7 @@ function ManagedSessionsContent({
         detail.reload();
       }
     } catch (failure) {
+      setRetriedTurnErrorId(undefined);
       if (!attempt.queued) {
         setOptimisticMessage((current) =>
           current?.id === optimisticId ? undefined : current,
@@ -3063,7 +3076,9 @@ function ManagedSessionsContent({
             (!home || summary.worktree.state !== 'ready') && (
               <div
                 className={
-                  !home ? pageStyles.standaloneSecondaryChrome : undefined
+                  !home && summary.worktree.state === 'ready'
+                    ? pageStyles.standaloneSecondaryChrome
+                    : undefined
                 }
               >
                 <ManagedWorktreeStatus

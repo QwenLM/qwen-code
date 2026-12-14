@@ -99,4 +99,43 @@ describe('managed-turn-retry', () => {
     ];
     expect(findRetryableManagedTurnError(withImage, true)).toBeUndefined();
   });
+
+  it('yields to a newer retryable system error so only one retry affordance is marked', () => {
+    const messages: Message[] = [
+      { id: 'u1', role: 'user', content: 'Check logs', timestamp: 1 },
+      {
+        id: 'err1',
+        role: 'system',
+        variant: 'error',
+        source: 'turn_error',
+        content: 'HTTP 504',
+        timestamp: 2,
+      },
+      {
+        id: 'req-fail',
+        role: 'system',
+        variant: 'error',
+        retryable: true,
+        content: 'Failed to send',
+        timestamp: 3,
+      },
+    ];
+    expect(findRetryableManagedTurnError(messages, true)).toBeUndefined();
+
+    const nonRetryableNotice: Message[] = [
+      messages[0]!,
+      messages[1]!,
+      {
+        id: 'notice',
+        role: 'system',
+        variant: 'error',
+        content: 'Recovery notice',
+        timestamp: 3,
+      },
+    ];
+    expect(findRetryableManagedTurnError(nonRetryableNotice, true)).toEqual({
+      errorMessageId: 'err1',
+      promptText: 'Check logs',
+    });
+  });
 });

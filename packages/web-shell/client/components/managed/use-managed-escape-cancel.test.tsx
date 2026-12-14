@@ -92,7 +92,7 @@ describe('useManagedEscapeCancel', () => {
     document.body.appendChild(page);
     const onCancel = vi.fn();
 
-    const { result } = renderHook(() =>
+    const { result, unmount } = renderHook(() =>
       useManagedEscapeCancel({
         canCancel: true,
         blocked: false,
@@ -131,6 +131,72 @@ describe('useManagedEscapeCancel', () => {
       fireKey(document.body, 'Escape');
     });
     expect(onCancel).toHaveBeenCalledOnce();
+
+    unmount();
+
+    // A Radix drawer content open inside a shadow root also blocks Escape.
+    const host = document.createElement('div');
+    const shadow = host.attachShadow({ mode: 'open' });
+    const shadowPage = document.createElement('div');
+    const drawer = document.createElement('div');
+    drawer.setAttribute('data-slot', 'drawer-content');
+    drawer.setAttribute('data-state', 'open');
+    shadow.append(shadowPage, drawer);
+    document.body.appendChild(host);
+    const onShadowCancel = vi.fn();
+    const shadowHook = renderHook(() =>
+      useManagedEscapeCancel({
+        canCancel: true,
+        blocked: false,
+        sessionKey: 'p:s2',
+        pageRef: { current: shadowPage },
+        onCancel: onShadowCancel,
+      }),
+    );
+    act(() => {
+      fireKey(document.body, 'Escape');
+      fireKey(document.body, 'Escape');
+    });
+    expect(shadowHook.result.current).toBe(false);
+    expect(onShadowCancel).not.toHaveBeenCalled();
+    drawer.setAttribute('data-state', 'closed');
+    act(() => {
+      fireKey(document.body, 'Escape');
+      fireKey(document.body, 'Escape');
+    });
+    expect(onShadowCancel).toHaveBeenCalledOnce();
+
+    // A Radix popover/select/dropdown open outside the shadow root also blocks
+    // Escape and disarms any earlier half-armed confirmation.
+    drawer.setAttribute('role', 'dialog');
+    drawer.removeAttribute('data-slot');
+    drawer.removeAttribute('data-state');
+    shadowHook.unmount();
+    const onPopoverCancel = vi.fn();
+    const { result: popoverArmed, unmount: unmountPopover } = renderHook(() =>
+      useManagedEscapeCancel({
+        canCancel: true,
+        blocked: false,
+        sessionKey: 'p:s3',
+        pageRef: { current: page },
+        onCancel: onPopoverCancel,
+      }),
+    );
+    act(() => {
+      fireKey(page, 'Escape');
+    });
+    expect(popoverArmed.current).toBe(true);
+    const dropdown = document.createElement('div');
+    dropdown.setAttribute('data-slot', 'dropdown-menu-content');
+    dropdown.setAttribute('data-state', 'open');
+    document.body.appendChild(dropdown);
+    act(() => {
+      fireKey(document.body, 'Escape');
+    });
+    expect(popoverArmed.current).toBe(false);
+    expect(onPopoverCancel).not.toHaveBeenCalled();
+    dropdown.removeAttribute('data-state');
+    unmountPopover();
   });
 
   it('resets an armed confirmation when switching sessions or losing cancel authority', () => {

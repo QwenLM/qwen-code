@@ -218,7 +218,7 @@ async function installManagedMobileMock(
 }
 
 test.describe('Managed standalone V5/V6 P0 regressions (mobile)', () => {
-  test('P0-A: touch device renders exactly one stop button while typing queued text', async ({
+  test('P0-A: touch device renders exactly one stop button while typing queued text @smoke', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -235,7 +235,7 @@ test.describe('Managed standalone V5/V6 P0 regressions (mobile)', () => {
     ).toHaveCount(0);
   });
 
-  test('P0-B: mobile question card keeps readable transcript and unclipped Submit button', async ({
+  test('P0-B: mobile question card keeps readable transcript and unclipped Submit button @smoke', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -257,7 +257,7 @@ test.describe('Managed standalone V5/V6 P0 regressions (mobile)', () => {
     expect(box!.y + box!.height).toBeLessThanOrEqual(844);
   });
 
-  test('P0-C: standalone Managed lifts composer above simulated software keyboard', async ({
+  test('P0-C: standalone Managed lifts composer above simulated software keyboard @smoke', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -312,7 +312,7 @@ test.describe('Managed standalone V5/V6 P0 regressions (mobile)', () => {
     expect(geometry.transcriptHeight).toBeGreaterThanOrEqual(64);
   });
 
-  test('P0-C: standalone Managed landscape preserves transcript height without overflowing composer', async ({
+  test('P0-C: standalone Managed landscape preserves transcript height without overflowing composer @smoke', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 568, height: 320 });

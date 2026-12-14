@@ -219,7 +219,7 @@ async function installManagedMock(page: Page, options: MockScenarioOptions) {
 }
 
 test.describe('Managed standalone V5/V6 P0 regressions (desktop)', () => {
-  test('P0-A: standalone composer stop button and two-press Escape cancel running turns', async ({
+  test('P0-A: standalone composer stop button and two-press Escape cancel running turns @smoke', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 860 });
@@ -249,7 +249,7 @@ test.describe('Managed standalone V5/V6 P0 regressions (desktop)', () => {
     await expect.poll(() => api.cancels.length).toBe(1);
   });
 
-  test('P0-A: clicking the standalone composer stop button cancels directly', async ({
+  test('P0-A: clicking the standalone composer stop button cancels directly @smoke', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 860 });
@@ -264,7 +264,7 @@ test.describe('Managed standalone V5/V6 P0 regressions (desktop)', () => {
     await expect.poll(() => api.cancels.length).toBe(1);
   });
 
-  test('P0-A: failed Managed turn offers copy error and one-click retry', async ({
+  test('P0-A: failed Managed turn offers copy error and one-click retry @smoke', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 860 });
@@ -284,7 +284,7 @@ test.describe('Managed standalone V5/V6 P0 regressions (desktop)', () => {
     await expect.poll(() => api.submits.length).toBe(1);
   });
 
-  test('P0-B: standalone desktop question card preserves readable transcript and avoids clipping', async ({
+  test('P0-B: standalone desktop question card preserves readable transcript and avoids clipping @smoke', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 860 });

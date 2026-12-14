@@ -29,13 +29,15 @@ export function findRetryableManagedTurnError(
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i];
     if (!message) continue;
-    if (
-      message.role === 'system' &&
-      message.variant === 'error' &&
-      message.source === 'turn_error'
-    ) {
-      errorIndex = i;
-      break;
+    if (message.role === 'system' && message.variant === 'error') {
+      if (message.source === 'turn_error') {
+        errorIndex = i;
+        break;
+      }
+      // A newer retryable system error (for example an unconfirmed retry
+      // admission) already owns the retry affordance; do not also mark an
+      // older turn error so the UI never shows two Retry buttons.
+      if (message.retryable === true) return undefined;
     }
     // Any subsequent user prompt or assistant output means a newer turn
     // superseded an older failure; stop searching.
