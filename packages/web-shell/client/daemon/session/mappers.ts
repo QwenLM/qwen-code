@@ -11,6 +11,7 @@ import {
 } from '@qwen-code/sdk/daemon';
 import type {
   DaemonAvailableCommand,
+  DaemonClient,
   DaemonEvent,
   DaemonSessionContextStatus,
   DaemonSessionSupportedCommandsStatus,
@@ -20,6 +21,7 @@ import type {
   GoalSnapshotV2,
   ReasoningSelection,
 } from '@qwen-code/sdk/daemon';
+import { peekKnownSessionDisplayName } from '../../session-catalog/session-catalog-store.js';
 import type {
   DaemonCommandInfo,
   DaemonConnectionState,
@@ -605,6 +607,12 @@ export function updateConnectionFromDaemonEvent(
         setConnection((current) => ({
           ...current,
           displayName,
+          ...(displayName
+            ? {
+                displayNameHint: undefined,
+                displayNameHintSessionId: undefined,
+              }
+            : {}),
           titleSource:
             displayName && (titleSource === 'manual' || titleSource === 'auto')
               ? titleSource
@@ -953,9 +961,75 @@ function getGoalState(
 
 export function getSessionDisplayName(
   state: Record<string, unknown> | undefined,
+  session?: { displayName?: string },
 ): string | undefined {
-  const displayName = getString(state, 'displayName');
-  return displayName?.trim() ? displayName : undefined;
+  const stateName = getString(state, 'displayName');
+  if (stateName?.trim()) return stateName;
+  const sessionName =
+    typeof session?.displayName === 'string' ? session.displayName : undefined;
+  return sessionName?.trim() ? sessionName : undefined;
+}
+
+export function getActiveSessionDisplayName(activeSession: {
+  state?: Record<string, unknown>;
+  session?: { displayName?: string };
+}): string | undefined {
+  return getSessionDisplayName(activeSession.state, activeSession.session);
+}
+
+export function resolveSwitchDisplayNameHint(
+  client: DaemonClient | undefined,
+  sessionId: string,
+  targetWorkspaceCwd: string | undefined,
+  explicitHint?: string,
+  restoredDisplayName?: string,
+): Pick<DaemonConnectionState, 'displayNameHint' | 'displayNameHintSessionId'> {
+  const displayNameHint = explicitHint?.trim()
+    ? explicitHint
+    : restoredDisplayName?.trim()
+      ? restoredDisplayName
+      : client
+        ? peekKnownSessionDisplayName(client, sessionId, targetWorkspaceCwd)
+        : undefined;
+  return {
+    displayNameHint,
+    displayNameHintSessionId:
+      displayNameHint !== undefined ? sessionId : undefined,
+  };
+}
+
+export function getConnectedDisplayNameFields(
+  current: DaemonConnectionState,
+  activeSession: {
+    sessionId: string;
+    state?: Record<string, unknown>;
+    session?: { displayName?: string };
+  },
+): Pick<
+  DaemonConnectionState,
+  'displayName' | 'displayNameHint' | 'displayNameHintSessionId'
+> {
+  const displayName =
+    getSessionDisplayName(activeSession.state, activeSession.session) ??
+    (current.sessionId === activeSession.sessionId
+      ? current.displayName
+      : undefined);
+  if (
+    displayName ||
+    current.displayNameHintSessionId !== activeSession.sessionId ||
+    !current.displayNameHint
+  ) {
+    return {
+      displayName,
+      displayNameHint: undefined,
+      displayNameHintSessionId: undefined,
+    };
+  }
+  return {
+    displayName,
+    displayNameHint: current.displayNameHint,
+    displayNameHintSessionId: current.displayNameHintSessionId,
+  };
 }
 
 export function getCurrentMode(

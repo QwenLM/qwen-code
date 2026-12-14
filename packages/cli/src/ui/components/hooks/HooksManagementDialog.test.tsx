@@ -254,7 +254,9 @@ describe('HooksManagementDialog', () => {
         );
 
         await vi.waitFor(() => {
-          expect(lastFrame()).toContain('This menu is read-only.');
+          expect(lastFrame()).toContain(
+            'To add or modify hooks, edit settings.json directly',
+          );
         });
         expect(lastFrame()).not.toContain('Reopen this menu');
       },
