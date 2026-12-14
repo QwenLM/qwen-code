@@ -461,8 +461,17 @@
 /* iOS overlays its software keyboard without resizing the layout viewport.
    Keep both the centered welcome composer and the bottom-anchored session
    composer inside the visible viewport reported by visualViewport. */
-.app[data-compact-sidebar] .chatPane {
+.app[data-compact-sidebar] .chatPane,
+.app[data-visual-viewport-occluded] .chatPane {
   padding-bottom: var(--web-shell-visual-viewport-inset-bottom, 0px);
+}
+
+/* ManagedSessionsPage renders an inner .chatPane inside App's outer .chatPane
+   in the unified shell. Clear the inset on nested .chatPane descendants so the
+   keyboard occlusion height is only subtracted once. */
+.app[data-compact-sidebar] .chatPane .chatPane,
+.app[data-visual-viewport-occluded] .chatPane .chatPane {
+  padding-bottom: 0;
 }
 
 /* The reservation above shrinks the box that vertically centres the welcome

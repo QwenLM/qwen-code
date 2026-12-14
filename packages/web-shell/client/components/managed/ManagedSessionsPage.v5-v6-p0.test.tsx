@@ -1,0 +1,639 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../../i18n';
+import type { Message } from '../../adapters/types';
+import type {
+  ManagedAgentPendingAction,
+  ManagedAgentProvider,
+  ManagedAgentSessionSummary,
+} from './managed-agent-provider';
+
+const hoisted = vi.hoisted(() => ({
+  touchComposer: false,
+  lastMessageListProps: undefined as
+    | {
+        messages: Message[];
+        showRetryHint?: boolean;
+        onRetryClick?: () => void;
+      }
+    | undefined,
+  lastChatEditorProps: undefined as
+    | {
+        isRunning?: boolean;
+        cancelArmed?: boolean;
+        onCancel?: () => void;
+        onInputTextChange?: (text: string) => void;
+      }
+    | undefined,
+}));
+
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  useWorkspace: () => ({ capabilities: { features: [] } }),
+  isAgentTool: () => false,
+}));
+
+vi.mock('../../hooks/useIsTouchComposer', () => ({
+  useIsTouchComposer: () => hoisted.touchComposer,
+}));
+
+vi.mock('../MessageList', () => ({
+  MessageList: (props: {
+    messages: Message[];
+    showRetryHint?: boolean;
+    onRetryClick?: () => void;
+  }) => {
+    hoisted.lastMessageListProps = props;
+    return (
+      <div data-testid="mock-message-list">
+        {props.messages.map((m) => (
+          <div
+            key={m.id}
+            data-msg-id={m.id}
+            data-msg-role={m.role}
+            data-msg-source={m.role === 'system' ? (m.source ?? '') : ''}
+            data-msg-retryable={
+              m.role === 'system' ? String(Boolean(m.retryable)) : ''
+            }
+          >
+            {m.role === 'system' || m.role === 'user' || m.role === 'assistant'
+              ? m.content
+              : ''}
+          </div>
+        ))}
+        {props.showRetryHint && props.onRetryClick && (
+          <button
+            type="button"
+            data-testid="mock-retry-btn"
+            onClick={props.onRetryClick}
+          >
+            Retry failed turn
+          </button>
+        )}
+      </div>
+    );
+  },
+}));
+
+vi.mock('../ChatEditor', async () => {
+  const { forwardRef, useImperativeHandle, useState } = await import('react');
+  return {
+    ChatEditor: forwardRef(
+      (
+        props: {
+          isRunning?: boolean;
+          cancelArmed?: boolean;
+          onCancel?: () => void;
+          onInputTextChange?: (text: string) => void;
+        },
+        ref,
+      ) => {
+        const [value, setValue] = useState('');
+        hoisted.lastChatEditorProps = props;
+        useImperativeHandle(ref, () => ({
+          focus: () => {},
+          clear: () => setValue(''),
+          getText: () => value,
+          setText: (next: string) => {
+            setValue(next);
+            props.onInputTextChange?.(next);
+          },
+        }));
+        return (
+          <div
+            data-testid="mock-chat-editor"
+            data-is-running={String(Boolean(props.isRunning))}
+            data-cancel-armed={String(Boolean(props.cancelArmed))}
+          >
+            <textarea
+              data-testid="mock-composer-input"
+              value={value}
+              onChange={(event) => {
+                setValue(event.target.value);
+                props.onInputTextChange?.(event.target.value);
+              }}
+            />
+            {props.isRunning && props.onCancel && (
+              <button
+                type="button"
+                data-testid="mock-composer-stop"
+                onClick={props.onCancel}
+              >
+                {props.cancelArmed ? 'Press Esc again to stop' : 'Stop turn'}
+              </button>
+            )}
+          </div>
+        );
+      },
+    ),
+  };
+});
+
+import { ManagedSessionsPage } from './ManagedSessionsPage';
+import { ManagedAgentWebShell } from '../../ManagedAgentWebShell';
+import {
+  emptyManagedEventStream,
+  makeManagedSessionSummary,
+  makeManagedSessionTranscript,
+} from './managed-sessions-page.test-helpers';
+import { stubMatchMedia } from './managed-right-panel.test-helpers';
+
+async function flush(ticks = 4) {
+  for (let i = 0; i < ticks; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+}
+
+function makeRunningSummary(
+  sessionId = 's1',
+  overrides: Partial<ManagedAgentSessionSummary> = {},
+): ManagedAgentSessionSummary {
+  return makeManagedSessionSummary(sessionId, {
+    phase: 'agent_running',
+    activeTurnId: 't-active',
+    capabilities: { canSend: true, canCancel: true },
+    ...overrides,
+  });
+}
+
+function makeProvider(
+  summary: ManagedAgentSessionSummary,
+  overrides: Partial<ManagedAgentProvider> = {},
+): ManagedAgentProvider {
+  return {
+    storageKey: 'test-v5-v6-p0',
+    canCancel: true,
+    listSessions: vi.fn().mockResolvedValue({
+      sessions: [summary],
+      nextCursor: undefined,
+      hasMore: false,
+    }),
+    getSession: vi.fn().mockResolvedValue(summary),
+    getTranscript: vi
+      .fn()
+      .mockResolvedValue(makeManagedSessionTranscript(summary.sessionId)),
+    subscribeEvents: vi.fn().mockImplementation(emptyManagedEventStream),
+    createSession: vi.fn(),
+    submitPrompt: vi.fn().mockResolvedValue({
+      sessionId: summary.sessionId,
+      turnId: 't-retry',
+    }),
+    cancel: vi.fn().mockResolvedValue({
+      sessionId: summary.sessionId,
+      turnId: 't-active',
+      operationId: 'op-cancel-1',
+    }),
+    ...overrides,
+  } as unknown as ManagedAgentProvider;
+}
+
+describe('Managed V5/V6 P0 parity regressions', () => {
+  let root: Root;
+  let container: HTMLDivElement;
+  const originalVisualViewport = Object.getOwnPropertyDescriptor(
+    window,
+    'visualViewport',
+  );
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    hoisted.touchComposer = false;
+    hoisted.lastMessageListProps = undefined;
+    hoisted.lastChatEditorProps = undefined;
+    stubMatchMedia(true);
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    if (originalVisualViewport) {
+      Object.defineProperty(window, 'visualViewport', originalVisualViewport);
+    } else {
+      delete (window as { visualViewport?: unknown }).visualViewport;
+    }
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('P0-A: enables composer stop button and two-press Escape in standalone mode without duplicate external button', async () => {
+    const summary = makeRunningSummary('s1');
+    const provider = makeProvider(summary);
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            managedAgentProvider={provider}
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+
+    // Standalone (!home) exposes the standard composer stop button.
+    const composerStop = container.querySelector<HTMLButtonElement>(
+      '[data-testid="mock-composer-stop"]',
+    );
+    expect(composerStop).not.toBeNull();
+    // No duplicate external Cancel turn button while input is empty.
+    expect(
+      [...container.querySelectorAll('button')].some(
+        (b) => b.textContent === 'Cancel turn',
+      ),
+    ).toBe(false);
+
+    // First Escape arms cancelArmed without invoking cancel.
+    await act(async () => {
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await flush(2);
+    });
+    expect(provider.cancel).not.toHaveBeenCalled();
+    expect(
+      container
+        .querySelector('[data-testid="mock-chat-editor"]')
+        ?.getAttribute('data-cancel-armed'),
+    ).toBe('true');
+
+    // Second Escape within the confirmation window cancels the turn.
+    await act(async () => {
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await flush(4);
+    });
+    expect(provider.cancel).toHaveBeenCalledOnce();
+  });
+
+  it('P0-A: clicking the composer stop button cancels a running standalone Turn', async () => {
+    const summary = makeRunningSummary('s1', { activeTurnId: 't-click' });
+    const provider = makeProvider(summary, { storageKey: 'test-v5-v6-click' });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            managedAgentProvider={provider}
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+
+    const composerStop = container.querySelector<HTMLButtonElement>(
+      '[data-testid="mock-composer-stop"]',
+    );
+    expect(composerStop).not.toBeNull();
+
+    await act(async () => {
+      composerStop!.click();
+      await flush(4);
+    });
+    expect(provider.cancel).toHaveBeenCalledOnce();
+  });
+
+  it('P0-A: omits external Cancel turn button on touch devices when typing a queued follow-up', async () => {
+    hoisted.touchComposer = true;
+    const summary = makeRunningSummary('s1');
+    const provider = makeProvider(summary);
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            managedAgentProvider={provider}
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+            navigationTarget={null}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="mock-composer-input"]',
+    )!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        'value',
+      )?.set;
+      setter?.call(textarea, 'Queued follow-up');
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      await flush(2);
+    });
+
+    // Touch composer renders its own inline stop button; ManagedSessionsPage
+    // must not render a second external Cancel turn button.
+    expect(
+      [...container.querySelectorAll('button')].some(
+        (b) => b.textContent === 'Cancel turn',
+      ),
+    ).toBe(false);
+  });
+
+  it('P0-A: marks failed turn errors with source turn_error and supports click and Ctrl+Y retry', async () => {
+    const summary = makeManagedSessionSummary('s1', {
+      phase: 'failed',
+      capabilities: { canSend: true, canCancel: false },
+      failure: {
+        code: 'model_request_timeout',
+        message: 'Upstream model timed out',
+      },
+    });
+    const provider = makeProvider(summary, {
+      // Also give each event a distinct itemId so React keys are unique.
+      getTranscript: vi.fn().mockResolvedValue({
+        ...makeManagedSessionTranscript('s1'),
+        events: [
+          {
+            id: 1,
+            sessionId: 's1',
+            turnId: 't1',
+            type: 'accepted',
+            at: 1000,
+            data: { prompt: [{ type: 'text', text: 'Verify release build' }] },
+          },
+          {
+            id: 2,
+            sessionId: 's1',
+            turnId: 't1',
+            type: 'failed',
+            at: 2000,
+            data: { message: 'Upstream model timed out' },
+          },
+        ],
+      }),
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            managedAgentProvider={provider}
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+
+    const errRows = [
+      ...container.querySelectorAll('[data-msg-source="turn_error"]'),
+    ];
+    expect(errRows.length).toBeGreaterThan(0);
+    expect(
+      errRows[errRows.length - 1]?.getAttribute('data-msg-retryable'),
+    ).toBe('true');
+
+    const retryBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="mock-retry-btn"]',
+    );
+    expect(retryBtn).not.toBeNull();
+
+    await act(async () => {
+      retryBtn!.click();
+      await flush();
+    });
+
+    expect(provider.submitPrompt).toHaveBeenCalledOnce();
+    expect(provider.submitPrompt).toHaveBeenCalledWith(
+      's1',
+      { text: 'Verify release build' },
+      expect.any(Object),
+    );
+  });
+
+  it('P0-A: supports Ctrl+Y shortcut to retry a failed Turn', async () => {
+    const summary = makeManagedSessionSummary('s1', {
+      phase: 'failed',
+      capabilities: { canSend: true, canCancel: false },
+      failure: {
+        code: 'model_request_timeout',
+        message: 'Upstream model timed out',
+      },
+    });
+    const provider = makeProvider(summary, {
+      getTranscript: vi.fn().mockResolvedValue({
+        ...makeManagedSessionTranscript('s1'),
+        events: [
+          {
+            id: 1,
+            sessionId: 's1',
+            turnId: 't1',
+            type: 'accepted',
+            at: 1000,
+            data: { prompt: [{ type: 'text', text: 'Retry via keyboard' }] },
+          },
+          {
+            id: 2,
+            sessionId: 's1',
+            turnId: 't1',
+            type: 'failed',
+            at: 2000,
+            data: { message: 'Upstream model timed out' },
+          },
+        ],
+      }),
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            managedAgentProvider={provider}
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+
+    await act(async () => {
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'y',
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await flush();
+    });
+
+    expect(provider.submitPrompt).toHaveBeenCalledOnce();
+    expect(provider.submitPrompt).toHaveBeenCalledWith(
+      's1',
+      { text: 'Retry via keyboard' },
+      expect.any(Object),
+    );
+  });
+
+  it('P0-B: hides the composer while an approval card is active and mounts bounded decision sheet', async () => {
+    const pendingAction: ManagedAgentPendingAction = {
+      actionId: 'act-1',
+      sessionId: 's1',
+      turnId: 't-active',
+      functionCallId: 'fc-1',
+      toolName: 'run_shell_command',
+      inputRevision: 1,
+      policyRevision: 1,
+      createdAt: Date.now() - 1000,
+      expiresAt: Date.now() + 60_000,
+      options: [
+        { id: 'deny', label: 'Deny' },
+        { id: 'allow', label: 'Allow once' },
+      ],
+    };
+    const summary = makeRunningSummary('s1', {
+      capabilities: { canSend: false, canCancel: true, actions: true },
+    });
+    const provider = makeProvider(summary, {
+      actions: {
+        listPending: vi.fn().mockResolvedValue([pendingAction]),
+        respond: vi.fn().mockResolvedValue(undefined),
+      },
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            managedAgentProvider={provider}
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+
+    const approval = container.querySelector(
+      '[data-testid="managed-approval"]',
+    );
+    expect(approval).not.toBeNull();
+    // ChatSurface hides the composer slot via its composerHidden class while a
+    // decision card is active so the transcript keeps readable height.
+    const composerHost = container.querySelector(
+      '[data-testid="mock-chat-editor"]',
+    )?.parentElement;
+    expect(composerHost?.className).toContain('composerHidden');
+  });
+
+  it('P0-C: standalone ManagedAgentWebShell sets data-compact-sidebar and syncs visualViewport inset', async () => {
+    const summary = makeManagedSessionSummary('s1');
+    const provider = makeProvider(summary);
+
+    let vpHeight = 844;
+    const listeners = new Map<string, Set<EventListener>>();
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      value: {
+        get height() {
+          return vpHeight;
+        },
+        get width() {
+          return 390;
+        },
+        get offsetTop() {
+          return 0;
+        },
+        get offsetLeft() {
+          return 0;
+        },
+        get pageTop() {
+          return 0;
+        },
+        get pageLeft() {
+          return 0;
+        },
+        get scale() {
+          return 1;
+        },
+        addEventListener(type: string, fn: EventListener) {
+          const s = listeners.get(type) ?? new Set();
+          s.add(fn);
+          listeners.set(type, s);
+        },
+        removeEventListener(type: string, fn: EventListener) {
+          listeners.get(type)?.delete(fn);
+        },
+      },
+    });
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      top: 0,
+      bottom: 844,
+      left: 0,
+      right: 390,
+      width: 390,
+      height: 844,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    await act(async () => {
+      root.render(
+        <ManagedAgentWebShell
+          managedAgentProvider={provider}
+          sessionId="s1"
+          language="en"
+        />,
+      );
+      await flush();
+    });
+
+    const shellRoot = container.querySelector<HTMLElement>(
+      '[data-web-shell-root]',
+    );
+    expect(shellRoot).not.toBeNull();
+    expect(shellRoot?.hasAttribute('data-compact-sidebar')).toBe(true);
+    expect(
+      shellRoot?.style.getPropertyValue(
+        '--web-shell-visual-viewport-inset-bottom',
+      ),
+    ).toBe('0px');
+
+    await act(async () => {
+      vpHeight = 437.5;
+      for (const listener of listeners.get('resize') ?? []) {
+        listener(new Event('resize'));
+      }
+      await flush(2);
+    });
+
+    expect(
+      shellRoot?.style.getPropertyValue(
+        '--web-shell-visual-viewport-inset-bottom',
+      ),
+    ).toBe('406.5px');
+    expect(shellRoot?.hasAttribute('data-visual-viewport-occluded')).toBe(true);
+  });
+});

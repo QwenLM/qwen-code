@@ -24,6 +24,8 @@ import {
 import type { ManagedAgentProvider } from './components/managed/managed-agent-provider';
 import { RootErrorFallback } from './components/RootErrorFallback';
 import { WindowToastHost } from './components/ToastHost';
+import { useIsTouchComposer } from './hooks/useIsTouchComposer';
+import { useVisualViewportInset } from './hooks/useVisualViewportInset';
 import {
   WebShellCustomizationProvider,
   type MarkdownTableMode,
@@ -45,6 +47,8 @@ import {
   CompactModeContext,
   TodoContextsProvider,
 } from './WebShellContexts';
+
+const COMPACT_SHELL_BREAKPOINT = 760;
 
 /**
  * 会话列表 portal 到宿主导航槽位所需的 props，直接从 ManagedSessionsPage 的
@@ -323,12 +327,38 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
   }
   const [portalRoot, setPortalRoot] = useState<HTMLDivElement | null>(null);
   const shellRootRef = useRef<HTMLDivElement | null>(null);
+  const [compactShell, setCompactShell] = useState(
+    () =>
+      typeof window !== 'undefined' &&
+      window.innerWidth <= COMPACT_SHELL_BREAKPOINT,
+  );
+  const isTouchComposer = useIsTouchComposer();
   // Stable, or React detaches the inline callback with null in every commit's
   // mutation phase and `syncSlot` below sees no root.
   const setShellRoot = useCallback((element: HTMLDivElement | null) => {
     shellRootRef.current = element;
     setPortalRoot(element);
   }, []);
+  useLayoutEffect(() => {
+    const root = shellRootRef.current;
+    if (!root) return;
+    const syncCompact = () => {
+      const width = root.getBoundingClientRect().width || window.innerWidth;
+      setCompactShell(width <= COMPACT_SHELL_BREAKPOINT);
+    };
+    syncCompact();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', syncCompact);
+      return () => window.removeEventListener('resize', syncCompact);
+    }
+    const observer = new ResizeObserver(syncCompact);
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, [portalRoot]);
+  useVisualViewportInset(
+    shellRootRef,
+    Boolean(portalRoot) && (compactShell || isTouchComposer),
+  );
   // A wrapper can mount in a commit where none of the sync effect's deps
   // changed (the provider arrives later, hostSessionOnly flips, the provider
   // identity remounts the page), so the ref callback themes the element it
@@ -428,6 +458,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
                       style={style}
                       data-web-shell-root
                       data-web-shell-shadcn
+                      data-compact-sidebar={compactShell ? '' : undefined}
                       lang={resolvedLanguage}
                       dir={languageDirection(resolvedLanguage)}
                     >

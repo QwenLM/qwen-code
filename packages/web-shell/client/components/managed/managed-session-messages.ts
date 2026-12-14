@@ -484,6 +484,7 @@ function appendManagedEvents(
           id,
           role: 'system',
           variant: 'error',
+          source: 'turn_error',
           content: data['message'],
           timestamp: event.at,
         });

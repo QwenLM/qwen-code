@@ -17,6 +17,7 @@ import { createPortal } from 'react-dom';
 import { useI18n } from '../../i18n';
 import { useManagedRecoveryText } from './managed-recovery-messages';
 import shellStyles from '../../App.module.css';
+import pageStyles from './ManagedSessionsPage.module.css';
 import type { Message } from '../../adapters/types';
 import {
   ToolDetailsContext,
@@ -98,6 +99,13 @@ import {
 import { isManagedSessionRunning } from './managed-agent-provider';
 import { ManagedRightPanel } from './ManagedRightPanel';
 import { useIsLargeScreen } from '../../hooks/useIsLargeScreen';
+import { useIsTouchComposer } from '../../hooks/useIsTouchComposer';
+import { useManagedEscapeCancel } from './use-managed-escape-cancel';
+import {
+  findRetryableManagedTurnError,
+  markRetryableManagedTurnError,
+} from './managed-turn-retry';
+import { ManagedPendingActionsHeader } from './ManagedPendingActionsHeader';
 import { ManagedArtifactLibraryPage } from './ManagedArtifactLibraryPage';
 import { ManagedSurfaceDecisionsDialog } from './ManagedSurfaceDecisionsDialog';
 import { ManagedUpgrade } from './ManagedUpgrade';
@@ -1113,10 +1121,11 @@ function ManagedSessionsContent({
         .filter(Boolean)
         .join('\n')
     : undefined;
-  const messages = useMemo<Message[]>(() => {
-    // Only the unconfirmed request itself can be retried. A transcript read
-    // failure or a recovery verdict describes a different condition, and
-    // resubmitting would not resolve either.
+  const baseMessages = useMemo<Message[]>(() => {
+    // Only the unconfirmed request itself can be retried via the pending key.
+    // A transcript read failure or a recovery verdict describes a different
+    // condition; terminal turn failures are marked with `source: 'turn_error'`
+    // so they gain copy + retry controls when the session allows sending.
     const requestFailure =
       requestError ??
       (pendingHere && !busy ? t('managed.uncertain') : undefined);
@@ -1153,19 +1162,22 @@ function ManagedSessionsContent({
             (submitMessage && message === requestFailure) ||
             !existingErrors.has(message),
         )
-        .map(
-          (content): Message => ({
+        .map((content): Message => {
+          const isTurnError =
+            content === failureMessage || content === detail.stoppedReason;
+          return {
             id: `managed-error:${sessionId ?? 'new'}:${content}`,
             role: 'system',
             variant: 'error',
+            ...(isTurnError ? { source: 'turn_error' as const } : {}),
             retryable: content === requestFailure,
             content:
               content === requestFailure && submitMessage
                 ? submitMessage
                 : content,
             timestamp: Date.now(),
-          }),
-        ),
+          };
+        }),
     ];
   }, [
     transcriptMessages,
@@ -1184,8 +1196,8 @@ function ManagedSessionsContent({
     t,
   ]);
   const latestSuccessfulTodos = useMemo(
-    () => getLatestSuccessfulTodos(messages),
-    [messages],
+    () => getLatestSuccessfulTodos(baseMessages),
+    [baseMessages],
   );
   // The caveat sits beside the card rather than inside the panel, so the panel
   // is told about it: without this the dialog describes only the tool name and
@@ -1269,6 +1281,39 @@ function ManagedSessionsContent({
         detail.summary?.phase ?? '',
       ),
   );
+  const [retriedTurnErrorId, setRetriedTurnErrorId] = useState<string>();
+  useEffect(() => {
+    setRetriedTurnErrorId(undefined);
+  }, [provider, sessionId, summary?.activeTurnId]);
+  const canRetryFailedTurn =
+    !pendingHere &&
+    !busy &&
+    !compression.blocked &&
+    !active &&
+    !approvals.action &&
+    !pendingRestoreFailed &&
+    interactive &&
+    recoveryCanSend !== false &&
+    !sendsBlocked &&
+    summary?.sessionId === sessionId &&
+    summary?.capabilities.canSend === true;
+  const retryableTurnTarget = useMemo(
+    () =>
+      findRetryableManagedTurnError(
+        baseMessages,
+        canRetryFailedTurn,
+        retriedTurnErrorId,
+      ),
+    [baseMessages, canRetryFailedTurn, retriedTurnErrorId],
+  );
+  const messages = useMemo(
+    () =>
+      markRetryableManagedTurnError(
+        baseMessages,
+        retryableTurnTarget?.errorMessageId,
+      ),
+    [baseMessages, retryableTurnTarget?.errorMessageId],
+  );
   const chatController = useManagedChatControllerFromState({
     provider,
     clientId,
@@ -1336,11 +1381,24 @@ function ManagedSessionsContent({
   // effect below reads them through refs: depending on them directly would
   // re-run a guard that can only early-return, and wrapping either in
   // useCallback would change when their large closures are captured.
-  const submitRef = useRef<() => void>(() => {});
+  const submitRef = useRef<(overrideText?: string) => void>(() => {});
   const discardPendingRef = useRef<() => Promise<boolean>>(async () => false);
+  const pendingHereRef = useRef(pendingHere);
+  pendingHereRef.current = pendingHere;
+  const retryTargetRef = useRef(retryableTurnTarget);
+  retryTargetRef.current = retryableTurnTarget;
   // MessageItem compares this prop by identity, so an inline arrow would
   // re-render every visible message row on each page render.
-  const retryMessage = useCallback(() => void submitRef.current(), []);
+  const retryMessage = useCallback(() => {
+    if (pendingHereRef.current) {
+      void submitRef.current();
+      return;
+    }
+    const target = retryTargetRef.current;
+    if (!target) return;
+    setRetriedTurnErrorId(target.errorMessageId);
+    void submitRef.current(target.promptText);
+  }, []);
   // An unconfirmed send disables the composer, so retry alone would strand the
   // only copy of the draft. Discard sits with the failure it resolves. The ref
   // keeps this identity stable for the message-list memo.
@@ -1353,10 +1411,11 @@ function ManagedSessionsContent({
       </Button>
     ) : undefined;
 
+  const hasRetryAction = Boolean(pendingHere || retryableTurnTarget);
   useEffect(() => {
     if (
       !interactive ||
-      !pendingHere ||
+      !hasRetryAction ||
       busy ||
       compression.blocked ||
       pendingApproval
@@ -1393,11 +1452,18 @@ function ManagedSessionsContent({
       )
         return;
       event.preventDefault();
-      submitRef.current();
+      retryMessage();
     };
     window.addEventListener('keydown', retry);
     return () => window.removeEventListener('keydown', retry);
-  }, [interactive, pendingHere, busy, compression.blocked, pendingApproval]);
+  }, [
+    interactive,
+    hasRetryAction,
+    busy,
+    compression.blocked,
+    pendingApproval,
+    retryMessage,
+  ]);
 
   useEffect(() => {
     const intent = pendingElsewhereIntent.current;
@@ -2196,47 +2262,32 @@ function ManagedSessionsContent({
     modelContext.contextWindowSize !== undefined &&
     Number.isSafeInteger(modelContext.contextWindowSize) &&
     modelContext.contextWindowSize > 0;
-  useEffect(() => {
-    if (
-      !home ||
+  const isTouchComposer = useIsTouchComposer();
+  const canCancelActiveTurn = Boolean(
+    cancellationEnabled &&
+      !busy &&
+      summary?.capabilities.canCancel &&
+      summary?.activeTurnId,
+  );
+  const cancelArmed = useManagedEscapeCancel({
+    canCancel: canCancelActiveTurn,
+    blocked:
       !interactive ||
-      pendingApproval ||
+      Boolean(pendingApproval) ||
       busy ||
-      !cancellationEnabled ||
-      !summary?.capabilities.canCancel ||
-      !summary.activeTurnId
-    )
-      return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.key !== 'Escape' ||
-        event.defaultPrevented ||
-        event.isComposing ||
-        event.keyCode === 229
-      )
-        return;
-      const target = event.target;
-      if (
-        !(target instanceof Node) ||
-        (target !== document.body && !pageRef.current?.contains(target)) ||
-        (target instanceof Element &&
-          target.closest('[role="dialog"], [role="alertdialog"]'))
-      )
-        return;
-      event.preventDefault();
+      Boolean(
+        confirmation ||
+          rename.editor ||
+          diagnosticsOwner ||
+          childView ||
+          sidebarOpen,
+      ),
+    sessionKey: `${provider.storageKey}:${sessionId ?? ''}`,
+    pageRef,
+    onCancel: () => {
       void cancel();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    home,
-    interactive,
-    pendingApproval,
-    busy,
-    cancellationEnabled,
-    summary,
-    cancel,
-  ]);
+    },
+  });
   // Cancel authority differs from submit authority: the creator may stop a
   // running bound Turn after the Workspace stops admitting new work, so the
   // control is not tied to the composer and the server's 409 is the gate.
@@ -2673,7 +2724,9 @@ function ManagedSessionsContent({
       // the composer's global keydown gate treats focus here like body focus
       // so "type anywhere" keeps working after a click inside the pane.
       data-web-shell-focus-region
-      className={`flex h-full min-h-0 flex-col ${home ? '' : 'gap-3'}`}
+      className={
+        home ? 'flex h-full min-h-0 flex-col' : pageStyles.standalonePage
+      }
     >
       {/* The uncertain-request action unmounts on the Discard click itself, so
           a persistent region announces the outcome wherever focus lands. */}
@@ -2727,7 +2780,7 @@ function ManagedSessionsContent({
           onClose={rename.close}
         />
       )}
-      {(home || gateway) && (
+      {(home || (gateway && !summary)) && (
         <div className="flex flex-wrap justify-end">
           {showUpgrade && <ManagedUpgrade actionsEnabled={interactive} />}
           <ManagedSurfaceDecisionsDialog />
@@ -2776,7 +2829,7 @@ function ManagedSessionsContent({
         </div>
       )}
       <div
-        className={`grid min-h-0 flex-1 gap-4 ${home || gateway ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-[minmax(180px,240px)_minmax(0,1fr)]'}`}
+        className={`grid min-h-0 flex-1 gap-4 ${home || gateway ? 'grid-cols-1' : `grid-cols-1 md:grid-cols-[minmax(180px,240px)_minmax(0,1fr)] ${pageStyles.standaloneGrid}`}`}
         style={
           rightPanelFloating
             ? {
@@ -2808,7 +2861,11 @@ function ManagedSessionsContent({
               : null
             : navigation}
         <section
-          className={`${shellStyles.chatPane} ${home ? '' : 'gap-3'}`}
+          className={
+            home
+              ? shellStyles.chatPane
+              : `${shellStyles.chatPane} ${pageStyles.standalonePane}`
+          }
           data-managed-home={home || undefined}
           data-managed-empty={
             home &&
@@ -2884,83 +2941,97 @@ function ManagedSessionsContent({
             </div>
           )}
           {summary && !home && (
-            <div className="flex flex-wrap items-center gap-2 text-sm">
-              <span
-                className="max-w-full break-words font-medium"
-                onDoubleClick={() => rename.open()}
-              >
-                {summary.title}
-              </span>
-              {rename.supported && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => rename.open()}
+            <div className={`${pageStyles.standaloneHeader} text-sm`}>
+              <div className={pageStyles.standaloneHeaderPrimary}>
+                <span
+                  className={pageStyles.standaloneTitle}
+                  title={summary.title}
+                  onDoubleClick={() => rename.open()}
                 >
-                  {t('sidebar.rename')}
-                </Button>
-              )}
-              {diagnosticsButton}
-              {terminalButton}
-              {sideQueryButtons}
-              {localFilesButton}
-              {provider.tasks &&
-                (summary.capabilities.tasks === true ||
-                  taskCancel.pendingTaskIds.length > 0) && (
-                  <Button
-                    ref={taskTriggerRef}
-                    variant="outline"
-                    size="sm"
-                    aria-expanded={taskPanelOpen}
-                    onClick={() =>
-                      setTaskPanelSession(taskPanelOpen ? undefined : sessionId)
-                    }
-                  >
-                    {t(
-                      summary.capabilities.tasks === true
-                        ? 'managed.tasks.title'
-                        : 'managed.tasks.recovery',
+                  {summary.title}
+                </span>
+                <div className={pageStyles.standaloneHeaderActions}>
+                  {rename.supported && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => rename.open()}
+                    >
+                      {t('sidebar.rename')}
+                    </Button>
+                  )}
+                  {diagnosticsButton}
+                  {terminalButton}
+                  {sideQueryButtons}
+                  {localFilesButton}
+                  {provider.tasks &&
+                    (summary.capabilities.tasks === true ||
+                      taskCancel.pendingTaskIds.length > 0) && (
+                      <Button
+                        ref={taskTriggerRef}
+                        variant="outline"
+                        size="sm"
+                        aria-expanded={taskPanelOpen}
+                        onClick={() =>
+                          setTaskPanelSession(
+                            taskPanelOpen ? undefined : sessionId,
+                          )
+                        }
+                      >
+                        {t(
+                          summary.capabilities.tasks === true
+                            ? 'managed.tasks.title'
+                            : 'managed.tasks.recovery',
+                        )}
+                      </Button>
                     )}
-                  </Button>
+                  {rightPanelAvailable && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        openRightPanel({
+                          sessionId: summary.sessionId,
+                          kind:
+                            summary.capabilities.artifacts &&
+                            provider.toolResults
+                              ? 'tool_results'
+                              : 'usage',
+                        });
+                      }}
+                    >
+                      {summary.capabilities.artifacts && provider.toolResults
+                        ? t('managed.result.outputs')
+                        : t('tokenUsage.title')}
+                    </Button>
+                  )}
+                  {gateway && showUpgrade && (
+                    <ManagedUpgrade actionsEnabled={interactive} />
+                  )}
+                  {gateway && <ManagedSurfaceDecisionsDialog />}
+                </div>
+              </div>
+              <div className={pageStyles.standaloneMetaRow}>
+                {Object.entries(taskCancel.states).map(([taskId, state]) => (
+                  <span key={taskId} role="status">
+                    {t(taskCancelMessage(state))}
+                  </span>
+                ))}
+                <Badge variant="secondary">
+                  {t(`managed.phase.${summary.phase}`)}
+                </Badge>
+                {summary.phase !== 'created' && (
+                  <span className="text-muted-foreground">
+                    {t('managed.runtime')}:{' '}
+                    {t(`managed.runtime.${summary.runtimeState}`)}
+                  </span>
                 )}
-              {Object.entries(taskCancel.states).map(([taskId, state]) => (
-                <span key={taskId} role="status">
-                  {t(taskCancelMessage(state))}
-                </span>
-              ))}
-              <Badge variant="secondary">
-                {t(`managed.phase.${summary.phase}`)}
-              </Badge>
-              {summary.phase !== 'created' && (
-                <span className="text-muted-foreground">
-                  {t('managed.runtime')}:{' '}
-                  {t(`managed.runtime.${summary.runtimeState}`)}
-                </span>
-              )}
-              {displayedModel && (
-                <span className="text-muted-foreground" data-managed-model>
-                  {t('managed.modelPreset')}: {displayedModel}
-                </span>
-              )}
-              {rightPanelAvailable && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    openRightPanel({
-                      sessionId: summary.sessionId,
-                      kind:
-                        summary.capabilities.artifacts && provider.toolResults
-                          ? 'tool_results'
-                          : 'usage',
-                    });
-                  }}
-                >
-                  {summary.capabilities.artifacts && provider.toolResults
-                    ? t('managed.result.outputs')
-                    : t('tokenUsage.title')}
-                </Button>
-              )}
+                {displayedModel && (
+                  <span className="text-muted-foreground" data-managed-model>
+                    {t('managed.modelPreset')}: {displayedModel}
+                  </span>
+                )}
+              </div>
             </div>
           )}
           {home &&
@@ -2971,7 +3042,7 @@ function ManagedSessionsContent({
             ))}
           {summary?.workspace && !home && (
             <div
-              className="rounded-md border px-3 py-2 text-sm"
+              className={`rounded-md border px-3 py-2 text-sm ${pageStyles.standaloneSecondaryChrome}`}
               data-managed-workspace-binding
             >
               <p>
@@ -2990,10 +3061,16 @@ function ManagedSessionsContent({
           )}
           {summary?.worktree &&
             (!home || summary.worktree.state !== 'ready') && (
-              <ManagedWorktreeStatus
-                worktree={summary.worktree}
-                compact={home}
-              />
+              <div
+                className={
+                  !home ? pageStyles.standaloneSecondaryChrome : undefined
+                }
+              >
+                <ManagedWorktreeStatus
+                  worktree={summary.worktree}
+                  compact={home}
+                />
+              </div>
             )}
 
           {turnCancel.status && (
@@ -3061,7 +3138,7 @@ function ManagedSessionsContent({
           {latestSuccessfulTodos !== undefined &&
             latestSuccessfulTodos.length > 0 && (
               <section
-                className="max-h-[35vh] shrink-0 overflow-y-auto rounded-md border px-3 py-2"
+                className={`max-h-[35vh] shrink-0 overflow-y-auto rounded-md border px-3 py-2 ${approvals.action ? pageStyles.todoListDecision : ''} ${!home ? pageStyles.standaloneSecondaryChrome : ''}`}
                 aria-label={t('todo.title')}
                 data-managed-todo-list
               >
@@ -3081,11 +3158,13 @@ function ManagedSessionsContent({
             <ToolDetailsContext.Provider value={loadToolDetails}>
               <ChatSurface
                 controller={chatController}
-                className="flex-1 min-h-0"
-                transcriptClassName={shellStyles.content}
+                className={pageStyles.chatSurface}
+                transcriptClassName={`${shellStyles.content} ${pageStyles.chatTranscript}`}
                 transcriptProps={{
                   showRetryHint:
-                    Boolean(pendingHere) && !busy && !compression.blocked,
+                    (Boolean(pendingHere) || Boolean(retryableTurnTarget)) &&
+                    !busy &&
+                    !compression.blocked,
                   onRetryClick: retryMessage,
                   tailContent: discardAction,
                   tailKey: 'managed-pending-discard',
@@ -3126,72 +3205,15 @@ function ManagedSessionsContent({
                         })()
                       : undefined,
                 }}
-                decisionClassName={home ? shellStyles.footer : 'shrink-0'}
+                decisionClassName={`${home ? shellStyles.footer : 'shrink-0'} ${pageStyles.decisionSheet}`}
                 decisionTestId="managed-approval"
                 decisionHeader={
-                  <>
-                    <section
-                      aria-label={t('managed.actions.title')}
-                      className="mb-3 space-y-2"
-                    >
-                      <p className="text-sm font-medium">
-                        {t('managed.actions.title')} ({approvals.actions.length}
-                        )
-                      </p>
-                      <div className="flex max-h-48 flex-wrap gap-2 overflow-y-auto">
-                        {approvals.actions.map((action) => {
-                          const selected =
-                            approvals.action !== undefined &&
-                            managedActionKey(action) ===
-                              managedActionKey(approvals.action);
-                          return (
-                            <Button
-                              key={managedActionKey(action)}
-                              type="button"
-                              variant={selected ? 'secondary' : 'outline'}
-                              aria-pressed={selected}
-                              className="h-auto max-w-full flex-col items-start whitespace-normal text-start"
-                              onClick={() => approvals.select(action)}
-                            >
-                              <span className="text-xs text-muted-foreground">
-                                {action.sessionId === sessionId
-                                  ? t('managed.actions.root')
-                                  : t('managed.actions.child', {
-                                      session: action.sessionId,
-                                    })}{' '}
-                                ·{' '}
-                                {t(
-                                  action.kind === 'question'
-                                    ? 'managed.actions.question'
-                                    : 'managed.actions.permission',
-                                )}
-                              </span>
-                              <span>
-                                {action.kind === 'question'
-                                  ? action.questions[0]?.prompt
-                                  : action.toolName}
-                              </span>
-                              <span className="text-xs text-muted-foreground">
-                                {Date.now() >= action.expiresAt
-                                  ? t('managed.actions.expired')
-                                  : t('managed.actions.expires', {
-                                      time: new Date(
-                                        action.expiresAt,
-                                      ).toLocaleString(),
-                                    })}
-                              </span>
-                            </Button>
-                          );
-                        })}
-                      </div>
-                    </section>
-                    {approvals.action?.sessionId !== sessionId && (
-                      <p className="mb-2 text-sm font-medium">
-                        {t('managed.actions.childSource')} ·{' '}
-                        {approvals.action?.sessionId}
-                      </p>
-                    )}
-                  </>
+                  <ManagedPendingActionsHeader
+                    actions={approvals.actions}
+                    selectedAction={approvals.action}
+                    sessionId={sessionId}
+                    onSelect={approvals.select}
+                  />
                 }
                 decisionFooter={
                   <>
@@ -3276,7 +3298,7 @@ function ManagedSessionsContent({
                   }
                 }}
                 askUserSubmitDisabled={questionTooLarge}
-                hideComposerWhenCardActive={false}
+                hideComposerWhenCardActive={true}
                 onError={() => {
                   /* Managed surfaces render action and cancel errors in dedicated status lines. */
                 }}
@@ -3432,14 +3454,7 @@ function ManagedSessionsContent({
                     : []
                 }
                 composerSubmitBlocked={pendingElsewhere}
-                composerCancelEnabled={
-                  home &&
-                  cancellationEnabled &&
-                  !busy &&
-                  Boolean(
-                    summary?.capabilities.canCancel && summary?.activeTurnId,
-                  )
-                }
+                composerCancelEnabled={canCancelActiveTurn}
                 onComposerSubmit={(value, images, files, commit, metadata) => {
                   void submit(value, commit, images, files, metadata);
                   return false;
@@ -3447,7 +3462,6 @@ function ManagedSessionsContent({
                 composerProps={{
                   sessionId: undefined,
                   isRunning:
-                    home &&
                     Boolean(active || summary?.capabilities.canCancel) &&
                     (!hostSessionOnly ||
                       Boolean(
@@ -3455,6 +3469,7 @@ function ManagedSessionsContent({
                           summary?.capabilities.canCancel &&
                           summary.activeTurnId,
                       )),
+                  cancelArmed,
                   disableLegacyHistoryFallback: true,
                   shellModeEnabled:
                     currentSummary?.capabilities.userShell === true &&
@@ -3854,7 +3869,9 @@ function ManagedSessionsContent({
                       !alignManagedChatWithHost &&
                       displayedModel &&
                       !modelChange.supported && (
-                        <p className="text-xs text-muted-foreground">
+                        <p
+                          className={`text-xs text-muted-foreground ${pageStyles.composerFixedHint}`}
+                        >
                           {t('managed.modelFixed')}
                         </p>
                       )}
@@ -3862,15 +3879,19 @@ function ManagedSessionsContent({
                       !alignManagedChatWithHost &&
                       summary?.approvalMode &&
                       !approvalChange.supported && (
-                        <p className="text-xs text-muted-foreground">
+                        <p
+                          className={`text-xs text-muted-foreground ${pageStyles.composerFixedHint}`}
+                        >
                           {t('managed.approvalFixed')}
                         </p>
                       )}
-                    {((!home && cancelButton) || Boolean(text.trim())) && (
-                      <div className="flex items-center justify-end gap-2">
-                        {(!home || Boolean(text.trim())) && cancelButton}
-                      </div>
-                    )}
+                    {!isTouchComposer &&
+                      Boolean(text.trim()) &&
+                      cancelButton && (
+                        <div className="flex items-center justify-end gap-2">
+                          {cancelButton}
+                        </div>
+                      )}
                   </>
                 }
                 footerTrailing={
