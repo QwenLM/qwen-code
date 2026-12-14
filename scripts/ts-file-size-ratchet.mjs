@@ -429,14 +429,21 @@ export async function measureDiff({
   let mergeBase;
   let partial = false;
 
-  try {
-    mergeBase = (await runGit('merge-base', baseSha, headSha)).trim();
-  } catch {
-    if (fetchJson && repo) {
-      const compare = await fetchJson(
-        `/repos/${repo}/compare/${baseSha}...${headSha}?per_page=1`,
+  if (fetchJson && repo) {
+    const compare = await fetchJson(
+      `/repos/${repo}/compare/${baseSha}...${headSha}?per_page=1`,
+    );
+    mergeBase = compare?.merge_base_commit?.sha;
+    if (!mergeBase) {
+      throw new Error(
+        `compare API returned no merge base between ${baseSha} and ${headSha}`,
       );
-      mergeBase = compare?.merge_base_commit?.sha;
+    }
+  } else {
+    try {
+      mergeBase = (await runGit('merge-base', baseSha, headSha)).trim();
+    } catch {
+      // handled below
     }
     if (!mergeBase) {
       throw new Error(

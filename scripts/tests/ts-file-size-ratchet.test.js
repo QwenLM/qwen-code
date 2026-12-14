@@ -677,18 +677,34 @@ describe('ts-file-size-ratchet helpers', () => {
 
         // Case 8: the bypass label is the guard's only escape hatch, and the
         // pull_request-only gate is what keeps it reachable — pin the wiring
-        // from PR_NUMBER through to a green exit.
+        // from PR_NUMBER through to a green exit, and verify Compare API is
+        // preferred over local git merge-base when repo + fetchJson are present.
         logged.length = 0;
         process.exitCode = 0;
+        const apiPaths = [];
+        const gitCalls = [];
         await main({
           argv: ['--base', baseSha, '--head', bigEditSha],
           env: { PR_NUMBER: '42', GITHUB_REPOSITORY: 'o/r' },
           repoRoot: tmp,
-          runGit: async (...args) => git(...args),
-          fetchJsonFn: async () => ({ labels: [{ name: BYPASS_LABEL }] }),
+          runGit: async (...args) => {
+            gitCalls.push(args[0]);
+            return git(...args);
+          },
+          fetchJsonFn: async (apiPath) => {
+            apiPaths.push(apiPath);
+            if (apiPath.includes('/compare/')) {
+              return { merge_base_commit: { sha: baseSha } };
+            }
+            return { labels: [{ name: BYPASS_LABEL }] };
+          },
         });
         expect(process.exitCode).toBe(0);
         expect(logged.join('\n')).toContain('| Bypassed |');
+        expect(apiPaths[0]).toBe(
+          `/repos/o/r/compare/${baseSha}...${bigEditSha}?per_page=1`,
+        );
+        expect(gitCalls).not.toContain('merge-base');
       } finally {
         console.log = realLog;
         process.exitCode = exitCodeBefore;

@@ -37,7 +37,7 @@
 以 Diff-scoped 增量守卫替代静态基线清单（改造 `scripts/ts-file-size-ratchet.mjs`，删除 `scripts/ts-file-size-ratchet.json`）：
 
 1. **Diff-scoped 增量度量**：
-   - 在 CI 中该步骤仅在 `pull_request` 事件运行（与同族的 `Check test file size` 一致），`ci.yml` 传入 `BASE_SHA`、`HEAD_SHA`、`PR_NUMBER` 与 `GITHUB_TOKEN`。按 PR 计算的缓冲只能在 PR 上裁决：`PR_NUMBER` 是 `large-file-approved` 逃生口的唯一来源，其它事件都取不到，因此合并后的 `push` 或 `merge_group` 会让 `main` 变红且无从解除；而一次 push 若横跨两个各自合规的 PR，还会把两者的缓冲叠加。脚本优先在本地执行 `git merge-base`，仅在浅克隆缺失公共祖先时回退到 GitHub Compare API 并按需做一次 `--depth=1 --filter=blob:none` 拉取。
+   - 在 CI 中该步骤仅在 `pull_request` 事件运行（与同族的 `Check test file size` 一致），`ci.yml` 传入 `BASE_SHA`、`HEAD_SHA`、`PR_NUMBER` 与 `GITHUB_TOKEN`。按 PR 计算的缓冲只能在 PR 上裁决：`PR_NUMBER` 是 `large-file-approved` 逃生口的唯一来源，其它事件都取不到，因此合并后的 `push` 或 `merge_group` 会让 `main` 变红且无从解除；而一次 push 若横跨两个各自合规的 PR，还会把两者的缓冲叠加。当环境中提供 `GITHUB_TOKEN` 与 `GITHUB_REPOSITORY`（即 CI）时，脚本与 `check-test-file-size.mjs` 一致，优先通过 GitHub Compare API 获取权威 `merge_base_commit.sha`，仅在本地缺少该提交时按需做一次 `--depth=1 --filter=blob:none` 拉取；离线本地调用则使用本地 `git merge-base`。
    - 仅评估 diff 中非删除且纳入范围的生产 `.ts`/`.tsx` 文件；`main` 上未被本次改动触碰的文件完全不扫描。
    - 脚本对任何需要基线的 CI 事件（`pull_request`、`merge_group`、`push`）仍在缺少 `BASE_SHA` 时 fail-closed 报错，因此将来重新加上触发事件却忘了传基线不会静默通过；全零 `BASE_SHA`（新分支首次推送）及 `workflow_dispatch` 干净跳过。
    - 本地不传 `BASE_SHA` 运行时，自动检查工作区相对 `HEAD` 的改动及未追踪生产文件（也支持 `--base <ref>`）；传 `--report` 时输出全仓大文件（`> 2,000` 行）只读盘点并以 `0` 退出。
@@ -58,7 +58,7 @@
 ## 约束与风险
 
 - **小改动累计漂移**：对既有 `> 5,000` 行文件放宽至单 PR `+30` 行净增缓冲，以换取消除 Prettier 误伤与全仓连坐。这一放宽是维护者的明确取舍，它同时放弃了旧基线表「上限只降不升」的性质：已经越过 `5,000` 行的文件可以每个 PR 继续 `+30`。剩下的可见性只有上文一次性的越界警告与 `node scripts/ts-file-size-ratchet.mjs --report`；趋势追踪见「后续演进」。
-- **浅克隆安全**：`Check TypeScript file sizes` 位于 `Fetch incremental lint history` 之后，PR 场景下本地 `git merge-base` 可直接命中，不会破坏增量 lint 的浅克隆边界。当该步骤被跳过或提前止步（`continue-on-error: true`、加深次数封顶）时，检出仍停在 `fetch-depth: 1`，`git merge-base` 会以非零退出而不是返回一个被截断的祖先——已在一个 fork point 深达 10 个提交的 depth-1 克隆上验证——于是回退到权威的 Compare API。回退部分克隆路径在 `finally` 中自动清理 `remote.origin.partialclonefilter`。
+- **浅克隆安全**：在 CI 提供 `GITHUB_TOKEN` 与 `GITHUB_REPOSITORY` 时，`measureDiff` 优先查询 GitHub Compare API 获取权威的 `merge_base_commit.sha`，避免在含合并提交的分支上因 `Fetch incremental lint history` 达到加深上限而由本地浅克隆 `git merge-base` 算出非最优祖先（与 `.github/scripts/check-test-file-size.mjs` 保持一致）。若本地尚未包含该提交，则仅对该提交做一次 `--depth=1 --filter=blob:none` 拉取，并在 `finally` 中自动清理 `remote.origin.partialclonefilter`。无 token 的本地离线运行仍直接使用 `git merge-base`。
 - **度量 fail-closed**：行数用 `git show` 从 `HEAD_SHA` 读取，并像 diff 一样按部分克隆配置重试一次。本脚本度量的路径都是刚刚由 `diff --numstat` 针对该 revision 列出的，因此 blob 读不到属于度量错误，会让检查失败而不是按 `0` 行计分。
 
 ## 验证与验收标准
