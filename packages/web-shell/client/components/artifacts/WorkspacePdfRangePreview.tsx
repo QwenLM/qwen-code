@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { ChevronLeftIcon, ChevronRightIcon } from 'lucide-react';
 import {
   getDocument,
   PDFDataRangeTransport,
@@ -185,38 +186,64 @@ export default function WorkspacePdfRangePreview({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex flex-wrap items-center justify-between gap-1 border-b border-border p-1">
+      <div className="flex flex-wrap items-center justify-between gap-1 border-b border-border px-2 py-1">
         {document && !error && (
-          <div className="flex items-center gap-1">
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={page === 1 || readyPage !== page}
-              onClick={() => setPage(page - 1)}
+          <div className="flex shrink-0 items-center gap-0.5">
+            {document.numPages > 1 && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="[@media(any-pointer:coarse)]:size-8"
+                aria-label={t('pdf.previousPage')}
+                title={t('pdf.previousPage')}
+                disabled={page === 1 || readyPage !== page}
+                onClick={() => setPage(page - 1)}
+              >
+                <ChevronLeftIcon
+                  className="rtl:rotate-180"
+                  aria-hidden="true"
+                />
+              </Button>
+            )}
+            <span
+              className="px-1 text-xs tabular-nums text-muted-foreground"
+              aria-live="polite"
             >
-              {t('pdf.previousPage')}
-            </Button>
-            <span className="text-sm" aria-live="polite">
               {page} / {document.numPages}
             </span>
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={page === document.numPages || readyPage !== page}
-              onClick={() => setPage(page + 1)}
-            >
-              {t('pdf.nextPage')}
-            </Button>
+            {document.numPages > 1 && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="[@media(any-pointer:coarse)]:size-8"
+                aria-label={t('pdf.nextPage')}
+                title={t('pdf.nextPage')}
+                disabled={page === document.numPages || readyPage !== page}
+                onClick={() => setPage(page + 1)}
+              >
+                <ChevronRightIcon
+                  className="rtl:rotate-180"
+                  aria-hidden="true"
+                />
+              </Button>
+            )}
           </div>
         )}
-        <div className="ms-auto flex items-center gap-1">
-          <Button variant="ghost" size="sm" onClick={onOpenFull}>
+        <div className="ms-auto flex shrink-0 items-center gap-1">
+          <Button
+            variant="ghost"
+            size="sm"
+            className="px-2 [@media(any-pointer:coarse)]:h-8"
+            onClick={onOpenFull}
+          >
             {t('pdf.openFull')}
           </Button>
           <WorkspaceDownloadButton
             workspacePath={workspacePath}
             workspaceActions={workspaceActions}
             mimeType="application/pdf"
+            className="px-2"
+            compactLabelOnMobile
             onError={setDownloadError}
           />
         </div>
