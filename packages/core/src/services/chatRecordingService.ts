@@ -81,11 +81,7 @@ import {
   sessionArtifactSummarySidecarPath,
   writeSessionArtifactSummarySidecar,
 } from './session-artifact-summary-sidecar.js';
-import {
-  removeSessionCwdSidecar,
-  sessionCwdSidecarPath,
-  writeSessionCwdSidecar,
-} from './session-cwd-sidecar.js';
+import { syncSessionCwdMarker } from './chat-recording-cwd-marker.js';
 import {
   sessionAttributionSidecarPath,
   writeFencedSessionAttributionSidecar,
@@ -1560,21 +1556,13 @@ export class ChatRecordingService {
   }
 
   private syncCwdSidecar(cwd: string): void {
-    if (this.managedSink) return;
-    const sessionId = this.getSessionId();
-    if (!/^[a-zA-Z0-9._-]+$/.test(sessionId)) return;
-    const storage = this.config.storage;
-    if (!storage || typeof storage.getProjectDir !== 'function') return;
-    const chatsDir = path.join(storage.getProjectDir(), 'chats');
-    const filePath = sessionCwdSidecarPath(chatsDir, sessionId);
-    const key = `${filePath}\0${cwd}`;
-    if (this.cwdSidecarKey === key) return;
-    if (writeSessionCwdSidecar(filePath, cwd)) {
-      this.cwdSidecarKey = key;
-    } else {
-      this.cwdSidecarKey = undefined;
-      removeSessionCwdSidecar(filePath);
-    }
+    this.cwdSidecarKey = syncSessionCwdMarker({
+      storage: this.config.storage,
+      sessionId: this.getSessionId(),
+      cwd,
+      cachedKey: this.cwdSidecarKey,
+      managed: this.managedSink !== undefined,
+    });
   }
 
   /** Refreshes the durable cwd marker right after a relocation. */
