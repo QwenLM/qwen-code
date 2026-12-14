@@ -1,0 +1,35 @@
+name: hardening-pr-checks
+# Lean fork-side checks for the option-(b) hardening branch (qwen-code#17854):
+# install, build core + workspace deps, run the affected test files.
+on:
+  push:
+    branches: ['hardening/auto-mcp-classifier-review']
+  workflow_dispatch: {}
+permissions:
+  contents: read
+concurrency:
+  group: hardening-pr-checks
+  cancel-in-progress: false
+jobs:
+  core-unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      QWEN_SKIP_PREPARE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Node.js 22.x
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.x'
+      - name: Enable corepack (pnpm pinned via packageManager)
+        run: corepack enable
+      - name: Install dependencies
+        timeout-minutes: 20
+        run: corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only
+      - name: Build core (and workspace deps)
+        timeout-minutes: 15
+        run: corepack pnpm --filter @qwen-code/qwen-code-core... run build
+      - name: Run affected tests
+        timeout-minutes: 10
+        run: corepack pnpm --filter @qwen-code/qwen-code-core exec vitest run src/tools/mcp-tool.test.ts src/permissions/autoMode.test.ts
