@@ -209,6 +209,7 @@ describe('repo-hygiene workflow structure', () => {
     expect(job('dedup')).toContain('timeout-minutes: 5');
     expect(job('scan')).toContain('timeout-minutes: 120');
     expect(job('fix')).toContain('timeout-minutes: 180');
+    expect(job('publish')).toContain('timeout-minutes: 10');
     expect(step('Run scan agent')).toContain('timeout-minutes: 70');
     expect(step('Run fix agent')).toContain('timeout-minutes: 80');
   });
@@ -309,12 +310,45 @@ describe('repo-hygiene workflow structure', () => {
     expect(verify).not.toContain('npm_config_cache=${WORKDIR}/');
   });
 
-  it('pushes from a clean clone with neutralized git config and bypassed hooks', () => {
+  it('isolates untrusted scan and fix jobs from write PATs and raw model keys', () => {
+    const scanJob = job('scan');
+    const fixJob = job('fix');
+    const publishJob = job('publish');
+
+    // Neither untrusted execution job may hold the write PAT.
+    expect(scanJob).not.toContain('CI_DEV_BOT_PAT');
+    expect(fixJob).not.toContain('CI_DEV_BOT_PAT');
+
+    // Both agent steps route upstream model keys through the host-side proxy.
+    for (const stepName of ['Run scan agent', 'Run fix agent']) {
+      const agentStep = step(stepName);
+      expect(agentStep).not.toMatch(/^\s+OPENAI_API_KEY:/m);
+      expect(agentStep).not.toMatch(/^\s+OPENAI_BASE_URL:/m);
+      expect(agentStep).toContain(
+        "UPSTREAM_OPENAI_API_KEY: '${{ secrets.AUTOFIX_OPENAI_API_KEY }}'",
+      );
+      expect(agentStep).toContain("OPENAI_PROXY_MODE: 'docker-bridge'");
+      expect(agentStep).toContain(
+        'bash .github/scripts/ci/run-with-openai-proxy.sh',
+      );
+    }
+
+    // Publishing runs in a dedicated trusted job that checks out no repo code.
+    expect(publishJob).toBeTruthy();
+    expect(publishJob).not.toContain('actions/checkout');
+    expect(publishJob).toContain('Download fix artifacts');
+    expect(publishJob).toContain('CI_DEV_BOT_PAT');
+  });
+
+  it('pushes from a clean bare repo after verifying bundle and head SHA', () => {
     const publish = step('Push and open PR');
+    expect(publish).toContain('^hygiene/[0-9]{8}-[0-9]{4}$');
+    expect(publish).toContain('^[0-9a-f]{40}$');
     expect(publish).toContain('export GIT_CONFIG_GLOBAL=/dev/null');
     expect(publish).toContain('export GIT_CONFIG_SYSTEM=/dev/null');
+    expect(publish).toContain('git init --bare "${PUSH_DIR}"');
     expect(publish).toContain(
-      'git clone --no-checkout "file://${GITHUB_WORKSPACE}" "${PUSH_DIR}"',
+      'git -C "${PUSH_DIR}" bundle verify "${WORKDIR}/hygiene.bundle"',
     );
     expect(publish).toContain('push --no-verify');
     // The PAT rides only on the push command line, never into a config file.
@@ -322,6 +356,86 @@ describe('repo-hygiene workflow structure', () => {
       'https://x-access-token:${GITHUB_TOKEN}@github.com/${REPO}.git',
     );
   });
+
+  it.skipIf(!gitAvailable)(
+    'transfers a verified branch bundle into a clean bare publisher repo and pushes it',
+    () => {
+      withTmpDir((root) => {
+        const origin = join(root, 'origin.git');
+        const worker = join(root, 'worker');
+        const publishDir = join(root, 'publish.git');
+        const bundlePath = join(root, 'hygiene.bundle');
+        const gitEnv = {
+          ...process.env,
+          GIT_CONFIG_GLOBAL: '/dev/null',
+          GIT_CONFIG_SYSTEM: '/dev/null',
+          GIT_AUTHOR_NAME: 'test',
+          GIT_AUTHOR_EMAIL: 'test@example.com',
+          GIT_COMMITTER_NAME: 'test',
+          GIT_COMMITTER_EMAIL: 'test@example.com',
+        };
+        const runGit = (cwd, args) => {
+          const res = spawnSync('git', args, {
+            cwd,
+            encoding: 'utf8',
+            env: gitEnv,
+          });
+          expect(res.status, res.stderr || res.stdout).toBe(0);
+          return res.stdout.trim();
+        };
+
+        runGit(root, ['init', '--bare', '--initial-branch=main', origin]);
+        runGit(root, ['clone', origin, worker]);
+        writeFileSync(join(worker, 'README.md'), 'base\n');
+        runGit(worker, ['add', 'README.md']);
+        runGit(worker, ['commit', '-m', 'base']);
+        runGit(worker, ['push', 'origin', 'main']);
+
+        const baseSha = runGit(worker, ['rev-parse', 'origin/main']);
+        const branch = 'hygiene/20261214-0300';
+        runGit(worker, ['checkout', '-b', branch]);
+        writeFileSync(join(worker, 'README.md'), 'fixed\n');
+        runGit(worker, ['add', 'README.md']);
+        runGit(worker, ['commit', '-m', 'docs: hygiene fix [fix-1]']);
+        const headSha = runGit(worker, ['rev-parse', branch]);
+
+        runGit(worker, [
+          'bundle',
+          'create',
+          bundlePath,
+          `${baseSha}..${branch}`,
+        ]);
+        runGit(worker, ['bundle', 'verify', bundlePath]);
+
+        // Simulate the trusted publish job with zero repo checkout.
+        runGit(root, ['init', '--bare', publishDir]);
+        runGit(publishDir, [
+          'fetch',
+          '--depth=1',
+          origin,
+          `${baseSha}:refs/heads/base`,
+        ]);
+        runGit(publishDir, ['bundle', 'verify', bundlePath]);
+        runGit(publishDir, [
+          'fetch',
+          bundlePath,
+          `refs/heads/${branch}:refs/heads/${branch}`,
+        ]);
+        expect(runGit(publishDir, ['rev-parse', `refs/heads/${branch}`])).toBe(
+          headSha,
+        );
+        runGit(publishDir, [
+          'push',
+          '--no-verify',
+          origin,
+          `refs/heads/${branch}:refs/heads/${branch}`,
+        ]);
+        expect(runGit(origin, ['rev-parse', `refs/heads/${branch}`])).toBe(
+          headSha,
+        );
+      });
+    },
+  );
 });
 
 describe('repo-hygiene size gate', () => {

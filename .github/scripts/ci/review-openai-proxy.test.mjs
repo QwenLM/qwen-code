@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import {
   mkdtempSync,
@@ -17,6 +17,9 @@ import { fileURLToPath } from 'node:url';
 
 const proxy = fileURLToPath(
   new URL('./review-openai-proxy.cjs', import.meta.url),
+);
+const proxyWrapper = fileURLToPath(
+  new URL('./run-with-openai-proxy.sh', import.meta.url),
 );
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -230,5 +233,102 @@ test('aborts the upstream when the client drops before its headers', async () =>
       await proxied?.stop();
       upstream?.close();
     }
+  }
+});
+
+test('refuses wildcard and public OPENAI_PROXY_BIND_HOST values', () => {
+  for (const unsafeHost of ['0.0.0.0', '::', '8.8.8.8', 'example.com']) {
+    const result = spawnSync(process.execPath, [proxy], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        PROXY_TOKEN: 'short-run-token',
+        UPSTREAM_API_KEY: 'real-secret',
+        UPSTREAM_BASE_URL: 'http://127.0.0.1:1/v1',
+        OPENAI_PROXY_BIND_HOST: unsafeHost,
+        OPENAI_PROXY_PORT: '0',
+      },
+    });
+    assert.notEqual(
+      result.status,
+      0,
+      `expected bind host ${unsafeHost} to be rejected`,
+    );
+    assert.match(result.stderr, /refused unsafe bind host/);
+  }
+});
+
+test('run-with-openai-proxy.sh strips upstream secrets and proxies child calls', async () => {
+  const requests = [];
+  const upstream = createServer(async (req, res) => {
+    for await (const chunk of req) void chunk;
+    requests.push({
+      url: req.url,
+      authorization: req.headers.authorization,
+    });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{"ok":true}');
+  });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  try {
+    const childScript = [
+      'const assert = require("node:assert/strict");',
+      'assert.equal(process.env.UPSTREAM_OPENAI_API_KEY, undefined);',
+      'assert.equal(process.env.UPSTREAM_OPENAI_BASE_URL, undefined);',
+      'assert.notEqual(process.env.OPENAI_API_KEY, "real-upstream-secret");',
+      'assert.ok(process.env.OPENAI_API_KEY && process.env.OPENAI_API_KEY.length >= 32);',
+      'assert.match(process.env.OPENAI_BASE_URL, /^http:\\/\\/127\\.0\\.0\\.1:\\d+$/);',
+      '(async () => {',
+      '  const res = await fetch(`${process.env.OPENAI_BASE_URL}/v1/chat/completions`, {',
+      '    method: "POST",',
+      '    headers: {',
+      '      authorization: `Bearer ${process.env.OPENAI_API_KEY}`,',
+      '      "content-type": "application/json",',
+      '    },',
+      '    body: "{}",',
+      '  });',
+      '  assert.equal(res.status, 200);',
+      '})().catch((err) => { console.error(err); process.exit(1); });',
+    ].join('\n');
+
+    const child = spawn(
+      'bash',
+      [proxyWrapper, process.execPath, '-e', childScript],
+      {
+        env: {
+          ...process.env,
+          NO_PROXY: '127.0.0.1,localhost',
+          no_proxy: '127.0.0.1,localhost',
+          HTTPS_PROXY: '',
+          HTTP_PROXY: '',
+          https_proxy: '',
+          http_proxy: '',
+          OPENAI_PROXY_SCRIPT: proxy,
+          OPENAI_PROXY_MODE: 'loopback',
+          UPSTREAM_OPENAI_API_KEY: 'real-upstream-secret',
+          UPSTREAM_OPENAI_BASE_URL: `http://127.0.0.1:${upstream.address().port}/v1`,
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    );
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => {
+      stdout += String(chunk);
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += String(chunk);
+    });
+    const [status] = await once(child, 'close');
+    assert.equal(status, 0, stderr || stdout);
+    assert.deepEqual(requests, [
+      {
+        url: '/v1/chat/completions',
+        authorization: 'Bearer real-upstream-secret',
+      },
+    ]);
+  } finally {
+    upstream.close();
   }
 });
