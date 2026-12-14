@@ -1039,7 +1039,7 @@ describe('idle suspension', () => {
     release();
   });
 
-  it('stopWriterRenewal stops both writer and activation lease renewals', async () => {
+  it('stopWriterRenewal pauses both writer and activation lease renewals', async () => {
     const renewActivation = vi.spyOn(
       LocalManagedSessionAuthority.prototype,
       'renewActivation',
@@ -1075,9 +1075,10 @@ describe('idle suspension', () => {
           harnessRegistration?: { stopWriterRenewal: (id: string) => void };
         }
       ).harnessRegistration!;
-      // Match owns()'s case-insensitive lookup and stop both periodic loops.
+      // Match owns()'s case-insensitive lookup and pause both periodic loops.
       registration.stopWriterRenewal(SESSION_ID.toUpperCase());
-      expect(state.writerRenewalStops).toBe(1);
+      expect(state.writerRenewalPauses).toBe(1);
+      expect(state.writerRenewalStops).toBe(0);
       await Promise.allSettled(
         renewActivation.mock.results.map((result) => result.value),
       );
@@ -1086,6 +1087,24 @@ describe('idle suspension', () => {
       expect(renewActivation).toHaveBeenCalledTimes(callsAfterStop);
       expect(statsOf(server).cleanSuspensions).toBe(0);
       expect(statsOf(server).blockedTeardowns).toBe(0);
+      // A boot lease at a new epoch resumes both loops; the spread is pinned
+      // to its start.
+      const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+      try {
+        (
+          registration as unknown as { renewWriters: () => void }
+        ).renewWriters();
+        await vi.waitFor(() => expect(state.writerRenewalResumes).toBe(1));
+        await vi.waitFor(
+          () =>
+            expect(renewActivation.mock.calls.length).toBeGreaterThan(
+              callsAfterStop,
+            ),
+          { timeout: 3_000 },
+        );
+      } finally {
+        random.mockRestore();
+      }
       await headers(supertest(server).delete(`/session/${SESSION_ID}`));
     } finally {
       renewActivation.mockRestore();

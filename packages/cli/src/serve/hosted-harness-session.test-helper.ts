@@ -184,6 +184,8 @@ const state = vi.hoisted(() => ({
       ) => Promise<void> | void)
     | undefined,
   writerRenewalStops: 0,
+  writerRenewalPauses: 0,
+  writerRenewalResumes: 0,
   setLifecycleAuthority: vi.fn(),
   modelConfig: vi.fn(),
   memory: vi.fn(),
@@ -420,6 +422,15 @@ vi.mock(
         stopWriterRenewal: () => {
           state.writerRenewalStops += 1;
         },
+        pauseWriterRenewal: () => {
+          state.writerRenewalPauses += 1;
+        },
+        resumeWriterRenewal: async () => {
+          state.writerRenewalResumes += 1;
+          return true;
+        },
+        longestWriterLeaseMs: () =>
+          (options as { leaseDurationMs?: number }).leaseDurationMs ?? 60_000,
         quiesceOwnership: async (
           placement: Record<string, unknown> & { placementEpoch: number },
         ) => {
@@ -612,6 +623,8 @@ beforeEach(({ task }) => {
   state.skillGrantQueries.length = 0;
   state.appendFault = undefined;
   state.writerRenewalStops = 0;
+  state.writerRenewalPauses = 0;
+  state.writerRenewalResumes = 0;
   state.automationCreates.length = 0;
   state.automationRetires.length = 0;
   state.modelConfig.mockReset();
