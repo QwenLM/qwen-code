@@ -463,6 +463,120 @@ describe.skipIf(!hasLocalScanner)(
       expect(rust.items[0]?.prompt).toMatch(/^budget-labelx*\.\.\.$/);
     });
 
+    it('keeps unannotated sessions native after the directory budget is spent', async () => {
+      const chatsDir = service.getChatsDirForArchiveState('active');
+      fs.mkdirSync(chatsDir, { recursive: true });
+      const annotations = [null];
+      const annotationBytes = Buffer.byteLength(JSON.stringify(annotations));
+      const capBytes = 64 * 1024;
+      // 256 heads at the per-entry cap spend the whole 16 MiB directory budget.
+      const fillerCount = (16 * 1024 * 1024) / capBytes;
+      const baseMtime = Date.now() - 600_000;
+      const write = (
+        sessionId: string,
+        payload: Record<string, unknown>,
+        mtimeMs: number,
+      ) => {
+        const metadata = {
+          cwd: root,
+          sessionId,
+          timestamp: '2026-12-03T00:00:00.000Z',
+        };
+        const file = path.join(chatsDir, `${sessionId}.jsonl`);
+        fs.writeFileSync(
+          file,
+          [
+            {
+              type: 'assistant',
+              uuid: 'a0',
+              parentUuid: null,
+              ...metadata,
+              message: { role: 'model', parts: [] },
+            },
+            {
+              type: 'user',
+              uuid: 'u1',
+              parentUuid: 'a0',
+              ...metadata,
+              systemPayload: payload,
+            },
+          ]
+            .map((record) => JSON.stringify(record))
+            .join('\n') + '\n',
+        );
+        const mtime = new Date(mtimeMs);
+        fs.utimesSync(file, mtime, mtime);
+      };
+      const absentId = 'aaaaaaaa-9999-4999-8999-999999999999';
+      const emptyId = 'bbbbbbbb-9999-4999-8999-999999999999';
+      const overId = 'cccccccc-9999-4999-8999-999999999999';
+      const probeId = 'dddddddd-9999-4999-8999-999999999999';
+      // Candidates are ordered by descending mtime, so the plain prompts must be
+      // the oldest entries: only then are they examined after the at-cap heads
+      // have spent the whole directory budget, which is this case's premise.
+      write(absentId, { displayText: 'PLAIN_ABSENT_KEY' }, baseMtime);
+      write(
+        emptyId,
+        { displayText: 'PLAIN_EMPTY_ARRAY', inputAnnotations: [] },
+        baseMtime + 1,
+      );
+      const fillerIds: string[] = [];
+      for (let i = 0; i < fillerCount; i += 1) {
+        const sessionId = `${String(i).padStart(8, '0')}-9999-4999-8999-999999999999`;
+        fillerIds.push(sessionId);
+        write(
+          sessionId,
+          {
+            displayText: 'x'.repeat(capBytes - annotationBytes),
+            inputAnnotations: annotations,
+          },
+          baseMtime + 10 + i,
+        );
+      }
+      // At the per-entry cap, so only a failed reserve can demote it. Its mtime
+      // sits between the heads and the plain prompts, which makes "the budget is
+      // spent" an assertion rather than an assumption about fillerCount.
+      write(
+        probeId,
+        {
+          displayText: 'z'.repeat(capBytes - annotationBytes),
+          inputAnnotations: annotations,
+        },
+        baseMtime + 5,
+      );
+      write(
+        overId,
+        {
+          displayText: 'y'.repeat(capBytes - annotationBytes + 1),
+          inputAnnotations: annotations,
+        },
+        baseMtime + 10 + fillerCount,
+      );
+
+      const native = await scanCatalogWithRust(chatsDir, { maxFiles: 1000 });
+      const byName = new Map(
+        native?.entries.map((entry) => [entry.name, entry]),
+      );
+      expect(native?.entries).toHaveLength(fillerCount + 4);
+      expect(byName.get(`${probeId}.jsonl`)?.status).toBe('fallback');
+      for (const [sessionId, text] of [
+        [absentId, 'PLAIN_ABSENT_KEY'],
+        [emptyId, 'PLAIN_EMPTY_ARRAY'],
+      ] as const) {
+        const entry = byName.get(`${sessionId}.jsonl`);
+        expect(entry).toMatchObject({ status: 'ok', promptText: text });
+        if (entry?.status !== 'ok') throw new Error(`${sessionId} fell back`);
+        expect(entry.promptInputAnnotations).toBeUndefined();
+      }
+      expect(byName.get(`${overId}.jsonl`)?.status).toBe('fallback');
+      for (const sessionId of fillerIds) {
+        expect(byName.get(`${sessionId}.jsonl`)?.status).toBe('ok');
+      }
+      expect(
+        native?.entries.filter((entry) => entry.status === 'ok'),
+      ).toHaveLength(fillerCount + 2);
+    });
+
     it.each([
       ['numeric 1.0', `{"version":1.0,"recencyAt":"${RECENCY_AT}"}`],
       ['numeric 1e0', `{"version":1e0,"recencyAt":"${RECENCY_AT}"}`],
