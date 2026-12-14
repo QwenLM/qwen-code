@@ -281,7 +281,10 @@ export interface DaemonTranscriptHistory {
   loading: boolean;
   capacityReached: boolean;
   paginationError: boolean;
-  loadMore(options?: { force?: boolean }): Promise<void>;
+  loadMore(options?: {
+    force?: boolean;
+    restorePosition?: boolean;
+  }): Promise<void>;
 }
 
 interface LiveJournalRepairEpisode {
@@ -1316,6 +1319,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           // valid and must not be dropped.
           if (detail.evictedOldest !== false) {
             paginationGenerationRef.current += 1;
+            history.prefetched = undefined;
           }
           if (history.capacityReached) {
             // Eviction freed retention capacity, so the page rejected at the
@@ -3333,6 +3337,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             transcriptHistoryRef.current.beforeRecordId =
               firstPersistedRecordId;
             transcriptHistoryRef.current.cursor = undefined;
+            transcriptHistoryRef.current.prefetched = undefined;
           }
           if (needsStoreReset && !replayInjected) {
             // Reset needed but no replay data (e.g. fresh session) — reset
@@ -6098,15 +6103,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   refreshModelsRef.current = actions.refreshModels;
   useEffect(() => {
     const session = sessionRef.current;
-    if (
-      connection.status !== 'connected' ||
-      !session ||
-      session.sessionId !== connection.sessionId ||
-      !transcriptHistoryState.hasMore
-    ) {
+    if (!session || session.sessionId !== connection.sessionId) {
+      transcriptHistoryRef.current.prefetched = undefined;
       return;
     }
-    return prefetchHistoryPage(
+    if (connection.status !== 'connected' || !transcriptHistoryState.hasMore)
+      return;
+    prefetchHistoryPage(
       session,
       transcriptHistoryRef.current,
       paginationGenerationRef.current,
@@ -6124,8 +6127,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     if (promptStatus !== 'idle') return;
     queueMicrotask(() => tryLiveJournalRepairRef.current?.());
   }, [promptStatus]);
-  const loadMoreTranscript = useCallback(
-    async (options?: { force?: boolean }) => {
+  const loadMoreTranscript = useCallback<DaemonTranscriptHistory['loadMore']>(
+    async (options) => {
       const history = transcriptHistoryRef.current;
       const activeSession = sessionRef.current;
       if (
@@ -6175,6 +6178,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           fetchPaginationGeneration,
           historyPageSizeRef.current,
           subagentTranscriptModeRef.current,
+          options?.restorePosition,
         );
         if (
           sessionRef.current !== activeSession ||

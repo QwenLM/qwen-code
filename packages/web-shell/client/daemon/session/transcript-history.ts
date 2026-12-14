@@ -9,7 +9,15 @@ import type {
   DaemonSessionTranscriptPage,
   DaemonSessionTranscriptPageOptions,
 } from '@qwen-code/sdk/daemon';
-import { WEB_SHELL_HISTORY_PAGE_SIZE } from '../../constants/sessions.js';
+import {
+  WEB_SHELL_HISTORICAL_MAX_PAGES,
+  WEB_SHELL_HISTORY_PAGE_SIZE,
+} from '../../constants/sessions.js';
+
+// Keep the previous 1,200-record target (initial replay plus five pages of 200).
+const RESTORE_PAGE_SIZE = Math.ceil(
+  (1_200 - WEB_SHELL_HISTORY_PAGE_SIZE) / WEB_SHELL_HISTORICAL_MAX_PAGES,
+);
 
 export interface TranscriptHistory {
   sessionId?: string;
@@ -38,7 +46,7 @@ export interface TranscriptHistory {
   };
 }
 
-export function readHistoryPage(
+function matchingPrefetch(
   session: DaemonSessionClient,
   history: TranscriptHistory,
   generation: number,
@@ -55,11 +63,29 @@ export function readHistoryPage(
     prefetched.mode === mode &&
     pageSize === WEB_SHELL_HISTORY_PAGE_SIZE
   ) {
-    return prefetched.page.then((page) => session.hydrateTranscriptPage(page));
+    return prefetched.page;
   }
-  return session.getTranscriptPage(
-    pageOptions(session, history, pageSize, mode),
-  );
+  return undefined;
+}
+
+export function readHistoryPage(
+  session: DaemonSessionClient,
+  history: TranscriptHistory,
+  generation: number,
+  pageSize: number | undefined,
+  mode: 'full' | 'summary',
+  restorePosition = false,
+) {
+  const limit =
+    restorePosition && pageSize === WEB_SHELL_HISTORY_PAGE_SIZE
+      ? RESTORE_PAGE_SIZE
+      : pageSize;
+  const pending = matchingPrefetch(session, history, generation, limit, mode);
+  history.prefetched = undefined;
+  if (pending) {
+    return pending.then((page) => session.hydrateTranscriptPage(page));
+  }
+  return session.getTranscriptPage(pageOptions(session, history, limit, mode));
 }
 
 function pageOptions(
@@ -99,8 +125,10 @@ export function prefetchHistoryPage(
     history.paginationError ||
     (!history.cursor && !history.beforeRecordId)
   ) {
+    history.prefetched = undefined;
     return;
   }
+  if (matchingPrefetch(session, history, generation, pageSize, mode)) return;
 
   const page = session.client.getSessionTranscriptPage(
     session.sessionId,
@@ -121,5 +149,4 @@ export function prefetchHistoryPage(
   void page.then((result) => {
     if (result.partial || result.replayError) discard();
   }, discard);
-  return discard;
 }

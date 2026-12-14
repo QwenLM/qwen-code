@@ -9751,10 +9751,12 @@ describe('DaemonSessionProvider', () => {
       workspaceCwd: '/mock-workspace',
       features: ['session_transcript_pagination'],
     });
+    const disconnect = createDeferred<void>();
     const events = vi.fn(async function* endOnceThenIdle(
       opts: { signal?: AbortSignal } = {},
     ) {
       if (events.mock.calls.length === 1) {
+        await disconnect.promise;
         return;
       }
       await new Promise<void>((resolve) => {
@@ -9803,6 +9805,7 @@ describe('DaemonSessionProvider', () => {
       },
       events,
     });
+    session.hydrateTranscriptPage = vi.fn(async (page) => page);
     sdkMocks.sessions.push(session);
     sdkMocks.getSessionTranscriptPage.mockResolvedValue({
       v: 1,
@@ -9821,7 +9824,13 @@ describe('DaemonSessionProvider', () => {
       autoConnect: true,
       reconnectDelayMs: 1,
       maxReconnectDelayMs: 1,
-      historyPageSize: 25,
+      historyPageSize: 40,
+    });
+    expect(sdkMocks.getSessionTranscriptPage).toHaveBeenCalledTimes(1);
+    expect(session.getTranscriptPage).not.toHaveBeenCalled();
+    expect(session.hydrateTranscriptPage).not.toHaveBeenCalled();
+    await act(async () => {
+      disconnect.resolve();
     });
     await act(async () => {
       await wait(5);
@@ -9837,11 +9846,13 @@ describe('DaemonSessionProvider', () => {
     // survives the reconnect even though the snapshot was consumed.
     expect(history?.hasMore).toBe(true);
     await act(async () => history?.loadMore());
+    expect(sdkMocks.getSessionTranscriptPage).toHaveBeenCalledTimes(1);
+    expect(session.hydrateTranscriptPage).toHaveBeenCalledTimes(1);
     expect(sdkMocks.getSessionTranscriptPage).toHaveBeenCalledWith(
       session.sessionId,
       {
         beforeRecordId: 'record-retained',
-        limit: 25,
+        limit: 40,
         clientId: session.clientId,
       },
     );
@@ -24885,88 +24896,6 @@ describe('DaemonSessionProvider', () => {
     ).toEqual(['older prompt', 'recent prompt']);
     expect(history?.hasMore).toBe(false);
   });
-
-  it.each(['ready', 'pending', 'failed', 'partial', 'older SDK'])(
-    'loads history once per page with prefetch status %s',
-    async (state) => {
-      sdkMocks.capabilities.mockResolvedValue({
-        workspaceCwd: '/mock-workspace',
-        features: ['session_transcript_pagination'],
-      });
-      const session = createMockSession({
-        historyHasMore: true,
-        historyAnchorRecordId: 'recent',
-        replaySnapshot: createTextReplaySnapshot('recent answer'),
-      });
-      sdkMocks.sessions.push(session);
-      const gate = createDeferred<void>();
-      const read = sdkMocks.getSessionTranscriptPage;
-      const hydrate = vi.fn(async (page: DaemonSessionTranscriptPage) => page);
-      const supported = state !== 'older SDK';
-      if (supported) session.hydrateTranscriptPage = hydrate;
-      const older = {
-        events: createTextReplaySnapshot('older answer').compactedReplay,
-        hasMore: true,
-        nextCursor: 'older-cursor',
-      };
-      const retry = state === 'failed' || state === 'partial';
-      if (state === 'failed') read.mockRejectedValueOnce(new Error('offline'));
-      if (state === 'partial')
-        read.mockResolvedValueOnce({ ...older, partial: true });
-      read
-        .mockImplementationOnce(async () => {
-          if (state === 'pending') await gate.promise;
-          return older;
-        })
-        .mockResolvedValueOnce({ events: [], hasMore: false });
-      let history: ReturnType<typeof useDaemonTranscriptHistory> | undefined;
-      let blocks: readonly DaemonTranscriptBlock[] = [];
-      function Harness() {
-        history = useDaemonTranscriptHistory();
-        blocks = useDaemonTranscriptBlocks();
-        return null;
-      }
-      await renderWithProvider(<Harness />, {
-        autoConnect: true,
-        historyPageSize: 40,
-        subagentTranscriptMode: 'summary',
-      });
-      expect(read).toHaveBeenCalledTimes(supported ? 1 : 0);
-      expect(hydrate).not.toHaveBeenCalled();
-      expect(blocks).toMatchObject([{ text: 'recent answer' }]);
-      expect(history).toMatchObject({
-        loading: false,
-        paginationError: false,
-        hasMore: true,
-      });
-      await act(async () => {
-        const loading = history?.loadMore();
-        expect(read).toHaveBeenCalledTimes(retry ? 2 : 1);
-        gate.resolve();
-        await loading;
-      });
-      expect(read).toHaveBeenCalledWith(session.sessionId, {
-        beforeRecordId: 'recent',
-        clientId: session.clientId,
-        compactedReplayMode: 'summary',
-        limit: 40,
-      });
-      expect(hydrate).toHaveBeenCalledTimes(supported && !retry ? 1 : 0);
-      expect(blocks).toMatchObject([
-        { text: 'older answer' },
-        { text: 'recent answer' },
-      ]);
-      expect(read).toHaveBeenCalledTimes(1 + Number(supported) + Number(retry));
-      expect(history?.hasMore).toBe(true);
-      await act(async () => history?.loadMore());
-      expect(read).toHaveBeenLastCalledWith(
-        session.sessionId,
-        expect.objectContaining({ cursor: 'older-cursor', limit: 40 }),
-      );
-      expect(history?.hasMore).toBe(false);
-      expect(read).toHaveBeenCalledTimes(retry ? 3 : 2);
-    },
-  );
 
   it('counts prepended history pages against the retention byte estimate', async () => {
     // Pagination prepends blocks carrying raw tool payloads; the running

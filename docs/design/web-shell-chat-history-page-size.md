@@ -22,10 +22,33 @@ search and timeline navigation. Smaller search pages would require more round
 trips to scan the same session. Keep explicit `historyPageSize` overrides,
 retention limits and the fallback for daemons without pagination.
 
+This supersedes the initial chat size in the
+[Phase 2 navigation design](web-shell/web-shell-global-turn-navigation-phase2.md).
+The turn index still requests 200 entries (`WEB_SHELL_TURN_INDEX_PAGE_SIZE`).
+Search and timeline transcript reads use `WEB_SHELL_NAVIGATION_PAGE_SIZE`.
+
+The artifact panel can discover an unregistered file reported by a slash
+command only after its message enters the live transcript. An older report
+may therefore appear on scroll. Prefetching alone does not register it.
+Files already registered with the daemon remain available on open.
+
 With a pagination-capable daemon, check that `/load` requests
 `historyPageSize: 40` and scrolling up requests `/transcript` with `limit=40`.
 Older turns should appear once, in order, without moving the reading position.
 Check that a custom page size still applies to both requests.
+
+## Restoring a saved reading position
+
+When a [recent session](web-shell-session-snapshots.md) opens above the
+tail and the saved record is missing, keep the original target of 1,200
+records within five additional requests. After a 40-record replay, request
+up to 232 records per restoration page. Stop as soon as the record appears.
+Normal scrolling still uses 40. Other configured page sizes stay unchanged.
+Actual coverage varies with daemon page boundaries and retention limits.
+
+Read the first question in a 120-turn session, switch away and return.
+Check that the live list keeps the preview's position. If the record remains
+missing after five pages, show live content as before.
 
 ## One-page prefetch experiment
 
@@ -42,7 +65,9 @@ that a referenced image in the next page is fetched once, only after paging.
 
 Reuse requires the same session owner, history, pagination generation,
 boundary and replay mode. Discard speculative failures and partial pages so
-a later scroll can retry. The SDK cannot cancel a request already on the
+a later scroll can retry. Reconnecting the same stream reuses a matching
+page. A live retention trim invalidates it without fetching on every trim.
+The SDK cannot cancel a request already on the
 wire, so switching chats can waste bandwidth. Verify the extra transfer on
 visits without scrolling, the delay at the top of the list, and that the
 last page stops prefetching. Other page sizes and timeline reads are unchanged.
