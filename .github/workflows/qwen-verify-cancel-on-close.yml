@@ -639,6 +639,7 @@ jobs:
             {
               printf '%s\n' '<!-- qwen-triage:verify -->'
               printf '%s\n' "<!-- qwen-triage:verify-run=${rid} -->"
+              printf '%s\n' '<!-- qwen-triage:verify-verdict=incomplete:cancelled -->'
               printf '\n'
               printf '**Sandboxed verification: ⚠️ incomplete — round ended** - [workflow run](%s/%s)\n\n' "$RUN_URL_BASE" "$rid"
               printf 'The PR is closed and this round is no longer running. See the workflow run for the outcome and per-round logs.\n\n'
