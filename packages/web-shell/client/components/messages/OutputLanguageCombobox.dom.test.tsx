@@ -255,10 +255,11 @@ describe('OutputLanguageCombobox IME, Escape index, and shared option list', () 
       // for the unique-prefix branch's normalization: dropping toLowerCase()
       // from both comparisons reds it, while either single side leaves this
       // draft matching because the English option's value and label are the
-      // same text. The suite is not pair-only: the IME case's `Chi` draft
-      // independently pins the value side (a value-only drop reds that case),
-      // and dropping both reds two cases. The target differs from every earlier
-      // commit so dedup cannot answer for it.
+      // same text. Within the single-operand family the suite is not pair-only:
+      // the IME case's `Chi` draft independently pins the value side there (a
+      // value-only drop reds that case), and dropping both reds two cases; the
+      // symmetric family is pair-only (either side alone survives). The target
+      // differs from every earlier commit so dedup cannot answer for it.
       typeDraft(input, 'engl');
       pressKey(input, 'Enter');
       expect(onCommit).toHaveBeenLastCalledWith('English');
