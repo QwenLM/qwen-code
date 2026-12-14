@@ -360,6 +360,69 @@ describe('Managed local front door', () => {
     expect(calls).toHaveLength(0);
   });
 
+  it('proxies /managed/acp to Java /acp with ACP headers while preserving daemon /acp', async () => {
+    handler = (request, response) => {
+      if (request.method === 'POST') {
+        response.setHeader('content-type', 'application/json');
+        response.setHeader('acp-connection-id', 'conn-local');
+        response.end('{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}');
+        return;
+      }
+      if (request.method === 'GET') {
+        response.setHeader('content-type', 'text/event-stream');
+        response.write('id: 1\ndata: {"jsonrpc":"2.0","id":2,"result":{}}\n\n');
+        response.end();
+        return;
+      }
+      response.statusCode = 202;
+      response.end();
+    };
+    const initBody =
+      '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}';
+    const init = await get('/managed/acp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: initBody,
+    });
+    expect(init.status).toBe(200);
+    expect(init.headers.get('acp-connection-id')).toBe('conn-local');
+    expect(calls[0]?.url).toBe('/acp');
+    const canonical = `qwen-broker-auth-v1\nPOST\n/acp\n\nlocal\nowner\n${calls[0]!.headers['x-qwen-signature-timestamp']}\n${createHash('sha256').update(initBody).digest('hex')}\n`;
+    expect(calls[0]?.headers['x-qwen-signature']).toBe(
+      `v1=${createHmac('sha256', SIGNING_KEY).update(canonical).digest('hex')}`,
+    );
+
+    const stream = await get('/managed/acp', {
+      method: 'GET',
+      headers: {
+        Accept: 'text/event-stream',
+        'Acp-Connection-Id': 'conn-local',
+        'Acp-Session-Id': 's1',
+        'Last-Event-ID': '0',
+      },
+    });
+    expect(stream.status).toBe(200);
+    expect(await stream.text()).toContain('id: 1');
+    expect(calls[1]?.url).toBe('/acp');
+    expect(calls[1]?.headers['acp-connection-id']).toBe('conn-local');
+    expect(calls[1]?.headers['acp-session-id']).toBe('s1');
+    expect(calls[1]?.headers['last-event-id']).toBe('0');
+
+    expect((await get('/managed/acp/extra')).status).toBe(404);
+    expect((await get('/managed/acp', { method: 'PUT' })).status).toBe(404);
+
+    // Local daemon /acp stays routed to the daemon, never forwarded to Java.
+    const callCountBefore = calls.length;
+    const daemonAcp = await get('/acp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: initBody,
+    });
+    expect(daemonAcp.status).toBe(200);
+    expect(daemonAcp.headers.get('acp-connection-id')).not.toBe('conn-local');
+    expect(calls).toHaveLength(callCountBefore);
+  });
+
   it('streams SSE before completion and cancels Java when the browser disconnects', async () => {
     let disconnected = false;
     handler = (_request, response) => {

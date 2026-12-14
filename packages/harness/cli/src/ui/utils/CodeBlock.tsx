@@ -36,6 +36,7 @@ const RenderCodeBlockInternal: React.FC<RenderCodeBlockProps> = ({
     settings,
     hideLineNumbers: true,
     linkUrls: true,
+    memoizeLines: true,
   };
   const colorizedCode = shrinkToContent
     ? colorizeCode({ ...codeOptions, returnLines: true })

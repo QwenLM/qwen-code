@@ -15,7 +15,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ExtensionManager } from '@qwen-code/qwen-code-core';
+import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
 import type { Response } from 'express';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import type { DaemonWorkspaceService } from '../workspace-service/types.js';
@@ -745,7 +745,7 @@ describe('createExtensionsController', () => {
         use: noop,
         locals: {},
       } as unknown as Parameters<typeof registerWorkspaceExtensionRoutes>[0];
-      registerWorkspaceExtensionRoutes(app, {
+      const stopPreparation = registerWorkspaceExtensionRoutes(app, {
         boundWorkspace: '/work/bound',
         bridge: {},
         workspace: {},
@@ -755,6 +755,7 @@ describe('createExtensionsController', () => {
         sendBridgeError: noop,
         env: runtimeEnv,
       } as unknown as RoutesDeps);
+      await stopPreparation();
 
       expect(controllerDepsSeen).toEqual([
         expect.objectContaining({ env: runtimeEnv }),

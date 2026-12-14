@@ -93,14 +93,13 @@ describe('useSessionBrowser', () => {
     vi.mocked(mockConfig.getSessionArtifactProjectRoot).mockReturnValue(
       '/target-project',
     );
-    mockedSessionSelector.mockImplementation(
-      () =>
-        ({
-          resolveSession: mockResolveSession,
-          resolveSelectedSession: mockResolveSelectedSession,
-          resolveLatestSession: mockResolveLatestSession,
-        }) as unknown as InstanceType<typeof SessionSelector>,
-    );
+    mockedSessionSelector.mockImplementation(function () {
+      return {
+        resolveSession: mockResolveSession,
+        resolveSelectedSession: mockResolveSelectedSession,
+        resolveLatestSession: mockResolveLatestSession,
+      } as unknown as InstanceType<typeof SessionSelector>;
+    });
   });
 
   it('should successfully resume a session', async () => {
@@ -113,6 +112,14 @@ describe('useSessionBrowser', () => {
       messages: [createUserMessage('Hello')],
       directories: ['/tmp'],
       sessionInfo: mockSession,
+      resumeCandidate: {
+        sessionId: MOCKED_SESSION_ID,
+        filePath: '/tmp/session.jsonl',
+        messages: [createUserMessage('original reader array')],
+        snapshot: { device: 1, inode: 2, size: 100, modifiedTimeMs: 1 },
+        metadata: { aiTitles: new Map(), customTitles: new Map() },
+        writerState: { mainParentUuid: 'leaf' },
+      },
     });
 
     const { result } = await renderHook(() =>
@@ -124,7 +131,9 @@ describe('useSessionBrowser', () => {
     });
     expect(mockResolveSelectedSession).toHaveBeenCalledWith(mockSession);
     expect(result.current.isSessionBrowserOpen).toBe(false);
-    expect(mockOnLoadHistory).toHaveBeenCalled();
+    const options = mockOnLoadHistory.mock.calls[0][2];
+    expect(options.resumeTitleSnapshot.writerState.mainParentUuid).toBe('leaf');
+    expect(options.resumeTitleSnapshot).not.toHaveProperty('messages');
   });
 
   it('passes a browser-selected worktree request into the resume transaction', async () => {

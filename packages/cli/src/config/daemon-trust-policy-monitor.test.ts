@@ -5,7 +5,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ideContextStore } from '@qwen-code/qwen-code-core';
+import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
 import { createDaemonTrustPolicyMonitor } from './daemon-trust-policy-monitor.js';
 import type { DaemonTrustPolicySnapshot } from './daemon-trust-policy.js';
 

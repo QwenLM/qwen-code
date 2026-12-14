@@ -10,6 +10,7 @@ import { QoderOAuthClient, QoderOAuthError } from './oauth-client.js';
 import {
   QODER_ENV_AUTH_BASE_URL,
   QODER_ENV_OPENAPI_BASE_URL,
+  QODER_REGION_ENDPOINTS,
 } from './regions.js';
 
 const ENV = {
@@ -25,6 +26,63 @@ function jsonResponse(value: unknown, status = 200): Response {
 }
 
 describe('QoderOAuthClient', () => {
+  it.each(['global', 'cn'] as const)(
+    '默认 OAuth 后台 API 按账号区域携带地域头：%s',
+    async (region) => {
+      const fetchImpl = vi.fn(
+        async (_input: RequestInfo | URL, _init?: RequestInit) =>
+          jsonResponse({
+            token: 'token',
+            refresh_token: 'refresh',
+            id: 'user-1',
+          }),
+      );
+      const client = new QoderOAuthClient({ region, env: {}, fetchImpl });
+      const authorization = client.createAuthorization();
+      expect(new URL(authorization.authUrl).origin).toBe(
+        QODER_REGION_ENDPOINTS[region].websiteBaseUrl,
+      );
+      await client.pollToken({ nonce: 'nonce', verifier: 'verifier' });
+      await client.fetchUserInfo('access-token');
+      await client.refresh('refresh-token');
+      expect(fetchImpl).toHaveBeenCalledTimes(3);
+      for (const [url, init] of fetchImpl.mock.calls) {
+        expect(new URL(String(url)).origin).toBe(
+          QODER_REGION_ENDPOINTS[region].openApiBaseUrl,
+        );
+        expect(new Headers(init?.headers).get('X-Qoder-Region')).toBe(
+          region === 'global' ? '2' : null,
+        );
+      }
+      expect(
+        new Headers(fetchImpl.mock.calls[0][1]?.headers).get('Accept'),
+      ).toBe('application/json');
+      expect(
+        new Headers(fetchImpl.mock.calls[1][1]?.headers).get('Authorization'),
+      ).toBe('Bearer access-token');
+      expect(
+        new Headers(fetchImpl.mock.calls[2][1]?.headers).get('Content-Type'),
+      ).toBe('application/json');
+    },
+  );
+
+  it.each(['global', 'cn'] as const)(
+    '自定义 OAuth API 入口不强加默认地域头：%s',
+    async (region) => {
+      const fetchImpl = vi.fn(
+        async (_input: RequestInfo | URL, _init?: RequestInit) =>
+          new Response('', { status: 404 }),
+      );
+      const client = new QoderOAuthClient({ region, env: ENV, fetchImpl });
+      await client.pollToken({ nonce: 'nonce', verifier: 'verifier' });
+      expect(
+        String(fetchImpl.mock.calls[0][0]).startsWith('https://openapi.test/'),
+      ).toBe(true);
+      expect(
+        new Headers(fetchImpl.mock.calls[0][1]?.headers).has('X-Qoder-Region'),
+      ).toBe(false);
+    },
+  );
   it('builds a PKCE authorization URL without machine identity', () => {
     const client = new QoderOAuthClient({ region: 'global', env: ENV });
     const authorization = client.createAuthorization();
@@ -53,7 +111,10 @@ describe('QoderOAuthClient', () => {
   });
 
   it('treats HTTP 404 as a pending poll', async () => {
-    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response('', { status: 404 }));
+    const fetchImpl = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        new Response('', { status: 404 }),
+    );
     const client = new QoderOAuthClient({
       region: 'global',
       env: ENV,
@@ -71,14 +132,15 @@ describe('QoderOAuthClient', () => {
   });
 
   it('maps a successful poll into a token response', async () => {
-    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
-      jsonResponse({
-        token: 'access-token',
-        refresh_token: 'refresh-token',
-        user_id: 'user-1',
-        user_name: 'Ada',
-        expires_in: 3600,
-      }),
+    const fetchImpl = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        jsonResponse({
+          token: 'access-token',
+          refresh_token: 'refresh-token',
+          user_id: 'user-1',
+          user_name: 'Ada',
+          expires_in: 3600,
+        }),
     );
     const client = new QoderOAuthClient({
       region: 'global',
@@ -100,12 +162,13 @@ describe('QoderOAuthClient', () => {
   });
 
   it('maps the refreshed access token from device_token', async () => {
-    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
-      jsonResponse({
-        device_token: 'new-access',
-        refresh_token: 'new-refresh',
-        expires_in: 60,
-      }),
+    const fetchImpl = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        jsonResponse({
+          device_token: 'new-access',
+          refresh_token: 'new-refresh',
+          expires_in: 60,
+        }),
     );
     const client = new QoderOAuthClient({
       region: 'global',
@@ -168,9 +231,9 @@ describe('QoderOAuthClient', () => {
       },
     });
 
-    await expect(
-      client.pollToken({ nonce: 'n', verifier: 'v' }),
-    ).rejects.toBe(networkError);
+    await expect(client.pollToken({ nonce: 'n', verifier: 'v' })).rejects.toBe(
+      networkError,
+    );
   });
 
   it('throws an invalid_response error for malformed JSON', async () => {

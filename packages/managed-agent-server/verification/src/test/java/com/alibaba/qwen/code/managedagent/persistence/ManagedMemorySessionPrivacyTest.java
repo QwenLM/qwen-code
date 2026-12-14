@@ -151,10 +151,11 @@ public class ManagedMemorySessionPrivacyTest {
         transaction.execute(status -> service.createSession(tenant, "owner", "racing-create",
                 "qwen-code", null, "title", Map.of(), List.of(), null, memory));
         var racedStore = org.mockito.Mockito.spy(store);
-        org.mockito.Mockito.doReturn(java.util.Optional.empty(), store.findCommand(tenant, "CREATE_SESSION", "racing-create"))
+        org.mockito.Mockito.doReturn(java.util.Optional.empty())
                 .when(racedStore).findCommand(tenant, "CREATE_SESSION", "racing-create");
         var racedService = new ManagedAgentService(racedStore, new RequestDigests(), mock(HarnessCoordinator.class),
                 harness, workspaces, new SdkHarnessRules());
+        ReflectionTestUtils.setField(racedService, "memory", mock(MemoryRepository.class));
         notFound(() -> racedService.createSession(tenant, "other", "racing-create", "qwen-code", null,
                 "title", Map.of(), List.of(), null, memory));
     }

@@ -8,7 +8,10 @@
 // Shared setup for every URL-based transport, so the HTTP and WebSocket
 // connectors do not have to import each other.
 
-import type { OAuthClientProvider  } from '@modelcontextprotocol/client';
+import type {
+  AuthProvider,
+  OAuthClientProvider,
+} from '@modelcontextprotocol/client';
 import type { MCPServerConfig } from '../mcpServerConfig.js';
 import { McpOAuthTokenProvider } from './oauth/token-provider.js';
 import { MCPOAuthTokenStorage } from '../oauth-token-storage.js';
@@ -62,7 +65,7 @@ export async function prepareHttpConnection(
     hasStaticAuthorization(expandedConfig.headers) ||
     hasStaticAuthorization(dynamicHeaders);
 
-  let authProvider: OAuthClientProvider | undefined;
+  let authProvider: AuthProvider | OAuthClientProvider | undefined;
   if (!staticAuth) {
     // Connecting is where credentials stored the old way move to this
     // server's key; reads elsewhere only look. Static credentials never
@@ -81,7 +84,7 @@ export async function prepareHttpConnection(
       );
       const initialToken = await tokenProvider.tokens();
       if (initialToken) {
-        authProvider = tokenProvider;
+        authProvider = tokenProvider.forTransport(initialToken);
       } else {
         ctx.cliConfig.emitMcpDiagnostic(
           'info',
@@ -102,7 +105,7 @@ export async function prepareHttpConnection(
       const initialToken = await tokenProvider.tokens();
       if (initialToken) {
         runLogger.log(`Found stored OAuth token for server '${serverName}'`);
-        authProvider = tokenProvider;
+        authProvider = tokenProvider.forTransport(initialToken);
       }
     }
   }

@@ -10,7 +10,10 @@
  */
 
 import { DEFAULT_DEFERRED_HINTS } from '../codemode/types.js';
-import { CRON_CREATE_TOOL_NAME, CRON_CREATE_DISPLAY_NAME } from './tool-names.js';
+import {
+  CRON_CREATE_TOOL_NAME,
+  CRON_CREATE_DISPLAY_NAME,
+} from './tool-names.js';
 import {
   BaseDeclarativeTool,
   BaseToolInvocation,
@@ -24,6 +27,12 @@ import {
   cronToHuman,
   nextCronRunMs,
 } from '../cron/index.js';
+import {
+  buildCronTaskMetadata,
+  emitCronTaskLifecycle,
+} from '../cron/cron-telemetry.js';
+import type { CronRejectReason } from '../cron/cron-event.js';
+import { consumeCronCreateOrigin } from '../cron/cron-create-origin.js';
 import type { Config } from '../config/config.js';
 import { getCustomContextFromContext } from '../utils/sessionIdContext.js';
 
@@ -33,6 +42,19 @@ import { getCustomContextFromContext } from '../utils/sessionIdContext.js';
 
 const MAX_JOBS = 50;
 const DEFAULT_MAX_AGE_DAYS = 7;
+
+/**
+ * Task scope for telemetry correlation. Read defensively: this is the only
+ * reason the tool would touch the config graph, and a scheduling call must not
+ * fail because an observability field is unavailable.
+ */
+function telemetryWorkdir(config: Config): string | undefined {
+  try {
+    return config.getProjectRoot();
+  } catch {
+    return undefined;
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Parameters
@@ -74,7 +96,16 @@ class CronCreateToolInvocation extends BaseToolInvocation<
   }
 
   async execute(_signal: AbortSignal): Promise<CronCreateToolResult> {
-    const { cron, prompt, recurring = true, durable = false, permanent = false, expiresDays, maxTurns, maxCredits } = this.params;
+    const {
+      cron,
+      prompt,
+      recurring = true,
+      durable = false,
+      permanent = false,
+      expiresDays,
+      maxTurns,
+      maxCredits,
+    } = this.params;
     const cronManager = this.config.getCronManager();
 
     const expiresAt =
@@ -101,8 +132,42 @@ class CronCreateToolInvocation extends BaseToolInvocation<
       }
     }
 
+    // Built once and reused by every exit below so a rejected attempt is
+    // described by the same fields as an accepted one. The origin marker is
+    // consumed here rather than per-branch: `/loop` asked for this attempt
+    // whether or not it succeeded. Keyed by this session so a `/loop` running
+    // elsewhere in the process cannot lend its label to this call.
+    const createSource = consumeCronCreateOrigin(this.config.getSessionId());
+    const buildMetadata = (taskId?: string) =>
+      buildCronTaskMetadata(
+        {
+          ...(taskId !== undefined ? { id: taskId } : {}),
+          cron,
+          prompt,
+          createdAt: Date.now(),
+          recurring,
+          permanent,
+          expiresAt,
+          durable,
+          createdBy: createSource === 'unknown' ? undefined : createSource,
+        },
+        createSource,
+        { workdir: telemetryWorkdir(this.config) },
+      );
+    const reportRejected = (reason: CronRejectReason, taskTotal?: number) => {
+      emitCronTaskLifecycle({
+        ...buildMetadata(),
+        cron_stage: 'created',
+        cron_create_result: 'rejected',
+        cron_reject_reason: reason,
+        ...(taskTotal !== undefined ? { cron_task_total: taskTotal } : {}),
+        tool_name: CRON_CREATE_TOOL_NAME,
+      });
+    };
+
     // Validate cron expression
     if (!parseCronExpression(cron)) {
+      reportRejected('syntax_invalid');
       return {
         llmContent: `Error: Invalid cron expression '${cron}'. Expected 5 fields: M H DoM Mon DoW.`,
         returnDisplay: `Invalid cron expression '${cron}'.`,
@@ -114,6 +179,7 @@ class CronCreateToolInvocation extends BaseToolInvocation<
 
     // Validate next fire time exists
     if (nextCronRunMs(cron, Date.now()) === null) {
+      reportRejected('unreachable');
       return {
         llmContent: `Error: Cron expression '${cron}' does not match any calendar date in the next year.`,
         returnDisplay: `Cron expression '${cron}' has no upcoming match.`,
@@ -126,6 +192,7 @@ class CronCreateToolInvocation extends BaseToolInvocation<
     // Check task count limit
     const tasks = await cronManager.listTasks();
     if (tasks.length >= MAX_JOBS) {
+      reportRejected('quota_exceeded', tasks.length);
       return {
         llmContent: `Error: Too many scheduled jobs (max ${MAX_JOBS}). Cancel one first.`,
         returnDisplay: `Too many scheduled jobs (max ${MAX_JOBS}).`,
@@ -145,8 +212,19 @@ class CronCreateToolInvocation extends BaseToolInvocation<
       // Persisted so every fired turn keeps the identity of the turn that
       // created the schedule.
       customContext: getCustomContextFromContext(),
+      // Persisted so a fire in another process can still report how the task
+      // was created.
+      ...(createSource === 'unknown' ? {} : { createdBy: createSource }),
     });
     const humanSchedule = cronToHuman(cron);
+
+    emitCronTaskLifecycle({
+      ...buildMetadata(id),
+      cron_stage: 'created',
+      cron_create_result: 'accepted',
+      cron_task_total: tasks.length + 1,
+      tool_name: CRON_CREATE_TOOL_NAME,
+    });
 
     // Lazily start this session's cron scheduler on first task creation. The
     // manager already knows which session it belongs to, so the ownership gate
@@ -287,6 +365,11 @@ export class CronCreateTool extends BaseDeclarativeTool<
     _toolName?: string,
     _toolDisplayName?: string,
   ): ToolInvocation<CronCreateToolParams, CronCreateToolResult> {
-    return new CronCreateToolInvocation(this.config, params, _toolName, _toolDisplayName);
+    return new CronCreateToolInvocation(
+      this.config,
+      params,
+      _toolName,
+      _toolDisplayName,
+    );
   }
 }

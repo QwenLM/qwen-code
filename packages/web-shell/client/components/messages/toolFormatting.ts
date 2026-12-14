@@ -47,6 +47,8 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
   autofix_pr: 'AutofixPr',
   loop_wakeup: 'LoopWakeup',
   create_sub_session: 'CreateSubSession',
+  list_sub_sessions: 'ListSubSessions',
+  wait_sub_sessions: 'WaitSubSessions',
   task_stop: 'TaskStop',
   list_agents: 'ListAgents',
   send_message: 'SendMessage',
@@ -204,6 +206,21 @@ export function getQuestionAnswerResult(tool: ACPToolCall): {
 export function truncateText(text: string, max: number): string {
   if (text.length <= max) return text;
   return text.slice(0, max) + '...';
+}
+
+/**
+ * Caps text that has already been control-character escaped. Escapes can grow
+ * a payload up to six characters per input character, so the cap has to be
+ * applied to the escaped form; a cut that lands inside a \uXXXX escape is
+ * backed off to the last complete escape so the rendered text never shows half
+ * an escape.
+ */
+export function capEscapedText(text: string, limit: number): string {
+  const escaped = sanitizeControlChars(truncateText(text, limit));
+  if (escaped.length <= limit) return escaped;
+  const head = escaped.slice(0, limit);
+  const partial = /\\u[0-9a-f]{0,3}$|\\$/.exec(head);
+  return `${partial ? head.slice(0, partial.index) : head}...`;
 }
 
 /** Longest payload stretch a transcript card renders before "Show more". */
@@ -538,6 +555,17 @@ export function getToolSummaryDescription(
 export function getShellToolSemanticDescription(tool: ACPToolCall): string {
   if (!isShellToolName(tool.toolName)) return '';
   return getStringArg(tool.args, 'description');
+}
+
+/**
+ * The exec tool's JavaScript source, kept verbatim: it is the call's whole
+ * payload, so newlines and indentation must survive (getStringArg would
+ * collapse them into a single-line label).
+ */
+export function getExecSource(tool: ACPToolCall): string | undefined {
+  if (tool.toolName.toLowerCase() !== 'exec') return undefined;
+  const source = tool.args?.['source'];
+  return typeof source === 'string' && source.length > 0 ? source : undefined;
 }
 
 export function extractText(tool: ACPToolCall): string | null {

@@ -99,6 +99,25 @@ describe('CacheSafeParams', () => {
       expect(getCacheSafeParams('session-b')?.sessionId).toBe('session-b');
     });
 
+    it('returns null without cloning when expectedModel does not match', () => {
+      saveCacheSafeParams(
+        { systemInstruction: 'large prompt' },
+        [content('user', { text: 'hello' })],
+        'main-model',
+        'session-a',
+      );
+      const cloneSpy = vi.spyOn(globalThis, 'structuredClone');
+
+      expect(getCacheSafeParams('session-a', 'fast-model')).toBeNull();
+      expect(cloneSpy).not.toHaveBeenCalled();
+
+      expect(getCacheSafeParams('session-a', 'main-model')?.model).toBe(
+        'main-model',
+      );
+      expect(cloneSpy).toHaveBeenCalledOnce();
+      cloneSpy.mockRestore();
+    });
+
     it('returns the current session id without reading full params', () => {
       saveCacheSafeParams({}, [], 'model', 'session-a');
 
@@ -224,7 +243,9 @@ describe('createForkedChat', () => {
   });
 
   it('marks the fork so its history rewrites skip parent skill tracking', () => {
-    const forked = {} as unknown as LlmChat;
+    const forked = {
+      scopeInheritedSystemInstructionToModel: vi.fn(),
+    } as unknown as LlmChat;
     vi.mocked(LlmChat).mockImplementation(() => forked);
 
     saveCacheSafeParams({ systemInstruction: 'si' }, [], 'test-model');
@@ -234,6 +255,7 @@ describe('createForkedChat', () => {
     );
 
     expect(chat.isForkedChat).toBe(true);
+    expect(chat.scopeInheritedSystemInstructionToModel).toHaveBeenCalledOnce();
   });
 });
 
@@ -262,7 +284,12 @@ function mockForkStream(chunks: GenerateContentResponse[], extra = {}) {
     ),
   );
   vi.mocked(LlmChat).mockImplementation(
-    () => ({ sendMessageStream: send, ...extra }) as unknown as LlmChat,
+    () =>
+      ({
+        scopeInheritedSystemInstructionToModel: vi.fn(),
+        sendMessageStream: send,
+        ...extra,
+      }) as unknown as LlmChat,
   );
   return send;
 }
@@ -762,6 +789,7 @@ describe('runForkedAgent (cache path)', () => {
     vi.mocked(LlmChat).mockImplementation(
       () =>
         ({
+          scopeInheritedSystemInstructionToModel: vi.fn(),
           sendMessageStream: vi.fn(async () =>
             streamOf(
               {
@@ -808,6 +836,7 @@ describe('runForkedAgent (cache path)', () => {
     vi.mocked(LlmChat).mockImplementation(
       () =>
         ({
+          scopeInheritedSystemInstructionToModel: vi.fn(),
           sendMessageStream: vi.fn(async () =>
             streamOf(
               {

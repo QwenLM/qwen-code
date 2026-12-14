@@ -46,11 +46,13 @@ export async function convertCompatibleExtension(
   extensionDir: string;
   originSource: ExtensionOriginSource;
   externalContent: boolean;
+  contentSourceDir?: string;
 }> {
   signal?.throwIfAborted();
   let newExtensionDir = extensionDir;
   let originSource: ExtensionOriginSource = 'QwenCode';
   let externalContent = false;
+  let contentSourceDir: string | undefined;
   const agentPluginStatus = pluginName
     ? 'unrelated'
     : getAgentPluginSchemaStatus(extensionDir);
@@ -89,6 +91,7 @@ export async function convertCompatibleExtension(
     }
     originSource = 'Claude';
     externalContent = converted.externalContent;
+    contentSourceDir = converted.contentSourceDir;
   } else if (fs.existsSync(path.join(extensionDir, QODER_PLUGIN_MANIFEST))) {
     newExtensionDir = (await convertQoderPlugin(extensionDir)).convertedDir;
     originSource = 'Qoder';
@@ -100,5 +103,10 @@ export async function convertCompatibleExtension(
     originSource = 'Claude';
   }
   signal?.throwIfAborted();
-  return { extensionDir: newExtensionDir, originSource, externalContent };
+  return {
+    extensionDir: newExtensionDir,
+    originSource,
+    externalContent,
+    ...(contentSourceDir ? { contentSourceDir } : {}),
+  };
 }

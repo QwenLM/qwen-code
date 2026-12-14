@@ -16,7 +16,11 @@ import {
   type PermissionPolicySnapshot,
   type Config,
 } from '@qwen-code/core';
-import { buildSdkCommandSnapshot } from '../../../sdkCommandCatalog.js';
+import {
+  readSdkCommandSnapshot,
+  readStableSkillCatalog,
+  withSkillCatalogDeadline,
+} from '../../../sdkCommandCatalog.js';
 import type { ThreadInitializeSnapshot } from '../contract/threadSessionTypes.js';
 
 /** Use the same effective restrictions as execution, including unavailable policy. */
@@ -34,13 +38,28 @@ export function buildSessionPermissionPolicy(
   };
 }
 
-export async function buildSessionInitializeSnapshot(
+export function buildSessionInitializeSnapshot(
   config: Config,
   options: { includePermissionMode?: boolean } = {},
   signal?: AbortSignal,
 ): Promise<ThreadInitializeSnapshot> {
+  return withSkillCatalogDeadline(signal, (deadline) =>
+    readStableSkillCatalog(deadline, () =>
+      readSessionInitializeSnapshot(config, options, deadline),
+    ),
+  );
+}
+
+async function readSessionInitializeSnapshot(
+  config: Config,
+  options: { includePermissionMode?: boolean },
+  signal: AbortSignal,
+): Promise<ThreadInitializeSnapshot | undefined> {
+  await config.waitForSkillState();
+  signal.throwIfAborted();
+  const skillRevision = config.getSkillStateRevision();
   const [commands, availableOutputStyles] = await Promise.all([
-    buildSdkCommandSnapshot(config, signal),
+    readSdkCommandSnapshot(config, signal),
     config.getAvailableOutputStyles().catch(() => ({
       [DEFAULT_OUTPUT_STYLE_NAME]: null,
     })),
@@ -69,7 +88,11 @@ export async function buildSessionInitializeSnapshot(
       };
     }) ?? [];
 
+  await config.waitForSkillState();
+  signal.throwIfAborted();
+  if (config.getSkillStateRevision() !== skillRevision) return undefined;
   const skillManager = config.getSkillManager();
+  config.assertSkillStateCurrent();
   const skills = skillManager
     .getSkills()
     .filter(

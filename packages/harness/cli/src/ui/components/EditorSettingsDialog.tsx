@@ -6,10 +6,13 @@
  */
 
 import type React from 'react';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Box, Text } from 'ink';
 import { theme } from '../semantic-colors.js';
-import { editorSettingsManager } from '../editors/editorSettingsManager.js';
+import {
+  editorSettingsManager,
+  type EditorDisplay,
+} from '../editors/editorSettingsManager.js';
 import { RadioButtonSelect } from './shared/RadioButtonSelect.js';
 import {
   SettingScope,
@@ -18,7 +21,7 @@ import {
 } from '../../config/settings.js';
 import {
   type EditorType,
-  isEditorAvailable,
+  isEditorAvailableAsync,
   EDITOR_DISPLAY_NAMES,
   coreEvents,
 } from '@qwen-code/core';
@@ -55,12 +58,61 @@ export function EditorSettingsDialog({
     }
   }, []);
 
-  const editorItems = editorSettingsManager.getAvailableEditorDisplays();
+  const [editorItems, setEditorItems] = useState<EditorDisplay[]>();
+  const [editorDetectionFailed, setEditorDetectionFailed] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void editorSettingsManager.getAvailableEditorDisplays().then(
+      (items) => {
+        if (active) setEditorItems(items);
+      },
+      () => {
+        if (active) setEditorDetectionFailed(true);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const preferredEditor = settings.merged.general.preferredEditor;
+  const [preferredEditorDisplay, setPreferredEditorDisplay] = useState<{
+    editor: string;
+    name: string;
+  }>();
+  useEffect(() => {
+    let active = true;
+    if (preferredEditor) {
+      void isEditorAvailableAsync(preferredEditor).then(
+        (available) => {
+          if (active) {
+            setPreferredEditorDisplay({
+              editor: preferredEditor,
+              name: available
+                ? EDITOR_DISPLAY_NAMES[preferredEditor as EditorType]
+                : 'None',
+            });
+          }
+        },
+        () => {
+          if (active) {
+            setPreferredEditorDisplay({
+              editor: preferredEditor,
+              name: 'Unable to detect',
+            });
+          }
+        },
+      );
+    }
+    return () => {
+      active = false;
+    };
+  }, [preferredEditor]);
 
   const currentPreference =
     settings.forScope(selectedScope).settings.general?.preferredEditor;
   let editorIndex = currentPreference
-    ? editorItems.findIndex((item) => item.type === currentPreference)
+    ? (editorItems?.findIndex((item) => item.type === currentPreference) ?? 0)
     : 0;
   if (editorIndex === -1) {
     coreEvents.emitFeedback(
@@ -95,16 +147,11 @@ export function EditorSettingsDialog({
         : `(Modified in ${otherScope})`;
   }
 
-  let mergedEditorName = 'None';
-  if (
-    settings.merged.general.preferredEditor &&
-    isEditorAvailable(settings.merged.general.preferredEditor)
-  ) {
-    mergedEditorName =
-      EDITOR_DISPLAY_NAMES[
-        settings.merged.general.preferredEditor as EditorType
-      ];
-  }
+  const mergedEditorName = preferredEditor
+    ? preferredEditorDisplay?.editor === preferredEditor
+      ? preferredEditorDisplay.name
+      : 'Detecting…'
+    : 'None';
 
   return (
     <BaseTabDialog
@@ -125,18 +172,32 @@ export function EditorSettingsDialog({
               {otherScopeModifiedMessage}
             </Text>
           )}
-          <RadioButtonSelect
-            items={editorItems.map((item) => ({
-              label: item.name,
-              value: item.type,
-              disabled: item.disabled,
-              key: item.type,
-            }))}
-            initialIndex={editorIndex}
-            onSelect={handleEditorSelect}
-            isFocused={true}
-            key={selectedScope}
-          />
+          {editorItems ? (
+            <RadioButtonSelect
+              items={editorItems.map((item) => ({
+                label: item.name,
+                value: item.type,
+                disabled: item.disabled,
+                key: item.type,
+              }))}
+              initialIndex={editorIndex}
+              onSelect={handleEditorSelect}
+              isFocused={true}
+              key={selectedScope}
+            />
+          ) : (
+            <Text
+              color={
+                editorDetectionFailed
+                  ? theme.status.error
+                  : theme.text.secondary
+              }
+            >
+              {editorDetectionFailed
+                ? 'Unable to detect editors. Close and reopen to retry.'
+                : 'Detecting editors…'}
+            </Text>
+          )}
         </Box>
 
         <Box flexDirection="column" width="55%" paddingLeft={2}>

@@ -6,6 +6,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type { Procedure } from '@vitest/spy';
 import { removeHook } from './hookSettings.js';
 import { SettingScope, type LoadedSettings } from '../config/settings.js';
 import {
@@ -25,7 +26,7 @@ describe('hookSettings', () => {
     path: string;
     settings: { hooks?: unknown };
   };
-  let mockSetValue: ReturnType<typeof vi.fn>;
+  let mockSetValue: ReturnType<typeof vi.fn<Procedure>>;
 
   beforeEach(() => {
     mockUser = {

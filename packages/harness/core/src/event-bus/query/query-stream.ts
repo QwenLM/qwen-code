@@ -17,9 +17,13 @@ import type { QueryEvent, Terminal } from '../../core/query-event.js';
 import type { QueryParams } from '../../core/query-params.js';
 import { createHistoryOnlyRuntimeState } from '../../core/query-runtime-state.js';
 import { QueryTurn } from '../../core/query-turn.js';
-import { TaskRunStatsAccumulator } from '../../core/task-run-stats.js';
+import { QueryStatistics } from '../../core/query-statistics.js';
 import { buildStartupMemoryPrefix } from '../../prompts/context-injection.js';
 import { cloneUsage } from '../../protocol/provider/empty-usage.js';
+import { createCompressionTelemetryContext } from '../../compression-v2/compaction-observation.js';
+import { TaskTelemetryAccumulator } from '../../core/task-telemetry-accumulator.js';
+import { publishQueryFact } from '../../core/query-facts.js';
+import { EVENT_NAMES } from '../../telemetry/eventNames.js';
 import { isCancellationError } from '../../utils/errors.js';
 import { extractUserVisiblePromptText } from '../../utils/promptTextUtils.js';
 import { runLogger } from '../../utils/runLogger.js';
@@ -118,6 +122,18 @@ class QueryListener {
   cancel(reason: QueryCancelReason, signalReason?: unknown): void {
     if (this.cancelled) return;
     this.cancelled = true;
+    if (reason !== 'conversation_failed') {
+      publishQueryFact(
+        EVENT_NAMES.CANCEL,
+        {
+          task_id: this.state.input.queryEndState.requestSetId,
+          prompt_id: this.state.input.params.promptId,
+          cancel_origin: 'programmatic',
+          cancel_source: reason,
+        },
+        this.state.input.config,
+      );
+    }
     // Handlers read the shared signal; the event tells them it happened.
     this.state.control.abort.abort(signalReason);
     this.bus.publish(
@@ -284,6 +300,7 @@ async function* listen(
     | 'selectInput'
     | 'startupMemoryPrefix'
     | 'runInContext'
+    | 'compressionTelemetry'
     | 'params'
   >,
   signal: AbortSignal,
@@ -329,6 +346,7 @@ async function* listen(
       startupMemoryPrefix: buildStartupMemoryPrefix(
         options.startupMemoryContext,
       ),
+      compressionTelemetry: createCompressionTelemetryContext(),
       runInContext: captureAsyncContext(),
     },
     {
@@ -338,6 +356,7 @@ async function* listen(
         toolsInFlight: false,
         finishing: false,
         businessFinishStarted: false,
+        loopIterationReported: false,
       },
       runtime: createHistoryOnlyRuntimeState({ history: [] }),
       toolUseContext: { signal },
@@ -394,7 +413,7 @@ async function* listen(
 }
 
 /**
- * The outer query generator: turn lifecycle and QueryEnd around
+ * The outer query generator: turn lifecycle, trace span and QueryEnd around
  * the listener. Synchronous validation stays in query(); nothing is submitted
  * before the first next().
  */
@@ -413,9 +432,11 @@ async function* runQuery(
       requestPreparationTiming: new RequestPreparationTiming(performance.now()),
     };
   }
+  options.requestPreparationTiming?.markAgentStart();
   const { sessionId } = options;
   const signal = options.signal ?? new AbortController().signal;
-  const taskRunStats = new TaskRunStatsAccumulator();
+  const taskTelemetry = new TaskTelemetryAccumulator(options.config, sessionId);
+  const queryStatistics = new QueryStatistics();
   const turn = new QueryTurn({
     turnId: options.promptId,
     sessionId,
@@ -425,7 +446,8 @@ async function* runQuery(
     isSubagent: options.isSubagent,
     signal,
     modules: [
-      taskRunStats.turnHookModule,
+      queryStatistics.turnHookModule,
+      taskTelemetry.turnHookModule,
       ...(options.turnHookFactories ?? []).map((createModule) =>
         createModule(),
       ),
@@ -437,18 +459,20 @@ async function* runQuery(
     model: initialModel,
   };
 
-  const stream = await listen(
-    options,
-    control,
-    {
-      sessionId,
-      parentQueryId: options.parentQueryId,
-      turn,
-      taskRunStats,
-      queryEndState,
-    },
-    signal,
-  );
+  const stream = await (async () =>
+    listen(
+      options,
+      control,
+      {
+        sessionId,
+        parentQueryId: options.parentQueryId,
+        turn,
+        taskTelemetry,
+        queryStatistics,
+        queryEndState,
+      },
+      signal,
+    ))();
 
   const startedCommandUuids = new Set<string>();
   let fallbackReason: Terminal['reason'] = 'abort';
@@ -468,6 +492,10 @@ async function* runQuery(
     const terminal = result.value;
     // The consumer closed while a next() was pending.
     if (!terminal) return undefined as never;
+    options.requestPreparationTiming?.turn.terminal(
+      terminal.reason,
+      terminal.error,
+    );
     fallbackReason = terminal.reason;
     const terminalState =
       terminal.reason === 'end_turn' || terminal.reason === 'max_turns'
@@ -483,6 +511,7 @@ async function* runQuery(
     return terminal;
   } catch (error) {
     fallbackReason = isCancellationError(error, signal) ? 'abort' : 'error';
+    options.requestPreparationTiming?.turn.terminal(fallbackReason);
     queryEndState.reason ??= fallbackReason;
     throw error;
   } finally {
@@ -506,6 +535,7 @@ async function* runQuery(
           queryEndState.reason ?? fallbackReason,
         );
       } finally {
+        if (ownsTiming) options.requestPreparationTiming?.turn.finish();
         if (control.state) {
           control.runtime?.store.delete(control.state.input.queryId);
         }

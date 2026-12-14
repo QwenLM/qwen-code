@@ -41,13 +41,12 @@ public final class WorkspaceRuntimeResolver {
     private final Map<Storage, Mount> mounts = new LinkedHashMap<>();
     private final String boundSessionIsolationClass;
     private final boolean local;
+    private final boolean privateRootEnabled;
     private final boolean measuredTools;
     private final boolean webTerminal;
     private final boolean externalExecutionConfigured;
     private final ManagedAgentSettings.ManagedExtensions managedExtensions;
-    // Optional: when wired, the capability hint also requires the Session's
-    // recorded binding to already carry the terminal digest, so it never
-    // advertises a terminal the relay's admission would refuse.
+    // The capability hints use the Session's recorded binding, not its next resolved placement.
     private volatile RuntimeBindingRepository bindingRepository;
 
     public void setBindingRepository(
@@ -85,7 +84,9 @@ public final class WorkspaceRuntimeResolver {
         var broker = properties.getRuntimeBroker();
         this.local = RuntimeProviderKinds.LOCAL_PROCESS.equals(broker.getProvisioner());
         this.boundSessionIsolationClass = broker.getBoundSessionIsolationClass();
-        if (WorkspaceExecutionProfile.MEASURED_CAPABILITY_DIGEST.equals(
+        this.privateRootEnabled = broker.privateRootfs() != null;
+        if (WorkspaceExecutionProfile.isConfined(properties.getHarness().getCapabilityDigest())
+                || WorkspaceExecutionProfile.MEASURED_CAPABILITY_DIGEST.equals(
                         properties.getHarness().getCapabilityDigest())
                 || WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST.equals(
                         properties.getHarness().getCapabilityDigest())
@@ -126,6 +127,10 @@ public final class WorkspaceRuntimeResolver {
         }
     }
 
+    boolean privateRootEnabled() {
+        return privateRootEnabled;
+    }
+
     public Resolved resolve(String sessionId) {
         return resolve(sessionId, null);
     }
@@ -141,7 +146,14 @@ public final class WorkspaceRuntimeResolver {
     private Resolved resolve(String sessionId, RuntimeLifecycleAuthority lifecycle, boolean hook) {
         SessionRecord session = sessions.findSessionById(sessionId)
                 .orElseThrow(WorkspaceExecutionStore::unavailable);
+        boolean confined = WorkspaceToolProfiles.CONFINED_SHELL.equals(session.toolProfile());
+        if (confined && (!privateRootEnabled || !local)) {
+            throw WorkspaceExecutionProfile.confinementUnavailable();
+        }
         if (authority.isExternal(session.workspace())) {
+            if (confined) {
+                throw WorkspaceExecutionProfile.confinementDenied();
+            }
             boolean executable = WorkspaceToolProfiles.isPublicShell(session.toolProfile());
             if (executable && !externalExecutionConfigured || hook && !executable
                     || externalRegistrations == null || !Set.of("session", "workspace").contains(boundSessionIsolationClass)) {
@@ -170,6 +182,9 @@ public final class WorkspaceRuntimeResolver {
         }
         ContextBinding binding = session.workspace();
         if (ssh != null && ssh.runtimeStorage(binding) != null) {
+            if (confined) {
+                throw WorkspaceExecutionProfile.confinementDenied();
+            }
             if (hook && !managedExtensions.isEnabled()) {
                 throw WorkspaceExecutionStore.unavailable();
             }
@@ -183,7 +198,14 @@ public final class WorkspaceRuntimeResolver {
             throw WorkspaceExecutionStore.unavailable();
         }
         verifyMountIntact(mount);
-        String digest = extensionDigest(System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("mac") ? "darwin" : System.getProperty("os.name", "").toLowerCase(Locale.ROOT));
+        if (privateRootEnabled && (!confined || hook || !".".equals(binding.getCwdRelative())
+                || !"session".equals(boundSessionIsolationClass) || !"qwen-code".equals(session.agentId())
+                || session.agentDefinitionDigest() != null || session.publicChildAgentsVersion() != 0)) {
+            throw WorkspaceExecutionProfile.confinementDenied();
+        }
+        String digest = confined ? WorkspaceExecutionProfile.PRIVATE_ROOT_CAPABILITY_DIGEST
+                : extensionDigest(System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("mac")
+                        ? "darwin" : System.getProperty("os.name", "").toLowerCase(Locale.ROOT));
         if (webTerminal && WorkspaceExecutionProfile.MEASURED_CAPABILITY_DIGEST.equals(digest)) {
             digest = WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST;
         }
@@ -221,10 +243,28 @@ public final class WorkspaceRuntimeResolver {
         // The relay admits only a binding already recorded at the terminal
         // digest; the hint must not be wider than that admission. Without a
         // wired repository (isolated unit contexts) the placement check stands.
-        var repository = this.bindingRepository;
+        var repository = bindingRepository;
         if (repository == null) {
             return true;
         }
+        var latest = latestReadyBinding(repository, session);
+        return latest != null && WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST.equals(
+                latest.getRequest().getScope().getCapabilityDigest());
+    }
+
+    public boolean externalUserShellCapable(SessionRecord session) {
+        var repository = bindingRepository;
+        if (repository == null || session.workspace() == null) {
+            return false;
+        }
+        var latest = latestReadyBinding(repository, session);
+        return latest != null && latest.getLease() != null
+                && WorkspaceTerminalRelayService.isExternalUserShellDigest(
+                        latest.getRequest().getScope().getCapabilityDigest());
+    }
+
+    private static RuntimeBindingRecord latestReadyBinding(
+            RuntimeBindingRepository repository, SessionRecord session) {
         try {
             // Page to exhaustion exactly like the relay's admission
             // (RuntimeBindingRegistry.findLatestBindingByHarnessSession): the
@@ -255,10 +295,9 @@ public final class WorkspaceRuntimeResolver {
             return latest != null
                     && !latest.isDrainRequested()
                     && latest.getRequest() != null
-                    && WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST.equals(
-                            latest.getRequest().getScope().getCapabilityDigest());
+                    && latest.getRequest().getScope() != null ? latest : null;
         } catch (RuntimeException error) {
-            return false;
+            return null;
         }
     }
 

@@ -9,7 +9,7 @@ import { renderWithProviders } from '../../test-utils/render.js';
 import { describe, it, expect, vi } from 'vitest';
 import { StatsDisplay } from './StatsDisplay.js';
 import * as SessionContext from '../contexts/SessionContext.js';
-import { type SessionStats } from '../contexts/SessionContext.js';
+import { type SessionMetrics } from '../contexts/SessionContext.js';
 import { ToolCallDecision, LlmRole } from '@qwen-code/core';
 
 // Mock the context to provide controlled data for testing
@@ -23,12 +23,12 @@ vi.mock('../contexts/SessionContext.js', async (importOriginal) => {
 
 const useSessionStatsMock = vi.mocked(SessionContext.useSessionStats);
 
-const renderWithMockedStats = async (stats: SessionStats) => {
+const renderWithMockedStats = async (metrics: SessionMetrics) => {
   useSessionStatsMock.mockReturnValue({
     stats: {
       sessionId: 'test-session-id',
       sessionStartTime: new Date(),
-      stats,
+      metrics,
       lastPromptTokenCount: 0,
       promptCount: 5,
     },
@@ -42,10 +42,10 @@ const renderWithMockedStats = async (stats: SessionStats) => {
   });
 };
 
-// Helper to create stats with default zero values
-const createTestStats = (
-  overrides: Partial<SessionStats> = {},
-): SessionStats => ({
+// Helper to create metrics with default zero values
+const createTestMetrics = (
+  overrides: Partial<SessionMetrics> = {},
+): SessionMetrics => ({
   models: {},
   tools: {
     totalCalls: 0,
@@ -78,9 +78,9 @@ describe('<StatsDisplay />', () => {
 
   // skip: 现存失败
   it.skip('renders only the Performance section in its zero state', async () => {
-    const zeroStats = createTestStats();
+    const zeroMetrics = createTestMetrics();
 
-    const { lastFrame } = await renderWithMockedStats(zeroStats);
+    const { lastFrame } = await renderWithMockedStats(zeroMetrics);
     const output = lastFrame();
 
     expect(output).toContain('Performance');
@@ -90,7 +90,7 @@ describe('<StatsDisplay />', () => {
 
   // skip: 现存失败
   it.skip('renders a table with two models correctly', async () => {
-    const stats = createTestStats({
+    const metrics = createTestMetrics({
       models: {
         'gemini-2.5-pro': {
           api: { totalRequests: 3, totalErrors: 0, totalLatencyMs: 15000 },
@@ -121,7 +121,7 @@ describe('<StatsDisplay />', () => {
       },
     });
 
-    const { lastFrame } = await renderWithMockedStats(stats);
+    const { lastFrame } = await renderWithMockedStats(metrics);
     const output = lastFrame();
 
     expect(output).toContain('Performance');
@@ -136,7 +136,7 @@ describe('<StatsDisplay />', () => {
 
   // skip: 现存失败
   it.skip('renders role breakdown correctly under models', async () => {
-    const stats = createTestStats({
+    const metrics = createTestMetrics({
       models: {
         'gemini-2.5-flash': {
           api: { totalRequests: 10, totalErrors: 0, totalLatencyMs: 10000 },
@@ -183,7 +183,7 @@ describe('<StatsDisplay />', () => {
       },
     });
 
-    const { lastFrame } = await renderWithMockedStats(stats);
+    const { lastFrame } = await renderWithMockedStats(metrics);
     const output = lastFrame();
 
     expect(output).toContain('gemini-2.5-flash');
@@ -197,7 +197,7 @@ describe('<StatsDisplay />', () => {
 
   // skip: 现存失败
   it.skip('renders all sections when all data is present', async () => {
-    const stats = createTestStats({
+    const metrics = createTestMetrics({
       models: {
         'gemini-2.5-pro': {
           api: { totalRequests: 1, totalErrors: 0, totalLatencyMs: 100 },
@@ -241,7 +241,7 @@ describe('<StatsDisplay />', () => {
       },
     });
 
-    const { lastFrame } = await renderWithMockedStats(stats);
+    const { lastFrame } = await renderWithMockedStats(metrics);
     const output = lastFrame();
 
     expect(output).toContain('Performance');
@@ -254,7 +254,7 @@ describe('<StatsDisplay />', () => {
   describe('Conditional Rendering Tests', () => {
     // skip: 现存失败
     it.skip('hides User Agreement when no decisions are made', async () => {
-      const stats = createTestStats({
+      const metrics = createTestMetrics({
         tools: {
           totalCalls: 2,
           totalSuccess: 1,
@@ -283,7 +283,7 @@ describe('<StatsDisplay />', () => {
         },
       });
 
-      const { lastFrame } = await renderWithMockedStats(stats);
+      const { lastFrame } = await renderWithMockedStats(metrics);
       const output = lastFrame();
 
       expect(output).toContain('Interaction Summary');
@@ -294,7 +294,7 @@ describe('<StatsDisplay />', () => {
 
     // skip: 现存失败
     it.skip('hides Efficiency section when cache is not used', async () => {
-      const stats = createTestStats({
+      const metrics = createTestMetrics({
         models: {
           'gemini-2.5-pro': {
             api: { totalRequests: 1, totalErrors: 0, totalLatencyMs: 100 },
@@ -312,7 +312,7 @@ describe('<StatsDisplay />', () => {
         },
       });
 
-      const { lastFrame } = await renderWithMockedStats(stats);
+      const { lastFrame } = await renderWithMockedStats(metrics);
       const output = lastFrame();
 
       expect(output).toMatchSnapshot();
@@ -322,7 +322,7 @@ describe('<StatsDisplay />', () => {
   describe('Conditional Color Tests', () => {
     // skip: 现存失败
     it.skip('renders success rate in green for high values', async () => {
-      const stats = createTestStats({
+      const metrics = createTestMetrics({
         tools: {
           totalCalls: 10,
           totalSuccess: 10,
@@ -337,13 +337,13 @@ describe('<StatsDisplay />', () => {
           byName: {},
         },
       });
-      const { lastFrame } = await renderWithMockedStats(stats);
+      const { lastFrame } = await renderWithMockedStats(metrics);
       expect(lastFrame()).toMatchSnapshot();
     });
 
     // skip: 现存失败
     it.skip('renders success rate in yellow for medium values', async () => {
-      const stats = createTestStats({
+      const metrics = createTestMetrics({
         tools: {
           totalCalls: 10,
           totalSuccess: 9,
@@ -358,13 +358,13 @@ describe('<StatsDisplay />', () => {
           byName: {},
         },
       });
-      const { lastFrame } = await renderWithMockedStats(stats);
+      const { lastFrame } = await renderWithMockedStats(metrics);
       expect(lastFrame()).toMatchSnapshot();
     });
 
     // skip: 现存失败
     it.skip('renders success rate in red for low values', async () => {
-      const stats = createTestStats({
+      const metrics = createTestMetrics({
         tools: {
           totalCalls: 10,
           totalSuccess: 5,
@@ -379,7 +379,7 @@ describe('<StatsDisplay />', () => {
           byName: {},
         },
       });
-      const { lastFrame } = await renderWithMockedStats(stats);
+      const { lastFrame } = await renderWithMockedStats(metrics);
       expect(lastFrame()).toMatchSnapshot();
     });
   });
@@ -387,7 +387,7 @@ describe('<StatsDisplay />', () => {
   describe('Code Changes Display', () => {
     // skip: 现存失败
     it.skip('displays Code Changes when line counts are present', async () => {
-      const stats = createTestStats({
+      const metrics = createTestMetrics({
         tools: {
           totalCalls: 1,
           totalSuccess: 1,
@@ -407,7 +407,7 @@ describe('<StatsDisplay />', () => {
         },
       });
 
-      const { lastFrame } = await renderWithMockedStats(stats);
+      const { lastFrame } = await renderWithMockedStats(metrics);
       const output = lastFrame();
 
       expect(output).toContain('Code Changes:');
@@ -418,7 +418,7 @@ describe('<StatsDisplay />', () => {
 
     // skip: 现存失败
     it.skip('hides Code Changes when no lines are added or removed', async () => {
-      const stats = createTestStats({
+      const metrics = createTestMetrics({
         tools: {
           totalCalls: 1,
           totalSuccess: 1,
@@ -434,7 +434,7 @@ describe('<StatsDisplay />', () => {
         },
       });
 
-      const { lastFrame } = await renderWithMockedStats(stats);
+      const { lastFrame } = await renderWithMockedStats(metrics);
       const output = lastFrame();
 
       expect(output).not.toContain('Code Changes:');
@@ -443,11 +443,11 @@ describe('<StatsDisplay />', () => {
   });
 
   describe('Title Rendering', () => {
-    const zeroStats = createTestStats();
+    const zeroMetrics = createTestMetrics();
 
     // skip: 现存失败
     it.skip('renders the default title when no title prop is provided', async () => {
-      const { lastFrame } = await renderWithMockedStats(zeroStats);
+      const { lastFrame } = await renderWithMockedStats(zeroMetrics);
       const output = lastFrame();
       expect(output).toContain('Session Stats');
       expect(output).not.toContain('Agent powering down');
@@ -460,7 +460,7 @@ describe('<StatsDisplay />', () => {
         stats: {
           sessionId: 'test-session-id',
           sessionStartTime: new Date(),
-          stats: zeroStats,
+          metrics: zeroMetrics,
           lastPromptTokenCount: 0,
           promptCount: 5,
         },
@@ -482,13 +482,13 @@ describe('<StatsDisplay />', () => {
 
   describe('User Identity Display', () => {
     it('renders User row with Auth Method', async () => {
-      const stats = createTestStats();
+      const metrics = createTestMetrics();
 
       useSessionStatsMock.mockReturnValue({
         stats: {
           sessionId: 'test-session-id',
           sessionStartTime: new Date(),
-          stats,
+          metrics,
           lastPromptTokenCount: 0,
           promptCount: 5,
         },
@@ -511,13 +511,13 @@ describe('<StatsDisplay />', () => {
     });
 
     it('renders User row with API Key and no Tier', async () => {
-      const stats = createTestStats();
+      const metrics = createTestMetrics();
 
       useSessionStatsMock.mockReturnValue({
         stats: {
           sessionId: 'test-session-id',
           sessionStartTime: new Date(),
-          stats,
+          metrics,
           lastPromptTokenCount: 0,
           promptCount: 5,
         },

@@ -32,7 +32,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.evidenceUnavailable;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.MAX_CAS_ATTEMPTS;
@@ -99,10 +99,19 @@ final class RuntimeExecutionDispatcher {
         this.scheduler = scheduler;
         this.renewalScheduler = renewalScheduler;
         this.closed = closed;
+        // The renewal pool also offloads the shared-dispatch occupant
+        // reconcile: it is a separate multi-thread executor, so a blocking
+        // repository read there never occupies the single-threaded
+        // coordination scheduler that must run the deadline watchdog.
         this.sharedDispatchWait = new SharedDispatchWait(bindingRegistry,
-                bindingRepository, executionRepository, scheduler,
-                this::dispatchClaimed, brokerOwnerId, dispatchLeaseDuration,
-                v3ResultWindow, clock, closed);
+                executionState, bindingRepository, executionRepository, scheduler,
+                renewalScheduler, this::dispatchClaimed, brokerOwnerId,
+                dispatchLeaseDuration, v3ResultWindow, clock, closed);
+    }
+
+    void setSharedSlotOccupantReconciler(
+            SharedDispatchWait.OccupantReconciler reconciler) {
+        sharedDispatchWait.setOccupantReconciler(reconciler);
     }
 
     boolean isInvoking(String executionCallId) {
@@ -549,14 +558,12 @@ final class RuntimeExecutionDispatcher {
     }
 
     private final class DispatchRenewal implements AutoCloseable {
-        // Same virtual-thread rule as BindingRenewal: guarded repository
-        // calls must not pin the caller's carrier while they block.
-        private final ReentrantLock monitor = new ReentrantLock();
+        private final AtomicBoolean stopped = new AtomicBoolean();
+        private final AtomicReference<ScheduledFuture<?>> task = new AtomicReference<>();
         private final ToolExecutionRecord original;
         private final SessionContext context;
         private final RuntimePublicationGrant grant;
         private final CompletionStage<String> externalChannel;
-        private ScheduledFuture<?> task;
 
         DispatchRenewal(ToolExecutionRecord original, SessionContext context,
                 RuntimePublicationGrant grant, CompletionStage<String> externalChannel) {
@@ -567,64 +574,54 @@ final class RuntimeExecutionDispatcher {
         }
 
         void start() {
-            monitor.lock();
-            try {
-                long delay = renewalDelayMillis(dispatchLeaseDuration);
-                task = renewalScheduler.scheduleWithFixedDelay(this::renew,
-                        delay, delay, TimeUnit.MILLISECONDS);
-            } finally {
-                monitor.unlock();
+            if (stopped.get()) {
+                return;
+            }
+            long delay = renewalDelayMillis(dispatchLeaseDuration);
+            ScheduledFuture<?> scheduled = renewalScheduler.scheduleWithFixedDelay(this::renew,
+                    delay, delay, TimeUnit.MILLISECONDS);
+            task.set(scheduled);
+            if (stopped.get()) {
+                scheduled.cancel(false);
             }
         }
 
         private void renew() {
-            monitor.lock();
+            if (stopped.get() || closed.get()) {
+                close();
+                return;
+            }
             try {
-                if (closed.get()) {
-                    closeLocked();
-                    return;
+                ToolExecutionRecord renewed =
+                        executionRepository.renewDispatch(
+                                original.getExecutionCallId(), brokerOwnerId,
+                                original.getDispatchGeneration(), dispatchLeaseDuration);
+                if (renewed == null) {
+                    executionRepository.claimDispatch(original.getExecutionCallId(),
+                            brokerOwnerId, dispatchLeaseDuration);
+                    close();
+                } else if (!renewed.sameIdentity(original) || !renewed.sameAuthorization(original)
+                        || !ownsDispatch(renewed, original)) {
+                    close();
+                } else {
+                    externalShellLane.renewChannel(context, original, grant,
+                            externalChannel, closed);
                 }
-                try {
-                    ToolExecutionRecord renewed =
-                            executionRepository.renewDispatch(
-                                    original.getExecutionCallId(), brokerOwnerId,
-                                    original.getDispatchGeneration(), dispatchLeaseDuration);
-                    if (renewed == null) {
-                        executionRepository.claimDispatch(original.getExecutionCallId(),
-                                brokerOwnerId, dispatchLeaseDuration);
-                        closeLocked();
-                    } else if (!renewed.sameIdentity(original) || !renewed.sameAuthorization(original)
-                            || !ownsDispatch(renewed, original)) {
-                        closeLocked();
-                    } else {
-                        externalShellLane.renewChannel(context, original, grant,
-                                externalChannel, closed);
-                    }
-                } catch (RuntimeException exception) {
-                    if (exception instanceof RuntimeBrokerException failure && !failure.isRetryable()
-                            && "runtime_admission_closed".equals(failure.getCode())) {
-                        closeLocked();
-                    }
-                    // A transient repository failure does not prove claim loss.
+            } catch (RuntimeException exception) {
+                if (exception instanceof RuntimeBrokerException failure && !failure.isRetryable()
+                        && "runtime_admission_closed".equals(failure.getCode())) {
+                    close();
                 }
-            } finally {
-                monitor.unlock();
+                // A transient repository failure does not prove claim loss.
             }
         }
 
         @Override
         public void close() {
-            monitor.lock();
-            try {
-                closeLocked();
-            } finally {
-                monitor.unlock();
-            }
-        }
-
-        private void closeLocked() {
-            if (task != null) {
-                task.cancel(false);
+            stopped.set(true);
+            ScheduledFuture<?> scheduled = task.getAndSet(null);
+            if (scheduled != null) {
+                scheduled.cancel(false);
             }
         }
     }

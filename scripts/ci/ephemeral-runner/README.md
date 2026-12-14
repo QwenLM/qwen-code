@@ -144,9 +144,10 @@ used for a trial. Runner and base versions need routine security updates.
 
 ## Configure the manager
 
-Run one manager on each host, managing only that host's Docker socket. Give each
-host a unique `poolId`; matching runner labels let GitHub share work across the
-hosts without a central scheduler. `slots` is a per-host limit, not a fleet total.
+Run one manager per execution host, using its local Docker socket or SSH from a
+separate control machine. Give each host a unique `poolId`; matching runner
+labels let GitHub share work without a central scheduler. `slots` is a per-host
+limit, not a fleet total.
 Runner display names use `ecs-qwen-<poolId>-<slot>-<suffix>`, with two-digit
 slots and an eight-hex-character suffix, for example
 `ecs-qwen-hz4-ephemeral-01-1a2b3c4d`. The suffix is fresh for every
@@ -171,9 +172,10 @@ root with mode `600`, inside the root-only configuration directory. The supplied
 systemd unit loads this file; do not put it in shell history, config JSON, job
 environments or the repository. Replace it and restart the service to rotate or
 renew the token. The service fails startup if `GH_TOKEN` is missing. Docker child
-environments are allowlisted, and only the one-time JIT configuration enters a
-job container. Host root and Docker administrators are trusted and can access
-host credentials; ordinary container isolation does not change that boundary.
+environments are allowlisted; the manager passes one-time JIT configuration,
+not its PAT, to the runner container. In same-host mode, host root and Docker
+administrators can access the manager PAT; ordinary container isolation does
+not protect it.
 
 Copy `config.example.json` to `/etc/qwen-ephemeral-runner/config.json` and
 replace the placeholders: repository, actual runner group ID, unique host/pool
@@ -186,6 +188,65 @@ example runs one slot; the manager accepts up to 64 slots per host, and the
 pools on hz4 and hz5 run twenty slots each as of 2026-11-15 (hz4 maintained
 thirty when this was written). Keep capacity conservative until real CI execution and resource use are stable. Restrict configuration and
 credential directories to the manager account.
+
+### Remote control over SSH (control plane / execution host separation)
+
+To keep `GH_TOKEN`, state files, and logs off the untrusted execution host, run
+`manager.mjs` on a separate trusted control machine (Linux or macOS) and set
+`dockerHost` instead of `dockerSocket`:
+
+```json
+{
+  "dockerHost": "ssh://runner-ctl@hz15"
+}
+```
+
+`dockerHost` accepts `ssh://[user@]host[:port]` only (mutually exclusive with
+`dockerSocket`, no embedded password). In remote mode the manager:
+
+- passes `DOCKER_HOST` and `SSH_AUTH_SOCK` to `docker` while still stripping
+  `GH_TOKEN` / `GITHUB_TOKEN` from both `docker` and `ssh` child environments;
+- checks the remote Docker root disk over `ssh` (`df -Pk`) instead of reading
+  the local filesystem;
+- polls `docker inspect` every 5 seconds instead of holding one long-lived
+  `docker wait` SSH session per slot;
+- falls back to a PID lockfile when `flock` is unavailable (such as on macOS).
+
+A control machine drives Docker entirely over SSH and therefore needs no Docker
+daemon: install Node 22, `gh`, the Docker CLI (client only), and an OpenSSH
+client. The shipped `qwen-ephemeral-runner.service` unit carries
+`Requires=docker.service` and `After=docker.service` for the same-host
+deployment. On a dedicated control machine without Docker, do not use that
+unit as-is. For a foreground smoke check, source the credentials file first:
+
+```sh
+set -a; . /etc/qwen-ephemeral-runner/credentials.env; set +a
+node scripts/ci/ephemeral-runner/manager.mjs /etc/qwen-ephemeral-runner/config.json
+```
+
+macOS ships no `flock`, so the manager uses the PID-lockfile fallback there.
+For a persistent pool, use a host-local supervisor rather than an interactive
+SSH session. On Linux, adapt the shipped unit by removing its Docker service
+dependencies; keep its credentials, restart and drain settings. On macOS,
+configure launchd to start and restart the manager and allow a SIGTERM drain.
+
+Configure SSH connection multiplexing in the control machine's `~/.ssh/config`
+for the execution host with a `ControlPath` (`ControlMaster auto`,
+`ControlPath ~/.ssh/cm-%C`, `ControlPersist 60s`): without a `ControlPath`
+OpenSSH opens a fresh connection per `docker` call rather than reusing a master
+socket. Multiplexing and the manager's hardcoded `-o BatchMode=yes` both need a
+passphrase-free key or a reachable local agent. On the execution-host alias,
+set `ForwardAgent no` and `StrictHostKeyChecking yes`. Verify the host key
+through a trusted provisioning channel before adding it to the control
+machine's `known_hosts`. Restrict network rules so the execution host cannot
+initiate connections back to the control machine.
+
+The lock protects only one local state directory, not the remote pool across
+machines. On cutover or rollback, disable automatic restarts and boot startup
+on the old controller, then stop it with a drain and reconcile its slot state,
+containers, and runner registrations before starting the replacement. After a
+shared-host cutover, revoke the PAT formerly stored on the ECS host, remove its
+credential files and copies, and use a fresh credential on the controller.
 
 If the host requires an HTTP proxy for external access (GitHub, npm, etc.),
 optionally add a `proxy` object to the config:
@@ -212,7 +273,9 @@ can finish even if the container was already near that age. After this age the
 manager checks the recorded GitHub runner ID/name and online status every five
 minutes. An unavailable, offline or mismatched registration logs `WATCHDOG ALERT`
 and keeps the container. Job runtime limits belong to the workflow's
-`timeout-minutes` (currently 45–90 minutes for the routed jobs).
+`timeout-minutes`, with lane-specific limits: visual capture currently allows
+120 minutes on its self-hosted arms, while Managed Host retains its separate
+90-minute pool ceiling.
 
 Only a confirmed container exit triggers normal replacement. A failed
 `docker wait` client is checked against Docker state and retried rather than
@@ -274,6 +337,18 @@ after installing that exact source.
 Upgrading: `stallAlertRetries`, the earlier retry-count threshold, is no longer
 read. A config that still carries it has no effect and falls back to the
 1800 s default, so set `stallAlertSeconds` explicitly if you had tuned it.
+The flock target moved from `manager.lock` to `manager.lock.flock`. The two
+versions do not exclude each other. On both upgrade and rollback, stop the
+running manager and let its drain finish before starting the replacement.
+
+If startup reports that `manager.lock.reclaim` already exists, another
+manager is reclaiming a stale lock or was interrupted while doing so. Stop
+all managers using that state directory before removing the empty
+`manager.lock.reclaim` directory, then start one manager.
+If startup instead refuses a live PID in `manager.lock`, check that the PID
+belongs to the manager for this state directory. If it was reused by an
+unrelated process, stop all managers using the directory and disable their
+automatic restarts before removing the stale `manager.lock` file.
 
 ## Install and operate
 
@@ -298,8 +373,9 @@ sudo systemctl status qwen-ephemeral-runner.service
 sudo journalctl -u qwen-ephemeral-runner.service -f
 ```
 
-systemd restarts an unexpectedly exited manager after ten seconds, including a
-clean exit. An explicit `systemctl stop` leaves it stopped. This is process
+The supplied same-host systemd unit restarts an unexpectedly exited manager
+after ten seconds, including a clean exit. An explicit `systemctl stop`
+leaves it stopped. This is process
 supervision, not hang detection; inspect the journal and runner availability if
 slots are not replenishing.
 
@@ -387,6 +463,94 @@ of this pool's consumers, `ci.yml`'s `pr_test_runner` included, still queue
 until the pool is restored (#16514). Details, the unsplit 90-minute ceiling (the
 fleet has no baked Chromium) and the `RUNNER_TEMP` clearing the fleet's
 job-surviving temp dir requires: [disposable container runners design](../../../docs/design/2026-11-07-ephemeral-container-runners.md).
+
+Update 2026-12-01: the visual capture budget rises from 90 to 120 minutes on
+both self-hosted arms. The upstream maintainer kill-switch hosted fallback
+stays 45, and Managed Host keeps its separate ceilings. A copied workflow
+running in a foreign repository is skipped by the capture job's job-level
+`github.repository == 'QwenLM/qwen-code'` guard; it does not actually select
+`ubuntu-latest` with 120. The timeout expression has no repository term, so
+that job guard is load-bearing and unchanged. No new fork trust or ownership
+rule is introduced. See the
+[budget update](../../../docs/design/2026-11-07-ephemeral-container-runners.md#capture-budget-update-2026-12-01)
+for the repeated 90-minute cancellations and the job-level guard rationale.
+
+The base is independently shallow-cloned, so its staging step imports the PR
+head object locally before comparing the production tree; a missing head object
+is not mistaken for a production no-delta. Its staging helper executes from the
+head checkout, not from the older base checkout. Except for the capture recipe, its
+meta-test and accompanying docs, every other repository input must match the
+base, including aliased runtime dependencies in other packages. A compatible
+backport updates only the corrected spec. The new upstream
+exec-tool-code-view.spec.ts is injected only when missing, and is the one
+additional scenario accepted alongside that correction; any other coupled
+helper changes preserve the base files. A head deletion still preserves the
+historical fixture.
+
+The staging step publishes layout and touch-menu signatures separately. It
+recognizes the current 85% layout without inline Pin and the historical 70%
+layout with inline Pin. Comments and quoted strings are not treated as layout
+signatures; mixed-width or unrecognized layouts produce `unknown`, never a
+forced legacy decision. Only an explicitly identified historical layout keeps
+legacy width and inline-Pin expectations. Current, touch-integrated layouts
+retain the current 85% and action-sheet assertions.
+
+`baseIncludeSessionList` is computed after staging. Coarse-pointer width rules
+are considered separately from fine-only conditions, and unrecognized inline-action forms do not prove that inline Pin is absent. Before capture includes the
+mobile scene only when the layout is recognized, that scene exists as a
+regular file, and—for a current layout—the final fixture declares base-layout
+capabilities; copy success alone does not make an incompatible spec eligible. Additional unsupported media/support constraints keep layout unknown, and a production/runtime delta keeps a missing mobile scenario out of the base. Degradation
+that retains a protocol-unaware current-layout fixture skips only its
+incompatible before scene. Unknown or missing output makes the selector exclude
+only that scene, including when base already carries the old spec, while other before
+scenarios and all after captures continue. A compatible newly injected scene is
+included; a missing or rolled-back scene is not.
+
+New scenarios/helpers are staged into sibling temporary files before any are
+moved. If any required copy or rename fails, files newly injected by that group
+are rolled back and their temporary files are removed without deleting existing
+base files, and the subsequent compatible backport is not attempted. A directory
+or other unsuitable scenario target stops that group with one warning rather
+than retrying a failed replacement. A compatible single-scenario backport keeps
+its own atomic sibling-copy replacement.
+
+Layout recognition evaluates direct width/min-width declarations on the
+recognized sidebar selectors in a single source-order pass (`!important` and
+`inline-size`/`min-inline-size` fail closed to `unknown`). Conditional current
+widths come from a root-level pure `@media(pointer:coarse)` query or the
+historical root-level `@media(hover:none)and(pointer:coarse)` (in either
+feature order, including equivalent single-line blocks with one or more rules
+or compact `}@media`), while bare `@media(hover:none)` stays `unknown`. A
+non-85% coarse override, a root sidebar width after a coarse 85% block, or
+mixed root 70% and 85% widths fail closed to `unknown`, while unrelated media
+cannot hide a known root-level 70% or 85% width. Selector
+lists or other unsupported selectors whose subject targets `.sidebar`
+(single- or multi-line), unrecognized nested contexts, `@media` blocks nested
+inside a sidebar rule, unrelated selectors or properties, and ambiguous
+inline-action declarations (missing/duplicate matches, missing `=`, or
+non-literal initializers) cannot establish
+compatibility independently; descendant rules targeting child elements under
+`.sidebar` do not falsify sidebar width. The desktop session-title assertion
+keeps `>120` on current/after layouts and applies an explicit `>100`
+compatibility bound only on confirmed `LEGACY_BASE_LAYOUT` captures (historical
+baseline `39f15664e3a` rendered 108px with inline Pin). Every missing-scenario
+injection now depends on the same exclusion-aware runtime comparison, wholly
+new subsets of supported scenarios/helpers (including adding both mobile and
+exec specs when the density helper already exists) are allowed together, and a
+modified or deleted exec scenario retains coupled base inputs.
+
+The real Git regressions now cover 80 staging invocations, including these
+failure paths, historical `hover: none` + `pointer: coarse` transition layouts,
+non-85% coarse and post-coarse root overrides, compact `}@media`, strict
+inline-action literal checks, simultaneous mobile+exec additions,
+grouped/multiline selectors, compact multi-rule blocks, nested
+media inside sidebar rules, dangling-symlink target rejection, unknown-layout
+injection skipping, mixed-width and comment-only layouts, the historical 0.7
+spelling, supported/unknown helper changes, and the base-before selection with a
+missing output. They verify exact injected scenario/helper contents, the full
+routing/profile matrix, and cleanup and rollback without mixed base fixtures.
+Fetch, comparison and copy failures emit warnings, and staging continues
+best-effort rather than discarding the available after-preview.
 
 Repository variables are unavailable in fork-triggered CI. Existing global
 overrides still work in contexts where their values are available, but cannot

@@ -86,8 +86,32 @@ export class SdkControlClientTransport implements Transport {
     }
 
     // The MCP Client expects responses (and notifications) to arrive via
-    // onmessage. Notifications from the server side would also flow here.
-    this.onmessage?.(response);
+    // onmessage. Outbound notifications (such as notifications/initialized or
+    // notifications/cancelled) resolve with an empty `{ jsonrpc: '2.0' }`
+    // acknowledgment from the SDK bridge; ignore envelopes that carry neither
+    // a response `id` nor a notification/request `method`.
+    if (
+      response &&
+      typeof response === 'object' &&
+      ('id' in response || 'method' in response)
+    ) {
+      this.onmessage?.(response);
+    }
+  }
+
+  /**
+   * Delivers an unsolicited JSON-RPC message (e.g. `notifications/tools/list_changed`
+   * or `notifications/resources/updated`) pushed from the SDK-hosted MCP server.
+   */
+  receive(message: JSONRPCMessage): void {
+    if (this.isClosed) return;
+    if (
+      message &&
+      typeof message === 'object' &&
+      ('id' in message || 'method' in message)
+    ) {
+      this.onmessage?.(message);
+    }
   }
 
   async close(): Promise<void> {

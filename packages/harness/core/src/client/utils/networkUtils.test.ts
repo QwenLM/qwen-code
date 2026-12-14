@@ -406,3 +406,18 @@ describe('network-error-classifier', () => {
     expect(isPreRequestFailurePhase(phase)).toBe(false);
   });
 });
+
+
+describe('Node socket close regression', () => {
+  it.each([false, true])('classifies ERR_SOCKET_CLOSED conservatively (wrapped=%s)', (wrapped) => {
+    const cause = Object.assign(new Error('Socket is closed'), { code: 'ERR_SOCKET_CLOSED' });
+    const error = wrapped ? new Error('request failed', { cause }) : cause;
+    expect(readNetworkFailurePhase(error)).toBe('response_headers');
+    expect(readNetworkFailurePhaseFromErrorCodes(error)).toBe('response_headers');
+    expect(isPreRequestFailurePhase(readNetworkFailurePhase(error))).toBe(false);
+  });
+  it('recognizes the exact Node wording without a code', () => {
+    expect(readNetworkFailurePhase(new Error('Socket is closed'))).toBe('response_headers');
+    expect(readNetworkFailurePhaseFromErrorCodes(new Error('Socket is closed'))).toBeUndefined();
+  });
+});

@@ -30,6 +30,8 @@ export const FILES_MESSAGES_EN = {
   'files.emptyDirectory': 'Empty folder',
   'files.truncated': 'Only the first 2,000 entries are shown',
   'files.loadFailed': 'File browser could not load',
+  'files.previewFailed': 'Failed to preview file',
+  'files.previewAttachmentFailed': 'Failed to preview attachment',
   'files.reloadUnavailable':
     'Reloading could lose your connection or host-page state. Close Files and reopen it after the application is refreshed.',
   'files.close': 'Close Files',
@@ -68,6 +70,8 @@ export const FILES_MESSAGES_ZH = {
   'files.emptyDirectory': '空目录',
   'files.truncated': '仅显示前 2,000 个条目',
   'files.loadFailed': '无法加载文件浏览器',
+  'files.previewFailed': '预览文件失败',
+  'files.previewAttachmentFailed': '预览附件失败',
   'files.reloadUnavailable':
     '重新加载可能丢失连接或宿主页面状态。请关闭文件，待应用刷新后重新打开。',
   'files.close': '关闭文件',

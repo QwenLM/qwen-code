@@ -7,10 +7,12 @@ import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -45,14 +47,14 @@ public class JdbcSessionResourceObjects {
         this.settings = settings;
         DataSourceTransactionManager manager =
                 new DataSourceTransactionManager(jdbc.getDataSource());
-        // finalize runs in its own REQUIRES_NEW transaction so the row lock it takes is released
-        // before the quarantine write; the quarantine then commits in a second REQUIRES_NEW
-        // transaction that survives the fail-closed rollback of the finalize attempt (and of any
-        // surrounding controller transaction).
+        // finalize and quarantine commit in REQUIRES_NEW transactions so the final state update
+        // and any fail-closed digest-mismatch quarantine survive a surrounding rollback.
         this.finalizeTx = new TransactionTemplate(manager);
         this.finalizeTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.finalizeTx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.quarantineTx = new TransactionTemplate(manager);
         this.quarantineTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.quarantineTx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
 
     @Autowired
@@ -113,7 +115,7 @@ public class JdbcSessionResourceObjects {
                 bytes.length, text(row.get("sha256")), bytes);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Allocation allocate(String tenantId, String sessionId, AllocateRequest request) {
         ManagedAgentSettings.SessionResources config = config();
         JournalStoreRows.validateStableId(request.resourceId(), "resourceId", 256);
@@ -132,38 +134,34 @@ public class JdbcSessionResourceObjects {
         }
         // The OSS object path below is scoped by tenant/Session; reads resolve
         // the stored object_key, so this naming identity is not a schema key.
-        List<Map<String, Object>> existing = jdbc.queryForList(
-                "SELECT storage_kind, state, object_key, byte_length, sha256 FROM ma_resource"
-                        + " WHERE tenant_id = ? AND session_id = ? AND resource_id = ? FOR UPDATE",
-                tenantId, sessionId, request.resourceId());
-        if (!existing.isEmpty()) {
-            Map<String, Object> row = existing.getFirst();
-            if ("OSS_OBJECT".equals(row.get("storage_kind"))
-                    && ((Number) row.get("byte_length")).longValue() == request.byteLength()
-                    && request.digest().equals(row.get("sha256"))) {
-                return new Allocation(request.resourceId(), text(row.get("object_key")),
-                        request.byteLength(), request.digest());
-            }
-            throw JournalStoreRows.conflict("managed_session_resource_conflict",
-                    "A resourceId was reused with different content metadata.");
+        Allocation replay = replayAllocation(tenantId, sessionId, request, false);
+        if (replay != null) {
+            return replay;
         }
         String objectKey = config.getOssKeyPrefix() + tenantId + "/" + sessionId + "/"
                 + request.resourceId() + "/" + UUID.randomUUID();
         long now = System.currentTimeMillis();
-        jdbc.update("INSERT INTO ma_resource (tenant_id,"
-                        + " workspace_id, session_id, resource_id, kind, schema_version,"
-                        + " byte_length, sha256, storage_kind, object_key, state, gmt_create)"
-                        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'OSS_OBJECT', ?, 'ALLOCATED', ?)",
-                tenantId, request.workspaceId(), sessionId, request.resourceId(), request.kind(),
-                request.schemaVersion(), request.byteLength(), request.digest(), objectKey, now);
+        try {
+            jdbc.update("INSERT INTO ma_resource (tenant_id,"
+                            + " workspace_id, session_id, resource_id, kind, schema_version,"
+                            + " byte_length, sha256, storage_kind, object_key, state, gmt_create)"
+                            + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'OSS_OBJECT', ?, 'ALLOCATED', ?)",
+                    tenantId, request.workspaceId(), sessionId, request.resourceId(), request.kind(),
+                    request.schemaVersion(), request.byteLength(), request.digest(), objectKey, now);
+        } catch (DuplicateKeyException duplicate) {
+            Allocation raced = replayAllocation(tenantId, sessionId, request, true);
+            if (raced != null) {
+                return raced;
+            }
+            throw duplicate;
+        }
         return new Allocation(request.resourceId(), objectKey, request.byteLength(),
                 request.digest());
     }
 
-    @Transactional
     public void upload(String tenantId, String sessionId, String resourceId, byte[] bytes) {
         config();
-        Map<String, Object> row = lockAllocation(tenantId, sessionId, resourceId);
+        Map<String, Object> row = findAllocation(tenantId, sessionId, resourceId, false);
         if (!"ALLOCATED".equals(row.get("state"))) {
             throw JournalStoreRows.conflict("managed_session_resource_conflict",
                     "The resource allocation is no longer uploadable.");
@@ -177,36 +175,24 @@ public class JdbcSessionResourceObjects {
     public void finalize(String tenantId, String sessionId, String resourceId) {
         config();
         long now = System.currentTimeMillis();
-        // The verify/publish attempt runs in its own REQUIRES_NEW transaction. On a digest
-        // mismatch it returns true and commits (it only read and locked the row), releasing the
-        // row lock so the quarantine write below cannot deadlock against it.
-        boolean mismatch = Boolean.TRUE.equals(finalizeTx.execute(status -> {
-            Map<String, Object> row = lockAllocation(tenantId, sessionId, resourceId);
-            if ("PUBLISHED".equals(row.get("state")) || "REFERENCED".equals(row.get("state"))) {
-                return false;
-            }
-            if (!"ALLOCATED".equals(row.get("state"))) {
-                throw JournalStoreRows.conflict("managed_session_resource_conflict",
-                        "The resource allocation is no longer finalizable.");
-            }
-            String objectKey = text(row.get("object_key"));
-            byte[] bytes;
-            try (InputStream stream = store().open(objectKey, () -> {})) {
-                bytes = stream.readAllBytes();
-            } catch (IOException error) {
-                throw new IllegalStateException("Session resource read failed", error);
-            }
-            if (bytes.length != ((Number) row.get("byte_length")).longValue()
-                    || !JournalStoreRows.sha256(bytes).equals(row.get("sha256"))) {
-                return true;
-            }
-            jdbc.update("UPDATE ma_resource SET state = 'PUBLISHED', last_verified_at = ?"
-                            + " WHERE tenant_id = ? AND session_id = ? AND resource_id = ? AND state = 'ALLOCATED'",
-                    System.currentTimeMillis(),
-                    tenantId, sessionId, resourceId);
-            return false;
-        }));
-        if (mismatch) {
+        Map<String, Object> row = findAllocation(tenantId, sessionId, resourceId, false);
+        if ("PUBLISHED".equals(row.get("state")) || "REFERENCED".equals(row.get("state"))) {
+            return;
+        }
+        if (!"ALLOCATED".equals(row.get("state"))) {
+            throw JournalStoreRows.conflict("managed_session_resource_conflict",
+                    "The resource allocation is no longer finalizable.");
+        }
+        // Perform the OSS read and digest check outside any DB transaction or row lock.
+        String objectKey = text(row.get("object_key"));
+        byte[] bytes;
+        try (InputStream stream = store().open(objectKey, () -> {})) {
+            bytes = stream.readAllBytes();
+        } catch (IOException error) {
+            throw new IllegalStateException("Session resource read failed", error);
+        }
+        if (bytes.length != ((Number) row.get("byte_length")).longValue()
+                || !JournalStoreRows.sha256(bytes).equals(row.get("sha256"))) {
             // Persist the quarantine in a separate REQUIRES_NEW transaction so it survives the
             // fail-closed throw below (and the rollback of any surrounding transaction).
             quarantineTx.executeWithoutResult(status -> jdbc.update(
@@ -216,6 +202,21 @@ public class JdbcSessionResourceObjects {
             throw JournalStoreRows.conflict("managed_session_resource_conflict",
                     "The uploaded object does not match its allocated digest or length.");
         }
+        finalizeTx.executeWithoutResult(status -> {
+            int updated = jdbc.update("UPDATE ma_resource SET state = 'PUBLISHED', last_verified_at = ?"
+                            + " WHERE tenant_id = ? AND session_id = ? AND resource_id = ?"
+                            + " AND storage_kind = 'OSS_OBJECT' AND state = 'ALLOCATED'",
+                    System.currentTimeMillis(),
+                    tenantId, sessionId, resourceId);
+            if (updated == 0) {
+                Map<String, Object> current = findAllocation(tenantId, sessionId, resourceId, true);
+                if (!"PUBLISHED".equals(current.get("state"))
+                        && !"REFERENCED".equals(current.get("state"))) {
+                    throw JournalStoreRows.conflict("managed_session_resource_conflict",
+                            "The resource allocation is no longer finalizable.");
+                }
+            }
+        });
     }
 
     private static String text(Object value) {
@@ -223,12 +224,33 @@ public class JdbcSessionResourceObjects {
                 : (String) value;
     }
 
-    private Map<String, Object> lockAllocation(String tenantId, String sessionId,
-            String resourceId) {
+    private Allocation replayAllocation(String tenantId, String sessionId, AllocateRequest request,
+            boolean lock) {
+        List<Map<String, Object>> existing = jdbc.queryForList(
+                "SELECT storage_kind, state, object_key, byte_length, sha256 FROM ma_resource"
+                        + " WHERE tenant_id = ? AND session_id = ? AND resource_id = ?"
+                        + (lock ? " FOR UPDATE" : ""),
+                tenantId, sessionId, request.resourceId());
+        if (existing.isEmpty()) {
+            return null;
+        }
+        Map<String, Object> row = existing.getFirst();
+        if ("OSS_OBJECT".equals(row.get("storage_kind"))
+                && ((Number) row.get("byte_length")).longValue() == request.byteLength()
+                && request.digest().equals(row.get("sha256"))) {
+            return new Allocation(request.resourceId(), text(row.get("object_key")),
+                    request.byteLength(), request.digest());
+        }
+        throw JournalStoreRows.conflict("managed_session_resource_conflict",
+                "A resourceId was reused with different content metadata.");
+    }
+
+    private Map<String, Object> findAllocation(String tenantId, String sessionId,
+            String resourceId, boolean lock) {
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT state, object_key, byte_length, sha256 FROM ma_resource"
                         + " WHERE tenant_id = ? AND session_id = ? AND resource_id = ? AND storage_kind ="
-                        + " 'OSS_OBJECT' FOR UPDATE",
+                        + " 'OSS_OBJECT'" + (lock ? " FOR UPDATE" : ""),
                 tenantId, sessionId, resourceId);
         if (rows.isEmpty()) {
             throw new ManagedAgentException(404, ManagedSessionStoreModels.ERROR_RESOURCE_NOT_FOUND,

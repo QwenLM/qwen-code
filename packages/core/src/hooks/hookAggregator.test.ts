@@ -6,6 +6,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { HookAggregator } from './hookAggregator.js';
+import { blockOnFailure } from './hook-on-failure.js';
 import { HookRunner } from './hookRunner.js';
 import {
   HookEventName,
@@ -135,6 +136,91 @@ describe('HookAggregator', () => {
         ).not.toMatchObject({ decision: 'deny' });
       },
     );
+
+    it.each([
+      HookEventName.PreToolUse,
+      HookEventName.PostToolUse,
+      HookEventName.PostToolBatch,
+      HookEventName.PreCompact,
+    ])(
+      'keeps the block of a failed onFailure "block" command over an allow on %s',
+      (event) => {
+        const blocked = blockOnFailure({
+          hookConfig: {
+            type: HookType.Command,
+            command: 'guard',
+            onFailure: 'block',
+          },
+          eventName: event,
+          success: false,
+          outcome: 'non_blocking_error',
+          stderr: 'guard crashed',
+          exitCode: 1,
+          duration: 100,
+        });
+        const allowed: HookExecutionResult = {
+          hookConfig: { type: HookType.Command, command: 'echo ok' },
+          eventName: event,
+          success: true,
+          exitCode: 0,
+          duration: 100,
+          output: {
+            decision: 'allow',
+            hookSpecificOutput: {
+              hookEventName: event,
+              permissionDecision: 'allow',
+            },
+          },
+        };
+
+        for (const results of [[blocked], [allowed, blocked]]) {
+          const { finalOutput } = aggregator.aggregateResults(results, event);
+          expect(isBlockingHookOutput(event, finalOutput ?? {})).toBe(true);
+        }
+      },
+    );
+
+    it('denies a PermissionRequest when a failed onFailure "block" hook sits beside an allow', () => {
+      const event = HookEventName.PermissionRequest;
+      const blocked = blockOnFailure({
+        hookConfig: {
+          type: HookType.Command,
+          command: 'guard',
+          onFailure: 'block',
+        },
+        eventName: event,
+        success: false,
+        outcome: 'timeout',
+        duration: 100,
+      });
+      const allowed: HookExecutionResult = {
+        hookConfig: { type: HookType.Command, command: 'echo ok' },
+        eventName: event,
+        success: true,
+        exitCode: 0,
+        duration: 100,
+        output: {
+          hookSpecificOutput: {
+            hookEventName: event,
+            decision: { behavior: 'allow' },
+          },
+        },
+      };
+
+      const { finalOutput } = aggregator.aggregateResults(
+        [allowed, blocked],
+        event,
+      );
+      const output = createHookOutput(
+        event,
+        finalOutput ?? {},
+      ) as PermissionRequestHookOutput;
+
+      expect(output.isPermissionDenied()).toBe(true);
+      expect(output.getDenyMessage()).toBe(
+        'Command hook timed out; blocking because onFailure is "block"',
+      );
+    });
 
     it('keeps the successful PreToolUse input when a failed command also rewrites it', () => {
       const result = aggregateAll(
