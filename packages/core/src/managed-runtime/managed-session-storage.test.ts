@@ -5,13 +5,15 @@
  */
 
 import { readFile } from 'node:fs/promises';
-import { describe, expect, it } from 'vitest';
+import { assertType, describe, expect, it } from 'vitest';
 import {
   MANAGED_SESSION_LIMITS,
+  createManagedSessionEventInterner,
   parseManagedSessionRecordJson,
   type ManagedSessionKey,
 } from './managed-session-records.js';
 import {
+  decodeManagedSessionJournalLine,
   scanManagedSessionJournal,
   scanManagedSessionJournalLines,
 } from './managed-session-storage.js';
@@ -65,12 +67,59 @@ describe('scanManagedSessionJournal record line caps', () => {
     );
     expect(scan.header?.createdBy).toBe('fixture');
   });
+
+  it('refuses a line that is not a record object', () => {
+    expect(() =>
+      scanManagedSessionJournal(
+        Buffer.from(`${engineLine}${headerLine}\n[]\n`, 'utf8'),
+        sessionKey,
+      ),
+    ).toThrow(/line 3 is not a record object/);
+  });
+
+  it('refuses a header of another session', () => {
+    expect(() =>
+      scanManagedSessionJournal(Buffer.from(jsonl, 'utf8'), {
+        ...sessionKey,
+        workspaceId: 'other-workspace',
+      }),
+    ).toThrow(/header belongs to a different session/);
+  });
+
+  it('refuses a second Managed header', () => {
+    expect(() =>
+      scanManagedSessionJournal(
+        Buffer.from(`${engineLine}${headerLine}\n${headerLine}\n`, 'utf8'),
+        sessionKey,
+      ),
+    ).toThrow(/line 3 repeats the Managed header/);
+  });
 });
 
 describe('scanManagedSessionJournalLines', () => {
-  const parsed = (bytes: Buffer) =>
-    bytes
+  const decoded = (bytes: Buffer) => {
+    const intern = createManagedSessionEventInterner(sessionKey);
+    return bytes
       .toString('utf8')
+      .slice(0, -1)
+      .split('\n')
+      .map((line) => decodeManagedSessionJournalLine(line, intern));
+  };
+
+  it('decodes with the header cap and byte counts of the byte scan', () => {
+    expect(() =>
+      decoded(
+        genesisWithHeaderBytes(MANAGED_SESSION_LIMITS.maxHeaderBytes + 1),
+      ),
+    ).toThrow(/exceeds 65536 UTF-8 bytes/);
+    const bytes = genesisWithHeaderBytes(MANAGED_SESSION_LIMITS.maxHeaderBytes);
+    expect(scanManagedSessionJournalLines(decoded(bytes), sessionKey)).toEqual(
+      scanManagedSessionJournal(bytes, sessionKey),
+    );
+  });
+
+  it('takes only decoded lines', () => {
+    const raw = jsonl
       .slice(0, -1)
       .split('\n')
       .map((line) => ({
@@ -80,19 +129,7 @@ describe('scanManagedSessionJournalLines', () => {
         ),
         byteLength: Buffer.byteLength(line, 'utf8'),
       }));
-
-  it('applies the header cap and byte counts the byte scan applies', () => {
-    expect(() =>
-      scanManagedSessionJournalLines(
-        parsed(
-          genesisWithHeaderBytes(MANAGED_SESSION_LIMITS.maxHeaderBytes + 1),
-        ),
-        sessionKey,
-      ),
-    ).toThrow(/exceeds 65536 UTF-8 bytes/);
-    const bytes = genesisWithHeaderBytes(MANAGED_SESSION_LIMITS.maxHeaderBytes);
-    expect(scanManagedSessionJournalLines(parsed(bytes), sessionKey)).toEqual(
-      scanManagedSessionJournal(bytes, sessionKey),
-    );
+    // @ts-expect-error raw records must be decoded before the scan.
+    assertType<Parameters<typeof scanManagedSessionJournalLines>[0]>(raw);
   });
 });

@@ -39,7 +39,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { Session } from './Session.js';
-import * as sessionReferences from './session-references.js';
+import * as sessionReferences from '../../runtime/session-references.js';
 
 import { ApprovalMode } from '@qwen-code/qwen-code-core';
 import * as core from '@qwen-code/qwen-code-core';
@@ -901,7 +901,6 @@ describe('Session', () => {
     });
 
     it('drops resource links that fail workspace revalidation', async () => {
-      pinLegacyLoop();
       const tempDir = await fs.mkdtemp(
         path.join(os.tmpdir(), 'qwen-acp-session-'),
       );
@@ -944,7 +943,6 @@ describe('Session', () => {
     });
 
     it('injects active extension context for @ext mentions', async () => {
-      pinLegacyLoop();
       const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-acp-ext-'));
       const contextFile = path.join(tempDir, 'context.md');
 
@@ -982,7 +980,6 @@ describe('Session', () => {
     });
 
     it('injects MCP server context for @mcp mentions', async () => {
-      pinLegacyLoop();
       mockConfig.getMcpServers = vi.fn().mockReturnValue({ demo: {} });
       mockConfig.getPromptRegistry = vi.fn().mockReturnValue({
         getPromptsByServer: (name: string) => (name === 'demo' ? ['p'] : []),
@@ -1015,7 +1012,6 @@ describe('Session', () => {
     ])(
       'keeps the submitted text and resolves only a user session reference (channel=$channel, retry=$retry)',
       async ({ channel, retry }) => {
-        pinLegacyLoop();
         const id = '1933f6ea-19cb-4dd7-a676-3d40f5786825';
         const resolveReference = vi
           .spyOn(sessionReferences, 'resolveSessionReferences')
@@ -1160,7 +1156,6 @@ describe('Session', () => {
     });
 
     it('hides allow-always options when confirmation already forbids them', async () => {
-      pinLegacyLoop();
       const executeSpy = vi.fn().mockResolvedValue({
         llmContent: 'ok',
         returnDisplay: 'ok',
@@ -1229,7 +1224,6 @@ describe('Session', () => {
     });
 
     it('hides allow-always when the invocation requires a human decision', async () => {
-      pinLegacyLoop();
       const invocation = {
         params: { command: 'edit /tmp/demo.txt' },
         getDefaultPermission: vi.fn().mockResolvedValue('ask'),
@@ -1529,7 +1523,6 @@ describe('Session', () => {
     });
 
     it('keeps ordinary Live tools on the normal ACP permission path', async () => {
-      pinLegacyLoop();
       const registered = new Map<string, core.AnyDeclarativeTool>();
       const execute = vi.fn().mockResolvedValue({
         llmContent: 'file contents',
@@ -1667,7 +1660,6 @@ describe('Session', () => {
     });
 
     it('allows info confirmation tools in plan mode', async () => {
-      pinLegacyLoop();
       const executeSpy = vi.fn().mockResolvedValue({
         llmContent: 'ok',
         returnDisplay: 'ok',
@@ -2078,7 +2070,6 @@ describe('Session', () => {
     );
 
     it('resets denial counters after approving an ACP Plan Auto classifier fallback', async () => {
-      pinLegacyLoop();
       const setup = configureAutoModeShellFallback({
         callId: 'plan-auto-unavailable',
         command: "python -c 'print(1)'",
@@ -2106,6 +2097,36 @@ describe('Session', () => {
         consecutiveBlock: 0,
       });
     });
+
+    it.each([false, true])(
+      'reviews a project test command in ACP AUTO (explicit allow=%s)',
+      async (explicitAllow) => {
+        pinLegacyLoop();
+        const { execute, generateJson } = configureAutoModeShellFallback({
+          callId: 'auto-review-project-test',
+          command: 'npm test',
+          denialState: core.createDenialState(),
+          classifierResults: [{ shouldBlock: false }],
+        });
+        const pm = new core.PermissionManager({
+          getPermissionsAllow: () => (explicitAllow ? ['Bash(npm test)'] : []),
+          getPermissionsAsk: () => [],
+          getPermissionsDeny: () => [],
+          getApprovalMode: () => ApprovalMode.AUTO,
+        });
+        pm.initialize();
+        mockConfig.getPermissionManager = vi.fn().mockReturnValue(pm);
+
+        await session.prompt({
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'run the project tests' }],
+        });
+
+        expect(generateJson).toHaveBeenCalledOnce();
+        expect(mockClient.requestPermission).not.toHaveBeenCalled();
+        expect(execute).toHaveBeenCalledOnce();
+      },
+    );
 
     it('routes unknown resolved shell aliases to exact one-off ACP approval', async () => {
       pinLegacyLoop();
@@ -3007,7 +3028,6 @@ describe('Session', () => {
     ])(
       'AUTO_EDIT honours a permissions.ask rule (askRule=$askRule) (#16795)',
       async ({ askRule, prompted }) => {
-        pinLegacyLoop();
         const executeSpy = vi.fn().mockResolvedValue({
           llmContent: 'contents',
           returnDisplay: 'contents',
@@ -3223,7 +3243,6 @@ describe('Session', () => {
     ] as const)(
       'keeps exit_plan_mode approval revision correct after %s',
       async (_label, revisionSource, expectsRevision) => {
-        pinLegacyLoop();
         enableSessionWorkflowRevisionContext();
         let mode = ApprovalMode.PLAN;
         const hookSpy = vi
@@ -3457,7 +3476,6 @@ describe('Session', () => {
     ] as const)(
       'cancels a revision-bound plan exit when the %s',
       async (_label, invalidateRevision) => {
-        pinLegacyLoop();
         enableSessionWorkflowRevisionContext();
         mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.PLAN);
         let resolvePermission!: (
@@ -3978,7 +3996,6 @@ describe('Session', () => {
     });
 
     it('asks when the AUTO classifier is unavailable and can switch to Default', async () => {
-      pinLegacyLoop();
       const cwd = '/repo';
       const command = "echo '{}' > .qwen/settings.json";
       let approvalMode = ApprovalMode.AUTO;
@@ -4139,13 +4156,13 @@ describe('Session', () => {
       const onConfirmSpy = vi.fn().mockResolvedValue(undefined);
       const setAutoModeDenialState = vi.fn();
       const invocation = {
-        params: { command: 'python -c "print(1)"' },
+        params: { command: 'rm /tmp/example' },
         getDefaultPermission: vi.fn().mockResolvedValue('ask'),
         getConfirmationDetails: vi.fn().mockResolvedValue({
           type: 'exec',
           title: 'Need permission',
-          command: 'python',
-          rootCommand: 'python',
+          command: 'rm /tmp/example',
+          rootCommand: 'rm',
           onConfirm: onConfirmSpy,
         }),
         getDescription: vi.fn().mockReturnValue('Run command'),
@@ -4186,7 +4203,7 @@ describe('Session', () => {
                 {
                   id: 'call-auto-fallback-hook-approved',
                   name: core.ToolNames.SHELL,
-                  args: { command: 'python -c "print(1)"' },
+                  args: { command: 'rm /tmp/example' },
                 },
               ],
             },
@@ -4232,7 +4249,7 @@ describe('Session', () => {
       },
       {
         label: 'destructive hook replacement',
-        command: 'python -c "print(1)"',
+        command: 'rm /tmp/example',
         state: { totalBlock: 20 },
         updatedInput: { command: 'git reset --hard' },
         allow: true,
@@ -4240,7 +4257,7 @@ describe('Session', () => {
       },
       {
         label: 'ordinary fallback hook allow',
-        command: 'python -c "print(1)"',
+        command: 'rm /tmp/example',
         state: { totalBlock: 20 },
         updatedInput: undefined,
         allow: true,
@@ -4309,7 +4326,6 @@ describe('Session', () => {
     );
 
     it('routes an exact ACP retry to manual approval without reclassifying it', async () => {
-      pinLegacyLoop();
       const command = 'python -c "print(1)"';
       const { execute, generateJson, getDenialState, onConfirm } =
         configureAutoModeShellFallback({
@@ -4371,7 +4387,6 @@ describe('Session', () => {
     });
 
     it('routes the current ACP threshold block to manual approval', async () => {
-      pinLegacyLoop();
       const command = 'python -c "print(1)"';
       const { execute, generateJson, getDenialState } =
         configureAutoModeShellFallback({

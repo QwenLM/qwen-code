@@ -855,6 +855,9 @@ export async function captureWorktreeSnapshot(
         // tar 7.5.22 can close gzip twice while finishing parallel hardlink
         // jobs, escaping its promise as an unhandled stream error.
         jobs: 1,
+        // `noDirRecurse: true` writes only the exact paths in `plan.tarEntries`
+        // without walking cwd; for clean checkouts `['.']` emits a single valid
+        // root directory header (~74 bytes, required by `tar.t({ strict: true })`).
         noDirRecurse: true,
       },
       plan.tarEntries,

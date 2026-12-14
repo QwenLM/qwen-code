@@ -17,6 +17,10 @@ import { VOICE_MESSAGES_AR } from './voice/messages.js';
 import { WORKSPACE_REGISTRATION_MESSAGES_AR } from './components/managed/managed-workspace-messages.js';
 import { AR_INTERACTIVE_MESSAGES } from './i18n/ar-interactive.js';
 import { AR_TRANSCRIPT_MESSAGES } from './i18n/ar-transcript.js';
+import { DAEMON_STATUS_MESSAGES_AR } from './components/dialogs/daemon-status-messages.js';
+import { OVERVIEW_MESSAGES_AR } from './components/overview/overview-messages.js';
+import { SESSION_STACK_MESSAGES_AR } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { DAEMON_OPS_MESSAGES_AR } from './components/dialogs/daemon-ops-messages.js';
 
 export const AR: Messages = {
   ...AR_TRANSCRIPT_MESSAGES,
@@ -37,4 +41,8 @@ export const AR: Messages = {
   ...TRAJECTORY_WINDOW_MESSAGES_AR,
   ...VOICE_MESSAGES_AR,
   ...WORKSPACE_REGISTRATION_MESSAGES_AR,
+  ...DAEMON_STATUS_MESSAGES_AR,
+  ...OVERVIEW_MESSAGES_AR,
+  ...SESSION_STACK_MESSAGES_AR,
+  ...DAEMON_OPS_MESSAGES_AR,
 };

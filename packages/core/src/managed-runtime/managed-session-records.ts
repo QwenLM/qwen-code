@@ -692,11 +692,16 @@ export function boundedString(
   return value;
 }
 
+const PRINTABLE_ASCII = /^[ -~]*$/;
+
 export function assertManagedSessionStableId(
   value: ManagedSessionJsonValue | undefined,
   label: string,
 ): string {
   const id = boundedString(value, label, MANAGED_SESSION_LIMITS.maxIdBytes);
+  // ASCII left after the control-character check is printable, and such text
+  // is valid UTF-8 already in NFC.
+  if (PRINTABLE_ASCII.test(id)) return id;
   if (Buffer.from(id, 'utf8').toString('utf8') !== id) {
     fail(`${label} must be valid UTF-8 text.`);
   }
@@ -1583,6 +1588,27 @@ export function parseManagedSessionEvent(
   intern?: ManagedSessionEventInterner,
 ): ManagedSessionEvent {
   assertJsonValue(value, 'event');
+  return parseEventFields(value, intern);
+}
+
+/**
+ * Parses an event taken unchanged from what parseManagedSessionRecordJson
+ * returned. That parse has already held the whole record to the JSON rules,
+ * so the structural check would only walk the event again.
+ */
+export function parseManagedSessionEventFromRecordJson(
+  value: unknown,
+  intern?: ManagedSessionEventInterner,
+): ManagedSessionEvent {
+  // Only an absent body, read as undefined, can still fail the check.
+  if (value === undefined) assertJsonValue(value, 'event');
+  return parseEventFields(value, intern);
+}
+
+function parseEventFields(
+  value: unknown,
+  intern: ManagedSessionEventInterner | undefined,
+): ManagedSessionEvent {
   const record = object(value, 'event');
   assertNoUnknownKeys(
     record,
@@ -1942,6 +1968,18 @@ export function parseManagedSessionCommitMarker(
   value: unknown,
 ): ManagedSessionCommitMarker {
   assertJsonValue(value, 'commit');
+  return parseCommitMarkerFields(value);
+}
+
+/** The commit marker counterpart of parseManagedSessionEventFromRecordJson. */
+export function parseManagedSessionCommitMarkerFromRecordJson(
+  value: unknown,
+): ManagedSessionCommitMarker {
+  if (value === undefined) assertJsonValue(value, 'commit');
+  return parseCommitMarkerFields(value);
+}
+
+function parseCommitMarkerFields(value: unknown): ManagedSessionCommitMarker {
   const record = object(value, 'commit');
   assertNoUnknownKeys(
     record,
@@ -2019,6 +2057,25 @@ export function parseManagedSessionCommitMarker(
 export function managedSessionEventsDigest(
   events: readonly ManagedSessionEvent[],
 ): string {
+  return eventsDigest(events, true);
+}
+
+/**
+ * `managedSessionEventsDigest` for events a journal reader decoded from record
+ * text. They hold only values `JSON.parse` built, and the only objects they
+ * share are interned session keys and subjects with nothing shared inside, so
+ * the walk that bounds non-JSON values and shared expansion is skipped.
+ */
+export function decodedManagedSessionEventsDigest(
+  events: readonly ManagedSessionEvent[],
+): string {
+  return eventsDigest(events, false);
+}
+
+function eventsDigest(
+  events: readonly ManagedSessionEvent[],
+  walk: boolean,
+): string {
   if (events.length === 0) {
     return fail('transaction identity must contain at least one event.');
   }
@@ -2027,7 +2084,7 @@ export function managedSessionEventsDigest(
       `transaction identity must not exceed ${MANAGED_SESSION_LIMITS.maxTransactionEvents} events.`,
     );
   }
-  assertJsonValue(events, 'events', new Set<object>(), 0);
+  if (walk) assertJsonValue(events, 'events', new Set<object>(), 0);
   const encoded = canonicalManagedSessionJson(
     events as unknown as ManagedSessionJsonValue,
   );
@@ -2104,7 +2161,7 @@ export function assertManagedSessionTransaction(
 
 /**
  * Parses one raw record line. Duplicate keys survive in the wire bytes but are
- * silently collapsed by `JSON.parse`, so they are rejected before parsing.
+ * silently collapsed by `JSON.parse`, so they are rejected too.
  */
 export function parseManagedSessionRecordJson(
   text: string,
@@ -2116,27 +2173,76 @@ export function parseManagedSessionRecordJson(
   if (Buffer.byteLength(text, 'utf8') > maxBytes) {
     fail(`record exceeds ${maxBytes} UTF-8 bytes.`);
   }
-  assertNoDuplicateJsonKeys(text);
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch {
+    // The full scan reports a duplicate key, a bad escape or excess depth
+    // ahead of the parse error, as it did when it ran first.
+    assertNoDuplicateJsonKeys(text);
     return fail('record is not valid JSON.');
   }
-  // JSON.parse builds only plain objects and dense arrays, and the scan above
-  // has bounded their depth, so the full check can fail only on an exponent
-  // overflow such as 1e400. It still runs then, to name the offending path.
-  if (!hasOnlyFiniteNumbers(parsed)) assertJsonValue(parsed, 'record');
+  // JSON.parse keeps one property per distinct key, so the text spells more
+  // keys than the value holds exactly when a key repeats. The full scan then
+  // names it, or the excess depth.
+  const summary = { keys: 0, finite: true };
+  if (
+    !summarizeParsedJson(parsed, 1, summary) ||
+    countJsonKeys(text) !== summary.keys
+  ) {
+    assertNoDuplicateJsonKeys(text);
+  }
+  // JSON.parse builds only plain objects and dense arrays, and their depth is
+  // bounded above, so the full check can fail only on an exponent overflow
+  // such as 1e400. It still runs then, to name the offending path.
+  if (!summary.finite) assertJsonValue(parsed, 'record');
   return parsed as ManagedSessionJsonValue;
 }
 
-function hasOnlyFiniteNumbers(value: unknown): boolean {
-  if (typeof value === 'number') return Number.isFinite(value);
+function summarizeParsedJson(
+  value: unknown,
+  depth: number,
+  summary: { keys: number; finite: boolean },
+): boolean {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) summary.finite = false;
+    return true;
+  }
   if (typeof value !== 'object' || value === null) return true;
-  for (const child of Array.isArray(value) ? value : Object.values(value)) {
-    if (!hasOnlyFiniteNumbers(child)) return false;
+  if (depth > MANAGED_SESSION_LIMITS.maxJsonDepth) return false;
+  const isArray = Array.isArray(value);
+  const children = isArray ? value : Object.values(value);
+  if (!isArray) summary.keys += children.length;
+  for (const child of children) {
+    if (!summarizeParsedJson(child, depth + 1, summary)) return false;
   }
   return true;
+}
+
+// Only for text JSON.parse accepted: every quote outside a string opens one,
+// and only JSON whitespace can separate a key from its colon.
+function countJsonKeys(text: string): number {
+  let keys = 0;
+  let quote = text.indexOf('"');
+  while (quote !== -1) {
+    let end = text.indexOf('"', quote + 1);
+    while (isEscapedQuote(text, end)) end = text.indexOf('"', end + 1);
+    let next = end + 1;
+    while (isJsonWhitespace(text.charCodeAt(next))) next++;
+    if (text.charCodeAt(next) === 0x3a) keys++;
+    quote = text.indexOf('"', next);
+  }
+  return keys;
+}
+
+function isEscapedQuote(text: string, quote: number): boolean {
+  let slashes = 0;
+  while (text.charCodeAt(quote - slashes - 1) === 0x5c) slashes++;
+  return slashes % 2 === 1;
+}
+
+function isJsonWhitespace(code: number): boolean {
+  return code === 0x20 || code === 0x0a || code === 0x0d || code === 0x09;
 }
 
 const JSON_ESCAPES: Readonly<Record<string, string>> = {

@@ -2,7 +2,7 @@
 
 [English](2026-12-09-hosted-journal-single-decode.md) | [简体中文](2026-12-09-hosted-journal-single-decode.zh-CN.md)
 
-Status: Proposed, 2026-12-09. Not implemented, except the independent fix in §8, which ships with this document. Measurements were taken on `main` at `5b5bed0a74`, which includes [#19729](https://github.com/QwenLM/qwen-code/pull/19729). This is the "remove the repeated checks" step of [#19732](https://github.com/QwenLM/qwen-code/issues/19732). Whether to build it waits on the dual-host cold-open rerun with #19729.
+Status: Implemented, 2026-12-10. Proposed 2026-12-09. §1.1 was measured on `main` at `5b5bed0a74`, which includes [#19729](https://github.com/QwenLM/qwen-code/pull/19729), and §1.2 adds the cloud profile at `62ebad0564c`. This is the "remove the repeated checks" step of [#19732](https://github.com/QwenLM/qwen-code/issues/19732). It was built because the dual-host retest with #19729 still missed 4 cold Turns/s.
 
 ## 1. Problem
 
@@ -37,6 +37,30 @@ The fixture is the Hosted store test's fake Store with 1,021 appended messages: 
 | Base64 decode, transaction SHA-256, page JSON and the rest     |                 ~17% | No                   |
 
 The rows marked "Yes" add up to about 35% of restore CPU, roughly 33–42 ms locally.
+
+### 1.2 Cloud profile
+
+The [dual-host retest](https://github.com/QwenLM/qwen-code/issues/19732#issuecomment-7576835375) on `main` at `62ebad0564c`, which includes #19729, still missed the 4 cold Turns/s step. Each cold open cost 0.303 s of main-thread CPU, and stacks containing `readJournal` held 72.9% of non-idle main-thread time, about 0.221 s. The V8 profile of its 4/s run splits `readJournal` this way:
+
+| Work during one restore                                     | Share of `readJournal` | Repeats earlier work |
+| ----------------------------------------------------------- | ---------------------: | -------------------- |
+| Decode lines                                                |                  15.2% | No                   |
+| `describeTransaction`, total                                |                  34.6% |                      |
+| – parse events                                              |                  13.5% | No (first parse)     |
+| – commit marker digest                                      |                   7.7% | No (first time)      |
+| – copy every record through `JSON.stringify` + `JSON.parse` |                   7.0% | Yes                  |
+| – parse commit markers                                      |                   5.2% | No (first parse)     |
+| `scanManagedSessionJournalLines`, total                     |                  40.3% |                      |
+| – parse events again                                        |                  13.2% | Yes                  |
+| – events digest: structural walk                            |                   9.3% | Yes                  |
+| – events digest: canonical encoding and SHA-256             |                    ~5% | No                   |
+| – commit marker digest again                                |                   6.2% | Yes                  |
+| – parse commit markers again                                |                   5.1% | Yes                  |
+| Base64 decode, transaction SHA-256 and the rest             |                   ~10% | No                   |
+
+The rows marked "Yes" add up to about 41% of `readJournal`, about 0.09 s per cold open.
+
+These shares include a cost that only the bundled CLI has. It is built with esbuild's `keepNames`, which defines the name of every named closure each time the closure is created. That took 19% of `readJournal`, mostly inside the JSON value walk, and Vitest runs never show it. [#19821](https://github.com/QwenLM/qwen-code/pull/19821) removed the walk's share, which cut the bundled local restore in §9 from 99.7–100.5 ms to 75.2–80.0 ms. Local measurements for this design therefore run bundled code.
 
 ## 2. Current state: what each layer checks
 
@@ -118,12 +142,10 @@ Decoded lines are created inside `readJournal` and stay local to it until the sc
 
 ## 5. Expected effect
 
-- Locally, removing the rows marked "Yes" in §1.1 should cut restore CPU by about a third.
-- A cloud projection, which the reruns must check:
-  - #19729 cut local restore CPU by about a third, from 136–154 ms to 90–95 ms in its PR. If the cloud restore shrinks in the same proportions, `readJournal` falls from about 0.245 s to about 0.16 s per cold open after #19729, and to about 0.11 s after this change.
-  - The other main-thread work per cold open, about 0.095 s, is untouched.
-  - A cold open would then cost about 0.2 s of main-thread CPU, roughly 5 per second on one thread.
-  - The rerun with #19729 tests the first half of this.
+- Locally, `journal.read()` on the bundled code fell by about 35% (§9).
+- In the cloud, by the shares in §1.2, removing the repeated rows saves about 0.09 s per cold open. Main-thread CPU per cold open would fall from 0.303 s to about 0.213 s, about 4.7 cold opens/s on one thread. #19821, which the profiled build did not include, removes the wrapper cost from the single remaining pass, about 0.018 s more, for about 0.195 s and 5.1/s.
+- The 4/s step needs less than 0.25 s per cold open just to keep up. The cloud retest measured 0.199 s (§9).
+- The earlier projection here scaled local savings to the cloud in proportion, and the retest showed that does not hold. #19729 cut local restore CPU by about a third, but main-thread CPU per cold open only fell from 0.336 to 0.310 s, because local runs did not apply `keepNames`.
 
 ## 6. Behavior changes and risks
 
@@ -140,7 +162,7 @@ Today `describeTransaction` measures each record again after `JSON.stringify` an
 Record-level refusals come from the same parse functions with the same text, and journal-level refusals keep their line-numbered messages. Two cases change:
 
 - On the Hosted path, a header over 64 KiB is refused during decode instead of in the final scan, with the same message, `record exceeds 65536 UTF-8 bytes.`
-- On the byte path, the scan today refuses an event or marker before the header, or a second header, before it parses the line. A line that is both out of place and malformed will now report the malformation instead of its position. Both versions refuse it.
+- Every line is now decoded before any check of its position: before the transaction check on the Hosted path, and before the scan's header and order checks on the byte path. A line that is both out of place and malformed reports the malformation instead of its position. Both versions refuse it.
 
 ### 6.3 Interning
 
@@ -148,11 +170,11 @@ Today `describeTransaction` parses events without interning. With one decode, it
 
 ### 6.4 Risk: a check lost in the move
 
-The main risk is dropping one of the checks in §2 while moving code. The validation plan below tests each journal-level refusal on the decoded path, and mutation testing checks that every check is covered.
+The main risk is dropping one of the checks in §2 while moving code. §9 tests each journal-level refusal on the decoded path, and its mutation check confirms that every check is covered.
 
 ## 7. Alternatives considered
 
-- **Decode on a worker thread.** This moves the work instead of removing it. Sending the events back to the main thread costs a structured clone of about the same size. It also adds worker lifecycle and failure handling. Revisit only if a single decode still saturates the main thread.
+- **Decode on a worker thread.** Not pursued. This moves the work instead of removing it, and it adds worker lifecycle and failure handling. An earlier version of this section said that sending the events back costs a structured clone of about the same size as decoding. A later measurement on the §1.1 fixture showed otherwise. Serializing the decoded scan in a worker took about 1.0 ms, and deserializing it on the main thread took about 1.2 ms, against 52 ms for `journal.read()` in the same run. The decoded result, about 0.66 MB, is much smaller than the transaction pages it comes from, so most of `readJournal` would leave the main thread. After this change, the main thread ran at 0.84 vCPU P95 at 4/s and saturated only at 5/s (§9), so #19732 closed without a worker. [Evaluation](https://github.com/QwenLM/qwen-code/issues/19732#issuecomment-7608363390)
 - **Trust the Java Store and skip Harness validation.** The record SHA-256 only proves that the bytes match what the Store sent, not that they are valid. Moving the authority across a process boundary is rejected.
 - **Merge `describeTransaction` and the scan into one pass.** The per-transaction check runs as pages arrive, so a bad page fails early and the revision anchors are recorded. Merging is a larger change, and this saving does not need it.
 - **Cache validated transactions across opens by record digest.** Cold opens mostly restore different Sessions, so the cache would rarely hit, and it would cost memory and invalidation logic.
@@ -171,27 +193,34 @@ Implemented with this document.
   - The whole-restore median fell from 91.0 to 88.2 ms, which is within the run-to-run spread.
 - This does not depend on the decision above.
 
-## 9. Validation plan
+## 9. Validation
 
-- **Existing tests:** the corruption tests for `describeTransaction`, `scanManagedSessionJournal`, `scanManagedSessionJournalLines` and the Hosted store restore pass unchanged.
+- **Existing tests:** the corruption tests for `describeTransaction`, `scanManagedSessionJournal` and the Hosted store restore pass unchanged. The `scanManagedSessionJournalLines` test now builds its lines with the decode function, because the type no longer accepts raw records.
 - **New tests:**
-  - Each journal-level refusal still fires on the decoded path: a sequence gap, a broken commit chain, a wrong `eventsDigest`, a checkpoint that covers uncommitted events, a repeated header and an unknown subtype after the header.
-  - The byte path and the decoded path return equal scans for the same journal.
-  - The §6.1 case is pinned.
+  - On the Hosted reader, after a rewrite that keeps each transaction consistent with its stored metadata: an event out of sequence, a commit marker off the chain, a marker past its events, a marker over other event content, and a second genesis after the header.
+  - On the byte path: a line that is not a record object, a header of another session, a repeated header and an event of another session. The last two cannot reach the scan on the Hosted path, because the transaction check refuses them first. Existing tests cover a checkpoint over uncommitted events.
+  - Existing tests check that the byte path and the decoded path return equal scans for the same journal.
+  - The §6.1 case is pinned: the write path refuses the record and the read path accepts it.
   - A raw object cannot be passed where a decoded line is expected (`@ts-expect-error`).
-- **Mutation check:** remove each journal-level check in turn and confirm at least one test fails.
-- **Local benchmark:** the fixture in §1.1, `journal.read()` median CPU against the merge base. This is the evidence that each record is parsed once.
-- **Cloud:** the dual-host cold-open sweep from #19732, with the same layout and fixture, and with each step on Sessions not used in earlier steps.
+- **Mutation check:** each of the 11 journal-level checks in the scan, and the header cap in the decode function, was removed in turn. Every removal made at least one managed-runtime test fail.
+- **Local benchmark:** the §1.1 fixture restored through the HTTP reader against a stub Store, bundled with esbuild as the CLI is. Each figure is the median of 30 reads after 5 warm-up reads. Each range covers three alternating runs.
 
-## 10. Acceptance criteria and open questions
+  | Build                      |   Merge base |  This change |
+  | -------------------------- | -----------: | -----------: |
+  | `keepNames` on, as shipped | 75.2–80.0 ms | 50.2–51.0 ms |
+  | `keepNames` off            | 75.2–79.3 ms | 48.8–49.3 ms |
+
+- **Cloud:** at `ba2942d2881`, which includes this change, the dual-host cold-open sweep from #19732 passed both 4/s and 5/s with the same layout and fixture. Main-thread CPU per cold open at 4/s fell from 0.260 s at `fd0b98e44f2` to 0.199 s, against the 0.195 s projected in §5. The oldest claim waited at most 0.21 s at 4/s and 2.23 s at 5/s. Stacks containing `readJournal` fell from 68.5% to 56.4% of weighted non-idle main-thread time. The build also contains #19901 and #19902, so not all of the drop in claim wait comes from this change. [Retest](https://github.com/QwenLM/qwen-code/issues/19732#issuecomment-7608100774)
+
+## 10. Acceptance criteria
 
 Acceptance criteria:
 
-- On the local fixture, `journal.read()` median CPU falls by at least 25% against the merge base.
+- On the local fixture, `journal.read()` median CPU falls by at least 25% against the merge base. Met: about 35% on the shipped build (§9).
 - No refusal changes except §6.1, which a test pins.
 - The managed-runtime unit tests and the Hosted integration tests pass.
-- The capacity target stays in #19732: the 4 cold Turns/s step passes over 180 s, with the oldest claim waiting at most 30 s.
+- The capacity target stays in #19732: the 4 cold Turns/s step passes over 180 s, with the oldest claim waiting at most 30 s. Met at `ba2942d2881` (§9).
 
-Open question:
+Resolved question:
 
-- Whether to build this at all depends on the rerun with #19729. If 4/s passes with margin, this can wait.
+- Whether to build this depended on the rerun with #19729. That rerun missed 4/s (§1.2), so it was built.

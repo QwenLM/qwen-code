@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPol
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.springframework.dao.DeadlockLoserDataAccessException;
 import org.springframework.dao.PessimisticLockingFailureException;
@@ -211,13 +212,17 @@ final class JournalFencing {
         return JdbcHarnessPlacementStore.lockRoot(jdbc, tenantId, sessionId);
     }
 
-    private boolean transactional() {
+    static boolean isTransactional(JdbcTemplate jdbc) {
         Boolean transactional = jdbc.execute((ConnectionCallback<Boolean>) connection -> {
             var target = DataSourceUtils.getTargetConnection(connection);
             return !target.getAutoCommit() && DataSourceUtils
                     .isConnectionTransactional(target, jdbc.getDataSource());
         });
         return Boolean.TRUE.equals(transactional);
+    }
+
+    boolean transactional() {
+        return isTransactional(jdbc);
     }
 
     // An ordinary write against a v2-claimed Session must fail with the
@@ -237,6 +242,27 @@ final class JournalFencing {
                 + " AND lifecycle_protocol_version = 2", ManagedSchemaKeys.identity(sessionId), tenantId, sessionId).isEmpty()) {
             throw WorkspaceLifecycleStore.blocked("workspace_lifecycle_claim_fenced");
         }
+    }
+
+    Timestamp requireNoLifecycleClaimAndNow(String tenantId, String sessionId) {
+        record ClaimAndNow(boolean claimed, Timestamp now) {
+        }
+        ClaimAndNow result = jdbc.query(
+                "SELECT CASE WHEN EXISTS (SELECT 1 FROM ma_operation WHERE scope_kind = 'SESSION' AND scope_id = ?"
+                        + " AND operation_kind IN ('CLOSE', 'ARCHIVE', 'DELETE') AND tenant_id = ? AND session_id = ?"
+                        + " AND lifecycle_protocol_version = 2) THEN 1 ELSE 0 END AS has_v2_claim, "
+                        + ManagedSchemaTime.SQL_NOW + " AS database_now",
+                (row, index) -> new ClaimAndNow(
+                        row.getInt("has_v2_claim") == 1,
+                        ManagedSchemaTime.timestamp(row, "database_now")),
+                ManagedSchemaKeys.identity(sessionId), tenantId, sessionId).getFirst();
+        if (result.claimed()) {
+            throw WorkspaceLifecycleStore.blocked("workspace_lifecycle_claim_fenced");
+        }
+        if (result.now() == null) {
+            throw new IllegalStateException("Database time is unavailable");
+        }
+        return result.now();
     }
 
     void requireOrdinaryAdmission(String tenantId, String sessionId) {
@@ -278,27 +304,28 @@ final class JournalFencing {
     void requireWriter(JournalStoreRows.HeadRow head, String writerId,
             long writerGeneration, String writerToken, Timestamp now,
             boolean requireUnexpired) {
-        if (!"ACTIVE".equals(head.state())
-                || writerGeneration != head.writerGeneration()
-                || !writerId.equals(head.writerId())
-                || !secureEquals(tokenHash(writerToken),
-                        head.leaseTokenHash())
-                || requireUnexpired && (head.writerLeaseUntil() == null
-                        || !head.writerLeaseUntil().after(now))) {
-            throw writerConflict();
+        boolean owner = "ACTIVE".equals(head.state())
+                && writerGeneration == head.writerGeneration()
+                && writerId.equals(head.writerId())
+                && secureEquals(tokenHash(writerToken), head.leaseTokenHash());
+        if (!owner || requireUnexpired && !HeadLiveness.writerLive(head, now)) {
+            throw owner ? refusal(head, now) : writerConflict();
         }
     }
 
     void requireReadGrant(JournalStoreRows.HeadRow head, String writerToken) {
         ToolPublicationRetentionStore.requireLive(jdbc, head.tenantId(), head.sessionId());
         Timestamp now = storeRows.databaseNow();
-        if (!"ACTIVE".equals(head.state())
-                || !secureEquals(tokenHash(writerToken),
-                        head.leaseTokenHash())
-                || head.writerLeaseUntil() == null
-                || !head.writerLeaseUntil().after(now)) {
-            throw writerConflict();
+        boolean owner = "ACTIVE".equals(head.state())
+                && secureEquals(tokenHash(writerToken), head.leaseTokenHash());
+        if (!owner || !HeadLiveness.writerLive(head, now)) {
+            throw owner ? refusal(head, now) : writerConflict();
         }
+    }
+
+    /** A writer that still owns its head and stored lease but lost its boot is told to re-acquire. */
+    private static ManagedAgentException refusal(JournalStoreRows.HeadRow head, Timestamp now) {
+        return HeadLiveness.bootLapsed(head, now) ? writerBootLapsed() : writerConflict();
     }
 
     JournalStoreRows.HeadRow requireHeadAfterRootLock(String tenantId, String sessionId) {
@@ -312,14 +339,22 @@ final class JournalFencing {
 
     JournalStoreRows.HeadRow requireHeadUnderRoot(JdbcHarnessPlacementStore.SessionRoot root,
             String tenantId, String sessionId) {
-        if (!transactional()) {
-            return storeRows.requireHeadForUpdate(tenantId, sessionId);
-        }
-        JournalStoreRows.HeadRow head = storeRows.lockHead(tenantId, sessionId);
+        return !transactional() ? storeRows.requireHeadForUpdate(tenantId, sessionId)
+                : verifyHeadUnderRoot(root, storeRows.lockHead(tenantId, sessionId));
+    }
+
+    JournalStoreRows.HeadRow requireHeadUnderRoot(JdbcHarnessPlacementStore.SessionRoot root,
+            JournalStoreRows.HeadRow head, String tenantId, String sessionId) {
+        return !transactional() ? storeRows.requireHeadForUpdate(tenantId, sessionId)
+                : verifyHeadUnderRoot(root, head);
+    }
+
+    private static JournalStoreRows.HeadRow verifyHeadUnderRoot(JdbcHarnessPlacementStore.SessionRoot root,
+            JournalStoreRows.HeadRow head) {
         if (root.retired()) {
             throw ToolPublicationRetentionStore.retired();
         }
-        if (head == null) {
+        if (head == null || !"MANAGED_SESSION".equals(head.headKind())) {
             throw JournalStoreRows.sessionNotFound();
         }
         return head;
@@ -345,5 +380,10 @@ final class JournalFencing {
     static ManagedAgentException writerConflict() {
         return JournalStoreRows.conflict(ManagedSessionStoreModels.ERROR_WRITER_CONFLICT,
                 "The Managed Session writer grant is stale or unavailable.");
+    }
+
+    static ManagedAgentException writerBootLapsed() {
+        return JournalStoreRows.conflict(ManagedSessionStoreModels.ERROR_WRITER_BOOT_LAPSED,
+                "The writer's boot lease has lapsed; acquire the writer again.");
     }
 }

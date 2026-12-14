@@ -14,13 +14,11 @@ import {
 import { isTopLevelSession } from '../agents/runtime/agent-context.js';
 import { logWorkflowKeyword } from '../telemetry/loggers.js';
 import { LoopType, WorkflowKeywordEvent } from '../telemetry/types.js';
-
 import {
   captureHookExecutionOwner,
   runWithHookExecutionOwner,
   type HookExecutionOwner,
 } from '../hooks/hook-execution-context.js';
-
 // External dependencies
 import type {
   Content,
@@ -30,6 +28,7 @@ import type {
   PartListUnion,
   Tool,
 } from '@google/genai';
+import { ImageGenerationReminder } from './image-generation-reminder.js';
 import { buildAdvisorReminder } from './advisor-policy.js';
 import { isDeferredToolBridgeAvailable } from '../tools/tool-search.js';
 import { createUserContent } from './genai-compat.js';
@@ -47,9 +46,14 @@ import {
   collectResidentMemoryBodies,
   formatMicrocompactionLog,
   microcompactHistory,
-  type MicrocompactMeta,
   type MicrocompactOptions,
 } from '../services/microcompaction/microcompact.js';
+import {
+  applyMicrocompactionResult,
+  disarmFileReadCacheAfterEviction,
+  pruneModelToolResult,
+  type ModelPruneOutcome,
+} from './microcompaction-apply.js';
 import { buildLegacyRelevantAutoMemoryPrompt } from '../memory/recall.js';
 import {
   EXTRACT_TAIL_ENTRIES,
@@ -124,7 +128,7 @@ import {
 
 // Services
 import { TurnToolCallCap } from '../services/turn-tool-call-cap.js';
-import { CommitAttributionService } from '../services/commitAttribution.js';
+import { resolveRestoredAttributionSnapshot } from '../services/session-attribution-sidecar.js';
 import type {
   NotificationRecordPayload,
   UserPromptRecordPayload,
@@ -252,7 +256,6 @@ import {
   runUserPromptSubmit,
   type UserPromptSubmitDecision,
 } from '../hooks/user-prompt-submit.js';
-import fsPromises from 'node:fs/promises';
 import { MessageDisplayDispatcher } from './message-display-dispatcher.js';
 
 // IDE integration
@@ -567,6 +570,8 @@ interface IssuedUserPromptAdmission extends UserPromptSubmitDecision {
 
 export interface SteerInput {
   parts: Part[];
+  /** Runs after history accepts the input, before the model stream starts. */
+  onAdmitted?: () => void;
   /** Commits UI/recording side effects after the request accepts the input. */
   accept: () => void;
   /** Restores the input when the next model request never accepts it. */
@@ -791,12 +796,9 @@ export class LlmClient {
   // stay refused even after a new main turn starts, and prompt ids are per-turn
   // unique, so a recorded id is never legitimately reused.
   private readonly concurrentSideQueryPromptIds = new Set<string>();
-  // Async hook blocks drained by a send that consumed them but never pushed
-  // them to history (a pre-send exit or a chat-side pre-push throw). Held here
-  // so the next drain-eligible send re-attaches them instead of losing them;
-  // settled by the history-push snapshot, never by prompt id (a TUI Retry mints
-  // a new id). Re-attachment re-checks the ownership gate.
-  private readonly retainedAsyncHookParts: Array<{ text: string }> = [];
+  // Retain unpushed blocks for the next eligible send, even across Retry ids.
+  // Each send owns its chat's array so a late settlement cannot refill a reset chat.
+  private retainedAsyncHookParts: Array<{ text: string }> = [];
   private lastPromptId: string | undefined = undefined;
   private activeTodoWorkChainPromptId: string | undefined;
   private readonly activeAutomaticTodoWorkChainPromptIds = new Set<string>();
@@ -819,6 +821,7 @@ export class LlmClient {
   private eagerlyRevealedMcpToolNames = new Set<string>();
   private pendingAddedMcpTools = new Map<string, DeferredToolSummary>();
   private pendingRemovedMcpToolNames = new Set<string>();
+  private readonly imageReminder = new ImageGenerationReminder();
   private announcedMcpServerInstructions = new Map<string, string>();
   private pendingMcpServerInstructions = new Map<string, string>();
   private warnedAboutUnreachableEagerTools = false;
@@ -991,8 +994,11 @@ export class LlmClient {
         );
       }
 
-      // Restore attribution state from the last snapshot in the session
-      this.restoreAttributionFromSession(resumedSessionData.conversation);
+      // Restore attribution state from the session sidecar or legacy transcript
+      this.restoreAttributionFromSession(
+        resumedSessionData.conversation,
+        resumedSessionData.attributionSnapshot,
+      );
     } else {
       if (sessionStartSource !== undefined) {
         await this.startChat(undefined, sessionStartSource, signal);
@@ -1020,29 +1026,21 @@ export class LlmClient {
     void cleanupOldToolResults(Storage.getGlobalTempDir(), 24 * 60 * 60 * 1000);
   }
 
-  /**
-   * Restore attribution state from the last snapshot in a resumed session.
-   */
-  private restoreAttributionFromSession(conversation: {
-    messages: Array<{ subtype?: string; systemPayload?: unknown }>;
-  }): void {
-    // Find the last attribution snapshot in the session
-    let lastSnapshot: unknown = null;
-    for (const msg of conversation.messages) {
-      if (
-        msg.subtype === 'attribution_snapshot' &&
-        msg.systemPayload &&
-        typeof msg.systemPayload === 'object' &&
-        'snapshot' in msg.systemPayload
-      ) {
-        lastSnapshot = (msg.systemPayload as { snapshot: unknown }).snapshot;
-      }
-    }
-    if (lastSnapshot && typeof lastSnapshot === 'object') {
+  private restoreAttributionFromSession(
+    conversation: {
+      messages: Array<{ subtype?: string; systemPayload?: unknown }>;
+    },
+    sidecarSnapshot?: unknown,
+  ): void {
+    const lastSnapshot = resolveRestoredAttributionSnapshot(
+      conversation.messages,
+      sidecarSnapshot,
+    );
+    if (lastSnapshot) {
       try {
-        CommitAttributionService.getInstance().restoreFromSnapshot(
-          lastSnapshot as import('../services/commitAttribution.js').AttributionSnapshot,
-        );
+        this.config
+          .getCommitAttributionService?.()
+          .restoreFromSnapshot(lastSnapshot);
         debugLogger.debug('Restored attribution state from session snapshot');
       } catch {
         debugLogger.warn('Failed to restore attribution snapshot');
@@ -2269,6 +2267,8 @@ export class LlmClient {
 
   async resetChat(): Promise<void> {
     const hookSystem = this.config.getHookSystem();
+    this.retainedAsyncHookParts = [];
+    hookSystem?.getAsyncRegistry?.().resetDelivery();
     // /clear has switched Config sessions while its caller still owns the old turn.
     const hookOwner = hookSystem
       ? Object.freeze({
@@ -3334,6 +3334,10 @@ export class LlmClient {
         this.setTools({ skipHistoryReveal: true }),
       );
       signal?.throwIfAborted();
+      // Compaction retains the session, including any not-yet-announced change.
+      if (sessionStartSource !== SessionStartSource.Compact) {
+        this.imageReminder.reset(this.config);
+      }
 
       finishProfile(true);
       return this.chat;
@@ -3860,23 +3864,15 @@ export class LlmClient {
       const m = mcResult.meta;
       const changed = m.tokensSaved > 0;
       if (changed) {
-        this.config
-          .getChatRecordingService()
-          ?.recordMicrocompaction(history, mcResult.history);
-        // setHistory conservatively clears loaded-skill tracking.
-        this.getChat().setHistory(
+        await applyMicrocompactionResult(
+          this.config,
+          this.getChat(),
+          history,
           mcResult.history,
-          this.getChat().getCompletedToolCallIds(),
+          m,
+          'microcompaction',
+          true,
         );
-        await this.disarmFileReadCacheAfterEviction(m, 'microcompaction');
-        const memoryManager = this.config.getMemoryManager();
-        if (m.unresolvedEvictedMemoryBodies > 0) {
-          memoryManager.markAllMemoryBodiesEvictedFromHistory();
-        } else {
-          memoryManager.markMemoryBodiesEvictedFromHistory(
-            m.evictedMemoryBodies ?? [],
-          );
-        }
       }
       debugLogger.info(formatMicrocompactionLog(m));
       return changed;
@@ -3886,6 +3882,24 @@ export class LlmClient {
       );
       return false;
     }
+  }
+
+  /**
+   * Model-initiated single-call microcompaction; the reclamation sequence it
+   * shares with automatic microcompaction lives in microcompaction-apply.ts.
+   */
+  pruneToolResult(
+    callId: string,
+    summary: string,
+    opts?: { chat?: LlmChat },
+  ): Promise<ModelPruneOutcome> {
+    return pruneModelToolResult(
+      this.config,
+      () => (this.isInitialized() ? this.getChat() : undefined),
+      callId,
+      summary,
+      opts,
+    );
   }
 
   private restoreMemoryBodyStateFromHistory(): void {
@@ -4039,6 +4053,7 @@ export class LlmClient {
       SendMessageType.UserQuery,
   ): AsyncGenerator<ServerLlmStreamEvent, Turn> {
     const messageType = options?.type ?? SendMessageType.UserQuery;
+    const retainedAsyncHookParts = this.retainedAsyncHookParts;
     const humanInput =
       messageType === SendMessageType.UserQuery &&
       !options?.isConcurrentSideQuery &&
@@ -4420,7 +4435,7 @@ export class LlmClient {
           .map((p) => ({ text: p.text as string }));
         if (asyncTexts.length > 0) {
           entry.parts = parts.filter((p) => !isAsyncPart(p));
-          this.retainedAsyncHookParts.push(...asyncTexts);
+          retainedAsyncHookParts.push(...asyncTexts);
           recoveredAsyncParts += asyncTexts.length;
         }
       }
@@ -4439,6 +4454,11 @@ export class LlmClient {
       // content's own pairing.
     }
 
+    // Input that starts an interaction or steers it is not hook-forced, so
+    // its Stop check starts a new chain even under a reused prompt id.
+    if (startsInteraction || messageType === SendMessageType.Steer) {
+      this.clearStopHookChain(prompt_id);
+    }
     // Fire UserPromptSubmit hook through MessageBus (only if hooks are enabled)
     const preHookUserPromptText =
       messageType === SendMessageType.UserQuery
@@ -4480,9 +4500,6 @@ export class LlmClient {
       } else {
         this.concurrentSideQueryPromptIds.add(prompt_id);
       }
-      // New input starts this interaction, so its first Stop is not
-      // hook-forced even when a retry or goal turn reuses the prompt id.
-      this.clearStopHookChain(prompt_id);
       if (!hostInteractionSpan) {
         startInteractionSpan(this.config, {
           promptId: prompt_id,
@@ -4954,13 +4971,12 @@ export class LlmClient {
         // turn. Counting them inflates the "N-shotted" label in the PR
         // attribution trailer (one user message becomes "10-shotted" when it
         // triggered ten tool calls).
-        const attributionService = CommitAttributionService.getInstance();
         // A prompt a Mod submitted is not one the user typed either.
         if (
           messageType === SendMessageType.UserQuery &&
           options?.submittedByMod === undefined
         ) {
-          attributionService.incrementPromptCount();
+          this.config.getCommitAttributionService?.().incrementPromptCount();
         }
 
         // record user/cron message for session management
@@ -5029,11 +5045,9 @@ export class LlmClient {
         // Attribution snapshots are recorded on every non-retry turn. File
         // history snapshots are created only at UserQuery boundaries; later
         // tool edits update that latest snapshot through trackEdit().
-        this.config
-          .getChatRecordingService()
-          ?.recordAttributionSnapshot(
-            CommitAttributionService.getInstance().toSnapshot(),
-          );
+        const snap = this.config.getCommitAttributionService?.().toSnapshot();
+        const recorder = this.config.getChatRecordingService();
+        if (snap) recorder?.recordAttributionSnapshot(snap);
 
         this.sessionTurnCount++;
 
@@ -5122,7 +5136,7 @@ export class LlmClient {
       // via the `compressed → ChatCompressed` bridge in turn.ts. Manual /compress
       // still calls tryCompressChat directly for the full reset (env refresh +
       // forceFullIdeContext flip).
-      const model = options?.modelOverride ?? this.config.getModel();
+      let model = options?.modelOverride ?? this.config.getModel();
       const sessionTokenLimit = this.config.getSessionTokenLimit();
       if (sessionTokenLimit > 0) {
         // An exact `\0` full-turn route selector resolves to its route before
@@ -5243,6 +5257,7 @@ export class LlmClient {
         } catch (error) {
           debugLogger.warn('drainPendingAddedMcpToolsReminder failed', error);
         }
+        this.imageReminder.drain(this.config, this.getChat());
         try {
           await this.drainSkillAndCommandReminders();
         } catch (error) {
@@ -5711,14 +5726,14 @@ export class LlmClient {
       // a concurrent side query and its unflagged ToolResult continuations (the
       // recorded prompt id, not the flag); getHookSystem is read defensively.
       const skipAsyncHookDrain =
+        retainedAsyncHookParts !== this.retainedAsyncHookParts ||
         options?.isConcurrentSideQuery === true ||
         (messageType === SendMessageType.ToolResult &&
           this.concurrentSideQueryPromptIds.has(prompt_id));
       if (!skipAsyncHookDrain) {
-        const retained = this.retainedAsyncHookParts.splice(0);
-        const drained = drainAsyncHookContextPart(
-          this.config.getHookSystem?.(),
-        );
+        const retained = retainedAsyncHookParts.splice(0);
+        const hooks = this.config.getHookSystem?.();
+        const drained = drainAsyncHookContextPart(hooks);
         const candidates = drained ? [...retained, drained] : retained;
         // A continue-interrupted Retry payload clones the pushed trailing entry
         // (envelope included), so drop a candidate the request already carries
@@ -5788,7 +5803,12 @@ export class LlmClient {
       attachedSnapshotSource = requestToSend;
       pushInitiated = true;
       agentOutput.beginResponse();
-      const resultStream = turn.run(model, requestToSend, signal);
+      model = options?.modelOverride ?? this.config.getModel();
+      const resultStream = attachedSteerInput?.onAdmitted
+        ? turn.run(model, requestToSend, signal, undefined, {
+            onStreamReady: attachedSteerInput.onAdmitted,
+          })
+        : turn.run(model, requestToSend, signal);
       let didUpdateIdeContextState = false;
       let steerInputSettled = false;
       // Call ids already counted toward the tool-call cap this attempt: a
@@ -6010,8 +6030,6 @@ export class LlmClient {
         const steerTurnBudget = boundedTurns - 1;
         const steerInput = await takeSteerInput(steerTurnBudget);
         if (steerInput) {
-          // A steered turn is user-driven, not forced by a Stop hook.
-          this.clearStopHookChain(prompt_id);
           const pushCountBefore = currentPushCount();
           let steeredTurn: Turn;
           try {
@@ -6056,7 +6074,9 @@ export class LlmClient {
         const contextUsage = buildContextUsage(
           this.config.getContentGeneratorConfig()?.contextWindowSize ??
             DEFAULT_TOKEN_LIMIT,
-          uiTelemetryService.getLastPromptTokenCount(),
+          this.getChat().peekLastPromptTokenCount?.(
+            Boolean(options?.modelOverride),
+          ) ?? 0,
         );
 
         const response = await messageBus.request<
@@ -6593,7 +6613,7 @@ export class LlmClient {
           asyncPushSnapshot !== undefined &&
           currentPushCount() > asyncPushSnapshot;
         if (!asyncPushed) {
-          this.retainedAsyncHookParts.push(...attachedAsyncHookParts);
+          retainedAsyncHookParts.push(...attachedAsyncHookParts);
         }
         debugLogger.info('[AsyncHook] settle attached blocks', {
           attached: attachedAsyncHookParts.length,
@@ -6801,73 +6821,6 @@ export class LlmClient {
   }
 
   /**
-   * Surgically disarm FileReadCache entries for files evicted by
-   * microcompaction. Falls back to a blanket clear() when a blanked read has
-   * no path or worker invalidation fails. Local path-resolution failures target
-   * only that path so one ghost file does not wipe unrelated cache entries.
-   *
-   * Shared by pre-send microcompaction and /compress-fast.
-   */
-  private async disarmFileReadCacheAfterEviction(
-    meta: MicrocompactMeta,
-    logTag: string,
-  ): Promise<void> {
-    const fileReadCache = this.config.getFileReadCache();
-    if (meta.unresolvedEvictedReads > 0) {
-      debugLogger.debug(
-        `[FILE_READ_CACHE] clear after ${logTag} ` +
-          `(${meta.unresolvedEvictedReads} unresolved blanked read(s))`,
-      );
-      fileReadCache.clear();
-      return;
-    }
-    if (meta.evictedReadPaths.length === 0) {
-      return;
-    }
-    const executionEnvironment = this.config.getExecutionEnvironment();
-    if (executionEnvironment) {
-      try {
-        await executionEnvironment.invalidateReadCache(meta.evictedReadPaths);
-      } catch (error) {
-        fileReadCache.clear();
-        debugLogger.warn(
-          'Execution cache invalidation after compression failed',
-          error,
-        );
-      }
-      return;
-    }
-    const statResults = await Promise.all(
-      meta.evictedReadPaths.map((p) =>
-        fsPromises.stat(p).catch(() => undefined),
-      ),
-    );
-    let usedPathFallback = false;
-    for (let i = 0; i < meta.evictedReadPaths.length; i++) {
-      const stats = statResults[i];
-      if (stats && fileReadCache.markReadEvictedFromHistory(stats)) {
-        continue;
-      }
-      const evictedPath = meta.evictedReadPaths[i];
-      if (evictedPath) {
-        fileReadCache.invalidateByPath(evictedPath);
-        usedPathFallback = true;
-      }
-    }
-    if (usedPathFallback) {
-      debugLogger.debug(
-        `[FILE_READ_CACHE] disarmed fast-path by path for ` +
-          `${meta.evictedReadPaths.length} file(s) after ${logTag}`,
-      );
-    } else {
-      debugLogger.debug(
-        `[FILE_READ_CACHE] disarmed fast-path for ` +
-          `${meta.evictedReadPaths.length} file(s) after ${logTag}`,
-      );
-    }
-  }
-
-  /**
    * Fast, rule-based compression without any LLM side-query.
    * Delegates to {@link LlmChat.compressFast} and handles post-compression
    * FileReadCache disarming.
@@ -6881,7 +6834,8 @@ export class LlmClient {
 
     this.config.getCodeModeSession?.()?.markCompacted();
     if (microcompactMeta) {
-      await this.disarmFileReadCacheAfterEviction(
+      await disarmFileReadCacheAfterEviction(
+        this.config,
         microcompactMeta,
         'compress-fast',
       );

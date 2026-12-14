@@ -1067,6 +1067,26 @@ describe('cronTasksFile', () => {
       expect(await fs.readFile(getCronFilePath(tmpDir), 'utf-8')).toBe(raw);
     });
 
+    it('validates optional prLink metadata on read', async () => {
+      const valid = makeTask({
+        prLink: {
+          url: 'https://github.com/o/r/pull/7',
+          owner: 'abc',
+          changedAt: 1000,
+          state: 'active',
+          coveredUntil: 2000,
+          probeAfter: 1500,
+        },
+      });
+      await writeCronTasks(tmpDir, [valid]);
+      expect(await readCronTasks(tmpDir)).toEqual([valid]);
+      await seedTasksFile(
+        tmpDir,
+        JSON.stringify([{ ...valid, prLink: { ...valid.prLink, state: 'x' } }]),
+      );
+      await expect(readCronTasks(tmpDir)).rejects.toThrow(/Invalid task entry/);
+    });
+
     it('does not displace a fresh lock created after the stale inspection', async () => {
       const lockPath = await seedStaleLock();
 

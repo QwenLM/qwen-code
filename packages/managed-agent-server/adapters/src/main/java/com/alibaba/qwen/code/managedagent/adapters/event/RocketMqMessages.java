@@ -19,6 +19,7 @@ import org.apache.rocketmq.client.apis.producer.SendReceipt;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -33,11 +34,18 @@ public final class RocketMqMessages {
     static void publishAsync(Producer producer, ClientServiceProvider provider, String topic,
             String liteTopic, ManagedEventEnvelope envelope, ManagedTracer tracer,
             Consumer<Throwable> onBuildFailure, Consumer<Throwable> onSendFailure) {
+        publishAsync(producer, provider, topic, liteTopic, envelope, tracer,
+                () -> {}, onBuildFailure, onSendFailure);
+    }
+
+    static void publishAsync(Producer producer, ClientServiceProvider provider, String topic,
+            String liteTopic, ManagedEventEnvelope envelope, ManagedTracer tracer,
+            Runnable onSuccess, Consumer<Throwable> onBuildFailure, Consumer<Throwable> onSendFailure) {
         ManagedTracer.SpanHandle span = tracer.spanBuilder("managed_agent.event_transport.publish")
                 .kind(ManagedTracer.SpanKind.PRODUCER)
                 .attribute("messaging.system", SYSTEM)
                 .attribute("messaging.destination.name", StringUtils.stripToNull(topic))
-                .attribute("messaging.operation.type", "publish")
+                .attribute("messaging.operation.type", "send")
                 .attribute("managed_agent.event_transport.stream", StringUtils.stripToNull(envelope.stream()))
                 .attribute("managed_agent.tenant_id", StringUtils.stripToNull(envelope.tenantId()))
                 .attribute("session.id", StringUtils.stripToNull(envelope.sessionId()))
@@ -62,7 +70,7 @@ public final class RocketMqMessages {
         }
         CompletableFuture<SendReceipt> future;
         try {
-            future = producer.sendAsync(message);
+            future = Objects.requireNonNull(producer.sendAsync(message), "producer returned no send future");
         } catch (RuntimeException | Error failure) {
             span.setError(failure.getClass().getSimpleName(), null);
             span.end();
@@ -72,22 +80,26 @@ public final class RocketMqMessages {
             onSendFailure.accept(failure);
             return;
         }
-        if (future == null) {
-            span.end();
-            return;
-        }
         future.whenComplete((receipt, failure) -> {
+            boolean succeeded = false;
             try {
                 if (failure != null) {
                     Throwable cause = failure instanceof CompletionException wrapped
                             && wrapped.getCause() != null ? wrapped.getCause() : failure;
                     span.setError(cause.getClass().getSimpleName(), null);
-                    onSendFailure.accept(failure);
-                } else if (receipt != null && receipt.getMessageId() != null) {
-                    span.setAttribute("messaging.message.id", receipt.getMessageId().toString());
+                } else {
+                    if (receipt != null && receipt.getMessageId() != null) {
+                        span.setAttribute("messaging.message.id", receipt.getMessageId().toString());
+                    }
+                    succeeded = true;
                 }
             } finally {
                 span.end();
+            }
+            if (succeeded) {
+                onSuccess.run();
+            } else {
+                onSendFailure.accept(failure);
             }
         });
     }
@@ -98,7 +110,7 @@ public final class RocketMqMessages {
 
     public static ConsumeResult consume(EventMessageListener listener, MessageView message,
             ManagedTracer tracer, String consumerGroup) {
-        ManagedTracer active = tracer == null ? ManagedTracer.NOOP : tracer;
+        ManagedTracer active = Objects.requireNonNull(tracer, "tracer");
         Map<String, String> properties = message.getProperties();
         TraceContext remote = properties == null ? null : active.extract(properties::get);
         String messageId = message.getMessageId() == null ? null : message.getMessageId().toString();

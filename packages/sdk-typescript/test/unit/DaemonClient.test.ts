@@ -1001,6 +1001,21 @@ describe('DaemonClient', () => {
       expect(calls[0]?.url).toBe('http://daemon/daemon/status?detail=full');
     });
 
+    it('appends metrics=0 only when includeMetrics is false', async () => {
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, { v: 1, detail: 'summary' }),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      await client.daemonStatus('summary', { includeMetrics: false });
+      await client.daemonStatus('full', { includeMetrics: false });
+      await client.daemonStatus('summary', { includeMetrics: true });
+      expect(calls.map((c) => c.url)).toEqual([
+        'http://daemon/daemon/status?metrics=0',
+        'http://daemon/daemon/status?detail=full&metrics=0',
+        'http://daemon/daemon/status',
+      ]);
+    });
+
     it('throws DaemonHttpError on non-2xx', async () => {
       const { fetch } = recordingFetch(() =>
         jsonResponse(500, { error: 'Failed to build daemon status' }),
@@ -1411,21 +1426,23 @@ describe('DaemonClient', () => {
     });
   });
 
-  describe.each(['lastUserPromptAt', 'recencyAt'] as const)(
-    '%s sorting',
-    (sortBy) => {
+  const sessionSortCases = [
+    ['updatedAt', 'session_last_user_prompt_sort'],
+    ['lastUserPromptAt', 'session_last_user_prompt_sort'],
+    ['recencyAt', 'session_recency_sort'],
+    ['createdAt', 'session_created_at_sort'],
+  ] as const;
+
+  describe.each(sessionSortCases)(
+    '%s sorting with the %s capability',
+    (sortBy, capability) => {
       it('forwards sorting to legacy, qualified and batch routes after capability discovery', async () => {
         const { fetch, calls } = recordingFetch(({ url }) =>
           jsonResponse(
             200,
             url.endsWith('/capabilities')
               ? {
-                  features: [
-                    sortBy === 'recencyAt'
-                      ? 'session_recency_sort'
-                      : 'session_last_user_prompt_sort',
-                    'standalone_sessions_v1',
-                  ],
+                  features: [capability, 'standalone_sessions_v1'],
                 }
               : { sessions: [], workspaces: [] },
           ),
@@ -1453,22 +1470,15 @@ describe('DaemonClient', () => {
           sortBy,
         );
       });
-      it('rejects unsupported sorting before sending a request to an older daemon', async () => {
+      it('rejects unsupported sorting on all routes before sending a list request', async () => {
+        const features = sessionSortCases
+          .map(([, feature]) => feature)
+          .filter((feature) => feature !== capability);
         const { fetch, calls } = recordingFetch(() =>
-          jsonResponse(200, { features: [] }),
+          jsonResponse(200, { features }),
         );
         const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
-        await expect(
-          client.listWorkspaceSessionsPage('/a', { sortBy }),
-        ).rejects.toBeInstanceOf(DaemonCapabilityMissingError);
-        expect(calls).toHaveLength(1);
-      });
-      it('rejects the default sort value too, because older daemons reject the parameter', async () => {
-        const { fetch, calls } = recordingFetch(() =>
-          jsonResponse(200, { features: [] }),
-        );
-        const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
-        const options = { sortBy: 'updatedAt' as const };
+        const options = { sortBy };
         await expect(
           client.listWorkspaceSessionsPage('/a', options),
         ).rejects.toBeInstanceOf(DaemonCapabilityMissingError);
@@ -1728,6 +1738,21 @@ describe('DaemonClient', () => {
         },
         body: null,
       });
+
+      await expect(
+        client.listSessionArtifacts('session/1', 'client-1', {
+          turnId: 'turn-1',
+          turnIds: ['turn,2', 'turn-3'],
+        }),
+      ).resolves.toEqual(envelope);
+      expect(calls[1]).toMatchObject({
+        url: 'http://daemon/session/session%2F1/artifacts?turnId=turn-1&turnIds=turn%2C2&turnIds=turn-3',
+        method: 'GET',
+        headers: {
+          'x-qwen-client-id': 'client-1',
+        },
+        body: null,
+      });
     });
 
     it('adds session artifacts with client identity and JSON body', async () => {
@@ -1746,6 +1771,7 @@ describe('DaemonClient', () => {
       const artifact = {
         title: 'Client report',
         url: 'https://example.com/report',
+        turnId: 'turn-client-1',
       };
 
       await expect(
@@ -2185,6 +2211,18 @@ describe('DaemonClient', () => {
       expect(calls.map((call) => call.url)).toEqual([
         'http://daemon/workspace/image-models',
         'http://daemon/workspaces/secondary/image-models',
+      ]);
+    });
+    it('requests configured-model catalogs for the selected workspace without primary fallback', async () => {
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, { models: [] }),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      await client.modelConfigurations();
+      await client.workspaceById('secondary').modelConfigurations();
+      expect(calls.map((call) => call.url)).toEqual([
+        'http://daemon/workspace/models',
+        'http://daemon/workspaces/secondary/models',
       ]);
     });
     it('loads configured models and patches a window reset as null', async () => {
@@ -7715,6 +7753,50 @@ describe('DaemonClient', () => {
     });
   });
 
+  describe('refreshSessionPr', () => {
+    it('POSTs the selected workspace binding and guards the returned PR', async () => {
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, {
+          pr: {
+            number: 42,
+            url: 'https://github.com/o/r/pull/42',
+            state: 'open',
+            activity: {
+              observedAt: '2026-12-10T10:00:00Z',
+              checks: 'failing',
+              failingChecks: ['CI / unit'],
+              pendingChecks: ['CI / e2e'],
+              pendingChecksTotal: 2,
+            },
+          },
+        }),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      const result = await client
+        .workspaceByCwd('/work/secondary')
+        .refreshSessionPr('s-1', 42);
+      expect(calls[0]?.url).toBe(
+        'http://daemon/workspaces/%2Fwork%2Fsecondary/session/s-1/prs/42/refresh',
+      );
+      expect(calls[0]?.method).toBe('POST');
+      expect(calls[0]?.body ?? null).toBeNull();
+      expect(result.activity?.pendingChecks).toEqual(['CI / e2e']);
+    });
+
+    it('rejects a malformed or wrong-number response', async () => {
+      for (const pr of [
+        { number: 41, url: 'https://github.com/o/r/pull/41' },
+        { number: 42, url: 'javascript:alert(1)' },
+      ]) {
+        const { fetch } = recordingFetch(() => jsonResponse(200, { pr }));
+        const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+        await expect(
+          client.workspaceById('ws-1').refreshSessionPr('s-1', 42),
+        ).rejects.toThrow('invalid refreshed pull request');
+      }
+    });
+  });
+
   describe('subscribeEvents', () => {
     it('GETs /events and yields parsed frames', async () => {
       const { fetch, calls } = recordingFetch(() =>
@@ -8268,19 +8350,15 @@ describe('DaemonClient', () => {
       ]);
     });
 
-    it.each(['lastUserPromptAt', 'recencyAt'] as const)(
+    it.each(sessionSortCases)(
       'routes %s through native REST when an ACP transport is configured',
-      async (sortBy) => {
+      async (sortBy, capability) => {
         const { fetch, calls } = recordingFetch((request) =>
           request.url.endsWith('/capabilities')
             ? jsonResponse(200, {
                 v: 1,
                 mode: 'http-bridge',
-                features: [
-                  sortBy === 'recencyAt'
-                    ? 'session_recency_sort'
-                    : 'session_last_user_prompt_sort',
-                ],
+                features: [capability],
                 modelServices: [],
               })
             : jsonResponse(200, { sessions: [] }),

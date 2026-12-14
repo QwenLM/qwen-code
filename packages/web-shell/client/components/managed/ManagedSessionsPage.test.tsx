@@ -1146,6 +1146,10 @@ describe('ManagedSessionsPage', () => {
       expect(
         container.querySelector('[data-managed-task-panel="side"]'),
       ).not.toBeNull();
+      await click('Close tasks');
+      expect(document.activeElement).toBe(
+        container.querySelector('[data-web-shell-focus-region]'),
+      );
     } finally {
       width.mockRestore();
     }
@@ -2085,6 +2089,7 @@ describe('ManagedSessionsPage', () => {
     expect(await first!('p1:item-1', abort.signal)).toEqual({
       args: { command: 'true' },
       rawOutput: '',
+      notes: [],
     });
     expect(get).toHaveBeenLastCalledWith('s1', 'item-1', {
       clientId: getManagedClientId(provider.storageKey),
@@ -2097,6 +2102,7 @@ describe('ManagedSessionsPage', () => {
     expect(await second!('p2:item-2', abort.signal)).toEqual({
       args: undefined,
       rawOutput: undefined,
+      notes: [],
     });
     expect(get).toHaveBeenLastCalledWith('s2', 'item-2', {
       clientId: getManagedClientId(provider.storageKey),
@@ -2897,35 +2903,39 @@ describe('ManagedSessionsPage', () => {
     expect(container.textContent).toContain('was not confirmed as submitted');
   });
 
-  it('opens the pending owner with its workspace through the shared navigation path', async () => {
-    const owner = summary('s2', {
-      workspace: { workspaceId: 'ws-2', cwdRelative: '.' },
-    });
-    mocks.client.listSessions.mockResolvedValue({
-      sessions: [summary(), owner],
-    });
-    const key = `qwen-managed-pending:${provider.storageKey}:${getManagedClientId(provider.storageKey)}`;
-    sessionStorage.setItem(
-      key,
-      JSON.stringify({
-        idempotencyKey: 'pending-owner',
-        text: 'queued elsewhere',
-        sessionId: 's2',
-      }),
-    );
-    await render('s1');
-    const open = [...container.querySelectorAll('button')].find(
-      (item) => item.textContent === 'Open the original conversation',
-    );
-    expect(open).toBeTruthy();
-    await act(async () => {
-      open!.click();
-      await flush();
-    });
-    // Without the workspace id the host-side handler clears the managed
-    // workspace selection the owner session belongs to.
-    expect(onSelect).toHaveBeenCalledWith('s2', 'ws-2');
-  });
+  it.each([undefined, 'ws-2'])(
+    'opens the pending owner using its recorded workspace (%s) before the listed workspace',
+    async (workspaceId) => {
+      const owner = summary('s2', {
+        workspace: { workspaceId: 'ws-3', cwdRelative: '.' },
+      });
+      mocks.client.listSessions.mockResolvedValue({
+        sessions: [summary(), owner],
+      });
+      const key = `qwen-managed-pending:${provider.storageKey}:${getManagedClientId(provider.storageKey)}`;
+      sessionStorage.setItem(
+        key,
+        JSON.stringify({
+          idempotencyKey: 'pending-owner',
+          text: 'queued elsewhere',
+          sessionId: 's2',
+          workspaceId,
+        }),
+      );
+      await render('s1');
+      const open = [...container.querySelectorAll('button')].find(
+        (item) => item.textContent === 'Open the original conversation',
+      );
+      expect(open).toBeTruthy();
+      await act(async () => {
+        open!.click();
+        await flush();
+      });
+      // Without the workspace id the host-side handler clears the managed
+      // workspace selection the owner session belongs to.
+      expect(onSelect).toHaveBeenCalledWith('s2', workspaceId ?? 'ws-3');
+    },
+  );
 
   it('opens a pending owner that the served session page does not contain', async () => {
     // Filtered, paginated and host-only pages can all omit the owner, so the
@@ -6122,6 +6132,8 @@ describe('ManagedSessionsPage', () => {
     return messageErrors().map((message) => message.content);
   }
 
+  const sendError = (reason: string) => `Failed to send message\n${reason}`;
+
   async function retryMessage() {
     expect(mocks.messageListProps?.showRetryHint).toBe(true);
     expect(messageErrors().some((message) => message.retryable)).toBe(true);
@@ -6876,7 +6888,7 @@ describe('ManagedSessionsPage', () => {
     await render();
     await input('Do the work');
     await click('Send');
-    expect(messageErrorTexts()).toContain('Network failed');
+    expect(messageErrorTexts()).toContain(sendError('Network failed'));
     // Retry lives in the message, not in a box beside the composer; Discard
     // stays reachable because a permanent failure cannot be retried away.
     expect(
@@ -6949,7 +6961,7 @@ describe('ManagedSessionsPage', () => {
     await render('s1');
     await input('For session A only');
     await click('Send');
-    expect(messageErrorTexts()).toEqual(['Network failed']);
+    expect(messageErrorTexts()).toEqual([sendError('Network failed')]);
 
     await click('Task s2Completed');
     await render('s2');
@@ -7001,7 +7013,7 @@ describe('ManagedSessionsPage', () => {
     await render('s1');
     await input('Retry me elsewhere');
     await click('Send');
-    expect(messageErrorTexts()).toEqual(['Lost response']);
+    expect(messageErrorTexts()).toEqual([sendError('Lost response')]);
     const original = mocks.client.submitPrompt.mock.calls[0];
 
     await render('s2');
@@ -7053,7 +7065,7 @@ describe('ManagedSessionsPage', () => {
     await render();
     await input('Do the work');
     await click('Send');
-    expect(messageErrorTexts()).toContain('Network failed');
+    expect(messageErrorTexts()).toContain(sendError('Network failed'));
     const textarea = () => container.querySelector('textarea');
     expect(textarea()?.disabled).toBe(true);
 
@@ -7890,7 +7902,7 @@ describe('ManagedSessionsPage', () => {
     await render('s1', 'en', provider, undefined, true, host);
     await input('For session A');
     await click('Send');
-    expect(messageErrorTexts()).toContain('Submit exploded');
+    expect(messageErrorTexts()).toContain(sendError('Submit exploded'));
     // The notice describes the conversation it came from; session B must not
     // inherit it.
     await render('s2', 'en', provider, undefined, true, host);
@@ -8443,6 +8455,21 @@ describe('ManagedSessionsPage', () => {
     },
   );
 
+  it('keeps a new submit retry when an earlier turn failed with the same message', async () => {
+    const message = 'Failed to fetch';
+    mocks.client.getTranscript.mockResolvedValue({
+      events: [{ ...event(1, ''), type: 'failed', data: { message } }],
+      lastEventId: 1,
+    });
+    mocks.client.submitPrompt.mockRejectedValueOnce(new TypeError(message));
+    await render('s1', 'zh-CN');
+    await input('Try again');
+    await click('Send');
+
+    expect(messageErrorTexts()).toEqual([message, `发送消息失败\n${message}`]);
+    expect(messageErrors()[1].retryable).toBe(true);
+  });
+
   it('shows a fresh action error alongside a sticky terminal stop', async () => {
     vi.useFakeTimers();
     mocks.client.getSession
@@ -8458,7 +8485,7 @@ describe('ManagedSessionsPage', () => {
     });
     expect(messageErrorTexts()).toContain('Not found');
     mocks.client.submitPrompt.mockRejectedValueOnce(
-      new JavaManagedAgentHttpError(409, 'turn_active', 'Turn already active'),
+      new JavaManagedAgentHttpError(409, 'turn_active', 'Busy', 'req-409'),
     );
     await input('Is anything there?');
     await click('Send');
@@ -8466,17 +8493,23 @@ describe('ManagedSessionsPage', () => {
       await flush();
     });
     const alerts = messageErrorTexts();
-    expect(alerts).toEqual(['Not found', 'Turn already active']);
+    const actionError =
+      'Failed to send message\nBusy\nHTTP 409 · turn_active · Request ID: req-409';
+    expect(alerts).toEqual(['Not found', actionError]);
     const actionId = messageErrors().find(
-      (message) => message.content === 'Turn already active',
+      (message) => message.content === actionError,
     )!.id;
     // 读取恢复后移除停止原因，但仍存在的操作错误保留稳定消息 ID。
     await act(async () => {
       await vi.advanceTimersByTimeAsync(6_000);
       await flush();
     });
-    expect(messageErrorTexts()).toEqual(['Turn already active']);
+    expect(messageErrorTexts()).toEqual([actionError]);
     expect(messageErrors()[0].id).toBe(actionId);
+    await render('s1', 'en', provider, undefined, false);
+    expect(container.querySelector('nav [role="alert"]')?.textContent).toBe(
+      actionError,
+    );
   });
 
   it('shows a failed older-page fetch alongside a sticky terminal stop', async () => {
@@ -8530,7 +8563,9 @@ describe('ManagedSessionsPage', () => {
     await input('Is anything there?');
     await click('Send');
     const alerts = messageErrorTexts();
-    expect(alerts).toEqual(['Not found']);
+    expect(alerts).toEqual([
+      'Failed to send message\nNot found\nHTTP 404 · session_not_found',
+    ]);
     // 后续读取恢复时，同一错误保留消息 ID，避免重复追加消息。
     const standingId = messageErrors()[0].id;
     await act(async () => {
@@ -8538,7 +8573,7 @@ describe('ManagedSessionsPage', () => {
       await flush();
     });
     const healed = messageErrorTexts();
-    expect(healed).toEqual(['Not found']);
+    expect(healed).toEqual(alerts);
     expect(messageErrors()[0].id).toBe(standingId);
   });
 
@@ -8591,7 +8626,9 @@ describe('ManagedSessionsPage', () => {
     await input('Is anything there?');
     await click('Send');
     const alerts = messageErrorTexts();
-    expect(alerts).toEqual(['Bad gateway']);
+    expect(alerts).toEqual([
+      'Failed to send message\nBad gateway\nHTTP 502 · bad_gateway',
+    ]);
   });
 
   it('merges a gapped stream with a durable snapshot and keeps paged history', async () => {
@@ -8848,7 +8885,8 @@ describe('ManagedSessionsPage', () => {
     expect(statsTab?.getAttribute('aria-selected')).toBe('true');
     expect(getContextUsage).not.toHaveBeenCalled();
 
-    // Close dialog via Escape, then open via onOpenContextUsage -> Context tab.
+    // Close dialog via Escape, then open via onOpenContextUsage -> the shared
+    // right panel's Context Usage tab (S5), not the diagnostics dialog.
     await act(async () => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
       await flush();
@@ -8859,9 +8897,15 @@ describe('ManagedSessionsPage', () => {
     });
     const contextTab = [
       ...document.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
-    ].find((tab) => tab.textContent === 'Context');
+    ].find((tab) => tab.textContent === 'Context Usage');
     expect(contextTab?.getAttribute('aria-selected')).toBe('true');
     expect(getContextUsage).toHaveBeenCalledTimes(1);
+    // The diagnostics dialog stays closed; the header button keeps its label.
+    expect(
+      [...document.querySelectorAll('[role="dialog"]')].some((dialog) =>
+        dialog.textContent?.includes('Session diagnostics'),
+      ),
+    ).toBe(false);
 
     // 3) Switching sessions aborts an in-flight getStatistics request and hides
     // the usage bar when the target session does not advertise diagnostics.
@@ -8888,5 +8932,32 @@ describe('ManagedSessionsPage', () => {
       container.querySelector('[data-web-shell-composer-usage]'),
     ).toBeNull();
     expect(mocks.editorProps?.onOpenContextUsage).toBeUndefined();
+  });
+
+  it('shows an optimistic bubble before createSession resolves and clears it on session switch', async () => {
+    let resolveCreate!: (v: { sessionId: string; turnId: string }) => void;
+    mocks.client.createSession.mockImplementationOnce(
+      () =>
+        new Promise((r) => {
+          resolveCreate = r;
+        }),
+    );
+    await render(undefined);
+    await act(async () => {
+      mocks.editorProps?.onSubmit('managed welcome hello');
+    });
+    expect(
+      mocks.messageListProps?.messages.some(
+        (m) => m.role === 'user' && m.content === 'managed welcome hello',
+      ),
+    ).toBe(true);
+    await render('s1');
+    await render(undefined);
+    expect(
+      mocks.messageListProps?.messages.some(
+        (m) => m.role === 'user' && m.content === 'managed welcome hello',
+      ),
+    ).toBe(false);
+    resolveCreate({ sessionId: 'created', turnId: 't-late' });
   });
 });

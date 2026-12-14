@@ -67,7 +67,11 @@ Vitest's worker-to-main RPC budget (`Timeout calling "onTaskUpdate"`) was the
 only unhandled error. On this pool that shape is host contention rather than a
 regression — main runs 43018456551 and 43016357976 both went red with 902 of 902
 tests passing in `packages/channels/github`. The first attempt keeps npm's own
-batched call; only the workspaces npm names as failed are re-run, each alone.
+batched call. Each eligible workspace retries alone with half the lane's
+worker cap (rounded down, minimum one, fallback two if unset). The scripts
+suite uses the same rule. With a retry count above one, each new attempt
+requires fresh timeout evidence from the preceding attempt. A suite stops
+on success or any other failure, even if a different suite still needs a retry.
 
 The release lane already grants this same pass on its own shards
 (`.github/scripts/run-release-workspace-tests.sh`), and the evidence rules are
@@ -148,12 +152,57 @@ yet the newer is cheaper — so leg count alone does not explain the cost either
 `>= 41 + 10` floor in `scripts/tests/ci-platform-lanes.test.js` is anchored to the
 coverage-bearing `push` lane — `fd77fae7a92` at 41.1 min, the most expensive
 healthy run measured here — requiring at least ten minutes above its 41-minute
-integer floor, while 55 leaves **13.9 min** above 41.1 min. The cap itself (55,
-ten minutes above the breached 45) covers both events because contended runs
+integer floor, while 55 leaves **13.9 min** above 41.1 min. That anchor predates
+`serve` joining the lane; current-shape measurements on a healthy host and on
+contended hosts are in the next two tables. The cap itself (55, ten minutes
+above the breached 45) covers both events because contended runs
 breached 45 on both, including row 4's coverage-off `pull_request` run
 (`43be0fb3a4f`). The two healthy shard-2/2 `pull_request` rows (25.4 min and
 34.5 min; shard 1/2 was faster at 23.1 min) are neither the floor's anchor nor a
 reason to leave `pull_request` at 45.
+
+**Current shape on a healthy host.** The three-leg lane was measured as well:
+one coverage-bearing `push` run from 2026-12-10, on shard 2/2, whose five-minute
+load ratio stayed below 1.0 for the whole step — peak 0.95, never at or above 1.0
+in any of its 229 samples, and at most 28 concurrent test processes on the host:
+
+| Run           | Commit        | Job            | Host              | Entry ratio | Peak 5-min ratio | CLI leg  | serve leg | core leg | Main lane | Step wall clock |
+| ------------- | ------------- | -------------- | ----------------- | ----------- | ---------------- | -------- | --------- | -------- | --------- | --------------- |
+| `48544931297` | `50ba252ebef` | `149153409692` | `ecs-qwen-hz7-13` | 0.76        | 0.95             | 1681.00s | 2.15s     | 546.16s  | 37.2 min  | 37 min 53 s     |
+
+Same suite shape as the contended rows below (821 CLI files, 12 serve, 556 core),
+zero failed tests in this step and zero `##[error]` lines. At 37 min 53 s
+(37.9 min) the current healthy lane is **cheaper** than the two-leg anchor, so 55
+leaves **17.1 min** over it and the ten-minute rule the floor encodes holds on the
+current shape too; 41.1 min remains the conservative anchor.
+
+**Current shape under contention.** The four contended samples in the historical
+table below were killed at 45 and never reported a full lane cost, so that table
+carries only a breach. These three coverage-bearing `push` runs from 2026-12-10,
+all on shard 2/2 with the same suite shape, completed with zero failed tests in
+these steps and zero `##[error]` lines, so the record now carries whole-lane
+contended costs:
+
+| Run           | Commit        | Job            | Host               | Entry ratio | Peak 5-min ratio | Peak host tests | CLI leg  | serve leg | core leg | Main lane | Step wall clock |
+| ------------- | ------------- | -------------- | ------------------ | ----------- | ---------------- | --------------- | -------- | --------- | -------- | --------- | --------------- |
+| `48532197888` | `c2c60ec7ed2` | `149107617941` | `ecs-qwen-hz18-13` | 0.44        | 1.66             | 99              | 2141.99s | 3.53s     | 660.49s  | 46.8 min  | 47 min 29 s     |
+| `48532042537` | `885513cbd40` | `149106267712` | `ecs-qwen-hz7-6`   | 0.38        | 1.71             | 84              | 2040.21s | 3.62s     | 689.8s   | 45.6 min  | 46 min 19 s     |
+| `48532221160` | `5b66ec89812` | `149108661747` | `ecs-qwen-hz11-7`  | 0.47        | 1.37             | 59              | 1962.71s | 2.41s     | 707.33s  | 44.5 min  | 45 min 17 s     |
+
+**The admission ratio is an entry-time sample, not a bound on the run.** All
+three were admitted well under the `2.0` ceiling (0.38–0.47 on 64 CPUs), yet load
+rose during the step to peak five-minute ratios of 1.37–1.71 with up to 99
+concurrent host test processes — contended, not healthy. No sample reached 2.0 on
+the five-minute measure the gate uses. The first two runs' shard 1/2 failed on
+`main`'s then-inherited `ts-file-size-ratchet` red; the shard 2/2 steps measured
+here passed, and the third run passed outright. The dearest of them, 47 min 29 s
+(47.5 min), still fits under the 55-minute cap with **7.5 min** to spare, so the
+cap accommodates the contended costs actually observed on the current shape —
+which the killed runs could not show.
+
+Re-pricing the cap is a maintainer decision and is not done here. Any new step cap
+must keep `job cap − step cap ≥ 15`, so under the 75-minute job cap the step can
+rise at most to 60.
 
 Why 45 was too low — six samples from 2026-12-09, when the main lane still had
 **two** legs (`serve` joined it later in #19554), all on shard 2/2:
@@ -192,11 +241,12 @@ Three things follow, and all three matter to anyone re-pricing this cap:
   CLI leg at 2088s, its core leg had ≤ 612s and still had not finished, against
   416s healthy — **≥ +47% and unbounded**. Composing the widest CLI range onto
   the cheaper event gives 34.5 × 1.130–1.263 = 39.0–43.6 min, both _below_ the
-  45 that row 4 already breached. So there is no measured whole-lane contended
-  figure here; the pull_request tail is priced from row 4's observed **> 45 min**
-  breach, not from a composed product. 55 buys ten minutes over the cap that
-  breached; because the killed runs never reported a full lane cost, that is
-  headroom rather than a proven fit.
+  45 that row 4 already breached. So none of these killed runs yields a measured
+  whole-lane contended figure; the pull_request tail is priced from row 4's
+  observed **> 45 min** breach, not from a composed product. 55 buys ten minutes
+  over the cap that breached, and because these runs never reported a full lane
+  cost that purchase was headroom rather than a proven fit — the complete
+  contended costs measured on the current shape are recorded above.
 - **The margin's derivation, stated plainly.** `job cap − step cap` is 20
   minutes, which assumes the pre-step steps consume well under that. Measured
   on a warm host: job `148373469245` started 14:26:34Z and reached this step at
@@ -282,10 +332,15 @@ test regression.
 `QWEN_CI_VITEST_MAX_WORKERS` caps the Vitest processes in the steps listed below
 (`VITEST_MAX_THREADS` / `VITEST_MAX_FORKS`, with the matching minimum forced to
 `1`) on the reserved self-hosted runners whose name starts with `ecs-qwen-`.
-The variable is exported only by the main CI workspace-test step and the
-release `workspace_tests` and `quality_scripts` steps; other
+The `ecs-qwen-` prefix intentionally matches both the shared Linux ECS pool
+(`ecs-qwen-*`) and the self-hosted Windows ECS runners (`ecs-qwen-runner-win-hk-*`,
+labeled `ecs-win`): while `QWEN_CI_VITEST_MAX_WORKERS` is exported only by the
+Linux main CI workspace-test step and the release `workspace_tests` and
+`quality_scripts` steps, the per-workspace Vitest configs and per-test ECS
+timeout branches read `RUNNER_NAME` directly so the Windows ECS lane inherits
+those 60 s ceilings and ECS branches as well. Other
 integration tests running Vitest that land on the same reserved pool in the CI
-and release workflows do not consume it. The release `integration_none` and
+and release workflows do not consume `QWEN_CI_VITEST_MAX_WORKERS`. The release `integration_none` and
 `integration_docker` jobs have their own fork cap,
 `QWEN_RELEASE_INTEGRATION_MAX_FORKS` (default `2`), exported as
 `VITEST_MAX_FORKS`.
@@ -306,6 +361,12 @@ their own too, so the pool sees up to two such steps at once. They install
 without the `prepare` build and unpack the tree `test_build` built once.
 `Test (ubuntu-latest, Node 22.x)` passes only when the build and every shard
 pass.
+
+The [Linux unit sharding design](../../design/2026-12-12-linux-unit-sharding.md)
+describes how CLI, core and web-shell pair expensive files using checked-in
+JUnit weights. Each shard's job summary lists first-attempt Vitest durations by
+workspace.
+The two lanes overlap, so adding those durations overstates elapsed time.
 
 `test_build` is the only job that builds. It builds through
 `scripts/ci-build-cache.mjs`: a pull request restores the build its base

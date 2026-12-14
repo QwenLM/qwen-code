@@ -18,7 +18,7 @@
 // executes the workflow YAML from the PR's own merge commit, so any trust
 // clause a PR can read it can also rewrite. The matrix evaluates the real
 // expression text and asserts the only enforceable shape: every pull request
-// stays hosted, and only the merge queue, schedule and dispatch reach the
+// stays hosted, and only upstream queue, schedule and dispatch runs reach the
 // persistent pool.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -195,6 +195,7 @@ function evalRunsOn(expression, inputs) {
 // Executes the real pick_runner shell with the same inputs and returns the
 // selected runners exactly as CI would publish them.
 function runPickRunnerOutputs({
+  repoName = 'QwenLM/qwen-code',
   ecsDisabled,
   sameRepo,
   assoc,
@@ -206,6 +207,7 @@ function runPickRunnerOutputs({
   const outputFile = join(tmp, 'github_output');
   const result = spawnSync('bash', ['-c', pickRunner.run], {
     env: {
+      GITHUB_REPOSITORY: repoName,
       SAME_REPO: sameRepo ? 'true' : 'false',
       AUTHOR_ASSOCIATION: assoc,
       ECS_DISABLED: ecsDisabled ? 'true' : '',
@@ -428,6 +430,30 @@ describe('ci.yml classify_pr runner routing', () => {
       HOSTED,
       'kill-switch must revert even trusted runs to hosted',
     );
+  });
+
+  it('keeps all three downstream runners hosted inside a fork', () => {
+    const repoName = 'alice/qwen-code';
+    const arm64 = '["self-hosted", "linux", "arm64"]';
+    const dispatch = 'workflow_dispatch';
+    const all = (r) => ({ ubuntuRunner: r, lintRunner: r, prTestRunner: r });
+    for (const [expected, inputs] of [
+      [ECS, { eventName: 'pull_request', sameRepo: true, assoc: 'OWNER' }],
+      [ECS, { eventName: 'push' }],
+      [ECS, { eventName: 'merge_group' }],
+      [ECS, { eventName: dispatch, dispatch: 'self-hosted' }],
+      [arm64, { eventName: 'push', fleet: 'arm64' }],
+      [arm64, { eventName: dispatch, dispatch: 'self-hosted-arm64' }],
+    ]) {
+      assert.deepEqual(runPickRunnerOutputs(inputs), all(expected));
+      assert.deepEqual(
+        runPickRunnerOutputs({ ...inputs, repoName }),
+        all(HOSTED),
+        inputs.eventName,
+      );
+    }
+    const untrusted = { repoName, eventName: 'pull_request', assoc: 'NONE' };
+    assert.deepEqual(runPickRunnerOutputs(untrusted), all(HOSTED));
   });
 
   it('routes the push classifier and downstream jobs to the same pool', () => {
@@ -3484,20 +3510,23 @@ describe('ci.yml test_windows runner routing', () => {
     }
   });
 
-  it('keeps the pool for every non-pull-request trigger', () => {
-    // The denial form exists so the queue, the nightly and dispatch runs stay
-    // on the pool without a pull_request context to read; an && / || flip in
-    // the gate must not exile them to hosted runners.
+  it('uses the Windows pool only in the upstream repository', () => {
     for (const eventName of ['merge_group', 'schedule', 'workflow_dispatch']) {
+      const inputs = {
+        ecsDisabled: false,
+        eventName,
+        sameRepo: false,
+        assoc: '',
+      };
       assert.deepEqual(
-        evalRunsOn(windowsRunsOn, {
-          ecsDisabled: false,
-          eventName,
-          sameRepo: false,
-          assoc: '',
-        }),
+        evalRunsOn(windowsRunsOn, inputs),
         WIN_ECS,
-        `${eventName} must keep the pool`,
+        `${eventName} must keep the upstream pool`,
+      );
+      assert.deepEqual(
+        evalRunsOn(windowsRunsOn, { ...inputs, repoName: 'alice/qwen-code' }),
+        WIN_HOSTED,
+        `${eventName} in a fork must stay hosted`,
       );
     }
   });
@@ -4523,6 +4552,7 @@ describe('credential-free release fanout routing (#15465)', () => {
       'prepare',
       ['release', 'workflow_dispatch'],
     ],
+    ['sync-release-to-oss.yml', 'prepare', ['release', 'workflow_dispatch']],
   ]) {
     const doc = parse(readFileSync(join(workflowsDir, file), 'utf8'));
     const job = doc.jobs[jobId];

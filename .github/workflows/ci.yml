@@ -102,8 +102,8 @@ env:
   # step re-runs every suite after `npm ci`, and a push to main always
   # classifies `full` (classify_pr computes a profile only for pull_request),
   # so what the fast lane skips is still re-checked post-merge.
-  HELPER_TESTS_DEP_FREE: '.github/scripts/approval-gate.test.mjs .github/scripts/pr-safety-precheck.test.mjs .github/scripts/pr-safety-precheck.workflow.test.mjs .github/scripts/cap-release-notes.test.mjs .github/scripts/ci/classify-profile.test.mjs .github/scripts/ci/classify-platform-sensitivity.test.mjs .github/scripts/ci/classify-pr-profile.test.mjs .github/scripts/ci/classify-web-shell-smoke.test.mjs .github/scripts/upsert-bot-comment.test.mjs .github/scripts/ci/main-failure-signature.test.mjs .github/scripts/dsw-swe-verified/make-manifest.test.mjs .github/scripts/dsw-swe-verified/make-terminal-bench-manifest.test.mjs .github/scripts/update-ecs-runner-qwen-workflow.test.mjs .github/scripts/web-shell-visuals-compose.test.mjs .github/scripts/serve-ab-diff.test.mjs .github/scripts/serve-ab-drive.test.mjs .github/scripts/autofix-status-heartbeat.test.mjs .github/scripts/autofix-check-evidence.test.mjs .github/scripts/check-disk-floor.test.mjs .github/scripts/check-host-load.test.mjs .github/scripts/ci/reap-isolated-home.test.mjs .github/scripts/ci/run-in-isolated-netns.test.mjs .github/scripts/review-runner-schedule.test.mjs .github/scripts/ecs-runner/qwen-docker-cleanup.test.mjs .github/scripts/check-test-growth.test.mjs .github/scripts/check-ci-budget.test.mjs .github/scripts/check-reusable-workflow-permissions.test.mjs .github/scripts/ci/review-openai-proxy.test.mjs .github/scripts/ci/review-pr-trust.test.mjs .github/scripts/ci/review-publish-comment.test.mjs .github/scripts/ecs-runner/check-font-baseline.test.mjs scripts/ci/ephemeral-runner/manager.test.mjs .github/scripts/contributor-merge-gate-docs.test.mjs .github/scripts/create-desktop-update-manifest.test.mjs'
-  HELPER_TESTS: '.github/scripts/approval-gate.test.mjs .github/scripts/harness-skip-parity.test.mjs .github/scripts/pr-safety-precheck.test.mjs .github/scripts/pr-safety-precheck.workflow.test.mjs .github/scripts/cap-release-notes.test.mjs .github/scripts/ci/classify-profile.test.mjs .github/scripts/ci/classify-platform-sensitivity.test.mjs .github/scripts/ci/classify-pr-profile.test.mjs .github/scripts/ci/classify-web-shell-smoke.test.mjs .github/scripts/upsert-bot-comment.test.mjs .github/scripts/ci/main-failure-signature.test.mjs .github/scripts/classify-release-notes.test.mjs .github/scripts/dsw-swe-verified/make-manifest.test.mjs .github/scripts/dsw-swe-verified/make-terminal-bench-manifest.test.mjs .github/scripts/resolve-sandbox-image.test.mjs .github/scripts/update-ecs-runner-qwen-workflow.test.mjs .github/scripts/web-shell-visuals-publish.test.mjs .github/scripts/web-shell-visuals-compose.test.mjs .github/scripts/serve-ab-diff.test.mjs .github/scripts/serve-ab-drive.test.mjs .github/scripts/qwen-triage-workflow.test.mjs .github/scripts/assign-issue-owner.test.mjs .github/scripts/auto-minimize-spam.test.mjs .github/scripts/ci-runner-routing.test.mjs .github/scripts/autofix-status-heartbeat.test.mjs .github/scripts/autofix-check-evidence.test.mjs .github/scripts/assign-pr-owner.test.mjs .github/scripts/check-disk-floor.test.mjs .github/scripts/check-host-load.test.mjs .github/scripts/ci/reap-isolated-home.test.mjs .github/scripts/ci/run-in-isolated-netns.test.mjs .github/scripts/check-lint-gate-freshness.test.mjs .github/scripts/ci-disk-pressure.test.mjs .github/scripts/e2e-build.test.mjs integration-tests/concurrent-runner/export-html-from-chatrecord-jsonl.test.mjs .github/scripts/review-runner-schedule.test.mjs .github/scripts/ecs-runner/qwen-docker-cleanup.test.mjs .github/scripts/ecs-runner/review-scratch-cleanup.test.mjs .github/scripts/check-test-growth.test.mjs .github/scripts/check-ci-budget.test.mjs .github/scripts/check-reusable-workflow-permissions.test.mjs .github/scripts/ci/review-openai-proxy.test.mjs .github/scripts/ci/review-pr-trust.test.mjs .github/scripts/ci/review-publish-comment.test.mjs .github/scripts/ecs-runner/check-font-baseline.test.mjs scripts/ci/ephemeral-runner/manager.test.mjs .github/scripts/contributor-merge-gate-docs.test.mjs .github/scripts/create-desktop-update-manifest.test.mjs'
+  HELPER_TESTS_DEP_FREE: '.github/scripts/approval-gate.test.mjs .github/scripts/pr-safety-precheck.test.mjs .github/scripts/pr-safety-precheck.workflow.test.mjs .github/scripts/cap-release-notes.test.mjs .github/scripts/ci/classify-profile.test.mjs .github/scripts/ci/classify-platform-sensitivity.test.mjs .github/scripts/ci/classify-pr-profile.test.mjs .github/scripts/ci/classify-web-shell-smoke.test.mjs .github/scripts/ci/release-sync.workflow.test.mjs .github/scripts/upsert-bot-comment.test.mjs .github/scripts/ci/main-failure-signature.test.mjs .github/scripts/dsw-swe-verified/make-manifest.test.mjs .github/scripts/dsw-swe-verified/make-terminal-bench-manifest.test.mjs .github/scripts/update-ecs-runner-qwen-workflow.test.mjs .github/scripts/web-shell-visuals-compose.test.mjs .github/scripts/serve-ab-diff.test.mjs .github/scripts/serve-ab-drive.test.mjs .github/scripts/autofix-status-heartbeat.test.mjs .github/scripts/autofix-check-evidence.test.mjs .github/scripts/check-disk-floor.test.mjs .github/scripts/check-host-load.test.mjs .github/scripts/ci/reap-isolated-home.test.mjs .github/scripts/ci/run-in-isolated-netns.test.mjs .github/scripts/review-runner-schedule.test.mjs .github/scripts/ecs-runner/qwen-docker-cleanup.test.mjs .github/scripts/check-test-growth.test.mjs .github/scripts/check-test-file-size.test.mjs .github/scripts/check-ci-budget.test.mjs .github/scripts/check-reusable-workflow-permissions.test.mjs .github/scripts/ci/review-openai-proxy.test.mjs .github/scripts/ci/review-pr-trust.test.mjs .github/scripts/ci/review-publish-comment.test.mjs .github/scripts/ecs-runner/check-font-baseline.test.mjs scripts/ci/ephemeral-runner/manager.test.mjs .github/scripts/contributor-merge-gate-docs.test.mjs .github/scripts/create-desktop-update-manifest.test.mjs .github/scripts/renew-desktop-rpm-root.test.mjs'
+  HELPER_TESTS: '.github/scripts/approval-gate.test.mjs .github/scripts/harness-skip-parity.test.mjs .github/scripts/pr-safety-precheck.test.mjs .github/scripts/pr-safety-precheck.workflow.test.mjs .github/scripts/cap-release-notes.test.mjs .github/scripts/ci/classify-profile.test.mjs .github/scripts/ci/classify-platform-sensitivity.test.mjs .github/scripts/ci/classify-pr-profile.test.mjs .github/scripts/ci/classify-web-shell-smoke.test.mjs .github/scripts/ci/release-sync.workflow.test.mjs .github/scripts/upsert-bot-comment.test.mjs .github/scripts/ci/main-failure-signature.test.mjs .github/scripts/classify-release-notes.test.mjs .github/scripts/dsw-swe-verified/make-manifest.test.mjs .github/scripts/dsw-swe-verified/make-terminal-bench-manifest.test.mjs .github/scripts/resolve-sandbox-image.test.mjs .github/scripts/update-ecs-runner-qwen-workflow.test.mjs .github/scripts/web-shell-visuals-publish.test.mjs .github/scripts/web-shell-visuals-compose.test.mjs .github/scripts/serve-ab-diff.test.mjs .github/scripts/serve-ab-drive.test.mjs .github/scripts/qwen-triage-workflow.test.mjs .github/scripts/assign-issue-owner.test.mjs .github/scripts/auto-minimize-spam.test.mjs .github/scripts/ci-runner-routing.test.mjs .github/scripts/ci-runner-routing.harness-pnpm-smoke.test.mjs .github/scripts/autofix-status-heartbeat.test.mjs .github/scripts/autofix-check-evidence.test.mjs .github/scripts/assign-pr-owner.test.mjs .github/scripts/check-disk-floor.test.mjs .github/scripts/check-host-load.test.mjs .github/scripts/ci/reap-isolated-home.test.mjs .github/scripts/ci/run-in-isolated-netns.test.mjs .github/scripts/check-lint-gate-freshness.test.mjs .github/scripts/ci-disk-pressure.test.mjs .github/scripts/e2e-build.test.mjs integration-tests/concurrent-runner/export-html-from-chatrecord-jsonl.test.mjs .github/scripts/review-runner-schedule.test.mjs .github/scripts/ecs-runner/qwen-docker-cleanup.test.mjs .github/scripts/ecs-runner/review-scratch-cleanup.test.mjs .github/scripts/check-test-growth.test.mjs .github/scripts/check-test-file-size.test.mjs .github/scripts/check-ci-budget.test.mjs .github/scripts/check-reusable-workflow-permissions.test.mjs .github/scripts/ci/review-openai-proxy.test.mjs .github/scripts/ci/review-pr-trust.test.mjs .github/scripts/ci/review-publish-comment.test.mjs .github/scripts/ecs-runner/check-font-baseline.test.mjs scripts/ci/ephemeral-runner/manager.test.mjs .github/scripts/contributor-merge-gate-docs.test.mjs .github/scripts/create-desktop-update-manifest.test.mjs .github/scripts/renew-desktop-rpm-root.test.mjs'
   # The growth ratchet and its vitest mirror compare each workflow against
   # the PR's base commit to tell "this PR grew the file" apart from "the
   # baseline went stale on main" (#9904). Wired once here so every lane
@@ -159,6 +159,7 @@ jobs:
       lint_runner: '${{ steps.pick_runner.outputs.lint_runner }}'
       ci_profile: '${{ steps.ci_profile.outputs.ci_profile }}'
       web_shell_smoke: '${{ steps.ci_profile.outputs.web_shell_smoke }}'
+      isolated_workspace: '${{ steps.ci_profile.outputs.isolated_workspace }}'
     steps:
       - name: 'Detect release version-sync PR'
         id: 'release_sync'
@@ -170,7 +171,7 @@ jobs:
           PR_TITLE: "${{ github.event_name == 'pull_request' && github.event.pull_request.title || '' }}"
           RELEASE_SYNC_HEAD_PREFIX: "${{ vars.RELEASE_SYNC_HEAD_PREFIX || 'release/' }}"
           RELEASE_SYNC_TITLE_PREFIX: "${{ vars.RELEASE_SYNC_TITLE_PREFIX || 'chore(release):' }}"
-          RELEASE_SYNC_ACTOR: "${{ vars.RELEASE_SYNC_ACTOR || 'qwen-code-ci-bot' }}"
+          RELEASE_SYNC_ACTOR: "${{ vars.RELEASE_SYNC_ACTOR || 'qwen-code-review-bot' }}"
         run: |-
           skip_ci=false
           repo_match=false
@@ -221,6 +222,10 @@ jobs:
           DISPATCH_LINUX_RUNNER: '${{ github.event.inputs.linux_runner }}'
         run: |-
           ubuntu_runner='["ubuntu-latest"]'
+          # A fork can have same-repo PRs but cannot use the upstream pools.
+          if [[ "${GITHUB_REPOSITORY:-}" != "QwenLM/qwen-code" ]]; then
+            ECS_DISABLED=true
+          fi
           trusted_author=false
           case "${AUTHOR_ASSOCIATION}" in
             OWNER|MEMBER|COLLABORATOR) trusted_author=true ;;
@@ -384,7 +389,13 @@ jobs:
           repository: '${{ github.repository }}'
           ref: '${{ github.event.pull_request.base.sha }}'
           path: 'trusted-ci-classifier'
-          sparse-checkout: '.github/scripts/ci'
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |-
+            /.github/scripts/ci/
+            /scripts/workspaces.js
+            /package.json
+            /packages/**/package.json
+            /integrations/**/package.json
           fetch-depth: 1
           persist-credentials: false
 
@@ -392,6 +403,8 @@ jobs:
         id: 'ci_profile'
         env:
           GH_TOKEN: '${{ github.token }}'
+          SCOPE_BASE: '${{ github.event.pull_request.base.sha }}'
+          SCOPE_HEAD: '${{ github.event.pull_request.head.sha }}'
           PR_NUMBER: "${{ github.event_name == 'pull_request' && github.event.pull_request.number || '' }}"
         run: |-
           profile=full
@@ -431,6 +444,22 @@ jobs:
               web_shell_smoke=true
             fi
           fi
+          # Pin both sides: a later push can change the live PR file list.
+          workspace=''
+          classifier=trusted-ci-classifier/.github/scripts/ci/isolated-workspace.mjs
+          if [[ "$profile" == full && "$GITHUB_EVENT_NAME" == pull_request && -f "$classifier" ]]; then
+            if ! workspace="$(gh api "repos/$GITHUB_REPOSITORY/compare/$SCOPE_BASE...$SCOPE_HEAD" --jq 'if .base_commit.sha == .merge_base_commit.sha then .files else [] end' | node "$classifier")"; then
+              echo "::warning::Could not prove workspace isolation. Keeping full CI."
+              workspace=''
+            fi
+            if [[ -n "$workspace" && "$workspace" != "packages/web-shell" ]]; then
+              web_shell_smoke=false
+              echo "Standalone workspace: $workspace"
+            elif [[ -n "$workspace" ]]; then
+              echo "Scoped workspace: $workspace"
+            fi
+          fi
+          echo "isolated_workspace=$workspace" >> "$GITHUB_OUTPUT"
           echo "web_shell_smoke=${web_shell_smoke}" >> "${GITHUB_OUTPUT}"
           echo "Selected trusted web_shell_smoke: ${web_shell_smoke}"
 
@@ -444,8 +473,26 @@ jobs:
   # workspaces whose inputs changed (scripts/ci-build-cache.mjs).
   test_build:
     name: 'Build unit-test tree (Linux, Node 22.x)'
+    env:
+      # packages/web-shell keeps the incremental full-tree build so web-shell
+      # E2E smoke, web-templates, and the shard-1 no-AK slice get dist/cli.js
+      # and generated-ui while core/cli stay warm in split caches.
+      QWEN_CI_WORKSPACE: "${{ needs.classify_pr.outputs.isolated_workspace != 'packages/web-shell' && needs.classify_pr.outputs.isolated_workspace || '' }}"
     needs: 'classify_pr'
-    if: "${{ !cancelled() && github.event_name != 'schedule' }}"
+    # Both PR matrices already require a successful build. Skip all five
+    # runners together only for a known profile from the trusted base.
+    if: |-
+      ${{
+        !cancelled() && github.event_name != 'schedule' &&
+        !(
+          github.event_name == 'pull_request' &&
+          needs.classify_pr.result == 'success' &&
+          needs.classify_pr.outputs.skip_ci == 'false' &&
+          (needs.classify_pr.outputs.ci_profile == 'docs_only' ||
+           needs.classify_pr.outputs.ci_profile == 'github_ci_only' ||
+           needs.classify_pr.outputs.ci_profile == 'java_only')
+        )
+      }}
     runs-on: '${{ fromJSON(needs.classify_pr.outputs.pr_test_runner || ''["ubuntu-latest"]'') }}'
     timeout-minutes: 45
     permissions:
@@ -730,40 +777,31 @@ jobs:
           echo "npm cache: ${cache_dir}"
           du -sh "${cache_dir}" 2>/dev/null || true
 
-      # base_key is the key the base commit's own push run saved under. A
-      # bare prefix restore returns the NEWEST entry, which can be many main
-      # commits away from this branch; once any allowlisted global build input
-      # differs, every workspace rebuilds ("29 of 29 workspaces changed").
-      # The base commit is fetched treeless-of-blobs: the key reads blob ids
-      # from its trees, never file contents. A failed fetch only drops back
-      # to the prefix restore.
       - name: 'Hash the build inputs'
         id: 'build_key'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
         env:
           BASE_SHA: '${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}'
         run: |-
-          echo "key=$(node scripts/ci-build-cache.mjs key)" >> "${GITHUB_OUTPUT}"
-          base_key=''
-          if [ -n "${BASE_SHA}" ] &&
-             git fetch --quiet --no-tags --depth=1 --filter=blob:none origin "${BASE_SHA}"; then
-            base_key="$(node scripts/ci-build-cache.mjs key --at "${BASE_SHA}")" || base_key=''
+          if [ -f .github/scripts/ci/build-cache-key.sh ]; then
+            bash .github/scripts/ci/build-cache-key.sh
+          else
+            # PR checkouts can predate the new cache protocol.
+            key="$(node scripts/ci-build-cache.mjs key)"
+            echo "key=qwen-build-v2-$RUNNER_OS-$key" >> "$GITHUB_OUTPUT"
           fi
-          echo "base_key=${base_key}" >> "${GITHUB_OUTPUT}"
-          echo "Base ${BASE_SHA:-none} build key: ${base_key:-none}"
 
-      # A push to main always builds from scratch, so every cache a pull
-      # request starts from is a clean build of main; a pull request whose
-      # restore found nothing saves its own clean build for its next run.
-      # The path stays relative: actions/cache versions an entry by its path,
-      # and runner.temp differs between pool hosts, so one host could never
-      # restore what another saved.
-      #
-      # The key carries no runner.arch. The x64-labelled pool includes ARM64
-      # hosts, and every built path is JavaScript except the bundle's opentui
-      # native library, which `build` recopies for the host after restoring
-      # and every consumer recopies after unpacking. Split
-      # by arch, each half of the pool restored the other half's misses.
+      - name: 'Restore large workspace outputs'
+        if: "${{ steps.build_key.outputs.parts != '' }}"
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: './.github/actions/cache-workspace-outputs'
+        with:
+          keys: '${{ steps.build_key.outputs.parts }}'
+
+      # Pushes seed clean full trees. Keep the path relative for reuse
+      # across hosts. The mixed-arch fleet shares JS outputs and recopies
+      # the native OpenTUI library on each host that consumes a CLI bundle.
       - name: 'Restore the build cache'
         id: 'build_cache'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && github.event_name != 'push' }}"
@@ -772,10 +810,8 @@ jobs:
         uses: 'actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830' # v4.3.0
         with:
           path: '.qwen-build-cache'
-          key: 'qwen-build-v2-${{ runner.os }}-${{ steps.build_key.outputs.key }}'
-          restore-keys: |-
-            qwen-build-v2-${{ runner.os }}-${{ steps.build_key.outputs.base_key || 'no-base-key' }}
-            qwen-build-v2-${{ runner.os }}-
+          key: '${{ steps.build_key.outputs.key }}'
+          restore-keys: '${{ steps.build_key.outputs.fallback }}'
 
       # DEV=true makes the bundle write dist/esbuild.json, the metafile the
       # serve fast-path closure check below reads; nothing else in the build
@@ -785,15 +821,13 @@ jobs:
         timeout-minutes: 25
         env:
           DEV: 'true'
+          QWEN_CI_TREE_RESTORED: "${{ steps.build_cache.outcome == 'success' && steps.build_cache.outputs.cache-matched-key != '' }}"
         run: 'node scripts/ci-build-cache.mjs build .qwen-build-cache'
 
-      # These checks read the built tree. They used to run in Lint & Static,
-      # which built and bundled the CLI a second time for them (~9 minutes);
-      # here they read the tree every other lane tests, in seconds. They stay
-      # required: `Test (ubuntu-latest, Node 22.x)` passes only when this job
-      # does. Linux-only on purpose — macOS/Windows run `test:ci` alone.
+      # Full Linux runs check the same bundle the shards use, avoiding a
+      # second CLI build in lint. The required Test verdict includes this job.
       - name: 'Check serve fast-path bundle closure'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && env.QWEN_CI_WORKSPACE == '' }}"
         timeout-minutes: 5
         run: 'node scripts/check-serve-fast-path-bundle.js'
 
@@ -804,17 +838,17 @@ jobs:
       # exercises that entry, so without this a change to it — or to the
       # dist layout — leaves every suite green and breaks `qwen` at startup.
       - name: 'Check core subpath exports resolve'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && env.QWEN_CI_WORKSPACE == '' }}"
         timeout-minutes: 5
         run: 'npm run check:core-subpath-exports'
 
       # The generator imports core's dist, so it lives with the build too.
       - name: 'Generate settings schema'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && env.QWEN_CI_WORKSPACE == '' }}"
         run: 'npm run generate:settings-schema'
 
       - name: 'Check settings schema is up-to-date'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && env.QWEN_CI_WORKSPACE == '' }}"
         run: |-
           if [[ -n $(git status --porcelain packages/vscode-ide-companion/schemas/settings.schema.json) ]]; then
             echo "Error: settings.schema.json is out of date."
@@ -840,20 +874,24 @@ jobs:
         uses: 'actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830' # v4.3.0
         with:
           path: '.qwen-build-cache'
-          key: 'qwen-build-v2-${{ runner.os }}-${{ steps.build_key.outputs.key }}'
+          key: '${{ steps.build_key.outputs.key }}'
 
-      # Everything the build wrote: the ignored, untracked paths outside
-      # node_modules, which each shard's own install recreates. The
-      # checkout's clean leaves nothing else ignored in the workspace. The
-      # path list comes from `ci-build-cache.mjs` so `pack` and this archive
-      # cannot disagree about what the build produces.
+      # Split caches omit the large outputs and bundle. Only copy an
+      # archive if this job just packed the entire selected tree.
       - name: 'Archive the built tree'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
         timeout-minutes: 8
+        env:
+          PACK_OUTCOME: '${{ steps.pack_build_cache.outcome }}'
         run: |-
-          node scripts/ci-build-cache.mjs paths |
-            tar --null -T - -czf "${RUNNER_TEMP}/unit-test-tree.tgz"
-          du -h "${RUNNER_TEMP}/unit-test-tree.tgz"
+          artifact="${RUNNER_TEMP}/unit-test-tree.tgz"
+          if [ "$PACK_OUTCOME" = success ] && [ -z "${QWEN_CI_DIST_HITS+x}" ]; then
+            cp .qwen-build-cache/tree.tgz "$artifact"
+          else
+            node scripts/ci-build-cache.mjs paths |
+              tar --null -T - -czf "$artifact"
+          fi
+          du -h "$artifact"
 
       - name: 'Upload the built tree'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
@@ -894,7 +932,7 @@ jobs:
           retention-days: 14
 
   # The required `Test (ubuntu-latest, Node 22.x)` check is `test_ubuntu`,
-  # which passes only when the build and every shard below pass.
+  # which checks the build and matrix results against the trusted profile.
   test:
     name: 'Linux unit tests (shard ${{ matrix.shard }}/2)'
     needs: ['classify_pr', 'test_build', 'lint_and_static']
@@ -914,9 +952,8 @@ jobs:
     # lint/static in `lint_and_static`, unit tests here.
     if: "${{ !cancelled() && github.event_name != 'schedule' && (github.event_name != 'pull_request' || (needs.test_build.result == 'success' && needs.lint_and_static.result == 'success')) }}"
     runs-on: '${{ fromJSON(needs.classify_pr.outputs.pr_test_runner || ''["ubuntu-latest"]'') }}'
-    # Every Vitest run takes one half of its suite's files (`--shard`): the
-    # unsharded lane ran 45-59 minutes, almost all of it the CLI and core
-    # suites one after the other. Two shards cut the per-job infra failure
+    # CLI and core split pairs of files by historical duration. The other
+    # suites use Vitest's default split. Two shards cut the per-job infra failure
     # points (install, artifact download, coverage upload) to a quarter of the
     # earlier eight-way split while the slowest leg stays bounded by single
     # test files (Session.test.ts ~506 s, App.test.tsx ~377 s) that no shard
@@ -1255,7 +1292,14 @@ jobs:
       - name: 'Unpack the built tree'
         if: "${{ needs.test_build.result == 'success' && needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
         run: |-
-          tar -xzf "${RUNNER_TEMP}/unit-test-tree/unit-test-tree.tgz"
+          # Both jobs verify the same head on PRs and merge groups. Restoring
+          # older build-host mtimes makes the Mod worker fall back to tsx on
+          # every launch in the shard's newer checkout.
+          flags=-xzf
+          case "$GITHUB_EVENT_NAME" in
+            pull_request|merge_group) flags=-mxzf ;;
+          esac
+          tar "$flags" "${RUNNER_TEMP}/unit-test-tree/unit-test-tree.tgz"
           rm -rf "${RUNNER_TEMP}/unit-test-tree"
           # PR checkouts may predate the build-cache host-assets command.
           if [ -f dist/cli.js ]; then
@@ -1471,6 +1515,7 @@ jobs:
           # files than shards, hence --passWithNoTests beside it. The
           # standalone regression is no Vitest run; the first shard runs it.
           UNIT_TEST_SHARD: '${{ matrix.shard }}/2'
+          QWEN_CI_WORKSPACE: '${{ needs.classify_pr.outputs.isolated_workspace }}'
           QWEN_CI_SKIP_STANDALONE_RUNTIMES: "${{ matrix.shard != 1 && '1' || '' }}"
         run: |-
           node -e "const fs = require('node:fs'); for (const key of ['HOME', 'USERPROFILE']) { const dir = process.env[key]; if (dir) fs.mkdirSync(dir, { recursive: true }); }"
@@ -1545,18 +1590,20 @@ jobs:
           if-no-files-found: 'ignore'
           retention-days: 14
 
-      # Release guard for the Chrome extension: build, package, and scan real
-      # artifacts for forbidden adapter signatures instead of leaving
-      # `scan:artifacts` manual-only. Linux leg only — packaging shells out to
-      # the POSIX `zip`; skip (not fail) where it is missing.
+      # Reuse the production extension from this build. The Linux zip
+      # scan still runs on shard one whenever the tool is available.
       - name: 'Package and scan Chrome extension artifacts'
-        if: "${{ needs.test_build.result == 'success' && needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && matrix.shard == 1 }}"
+        if: "${{ needs.test_build.result == 'success' && needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && matrix.shard == 1 && (needs.classify_pr.outputs.isolated_workspace == '' || needs.classify_pr.outputs.isolated_workspace == 'packages/chrome-extension') }}"
         run: |-
           if ! command -v zip >/dev/null 2>&1; then
             echo "::warning::zip is not installed; skipping the Chrome extension artifact scan"
             exit 0
           fi
-          npm -w packages/chrome-extension run package
+          if [[ -f packages/chrome-extension/dist/extension/manifest.json && -f packages/chrome-extension/dist/esbuild.json ]]; then
+            node packages/chrome-extension/scripts/package-extension.js
+          else
+            npm -w packages/chrome-extension run package
+          fi
           npm -w packages/chrome-extension run scan:artifacts
 
       - name: 'Publish Test Report (for non-forks)'
@@ -1569,19 +1616,8 @@ jobs:
         # 47232 with "Invalid character in entity name", while both runs'
         # tests had passed. The report is advisory (`fail-on-error: false`),
         # so a broken artifact must not turn a green suite red.
-        # List each workspace depth explicitly instead of excluding
-        # node_modules. Both actions take several patterns, but they compose
-        # them differently: upload-artifact hands the whole multiline input to
-        # `@actions/glob`, where `!**/node_modules/**` negates across the set,
-        # while this action splits `path` on commas and globs each segment on
-        # its own (`src/main.ts` -> `local-file-provider.ts`), so a bare
-        # negation has no positive set to subtract from and matches nothing.
-        # With `followSymbolicLinks` on by default, `packages/**` therefore
-        # counts every pnpm link copy of a workspace report — the badge
-        # multiplies. These four positive patterns cover the declared
-        # workspaces' report locations; the completeness meta-test derives
-        # that set from the workspace declarations and fails if a workspace
-        # is added or one of these patterns is dropped or widened
+        # Both report steps name each workspace depth to avoid traversing
+        # pnpm links and counting the same XML once per dependent.
         continue-on-error: true
         uses: 'dorny/test-reporter@a43b3a5f7366b97d083190328d2c652e1a8b6aa2' # ratchet:dorny/test-reporter@v3
         with:
@@ -1596,21 +1632,16 @@ jobs:
         # Advisory like the publisher above: a transient artifact-service
         # failure must not turn a green suite red. `always()` also fires on a
         # run cancelled mid-suite, so a partial report can be retained under
-        # the complete run's name. The path keeps the publisher's
-        # reach across both workspace trees, so the raw evidence matches the
-        # badge set the publisher enumerates explicitly above. This action
-        # follows symlinks too, so it needs the node_modules exclusion; unlike
-        # the publisher, this one applies that exclusion across the whole
-        # pattern set. Newline-separated: this action reads `path` as
-        # multiline input.
+        # the complete run's name. Keep the publisher's paths, one per line.
         continue-on-error: true
         uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
         with:
           name: "${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'test-results-fork-22.x-ubuntu-latest' || 'test-results-22.x-ubuntu-latest' }}-shard-${{ matrix.shard }}"
           path: |
-            packages/**/junit.xml
-            integrations/**/junit.xml
-            !**/node_modules/**
+            packages/*/junit.xml
+            packages/channels/*/junit.xml
+            packages/cua-driver/typescript/junit.xml
+            integrations/*/junit.xml
           if-no-files-found: 'ignore'
           retention-days: 7
 
@@ -1623,13 +1654,9 @@ jobs:
           name: 'coverage-reports-22.x-ubuntu-latest-shard-${{ matrix.shard }}'
           path: 'packages/*/coverage'
 
-  #
-  # Lint & Static: the checks whose verdict depends only on the tree.
-  #
-
   test_ubuntu:
     name: 'Test (ubuntu-latest, Node 22.x)'
-    needs: ['classify_pr', 'test_build', 'test']
+    needs: ['classify_pr', 'lint_and_static', 'test_build', 'test']
     if: "${{ !cancelled() && github.event_name != 'schedule' }}"
     # Follows the shards' fleet (the sibling aggregates' shape): a REQUIRED
     # context pinned to the manually sized disposable pool queued 110
@@ -1642,10 +1669,26 @@ jobs:
     steps:
       - name: 'Require the build and every Linux test shard to pass'
         env:
+          # A skipped build alone cannot authorize skipping a required check.
+          EXPECTED_RESULT: &expected_test_result |-
+            ${{
+              github.event_name == 'pull_request' &&
+              needs.classify_pr.result == 'success' &&
+              needs.classify_pr.outputs.skip_ci == 'false' &&
+              (needs.classify_pr.outputs.ci_profile == 'docs_only' ||
+               needs.classify_pr.outputs.ci_profile == 'github_ci_only' ||
+               needs.classify_pr.outputs.ci_profile == 'java_only') &&
+              needs.lint_and_static.result == 'success' && 'skipped' || 'success'
+            }}
           BUILD_RESULT: '${{ needs.test_build.result }}'
           SHARDS_RESULT: '${{ needs.test.result }}'
-        run: 'test "$BUILD_RESULT" = success && test "$SHARDS_RESULT" = success'
+        run: &require_test_results |-
+          echo "Expected $EXPECTED_RESULT for build and shards, got $BUILD_RESULT and $SHARDS_RESULT"
+          test "$BUILD_RESULT" = "$EXPECTED_RESULT" && test "$SHARDS_RESULT" = "$EXPECTED_RESULT"
 
+  #
+  # Lint & Static: the checks whose verdict depends only on the tree.
+  #
   lint_and_static:
     name: 'Lint & Static (ubuntu-latest, Node 22.x)'
     needs: 'classify_pr'
@@ -1980,6 +2023,20 @@ jobs:
           HEAD_SHA: '${{ github.event.pull_request.head.sha }}'
         run: 'node .github/scripts/check-test-growth.mjs'
 
+      # Diff-scoped test file size guard: advises above 1,000 lines on large
+      # additions and blocks new suites above 2,500 lines (bypassable with the
+      # `large-test-approved` label). Must stay above `Fetch incremental lint
+      # history` because it performs a depth-1 merge-base fetch.
+      - name: 'Check test file size'
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' }}"
+        timeout-minutes: 5
+        env:
+          GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+          BASE_SHA: '${{ github.event.pull_request.base.sha }}'
+          HEAD_SHA: '${{ github.event.pull_request.head.sha }}'
+          PR_NUMBER: '${{ github.event.pull_request.number }}'
+        run: 'node .github/scripts/check-test-file-size.mjs'
+
       # Stays below the two steps above that refetch shallow history: a
       # depth-1 fetch of the base ref grafts the commit LINT_BASE_SHA names and
       # `merge-base` then fails closed to a silent full scan (design doc,
@@ -2049,6 +2106,21 @@ jobs:
       - name: 'Use pre-installed Node.js (self-hosted)'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') && runner.environment == 'self-hosted' }}"
         uses: './.github/actions/self-hosted-node'
+
+      # Diff-scoped TS production file-size guard; Java-only changes skip it.
+      # PR events only, like `Check test file size` above: `PR_NUMBER` is the
+      # sole source of the `large-file-approved` bypass and exists on no other
+      # event, so a post-merge push or a merge group could redden main with no
+      # way to clear it — and a push spanning two compliant PRs would add their
+      # budgets together.
+      - name: 'Check TypeScript file sizes'
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}"
+        env:
+          GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+          BASE_SHA: '${{ github.event.pull_request.base.sha }}'
+          HEAD_SHA: '${{ github.event.pull_request.head.sha }}'
+          PR_NUMBER: '${{ github.event.pull_request.number }}'
+        run: 'node scripts/ts-file-size-ratchet.mjs'
 
       - name: 'Configure persistent npm cache (self-hosted)'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') && runner.environment == 'self-hosted' }}"
@@ -2163,17 +2235,18 @@ jobs:
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
         run: 'npm run check:lockfile'
 
-      - name: 'Check desktop workspace isolation'
+      # On #20178, desktop + TUI took 13s and serve took 14s. All three
+      # read the checkout. Limit the overlap to two processes and join both.
+      - name: 'Check package boundaries'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
-        run: 'npm run check:desktop-isolation'
-
-      - name: 'Check TUI dependency direction'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
-        run: 'npm run check:tui-dep-direction'
-
-      - name: 'Check serve package boundary'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
-        run: 'npm run check:serve-boundary'
+        run: |-
+          npm run check:serve-boundary &
+          serve_pid=$!
+          rc=0
+          npm run check:desktop-isolation || rc=$?
+          npm run check:tui-dep-direction || rc=$?
+          wait "$serve_pid" || rc=$?
+          exit "$rc"
 
       - name: 'Install linters'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
@@ -2198,13 +2271,15 @@ jobs:
         timeout-minutes: 5
         run: 'node scripts/lint.js --actionlint'
 
-      - name: 'Run shellcheck'
+      - name: 'Run shellcheck and yamllint'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
-        run: 'node scripts/lint.js --shellcheck'
-
-      - name: 'Run yamllint'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
-        run: 'node scripts/lint.js --yamllint'
+        run: |-
+          node scripts/lint.js --shellcheck &
+          shell_pid=$!
+          rc=0
+          node scripts/lint.js --yamllint || rc=$?
+          wait "$shell_pid" || rc=$?
+          exit "$rc"
 
       # Also run on docs_only and github_ci_only: the post-merge push lint
       # checks every file with the lockfile's Prettier, so a profile that skips
@@ -2336,7 +2411,7 @@ jobs:
         if: '${{ always() }}'
         run: 'h="${RUNNER_TEMP}/qwen-lint-home-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"; { [ -f .github/scripts/ci/reap-isolated-home.sh ] && bash .github/scripts/ci/reap-isolated-home.sh "$h"; } || rm -rf -- "$h" || true'
 
-      # State-at-failure dump for the 19 substantive steps after install: the
+      # State-at-failure dump for the substantive steps after install: the
       # install sampler is reaped by that step's `trap … EXIT`, so a death in
       # ESLint or the bundle-closure build would otherwise upload an artifact
       # holding only install-window samples. `tee -a` appends — a bare `>`
@@ -2993,7 +3068,7 @@ jobs:
           if [ "$RC" -ne 0 ]; then df -hT 2>/dev/null || df -h 2>/dev/null || true; df -i 2>/dev/null || true; grep -E 'MemTotal|MemAvailable|SwapTotal|SwapFree' /proc/meminfo 2>/dev/null || true; fi
           exit "$RC"
 
-  # Windows counterpart of test_macos (see that job's note). ECS is the default
+  # Windows counterpart of test_macos (see that job's note). Upstream ECS is the default
   # with a windows-2022 kill-switch fallback; the check name stays unchanged so
   # it matches the required-status-check context. The `!= 'pull_request'` arm
   # of `runs-on` is inert while the pull-request trigger is off, and stays for
@@ -3015,7 +3090,7 @@ jobs:
           github.event_name == 'workflow_dispatch'
         )
       }}
-    runs-on: '${{ vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && github.event_name != ''pull_request'' && fromJSON(''["self-hosted", "Windows", "X64", "ecs-win"]'') || fromJSON(''["windows-2022"]'') }}'
+    runs-on: '${{ vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && github.repository == ''QwenLM/qwen-code'' && github.event_name != ''pull_request'' && fromJSON(''["self-hosted", "Windows", "X64", "ecs-win"]'') || fromJSON(''["windows-2022"]'') }}'
     timeout-minutes: 60
     permissions:
       contents: 'read'
@@ -3092,18 +3167,13 @@ jobs:
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && runner.environment == 'self-hosted' }}"
         uses: './.github/actions/self-hosted-node'
 
-      # Compare case-insensitively: Windows paths are case-insensitive and
-      # realpathSync returns the on-disk casing, so a drive-letter or
-      # directory-case difference is the SAME directory under one spelling,
-      # not the 8.3 alias this guards. A strict !== there would fail the
-      # self-hosted lane too — it runs this step against the runner's
-      # pre-existing RUNNER_TEMP — for a reason unrelated to the alias. The
-      # alias case (RUNNER~1 -> runneradmin) differs by more than casing and
-      # still fails; a casing-only difference warns so it stays visible.
+      # The native resolver expands 8.3 aliases and returns the on-disk
+      # casing. Warn on case-only differences so the self-hosted lane can
+      # use its pre-existing RUNNER_TEMP even when its casing differs.
       - name: 'Verify temp paths carry no short alias'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' }}"
         run: |-
-          node -e "const fs = require('node:fs'); for (const key of ['TEMP', 'TMP']) { const value = process.env[key]; if (!value) { console.error('::error::' + key + ' is not set'); process.exitCode = 1; continue; } const real = fs.realpathSync(value); if (real === value) continue; if (real.toLowerCase() === value.toLowerCase()) { console.log('::warning::' + key + ' differs from its real path only by casing: ' + value + ' -> ' + real); continue; } console.error('::error::' + key + ' carries a short alias: ' + value + ' -> ' + real); process.exitCode = 1; }"
+          node -e "const fs = require('node:fs'); for (const key of ['TEMP', 'TMP']) { const value = process.env[key]; if (!value) { console.error('::error::' + key + ' is not set'); process.exitCode = 1; continue; } const real = fs.realpathSync.native(value); if (real === value) continue; if (real.toLowerCase() === value.toLowerCase()) { console.log('::warning::' + key + ' differs from its real path only by casing: ' + value + ' -> ' + real); continue; } console.error('::error::' + key + ' carries a short alias: ' + value + ' -> ' + real); process.exitCode = 1; }"
 
       - name: 'Configure persistent npm cache (self-hosted)'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && runner.environment == 'self-hosted' }}"
@@ -3404,6 +3474,7 @@ jobs:
       - name: 'Use trusted CI profile'
         id: 'ci_profile'
         env:
+          ISOLATED_WORKSPACE: '${{ needs.classify_pr.outputs.isolated_workspace }}'
           TRUSTED_CI_PROFILE: '${{ needs.classify_pr.outputs.ci_profile }}'
         run: |-
           if [ -z "${TRUSTED_CI_PROFILE}" ]; then
@@ -3414,8 +3485,22 @@ jobs:
             docs_only|github_ci_only|java_only|full) ;;
             *) profile=full ;;
           esac
+          # The trusted base proved that no CLI or no-AK suite consumes a
+          # standalone leaf, and packages/web-shell only runs its targeted
+          # integration slice on shard 1.
+          no_ak_scope=full
+          if [ -n "$ISOLATED_WORKSPACE" ]; then
+            if [ "$ISOLATED_WORKSPACE" = 'packages/web-shell' ] && [ "${{ matrix.shard }}" = 1 ]; then
+              no_ak_scope=web_shell
+              echo "Scoped no-AK integration slice for $ISOLATED_WORKSPACE (shard 1)"
+            else
+              echo "No CLI integration surface for $ISOLATED_WORKSPACE"
+              profile=isolated
+            fi
+          fi
           echo "ci_profile=${profile}" >> "${GITHUB_OUTPUT}"
-          echo "Selected CI profile: ${profile}"
+          echo "no_ak_scope=${no_ak_scope}" >> "${GITHUB_OUTPUT}"
+          echo "Selected CI profile: ${profile} (no_ak_scope=${no_ak_scope})"
 
       - name: 'Setup Node.js (hosted)'
         if: "${{ steps.ci_profile.outputs.ci_profile == 'full' && runner.environment == 'github-hosted' }}"
@@ -3490,6 +3575,18 @@ jobs:
             node --input-type=module -e 'import { copyOpenTuiAssets } from "./scripts/copy_bundle_assets.js"; copyOpenTuiAssets();'
           fi
 
+      # Only the first shard typechecks. Keep no-emit compiler state private
+      # to a single same-repository PR. A miss still runs the identical gate.
+      - name: 'Cache integration typecheck state'
+        if: "${{ needs.test_build.result == 'success' && steps.ci_profile.outputs.ci_profile == 'full' && matrix.shard == 1 && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}"
+        uses: 'actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830' # v4.3.0
+        continue-on-error: true
+        timeout-minutes: 1
+        with:
+          path: 'node_modules/.cache/ci-integration.tsbuildinfo'
+          key: "integration-ts-v1-${{ runner.os }}-${{ github.event.number }}-${{ hashFiles('pnpm-lock.yaml', 'package.json', 'tsconfig.json', 'integration-tests/tsconfig.json') }}-${{ github.event.pull_request.head.sha }}"
+          restore-keys: "integration-ts-v1-${{ runner.os }}-${{ github.event.number }}-${{ hashFiles('pnpm-lock.yaml', 'package.json', 'tsconfig.json', 'integration-tests/tsconfig.json') }}-"
+
       - name: 'Run required no-AK integration gate'
         if: "${{ needs.test_build.result == 'success' && steps.ci_profile.outputs.ci_profile == 'full' }}"
         timeout-minutes: 20
@@ -3545,9 +3642,18 @@ jobs:
             case "${RUNNER_NAME:-}" in
               ecs-qwen-*) typecheck_heap=('NODE_OPTIONS=--max-old-space-size=4096') ;;
             esac
-            env "${typecheck_heap[@]}" npm run typecheck:integration
+            env "${typecheck_heap[@]}" npm run typecheck:integration -- \
+              --noEmit --incremental --tsBuildInfoFile node_modules/.cache/ci-integration.tsbuildinfo
+          else
+            node docs/verification/batch-api/workflow-e2e.mjs "$PWD/dist/cli.js"
           fi
-          npm run test:integration:no-ak:sandbox:none -- --shard=${{ matrix.shard }}/2
+          if [ '${{ steps.ci_profile.outputs.no_ak_scope }}' = 'web_shell' ]; then
+            QWEN_SANDBOX=false npx vitest run --root ./integration-tests --poolOptions.forks.maxForks 2 \
+              ./chat-transcript-contract.test.ts \
+              ./cli/qwen-serve-session-scheduled-tasks.test.ts
+          else
+            npm run test:integration:no-ak:sandbox:none -- --shard=${{ matrix.shard }}/2
+          fi
 
       # Reclaim the run-unique HOME (constructed path, never $HOME) so it
       # does not accumulate in RUNNER_TEMP on this persistent pool.
@@ -3556,12 +3662,12 @@ jobs:
         if: '${{ always() }}'
         run: 'h="${RUNNER_TEMP}/qwen-no-ak-home-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"; { [ -f .github/scripts/ci/reap-isolated-home.sh ] && bash .github/scripts/ci/reap-isolated-home.sh "$h"; } || rm -rf -- "$h" || true'
 
-  # The required check. It passes only when the build and every shard pass,
-  # so a failed build or PR lint gate that skips the shards still fails it.
+  # Apply the same profile and lint requirements as the Linux unit gate.
   integration_no_ak_result:
     name: 'Integration Tests (no-AK, No Sandbox)'
     needs:
       - 'classify_pr'
+      - 'lint_and_static'
       - 'test_build'
       - 'integration_no_ak'
     if: "${{ !cancelled() && needs.classify_pr.outputs.skip_ci != 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && !github.event.pull_request.draft }}"
@@ -3575,9 +3681,10 @@ jobs:
     steps:
       - name: 'Require the build and every no-AK integration shard to pass'
         env:
+          EXPECTED_RESULT: *expected_test_result
           BUILD_RESULT: '${{ needs.test_build.result }}'
           SHARDS_RESULT: '${{ needs.integration_no_ak.result }}'
-        run: 'test "$BUILD_RESULT" = success && test "$SHARDS_RESULT" = success'
+        run: *require_test_results
 
   integration_cli:
     name: 'Integration Tests (CLI, No Sandbox)'

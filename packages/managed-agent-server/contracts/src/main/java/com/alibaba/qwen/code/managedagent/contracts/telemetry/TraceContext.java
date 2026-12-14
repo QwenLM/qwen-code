@@ -18,6 +18,7 @@ public record TraceContext(String traceparent, String tracestate) {
     public static final int MAX_TRACESTATE_BYTES = 512;
 
     private static final int MAX_TRACESTATE_MEMBERS = 32;
+    private static final int MAX_TRACESTATE_VALUE_LENGTH = 256;
     private static final String ZERO_TRACE_ID = "00000000000000000000000000000000";
     private static final String ZERO_SPAN_ID = "0000000000000000";
     private static final Pattern TRACEPARENT_PATTERN = Pattern.compile(
@@ -115,6 +116,9 @@ public record TraceContext(String traceparent, String tracestate) {
         Set<String> seenKeys = new HashSet<>(parts.length);
         for (String part : parts) {
             String member = trimOws(part);
+            if (member.isEmpty()) {
+                continue;
+            }
             int separator = member.indexOf('=');
             if (separator <= 0 || separator >= member.length() - 1) {
                 return null;
@@ -127,7 +131,7 @@ public record TraceContext(String traceparent, String tracestate) {
                 return null;
             }
         }
-        return trimmed;
+        return seenKeys.isEmpty() ? null : trimmed;
     }
 
     private static String trimOws(String value) {
@@ -148,7 +152,7 @@ public record TraceContext(String traceparent, String tracestate) {
 
     private static boolean isValidTracestateValue(String value) {
         int length = value.length();
-        if (length == 0) {
+        if (length == 0 || length > MAX_TRACESTATE_VALUE_LENGTH) {
             return false;
         }
         for (int i = 0; i < length; i++) {

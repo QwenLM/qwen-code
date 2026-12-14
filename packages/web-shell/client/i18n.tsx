@@ -21,6 +21,11 @@ import { ARTIFACT_LIBRARY_MESSAGES_EN } from './components/managed/managed-artif
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages.js';
+import { SESSION_STACK_MESSAGES_EN } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages.js';
+import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
+import { OVERVIEW_MESSAGES_EN } from './components/overview/overview-messages.js';
+import { DAEMON_OPS_MESSAGES_EN } from './components/dialogs/daemon-ops-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
 import {
   createContext,
@@ -52,6 +57,15 @@ export type MessageValue =
   | ((vars?: Record<string, string | number>) => string);
 
 export type Messages = Record<string, MessageValue>;
+
+function actionCount(noun: string, verb = '', unit = noun): MessageValue {
+  return (v) => {
+    const count = v?.count ?? 0;
+    const label = v?.compact ? noun : unit;
+    const suffix = count === 1 ? '' : label === 'search' ? 'es' : 's';
+    return `${v?.compact ? '' : verb}${count} ${label}${suffix}`;
+  };
+}
 
 const EN: Messages = {
   "You've used up your weekly credits.{{reset}} You can wait or run /upgrade to get more credits.":
@@ -280,6 +294,9 @@ const EN: Messages = {
   'managed.refresh': 'Refresh',
   'managed.empty': 'No managed tasks yet.',
   'managed.loading': 'Loading…',
+  'managed.toolDetails.inputTooLarge': 'Arguments are too large to show.',
+  'managed.toolDetails.mediaOmitted':
+    'Images and files in the result are not shown.',
   'managed.listLoadFailed': 'Managed sessions could not be loaded.',
   'managed.listRetry': 'Retry loading sessions',
   'managed.errorDetails': (v) =>
@@ -304,6 +321,12 @@ const EN: Messages = {
   'managed.queue.blocked': 'Delivery needs recovery',
   'managed.queue.imagesIdleOnly':
     'Wait for the current Turn to finish before sending images.',
+  'managed.acp.attachments.imageUnsupported':
+    'Image attachments are not supported by this session.',
+  'managed.acp.attachments.fileUnsupported':
+    'File attachments are not supported by this session.',
+  'managed.acp.attachments.fileNotUtf8': (v) =>
+    `File attachment "${v?.name ?? ''}" cannot be sent as UTF-8 text.`,
   'managed.queue.placeholder': 'Add guidance to the running Turn',
   'managed.runtime': 'Environment',
   'managed.unavailable': 'Managed Agents is unavailable on this daemon.',
@@ -1036,7 +1059,14 @@ const EN: Messages = {
     `${v?.count ?? 0} parallel agent${v?.count === 1 ? '' : 's'}`,
   'timeline.noActivity': 'No activity',
   'timeline.sessionTimeline': 'Session timeline',
+  'timeline.outline': 'Conversation outline',
+  'turn.failedCalls': actionCount('failed call'),
   'timeline.turnPrefix': (v) => `Turn ${v?.index ?? 0}`,
+  'timeline.chapter': 'Conversation chapter',
+  'timeline.chapterTurns': (v) => {
+    const count = v?.count ?? 0;
+    return `${count} ${count === 1 ? 'turn' : 'turns'}`;
+  },
   'timeline.currentTurn': 'Current turn',
   'timeline.kind.thought': 'thinking',
   'timeline.kind.commentary': 'assistant update',
@@ -1090,6 +1120,9 @@ const EN: Messages = {
   'artifact.field.updated': 'Updated',
   'artifact.field.tool': 'Tool',
   'artifact.field.toolCall': 'Tool call',
+  'artifact.field.turn': 'Turn',
+  'artifact.field.revision': 'Revision',
+  'artifact.field.content': 'Content',
   'artifact.descriptionSection': 'Description',
   'artifact.detailsSection': 'Details',
   'artifact.locationSection': 'Location',
@@ -1370,11 +1403,13 @@ const EN: Messages = {
     'This view can only send to and open sessions in its workspace.',
   'send.remoteSessionUnavailable': (v) =>
     `This sub-session runs on the linked daemon "${v?.['name'] ?? ''}". Connect this browser to that daemon to open it.`,
-  'send.missingMessage':
-    'Add the message after the options: /send [--workspace <name>] [--session-id <id>] <message>',
+  'send.daemonUnavailable':
+    'To use /send --daemon, update Web Shell, the SDK and the sending daemon.',
+  'send.missingMessage': 'Enter a message for /send.',
   'send.missingValue': (v) => `${v?.option ?? ''} needs a value`,
   'send.duplicateOption': (v) => `${v?.option ?? ''} is given twice`,
-  'send.option.workspace': 'Workspace to send to (default: this one)',
+  'send.option.daemon': 'Daemon link (needs --workspace)',
+  'send.option.workspace': 'Target workspace',
   'send.option.sessionId': 'Session to send to (default: a new one)',
   'at.category.mcpResources': 'MCP resources',
   'at.category.mcpResources.description': 'Reference MCP server resources',
@@ -1487,6 +1522,8 @@ const EN: Messages = {
   'session.unarchiveFailed': 'Failed to unarchive this conversation.',
   'session.workspaceActionUnavailable':
     'This action is available only in project conversations.',
+  'session.backendActionUnavailable':
+    'This action is not supported by the current session backend.',
   'common.save': 'save',
   'common.navigate': '↑↓ to navigate',
   'common.next': 'next',
@@ -1892,6 +1929,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'daemon.charts.tokensIn': 'Input',
   'daemon.charts.tokensOut': 'Output',
   'daemon.charts.peak': 'peak',
+  'daemon.charts.syncBarLabel': 'Synchronized timeline',
+  'daemon.charts.syncLive': 'Live',
+  'daemon.charts.syncComparing': 'Comparing',
+  'daemon.charts.syncPinned': 'Pinned',
+  'daemon.charts.syncHint': 'Hover or tap any chart to align timelines',
+  'daemon.charts.syncClear': 'Clear',
   'daemon.charts.concurrency.help':
     'Live load at each sample: prompts running now, prompts queued (accepted but not yet dispatched), and active sessions. Queued rising above active is backpressure.',
   'daemon.charts.requests.help':
@@ -2067,9 +2110,16 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Connection interrupted. Please try again after it reconnects.',
   'editor.sessionLoading': 'Session is still loading. Try again in a moment.',
   'editor.processing': 'Processing. New messages will be queued.',
-  'editor.searchHint': 'ctrl+r next · tab accept · enter send · esc cancel',
+  'editor.searchHint': '↑/↓ select · tab insert · enter send · esc cancel',
   'editor.searchLabel': 'reverse-i-search:',
   'editor.searchPlaceholder': 'type to search...',
+  'editor.historySection.pinned': 'Pinned',
+  'editor.historySection.frequent': 'Frequent',
+  'editor.historySection.recent': 'Recent',
+  'editor.historyPin': 'Pin',
+  'editor.historyUnpin': 'Unpin',
+  'editor.historySend': 'Send now',
+  'editor.historyDelete': 'Remove from history',
   'editor.newSessionSuggestionTitle': 'This looks like a new topic',
   'editor.newSessionSuggestionStart': 'Send in new session',
   'editor.btwSuggestionTitle': 'This looks like a side question',
@@ -2339,9 +2389,54 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'scheduledTasks.gate.hint':
     'Runs from the project directory before each scheduled fire, outside the model. Exit 0 with output wakes the session with that output attached as data; exit 0 with nothing on stdout skips the fire with no turn; a non-zero exit reports only its stderr, and only when the gate starts failing. It runs unattended only where the session would run the same command without asking — a saved Monitor(…) or Bash(…) rule, a read-only command, or an auto or yolo session; otherwise every fire is blocked.',
   'scheduledTasks.gate.cardPrefix': 'Gate:',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'watchManagement.all': 'All',
+        'watchManagement.attention': 'Needs attention',
+        'watchManagement.fixing': 'Fixing',
+        'watchManagement.normal': 'Watching',
+        'watchManagement.ended': 'Finished',
+        'watchManagement.search': 'Search #number, repository or session title',
+        'watchManagement.noResults': 'No matching watches',
+        'watchManagement.here': 'This session',
+        'watchManagement.other': 'Another session',
+        'watchManagement.interval': (v) => `Every ${v?.minutes} min`,
+        'watchManagement.inPlace': 'In place',
+        'watchManagement.worktree': 'Separate worktree',
+        'watchManagement.reply': 'Reply',
+        'watchManagement.resolve': 'Resolve threads',
+        'watchManagement.on': 'On',
+        'watchManagement.off': 'Off',
+        'watchManagement.passing': 'CI passing',
+        'watchManagement.none': 'No checks',
+      } satisfies Messages)),
   'autofixPrWatches.title': 'PR watches',
   'autofixPrWatches.description':
-    'The /autofix-pr watches of your workspaces: what each round did, and what waits for you.',
+    'Bound sessions, Verify and Autofix watches, and recent GitHub Channel events. Watching does not mean running.',
+  'prLinks.bound': 'Bound',
+  'prLinks.verify': 'Verify watch',
+  'prLinks.unknown': 'Unknown',
+  'prLinks.partial': 'Some PR links or Channel history are unavailable.',
+  'prLinks.threads': 'Unresolved threads',
+  'prLinks.conflicts': 'Merge status',
+  'prLinks.history': 'Recent Channels',
+  'prLinks.mergeable.mergeable': 'Mergeable',
+  'prLinks.mergeable.conflicting': 'Conflicting',
+  'prLinks.lifecycle.link': 'Link task (disable on close or merge)',
+  'prLinks.lifecycle.pause': 'Pause task',
+  'prLinks.lifecycle.resume': 'Resume task',
+  'prLinks.lifecycle.stop': 'Disable and unlink',
+  'prLinks.lifecycle.stale': 'Task changed — refresh and retry.',
+  'prLinks.lifecycle.unlinked': 'Unlinked',
+  'prLinks.role.fix': 'Autofix',
+  'prLinks.role.review': 'Review',
+  'prLinks.role.verify': 'Verify',
+  'prLinks.state.active': 'Active',
+  'prLinks.state.paused': 'Paused',
+  'prLinks.state.closed': 'Closed',
+  'prLinks.state.merged': 'Merged',
+  'autofixPrWatches.rowKind': 'Autofix',
   'autofixPrWatches.empty':
     'No /autofix-pr watch yet. Run /autofix-pr <PR> in a session to start one.',
   'autofixPrWatches.loadFailed': 'Could not load the PR watches',
@@ -2391,11 +2486,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `Runs /autofix-pr stop ${v?.pr ?? ''} in a new session to stop this watch`,
   'autofixPrWatches.resumeFailed': 'Could not resume the watch',
   'autofixPrWatches.startFailed': 'Could not start /autofix-pr',
-  'autofixPr.action.start': 'Autofix',
-  'autofixPr.action.startHint': (v) =>
-    `Start /autofix-pr for PR #${v?.number ?? ''} in a new session`,
-  'autofixPr.action.startInSessionHint': (v) =>
-    `Start /autofix-pr for PR #${v?.number ?? ''} in this session`,
   'autofixPr.action.resume': 'Resume',
   'autofixPr.action.resumeHint': (v) =>
     `Resume /autofix-pr watch for PR #${v?.number ?? ''}`,
@@ -2432,8 +2522,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'This pull request already has an active watch.',
   'autofixPr.error.workspaceUnavailable':
     'The selected workspace is unavailable or untrusted.',
-  'autofixPr.menu.start': (v) =>
-    `Autofix PR #${v?.number ?? ''} in this session`,
   'autofixPr.menu.resume': (v) => `Resume autofix PR #${v?.number ?? ''}`,
   'autofixPr.menu.openWatch': (v) =>
     `PR #${v?.number ?? ''} watch (${v?.status ?? ''})`,
@@ -2639,6 +2727,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'turnOutputs.closeFileTree': 'Close file tree',
   'turnOutputs.artifactMissing': 'File not found in the workspace',
   'turnOutputs.artifactChanged': 'Modified since recorded',
+  'turnOutputs.artifactReference': 'Reference',
+  'turnOutputs.artifactOversized': 'Oversized',
+  'turnOutputs.artifactContentUnavailable': 'Unavailable',
   'turnOutputs.artifactUnavailable': (v) =>
     v?.path
       ? `File not found in the workspace · ${v.path}`
@@ -2674,6 +2765,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.pinnedSessions': 'Pinned',
   'sidebar.sessionSort': 'Sort sessions',
   'sidebar.sessionDisplay': 'Display options',
+  'sidebar.rowLayout': 'Session layout',
+  'sidebar.compactRows': 'Compact',
+  'sidebar.detailedRows': 'Detailed',
   'sidebar.groupBy': 'Group by',
   'sidebar.groupWorkspace': 'Workspace',
   'sidebar.groupActivityDate': 'Activity date',
@@ -2697,6 +2791,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.copySessionId': 'Copy session ID',
   'sidebar.copySessionIdFailed': 'Failed to copy session ID',
   'sidebar.sessionIdCopied': 'Session ID copied',
+  'sidebar.copySessionLink': 'Copy session link',
+  'sidebar.sessionLinkCopied': 'Session link copied',
+  'sidebar.sessionLinkCopyFailed': 'Failed to copy session link',
+  'sidebar.actionBusy': 'Action in progress',
+  'sidebar.pullRequests': 'Pull requests',
+  'sidebar.sessionDetails': 'Session details',
   'sidebar.workspaceUntrusted': 'untrusted',
   'sidebar.manageWorkspaces': 'Manage workspaces…',
   'sidebar.collapseAllWorkspaces': 'Collapse all workspaces',
@@ -2923,6 +3023,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.showAllSessions': 'Show all',
   'sidebar.showMoreSessions': (v) => `Show ${v?.['count'] ?? 0} more`,
   'sidebar.subSessions': (v) => plural(v?.['count'], 'sub-session'),
+  'sidebar.parentSession': 'Parent session',
+  'sidebar.parentSessionNamed': (v) => `Parent: ${v?.['name'] ?? ''}`,
+  'sidebar.subSessionStatusError': 'Error',
   'sidebar.collapseProject': 'Collapse workspace',
   'sidebar.expandProject': 'Expand workspace',
   'sidebar.search': 'Search sessions',
@@ -2934,9 +3037,24 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Try a different title or a phrase from a conversation.',
   'sidebar.searchRecentEmpty': 'Your recent sessions will appear here.',
   'sidebar.searchPartialFailure': 'Some sessions could not be searched.',
+  'sidebar.searchStageMetadata': 'Matching titles, branches and PRs',
+  'sidebar.searchStageContent': 'Searching conversations',
+  'sidebar.searchWorkspaceProgress': (v) =>
+    `${v?.['completed'] ?? 0}/${v?.['total'] ?? 0} workspaces`,
+  'sidebar.searchFileProgress': (v) =>
+    `${v?.['scanned'] ?? 0}/${v?.['total'] ?? 0} files`,
+  'sidebar.searchStop': 'Stop',
+  'sidebar.searchStopped': 'Search stopped.',
+  'sidebar.searchTimedOut':
+    'Some workspaces timed out, so their results are partial.',
+  'sidebar.searchTruncated':
+    'Only the 200 most recent sessions per workspace are searched.',
+  'sidebar.searchScopeAll': 'All workspaces',
+  'sidebar.searchScopeCurrent': 'Current workspace',
   'sidebar.searchNavigate': 'Navigate',
   'sidebar.searchOpen': 'Open',
   'sidebar.rename': 'Rename',
+  'sidebar.branch': 'Branch chat',
   'sidebar.export': 'Export conversation record',
   'sidebar.exportFailed': 'Failed to export session',
   'sidebar.delete': 'Delete',
@@ -2960,6 +3078,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.unarchiveFailed': 'Failed to restore session',
   'sidebar.loadFailed': 'Failed to load sessions. Click to retry.',
   'sidebar.renameFailed': 'Failed to rename session',
+  'sidebar.renameAiSuggest': 'Generate title with AI',
+  'sidebar.renameAiSuggesting': 'Generating title…',
+  'sidebar.renameAiSuggestEmpty': 'Not enough conversation to generate a title',
+  'sidebar.renameAiSuggestTooLarge':
+    'Conversation is too large to generate a title',
+  'sidebar.renameAiSuggestFailed': 'Failed to generate title',
   'sidebar.deleteFailed': 'Failed to delete session',
   'sidebar.newSessionFailed': 'Failed to create a new session',
   'sidebar.switchFailed': 'Failed to switch session',
@@ -3089,6 +3213,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'queue.insertTip': 'Insert into the current turn',
   'queue.insertCommandDisabled': 'Commands cannot be inserted mid-turn',
   'queue.sendNow': 'Send now',
+  'queue.sendAll': 'Send all now',
+  'queue.thisTurn': 'This turn',
+  'queue.midTurnCount': (v) => `${v?.count} queued for this turn`,
   'queue.sendNowTip':
     'Send queued messages now. May interrupt the current response or tools. Eligible shell commands continue in the background.',
   'queue.sendNowFailed': 'Failed to send queued messages now',
@@ -3135,6 +3262,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'background.peer': 'Cross-session message',
   'background.details': 'View details',
   'background.processing': (v) => `Processing ${v?.label ?? ''} results`,
+  'background.peerFrom': (v) => `From another session (${v?.who ?? ''})`,
+  'background.peerController': (v) => `Controller (${v?.who ?? ''})`,
+  'background.peerProcess': (v) => `Process (${v?.who ?? ''})`,
   'background.source': 'Source',
   'background.pending': 'Awaiting processing',
   'background.rounds.shell': (v) => `${v?.count ?? 0} background shell rounds`,
@@ -3181,6 +3311,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'notification.agent.cancelled': (v) =>
     `Background agent "${v?.description ?? ''}" was cancelled.`,
   'branch.failed': 'Failed to branch session.',
+  'branch.openFailed': 'The branch was created. Open it from the session list.',
   'branch.stale':
     'This response is no longer on the active history path. The transcript has been refreshed.',
   'branch.staleRefreshFailed':
@@ -3474,6 +3605,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'local.goal': 'Set a goal and keep working until it is met',
   'local.recap': 'Generate a session recap',
   'recap.label': 'Recap',
+  'recap.dismiss': 'Dismiss recap',
   'recap.loading': 'Generating recap...',
   'recap.empty': 'Not enough conversation context for a recap yet.',
   'recap.failed': 'Failed to generate recap',
@@ -4043,6 +4175,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'model.none': 'No models available',
   'model.select': 'Select Model',
   'model.section': 'Model',
+  'model.search': 'Search models',
   'reasoning.options': 'Options',
   'reasoning.thinking': 'Thinking',
   'reasoning.thinkingOff': 'Thinking Off',
@@ -4289,7 +4422,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'contextUsage.compressing': 'Compressing…',
   'contextUsage.compressed': 'Compression completed. Context usage refreshed.',
   'contextUsage.compressedUnknown':
-    'Compression completed. Context usage will be observed on the next turn.',
+    'Compression completed. Context usage refreshed.',
   'managed.compression.unconfirmed':
     'Compression is unconfirmed. Check its status before continuing.',
   'managed.compression.recoveryBlocked': 'Compression is waiting for recovery.',
@@ -4346,6 +4479,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'trajectory.turnPartial': (v) => `Turn ${v?.index ?? 0} (continued)`,
   'trajectory.turnSummary': (v) =>
     `${plural(v?.requests, 'request')} · ${plural(v?.tools, 'tool')} · main model total ${v?.duration ?? ''}`,
+  'trajectory.turnSummaryNoRequests': (v) =>
+    `— · ${plural(v?.tools, 'tool')} · main model total ${v?.duration ?? ''}`,
   'trajectory.request': 'Model request',
   'trajectory.requestFailed': 'Request failed',
   'trajectory.toolFailed': 'Tool failed',
@@ -4470,7 +4605,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     if (seconds > 0) parts.push(`${seconds}s`);
     return parts.length > 0 ? parts.join(' ') : '0s';
   },
-  'stream.tokens': (v) => `${v?.count ?? 0} tokens`,
+  'stream.tokens': (v) => `${v?.count ?? 0} tok`,
   'stream.tokensEstimate':
     'Estimated output tokens, derived from streamed characters; includes tool arguments and subagent usage.',
   'waitingGame.title': 'Juust Relax',
@@ -4611,6 +4746,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'status.mode': 'Approval mode',
   'chat.scrollToBottom': 'Scroll to bottom',
   'chatHeader.toggleEnvironment': 'Toggle environment information',
+  'chatHeader.backToParentSession': (v) =>
+    `Back to parent session: ${v?.['name'] ?? ''}`,
   'chatHeader.toggleRightPanel': 'Toggle right panel',
   'chatHeader.openArtifacts': (v) => `Artifacts (${v?.count ?? 0})`,
   'chatHeader.openScheduledTasks': (v) => `Scheduled tasks (${v?.count ?? 0})`,
@@ -4646,6 +4783,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'environment.history': 'Commit history',
   'environment.agents': 'Subagents',
   'environment.unnamedAgent': (v) => `Agent (${v?.index ?? 0})`,
+  'environment.subSessions': 'Sub-sessions',
   'workflow.open': 'Open agent workflow',
   'workflow.mainAgent': 'Main agent',
   'workflow.empty': 'No subagents in this workflow',
@@ -4912,25 +5050,29 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'tool.collapseHint': 'Collapse',
   'tool.status.failed': 'Failed',
   'toolGroup.moreKinds': (v) => ` +${v?.count ?? 0}`,
-  'toolGroup.summary': (v) =>
-    `Ran ${v?.count ?? 0} tool${v?.count === 1 ? '' : 's'}`,
-  'toolGroup.summary.ranAgents': (v) =>
-    `Ran ${v?.count ?? 0} agent${v?.count === 1 ? '' : 's'}`,
-  'toolGroup.summary.editedFiles': (v) =>
-    `Edited files ${v?.count ?? 0} time${v?.count === 1 ? '' : 's'}`,
-  'toolGroup.summary.ranCommands': (v) =>
-    `Ran ${v?.count ?? 0} command${v?.count === 1 ? '' : 's'}`,
-  'toolGroup.summary.readFiles': (v) =>
-    `Read files ${v?.count ?? 0} time${v?.count === 1 ? '' : 's'}`,
-  'toolGroup.summary.searched': (v) =>
-    `Searched ${v?.count ?? 0} time${v?.count === 1 ? '' : 's'}`,
+  'toolGroup.summary': actionCount('tool', 'Ran '),
+  'toolGroup.summary.ranAgents': actionCount('agent', 'Ran '),
+  'toolGroup.summary.editedFiles': actionCount(
+    'file edit',
+    'Edited files ',
+    'time',
+  ),
+  'toolGroup.summary.ranCommands': actionCount('command', 'Ran '),
+  'toolGroup.summary.readFiles': actionCount(
+    'file read',
+    'Read files ',
+    'time',
+  ),
+  'toolGroup.summary.searched': actionCount('search', 'Searched ', 'time'),
   'toolGroup.summary.updatedTodos': (v) =>
     `Updated task list${v?.count === 1 ? '' : ` ${v?.count ?? 0} times`}`,
   'toolGroup.summary.provideInformation': 'Provide information',
-  'toolGroup.summary.askedQuestions': (v) =>
-    `Asked ${v?.count ?? 0} question${v?.count === 1 ? '' : 's'}`,
-  'toolGroup.summary.otherTools': (v) =>
-    `Called ${v?.count ?? 0} other tool${v?.count === 1 ? '' : 's'}`,
+  'toolGroup.summary.askedQuestions': actionCount('question', 'Asked '),
+  'toolGroup.summary.otherTools': actionCount(
+    'other call',
+    'Called ',
+    'other tool',
+  ),
   'toolGroup.running': (v) =>
     Number(v?.count ?? 0) > 1
       ? `Running ${v?.count ?? 0} tools: ${v?.name ?? 'tool'}`
@@ -5068,6 +5210,16 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'splitView.noOtherSessions': 'No other sessions',
   'splitView.empty': 'No sessions in the split. Add one to get started.',
   'splitView.composerPlaceholder': 'Message this session…',
+  'splitView.openInChat': 'Open in chat',
+  'splitView.paneReconnect': 'Reconnect',
+  'splitView.paneReconnecting': 'Reconnecting…',
+  'splitView.paneStatusRunning': 'Running',
+  'splitView.paneStatusApproval': 'Awaiting input',
+  'splitView.paneStatusError': 'Connection error',
+  'splitView.paneTabs': 'Split view panes',
+  'splitView.pickerSearchPlaceholder': 'Search sessions…',
+  'splitView.pickerSearchLabel': 'Filter sessions to add',
+  'splitView.pickerNoMatches': 'No matching sessions',
   'channels.title': 'Channels',
   'channels.description':
     'Connect Qwen Code to the places where your team already works.',
@@ -5387,6 +5539,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'channels.editor.field.github.prCommentWatch': 'PR Comment Watch',
   'channels.editor.field.github.prCommentWatch.description':
     'Poll same-account conversation and inline review comments on bound PRs and deliver each new one to every bound session that did not post it. Enabled by default; turn off to disable. Requires Deliver To PR-Bound Sessions.',
+  'channels.editor.field.github.trustedCiBotLogin': 'Trusted CI Bot Login',
+  'channels.editor.field.github.trustedCiBotLogin.description':
+    'Optional GitHub login of the trusted CI failure patrol bot. When set alongside Deliver To PR-Bound Sessions, verified CI failure notices share the private deduplication receipt with daemon PR watch observations.',
   'channels.editor.field.github.prWatchEvents': 'PR Watch Events',
   'channels.editor.field.github.prWatchEvents.description':
     'Deprecated. The daemon now detects PR-state transitions: configure serve.sessionPrWatch in the daemon settings. For one minor release the key is accepted and read as a per-host alias for PRs on this channel’s web host while that setting is unset and Deliver To PR-Bound Sessions is on.',
@@ -5687,6 +5842,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'welcome.defaultModel': 'unknown model',
   'welcome.exitShellForSuggestion': 'Exit shell mode to use a task suggestion.',
   'welcome.modeHint': 'Shift+Tab or /approval-mode',
+  'welcome.placeholder': 'Describe a task or use @ to reference a file',
   'welcome.prompt': 'What would you like to do?',
   'welcome.taskSuggestions': 'Task suggestions',
   'welcome.titlePrefix': 'Welcome to',
@@ -5709,6 +5865,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...TRAJECTORY_WINDOW_MESSAGES_EN,
   ...ARCHIVED_SESSIONS_MESSAGES_EN,
   ...PR_ATTENTION_MESSAGES_EN,
+  ...SESSION_STACK_MESSAGES_EN,
+  ...DAEMON_STATUS_CONTROLS_MESSAGES_EN,
+  ...DAEMON_STATUS_MESSAGES_EN,
+  ...OVERVIEW_MESSAGES_EN,
+  ...DAEMON_OPS_MESSAGES_EN,
 };
 
 /**

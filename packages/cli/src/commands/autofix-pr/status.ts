@@ -44,6 +44,7 @@ import {
   vouchedScanRootsAsync,
   type AutofixPrGateCursor,
   type AutofixPrSavedWatchOptions,
+  type AutofixPrState,
   type AutofixPrWatchOptions,
   type NeedsHumanItem,
 } from './state.js';
@@ -88,6 +89,7 @@ export interface WatchStatus {
   lastWatch?: AutofixPrSavedWatchOptions;
   /** A `cleanup` that kept the worktree ended the watch: when and why. */
   ended: { at: string; reason: string } | null;
+  activity?: AutofixPrState['activity'];
   needsHuman: NeedsHumanItem[];
   worktreePath: string;
   worktreeExists: boolean;
@@ -137,9 +139,17 @@ export interface StatusAsyncSnapshot {
   outcome: StatusOutcome;
   /** Time inputs 1:1 with `outcome.watches` for cache-hit recomputation. */
   watchTimeInputs: WatchTimeInputs[];
-  /** Pre-read stat signatures of watch files and worktree paths for cache validation. */
+  /**
+   * Pre-read stat signatures of watch files and worktree paths for cache
+   * validation, including a `missing` signature for each `preScanNames` entry
+   * this read's own enumeration did not return.
+   */
   observedFileSigs: ObservedWatchFileSig[];
-  /** False when any stat observation encountered an unexpected error. */
+  /**
+   * False when a stat observation hit an unexpected error, or when a
+   * non-primary root the caller handed in could not be listed — such a root
+   * contributes neither a watch nor a signature to compare on the next hit.
+   */
   cacheable: boolean;
 }
 
@@ -385,6 +395,7 @@ export function runStatus(args: {
         watch: state.watch ?? null,
         ...(state.lastWatch ? { lastWatch: state.lastWatch } : {}),
         ended: state.ended ?? null,
+        ...(state.activity ? { activity: state.activity } : {}),
         needsHuman: state.needsHuman ?? [],
         // The recorded path goes stale when the clone moves; this one does
         // not — except an in-place watch's, which is the user's checkout
@@ -444,6 +455,13 @@ export async function runStatusAsync(args: {
   roots: string[];
   session?: string | null;
   preVouched?: boolean;
+  /**
+   * Watch-state names the caller observed per root before this read. Any of
+   * those names this read's own enumeration does not return gets a signature,
+   * so a file that vanished mid-read cannot be cached as if it had never been
+   * there and stay hidden until the caller's ceiling.
+   */
+  preScanNames?: ReadonlyMap<string, readonly string[]>;
 }): Promise<StatusAsyncSnapshot> {
   if (args.pr !== undefined) assertPositiveInteger(args.pr, 'PR number');
   const scanRoots = args.preVouched
@@ -472,17 +490,37 @@ export async function runStatusAsync(args: {
   const rootByPr = new Map<number, string>();
   for (const root of scanRoots) {
     const tmp = join(root, '.qwen', 'tmp');
-    let names: string[];
+    let names: string[] = [];
     try {
       names = await readdirAsync(tmp);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException | undefined)?.code;
-      if (code === 'ENOENT') {
-        names = [];
-      } else if (root === primary) {
-        throw err;
-      } else {
-        continue;
+      if (code !== 'ENOENT' && root === primary) throw err;
+      // A non-primary root is handed in only because the caller saw watch
+      // state there. Failing to list it means this snapshot no longer matches
+      // that observation. `names` stays empty, so the pipeline below finds
+      // nothing and the missing-signature block records the refusal's evidence.
+      if (root !== primary) cacheable = false;
+    }
+    const expectedNames = args.preScanNames?.get(root);
+    if (expectedNames) {
+      const returned = new Set(names);
+      for (const name of expectedNames) {
+        if (!returned.has(name)) {
+          // Record the `missing` sentinel directly instead of re-stat'ing: if
+          // the file reappeared between `readdir` and `lstat` (or the two
+          // disagreed transiently), re-stat'ing would store the present
+          // signature and serve a listing omitting the watch until the ceiling.
+          const missingPath = join(tmp, name);
+          const missingKey = `0:${missingPath}`;
+          if (!observedMap.has(missingKey)) {
+            observedMap.set(missingKey, {
+              path: missingPath,
+              followSymlinks: false,
+              sig: 'missing',
+            });
+          }
+        }
       }
     }
     const found = names
@@ -598,6 +636,7 @@ export async function runStatusAsync(args: {
         watch: state.watch ?? null,
         ...(state.lastWatch ? { lastWatch: state.lastWatch } : {}),
         ended: state.ended ?? null,
+        ...(state.activity ? { activity: state.activity } : {}),
         needsHuman: state.needsHuman ?? [],
         worktreePath: watchPaths.worktreePath,
         worktreeExists,

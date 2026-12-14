@@ -2576,7 +2576,6 @@ describe('Session', () => {
   });
 
   it('forwards the expected Plan execution policy from permission response to confirmation', async () => {
-    pinLegacyLoop();
     const onConfirm = vi.fn().mockResolvedValue(undefined);
     vi.mocked(mockClient.requestPermission).mockImplementationOnce(
       async () => ({
@@ -2685,7 +2684,6 @@ describe('Session', () => {
     );
 
     it('settles an old approval after manual Plan exit without executing its plan', async () => {
-      pinLegacyLoop();
       let respond!: (response: RequestPermissionResponse) => void;
       vi.mocked(mockClient.requestPermission).mockImplementationOnce(
         () =>
@@ -2839,7 +2837,6 @@ describe('Session', () => {
     });
 
     it('keeps the last pending approval snapshot across status-only updates', async () => {
-      pinLegacyLoop();
       enableSessionWorkflowRevisionContext();
       mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.PLAN);
       const planUpdate: SessionUpdate = {
@@ -2878,7 +2875,6 @@ describe('Session', () => {
     });
 
     it('clears the pending approval snapshot when the plan structure changes', async () => {
-      pinLegacyLoop();
       enableSessionWorkflowRevisionContext();
       mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.PLAN);
       await session.sendUpdate({
@@ -2924,7 +2920,6 @@ describe('Session', () => {
     });
 
     it('keeps the approved Todo IDs frozen during execution updates', async () => {
-      pinLegacyLoop();
       enableSessionWorkflowRevisionContext();
       mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.PLAN);
       await session.sendUpdate({
@@ -3049,7 +3044,6 @@ describe('Session', () => {
     });
 
     it('clears the active Todo plan revision when changing mode', async () => {
-      pinLegacyLoop();
       enableSessionWorkflowRevisionContext();
       // Capture requires PLAN mode: sending this update in DEFAULT would never
       // bind a revision, and the assertion below would pass vacuously.
@@ -3097,7 +3091,6 @@ describe('Session', () => {
     });
 
     it('preserves the active Todo plan revision when re-selecting plan mode', async () => {
-      pinLegacyLoop();
       enableSessionWorkflowRevisionContext();
       mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.PLAN);
       await session.sendUpdate({
@@ -3131,7 +3124,6 @@ describe('Session', () => {
     });
 
     it('keeps the approved Todo plan revision when switching between non-plan modes', async () => {
-      pinLegacyLoop();
       enableSessionWorkflowRevisionContext();
       mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.PLAN);
       await session.sendUpdate({
@@ -3176,7 +3168,6 @@ describe('Session', () => {
     });
 
     it('clears the active Todo plan revision when leaving plan mode', async () => {
-      pinLegacyLoop();
       enableSessionWorkflowRevisionContext();
       // Capture requires PLAN mode: bind the revision while the session is
       // still in PLAN, then leave PLAN before any approval happens.
@@ -3729,7 +3720,6 @@ describe('Session', () => {
     });
 
     it('clears the active Todo plan revision when rewinding', async () => {
-      pinLegacyLoop();
       const history: Content[] = [
         { role: 'user', parts: [{ text: 'first' }] },
         { role: 'model', parts: [{ text: 'first reply' }] },
@@ -4523,7 +4513,6 @@ describe('Session', () => {
     );
 
     it('clears the active Todo plan revision when restoring history', async () => {
-      pinLegacyLoop();
       enableSessionWorkflowRevisionContext();
       mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.PLAN);
       await session.sendUpdate({

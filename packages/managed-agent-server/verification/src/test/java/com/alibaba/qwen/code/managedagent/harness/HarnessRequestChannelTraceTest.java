@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.harness;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.config.ManagedTelemetryConfiguration;
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
@@ -110,6 +111,8 @@ class HarnessRequestChannelTraceTest {
                             .findFirst().orElseThrow();
                     assertThat(exchangeSpan.getKind()).isEqualTo(SpanKind.CLIENT);
                     assertThat(exchangeSpan.getTraceId()).isEqualTo(TRACE_ID);
+                    assertThat(SpanRecorder.attribute(exchangeSpan, "http.route"))
+                            .isEqualTo("/session/:id/prompt");
 
                     Exchange captured = queued.get();
                     assertThat(captured).isNotNull();
@@ -123,30 +126,23 @@ class HarnessRequestChannelTraceTest {
 
     @Test
     void canonicalHarnessRouteTemplatesIdsAcrossAllRoutesAndBoundsUnknownPaths() {
-        assertThat(HarnessRequestChannel.canonicalHarnessRoute("/capabilities")).isEqualTo("/capabilities");
-        assertThat(HarnessRequestChannel.canonicalHarnessRoute("/session")).isEqualTo("/session");
-        assertThat(HarnessRequestChannel.canonicalHarnessRoute("/session/sess-1/prompt"))
-                .isEqualTo("/session/:id/prompt");
-        assertThat(HarnessRequestChannel.canonicalHarnessRoute("/session/sess-1/actions/req-99/resolve"))
-                .isEqualTo("/session/:id/actions/:requestId/resolve");
-        assertThat(HarnessRequestChannel.canonicalHarnessRoute(
-                "/session/sess-1/extensions/skills/archives/prep-42"))
-                .isEqualTo("/session/:id/extensions/skills/archives/:preparationId");
-        assertThat(HarnessRequestChannel.canonicalHarnessRoute(
-                "/session/sess-1/extensions/management/operations/op-7/continue"))
-                .isEqualTo("/session/:id/extensions/management/operations/:operationId/continue");
-        assertThat(HarnessRequestChannel.canonicalHarnessRoute(
-                "/internal/hosted-harness/v1/managed-packages/prepare"))
-                .isEqualTo("/internal/hosted-harness/v1/managed-packages/prepare");
-        assertThat(HarnessRequestChannel.canonicalHarnessRoute(
-                "/internal/hosted-harness/v1/managed-packages/123e4567-e89b-12d3-a456-426614174000/archive"))
-                .isEqualTo("/internal/hosted-harness/v1/managed-packages/:id/archive");
-        assertThat(HarnessRequestChannel.canonicalHarnessRoute(
-                "/internal/hosted-harness/v1/managed-packages/123e4567-e89b-12d3-a456-426614174000"))
-                .isEqualTo("/internal/hosted-harness/v1/managed-packages/:id");
-        assertThat(HarnessRequestChannel.canonicalHarnessRoute("/side-queries/q-1/status"))
-                .isEqualTo("/side-queries/:id/status");
-        assertThat(HarnessRequestChannel.canonicalHarnessRoute("/side-queries")).isEqualTo("/side-queries");
+        List<String> templates = HarnessRequestChannel.routeTemplates();
+        assertThat(templates).isNotEmpty();
+        for (String template : templates) {
+            String[] segments = template.split("/", -1);
+            for (int i = 0; i < segments.length; i++) {
+                if (segments[i].startsWith(":")) {
+                    segments[i] = "val-" + segments[i].substring(1) + "-123";
+                }
+            }
+            String concrete = String.join("/", segments);
+            assertThat(HarnessRequestChannel.canonicalHarnessRoute(concrete))
+                    .as("template %s", template)
+                    .isEqualTo(template);
+            assertThat(HarnessRequestChannel.canonicalHarnessRoute(concrete + "/"))
+                    .as("trailing slash for %s", template)
+                    .isEqualTo(template);
+        }
         assertThat(HarnessRequestChannel.canonicalHarnessRoute("/session/sess-1/future-endpoint/uuid-123"))
                 .isEqualTo("/session/:id/*");
         assertThat(HarnessRequestChannel.canonicalHarnessRoute("/unknown/uuid-123/extra"))
