@@ -315,7 +315,7 @@ import {
   sessionWorkspaceRoot,
   workspaceCwd as liveWorkspaceCwd,
 } from './workspace-settings.js';
-import { loadedProjectHooksHash, reloadHooks } from './hooks-reload.js';
+import { applyProjectHooksDecision, reloadHooks } from './hooks-reload.js';
 import {
   normalizeSessionIdForLookup,
   parseCallerSuppliedSessionId,
@@ -11802,23 +11802,7 @@ class QwenAgent implements Agent {
               decisionRoot,
           ),
         );
-        // Fail closed when the persisted hash names a different block than
-        // the one this child holds: the decision was made for hooks that are
-        // no longer current, so the card stays up for the new block.
-        for (const config of configs) {
-          if (
-            decisionHash !== undefined &&
-            loadedProjectHooksHash(config) !== decisionHash
-          ) {
-            continue;
-          }
-          config.setProjectHooksPendingApproval(
-            decision !== 'approve',
-            decision === 'reject',
-          );
-          await config.waitForHookSystemInitialization?.();
-          await config.getHookSystem()?.reload();
-        }
+        await applyProjectHooksDecision(configs, decision, decisionHash);
         return { decision, reloaded: true } as unknown as Record<
           string,
           unknown

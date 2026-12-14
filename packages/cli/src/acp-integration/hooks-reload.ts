@@ -40,6 +40,34 @@ export function loadedProjectHooksHash(config: Config): string | undefined {
   return subject && hashProjectHooks(subject);
 }
 
+/**
+ * Apply a project-hooks approval decision to the configs the caller scoped to
+ * the decision's workspace. A hash-bound decision reaches only a config
+ * holding the exact block it names; anything else stays pending for the block
+ * it actually has, so a decision made for superseded hooks never clears the
+ * card for their replacement.
+ */
+export async function applyProjectHooksDecision(
+  configs: Iterable<Config>,
+  decision: 'approve' | 'reject',
+  decisionHash: string | undefined,
+): Promise<void> {
+  for (const config of configs) {
+    if (
+      decisionHash !== undefined &&
+      loadedProjectHooksHash(config) !== decisionHash
+    ) {
+      continue;
+    }
+    config.setProjectHooksPendingApproval(
+      decision !== 'approve',
+      decision === 'reject',
+    );
+    await config.waitForHookSystemInitialization?.();
+    await config.getHookSystem()?.reload();
+  }
+}
+
 function isPolicyLocked(config: Config): boolean {
   if (typeof config.canToggleDisableAllHooks === 'function') {
     return !config.canToggleDisableAllHooks();
