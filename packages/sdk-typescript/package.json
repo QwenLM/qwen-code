@@ -61,6 +61,7 @@
     "README.md"
   ],
   "scripts": {
+    "prebuild": "node -e \"require('node:fs').accessSync('../sdk-protocol/dist/sdk-protocol/src/index.d.ts')\" || npm --prefix ../sdk-protocol run build",
     "build": "node scripts/build.js",
     "bundle:cli": "node scripts/bundle-cli.js",
     "test": "vitest run",

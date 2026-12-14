@@ -241,6 +241,8 @@ describe('isolated browser runtime fixtures', () => {
     const sdkIndex = publish.indexOf(
       'npm run build --workspace @qwen-code/sdk\n',
     );
+    expect(acpBridgeIndex).toBeGreaterThanOrEqual(0);
+    expect(sdkProtocolIndex).toBeGreaterThanOrEqual(0);
     expect(sdkProtocolIndex).toBeGreaterThan(acpBridgeIndex);
     expect(sdkProtocolIndex).toBeLessThan(sdkIndex);
   });

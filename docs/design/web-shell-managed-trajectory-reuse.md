@@ -327,20 +327,28 @@ pure protocol values; the SDK keeps thin re-exports at the old paths.
 - Workspace dependencies use `file:` in `devDependencies` (rewritten to
   `workspace:*` by `.pnpmfile.mjs`; not runtime `dependencies`, because
   `@qwen-code/sdk-protocol` is `private: true` and inlined at build time) so
-  pnpm links the package cleanly under `node-linker=hoisted` **and** encodes a
-  real topological DAG edge that builds `@qwen-code/sdk-protocol` once before
-  `@qwen-code/sdk` and `@qwen-code/web-shell` without a duplicate `prebuild`.
+  pnpm links the package cleanly under `node-linker=hoisted` and orders
+  `@qwen-code/sdk-protocol` strictly ahead of `@qwen-code/sdk` and
+  `@qwen-code/web-shell` in recursive builds (root build and `--cli-only`).
+  Standalone / single-package builds (`pnpm --filter <pkg> build`,
+  `npm run build --workspace <pkg>`) do not traverse workspace edges, so
+  standalone workflows build `@qwen-code/sdk-protocol` first and the SDK's
+  conditional `prebuild` self-heals only when `sdk-protocol`'s emitted
+  declaration is missing (no duplicate build during recursive runs).
 - Each SDK shim re-exports only its matching `@qwen-code/sdk-protocol/<module>`
-  subpath (no barrel pollution). The SDK build bundles `dist/index.d.ts` (with
-  `@qwen-code/sdk/daemon/types` mapped to source during bundling so no type
-  node collides) and `dist/daemon/transcript.d.ts` with `--external-inlines
-@qwen-code/sdk-protocol`, inlines protocol `.d.ts` bodies in place over the
-  SDK's shim `.d.ts` files (keeping a 1:1 `src/` ↔ `dist/` map for composite
-  project references), splices the four `acp-bridge/daemonEventTypes` string
-  literal declarations into `dist/daemon/events.d.ts`, drops the
-  compile-time-only `dist/daemon/types-sync.d.ts`, removes the temporary
-  self-check tsconfig, and fails the build if a post-emit `skipLibCheck: false`
-  check fails or any emitted `.d.ts` imports a repo-only workspace package
+  subpath (no barrel pollution). `tsconfig.build.json` maps
+  `@qwen-code/sdk/daemon/types` back to `./src/daemon/types.ts` (so type-only
+  back-references from `sdk-protocol` never collide with or trigger `TS5055`
+  against a cached `dist/daemon/types.d.ts`) and excludes compile-time-only
+  `src/daemon/types-sync.ts` (still checked by `npm run typecheck`). The SDK
+  build bundles `dist/index.d.ts` and `dist/daemon/transcript.d.ts` with
+  `--external-inlines @qwen-code/sdk-protocol`, inlines protocol `.d.ts` bodies
+  in place over the SDK's shim `.d.ts` files (keeping a 1:1 `src/` ↔ `dist/`
+  map for composite project references), splices the four
+  `acp-bridge/daemonEventTypes` string literal declarations into
+  `dist/daemon/events.d.ts`, removes the temporary self-check tsconfig, and
+  fails the build if a post-emit `skipLibCheck: false` check fails or any
+  emitted `.d.ts` imports a repo-only workspace package
   (`@qwen-code/sdk-protocol`, `@qwen-code/acp-bridge`,
   `@qwen-code/qwen-code-core`). `projectHistoricalLifecycle` carries an explicit
   return type from `@qwen-code/sdk/daemon` (type-only) so
