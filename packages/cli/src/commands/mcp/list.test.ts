@@ -37,6 +37,7 @@ const SEEDED_SERVER_NAMES = [
   'silent-timeout',
   'stderr-timeout',
   'py-server',
+  'long-base-server',
 ];
 
 const mockWriteStdoutLine = vi.hoisted(() => vi.fn());
@@ -664,6 +665,33 @@ describe('mcp list command', () => {
     expect(errorLine).toContain('…');
     expect(errorLine).toContain(
       'ModuleNotFoundError: No module named "mcp_plugin"',
+    );
+  });
+
+  it('keeps the stderr provenance separator when the base error alone exceeds the summary budget', async () => {
+    mockedLoadSettings.mockReturnValue({
+      merged: {
+        mcpServers: {
+          'long-base-server': { command: 'python3', args: ['srv.py'] },
+        },
+      },
+    });
+    mockClient.connect.mockRejectedValue(
+      new Error(`Connection failed for py-server: ${'e'.repeat(200)}`),
+    );
+    mockedGetStderrTail.mockReturnValue(
+      'ImportError: cannot import name "mcp_plugin" from partially initialized module',
+    );
+
+    await listMcpServers();
+
+    const errorLine = mockWriteStdoutLine.mock.calls
+      .map(([line]) => String(line))
+      .find((line) => line.startsWith('  Error: '));
+    expect(errorLine).toBeDefined();
+    expect(errorLine!.length).toBeLessThanOrEqual('  Error: '.length + 300);
+    expect(errorLine).toContain(
+      ' — stderr: ImportError: cannot import name "mcp_plugin" from partially initialized module',
     );
   });
 

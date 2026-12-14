@@ -32,12 +32,15 @@ describe('sanitizeStderrText', () => {
   it('strips ANSI CSI, OSC, DCS, 8-bit C1, BEL, NUL, and bidi overrides while preserving readable text and newlines', () => {
     const raw =
       '\u001b[31mFatal:\u001b[0m \u001b]0;pwned-title\u0007missing \u001b]8;;https://evil.example\u001b\\API_KEY\u001b]8;;\u001b\\\r\n' +
-      '\u001bP1+r-dcs-payload\u001b\\\tline2\u0007\u0000\u007f\u009b32m-ok\u202e\r' +
-      'line3\u001b]0;unterminated-osc';
+      '\u001bP1+r-dcs-payload\u001b\\\tline2\r' +
+      'line3\u0007\u0000\u007f\u009b32m\t-ok\u202e\u001b]0;unterminated-osc';
 
     // Positive witness that the fixture actually carries raw escape sequences and payloads.
     expect(raw).toContain('\u001b[31m');
     expect(raw).toContain('\u0007');
+    expect(raw).toContain('\u0000');
+    expect(raw).toContain('\u009b');
+    expect(raw).toContain('\u202e');
     expect(raw).toContain('pwned-title');
     expect(raw).toContain('1+r-dcs-payload');
     expect(raw).toContain('unterminated-osc');
@@ -48,11 +51,32 @@ describe('sanitizeStderrText', () => {
     // bare CR before `line3` overwrites that terminal line, so only its final
     // segment is kept (mapping CR to a newline would invent a line the terminal
     // never showed and let progress frames evict the cause).
-    expect(cleaned).toBe('Fatal: missing API_KEY\nline3');
+    expect(cleaned).toBe('Fatal: missing API_KEY\nline3 -ok');
     expect(cleaned).not.toMatch(DISALLOWED_CONTROL_RE);
     expect(cleaned).not.toContain('pwned-title');
     expect(cleaned).not.toContain('1+r-dcs-payload');
     expect(cleaned).not.toContain('unterminated-osc');
+  });
+
+  it('strips residual control vectors on lines not discarded by CR collapse', () => {
+    expect(sanitizeStderrText('a\u0000\u007f\u001b[31mb')).toBe('ab');
+    expect(sanitizeStderrText('before\u202ebin')).toBe('beforebin');
+    expect(sanitizeStderrText('start\u001bP1+r-dcs-payload\u001b\\end')).toBe(
+      'startend',
+    );
+    expect(sanitizeStderrText('x\u009b32my')).toBe('xy');
+  });
+
+  it('strips a BEL-terminated colourised single-token line without eating the word', () => {
+    // On Node 22 stripVTControlCharacters treats CSI + alphanumerics + BEL as
+    // one sequence, so BEL must be removed before delegating.
+    expect(sanitizeStderrText('\u001b[31mSEGFAULT\u0007')).toBe('SEGFAULT');
+    expect(sanitizeStderrText('start\u001b[2Kcrashed\u0007end')).toBe(
+      'startcrashedend',
+    );
+    // An OSC closed by BEL is still consumed by the string-sequence pass and
+    // must not take the text after its terminator with it.
+    expect(sanitizeStderrText('\u001b]0;title\u0007after')).toBe('after');
   });
 
   it('handles 8-bit OSC/APC control strings without leaving payloads or control bytes', () => {
@@ -140,15 +164,17 @@ describe('BoundedStderrBuffer', () => {
     expect(buffer.chunkCount).toBeLessThanOrEqual(MAX_CHUNK_FRAGMENTS);
   });
 
-  it('consumes the retained head by offset instead of recopying it per append', () => {
+  it('consumes the retained head by offset without recopying it and replays only the newest bytes', () => {
     // A ring large enough that compaction leaves a full-size head, so the
-    // eviction takes the offset branch rather than shifting 1-byte fragments.
+    // eviction takes the offset branch rather than shifting fragments.
     const ring = new BoundedStderrBuffer(1024);
     const frames = Array.from({ length: 3000 }, (_, i) =>
-      Buffer.from([65 + (i % 26)]),
+      Buffer.from(`${i.toString(36).padStart(3, '0')}x`, 'utf8'),
     );
     const fromSpy = vi.spyOn(Buffer, 'from');
+    const concatSpy = vi.spyOn(Buffer, 'concat');
     let copiedBytes = 0;
+    let concatBytes = 0;
     try {
       for (const frame of frames) {
         ring.append(frame);
@@ -161,14 +187,38 @@ describe('BoundedStderrBuffer', () => {
         const len = (arg as { length?: number } | undefined)?.length;
         return total + (typeof len === 'number' ? len : 0);
       }, 0);
+      concatBytes = concatSpy.mock.calls.reduce((total, call) => {
+        const explicit = call[1];
+        if (typeof explicit === 'number') return total + explicit;
+        const list = call[0] as unknown;
+        return Array.isArray(list)
+          ? total +
+              list.reduce(
+                (sum, item) =>
+                  sum +
+                  ((item as { length?: number } | undefined)?.length ?? 0),
+                0,
+              )
+          : total;
+      }, 0);
     } finally {
       fromSpy.mockRestore();
+      concatSpy.mockRestore();
     }
     expect(copiedBytes).toBeGreaterThan(0);
     expect(ring.byteLength).toBe(1024);
-    // Recopying the ~1 KiB head per append copies ~1.9 MB here; consuming by
-    // offset copies only the incoming bytes.
-    expect(copiedBytes).toBeLessThan(frames.length * 4);
+    // Content, not just the counter: replaying evicted bytes or dropping the
+    // newest fragment must fail here.
+    const expected = frames
+      .slice(-256)
+      .map((frame) => frame.toString('utf8'))
+      .join('');
+    expect(ring.toString()).toBe(expected);
+    expect(ring.toString()).not.toContain('000x');
+    // Recopying the ~1 KiB head per append allocates ~2 MB here across Buffer
+    // constructors and Buffer.concat; consuming by offset copies only the
+    // incoming bytes plus periodic compaction.
+    expect(copiedBytes + concatBytes).toBeLessThan(frames.length * 24);
   });
 
   it('does not corrupt multi-byte UTF-8 characters split across chunks or ring truncation boundaries', () => {
@@ -203,8 +253,11 @@ describe('BoundedStderrBuffer', () => {
     buffer.append(`\n\n${lines.join('\n')}\n\n`);
 
     const tail = buffer.getTail();
-    expect(tail.split('\n')).toEqual(
-      lines.slice(-DEFAULT_STDERR_TAIL_MAX_LINES),
+    const tailLines = tail.split('\n');
+    expect(tailLines).toHaveLength(DEFAULT_STDERR_TAIL_MAX_LINES);
+    expect(tailLines[0]).toContain('earlier lines omitted');
+    expect(tailLines.slice(1)).toEqual(
+      lines.slice(-(DEFAULT_STDERR_TAIL_MAX_LINES - 1)),
     );
 
     const longBuf = new BoundedStderrBuffer();
@@ -221,7 +274,25 @@ describe('BoundedStderrBuffer', () => {
       expect(bounded.length).toBeGreaterThan(0);
       expect(bounded).not.toMatch(LONE_SURROGATE_RE);
       expect(bounded.endsWith('🔥')).toBe(true);
+      expect(bounded.startsWith('… ')).toBe(true);
     }
+  });
+
+  it('marks omitted older lines instead of silently keeping only stack frames', () => {
+    const buffer = new BoundedStderrBuffer();
+    const lines = [
+      'Fatal: missing DATABASE_URL',
+      ...Array.from({ length: 24 }, (_, i) => `frame-${i + 1}`),
+    ];
+    buffer.append(lines.join('\n'));
+
+    const tail = buffer.getTail();
+    const tailLines = tail.split('\n');
+    expect(tail).not.toContain('Fatal: missing DATABASE_URL');
+    expect(tailLines[0]).toBe('… (16 earlier lines omitted)');
+    expect(tailLines).toHaveLength(DEFAULT_STDERR_TAIL_MAX_LINES);
+    expect(tailLines[tailLines.length - 1]).toBe('frame-24');
+    expect(tail.length).toBeLessThanOrEqual(DEFAULT_STDERR_TAIL_MAX_CHARS);
   });
 
   it('never returns a lone low surrogate even at a one-character budget', () => {
@@ -286,6 +357,16 @@ describe('attachStderrDrain and stderr context helpers', () => {
       'MCP STDERR stream error (err-srv):',
       streamErr,
     );
+
+    // Production default (`debugMode=false`) must still have the listener;
+    // otherwise the first child-stderr error crashes the connect path.
+    const prodStderr = new PassThrough();
+    const prodTransport = { stderr: prodStderr } as unknown as Transport;
+    const prodLogger = { debug: vi.fn() };
+    attachStderrDrain(prodTransport, 'prod-srv', false, prodLogger);
+    const prodErr = new Error('pipe reset');
+    expect(() => prodStderr.emit('error', prodErr)).not.toThrow();
+    expect(prodLogger.debug).not.toHaveBeenCalled();
   });
 
   it('appends stderr context once without duplicating and preserves Error identity when empty', () => {
@@ -312,6 +393,14 @@ describe('attachStderrDrain and stderr context helpers', () => {
     expect(first.message).toBe('Connection closed\nstderr:\nline-a\nline-b');
     expect(first.error).not.toBe(baseErr);
     expect(first.error.cause).toBe(baseErr);
+
+    const withExitCode = Object.assign(new Error('crash'), { exitCode: 7 });
+    const wrapped = enrichErrorWithStderr(
+      withExitCode,
+      transport,
+      withExitCode.message,
+    );
+    expect((wrapped.error as Error & { exitCode?: number }).exitCode).toBe(7);
 
     // Enriching an already-enriched message must not duplicate the stderr block.
     const second = appendStderrContext(first.message, getStderrTail(transport));

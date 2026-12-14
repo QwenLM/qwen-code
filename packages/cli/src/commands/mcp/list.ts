@@ -39,21 +39,52 @@ const RESET_COLOR = '\u001b[0m';
 // Disconnected after R13-1 started sharing the session factory.
 const MCP_CONNECT_TIMEOUT_MS = 10_000;
 const MCP_LIST_ERROR_SUMMARY_MAX_CHARS = 300;
+const ERROR_SUMMARY_STDERR_SEPARATOR = ' — stderr: ';
+
+function foldLines(text: string): string {
+  return text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .join(' | ');
+}
 
 /**
  * Folds a recorded MCP cause into one bounded line. Shared with `mcp reconnect`,
  * which interpolates the same value into a single-line status sentence.
  */
 export function formatMcpErrorSummary(rawError: string): string {
-  const normalized = sanitizeStderrText(rawError)
-    .replace(/\nstderr:\n/g, ' — stderr: ')
-    .replace(/\nstderr: /g, ' — stderr: ');
-  const singleLine = normalized
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0)
-    .join(' | ');
-  return truncateMiddleSafeUtf16(singleLine, MCP_LIST_ERROR_SUMMARY_MAX_CHARS);
+  const normalized = sanitizeStderrText(rawError);
+  const markerMatch = /\nstderr:(?:\n| )/.exec(normalized);
+  if (markerMatch && markerMatch.index !== undefined) {
+    const base = foldLines(normalized.slice(0, markerMatch.index));
+    const tail = foldLines(
+      normalized.slice(markerMatch.index + markerMatch[0].length),
+    );
+    if (tail) {
+      const combined = `${base}${base ? ERROR_SUMMARY_STDERR_SEPARATOR : ''}${tail}`;
+      if (combined.length <= MCP_LIST_ERROR_SUMMARY_MAX_CHARS) {
+        return combined;
+      }
+      const separator = base ? ERROR_SUMMARY_STDERR_SEPARATOR : '';
+      const maxBase = Math.min(
+        base.length,
+        Math.floor((MCP_LIST_ERROR_SUMMARY_MAX_CHARS - separator.length) / 2),
+      );
+      const boundedBase = truncateMiddleSafeUtf16(base, maxBase);
+      const tailBudget = Math.max(
+        1,
+        MCP_LIST_ERROR_SUMMARY_MAX_CHARS -
+          boundedBase.length -
+          separator.length,
+      );
+      return `${boundedBase}${separator}${truncateMiddleSafeUtf16(tail, tailBudget)}`;
+    }
+  }
+  return truncateMiddleSafeUtf16(
+    foldLines(normalized),
+    MCP_LIST_ERROR_SUMMARY_MAX_CHARS,
+  );
 }
 
 interface McpConnectionResult {

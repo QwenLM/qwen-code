@@ -302,10 +302,45 @@ describe('ServerDetailStep — last error diagnostics', () => {
     expect(frame).toContain('Error:');
     expect(frame).toContain('MCP error -32000: Connection closed');
     expect(frame).toContain('ImportError: missing native binding');
-    expect(frame).not.toContain('frame-1:');
-    // Dropping internal lines must be disclosed, not silent: the label and the
-    // head of the tail are exactly what an unmarked splice would lose.
-    expect(frame).toMatch(/and \d+ more/);
+    // The label and first tail line survive the window; a mid-tail frame is
+    // the one that gets elided, and the elision count is disclosed.
+    expect(frame).toContain('stderr:');
+    expect(frame).toContain('frame-1:');
+    expect(frame).not.toContain('frame-5:');
+    expect(frame).toMatch(/and 10 more/);
+  });
+
+  it('keeps stderr label, cause line, and elision marker when the window and char cap both fire', () => {
+    const longBase = `Connection failed: ${'b'.repeat(300)}`;
+    const crash = [
+      longBase,
+      'stderr:',
+      'Error: boom',
+      ...Array.from(
+        { length: 12 },
+        (_, i) =>
+          `    at frame${i + 1} (/app/packages/server/src/module${i + 1}.ts:${i + 1}:1) ${'x'.repeat(200)}`,
+      ),
+    ].join('\n');
+    expect(crash.length).toBeGreaterThan(512);
+
+    const { lastFrame } = render(
+      <ServerDetailStep
+        server={server({
+          name: 'long-crash-err',
+          status: MCPServerStatus.DISCONNECTED,
+          errorMessage: crash,
+        })}
+        onViewTools={vi.fn()}
+        onBack={vi.fn()}
+      />,
+    );
+
+    const frame = lastFrame() ?? '';
+    expect(frame).toContain('Error:');
+    expect(frame).toContain('stderr:');
+    expect(frame).toContain('Error: boom');
+    expect(frame).toMatch(/and 10 more/);
   });
 
   it('marks the elision when only the line cap applies', () => {

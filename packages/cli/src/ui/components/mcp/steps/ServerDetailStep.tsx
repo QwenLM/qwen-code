@@ -40,23 +40,34 @@ function formatDetailErrorSummary(rawError: string): string {
   if (lines.length === 0) {
     return '';
   }
+  if (lines.length <= MAX_DETAIL_ERROR_LINES) {
+    return truncateMiddleSafeUtf16(lines.join('\n'), MAX_DETAIL_ERROR_CHARS);
+  }
   // Dropping internal lines must be disclosed: the shape this flow produces is
   // `base` / `stderr:` / tail, so an unmarked head+tail splice would silently
-  // lose the label and the line naming the cause.
-  const boundedLines =
-    lines.length > MAX_DETAIL_ERROR_LINES
-      ? [
-          lines[0]!,
-          t('... and {{count}} more', {
-            count: String(lines.length - (MAX_DETAIL_ERROR_LINES - 1)),
-          }),
-          ...lines.slice(-(MAX_DETAIL_ERROR_LINES - 2)),
-        ]
-      : lines;
-  return truncateMiddleSafeUtf16(
-    boundedLines.join('\n'),
-    MAX_DETAIL_ERROR_CHARS,
+  // lose the label and the line naming the cause. Keep the label and first
+  // tail line alongside the final tail lines, then bound each part before
+  // joining so the marker and label cannot fall inside the char cut.
+  const marker = t('... and {{count}} more', {
+    count: String(lines.length - 5),
+  });
+  const keptLines =
+    lines[1] === 'stderr:'
+      ? [lines[0]!, marker, lines[1]!, lines[2]!, ...lines.slice(-2)]
+      : [lines[0]!, marker, lines[1]!, ...lines.slice(-3)];
+  const newlineCount = keptLines.length - 1;
+  const perLineBudget = Math.max(
+    1,
+    Math.floor(
+      (MAX_DETAIL_ERROR_CHARS - marker.length - newlineCount) /
+        (keptLines.length - 1),
+    ),
   );
+  return keptLines
+    .map((line, index) =>
+      index === 1 ? line : truncateMiddleSafeUtf16(line, perLineBudget),
+    )
+    .join('\n');
 }
 
 type ServerAction =

@@ -52,7 +52,11 @@ export function sanitizeStderrText(raw: string): string {
     .replace(OSC_RE, '')
     .replace(OSC_8BIT_RE, '')
     .replace(STRING_SEQ_RE, '')
-    .replace(STRING_SEQ_8BIT_RE, '');
+    .replace(STRING_SEQ_8BIT_RE, '')
+    // A BEL left after string-sequence removal must go before
+    // stripVTControlCharacters: on Node 22 its ANSI regex treats
+    // CSI + alphanumerics + BEL as one sequence and eats the message text.
+    .replaceAll('\u0007', '');
 
   const normalized = stripVTControlCharacters(withoutStrings)
     .replace(/\r\n/g, '\n')
@@ -293,15 +297,35 @@ export class BoundedStderrBuffer {
       return '';
     }
     const nonEmptySpan = lines.slice(first, last + 1);
-    const tailLines =
-      nonEmptySpan.length > maxLines
-        ? nonEmptySpan.slice(-maxLines)
-        : nonEmptySpan;
-    const joined = tailLines.join('\n');
-    if (joined.length <= maxChars) {
-      return joined;
+    const omittedLines =
+      maxLines > 1 && nonEmptySpan.length > maxLines
+        ? nonEmptySpan.length - (maxLines - 1)
+        : 0;
+    let lineMarker =
+      omittedLines > 0
+        ? `… (${omittedLines} earlier lines omitted)`
+        : undefined;
+    if (lineMarker && lineMarker.length + 1 >= maxChars) {
+      lineMarker = undefined;
     }
-    return sliceTailSafeUtf16(joined, maxChars).trimStart();
+    const tailLines =
+      lineMarker !== undefined
+        ? nonEmptySpan.slice(-(maxLines - 1))
+        : nonEmptySpan.length > maxLines
+          ? nonEmptySpan.slice(-maxLines)
+          : nonEmptySpan;
+    const prefix = lineMarker ? `${lineMarker}\n` : '';
+    const joined = tailLines.join('\n');
+    const budget = maxChars - prefix.length;
+    if (joined.length <= budget) {
+      return `${prefix}${joined}`;
+    }
+    const ellipsis = '… ';
+    const bounded =
+      budget > ellipsis.length + 1
+        ? `${ellipsis}${sliceTailSafeUtf16(joined, budget - ellipsis.length).trimStart()}`
+        : sliceTailSafeUtf16(joined, budget).trimStart();
+    return `${prefix}${bounded}`;
   }
 }
 
@@ -420,5 +444,20 @@ export function enrichErrorWithStderr(
     message,
     error instanceof Error ? { cause: error } : undefined,
   );
+  if (error instanceof Error) {
+    for (const key of Object.keys(error)) {
+      if (
+        key === 'message' ||
+        key === 'stack' ||
+        key === 'name' ||
+        key === 'cause'
+      ) {
+        continue;
+      }
+      (enriched as unknown as Record<string, unknown>)[key] = (
+        error as unknown as Record<string, unknown>
+      )[key];
+    }
+  }
   return { message, error: enriched };
 }

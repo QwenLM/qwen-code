@@ -710,7 +710,7 @@ export class McpClient {
         }
       }
       this.updateStatus(MCPServerStatus.DISCONNECTED);
-      throw error;
+      throw enriched.error;
     }
   }
 
@@ -1669,10 +1669,17 @@ export async function connectAndDiscover(
     // `onerror` may already have recorded a stderr-bearing cause for a
     // mid-discovery crash; this catch must not flatten it back to the bare
     // SDK message, and the empty-discovery summary must not replace it either.
+    // `connectToMcpServer` already appended the stderr block to its bounded
+    // message; re-capping through `getErrorMessage` would cut the tail back
+    // off, so use the raw message for that connect-thrown site only.
+    const baseMessage =
+      mcpClient === undefined && error instanceof Error
+        ? error.message
+        : getErrorMessage(error);
     const message = enrichErrorWithStderr(
       error,
       connectedTransport,
-      getErrorMessage(error),
+      baseMessage,
     ).message;
     const keepsOnErrorCause =
       getErrorMessage(error) === DISCOVERY_EMPTY_SENTINEL &&
@@ -2649,7 +2656,7 @@ export async function connectToMcpServer(
     } else {
       // Handle other connection errors
       // Create a concise error message
-      const errorMessage = (error as Error).message || String(error);
+      const errorMessage = getErrorMessage(error);
       const isNetworkError =
         errorMessage.includes('ENOTFOUND') ||
         errorMessage.includes('ECONNREFUSED');

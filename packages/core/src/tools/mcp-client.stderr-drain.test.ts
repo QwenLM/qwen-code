@@ -129,9 +129,24 @@ process.stderr.write(
 `;
 
 /**
+ * Real stdio MCP server that writes enough stderr to overflow the 1 000-char
+ * error cap once the tail is appended, with a unique final line, then exits 1
+ * before answering initialize.
+ */
+const LONG_TAIL_CRASH_STDIO_SCRIPT = `
+let out = '';
+for (let i = 1; i <= 24; i++) {
+  out += 'boot-log-' + String(i).padStart(2, '0') + '-' + 'x'.repeat(104) + '\\n';
+}
+out += 'FINAL_ROOT_CAUSE_MARKER: missing native binding\\n';
+process.stderr.write(out, () => setTimeout(() => process.exit(1), 100));
+`;
+
+/**
  * Real stdio MCP server that connects cleanly, then on the first post-connect
- * request emits 25 lines to stderr and writes invalid JSON to stdout to trigger
- * SDK client.onerror deterministically at runtime.
+ * request emits 25 stderr lines and writes a malformed stdout frame before
+ * exiting 1 — used to pin the stderr tail on child death; it does not drive
+ * `client.onerror` (see `startHttpProbe` for the carrier that does).
  */
 const RUNTIME_ERROR_STDIO_SCRIPT = `
 import readline from 'node:readline';
@@ -422,7 +437,11 @@ describe('stdio MCP stderr drain and error propagation (real subprocess)', () =>
     );
 
     try {
-      await expect(client.connect()).rejects.toThrow();
+      const rejection = await client.connect().then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(rejection).toBeInstanceOf(Error);
 
       const lastError = getMCPServerLastError(serverName);
       expect(lastError).toBeDefined();
@@ -439,6 +458,13 @@ describe('stdio MCP stderr drain and error propagation (real subprocess)', () =>
 
       // Status listener saw the recorded error synchronously upon DISCONNECTED.
       expect(observedInStatusListener).toContain(lastError);
+
+      // The rejection carries the same stderr tail as the registry so pool
+      // failures and runtime-add errors do not lose it.
+      expect((rejection as Error).message).toContain(
+        'Fatal: missing DATABASE_URL',
+      );
+      expect((rejection as Error).message).toContain('\nstderr:\n');
 
       // lastTransportError also carries the sanitized stderr context.
       const transportErr = client.getLastTransportError();
@@ -581,6 +607,34 @@ describe('stdio MCP stderr drain and error propagation (real subprocess)', () =>
     expect(lastError).not.toMatch(DISALLOWED_CONTROL_RE);
   });
 
+  it('keeps the final stderr root-cause line when the legacy connect rejection exceeds the error-message cap', async () => {
+    const serverName = 'real-legacy-long-tail-server';
+    serversToClean.push(serverName);
+
+    const { toolRegistry, promptRegistry, workspaceContext, cliConfig } =
+      createMinimalRegistries();
+
+    await connectAndDiscover(
+      serverName,
+      {
+        command: process.execPath,
+        args: ['--input-type=module', '--eval', LONG_TAIL_CRASH_STDIO_SCRIPT],
+        timeout: 10_000,
+      } as MCPServerConfig,
+      toolRegistry,
+      promptRegistry,
+      false,
+      workspaceContext,
+      cliConfig,
+    );
+
+    const lastError = getMCPServerLastError(serverName);
+    expect(lastError).toBeDefined();
+    expect(lastError).toContain('FINAL_ROOT_CAUSE_MARKER');
+    expect(lastError!.endsWith('...')).toBe(false);
+    expect(lastError!.match(/\nstderr:/g)?.length).toBe(1);
+  });
+
   it('does not let the empty-discovery summary overwrite the cause onerror already recorded', async () => {
     // The read helpers swallow permanent errors and return [], so a transport
     // that fails every read ends in the "found nothing" sentinel. That summary
@@ -618,6 +672,35 @@ describe('stdio MCP stderr drain and error propagation (real subprocess)', () =>
       } finally {
         await client.disconnect().catch(() => {});
       }
+    } finally {
+      await probe.close();
+    }
+  });
+
+  it('does not let the empty-discovery summary overwrite the onerror cause on the legacy connectAndDiscover path', async () => {
+    const serverName = 'real-legacy-empty-discovery-server';
+    serversToClean.push(serverName);
+
+    const { toolRegistry, promptRegistry, workspaceContext, cliConfig } =
+      createMinimalRegistries();
+    const probe = await startHttpProbe({ failAfterInitialize: true });
+    try {
+      await connectAndDiscover(
+        serverName,
+        { httpUrl: probe.url, timeout: 10_000 } as MCPServerConfig,
+        toolRegistry,
+        promptRegistry,
+        false,
+        workspaceContext,
+        cliConfig,
+      );
+
+      const lastError = getMCPServerLastError(serverName);
+      expect(lastError).toBeDefined();
+      expect(lastError).toContain('probe upstream exploded');
+      expect(lastError).not.toContain(
+        'No prompts, tools, or resources found on the server.',
+      );
     } finally {
       await probe.close();
     }
