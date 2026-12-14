@@ -618,19 +618,33 @@ describe('V3 managed trajectory data completeness & lifecycle', () => {
     });
   });
 
-  it('owns requests to the page whose time range contains their end time without cross-page duplication', async () => {
+  it('partitions requests across pages by start time using cached newer-page bounds without gaps or duplicates', async () => {
     const base = makeStats();
     const main = base.statistics!.sources.main;
     const singleMain = {
       ...main,
       requests: {
-        total: 1,
-        success: 1,
+        total: 3,
+        success: 3,
         error: 0,
         cancelled: 0,
         interrupted: 0,
       },
     };
+    const sample = (executionId: string, startedAt: number, at: number) => ({
+      executionId,
+      source: 'main' as const,
+      modelKey: MODEL_KEY,
+      at,
+      outcome: 'success' as const,
+      durationMs: at - startedAt,
+      ttftMs: 420,
+      generationMs: 2_080,
+      outputTokens: 540,
+      failureKind: null,
+      statusCode: null,
+      backoffRetryOrdinal: 0,
+    });
     const stats: ManagedDiagnosticStats = {
       ...base,
       statistics: {
@@ -638,22 +652,14 @@ describe('V3 managed trajectory data completeness & lifecycle', () => {
         totals: singleMain,
         sources: { ...base.statistics!.sources, main: singleMain },
         recent: [
-          {
-            executionId: 'crossing-exec',
-            source: 'main',
-            modelKey: MODEL_KEY,
-            // Starts in the older page range (3500) and ends in the latest
-            // page range (6000): end-time ownership keeps it on latest only.
-            at: 6_000,
-            outcome: 'success',
-            durationMs: 2_500,
-            ttftMs: 420,
-            generationMs: 2_080,
-            outputTokens: 540,
-            failureKind: null,
-            statusCode: null,
-            backoffRetryOrdinal: 0,
-          },
+          // Starts inside the older page (3500) and completes in the latest
+          // page range (6000): start-time ownership keeps it on older only.
+          sample('crossing-exec', 3_500, 6_000),
+          // Starts and completes inside the timestamp gap between the older
+          // page's last event (4000) and the latest page's first (6000).
+          sample('gap-exec', 4_001, 5_500),
+          // Starts inside the newest page (6500): owned by the newest page.
+          sample('latest-exec', 6_500, 6_800),
         ],
       },
     };
@@ -722,7 +728,27 @@ describe('V3 managed trajectory data completeness & lifecycle', () => {
       limit: 100,
       cursor: 'older-1',
     });
-    expect(JSON.stringify(latest.events)).toContain('crossing-exec');
-    expect(JSON.stringify(older.events)).not.toContain('crossing-exec');
+    expect(JSON.stringify(latest.events)).not.toContain('crossing-exec');
+    expect(JSON.stringify(latest.events)).not.toContain('gap-exec');
+    expect(JSON.stringify(latest.events)).toContain('latest-exec');
+    expect(JSON.stringify(older.events)).toContain('crossing-exec');
+    expect(JSON.stringify(older.events)).toContain('gap-exec');
+    expect(JSON.stringify(older.events)).not.toContain('latest-exec');
+
+    const olderTrajectory = buildTrajectory(
+      projectTrajectoryWindow(older.events),
+    );
+    const olderRequests = olderTrajectory.rows.filter(
+      (row) => row.kind === 'request',
+    );
+    expect(
+      olderRequests.map((row) => row.kind === 'request' && row.executionId),
+    ).toEqual(['crossing-exec', 'gap-exec']);
+    expect(
+      olderRequests[0]?.kind === 'request' && olderRequests[0].timing.startedAt,
+    ).toBe(3_500);
+    expect(
+      olderRequests[1]?.kind === 'request' && olderRequests[1].timing.startedAt,
+    ).toBe(4_001);
   });
 });

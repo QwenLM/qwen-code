@@ -51,7 +51,7 @@
 - **修复仅 `title` 工具耗时配对**：当 transcript 工具条目仅有 `title` 而无独立 `name`/`toolName` 时，将匹配到的 activity 调用权威 `toolName` 回填至投影帧，使 `buildTrajectory` 正常完成耗时配对。
 - **接入 `session-stats/query` 模型请求与 token 汇总**：
   抽出独立模块 `managed-trajectory-stats.ts`，与 transcript 分页协同读取 `diagnostics.getStatistics`：
-  - 将已记录且 `source === 'main'` 的 `statistics.recent[]` 样本投影为标准 `request` timing 帧（`startedAt = Math.max(0, sample.at - sample.durationMs)`、`durationMs`、`ttftMs`、通过 `statistics.models` 解析的 `model`、`status`）；仅当会话只有一条 main 请求且 prompt/candidates token 计数均已知时附加行级 usage。请求按包含其结束时间（`sample.at`）的页归属，加载更早页不会重复生成较新页已放置的请求行。
+  - 将已记录且 `source === 'main'` 的 `statistics.recent[]` 样本投影为标准 `request` timing 帧（`startedAt = Math.max(0, sample.at - sample.durationMs)`、`durationMs`、`ttftMs`、通过 `statistics.models` 解析的 `model`、`status`）；仅当会话只有一条 main 请求且 prompt/candidates token 计数均已知时附加行级 usage。请求按开始时间跨页分区：旧页使用上一次读取缓存的新一页首个计时事件下界拥有 `[pageMin, newerPageMinAt)`，最新页拥有 `[pageMin, +inf)`，无缓存的历史冷页退化为 `[pageMin, pageMax]`，使页间边界请求既不落入时间缝隙丢失也不跨页重复。
   - 当当前窗口完整覆盖会话（`mode === 'latest' && !truncated`）时，传递经过校验的会话级 `summarySupplement`（来自 `sources.main` / `totals` 的真实 `tokens` `{ input, output }`、`mainRequestMs`、`requestCount`、`requestFailures`），并在 `statistics` 可用（且 `schemaVersion === 1`）时将 `requestRecordsAvailable` 设为 `true`。
 - **修复实时落定卡死、历史页保持与模式隔离**：
   - 在 `createManagedTrajectoryLiveFeed` 的 Turn 落定流程中，对已观测到的启动工具进行完整收口：有活动实测耗时时发射标准 `phase: 'ended'` 帧；若存在无活动测量即落定的调用，通过 `onTurnSettled({ resetLiveOverlays: true })` 通知 `ManagedTrajectoryView` 重置 live store 运行覆盖层，既不伪造耗时，又杜绝永久卡在「进行中」。

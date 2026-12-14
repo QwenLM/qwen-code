@@ -189,16 +189,22 @@ export interface PositionedRequestFrame {
  * Projects `statistics.recent[]` into positioned request timing frames aligned
  * with the transcript page's recorded event timestamps.
  *
- * Only samples falling within the page's time window are emitted (or all
- * retained samples when the session fits in one page), preventing duplicate
- * request rows across paginated history windows.
+ * Requests are partitioned across pages by start time: an older page owns
+ * [pageMin, newerPageMinAt) when the next newer page's lower bound is known,
+ * the newest page owns [pageMin, +inf), and a cold history page without a
+ * cached newer bound falls back to its own [pageMin, pageMax] window. All
+ * retained samples are emitted when the session fits in one page.
  */
 export function planManagedRequestTimingInsertions(
   sessionId: string,
   stats: ManagedDiagnosticStats | undefined,
   transcriptEvents: readonly ManagedAgentSessionEvent[],
   emittedIndexByTranscriptIndex: ReadonlyMap<number, number>,
-  options: { isLatestPage: boolean; hasMore: boolean },
+  options: {
+    isLatestPage: boolean;
+    hasMore: boolean;
+    newerPageMinAt?: number;
+  },
 ): PositionedRequestFrame[] {
   if (!isUsableStats(stats) || transcriptEvents.length === 0) return [];
   const { statistics } = stats;
@@ -249,8 +255,14 @@ export function planManagedRequestTimingInsertions(
   for (const sample of sorted) {
     const startedAt = Math.max(0, sample.at - sample.durationMs);
     if (!singlePageSession) {
-      if (sample.at < pageMinAt) continue;
-      if (!options.isLatestPage && sample.at > pageMaxAt) continue;
+      const owned =
+        startedAt >= pageMinAt &&
+        (options.newerPageMinAt !== undefined
+          ? startedAt < options.newerPageMinAt
+          : options.isLatestPage
+            ? true
+            : startedAt <= pageMaxAt);
+      if (!owned) continue;
     }
     // Anchor inside the turn that was active when this request started; never
     // place before the first user turn of a single-page session so we do not

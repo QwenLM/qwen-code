@@ -94,9 +94,12 @@ Out of scope for this slice (owned by parallel dogfooding slices):
     into standard `request` timing frames (`startedAt = Math.max(0, sample.at - sample.durationMs)`,
     `durationMs`, `ttftMs`, `model` resolved via `statistics.models`, `status`),
     attaching per-row usage only when the session has a single main request with
-    both prompt and candidate token counts known. Samples are owned by the page
-    whose time range contains their end time (`sample.at`) so loading an older
-    page never duplicates a request row already placed on a newer page.
+    both prompt and candidate token counts known. Samples are partitioned across
+    loaded pages by start time: an older page owns `[pageMin, newerPageMinAt)`
+    using the next newer page's earliest timed event cached from the prior read,
+    the newest page owns `[pageMin, +inf)`, and a cold history page without a
+    cached newer bound falls back to `[pageMin, pageMax]`, so boundary requests
+    are neither dropped into timestamp gaps nor duplicated across pages.
   - Pass a verified session-level `summarySupplement` (real `tokens`
     `{ input, output }`, `mainRequestMs`, `requestCount`, and
     `requestFailures` from `sources.main` / `totals`) when the current window

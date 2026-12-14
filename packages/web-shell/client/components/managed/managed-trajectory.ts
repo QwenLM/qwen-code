@@ -412,6 +412,10 @@ async function readManagedTrajectoryPage(
   opts: { direction?: 'backward'; limit?: number; cursor?: string },
   request: ManagedAgentRequestOptions,
   options: ManagedTrajectoryOptions,
+  pageBounds?: {
+    newerPageMinAt?: number;
+    onOlderPageCursor?: (cursor: string, pageMinAt: number) => void;
+  },
 ): Promise<ManagedTrajectoryBootstrap> {
   const limit = Math.max(
     1,
@@ -473,12 +477,18 @@ async function readManagedTrajectoryPage(
   const events: DaemonEvent[] = [];
   const lastFrameByCallId = new Map<string, number>();
   const emittedIndexByTranscriptIndex = new Map<number, number>();
+  let minFrameEventAt: number | undefined;
   for (let i = 0; i < transcript.events.length; i += 1) {
     const ev = transcript.events[i]!;
     const frames = managedEventFrames(ev, resolvedToolNames);
     if (frames.length === 0) continue;
     const lastIndex = events.length + frames.length - 1;
     emittedIndexByTranscriptIndex.set(i, lastIndex);
+    const at = ev.at;
+    if (typeof at === 'number' && Number.isFinite(at) && at > 0) {
+      minFrameEventAt =
+        minFrameEventAt === undefined ? at : Math.min(minFrameEventAt, at);
+    }
     const callId = callIdOf(ev);
     if (callId !== undefined) {
       lastFrameByCallId.set(callId, lastIndex);
@@ -489,6 +499,13 @@ async function readManagedTrajectoryPage(
   // The provider keeps only the cursor; the server hands one out exactly
   // when an older page exists, so its presence is the hasMore answer.
   const hasMore = transcript.olderCursor != null;
+  if (
+    hasMore &&
+    transcript.olderCursor != null &&
+    minFrameEventAt !== undefined
+  ) {
+    pageBounds?.onOlderPageCursor?.(transcript.olderCursor, minFrameEventAt);
+  }
 
   // Plan both tool timing and model request insertions against original event
   // indices, then splice from highest index down so indices never drift.
@@ -539,7 +556,13 @@ async function readManagedTrajectoryPage(
     stats,
     transcript.events,
     emittedIndexByTranscriptIndex,
-    { isLatestPage: opts.cursor === undefined, hasMore },
+    {
+      isLatestPage: opts.cursor === undefined,
+      hasMore,
+      ...(pageBounds?.newerPageMinAt !== undefined
+        ? { newerPageMinAt: pageBounds.newerPageMinAt }
+        : {}),
+    },
   );
   for (const insertion of requestInsertions) {
     plannedInsertions.push({
@@ -611,14 +634,30 @@ export function createManagedTrajectoryTranscriptClient(
   request: ManagedAgentRequestOptions,
   options: ManagedTrajectoryOptions = {},
 ): TrajectoryTranscriptClient {
+  const newerMinBySession = new Map<string, Map<string, number>>();
   return {
     async getSessionTranscriptPage(sessionId, opts) {
+      const newerPageMinAt =
+        opts.cursor !== undefined
+          ? newerMinBySession.get(sessionId)?.get(opts.cursor)
+          : undefined;
       const { page } = await readManagedTrajectoryPage(
         provider,
         sessionId,
         opts,
         request,
         options,
+        {
+          ...(newerPageMinAt !== undefined ? { newerPageMinAt } : {}),
+          onOlderPageCursor: (cursor, pageMinAt) => {
+            let bounds = newerMinBySession.get(sessionId);
+            if (!bounds) {
+              bounds = new Map();
+              newerMinBySession.set(sessionId, bounds);
+            }
+            bounds.set(cursor, pageMinAt);
+          },
+        },
       );
       return page;
     },
