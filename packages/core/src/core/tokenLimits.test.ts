@@ -633,7 +633,10 @@ describe('tokenLimit with output type', () => {
     it('should give the K3 256K variant the K3 output limit too', () => {
       expect(tokenLimit('k3-256k', 'output')).toBe(131072);
       expect(tokenLimit('kimi-k3-256k', 'output')).toBe(131072);
+      expect(tokenLimit('kimi-k3-256k-highspeed', 'output')).toBe(131072);
+      expect(tokenLimit('k3-256k-instruct-nothink', 'output')).toBe(131072);
       expect(hasExplicitOutputLimit('k3-256k')).toBe(true);
+      expect(hasExplicitOutputLimit('kimi-k3-256k-highspeed')).toBe(true);
     });
   });
 

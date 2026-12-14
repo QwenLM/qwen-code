@@ -386,7 +386,7 @@ const OUTPUT_PATTERNS: Array<[RegExp, TokenCount]> = [
   // Kimi
   // Kimi K3: 128K default max output (up to 1M configurable), for the whole
   // generation with or without the `kimi-` prefix, the 256K variant included.
-  [/^(?:kimi-)?k3-256k$/, LIMITS['128k']],
+  [/^(?:kimi-)?k3-256k(?:-|$)/, LIMITS['128k']],
   [KIMI_K3_GENERATION, LIMITS['128k']],
   [/^kimi-k2\.5/, LIMITS['32k']],
 ];
