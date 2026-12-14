@@ -39,6 +39,7 @@ type SchedulerOptions = {
     durationMs: number,
   ) => void;
   onManagedToolExecutionSettled?: (callId: string) => void;
+  beforeHookContexts?: () => Promise<void>;
   isTrustedTool?: (tool: unknown) => boolean;
   readOnlyRefusalMessage?: string;
 };

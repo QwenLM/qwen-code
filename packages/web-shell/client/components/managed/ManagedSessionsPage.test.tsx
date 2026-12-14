@@ -1146,6 +1146,10 @@ describe('ManagedSessionsPage', () => {
       expect(
         container.querySelector('[data-managed-task-panel="side"]'),
       ).not.toBeNull();
+      await click('Close tasks');
+      expect(document.activeElement).toBe(
+        container.querySelector('[data-web-shell-focus-region]'),
+      );
     } finally {
       width.mockRestore();
     }
@@ -2899,35 +2903,39 @@ describe('ManagedSessionsPage', () => {
     expect(container.textContent).toContain('was not confirmed as submitted');
   });
 
-  it('opens the pending owner with its workspace through the shared navigation path', async () => {
-    const owner = summary('s2', {
-      workspace: { workspaceId: 'ws-2', cwdRelative: '.' },
-    });
-    mocks.client.listSessions.mockResolvedValue({
-      sessions: [summary(), owner],
-    });
-    const key = `qwen-managed-pending:${provider.storageKey}:${getManagedClientId(provider.storageKey)}`;
-    sessionStorage.setItem(
-      key,
-      JSON.stringify({
-        idempotencyKey: 'pending-owner',
-        text: 'queued elsewhere',
-        sessionId: 's2',
-      }),
-    );
-    await render('s1');
-    const open = [...container.querySelectorAll('button')].find(
-      (item) => item.textContent === 'Open the original conversation',
-    );
-    expect(open).toBeTruthy();
-    await act(async () => {
-      open!.click();
-      await flush();
-    });
-    // Without the workspace id the host-side handler clears the managed
-    // workspace selection the owner session belongs to.
-    expect(onSelect).toHaveBeenCalledWith('s2', 'ws-2');
-  });
+  it.each([undefined, 'ws-2'])(
+    'opens the pending owner using its recorded workspace (%s) before the listed workspace',
+    async (workspaceId) => {
+      const owner = summary('s2', {
+        workspace: { workspaceId: 'ws-3', cwdRelative: '.' },
+      });
+      mocks.client.listSessions.mockResolvedValue({
+        sessions: [summary(), owner],
+      });
+      const key = `qwen-managed-pending:${provider.storageKey}:${getManagedClientId(provider.storageKey)}`;
+      sessionStorage.setItem(
+        key,
+        JSON.stringify({
+          idempotencyKey: 'pending-owner',
+          text: 'queued elsewhere',
+          sessionId: 's2',
+          workspaceId,
+        }),
+      );
+      await render('s1');
+      const open = [...container.querySelectorAll('button')].find(
+        (item) => item.textContent === 'Open the original conversation',
+      );
+      expect(open).toBeTruthy();
+      await act(async () => {
+        open!.click();
+        await flush();
+      });
+      // Without the workspace id the host-side handler clears the managed
+      // workspace selection the owner session belongs to.
+      expect(onSelect).toHaveBeenCalledWith('s2', workspaceId ?? 'ws-3');
+    },
+  );
 
   it('opens a pending owner that the served session page does not contain', async () => {
     // Filtered, paginated and host-only pages can all omit the owner, so the
@@ -8877,7 +8885,8 @@ describe('ManagedSessionsPage', () => {
     expect(statsTab?.getAttribute('aria-selected')).toBe('true');
     expect(getContextUsage).not.toHaveBeenCalled();
 
-    // Close dialog via Escape, then open via onOpenContextUsage -> Context tab.
+    // Close dialog via Escape, then open via onOpenContextUsage -> the shared
+    // right panel's Context Usage tab (S5), not the diagnostics dialog.
     await act(async () => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
       await flush();
@@ -8888,9 +8897,15 @@ describe('ManagedSessionsPage', () => {
     });
     const contextTab = [
       ...document.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
-    ].find((tab) => tab.textContent === 'Context');
+    ].find((tab) => tab.textContent === 'Context Usage');
     expect(contextTab?.getAttribute('aria-selected')).toBe('true');
     expect(getContextUsage).toHaveBeenCalledTimes(1);
+    // The diagnostics dialog stays closed; the header button keeps its label.
+    expect(
+      [...document.querySelectorAll('[role="dialog"]')].some((dialog) =>
+        dialog.textContent?.includes('Session diagnostics'),
+      ),
+    ).toBe(false);
 
     // 3) Switching sessions aborts an in-flight getStatistics request and hides
     // the usage bar when the target session does not advertise diagnostics.

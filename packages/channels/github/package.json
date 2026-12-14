@@ -15,6 +15,10 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./pr-ci-failure": {
+      "types": "./dist/pr-ci-failure.d.ts",
+      "default": "./dist/pr-ci-failure.js"
+    },
     "./web-origin": {
       "types": "./dist/web-origin.d.ts",
       "default": "./dist/web-origin.js"

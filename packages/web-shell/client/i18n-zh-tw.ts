@@ -13,6 +13,7 @@
 // to English for zh-TW instead of carrying a second full Chinese catalog.
 
 import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
+import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages.js';
 import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
 
 type MessageValue =
@@ -780,6 +781,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'toolName.omni_transcribe_audio': '轉寫音訊',
   'toolName.omni_recall_media_memory': '召回媒體記憶',
   'toolName.display_image': '顯示圖片',
+  'toolName.prune_tool_result': '精簡工具結果',
   // web-shell-only wire aliases (see TOOL_DISPLAY_NAMES in toolFormatting.ts)
   'toolName.bash': '執行命令',
   'toolName.shell': 'Shell 命令',
@@ -1017,6 +1019,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'timeline.outline': '會話目錄',
   'turn.failedCalls': (v) => `失敗 ${v?.count ?? 0} 次`,
   'timeline.turnPrefix': (v) => `第 ${v?.index ?? 0} 輪`,
+  'timeline.chapter': '會話章節',
+  'timeline.chapterTurns': (v) => `${v?.count ?? 0} 輪`,
   'timeline.currentTurn': '當前輪次',
   'timeline.kind.thought': '思考',
   'timeline.kind.commentary': '助手更新',
@@ -1063,6 +1067,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'artifact.field.updated': '更新時間',
   'artifact.field.tool': '工具',
   'artifact.field.toolCall': '工具呼叫',
+  'artifact.field.turn': '輪次',
+  'artifact.field.revision': '版本',
+  'artifact.field.content': '內容',
   'artifact.descriptionSection': '描述',
   'artifact.detailsSection': '詳情',
   'artifact.locationSection': '位置',
@@ -2185,6 +2192,29 @@ export const ZH_TW: Record<string, MessageValue> = {
   'watchManagement.ended': '已結束',
   'watchManagement.search': '搜尋編號、儲存庫或工作階段標題',
   'watchManagement.noResults': '找不到符合的監視',
+  'prLinks.bound': '已綁定',
+  'prLinks.verify': 'Verify 監視',
+  'prLinks.unknown': '未知',
+  'prLinks.partial': '部分 PR 關聯或 Channel 歷史不可用。',
+  'prLinks.threads': '未解決審查討論串',
+  'prLinks.conflicts': '合併狀態',
+  'prLinks.history': '近期 Channel',
+  'prLinks.mergeable.mergeable': '可合併',
+  'prLinks.mergeable.conflicting': '有衝突',
+  'prLinks.lifecycle.link': '關聯任務（PR 關閉或合併時停用）',
+  'prLinks.lifecycle.pause': '暫停任務',
+  'prLinks.lifecycle.resume': '恢復任務',
+  'prLinks.lifecycle.stop': '停用並解除關聯',
+  'prLinks.lifecycle.stale': '任務狀態已變更，請重新整理後重試。',
+  'prLinks.lifecycle.unlinked': '未關聯',
+  'prLinks.role.fix': '自動修復',
+  'prLinks.role.review': '評審',
+  'prLinks.role.verify': '驗證',
+  'prLinks.state.active': '執行中',
+  'prLinks.state.paused': '已暫停',
+  'prLinks.state.closed': '已關閉',
+  'prLinks.state.merged': '已合併',
+  'autofixPrWatches.rowKind': '自動修復',
   'watchManagement.here': '本工作階段',
   'watchManagement.other': '其他工作階段',
   'watchManagement.interval': (v) => `每 ${v?.minutes} 分鐘`,
@@ -2198,7 +2228,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'watchManagement.none': '無檢查',
   'autofixPrWatches.title': 'PR 監視',
   'autofixPrWatches.description':
-    '各工作區的 /autofix-pr 監視：每一輪做了什麼，哪些事在等你決定。',
+    '查看綁定會話、Verify 與 Autofix 監視及近期 GitHub Channel 事件。監視不等於正在執行。',
   'autofixPrWatches.empty':
     '還沒有 /autofix-pr 監視。在會話裡執行 /autofix-pr <PR> 即可開始。',
   'autofixPrWatches.loadFailed': '載入 PR 監視失敗',
@@ -2828,6 +2858,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.searchNavigate': '選擇',
   'sidebar.searchOpen': '開啟',
   'sidebar.rename': '重新命名',
+  'sidebar.branch': '建立聊天分支',
   'sidebar.export': '匯出對話記錄',
   'sidebar.exportFailed': '匯出會話失敗',
   'sidebar.delete': '刪除',
@@ -3109,6 +3140,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'notification.agent.cancelled': (v) =>
     `後臺智慧體已取消：${v?.description ?? ''}`,
   'branch.failed': '分支會話失敗。',
+  'branch.openFailed': '分支已建立，請從會話列表開啟。',
   'branch.stale': '這條回覆已不在當前活躍歷史路徑中，會話記錄已重新整理。',
   'branch.staleRefreshFailed':
     '這條回覆已不在當前活躍歷史路徑中，且會話記錄重新整理失敗，請重試。',
@@ -3379,6 +3411,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'local.goal': '設定目標並持續工作直到完成',
   'local.recap': '生成會話摘要',
   'recap.label': '回顧',
+  'recap.dismiss': '關閉回顧',
   'recap.loading': '正在生成摘要...',
   'recap.empty': '對話內容還不夠，暫時無法生成摘要。',
   'recap.failed': '生成摘要失敗',
@@ -3893,6 +3926,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'model.none': '沒有可用模型',
   'model.select': '選擇模型',
   'model.section': '模型',
+  'model.search': '搜尋模型',
   'reasoning.options': '選項',
   'reasoning.thinking': '思考',
   'reasoning.thinkingOff': '思考已關閉',
@@ -4130,7 +4164,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'contextUsage.compress': '手動壓縮',
   'contextUsage.compressing': '正在壓縮…',
   'contextUsage.compressed': '壓縮完成，已重新整理上下文用量。',
-  'contextUsage.compressedUnknown': '壓縮完成，下一輪會重新觀測上下文用量。',
+  'contextUsage.compressedUnknown': '壓縮完成，已重新整理上下文用量。',
   'managed.compression.unconfirmed':
     '尚未確認壓縮結果，請先查詢狀態再繼續操作。',
   'managed.compression.recoveryBlocked': '壓縮正在等待恢復。',
@@ -4233,6 +4267,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.tokenComposition': (v) =>
     `輸入 ${v?.input ?? 0}（快取率 ${v?.percent ?? '0.0'}%） · 輸出 ${v?.output ?? 0}`,
   'tokenUsage.uncachedDetail': (v) => `未命中輸入：${v?.count ?? 0}`,
+  'tokenUsage.unknownCacheInput': (v) => `輸入（快取未知）：${v?.count ?? 0}`,
   'tokenUsage.outputDetail': (v) =>
     `輸出：${v?.count ?? 0}（思考 ${v?.thoughts ?? 0}）`,
   'tokenUsage.rowCacheRate': (v) => `快取 ${v?.percent ?? '0.0'}%`,
@@ -4266,6 +4301,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.tools': '工具',
   'tokenUsage.toolAverage': (v) => `平均 ${v?.duration ?? ''}`,
   'tokenUsage.timedRequests': (v) => `${v?.count ?? 0} 次計時請求`,
+  'tokenUsage.trendWindow': (v) => `僅顯示最近 ${v?.count ?? 0} 次觀測`,
   'tokenUsage.trendTitle': '速度趨勢',
   'tokenUsage.trendMode': '速度指標',
   'tokenUsage.trendSeconds': '秒',
@@ -4290,6 +4326,17 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.speedSpread': (v) =>
     `p50 ${v?.p50 ?? ''} · p10–p90 ${v?.p10 ?? ''}–${v?.p90 ?? ''} tok/s`,
   'tokenUsage.failuresByKind': (v) => `失敗：${v?.kinds ?? ''}`,
+  'tokenUsage.unknown': '不可用',
+  'tokenUsage.apiTimeOnly': 'API 耗時',
+  'tokenUsage.toolTimeUnavailable': '此後端不提供工具耗時。',
+  'tokenUsage.allModels': '全部模型',
+  'tokenUsage.otherModels': '其他模型',
+  'tokenUsage.cachedDetailMeasured': (v) =>
+    `快取：${v?.count ?? 0}（已統計 ${v?.measured ?? 0} 的 ${v?.percent ?? '0.0'}%）`,
+  'tokenUsage.tokenCompositionPartialCache': (v) =>
+    `輸入 ${v?.input ?? 0}（已統計 ${v?.measured ?? 0} 中快取 ${v?.cached ?? 0}，${v?.percent ?? '0.0'}%；${v?.unknown ?? 0} 快取未知） · 輸出 ${v?.output ?? 0}`,
+  'tokenUsage.tokenCompositionNoCache': (v) =>
+    `輸入 ${v?.input ?? 0} · 輸出 ${v?.output ?? 0}`,
   'tokenUsage.unavailable': '當前會話無法讀取用量。',
   'tokenUsage.bar.turns': (v) => `${v?.count ?? 0} 輪`,
   'tokenUsage.bar.tokens': (v) => `${v?.count ?? 0} tok`,
@@ -4355,6 +4402,10 @@ export const ZH_TW: Record<string, MessageValue> = {
     `${v?.requests ?? 0} 次請求 · ${v?.tools ?? 0} 次工具 · 主模型累計 ${v?.duration ?? ''}`,
   'trajectory.turnSummaryNoRequests': (v) =>
     `— · ${v?.tools ?? 0} 次工具 · 主模型累計 ${v?.duration ?? ''}`,
+  'trajectory.turnSummaryCompact': (v) =>
+    `${v?.requests ?? 0} 請求 · ${v?.tools ?? 0} 工具 · ${v?.duration ?? ''}`,
+  'trajectory.turnSummaryNoRequestsCompact': (v) =>
+    `— · ${v?.tools ?? 0} 工具 · ${v?.duration ?? ''}`,
   'trajectory.request': '模型請求',
   'trajectory.requestFailed': '請求失敗',
   'trajectory.toolFailed': '工具失敗',
@@ -4895,18 +4946,35 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tool.status.failed': '執行失敗',
   'toolGroup.moreKinds': (v) => ` +${v?.count ?? 0}`,
   'toolGroup.summary': (v) => `呼叫了 ${v?.count ?? 0} 個工具`,
-  'toolGroup.summary.ranAgents': (v) => `已執行 ${v?.count ?? 0} 個智慧體`,
-  'toolGroup.summary.editedFiles': (v) => `已編輯檔案 ${v?.count ?? 0} 次`,
-  'toolGroup.summary.ranCommands': (v) => `已執行 ${v?.count ?? 0} 條命令`,
-  'toolGroup.summary.readFiles': (v) => `已讀取檔案 ${v?.count ?? 0} 次`,
-  'toolGroup.summary.searched': (v) => `已搜尋 ${v?.count ?? 0} 次`,
+  'toolGroup.summary.ranAgents': (v) =>
+    v?.compact
+      ? `智慧體 ${v.count ?? 0} 個`
+      : `已執行 ${v?.count ?? 0} 個智慧體`,
+  'toolGroup.summary.editedFiles': (v) =>
+    `${v?.compact ? '' : '已'}編輯檔案 ${v?.count ?? 0} 次`,
+  'toolGroup.summary.ranCommands': (v) =>
+    v?.compact
+      ? `執行命令 ${v.count ?? 0} 次`
+      : `已執行 ${v?.count ?? 0} 條命令`,
+  'toolGroup.summary.readFiles': (v) =>
+    `${v?.compact ? '' : '已'}讀取檔案 ${v?.count ?? 0} 次`,
+  'toolGroup.summary.searched': (v) =>
+    `${v?.compact ? '' : '已'}搜尋 ${v?.count ?? 0} 次`,
   'toolGroup.summary.updatedTodos': (v) =>
-    Number(v?.count ?? 0) > 1
-      ? `已更新任務清單 ${v?.count ?? 0} 次`
-      : '已更新任務清單',
+    v?.compact
+      ? `更新任務清單 ${v.count ?? 0} 次`
+      : Number(v?.count ?? 0) > 1
+        ? `已更新任務清單 ${v?.count ?? 0} 次`
+        : '已更新任務清單',
   'toolGroup.summary.provideInformation': '補充資訊',
-  'toolGroup.summary.askedQuestions': (v) => `已詢問 ${v?.count ?? 0} 個問題`,
-  'toolGroup.summary.otherTools': (v) => `呼叫了 ${v?.count ?? 0} 個工具`,
+  'toolGroup.summary.askedQuestions': (v) =>
+    v?.compact
+      ? `詢問 ${v.count ?? 0} 個問題`
+      : `已詢問 ${v?.count ?? 0} 個問題`,
+  'toolGroup.summary.otherTools': (v) =>
+    v?.compact
+      ? `其他工具 ${v.count ?? 0} 次`
+      : `呼叫了 ${v?.count ?? 0} 個工具`,
   'toolGroup.running': (v) =>
     Number(v?.count ?? 0) > 1
       ? `正在執行 ${v?.count ?? 0} 個工具：${v?.name ?? '工具'}`
@@ -5337,6 +5405,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'channels.editor.field.github.prCommentWatch': 'PR 評論監視',
   'channels.editor.field.github.prCommentWatch.description':
     '輪詢已繫結 PR 上同帳號的對話與行內評審評論，並把每條新評論投遞給每個未釋出它的繫結會話。預設開啟；關閉即可停用。需開啟「投遞到 PR 繫結會話」。',
+  'channels.editor.field.github.trustedCiBotLogin': '受信任 CI 機器人登入名',
+  'channels.editor.field.github.trustedCiBotLogin.description':
+    '選填：受信任 CI 失敗巡邏機器人的 GitHub 登入名。與「投遞到 PR 繫結會話」同時啟用時，經核驗的 CI 失敗公告會與背景程式 PR 監視共用私有去重回執。',
   'channels.editor.field.github.prWatchEvents': 'PR 狀態監視事件',
   'channels.editor.field.github.prWatchEvents.description':
     '已棄用。PR 狀態躍遷現由 daemon 檢測：請在 daemon 設定裡配置 serve.sessionPrWatch。為相容保留一個 minor 版本：當該設定未配置且已開啟"投遞到 PR 繫結會話"時，本鍵按 host 作為別名，用於本頻道 web host 上的 PR。',
@@ -7132,5 +7203,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'trajectory.detail.lifecycle': '生命週期',
   'trajectory.detail.copySection': (v) => `複製${v?.section ?? ''}`,
   ...DAEMON_STATUS_MESSAGES_ZH_TW,
+  ...OVERVIEW_MESSAGES_ZH_TW,
   ...SESSION_STACK_MESSAGES_ZH_TW,
 };
