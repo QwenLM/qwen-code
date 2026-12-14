@@ -20,6 +20,7 @@ import {
 } from '../utils/no-follow-open.js';
 import {
   buildTranscriptSummaryFromRustData,
+  computeExcludedRequestIdsKey,
   usesReadlineUnicodeSeparators,
   type RustUsageTranscriptData,
 } from './usage-scanner.js';
@@ -454,7 +455,7 @@ export interface PersistedUsageSummaryCacheEntry {
   executionIdsOmitted?: boolean;
   hasRequestExecutionIds?: boolean;
   lastAccessedAt?: number;
-  summarized: PersistedUsageSummary;
+  summarized?: PersistedUsageSummary;
   rawRustData?: RustUsageTranscriptData;
 }
 
@@ -617,6 +618,31 @@ async function writeAllBytes(
  * whole read + hash + validate pass. Entries are committed only after the
  * trailing checksum matches, so a corrupt snapshot still yields nothing.
  */
+/**
+ * Migrate legacy v2 cache entries whose `excludedRequestIdsKey` was stored as
+ * a sorted JSON array string into the compact `sha256:` digest on load so
+ * upgrading never invalidates existing multi-GB session checkpoints.
+ */
+function normalizeExcludedRequestIdsKey(
+  raw: string | undefined,
+): string | undefined {
+  if (raw === undefined || raw.startsWith('sha256:')) return raw;
+  if (raw.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (
+        Array.isArray(parsed) &&
+        parsed.every((id): id is string => typeof id === 'string')
+      ) {
+        return computeExcludedRequestIdsKey(new Set(parsed));
+      }
+    } catch {
+      // Leave non-JSON custom strings verbatim.
+    }
+  }
+  return raw;
+}
+
 export async function readPersistedUsageSummaryCache(
   root: string,
 ): Promise<Map<string, PersistedUsageSummaryCacheEntry>> {
@@ -683,15 +709,32 @@ export async function readPersistedUsageSummaryCache(
       )
         return;
       if (!isDiskEntry(value)) return;
-      const entry = value;
+      const normalizedKey = normalizeExcludedRequestIdsKey(
+        value.excludedRequestIdsKey,
+      );
+      const entry: DiskUsageSummaryCacheEntry =
+        normalizedKey === value.excludedRequestIdsKey
+          ? value
+          : {
+              ...value,
+              excludedRequestIdsKey: normalizedKey,
+              ...(value.summarized
+                ? {
+                    summarized: {
+                      ...value.summarized,
+                      excludedRequestIdsKey: normalizeExcludedRequestIdsKey(
+                        value.summarized.excludedRequestIdsKey,
+                      ),
+                    },
+                  }
+                : {}),
+            };
       const r = entry.rawRustData;
       if (r) {
         if (
           entry.summarized !== undefined ||
           entry.projectKey !== `${r.sessionId}\0${r.cwd}` ||
-          entry.afterMs !== undefined ||
           entry.beforeMs !== undefined ||
-          entry.excludedRequestIdsKey !== undefined ||
           entry.futureOwnedRequestIdsKey !== undefined ||
           entry.executionIdsOmitted !== r.executionIdsOmitted
         )
@@ -718,10 +761,20 @@ export async function readPersistedUsageSummaryCache(
             ))
         )
           return;
-        entries.set(key, {
-          ...entry,
-          summarized: buildTranscriptSummaryFromRustData(r, entry.projectKey),
-        });
+        if (entry.excludedRequestIdsKey !== undefined) {
+          // Excluded-ID sets are stored only as digests on disk; defer
+          // supplement filtering until replay supplies the live ID set.
+          entries.set(key, { ...entry });
+        } else {
+          entries.set(key, {
+            ...entry,
+            summarized: buildTranscriptSummaryFromRustData(
+              r,
+              entry.projectKey,
+              entry.afterMs,
+            ),
+          });
+        }
       } else if (entry.summarized !== undefined) {
         entries.set(key, { ...entry, summarized: entry.summarized });
       }
@@ -826,12 +879,13 @@ export async function writePersistedUsageSummaryCache(
       if (!entry.dev || !entry.ino || entry.ino === '0') continue;
       const { rawRustData, summarized, ...meta } = entry;
       const compact =
-        rawRustData &&
-        summarized &&
+        rawRustData !== undefined &&
+        summarized !== null &&
         meta.beforeMs === undefined &&
-        meta.afterMs === undefined &&
-        meta.excludedRequestIdsKey === undefined &&
-        meta.futureOwnedRequestIdsKey === undefined;
+        meta.futureOwnedRequestIdsKey === undefined &&
+        meta.projectKey === `${rawRustData.sessionId}\0${rawRustData.cwd}` &&
+        meta.executionIdsOmitted === rawRustData.executionIdsOmitted;
+      if (!compact && summarized === undefined) continue;
       const line = JSON.stringify([
         key,
         {

@@ -19,6 +19,11 @@ import type {
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { getTokenUsageFilePath } from '@qwen-code/qwen-code-core/services/tokenUsageService.js';
+import {
+  _flushPendingUsageSummaryCacheWritesForTest,
+  _resetReplayCacheForTest,
+} from '@qwen-code/qwen-code-core/services/usageHistoryService.js';
+import { _resetDashboardCompletedMonthCacheForTest } from '@qwen-code/qwen-code-core/services/usage-dashboard-service.js';
 import { registerUsageStatsRoutes } from './usage-stats.js';
 
 const DAY = 86_400_000;
@@ -214,6 +219,149 @@ describe('usage-stats route (cache + range + clamping)', () => {
     const exponent = await request(app).get('/usage/dashboard?heatmapDays=1e2');
     expect(exponent.body.heatmapDays).toBe(183);
   });
+
+  it('serves a settled snapshot immediately during SWR and refreshes once in the background', async () => {
+    vi.useFakeTimers();
+    try {
+      const baseTime = new Date('2026-12-14T12:00:00Z').getTime();
+      vi.setSystemTime(baseTime);
+      let loads = 0;
+      let resolveRefresh: (r: UsageDashboardSources) => void = () => {};
+      const app = mount({
+        cacheTtlMs: 1_000,
+        staleWhileRevalidateMs: 10_000,
+        loadSources: () => {
+          loads++;
+          if (loads === 1) {
+            return Promise.resolve(
+              sources([
+                rec({ sessionId: 'a', timestamp: baseTime, totalTokens: 10 }),
+              ]),
+            );
+          }
+          return new Promise<UsageDashboardSources>((resolve) => {
+            resolveRefresh = resolve;
+          });
+        },
+      });
+
+      const r1 = await request(app).get('/usage/dashboard?range=today');
+      expect(r1.status).toBe(200);
+      expect(r1.body.summary.totalTokens).toBe(10);
+      expect(loads).toBe(1);
+
+      // Advance past cacheTtlMs (still inside staleWhileRevalidateMs): returns
+      // the settled snapshot immediately while triggering one background load.
+      vi.setSystemTime(baseTime + 2_000);
+      const r2 = await request(app).get('/usage/dashboard?range=today');
+      const r3 = await request(app).get('/usage/dashboard?range=today');
+      expect(r2.status).toBe(200);
+      expect(r2.body.summary.totalTokens).toBe(10);
+      expect(r3.body.summary.totalTokens).toBe(10);
+      expect(loads).toBe(2);
+
+      // Once background refresh settles, subsequent reads see the new totals.
+      resolveRefresh(
+        sources([
+          rec({ sessionId: 'a', timestamp: baseTime, totalTokens: 99 }),
+        ]),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      const r4 = await request(app).get('/usage/dashboard?range=today');
+      expect(r4.status).toBe(200);
+      expect(r4.body.summary.totalTokens).toBe(99);
+      expect(loads).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves the last settled snapshot when a background SWR refresh fails and honors ?refresh=1', async () => {
+    vi.useFakeTimers();
+    try {
+      const baseTime = new Date('2026-12-14T12:00:00Z').getTime();
+      vi.setSystemTime(baseTime);
+      let loads = 0;
+      const app = mount({
+        cacheTtlMs: 1_000,
+        staleWhileRevalidateMs: 10_000,
+        loadSources: async () => {
+          loads++;
+          if (loads === 1) {
+            return sources([
+              rec({ sessionId: 'a', timestamp: baseTime, totalTokens: 15 }),
+            ]);
+          }
+          if (loads === 2) {
+            throw new Error('transient bg failure');
+          }
+          return sources([
+            rec({ sessionId: 'a', timestamp: baseTime, totalTokens: 77 }),
+          ]);
+        },
+      });
+
+      const r1 = await request(app).get('/usage/dashboard');
+      expect(r1.body.summary.totalTokens).toBe(15);
+
+      // Background failure keeps the settled snapshot available.
+      vi.setSystemTime(baseTime + 2_000);
+      const r2 = await request(app).get('/usage/dashboard');
+      expect(r2.status).toBe(200);
+      expect(r2.body.summary.totalTokens).toBe(15);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Explicit ?refresh=1 awaits a fresh foreground load.
+      const r3 = await request(app).get('/usage/dashboard?refresh=1');
+      expect(r3.status).toBe(200);
+      expect(r3.body.summary.totalTokens).toBe(77);
+      expect(loads).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reuses built dashboard per (localDay, range, heatmapDays) and invalidates at local midnight', async () => {
+    vi.useFakeTimers();
+    try {
+      const beforeMidnight = new Date(2026, 11, 14, 23, 59, 50).getTime();
+      const afterMidnight = new Date(2026, 11, 15, 0, 0, 10).getTime();
+      vi.setSystemTime(beforeMidnight);
+      const app = mount({
+        cacheTtlMs: 60_000,
+        loadSources: async () =>
+          sources([
+            rec({
+              sessionId: 'a',
+              timestamp: beforeMidnight,
+              totalTokens: 50,
+            }),
+          ]),
+      });
+
+      const r1 = await request(app).get(
+        '/usage/dashboard?range=today&heatmapDays=365',
+      );
+      vi.setSystemTime(beforeMidnight + 1_000);
+      const r2 = await request(app).get(
+        '/usage/dashboard?range=today&heatmapDays=365',
+      );
+      expect(r1.body.generatedAt).toBe(r2.body.generatedAt);
+      expect(r1.body.summary.totalTokens).toBe(50);
+
+      // Crossing local midnight invalidates the cached dashboard even inside cacheTtlMs.
+      vi.setSystemTime(afterMidnight);
+      const r3 = await request(app).get(
+        '/usage/dashboard?range=today&heatmapDays=365',
+      );
+      expect(r3.body.generatedAt).not.toBe(r1.body.generatedAt);
+      expect(r3.body.summary.totalTokens).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('usage-stats route (real loader against seeded history)', () => {
@@ -227,7 +375,10 @@ describe('usage-stats route (real loader against seeded history)', () => {
     fs.mkdirSync(process.env['QWEN_HOME'], { recursive: true });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await _flushPendingUsageSummaryCacheWritesForTest();
+    _resetReplayCacheForTest();
+    _resetDashboardCompletedMonthCacheForTest();
     if (originalQwenHome === undefined) delete process.env['QWEN_HOME'];
     else process.env['QWEN_HOME'] = originalQwenHome;
     fs.rmSync(tmpHome, { recursive: true, force: true });

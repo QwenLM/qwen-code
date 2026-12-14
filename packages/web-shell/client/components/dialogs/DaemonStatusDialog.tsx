@@ -53,7 +53,10 @@ import {
   type ChartInteractionMode,
   type ChartSeries,
 } from './SvgLineChart';
-import { UsageDashboardTab } from './UsageDashboardTab';
+import {
+  USAGE_DASHBOARD_HEATMAP_DAYS,
+  UsageDashboardTab,
+} from './UsageDashboardTab';
 import {
   formatOverloadDiagnosticsText,
   getDaemonOverloadCopy,
@@ -1154,7 +1157,10 @@ function DaemonStatusDialogInner({
       return;
     }
     void workspaceActions
-      .loadUsageDashboard({ range: 'today' })
+      .loadUsageDashboard({
+        range: 'today',
+        heatmapDays: USAGE_DASHBOARD_HEATMAP_DAYS,
+      })
       .catch(() => {});
   }, [
     connectionsOnly,

@@ -1634,17 +1634,24 @@ export class DaemonClient {
    * window (default ~6 months, server-clamped to 1..366).
    */
   async usageDashboard(
-    opts: { range?: DaemonUsageRange; heatmapDays?: number } = {},
+    opts: {
+      range?: DaemonUsageRange;
+      heatmapDays?: number;
+      refresh?: boolean;
+      timeoutMs?: number;
+    } = {},
   ): Promise<DaemonUsageDashboard> {
     const params = new URLSearchParams();
     if (opts.range !== undefined) params.set('range', opts.range);
     if (opts.heatmapDays !== undefined) {
       params.set('heatmapDays', String(opts.heatmapDays));
     }
+    if (opts.refresh) params.set('refresh', '1');
     const query = params.toString();
     return await this.jsonRequest<DaemonUsageDashboard>(
       `/usage/dashboard${query ? `?${query}` : ''}`,
       'GET /usage/dashboard',
+      { timeoutMs: opts.timeoutMs ?? 60_000 },
     );
   }
 

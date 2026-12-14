@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback } from 'react';
+import { useCallback, useRef } from 'react';
 import type { DaemonUsageRange } from '@qwen-code/sdk/daemon';
 import { useDaemonWorkspaceActions } from '../DaemonWorkspaceProvider.js';
 import type { DaemonResourceOptions } from '../types.js';
@@ -29,13 +29,29 @@ export function useDaemonUsageDashboard(
 ) {
   const { range, heatmapDays, ...resourceOptions } = options;
   const workspaceActions = useDaemonWorkspaceActions();
-  const load = useCallback(
-    () => workspaceActions.loadUsageDashboard({ range, heatmapDays }),
-    [workspaceActions, range, heatmapDays],
+  const forceRefreshRef = useRef(false);
+  const load = useCallback(() => {
+    const refresh = forceRefreshRef.current;
+    forceRefreshRef.current = false;
+    return workspaceActions.loadUsageDashboard({
+      range,
+      heatmapDays,
+      ...(refresh ? { refresh: true } : {}),
+    });
+  }, [workspaceActions, range, heatmapDays]);
+  const { reload: baseReload, ...rest } = useDaemonResource(
+    load,
+    resourceOptions,
   );
-  const result = useDaemonResource(load, resourceOptions);
+  const reload = useCallback(() => {
+    forceRefreshRef.current = true;
+    const pending = baseReload();
+    forceRefreshRef.current = false;
+    return pending;
+  }, [baseReload]);
   return {
-    ...result,
-    dashboard: result.data,
+    ...rest,
+    reload,
+    dashboard: rest.data,
   };
 }

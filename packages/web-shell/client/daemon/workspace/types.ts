@@ -786,6 +786,7 @@ export interface DaemonWorkspaceActions
   loadUsageDashboard(opts?: {
     range?: DaemonUsageRange;
     heatmapDays?: number;
+    refresh?: boolean;
   }): Promise<DaemonUsageDashboard>;
 
   // Skills

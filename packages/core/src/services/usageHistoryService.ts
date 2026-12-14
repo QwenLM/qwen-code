@@ -30,6 +30,7 @@ import {
 import { isLifecycleUiTelemetryEvent } from '../utils/transcript-records.js';
 import {
   buildTranscriptSummaryFromRustData,
+  computeExcludedRequestIdsKey,
   discoverAndSummarizeUsageWithRust,
   isNativeUsageDiscoveryEligible,
   mergeRustUsageDelta,
@@ -902,9 +903,9 @@ async function summarizeTranscriptFile(
       projectKey: replayProjectKey,
       beforeMs: effectiveBeforeMs,
       afterMs: effectiveAfterMs,
-      excludedRequestIdsKey: effectiveExcludedRequestIds
-        ? JSON.stringify([...effectiveExcludedRequestIds].sort())
-        : undefined,
+      excludedRequestIdsKey: computeExcludedRequestIdsKey(
+        effectiveExcludedRequestIds,
+      ),
       futureOwnedRequestIdsKey: projectScope?.futureOwnedRequestIdsKey,
       record: null,
       ...(supplements.length > 0 ? { supplements } : {}),
@@ -953,9 +954,9 @@ async function summarizeTranscriptFile(
       projectKey: replayProjectKey,
       beforeMs: effectiveBeforeMs,
       afterMs: effectiveAfterMs,
-      excludedRequestIdsKey: effectiveExcludedRequestIds
-        ? JSON.stringify([...effectiveExcludedRequestIds].sort())
-        : undefined,
+      excludedRequestIdsKey: computeExcludedRequestIdsKey(
+        effectiveExcludedRequestIds,
+      ),
       futureOwnedRequestIdsKey: projectScope?.futureOwnedRequestIdsKey,
       record: null,
       ...(supplements.length > 0 ? { supplements } : {}),
@@ -979,9 +980,9 @@ async function summarizeTranscriptFile(
     projectKey: replayProjectKey,
     beforeMs: effectiveBeforeMs,
     afterMs: effectiveAfterMs,
-    excludedRequestIdsKey: effectiveExcludedRequestIds
-      ? JSON.stringify([...effectiveExcludedRequestIds].sort())
-      : undefined,
+    excludedRequestIdsKey: computeExcludedRequestIdsKey(
+      effectiveExcludedRequestIds,
+    ),
     futureOwnedRequestIdsKey: projectScope?.futureOwnedRequestIdsKey,
     maxObservedTime,
     hasUnreadableTime,
@@ -1218,6 +1219,12 @@ interface RebuildFromSessionJsonlOptions {
   omitUnneededExecutionIds?: boolean;
   /** Session IDs that still require execution IDs when omission is enabled. */
   requiredExecutionIdSessions?: ReadonlySet<string>;
+  /**
+   * When true, persist dirty usage-summary disk cache snapshots asynchronously
+   * in a serialized per-root queue so read-only dashboard requests do not await
+   * disk serialization on the response critical path.
+   */
+  persistCacheInBackground?: boolean;
 }
 
 const executionIdsOmittedRecords = new WeakSet<UsageSummaryRecord>();
@@ -1265,8 +1272,64 @@ interface ReplayCacheEntry {
   excludedRequestIdsKey?: string;
   futureOwnedRequestIdsKey?: string;
   rawRustData?: RustUsageTranscriptData;
-  summarized: TranscriptSummary;
+  summarized?: TranscriptSummary;
   lastAccessedAt?: number;
+}
+
+function cloneToolGroup(
+  group: UsageSummaryRecord['tools'],
+): UsageSummaryRecord['tools'] {
+  const byName: UsageSummaryRecord['tools']['byName'] = {};
+  for (const [k, v] of Object.entries(group.byName)) {
+    byName[k] = { ...v };
+  }
+  return {
+    totalCalls: group.totalCalls,
+    totalSuccess: group.totalSuccess,
+    totalFail: group.totalFail,
+    byName,
+  };
+}
+
+function cloneUsageSummaryRecord(
+  record: UsageSummaryRecord,
+): UsageSummaryRecord {
+  const models = Object.create(null) as UsageSummaryRecord['models'];
+  for (const [k, v] of Object.entries(record.models)) {
+    models[k] = { ...v };
+  }
+  const copy: UsageSummaryRecord = {
+    ...record,
+    models,
+    tools: cloneToolGroup(record.tools),
+    ...(record.skills ? { skills: cloneToolGroup(record.skills) } : {}),
+    files: { ...record.files },
+    ...(record.requestExecutionIds
+      ? { requestExecutionIds: [...record.requestExecutionIds] }
+      : {}),
+    ...(record.successfulRequestExecutionIds
+      ? {
+          successfulRequestExecutionIds: [
+            ...record.successfulRequestExecutionIds,
+          ],
+        }
+      : {}),
+  };
+  if (futureOwnedReplayRecords.has(record)) {
+    futureOwnedReplayRecords.add(copy);
+  }
+  return copy;
+}
+
+function cloneSummaryForCaller(summary: TranscriptSummary): TranscriptSummary {
+  if (!summary) return summary;
+  return {
+    ...summary,
+    record: summary.record ? cloneUsageSummaryRecord(summary.record) : null,
+    ...(summary.supplements
+      ? { supplements: summary.supplements.map(cloneUsageSummaryRecord) }
+      : {}),
+  };
 }
 
 interface CandidateFileStats {
@@ -1436,6 +1499,61 @@ const lastPersistedSnapshotByRoot = new Map<
   string,
   Map<string, ReplayCacheEntry>
 >();
+let replayCacheResetEpoch = 0;
+const pendingDiskWriteByRoot = new Map<string, Promise<void>>();
+const queuedDiskWriteByRoot = new Map<
+  string,
+  {
+    snapshot: Map<string, ReplayCacheEntry>;
+    hasRustScanned: boolean;
+    epoch: number;
+  }
+>();
+
+function scheduleBackgroundDiskWrite(
+  root: string,
+  snapshot: Map<string, ReplayCacheEntry>,
+  hasRustScanned: boolean,
+): void {
+  const epoch = replayCacheResetEpoch;
+  const prevQueued = queuedDiskWriteByRoot.get(root);
+  queuedDiskWriteByRoot.set(root, {
+    snapshot,
+    hasRustScanned: hasRustScanned || prevQueued?.hasRustScanned === true,
+    epoch,
+  });
+  if (pendingDiskWriteByRoot.has(root)) return;
+  const drain = (async () => {
+    try {
+      while (true) {
+        const next = queuedDiskWriteByRoot.get(root);
+        if (!next) break;
+        queuedDiskWriteByRoot.delete(root);
+        if (next.epoch !== replayCacheResetEpoch) break;
+        try {
+          const wrote = await writePersistedUsageSummaryCache(
+            root,
+            next.snapshot as ReadonlyMap<
+              string,
+              PersistedUsageSummaryCacheEntry
+            >,
+            { hasRustScanned: next.hasRustScanned },
+          );
+          if (wrote && next.epoch === replayCacheResetEpoch) {
+            lastPersistedSnapshotByRoot.set(root, next.snapshot);
+          }
+        } catch (err) {
+          debugLogger.debug(
+            `scheduleBackgroundDiskWrite: failed for ${root}: ${err}`,
+          );
+        }
+      }
+    } finally {
+      pendingDiskWriteByRoot.delete(root);
+    }
+  })();
+  pendingDiskWriteByRoot.set(root, drain);
+}
 /**
  * Snapshot reads are async, so two concurrent cold reads would otherwise both
  * hydrate and the later one would replace the map with older disk content,
@@ -1555,10 +1673,19 @@ function scopedProjectChatsDirs(
 
 /** Test-only: clear the per-transcript replay cache between cases. */
 export function _resetReplayCacheForTest(): void {
+  replayCacheResetEpoch++;
+  queuedDiskWriteByRoot.clear();
   replayCachesByRoot.clear();
   lastPersistedSnapshotByRoot.clear();
   replayHydrationsByRoot.clear();
   resetPersistedUsageHistoryCacheForTesting();
+}
+
+/** Test-only: await any in-flight background usage-summary cache writes. */
+export async function _flushPendingUsageSummaryCacheWritesForTest(): Promise<void> {
+  while (pendingDiskWriteByRoot.size > 0) {
+    await Promise.all([...pendingDiskWriteByRoot.values()]);
+  }
 }
 
 async function rebuildFromSessionJsonl(
@@ -1582,7 +1709,21 @@ async function rebuildFromSessionJsonl(
     knownRequestIdsBySession,
     omitUnneededExecutionIds = false,
     requiredExecutionIdSessions,
+    persistCacheInBackground = false,
   } = options;
+  const excludedRequestIdsKeyBySession = new Map<string, string>();
+  const getExcludedRequestIdsKey = (
+    projectKey: string | undefined,
+  ): string | undefined => {
+    if (!projectKey) return undefined;
+    const cachedKey = excludedRequestIdsKeyBySession.get(projectKey);
+    if (cachedKey !== undefined) return cachedKey;
+    const ids = knownRequestIdsBySession?.get(projectKey);
+    if (!ids) return undefined;
+    const computed = computeExcludedRequestIdsKey(ids)!;
+    excludedRequestIdsKeyBySession.set(projectKey, computed);
+    return computed;
+  };
   const readNow = readAt ?? Date.now();
   const futureOwnedRequestIdsBySession = new Map<string, Set<string>>();
   const futureWindowsBySession = new Map<
@@ -1962,17 +2103,14 @@ async function rebuildFromSessionJsonl(
             nativeAfterMsByPath.delete(filePath);
           }
         }
-        const excludedRequestIds = projectKey
-          ? knownRequestIdsBySession?.get(projectKey)
-          : undefined;
-        const excludedRequestIdsKey = excludedRequestIds
-          ? JSON.stringify([...excludedRequestIds].sort())
-          : undefined;
+        const excludedRequestIdsKey = getExcludedRequestIdsKey(projectKey);
+        const cachedSessionId =
+          cached.summarized?.sessionId ?? cached.rawRustData?.sessionId;
         const requireIds =
           !omitExecutionIds ||
           keepExecutionIdSessions.has(sessionId) ||
-          (cached.summarized?.sessionId !== undefined &&
-            keepExecutionIdSessions.has(cached.summarized.sessionId));
+          (cachedSessionId !== undefined &&
+            keepExecutionIdSessions.has(cachedSessionId));
         if (requireIds && cached.executionIdsOmitted === true) continue;
         const usedSupplemental =
           sinceMs !== undefined &&
@@ -2379,6 +2517,7 @@ async function rebuildFromSessionJsonl(
   ): boolean =>
     Boolean(
       cached &&
+        (cached.summarized !== undefined || cached.rawRustData !== undefined) &&
         cached.projectKey === projectKey &&
         replayEntryStampMatches(cached, stats) &&
         cached.afterMs === afterMs &&
@@ -2456,17 +2595,14 @@ async function rebuildFromSessionJsonl(
       const afterMs = projectKey
         ? afterMsBySession?.get(projectKey)
         : undefined;
-      const excludedRequestIds = projectKey
-        ? knownRequestIdsBySession?.get(projectKey)
-        : undefined;
-      const excludedRequestIdsKey = excludedRequestIds
-        ? JSON.stringify([...excludedRequestIds].sort())
-        : undefined;
+      const excludedRequestIdsKey = getExcludedRequestIdsKey(projectKey);
+      const cachedSessionId =
+        cached?.summarized?.sessionId ?? cached?.rawRustData?.sessionId;
       const requireExecutionIds =
         !omitExecutionIds ||
         keepExecutionIdSessions.has(sessionId) ||
-        (cached?.summarized?.sessionId !== undefined &&
-          keepExecutionIdSessions.has(cached.summarized.sessionId));
+        (cachedSessionId !== undefined &&
+          keepExecutionIdSessions.has(cachedSessionId));
       if (beforeMs !== undefined) continue;
       if (
         isReplayCacheHit(
@@ -2591,14 +2727,14 @@ async function rebuildFromSessionJsonl(
         const excludedRequestIds = projectKey
           ? knownRequestIdsBySession?.get(projectKey)
           : undefined;
-        const excludedRequestIdsKey = excludedRequestIds
-          ? JSON.stringify([...excludedRequestIds].sort())
-          : undefined;
+        const excludedRequestIdsKey = getExcludedRequestIdsKey(projectKey);
+        const cachedSessionId =
+          cached?.summarized?.sessionId ?? cached?.rawRustData?.sessionId;
         const requireExecutionIds =
           !omitExecutionIds ||
           keepExecutionIdSessions.has(sessionId) ||
-          (cached?.summarized?.sessionId !== undefined &&
-            keepExecutionIdSessions.has(cached.summarized.sessionId));
+          (cachedSessionId !== undefined &&
+            keepExecutionIdSessions.has(cachedSessionId));
         if (
           isReplayCacheHit(
             filePath,
@@ -2612,7 +2748,19 @@ async function rebuildFromSessionJsonl(
             requireExecutionIds,
           )
         ) {
-          summarized = cached!.summarized;
+          if (cached!.summarized !== undefined) {
+            summarized = cached!.summarized;
+          } else if (cached!.rawRustData) {
+            summarized = buildTranscriptSummaryFromRustData(
+              cached!.rawRustData,
+              cached!.projectKey,
+              afterMs,
+              excludedRequestIds,
+            );
+            cached!.summarized = summarized;
+          } else {
+            summarized = null;
+          }
           entryOmittedExecutionIds = cached!.executionIdsOmitted === true;
           entryHasRequestExecutionIds = cached!.hasRequestExecutionIds === true;
           entryRawRustData = cached!.rawRustData;
@@ -2792,7 +2940,7 @@ async function rebuildFromSessionJsonl(
         // Register omission evidence on the caller's copy, never on cache-owned rows.
         summarizedByPath.set(
           filePath,
-          nextCache ? structuredClone(summarized) : summarized,
+          nextCache ? cloneSummaryForCaller(summarized) : summarized,
         );
       } catch (e) {
         debugLogger.debug(
@@ -2862,7 +3010,7 @@ async function rebuildFromSessionJsonl(
         );
         summarizedByPath.set(
           filePath,
-          nextCache ? structuredClone(hydrated) : hydrated,
+          nextCache ? cloneSummaryForCaller(hydrated) : hydrated,
         );
         omittedPaths.delete(filePath);
         if (nextCache) {
@@ -2972,13 +3120,26 @@ async function rebuildFromSessionJsonl(
       }
     }
     if (diskDirty && (mergedDisk.size > 0 || prevDisk !== undefined)) {
-      const wrote = await writePersistedUsageSummaryCache(
-        replayCacheRoot,
-        mergedDisk as ReadonlyMap<string, PersistedUsageSummaryCacheEntry>,
-        { hasRustScanned: hasRustScannedInRun },
-      );
-      if (wrote) {
-        lastPersistedSnapshotByRoot.set(replayCacheRoot, mergedDisk);
+      if (persistCacheInBackground) {
+        scheduleBackgroundDiskWrite(
+          replayCacheRoot,
+          mergedDisk,
+          hasRustScannedInRun,
+        );
+      } else {
+        const priorWrite = pendingDiskWriteByRoot.get(replayCacheRoot);
+        if (priorWrite) {
+          queuedDiskWriteByRoot.delete(replayCacheRoot);
+          await priorWrite;
+        }
+        const wrote = await writePersistedUsageSummaryCache(
+          replayCacheRoot,
+          mergedDisk as ReadonlyMap<string, PersistedUsageSummaryCacheEntry>,
+          { hasRustScanned: hasRustScannedInRun },
+        );
+        if (wrote) {
+          lastPersistedSnapshotByRoot.set(replayCacheRoot, mergedDisk);
+        }
       }
     }
   }
@@ -3138,14 +3299,11 @@ function rebuildCoversRun(
 ): boolean {
   // Exit/persist is a separate clock from the last transcript event.
   if (!allowLaterStart && rebuilt.startTime > run.startTime) return false;
-  if (
-    run.requestExecutionIds &&
-    rebuilt.requestExecutionIds &&
-    !run.requestExecutionIds.every((id) =>
-      rebuilt.requestExecutionIds!.includes(id),
-    )
-  ) {
-    return false;
+  if (run.requestExecutionIds && rebuilt.requestExecutionIds) {
+    const rebuiltIds = new Set(rebuilt.requestExecutionIds);
+    if (!run.requestExecutionIds.every((id) => rebuiltIds.has(id))) {
+      return false;
+    }
   }
   if (!!run.requestExecutionIds !== !!rebuilt.requestExecutionIds) return false;
   const fields = [
@@ -3364,9 +3522,23 @@ export function dedupBySessionId(
   return out;
 }
 
-export function identifiedConsumptionKey(
-  record: UsageSummaryRecord,
-): string | undefined {
+function validateIdentifiedConsumption(record: UsageSummaryRecord):
+  | {
+      ids: readonly string[];
+      models: ReadonlyArray<
+        readonly [
+          string,
+          number,
+          number,
+          number,
+          number,
+          number,
+          number,
+          number,
+        ]
+      >;
+    }
+  | undefined {
   const ids = record.requestExecutionIds;
   if (
     typeof record.sessionId !== 'string' ||
@@ -3374,7 +3546,6 @@ export function identifiedConsumptionKey(
     typeof record.project !== 'string' ||
     !Array.isArray(ids) ||
     ids.length === 0 ||
-    ids.some((id) => typeof id !== 'string' || id.length === 0) ||
     !record.models ||
     typeof record.models !== 'object' ||
     record.transcriptSupplement === true
@@ -3382,40 +3553,75 @@ export function identifiedConsumptionKey(
     return undefined;
   }
   let requests = 0;
-  const models = Object.entries(record.models)
-    .sort(([left], [right]) => left.localeCompare(right))
-    .map(([name, metrics]) => {
-      if (metrics === null || typeof metrics !== 'object') return undefined;
-      const consumption = [
-        metrics.requests,
-        metrics.errors ?? 0,
-        metrics.inputTokens,
-        metrics.outputTokens,
-        metrics.cachedTokens,
-        metrics.thoughtsTokens,
-        metrics.totalTokens,
-      ];
-      if (
-        consumption.some((value) => !Number.isSafeInteger(value) || value < 0)
-      ) {
-        return undefined;
-      }
-      requests += metrics.requests;
-      return [name, ...consumption] as const;
-    });
-  if (
-    models.some((model) => model === undefined) ||
-    ids.length !== requests ||
-    new Set(ids).size !== ids.length ||
-    !Number.isSafeInteger(requests)
-  ) {
+  const models: Array<
+    readonly [string, number, number, number, number, number, number, number]
+  > = [];
+  for (const [name, metrics] of Object.entries(record.models)) {
+    if (metrics === null || typeof metrics !== 'object') return undefined;
+    const errors = metrics.errors ?? 0;
+    if (
+      !Number.isSafeInteger(metrics.requests) ||
+      metrics.requests < 0 ||
+      !Number.isSafeInteger(errors) ||
+      errors < 0 ||
+      !Number.isSafeInteger(metrics.inputTokens) ||
+      metrics.inputTokens < 0 ||
+      !Number.isSafeInteger(metrics.outputTokens) ||
+      metrics.outputTokens < 0 ||
+      !Number.isSafeInteger(metrics.cachedTokens) ||
+      metrics.cachedTokens < 0 ||
+      !Number.isSafeInteger(metrics.thoughtsTokens) ||
+      metrics.thoughtsTokens < 0 ||
+      !Number.isSafeInteger(metrics.totalTokens) ||
+      metrics.totalTokens < 0
+    ) {
+      return undefined;
+    }
+    requests += metrics.requests;
+    models.push([
+      name,
+      metrics.requests,
+      errors,
+      metrics.inputTokens,
+      metrics.outputTokens,
+      metrics.cachedTokens,
+      metrics.thoughtsTokens,
+      metrics.totalTokens,
+    ]);
+  }
+  if (ids.length !== requests || !Number.isSafeInteger(requests)) {
     return undefined;
   }
+  const seen = new Set<string>();
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i];
+    if (typeof id !== 'string' || id.length === 0 || seen.has(id)) {
+      return undefined;
+    }
+    seen.add(id);
+  }
+  return { ids, models };
+}
+
+export function hasValidIdentifiedConsumption(
+  record: UsageSummaryRecord,
+): boolean {
+  return validateIdentifiedConsumption(record) !== undefined;
+}
+
+export function identifiedConsumptionKey(
+  record: UsageSummaryRecord,
+): string | undefined {
+  const valid = validateIdentifiedConsumption(record);
+  if (!valid) return undefined;
+  const models = [...valid.models].sort(([left], [right]) =>
+    left.localeCompare(right),
+  );
   // Matching ID sets do not prove a copy when their consumption differs.
   return JSON.stringify([
     record.sessionId,
     record.project,
-    [...ids].sort(),
+    [...valid.ids].sort(),
     models,
   ]);
 }
@@ -3462,9 +3668,33 @@ export function deduplicateIdentifiedRootHistory(
   preserveNativeProvenance = false,
 ): Set<UsageSummaryRecord> {
   const retainedRunDeltas = new Set<UsageSummaryRecord>();
-  const groups = new Map<string, UsageSummaryRecord[]>();
+  // Records with different (sessionId, project, ids.length) can never share an
+  // identifiedConsumptionKey; pre-bucketing avoids sorting/stringifying UUID
+  // lists for the vast majority of singleton records.
+  const prebuckets = new Map<string, UsageSummaryRecord[]>();
   for (const history of new Set(histories)) {
     for (const record of history) {
+      const ids = record.requestExecutionIds;
+      if (
+        typeof record.sessionId !== 'string' ||
+        record.sessionId.length === 0 ||
+        typeof record.project !== 'string' ||
+        !Array.isArray(ids) ||
+        ids.length === 0 ||
+        record.transcriptSupplement === true
+      ) {
+        continue;
+      }
+      const prekey = `${record.sessionId}\0${record.project}\0${ids.length}`;
+      const bucket = prebuckets.get(prekey);
+      if (bucket) bucket.push(record);
+      else prebuckets.set(prekey, [record]);
+    }
+  }
+  const groups = new Map<string, UsageSummaryRecord[]>();
+  for (const bucket of prebuckets.values()) {
+    if (bucket.length < 2) continue;
+    for (const record of bucket) {
       const key = identifiedConsumptionKey(record);
       if (key === undefined) continue;
       const group = groups.get(key);
@@ -3720,7 +3950,7 @@ function withoutFutureOwnedRebuilds(
     ) {
       return false;
     }
-    if (!ids || !identifiedConsumptionKey(record)) return true;
+    if (!ids || !hasValidIdentifiedConsumption(record)) return true;
     return record.requestExecutionIds!.some((id) => !ids.has(id));
   });
 }
@@ -4041,6 +4271,12 @@ export async function loadUsageHistoryWithLive(options?: {
   omitUnneededExecutionIds?: boolean;
   /** Session IDs that still require execution IDs when omission is enabled. */
   requiredExecutionIdSessions?: ReadonlySet<string>;
+  /**
+   * When true, persist dirty usage-summary disk cache snapshots asynchronously
+   * in a serialized per-root queue so read-only dashboard requests do not await
+   * disk serialization on the response critical path.
+   */
+  persistCacheInBackground?: boolean;
 }): Promise<UsageSummaryRecord[]> {
   const now = options?.readAt ?? Date.now();
   const allPersisted = options?.persistedRecords
@@ -4116,6 +4352,7 @@ export async function loadUsageHistoryWithLive(options?: {
       : undefined,
     omitUnneededExecutionIds: options?.omitUnneededExecutionIds,
     requiredExecutionIdSessions: options?.requiredExecutionIdSessions,
+    persistCacheInBackground: options?.persistCacheInBackground,
   });
 
   // Provenance and window checks preserve disjoint runs per project/session.

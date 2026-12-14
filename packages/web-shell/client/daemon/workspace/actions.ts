@@ -32,7 +32,12 @@ import type {
 } from './types.js';
 
 const AGENT_GENERATE_TIMEOUT_MS = 330_000;
+const USAGE_DASHBOARD_TIMEOUT_MS = 60_000;
 const AUTOFIX_PR_WATCHES_BATCH_CHUNK_SIZE = 100;
+const inFlightUsageDashboardByClient = new WeakMap<
+  DaemonClient,
+  Map<string, Promise<Awaited<ReturnType<DaemonClient['usageDashboard']>>>>
+>();
 
 function parseInputHistorySnapshot(
   raw: unknown,
@@ -665,10 +670,26 @@ export function createDaemonWorkspaceActions({
 
     async loadUsageDashboard(opts) {
       const client = requireClient(getClient, 'Load usage dashboard failed');
-      return withActionTimeout(
-        client.usageDashboard(opts),
+      const key = `${opts?.range ?? 'today'}:${opts?.heatmapDays ?? ''}:${opts?.refresh ? '1' : '0'}`;
+      let byKey = inFlightUsageDashboardByClient.get(client);
+      if (!byKey) {
+        byKey = new Map();
+        inFlightUsageDashboardByClient.set(client, byKey);
+      }
+      const existing = byKey.get(key);
+      if (existing) return existing;
+      const pending = withActionTimeout(
+        client.usageDashboard({
+          ...opts,
+          timeoutMs: USAGE_DASHBOARD_TIMEOUT_MS,
+        }),
         'Load usage dashboard timed out',
-      );
+        USAGE_DASHBOARD_TIMEOUT_MS,
+      ).finally(() => {
+        if (byKey.get(key) === pending) byKey.delete(key);
+      });
+      byKey.set(key, pending);
+      return pending;
     },
 
     async loadSkillsStatus() {

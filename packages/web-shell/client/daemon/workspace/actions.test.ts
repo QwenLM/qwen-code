@@ -1042,4 +1042,64 @@ describe('workspace actions', () => {
     });
     expect(events).toEqual(['start', 'complete']);
   });
+
+  it('coalesces concurrent loadUsageDashboard requests per client and uses a 60s timeout', async () => {
+    let resolveFirst: (value: unknown) => void = () => {};
+    const firstPromise = new Promise((resolve) => {
+      resolveFirst = resolve;
+    });
+    const usageDashboard1 = vi.fn(() => firstPromise);
+    const usageDashboard2 = vi.fn(async () => ({ range: 'today' }));
+    const client1 = {
+      usageDashboard: usageDashboard1,
+    } as unknown as DaemonClient;
+    const client2 = {
+      usageDashboard: usageDashboard2,
+    } as unknown as DaemonClient;
+    let activeClient = client1;
+    const actions = createDaemonWorkspaceActions({
+      getClient: () => activeClient,
+      getWorkspaceCwd: () => '/ws',
+      baseUrl: '',
+    });
+
+    const pA = actions.loadUsageDashboard({ range: 'today', heatmapDays: 365 });
+    const pB = actions.loadUsageDashboard({ range: 'today', heatmapDays: 365 });
+    const pRefresh = actions.loadUsageDashboard({
+      range: 'today',
+      heatmapDays: 365,
+      refresh: true,
+    });
+    expect(usageDashboard1).toHaveBeenCalledTimes(2);
+    expect(usageDashboard1).toHaveBeenNthCalledWith(1, {
+      range: 'today',
+      heatmapDays: 365,
+      timeoutMs: 60_000,
+    });
+    expect(usageDashboard1).toHaveBeenNthCalledWith(2, {
+      range: 'today',
+      heatmapDays: 365,
+      refresh: true,
+      timeoutMs: 60_000,
+    });
+
+    // Switching client isolates in-flight promises.
+    activeClient = client2;
+    await expect(
+      actions.loadUsageDashboard({ range: 'today', heatmapDays: 365 }),
+    ).resolves.toEqual({ range: 'today' });
+    expect(usageDashboard2).toHaveBeenCalledTimes(1);
+
+    resolveFirst({ range: 'today', summary: { totalTokens: 42 } });
+    await expect(Promise.all([pA, pB, pRefresh])).resolves.toEqual([
+      { range: 'today', summary: { totalTokens: 42 } },
+      { range: 'today', summary: { totalTokens: 42 } },
+      { range: 'today', summary: { totalTokens: 42 } },
+    ]);
+
+    // After settlement, a subsequent call starts a fresh request.
+    activeClient = client1;
+    await actions.loadUsageDashboard({ range: 'today', heatmapDays: 365 });
+    expect(usageDashboard1).toHaveBeenCalledTimes(3);
+  });
 });

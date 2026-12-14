@@ -12,6 +12,7 @@ import {
   getTranscriptScope,
   hasOmittedExecutionIds,
   hasRequestExecutionIds,
+  hasValidIdentifiedConsumption,
   identifiedConsumptionKey,
   loadPersistedUsageHistory,
   loadUsageHistoryWithLive,
@@ -748,7 +749,7 @@ function hasScopedExecutionEvidence(
   scopedLedgerDays?: readonly string[],
 ): boolean {
   for (const table of [ledgerDaily, scopedEvidenceDaily]) {
-    if (!table) continue;
+    if (!table || !isCompleteLedgerExecutionEvidence(table)) continue;
     const days =
       table === scopedEvidenceDaily
         ? (scopedLedgerDays ?? sortedLedgerDays ?? [...table.keys()].sort())
@@ -772,6 +773,7 @@ function ledgerCoversModel(
   scopedLedgerDays?: readonly string[],
   activeSessionRecord?: UsageSummaryRecord,
   runtimeScopes?: readonly UsageDashboardSources[],
+  sessionServices?: Map<string, SessionService>,
 ): boolean {
   if (!ledgerDaily) return false;
   const hasCompleteEvidence =
@@ -814,13 +816,15 @@ function ledgerCoversModel(
       : undefined;
   if (scopedModels?.has(model)) return true;
   if (identifiedModels) return identifiedModels.has(model);
-  if (runtimeScopes) {
+  const completeRuntimeScopes = runtimeScopes?.filter((s) =>
+    isCompleteLedgerExecutionEvidence(s.ledgerDaily),
+  );
+  if (completeRuntimeScopes && completeRuntimeScopes.length > 0) {
     const successfulIds = new Set(
       successfulRequestIds(record, activeSessionRecord) ?? [],
     );
     const responseFingerprints = new Map<string, Set<string>>();
-    for (const scope of runtimeScopes) {
-      if (!isCompleteLedgerExecutionEvidence(scope.ledgerDaily)) continue;
+    for (const scope of completeRuntimeScopes) {
       for (const day of scope.ledgerDaily.keys()) {
         for (const row of getTokenUsageExecutionRecords(
           scope.ledgerDaily,
@@ -848,8 +852,7 @@ function ledgerCoversModel(
     ) {
       return false;
     }
-    for (const scope of runtimeScopes) {
-      if (!isCompleteLedgerExecutionEvidence(scope.ledgerDaily)) continue;
+    for (const scope of completeRuntimeScopes) {
       if (
         !isActiveSessionRecord(record, activeSessionRecord) &&
         uniqueProject(
@@ -915,7 +918,9 @@ function ledgerCoversModel(
 
   // Raw legacy tables without scope retain their compatibility fallback.
   if (
-    (hasCompleteEvidence || runtimeScopes) &&
+    (hasCompleteEvidence ||
+      (completeRuntimeScopes !== undefined &&
+        completeRuntimeScopes.length > 0)) &&
     (record.runScoped === true || record.transcriptRebuild === true) &&
     record.models[model]?.requests > 0 &&
     record.successfulRequestExecutionIds !== undefined &&
@@ -928,7 +933,7 @@ function ledgerCoversModel(
       sortedLedgerDays,
       scopedLedgerDays,
     ) ||
-      runtimeScopes?.some((scope) =>
+      completeRuntimeScopes?.some((scope) =>
         hasScopedExecutionEvidence(
           record,
           scope.ledgerDaily,
@@ -972,9 +977,17 @@ function ledgerCoversModel(
       if (transcripts && transcripts.size > 1) return false;
       if (record.runScoped === true || record.transcriptRebuild === true) {
         try {
-          const expectedTranscript = new SessionService(record.project, {
-            runtimeBaseDir: scope.root,
-          }).getSessionTranscriptPath(record.sessionId);
+          const serviceKey = `${scope.root}\0${record.project}`;
+          let sessionService = sessionServices?.get(serviceKey);
+          if (!sessionService) {
+            sessionService = new SessionService(record.project, {
+              runtimeBaseDir: scope.root,
+            });
+            sessionServices?.set(serviceKey, sessionService);
+          }
+          const expectedTranscript = sessionService.getSessionTranscriptPath(
+            record.sessionId,
+          );
           if (transcripts?.size !== 1 || !transcripts.has(expectedTranscript)) {
             return false;
           }
@@ -1048,6 +1061,7 @@ export function buildUsageDayTable(
   runtimeScopes?: readonly UsageDashboardSources[],
 ): UsageDayModelTable {
   const table: UsageDayModelTable = new Map();
+  const sessionServices = new Map<string, SessionService>();
   // The caller may share this sorted array with other record span checks.
   const ledgerDays =
     sortedLedgerDays ?? (ledgerDaily ? [...ledgerDaily.keys()].sort() : []);
@@ -1068,6 +1082,7 @@ export function buildUsageDayTable(
           scopedLedgerDays,
           activeSessionRecord,
           runtimeScopes,
+          sessionServices,
         )
       )
         continue;
@@ -1143,6 +1158,7 @@ export function buildUsageDayTable(
           scopedLedgerDays,
           activeSessionRecord,
           runtimeScopes,
+          sessionServices,
         )
       ) {
         continue;
@@ -1593,6 +1609,23 @@ function collectLedgerRequiredExecutionIdSessions(
   return required;
 }
 
+const MAX_COMPLETED_MONTH_CACHE_FILES = 128;
+const dashboardCompletedMonthCache: TokenUsageCompletedMonthCache = new Map();
+
+function getDashboardCompletedMonthCache(): TokenUsageCompletedMonthCache {
+  while (dashboardCompletedMonthCache.size > MAX_COMPLETED_MONTH_CACHE_FILES) {
+    const oldest = dashboardCompletedMonthCache.keys().next().value;
+    if (oldest === undefined) break;
+    dashboardCompletedMonthCache.delete(oldest);
+  }
+  return dashboardCompletedMonthCache;
+}
+
+/** Test-only: clear cached completed-month ledger aggregates between cases. */
+export function _resetDashboardCompletedMonthCacheForTest(): void {
+  dashboardCompletedMonthCache.clear();
+}
+
 /**
  * Load both dashboard sources: the session history (for sessions, tool calls,
  * changed lines and skills) and the per-request ledger's per-day counters (for
@@ -1603,19 +1636,35 @@ function collectLedgerRequiredExecutionIdSessions(
  * instead of mixing a coincidental ambient ledger into it. Without the list,
  * the current runtime root is used.
  */
+export interface LoadUsageDashboardSourcesOptions {
+  /**
+   * Persist dirty usage-summary disk cache snapshots asynchronously in a
+   * serialized per-root queue instead of awaiting disk serialization on the
+   * request critical path.
+   */
+  persistCacheInBackground?: boolean;
+}
+
 export async function loadUsageDashboardSources(
   ledgerRuntimeBaseDirs?: readonly string[],
+  options?: LoadUsageDashboardSourcesOptions,
 ): Promise<UsageDashboardSources> {
   const readAt = Date.now();
   const sinceLocalDate = localDateKey(readAt - LEDGER_WINDOW_DAYS * MS_PER_DAY);
+  const completedMonthCache = getDashboardCompletedMonthCache();
+  const persistCacheInBackground = options?.persistCacheInBackground ?? false;
   if (!ledgerRuntimeBaseDirs) {
-    const ledgerDaily = await loadLedgerOrEmpty(sinceLocalDate);
+    const ledgerDaily = await loadLedgerOrEmpty(
+      sinceLocalDate,
+      completedMonthCache,
+    );
     const requiredExecutionIdSessions =
       collectLedgerRequiredExecutionIdSessions([ledgerDaily]);
     const records = await loadUsageHistoryWithLive({
       readAt,
       omitUnneededExecutionIds: true,
       requiredExecutionIdSessions,
+      persistCacheInBackground,
     });
     setLedgerTranscriptScope(ledgerDaily, getTranscriptScope(records));
     return { records, ledgerDaily };
@@ -1666,66 +1715,75 @@ export async function loadUsageDashboardSources(
   const recordsByRoot = new Map(
     historyRoots.map((root) => [root, [] as UsageSummaryRecord[]]),
   );
-  const candidatesByRecording = new Map<string, Set<string>>();
-  const uniqueRecordings: Array<{
-    key: string;
-    sessionId: string;
-    project: string;
-  }> = [];
-  for (const record of persisted) {
-    const key = `${record.sessionId}\0${record.project}`;
-    if (!candidatesByRecording.has(key)) {
-      candidatesByRecording.set(key, new Set());
-      uniqueRecordings.push({
-        key,
-        sessionId: record.sessionId,
-        project: record.project,
-      });
+  if (historyRoots.length === 1) {
+    // Only one history root exists (canonicalGlobalRoot), so every persisted
+    // record resolves to it without stat-ing thousands of transcript paths.
+    recordsByRoot.get(canonicalGlobalRoot)!.push(...persisted);
+  } else {
+    const candidatesByRecording = new Map<string, Set<string>>();
+    const uniqueRecordings: Array<{
+      key: string;
+      sessionId: string;
+      project: string;
+    }> = [];
+    for (const record of persisted) {
+      const key = `${record.sessionId}\0${record.project}`;
+      if (!candidatesByRecording.has(key)) {
+        candidatesByRecording.set(key, new Set());
+        uniqueRecordings.push({
+          key,
+          sessionId: record.sessionId,
+          project: record.project,
+        });
+      }
     }
-  }
-  const sessionServicesByRootAndProject = new Map<string, SessionService>();
-  const getSessionService = (project: string, root: string): SessionService => {
-    const serviceKey = `${root}\0${project}`;
-    let service = sessionServicesByRootAndProject.get(serviceKey);
-    if (!service) {
-      service = new SessionService(project, { runtimeBaseDir: root });
-      sessionServicesByRootAndProject.set(serviceKey, service);
-    }
-    return service;
-  };
-  let nextRecordingIndex = 0;
-  const workerCount = Math.min(
-    ROOT_ASSIGNMENT_STAT_CONCURRENCY,
-    uniqueRecordings.length,
-  );
-  await Promise.all(
-    Array.from({ length: workerCount }, async () => {
-      while (nextRecordingIndex < uniqueRecordings.length) {
-        const recording = uniqueRecordings[nextRecordingIndex++]!;
-        const candidates = candidatesByRecording.get(recording.key)!;
-        for (const root of historyRoots) {
-          try {
-            const transcript = getSessionService(
-              recording.project,
-              root,
-            ).getSessionTranscriptPath(recording.sessionId);
-            if ((await fs.promises.stat(transcript)).isFile()) {
-              candidates.add(root);
-              if (candidates.size > 1) break;
+    const sessionServicesByRootAndProject = new Map<string, SessionService>();
+    const getSessionService = (
+      project: string,
+      root: string,
+    ): SessionService => {
+      const serviceKey = `${root}\0${project}`;
+      let service = sessionServicesByRootAndProject.get(serviceKey);
+      if (!service) {
+        service = new SessionService(project, { runtimeBaseDir: root });
+        sessionServicesByRootAndProject.set(serviceKey, service);
+      }
+      return service;
+    };
+    let nextRecordingIndex = 0;
+    const workerCount = Math.min(
+      ROOT_ASSIGNMENT_STAT_CONCURRENCY,
+      uniqueRecordings.length,
+    );
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (nextRecordingIndex < uniqueRecordings.length) {
+          const recording = uniqueRecordings[nextRecordingIndex++]!;
+          const candidates = candidatesByRecording.get(recording.key)!;
+          for (const root of historyRoots) {
+            try {
+              const transcript = getSessionService(
+                recording.project,
+                root,
+              ).getSessionTranscriptPath(recording.sessionId);
+              if ((await fs.promises.stat(transcript)).isFile()) {
+                candidates.add(root);
+                if (candidates.size > 1) break;
+              }
+            } catch {
+              // Missing or stale paths cannot assign a durable record to a root.
             }
-          } catch {
-            // Missing or stale paths cannot assign a durable record to a root.
           }
         }
-      }
-    }),
-  );
-  for (const record of persisted) {
-    const key = `${record.sessionId}\0${record.project}`;
-    const candidates = candidatesByRecording.get(key)!;
-    const owner =
-      candidates.size === 1 ? [...candidates][0]! : canonicalGlobalRoot;
-    recordsByRoot.get(owner)!.push(record);
+      }),
+    );
+    for (const record of persisted) {
+      const key = `${record.sessionId}\0${record.project}`;
+      const candidates = candidatesByRecording.get(key)!;
+      const owner =
+        candidates.size === 1 ? [...candidates][0]! : canonicalGlobalRoot;
+      recordsByRoot.get(owner)!.push(record);
+    }
   }
 
   const ledgerDailyByRoot = new Map<string, TokenUsageDailyByModel>();
@@ -1733,7 +1791,7 @@ export async function loadUsageDashboardSources(
     historyRoots.map(async (root) => {
       const ledgerDaily = uniqueLedgerRoots.has(root)
         ? await Storage.runWithResolvedRuntimeBaseDir(root, () =>
-            loadLedgerOrEmpty(sinceLocalDate),
+            loadLedgerOrEmpty(sinceLocalDate, completedMonthCache),
           )
         : new Map();
       ledgerDailyByRoot.set(root, ledgerDaily);
@@ -1780,7 +1838,7 @@ export async function loadUsageDashboardSources(
             record.timestamp > readAt &&
             record.transcriptRebuild !== true &&
             futureSessionKeys.has(`${record.sessionId}\0${record.project}`) &&
-            !identifiedConsumptionKey(record)
+            !hasValidIdentifiedConsumption(record)
           ),
       );
     const rebuiltRecords = await loadUsageHistoryWithLive({
@@ -1791,6 +1849,7 @@ export async function loadUsageDashboardSources(
       readAt,
       omitUnneededExecutionIds: true,
       requiredExecutionIdSessions: requiredSessions,
+      persistCacheInBackground,
     });
     const ledgerDaily = ledgerDailyByRoot.get(root)!;
     const inputRecords = [...rebuiltRecords, ...endedDurableRecords];
@@ -2140,34 +2199,44 @@ function identityConflicts(
   inputRecords: readonly UsageSummaryRecord[],
 ): ReadonlySet<UsageSummaryRecord> {
   const conflicts = new Set<UsageSummaryRecord>();
-  const candidates = new Map<string, UsageSummaryRecord[]>();
+  const prebuckets = new Map<string, UsageSummaryRecord[]>();
   for (const record of inputRecords) {
     if (record.transcriptSupplement === true) continue;
-    if (
-      ((record.requestExecutionIds?.length ?? 0) > 0 ||
-        (record.successfulRequestExecutionIds?.length ?? 0) > 0) &&
-      !identifiedConsumptionKey(record)
-    ) {
+    const hasIds =
+      (record.requestExecutionIds?.length ?? 0) > 0 ||
+      (record.successfulRequestExecutionIds?.length ?? 0) > 0;
+    const valid = hasIds ? hasValidIdentifiedConsumption(record) : false;
+    if (hasIds && !valid) {
       conflicts.add(record);
     }
+    const ids = record.requestExecutionIds;
     if (
-      !Array.isArray(record.requestExecutionIds) ||
-      !record.requestExecutionIds.every(
-        (id) => typeof id === 'string' && id.length > 0,
-      )
+      !Array.isArray(ids) ||
+      (!valid && !ids.every((id) => typeof id === 'string' && id.length > 0))
     ) {
       continue;
     }
-    const key = JSON.stringify([
-      record.sessionId,
-      record.project,
-      [...record.requestExecutionIds].sort(),
-    ]);
-    const group = candidates.get(key) ?? [];
-    group.push(record);
-    candidates.set(key, group);
+    const prekey = `${record.sessionId}\0${record.project}\0${ids.length}`;
+    const bucket = prebuckets.get(prekey);
+    if (bucket) bucket.push(record);
+    else prebuckets.set(prekey, [record]);
+  }
+  const candidates = new Map<string, UsageSummaryRecord[]>();
+  for (const bucket of prebuckets.values()) {
+    if (bucket.length < 2) continue;
+    for (const record of bucket) {
+      const key = JSON.stringify([
+        record.sessionId,
+        record.project,
+        [...record.requestExecutionIds!].sort(),
+      ]);
+      const group = candidates.get(key);
+      if (group) group.push(record);
+      else candidates.set(key, [record]);
+    }
   }
   for (const records of candidates.values()) {
+    if (records.length < 2) continue;
     if (new Set(records.map(identifiedConsumptionKey)).size > 1) {
       for (const record of records) conflicts.add(record);
     }

@@ -362,7 +362,10 @@ describe('DaemonStatusDialog', () => {
     // Fired in the background on open (range-independent server-side), before
     // the operator ever clicks the Usage tab.
     expect(usagePrefetch).toHaveBeenCalledTimes(1);
-    expect(usagePrefetch).toHaveBeenCalledWith({ range: 'today' });
+    expect(usagePrefetch).toHaveBeenCalledWith({
+      range: 'today',
+      heatmapDays: 365,
+    });
 
     // A real re-render (switching tabs) must not re-fire it: the effect deps
     // are stable for the life of the connection target.
