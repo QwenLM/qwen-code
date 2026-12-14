@@ -1067,6 +1067,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'artifact.field.updated': '更新時間',
   'artifact.field.tool': '工具',
   'artifact.field.toolCall': '工具呼叫',
+  'artifact.field.turn': '輪次',
+  'artifact.field.revision': '版本',
+  'artifact.field.content': '內容',
   'artifact.descriptionSection': '描述',
   'artifact.detailsSection': '詳情',
   'artifact.locationSection': '位置',
@@ -3900,6 +3903,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'model.none': '沒有可用模型',
   'model.select': '選擇模型',
   'model.section': '模型',
+  'model.search': '搜尋模型',
   'reasoning.options': '選項',
   'reasoning.thinking': '思考',
   'reasoning.thinkingOff': '思考已關閉',
@@ -4137,7 +4141,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'contextUsage.compress': '手動壓縮',
   'contextUsage.compressing': '正在壓縮…',
   'contextUsage.compressed': '壓縮完成，已重新整理上下文用量。',
-  'contextUsage.compressedUnknown': '壓縮完成，下一輪會重新觀測上下文用量。',
+  'contextUsage.compressedUnknown': '壓縮完成，已重新整理上下文用量。',
   'managed.compression.unconfirmed':
     '尚未確認壓縮結果，請先查詢狀態再繼續操作。',
   'managed.compression.recoveryBlocked': '壓縮正在等待恢復。',
@@ -4240,6 +4244,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.tokenComposition': (v) =>
     `輸入 ${v?.input ?? 0}（快取率 ${v?.percent ?? '0.0'}%） · 輸出 ${v?.output ?? 0}`,
   'tokenUsage.uncachedDetail': (v) => `未命中輸入：${v?.count ?? 0}`,
+  'tokenUsage.unknownCacheInput': (v) => `輸入（快取未知）：${v?.count ?? 0}`,
   'tokenUsage.outputDetail': (v) =>
     `輸出：${v?.count ?? 0}（思考 ${v?.thoughts ?? 0}）`,
   'tokenUsage.rowCacheRate': (v) => `快取 ${v?.percent ?? '0.0'}%`,
@@ -4273,6 +4278,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.tools': '工具',
   'tokenUsage.toolAverage': (v) => `平均 ${v?.duration ?? ''}`,
   'tokenUsage.timedRequests': (v) => `${v?.count ?? 0} 次計時請求`,
+  'tokenUsage.trendWindow': (v) => `僅顯示最近 ${v?.count ?? 0} 次觀測`,
   'tokenUsage.trendTitle': '速度趨勢',
   'tokenUsage.trendMode': '速度指標',
   'tokenUsage.trendSeconds': '秒',
@@ -4297,6 +4303,17 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.speedSpread': (v) =>
     `p50 ${v?.p50 ?? ''} · p10–p90 ${v?.p10 ?? ''}–${v?.p90 ?? ''} tok/s`,
   'tokenUsage.failuresByKind': (v) => `失敗：${v?.kinds ?? ''}`,
+  'tokenUsage.unknown': '不可用',
+  'tokenUsage.apiTimeOnly': 'API 耗時',
+  'tokenUsage.toolTimeUnavailable': '此後端不提供工具耗時。',
+  'tokenUsage.allModels': '全部模型',
+  'tokenUsage.otherModels': '其他模型',
+  'tokenUsage.cachedDetailMeasured': (v) =>
+    `快取：${v?.count ?? 0}（已統計 ${v?.measured ?? 0} 的 ${v?.percent ?? '0.0'}%）`,
+  'tokenUsage.tokenCompositionPartialCache': (v) =>
+    `輸入 ${v?.input ?? 0}（已統計 ${v?.measured ?? 0} 中快取 ${v?.cached ?? 0}，${v?.percent ?? '0.0'}%；${v?.unknown ?? 0} 快取未知） · 輸出 ${v?.output ?? 0}`,
+  'tokenUsage.tokenCompositionNoCache': (v) =>
+    `輸入 ${v?.input ?? 0} · 輸出 ${v?.output ?? 0}`,
   'tokenUsage.unavailable': '當前會話無法讀取用量。',
   'tokenUsage.bar.turns': (v) => `${v?.count ?? 0} 輪`,
   'tokenUsage.bar.tokens': (v) => `${v?.count ?? 0} tok`,
