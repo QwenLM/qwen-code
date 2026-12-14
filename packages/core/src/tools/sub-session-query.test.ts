@@ -356,7 +356,7 @@ describe('sub-session queries', () => {
 
   it('keeps the answers when the room cannot give every result a unit', async () => {
     // A positive room below one unit per result still empties most rows, so
-    // the guard cannot be limited to a room of zero.
+    // the erasure check cannot be limited to a room of zero.
     const tasks = Array.from({ length: 20 }, (_, i) => ({
       taskId: `tight-${i}`,
       status: 'completed',
@@ -380,6 +380,81 @@ describe('sub-session queries', () => {
       config(
         vi.fn(async () => snapshot),
         1_585,
+      ),
+    )
+      .build({ taskIds: tasks.map((t) => t.taskId) })
+      .execute(signal);
+    expect(res.llmContent).toBe(JSON.stringify(snapshot));
+    expect(res.outputBudgetApplied).toBeUndefined();
+  });
+
+  it.each([
+    [
+      'keeps the answers when a share cannot afford one control character',
+      '\u0001',
+      6,
+    ],
+    ['keeps the answers when a share cannot afford one quote', '"', 2],
+  ])('%s', async (_name, char, cost) => {
+    // One character costs `cost` emitted units, so a share of one unit per
+    // result affords nothing — and the emptied body would fit the budget,
+    // get marked, and stand the persistence gate down.
+    const tasks = Array.from({ length: 20 }, (_, i) => ({
+      taskId: `escaped-${i}`,
+      status: 'completed',
+      result: char.repeat(8000),
+    }));
+    const snapshot = { timedOut: false, tasks };
+    const metadataOnly = {
+      timedOut: false,
+      tasks: tasks.map(({ taskId, status }) => ({
+        taskId,
+        status,
+        result: '',
+      })),
+    };
+    const overhead = JSON.stringify(metadataOnly).length + 20 * 23;
+    const threshold = overhead + 20;
+    // The premise: one unit per result, and one character costs more.
+    expect(cost).toBeGreaterThan(1);
+    expect(JSON.stringify(snapshot).length).toBeGreaterThan(threshold);
+    const res = await new WaitSubSessionsTool(
+      config(
+        vi.fn(async () => snapshot),
+        threshold,
+      ),
+    )
+      .build({ taskIds: tasks.map((t) => t.taskId) })
+      .execute(signal);
+    expect(res.llmContent).toBe(JSON.stringify(snapshot));
+    expect(res.outputBudgetApplied).toBeUndefined();
+  });
+
+  it('keeps the answers when a share affords only the truncation marker', async () => {
+    // A wider share still erases the answer when both halves of the split
+    // come back empty and only the separator survives.
+    const tasks = Array.from({ length: 20 }, (_, i) => ({
+      taskId: `marker-only-${i}`,
+      status: 'completed',
+      result: '\u0001'.repeat(8000),
+    }));
+    const snapshot = { timedOut: false, tasks };
+    const metadataOnly = {
+      timedOut: false,
+      tasks: tasks.map(({ taskId, status }) => ({
+        taskId,
+        status,
+        result: '',
+      })),
+    };
+    const overhead = JSON.stringify(metadataOnly).length + 20 * 23;
+    // 26 units each: room 5 after the 21-unit separator, so head 1 and tail 4
+    // both fall below the six units one control character needs.
+    const threshold = overhead + 20 * 26;
+    const res = await new WaitSubSessionsTool(
+      config(
+        vi.fn(async () => snapshot),
+        threshold,
       ),
     )
       .build({ taskIds: tasks.map((t) => t.taskId) })

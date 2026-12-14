@@ -39,9 +39,9 @@ interface WaitParams {
  * keeps the room the short ones do not need. Sizes are measured in the form
  * JSON emits them, where escaping expands quotes and control characters, and a
  * shortened result keeps a tail-heavy head-and-tail split and is marked
- * `resultTruncated`. Metadata is not bounded here: when the room left after
- * measuring it cannot give every result a unit, nothing is cut and the
- * scheduler's gate owns the body's size.
+ * `resultTruncated`. Metadata is not bounded here: when a cut would erase an
+ * answer rather than shorten it, nothing is cut and the scheduler's gate owns
+ * the body's size.
  */
 const WAIT_BODY_BUDGET_CHARS = 24_000;
 
@@ -127,12 +127,7 @@ function boundWaitResults(
     JSON.stringify(snapshot).length -
     sized.reduce((total, { length }) => total + length, 0) +
     sized.length * TRUNCATION_MARKER_CHARS;
-  let room = budget - overhead;
-  // Below one unit per result the water-fill erases answers instead of
-  // shortening them, and the metadata that caused it is not this tool's to
-  // cut. Keep the answers whole and leave the body's size to the scheduler's
-  // gate, which persists it once it passes its own threshold.
-  if (room < sized.length) return snapshot;
+  let room = Math.max(0, budget - overhead);
   const limits = new Map<number, number>();
   sized.forEach(({ index, length }, position) => {
     const keep = Math.min(length, Math.floor(room / (sized.length - position)));
@@ -140,19 +135,27 @@ function boundWaitResults(
     room -= keep;
   });
   let changed = false;
+  let erased = false;
   const bounded = tasks.map((task, index) => {
     const limit = limits.get(index);
     if (limit === undefined) return task;
     const entry = task as Record<string, unknown>;
     const result = entry['result'] as string;
     if (jsonTextLength(result) <= limit) return task;
+    const clamped = clampResult(result, limit);
+    // Affordability is what the clamp kept, not the units it was given: one
+    // character can cost six emitted units, so a share of a few units can
+    // afford no character at all. Only a non-empty result reaches here.
+    if (clamped === '' || clamped === RESULT_TRUNCATION_SEPARATOR)
+      erased = true;
     changed = true;
-    return {
-      ...entry,
-      result: clampResult(result, limit),
-      resultTruncated: true,
-    };
+    return { ...entry, result: clamped, resultTruncated: true };
   });
+  // Erasing answers is worse than overshooting: the emptied body would fit
+  // the budget, get marked, and stand the persistence gate down, leaving the
+  // answers neither in the reply nor on disk. Leave the snapshot whole and
+  // unmarked so the scheduler's gate owns its size.
+  if (erased) return snapshot;
   return changed ? { ...snapshot, tasks: bounded } : snapshot;
 }
 
