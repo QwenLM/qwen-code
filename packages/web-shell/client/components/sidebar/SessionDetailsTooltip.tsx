@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  Fragment,
   type ReactElement,
   type ReactNode,
   type RefObject,
@@ -17,6 +18,7 @@ import type {
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import {
+  ArrowLeftIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -31,6 +33,7 @@ import {
   RefreshCwIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import type { SessionStackDetails } from './SessionTreeControls';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { writeClipboardText } from '../../utils/clipboard';
 import { isExternalOpenUrl } from '../../utils/externalOpen';
@@ -89,6 +92,8 @@ export interface SessionDetailsContentProps {
   workspaceLabel?: string;
   parentSession?: SessionDetailsParentInfo;
   childSessionCount?: number;
+  /** Full stacked-session chain, bottom → top; hidden when omitted. */
+  stack?: SessionStackDetails;
   details?: ReactNode;
   readOnly?: boolean;
   onRefreshPr?: (
@@ -182,6 +187,7 @@ export function SessionDetailsContent({
   workspaceLabel,
   parentSession,
   childSessionCount,
+  stack,
   details,
   readOnly = false,
   onRefreshPr,
@@ -660,6 +666,61 @@ export function SessionDetailsContent({
           <span>{t('sidebar.subSessions', { count: childSessionCount })}</span>
         </div>
       )}
+      {stack && stack.size >= 2 && (
+        <div
+          className={styles.sessionDetailsRow}
+          data-web-shell-session-details-stack=""
+        >
+          <ListTreeIcon aria-hidden="true" />
+          <span className="!whitespace-normal break-words">
+            {t('sidebar.sessionStackPosition', {
+              position: stack.position,
+              count: stack.size,
+            })}
+            {': '}
+            {stack.entries.map((entry, index) => (
+              <Fragment key={entry.sessionId}>
+                {index > 0 && (
+                  <ArrowLeftIcon
+                    className="mx-0.5 inline h-3 w-3 align-[-2px] rtl:-scale-x-100"
+                    aria-hidden="true"
+                  />
+                )}
+                {entry.onOpen ? (
+                  <button
+                    type="button"
+                    tabIndex={actionTabIndex}
+                    className="underline decoration-dotted underline-offset-2 hover:text-foreground"
+                    data-web-shell-session-details-stack-member=""
+                    title={entry.label}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onActionTriggered?.();
+                      entry.onOpen?.();
+                    }}
+                  >
+                    {entry.label}
+                  </button>
+                ) : (
+                  <span
+                    className={
+                      entry.current ? 'font-medium text-foreground' : undefined
+                    }
+                    data-web-shell-session-details-stack-current={
+                      entry.current ? '' : undefined
+                    }
+                  >
+                    {entry.label}
+                    {entry.current
+                      ? ` (${t('sidebar.sessionStackCurrent')})`
+                      : ''}
+                  </span>
+                )}
+              </Fragment>
+            ))}
+          </span>
+        </div>
+      )}
       {shouldCollapseTerminalPrs
         ? activeEntries.map((entry) => renderPrGroup(entry))
         : // Only this non-collapse slot preserves a row and its keyboard focus
@@ -832,6 +893,7 @@ interface SessionDetailsTooltipProps {
   workspaceLabel?: string;
   parentSession?: SessionDetailsParentInfo;
   childSessionCount?: number;
+  stack?: SessionStackDetails;
   details?: ReactNode;
   readOnly?: boolean;
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
@@ -852,6 +914,7 @@ export function SessionDetailsTooltip({
   workspaceLabel,
   parentSession,
   childSessionCount,
+  stack,
   details,
   readOnly = false,
   onRefreshPr,
@@ -1099,6 +1162,7 @@ export function SessionDetailsTooltip({
           workspaceLabel={workspaceLabel}
           parentSession={parentSession}
           childSessionCount={childSessionCount}
+          stack={stack}
           details={details}
           readOnly={readOnly}
           onRefreshPr={onRefreshPr}
