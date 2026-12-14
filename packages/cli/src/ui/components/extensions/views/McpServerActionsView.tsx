@@ -10,7 +10,6 @@ import { theme } from '../../../semantic-colors.js';
 import { t } from '../../../../i18n/index.js';
 import type { Config } from '@qwen-code/qwen-code-core';
 import {
-  getMCPServerLastError,
   getMCPServerStatus,
   removeMCPServerStatus,
   addMCPStatusChangeListener,
@@ -147,10 +146,6 @@ export const McpServerActionsView = ({
           .length,
         promptCount: serverPrompts.length,
         resourceCount: serverResources.length,
-        errorMessage:
-          status === MCPServerStatus.DISCONNECTED
-            ? getMCPServerLastError(serverName)
-            : undefined,
         isDisabled: config.isMcpServerDisabled(serverName),
         hasOAuthTokens,
         // Needs (re-)authentication: a 401 during connect, or OAuth declared
@@ -173,10 +168,6 @@ export const McpServerActionsView = ({
       return {
         ...info,
         status,
-        errorMessage:
-          status === MCPServerStatus.DISCONNECTED
-            ? getMCPServerLastError(info.name)
-            : undefined,
         requiresAuth:
           status === MCPServerStatus.CONNECTED
             ? false
@@ -222,10 +213,6 @@ export const McpServerActionsView = ({
           ? {
               ...prev,
               status,
-              errorMessage:
-                status === MCPServerStatus.DISCONNECTED
-                  ? getMCPServerLastError(name)
-                  : undefined,
               // Keep needs-auth in step with the live status (the 401 marker
               // is written before the DISCONNECTED event fires).
               requiresAuth:
