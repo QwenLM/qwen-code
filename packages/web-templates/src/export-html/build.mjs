@@ -185,7 +185,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // carries the install spread this ledger already tracks. Third-party inputs
 // are identical and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same
 // 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_198_803;
+// Merging main fa3d9413cd32's upstream side (through #20322 composer status row,
+// #20392 Session head liveness, #20441 git-worktree wire types) measures
+// 2,199,161 JS bytes on the same Node 22.23.4 x64 (component CSS 1,959,355,
+// separate), +358 over the row above. The cache-coverage adapter change adds
+// no bytes: Managed interactive modules stay transcript-stubbed. Third-party
+// inputs are identical and FORBIDDEN_DOCUMENT_INPUTS passes.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_199_161;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
