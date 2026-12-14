@@ -5240,7 +5240,15 @@ mod tests {
             "{{\"sessionId\":\"{session}\",\"cwd\":\"/p\",\"timestamp\":\"2026-12-01T10:00:00.000Z\",\"type\":\"user\"}}\n"
         );
         for i in 0..requests {
-            let ts = format!("2026-12-01T10:00:{:02}.000Z", i % 60);
+            // One second per request so timestamps stay monotonic for the
+            // oversized neighbouring fixtures (10k+ rows) that may adopt this
+            // helper; wrapping at 60 would collapse distinct request times.
+            let ts = format!(
+                "2026-12-01T{:02}:{:02}:{:02}.000Z",
+                10 + i / 3600,
+                (i / 60) % 60,
+                i % 60
+            );
             text.push_str(&format!(
                 "{{\"sessionId\":\"{session}\",\"cwd\":\"/p\",\"timestamp\":\"{ts}\",\"type\":\"system\",\"subtype\":\"ui_telemetry\",\"systemPayload\":{{\"uiEvent\":{{\"event.name\":\"qwen-code.api_response\",\"event.timestamp\":\"{ts}\",\"model\":\"m-{session}\",\"duration_ms\":10,\"input_token_count\":10,\"output_token_count\":5,\"cached_content_token_count\":0,\"thoughts_token_count\":0,\"total_token_count\":15}}}}}}\n"
             ));
