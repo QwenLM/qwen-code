@@ -27,6 +27,7 @@ import { SESSION_STACK_MESSAGES_RU } from './components/sidebar/session-stack-li
 import { DAEMON_STATUS_CONTROLS_MESSAGES_RU } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_RU } from './components/dialogs/daemon-status-messages.js';
 import { SPREADSHEET_MESSAGES_RU } from './components/artifacts/spreadsheet-messages.js';
+import { OVERVIEW_MESSAGES_RU } from './components/overview/overview-messages.js';
 import { MANAGED_MCP_MESSAGES_RU } from './components/managed/managed-mcp-messages.js';
 // The Russian catalog is split so `--mode transcript` can stub these
 // modules (see vite.lib.config.ts). Exported HTML would otherwise ship a
@@ -72,4 +73,5 @@ export const RU: Messages = {
   ...DAEMON_STATUS_CONTROLS_MESSAGES_RU,
   ...DAEMON_STATUS_MESSAGES_RU,
   ...SPREADSHEET_MESSAGES_RU,
+  ...OVERVIEW_MESSAGES_RU,
 };
