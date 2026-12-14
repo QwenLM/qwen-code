@@ -102,7 +102,7 @@ export function locateToolCallInMessages(
 export function useSubagentDetailHostValue(
   agentTasks: readonly DaemonSessionAgentTaskStatus[],
   sessionId: string | undefined,
-  messages: readonly Message[],
+  getMessages: () => readonly Message[],
   messageListRef: {
     current: {
       scrollToMessage: (messageId: string, callId?: string) => boolean;
@@ -122,7 +122,7 @@ export function useSubagentDetailHostValue(
       onLocateToolCall: (callId, parentId) => {
         if (parentId !== sessionId) return;
         locateToolCallInMessages(
-          messages,
+          getMessages(),
           callId,
           (id, targetCallId) =>
             Boolean(messageListRef.current?.scrollToMessage(id, targetCallId)),
@@ -139,8 +139,8 @@ export function useSubagentDetailHostValue(
     }),
     [
       agentTasks,
+      getMessages,
       messageListRef,
-      messages,
       revealStore,
       sessionActions,
       sessionId,

@@ -115,7 +115,12 @@ export interface ReplyOutcome {
   /** Review threads resolved on GitHub by this run (their GraphQL ids). */
   resolvedThreads: string[];
   /** Threads marked `resolve: true` that were left open (fail-closed). */
-  resolveSkipped: Array<{ replyTo: number; reason: ResolveSkipReason }>;
+  resolveSkipped: Array<{
+    replyTo: number;
+    reason: ResolveSkipReason;
+    /** Set when the failure was judged transient: a second pass may work. */
+    transient?: true;
+  }>;
 }
 
 function stringList(value: unknown, what: string): string[] {
@@ -783,6 +788,9 @@ export interface ReplyArgs {
   resolve?: boolean;
   /** The scheduled task that woke the round. */
   task?: string;
+  /** The absolute time this reply must finish by, when a composite helper
+   * shares one call with other stages. */
+  deadlineMs?: number;
 }
 
 /** The plan at `path`: one that cannot be read, is no JSON, or is not
@@ -863,7 +871,7 @@ function replyLocked(
   // rather than fail the replies to the rest.
   const { pr } = fetchPrData(
     state,
-    roundReplyCheck(state, false),
+    roundReplyCheck(state, false, args.deadlineMs),
     Number.POSITIVE_INFINITY,
     { includeChecks: needsChecks },
   );
@@ -1309,6 +1317,9 @@ function replyLocked(
           outcome.resolveSkipped.push({
             replyTo: reply.replyTo,
             reason: resolved.reason,
+            ...(resolved.transient === true
+              ? { transient: true as const }
+              : {}),
           });
           break;
         }
