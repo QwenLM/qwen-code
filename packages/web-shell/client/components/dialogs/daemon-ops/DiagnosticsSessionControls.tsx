@@ -53,17 +53,21 @@ export function DiagnosticsSessionControls({
 }: DiagnosticsSessionControlsProps) {
   const { t } = useI18n();
   const mountedRef = useRef(true);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    // Reset on mount: StrictMode replays mount→unmount→mount and the ref
+    // survives the replay, so without this the flag sticks at false and every
+    // cancel/release result is dropped.
+    mountedRef.current = true;
+    return () => {
       mountedRef.current = false;
-    },
-    [],
-  );
+    };
+  }, []);
   const [filter, setFilter] = useState<DiagnosticsSessionFilter>('all');
   const [confirming, setConfirming] = useState<{
     sessionId: string;
     action: 'cancel' | 'release';
   } | null>(null);
+  const inFlightRef = useRef<Set<string>>(new Set());
   const [busyBySession, setBusyBySession] = useState<
     Record<string, 'cancel' | 'release'>
   >({});
@@ -95,6 +99,10 @@ export function DiagnosticsSessionControls({
   ) => {
     const handler = action === 'cancel' ? onCancelSession : onReleaseSession;
     if (!handler) return;
+    // Busy state lands on the next render, so a second activation in this tick
+    // would otherwise cancel/release the same session twice.
+    if (inFlightRef.current.has(session.sessionId)) return;
+    inFlightRef.current.add(session.sessionId);
     setConfirming(null);
     setBusyBySession((prev) => ({ ...prev, [session.sessionId]: action }));
     setFeedbackBySession((prev) => {
@@ -129,6 +137,7 @@ export function DiagnosticsSessionControls({
         [session.sessionId]: { tone: 'error', message },
       }));
     } finally {
+      inFlightRef.current.delete(session.sessionId);
       if (mountedRef.current) {
         setBusyBySession((prev) => {
           const next = { ...prev };

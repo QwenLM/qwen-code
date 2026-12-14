@@ -398,4 +398,37 @@ describe('GitWorktreesDialog batch governance & safe cleanup', () => {
     });
     expect(trigger.disabled).toBe(true);
   });
+
+  it('deletes each target once when confirm is activated twice in the same tick', async () => {
+    setupMixedFixture();
+    workspaceGitRemoveWorktree.mockImplementation(async (path: string) => ({
+      removed: true as const,
+      path,
+    }));
+
+    mount('en');
+    await flush();
+    await flush();
+
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="worktree-safe-cleanup-trigger"]',
+        )!
+        .click();
+    });
+    const confirmBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="worktree-batch-confirm"]',
+    )!;
+    await act(async () => {
+      confirmBtn.click();
+      confirmBtn.click();
+    });
+    await flush();
+
+    expect(workspaceGitRemoveWorktree.mock.calls.map((c) => c[0])).toEqual([
+      SAFE_MERGED.path,
+      SAFE_ORPHAN.path,
+    ]);
+  });
 });

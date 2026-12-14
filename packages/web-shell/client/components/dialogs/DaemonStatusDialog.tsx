@@ -1107,12 +1107,15 @@ function DaemonStatusDialogInner({
 
   const opsClient = (workspace as { client?: DaemonOpsClient }).client;
   const mountedRef = useRef(true);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    // Reset on mount: StrictMode replays mount→unmount→mount and the ref
+    // survives the replay, so without this the flag sticks at false and every
+    // channel restart result is dropped.
+    mountedRef.current = true;
+    return () => {
       mountedRef.current = false;
-    },
-    [],
-  );
+    };
+  }, []);
   const [channelRecoveryState, setChannelRecoveryState] = useState<
     Record<string, ChannelRecoveryFeedback>
   >({});

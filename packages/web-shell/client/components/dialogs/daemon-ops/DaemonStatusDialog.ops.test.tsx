@@ -6,7 +6,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act } from 'react';
+import { act, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../../../i18n';
 import { DaemonAvailabilityContext } from '../../../daemon/availability-context.js';
@@ -233,23 +233,25 @@ function mount(
     initialTab?: 'overview' | 'diagnostics';
     onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
     currentSessionId?: string;
+    strictMode?: boolean;
   } = {},
 ) {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
+  const tree = (
+    <DaemonAvailabilityContext.Provider value="available">
+      <I18nProvider language={opts.language ?? 'en'}>
+        <DaemonStatusDialog
+          initialTab={opts.initialTab ?? 'overview'}
+          onOpenSession={opts.onOpenSession}
+          currentSessionId={opts.currentSessionId}
+        />
+      </I18nProvider>
+    </DaemonAvailabilityContext.Provider>
+  );
   act(() => {
-    root.render(
-      <DaemonAvailabilityContext.Provider value="available">
-        <I18nProvider language={opts.language ?? 'en'}>
-          <DaemonStatusDialog
-            initialTab={opts.initialTab ?? 'overview'}
-            onOpenSession={opts.onOpenSession}
-            currentSessionId={opts.currentSessionId}
-          />
-        </I18nProvider>
-      </DaemonAvailabilityContext.Provider>,
-    );
+    root.render(opts.strictMode ? <StrictMode>{tree}</StrictMode> : tree);
   });
 }
 
@@ -504,5 +506,73 @@ describe('DaemonStatusDialog operational controls', () => {
         '[data-testid="diagnostics-session-confirm-sess-idle-secondary"]',
       ),
     ).toBeNull();
+  });
+
+  // The standalone Web Shell entry wraps the app in React.StrictMode, which
+  // replays mount→unmount→mount without re-running useRef initializers. A
+  // mounted guard that only clears on cleanup would stick at false and swallow
+  // every async result below.
+  it('still reports a channel restart result under React.StrictMode', async () => {
+    mount({ initialTab: 'overview', strictMode: true });
+
+    const recovery = container.querySelector(
+      '[data-testid="channel-recovery-issue:channel_restore_failed:/work/secondary"]',
+    )!;
+    await act(async () => {
+      recovery.querySelector('button')!.click();
+    });
+    await flush();
+
+    expect(recovery.textContent).toContain('Restarted: github');
+  });
+
+  it('still reports a session release result under React.StrictMode', async () => {
+    mount({
+      initialTab: 'diagnostics',
+      currentSessionId: 'sess-current',
+      strictMode: true,
+    });
+
+    const idleRow = container.querySelector(
+      '[data-testid="diagnostics-session-row-sess-idle-secondary"]',
+    )!;
+    const releaseBtn = Array.from(idleRow.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Release',
+    )!;
+    act(() => releaseBtn.click());
+
+    const confirmBtn = Array.from(idleRow.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Confirm release',
+    )!;
+    await act(async () => {
+      confirmBtn.click();
+    });
+    await flush();
+
+    expect(closeSessionMock).toHaveBeenCalledWith('sess-idle-secondary');
+    expect(idleRow.textContent).toContain('Session unloaded from memory.');
+  });
+
+  it('releases a session once when confirm is activated twice in the same tick', async () => {
+    mount({ initialTab: 'diagnostics', currentSessionId: 'sess-current' });
+
+    const idleRow = container.querySelector(
+      '[data-testid="diagnostics-session-row-sess-idle-secondary"]',
+    )!;
+    act(() => {
+      Array.from(idleRow.querySelectorAll('button'))
+        .find((b) => b.textContent === 'Release')!
+        .click();
+    });
+    const confirmBtn = Array.from(idleRow.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Confirm release',
+    )!;
+    await act(async () => {
+      confirmBtn.click();
+      confirmBtn.click();
+    });
+    await flush();
+
+    expect(closeSessionMock.mock.calls).toEqual([['sess-idle-secondary']]);
   });
 });

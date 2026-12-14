@@ -994,7 +994,9 @@ export function GitWorktreesContent({
   }, []);
 
   const confirmBatchCleanup = useCallback(() => {
-    if (wizard.stage !== 'preview') return;
+    // An in-flight controller means a batch already owns these paths: a second
+    // activation in the same tick would delete every target twice.
+    if (wizard.stage !== 'preview' || batchAbortRef.current) return;
     const targets = wizard.targetPaths
       .map((path) => entryByPath.get(path))
       .filter((entry): entry is WorktreeGovernanceEntry => entry !== undefined);
