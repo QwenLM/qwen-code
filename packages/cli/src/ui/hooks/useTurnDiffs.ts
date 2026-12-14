@@ -5,11 +5,8 @@
  */
 
 import { useEffect, useState } from 'react';
-import {
-  createDebugLogger,
-  type FileHistoryService,
-  type TurnDiff,
-} from '@qwen-code/qwen-code-core';
+import type { FileHistoryService, TurnDiff } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import type { HistoryItem, HistoryItemUser } from '../types.js';
 
 type UserTurn = HistoryItem & HistoryItemUser;

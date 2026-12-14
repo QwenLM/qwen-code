@@ -3359,6 +3359,12 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     context?: BridgeClientRequestContext,
   ): Promise<{ sessionId: string; recap: string | null }>;
 
+  generateSessionChapterTitle?(
+    sessionId: string,
+    chapter: { cacheKey: string; dialogue: string },
+    context?: BridgeClientRequestContext,
+  ): Promise<string | null>;
+
   /**
    * Generate a suggested title for a live or persisted (active/archived)
    * session without mutating session state. Prefers the fast model and falls
