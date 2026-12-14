@@ -99,4 +99,4 @@
 
 ## 待定问题
 
-- Managed Web Shell 的通用卡片和 MCP 卡片是否应在展开时加载这些详情？可以由后续的客户端改动完成。
+- Managed Web Shell 的通用卡片和 MCP 卡片是否应在展开时加载这些详情？已答复：是，所有缺少详情的卡片都会加载；见 [Managed Web Shell 中所有已记录工具的卡片](2026-12-13-managed-web-shell-tool-details.zh-CN.md)。
