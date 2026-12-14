@@ -47,6 +47,7 @@ import type {
   DaemonModRow,
   DaemonModRowAnswer,
   DaemonSessionContextStatus,
+  DaemonSessionTranscriptPage,
   NonBlockingPromptAccepted,
   DaemonSseConnectReason,
   DaemonTranscriptBlock,
@@ -128,6 +129,9 @@ interface MockSession {
   askModRow?: (row: DaemonModRow) => Promise<DaemonModRowAnswer>;
   session?: Record<string, unknown>;
   client?: MockClient;
+  hydrateTranscriptPage?: (
+    page: DaemonSessionTranscriptPage,
+  ) => Promise<DaemonSessionTranscriptPage>;
   lastEventId?: number;
   setLastEventId: (lastEventId: number | undefined) => void;
   prompt: (
@@ -9774,10 +9778,12 @@ describe('DaemonSessionProvider', () => {
       workspaceCwd: '/mock-workspace',
       features: ['session_transcript_pagination'],
     });
+    const disconnect = createDeferred<void>();
     const events = vi.fn(async function* endOnceThenIdle(
       opts: { signal?: AbortSignal } = {},
     ) {
       if (events.mock.calls.length === 1) {
+        await disconnect.promise;
         return;
       }
       await new Promise<void>((resolve) => {
@@ -9826,6 +9832,7 @@ describe('DaemonSessionProvider', () => {
       },
       events,
     });
+    session.hydrateTranscriptPage = vi.fn(async (page) => page);
     sdkMocks.sessions.push(session);
     sdkMocks.getSessionTranscriptPage.mockResolvedValue({
       v: 1,
@@ -9844,7 +9851,13 @@ describe('DaemonSessionProvider', () => {
       autoConnect: true,
       reconnectDelayMs: 1,
       maxReconnectDelayMs: 1,
-      historyPageSize: 25,
+      historyPageSize: 40,
+    });
+    expect(sdkMocks.getSessionTranscriptPage).toHaveBeenCalledTimes(1);
+    expect(session.getTranscriptPage).not.toHaveBeenCalled();
+    expect(session.hydrateTranscriptPage).not.toHaveBeenCalled();
+    await act(async () => {
+      disconnect.resolve();
     });
     await act(async () => {
       await wait(5);
@@ -9860,11 +9873,13 @@ describe('DaemonSessionProvider', () => {
     // survives the reconnect even though the snapshot was consumed.
     expect(history?.hasMore).toBe(true);
     await act(async () => history?.loadMore());
+    expect(sdkMocks.getSessionTranscriptPage).toHaveBeenCalledTimes(1);
+    expect(session.hydrateTranscriptPage).toHaveBeenCalledTimes(1);
     expect(sdkMocks.getSessionTranscriptPage).toHaveBeenCalledWith(
       session.sessionId,
       {
         beforeRecordId: 'record-retained',
-        limit: 25,
+        limit: 40,
         clientId: session.clientId,
       },
     );
