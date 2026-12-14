@@ -1,5 +1,5 @@
 import type { CommandModule } from 'yargs';
-import { isSameProcess } from '@qwen-code/qwen-code-core';
+import { isSameProcess } from '@qwen-code/qwen-code-core/utils/process-liveness.js';
 import { writeStderrLine, writeStdoutLine } from '../../utils/stdioHelpers.js';
 import {
   readServiceInfo,

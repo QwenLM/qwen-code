@@ -1317,25 +1317,26 @@ export function transcriptBlocksToDaemonMessages(
           break;
         }
 
+        // A neutral resolution closes the prompt. Only a document snapshot
+        // treats it as final without a tool result.
+        const neutral = isNeutralPermissionResolution(permBlock.resolved);
+        const awaitingResult =
+          isApprovedPermissionResolution(permBlock.resolved) ||
+          (neutral && !safeToolProjection);
+        if (awaitingResult) {
+          if (!isSubAgentPermission) {
+            permissionToolCall.status = 'in_progress';
+          }
+        } else {
+          permissionToolCall.status = neutral ? 'completed' : 'failed';
+          permissionToolCall.endTime = permBlock.updatedAt;
+        }
+
         const existingPermission = toolsByCallId.get(permissionToolCall.callId);
         if (existingPermission) {
           const previousStatus = existingPermission.status;
           const previousEndTime = existingPermission.endTime;
           permissionToolCall.toolName = existingPermission.toolName;
-          if (permBlock.resolved) {
-            if (isApprovedPermissionResolution(permBlock.resolved)) {
-              permissionToolCall.status = isSubAgentPermission
-                ? permissionToolCall.status
-                : 'in_progress';
-            } else {
-              permissionToolCall.status =
-                safeToolProjection &&
-                isNeutralPermissionResolution(permBlock.resolved)
-                  ? 'completed'
-                  : 'failed';
-              permissionToolCall.endTime = permBlock.updatedAt;
-            }
-          }
           // The approval's display title is a fallback, not a replacement
           // for a real call title whose producer supplied provenance.
           if (existingPermission.titleIsMachine !== undefined) {
@@ -1344,9 +1345,7 @@ export function transcriptBlocksToDaemonMessages(
           mergeToolCall(existingPermission, permissionToolCall);
           if (
             isTerminalToolStatus(previousStatus) ||
-            (permBlock.resolved &&
-              isSubAgentPermission &&
-              isApprovedPermissionResolution(permBlock.resolved))
+            (isSubAgentPermission && awaitingResult)
           ) {
             existingPermission.status = previousStatus;
             existingPermission.endTime = previousEndTime;
@@ -1354,45 +1353,16 @@ export function transcriptBlocksToDaemonMessages(
           break;
         }
 
-        if (permBlock.resolved) {
-          // Resolved permission with no matching real tool block:
-          // - Approved: the daemon may still skip the initial agent tool_call
-          //   or a regular tool_call. Keep a pending placeholder visible so
-          //   later parented child events and the final update can merge by
-          //   callId.
-          // - Rejected: render a finished card. Later assistant content stays
-          //   in the main conversation unless it has an explicit parent.
-          if (isApprovedPermissionResolution(permBlock.resolved)) {
-            if (!isSubAgentPermission) {
-              permissionToolCall.status = 'in_progress';
-            }
-            appendToolCallMessage(
-              messages,
-              block.id,
-              permissionToolCall,
-              blockTime,
-            );
-            toolsByCallId.set(permissionToolCall.callId, permissionToolCall);
-            needsNewContentMessage = true;
-          } else {
-            permissionToolCall.status =
-              safeToolProjection &&
-              isNeutralPermissionResolution(permBlock.resolved)
-                ? 'completed'
-                : 'failed';
-            permissionToolCall.endTime = permBlock.updatedAt;
-            appendToolCallMessage(
-              messages,
-              block.id,
-              permissionToolCall,
-              blockTime,
-            );
-            toolsByCallId.set(permissionToolCall.callId, permissionToolCall);
-            needsNewContentMessage = true;
-          }
-          break;
-        }
-
+        // The daemon can skip the initial tool_call. Keep the placeholder
+        // so parented children and the final update can merge by callId.
+        appendToolCallMessage(
+          messages,
+          block.id,
+          permissionToolCall,
+          blockTime,
+        );
+        toolsByCallId.set(permissionToolCall.callId, permissionToolCall);
+        needsNewContentMessage = true;
         break;
       }
 
