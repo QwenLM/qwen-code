@@ -31,6 +31,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { fireSessionPermissionDeniedForAutoMode } from './Session.js';
 
 import { StreamInactivityTimeoutError } from '@qwen-code/qwen-code-core/core/stream-guards.js';
+import { CANCEL_SETTLEMENT_CAP_MS } from '@qwen-code/qwen-code-core/event-bus/conversation.js';
 
 import { ManagedRuntimeOutcomeUnknownError } from '@qwen-code/qwen-code-core/services/execution-environment.js';
 import { REPETITIVE_TOOL_CALLS_HINT } from '@qwen-code/qwen-code-core/utils/errorParsing.js';
@@ -3325,6 +3326,88 @@ describe('Session', () => {
             ).not.toContain('P02A_PRE');
           },
         );
+
+        it('keeps PostToolBatch output when a managed turn is cancelled with a pending client update', async () => {
+          vi.useFakeTimers();
+          mockConfig.getSessionExecutionEngine = vi.fn(
+            () => 'managed' as const,
+          );
+          mockConfig.isEventBusAgentLoopEnabled = vi.fn(() => true);
+          mockConfig.getToolOutputBatchBudget = vi.fn(
+            () => Number.POSITIVE_INFINITY,
+          );
+          mockConfig.hasHooksForEvent = vi.fn(
+            (event) => event === HookEventName.PostToolBatch,
+          );
+          const updateStarted = vi.fn();
+          let releaseUpdate!: () => void;
+          const pendingUpdate = new Promise<void>((resolve) => {
+            releaseUpdate = resolve;
+          });
+          vi.mocked(mockClient.sessionUpdate).mockImplementation(
+            async ({ update }) => {
+              if (
+                update.sessionUpdate === 'tool_call_update' &&
+                update.status === 'completed'
+              ) {
+                updateStarted();
+                await pendingUpdate;
+              }
+            },
+          );
+          const bus = contextBus({
+            PreToolUse: preContext(),
+            PostToolBatch: {
+              hookSpecificOutput: {
+                hookEventName: 'PostToolBatch',
+                additionalContext: 'P02A_BATCH',
+              },
+            },
+          });
+          const execute = vi.fn().mockResolvedValue({
+            llmContent: 'file contents',
+            returnDisplay: 'success',
+          });
+          mockChat.addHistory = vi.fn();
+          const prompt = runReadFile(bus, execute, 25_000, 1);
+          const finished = vi.fn();
+          void prompt.then(finished, () => {});
+          try {
+            await vi.waitFor(() => {
+              expect(updateStarted).toHaveBeenCalledOnce();
+              expect(
+                bus.request.mock.calls.some(
+                  ([request]) => request.eventName === 'PostToolBatch',
+                ),
+              ).toBe(true);
+            });
+            await vi.advanceTimersByTimeAsync(0);
+            const cancel = session.cancelPendingPrompt();
+            await vi.advanceTimersByTimeAsync(CANCEL_SETTLEMENT_CAP_MS);
+            expect(finished).toHaveBeenCalledWith(expect.anything());
+            releaseUpdate();
+            await Promise.all([prompt, cancel]);
+
+            const recorded = JSON.stringify(
+              mockChatRecordingService.recordToolResult.mock.calls,
+            );
+            const history = JSON.stringify(
+              vi.mocked(mockChat.addHistory).mock.calls,
+            );
+            expect(
+              mockChatRecordingService.recordToolResult,
+            ).toHaveBeenCalledOnce();
+            expect(recorded).toContain('file contents');
+            expect(recorded).toContain('P02A_BATCH');
+            expect(history).toContain('P02A_BATCH');
+            expect(recorded).not.toContain('P02A_PRE');
+            expect(history).not.toContain('P02A_PRE');
+          } finally {
+            releaseUpdate();
+            await Promise.allSettled([prompt]);
+            vi.useRealTimers();
+          }
+        });
 
         it('leaves results unchanged when hooks return no context', async () => {
           const execute = vi.fn().mockResolvedValue({

@@ -42,6 +42,7 @@ import {
 } from '@qwen-code/qwen-code-core/core/agent-loop.js';
 import {
   createCancelledResponse,
+  type CompletedToolCall,
   type ToolCall,
   type WaitingToolCall,
 } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
@@ -684,6 +685,7 @@ export async function runAcpToolBatch(
   };
 
   const results = new Map<ToolCallRequestInfo, AgentLoopToolResult>();
+  let callsBeforeHookContexts: readonly CompletedToolCall[] = [];
   try {
     const batch = await options.loop.runBatch({
       ...options.duplicates,
@@ -693,7 +695,10 @@ export async function runAcpToolBatch(
         validationRetryCounts: sessionRetryCounts(host.ctx),
         // Hook context is taken only after the results are sent to the
         // client, so a turn cancelled meanwhile keeps them without it.
-        beforeHookContexts: () => emissions,
+        beforeHookContexts: (calls) => {
+          if (managed) callsBeforeHookContexts = calls;
+          return emissions;
+        },
         onManagedRuntimeOutcomeUnknown: (error, callId) => {
           runtimeBatchError ??= error;
           closed = true;
@@ -749,12 +754,16 @@ export async function runAcpToolBatch(
     if (batch.stop === 'cancelled' && batch.responses === undefined) {
       // Keep the per-call responses already available at the deadline.
       // The scheduler's final batch hooks and budget can still be pending.
+      const afterBatchHooks = new Map(
+        callsBeforeHookContexts.map((call) => [call.request.callId, call]),
+      );
       const seen = new Set<string>();
       const completed: AgentLoopToolResult[] = [];
       for (const request of options.requests) {
         let result = results.get(request);
         if (!result && !seen.has(request.callId)) {
-          const call = latest.get(request.callId);
+          const call =
+            afterBatchHooks.get(request.callId) ?? latest.get(request.callId);
           const state = states.get(request.callId);
           if (
             call?.status === 'success' ||

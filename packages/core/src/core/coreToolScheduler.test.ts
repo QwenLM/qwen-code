@@ -108,6 +108,7 @@ import { AskUserQuestionTool } from '../tools/askUserQuestion.js';
 import { CreateSubSessionTool } from '../tools/create-sub-session.js';
 import { ToolRegistry } from '../tools/tool-registry.js';
 import { makeFakeConfig } from '../test-utils/config.js';
+import { getToolCallRuntime } from '../code-mode/tool-call-runtime.js';
 import { ShellTool, ShellToolInvocation } from '../tools/shell.js';
 import { DiscoveredMCPTool } from '../tools/mcp-tool.js';
 import type { ShellToolParams } from '../tools/shell.js';
@@ -14383,6 +14384,54 @@ describe('CoreToolScheduler telemetry spans', () => {
 
     expectStatus(call, 'success');
     expect(functionResponseIn(call)?.response?.['output']).toBe('done');
+  });
+
+  it('lets Code Mode receive a child result before the host reports it', async () => {
+    await withToolTimeoutEnv('1000', async () => {
+      vi.useFakeTimers();
+      const delivery = deferred();
+      const beforeHookContexts = vi.fn(() => delivery.promise);
+      const { scheduler, onAllToolCallsComplete } = buildScheduler({
+        beforeHookContexts,
+        tools: [
+          new MockTool({
+            name: ToolNames.EXEC,
+            execute: async () => {
+              const runtime = getToolCallRuntime();
+              if (!runtime) throw new Error('Missing Code Mode runtime');
+              const child = await runtime.dispatch(
+                ToolNames.READ_FILE,
+                {},
+                new AbortController().signal,
+              );
+              return textResult(child.output);
+            },
+          }),
+          new MockTool({
+            name: ToolNames.READ_FILE,
+            execute: async () => textResult('child output'),
+          }),
+        ],
+      });
+      const running = scheduleBatch(
+        scheduler,
+        toolRequest('parent', ToolNames.EXEC, {}, 'prompt'),
+      );
+      try {
+        await vi.advanceTimersByTimeAsync(1001);
+        delivery.resolve();
+        await running;
+        const [call] = await settledLastBatch(onAllToolCallsComplete);
+        expectStatus(call, 'success');
+        expect(functionResponseIn(call)?.response?.['output']).toBe(
+          'child output',
+        );
+        expect(beforeHookContexts).toHaveBeenCalledOnce();
+      } finally {
+        delivery.resolve();
+        vi.useRealTimers();
+      }
+    });
   });
 
   it('keeps PreToolUse context on its own call within a batch and bounds it', async () => {
