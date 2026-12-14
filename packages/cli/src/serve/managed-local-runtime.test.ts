@@ -32,6 +32,14 @@ describe.skipIf(process.platform === 'win32')(
         await mkdtemp(path.join(os.tmpdir(), 'managed-local-runtime-')),
       );
       vi.stubEnv('QWEN_HOME', path.join(directory, 'home'));
+      vi.stubEnv(
+        'QWEN_CODE_SYSTEM_SETTINGS_PATH',
+        path.join(directory, 'system', 'settings.json'),
+      );
+      vi.stubEnv(
+        'QWEN_CODE_SYSTEM_DEFAULTS_PATH',
+        path.join(directory, 'system', 'system-defaults.json'),
+      );
       vi.stubEnv('QWEN_MANAGED_LOCAL_RUNTIME_DIR', undefined);
       vi.stubEnv('JAVA_HOME', undefined);
       const jar = Buffer.from('test server bytes');
@@ -169,6 +177,135 @@ describe.skipIf(process.platform === 'win32')(
         'No executable java found on PATH',
       );
     });
+    it('reports the detected Java major version and setup guidance when PATH has a non-21 Java', async () => {
+      await useSystemJava();
+      const java27 = await createJava('jdk-27', '27');
+      vi.stubEnv('PATH', path.dirname(java27.executable));
+      await expect(resolve()).rejects.toThrow(
+        /Found Java 27 at .* \(from PATH\), but Java 21 is required\. Set JAVA_HOME=.*managed\.javaHome/,
+      );
+    });
+    it('uses managed.javaHome from user settings when JAVA_HOME is unset, and lets system settings override user settings', async () => {
+      await useSystemJava();
+      const java27 = await createJava('jdk-27', '27');
+      const userJava21 = await createJava('user-jdk-21', '21');
+      const systemJava21 = await createJava('system-jdk-21', '21');
+      vi.stubEnv('PATH', path.dirname(java27.executable));
+
+      const userHome = path.join(directory, 'home');
+      await mkdir(userHome, { recursive: true });
+      await writeFile(
+        path.join(userHome, 'settings.json'),
+        JSON.stringify({ managed: { javaHome: userJava21.home } }),
+      );
+      expect((await resolve()).java).toBe(userJava21.executable);
+
+      const systemSettings = path.join(directory, 'system', 'settings.json');
+      await mkdir(path.dirname(systemSettings), { recursive: true });
+      await writeFile(
+        systemSettings,
+        JSON.stringify({ managed: { javaHome: systemJava21.home } }),
+      );
+      expect((await resolve()).java).toBe(systemJava21.executable);
+    });
+    it('keeps explicit JAVA_HOME authoritative over managed.javaHome without falling back', async () => {
+      await useSystemJava();
+      const userJava21 = await createJava('user-jdk-21', '21');
+      const wrongEnvJava = await createJava('env-jdk-27', '27');
+      const userHome = path.join(directory, 'home');
+      await mkdir(userHome, { recursive: true });
+      await writeFile(
+        path.join(userHome, 'settings.json'),
+        JSON.stringify({ managed: { javaHome: userJava21.home } }),
+      );
+      vi.stubEnv('JAVA_HOME', wrongEnvJava.home);
+      await expect(resolve()).rejects.toThrow(
+        /Found Java 27 at .* \(from JAVA_HOME\), but Java 21 is required/,
+      );
+    });
+    it('refuses an invalid managed.javaHome instead of falling back to PATH', async () => {
+      await useSystemJava();
+      const pathJava21 = await createJava('path-jdk-21', '21');
+      const wrongConfigured = await createJava('cfg-jdk-17', '17');
+      const userHome = path.join(directory, 'home');
+      await mkdir(userHome, { recursive: true });
+      await writeFile(
+        path.join(userHome, 'settings.json'),
+        JSON.stringify({ managed: { javaHome: wrongConfigured.home } }),
+      );
+      vi.stubEnv('PATH', path.dirname(pathJava21.executable));
+      await expect(resolve()).rejects.toThrow(
+        /Found Java 17 at .* \(from managed\.javaHome\), but Java 21 is required/,
+      );
+    });
+    it('rejects non-string or missing managed.javaHome while treating whitespace-only as unset', async () => {
+      await useSystemJava();
+      const pathJava21 = await createJava('path-jdk-21', '21');
+      vi.stubEnv('PATH', path.dirname(pathJava21.executable));
+      const userHome = path.join(directory, 'home');
+      await mkdir(userHome, { recursive: true });
+
+      await writeFile(
+        path.join(userHome, 'settings.json'),
+        JSON.stringify({ managed: { javaHome: '   ' } }),
+      );
+      expect((await resolve()).java).toBe(pathJava21.executable);
+
+      await writeFile(
+        path.join(userHome, 'settings.json'),
+        JSON.stringify({ managed: { javaHome: 21 } }),
+      );
+      await expect(resolve()).rejects.toThrow(
+        'Setting "managed.javaHome" must be a string path.',
+      );
+
+      await writeFile(
+        path.join(userHome, 'settings.json'),
+        JSON.stringify({
+          managed: { javaHome: path.join(directory, 'missing-jdk') },
+        }),
+      );
+      await expect(resolve()).rejects.toThrow(
+        /No executable java found in managed\.javaHome\/bin/,
+      );
+    });
+    it('never reads managed.javaHome from workspace settings', async () => {
+      await useSystemJava();
+      const workspaceJava21 = await createJava('workspace-jdk-21', '21');
+      const workspaceDir = path.join(directory, 'workspace');
+      await mkdir(path.join(workspaceDir, '.qwen'), { recursive: true });
+      await writeFile(
+        path.join(workspaceDir, '.qwen', 'settings.json'),
+        JSON.stringify({ managed: { javaHome: workspaceJava21.home } }),
+      );
+      const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(workspaceDir);
+      try {
+        vi.stubEnv('PATH', path.join(directory, 'empty'));
+        await expect(resolve()).rejects.toThrow(
+          'No executable java found on PATH',
+        );
+      } finally {
+        cwdSpy.mockRestore();
+      }
+    });
+    it('expands a leading tilde in managed.javaHome', async () => {
+      await useSystemJava();
+      const fakeHome = path.join(directory, 'fake-home');
+      const jdk = await createJava(path.join('fake-home', 'opt', 'jdk-21'));
+      const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(fakeHome);
+      try {
+        const userHome = path.join(directory, 'home');
+        await mkdir(userHome, { recursive: true });
+        await writeFile(
+          path.join(userHome, 'settings.json'),
+          JSON.stringify({ managed: { javaHome: '~/opt/jdk-21' } }),
+        );
+        vi.stubEnv('PATH', path.join(directory, 'empty'));
+        expect((await resolve()).java).toBe(jdk.executable);
+      } finally {
+        homedirSpy.mockRestore();
+      }
+    });
     it('bounds the version probe and refuses a Java executable that hangs', async () => {
       await useSystemJava();
       const selected = await createJava('hanging-java');
@@ -215,7 +352,9 @@ describe.skipIf(process.platform === 'win32')(
     });
     it('provides an actionable missing-payload error', async () => {
       await rm(path.join(directory, 'manifest.json'));
-      await expect(resolve()).rejects.toThrow('Managed local distribution');
+      await expect(resolve()).rejects.toThrow(
+        /Managed local distribution.*dev:managed-local/,
+      );
     });
     it('discovers an exact version and platform runtime in Qwen home', async () => {
       const installed = await installHome();

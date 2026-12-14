@@ -91,6 +91,9 @@ jobs:
     env:
       CLI_VERSION: '${{ needs.prepare.outputs.version }}'
       BUILD_TIMESTAMP: '${{ needs.prepare.outputs.timestamp }}'
+      # Tag-scoped runs start with a cold Maven cache on shared ubuntu-latest
+      # egress; limit burst concurrency and extend 429/503 retry backoff.
+      MAVEN_ARGS: '-Daether.connector.basic.threads=2 -Daether.connector.http.retryHandler.count=6 -Daether.connector.http.retryHandler.interval=10000 -Daether.connector.http.retryHandler.intervalMax=60000 -Daether.connector.http.retryHandler.serviceUnavailable=429,503'
     steps:
       - name: 'Checkout the pinned source'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3

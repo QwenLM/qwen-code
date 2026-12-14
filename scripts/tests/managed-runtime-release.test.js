@@ -566,6 +566,20 @@ describe('Managed runtime publication gates', () => {
     ).toBeUndefined();
   });
 
+  it('configures Maven resolver 429/503 retry backoff and throttled concurrency for cold-cache release runs', () => {
+    const mavenArgs = workflow.jobs.release.env.MAVEN_ARGS;
+    expect(mavenArgs).toContain('-Daether.connector.basic.threads=2');
+    expect(mavenArgs).toContain(
+      '-Daether.connector.http.retryHandler.serviceUnavailable=429,503',
+    );
+    expect(mavenArgs).toMatch(
+      /-Daether\.connector\.http\.retryHandler\.count=[5-9]\d*/,
+    );
+    expect(mavenArgs).toContain(
+      '-Daether.connector.http.retryHandler.interval=10000',
+    );
+  });
+
   it('ships a single executable JAR and keeps the Central release plugins', () => {
     const pom = fs.readFileSync(
       path.join(root, 'packages/managed-agent-server/pom.xml'),

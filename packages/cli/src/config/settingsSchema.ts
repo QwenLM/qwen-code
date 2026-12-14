@@ -14,6 +14,7 @@ import {
   DISABLED_HOOKS_SETTING,
 } from './hook-settings.js';
 import { SKILL_SETTINGS_PROPERTIES } from './skill-settings-schema.js';
+import { MANAGED_SETTINGS_SCHEMA } from './managed-settings-schema.js';
 import type {
   MCPServerConfig,
   BugCommandSettings,
@@ -468,6 +469,8 @@ const SETTINGS_SCHEMA = {
       },
     },
   },
+
+  managed: MANAGED_SETTINGS_SCHEMA,
 
   // Model providers configuration grouped by provider id
   modelProviders: {

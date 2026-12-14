@@ -199,6 +199,47 @@ describe('Managed server first-use download', () => {
     expect(await readdir(path.dirname(directory))).toEqual([]);
   });
 
+  it('reports unpublished release artifacts clearly when mirrors return 403/404', async () => {
+    fetchMock.mockImplementation(async (url) =>
+      String(url).includes('aliyuncs.com')
+        ? new Response('', { status: 403 })
+        : new Response('', { status: 404 }),
+    );
+    await expect(install()).rejects.toThrow(
+      /not published yet.*HTTP 403.*HTTP 404.*QWEN_MANAGED_LOCAL_RUNTIME_DIR.*npm run dev:managed-local/,
+    );
+  });
+
+  it('distinguishes network failures from unpublished releases and provides offline/dev guidance', async () => {
+    fetchMock.mockRejectedValue(new TypeError('fetch failed'));
+    await expect(install()).rejects.toThrow(
+      /due to a network or mirror error.*Check your network\/proxy.*QWEN_MANAGED_LOCAL_RUNTIME_DIR.*npm run dev:managed-local/,
+    );
+  });
+
+  it('reports mixed 404 and network errors without misclassifying either', async () => {
+    fetchMock.mockImplementation(async (url) => {
+      if (String(url).includes('aliyuncs.com')) {
+        return new Response('', { status: 403 });
+      }
+      throw new TypeError('connect ECONNREFUSED');
+    });
+    await expect(install()).rejects.toThrow(
+      /not found on one mirror and another failed with a network error.*npm run dev:managed-local/,
+    );
+  });
+
+  it('classifies checksum verification errors distinctly from unpublished or network errors', async () => {
+    fetchMock.mockImplementation(async (url) =>
+      String(url).endsWith('.sha256')
+        ? new Response(`${'0'.repeat(64)}  ${name}\n`)
+        : response(String(url)),
+    );
+    await expect(install()).rejects.toThrow(
+      /downloaded artifacts failed verification.*Server checksum mismatch.*QWEN_MANAGED_LOCAL_RUNTIME_DIR/,
+    );
+  });
+
   it.each(['../escape', 'latest', 'v0.25.3', '0.25.3/escape'])(
     'refuses unsafe or unversioned release %s before filesystem or network changes',
     async (invalid) => {
