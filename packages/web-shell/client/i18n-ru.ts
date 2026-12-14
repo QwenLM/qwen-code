@@ -26,7 +26,9 @@ import { PR_ATTENTION_MESSAGES_RU } from './components/sidebar/pr-attention-mess
 import { SESSION_STACK_MESSAGES_RU } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_RU } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_RU } from './components/dialogs/daemon-status-messages.js';
+import { MARKDOWN_TABLE_CONTROLS_MESSAGES_RU } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_RU } from './components/overview/overview-messages.js';
+import { DAEMON_OPS_MESSAGES_RU } from './components/dialogs/daemon-ops-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_RU } from './components/tasks/task-observability-messages.js';
 import { MANAGED_MCP_MESSAGES_RU } from './components/managed/managed-mcp-messages.js';
 // The Russian catalog is split so `--mode transcript` can stub these
@@ -72,6 +74,8 @@ export const RU: Messages = {
   ...SESSION_STACK_MESSAGES_RU,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_RU,
   ...DAEMON_STATUS_MESSAGES_RU,
+  ...MARKDOWN_TABLE_CONTROLS_MESSAGES_RU,
   ...OVERVIEW_MESSAGES_RU,
+  ...DAEMON_OPS_MESSAGES_RU,
   ...TASK_OBSERVABILITY_MESSAGES_RU,
 };
