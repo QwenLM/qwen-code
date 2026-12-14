@@ -29,7 +29,9 @@ import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-mess
 import { SESSION_STACK_MESSAGES_ZH } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
+import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_ZH } from './components/overview/overview-messages.js';
+import { DAEMON_OPS_MESSAGES_ZH } from './components/dialogs/daemon-ops-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
 import type { Messages, MessageValue } from './i18n.js';
 import { WEB_SHELL_LANGUAGES } from './i18n-language.js';
@@ -199,6 +201,20 @@ export const ZH: Messages = {
   'remoteAccess.copied': '已复制。',
   'remoteAccess.copyFailed': '复制失败，请显示并选中内容后手动复制。',
 
+  'oauthSession.title': 'OAuth 登录会话',
+  'oauthSession.description': '通过第三方 OAuth 签发的浏览器登录会话。',
+  'oauthSession.signedInAs': '当前登录身份',
+  'oauthSession.viaBearer':
+    '当前标签页通过 Bearer Token 认证，下方列出活跃的 OAuth 浏览器会话。',
+  'oauthSession.currentDevice': '当前会话',
+  'oauthSession.signOut': '退出登录',
+  'oauthSession.signOutOthers': '退出其他会话',
+  'oauthSession.revoke': '撤销',
+  'oauthSession.noSessions': '当前没有活跃的 OAuth 浏览器会话。',
+  'oauthSession.actionFailed': '无法更新 OAuth 会话。',
+  'oauthSession.provider': '身份提供商',
+  'oauthSession.expiresAt': '过期时间',
+
   'capacityChoice.persistenceUnconfirmed':
     '无法确认最后一轮被中断内容是否已保存。',
   'capacityChoice.title': '选择要停止的工作区',
@@ -312,6 +328,10 @@ export const ZH: Messages = {
   'managed.queue.claimed': '正在准备投递',
   'managed.queue.blocked': '投递需要恢复',
   'managed.queue.imagesIdleOnly': '请等待当前 Turn 结束后再发送图片。',
+  'managed.acp.attachments.imageUnsupported': '当前会话不支持图片附件。',
+  'managed.acp.attachments.fileUnsupported': '当前会话不支持文件附件。',
+  'managed.acp.attachments.fileNotUtf8': (v) =>
+    `文件附件“${v?.name ?? ''}”无法作为 UTF-8 文本发送。`,
   'managed.queue.placeholder': '向进行中的 Turn 补充消息',
   'managed.runtime': '执行环境',
   'managed.unavailable': '当前 daemon 未启用托管 Agent。',
@@ -5545,5 +5565,7 @@ export const ZH: Messages = {
   ...SESSION_STACK_MESSAGES_ZH,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_ZH,
   ...DAEMON_STATUS_MESSAGES_ZH,
+  ...MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH,
   ...OVERVIEW_MESSAGES_ZH,
+  ...DAEMON_OPS_MESSAGES_ZH,
 };

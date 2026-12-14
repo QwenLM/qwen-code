@@ -713,7 +713,7 @@ function rerenderChatEditor(
 }
 
 describe('ChatEditor composer glow', () => {
-  it('removes the glow and stops responding to keystrokes when disabled', () => {
+  it('defaults to off and responds to keystrokes only when explicitly enabled', () => {
     const contentDOM = document.createElement('div');
     composerCoreState.viewRef.current = { contentDOM };
     const container = renderChatEditor({});
@@ -721,9 +721,18 @@ describe('ChatEditor composer glow', () => {
       '[data-web-shell-composer-surface]',
     )!;
 
+    expect(surface.querySelector(`.${styles.dacAura}`)).toBeNull();
+    expect(surface.querySelector(`.${styles.dacHalo}`)).toBeNull();
+    contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
+    expect(surface.hasAttribute('data-dac-typing')).toBe(false);
+
+    rerenderChatEditor(container, {
+      customization: { composerGlowEnabled: true },
+    });
+
     expect(surface.querySelector(`.${styles.dacAura}`)).not.toBeNull();
     expect(surface.querySelector(`.${styles.dacHalo}`)).not.toBeNull();
-    contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
+    contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'b' }));
     expect(surface.hasAttribute('data-dac-typing')).toBe(true);
     expect(surface.style.getPropertyValue('--dac-glow-pulse')).toBe('1.0000');
 
@@ -734,16 +743,18 @@ describe('ChatEditor composer glow', () => {
     expect(surface.querySelector(`.${styles.dacAura}`)).toBeNull();
     expect(surface.querySelector(`.${styles.dacHalo}`)).toBeNull();
     expect(surface.style.getPropertyValue('--dac-glow-pulse')).toBe('0.0000');
-    contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'b' }));
+    contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'c' }));
     expect(surface.hasAttribute('data-dac-typing')).toBe(false);
     expect(surface.style.getPropertyValue('--dac-glow-pulse')).toBe('0.0000');
 
     rerenderChatEditor(container, {
       customization: { composerGlowEnabled: true },
     });
+    expect(surface.querySelector(`.${styles.dacAura}`)).not.toBeNull();
     expect(surface.querySelector(`.${styles.dacHalo}`)).not.toBeNull();
-    contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'c' }));
+    contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'd' }));
     expect(surface.hasAttribute('data-dac-typing')).toBe(true);
+    expect(surface.style.getPropertyValue('--dac-glow-pulse')).toBe('1.0000');
   });
 });
 
