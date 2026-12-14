@@ -207,6 +207,7 @@ export async function restoreSessionModelThenAuthenticate(
   projection: SessionRestoreProjection | undefined,
   authenticate: () => Promise<void>,
   subscriptionFallbackModel?: string,
+  enforcedType?: AuthType | string,
 ): Promise<void> {
   const originalAuth = liveAuthType(config);
   const originalModel = config.getModel();
@@ -265,7 +266,12 @@ export async function restoreSessionModelThenAuthenticate(
         );
       } catch (cause) {
         const authError = RequestError.authRequired(
-          { authMethods: pickAuthMethodsForAuthRequired(originalAuth) },
+          {
+            authMethods: pickAuthMethodsForAuthRequired(
+              originalAuth,
+              enforcedType,
+            ),
+          },
           'Authentication failed: ' + (cause as Error).message,
         );
         authError.cause = cause;
