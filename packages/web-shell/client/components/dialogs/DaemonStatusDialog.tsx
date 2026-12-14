@@ -19,7 +19,28 @@ import {
   type DaemonSlowRouteSummary,
   type DaemonStatusReport,
   type DaemonStatusReportLevel,
+  type DaemonStatusReportSession,
 } from '@qwen-code/web-shell/daemon-react-sdk';
+import type { DaemonClient } from '@qwen-code/sdk/daemon';
+import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store.js';
+import {
+  ChannelRecoveryAction,
+  type ChannelRecoveryFeedback,
+} from './daemon-ops/ChannelRecoveryAction';
+import opsStyles from './daemon-ops/DaemonOps.module.css';
+import {
+  cancelDiagnosticsSession,
+  formatActionError,
+  releaseDiagnosticsSession,
+  restartWorkspaceChannels,
+  type DaemonOpsClient,
+} from './daemon-ops/daemon-ops-actions';
+import {
+  isChannelWorkerUnhealthy,
+  resolveRecoverableChannelIssue,
+  resolveRestartTargetChannels,
+  type ChannelRecoveryTarget,
+} from './daemon-ops/daemon-ops-model';
 import {
   getAllowedDaemonOrigin,
   getDaemonToken,
@@ -41,6 +62,7 @@ import {
 } from '../../utils/clipboard';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { DaemonConnectionHelp } from '../DaemonConnectionHelp';
+import { OAuthSessionCard } from '../OAuthSessionCard';
 import { RemoteAccessSettingsCard } from '../RemoteAccessSettingsCard';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
@@ -905,6 +927,8 @@ function DaemonStatusDialogInner({
   onSummarySync,
   onPollingActiveChange,
   onOpenDaemonSettings,
+  onOpenSession,
+  currentSessionId,
 }: {
   onChangeTarget: (daemonOrigin: string, token?: string) => boolean | void;
   onAddConnection?: (daemonOrigin: string, token?: string) => boolean | void;
@@ -916,6 +940,8 @@ function DaemonStatusDialogInner({
   onSummarySync?: (update: DaemonHealthSyncUpdate) => void;
   onPollingActiveChange?: (active: boolean) => void;
   onOpenDaemonSettings?: () => void;
+  onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
+  currentSessionId?: string;
 }) {
   const { t, language, isRtl } = useI18n();
   const workspace = useWorkspace();
@@ -1079,6 +1105,144 @@ function DaemonStatusDialogInner({
     void summaryReload();
     void fullReload();
   }, [summaryReload, fullReload]);
+
+  const opsClient = (workspace as { client?: DaemonOpsClient }).client;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    // Reset on mount: StrictMode replays mount→unmount→mount and the ref
+    // survives the replay, so without this the flag sticks at false and every
+    // channel restart result is dropped.
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const [channelRecoveryState, setChannelRecoveryState] = useState<
+    Record<string, ChannelRecoveryFeedback>
+  >({});
+  const channelBusyRef = useRef<Map<string, symbol>>(new Map());
+  const prevBaseUrlRef = useRef(workspace.baseUrl);
+  useEffect(() => {
+    if (prevBaseUrlRef.current === workspace.baseUrl) return;
+    prevBaseUrlRef.current = workspace.baseUrl;
+    channelBusyRef.current.clear();
+    setChannelRecoveryState((prev) =>
+      Object.keys(prev).length === 0 ? prev : {},
+    );
+  }, [workspace.baseUrl]);
+
+  const handleCancelSession = useMemo(() => {
+    if (!opsClient || typeof opsClient.cancel !== 'function') return undefined;
+    return async (session: DaemonStatusReportSession) => {
+      await cancelDiagnosticsSession(opsClient, session);
+      refreshAll();
+    };
+  }, [opsClient, refreshAll]);
+
+  const handleReleaseSession = useMemo(() => {
+    if (!opsClient || typeof opsClient.closeSession !== 'function') {
+      return undefined;
+    }
+    return async (session: DaemonStatusReportSession) => {
+      await releaseDiagnosticsSession(opsClient, session, {
+        invalidateWorkspace: (cwd) => {
+          getSessionCatalogStore(opsClient as DaemonClient).invalidateWorkspace(
+            cwd,
+          );
+        },
+      });
+      refreshAll();
+    };
+  }, [opsClient, refreshAll]);
+
+  const handleRestartChannelTarget = useMemo(() => {
+    if (!opsClient || typeof opsClient.workspaceByCwd !== 'function') {
+      return undefined;
+    }
+    return (target: ChannelRecoveryTarget) => {
+      if (channelBusyRef.current.has(target.key)) return;
+      const requestToken = Symbol(target.key);
+      channelBusyRef.current.set(target.key, requestToken);
+      const isCurrentRequest = () =>
+        mountedRef.current &&
+        channelBusyRef.current.get(target.key) === requestToken;
+      setChannelRecoveryState((prev) => ({
+        ...prev,
+        [target.key]: { status: 'busy' },
+      }));
+      void restartWorkspaceChannels(opsClient, target)
+        .then((outcome) => {
+          if (!isCurrentRequest()) return;
+          if (outcome.noneConfigured) {
+            setChannelRecoveryState((prev) => ({
+              ...prev,
+              [target.key]: {
+                status: 'empty',
+                message: t('daemonOps.channel.noneConfigured'),
+              },
+            }));
+            return;
+          }
+          if (outcome.failed.length === 0) {
+            setChannelRecoveryState((prev) => ({
+              ...prev,
+              [target.key]: {
+                status: 'ok',
+                message: t('daemonOps.channel.restarted', {
+                  channels: outcome.succeeded.join(', '),
+                }),
+              },
+            }));
+            refreshAll();
+            return;
+          }
+          if (outcome.succeeded.length > 0) {
+            setChannelRecoveryState((prev) => ({
+              ...prev,
+              [target.key]: {
+                status: 'partial',
+                message: t('daemonOps.channel.partialFailure', {
+                  ok: outcome.succeeded.length,
+                  failed: outcome.failed
+                    .map((item) => `${item.channel} (${item.error})`)
+                    .join(', '),
+                }),
+              },
+            }));
+            refreshAll();
+            return;
+          }
+          setChannelRecoveryState((prev) => ({
+            ...prev,
+            [target.key]: {
+              status: 'error',
+              message: t('daemonOps.channel.failed', {
+                error: outcome.failed
+                  .map((item) => `${item.channel}: ${item.error}`)
+                  .join('; '),
+              }),
+            },
+          }));
+        })
+        .catch((err: unknown) => {
+          if (!isCurrentRequest()) return;
+          setChannelRecoveryState((prev) => ({
+            ...prev,
+            [target.key]: {
+              status: 'error',
+              message: t('daemonOps.channel.failed', {
+                error: formatActionError(err),
+              }),
+            },
+          }));
+        })
+        .finally(() => {
+          if (channelBusyRef.current.get(target.key) === requestToken) {
+            channelBusyRef.current.delete(target.key);
+          }
+        });
+    };
+  }, [opsClient, refreshAll, t]);
 
   // Prefer the continuously-refreshed summary for the top cards; fall back to
   // the full report so the dashboard still renders if only that has landed.
@@ -1488,6 +1652,7 @@ function DaemonStatusDialogInner({
     return (
       <div className={styles.dialog}>
         <RemoteAccessSettingsCard />
+        <OAuthSessionCard />
         {connectionCard}
       </div>
     );
@@ -1846,22 +2011,37 @@ function DaemonStatusDialogInner({
 
       {displayedIssues.length > 0 && (
         <Card title={t('daemon.issues.title')}>
-          {displayedIssues.map((issue, index) => (
-            <div key={`${issue.code}-${index}`} className={styles.issueRow}>
-              <span
-                className={`${styles.badge} ${
-                  issue.severity === 'error'
-                    ? styles.levelError
-                    : styles.levelWarning
-                }`}
-              >
-                {issue.severity === 'error'
-                  ? t('daemon.level.error')
-                  : t('daemon.level.warning')}
-              </span>
-              <span className={styles.issueMessage}>{issue.message}</span>
-            </div>
-          ))}
+          {displayedIssues.map((issue, index) => {
+            const recoveryTarget = handleRestartChannelTarget
+              ? resolveRecoverableChannelIssue(issue, resolvedOverloadReport)
+              : null;
+            return (
+              <div key={`${issue.code}-${index}`} className={styles.issueRow}>
+                <span
+                  className={`${styles.badge} ${
+                    issue.severity === 'error'
+                      ? styles.levelError
+                      : styles.levelWarning
+                  }`}
+                >
+                  {issue.severity === 'error'
+                    ? t('daemon.level.error')
+                    : t('daemon.level.warning')}
+                </span>
+                <div className={opsStyles.issueBody}>
+                  <span className={styles.issueMessage}>{issue.message}</span>
+                  {recoveryTarget && handleRestartChannelTarget && (
+                    <ChannelRecoveryAction
+                      target={recoveryTarget}
+                      variant="retry"
+                      feedback={channelRecoveryState[recoveryTarget.key]}
+                      onTrigger={handleRestartChannelTarget}
+                    />
+                  )}
+                </div>
+              </div>
+            );
+          })}
         </Card>
       )}
 
@@ -1985,6 +2165,26 @@ function DaemonStatusDialogInner({
                         value={runtime.channelWorker.restartCount}
                       />
                     )}
+                    {handleRestartChannelTarget &&
+                      daemon.workspaceCwd &&
+                      isChannelWorkerUnhealthy(runtime.channelWorker) && (
+                        <ChannelRecoveryAction
+                          target={{
+                            key: `runtime-worker:${daemon.workspaceCwd}`,
+                            workspaceCwd: daemon.workspaceCwd,
+                            channelNames: resolveRestartTargetChannels(
+                              runtime.channelWorker,
+                            ),
+                          }}
+                          variant="retry"
+                          feedback={
+                            channelRecoveryState[
+                              `runtime-worker:${daemon.workspaceCwd}`
+                            ]
+                          }
+                          onTrigger={handleRestartChannelTarget}
+                        />
+                      )}
                   </>
                 )}
               <NativeScannerRow nativeScanner={runtime.nativeScanner} />
@@ -2114,7 +2314,13 @@ function DaemonStatusDialogInner({
 
             <WorkspacesCard workspaces={report.workspaces} />
 
-            <ChannelWorkersCard workers={runtime.channelWorkers} />
+            <ChannelWorkersCard
+              workers={runtime.channelWorkers}
+              channelRecoveryState={channelRecoveryState}
+              onRestartChannelTarget={handleRestartChannelTarget}
+            />
+
+            {security.oauthEnabled === true && <OAuthSessionCard />}
 
             {connectionCard}
           </div>
@@ -2203,7 +2409,13 @@ function DaemonStatusDialogInner({
                   their own undefined guards. */}
               <LogsAndStartupCard daemon={(fullReport ?? report).daemon} />
               {fullReport?.full ? (
-                <DaemonStatusDiagnosticsDetail report={fullReport} />
+                <DaemonStatusDiagnosticsDetail
+                  report={fullReport}
+                  currentSessionId={currentSessionId}
+                  onOpenSession={onOpenSession}
+                  onCancelSession={handleCancelSession}
+                  onReleaseSession={handleReleaseSession}
+                />
               ) : full.loading ? (
                 <div className={styles.empty}>
                   {t('daemon.details.loading')}
@@ -2240,6 +2452,8 @@ export function DaemonStatusDialog({
   onSummarySync,
   onPollingActiveChange,
   onOpenDaemonSettings,
+  onOpenSession,
+  currentSessionId,
 }: {
   onChangeTarget?: (daemonOrigin: string, token?: string) => boolean | void;
   initialTab?: DaemonTab;
@@ -2249,6 +2463,8 @@ export function DaemonStatusDialog({
   onSummarySync?: (update: DaemonHealthSyncUpdate) => void;
   onPollingActiveChange?: (active: boolean) => void;
   onOpenDaemonSettings?: () => void;
+  onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
+  currentSessionId?: string;
 } = {}) {
   const { t } = useI18n();
   return (
@@ -2271,6 +2487,8 @@ export function DaemonStatusDialog({
         onSummarySync={onSummarySync}
         onPollingActiveChange={onPollingActiveChange}
         onOpenDaemonSettings={onOpenDaemonSettings}
+        onOpenSession={onOpenSession}
+        currentSessionId={currentSessionId}
       />
     </ErrorBoundary>
   );
