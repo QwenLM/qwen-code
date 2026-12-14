@@ -6634,6 +6634,9 @@ export class Session implements SessionContext {
           errorKind: error.errorKind,
         });
       }
+      if (error instanceof ManagedRuntimeOutcomeUnknownError) {
+        throw managedOutcomeUnknownError(error);
+      }
       rejectedByLoopProtection = isLoopDetectedTurnError(error);
       // Preserve error.cause (e.g. UND_ERR_SOCKET: other side closed) across
       // ACP JSON-RPC; raw Error instances lose their cause when the SDK maps

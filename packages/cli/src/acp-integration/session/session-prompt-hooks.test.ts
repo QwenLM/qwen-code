@@ -2822,6 +2822,27 @@ describe('Session', () => {
           ).not.toHaveBeenCalled();
         });
 
+        it('keeps the error kind of a raw unknown outcome that carries a cause', async () => {
+          // A raw error can reach the prompt catch by a route that bypasses
+          // the tool batch, such as a cancelled turn's settlement.
+          const unknown = new ManagedRuntimeOutcomeUnknownError(
+            'The Runtime worker stopped answering for a tool call.',
+            { cause: new Error('read ECONNRESET') },
+          );
+          mockChat.sendMessageStream = vi.fn().mockRejectedValue(unknown);
+
+          await expect(
+            session.prompt({
+              sessionId: 'test-session-id',
+              prompt: [{ type: 'text', text: 'continue' }],
+            }),
+          ).rejects.toMatchObject({
+            code: -32603,
+            message: `${unknown.message} (read ECONNRESET)`,
+            data: { errorKind: 'managed_runtime_outcome_unknown' },
+          });
+        });
+
         it('refuses a turn in a session that is blocked', async () => {
           const unknown = new ManagedRuntimeOutcomeUnknownError(
             'A cancelled Runtime tool call did not settle.',
