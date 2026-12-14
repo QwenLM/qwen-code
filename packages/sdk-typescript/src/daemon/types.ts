@@ -35,13 +35,22 @@ import type { DaemonWorkspaceCapability } from './workspace-capability.js';
 import type { DaemonWorkspaceProviderModel } from './workspace-provider-model.js';
 import type { DaemonPendingInteraction } from './pending-interaction-types.js';
 import type { DaemonHookEntry } from './hook-status-types.js';
+import type { DaemonSessionArtifactTurnAttribution } from './session-artifacts.js';
+import type { DaemonSessionPrInfo } from './session-pr-types.js';
+import type { DaemonSessionTurnIndexPageOptions } from './session-turn-chapter-types.js';
+
 export type {
   DaemonHookEntry,
   DaemonHookHealthStatus,
   DaemonHookSource,
 } from './hook-status-types.js';
-import type { DaemonSessionArtifactTurnAttribution } from './session-artifacts.js';
-import type { DaemonSessionPrInfo } from './session-pr-types.js';
+export type {
+  DaemonSessionTurnChapter,
+  DaemonSessionTurnChapterTitleRequest,
+  DaemonSessionTurnIndexEntry,
+  DaemonSessionTurnIndexPage,
+  DaemonSessionTurnIndexPageOptions,
+} from './session-turn-chapter-types.js';
 
 export type {
   DaemonPendingInteraction,
@@ -574,63 +583,12 @@ export interface DaemonGitBranchesResult {
   detached: boolean;
 }
 
-/** One worktree of the workspace's repository. */
-export interface DaemonGitWorktree {
-  /** Absolute path as git records it. */
-  path: string;
-  head: string;
-  /** Short branch name; `null` when detached or bare. */
-  branch: string | null;
-  detached: boolean;
-  bare: boolean;
-  /** Present when the worktree is locked; the reason when git recorded one. */
-  locked?: string;
-  /** Present when the directory is gone and git would prune the entry. */
-  prunable?: string;
-  /** The main worktree, listed first and never removable. */
-  isMain: boolean;
-  /** The selected workspace's own checkout. */
-  isWorkspace: boolean;
-  /** Present for worktrees Qwen Code created under `.qwen/worktrees/`. */
-  slug?: string;
-}
-
-/** Response from `GET /workspaces/:workspace/git/worktrees`. */
-export interface DaemonGitWorktreesResult {
-  v: 1;
-  workspaceCwd: string;
-  /** `false` when the workspace is not a git repository. */
-  available: boolean;
-  worktrees: DaemonGitWorktree[];
-}
-
-/** Response from `GET /workspaces/:workspace/git/worktrees/status?path=`. */
-export interface DaemonGitWorktreeStatus {
-  v: 1;
-  path: string;
-  /** `false` when the working tree could not be read. */
-  available: boolean;
-  branch?: string | null;
-  detached?: boolean;
-  staged?: number;
-  unstaged?: number;
-  untracked?: number;
-  conflicted?: number;
-  ahead?: number;
-  behind?: number;
-}
-
-/** Response from `POST /workspaces/:workspace/git/worktrees/remove`. */
-export interface DaemonGitWorktreeRemoveResult {
-  removed: true;
-  path: string;
-  /**
-   * Present when git dropped the registration but the directory is still on
-   * disk: the checkout's deletion failed, or the entry was stale and cleared
-   * by a prune, which deletes no files.
-   */
-  directoryRemains?: true;
-}
+export type {
+  DaemonGitWorktree,
+  DaemonGitWorktreeRemoveResult,
+  DaemonGitWorktreeStatus,
+  DaemonGitWorktreesResult,
+} from './git-worktree-types.js';
 
 /** Response from `POST /workspaces/:workspace/git/checkout` (2xx body). */
 export interface DaemonGitCheckoutResult {
@@ -681,41 +639,11 @@ export interface DaemonGitCommitResult {
   subject: string;
 }
 
-/** A single configured remote. `pushUrl` equals `fetchUrl` unless a
- * push-URL override is configured (`git remote set-url --push`). */
-export interface DaemonGitRemoteInfo {
-  name: string;
-  fetchUrl: string;
-  pushUrl: string;
-  /** Configured fetch URLs beyond the first (multi-fetch remotes). */
-  extraFetchUrls: number;
-  /** Configured push URLs beyond the first (mirror-push remotes). */
-  extraPushUrls: number;
-  /** The remote feeds a partial clone (`remote.<name>.promisor`). */
-  promisor: boolean;
-  /** `remote.<name>.partialclonefilter` value when configured. */
-  partialCloneFilter?: string;
-  /** A configured fetch refspec differs from git's add-time default. */
-  customRefspec: boolean;
-  /** Other `remote.<name>.*` settings (proxy, mirror, tagopt, …) that
-   * removal destroys and re-adding cannot restore. */
-  otherSettings: number;
-}
-
-/** Response from `GET /workspaces/:workspace/git/remotes`. */
-export interface DaemonGitRemotesResult {
-  v: 1;
-  workspaceCwd: string;
-  available: boolean;
-  remotes: DaemonGitRemoteInfo[];
-}
-
-/** Response from the remote add/remove mutations: the fresh list. */
-export interface DaemonGitRemoteMutationResult {
-  v: 1;
-  workspaceCwd: string;
-  remotes: DaemonGitRemoteInfo[];
-}
+export type {
+  DaemonGitRemoteInfo,
+  DaemonGitRemoteMutationResult,
+  DaemonGitRemotesResult,
+} from './git-remote-types.js';
 
 /** Review decision for an open pull request, lowercased from GitHub's enum. */
 export type DaemonGitHubPullRequestReviewDecision =
@@ -1579,6 +1507,8 @@ export interface DaemonWorktreeInfo {
    * not re-list pre-session work. Absent when unknown.
    */
   baseBranch?: string;
+  /** Read-only stack metadata persisted with the worktree binding. */
+  dependsOnSessionIds?: readonly string[];
   /** An owned checkout removed after capturing its retained snapshot. */
   worktreeRemoved?: { archiveKey: string };
   /** True only after a matching archive pair passed strict validation. */
@@ -1917,6 +1847,8 @@ export interface DaemonSessionSummary {
   sourceType?: string;
   /** Optional source-specific identifier paired with `sourceType`. */
   sourceId?: string;
+  /** List-only hint for bound controllers still awaiting their first run. */
+  scheduledTaskPending?: boolean;
   clientCount?: number;
   hasActivePrompt?: boolean;
   /** Prompts admitted but not yet finished (running + queued); flips at
@@ -1954,6 +1886,12 @@ export interface DaemonSessionSummary {
   color?: DaemonSessionGroupPresetColor | null;
   /** Present when the session was created with worktree isolation. */
   worktree?: DaemonWorktreeInfo;
+  /**
+   * Read-only stack metadata: the sessions this one builds on, lifted from
+   * the worktree binding. Absent when the session declares no dependencies.
+   * It never orders or blocks execution — older daemons omit it.
+   */
+  dependsOnSessionIds?: readonly string[];
   /** Present when the session was created with a new branch. */
   branch?: DaemonBranchInfo;
   /**
@@ -2063,36 +2001,6 @@ export type DaemonSessionTurnHooksPage =
   import('./ui/hook-lifecycle.js').HookTurnPage;
 export type DaemonSessionTurnHooksPageOptions =
   DaemonSessionTurnIndexPageOptions;
-
-export interface DaemonSessionTurnIndexPageOptions {
-  snapshot?: string;
-  start?: number;
-  limit?: number;
-  clientId?: string;
-}
-
-export interface DaemonSessionTurnIndexEntry {
-  ordinal: number;
-  turnId: string;
-  kind: 'prompt' | 'realtime' | 'scheduled';
-  promptId?: string;
-  /** Canonical persisted identity for per-turn history queries. */
-  historyPromptId?: string;
-  timestamp?: string;
-  label: string;
-  detail?: string;
-}
-
-export interface DaemonSessionTurnIndexPage {
-  v: 1;
-  sessionId: string;
-  snapshot: string;
-  totalTurns: number;
-  start: number;
-  turns: DaemonSessionTurnIndexEntry[];
-  startTime?: string;
-  lastUpdated?: string;
-}
 
 export interface DaemonSubagentSessionResolution {
   sessionId: string;

@@ -226,7 +226,18 @@ jobs:
       - name: 'Verify the host output stays outside the app build directory'
         run: |-
           set -euo pipefail
-          test ! -e 'packages/web-shell/dist/managed-host'
+          (
+            cd packages/web-shell
+            node --input-type=module -e "
+              import { resolveConfig } from 'vite';
+              import { resolve } from 'node:path';
+              const { root, build } = await resolveConfig({
+                configFile: 'vite.lib.config.ts', mode: 'managed-host',
+              }, 'build');
+              if (resolve(root, build.outDir) !== resolve('dist-managed-host'))
+                throw new Error('Unexpected managed host output directory');
+            "
+          )
           node -e "
             const pkg = require('./packages/web-shell/package.json');
             if (pkg.scripts.build.includes('managed-host'))
