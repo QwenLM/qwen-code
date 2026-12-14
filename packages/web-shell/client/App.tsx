@@ -16122,11 +16122,7 @@ export function App({
     };
     const sessionId = connection.sessionId;
     const workspaceCwd = connection.workspaceCwd;
-    showRecapMessage(
-      requestId,
-      `※ ${t('recap.label')}: ${t('recap.loading')}`,
-      anchor,
-    );
+    showRecapMessage(requestId, t('recap.loading'), anchor);
     sessionActions.recapSession().then(
       (result) => {
         if (
@@ -16134,13 +16130,7 @@ export function App({
           connectionRef.current.workspaceCwd !== workspaceCwd
         )
           return;
-        showRecapMessage(
-          requestId,
-          result.recap
-            ? `※ ${t('recap.label')}: ${result.recap}`
-            : t('recap.empty'),
-          anchor,
-        );
+        showRecapMessage(requestId, result.recap || t('recap.empty'), anchor);
       },
       (error: unknown) => {
         if (
