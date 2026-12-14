@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+hash_stdin() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum | cut -c1-32
+  else
+    shasum -a 256 | cut -c1-32
+  fi
+}
+
+hash_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1"
+  else
+    shasum -a 256 "$1"
+  fi
+}
+
+before_specs="screenshots.spec.ts workflow-page.spec.ts git-branch-picker.spec.ts session-workflow.spec.ts collaboration.spec.ts ask-user-details.spec.ts"
+if [ "${WEB_SHELL_VISUALS_BASE_INCLUDE_SESSION_LIST:-0}" = '1' ]; then
+  before_specs="${before_specs} mobile-session-list.spec.ts"
+fi
+before_specs="${before_specs} exec-tool-code-view.spec.ts"
+
+key_hash="$({
+  printf 'v1|%s|%s|%s|%s|%s|%s|%s\n' \
+    "${RUNNER_ENV:-}" "${RUNNER_ARCH:-}" "${PLAYWRIGHT_BROWSERS_PATH:+baked}" \
+    "${WEB_SHELL_VISUALS_BASE_INCLUDE_SESSION_LIST:-0}" \
+    "${WEB_SHELL_VISUALS_BASE_TOUCH_ACTIONS:-0}" \
+    "${WEB_SHELL_VISUALS_BASE_CURRENT_LAYOUT:-unknown}" \
+    "${before_specs}"
+  for p in \
+    packages/web-shell \
+    packages/sdk-typescript/src \
+    packages/channels/github \
+    packages/channels/base \
+    packages/acp-bridge \
+    packages/sdk-protocol \
+    packages/core \
+    pnpm-lock.yaml; do
+    printf '%s=%s\n' "${p}" "$(git -C base rev-parse --verify -q "HEAD:${p}" || echo missing)"
+  done
+  git -C base status --porcelain=v1 -uall -- packages/web-shell/client/e2e \
+    | LC_ALL=C sort \
+    | while IFS= read -r line; do
+      [ -n "${line}" ] || continue
+      rel="${line:3}"
+      printf 'staged:%s\n' "${line}"
+      if [ -f "base/${rel}" ]; then
+        hash_file "base/${rel}"
+      fi
+    done
+} | hash_stdin)"
+
+printf 'key=web-shell-visuals-before-v1-%s\n' "${key_hash}"

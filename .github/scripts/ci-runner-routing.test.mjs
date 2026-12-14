@@ -1477,6 +1477,74 @@ describe('credential-free jobs on the disposable pool', () => {
       undefined,
       'before-only scenario filtering must not affect after capture',
     );
+    // Pure unit-test or markdown edits inside packages/web-shell/client cannot
+    // change rendered pixels and must not trigger the ~30-60m visual capture.
+    for (const excluded of [
+      '!packages/web-shell/client/**/*.test.ts',
+      '!packages/web-shell/client/**/*.test.tsx',
+      '!packages/web-shell/client/**/*.md',
+    ]) {
+      assert.ok(
+        doc.on.pull_request.paths.includes(excluded),
+        `${excluded} must be excluded from visual capture triggers`,
+      );
+    }
+    // Head and base pnpm installs skip the 40-package root prepare build and
+    // compile only the five workspace dependencies needed by Vite dev and the
+    // visual specs.
+    const headInstall = steps.find(
+      (step) => step.name === 'Install dependencies',
+    );
+    assert.equal(headInstall?.env?.QWEN_SKIP_PREPARE, '1');
+    const headBuild = steps.find(
+      (step) =>
+        step.name === 'Build workspace dependencies for web-shell visuals',
+    );
+    for (const pkg of [
+      '@qwen-code/qwen-code-core',
+      '@qwen-code/acp-bridge',
+      '@qwen-code/sdk-protocol',
+      '@qwen-code/channel-base',
+      '@qwen-code/channel-github',
+    ]) {
+      assert.ok(
+        String(headBuild?.run || '').includes(`--filter ${pkg}`),
+        `head visual dep build must include ${pkg}`,
+      );
+    }
+    const baseCacheRestore = steps.find((step) => step.id === 'base_cache');
+    const baseInstall = steps.find((step) => step.id === 'base_install');
+    const baseCacheSave = steps.find(
+      (step) => step.name === 'Save before (base) screenshots cache',
+    );
+    assert.match(
+      String(baseCacheRestore?.uses || ''),
+      /^actions\/cache\/restore@/,
+    );
+    assert.equal(baseCacheRestore?.with?.['restore-keys'], undefined);
+    assert.ok(
+      String(baseInstall?.if || '').includes(
+        "steps.base_cache.outputs.cache-hit != 'true'",
+      ),
+      'base install must skip on exact before-screenshot cache hit',
+    );
+    assert.ok(
+      String(baseInstall?.run || '').includes('QWEN_SKIP_PREPARE=1'),
+      'base pnpm install must skip root prepare',
+    );
+    assert.ok(
+      String(capture?.if || '').includes(
+        "steps.base_cache.outputs.cache-hit != 'true'",
+      ),
+      'base capture must skip on exact before-screenshot cache hit',
+    );
+    assert.match(String(baseCacheSave?.uses || ''), /^actions\/cache\/save@/);
+    assert.ok(
+      String(baseCacheSave?.if || '').includes(
+        "steps.base_capture.outcome == 'success'",
+      ),
+      'before-screenshot cache must only save after a clean base capture',
+    );
     const fixture =
       'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts';
     const execFixture =
