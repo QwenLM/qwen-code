@@ -680,6 +680,103 @@ describe('useClosedActivityAttention', () => {
     unsubscribe();
   });
 
+  it('R11-2: a second session that starts waiting deeper than a settled chain is still located', async () => {
+    const store = getSessionCatalogStore(client);
+    const activeQuery: SessionCatalogQuery = {
+      routeKind: 'qualified',
+      workspaceCwd: '/work/collapsed',
+      options: {
+        pageSize: 1000,
+        archiveState: 'active',
+        sortBy: 'recencyAt',
+        view: 'organized',
+        group: 'all',
+        sourceType: 'default',
+      },
+    };
+    const unsubscribe = store.subscribe(activeQuery, () => undefined);
+    const release = store.retainWorkspaceLiveState('/work/collapsed');
+    const live = (sessionId: string) => ({
+      sessionId,
+      clientCount: 0,
+      hasActivePrompt: false,
+      isWaitingForPermission: true,
+      isWaitingForUserQuestion: false,
+    });
+    store.applyLiveState('/work/collapsed', [live('early-waiting')]);
+    listSessionsByCwd.mockImplementation(
+      async (
+        _cwd: string,
+        options: { sourceType?: string; cursor?: string },
+      ) => {
+        if (options?.sourceType === 'default') return { sessions: [] };
+        const page = options?.cursor
+          ? Number(String(options.cursor).replace('page', ''))
+          : 1;
+        const rows =
+          page === 2
+            ? [{ sessionId: 'early-waiting', workspaceCwd: '/work/collapsed' }]
+            : page === 9
+              ? [{ sessionId: 'late-waiting', workspaceCwd: '/work/collapsed' }]
+              : [
+                  {
+                    sessionId: `filler-${page}`,
+                    workspaceCwd: '/work/collapsed',
+                  },
+                ];
+        return { sessions: rows, nextCursor: `page${page + 1}` };
+      },
+    );
+
+    await act(async () => {
+      root.render(<Probe liveStateEnabled />);
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    });
+    const poll = async () => {
+      await act(async () => {
+        store.commitWorkspaceRefresh(
+          await store.stageWorkspaceRefresh('/work/collapsed'),
+        );
+        for (let i = 0; i < 20; i += 1) await Promise.resolve();
+      });
+    };
+    const surfacedIds = () => sessions.map((session) => session.sessionId);
+    for (
+      let i = 0;
+      i < 30 && !surfacedIds().includes('early-waiting');
+      i += 1
+    ) {
+      await poll();
+    }
+    expect(surfacedIds()).toContain('early-waiting');
+
+    // The chain has settled on page 2. A second session now starts waiting on
+    // page 9: the needed scope is unchanged and no page has committed, so only
+    // a live-state pass announces it. The root is re-read on every reconcile
+    // and its commit re-derives the chain, so the walk resumes and reaches it.
+    await act(async () => {
+      store.applyLiveState('/work/collapsed', [
+        live('early-waiting'),
+        live('late-waiting'),
+      ]);
+      for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    });
+    for (let i = 0; i < 30 && !surfacedIds().includes('late-waiting'); i += 1) {
+      await poll();
+    }
+    expect(surfacedIds()).toEqual(
+      expect.arrayContaining(['early-waiting', 'late-waiting']),
+    );
+    expect(
+      listSessionsByCwd.mock.calls.filter(
+        ([, options]) => (options as { cursor?: string }).cursor === 'page9',
+      ),
+    ).toHaveLength(1);
+
+    release();
+    unsubscribe();
+  });
+
   it.each([
     [
       'user question',
