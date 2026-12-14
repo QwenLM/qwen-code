@@ -84,6 +84,14 @@ class ManagedSessionStoreControllerTest {
         assertThat(grant.suspensionPlacementRelease()).isFalse();
         assertThat(grant.ephemeralTextDeltas()).isFalse();
         assertThat(grant.actionParkIdleMs()).isNull();
+        assertThat(grant.bootLease()).isFalse();
+
+        // The store sets the boot lease per writer; every capability the controller adds keeps it.
+        properties.getActionParking().setEnabled(true);
+        ReflectionTestUtils.setField(controller, "wakeDispatch", true);
+        when(store.renewWriter(any(), any(), any(), any(), any())).thenReturn(grant.withBootLease());
+        assertThat(controller.renew(tenant, "session", "token", null, new HttpHeaders()).bootLease()).isTrue();
+        assertThat(controller.acquire(tenant, "session", "token", null, new HttpHeaders()).bootLease()).isFalse();
     }
 
     @Test
