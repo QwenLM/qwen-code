@@ -1,0 +1,182 @@
+# Slim persisted `ui_telemetry` and converge metadata re-anchors
+
+[English](slim-persisted-ui-telemetry.md) | [简体中文](slim-persisted-ui-telemetry.zh-CN.md)
+
+- Status: implemented (write-side slimming); re-anchor convergence audited and
+  deliberately kept (see [Re-anchor boundary](#re-anchor-boundary)).
+- Date: 2026-12-14.
+- Scope: PR 3 of the "large transcript 413 / size governance" series. Write-side
+  only. No Rust source or vendored binary changes.
+
+## Problem
+
+After the historical `attribution_snapshot` payloads are stripped (PR 1), real
+long sessions still grow from two durable sources:
+
+1. `system:ui_telemetry` records. In the measured session
+   `e001ca26-5f7f-4603-a71d-33652bfed8f9` they are **52,131 records /
+   54,994,466 bytes (52.45 MiB)**, roughly a third of the remaining transcript.
+   Two fields duplicate content that is already persisted elsewhere:
+   - `qwen-code.tool_call.function_args` — the full tool arguments, already
+     stored on the preceding `assistant` `functionCall` part. Single records
+     reach tens of KiB.
+   - `qwen-code.api_response.response_text` — the full reply text, already
+     stored on the `assistant` message.
+2. `custom_title` / `session_source` re-anchors written every
+   `METADATA_REANCHOR_BYTES = 32 * 1024` of growth.
+
+This PR removes the duplicated telemetry payloads from the **persisted mirror
+only** and audits whether the re-anchor cadence can be reduced without breaking
+the catalog's tail-window contract.
+
+## Consumer audit (done before any change)
+
+Every read-side consumer of persisted `system:ui_telemetry` was inspected. The
+table lists the fields each consumer actually reads back from the transcript.
+
+| Consumer                                                                                      | Fields read from persisted `uiEvent`                                                                                                                                                                                                                                                                                                                                           | Reads `function_args` / `response_text`? |
+| --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------- |
+| Rust `vendor/session-scan/src/usage.rs` (`parse_ui_event_object`, `apply_ui_telemetry_event`) | `event.name`, `event.timestamp`, `execution_id`, `model`, `duration_ms`, `input/output/cached/thoughts/total_token_count`, `function_name`, `success`, `metadata.model_added_lines`, `metadata.model_removed_lines`; every other key is `skip_value`                                                                                                                           | No                                       |
+| Rust `turn_projection.rs`                                                                     | `hook_lifecycle` contract + `prompt_id`; other `ui_telemetry` is pass-through/collapsed                                                                                                                                                                                                                                                                                        | No                                       |
+| Rust `transcript_select.rs`                                                                   | `event.name` (lifecycle detection), hook lifecycle ids, `prompt_id`                                                                                                                                                                                                                                                                                                            | No                                       |
+| Rust `prune.rs` (`p_prune_ui_telemetry`)                                                      | keeps only `event.name` + `prompt_id` for non-hook events; `hook_lifecycle` kept whole                                                                                                                                                                                                                                                                                         | No                                       |
+| Rust `export.rs`                                                                              | subtype whitelist only                                                                                                                                                                                                                                                                                                                                                         | No                                       |
+| `services/usageHistoryService.ts` → `telemetry/uiTelemetry.ts` (`UiTelemetryService`)         | `event.name`, `event.timestamp`, `execution_id`, `model`, `duration_ms`, token counts, `function_name`, `success`, `decision`, `duration_attributed_ms`, `duration_overlap_ms`, `metadata.model_added_lines/removed_lines`, subagent identity, `prompt_id`                                                                                                                     | No                                       |
+| `services/session-transcript-reader.ts`                                                       | collects non-lifecycle `uiEvent`s into `UiTelemetryService` replay (same fields as above)                                                                                                                                                                                                                                                                                      | No                                       |
+| `services/session-turn-state.ts`                                                              | `parseHookLifecycle` + `prompt_id`                                                                                                                                                                                                                                                                                                                                             | No                                       |
+| `acp-bridge/src/transcript-replay.ts` (`parseTelemetryTiming`, lifecycle parsers)             | `event.name`, `duration_ms`, `response_id`, `prompt_id`, `subagent_id`, `call_id`, `function_name`, `status`, `started_at_ms`/`started_at`, `ttft_ms`, `first_visible_offset_ms`, `model`, `event.timestamp`, `execution_id`, `permission_classifier`; `parseTelemetryTiming` explicitly leaves `response_text`/`function_args` behind (pinned by `transcript-replay.test.ts`) | No                                       |
+| `cli/src/acp-integration/session/history-replayer.ts`                                         | delegates to `transcript-replay.ts`                                                                                                                                                                                                                                                                                                                                            | No                                       |
+| `utils/message-group-deletion.ts` (`telemetryRecordIdentity`)                                 | `permission_classifier`, `tool_api_overlap_adjustment`, `subagent_id`, `prompt_id`/`promptId`, `call_id`/`callId`                                                                                                                                                                                                                                                              | No                                       |
+| `vscode-ide-companion/src/services/qwenAgentManager.ts`                                       | `event.name`, `function_name`, `status`, `duration_ms`, `status_code`                                                                                                                                                                                                                                                                                                          | No                                       |
+| `agents/agent-transcript.ts`                                                                  | producer of `tool_lifecycle` (write side)                                                                                                                                                                                                                                                                                                                                      | n/a                                      |
+| `services/tokenUsageService.ts`                                                               | consumes the **live** `ApiResponseEvent`, writes its own monthly ledger; does not read persisted `ui_telemetry`                                                                                                                                                                                                                                                                | n/a                                      |
+
+The OTel/RUM/span paths (`telemetry/loggers.ts`, `log-to-span-processor.ts`,
+`qwen-logger.ts`) read the **live in-memory** event, not the persisted mirror,
+and already exclude `function_args`/`response_text` from spans/RUM. They are
+unaffected because this PR never mutates the live event.
+
+### Stripped fields (persisted copy only)
+
+| Event                    | Field removed   | Why it is safe                                                                          |
+| ------------------------ | --------------- | --------------------------------------------------------------------------------------- |
+| `qwen-code.tool_call`    | `function_args` | Duplicates the `assistant` `functionCall.args`; no consumer in the table reads it back. |
+| `qwen-code.api_response` | `response_text` | Duplicates the `assistant` message text; no consumer reads it back.                     |
+
+### Kept fields (byte-for-byte)
+
+- All token counts, `duration_ms`, `duration_attributed_ms`,
+  `duration_overlap_ms`, `started_at_ms`, `ttft_ms`, `generation_ms`,
+  `first_visible_offset_ms`.
+- Identity: `execution_id`/`executionId`, `call_id`/`callId`, `function_name`,
+  `prompt_id`/`promptId`, `response_id`, `model`, `auth_type`, `status`,
+  `success`, `decision`, subagent identity, `permission_classifier`,
+  `tool_api_overlap_adjustment`.
+- `tool_call.metadata` diff stats (small, numeric; `model_added_lines` /
+  `model_removed_lines` are consumed by both the JS and Rust usage paths).
+- `api_error` kept whole: `error_message` is short and display-relevant,
+  `failure_reason` is a consumed display-safe code; no large redundant payload.
+- The entire `request_lifecycle`, `tool_lifecycle`, `hook_lifecycle` contracts
+  (strict parsers; every field is consumed). These events are already compact.
+
+## Solution
+
+New pure helper
+`packages/core/src/services/ui-telemetry-persistence-slim.ts`:
+
+```ts
+slimUiTelemetryEventForPersistence(uiEvent): PersistableUiTelemetryEvent
+```
+
+- Returns a **new object** for `tool_call` / `api_response` with the duplicated
+  field deleted; returns the input unchanged for every other event.
+- **Never mutates the input**, so the live event still feeds OTel / RUM / the UI
+  telemetry stream with its full payload. Only the persisted mirror is slimmed.
+
+`ChatRecordingService.recordUiTelemetryEvent()` delegates with a one-line wrap
+of the stored `systemPayload.uiEvent`; all gating/identity logic continues to
+read the original event. The file stays within its
+`scripts/ts-file-size-ratchet.json` ceiling (5912 lines).
+
+## Re-anchor boundary
+
+`METADATA_REANCHOR_BYTES = 32 * 1024` re-anchors `custom_title` and
+`session_source` so the catalog can find them in a bounded window. The audit
+established why the cadence is **kept unchanged** in this PR:
+
+- `catalog.rs` reads `custom_title` from the **tail 64 KiB** window first, then
+  falls back to the head 64 KiB window, and only then to the `.title.json`
+  sidecar. `session_source` is read from the head (bounded continuation) with a
+  tail fallback. For a transcript whose title/source sits outside both windows
+  and has no sidecar, the periodic re-anchor is the only discovery path.
+- `session_source` has **no sidecar**. `chatRecordingService.test.ts`
+  ("reanchors session source after more than the tail window is appended")
+  pins the re-anchor after a 65 KiB append even when the source was recorded
+  early. Removing it would break that contract.
+- `custom_title` does have a sidecar, and both catalog readers (Rust and the JS
+  fallback `buildSessionListItemFromRecords`) fall back to a non-`prompt`
+  sidecar. A sidecar-gated skip of the _periodic_ title re-anchor is therefore
+  feasible in principle, **but**:
+  - the sidecar truncates display names to 256 code points
+    (`MAX_DISPLAY_NAME_CHARS`), so it is not authoritative for longer titles;
+  - `session-writer-lease.test.ts` ("restores and re-anchors a persisted title
+    outside the active UUID chain") pins the **resume-forced** re-anchor on a
+    real filesystem where the sidecar already matches — the forced anchor and a
+    periodic anchor are indistinguishable without new recorder state;
+  - `chatRecordingService.ts` has only **one line** of ratchet headroom
+    (5911/5912), consumed by the slim delegation import. A safe gated skip
+    needs a forced-resume bypass field plus guard logic that does not fit.
+
+Decision: keep re-anchoring byte-for-byte (zero regression). A follow-up may
+introduce a sidecar-gated periodic skip with an explicit resume-forced bypass
+once line budget is freed by extracting re-anchor policy into a helper module.
+This boundary is recorded rather than silently breaking the tail-window
+contract.
+
+## Validation
+
+- `npm run build --workspace=@qwen-code/qwen-code-core` and `npm run typecheck`.
+- New unit test `ui-telemetry-persistence-slim.test.ts` (10 cases): stripped
+  fields, kept fields, immutability, lifecycle pass-through, `api_error`
+  pass-through, `structured_output` redacted args.
+- Consumer regression: `chatRecordingService.test.ts`,
+  `chatRecordingService.customTitle.test.ts`,
+  `chatRecordingService.autoTitle.test.ts`, `usageHistoryService.test.ts`,
+  `message-group-deletion.test.ts`, `acp-bridge/transcript-replay.test.ts`,
+  `cli/history-replayer` and the Rust parity tests.
+- Real-corpus A/B on a **frozen snapshot** of `e001ca26-…` (160.46 MiB, sha256
+  `b07ecfb41c819ec1961e2a654987f1e84ce0f5b9d27c090c408687cc0cadf906`; the source
+  session is live, so it is copied once to keep the measurement reproducible):
+  the "after" arm passes every persisted `uiEvent` through the production
+  helper; readers run on both arms.
+
+### Measured A/B (frozen snapshot of real session `e001ca26-…`)
+
+| Metric                                           | Before                  | After       | Delta                      |
+| ------------------------------------------------ | ----------------------- | ----------- | -------------------------- |
+| Total `.jsonl` bytes                             | 168,256,249             | 161,353,208 | −6,903,041 (−4.103%)       |
+| `ui_telemetry` bytes                             | 54,994,466              | 48,091,425  | −6,903,041 (−12.552%)      |
+| `ui_telemetry` records                           | 52,131                  | 52,131      | 0 (record count unchanged) |
+| `tool_call` / `api_response` / lifecycle records | 11,296 / 5,472 / 34,551 | same        | —                          |
+
+Equivalence (before vs after, field-for-field):
+
+- Round-trip fidelity: 52,131 / 52,131 `ui_telemetry` lines re-serialize
+  byte-identically apart from the removed fields (0 anomalies).
+- Rust `summarize-usage`: identical (file-identity snapshot tokens excluded).
+  Sample: 7 models, 11,296 tool calls (10,698 success / 598 fail), 34,062 lines
+  added / 4,700 removed, 6,284 request execution ids.
+- JS `UiTelemetryService.getMetrics()`: identical.
+- ACP replay (`createTranscriptReplayMachine`, `includeTiming: true`):
+  69,287 records projected, **0 emission mismatches**; 17,549 timing frames in
+  each arm and hook/tool/request lifecycle updates identical (9,208 hook
+  lifecycle events in each arm).
+
+## Constraints / compatibility
+
+- No change to Rust `packages/core/vendor/session-scan/**` or the four vendored
+  binaries.
+- No change to `recordToolResult` (PR 4), the compactor / `sessions` commands /
+  `session-compact.ts` (PR 1), or `packages/web-shell/**` (PR 2).
+- Existing transcripts are untouched; only newly persisted records are slimmed.
+  Readers tolerate the absent fields, so old and new records coexist.

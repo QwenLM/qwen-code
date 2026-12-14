@@ -1,0 +1,143 @@
+# 精简持久化 `ui_telemetry` 并收敛元数据重锚
+
+[English](slim-persisted-ui-telemetry.md) | [简体中文](slim-persisted-ui-telemetry.zh-CN.md)
+
+- 状态：已实现（写侧精简）；重锚收敛已审计并刻意保留（见[重锚边界](#重锚边界)）。
+- 日期：2026-12-14。
+- 范围：「大 Transcript 413 / 体积治理」系列的 PR 3。仅写侧。不改 Rust 源码或预编译二进制。
+
+## 问题
+
+剥离历史 `attribution_snapshot` 载荷（PR 1）后，真实长会话仍由两个持久化源持续膨胀：
+
+1. `system:ui_telemetry` 记录。在实测会话
+   `e001ca26-5f7f-4603-a71d-33652bfed8f9` 中为 **52,131 条 /
+   54,994,466 字节（52.45 MiB）**，约占剩余转录的三分之一。其中两个字段重复了已在别处持久化的内容：
+   - `qwen-code.tool_call.function_args`——完整工具参数，已存于前一条 `assistant`
+     的 `functionCall` part。单条可达数十 KiB。
+   - `qwen-code.api_response.response_text`——完整回复文本，已存于 `assistant` 消息。
+2. 每增长 `METADATA_REANCHOR_BYTES = 32 * 1024` 就写入的
+   `custom_title` / `session_source` 重锚。
+
+本 PR 仅从**持久化副本**中移除重复的遥测载荷，并审计重锚节奏能否在不破坏目录尾部窗口契约的前提下收敛。
+
+## 消费者审计（动手前完成）
+
+逐一核查了持久化 `system:ui_telemetry` 的全部读侧消费者。下表列出每个消费者实际从转录回读的字段。
+
+| 消费者                                                                                         | 从持久化 `uiEvent` 回读的字段                                                                                                                                                                                                                                                                                                                                        | 是否读 `function_args` / `response_text`？ |
+| ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| Rust `vendor/session-scan/src/usage.rs`（`parse_ui_event_object`、`apply_ui_telemetry_event`） | `event.name`、`event.timestamp`、`execution_id`、`model`、`duration_ms`、`input/output/cached/thoughts/total_token_count`、`function_name`、`success`、`metadata.model_added_lines`、`metadata.model_removed_lines`；其余键一律 `skip_value`                                                                                                                         | 否                                         |
+| Rust `turn_projection.rs`                                                                      | `hook_lifecycle` 契约 + `prompt_id`；其余 `ui_telemetry` 透传/折叠                                                                                                                                                                                                                                                                                                   | 否                                         |
+| Rust `transcript_select.rs`                                                                    | `event.name`（生命周期判定）、hook 生命周期 id、`prompt_id`                                                                                                                                                                                                                                                                                                          | 否                                         |
+| Rust `prune.rs`（`p_prune_ui_telemetry`）                                                      | 非 hook 事件仅保留 `event.name` + `prompt_id`；`hook_lifecycle` 整体保留                                                                                                                                                                                                                                                                                             | 否                                         |
+| Rust `export.rs`                                                                               | 仅 subtype 白名单                                                                                                                                                                                                                                                                                                                                                    | 否                                         |
+| `services/usageHistoryService.ts` → `telemetry/uiTelemetry.ts`（`UiTelemetryService`）         | `event.name`、`event.timestamp`、`execution_id`、`model`、`duration_ms`、token 计数、`function_name`、`success`、`decision`、`duration_attributed_ms`、`duration_overlap_ms`、`metadata.model_added_lines/removed_lines`、subagent 身份、`prompt_id`                                                                                                                 | 否                                         |
+| `services/session-transcript-reader.ts`                                                        | 将非生命周期 `uiEvent` 汇入 `UiTelemetryService` 回放（字段同上）                                                                                                                                                                                                                                                                                                    | 否                                         |
+| `services/session-turn-state.ts`                                                               | `parseHookLifecycle` + `prompt_id`                                                                                                                                                                                                                                                                                                                                   | 否                                         |
+| `acp-bridge/src/transcript-replay.ts`（`parseTelemetryTiming`、生命周期解析器）                | `event.name`、`duration_ms`、`response_id`、`prompt_id`、`subagent_id`、`call_id`、`function_name`、`status`、`started_at_ms`/`started_at`、`ttft_ms`、`first_visible_offset_ms`、`model`、`event.timestamp`、`execution_id`、`permission_classifier`；`parseTelemetryTiming` 明确把 `response_text`/`function_args` 留在原地（由 `transcript-replay.test.ts` 钉住） | 否                                         |
+| `cli/src/acp-integration/session/history-replayer.ts`                                          | 委托给 `transcript-replay.ts`                                                                                                                                                                                                                                                                                                                                        | 否                                         |
+| `utils/message-group-deletion.ts`（`telemetryRecordIdentity`）                                 | `permission_classifier`、`tool_api_overlap_adjustment`、`subagent_id`、`prompt_id`/`promptId`、`call_id`/`callId`                                                                                                                                                                                                                                                    | 否                                         |
+| `vscode-ide-companion/src/services/qwenAgentManager.ts`                                        | `event.name`、`function_name`、`status`、`duration_ms`、`status_code`                                                                                                                                                                                                                                                                                                | 否                                         |
+| `agents/agent-transcript.ts`                                                                   | `tool_lifecycle` 的生产者（写侧）                                                                                                                                                                                                                                                                                                                                    | 不适用                                     |
+| `services/tokenUsageService.ts`                                                                | 消费**实时** `ApiResponseEvent`，写自己的月度账本；不读持久化 `ui_telemetry`                                                                                                                                                                                                                                                                                         | 不适用                                     |
+
+OTel/RUM/span 路径（`telemetry/loggers.ts`、`log-to-span-processor.ts`、
+`qwen-logger.ts`）读的是**实时内存**事件而非持久化副本，且本就把
+`function_args`/`response_text` 排除在 span/RUM 之外。本 PR 从不改实时事件，故它们不受影响。
+
+### 剥离字段（仅持久化副本）
+
+| 事件                     | 移除字段        | 安全依据                                                    |
+| ------------------------ | --------------- | ----------------------------------------------------------- |
+| `qwen-code.tool_call`    | `function_args` | 重复 `assistant` 的 `functionCall.args`；表中无消费者回读。 |
+| `qwen-code.api_response` | `response_text` | 重复 `assistant` 消息文本；无消费者回读。                   |
+
+### 保留字段（逐字节）
+
+- 全部 token 计数、`duration_ms`、`duration_attributed_ms`、
+  `duration_overlap_ms`、`started_at_ms`、`ttft_ms`、`generation_ms`、
+  `first_visible_offset_ms`。
+- 身份字段：`execution_id`/`executionId`、`call_id`/`callId`、`function_name`、
+  `prompt_id`/`promptId`、`response_id`、`model`、`auth_type`、`status`、
+  `success`、`decision`、subagent 身份、`permission_classifier`、
+  `tool_api_overlap_adjustment`。
+- `tool_call.metadata` diff 统计（小且为数值；`model_added_lines` /
+  `model_removed_lines` 被 JS 与 Rust 用量路径共同消费）。
+- `api_error` 整体保留：`error_message` 短小且与展示相关，`failure_reason`
+  是被消费的展示安全码；无大冗余载荷。
+- `request_lifecycle`、`tool_lifecycle`、`hook_lifecycle` 契约整体保留
+  （严格解析器，每个字段都被消费）。这些事件本就紧凑。
+
+## 方案
+
+新增纯函数
+`packages/core/src/services/ui-telemetry-persistence-slim.ts`：
+
+```ts
+slimUiTelemetryEventForPersistence(uiEvent): PersistableUiTelemetryEvent
+```
+
+- 对 `tool_call` / `api_response` 返回删除重复字段后的**新对象**；对其余事件原样返回输入。
+- **绝不 mutate 输入**，故实时事件仍以完整载荷喂给 OTel / RUM / UI 遥测流。仅持久化副本被精简。
+
+`ChatRecordingService.recordUiTelemetryEvent()` 以一行包裹所存
+`systemPayload.uiEvent` 完成委托；所有 gating/身份逻辑继续读原事件。该文件保持在
+`scripts/ts-file-size-ratchet.json` 上限（5912 行）之内。
+
+## 重锚边界
+
+`METADATA_REANCHOR_BYTES = 32 * 1024` 重锚 `custom_title` 与
+`session_source`，使目录能在有界窗口内找到它们。审计确立本 PR **保持不变**的原因：
+
+- `catalog.rs` 先从**尾部 64 KiB** 窗口读 `custom_title`，再回退头部 64 KiB
+  窗口，最后才回退 `.title.json` sidecar。`session_source` 从头部读（有界续读）并带尾部回退。对于标题/来源落在两个窗口之外且无 sidecar 的转录，周期重锚是唯一发现路径。
+- `session_source` **没有 sidecar**。`chatRecordingService.test.ts`
+  （「reanchors session source after more than the tail window is appended」）钉住了即便来源早早记录、在追加 65 KiB 后仍要重锚。移除会破坏该契约。
+- `custom_title` 确有 sidecar，且两个目录读取方（Rust 与 JS 回退
+  `buildSessionListItemFromRecords`）都会回退到非 `prompt` 的 sidecar。因此对*周期*标题重锚做 sidecar 门控跳过原则上可行，**但**：
+  - sidecar 把展示名截断到 256 码点（`MAX_DISPLAY_NAME_CHARS`），对更长标题并非权威；
+  - `session-writer-lease.test.ts`（「restores and re-anchors a persisted title
+    outside the active UUID chain」）在真实文件系统上钉住了**恢复强制**重锚——此时 sidecar 已匹配；没有新的录制器状态就无法区分强制锚与周期锚；
+  - `chatRecordingService.ts` 仅有**一行**棘轮余量（5911/5912），已被精简委托的 import 占用。安全的门控跳过需要一个恢复强制 bypass 字段加守卫逻辑，放不进去。
+
+决策：逐字节保留重锚（零回归）。后续可在把重锚策略外提为辅助模块腾出行预算后，引入带显式恢复强制 bypass 的 sidecar 门控周期跳过。此处记录边界，而非静默破坏尾部窗口契约。
+
+## 验证
+
+- `npm run build --workspace=@qwen-code/qwen-code-core` 与 `npm run typecheck`。
+- 新单测 `ui-telemetry-persistence-slim.test.ts`（10 例）：剥离字段、保留字段、不可变性、生命周期透传、`api_error` 透传、`structured_output` 脱敏参数。
+- 消费者回归：`chatRecordingService.test.ts`、
+  `chatRecordingService.customTitle.test.ts`、
+  `chatRecordingService.autoTitle.test.ts`、`usageHistoryService.test.ts`、
+  `message-group-deletion.test.ts`、`acp-bridge/transcript-replay.test.ts`、
+  `cli/history-replayer` 与 Rust parity 测试。
+- 真实语料 A/B（`e001ca26-…` 的**冻结快照**，160.46 MiB，sha256
+  `b07ecfb41c819ec1961e2a654987f1e84ce0f5b9d27c090c408687cc0cadf906`；源会话是活的，故先复制一份以保证可复现）：「改后」臂把每条持久化 `uiEvent`
+  过一遍生产辅助函数；两臂各跑全部读取方。
+
+### 实测 A/B（真实会话 `e001ca26-…` 的冻结快照）
+
+| 指标                                        | 改前                    | 改后        | 差值                   |
+| ------------------------------------------- | ----------------------- | ----------- | ---------------------- |
+| 总 `.jsonl` 字节                            | 168,256,249             | 161,353,208 | −6,903,041（−4.103%）  |
+| `ui_telemetry` 字节                         | 54,994,466              | 48,091,425  | −6,903,041（−12.552%） |
+| `ui_telemetry` 记录数                       | 52,131                  | 52,131      | 0（记录数不变）        |
+| `tool_call` / `api_response` / 生命周期记录 | 11,296 / 5,472 / 34,551 | 相同        | —                      |
+
+等价性（改前 vs 改后，逐字段）：
+
+- 往返保真：52,131 / 52,131 条 `ui_telemetry` 行除被移除字段外逐字节重序列化一致（0 异常）。
+- Rust `summarize-usage`：一致（排除文件专属快照令牌）。样本：7 个模型、11,296
+  次工具调用（10,698 成功 / 598 失败）、34,062 行新增 / 4,700 行删除、6,284 个请求 execution id。
+- JS `UiTelemetryService.getMetrics()`：一致。
+- ACP 回放（`createTranscriptReplayMachine`，`includeTiming: true`）：
+  投影 69,287 条记录，**0 处 emission 不一致**；两臂各 17,549 个 timing frame，
+  hook/tool/request 生命周期更新一致（两臂各 9,208 条 hook 生命周期事件）。
+
+## 约束 / 兼容性
+
+- 不改 Rust `packages/core/vendor/session-scan/**` 或四枚预编译二进制。
+- 不改 `recordToolResult`（PR 4）、压缩器 / `sessions` 命令 /
+  `session-compact.ts`（PR 1）、`packages/web-shell/**`（PR 2）。
+- 既有转录不动；仅新持久化的记录被精简。读取方容忍缺失字段，故新旧记录共存。
