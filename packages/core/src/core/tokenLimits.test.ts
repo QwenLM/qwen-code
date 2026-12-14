@@ -317,6 +317,45 @@ describe('tokenLimit', () => {
       expect(tokenLimit('qwen2.5')).toBe(262144);
       expect(tokenLimit('qwen-vl-max-latest')).toBe(262144);
     });
+
+    it('should gate commercial 1M Qwen rules on DashScope / Qwen endpoints', () => {
+      const localBaseUrl = 'http://127.0.0.1:8080/v1';
+      const customBaseUrl = 'https://llm.example.com/v1';
+      const dashscopeBaseUrl =
+        'https://dashscope.aliyuncs.com/compatible-mode/v1';
+      const subscriptionBaseUrl = 'https://api.qwen.ai/compatible-mode/v1';
+
+      // Local / custom OpenAI-compatible endpoints must not inherit commercial
+      // 1M windows for Qwen3.x/4.x ids absent from models.dev (#13415).
+      expect(
+        tokenLimit('Qwen/Qwen3.6-35B-A3B-Q4_K_M', 'input', {
+          baseUrl: localBaseUrl,
+        }),
+      ).toBe(262144);
+      expect(
+        tokenLimit('Qwen/Qwen3.5-9B', 'input', { baseUrl: localBaseUrl }),
+      ).toBe(262144);
+      expect(
+        tokenLimit('qwen3.7-plus', 'input', { baseUrl: customBaseUrl }),
+      ).toBe(262144);
+      expect(
+        tokenLimit('Qwen/Qwen4-35B-A3B', 'input', { baseUrl: localBaseUrl }),
+      ).toBe(262144);
+      expect(
+        tokenLimit('coder-model', 'input', { baseUrl: localBaseUrl }),
+      ).toBe(DEFAULT_TOKEN_LIMIT);
+
+      // DashScope / Qwen commercial endpoints keep the 1M commercial rules.
+      expect(
+        tokenLimit('qwen3.7-plus', 'input', { baseUrl: dashscopeBaseUrl }),
+      ).toBe(1000000);
+      expect(
+        tokenLimit('qwen4-max', 'input', { baseUrl: subscriptionBaseUrl }),
+      ).toBe(1000000);
+      expect(
+        tokenLimit('coder-model', 'input', { baseUrl: dashscopeBaseUrl }),
+      ).toBe(1000000);
+    });
   });
 
   describe('DeepSeek', () => {

@@ -5,15 +5,24 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { discoverProviderModels } from '../model-discovery.js';
+import { FetchError } from '../../utils/fetch.js';
+import {
+  discoverProviderModels,
+  isProbeableLocalBaseUrl,
+  probeServerContextWindow,
+} from '../model-discovery.js';
 
 const { fetchWithPolicyMock } = vi.hoisted(() => ({
   fetchWithPolicyMock: vi.fn(),
 }));
 
-vi.mock('../../utils/fetch.js', () => ({
-  fetchWithPolicy: fetchWithPolicyMock,
-}));
+vi.mock('../../utils/fetch.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../utils/fetch.js')>();
+  return {
+    ...actual,
+    fetchWithPolicy: fetchWithPolicyMock,
+  };
+});
 
 function response(body: unknown, status = 200) {
   return {
@@ -331,5 +340,176 @@ describe('discoverProviderModels', () => {
       expect.any(String),
       expect.objectContaining({ signal: controller.signal }),
     );
+  });
+
+  it('extracts served context window metadata without overriding static presets or persisting n_ctx_train', async () => {
+    await expect(
+      discoverFrom([
+        { id: 'vllm-model', max_model_len: 131_072 },
+        { id: 'openrouter-model', context_length: 65_536 },
+        { id: 'gateway-model', max_context_length: 32_768 },
+        { id: 'groq-model', context_window: 16_384 },
+        { id: 'direct-nctx', n_ctx: 8_192 },
+        { id: 'llama-train-only', meta: { n_ctx_train: 262_144 } },
+        { id: 'known-a', max_model_len: 999_999 },
+        { id: 'known-b', max_model_len: 131_072 },
+        { id: 'invalid-ctx', max_model_len: 100 },
+      ]),
+    ).resolves.toEqual([
+      { id: 'vllm-model', contextWindowSize: 131_072 },
+      { id: 'openrouter-model', contextWindowSize: 65_536 },
+      { id: 'gateway-model', contextWindowSize: 32_768 },
+      { id: 'groq-model', contextWindowSize: 16_384 },
+      { id: 'direct-nctx', contextWindowSize: 8_192 },
+      { id: 'llama-train-only' },
+      { id: 'known-a', contextWindowSize: 1000 },
+      { id: 'known-b', enableThinking: true, contextWindowSize: 131_072 },
+      { id: 'invalid-ctx' },
+    ]);
+  });
+});
+
+describe('isProbeableLocalBaseUrl', () => {
+  it.each([
+    ['http://127.0.0.1:8080/v1', true],
+    ['http://localhost:11434/v1', true],
+    ['http://[::1]:8080/v1', true],
+    ['http://192.168.1.42:8000/v1', true],
+    ['http://10.0.0.5:8000/v1', true],
+    ['http://host.docker.internal:8080/v1', true],
+    ['https://api.openai.com/v1', false],
+    ['https://dashscope.aliyuncs.com/compatible-mode/v1', false],
+    ['https://idealab.alibaba-inc.com/api/openai/v1', false],
+    ['http://169.254.169.254/v1', false],
+    ['http://[::ffff:169.254.169.254]/v1', false],
+    ['http://[fd00:ec2::254]/v1', false],
+    ['http://metadata.google.internal/v1', false],
+    ['http://metadata/v1', false],
+    ['http://instance-data/v1', false],
+    ['http://0.0.0.0:8080/v1', false],
+    ['http://user:pass@127.0.0.1:8080/v1', false],
+    ['ftp://127.0.0.1/v1', false],
+  ])('classifies %s as probeable=%s', (url, expected) => {
+    expect(isProbeableLocalBaseUrl(url)).toBe(expected);
+  });
+});
+
+describe('probeServerContextWindow', () => {
+  beforeEach(() => {
+    fetchWithPolicyMock.mockReset();
+  });
+
+  it('returns served max_model_len from /v1/models without querying /props', async () => {
+    fetchWithPolicyMock.mockResolvedValueOnce(
+      response({
+        data: [{ id: 'Qwen/Qwen3.6-35B-A3B', max_model_len: 131_072 }],
+      }),
+    );
+
+    await expect(
+      probeServerContextWindow({
+        baseUrl: 'http://127.0.0.1:8000/v1',
+        modelId: 'Qwen/Qwen3.6-35B-A3B',
+      }),
+    ).resolves.toBe(131_072);
+
+    expect(fetchWithPolicyMock).toHaveBeenCalledTimes(1);
+    expect(fetchWithPolicyMock).toHaveBeenCalledWith(
+      'http://127.0.0.1:8000/v1/models',
+      expect.objectContaining({ maxRedirects: 0, retryTransient: false }),
+    );
+  });
+
+  it('prefers llama.cpp /props default_generation_settings.n_ctx over /v1/models meta.n_ctx_train', async () => {
+    fetchWithPolicyMock
+      .mockResolvedValueOnce(
+        response({
+          data: [
+            {
+              id: 'Qwen3.6-35B-A3B-Q4_K_M.gguf',
+              meta: { n_ctx_train: 262_144 },
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        response({
+          default_generation_settings: { n_ctx: 65_536 },
+        }),
+      );
+
+    await expect(
+      probeServerContextWindow({
+        baseUrl: 'http://127.0.0.1:8080/v1',
+        apiKey: 'local-token',
+        modelId: 'Qwen/Qwen3.6-35B-A3B',
+      }),
+    ).resolves.toBe(65_536);
+
+    expect(fetchWithPolicyMock).toHaveBeenNthCalledWith(
+      1,
+      'http://127.0.0.1:8080/v1/models',
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: 'Bearer local-token',
+        }),
+      }),
+    );
+    expect(fetchWithPolicyMock).toHaveBeenNthCalledWith(
+      2,
+      'http://127.0.0.1:8080/props',
+      expect.objectContaining({
+        maxRedirects: 0,
+        retryTransient: false,
+      }),
+    );
+  });
+
+  it('falls back to /v1/models meta.n_ctx_train when /props is unavailable', async () => {
+    fetchWithPolicyMock
+      .mockResolvedValueOnce(
+        response({
+          data: [
+            {
+              id: 'Qwen/Qwen3.6-35B-A3B-Q4_K_M',
+              meta: { n_ctx_train: 262_144 },
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(response({}, 404));
+
+    await expect(
+      probeServerContextWindow({
+        baseUrl: 'http://127.0.0.1:8080/v1',
+        modelId: 'Qwen/Qwen3.6-35B-A3B-Q4_K_M',
+      }),
+    ).resolves.toBe(262_144);
+  });
+
+  it('short-circuits without querying /props when /v1/models fails at connection level', async () => {
+    fetchWithPolicyMock.mockRejectedValueOnce(
+      new FetchError('connect ECONNREFUSED', 'ECONNREFUSED'),
+    );
+
+    await expect(
+      probeServerContextWindow({
+        baseUrl: 'http://127.0.0.1:8080/v1',
+        modelId: 'Qwen/Qwen3.6-35B-A3B',
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(fetchWithPolicyMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips probing for non-local public URLs', async () => {
+    await expect(
+      probeServerContextWindow({
+        baseUrl: 'https://openrouter.ai/api/v1',
+        modelId: 'qwen/qwen3.6-plus',
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(fetchWithPolicyMock).not.toHaveBeenCalled();
   });
 });

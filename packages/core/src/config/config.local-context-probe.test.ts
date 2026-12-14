@@ -1,0 +1,229 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AuthType } from '../core/contentGenerator.js';
+import { Config } from './config.js';
+
+vi.mock('../core/contentGenerator.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../core/contentGenerator.js')>();
+  return {
+    ...actual,
+    createContentGenerator: vi.fn().mockResolvedValue({
+      generateContent: vi.fn(),
+      generateContentStream: vi.fn(),
+      countTokens: vi.fn(),
+      embedContent: vi.fn(),
+    }),
+  };
+});
+
+async function startMockServer(
+  handler: http.RequestListener,
+): Promise<{ baseUrl: string; close: () => Promise<void> }> {
+  const server = http.createServer(handler);
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const { port } = server.address() as AddressInfo;
+  return {
+    baseUrl: `http://127.0.0.1:${port}/v1`,
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
+      }),
+  };
+}
+
+describe('Config.refreshAuth local OpenAI-compatible context window probing (#13415)', () => {
+  let activeClose: (() => Promise<void>) | undefined;
+
+  afterEach(async () => {
+    if (activeClose) {
+      await activeClose();
+      activeClose = undefined;
+    }
+  });
+
+  it('adopts llama.cpp /props n_ctx over /v1/models meta.n_ctx_train and inferred limits', async () => {
+    const requests: string[] = [];
+    const server = await startMockServer((req, res) => {
+      requests.push(req.url ?? '');
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url === '/v1/models') {
+        res.end(
+          JSON.stringify({
+            data: [
+              {
+                id: 'Qwen/Qwen3.6-35B-A3B-Q4_K_M',
+                meta: { n_ctx_train: 262_144 },
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      if (req.url === '/props') {
+        res.end(
+          JSON.stringify({
+            default_generation_settings: { n_ctx: 65_536 },
+          }),
+        );
+        return;
+      }
+      res.statusCode = 404;
+      res.end('{}');
+    });
+    activeClose = server.close;
+
+    const config = new Config({
+      sessionId: 'local-probe-llama-cpp',
+      targetDir: process.cwd(),
+      cwd: process.cwd(),
+      debugMode: false,
+      model: 'Qwen/Qwen3.6-35B-A3B-Q4_K_M',
+      authType: AuthType.USE_OPENAI,
+      generationConfig: {
+        apiKey: 'local-key',
+        baseUrl: server.baseUrl,
+      },
+      generationConfigSources: {
+        model: { kind: 'cli', detail: '--model' },
+        apiKey: { kind: 'env', envKey: 'OPENAI_API_KEY' },
+        baseUrl: { kind: 'env', envKey: 'OPENAI_BASE_URL' },
+      },
+    });
+
+    await config.refreshAuth(AuthType.USE_OPENAI);
+
+    expect(requests).toEqual(['/v1/models', '/props']);
+    expect(config.getContentGeneratorConfig().contextWindowSize).toBe(65_536);
+    expect(config.getModelContextWindowSize()).toBe(65_536);
+    expect(
+      config.getContentGeneratorConfigSources()['contextWindowSize'],
+    ).toEqual({
+      kind: 'computed',
+      detail: 'probed from server',
+    });
+  });
+
+  it('adopts vLLM /v1/models max_model_len without requesting /props', async () => {
+    const requests: string[] = [];
+    const server = await startMockServer((req, res) => {
+      requests.push(req.url ?? '');
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url === '/v1/models') {
+        res.end(
+          JSON.stringify({
+            data: [{ id: 'Qwen/Qwen3.5-9B', max_model_len: 131_072 }],
+          }),
+        );
+        return;
+      }
+      res.statusCode = 404;
+      res.end('{}');
+    });
+    activeClose = server.close;
+
+    const config = new Config({
+      sessionId: 'local-probe-vllm',
+      targetDir: process.cwd(),
+      cwd: process.cwd(),
+      debugMode: false,
+      model: 'Qwen/Qwen3.5-9B',
+      authType: AuthType.USE_OPENAI,
+      generationConfig: {
+        apiKey: 'local-key',
+        baseUrl: server.baseUrl,
+      },
+      generationConfigSources: {
+        model: { kind: 'cli', detail: '--model' },
+        apiKey: { kind: 'env', envKey: 'OPENAI_API_KEY' },
+        baseUrl: { kind: 'env', envKey: 'OPENAI_BASE_URL' },
+      },
+    });
+
+    await config.refreshAuth(AuthType.USE_OPENAI);
+
+    expect(requests).toEqual(['/v1/models']);
+    expect(config.getContentGeneratorConfig().contextWindowSize).toBe(131_072);
+  });
+
+  it('preserves an explicit user contextWindowSize without probing the server', async () => {
+    const requests: string[] = [];
+    const server = await startMockServer((req, res) => {
+      requests.push(req.url ?? '');
+      res.setHeader('Content-Type', 'application/json');
+      res.end(
+        JSON.stringify({
+          data: [{ id: 'Qwen/Qwen3.6-35B-A3B-Q4_K_M', max_model_len: 131_072 }],
+        }),
+      );
+    });
+    activeClose = server.close;
+
+    const config = new Config({
+      sessionId: 'local-probe-explicit-override',
+      targetDir: process.cwd(),
+      cwd: process.cwd(),
+      debugMode: false,
+      model: 'Qwen/Qwen3.6-35B-A3B-Q4_K_M',
+      authType: AuthType.USE_OPENAI,
+      generationConfig: {
+        apiKey: 'local-key',
+        baseUrl: server.baseUrl,
+        contextWindowSize: 32_768,
+      },
+      generationConfigSources: {
+        model: { kind: 'cli', detail: '--model' },
+        apiKey: { kind: 'env', envKey: 'OPENAI_API_KEY' },
+        baseUrl: { kind: 'env', envKey: 'OPENAI_BASE_URL' },
+        contextWindowSize: {
+          kind: 'settings',
+          settingsPath: 'model.generationConfig.contextWindowSize',
+        },
+      },
+    });
+
+    await config.refreshAuth(AuthType.USE_OPENAI);
+
+    expect(requests).toEqual([]);
+    expect(config.getContentGeneratorConfig().contextWindowSize).toBe(32_768);
+  });
+
+  it('falls back to 256K instead of commercial 1M when local server exposes no context metadata', async () => {
+    const server = await startMockServer((_req, res) => {
+      res.statusCode = 404;
+      res.end('{}');
+    });
+    activeClose = server.close;
+
+    const config = new Config({
+      sessionId: 'local-probe-fallback',
+      targetDir: process.cwd(),
+      cwd: process.cwd(),
+      debugMode: false,
+      model: 'Qwen/Qwen3.6-35B-A3B-Q4_K_M',
+      authType: AuthType.USE_OPENAI,
+      generationConfig: {
+        apiKey: 'local-key',
+        baseUrl: server.baseUrl,
+      },
+      generationConfigSources: {
+        model: { kind: 'cli', detail: '--model' },
+        apiKey: { kind: 'env', envKey: 'OPENAI_API_KEY' },
+        baseUrl: { kind: 'env', envKey: 'OPENAI_BASE_URL' },
+      },
+    });
+
+    await config.refreshAuth(AuthType.USE_OPENAI);
+
+    expect(config.getModelContextWindowSize()).toBe(262_144);
+  });
+});
