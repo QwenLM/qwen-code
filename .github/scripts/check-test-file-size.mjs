@@ -17,8 +17,8 @@
  * dependency installation and in HELPER_TESTS_DEP_FREE.
  */
 import { execFile } from 'node:child_process';
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { appendFileSync } from 'node:fs';
+import { basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { curlJson } from './check-test-growth.mjs';
@@ -238,20 +238,26 @@ async function git(...args) {
   return stdout;
 }
 
-function defaultReadLines(filePath) {
-  const fullPath = join(process.cwd(), filePath);
-  if (!existsSync(fullPath)) return 0;
-  return countLogicalLines(readFileSync(fullPath, 'utf8'));
+function makeRevisionLineReader(runGit, revision) {
+  return async (filePath) => {
+    const target = `${revision}:${filePath}`;
+    try {
+      return countLogicalLines(await runGit('show', target));
+    } catch {
+      return countLogicalLines(await runGit(...PARTIAL, 'show', target));
+    }
+  };
 }
 
 export async function measure({
   fetchJson,
   runGit,
-  readLines = defaultReadLines,
+  readLines,
   repo,
   baseSha,
   headSha,
 }) {
+  const resolveHeadLines = readLines ?? makeRevisionLineReader(runGit, headSha);
   const compare = await fetchJson(
     `/repos/${repo}/compare/${baseSha}...${headSha}?per_page=1`,
   );
@@ -325,7 +331,7 @@ export async function measure({
         status,
         added: entry.added,
         deleted: entry.deleted,
-        headLines: readLines(entry.path),
+        headLines: await resolveHeadLines(entry.path),
       });
     }
 
