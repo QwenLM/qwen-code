@@ -1,5 +1,4 @@
 import {
-  ModelRefreshControl,
   ModelRefreshError,
   type ModelRefreshState,
 } from './ModelRefreshControl';
@@ -149,7 +148,7 @@ import {
   BlocksIcon,
   ChevronDownIcon,
   ChevronRightIcon,
-  ChevronUpIcon,
+  SearchIcon,
   GitBranchIcon,
   PanelBottomCloseIcon,
   Settings2Icon,
@@ -983,6 +982,7 @@ function ToolbarDropdownRow({
       className={`${styles.dropdownItem} ${selected ? styles.dropdownItemActive : ''} ${item.danger ? styles.dropdownItemDanger : ''} ${customActive ? styles.modelPickerRow : ''}`}
       title={item.disabled || customActive ? undefined : item.label}
       aria-label={customActive ? item.label : undefined}
+      aria-pressed={pickerContext ? selected : undefined}
       aria-disabled={item.disabled || undefined}
       data-disabled={item.disabled ? '' : undefined}
       data-web-shell-unavailable-model={item.disabled ? '' : undefined}
@@ -996,6 +996,11 @@ function ToolbarDropdownRow({
         if (!event.defaultPrevented) onSelect(item.id);
       }}
     >
+      {pickerContext && (
+        <span className={styles.modelIndicator}>
+          {selected ? <CheckIcon /> : <ModelIcon />}
+        </span>
+      )}
       {context && (mount || customActive) ? (
         <ModelPickerContent<WebShellModelPickerItemContext>
           mount={mount}
@@ -1009,7 +1014,7 @@ function ToolbarDropdownRow({
       ) : (
         nativeContent
       )}
-      {hasCheckItems && (
+      {hasCheckItems && (!pickerContext || item.disabled) && (
         <span className={styles.dropdownItemCheck}>
           {item.disabled ? <LockIcon /> : selected ? <CheckIcon /> : null}
         </span>
@@ -1038,14 +1043,9 @@ function ToolbarPopover({
   onSelect,
   trigger,
   tooltip,
-  showCheck = false,
-  searchable = false,
-  searchLabel,
-  noResultsLabel,
-  searchAction,
-  searchStatus,
-  header,
-  submenu,
+  modelRefresh,
+  effortLabel,
+  reasoningControls,
   compact = false,
   modePopover = false,
   onSelectCloseAutoFocus,
@@ -1060,18 +1060,9 @@ function ToolbarPopover({
   onSelect: (id: string, source?: 'sheet') => void;
   trigger: ReactNode;
   tooltip?: ReactNode;
-  showCheck?: boolean;
-  searchable?: boolean;
-  searchLabel?: string;
-  noResultsLabel?: (query: string) => string;
-  searchAction?: ReactNode;
-  searchStatus?: ReactNode;
-  header?: ReactNode;
-  submenu?: {
-    triggerLabel: string;
-    triggerAriaLabel: string;
-    sectionLabel: string;
-  };
+  modelRefresh?: ModelRefreshState;
+  effortLabel?: string;
+  reasoningControls?: ReactNode;
   compact?: boolean;
   modePopover?: boolean;
   onSelectCloseAutoFocus?: () => void;
@@ -1090,20 +1081,19 @@ function ToolbarPopover({
   const selectionRef = useRef(false);
   const handoffRef = useRef(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const submenuTriggerRef = useRef<HTMLButtonElement>(null);
   const sheetBodyRef = useRef<HTMLDivElement>(null);
-  const sheetListRef = useRef<HTMLDivElement>(null);
+  const sheetFooterRef = useRef<HTMLDivElement>(null);
+  const effortTriggerRef = useRef<HTMLButtonElement>(null);
+  const effortPanelRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const returningFromSubmenuRef = useRef(false);
+  const searchable = Boolean(pickerContext) && items.length > 8;
   const scopeKey = JSON.stringify([
     pickerContext?.sessionId,
     pickerContext?.workspaceId,
     pickerContext?.workspaceCwd,
     pickerContext?.daemonBaseUrl,
   ]);
-  const overlayRoot = useModelPickerOverlays(
-    Boolean(modelPicker) && open && (!submenu || submenuOpen),
-  );
+  const overlayRoot = useModelPickerOverlays(Boolean(modelPicker) && open);
   const isHostOverlayEvent = (event: Event) =>
     isModelPickerOverlayEvent(overlayRoot, event);
   const hasRichItems = items.some((item) => item.description || item.icon);
@@ -1112,43 +1102,31 @@ function ToolbarPopover({
     : items;
 
   useEffect(() => {
-    if (!open) {
-      setSearchQuery('');
-      setSubmenuOpen(false);
-      returningFromSubmenuRef.current = false;
-    }
-  }, [open]);
+    if (!open || !searchable) setSearchQuery('');
+    if (!open || !reasoningControls) setSubmenuOpen(false);
+  }, [open, searchable, reasoningControls]);
 
   useEffect(() => {
-    if (mobileSheet) {
-      // Focus non-input containers so touch interaction never opens the
-      // software keyboard, while keyboard and screen-reader focus stays in
-      // the dialog and enters the expanded list.
-      if (open && submenuOpen) {
-        sheetListRef.current?.focus();
-      } else if (open && returningFromSubmenuRef.current) {
-        returningFromSubmenuRef.current = false;
-        submenuTriggerRef.current?.focus();
-      } else if (open) {
-        // The Drawer portal mounts after this effect on the initial opening.
-        // If no submenu state changed, focus its body once that mount commits.
-        queueMicrotask(() => {
-          if (!submenuOpen) sheetBodyRef.current?.focus();
-        });
-      }
-      return;
-    }
-    if (open && submenuOpen) {
-      searchInputRef.current?.focus();
-      return;
-    }
-    if (open && returningFromSubmenuRef.current) {
-      returningFromSubmenuRef.current = false;
-      submenuTriggerRef.current?.focus();
-    }
-  }, [open, submenuOpen, mobileSheet]);
+    if (!mobileSheet || !open) return;
+    // Keep the software keyboard closed when the drawer mounts.
+    queueMicrotask(() => sheetBodyRef.current?.focus());
+  }, [mobileSheet, open]);
 
-  const hasCheckItems = hasRichItems || showCheck;
+  useEffect(() => {
+    if (mobileSheet && submenuOpen) effortPanelRef.current?.focus();
+  }, [mobileSheet, submenuOpen]);
+
+  const closeEffortMenu = () => {
+    setSubmenuOpen(false);
+    if (mobileSheet) effortTriggerRef.current?.focus();
+  };
+  const handleEffortKey: ComponentProps<'div'>['onKeyDown'] = (event) => {
+    if (event.key !== (isRtl ? 'ArrowRight' : 'ArrowLeft')) return;
+    event.preventDefault();
+    closeEffortMenu();
+  };
+
+  const hasCheckItems = hasRichItems || Boolean(pickerContext);
   const pickerHeader = pickerContext && modelPicker?.mountHeader && (
     <ModelPickerContent
       key={scopeKey}
@@ -1161,15 +1139,25 @@ function ToolbarPopover({
   );
   const dropdownItems = (
     <div
-      className={`${styles.dropdownList} ${
-        hasRichItems
-          ? styles.dropdownRich
-          : showCheck
-            ? styles.dropdownCheck
-            : ''
-      } ${searchable ? styles.dropdownListConstrained : ''}`}
+      className={`${styles.dropdownList} ${hasRichItems ? styles.dropdownRich : pickerContext ? styles.dropdownCheck : ''}`}
     >
-      {mobileSheet && pickerHeader}
+      {modelRefresh?.refresh && modelRefresh.error && (
+        <div className="flex shrink-0 items-center gap-2 px-2 [overflow-wrap:anywhere]">
+          <ModelRefreshError state={modelRefresh} />
+          <Button
+            size="sm"
+            variant="outline"
+            data-web-shell-model-sheet-retry={mobileSheet ? '' : undefined}
+            onClick={() => void modelRefresh.refresh?.()}
+          >
+            {t('common.retry')}
+          </Button>
+        </div>
+      )}
+      {pickerHeader}
+      {pickerContext && (
+        <div className={styles.modelSectionTitle}>{t('model.section')}</div>
+      )}
       {visibleItems.map((item) => (
         <ToolbarDropdownRow
           key={JSON.stringify([scopeKey, item.id])}
@@ -1180,11 +1168,9 @@ function ToolbarPopover({
           onSelect={(id) => {
             selectionRef.current = true;
             if (mobileSheet && !modePopover) {
-              // Keep the model sheet open so reasoning controls stay reachable;
-              // only the floating model card collapses on selection.
-              returningFromSubmenuRef.current = true;
               setSubmenuOpen(false);
               setSearchQuery('');
+              sheetFooterRef.current?.focus();
               onSelect(id, 'sheet');
               return;
             }
@@ -1197,9 +1183,11 @@ function ToolbarPopover({
           overlayRoot={overlayRoot}
         />
       ))}
-      {visibleItems.length === 0 && noResultsLabel && (
+      {visibleItems.length === 0 && pickerContext && (
         <div className={styles.dropdownEmpty} role="status">
-          {noResultsLabel(searchQuery)}
+          {searchQuery
+            ? t('model.noMatch', { query: searchQuery })
+            : t('model.none')}
         </div>
       )}
     </div>
@@ -1210,49 +1198,53 @@ function ToolbarPopover({
   // sheet doubles as the popover in narrow desktop windows, where a mouse
   // wants the compact field and its spell-check, so gate on the pointer too.
   const touchSearchField = mobileSheet && isCoarsePointerDevice();
-  const searchInput = searchable ? (
-    <Input
-      ref={searchInputRef}
-      type="search"
-      value={searchQuery}
-      aria-label={searchLabel}
-      placeholder={searchLabel}
-      autoComplete="off"
-      className={
-        touchSearchField ? 'h-11 min-h-11 text-base md:text-base' : undefined
-      }
-      autoCapitalize={touchSearchField ? 'off' : undefined}
-      autoCorrect={touchSearchField ? 'off' : undefined}
-      spellCheck={touchSearchField ? false : undefined}
-      enterKeyHint={touchSearchField ? 'search' : undefined}
-      onChange={(event) => setSearchQuery(event.target.value)}
-      onKeyDown={(event) => {
-        if (!submenu || searchQuery) return;
-        const closeKey = isRtl ? 'ArrowRight' : 'ArrowLeft';
-        if (event.key !== closeKey) return;
-        event.preventDefault();
-        returningFromSubmenuRef.current = true;
-        setSubmenuOpen(false);
-      }}
-    />
-  ) : null;
-  const searchableItems = (
+  const list = (
     <>
-      {!mobileSheet && pickerHeader}
-      {searchable &&
-        (searchAction ? (
-          <div className={styles.dropdownSearch}>
-            <div className={styles.dropdownSearchRow}>
-              {searchInput}
-              {searchAction}
-            </div>
-            {searchStatus}
-          </div>
-        ) : (
-          searchInput
-        ))}
+      {searchable && (
+        <div className={styles.dropdownSearch}>
+          <SearchIcon aria-hidden="true" size={15} />
+          <Input
+            ref={searchInputRef}
+            type="search"
+            value={searchQuery}
+            aria-label={t('model.search')}
+            placeholder={t('model.search')}
+            autoComplete="off"
+            className={
+              touchSearchField
+                ? 'ps-8 h-11 min-h-11 text-base md:text-base'
+                : 'ps-8 focus-visible:ring-1'
+            }
+            autoCapitalize={touchSearchField ? 'off' : undefined}
+            autoCorrect={touchSearchField ? 'off' : undefined}
+            spellCheck={touchSearchField ? false : undefined}
+            enterKeyHint={touchSearchField ? 'search' : undefined}
+            onChange={(event) => setSearchQuery(event.target.value)}
+          />
+        </div>
+      )}
       {dropdownItems}
     </>
+  );
+  const effortTrigger = (
+    <button
+      ref={effortTriggerRef}
+      type="button"
+      className={`${styles.dropdownItem} ${styles.dropdownSubmenuTrigger}`}
+      data-web-shell-model-submenu-trigger
+      aria-haspopup="dialog"
+      aria-expanded={submenuOpen}
+      onClick={mobileSheet ? () => setSubmenuOpen(!submenuOpen) : undefined}
+      onKeyDown={(event) => {
+        if (event.key !== (isRtl ? 'ArrowLeft' : 'ArrowRight')) return;
+        event.preventDefault();
+        setSubmenuOpen(true);
+      }}
+    >
+      <span>{t('reasoning.effort')}</span>
+      <span>{effortLabel}</span>
+      <ChevronRightIcon className="rtl:-scale-x-100" aria-hidden="true" />
+    </button>
   );
 
   if (mobileSheet) {
@@ -1290,6 +1282,10 @@ function ToolbarPopover({
           }}
           onEscapeKeyDown={(event) => {
             if (isHostOverlayEvent(event)) event.preventDefault();
+            else if (submenuOpen) {
+              event.preventDefault();
+              closeEffortMenu();
+            }
           }}
           onPointerDownOutside={(event) => {
             if (isHostOverlayEvent(event.detail.originalEvent)) {
@@ -1303,69 +1299,54 @@ function ToolbarPopover({
           }}
         >
           <DrawerTitle className="sr-only">
-            {modePopover
-              ? t('status.mode')
-              : (submenu?.sectionLabel ?? t('model.select'))}
+            {modePopover ? t('status.mode') : t('model.select')}
           </DrawerTitle>
           <div
             ref={sheetBodyRef}
             tabIndex={-1}
-            className={`min-h-0 px-3 outline-none ${submenu ? 'overflow-y-auto' : 'flex flex-col overflow-clip'}`}
+            className={`flex min-h-0 flex-col overflow-clip px-3 outline-none ${modePopover ? '' : 'pt-2'}`}
+            data-web-shell-model-sheet-list={modePopover ? undefined : ''}
             data-vaul-no-drag
+            onFocus={() => setSubmenuOpen(false)}
+            onPointerDown={() => setSubmenuOpen(false)}
           >
-            {header}
-            {!submenu && searchableItems}
+            {list}
           </div>
-          {submenu && (
-            <div className="relative px-3">
-              <button
-                type="button"
-                ref={submenuTriggerRef}
-                className={`${styles.dropdownItem} ${styles.sheetSectionRow}`}
-                data-web-shell-model-submenu-trigger
-                aria-expanded={submenuOpen}
-                aria-label={submenu.triggerAriaLabel}
-                onClick={() => {
-                  if (submenuOpen) returningFromSubmenuRef.current = true;
-                  setSubmenuOpen((value) => !value);
-                  setSearchQuery('');
-                }}
+          <div
+            ref={sheetFooterRef}
+            tabIndex={-1}
+            className="shrink-0 outline-none"
+            data-web-shell-model-sheet-footer={modePopover ? undefined : ''}
+          >
+            {reasoningControls && (
+              <div className={styles.sheetSectionRow}>
+                {effortTrigger}
+                {submenuOpen && (
+                  <div
+                    ref={effortPanelRef}
+                    onKeyDown={handleEffortKey}
+                    tabIndex={-1}
+                    role="dialog"
+                    aria-label={t('reasoning.effort')}
+                    data-web-shell-model-submenu
+                    className="absolute end-3 bottom-[calc(100%+4px)] max-h-[55dvh] overflow-auto rounded-lg border bg-popover p-2 text-sm shadow-md outline-none"
+                    data-vaul-no-drag
+                  >
+                    {reasoningControls}
+                  </div>
+                )}
+              </div>
+            )}
+            <div className="px-3 pt-2">
+              <Button
+                className="w-full"
+                data-web-shell-model-sheet-done={modePopover ? undefined : ''}
+                data-web-shell-mode-sheet-done={modePopover ? '' : undefined}
+                onClick={() => onOpenChange(false)}
               >
-                <span>{submenu.sectionLabel}</span>
-                <span className={styles.sheetSectionValue}>
-                  <span title={submenu.triggerLabel}>
-                    {submenu.triggerLabel}
-                  </span>
-                  {submenuOpen ? (
-                    <ChevronUpIcon aria-hidden="true" />
-                  ) : (
-                    <ChevronDownIcon aria-hidden="true" />
-                  )}
-                </span>
-              </button>
-              {submenuOpen && (
-                <div
-                  ref={sheetListRef}
-                  tabIndex={-1}
-                  data-web-shell-model-sheet-list
-                  className="absolute inset-x-3 bottom-[calc(100%+8px)] flex max-h-[60vh] flex-col overflow-clip rounded-xl border bg-popover p-2 shadow-lg outline-none"
-                  data-vaul-no-drag
-                  onClick={(event) => event.stopPropagation()}
-                >
-                  {searchableItems}
-                </div>
-              )}
+                {t('common.done')}
+              </Button>
             </div>
-          )}
-          <div className="px-3 pt-2">
-            <Button
-              className="w-full"
-              data-web-shell-model-sheet-done={modePopover ? undefined : ''}
-              data-web-shell-mode-sheet-done={modePopover ? '' : undefined}
-              onClick={() => onOpenChange(false)}
-            >
-              {t('common.done')}
-            </Button>
           </div>
         </DrawerContent>
       </Drawer>
@@ -1410,16 +1391,18 @@ function ToolbarPopover({
         collisionBoundary={collisionBoundary ?? undefined}
         data-web-shell-toolbar-popover
         data-web-shell-compact-overlay={compact ? '' : undefined}
-        data-web-shell-reasoning-popover={submenu ? '' : undefined}
+        data-web-shell-model-picker={pickerContext ? '' : undefined}
+        data-web-shell-reasoning-popover={reasoningControls ? '' : undefined}
+        aria-label={pickerContext ? t('model.select') : undefined}
         data-web-shell-mode-popover={modePopover ? '' : undefined}
         onClick={(event) => event.stopPropagation()}
         onEscapeKeyDown={(event) => {
           if (isHostOverlayEvent(event)) event.preventDefault();
         }}
         onOpenAutoFocus={(event) => {
-          if (!submenu) return;
+          if (!pickerContext) return;
           event.preventDefault();
-          submenuTriggerRef.current?.focus();
+          (searchInputRef.current ?? (event.target as HTMLElement)).focus();
         }}
         onPointerDownOutside={(event) => {
           if (isHostOverlayEvent(event.detail.originalEvent)) {
@@ -1466,99 +1449,28 @@ function ToolbarPopover({
           selectionRef.current = false;
         }}
       >
-        {submenu ? (
-          <>
-            {header}
-            <div className={styles.dropdownSubmenuSection}>
-              <div className={styles.reasoningSectionTitle}>
-                {submenu.sectionLabel}
-              </div>
-              <Popover
-                open={submenuOpen}
-                onOpenChange={(nextOpen) => {
-                  setSubmenuOpen(nextOpen);
-                  if (!nextOpen) setSearchQuery('');
-                }}
+        {list}
+        {reasoningControls && (
+          <div className={styles.dropdownSubmenuSection}>
+            <Popover open={submenuOpen} onOpenChange={setSubmenuOpen}>
+              <PopoverTrigger asChild>{effortTrigger}</PopoverTrigger>
+              <PopoverContent
+                side={isRtl ? 'left' : 'right'}
+                align="end"
+                alignOffset={-8}
+                sideOffset={12}
+                collisionPadding={8}
+                collisionBoundary={collisionBoundary ?? undefined}
+                aria-label={t('reasoning.effort')}
+                data-web-shell-toolbar-popover
+                data-web-shell-model-submenu
+                onClick={(event) => event.stopPropagation()}
+                onKeyDown={handleEffortKey}
               >
-                <PopoverTrigger asChild>
-                  <button
-                    type="button"
-                    ref={submenuTriggerRef}
-                    className={`${styles.dropdownItem} ${styles.dropdownSubmenuTrigger}`}
-                    data-web-shell-model-submenu-trigger
-                    aria-haspopup="dialog"
-                    aria-expanded={submenuOpen}
-                    aria-label={submenu.triggerAriaLabel}
-                    onKeyDown={(event) => {
-                      const openKey = isRtl ? 'ArrowLeft' : 'ArrowRight';
-                      if (event.key !== openKey) return;
-                      event.preventDefault();
-                      setSubmenuOpen(true);
-                    }}
-                  >
-                    <span title={submenu.triggerLabel}>
-                      {submenu.triggerLabel}
-                    </span>
-                    <ChevronRightIcon
-                      className="rtl:-scale-x-100"
-                      aria-hidden="true"
-                    />
-                  </button>
-                </PopoverTrigger>
-                <PopoverContent
-                  side={isRtl ? 'left' : 'right'}
-                  align="end"
-                  alignOffset={-10}
-                  sideOffset={15}
-                  collisionPadding={8}
-                  collisionBoundary={collisionBoundary ?? undefined}
-                  data-web-shell-toolbar-popover
-                  data-web-shell-model-submenu
-                  onClick={(event) => event.stopPropagation()}
-                  onEscapeKeyDown={(event) => {
-                    if (isHostOverlayEvent(event)) event.preventDefault();
-                  }}
-                  onPointerDownOutside={(event) => {
-                    if (isHostOverlayEvent(event.detail.originalEvent)) {
-                      event.preventDefault();
-                      return;
-                    }
-                    const target = event.target;
-                    if (
-                      target instanceof Element &&
-                      target.closest(
-                        '[data-web-shell-unavailable-model-tooltip]',
-                      )
-                    ) {
-                      event.preventDefault();
-                    }
-                  }}
-                  onInteractOutside={(event) => {
-                    if (isHostOverlayEvent(event.detail.originalEvent)) {
-                      event.preventDefault();
-                      return;
-                    }
-                    const target = event.target;
-                    if (
-                      target instanceof Element &&
-                      target.closest(
-                        '[data-web-shell-unavailable-model-tooltip]',
-                      )
-                    ) {
-                      event.preventDefault();
-                    }
-                  }}
-                >
-                  {searchableItems}
-                </PopoverContent>
-              </Popover>
-            </div>
-          </>
-        ) : (
-          <>
-            {header}
-            {searchableItems}
-          </>
+                {reasoningControls}
+              </PopoverContent>
+            </Popover>
+          </div>
         )}
       </PopoverContent>
     </Popover>
@@ -1577,7 +1489,6 @@ function ModelReasoningControls({
 }) {
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
-  const hasEffortOptions = reasoning.efforts.length > 0;
   const select = async (value: ReasoningSelection, source?: 'toggle') => {
     if (busy || !onSelect) return;
     setBusy(true);
@@ -1592,16 +1503,13 @@ function ModelReasoningControls({
   };
 
   return (
-    <div className={styles.reasoningOptions} data-web-shell-model-reasoning>
-      <div className={styles.reasoningSectionTitle}>
-        {t('reasoning.options')}
-      </div>
+    <div data-web-shell-model-reasoning>
       <div className={styles.reasoningThinkingRow} data-web-shell-thinking-row>
         <span>{t('reasoning.thinking')}</span>
         <Switch
           checked={reasoning.enabled}
+          aria-disabled={busy || undefined}
           disabled={
-            busy ||
             !onSelect ||
             reasoning.canDisable === false ||
             (!reasoning.enabled && reasoning.canEnable === false)
@@ -1620,34 +1528,28 @@ function ModelReasoningControls({
           }
         />
       </div>
-      {hasEffortOptions ? (
-        <>
-          <div className={styles.reasoningDivider} />
-          <div className={styles.reasoningSectionTitle}>
-            {t('reasoning.effort')}
-          </div>
-          {reasoning.efforts.map((effort) => (
-            <button
-              key={effort}
-              type="button"
-              className={`${styles.reasoningEffortRow}${
-                reasoning.effort === effort
-                  ? ` ${styles.reasoningEffortRowActive}`
-                  : ''
-              }`}
-              aria-pressed={reasoning.effort === effort}
-              data-web-shell-effort={effort}
-              disabled={!reasoning.enabled || busy || !onSelect}
-              onClick={() => void select(effort)}
-            >
-              <span>{t(`reasoning.effort.${effort}`)}</span>
-              <span className={styles.dropdownItemCheck}>
-                {reasoning.effort === effort ? <CheckIcon /> : null}
-              </span>
-            </button>
-          ))}
-        </>
-      ) : null}
+      {reasoning.enabled &&
+        reasoning.efforts.map((effort) => (
+          <button
+            key={effort}
+            type="button"
+            className={`${styles.reasoningEffortRow}${
+              reasoning.effort === effort
+                ? ` ${styles.reasoningEffortRowActive}`
+                : ''
+            }`}
+            aria-pressed={reasoning.effort === effort}
+            data-web-shell-effort={effort}
+            disabled={!onSelect}
+            aria-disabled={busy || undefined}
+            onClick={() => void select(effort)}
+          >
+            <span>{t(`reasoning.effort.${effort}`)}</span>
+            <span className={styles.dropdownItemCheck}>
+              {reasoning.effort === effort ? <CheckIcon /> : null}
+            </span>
+          </button>
+        ))}
     </div>
   );
 }
@@ -1793,8 +1695,10 @@ function SlashCommandPanel({
     });
   }, [menu.items, menu.selectedIndex, mobile]);
 
+  // A rebuild is not the pointer leaving: keep the detail if its row survives.
   useEffect(() => {
-    setHoverDetail(null);
+    if (!itemRefs.current.includes(hoverAnchorRef.current))
+      setHoverDetail(null);
   }, [menu.items]);
 
   useLayoutEffect(() => {
@@ -3481,18 +3385,15 @@ export const ChatEditor = memo(
       currentModelLabel,
       lastConfirmedModelLabel,
     });
-    const showReasoningOptions = Boolean(reasoning);
-    const reasoningEffortLabel = reasoning
-      ? reasoning.efforts.length > 0
-        ? reasoning.effort !== 'none' && reasoning.effort !== 'default'
-          ? t(`reasoning.effort.${reasoning.effort}`)
-          : t('reasoning.thinking')
-        : t('reasoning.thinking')
-      : '';
-    const modelChipLabel = showReasoningOptions
-      ? `${modelLabel} · ${
-          reasoning?.enabled ? reasoningEffortLabel : t('reasoning.thinkingOff')
-        }`
+    const effortLabel = !reasoning?.enabled
+      ? t('reasoning.thinkingOff')
+      : reasoning.efforts.length > 0 &&
+          reasoning.effort !== 'none' &&
+          reasoning.effort !== 'default'
+        ? t(`reasoning.effort.${reasoning.effort}`)
+        : t('reasoning.thinking');
+    const modelChipLabel = reasoning
+      ? `${modelLabel} · ${effortLabel}`
       : modelLabel;
     const normalizedModelChipLabel = modelChipLabel.endsWith(' · ')
       ? modelLabel
@@ -4436,18 +4337,13 @@ export const ChatEditor = memo(
               compact={compactOverlays}
               open={modelDropdownOpen}
               items={modelItems}
-              searchAction={
-                modelRefresh?.refresh ? (
-                  <ModelRefreshControl state={modelRefresh} />
-                ) : undefined
-              }
-              searchStatus={<ModelRefreshError state={modelRefresh} />}
+              modelRefresh={modelRefresh}
               activeId={currentModel}
               onOpenChange={(open) => {
                 setModelDropdownOpen(open);
                 if (open) {
                   setModeDropdownOpen(false);
-                  void modelRefresh?.refreshLocal?.();
+                  void modelRefresh?.refresh?.();
                 }
               }}
               onSelect={handleModelSelect}
@@ -4455,21 +4351,9 @@ export const ChatEditor = memo(
               modelPicker={modelPicker}
               pickerContext={pickerContext}
               tooltip={modelLabel}
-              showCheck
-              searchable
-              searchLabel={t('common.search')}
-              noResultsLabel={(query) => t('model.noMatch', { query })}
-              submenu={
-                showReasoningOptions
-                  ? {
-                      triggerLabel: modelLabel,
-                      triggerAriaLabel: `${t('model.select')}: ${modelLabel}`,
-                      sectionLabel: t('model.section'),
-                    }
-                  : undefined
-              }
-              header={
-                showReasoningOptions && reasoning ? (
+              effortLabel={effortLabel}
+              reasoningControls={
+                reasoning ? (
                   <ModelReasoningControls
                     reasoning={reasoning}
                     onSelect={onSelectReasoningEffort}
