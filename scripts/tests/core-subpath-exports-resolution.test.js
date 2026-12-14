@@ -336,6 +336,8 @@ const expectedSettingsSrcTargets = {
     'packages/core/src/utils/debugLogger.ts',
   '@qwen-code/qwen-code-core/utils/gitUtils.js':
     'packages/core/src/utils/gitUtils.ts',
+  '@qwen-code/qwen-code-core/utils/output-language-table.js':
+    'packages/core/src/utils/output-language-table.ts',
   '@qwen-code/qwen-code-core/utils/paths.js':
     'packages/core/src/utils/paths.ts',
   '@qwen-code/qwen-code-core/utils/runtime-info.js':
