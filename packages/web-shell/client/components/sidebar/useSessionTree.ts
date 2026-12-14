@@ -14,6 +14,7 @@ import {
   type SessionTreeRenderOptions,
   type SessionTreeRow,
 } from './sessionTree';
+import { deriveSessionStacks } from './session-stack';
 
 export interface SessionTreeControllers {
   /** Rows for one surface (a flat list or one group section). */
@@ -136,6 +137,13 @@ export function useSessionTree(
     return parents.size > 0 ? parents : undefined;
   }, [activeAutoExpandedParentId, searchActive, searchedSessions]);
 
+  // One derivation for the whole page, shared by every group section: a chain
+  // must not break because a surface renders a subset of the rows.
+  const stacks = useMemo(
+    () => deriveSessionStacks(searchedSessions),
+    [searchedSessions],
+  );
+
   const buildRows = useCallback(
     (sessions: readonly DaemonSessionSummary[]) => {
       const treeOptions: SessionTreeOptions = {
@@ -144,10 +152,11 @@ export function useSessionTree(
           ? { forceExpandedParentIds: forcedExpandedParentIds }
           : {}),
         ...(isSessionUnread ? { isSessionUnread } : {}),
+        stacks,
       };
       return buildSessionTree(sessions, treeOptions);
     },
-    [expandedParentIds, forcedExpandedParentIds, isSessionUnread],
+    [expandedParentIds, forcedExpandedParentIds, isSessionUnread, stacks],
   );
 
   const renderOptions = useCallback(
@@ -157,6 +166,7 @@ export function useSessionTree(
       expanded: row.expanded,
       isLastChild: row.isLastChild,
       childStatus: row.childStatus,
+      ...(row.stack ? { stack: row.stack } : {}),
       onToggle: () => toggle(row.session.sessionId),
     }),
     [toggle],
