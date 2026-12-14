@@ -289,6 +289,7 @@ describe('switching with a read-only preview', () => {
     show('a', [message('last', '1')], {}, 'daemon', true);
     expect(preview()?.textContent).toContain('reading');
     expect(loadMore).toHaveBeenCalledOnce();
+    expect(loadMore).toHaveBeenCalledWith({ restorePosition: true });
     show('a', [message('reading', '2'), message('last', '1')]);
     expect(preview()).toBeNull();
     expect(list().scrollTop).toBe(35);
@@ -311,6 +312,7 @@ describe('switching with a read-only preview', () => {
       show('a', rows, {}, 'daemon', true);
       expect(preview()?.textContent).toContain('missing');
       expect(loadMore).toHaveBeenCalledTimes(i);
+      expect(loadMore).toHaveBeenLastCalledWith({ restorePosition: true });
     }
     show('a', rows, {}, 'daemon', true);
     expect(preview()).toBeNull();
