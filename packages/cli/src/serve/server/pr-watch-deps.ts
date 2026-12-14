@@ -40,6 +40,10 @@ import {
   resolveStrictWorkspaceRuntime,
 } from './autofix-central-driver.js';
 import {
+  formatPostMergeCloseoutDetails,
+  resolvePersistedSessionWorktreePath,
+} from './autofix-post-merge-closeout.js';
+import {
   scanWorkspaceBindings,
   type SessionPrBindingSummary,
 } from '../routes/session-pr-bindings.js';
@@ -192,6 +196,16 @@ export function resolveGithubChannelWatchHost(
   }
 }
 
+let warnedSharedAutofixWatchDir = false;
+
+function warnSharedAutofixWatchDirOnce(log: (message: string) => void): void {
+  if (warnedSharedAutofixWatchDir) return;
+  warnedSharedAutofixWatchDir = true;
+  log(
+    'PR watch: central autofix driver or safe closeout is enabled; observation/drain uses the shared global pr-watch directory, so only one owning daemon per $HOME can observe and drain PR state transitions.',
+  );
+}
+
 /**
  * Builds both seams over one watch directory and one lock registry, so the
  * owner's in-process locks are authoritative for every file (master §2).
@@ -207,9 +221,15 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     allWorkspaces.find((runtime) => runtime.primary)?.workspaceCwd ??
     allWorkspaces[0]?.workspaceCwd ??
     'default';
-  const autofixPr = sources.autofixPr;
+  const autofixPr =
+    sources.autofixPr && sources.autofixPr.configured !== false
+      ? sources.autofixPr
+      : undefined;
   const autofixCentralEnabled = autofixPr?.centralDriver === true;
   const autofixSafeCloseoutEnabled = autofixPr?.onMerged === 'safe_closeout';
+  if (autofixCentralEnabled || autofixSafeCloseoutEnabled) {
+    warnSharedAutofixWatchDirOnce(log);
+  }
   const effectiveDrainEnabled =
     sources.subscription.anyEvents ||
     autofixCentralEnabled ||
@@ -509,6 +529,7 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
             ),
           isSessionLive: (runtime, sessionId) =>
             liveSummary(runtime, sessionId) !== undefined,
+          wakeDormant: sources.wakeDormant,
           wakeSession: (runtime, sessionId) =>
             wakeSessionForRuntime(runtime, sessionId),
           deliverPrompt: ({ runtime, sessionId, promptText, idempotencyKey }) =>
@@ -520,6 +541,14 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
             ),
           archiveCoordinator: sources.archiveCoordinator,
           ghCwd: watchDir,
+          onCloseoutComplete: (report) => {
+            log(formatPostMergeCloseoutDetails(report));
+          },
+          onSessionGone: (sessionId, prKey) => {
+            log(
+              `PR watch drain: session ${sessionId} reported gone for ${prKey}; next tick will re-resolve binder`,
+            );
+          },
           log,
         })
       : undefined);
@@ -532,6 +561,8 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     // role-aware. Both were declared-and-read seams with no setter until the
     // operator setting existed.
     actionsForEvent: sources.subscription.actionsForEvent,
+    isEventSubscribed: (type, host) =>
+      sources.subscription.eventsForHost(host).has(type),
     wakeDormant: sources.wakeDormant,
     ...(sources.language ? { language: sources.language } : {}),
     scanBindings: async (runtime) => {
@@ -562,10 +593,16 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     ...(centralDriver
       ? {
           autofixCentralDriver: centralDriver,
-          resolveSessionWorktreePath: (recipient: PrWatchRecipient) => {
+          resolveSessionWorktreePath: async (recipient: PrWatchRecipient) => {
             const runtime = resolveRuntime(recipient.workspaceCwd);
             if (!runtime) return undefined;
-            return liveSummary(runtime, recipient.sessionId)?.worktree?.path;
+            const live = liveSummary(runtime, recipient.sessionId)?.worktree
+              ?.path;
+            if (live) return live;
+            return resolvePersistedSessionWorktreePath(
+              runtime,
+              recipient.sessionId,
+            );
           },
         }
       : {}),

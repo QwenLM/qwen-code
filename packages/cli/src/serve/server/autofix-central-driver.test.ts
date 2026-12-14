@@ -22,11 +22,16 @@ import {
 } from './autofix-central-driver.js';
 import { AutofixConcurrencyGate } from './autofix-concurrency-gate.js';
 import { createPrWatchDeps } from './pr-watch-deps.js';
+import { resolveAutofixPrConfig } from './pr-watch-config.js';
 import {
   createPrWatchDrainState,
   runPrWatchDrainTick,
 } from './pr-watch-drain.js';
-import { writePrWatchState, type PrWatchState } from './pr-watch-store.js';
+import {
+  defaultPrWatchDir,
+  writePrWatchState,
+  type PrWatchState,
+} from './pr-watch-store.js';
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;
@@ -257,7 +262,8 @@ describe('AutofixCentralDriver', () => {
       url: 'https://github.com/org/repo/pull/10',
     };
     const quietState = makeWatchState(10, {
-      unresolvedReviewThreads: 0,
+      unresolvedReviewThreads: 1,
+      reviewDecision: 'approved',
       commentsObservedAt: '2026-12-15T00:00:00.000Z',
     });
 
@@ -272,12 +278,28 @@ describe('AutofixCentralDriver', () => {
       recipient,
       pending: [],
     });
+    // A re-stamped commentsChangedAt / new comment id alone must not trigger
+    // a self-rearming round.
+    await activeDriver.handlePrWatchState({
+      state: {
+        ...quietState,
+        commentsChangedAt: '2026-12-15T00:03:00.000Z',
+        latestComment: {
+          id: 'comment-own',
+          createdAt: '2026-12-15T00:03:00.000Z',
+          author: 'me',
+        },
+      },
+      recipient,
+      pending: [],
+    });
     expect(wakeSession).not.toHaveBeenCalled();
     expect(deliverPrompt).not.toHaveBeenCalled();
     expect(activeDriver.gate.getSnapshot().running).toEqual([]);
     expect(activeDriver.gate.getSnapshot().queued).toEqual([]);
 
-    // Now an actionable review delta arrives (unresolvedReviewThreads 0 -> 2).
+    // Substantive review delta: unresolvedReviewThreads 1 -> 2 plus
+    // changes_requested.
     const reviewOutcome = await activeDriver.handlePrWatchState({
       state: {
         ...quietState,
@@ -573,7 +595,16 @@ describe('AutofixCentralDriver', () => {
       listUnresolvedReviewThreads: async () => ({
         status: 'ok',
         truncated: false,
-        threads: [{ id: 'PRRT_1', isOutdated: false, author: 'rev' }],
+        threads: [
+          {
+            id: 'PRRT_1',
+            isOutdated: false,
+            path: 'src/late.ts',
+            line: 4,
+            author: 'rev',
+            bodyPreview: 'late review comment',
+          },
+        ],
       }),
       onCloseoutComplete: (report) => closeoutReports.push(report.prKey),
     });
@@ -660,18 +691,21 @@ describe('AutofixCentralDriver', () => {
     };
 
     await runPrWatchDrainTick([trustedRt], drainDeps, drainState);
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 30));
     // Run a second tick to prove closeout is deduplicated.
     await runPrWatchDrainTick([trustedRt], drainDeps, drainState);
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 30));
 
     // Legacy unbounded delivery must NOT fire when centralDriver handled the entries.
     expect(legacyAdmit).not.toHaveBeenCalled();
-    // Only ci_failure delivered; self-pushed head_change was suppressed; merged PR went to closeout.
-    expect(centralDeliver).toHaveBeenCalledTimes(1);
-    expect(centralDeliver.mock.calls[0]?.[0].promptText).toContain(
-      'Reason: ci_failure',
-    );
+    // ci_failure delivered to #1; self-pushed head_change suppressed; merged PR
+    // #2 delivered a notification prompt carrying the unresolved thread.
+    const prompts = centralDeliver.mock.calls.map((c) => c[0].promptText);
+    expect(prompts.some((p) => p.includes('Reason: ci_failure'))).toBe(true);
+    const mergedPrompt = prompts.find((p) => p.includes('Pull request merged'));
+    expect(mergedPrompt).toBeDefined();
+    expect(mergedPrompt).toContain('src/late.ts');
+    expect(mergedPrompt).toContain('late review comment');
     expect(closeoutReports).toEqual(['github.com/org/repo#2']);
   });
 
@@ -693,6 +727,7 @@ describe('AutofixCentralDriver', () => {
       actionsForEvent: () => undefined,
       anyEvents: false,
     };
+    const logSpy = vi.fn();
     const baseSources = {
       workspaceRegistry: registry,
       subscription: emptySub,
@@ -700,6 +735,7 @@ describe('AutofixCentralDriver', () => {
       archiveCoordinator: () => undefined,
       restore: vi.fn(async () => ({ kind: 'unavailable' as const })) as never,
       hostedGithubChannels: () => [],
+      log: logSpy,
     };
 
     const gate1 = new AutofixConcurrencyGate({ maxConcurrentRounds: 2 });
@@ -715,6 +751,14 @@ describe('AutofixCentralDriver', () => {
     });
     expect(offDeps.drainEnabled).toBe(false);
     expect(offDeps.watch.eventsForHost?.('github.com').size).toBe(0);
+    const unconfiguredDeps = createPrWatchDeps({
+      ...baseSources,
+      autofixPr: resolveAutofixPrConfig(undefined),
+      autofixGate: gate1,
+    });
+    expect(unconfiguredDeps.drainEnabled).toBe(false);
+    expect(unconfiguredDeps.autofixCentralDriver).toBeUndefined();
+    expect(unconfiguredDeps.watch.eventsForHost?.('github.com').size).toBe(0);
     gate1.dispose();
 
     const gate2 = new AutofixConcurrencyGate({ maxConcurrentRounds: 2 });
@@ -729,6 +773,11 @@ describe('AutofixCentralDriver', () => {
       autofixGate: gate2,
     });
     expect(closeoutOnlyDeps.drainEnabled).toBe(true);
+    expect(
+      logSpy.mock.calls.some(([message]) =>
+        String(message).includes('only one owning daemon'),
+      ),
+    ).toBe(true);
     expect([
       ...(closeoutOnlyDeps.watch.eventsForHost?.('github.com') ?? []),
     ]).toEqual(['state_change']);
@@ -746,6 +795,7 @@ describe('AutofixCentralDriver', () => {
       autofixGate: gate3,
     });
     expect(centralDeps.drainEnabled).toBe(true);
+    expect(centralDeps.watch.watchDir).toBe(defaultPrWatchDir());
     expect(
       [...(centralDeps.watch.eventsForHost?.('github.com') ?? [])].sort(),
     ).toEqual(['ci_failure', 'head_change', 'merge_conflict', 'state_change']);
@@ -938,5 +988,779 @@ describe('AutofixCentralDriver', () => {
     expect(deliverPrompt.mock.calls[0]?.[0].promptText).toContain(
       'Reason: review_change',
     );
+  });
+
+  it('keeps a central pending entry deferred until prompt admission lands, retrying after a transient wake failure', async () => {
+    const trustedRt = makeRuntime('/ws/trusted', { trusted: true });
+    const registry = makeRegistry([
+      {
+        cwd: '/ws/trusted',
+        state: 'active',
+        runtime: trustedRt,
+        primary: true,
+      },
+    ]);
+    let wakeOutcome: 'unavailable' | 'restored' = 'unavailable';
+    const wakeRelease = vi.fn(async () => {});
+    const wakeSession = vi.fn(async () =>
+      wakeOutcome === 'unavailable'
+        ? ({ kind: 'unavailable' } as const)
+        : ({ kind: 'restored', release: wakeRelease } as const),
+    );
+    const deliverPrompt = vi.fn(
+      async (_input: {
+        runtime: WorkspaceRuntime;
+        sessionId: string;
+        promptText: string;
+        idempotencyKey: string;
+      }) => ({ deduplicated: false }),
+    );
+    activeDriver = new AutofixCentralDriver({
+      config: {
+        maxConcurrentRounds: 2,
+        centralDriver: true,
+        onMerged: 'notify_only',
+        deleteMergedBranch: false,
+      },
+      resolveWorkspaceRuntime: (cwd) =>
+        resolveStrictWorkspaceRuntime(registry, cwd),
+      isSessionLive: () => false,
+      wakeSession,
+      deliverPrompt,
+    });
+    const recipient = {
+      sessionId: 'sess-defer',
+      workspaceCwd: '/ws/trusted',
+      url: 'https://github.com/org/repo/pull/61',
+    };
+    const entry = {
+      key: 'ci_failure:sha-61:unit',
+      type: 'ci_failure' as const,
+      summary: 'unit failed',
+      detectedAt: '2026-12-15T00:00:00.000Z',
+      headSha: 'sha-61',
+    };
+    const state = makeWatchState(61, { pending: [entry] });
+
+    const first = await activeDriver.handlePrWatchState({
+      state,
+      recipient,
+      pending: [entry],
+    });
+    expect(first.handledPendingKeys.has(entry.key)).toBe(false);
+    expect(first.deferredPendingKeys.has(entry.key)).toBe(true);
+    await new Promise((r) => setTimeout(r, 15));
+    expect(wakeSession).toHaveBeenCalledTimes(1);
+    expect(deliverPrompt).not.toHaveBeenCalled();
+
+    wakeOutcome = 'restored';
+    const second = await activeDriver.handlePrWatchState({
+      state,
+      recipient,
+      pending: [entry],
+    });
+    expect(second.deferredPendingKeys.has(entry.key)).toBe(true);
+    await new Promise((r) => setTimeout(r, 15));
+    expect(deliverPrompt).toHaveBeenCalledTimes(1);
+
+    const third = await activeDriver.handlePrWatchState({
+      state,
+      recipient,
+      pending: [entry],
+    });
+    expect(third.handledPendingKeys.has(entry.key)).toBe(true);
+    expect(third.deferredPendingKeys.has(entry.key)).toBe(false);
+    expect(wakeRelease).toHaveBeenCalledTimes(1);
+  });
+
+  it('respects wakeDormant=false without calling wakeSession and defers the entry', async () => {
+    const trustedRt = makeRuntime('/ws/trusted', { trusted: true });
+    const registry = makeRegistry([
+      {
+        cwd: '/ws/trusted',
+        state: 'active',
+        runtime: trustedRt,
+        primary: true,
+      },
+    ]);
+    const wakeSession = vi.fn(async () => ({
+      kind: 'unavailable' as const,
+    }));
+    const deliverPrompt = vi.fn(async () => ({ deduplicated: false }));
+    activeDriver = new AutofixCentralDriver({
+      config: {
+        maxConcurrentRounds: 2,
+        centralDriver: true,
+        onMerged: 'notify_only',
+        deleteMergedBranch: false,
+      },
+      resolveWorkspaceRuntime: (cwd) =>
+        resolveStrictWorkspaceRuntime(registry, cwd),
+      isSessionLive: () => false,
+      wakeDormant: false,
+      wakeSession,
+      deliverPrompt,
+    });
+    const recipient = {
+      sessionId: 'sess-dormant',
+      workspaceCwd: '/ws/trusted',
+      url: 'https://github.com/org/repo/pull/62',
+    };
+    const entry = {
+      key: 'ci_failure:sha-62:unit',
+      type: 'ci_failure' as const,
+      summary: 'unit failed',
+      detectedAt: '2026-12-15T00:00:00.000Z',
+      headSha: 'sha-62',
+    };
+    const outcome = await activeDriver.handlePrWatchState({
+      state: makeWatchState(62, { pending: [entry] }),
+      recipient,
+      pending: [entry],
+    });
+    expect(outcome.deferredPendingKeys.has(entry.key)).toBe(true);
+    expect(outcome.handledPendingKeys.has(entry.key)).toBe(false);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(wakeSession).not.toHaveBeenCalled();
+    expect(deliverPrompt).not.toHaveBeenCalled();
+  });
+
+  it('delivers a notify_only merged notification with thread details under centralDriver and marks handled only after delivery', async () => {
+    const trustedRt = makeRuntime('/ws/trusted', { trusted: true });
+    const registry = makeRegistry([
+      {
+        cwd: '/ws/trusted',
+        state: 'active',
+        runtime: trustedRt,
+        primary: true,
+      },
+    ]);
+    const deliverPrompt = vi.fn(
+      async (_input: {
+        runtime: WorkspaceRuntime;
+        sessionId: string;
+        promptText: string;
+        idempotencyKey: string;
+      }) => ({ deduplicated: false }),
+    );
+    const onCloseoutComplete = vi.fn();
+    activeDriver = new AutofixCentralDriver({
+      config: {
+        maxConcurrentRounds: 2,
+        centralDriver: true,
+        onMerged: 'notify_only',
+        deleteMergedBranch: false,
+      },
+      resolveWorkspaceRuntime: (cwd) =>
+        resolveStrictWorkspaceRuntime(registry, cwd),
+      isSessionLive: () => true,
+      wakeSession: vi.fn(async () => ({ kind: 'unavailable' as const })),
+      deliverPrompt,
+      listUnresolvedReviewThreads: async () => ({
+        status: 'ok',
+        truncated: false,
+        threads: [
+          {
+            id: 'PRRT_late',
+            isOutdated: false,
+            path: 'src/late.ts',
+            line: 9,
+            author: 'reviewer',
+            bodyPreview: 'blocking late comment',
+          },
+        ],
+      }),
+      onCloseoutComplete,
+    });
+    const recipient = {
+      sessionId: 'sess-merged',
+      workspaceCwd: '/ws/trusted',
+      url: 'https://github.com/org/repo/pull/63',
+    };
+    const entry = {
+      key: 'state_change:merged',
+      type: 'state_change' as const,
+      summary: 'PR state changed from open to merged',
+      detectedAt: '2026-12-15T00:00:00.000Z',
+    };
+    const state = makeWatchState(63, {
+      state: 'merged',
+      headSha: 'sha-63',
+      pending: [entry],
+    });
+    const first = await activeDriver.handlePrWatchState({
+      state,
+      recipient,
+      pending: [entry],
+    });
+    expect(first.handledPendingKeys.has(entry.key)).toBe(false);
+    expect(first.deferredPendingKeys.has(entry.key)).toBe(true);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(deliverPrompt).toHaveBeenCalledTimes(1);
+    const prompt = deliverPrompt.mock.calls[0]?.[0].promptText ?? '';
+    expect(prompt).toContain('Pull request merged');
+    expect(prompt).toContain('src/late.ts');
+    expect(prompt).toContain('blocking late comment');
+    expect(onCloseoutComplete).toHaveBeenCalledTimes(1);
+
+    const second = await activeDriver.handlePrWatchState({
+      state,
+      recipient,
+      pending: [entry],
+    });
+    expect(second.handledPendingKeys.has(entry.key)).toBe(true);
+    expect(onCloseoutComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it('stays inert when serve.autofixPr was never configured', async () => {
+    const trustedRt = makeRuntime('/ws/trusted', { trusted: true });
+    const registry = makeRegistry([
+      {
+        cwd: '/ws/trusted',
+        state: 'active',
+        runtime: trustedRt,
+        primary: true,
+      },
+    ]);
+    const deliverPrompt = vi.fn(async () => ({ deduplicated: false }));
+    const listThreads = vi.fn(async () => ({
+      status: 'ok' as const,
+      truncated: false,
+      threads: [],
+    }));
+    const onCloseoutComplete = vi.fn();
+    activeDriver = new AutofixCentralDriver({
+      config: resolveAutofixPrConfig(undefined),
+      resolveWorkspaceRuntime: (cwd) =>
+        resolveStrictWorkspaceRuntime(registry, cwd),
+      isSessionLive: () => true,
+      wakeSession: vi.fn(async () => ({ kind: 'unavailable' as const })),
+      deliverPrompt,
+      listUnresolvedReviewThreads: listThreads,
+      onCloseoutComplete,
+    });
+    const recipient = {
+      sessionId: 'sess-default',
+      workspaceCwd: '/ws/trusted',
+      url: 'https://github.com/org/repo/pull/64',
+    };
+    const entry = {
+      key: 'state_change:merged',
+      type: 'state_change' as const,
+      summary: 'PR state changed from open to merged',
+      detectedAt: '2026-12-15T00:00:00.000Z',
+    };
+    const outcome = await activeDriver.handlePrWatchState({
+      state: makeWatchState(64, {
+        state: 'merged',
+        headSha: 'sha-64',
+        pending: [entry],
+      }),
+      recipient,
+      pending: [entry],
+    });
+    expect(outcome.handledPendingKeys.size).toBe(0);
+    expect(outcome.deferredPendingKeys.size).toBe(0);
+    expect(outcome.suppressedPendingKeys.size).toBe(0);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(listThreads).not.toHaveBeenCalled();
+    expect(deliverPrompt).not.toHaveBeenCalled();
+    expect(onCloseoutComplete).not.toHaveBeenCalled();
+  });
+
+  it('deduplicates closeout per (prKey, workspaceCwd) across different owning sessions', async () => {
+    const trustedRt = makeRuntime('/ws/trusted', { trusted: true });
+    const registry = makeRegistry([
+      {
+        cwd: '/ws/trusted',
+        state: 'active',
+        runtime: trustedRt,
+        primary: true,
+      },
+    ]);
+    const listThreads = vi.fn(async () => ({
+      status: 'ok' as const,
+      truncated: false,
+      threads: [],
+    }));
+    const onCloseoutComplete = vi.fn();
+    activeDriver = new AutofixCentralDriver({
+      config: {
+        maxConcurrentRounds: 2,
+        centralDriver: true,
+        onMerged: 'notify_only',
+        deleteMergedBranch: false,
+      },
+      resolveWorkspaceRuntime: (cwd) =>
+        resolveStrictWorkspaceRuntime(registry, cwd),
+      isSessionLive: () => true,
+      wakeSession: vi.fn(async () => ({ kind: 'unavailable' as const })),
+      deliverPrompt: vi.fn(async () => ({ deduplicated: false })),
+      listUnresolvedReviewThreads: listThreads,
+      onCloseoutComplete,
+    });
+    const base = {
+      prKey: 'github.com/org/repo#65',
+      prNumber: 65,
+      prUrl: 'https://github.com/org/repo/pull/65',
+      workspaceCwd: '/ws/trusted',
+    };
+    const first = await activeDriver.handleMergedPr({
+      ...base,
+      sessionId: 'sess-a',
+    });
+    const second = await activeDriver.handleMergedPr({
+      ...base,
+      sessionId: 'sess-b',
+    });
+    expect(first).toBeDefined();
+    expect(second).toBeUndefined();
+    expect(listThreads).toHaveBeenCalledTimes(1);
+    expect(onCloseoutComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-resolves to the next binder after a wake reports gone and retries the deferred pending entry', async () => {
+    const watchDir = mkdtempSync(path.join(os.tmpdir(), 'autofix-gone-'));
+    tempDirs.push(watchDir);
+    const trustedRt = makeRuntime('/ws/trusted', { trusted: true });
+    const registry = makeRegistry([
+      {
+        cwd: '/ws/trusted',
+        state: 'active',
+        runtime: trustedRt,
+        primary: true,
+      },
+    ]);
+    const wakeRelease = vi.fn(async () => {});
+    const wakeSession = vi.fn(
+      async (_runtime: WorkspaceRuntime, sessionId: string) =>
+        sessionId === 'sess-new'
+          ? ({ kind: 'gone' } as const)
+          : ({ kind: 'restored', release: wakeRelease } as const),
+    );
+    const deliverPrompt = vi.fn(
+      async (_input: {
+        runtime: WorkspaceRuntime;
+        sessionId: string;
+        promptText: string;
+        idempotencyKey: string;
+      }) => ({ deduplicated: false }),
+    );
+    activeDriver = new AutofixCentralDriver({
+      config: {
+        maxConcurrentRounds: 2,
+        centralDriver: true,
+        onMerged: 'notify_only',
+        deleteMergedBranch: false,
+      },
+      resolveWorkspaceRuntime: (cwd) =>
+        resolveStrictWorkspaceRuntime(registry, cwd),
+      isSessionLive: () => false,
+      wakeSession,
+      deliverPrompt,
+    });
+    const entry = {
+      key: 'ci_failure:sha-66:unit',
+      type: 'ci_failure' as const,
+      summary: 'unit failed',
+      detectedAt: new Date().toISOString(),
+      headSha: 'sha-66',
+    };
+    await writePrWatchState(
+      watchDir,
+      { host: 'github.com', repo: 'org/repo', number: 66 },
+      makeWatchState(66, { pending: [entry] }),
+    );
+    const legacyAdmit = vi.fn(async () => ({ deduplicated: false }));
+    const drainDeps = {
+      watchDir,
+      locks: new PathMutexRegistry(),
+      scanBindings: async () => ({
+        partial: false,
+        bindings: [
+          {
+            sessionId: 'sess-old',
+            workspaceCwd: '/ws/trusted',
+            updatedAt: '2026-12-14T00:00:00.000Z',
+            prs: [
+              {
+                number: 66,
+                url: 'https://github.com/org/repo/pull/66',
+                role: 'fix' as const,
+              },
+            ],
+          },
+          {
+            sessionId: 'sess-new',
+            workspaceCwd: '/ws/trusted',
+            updatedAt: '2026-12-15T00:00:00.000Z',
+            prs: [
+              {
+                number: 66,
+                url: 'https://github.com/org/repo/pull/66',
+                role: 'fix' as const,
+              },
+            ],
+          },
+        ],
+      }),
+      resolveRuntime: () => trustedRt,
+      isSessionLive: () => false,
+      wakeSession: async () => ({ kind: 'unavailable' as const }),
+      admitPrompt: legacyAdmit,
+      readPushedHeads: async () => undefined,
+      autofixCentralDriver: activeDriver,
+    };
+    const drainState = createPrWatchDrainState();
+    await runPrWatchDrainTick([trustedRt], drainDeps, drainState);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(wakeSession).toHaveBeenCalledWith(trustedRt, 'sess-new');
+    expect(deliverPrompt).not.toHaveBeenCalled();
+    expect(activeDriver.isSessionGone('sess-new')).toBe(true);
+
+    await runPrWatchDrainTick([trustedRt], drainDeps, drainState);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(deliverPrompt).toHaveBeenCalledTimes(1);
+    expect(deliverPrompt.mock.calls[0]?.[0].sessionId).toBe('sess-old');
+    expect(legacyAdmit).not.toHaveBeenCalled();
+  });
+
+  it('does not fall through to legacy delivery for forced-but-unsubscribed closeout events, while subscribed ones still deliver', async () => {
+    for (const subscribed of [false, true]) {
+      const watchDir = mkdtempSync(path.join(os.tmpdir(), 'autofix-sub-'));
+      tempDirs.push(watchDir);
+      const trustedRt = makeRuntime('/ws/trusted', { trusted: true });
+      const registry = makeRegistry([
+        {
+          cwd: '/ws/trusted',
+          state: 'active',
+          runtime: trustedRt,
+          primary: true,
+        },
+      ]);
+      activeDriver = new AutofixCentralDriver({
+        config: {
+          maxConcurrentRounds: 2,
+          centralDriver: false,
+          onMerged: 'safe_closeout',
+          deleteMergedBranch: false,
+        },
+        resolveWorkspaceRuntime: (cwd) =>
+          resolveStrictWorkspaceRuntime(registry, cwd),
+        isSessionLive: () => true,
+        wakeSession: vi.fn(async () => ({ kind: 'unavailable' as const })),
+        deliverPrompt: vi.fn(async () => ({ deduplicated: false })),
+        listUnresolvedReviewThreads: async () => ({
+          status: 'ok',
+          truncated: false,
+          threads: [],
+        }),
+      });
+      const entry = {
+        key: 'state_change:merged',
+        type: 'state_change' as const,
+        summary: 'PR state changed from open to merged',
+        detectedAt: new Date().toISOString(),
+      };
+      await writePrWatchState(
+        watchDir,
+        { host: 'github.com', repo: 'org/repo', number: 67 },
+        makeWatchState(67, {
+          state: 'merged',
+          headSha: 'sha-67',
+          pending: [entry],
+        }),
+      );
+      const legacyAdmit = vi.fn(async () => ({ deduplicated: false }));
+      const drainState = createPrWatchDrainState();
+      await runPrWatchDrainTick(
+        [trustedRt],
+        {
+          watchDir,
+          locks: new PathMutexRegistry(),
+          scanBindings: async () => ({
+            partial: false,
+            bindings: [
+              {
+                sessionId: 'sess-closeout',
+                workspaceCwd: '/ws/trusted',
+                updatedAt: '2026-12-15T00:00:00.000Z',
+                prs: [
+                  {
+                    number: 67,
+                    url: 'https://github.com/org/repo/pull/67',
+                    role: 'fix' as const,
+                  },
+                ],
+              },
+            ],
+          }),
+          resolveRuntime: () => trustedRt,
+          isSessionLive: () => true,
+          wakeSession: async () => ({ kind: 'unavailable' as const }),
+          admitPrompt: legacyAdmit,
+          readPushedHeads: async () => undefined,
+          isEventSubscribed: () => subscribed,
+          autofixCentralDriver: activeDriver,
+        },
+        drainState,
+      );
+      await new Promise((r) => setTimeout(r, 20));
+      if (subscribed) {
+        expect(legacyAdmit).toHaveBeenCalledTimes(1);
+      } else {
+        expect(legacyAdmit).not.toHaveBeenCalled();
+      }
+      activeDriver.dispose();
+      activeDriver = undefined;
+    }
+  });
+
+  it('does not treat the first observed positive unresolved-thread count as a review delta', async () => {
+    const trustedRt = makeRuntime('/ws/trusted', { trusted: true });
+    const registry = makeRegistry([
+      {
+        cwd: '/ws/trusted',
+        state: 'active',
+        runtime: trustedRt,
+        primary: true,
+      },
+    ]);
+    const deliverPrompt = vi.fn(async () => ({ deduplicated: false }));
+    activeDriver = new AutofixCentralDriver({
+      config: {
+        maxConcurrentRounds: 2,
+        centralDriver: true,
+        onMerged: 'notify_only',
+        deleteMergedBranch: false,
+      },
+      resolveWorkspaceRuntime: (cwd) =>
+        resolveStrictWorkspaceRuntime(registry, cwd),
+      isSessionLive: () => true,
+      wakeSession: vi.fn(async () => ({ kind: 'unavailable' as const })),
+      deliverPrompt,
+    });
+    const recipient = {
+      sessionId: 'sess-unknown',
+      workspaceCwd: '/ws/trusted',
+      url: 'https://github.com/org/repo/pull/68',
+    };
+    const unknownState = makeWatchState(68);
+    await activeDriver.handlePrWatchState({
+      state: unknownState,
+      recipient,
+      pending: [],
+    });
+    const learnedState = {
+      ...unknownState,
+      unresolvedReviewThreads: 2,
+      commentsObservedAt: '2026-12-15T00:01:00.000Z',
+    };
+    const learnedOutcome = await activeDriver.handlePrWatchState({
+      state: learnedState,
+      recipient,
+      pending: [],
+    });
+    expect(learnedOutcome.reviewTriggered).toBe(false);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(deliverPrompt).not.toHaveBeenCalled();
+
+    const increasedOutcome = await activeDriver.handlePrWatchState({
+      state: {
+        ...learnedState,
+        unresolvedReviewThreads: 3,
+        commentsObservedAt: '2026-12-15T00:02:00.000Z',
+      },
+      recipient,
+      pending: [],
+    });
+    expect(increasedOutcome.reviewTriggered).toBe(true);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(deliverPrompt).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-checks generation after wake and releases the slot without delivering when the runtime retires', async () => {
+    const trustedRt = makeRuntime('/ws/trusted', { trusted: true });
+    const registry = makeRegistry([
+      {
+        cwd: '/ws/trusted',
+        state: 'active',
+        runtime: trustedRt,
+        primary: true,
+      },
+    ]);
+    const wakeRelease = vi.fn(async () => {});
+    const wakeSession = vi.fn(async (runtime: WorkspaceRuntime) => {
+      runtime.generationGuard?.close();
+      return { kind: 'restored' as const, release: wakeRelease };
+    });
+    const deliverPrompt = vi.fn(async () => ({ deduplicated: false }));
+    activeDriver = new AutofixCentralDriver({
+      config: {
+        maxConcurrentRounds: 2,
+        centralDriver: true,
+        onMerged: 'notify_only',
+        deleteMergedBranch: false,
+      },
+      resolveWorkspaceRuntime: (cwd) =>
+        resolveStrictWorkspaceRuntime(registry, cwd),
+      isSessionLive: () => false,
+      wakeSession,
+      deliverPrompt,
+    });
+    const recipient = {
+      sessionId: 'sess-retire',
+      workspaceCwd: '/ws/trusted',
+      url: 'https://github.com/org/repo/pull/69',
+    };
+    const entry = {
+      key: 'ci_failure:sha-69:unit',
+      type: 'ci_failure' as const,
+      summary: 'unit failed',
+      detectedAt: '2026-12-15T00:00:00.000Z',
+      headSha: 'sha-69',
+    };
+    const outcome = await activeDriver.handlePrWatchState({
+      state: makeWatchState(69, { pending: [entry] }),
+      recipient,
+      pending: [entry],
+    });
+    expect(outcome.deferredPendingKeys.has(entry.key)).toBe(true);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(deliverPrompt).not.toHaveBeenCalled();
+    expect(wakeRelease).toHaveBeenCalledTimes(1);
+    expect(activeDriver.gate.getSnapshot().running).toEqual([]);
+  });
+
+  it('retries a review_change delta after a failed admission instead of losing it with the cursor', async () => {
+    const trustedRt = makeRuntime('/ws/trusted', { trusted: true });
+    const registry = makeRegistry([
+      {
+        cwd: '/ws/trusted',
+        state: 'active',
+        runtime: trustedRt,
+        primary: true,
+      },
+    ]);
+    let wakeOutcome: 'unavailable' | 'restored' = 'unavailable';
+    const deliverPrompt = vi.fn(
+      async (_input: {
+        runtime: WorkspaceRuntime;
+        sessionId: string;
+        promptText: string;
+        idempotencyKey: string;
+      }) => ({ deduplicated: false }),
+    );
+    const wakeRelease = vi.fn(async () => {});
+    activeDriver = new AutofixCentralDriver({
+      config: {
+        maxConcurrentRounds: 2,
+        centralDriver: true,
+        onMerged: 'notify_only',
+        deleteMergedBranch: false,
+      },
+      resolveWorkspaceRuntime: (cwd) =>
+        resolveStrictWorkspaceRuntime(registry, cwd),
+      isSessionLive: () => false,
+      wakeSession: vi.fn(async () =>
+        wakeOutcome === 'unavailable'
+          ? ({ kind: 'unavailable' } as const)
+          : ({ kind: 'restored', release: wakeRelease } as const),
+      ),
+      deliverPrompt,
+    });
+    const recipient = {
+      sessionId: 'sess-review-retry',
+      workspaceCwd: '/ws/trusted',
+      url: 'https://github.com/org/repo/pull/71',
+    };
+    const base = makeWatchState(71, {
+      reviewDecision: 'approved',
+      unresolvedReviewThreads: 1,
+    });
+    await activeDriver.handlePrWatchState({
+      state: base,
+      recipient,
+      pending: [],
+    });
+    const delta = {
+      ...base,
+      reviewDecision: 'changes_requested' as const,
+      unresolvedReviewThreads: 2,
+    };
+    const first = await activeDriver.handlePrWatchState({
+      state: delta,
+      recipient,
+      pending: [],
+    });
+    expect(first.reviewTriggered).toBe(true);
+    await new Promise((r) => setTimeout(r, 15));
+    expect(deliverPrompt).not.toHaveBeenCalled();
+
+    wakeOutcome = 'restored';
+    const second = await activeDriver.handlePrWatchState({
+      state: delta,
+      recipient,
+      pending: [],
+    });
+    expect(second.reviewTriggered).toBe(true);
+    await new Promise((r) => setTimeout(r, 15));
+    expect(deliverPrompt).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not block the drain tick on a slow closeout', async () => {
+    const trustedRt = makeRuntime('/ws/trusted', { trusted: true });
+    const registry = makeRegistry([
+      {
+        cwd: '/ws/trusted',
+        state: 'active',
+        runtime: trustedRt,
+        primary: true,
+      },
+    ]);
+    const never = new Promise<never>(() => {});
+    activeDriver = new AutofixCentralDriver({
+      config: {
+        maxConcurrentRounds: 2,
+        centralDriver: true,
+        onMerged: 'safe_closeout',
+        deleteMergedBranch: false,
+      },
+      resolveWorkspaceRuntime: (cwd) =>
+        resolveStrictWorkspaceRuntime(registry, cwd),
+      isSessionLive: () => true,
+      wakeSession: vi.fn(async () => ({ kind: 'unavailable' as const })),
+      deliverPrompt: vi.fn(async () => ({ deduplicated: false })),
+      listUnresolvedReviewThreads: () => never,
+    });
+    const recipient = {
+      sessionId: 'sess-slow',
+      workspaceCwd: '/ws/trusted',
+      url: 'https://github.com/org/repo/pull/70',
+    };
+    const entry = {
+      key: 'state_change:merged',
+      type: 'state_change' as const,
+      summary: 'PR state changed from open to merged',
+      detectedAt: '2026-12-15T00:00:00.000Z',
+    };
+    const outcome = await Promise.race([
+      activeDriver.handlePrWatchState({
+        state: makeWatchState(70, {
+          state: 'merged',
+          headSha: 'sha-70',
+          pending: [entry],
+        }),
+        recipient,
+        pending: [entry],
+      }),
+      new Promise<'timeout'>((resolve) =>
+        setTimeout(() => resolve('timeout'), 100),
+      ),
+    ]);
+    expect(outcome).not.toBe('timeout');
+    if (outcome !== 'timeout') {
+      expect(outcome.deferredPendingKeys.has(entry.key)).toBe(true);
+    }
   });
 });

@@ -122,6 +122,7 @@ export interface PrWatchDrainDeps {
    */
   autofixCentralDriver?: {
     isEnabled(): boolean;
+    isSessionGone?(sessionId: string): boolean;
     handlePrWatchState(observation: {
       state: PrWatchState;
       recipient: {
@@ -137,10 +138,16 @@ export interface PrWatchDrainDeps {
       suppressedPendingKeys?: Set<string>;
     }>;
   };
+  /**
+   * Whether the operator's actual PR watch subscription included `type` on
+   * `host`. Closeout-only opt-in forces `state_change` observation without a
+   * prompt subscription, so entries it forced must not reach the legacy path.
+   */
+  isEventSubscribed?: (type: PrTransitionType, host: string) => boolean;
   /** Optional resolver for a session's dedicated worktree path (used for post-merge closeout). */
   resolveSessionWorktreePath?: (
     recipient: PrWatchRecipient,
-  ) => string | undefined;
+  ) => string | undefined | Promise<string | undefined>;
   now?: () => number;
   log?: (message: string) => void;
 }
@@ -756,6 +763,12 @@ async function drainOnePr(
     if (deps.autofixCentralDriver) {
       const centralBinders = bindersOf(rows, identity).filter((b) => {
         if (b.summary.sourceType === 'channel') return false;
+        if (
+          deps.autofixCentralDriver?.isSessionGone?.(b.summary.sessionId) ===
+          true
+        ) {
+          return false;
+        }
         const goneAt = state.gone.get(b.summary.sessionId);
         return (
           goneAt === undefined || now() - goneAt >= PR_WATCH_GONE_REJOIN_MS
@@ -788,7 +801,16 @@ async function drainOnePr(
             }
           }
         }
-        const worktreePath = deps.resolveSessionWorktreePath?.(chosen);
+        const needsWorktreePath =
+          current.state === 'merged' ||
+          driverPending.some(
+            (entry) =>
+              entry.type === 'state_change' &&
+              /\bmerged\b/i.test(entry.summary),
+          );
+        const worktreePath = needsWorktreePath
+          ? await deps.resolveSessionWorktreePath?.(chosen)
+          : undefined;
         const centralOutcome =
           await deps.autofixCentralDriver.handlePrWatchState({
             state: current,
@@ -827,6 +849,29 @@ async function drainOnePr(
       if (deferredByCentralDriver.has(entry.key)) {
         remaining.push(entry);
         continue;
+      }
+      if (deps.autofixCentralDriver) {
+        if (deps.autofixCentralDriver.isEnabled()) {
+          // The central driver owns every transition while enabled; an
+          // unclassified entry must not slip into the unbounded legacy path.
+          log(
+            `PR watch drain: central driver left pending ${entry.key} unclassified; dropping`,
+          );
+          dropped += 1;
+          continue;
+        }
+        if (
+          deps.isEventSubscribed !== undefined &&
+          !deps.isEventSubscribed(entry.type, current.pr.host)
+        ) {
+          // Closeout-only opt-in forces some observation events without a
+          // prompt subscription; never deliver those through the legacy path.
+          log(
+            `PR watch drain: drop unsubscribed forced entry ${entry.key} in closeout-only mode`,
+          );
+          dropped += 1;
+          continue;
+        }
       }
       const outcome = await drainEntry(
         current,

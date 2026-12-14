@@ -24,8 +24,8 @@
 
 - 新增进程级 **全局修复并发闸门**（`autofix-concurrency-gate.ts`）：支持可配置并发上限（`serve.autofixPr.maxConcurrentRounds`，整数 `1..16`，默认 `2`）、运行中/排队中按 `prKey` 去重合并、全局暂停/恢复开关，以及超时/异常安全的幂等释放。
 - 新增 **Daemon 集中式 PR Watch 驱动器**（`autofix-central-driver.ts`），接入既有 `pr-watch-observation` / `pr-watch-drain` 事件流（由 `serve.autofixPr.centralDriver` 控制，默认 `false` 保持保守演进）：
-  - 安静 PR 占用 **0 个常驻 ACP 会话**（不依赖 `scheduled-task-keepalive` 钉死）。
-  - 仅在观察到可操作 PR 变更（`ci_failure`、`merge_conflict`、`head_change`、`review_change`、`state_change`）时申请并发名额、严格校验工作区信任边界与活跃代际、按需唤醒/恢复归属会话、幂等投递 autofix 轮次 prompt，并在该轮 turn 结束（或异常/超时）后安全释放名额。
+  - 由已配置的集中驱动器观察到的安静 PR 占用 **0 个常驻 ACP 会话**；本切片不移除 `/autofix-pr --watch` 创建的旧版每会话持久化 watch cron（由 Slice 1 & 2 负责），运维同时启用 `centralDriver` 与旧版 cron 时须单独关闭这些 cron。
+  - 仅在观察到可操作 PR 变更（`ci_failure`、`merge_conflict`、`head_change`、`review_change`、`state_change`）时申请并发名额、严格校验工作区信任边界与活跃代际、按需唤醒/恢复归属会话（遵守 `wakeDormant`）、幂等投递 autofix 轮次 prompt、在准入落定前将 pending 条目保持为延后状态，并在该轮 turn 结束（或异常/超时）后安全释放名额。
 - 新增 **PR 合入后安全收尾引擎**（`autofix-post-merge-closeout.ts`），受 `serve.autofixPr.onMerged`（`'notify_only' | 'safe_closeout'`，默认 `'notify_only'`）控制：
   - 通过 GitHub GraphQL 重枚举未解决 `reviewThreads`（失败时显式记录错误，绝不把枚举失败伪装成 `0`）。
   - 同步更新对应会话 `.pr.json` 中的绑定状态为 `merged`，并刷新工作区会话列表缓存。
@@ -50,11 +50,11 @@
 | 配置项                                | 类型    | 默认值          | 合法范围 / 取值                    | 说明                                                                                                                                                                      |
 | ------------------------------------- | ------- | --------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `serve.autofixPr.maxConcurrentRounds` | integer | `2`             | `1..16`                            | 非整数或越界时告警并回退为 `2`。                                                                                                                                          |
-| `serve.autofixPr.centralDriver`       | boolean | `false`         | `true \| false`                    | 保守默认关闭；开启后由 Daemon 集中驱动器承接 PR 观察事件并执行有界修复轮次。                                                                                              |
-| `serve.autofixPr.onMerged`            | string  | `'notify_only'` | `'notify_only' \| 'safe_closeout'` | 保守默认仅通知与同步状态；`'safe_closeout'` 额外启用干净专属 worktree 的安全 detach。                                                                                     |
+| `serve.autofixPr.centralDriver`       | boolean | `false`         | `true \| false`                    | 保守默认关闭；开启后由 Daemon 集中驱动器承接 PR 观察事件并执行有界修复轮次。不移除旧版每会话持久化 watch cron（由 Slice 1 & 2 负责）。                                    |
+| `serve.autofixPr.onMerged`            | string  | `'notify_only'` | `'notify_only' \| 'safe_closeout'` | 保守默认仅通知与同步状态（重枚举线程、同步绑定状态并向归属会话投递通知）；`'safe_closeout'` 额外启用干净专属 worktree 的安全 detach。                                     |
 | `serve.autofixPr.deleteMergedBranch`  | boolean | `false`         | `true \| false`                    | 仅在 `onMerged === 'safe_closeout'` 时生效；detach 复核通过后按钉住 OID 删除本地已合入分支，并在 `origin` 同名分支仍指向同一 OID 时以 `--force-with-lease` 删除远端分支。 |
 
-Schema 定义抽离在 `packages/cli/src/config/serve-autofix-pr-schema.ts` 并由 `settingsSchema.ts` 引用，以保证 `settingsSchema.ts` 严格满足文件体积棘轮上限。
+Schema 定义抽离在 `packages/cli/src/config/serve-autofix-pr-schema.ts` 并由 `settingsSchema.ts` 引用，以保证 `settingsSchema.ts` 严格满足文件体积棘轮上限。当运维从未提供 `serve.autofixPr` 对象时，`resolveAutofixPrConfig` 返回 `configured: false`，不会构造中央驱动器，因此未配置的 Daemon 不会产生任何新的收尾流量或自主调度。`maxConcurrentRounds` 在生成的 settings schema 中声明为 `integer` 且 `minimum: 1`、`maximum: 16`。
 
 ---
 
@@ -76,34 +76,34 @@ Schema 定义抽离在 `packages/cli/src/config/serve-autofix-pr-schema.ts` 并�
 - **安静 PR 零常驻会话：** 无可操作变更时不触发 `wakeSession`、不唤醒 ACP、不创建持久化 cron 保活。
 - **可操作事件类型：**
   - 来自 `pr-watch-observation` 的 `ci_failure`、`merge_conflict`、`head_change`、`state_change`；
-  - 针对 `open` PR，在内存中对比有界评审游标（`reviewDecision`、`unresolvedReviewThreads`、`latestComment.id`、`commentsChangedAt`）识别 `review_change`，无需破坏现有 `PrWatchState` 磁盘格式；首次见到某 PR 仅初始化基线，不误报冷启动风暴。
-- **幂等投递与轮次结算：** 通过有界内存去重环 `(prKey, sessionId, fingerprint)` 结合 `admitSessionPrompt` 的确定性 `idempotencyKey` 保证幂等；并发租约持续持有到 `admission.settled` 落定（并受 `leaseTimeoutMs` 兜底），从而真正限流完整构建/测试轮次。投递完成后立即调用 `wakeSession` 返回的 `release()` 解除临时 client 挂接，使 turn 结束后会话可被 idle reaper 正常回收。
+  - `review_change` 仅由实质性评审变化驱动：`reviewDecision` 变为 `changes_requested`，或在两次观测都拥有已知正整数未解决线程计数时 `unresolvedReviewThreads` 严格增加。游标为三态（已知正数 vs 缺失/未知），并刻意忽略 `latestComment.id` / `commentsChangedAt`，使本轮自己发的评论或不稳定时间戳不会自激触发。游标仅在 prompt 投递成功或永久拒绝后推进，瞬态失败会重试而不丢失。pending 条目同样保持延后直至准入真正落定（唤醒不可用/gone/瞬态拒绝会在后续 tick 重试）；gone 会话会记忆一小时，使下一个 drain tick 重新解析至下一个 binder。
+- **幂等投递与轮次结算：** 通过有界内存去重环 `(prKey, sessionId, fingerprint)` 结合 `admitSessionPrompt` 的确定性 `idempotencyKey` 保证幂等；并发租约持续持有到 `admission.settled` 落定（并受 `leaseTimeoutMs` 兜底），从而真正限流完整构建/测试轮次。投递完成后立即调用 `wakeSession` 返回的 `release()` 解除临时 client 挂接，使 turn 结束后会话可被 idle reaper 正常回收。唤醒后会再次断言代际：运行时在唤醒期间退役则放弃该轮并释放名额，不投递 prompt。
 - **工作区信任边界与运行时隔离（fail-closed）：**
   - 按精确工作区路径/选择器在 `WorkspaceRegistry` 中查找目标工作区，**绝不回退到 `registry.primary`**。
-  - 在 **入队前** 与 **获取名额后执行前** 双重拦截 `unknown`（`workspace_not_found`）、`untrusted`（`workspace_untrusted`）、`draining`/`transitioning`/`blocked`（`workspace_draining` / `workspace_runtime_unavailable`）和 `removed`（`workspace_removed`）状态。
+  - 在 **入队前** 与 **获取名额后执行前** 双重拦截 `unknown`（`workspace_not_found`）、`untrusted`（`workspace_untrusted`）、`draining`/`transitioning`/`blocked`（`workspace_draining` / `workspace_runtime_unavailable`）、`removed`（`workspace_removed`），以及 `wakeDormant: false` 时的 `session_dormant` 状态。
   - 在唤醒会话与投递 prompt 前均断言 `runtime.generationGuard?.assertOpen()`。
+- **不阻塞 drain tick 的合入处理：** 收尾异步派发（`handlePrWatchState` 从不内联等待），慢 GitHub/git 收尾不会卡住 drain tick 的其他 PR。`centralDriver: true` 且 `onMerged: 'notify_only'` 时不会吞掉 merged `state_change`：驱动器先跑收尾，再向归属会话投递一条带有限未解决线程详情的通知 prompt，且仅在该准入落定后才把 pending 条目标记 handled。安全收尾模式下 merged `state_change` 条目保持延后直至收尾 memo 提交；含 `error` 子结果的收尾报告不写入 memo，后续 tick 会重试。
 - **最小接线（`pr-watch-deps.ts` 与 `pr-watch-drain.ts`）：**
-  - 开启 `centralDriver` 时，`pr-watch-deps.ts` 自动启用 `drainEnabled` 并确保 4 类核心跃迁处于观察中（即使 `serve.sessionPrWatch.events` 为空），同时在 `pr-watch-drain.ts` 中由集中驱动器接管处理，避免与既有无界 drain 路径双重投递。
-  - 未开启 `centralDriver` 但开启 `onMerged === 'safe_closeout'` 时，同样保留 `state_change` 观察与 drain 触发收尾。
-  - **默认路径范围：** 默认配置（`centralDriver: false`、`onMerged: 'notify_only'`）下，自主修复轮次与 worktree detach/分支删除保持关闭。若 Daemon 的 PR watch drain 原本已启用（例如运维已配置 `serve.sessionPrWatch` 事件），观察到 `merged` 跃迁仍会执行保守的仅通知收尾 —— GraphQL 未解决评审线程重枚举与 `.pr.json` 绑定状态同步为 `merged`；因此「零行为变化」仅指自主调度与破坏性 git 操作，不包含上述保守收尾副作用。
+  - 开启 `centralDriver` 时，`pr-watch-deps.ts` 自动启用 `drainEnabled` 并确保 4 类核心跃迁处于观察中（即使 `serve.sessionPrWatch.events` 为空），pending 条目统一由集中驱动器接管；驱动器未能分类的条目会直接丢弃，不回退 legacy。
+  - 未开启 `centralDriver` 但开启 `onMerged === 'safe_closeout'` 时，同样保留 `state_change` 观察与 drain 触发收尾；drain 会核对实际订阅，强制观察但未订阅的事件会被丢弃而非落入 legacy single-winner 投递，真正订阅的 `state_change` 条目仍照常投递。
+  - **默认路径范围：** 未配置 `serve.autofixPr`（`configured: false`）时不构造驱动器，drain 行为与事件集合完全保持旧版订阅。显式配置 `serve.autofixPr`（`centralDriver: false`、`onMerged: 'notify_only'`）时，自主修复轮次与 worktree detach/分支删除保持关闭；若 Daemon 的 PR watch drain 原本已启用，merged 跃迁会执行保守的仅通知收尾 —— GraphQL 未解决评审线程重枚举、`.pr.json` 绑定状态同步为 `merged`，并在 `centralDriver: true` 时投递带线程详情的通知 prompt。
+  - **单一所有者 watch 目录：** 启用 `centralDriver` 或 `safe_closeout` 会把观察/drain 切到共享全局 `pr-watch` 目录（每 `$HOME` 一个 owner 记录），因此同一 `$HOME` 下只能有一个持有者 Daemon 观察并排空这些 PR 跃迁；`createPrWatchDeps` 会打印一次启动告警说明该要求。
 
 ### 4.3 PR 合入后安全收尾引擎（`packages/cli/src/serve/server/autofix-post-merge-closeout.ts`）
 
 当集中式驱动或 `state_change` 观察到 PR 转为 `merged` 时执行（按 `(prKey, workspaceCwd)` 去重）：
 
-1. **重枚举未解决评审线程：** 使用 `execTrackedGhSubprocess` + 工作区 `ghEnv(env)` 分页查询 GitHub GraphQL `reviewThreads`（每页 100 条、最多 10 页，跳过 `PENDING` 草稿评审与已解决线程）。任何查询异常显式记录 `unresolvedThreadsStatus: 'error'`，绝不静默归零。
-2. **同步会话 PR 绑定状态为 `merged`：** 在 `assertGenerationOpen()` 与可选 `archiveCoordinator.runSharedMany([sessionId], ...)` 保护下，通过 `updateSessionPrStates` 更新 `.pr.json`（不复活已消失的 sidecar），成功后失效工作区会话列表缓存并通知 `runtime.bridge.markSessionCatalogChanged()`。
+1. **重枚举未解决评审线程：** 使用 `execTrackedGhSubprocess` + 工作区 `ghEnv(env)` 分页查询 GitHub GraphQL `reviewThreads`（每页 100 条、最多 10 页，跳过 `PENDING` 草稿评审与已解决线程）。缺失 `pageInfo` 或非布尔 `hasNextPage` 显式报错；`hasNextPage` 但缺 `endCursor` 标记 `truncated: true`。非零退出会优先提取 stdout 中的 GraphQL `errors[].message`，超时报告 15 秒 `gh` 预算。任何查询异常显式记录 `unresolvedThreadsStatus: 'error'`，绝不静默归零。
+2. **同步会话 PR 绑定状态为 `merged`：** 在 `assertGenerationOpen()` 与可选 `archiveCoordinator.runSharedMany([sessionId], ...)` 保护下，通过 `updateSessionPrStates` 将 `.pr.json` 更新为 `state: 'merged'` 且 `activity: null`（清除过期评论/检查活动，不复活已消失的 sidecar），成功后失效工作区会话列表缓存并通知 `runtime.bridge.markSessionCatalogChanged()`。收尾详情（有限未解决线程行与建议清理命令）会经 `onCloseoutComplete` 记日志并写进 `notify_only` 通知 prompt。`bindingSync` / `worktreeCloseout` / `branchCleanup` 含 `error` 状态的报告不写入 memo，后续 tick 会重试。
 3. **专属 linked worktree 安全 detach（仅 `safe_closeout` 模式）：**
-   - 校验工作区运行时活跃、受信任且代际开放。
-   - 从调用方显式路径解析目标 worktree；若会话处于休眠/归档，则回退读取持久化的 `<sessionId>.worktree.json` sidecar（sidecar 记录的 workspace 与运行时工作区不匹配时忽略）。
-   - 双重机械核验目标目录为 **专属 linked worktree**、**绝非主检出**：
-     - `git rev-parse --git-dir --git-common-dir --show-toplevel` 确认 `toplevel === realpath(target)` 且 `realpath(gitDir) !== realpath(gitCommonDir)`；
-     - `git worktree list --porcelain` 确认目标在列表中且不是第 `[0]` 项（主检出）。
+   - 校验工作区运行时活跃、受信任且代际开放。收尾按 `(prKey, workspaceCwd)` 去重（同一合入 PR 在同一工作区的第二个会话不会重复执行破坏性收尾）。
+   - 从调用方显式路径解析目标 worktree；若会话处于休眠/归档，则回退读取持久化的 `<sessionId>.worktree.json` sidecar（sidecar 记录的 workspace 与运行时工作区不匹配时忽略）；`pr-watch-deps` 的 `resolveSessionWorktreePath` 也接入了同一持久化回退。
+   - 核验目标目录为 worktree 根且是 **专属 linked worktree**、**绝非主检出**：`git rev-parse --show-prefix` 必须为空，且通过核心 `listGitWorktrees` 辅助函数执行 NUL 分隔的 `git worktree list --porcelain -z`（换行路径无法伪造记录），要求目标列为非主条目。
    - 通过 `git symbolic-ref --quiet --short HEAD` 核验当前分支：已 detached 则跳过（`already_detached`）；位于 `baseRefName` / `main` / `master` 则拒绝（`protected_base_branch`）；已知 `headRefName` 且不匹配则拒绝（`branch_mismatch`）。
+   - 在 detach 前通过 `git rev-parse --verify refs/heads/<branch>` 钉住分支 OID，并要求其等于观测到的合入 PR head SHA（`expectedHeadSha`，来自 `PrWatchState.headSha`）。缺少 SHA 拒绝为 `pr_head_sha_missing`；分支已领先合入提交则拒绝为 `branch_not_at_merged_head`，发生在任何 checkout/ref 删除之前。
    - 通过 `git --no-optional-locks status --porcelain=v1 --untracked-files=all` 核验绝对干净工作树：任何修改、暂存、冲突或未跟踪文件一律拒绝触碰（`dirty_worktree`）。
-   - 在 detach 前通过 `git rev-parse --verify refs/heads/<branch>` 钉住预期 OID。
-   - 通过 `git check-ref-format --branch` 校验 `baseRefName`，尝试 `git fetch --no-tags origin <baseRefName>` 后核验 `refs/remotes/origin/<baseRefName>` 存在（不存在则 fail-closed），单步独立执行 `git checkout --detach refs/remotes/origin/<baseRefName>` 并复核 `HEAD` 已处于 detached 且指向目标 OID。
-   - 记录分支清理建议（`status: 'advised'`、`pinnedOid`、建议命令）；仅当显式开启 `deleteMergedBranch === true` 时，再独立核验无任何 worktree 占用 `refs/heads/<branch>`、复核分支 OID 仍等于 `pinnedOid`，以 `git update-ref -d refs/heads/<branch> <pinnedOid>` 单步删除本地分支并复核，若 `origin` 远端仍保留同名分支且 OID 等于 `pinnedOid`，再单步执行 `git push origin --force-with-lease=refs/heads/<branch>:<pinnedOid> :refs/heads/<branch>` 并通过 `git ls-remote` 独立复核。
+   - 通过 `git check-ref-format --branch` 校验 `baseRefName`，以显式目标 refspec（`+refs/heads/<base>:refs/remotes/origin/<base>`，远端可达时 best-effort）fetch，使单分支/收窄 clone 也能生成跟踪引用，核验 `refs/remotes/origin/<baseRefName>` 存在（不存在则 fail-closed），在独立代际复核（失败明确返回 `workspace_generation_closed` 拒绝而非 git checkout 错误）后执行 `git checkout --detach <baseOid>`（钉住解析出的 OID），并复核 `HEAD` 已处于 detached 且指向该 OID。
+   - 记录分支清理建议（`status: 'advised'`、`pinnedOid`、建议命令）；仅当显式开启 `deleteMergedBranch === true` 时，先再次断言代际开放，再通过 `-z` worktree 列表独立核验无任何 worktree 占用该分支、复核分支 OID 仍等于 `pinnedOid`，以 `git update-ref -d refs/heads/<branch> <pinnedOid>` 单步删除本地分支并复核，若 `origin` 远端仍保留同名分支且 OID 等于 `pinnedOid`（再次断言代际后），再单步执行 `git push --no-verify origin --force-with-lease=refs/heads/<branch>:<pinnedOid> :refs/heads/<branch>` 并通过 `git ls-remote` 独立复核。
 
 ### 4.4 进程级机群控制 REST 路由（`packages/cli/src/serve/routes/autofix-pr-fleet.ts`）
 
@@ -133,7 +133,8 @@ Schema 定义抽离在 `packages/cli/src/config/serve-autofix-pr-schema.ts` 并�
 1. `maxConcurrentRounds = 2` 且 6 个 PR 同时触发时，`GET /autofix-pr/fleet` 严格返回 `running.length === 2`、`queued.length === 4`。
 2. 对正在运行或排队中的同一 `prKey` 重复触发时去重合并，不出现重复条目。
 3. `POST /autofix-pr/fleet/pause` 立即冻结后续派发且不中断已运行轮次；`POST /autofix-pr/fleet/resume` 按并发上限有序排空等待队列。
-4. 安静 PR 触发 0 次会话恢复，不钉死任何常驻 ACP 会话。
+4. 由已配置的集中驱动器观察到的安静 PR 触发 0 次会话恢复且不持有常驻会话；旧版每会话 watch cron 由 Slice 1 & 2 负责，不在本切片范围。
 5. unknown、untrusted、draining 与 removed 工作区全部 fail-closed 拒绝，绝不触碰 `registry.primary`。
-6. `safe_closeout` 模式下 PR 合入后：完成未解决评审线程重枚举、更新 `.pr.json` 为 `merged`、干净专属 linked worktree 安全 detach 到 `origin/<base>`、脏 worktree 与主检出被拒绝且毫发无损。
-7. 全部新增与受影响单测、`npm run build`、`npm run typecheck`、ESLint、Prettier、settings schema 校验与文件体积棘轮全部通过。
+6. `safe_closeout` 模式下 PR 合入后：head SHA 缺失或不匹配在变更前拒绝、完成未解决评审线程重枚举、更新 `.pr.json` 为 `merged` 并清除过期 activity、干净专属 linked worktree（含换行路径或休眠会话 sidecar 目标）安全 detach 到钉住的 `origin/<base>` OID、脏 worktree 与主检出被拒绝且毫发无损。
+7. 未配置 `serve.autofixPr` 时不构造中央驱动器、不产生新收尾流量；`centralDriver: true` 且 `onMerged: 'notify_only'` 时，合入 PR 会投递一条带未解决线程详情的通知 prompt 且仅投递成功后才把 pending 条目标记 handled；pending 条目在唤醒失败期间保持延后，gone binder 会解析到下一个 binder。
+8. 全部新增与受影响单测、`npm run build`、`npm run typecheck`、ESLint、Prettier、settings schema 校验与文件体积棘轮全部通过。

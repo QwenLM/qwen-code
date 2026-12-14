@@ -82,11 +82,13 @@
           "properties": {
             "maxConcurrentRounds": {
               "description": "Maximum number of autofix PR repair rounds allowed to run concurrently across the daemon (integer 1-16, default 2).",
-              "type": "number",
-              "default": 2
+              "type": "integer",
+              "default": 2,
+              "minimum": 1,
+              "maximum": 16
             },
             "centralDriver": {
-              "description": "Drive autofix rounds from the daemon central PR watch scheduler instead of per-session keepalive crons.",
+              "description": "Drive bounded autofix rounds from the daemon central PR watch scheduler with a global concurrency cap. Legacy per-session durable watch crons are removed separately by Slices 1 and 2 and are not disabled by this setting.",
               "type": "boolean",
               "default": false
             },

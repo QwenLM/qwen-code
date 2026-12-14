@@ -546,9 +546,17 @@ export interface AutofixPrConfig {
   onMerged: AutofixPrOnMergedMode;
   /**
    * When true in `safe_closeout` mode, deletes the local merged branch using
-   * its pinned OID after detaching a clean dedicated linked worktree.
+   * its pinned OID after detaching a clean dedicated linked worktree, and the
+   * `origin` branch when it still points at that same OID.
    */
   deleteMergedBranch: boolean;
+  /**
+   * True only when the operator explicitly supplied a `serve.autofixPr` object.
+   * Default-resolved configs (no setting) leave `configured: false` so the
+   * driver stays inert and existing daemon installations see zero new closeout
+   * traffic. Direct programmatic configs omit it (treated as configured).
+   */
+  configured?: boolean;
 }
 
 const KNOWN_AUTOFIX_PR_KEYS = new Set<string>([
@@ -576,6 +584,7 @@ export function resolveAutofixPrConfig(
     centralDriver: false,
     onMerged: 'notify_only',
     deleteMergedBranch: false,
+    configured: false,
   };
   if (rawSetting === undefined || rawSetting === null) {
     return defaults;
@@ -661,5 +670,6 @@ export function resolveAutofixPrConfig(
     centralDriver,
     onMerged,
     deleteMergedBranch,
+    configured: true,
   };
 }

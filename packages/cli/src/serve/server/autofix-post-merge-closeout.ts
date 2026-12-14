@@ -14,6 +14,7 @@ import {
   gitRemoteEnv,
 } from '@qwen-code/qwen-code-core/utils/git-branches.js';
 import { NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
+import { listGitWorktrees } from '@qwen-code/qwen-code-core/utils/git-worktrees.js';
 import {
   execTrackedGhSubprocess,
   ghEnv,
@@ -163,6 +164,11 @@ export interface AutofixPostMergeCloseoutInput {
   worktreePath?: string;
   headRefName?: string;
   baseRefName?: string;
+  /**
+   * The PR head commit observed when it merged. `safe_closeout` requires this
+   * to match the local branch tip before detaching or deleting anything.
+   */
+  expectedHeadSha?: string;
   mode: AutofixPrOnMergedMode;
   deleteMergedBranch?: boolean;
 }
@@ -189,6 +195,7 @@ interface ParsedWorktreeEntry {
   canonicalPath: string;
   branch?: string;
   detached: boolean;
+  isMain: boolean;
 }
 
 function canonicalFsPath(
@@ -205,34 +212,22 @@ function canonicalFsPath(
   return platform === 'win32' ? normalized.toLowerCase() : normalized;
 }
 
-function parseWorktreeListPorcelain(stdout: string): ParsedWorktreeEntry[] {
-  const entries: ParsedWorktreeEntry[] = [];
-  const blocks = stdout.split(/\r?\n\r?\n/);
-  for (const block of blocks) {
-    const trimmed = block.trim();
-    if (!trimmed) continue;
-    let wtPath: string | undefined;
-    let branch: string | undefined;
-    let detached = false;
-    for (const line of trimmed.split(/\r?\n/)) {
-      if (line.startsWith('worktree ')) {
-        wtPath = line.slice('worktree '.length).trim();
-      } else if (line.startsWith('branch ')) {
-        branch = line.slice('branch '.length).trim();
-      } else if (line === 'detached') {
-        detached = true;
-      }
-    }
-    if (wtPath) {
-      entries.push({
-        path: wtPath,
-        canonicalPath: canonicalFsPath(wtPath),
-        branch,
-        detached,
-      });
-    }
-  }
-  return entries;
+/**
+ * Lists worktrees with `git worktree list --porcelain -z` via the core helper,
+ * so paths containing newlines cannot forge record or field boundaries.
+ */
+async function listWorktreeEntries(
+  cwd: string,
+  env: Readonly<Record<string, string | undefined>> | undefined,
+): Promise<ParsedWorktreeEntry[]> {
+  const entries = await listGitWorktrees(cwd, env);
+  return entries.map((entry) => ({
+    path: entry.path,
+    canonicalPath: canonicalFsPath(entry.path),
+    ...(entry.branch ? { branch: entry.branch } : {}),
+    detached: entry.detached,
+    isMain: entry.isMain,
+  }));
 }
 
 function isProtectedBaseBranch(branch: string, baseRefName?: string): boolean {
@@ -240,6 +235,38 @@ function isProtectedBaseBranch(branch: string, baseRefName?: string): boolean {
   if (lower === 'main' || lower === 'master') return true;
   if (baseRefName && branch === baseRefName) return true;
   return false;
+}
+
+function extractGraphqlErrorMessages(errors: unknown): string[] {
+  if (!Array.isArray(errors)) return [];
+  const messages: string[] = [];
+  for (const error of errors) {
+    if (
+      error !== null &&
+      typeof error === 'object' &&
+      typeof (error as Record<string, unknown>)['message'] === 'string'
+    ) {
+      const message = sanitizeBoundedText(
+        (error as Record<string, unknown>)['message'] as string,
+        240,
+      );
+      if (message) messages.push(message);
+    }
+  }
+  return messages;
+}
+
+function extractGraphqlErrorFromStdout(stdout: string): string | undefined {
+  try {
+    const parsed = JSON.parse(stdout) as unknown;
+    if (parsed === null || typeof parsed !== 'object') return undefined;
+    const messages = extractGraphqlErrorMessages(
+      (parsed as Record<string, unknown>)['errors'],
+    );
+    return messages.length > 0 ? messages.join('; ') : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function parseUnresolvedReviewThreadsPage(raw: string): {
@@ -253,7 +280,12 @@ function parseUnresolvedReviewThreadsPage(raw: string): {
   }
   const envelope = parsed as Record<string, unknown>;
   if (Array.isArray(envelope['errors']) && envelope['errors'].length > 0) {
-    throw new Error('gh api graphql returned GraphQL errors');
+    const messages = extractGraphqlErrorMessages(envelope['errors']);
+    throw new Error(
+      messages.length > 0
+        ? `gh api graphql returned GraphQL errors: ${messages.join('; ')}`
+        : 'gh api graphql returned GraphQL errors',
+    );
   }
   const data = envelope['data'] as Record<string, unknown> | undefined;
   const repo = data?.['repository'] as Record<string, unknown> | undefined;
@@ -429,7 +461,9 @@ export async function fetchUnresolvedReviewThreads(input: {
     if (res.error) {
       return {
         status: 'error',
-        error: ghErrorMessage(res.error, 'gh api graphql'),
+        error:
+          extractGraphqlErrorFromStdout(res.stdout) ??
+          ghErrorMessage(res.error, 'gh api graphql', GH_THREADS_TIMEOUT_MS),
       };
     }
     let decoded: ReturnType<typeof parseUnresolvedReviewThreadsPage>;
@@ -475,10 +509,11 @@ async function runGit(
   return stdout;
 }
 
-async function resolvePersistedSessionWorktreePath(
+export async function resolvePersistedSessionWorktreePath(
   runtime: WorkspaceRuntime,
   sessionId: string,
 ): Promise<string | undefined> {
+  if (!runtime.trusted) return undefined;
   try {
     const service = createWorkspaceRuntimeSessionService(runtime);
     const location = await service.getSessionLocation(sessionId);
@@ -527,7 +562,7 @@ async function syncMergedBinding(
     const commit = async (): Promise<number> =>
       updateSessionPrStates(
         prPath,
-        new Map([[prNumber, { url: prUrl, state: 'merged' }]]),
+        new Map([[prNumber, { url: prUrl, state: 'merged', activity: null }]]),
         {
           assertCanCommit: () => {
             runtime.generationGuard?.assertOpen();
@@ -608,29 +643,23 @@ async function performSafeWorktreeCloseout(
   const env = runtime.env.effectiveEnv;
   const canonicalTarget = canonicalFsPath(targetPath);
 
-  let gitDirRaw: string;
-  let gitCommonDirRaw: string;
-  let toplevelRaw: string;
   try {
-    const out = await runGit(
-      targetPath,
-      ['rev-parse', '--git-dir', '--git-common-dir', '--show-toplevel'],
-      env,
-    );
-    const lines = out.trim().split(/\r?\n/);
-    if (lines.length < 3) {
+    // `--show-prefix` prints an empty line at the toplevel and a relative
+    // subpath below it; unlike `--show-toplevel` it cannot be mangled by a
+    // newline in the worktree path.
+    const prefix = (
+      await runGit(targetPath, ['rev-parse', '--show-prefix'], env)
+    ).trim();
+    if (prefix.length > 0) {
       return {
         worktreeCloseout: {
           status: 'refused',
-          reason: 'not_a_git_worktree',
+          reason: 'not_worktree_root',
           worktreePath: targetPath,
         },
-        branchCleanup: { status: 'skipped', reason: 'not_a_git_worktree' },
+        branchCleanup: { status: 'skipped', reason: 'not_worktree_root' },
       };
     }
-    gitDirRaw = lines[0]!.trim();
-    gitCommonDirRaw = lines[1]!.trim();
-    toplevelRaw = lines[2]!.trim();
   } catch {
     return {
       worktreeCloseout: {
@@ -642,41 +671,9 @@ async function performSafeWorktreeCloseout(
     };
   }
 
-  const canonicalToplevel = canonicalFsPath(toplevelRaw);
-  if (canonicalToplevel !== canonicalTarget) {
-    return {
-      worktreeCloseout: {
-        status: 'refused',
-        reason: 'not_worktree_root',
-        worktreePath: targetPath,
-      },
-      branchCleanup: { status: 'skipped', reason: 'not_worktree_root' },
-    };
-  }
-
-  const canonicalGitDir = canonicalFsPath(path.resolve(targetPath, gitDirRaw));
-  const canonicalCommonDir = canonicalFsPath(
-    path.resolve(targetPath, gitCommonDirRaw),
-  );
-  if (canonicalGitDir === canonicalCommonDir) {
-    return {
-      worktreeCloseout: {
-        status: 'refused',
-        reason: 'main_checkout_refused',
-        worktreePath: targetPath,
-      },
-      branchCleanup: { status: 'skipped', reason: 'main_checkout_refused' },
-    };
-  }
-
   let worktrees: ParsedWorktreeEntry[];
   try {
-    const porcelain = await runGit(
-      targetPath,
-      ['worktree', 'list', '--porcelain'],
-      env,
-    );
-    worktrees = parseWorktreeListPorcelain(porcelain);
+    worktrees = await listWorktreeEntries(targetPath, env);
   } catch (error) {
     return {
       worktreeCloseout: {
@@ -691,23 +688,24 @@ async function performSafeWorktreeCloseout(
   const targetIndex = worktrees.findIndex(
     (entry) => entry.canonicalPath === canonicalTarget,
   );
-  if (targetIndex <= 0) {
+  if (targetIndex < 0) {
     return {
       worktreeCloseout: {
         status: 'refused',
-        reason:
-          targetIndex === 0
-            ? 'main_checkout_refused'
-            : 'worktree_not_registered',
+        reason: 'worktree_not_registered',
         worktreePath: targetPath,
       },
-      branchCleanup: {
-        status: 'skipped',
-        reason:
-          targetIndex === 0
-            ? 'main_checkout_refused'
-            : 'worktree_not_registered',
+      branchCleanup: { status: 'skipped', reason: 'worktree_not_registered' },
+    };
+  }
+  if (targetIndex === 0 || worktrees[targetIndex]?.isMain) {
+    return {
+      worktreeCloseout: {
+        status: 'refused',
+        reason: 'main_checkout_refused',
+        worktreePath: targetPath,
       },
+      branchCleanup: { status: 'skipped', reason: 'main_checkout_refused' },
     };
   }
 
@@ -774,6 +772,59 @@ async function performSafeWorktreeCloseout(
     };
   }
 
+  let pinnedOid: string;
+  try {
+    pinnedOid = (
+      await runGit(
+        targetPath,
+        ['rev-parse', '--verify', `refs/heads/${currentBranch}`],
+        env,
+      )
+    ).trim();
+    if (!OID_HEX_RE.test(pinnedOid)) {
+      throw new Error('non-hex branch oid');
+    }
+  } catch {
+    return {
+      worktreeCloseout: {
+        status: 'refused',
+        reason: 'branch_oid_unresolvable',
+        worktreePath: targetPath,
+        previousBranch: currentBranch,
+      },
+      branchCleanup: { status: 'skipped', reason: 'branch_oid_unresolvable' },
+    };
+  }
+
+  const expectedHeadSha = input.expectedHeadSha?.trim().toLowerCase();
+  if (!expectedHeadSha || !OID_HEX_RE.test(expectedHeadSha)) {
+    return {
+      worktreeCloseout: {
+        status: 'refused',
+        reason: 'pr_head_sha_missing',
+        worktreePath: targetPath,
+        previousBranch: currentBranch,
+        pinnedOid,
+      },
+      branchCleanup: { status: 'skipped', reason: 'pr_head_sha_missing' },
+    };
+  }
+  if (pinnedOid.toLowerCase() !== expectedHeadSha) {
+    return {
+      worktreeCloseout: {
+        status: 'refused',
+        reason: 'branch_not_at_merged_head',
+        worktreePath: targetPath,
+        previousBranch: currentBranch,
+        pinnedOid,
+      },
+      branchCleanup: {
+        status: 'skipped',
+        reason: 'branch_not_at_merged_head',
+      },
+    };
+  }
+
   try {
     const statusOut = await runGit(
       targetPath,
@@ -822,34 +873,16 @@ async function performSafeWorktreeCloseout(
     };
   }
 
-  let pinnedOid: string;
-  try {
-    pinnedOid = (
-      await runGit(
-        targetPath,
-        ['rev-parse', '--verify', `refs/heads/${currentBranch}`],
-        env,
-      )
-    ).trim();
-    if (!OID_HEX_RE.test(pinnedOid)) {
-      throw new Error('non-hex branch oid');
-    }
-  } catch {
-    return {
-      worktreeCloseout: {
-        status: 'refused',
-        reason: 'branch_oid_unresolvable',
-        worktreePath: targetPath,
-        previousBranch: currentBranch,
-      },
-      branchCleanup: { status: 'skipped', reason: 'branch_oid_unresolvable' },
-    };
-  }
-
-  // Best-effort refresh of origin/<base> before resolving its remote tracking ref.
+  // Explicit destination so narrowed/single-branch clones still materialize
+  // refs/remotes/origin/<base> even when remote.origin.fetch excludes it.
   await runGit(
     targetPath,
-    ['fetch', '--no-tags', 'origin', baseBranch],
+    [
+      'fetch',
+      '--no-tags',
+      'origin',
+      `+refs/heads/${baseBranch}:refs/remotes/origin/${baseBranch}`,
+    ],
     env,
     true,
   ).catch(() => {});
@@ -876,9 +909,26 @@ async function performSafeWorktreeCloseout(
     };
   }
 
-  // Re-verify generation and cleanliness right before mutating HEAD.
+  // Re-verify generation before mutating HEAD; keep its refusal distinct from
+  // git checkout failures.
   try {
     runtime.generationGuard?.assertOpen();
+  } catch {
+    return {
+      worktreeCloseout: {
+        status: 'refused',
+        reason: 'workspace_generation_closed',
+        worktreePath: targetPath,
+        previousBranch: currentBranch,
+        pinnedOid,
+      },
+      branchCleanup: {
+        status: 'skipped',
+        reason: 'workspace_generation_closed',
+      },
+    };
+  }
+  try {
     const recheckStatus = await runGit(
       targetPath,
       [
@@ -901,7 +951,9 @@ async function performSafeWorktreeCloseout(
         branchCleanup: { status: 'skipped', reason: 'dirty_worktree' },
       };
     }
-    await runGit(targetPath, ['checkout', '--detach', remoteBaseRef], env);
+    // Pin the exact resolved OID so a concurrent ref advance cannot fail the
+    // post-checkout comparison after a successful detach.
+    await runGit(targetPath, ['checkout', '--detach', baseOid], env);
   } catch (error) {
     return {
       worktreeCloseout: {
@@ -995,13 +1047,26 @@ async function performSafeWorktreeCloseout(
     };
   }
 
+  try {
+    runtime.generationGuard?.assertOpen();
+  } catch {
+    return {
+      worktreeCloseout,
+      branchCleanup: {
+        status: 'refused',
+        reason: 'workspace_generation_closed',
+        branch: currentBranch,
+        pinnedOid,
+        suggestedCommand,
+      },
+    };
+  }
+
   // Independent post-detach verification before deleting the local branch.
   try {
-    const postWorktrees = parseWorktreeListPorcelain(
-      await runGit(targetPath, ['worktree', 'list', '--porcelain'], env),
-    );
+    const postWorktrees = await listWorktreeEntries(targetPath, env);
     const branchRef = `refs/heads/${currentBranch}`;
-    if (postWorktrees.some((wt) => wt.branch === branchRef)) {
+    if (postWorktrees.some((wt) => wt.branch === currentBranch)) {
       return {
         worktreeCloseout,
         branchCleanup: {
@@ -1070,6 +1135,20 @@ async function performSafeWorktreeCloseout(
         if (remoteOid !== pinnedOid) {
           remoteCleanupReason = 'remote_oid_mismatch';
         } else {
+          try {
+            runtime.generationGuard?.assertOpen();
+          } catch {
+            return {
+              worktreeCloseout,
+              branchCleanup: {
+                status: 'refused',
+                reason: 'workspace_generation_closed',
+                branch: currentBranch,
+                pinnedOid,
+                suggestedCommand,
+              },
+            };
+          }
           await runGit(
             targetPath,
             [
@@ -1134,9 +1213,41 @@ export function formatPostMergeCloseoutSummary(
       : `unresolvedThreads=error(${report.unresolvedThreadsError ?? 'unknown'})`,
     `binding=${report.bindingSync.status}`,
     `worktree=${report.worktreeCloseout.status}${report.worktreeCloseout.reason ? `(${report.worktreeCloseout.reason})` : ''}`,
-    `branch=${report.branchCleanup.status}`,
+    `branch=${report.branchCleanup.status}${report.branchCleanup.reason ? `(${report.branchCleanup.reason})` : ''}`,
   ];
   return parts.join('; ');
+}
+
+/**
+ * Human-readable closeout details for logs and merge notifications: bounded
+ * unresolved-thread lines plus any OID-pinned branch cleanup command.
+ */
+export function formatPostMergeCloseoutDetails(
+  report: AutofixPostMergeCloseoutReport,
+  maxThreads = 5,
+): string {
+  const lines = [report.summary];
+  if (report.unresolvedThreadsStatus === 'ok') {
+    for (const thread of report.unresolvedThreads.slice(0, maxThreads)) {
+      const location = `${thread.path ?? '(unknown file)'}${thread.line ? `:${thread.line}` : ''}`;
+      const author = thread.author ? `@${thread.author}` : '@unknown';
+      const preview = thread.bodyPreview ? `: ${thread.bodyPreview}` : '';
+      lines.push(`- ${location} ${author}${preview}`);
+    }
+    if (report.unresolvedThreads.length > maxThreads) {
+      lines.push(
+        `- ... ${report.unresolvedThreads.length - maxThreads} more unresolved thread(s)`,
+      );
+    }
+  } else if (report.unresolvedThreadsError) {
+    lines.push(
+      `Unresolved-thread enumeration error: ${report.unresolvedThreadsError}`,
+    );
+  }
+  if (report.branchCleanup.suggestedCommand) {
+    lines.push(`Branch cleanup: ${report.branchCleanup.suggestedCommand}`);
+  }
+  return lines.join('\n');
 }
 
 /**

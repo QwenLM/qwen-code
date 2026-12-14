@@ -211,5 +211,51 @@ describe('fetchUnresolvedReviewThreads', () => {
       env: {},
     });
     expect(graphqlError.status).toBe('error');
+    if (graphqlError.status === 'error') {
+      expect(graphqlError.error).toContain('rate limited');
+    }
+  });
+
+  it('reports the 15s timeout budget when gh is killed', async () => {
+    hoisted.execTrackedGhSubprocess.mockResolvedValueOnce({
+      error: { killed: true },
+      stdout: '',
+    });
+    const result = await fetchUnresolvedReviewThreads({
+      prUrl: PR_URL,
+      cwd: '/tmp',
+      env: {},
+    });
+    expect(result.status).toBe('error');
+    if (result.status === 'error') {
+      expect(result.error).toContain('15s');
+      expect(result.error).not.toContain('10s');
+    }
+  });
+
+  it('surfaces the GraphQL error message printed on stdout on non-zero exit', async () => {
+    hoisted.execTrackedGhSubprocess.mockResolvedValueOnce({
+      error: { code: 1 },
+      stdout: page({
+        errors: [
+          {
+            message:
+              'Could not resolve to a PullRequest with the number of 42.',
+          },
+        ],
+      }),
+    });
+    const result = await fetchUnresolvedReviewThreads({
+      prUrl: PR_URL,
+      cwd: '/tmp',
+      env: {},
+    });
+    expect(result.status).toBe('error');
+    if (result.status === 'error') {
+      expect(result.error).toContain(
+        'Could not resolve to a PullRequest with the number of 42.',
+      );
+      expect(result.error).not.toContain('exited with code 1');
+    }
   });
 });

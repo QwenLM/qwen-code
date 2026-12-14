@@ -6,6 +6,7 @@
 
 import { execFile } from 'node:child_process';
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -18,12 +19,22 @@ import { promisify } from 'node:util';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   readSessionPrs,
+  updateSessionPrStates,
   upsertSessionPr,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { WorkspaceRuntime } from '../workspace-registry.js';
+import type {
+  WorkspaceRegistry,
+  WorkspaceRuntime,
+} from '../workspace-registry.js';
 import { createWorkspaceGenerationGuard } from '../workspace-registry.js';
+import { AutofixConcurrencyGate } from './autofix-concurrency-gate.js';
+import {
+  AutofixCentralDriver,
+  resolveStrictWorkspaceRuntime,
+} from './autofix-central-driver.js';
 import { runAutofixPostMergeCloseout } from './autofix-post-merge-closeout.js';
+import { createPrWatchDeps } from './pr-watch-deps.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -152,13 +163,29 @@ async function seedSessionBinding(
 function makeFakeRuntime(
   workspaceCwd: string,
   runtimeBaseDir: string,
-  options: { trusted?: boolean; closed?: boolean } = {},
+  options: {
+    trusted?: boolean;
+    closed?: boolean;
+    failGuardOnCall?: number;
+  } = {},
 ): {
   runtime: WorkspaceRuntime;
   markSessionCatalogChanged: ReturnType<typeof vi.fn>;
 } {
-  const guard = createWorkspaceGenerationGuard();
-  if (options.closed) guard.close();
+  let guardCalls = 0;
+  const guard =
+    options.failGuardOnCall !== undefined
+      ? {
+          closed: false,
+          assertOpen: () => {
+            guardCalls += 1;
+            if (guardCalls === options.failGuardOnCall) {
+              throw new Error('workspace generation closed');
+            }
+          },
+        }
+      : createWorkspaceGenerationGuard();
+  if ('close' in guard && options.closed) guard.close();
   const markSessionCatalogChanged = vi.fn();
   const runtime = {
     workspaceId: 'ws-test',
@@ -314,6 +341,7 @@ describe('runAutofixPostMergeCloseout', () => {
         workspaceCwd: fixture.linkedWorktree,
         headRefName: fixture.branchName,
         baseRefName: 'main',
+        expectedHeadSha: fixture.featureOid,
         mode: 'safe_closeout',
         deleteMergedBranch: false,
       },
@@ -371,6 +399,7 @@ describe('runAutofixPostMergeCloseout', () => {
         workspaceCwd: fixture2.linkedWorktree,
         headRefName: fixture2.branchName,
         baseRefName: 'main',
+        expectedHeadSha: fixture2.featureOid,
         mode: 'safe_closeout',
         deleteMergedBranch: true,
       },
@@ -426,6 +455,7 @@ describe('runAutofixPostMergeCloseout', () => {
         workspaceCwd: fixture3.linkedWorktree,
         headRefName: fixture3.branchName,
         baseRefName: 'main',
+        expectedHeadSha: fixture3.featureOid,
         mode: 'safe_closeout',
         deleteMergedBranch: true,
       },
@@ -493,6 +523,7 @@ describe('runAutofixPostMergeCloseout', () => {
         workspaceCwd: fixture.mainCheckout,
         headRefName: fixture.branchName,
         baseRefName: 'main',
+        expectedHeadSha: fixture.featureOid,
         mode: 'safe_closeout',
       },
       {
@@ -543,6 +574,7 @@ describe('runAutofixPostMergeCloseout', () => {
         workspaceCwd: fixture.linkedWorktree,
         headRefName: fixture.branchName,
         baseRefName: 'main',
+        expectedHeadSha: fixture.featureOid,
         mode: 'safe_closeout',
         deleteMergedBranch: true,
       },
@@ -661,4 +693,497 @@ describe('runAutofixPostMergeCloseout', () => {
     expect(untrustedReport.worktreeCloseout.status).toBe('refused');
     expect(untrustedReport.worktreeCloseout.reason).toBe('workspace_untrusted');
   });
+
+  it('refuses safe closeout when the PR head SHA is missing or the local branch tip is ahead of the merged PR head', async () => {
+    const fixture = await createTempGitFixture('feat/pr-46');
+    tempRoots.push(fixture.root);
+    await git(fixture.linkedWorktree, ['push', 'origin', fixture.branchName]);
+    const { runtime } = makeFakeRuntime(
+      fixture.linkedWorktree,
+      fixture.runtimeBaseDir,
+    );
+    const missingReport = await runAutofixPostMergeCloseout(
+      {
+        prKey: 'github.com/org/repo#46',
+        prNumber: 46,
+        prUrl: 'https://github.com/org/repo/pull/46',
+        sessionId: 'sess-46',
+        workspaceCwd: fixture.linkedWorktree,
+        headRefName: fixture.branchName,
+        baseRefName: 'main',
+        mode: 'safe_closeout',
+      },
+      {
+        runtime,
+        listUnresolvedReviewThreads: async () => ({
+          status: 'ok',
+          truncated: false,
+          threads: [],
+        }),
+      },
+    );
+    expect(missingReport.worktreeCloseout.status).toBe('refused');
+    expect(missingReport.worktreeCloseout.reason).toBe('pr_head_sha_missing');
+
+    // Commit locally after the PR head merged: every name/lookup still matches
+    // but the tip is no longer the merged commit.
+    writeFileSync(
+      path.join(fixture.linkedWorktree, 'after-merge.txt'),
+      'late\n',
+      'utf8',
+    );
+    await git(fixture.linkedWorktree, ['add', 'after-merge.txt']);
+    await git(fixture.linkedWorktree, [
+      'commit',
+      '-m',
+      'post-merge local commit',
+    ]);
+    const aheadOid = await git(fixture.linkedWorktree, ['rev-parse', 'HEAD']);
+    const aheadReport = await runAutofixPostMergeCloseout(
+      {
+        prKey: 'github.com/org/repo#46',
+        prNumber: 46,
+        prUrl: 'https://github.com/org/repo/pull/46',
+        sessionId: 'sess-46',
+        workspaceCwd: fixture.linkedWorktree,
+        headRefName: fixture.branchName,
+        baseRefName: 'main',
+        expectedHeadSha: fixture.featureOid,
+        mode: 'safe_closeout',
+        deleteMergedBranch: true,
+      },
+      {
+        runtime,
+        listUnresolvedReviewThreads: async () => ({
+          status: 'ok',
+          truncated: false,
+          threads: [],
+        }),
+      },
+    );
+    expect(aheadReport.worktreeCloseout.status).toBe('refused');
+    expect(aheadReport.worktreeCloseout.reason).toBe(
+      'branch_not_at_merged_head',
+    );
+    expect(aheadReport.worktreeCloseout.pinnedOid).toBe(aheadOid);
+    expect(
+      await git(fixture.linkedWorktree, ['symbolic-ref', '--short', 'HEAD']),
+    ).toBe(fixture.branchName);
+    expect(
+      await git(fixture.mainCheckout, [
+        'rev-parse',
+        '--verify',
+        `refs/heads/${fixture.branchName}`,
+      ]),
+    ).toBe(aheadOid);
+    expect(
+      await git(fixture.mainCheckout, [
+        'ls-remote',
+        '--heads',
+        'origin',
+        `refs/heads/${fixture.branchName}`,
+      ]),
+    ).toContain(fixture.featureOid);
+  });
+
+  it('clears stale activity when syncing a merged binding', async () => {
+    const fixture = await createTempGitFixture();
+    tempRoots.push(fixture.root);
+    const prUrl = 'https://github.com/org/repo/pull/42';
+    const sessionId = '11111111-1111-4111-8111-111111111142';
+    const prPath = await seedSessionBinding(
+      fixture.runtimeBaseDir,
+      fixture.linkedWorktree,
+      sessionId,
+      42,
+      prUrl,
+    );
+    await updateSessionPrStates(
+      prPath,
+      new Map([
+        [
+          42,
+          {
+            url: prUrl,
+            activity: {
+              observedAt: '2026-12-15T00:00:00.000Z',
+              checks: 'failing',
+            },
+          },
+        ],
+      ]),
+    );
+    expect((await readSessionPrs(prPath))?.[0]?.activity?.checks).toBe(
+      'failing',
+    );
+    const { runtime } = makeFakeRuntime(
+      fixture.linkedWorktree,
+      fixture.runtimeBaseDir,
+    );
+    const report = await runAutofixPostMergeCloseout(
+      {
+        prKey: 'github.com/org/repo#42',
+        prNumber: 42,
+        prUrl,
+        sessionId,
+        workspaceCwd: fixture.linkedWorktree,
+        mode: 'notify_only',
+      },
+      {
+        runtime,
+        listUnresolvedReviewThreads: async () => ({
+          status: 'ok',
+          truncated: false,
+          threads: [],
+        }),
+      },
+    );
+    expect(report.bindingSync.status).toBe('updated');
+    const entry = (await readSessionPrs(prPath))?.[0];
+    expect(entry?.state).toBe('merged');
+    expect(entry?.activity).toBeUndefined();
+  });
+
+  it('fetches origin/<base> even when the clone remote.origin.fetch is narrowed to the PR head branch', async () => {
+    const fixture = await createTempGitFixture('feat/pr-47');
+    tempRoots.push(fixture.root);
+    await git(fixture.mainCheckout, [
+      'config',
+      'remote.origin.fetch',
+      `+refs/heads/${fixture.branchName}:refs/remotes/origin/${fixture.branchName}`,
+    ]);
+    await git(fixture.mainCheckout, [
+      'update-ref',
+      '-d',
+      'refs/remotes/origin/main',
+    ]);
+    const { runtime } = makeFakeRuntime(
+      fixture.linkedWorktree,
+      fixture.runtimeBaseDir,
+    );
+    const report = await runAutofixPostMergeCloseout(
+      {
+        prKey: 'github.com/org/repo#47',
+        prNumber: 47,
+        prUrl: 'https://github.com/org/repo/pull/47',
+        sessionId: 'sess-47',
+        workspaceCwd: fixture.linkedWorktree,
+        headRefName: fixture.branchName,
+        baseRefName: 'main',
+        expectedHeadSha: fixture.featureOid,
+        mode: 'safe_closeout',
+      },
+      {
+        runtime,
+        listUnresolvedReviewThreads: async () => ({
+          status: 'ok',
+          truncated: false,
+          threads: [],
+        }),
+      },
+    );
+    expect(report.worktreeCloseout.status).toBe('detached');
+    expect(report.worktreeCloseout.detachedOid).toBe(fixture.mainTipOid);
+    expect(await git(fixture.linkedWorktree, ['rev-parse', 'HEAD'])).toBe(
+      fixture.mainTipOid,
+    );
+  });
+
+  it('reports a closed generation before checkout as a refusal rather than a git checkout error', async () => {
+    const fixture = await createTempGitFixture();
+    tempRoots.push(fixture.root);
+    const { runtime } = makeFakeRuntime(
+      fixture.linkedWorktree,
+      fixture.runtimeBaseDir,
+      { failGuardOnCall: 3 },
+    );
+    const report = await runAutofixPostMergeCloseout(
+      {
+        prKey: 'github.com/org/repo#42',
+        prNumber: 42,
+        prUrl: 'https://github.com/org/repo/pull/42',
+        sessionId: 'sess-42',
+        workspaceCwd: fixture.linkedWorktree,
+        headRefName: fixture.branchName,
+        baseRefName: 'main',
+        expectedHeadSha: fixture.featureOid,
+        mode: 'safe_closeout',
+      },
+      {
+        runtime,
+        listUnresolvedReviewThreads: async () => ({
+          status: 'ok',
+          truncated: false,
+          threads: [],
+        }),
+      },
+    );
+    expect(report.worktreeCloseout.status).toBe('refused');
+    expect(report.worktreeCloseout.reason).toBe('workspace_generation_closed');
+    expect(report.branchCleanup.status).toBe('skipped');
+  });
+
+  it('refuses branch deletion when the generation closes after detach, leaving local and remote branches intact', async () => {
+    const fixture = await createTempGitFixture('feat/pr-48');
+    tempRoots.push(fixture.root);
+    await git(fixture.linkedWorktree, ['push', 'origin', fixture.branchName]);
+    const { runtime } = makeFakeRuntime(
+      fixture.linkedWorktree,
+      fixture.runtimeBaseDir,
+      { failGuardOnCall: 4 },
+    );
+    const report = await runAutofixPostMergeCloseout(
+      {
+        prKey: 'github.com/org/repo#48',
+        prNumber: 48,
+        prUrl: 'https://github.com/org/repo/pull/48',
+        sessionId: 'sess-48',
+        workspaceCwd: fixture.linkedWorktree,
+        headRefName: fixture.branchName,
+        baseRefName: 'main',
+        expectedHeadSha: fixture.featureOid,
+        mode: 'safe_closeout',
+        deleteMergedBranch: true,
+      },
+      {
+        runtime,
+        listUnresolvedReviewThreads: async () => ({
+          status: 'ok',
+          truncated: false,
+          threads: [],
+        }),
+      },
+    );
+    expect(report.worktreeCloseout.status).toBe('detached');
+    expect(report.branchCleanup.status).toBe('refused');
+    expect(report.branchCleanup.reason).toBe('workspace_generation_closed');
+    expect(
+      await git(fixture.mainCheckout, [
+        'rev-parse',
+        '--verify',
+        `refs/heads/${fixture.branchName}`,
+      ]),
+    ).toBe(fixture.featureOid);
+    expect(
+      await git(fixture.mainCheckout, [
+        'ls-remote',
+        '--heads',
+        'origin',
+        `refs/heads/${fixture.branchName}`,
+      ]),
+    ).toContain(fixture.featureOid);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'parses a linked worktree whose path embeds a newline without losing the real entry',
+    async () => {
+      const fixture = await createTempGitFixture();
+      tempRoots.push(fixture.root);
+      const evilPath = path.join(fixture.root, 'evil\nworktree fake');
+      await git(fixture.mainCheckout, [
+        'worktree',
+        'add',
+        '-b',
+        'feat/evil',
+        evilPath,
+        'origin/main',
+      ]);
+      writeFileSync(path.join(evilPath, 'evil.txt'), 'x\n', 'utf8');
+      await git(evilPath, ['add', 'evil.txt']);
+      await git(evilPath, ['commit', '-m', 'evil commit']);
+      const evilOid = await git(evilPath, ['rev-parse', 'HEAD']);
+      const { runtime } = makeFakeRuntime(evilPath, fixture.runtimeBaseDir);
+      const report = await runAutofixPostMergeCloseout(
+        {
+          prKey: 'github.com/org/repo#49',
+          prNumber: 49,
+          prUrl: 'https://github.com/org/repo/pull/49',
+          sessionId: 'sess-49',
+          workspaceCwd: evilPath,
+          headRefName: 'feat/evil',
+          baseRefName: 'main',
+          expectedHeadSha: evilOid,
+          mode: 'safe_closeout',
+        },
+        {
+          runtime,
+          listUnresolvedReviewThreads: async () => ({
+            status: 'ok',
+            truncated: false,
+            threads: [],
+          }),
+        },
+      );
+      expect(report.worktreeCloseout.status).toBe('detached');
+      expect(report.worktreeCloseout.worktreePath).toBe(evilPath);
+      expect(await git(evilPath, ['rev-parse', 'HEAD'])).toBe(
+        fixture.mainTipOid,
+      );
+    },
+  );
+
+  it('exposes the persisted worktree sidecar through createPrWatchDeps resolveSessionWorktreePath', async () => {
+    const fixture = await createTempGitFixture('feat/pr-52');
+    tempRoots.push(fixture.root);
+    const prUrl = 'https://github.com/org/repo/pull/52';
+    const sessionId = '66666666-6666-4666-8666-666666666552';
+    const prPath = await seedSessionBinding(
+      fixture.runtimeBaseDir,
+      fixture.mainCheckout,
+      sessionId,
+      52,
+      prUrl,
+    );
+    writeFileSync(
+      path.join(path.dirname(prPath), `${sessionId}.worktree.json`),
+      JSON.stringify({
+        slug: 'wt-pr-52',
+        worktreePath: fixture.linkedWorktree,
+        worktreeBranch: fixture.branchName,
+        originalCwd: fixture.mainCheckout,
+        workspaceCwd: fixture.mainCheckout,
+        originalBranch: 'main',
+        originalHeadCommit: fixture.mainTipOid,
+      }),
+      'utf8',
+    );
+    const { runtime } = makeFakeRuntime(
+      fixture.mainCheckout,
+      fixture.runtimeBaseDir,
+    );
+    const registry = {
+      primary: runtime,
+      listAll: () => [runtime],
+      getEntryByWorkspaceCwd: (cwd: string) =>
+        cwd === fixture.mainCheckout
+          ? {
+              state: 'active',
+              current: { guard: runtime.generationGuard, runtime },
+            }
+          : undefined,
+    } as unknown as WorkspaceRegistry;
+    const gate = new AutofixConcurrencyGate({ maxConcurrentRounds: 2 });
+    try {
+      const deps = createPrWatchDeps({
+        workspaceRegistry: registry,
+        subscription: {
+          eventsForHost: () => new Set(),
+          actionsForEvent: () => undefined,
+          anyEvents: false,
+        },
+        wakeDormant: true,
+        archiveCoordinator: () => undefined,
+        restore: vi.fn(async () => ({ kind: 'unavailable' as const })) as never,
+        hostedGithubChannels: () => [],
+        autofixPr: {
+          maxConcurrentRounds: 2,
+          centralDriver: true,
+          onMerged: 'notify_only',
+          deleteMergedBranch: false,
+        },
+        autofixGate: gate,
+      });
+      const resolved = await deps.drain.resolveSessionWorktreePath?.({
+        sessionId,
+        workspaceCwd: fixture.mainCheckout,
+        url: prUrl,
+      });
+      expect(resolved).toBe(fixture.linkedWorktree);
+    } finally {
+      gate.dispose();
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'does not memoize a closeout whose branch cleanup errored so a later tick retries the engine',
+    async () => {
+      const fixture = await createTempGitFixture('feat/pr-50');
+      tempRoots.push(fixture.root);
+      await git(fixture.linkedWorktree, ['push', 'origin', fixture.branchName]);
+      const fakeBin = path.join(fixture.root, 'fake-bin');
+      mkdirSync(fakeBin, { recursive: true });
+      const realGit = (
+        await execFileAsync('sh', ['-c', 'command -v git'], {
+          env: CLEAN_GIT_ENV,
+        })
+      ).stdout.trim();
+      const gitShim = path.join(fakeBin, 'git');
+      writeFileSync(
+        gitShim,
+        `#!/bin/sh\ncase "$*" in *"update-ref -d"*) echo "simulated update-ref failure" >&2; exit 1;; esac\nexec ${realGit} "$@"\n`,
+        'utf8',
+      );
+      chmodSync(gitShim, 0o755);
+      const { runtime } = makeFakeRuntime(
+        fixture.linkedWorktree,
+        fixture.runtimeBaseDir,
+      );
+      const runtimeEnv = (
+        runtime as unknown as {
+          env: { effectiveEnv: Record<string, string | undefined> };
+        }
+      ).env;
+      runtimeEnv.effectiveEnv = {
+        ...CLEAN_GIT_ENV,
+        PATH: `${fakeBin}:${CLEAN_GIT_ENV['PATH'] ?? ''}`,
+      };
+      const listThreads = vi.fn(async () => ({
+        status: 'ok' as const,
+        truncated: false,
+        threads: [],
+      }));
+      const onCloseoutComplete = vi.fn();
+      const registry = {
+        primary: runtime,
+        getEntryByWorkspaceCwd: (cwd: string) =>
+          cwd === fixture.linkedWorktree
+            ? {
+                state: 'active',
+                current: {
+                  guard: runtime.generationGuard,
+                  runtime,
+                },
+              }
+            : undefined,
+        listAll: () => [runtime],
+      } as unknown as WorkspaceRegistry;
+      const driver = new AutofixCentralDriver({
+        config: {
+          maxConcurrentRounds: 2,
+          centralDriver: true,
+          onMerged: 'safe_closeout',
+          deleteMergedBranch: true,
+        },
+        resolveWorkspaceRuntime: (cwd) =>
+          resolveStrictWorkspaceRuntime(registry, cwd),
+        isSessionLive: () => true,
+        wakeSession: vi.fn(async () => ({ kind: 'unavailable' as const })),
+        deliverPrompt: vi.fn(async () => ({ deduplicated: false })),
+        listUnresolvedReviewThreads: listThreads,
+        onCloseoutComplete,
+      });
+      try {
+        const input = {
+          prKey: 'github.com/org/repo#50',
+          prNumber: 50,
+          prUrl: 'https://github.com/org/repo/pull/50',
+          sessionId: 'sess-50',
+          workspaceCwd: fixture.linkedWorktree,
+          headRefName: fixture.branchName,
+          baseRefName: 'main',
+          expectedHeadSha: fixture.featureOid,
+        };
+        const first = await driver.handleMergedPr(input);
+        expect(first?.branchCleanup.status).toBe('error');
+        expect(listThreads).toHaveBeenCalledTimes(1);
+
+        const second = await driver.handleMergedPr(input);
+        expect(onCloseoutComplete).toHaveBeenCalledTimes(2);
+        expect(listThreads).toHaveBeenCalledTimes(2);
+        expect(second?.worktreeCloseout.status).toBe('skipped');
+      } finally {
+        driver.dispose();
+      }
+    },
+  );
 });

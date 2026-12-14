@@ -15,6 +15,7 @@ import {
   type AutofixGateLease,
 } from './autofix-concurrency-gate.js';
 import {
+  formatPostMergeCloseoutDetails,
   runAutofixPostMergeCloseout,
   type AutofixPostMergeCloseoutReport,
   type UnresolvedReviewThreadsFetchResult,
@@ -54,7 +55,8 @@ export type CentralDriverRefusalCode =
   | 'workspace_untrusted'
   | 'workspace_draining'
   | 'workspace_removed'
-  | 'workspace_runtime_unavailable';
+  | 'workspace_runtime_unavailable'
+  | 'session_dormant';
 
 export type CentralDriverRuntimeResolution =
   | { kind: 'ok'; runtime: WorkspaceRuntime }
@@ -78,6 +80,8 @@ export interface AutofixCentralDriverDeps {
     workspaceCwd: string,
   ) => CentralDriverRuntimeResolution;
   isSessionLive: (runtime: WorkspaceRuntime, sessionId: string) => boolean;
+  /** Mirrors `serve.sessionPrWatch.wakeDormant` (default true). */
+  wakeDormant?: boolean;
   wakeSession: (
     runtime: WorkspaceRuntime,
     sessionId: string,
@@ -97,6 +101,7 @@ export interface AutofixCentralDriverDeps {
     signal?: AbortSignal;
   }) => Promise<UnresolvedReviewThreadsFetchResult>;
   onCloseoutComplete?: (report: AutofixPostMergeCloseoutReport) => void;
+  onSessionGone?: (sessionId: string, prKey: string) => void;
   now?: () => number;
   log?: (message: string) => void;
 }
@@ -139,15 +144,29 @@ export interface AutofixWatchObservationOutcome {
 
 interface ReviewCursorSnapshot {
   reviewDecision?: string;
-  unresolvedReviewThreads: number;
-  latestCommentId?: string;
-  commentsChangedAt?: string;
+  /**
+   * Positive count only: production persists `undefined` both for "never
+   * learned" and for an observed zero, so the cursor must not synthesize 0.
+   */
+  unresolvedReviewThreads?: number;
   digest: string;
 }
 
 const MAX_DELIVERED_FINGERPRINTS = 4096;
 const MAX_REVIEW_CURSORS = 2048;
 const MAX_CLOSED_OUT_PRS = 2048;
+const MAX_GONE_SESSIONS = 512;
+const SESSION_GONE_REJOIN_MS = 60 * 60 * 1000;
+
+const TRANSIENT_REFUSAL_CODES: ReadonlySet<CentralDriverRefusalCode> = new Set([
+  'workspace_draining',
+  'workspace_runtime_unavailable',
+  'session_dormant',
+]);
+
+function isTransientRefusal(code: CentralDriverRefusalCode): boolean {
+  return TRANSIENT_REFUSAL_CODES.has(code);
+}
 
 /**
  * Strictly resolves an active, trusted workspace runtime for `workspaceCwd`.
@@ -215,14 +234,16 @@ export function canonicalPrKey(pr: {
 
 export function computeReviewCursor(state: PrWatchState): ReviewCursorSnapshot {
   const reviewDecision = state.reviewDecision;
-  const unresolvedReviewThreads = state.unresolvedReviewThreads ?? 0;
-  const latestCommentId = state.latestComment?.id;
-  const commentsChangedAt = state.commentsChangedAt;
+  const rawUnresolved = state.unresolvedReviewThreads;
+  const unresolvedReviewThreads =
+    typeof rawUnresolved === 'number' &&
+    Number.isFinite(rawUnresolved) &&
+    rawUnresolved > 0
+      ? rawUnresolved
+      : undefined;
   const payload = JSON.stringify([
     reviewDecision ?? null,
-    unresolvedReviewThreads,
-    latestCommentId ?? null,
-    commentsChangedAt ?? null,
+    unresolvedReviewThreads ?? null,
   ]);
   const digest = createHash('sha256')
     .update(payload)
@@ -231,35 +252,31 @@ export function computeReviewCursor(state: PrWatchState): ReviewCursorSnapshot {
   return {
     reviewDecision,
     unresolvedReviewThreads,
-    latestCommentId,
-    commentsChangedAt,
     digest,
   };
 }
 
+/**
+ * Substantive review deltas only. A bare timestamp/comment-id change is not
+ * actionable: the observation re-stamps `commentsChangedAt` on unstable comment
+ * samples (including the round's own posted comment) and the store omits a
+ * zero/unknown thread count, so those signals either self-trigger or fire on
+ * pre-existing threads learned on the first successful read.
+ */
 function hasActionableReviewDelta(
   previous: ReviewCursorSnapshot,
   next: ReviewCursorSnapshot,
 ): boolean {
-  if (previous.digest === next.digest) return false;
   if (
     next.reviewDecision === 'changes_requested' &&
     previous.reviewDecision !== 'changes_requested'
   ) {
     return true;
   }
-  if (next.unresolvedReviewThreads > previous.unresolvedReviewThreads) {
-    return true;
-  }
   if (
-    next.latestCommentId !== undefined &&
-    next.latestCommentId !== previous.latestCommentId
-  ) {
-    return true;
-  }
-  if (
-    next.commentsChangedAt !== undefined &&
-    next.commentsChangedAt !== previous.commentsChangedAt
+    previous.unresolvedReviewThreads !== undefined &&
+    next.unresolvedReviewThreads !== undefined &&
+    next.unresolvedReviewThreads > previous.unresolvedReviewThreads
   ) {
     return true;
   }
@@ -278,11 +295,49 @@ export function formatAutofixCentralPrompt(event: AutofixCentralEvent): string {
   return lines.join('\n');
 }
 
+function formatMergedNotificationPrompt(input: {
+  prKey: string;
+  prUrl: string;
+  headSha?: string;
+  report?: AutofixPostMergeCloseoutReport;
+}): string {
+  const lines = [
+    `[Daemon Central PR Watch] Pull request merged: ${input.prKey} (${input.prUrl}).`,
+    ...(input.headSha ? [`Merged head SHA: ${input.headSha}`] : []),
+    '',
+    input.report
+      ? formatPostMergeCloseoutDetails(input.report)
+      : 'Post-merge closeout report was already recorded.',
+    '',
+    'This is a post-merge notification only; do not start another autofix round.',
+  ];
+  return lines.join('\n');
+}
+
 function buildIdempotencyKey(event: AutofixCentralEvent): string {
   const digest = createHash('sha256')
     .update(`${event.prKey}\u0000${event.sessionId}\u0000${event.fingerprint}`)
     .digest('hex');
   return `autofix-central:${digest}`;
+}
+
+function mergedNotificationMarker(
+  prKey: string,
+  sessionId: string,
+  headSha?: string,
+): string {
+  return `${prKey}\u0000${sessionId}\u0000merged\u0000${headSha ?? ''}`;
+}
+
+function buildMergedNotificationIdempotencyKey(
+  prKey: string,
+  sessionId: string,
+  headSha?: string,
+): string {
+  const digest = createHash('sha256')
+    .update(mergedNotificationMarker(prKey, sessionId, headSha))
+    .digest('hex');
+  return `autofix-central-merged:${digest}`;
 }
 
 function rememberBounded<K, V>(
@@ -309,7 +364,8 @@ function rememberBounded<K, V>(
  * cron sessions. Actionable changes flow through `AutofixConcurrencyGate`,
  * enforce strict workspace trust and active runtime isolation (never falling
  * back to primary), wake dormant sessions on demand, deliver idempotent prompts,
- * and trigger post-merge safe closeout on merged PRs.
+ * and trigger post-merge closeout on merged PRs without blocking the drain
+ * tick on slow GitHub/git work.
  */
 export class AutofixCentralDriver {
   readonly gate: AutofixConcurrencyGate;
@@ -317,20 +373,27 @@ export class AutofixCentralDriver {
   private readonly deps: AutofixCentralDriverDeps;
   private readonly now: () => number;
   private readonly log: (message: string) => void;
+  private readonly wakeDormant: boolean;
 
   private readonly deliveredFingerprints = new Map<string, number>();
   private readonly reviewCursors = new Map<string, ReviewCursorSnapshot>();
   private readonly closedOutPrKeys = new Map<string, number>();
+  private readonly lastCloseoutReports = new Map<
+    string,
+    AutofixPostMergeCloseoutReport
+  >();
   private readonly inFlightCloseouts = new Map<
     string,
     Promise<AutofixPostMergeCloseoutReport | undefined>
   >();
+  private readonly goneSessions = new Map<string, number>();
 
   constructor(deps: AutofixCentralDriverDeps) {
     this.deps = deps;
     this.config = deps.config;
     this.now = deps.now ?? Date.now;
     this.log = deps.log ?? (() => {});
+    this.wakeDormant = deps.wakeDormant !== false;
     this.gate =
       deps.gate ??
       new AutofixConcurrencyGate({
@@ -355,6 +418,63 @@ export class AutofixCentralDriver {
     return this.config.centralDriver;
   }
 
+  /** True while a session recently failed with a permanent-gone wake outcome. */
+  isSessionGone(sessionId: string): boolean {
+    const at = this.goneSessions.get(sessionId);
+    if (at === undefined) return false;
+    if (this.now() - at >= SESSION_GONE_REJOIN_MS) {
+      this.goneSessions.delete(sessionId);
+      return false;
+    }
+    return true;
+  }
+
+  private isConfigured(): boolean {
+    return this.config.configured !== false;
+  }
+
+  private markSessionGone(sessionId: string, prKey: string): void {
+    rememberBounded(
+      this.goneSessions,
+      sessionId,
+      this.now(),
+      MAX_GONE_SESSIONS,
+    );
+    this.deps.onSessionGone?.(sessionId, prKey);
+  }
+
+  private closeoutKey(prKey: string, workspaceCwd: string): string {
+    return `${prKey}\u0000${workspaceCwd}`;
+  }
+
+  private isCloseoutDone(prKey: string, workspaceCwd: string): boolean {
+    return this.closedOutPrKeys.has(this.closeoutKey(prKey, workspaceCwd));
+  }
+
+  private enqueueEvent(
+    request: {
+      prKey: string;
+      sessionId: string;
+      workspaceCwd: string;
+      reason: string;
+    },
+    runner: (lease: AutofixGateLease) => Promise<void>,
+  ): AutofixCentralSubmitResult {
+    const gateResult = this.gate.enqueue(
+      {
+        prKey: request.prKey,
+        sessionId: request.sessionId,
+        workspaceCwd: request.workspaceCwd,
+        reason: request.reason,
+      },
+      runner,
+    );
+    return {
+      status: gateResult.status,
+      gateResult,
+    };
+  }
+
   /**
    * Submits an actionable PR event into the bounded concurrency gate.
    * Merged transitions are routed to post-merge closeout instead of repair.
@@ -375,6 +495,7 @@ export class AutofixCentralDriver {
           worktreePath: event.worktreePath,
           headRefName: event.headRefName,
           baseRefName: event.baseRefName,
+          expectedHeadSha: event.headSha,
         }),
       };
     }
@@ -399,28 +520,174 @@ export class AutofixCentralDriver {
         message: preCheck.message,
       };
     }
+    if (
+      !this.wakeDormant &&
+      !this.deps.isSessionLive(preCheck.runtime, event.sessionId)
+    ) {
+      return {
+        status: 'refused',
+        code: 'session_dormant',
+        message: `Session is dormant and wakeDormant is false: ${event.sessionId}`,
+      };
+    }
 
-    const gateResult = this.gate.enqueue(
+    return this.enqueueEvent(event, async (lease) => {
+      await this.executeBoundedRound(event, dedupeKey, lease);
+    });
+  }
+
+  /**
+   * Routes a merged-PR notification through the gate: awaits the closeout
+   * report (deduped by `handleMergedPr`) and admits one bounded notification
+   * prompt to the owning session. The delivered marker is written only after
+   * prompt admission succeeds.
+   */
+  private submitMergedNotification(
+    state: PrWatchState,
+    recipient: AutofixPrWatchStateRecipient,
+    prKey: string,
+  ): AutofixCentralSubmitResult {
+    if (!this.config.centralDriver) {
+      return { status: 'disabled' };
+    }
+    const markerKey = mergedNotificationMarker(
+      prKey,
+      recipient.sessionId,
+      state.headSha,
+    );
+    if (this.deliveredFingerprints.has(markerKey)) {
+      return { status: 'already_delivered' };
+    }
+    const preCheck = this.deps.resolveWorkspaceRuntime(recipient.workspaceCwd);
+    if (preCheck.kind === 'refused') {
+      this.log(
+        `Autofix central driver: refused merged notification for ${prKey} before enqueue (${preCheck.code}): ${preCheck.message}`,
+      );
+      return {
+        status: 'refused',
+        code: preCheck.code,
+        message: preCheck.message,
+      };
+    }
+    if (
+      !this.wakeDormant &&
+      !this.deps.isSessionLive(preCheck.runtime, recipient.sessionId)
+    ) {
+      return {
+        status: 'refused',
+        code: 'session_dormant',
+        message: `Session is dormant and wakeDormant is false: ${recipient.sessionId}`,
+      };
+    }
+
+    return this.enqueueEvent(
       {
-        prKey: event.prKey,
-        sessionId: event.sessionId,
-        workspaceCwd: event.workspaceCwd,
-        reason: event.reason,
+        prKey,
+        sessionId: recipient.sessionId,
+        workspaceCwd: recipient.workspaceCwd,
+        reason: 'state_change',
       },
       async (lease) => {
-        await this.executeBoundedRound(event, dedupeKey, lease);
+        if (lease.isReleased()) return;
+        if (this.deliveredFingerprints.has(markerKey)) return;
+
+        const resolved = this.deps.resolveWorkspaceRuntime(
+          recipient.workspaceCwd,
+        );
+        if (resolved.kind === 'refused') {
+          this.log(
+            `Autofix central driver: refused merged notification for ${prKey} after slot acquire (${resolved.code}): ${resolved.message}`,
+          );
+          return;
+        }
+        const runtime = resolved.runtime;
+        runtime.generationGuard?.assertOpen();
+
+        let wakeRelease: (() => Promise<void>) | undefined;
+        try {
+          if (!this.deps.isSessionLive(runtime, recipient.sessionId)) {
+            if (!this.wakeDormant) return;
+            const wake = await this.deps.wakeSession(
+              runtime,
+              recipient.sessionId,
+            );
+            if (wake.kind === 'gone') {
+              this.markSessionGone(recipient.sessionId, prKey);
+              this.log(
+                `Autofix central driver: session ${recipient.sessionId} gone for merged notification ${prKey}`,
+              );
+              return;
+            }
+            if (wake.kind !== 'restored') {
+              this.log(
+                `Autofix central driver: session ${recipient.sessionId} unavailable for merged notification ${prKey}`,
+              );
+              return;
+            }
+            wakeRelease = wake.release;
+          }
+
+          if (lease.isReleased()) return;
+          runtime.generationGuard?.assertOpen();
+
+          const report =
+            (await this.handleMergedPr({
+              prKey,
+              prNumber: state.pr.number,
+              prUrl: recipient.url,
+              sessionId: recipient.sessionId,
+              workspaceCwd: recipient.workspaceCwd,
+              worktreePath: recipient.worktreePath,
+              headRefName: state.headRefName,
+              baseRefName: state.baseRefName,
+              expectedHeadSha: state.headSha,
+            })) ??
+            this.lastCloseoutReports.get(
+              this.closeoutKey(prKey, recipient.workspaceCwd),
+            );
+          if (lease.isReleased()) return;
+
+          runtime.generationGuard?.assertOpen();
+          await this.deps.deliverPrompt({
+            runtime,
+            sessionId: recipient.sessionId,
+            promptText: formatMergedNotificationPrompt({
+              prKey,
+              prUrl: recipient.url,
+              headSha: state.headSha,
+              report,
+            }),
+            idempotencyKey: buildMergedNotificationIdempotencyKey(
+              prKey,
+              recipient.sessionId,
+              state.headSha,
+            ),
+          });
+          rememberBounded(
+            this.deliveredFingerprints,
+            markerKey,
+            this.now(),
+            MAX_DELIVERED_FINGERPRINTS,
+          );
+
+          if (wakeRelease) {
+            const releaseFn = wakeRelease;
+            wakeRelease = undefined;
+            await releaseFn().catch(() => {});
+          }
+        } finally {
+          if (wakeRelease) {
+            await wakeRelease().catch(() => {});
+          }
+        }
       },
     );
-
-    return {
-      status: gateResult.status,
-      gateResult,
-    };
   }
 
   /**
    * Handles a merged PR via the post-merge closeout engine, strictly validating
-   * workspace trust/runtime state and deduplicating repeated ticks.
+   * workspace trust/runtime state and deduplicating repeated ticks per
+   * `(prKey, workspaceCwd)` (not per session).
    */
   async handleMergedPr(input: {
     prKey: string;
@@ -431,8 +698,9 @@ export class AutofixCentralDriver {
     worktreePath?: string;
     headRefName?: string;
     baseRefName?: string;
+    expectedHeadSha?: string;
   }): Promise<AutofixPostMergeCloseoutReport | undefined> {
-    const closeoutKey = `${input.prKey}\u0000${input.workspaceCwd}\u0000${input.sessionId}`;
+    const closeoutKey = this.closeoutKey(input.prKey, input.workspaceCwd);
     if (this.closedOutPrKeys.has(closeoutKey)) {
       return undefined;
     }
@@ -463,6 +731,7 @@ export class AutofixCentralDriver {
             worktreePath: input.worktreePath,
             headRefName: input.headRefName,
             baseRefName: input.baseRefName,
+            expectedHeadSha: input.expectedHeadSha,
             mode: this.config.onMerged,
             deleteMergedBranch: this.config.deleteMergedBranch,
           },
@@ -475,12 +744,24 @@ export class AutofixCentralDriver {
             log: this.log,
           },
         );
+        const hasError =
+          report.bindingSync.status === 'error' ||
+          report.worktreeCloseout.status === 'error' ||
+          report.branchCleanup.status === 'error';
         rememberBounded(
-          this.closedOutPrKeys,
+          this.lastCloseoutReports,
           closeoutKey,
-          this.now(),
+          report,
           MAX_CLOSED_OUT_PRS,
         );
+        if (!hasError) {
+          rememberBounded(
+            this.closedOutPrKeys,
+            closeoutKey,
+            this.now(),
+            MAX_CLOSED_OUT_PRS,
+          );
+        }
         this.deps.onCloseoutComplete?.(report);
         return report;
       } catch (error) {
@@ -497,15 +778,31 @@ export class AutofixCentralDriver {
     return promise;
   }
 
+  private fireCloseout(
+    state: PrWatchState,
+    recipient: AutofixPrWatchStateRecipient,
+    prKey: string,
+  ): void {
+    void this.handleMergedPr({
+      prKey,
+      prNumber: state.pr.number,
+      prUrl: recipient.url,
+      sessionId: recipient.sessionId,
+      workspaceCwd: recipient.workspaceCwd,
+      worktreePath: recipient.worktreePath,
+      headRefName: state.headRefName,
+      baseRefName: state.baseRefName,
+      expectedHeadSha: state.headSha,
+    }).catch((error) => {
+      this.log(
+        `Autofix post-merge closeout: dispatch failed for ${prKey}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
+  }
+
   /**
    * Processes one observed `PrWatchState` and its pending transitions during a
-   * `pr-watch-drain` tick.
-   *
-   * - Always triggers post-merge closeout when a PR transitions to `merged`
-   *   (via `state_change` or observed `merged` state when enabled / `safe_closeout`).
-   * - When `centralDriver` is enabled, routes actionable pending entries and
-   *   review/thread cursor changes through the global concurrency gate while
-   *   keeping quiet PRs at 0 resident sessions.
+   * `pr-watch-drain` tick without awaiting slow closeout/GitHub work inline.
    */
   async handlePrWatchState(
     observation: AutofixPrWatchStateObservation,
@@ -516,38 +813,7 @@ export class AutofixCentralDriver {
     const deferredPendingKeys = new Set<string>();
     const suppressedPendingKeys = new Set<string>();
     let reviewTriggered = false;
-
-    const hasMergedTransition = pending.some(
-      (entry) =>
-        entry.type === 'state_change' &&
-        (state.state === 'merged' || /\bmerged\b/i.test(entry.summary)),
-    );
-
-    if (
-      hasMergedTransition ||
-      (state.state === 'merged' &&
-        (this.config.centralDriver || this.config.onMerged === 'safe_closeout'))
-    ) {
-      await this.handleMergedPr({
-        prKey,
-        prNumber: state.pr.number,
-        prUrl: recipient.url,
-        sessionId: recipient.sessionId,
-        workspaceCwd: recipient.workspaceCwd,
-        worktreePath: recipient.worktreePath,
-        headRefName: state.headRefName,
-        baseRefName: state.baseRefName,
-      });
-      if (this.config.centralDriver) {
-        for (const entry of pending) {
-          if (entry.type === 'state_change') {
-            handledPendingKeys.add(entry.key);
-          }
-        }
-      }
-    }
-
-    if (!this.config.centralDriver) {
+    if (!this.isConfigured()) {
       return {
         handledPendingKeys,
         deferredPendingKeys,
@@ -556,12 +822,101 @@ export class AutofixCentralDriver {
       };
     }
 
-    // Do not schedule repair rounds for already merged or closed PRs.
-    if (state.state === 'merged' || state.state === 'closed') {
-      for (const entry of pending) {
-        handledPendingKeys.add(entry.key);
-      }
+    const mergedState = state.state === 'merged';
+    const hasMergedTransition = pending.some(
+      (entry) =>
+        entry.type === 'state_change' &&
+        (state.state === 'merged' || /\bmerged\b/i.test(entry.summary)),
+    );
+
+    if (mergedState || hasMergedTransition) {
+      this.fireCloseout(state, recipient, prKey);
       this.reviewCursors.delete(prKey);
+      if (!this.config.centralDriver) {
+        // Closeout-only opt-in: leave pending entries to the legacy path,
+        // where pr-watch-drain suppresses forced-but-unsubscribed types.
+        return {
+          handledPendingKeys,
+          deferredPendingKeys,
+          suppressedPendingKeys,
+          reviewTriggered,
+        };
+      }
+      if (this.config.onMerged === 'notify_only') {
+        const stateChangeKeys: string[] = [];
+        for (const entry of pending) {
+          if (entry.type === 'state_change') {
+            stateChangeKeys.push(entry.key);
+          } else {
+            suppressedPendingKeys.add(entry.key);
+          }
+        }
+        if (stateChangeKeys.length > 0) {
+          const markerKey = mergedNotificationMarker(
+            prKey,
+            recipient.sessionId,
+            state.headSha,
+          );
+          if (this.deliveredFingerprints.has(markerKey)) {
+            for (const key of stateChangeKeys) handledPendingKeys.add(key);
+          } else {
+            const result = this.submitMergedNotification(
+              state,
+              recipient,
+              prKey,
+            );
+            this.mapMergedNotificationResult(
+              result,
+              stateChangeKeys,
+              handledPendingKeys,
+              deferredPendingKeys,
+              suppressedPendingKeys,
+            );
+          }
+        }
+        return {
+          handledPendingKeys,
+          deferredPendingKeys,
+          suppressedPendingKeys,
+          reviewTriggered,
+        };
+      }
+      // safe_closeout: state_change entries are recorded only once the
+      // closeout memo commits; other merged-PR transitions are moot.
+      const closeoutDone = this.isCloseoutDone(prKey, recipient.workspaceCwd);
+      for (const entry of pending) {
+        if (entry.type !== 'state_change') {
+          suppressedPendingKeys.add(entry.key);
+        } else if (closeoutDone) {
+          handledPendingKeys.add(entry.key);
+        } else {
+          deferredPendingKeys.add(entry.key);
+        }
+      }
+      return {
+        handledPendingKeys,
+        deferredPendingKeys,
+        suppressedPendingKeys,
+        reviewTriggered,
+      };
+    }
+
+    if (state.state === 'closed') {
+      if (this.config.centralDriver) {
+        for (const entry of pending) {
+          suppressedPendingKeys.add(entry.key);
+        }
+        this.reviewCursors.delete(prKey);
+      }
+      return {
+        handledPendingKeys,
+        deferredPendingKeys,
+        suppressedPendingKeys,
+        reviewTriggered,
+      };
+    }
+
+    if (!this.config.centralDriver) {
       return {
         handledPendingKeys,
         deferredPendingKeys,
@@ -589,31 +944,35 @@ export class AutofixCentralDriver {
         prState: state.state,
         detectedAt: entry.detectedAt,
       });
-      if (
+      if (result.status === 'already_delivered') {
+        handledPendingKeys.add(entry.key);
+      } else if (
         result.status === 'started' ||
         result.status === 'queued' ||
         result.status === 'deduplicated' ||
-        result.status === 'already_delivered' ||
-        result.status === 'closeout_dispatched'
+        result.status === 'disposed'
       ) {
-        handledPendingKeys.add(entry.key);
+        // Keep pending until prompt admission actually lands; the delivered
+        // fingerprint flips this entry to handled on a later tick.
+        deferredPendingKeys.add(entry.key);
       } else if (result.status === 'refused') {
-        if (
-          result.code === 'workspace_draining' ||
-          result.code === 'workspace_runtime_unavailable'
-        ) {
+        if (isTransientRefusal(result.code)) {
           deferredPendingKeys.add(entry.key);
         } else {
           suppressedPendingKeys.add(entry.key);
         }
-      } else if (result.status === 'disposed') {
+      } else if (
+        result.status === 'disabled' ||
+        result.status === 'closeout_dispatched'
+      ) {
         deferredPendingKeys.add(entry.key);
       }
     }
 
-    // Detect review / unresolved-thread changes for open PRs without modifying
-    // the persisted PrWatchState schema. The first observation seeds the cursor
-    // silently so daemon cold starts do not wake quiet PRs.
+    // Detect substantive review / unresolved-thread changes for open PRs
+    // without modifying the persisted PrWatchState schema. The first
+    // observation seeds the cursor silently so daemon cold starts do not wake
+    // quiet PRs.
     const nextCursor = computeReviewCursor(state);
     const prevCursor = this.reviewCursors.get(prKey);
     let rememberReviewCursor = true;
@@ -623,20 +982,13 @@ export class AutofixCentralDriver {
         reviewSummaryParts.push('reviewDecision=changes_requested');
       }
       if (
+        nextCursor.unresolvedReviewThreads !== undefined &&
+        prevCursor.unresolvedReviewThreads !== undefined &&
         nextCursor.unresolvedReviewThreads > prevCursor.unresolvedReviewThreads
       ) {
         reviewSummaryParts.push(
           `unresolvedReviewThreads=${prevCursor.unresolvedReviewThreads}->${nextCursor.unresolvedReviewThreads}`,
         );
-      }
-      if (
-        nextCursor.latestCommentId &&
-        nextCursor.latestCommentId !== prevCursor.latestCommentId
-      ) {
-        const author = state.latestComment?.author
-          ? ` by ${state.latestComment.author}`
-          : '';
-        reviewSummaryParts.push(`new comment${author}`);
       }
       const reviewResult = this.submitEvent({
         prKey,
@@ -649,8 +1001,7 @@ export class AutofixCentralDriver {
         worktreePath: recipient.worktreePath,
         reason: 'review_change',
         fingerprint: `review:${nextCursor.digest}`,
-        summary:
-          reviewSummaryParts.join(', ') || 'PR review/comment activity updated',
+        summary: reviewSummaryParts.join(', ') || 'PR review activity updated',
         headSha: state.headSha,
         headRefName: state.headRefName,
         baseRefName: state.baseRefName,
@@ -662,13 +1013,13 @@ export class AutofixCentralDriver {
       });
       reviewTriggered =
         reviewResult.status === 'started' || reviewResult.status === 'queued';
-      if (
-        reviewResult.status === 'refused' &&
-        (reviewResult.code === 'workspace_draining' ||
-          reviewResult.code === 'workspace_runtime_unavailable')
-      ) {
-        rememberReviewCursor = false;
-      }
+      // Commit the cursor only after delivery, or on a permanent refusal to
+      // avoid log spam. In-flight/transient outcomes keep the old cursor so
+      // the delta retries until admitted.
+      rememberReviewCursor =
+        reviewResult.status === 'already_delivered' ||
+        (reviewResult.status === 'refused' &&
+          !isTransientRefusal(reviewResult.code));
     }
     if (rememberReviewCursor) {
       rememberBounded(
@@ -685,6 +1036,25 @@ export class AutofixCentralDriver {
       suppressedPendingKeys,
       reviewTriggered,
     };
+  }
+
+  private mapMergedNotificationResult(
+    result: AutofixCentralSubmitResult,
+    keys: readonly string[],
+    handled: Set<string>,
+    deferred: Set<string>,
+    suppressed: Set<string>,
+  ): void {
+    if (result.status === 'already_delivered') {
+      for (const key of keys) handled.add(key);
+      return;
+    }
+    if (result.status === 'refused') {
+      const bucket = isTransientRefusal(result.code) ? deferred : suppressed;
+      for (const key of keys) bucket.add(key);
+      return;
+    }
+    for (const key of keys) deferred.add(key);
   }
 
   dispose(): void {
@@ -713,7 +1083,20 @@ export class AutofixCentralDriver {
     let wakeRelease: (() => Promise<void>) | undefined;
     try {
       if (!this.deps.isSessionLive(runtime, event.sessionId)) {
+        if (!this.wakeDormant) {
+          this.log(
+            `Autofix central driver: session ${event.sessionId} dormant (wakeDormant=false) for ${event.prKey}; deferring round`,
+          );
+          return;
+        }
         const wake = await this.deps.wakeSession(runtime, event.sessionId);
+        if (wake.kind === 'gone') {
+          this.markSessionGone(event.sessionId, event.prKey);
+          this.log(
+            `Autofix central driver: session ${event.sessionId} gone for ${event.prKey}; skipping round`,
+          );
+          return;
+        }
         if (wake.kind !== 'restored') {
           this.log(
             `Autofix central driver: session ${event.sessionId} ${wake.kind} for ${event.prKey}; skipping round`,

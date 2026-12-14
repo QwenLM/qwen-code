@@ -21,11 +21,13 @@ export const SERVE_AUTOFIX_PR_SETTING = {
   showInDialog: false,
   properties: {
     maxConcurrentRounds: {
-      type: 'number',
+      type: 'integer',
       label: 'Max Concurrent Autofix Rounds',
       category: 'Advanced',
       requiresRestart: true,
       default: 2,
+      minimum: 1,
+      maximum: 16,
       description:
         'Maximum number of autofix PR repair rounds allowed to run concurrently across the daemon (integer 1-16, default 2).',
       showInDialog: false,
@@ -37,7 +39,7 @@ export const SERVE_AUTOFIX_PR_SETTING = {
       requiresRestart: true,
       default: false,
       description:
-        'Drive autofix rounds from the daemon central PR watch scheduler instead of per-session keepalive crons.',
+        'Drive bounded autofix rounds from the daemon central PR watch scheduler with a global concurrency cap. Legacy per-session durable watch crons are removed separately by Slices 1 and 2 and are not disabled by this setting.',
       showInDialog: false,
     },
     onMerged: {
