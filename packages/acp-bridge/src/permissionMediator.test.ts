@@ -139,7 +139,16 @@ describe('MultiClientPermissionMediator — first-responder', () => {
       const { mediator, calls } = makeMediator();
       const pending = mediator.request(makeRecord(), 5000);
       const rejectionReason = 'Private feedback';
-      mediator.vote(makeVote({ optionId, rejectionReason }));
+      mediator.vote({
+        ...makeVote({ optionId, rejectionReason }),
+        metadata: { answers: { answer: 'Private answer' } },
+      });
+      expect(mediator['resolved'].get('req-1')?.resolution).not.toHaveProperty(
+        'metadata',
+      );
+      expect(
+        calls.find((call) => call.kind === 'resolved')?.args[1],
+      ).not.toHaveProperty('metadata');
       await expect(pending).resolves.toMatchObject({ rejectionReason });
       expect(calls.map((call) => call.kind)).toContain('resolved');
       expect(JSON.stringify(calls)).not.toContain(rejectionReason);

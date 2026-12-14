@@ -2374,7 +2374,7 @@ describe('Session', () => {
 
       expect(result.parts[0].functionResponse?.response).toEqual({
         error:
-          'The tool had already completed; its output was discarded. User intentionally cancelled. Stop and await further instructions; do not retry.',
+          'The tool had already completed; its output was discarded. Stop and await further instructions; do not retry.',
       });
       expect(endExecutionSpanSpy).toHaveBeenCalledWith(
         expect.anything(),
@@ -3371,7 +3371,7 @@ describe('Session', () => {
 
         expect(result.parts[0].functionResponse?.response).toEqual({
           error:
-            'The tool had already completed; its output was discarded. User intentionally cancelled. Stop and await further instructions; do not retry.',
+            'The tool had already completed; its output was discarded. Stop and await further instructions; do not retry.',
         });
         expect(logToolCallSpy).toHaveBeenCalledWith(
           mockConfig,
@@ -3453,7 +3453,7 @@ describe('Session', () => {
       expect(execute).toHaveBeenCalledOnce();
       expect(result.parts[0].functionResponse?.response).toEqual({
         error:
-          'The tool had already completed; its output was discarded. User intentionally cancelled. Stop and await further instructions; do not retry.',
+          'The tool had already completed; its output was discarded. Stop and await further instructions; do not retry.',
       });
       expect(logToolCallSpy).toHaveBeenCalledWith(
         mockConfig,
@@ -4956,6 +4956,7 @@ describe('Session', () => {
       );
       vi.mocked(mockClient.requestPermission).mockResolvedValueOnce({
         outcome: { outcome: 'cancelled' },
+        _meta: { rejectionReason: 'Read only.' },
       });
 
       const result = await (
@@ -4980,8 +4981,14 @@ describe('Session', () => {
       expect(result.stopAfterPermissionCancel).toBe(true);
       expect(onConfirm).toHaveBeenCalledWith(
         core.ToolConfirmationOutcome.Cancel,
-        { answers: undefined },
+        { answers: undefined, cancelMessage: 'Read only.' },
       );
+      expect(result.parts[0]?.functionResponse?.response).toEqual({
+        error:
+          'Tool "' +
+          core.ToolNames.SHELL +
+          '" was canceled by the user. Reason: Read only.',
+      });
       expect(result.parts.map((part) => part.functionResponse?.id)).toEqual([
         'shell_call',
         'read_call',
@@ -5574,7 +5581,7 @@ describe('Session', () => {
         ).toEqual([
           {
             error:
-              'The tool had already completed; its output was discarded. User intentionally cancelled. Stop and await further instructions; do not retry.',
+              'The tool had already completed; its output was discarded. Stop and await further instructions; do not retry.',
           },
           { error: 'Tool call was cancelled before execution.' },
         ]);

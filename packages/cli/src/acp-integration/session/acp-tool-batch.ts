@@ -239,8 +239,10 @@ export async function runAcpToolBatch(
   let stopAfterPermissionCancel = false;
   let closed = false;
   let drainCompletedUpdates = false;
-  const stopBatch = () => {
+  let unattendedStop: string | undefined;
+  const stopBatch = (notice?: string) => {
     if (closed) return;
+    if (!tools.signal.aborted) unattendedStop = notice;
     stopAfterPermissionCancel = true;
     tools.abort(USER_CANCEL_ABORT_REASON);
   };
@@ -315,7 +317,7 @@ export async function runAcpToolBatch(
       (call.request.args['subagent_type'] as string) ?? '',
       (reason, notice) => {
         state.nestedPermissionCancellation = { reason, notice };
-        stopBatch();
+        stopBatch(notice);
       },
       (params, requestSignal) => host.requestPermission(params, requestSignal),
       host.permissionPersistencePolicy,
@@ -436,9 +438,9 @@ export async function runAcpToolBatch(
       ) {
         questionDeclined = true;
       }
-      stopBatch();
       const rejectionReason = readPermissionRejectionReason(output, outcome);
       const unattended = unattendedPermissionNotice(cancelReason);
+      stopBatch(unattended);
       const { error } = buildPermissionCancellation(
         request.name,
         false,
@@ -523,7 +525,8 @@ export async function runAcpToolBatch(
     response: ToolCallResponseLike,
   ): ToolCallResponseLike => {
     const nested = states.get(request.callId)?.nestedPermissionCancellation;
-    if (status !== 'cancelled' || !nested) return response;
+    const causeNotice = nested?.notice ?? unattendedStop;
+    if (status !== 'cancelled' || (!nested && !causeNotice)) return response;
 
     const completedNotice = cancelledAfterCompletionMessage(tools.signal);
     const interruptedNotice = cancelledBeforeCompletionMessage(tools.signal);
@@ -544,12 +547,12 @@ export async function runAcpToolBatch(
       if (firstLine.endsWith(completedNotice)) {
         notice = error.replace(
           completedNotice,
-          nested.notice ?? interruptedNotice,
+          causeNotice ?? interruptedNotice,
         );
-      } else if (nested.notice && firstLine.endsWith(interruptedNotice)) {
-        notice = error.replace(interruptedNotice, nested.notice);
+      } else if (causeNotice && firstLine.endsWith(interruptedNotice)) {
+        notice = error.replace(interruptedNotice, causeNotice);
       }
-      if (nested.reason !== undefined) {
+      if (nested?.reason !== undefined) {
         const suffix = '\nRejection reason: ' + nested.reason;
         if (!notice.endsWith(suffix)) notice += suffix;
       }

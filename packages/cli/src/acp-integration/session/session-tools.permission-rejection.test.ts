@@ -213,7 +213,7 @@ describe('Session tool permission rejection reasons', () => {
       expect(executeSignal?.aborted).toBe(true);
       expect(respond).toHaveBeenCalledWith(ToolConfirmationOutcome.Cancel, {
         answers: undefined,
-        cancelMessage: rejectionReason,
+        cancelMessage: expected ?? rejectionReason,
       });
       expect(result.parts[0]?.functionResponse).toMatchObject({
         id: 'agent_call',

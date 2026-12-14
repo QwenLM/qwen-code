@@ -221,10 +221,12 @@ describe('createPermissionAuditPublisher', () => {
         kind: 'option',
         optionId: 'cancel',
         rejectionReason: 'Private feedback',
+        metadata: { answers: { answer: 'Private answer' } },
       },
       { type: 'first-responder', resolverClientId: 'client_A' },
     );
     expect(ring.snapshot()[0]).not.toHaveProperty('resolution.rejectionReason');
+    expect(ring.snapshot()[0]).not.toHaveProperty('resolution.metadata');
   });
 
   it('writes the timeout entry without resolution data', () => {

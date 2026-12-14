@@ -400,24 +400,28 @@ export class SubAgentTracker {
           offeredPermissionOptions,
         );
         const rejectionReason = readPermissionRejectionReason(output, outcome);
-        // Respond to subagent with the outcome
+        const notice =
+          outcome === ToolConfirmationOutcome.Cancel
+            ? unattendedPermissionNotice(
+                output._meta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY],
+              )
+            : undefined;
+        const cancelMessage = notice ?? rejectionReason;
         await event.respond(outcome, {
           answers:
             'answers' in output
               ? (output.answers as Record<string, string> | undefined)
               : undefined,
-          ...(rejectionReason !== undefined
-            ? { cancelMessage: rejectionReason }
-            : {}),
+          ...(cancelMessage !== undefined ? { cancelMessage } : {}),
         });
         if (
           outcome === ToolConfirmationOutcome.Cancel &&
           !abortSignal.aborted
         ) {
-          const cause =
-            output._meta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY];
-          const notice = unattendedPermissionNotice(cause);
-          this.onPermissionCancel?.(rejectionReason, notice);
+          this.onPermissionCancel?.(
+            notice ? undefined : rejectionReason,
+            notice,
+          );
         }
       } catch (error) {
         // If permission request fails, cancel the tool call

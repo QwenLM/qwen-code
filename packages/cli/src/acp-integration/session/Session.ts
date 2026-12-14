@@ -19748,8 +19748,7 @@ export class Session implements SessionContext {
                   `Failed to confirm cancellation for tool ${toolName}:`,
                   error,
                 );
-                toolSpanState.markUserCancelled();
-                return stopAfterPermissionCancel();
+                // Cleanup failed, but the cancellation below still owns the reason and persistence policy.
               }
 
               if (shouldSwitchToDefault) {

@@ -4,11 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { USER_CANCEL_ABORT_REASON } from '@qwen-code/acp-bridge/bridgeTypes';
 import { PERMISSION_REJECTION_REASON_META_KEY } from '@qwen-code/acp-bridge/permission';
 import type { ToolCallConfirmationDetails } from '@qwen-code/qwen-code-core';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { ToolErrorType } from '@qwen-code/qwen-code-core/tools/tool-error.js';
 import {
+  USER_MESSAGE_INTERRUPT_ABORT_REASON,
   cancelledAfterCompletionMessage,
   cancelledBeforeCompletionMessage,
 } from '@qwen-code/qwen-code-core/core/tool-interruption.js';
@@ -34,6 +36,13 @@ export function describeToolCancellation(
   signal: AbortSignal,
   rejectionReason?: string,
 ): string {
+  if (
+    !interrupted &&
+    signal.reason !== USER_CANCEL_ABORT_REASON &&
+    signal.reason !== USER_MESSAGE_INTERRUPT_ABORT_REASON
+  ) {
+    return 'The tool had already completed; its output was discarded. Stop and await further instructions; do not retry.';
+  }
   const notice = interrupted
     ? cancelledBeforeCompletionMessage(signal)
     : cancelledAfterCompletionMessage(signal);

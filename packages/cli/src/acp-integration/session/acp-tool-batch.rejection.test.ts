@@ -193,7 +193,12 @@ describe('ACP batch rejection reasons', () => {
 
       expect(respond).toHaveBeenCalledWith(ToolConfirmationOutcome.Cancel, {
         answers: undefined,
-        cancelMessage: rejectionReason,
+        cancelMessage:
+          cause === 'timeout'
+            ? 'Permission request timed out. Stop and await further instructions; do not retry.'
+            : cause === 'session_closed'
+              ? 'The session closed during permission approval. Stop and do not retry.'
+              : rejectionReason,
       });
       const parentResult = result.parts.find(
         (part) => part.functionResponse?.id === agent.callId,
@@ -201,9 +206,9 @@ describe('ACP batch rejection reasons', () => {
       expect(parentResult?.functionResponse?.response).toEqual({
         error:
           cause === 'timeout'
-            ? expect.stringContaining('Permission request timed out.')
+            ? '[Operation Cancelled] Reason: Permission request timed out. Stop and await further instructions; do not retry.'
             : cause === 'session_closed'
-              ? expect.stringContaining('The session closed')
+              ? '[Operation Cancelled] Reason: The session closed during permission approval. Stop and do not retry.'
               : '[Operation Cancelled] Reason: User intentionally cancelled this tool call. Stop and await further instructions; do not retry or work around it.' +
                 (rejectionReason === undefined
                   ? ''
@@ -229,7 +234,12 @@ describe('ACP batch rejection reasons', () => {
     },
   );
 
-  it.each(['terminal update', 'already annotated', 'managed fallback'])(
+  it.each([
+    'terminal update',
+    'already annotated',
+    'managed fallback',
+    'timeout',
+  ])(
     'keeps the same nested rejection reason in the deadline result and card (%s)',
     async (source) => {
       vi.useFakeTimers();
@@ -251,7 +261,10 @@ describe('ACP batch rejection reasons', () => {
           : 'Leave the workspace as is.';
       requestPermission.mockResolvedValue({
         outcome: { outcome: 'cancelled' },
-        _meta: { 'qwen-code/rejectionReason': reason },
+        _meta:
+          source === 'timeout'
+            ? { 'qwen.daemon.permissionCancelReason': 'timeout' }
+            : { 'qwen-code/rejectionReason': reason },
       });
       batch.execute = async (_requests, signal, hooks) => {
         hooks.beforeLaunch(agent, []);
@@ -292,7 +305,12 @@ describe('ACP batch rejection reasons', () => {
                   functionResponse: {
                     id: write.callId,
                     name: write.name,
-                    response: { error: 'Sibling cancelled.' },
+                    response: {
+                      error:
+                        source === 'timeout'
+                          ? '[Operation Cancelled] Reason: User intentionally cancelled this tool call. Stop and await further instructions; do not retry or work around it.'
+                          : 'Sibling cancelled.',
+                    },
                   },
                 },
               ],
@@ -349,7 +367,12 @@ describe('ACP batch rejection reasons', () => {
           result.parts.find(
             (part) => part.functionResponse?.id === write.callId,
           )?.functionResponse?.response,
-        ).toEqual({ error: 'Sibling cancelled.' });
+        ).toEqual({
+          error:
+            source === 'timeout'
+              ? '[Operation Cancelled] Reason: Permission request timed out. Stop and await further instructions; do not retry.'
+              : 'Sibling cancelled.',
+        });
         const notice =
           source === 'managed fallback'
             ? 'The turn was cancelled before the tool output was ready. Stop and await further instructions; do not retry.'
@@ -358,7 +381,10 @@ describe('ACP batch rejection reasons', () => {
           (part) => part.functionResponse?.id === agent.callId,
         );
         expect(parent?.functionResponse?.response).toEqual({
-          error: `[Operation Cancelled] Reason: ${notice}\nRejection reason: ${reason}`,
+          error:
+            source === 'timeout'
+              ? '[Operation Cancelled] Reason: Permission request timed out. Stop and await further instructions; do not retry.\n\nFailure hook context.'
+              : `[Operation Cancelled] Reason: ${notice}\nRejection reason: ${reason}`,
         });
         expect(
           log.filter(
