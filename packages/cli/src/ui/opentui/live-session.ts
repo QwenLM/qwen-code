@@ -2190,11 +2190,11 @@ async function* runLivePromptEvents(
         let settled = false;
         pendingSteer = {
           parts: steerParts,
+          onAdmitted: preparedSteer?.accept,
           accept: () => {
             if (settled) return;
             settled = true;
             if (options?.isCurrentTurn?.() === false) return;
-            preparedSteer?.accept();
             acceptedSteerEvents.push(...steered.events);
             options?.onAcceptedSteering?.(
               steered.recordings.map((recording) => recording.message),

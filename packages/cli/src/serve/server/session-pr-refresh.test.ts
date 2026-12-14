@@ -6,7 +6,10 @@
 
 import { execSync, spawn } from 'node:child_process';
 import { hydrateSessionPrsForStatus } from '../routes/session-pr-bindings.js';
-import { SESSION_PR_ISSUE_LIST_LIMIT } from '@qwen-code/qwen-code-core/utils/github-pr-issues.js';
+import {
+  SESSION_PR_ISSUE_LIST_LIMIT,
+  fetchGitHubPullRequestIssues,
+} from '@qwen-code/qwen-code-core/utils/github-pr-issues.js';
 import { existsSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as os from 'node:os';
@@ -14,13 +17,12 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   Storage,
-  fetchGitHubPullRequestIssues,
-  fetchGitHubPullRequests,
   readSessionPrs,
   updateSessionPrStates,
   upsertSessionPr,
   type SessionService,
 } from '@qwen-code/qwen-code-core';
+import { fetchGitHubPullRequests } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import {
   AONE_MAX_MR_VIEW_CALLS_PER_RUN,
   AoneCommandError,
@@ -119,12 +121,6 @@ vi.mock('./aone-mrs.js', async (importOriginal) => {
   };
 });
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@qwen-code/qwen-code-core')>()),
-  fetchGitHubPullRequests: vi.fn(),
-  fetchGitHubPullRequestIssues: vi.fn(),
-}));
-
 const attributionMocks = vi.hoisted(() => ({
   fetchAttributionRepoKeys: vi.fn(),
 }));
@@ -138,6 +134,17 @@ vi.mock(
       typeof import('@qwen-code/qwen-code-core/utils/github-prs.js')
     >()),
     fetchAttributionRepoKeys: attributionMocks.fetchAttributionRepoKeys,
+    fetchGitHubPullRequests: vi.fn(),
+  }),
+);
+
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/github-pr-issues.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/github-pr-issues.js')
+    >()),
+    fetchGitHubPullRequestIssues: vi.fn(),
   }),
 );
 
@@ -194,6 +201,24 @@ function pr(number: number, state: string) {
     checks: 'passing' as const,
     updatedAt: 1_800_000_000,
   };
+}
+
+/**
+ * Stamps the head ref the listing will report, so the sweep under test has
+ * nothing new to learn and `updated` counts only the change the case is about.
+ * Without it the first sweep after a binding also persists branch refs, which
+ * is a real rewrite but not the one these cases measure.
+ */
+async function seedListedRefs(prPath: string, ...numbers: number[]) {
+  await updateSessionPrStates(
+    prPath,
+    new Map(
+      numbers.map((n) => [
+        n,
+        { url: `https://github.com/o/r/pull/${n}`, headRefName: `fix/${n}` },
+      ]),
+    ),
+  );
 }
 
 describe('resolveSessionPrRefreshIntervalMs', () => {
@@ -1007,6 +1032,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
       url: 'https://github.com/o/r/pull/43',
       state: 'open',
     });
+    await seedListedRefs(prPath, 42, 43);
     fetchGitHubPullRequestsMock.mockResolvedValue({
       kind: 'ok',
       pullRequests: [pr(42, 'merged'), pr(43, 'open')],
@@ -1072,6 +1098,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
       url: 'https://github.com/o/r/pull/42',
       state: 'open',
     });
+    await seedListedRefs(prPath, 42);
     fetchGitHubPullRequestsMock.mockResolvedValue({
       kind: 'ok',
       pullRequests: [pr(42, 'open')],
@@ -1883,7 +1910,10 @@ describe('refreshWorkspaceSessionPrStates', () => {
             createdAt: '2026-08-20T00:00:01.000Z',
             state: 'open',
             // Already current, so this sweep writes nothing and the fork
-            // entry's on-disk bytes are the ones under test.
+            // entry's on-disk bytes are the ones under test. The head ref is
+            // part of "current": the listing reports it, and a binding without
+            // it would be rewritten on the first sweep.
+            headRefName: 'fix/47',
             issues: [],
           },
         ],
@@ -2284,6 +2314,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
       url: 'https://github.com/o/r/pull/43',
       state: 'open',
     });
+    await seedListedRefs(prPathB, 43);
     fetchGitHubPullRequestsMock.mockResolvedValue({
       kind: 'ok',
       pullRequests: [pr(43, 'open')],
@@ -8680,18 +8711,21 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       await vi.waitFor(() => {
         expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
       });
+      await handle!.whenIdle();
       healthy = true;
       fetchGitHubPullRequestsMock.mockClear();
       await vi.advanceTimersByTimeAsync(5 * 60_000);
       await vi.waitFor(() => {
         expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
       });
+      await handle!.whenIdle();
       healthy = false;
       fetchGitHubPullRequestsMock.mockClear();
       await vi.advanceTimersByTimeAsync(5 * 60_000);
       await vi.waitFor(() => {
         expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
       });
+      await handle!.whenIdle();
       const warnings = stderr.mock.calls
         .map((call) => String(call[0]))
         .filter((line) => line.includes('could not be queried'));
@@ -8730,11 +8764,13 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       await vi.waitFor(() => {
         expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
       });
+      await handle!.whenIdle();
       fetchGitHubPullRequestsMock.mockClear();
       await vi.advanceTimersByTimeAsync(5 * 60_000);
       await vi.waitFor(() => {
         expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
       });
+      await handle!.whenIdle();
       const warnings = stderr.mock.calls
         .map((call) => String(call[0]))
         .filter((line) => line.includes('not configured to serve'));
@@ -8774,11 +8810,13 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
         await vi.waitFor(() => {
           expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
         });
+        await handle!.whenIdle();
       };
       await vi.advanceTimersByTimeAsync(60_000);
       await vi.waitFor(() => {
         expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
       });
+      await handle!.whenIdle();
       await setRefused('https://another.internal/x/y/pull/9');
       await tick();
       await setRefused('https://gitea.internal/x/y/pull/9');
@@ -8827,12 +8865,14 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       await vi.waitFor(() => {
         expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
       });
+      await handle!.whenIdle();
       for (let tick = 0; tick < 3; tick++) {
         fetchGitHubPullRequestsMock.mockClear();
         await vi.advanceTimersByTimeAsync(5 * 60_000);
         await vi.waitFor(() => {
           expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
         });
+        await handle!.whenIdle();
       }
       const warnings = stderr.mock.calls
         .map((call) => String(call[0]))

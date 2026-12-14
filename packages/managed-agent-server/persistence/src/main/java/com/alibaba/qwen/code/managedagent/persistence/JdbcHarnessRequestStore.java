@@ -12,6 +12,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
@@ -162,6 +163,7 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     }
 
     @Override
+    @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.SUPPORTS)
     public boolean hasPendingUnaddressed() {
         return !jdbc.queryForList("SELECT id FROM ma_harness_request WHERE holder_boot_id IS NULL AND state = 'PENDING'"
                 + " AND deadline > " + NOW + " LIMIT 1", Long.class).isEmpty();
@@ -208,13 +210,28 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
 
     @Override
     public Outcome find(String tenant, String requestId) {
-        var rows = jdbc.query("SELECT state, delivered_at, reply_status, reply_headers_json, reply_body"
+        var rows = jdbc.query("SELECT state, delivered_at, reply_status, reply_headers_json, reply_body,"
+                + " gmt_create, gmt_modified"
                 + " FROM ma_harness_request WHERE tenant_id = ? AND request_id = ?",
                 (row, index) -> {
                     State state = State.valueOf(row.getString(1));
+                    long deliveredValue = row.getLong(2);
+                    Long deliveredAt = row.wasNull() ? null : deliveredValue;
+                    long createdAt = row.getLong(6);
+                    long modifiedAt = row.getLong(7);
                     Reply reply = state == State.ANSWERED
                             ? new Reply(row.getInt(3), headers(row.getString(4)), row.getBytes(5)) : null;
-                    return new Outcome(state, row.getObject(2) != null, reply);
+                    Long queueWaitMillis = null;
+                    if (deliveredAt != null) {
+                        queueWaitMillis = Math.max(0L, deliveredAt - createdAt);
+                    } else if (state == State.EXPIRED) {
+                        queueWaitMillis = Math.max(0L, modifiedAt - createdAt);
+                    }
+                    Long executionMillis = null;
+                    if (deliveredAt != null && (state == State.ANSWERED || state == State.EXPIRED)) {
+                        executionMillis = Math.max(0L, modifiedAt - deliveredAt);
+                    }
+                    return new Outcome(state, deliveredAt != null, reply, queueWaitMillis, executionMillis);
                 }, tenant, requestId);
         return rows.isEmpty() ? null : rows.getFirst();
     }
@@ -247,6 +264,8 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     }
 
     @Override
+    // The work poll ticks every 50 ms; a single read needs no transaction around it.
+    @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.SUPPORTS)
     public Set<String> findPendingBoots(Collection<String> bootIds, Collection<String> full) {
         if (bootIds.isEmpty()) {
             return Set.of();

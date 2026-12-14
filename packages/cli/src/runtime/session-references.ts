@@ -301,6 +301,7 @@ export class SessionReferenceScope {
     private readonly config: Config,
     private readonly promptId: string,
     private readonly ownsTurn: () => boolean,
+    private readonly getDispatchTurnKey = (promptId: string) => promptId,
   ) {
     this.sessionId = config.getSessionId();
   }
@@ -337,7 +338,12 @@ export class SessionReferenceScope {
     registry.registerTool(tool);
     if (registry.getTool(tool.name) !== tool) return false;
     this.tool = tool;
-    registerReadSessionAuthorization(tool, authorize);
+    registerReadSessionAuthorization(
+      tool,
+      (id, promptId) =>
+        promptId !== undefined &&
+        authorize(id, this.getDispatchTurnKey(promptId)),
+    );
     try {
       await this.config.getLlmClient().setTools({ skipHistoryReveal: true });
       return this.isActive();

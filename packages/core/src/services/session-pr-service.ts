@@ -75,6 +75,8 @@ export interface SessionPrActivity {
   pendingChecks?: string[];
   pendingChecksTotal?: number;
   reviewDecision?: SessionPrReviewDecision;
+  approvedBy?: string[];
+  approvedByTotal?: number;
   latestComment?: SessionPrCommentActivity;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: true;
@@ -106,6 +108,17 @@ export interface SessionPr {
    * after binding; an empty array means "fetched, none".
    */
   issues?: SessionPrIssue[];
+  /**
+   * The PR's head branch, snapshotted by the daemon's refresh sweep. Absent on
+   * bindings persisted before branch refs were recorded and on entries the
+   * sweep could not list (another repository, or beyond gh's list window).
+   */
+  headRefName?: string;
+  /**
+   * The PR's base branch — the upstream a stacked PR builds on. Same
+   * provenance and absence semantics as {@link SessionPr.headRefName}.
+   */
+  baseRefName?: string;
   /**
    * Durable evidence that a malformed `issues` snapshot was dropped on read,
    * so `issues: undefined` here means "unknown", not "never fetched". Without
@@ -162,6 +175,10 @@ export const SESSION_PR_LIST_LIMIT = 10;
 export const SESSION_PR_URL_MAX_LENGTH = 2048;
 export const SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT = 5;
 export const SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH = 512;
+export const SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT = 5;
+export const SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH = 100;
+/** Upper bound for a persisted branch ref; git names are far shorter. */
+export const SESSION_PR_REF_NAME_MAX_LENGTH = 255;
 
 interface SessionPrList {
   prs: SessionPr[];
@@ -265,6 +282,21 @@ function isValidActivity(value: unknown): value is SessionPrActivity {
       v['reviewDecision'] === 'approved' ||
       v['reviewDecision'] === 'changes_requested' ||
       v['reviewDecision'] === 'review_required') &&
+    (v['approvedBy'] === undefined ||
+      (Array.isArray(v['approvedBy']) &&
+        v['approvedBy'].length <= SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT &&
+        v['approvedBy'].every(
+          (login) =>
+            typeof login === 'string' &&
+            login.length > 0 &&
+            login.length <= SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH &&
+            !hasControlCharacter(login),
+        ))) &&
+    (v['approvedByTotal'] === undefined ||
+      (typeof v['approvedByTotal'] === 'number' &&
+        Number.isInteger(v['approvedByTotal']) &&
+        v['approvedByTotal'] > 0 &&
+        v['approvedByTotal'] <= 10_000)) &&
     (v['failingChecks'] === undefined ||
       (Array.isArray(v['failingChecks']) &&
         v['failingChecks'].length <= SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT &&
@@ -306,6 +338,21 @@ function isValidActivity(value: unknown): value is SessionPrActivity {
       (v['unresolvedReviewThreadsTruncated'] === true &&
         typeof v['unresolvedReviewThreads'] === 'number' &&
         v['unresolvedReviewThreads'] > 0))
+  );
+}
+
+/**
+ * A branch ref is rendered as text and compared against other sessions' refs,
+ * so it must be bounded and free of control characters. An empty string is not
+ * a ref: GitHub reports one for a deleted head, and persisting it would make
+ * every such PR match every other one.
+ */
+function isValidSessionPrRefName(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= SESSION_PR_REF_NAME_MAX_LENGTH &&
+    !hasControlCharacter(value)
   );
 }
 
@@ -374,12 +421,21 @@ function isValidSessionPr(value: unknown): value is SessionPr {
     (value['activity'] === undefined || isValidActivity(value['activity'])) &&
     (value['issues'] === undefined ||
       isValidSessionPrIssues(value['issues'])) &&
+    (value['headRefName'] === undefined ||
+      isValidSessionPrRefName(value['headRefName'])) &&
+    (value['baseRefName'] === undefined ||
+      isValidSessionPrRefName(value['baseRefName'])) &&
     (value['issuesDropped'] === undefined || value['issuesDropped'] === true)
   );
 }
 
 export type SessionPrDerivedField = 'activity' | 'issues';
-export type SessionPrDroppedField = SessionPrDerivedField | 'state' | 'source';
+export type SessionPrDroppedField =
+  | SessionPrDerivedField
+  | 'state'
+  | 'source'
+  | 'headRefName'
+  | 'baseRefName';
 
 export interface DroppedSessionPrSnapshot {
   number: number;
@@ -404,15 +460,16 @@ export function formatDroppedSessionPrSnapshots(
  *
  * Binding identity and routing (`number`, `url`, `createdAt`, `role`) still
  * fail the whole list closed on any violation. Non-routing metadata
- * (`state`, `source` — e.g. a hand-written registration stamping
- * `source: "manual"`) and daemon-derived snapshots (`activity`, `issues`)
- * degrade gracefully per entry to their absent (legacy) semantics, so one
- * bad field never voids the other bindings and the next write heals the
- * sidecar on disk. Voiding the whole list for an unknown `source` or `state`
- * hands the upsert writers an empty read, and their recovery write silently
- * replaces the entire binding history with the new candidate. Both clean and
- * sanitized entries pass through `isValidSessionPr` so any future field
- * added to the strict validator fails closed until explicitly handled here.
+ * (`state`, `source`, `headRefName`, `baseRefName` — e.g. a hand-written
+ * registration stamping `source: "manual"`) and daemon-derived snapshots
+ * (`activity`, `issues`) degrade gracefully per entry to their absent (legacy)
+ * semantics, so one bad field never voids the other bindings and the next write
+ * heals the sidecar on disk. Voiding the whole list for an unknown `source` or
+ * `state` hands the upsert writers an empty read, and their recovery write
+ * silently replaces the entire binding history with the new candidate. Both
+ * clean and sanitized entries pass through `isValidSessionPr` so any future
+ * field added to the strict validator fails closed until explicitly handled
+ * here.
  */
 function parseSessionPrListOnRead(
   value: unknown,
@@ -439,7 +496,20 @@ function parseSessionPrListOnRead(
       item['activity'] !== undefined && !isValidActivity(item['activity']);
     const badIssues =
       item['issues'] !== undefined && !isValidSessionPrIssues(item['issues']);
-    if (!badState && !badSource && !badActivity && !badIssues) {
+    const badHeadRefName =
+      item['headRefName'] !== undefined &&
+      !isValidSessionPrRefName(item['headRefName']);
+    const badBaseRefName =
+      item['baseRefName'] !== undefined &&
+      !isValidSessionPrRefName(item['baseRefName']);
+    if (
+      !badState &&
+      !badSource &&
+      !badActivity &&
+      !badIssues &&
+      !badHeadRefName &&
+      !badBaseRefName
+    ) {
       return null;
     }
     const fields: SessionPrDroppedField[] = [];
@@ -462,6 +532,14 @@ function parseSessionPrListOnRead(
       // entry's refresh instead of degrading to "never fetched".
       sanitized['issuesDropped'] = true;
       fields.push('issues');
+    }
+    if (badHeadRefName) {
+      delete sanitized['headRefName'];
+      fields.push('headRefName');
+    }
+    if (badBaseRefName) {
+      delete sanitized['baseRefName'];
+      fields.push('baseRefName');
     }
     if (!isValidSessionPr(sanitized)) return null;
     droppedSnapshots.push({
@@ -748,6 +826,8 @@ export function toSessionPrInfo({
   activity,
   role,
   issues,
+  headRefName,
+  baseRefName,
 }: Omit<SessionPr, 'createdAt'>): Omit<SessionPr, 'createdAt'> {
   return {
     number,
@@ -757,6 +837,8 @@ export function toSessionPrInfo({
     ...(activity ? { activity } : {}),
     ...(role ? { role } : {}),
     ...(issues ? { issues } : {}),
+    ...(headRefName ? { headRefName } : {}),
+    ...(baseRefName ? { baseRefName } : {}),
   };
 }
 
@@ -1021,6 +1103,10 @@ export function upsertSessionPr(
       ...(role ? { role } : {}),
       ...(known?.activity ? { activity: known.activity } : {}),
       ...(known?.issues ? { issues: known.issues } : {}),
+      // A re-bind carries no fetched branch refs either; dropping them would
+      // erase the stack topology until the next sweep re-lists the PR.
+      ...(known?.headRefName ? { headRefName: known.headRefName } : {}),
+      ...(known?.baseRefName ? { baseRefName: known.baseRefName } : {}),
       // A re-bind carries no fetched snapshot, so the drop evidence survives;
       // only a write that stores `issues` may clear it.
       ...(known?.issuesDropped && !known.issues ? { issuesDropped: true } : {}),
@@ -1203,6 +1289,7 @@ export function sameSessionPrActivity(
     left.failingChecksTotal === right.failingChecksTotal &&
     left.pendingChecksTotal === right.pendingChecksTotal &&
     left.reviewDecision === right.reviewDecision &&
+    left.approvedByTotal === right.approvedByTotal &&
     left.unresolvedReviewThreads === right.unresolvedReviewThreads &&
     left.unresolvedReviewThreadsTruncated ===
       right.unresolvedReviewThreadsTruncated &&
@@ -1214,18 +1301,22 @@ export function sameSessionPrActivity(
     (left.pendingChecks ?? []).length === (right.pendingChecks ?? []).length &&
     (left.pendingChecks ?? []).every(
       (name, index) => name === right.pendingChecks?.[index],
+    ) &&
+    (left.approvedBy ?? []).length === (right.approvedBy ?? []).length &&
+    (left.approvedBy ?? []).every(
+      (login, index) => login === right.approvedBy?.[index],
     )
   );
 }
 
 /**
- * Rewrites bound PR snapshots (`state`, `issues`) in place — order and
- * createdAt are preserved, so a refresh sweep never reshuffles the badge's
+ * Rewrites bound PR snapshots (`state`, `issues`, branch refs) in place — order
+ * and createdAt are preserved, so a refresh sweep never reshuffles the badge's
  * "latest" entry. A fetched snapshot applies only when its url matches the
  * entry's: the map is keyed by number, but a binding may point at any
  * repository, and a same-numbered PR of a different repo is a different PR.
- * An omitted `state` or `issues` leaves that field alone (the two come from
- * different queries, and either may miss a PR). Returns the number of
+ * An omitted `state`, `issues` or branch ref leaves that field alone (they come
+ * from different queries, and any of them may miss a PR). Returns the number of
  * entries rewritten; 0 when the sidecar is absent/invalid or nothing changed
  * (no write then). `assertCanCommit` runs inside the mutation queue right
  * before the irreversible write commit; a throw aborts the write.
@@ -1240,6 +1331,8 @@ export function updateSessionPrStates(
       issues?: SessionPrIssue[];
       /** Null clears activity for a known terminal view; undefined preserves it. */
       activity?: SessionPrActivity | null;
+      headRefName?: string;
+      baseRefName?: string;
     }
   >,
   options: { assertCanCommit?: () => void } = {},
@@ -1258,12 +1351,16 @@ export function updateSessionPrStates(
       }
       const state = fetched.state ?? entry.state;
       const issues = fetched.issues ?? entry.issues;
+      const headRefName = fetched.headRefName ?? entry.headRefName;
+      const baseRefName = fetched.baseRefName ?? entry.baseRefName;
       const activity =
         fetched.activity === null
           ? undefined
           : (fetched.activity ?? entry.activity);
       if (
         state === entry.state &&
+        headRefName === entry.headRefName &&
+        baseRefName === entry.baseRefName &&
         sameIssues(issues, entry.issues) &&
         sameSessionPrActivity(activity, entry.activity)
       ) {
@@ -1274,6 +1371,8 @@ export function updateSessionPrStates(
         ...(state ? { state } : {}),
         ...(issues ? { issues } : {}),
         ...(activity ? { activity } : {}),
+        ...(headRefName ? { headRefName } : {}),
+        ...(baseRefName ? { baseRefName } : {}),
       };
       if (fetched.activity === null) delete candidate.activity;
       // A fetched snapshot answers the question the drop left open.

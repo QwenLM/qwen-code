@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HolderRequestCredentials;
 import com.alibaba.qwen.code.managedagent.contracts.harness.PackagePreparationLinks;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
@@ -27,7 +28,9 @@ import org.springframework.stereotype.Service;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -61,6 +64,8 @@ public class HarnessWorkPoll {
     private static final long MAX_REQUEST_BYTES = 16L << 20;
     private static final int MAX_PREPARATIONS = 8;
     private static final int MAX_CAPABILITIES_BYTES = 64 << 10;
+    private static final int MAX_SUSPENSION_ENTRIES = 64;
+    private static final int MAX_REFUSAL_REASON_LENGTH = 64;
     private static final List<String> REQUIRED_FEATURES = List.of("work-pull/1", "harness-pool-owner/1",
             "harness-instance-lifecycle/1", "holder-channel/1", "event-ingest/1", "first-placement/1");
     private static final Set<String> SKIPPED_CLAIMS = Set.of("harness_owner_still_live",
@@ -85,11 +90,44 @@ public class HarnessWorkPoll {
     private final AtomicBoolean claimsSkipped = new AtomicBoolean();
     private DemandMark demand;
     private volatile PackagePreparationLinks links;
+    private volatile ActionParkingMetrics actionParkingMetrics = ActionParkingMetrics.NOOP;
     private final ScheduledExecutorService poller = Executors.newScheduledThreadPool(ATTEMPT_THREADS, runnable -> {
         Thread thread = new Thread(runnable, "managed-harness-work-poll");
         thread.setDaemon(true);
         return thread;
     });
+
+    public record SuspensionReport(
+            long cleanSuspensions,
+            long revertedAttempts,
+            long eligibilityFailures,
+            long blockedTeardowns,
+            long reconciledGates,
+            long openBusyRefusals,
+            long coldOpens,
+            Map<String, Long> parkRefusals,
+            List<Long> approvalColdOpenStoreSamplesMs,
+            List<Long> approvalColdOpenTotalSamplesMs,
+            List<Long> approvalRecoveryStartSamplesMs) {
+        public SuspensionReport {
+            parkRefusals = parkRefusals == null
+                    ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(parkRefusals));
+            approvalColdOpenStoreSamplesMs = approvalColdOpenStoreSamplesMs == null
+                    ? List.of() : Collections.unmodifiableList(new ArrayList<>(approvalColdOpenStoreSamplesMs));
+            approvalColdOpenTotalSamplesMs = approvalColdOpenTotalSamplesMs == null
+                    ? List.of() : Collections.unmodifiableList(new ArrayList<>(approvalColdOpenTotalSamplesMs));
+            approvalRecoveryStartSamplesMs = approvalRecoveryStartSamplesMs == null
+                    ? List.of() : Collections.unmodifiableList(new ArrayList<>(approvalRecoveryStartSamplesMs));
+        }
+
+        ActionParkingMetrics.HarnessSuspensionDelta toDelta() {
+            return new ActionParkingMetrics.HarnessSuspensionDelta(
+                    cleanSuspensions, revertedAttempts, eligibilityFailures, blockedTeardowns,
+                    reconciledGates, openBusyRefusals, coldOpens, parkRefusals,
+                    approvalColdOpenStoreSamplesMs, approvalColdOpenTotalSamplesMs,
+                    approvalRecoveryStartSamplesMs);
+        }
+    }
 
     /**
      * {@code capabilities} is the poller's own capabilities document.
@@ -97,31 +135,40 @@ public class HarnessWorkPoll {
      * {@code startedClaims}: its claims whose load it has started; null from a Harness that sends none.
      * {@code turnSlots}: how many more Turns it can start now; null from a Harness without a Turn limit, which
      * receives its prompts as they come.
+     * {@code suspension}: optional unacknowledged suspension deltas and reopen latency samples from the poller.
      */
     public record Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
             int freeSlots, long waitMillis, JsonNode capabilities, int preparationSlots,
-            List<StartedClaim> startedClaims, Integer turnSlots) {
+            List<StartedClaim> startedClaims, Integer turnSlots, SuspensionReport suspension) {
         public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
                 int freeSlots, long waitMillis) {
-            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, null, 0, null, null);
+            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, null, 0, null, null, null);
         }
 
         public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
                 int freeSlots, long waitMillis, JsonNode capabilities) {
-            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, capabilities, 0, null, null);
+            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, capabilities, 0, null, null,
+                    null);
         }
 
         public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
                 int freeSlots, long waitMillis, JsonNode capabilities, int preparationSlots) {
             this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, capabilities,
-                    preparationSlots, null);
+                    preparationSlots, null, null, null);
         }
 
         public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
                 int freeSlots, long waitMillis, JsonNode capabilities, int preparationSlots,
                 List<StartedClaim> startedClaims) {
             this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, capabilities,
-                    preparationSlots, startedClaims, null);
+                    preparationSlots, startedClaims, null, null);
+        }
+
+        public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
+                int freeSlots, long waitMillis, JsonNode capabilities, int preparationSlots,
+                List<StartedClaim> startedClaims, Integer turnSlots) {
+            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, capabilities,
+                    preparationSlots, startedClaims, turnSlots, null);
         }
     }
 
@@ -177,6 +224,7 @@ public class HarnessWorkPoll {
         this.credentials = new WriterCredentialPolicy(settings);
         this.bodyCredentials = new HolderRequestCredentials(credentials, settings.getHarness().getToken());
         harness.onClaimDemand(this::wake);
+        harness.onRequestQueued(this::wake);
         poller.scheduleWithFixedDelay(this::tick, TICK_MILLIS, TICK_MILLIS, TimeUnit.MILLISECONDS);
     }
 
@@ -184,6 +232,11 @@ public class HarnessWorkPoll {
     @Autowired(required = false)
     public void usePackagePreparationLinks(ToolPublicationObjectStore objects) {
         links = new PackagePreparationLinks(objects);
+    }
+
+    @Autowired(required = false)
+    public void configureActionParkingMetrics(ActionParkingMetrics value) {
+        this.actionParkingMetrics = value == null ? ActionParkingMetrics.NOOP : value;
     }
 
     @PreDestroy
@@ -195,6 +248,13 @@ public class HarnessWorkPoll {
     public CompletableFuture<Reply> poll(String token, Poll poll) {
         byte[] capabilities = authenticate(token, poll);
         harness.recordHolderPoller(poll.instanceId(), poll.bootId(), capabilities);
+        if (poll.suspension() != null) {
+            try {
+                actionParkingMetrics.recordHarnessSuspension(poll.suspension().toDelta());
+            } catch (RuntimeException error) {
+                LOG.warn("Action parking metrics failed on work poll", error);
+            }
+        }
         long wait = Math.min(Math.max(poll.waitMillis(), 0), MAX_WAIT_MILLIS);
         var key = new ProcessKey(poll.instanceId(), poll.bootId());
         var reply = new CompletableFuture<Reply>();
@@ -253,8 +313,47 @@ public class HarnessWorkPoll {
                         && poll.preparationSlots() >= 0 && poll.preparationSlots() <= MAX_SLOTS
                         && (poll.startedClaims() == null || poll.startedClaims().size() <= MAX_SLOTS)
                         && (poll.turnSlots() == null || poll.turnSlots() >= 0 && poll.turnSlots() <= MAX_SLOTS)
+                        && validSuspension(poll.suspension())
                         && capabilities != null && capabilities.length <= MAX_CAPABILITIES_BYTES);
         return capabilities;
+    }
+
+    private static boolean validSuspension(SuspensionReport report) {
+        if (report == null) {
+            return true;
+        }
+        if (report.cleanSuspensions() < 0 || report.revertedAttempts() < 0
+                || report.eligibilityFailures() < 0 || report.blockedTeardowns() < 0
+                || report.reconciledGates() < 0 || report.openBusyRefusals() < 0
+                || report.coldOpens() < 0) {
+            return false;
+        }
+        if (report.parkRefusals().size() > MAX_SUSPENSION_ENTRIES) {
+            return false;
+        }
+        for (var entry : report.parkRefusals().entrySet()) {
+            String key = entry.getKey();
+            Long count = entry.getValue();
+            if (key == null || key.isBlank() || key.length() > MAX_REFUSAL_REASON_LENGTH
+                    || count == null || count < 0) {
+                return false;
+            }
+        }
+        return validSamples(report.approvalColdOpenStoreSamplesMs())
+                && validSamples(report.approvalColdOpenTotalSamplesMs())
+                && validSamples(report.approvalRecoveryStartSamplesMs());
+    }
+
+    private static boolean validSamples(List<Long> samples) {
+        if (samples.size() > MAX_SUSPENSION_ENTRIES) {
+            return false;
+        }
+        for (Long sample : samples) {
+            if (sample == null || sample < 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private void authenticate(String token, String instanceId, String bootId, boolean valid) {
@@ -280,6 +379,15 @@ public class HarnessWorkPoll {
                 wakePending.set(false);
                 waiters.values().forEach(this::check);
             });
+        }
+    }
+
+    /** Checks only the open poll of the boot a request was queued for, since no other poll can deliver it. */
+    private void wake(String bootId) {
+        for (Waiter waiter : waiters.values()) {
+            if (waiter.key().bootId().equals(bootId)) {
+                poller.execute(() -> check(waiter));
+            }
         }
     }
 

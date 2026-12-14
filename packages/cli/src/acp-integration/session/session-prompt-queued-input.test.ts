@@ -35,6 +35,8 @@ import * as path from 'node:path';
 import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
 
 import { runAgentLoop } from '@qwen-code/qwen-code-core/core/agent-loop.js';
+import { ShellToolInvocation } from '@qwen-code/qwen-code-core/tools/shell.js';
+import { DATE_REMINDER_METADATA } from '@qwen-code/qwen-code-core/core/environmentContext.js';
 
 import {
   getApiHistoryPromptId,
@@ -98,6 +100,10 @@ describe('Session', () => {
           type: core.StreamEventType.CHUNK,
           value: { candidates: [{ content: { parts: [{ text: 'plan A' }] } }] },
         };
+        const finishChunk = {
+          type: core.StreamEventType.CHUNK,
+          value: { candidates: [{ finishReason: FinishReason.STOP }] },
+        };
         const imageItem = {
           messageId: 'm-image',
           displayText: 'look at this',
@@ -141,12 +147,17 @@ describe('Session', () => {
               ) => {
                 if (sends++ !== emptyBefore) return createEmptyStream();
                 state.signal = request.config.abortSignal;
-                return createOpenStream(
+                const open = createOpenStream(
                   chunks,
                   request.config.abortSignal,
                   released,
                   markStreaming,
                 );
+                // A provider ends a response with its finish reason.
+                return (async function* () {
+                  yield* open;
+                  yield finishChunk;
+                })();
               },
             );
           return { streaming, release, state };
@@ -883,7 +894,6 @@ describe('Session', () => {
         });
 
         it('cuts a response that has not streamed anything yet', async () => {
-          pinLegacyLoop();
           mockClient.extMethod = vi
             .fn()
             .mockResolvedValueOnce({ messages: ['use plan B instead'] })
@@ -923,11 +933,10 @@ describe('Session', () => {
 
           const done = startPrompt();
           await sent;
-          // The request is out but no response is open yet: the request
-          // waits for one.
+          // The request is out but no response is open yet: the input cuts
+          // the wait for one.
           session.sendMidTurnInputNow();
           await nextTick();
-          expect(drainCalls()).toHaveLength(0);
           openResponseNow();
           try {
             await vi.waitFor(() => expect(signal?.aborted).toBe(true));
@@ -1110,7 +1119,6 @@ describe('Session', () => {
         });
 
         it('keeps queued cron fires until the Send now handoff settles', async () => {
-          pinLegacyLoop();
           type Fire = (job: {
             id: string;
             prompt: string;
@@ -1182,10 +1190,15 @@ describe('Session', () => {
             await vi.waitFor(() =>
               expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(4),
             );
+            // The client adds a date reminder while history holds none.
             expect(
               vi
                 .mocked(mockChat.sendMessageStream)
-                .mock.calls.map(([, request]) => request.message),
+                .mock.calls.map(([, request]) =>
+                  (request.message as Part[]).filter(
+                    (part) => !part.partMetadata?.[DATE_REMINDER_METADATA],
+                  ),
+                ),
             ).toEqual(
               [
                 'do it',
@@ -1369,7 +1382,6 @@ describe('Session', () => {
         });
 
         it('ends the turn for input sent while a tool waits for approval', async () => {
-          pinLegacyLoop();
           const execute = vi.fn();
           mockToolRegistry.getTool.mockReturnValue(
             readFileTool(execute, 'ask'),
@@ -1548,13 +1560,17 @@ describe('Session', () => {
             const shell = {
               name: 'run_shell_command',
               kind: core.Kind.Execute,
-              build: vi.fn().mockReturnValue({
-                params: { command: 'npm test' },
-                getDefaultPermission: vi.fn().mockResolvedValue('allow'),
-                getDescription: vi.fn().mockReturnValue('npm test'),
-                toolLocations: vi.fn().mockReturnValue([]),
-                execute,
-              }),
+              // The scheduler hands the move control only to a shell
+              // invocation.
+              build: vi.fn().mockReturnValue(
+                Object.assign(Object.create(ShellToolInvocation.prototype), {
+                  params: { command: 'npm test' },
+                  getDefaultPermission: vi.fn().mockResolvedValue('allow'),
+                  getDescription: vi.fn().mockReturnValue('npm test'),
+                  toolLocations: vi.fn().mockReturnValue([]),
+                  execute,
+                }),
+              ),
             };
             mockToolRegistry.getTool.mockImplementation((name: string) =>
               name === 'run_shell_command' ? shell : read,
@@ -1567,7 +1583,7 @@ describe('Session', () => {
             return { state, running, execute, readExecute, requestCancel };
           }
           function usePostToolHook(
-            output: Promise<{ decision: 'allow'; continue?: false }>,
+            output: Promise<{ decision: 'allow' | 'block'; continue?: false }>,
           ) {
             let start!: () => void;
             const started = new Promise<void>((resolve) => {
@@ -1590,7 +1606,6 @@ describe('Session', () => {
               .message as Part[];
 
           it('moves the shell to the background and answers the input in the same turn', async () => {
-            pinLegacyLoop();
             const { state, running } = useShell();
             mockClient.extMethod = vi
               .fn()
@@ -1629,7 +1644,6 @@ describe('Session', () => {
           });
 
           it('interrupts once a moved shell settles when drains are off', async () => {
-            pinLegacyLoop();
             (
               session as unknown as { midTurnDrainUnavailable: boolean }
             ).midTurnDrainUnavailable = true;
@@ -1649,7 +1663,6 @@ describe('Session', () => {
           });
 
           it('leaves the shell of a channel turn in the foreground', async () => {
-            pinLegacyLoop();
             const { state, running } = useShell();
             mockClient.extMethod = vi
               .fn()
@@ -1677,7 +1690,6 @@ describe('Session', () => {
           });
 
           it('ends the turn once a moved shell settles when other tools remain', async () => {
-            pinLegacyLoop();
             let settleMove!: () => void;
             const { state, running, readExecute } = useShell(
               new Promise<void>((resolve) => {
@@ -1738,7 +1750,6 @@ describe('Session', () => {
           });
 
           it('keeps the turn open when the only shell sibling is a replay', async () => {
-            pinLegacyLoop();
             const { running, readExecute } = useShell();
             vi.mocked(mockChat.getHistoryToolCallFingerprints).mockReturnValue(
               new Map([
@@ -1770,7 +1781,6 @@ describe('Session', () => {
           });
 
           it('stops the shells it moved when the turn is stopped', async () => {
-            pinLegacyLoop();
             let settleMove!: () => void;
             const { running, requestCancel } = useShell(
               new Promise<void>((resolve) => {
@@ -1802,7 +1812,6 @@ describe('Session', () => {
           });
 
           it('stops the shells it moved when the host stops the turn later', async () => {
-            pinLegacyLoop();
             const { running, requestCancel } = useShell();
             mockClient.extMethod = vi
               .fn()
@@ -1863,7 +1872,6 @@ describe('Session', () => {
           });
 
           it('honors a host Stop after Send now has already interrupted a mixed batch', async () => {
-            pinLegacyLoop();
             const { state, running, requestCancel } = useShell();
             mockClient.extMethod = vi.fn().mockResolvedValue({ messages: [] });
             mockChat.sendMessageStream = vi
@@ -1904,7 +1912,6 @@ describe('Session', () => {
           });
 
           it('leaves a shell moved in an earlier turn alone when a later turn is stopped', async () => {
-            pinLegacyLoop();
             const { running, requestCancel } = useShell();
             mockClient.extMethod = vi.fn().mockResolvedValue({ messages: [] });
             mockChat.sendMessageStream = vi
@@ -1929,7 +1936,6 @@ describe('Session', () => {
           });
 
           it('interrupts PostToolUse when the foreground process has exited', async () => {
-            pinLegacyLoop();
             const { execute } = useShell();
             const promote = new AbortController();
             execute.mockImplementation(
@@ -1960,7 +1966,6 @@ describe('Session', () => {
           });
 
           it('keeps the output of a shell whose move was refused and answers in the same turn', async () => {
-            pinLegacyLoop();
             const { running, requestCancel } = useShell(Promise.resolve(false));
             let finishHook!: (output: { decision: 'allow' }) => void;
             usePostToolHook(
@@ -2000,7 +2005,6 @@ describe('Session', () => {
           });
 
           it('keeps a moved shell running when the agent cancels the turn itself', async () => {
-            pinLegacyLoop();
             const { running, requestCancel } = useShell();
             let finishHook!: (output: { decision: 'allow' }) => void;
             const hookStarted = usePostToolHook(
@@ -2068,7 +2072,6 @@ describe('Session', () => {
           }
 
           it('keeps the result of a moved shell whose turn a new prompt supersedes', async () => {
-            pinLegacyLoop();
             const { start, finishHook, requestCancel } = useSupersededMove();
             const { first, second } = await start();
             finishHook({ decision: 'allow' });
@@ -2094,7 +2097,6 @@ describe('Session', () => {
           it.each(['session/cancel', 'prompt-cancel'] as const)(
             'stops the shells of a superseded turn still settling on %s',
             async (stop) => {
-              pinLegacyLoop();
               const { start, finishHook, requestCancel } = useSupersededMove();
               const { first, second } = await start();
               if (stop === 'session/cancel') {
@@ -2124,7 +2126,6 @@ describe('Session', () => {
           );
 
           it('cancels an already registered background shell before PostToolUse settles', async () => {
-            pinLegacyLoop();
             const { running, requestCancel } = useShell();
             let finishHook!: (output: { decision: 'allow' }) => void;
             const hookStarted = usePostToolHook(
@@ -2154,10 +2155,11 @@ describe('Session', () => {
           });
 
           it('cancels a promoted shell whose result PostToolUse rejects', async () => {
-            pinLegacyLoop();
             const { running, requestCancel } = useShell();
+            // Only a blocking decision rejects the result; `continue: false`
+            // alone keeps it and ends the turn.
             usePostToolHook(
-              Promise.resolve({ decision: 'allow', continue: false }),
+              Promise.resolve({ decision: 'block', continue: false }),
             );
             mockClient.extMethod = vi.fn().mockResolvedValue({ messages: [] });
             mockChat.sendMessageStream = vi
@@ -2178,7 +2180,6 @@ describe('Session', () => {
           origin: 'runtime' | 'user',
           outcome: 'resolved' | 'rejected',
         ) {
-          pinLegacyLoop();
           const permit: core.GoalTurnPermit = {
             goalId: 'goal-1',
             revision: 1,
@@ -2317,7 +2318,6 @@ describe('Session', () => {
         );
 
         it('answers input whose drain returns after the response ended', async () => {
-          pinLegacyLoop();
           let answerDrain: ((value: unknown) => void) | undefined;
           mockClient.extMethod = vi
             .fn()
@@ -2389,6 +2389,8 @@ describe('Session', () => {
         });
 
         it('restarts the Stop-hook block count for input that cut a forced continuation', async () => {
+          // The shared loop keeps the Stop hook chain when Send now cuts a
+          // hook-forced continuation.
           pinLegacyLoop();
           mockConfig.getStopHookBlockingCap = vi.fn().mockReturnValue(3);
           let stopCalls = 0;
@@ -2443,6 +2445,8 @@ describe('Session', () => {
         });
 
         it('restarts the Stop-hook state for input that cut a background-result continuation', async () => {
+          // On the shared loop a background result starts a notification
+          // turn instead of continuing the prompt.
           pinLegacyLoop();
           let stopCalls = 0;
           const stopActiveFlags: unknown[] = [];
@@ -2624,7 +2628,6 @@ describe('Session', () => {
         });
 
         it('leaves a turn that is finishing after its tools alone', async () => {
-          pinLegacyLoop();
           mockToolRegistry.getTool.mockReturnValue(
             readFileTool(
               vi.fn().mockResolvedValue({
@@ -3013,7 +3016,6 @@ describe('Session', () => {
         });
 
         it('leaves a late answer that lands after its response to the tool boundary', async () => {
-          pinLegacyLoop();
           mockToolRegistry.getTool.mockReturnValue(
             readFileTool(
               vi
@@ -3602,7 +3604,6 @@ describe('Session', () => {
         ] as const)(
           'keeps unsent input after %s without another prompt check',
           async (hang) => {
-            pinLegacyLoop();
             const request = vi.fn().mockResolvedValue({ output: {} });
             mockConfig.getMessageBus = vi.fn().mockReturnValue({ request });
             mockConfig.hasHooksForEvent = vi.fn(
@@ -3671,12 +3672,19 @@ describe('Session', () => {
                   : []),
               ],
             };
+            let markToolStarted!: () => void;
+            const toolStarted = new Promise<void>((resolve) => {
+              markToolStarted = resolve;
+            });
             mockToolRegistry.getTool.mockReturnValue(
               readFileTool(
-                vi.fn().mockResolvedValue({
-                  llmContent: 'ok',
-                  returnDisplay: 'ok',
-                  terminateTurn: true,
+                vi.fn().mockImplementation(async () => {
+                  markToolStarted();
+                  return {
+                    llmContent: 'ok',
+                    returnDisplay: 'ok',
+                    terminateTurn: true,
+                  };
                 }),
               ),
             );
@@ -3722,6 +3730,7 @@ describe('Session', () => {
               // A tool that ends the turn starts while the drain is out, so
               // what the drain takes is kept but never sent.
               callTool();
+              await toolStarted;
               answerEarly!({
                 items: [
                   {
@@ -3923,7 +3932,6 @@ describe('Session', () => {
         });
 
         it('drops a send-now request that its turn never served', async () => {
-          pinLegacyLoop();
           mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
           mockConfig.getMessageBus = vi.fn().mockReturnValue({
             request: vi.fn().mockImplementation(async (request) => {
@@ -3939,7 +3947,7 @@ describe('Session', () => {
           mockClient.extMethod = vi.fn().mockResolvedValue({ messages: [] });
           mockChat.sendMessageStream = vi
             .fn()
-            .mockResolvedValue(createEmptyStream());
+            .mockResolvedValue(createStreamWithChunks([finishChunk]));
           await expect(startPrompt()).resolves.toEqual({
             stopReason: 'end_turn',
           });

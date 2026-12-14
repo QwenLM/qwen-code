@@ -15,6 +15,15 @@ const allowMissingPlatforms = new Set(
     .map((platform) => platform.trim())
     .filter(Boolean),
 );
+// Missing-signature tolerance is narrower than missing-artifact tolerance:
+// only the rpm roots were ever published with an installer but no updater
+// signature, because the release collection step dropped their .sig files
+// until #19585. Other tolerated platforms are absent from older releases
+// altogether, so a present-but-unsigned artifact there stays fatal.
+const signatureOptionalPlatforms = new Set([
+  'linux-x86_64-rpm-fedora44',
+  'linux-x86_64-rpm-rhel10',
+]);
 // Tolerated platforms are collected here and reported only once the feed has
 // actually been written, so a run that throws on some other leg publishes no
 // annotation claiming an incomplete feed went out.
@@ -52,8 +61,6 @@ const platformArtifacts = [
   // `linux-<arch>-deb` first and only then falls back to the AppImage entry
   // above — whose payload `install_deb` rejects as `invalid updater binary
   // format` (#19551). The .deb arch token is Debian's `_arm64`, not `_aarch64`.
-  // No `-rpm` entry: the only rpm legs are two x86_64 roots and neither is
-  // signed, so there is no single artifact such a key could point at.
   [
     'linux-x86_64-deb',
     selectArtifact(assets, /_amd64\.deb$/i, 'linux-x86_64-deb'),
@@ -62,12 +69,38 @@ const platformArtifacts = [
     'linux-aarch64-deb',
     selectArtifact(assets, /_arm64\.deb$/i, 'linux-aarch64-deb'),
   ],
+  // Each RPM leg is built against a distinct distro root (glibc / WebKitGTK),
+  // so every RPM overlay configures its own `plugins.qwenDesktop.updaterTarget`
+  // instead of sharing an undifferentiated `linux-x86_64-rpm` key (#19585).
+  [
+    'linux-x86_64-rpm-fedora44',
+    selectArtifact(
+      assets,
+      /-linux-x64-rpm-fedora44\.rpm$/i,
+      'linux-x86_64-rpm-fedora44',
+    ),
+  ],
+  [
+    'linux-x86_64-rpm-rhel10',
+    selectArtifact(
+      assets,
+      /-linux-x64-rpm-rhel10\.rpm$/i,
+      'linux-x86_64-rpm-rhel10',
+    ),
+  ],
 ];
 
 for (const [platform, artifact] of platformArtifacts) {
   if (!artifact) continue;
   const signatureFile = `${artifact}.sig`;
   if (!assets.includes(signatureFile)) {
+    if (
+      signatureOptionalPlatforms.has(platform) &&
+      allowMissingPlatforms.has(platform)
+    ) {
+      droppedPlatforms.push({ platform, kind: 'signature' });
+      continue;
+    }
     throw new Error(`Missing updater signature for ${artifact}`);
   }
   platforms[platform] = {
@@ -90,21 +123,21 @@ fs.writeFileSync(options.output, `${JSON.stringify(manifest, null, 2)}\n`);
 // this inside selectArtifact instead would put the annotation on runs that
 // later throw and write nothing, sending oncall hunting for a truncated feed
 // that never existed.
-for (const platform of droppedPlatforms) {
+for (const { platform, kind } of droppedPlatforms) {
   // stdout, not stderr: GitHub parses workflow commands from stdout only,
   // and stderr has to stay reserved for the thrown error the tests match on.
   // Without this a tolerant run is byte-identical in the log to a complete
   // one, and the dropped key is only discoverable by diffing the published
   // feed against the previous mirror.
   console.log(
-    `::warning::no updater artifact for ${platform}; publishing the feed without it (--allow-missing-platform)`,
+    `::warning::no updater ${kind} for ${platform}; publishing the feed without it (--allow-missing-platform)`,
   );
 }
 
 function selectArtifact(assets, pattern, platform) {
   const matches = assets.filter((asset) => pattern.test(asset));
   if (matches.length === 0 && allowMissingPlatforms.has(platform)) {
-    droppedPlatforms.push(platform);
+    droppedPlatforms.push({ platform, kind: 'artifact' });
     return null;
   }
   if (matches.length !== 1) {

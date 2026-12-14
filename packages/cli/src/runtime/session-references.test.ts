@@ -10,6 +10,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { promptIdContext } from '@qwen-code/qwen-code-core/utils/promptIdContext.js';
+import { projectSessionReferenceHistory } from '@qwen-code/qwen-code-core/services/session-reference-context.js';
 import { SessionReferenceService } from '@qwen-code/qwen-code-core/services/session-reference-service.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -20,6 +21,11 @@ import {
   SessionReferenceScope,
 } from './session-references.js';
 import { extractAtPathCommands } from '../ui/hooks/atCommandProcessor.js';
+import {
+  buildContinuationPromptId,
+  deriveLedgerTurnKey,
+  LEDGER_CONTINUATION_SUFFIXES,
+} from '../acp-integration/session/ledger-turn-key.js';
 
 describe('session references', () => {
   let tempDir: string;
@@ -260,10 +266,10 @@ describe('session references', () => {
       config,
       'referencing-turn',
       () => true,
+      deriveLedgerTurnKey,
     );
-    const first = await scope.prepare([
-      createSessionReferencePart(config, [{ session_id: id }]),
-    ]);
+    const part = createSessionReferencePart(config, [{ session_id: id }]);
+    const first = await scope.prepare([part]);
     const tool = tools.get('read_session')!;
     const readInTurn = (target: string) =>
       promptIdContext.run('referencing-turn', () => read(tool, target));
@@ -271,6 +277,20 @@ describe('session references', () => {
     first!.accept();
     expect((await readInTurn(id)).error).toBeUndefined();
     expect((await read(tool, id)).error).toBeDefined();
+    const history = [{ role: 'user', parts: [part] }];
+    for (const suffix of LEDGER_CONTINUATION_SUFFIXES) {
+      const continuation = buildContinuationPromptId(
+        'referencing-turn',
+        suffix,
+        1,
+      );
+      expect(
+        projectSessionReferenceHistory(history, config, continuation),
+      ).toBe(history);
+      expect(
+        (await promptIdContext.run(continuation, () => read(tool, id))).error,
+      ).toBeDefined();
+    }
 
     const steering = await scope.prepare([
       createSessionReferencePart(config, [{ session_id: added }]),

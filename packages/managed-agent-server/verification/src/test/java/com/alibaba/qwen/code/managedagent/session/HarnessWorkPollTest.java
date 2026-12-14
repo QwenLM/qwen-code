@@ -38,6 +38,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -46,6 +47,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
@@ -146,6 +148,28 @@ class HarnessWorkPollTest {
             assertThat(item.deadline()).isEqualTo(99);
         });
         verify(requests, never()).undeliver(anyString(), any());
+    }
+
+    @Test
+    void aQueuedRequestWakesOnlyThePollOfItsHolder() throws Exception {
+        ArgumentCaptor<Consumer<String>> queued = ArgumentCaptor.forClass(Consumer.class);
+        verify(harness).onRequestQueued(queued.capture());
+        var request = new Request("t", "held", "request-1", 7, 99,
+                new Exchange("POST", "/session/held/decision", Map.of(), new byte[3]));
+        when(requests.deliver("boot-b", 32, 16L << 20, null)).thenReturn(List.of(), List.of(request));
+        var held = work.poll("test-token", poll(0, 20_000));
+        var other = work.poll("test-token", new HarnessWorkPoll.Poll("pod-c", "boot-c", DIGEST, FEATURES, 0,
+                20_000, CAPABILITIES));
+        verify(requests, timeout(1_000)).deliver("boot-b", 32, 16L << 20, null);
+        verify(requests, timeout(1_000)).deliver("boot-c", 32, 16L << 20, null);
+
+        queued.getValue().accept("boot-b");
+
+        assertThat(held.get(1, TimeUnit.SECONDS).requests())
+                .extracting(HarnessWorkPoll.RequestItem::requestId).containsExactly("request-1");
+        // The other boot's open poll could not deliver the item, so it is not checked again.
+        verify(requests, after(200).times(1)).deliver("boot-c", 32, 16L << 20, null);
+        assertThat(other).isNotDone();
     }
 
     @Test

@@ -26,7 +26,12 @@ import {
   normalizePath,
   readDaemonHttpErrorInfo,
   readWorkspaceFileAsBlob,
+  createProviderArtifactDownloader,
 } from './artifactUtils';
+import type {
+  WebShellArtifactsProvider,
+  WebShellSessionArtifact,
+} from './session-artifact-contract';
 
 describe('artifactUtils', () => {
   it('shows a workspace file by filename and keeps a title without a file', () => {
@@ -922,5 +927,47 @@ describe('artifactUtils', () => {
       code: 'session_not_found',
       message: 'gone',
     });
+  });
+});
+
+describe('createProviderArtifactDownloader', () => {
+  const originalCreateObjectURL = URL.createObjectURL;
+  const originalRevokeObjectURL = URL.revokeObjectURL;
+  let clickSpy: ReturnType<typeof vi.spyOn>;
+
+  afterEach(() => {
+    URL.createObjectURL = originalCreateObjectURL;
+    URL.revokeObjectURL = originalRevokeObjectURL;
+    clickSpy?.mockRestore();
+  });
+
+  it('keeps the provider receiver so a class-based host can read `this`', async () => {
+    const createObjectURL = vi.fn(() => 'blob:stub');
+    URL.createObjectURL = createObjectURL;
+    URL.revokeObjectURL = vi.fn();
+    clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+    const receivers: unknown[] = [];
+
+    class HostProvider implements WebShellArtifactsProvider {
+      private readonly prefix = 'host:';
+
+      async listArtifacts() {
+        return { artifacts: [] };
+      }
+
+      async readArtifactContent(artifact: WebShellSessionArtifact) {
+        receivers.push(this);
+        return new Blob([`${this.prefix}${artifact.id}`]);
+      }
+    }
+
+    const provider = new HostProvider();
+    const download = createProviderArtifactDownloader(provider, 'sess-fb');
+    await download?.({ id: 'a1', title: 'Report' } as WebShellSessionArtifact);
+
+    expect(receivers).toEqual([provider]);
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
   });
 });

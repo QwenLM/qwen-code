@@ -323,6 +323,46 @@ describe('Model sheet touch floor', () => {
   });
 });
 
+describe('Mode sheet touch floor', () => {
+  const sizing = entries(
+    (selector) =>
+      selector.includes('[data-web-shell-mode-sheet]') &&
+      !selector.endsWith('.dropdownItemLabel') &&
+      !selector.endsWith('.dropdownItemDesc'),
+  ).filter((entry) =>
+    entry.decls.some((decl) => /^(min-height|min-width):/.test(decl)),
+  );
+
+  it('keeps every mode sheet sizing rule inside the shared touch query', () => {
+    expect(sizing.length).toBeGreaterThan(0);
+    expect(sizing.map((entry) => entry.at)).toEqual(
+      sizing.map(() => `@media ${TOUCH_COMPOSER_QUERY}`),
+    );
+    const selectors = sizing.flatMap((entry) => entry.selectors).join(' ');
+    expect(selectors).toContain('.dropdownItem');
+    expect(selectors).toContain('[data-web-shell-mode-sheet-done]');
+  });
+
+  it('preserves destructive warning styling for danger mode rows inside the mode sheet', () => {
+    const dangerEntries = entries(
+      (selector) =>
+        selector.includes('[data-web-shell-mode-sheet]') &&
+        selector.includes('.dropdownItemDanger'),
+    );
+    const selectors = dangerEntries.flatMap((entry) => entry.selectors);
+    expect(selectors).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('.dropdownItemIcon'),
+        expect.stringContaining('.dropdownItemLabel'),
+        expect.stringContaining('.dropdownItemDesc'),
+      ]),
+    );
+    for (const entry of dangerEntries) {
+      expect(entry.decls).toContain('color: var(--destructive)');
+    }
+  });
+});
+
 describe('Mobile expanded editor keyboard clearance', () => {
   it('caps the dialog height to the visible viewport above the keyboard', () => {
     // The whole rule: a dropped inset term, a stray override or a moved

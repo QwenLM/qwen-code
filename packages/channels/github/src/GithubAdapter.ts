@@ -52,6 +52,7 @@ import {
   inboundTaskSourceKey,
   isInboundTaskRecord,
   isRecoverableInboundTask,
+  mergeFanoutSlots,
   pruneCommentTimes as pruneCursorCommentTimes,
   RECOVERY_YIELD_BUDGET,
   reportPrunedGroupPolicyTasks,
@@ -2923,9 +2924,6 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
         const filtered =
           this.repoFilter.mode === 'allowlist' ? !listed : listed;
         if (filtered) {
-          process.stderr.write(
-            `[Channel:${this.name}] skipping notification (repository=${sanitizeLogText(chatId, 140)} excluded by repoFilter ${this.repoFilter.mode}, subject=${sanitizeLogText(String(notification.subject.url ?? ''), 200)})\n`,
-          );
           this.logDebugPayload('Github', {
             event: 'repoFilter.skip',
             chatId,
@@ -2951,9 +2949,6 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
         }
       }
       if (this.reasonFilter && !this.reasonFilter.has(reason)) {
-        process.stderr.write(
-          `[Channel:${this.name}] skipping notification (reason=${sanitizeLogText(reason, 64)} not in reasonFilter, subject=${sanitizeLogText(String(notification.subject.url ?? ''), 200)})\n`,
-        );
         this.logDebugPayload('Github', {
           event: 'reasonFilter.skip',
           chatId,
@@ -3193,6 +3188,13 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
     }
     if (transientHeld) this.transientHoldPolls += 1;
     if (sharedHeld) this.sharedHoldPolls += 1;
+    const repoFilterSkipped = repoFilterJournaled + repoFilterCollapsed;
+    const reasonFilterSkipped = reasonFilterJournaled + reasonFilterCollapsed;
+    if (repoFilterSkipped + reasonFilterSkipped > 0) {
+      process.stderr.write(
+        `[Channel:${this.name}] skipped ${repoFilterSkipped + reasonFilterSkipped} notification(s) by filters (repoFilter=${repoFilterSkipped}, reasonFilter=${reasonFilterSkipped})\n`,
+      );
+    }
     if (reasonFilterCollapsed > 0) {
       // One counted row instead of a row per notification: the threads differ,
       // so this carries no single repository/thread, and the page renders the
@@ -4671,11 +4673,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
         // after retargeting, and it lives on the carrier task, so it
         // outlives the bounded ring's FIFO eviction. The per-target ring
         // key stays as a secondary guard for the accepting session.
-        if (
-          target.completed === true ||
-          this.boundTargetCompleted(task.envelope, target.sessionId) ||
-          this.boundSlotAcceptancePending(task.envelope, target.role)
-        ) {
+        if (this.slotSettled(task.envelope, target)) {
           continue;
         }
         this.claimInboundTask(
@@ -4813,19 +4811,26 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
           task.envelope.messageId?.startsWith('watch:') !== true
         ) {
           const authorExclude = toAuthorExcludeSet(task.authorExclude);
+          const env = task.envelope;
+          const { chatId } = env;
+          const pr = task.issueNumber;
           // An unmatched event deferred while the snapshot was incomplete:
           // re-resolve it against the current map, excluding comment authors
           // before picking per-role or legacy winners.
           if (this.boundRoleAware) {
             const { targets, followed, excludedByAuthor } =
               this.resolveBoundTargets(
-                task.envelope.chatId,
-                task.issueNumber,
-                this.boundEventClass(task.envelope),
+                chatId,
+                pr,
+                this.boundEventClass(env),
                 this.boundLaneClass(task.dedupe),
                 authorExclude,
               );
-            const [first, ...rest] = targets;
+            const fanout = mergeFanoutSlots(task.fanout ?? [], targets);
+            // A finished slot binds the carrier's own delivery too, not just
+            // the siblings: targets order is enumeration order, not slot state.
+            const pending = fanout.filter((t) => !this.slotSettled(env, t));
+            const [first] = pending;
             if (first) {
               const delivery: NonNullable<InboundTaskRecord['delivery']> = {
                 kind: 'bound-session',
@@ -4834,19 +4839,15 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
               };
               this.transitionInboundTask(task.id, 'running', {
                 delivery,
-                ...(targets.length > 1 ? { fanout: targets } : {}),
+                // Rewrite so no stale list survives. A lone slot is the
+                // pending one, so only a multi-slot list is persisted here.
+                fanout: fanout.length > 1 ? fanout : undefined,
               });
               task.delivery = delivery;
-              for (const target of rest) {
-                if (
-                  this.boundTargetCompleted(task.envelope, target.sessionId) ||
-                  this.boundSlotAcceptancePending(task.envelope, target.role)
-                ) {
-                  continue;
-                }
+              for (const target of pending.slice(1)) {
                 this.claimInboundTask(
-                  task.envelope,
-                  task.issueNumber,
+                  env,
+                  pr,
                   task.dedupe,
                   {
                     kind: 'bound-session',
@@ -4867,61 +4868,55 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
             ) {
               this.retireBoundTask(
                 task,
-                excludedByAuthor
-                  ? 'all matching bound sessions authored this comment (authorExclude)'
-                  : this.gateExcludedAllFollowers(
-                        task.envelope.chatId,
-                        task.issueNumber,
-                      )
-                    ? 'no watch-eligible bound session (requireBoundWatch)'
-                    : 'no role matched the event class (operator subscription)',
+                targets.length > 0
+                  ? 'all resolved bound fan-out slots are already settled'
+                  : excludedByAuthor
+                    ? 'all matching bound sessions authored this comment (authorExclude)'
+                    : this.gateExcludedAllFollowers(
+                          task.envelope.chatId,
+                          task.issueNumber,
+                        )
+                      ? 'no watch-eligible bound session (requireBoundWatch)'
+                      : 'no role matched the event class (operator subscription)',
               );
               if (index + 1 < tasks.length) await yieldToEventLoop();
               continue;
             }
           } else {
-            const delivery = authorExclude
-              ? this.resolveBoundDeliveryExcluding(
-                  task.envelope.chatId,
-                  task.issueNumber,
-                  authorExclude,
-                )
-              : this.resolveBoundDelivery(
-                  task.envelope.chatId,
-                  task.issueNumber,
-                );
-            if (delivery) {
+            // The shared legacy selector answers winner, authorship and
+            // absence in ONE scan; without an exclusion the map is enough.
+            const { targets, followed, excludedByAuthor } =
+              this.resolveBoundTargets(
+                chatId,
+                pr,
+                undefined,
+                undefined,
+                authorExclude,
+              );
+            const winner = targets[0];
+            if (winner) {
+              const delivery: NonNullable<InboundTaskRecord['delivery']> = {
+                kind: 'bound-session',
+                sessionId: winner.sessionId,
+                ...(winner.role ? { role: winner.role } : {}),
+              };
               this.transitionInboundTask(task.id, 'running', { delivery });
               task.delivery = delivery;
             } else if (
+              followed &&
               this.boundSnapshotTrusted &&
               !this.lastBindingsPartial &&
               !this.boundRefreshFailed
             ) {
-              const followers = this.boundFollowersOf(
-                task.envelope.chatId,
-                task.issueNumber,
+              // Ineligible on a COMPLETE snapshot: scoping, not absence.
+              this.retireBoundTask(
+                task,
+                excludedByAuthor
+                  ? 'all matching bound sessions authored this comment (authorExclude)'
+                  : 'no watch-eligible bound session (requireBoundWatch)',
               );
-              const authorExcluded =
-                !!authorExclude &&
-                followers.some(
-                  (follower) =>
-                    authorExclude.has(follower.summary.sessionId) &&
-                    !this.watchGateExcludes(follower.role, follower.watching),
-                );
-              if (
-                authorExcluded ||
-                (this.requireBoundWatch && followers.length > 0)
-              ) {
-                this.retireBoundTask(
-                  task,
-                  authorExcluded
-                    ? 'all matching bound sessions authored this comment (authorExclude)'
-                    : 'no watch-eligible bound session (requireBoundWatch)',
-                );
-                if (index + 1 < tasks.length) await yieldToEventLoop();
-                continue;
-              }
+              if (index + 1 < tasks.length) await yieldToEventLoop();
+              continue;
             }
           }
         }
@@ -6409,6 +6404,24 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
     if (this.boundDeliveredUnreadable) return false;
     return this.boundDeliveredKeys.has(
       `${this.boundEventKey(envelope)}:t:${sessionId}`,
+    );
+  }
+
+  /**
+   * One decision for "this slot already handled the event", shared by the
+   * retarget and the reconstruction loop: they disagreed once, which is how a
+   * finished role got injected twice. The on-task mark is authoritative (the
+   * slot is the ROLE and the mark outlives the ring); the ring key and a
+   * sibling's acceptance are the secondary signals.
+   */
+  private slotSettled(
+    envelope: Envelope,
+    target: { sessionId: string; role?: PrBindingRole; completed?: boolean },
+  ): boolean {
+    return (
+      target.completed === true ||
+      this.boundTargetCompleted(envelope, target.sessionId) ||
+      this.boundSlotAcceptancePending(envelope, target.role)
     );
   }
 

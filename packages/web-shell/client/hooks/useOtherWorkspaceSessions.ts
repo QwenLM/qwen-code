@@ -57,6 +57,7 @@ export function useOtherWorkspaceSessions(
   enabled = true,
   pollIntervalMs?: number,
   shouldPollWorkspace?: (workspaceCwd: string) => boolean,
+  sourceType: string = WEB_SHELL_SESSION_SOURCE_TYPE,
 ): OtherWorkspaceSessionsResult {
   const workspace = useWorkspace();
   const client = workspace.client;
@@ -75,10 +76,10 @@ export function useOtherWorkspaceSessions(
         options: {
           pageSize: SESSION_LIST_PAGE_SIZE,
           archiveState: 'active',
-          sourceType: WEB_SHELL_SESSION_SOURCE_TYPE,
+          sourceType,
         },
       })),
-    [targetsKey],
+    [sourceType, targetsKey],
   );
   const snapshots = useSessionCatalogQueries(client, queries, {
     autoLoad: true,

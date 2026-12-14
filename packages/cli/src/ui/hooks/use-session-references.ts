@@ -124,10 +124,7 @@ export function useSessionReferences(
           prepared && steerInput
             ? {
                 ...steerInput,
-                accept: () => {
-                  accept(prepared);
-                  steerInput.accept();
-                },
+                onAdmitted: () => accept(prepared),
               }
             : steerInput,
         getSteerInput:
@@ -140,10 +137,7 @@ export function useSessionReferences(
             return {
               ...steer,
               parts: normalizePartList(pending.parts),
-              accept: () => {
-                accept(pending);
-                steer.accept();
-              },
+              onAdmitted: () => accept(pending),
             };
           }),
       };

@@ -198,6 +198,58 @@ describe('activity model', () => {
     ).toBe(false);
   });
 
+  it('surfaces unpinned child sessions blocked on approval, input, or turn error while keeping routine children filtered', () => {
+    for (const patch of [
+      { parentSessionId: 'parent', isWaitingForPermission: true },
+      { parentSessionId: 'parent', isWaitingForUserQuestion: true },
+      { parentSessionId: 'parent', hasTurnError: true },
+    ]) {
+      expect(isActivityEligible(entry('blocked-child', patch), defaults)).toBe(
+        true,
+      );
+    }
+
+    // Routine active or unread child sessions still stay out of Activity.
+    expect(
+      isActivityEligible(
+        entry('running-child', {
+          parentSessionId: 'parent',
+          hasActivePrompt: true,
+        }),
+        defaults,
+      ),
+    ).toBe(false);
+    expect(
+      isActivityEligible(
+        entry('unread-child', { parentSessionId: 'parent' }, true),
+        defaults,
+      ),
+    ).toBe(false);
+
+    // Intervention override still respects archive, voice, and scheduled gates.
+    for (const patch of [
+      {
+        parentSessionId: 'parent',
+        isWaitingForPermission: true,
+        isArchived: true,
+      },
+      {
+        parentSessionId: 'parent',
+        isWaitingForUserQuestion: true,
+        sourceType: 'qwen-live',
+      },
+      {
+        parentSessionId: 'parent',
+        hasTurnError: true,
+        sourceType: 'scheduled_task',
+      },
+    ]) {
+      expect(isActivityEligible(entry('gated-child', patch), defaults)).toBe(
+        false,
+      );
+    }
+  });
+
   it('uses seven calendar days only for recent and deduplicates sections', () => {
     const cutoff = new Date(2026, 9, 25).getTime();
     const entries = [

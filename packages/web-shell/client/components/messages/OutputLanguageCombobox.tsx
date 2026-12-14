@@ -79,19 +79,25 @@ export function OutputLanguageCombobox({
     lastCommittedRef.current = null;
   }, [currentValue]);
 
-  const items = useMemo(() => {
-    const all = [
+  // Single source of truth for the normalized option list: the listbox and the
+  // Enter/blur resolver must never drift apart on normalization changes.
+  const allItems = useMemo(
+    () => [
       { value: '', label: placeholder },
       ...options.map((option) => ({
         value: String(option.value),
         label: option.label,
       })),
-    ];
+    ],
+    [options, placeholder],
+  );
+
+  const items = useMemo(() => {
     const query = draft.trim().toLowerCase();
     // Opening on the saved value shows every suggestion; only an edited draft
     // narrows the list.
-    if (!query || query === currentValue.trim().toLowerCase()) return all;
-    const matches = all.filter(
+    if (!query || query === currentValue.trim().toLowerCase()) return allItems;
+    const matches = allItems.filter(
       (item) =>
         item.value.toLowerCase().includes(query) ||
         item.label.toLowerCase().includes(query),
@@ -107,7 +113,7 @@ export function OutputLanguageCombobox({
         }),
       },
     ];
-  }, [currentValue, draft, options, placeholder, t]);
+  }, [allItems, currentValue, draft, t]);
 
   const commit = (next: string) => {
     clearSelectingGuard();
@@ -153,14 +159,7 @@ export function OutputLanguageCombobox({
       return;
     }
     const lower = trimmed.toLowerCase();
-    const all = [
-      { value: '', label: placeholder },
-      ...options.map((option) => ({
-        value: String(option.value),
-        label: option.label,
-      })),
-    ];
-    const exact = all.find(
+    const exact = allItems.find(
       (item) =>
         item.value.toLowerCase() === lower ||
         item.label.toLowerCase() === lower,
@@ -170,7 +169,7 @@ export function OutputLanguageCombobox({
       return;
     }
     const prefixMatches = trimmed
-      ? all.filter(
+      ? allItems.filter(
           (item) =>
             item.value.toLowerCase().startsWith(lower) ||
             item.label.toLowerCase().startsWith(lower),
@@ -235,6 +234,10 @@ export function OutputLanguageCombobox({
             commitDraft();
           }}
           onKeyDown={(event) => {
+            // An IME candidate-confirm Enter (and Escape that cancels composing)
+            // must not commit or discard the half-composed draft. This field
+            // takes free-form language names, so CJK composing is a primary path.
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
             if (event.key === 'ArrowDown') {
               event.preventDefault();
               setOpen(true);
@@ -253,6 +256,9 @@ export function OutputLanguageCombobox({
               event.preventDefault();
               setOpen(false);
               setNavigated(false);
+              // Escape does not blur, so onFocus will not reset the highlight:
+              // clear it here or the next ArrowDown resumes past the first row.
+              setActiveIndex(0);
               setDraft(currentValue);
             }
           }}
@@ -270,9 +276,18 @@ export function OutputLanguageCombobox({
         onOpenAutoFocus={(event) => event.preventDefault()}
         onCloseAutoFocus={(event) => event.preventDefault()}
         onEscapeKeyDown={(event) => {
+          // Escape reaches the popover through Radix's document-level listener as
+          // a native event, bypassing the input guard above. While composing, keep
+          // the popover open and the draft intact so the IME can cancel its own
+          // candidate instead.
+          if (event.isComposing || event.keyCode === 229) {
+            event.preventDefault();
+            return;
+          }
           event.preventDefault();
           setOpen(false);
           setNavigated(false);
+          setActiveIndex(0);
           setDraft(currentValue);
         }}
         onInteractOutside={(event) => {
