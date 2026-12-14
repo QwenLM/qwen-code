@@ -200,7 +200,15 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // recorded rows, not a fresh main-only build. The conflict here was adjacent
 // ledger rows plus the pin; both rows are kept and the pin follows the
 // measurement. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_201_233;
+// The automated main merge d0a7dd2272 brought #20322's composer status row and
+// #20368's Vite gzip scoping on top of 093cea32b9 and kept the pin above
+// without re-measuring. Re-measured on that merge: 2,201,591 injected JS bytes
+// on Node 22 (component CSS 1,959,420), +358 over the 2,201,233 row above.
+// That sat inside the 713 warning margin, so the gate stayed silent while the
+// pin drifted below the real figure; re-tracking restores the margin instead
+// of spending it. Main alone was not re-measured. FORBIDDEN_DOCUMENT_INPUTS
+// passes. Same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_201_591;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
