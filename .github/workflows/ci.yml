@@ -479,7 +479,20 @@ jobs:
       # and generated-ui while core/cli stay warm in split caches.
       QWEN_CI_WORKSPACE: "${{ needs.classify_pr.outputs.isolated_workspace != 'packages/web-shell' && needs.classify_pr.outputs.isolated_workspace || '' }}"
     needs: 'classify_pr'
-    if: "${{ !cancelled() && github.event_name != 'schedule' }}"
+    # Both PR matrices already require a successful build. Skip all five
+    # runners together only for a known profile from the trusted base.
+    if: |-
+      ${{
+        !cancelled() && github.event_name != 'schedule' &&
+        !(
+          github.event_name == 'pull_request' &&
+          needs.classify_pr.result == 'success' &&
+          needs.classify_pr.outputs.skip_ci == 'false' &&
+          (needs.classify_pr.outputs.ci_profile == 'docs_only' ||
+           needs.classify_pr.outputs.ci_profile == 'github_ci_only' ||
+           needs.classify_pr.outputs.ci_profile == 'java_only')
+        )
+      }}
     runs-on: '${{ fromJSON(needs.classify_pr.outputs.pr_test_runner || ''["ubuntu-latest"]'') }}'
     timeout-minutes: 45
     permissions:
@@ -919,7 +932,7 @@ jobs:
           retention-days: 14
 
   # The required `Test (ubuntu-latest, Node 22.x)` check is `test_ubuntu`,
-  # which passes only when the build and every shard below pass.
+  # which checks the build and matrix results against the trusted profile.
   test:
     name: 'Linux unit tests (shard ${{ matrix.shard }}/2)'
     needs: ['classify_pr', 'test_build', 'lint_and_static']
@@ -1641,13 +1654,9 @@ jobs:
           name: 'coverage-reports-22.x-ubuntu-latest-shard-${{ matrix.shard }}'
           path: 'packages/*/coverage'
 
-  #
-  # Lint & Static: the checks whose verdict depends only on the tree.
-  #
-
   test_ubuntu:
     name: 'Test (ubuntu-latest, Node 22.x)'
-    needs: ['classify_pr', 'test_build', 'test']
+    needs: ['classify_pr', 'lint_and_static', 'test_build', 'test']
     if: "${{ !cancelled() && github.event_name != 'schedule' }}"
     # Follows the shards' fleet (the sibling aggregates' shape): a REQUIRED
     # context pinned to the manually sized disposable pool queued 110
@@ -1660,10 +1669,26 @@ jobs:
     steps:
       - name: 'Require the build and every Linux test shard to pass'
         env:
+          # A skipped build alone cannot authorize skipping a required check.
+          EXPECTED_RESULT: &expected_test_result |-
+            ${{
+              github.event_name == 'pull_request' &&
+              needs.classify_pr.result == 'success' &&
+              needs.classify_pr.outputs.skip_ci == 'false' &&
+              (needs.classify_pr.outputs.ci_profile == 'docs_only' ||
+               needs.classify_pr.outputs.ci_profile == 'github_ci_only' ||
+               needs.classify_pr.outputs.ci_profile == 'java_only') &&
+              needs.lint_and_static.result == 'success' && 'skipped' || 'success'
+            }}
           BUILD_RESULT: '${{ needs.test_build.result }}'
           SHARDS_RESULT: '${{ needs.test.result }}'
-        run: 'test "$BUILD_RESULT" = success && test "$SHARDS_RESULT" = success'
+        run: &require_test_results |-
+          echo "Expected $EXPECTED_RESULT for build and shards, got $BUILD_RESULT and $SHARDS_RESULT"
+          test "$BUILD_RESULT" = "$EXPECTED_RESULT" && test "$SHARDS_RESULT" = "$EXPECTED_RESULT"
 
+  #
+  # Lint & Static: the checks whose verdict depends only on the tree.
+  #
   lint_and_static:
     name: 'Lint & Static (ubuntu-latest, Node 22.x)'
     needs: 'classify_pr'
@@ -3627,12 +3652,12 @@ jobs:
         if: '${{ always() }}'
         run: 'h="${RUNNER_TEMP}/qwen-no-ak-home-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"; { [ -f .github/scripts/ci/reap-isolated-home.sh ] && bash .github/scripts/ci/reap-isolated-home.sh "$h"; } || rm -rf -- "$h" || true'
 
-  # The required check. It passes only when the build and every shard pass,
-  # so a failed build or PR lint gate that skips the shards still fails it.
+  # Apply the same profile and lint requirements as the Linux unit gate.
   integration_no_ak_result:
     name: 'Integration Tests (no-AK, No Sandbox)'
     needs:
       - 'classify_pr'
+      - 'lint_and_static'
       - 'test_build'
       - 'integration_no_ak'
     if: "${{ !cancelled() && needs.classify_pr.outputs.skip_ci != 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && !github.event.pull_request.draft }}"
@@ -3646,9 +3671,10 @@ jobs:
     steps:
       - name: 'Require the build and every no-AK integration shard to pass'
         env:
+          EXPECTED_RESULT: *expected_test_result
           BUILD_RESULT: '${{ needs.test_build.result }}'
           SHARDS_RESULT: '${{ needs.integration_no_ak.result }}'
-        run: 'test "$BUILD_RESULT" = success && test "$SHARDS_RESULT" = success'
+        run: *require_test_results
 
   integration_cli:
     name: 'Integration Tests (CLI, No Sandbox)'
