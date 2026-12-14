@@ -1180,8 +1180,6 @@ export default {
   'No hook events found.': '未找到 Hook 事件。',
   '{{count}} hook configured': '{{count}} 个 Hook 已配置',
   '{{count}} hooks configured': '{{count}} 个 Hook 已配置',
-  'This menu is read-only. To add or modify hooks, edit settings.json directly or ask Qwen Code.':
-    '此菜单为只读。要添加或修改 Hook，请直接编辑 settings.json 或询问 Qwen Code。',
   'Reopen this menu to reload hook definitions.':
     '重新打开此菜单可重新加载 Hook 定义。',
   'Hook controls and HTTP security settings require a restart.':
@@ -2936,4 +2934,104 @@ export default {
     '提示：用 /btw 顺带问一个旁路问题，不打断当前工作',
   '(The model tried to call {{tool}} instead of answering directly. Try rephrasing or ask in the main conversation.)':
     '（模型试图调用 {{tool}}，而没有直接回答。请换个问法，或在主对话中提问。）',
+  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
+    '用法：/hooks [list | doctor | disable <目标|--broken|--all> | enable <目标|--all> | remove <目标> [--scope <作用域>]]',
+  'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.':
+    '没有可重新加载的活动 hook 系统。对 hook 设置的更改将在重启本会话后生效。',
+  'The all-hooks switch is saved, but its value is read when a session is initialized; restart this session to apply it.':
+    '全部 hook 开关已保存，但其值在会话初始化时读取；请重启本会话以应用。',
+  'Settings could not be read; the previous hooks are still active.':
+    '无法读取设置；之前的 hooks 仍处于活动状态。',
+  'System settings could not be read ({{paths}}); hooks from them are unchanged, and other hook edits were applied.':
+    '无法读取系统设置（{{paths}}）；其中的 hooks 保持不变，其他 hook 编辑已应用。',
+  'Settings written to {{scope}} could not be reloaded.':
+    '已写入 {{scope}} 的设置无法重新加载。',
+  'Workspace settings are not active here; use --scope user.':
+    '工作区设置在此处未激活；请使用 --scope user。',
+  'No {{event}} hooks are configured in {{scope}} settings.':
+    '{{scope}} 设置中未配置 {{event}} hooks。',
+  'The {{event}} definition no longer exists.': '{{event}} 定义已不存在。',
+  'Already disabled in user settings: {{key}}.': '用户设置中已禁用：{{key}}。',
+  'All {{count}} broken hook(s) are already disabled in user settings.':
+    '用户设置中已禁用全部 {{count}} 个损坏的 hook。',
+  'No matching entry for {{key}} was found in hooks.disabled.':
+    '在 hooks.disabled 中未找到 {{key}} 的匹配条目。',
+  'Kept the name entry {{name}} in hooks.disabled: another hook still uses it.':
+    '已保留 hooks.disabled 中的名称条目 {{name}}：另一个 hook 仍在使用它。',
+  'The same hook is still defined in system settings and keeps running; that file is administrator-owned.':
+    '同一个 hook 仍在系统设置中定义并继续运行；该文件归管理员所有。',
+  'Remove: /hooks remove {{target}}': '删除：/hooks remove {{target}}',
+  'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
+    '单个 Hook 的开关会持久化到设置；不保证立即改变当前会话。',
+  'A target is required.': '需要指定目标。',
+  'System hooks live in an administrator-owned settings file and cannot be removed here.':
+    '系统 Hook 位于管理员拥有的设置文件中，无法在此处删除。',
+  'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.':
+    '此完整 key 在此作用域内匹配多个 Hook 定义。请使用唯一名称删除，或直接编辑 settings.json。',
+  'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.':
+    '此完整 key 在不同作用域中匹配不同的 Hook 定义。请指定 --scope user 或 --scope workspace，或使用唯一名称删除。',
+  'Removed {{key}} from {{scope}} settings.':
+    '已从 {{scope}} 设置中删除 {{key}}。',
+  '"{{target}}" matches more than one hook: {{candidates}}':
+    '"{{target}}" 匹配到多个 Hook：{{candidates}}',
+  'No hook matches "{{target}}".': '没有 Hook 匹配 "{{target}}"。',
+  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning(s).':
+    'Hook 健康状态：已配置 {{total}} 个，失效 {{broken}} 个，告警 {{warning}} 个。',
+  'No hook problems found.': '未发现 Hook 问题。',
+  'Disable: /hooks disable {{key}}': '禁用：/hooks disable {{key}}',
+  'Disable every broken hook: /hooks disable --broken':
+    '禁用所有失效 Hook：/hooks disable --broken',
+  'No broken hooks found.': '未发现失效的 Hook。',
+  'Disabled {{count}} broken hook(s) in user settings.':
+    '已在用户设置中禁用 {{count}} 个失效 Hook。',
+  'A target is required, or use --broken or --all.':
+    '需要指定目标，或使用 --broken 或 --all。',
+  'Added {{key}} to hooks.disabled in user settings.':
+    '已将 {{key}} 加入用户设置的 hooks.disabled。',
+  'disableAllHooks set to false in user settings.':
+    '已在用户设置中将 disableAllHooks 设为 false。',
+  'Another scope overrides disableAllHooks with false.':
+    '另一个作用域将 disableAllHooks 覆盖为 false。',
+  'disableAllHooks set to true in user settings.':
+    '已在用户设置中将 disableAllHooks 设为 true。',
+  'Another scope still sets disableAllHooks: true.':
+    '另一个作用域仍设置了 disableAllHooks: true。',
+  'A target is required, or use --all.': '需要指定目标，或使用 --all。',
+  'Still disabled by hooks.disabled in: {{scopes}}.':
+    '仍被以下作用域的 hooks.disabled 禁用：{{scopes}}。',
+  'Failed to update hooks: {{error}}': '更新 Hook 失败：{{error}}',
+  'Hook definitions reloaded.': 'Hook 定义已重新加载。',
+  'Hooks were saved, but reloading failed: {{error}}':
+    'Hook 已保存，但重新加载失败：{{error}}',
+  'Session hooks cannot be toggled: they are registered for this session only.':
+    '会话 Hook 无法切换：它们仅为本会话注册。',
+  'Hook enabled in {{scopes}} settings.': '已在{{scopes}}设置中启用该 Hook。',
+  'Hook disabled in {{scopes}} settings.': '已在{{scopes}}设置中禁用该 Hook。',
+  'Changed hooks.disabled in {{scopes}} settings.':
+    '已更改{{scopes}}设置中的 hooks.disabled。',
+  'All hooks are disabled by disableAllHooks.':
+    'disableAllHooks 已启用，所有 Hook 均被禁用。',
+  'Workspace is untrusted: its hooks are listed but do not run.':
+    '工作区未受信任：其中的 Hook 已列出但不会运行。',
+  'All hooks are still disabled by disableAllHooks: true.':
+    '所有 Hook 仍被 disableAllHooks: true 禁用。',
+  'Failed to toggle hook: {{error}}': '切换 Hook 失败：{{error}}',
+  'disabled (hooks.disabled)': '已禁用（hooks.disabled）',
+  'disabled (enabled: false)': '已禁用（enabled: false）',
+  'Project hook settings are not available in this session.':
+    '本会话不可用项目 hook 设置。',
+  'This hook is disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    '此 hook 因其扩展定义中的 "enabled": false 而禁用；请编辑扩展的 hooks 文件以重新启用。',
+  'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    '此 Hook 在定义中设置了 "enabled": false；请编辑 settings.json 以重新启用。',
+  'Still disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    '仍因其扩展定义中的 "enabled": false 而禁用；请编辑扩展的 hooks 文件以重新启用。',
+  'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    '仍被定义中的 "enabled": false 禁用；请编辑 settings.json 以重新启用。',
+  'Space or d to toggle · Enter to select · Esc to go back':
+    '空格或 d 切换 · Enter 选择 · Esc 返回',
+  'Press Space or d to toggle this hook.': '按空格或 d 切换此 Hook。',
+  'Space or d to toggle · Esc to go back': '空格或 d 切换 · Esc 返回',
+  'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
+    '要添加或修改 Hook，请直接编辑 settings.json 或询问 Qwen Code。',
 };
