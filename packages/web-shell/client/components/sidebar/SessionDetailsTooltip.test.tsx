@@ -2265,6 +2265,7 @@ describe('SessionDetailsTooltip', () => {
       startInNewSession,
       startInSession,
       openWatch,
+      openPrLinks: vi.fn(),
     };
 
     const container = document.createElement('div');
@@ -2310,6 +2311,17 @@ describe('SessionDetailsTooltip', () => {
     });
 
     await openDetails(container);
+    const links = Array.from(
+      document.querySelectorAll<HTMLButtonElement>(
+        '[data-web-shell-session-pr-group="9501"] button',
+      ),
+    ).find((button) => button.textContent === 'PR watches');
+    act(() => links!.click());
+    expect(ctx.openPrLinks).toHaveBeenCalledWith(
+      'https://github.com/o/r/pull/9501',
+    );
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await openDetails(container);
     const actions = Array.from(
       document.querySelectorAll<HTMLButtonElement>(
         '[data-testid="autofix-pr-action"]',
@@ -2317,7 +2329,7 @@ describe('SessionDetailsTooltip', () => {
     );
     expect(actions).toHaveLength(2);
     expect(actions[0]?.textContent).toBe('Watching');
-    expect(actions[1]?.textContent).toBe('Autofix');
+    expect(actions[1]?.textContent).toBe('Watch and fix');
 
     await act(async () => {
       actions[1]!.click();
@@ -2339,6 +2351,14 @@ describe('SessionDetailsTooltip', () => {
       watchPill!.click();
       await Promise.resolve();
     });
+    expect(openWatch).not.toHaveBeenCalled();
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="watch-details"] [data-testid="autofix-pr-watch"] button',
+        )!
+        .click(),
+    );
     expect(openWatch).toHaveBeenCalledWith(
       expect.objectContaining({ phase: 'watching' }),
     );

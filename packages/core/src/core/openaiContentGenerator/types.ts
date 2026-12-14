@@ -61,6 +61,19 @@ export interface RequestContext {
    * offer that key as the fix (QwenLM/qwen-code#16178).
    */
   modalitiesSourceViaKind?: ContentGeneratorConfigSourceKind;
+  /**
+   * Set on a 400-media recovery retry so the converter degrades only the
+   * rejected media part(s) (or all media parts when `degradedParts` is
+   * omitted) to an actionable placeholder carrying the provider's 400 reason,
+   * instead of claiming the model does not support that modality
+   * (QwenLM/qwen-code#20115).
+   */
+  mediaRejection?: {
+    reason: string;
+    degradedParts?: ReadonlySet<Part>;
+    /** Reason for the remaining parts if the targeted retry also failed. */
+    fallbackReason?: string;
+  };
   // Optional `detail` stamped on each image_url part (see ContentGeneratorConfig).
   imageDetail?: 'low' | 'high' | 'auto';
   startTime: number;

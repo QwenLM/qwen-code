@@ -98,6 +98,7 @@ import {
   LlmEventType,
   Turn,
   type ServerLlmStreamEvent,
+  type TurnRunOptions,
 } from './turn.js';
 import { LoopReason, LoopType } from '../telemetry/types.js';
 import { logMemoryRecallDelivery } from '../telemetry/index.js';
@@ -1025,6 +1026,9 @@ describe('Gemini Client (client.ts)', () => {
       assertCanStartTurn: vi.fn().mockResolvedValue(undefined),
       getChatRecordingService: vi.fn().mockReturnValue(undefined),
       getFileHistoryService: vi.fn().mockReturnValue(mockFileHistoryService),
+      getCommitAttributionService: vi
+        .fn()
+        .mockReturnValue(new CommitAttributionService()),
       getResumedSessionData: vi.fn().mockReturnValue(undefined),
       getSessionRestoreRuntime: vi.fn().mockReturnValue(undefined),
       getArenaAgentClient: vi.fn().mockReturnValue(null),
@@ -1368,6 +1372,29 @@ describe('Gemini Client (client.ts)', () => {
       expectToolBoundaryKept(resumedClient, result);
     });
 
+    it('restores commit attribution from resumedSessionData.attributionSnapshot', async () => {
+      const sidecarSnapshot = {
+        type: 'attribution-snapshot' as const,
+        version: 1 as const,
+        surface: 'cli' as const,
+        fileStates: {},
+        promptCount: 42,
+        promptCountAtLastCommit: 10,
+      };
+      // Do not call through: the mock returns one real service shared by the
+      // whole file, and restoring into it would leak promptCount into later
+      // tests. This test pins the wiring, not the service's own restore.
+      const restoreSpy = vi
+        .spyOn(mockConfig.getCommitAttributionService(), 'restoreFromSnapshot')
+        .mockImplementation(() => {});
+      vi.mocked(mockConfig.getResumedSessionData).mockReturnValue({
+        ...resumedSession([])!,
+        attributionSnapshot: sidecarSnapshot,
+      });
+      await initializedClient();
+      expect(restoreSpy).toHaveBeenCalledWith(sidecarSnapshot);
+    });
+
     it('initializes from the selective runtime projection without the full transcript', async () => {
       const skill = stubSkillRestore();
       const seedResumeTokenCountsSpy = spySeedResumeTokenCounts();
@@ -1563,7 +1590,7 @@ describe('Gemini Client (client.ts)', () => {
     });
 
     /** Complete a background hook whose additionalContext is pending. */
-    const installAsyncOutput = (additionalContext: string) => {
+    const completedHook = (additionalContext: string) => {
       const registry = new AsyncHookRegistry();
       registry.register({
         hookId: 'bg-1',
@@ -1578,7 +1605,13 @@ describe('Gemini Client (client.ts)', () => {
         stderr: '',
       });
       registry.complete('bg-1');
+      return registry;
+    };
+
+    const installAsyncOutput = (context: string) => {
+      const registry = completedHook(context);
       vi.mocked(mockConfig.getHookSystem).mockReturnValue({
+        getAsyncRegistry: () => registry,
         getPendingAsyncOutput: () => registry.getPendingOutput(),
       } as unknown as ReturnType<Config['getHookSystem']>);
       return registry;
@@ -1586,20 +1619,7 @@ describe('Gemini Client (client.ts)', () => {
 
     /** A stamped async part (as the drain builds it), for seeding a stripped entry. */
     const stampedAsyncPart = (context: string) => {
-      const reg = new AsyncHookRegistry();
-      reg.register({
-        hookId: 'stamp-1',
-        hookName: 'Background Hook',
-        hookEvent: HookEventName.PostToolUse,
-        sessionId: 'session-1',
-        startTime: Date.now(),
-        timeout: 60000,
-        stdout: JSON.stringify({
-          hookSpecificOutput: { additionalContext: context },
-        }),
-        stderr: '',
-      });
-      reg.complete('stamp-1');
+      const reg = completedHook(context);
       return drainAsyncHookContextPart({
         getPendingAsyncOutput: () => reg.getPendingOutput(),
       })!;
@@ -1883,34 +1903,69 @@ describe('Gemini Client (client.ts)', () => {
       );
     });
 
-    it('retains the block when the send exits before the push; the next send delivers it', async () => {
-      // A chat-side pre-push exit consumes the block at the drain but never
-      // pushes it; the push-snapshot settlement must retain it, not lose it.
-      installAsyncOutput('survives a pre-push exit');
+    const failBeforePush = async (context: string, promptId: string) => {
+      installAsyncOutput(context);
       mockTurnRunFn.mockImplementationOnce(() => {
         throw new Error('chat pre-push failure');
       });
-      await expect(
-        run([{ text: 'first' }], 'prompt-prepush', {
-          type: SendMessageType.UserQuery,
-        }),
-      ).rejects.toThrow('chat pre-push failure');
+      await expect(run([{ text: 'first' }], promptId)).rejects.toThrow(
+        'chat pre-push failure',
+      );
+    };
+
+    it('retains the block when the send exits before the push; the next send delivers it', async () => {
+      // A chat-side pre-push exit consumes the block at the drain but never
+      // pushes it; the push-snapshot settlement must retain it, not lose it.
+      await failBeforePush('survives a pre-push exit', 'prompt-prepush');
       await run([{ text: 'second' }], 'prompt-after-prepush', {
         type: SendMessageType.UserQuery,
       });
       expect(getLastTurnRequestText()).toContain('survives a pre-push exit');
     });
 
-    it('a retained block is not consumed by a side send', async () => {
-      installAsyncOutput('retained owned block');
-      mockTurnRunFn.mockImplementationOnce(() => {
-        throw new Error('chat pre-push failure');
+    it('drops retained and queued hook output on chat reset', async () => {
+      await failBeforePush('old retained', 'old');
+      const queued = installAsyncOutput('old queued');
+      await client.resetChat();
+      expect(queued.hasPendingOutput()).toBe(false);
+      installAsyncOutput('fresh context');
+      await run([{ text: 'next' }], 'new');
+      const text = getLastTurnRequestText();
+      expect(text).toContain('fresh context');
+      expect(text).not.toContain('old retained');
+      expect(text).not.toContain('old queued');
+    });
+
+    it('does not drain new hooks when a pending send resumes after reset', async () => {
+      vi.mocked(mockConfig.assertCanStartTurn).mockImplementationOnce(
+        async () => {
+          await client.resetChat();
+          installAsyncOutput('new context');
+        },
+      );
+      await run([{ text: 'first' }], 'old');
+      expect(getLastTurnRequestText()).not.toContain('new context');
+      await run([{ text: 'next' }], 'new');
+      expect(getLastTurnRequestText()).toContain('new context');
+    });
+
+    it('does not retain unpushed output across a mid-stream reset', async () => {
+      installAsyncOutput('old context');
+      mockTurnRunFn.mockImplementationOnce(async function* () {
+        await client.resetChat();
+        installAsyncOutput('new context');
+        yield* textTurn('done');
       });
-      await expect(
-        run([{ text: 'first' }], 'prompt-retain', {
-          type: SendMessageType.UserQuery,
-        }),
-      ).rejects.toThrow('chat pre-push failure');
+      await run([{ text: 'first' }], 'old');
+      expect(getLastTurnRequestText()).toContain('old context');
+      await run([{ text: 'next' }], 'new');
+      const text = getLastTurnRequestText();
+      expect(text).not.toContain('old context');
+      expect(text.match(/new context/g)).toHaveLength(1);
+    });
+
+    it('a retained block is not consumed by a side send', async () => {
+      await failBeforePush('retained owned block', 'prompt-retain');
       // The side send is gated; it must not re-attach/consume the retained block.
       await run([{ text: '/btw question' }], 'prompt-retain-side', {
         type: SendMessageType.UserQuery,
@@ -4446,6 +4501,36 @@ describe('Gemini Client (client.ts)', () => {
       );
     });
 
+    it.each([
+      [SessionStartSource.Compact, 1],
+      [SessionStartSource.Clear, 0],
+    ] as const)(
+      'handles pending image reminders across %s',
+      async (source, count) => {
+        const reg = registryMock();
+        const image = { name: ToolNames.IMAGE_GEN };
+        reg.getTool.mockImplementation((name: string) =>
+          name === image.name ? image : bridgeOnly(name),
+        );
+        reg.getFunctionDeclarations.mockReturnValue([image]);
+        await client.setTools();
+        const denial = modelText('image_gen is unavailable.');
+        await client.startChat([denial], source);
+        const addHistory = quietChat();
+        const notices = () =>
+          addHistory.mock.calls.filter(([entry]) =>
+            entry.parts?.[0]?.text?.includes('image_gen is now available'),
+          );
+        await refreshAndRun(SendMessageType.ToolResult);
+        expect(notices()).toHaveLength(0);
+        await runTurn(SendMessageType.Cron);
+        expect(notices()).toHaveLength(count);
+        await runTurn();
+        expect(notices()).toHaveLength(count);
+        expect(client.getHistory()).toContainEqual(denial);
+      },
+    );
+
     it('queues and drains a reminder for newly registered MCP deferred tools', async () => {
       bridgedRegistry(additionTool());
       const setSystemInstructionSpy = vi
@@ -6783,8 +6868,8 @@ describe('Gemini Client (client.ts)', () => {
   describe('tryCompressChatFast', () => {
     let mcTmpDir: string;
 
-    // Real on-disk files so client.ts's `fsPromises.stat(filePath)` succeeds.
-    // `node:fs` is mocked but `node:fs/promises` is not.
+    // Real on-disk files so the disarm path's `fsPromises.stat(filePath)`
+    // succeeds. `node:fs` is mocked but `node:fs/promises` is not.
     beforeEach(async () => {
       mcTmpDir = await mkdtemp(join(tmpdir(), 'qwen-compress-fast-'));
     });
@@ -14138,6 +14223,24 @@ Other open files:
           expect(runs()).toBe(3);
           expect(stopFlags(mockMessageBus)).toEqual([false, false]);
         });
+
+        it('reports stop_hook_active false after a steer request replaces a hook-forced continuation', async () => {
+          const mockMessageBus = blockOnceThenAllow();
+          mockRunsWithToolCallOn(2);
+          const signal = new AbortController().signal;
+
+          await run([{ text: 'Hi' }], 'prompt-steer-send', undefined, signal);
+          // The host replaces the hook-forced continuation with the user's
+          // input, sent as a steer request under the same prompt id.
+          await run(
+            [{ text: 'do this instead' }],
+            'prompt-steer-send',
+            { type: SendMessageType.Steer },
+            signal,
+          );
+
+          expect(stopFlags(mockMessageBus)).toEqual([false, false]);
+        });
       });
 
       it('reports stop_hook_active false on a next-speaker continuation after an allowed stop', async () => {
@@ -14561,7 +14664,7 @@ Other open files:
           recordAttributionSnapshot: vi.fn(),
         } as unknown as ReturnType<Config['getChatRecordingService']>);
         mockTurnRunFn.mockReturnValue(textTurn('ok'));
-        const attribution = CommitAttributionService.getInstance();
+        const attribution = mockConfig.getCommitAttributionService();
         const before = attribution.getPromptCount();
 
         await run([{ text: 'framed prompt' }], 'prompt-from-mod', {
@@ -15204,11 +15307,13 @@ Other open files:
           .mockImplementationOnce(() => {
             throw new Error('setup failed before history push');
           });
+        const onAdmitted = vi.fn();
         const restore = vi.fn();
         const getSteerInput = vi
           .fn<() => Promise<SteerInput | undefined>>()
           .mockResolvedValueOnce({
             parts: [{ text: 'do not lose this' }],
+            onAdmitted,
             accept: vi.fn(),
             restore,
           });
@@ -15221,6 +15326,7 @@ Other open files:
         ).rejects.toThrow('setup failed before history push');
 
         expect(restore).toHaveBeenCalledOnce();
+        expect(onAdmitted).not.toHaveBeenCalled();
       });
 
       /** The live chat's push counter, driven through `counter.n`. */
@@ -15245,14 +15351,23 @@ Other open files:
 
       it('settles an attached ToolResult steer only after history accepts it', async () => {
         const pushes = pushCounter();
-        mockTurnRunFn.mockImplementation((_model, request) => {
-          publishPushSnapshot(request, pushes.n);
-          pushes.n = 1;
-          return textTurn('response');
-        });
         const steer = steerCarrier();
+        const onAdmitted = vi.fn();
+        mockTurnRunFn.mockImplementation(
+          (_model, request, _signal, _prepared, runOptions: TurnRunOptions) => {
+            publishPushSnapshot(request, pushes.n);
+            pushes.n = 1;
+            runOptions?.onStreamReady?.();
+            expect(onAdmitted).toHaveBeenCalledOnce();
+            expect(steer.accept).not.toHaveBeenCalled();
+            return textTurn('response');
+          },
+        );
 
-        await steerRun('prompt-attached-steer-accept', steer.options);
+        await steerRun('prompt-attached-steer-accept', {
+          ...steer.options,
+          steerInput: { ...steer.options.steerInput, onAdmitted },
+        });
 
         expect(steer.accept).toHaveBeenCalledOnce();
         expect(steer.restore).not.toHaveBeenCalled();

@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -38,6 +39,11 @@ final class AgentStoreRows {
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
     private final ManagedTracer tracer;
+    private final ActionParkingMetrics actionParkingMetrics;
+
+    ActionParkingMetrics actionParkingMetrics() {
+        return actionParkingMetrics;
+    }
 
     String traceparent() {
         return tracer.currentContext().map(TraceContext::traceparent).orElse(null);
@@ -63,7 +69,17 @@ final class AgentStoreRows {
             JdbcTemplate jdbc,
             ObjectMapper objectMapper,
             ManagedTracer tracer) {
+        this(harnessRules, jdbc, objectMapper, tracer, null);
+    }
+
+    AgentStoreRows(HarnessRules harnessRules,
+            JdbcTemplate jdbc,
+            ObjectMapper objectMapper,
+            ManagedTracer tracer,
+            ActionParkingMetrics actionParkingMetrics) {
         this.tracer = tracer == null ? ManagedTracer.NOOP : tracer;
+        this.actionParkingMetrics = actionParkingMetrics == null
+                ? ActionParkingMetrics.NOOP : actionParkingMetrics;
         this.harnessRules = harnessRules;
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;

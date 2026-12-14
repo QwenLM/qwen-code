@@ -20,6 +20,9 @@ export interface WriterGrant {
   readonly wakeActionParking: boolean;
   readonly suspensionPlacementRelease: boolean;
   readonly ephemeralTextDeltas: boolean;
+  /** The writer's boot holds a live boot lease, so the writer may take the longest lease. */
+  readonly bootLease: boolean;
+  readonly actionParkIdleMs?: number;
   readonly activationLease?: ManagedSessionActivationLease;
   readonly writerGeneration: number;
   readonly leaseUntil: number;
@@ -54,6 +57,12 @@ export function parseWriterGrant(value: unknown): WriterGrant {
     wakeActionParking: record['wakeActionParking'] === true,
     suspensionPlacementRelease: record['suspensionPlacementRelease'] === true,
     ephemeralTextDeltas: record['ephemeralTextDeltas'] === true,
+    bootLease: record['bootLease'] === true,
+    ...(typeof record['actionParkIdleMs'] === 'number' &&
+    Number.isSafeInteger(record['actionParkIdleMs']) &&
+    record['actionParkIdleMs'] > 0
+      ? { actionParkIdleMs: record['actionParkIdleMs'] }
+      : {}),
     ...(record['activationLease'] == null
       ? {}
       : { activationLease: parseActivationLease(record['activationLease']) }),

@@ -103,10 +103,14 @@ export interface CommandHookConfig {
    * these arguments and no shell.
    */
   args?: string[];
+  /** Executable as configured, before settings environment expansion. */
+  commandForDisplay?: string;
   /** Args as configured, before settings environment expansion, for display. */
   argsForDisplay?: string[];
   name?: string;
   description?: string;
+  /** Persisted per-hook switch; `false` keeps the hook from executing. Default true. */
+  enabled?: boolean;
   timeout?: number;
   source?: HooksConfigSource;
   env?: Record<string, string>;
@@ -116,6 +120,8 @@ export interface CommandHookConfig {
   statusMessage?: string;
   onFailure?: HookOnFailure;
   if?: string;
+  /** Skill frontmatter only: remove the hook after its first successful run. */
+  once?: boolean;
 }
 
 /**
@@ -130,6 +136,8 @@ export interface HttpHookConfig {
   if?: string;
   name?: string;
   description?: string;
+  /** Persisted per-hook switch; `false` keeps the hook from executing. Default true. */
+  enabled?: boolean;
   statusMessage?: string;
   once?: boolean;
   source?: HooksConfigSource;
@@ -218,6 +226,8 @@ export interface PromptHookConfig {
   timeout?: number;
   name?: string;
   description?: string;
+  /** Persisted per-hook switch; `false` keeps the hook from executing. Default true. */
+  enabled?: boolean;
   source?: HooksConfigSource;
   statusMessage?: string;
   if?: string;
@@ -1588,6 +1598,12 @@ export interface HookExecutionPlan {
 export interface PendingAsyncHook {
   hookId: string;
   hookName: string;
+  /**
+   * Optional per-hook identity for deduplicating repeated failure notices
+   * (for example exec-form hooks that share an executable like `node` but
+   * differ in `args`). Falls back to `hookName` when omitted.
+   */
+  dedupKey?: string;
   hookEvent: HookEventName;
   sessionId: string;
   startTime: number;

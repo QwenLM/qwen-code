@@ -597,7 +597,7 @@ public class JdbcManagedActionStore
                                     + " operation_id = ?",
                             now, now, tenantId, sessionId,
                             existing.operationId());
-                    AgentActionParking.unparkActionTurns(jdbc, tenantId, sessionId, now);
+                    AgentActionParking.unparkActionTurns(jdbc, sessions, tenantId, sessionId, now, "decision");
                     return new OperationAdmission(
                             sessions.findOperation(tenantId, sessionId,
                                     existing.operationId()).orElseThrow(),
@@ -640,7 +640,7 @@ public class JdbcManagedActionStore
                             action.get().decisionReceiptId(),
                             now, now, tenantId, sessionId,
                             existing.operationId());
-                    AgentActionParking.unparkActionTurns(jdbc, tenantId, sessionId, now);
+                    AgentActionParking.unparkActionTurns(jdbc, sessions, tenantId, sessionId, now, "decision");
                     return new OperationAdmission(
                             sessions.findOperation(tenantId, sessionId,
                                     existing.operationId()).orElseThrow(),
@@ -726,7 +726,7 @@ public class JdbcManagedActionStore
         String op = ActionResponseAdmission.insert(jdbc, tracer.currentContext().orElse(null), tenantId, sessionId,
                 actionId, o.path("inputRevision").asLong(), actionScope, actorDigest, key, requestDigest,
                 body.toString(), decision, now);
-        AgentActionParking.unparkActionTurns(jdbc, tenantId, sessionId, now);
+        AgentActionParking.unparkActionTurns(jdbc, sessions, tenantId, sessionId, now, "decision");
 
         return new OperationAdmission(
                 sessions.findOperation(tenantId, sessionId, op).orElseThrow(), false);

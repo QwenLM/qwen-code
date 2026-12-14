@@ -1,4 +1,4 @@
-import { expect, test, type Locator } from '@playwright/test';
+import { expect, test, type Locator } from './utils/test';
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 import {
   createWebShellDaemonScenario,
@@ -472,8 +472,11 @@ test('keeps PR number, lifecycle icon, and attention signals visible on a narrow
   });
   await expect(toggleMenu).toBeVisible();
   await toggleMenu.click();
-  const badge = page.locator('a[href="' + prUrl + '"]').first();
+  // Inside the drawer the badge is an in-app trigger, not an external anchor:
+  // tapping it opens the Action Sheet, which still carries the GitHub link.
+  const badge = page.locator('button[data-web-shell-pr-badge]').first();
   await expect(badge).toBeVisible();
+  await expect(page.locator('a[href="' + prUrl + '"]')).toHaveCount(0);
   await expect(badge).toContainText('#17417');
   const lifecycleIcon = badge.locator('svg[class*="sessionPrStateOpen"]');
   await expect(lifecycleIcon).toBeVisible();
@@ -488,6 +491,11 @@ test('keeps PR number, lifecycle icon, and attention signals visible on a narrow
   const badgeBox = await badge.boundingBox();
   expect(badgeBox).not.toBeNull();
   expect(badgeBox!.x + badgeBox!.width).toBeLessThanOrEqual(390);
+
+  await badge.click();
+  const sheet = page.locator('[data-web-shell-session-action-sheet]');
+  await expect(sheet).toBeVisible();
+  await expect(sheet.locator('a[href="' + prUrl + '"]')).toBeVisible();
 });
 
 test('keeps focus-open legend exclusive with details popover and scrolls long CI names within viewport @smoke', async ({

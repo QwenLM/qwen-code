@@ -20,6 +20,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -306,19 +307,18 @@ final class JournalResourceWrites {
                 }
                 held.put(resource.resourceId(), existing);
             }
-            jdbc.update(
-                    "INSERT INTO ma_resource_ref (owner_kind, owner_ref,"
-                        + " owner_revision, tenant_id, workspace_id, session_id,"
-                        + " journal_revision, resource_id, gmt_create) VALUES ('JOURNAL', ?, ?,"
-                        + " ?, ?, ?, ?, ?, ?)",
-                    ManagedSchemaKeys.identity(ownerRef),
-                    revision,
-                    tenantId,
-                    request.workspaceId(),
-                    sessionId,
-                    revision,
-                    resource.resourceId(),
-                    now.getTime());
+        }
+        if (!held.isEmpty()) {
+            byte[] owner = ManagedSchemaKeys.identity(ownerRef);
+            List<Object> arguments = new ArrayList<>();
+            for (String resourceId : held.keySet()) {
+                arguments.addAll(List.of(owner, revision, tenantId, request.workspaceId(), sessionId,
+                        revision, resourceId, now.getTime()));
+            }
+            jdbc.update("INSERT INTO ma_resource_ref (owner_kind, owner_ref, owner_revision, tenant_id,"
+                    + " workspace_id, session_id, journal_revision, resource_id, gmt_create) VALUES "
+                    + String.join(", ", Collections.nCopies(held.size(), "('JOURNAL', ?, ?, ?, ?, ?, ?, ?, ?)")),
+                    arguments.toArray());
         }
         return held;
     }

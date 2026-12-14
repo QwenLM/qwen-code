@@ -46,6 +46,8 @@ export const ToolNames = {
   AUTOFIX_PR: 'autofix_pr',
   LOOP_WAKEUP: 'loop_wakeup',
   CREATE_SUB_SESSION: 'create_sub_session',
+  LIST_SUB_SESSIONS: 'list_sub_sessions',
+  WAIT_SUB_SESSIONS: 'wait_sub_sessions',
   LIST_AGENTS: 'list_agents',
   TASK_STOP: 'task_stop',
   TASK_CREATE: 'task_create',
@@ -93,6 +95,7 @@ export const ToolNames = {
   OMNI_RECALL_MEDIA_MEMORY: 'omni_recall_media_memory',
   PROPOSE_GOAL: 'propose_goal',
   DISPLAY_IMAGE: 'display_image',
+  PRUNE_TOOL_RESULT: 'prune_tool_result',
 } as const;
 
 /**
@@ -140,6 +143,8 @@ export const ToolDisplayNames = {
   AUTOFIX_PR: 'AutofixPr',
   LOOP_WAKEUP: 'LoopWakeup',
   CREATE_SUB_SESSION: 'CreateSubSession',
+  LIST_SUB_SESSIONS: 'ListSubSessions',
+  WAIT_SUB_SESSIONS: 'WaitSubSessions',
   LIST_AGENTS: 'ListAgents',
   TASK_STOP: 'TaskStop',
   TASK_CREATE: 'TaskCreate',
@@ -183,6 +188,7 @@ export const ToolDisplayNames = {
   OMNI_RECALL_MEDIA_MEMORY: 'RecallMediaMemory',
   PROPOSE_GOAL: 'ProposeGoal',
   DISPLAY_IMAGE: 'DisplayImage',
+  PRUNE_TOOL_RESULT: 'PruneToolResult',
 } as const;
 
 // Migration from old tool names to new tool names

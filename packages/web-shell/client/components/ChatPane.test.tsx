@@ -410,6 +410,8 @@ vi.mock('./StreamingStatus', () => ({
           props.startedAt === undefined ? 'none' : String(props.startedAt)
         }
         data-has-active-prompt={String(props.hasActivePrompt === true)}
+        data-background-label={props.backgroundLabel}
+        data-background-kind={props.backgroundKind}
         data-has-cancel={String(typeof props.onCancel === 'function')}
       >
         <button
@@ -4575,6 +4577,23 @@ describe('ChatPane daemon keep-alive (#9487)', () => {
     expect(status!.getAttribute('data-has-cancel')).toBe('true');
   });
 
+  it('forwards backgroundTurn label and kind to StreamingStatus', () => {
+    streamingStateValue = 'responding';
+    connectionState.backgroundTurn = {
+      turnId: 'turn-peer-pane',
+      taskId: 'task-peer-pane',
+      kind: 'peer',
+      startedAt: 10,
+      label: 'Message from another session (qwen-code-9f): ready',
+    };
+    render({ onError: vi.fn() });
+    const status = testid('pane-streaming');
+    expect(status?.getAttribute('data-background-kind')).toBe('peer');
+    expect(status?.getAttribute('data-background-label')).toBe(
+      'Message from another session (qwen-code-9f): ready',
+    );
+  });
+
   it('keeps the pane idle without a daemon active prompt', () => {
     streamingStateValue = 'idle';
     sessionHasActivePromptValue = false;
@@ -5986,7 +6005,7 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
         const btn = document.querySelector<HTMLButtonElement>(
           '[data-testid="autofix-pr-action"]',
         );
-        expect(btn?.textContent).toBe('Autofix');
+        expect(btn?.textContent).toBe('Watch and fix');
         await act(async () => {
           btn!.click();
           await Promise.resolve();

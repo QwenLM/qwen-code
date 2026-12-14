@@ -812,8 +812,6 @@ export default {
   'No hook events found.': 'События хуков не найдены.',
   '{{count}} hook configured': '{{count}} хук настроен',
   '{{count}} hooks configured': '{{count}} хуков настроено',
-  'This menu is read-only. To add or modify hooks, edit settings.json directly or ask Qwen Code.':
-    'Это меню только для чтения. Чтобы добавить или изменить хуки, отредактируйте settings.json напрямую или спросите Qwen Code.',
   'Reopen this menu to reload hook definitions.':
     'Откройте это меню повторно, чтобы перезагрузить определения хуков.',
   'Hook controls and HTTP security settings require a restart.':
@@ -1225,7 +1223,11 @@ export default {
   'disabled (not approved)': 'отключен (не одобрен)',
   'disabled (rejected)': 'отключен (отклонён)',
   'disabled (folder not trusted)': 'отключен (папка не доверенная)',
+  'disabled (persistently disabled in settings)':
+    'отключен (постоянно отключен в настройках)',
   'disabled (turned off for this session)': 'отключен (выключен в этой сессии)',
+  'disabled (auto-muted after repeated failures)':
+    'отключен (автозаглушение после повторных сбоев)',
   'Server:': 'Сервер:',
   Reconnect: 'Переподключить',
   'View tools': 'Просмотреть инструменты',
@@ -1812,6 +1814,9 @@ export default {
   'Press Enter to confirm, Esc to cancel':
     'Enter для подтверждения, Esc для отмены',
   'Status:': 'Статус:',
+  'Key:': 'Ключ:',
+  'Mute:': 'Отключение:',
+  'Health:': 'Состояние:',
   'Command:': 'Команда:',
   'Working Directory:': 'Рабочий каталог:',
   'No server selected': 'Сервер не выбран',
@@ -2181,6 +2186,8 @@ export default {
     'Невозможно проверить обновления: {{reason}}',
   'Update successful! The new version will be used on your next run.':
     'Обновление успешно! Новая версия будет использована при следующем запуске.',
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    'Обновление уже выполняется. После его завершения перезапустите Qwen Code.',
   'Update downloaded. It will be applied after you exit this session.':
     'Обновление загружено. Оно будет применено после выхода из этого сеанса.',
   'Update failed: {{error}}': 'Ошибка обновления: {{error}}',
@@ -2538,6 +2545,7 @@ export default {
   'toolDisplayName.RecordSource': 'Записать источник',
   'toolDisplayName.ReportFindings': 'Сообщить о находках',
   'toolDisplayName.DisplayImage': 'Показать изображение',
+  'toolDisplayName.PruneToolResult': 'Сократить результат инструмента',
   'toolDisplayName.Skill': 'Навык',
   'toolDisplayName.EnterPlanMode': 'Войти в режим планирования',
   'toolDisplayName.ExitPlanMode': 'Выйти из режима планирования',
@@ -2552,6 +2560,8 @@ export default {
   'toolDisplayName.AutofixPr': 'Автоисправление PR',
   'toolDisplayName.LoopWakeup': 'Пробуждение цикла',
   'toolDisplayName.CreateSubSession': 'Создать подсессию',
+  'toolDisplayName.ListSubSessions': 'Список подсессий',
+  'toolDisplayName.WaitSubSessions': 'Дождаться подсессий',
   'toolDisplayName.ListAgents': 'Список Agent',
   'toolDisplayName.TaskCreate': 'Создать задачу',
   'toolDisplayName.TaskUpdate': 'Обновить задачу',
@@ -3097,4 +3107,111 @@ export default {
     'Подсказка: используйте /btw, чтобы задать короткий побочный вопрос, не прерывая текущую работу',
   '(The model tried to call {{tool}} instead of answering directly. Try rephrasing or ask in the main conversation.)':
     '(Модель попыталась вызвать {{tool}} вместо прямого ответа. Переформулируйте вопрос или задайте его в основном разговоре.)',
+  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
+    'Использование: /hooks [list | doctor | disable <цель|--broken|--all> | enable <цель|--all> | remove <цель> [--scope <область>]]',
+  'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.':
+    'Нет активной системы hooks для перезагрузки. Изменения настроек hooks вступят в силу после перезапуска этой сессии.',
+  'The all-hooks switch is saved, but its value is read when a session is initialized; restart this session to apply it.':
+    'Переключатель всех hooks сохранён, но его значение читается при инициализации сессии; перезапустите эту сессию, чтобы применить его.',
+  'Settings could not be read; the previous hooks are still active.':
+    'Не удалось прочитать настройки; предыдущие hooks остаются активными.',
+  'System settings could not be read ({{paths}}); hooks from them are unchanged, and other hook edits were applied.':
+    'Не удалось прочитать системные настройки ({{paths}}); их hooks остались без изменений, а остальные правки hooks применены.',
+  'Settings written to {{scope}} could not be reloaded.':
+    'Настройки, записанные в {{scope}}, не удалось перезагрузить.',
+  'Workspace settings are not active here; use --scope user.':
+    'Настройки рабочей области здесь не активны; используйте --scope user.',
+  'No {{event}} hooks are configured in {{scope}} settings.':
+    'В настройках {{scope}} не настроены hooks {{event}}.',
+  'The {{event}} definition no longer exists.':
+    'Определение {{event}} больше не существует.',
+  'Already disabled in user settings: {{key}}.':
+    'Уже отключено в пользовательских настройках: {{key}}.',
+  'All {{count}} broken hook(s) are already disabled in user settings.':
+    'Все {{count}} неисправных hooks уже отключены в пользовательских настройках.',
+  'No matching entry for {{key}} was found in hooks.disabled.':
+    'В hooks.disabled не найдено подходящей записи для {{key}}.',
+  'Kept the name entry {{name}} in hooks.disabled: another hook still uses it.':
+    'Запись имени {{name}} в hooks.disabled сохранена: другой hook всё ещё её использует.',
+  'The same hook is still defined in system settings and keeps running; that file is administrator-owned.':
+    'Тот же hook по-прежнему определён в системных настройках и продолжает выполняться; этот файл принадлежит администратору.',
+  'Remove: /hooks remove {{target}}': 'Удалить: /hooks remove {{target}}',
+  'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
+    'Переключатели отдельных хуков сохраняют настройки; они не гарантируют немедленного изменения в активной сессии.',
+  'A target is required.': 'Требуется цель.',
+  'System hooks live in an administrator-owned settings file and cannot be removed here.':
+    'Системные хуки находятся в файле настроек, принадлежащем администратору, и не могут быть удалены здесь.',
+  'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.':
+    'Полный ключ соответствует нескольким определениям хуков в этой области. Удалите по уникальному имени хука или отредактируйте settings.json.',
+  'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.':
+    'Полный ключ соответствует разным определениям хуков в разных областях. Укажите --scope user или --scope workspace либо удалите по уникальному имени хука.',
+  'Removed {{key}} from {{scope}} settings.':
+    '{{key}} удалён из настроек {{scope}}.',
+  '"{{target}}" matches more than one hook: {{candidates}}':
+    '"{{target}}" соответствует нескольким хукам: {{candidates}}',
+  'No hook matches "{{target}}".': 'Ни один хук не соответствует "{{target}}".',
+  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning(s).':
+    'Состояние хуков: настроено {{total}}, сломано {{broken}}, предупреждений {{warning}}.',
+  'No hook problems found.': 'Проблем с хуками не найдено.',
+  'Disable: /hooks disable {{key}}': 'Отключить: /hooks disable {{key}}',
+  'Disable every broken hook: /hooks disable --broken':
+    'Отключить все сломанные хуки: /hooks disable --broken',
+  'No broken hooks found.': 'Сломанных хуков не найдено.',
+  'Disabled {{count}} broken hook(s) in user settings.':
+    'Отключено сломанных хуков в пользовательских настройках: {{count}}.',
+  'A target is required, or use --broken or --all.':
+    'Требуется цель, либо используйте --broken или --all.',
+  'Added {{key}} to hooks.disabled in user settings.':
+    '{{key}} добавлен в hooks.disabled в пользовательских настройках.',
+  'disableAllHooks set to false in user settings.':
+    'disableAllHooks установлен в false в пользовательских настройках.',
+  'Another scope overrides disableAllHooks with false.':
+    'Другая область переопределяет disableAllHooks как false.',
+  'disableAllHooks set to true in user settings.':
+    'disableAllHooks установлен в true в пользовательских настройках.',
+  'Another scope still sets disableAllHooks: true.':
+    'Другая область всё ещё задаёт disableAllHooks: true.',
+  'A target is required, or use --all.':
+    'Требуется цель, либо используйте --all.',
+  'Still disabled by hooks.disabled in: {{scopes}}.':
+    'Всё ещё отключён через hooks.disabled в: {{scopes}}.',
+  'Failed to update hooks: {{error}}': 'Не удалось обновить хуки: {{error}}',
+  'Hook definitions reloaded.': 'Определения хуков перезагружены.',
+  'Hooks were saved, but reloading failed: {{error}}':
+    'Хуки сохранены, но перезагрузка не удалась: {{error}}',
+  'Session hooks cannot be toggled: they are registered for this session only.':
+    'Хуки сеанса нельзя переключить: они зарегистрированы только для этого сеанса.',
+  'Hook enabled in {{scopes}} settings.':
+    'Хук включён в настройках {{scopes}}.',
+  'Hook disabled in {{scopes}} settings.':
+    'Хук отключён в настройках {{scopes}}.',
+  'Changed hooks.disabled in {{scopes}} settings.':
+    'hooks.disabled изменён в настройках {{scopes}}.',
+  'All hooks are disabled by disableAllHooks.':
+    'Все хуки отключены переключателем disableAllHooks.',
+  'Workspace is untrusted: its hooks are listed but do not run.':
+    'Рабочая область не доверенная: её хуки перечислены, но не выполняются.',
+  'All hooks are still disabled by disableAllHooks: true.':
+    'Все хуки по-прежнему отключены через disableAllHooks: true.',
+  'Failed to toggle hook: {{error}}': 'Не удалось переключить хук: {{error}}',
+  'disabled (hooks.disabled)': 'отключено (hooks.disabled)',
+  'disabled (enabled: false)': 'отключено (enabled: false)',
+  'Project hook settings are not available in this session.':
+    'Настройки хуков проекта недоступны в этой сессии.',
+  'This hook is disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    'Этот хук отключён через "enabled": false в определении расширения; отредактируйте файл хуков расширения, чтобы включить его снова.',
+  'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    'Этот хук отключён через "enabled": false в своём определении; отредактируйте settings.json, чтобы включить его снова.',
+  'Still disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    'По-прежнему отключён через "enabled": false в определении расширения; отредактируйте файл хуков расширения, чтобы включить его снова.',
+  'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    'По-прежнему отключён через "enabled": false в своём определении; отредактируйте settings.json, чтобы включить его снова.',
+  'Space or d to toggle · Enter to select · Esc to go back':
+    'Пробел или d — переключить · Enter — выбрать · Esc — назад',
+  'Press Space or d to toggle this hook.':
+    'Нажмите пробел или d, чтобы переключить этот хук.',
+  'Space or d to toggle · Esc to go back':
+    'Пробел или d — переключить · Esc — назад',
+  'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
+    'Чтобы добавить или изменить хуки, отредактируйте settings.json напрямую или спросите Qwen Code.',
 };

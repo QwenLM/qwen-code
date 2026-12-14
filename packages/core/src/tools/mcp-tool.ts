@@ -590,7 +590,13 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
       return false;
     }
 
-    if (getMCPServerStatus(this.serverName) === MCPServerStatus.DISCONNECTED) {
+    // An agent-scoped registry's clients never publish into the process-global
+    // map, whose "never seen" DISCONNECTED default would otherwise turn every
+    // ordinary tool error on a teammate-only server into a reconnect.
+    if (
+      this.cliConfig?.getToolRegistry().mcpStatusIsolated !== true &&
+      getMCPServerStatus(this.serverName) === MCPServerStatus.DISCONNECTED
+    ) {
       return true;
     }
 

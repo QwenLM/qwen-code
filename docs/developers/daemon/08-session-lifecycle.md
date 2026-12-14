@@ -423,7 +423,7 @@ resets that window, including when the channel was already live.
 
 ## Configuration
 
-- `BridgeOptions.maxSessions` (default 32) — cap.
+- `BridgeOptions.maxSessions` (default 128) — cap.
 - `BridgeOptions.sessionScope` (default `'single'`; optional `'thread'`).
 - `BridgeOptions.initializeTimeoutMs` (default 10s) — ACP child startup
   deadline (Channel factory + `initialize` handshake) and default request
