@@ -57,6 +57,18 @@ final class HeadLiveness {
         return bootEpoch == null || bootLeaseUntil != null && bootLeaseUntil > now;
     }
 
+    /** Live by its stored lease but not by its boot: the writer must re-acquire under its boot's new epoch. */
+    static boolean bootLapsed(JournalStoreRows.HeadRow head, Timestamp now) {
+        return head.writerLeaseUntil() != null && head.writerLeaseUntil().getTime() > now.getTime()
+                && !bootLive(head.writerBootEpoch(), head.writerBootLeaseUntil(), now.getTime());
+    }
+
+    /** Acquired under a boot that is still live, so the writer's grant advertises the boot lease. */
+    static boolean bootLease(JournalStoreRows.HeadRow head, Timestamp now) {
+        return head.writerBootEpoch() != null
+                && bootLive(head.writerBootEpoch(), head.writerBootLeaseUntil(), now.getTime());
+    }
+
     static boolean writerLive(JournalStoreRows.HeadRow head, Timestamp now) {
         return head.writerLeaseUntil() != null && live(head.writerLeaseUntil().getTime(),
                 head.writerBootEpoch(), head.writerBootLeaseUntil(), now.getTime());

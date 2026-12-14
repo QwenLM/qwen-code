@@ -31,6 +31,7 @@ export type SessionActionSheetItemId =
   | 'copyLink'
   | 'pin'
   | 'rename'
+  | 'branch'
   | 'pullRequests'
   | 'bindPr'
   | 'autofixOpen'

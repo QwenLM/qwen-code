@@ -80,6 +80,8 @@ eventTransport:
   wakeBootstrapGroup: 'qwen-managed-wake-bootstrap'
   ownerGroup: 'qwen-managed-session-owner'
   ownerReconcileInterval: '1s'
+  # Bounded in-memory producer retry buffer capacity during broker outages (0 disables buffering).
+  producerRetryBufferCapacity: 1024
   # Optional existing Secret in the release namespace with `access-key` and `secret-key` for RocketMQ ACL.
   existingSecret: ''
 

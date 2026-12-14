@@ -241,10 +241,11 @@ def summarize(event, days, rules, get):
                 # reruns by measuring from creation to the last required check.
                 # Reduced profiles can pass both shard jobs and the aggregate
                 # without running the integration gate in either shard.
-                integration = {
-                    step_results(latest.get(name, {})).get("Run required no-AK integration gate")
+                no_ak_steps = {
+                    name: step_results(latest.get(name, {})).get("Run required no-AK integration gate")
                     for name in NO_AK
                 }
+                integration = set(no_ak_steps.values())
                 if INTEGRATION not in latest or not targets_main(run, get):
                     skipped += 1
                 elif any(
@@ -272,6 +273,15 @@ def summarize(event, days, rules, get):
                         # the CLI bundle check. A green unit job can also be a no-op.
                         if units_ran and steps.get("Check serve fast-path bundle closure") == "skipped":
                             scoped.append(seconds)
+                    elif (
+                        units_ran
+                        and no_ak_steps.get("Integration Tests (no-AK, shard 1/2)") == "success"
+                        and no_ak_steps.get("Integration Tests (no-AK, shard 2/2)") == "skipped"
+                    ):
+                        # Scoped packages/web-shell PRs run only shard 1's targeted
+                        # integration slice and skip shard 2.
+                        skipped += 1
+                        scoped.append(seconds)
                     else:
                         incomplete += 1
 
