@@ -186,6 +186,11 @@ export interface ManagedSessionJournalHandle
     operation: string,
     commandId: string,
   ): Promise<ManagedSessionCommittedTransaction | undefined>;
+  /**
+   * The lease an activation claims while the writer's boot holds a boot
+   * lease, which lets it take the longest lease; undefined otherwise.
+   */
+  bootLeaseDurationMs?(): number | undefined;
   /** Undefined means the store requires event-based activation renewal. */
   renewActivation?(request: {
     readonly activationId: string;

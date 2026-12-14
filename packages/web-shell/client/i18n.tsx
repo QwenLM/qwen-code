@@ -1113,6 +1113,9 @@ const EN: Messages = {
   'artifact.field.updated': 'Updated',
   'artifact.field.tool': 'Tool',
   'artifact.field.toolCall': 'Tool call',
+  'artifact.field.turn': 'Turn',
+  'artifact.field.revision': 'Revision',
+  'artifact.field.content': 'Content',
   'artifact.descriptionSection': 'Description',
   'artifact.detailsSection': 'Details',
   'artifact.locationSection': 'Location',
@@ -4411,7 +4414,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'contextUsage.compressing': 'Compressing…',
   'contextUsage.compressed': 'Compression completed. Context usage refreshed.',
   'contextUsage.compressedUnknown':
-    'Compression completed. Context usage will be observed on the next turn.',
+    'Compression completed. Context usage refreshed.',
   'managed.compression.unconfirmed':
     'Compression is unconfirmed. Check its status before continuing.',
   'managed.compression.recoveryBlocked': 'Compression is waiting for recovery.',

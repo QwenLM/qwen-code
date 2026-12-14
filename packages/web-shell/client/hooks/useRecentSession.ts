@@ -136,7 +136,7 @@ export function useRecentSession(
   useEffect(() => {
     if (!needsHistory || history.loading || !visit) return;
     visit.pages++;
-    void history.loadMore().catch(() => undefined);
+    void history.loadMore({ restorePosition: true }).catch(() => undefined);
   }, [history, needsHistory, visit]);
 
   const showPreview = !ready || needsHistory;
