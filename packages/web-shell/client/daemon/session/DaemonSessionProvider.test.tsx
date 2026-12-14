@@ -1213,7 +1213,10 @@ describe('DaemonSessionProvider', () => {
       await vi.waitFor(() => expect(navigation?.mode).toBe('ready'));
     });
 
-    expect(getTurnIndexPage).toHaveBeenCalledWith({ limit: 200 });
+    expect(getTurnIndexPage).toHaveBeenCalledWith({
+      limit: 200,
+      chapterTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    });
     expect(navigation).toMatchObject({
       sessionId: 'session-navigation',
       totalTurns: 300,
@@ -1247,6 +1250,7 @@ describe('DaemonSessionProvider', () => {
     expect(navigation?.sessionId).toBe(session.sessionId);
     expect(session.getTurnIndexPage).toHaveBeenCalledExactlyOnceWith({
       limit: 200,
+      chapterTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     });
   });
 

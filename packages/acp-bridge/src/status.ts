@@ -204,6 +204,7 @@ export const SERVE_CONTROL_EXT_METHODS = {
   sessionSideTask: 'qwen/control/session/side_task',
   sessionForkAgent: 'qwen/control/session/fork_agent',
   sessionRecap: 'qwen/control/session/recap',
+  sessionChapterTitle: 'qwen/control/session/chapter_title',
   /**
    * Ask a session's Mods for a transcript row the client draws. Params:
    * `{ sessionId, component, props }`; result: `BridgeModRowAnswer`.

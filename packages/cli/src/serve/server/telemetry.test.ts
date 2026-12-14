@@ -1323,19 +1323,20 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
 describe('legacy session telemetry route catalog', () => {
   // MCP App calls, attachment uploads, the batch live-state snapshot, Mod rows,
   // restart recovery snapshots, shell runtime, worktree, message group,
-  // streaming search, title suggestion, and Generated UI state and retirement
-  // routes resolve ownership in the handler, preserving two pre-resolved routes.
-  it('contains 102 unique routes with the audited 100/2 attribution split', () => {
+  // streaming search, title suggestion, chapter titles, and Generated UI state
+  // and retirement routes resolve ownership in the handler, preserving two
+  // pre-resolved routes.
+  it('contains 103 unique routes with the audited 101/2 attribution split', () => {
     const keys = legacySessionTelemetryRoutes.map(
       ({ method, path }) => `${method} ${path}`,
     );
-    expect(keys).toHaveLength(102);
-    expect(new Set(keys).size).toBe(102);
+    expect(keys).toHaveLength(103);
+    expect(new Set(keys).size).toBe(103);
     expect(
       legacySessionTelemetryRoutes.filter(
         ({ attribution }) => attribution === 'handler_resolved',
       ),
-    ).toHaveLength(100);
+    ).toHaveLength(101);
     expect(
       legacySessionTelemetryRoutes.filter(
         ({ attribution }) => attribution === 'pre_resolved',

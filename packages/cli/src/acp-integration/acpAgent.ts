@@ -12,6 +12,7 @@ import {
 } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { isSubscriptionSessionExpired } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
 import { filterModelEntriesForDisplay } from '../utils/model-display-order.js';
+import { handleChapterTitle } from './chapter-title.js';
 import {
   proposeMemoryImport,
   type MemoryImportModelInput,
@@ -457,6 +458,7 @@ import {
   degradeReplayEnvelopeAppHtml,
   HistoryReplayLimitError,
   replayTranscriptRecordPage,
+  validateLoadReplayEnvelope,
 } from './session/history-replay-page.js';
 import {
   ACP_ROUTE_ID_PREFIX,
@@ -1408,25 +1410,6 @@ function assertLoadResponseFitsFrame(
     DAEMON_ACP_NDJSON_LIMITS.maxFrameBytes - LOAD_RESPONSE_FRAME_MARGIN_BYTES;
   if (frameBytes > limit) {
     throw new HistoryReplayLimitError(sessionId, 'bytes', frameBytes, limit);
-  }
-}
-
-function validateLoadReplayEnvelope(
-  sessionId: string,
-  envelope: BridgeLoadReplayEnvelope,
-  maxBytes: number = LOAD_REPLAY_MAX_BYTES,
-): void {
-  if (envelope.updates.length > LOAD_REPLAY_MAX_UPDATES) {
-    throw new HistoryReplayLimitError(
-      sessionId,
-      'updates',
-      envelope.updates.length,
-      LOAD_REPLAY_MAX_UPDATES,
-    );
-  }
-  const pageBytes = Buffer.byteLength(JSON.stringify(envelope), 'utf8');
-  if (pageBytes > maxBytes) {
-    throw new HistoryReplayLimitError(sessionId, 'bytes', pageBytes, maxBytes);
   }
 }
 
@@ -14364,6 +14347,8 @@ class QwenAgent implements Agent {
 
         return { language: resolvedLanguage, sessions, failed };
       }
+      case SERVE_CONTROL_EXT_METHODS.sessionChapterTitle:
+        return handleChapterTitle(params, this.sessionOrThrow.bind(this));
       case SERVE_CONTROL_EXT_METHODS.sessionRecap:
         return await handleSessionRecap(
           { sessionOrThrow: (id) => this.sessionOrThrow(id) },
