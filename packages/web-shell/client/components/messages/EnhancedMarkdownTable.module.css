@@ -352,15 +352,20 @@
   min-width: 0;
   align-items: center;
   gap: 4px;
-  height: 24px;
-  padding: 0 6px 0 8px;
+  min-height: calc(24px * var(--web-shell-font-scale, 1));
+  height: auto;
+  padding-block: 2px;
+  padding-inline: 8px 6px;
   border: 1px solid color-mix(in srgb, var(--agent-blue-500) 28%, transparent);
   border-radius: 999px;
   background: color-mix(in srgb, var(--agent-blue-500) 10%, transparent);
   color: var(--agent-blue-400, var(--agent-blue-500));
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
-  line-height: 1;
+  line-height: 1.35;
   white-space: nowrap;
   cursor: pointer;
 }
@@ -408,7 +413,7 @@
   display: inline-flex;
   align-items: center;
   width: 128px;
-  height: 26px;
+  height: calc(26px * var(--web-shell-font-scale, 1));
 }
 
 .tableSearchIcon {
@@ -431,7 +436,11 @@
   border-radius: 6px;
   background: var(--card);
   color: var(--foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
   outline: none;
 }
 
