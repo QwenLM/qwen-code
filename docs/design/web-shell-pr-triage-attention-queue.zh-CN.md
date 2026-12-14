@@ -38,6 +38,8 @@
 - **全局 Attention Queue（被动订阅、零额外轮询）**：
   - 通过 `useSyncExternalStore` 订阅 `SessionCatalogStore` 的单调 `pagesVersion`，任意已加载工作区目录页或 live-state 补丁落地时立即刷新。
   - 严格遵守工作区信任边界与宿主锁定：`lockedWorkspaceCwd` 生效时仅聚合锁定工作区，未受信任（untrusted）工作区一律排除。
+  - 每个 `(workspaceCwd, sessionId)` 行按「归属列表优先 → 无 cursor 的列表头优先于续页切片 → commit 序号」排序。cursored 页的行受 cursor 边界围栏，因此后取到的续页切片绝不能把列表头已清除的阻塞态复活；仅存在于续页切片的会话仍会被纳入。
+  - 按需详情读取以条目的稳定 id 为键，因此无关的易变 live-state 补丁不会取消在途补全、让聚焦卡片永久停在加载态。
   - 跨活跃（非归档）会话聚合四类阻塞态：
     1. `permission`（`pendingInteractions` 中 `kind === 'permission'`，或 `isWaitingForPermission === true`）
     2. `question`（`pendingInteractions` 中 `kind === 'user_question'`，或 `isWaitingForUserQuestion === true`）
@@ -47,6 +49,7 @@
 - **PR 交付作战室（跨工作区主动视图）**：
   - 打开作战室页面时，主动加载主工作区（或锁定工作区）及所有已注册可信非主工作区（复用 `useOtherWorkspaceSessions` / `useSessionCatalogQueries`），按 `${workspaceCwd}\0${sessionId}` 去重会话、按 `${workspaceCwd}\0${sessionId}\0${pr.number}` 去重 PR 条目。
   - 过滤纯评审提及的 PR（`pr.source === 'review'`），与 `useChangeOverview.ts` 保持一致。
+  - 施加与 Attention Queue 相同的逐行信任门：由于 daemon 会把其他工作区的活跃行合并进主工作区页，已注册但不受信任的工作区绝不会成为可操作的 triage 卡片、工作区筛选项或会话跳转目标。
 
 ### 2. Attention Queue 顶条与 Queue Mode 聚焦抽屉
 
@@ -99,5 +102,6 @@ PR 状态解析直接复用 `utils/prAttention.ts` 的 `derivePrAttention`，保
 1. **纯模型单测（`triage-model.test.ts`）**：覆盖全部 6 个 PR 分桶、多信号优先级、`source: 'review'` 过滤、确定性排序、跨工作区 Attention Queue 聚合、权限选项解析与全部 worktree 安全分类。
 2. **动作编排单测（`triage-actions.test.ts`）**：覆盖跨工作区 `respondToSessionPermission` 与旧版降级、404 视为已处理、按工作区归档与干净 worktree 移除（`force: false`）、严格跳过 dirty/locked/protected/unknown worktree，以及 unknown/untrusted 工作区拒绝且不回退 primary。
 3. **i18n 对齐与 stub 单测（`triage-messages.test.ts`）**：通过 `getTranslator` 与 `lazyCatalogs` 逐 key 校验 `en`、`zh-CN`、`zh-TW`、`ru`、`ar`，校验参数插值、`zh-TW` 零简体专用字及 transcript stub 为空对象。
-4. **组件 DOM 测试（`AttentionQueue.dom.test.tsx`、`PrTriagePanel.dom.test.tsx`）**：覆盖零阻塞零占位、跨工作区聚合、Queue Mode 按需补全 + 原地审批/拒绝 + 自动推进 + 跳过恢复、6 分桶与工作区筛选、单条/批量刷新、Closeout 预览与 dirty 跳过、44px 触摸热区语义及非英语（`zh-CN`）渲染。
-5. **仓库门禁与真实浏览器截图**：通过 `npm run build`、`npm run typecheck`、`lint`、`format:check`、`scripts/tests/ts-file-size-ratchet.test.js`、`check-test-file-size.mjs`，并在桌面端与手机窄屏（`390×844`）真实浏览器截取前后对比截图验收。
+4. **组件 DOM 测试（`AttentionQueue.dom.test.tsx`、`PrTriagePanel.dom.test.tsx`）**：覆盖零阻塞零占位、跨工作区聚合、Queue Mode 按需补全 + 原地审批/拒绝 + 自动推进 + 跳过恢复、在途补全不被无关 live-state tick 打断、6 分桶与工作区筛选、合并进来的不受信任行被排除出卡片/筛选/跳转、单条/批量刷新、Closeout 预览与 dirty 跳过、44px 触摸热区语义及非英语（`zh-CN`）渲染。
+5. **被动观测存储单测（`session-catalog-store.attention-peek.test.ts`）**：覆盖无 cursor 的列表头优先于后取到的续页切片、仅存于切片的会话仍被纳入、归档查询与归档行被跳过、外来行保留自身工作区归属，以及 live-state 补丁触发 any-page 订阅且两次变更之间快照稳定。
+6. **仓库门禁与真实浏览器截图**：通过 `npm run build`、`npm run typecheck`、`lint`、`format:check`、`scripts/tests/ts-file-size-ratchet.test.js`、`check-test-file-size.mjs`，并在桌面端与手机窄屏（`390×844`）真实浏览器截取前后对比截图验收。

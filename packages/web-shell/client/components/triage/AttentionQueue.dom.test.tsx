@@ -552,4 +552,92 @@ describe('AttentionQueueCoordinator DOM behavior', () => {
       container.querySelector('[data-testid="attention-pr-card"]')?.textContent,
     ).toContain('PR #99');
   });
+
+  it('keeps an in-flight detail hydration alive across unrelated live-state ticks', async () => {
+    await seedWorkspacePage('/repo/beta', [
+      {
+        sessionId: 's-hydr',
+        workspaceCwd: '/repo/beta',
+        displayName: 'Hydrated Task',
+        isWaitingForPermission: true,
+        updatedAt: '2026-12-14T11:00:00.000Z',
+      },
+    ]);
+
+    // Hold the detail read open so a live-state tick lands mid-flight.
+    let resolveStatus: ((value: unknown) => void) | undefined;
+    mockClient.sessionStatus.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveStatus = resolve;
+        }) as ReturnType<typeof mockClient.sessionStatus>,
+    );
+
+    await renderCoordinator();
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="attention-queue-open-btn"]',
+        )
+        ?.click(),
+    );
+    await flush();
+    expect(mockClient.sessionStatus).toHaveBeenCalledTimes(1);
+
+    // An unrelated volatile patch rebuilds the queue items while the read is
+    // still in flight; it must not discard the pending hydration.
+    const store = getSessionCatalogStore(workspaceRef.current.client);
+    act(() => {
+      store.applyLiveState('/repo/beta', [
+        {
+          sessionId: 's-hydr',
+          clientCount: 2,
+          hasActivePrompt: true,
+          isWaitingForPermission: true,
+          isWaitingForUserQuestion: false,
+        },
+      ]);
+    });
+    await flush();
+    expect(mockClient.sessionStatus).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveStatus?.({
+        sessionId: 's-hydr',
+        workspaceCwd: '/repo/beta',
+        displayName: 'Hydrated Task',
+        isWaitingForPermission: true,
+        pendingInteractions: [
+          {
+            kind: 'permission',
+            requestId: 'req-hydr',
+            action: {
+              title: 'Bash: git status',
+              type: 'execute',
+              input: { command: 'git status' },
+            },
+            options: [
+              {
+                optionId: 'allow_once',
+                label: 'Allow once',
+                kind: 'allow_once',
+              },
+            ],
+          },
+        ],
+      });
+      await Promise.resolve();
+    });
+    await flush();
+
+    const card = container.querySelector(
+      '[data-testid="attention-permission-card"]',
+    );
+    expect(card?.textContent).toContain('Bash: git status');
+    expect(
+      container.querySelector(
+        '[data-testid="attention-permission-option-allow_once"]',
+      ),
+    ).not.toBeNull();
+  });
 });

@@ -49,6 +49,13 @@ const { workspaceRef, mockClient } = vi.hoisted(() => {
       primary: false,
       trusted: true,
     },
+    {
+      id: 'ws-u',
+      cwd: '/repo/untrusted',
+      displayName: 'Untrusted',
+      primary: false,
+      trusted: false,
+    },
   ];
   const pagesByCwd = new Map<string, DaemonSessionListPage>();
   const worktreesByCwd = new Map<string, DaemonGitWorktree[]>();
@@ -568,5 +575,50 @@ describe('PrTriagePanel DOM behavior', () => {
     expect(
       container.querySelector('[data-testid="pr-triage-card-101"]'),
     ).toBeNull();
+  });
+
+  it('excludes untrusted-workspace rows that the daemon merged into the primary page', async () => {
+    seedMultiWorkspacePrs();
+    // The daemon can merge another workspace's active rows into the primary
+    // page. An untrusted one must not become an actionable triage card.
+    const primaryPage = mockClient.__pagesByCwd.get('/repo/alpha')!;
+    primaryPage.sessions.push({
+      sessionId: 's-untrusted',
+      workspaceCwd: '/repo/untrusted',
+      displayName: 'Untrusted secret work',
+      updatedAt: '2026-12-14T13:00:00.000Z',
+      prs: [
+        {
+          number: 999,
+          url: 'https://github.com/QwenLM/qwen-code/pull/999',
+          state: 'open',
+          activity: {
+            observedAt: FRESH_AT,
+            commentsObservedAt: FRESH_AT,
+            checks: 'passing',
+            mergeable: 'mergeable',
+            mergeStateStatus: 'clean',
+            reviewDecision: 'approved',
+            unresolvedReviewThreads: 0,
+          },
+        },
+      ],
+    });
+
+    const { onOpenSession } = await renderPanel();
+
+    expect(
+      container.querySelector('[data-testid="pr-triage-card-999"]'),
+    ).toBeNull();
+    expect(container.textContent).not.toContain('Untrusted secret work');
+    const select = container.querySelector<HTMLSelectElement>(
+      '[data-testid="pr-triage-workspace-filter"]',
+    );
+    expect(select?.innerHTML).not.toContain('/repo/untrusted');
+    // Trusted rows from the same merged page still render.
+    expect(
+      container.querySelector('[data-testid="pr-triage-card-101"]'),
+    ).not.toBeNull();
+    expect(onOpenSession).not.toHaveBeenCalled();
   });
 });

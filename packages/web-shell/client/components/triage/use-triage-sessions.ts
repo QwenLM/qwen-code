@@ -142,6 +142,14 @@ export function useAllWorkspaceTriageSessions({
   );
 
   const sessions = useMemo(() => {
+    // The daemon can merge another workspace's active rows into the primary
+    // page, so trust is decided per row rather than per query: an untrusted
+    // workspace must never become an actionable triage card.
+    const allowedCwds = resolveAllowedWorkspaceCwds(
+      workspaces,
+      primaryWorkspaceCwd,
+      lockedWorkspaceCwd,
+    );
     const merged = new Map<string, DaemonSessionSummary>();
     const addList = (
       list: readonly DaemonSessionSummary[],
@@ -151,6 +159,7 @@ export function useAllWorkspaceTriageSessions({
         if (session.isArchived === true) continue;
         const cwd = session.workspaceCwd || defaultCwd;
         if (lockedWorkspaceCwd && cwd !== lockedWorkspaceCwd) continue;
+        if (allowedCwds && !allowedCwds.has(cwd)) continue;
         const normalized =
           session.workspaceCwd === cwd
             ? session
@@ -168,6 +177,7 @@ export function useAllWorkspaceTriageSessions({
     otherWorkspaces.sessions,
     primaryWorkspaceCwd,
     scoped.sessions,
+    workspaces,
   ]);
 
   const loading =

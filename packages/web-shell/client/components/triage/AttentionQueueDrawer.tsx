@@ -247,9 +247,16 @@ export function AttentionQueueDrawer({
       typeof workspace.client.sessionStatus === 'function',
   );
 
+  // Live-state ticks rebuild every queue item, so the read is keyed on the
+  // item's stable id: an unrelated volatile patch must not cancel an in-flight
+  // hydration and leave the card stuck loading.
+  const activeItemRef = useRef(activeItem);
+  activeItemRef.current = activeItem;
+  const activeItemId = activeItem?.id ?? null;
+
   useEffect(() => {
-    if (!needsHydration || !activeItem) return;
-    const targetItem = activeItem;
+    const targetItem = activeItemRef.current;
+    if (!needsHydration || !targetItem) return;
     const gen = ++hydrationGenRef.current;
     setHydratingItemId(targetItem.id);
     setHydrateErrorItemId((prev) => (prev === targetItem.id ? null : prev));
@@ -267,7 +274,7 @@ export function AttentionQueueDrawer({
         setHydratingItemId((prev) => (prev === targetItem.id ? null : prev));
         setHydrateErrorItemId(targetItem.id);
       });
-  }, [activeItem, hydrateNonce, needsHydration, workspace.client]);
+  }, [activeItemId, hydrateNonce, needsHydration, workspace.client]);
 
   const advanceAfter = useCallback(
     (itemId: string) => {

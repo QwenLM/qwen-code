@@ -18,6 +18,7 @@ import {
   TRIAGE_MESSAGES_ZH_TW,
 } from './triage-messages';
 import * as STUB from './triage-messages.transcript-stub';
+import { ATTENTION_ITEM_KINDS, PR_TRIAGE_BUCKETS } from './triage-model';
 
 const SAMPLE_VARS: Record<string, string | number> = {
   done: 2,
@@ -109,6 +110,27 @@ describe('triage-messages i18n parity & transcript stub', () => {
     for (const key of referenced) {
       expect(tEn(key, SAMPLE_VARS), `missing en key ${key}`).not.toBe(key);
       expect(tZh(key, SAMPLE_VARS), `missing zh-CN key ${key}`).not.toBe(key);
+    }
+  });
+
+  it('resolves the template-built bucket and kind label families in every locale', async () => {
+    // Bucket tabs and category chips build their keys from a template literal,
+    // so the static scan above cannot see them.
+    const dynamicKeys = [
+      ...PR_TRIAGE_BUCKETS.map((bucket) => `triage.panel.bucket.${bucket}`),
+      ...ATTENTION_ITEM_KINDS.map((kind) => `triage.attention.kind.${kind}`),
+    ];
+    expect(dynamicKeys).toHaveLength(
+      PR_TRIAGE_BUCKETS.length + ATTENTION_ITEM_KINDS.length,
+    );
+    for (const locale of ['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      await loadLanguage(locale);
+      const t = getTranslator(locale);
+      for (const key of dynamicKeys) {
+        const rendered = t(key, SAMPLE_VARS);
+        expect(rendered, `missing ${key} in ${locale}`).not.toBe(key);
+        expect(rendered.trim().length).toBeGreaterThan(0);
+      }
     }
   });
 });

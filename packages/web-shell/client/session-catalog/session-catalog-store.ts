@@ -583,20 +583,26 @@ export class SessionCatalogStore {
     interface Ranked {
       summary: DaemonSessionSummary;
       directOwner: boolean;
+      head: boolean;
       healthy: boolean;
       commitSeq: number;
       updatedAt: number;
     }
     const byKey = new Map<string, Ranked>();
+    // A cursored page's rows are fenced by the cursor boundary (see
+    // `ownsActivityReorder`), so a later-fetched continuation slice must not
+    // resurrect a blocker the listing head already cleared.
     const outranks = (candidate: Ranked, best: Ranked | undefined): boolean =>
       !best ||
       (candidate.directOwner !== best.directOwner
         ? candidate.directOwner
-        : candidate.commitSeq > best.commitSeq ||
-          (candidate.commitSeq === best.commitSeq &&
-            (candidate.healthy !== best.healthy
-              ? candidate.healthy
-              : candidate.updatedAt >= best.updatedAt)));
+        : candidate.head !== best.head
+          ? candidate.head
+          : candidate.commitSeq > best.commitSeq ||
+            (candidate.commitSeq === best.commitSeq &&
+              (candidate.healthy !== best.healthy
+                ? candidate.healthy
+                : candidate.updatedAt >= best.updatedAt)));
     for (const entry of this.entries.values()) {
       if (entry.query.options.archiveState === 'archived') continue;
       const page = entry.snapshot.page;
@@ -618,6 +624,7 @@ export class SessionCatalogStore {
         const ranked: Ranked = {
           summary,
           directOwner,
+          head: entry.query.options.cursor === undefined,
           healthy,
           commitSeq,
           updatedAt,
