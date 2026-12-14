@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { arPlural, plural, ruPlural } from '../../utils/plural';
+
 type MessageEntry =
   | string
   | ((vars?: Record<string, string | number>) => string);
@@ -30,9 +32,9 @@ export const SPREADSHEET_MESSAGES_EN: Record<string, MessageEntry> = {
   'csv.searchPlaceholder': 'Filter rows…',
   'csv.clearSearch': 'Clear filter',
   'csv.copyTable': 'Copy table',
-  'csv.rowCount': (v) => `${v?.['count'] ?? 0} rows`,
+  'csv.rowCount': (v) => plural(v?.['count'], 'row'),
   'csv.filteredRowCount': (v) =>
-    `${v?.['matched'] ?? 0} / ${v?.['total'] ?? 0} rows`,
+    `${v?.['matched'] ?? 0} / ${plural(v?.['total'], 'row')}`,
   'csv.noMatches': 'No rows match the current filter.',
   'csv.empty': 'This file is empty.',
   'csv.tooLarge':
@@ -150,7 +152,8 @@ export const SPREADSHEET_MESSAGES_RU: Record<string, MessageEntry> = {
   'csv.searchPlaceholder': 'Фильтр строк…',
   'csv.clearSearch': 'Очистить фильтр',
   'csv.copyTable': 'Копировать таблицу',
-  'csv.rowCount': (v) => `Строк: ${v?.['count'] ?? 0}`,
+  'csv.rowCount': (v) =>
+    `${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'строка', 'строки', 'строк')}`,
   'csv.filteredRowCount': (v) =>
     `Найдено ${v?.['matched'] ?? 0} из ${v?.['total'] ?? 0}`,
   'csv.noMatches': 'Нет строк, соответствующих фильтру.',
@@ -190,9 +193,10 @@ export const SPREADSHEET_MESSAGES_AR: Record<string, MessageEntry> = {
   'csv.searchPlaceholder': 'تصفية الصفوف…',
   'csv.clearSearch': 'مسح التصفية',
   'csv.copyTable': 'نسخ الجدول',
-  'csv.rowCount': (v) => `${v?.['count'] ?? 0} صفوف`,
+  'csv.rowCount': (v) =>
+    `${v?.['count'] ?? 0} ${arPlural(v?.['count'], 'صف', 'صف', 'صفان', 'صفوف', 'صفًا', 'صف')}`,
   'csv.filteredRowCount': (v) =>
-    `${v?.['matched'] ?? 0} / ${v?.['total'] ?? 0} صفوف`,
+    `${v?.['matched'] ?? 0} / ${v?.['total'] ?? 0} ${arPlural(v?.['total'], 'صف', 'صف', 'صفان', 'صفوف', 'صفًا', 'صف')}`,
   'csv.noMatches': 'لا توجد صفوف تطابق التصفية الحالية.',
   'csv.empty': 'هذا الملف فارغ.',
   'csv.tooLarge':

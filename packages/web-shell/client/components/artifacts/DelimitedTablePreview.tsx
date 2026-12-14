@@ -10,7 +10,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
@@ -47,11 +46,11 @@ import {
   serializeRowsAsTsv,
 } from './delimited-table-parser';
 import {
-  computeAutoFitSpreadsheetColumnWidth,
   computeSpreadsheetColumnWidths,
   MAX_RESIZED_SPREADSHEET_COL_WIDTH,
   MIN_SPREADSHEET_COL_WIDTH,
 } from './spreadsheet-column-widths';
+import { useSpreadsheetColumnResize } from './useSpreadsheetColumnResize';
 import {
   SpreadsheetCellInspector,
   type InspectedSpreadsheetCell,
@@ -106,7 +105,6 @@ export default function DelimitedTablePreview({
     sourceRowIndex: number;
     col: number;
   }>();
-  const [manualWidths, setManualWidths] = useState<Record<number, number>>({});
   const [tableCopied, setTableCopied] = useState(false);
 
   const onLoadErrorRef = useRef(onLoadError);
@@ -117,7 +115,6 @@ export default function DelimitedTablePreview({
     undefined,
   );
   const copyGenRef = useRef(0);
-  const resizeCleanupRef = useRef<(() => void) | undefined>(undefined);
 
   useEffect(
     () => () => {
@@ -125,26 +122,9 @@ export default function DelimitedTablePreview({
       if (copyTimerRef.current !== undefined) {
         clearTimeout(copyTimerRef.current);
       }
-      resizeCleanupRef.current?.();
     },
     [],
   );
-
-  // Reset interactive view state when opening a different file.
-  useEffect(() => {
-    copyGenRef.current += 1;
-    if (copyTimerRef.current !== undefined) {
-      clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = undefined;
-    }
-    setViewMode('table');
-    setFirstRowHeader(true);
-    setSearchQuery('');
-    setSortState(undefined);
-    setSelectedCoord(undefined);
-    setManualWidths({});
-    setTableCopied(false);
-  }, [workspacePath, artifactVersion]);
 
   useEffect(() => {
     let cancelled = false;
@@ -154,14 +134,7 @@ export default function DelimitedTablePreview({
       const measuredBytes =
         previewSizeBytes ?? new TextEncoder().encode(previewContent).byteLength;
       setSizeBytes(measuredBytes);
-      if (measuredBytes > MAX_DELIMITED_PREVIEW_BYTES) {
-        const message = tRef.current('csv.tooLarge');
-        setContent(null);
-        setError(message);
-        onLoadErrorRef.current?.(message);
-      } else {
-        setContent(previewContent);
-      }
+      setContent(previewContent);
       return undefined;
     }
 
@@ -233,10 +206,13 @@ export default function DelimitedTablePreview({
     attempt,
   ]);
 
+  const overBudget =
+    content !== null && (sizeBytes ?? 0) > MAX_DELIMITED_PREVIEW_BYTES;
+
   const parsed = useMemo(() => {
-    if (content === null) return undefined;
+    if (content === null || overBudget) return undefined;
     return parseDelimitedTable(content, { workspacePath, mimeType });
-  }, [content, workspacePath, mimeType]);
+  }, [content, overBudget, workspacePath, mimeType]);
 
   const headerCells = useMemo<string[]>(() => {
     if (!parsed || parsed.columnCount === 0) return [];
@@ -304,15 +280,45 @@ export default function DelimitedTablePreview({
     });
   }, [parsed, allDataRows, headerCells]);
 
-  const columnWidths = useMemo(
-    () => baseColumnWidths.map((width, col) => manualWidths[col] ?? width),
-    [baseColumnWidths, manualWidths],
+  const getCellText = useCallback(
+    (row: number, col: number) => allDataRows[row]?.cells[col] ?? '',
+    [allDataRows],
+  );
+  const getHeaderText = useCallback(
+    (col: number) => headerCells[col] || excelColumnLabel(col),
+    [headerCells],
   );
 
-  const totalColumnsWidth = useMemo(
-    () => columnWidths.reduce((sum, width) => sum + width, 0),
-    [columnWidths],
-  );
+  const {
+    columnWidths,
+    totalColumnsWidth,
+    handleResizeStart,
+    handleResizeAutoFit,
+    handleResizeKeyDown,
+    resetWidths,
+  } = useSpreadsheetColumnResize({
+    baseColumnWidths,
+    rowCount: allDataRows.length,
+    getCellText,
+    getHeaderText,
+    headerChromePx: SORTABLE_HEADER_CHROME_PX,
+  });
+
+  // Reset interactive view state when opening a different file.
+  useEffect(() => {
+    copyGenRef.current += 1;
+    if (copyTimerRef.current !== undefined) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = undefined;
+    }
+    setViewMode('table');
+    setFirstRowHeader(true);
+    setSearchQuery('');
+    setSortState(undefined);
+    setSelectedCoord(undefined);
+    resetWidths();
+    setTableCopied(false);
+  }, [workspacePath, artifactVersion, resetWidths]);
 
   const handleSortToggle = useCallback((col: number) => {
     setSortState((prev) => {
@@ -325,57 +331,6 @@ export default function DelimitedTablePreview({
       return undefined;
     });
   }, []);
-
-  const handleResizeStart = useCallback(
-    (col: number, event: ReactPointerEvent<HTMLDivElement>) => {
-      event.preventDefault();
-      event.stopPropagation();
-      resizeCleanupRef.current?.();
-      const startX = event.clientX;
-      const startWidth = columnWidths[col] ?? MIN_SPREADSHEET_COL_WIDTH;
-      const onPointerMove = (moveEvent: PointerEvent) => {
-        const nextWidth = Math.min(
-          MAX_RESIZED_SPREADSHEET_COL_WIDTH,
-          Math.max(
-            MIN_SPREADSHEET_COL_WIDTH,
-            Math.round(startWidth + (moveEvent.clientX - startX)),
-          ),
-        );
-        setManualWidths((prev) =>
-          prev[col] === nextWidth ? prev : { ...prev, [col]: nextWidth },
-        );
-      };
-      const cleanup = () => {
-        window.removeEventListener('pointermove', onPointerMove);
-        window.removeEventListener('pointerup', cleanup);
-        window.removeEventListener('pointercancel', cleanup);
-        if (resizeCleanupRef.current === cleanup) {
-          resizeCleanupRef.current = undefined;
-        }
-      };
-      resizeCleanupRef.current = cleanup;
-      window.addEventListener('pointermove', onPointerMove);
-      window.addEventListener('pointerup', cleanup);
-      window.addEventListener('pointercancel', cleanup);
-    },
-    [columnWidths],
-  );
-
-  const handleResizeAutoFit = useCallback(
-    (col: number) => {
-      const nextWidth = computeAutoFitSpreadsheetColumnWidth({
-        col,
-        rowCount: allDataRows.length,
-        getHeaderText: (columnIndex) =>
-          headerCells[columnIndex] || excelColumnLabel(columnIndex),
-        getCellText: (row, columnIndex) =>
-          allDataRows[row]?.cells[columnIndex] ?? '',
-        headerChromePx: SORTABLE_HEADER_CHROME_PX,
-      });
-      setManualWidths((prev) => ({ ...prev, [col]: nextWidth }));
-    },
-    [allDataRows, headerCells],
-  );
 
   const handleCopyTable = useCallback(() => {
     if (!parsed || parsed.columnCount === 0) return;
@@ -501,10 +456,10 @@ export default function DelimitedTablePreview({
                 {normalizedQuery
                   ? t('csv.filteredRowCount', {
                       matched: visibleRows.length.toLocaleString(),
-                      total: allDataRows.length.toLocaleString(),
+                      total: allDataRows.length,
                     })
                   : t('csv.rowCount', {
-                      count: allDataRows.length.toLocaleString(),
+                      count: allDataRows.length,
                     })}
               </span>
             </>
@@ -605,6 +560,10 @@ export default function DelimitedTablePreview({
             {content}
           </pre>
         )
+      ) : overBudget ? (
+        <div role="status" className="p-4 text-sm text-muted-foreground">
+          {t('csv.tooLarge')}
+        </div>
       ) : !parsed || parsed.rows.length === 0 || parsed.columnCount === 0 ? (
         <div className="p-4 text-sm text-muted-foreground">
           {t('csv.empty')}
@@ -648,15 +607,9 @@ export default function DelimitedTablePreview({
                 <colgroup>
                   <col style={{ width: gutterWidth }} />
                   {columnWidths.map((width, c) => (
-                    <col
-                      key={c}
-                      style={
-                        c < columnWidths.length - 1
-                          ? { width: `${width}px` }
-                          : undefined
-                      }
-                    />
+                    <col key={c} style={{ width: `${width}px` }} />
                   ))}
+                  <col />
                 </colgroup>
                 <thead className="sticky top-0 z-20 bg-muted">
                   <tr aria-rowindex={1}>
@@ -727,10 +680,14 @@ export default function DelimitedTablePreview({
                           </button>
                           <div
                             role="separator"
+                            tabIndex={0}
                             aria-orientation="vertical"
                             aria-label={t('spreadsheet.resizeColumn', {
                               column: headerTitle,
                             })}
+                            aria-valuemin={MIN_SPREADSHEET_COL_WIDTH}
+                            aria-valuemax={MAX_RESIZED_SPREADSHEET_COL_WIDTH}
+                            aria-valuenow={columnWidths[col]}
                             onPointerDown={(event) =>
                               handleResizeStart(col, event)
                             }
@@ -739,17 +696,24 @@ export default function DelimitedTablePreview({
                               event.stopPropagation();
                               handleResizeAutoFit(col);
                             }}
-                            className="absolute top-0 right-0 bottom-0 w-2 cursor-col-resize touch-none hover:bg-ring/40"
+                            onKeyDown={(event) =>
+                              handleResizeKeyDown(col, event)
+                            }
+                            className="absolute top-0 right-0 bottom-0 w-2 cursor-col-resize touch-none hover:bg-ring/40 focus-visible:bg-ring/60 focus-visible:outline-none"
                           />
                         </th>
                       );
                     })}
+                    <th
+                      aria-hidden="true"
+                      className="border-b border-border bg-muted"
+                    />
                   </tr>
                 </thead>
                 <tbody>
                   <tr aria-hidden="true">
                     <td
-                      colSpan={parsed.columnCount + 1}
+                      colSpan={parsed.columnCount + 2}
                       style={{
                         height: Math.max(0, (virtualRows[0]?.start ?? 32) - 32),
                         padding: 0,
@@ -783,7 +747,8 @@ export default function DelimitedTablePreview({
                               tabIndex={
                                 isSelected ||
                                 (!selectedCoord &&
-                                  virtualRow.index === 0 &&
+                                  virtualRow.index ===
+                                    (virtualRows[0]?.index ?? 0) &&
                                   col === 0)
                                   ? 0
                                   : -1
@@ -825,12 +790,16 @@ export default function DelimitedTablePreview({
                             </td>
                           );
                         })}
+                        <td
+                          aria-hidden="true"
+                          className="border-b border-border"
+                        />
                       </tr>
                     );
                   })}
                   <tr aria-hidden="true">
                     <td
-                      colSpan={parsed.columnCount + 1}
+                      colSpan={parsed.columnCount + 2}
                       style={{
                         height: Math.max(
                           0,

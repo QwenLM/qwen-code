@@ -175,7 +175,7 @@ export function parseDelimitedTable(
   const commitRow = (): boolean => {
     if (rows.length >= maxRows) {
       truncated = true;
-      truncatedReason = 'rows';
+      truncatedReason ??= 'rows';
       return false;
     }
     const nextColumns = Math.max(columnCount, currentRow.length);
@@ -183,12 +183,12 @@ export function parseDelimitedTable(
       rows.push(currentRow.slice(0, maxCells));
       columnCount = Math.max(0, maxCells);
       truncated = true;
-      truncatedReason = 'cells';
+      truncatedReason ??= 'cells';
       return false;
     }
     if ((rows.length + 1) * nextColumns > maxCells) {
       truncated = true;
-      truncatedReason = 'cells';
+      truncatedReason ??= 'cells';
       return false;
     }
     rows.push(currentRow);
@@ -310,6 +310,9 @@ export function compareDelimitedCells(left: string, right: string): number {
   if (leftNum !== undefined && rightNum !== undefined) {
     return leftNum - rightNum;
   }
+  // Partition numeric vs text to guarantee a total order (no cycles).
+  if (leftNum !== undefined) return -1;
+  if (rightNum !== undefined) return 1;
   return left.localeCompare(right, undefined, {
     numeric: true,
     sensitivity: 'base',

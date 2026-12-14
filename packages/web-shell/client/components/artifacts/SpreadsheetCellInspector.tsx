@@ -144,7 +144,8 @@ export function SpreadsheetCellInspector({
                 </span>
                 <span
                   data-web-shell-cell-formula
-                  className="min-w-0 truncate font-mono text-foreground"
+                  dir="ltr"
+                  className="min-w-0 truncate text-left font-mono text-foreground"
                   title={`=${cell.formula}`}
                   aria-label={`=${cell.formula}`}
                 >
@@ -158,7 +159,8 @@ export function SpreadsheetCellInspector({
                 </span>
                 <span
                   data-web-shell-cell-value
-                  className="max-w-44 shrink-0 truncate text-muted-foreground"
+                  dir="ltr"
+                  className="max-w-44 shrink-0 truncate text-left text-muted-foreground"
                   title={
                     cell.uncalculated
                       ? t('excel.notCalculated')
@@ -178,7 +180,8 @@ export function SpreadsheetCellInspector({
             ) : cell.text ? (
               <span
                 data-web-shell-cell-value
-                className="min-w-0 truncate text-foreground"
+                dir="ltr"
+                className="min-w-0 truncate text-left text-foreground"
                 title={cell.text}
                 aria-label={cell.text}
               >
@@ -321,7 +324,10 @@ export function SpreadsheetCellInspector({
                           : t('spreadsheet.copyFormula')}
                       </Button>
                     </div>
-                    <pre className="max-h-40 overflow-auto rounded-md border border-border bg-muted/50 p-2.5 font-mono text-xs whitespace-pre-wrap break-words text-foreground">
+                    <pre
+                      dir="ltr"
+                      className="max-h-40 overflow-auto rounded-md border border-border bg-muted/50 p-2.5 text-left font-mono text-xs whitespace-pre-wrap break-words text-foreground"
+                    >
                       ={cell.formula}
                     </pre>
                   </div>
@@ -356,7 +362,10 @@ export function SpreadsheetCellInspector({
                       </Button>
                     )}
                   </div>
-                  <pre className="max-h-72 overflow-auto rounded-md border border-border bg-card p-2.5 font-mono text-xs whitespace-pre-wrap break-words text-foreground">
+                  <pre
+                    dir="ltr"
+                    className="max-h-72 overflow-auto rounded-md border border-border bg-card p-2.5 text-left font-mono text-xs whitespace-pre-wrap break-words text-foreground"
+                  >
                     {cell.uncalculated
                       ? t('excel.notCalculated')
                       : cell.text || t('spreadsheet.emptyCell')}

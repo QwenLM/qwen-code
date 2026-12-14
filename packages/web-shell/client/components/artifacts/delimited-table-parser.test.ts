@@ -256,4 +256,27 @@ describe('spreadsheet-column-widths', () => {
       }),
     ).toBe(true);
   });
+
+  it('preserves first-fired truncation reason when multiple caps fire (R1-11)', () => {
+    // 3 columns, maxColumns=2 fires first on row 1, then maxRows=1 fires on row 2.
+    const result = parseDelimitedTable('a,b,c\n1,2,3\n4,5,6', {
+      maxColumns: 2,
+      maxRows: 1,
+    });
+    expect(result.truncated).toBe(true);
+    expect(result.truncatedReason).toBe('columns');
+  });
+
+  it('compareDelimitedCells is a total order over mixed numeric/text (R1-12)', () => {
+    const values = ['1,200', '999', '2,500', '50', '2-3 days'];
+    const sorted = [...values].sort(compareDelimitedCells);
+    // Numeric values sort numerically first, text last.
+    expect(sorted).toEqual(['50', '999', '1,200', '2,500', '2-3 days']);
+    // Transitivity: no cycles.
+    for (let i = 0; i < sorted.length; i++) {
+      for (let j = i + 1; j < sorted.length; j++) {
+        expect(compareDelimitedCells(sorted[i]!, sorted[j]!)).toBeLessThan(0);
+      }
+    }
+  });
 });

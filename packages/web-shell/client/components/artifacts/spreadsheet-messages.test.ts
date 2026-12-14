@@ -78,4 +78,20 @@ describe('spreadsheet and CSV preview messages', () => {
       expect(value).toEqual({});
     }
   });
+
+  it('row-count messages are plural-aware (R1-14)', () => {
+    expect(getTranslator('en')('csv.rowCount', { count: 1 })).toBe('1 row');
+    expect(getTranslator('en')('csv.rowCount', { count: 42 })).toBe('42 rows');
+    expect(
+      getTranslator('en')('csv.filteredRowCount', { matched: 1, total: 1 }),
+    ).toBe('1 / 1 row');
+    expect(getTranslator('ru')('csv.rowCount', { count: 1 })).toContain(
+      'строка',
+    );
+    expect(getTranslator('ru')('csv.rowCount', { count: 5 })).toContain(
+      'строк',
+    );
+    expect(getTranslator('ar')('csv.rowCount', { count: 1 })).toContain('صف');
+    expect(getTranslator('ar')('csv.rowCount', { count: 3 })).toContain('صفوف');
+  });
 });

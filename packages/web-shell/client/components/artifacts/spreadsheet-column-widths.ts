@@ -12,6 +12,7 @@ export const DEFAULT_EMPTY_COL_WIDTH = 96;
 export const MAX_RESIZED_SPREADSHEET_COL_WIDTH = 640;
 
 const DEFAULT_SAMPLE_ROWS = 200;
+const AUTO_FIT_SAMPLE_ROWS = 500;
 const CELL_HORIZONTAL_CHROME_PX = 20;
 const DEFAULT_HEADER_CHROME_PX = 28;
 
@@ -58,7 +59,6 @@ export interface SpreadsheetColumnWidthInput {
   getCellText: (row: number, col: number) => string;
   getHeaderText?: (col: number) => string;
   explicitWidthsPx?: readonly (number | undefined)[];
-  maxSampleRows?: number;
   headerChromePx?: number;
 }
 
@@ -74,10 +74,9 @@ export function computeSpreadsheetColumnWidths({
   getCellText,
   getHeaderText,
   explicitWidthsPx,
-  maxSampleRows = DEFAULT_SAMPLE_ROWS,
   headerChromePx = DEFAULT_HEADER_CHROME_PX,
 }: SpreadsheetColumnWidthInput): number[] {
-  const sampleCount = Math.min(rowCount, maxSampleRows);
+  const sampleCount = Math.min(rowCount, DEFAULT_SAMPLE_ROWS);
   const result: number[] = new Array(columnCount);
 
   for (let col = 0; col < columnCount; col++) {
@@ -136,17 +135,15 @@ export function computeAutoFitSpreadsheetColumnWidth({
   rowCount,
   getCellText,
   getHeaderText,
-  maxSampleRows = 500,
   headerChromePx = DEFAULT_HEADER_CHROME_PX,
 }: {
   col: number;
   rowCount: number;
   getCellText: (row: number, col: number) => string;
   getHeaderText?: (col: number) => string;
-  maxSampleRows?: number;
   headerChromePx?: number;
 }): number {
-  const sampleCount = Math.min(rowCount, maxSampleRows);
+  const sampleCount = Math.min(rowCount, AUTO_FIT_SAMPLE_ROWS);
   const headerText = getHeaderText?.(col) ?? '';
   let maxWidth = headerText
     ? estimateTextWidthPx(headerText) + headerChromePx

@@ -94,11 +94,13 @@ describe('DelimitedTablePreview', () => {
       'Needs "priority" review',
     );
 
-    // Keeps last col auto so gutter stays exact on narrow tables.
+    // Trailing filler col absorbs min-w-full slack so gutter stays exact.
     const cols = [...container.querySelectorAll('colgroup col')];
-    expect(cols).toHaveLength(6);
+    expect(cols).toHaveLength(7);
     expect((cols[0] as HTMLElement).style.width).toContain('max(48px');
     expect((cols.at(-1) as HTMLElement).style.width).toBe('');
+    // All data cols (including last) have explicit widths so resize works.
+    expect((cols[5] as HTMLElement).style.width).not.toBe('');
 
     // Switch to Source view and verify custom sourceRenderer receives verbatim CSV.
     const sourceBtn = [...container.querySelectorAll('button')].find((b) =>
@@ -332,5 +334,46 @@ describe('DelimitedTablePreview', () => {
     expect(container.textContent).toContain('复制表格');
     expect(container.textContent).toContain('共 4 行');
     expect(container.textContent).toContain('点击单元格查看完整内容或公式');
+  });
+
+  it('over-budget in-memory attachment keeps Source view reachable (R1-4)', async () => {
+    await renderPreview({
+      previewContent: 'A,B\n1,2',
+      previewSizeBytes: MAX_DELIMITED_PREVIEW_BYTES + 1,
+    });
+    // Table branch shows the over-budget notice, not a fatal alert.
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.textContent).toContain('10 MiB');
+    // Source view is still reachable.
+    const sourceBtn = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Source'),
+    )!;
+    act(() => sourceBtn.click());
+    expect(container.textContent).toContain('4 MiB');
+  });
+
+  it('keyboard ArrowRight on resize separator grows the column (R1-8)', async () => {
+    await renderPreview();
+    const handle = container.querySelector<HTMLElement>(
+      '[role="separator"][aria-label="Resize column ID"]',
+    )!;
+    expect(handle.getAttribute('tabindex')).toBe('0');
+    expect(handle.getAttribute('aria-valuenow')).toBeTruthy();
+    const colsBefore = [...container.querySelectorAll('colgroup col')];
+    const widthBefore = Number.parseInt(
+      (colsBefore[1] as HTMLElement).style.width,
+      10,
+    );
+    act(() => {
+      handle.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+      );
+    });
+    const colsAfter = [...container.querySelectorAll('colgroup col')];
+    const widthAfter = Number.parseInt(
+      (colsAfter[1] as HTMLElement).style.width,
+      10,
+    );
+    expect(widthAfter).toBe(widthBefore + 16);
   });
 });

@@ -135,7 +135,7 @@ describe('SpreadsheetPreview UX upgrades', () => {
         'tbody tr[data-index] td',
       ),
     ];
-    expect(cells).toHaveLength(4);
+    expect(cells).toHaveLength(5); // 4 data + 1 filler
 
     // 1. Both explicit color + fill preserved.
     expect(cells[0]!.style.color).toBe('rgb(255, 255, 255)');
@@ -178,7 +178,7 @@ describe('SpreadsheetPreview UX upgrades', () => {
     });
 
     const cols = [...container.querySelectorAll<HTMLElement>('colgroup col')];
-    expect(cols).toHaveLength(5);
+    expect(cols).toHaveLength(6); // gutter + 4 data + filler
     // Col 0: explicit width 8 -> 8*8 + 12 = 76px
     expect(cols[1]!.style.width).toBe('76px');
     // Col 1 (narrow content 'OK') < Col 2 (long narrative content)
@@ -187,8 +187,10 @@ describe('SpreadsheetPreview UX upgrades', () => {
     expect(narrowPx).toBeGreaterThanOrEqual(72);
     expect(narrowPx).toBeLessThan(120);
     expect(widePx).toBeGreaterThan(250);
-    // Last col stays auto so gutter never stretches under min-w-full table-fixed.
-    expect(cols[4]!.style.width).toBe('');
+    // All data cols have explicit widths (resize works on every column).
+    expect(cols[4]!.style.width).not.toBe('');
+    // Trailing filler col absorbs min-w-full slack so gutter stays exact.
+    expect(cols[5]!.style.width).toBe('');
 
     // Drag resize on column B separator updates its width.
     const handleB = container.querySelector<HTMLElement>(

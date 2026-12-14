@@ -5,7 +5,6 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { ChevronLeftIcon, ChevronRightIcon, DownloadIcon } from 'lucide-react';
@@ -29,12 +28,12 @@ import {
   type ExcelPreviewSheet,
 } from './excel-preview-types';
 import {
-  computeAutoFitSpreadsheetColumnWidth,
   computeSpreadsheetColumnWidths,
   excelCharWidthToPx,
   MAX_RESIZED_SPREADSHEET_COL_WIDTH,
   MIN_SPREADSHEET_COL_WIDTH,
 } from './spreadsheet-column-widths';
+import { useSpreadsheetColumnResize } from './useSpreadsheetColumnResize';
 import {
   SpreadsheetCellInspector,
   type InspectedSpreadsheetCell,
@@ -383,15 +382,6 @@ function SpreadsheetTable({ sheet }: { sheet: ExcelPreviewSheet }) {
     row: number;
     col: number;
   }>();
-  const [manualWidths, setManualWidths] = useState<Record<number, number>>({});
-  const resizeCleanupRef = useRef<(() => void) | undefined>(undefined);
-
-  useEffect(
-    () => () => {
-      resizeCleanupRef.current?.();
-    },
-    [],
-  );
 
   const baseColumnWidths = useMemo(
     () =>
@@ -405,64 +395,24 @@ function SpreadsheetTable({ sheet }: { sheet: ExcelPreviewSheet }) {
     [sheet],
   );
 
-  const columnWidths = useMemo(
-    () => baseColumnWidths.map((width, col) => manualWidths[col] ?? width),
-    [baseColumnWidths, manualWidths],
-  );
-
-  const totalColumnsWidth = useMemo(
-    () => columnWidths.reduce((sum, width) => sum + width, 0),
-    [columnWidths],
-  );
-
-  const handleResizeStart = useCallback(
-    (col: number, event: ReactPointerEvent<HTMLDivElement>) => {
-      event.preventDefault();
-      event.stopPropagation();
-      resizeCleanupRef.current?.();
-      const startX = event.clientX;
-      const startWidth = columnWidths[col] ?? MIN_SPREADSHEET_COL_WIDTH;
-      const onPointerMove = (moveEvent: PointerEvent) => {
-        const nextWidth = Math.min(
-          MAX_RESIZED_SPREADSHEET_COL_WIDTH,
-          Math.max(
-            MIN_SPREADSHEET_COL_WIDTH,
-            Math.round(startWidth + (moveEvent.clientX - startX)),
-          ),
-        );
-        setManualWidths((prev) =>
-          prev[col] === nextWidth ? prev : { ...prev, [col]: nextWidth },
-        );
-      };
-      const cleanup = () => {
-        window.removeEventListener('pointermove', onPointerMove);
-        window.removeEventListener('pointerup', cleanup);
-        window.removeEventListener('pointercancel', cleanup);
-        if (resizeCleanupRef.current === cleanup) {
-          resizeCleanupRef.current = undefined;
-        }
-      };
-      resizeCleanupRef.current = cleanup;
-      window.addEventListener('pointermove', onPointerMove);
-      window.addEventListener('pointerup', cleanup);
-      window.addEventListener('pointercancel', cleanup);
-    },
-    [columnWidths],
-  );
-
-  const handleResizeAutoFit = useCallback(
-    (col: number) => {
-      const nextWidth = computeAutoFitSpreadsheetColumnWidth({
-        col,
-        rowCount: sheet.rows.length,
-        getHeaderText: (columnIndex) => excelColumnLabel(columnIndex),
-        getCellText: (row, columnIndex) =>
-          sheet.rows[row]?.[columnIndex]?.text ?? '',
-      });
-      setManualWidths((prev) => ({ ...prev, [col]: nextWidth }));
-    },
+  const getCellText = useCallback(
+    (row: number, col: number) => sheet.rows[row]?.[col]?.text ?? '',
     [sheet],
   );
+  const getHeaderText = useCallback((col: number) => excelColumnLabel(col), []);
+
+  const {
+    columnWidths,
+    totalColumnsWidth,
+    handleResizeStart,
+    handleResizeAutoFit,
+    handleResizeKeyDown,
+  } = useSpreadsheetColumnResize({
+    baseColumnWidths,
+    rowCount: sheet.rows.length,
+    getCellText,
+    getHeaderText,
+  });
 
   const inspectedCell = useMemo<InspectedSpreadsheetCell | undefined>(() => {
     if (!selectedCoord) return undefined;
@@ -554,15 +504,9 @@ function SpreadsheetTable({ sheet }: { sheet: ExcelPreviewSheet }) {
           <colgroup>
             <col style={{ width: gutterWidth }} />
             {columnWidths.map((width, c) => (
-              <col
-                key={c}
-                style={
-                  c < columnWidths.length - 1
-                    ? { width: `${width}px` }
-                    : undefined
-                }
-              />
+              <col key={c} style={{ width: `${width}px` }} />
             ))}
+            <col />
           </colgroup>
           <thead className="sticky top-0 z-20 bg-muted">
             <tr aria-rowindex={1}>
@@ -582,27 +526,36 @@ function SpreadsheetTable({ sheet }: { sheet: ExcelPreviewSheet }) {
                     {label}
                     <div
                       role="separator"
+                      tabIndex={0}
                       aria-orientation="vertical"
                       aria-label={t('spreadsheet.resizeColumn', {
                         column: label,
                       })}
+                      aria-valuemin={MIN_SPREADSHEET_COL_WIDTH}
+                      aria-valuemax={MAX_RESIZED_SPREADSHEET_COL_WIDTH}
+                      aria-valuenow={columnWidths[c]}
                       onPointerDown={(event) => handleResizeStart(c, event)}
                       onDoubleClick={(event) => {
                         event.preventDefault();
                         event.stopPropagation();
                         handleResizeAutoFit(c);
                       }}
-                      className="absolute top-0 right-0 bottom-0 w-2 cursor-col-resize touch-none hover:bg-ring/40"
+                      onKeyDown={(event) => handleResizeKeyDown(c, event)}
+                      className="absolute top-0 right-0 bottom-0 w-2 cursor-col-resize touch-none hover:bg-ring/40 focus-visible:bg-ring/60 focus-visible:outline-none"
                     />
                   </th>
                 );
               })}
+              <th
+                aria-hidden="true"
+                className="border-b border-border bg-muted"
+              />
             </tr>
           </thead>
           <tbody>
             <tr aria-hidden="true">
               <td
-                colSpan={sheet.columns + 1}
+                colSpan={sheet.columns + 2}
                 style={{
                   height: Math.max(0, (rows[0]?.start ?? 29) - 29),
                   padding: 0,
@@ -640,7 +593,10 @@ function SpreadsheetTable({ sheet }: { sheet: ExcelPreviewSheet }) {
                         rowSpan={merge?.rowSpan}
                         colSpan={merge?.colSpan}
                         tabIndex={
-                          isSelected || (!selectedCoord && r === 0 && c === 0)
+                          isSelected ||
+                          (!selectedCoord &&
+                            r === (rows[0]?.index ?? 0) &&
+                            c === 0)
                             ? 0
                             : -1
                         }
@@ -679,12 +635,13 @@ function SpreadsheetTable({ sheet }: { sheet: ExcelPreviewSheet }) {
                       </td>
                     );
                   })}
+                  <td aria-hidden="true" className="border-b border-border" />
                 </tr>
               );
             })}
             <tr aria-hidden="true">
               <td
-                colSpan={sheet.columns + 1}
+                colSpan={sheet.columns + 2}
                 style={{
                   height: Math.max(
                     0,
