@@ -95,6 +95,35 @@ function makeHeavyTurnEvents(baseTs: number): DaemonEvent[] {
     }),
   );
   events.push(turnCompleteEvent('heavy-turn', { id: id++ }));
+
+  // Second short single-row turn (no usage/thinking) whose natural content is
+  // ~34 px tall so the >= 43.5 px rendered-height assertion isolates the
+  // coarse-pointer 44 px min-height rule rather than two-row content height.
+  const shortStart = endTs + 60_000;
+  events.push(
+    stampedUpdate(id++, shortStart, {
+      sessionUpdate: 'user_message_chunk',
+      content: { type: 'text', text: '查看 git 状态' },
+    }),
+  );
+  events.push(
+    stampedUpdate(id++, shortStart + 1000, {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call-short-1',
+      toolName: 'run_shell_command',
+      title: 'run_shell_command',
+      kind: 'other',
+      status: 'completed',
+      rawInput: {},
+    }),
+  );
+  events.push(
+    stampedUpdate(id++, shortStart + 3000, {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: '工作树干净。' },
+    }),
+  );
+  events.push(turnCompleteEvent('short-turn', { id: id++ }));
   return events;
 }
 
@@ -118,7 +147,9 @@ test('heavy Chinese turn header wraps cleanly without clipping on iPhone @smoke'
     }),
   );
 
-  const toggle = page.getByRole('button', { name: '展开步骤', exact: true });
+  const toggles = page.getByRole('button', { name: '展开步骤', exact: true });
+  await expect(toggles).toHaveCount(2);
+  const toggle = toggles.first();
   await expect(toggle).toBeVisible();
 
   const label = toggle.locator('[class*="processedLabel"]');
@@ -169,6 +200,7 @@ test('heavy Chinese turn header wraps cleanly without clipping on iPhone @smoke'
       (el) => el.getBoundingClientRect().right > rowRect.right + 1,
     ).length;
     return {
+      minHeight: getComputedStyle(row).minHeight,
       rowHeight: Math.round(rowRect.height * 10) / 10,
       rowRight: rowRect.right,
       labelOverflowPx: labelEl.scrollWidth - labelEl.clientWidth,
@@ -186,6 +218,7 @@ test('heavy Chinese turn header wraps cleanly without clipping on iPhone @smoke'
     };
   });
 
+  expect(geometry.minHeight).toBe('44px');
   expect(geometry.labelOverflowPx).toBeLessThanOrEqual(1);
   expect(geometry.itemOverflows).toBe(0);
   expect(geometry.execRight).toBeLessThanOrEqual(geometry.durationLeft + 1);
@@ -198,6 +231,18 @@ test('heavy Chinese turn header wraps cleanly without clipping on iPhone @smoke'
   expect(geometry.metricsLines).toBe(1);
   expect(geometry.rowHeight).toBeGreaterThanOrEqual(43.5);
   expect(geometry.rowHeight).toBeLessThanOrEqual(66);
+
+  const shortToggle = toggles.nth(1);
+  await expect(shortToggle).toBeVisible();
+  const shortGeometry = await shortToggle.evaluate((row) => ({
+    minHeight: getComputedStyle(row).minHeight,
+    rowHeight: Math.round(row.getBoundingClientRect().height * 10) / 10,
+    hasSummaryMetrics: row.querySelector('[class*="summaryMetrics"]') !== null,
+  }));
+  expect(shortGeometry.hasSummaryMetrics).toBe(false);
+  expect(shortGeometry.minHeight).toBe('44px');
+  expect(shortGeometry.rowHeight).toBeGreaterThanOrEqual(43.5);
+  expect(shortGeometry.rowHeight).toBeLessThanOrEqual(46);
 
   await page.screenshot({
     path: testInfo.outputPath('turn-header-mobile-zh.png'),

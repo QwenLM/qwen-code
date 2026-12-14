@@ -271,20 +271,58 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     expect(labelEn.textContent).not.toContain('6h 11m 22s');
     expect(labelEn.title).toContain('6h 11m 22s');
 
-    // Live turn >= 1h keeps seconds ticking so the active timer never looks frozen.
-    const liveHourStart = Date.now() - (3600 + 6) * 1000;
+    // Exact 3600s (and ceil-to-3600s) finished boundary stays continuous, and
+    // 3601s drops the trailing second in the header while keeping it in title.
+    for (const [elapsedMs, expectedVisible, expectedTitle] of [
+      [3_599_000, '59分59秒', '59分59秒'],
+      [3_599_500, '1小时', '1小时'],
+      [3_600_000, '1小时', '1小时'],
+      [3_601_000, '1小时', '1小时1秒'],
+    ] as const) {
+      const boundaryMsgs: Message[] = [
+        { id: 'u-b', role: 'user', content: 'Boundary', timestamp: 1_000_000 },
+        {
+          id: 'g-b',
+          role: 'tool_group',
+          content: '',
+          timestamp: 1_001_000,
+          tools: [makeTool('t-b', 'read_file')],
+        },
+        {
+          id: 'a-b',
+          role: 'assistant',
+          content: 'Done',
+          timestamp: 1_000_000 + elapsedMs,
+        },
+      ];
+      const boundaryContainer = renderNode(
+        <MessageList messages={boundaryMsgs} isResponding={false} />,
+        'zh-CN',
+      );
+      const boundaryLabel = boundaryContainer.querySelector<HTMLElement>(
+        `.${turnCollapseStyles.processedLabel}`,
+      )!;
+      expect(
+        boundaryLabel.querySelector(`.${turnCollapseStyles.summaryMetrics}`)
+          ?.textContent,
+      ).toBe(` · ${expectedVisible}`);
+      expect(boundaryLabel.title).toContain(expectedTitle);
+    }
+
+    // Live turn crossing 3599s -> 3600s -> 3601s keeps ticking seconds past 1h.
+    const liveCrossingStart = Date.now() - 3_599_000;
     const liveMessages: Message[] = [
       {
         id: 'u2',
         role: 'user',
         content: 'Run checks',
-        timestamp: liveHourStart,
+        timestamp: liveCrossingStart,
       },
       {
         id: 'g2',
         role: 'tool_group',
         content: '',
-        timestamp: liveHourStart + 1000,
+        timestamp: liveCrossingStart + 1000,
         tools: [makeTool('t2', 'run_shell_command')],
       },
     ];
@@ -295,7 +333,16 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     const liveLabel = liveZh.querySelector<HTMLElement>(
       `.${turnCollapseStyles.processedLabel}`,
     )!;
-    expect(liveLabel.textContent).toContain('处理中 1小时6秒');
+    expect(liveLabel.textContent).toContain('处理中 59分59秒');
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(liveLabel.textContent).toContain('处理中 1小时');
+    expect(liveLabel.textContent).not.toContain('处理中 1小时0秒');
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(liveLabel.textContent).toContain('处理中 1小时1秒');
   });
 
   it('keeps seconds for completed turns under one hour', () => {
@@ -383,8 +430,35 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
 
     expect(listCss).toContain('container-name: turn-status;');
     expect(collapseCss).toContain('@container turn-status (max-width: 599px)');
-    expect(collapseCss).toContain('@media (pointer: coarse)');
-    expect(collapseCss).toContain('min-height: 44px;');
+    const coarseStart = collapseCss.search(
+      /@media\s*\(pointer:\s*coarse\)\s*\{/,
+    );
+    expect(coarseStart).toBeGreaterThanOrEqual(0);
+    const openBrace = collapseCss.indexOf('{', coarseStart);
+    let depth = 0;
+    let coarseEnd = -1;
+    for (let i = openBrace; i < collapseCss.length; i++) {
+      if (collapseCss[i] === '{') depth++;
+      else if (collapseCss[i] === '}') {
+        depth--;
+        if (depth === 0) {
+          coarseEnd = i;
+          break;
+        }
+      }
+    }
+    expect(coarseEnd).toBeGreaterThan(openBrace);
+    const coarseBlock = collapseCss.slice(openBrace + 1, coarseEnd);
+    for (const selector of [
+      '\\.collapseRowClickable',
+      '\\.backgroundRoundRow',
+    ]) {
+      expect(coarseBlock).toMatch(
+        new RegExp(
+          `${selector}[^{]*\\{[^}]*min-height:\\s*(?:44px|2\\.75rem)\\s*;`,
+        ),
+      );
+    }
     expect(collapseCss).not.toMatch(
       /\.processedLabel\s*\{[^}]*white-space:\s*nowrap/,
     );
