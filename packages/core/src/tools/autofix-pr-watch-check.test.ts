@@ -518,6 +518,20 @@ describe('the watch-state scan both readers share', () => {
     });
     expect(await probe()).toBeNull();
 
+    // A 12-digit number passes the CLI's task regex by coercion, so its reader
+    // accepts the state — but `assertWatching` compares that number against
+    // the round's string task and refuses. The extraction's string guard is
+    // what keeps the preflight answering the same instead of reading the
+    // number as the watch's own task and letting the round run.
+    writeWatchState({
+      watch: { every: 2, reply: true, instructions: '', task: 123456789012 },
+    });
+    expect(await probe('123456789012')).toMatchObject({
+      action: 'skip',
+      reason: 'task_replaced',
+    });
+    expect(await probe()).toBeNull();
+
     // Every other field the preflight decides on follows the same rule: a
     // value the CLI's reader refuses must not select a skip reason.
     for (const overrides of [

@@ -309,6 +309,11 @@ Implemented in `packages/cli/src/commands/autofix-pr/round.ts`:
      such a value as a task, a stop, or a worktree mode would select a skip
      reason (`task_replaced`, `watch_stopped`, `not_prepared`) that has the
      round delete a live watch's task over a file the CLI would not trust.
+     The task regex coerces its argument, so a 12-digit number is a state the
+     CLI's reader accepts while `assertWatching` still refuses the round's
+     string task against it; the extraction's string guard is what keeps the
+     preflight answering `task_replaced` instead of reading that number as the
+     watch's own task and letting the round run into a helper that refuses.
    - The preflight runs in every approval mode except YOLO and plan.
      `SKILL.md` says so, and extends the quiet scheduled-round rule to the
      refusal shape a YOLO/plan session gets instead (`fix_in_flight`,
@@ -488,7 +493,9 @@ entry-points design (`2026-11-28-web-shell-autofix-pr-entry-points.md`):
    consumption is before the spawn. The task comparison is pinned in both
    directions (`probe('aaaaaaaaaaaa')` against `watch.task: 'aaaaaaaaaaaa'`
    stays null, `'bbbbbbbbbbbb'` answers `task_replaced`), including a state with
-   no `watch` at all, which the CLI's `assertWatching` also refuses.
+   no `watch` at all, which the CLI's `assertWatching` also refuses, and a
+   12-digit numeric task the CLI's regex accepts by coercion but
+   `assertWatching` refuses against the round's string task.
    `SKILL.test.ts` pins the flow-list token
    `autofix_pr(command:schedule,watch:initial)` verbatim. The composite
    tool-layer suite lives in
