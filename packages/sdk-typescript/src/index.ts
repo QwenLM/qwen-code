@@ -272,6 +272,8 @@ export {
   type DaemonSessionShellTaskStatus,
   type DaemonSessionTranscriptPage,
   type DaemonSessionTranscriptPageOptions,
+  type DaemonSessionTurnChapter,
+  type DaemonSessionTurnChapterTitleRequest,
   type DaemonSessionTurnIndexEntry,
   type DaemonSessionTurnIndexPage,
   type DaemonSessionTurnIndexPageOptions,

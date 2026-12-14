@@ -146,6 +146,7 @@ describe.skipIf(process.platform === 'win32')(
         'GITHUB_TOKEN',
         'GH_ENTERPRISE_TOKEN',
         'GITHUB_ENTERPRISE_TOKEN',
+        'REVIEW_IDENTITY_LOGIN',
         'GIT_CONFIG_GLOBAL',
         'GIT_CONFIG_NOSYSTEM',
         'QWEN_CODE_SESSION_ID',
@@ -175,6 +176,9 @@ describe.skipIf(process.platform === 'win32')(
       delete process.env['GITHUB_TOKEN'];
       delete process.env['GH_ENTERPRISE_TOKEN'];
       delete process.env['GITHUB_ENTERPRISE_TOKEN'];
+      // A configured review identity drops `viewer` from the query and adds a
+      // permission read, so the call-count pins must not see the runner's own.
+      delete process.env['REVIEW_IDENTITY_LOGIN'];
       process.env['QWEN_CODE_SESSION_ID'] = 'session-a';
       delete process.env['QWEN_CODE_SERVE'];
 

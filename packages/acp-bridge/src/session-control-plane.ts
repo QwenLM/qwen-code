@@ -17,6 +17,7 @@ import {
   validateSessionDisplayName,
 } from './session-metadata.js';
 import { createTranscriptPageReader } from './local-transcript-read.js';
+import { createSessionChapterTitleHandler } from './session-chapter-title.js';
 import {
   createSameHostStagingManager,
   discardStagedLoadReplayState,
@@ -15905,6 +15906,14 @@ export function createSessionControlPlane(
         endSideRequest();
       }
     },
+
+    generateSessionChapterTitle: createSessionChapterTitleHandler({
+      sessions: byId,
+      resolveTrustedClientId,
+      assertSessionResetNotPending,
+      beginSideRequest,
+      requestSessionStatus,
+    }),
 
     async generateSessionRecap(sessionId) {
       return await runGenerateSessionRecap(titleSuggestionDeps, sessionId);

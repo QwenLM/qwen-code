@@ -1334,6 +1334,8 @@ export interface BridgeSessionSummary {
   sourceType?: string;
   /** Optional source-specific identifier paired with `sourceType`. */
   sourceId?: string;
+  /** List-only hint for bound controllers still awaiting their first run. */
+  scheduledTaskPending?: boolean;
   clientCount: number;
   hasActivePrompt: boolean;
   /** Prompts admitted but not yet finished (running + queued). Flips
@@ -3357,6 +3359,12 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     sessionId: string,
     context?: BridgeClientRequestContext,
   ): Promise<{ sessionId: string; recap: string | null }>;
+
+  generateSessionChapterTitle?(
+    sessionId: string,
+    chapter: { cacheKey: string; dialogue: string },
+    context?: BridgeClientRequestContext,
+  ): Promise<string | null>;
 
   /**
    * Generate a suggested title for a live or persisted (active/archived)
