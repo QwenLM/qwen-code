@@ -52,11 +52,13 @@ import java.util.concurrent.ScheduledFuture;
  * </pre>
  * scripts/rocketmq-lite-broker.sh provisions exactly this for the broker
  * gates.
- * The wake-bootstrap group is shared by every node: the one bootstrap
- * LiteTopic is consumed in order by one member at a time, so its listener
- * only checks SQL and claims, and hands each load to a small pool. The owner
- * group is shared too, and each node subscribes it only to the Sessions its
- * Harness writes (§11).
+ * The wake-bootstrap group is shared by every node: the sharded bootstrap
+ * LiteTopics are each consumed in order by one member at a time (default 16
+ * shards, #14251), so a single node crash holding an unacknowledged wake only
+ * delays its shard while the rest of the cluster activates without waiting;
+ * each listener only checks SQL and claims, and hands each load to a small
+ * pool. The owner group is shared too, and each node subscribes it only to the
+ * Sessions its Harness writes (§11).
  */
 @Configuration
 @ConditionalOnProperty(prefix = "qwen.managed-agent.event-transport",
@@ -136,7 +138,7 @@ public class EventTransportConfiguration {
                 tracer.getIfAvailable(() -> ManagedTracer.NOOP));
     }
 
-    /** The shared wake bootstrap lane: every node subscribes the one LiteTopic. */
+    /** The shared wake bootstrap lane: every node subscribes all bootstrap shard LiteTopics. */
     @Bean(destroyMethod = "close")
     public EventSubscriptions eventTransportWakeBootstrapConsumer(RocketMqEventClients provider,
             ManagedAgentProperties properties, EventTransportConsumer listener,
