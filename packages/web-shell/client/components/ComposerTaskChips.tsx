@@ -193,7 +193,15 @@ export const ComposerTaskChips = forwardRef<
   const [stoppingKeys, setStoppingKeys] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  const [stopError, setStopError] = useState<string | null>(null);
+  const [stopError, setStopError] = useState<{
+    key: string;
+    message: string;
+  } | null>(null);
+  const confirmSurfaceRef = useRef<'chip' | 'row' | null>(null);
+  const pendingStopFocusRef = useRef<{
+    surface: 'chip' | 'row';
+    key: string;
+  } | null>(null);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -252,15 +260,67 @@ export const ComposerTaskChips = forwardRef<
 
   useEffect(() => {
     if (!confirmingStopKey) return;
-    const stillExists = groups.some((group) =>
+    const surface = confirmSurfaceRef.current;
+    const group = groups.find((candidate) =>
+      candidate.tasks.some(
+        (task) => `${task.kind}:${task.id}` === confirmingStopKey,
+      ),
+    );
+    const task = group?.tasks.find(
+      (candidate) => `${candidate.kind}:${candidate.id}` === confirmingStopKey,
+    );
+    const renderable =
+      Boolean(group && task && canStopComposerTask(task)) &&
+      (surface === 'row'
+        ? Boolean(group && group.tasks.length > 1 && openKind === group.kind)
+        : Boolean(group && group.tasks.length === 1));
+    if (!renderable) {
+      confirmSurfaceRef.current = null;
+      pendingStopFocusRef.current = null;
+      setConfirmingStopKey(null);
+    }
+  }, [confirmingStopKey, groups, openKind]);
+
+  useLayoutEffect(() => {
+    if (confirmingStopKey) {
+      const confirmButton =
+        rootRef.current?.querySelector<HTMLButtonElement>(
+          '[data-testid="composer-task-confirm-stop"]',
+        ) ??
+        listRef.current?.querySelector<HTMLButtonElement>(
+          '[data-testid="composer-task-confirm-stop"]',
+        );
+      confirmButton?.focus({ preventScroll: true });
+      return;
+    }
+    const pending = pendingStopFocusRef.current;
+    if (!pending) return;
+    pendingStopFocusRef.current = null;
+    const scope = pending.surface === 'row' ? listRef.current : rootRef.current;
+    if (!scope) return;
+    const target = Array.from(
+      scope.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="composer-task-stop"]',
+      ),
+    ).find(
+      (button) =>
+        button.getAttribute('data-stop-surface') === pending.surface &&
+        button.getAttribute('data-stop-task-key') === pending.key,
+    );
+    target?.focus({ preventScroll: true });
+  }, [confirmingStopKey]);
+
+  useEffect(() => {
+    if (!stopError) return;
+    const taskStillStoppable = groups.some((group) =>
       group.tasks.some(
         (task) =>
-          `${task.kind}:${task.id}` === confirmingStopKey &&
+          `${task.kind}:${task.id}` === stopError.key &&
           canStopComposerTask(task),
       ),
     );
-    if (!stillExists) setConfirmingStopKey(null);
-  }, [confirmingStopKey, groups]);
+    if (!taskStillStoppable) setStopError(null);
+  }, [groups, stopError]);
 
   useEffect(() => {
     if (openKind) {
@@ -310,6 +370,8 @@ export const ComposerTaskChips = forwardRef<
       }
       pointerDownInsideRef.current = false;
       focusedElementRef.current = null;
+      confirmSurfaceRef.current = null;
+      pendingStopFocusRef.current = null;
       setOpenKind(null);
       setConfirmingStopKey(null);
     };
@@ -320,12 +382,16 @@ export const ComposerTaskChips = forwardRef<
         getShadowAwareActiveElement(rootRef.current) ?? document.activeElement;
       if (containsNode(activeElement)) return;
       focusedElementRef.current = null;
+      confirmSurfaceRef.current = null;
+      pendingStopFocusRef.current = null;
       setOpenKind(null);
       setConfirmingStopKey(null);
     };
     const closeOnWindowBlur = () => {
       pointerDownInsideRef.current = false;
       focusedElementRef.current = null;
+      confirmSurfaceRef.current = null;
+      pendingStopFocusRef.current = null;
       setOpenKind(null);
       setConfirmingStopKey(null);
     };
@@ -362,12 +428,19 @@ export const ComposerTaskChips = forwardRef<
     }
   };
 
+  const cancelStopConfirmation = (surface: 'chip' | 'row', key: string) => {
+    confirmSurfaceRef.current = null;
+    pendingStopFocusRef.current = { surface, key };
+    setConfirmingStopKey(null);
+  };
+
   const handleListKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (event.key !== 'Escape') return;
     event.preventDefault();
     event.stopPropagation();
     if (confirmingStopKey) {
-      setConfirmingStopKey(null);
+      const surface = confirmSurfaceRef.current ?? 'row';
+      cancelStopConfirmation(surface, confirmingStopKey);
       return;
     }
     setOpenKind(null);
@@ -380,6 +453,8 @@ export const ComposerTaskChips = forwardRef<
     if (!onCancelTask || !canStopComposerTask(task)) return;
     const key = `${task.kind}:${task.id}`;
     if (stoppingKeys.has(key)) return;
+    confirmSurfaceRef.current = null;
+    pendingStopFocusRef.current = null;
     setConfirmingStopKey(null);
     setStopError(null);
     setStoppingKeys((prev) => {
@@ -391,11 +466,13 @@ export const ComposerTaskChips = forwardRef<
       .then(() => onCancelTask(task))
       .catch((error: unknown) => {
         if (!mountedRef.current) return;
-        setStopError(
-          error instanceof Error && error.message
-            ? error.message
-            : t('bgStatus.composer.stopFailed'),
-        );
+        setStopError({
+          key,
+          message:
+            error instanceof Error && error.message
+              ? error.message
+              : t('bgStatus.composer.stopFailed'),
+        });
       })
       .finally(() => {
         if (!mountedRef.current) return;
@@ -418,7 +495,7 @@ export const ComposerTaskChips = forwardRef<
     const key = `${task.kind}:${task.id}`;
     const label = explainDisplayLabel(taskLabel(task));
     const isStopping = stoppingKeys.has(key);
-    if (confirmingStopKey === key) {
+    if (confirmingStopKey === key && confirmSurfaceRef.current === surface) {
       return (
         <span
           className={styles.confirmGroup}
@@ -454,7 +531,7 @@ export const ComposerTaskChips = forwardRef<
             data-stop-kind={stopKind}
             aria-label={t('bgStatus.composer.cancelConfirmAria')}
             title={t('bgStatus.composer.cancelConfirmAria')}
-            onClick={() => setConfirmingStopKey(null)}
+            onClick={() => cancelStopConfirmation(surface, key)}
             onKeyDown={onKeyDown}
           >
             <XIcon aria-hidden="true" />
@@ -473,6 +550,7 @@ export const ComposerTaskChips = forwardRef<
         data-testid="composer-task-stop"
         data-stop-kind={stopKind}
         data-stop-surface={surface}
+        data-stop-task-key={key}
         disabled={isStopping}
         aria-label={
           isStopping
@@ -484,6 +562,8 @@ export const ComposerTaskChips = forwardRef<
         }
         onClick={() => {
           if (requiresStopConfirmation(task)) {
+            confirmSurfaceRef.current = surface;
+            pendingStopFocusRef.current = null;
             setConfirmingStopKey(key);
             return;
           }
@@ -555,7 +635,8 @@ export const ComposerTaskChips = forwardRef<
     if (event.key === 'Escape' && confirmingStopKey) {
       event.preventDefault();
       event.stopPropagation();
-      setConfirmingStopKey(null);
+      const surface = confirmSurfaceRef.current ?? 'chip';
+      cancelStopConfirmation(surface, confirmingStopKey);
       return;
     }
     if (event.key === 'Escape' && openGroup) {
@@ -686,6 +767,8 @@ export const ComposerTaskChips = forwardRef<
           return;
         }
         focusedElementRef.current = null;
+        confirmSurfaceRef.current = null;
+        pendingStopFocusRef.current = null;
         setOpenKind(null);
         setConfirmingStopKey(null);
       }}
@@ -771,7 +854,7 @@ export const ComposerTaskChips = forwardRef<
               <span className={styles.state} aria-hidden="true">
                 {waiting ? (
                   <CircleAlertIcon />
-                ) : isSingleLocal && kindIcon(group.kind) ? (
+                ) : moving && isSingleLocal && kindIcon(group.kind) ? (
                   kindIcon(group.kind)
                 ) : moving ? (
                   <LoaderCircleIcon className={styles.spinning} />
@@ -874,7 +957,7 @@ export const ComposerTaskChips = forwardRef<
           role="alert"
           data-testid="composer-task-stop-error"
         >
-          {stopError}
+          {stopError.message}
         </div>
       )}
     </div>

@@ -79,6 +79,13 @@ describe('composerTaskHelpers', () => {
 
     // When description merely copies raw command, still strip boilerplate.
     expect(formatShellTaskSummary(chained, chained)).toBe('npm test -- foo');
+    expect(formatShellTaskSummary('umask 077 && ./deploy.sh')).toBe(
+      './deploy.sh',
+    );
+    expect(formatShellTaskSummary('echo $(date; uptime)')).toBe(
+      'echo $(date; uptime)',
+    );
+    expect(formatShellTaskSummary('echo a\\;b')).toBe('echo a\\;b');
   });
 
   it('falls back to original text when a command contains only boilerplate', () => {
@@ -148,5 +155,20 @@ describe('composerTaskHelpers', () => {
     );
     expect(cancelTask).toHaveBeenCalledWith('bg_watch', 'shell');
     expect(onMutated).toHaveBeenCalledOnce();
+  });
+
+  it('surfaces a refused cancellation and does not invoke onMutated', async () => {
+    const cancelTask = vi
+      .fn()
+      .mockResolvedValue({ cancelled: false, reason: 'disabled' });
+    const onMutated = vi.fn();
+    await expect(
+      cancelComposerTask(
+        { cancelTask },
+        makeShell({ id: 'bg_watch' }),
+        onMutated,
+      ),
+    ).rejects.toThrow('disabled');
+    expect(onMutated).not.toHaveBeenCalled();
   });
 });

@@ -6,15 +6,9 @@
 
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 
-export type SessionBackgroundMode =
-  | 'none'
-  | 'background-only'
-  | 'concurrent-background';
-
 export type SidebarBackgroundTagVariant = 'background-only' | 'concurrent';
 
 export interface SessionBackgroundStatus {
-  mode: SessionBackgroundMode;
   backgroundOnly: boolean;
   concurrentBackground: boolean;
   hasBackgroundTasks: boolean;
@@ -29,7 +23,6 @@ export function classifySessionBackgroundState(
   const hasBackgroundTasks = session.hasRunningBackgroundTasks === true;
   if (!hasBackgroundTasks) {
     return {
-      mode: 'none',
       backgroundOnly: false,
       concurrentBackground: false,
       hasBackgroundTasks: false,
@@ -37,7 +30,6 @@ export function classifySessionBackgroundState(
   }
   const backgroundOnly = !session.hasActivePrompt;
   return {
-    mode: backgroundOnly ? 'background-only' : 'concurrent-background',
     backgroundOnly,
     concurrentBackground: !backgroundOnly,
     hasBackgroundTasks: true,

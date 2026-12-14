@@ -12,10 +12,9 @@ import type { DaemonSessionShellTaskStatus } from '@qwen-code/sdk/daemon';
 import type { ACPToolCall } from '../../adapters/types';
 import { I18nProvider } from '../../i18n';
 import { ShellDetailsProvider } from '../../shellDetailsContext';
-import {
-  BackgroundShellCard,
-  parseBackgroundShellMeta,
-} from './BackgroundShellCard';
+import { TranscriptRenderModeProvider } from '../../transcriptRenderMode';
+import { BackgroundShellCard } from './BackgroundShellCard';
+import { parseBackgroundShellMeta } from './backgroundShellMeta';
 import {
   BackgroundShellCard as StubBackgroundShellCard,
   BackgroundShellSummaryBadge as StubBackgroundShellSummaryBadge,
@@ -92,6 +91,67 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
         'export PATH="/opt/node/bin:$PATH" && node ~/.qwen/scripts/gh-pr-watch.mjs 20346',
       remainingOutput: '',
     });
+  });
+
+  it('hides bare producer banner strings without rendering a pre note', () => {
+    const startedTool = makeBgShellTool({
+      rawOutput: 'Background shell bg_watch01 started (pid 98765).',
+    });
+    const promotedTool = makeBgShellTool({
+      rawOutput: 'Promoted to background: bg_watch01',
+    });
+    const startedMeta = parseBackgroundShellMeta(startedTool);
+    const promotedMeta = parseBackgroundShellMeta(promotedTool);
+    expect(startedMeta?.remainingOutput).toBe('');
+    expect(startedMeta?.pid).toBe('98765');
+    expect(promotedMeta?.remainingOutput).toBe('');
+
+    // Genuine output lines that merely look like metadata are preserved.
+    const rawOutputProbe = makeBgShellTool({
+      rawOutput:
+        'Background shell bg_watch01 started (pid 98765).\npid: 4242\noutput file: ./build.log\nzip done',
+    });
+    expect(parseBackgroundShellMeta(rawOutputProbe)?.remainingOutput).toBe(
+      'pid: 4242\noutput file: ./build.log\nzip done',
+    );
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    for (const tool of [startedTool, promotedTool]) {
+      act(() => {
+        root!.render(
+          <I18nProvider language="en">
+            <BackgroundShellCard tool={tool} />
+          </I18nProvider>,
+        );
+      });
+      expect(container.querySelector('pre')).toBeNull();
+    }
+  });
+
+  it('renders live pid and output file over parsed metadata', () => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const liveTask = makeLiveShellTask({
+      pid: 55555,
+      outputFile: '/tmp/live-shell.log',
+    });
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <ShellDetailsProvider
+            onOpen={vi.fn().mockResolvedValue(true)}
+            getTask={() => liveTask}
+          >
+            <BackgroundShellCard tool={makeBgShellTool()} />
+          </ShellDetailsProvider>
+        </I18nProvider>,
+      );
+    });
+    expect(container.textContent).toContain('55555');
+    expect(container.textContent).toContain('/tmp/live-shell.log');
   });
 
   it('renders live running elapsed time, updates on timer ticks, hides CLI boilerplate, and opens ShellTaskDetail', async () => {
@@ -274,6 +334,77 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
     });
     expect(container.querySelector('button')).toBeNull();
     expect(container.textContent).toContain('Shell · bg_watch01 · PID 98765');
+    expect(container.textContent).toContain('/tmp/qwen-shell-bg_watch01.log');
     expect(container.textContent).not.toContain('/tasks');
+  });
+
+  it('renders exactly one background-shell badge for a single tool group with thoughts and in document mode', () => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const bgTool = makeBgShellTool();
+    const renderWithMode = (
+      thoughts:
+        | { id?: string; content: string; isStreaming?: boolean }[]
+        | undefined,
+      mode: 'interactive' | 'document',
+    ) => {
+      act(() => {
+        root!.render(
+          <I18nProvider language="en">
+            <TranscriptRenderModeProvider value={mode}>
+              <ToolGroup
+                key={`${mode}-${thoughts ? 'thoughts' : 'no-thoughts'}`}
+                tools={[bgTool]}
+                thoughts={thoughts}
+              />
+            </TranscriptRenderModeProvider>
+          </I18nProvider>,
+        );
+      });
+    };
+
+    renderWithMode(undefined, 'interactive');
+    const summaryButton = container.querySelector(
+      'button[class*="chatSummary"]',
+    ) as HTMLButtonElement;
+    act(() => summaryButton.click());
+    expect(
+      container.querySelectorAll('[data-testid="bg-shell-summary-badge"]'),
+    ).toHaveLength(1);
+
+    renderWithMode([{ id: 't-1', content: 'planning' }], 'interactive');
+    const thoughtsButton = container.querySelector(
+      'button[class*="chatSummary"]',
+    ) as HTMLButtonElement;
+    act(() => thoughtsButton.click());
+    expect(
+      container.querySelectorAll('[data-testid="bg-shell-summary-badge"]'),
+    ).toHaveLength(1);
+
+    renderWithMode(undefined, 'document');
+    expect(
+      container.querySelectorAll('[data-testid="bg-shell-summary-badge"]'),
+    ).toHaveLength(1);
+    expect(container.textContent).toContain('Shell · bg_watch01');
+
+    renderWithMode([{ id: 't-1', content: 'planning' }], 'document');
+    expect(
+      container.querySelectorAll('[data-testid="bg-shell-summary-badge"]'),
+    ).toHaveLength(1);
+  });
+
+  it('renders the plain-text shell badge in the transcript stub', () => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <StubBackgroundShellSummaryBadge tool={makeBgShellTool()} />
+        </I18nProvider>,
+      );
+    });
+    expect(container.textContent).toBe('Shell · bg_watch01');
   });
 });

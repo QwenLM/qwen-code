@@ -14,69 +14,9 @@ import {
 } from '../../shellDetailsContext';
 import { useSharedNow } from '../../hooks/useSharedNow';
 import { formatRuntime } from '../../utils/formatRuntime';
-import { formatShellTaskSummary } from '../composer/composerTaskHelpers';
-import { extractText } from './toolFormatting';
+import { parseBackgroundShellMeta } from './backgroundShellMeta';
 import { useI18n } from '../../i18n';
 import styles from './BackgroundShellCard.module.css';
-
-export interface BackgroundShellMeta {
-  taskId: string;
-  pid?: string;
-  outputFile?: string;
-  summary: string;
-  command: string;
-  remainingOutput: string;
-}
-
-const PID_LINE_RE = /^(?:pid|PID):\s*(\d+)\s*$/m;
-const PID_INLINE_RE = /\b(?:PID:\s*|pid\s+)(\d+)\b/i;
-const OUTPUT_FILE_RE =
-  /^(?:output file|Output snapshot at promote time saved to):\s*(.+?)\s*$/im;
-const CLI_BOILERPLATE_LINE_RE =
-  /^(?:To inspect:|Status file(?:\s*\([^)]*\))?:|To check status without reading|To stop the now-background process:|Process has already exited;\s*no\s+`?task_stop`?\s+needed|Background shell started\.?$)/i;
-const CLI_TUI_HINT_FRAGMENT_RE =
-  /Background tasks dialog|focus the footer Background tasks pill|↓ \+ Enter on the footer pill/i;
-const STRUCTURED_FIELD_LINE_RE =
-  /^(?:id|pid|output file|Output snapshot at promote time saved to):\s*/i;
-
-export function parseBackgroundShellMeta(
-  tool: ACPToolCall,
-): BackgroundShellMeta | undefined {
-  const taskId = backgroundShellTaskId(tool);
-  if (!taskId) return undefined;
-
-  const rawText =
-    typeof tool.rawOutput === 'string'
-      ? tool.rawOutput
-      : extractText(tool) || '';
-  const pidMatch = PID_LINE_RE.exec(rawText) ?? PID_INLINE_RE.exec(rawText);
-  const outputFileMatch = OUTPUT_FILE_RE.exec(rawText);
-
-  const remainingLines = rawText
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => {
-      if (!line) return false;
-      if (CLI_BOILERPLATE_LINE_RE.test(line)) return false;
-      if (CLI_TUI_HINT_FRAGMENT_RE.test(line)) return false;
-      if (STRUCTURED_FIELD_LINE_RE.test(line)) return false;
-      return true;
-    });
-
-  const command =
-    typeof tool.args?.command === 'string' ? tool.args.command : '';
-  const description =
-    typeof tool.args?.description === 'string' ? tool.args.description : '';
-
-  return {
-    taskId,
-    pid: pidMatch?.[1],
-    outputFile: outputFileMatch?.[1],
-    summary: formatShellTaskSummary(command, description) || taskId,
-    command: command.trim(),
-    remainingOutput: remainingLines.join('\n'),
-  };
-}
 
 export function BackgroundShellSummaryBadge({
   tool,
@@ -274,7 +214,7 @@ export function BackgroundShellCard({
       requestRef,
       async () => {
         try {
-          return await shellDetails.onOpen({ taskId: meta.taskId, tool });
+          return await shellDetails.onOpen({ taskId: meta.taskId });
         } finally {
           if (mountedRef.current) setOpening(false);
         }

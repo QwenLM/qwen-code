@@ -18,11 +18,9 @@ import type {
   DaemonSessionShellTaskStatus,
   DaemonSessionTaskWithWorkflowStatus,
 } from '@qwen-code/sdk/daemon';
-import type { ACPToolCall } from './adapters/types';
 
 export interface OpenShellDetailsRequest {
   taskId: string;
-  tool?: ACPToolCall;
 }
 
 export type OpenShellDetails = (
@@ -144,8 +142,6 @@ export interface UseShellDetailsValueOptions {
   sessionId: string | undefined;
   sessionActions: DaemonSessionActions;
   onOpenShell: ShellDetailsOpener | undefined;
-  canStillApply?: (capturedSessionId: string) => boolean;
-  onOpened?: () => void;
 }
 
 export function useShellDetailsValue({
@@ -153,8 +149,6 @@ export function useShellDetailsValue({
   sessionId,
   sessionActions,
   onOpenShell,
-  canStillApply,
-  onOpened,
 }: UseShellDetailsValueOptions): ShellDetailsContextValue | undefined {
   const taskMap = useMemo(() => {
     const map = new Map<string, DaemonSessionShellTaskStatus>();
@@ -178,9 +172,6 @@ export function useShellDetailsValue({
     async ({ taskId }) => {
       const capturedSessionId = sessionIdRef.current;
       if (!capturedSessionId || !onOpenShell) return false;
-      const isCurrent = () =>
-        sessionIdRef.current === capturedSessionId &&
-        (canStillApply ? canStillApply(capturedSessionId) : true);
       let task = taskMapRef.current.get(taskId);
       if (!task && sessionActions.getTasks) {
         try {
@@ -193,12 +184,11 @@ export function useShellDetailsValue({
           return false;
         }
       }
-      if (!task || !isCurrent()) return false;
-      onOpened?.();
+      if (!task || sessionIdRef.current !== capturedSessionId) return false;
       onOpenShell(task, capturedSessionId, sessionActions);
       return true;
     },
-    [canStillApply, onOpenShell, onOpened, sessionActions],
+    [onOpenShell, sessionActions],
   );
 
   return useMemo(() => {

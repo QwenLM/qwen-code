@@ -14,38 +14,68 @@ const SHELL_BOILERPLATE_LINE_RE =
 const LEADING_ENV_ASSIGNMENT_RE =
   /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s]+)\s+)+/;
 const LEADING_BOILERPLATE_SEGMENT_RE =
-  /^(?:export\s+.+|set\s+[-+].+|shopt\s+[-+].+|unset\s+.+|cd\s+.+)$/;
+  /^(?:export\s+.+|set\s+[-+].+|shopt\s+[-+].+|unset\s+.+|umask\s+.+|cd\s+.+)$/;
 
 function splitChainedSegments(line: string): string[] {
   const segments: string[] = [];
   let current = '';
-  let quote: '"' | "'" | null = null;
+  let quote: '"' | "'" | '`' | null = null;
+  let substitutionDepth = 0;
+  let expectSubstitution = false;
   for (let i = 0; i < line.length; i++) {
     const ch = line[i]!;
     if (quote) {
       current += ch;
-      if (ch === '\\' && quote === '"' && i + 1 < line.length) {
+      if (quote === '"' && ch === '\\' && i + 1 < line.length) {
         current += line[++i]!;
       } else if (ch === quote) {
         quote = null;
       }
       continue;
     }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
+    if (ch === '\\' && i + 1 < line.length) {
+      current += ch + line[++i]!;
+      expectSubstitution = false;
+      continue;
+    }
+    if (ch === '$') {
+      current += ch;
+      expectSubstitution = true;
+      continue;
+    }
+    if (ch === '(') {
+      if (expectSubstitution || substitutionDepth > 0) {
+        substitutionDepth += 1;
+      }
+      expectSubstitution = false;
       current += ch;
       continue;
     }
-    if (ch === '&' && line[i + 1] === '&') {
-      segments.push(current.trim());
-      current = '';
-      i += 1;
+    if (ch === ')' && substitutionDepth > 0) {
+      substitutionDepth -= 1;
+      expectSubstitution = false;
+      current += ch;
       continue;
     }
-    if (ch === ';') {
-      segments.push(current.trim());
-      current = '';
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+      expectSubstitution = false;
+      current += ch;
       continue;
+    }
+    expectSubstitution = false;
+    if (substitutionDepth === 0) {
+      if (ch === '&' && line[i + 1] === '&') {
+        segments.push(current.trim());
+        current = '';
+        i += 1;
+        continue;
+      }
+      if (ch === ';') {
+        segments.push(current.trim());
+        current = '';
+        continue;
+      }
     }
     current += ch;
   }
@@ -173,6 +203,11 @@ export async function cancelComposerTask(
   onMutated?: () => void,
 ): Promise<void> {
   if (!actions?.cancelTask || !canStopComposerTask(task)) return;
-  await actions.cancelTask(task.id, task.kind);
+  const result = await actions.cancelTask(task.id, task.kind);
+  if (!result.cancelled) {
+    const reasonValue = (result as { reason?: unknown }).reason;
+    const reason = typeof reasonValue === 'string' ? reasonValue.trim() : '';
+    throw new Error(reason || undefined);
+  }
   onMutated?.();
 }

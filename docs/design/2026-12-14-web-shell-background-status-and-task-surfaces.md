@@ -44,8 +44,8 @@ Today, four presentation gaps force operators to hover tooltips or jump across p
 ### 1. Sidebar and Session Details: Background-Only Readability & Time-Basis Separation
 
 - **New pure helper** `packages/web-shell/client/utils/session-background-status.ts`:
-  - `classifySessionBackgroundState(session)` classifies a session into `'none' | 'background-only' | 'concurrent-background'` and exposes `backgroundOnly`, `concurrentBackground`, and `hasBackgroundTasks`.
-  - `shouldShowSidebarBackgroundTag(opts)` decides when to render a non-hover compact dual-channel badge (icon + short text + semantic tint) in the sidebar row.
+  - `classifySessionBackgroundState(session)` exposes `backgroundOnly`, `concurrentBackground`, and `hasBackgroundTasks`.
+  - `getSidebarBackgroundTagVariant(opts)` decides whether to render a non-hover compact dual-channel badge (icon + short text + semantic tint), and `getSidebarBackgroundTagKeys(variant)` maps the variant to its localized short/accessible keys.
   - `resolveLastChatTimestamp(session)` picks `session.lastUserPromptAt ?? session.recencyAt` as the main-conversation time basis without falling back to maintenance timestamps.
 - **`WebShellSidebar.tsx` (net `<= 40` lines) & `WebShellSidebar.module.css`**:
   - Preserve existing left status dots (`data-web-shell-session-background-running`, `data-web-shell-session-running`, unread precedence, and CSS hover rules).
@@ -55,18 +55,18 @@ Today, four presentation gaps force operators to hover tooltips or jump across p
 - **`SessionDetailsTooltip.tsx`**:
   - Keep existing status precedence and dot classes intact (`Background tasks running`, `Running · Background tasks running`, `Needs approval · ...`, etc.).
   - When `hasRunningBackgroundTasks` is true, explicitly separate the main-chat time basis from live background status:
-    - Display a dedicated `data-web-shell-session-last-chat-time` row when a conversation timestamp (`time` or resolved `lastUserPromptAt`/`recencyAt`) is present, labeled `Last chat · <time>` (with `Main chat idle` context in `background-only` mode, never containing capitalized `Running` or `Finished` to avoid confusion and preserve precedence contracts).
+    - Display a dedicated `data-web-shell-session-last-chat-time` row when a conversation timestamp is present: prefer the resolved `lastUserPromptAt`/`recencyAt` value and fall back to the caller's `time` only when neither semantic timestamp exists, labeled `Last chat · <time>` (with `Main chat idle` context in `background-only` mode, never containing capitalized `Running` or `Finished` to avoid confusion and preserve precedence contracts).
     - Keep the background task status row distinct so operators immediately see "last conversation 2h ago" vs "background tasks still running".
 
 ### 2. `ComposerTaskChips`: Single-Task Summary, Live Ticker, and Inline Quick Stop
 
 - **New helper module** `packages/web-shell/client/components/composer/composerTaskHelpers.ts`:
-  - `formatShellTaskSummary(command, description)`: prefers trimmed `description` when distinct from raw command; otherwise strips leading blank/comment lines and shell boilerplate (`export ...`, `set -...`, `shopt ...`, leading `cd ... &&`, leading `KEY=val` assignments) to surface the actual command.
+  - `formatShellTaskSummary(command, description)`: prefers trimmed `description` when distinct from raw command; otherwise strips leading blank/comment lines and shell boilerplate (`export ...`, `set -...`, `shopt ...`, `umask ...`, leading `cd ... &&`, leading `KEY=val` assignments) using a quote-, escape-, and `$(...)`-aware segment scanner so commands such as `echo $(date; uptime)` and `echo a\;b` are preserved intact.
   - `getComposerTaskTitle(task)`: resolves human-readable summary across shell, monitor, agent, workflow, sub-session, and remote-run tasks.
   - `canStopComposerTask(task)` & `requiresStopConfirmation(task)`: identifies stoppable tasks (`running` shell/monitor, `running`/`paused` agent, `running`/`pausing`/`paused` workflow) and flags blocking foreground agents/workflows (`(kind === 'agent' || kind === 'workflow') && isBackgrounded === false`).
   - `isBackgroundChipTask(task)`: identifies genuinely backgrounded single-task chips (`shell`, `monitor`, or `isBackgrounded === true` agent/workflow) so their compact `BG` badge stays fixed-width across idle/streaming transitions while shifting to amber highlight when `mainPromptIdle` is true.
   - `formatComposerTaskDuration(task, now)`: computes live elapsed time for running tasks (`Math.max(runtimeMs ?? 0, now - startTime)`) and fixed duration for paused/settled snapshots.
-  - `cancelComposerTask(actions, task, onMutated)`: invokes `actions.cancelTask(task.id, task.kind)` and triggers a background task refresh.
+  - `cancelComposerTask(actions, task, onMutated)`: invokes `actions.cancelTask(task.id, task.kind)`, rejects and surfaces a `{ cancelled: false }` refusal so the chip displays the error, and triggers a background task refresh on success.
 - **`ComposerTaskChips.tsx` & `ComposerTaskChips.module.css`**:
   - Accept optional `onCancelTask?: (task: ComposerChipTask) => Promise<void> | void` and `mainPromptIdle?: boolean`.
   - Enable `useSharedNow` whenever a single-task chip is running OR an expanded multi-task list has a running task.
@@ -82,11 +82,11 @@ Today, four presentation gaps force operators to hover tooltips or jump across p
 
 - **New context** `packages/web-shell/client/shellDetailsContext.tsx`:
   - Mirrors `monitorDetailsContext.tsx`: exports `ShellDetailsProvider`, `useShellDetails`, `ShellDetailsOpenerProvider`, `useShellDetailsOpener`, and `useShellDetailsValue`.
-  - `ShellDetailsContextValue` provides `onOpen({ taskId, tool }) => Promise<boolean>` and `getTask(taskId) => DaemonSessionShellTaskStatus | undefined`.
-  - `useShellDetailsValue` resolves a task from the live snapshot map first, falls back to `sessionActions.getTasks()` if absent, enforces session-owner guards across session switches, and triggers task refresh upon opening.
+  - `ShellDetailsContextValue` provides `onOpen({ taskId }) => Promise<boolean>` and `getTask(taskId) => DaemonSessionShellTaskStatus | undefined`.
+  - `useShellDetailsValue` resolves a task from the live snapshot map first, falls back to `sessionActions.getTasks()` if absent, and enforces session-owner guards across session switches.
   - `ShellDetailsOpenerProvider` lets `App.tsx` pass `openShellPanel` down to nested `ChatPane` instances (including inside `SplitView`) without modifying `SplitView.tsx`.
-- **New component** `packages/web-shell/client/components/messages/BackgroundShellCard.tsx` (+ `.module.css` + `.transcript-stub.tsx`):
-  - `parseBackgroundShellMeta(tool)` uses `backgroundShellTaskId(tool)` to identify background shell tool calls, extracts `taskId`, `pid`, `outputFile`, and strips CLI TUI boilerplate lines (`To inspect: /tasks ...`, `focus the footer Background tasks pill...`, `↓ + Enter on the footer pill...`, `To stop the now-background process: ...`).
+- **New component** `packages/web-shell/client/components/messages/BackgroundShellCard.tsx` (+ `.module.css` + `.transcript-stub.tsx`) and shared parser `backgroundShellMeta.ts`:
+  - `parseBackgroundShellMeta(tool)` uses `backgroundShellTaskId(tool)` to identify background shell tool calls, extracts `taskId`, `pid`, `outputFile`, strips CLI TUI guidance (`To inspect: /tasks ...`, `focus the footer Background tasks pill...`, `↓ + Enter on the footer pill...`, `To stop the now-background process: ...`) and bare producer banners (`Background shell <id> started (pid …).`, `Promoted to background: <id>`), and preserves genuine output lines that merely look like metadata such as `pid: 4242` or `output file: ...` unless the entire payload is the known metadata envelope.
   - Interactive mode renders:
     - Live status badge from `useShellDetails()?.getTask(taskId)`:
       - `running`: live status + `useSharedNow` ticking elapsed time;
@@ -94,31 +94,31 @@ Today, four presentation gaps force operators to hover tooltips or jump across p
       - `failed`: failed + exit code / error;
       - `cancelled`: stopped;
       - unavailable snapshot: graceful fallback `Background shell · <taskId>` (never falsely implies still running).
-    - Structured metadata row (`id`, `pid`, truncated `output file` with full title) and filtered remaining non-boilerplate output if any.
-    - Direct button to open `ShellTaskDetail` via `shellDetails.onOpen({ taskId, tool })`, with in-flight deduplication and graceful fallback notice if unavailable.
-  - Compact summary badge (`BackgroundShellSummaryBadge`) displays live status next to the tool summary line without nesting interactive buttons.
-  - Document export mode (`documentMode` and `BackgroundShellCard.transcript-stub.tsx`) degrades to lightweight plain-text metadata (`Background shell · <id>`, `pid`, `output file`) with CLI boilerplate stripped and zero interactive dependencies.
+    - Structured metadata row (`id`, live `pid` / parsed fallback `pid`, truncated `output file` with full title) and filtered remaining non-boilerplate output only when present.
+    - Direct button to open `ShellTaskDetail` via `shellDetails.onOpen({ taskId })`, with in-flight deduplication and graceful fallback notice if unavailable.
+  - Compact summary badge (`BackgroundShellSummaryBadge`) is rendered once per background shell tool (inside `SingleToolSummary` when the row header is hidden, otherwise in the row header) and displays live status without nesting interactive buttons.
+  - Document export mode (`documentMode` and `BackgroundShellCard.transcript-stub.tsx`) degrades to lightweight plain-text metadata (`Background shell · <id>`, `pid`, `output file`) and a plain-text summary badge (`Shell · <id>`), sharing `parseBackgroundShellMeta` from `backgroundShellMeta.ts` with zero interactive dependencies.
 - **`ToolGroup.tsx` (net `<= 35` lines)**, **`ChatPane.tsx`**, **`App.tsx` (net `<= 18` lines)**:
-  - `ToolGroup.tsx` integrates `BackgroundShellSummaryBadge` in `SingleToolSummary` and `BackgroundShellCard` in `ToolLine` for shell calls with a `backgroundShellTaskId`.
-  - `ChatPane.tsx` mounts `ShellDetailsProvider` backed by its `sessionTasks` + `actions` + `onOpenShell ?? useShellDetailsOpener()`.
-  - `App.tsx` mounts `ShellDetailsOpenerProvider` and `ShellDetailsProvider` around the main chat pane.
+  - `ToolGroup.tsx` integrates `BackgroundShellSummaryBadge` once in `SingleToolSummary` / row header and `BackgroundShellCard` in `ToolLine` for shell calls with a `backgroundShellTaskId`.
+  - `ChatPane.tsx` mounts `OptionalShellDetailsProvider` backed by its `sessionTasks` + `actions` + inherited `useShellDetailsOpener()`.
+  - `App.tsx` mounts `ShellDetailsOpenerProvider` and `SessionShellDetailsProvider` around the main chat pane.
 
 ### 4. `SubagentDetail` Top Overview Bar, `paused` Closure, and Locate in Chat
 
 - **New component** `packages/web-shell/client/components/artifacts/SubagentOverviewBar.tsx` (+ `.module.css`):
-  - Also exports `SubagentDetailHostProvider` and `useSubagentDetailHost()`, allowing `App.tsx` to supply `agentTasks`, `onLocateToolCall`, and `onCancelAgentTask` to `SubagentDetail` without modifying `ArtifactPanel.tsx`.
+  - Also exports `SubagentDetailHostProvider` and `useSubagentDetailHost()`, allowing `App.tsx` to supply `sessionId`, `agentTasks`, `onLocateToolCall`, and `onCancelAgentTask` to `SubagentDetail` without modifying `ArtifactPanel.tsx`.
   - Renders a compact metrics bar below the header title row containing:
     - Elapsed / total duration (`useSharedNow` while `running`/`pending`, static duration when `paused`/terminal);
-    - Tool call count (from `agentTask.stats.toolUses`, `rootTool` task execution record, or `subTools`);
-    - Token consumption with input / output / cache breakdown when available, falling back cleanly to total tokens;
+    - Tool call count (from `agentTask.stats.toolUses`, `executionSummary.totalToolCalls`, `subTools`, or transcript tool count);
+    - Token consumption derived from `executionSummary` (`totalTokens`, or input + output + thought tokens — never adding `cachedTokens`, which is a subset of input), falling back cleanly to total tokens;
     - Nesting level and parent badge (`depth` / `parentName`) and `[blocking]` tag when `isBackgrounded === false` (from `agentTask` or `rootTool`);
     - Current activity hint when active (`agentTask.recentActivities` latest entry or `getAgentCurrentToolHint(rootTool, t)`).
   - Handles `paused` state closure:
     - Renders a callout showing `agentTask.resumeBlockedReason` (or generic paused guidance when omitted);
-    - Provides an **Abandon** button that invokes `onAbandon` / `hostContext.onCancelAgentTask` / fallback `onStop` via the existing `cancelTask` path with busy and error feedback.
-  - Provides a **Locate in chat** action button when a locate callback is available, scrolling to and flashing the originating subagent tool call row in the parent conversation transcript.
+    - Provides an **Abandon** button that invokes `hostContext.onCancelAgentTask` via the existing `cancelTask` path (or the fallback `cancelSubagentSession` path), with busy and error feedback, then clears/re-observes the resolution so the paused state closes and external task resumptions are reflected.
+  - Provides a **Locate in chat** action button only when the locate callback is available and the host session matches the subagent's parent session, scrolling to and flashing the originating subagent tool call row in the parent conversation transcript.
 - **`SubagentDetail.tsx` & `SubagentDetail.module.css`**:
-  - Thin integration: resolves effective `agentTask` (explicit prop or matched from `useSubagentDetailHost().agentTasks` by `toolUseId === rootToolCallId` or `agentId === resolution.sessionId`), resolves effective status including `paused`, and renders `<SubagentOverviewBar />` in the header.
+  - Thin integration: resolves the host `agentTask` via `findAgentTaskForSubagent(host.agentTasks, rootToolCallId, resolution.taskId)` (matching `toolUseId` or the server-returned `taskId`), resolves effective status including `paused`, re-observes resolution when the host task id/status changes, and renders `<SubagentOverviewBar />` in the header.
 
 ## i18n and Export Bundle Budget Strategy
 
@@ -130,10 +130,10 @@ Today, four presentation gaps force operators to hover tooltips or jump across p
 
 1. **Build & static checks**: `npm run build`, `npm run typecheck`, `npx eslint <changed files>`, `scripts/tests/ts-file-size-ratchet.test.js`, `.github/scripts/check-test-file-size.mjs`, and `packages/web-templates` build + `scripts/tests/document-export-budget.test.ts`.
 2. **Unit & component tests**:
-   - `session-background-status.test.ts`, `SessionDetailsTooltip.test.tsx`, `WebShellSidebar.mobile-readability.test.tsx`, plus targeted sidebar tests;
-   - `composerTaskHelpers.test.ts`, `ComposerTaskChips.test.tsx` (single-task summary, boilerplate stripping, live ticking via fake timers, `mainPromptIdle`, inline stop, blocking agent two-step confirm, keyboard navigation);
-   - `shellDetailsContext.test.tsx`, `BackgroundShellCard.test.tsx`, `ToolGroup.test.tsx` (live status states, unavailable fallback, CLI boilerplate stripping, `ShellTaskDetail` click-through, `documentMode` & transcript stub degradation);
-   - `SubagentOverviewBar.test.tsx`, `SubagentDetail.integration.test.tsx` (metrics bar, live timer, token breakdown, nesting & `[blocking]`, `paused` `resumeBlockedReason` + Abandon, locate in chat);
-   - `i18n.test.ts` and collocated `background-status-messages.test.ts` verifying all 5 locales and empty transcript stubs.
+   - `session-background-status.test.ts`, `SessionDetailsTooltip.background-status.test.tsx`, `SessionDetailsTooltip.test.tsx`, `WebShellSidebar.background-status.test.tsx`, `WebShellSidebar.mobile-readability.test.tsx`;
+   - `composerTaskHelpers.test.ts`, `ComposerTaskChips.test.tsx`, `ComposerTaskChips.upgrade.test.tsx`, `AppBackgroundStatusWiring.test.tsx` (single-task summary, boilerplate stripping, live ticking via fake timers, `mainPromptIdle` wiring, inline stop, blocking two-step confirmation on chip and row surfaces, focus management, confirmation retirement, cancel error surfacing and alert clearing, keyboard navigation);
+   - `shellDetailsContext.test.tsx`, `BackgroundShellCard.test.tsx`, `ToolGroup.test.tsx` (live status states, unavailable fallback, CLI guidance/banner stripping with genuine output preserved, live pid/output-file override, single badge rendering with thoughts and document mode, `ShellTaskDetail` click-through, `openShellDetailsOnce` dedupe, transcript stub degradation);
+   - `SubagentOverviewBar.test.tsx`, `SubagentDetail.integration.test.tsx`, `SubagentDetail.overview.test.tsx` (metrics bar, live timer, `executionSummary` token total without cached double count, nesting & `[blocking]`, paused override, paused `resumeBlockedReason` + Abandon re-observation, locate hidden when host session differs);
+   - `i18n.test.ts`, `i18n.stack.test.ts` and `background-status-messages.test.ts` verifying all 5 locales and empty transcript stubs.
 3. **Mutation verification**: At least one round of targeted guard mutations verifying assertions kill regressions (not vacuous passes).
 4. **Real browser visual verification**: Mount real components in headless Chromium via Playwright on an isolated Vite server (with before/after screenshots covering desktop & mobile single background shell chip + quick stop, transcript background shell live card, `SubagentDetail` overview bar, and sidebar background-only tag + details card) and attach evidence to the PR description.

@@ -14,6 +14,7 @@ import {
   OptionalShellDetailsProvider,
   SessionShellDetailsProvider,
   ShellDetailsOpenerProvider,
+  openShellDetailsOnce,
   useShellDetails,
   useShellDetailsOpener,
   type ShellDetailsContextValue,
@@ -152,6 +153,32 @@ describe('shellDetailsContext', () => {
     resolveTasks?.({ sessionId: 'sess-b', tasks: [remoteTask] });
     expect(await second).toBe(true);
     expect(onOpenShell).toHaveBeenCalledWith(remoteTask, 'sess-b', actions);
+  });
+
+  it('deduplicates concurrent open requests in openShellDetailsOnce', async () => {
+    const onUnavailable = vi.fn();
+    const requestRef: { current: object | null } = { current: null };
+    let resolveOpen!: (opened: boolean) => void;
+    const open = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveOpen = resolve;
+        }),
+    );
+
+    openShellDetailsOnce(requestRef, open, onUnavailable);
+    openShellDetailsOnce(requestRef, open, onUnavailable);
+    expect(open).toHaveBeenCalledTimes(1);
+
+    resolveOpen(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(requestRef.current).toBeNull();
+    expect(onUnavailable).not.toHaveBeenCalled();
+
+    const nextOpen = vi.fn().mockResolvedValue(true);
+    openShellDetailsOnce(requestRef, nextOpen, onUnavailable);
+    expect(nextOpen).toHaveBeenCalledTimes(1);
   });
 
   it('propagates ShellDetailsOpenerProvider and leaves OptionalShellDetailsProvider transparent when undefined', () => {

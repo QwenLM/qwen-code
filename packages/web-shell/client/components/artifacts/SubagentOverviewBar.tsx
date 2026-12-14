@@ -38,6 +38,7 @@ import { useI18n } from '../../i18n';
 import styles from './SubagentOverviewBar.module.css';
 
 export interface SubagentDetailHostContextValue {
+  sessionId?: string;
   agentTasks?: readonly DaemonSessionAgentTaskStatus[];
   onLocateToolCall?: (toolCallId: string, parentSessionId: string) => void;
   onCancelAgentTask?: (taskId: string) => Promise<void>;
@@ -49,6 +50,7 @@ const SubagentDetailHostContext = createContext<
 
 export function SubagentDetailHostProvider({
   value,
+  sessionId,
   agentTasks,
   onLocateToolCall,
   onCancelAgentTask,
@@ -57,8 +59,9 @@ export function SubagentDetailHostProvider({
   SubagentDetailHostContextValue & { value?: SubagentDetailHostContextValue }
 >) {
   const resolved = useMemo(
-    () => value ?? { agentTasks, onLocateToolCall, onCancelAgentTask },
-    [agentTasks, onCancelAgentTask, onLocateToolCall, value],
+    () =>
+      value ?? { sessionId, agentTasks, onLocateToolCall, onCancelAgentTask },
+    [agentTasks, onCancelAgentTask, onLocateToolCall, sessionId, value],
   );
   return (
     <SubagentDetailHostContext.Provider value={resolved}>
@@ -114,6 +117,7 @@ export function useSubagentDetailHostValue(
 ): SubagentDetailHostContextValue {
   return useMemo(
     () => ({
+      sessionId,
       agentTasks,
       onLocateToolCall: (callId, parentId) => {
         if (parentId !== sessionId) return;
@@ -148,13 +152,13 @@ export function useSubagentDetailHostValue(
 export function findAgentTaskForSubagent(
   agentTasks: readonly DaemonSessionAgentTaskStatus[] | undefined,
   rootToolCallId: string,
-  subagentSessionId?: string,
+  subagentTaskId?: string,
 ): DaemonSessionAgentTaskStatus | undefined {
   if (!agentTasks?.length) return undefined;
   return (
     agentTasks.find((task) => task.toolUseId === rootToolCallId) ??
-    (subagentSessionId
-      ? agentTasks.find((task) => task.id === subagentSessionId)
+    (subagentTaskId
+      ? agentTasks.find((task) => task.id === subagentTaskId)
       : undefined)
   );
 }
@@ -178,6 +182,7 @@ export interface SubagentMetrics {
 
 export interface SubagentResolutionMetrics {
   durationMs?: number;
+  totalTokens?: number;
   inputTokens?: number;
   outputTokens?: number;
   cachedTokens?: number;
@@ -189,46 +194,55 @@ function readPositiveNumber(value: unknown): number | undefined {
     : undefined;
 }
 
-function extractTokenMetrics(
-  agentTask: DaemonSessionAgentTaskStatus | undefined,
+function readExecutionSummary(
   rootTool: ACPToolCall,
-  resolutionMetrics?: SubagentResolutionMetrics,
-): SubagentTokenMetrics | undefined {
+): Record<string, unknown> | undefined {
   const taskExec = getTaskExecutionRecord(rootTool.rawOutput);
   const rawRecord =
     rootTool.rawOutput && typeof rootTool.rawOutput === 'object'
       ? (rootTool.rawOutput as Record<string, unknown>)
       : undefined;
-  const stats =
-    rawRecord?.['stats'] && typeof rawRecord['stats'] === 'object'
-      ? (rawRecord['stats'] as Record<string, unknown>)
-      : taskExec?.['stats'] && typeof taskExec['stats'] === 'object'
-        ? (taskExec['stats'] as Record<string, unknown>)
-        : undefined;
+  if (
+    rawRecord?.['executionSummary'] &&
+    typeof rawRecord['executionSummary'] === 'object'
+  ) {
+    return rawRecord['executionSummary'] as Record<string, unknown>;
+  }
+  if (
+    taskExec?.['executionSummary'] &&
+    typeof taskExec['executionSummary'] === 'object'
+  ) {
+    return taskExec['executionSummary'] as Record<string, unknown>;
+  }
+  return undefined;
+}
+
+function extractTokenMetrics(
+  agentTask: DaemonSessionAgentTaskStatus | undefined,
+  rootTool: ACPToolCall,
+  resolutionMetrics?: SubagentResolutionMetrics,
+): SubagentTokenMetrics | undefined {
+  const executionSummary = readExecutionSummary(rootTool);
 
   const input =
     readPositiveNumber(resolutionMetrics?.inputTokens) ??
-    readPositiveNumber(stats?.['inputTokens']) ??
-    readPositiveNumber(taskExec?.['inputTokens']);
+    readPositiveNumber(executionSummary?.['inputTokens']);
   const output =
     readPositiveNumber(resolutionMetrics?.outputTokens) ??
-    readPositiveNumber(stats?.['outputTokens']) ??
-    readPositiveNumber(taskExec?.['outputTokens']);
+    readPositiveNumber(executionSummary?.['outputTokens']);
+  const thought = readPositiveNumber(executionSummary?.['thoughtTokens']);
   const cached =
     readPositiveNumber(resolutionMetrics?.cachedTokens) ??
-    readPositiveNumber(stats?.['cachedTokens']) ??
-    readPositiveNumber(stats?.['cacheReadTokens']) ??
-    readPositiveNumber(taskExec?.['cachedTokens']);
+    readPositiveNumber(executionSummary?.['cachedTokens']);
 
   const derivedTotal =
     input !== undefined || output !== undefined
-      ? (input ?? 0) + (output ?? 0) + (cached ?? 0)
+      ? (input ?? 0) + (output ?? 0) + (thought ?? 0)
       : undefined;
   const total =
     readPositiveNumber(agentTask?.stats?.totalTokens) ??
-    readPositiveNumber(stats?.['totalTokens']) ??
-    readPositiveNumber(taskExec?.['totalTokens']) ??
-    readPositiveNumber(taskExec?.['tokenCount']) ??
+    readPositiveNumber(resolutionMetrics?.totalTokens) ??
+    readPositiveNumber(executionSummary?.['totalTokens']) ??
     derivedTotal;
 
   if (total === undefined || total <= 0) return undefined;
@@ -263,7 +277,7 @@ export function extractSubagentMetrics(options: {
   } = options;
   const isRunning =
     effectiveStatus === 'running' || effectiveStatus === 'pending';
-  const taskExec = getTaskExecutionRecord(rootTool.rawOutput);
+  const executionSummary = readExecutionSummary(rootTool);
 
   let durationMs: number | undefined;
   if (isRunning) {
@@ -280,15 +294,15 @@ export function extractSubagentMetrics(options: {
       readPositiveNumber(agentTask?.stats?.durationMs) ??
       readPositiveNumber(agentTask?.runtimeMs) ??
       readPositiveNumber(resolutionMetrics?.durationMs) ??
+      readPositiveNumber(executionSummary?.['totalDurationMs']) ??
       (rootTool.startTime !== undefined && rootTool.endTime !== undefined
         ? Math.max(0, rootTool.endTime - rootTool.startTime)
-        : undefined) ??
-      readPositiveNumber(taskExec?.['durationMs']);
+        : undefined);
   }
 
   const toolCallCount =
     readPositiveNumber(agentTask?.stats?.toolUses) ??
-    readPositiveNumber(taskExec?.['toolCount']) ??
+    readPositiveNumber(executionSummary?.['totalToolCalls']) ??
     (rootTool.subTools && rootTool.subTools.length > 0
       ? rootTool.subTools.length
       : undefined) ??

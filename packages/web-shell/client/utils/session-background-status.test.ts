@@ -20,7 +20,6 @@ describe('session-background-status', () => {
         hasRunningBackgroundTasks: false,
       }),
     ).toEqual({
-      mode: 'none',
       backgroundOnly: false,
       concurrentBackground: false,
       hasBackgroundTasks: false,
@@ -32,7 +31,6 @@ describe('session-background-status', () => {
         hasRunningBackgroundTasks: true,
       }),
     ).toEqual({
-      mode: 'background-only',
       backgroundOnly: true,
       concurrentBackground: false,
       hasBackgroundTasks: true,
@@ -44,7 +42,6 @@ describe('session-background-status', () => {
         hasRunningBackgroundTasks: true,
       }),
     ).toEqual({
-      mode: 'concurrent-background',
       backgroundOnly: false,
       concurrentBackground: true,
       hasBackgroundTasks: true,

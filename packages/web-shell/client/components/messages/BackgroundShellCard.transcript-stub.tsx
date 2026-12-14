@@ -7,15 +7,22 @@
 import type { ACPToolCall } from '../../adapters/types';
 import { backgroundShellTaskId } from '../../adapters/toolClassification';
 import { useI18n } from '../../i18n';
+import { parseBackgroundShellMeta } from './backgroundShellMeta';
 
-const PID_RE = /\bpid:\s*(\d+)/i;
-const FILE_RE = /^(?:output file|Output snapshot[^:]*):\s*(.+)$/im;
-
-export function BackgroundShellSummaryBadge(_props: {
+export function BackgroundShellSummaryBadge({
+  tool,
+}: {
   tool: ACPToolCall;
   documentMode?: boolean;
 }) {
-  return null;
+  const { t } = useI18n();
+  const taskId = backgroundShellTaskId(tool);
+  if (!taskId) return null;
+  return (
+    <span data-testid="bg-shell-summary-badge">
+      {t('tasks.kind.shell')} · {taskId}
+    </span>
+  );
 }
 
 export function BackgroundShellCard({
@@ -25,15 +32,14 @@ export function BackgroundShellCard({
   documentMode?: boolean;
 }) {
   const { t } = useI18n();
-  const id = backgroundShellTaskId(tool);
-  if (!id) return null;
-  const raw = typeof tool.rawOutput === 'string' ? tool.rawOutput : '';
-  const pid = PID_RE.exec(raw)?.[1];
-  const file = FILE_RE.exec(raw)?.[1]?.trim();
-  const head = `${t('tasks.kind.shell')} · ${id}${pid ? ` · ${t('tasks.detail.pid')} ${pid}` : ''}`;
+  const meta = parseBackgroundShellMeta(tool);
+  if (!meta) return null;
+  const head = `${t('tasks.kind.shell')} · ${meta.taskId}${meta.pid ? ` · ${t('tasks.detail.pid')} ${meta.pid}` : ''}`;
   return (
-    <div>
-      {file ? `${head}\n${t('tasks.detail.outputFile')}: ${file}` : head}
+    <div data-testid="bg-shell-card" data-bg-shell-mode="document">
+      {meta.outputFile
+        ? `${head}\n${t('tasks.detail.outputFile')}: ${meta.outputFile}`
+        : head}
     </div>
   );
 }

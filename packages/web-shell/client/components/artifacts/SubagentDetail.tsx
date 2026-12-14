@@ -44,8 +44,10 @@ import styles from './SubagentDetail.module.css';
 
 interface SubagentResolution {
   sessionId: string;
+  taskId?: string;
   status: string;
   durationMs?: number;
+  totalTokens?: number;
   inputTokens?: number;
   outputTokens?: number;
   cachedTokens?: number;
@@ -54,6 +56,7 @@ interface SubagentResolution {
 interface SubagentMetrics {
   status: string;
   durationMs?: number;
+  totalTokens?: number;
   inputTokens?: number;
   outputTokens?: number;
   cachedTokens?: number;
@@ -73,6 +76,7 @@ function getSubagentMetrics(
       ? (raw['executionSummary'] as Record<string, unknown>)
       : undefined;
   const summaryDuration = summary?.['totalDurationMs'];
+  const totalTokens = summary?.['totalTokens'];
   const inputTokens = summary?.['inputTokens'];
   const outputTokens = summary?.['outputTokens'];
   const cachedTokens = summary?.['cachedTokens'];
@@ -85,6 +89,8 @@ function getSubagentMetrics(
         : rootTool.endTime && rootTool.startTime
           ? Math.max(0, rootTool.endTime - rootTool.startTime)
           : resolution.durationMs,
+    totalTokens:
+      typeof totalTokens === 'number' ? totalTokens : resolution.totalTokens,
     inputTokens:
       typeof inputTokens === 'number' ? inputTokens : resolution.inputTokens,
     outputTokens:
@@ -180,7 +186,9 @@ function SubagentDetailContent({
     [resolution, rootTool],
   );
   const effectiveStatus =
-    agentTask?.status === 'paused' ? 'paused' : metrics.status;
+    agentTask?.status === 'paused' && metrics.status !== 'cancelled'
+      ? 'paused'
+      : metrics.status;
   const isRunning = normalizeTaskStatus(effectiveStatus) === 'running';
   const transcriptToolCount = useMemo(
     () =>
@@ -330,9 +338,6 @@ export function SubagentDetail({
   rootToolCallId,
   initialRootTool,
   workspaceCwd,
-  agentTask,
-  onLocateInTranscript,
-  onAbandon,
   onRightPanelOpen,
   onArtifactsChange,
   onOpenSubagent,
@@ -342,9 +347,6 @@ export function SubagentDetail({
   rootToolCallId: string;
   initialRootTool: ACPToolCall;
   workspaceCwd?: string;
-  agentTask?: DaemonSessionAgentTaskStatus;
-  onLocateInTranscript?: () => void;
-  onAbandon?: () => Promise<void>;
   onRightPanelOpen?: (request: TurnOutputOpenRequest) => void;
   onArtifactsChange?: (
     sessionId: string,
@@ -379,6 +381,24 @@ export function SubagentDetail({
   const availability = useDaemonAvailabilityController();
   const [resolution, setResolution] = useState<SubagentResolution>();
   const [loadError, setLoadError] = useState(false);
+  const refreshResolutionRef = useRef<(() => void) | null>(null);
+  const hostAgentTask = findAgentTaskForSubagent(
+    host?.agentTasks,
+    rootToolCallId,
+    resolution?.taskId,
+  );
+  const observedHostTaskRef = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    const signature = hostAgentTask
+      ? `${hostAgentTask.id}:${hostAgentTask.status}`
+      : undefined;
+    const previous = observedHostTaskRef.current;
+    observedHostTaskRef.current = signature;
+    if (previous !== undefined && previous !== signature) {
+      refreshResolutionRef.current?.();
+    }
+  }, [hostAgentTask]);
 
   useEffect(() => {
     let cancelled = false;
@@ -442,6 +462,10 @@ export function SubagentDetail({
         }
       }
     };
+    const triggerRefresh = () => {
+      void refresh();
+    };
+    refreshResolutionRef.current = triggerRefresh;
     let wasAvailable = availability?.getSnapshot() === 'available';
     const unsubscribeAvailability = availability?.subscribe(() => {
       const available = availability.getSnapshot() === 'available';
@@ -456,6 +480,9 @@ export function SubagentDetail({
     void refresh();
     return () => {
       cancelled = true;
+      if (refreshResolutionRef.current === triggerRefresh) {
+        refreshResolutionRef.current = null;
+      }
       unsubscribeAvailability?.();
       if (refreshTimer) clearTimeout(refreshTimer);
     };
@@ -489,22 +516,23 @@ export function SubagentDetail({
       typeof initialRootTool.rawOutput === 'object' &&
       'workflowRunId' in initialRootTool.rawOutput,
   );
-  const resolvedAgentTask =
-    agentTask ??
-    findAgentTaskForSubagent(
-      host?.agentTasks,
-      rootToolCallId,
-      resolution.sessionId,
-    );
+  const resolvedAgentTask = hostAgentTask;
   const locateInTranscript =
-    onLocateInTranscript ??
-    (host?.onLocateToolCall
-      ? () => host.onLocateToolCall?.(rootToolCallId, sessionId)
-      : undefined);
+    host?.onLocateToolCall && host.sessionId === sessionId
+      ? () => host.onLocateToolCall!(rootToolCallId, sessionId)
+      : undefined;
+  const markCancelled = () => {
+    setResolution((current) =>
+      current ? { ...current, status: 'cancelled' } : current,
+    );
+    refreshResolutionRef.current?.();
+  };
   const handleAbandon =
-    onAbandon ??
-    (resolvedAgentTask && host?.onCancelAgentTask
-      ? () => host.onCancelAgentTask!(resolvedAgentTask.id)
+    resolvedAgentTask && host?.onCancelAgentTask
+      ? async () => {
+          await host.onCancelAgentTask!(resolvedAgentTask.id);
+          markCancelled();
+        }
       : isWorkflowRoot
         ? undefined
         : async () => {
@@ -515,7 +543,8 @@ export function SubagentDetail({
             if (!result.cancelled) {
               throw new Error(t('tasks.alreadyStopped'));
             }
-          });
+            markCancelled();
+          };
 
   return (
     <DaemonSessionProvider

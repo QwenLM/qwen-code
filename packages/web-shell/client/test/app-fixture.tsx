@@ -1099,6 +1099,10 @@ const {
         | ((task: DaemonSessionTaskWithWorkflowStatus) => void)
         | null,
       latestTaskChipsOnReturnToInput: null as ((text?: string) => void) | null,
+      latestTaskChipsMainPromptIdle: null as boolean | null,
+      latestTaskChipsOnCancelTask: null as
+        | ((task: DaemonSessionTaskWithWorkflowStatus) => Promise<void> | void)
+        | null,
       latestTaskChipsListContainerRef: null as {
         current: HTMLElement | null;
       } | null,
@@ -2968,6 +2972,10 @@ vi.doMock('../components/ComposerTaskChips', async () => {
       ) => void;
       isTaskOpen?: (task: DaemonSessionTaskWithWorkflowStatus) => boolean;
       onExplainTask?: (task: DaemonSessionTaskWithWorkflowStatus) => void;
+      onCancelTask?: (
+        task: DaemonSessionTaskWithWorkflowStatus,
+      ) => Promise<void> | void;
+      mainPromptIdle?: boolean;
       onReturnToInput?: (text?: string) => void;
       listContainerRef?: { current: HTMLElement | null };
     }) {
@@ -2976,6 +2984,8 @@ vi.doMock('../components/ComposerTaskChips', async () => {
       testState.latestTaskChipsOnSelectTask = props.onSelectTask;
       testState.latestTaskChipsIsTaskOpen = props.isTaskOpen ?? null;
       testState.latestTaskChipsOnExplainTask = props.onExplainTask ?? null;
+      testState.latestTaskChipsOnCancelTask = props.onCancelTask ?? null;
+      testState.latestTaskChipsMainPromptIdle = props.mainPromptIdle ?? null;
       testState.latestTaskChipsOnReturnToInput = props.onReturnToInput ?? null;
       testState.latestTaskChipsListContainerRef =
         props.listContainerRef ?? null;
@@ -4568,6 +4578,8 @@ beforeEach(() => {
   testState.latestTaskChipsIsTaskOpen = null;
   testState.latestTaskChipsOnExplainTask = null;
   testState.latestTaskChipsOnReturnToInput = null;
+  testState.latestTaskChipsMainPromptIdle = null;
+  testState.latestTaskChipsOnCancelTask = null;
   testState.latestTaskChipsListContainerRef = null;
   testState.latestMessageListProps = null;
   testState.backgroundDetails = undefined;

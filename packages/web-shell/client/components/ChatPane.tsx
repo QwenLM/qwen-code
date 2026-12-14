@@ -60,7 +60,6 @@ import {
   useShellDetailsOpener,
   useShellDetailsValue,
   type ShellDetailsContextValue,
-  type ShellDetailsOpener,
 } from '../shellDetailsContext';
 import { WorkflowDetailsProvider } from '../workflowDetailsContext';
 import { useI18n } from '../i18n';
@@ -364,7 +363,6 @@ export interface ChatPaneProps {
     sessionId: string,
     sessionActions: DaemonSessionActions,
   ) => void;
-  onOpenShell?: ShellDetailsOpener;
   registerContextUsageControls?: RegisterContextUsageControls;
   onBeforeContextCompress?: (sessionId: string) => void;
   onOpenContextUsage?: (
@@ -423,7 +421,6 @@ export function ChatPane({
   onOpenGoals,
   onRightPanelOpen,
   onOpenMonitor,
-  onOpenShell,
   onPaneArtifactsChange,
   registerContextUsageControls,
   onBeforeContextCompress,
@@ -609,7 +606,7 @@ export function ChatPane({
     tasks: sessionTasks,
     sessionId: connection.sessionId,
     sessionActions: actions,
-    onOpenShell: onOpenShell ?? inheritedOpenShell,
+    onOpenShell: inheritedOpenShell,
   });
   const monitorSessionIdRef = useRef(connection.sessionId);
   monitorSessionIdRef.current = connection.sessionId;

@@ -44,8 +44,8 @@
 ### 1. 侧栏与会话详情：仅后台驻留可读化与时间基准拆分
 
 - **新建纯工具模块** `packages/web-shell/client/utils/session-background-status.ts`：
-  - `classifySessionBackgroundState(session)` 将会话归类为 `'none' | 'background-only' | 'concurrent-background'`，并提供 `backgroundOnly`、`concurrentBackground`、`hasBackgroundTasks`。
-  - `shouldShowSidebarBackgroundTag(opts)` 统一判定侧栏行何时显示非 hover 的紧凑双通道状态标记（图标 + 短标签 + 语义色）。
+  - `classifySessionBackgroundState(session)` 暴露 `backgroundOnly`、`concurrentBackground` 与 `hasBackgroundTasks`。
+  - `getSidebarBackgroundTagVariant(opts)` 统一判定侧栏行是否显示非 hover 的紧凑双通道状态标记（图标 + 短标签 + 语义色），`getSidebarBackgroundTagKeys(variant)` 将变体映射到本地化短标签与无障碍文案键。
   - `resolveLastChatTimestamp(session)` 按 `session.lastUserPromptAt ?? session.recencyAt` 解析主对话时间基准，绝不回退到维护型时间戳。
 - **`WebShellSidebar.tsx`（净增 `<= 40` 行）与 `WebShellSidebar.module.css`**：
   - 保留原有左侧状态圆点（`data-web-shell-session-background-running`、`data-web-shell-session-running`、未读优先级与 hover CSS 规则）。
@@ -55,18 +55,18 @@
 - **`SessionDetailsTooltip.tsx`**：
   - 保持既有状态优先级与圆点类名契约不变（`Background tasks running`、`Running · Background tasks running`、`Needs approval · ...` 等）。
   - 当 `hasRunningBackgroundTasks` 为真时，清晰拆分主对话时间基准与后台运行状态：
-    - 当存在主对话时间戳（`time` 或解析出的 `lastUserPromptAt`/`recencyAt`）时，渲染独立的 `data-web-shell-session-last-chat-time` 行，标明 `上次对话 · <time>`（英语 `Last chat · <time>`），在 `background-only` 态附带「主对话空闲」语境（英文中不包含大写 `Running`/`Finished` 以维持既有语义契约）。
+    - 当存在主对话时间戳时，渲染独立的 `data-web-shell-session-last-chat-time` 行：优先使用解析出的语义时间戳 `lastUserPromptAt`/`recencyAt`，仅当二者均不存在时才回退到调用方传入的 `time`，标明 `上次对话 · <time>`（英语 `Last chat · <time>`），在 `background-only` 态附带「主对话空闲」语境（英文中不包含大写 `Running`/`Finished` 以维持既有语义契约）。
     - 将后台运行状态行与之分离呈现，让用户一眼区分“对话结束于 2h40m 前”与“后台任务仍在运行”。
 
 ### 2. `ComposerTaskChips` 升级：单任务摘要、实时走秒与行内快捷停止
 
 - **新建辅助模块** `packages/web-shell/client/components/composer/composerTaskHelpers.ts`：
-  - `formatShellTaskSummary(command, description)`：优先使用与原始命令不同的 `description.trim()`；否则剥离前导空行、注释行与 `export ...`、`set -...`、`shopt ...`、`cd ... &&`、前导环境变量赋值等样板片段，提炼核心业务命令。
+  - `formatShellTaskSummary(command, description)`：优先使用与原始命令不同的 `description.trim()`；否则以支持引号、转义、`$(...)` 命令替换的片段扫描器剥离前导空行、注释行与 `export ...`、`set -...`、`shopt ...`、`umask ...`、`cd ... &&`、前导环境变量赋值等样板片段，完整保留 `echo $(date; uptime)`、`echo a\;b` 这类命令。
   - `getComposerTaskTitle(task)`：统一计算 shell、monitor、agent、workflow、跨会话与远端运行任务的可读摘要。
   - `canStopComposerTask(task)` 与 `requiresStopConfirmation(task)`：判定可停止任务（运行中的 shell/monitor、running/paused 的 agent、running/pausing/paused 的 workflow）与阻塞主回合的前台子代理/工作流（`(kind === 'agent' || kind === 'workflow') && isBackgrounded === false`）。
   - `isBackgroundChipTask(task)`：识别后台任务单胶囊（shell、monitor 或 `isBackgrounded === true` 的 agent/workflow），使其紧凑 `后台 / BG` 徽标在空闲与流式回合切换时保持等宽零水平位移，并在 `mainPromptIdle` 为真时切换为醒目琥珀高亮。
   - `formatComposerTaskDuration(task, now)`：对运行中任务结合 `useSharedNow` 实时计算耗时，对暂停/静态快照保留记录耗时。
-  - `cancelComposerTask(actions, task, onMutated)`：统一调用 `actions.cancelTask(task.id, task.kind)` 并触发刷新。
+  - `cancelComposerTask(actions, task, onMutated)`：统一调用 `actions.cancelTask(task.id, task.kind)`，遇到 `{ cancelled: false }` 拒绝时抛出错误供胶囊展示，成功后触发刷新。
 - **`ComposerTaskChips.tsx` 与 `ComposerTaskChips.module.css`**：
   - 新增可选 props：`onCancelTask?: (task: ComposerChipTask) => Promise<void> | void` 与 `mainPromptIdle?: boolean`。
   - 只要存在运行中的单任务胶囊，或展开列表内有运行中任务，即订阅 `useSharedNow` 平滑走秒。
@@ -82,38 +82,38 @@
 
 - **新建上下文** `packages/web-shell/client/shellDetailsContext.tsx`：
   - 镜像 `monitorDetailsContext.tsx`，导出 `ShellDetailsProvider`、`useShellDetails`、`ShellDetailsOpenerProvider`、`useShellDetailsOpener`、`useShellDetailsValue`。
-  - `ShellDetailsContextValue` 提供 `onOpen({ taskId, tool }) => Promise<boolean>` 与 `getTask(taskId) => DaemonSessionShellTaskStatus | undefined`。
+  - `ShellDetailsContextValue` 提供 `onOpen({ taskId }) => Promise<boolean>` 与 `getTask(taskId) => DaemonSessionShellTaskStatus | undefined`。
   - `useShellDetailsValue` 优先读实时任务快照，缺失时回退调用 `sessionActions.getTasks()`，并在会话切换时做 owner 守卫校验。
   - `ShellDetailsOpenerProvider` 使 `App.tsx` 可将 `openShellPanel` 向下提供给 `SplitView` 内的 `ChatPane`，无需修改 `SplitView.tsx`。
-- **新建组件** `packages/web-shell/client/components/messages/BackgroundShellCard.tsx`（含 `.module.css` 与 `.transcript-stub.tsx`）：
-  - `parseBackgroundShellMeta(tool)` 基于 `backgroundShellTaskId(tool)` 识别后台 Shell，提取 `taskId`、`pid`、`outputFile`，并过滤面向 CLI TUI 的样板行（`To inspect: /tasks ...`、`focus the footer Background tasks pill...`、`↓ + Enter on the footer pill...`、`To stop the now-background process: ...`）。
+- **新建组件** `packages/web-shell/client/components/messages/BackgroundShellCard.tsx`（含 `.module.css` 与 `.transcript-stub.tsx`）及共享解析模块 `backgroundShellMeta.ts`：
+  - `parseBackgroundShellMeta(tool)` 基于 `backgroundShellTaskId(tool)` 识别后台 Shell，提取 `taskId`、`pid`、`outputFile`，过滤面向 CLI TUI 的指导行（`To inspect: /tasks ...`、`focus the footer Background tasks pill...`、`↓ + Enter on the footer pill...`、`To stop the now-background process: ...`）与裸生产者横幅（`Background shell <id> started (pid …).`、`Promoted to background: <id>`），并在非整段元信息信封时保留 `pid: 4242`、`output file: ...` 这类真实输出行。
   - 交互模式展示：
     - 来自 `useShellDetails()?.getTask(taskId)` 的实时状态徽章：`running`（运行中 + `useSharedNow` 实时耗时）、`completed`（已完成 + `exitCode`）、`failed`（失败 + 退出码/错误）、`cancelled`（已停止）；无实时快照时优雅降级显示 `后台 Shell · <taskId>`（绝不误报仍在运行）。
-    - 结构化元信息（`id`、`pid`、`output file`）及去噪后的有效输出。
-    - 点击直达 `ShellTaskDetail` 面板的按钮（带防重入保护，详情不可用时优雅降级提示）。
-  - 轻量徽标 `BackgroundShellSummaryBadge` 在单工具折叠摘要行直接展示后台 Shell 实时状态。
-  - 文档导出模式（`documentMode` 与 `BackgroundShellCard.transcript-stub.tsx`）降级为纯文本摘要（`后台 Shell · <id>`、`pid`、`output file`），去除 CLI 样板文本且不带交互依赖。
+    - 结构化元信息（`id`、优先取实时快照的 `pid` 及回退 `pid`、带完整 title 的输出文件路径）及仅在存在剩余有效输出时展示去噪输出。
+    - 点击直达 `ShellTaskDetail` 面板的按钮（调用 `shellDetails.onOpen({ taskId })`，带防重入保护，详情不可用时优雅降级提示）。
+  - 轻量徽标 `BackgroundShellSummaryBadge` 对每个后台 Shell 仅渲染一次（行头隐藏时在 `SingleToolSummary` 内，否则在行头）并展示实时状态，不嵌套交互按钮。
+  - 文档导出模式（`documentMode` 与 `BackgroundShellCard.transcript-stub.tsx`）降级为纯文本元信息（`后台 Shell · <id>`、`pid`、`output file`）与纯文本摘要徽标（`Shell · <id>`），与真实组件共享 `backgroundShellMeta.ts` 中的 `parseBackgroundShellMeta` 且不带交互依赖。
 - **`ToolGroup.tsx`（净增 `<= 35` 行）、`ChatPane.tsx`、`App.tsx`（净增 `<= 18` 行）**：
-  - `ToolGroup.tsx` 在 `SingleToolSummary` 与 `ToolLine` 中对带 `backgroundShellTaskId` 的 Shell 工具接入 `BackgroundShellSummaryBadge` 与 `BackgroundShellCard`。
-  - `ChatPane.tsx` 挂载基于自身 `sessionTasks` + `actions` + `onOpenShell ?? useShellDetailsOpener()` 的 `ShellDetailsProvider`。
-  - `App.tsx` 挂载 `ShellDetailsOpenerProvider` 与主对话区 `ShellDetailsProvider`。
+  - `ToolGroup.tsx` 对带 `backgroundShellTaskId` 的 Shell 工具在 `SingleToolSummary` / 行头接入一次 `BackgroundShellSummaryBadge`，并在 `ToolLine` 中接入 `BackgroundShellCard`。
+  - `ChatPane.tsx` 基于自身 `sessionTasks` + `actions` + 继承自 `useShellDetailsOpener()` 的 opener 挂载 `OptionalShellDetailsProvider`。
+  - `App.tsx` 挂载 `ShellDetailsOpenerProvider` 并在主对话区挂载 `SessionShellDetailsProvider`。
 
 ### 4. `SubagentDetail` 顶部概览指标条、`paused` 态闭环与返回发起处
 
 - **新建组件** `packages/web-shell/client/components/artifacts/SubagentOverviewBar.tsx`（含 `.module.css`）：
-  - 同时导出 `SubagentDetailHostProvider` 与 `useSubagentDetailHost()`，让 `App.tsx` 无需改动 `ArtifactPanel.tsx` 即可向 `SubagentDetail` 透传 `agentTasks`、`onLocateToolCall` 与 `onCancelAgentTask`。
+  - 同时导出 `SubagentDetailHostProvider` 与 `useSubagentDetailHost()`，让 `App.tsx` 无需改动 `ArtifactPanel.tsx` 即可向 `SubagentDetail` 透传 `sessionId`、`agentTasks`、`onLocateToolCall` 与 `onCancelAgentTask`。
   - 顶部紧凑指标条展示：
     - 实时 / 总耗时（`running`/`pending` 时用 `useSharedNow` 平滑走秒，`paused`/终态显示固定耗时）；
-    - 工具调用数（优先 `agentTask.stats.toolUses`，回退至 `rootTool` 任务执行记录或 `subTools`）；
-    - Token 消耗（可细分时展示输入 / 输出 / 缓存，否则回退为总 Token 数）；
+    - 工具调用数（优先 `agentTask.stats.toolUses`，回退至 `executionSummary.totalToolCalls`、`subTools` 或转录工具数）；
+    - Token 消耗（从 `executionSummary` 的 `totalTokens` 或输入 + 输出 + 思考 token 推导，绝不把已含在输入中的 `cachedTokens` 重复累加），缺省时回退为总 Token 数；
     - 父子嵌套层级（`depth` / `parentName`）与 `[blocking]` 标记（`isBackgrounded === false`）；
     - 运行中的当前活动提示（`agentTask.recentActivities` 末条或 `getAgentCurrentToolHint`）。
   - `paused` 态闭环：
     - 展示 `agentTask.resumeBlockedReason` 提示条（缺省时显示通用暂停说明）；
-    - 提供「放弃」操作按钮，经由 `onAbandon` / `hostContext.onCancelAgentTask` / 兜底 `onStop` 复用既有 `cancelTask` 路径，并带防重入与失败提示。
-  - 「在主对话中定位」按钮：存在定位回调时提供快捷按钮，点击滚动并高亮父对话中对应的 SubAgent 工具调用行。
+    - 提供「放弃」操作按钮，经由宿主 `onCancelAgentTask`（复用既有 `cancelTask` 路径）或兜底的 `cancelSubagentSession` 执行，带防重入与失败提示，并在成功后清理/重新观测 resolution 以关闭暂停态并反映外部恢复。
+  - 「在主对话中定位」按钮：仅在存在定位回调且宿主会话与子代理父会话一致时显示，点击滚动并高亮父对话中对应的 SubAgent 工具调用行。
 - **`SubagentDetail.tsx` 与 `SubagentDetail.module.css`**：
-  - 薄接入：结合显式 props 与 `useSubagentDetailHost()` 解析 `agentTask` 与 `paused` 有效状态，在顶栏渲染 `<SubagentOverviewBar />`。
+  - 薄接入：通过 `findAgentTaskForSubagent(host.agentTasks, rootToolCallId, resolution.taskId)` 解析宿主 `agentTask`（按 `toolUseId` 或服务端返回的 `taskId` 匹配，不再接受显式 `agentTask`/定位/放弃 props），解析含 `paused` 的有效状态，在宿主任务 id/状态变化时重新观测 resolution，并在顶栏渲染 `<SubagentOverviewBar />`。
 
 ## 多语言与文档导出体积控制策略
 
@@ -125,10 +125,10 @@
 
 1. **构建与静态门禁**：`npm run build`、`npm run typecheck`、`npx eslint <变更文件>`、`scripts/tests/ts-file-size-ratchet.test.js`、`.github/scripts/check-test-file-size.mjs`、`packages/web-templates` 构建与 `scripts/tests/document-export-budget.test.ts`。
 2. **单元与组件测试**：
-   - `session-background-status.test.ts`、`SessionDetailsTooltip.test.tsx`、`WebShellSidebar.mobile-readability.test.tsx` 及侧栏相关定向用例；
-   - `composerTaskHelpers.test.ts`、`ComposerTaskChips.test.tsx`（单任务摘要、样板剥离、假时钟走秒、`mainPromptIdle`、行内停止、blocking agent 二次确认、键盘导航）；
-   - `shellDetailsContext.test.tsx`、`BackgroundShellCard.test.tsx`、`ToolGroup.test.tsx`（运行/完成/失败/取消/快照缺失降级、CLI 样板过滤、点击直达 `ShellTaskDetail`、`documentMode` 与 transcript stub 降级）；
-   - `SubagentOverviewBar.test.tsx`、`SubagentDetail.integration.test.tsx`（指标条、实时走秒、Token 细分、嵌套层级与 `[blocking]`、`paused` `resumeBlockedReason` + 放弃、主对话定位）；
-   - `i18n.test.ts` 与 `background-status-messages.test.ts`（5 语言全量键覆盖与 transcript stub 置空校验）。
+   - `session-background-status.test.ts`、`SessionDetailsTooltip.background-status.test.tsx`、`SessionDetailsTooltip.test.tsx`、`WebShellSidebar.background-status.test.tsx`、`WebShellSidebar.mobile-readability.test.tsx`；
+   - `composerTaskHelpers.test.ts`、`ComposerTaskChips.test.tsx`、`ComposerTaskChips.upgrade.test.tsx`、`AppBackgroundStatusWiring.test.tsx`（单任务摘要、样板剥离、假时钟走秒、`mainPromptIdle` 接线、行内停止、胶囊与列表行双表面的阻塞任务二次确认、焦点管理与恢复、确认态回收、取消失败/拒绝提示与告警清理、键盘导航）；
+   - `shellDetailsContext.test.tsx`、`BackgroundShellCard.test.tsx`、`ToolGroup.test.tsx`（运行/完成/失败/取消/快照缺失降级、CLI 指导与横幅过滤且保留真实输出、实时 pid/outputFile 优先、含 thoughts 与文档模式下仅一枚徽标、点击直达 `ShellTaskDetail`、`openShellDetailsOnce` 去重、transcript stub 降级）；
+   - `SubagentOverviewBar.test.tsx`、`SubagentDetail.integration.test.tsx`、`SubagentDetail.overview.test.tsx`（指标条、实时走秒、`executionSummary` Token 总和不重复计算缓存、嵌套层级与 `[blocking]`、暂停态覆盖、`resumeBlockedReason` + 放弃后重观测、异会话隐藏定位按钮）；
+   - `i18n.test.ts`、`i18n.stack.test.ts` 与 `background-status-messages.test.ts`（5 语言全量键覆盖与 transcript stub 置空校验）。
 3. **核心守卫变异测试**：至少完成 1 轮变异测试，证实核心行为断言真正承重。
 4. **真实浏览器前后对比截图**：在独立端口 Vite + Playwright headless Chromium 下挂载真实组件，采集改前 vs 改后截图（桌面+移动端单后台 Shell 胶囊与快捷停止、转录后台 Shell 实时卡片、SubagentDetail 顶部指标条、侧栏仅后台状态与详情卡），上传至 `wenshao/qwen-code` `assets` 分支并嵌入 PR 正文。

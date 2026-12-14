@@ -672,6 +672,7 @@ interface ToolLineProps {
   forceExpanded?: boolean;
   detailsVisible?: boolean;
   hideHeader?: boolean;
+  hideBackgroundShellBadge?: boolean;
   hideCollapsedOutput?: boolean;
   /** Bumped by the enclosing group to open this row from elsewhere. */
   revealSeq?: number;
@@ -1369,6 +1370,8 @@ function areToolLinePropsEqual(
   if (prev.forceExpanded !== next.forceExpanded) return false;
   if (prev.detailsVisible !== next.detailsVisible) return false;
   if (prev.hideHeader !== next.hideHeader) return false;
+  if (prev.hideBackgroundShellBadge !== next.hideBackgroundShellBadge)
+    return false;
   if (prev.hideCollapsedOutput !== next.hideCollapsedOutput) return false;
   if (prev.revealSeq !== next.revealSeq) return false;
   const a = prev.tool;
@@ -1487,6 +1490,7 @@ export const ToolLine = memo(function ToolLine({
   forceExpanded = false,
   detailsVisible = true,
   hideHeader = false,
+  hideBackgroundShellBadge = false,
   hideCollapsedOutput = false,
   revealSeq,
 }: ToolLineProps) {
@@ -1944,7 +1948,7 @@ export const ToolLine = memo(function ToolLine({
               workspaceCwd,
             }}
           />
-          {isBackgroundShell && (
+          {isBackgroundShell && !hideBackgroundShellBadge && (
             <BackgroundShellSummaryBadge
               tool={tool}
               documentMode={transcriptRenderMode === 'document'}
@@ -2038,7 +2042,6 @@ export const ToolLine = memo(function ToolLine({
       )}
       {!mcpApp &&
         !isTodo &&
-        !isBackgroundShell &&
         !hideCollapsedOutput &&
         result &&
         !showExpandedSummaryPanel &&
@@ -2608,6 +2611,7 @@ export const ToolGroup = memo(function ToolGroup({
                         }
                         detailsVisible={showGroupContent}
                         hideHeader={!!singleTool && !compactToolLines}
+                        hideBackgroundShellBadge={!!singleTool}
                         revealSeq={revealSeqFor(tool)}
                       />,
                     ];

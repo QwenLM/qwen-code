@@ -378,11 +378,10 @@ export function SessionDetailsContent({
     !waiting && !backgroundOnly && !completedUnread && session.hasActivePrompt;
   const backgroundDot = !waiting && backgroundOnly;
   const resolvedLastChatStamp = resolveLastChatTimestamp(session);
-  const lastChatTimeText =
-    time ||
-    (resolvedLastChatStamp
-      ? relativeTimeLabels(resolvedLastChatStamp, t, Date.now()).full
-      : '');
+  const resolvedLastChatTime = resolvedLastChatStamp
+    ? relativeTimeLabels(resolvedLastChatStamp, t, Date.now()).full
+    : '';
+  const lastChatTimeText = resolvedLastChatTime || time;
   const splitTimeBasis =
     bgStatus.hasBackgroundTasks && Boolean(lastChatTimeText);
   const isSheet = variant === 'sheet';

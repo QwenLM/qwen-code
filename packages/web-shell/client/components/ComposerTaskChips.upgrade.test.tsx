@@ -326,4 +326,253 @@ describe('ComposerTaskChips upgraded single-task & quick-stop surfaces', () => {
         ?.textContent,
     ).toBe('cancel failed');
   });
+
+  it('moves focus to the confirm button on arming and restores it to the owning stop control on Escape', () => {
+    const blockingWorkflow = makeWorkflow({
+      id: 'wf-blocking',
+      isBackgrounded: false,
+    });
+    mount(
+      <ComposerTaskChips
+        tasks={[blockingWorkflow]}
+        includeAgents
+        onSelectTask={vi.fn()}
+        onCancelTask={vi.fn()}
+      />,
+    );
+
+    const stopBtn = container!.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-task-stop"]',
+    )!;
+    stopBtn.focus();
+    expect(document.activeElement).toBe(stopBtn);
+    act(() => stopBtn.click());
+
+    const confirmBtn = container!.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-task-confirm-stop"]',
+    )!;
+    expect(document.activeElement).toBe(confirmBtn);
+    act(() => {
+      document.activeElement!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    expect(
+      container!.querySelector('[data-testid="composer-task-confirm-stop"]'),
+    ).toBeNull();
+    expect(document.activeElement).toBe(
+      container!.querySelector('[data-testid="composer-task-stop"]'),
+    );
+  });
+
+  it('requires two-step confirmation on the expanded list row surface for blocking tasks', async () => {
+    const onCancelTask = vi.fn().mockResolvedValue(undefined);
+    const blockingWorkflow = makeWorkflow({
+      id: 'wf-blocking-row',
+      isBackgrounded: false,
+    });
+    const backgroundWorkflow = makeWorkflow({
+      id: 'wf-bg-row',
+      isBackgrounded: true,
+    });
+    mount(
+      <ComposerTaskChips
+        tasks={[blockingWorkflow, backgroundWorkflow]}
+        includeAgents
+        onSelectTask={vi.fn()}
+        onCancelTask={onCancelTask}
+      />,
+    );
+
+    act(() => {
+      container!
+        .querySelector<HTMLButtonElement>('[data-kind="workflow"]')!
+        .click();
+    });
+    const rowStops = Array.from(
+      container!.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="composer-task-stop"][data-stop-surface="row"]',
+      ),
+    );
+    expect(rowStops).toHaveLength(2);
+    rowStops[0]!.focus();
+    act(() => rowStops[0]!.click());
+    expect(onCancelTask).not.toHaveBeenCalled();
+    const rowConfirm = container!.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-task-confirm-stop"][data-stop-surface="row"]',
+    )!;
+    expect(rowConfirm).not.toBeNull();
+    expect(document.activeElement).toBe(rowConfirm);
+
+    act(() => {
+      document.activeElement!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    expect(
+      container!.querySelector('[data-testid="composer-task-confirm-stop"]'),
+    ).toBeNull();
+    expect(onCancelTask).not.toHaveBeenCalled();
+
+    // Outside click rolls the confirmation back too.
+    act(() => {
+      container!
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="composer-task-stop"][data-stop-surface="row"]',
+        )!
+        .click();
+    });
+    act(() => {
+      document.body.dispatchEvent(
+        new Event('pointerdown', { bubbles: true, composed: true }),
+      );
+    });
+    expect(
+      container!.querySelector('[data-testid="composer-task-confirm-stop"]'),
+    ).toBeNull();
+    expect(onCancelTask).not.toHaveBeenCalled();
+
+    // Re-open the list and confirm stop invokes cancel for the blocking workflow row.
+    act(() => {
+      container!
+        .querySelector<HTMLButtonElement>('[data-kind="workflow"]')!
+        .click();
+    });
+    act(() => {
+      container!
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="composer-task-stop"][data-stop-surface="row"]',
+        )!
+        .click();
+    });
+    await act(async () => {
+      container!
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="composer-task-confirm-stop"]',
+        )!
+        .click();
+      await Promise.resolve();
+    });
+    expect(onCancelTask).toHaveBeenCalledWith(blockingWorkflow);
+  });
+
+  it('retires an armed confirmation when its control disappears and does not reappear pre-armed', () => {
+    const onCancelTask = vi.fn().mockResolvedValue(undefined);
+    const blockingWorkflow = makeWorkflow({
+      id: 'wf-blocking',
+      isBackgrounded: false,
+    });
+    const secondWorkflow = makeWorkflow({
+      id: 'wf-second',
+      isBackgrounded: true,
+    });
+    const renderTasks = (tasks: DaemonSessionWorkflowTaskStatus[]) => {
+      mount(
+        <ComposerTaskChips
+          tasks={tasks}
+          includeAgents
+          onSelectTask={vi.fn()}
+          onCancelTask={onCancelTask}
+        />,
+      );
+    };
+
+    renderTasks([blockingWorkflow]);
+    act(() => {
+      container!
+        .querySelector<HTMLButtonElement>('[data-testid="composer-task-stop"]')!
+        .click();
+    });
+    expect(
+      container!.querySelector('[data-testid="composer-task-confirm-stop"]'),
+    ).not.toBeNull();
+
+    // Grow to two tasks: the chip stop surface unmounts and retires the confirmation.
+    renderTasks([blockingWorkflow, secondWorkflow]);
+    expect(
+      container!.querySelector('[data-testid="composer-task-confirm-stop"]'),
+    ).toBeNull();
+
+    // Shrink back to one task: no pre-armed confirmation returns.
+    renderTasks([blockingWorkflow]);
+    expect(
+      container!.querySelector('[data-testid="composer-task-confirm-stop"]'),
+    ).toBeNull();
+    act(() => {
+      container!
+        .querySelector<HTMLButtonElement>('[data-testid="composer-task-stop"]')!
+        .click();
+    });
+    expect(onCancelTask).not.toHaveBeenCalled();
+    expect(
+      container!.querySelector('[data-testid="composer-task-confirm-stop"]'),
+    ).not.toBeNull();
+  });
+
+  it('clears a failed-stop alert once the task it names leaves the task list', async () => {
+    const shellA = makeShell({ id: 'bg_watch', description: 'Watch PR #1' });
+    const shellB = makeShell({ id: 'bg_other', description: 'Watch PR #2' });
+    const onCancelTask = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('daemon refused to stop bg_watch'));
+
+    mount(
+      <ComposerTaskChips
+        tasks={[shellA]}
+        includeAgents
+        onSelectTask={vi.fn()}
+        onCancelTask={onCancelTask}
+      />,
+    );
+    await act(async () => {
+      container!
+        .querySelector<HTMLButtonElement>('[data-testid="composer-task-stop"]')!
+        .click();
+      await Promise.resolve();
+    });
+    expect(
+      container!.querySelector('[data-testid="composer-task-stop-error"]')
+        ?.textContent,
+    ).toBe('daemon refused to stop bg_watch');
+
+    mount(
+      <ComposerTaskChips
+        tasks={[shellB]}
+        includeAgents
+        onSelectTask={vi.fn()}
+        onCancelTask={onCancelTask}
+      />,
+    );
+    expect(
+      container!.querySelector('[data-testid="composer-task-stop-error"]'),
+    ).toBeNull();
+  });
+
+  it('shows the category icon for running single tasks and the pause glyph for paused workflows', () => {
+    mount(
+      <ComposerTaskChips
+        tasks={[makeWorkflow({ id: 'wf-run', status: 'running' })]}
+        includeAgents
+        onSelectTask={vi.fn()}
+      />,
+    );
+    expect(
+      container!
+        .querySelector('[data-kind="workflow"] svg')
+        ?.getAttribute('class'),
+    ).toContain('workflow');
+
+    mount(
+      <ComposerTaskChips
+        tasks={[makeWorkflow({ id: 'wf-paused', status: 'paused' })]}
+        includeAgents
+        onSelectTask={vi.fn()}
+      />,
+    );
+    expect(
+      container!
+        .querySelector('[data-kind="workflow"] svg')
+        ?.getAttribute('class'),
+    ).toContain('circle-pause');
+  });
 });

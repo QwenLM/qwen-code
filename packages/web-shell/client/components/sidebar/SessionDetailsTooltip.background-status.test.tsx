@@ -7,7 +7,7 @@
 
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { I18nProvider, type WebShellLanguage } from '../../i18n';
 import { SessionDetailsContent } from './SessionDetailsTooltip';
@@ -31,6 +31,7 @@ describe('SessionDetailsContent background status and time-basis split', () => {
   let container: HTMLDivElement | null = null;
 
   afterEach(() => {
+    vi.useRealTimers();
     if (root) {
       act(() => root!.unmount());
       root = null;
@@ -82,6 +83,26 @@ describe('SessionDetailsContent background status and time-basis split', () => {
     expect(
       container!.querySelector('[class*="sessionDetailsTime"]'),
     ).toBeNull();
+  });
+
+  it('prefers semantic last chat timestamp over the sidebar sort time', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-14T12:00:00Z'));
+    renderDetails(
+      makeSession({
+        lastUserPromptAt: new Date(Date.now() - 2 * 3_600_000).toISOString(),
+        recencyAt: new Date(Date.now() - 3_600_000).toISOString(),
+      }),
+      { time: '2026-12-01' },
+    );
+
+    const lastChatRow = container!.querySelector(
+      '[data-web-shell-session-last-chat-time]',
+    );
+    expect(lastChatRow?.textContent).toBe(
+      'Last chat · 2h ago · Main chat idle',
+    );
+    expect(container!.textContent).not.toContain('2026-12-01');
   });
 
   it('resolves last chat time from lastUserPromptAt/recencyAt in zh-CN when formatted time is omitted', () => {

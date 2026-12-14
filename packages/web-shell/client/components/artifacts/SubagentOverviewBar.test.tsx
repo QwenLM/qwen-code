@@ -187,12 +187,47 @@ describe('SubagentOverviewBar', () => {
     ).toBe('network down');
   });
 
-  it('matches agent tasks by toolUseId or subagent session id and locates tool calls in transcript messages', () => {
-    const task = makeAgentTask({ id: 'agent-session-9', toolUseId: 'call-9' });
-    expect(findAgentTaskForSubagent([task], 'call-9')).toEqual(task);
+  it('derives token total and parts from executionSummary without double-counting cached tokens', () => {
+    mount(
+      <SubagentOverviewBar
+        rootTool={makeRootTool({
+          status: 'completed',
+          rawOutput: {
+            type: 'task_execution',
+            executionSummary: {
+              inputTokens: 9_100,
+              outputTokens: 2_100,
+              cachedTokens: 1_200,
+              totalTokens: 11_200,
+              totalToolCalls: 4,
+              totalDurationMs: 12_000,
+            },
+          },
+        })}
+        effectiveStatus="completed"
+      />,
+    );
+
     expect(
-      findAgentTaskForSubagent([task], 'other-call', 'agent-session-9'),
-    ).toEqual(task);
+      container!.querySelector('[data-testid="subagent-metric-tokens"]')
+        ?.textContent,
+    ).toContain('11.2k tokens (in 9.1k · out 2.1k · cache 1.2k)');
+    expect(
+      container!.querySelector('[data-testid="subagent-metric-tools"]')
+        ?.textContent,
+    ).toBe('4 tool calls');
+    expect(
+      container!.querySelector('[data-testid="subagent-metric-duration"]')
+        ?.textContent,
+    ).toBe('12s');
+  });
+
+  it('matches agent tasks by toolUseId or subagent session id and locates tool calls in transcript messages', () => {
+    const task = makeAgentTask({ id: 'task-9', toolUseId: 'call-9' });
+    expect(findAgentTaskForSubagent([task], 'call-9')).toEqual(task);
+    expect(findAgentTaskForSubagent([task], 'other-call', 'task-9')).toEqual(
+      task,
+    );
 
     const messages: Message[] = [
       {
