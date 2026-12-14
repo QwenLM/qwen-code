@@ -231,10 +231,11 @@ detected versions.
 3. **CLI JS Bundle (`dist/cli.js`)**:
    - When `--skip-js-build` is not set, build (`npm run build -- --cli-only` +
      `npm run bundle`) if `dist/cli.js` is missing or older than root
-     `package.json` or production workspace sources (`packages/cli/src`,
-     `packages/core/src`, `packages/acp-bridge/src`,
-     `packages/web-shell/client`, excluding `*.test.*`/`*.spec.*`/`__tests__`/
-     `e2e`/`generated`).
+     `package.json`, `esbuild.config.js`, `scripts/copy_bundle_assets.js`,
+     `packages/cli`, or any workspace package in the CLI dependency closure
+     (transitively resolved from `packages/cli/package.json`, plus the
+     `--cli-only` extras; excluding `*.test.*`/`*.spec.*`/`__tests__`/`e2e`/
+     `generated`/`junit.xml`).
 4. **Runtime Directory Staging**:
    - Read current CLI version from root `package.json`.
    - Reuse existing `runtimeDir` when `manifest.json` matches `cliVersion`,
@@ -242,7 +243,10 @@ detected versions.
      and `server.jar` matches `serverSha256`.
    - Otherwise stage into a temporary sibling directory using
      `copyManagedLocalRuntime({ destination, serverJar, version, target, runtime: 'node' })`
-     from `scripts/managed-local-package.js` and atomically swap into place.
+     from `scripts/managed-local-package.js` and swap into place. To prevent
+     accidental data loss from a mistyped `--runtime-dir`, replacing an existing
+     non-empty directory without `manifest.json` (or a non-directory path) is
+     refused.
 5. **Launch**:
    - Spawn `node dist/cli.js serve --managed ...passthroughArgs` with
      `JAVA_HOME` and `QWEN_MANAGED_LOCAL_RUNTIME_DIR` set and `stdio: 'inherit'`,

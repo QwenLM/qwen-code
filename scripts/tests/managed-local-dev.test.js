@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  collectCliSourceWatchPaths,
   collectJavaCandidateHomes,
   needsJsBuild,
   needsSdkInstall,
@@ -179,6 +180,33 @@ describe.skipIf(process.platform === 'win32')(
         javaHome: '/system/jdk-21',
         scope: 'system',
       });
+    });
+
+    it('rejects non-string managed.javaHome and stops at higher-precedence empty overrides', () => {
+      const homeDir = path.join(root, 'user-home');
+      const qwenHome = path.join(root, 'qwen-home');
+      const systemDir = path.join(root, 'system');
+      fs.mkdirSync(qwenHome, { recursive: true });
+      fs.mkdirSync(systemDir, { recursive: true });
+      const env = makeEnv({ QWEN_HOME: qwenHome });
+      fs.writeFileSync(
+        path.join(qwenHome, 'settings.json'),
+        JSON.stringify({ managed: { javaHome: '/user/jdk-21' } }),
+      );
+
+      fs.writeFileSync(
+        env.QWEN_CODE_SYSTEM_SETTINGS_PATH,
+        JSON.stringify({ managed: { javaHome: '   ' } }),
+      );
+      expect(readConfiguredManagedJavaHome({ env, homeDir })).toBeUndefined();
+
+      fs.writeFileSync(
+        env.QWEN_CODE_SYSTEM_SETTINGS_PATH,
+        JSON.stringify({ managed: { javaHome: 21 } }),
+      );
+      expect(() => readConfiguredManagedJavaHome({ env, homeDir })).toThrow(
+        /must be a string path/,
+      );
     });
 
     it('discovers ~/opt/jdk-21 automatically when JAVA_HOME and PATH point to JDK 27', () => {
@@ -505,6 +533,117 @@ describe.skipIf(process.platform === 'win32')(
           homeDir: path.join(root, 'home'),
         }),
       ).toThrow(/Refusing to stage managed-runtime directly into protected/);
+
+      const userDir = path.join(root, 'user-dir');
+      fs.mkdirSync(userDir, { recursive: true });
+      fs.writeFileSync(path.join(userDir, 'important.txt'), 'keep');
+      expect(() =>
+        stageManagedRuntime({
+          serverJar,
+          runtimeDir: userDir,
+          version: '0.30.0',
+          target,
+        }),
+      ).toThrow(/Refusing to overwrite existing non-runtime directory/);
+      expect(fs.readFileSync(path.join(userDir, 'important.txt'), 'utf8')).toBe(
+        'keep',
+      );
+
+      const filePath = path.join(root, 'a-file');
+      fs.writeFileSync(filePath, 'x');
+      expect(() =>
+        stageManagedRuntime({
+          serverJar,
+          runtimeDir: filePath,
+          version: '0.30.0',
+          target,
+        }),
+      ).toThrow(/Refusing to overwrite non-directory path/);
+    });
+
+    it('watches the CLI workspace dependency closure and root build configs for JS rebuilds', () => {
+      const repoRoot = path.join(root, 'repo');
+      const cliEntry = path.join(repoRoot, 'dist', 'cli.js');
+      fs.mkdirSync(path.join(repoRoot, 'packages', 'cli', 'src'), {
+        recursive: true,
+      });
+      fs.mkdirSync(path.join(repoRoot, 'packages', 'settings', 'src'), {
+        recursive: true,
+      });
+      fs.mkdirSync(
+        path.join(repoRoot, 'packages', 'vscode-ide-companion', 'src'),
+        { recursive: true },
+      );
+      fs.writeFileSync(
+        path.join(repoRoot, 'package.json'),
+        JSON.stringify({ name: '@qwen-code/qwen-code', version: '0.30.0' }),
+      );
+      fs.writeFileSync(
+        path.join(repoRoot, 'packages', 'cli', 'package.json'),
+        JSON.stringify({
+          name: '@qwen-code/qwen-code',
+          version: '0.30.0',
+          dependencies: { '@qwen-code/settings': 'workspace:*' },
+        }),
+      );
+      fs.writeFileSync(
+        path.join(repoRoot, 'packages', 'settings', 'package.json'),
+        JSON.stringify({ name: '@qwen-code/settings', version: '0.30.0' }),
+      );
+      fs.writeFileSync(
+        path.join(repoRoot, 'packages', 'vscode-ide-companion', 'package.json'),
+        JSON.stringify({
+          name: '@qwen-code/vscode-ide-companion',
+          version: '0.30.0',
+        }),
+      );
+      fs.mkdirSync(path.dirname(cliEntry), { recursive: true });
+      fs.writeFileSync(cliEntry, 'cli');
+      const base = Date.now();
+      const setMtime = (filePath, offsetMs) => {
+        const t = new Date(base + offsetMs);
+        fs.utimesSync(filePath, t, t);
+      };
+      setMtime(cliEntry, 10_000);
+      expect(needsJsBuild({ repoRoot, cliEntry }).rebuild).toBe(false);
+
+      const watchPaths = collectCliSourceWatchPaths(repoRoot);
+      expect(watchPaths).toContain(path.join(repoRoot, 'packages', 'settings'));
+      expect(watchPaths).not.toContain(
+        path.join(repoRoot, 'packages', 'vscode-ide-companion'),
+      );
+
+      const settingsSrc = path.join(
+        repoRoot,
+        'packages',
+        'settings',
+        'src',
+        'config.ts',
+      );
+      fs.writeFileSync(settingsSrc, 'export {};');
+      setMtime(settingsSrc, 20_000);
+      expect(needsJsBuild({ repoRoot, cliEntry }).rebuild).toBe(true);
+
+      fs.writeFileSync(cliEntry, 'cli');
+      setMtime(cliEntry, 30_000);
+      const unrelated = path.join(
+        repoRoot,
+        'packages',
+        'vscode-ide-companion',
+        'src',
+        'x.ts',
+      );
+      fs.writeFileSync(unrelated, 'export {};');
+      setMtime(unrelated, 25_000);
+      const junitReport = path.join(repoRoot, 'packages', 'cli', 'junit.xml');
+      fs.writeFileSync(junitReport, '<testsuite/>');
+      setMtime(junitReport, 26_000);
+      expect(needsJsBuild({ repoRoot, cliEntry }).rebuild).toBe(false);
+
+      const esbuildConfig = path.join(repoRoot, 'esbuild.config.js');
+      fs.writeFileSync(esbuildConfig, 'export {};');
+      setMtime(esbuildConfig, 35_000);
+      expect(needsJsBuild({ repoRoot, cliEntry }).rebuild).toBe(true);
     });
 
     it('orchestrates incremental builds, runtime staging, and launches serve --managed with passthrough flags', async () => {

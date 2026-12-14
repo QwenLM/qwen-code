@@ -194,17 +194,19 @@ dev:managed-local` 提示。
      下任一源码/契约/POM 新于产物时，执行
      `mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml -pl server -am package -DskipTests -Dcheckstyle.skip=true -Dspotbugs.skip=true`。
 3. **CLI JS Bundle（`dist/cli.js`）**：
-   - 未传 `--skip-js-build` 时，若 `dist/cli.js` 缺失或旧于根 `package.json` 及生产
-     源码目录（`packages/cli/src`、`packages/core/src`、`packages/acp-bridge/src`、
-     `packages/web-shell/client`，排除 `*.test.*`/`*.spec.*`/`__tests__`/`e2e`/`generated`），
-     按序执行 `npm run build -- --cli-only` 与 `npm run bundle`。
+   - 未传 `--skip-js-build` 时，若 `dist/cli.js` 缺失或旧于根 `package.json`、
+     `esbuild.config.js`、`scripts/copy_bundle_assets.js`、`packages/cli` 以及从
+     `packages/cli/package.json` 传递解析得到的 CLI 依赖闭包工作区包（含 `--cli-only`
+     额外构建项；排除 `*.test.*`/`*.spec.*`/`__tests__`/`e2e`/`generated`/`junit.xml`），按序执行
+     `npm run build -- --cli-only` 与 `npm run bundle`。
 4. **装配 `managed-runtime` 目录**：
    - 读取根 `package.json` 的当前 `version`。
    - 若目标目录已有 `manifest.json` 与 `server.jar`，且 `cliVersion`、`target`、
      `javaSource: 'system'` 与当前 `-exec.jar` 的 SHA-256 完全匹配，则直接复用；
    - 否则先在同级临时目录调用 `scripts/managed-local-package.js` 的
      `copyManagedLocalRuntime({ destination, serverJar, version, target, runtime: 'node' })`
-     装配后原子替换。
+     装配后替换。为防止 `--runtime-dir` 误传造成数据丢失，若目标为已有非空且不含
+     `manifest.json` 的目录，或目标是非目录路径，则拒绝覆盖。
 5. **启动服务**：
    - 以 `JAVA_HOME` 与 `QWEN_MANAGED_LOCAL_RUNTIME_DIR` 拉起
      `node dist/cli.js serve --managed ...passthroughArgs`，继承 stdio、转发

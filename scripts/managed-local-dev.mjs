@@ -241,24 +241,34 @@ export function readConfiguredManagedJavaHome({
   ];
   for (const { scope, filePath } of files) {
     if (!fs.existsSync(filePath)) continue;
+    let managed;
     try {
       const rawText = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
       const parsed = JSON.parse(stripJsonComments(rawText));
       if (!parsed || typeof parsed !== 'object') continue;
-      const managed = parsed.managed;
+      managed = parsed.managed;
       if (!managed || typeof managed !== 'object') continue;
-      if (typeof managed.javaHome === 'string' && managed.javaHome.trim()) {
-        return {
-          javaHome: path.resolve(
-            expandHomePrefix(managed.javaHome.trim(), homeDir),
-          ),
-          scope,
-          filePath,
-        };
-      }
     } catch {
       // Ignore unreadable/malformed files here; runtime startup reports errors.
+      continue;
     }
+    if (!Object.prototype.hasOwnProperty.call(managed, 'javaHome')) continue;
+    const value = managed.javaHome;
+    // Match settings deep-merge semantics: a higher-precedence scope defining
+    // the key (even as null/empty) overrides lower scopes.
+    if (value === undefined || value === null) return undefined;
+    if (typeof value !== 'string') {
+      throw new Error(
+        `Setting "managed.javaHome" in ${filePath} must be a string path.`,
+      );
+    }
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+    return {
+      javaHome: path.resolve(expandHomePrefix(trimmed, homeDir)),
+      scope,
+      filePath,
+    };
   }
   return undefined;
 }
@@ -706,19 +716,114 @@ export function needsServerBuild({
 
 const JS_TEST_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$/u;
 
+function collectWorkspacePackageDirs(repoRoot) {
+  const byName = new Map();
+  const registerDir = (dir) => {
+    const manifestPath = path.join(dir, 'package.json');
+    if (!fs.existsSync(manifestPath)) return;
+    try {
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      if (typeof manifest.name === 'string' && manifest.name) {
+        byName.set(manifest.name, dir);
+      }
+    } catch {
+      // Ignore malformed manifests while collecting watch paths.
+    }
+  };
+  const scan = (rootDir) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(rootDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const dir = path.join(rootDir, entry.name);
+      registerDir(dir);
+      let children;
+      try {
+        children = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const child of children) {
+        if (child.isDirectory()) registerDir(path.join(dir, child.name));
+      }
+    }
+  };
+  scan(path.join(repoRoot, 'packages'));
+  scan(path.join(repoRoot, 'integrations'));
+  return byName;
+}
+
+export function collectCliSourceWatchPaths(repoRoot) {
+  const root = path.resolve(repoRoot);
+  const basePaths = [
+    path.join(root, 'package.json'),
+    path.join(root, 'esbuild.config.js'),
+    path.join(root, 'scripts', 'copy_bundle_assets.js'),
+  ];
+  const cliDir = path.join(root, 'packages', 'cli');
+  if (!fs.existsSync(path.join(cliDir, 'package.json'))) {
+    return [
+      ...basePaths,
+      path.join(cliDir, 'src'),
+      path.join(root, 'packages', 'core', 'src'),
+      path.join(root, 'packages', 'acp-bridge', 'src'),
+      path.join(root, 'packages', 'web-shell', 'client'),
+    ];
+  }
+  const byName = collectWorkspacePackageDirs(root);
+  const visited = new Set();
+  const queue = [cliDir];
+  const watchPaths = [...basePaths];
+  while (queue.length > 0) {
+    const dir = queue.shift();
+    if (visited.has(dir)) continue;
+    visited.add(dir);
+    watchPaths.push(dir);
+    let manifest;
+    try {
+      manifest = JSON.parse(
+        fs.readFileSync(path.join(dir, 'package.json'), 'utf8'),
+      );
+    } catch {
+      continue;
+    }
+    const deps = {
+      ...manifest.dependencies,
+      ...manifest.optionalDependencies,
+      ...manifest.peerDependencies,
+      ...manifest.devDependencies,
+    };
+    for (const name of Object.keys(deps)) {
+      if (!name.startsWith('@qwen-code/')) continue;
+      const depDir = byName.get(name);
+      if (depDir && !visited.has(depDir)) queue.push(depDir);
+    }
+  }
+  // `npm run build -- --cli-only` also builds these explicit workspace extras.
+  for (const extra of [
+    'packages/node-repl',
+    'packages/channels/plugin-example',
+    'integrations/generated-ui',
+  ]) {
+    const extraDir = path.join(root, extra);
+    if (fs.existsSync(extraDir) && !visited.has(extraDir)) {
+      watchPaths.push(extraDir);
+    }
+  }
+  return watchPaths;
+}
+
 export function needsJsBuild({ repoRoot, cliEntry }) {
   if (!fs.existsSync(cliEntry)) {
     return { rebuild: true, reason: `missing ${cliEntry}` };
   }
   const cliMtimeMs = fs.statSync(cliEntry).mtimeMs;
   const newestSourceMtimeMs = newestMtimeMs(
-    [
-      path.join(repoRoot, 'package.json'),
-      path.join(repoRoot, 'packages', 'cli', 'src'),
-      path.join(repoRoot, 'packages', 'core', 'src'),
-      path.join(repoRoot, 'packages', 'acp-bridge', 'src'),
-      path.join(repoRoot, 'packages', 'web-shell', 'client'),
-    ],
+    collectCliSourceWatchPaths(repoRoot),
     {
       skipDirs: new Set([
         'target',
@@ -731,7 +836,10 @@ export function needsJsBuild({ repoRoot, cliEntry }) {
         'e2e',
         'generated',
       ]),
-      skipFile: (filePath) => JS_TEST_FILE_RE.test(path.basename(filePath)),
+      skipFile: (filePath) => {
+        const baseName = path.basename(filePath);
+        return baseName === 'junit.xml' || JS_TEST_FILE_RE.test(baseName);
+      },
     },
   );
   if (newestSourceMtimeMs > cliMtimeMs) {
@@ -769,6 +877,18 @@ export function stageManagedRuntime({
   const jarSha256 = sha256File(serverJar);
   const manifestPath = path.join(destination, 'manifest.json');
   const stagedJarPath = path.join(destination, 'server.jar');
+  let destinationExists = false;
+  try {
+    const destinationStats = fs.statSync(destination);
+    if (!destinationStats.isDirectory()) {
+      throw new Error(
+        `Refusing to overwrite non-directory path with managed-runtime: ${destination}.`,
+      );
+    }
+    destinationExists = true;
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
   if (fs.existsSync(manifestPath) && fs.existsSync(stagedJarPath)) {
     try {
       const existing = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
@@ -785,6 +905,17 @@ export function stageManagedRuntime({
       }
     } catch {
       // Restage if existing manifest is corrupt.
+    }
+  }
+
+  if (destinationExists) {
+    const entries = fs.readdirSync(destination);
+    const looksLikeManagedRuntime =
+      entries.length === 0 || fs.existsSync(manifestPath);
+    if (!looksLikeManagedRuntime) {
+      throw new Error(
+        `Refusing to overwrite existing non-runtime directory: ${destination}. Pass a dedicated managed-runtime directory via --runtime-dir.`,
+      );
     }
   }
 
