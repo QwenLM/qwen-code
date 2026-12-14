@@ -1563,7 +1563,16 @@ describe('DaemonSessionClient', () => {
       calls.filter((call) => call.url.endsWith('/attachments/flaky-media')),
     ).toHaveLength(1);
 
-    const page = await session.getTranscriptPage();
+    const raw = await client.getSessionTranscriptPage(session.sessionId, {
+      clientId: session.clientId,
+    });
+    await expect(
+      session.hydrateTranscriptPage({ ...raw, sessionId: 'other' }),
+    ).rejects.toThrow('another session');
+    expect(
+      calls.filter((call) => call.url.endsWith('/attachments/flaky-media')),
+    ).toHaveLength(1);
+    const page = await session.hydrateTranscriptPage(raw);
     expect(page.events[0]?.data).toEqual({
       sessionUpdate: 'user_message_chunk',
       content: {
