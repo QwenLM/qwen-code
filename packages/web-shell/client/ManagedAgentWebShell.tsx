@@ -102,7 +102,7 @@ export interface ManagedAgentWebShellProps
   baseUrl?: string;
   /** Opt into the text and permission conversation pilot on the MA Java origin. */
   acpConversationCwd?: string;
-  /** Transport mode for `ManagedAcpConversation` (`'http'` default, `'ws'`, or `'auto'`). */
+  /** Transport mode for `ManagedAcpConversation` (`'auto'` default, `'ws'`, or `'http'`). */
   acpTransport?: ManagedAcpTransportMode;
   /** Only open the existing Session explicitly selected by the host. */
   hostSessionOnly?: boolean;
@@ -175,7 +175,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     style,
     baseUrl,
     acpConversationCwd,
-    acpTransport,
+    acpTransport = 'auto',
     credentials,
     fetch: fetchImpl,
     getHeaders,
