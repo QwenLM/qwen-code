@@ -38,6 +38,7 @@ import type {
   DaemonSessionAttachmentReference,
   DaemonSessionTranscriptPage,
   DaemonSessionTranscriptPageOptions,
+  DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexPage,
   DaemonSessionTurnIndexPageOptions,
   DaemonSessionGenerationEvent,
@@ -1449,6 +1450,16 @@ export class DaemonSessionClient {
       ...opts,
       clientId: opts.clientId ?? this.clientId,
     });
+  }
+
+  getTurnChapterTitle(
+    chapter: DaemonSessionTurnChapterTitleRequest,
+  ): Promise<{ title: string | null }> {
+    return this.client.getSessionTurnChapterTitle(
+      this.sessionId,
+      chapter,
+      this.clientId,
+    );
   }
 
   removePendingPrompt(
