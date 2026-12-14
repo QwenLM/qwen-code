@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n.js';
 import { WebShellTranscript } from '../components/WebShellTranscript.js';
+import { ThinkingTranslateButton } from '../components/messages/AssistantMessage.js';
 import {
   CARE_MODE_ATTRIBUTE,
   CARE_MODE_STORAGE_KEY,
@@ -139,6 +140,38 @@ describe('CareModeSettingsRow and CareModeQuickToggle', () => {
       buttonRef.current!.click();
     });
     expect(onChange).toHaveBeenCalledWith(false);
+  });
+
+  it('scopes the thinking-translate hook to translate mode so approval explain buttons are untouched', () => {
+    const generateContent = vi.fn();
+    root = createRoot(host);
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <ThinkingTranslateButton
+            content="echo hi"
+            generateContent={generateContent}
+          />
+          <ThinkingTranslateButton
+            content="rm -rf /tmp/x"
+            generateContent={generateContent}
+            mode="explain-shell"
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const buttons = [
+      ...host.querySelectorAll<HTMLButtonElement>('button[type="button"]'),
+    ];
+    expect(buttons).toHaveLength(2);
+    const [translate, explain] = buttons;
+    expect(translate!.hasAttribute('data-web-shell-thinking-translate')).toBe(
+      true,
+    );
+    expect(explain!.hasAttribute('data-web-shell-thinking-translate')).toBe(
+      false,
+    );
   });
 
   it('synchronizes data-web-shell-care-mode onto both WebShellTranscript root and portal-root', () => {

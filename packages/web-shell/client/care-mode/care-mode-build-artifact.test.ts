@@ -40,6 +40,36 @@ function uniqueMatches(pattern: RegExp): string[] {
 }
 
 describe('care-mode selector hooks stay wired to production source', () => {
+  it('gates every stylesheet rule behind the care-mode attribute so disabled users are untouched', () => {
+    // Walk top-level blocks; each rule's selector must carry the attribute gate.
+    const withoutComments = careModeCss.replace(/\/\*[\s\S]*?\*\//g, '');
+    const selectors: string[] = [];
+    let depth = 0;
+    let buffer = '';
+    for (const char of withoutComments) {
+      if (char === '{') {
+        if (depth === 0) selectors.push(buffer.trim());
+        depth += 1;
+        buffer = '';
+        continue;
+      }
+      if (char === '}') {
+        depth -= 1;
+        buffer = '';
+        continue;
+      }
+      if (depth === 0) buffer += char;
+    }
+    expect(depth).toBe(0);
+    expect(selectors.length).toBeGreaterThan(30);
+    const ungated = selectors.filter(
+      (selector) =>
+        selector.length > 0 &&
+        !selector.includes("[data-web-shell-care-mode='true']"),
+    );
+    expect(ungated).toEqual([]);
+  });
+
   it('every data-* hook the stylesheet targets is set by a production component', () => {
     const hooks = uniqueMatches(/\[(data-[a-z0-9-]+)[\]=]/g).filter(
       (name) => !SCOPE_ATTRIBUTES.has(name),

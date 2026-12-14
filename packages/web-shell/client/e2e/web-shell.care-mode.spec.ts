@@ -651,6 +651,49 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
 
       await maybeCapture(page, `after-chat-${arm.theme}-${arm.language}.png`);
 
+      // :focus-visible only matches keyboard focus, so drive real Tab presses
+      // and measure the ring instead of trusting the declared outline width.
+      // The composer auto-focuses on mount and CodeMirror consumes Tab, so park
+      // focus on the header pill first and Tab away from it.
+      await page
+        .locator('[data-web-shell-care-mode-quick-toggle]')
+        .first()
+        .focus();
+      const focusTrail: string[] = [];
+      let ring: { width: number; style: string; tag: string } | null = null;
+      for (let i = 0; i < 25 && ring === null; i += 1) {
+        await page.keyboard.press('Tab');
+        const probe = await page.evaluate(() => {
+          const el = document.activeElement as HTMLElement | null;
+          if (!el) return null;
+          const s = getComputedStyle(el);
+          return {
+            width: parseFloat(s.outlineWidth),
+            style: s.outlineStyle,
+            tag: el.tagName.toLowerCase(),
+            inRoot: el.closest('[data-web-shell-root]') !== null,
+            label: (el.getAttribute('aria-label') ?? el.textContent ?? '')
+              .trim()
+              .slice(0, 24),
+          };
+        });
+        if (!probe) continue;
+        focusTrail.push(`${probe.tag}:${probe.label}:${probe.style}`);
+        if (probe.inRoot && probe.style !== 'none' && probe.width > 0) {
+          ring = { width: probe.width, style: probe.style, tag: probe.tag };
+        }
+      }
+      console.log(
+        'CARE_MODE_FOCUS_RING',
+        JSON.stringify({
+          theme: arm.theme,
+          ring,
+          trail: focusTrail.slice(0, 8),
+        }),
+      );
+      expect(ring).not.toBeNull();
+      expect(ring!.width).toBeGreaterThanOrEqual(2.5);
+
       // Compact view collapses the turn into a div[role=button] summary row, so
       // the thinking header (chevron + translate) only mounts after expanding
       // it. Prove both the row's hit target and the revealed controls.

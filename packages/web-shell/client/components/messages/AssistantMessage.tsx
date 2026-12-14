@@ -859,7 +859,9 @@ export function ThinkingTranslateButton({
           ref={setTriggerRef}
           type="button"
           className={className}
-          data-web-shell-thinking-translate=""
+          data-web-shell-thinking-translate={
+            mode === 'translate' ? '' : undefined
+          }
           title={t(
             mode === 'explain-shell'
               ? 'approval.explain'
