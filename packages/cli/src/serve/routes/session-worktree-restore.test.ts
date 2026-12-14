@@ -18,16 +18,15 @@ import { randomUUID } from 'node:crypto';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ChatRecord, WorktreeSession } from '@qwen-code/qwen-code-core';
+import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { createWorktreeSessionMarkerExclusive } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { SESSION_TRANSCRIPT_MAX_LIMIT } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
-  APPROVAL_MODES,
-  SESSION_TRANSCRIPT_MAX_LIMIT,
-  SessionService,
-  createWorktreeSessionMarkerExclusive,
   writeWorktreeSession,
   readWorktreeSessionStrict,
-  type ChatRecord,
-  type WorktreeSession,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import {
   SessionNotFoundError,
   type AcpSessionBridge,
@@ -108,6 +107,14 @@ function makeFixture(
     primary?: boolean;
     internal?: boolean;
     ssh?: boolean;
+    getLoadAdmissionSnapshot?: () => {
+      enabled: boolean;
+      overloaded: boolean;
+      reason: 'cpu_load' | 'event_loop_lag' | 'observation_gap' | null;
+      loadRatio: number;
+      eventLoopLagP99Ms: number;
+      sampledAtMs: number;
+    };
   } = {},
 ) {
   const workspaceDir = realpathSync(mkdirTemp());
@@ -154,6 +161,11 @@ function makeFixture(
     sessionRuntimeBaseDir: runtimeBaseDir,
     primary: options.primary !== false,
     trusted: true,
+    env: {
+      mode: 'parent-process',
+      overlayKeys: [],
+      effectiveEnv: process.env,
+    },
     bridge,
     routeFileSystemFactory: options.ssh ? { sshWorkspace: {} } : {},
     ...(options.internal ? { provenance: 'live-conversation' } : {}),
@@ -181,6 +193,9 @@ function makeFixture(
     sendBridgeError,
     sessionShellCommandEnabled: true,
     languageCodes: ['en'],
+    ...(options.getLoadAdmissionSnapshot
+      ? { getLoadAdmissionSnapshot: options.getLoadAdmissionSnapshot }
+      : {}),
   });
   const worktreeDir = path.join(workspaceDir, '.qwen', 'worktrees', 'task');
 
@@ -195,6 +210,9 @@ function makeFixture(
     worktreeDir,
     busy(): void {
       summary = { hasActivePrompt: true, pendingInteractionCount: 1 };
+    },
+    idleLive(): void {
+      summary = { hasActivePrompt: false, pendingInteractionCount: 0 };
     },
     record(sessionId: string, removed = true): WorktreeSession {
       const sidecar: WorktreeSession = {
@@ -640,5 +658,98 @@ describe('POST /session/:id/worktree-restore', () => {
     expect(response.body.code).toBe('session_retirement_fenced');
     expect(restoreMocks.restore).not.toHaveBeenCalled();
     expect(fixture.loadSession).not.toHaveBeenCalled();
+  });
+
+  it('refuses a cold worktree restore with 503 system_overloaded before mutating disk when overloaded', async () => {
+    const fixture = makeFixture({
+      primary: true,
+      getLoadAdmissionSnapshot: () => ({
+        enabled: true,
+        overloaded: true,
+        reason: 'cpu_load',
+        loadRatio: 2.9,
+        eventLoopLagP99Ms: 320,
+        sampledAtMs: Date.now(),
+      }),
+    });
+    const id = randomUUID();
+    const binding = await fixture.seed(id, false);
+    await fixture.markOwner(id);
+    restoreMocks.restore.mockResolvedValueOnce({
+      session: binding,
+      branch: '',
+      reconstructed: true,
+    });
+
+    const response = await request(fixture.app)
+      .post(`/session/${id}/worktree-restore`)
+      .send({});
+
+    expect(response.status).toBe(503);
+    expect(response.headers['retry-after']).toBe('15');
+    expect(response.body.code).toBe('system_overloaded');
+    expect(restoreMocks.restore).not.toHaveBeenCalled();
+    expect(fixture.loadSession).not.toHaveBeenCalled();
+  });
+
+  it('allows an already-live warm session through worktree-restore while overloaded', async () => {
+    const fixture = makeFixture({
+      primary: true,
+      getLoadAdmissionSnapshot: () => ({
+        enabled: true,
+        overloaded: true,
+        reason: 'cpu_load',
+        loadRatio: 2.9,
+        eventLoopLagP99Ms: 320,
+        sampledAtMs: Date.now(),
+      }),
+    });
+    const id = randomUUID();
+    const binding = await fixture.seed(id, false);
+    await fixture.markOwner(id);
+    fixture.idleLive();
+    restoreMocks.restore.mockResolvedValueOnce({
+      session: binding,
+      branch: '',
+      reconstructed: false,
+    });
+
+    const response = await request(fixture.app)
+      .post(`/session/${id}/worktree-restore`)
+      .send({});
+
+    expect(response.status).toBe(200);
+    expect(restoreMocks.restore).toHaveBeenCalledTimes(1);
+    expect(fixture.loadSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows a cold worktree restore when load admission is enabled and healthy', async () => {
+    const fixture = makeFixture({
+      primary: true,
+      getLoadAdmissionSnapshot: () => ({
+        enabled: true,
+        overloaded: false,
+        reason: null,
+        loadRatio: 0.4,
+        eventLoopLagP99Ms: 12,
+        sampledAtMs: Date.now(),
+      }),
+    });
+    const id = randomUUID();
+    const binding = await fixture.seed(id, false);
+    await fixture.markOwner(id);
+    restoreMocks.restore.mockResolvedValueOnce({
+      session: binding,
+      branch: '',
+      reconstructed: true,
+    });
+
+    const response = await request(fixture.app)
+      .post(`/session/${id}/worktree-restore`)
+      .send({});
+
+    expect(response.status).toBe(200);
+    expect(restoreMocks.restore).toHaveBeenCalledTimes(1);
+    expect(fixture.loadSession).toHaveBeenCalledTimes(1);
   });
 });

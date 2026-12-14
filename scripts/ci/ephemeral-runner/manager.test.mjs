@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import {
   mkdtemp,
   mkdir,
   readFile,
   readdir,
   rm,
+  stat,
   symlink,
   utimes,
   writeFile,
@@ -168,7 +169,9 @@ async function fixture(t) {
     }
     if (args[0] === 'info') return `${dir}\n`;
     if (args[0] === 'create') {
-      const id = `container-${counter}`;
+      const id = options.env?.DOCKER_HOST?.startsWith('ssh://')
+        ? counter.toString(16).padStart(64, '0')
+        : `container-${counter}`;
       containers.set(id, { labels: labelsFromArgs(args) });
       return id;
     }
@@ -2981,4 +2984,879 @@ test('a container the daemon already dropped is treated as removed, not a failur
     1,
     'slot replenished in the same cycle',
   );
+});
+
+test('validates remote ssh dockerHost and rejects unsafe or conflicting settings', async (t) => {
+  const f = await fixture(t);
+  assert.doesNotThrow(() =>
+    createManager({ ...f.config, dockerHost: 'ssh://runner-ctl@hz15' }),
+  );
+  assert.doesNotThrow(() =>
+    createManager({
+      ...f.config,
+      dockerHost: 'ssh://runner-ctl@10.0.0.5:2222',
+    }),
+  );
+  assert.throws(
+    () =>
+      createManager({
+        ...f.config,
+        dockerHost: 'ssh://runner-ctl@hz15',
+        dockerSocket: '/var/run/docker.sock',
+      }),
+    /Invalid manager configuration/,
+  );
+  assert.throws(
+    () => createManager({ ...f.config, dockerHost: 'tcp://hz15:2375' }),
+    /Invalid manager configuration/,
+  );
+  assert.throws(
+    () =>
+      createManager({
+        ...f.config,
+        dockerHost: 'ssh://runner-ctl:secret@hz15',
+      }),
+    /Invalid manager configuration/,
+  );
+  assert.throws(
+    () =>
+      createManager({ ...f.config, dockerHost: 'ssh://runner-ctl@hz15/path' }),
+    /Invalid manager configuration/,
+  );
+  assert.throws(
+    () => createManager({ ...f.config, dockerHost: 'ssh://-runner@hz15' }),
+    /Invalid manager configuration/,
+  );
+});
+
+test('remote ssh dockerHost polls inspect, checks remote disk, and isolates GH_TOKEN', async (t) => {
+  const f = await fixture(t);
+  const prevAuthSock = process.env.SSH_AUTH_SOCK;
+  const prevGhToken = process.env.GH_TOKEN;
+  process.env.SSH_AUTH_SOCK = '/tmp/test-ssh-agent.sock';
+  process.env.GH_TOKEN = 'ghp_sentinel_remote_token';
+  t.after(() => {
+    if (prevAuthSock === undefined) delete process.env.SSH_AUTH_SOCK;
+    else process.env.SSH_AUTH_SOCK = prevAuthSock;
+    if (prevGhToken === undefined) delete process.env.GH_TOKEN;
+    else process.env.GH_TOKEN = prevGhToken;
+  });
+
+  const clock = { now: 1_000_000 };
+  t.mock.method(Date, 'now', () => clock.now);
+  let inspectCount = 0;
+  const inspectTimes = [];
+  const remoteDockerRoot = '/srv/docker data';
+  const command = async (program, args, options) => {
+    f.calls.push({ program, args, options });
+    if (program === 'docker' && args[0] === 'info')
+      return `${remoteDockerRoot}\n`;
+    if (program === 'ssh') {
+      return [
+        'Filesystem     1024-blocks     Used Available Capacity Mounted on',
+        '/dev/vda1        206292988 51234560  20971520      71% /',
+      ].join('\n');
+    }
+    if (
+      program === 'docker' &&
+      args[0] === 'inspect' &&
+      args.includes('{{json .State}}')
+    ) {
+      inspectCount += 1;
+      inspectTimes.push(clock.now);
+      return JSON.stringify(
+        inspectCount < 2
+          ? { Status: 'running', ExitCode: 0 }
+          : { Status: 'exited', ExitCode: 126 },
+      );
+    }
+    // Remove the duplicate push inside f.command by calling it directly only for non-overridden commands.
+    f.calls.pop();
+    return f.command(program, args, options);
+  };
+
+  const manager = createManager(
+    {
+      ...f.config,
+      dockerHost: 'ssh://runner-ctl@hz15:2222',
+      minDiskBytes: 10 * 1024 ** 3,
+    },
+    {
+      command,
+      sleep: async (ms) => {
+        clock.now += ms;
+      },
+    },
+  );
+  const result = await manager.cycle(1);
+  assert.equal(result.earlyExit, true);
+  assert.equal(
+    f.calls.filter((c) => c.program === 'docker' && c.args[0] === 'wait')
+      .length,
+    0,
+    'remote ssh mode must not hold long-lived docker wait sessions',
+  );
+  assert.ok(
+    inspectCount >= 2,
+    'remote ssh mode polls docker inspect until exit',
+  );
+  assert.ok(
+    inspectTimes.every((t, i) => i === 0 || t - inspectTimes[i - 1] === 5000),
+    'remote ssh mode polls docker inspect on a 5s cadence',
+  );
+
+  const sshCall = f.calls.find((c) => c.program === 'ssh');
+  assert.ok(sshCall, 'remote disk capacity must be checked via ssh');
+  assert.deepEqual(sshCall.args.slice(0, 8), [
+    '-o',
+    'BatchMode=yes',
+    '-o',
+    'ConnectTimeout=10',
+    '-p',
+    '2222',
+    '--',
+    'runner-ctl@hz15',
+  ]);
+  assert.equal(sshCall.args.at(-1), `df -Pk -- '${remoteDockerRoot}'`);
+  assert.equal(sshCall.options.env.SSH_AUTH_SOCK, '/tmp/test-ssh-agent.sock');
+  assert.equal(sshCall.options.env.GH_TOKEN, undefined);
+
+  const createCall = f.calls.find(
+    (c) => c.program === 'docker' && c.args[0] === 'create',
+  );
+  assert.equal(
+    createCall.options.env.DOCKER_HOST,
+    'ssh://runner-ctl@hz15:2222',
+  );
+  assert.equal(
+    createCall.options.env.SSH_AUTH_SOCK,
+    '/tmp/test-ssh-agent.sock',
+  );
+  assert.equal(createCall.options.env.GH_TOKEN, undefined);
+  const infoCall = f.calls.find(
+    (c) => c.program === 'docker' && c.args[0] === 'info',
+  );
+  assert.ok(infoCall, 'docker info must query the remote Docker Root Dir');
+  assert.equal(infoCall.options.env.GH_TOKEN, undefined);
+  assert.equal(infoCall.options.env.GITHUB_TOKEN, undefined);
+  assert.equal(
+    f.calls.filter((c) => c.program === 'docker' && c.args[0] === 'rm').length,
+    1,
+  );
+  assert.equal(
+    f.calls.filter((c) => c.program === 'gh' && c.args.includes('DELETE'))
+      .length,
+    1,
+  );
+});
+
+test('remote ssh mode rejects cycle when remote disk capacity is below minDiskBytes', async (t) => {
+  const f = await fixture(t);
+  const command = async (program, args, options) => {
+    if (program === 'ssh') {
+      return [
+        'Filesystem 1024-blocks Used Available Capacity Mounted on',
+        '/dev/vda1      1000000 999000      1000      99% /',
+      ].join('\n');
+    }
+    return f.command(program, args, options);
+  };
+  const manager = createManager(
+    {
+      ...f.config,
+      dockerHost: 'ssh://runner-ctl@hz15',
+      minDiskBytes: 2 * 1024 * 1024,
+    },
+    { command },
+  );
+  await assert.rejects(manager.cycle(1), /Insufficient disk capacity/);
+  assert.equal(f.calls.filter((c) => c.program === 'gh').length, 0);
+});
+
+test('remote ssh cleanup rejects an invalid container ID before using it', async (t) => {
+  const f = await fixture(t);
+  const manager = createManager(
+    { ...f.config, dockerHost: 'ssh://runner-ctl@hz15' },
+    {
+      command: async (program, args, options) => {
+        if (program === 'docker' && args[0] === 'ps') return 'invalid-id\n';
+        return f.command(program, args, options);
+      },
+    },
+  );
+  await assert.rejects(
+    manager.cleanup(1),
+    /Invalid container ID from remote Docker/,
+  );
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(await readdir(f.config.logDir), []);
+});
+
+test('falls back to PID lockfile when flock is absent and recovers stale locks', async (t) => {
+  const f = await fixture(t);
+  const previousPath = process.env.PATH;
+  process.env.PATH = join(f.config.stateDir, 'empty-bin');
+  t.after(() => {
+    process.env.PATH = previousPath;
+  });
+
+  // Seed a stale lock with an unreachable PID; start() should reclaim it.
+  await writeFile(join(f.config.stateDir, 'manager.lock'), '99999999:stale\n');
+  let releaseWait;
+  const waitStarted = new Promise((resolve) => {
+    const baseCommand = f.command;
+    f.command = (program, args, options) => {
+      if (program === 'docker' && args[0] === 'wait') {
+        resolve();
+        return new Promise((done) => {
+          releaseWait = () => done('0\n');
+        });
+      }
+      return baseCommand(program, args, options);
+    };
+  });
+  const first = createManager(f.config, {
+    command: (program, args, options) => f.command(program, args, options),
+  });
+  const running = first.start();
+  await waitStarted;
+
+  const second = createManager(f.config, { command: f.command });
+  await assert.rejects(second.start(), /Could not acquire manager lock/);
+
+  first.stop();
+  releaseWait();
+  await running;
+
+  const remaining = await readdir(f.config.stateDir);
+  assert.ok(
+    !remaining.includes('manager.lock'),
+    'PID lockfile is removed on clean shutdown',
+  );
+});
+
+test('PID lockfile fallback reclaims empty and corrupt residue', async (t) => {
+  const f = await fixture(t);
+  const previousPath = process.env.PATH;
+  process.env.PATH = join(f.config.stateDir, 'empty-bin');
+  t.after(() => {
+    process.env.PATH = previousPath;
+  });
+
+  const baseCommand = f.command;
+  for (const residue of ['', 'not-a-pid:garbage\n']) {
+    await writeFile(join(f.config.stateDir, 'manager.lock'), residue);
+    let signalWait;
+    const waitStarted = new Promise((resolve) => {
+      signalWait = resolve;
+    });
+    let releaseWait;
+    const manager = createManager(f.config, {
+      command: (program, args, options) => {
+        if (program === 'docker' && args[0] === 'wait') {
+          signalWait();
+          return new Promise((done) => {
+            releaseWait = () => done('0\n');
+          });
+        }
+        return baseCommand(program, args, options);
+      },
+    });
+    const running = manager.start();
+    await waitStarted;
+    manager.stop();
+    releaseWait();
+    await running;
+    const remaining = await readdir(f.config.stateDir);
+    assert.ok(
+      !remaining.includes('manager.lock'),
+      'PID lockfile is removed on clean shutdown',
+    );
+  }
+});
+
+test('concurrent reclaimers of a stale lock leave exactly one holder', async (t) => {
+  const f = await fixture(t);
+  const previousPath = process.env.PATH;
+  process.env.PATH = join(f.config.stateDir, 'empty-bin');
+  t.after(() => {
+    process.env.PATH = previousPath;
+  });
+
+  await writeFile(join(f.config.stateDir, 'manager.lock'), '99999999:stale\n');
+
+  // Hold the winner at its first docker call (the `ps` sweep right after lock
+  // acquisition) so the two concurrent reclaims settle before either runs the
+  // pool lifecycle. The loser rejects at lock acquisition and never reaches
+  // docker, so `docker ps` is reached exactly once.
+  let dockerPsReached = 0;
+  const blockers = [];
+  const makeManager = () =>
+    createManager(f.config, {
+      command: async (program, args, options) => {
+        if (program === 'docker' && args[0] === 'ps') {
+          dockerPsReached += 1;
+          return new Promise((resolveBlocker) => {
+            blockers.push(resolveBlocker);
+          });
+        }
+        return f.command(program, args, options);
+      },
+    });
+
+  const managers = [makeManager(), makeManager()];
+  const starts = managers.map((manager) =>
+    manager.start().then(
+      () => 'acquired',
+      (error) => error.message,
+    ),
+  );
+
+  try {
+    const deadline = Date.now() + 5000;
+    while (dockerPsReached === 0 && Date.now() < deadline) {
+      await new Promise((resolvePoll) => setTimeout(resolvePoll, 5));
+    }
+    assert.equal(
+      dockerPsReached,
+      1,
+      'exactly one manager reaches docker (the other refuses the lock)',
+    );
+  } finally {
+    managers.forEach((manager) => manager.stop());
+    for (const release of blockers) release('');
+  }
+
+  const outcomes = await Promise.all(starts);
+  assert.equal(
+    outcomes.filter((outcome) => outcome === 'acquired').length,
+    1,
+    'exactly one manager acquires the lock',
+  );
+  const refused = outcomes.filter((outcome) => outcome !== 'acquired');
+  assert.equal(refused.length, 1, 'exactly one manager is refused');
+  assert.match(refused[0], /Could not acquire manager lock/);
+});
+
+test('a second stale-lock reclaimer leaves the lock untouched', async (t) => {
+  const f = await fixture(t);
+  const previousPath = process.env.PATH;
+  process.env.PATH = join(f.config.stateDir, 'empty-bin');
+  t.after(() => {
+    process.env.PATH = previousPath;
+  });
+
+  const lockFile = join(f.config.stateDir, 'manager.lock');
+  const staleToken = '99999999:stale\n';
+  await writeFile(lockFile, staleToken);
+  await mkdir(`${lockFile}.reclaim`);
+
+  const manager = createManager(f.config, {
+    command: async () => assert.fail('a refused manager must not touch Docker'),
+  });
+  await assert.rejects(
+    manager.start(),
+    /Could not acquire manager lock: reclaim guard exists/,
+  );
+  assert.equal(await readFile(lockFile, 'utf8'), staleToken);
+});
+
+test('a live foreign PID-lock owner is refused and its token survives', async (t) => {
+  const f = await fixture(t);
+  const previousPath = process.env.PATH;
+  process.env.PATH = join(f.config.stateDir, 'empty-bin');
+  t.after(() => {
+    process.env.PATH = previousPath;
+  });
+
+  // A live owner that is not this test process holds the lock. isLiveToken
+  // must refuse a foreign live PID, not reclaim it — a `pid === process.pid`
+  // shortcut would treat every other manager's token as stale and overwrite it.
+  const holder = spawn(
+    process.execPath,
+    ['-e', 'setTimeout(() => {}, 60000)'],
+    {
+      stdio: 'ignore',
+    },
+  );
+  t.after(() => holder.kill('SIGKILL'));
+  const liveToken = `${holder.pid}:foreign-owner\n`;
+  await writeFile(join(f.config.stateDir, 'manager.lock'), liveToken);
+
+  const manager = createManager(f.config, { command: f.command });
+  await assert.rejects(manager.start(), /Could not acquire manager lock/);
+
+  assert.equal(
+    await readFile(join(f.config.stateDir, 'manager.lock'), 'utf8'),
+    liveToken,
+    'the foreign owner token survives the contender',
+  );
+});
+
+test('PID lockfile release does not delete a lock it no longer owns', async (t) => {
+  const f = await fixture(t);
+  const previousPath = process.env.PATH;
+  process.env.PATH = join(f.config.stateDir, 'empty-bin');
+  t.after(() => {
+    process.env.PATH = previousPath;
+  });
+
+  const baseCommand = f.command;
+  const waitStarted = new Promise((resolve) => {
+    f.command = (program, args, options) => {
+      if (program === 'docker' && args[0] === 'wait') {
+        resolve();
+        // Never exit: keep the cycle in its monitoring loop until the lock is
+        // displaced, so the manager stops mid-cycle instead of finishing.
+        return new Promise(() => {});
+      }
+      return baseCommand(program, args, options);
+    };
+  });
+  const manager = createManager(f.config, {
+    command: (program, args, options) => f.command(program, args, options),
+  });
+  const running = manager.start();
+  await waitStarted;
+
+  // Simulate an external replacement of the token, not a normal lock claim.
+  const foreign = '12345:foreign-token\n';
+  await writeFile(join(f.config.stateDir, 'manager.lock'), foreign);
+
+  await assert.rejects(
+    Promise.race([
+      running,
+      new Promise((_, reject) =>
+        setTimeout(
+          () => reject(new Error('manager kept running after displacement')),
+          2000,
+        ),
+      ),
+    ]),
+    /Manager lock ownership lost/,
+  );
+
+  assert.equal(
+    await readFile(join(f.config.stateDir, 'manager.lock'), 'utf8'),
+    foreign,
+    'release must not delete a lock it no longer owns',
+  );
+});
+
+test("a displaced manager stops mid-cycle without cleaning up the new owner's slot", async (t) => {
+  const f = await fixture(t);
+  const previousPath = process.env.PATH;
+  process.env.PATH = join(f.config.stateDir, 'empty-bin');
+  t.after(() => {
+    process.env.PATH = previousPath;
+  });
+
+  // Hold the manager at its container wait so its cycle is still running when
+  // an external change displaces its token. The ownership re-check must
+  // stop the cycle before any cleanup, not merely before the next
+  // replenishment.
+  const baseCommand = f.command;
+  const waitStarted = new Promise((resolve) => {
+    f.command = (program, args, options) => {
+      if (program === 'docker' && args[0] === 'wait') {
+        resolve();
+        // Never exit: the container stays running so the cycle stays in its
+        // monitoring loop until ownership is displaced.
+        return new Promise(() => {});
+      }
+      return baseCommand(program, args, options);
+    };
+  });
+  const manager = createManager(f.config, {
+    command: (program, args, options) => f.command(program, args, options),
+  });
+  const running = manager.start();
+  await waitStarted;
+
+  // Fault injection: normal reclaim cannot replace a live manager's token.
+  await writeFile(
+    join(f.config.stateDir, 'manager.lock'),
+    '99999999:foreign\n',
+  );
+  const callsBeforeDisplacement = f.calls.length;
+
+  await assert.rejects(
+    Promise.race([
+      running,
+      new Promise((_, reject) =>
+        setTimeout(
+          () => reject(new Error('manager kept running after displacement')),
+          2000,
+        ),
+      ),
+    ]),
+    /Manager lock ownership lost/,
+  );
+
+  // The displaced manager must stop before touching shared slot state: no
+  // container, network or registration removal after its token was displaced.
+  const cleanupAfterDisplacement = f.calls
+    .slice(callsBeforeDisplacement)
+    .filter(
+      (c) =>
+        (c.program === 'docker' && c.args[0] === 'rm') ||
+        (c.program === 'docker' &&
+          c.args[0] === 'network' &&
+          c.args[1] === 'rm') ||
+        (c.program === 'gh' && c.args.includes('DELETE')),
+    );
+  assert.deepEqual(
+    cleanupAfterDisplacement,
+    [],
+    'no cleanup after displacement',
+  );
+  assert.equal(
+    await readFile(join(f.config.stateDir, 'manager.lock'), 'utf8'),
+    '99999999:foreign\n',
+    'the displaced manager must not delete the new owner token on release',
+  );
+});
+
+for (const stage of ['JIT registration', 'container creation']) {
+  test(`a displaced manager stops provisioning after ${stage}`, async (t) => {
+    const f = await fixture(t);
+    const previousPath = process.env.PATH;
+    process.env.PATH = join(f.config.stateDir, 'empty-bin');
+    t.after(() => {
+      process.env.PATH = previousPath;
+    });
+
+    const lockFile = join(f.config.stateDir, 'manager.lock');
+    let displacement = -1;
+    const manager = createManager(f.config, {
+      command: async (program, args, options) => {
+        const output = await f.command(program, args, options);
+        const shouldDisplace =
+          stage === 'JIT registration'
+            ? program === 'gh' &&
+              args.some((arg) => arg.endsWith('/generate-jitconfig'))
+            : program === 'docker' && args[0] === 'create';
+        if (shouldDisplace) {
+          await writeFile(lockFile, '99999999:foreign\n');
+          displacement = f.calls.length;
+        }
+        return output;
+      },
+    });
+
+    await assert.rejects(manager.start(), /Manager lock ownership lost/);
+    assert.ok(displacement > 0);
+    assert.deepEqual(f.calls.slice(displacement), []);
+    assert.equal(await readFile(lockFile, 'utf8'), '99999999:foreign\n');
+  });
+}
+
+test(
+  'ownership loss waits for every slot without resuming provisioning',
+  { timeout: 3000 },
+  async (t) => {
+    const f = await fixture(t);
+    const lockFile = join(f.config.stateDir, 'manager.lock');
+    const pending = Promise.withResolvers();
+    let jitRequests = 0;
+    let lateReplyReturned = false;
+    const manager = createManager(
+      { ...f.config, slots: 2 },
+      {
+        command: async (program, args, options) => {
+          const output = await f.command(program, args, options);
+          if (
+            program !== 'gh' ||
+            !args.some((arg) => arg.endsWith('/generate-jitconfig'))
+          )
+            return output;
+          if (++jitRequests === 1) {
+            await pending.promise;
+            lateReplyReturned = true;
+          } else {
+            await writeFile(lockFile, '99999999:foreign\n');
+            setTimeout(pending.resolve, 100);
+          }
+          return output;
+        },
+      },
+    );
+    await assert.rejects(manager.start(), /Manager lock ownership lost/);
+    assert.equal(lateReplyReturned, true);
+    assert.ok(
+      !f.calls.some(
+        ({ args }) => args[0] === 'network' && args[1] === 'create',
+      ),
+    );
+    assert.equal(await readFile(lockFile, 'utf8'), '99999999:foreign\n');
+  },
+);
+
+test('flock lock and PID fallback exclude each other across protocols', async (t) => {
+  const f = await fixture(t);
+  const previousPath = process.env.PATH;
+  await writeFile(join(f.config.stateDir, 'flock'), '#!/bin/sh\nexec cat\n', {
+    mode: 0o755,
+  });
+  process.env.PATH = `${f.config.stateDir}:${previousPath}`;
+  t.after(() => {
+    process.env.PATH = previousPath;
+  });
+
+  // First manager acquires through the flock path and holds the lock.
+  const baseCommand = f.command;
+  let releaseWait;
+  const waitStarted = new Promise((resolve) => {
+    f.command = (program, args, options) => {
+      if (program === 'docker' && args[0] === 'wait') {
+        resolve();
+        return new Promise((done) => {
+          releaseWait = () => done('0\n');
+        });
+      }
+      return baseCommand(program, args, options);
+    };
+  });
+  const first = createManager(f.config, {
+    command: (program, args, options) => f.command(program, args, options),
+  });
+  const running = first.start();
+  await waitStarted;
+
+  // A second manager without flock on PATH must refuse the live flock holder's
+  // token instead of reclaiming it and double-holding.
+  process.env.PATH = join(f.config.stateDir, 'empty-bin');
+  const second = createManager(f.config, { command: baseCommand });
+  await assert.rejects(second.start(), /Could not acquire manager lock/);
+
+  first.stop();
+  releaseWait();
+  await running;
+
+  const remaining = await readdir(f.config.stateDir);
+  assert.ok(
+    !remaining.includes('manager.lock'),
+    'flock lockfile is removed on clean shutdown',
+  );
+});
+
+test('flock lock refuses a live PID token', async (t) => {
+  const f = await fixture(t);
+  const previousPath = process.env.PATH;
+  await writeFile(join(f.config.stateDir, 'flock'), '#!/bin/sh\nexec cat\n', {
+    mode: 0o755,
+  });
+  process.env.PATH = `${f.config.stateDir}:${previousPath}`;
+  t.after(() => {
+    process.env.PATH = previousPath;
+  });
+
+  await writeFile(
+    join(f.config.stateDir, 'manager.lock'),
+    `${process.pid}:foreign\n`,
+  );
+  const manager = createManager(f.config, { command: f.command });
+  await assert.rejects(manager.start(), /Could not acquire manager lock/);
+});
+
+test('flock release settles when the flock child dies by signal', async (t) => {
+  const f = await fixture(t);
+  const previousPath = process.env.PATH;
+  // The stub records its own PID (the exec-cat process that holds the
+  // advisory lock) so the test can signal it, then echoes stdin like cat.
+  await writeFile(
+    join(f.config.stateDir, 'flock'),
+    '#!/bin/sh\n[ "$1" = "-n" ] || exit 1\necho "$$" > "$2.pid"\nexec cat\n',
+    { mode: 0o755 },
+  );
+  process.env.PATH = `${f.config.stateDir}:${previousPath}`;
+  t.after(() => {
+    process.env.PATH = previousPath;
+  });
+
+  const baseCommand = f.command;
+  let releaseWait;
+  const waitStarted = new Promise((resolve) => {
+    f.command = (program, args, options) => {
+      if (program === 'docker' && args[0] === 'wait') {
+        resolve();
+        return new Promise((done) => {
+          releaseWait = () => done('0\n');
+        });
+      }
+      return baseCommand(program, args, options);
+    };
+  });
+  const manager = createManager(f.config, {
+    command: (program, args, options) => f.command(program, args, options),
+  });
+  const running = manager.start();
+  await waitStarted;
+
+  // Simulate a foreground Ctrl-C: the flock child (exec-cat) dies by signal,
+  // leaving exitCode null with signalCode set and its exit event already
+  // fired. release() must still settle instead of waiting for a second exit.
+  const pid = Number(
+    (
+      await readFile(join(f.config.stateDir, 'manager.lock.flock.pid'), 'utf8')
+    ).trim(),
+  );
+  process.kill(pid, 'SIGTERM');
+
+  manager.stop();
+  releaseWait();
+  const outcome = await Promise.race([
+    running.then(
+      () => 'settled',
+      () => 'rejected',
+    ),
+    new Promise((resolve) => setTimeout(() => resolve('timeout'), 2000)),
+  ]);
+  assert.equal(outcome, 'settled', 'release settles after a signal death');
+});
+
+test('a flock manager cannot reclaim a PID token published during its startup window', async (t) => {
+  const f = await fixture(t);
+  const previousPath = process.env.PATH;
+  // Mimic flock's open-time lock-file creation, then hold the pre-token window
+  // open so a flock-absent manager starts while the lock file exists but no
+  // ownership token has been published yet.
+  await writeFile(
+    join(f.config.stateDir, 'flock'),
+    '#!/bin/sh\n: > "$2"\nsleep 1\nexec cat\n',
+    { mode: 0o755 },
+  );
+  process.env.PATH = `${f.config.stateDir}:${previousPath}`;
+  t.after(() => {
+    process.env.PATH = previousPath;
+  });
+
+  const baseCommand = f.command;
+  const lockFile = join(f.config.stateDir, 'manager.lock');
+  const flockFile = join(f.config.stateDir, 'manager.lock.flock');
+  const exists = async (path) => {
+    try {
+      await stat(path);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  let flockReachedDocker = false;
+  const flockManager = createManager(f.config, {
+    command: (program, args, options) => {
+      if (program === 'docker') flockReachedDocker = true;
+      return baseCommand(program, args, options);
+    },
+  });
+  const flockStart = flockManager.start();
+
+  // Wait for the stub to create the lock file (the pre-token window).
+  for (
+    let i = 0;
+    i < 300 && !(await exists(lockFile)) && !(await exists(flockFile));
+    i += 1
+  ) {
+    await sleep(10);
+  }
+
+  // A manager without flock claims the token while the flock manager is still
+  // in its pre-token window, and holds it until the race is over.
+  process.env.PATH = join(f.config.stateDir, 'empty-bin');
+  let releasePid;
+  let pidReachedDocker = false;
+  const pidManager = createManager(f.config, {
+    command: (program, args, options) => {
+      if (program === 'docker' && args[0] === 'ps') {
+        pidReachedDocker = true;
+        return new Promise((done) => {
+          releasePid = () => done('');
+        });
+      }
+      return baseCommand(program, args, options);
+    },
+  });
+  const pidStart = pidManager.start();
+  for (let i = 0; i < 300 && !pidReachedDocker; i += 1) await sleep(10);
+  assert.ok(pidReachedDocker, 'PID manager acquired the lock');
+
+  // Let the flock stub finish and the flock manager attempt to publish its
+  // token. It must refuse the live PID token rather than overwrite it.
+  let flockResult = 'pending';
+  await Promise.race([
+    flockStart.then(
+      () => {
+        flockResult = 'acquired';
+      },
+      () => {
+        flockResult = 'refused';
+      },
+    ),
+    sleep(2500),
+  ]);
+  assert.equal(
+    flockResult,
+    'refused',
+    'flock manager must refuse the live PID token',
+  );
+  assert.equal(
+    flockReachedDocker,
+    false,
+    'flock manager must never reach docker',
+  );
+
+  releasePid();
+  pidManager.stop();
+  await pidStart;
+  const remaining = await readdir(f.config.stateDir);
+  assert.ok(
+    !remaining.includes('manager.lock'),
+    'PID lockfile is removed on clean shutdown',
+  );
+});
+
+test('remote ssh disk-check failures name the host and diagnostic', async (t) => {
+  const f = await fixture(t);
+  const command = async (program, args, options) => {
+    if (program === 'ssh') {
+      const error = new Error('ssh failed (exit 255)');
+      error.stderr = 'Host key verification failed.';
+      throw error;
+    }
+    return f.command(program, args, options);
+  };
+  const manager = createManager(
+    { ...f.config, dockerHost: 'ssh://runner-ctl@hz15' },
+    { command },
+  );
+  await assert.rejects(manager.cycle(1), (error) => {
+    assert.ok(
+      error.message.includes('ssh disk check failed for runner-ctl@hz15'),
+    );
+    assert.ok(error.message.includes('Host key verification failed.'));
+    return true;
+  });
+});
+
+test('remote ssh disk-check parse failure names the host and df line', async (t) => {
+  const f = await fixture(t);
+  const command = async (program, args, options) => {
+    if (program === 'ssh') return 'not a df header\nand not a df line\n';
+    return f.command(program, args, options);
+  };
+  const manager = createManager(
+    { ...f.config, dockerHost: 'ssh://runner-ctl@hz15' },
+    { command },
+  );
+  await assert.rejects(manager.cycle(1), (error) => {
+    assert.ok(
+      error.message.includes(
+        'Invalid remote disk capacity output from runner-ctl@hz15',
+      ),
+    );
+    assert.ok(error.message.includes('and not a df line'));
+    return true;
+  });
 });

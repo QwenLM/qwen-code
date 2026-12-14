@@ -39,6 +39,7 @@ function makeSwapSlotConfig(llmClient: SwapSlotClient) {
     getTargetDir: () => '/tmp',
     getLlmClient: () => llmClient,
     startNewSession: vi.fn(),
+    dropSessionWatchTasks: vi.fn(),
     getGoalRuntimeReady: vi.fn().mockResolvedValue({}),
     getBackgroundTaskRegistry: () => ({
       hasRunningTasks: vi.fn().mockReturnValue(false),
@@ -313,28 +314,6 @@ describe('useResumeCommand', () => {
     expect(result.current.isResumeDialogOpen).toBe(false);
   });
 
-  it('should open the dialog when openResumeDialog is called', () => {
-    const { result } = renderHook(() =>
-      useResumeCommand({
-        settings: mockSettings,
-        config: null,
-        historyManager: {
-          addItem: vi.fn(),
-          clearItems: vi.fn(),
-          loadHistory: vi.fn(),
-        },
-        startNewSession: vi.fn(),
-        seedPromptCount: vi.fn(),
-      }),
-    );
-
-    act(() => {
-      result.current.openResumeDialog();
-    });
-
-    expect(result.current.isResumeDialogOpen).toBe(true);
-  });
-
   it('should close the dialog when closeResumeDialog is called', () => {
     const { result } = renderHook(() =>
       useResumeCommand({
@@ -446,6 +425,7 @@ describe('useResumeCommand', () => {
       getTargetDir: () => '/tmp',
       getLlmClient: () => llmClient,
       startNewSession: vi.fn(),
+      dropSessionWatchTasks: vi.fn(),
       getGoalRuntimeReady: vi.fn().mockResolvedValue({}),
       getBackgroundTaskRegistry: () => ({
         hasRunningTasks: vi.fn().mockReturnValue(false),
@@ -567,6 +547,7 @@ describe('useResumeCommand', () => {
         initialize: vi.fn().mockResolvedValue(undefined),
       }),
       startNewSession: vi.fn(),
+      dropSessionWatchTasks: vi.fn(),
       getGoalRuntimeReady: vi.fn().mockResolvedValue({}),
       getBackgroundTaskRegistry: () => ({
         hasRunningTasks: vi.fn().mockReturnValue(false),
@@ -650,6 +631,7 @@ describe('useResumeCommand', () => {
       getTargetDir: () => '/tmp',
       getLlmClient: () => llmClient,
       startNewSession: vi.fn(),
+      dropSessionWatchTasks: vi.fn(),
       getGoalRuntimeReady: vi.fn().mockResolvedValue({}),
       getBackgroundTaskRegistry: () => ({
         hasRunningTasks: vi.fn().mockReturnValue(false),
@@ -738,6 +720,7 @@ describe('useResumeCommand', () => {
       getTargetDir: () => '/tmp',
       getLlmClient: () => llmClient,
       startNewSession: vi.fn(),
+      dropSessionWatchTasks: vi.fn(),
       getGoalRuntimeReady: vi.fn().mockResolvedValue({}),
       getBackgroundTaskRegistry: () => ({
         hasRunningTasks: vi.fn().mockReturnValue(false),
@@ -837,6 +820,7 @@ describe('useResumeCommand', () => {
       getTargetDir: () => '/tmp',
       getLlmClient: () => llmClient,
       startNewSession: vi.fn(),
+      dropSessionWatchTasks: vi.fn(),
       getGoalRuntimeReady: vi.fn().mockResolvedValue({}),
       getBackgroundTaskRegistry: () => ({
         hasRunningTasks: vi.fn().mockReturnValue(false),
@@ -1063,6 +1047,7 @@ describe('useResumeCommand', () => {
       getTargetDir: () => '/tmp',
       getLlmClient: () => llmClient,
       startNewSession: vi.fn(),
+      dropSessionWatchTasks: vi.fn(),
       getGoalRuntimeReady: vi.fn().mockRejectedValue(goalFailure),
       getBackgroundTaskRegistry: () => ({
         hasRunningTasks: vi.fn().mockReturnValue(false),

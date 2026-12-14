@@ -35,8 +35,8 @@ import {
   resolveTrustDecision,
   type TrustPrecedenceRule,
 } from '../config/trust-precedence.js';
-import { publishPendingCompileCache } from '../config/compile-cache.js';
-import { captureEnvironmentBeforeLoad } from '../config/environment-snapshot.js';
+import { publishPendingCompileCache } from '@qwen-code/settings/config/compile-cache.js';
+import { captureEnvironmentBeforeLoad } from '@qwen-code/settings/config/environment-snapshot.js';
 import type { Settings } from '../config/settingsSchema.js';
 import { resolveEnvVarsInObject } from '@qwen-code/qwen-code-core/envVarResolver';
 
@@ -617,7 +617,12 @@ function pickFastPathSettings(
       const legacyFolderTrust = value[key];
       if (legacyFolderTrust === undefined) continue;
       if (typeof legacyFolderTrust !== 'boolean') {
-        throw new Error(`Serve fast path settings ${key} must be a boolean.`);
+        if (key === 'folderTrust') {
+          throw new Error(`Serve fast path settings ${key} must be a boolean.`);
+        }
+        // Like the nested dead key above, leave the malformed legacy value
+        // to the daemon validator without discarding unrelated boot settings.
+        continue;
       }
       out.security = { folderTrust: { enabled: legacyFolderTrust } };
       break;

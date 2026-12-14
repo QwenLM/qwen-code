@@ -13,7 +13,7 @@ import {
 } from './java-managed-agent-event-projector';
 import { managedRequestId } from './managed-session-storage';
 import { isManagedApprovalMode } from './managed-agent-provider';
-import { browserArtifactSave } from './managed-artifact-download';
+import { resolveBrowserArtifactSave } from './managed-artifact-download';
 import type { ManagedArtifactSave } from './managed-tool-result-types';
 import type { ManagedMcpManagementSnapshot } from './managed-mcp-management-types';
 import { parseManagedPermissionRules } from '@qwen-code/qwen-code-core/managed-runtime/managed-permission-rules.js';
@@ -114,7 +114,13 @@ export function createJavaManagedAgentProvider(
   options: JavaManagedAgentProviderOptions,
 ): ManagedAgentProvider {
   const client = new JavaManagedAgentClient(options);
-  const saveArtifact = options.saveArtifact ?? browserArtifactSave();
+  const browserSave = options.saveArtifact
+    ? undefined
+    : resolveBrowserArtifactSave();
+  const saveArtifact = options.saveArtifact ?? browserSave?.save;
+  const maxDownloadBytes = options.saveArtifact
+    ? undefined
+    : browserSave?.maxBytes;
   const agentId = options.agentId ?? 'qwen-code';
   if (options.enableWorkspaceBinding && !options.productScope?.trim()) {
     throw new Error('Workspace binding requires an explicit productScope');
@@ -852,8 +858,11 @@ export function createJavaManagedAgentProvider(
       webSocketUrl: (sessionId, terminalId) =>
         client.terminalWebSocketUrl(sessionId, terminalId),
     },
+    runUserShell: (sessionId, command, request) =>
+      client.runUserShell(sessionId, command, request.signal),
     toolResults: {
       canDownload: saveArtifact !== undefined,
+      ...(maxDownloadBytes !== undefined ? { maxDownloadBytes } : {}),
       getResult: (sessionId, itemId, request) =>
         client.getToolResult(sessionId, itemId, request.signal),
       listArtifacts: (sessionId, request) =>
@@ -1239,6 +1248,9 @@ function toSessionSummary(
       ...(session.capabilities?.recap === true ? { recap: true } : {}),
       ...(session.capabilities?.terminal !== undefined
         ? { terminal: session.capabilities.terminal }
+        : {}),
+      ...(session.capabilities?.userShell !== undefined
+        ? { userShell: session.capabilities.userShell }
         : {}),
       ...(session.capabilities?.clientFiles === true
         ? { clientFiles: true }

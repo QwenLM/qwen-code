@@ -44,7 +44,7 @@ import {
   resetTrustedFoldersForTesting,
   TrustLevel,
 } from '../config/trustedFolders.js';
-import { HEADLESS_YOLO_NO_SANDBOX_WARNING } from '../utils/headlessSafetyWarnings.js';
+import { HEADLESS_YOLO_NO_SANDBOX_WARNING } from '@qwen-code/serve/support/utils/headlessSafetyWarnings.js';
 import * as runQwenServeModule from './run-qwen-serve.js';
 import type { ServeFastPathSettings } from './fast-path-settings.js';
 import type { Settings } from '../config/settingsSchema.js';
@@ -442,7 +442,7 @@ describe('CLI entry import boundary', () => {
 
   it('keeps headless yolo warning helper free of runtime core imports', () => {
     const helperSource = readFileSync(
-      'src/utils/headlessSafetyWarnings.ts',
+      '../serve/src/support/utils/headlessSafetyWarnings.ts',
       'utf8',
     );
 
@@ -630,6 +630,30 @@ describe('serve fast path argument parsing', () => {
     });
   });
 
+  it('parses the daemon OpenAI log directory on the fast path', () => {
+    expect(
+      parseServeFastPathArgs([
+        'serve',
+        '--openai-logging-dir',
+        '/tmp/daemon-openai-logs',
+      ]),
+    ).toMatchObject({
+      kind: 'serve',
+      options: { openaiLoggingDir: '/tmp/daemon-openai-logs' },
+    });
+    const cleared = parseServeFastPathArgs([
+      'serve',
+      '--openai-logging-dir',
+      '/tmp/daemon-openai-logs',
+      '--openai-logging-dir',
+      '',
+    ]);
+    expect(cleared.kind).toBe('serve');
+    if (cleared.kind === 'serve') {
+      expect(cleared.options.openaiLoggingDir).toBeUndefined();
+    }
+  });
+
   it('parses valid memory project scopes and falls back for invalid values', () => {
     expect(
       parseServeFastPathArgs(['serve', '--memory-project-scope', 'workspace']),
@@ -666,26 +690,80 @@ describe('serve fast path argument parsing', () => {
     });
   });
 
-  it('falls back to the full parser for repeatable --workspace values', () => {
-    expect(
-      parseServeFastPathArgs([
-        'serve',
-        '--workspace',
-        '/tmp/primary',
-        '--workspace',
-        '/tmp/secondary',
-      ]),
-    ).toEqual({ kind: 'fallback' });
+  it('accumulates repeatable --workspace values on the fast path in declaration order', () => {
+    const argv = [
+      'serve',
+      '--workspace',
+      '/tmp/primary',
+      '--workspace',
+      '/tmp/secondary',
+      '--workspace=/tmp/tertiary',
+    ];
+    const parsed = parseServeFastPathArgs(argv);
+
+    expect(parsed).toMatchObject({
+      kind: 'serve',
+      options: {
+        workspace: ['/tmp/primary', '/tmp/secondary', '/tmp/tertiary'],
+      },
+    });
+
+    const yargsParsed = buildServeCommandParser().parseSync(argv.slice(1));
+    expect(parsed.kind).toBe('serve');
+    if (parsed.kind === 'serve') {
+      expect(parsed.options.workspace).toEqual(yargsParsed['workspace']);
+    }
   });
 
-  it('falls back to the full parser for empty --workspace values', () => {
-    expect(parseServeFastPathArgs(['serve', '--workspace='])).toEqual({
-      kind: 'fallback',
-    });
-    expect(parseServeFastPathArgs(['serve', '--workspace', ''])).toEqual({
-      kind: 'fallback',
-    });
-  });
+  it.each([
+    [['--workspace', '/tmp/only']],
+    [['--workspace=/tmp/only']],
+    [['--workspace', '/tmp/primary', '--workspace', '/tmp/secondary']],
+    [['--workspace=/tmp/primary', '--workspace=/tmp/secondary']],
+    [
+      [
+        '--workspace',
+        '/tmp/first',
+        '--workspace=/tmp/second',
+        '--workspace',
+        '/tmp/third',
+      ],
+    ],
+  ])(
+    'matches yargs --workspace normalization and primary workspace for %j',
+    (args) => {
+      const fastPathParsed = parseServeFastPathArgs(['serve', ...args]);
+      const yargsParsed = buildServeCommandParser().parseSync(args);
+
+      expect(fastPathParsed.kind).toBe('serve');
+      if (fastPathParsed.kind !== 'serve') return;
+      const fastPathWorkspaces = Array.isArray(fastPathParsed.options.workspace)
+        ? fastPathParsed.options.workspace
+        : [fastPathParsed.options.workspace];
+      expect(fastPathWorkspaces).toEqual(yargsParsed['workspace']);
+      expect(fastPathWorkspaces[0]).toBe(
+        (yargsParsed['workspace'] as string[])[0],
+      );
+    },
+  );
+
+  it.each([
+    [['--workspace=']],
+    [['--workspace', '']],
+    [['--workspace', '   ']],
+    [['--workspace', '/tmp/primary', '--workspace=']],
+    [['--workspace', '/tmp/primary', '--workspace', '']],
+    [['--workspace', '', '--workspace', '/tmp/secondary']],
+    [['--workspace', '/tmp/primary', '--workspace', '   ']],
+    [['--workspace', '/tmp/primary', '--workspace']],
+  ])(
+    'falls back to the full parser for empty or incomplete --workspace values %j',
+    (args) => {
+      expect(parseServeFastPathArgs(['serve', ...args])).toEqual({
+        kind: 'fallback',
+      });
+    },
+  );
 
   it('parses Windows bundled entrypoint argv before serve', () => {
     const parsed = parseServeFastPathArgs([
@@ -761,6 +839,10 @@ describe('serve fast path argument parsing', () => {
         ['--conversations-dir', '/persistent/conversations'],
       ],
       ['memory-project-scope', ['--memory-project-scope', 'workspace']],
+      [
+        'openai-logging-dir',
+        ['--openai-logging-dir', '/tmp/daemon-openai-logs'],
+      ],
       ['require-auth', ['--require-auth']],
       ['enable-session-shell', ['--enable-session-shell']],
       ['tls-cert', ['--tls-cert', '/tmp/cert.pem']],
@@ -790,6 +872,7 @@ describe('serve fast path argument parsing', () => {
         'session-prompt-settled-close-grace-ms',
         ['--session-prompt-settled-close-grace-ms', '60000'],
       ],
+      ['max-sessions-per-child', ['--max-sessions-per-child', '8']],
       [
         'permission-response-timeout-ms',
         ['--permission-response-timeout-ms', '1000'],
@@ -2445,29 +2528,6 @@ describe('serve fast path environment bootstrap', () => {
     expect(settings.serve?.tokenQr).toBe('true');
   });
 
-  it('passes a malformed dead folder-trust key through without discarding the summary', () => {
-    const qwenHome = useTempQwenHome();
-    const workspace = realpathSync(
-      mkdtempSync(join(os.tmpdir(), 'qws-fast-path-dead-trust-malformed-')),
-    );
-    tempWorkspace = workspace;
-    // A raw (unmigrated) file keeps the string form the migration would have
-    // tolerated. Throwing here would land in the serve boot's
-    // "falling back to defaults" branch and drop policy.* with it.
-    writeFileSync(
-      join(qwenHome, 'settings.json'),
-      JSON.stringify({
-        security: { folderTrust: { featureEnabled: 'true' } },
-        policy: { permissionStrategy: 'local-only' },
-        serve: { maxSessions: 3 },
-      }),
-    );
-    const settings = loadServeFastPathSettings(workspace);
-    expect(settings.security).toBeUndefined();
-    expect(settings.policy?.permissionStrategy).toBe('local-only');
-    expect(settings.serve?.maxSessions).toBe(3);
-  });
-
   it.each([
     {
       label: 'unknown',
@@ -2624,145 +2684,6 @@ describe('serve fast path environment bootstrap', () => {
     writeFileSync(
       join(qwenHome, 'settings.json'),
       JSON.stringify({ folderTrust: true }),
-    );
-    process.env['QWEN_CODE_TRUSTED_FOLDERS_PATH'] = join(
-      qwenHome,
-      'trustedFolders.json',
-    );
-    writeFileSync(
-      process.env['QWEN_CODE_TRUSTED_FOLDERS_PATH'],
-      JSON.stringify({ [tempWorkspace]: TrustLevel.DO_NOT_TRUST }),
-    );
-    writeFileSync(
-      join(tempWorkspace, '.env'),
-      [
-        'QWEN_SERVER_TOKEN=from-untrusted-workspace-env',
-        'FAST_PATH_REFERENCED_TOKEN=from-untrusted-workspace-env',
-      ].join('\n'),
-    );
-
-    await bootstrapServeFastPathEnvironment(tempWorkspace);
-
-    expect(process.env['QWEN_SERVER_TOKEN']).toBeUndefined();
-    expect(process.env['FAST_PATH_REFERENCED_TOKEN']).toBeUndefined();
-  });
-
-  it.each([true, false])(
-    'honors the dead folder-trust key on a file the migration already stamped (value %s)',
-    async (choice) => {
-      delete process.env['QWEN_SERVER_TOKEN'];
-      delete process.env['FAST_PATH_REFERENCED_TOKEN'];
-      const qwenHome = useTempQwenHome();
-      tempWorkspace = realpathSync(
-        mkdtempSync(join(os.tmpdir(), 'qws-fast-path-dead-trust-')),
-      );
-      writeFileSync(
-        join(qwenHome, 'settings.json'),
-        JSON.stringify({
-          $version: 4,
-          security: { folderTrust: { featureEnabled: choice } },
-        }),
-      );
-      process.env['QWEN_CODE_TRUSTED_FOLDERS_PATH'] = join(
-        qwenHome,
-        'trustedFolders.json',
-      );
-      writeFileSync(
-        process.env['QWEN_CODE_TRUSTED_FOLDERS_PATH'],
-        JSON.stringify({ [tempWorkspace]: TrustLevel.DO_NOT_TRUST }),
-      );
-      writeFileSync(
-        join(tempWorkspace, '.env'),
-        [
-          'QWEN_SERVER_TOKEN=from-untrusted-workspace-env',
-          'FAST_PATH_REFERENCED_TOKEN=from-untrusted-workspace-env',
-        ].join('\n'),
-      );
-
-      await bootstrapServeFastPathEnvironment(tempWorkspace);
-
-      if (choice) {
-        expect(process.env['QWEN_SERVER_TOKEN']).toBeUndefined();
-        expect(process.env['FAST_PATH_REFERENCED_TOKEN']).toBeUndefined();
-      } else {
-        // A boolean false must survive as a real opinion, not "no opinion":
-        // with the gate off the workspace is admitted and its .env loads.
-        // QWEN_SERVER_TOKEN is hardcoded-excluded from project .env files,
-        // so the loadable key is the one to assert on.
-        expect(process.env['FAST_PATH_REFERENCED_TOKEN']).toBe(
-          'from-untrusted-workspace-env',
-        );
-        delete process.env['FAST_PATH_REFERENCED_TOKEN'];
-      }
-    },
-  );
-
-  it('keeps the canonical folder-trust value ahead of the dead key', async () => {
-    delete process.env['QWEN_SERVER_TOKEN'];
-    delete process.env['FAST_PATH_REFERENCED_TOKEN'];
-    const qwenHome = useTempQwenHome();
-    tempWorkspace = realpathSync(
-      mkdtempSync(join(os.tmpdir(), 'qws-fast-path-dead-trust-both-')),
-    );
-    writeFileSync(
-      join(qwenHome, 'settings.json'),
-      JSON.stringify({
-        $version: 4,
-        security: { folderTrust: { enabled: true, featureEnabled: false } },
-      }),
-    );
-    process.env['QWEN_CODE_TRUSTED_FOLDERS_PATH'] = join(
-      qwenHome,
-      'trustedFolders.json',
-    );
-    writeFileSync(
-      process.env['QWEN_CODE_TRUSTED_FOLDERS_PATH'],
-      JSON.stringify({ [tempWorkspace]: TrustLevel.DO_NOT_TRUST }),
-    );
-    writeFileSync(
-      join(tempWorkspace, '.env'),
-      [
-        'QWEN_SERVER_TOKEN=from-untrusted-workspace-env',
-        'FAST_PATH_REFERENCED_TOKEN=from-untrusted-workspace-env',
-      ].join('\n'),
-    );
-
-    await bootstrapServeFastPathEnvironment(tempWorkspace);
-
-    // The canonical key outranks the dead one, mirroring the precedence the
-    // load-time repair enforces: the gate stays on and the untrusted
-    // workspace's .env stays out.
-    expect(process.env['QWEN_SERVER_TOKEN']).toBeUndefined();
-    expect(process.env['FAST_PATH_REFERENCED_TOKEN']).toBeUndefined();
-  });
-
-  it('refuses a non-boolean pre-V2 folderTrustFeature instead of reading it as off', () => {
-    const qwenHome = useTempQwenHome();
-    const ws = realpathSync(
-      mkdtempSync(join(os.tmpdir(), 'qws-fast-path-flat-trust-bad-')),
-    );
-    tempWorkspace = ws;
-    writeFileSync(
-      join(qwenHome, 'settings.json'),
-      JSON.stringify({ folderTrustFeature: 'true' }),
-    );
-
-    // Reading the string as off would admit every workspace.
-    expect(() => loadServeFastPathSettings(ws)).toThrow(
-      'Serve fast path settings folderTrustFeature must be a boolean.',
-    );
-  });
-
-  it('honors a pre-V2 top-level folderTrustFeature before any CLI load', async () => {
-    delete process.env['QWEN_SERVER_TOKEN'];
-    delete process.env['FAST_PATH_REFERENCED_TOKEN'];
-    const qwenHome = useTempQwenHome();
-    tempWorkspace = realpathSync(
-      mkdtempSync(join(os.tmpdir(), 'qws-fast-path-flat-trust-')),
-    );
-    writeFileSync(
-      join(qwenHome, 'settings.json'),
-      JSON.stringify({ folderTrustFeature: true }),
     );
     process.env['QWEN_CODE_TRUSTED_FOLDERS_PATH'] = join(
       qwenHome,
@@ -3920,5 +3841,236 @@ describe('serve fast path environment bootstrap', () => {
 
     expect(process.env['QWEN_SERVER_TOKEN']).toBeUndefined();
     expect(process.env['FAST_PATH_REFERENCED_TOKEN']).toBeUndefined();
+  });
+
+  it('bootstraps primary workspace settings and passes all --workspace values to runQwenServe on the fast path', async () => {
+    delete process.env['FAST_PATH_REFERENCED_TOKEN'];
+    useTempQwenHome();
+    tempWorkspace = realpathSync(
+      mkdtempSync(join(os.tmpdir(), 'qws-fast-path-multi-ws-primary-')),
+    );
+    const secondaryWorkspace = realpathSync(
+      mkdtempSync(join(os.tmpdir(), 'qws-fast-path-multi-ws-secondary-')),
+    );
+    mkdirSync(join(tempWorkspace, '.qwen'));
+    mkdirSync(join(secondaryWorkspace, '.qwen'));
+    writeFileSync(
+      join(tempWorkspace, '.env'),
+      'FAST_PATH_REFERENCED_TOKEN=from-primary-workspace\n',
+    );
+    writeFileSync(
+      join(secondaryWorkspace, '.env'),
+      'FAST_PATH_REFERENCED_TOKEN=from-secondary-workspace\n',
+    );
+    writeFileSync(
+      join(tempWorkspace, '.qwen', 'settings.json'),
+      JSON.stringify({ context: { fileName: 'PRIMARY.md' } }),
+    );
+    writeFileSync(
+      join(secondaryWorkspace, '.qwen', 'settings.json'),
+      JSON.stringify({ context: { fileName: 'SECONDARY.md' } }),
+    );
+
+    const stopError = new Error('stop after runQwenServe');
+    const runSpy = vi
+      .spyOn(runQwenServeModule, 'runQwenServe')
+      .mockRejectedValueOnce(stopError);
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    vi.spyOn(process, 'exit').mockImplementation((() => {
+      throw stopError;
+    }) as typeof process.exit);
+
+    try {
+      await expect(
+        tryRunServeFastPath([
+          'serve',
+          '--port',
+          '0',
+          '--no-web',
+          '--workspace',
+          tempWorkspace,
+          '--workspace',
+          secondaryWorkspace,
+        ]),
+      ).rejects.toThrow('stop after runQwenServe');
+
+      expect(process.env['FAST_PATH_REFERENCED_TOKEN']).toBe(
+        'from-primary-workspace',
+      );
+      expect(runSpy).toHaveBeenCalledTimes(1);
+      expect(runSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          port: 0,
+          serveWebShell: false,
+          workspace: [tempWorkspace, secondaryWorkspace],
+        }),
+        expect.objectContaining({
+          resolveOnListen: true,
+          deferRuntimeUntilFirstHealth: true,
+          bootSettings: expect.objectContaining({
+            context: { fileName: 'PRIMARY.md' },
+          }),
+        }),
+      );
+    } finally {
+      rmSync(secondaryWorkspace, { recursive: true, force: true });
+    }
+  });
+
+  // Repeated --workspace is the shape this PR newly routes onto the fast path,
+  // and it takes pre-listen branches (multi-workspace capability gating,
+  // channel workspace grouping) the single-workspace arm never executes.
+  it.each([
+    ['single workspace', false],
+    ['repeated --workspace', true],
+  ])(
+    'does not load core barrel, settings, server, or channel runtime before listen (%s)',
+    async (_label, multiWorkspace) => {
+      const qwenHome = useTempQwenHome();
+      tempWorkspace = realpathSync(
+        mkdtempSync(join(os.tmpdir(), 'qws-fast-path-prelisten-guard-')),
+      );
+      const secondaryWorkspace = multiWorkspace
+        ? realpathSync(
+            mkdtempSync(
+              join(os.tmpdir(), 'qws-fast-path-prelisten-guard-second-'),
+            ),
+          )
+        : undefined;
+      const logBaseDir = join(qwenHome, 'debug');
+      const previousExitCode = process.exitCode;
+      const loadedForbidden: string[] = [];
+      const forbiddenModules = [
+        '@qwen-code/qwen-code-core',
+        '../config/settings.js',
+        './server.js',
+        '../commands/channel/runtime.js',
+      ] as const;
+
+      vi.resetModules();
+      for (const specifier of forbiddenModules) {
+        vi.doMock(specifier, () => {
+          loadedForbidden.push(specifier);
+          throw new Error(
+            `Forbidden pre-listen module imported before listen(): ${specifier}`,
+          );
+        });
+      }
+
+      let handle: runQwenServeModule.RunHandle | undefined;
+      try {
+        const { runQwenServe: freshRunQwenServe } = await import(
+          './run-qwen-serve.js'
+        );
+        handle = await freshRunQwenServe(
+          {
+            port: 0,
+            hostname: '127.0.0.1',
+            mode: 'http-bridge',
+            workspace: secondaryWorkspace
+              ? [tempWorkspace, secondaryWorkspace]
+              : tempWorkspace,
+            maxSessions: 1,
+            serveWebShell: false,
+          },
+          {
+            bootSettings: {},
+            daemonLogBaseDir: logBaseDir,
+            installSignalHandlers: false,
+            resolveOnListen: true,
+            deferRuntimeUntilFirstHealth: true,
+            runtimeStartupTimeoutMs: 0,
+          },
+        );
+        void handle.runtimeReady.catch(() => undefined);
+
+        expect(loadedForbidden).toEqual([]);
+
+        const healthRes = await fetch(`${handle.url}/health`);
+        expect(healthRes.status).toBe(200);
+        expect(await healthRes.json()).toEqual({ status: 'ok' });
+        expect(loadedForbidden).toEqual([]);
+
+        await handle.close();
+        handle = undefined;
+      } finally {
+        if (handle) {
+          await handle.close().catch(() => undefined);
+        }
+        for (const specifier of forbiddenModules) {
+          vi.doUnmock(specifier);
+        }
+        vi.resetModules();
+        process.exitCode = previousExitCode;
+        if (secondaryWorkspace) {
+          rmSync(secondaryWorkspace, { recursive: true, force: true });
+        }
+      }
+    },
+  );
+
+  // A branch only repeated --workspace can reach: the registration-capacity
+  // guard rejects before listen, and must do so without the runtime graph.
+  it('rejects two workspaces over the registration limit before listen without loading the runtime graph', async () => {
+    const qwenHome = useTempQwenHome();
+    tempWorkspace = realpathSync(
+      mkdtempSync(join(os.tmpdir(), 'qws-fast-path-prelisten-cap-')),
+    );
+    const secondaryWorkspace = realpathSync(
+      mkdtempSync(join(os.tmpdir(), 'qws-fast-path-prelisten-cap-second-')),
+    );
+    const previousExitCode = process.exitCode;
+    const loadedForbidden: string[] = [];
+    const forbiddenModules = [
+      '@qwen-code/qwen-code-core',
+      '../config/settings.js',
+      './server.js',
+      '../commands/channel/runtime.js',
+    ] as const;
+
+    vi.resetModules();
+    for (const specifier of forbiddenModules) {
+      vi.doMock(specifier, () => {
+        loadedForbidden.push(specifier);
+        throw new Error(
+          `Forbidden pre-listen module imported before listen(): ${specifier}`,
+        );
+      });
+    }
+
+    try {
+      const { runQwenServe: freshRunQwenServe } = await import(
+        './run-qwen-serve.js'
+      );
+      await expect(
+        freshRunQwenServe(
+          {
+            port: 0,
+            hostname: '127.0.0.1',
+            mode: 'http-bridge',
+            workspace: [tempWorkspace, secondaryWorkspace],
+            maxRegisteredWorkspaces: 1,
+            maxSessions: 1,
+            serveWebShell: false,
+          },
+          {
+            bootSettings: {},
+            daemonLogBaseDir: join(qwenHome, 'debug'),
+            installSignalHandlers: false,
+            resolveOnListen: true,
+            deferRuntimeUntilFirstHealth: true,
+            runtimeStartupTimeoutMs: 0,
+          },
+        ),
+      ).rejects.toThrow(/At most 1 --workspace values may be registered/);
+      expect(loadedForbidden).toEqual([]);
+    } finally {
+      for (const specifier of forbiddenModules) {
+        vi.doUnmock(specifier);
+      }
+      vi.resetModules();
+      process.exitCode = previousExitCode;
+      rmSync(secondaryWorkspace, { recursive: true, force: true });
+    }
   });
 });

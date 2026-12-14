@@ -22,6 +22,8 @@ import type {
   QueuedCommand,
   UserShellCommandOutcome,
   ConversationRewindPlan,
+  CancelOrigin,
+  CancelSource,
 } from '@qwen-code/core';
 import type { PartListUnion } from '@google/genai';
 import {
@@ -189,6 +191,7 @@ export interface RuntimeProjectionSnapshot {
 export type BashCommandOutcome = UserShellCommandOutcome;
 
 export interface ReplaceMessagesOptions {
+  resumeTitleSnapshot?: import('@qwen-code/core').ResumeTitleSnapshot;
   resume?: import('@qwen-code/core').AcquireSessionWriterOptions['resume'];
   coldResume?: import('@qwen-code/core').AcquireSessionWriterOptions['coldResume'];
   restoreExistingSession?: boolean;
@@ -243,7 +246,7 @@ export interface LocalTuiSessionOrchestratorResult {
     query: PartListUnion,
     options?: SubmitQueryOptions,
   ) => Promise<void>;
-  cancelOngoingRequest: () => void;
+  cancelOngoingRequest: (source?: CancelSource, origin?: CancelOrigin) => void;
   handlePermissionModeChange: (newMode: PermissionMode) => Promise<void>;
   replaceMessages: ReplaceMessagesFn;
   rewindConversation: RewindConversationFn;

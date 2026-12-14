@@ -81,15 +81,20 @@ function withoutCacheControl(value: unknown): unknown {
 describe('buildChatCompletionsStreamReq', () => {
   describe.each([true, false])('连续请求，provider 缓存开启=%s', (enabled) => {
     it.each([
-      { name: '字符串', content: 'read output' },
-      { name: '空字符串', content: '' },
-      { name: '单个文本块', content: [{ type: 'text', text: 'one' }] },
+      { name: '字符串', content: 'read output', uncachedContent: 'read output' },
+      { name: '空字符串', content: '', uncachedContent: '' },
+      {
+        name: '单个文本块',
+        content: [{ type: 'text', text: 'one' }],
+        uncachedContent: 'one',
+      },
       {
         name: '多个文本块',
         content: [
-          { type: 'text', text: 'one' },
-          { type: 'text', text: 'two' },
+          { type: 'text', text: 'one\n' },
+          { type: 'text', text: ' two' },
         ],
+        uncachedContent: 'one\n two',
       },
       {
         name: '图文块',
@@ -101,9 +106,14 @@ describe('buildChatCompletionsStreamReq', () => {
           },
           { type: 'text', text: 'after image' },
         ],
+        uncachedContent: [
+          { type: 'text', text: 'before image' },
+          { type: 'image_url', image_url: { url: 'data:image/png;base64,AAA' } },
+          { type: 'text', text: 'after image' },
+        ],
       },
-      { name: '空数组', content: [] },
-    ] as const)('断点移走后保持历史 user 和工具正文：$name', ({ content }) => {
+      { name: '空数组', content: [], uncachedContent: '' },
+    ] as const)('工具断点移走后恢复兼容格式且内容不丢失：$name', ({ content, uncachedContent }) => {
       const firstCall = createAssistantMessage({
         messageId: 'first',
         model: 'example',
@@ -168,8 +178,8 @@ describe('buildChatCompletionsStreamReq', () => {
       expect(withoutCacheControl(bodies[1].messages.slice(0, 2))).toEqual(
         withoutCacheControl(bodies[0].messages),
       );
-      expect(withoutCacheControl(bodies[2].messages.slice(0, 4))).toEqual(
-        withoutCacheControl(bodies[1].messages),
+      expect(withoutCacheControl(bodies[2].messages.slice(0, 3))).toEqual(
+        withoutCacheControl(bodies[1].messages.slice(0, 3)),
       );
       expect(bodies[0].messages[0].content).toEqual([
         { type: 'text', text: 'stable rules' },
@@ -186,15 +196,8 @@ describe('buildChatCompletionsStreamReq', () => {
         const result = body.messages[3];
         expect(result).toMatchObject({ role: 'tool', tool_call_id: 'first' });
         expect(result).not.toHaveProperty('cache_control');
-        if (Array.isArray(content) && content.length === 0) {
-          expect(result.content).toBe('');
-        } else {
-          expect(Array.isArray(result.content)).toBe(true);
-        }
       }
-      expect(bodies[2].messages[3]).toEqual(
-        withoutCacheControl(bodies[1].messages[3]),
-      );
+      expect(bodies[2].messages[3].content).toEqual(uncachedContent);
       if (enabled) {
         expect(bodies[0].messages[1].content).toEqual([
           {
@@ -204,6 +207,11 @@ describe('buildChatCompletionsStreamReq', () => {
           },
         ]);
         const firstResult = bodies[1].messages[3].content;
+        if (Array.isArray(content) && content.length === 0) {
+          expect(firstResult).toBe('');
+        } else {
+          expect(firstResult).toEqual(expect.any(Array));
+        }
         if (Array.isArray(firstResult)) {
           expect(firstResult.at(-1)).toHaveProperty('cache_control', {
             type: 'ephemeral',
@@ -220,6 +228,7 @@ describe('buildChatCompletionsStreamReq', () => {
           },
         ]);
       } else {
+        expect(bodies[1].messages[3].content).toEqual(uncachedContent);
         expect(bodies).toEqual(withoutCacheControl(bodies));
       }
       expect(histories).toEqual(saved);
@@ -346,6 +355,296 @@ describe('buildChatCompletionsStreamReq', () => {
     });
   });
 
+  it('skipCacheWrite 辅助请求在 assistant 断点无法直落时回退到前一条 tool，保持与主任务末轮前缀一致', () => {
+    const systemMessage = {
+      role: 'system' as const,
+      content: [
+        { type: 'text' as const, text: 'stable rules' },
+        { type: 'text' as const, text: 'environment' },
+      ],
+    };
+    const mainHistory = [
+      systemMessage,
+      { role: 'user' as const, content: [{ type: 'text' as const, text: 'run check' }] },
+      {
+        role: 'assistant' as const,
+        content: [],
+        toolCalls: [{ id: 'c1', name: 'read', arguments: '{}' }],
+      },
+      { role: 'tool' as const, toolCallId: 'c1', content: 'tool output' },
+    ];
+    const forkHistory = [
+      ...mainHistory,
+      {
+        role: 'assistant' as const,
+        content: [{ type: 'text' as const, text: 'Done.' }],
+      },
+      {
+        role: 'user' as const,
+        content: [{ type: 'text' as const, text: 'Review this conversation' }],
+      },
+    ];
+
+    const mainBody = buildChatCompletionsStreamReq(
+      req(
+        applyPromptCachePolicy(
+          { messages: convertMessages(mainHistory, false) },
+          { type: 'ephemeral' },
+        ),
+      ),
+    );
+    const forkBody = buildChatCompletionsStreamReq(
+      req(
+        applyPromptCachePolicy(
+          { messages: convertMessages(forkHistory, true) },
+          { type: 'ephemeral' },
+        ),
+      ),
+    );
+    const uncachedForkBody = buildChatCompletionsStreamReq(
+      req(
+        applyPromptCachePolicy(
+          { messages: convertMessages(forkHistory, true) },
+          undefined,
+        ),
+      ),
+    );
+
+    expect(forkBody.messages.slice(0, mainBody.messages.length)).toEqual(
+      mainBody.messages,
+    );
+    expect(forkBody.messages[3]).toEqual({
+      role: 'tool',
+      tool_call_id: 'c1',
+      content: [
+        {
+          type: 'text',
+          text: 'tool output',
+          cache_control: { type: 'ephemeral' },
+        },
+      ],
+    });
+    expect(forkBody.messages[4]).toEqual({ role: 'assistant', content: 'Done.' });
+    expect(forkBody.messages[5]).toEqual({
+      role: 'user',
+      content: [{ type: 'text', text: 'Review this conversation' }],
+    });
+    // 未启用缓存策略时，工具正文仍保持纯字符串且不含 cache_control。
+    expect(uncachedForkBody.messages[3]).toEqual({
+      role: 'tool',
+      tool_call_id: 'c1',
+      content: 'tool output',
+    });
+    expect(uncachedForkBody).toEqual(withoutCacheControl(uncachedForkBody));
+  });
+
+  it('assistant 断点在纯问答历史中向前回退到分片 user', () => {
+    const cacheControl = { type: 'ephemeral' } as const;
+    const body = buildChatCompletionsStreamReq(
+      req({
+        messages: [
+          {
+            role: 'system',
+            content: [{ type: 'text', text: 'sys', cacheControl }],
+          },
+          { role: 'user', content: [{ type: 'text', text: 'hello' }] },
+          {
+            role: 'assistant',
+            content: [{ type: 'text', text: 'hi', cacheControl }],
+          },
+          { role: 'user', content: [{ type: 'text', text: 'suggest next' }] },
+        ],
+      }),
+    );
+    expect(body.messages[1]).toEqual({
+      role: 'user',
+      content: [{ type: 'text', text: 'hello', cache_control: cacheControl }],
+    });
+    expect(body.messages[2]).toEqual({ role: 'assistant', content: 'hi' });
+  });
+
+  it('assistant 断点回退跳过空工具结果并落到前一条非空 tool', () => {
+    const cacheControl = { type: 'ephemeral' } as const;
+    const body = buildChatCompletionsStreamReq(
+      req({
+        messages: [
+          {
+            role: 'system',
+            content: [{ type: 'text', text: 'sys', cacheControl }],
+          },
+          { role: 'user', content: [{ type: 'text', text: 'run' }] },
+          {
+            role: 'assistant',
+            content: [],
+            toolCalls: [
+              { id: 'c1', name: 'a', arguments: '{}' },
+              { id: 'c2', name: 'b', arguments: '{}' },
+            ],
+          },
+          { role: 'tool', toolCallId: 'c1', content: 'non-empty' },
+          { role: 'tool', toolCallId: 'c2', content: [] },
+          {
+            role: 'assistant',
+            content: [{ type: 'text', text: 'done', cacheControl }],
+          },
+          { role: 'user', content: 'follow-up' },
+        ],
+      }),
+    );
+    expect(body.messages[3]).toEqual({
+      role: 'tool',
+      tool_call_id: 'c1',
+      content: [
+        { type: 'text', text: 'non-empty', cache_control: cacheControl },
+      ],
+    });
+    expect(body.messages[4]).toEqual({
+      role: 'tool',
+      tool_call_id: 'c2',
+      content: '',
+    });
+  });
+
+  it('assistant 断点回退不把纯字符串 user 强转为数组', () => {
+    const cacheControl = { type: 'ephemeral' } as const;
+    const body = buildChatCompletionsStreamReq(
+      req({
+        messages: [
+          { role: 'system', content: 'sys' },
+          { role: 'user', content: 'plain string user' },
+          {
+            role: 'assistant',
+            content: [{ type: 'text', text: 'reply', cacheControl }],
+          },
+          { role: 'user', content: 'follow-up' },
+        ],
+      }),
+    );
+    expect(body.messages[1]).toEqual({
+      role: 'user',
+      content: 'plain string user',
+    });
+  });
+
+  it('前一条 tool 已有 cacheControl 时不被 assistant 回退覆盖，且不继续向前打标', () => {
+    const existingCacheControl = { type: 'ephemeral', ttl: '1h' } as const;
+    const assistantCacheControl = { type: 'ephemeral' } as const;
+    const body = buildChatCompletionsStreamReq(
+      req({
+        messages: [
+          {
+            role: 'system',
+            content: [
+              { type: 'text', text: 'sys', cacheControl: assistantCacheControl },
+            ],
+          },
+          { role: 'user', content: [{ type: 'text', text: 'run' }] },
+          {
+            role: 'assistant',
+            content: [],
+            toolCalls: [
+              { id: 'c1', name: 'a', arguments: '{}' },
+              { id: 'c2', name: 'b', arguments: '{}' },
+            ],
+          },
+          { role: 'tool', toolCallId: 'c1', content: 'earlier' },
+          {
+            role: 'tool',
+            toolCallId: 'c2',
+            content: 'latest',
+            cacheControl: existingCacheControl,
+          },
+          {
+            role: 'assistant',
+            content: [
+              { type: 'text', text: 'done', cacheControl: assistantCacheControl },
+            ],
+          },
+          { role: 'user', content: [{ type: 'text', text: 'follow-up' }] },
+        ],
+      }),
+    );
+    expect(body.messages[3]).toEqual({
+      role: 'tool',
+      tool_call_id: 'c1',
+      content: 'earlier',
+    });
+    expect(body.messages[4]).toEqual({
+      role: 'tool',
+      tool_call_id: 'c2',
+      content: [
+        { type: 'text', text: 'latest', cache_control: { type: 'ephemeral' } },
+      ],
+    });
+  });
+
+  it('assistant 断点回退跨过纯字符串 user 后落到更早轮次的 tool 或分片 user', () => {
+    const cacheControl = { type: 'ephemeral' } as const;
+    const fallBackToTool = buildChatCompletionsStreamReq(
+      req({
+        messages: [
+          {
+            role: 'system',
+            content: [{ type: 'text', text: 'sys', cacheControl }],
+          },
+          { role: 'user', content: [{ type: 'text', text: 'first' }] },
+          {
+            role: 'assistant',
+            content: [],
+            toolCalls: [{ id: 'c1', name: 'read', arguments: '{}' }],
+          },
+          { role: 'tool', toolCallId: 'c1', content: 'tool result' },
+          { role: 'user', content: 'plain string interjection' },
+          {
+            role: 'assistant',
+            content: [{ type: 'text', text: 'reply', cacheControl }],
+          },
+          { role: 'user', content: 'follow-up' },
+        ],
+      }),
+    );
+    expect(fallBackToTool.messages[3]).toEqual({
+      role: 'tool',
+      tool_call_id: 'c1',
+      content: [
+        { type: 'text', text: 'tool result', cache_control: cacheControl },
+      ],
+    });
+    expect(fallBackToTool.messages[4]).toEqual({
+      role: 'user',
+      content: 'plain string interjection',
+    });
+
+    const fallBackToUser = buildChatCompletionsStreamReq(
+      req({
+        messages: [
+          {
+            role: 'system',
+            content: [{ type: 'text', text: 'sys', cacheControl }],
+          },
+          { role: 'user', content: [{ type: 'text', text: 'earlier parts' }] },
+          { role: 'assistant', content: [{ type: 'text', text: 'first ans' }] },
+          { role: 'user', content: 'plain string user' },
+          {
+            role: 'assistant',
+            content: [{ type: 'text', text: 'second ans', cacheControl }],
+          },
+          { role: 'user', content: 'follow-up' },
+        ],
+      }),
+    );
+    expect(fallBackToUser.messages[1]).toEqual({
+      role: 'user',
+      content: [
+        { type: 'text', text: 'earlier parts', cache_control: cacheControl },
+      ],
+    });
+    expect(fallBackToUser.messages[3]).toEqual({
+      role: 'user',
+      content: 'plain string user',
+    });
+  });
+
   it('投影图片、工具调用、思考回放与工具结果', () => {
     const body = buildChatCompletionsStreamReq(
       req({
@@ -414,7 +713,7 @@ describe('buildChatCompletionsStreamReq', () => {
       {
         role: 'tool',
         tool_call_id: 'c1',
-        content: [{ type: 'text', text: 'ok' }],
+        content: 'ok',
       },
     ]);
   });
@@ -474,10 +773,10 @@ describe('buildChatCompletionsStreamReq', () => {
       top_k: 20,
       max_tokens: 4096,
       reasoning_effort: 'high',
-      enable_thinking: true,
       thinking_budget: 4096,
       preserve_thinking: false,
     });
+    expect(body).not.toHaveProperty('enable_thinking');
   });
 
   it('显式关闭思考；无工具时不落 tool_choice；不支持思考的模型不落思考键', () => {
@@ -489,8 +788,8 @@ describe('buildChatCompletionsStreamReq', () => {
     );
     expect(disabled).toMatchObject({
       reasoning_effort: 'none',
-      enable_thinking: false,
     });
+    expect(disabled).not.toHaveProperty('enable_thinking');
     expect(disabled).not.toHaveProperty('tool_choice');
 
     const plain = buildChatCompletionsStreamReq(
@@ -646,5 +945,63 @@ describe('buildChatCompletionsStreamEvents', () => {
     await expect(
       collect([{ error: { message: 'boom' } } as Partial<ChatCompletionChunk>]),
     ).rejects.toThrow(/boom/);
+  });
+
+  it('finish_reason=error_finish 按错误抛出，错误文本取同一帧的 delta.content', async () => {
+    await expect(
+      collect([
+        {
+          choices: [
+            {
+              index: 0,
+              delta: { content: 'Throttling: TPM limit exceeded' },
+              finish_reason: 'error_finish' as never,
+              logprobs: null,
+            },
+          ],
+        },
+      ]),
+    ).rejects.toThrow(/Throttling: TPM limit exceeded/);
+  });
+
+  it('error_finish 帧没有文本时取此前收到的文本，都没有时用兜底文案', async () => {
+    await expect(
+      collect([
+        {
+          choices: [
+            {
+              index: 0,
+              delta: { content: 'upstream boom' },
+              finish_reason: null,
+              logprobs: null,
+            },
+          ],
+        },
+        {
+          choices: [
+            {
+              index: 0,
+              delta: {},
+              finish_reason: 'error_finish' as never,
+              logprobs: null,
+            },
+          ],
+        },
+      ]),
+    ).rejects.toThrow(/upstream boom/);
+    await expect(
+      collect([
+        {
+          choices: [
+            {
+              index: 0,
+              delta: {},
+              finish_reason: 'error_finish' as never,
+              logprobs: null,
+            },
+          ],
+        },
+      ]),
+    ).rejects.toThrow(/Unknown stream error/);
   });
 });

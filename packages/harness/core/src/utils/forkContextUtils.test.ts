@@ -249,7 +249,7 @@ describe('buildForkContextMessages', () => {
     expect(toolResults[0]).toMatchObject({
       role: 'tool',
       toolCallId: 'tool-1',
-      content: [{ type: 'text', text: 'completed tool-1' }],
+      content: 'completed tool-1',
     });
   });
 

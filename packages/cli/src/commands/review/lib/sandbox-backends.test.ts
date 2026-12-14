@@ -46,6 +46,24 @@ describe('requestedSandboxBackend', () => {
     ).toBe('provider-vm');
     expect(
       requestedSandboxBackend(
+        { QWEN_REVIEW_SANDBOX_BACKEND: 'bwrap' },
+        () => false,
+      ),
+    ).toBe('bwrap');
+    expect(
+      requestedSandboxBackend(
+        { QWEN_REVIEW_SANDBOX_BACKEND: 'BWRAP' },
+        () => false,
+      ),
+    ).toBe('bwrap');
+    expect(
+      requestedSandboxBackend(
+        { QWEN_REVIEW_SANDBOX_BACKEND: 'bwrap' },
+        (k) => k === 'QWEN_REVIEW_SANDBOX_BACKEND',
+      ),
+    ).toBe('auto');
+    expect(
+      requestedSandboxBackend(
         { QWEN_REVIEW_SANDBOX_BACKEND: 'bogus' },
         () => false,
       ),
@@ -207,6 +225,137 @@ describe('selectReviewSandboxBackend', () => {
       hostProbe: emptyProbe(),
     });
     expect(refused.kind).toBe('refused');
+  });
+
+  it('prefers container first and falls back to bwrap under auto; respects explicit bwrap and container requests', () => {
+    const bwrapHost = emptyProbe({ bwrapPath: '/usr/bin/bwrap' });
+
+    // Container wins over bwrap when both are available under auto (zero CI drift).
+    const containerFirst = selectReviewSandboxBackend({
+      executionClass: 'trusted-shared-kernel',
+      requestedBackend: 'auto',
+      containerRuntime: 'docker',
+      hostProbe: bwrapHost,
+    });
+    expect(containerFirst).toEqual({
+      kind: 'container',
+      backend: 'container',
+      runtime: 'docker',
+      executionClass: 'trusted-shared-kernel',
+    });
+
+    // When container runtime is absent under auto, Linux bwrap acts as fallback.
+    const bwrapFallback = selectReviewSandboxBackend({
+      executionClass: 'trusted-shared-kernel',
+      requestedBackend: 'auto',
+      containerRuntime: null,
+      hostProbe: bwrapHost,
+    });
+    expect(bwrapFallback).toEqual({
+      kind: 'bwrap',
+      backend: 'bwrap',
+      bwrapPath: '/usr/bin/bwrap',
+      executionClass: 'trusted-shared-kernel',
+    });
+
+    // Explicit `bwrap` selects bwrap even when Docker answers.
+    const forcedBwrap = selectReviewSandboxBackend({
+      executionClass: 'trusted-shared-kernel',
+      requestedBackend: 'bwrap',
+      containerRuntime: 'docker',
+      hostProbe: bwrapHost,
+    });
+    expect(forcedBwrap).toEqual({
+      kind: 'bwrap',
+      backend: 'bwrap',
+      bwrapPath: '/usr/bin/bwrap',
+      executionClass: 'trusted-shared-kernel',
+    });
+
+    // Explicit `bwrap` refuses when bwrap is unavailable (never falls back to Docker).
+    const bwrapMissing = selectReviewSandboxBackend({
+      executionClass: 'trusted-shared-kernel',
+      requestedBackend: 'bwrap',
+      containerRuntime: 'docker',
+      hostProbe: emptyProbe(),
+    });
+    expect(bwrapMissing.kind).toBe('refused');
+
+    // Explicit `container` refuses when Docker/Podman is absent (never falls back to bwrap).
+    const containerMissing = selectReviewSandboxBackend({
+      executionClass: 'trusted-shared-kernel',
+      requestedBackend: 'container',
+      containerRuntime: null,
+      hostProbe: bwrapHost,
+    });
+    expect(containerMissing.kind).toBe('refused');
+  });
+
+  it('never downgrades hardware-isolated to bwrap (explicit or auto)', () => {
+    const bwrapHost = emptyProbe({ bwrapPath: '/usr/bin/bwrap' });
+
+    const forcedBwrap = selectReviewSandboxBackend({
+      executionClass: 'hardware-isolated',
+      requestedBackend: 'bwrap',
+      containerRuntime: 'docker',
+      hostProbe: bwrapHost,
+    });
+    expect(forcedBwrap.kind).toBe('refused');
+    if (forcedBwrap.kind === 'refused') {
+      expect(forcedBwrap.reason).toContain('shared-kernel bubblewrap');
+      expect(forcedBwrap.checked).toEqual([]);
+    }
+
+    const autoHardware = selectReviewSandboxBackend({
+      executionClass: 'hardware-isolated',
+      requestedBackend: 'auto',
+      containerRuntime: null,
+      hostProbe: bwrapHost,
+    });
+    expect(autoHardware.kind).toBe('refused');
+  });
+
+  it('refuses bwrap for external PRs downgraded via external-content-allowlist (container-only grant)', () => {
+    const bwrapHost = emptyProbe({ bwrapPath: '/usr/bin/bwrap' });
+
+    const autoNoDocker = selectReviewSandboxBackend({
+      executionClass: 'trusted-shared-kernel',
+      requestedBackend: 'auto',
+      containerRuntime: null,
+      hostProbe: bwrapHost,
+      prTrust: 'external',
+      downgradeReasons: ['external-content-allowlist'],
+    });
+    expect(autoNoDocker.kind).toBe('refused');
+    if (autoNoDocker.kind === 'refused') {
+      expect(autoNoDocker.reason).toContain('external-content-allowlist');
+    }
+
+    const explicitBwrap = selectReviewSandboxBackend({
+      executionClass: 'trusted-shared-kernel',
+      requestedBackend: 'bwrap',
+      containerRuntime: 'docker',
+      hostProbe: bwrapHost,
+      prTrust: 'external',
+      downgradeReasons: ['external-content-allowlist'],
+    });
+    expect(explicitBwrap.kind).toBe('refused');
+
+    // Hardened container remains allowed when Docker answers.
+    const withDocker = selectReviewSandboxBackend({
+      executionClass: 'trusted-shared-kernel',
+      requestedBackend: 'auto',
+      containerRuntime: 'docker',
+      hostProbe: bwrapHost,
+      prTrust: 'external',
+      downgradeReasons: ['external-content-allowlist'],
+    });
+    expect(withDocker).toEqual({
+      kind: 'container',
+      backend: 'container',
+      runtime: 'docker',
+      executionClass: 'trusted-shared-kernel',
+    });
   });
 
   it('never downgrades hardware-isolated to container even when Docker and provider-vm are ready', () => {

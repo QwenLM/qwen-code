@@ -123,6 +123,16 @@ export interface TrajectoryPanelProps {
    */
   loadPage?: TrajectoryPageLoader;
   historyGapRevision?: number;
+  /**
+   * Increment to re-read the latest window once the current read settles.
+   * The Managed view bumps it when a turn settles so measured tool overlays
+   * land without a manual refresh; a reader paged into an older window is
+   * returned to latest, as the panel's own refresh action does. The daemon
+   * entry passes nothing and keeps its existing behavior.
+   */
+  refreshRevision?: number;
+  /** False when the backend never records per-request rows (Managed). */
+  requestRecordsAvailable?: boolean;
 }
 
 function usageSummary(usage: DaemonTurnUsage): string {
@@ -329,8 +339,10 @@ function hasAnyTiming(trajectory: Trajectory): boolean {
 export function TrajectoryPanel({
   loadPage,
   historyGapRevision = 0,
+  refreshRevision,
+  requestRecordsAvailable,
 }: TrajectoryPanelProps) {
-  const { t, language } = useI18n();
+  const { t, language, isRtl } = useI18n();
   const panelRef = useRef<HTMLDivElement>(null);
   // The same tier the container queries pick, for the code that has to choose
   // between covering the list and sitting beside it.
@@ -425,6 +437,29 @@ export function TrajectoryPanel({
     pendingGapRefresh.current = { revision: historyGapRevision, trajectory };
     refreshWindow();
   }, [historyGapRevision, trajectory, refreshWindow]);
+  const lastRefreshRevision = useRef({
+    loader: loadPage,
+    revision: refreshRevision,
+  });
+  useEffect(() => {
+    if (lastRefreshRevision.current.loader !== loadPage) {
+      lastRefreshRevision.current = {
+        loader: loadPage,
+        revision: refreshRevision,
+      };
+      return;
+    }
+    if (refreshRevision === undefined) return;
+    // A read that started before the settlement need not carry it, so the
+    // revision stays unseen while loading and the refresh lands once idle.
+    if (status === 'loading') return;
+    const previous = lastRefreshRevision.current.revision;
+    lastRefreshRevision.current = {
+      loader: loadPage,
+      revision: refreshRevision,
+    };
+    if (refreshRevision !== previous) refreshWindow();
+  }, [loadPage, refreshRevision, status, refreshWindow]);
   const returnToLatest = useCallback(() => {
     if (!canRefresh) return;
     setFollowState({
@@ -1015,7 +1050,8 @@ export function TrajectoryPanel({
         layout?.groups.has(activeVisualKey) &&
         (hiddenCounts.get(activeVisualKey) ?? 0) > 0
       ) {
-        const wantsCollapsed = event.key === 'ArrowLeft';
+        const wantsCollapsed =
+          event.key === (isRtl ? 'ArrowRight' : 'ArrowLeft');
         if (collapsed.has(activeVisualKey) !== wantsCollapsed) {
           event.preventDefault();
           toggleGroup(activeVisualKey);
@@ -1054,6 +1090,7 @@ export function TrajectoryPanel({
       layout,
       hiddenCounts,
       collapsed,
+      isRtl,
       toggleGroup,
       pauseFollowing,
     ],
@@ -1534,6 +1571,7 @@ export function TrajectoryPanel({
   const inspectorHidden = inspectorRow && !inspectorTurn;
   const detail = selectedExecution ? (
     <TrajectoryDetail
+      requestRecordsAvailable={requestRecordsAvailable}
       key={selectedExecution.key}
       presentation={detailPresentation}
       execution={selectedExecution}
@@ -1557,6 +1595,7 @@ export function TrajectoryPanel({
     inspectorSelection !== undefined &&
     inspectorSelection.loader === loadPage ? (
     <TrajectoryDetail
+      requestRecordsAvailable={requestRecordsAvailable}
       presentation={detailPresentation}
       row={inspectorRow}
       turn={inspectorTurn}
@@ -1619,6 +1658,7 @@ export function TrajectoryPanel({
     <div ref={panelRef} className={styles.panel} data-testid="trajectory-panel">
       <TrajectorySummaryBar
         summary={summary}
+        requestStatsAvailable={requestRecordsAvailable}
         pill={pill}
         onPill={() => {
           if (pill === 'paused' || pill === 'history') returnToLatest();
@@ -1849,6 +1889,7 @@ export function TrajectoryPanel({
                         >
                           {entry.kind === 'turn' ? (
                             <TurnHeaderRow
+                              requestRecordsAvailable={requestRecordsAvailable}
                               turn={entry.turn}
                               prompt={
                                 entry.turn.userRowKey
@@ -1967,6 +2008,7 @@ function TurnHeaderRow({
   onToggle,
   selected,
   onSelect,
+  requestRecordsAvailable,
 }: {
   turn: TrajectoryTurn;
   prompt?: TrajectoryRow;
@@ -1975,6 +2017,7 @@ function TurnHeaderRow({
   onToggle: () => void;
   selected: boolean;
   onSelect: () => void;
+  requestRecordsAvailable?: boolean;
 }) {
   const { t } = useI18n();
   // A click selects the turn and opens its details, as on every other row,
@@ -2013,12 +2056,17 @@ function TurnHeaderRow({
         </span>
       )}
       <span className={styles.turnSummary}>
-        {t('trajectory.turnSummary', {
-          requests: turn.requestCount,
-          tools: turn.toolCount,
-          duration:
-            turn.requestCount > 0 ? formatDuration(turn.requestMs) : '—',
-        })}
+        {requestRecordsAvailable === false
+          ? t('trajectory.turnSummaryNoRequests', {
+              tools: turn.toolCount,
+              duration: '—',
+            })
+          : t('trajectory.turnSummary', {
+              requests: turn.requestCount,
+              tools: turn.toolCount,
+              duration:
+                turn.requestCount > 0 ? formatDuration(turn.requestMs) : '—',
+            })}
       </span>
     </div>
   );
@@ -2149,7 +2197,11 @@ function FoldButton({
       }}
     >
       {collapsed ? (
-        <ChevronRightIcon size={13} aria-hidden="true" />
+        <ChevronRightIcon
+          size={13}
+          className="rtl:-scale-x-100"
+          aria-hidden="true"
+        />
       ) : (
         <ChevronDownIcon size={13} aria-hidden="true" />
       )}

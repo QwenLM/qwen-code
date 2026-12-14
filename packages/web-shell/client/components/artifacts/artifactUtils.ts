@@ -1,11 +1,23 @@
-import {
-  DaemonHttpError,
-  isSessionLevelNotFound,
-  type DaemonSessionArtifact,
-  type DaemonWorkspaceFileBytes,
+import type {
+  DaemonSessionArtifact,
+  DaemonWorkspaceFileBytes,
 } from '@qwen-code/sdk/daemon';
 import type { DaemonWorkspaceActions } from '@qwen-code/web-shell/daemon-react-sdk';
+import {
+  isArtifactContentReadBlocked,
+  type WebShellArtifactsProvider,
+  type WebShellSessionArtifact,
+} from './session-artifact-contract.js';
 import { escapeAttribute } from '../preview/web-preview.js';
+import {
+  AUDIO_EXTENSIONS,
+  isAudioArtifact,
+  normalizeArtifactMimeType,
+  pathExtension,
+  workspaceFileExtension,
+} from './artifact-mime.js';
+
+export { isAudioArtifact, normalizeArtifactMimeType, pathExtension };
 
 export function artifactKindLabel(
   kind: string,
@@ -92,8 +104,6 @@ const OFFICE_DOCUMENT_EXTENSIONS = new Set([
   '.odp',
 ]);
 
-const AUDIO_EXTENSIONS = new Set(['.m4a', '.mp3', '.ogg', '.wav']);
-
 // Previewable Office types are allowed before this shared fallback is checked.
 const DOWNLOAD_ONLY_EXTENSIONS = new Set([
   ...OFFICE_DOCUMENT_EXTENSIONS,
@@ -176,26 +186,6 @@ export function isDownloadOnlyWorkspaceArtifact(artifact: {
   return false;
 }
 
-export function pathExtension(workspacePath?: string): string {
-  return workspaceFileExtension((workspacePath ?? '').split(/[?#]/, 1)[0]);
-}
-
-function workspaceFileExtension(workspacePath?: string): string {
-  const name = (workspacePath ?? '').split(/[/\\]/).pop() ?? '';
-  const dot = name.lastIndexOf('.');
-  return dot >= 0 ? name.slice(dot).toLowerCase() : '';
-}
-
-export function isAudioArtifact(
-  workspacePath?: string,
-  mimeType?: string,
-): boolean {
-  return (
-    AUDIO_EXTENSIONS.has(pathExtension(workspacePath)) ||
-    normalizeArtifactMimeType(mimeType).startsWith('audio/')
-  );
-}
-
 // Mirrors WORKSPACE_CONTENT_SHA256_METADATA_KEY in the core package, which the
 // Web Shell client cannot import.
 const WORKSPACE_CONTENT_SHA256_METADATA_KEY = 'qwen.workspace.sha256';
@@ -239,10 +229,6 @@ const IMAGE_MIME_TYPES: Readonly<Record<string, string>> = {
 
 export const MAX_WORKSPACE_FILE_BLOB_BYTES = 100 * 1024 * 1024;
 const WORKSPACE_FILE_BLOB_CHUNK_BYTES = 256 * 1024;
-
-export function normalizeArtifactMimeType(mimeType?: string): string {
-  return mimeType?.split(';', 1)[0]?.trim().toLowerCase() ?? '';
-}
 
 export function getArtifactImageMimeType(
   artifact: Pick<DaemonSessionArtifact, 'mimeType' | 'workspacePath'>,
@@ -377,6 +363,21 @@ export async function downloadWorkspaceFile(
   }
 }
 
+export function downloadBlobFile(blob: Blob, filename: string): void {
+  if (typeof document === 'undefined' || typeof URL === 'undefined') return;
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.rel = 'noopener noreferrer';
+  // Prevent embedding hosts from replacing the native download with navigation.
+  link.addEventListener('click', (event) => event.stopPropagation());
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export function getArtifactLocation(artifact: DaemonSessionArtifact): string {
   return artifact.workspacePath ?? artifact.url ?? artifact.managedId ?? '';
 }
@@ -459,7 +460,7 @@ export function artifactPreviewDocument(html: string, title: string): string {
   return wrapArtifactPreview(prepareArtifactPreview(html), title);
 }
 
-function wrapArtifactPreview(preview: string, title: string): string {
+export function wrapArtifactPreview(preview: string, title: string): string {
   // A frame's own CSP cannot block its self-navigation. Keep a trusted parent
   // policy around the opaque content frame, including when the shell allows live URLs.
   return `<!doctype html><html><head>
@@ -469,42 +470,43 @@ function wrapArtifactPreview(preview: string, title: string): string {
 }
 
 // The panel's source/rendered toggle unmounts the preview component on every
-// switch, so a remount would otherwise re-run the whole pipeline — both
-// renderer asset fetches, the base64 encodes, the DOM parse. The toggle
-// always returns to the same (content, title), so one slot covers it; a
-// different document simply replaces the slot.
-let lastBuiltPreviewDocument:
-  | { content: string; title: string; document: string }
-  | undefined;
+// switch, and UI language changes update only the outer iframe title. Key the
+// single-slot cache on the raw HTML content and keep only the inner preview
+// body there, so neither a remount nor a language switch re-runs the DOM
+// parse, base64 encode, or megabyte-scale renderer asset fetches.
+let lastBuiltPreviewBody: { content: string; preview: string } | undefined;
+
+export async function loadArtifactPreviewBody(
+  html: string,
+  signal: AbortSignal,
+): Promise<string> {
+  if (lastBuiltPreviewBody?.content === html) {
+    return lastBuiltPreviewBody.preview;
+  }
+  const preview = await buildArtifactPreviewBody(html, signal);
+  lastBuiltPreviewBody = { content: html, preview };
+  return preview;
+}
 
 export async function loadArtifactPreviewDocument(
   html: string,
   title: string,
   signal: AbortSignal,
 ): Promise<string> {
-  if (
-    lastBuiltPreviewDocument?.content === html &&
-    lastBuiltPreviewDocument.title === title
-  ) {
-    return lastBuiltPreviewDocument.document;
-  }
-  const document = await buildArtifactPreviewDocument(html, title, signal);
-  lastBuiltPreviewDocument = { content: html, title, document };
-  return document;
+  const preview = await loadArtifactPreviewBody(html, signal);
+  return wrapArtifactPreview(preview, title);
 }
 
-async function buildArtifactPreviewDocument(
+async function buildArtifactPreviewBody(
   html: string,
-  title: string,
   signal: AbortSignal,
 ): Promise<string> {
-  if (typeof DOMParser === 'undefined')
-    return artifactPreviewDocument(html, title);
+  if (typeof DOMParser === 'undefined') return prepareArtifactPreview(html);
   const doc = new DOMParser().parseFromString(html, 'text/html');
   if (
     !doc.querySelector('script#transcript-document[type="application/json"]')
   ) {
-    return wrapArtifactPreview(prepareArtifactPreview(doc), title);
+    return prepareArtifactPreview(doc);
   }
   // A rejected arm must stop the sibling: Promise.all settles immediately
   // but would otherwise let the other megabyte-sized asset download and
@@ -529,11 +531,20 @@ async function buildArtifactPreviewDocument(
         const url = asset?.getAttribute(attribute) ?? '';
         const integrity = asset?.getAttribute('integrity') ?? '';
         if (!asset) return;
-        const expectedUrl = `https://unpkg.com/@qwen-code/qwen-code@${__WEB_SHELL_VERSION__}/export-transcript-document.${extension}`;
-        if (
-          url !== expectedUrl ||
-          !/^sha384-[A-Za-z0-9+/]{64}$/.test(integrity)
-        ) {
+        if (!/^sha384-[A-Za-z0-9+/]{64}$/.test(integrity)) {
+          throw new Error(
+            'Unsupported export preview resource; use an export matching the current Web Shell version.',
+          );
+        }
+        const hashHex = Array.from(
+          atob(integrity.slice('sha384-'.length)),
+          (char) => char.charCodeAt(0).toString(16).padStart(2, '0'),
+        )
+          .join('')
+          .slice(0, 32);
+        const expectedOssUrl = `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer/sha384-${hashHex}/export-transcript-document.${extension}`;
+        const expectedLegacyUrl = `https://unpkg.com/@qwen-code/qwen-code@${__WEB_SHELL_VERSION__}/export-transcript-document.${extension}`;
+        if (url !== expectedOssUrl && url !== expectedLegacyUrl) {
           throw new Error(
             'Unsupported export preview resource; use an export matching the current Web Shell version.',
           );
@@ -569,7 +580,7 @@ async function buildArtifactPreviewDocument(
     signal.removeEventListener('abort', forwardAbort);
     linked.abort();
   }
-  return wrapArtifactPreview(prepareArtifactPreview(doc), title);
+  return prepareArtifactPreview(doc);
 }
 
 function prepareArtifactPreview(html: string | Document): string {
@@ -661,8 +672,18 @@ export interface DaemonHttpErrorInfo {
   message: string;
 }
 
+function isDaemonHttpErrorLike(
+  error: unknown,
+): error is Error & { status: number; body: unknown } {
+  return (
+    error instanceof Error &&
+    error.name === 'DaemonHttpError' &&
+    typeof (error as { status?: unknown }).status === 'number'
+  );
+}
+
 export function readDaemonHttpErrorInfo(error: unknown): DaemonHttpErrorInfo {
-  if (error instanceof DaemonHttpError) {
+  if (isDaemonHttpErrorLike(error)) {
     const body =
       typeof error.body === 'object' &&
       error.body !== null &&
@@ -693,7 +714,18 @@ export function readDaemonHttpErrorInfo(error: unknown): DaemonHttpErrorInfo {
 }
 
 export function isSessionNotFoundArtifactError(error: unknown): boolean {
-  return isSessionLevelNotFound(error);
+  if (!isDaemonHttpErrorLike(error) || error.status !== 404) {
+    return false;
+  }
+  const body =
+    typeof error.body === 'object' &&
+    error.body !== null &&
+    !Array.isArray(error.body)
+      ? (error.body as Record<string, unknown>)
+      : undefined;
+  if (body?.['code'] !== 'session_not_found') return false;
+  const toolCallId = body['toolCallId'];
+  return toolCallId === undefined || toolCallId === null;
 }
 
 export function isArtifactSnapshotUnavailableError(error: unknown): boolean {
@@ -836,4 +868,85 @@ export async function runArtifactLibrarySessionJump(
     }
     reportError(error, 'Failed to open session');
   }
+}
+
+export function fileExtensionLabel(value: string): string {
+  const name = normalizePath(value).split('/').filter(Boolean).at(-1) ?? value;
+  const extension = name.includes('.')
+    ? name.split('.').pop()?.toLowerCase()
+    : '';
+  if (!extension) return 'FILE';
+  const labels: Record<string, string> = {
+    css: 'CSS',
+    html: 'HTML',
+    js: 'JS',
+    json: 'JSON',
+    jsx: 'JSX',
+    md: 'MD',
+    ts: 'TS',
+    tsx: 'TSX',
+  };
+  return labels[extension] ?? extension.slice(0, 3).toUpperCase();
+}
+
+export function createProviderArtifactDownloader(
+  provider: WebShellArtifactsProvider | undefined,
+  fallbackSessionId?: string,
+): ((artifact: WebShellSessionArtifact) => Promise<void>) | undefined {
+  const readContent = provider?.readArtifactContent;
+  if (!provider || !readContent) return undefined;
+  return async (artifact: WebShellSessionArtifact) => {
+    if (isArtifactContentReadBlocked(artifact)) return;
+    // Keep the receiver: a host may implement the provider as a class whose
+    // `readArtifactContent` reads `this`, which a detached method loses.
+    const blob = await readContent.call(provider, artifact, {
+      sessionId: artifact.sessionId ?? fallbackSessionId,
+    });
+    downloadBlobFile(blob, artifactDisplayName(artifact));
+  };
+}
+
+// The docked fullscreen surface contains Tab itself instead of going through
+// Radix FocusScope: FocusScope registers every mounted scope in a
+// module-global stack and pauses the current head even with trapped={false},
+// so a docked panel mounting under an open DialogShell would pause the
+// modal's trap. The surface covers the viewport, so the keyboard is the only
+// escape route; wrap it at the tabbable edges like FocusScope's loop does.
+export function getArtifactPanelTabStops(
+  container: HTMLElement | ShadowRoot,
+): HTMLElement[] {
+  const candidates: HTMLElement[] = [];
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_ELEMENT, {
+    acceptNode(node) {
+      const element = node as HTMLElement;
+      if (element.hidden) return NodeFilter.FILTER_SKIP;
+      if (element instanceof HTMLInputElement && element.type === 'hidden') {
+        return NodeFilter.FILTER_SKIP;
+      }
+      if (
+        (element instanceof HTMLButtonElement ||
+          element instanceof HTMLInputElement ||
+          element instanceof HTMLSelectElement ||
+          element instanceof HTMLTextAreaElement) &&
+        element.disabled
+      ) {
+        return NodeFilter.FILTER_SKIP;
+      }
+      return element.tabIndex >= 0 || element.shadowRoot
+        ? NodeFilter.FILTER_ACCEPT
+        : NodeFilter.FILTER_SKIP;
+    },
+  });
+  while (walker.nextNode()) {
+    const element = walker.currentNode as HTMLElement;
+    if (element.tabIndex >= 0) candidates.push(element);
+    if (element.shadowRoot) {
+      candidates.push(...getArtifactPanelTabStops(element.shadowRoot));
+    }
+  }
+  return candidates.filter((element) =>
+    typeof element.checkVisibility === 'function'
+      ? element.checkVisibility({ checkVisibilityCSS: true })
+      : true,
+  );
 }

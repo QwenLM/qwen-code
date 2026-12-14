@@ -51,6 +51,16 @@ describe('createLoadAdmissionMonitor', () => {
       loadRatio: 0,
       eventLoopLagP99Ms: 0,
       sampledAtMs: 0,
+      thresholds: {
+        loadRatioEnter: LOAD_RATIO_ENTER,
+        loadRatioExit: LOAD_RATIO_EXIT,
+        loadCorroborationEnterMs: LOAD_CORROBORATION_ENTER_MS,
+        loadCorroborationExitMs: LOAD_CORROBORATION_EXIT_MS,
+        eventLoopLagEnterMs: EVENT_LOOP_LAG_ENTER_MS,
+        eventLoopLagExitMs: EVENT_LOOP_LAG_EXIT_MS,
+        sustainSamples: LOAD_ADMISSION_SUSTAIN_SAMPLES,
+        sampleIntervalMs: LOAD_ADMISSION_SAMPLE_MS,
+      },
     });
     monitor.dispose();
   });

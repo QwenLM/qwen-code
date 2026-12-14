@@ -6,12 +6,6 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  ProgressNotificationSchema,
-  PromptListChangedNotificationSchema,
-  ResourceListChangedNotificationSchema,
-  ToolListChangedNotificationSchema,
-} from '@modelcontextprotocol/sdk/types.js';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { McpClientContext } from '../mcpClientContext.js';
 import type { McpElicitationHandler } from '../elicitation.js';
@@ -19,10 +13,12 @@ import type { MCPServerConfig } from '../mcpServerConfig.js';
 import type { McpConnector } from '../connector/types.js';
 import { mcpServerKey } from '../server-key.js';
 import { McpClient } from './mcpClient.js';
-import { mcpClientRequiresOAuth } from '../oauthState.js';
+import { mcpClientRequiresOAuth, mcpServerRequiresOAuth } from '../oauthState.js';
 import { mcpServerKeyId } from '../server-key.js';
 import { McpAuthorizationRequiredError } from '../authorization.js';
+import { McpOAuthMissingIssuerError } from '../authError.js';
 import { UnauthorizedError } from '../../utils/errors.js';
+import { UnauthorizedError as SdkUnauthorizedError } from '@modelcontextprotocol/client';
 import type { McpClientEvent } from './types.js';
 
 const mocks = vi.hoisted(() => ({
@@ -69,6 +65,8 @@ interface FakeClient {
   callTool: ReturnType<typeof vi.fn>;
   request: ReturnType<typeof vi.fn>;
   notification: ReturnType<typeof vi.fn>;
+  subscribeResource: ReturnType<typeof vi.fn>;
+  unsubscribeResource: ReturnType<typeof vi.fn>;
   close: ReturnType<typeof vi.fn>;
 }
 
@@ -83,6 +81,8 @@ function createFakeClient(
   const callTool = vi.fn(async () => ({ content: [{ type: 'text', text: 'ok' }] }));
   const request = vi.fn(async () => ({ contents: [{ uri: 'u', text: 'body' }] }));
   const notification = vi.fn(async () => {});
+  const subscribeResource = vi.fn(async () => ({}));
+  const unsubscribeResource = vi.fn(async () => ({}));
   const close = vi.fn(async () => {});
   const client = {
     getServerCapabilities: () => capabilities,
@@ -94,11 +94,22 @@ function createFakeClient(
     callTool,
     request,
     notification,
+    subscribeResource,
+    unsubscribeResource,
     close,
     onclose: undefined,
     onerror: undefined,
   } as unknown as Client;
-  return { client, handlers, callTool, request, notification, close };
+  return {
+    client,
+    handlers,
+    callTool,
+    request,
+    notification,
+    subscribeResource,
+    unsubscribeResource,
+    close,
+  };
 }
 
 const serverConfig = { command: 'node', args: ['server.js'] } as MCPServerConfig;
@@ -507,6 +518,102 @@ describe('McpClient tool calls', () => {
     expect(sent._meta.keep).toBe(1);
   });
 
+  it.each(['call', 'transport'] as const)(
+    'updates authentication state only for a %s missing-issuer failure',
+    async (source) => {
+      const fake = createFakeClient();
+      mocks.connectToMcpServer.mockResolvedValue(fake.client);
+      const { client } = createClient({ serverConfig: httpConfig });
+      await client.connect(connector);
+      for (const otherError of [
+        new Error('Record 401 was not found'),
+        new UnauthorizedError('Rejected static credential'),
+        new SdkUnauthorizedError('Other OAuth recovery failure'),
+      ]) {
+        if (source === 'call') {
+          fake.callTool.mockRejectedValueOnce(otherError);
+          await expect(client.callMcpTool({ name: 't' })).rejects.toBe(otherError);
+        } else {
+          fake.client.onerror?.(otherError);
+        }
+        expect(client.getStatus()).toBe(MCPServerStatus.CONNECTED);
+      }
+      const migrationError = new McpOAuthMissingIssuerError(
+        'Reauthenticate via /mcp',
+      );
+      const error =
+        source === 'call'
+          ? new Error('Wrapped transport failure', { cause: migrationError })
+          : migrationError;
+      if (source === 'call') {
+        fake.callTool.mockRejectedValueOnce(error);
+        await expect(client.callMcpTool({ name: 't' })).rejects.toBe(error);
+      } else {
+        fake.client.onerror?.(error);
+      }
+      expect(client.getStatus()).toBe(MCPServerStatus.AUTH_REQUIRED);
+      expect(client.getLastConnectError()).toBe(error);
+      expect(mcpServerRequiresOAuth.has('test-server')).toBe(true);
+      expect(
+        mcpClientRequiresOAuth.has(mcpServerKeyId(client.getServerKey())),
+      ).toBe(true);
+      await client.disconnect();
+      await client.connect(connector);
+      expect(client.getStatus()).toBe(MCPServerStatus.CONNECTED);
+      expect(mcpServerRequiresOAuth.has('test-server')).toBe(false);
+    },
+  );
+
+  it('passes per-call _meta through as a sibling of arguments, overrides session requestMeta, and omits _meta when absent', async () => {
+    const fake = createFakeClient();
+    mocks.connectToMcpServer.mockResolvedValue(fake.client);
+    const { client } = createClient();
+    await client.connect(connector);
+
+    await client.callMcpTool({
+      name: 't',
+      arguments: { x: 1 },
+    });
+    expect(fake.callTool.mock.calls[0][0]).toEqual({
+      name: 't',
+      arguments: { x: 1 },
+    });
+    expect('_meta' in fake.callTool.mock.calls[0][0]).toBe(false);
+
+    await client.callMcpTool({
+      name: 't',
+      arguments: { x: 1 },
+      _meta: { 'qoder/resource': { path: '/workspace/file.ts' } },
+    });
+    expect(fake.callTool.mock.calls[1][0]).toEqual({
+      name: 't',
+      arguments: { x: 1 },
+      _meta: { 'qoder/resource': { path: '/workspace/file.ts' } },
+    });
+
+    await client.callMcpTool(
+      {
+        name: 't',
+        arguments: { x: 1 },
+        _meta: { 'qoder/resource': { path: '/workspace/override.ts' } },
+      },
+      {
+        requestMeta: {
+          'qoder/resource': { path: '/workspace/default.ts' },
+          'qoder/session': 's-1',
+        },
+      },
+    );
+    expect(fake.callTool.mock.calls[2][0]).toEqual({
+      name: 't',
+      arguments: { x: 1 },
+      _meta: {
+        'qoder/resource': { path: '/workspace/override.ts' },
+        'qoder/session': 's-1',
+      },
+    });
+  });
+
   it('rejects a tool call when not connected', async () => {
     const { client } = createClient();
     await expect(client.callMcpTool({ name: 't' })).rejects.toThrow(/not connected/);
@@ -577,7 +684,7 @@ describe('McpClient change refresh', () => {
     await client.connect(connector);
     mocks.discoverTools.mockResolvedValue([{ name: 't2' } as never]);
 
-    const handler = fake.handlers.get(ToolListChangedNotificationSchema);
+    const handler = fake.handlers.get('notifications/tools/list_changed');
     expect(handler).toBeDefined();
     await handler!({});
 
@@ -594,7 +701,7 @@ describe('McpClient change refresh', () => {
     await client.getPrompt('p');
     expect(mocks.invokeMcpPrompt).toHaveBeenCalledOnce();
 
-    await fake.handlers.get(PromptListChangedNotificationSchema)!({});
+    await fake.handlers.get('notifications/prompts/list_changed')!({});
     await client.getPrompt('p');
     // Cache was cleared by the refresh, so the prompt is fetched again.
     expect(mocks.invokeMcpPrompt).toHaveBeenCalledTimes(2);
@@ -607,7 +714,7 @@ describe('McpClient change refresh', () => {
     await client.connect(connector);
     mocks.discoverResources.mockResolvedValue([{ uri: 'r://new' } as never]);
 
-    await fake.handlers.get(ResourceListChangedNotificationSchema)!({});
+    await fake.handlers.get('notifications/resources/list_changed')!({});
 
     expect(client.getDiscoveredResources()).toEqual([{ uri: 'r://new' }]);
     expect(events.some((e) => e.type === 'resources')).toBe(true);
@@ -636,7 +743,7 @@ describe('McpClient change refresh', () => {
     const notification = {
       params: { progressToken: 'p', progress: 1 },
     };
-    await fake.handlers.get(ProgressNotificationSchema)!(notification);
+    await fake.handlers.get('notifications/progress')!(notification);
     expect(handleProgress).toHaveBeenCalledWith(notification);
   });
 });
@@ -780,5 +887,66 @@ describe('McpClient notifications and extensions', () => {
     expect(client.getServerName()).toBe('test-server');
     expect(client.getServerKey()).toEqual(mcpServerKey('sdk', 'test-server'));
     expect(client.getServerConfig()).toBe(serverConfig);
+  });
+
+  it('subscribes/unsubscribes resources and invalidates cached resource on notifications/resources/updated', async () => {
+    const fake = createFakeClient();
+    mocks.connectToMcpServer.mockResolvedValue(fake.client);
+    const { client, events } = createClient();
+    await client.connect(connector);
+
+    await client.subscribeResource('ui://app/index.html');
+    expect(fake.subscribeResource).toHaveBeenCalledWith(
+      { uri: 'ui://app/index.html' },
+      expect.objectContaining({ timeout: expect.any(Number) }),
+    );
+
+    await client.getResource('ui://app/index.html');
+    await client.getResource('ui://app/index.html');
+    expect(fake.request).toHaveBeenCalledTimes(1);
+
+    const updatedHandler = fake.handlers.get('notifications/resources/updated');
+    expect(updatedHandler).toBeDefined();
+    await updatedHandler!({ params: { uri: 'ui://app/index.html' } });
+
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: 'resource_updated',
+        uri: 'ui://app/index.html',
+      }),
+    );
+
+    // Cache for ui://app/index.html was invalidated by notifications/resources/updated.
+    await client.getResource('ui://app/index.html');
+    expect(fake.request).toHaveBeenCalledTimes(2);
+
+    await client.unsubscribeResource('ui://app/index.html');
+    expect(fake.unsubscribeResource).toHaveBeenCalledWith(
+      { uri: 'ui://app/index.html' },
+      expect.objectContaining({ timeout: expect.any(Number) }),
+    );
+  });
+
+  it('delivers inbound messages into the active transport when supported', async () => {
+    const fake = createFakeClient();
+    const receive = vi.fn();
+    mocks.connectToMcpServer.mockImplementationOnce(
+      async (opts: { onTransport?: (t: unknown) => void }) => {
+        opts.onTransport?.({ receive });
+        return fake.client;
+      },
+    );
+    const { client } = createClient();
+    await client.connect(connector);
+
+    const msg = {
+      jsonrpc: '2.0' as const,
+      method: 'notifications/tools/list_changed',
+    };
+    expect(client.deliverInboundMessage(msg)).toBe(true);
+    expect(receive).toHaveBeenCalledWith(msg);
+
+    await client.disconnect();
+    expect(client.deliverInboundMessage(msg)).toBe(false);
   });
 });

@@ -314,7 +314,7 @@ describe('<ShellToolMessage />', () => {
       unmount();
     });
 
-    it('renders live output stats once in a single metadata row', async () => {
+    it('renders live output metrics once in a single metadata row', async () => {
       const { lastFrame, unmount } = await renderWithProviders(
         <ShellToolMessage
           {...baseProps}

@@ -21,6 +21,8 @@ export interface SkillArgument {
 
 export interface SkillDefinition {
   name: string;
+  /** Compatibility key for overrides of a namespaced file command. */
+  unqualifiedName?: string;
   displayName?: string;
   description: string;
   location: string;

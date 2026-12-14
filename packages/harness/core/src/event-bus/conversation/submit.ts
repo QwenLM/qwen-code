@@ -14,7 +14,7 @@ import {
   modelInputToTranscriptBlock,
 } from '../../protocol/transcript/conversions.js';
 import type { Message } from '../../protocol/transcript/message.js';
-
+import { publishQueryFact } from '../../core/query-facts.js';
 import { runLogger } from '../../utils/runLogger.js';
 import {
   businessInfoContext,
@@ -276,7 +276,7 @@ export async function handleSubmitted(ctx: ConversationContext): Promise<void> {
       options.fileReadState ??
       createToolFileStateCache(),
     abortController: state.control.turnAbort,
-    isWorkflowAgent: options.isWorkflowAgent,
+    workflowTelemetry: options.workflowTelemetry,
     pendingHookOutputs: attachmentCtx?.pendingHookOutputs,
     pendingHookAttachments: attachmentCtx?.pendingHookAttachments,
     ...(options.allowedTools?.length
@@ -322,6 +322,26 @@ export async function handleSubmitted(ctx: ConversationContext): Promise<void> {
 
   input.queryEndState.requestSetId = lifecycle.requestSetId;
   input.queryEndState.businessId = lifecycle.businessInfo.id || undefined;
+  if (
+    !isSubagent &&
+    options.modelPurpose !== 'side_question' &&
+    options.modelPurpose !== 'hook_prompt'
+  ) {
+    publishQueryFact(
+      'query.started',
+      { task_id: lifecycle.requestSetId, prompt_id: promptId, is_subagent: false },
+      input.config,
+    );
+  }
+  if (!isSubagent && options.modelPurpose === undefined) {
+    options.requestPreparationTiming?.turn.start({
+      config: input.config,
+      sessionId: sid,
+      requestSetId: lifecycle.requestSetId,
+      promptId,
+      querySource: options.querySource ?? 'unknown',
+    });
+  }
   lifecycle.changeBusinessState();
   if (!isSubagent && options.onBusinessContextReady) {
     try {

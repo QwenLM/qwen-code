@@ -66,6 +66,8 @@ import {
   EVENT_MEMORY_MIGRATION,
   EVENT_MEMORY_RECALL_MODE_TRANSITION,
   EVENT_TOOL_OUTPUT_TRUNCATED,
+  MODEL_FAILURE_REASON_ATTRIBUTE,
+  sanitizeModelFailureReason,
 } from './constants.js';
 import {
   recordApiErrorMetrics,
@@ -151,7 +153,12 @@ import type {
 } from './types.js';
 import type { HookCallEvent } from './types.js';
 import type { UiEvent, UiSubagentIdentity } from './uiTelemetry.js';
+import { usageHistory } from './usage-history.js';
 import { uiTelemetryService } from './uiTelemetry.js';
+import {
+  recordPromptHookTiming,
+  recordToolApiTiming,
+} from './tool-duration.js';
 import { apiActivityTracker } from './api-activity-tracker.js';
 import { recordTokenUsageFromApiResponseBestEffort } from '../services/tokenUsageService.js';
 import { isChatRecordingSuppressed } from '../utils/chat-recording-suppression-context.js';
@@ -171,6 +178,41 @@ function getCommonAttributes(config: Config): LogAttributes {
 function recordUiTelemetryEventToChat(config: Config, uiEvent: UiEvent): void {
   if (isChatRecordingSuppressed()) return;
   config.getChatRecordingService()?.recordUiTelemetryEvent(uiEvent);
+}
+
+type ApiUiEvent =
+  | (Omit<ApiResponseEvent, 'event.name'> & {
+      'event.name': typeof EVENT_API_RESPONSE;
+    })
+  | (Omit<ApiErrorEvent, 'event.name'> & {
+      'event.name': typeof EVENT_API_ERROR;
+    });
+
+function recordApiUiEventToChat(
+  config: Config,
+  event: ApiUiEvent,
+  classifierOwner: ReturnType<typeof recordToolApiTiming>,
+): void {
+  if (classifierOwner) {
+    // Replay the classifier's metrics under the owning call without saving
+    // its private response or provider error text.
+    const replayEvent = {
+      ...event,
+      ...classifierOwner,
+      permission_classifier: true,
+    };
+    if (replayEvent['event.name'] === EVENT_API_RESPONSE) {
+      delete replayEvent.response_text;
+      delete replayEvent.ttft_ms;
+      delete replayEvent.generation_ms;
+      delete replayEvent.first_visible_offset_ms;
+    } else {
+      replayEvent.error_message = '';
+    }
+    recordUiTelemetryEventToChat(config, replayEvent as UiEvent);
+  } else if (!isInternalPromptId(event.prompt_id)) {
+    recordUiTelemetryEventToChat(config, event as UiEvent);
+  }
 }
 
 export { getCommonAttributes };
@@ -321,6 +363,18 @@ export function logToolCall(config: Config, event: ToolCallEvent): void {
     'event.timestamp': new Date().toISOString(),
   } as UiEvent;
   runToolTelemetrySink(() => {
+    if (
+      event.started_at_ms !== undefined &&
+      !isInternalPromptId(event.prompt_id)
+    )
+      usageHistory(config)?.span(
+        'tool',
+        event.started_at_ms,
+        event.started_at_ms + event.duration_ms,
+        event.prompt_id,
+        undefined,
+        normalizedEvent.function_name,
+      );
     uiTelemetryService.addEvent(uiEvent, config.getSessionId());
   });
   runToolTelemetrySink(() => {
@@ -586,8 +640,13 @@ export function logApiError(
   sessionId?: string,
   uiSubagentIdentity?: UiSubagentIdentity,
 ): void {
+  const ownerSessionId = config.getSessionId();
+  const overlapAdjustment = recordPromptHookTiming(ownerSessionId, event);
   const uiEvent = {
     ...event,
+    ...(overlapAdjustment
+      ? { tool_api_overlap_adjustment: overlapAdjustment }
+      : {}),
     ...(uiSubagentIdentity
       ? {
           subagent_id: uiSubagentIdentity.id,
@@ -597,14 +656,13 @@ export function logApiError(
       : {}),
     'event.name': EVENT_API_ERROR,
     'event.timestamp': new Date().toISOString(),
-  } as UiEvent;
-  uiTelemetryService.addEvent(uiEvent, config.getSessionId());
+  } satisfies ApiUiEvent;
+  uiTelemetryService.addEvent(uiEvent as UiEvent, ownerSessionId);
+  const classifierOwner = recordToolApiTiming(ownerSessionId, event);
   // Feed the daemon-status model-API-health charts: one model API error per
   // failed attempt, drained per live model round by the ACP MessageEmitter.
   apiActivityTracker.recordError();
-  if (!isInternalPromptId(event.prompt_id)) {
-    recordUiTelemetryEventToChat(config, uiEvent);
-  }
+  recordApiUiEventToChat(config, uiEvent, classifierOwner);
   QwenLogger.getInstance(config)?.logApiErrorEvent(event);
   if (!isTelemetrySdkInitialized()) return;
 
@@ -624,6 +682,11 @@ export function logApiError(
   }
   if (typeof event.status_code === 'number') {
     attributes[SemanticAttributes.HTTP_STATUS_CODE] = event.status_code;
+  }
+  if (event.failure_reason !== undefined) {
+    attributes[MODEL_FAILURE_REASON_ATTRIBUTE] = sanitizeModelFailureReason(
+      event.failure_reason,
+    );
   }
 
   const logger = logs.getLogger(SERVICE_NAME);
@@ -672,8 +735,13 @@ export function logApiResponse(
   uiSubagentIdentity?: UiSubagentIdentity,
 ): void {
   const { first_visible_offset_ms, ...apiEvent } = event;
+  const ownerSessionId = config.getSessionId();
+  const overlapAdjustment = recordPromptHookTiming(ownerSessionId, event);
   const uiEvent = {
     ...apiEvent,
+    ...(overlapAdjustment
+      ? { tool_api_overlap_adjustment: overlapAdjustment }
+      : {}),
     ...(first_visible_offset_ms === undefined
       ? {}
       : { first_visible_offset_ms }),
@@ -686,14 +754,13 @@ export function logApiResponse(
       : {}),
     'event.name': EVENT_API_RESPONSE,
     'event.timestamp': new Date().toISOString(),
-  } as UiEvent;
-  uiTelemetryService.addEvent(uiEvent, config.getSessionId());
+  } satisfies ApiUiEvent;
+  uiTelemetryService.addEvent(uiEvent as UiEvent, ownerSessionId);
+  const classifierOwner = recordToolApiTiming(ownerSessionId, event);
   if (config.getUsageStatisticsEnabled()) {
     recordTokenUsageFromApiResponseBestEffort(config, event);
   }
-  if (!isInternalPromptId(event.prompt_id)) {
-    recordUiTelemetryEventToChat(config, uiEvent);
-  }
+  recordApiUiEventToChat(config, uiEvent, classifierOwner);
   QwenLogger.getInstance(config)?.logApiResponseEvent(event);
   if (!isTelemetrySdkInitialized()) return;
   const attributes: LogAttributes = {
@@ -938,6 +1005,7 @@ export function logContentRetry(
   config: Config,
   event: ContentRetryEvent,
 ): void {
+  if (!isInternalPromptId(event.prompt_id)) usageHistory(config)?.mark('retry');
   QwenLogger.getInstance(config)?.logContentRetryEvent(event);
   if (!isTelemetrySdkInitialized()) return;
 
@@ -1015,6 +1083,7 @@ export function logContentRetryFailure(
  */
 export function logApiRetry(config: Config, event: ApiRetryEvent): void {
   apiActivityTracker.recordRetry(); // sink 0 — see fan-out above
+  if (!isInternalPromptId(event.prompt_id)) usageHistory(config)?.mark('retry');
   QwenLogger.getInstance(config)?.logApiRetryEvent(event);
   if (!isTelemetrySdkInitialized()) return;
 
@@ -1022,6 +1091,9 @@ export function logApiRetry(config: Config, event: ApiRetryEvent): void {
     ...getCommonAttributes(config),
     ...event,
     'event.name': EVENT_API_RETRY,
+    [MODEL_FAILURE_REASON_ATTRIBUTE]: sanitizeModelFailureReason(
+      event.failure_reason,
+    ),
   };
 
   const logger = logs.getLogger(SERVICE_NAME);

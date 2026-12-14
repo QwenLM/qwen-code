@@ -17,7 +17,7 @@ import type {
   SkillHookContext,
   SubagentHookContext
 } from '../hooks/types.js';
-import type { TurnTimingSnapshot } from '../utils/turnTiming.js';
+import type { TurnTimingSnapshot } from '../model-request/turn-timing.js';
 
 // ---------------------------------------------------------------------------
 // Plugin lifecycle
@@ -67,8 +67,15 @@ export interface BuiltinPluginContext {
   /** Generic runtime capabilities used by terminal commands. */
   readonly runtime?: BuiltinPluginRuntime;
 
-  /** 当前启动模式：本地交互式 TUI 为 interactive，非交互入口为 headless。 */
-  readonly mode: 'interactive' | 'headless';
+  /** 宿主实际入口；插件自行决定后台任务与收尾方式，不由宿主传业务策略。 */
+  readonly mode:
+    | 'interactive'
+    | 'headless'
+    | 'daemon'
+    | 'acp'
+    | 'sdk'
+    | 'remoteWorker'
+    | 'command';
 
   /** 本地交互式 TUI 会话为 true；远程恢复会话与非交互入口不设置。 */
   readonly localSession?: boolean;

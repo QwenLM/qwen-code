@@ -6,7 +6,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
-import { ideContextStore } from '@qwen-code/qwen-code-core';
+import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
 import {
   evaluateDaemonWorkflowAncestorTrust,
   evaluateDaemonWorkspaceTrust,
@@ -254,27 +254,36 @@ describe('daemon trust policy', () => {
     });
   });
 
-  it('fails closed when the dead folder-trust key has an invalid type', async () => {
-    installFiles({
-      '/config/user.json': JSON.stringify({
+  it.each([
+    [
+      'already-migrated',
+      {
         $version: 4,
         security: { folderTrust: { featureEnabled: 'true' } },
-      }),
-      '/config/system.json': '{}',
-      '/config/trusted.json': '{}',
-    });
+      },
+    ],
+    ['pre-V2', { folderTrustFeature: 'true' }],
+  ])(
+    'fails closed for an invalid %s folder-trust key',
+    async (_label, input) => {
+      installFiles({
+        '/config/user.json': JSON.stringify(input),
+        '/config/system.json': '{}',
+        '/config/trusted.json': '{}',
+      });
 
-    const decision = evaluateDaemonWorkspaceTrust(
-      await readDaemonTrustPolicySnapshot(),
-      '/work',
-    );
+      const decision = evaluateDaemonWorkspaceTrust(
+        await readDaemonTrustPolicySnapshot(),
+        '/work',
+      );
 
-    expect(decision).toMatchObject({
-      state: 'error',
-      targetTrusted: false,
-      error: { code: 'trust_policy_invalid', path: '/config/user.json' },
-    });
-  });
+      expect(decision).toMatchObject({
+        state: 'error',
+        targetTrusted: false,
+        error: { code: 'trust_policy_invalid', path: '/config/user.json' },
+      });
+    },
+  );
 
   it('uses system folder trust to enable over user', async () => {
     installFiles({

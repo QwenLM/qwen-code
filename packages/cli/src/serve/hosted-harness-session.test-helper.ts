@@ -47,8 +47,8 @@ import {
   HostedToolRecoveryRequiredError,
   type HostedWorkspaceToolTurn,
 } from './hosted-workspace-tool-turn.js';
-import { isSlowTestHost } from '../test-utils/slow-test-host.js';
-import { createSettleTimeout } from '../test-utils/settle-timeout.js';
+import { isSlowTestHost } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
+import { createSettleTimeout } from '@qwen-code/serve/support/test-utils/settle-timeout.js';
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type {
   ManagedHookCatalog,
@@ -162,10 +162,12 @@ const state = vi.hoisted(() => ({
   root: '',
   wakeDispatch: false,
   actionParking: false,
+  actionParkIdleMs: undefined as number | undefined,
   runtimeObservation: false,
   backgroundActionParking: false,
   wakeActionParking: false,
   suspensionPlacementRelease: false,
+  ephemeralTextDeltas: false,
   wakeStamps: [] as unknown[],
   assertWritable: vi.fn(async () => undefined),
   toolResults: null as DurableToolResultResourceStore | null,
@@ -174,6 +176,7 @@ const state = vi.hoisted(() => ({
   ownershipQuiesces: [] as Array<Record<string, unknown>>,
   ownershipReleases: [] as Array<Record<string, unknown>>,
   ownershipTransitions: [] as string[],
+  ingestRequests: [] as Array<Record<string, unknown>>,
   ownershipReleaseFault: undefined as
     | ((
         request: Record<string, unknown>,
@@ -191,6 +194,11 @@ const state = vi.hoisted(() => ({
     { mode: 'default' | 'auto-edit' | 'yolo'; revision: number }
   >(),
   approvalQueries: [] as string[],
+  skillGrantAuthorizations: new Map<
+    string,
+    import('@qwen-code/qwen-code-core/managed-runtime/managed-skill-activation.js').ManagedSessionSkillGrantAuthorization
+  >(),
+  skillGrantQueries: [] as string[],
   appendFault: undefined as
     | ((
         journal: LocalJsonlManagedSessionJournalHandle,
@@ -215,6 +223,8 @@ const state = vi.hoisted(() => ({
       promptId?: string;
       modelScope?: import('@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js').ManagedHookModelScope;
       resumeFromToolResults?: readonly unknown[];
+      initialRound?: number;
+      maxRounds?: number;
       textDeltas?: import('./hosted-text-deltas.js').HostedTextDeltaStream;
       workspaceContext?: { read(): string | undefined };
       modelSelection?: { modelId: string; revision: number };
@@ -372,11 +382,13 @@ vi.mock(
       return {
         supportsWakeDispatch: () => state.wakeDispatch,
         supportsActionParking: () => state.actionParking,
+        actionParkIdleMs: () => state.actionParkIdleMs,
         supportsRuntimeObservation: () => state.runtimeObservation,
         supportsBackgroundActionParking: () => state.backgroundActionParking,
         supportsWakeActionParking: () => state.wakeActionParking,
         supportsSuspensionPlacementRelease: () =>
           state.suspensionPlacementRelease,
+        supportsEphemeralTextDeltas: () => state.ephemeralTextDeltas,
         journalStore,
         resourceStore,
         toolResultResources: state.toolResults ?? resourceStore,
@@ -390,6 +402,12 @@ vi.mock(
         approvalSelection: async () => {
           state.approvalQueries.push(options.sessionKey.sessionId);
           return state.approvalSelections.get(options.sessionKey.sessionId);
+        },
+        skillGrants: async () => {
+          state.skillGrantQueries.push(options.sessionKey.sessionId);
+          return state.skillGrantAuthorizations.get(
+            options.sessionKey.sessionId,
+          );
         },
         publication: {
           owner: async () => ({ writerId: BOOT_ID, writerGeneration: 1 }),
@@ -407,6 +425,18 @@ vi.mock(
         ) => {
           state.ownershipQuiesces.push(placement);
           state.ownershipTransitions.push('quiesce');
+        },
+        ingestEvents: async (
+          request: Record<string, unknown> & { throughSequence: number },
+        ) => {
+          state.ingestRequests.push(request);
+          if (request['end'] !== undefined)
+            state.ownershipTransitions.push(`ingest:${String(request['end'])}`);
+          return {
+            cursor: request.throughSequence,
+            leaseRenewAfterMillis: 60_000,
+            terminal: false,
+          };
         },
         releaseOwnership: async (
           request: Record<string, unknown> & {
@@ -576,7 +606,10 @@ beforeEach(({ task }) => {
     'resolveCapabilities',
   ).mockResolvedValue();
   state.approvalSelections.clear();
+  state.actionParkIdleMs = undefined;
   state.approvalQueries.length = 0;
+  state.skillGrantAuthorizations.clear();
+  state.skillGrantQueries.length = 0;
   state.appendFault = undefined;
   state.writerRenewalStops = 0;
   state.automationCreates.length = 0;
@@ -613,8 +646,12 @@ async function app(
     suspendRetryCap?: number;
     suspendReconcileMs?: number;
     coldOpenLimit?: number;
+    maxSessions?: number;
+    maxTurns?: number;
+    insecureSessionStoreOrigin?: string;
   },
   caps?: SseAdmissionCaps,
+  lifecycleV2Profiles = ['hosted-workspace-shell/1', 'hosted-workspace-mcp/1'],
 ) {
   const result = express();
   result.use(express.json());
@@ -622,7 +659,7 @@ async function app(
     `sha256:${'a'.repeat(64)}`,
     BOOT_ID,
 
-    ['hosted-workspace-shell/1', 'hosted-workspace-mcp/1'],
+    lifecycleV2Profiles,
     instanceId,
   );
   const contract = extensionPackages
@@ -1066,10 +1103,6 @@ function runnerApiHistory(input: {
 }
 
 async function setupHostedTextSession() {
-  vi.spyOn(
-    HostedWorkspaceBroker.prototype,
-    'workspaceContext',
-  ).mockResolvedValue([]);
   resetManagedRuntimeDispatchGatesForTest();
   vi.spyOn(HostedWorkspaceBroker.prototype, 'fileHistory').mockResolvedValue({
     ownerSessionId: SESSION_ID,
@@ -1079,9 +1112,11 @@ async function setupHostedTextSession() {
   state.root = await mkdtemp(path.join(tmpdir(), 'hosted-harness-test-'));
   state.toolResults = null;
   state.suspensionPlacementRelease = false;
+  state.ephemeralTextDeltas = false;
   state.ownershipQuiesces.length = 0;
   state.ownershipReleases.length = 0;
   state.ownershipTransitions.length = 0;
+  state.ingestRequests.length = 0;
   state.ownershipReleaseFault = undefined;
   state.wakeStamps.length = 0;
   state.assertWritable.mockReset();

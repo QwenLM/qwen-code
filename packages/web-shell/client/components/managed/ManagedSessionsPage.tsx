@@ -5,6 +5,7 @@ import { ManagedSideQueryPanel } from './ManagedSideQueryPanel';
 import { managedSideQueryCommand } from './managed-side-query-command';
 import {
   useCallback,
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -21,6 +22,7 @@ import {
   ToolDetailsContext,
   type ToolDetailsLoader,
 } from '../messages/tools/ToolDetailsContext';
+import { managedToolDetailsLoader } from './managed-tool-details';
 import { ChatSurface } from '../../chat-core/ChatSurface';
 import type { WorkspaceSelectorOption } from '../WorkspaceSelector';
 import { WelcomeHeader } from '../WelcomeHeader';
@@ -82,6 +84,11 @@ import { ManagedSessionProgress } from './ManagedSessionProgress';
 import { WorkspaceBindingCreator } from './WorkspaceBindingCreator';
 import { ManagedWorktreeStatus } from './ManagedSessionWorktrees';
 import type { ManagedCreationSkillsSource } from './managed-creation-skills';
+import {
+  ManagedGatewayContext,
+  ManagedStandaloneSidebar,
+} from './ManagedStandaloneSidebar';
+import { ListLoadMore } from '../../sidebar-core/AsyncListFeedback';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
 import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
 import {
@@ -89,17 +96,22 @@ import {
   type ManagedArchivedSessionsStatus,
 } from './ManagedArchivedSessions';
 import { isManagedSessionRunning } from './managed-agent-provider';
-import { ManagedToolResultPanel } from './ManagedToolResultPanel';
+import { ManagedRightPanel } from './ManagedRightPanel';
+import { useIsLargeScreen } from '../../hooks/useIsLargeScreen';
 import { ManagedArtifactLibraryPage } from './ManagedArtifactLibraryPage';
 import { ManagedSurfaceDecisionsDialog } from './ManagedSurfaceDecisionsDialog';
+import { ManagedUpgrade } from './ManagedUpgrade';
 import { ManagedTaskPanel, taskCancelMessage } from './ManagedTaskPanel';
 import { useManagedTasks } from './use-managed-tasks';
 import { ManagedChildSessionView } from './ManagedChildSessionView';
 import { ManagedDiagnosticsPanel } from './ManagedDiagnosticsPanel';
+import { managedDiagnosticStatsToUsageSnapshot } from './managed-usage-stats';
+import type { ManagedDiagnosticsTab } from './use-managed-diagnostics';
 import { ManagedTerminalPanel } from './ManagedTerminalPanel';
 import { newManagedTerminalId } from './managed-terminal-protocol';
 import { useManagedDiagnosticsText } from './managed-diagnostics-messages';
 import { useManagedTaskCancel } from './use-managed-task-cancel';
+import { ComposerUsageStats } from '../ComposerUsageStats';
 import { TodoFullList } from '../messages/TodoView';
 import { getLatestSuccessfulTodos } from '../../utils/todos';
 import { getShadowAwareActiveElement } from '../../utils/dom';
@@ -120,6 +132,12 @@ import {
   readManagedPending,
   saveManagedPending,
 } from './managed-pending-storage';
+import {
+  appendOptimisticManagedMessage,
+  createOptimisticManagedMessage,
+  hasReconciledManagedOptimisticMessage,
+  type OptimisticManagedMessage,
+} from './optimistic-managed-messages';
 
 interface PendingPrompt {
   idempotencyKey: string;
@@ -218,6 +236,7 @@ export function ManagedSessionsPage({
   onSelectWorkspace,
   onSessionWorkspaceChange,
   managedAgentProvider,
+  enableDeploymentUpgrade,
   hostSessionOnly = false,
   navigationTarget,
   archivedNavigationTarget,
@@ -246,6 +265,7 @@ export function ManagedSessionsPage({
   onSelectWorkspace?: (workspaceId: string) => void;
   onSessionWorkspaceChange?: (workspaceId: string | null) => void;
   managedAgentProvider?: ManagedAgentProvider;
+  enableDeploymentUpgrade?: boolean;
   hostSessionOnly?: boolean;
   /** Null keeps home layout while its sidebar slot is temporarily unmounted. */
   navigationTarget?: HTMLElement | null;
@@ -280,6 +300,7 @@ export function ManagedSessionsPage({
         onSelectWorkspace={onSelectWorkspace}
         onSessionWorkspaceChange={onSessionWorkspaceChange}
         provider={managedAgentProvider}
+        showUpgrade={enableDeploymentUpgrade === true && !hostSessionOnly}
         hostSessionOnly={hostSessionOnly}
         cancellationEnabled={managedAgentProvider.canCancel}
         navigationTarget={navigationTarget}
@@ -297,10 +318,7 @@ export function ManagedSessionsPage({
   return <p role="status">{t('managed.unavailable')}</p>;
 }
 
-const FAILURE_MESSAGES: Record<
-  string,
-  readonly [string, string, string, string]
-> = {
+const FAILURE_MESSAGES = {
   model_payment_required: [
     'Model API payment required (HTTP 402). Check the provider account balance and billing before retrying.',
     '模型接口要求支付（HTTP 402），可能是余额不足或计费受限。请检查供应商账户余额与计费状态后重试。',
@@ -355,6 +373,26 @@ const FAILURE_MESSAGES: Record<
     '本輪執行失敗，請根據當前會話檢查服務日誌以定位具體原因。',
     'Ход не удался. Проверьте журналы сервера для этой сессии, чтобы найти причину.',
   ],
+} as const satisfies Record<string, readonly [string, string, string, string]>;
+
+const FAILURE_AR_MESSAGES: Record<keyof typeof FAILURE_MESSAGES, string> = {
+  model_payment_required:
+    'يتطلب واجهة برمجة النموذج الدفع (HTTP 402). تحقق من رصيد حساب المزوّد والفوترة قبل إعادة المحاولة.',
+  model_authentication_failed:
+    'فشلت مصادقة واجهة برمجة النموذج (HTTP 401). تحقق من بيانات اعتماد المزوّد المهيأة.',
+  model_access_denied:
+    'تم رفض الوصول إلى واجهة برمجة النموذج (HTTP 403). تحقق من حساب المزوّد وأذونات النموذج.',
+  model_request_timeout:
+    'انتهت مهلة طلب واجهة برمجة النموذج. حاول مرة أخرى لاحقاً.',
+  model_rate_limited:
+    'تم تجاوز حد المعدل لواجهة برمجة النموذج (HTTP 429). انتظر وحاول لاحقاً.',
+  model_request_rejected:
+    'رفضت واجهة برمجة النموذج الطلب. تحقق من تهيئة النموذج والإدخال.',
+  model_service_unavailable:
+    'خدمة واجهة برمجة النموذج غير متاحة. حاول مرة أخرى لاحقاً.',
+  model_request_failed:
+    'فشل طلب واجهة برمجة النموذج. افحص سجلات الخادم لهذه الجلسة قبل إعادة المحاولة.',
+  hosted_turn_failed: 'فشل الدور. افحص سجلات الخادم لهذه الجلسة لتحديد السبب.',
 };
 
 function ManagedSessionsContent({
@@ -372,6 +410,7 @@ function ManagedSessionsContent({
   onSelectWorkspace,
   onSessionWorkspaceChange,
   provider,
+  showUpgrade,
   hostSessionOnly,
   cancellationEnabled,
   navigationTarget,
@@ -401,6 +440,7 @@ function ManagedSessionsContent({
   onSelectWorkspace?: (workspaceId: string) => void;
   onSessionWorkspaceChange?: (workspaceId: string | null) => void;
   provider: ManagedAgentProvider;
+  showUpgrade: boolean;
   hostSessionOnly: boolean;
   cancellationEnabled: boolean;
   navigationTarget?: HTMLElement | null;
@@ -431,6 +471,8 @@ function ManagedSessionsContent({
   const diagnosticsText = useManagedDiagnosticsText();
   const recoveryText = useManagedRecoveryText();
   const home = hostSessionOnly || navigationTarget !== undefined;
+  const gateway = useContext(ManagedGatewayContext) && !home;
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const clientId = useMemo(
     () => getManagedClientId(provider.storageKey),
     [provider.storageKey],
@@ -516,6 +558,8 @@ function ManagedSessionsContent({
     provider: ManagedAgentProvider;
     clientId: string;
     sessionId: string;
+    initialTab: ManagedDiagnosticsTab;
+    trigger: HTMLElement | null;
   }>();
   useEffect(
     () => setDiagnosticsOwner(undefined),
@@ -594,7 +638,7 @@ function ManagedSessionsContent({
     'unarchived' | 'archived'
   >('unarchived');
   const archiveState = home ? 'unarchived' : standaloneArchiveState;
-  const [titleQuery, setTitleQuery] = useState('');
+  const [titleQuery, setTitleQuery] = useState<string>();
   const [confirmation, setConfirmation] = useState<{
     session: ManagedAgentSessionSummary;
     action: ManagedLifecycleAction;
@@ -640,6 +684,7 @@ function ManagedSessionsContent({
   const [raisedError, setRaisedError] = useState<{
     sessionId?: string;
     message: string;
+    submitError?: Error;
     pageLevel?: boolean;
   }>();
   const setError = useCallback(
@@ -647,11 +692,12 @@ function ManagedSessionsContent({
       message?: string,
       pageLevel = false,
       owner: string | undefined = sessionId,
+      submitError?: Error,
     ) =>
       setRaisedError(
         message === undefined
           ? undefined
-          : { sessionId: owner, message, pageLevel },
+          : { sessionId: owner, message, pageLevel, submitError },
       ),
     [sessionId],
   );
@@ -693,15 +739,47 @@ function ManagedSessionsContent({
       summary?.sessionId === sessionId && summary?.capabilities.recap === true,
   });
   const [pendingRestoreFailed, setPendingRestoreFailed] = useState(false);
+  const outputRequestSeq = useRef(0);
+  const outputTriggerRef = useRef<HTMLElement | null>(null);
+  const captureOutputTrigger = useCallback(() => {
+    const activeEl = getShadowAwareActiveElement(pageRef.current);
+    outputTriggerRef.current =
+      activeEl instanceof HTMLElement ? activeEl : null;
+  }, []);
+  const restoreOutputFocus = useCallback(() => {
+    const trigger = outputTriggerRef.current;
+    outputTriggerRef.current = null;
+    if (trigger?.isConnected) trigger.focus();
+    else (sessionsNavRef.current ?? pageRef.current)?.focus();
+  }, []);
   const [outputTarget, setOutputTarget] = useState<{
     sessionId: string;
     itemId?: string;
+    requestId: number;
   }>();
-  useEffect(() => setOutputTarget(undefined), [provider, sessionId]);
+  useEffect(() => {
+    setOutputTarget(undefined);
+    outputTriggerRef.current = null;
+  }, [provider, sessionId]);
   useEffect(() => {
     if (detail.summary && !detail.summary.capabilities.artifacts)
       setOutputTarget(undefined);
   }, [detail.summary]);
+  const canDockRightPanel = useIsLargeScreen('(min-width: 1001px)');
+  // Keep the right panel mounted across transient `interactive` dips (opening
+  // a side panel or view switch), mirroring ManagedTerminalPanel so opened
+  // tabs survive; `interactive` is forwarded to close any portaled drawer.
+  const outputPanelVisible = Boolean(
+    outputTarget &&
+      outputTarget.sessionId === sessionId &&
+      sessionId &&
+      (!summary || summary.capabilities.artifacts) &&
+      provider.toolResults,
+  );
+  // The wide task panel owns the dock; the right panel floats over it rather
+  // than squeezing the chat column, mirroring the daemon split-view choice.
+  const rightPanelFloating = taskPanelOpen && wideTasks;
+  const rightPanelDocked = outputPanelVisible && canDockRightPanel;
   // The library belongs to the workspace, not the open session: it survives
   // session selection and clears only when the provider identity changes.
   const [artifactLibraryWorkspace, setArtifactLibraryWorkspace] = useState<{
@@ -712,30 +790,32 @@ function ManagedSessionsContent({
   const loadToolDetails = useMemo<ToolDetailsLoader | undefined>(() => {
     const reader = provider.toolDetails;
     if (!sessionId || !reader) return undefined;
-    return async (callId, signal) => {
-      const itemId = callId.slice(callId.lastIndexOf(':') + 1);
-      const detail = await reader.get(sessionId, itemId, { clientId, signal });
-      return {
-        args: detail.input ?? undefined,
-        rawOutput:
-          detail.shellResult ??
-          (detail.output === null
-            ? undefined
-            : detail.output +
-              (detail.truncated ? `\n${t('managed.truncated')}` : '')),
-      };
-    };
+    return managedToolDetailsLoader(
+      reader,
+      sessionId,
+      clientId,
+      t('managed.truncated'),
+    );
   }, [provider, sessionId, clientId, t]);
   const openResult = useCallback(
     (itemId: string) => {
-      if (sessionId) setOutputTarget({ sessionId, itemId });
+      if (!sessionId) return;
+      captureOutputTrigger();
+      setOutputTarget({
+        sessionId,
+        itemId,
+        requestId: ++outputRequestSeq.current,
+      });
     },
-    [sessionId],
+    [captureOutputTrigger, sessionId],
   );
   const pendingKey = `qwen-managed-pending:${provider.storageKey}:${clientId}${hostSessionOnly ? `:host:${sessionId ?? ''}` : ''}`;
   const [pending, setPending] = useState<PendingPrompt | undefined>(() =>
     readPending(pendingKey),
   );
+  const [optimisticMessage, setOptimisticMessage] = useState<
+    OptimisticManagedMessage | undefined
+  >(undefined);
   // 未确认记录仍按原 client key 保存；切会话只改变展示归属，不能覆盖或重放别人的请求。
   const pendingHere = pending?.sessionId === sessionId ? pending : undefined;
   const pendingElsewhere = pending !== undefined && pendingHere === undefined;
@@ -758,6 +838,7 @@ function ManagedSessionsContent({
   const composerCommit = useRef<ComposerSubmitCommit | undefined>(undefined);
   const sessionsNavRef = useRef<HTMLElement | null>(null);
   const lifetime = useRef<AbortController | undefined>(undefined);
+  const shellRequest = useRef<AbortController | undefined>(undefined);
   const listLifetime = useRef<AbortController | undefined>(undefined);
   const listBusy = useRef(false);
   const selection = useRef(sessionId);
@@ -884,20 +965,33 @@ function ManagedSessionsContent({
     [provider, sessionId],
   );
   const truncatedLabel = t('managed.truncated');
+  const userShellLabels = useMemo(
+    () => ({
+      timedOut: t('managed.userShell.timedOut'),
+      exitCode: (code: number) => t('managed.userShell.exitCode', { code }),
+    }),
+    [t],
+  );
   const transcriptMessages = useMemo(
-    () => messageProjector(detail.events, truncatedLabel),
-    [messageProjector, detail.events, truncatedLabel],
+    () => messageProjector(detail.events, truncatedLabel, userShellLabels),
+    [messageProjector, detail.events, truncatedLabel, userShellLabels],
   );
   const failureMessage = summary?.failure
-    ? (FAILURE_MESSAGES[summary.failure.code]?.[
-        language === 'zh-TW'
-          ? 2
-          : language === 'zh-CN'
-            ? 1
-            : language === 'ru'
-              ? 3
-              : 0
-      ] ?? summary.failure.message)
+    ? ((language === 'ar'
+        ? FAILURE_AR_MESSAGES[
+            summary.failure.code as keyof typeof FAILURE_MESSAGES
+          ]
+        : FAILURE_MESSAGES[
+            summary.failure.code as keyof typeof FAILURE_MESSAGES
+          ]?.[
+            language === 'zh-TW'
+              ? 2
+              : language === 'zh-CN'
+                ? 1
+                : language === 'ru'
+                  ? 3
+                  : 0
+          ]) ?? summary.failure.message)
     : undefined;
   const recoveryError =
     recovery.value &&
@@ -924,6 +1018,42 @@ function ManagedSessionsContent({
         recovery.value === undefined
       ? recoveryText('managed.recovery.explanation.recovering')
       : undefined;
+  const previousOptimisticSessionIdRef = useRef(sessionId);
+  useEffect(() => {
+    if (previousOptimisticSessionIdRef.current !== sessionId) {
+      previousOptimisticSessionIdRef.current = sessionId;
+      setOptimisticMessage((current) =>
+        current && current.sessionId !== sessionId ? undefined : current,
+      );
+    }
+  }, [sessionId]);
+  useEffect(() => {
+    if (
+      optimisticMessage &&
+      optimisticMessage.sessionId !== undefined &&
+      optimisticMessage.sessionId === sessionId &&
+      hasReconciledManagedOptimisticMessage(optimisticMessage, detail.events)
+    ) {
+      setOptimisticMessage(undefined);
+    }
+  }, [optimisticMessage, sessionId, detail.events]);
+  const submitError = requestError ? raisedError?.submitError : undefined;
+  const httpError =
+    submitError instanceof JavaManagedAgentHttpError ? submitError : undefined;
+  const submitMessage = submitError
+    ? [
+        t('chat.failedToSend'),
+        httpError ? httpError.serverMessage : submitError.message,
+        httpError &&
+          t('managed.errorDetails', {
+            status: httpError.status,
+            code: httpError.code,
+            requestId: httpError.requestId ?? '',
+          }),
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : undefined;
   const messages = useMemo<Message[]>(() => {
     // Only the unconfirmed request itself can be retried. A transcript read
     // failure or a recovery verdict describes a different condition, and
@@ -943,33 +1073,49 @@ function ManagedSessionsContent({
         ].filter((message): message is string => Boolean(message)),
       ),
     ];
+    const visibleTranscriptMessages = appendOptimisticManagedMessage(
+      transcriptMessages,
+      optimisticMessage,
+      sessionId,
+      detail.events,
+    );
     const existingErrors = new Set(
-      transcriptMessages.flatMap((message) =>
+      visibleTranscriptMessages.flatMap((message) =>
         message.role === 'system' && message.variant === 'error'
           ? [message.content]
           : [],
       ),
     );
     return [
-      ...transcriptMessages,
+      ...visibleTranscriptMessages,
       ...failures
-        .filter((message) => !existingErrors.has(message))
+        .filter(
+          (message) =>
+            (submitMessage && message === requestFailure) ||
+            !existingErrors.has(message),
+        )
         .map(
           (content): Message => ({
             id: `managed-error:${sessionId ?? 'new'}:${content}`,
             role: 'system',
             variant: 'error',
             retryable: content === requestFailure,
-            content,
+            content:
+              content === requestFailure && submitMessage
+                ? submitMessage
+                : content,
             timestamp: Date.now(),
           }),
         ),
     ];
   }, [
     transcriptMessages,
+    optimisticMessage,
+    detail.events,
     detail.stoppedReason,
     detail.error,
     requestError,
+    submitMessage,
     failureMessage,
     recoveryError,
     recoveryNotice,
@@ -1264,8 +1410,9 @@ function ManagedSessionsContent({
   const listTitleQuery = provider.titleSearch
     ? home
       ? navigationSearch
-      : titleQuery
+      : (titleQuery ?? '')
     : '';
+  const searching = gateway && Boolean(listTitleQuery);
   const navigationSessions = listTitleQuery ? sessions : navigationSummaries;
   useEffect(() => {
     if (hostSessionOnly) return;
@@ -1326,14 +1473,21 @@ function ManagedSessionsContent({
       return;
     setSessions((rows) => {
       const previous = rows.find((row) => row.sessionId === current.sessionId);
-      if (previous === current) return rows;
+      if (previous === current || (searching && !previous)) return rows;
       return previous
         ? rows.map((row) =>
             row.sessionId === current.sessionId ? current : row,
           )
         : [...rows, current];
     });
-  }, [detail.summary, sessionId, sessions, provider.lifecycle, archiveState]);
+  }, [
+    detail.summary,
+    sessionId,
+    sessions,
+    provider.lifecycle,
+    archiveState,
+    searching,
+  ]);
 
   const backgroundSessionIds = JSON.stringify(
     sessions
@@ -1436,6 +1590,65 @@ function ManagedSessionsContent({
     files?: PromptFile[],
     metadata?: ComposerSubmitMetadata,
   ) {
+    if (submittedText.startsWith('!')) {
+      const command = submittedText.slice(1);
+      const abort = lifetime.current;
+      if (
+        !interactive ||
+        !sessionId ||
+        summary?.sessionId !== sessionId ||
+        summary.capabilities.userShell !== true ||
+        !provider.runUserShell ||
+        !abort ||
+        abort.signal.aborted
+      ) {
+        setError(t('managed.shell.unavailable'), true);
+        return;
+      }
+      if (
+        busy ||
+        pendingRef.current ||
+        encoding.current ||
+        shellRequest.current === abort ||
+        active ||
+        sendsBlocked ||
+        userMessages.snapshot?.messages.length ||
+        userMessages.snapshot?.paused
+      ) {
+        setError(t('managed.shell.idle'), true);
+        return;
+      }
+      if (!command.trim() || images?.length || files?.length) {
+        setError(t('managed.shell.textOnly'), true);
+        return;
+      }
+      shellRequest.current = abort;
+      setError(undefined);
+      setBusy(true);
+      try {
+        await provider.runUserShell(sessionId, command, {
+          clientId,
+          signal: abort.signal,
+        });
+        if (!abort.signal.aborted) commit?.();
+      } catch (failure) {
+        if (!abort.signal.aborted) {
+          setError(
+            failure instanceof Error
+              ? failure.message
+              : t('managed.shell.unavailable'),
+            true,
+            sessionId,
+          );
+        }
+      } finally {
+        if (shellRequest.current === abort) {
+          shellRequest.current = undefined;
+          if (!abort.signal.aborted) setBusy(false);
+        }
+      }
+      return;
+    }
     const sideCommand = managedSideQueryCommand(submittedText);
     if (sideCommand) {
       if (
@@ -1451,7 +1664,9 @@ function ManagedSessionsContent({
               ? '此会话暂不支持 BTW/回顾。'
               : language === 'ru'
                 ? 'BTW/обзор недоступны для этой сессии.'
-                : 'BTW/recap is unavailable for this session.',
+                : language === 'ar'
+                  ? 'الأسئلة الجانبية والملخص غير متاحين لهذه الجلسة.'
+                  : 'BTW/recap is unavailable for this session.',
           true,
         );
         return;
@@ -1468,7 +1683,9 @@ function ManagedSessionsContent({
               ? 'BTW 仅支持文本问题，/recap 不接受参数。'
               : language === 'ru'
                 ? 'BTW принимает только текст; /recap не принимает аргументы.'
-                : 'BTW accepts text only; /recap accepts no arguments.',
+                : language === 'ar'
+                  ? 'يقبل BTW نصاً فقط؛ ولا يقبل /recap أي وسائط.'
+                  : 'BTW accepts text only; /recap accepts no arguments.',
           true,
         );
         return;
@@ -1486,7 +1703,9 @@ function ManagedSessionsContent({
               ? '此会话暂不支持 BTW/回顾生成。'
               : language === 'ru'
                 ? 'Генерация BTW/обзора недоступна для этой сессии.'
-                : 'BTW/recap generation is unavailable for this session.',
+                : language === 'ar'
+                  ? 'توليد الأسئلة الجانبية/الملخص غير متاح لهذه الجلسة.'
+                  : 'BTW/recap generation is unavailable for this session.',
           true,
         );
         return;
@@ -1507,6 +1726,7 @@ function ManagedSessionsContent({
       (pendingRef.current && pendingRef.current.sessionId !== sessionId) ||
       !abort ||
       abort.signal.aborted ||
+      shellRequest.current === abort ||
       busy ||
       pendingRestoreFailed ||
       encoding.current ||
@@ -1601,6 +1821,21 @@ function ManagedSessionsContent({
     setBusy(true);
     setError(undefined);
     const selectedAtSubmit = selection.current;
+    const optimisticId = `optimistic-managed:${attempt.idempotencyKey}`;
+    if (!attempt.queued) {
+      setOptimisticMessage(
+        createOptimisticManagedMessage({
+          id: optimisticId,
+          sessionId: attempt.sessionId,
+          afterEventId:
+            attempt.sessionId !== undefined && attempt.sessionId === sessionId
+              ? (detail.events.at(-1)?.id ?? 0)
+              : 0,
+          text: attempt.text,
+          input: attempt.input,
+        }),
+      );
+    }
     try {
       const opts = {
         clientId,
@@ -1642,7 +1877,39 @@ function ManagedSessionsContent({
                 },
                 opts,
               );
-      if (abort.signal.aborted) return;
+      if (abort.signal.aborted) {
+        if (!attempt.queued) {
+          setOptimisticMessage((current) =>
+            current?.id === optimisticId ? undefined : current,
+          );
+        }
+        return;
+      }
+      if (!attempt.queued) {
+        if (selection.current !== selectedAtSubmit) {
+          setOptimisticMessage((current) =>
+            current?.id === optimisticId ? undefined : current,
+          );
+        } else {
+          const turnId =
+            'turnId' in admission && typeof admission.turnId === 'string'
+              ? admission.turnId
+              : undefined;
+          setOptimisticMessage((current) =>
+            current?.id === optimisticId
+              ? {
+                  ...current,
+                  sessionId: admission.sessionId,
+                  turnId,
+                  afterEventId:
+                    admission.sessionId === attempt.sessionId
+                      ? current.afterEventId
+                      : 0,
+                }
+              : current,
+          );
+        }
+      }
       sideQueries.mainInputAccepted();
       if (attempt.queued) void userMessages.refresh();
       pendingRef.current = undefined;
@@ -1674,6 +1941,11 @@ function ManagedSessionsContent({
         detail.reload();
       }
     } catch (failure) {
+      if (!attempt.queued) {
+        setOptimisticMessage((current) =>
+          current?.id === optimisticId ? undefined : current,
+        );
+      }
       if (abort.signal.aborted) return;
       if (isNonRetryableClientError(failure)) {
         pendingRef.current = undefined;
@@ -1684,12 +1956,11 @@ function ManagedSessionsContent({
         if (selection.current === selectedAtSubmit)
           restoreManagedAttachments(composerRef.current, attempt.input);
       }
-      if (selection.current === selectedAtSubmit)
-        setError(
-          failure instanceof Error ? failure.message : String(failure),
-          false,
-          attempt.sessionId,
-        );
+      if (selection.current === selectedAtSubmit) {
+        const cause =
+          failure instanceof Error ? failure : new Error(String(failure));
+        setError(cause.message, false, attempt.sessionId, cause);
+      }
     } finally {
       if (!abort.signal.aborted) setBusy(false);
     }
@@ -1738,30 +2009,60 @@ function ManagedSessionsContent({
                 ? '回顾'
                 : language === 'ru'
                   ? 'Обзор'
-                  : 'Recap'}
+                  : language === 'ar'
+                    ? 'ملخص'
+                    : 'Recap'}
           </Button>
         )}
       </>
     ) : null;
-  const diagnosticsButton =
+  const diagnosticsAvailable = Boolean(
     currentSummary?.capabilities.diagnostics &&
-    !detail.signals?.session &&
-    provider.diagnostics ? (
-      <Button
-        ref={diagnosticsTriggerRef}
-        variant="outline"
-        size="sm"
-        onClick={() =>
-          setDiagnosticsOwner({
-            provider,
-            clientId,
-            sessionId: currentSummary.sessionId,
-          })
-        }
-      >
-        {diagnosticsText('title')}
-      </Button>
-    ) : null;
+      !detail.signals?.session &&
+      provider.diagnostics,
+  );
+  const openDiagnostics = useCallback(
+    (initialTab: ManagedDiagnosticsTab, trigger?: HTMLElement | null) => {
+      if (!currentSummary || !diagnosticsAvailable) return;
+      const activeEl = getShadowAwareActiveElement(pageRef.current);
+      setDiagnosticsOwner({
+        provider,
+        clientId,
+        sessionId: currentSummary.sessionId,
+        initialTab,
+        trigger:
+          trigger ??
+          (activeEl instanceof HTMLElement
+            ? activeEl
+            : diagnosticsTriggerRef.current),
+      });
+    },
+    [clientId, currentSummary, diagnosticsAvailable, provider],
+  );
+  const loadManagedUsageStats = useCallback(
+    async (targetSessionId: string, signal?: AbortSignal) => {
+      const diagnostics = provider.diagnostics;
+      if (!diagnostics) {
+        return { sessionId: targetSessionId, promptCount: 0, models: {} };
+      }
+      const stats = await diagnostics.getStatistics(targetSessionId, {
+        clientId,
+        signal,
+      });
+      return managedDiagnosticStatsToUsageSnapshot(stats);
+    },
+    [clientId, provider],
+  );
+  const diagnosticsButton = diagnosticsAvailable ? (
+    <Button
+      ref={diagnosticsTriggerRef}
+      variant="outline"
+      size="sm"
+      onClick={() => openDiagnostics('context', diagnosticsTriggerRef.current)}
+    >
+      {diagnosticsText('title')}
+    </Button>
+  ) : null;
   const terminalPanelOpen =
     terminalOpen &&
     currentSummary?.capabilities.terminal === true &&
@@ -1938,6 +2239,7 @@ function ManagedSessionsContent({
     if (abort?.signal.aborted) return false;
     pendingRef.current = undefined;
     setPending(undefined);
+    setOptimisticMessage(undefined);
     setText(current.text);
     composerRef.current?.setText(current.text);
     restoreManagedAttachments(composerRef.current, current.input);
@@ -1953,7 +2255,22 @@ function ManagedSessionsContent({
 
   discardPendingRef.current = discardPending;
 
+  function newSession() {
+    onSelectSession(undefined);
+    setText('');
+    setError(undefined);
+    if (gateway) {
+      setSidebarOpen(false);
+      setTitleQuery(undefined);
+      setArchiveState('unarchived');
+    }
+  }
+
   function openSession(id: string, targetWorkspaceId?: string) {
+    if (gateway) {
+      setSidebarOpen(false);
+      setTitleQuery(undefined);
+    }
     const open = onOpenSession ?? onSelectSession;
     if (targetWorkspaceId) open(id, targetWorkspaceId);
     else open(id);
@@ -1961,16 +2278,20 @@ function ManagedSessionsContent({
     setError(undefined);
   }
 
+  const grouped = (home || gateway) && !searching && provider.workspaceBinding;
   const navigation = (
     <nav
       ref={sessionsNavRef}
       tabIndex={-1}
       aria-label={t('managed.sessions')}
-      className={`flex min-h-0 flex-col gap-1 overflow-y-auto ${home ? '' : 'max-h-48 md:max-h-none'}`}
+      className={`flex min-h-0 flex-col gap-1 overflow-y-auto ${home || gateway ? '' : 'max-h-48 md:max-h-none'}`}
     >
       {!interactive && error && (
-        <p role="alert" className="text-sm text-destructive">
-          {error}
+        <p
+          role="alert"
+          className="whitespace-pre-line text-sm text-destructive"
+        >
+          {submitMessage ?? error}
         </p>
       )}
       {Object.entries(lifecycle.states).map(([id, state]) => (
@@ -2060,12 +2381,12 @@ function ManagedSessionsContent({
           ))}
         </div>
       )}
-      {!home && provider.titleSearch && (
+      {!home && !gateway && provider.titleSearch && (
         <label className="px-2 py-1">
           <span className="sr-only">{t('managed.titleSearch')}</span>
           <Input
             type="search"
-            value={titleQuery}
+            value={titleQuery ?? ''}
             maxLength={512}
             placeholder={t('managed.titleSearchPlaceholder')}
             aria-label={t('managed.titleSearch')}
@@ -2103,7 +2424,7 @@ function ManagedSessionsContent({
           </Button>
         </div>
       )}
-      {home && provider.workspaceBinding ? (
+      {grouped ? (
         <ManagedWorkspaceNavigation
           provider={provider}
           clientId={clientId}
@@ -2140,7 +2461,7 @@ function ManagedSessionsContent({
           .map((session) => {
             const current =
               summary?.sessionId === session.sessionId ? summary : session;
-            if (home) {
+            if (home || gateway) {
               return (
                 <ManagedSessionNavigationRow
                   key={session.sessionId}
@@ -2167,7 +2488,7 @@ function ManagedSessionsContent({
                       ? 'secondary'
                       : 'ghost'
                   }
-                  className="h-auto min-w-0 flex-1 shrink justify-start py-2 text-left"
+                  className="h-auto min-w-0 flex-1 shrink justify-start py-2 text-start"
                   aria-current={
                     navigationActive && sessionId === session.sessionId
                       ? 'page'
@@ -2203,9 +2524,9 @@ function ManagedSessionsContent({
         !listError &&
         !sessions.length &&
         !listLoading &&
-        !(home && provider.workspaceBinding) && (
+        !grouped && (
           <p className="p-2 text-sm text-muted-foreground">
-            {t('managed.empty')}
+            {t(searching ? 'sidebar.searchEmpty' : 'managed.empty')}
           </p>
         )}
       {listLoading && (
@@ -2214,14 +2535,13 @@ function ManagedSessionsContent({
         </p>
       )}
       {nextCursor && (
-        <Button
-          variant="ghost"
-          aria-label={`${t('managed.more')} ${t('managed.sessions')}`}
-          disabled={listLoading}
+        <ListLoadMore
+          ghost
+          ariaLabel={`${t('managed.more')} ${t('managed.sessions')}`}
+          loading={listLoading}
           onClick={() => void loadMore()}
-        >
-          {t('managed.more')}
-        </Button>
+          label={t('managed.more')}
+        />
       )}
     </nav>
   );
@@ -2283,7 +2603,7 @@ function ManagedSessionsContent({
         </div>
       </div>
     ) : null;
-  return (
+  const page = (
     <div
       ref={pageRef}
       tabIndex={-1}
@@ -2345,25 +2665,19 @@ function ManagedSessionsContent({
           onClose={rename.close}
         />
       )}
-      {home && (
-        <div className="flex justify-end">
+      {(home || gateway) && (
+        <div className="flex flex-wrap justify-end">
+          {showUpgrade && <ManagedUpgrade actionsEnabled={interactive} />}
           <ManagedSurfaceDecisionsDialog />
         </div>
       )}
-      {!home && (
+      {!home && !gateway && (
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Button
-            variant="outline"
-            onClick={() => {
-              onSelectSession(undefined);
-              setText('');
-              setError(undefined);
-            }}
-            disabled={busy}
-          >
+          <Button variant="outline" onClick={newSession} disabled={busy}>
             {t('managed.new')}
           </Button>
           <div className="flex flex-wrap items-center gap-2">
+            {showUpgrade && <ManagedUpgrade actionsEnabled={interactive} />}
             <ManagedSurfaceDecisionsDialog />
             <Button variant="ghost" onClick={refresh}>
               {t('managed.refresh')}
@@ -2389,6 +2703,7 @@ function ManagedSessionsContent({
               }
               pendingRef.current = undefined;
               setPending(undefined);
+              setOptimisticMessage(undefined);
               setPendingRestoreFailed(false);
               setRestoreBusy(false);
               setError(undefined);
@@ -2399,18 +2714,29 @@ function ManagedSessionsContent({
         </div>
       )}
       <div
-        className={`grid min-h-0 flex-1 gap-4 ${home ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-[minmax(180px,240px)_minmax(0,1fr)]'}`}
+        className={`grid min-h-0 flex-1 gap-4 ${home || gateway ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-[minmax(180px,240px)_minmax(0,1fr)]'}`}
         style={
-          taskPanelOpen && wideTasks
+          rightPanelFloating
             ? {
-                gridTemplateColumns: home
-                  ? 'minmax(0,1fr) 360px'
-                  : 'minmax(180px,240px) minmax(0,1fr) 360px',
+                gridTemplateColumns:
+                  home || gateway
+                    ? 'minmax(0,1fr) 360px'
+                    : 'minmax(180px,240px) minmax(0,1fr) 360px',
               }
-            : undefined
+            : rightPanelDocked
+              ? {
+                  // The sidebar grid child renders null for home/gateway, so
+                  // the docked template must drop its track too (same rule as
+                  // the floating branch above).
+                  gridTemplateColumns:
+                    home || gateway
+                      ? 'minmax(0,1fr) minmax(320px,420px)'
+                      : 'minmax(180px,240px) minmax(0,1fr) minmax(320px,420px)',
+                }
+              : undefined
         }
       >
-        {hostSessionOnly
+        {hostSessionOnly || gateway
           ? null
           : home
             ? navigationTarget
@@ -2483,11 +2809,21 @@ function ManagedSessionsContent({
                 rightPanelAvailable={Boolean(
                   summary.capabilities.artifacts && provider.toolResults,
                 )}
-                onToggleRightPanel={() =>
-                  setOutputTarget(
-                    outputTarget ? undefined : { sessionId: summary.sessionId },
-                  )
-                }
+                onToggleRightPanel={() => {
+                  if (outputTarget) {
+                    setOutputTarget(undefined);
+                    // Docked has no Radix FocusScope; drawer unmount restores
+                    // focus through ManagedRightPanel's onCloseAutoFocus hook.
+                    if (canDockRightPanel && !rightPanelFloating)
+                      restoreOutputFocus();
+                    return;
+                  }
+                  captureOutputTrigger();
+                  setOutputTarget({
+                    sessionId: summary.sessionId,
+                    requestId: ++outputRequestSeq.current,
+                  });
+                }}
               />
             </div>
           )}
@@ -2554,9 +2890,13 @@ function ManagedSessionsContent({
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() =>
-                    setOutputTarget({ sessionId: summary.sessionId })
-                  }
+                  onClick={() => {
+                    captureOutputTrigger();
+                    setOutputTarget({
+                      sessionId: summary.sessionId,
+                      requestId: ++outputRequestSeq.current,
+                    });
+                  }}
                 >
                   {t('managed.result.outputs')}
                 </Button>
@@ -2750,7 +3090,7 @@ function ManagedSessionsContent({
                               type="button"
                               variant={selected ? 'secondary' : 'outline'}
                               aria-pressed={selected}
-                              className="h-auto max-w-full flex-col items-start whitespace-normal text-left"
+                              className="h-auto max-w-full flex-col items-start whitespace-normal text-start"
                               onClick={() => approvals.select(action)}
                             >
                               <span className="text-xs text-muted-foreground">
@@ -2982,7 +3322,9 @@ function ManagedSessionsContent({
                                 ? '私下继续追问当前会话'
                                 : language === 'ru'
                                   ? 'Задать частный уточняющий вопрос'
-                                  : 'Ask a private follow-up',
+                                  : language === 'ar'
+                                    ? 'طرح سؤال متابعة خاص'
+                                    : 'Ask a private follow-up',
                           source: 'builtin-command',
                           displayCategory: 'system' as const,
                         },
@@ -2999,7 +3341,9 @@ function ManagedSessionsContent({
                                 ? '回顾已完成的对话'
                                 : language === 'ru'
                                   ? 'Обзор завершённого разговора'
-                                  : 'Recap the completed conversation',
+                                  : language === 'ar'
+                                    ? 'تلخيص المحادثة المكتملة'
+                                    : 'Recap the completed conversation',
                           source: 'builtin-command',
                           displayCategory: 'system' as const,
                         },
@@ -3052,7 +3396,10 @@ function ManagedSessionsContent({
                           summary.activeTurnId,
                       )),
                   disableLegacyHistoryFallback: true,
-                  shellModeEnabled: false,
+                  shellModeEnabled:
+                    currentSummary?.capabilities.userShell === true &&
+                    provider.runUserShell !== undefined,
+                  oneShotShellMode: true,
                   composerInput:
                     pending && pending.sessionId === sessionId
                       ? { text: pending.text }
@@ -3115,6 +3462,9 @@ function ManagedSessionsContent({
                   contextUsageAlwaysVisible: Boolean(sessionId),
                   contextUsageControls: interactive
                     ? compression.controls
+                    : undefined,
+                  onOpenContextUsage: diagnosticsAvailable
+                    ? () => openDiagnostics('context')
                     : undefined,
                   currentMode: summary?.approvalMode ?? '',
                   planMode: summary?.planMode === true,
@@ -3460,27 +3810,24 @@ function ManagedSessionsContent({
                     )}
                   </>
                 }
+                footerTrailing={
+                  diagnosticsAvailable && currentSummary ? (
+                    <ComposerUsageStats
+                      key={`${provider.storageKey}:${clientId}`}
+                      sessionId={currentSummary.sessionId}
+                      loadStats={loadManagedUsageStats}
+                      refreshSignal={`${currentSummary.compactionRevision}:${modelContext?.observedAt ?? ''}:${currentSummary.activeTurnId ?? ''}:${currentSummary.phase}`}
+                      running={isManagedSessionRunning(currentSummary.phase)}
+                      onOpen={() => openDiagnostics('statistics')}
+                    />
+                  ) : undefined
+                }
               />
             </ToolDetailsContext.Provider>
           )}
           {!composerVisible && cancelButton && (
             <div className="flex shrink-0 justify-end">{cancelButton}</div>
           )}
-          {interactive &&
-            outputTarget &&
-            outputTarget.sessionId === sessionId &&
-            sessionId &&
-            (!summary || summary.capabilities.artifacts) &&
-            provider.toolResults && (
-              <ManagedToolResultPanel
-                key={`${sessionId}:${outputTarget.itemId ?? 'all'}`}
-                reader={provider.toolResults}
-                sessionId={sessionId}
-                clientId={clientId}
-                itemId={outputTarget.itemId}
-                onClose={() => setOutputTarget(undefined)}
-              />
-            )}
           {interactive &&
             artifactLibraryWorkspace &&
             provider.workspaceArtifacts &&
@@ -3531,6 +3878,26 @@ function ManagedSessionsContent({
             }}
           />
         )}
+        {outputPanelVisible &&
+          outputTarget &&
+          sessionId &&
+          provider.toolResults && (
+            <ManagedRightPanel
+              key={sessionId}
+              reader={provider.toolResults}
+              provider={provider}
+              capabilities={summary?.capabilities}
+              running={Boolean(active)}
+              sessionId={sessionId}
+              clientId={clientId}
+              initialItemId={outputTarget.itemId}
+              openRequestId={outputTarget.requestId}
+              onClose={() => setOutputTarget(undefined)}
+              floating={rightPanelFloating}
+              interactive={interactive}
+              restoreFocus={restoreOutputFocus}
+            />
+          )}
         {/* Keep the panel mounted while the user has it open, independent of
             transient dips: `interactive` goes false when a side panel opens and
             the summary is briefly absent during a reload. Unmounting here would
@@ -3558,9 +3925,9 @@ function ManagedSessionsContent({
             interactive={interactive}
           />
         )}
-        {provider.diagnostics &&
-          currentSummary?.capabilities.diagnostics &&
-          !detail.signals?.session &&
+        {diagnosticsAvailable &&
+          provider.diagnostics &&
+          currentSummary &&
           diagnosticsOwner?.provider === provider &&
           diagnosticsOwner.clientId === clientId &&
           diagnosticsOwner.sessionId === sessionId && (
@@ -3571,8 +3938,14 @@ function ManagedSessionsContent({
               clientId={clientId}
               running={isManagedSessionRunning(currentSummary.phase)}
               revision={`${currentSummary.compactionRevision}:${currentSummary.modelSelection?.revision}:${currentSummary.workspace?.contextRevision}:${currentSummary.phase}:${currentSummary.activeTurnId}`}
+              initialTab={diagnosticsOwner.initialTab}
               onClose={() => setDiagnosticsOwner(undefined)}
-              restoreFocus={() => diagnosticsTriggerRef.current?.focus()}
+              restoreFocus={() =>
+                (diagnosticsOwner.trigger?.isConnected
+                  ? diagnosticsOwner.trigger
+                  : diagnosticsTriggerRef.current
+                )?.focus()
+              }
               onOpenChild={(child) => {
                 setDiagnosticsOwner(undefined);
                 setChildView({
@@ -3580,7 +3953,9 @@ function ManagedSessionsContent({
                   clientId,
                   root: diagnosticsOwner.sessionId,
                   child,
-                  trigger: diagnosticsTriggerRef.current,
+                  trigger: diagnosticsOwner.trigger?.isConnected
+                    ? diagnosticsOwner.trigger
+                    : diagnosticsTriggerRef.current,
                 });
               }}
             />
@@ -3607,5 +3982,22 @@ function ManagedSessionsContent({
           )}
       </div>
     </div>
+  );
+  return gateway ? (
+    <ManagedStandaloneSidebar
+      navigation={navigation}
+      busy={busy}
+      onNew={newSession}
+      onRefresh={refresh}
+      query={titleQuery}
+      onSearch={provider.titleSearch ? setTitleQuery : undefined}
+      loading={listLoading}
+      open={sidebarOpen}
+      onOpenChange={setSidebarOpen}
+    >
+      {page}
+    </ManagedStandaloneSidebar>
+  ) : (
+    page
   );
 }

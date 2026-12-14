@@ -36,7 +36,7 @@ export class EndpointValve extends BaseValve {
       );
     }
 
-    if (resolvedEndpoint) input.setOrigin(resolvedEndpoint.origin);
+    input.setEndpoint(resolvedEndpoint);
 
     try {
       await this.getNext()!.invoke(input, output);
@@ -45,7 +45,7 @@ export class EndpointValve extends BaseValve {
       resolvedEndpoint?.report(this.resolveReportOptions(error, input.signal));
       throw error instanceof IpValveError ? error.cause : error;
     } finally {
-      if (resolvedEndpoint) input.setOrigin(undefined);
+      input.removeEndpoint(resolvedEndpoint);
     }
   }
 

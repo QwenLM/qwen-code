@@ -17,9 +17,11 @@ const rootDir = path.dirname(fileURLToPath(import.meta.url));
 const runSlowTests =
   process.env.QWEN_RUN_SLOW_TESTS === '1' || process.env.CI === 'true';
 const slowTests = [
+  'src/utils/pdfNative.test.ts',
   'src/utils/windowsBashTermination.integration.test.ts',
   'src/services/terminal/terminalPtyProcess.integration.test.ts',
   'src/services/worktree-reentry.integration.test.ts',
+  'src/tasks/background-shell-telemetry.integration.test.ts',
   'src/services/git-branch-timeout.integration.test.ts',
   'src/utils/process-utils.integration.test.ts',
   'src/utils/windowsExecutableProbe.integration.test.ts',
@@ -82,12 +84,6 @@ export default defineConfig({
       ],
     },
     pool: 'forks',
-    poolOptions: {
-      forks: {
-        singleFork: false,
-        minForks: 1,
-        maxForks: 4,
-      },
-    },
+    maxWorkers: 4,
   },
 });

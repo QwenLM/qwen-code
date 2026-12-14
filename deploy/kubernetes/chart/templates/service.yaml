@@ -18,3 +18,22 @@ spec:
       port: 4171
       targetPort: web
     {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-internal
+  labels:
+    {{- include "managed-agent.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  # Allow initial Harness work-polls to reach booting server Pods while
+  # harnessContract awaits the first negotiated contract on an empty catalog.
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: application
+  ports:
+    - name: internal
+      port: 8081
+      targetPort: internal

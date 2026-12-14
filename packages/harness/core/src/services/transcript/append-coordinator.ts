@@ -17,6 +17,8 @@ import {
   canonicalizeTranscriptPath,
   type TranscriptPathFileSystem,
 } from './paths.js';
+import type { TranscriptFileSnapshot } from './scanner.js';
+import type { TitleNeutralAppend } from './snapshot.js';
 
 export interface WriterCoordinatorOptions {
   flushIntervalMs?: number;
@@ -36,7 +38,9 @@ export interface AppendChannelLease {
   barrier(): Promise<void>;
   flush(): Promise<void>;
   /** 仅用于域外准备后的短时校验/同步接管，不能在回调内再次 barrier。 */
-  withExclusiveRead<T>(callback: () => Promise<T>): Promise<T>;
+  withExclusiveRead<T>(
+    callback: (titleNeutralAppend?: TitleNeutralAppend) => Promise<T>,
+  ): Promise<T>;
   readTail(maxBytes?: number): Promise<Buffer>;
   readAll(): Promise<Buffer>;
   release(): Promise<void>;
@@ -76,6 +80,16 @@ export class WriterCoordinator {
   async barrier(filePath: string): Promise<void> {
     const canonicalPath = await this.canonicalizePath(filePath);
     await this.channels.get(canonicalPath)?.channel.barrier();
+  }
+
+  async captureCommittedEnd(filePath: string): Promise<TranscriptFileSnapshot | undefined> {
+    if (this.closed) return undefined;
+    const canonicalPath = await this.canonicalizePath(filePath);
+    const state = this.channels.get(canonicalPath);
+    if (this.closed || !state) return undefined;
+    if (state.leases > 0) return state.channel.captureCommittedEnd();
+    await state.channel.barrier();
+    return undefined;
   }
 
   async publishCommittedEntries(
@@ -240,7 +254,9 @@ class ManagedAppendChannelLease implements AppendChannelLease {
     return this.barrier();
   }
 
-  withExclusiveRead<T>(callback: () => Promise<T>): Promise<T> {
+  withExclusiveRead<T>(
+    callback: (titleNeutralAppend?: TitleNeutralAppend) => Promise<T>,
+  ): Promise<T> {
     this.assertActive();
     return this.channel.withExclusiveRead(callback);
   }

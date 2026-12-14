@@ -355,10 +355,24 @@ export function readHostEvent(value: unknown): AgentAdapterEvent | undefined {
   const { type, text, nativeSessionId, step, prompt, requestId, totalTokens } =
     value as Record<string, unknown>;
   switch (type) {
-    case 'native_session':
-      return isId(nativeSessionId)
-        ? { type: 'native_session', nativeSessionId }
-        : undefined;
+    case 'native_session': {
+      if (!isId(nativeSessionId)) return undefined;
+      const { hostWorkspace } = value as Record<string, unknown>;
+      if (typeof hostWorkspace === 'object' && hostWorkspace !== null) {
+        const { workspaceId, workspaceGeneration } = hostWorkspace as Record<
+          string,
+          unknown
+        >;
+        if (isId(workspaceId) && isId(workspaceGeneration)) {
+          return {
+            type,
+            nativeSessionId,
+            hostWorkspace: { workspaceId, workspaceGeneration },
+          };
+        }
+      }
+      return { type, nativeSessionId };
+    }
     case 'text_delta':
       return boundedString(text, MAX_EVENT_TEXT)
         ? { type: 'text_delta', text }

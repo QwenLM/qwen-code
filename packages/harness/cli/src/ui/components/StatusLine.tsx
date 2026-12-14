@@ -241,8 +241,8 @@ const StatusLineInner: React.FC = () => {
         version: currentConfig.getCliVersion(),
         modelId,
         modelDisplayName: getDisplayString(listed, modelId),
-        totalLinesAdded: sessionStats.stats.files.totalLinesAdded,
-        totalLinesRemoved: sessionStats.stats.files.totalLinesRemoved,
+        totalLinesAdded: sessionStats.metrics.files.totalLinesAdded,
+        totalLinesRemoved: sessionStats.metrics.files.totalLinesRemoved,
         // The *current* context occupancy, not a session total — same source
         // that drives the percentage fields below. `buildStatusLineInput` also
         // accepts `totalOutputTokens`, but there is no equivalent per-turn

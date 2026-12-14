@@ -176,6 +176,7 @@ describe('AgentTool per-turn size budgets', () => {
 
   it('keeps the deferred summary specific enough to discover Agent', async () => {
     const tool = await buildTool();
+    expect(tool.alwaysListsWhenToUse).toBe(true);
     expect(tool.description.split('\n')[0]).toBe(
       'Delegate complex, independent work to specialized agents for explicit parallel requests or broad codebase research that clearly needs more than 3 searches.',
     );

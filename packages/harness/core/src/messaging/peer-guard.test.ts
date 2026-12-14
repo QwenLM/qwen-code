@@ -71,7 +71,7 @@ describe('peer drop reporter', () => {
 
   // [RA19] The return value is how a caller hangs its own per-drop work off this
   // suppression — the drop counter does, because a looping peer would otherwise
-  // report as fast as it can write to a socket.
+  // emit telemetry as fast as it can write to a socket.
   it('[RA19] says whether it actually reported', () => {
     const reporter = createPeerDropReporter();
     const drop = { from: 'uds:/tmp/a.sock', reason: 'loop-detected' } as const;
