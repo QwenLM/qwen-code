@@ -529,6 +529,15 @@ function toolLifecycleFrame(
   );
 }
 
+function liveToolName(data: Record<string, unknown>): string | undefined {
+  const toolName = data['toolName'];
+  if (typeof toolName === 'string') {
+    return toolName.length > 0 ? toolName : undefined;
+  }
+  const title = data['title'];
+  return typeof title === 'string' && title.length > 0 ? title : undefined;
+}
+
 /**
  * Pure live-frame mapper for `trajectoryLiveStore.ingest`. Only tool
  * lifecycle frames are emitted: Managed live events have no model-round
@@ -550,12 +559,11 @@ export function managedTrajectoryLiveFrames(
   if (event.type !== 'tool_started') return [];
   const data = isRecord(event.data) ? event.data : {};
   const callId = data['toolCallId'];
-  const toolName = data['toolName'];
+  const toolName = liveToolName(data);
   if (
     typeof callId !== 'string' ||
     callId.length === 0 ||
-    typeof toolName !== 'string' ||
-    toolName.length === 0
+    toolName === undefined
   )
     return [];
   return [
@@ -740,8 +748,8 @@ export function createManagedTrajectoryLiveFeed(
             const callId = callIdOf(event);
             if (event.type === 'tool_started' && callId !== undefined) {
               const data = isRecord(event.data) ? event.data : {};
-              const toolName = data['toolName'];
-              if (typeof toolName === 'string' && toolName.length > 0) {
+              const toolName = liveToolName(data);
+              if (toolName !== undefined) {
                 started.set(callId, { startedAt: event.at, toolName });
               }
             } else if (

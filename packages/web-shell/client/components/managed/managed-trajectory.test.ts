@@ -12,6 +12,8 @@ import { projectTrajectoryWindow } from '../../trajectory/projectTrajectoryWindo
 import { createTrajectoryPageLoader } from '../../trajectory/transcriptPageLoader';
 import { createTrajectoryLiveStore } from '../../trajectory/trajectory-live-store';
 import type { components } from './generated/managed-agent-api';
+import { projectJavaAgentItem } from './java-managed-agent-event-projector';
+import type { JavaAgentItem } from './java-managed-agent-client';
 import type {
   ManagedAgentProvider,
   ManagedAgentRequestOptions,
@@ -642,6 +644,47 @@ describe('tool timing join', () => {
         JSON.stringify(frame.data).includes('"timing"'),
     );
     expect(JSON.stringify(timingFrame?.data)).not.toContain('startedAt');
+  });
+
+  it('joins a title-only tool item without promoting its title to a tool name', async () => {
+    const titleOnly: JavaAgentItem = {
+      itemId: 'item-titleonly',
+      sessionId: SESSION_ID,
+      turnId: 'turn-1',
+      type: 'tool_call',
+      role: 'assistant',
+      status: 'completed',
+      content: [],
+      attributes: {
+        toolCallId: 'call-1',
+        title: 'Read spec.md',
+        status: 'completed',
+      },
+      firstSequence: 6,
+      lastSequence: 6,
+      createdAt: 1_006,
+      updatedAt: 1_783,
+    };
+    const client = createManagedTrajectoryTranscriptClient(
+      fakeProvider({
+        getTranscript: vi.fn(async () =>
+          transcript(projectJavaAgentItem(titleOnly)),
+        ),
+        listActivity: vi.fn(async () => toolsPage([measured('call-1', '777')])),
+      }),
+      REQUEST,
+    );
+    const page = await client.getSessionTranscriptPage(SESSION_ID, {
+      limit: 100,
+    });
+    const update = (page.events[0]!.data as { update: Record<string, unknown> })
+      .update;
+    expect(update['title']).toBe('Read spec.md');
+    expect('toolName' in update).toBe(false);
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    const tool = trajectory.rows.find((row) => row.kind === 'tool');
+    expect(tool?.kind === 'tool' && tool.block.title).toBe('Read spec.md');
+    expect(tool?.kind === 'tool' && tool.timing).toEqual({ durationMs: 777 });
   });
 
   it.each([
