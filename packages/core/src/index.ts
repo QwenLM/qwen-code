@@ -469,6 +469,18 @@ export {
 } from './services/session-turn-state.js';
 export * from './services/session-writer-lease.js';
 export {
+  compactSessionTranscript,
+  inspectSessionTranscriptCompaction,
+  tryAutoCompactOversizedTranscript,
+} from './services/session-transcript-compactor.js';
+export type {
+  CompactSessionTranscriptOptions,
+  SessionTranscriptCompactionInspection,
+  SessionTranscriptCompactResult,
+  SessionTranscriptCompactStatus,
+  TryAutoCompactOptions,
+} from './services/session-transcript-compactor.js';
+export {
   decodeSessionTranscriptCursor,
   decodeSessionTranscriptSnapshot,
   encodeSessionTranscriptCursor,

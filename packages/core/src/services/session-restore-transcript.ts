@@ -7,6 +7,7 @@
 import { basename } from 'node:path';
 import * as jsonl from '../utils/jsonl-utils.js';
 import type { ChatRecord } from './chatRecordingService.js';
+import { withTranscriptRestoreAutoCompact } from './session-transcript-compactor.js';
 import { SessionTranscriptTooLargeError } from './session-transcript-reader.js';
 
 export interface SessionLoadOptions {
@@ -19,26 +20,37 @@ export interface SessionLoadOptions {
 export async function readSessionRestoreTranscript(
   filePath: string,
   options: SessionLoadOptions,
+  runtimeBaseDir?: string,
 ): Promise<{ records: ChatRecord[]; sourceReadComplete: boolean }> {
   const { throwOnNonEnoentError, maxBytes } = options;
   let sourceReadComplete = true;
-  try {
-    const records = await jsonl.read<ChatRecord>(filePath, {
-      throwOnNonEnoentError,
-      ...(maxBytes !== undefined ? { maxBytes } : {}),
-      onIncompleteRead: () => {
-        sourceReadComplete = false;
-      },
-    });
-    return { records, sourceReadComplete };
-  } catch (error) {
-    if (maxBytes !== undefined && error instanceof jsonl.JsonlTooLargeError) {
-      throw new SessionTranscriptTooLargeError(
-        basename(filePath, '.jsonl'),
-        maxBytes + 1,
-        maxBytes,
-      );
+  const readOnce = async (): Promise<ChatRecord[]> => {
+    try {
+      return await jsonl.read<ChatRecord>(filePath, {
+        throwOnNonEnoentError,
+        ...(maxBytes !== undefined ? { maxBytes } : {}),
+        onIncompleteRead: () => {
+          sourceReadComplete = false;
+        },
+      });
+    } catch (error) {
+      if (maxBytes !== undefined && error instanceof jsonl.JsonlTooLargeError) {
+        throw new SessionTranscriptTooLargeError(
+          basename(filePath, '.jsonl'),
+          maxBytes + 1,
+          maxBytes,
+        );
+      }
+      throw error;
     }
-    throw error;
-  }
+  };
+  const records = await withTranscriptRestoreAutoCompact(
+    filePath,
+    runtimeBaseDir,
+    async () => {
+      sourceReadComplete = true;
+      return readOnce();
+    },
+  );
+  return { records, sourceReadComplete };
 }

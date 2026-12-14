@@ -37,6 +37,7 @@ import {
   type OpenAILogCleanupTarget,
 } from '@qwen-code/serve/support/utils/housekeeping/shared.js';
 import type { LoadedSettings } from '../config/settings.js';
+import { runTranscriptCompactSweep } from './transcript-compact-housekeeping.js';
 import type { ServeAppLifecycleController } from './serve-app-lifecycle.js';
 import type { WorkspaceRegistry } from './workspace-registry.js';
 
@@ -321,6 +322,26 @@ export async function runDaemonHousekeepingPass(
             },
           );
         });
+      },
+    );
+
+    if (signal.aborted) return;
+    await runIsolatedSweep(
+      `transcript-compact (${group.runtimeBaseDir})`,
+      async () => {
+        const r = await runTranscriptCompactSweep({
+          chatsDirs: [...group.projectDirs].flatMap((projectDir) => [
+            join(projectDir, 'chats'),
+            join(projectDir, 'chats', 'archive'),
+          ]),
+          runtimeBaseDir: group.runtimeBaseDir,
+          liveSessionIds: liveSessionIds(),
+          signal,
+          onWarning: (message) => debugLogger.warn(message),
+        });
+        debugLogger.debug(
+          `daemon transcript-compact (${group.runtimeBaseDir}): scanned=${r.scanned} compacted=${r.compacted} savedBytes=${r.savedBytes}`,
+        );
       },
     );
   }

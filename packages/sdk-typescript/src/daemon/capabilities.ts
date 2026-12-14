@@ -266,6 +266,9 @@ export const SERVE_CAPABILITY_REGISTRY = {
   turn_skill_session_effects_check: { since: 'v1' },
   turn_extension_store_lease: { since: 'v1' },
   session_retire_if_idle: { since: 'v1' },
+  // Lossless compaction of a historical transcript that outgrew the index cap:
+  // `POST /session/:id/compact` and its workspace-qualified twin.
+  session_transcript_compact: { since: 'v1' },
   // Qualified-only deletion of regular files in trusted local workspaces.
   workspace_file_delete: { since: 'v1' },
   workspace_directory_create: { since: 'v1' },

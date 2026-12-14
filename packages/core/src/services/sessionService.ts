@@ -4708,6 +4708,7 @@ export class SessionService {
     const { records, sourceReadComplete } = await readSessionRestoreTranscript(
       filePath,
       { throwOnNonEnoentError, maxBytes },
+      this.storage.getRuntimeBaseDir(),
     );
     if (records.length === 0) {
       return;

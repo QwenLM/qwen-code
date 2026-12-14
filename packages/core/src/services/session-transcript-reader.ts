@@ -88,6 +88,10 @@ import {
   sessionAttributionSidecarPath,
 } from './session-attribution-sidecar.js';
 import {
+  assertTranscriptSnapshotIndexable,
+  withTranscriptAutoCompact,
+} from './session-transcript-compactor.js';
+import {
   ManagedSessionProjectionLimitError,
   readManagedSessionRecordsAndTitle,
 } from '../managed-runtime/managed-session-message-projection.js';
@@ -2719,17 +2723,7 @@ async function buildIndex(params: {
   const { filePath, fileIdentity, snapshotSize, lastUpdated, signal } = params;
   signal?.throwIfAborted();
   const sessionId = path.basename(filePath, '.jsonl');
-  if (snapshotSize > SESSION_TRANSCRIPT_MAX_INDEX_BYTES) {
-    debugLogger.warn(
-      `index rejected: snapshot too large session=${sessionId} ` +
-        `snapshotSize=${snapshotSize} max=${SESSION_TRANSCRIPT_MAX_INDEX_BYTES}`,
-    );
-    throw new SessionTranscriptTooLargeError(
-      sessionId,
-      snapshotSize,
-      SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
-    );
-  }
+  assertTranscriptSnapshotIndexable(sessionId, snapshotSize);
 
   let builtIndex: TranscriptIndex;
   let usedBase:
@@ -3381,7 +3375,13 @@ function makeNativeSelectErrorFactories() {
   };
 }
 
-async function getCachedIndex(params: {
+async function getCachedIndex(
+  params: Parameters<typeof getCachedIndexOnce>[0],
+): Promise<TranscriptIndex> {
+  return withTranscriptAutoCompact(params, getCachedIndexOnce);
+}
+
+async function getCachedIndexOnce(params: {
   filePath: string;
   fileIdentity: SessionTranscriptFileIdentity;
   snapshotSize: number;
@@ -5533,12 +5533,12 @@ export class SessionTranscriptReader {
       index &&
       !indexHasManagedHeader(index) &&
       this.allowPersistedIndexCache &&
-      snapshotSize >= getPersistedTranscriptIndexCacheMinBytes() &&
+      index.snapshotSize >= getPersistedTranscriptIndexCacheMinBytes() &&
       !getCachedTurnProjection({
         filePath,
-        fileIdentity,
-        snapshotSize,
-        lastUpdated,
+        fileIdentity: index.fileIdentity,
+        snapshotSize: index.snapshotSize,
+        lastUpdated: index.lastUpdated,
       })
     ) {
       const healed = buildCompactTurnHookProjectionFromIndex(
@@ -5557,11 +5557,11 @@ export class SessionTranscriptReader {
       v: SESSION_TRANSCRIPT_TURN_INDEX_VERSION,
       kind: 'turn_index',
       sessionId,
-      fileIdentity,
-      snapshotSize,
+      fileIdentity: index?.fileIdentity ?? fileIdentity,
+      snapshotSize: index?.snapshotSize ?? snapshotSize,
       leafUuid: index?.leafUuid ?? '',
       startTime,
-      lastUpdated,
+      lastUpdated: index?.lastUpdated ?? lastUpdated,
     };
     return { index, snapshotState };
   }
@@ -7149,8 +7149,8 @@ export class SessionTranscriptReader {
       ? {
           v: SESSION_TRANSCRIPT_CURSOR_VERSION,
           sessionId,
-          fileIdentity,
-          snapshotSize,
+          fileIdentity: index.fileIdentity,
+          snapshotSize: index.snapshotSize,
           position: nextPosition,
           ...(direction === 'backward'
             ? { direction: 'backward' as const }

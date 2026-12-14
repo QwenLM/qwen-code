@@ -125,6 +125,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_retire_if_idle: NO_MANAGED_EQUIVALENT(
     'source-native retirement is available only on trusted local daemon sessions',
   ),
+  session_transcript_compact: LEGACY_ONLY(
+    'Managed journals are authority-owned; only legacy transcripts are compacted',
+  ),
   turn_skill_session_effects_check: NO_MANAGED_EQUIVALENT(
     'Checks the captured native skill files before prompt enqueue',
   ),
