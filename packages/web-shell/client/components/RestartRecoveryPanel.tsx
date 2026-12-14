@@ -347,6 +347,12 @@ export function RestartRecoveryPanel({
 
   if (!available || !supported) return null;
 
+  const hideRow = (target: RestartRecoveryRow) => {
+    setRows((current) =>
+      current.filter((candidate) => rowKey(candidate) !== rowKey(target)),
+    );
+  };
+
   if (
     rows.length === 0 &&
     !loadFailed &&
@@ -509,29 +515,36 @@ export function RestartRecoveryPanel({
               <div className="flex flex-wrap items-center gap-1">
                 {row.needsConversation ? (
                   canDismiss ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      disabled={busy}
-                      data-testid="restart-recovery-row-dismiss"
-                      onClick={() => void runDismissBatch([row])}
-                    >
-                      {t('restartRecovery.dismiss')}
-                    </Button>
+                    <>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy}
+                        data-testid="restart-recovery-row-dismiss"
+                        onClick={() => void runDismissBatch([row])}
+                      >
+                        {t('restartRecovery.dismiss')}
+                      </Button>
+                      {row.errorAction === 'dismiss' && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          data-testid="restart-recovery-row-hide"
+                          onClick={() => hideRow(row)}
+                        >
+                          {t('restartRecovery.hide')}
+                        </Button>
+                      )}
+                    </>
                   ) : (
                     <Button
                       type="button"
                       size="sm"
                       variant="ghost"
                       data-testid="restart-recovery-row-hide"
-                      onClick={() =>
-                        setRows((current) =>
-                          current.filter(
-                            (candidate) => rowKey(candidate) !== rowKey(row),
-                          ),
-                        )
-                      }
+                      onClick={() => hideRow(row)}
                     >
                       {t('restartRecovery.hide')}
                     </Button>
@@ -561,6 +574,17 @@ export function RestartRecoveryPanel({
                         onClick={() => void runDismissBatch([row])}
                       >
                         {t('restartRecovery.dismiss')}
+                      </Button>
+                    )}
+                    {row.errorAction === 'dismiss' && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        data-testid="restart-recovery-row-hide"
+                        onClick={() => hideRow(row)}
+                      >
+                        {t('restartRecovery.hide')}
                       </Button>
                     )}
                   </>

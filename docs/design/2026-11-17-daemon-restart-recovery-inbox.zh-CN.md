@@ -2,10 +2,12 @@
 
 [English](2026-11-17-daemon-restart-recovery-inbox.md) | [简体中文](2026-11-17-daemon-restart-recovery-inbox.zh-CN.md)
 
-状态：已实现并合入
+状态：最初的只读扫描、查询路由、续接路由、daemon SDK 列表/续接方法、Web Shell
+面板以及 REST 参考/协议条目已实现并合入
 [`b22dccd36d`](https://github.com/QwenLM/qwen-code/commit/b22dccd36d523b8699f4418ddda0208bbcf1b900)。
-包含只读扫描、三个恢复路由、daemon SDK 客户端方法、Web Shell 面板以及 REST
-参考/协议条目。下文代码引用使用符号名，不使用行号。
+后续的覆盖分类器、持久化忽略路由、忽略 SDK 方法以及 Web Shell 忽略 / 全部忽略控件
+实现在 [PR #20421](https://github.com/QwenLM/qwen-code/pull/20421) 中，不属于
+`b22dccd36d`。下文代码引用使用符号名，不使用行号。
 
 ## 合入与验证记录
 
@@ -362,13 +364,14 @@ inFlight(p2), terminal(p2, cancelled)]`），以及尾部截断看不到入队�
    取消。** 该路由通过 no-follow 方式向已有常规 `<sessionId>.ledger.jsonl` 追加
    非终态水位线 `{"v":1,"kind":"recovery_dismissed","at":<ms>}`，抑制该水位线
    之前出现过的所有 `promptId`（包含后续冷加载对账为同一批 `promptId` 补写的
-   终态，避免阅读会话时重新复活），同时不伪造 prompt 终态、不影响
-   `readPromptLedgerRecordsAsync` 消费方、不新增 sidecar 文件、也不冷加载
-   transcript（因此超过 1 GiB 索引上限的会话也能直接忽略）。只有水位线之后新入队
-   的 `promptId` 再次中断时，该会话才会重新出现在收件箱中。**该抑制与扫描其余部分一样，
-   以同一个 64 KiB 分类尾窗为界**，并非绝对：扫描刻意保持单次读取，因此当继续使用该会话把
-   水位线挤出该窗口后（按典型记录大小约再产生 470 个已结算 prompt），后续冷加载对账若为已忽略
-   的 `promptId` 补写生命周期终态，该会话可能被重新列出。扩大查找范围要么会给每次中断态扫描
+   终态——即使该 prompt 的入队记录已经滚出尾窗——避免阅读会话时重新复活），同时不伪造
+   prompt 终态、不影响 `readPromptLedgerRecordsAsync` 消费方、不新增 sidecar 文件、
+   也不冷加载 transcript（因此超过 1 GiB 索引上限的会话也能直接忽略）。只有水位线之后
+   新入队的 `promptId` 再次中断时，该会话才会重新出现在收件箱中。**该抑制与扫描其余部分
+   一样，以同一个 64 KiB 分类尾窗为界**，并非绝对：扫描刻意保持单次读取，因此当继续使用
+   该会话把水位线挤出该窗口后（按典型记录大小，带 `tailUuid` 的 UUID prompt id 记录约再产生
+   260 个已结算 prompt，不带 `tailUuid` 约 330 个，即视记录大小约几百个），后续冷加载对账
+   若为已忽略的 `promptId` 补写生命周期终态，该会话可能被重新列出。扩大查找范围要么会给每次中断态扫描
    增加第二次账本 open（打破缓存已钉住的单次 open 预算），要么要求终态必须可见其入队记录
    （打破「最新终态决定」这一已钉契约，使 in-flight 记录已滚出窗口的会话判定改变）。因此这里
    选择把边界写清楚而非取消它，并由扫描器用例钉住。Web Shell 按
@@ -425,23 +428,40 @@ inFlight(p2), terminal(p2, cancelled)]`），以及尾部截断看不到入队�
    prompt；带 `daemon_shutdown` 的 `interrupted`；带 `daemon_lost` 的 `interrupted`；
    带 `daemon_shutdown`、`channel_closed` 的 `error` 终态；无关的 `error` 终态；
    正在执行的活动 prompt；最后一个 prompt 为 `completed`；最后一个 prompt 为
-   `cancelled`；多个 prompt 中较早的一个被中断；ledger 缺失；尾部截断；ledger 尾部
+   `cancelled`；多个 prompt 中较新的一个被中断而较早的一个仍悬空；较早的历史孤儿
+   `in_flight` 后接已完成 prompt；被完成前序排队的中断 prompt；不覆盖更早 `in_flight`
+   的排队取消；尾部截断看不到入队记录的完成态；ledger 缺失；尾部截断；ledger 尾部
    过大；尾部之外的陈旧 `in_flight`；归档会话；窗口之外的条目；以及恰好 200 条的上限。
-2. 路由测试扫描批量：1–20 个选择器、超限批量、未知 workspace、不受信任 workspace、
+2. 在扫描器用例旁单测忽略分类：水位线抑制可见 `promptId` 及迟到的对账终态；第二个
+   水位线抑制两次水位线之间入队的 prompt；入队记录已滚出尾窗的终态在水位线仍在尾窗时
+   保持抑制；更新的中断使会话重新浮现；水位线滚出尾窗后按文档所述的 64 KiB 边界失效；
+   `lastActivityAt` 跟踪最新的未忽略记录（包含被覆盖的孤儿记录）。
+3. 路由测试扫描批量：1–20 个选择器、超限批量、未知 workspace、不受信任 workspace、
    runtime 不可用、逐成员失败、稳定排序、`sinceMs` 的钳制、归档排除、活动 prompt
    排除、隐藏 `agent` / `agent-host` 排除，以及 transcript 记录 id 不符合持久化 id 的情况。
-3. 路由测试继续批量：串行顺序、逐会话结果、`already_moved`、`degraded_history`、
+4. 路由测试继续批量：串行顺序、逐会话结果、`already_moved`、`degraded_history`、
    活跃轮次、取消确认、不带与带 `confirmToolTurn` 的 `interrupted_turn`、预检后工具轮次
    分类变化、ACP 派发前 generation 关闭、隐藏 `agent` / `agent-host` 会话、加载失败、
    非 accepted 路径的 detach，以及 10 个会话上限。
-4. 端到端：启动真实 daemon，开始一轮，杀掉 daemon 进程，重启，查询恢复批量，继续
+5. 路由测试忽略批量：状态 `dismissed`、`already_settled`（`already_moved`、
+   `no_evidence`）、`rejected`（`session_active`、`virtual_subagent`、
+   `invalid_session_id`、`hidden_session`、`metadata_unreadable`）以及 `error`
+   （`workspace_not_found`、`untrusted_workspace`、`workspace_runtime_unavailable`、
+   `daemon_draining`、`session_archiving`、`dismiss_failed`）；完整 10 成员批量与
+   11 成员信封拒绝；重复成员；仅排队无活动 prompt 的摘要；不回落主 runtime 的 workspace
+   归属；归档锁等待前或等待期间 generation 关闭；watermark 追加发生在归档共享锁内；
+   拒绝软链与非普通文件 ledger；幂等重复忽略；请求中途断开；热缓存即时失效；以及更新的
+   中断重新浮现会话。
+6. 端到端：启动真实 daemon，开始一轮，杀掉 daemon 进程，重启，查询恢复批量，继续
    一个会话，并断言其 transcript 出现新轮次。SIGKILL（`in_flight`）和 SIGTERM
    （`daemon_shutdown`）两种情形都已提交在
    `integration-tests/cli/qwen-serve-restart-recovery.test.ts`。
-5. Web Shell 测试：横幅只在可用性恢复后出现，选择与确认路径可用，成功的行从面板
+7. Web Shell 测试：横幅只在可用性恢复后出现，选择与确认路径可用，成功的行从面板
    移除，失败的行保留并显示原因，取消确认引导到会话内，未知 code 有本地化回退，
-   “全部继续”按 10 条分批，当前会话不改变。
-6. 运行相关包的单测、构建、类型检查和 REST 契约测试。
+   “全部继续”与“全部忽略”都按 10 条分批，“忽略”与“全部忽略”受
+   `restart_recovery_dismiss` 能力门控，被拒绝的忽略保留本地化原因并提供行内“隐藏”
+   出口，且当前会话不改变。
+8. 运行相关包的单测、构建、类型检查和 REST 契约测试。
 
 ## 验收标准
 
@@ -454,6 +474,11 @@ inFlight(p2), terminal(p2, cancelled)]`），以及尾部截断看不到入队�
 6. 不受信任的 workspace、未知 workspace、未知会话和超限批量都按文档中的错误码拒绝。
 7. 现有单会话 `POST /session/:id/continue` 行为不变。
 8. 响应和日志不包含 prompt 内容。
+9. 后续已完成 prompt 覆盖的历史孤儿 `in_flight`、排队取消与尾部截断完成态遵循文档
+   所述分类；被忽略的会话在更新的 prompt id 入队并中断之前不会再次出现在后续扫描中。
+10. `POST /sessions/recovery/dismiss` 返回文档所述的逐会话状态，持久化水位线时不加载
+    transcript、不伪造终态、不新建 ledger；Web Shell 按 `restart_recovery_dismiss`
+    门控“忽略”与“全部忽略”。
 
 ## 待定问题
 

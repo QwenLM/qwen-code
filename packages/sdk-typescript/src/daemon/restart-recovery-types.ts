@@ -4,10 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/** One session whose newest prompt did not settle. */
+/** One session whose newest undismissed prompt did not settle. */
 export interface DaemonRestartRecoveryItem {
   sessionId: string;
-  /** ISO timestamp of the newest prompt-ledger record in the scan tail. */
+  /** ISO timestamp of the newest undismissed prompt-ledger record in the scan tail. */
   lastActivityAt: string;
   /** `in_flight`, a terminal code such as `daemon_shutdown`, or `interrupted`. */
   interruption: string;

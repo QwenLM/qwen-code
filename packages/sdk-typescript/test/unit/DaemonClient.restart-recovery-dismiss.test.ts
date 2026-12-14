@@ -160,4 +160,52 @@ describe('DaemonClient.dismissRestartRecoveries', () => {
       vi.useRealTimers();
     }
   });
+
+  it('scales the derived dismissal deadline by the number of requested sessions', async () => {
+    vi.useFakeTimers();
+    try {
+      let signal: AbortSignal | undefined;
+      const fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/capabilities')) {
+          return Promise.resolve(
+            jsonResponse(200, {
+              v: 1,
+              mode: 'http-bridge',
+              features: [],
+              modelServices: [],
+              limits: { sessionRestoreTimeoutMs: 60_000 },
+            }),
+          );
+        }
+        signal = init?.signal ?? undefined;
+        return new Promise<Response>((_resolve, reject) => {
+          signal?.addEventListener('abort', () => reject(signal?.reason), {
+            once: true,
+          });
+        });
+      }) as unknown as typeof globalThis.fetch;
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      await client.capabilities();
+
+      const outcome = client
+        .dismissRestartRecoveries({
+          sessions: [
+            { workspace: 'workspace-a', sessionId: 'session-1' },
+            { workspace: 'workspace-a', sessionId: 'session-2' },
+          ],
+        })
+        .catch((error: unknown) => error);
+      // Two members derive two restore budgets (2 * 70s), so the request must
+      // still be live past a single member's deadline.
+      await vi.advanceTimersByTimeAsync(99_999);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await outcome).toMatchObject({ name: 'TimeoutError' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

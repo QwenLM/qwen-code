@@ -114,7 +114,7 @@ describe('RestartRecoveryPanel dismiss actions', () => {
     const ids = Array.from(
       { length: 12 },
       (_, idx) =>
-        `00000000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`,
+        `${String(idx + 1).padStart(8, '0')}-0000-4000-8000-000000000000`,
     );
     client.getRestartRecoveries.mockResolvedValue(
       recoveryResult(
@@ -196,6 +196,15 @@ describe('RestartRecoveryPanel dismiss actions', () => {
       ),
     );
     expect(container.textContent).not.toContain('Could not continue');
+    const rowHide = container.querySelector(
+      '[data-testid="restart-recovery-row-hide"]',
+    ) as HTMLButtonElement | null;
+    expect(rowHide).not.toBeNull();
+    act(() => rowHide!.click());
+    await waitFor(() =>
+      expect(container.textContent).not.toContain(SESSION_A.slice(0, 8)),
+    );
+    expect(container.textContent).toContain(SESSION_B.slice(0, 8));
 
     act(() => buttonByText('Dismiss all').click());
     await waitFor(() =>
@@ -252,6 +261,61 @@ describe('RestartRecoveryPanel dismiss actions', () => {
         sessions: [{ workspace: '/ws', sessionId: SESSION_A }],
       }),
     );
+    await waitFor(() =>
+      expect(
+        container.querySelector('[data-testid="restart-recovery-panel"]'),
+      ).toBeNull(),
+    );
+  });
+
+  it('offers a row-local Hide escape when a cancellation row dismissal is rejected as active', async () => {
+    client.getRestartRecoveries.mockResolvedValue(
+      recoveryResult([{ sessionId: SESSION_A, interruption: 'in_flight' }]),
+    );
+    client.continueRestartRecoveries.mockResolvedValue({
+      results: [
+        {
+          workspace: '/ws',
+          sessionId: SESSION_A,
+          status: 'confirmation_required',
+          code: 'cancellation_confirmation',
+        },
+      ],
+    });
+    client.dismissRestartRecoveries.mockResolvedValue({
+      results: [
+        {
+          workspace: '/ws',
+          sessionId: SESSION_A,
+          status: 'rejected',
+          code: 'session_active',
+        },
+      ],
+    });
+
+    render();
+    await waitFor(() => expect(container.textContent).toContain('Review'));
+    act(() => buttonByText('Review').click());
+    act(() => buttonByText('Continue').click());
+    await waitFor(() =>
+      expect(container.textContent).toContain(
+        'Open the conversation to confirm this cancellation.',
+      ),
+    );
+    expect(
+      container.querySelector('[data-testid="restart-recovery-row-hide"]'),
+    ).toBeNull();
+    act(() => buttonByText('Dismiss').click());
+    await waitFor(() =>
+      expect(container.textContent).toContain(
+        'Could not dismiss (session_active)',
+      ),
+    );
+    const rowHide = container.querySelector(
+      '[data-testid="restart-recovery-row-hide"]',
+    ) as HTMLButtonElement | null;
+    expect(rowHide).not.toBeNull();
+    act(() => rowHide!.click());
     await waitFor(() =>
       expect(
         container.querySelector('[data-testid="restart-recovery-panel"]'),
@@ -343,7 +407,7 @@ describe('RestartRecoveryPanel dismiss actions', () => {
     const ids = Array.from(
       { length: 12 },
       (_, idx) =>
-        `00000000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`,
+        `${String(idx + 1).padStart(8, '0')}-0000-4000-8000-000000000000`,
     );
     client.getRestartRecoveries.mockResolvedValue(
       recoveryResult(

@@ -445,6 +445,58 @@ describe('readRestartRecoveryState', () => {
     );
   });
 
+  it('uses the newest dismissal watermark so a second dismissal suppresses prompts admitted between them', async () => {
+    const root = makeScanRoot();
+    const ledgerPath = writeLedger(root, 'two-dismissal-watermarks', [
+      inFlight('p1', NOW - 5000),
+    ]);
+    await appendPromptLedgerRecoveryDismissedAsync(ledgerPath, NOW - 4000);
+    appendPromptLedgerRecord(ledgerPath, inFlight('p2', NOW - 3000));
+    await appendPromptLedgerRecoveryDismissedAsync(ledgerPath, NOW - 2000);
+
+    expect(await readRestartRecoveryState(ledgerPath)).toEqual({
+      kind: 'settled',
+    });
+  });
+
+  it('does not resurrect a dismissed prompt whose admission aged out of the tail when a terminal lands after the watermark', async () => {
+    const root = makeScanRoot();
+    const ledgerPath = writeLedger(root, 'dismissed-admission-aged-out', [
+      inFlight('p1', NOW - 5000),
+    ]);
+    for (let i = 0; i < 600; i += 1) {
+      const id = `filler-${i}`;
+      appendPromptLedgerRecord(ledgerPath, inFlight(id, NOW - 3000 + i));
+      appendPromptLedgerRecord(
+        ledgerPath,
+        terminal(id, NOW - 3000 + i, 'completed'),
+      );
+    }
+    await appendPromptLedgerRecoveryDismissedAsync(ledgerPath, NOW - 1000);
+    appendPromptLedgerRecord(
+      ledgerPath,
+      terminal('p1', NOW - 500, 'interrupted', 'daemon_lost'),
+    );
+
+    expect(await readRestartRecoveryState(ledgerPath)).toEqual({
+      kind: 'settled',
+    });
+  });
+
+  it('reports the newest undismissed record as lastActivityAt even when it is a superseded orphan in_flight', async () => {
+    const root = makeScanRoot();
+    const ledgerPath = writeLedger(root, 'superseded-future-activity', [
+      inFlight('p1', NOW + 60_000),
+      inFlight('p2', NOW - 2000),
+      terminal('p2', NOW - 1000, 'completed'),
+      inFlight('p3', NOW - 500),
+    ]);
+
+    expect(await readRestartRecoveryState(ledgerPath)).toEqual(
+      interrupted(NOW + 60_000, 'in_flight'),
+    );
+  });
+
   it('pins the documented bound: a dismissal stops suppressing once its watermark leaves the tail', async () => {
     const root = makeScanRoot();
     const ledgerPath = writeLedger(root, 'dismissal-tail-bound', [

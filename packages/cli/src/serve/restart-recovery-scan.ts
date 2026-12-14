@@ -34,7 +34,7 @@ export const MAX_RESTART_RECOVERY_ITEMS = 200;
 
 export interface RestartRecoveryItem {
   sessionId: string;
-  /** ISO timestamp of the newest ledger record in the scan tail. */
+  /** ISO timestamp of the newest undismissed ledger record in the scan tail. */
   lastActivityAt: string;
   /**
    * `in_flight` for a crash before the terminal was persisted, otherwise the
@@ -144,8 +144,9 @@ export async function hasIntactRecoverySourceTail(
  *
  * A `recovery_dismissed` watermark suppresses every `promptId` that appeared
  * before it (including any terminal appended for those same prompt ids by
- * later cold-load reconciliation); only brand-new prompt ids admitted after
- * the watermark can surface the session again.
+ * later cold-load reconciliation, even when that admission has already aged
+ * out of the tail); only brand-new prompt ids admitted after the watermark can
+ * surface the session again.
  *
  * Otherwise the newest undismissed terminal decides. `settled` covers a
  * completed, cancelled, dismissed, or unrelated errored turn and any record
@@ -182,6 +183,7 @@ export async function readRestartRecoveryState(
   }
 
   const dismissedPromptIds = new Set<string>();
+  const postWatermarkInFlightPromptIds = new Set<string>();
   const firstInFlightIndex = new Map<string, number>();
   let supersededBeforeIndex = -1;
   for (let index = 0; index < entries.length; index += 1) {
@@ -191,6 +193,9 @@ export async function readRestartRecoveryState(
       dismissedPromptIds.add(entry.promptId);
     }
     if (!isPromptLedgerTerminalRecord(entry)) {
+      if (index > dismissedAtIndex) {
+        postWatermarkInFlightPromptIds.add(entry.promptId);
+      }
       if (!firstInFlightIndex.has(entry.promptId)) {
         firstInFlightIndex.set(entry.promptId, index);
       }
@@ -220,12 +225,22 @@ export async function readRestartRecoveryState(
     if (!Number.isFinite(entry.at) || Math.abs(entry.at) > 8.64e15) {
       continue;
     }
-    if (!isPromptLedgerTerminalRecord(entry)) {
+    const terminalRecord = isPromptLedgerTerminalRecord(entry);
+    if (
+      terminalRecord &&
+      dismissedAtIndex >= 0 &&
+      !postWatermarkInFlightPromptIds.has(entry.promptId)
+    ) {
+      // Cold-load reconciliation can append a terminal for a dismissed prompt
+      // whose admission has already aged out of the tail; treat that terminal
+      // as dismissed rather than resurrecting the session.
+      continue;
+    }
+    newestAt = Math.max(newestAt, entry.at);
+    if (!terminalRecord) {
       if (index < supersededBeforeIndex) continue;
-      newestAt = Math.max(newestAt, entry.at);
       newestInFlight ??= entry;
     } else {
-      newestAt = Math.max(newestAt, entry.at);
       newestTerminal ??= entry;
     }
   }

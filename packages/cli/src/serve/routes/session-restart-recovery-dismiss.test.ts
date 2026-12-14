@@ -43,9 +43,30 @@ import { RestartRecoveryCache } from '../restart-recovery-cache.js';
 import { createVirtualSubagentSessionId } from '../virtual-subagent-sessions.js';
 import { registerSessionRoutes } from './session.js';
 
+const appendDismissObserver = vi.hoisted(() => ({
+  onCall: undefined as ((ledgerPath: string) => void) | undefined,
+}));
+
+vi.mock('@qwen-code/acp-bridge/promptLedger', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@qwen-code/acp-bridge/promptLedger')>();
+  return {
+    ...actual,
+    appendPromptLedgerRecoveryDismissedAsync: async (
+      ...args: Parameters<
+        typeof actual.appendPromptLedgerRecoveryDismissedAsync
+      >
+    ) => {
+      appendDismissObserver.onCall?.(args[0]);
+      return await actual.appendPromptLedgerRecoveryDismissedAsync(...args);
+    },
+  };
+});
+
 const roots: string[] = [];
 
 afterEach(() => {
+  appendDismissObserver.onCall = undefined;
   vi.restoreAllMocks();
   for (const root of roots.splice(0)) {
     rmSync(root, { recursive: true, force: true });
@@ -79,6 +100,7 @@ interface Fixture {
   registry: ReturnType<typeof createWorkspaceRegistry>;
   sessionService: SessionService;
   archiveRunShared: ReturnType<typeof vi.fn>;
+  lockDepth: () => number;
   daemonLogError: ReturnType<typeof vi.fn>;
   seed(
     sessionId: string,
@@ -134,9 +156,16 @@ function makeFixture(
   const registry = createWorkspaceRegistry(
     primary ? [runtime] : [primaryRuntime, runtime],
   );
+  let lockDepth = 0;
   const archiveRunShared = vi.fn(
-    async (_sessionIds: readonly string[], fn: () => Promise<unknown>) =>
-      await fn(),
+    async (_sessionIds: readonly string[], fn: () => Promise<unknown>) => {
+      lockDepth += 1;
+      try {
+        return await fn();
+      } finally {
+        lockDepth -= 1;
+      }
+    },
   );
   const daemonLogError = vi.fn();
   const app = express();
@@ -174,6 +203,7 @@ function makeFixture(
     registry,
     sessionService,
     archiveRunShared,
+    lockDepth: () => lockDepth,
     daemonLogError,
     seed(sessionId, records, seedOpts = {}) {
       const cwd = seedOpts.cwd ?? workspaceDir;
@@ -824,6 +854,127 @@ describe('POST /sessions/recovery/dismiss', () => {
     ).toHaveLength(1);
   });
 
+  it('accepts the full 10-member dismissal batch', async () => {
+    const fixture = makeFixture();
+    const now = Date.now();
+    const ids = Array.from({ length: 10 }, () => randomUUID());
+    ids.forEach((sessionId, index) => {
+      fixture.seed(sessionId, [inFlight(`p-${index}`, now - 1000)]);
+    });
+
+    const res = await request(fixture.app)
+      .post('/sessions/recovery/dismiss')
+      .send({
+        sessions: ids.map((sessionId) => ({
+          workspace: fixture.runtime.workspaceCwd,
+          sessionId,
+        })),
+      });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      results: ids.map((sessionId) => ({
+        workspace: fixture.runtime.workspaceCwd,
+        sessionId,
+        status: 'dismissed',
+      })),
+    });
+    for (const sessionId of ids) {
+      expect(
+        await readPromptLedgerEntriesAsync(
+          fixture.sessionService.getPromptLedgerPath(sessionId),
+        ),
+      ).toHaveLength(2);
+    }
+  });
+
+  it('rejects a queued-only live summary with no active prompt', async () => {
+    const fixture = makeFixture();
+    const sessionId = randomUUID();
+    fixture.seed(sessionId, [inFlight('p1', Date.now() - 1000)]);
+    vi.mocked(fixture.runtime.bridge.getSessionSummary).mockReturnValue({
+      hasActivePrompt: false,
+      pendingPromptCount: 1,
+    } as ReturnType<AcpSessionBridge['getSessionSummary']>);
+
+    const res = await request(fixture.app)
+      .post('/sessions/recovery/dismiss')
+      .send({
+        sessions: [{ workspace: fixture.runtime.workspaceCwd, sessionId }],
+      });
+
+    expect(res.body.results[0]).toEqual({
+      workspace: fixture.runtime.workspaceCwd,
+      sessionId,
+      status: 'rejected',
+      code: 'session_active',
+    });
+    expect(
+      await readPromptLedgerEntriesAsync(
+        fixture.sessionService.getPromptLedgerPath(sessionId),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('holds the archive shared lock while appending the dismissal watermark', async () => {
+    const fixture = makeFixture();
+    const sessionId = randomUUID();
+    fixture.seed(sessionId, [inFlight('p1', Date.now() - 1000)]);
+    const appendDepths: number[] = [];
+    appendDismissObserver.onCall = () => {
+      appendDepths.push(fixture.lockDepth());
+    };
+
+    const res = await request(fixture.app)
+      .post('/sessions/recovery/dismiss')
+      .send({
+        sessions: [{ workspace: fixture.runtime.workspaceCwd, sessionId }],
+      });
+
+    expect(res.body.results[0]).toEqual({
+      workspace: fixture.runtime.workspaceCwd,
+      sessionId,
+      status: 'dismissed',
+    });
+    expect(fixture.archiveRunShared).toHaveBeenCalledWith(
+      [sessionId],
+      expect.any(Function),
+    );
+    expect(appendDepths).toEqual([1]);
+    expect(fixture.lockDepth()).toBe(0);
+  });
+
+  it('refuses without calling the bridge when the generation closes while waiting for the archive lock', async () => {
+    const fixture = makeFixture();
+    const sessionId = randomUUID();
+    fixture.seed(sessionId, [inFlight('p1', Date.now() - 1000)]);
+    const ledgerPath = fixture.sessionService.getPromptLedgerPath(sessionId);
+    fixture.archiveRunShared.mockImplementationOnce(
+      async (_ids: readonly string[], fn: () => Promise<unknown>) => {
+        const entry = fixture.registry.getEntryByWorkspaceId(
+          fixture.runtime.workspaceId,
+        );
+        entry!.current!.guard.close();
+        return await fn();
+      },
+    );
+
+    const res = await request(fixture.app)
+      .post('/sessions/recovery/dismiss')
+      .send({
+        sessions: [{ workspace: fixture.runtime.workspaceCwd, sessionId }],
+      });
+
+    expect(res.body.results[0]).toEqual({
+      workspace: fixture.runtime.workspaceCwd,
+      sessionId,
+      status: 'error',
+      code: 'workspace_runtime_unavailable',
+    });
+    expect(fixture.runtime.bridge.getSessionSummary).not.toHaveBeenCalled();
+    expect(await readPromptLedgerEntriesAsync(ledgerPath)).toHaveLength(1);
+  });
+
   it('does not append a watermark after the client disconnects mid-request', async () => {
     const fixture = makeFixture();
     const sessionId = randomUUID();
@@ -862,6 +1013,11 @@ describe('POST /sessions/recovery/dismiss', () => {
       );
       await new Promise((resolve) => setTimeout(resolve, 300));
 
+      expect(fixture.archiveRunShared).toHaveBeenCalledTimes(1);
+      expect(fixture.archiveRunShared).toHaveBeenCalledWith(
+        [sessionId],
+        expect.any(Function),
+      );
       const entries = await readPromptLedgerEntriesAsync(ledgerPath);
       expect(entries).toHaveLength(1);
       expect(entries.some(isPromptLedgerRecoveryDismissedRecord)).toBe(false);
