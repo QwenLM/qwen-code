@@ -36,16 +36,11 @@ vi.mock('../../config/settings.js', async () => {
   };
 });
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    MCPOAuthTokenStorage: vi.fn(() => ({
-      deleteCredentials: mockDeleteCredentials,
-    })),
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/mcp/oauth-token-storage.js', () => ({
+  MCPOAuthTokenStorage: vi.fn(() => ({
+    deleteCredentials: mockDeleteCredentials,
+  })),
+}));
 
 const mockedLoadSettings = loadSettings as vi.Mock;
 

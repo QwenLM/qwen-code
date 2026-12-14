@@ -98,8 +98,8 @@ import type {
   PreToolUseHookResult,
 } from './toolHookTriggers.js';
 import {
+  appendHookContexts,
   appendTextToFunctionResponse,
-  appendToolHookContextToParts,
   boundToolHookContext,
 } from './tool-hook-context.js';
 import { HookEventName, NotificationType } from '../hooks/types.js';
@@ -218,20 +218,18 @@ import {
   applyAutoModeDecision,
   decorateAutoModeFallbackConfirmation,
   evaluateAutoMode,
-  getAutoModeActionFingerprint,
   getAutoModePermissionDeniedReason,
-  prepareAutoModeFallback,
+  prepareAutoModeEvaluation,
+  recordAutoModeAllow,
   confirmAutomaticReviewOnAllow,
   shouldRequireAutoModeReviewForAllow,
   shouldFirePermissionDeniedForAutoMode,
   shouldRunAutoModeForCall,
 } from '../permissions/autoMode.js';
-import { MAX_TRANSCRIPT_MESSAGES } from '../permissions/classifier-transcript.js';
 import {
   formatDenialStateLog,
   isApproveOutcome,
   isDenialFallbackReason,
-  recordAllow,
   recordFallbackApprove,
 } from '../permissions/denialTracking.js';
 import {
@@ -326,6 +324,7 @@ import {
   runWithInvocationContext,
 } from '../utils/invocation-context.js';
 import { evaluateToolInvocationGuard } from './tool-invocation-guard.js';
+import { releaseInvocation } from './invocation-release.js';
 import { goalTurnContext } from '../goals/goal-turn-context.js';
 import {
   codeModeToolResultStamp,
@@ -1484,41 +1483,6 @@ function withPostToolBatchArtifacts(
   return calls;
 }
 
-/**
- * Appends each call's hook context to its functionResponse. The text is
- * joined with a blank line and carries no marker, so every consumer of
- * responseParts — including display and transcript projections — sees it as
- * part of the tool output, as with PostToolUse/PostToolBatch context.
- */
-function appendHookContexts(
-  completedCalls: CompletedToolCall[],
-  contexts: ReadonlyMap<string, string>,
-): CompletedToolCall[] {
-  if (contexts.size === 0) return completedCalls;
-  return completedCalls.map((call) => {
-    const callId = call.request.callId;
-    const responseParts = appendToolHookContextToParts(
-      call.response.responseParts,
-      callId,
-      contexts.get(callId),
-    );
-    if (responseParts === call.response.responseParts) return call;
-    return {
-      ...call,
-      response: {
-        ...call.response,
-        responseParts,
-        contentLength:
-          call.response.contentLength !== undefined
-            ? call.response.contentLength +
-              toolResponseTextLength(responseParts) -
-              toolResponseTextLength(call.response.responseParts)
-            : undefined,
-      },
-    } as CompletedToolCall;
-  });
-}
-
 function withPostToolBatchStop(
   completedCalls: CompletedToolCall[],
   stopReason: string,
@@ -1555,6 +1519,11 @@ function withPostToolBatchStop(
 }
 
 interface CoreToolSchedulerOptions {
+  /**
+   * Awaited after a batch's calls settle and before their hook context is
+   * taken, so a turn cancelled while the host reports the results drops it.
+   */
+  beforeHookContexts?: () => Promise<void>;
   onManagedRuntimeOutcomeUnknown?: (
     error: ManagedRuntimeOutcomeUnknownError,
     callId: string,
@@ -2031,6 +2000,9 @@ export class CoreToolScheduler {
       this.schedulerOptions.isFinished?.() === true;
     const scheduler: CoreToolScheduler = new CoreToolScheduler({
       ...this.schedulerOptions,
+      // A Code Mode script gets its child results without waiting for the
+      // host. The parent batch waits before it takes their hook context.
+      beforeHookContexts: undefined,
       isFinished,
       modToolCheck: undefined,
       beforeToolLaunch: undefined,
@@ -2380,22 +2352,11 @@ export class CoreToolScheduler {
       const invocation = currentCall.invocation;
 
       if (
-        invocation?.release &&
-        (newStatus === 'success' ||
-          newStatus === 'error' ||
-          newStatus === 'cancelled')
+        newStatus === 'success' ||
+        newStatus === 'error' ||
+        newStatus === 'cancelled'
       ) {
-        this.invocationReleases.set(
-          targetCallId,
-          Promise.resolve()
-            .then(() => invocation.release!())
-            .catch((error: unknown) => {
-              debugLogger.warn(
-                'Tool invocation resource cleanup failed:',
-                error,
-              );
-            }),
-        );
+        releaseInvocation(this.invocationReleases, targetCallId, invocation);
       }
 
       const outcome = currentCall.outcome;
@@ -2584,6 +2545,8 @@ export class CoreToolScheduler {
           call.request.executionOrigin?.kind === 'client',
         ),
       );
+      // The call drops this invocation whether or not the new input builds.
+      releaseInvocation(this.invocationReleases, targetCallId, call.invocation);
       if (invocationOrError instanceof Error) {
         invocationError = invocationOrError;
         const response = createErrorResponse(
@@ -4187,6 +4150,7 @@ export class CoreToolScheduler {
             defaultPermission,
             finalPermission,
             pmForcedAsk,
+            pmExplicitAllow,
             pmCtx,
             denyMessage,
             requiresUserInteraction,
@@ -4205,13 +4169,20 @@ export class CoreToolScheduler {
             canonicalName === ToolNames.ENTER_PLAN_MODE;
 
           const forceAutoReviewForAllow =
+            finalPermission === 'allow' &&
             approvalMode === ApprovalMode.AUTO &&
-            shouldRequireAutoModeReviewForAllow(
+            (await shouldRequireAutoModeReviewForAllow(
               invocation,
               pmCtx,
               canonicalName,
               this.config,
-            );
+              pmExplicitAllow,
+            ));
+          if (
+            this.cancelPreExecutionIfAborted(reqInfo.callId, signal, toolSpan)
+          ) {
+            continue;
+          }
           const confirmationPermission = getEffectivePermissionForConfirmation(
             finalPermission,
             forceAutoReviewForAllow,
@@ -4399,17 +4370,7 @@ export class CoreToolScheduler {
             // manual approval — confusing UX given the previous allow-rule
             // call just worked silently.
             if (approvalMode === ApprovalMode.AUTO) {
-              const actionFingerprint = getAutoModeActionFingerprint(
-                canonicalName,
-                toolParams,
-                this.config.getCwd(),
-              );
-              this.config.setAutoModeDenialState(
-                recordAllow(
-                  this.config.getAutoModeDenialState(),
-                  actionFingerprint,
-                ),
-              );
+              recordAutoModeAllow(this.config, canonicalName, toolParams);
             }
             this.setToolCallOutcome(
               reqInfo.callId,
@@ -4437,33 +4398,25 @@ export class CoreToolScheduler {
             !preToolUseAsk &&
             shouldRunAutoModeForCall(approvalMode, canonicalName)
           ) {
-            const actionFingerprint = getAutoModeActionFingerprint(
+            const {
+              actionFingerprint,
+              denialState,
+              fallback,
+              ...classifierCtx
+            } = prepareAutoModeEvaluation(
+              this.config,
               canonicalName,
               toolParams,
-              this.config.getCwd(),
             );
-            const { denialState, fallback } = prepareAutoModeFallback(
-              this.config,
-              actionFingerprint,
-            );
-            // `buildClassifierContents` retains only the most recent
-            // MAX_TRANSCRIPT_MESSAGES messages; ask the chat client for
-            // exactly that tail rather than triggering a
-            // `structuredClone` of the whole session on every non-
-            // fast-path AUTO call.
-            const llmClient = this.config.getLlmClient?.();
-            const messages =
-              llmClient?.getHistoryTail(MAX_TRANSCRIPT_MESSAGES, false) ?? [];
-            const trustedUserAnswers =
-              llmClient?.getTrustedUserAnswers?.() ?? [];
             const decision = await this.withToolApiTiming(reqInfo, () =>
               runInRequestGoalContext(reqInfo, () =>
                 evaluateAutoMode({
                   ctx: pmCtx,
                   pmForcedAsk,
+                  forceReview:
+                    invocation.requiresAutoReviewOnAllow?.() === true,
                   toolParams,
-                  messages,
-                  trustedUserAnswers,
+                  ...classifierCtx,
                   config: this.config,
                   signal,
                   skipClassifierReason: fallback.fallback
@@ -8783,6 +8736,8 @@ export class CoreToolScheduler {
             : { ...call, response: { ...call.response, hookStopReason } };
         });
 
+        const { beforeHookContexts } = this.schedulerOptions;
+        if (beforeHookContexts) await beforeHookContexts();
         // After PostToolBatch so a batch stop cannot erase it, and before the
         // final budget so the batch/send caps still bound it. A call whose
         // turn is aborted before its result is recorded keeps its output but
@@ -9318,8 +9273,13 @@ export class CoreToolScheduler {
         ) {
           continue;
         }
-        const { finalPermission, pmForcedAsk, pmCtx, requiresUserInteraction } =
-          flowResult;
+        const {
+          finalPermission,
+          pmForcedAsk,
+          pmExplicitAllow,
+          pmCtx,
+          requiresUserInteraction,
+        } = flowResult;
 
         if (requiresUserInteraction) {
           continue;
@@ -9328,31 +9288,33 @@ export class CoreToolScheduler {
         // Preserve this contract for future invocation implementations.
         // Named-workspace confirmations are excluded by hideAlwaysAllow above.
         const forceAutoReviewForAllow =
+          finalPermission === 'allow' &&
           this.config.getApprovalMode() === ApprovalMode.AUTO &&
-          shouldRequireAutoModeReviewForAllow(
+          (await shouldRequireAutoModeReviewForAllow(
             pendingTool.invocation,
             pmCtx,
             pendingTool.request.name,
             this.config,
-          );
+            pmExplicitAllow,
+          ));
+        if (!isActive()) return;
+        if (!this.toolCalls.includes(pendingTool)) continue;
+        if (
+          this.cancelPreExecutionIfAborted(pendingTool.request.callId, signal)
+        ) {
+          continue;
+        }
 
         if (finalPermission === 'allow' && forceAutoReviewForAllow) {
           debugLogger.info(
             `Auto mode: pending L4 allow requires AUTO review for ${pendingTool.request.name}`,
           );
-          const actionFingerprint = getAutoModeActionFingerprint(
-            pendingTool.request.name,
-            toolParams,
-            this.config.getCwd(),
-          );
-          const { denialState, fallback } = prepareAutoModeFallback(
-            this.config,
-            actionFingerprint,
-          );
-          const llmClient = this.config.getLlmClient?.();
-          const messages =
-            llmClient?.getHistoryTail(MAX_TRANSCRIPT_MESSAGES, false) ?? [];
-          const trustedUserAnswers = llmClient?.getTrustedUserAnswers?.() ?? [];
+          const { actionFingerprint, denialState, fallback, ...classifierCtx } =
+            prepareAutoModeEvaluation(
+              this.config,
+              pendingTool.request.name,
+              toolParams,
+            );
           const decision = await this.withToolApiTiming(
             pendingTool.request,
             () =>
@@ -9360,9 +9322,11 @@ export class CoreToolScheduler {
                 evaluateAutoMode({
                   ctx: pmCtx,
                   pmForcedAsk,
+                  forceReview:
+                    pendingTool.invocation.requiresAutoReviewOnAllow?.() ===
+                    true,
                   toolParams,
-                  messages,
-                  trustedUserAnswers,
+                  ...classifierCtx,
                   config: this.config,
                   signal,
                   skipClassifierReason: fallback.fallback

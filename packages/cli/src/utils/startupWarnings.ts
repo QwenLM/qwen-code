@@ -5,7 +5,7 @@
  */
 
 import fs from 'node:fs/promises';
-import { getErrorMessage } from '@qwen-code/qwen-code-core';
+import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 
 export async function getStartupWarnings(): Promise<string[]> {
   const warningsFilePath = process.env['QWEN_CODE_WARNINGS_FILE'];
