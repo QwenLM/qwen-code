@@ -14660,13 +14660,14 @@ class QwenAgent implements Agent {
         return { sessionId, injected: true };
       }
       case SERVE_CONTROL_EXT_METHODS.sessionTaskCancel: {
-        const { sessionId, taskId } = params;
+        const sessionId = params['sessionId'];
         if (typeof sessionId !== 'string' || sessionId.length === 0) {
           throw RequestError.invalidParams(
             undefined,
             'Invalid or missing sessionId',
           );
         }
+        const taskId = params['taskId'];
         if (typeof taskId !== 'string' || taskId.length === 0) {
           throw RequestError.invalidParams(
             undefined,
@@ -14702,7 +14703,8 @@ class QwenAgent implements Agent {
         debugLogger.info(
           `sessionTaskCancel requested sessionId=${sessionId} taskId=${taskId} taskKind=${taskKind}`,
         );
-        const config = this.sessionOrThrow(sessionId).getConfig();
+        const session = this.sessionOrThrow(sessionId);
+        const config = session.getConfig();
         switch (taskKind) {
           case 'agent': {
             const task = config.getBackgroundTaskRegistry().get(taskId);
