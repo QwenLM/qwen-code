@@ -10,6 +10,7 @@ import {
   isSdkMcpServerConfig,
   isWildcardExemptFirstPartyMcpServer,
   matchesAnyServerPattern,
+  RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG,
 } from '../config/mcp-server-config.js';
 import type { ToolRegistry } from './tool-registry.js';
 import {
@@ -63,9 +64,9 @@ export {
   MCP_BUDGET_REARM_FRACTION,
   MCP_BUDGET_WARN_FRACTION,
 } from './mcp-workspace-budget.js';
+export { RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG } from '../config/mcp-server-config.js';
 
 const debugLogger = createDebugLogger('MCP');
-export const RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG = '__qwenRuntimeMcpIfAbsent';
 
 /**
  * Configuration for MCP health monitoring
@@ -1331,6 +1332,7 @@ export class McpClientManager {
         if (!result?.restarted) {
           throw new Error(`Failed to reconnect MCP server '${serverName}'`);
         }
+        this.eventEmitter?.emit('mcp-client-update', this.clients);
       }
       return;
     }
@@ -1941,34 +1943,7 @@ export class McpClientManager {
               }
               return;
             }
-            //
-            // subscribe to entry-level events so a `'failed'` event
-            // (entry's restart hit reconnect-budget exhaustion →
-            // terminal failure → entry removed from `pool.entries`)
-            // evicts our stale handle.
-            //
-            // Keep a NAMED listener and unregister it on
-            // 'failed' BEFORE deleting from `pooledConnections`. Pre-
-            // fix the anonymous arrow stayed attached to the entry's
-            // EventEmitter even after we deleted from
-            // `pooledConnections` — the listener's closure pinned
-            // `this` (manager) and `conn` (PooledConnection wrapper),
-            // making cleanup depend on whole-object GC. With named +
-            // self-unregister, the listener detaches as soon as the
-            // 'failed' event fires.
-            //
-            // Idempotent — a second 'failed' event on the same id
-            // is a no-op via `get(name) === conn` guard;
-            // `releaseAllPooledConnections` / `stop` also call
-            // `conn.release()` independently.
-            const onFailed = (e: import('./mcp-pool-events.js').PoolEvent) => {
-              if (e.kind !== 'failed') return;
-              if (this.pooledConnections.get(name) === conn) {
-                this.pooledConnections.delete(name);
-              }
-              conn.off('event', onFailed);
-            };
-            conn.on('event', onFailed);
+            this.attachPooledConnectionLifecycle(name, conn);
             this.pooledConnections.set(name, conn);
             if (this.clients.has(name)) {
               await this.releaseShadowedDirectClient(name);
@@ -2027,6 +2002,30 @@ export class McpClientManager {
     // Same settled-registry report as the per-session bulk pass (#12435).
     warnOnUnmatchedEagerToolEntries(cliConfig);
     warnOnUnmatchedDisabledToolEntries(cliConfig);
+  }
+
+  private attachPooledConnectionLifecycle(
+    name: string,
+    conn: import('./mcp-pool-entry.js').PooledConnection,
+  ): void {
+    // Keep a named listener so terminal 'failed' detaches immediately rather
+    // than pinning `this` and `conn` on the entry emitter until GC.
+    const onPoolEvent = (e: import('./mcp-pool-events.js').PoolEvent) => {
+      if (e.kind === 'failed') {
+        if (this.pooledConnections.get(name) === conn) {
+          this.pooledConnections.delete(name);
+          this.eventEmitter?.emit('mcp-client-update', this.clients);
+        }
+        conn.off?.('event', onPoolEvent);
+        return;
+      }
+      if (e.kind === 'reconnected') {
+        if (this.pooledConnections.get(name) === conn) {
+          this.eventEmitter?.emit('mcp-client-update', this.clients);
+        }
+      }
+    };
+    conn.on('event', onPoolEvent);
   }
 
   private releaseAllPooledConnections(): void {
@@ -2216,6 +2215,8 @@ export class McpClientManager {
       this.isReconnecting.delete(serverName);
       this.serverDiscoveryPromises.delete(serverName);
       this.eventEmitter?.emit('mcp-client-update', this.clients);
+    } else if (pooled) {
+      this.eventEmitter?.emit('mcp-client-update', this.clients);
     }
     if (this.getServerMutationEpoch(serverName) !== expectedEpoch) return;
     // explicit operator-driven disconnect releases the budget
@@ -2237,12 +2238,34 @@ export class McpClientManager {
   }
 
   getServerInstructions(): Map<string, string> {
+    // Deliberately NOT filtered on CONNECTED: a transient transport blip
+    // (`onerror`, or a discovery list failure) flips status to DISCONNECTED
+    // while keeping the negotiated text. Dropping it here would make
+    // `queueMcpServerInstructionsReminder` forget the announcement and
+    // re-inject identical instructions as a fresh reminder on every reconnect.
+    // Genuinely gone servers are already absent: disconnect and failed connect
+    // clear `instructions`, terminal pool failure evicts the entry, and
+    // operator disable is filtered below.
     const instructions = new Map<string, string>();
-    for (const [serverName, client] of this.clients) {
+    // One rule for both seating modes so a future change cannot apply to only
+    // one of them.
+    const collect = (
+      serverName: string,
+      client: { getInstructions(): string | undefined },
+    ) => {
+      if (this.cliConfig.isMcpServerDisabled?.(serverName)) {
+        return;
+      }
       const serverInstructions = client.getInstructions();
       if (serverInstructions) {
         instructions.set(serverName, serverInstructions);
       }
+    };
+    for (const [serverName, client] of this.clients) {
+      collect(serverName, client);
+    }
+    for (const [serverName, conn] of this.pooledConnections) {
+      collect(serverName, conn.client);
     }
     return instructions;
   }
@@ -3608,10 +3631,12 @@ export class McpClientManager {
           }
           throw new SupersededPoolAcquireError(name);
         }
+        this.attachPooledConnectionLifecycle(name, conn);
         this.pooledConnections.set(name, conn);
         for (const token of replacedSdkHolds) {
           this.releasePoolSdkBudgetHold(name, token);
         }
+        this.eventEmitter?.emit('mcp-client-update', this.clients);
         toolCount = conn.toolsSnapshot.length;
       } else {
         // Standalone mode: create a per-session McpClient
@@ -3797,6 +3822,8 @@ export class McpClientManager {
         this.clients.delete(name);
         this.eventEmitter?.emit('mcp-client-update', this.clients);
       }
+    } else if (poolConn) {
+      this.eventEmitter?.emit('mcp-client-update', this.clients);
     }
 
     // Cleanup: tool registry, prompts, resources, status, health check,

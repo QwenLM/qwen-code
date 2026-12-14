@@ -20,6 +20,8 @@ import { CHANNEL_CONTROL_DEFAULT_TIMEOUT_MS } from '@qwen-code/acp-bridge/channe
 import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
 import { DaemonAuthFlow } from './DaemonAuthFlow.js';
 import { DaemonEtagCache } from './etag-cache.js';
+import { normalizePendingPromptLimit } from './pending-prompt-limit.js';
+export { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 import { postDaemonJsonNoTimeout } from './restJson.js';
 import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
 import type {
@@ -137,6 +139,7 @@ import type {
   DaemonSessionToolCalls,
   DaemonSessionTranscriptPage,
   DaemonSessionTranscriptPageOptions,
+  DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexPage,
   DaemonSessionTurnIndexPageOptions,
   DaemonSessionTurnHooksPageOptions,
@@ -527,8 +530,6 @@ const WORKSPACE_RUNTIME_ENSURE_TIMEOUT_MS =
   WORKSPACE_RUNTIME_ENSURE_SERVER_DEADLINE_MS +
   WORKSPACE_RUNTIME_ENSURE_CLIENT_HEADROOM_MS;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
-// Keep in sync with acp-bridge bridge.ts and CLI serve/server.ts.
-const DEFAULT_MAX_PENDING_PROMPTS_PER_SESSION = 5;
 // Server deadline + headroom so the client never races the daemon's own budget.
 const MCP_RESTART_DEFAULT_TIMEOUT_MS =
   MCP_RESTART_SERVER_DEADLINE_MS + MCP_RESTART_CLIENT_HEADROOM_MS;
@@ -541,19 +542,6 @@ function normalizePermissionRuleInput(rule: string): string {
     throw new Error('rule must be a non-empty string');
   }
   return trimmed;
-}
-
-export function normalizePendingPromptLimit(
-  value: number | null | undefined,
-): number {
-  if (value === undefined) return DEFAULT_MAX_PENDING_PROMPTS_PER_SESSION;
-  if (value === null || value === 0 || value === Infinity) {
-    return Infinity;
-  }
-  if (!Number.isInteger(value) || value < 0) {
-    throw new TypeError('bad maxPendingPromptsPerSession');
-  }
-  return value;
 }
 
 /**
@@ -932,6 +920,8 @@ export class DaemonClient {
    * REST+SSE behavior with zero breaking changes.
    */
   readonly transport: DaemonTransport;
+  /** Older SDKs drop `daemon` when sending. The server is checked separately. */
+  readonly supportsLinkedSubSessionSend = true;
   // Lazy singleton so clients that never touch auth pay no allocation cost.
   // Exposed via the readonly `auth` accessor below.
   private _authFlow?: DaemonAuthFlow;
@@ -4074,6 +4064,18 @@ export class DaemonClient {
     );
   }
 
+  getSessionTurnChapterTitle(
+    sessionId: string,
+    chapter: DaemonSessionTurnChapterTitleRequest,
+    clientId?: string,
+  ): Promise<{ title: string | null }> {
+    return this.jsonRequest(
+      `/session/${urlEncode(sessionId)}/turn-chapter-title`,
+      'POST /session/:id/turn-chapter-title',
+      { method: 'POST', body: chapter, clientId, mode: 'rest' },
+    );
+  }
+
   async resolveSubagentSession(
     sessionId: string,
     subagentRef: string,
@@ -4462,18 +4464,22 @@ export class DaemonClient {
     req: SendToSubSessionRequest,
     clientId?: string,
   ): Promise<DaemonSubSessionSendResult> {
+    const { prompt, daemon, workspace, targetSessionId } = req;
+    if (daemon !== undefined) {
+      if (typeof daemon !== 'string' || !daemon.trim()) {
+        throw new TypeError('daemon must be a non-empty link name');
+      }
+      if (typeof workspace !== 'string' || !workspace.trim()) {
+        throw new TypeError('A linked send requires a workspace');
+      }
+      await this.requireCapability('session_sub_session_send_daemon');
+    }
     return await this.fetchWithTimeout(
       `${this.baseUrl}/session/${urlEncode(sessionId)}/sub-sessions`,
       {
         method: 'POST',
         headers: this.headers({ 'Content-Type': 'application/json' }, clientId),
-        body: JSON.stringify({
-          prompt: req.prompt,
-          ...(req.workspace !== undefined ? { workspace: req.workspace } : {}),
-          ...(req.targetSessionId !== undefined
-            ? { targetSessionId: req.targetSessionId }
-            : {}),
-        }),
+        body: JSON.stringify({ prompt, daemon, workspace, targetSessionId }),
       },
       async (res) => {
         if (!res.ok) {

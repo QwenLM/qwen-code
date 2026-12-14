@@ -158,7 +158,31 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Same merged tree at a26e5c3f13b, measured on this host's Node 26 build;
 // the earlier ledger rows pin CI build lanes where available, so the next
 // reference-build lane measurement is the portable figure for this head.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_196_089;
+// Sub-session stack view + base + lifecycle merged onto main 81b256a5e1.
+// Main alone measured 2,197,844 JS bytes (its row below); the merged tree
+// measures 2,198,703 on this host's Node 22.23.3, component CSS 1,958,696.
+// The +859 is the catalog store's session-scoped workspace-page peek plus the
+// stack catalog keys that survive the transcript stub — all stack view and
+// lifecycle copy stays behind the stub. Re-tracked to the merged measurement
+// with the same 713 / 1,713 byte margins; re-measure in CI before trusting it.
+// Main 270bb760ac measures 2,198,643 JS bytes (CI run 49137140822). Managed
+// tool-card details (#20386: missing-data notes, the edit/write text fallback
+// and two catalog keys) add 1,414: 2,197,239 against 2,198,653 on base
+// cb47df9f43 (CI runs 49076204862 and 49137421770); merged onto main
+// 87934284a4 the tree measures 2,200,057 (CI run 49199111404). Main
+// e6d3557045 alone measures 2,198,703 and the merged tree 2,200,117, the same
+// +1,414, locally on Node 22.22.2 with FORBIDDEN_DOCUMENT_INPUTS passing.
+// Re-track with the same 713 / 1,713 margins.
+//
+// PR #20444 (compact mobile turn headers merged onto main 7c4d944c0fe0):
+// single-path monochrome category icons, narrow two-row TurnCollapseLabel with
+// right-aligned duration and cache-percentage tokens, structured tool summary
+// entries, and zh-CN compact tool labels (interactive trajectory compact
+// strings stay behind trajectory/window-messages.transcript-stub.ts) measure
+// 2,205,153 JS bytes identically on host Node 26.12.1 and container Node
+// 22.23.5, with identical third-party inputs and FORBIDDEN_DOCUMENT_INPUTS
+// passing. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_205_153;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

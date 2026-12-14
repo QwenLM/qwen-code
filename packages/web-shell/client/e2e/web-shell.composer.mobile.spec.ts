@@ -1472,6 +1472,8 @@ test('mobile @ shortcut opens the reference menu at the selection @smoke', async
     .locator('[data-web-shell-mobile-editing-actions]')
     .getByRole('button', { name: 'Insert @', exact: true });
 
+  await expect(insertAt).toBeHidden();
+  await textarea.tap();
   await insertAt.tap();
   await expect(textarea).toHaveValue('@');
   await expect(textarea).toBeFocused();
@@ -2064,6 +2066,8 @@ test('iPad touch composer shares the single editing row with workspace and git w
   await expect(chevron).toHaveCSS('width', '9px');
   await expect(chevron).toHaveCSS('height', '9px');
   await expect(expand.locator('svg')).toHaveCSS('width', '18px');
+  await page.locator(COMPOSER_TEXTAREA).tap();
+  await expect(caretUp).toBeVisible();
   const workspaceBox = (await workspace.boundingBox())!;
   const branchBox = (await branch.boundingBox())!;
   const caretUpBox = (await caretUp.boundingBox())!;
@@ -2113,6 +2117,12 @@ test('ordinary branch picker preserves an unconfirmed New Branch draft across mo
 
   for (const width of [528, 390]) {
     await page.setViewportSize({ width, height: 844 });
+    await expect(
+      page.locator('[data-web-shell-mobile-editing-actions]'),
+    ).toHaveAttribute(
+      'data-mobile-layout',
+      width === 528 ? 'medium' : 'narrow',
+    );
     await expect(newBranchInput).toBeVisible();
     await expect(newBranchInput).toHaveValue('feature/preserved-across-tier');
   }
@@ -2121,6 +2131,9 @@ test('ordinary branch picker preserves an unconfirmed New Branch draft across mo
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
   await expect(newBranchInput).toHaveCount(0);
+  await expect(
+    page.locator('[data-web-shell-branch-picker-sheet]'),
+  ).toHaveCount(0);
   await branchChip.tap();
   await expect(page.getByRole('button', { name: 'New Branch…' })).toBeVisible();
   await expect(newBranchInput).toHaveCount(0);
@@ -2161,7 +2174,8 @@ for (const width of [240, 310, 320, 345, 390, 460, 480]) {
     });
 
     await expect(workspace).toBeVisible({ timeout: 10_000 });
-    const idleEditingHeight = (await editingKeys.boundingBox())!.height;
+    const idleEditingHeight = (await editingKeys.boundingBox())?.height;
+    if (width < 460) await expect(editingKeys).toBeHidden();
 
     const workspaceBeforeTap = (await workspace.boundingBox())!;
     expect(workspaceBeforeTap.height).toBeGreaterThanOrEqual(44);
@@ -2242,9 +2256,13 @@ for (const width of [240, 310, 320, 345, 390, 460, 480]) {
     await textarea.tap();
     await expect(keyboard).toBeVisible();
     const focusedEditingHeight = (await editingKeys.boundingBox())!.height;
-    expect(
-      Math.abs(focusedEditingHeight - idleEditingHeight),
-    ).toBeLessThanOrEqual(1);
+    if (width >= 460) {
+      expect(
+        Math.abs(focusedEditingHeight - idleEditingHeight!),
+      ).toBeLessThanOrEqual(1);
+    } else {
+      expect(focusedEditingHeight).toBeGreaterThan(0);
+    }
 
     await expectInlineEditingKeysUsable(actions, editingKeys, width);
 
@@ -2747,8 +2765,6 @@ test('mobile composer collapses to reclaim reading height, preserves draft, and 
   const textarea = page.locator(COMPOSER_TEXTAREA);
   await expect(messageList).toContainText('Detailed answer 12');
 
-  const expandedListHeight = (await messageList.boundingBox())!.height;
-
   // Focus textarea -> slot 6 shows Hide keyboard.
   await textarea.fill('unsent reading draft');
   const hideKeyboard = page.getByRole('button', {
@@ -2782,6 +2798,7 @@ test('mobile composer collapses to reclaim reading height, preserves draft, and 
   });
 
   // Second tap collapses the composer to reclaim reading height.
+  const expandedListHeight = (await messageList.boundingBox())!.height;
   await collapseButton.tap();
   await expect(composer).toBeHidden();
   const expandButton = page.locator(

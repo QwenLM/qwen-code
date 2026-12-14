@@ -133,6 +133,12 @@ public final class DefaultManagedExtensionPermissionPolicy implements ManagedExt
             Map.entry("create_sub_session", "create_sub_session"),
             Map.entry("CreateSubSession", "create_sub_session"),
             Map.entry("CreateSubSessionTool", "create_sub_session"),
+            Map.entry("list_sub_sessions", "list_sub_sessions"),
+            Map.entry("ListSubSessions", "list_sub_sessions"),
+            Map.entry("ListSubSessionsTool", "list_sub_sessions"),
+            Map.entry("wait_sub_sessions", "wait_sub_sessions"),
+            Map.entry("WaitSubSessions", "wait_sub_sessions"),
+            Map.entry("WaitSubSessionsTool", "wait_sub_sessions"),
             Map.entry("list_agents", "list_agents"),
             Map.entry("ListAgents", "list_agents"),
             Map.entry("ListAgentsTool", "list_agents"),
@@ -208,7 +214,9 @@ public final class DefaultManagedExtensionPermissionPolicy implements ManagedExt
             Map.entry("request_shutdown", "request_shutdown"),
             Map.entry("RequestShutdown", "request_shutdown"),
             Map.entry("display_image", "display_image"),
-            Map.entry("DisplayImage", "display_image"));
+            Map.entry("DisplayImage", "display_image"),
+            Map.entry("prune_tool_result", "prune_tool_result"),
+            Map.entry("PruneToolResult", "prune_tool_result"));
 
     private static final Set<String> SHELL_CANONICAL_TOOLS = Set.of("run_shell_command", "monitor");
     private static final Set<String> READ_TOOLS = Set.of(

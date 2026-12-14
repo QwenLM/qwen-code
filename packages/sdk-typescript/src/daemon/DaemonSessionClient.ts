@@ -38,6 +38,7 @@ import type {
   DaemonSessionAttachmentReference,
   DaemonSessionTranscriptPage,
   DaemonSessionTranscriptPageOptions,
+  DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexPage,
   DaemonSessionTurnIndexPageOptions,
   DaemonSessionGenerationEvent,
@@ -1441,6 +1442,16 @@ export class DaemonSessionClient {
     });
   }
 
+  getTurnChapterTitle(
+    chapter: DaemonSessionTurnChapterTitleRequest,
+  ): Promise<{ title: string | null }> {
+    return this.client.getSessionTurnChapterTitle(
+      this.sessionId,
+      chapter,
+      this.clientId,
+    );
+  }
+
   removePendingPrompt(
     promptId: string,
   ): Promise<DaemonRemovePendingPromptResult> {
@@ -1493,6 +1504,17 @@ export class DaemonSessionClient {
               ? { reason: value.reason }
               : {}),
           };
+        }
+        // Web Shell uses the captured capability's identity to reject stale
+        // owners. An equivalent context refresh must not invalidate a click.
+        const current = this.session.generatedUi;
+        if (
+          generatedUi?.enabled === true &&
+          current?.version === 1 &&
+          current.enabled === true &&
+          current.reason === generatedUi.reason
+        ) {
+          return status;
         }
         this.updateGeneratedUi(generatedUi);
       }

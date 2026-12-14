@@ -26,7 +26,7 @@
 // carried this change; the classifier script and its tests were left in
 // place so that stays a revert.
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -36,6 +36,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -283,15 +284,6 @@ describe('raw JUnit report retention', () => {
     // on every full-profile lane inside a job holding `checks: write`, so a
     // relaxation to a mutable tag must not pass unnoticed.
     expect(upload.uses).toMatch(/^actions\/upload-artifact@[0-9a-f]{40}$/);
-    // `*` does not cross `/`, so a single-level pattern cannot reach a
-    // nested workspace's report (packages/channels/base/junit.xml); `**`
-    // keeps every depth. Both workspace trees report: the side lane runs
-    // integrations/* too. The globber follows symlinks, and pnpm links each
-    // workspace into its dependents' node_modules, so the exclusion keeps
-    // every report from being packed once per link.
-    expect(upload.with.path).toBe(
-      'packages/**/junit.xml\nintegrations/**/junit.xml\n!**/node_modules/**\n',
-    );
     expect(upload.with['retention-days']).toBe(7);
     expect(upload.with['if-no-files-found']).toBe('ignore');
   });
@@ -318,13 +310,10 @@ describe('raw JUnit report retention', () => {
     const unitTests = steps.find((step) => step.id === 'unit_tests');
     expect(publisher['continue-on-error']).toBe(true);
     expect(publisher.with['fail-on-error']).toBe('false');
-    // The badge reads the same reports as the artifact upload, but it cannot
-    // copy that step's pattern: this action splits `path` on commas and globs
-    // each segment on its own, so `!**/node_modules/**` is a no-op segment and
-    // every pnpm link copy counts. List each workspace depth explicitly
-    // instead (flat packages, packages/channels/*, the cua-driver tree and
-    // integrations/*); the scripts suite checks the set against the workspace
-    // declarations.
+    // The actions accept different separators for the same bounded paths.
+    expect(upload.with.path.trim().split('\n')).toEqual(
+      publisher.with.path.split(','),
+    );
     expect(publisher.with.path).toBe(
       'packages/*/junit.xml,packages/channels/*/junit.xml,packages/cua-driver/typescript/junit.xml,integrations/*/junit.xml',
     );
@@ -429,6 +418,18 @@ it('skips every build-consuming shard step when test_build failed', () => {
   }
 });
 
+it('keeps the Chrome package scan on shard one for full and extension builds', () => {
+  const scan = ci.jobs.test.steps.find(
+    (step) => step.name === 'Package and scan Chrome extension artifacts',
+  );
+  expect(scan.if).toContain(
+    "matrix.shard == 1 && (needs.classify_pr.outputs.isolated_workspace == '' || needs.classify_pr.outputs.isolated_workspace == 'packages/chrome-extension')",
+  );
+  expect(scan.run).toContain(
+    'npm -w packages/chrome-extension run scan:artifacts',
+  );
+});
+
 it('keeps every blocking test_build step under the job ceiling', () => {
   // The job cap cancels the job, and a cancelled job skips the failure-gated
   // collectors at the end — the file they upload is the reason this job has
@@ -513,9 +514,12 @@ it('pins the build-to-shard artifact handoff on both ends', () => {
   // The shards install with QWEN_SKIP_PREPARE and never build packages/*/dist
   // themselves, so the archive must define the tree with the same path list
   // `pack` uses — a local copy that drifts ships a tree nothing tested.
-  const archive = built.get('Archive the built tree').run;
-  expect(archive).toContain('node scripts/ci-build-cache.mjs paths');
-  expect(archive).not.toContain('git ls-files');
+  const archive = built.get('Archive the built tree');
+  expect(archive.env.PACK_OUTCOME).toBe(
+    `\${{ steps.${built.get('Pack the build cache').id}.outcome }}`,
+  );
+  expect(archive.run).toContain('node scripts/ci-build-cache.mjs paths');
+  expect(archive.run).not.toContain('git ls-files');
 
   // Four coupled literals tie the producer to the consumers. Renaming any one
   // fails both shards at unpack after a full build, on the required
@@ -539,11 +543,16 @@ it('pins the build-to-shard artifact handoff on both ends', () => {
   );
 });
 
-it
-  .skipIf(process.platform === 'win32')
-  .each(['test', 'web_shell_e2e_smoke', 'integration_no_ak'])(
-  'refreshes host assets on older PR checkouts in %s',
-  (job) => {
+it.skipIf(process.platform === 'win32').each([
+  ['test', 'pull_request', true],
+  ['test', 'merge_group', true],
+  ['test', 'workflow_dispatch', false],
+  ['test', 'push', false],
+  ['web_shell_e2e_smoke', 'pull_request', false],
+  ['integration_no_ak', 'pull_request', false],
+])(
+  'restores host assets and build timestamps in %s on %s',
+  (job, event, fresh) => {
     const root = mkdtempSync(join(tmpdir(), 'ci-host-assets-'));
     try {
       mkdirSync(join(root, 'scripts'));
@@ -563,6 +572,7 @@ export function copyOpenTuiAssets() {
       );
       writeFileSync(join(root, 'host-native.so'), 'consumer-host');
       writeFileSync(join(root, 'dist', 'cli.js'), 'built-bundle');
+      utimesSync(join(root, 'dist', 'cli.js'), 1, 1);
       writeFileSync(
         join(root, 'dist', 'opentui-assets', 'native.so'),
         'build-host',
@@ -584,9 +594,14 @@ export function copyOpenTuiAssets() {
       );
       execFileSync('bash', ['-e', '-o', 'pipefail', '-c', unpack.run], {
         cwd: root,
-        env: { ...process.env, RUNNER_TEMP: runnerTemp },
+        env: {
+          ...process.env,
+          RUNNER_TEMP: runnerTemp,
+          GITHUB_EVENT_NAME: event,
+        },
       });
 
+      expect(statSync(join(root, 'dist', 'cli.js')).mtimeMs > 1000).toBe(fresh);
       expect(readFileSync(join(root, 'dist', 'cli.js'), 'utf8')).toBe(
         'built-bundle',
       );
@@ -1686,6 +1701,33 @@ describe('post-merge push lane', () => {
     }
   });
 
+  it.each([
+    [
+      'Check package boundaries',
+      [
+        'check:desktop-isolation',
+        'check:tui-dep-direction',
+        'check:serve-boundary',
+      ],
+    ],
+    ['Run shellcheck and yamllint', ['--shellcheck', '--yamllint']],
+  ])('joins every check in %s and propagates any failure', (name, commands) => {
+    const { run } = stepOf('lint_and_static', name);
+    for (const failed of ['', ...commands]) {
+      const script = `npm() { echo "$2"; test "$2" != "$failed"; }
+node() { npm run "$2"; }
+${run}`;
+      const result = spawnSync('bash', ['-eo', 'pipefail', '-c', script], {
+        env: { ...process.env, failed },
+        encoding: 'utf8',
+      });
+      expect(result.stdout.trim().split('\n').sort()).toEqual(
+        [...commands].sort(),
+      );
+      expect(result.status, result.stderr).toBe(failed ? 1 : 0);
+    }
+  });
+
   it('keeps the moved lint/static payload present, gated, and out of test', () => {
     // The shared-prelude equality above only sees the name INTERSECTION; the
     // lint/static steps — the payload this job exists to run — were pinned
@@ -1704,14 +1746,11 @@ describe('post-merge push lane', () => {
       ratchetStep,
       'Audit critical runtime dependencies',
       'Check lockfile',
-      'Check desktop workspace isolation',
-      'Check TUI dependency direction',
-      'Check serve package boundary',
+      'Check package boundaries',
       'Install linters',
       'Run ESLint',
       'Run actionlint',
-      'Run shellcheck',
-      'Run yamllint',
+      'Run shellcheck and yamllint',
       'Run Prettier',
       'Run sensitive keyword linter',
       'Run i18n check',
@@ -1790,6 +1829,19 @@ describe('post-merge push lane', () => {
     expect(
       [...stepByName.keys()].filter((name) => ratchetOrder.includes(name)),
     ).toEqual(ratchetOrder);
+    const tsFileSizeStep = stepByName.get(ratchetStep);
+    // Whole literal, not a substring: the step is pull_request-only, so a
+    // `github.event.before` or `merge_group.base_sha` arm here would mean a
+    // post-merge run reached it with PR_NUMBER empty and the bypass label it
+    // depends on unreachable.
+    expect(tsFileSizeStep?.env?.BASE_SHA).toBe(
+      '${{ github.event.pull_request.base.sha }}',
+    );
+    expect(tsFileSizeStep?.env?.HEAD_SHA).toBe(
+      '${{ github.event.pull_request.head.sha }}',
+    );
+    expect(tsFileSizeStep?.env?.PR_NUMBER).toContain('pull_request.number');
+    expect(tsFileSizeStep?.env?.GITHUB_TOKEN).toContain('secrets.GITHUB_TOKEN');
     // Runner-local Prettier cache under XDG_CACHE_HOME replaces actions/cache:
     // cross-runner restores miss prettier --experimental-cli's absolute-path
     // cacheVersion and recursive hashFiles('**/...') globs cost ~34s per run.
@@ -1849,14 +1901,11 @@ describe('post-merge push lane', () => {
       [ratchetStep]: 'node scripts/ts-file-size-ratchet.mjs',
       'Audit critical runtime dependencies': 'npm run audit:runtime:critical',
       'Check lockfile': 'npm run check:lockfile',
-      'Check desktop workspace isolation': 'npm run check:desktop-isolation',
-      'Check TUI dependency direction': 'npm run check:tui-dep-direction',
-      'Check serve package boundary': 'npm run check:serve-boundary',
+      'Check package boundaries': 'npm run check:serve-boundary &',
       'Install linters': 'node scripts/lint.js --setup',
       'Run ESLint': 'node scripts/lint.js --eslint',
       'Run actionlint': 'node scripts/lint.js --actionlint',
-      'Run shellcheck': 'node scripts/lint.js --shellcheck',
-      'Run yamllint': 'node scripts/lint.js --yamllint',
+      'Run shellcheck and yamllint': 'node scripts/lint.js --shellcheck &',
       'Run Prettier': 'node scripts/lint.js --prettier',
       'Run sensitive keyword linter':
         'node scripts/lint.js --sensitive-keywords',
@@ -1874,7 +1923,7 @@ describe('post-merge push lane', () => {
     ).toEqual([...FULL_PAYLOAD].sort());
     // Whole literal, not the `ci_profile == 'full'` substring filtered above:
     // an appended `&&` clause still matches that substring while dropping the
-    // step from the unattended post-merge lane. Fourteen gates are identical;
+    // step from the unattended post-merge lane. Most gates are identical;
     // Run Prettier also runs on docs_only and github_ci_only, because the
     // post-merge push lint checks every file with the lockfile's Prettier and
     // a profile that skips this lane lets a formatting-only break merge green
@@ -1886,7 +1935,11 @@ describe('post-merge push lane', () => {
     // documentation-only change contains nothing ESLint opens. Both widened
     // gates still contain the `ci_profile == 'full'` substring, so both stay
     // in FULL_PAYLOAD above; only the literals differ. The TypeScript size
-    // check excludes Java-only changes, which use the full lint profile.
+    // check excludes Java-only changes, which use the full lint profile. It is
+    // also the one payload step deliberately narrowed to `pull_request`: it
+    // budgets growth per PR, `PR_NUMBER` (its only bypass source) exists on no
+    // other event, and a post-merge push spanning two compliant PRs would add
+    // their budgets together and redden main with no way to clear it.
     const FULL_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}";
     const PRETTIER_GATE =
@@ -1895,7 +1948,7 @@ describe('post-merge push lane', () => {
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}";
     const PROFILE_GATES = {
       [ratchetStep]:
-        "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}",
+        "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}",
       'Run Prettier': PRETTIER_GATE,
       'Run ESLint': ESLINT_GATE,
     };

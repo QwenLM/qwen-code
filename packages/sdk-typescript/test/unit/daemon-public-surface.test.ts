@@ -129,6 +129,8 @@ import type {
   DaemonRestartRecoveryBatchResult,
   DaemonRestartRecoveryContinueRequest,
   DaemonRestartRecoveryContinueResult,
+  DaemonSessionTurnChapter,
+  DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexEntry,
   DaemonSessionTurnIndexPage,
   DaemonSessionTurnIndexPageOptions,
@@ -401,7 +403,12 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     expectTypeOf<DaemonStandaloneCreationRecovery>().not.toBeNever();
     expectTypeOf<DaemonSessionRestoreStrategy>().not.toBeNever();
     expectTypeOf<DaemonSessionTurnIndexEntry>().not.toBeNever();
-    expectTypeOf<DaemonSessionTurnIndexPage>().not.toBeNever();
+    expectTypeOf<DaemonSessionTurnIndexPage['chapters']>().toEqualTypeOf<
+      DaemonSessionTurnChapter[] | undefined
+    >();
+    expectTypeOf<
+      DaemonSessionTurnChapterTitleRequest['chapterTimeZone']
+    >().toEqualTypeOf<string>();
     expectTypeOf<DaemonSessionTurnIndexPageOptions>().not.toBeNever();
   });
 
@@ -919,6 +926,15 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
       | 'rejected'
       | 'error'
     >();
+    expectTypeOf<DaemonRestartRecoveryContinueResult['reason']>().toEqualTypeOf<
+      'restore_in_progress' | 'awaiting_abandoned_cleanup' | undefined
+    >();
+    expectTypeOf<
+      DaemonRestartRecoveryContinueResult['retryable']
+    >().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<
+      DaemonRestartRecoveryContinueResult['retryAfterSeconds']
+    >().toEqualTypeOf<number | undefined>();
     expectTypeOf<DaemonClient['getRestartRecoveries']>().toEqualTypeOf<
       (
         request: DaemonRestartRecoveryBatchRequest,
@@ -1188,6 +1204,12 @@ it('mirrors runtime.diskSpace as an additive optional member', () => {
     readonly DaemonDiskSpaceMountSnapshot[]
   >();
   expectTypeOf<DaemonDiskSpaceMountSnapshot['sampledAtMs']>().toEqualTypeOf<
+    number | undefined
+  >();
+  expectTypeOf<
+    DaemonDiskSpaceMountSnapshot['inodesSampledAtMs']
+  >().toEqualTypeOf<number | undefined>();
+  expectTypeOf<DaemonDiskSpaceSnapshot['tickSampledAtMs']>().toEqualTypeOf<
     number | undefined
   >();
 });

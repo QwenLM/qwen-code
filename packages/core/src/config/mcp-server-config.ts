@@ -227,3 +227,5 @@ export function isMcpServerExcludedForConfig(
     findBlockingMcpExcludedPatterns(name, excludedPatterns, options).length > 0
   );
 }
+
+export const RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG = '__qwenRuntimeMcpIfAbsent';
