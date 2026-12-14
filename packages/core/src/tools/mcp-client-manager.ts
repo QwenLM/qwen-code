@@ -2448,6 +2448,9 @@ export class McpClientManager {
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(async () => {
         timedOut = true;
+        // The attempt may still be pending; a later reconnect must not
+        // inherit this timer's start.
+        forgetStart();
         // CRITICAL: rejecting `runWithDiscoveryTimeout` does NOT cancel
         // the underlying `discoverMcpToolsForServer` — it keeps trying
         // to `connect()` / `discover()`, and if the slow server

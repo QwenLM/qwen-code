@@ -1021,6 +1021,30 @@ describe('McpClientManager', () => {
     );
   });
 
+  it('forgets the timer start when the timer fires before the task settles', async () => {
+    const manager = mkManager({
+      config: mkConfig(() => ({ 'test-server': {} })),
+    });
+    const run = (
+      manager as unknown as {
+        runWithDiscoveryTimeout: (
+          n: string,
+          c: unknown,
+          fn: () => Promise<void>,
+        ) => Promise<void>;
+      }
+    ).runWithDiscoveryTimeout.bind(manager);
+    const hung = deferred();
+    await expect(
+      run('test-server', { discoveryTimeoutMs: 100 }, () => hung.promise),
+    ).rejects.toThrow(/timed out/);
+    // The task is still pending here.
+    expect(priv(manager, 'discoveryTimerStarts').has('test-server')).toBe(
+      false,
+    );
+    hung.resolve();
+  });
+
   it('should replace an existing client when re-discovering a server', async () => {
     const firstClient = mkClient({ disconnect: resolved() });
     const secondClient = mkClient({ disconnect: resolved() });
