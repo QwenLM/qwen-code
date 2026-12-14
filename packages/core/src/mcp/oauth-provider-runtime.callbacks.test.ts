@@ -143,37 +143,45 @@ describe('MCPOAuthProvider callback binding and liveness', () => {
     );
   });
 
-  it('honours an explicit port on a loopback redirectUri', async () => {
-    const probe = await startHttpServer((_, res) => res.end());
-    const loopbackPort = probe.port;
-    await probe.close();
+  it.each([
+    ['localhost', 'localhost'],
+    ['a loopback alias address', '127.0.0.2'],
+    ['an IPv6 loopback', '[::1]'],
+    ['a .localhost subdomain', 'app.localhost'],
+  ] as const)(
+    'honours an explicit port on a loopback redirectUri: %s',
+    async (_label, host) => {
+      const probe = await startHttpServer((_, res) => res.end());
+      const loopbackPort = probe.port;
+      await probe.close();
 
-    const listenCalls = stubListenWithoutBinding();
-    const events = new EventEmitter();
-    const authUrls: string[] = [];
-    events.on(OAUTH_AUTH_URL_EVENT, (url: string) => authUrls.push(url));
+      const listenCalls = stubListenWithoutBinding();
+      const events = new EventEmitter();
+      const authUrls: string[] = [];
+      events.on(OAUTH_AUTH_URL_EVENT, (url: string) => authUrls.push(url));
 
-    const provider = new MCPOAuthProvider(new MCPOAuthTokenStorage());
-    const pending = provider.authenticate(
-      'loopback-server',
-      {
-        enabled: true,
-        clientId: 'loopback-client',
-        authorizationUrl: 'https://auth.example.com/authorize',
-        tokenUrl: 'https://auth.example.com/token',
-        redirectUri: `http://localhost:${loopbackPort}/oauth/callback`,
-      },
-      undefined,
-      events,
-    );
-    pending.catch(() => {});
+      const provider = new MCPOAuthProvider(new MCPOAuthTokenStorage());
+      const pending = provider.authenticate(
+        'loopback-server',
+        {
+          enabled: true,
+          clientId: 'loopback-client',
+          authorizationUrl: 'https://auth.example.com/authorize',
+          tokenUrl: 'https://auth.example.com/token',
+          redirectUri: `http://${host}:${loopbackPort}/oauth/callback`,
+        },
+        undefined,
+        events,
+      );
+      pending.catch(() => {});
 
-    await vi.waitFor(() => expect(authUrls).toHaveLength(1));
-    expect(listenCalls[0]).toMatchObject({
-      port: loopbackPort,
-      host: '127.0.0.1',
-    });
-  });
+      await vi.waitFor(() => expect(authUrls).toHaveLength(1));
+      expect(listenCalls[0]).toMatchObject({
+        port: loopbackPort,
+        host: '127.0.0.1',
+      });
+    },
+  );
 
   it('does not advertise the URL or open a browser once the callback timeout settled the flow', async () => {
     let releaseRegistration!: () => void;

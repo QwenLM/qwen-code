@@ -54,8 +54,15 @@ let activeCallbackGeneration = 0;
 
 // In-process single-flight deduplication keyed by token store path + serverName
 // so concurrent getValidToken() refreshes across MCPOAuthProvider instances
-// coalesce into one token-endpoint call.
-const inFlightRefreshes = new Map<string, Promise<string | null>>();
+// coalesce into one token-endpoint call. The entry also carries the failure
+// classification, so a coalesced caller can tell an outage from a revocation
+// instead of escalating a transient failure to interactive re-authentication.
+interface InFlightRefresh {
+  promise: Promise<string | null>;
+  failureKind?: OAuthRefreshFailureKind;
+}
+
+const inFlightRefreshes = new Map<string, InFlightRefresh>();
 
 const NON_RECOVERABLE_REFRESH_ERRORS = new Set([
   'invalid_grant',
@@ -260,7 +267,15 @@ function getRefreshDedupeKey(serverName: string): string {
   return `${Storage.getMcpOAuthTokensPath()}\0${serverName}`;
 }
 
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+function isLoopbackHost(hostname: string): boolean {
+  return (
+    hostname === 'localhost' ||
+    hostname.endsWith('.localhost') ||
+    hostname === '::1' ||
+    hostname === '[::1]' ||
+    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname)
+  );
+}
 
 function resolveCallbackBinding(
   config: MCPOAuthConfig,
@@ -273,7 +288,7 @@ function resolveCallbackBinding(
     // otherwise the public URI flows into the OAuth URLs and we keep listening
     // on the historical local port.
     const port =
-      LOOPBACK_HOSTS.has(parsed.hostname) && parsed.port
+      isLoopbackHost(parsed.hostname) && parsed.port
         ? Number(parsed.port)
         : OAUTH_REDIRECT_PORT;
     return {
@@ -1490,26 +1505,37 @@ export class MCPOAuthProvider {
     const dedupeKey = getRefreshDedupeKey(serverName);
     const existingRefresh = inFlightRefreshes.get(dedupeKey);
     if (existingRefresh) {
-      const reusedToken = await existingRefresh;
+      const reusedToken = await existingRefresh.promise;
       if (
         options?.forceRefreshIfTokenMatches === undefined ||
         reusedToken !== options.forceRefreshIfTokenMatches
       ) {
+        if (reusedToken === null && existingRefresh.failureKind) {
+          options?.onRefreshFailure?.(existingRefresh.failureKind);
+        }
         return reusedToken;
       }
     }
 
+    const entry: InFlightRefresh = { promise: Promise.resolve(null) };
     const refreshPromise = this.refreshTokenWithLock(
       serverName,
       config,
       needsRefresh,
-      options,
+      {
+        ...options,
+        onRefreshFailure: (kind) => {
+          entry.failureKind = kind;
+          options?.onRefreshFailure?.(kind);
+        },
+      },
     ).finally(() => {
-      if (inFlightRefreshes.get(dedupeKey) === refreshPromise) {
+      if (inFlightRefreshes.get(dedupeKey) === entry) {
         inFlightRefreshes.delete(dedupeKey);
       }
     });
-    inFlightRefreshes.set(dedupeKey, refreshPromise);
+    entry.promise = refreshPromise;
+    inFlightRefreshes.set(dedupeKey, entry);
     return await refreshPromise;
   }
 }

@@ -49,7 +49,7 @@
 - **取代与清理**：维护 `activeCallbackServer`、`activeCallbackTimeout`、`activeCallbackReject` 及串行化关闭链 `pendingCallbackClose`。新流程启动时先清空全部模块级引用并同步 reject 旧流程，随后等待真实监听中的 `http.Server` 完成关闭再绑定端口，避免 libuv 异步关闭 fd 引发同端口 `EADDRINUSE`。`waitForCallback` 在创建处立即挂 `.catch(() => {})` 消除 DCR / `openBrowserSecurely()` 窗口的 `unhandledRejection`。`server.on('error')` 通过带所有权判断的 `clearActiveCallback(server)` 同步清理全部活跃引用。
 - **单一存活谓词**：句柄暴露 `isActive()`（`!settled`），由**每一条**结束路径翻转——被取代、5 分钟回调超时、绑定后的 socket 错误。授权 URL / 打开浏览器的代码块以它为门，因此在 DCR 或元数据发现期间就已结束的流程绝不会再宣告 URL 或对着已关闭的监听端口打开浏览器。
 - **动态端口回退**：在 DCR 之前确定绑定策略：
-  - 显式 `config.redirectUri` 且主机为**回环**：严格按其端口和路径监听，遇 `EADDRINUSE` 不回退。
+  - 显式 `config.redirectUri` 且主机为**回环**（`localhost`、`*.localhost`、整个 `127.0.0.0/8` 段、`::1`）：严格按其端口和路径监听，遇 `EADDRINUSE` 不回退。
   - 显式 `config.redirectUri` 且主机为**公网**：文档化的远程/云端部署是把该公网路径反向代理到 `http://127.0.0.1:7777/oauth/callback`，因此本地监听仍保持 `OAUTH_REDIRECT_PORT`，公网 URI 只进入 DCR、授权 URL 与换码请求。若按公网 URI 自身端口监听，会去 bind 回环 `:443`/`:80`（非特权下 `EACCES`，root 下流程卡死），破坏该部署形态。
   - 未配 `redirectUri` 但有预注册 `config.clientId`：监听 `7777`，端口被占时给出清晰的 `EADDRINUSE` 报错。
   - 未配 `redirectUri` 且无预注册 `config.clientId`（走 DCR）：先尝试 `7777`，遇 `EADDRINUSE` 自动回退 `port: 0`（RFC 8252 §7.3）；以实际端口构造 `http://localhost:<port>/oauth/callback` 贯穿 DCR、`buildAuthorizationUrl()` 与 `exchangeCodeForToken()`。
@@ -57,7 +57,7 @@
 
 ### 3. 单飞刷新、拿锁复查与 Compare-Before-Delete（`oauth-provider.ts`）
 
-- **进程内去重**：模块级 `inFlightRefreshes` Map 以 `${Storage.getMcpOAuthTokensPath()}\0${serverName}` 为键，将跨多个 `MCPOAuthProvider` 实例的并发刷新合并为 1 次 token 端点请求。
+- **进程内去重**：模块级 `inFlightRefreshes` Map 以 `${Storage.getMcpOAuthTokensPath()}\0${serverName}` 为键，将跨多个 `MCPOAuthProvider` 实例的并发刷新合并为 1 次 token 端点请求。该条目同时携带失败分类，使合并调用者拿到与发起者相同的 `'transient'` / `'revoked'` 结论，而不会把一次故障升级为交互式重新认证。
 - **跨进程加锁与 double-check**：进入 `withMcpOAuthRefreshLock(serverName, ...)` 后重新读取存储凭据；若另一进程已刷新并持久化有效 token（未过期且不等于 `forceRefreshIfTokenMatches`），直接返回新 token，不再发起重复刷新。
 - **错误分类与 compare-before-delete**：同时解析 JSON（RFC 6749 §5.2）与 `application/x-www-form-urlencoded` 错误响应并抛出 `OAuthTokenRefreshError`。仅 HTTP `400`/`401` 且 `error` 属于 `{invalid_grant, invalid_client, unauthorized_client}` 时视为不可恢复错误。瞬时错误（`5xx`、网络异常、超时、非吊销类错误）绝不删除凭据。不可恢复错误时重读存储，并与本次尝试出发时的**整代凭据**比较——`refreshToken` **且** `accessToken` **且** `expiresAt`。只比 refreshToken 不够：非旋转型 IdP 会保持它不变，同伴刚刷新的凭据会被误判为「未被改动」而被删除。若整代已变化且存储 token 可用，则保留并返回。
 - **降级而非抛出**：`getValidToken()` 承诺返回 token 或 `null`。锁竞争**与**锁基础设施故障（锁目录 `EACCES`/`EROFS`/`ENOTDIR`、`EMFILE`）都记日志并降级为一次实时重读，然后返回 `null`——绝不向上抛出，因为被 reject 的 promise 正是 `inFlightRefreshes` 保存的那个，所有合并调用者都会继承它，并在 SDK 每请求的 `token()` 里暴露原始文件系统错误。

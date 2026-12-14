@@ -273,6 +273,61 @@ describe('MCPOAuthProvider refresh credential safety and lock degradation', () =
     ).resolves.toBe('tok-from-peer');
   });
 
+  it('gives coalesced callers the same transient classification as the initiator', async () => {
+    const storage = new MCPOAuthTokenStorage();
+    let posts = 0;
+    const tokenServer = await startHttpServer(async (req, res) => {
+      if (req.url === '/token') {
+        posts += 1;
+        await readBody(req);
+        // Hold the answer so the second caller coalesces onto the first.
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        res.writeHead(503, { 'Content-Type': 'text/plain' });
+        res.end('authorization server down');
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    cleanups.push(tokenServer.close);
+
+    await storage.saveToken(
+      'coalesced-outage-server',
+      {
+        accessToken: 'tok-1',
+        refreshToken: 'rt-keep',
+        tokenType: 'Bearer',
+        expiresAt: Date.now() + 3_600_000,
+      },
+      'co-client',
+      `${tokenServer.baseUrl}/token`,
+      'https://mcp.example/mcp',
+    );
+
+    const provider = new MCPOAuthProvider(storage);
+    const kinds: Array<string | undefined> = [];
+    const call = () =>
+      provider.getValidToken(
+        'coalesced-outage-server',
+        { clientId: 'co-client' },
+        {
+          forceRefreshIfTokenMatches: 'tok-1',
+          onRefreshFailure: (kind) => kinds.push(kind),
+        },
+      );
+
+    const results = await Promise.all([call(), call()]);
+    expect(results).toEqual([null, null]);
+    expect(posts).toBe(1);
+    // Without propagation the coalesced caller sees no classification and would
+    // escalate a temporary outage to interactive re-authentication.
+    expect(kinds).toEqual(['transient', 'transient']);
+    expect(
+      (await storage.getCredentials('coalesced-outage-server'))?.token
+        .refreshToken,
+    ).toBe('rt-keep');
+  });
+
   it('resolves to null on lock contention when no peer token appeared', async () => {
     const storage = new MCPOAuthTokenStorage();
     const tokenServer = await startHttpServer(async (req, res) => {

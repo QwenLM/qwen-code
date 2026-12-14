@@ -300,6 +300,71 @@ describe('SilentMcpOAuthClientProvider', () => {
     expect(await provider.token()).toBe('tok-3');
   });
 
+  it('keeps concurrent sibling 401s retryable during a token-endpoint outage', async () => {
+    let posts = 0;
+    const oauthServer = await startHttpServer(async (req, res) => {
+      if (req.url === '/token' && req.method === 'POST') {
+        posts += 1;
+        await readBody(req);
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        res.writeHead(503, { 'Content-Type': 'text/plain' });
+        res.end('down');
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    cleanups.push(oauthServer.close);
+
+    const endpoint = 'https://mcp.example/mcp';
+    const storage = new MCPOAuthTokenStorage();
+    await storage.saveToken(
+      'sibling-outage-srv',
+      {
+        accessToken: 'tok-1',
+        refreshToken: 'rt-keep',
+        tokenType: 'Bearer',
+        expiresAt: Date.now() + 3_600_000,
+      },
+      'so-client',
+      `${oauthServer.baseUrl}/token`,
+      endpoint,
+    );
+
+    const onAuthRequired = vi.fn();
+    const provider = new SilentMcpOAuthClientProvider({
+      serverName: 'sibling-outage-srv',
+      mcpServerConfig: { httpUrl: endpoint },
+      oauthConfig: { enabled: true, clientId: 'so-client' },
+      tokenStorage: storage,
+      onAuthRequired,
+    });
+    expect(await provider.token()).toBe('tok-1');
+
+    const ctx = {
+      response: new Response(null, { status: 401 }),
+      serverUrl: new URL(endpoint),
+      fetchFn: fetch,
+    };
+    const settled = await Promise.allSettled([
+      provider.onUnauthorized(ctx),
+      provider.onUnauthorized(ctx),
+    ]);
+
+    expect(settled.every((s) => s.status === 'rejected')).toBe(true);
+    for (const s of settled) {
+      expect(String((s as PromiseRejectedResult).reason?.message)).toMatch(
+        /temporarily unavailable/i,
+      );
+    }
+    expect(posts).toBe(1);
+    expect(onAuthRequired).not.toHaveBeenCalled();
+    expect(mockOpenBrowserSecurely).not.toHaveBeenCalled();
+    expect(
+      (await storage.getCredentials('sibling-outage-srv'))?.token.refreshToken,
+    ).toBe('rt-keep');
+  });
+
   it('reads the credential store once per tokens() call', async () => {
     const storage = new MCPOAuthTokenStorage();
     await storage.saveToken(
