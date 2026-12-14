@@ -182,6 +182,24 @@ describe('<InlineParallelAgentsDisplay />', () => {
     expect(frame).not.toContain('\t');
   });
 
+  it('strips escape sequences and control bytes from the agent name', () => {
+    // The name cell takes sanitizeTerminalLine, which removes ANSI/VT
+    // sequences and the C0/C1 controls before it flattens. A swap back to a
+    // sanitizer that keeps them would let a model-authored name drive the
+    // terminal: an OSC title, a BEL and a NUL here.
+    const hostile = agentToolCall({
+      callId: 'c1',
+      subagentName: 'general-purpose',
+      taskDescription: 'Agent 1: a\x1b]0;pwned\x07b\x00c',
+    });
+    const { lastFrame } = renderInline({ toolCalls: [hostile] });
+    const frame = lastFrame() ?? '';
+    expect(frame).not.toContain('pwned');
+    expect(frame).not.toContain('\x07');
+    expect(frame).not.toContain('\x00');
+    expect(frame).toContain('Agent 1: abc');
+  });
+
   it('renders nothing for an empty toolCalls list', () => {
     const { lastFrame } = renderInline({ toolCalls: [] });
     expect(lastFrame() ?? '').toBe('');
