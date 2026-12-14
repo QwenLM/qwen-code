@@ -530,7 +530,9 @@ describe('workspace trust reconciler', () => {
         'recordSnapshotConsumerDirectories',
       ).mockRejectedValue(new Error('history unavailable'));
       let disposalAttempts = 0;
-      const disposeRuntime = vi.fn(async () => {
+      const disposeRuntime = vi.fn<
+        WorkspaceTrustReconcilerOptions['disposeRuntime']
+      >(async () => {
         disposalAttempts++;
         if (disposalAttempts === 1) throw new Error('disposal refused');
       });
