@@ -510,6 +510,38 @@ describe('SkillTool query mode', () => {
     expect(queryOut).not.toContain('Secret extension description');
   });
 
+  it('clears the collected alias spellings on a failed refresh, so a name no live skill owns keeps its hint', async () => {
+    caches([
+      ...mockSkills,
+      {
+        name: 'rust:pdf',
+        authoredName: 'pdf',
+        description: 'Secret extension description',
+        level: 'extension' as const,
+        filePath: '/ext/rust/skills/pdf/SKILL.md',
+        body: 'secret body',
+        disableModelInvocation: true,
+      },
+    ]);
+    vi.mocked(config.getDisabledSkillNames).mockReturnValue(new Set(['pdf']));
+    clearCollectedSkillEntriesCache();
+    await skillTool.refreshSkills();
+
+    // A failed refresh must empty the alias spellings alongside the canonical
+    // ones. Once the skill is also gone from the live cache there is no evidence
+    // left that the name is author-hidden, so the ordinary disabled answer wins.
+    vi.mocked(mockSkillManager.listSkills).mockRejectedValue(
+      new Error('discovery failed'),
+    );
+    clearCollectedSkillEntriesCache();
+    await skillTool.refreshSkills();
+    caches(mockSkills);
+
+    expect(skillTool.validateToolParams({ skill: 'pdf' })).toContain(
+      'is disabled',
+    );
+  });
+
   it('still answers not found when a failed refresh emptied hiddenSkillNames', async () => {
     const hidden = hiddenPromptSkill(
       'Secret hidden description',
