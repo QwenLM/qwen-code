@@ -2097,7 +2097,6 @@ describe('Session', () => {
               }
 
               it('when the replacement runs', async () => {
-                pinLegacyLoop();
                 const { executed, released } = releasingWriteTool();
                 await promptWith({ path: '/tmp/a.txt' });
 
@@ -2108,7 +2107,6 @@ describe('Session', () => {
               });
 
               it('when a permission rule denies the replacement', async () => {
-                pinLegacyLoop();
                 mockConfig.getPermissionManager = vi.fn().mockReturnValue({
                   isToolEnabled: vi.fn().mockResolvedValue(true),
                   hasRelevantRules: () => true,
@@ -2128,7 +2126,6 @@ describe('Session', () => {
               });
 
               it('when the call is cancelled while checking the replacement', async () => {
-                pinLegacyLoop();
                 const { executed, released } = releasingWriteTool((params) => ({
                   getDefaultPermission: vi.fn(async () => {
                     if (params['path'] === '/tmp/c.txt') {
@@ -3287,7 +3284,6 @@ describe('Session', () => {
         ] as const)(
           'drops PreToolUse context when the turn is cancelled while notifying %s',
           async (_label, decision, updateStatus, recordedStatus) => {
-            pinLegacyLoop();
             const execute = vi.fn().mockResolvedValue({
               llmContent: 'done',
               returnDisplay: 'done',
@@ -3337,9 +3333,12 @@ describe('Session', () => {
                 mockChatRecordingService.recordToolResult.mock.calls,
               ),
             ).not.toContain('P02A_PRE');
-            expect(
-              JSON.stringify(vi.mocked(mockChat.addHistory).mock.calls),
-            ).not.toContain('P02A_PRE');
+            // History keeps the result, only without the context.
+            const history = JSON.stringify(
+              vi.mocked(mockChat.addHistory).mock.calls,
+            );
+            expect(history).toContain('"id":"call-ctx"');
+            expect(history).not.toContain('P02A_PRE');
             expect(
               JSON.stringify(vi.mocked(mockChat.sendMessageStream).mock.calls),
             ).not.toContain('P02A_PRE');

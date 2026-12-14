@@ -7,30 +7,36 @@ import {
   DaemonStandaloneCreationOutcomeUnknownError,
   DaemonTransportClosedError,
   type DaemonCapabilities,
-  type DaemonSessionBtwStreamEvent,
   type DaemonContinueSessionResult,
   DaemonSessionClient,
   type DaemonSessionContextStatus,
   type GoalSnapshotV2,
 } from '@qwen-code/sdk/daemon';
 import { AcpHttpTransport } from '@qwen-code/sdk/daemon/transports';
+import { createAcceptedPermissionTracker } from './accepted-permissions.js';
 import {
-  createAcceptedPermissionTracker,
-  type AcceptedPermissionTracker,
-} from './accepted-permissions.js';
-import {
-  createDaemonSessionActions,
+  type createDaemonSessionActions,
   getConnectionAfterSessionClear,
   getWorkspaceModelsAfterSessionClear,
   resolveCreateWatchdogTimeoutMs,
   resolveSessionRestoreTimeouts,
 } from './actions';
+import {
+  commandRaw,
+  contextStatus,
+  createActionsHarness,
+  createDeferred,
+  createMockSession,
+  createModelRefreshHarness,
+  reasoningConfigOptions,
+  supportedCommandsStatus,
+  workspaceProvidersStatus,
+} from '../../test/daemon-session-actions';
 import { wasRefusedLocalOnly } from '../../utils/local-only-approvals';
 import { applyConfigOptions, updateConnectionFromDaemonEvent } from './mappers';
 import {
   observeSessionConfig,
   resetSessionConfigSync,
-  type SessionConfigSyncMap,
 } from './session-config-sync';
 import { createAndAttachSessionForPrompt } from '../../utils/sessionPreparation';
 import type {
@@ -38,8 +44,6 @@ import type {
   DaemonActivePromptState,
   DaemonConnectionState,
   DaemonProductSessionContext,
-  PendingSessionLoad,
-  SettledPrompt,
 } from './types';
 import type { WebShellSessionAdapter } from './session-adapter';
 
@@ -8733,194 +8737,6 @@ describe('rateAssistantTurn', () => {
   });
 });
 
-function createActionsHarness(
-  opts: {
-    activePrompts?: Map<string, ActivePrompt>;
-    addNotice?: ReturnType<typeof vi.fn>;
-    clearLiveJournalRepair?: ReturnType<typeof vi.fn>;
-    connection?: DaemonConnectionState;
-    deferConnectionUpdates?: boolean;
-    onConnectionChange?: (connection: DaemonConnectionState) => void;
-    createDetachedSession?: ReturnType<typeof vi.fn>;
-    createDetachedStandaloneSession?: ReturnType<typeof vi.fn>;
-    restoreDetachedWorktreeSession?: ReturnType<typeof vi.fn>;
-    daemonActivePromptRef?: {
-      current: DaemonActivePromptState | undefined;
-    };
-    flushTranscript?: ReturnType<typeof vi.fn>;
-    getSnapshot?: () => {
-      blocks?: readonly unknown[];
-      activeAssistantBlockId: string | undefined;
-    };
-    isEventStreamLive?: (sessionId: string) => boolean;
-    getCapabilities?: () => DaemonCapabilities | undefined;
-    acceptedPermissions?: AcceptedPermissionTracker;
-    hasSessionActivePrompt?: () => boolean;
-    manualSessionClearRef?: { current: boolean };
-    onPromptAdmitted?: ReturnType<typeof vi.fn>;
-    onPromptSettled?: ReturnType<typeof vi.fn>;
-    onContinuationAdmitted?: ReturnType<typeof vi.fn>;
-    onPromptRemoved?: ReturnType<typeof vi.fn>;
-    onGeneratedUiInvalidated?: ReturnType<typeof vi.fn>;
-    passiveAssistantDoneTimerRef?: {
-      current: ReturnType<typeof setTimeout> | undefined;
-    };
-    pendingSessionLoadRef?: { current: PendingSessionLoad | undefined };
-    settleRestoredActivePrompt?: ReturnType<typeof vi.fn>;
-    abortEventStream?: ReturnType<typeof vi.fn>;
-    restartEventStream?: ReturnType<typeof vi.fn>;
-    isPageHidden?: () => boolean;
-    detachSessionOnPageHide?: ReturnType<typeof vi.fn>;
-    beginSessionCreate?: ReturnType<typeof vi.fn>;
-    retainSessionForPageHide?: ReturnType<typeof vi.fn>;
-    session?: ReturnType<typeof createMockSession>;
-    getSessionAdapter?: () => WebShellSessionAdapter | undefined;
-    setAttachSessionNonce?: ReturnType<typeof vi.fn>;
-    setRestoreSessionId?: ReturnType<typeof vi.fn>;
-    setRestoreSessionContext?: ReturnType<typeof vi.fn>;
-    getDefaultSessionContext?: () => DaemonProductSessionContext | undefined;
-    getClient?: () => DaemonClient | undefined;
-    getEventDetailMode?: () => 'full' | 'summary';
-    getPromptStatus?: () => 'idle' | 'waiting' | 'streaming';
-  } = {},
-) {
-  let connection: DaemonConnectionState = opts.connection ?? {
-    status: 'connected',
-    workspaceCwd: '/workspace',
-  };
-  const connectionUpdates: Array<() => void> = [];
-  const replaceConnection = (next: DaemonConnectionState) => {
-    connection = next;
-  };
-  const sessionRef = {
-    current: opts.session as unknown as DaemonSessionClient | undefined,
-  };
-  const activePromptsRef = {
-    current: opts.activePrompts ?? new Map<string, ActivePrompt>(),
-  };
-  const settledPromptsRef = { current: new Map<string, SettledPrompt>() };
-  const pendingSessionLoadRef =
-    opts.pendingSessionLoadRef ??
-    ({ current: undefined } as {
-      current: PendingSessionLoad | undefined;
-    });
-  const setPromptStatus = vi.fn();
-  const settleRestoredActivePrompt =
-    opts.settleRestoredActivePrompt ?? vi.fn(() => false);
-  const passiveAssistantDoneTimerRef =
-    opts.passiveAssistantDoneTimerRef ??
-    ({ current: undefined } as {
-      current: ReturnType<typeof setTimeout> | undefined;
-    });
-  const store = {
-    reset: vi.fn(),
-    appendLocalUserMessage: vi.fn(),
-    updateLocalUserMessage: vi.fn(),
-    dispatch: vi.fn(),
-    getSnapshot: vi.fn(
-      opts.getSnapshot ??
-        (() => ({ blocks: [], activeAssistantBlockId: undefined })),
-    ),
-  };
-  const sessionConfigGeneration: SessionConfigSyncMap = new WeakMap();
-  const actions = createDaemonSessionActions({
-    store: store as never,
-    sessionRef,
-    getSessionAdapter: opts.getSessionAdapter,
-    activePromptsRef,
-    settledPromptsRef,
-    pendingSessionLoadRef,
-    pendingSessionLoadIdRef: { current: 0 },
-    sessionConfigGeneration,
-    sessionRecoveryGeneration: new WeakMap(),
-    heartbeatSupportedRef: { current: false },
-    manualSessionClearRef: opts.manualSessionClearRef ?? { current: false },
-    skipNextCleanupDetachSessionRef: { current: undefined },
-    passiveAssistantDoneTimerRef,
-    daemonActivePromptRef: opts.daemonActivePromptRef ?? { current: undefined },
-    flushTranscript: opts.flushTranscript ?? vi.fn(),
-    settleRestoredActivePrompt,
-    getCreateSessionRequest: () => ({ workspaceCwd: '/workspace' }),
-    createDetachedSession: (opts.createDetachedSession ??
-      vi.fn(
-        async () =>
-          createMockSession(
-            'detached-session',
-          ) as unknown as DaemonSessionClient,
-      )) as () => Promise<DaemonSessionClient>,
-    createDetachedStandaloneSession: (opts.createDetachedStandaloneSession ??
-      vi.fn(
-        async () =>
-          createMockSession(
-            'detached-standalone-session',
-          ) as unknown as DaemonSessionClient,
-      )) as () => Promise<DaemonSessionClient>,
-    restoreDetachedWorktreeSession: (opts.restoreDetachedWorktreeSession ??
-      vi.fn(async (sessionId: string) =>
-        createMockSession(sessionId),
-      )) as () => Promise<DaemonSessionClient>,
-    getDefaultSessionContext:
-      opts.getDefaultSessionContext ?? (() => undefined),
-    getClient: opts.getClient,
-    getConnection: () => connection,
-    getPromptStatus: opts.getPromptStatus ?? (() => 'idle'),
-    getEventDetailMode: opts.getEventDetailMode ?? (() => 'full'),
-    hasSessionActivePrompt: opts.hasSessionActivePrompt ?? (() => false),
-    resetCurrentSessionActivePrompt: vi.fn(),
-    abortEventStream: opts.abortEventStream ?? vi.fn(),
-    restartEventStream: opts.restartEventStream ?? vi.fn(),
-    isEventStreamLive:
-      opts.isEventStreamLive ?? (() => connection.status === 'connected'),
-    isPageHidden: opts.isPageHidden ?? (() => false),
-    detachSessionOnPageHide: opts.detachSessionOnPageHide ?? vi.fn(),
-    beginSessionCreate: opts.beginSessionCreate ?? vi.fn(() => vi.fn()),
-    retainSessionForPageHide:
-      opts.retainSessionForPageHide ?? vi.fn(() => vi.fn()),
-    getCapabilities: opts.getCapabilities ?? (() => connection.capabilities),
-    acceptedPermissions:
-      opts.acceptedPermissions ?? createAcceptedPermissionTracker(),
-    addNotice: opts.addNotice ?? vi.fn(),
-    clearLiveJournalRepair: opts.clearLiveJournalRepair,
-    onPromptAdmitted: opts.onPromptAdmitted,
-    onPromptSettled: opts.onPromptSettled,
-    onContinuationAdmitted: opts.onContinuationAdmitted,
-    onPromptRemoved: opts.onPromptRemoved,
-    onGeneratedUiInvalidated: opts.onGeneratedUiInvalidated,
-    setConnection: (update) => {
-      const apply = () => {
-        connection = typeof update === 'function' ? update(connection) : update;
-        opts.onConnectionChange?.(connection);
-      };
-      if (opts.deferConnectionUpdates) connectionUpdates.push(apply);
-      else apply();
-    },
-    setPromptStatus,
-    setRestoreSessionId: opts.setRestoreSessionId ?? vi.fn(),
-    setRestoreSessionContext: opts.setRestoreSessionContext ?? vi.fn(),
-    setRestoreMode: vi.fn(),
-    setRestoreSessionNonce: vi.fn(),
-    setAttachSessionNonce: opts.setAttachSessionNonce ?? vi.fn(),
-    setNewSessionNonce: vi.fn(),
-  });
-  return {
-    actions,
-    flushConnectionUpdates: () => {
-      for (const apply of connectionUpdates.splice(0)) apply();
-    },
-    sessionConfigGeneration,
-    activePromptsRef,
-    settledPromptsRef,
-    getConnection: () => connection,
-    passiveAssistantDoneTimerRef,
-    pendingSessionLoadRef,
-    replaceConnection,
-    sessionRef,
-    settleRestoredActivePrompt,
-    setPromptStatus,
-    store,
-  };
-}
-
 function createWorkspaceCreateHarness(
   path: 'active' | 'detached',
   client: DaemonClient,
@@ -8949,157 +8765,6 @@ function createWorkspaceCreateHarness(
   };
 }
 
-function createMockSession(
-  sessionId: string,
-  clientId = `client-${sessionId}`,
-) {
-  return {
-    sessionId,
-    workspaceCwd: '/workspace',
-    clientId,
-    client: {
-      workspaceByCwd: vi.fn(() => ({
-        reloadModelProviders: vi.fn(async () => ({
-          status: 'applied' as string,
-        })),
-        workspaceProviders: vi.fn(async () => workspaceProvidersStatus('low')),
-      })),
-      createOrAttachSession: vi.fn(),
-      branchSession: vi.fn(),
-      detachSession: vi.fn(async () => undefined),
-      setSessionApprovalMode: vi.fn(async () => ({
-        sessionId,
-        mode: 'default',
-        previous: 'default',
-        persisted: false,
-      })),
-      listWorkspaceSessions: vi.fn(),
-      listStandaloneSessions: vi.fn(),
-      closeSession: vi.fn(),
-      sessionWorkflowTaskAction: vi.fn(),
-      removeSessionAttachment: vi.fn(async () => true),
-      upsertSessionSource: vi.fn(async () => ({ revision: 1 })),
-    },
-    savedWorkflow: vi.fn(),
-    cancel: vi.fn(async () => undefined),
-    btw: vi.fn(async () => ({ sessionId, answer: 'Legacy answer' })),
-    btwStream: vi.fn(
-      async function* (): AsyncGenerator<DaemonSessionBtwStreamEvent> {
-        yield {
-          v: 1,
-          type: 'done',
-          requestId: 'btw-request',
-          answer: 'Side answer',
-        } as const;
-      },
-    ),
-    context: vi.fn(async () => contextStatus(sessionId)),
-    detach: vi.fn(async () => undefined),
-    setModel: vi.fn(async () => ({})),
-    rateSessionTurn: vi.fn(async () => ({ recorded: true })),
-    setConfigOption: vi.fn(async (_configId: string, value: string) => ({
-      configOptions: reasoningConfigOptions(value),
-      persisted: false,
-    })),
-    uploadAttachment: vi.fn(
-      async (data: Blob, name: string, mimeType: string) => ({
-        type: mimeType.startsWith('image/')
-          ? ('image' as const)
-          : ('resource' as const),
-        attachmentId: name,
-        mimeType,
-        size: data.size,
-      }),
-    ),
-    readAttachment: vi.fn(async () => ({
-      data: 'aGVsbG8=',
-      mimeType: 'text/plain',
-    })),
-    listAttachments: vi.fn(async () => []),
-    removeAttachment: vi.fn(async () => true),
-    removePendingPrompt: vi.fn(async () => ({ removed: true })),
-    shellCommand: vi.fn(async () => ({ promptId: 'shell-prompt-1' })),
-    submitPrompt: vi.fn(async () => ({ promptId: 'prompt-1' })),
-    continueSession: vi.fn(
-      async (_signal?: AbortSignal): Promise<DaemonContinueSessionResult> => ({
-        accepted: true,
-        interruption: 'interrupted_prompt',
-        promptId: 'continue-1',
-        lastEventId: 7,
-        eventEpoch: 'epoch-1',
-      }),
-    ),
-    supportedCommands: vi.fn(async () => supportedCommandsStatus(sessionId)),
-    stats: vi.fn(),
-    contextUsage: vi.fn(),
-    getRewindSnapshots: vi.fn(),
-    rewind: vi.fn(),
-    tasks: vi.fn(async () => ({ v: 1 as const, sessionId, tasks: [] })),
-    workflowTasks: vi.fn(async () => ({
-      v: 1 as const,
-      sessionId,
-      tasks: [],
-    })),
-    controlWorkflowTask: vi.fn(),
-    goal: vi.fn(),
-    controlGoal: vi.fn(),
-  };
-}
-
-function reasoningConfigOptions(currentValue: string) {
-  return [
-    {
-      id: 'reasoning_effort',
-      currentValue,
-      options: [
-        { value: 'none' },
-        { value: 'low' },
-        { value: 'medium' },
-        { value: 'xhigh' },
-      ],
-    },
-  ];
-}
-
-function workspaceProvidersStatus(
-  currentValue: string,
-): NonNullable<DaemonConnectionState['providers']> {
-  return {
-    v: 1,
-    workspaceCwd: '/workspace',
-    initialized: true,
-    current: { modelId: 'qwen3.8-max' },
-    providers: [
-      {
-        kind: 'model_provider',
-        status: 'ok',
-        authType: 'qwen-oauth',
-        current: true,
-        models: [
-          {
-            modelId: 'qwen3.8-max',
-            baseModelId: 'qwen3.8-max',
-            name: 'Qwen 3.8 Max',
-            isCurrent: true,
-            isRuntime: false,
-            configOptions: reasoningConfigOptions(currentValue),
-          },
-        ],
-      },
-    ],
-  };
-}
-
-function createDeferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((promiseResolve, promiseReject) => {
-    resolve = promiseResolve;
-    reject = promiseReject;
-  });
-  return { promise, resolve, reject };
-}
-
 function commandInfo(name: string, source?: string, altNames?: string[]) {
   const raw = commandRaw(name);
   return {
@@ -9108,32 +8773,6 @@ function commandInfo(name: string, source?: string, altNames?: string[]) {
     ...(source ? { source } : {}),
     ...(altNames ? { altNames } : {}),
     raw,
-  };
-}
-
-function commandRaw(name: string) {
-  return {
-    name,
-    description: '',
-    input: null,
-  };
-}
-
-function supportedCommandsStatus(sessionId: string, ...names: string[]) {
-  return {
-    v: 1 as const,
-    sessionId,
-    availableCommands: names.map(commandRaw),
-    availableSkills: [],
-  };
-}
-
-function contextStatus(sessionId: string): DaemonSessionContextStatus {
-  return {
-    v: 1 as const,
-    sessionId,
-    workspaceCwd: '/workspace',
-    state: {},
   };
 }
 
@@ -9438,7 +9077,7 @@ describe('model catalog refresh', () => {
   );
 
   it('reads a recovered live model without reloading providers', async () => {
-    const h = setup();
+    const h = createModelRefreshHarness();
     h.replaceConnection({
       ...h.getConnection(),
       context: {
@@ -9461,7 +9100,7 @@ describe('model catalog refresh', () => {
   });
 
   it('does not overwrite a model notification received during readback', async () => {
-    const h = setup();
+    const h = createModelRefreshHarness();
     const gate = createDeferred<DaemonSessionContextStatus>();
     h.session.context.mockImplementation(() => gate.promise);
     const refresh = h.actions.refreshModels(undefined, {
@@ -9522,32 +9161,6 @@ describe('model catalog refresh', () => {
     expect(h.getConnection().currentModel).toBe('manual-bailian');
   });
 
-  function setup() {
-    const session = createMockSession('session-a');
-    const workspace = session.client.workspaceByCwd();
-    session.client.workspaceByCwd.mockReturnValue(workspace);
-    const context = contextStatus('session-a');
-    context.state.models = {
-      currentModelId: 'new-default',
-      availableModels: [
-        { modelId: 'old-model', name: 'Old' },
-        { modelId: 'new-model', name: 'New' },
-      ],
-    };
-    session.context.mockResolvedValue(context);
-    const h = createActionsHarness({
-      session,
-      connection: {
-        status: 'connected',
-        sessionId: 'session-a',
-        workspaceCwd: '/workspace',
-        currentModel: 'old-model',
-        models: [{ id: 'old-model' }],
-      },
-    });
-    return { ...h, session, workspace, context };
-  }
-
   it.each([false, true])(
     'clears a signed-out subscription selection without another provider (live session: %s)',
     async (live) => {
@@ -9594,7 +9207,7 @@ describe('model catalog refresh', () => {
   it.each(['openai', 'qwen-subscription'] as const)(
     'keeps a removed subscription selection and publishes the new catalog for reselection (workspace: %s)',
     async (authType) => {
-      const h = setup();
+      const h = createModelRefreshHarness();
       const providers = workspaceProvidersStatus('high');
       providers.current = { authType, modelId: 'old-model' };
       h.workspace.workspaceProviders.mockResolvedValue(providers);
@@ -9621,7 +9234,7 @@ describe('model catalog refresh', () => {
   it.each([false, true])(
     'refreshes with an absent or void callback (callback=%s)',
     async (withCallback) => {
-      const h = setup();
+      const h = createModelRefreshHarness();
       const callback = vi.fn(async () => undefined);
       await h.actions.refreshModels(withCallback ? callback : undefined);
       if (withCallback) {
@@ -9653,7 +9266,7 @@ describe('model catalog refresh', () => {
   );
 
   it('keeps refreshed API Key choices usable after subscription discovery fails', async () => {
-    const h = setup();
+    const h = createModelRefreshHarness();
     const warning = 'Subscription catalog unavailable';
     const result = { status: 'applied', modelCatalogWarning: warning };
     h.workspace.reloadModelProviders.mockResolvedValue(result);
@@ -9716,7 +9329,7 @@ describe('model catalog refresh', () => {
   });
 
   it('applies refresh across an equivalent same-session context replacement', async () => {
-    const h = setup();
+    const h = createModelRefreshHarness();
     h.replaceConnection({
       ...h.getConnection(),
       sessionContext: { kind: 'workspace', cwd: '/workspace' },
@@ -9743,7 +9356,7 @@ describe('model catalog refresh', () => {
   });
 
   it('retains the refreshed provider catalog when the session is cleared', async () => {
-    const h = setup();
+    const h = createModelRefreshHarness();
     const providers = workspaceProvidersStatus('high');
     providers.providers[0].models = [
       {
@@ -9772,7 +9385,7 @@ describe('model catalog refresh', () => {
   });
 
   it('updates the context window for the retained model rather than the daemon default', async () => {
-    const h = setup();
+    const h = createModelRefreshHarness();
     h.replaceConnection({ ...h.getConnection(), contextWindow: 1000 });
     h.context.state.models = {
       currentModelId: 'new-default',
@@ -9824,7 +9437,7 @@ describe('model catalog refresh', () => {
   });
 
   it('awaits the host and stops on host failure without losing models', async () => {
-    const h = setup();
+    const h = createModelRefreshHarness();
     const host = createDeferred<void>();
     const refresh = h.actions.refreshModels(() => host.promise);
     expect(h.workspace.reloadModelProviders).not.toHaveBeenCalled();
@@ -9837,7 +9450,7 @@ describe('model catalog refresh', () => {
   it.each(['failed', 'deferred'])(
     'preserves old models after a %s live reload',
     async (status) => {
-      const h = setup();
+      const h = createModelRefreshHarness();
       h.workspace.reloadModelProviders.mockResolvedValue({ status });
       await expect(h.actions.refreshModels()).rejects.toThrow(
         'Unable to reload',
@@ -9850,7 +9463,7 @@ describe('model catalog refresh', () => {
   it.each(['host', 'reload', 'read'])(
     'discards refresh after navigation during %s',
     async (stage) => {
-      const h = setup();
+      const h = createModelRefreshHarness();
       const gate = createDeferred<void>();
       if (stage === 'reload')
         h.workspace.reloadModelProviders.mockImplementation(async () => {
@@ -9889,7 +9502,7 @@ describe('model catalog refresh', () => {
   );
 
   it('discards readback when connection ownership changes before session refs', async () => {
-    const h = setup();
+    const h = createModelRefreshHarness();
     const read = createDeferred<DaemonSessionContextStatus>();
     h.session.context.mockReturnValue(read.promise);
     const refresh = h.actions.refreshModels();
@@ -9905,7 +9518,7 @@ describe('model catalog refresh', () => {
   });
 
   it('retains a model selected while the read is in flight', async () => {
-    const h = setup();
+    const h = createModelRefreshHarness();
     const read = createDeferred<DaemonSessionContextStatus>();
     h.session.context.mockReturnValue(read.promise);
     const refresh = h.actions.refreshModels();
@@ -9920,14 +9533,14 @@ describe('model catalog refresh', () => {
   });
 
   it('retains the old list if readback fails', async () => {
-    const h = setup();
+    const h = createModelRefreshHarness();
     h.session.context.mockRejectedValue(new Error('read failed'));
     await expect(h.actions.refreshModels()).rejects.toThrow('read failed');
     expect(h.getConnection().models).toEqual([{ id: 'old-model' }]);
   });
 
   it('reloads the admission workspace even when context reports a worktree subdirectory', async () => {
-    const h = setup();
+    const h = createModelRefreshHarness();
     const context = h.context;
     context.workspaceCwd = '/workspace/.qwen/worktrees/branch/subdir';
     h.session.context.mockResolvedValue(context);
@@ -9966,7 +9579,7 @@ describe('model catalog refresh', () => {
   it.each(['standalone', 'live'] as const)(
     'does not reload %s through a workspace fallback',
     async (kind) => {
-      const h = setup();
+      const h = createModelRefreshHarness();
       h.replaceConnection({
         ...h.getConnection(),
         sessionContext: { kind } as DaemonProductSessionContext,
