@@ -261,7 +261,12 @@ import { enableSocketKeepalive } from './socket-keepalive.js';
 import type { AcpHttpHandle } from './acp-http/index.js';
 import { resolveAcpHttpEnabled } from './acp-http-enabled.js';
 import type { ChannelManagementService } from './channel-management-service.js';
-import type { WorkspaceRuntimeRemovalController } from './routes/workspace-management.js';
+import {
+  hasPendingForgetClaimsForApp,
+  isWorktreeRetentionFlushError,
+  shutdownWorkspaceBridgesAndDrainRetention,
+  WorktreeRetentionUncertainTeardownError,
+} from './server/workspace-shutdown.js';
 import {
   allowOriginMode,
   listenerMaxConnections,
@@ -6003,6 +6008,13 @@ async function runQwenServeImpl(
         }
         return { outcomes, settingsChanges };
       });
+    let daemonVoiceCacheVersion = 0;
+    let getServerVoiceCacheVersion = () => 0;
+    const bumpVoiceCacheVersion = () => {
+      daemonVoiceCacheVersion += 1;
+    };
+    const getVoiceCacheVersion = () =>
+      daemonVoiceCacheVersion + getServerVoiceCacheVersion();
     const persistSettingFn = (
       workspace: string,
       scope: import('../config/settings.js').SettingScope,
@@ -6032,6 +6044,7 @@ async function runQwenServeImpl(
         } else {
           fresh.setValue(scope, key, value, assertGenerationOpen);
         }
+        bumpVoiceCacheVersion();
         return fresh;
       });
     const persistSettingsFn = (
@@ -6089,6 +6102,10 @@ async function runQwenServeImpl(
             writes.filter((write) => committedScopes.has(write.scope)),
             err,
           );
+        } finally {
+          if (committedScopes.size > 0) {
+            bumpVoiceCacheVersion();
+          }
         }
       });
     // `create_sub_session` tool: spawn a fresh top-level sub-session on request
@@ -6457,6 +6474,7 @@ async function runQwenServeImpl(
           primaryRuntimeEnv.envFilePaths.length,
           ...refreshedRuntimeEnv.envFilePaths,
         );
+        bumpVoiceCacheVersion();
         return {
           ...result,
           runtimeEnvironmentApplied: true,
@@ -6480,6 +6498,7 @@ async function runQwenServeImpl(
       persistDisabledSkillsBatch: persistDisabledSkillsBatchFn,
       persistSetting: persistSettingFn,
       persistSettings: persistSettingsFn,
+      getVoiceCacheVersion,
       preheatAcpChild: () => bridge.preheat(),
       reloadDaemonEnv: reloadPrimaryDaemonEnv,
       reloadModelProvidersDaemonEnv: (workspace, assertGenerationOpen) =>
@@ -7067,6 +7086,7 @@ async function runQwenServeImpl(
         persistDisabledSkillsBatch: persistDisabledSkillsBatchFn,
         persistSetting: persistSettingFn,
         persistSettings: persistSettingsFn,
+        getVoiceCacheVersion,
         reloadDaemonEnv: (workspace, assertGenerationOpen) =>
           withSettingsLock(workspace, async () => {
             assertGenerationOpen?.();
@@ -7148,6 +7168,7 @@ async function runQwenServeImpl(
               );
               delete secondaryEnv.metadata.fallbackReason;
               runtimeEnvironmentApplied = true;
+              bumpVoiceCacheVersion();
               return { ...result, runtimeEnvironmentApplied };
             } catch (err) {
               secondaryEnv.metadata.fallbackReason =
@@ -7450,6 +7471,10 @@ async function runQwenServeImpl(
             close: () =>
               closeDaemonForUpdateRestart({
                 lifecycle: serveAppLifecycle,
+                deferCloseUntilDrain: () =>
+                  hasPendingForgetClaimsForApp(
+                    runtimeApp ?? runtimeAppForCleanup,
+                  ),
                 hasBlockingShutdownState: () =>
                   channelWorkerManager?.state().enabled === true,
                 getCleanupTargets: () => [
@@ -7852,6 +7877,7 @@ async function runQwenServeImpl(
           persistDisabledSkillsBatch: persistDisabledSkillsBatchFn,
           persistSetting: persistSettingFn,
           persistSettings: persistSettingsFn,
+          getVoiceCacheVersion,
           reloadDaemonEnv: (workspace, assertGenerationOpen) =>
             withSettingsLock(workspace, async () => {
               assertGenerationOpen?.();
@@ -7936,6 +7962,7 @@ async function runQwenServeImpl(
                 );
                 delete wsEnv.metadata.fallbackReason;
                 runtimeEnvironmentApplied = true;
+                bumpVoiceCacheVersion();
                 return { ...result, runtimeEnvironmentApplied };
               } catch (err) {
                 wsEnv.metadata.fallbackReason =
@@ -8720,6 +8747,7 @@ async function runQwenServeImpl(
       persistUserSkillsActivation: persistUserSkillsActivationFn,
       persistSetting: persistSettingFn,
       persistSettings: persistSettingsFn,
+      getVoiceCacheVersion: () => daemonVoiceCacheVersion,
       sessionArtifactsPersistenceAvailable:
         sessionArtifactsPersistenceAvailableFromSettings(
           runtimeBootSettings?.merged,
@@ -9115,6 +9143,12 @@ async function runQwenServeImpl(
           invalidateServeFeaturesCache?: () => void;
         }
       ).invalidateServeFeaturesCache ?? invalidatePrimaryServeFeaturesCache;
+    getServerVoiceCacheVersion =
+      (
+        app.locals as {
+          getVoiceCacheVersion?: () => number;
+        }
+      ).getVoiceCacheVersion ?? getServerVoiceCacheVersion;
     // Park the sub-session launcher's stop on app.locals so the close handler
     // can flip it off before tearing down the bridge it spawns into (symmetric
     // with stopScheduledTaskKeepalive). Defensive: a launch during drain would
@@ -10040,6 +10074,10 @@ async function runQwenServeImpl(
         await unpublishLiveDiscovery();
       };
       let shuttingDown = false;
+      // A retention abort whose failing input is a cached teardown rejection
+      // cannot converge by retrying: the next signal must force-exit instead of
+      // re-entering the same drain. A genuine flush failure stays retryable.
+      let retentionTeardownAborted = false;
       let closePromise: Promise<void> | undefined;
       let runtimeStartupTimer: NodeJS.Timeout | undefined;
       let runtimeStartAfterHealthTimer: NodeJS.Timeout | undefined;
@@ -10624,7 +10662,7 @@ async function runQwenServeImpl(
       // Forward declaration so handle.close can detach the listener after
       // drain completes. The handler is registered just before `resolve()`.
       const onSignal = async (signal: NodeJS.Signals) => {
-        if (shuttingDown) {
+        if (shuttingDown || retentionTeardownAborted) {
           // Second signal forces exit. During drain (up to
           // ~15s for a stuck child + the 5s force-close timer) an
           // operator's reflexive `^C^C` would otherwise be dropped.
@@ -10667,6 +10705,13 @@ async function runQwenServeImpl(
           process.exit(runtimeStartupError === undefined ? 0 : 1);
         } catch (err) {
           daemonLog.error('shutdown error', err instanceof Error ? err : null);
+          if (isWorktreeRetentionFlushError(err)) {
+            await flushDaemonLogBounded(
+              daemonLog,
+              DAEMON_LOG_FORCED_FLUSH_BUDGET_MS,
+            );
+            return;
+          }
           if (hasRetryableChannelWorkerShutdownError(err)) {
             daemonLog.error(
               'refusing to exit while a channel worker or service lease remains; signal again to retry after the child exits (another signal during that retry forces exit)',
@@ -10991,67 +11036,35 @@ async function runQwenServeImpl(
                   removeCurrentServePidfile();
                 }
                 await backgroundChannelStarter?.waitForSettlement();
-                const runtimeRemoval = appForCleanup?.locals?.[
-                  'workspaceRuntimeRemoval'
-                ] as WorkspaceRuntimeRemovalController | undefined;
-                const workspaceRegistry = appForCleanup?.locals?.[
-                  'workspaceRegistry'
-                ] as WorkspaceRegistry | undefined;
-                const managedRuntimeBridges = new Set<AcpSessionBridge>();
-                if (runtimeRemoval && workspaceRegistry) {
-                  const managedRuntimes = workspaceRegistry.listManaged();
-                  for (const workspaceRuntime of managedRuntimes) {
-                    managedRuntimeBridges.add(workspaceRuntime.bridge);
-                  }
-                  await Promise.all(
-                    managedRuntimes.map((workspaceRuntime) =>
-                      runtimeRemoval
-                        .disposeRuntime(workspaceRuntime, 'daemon_shutdown')
-                        .catch((err) => {
-                          daemonLog.error(
-                            'workspace runtime shutdown error',
-                            err instanceof Error ? err : null,
-                          );
-                          bridgeShutdownError =
-                            err instanceof Error ? err : new Error(String(err));
-                          try {
-                            workspaceRuntime.bridge.killAllSync();
-                          } catch {
-                            // Continue shutting down the remaining runtimes.
-                          }
-                        }),
-                    ),
-                  );
-                }
-                for (const bridgeForShutdown of getRuntimeBridgesForCleanup()) {
-                  if (managedRuntimeBridges.has(bridgeForShutdown)) continue;
-                  if (shutdownBridges.has(bridgeForShutdown)) continue;
-                  shutdownBridges.add(bridgeForShutdown);
-                  await bridgeForShutdown.shutdown().catch((err) => {
-                    shutdownBridges.delete(bridgeForShutdown);
-                    daemonLog.error(
-                      'bridge shutdown error',
-                      err instanceof Error ? err : null,
-                    );
-                    bridgeShutdownError =
-                      err instanceof Error ? err : new Error(String(err));
+                const shutdownError =
+                  await shutdownWorkspaceBridgesAndDrainRetention({
+                    locals: appForCleanup?.locals,
+                    runtimeBridges: getRuntimeBridgesForCleanup(),
+                    shutdownBridges,
+                    channelWorkerShutdownError,
+                    processRegistryShutdown,
+                    logError: (message, error) =>
+                      daemonLog.error(message, error),
                   });
-                }
-                const processRegistryError = await processRegistryShutdown;
-                if (processRegistryError) {
-                  daemonLog.error(
-                    'ACP process registry shutdown error',
-                    processRegistryError,
-                  );
-                  bridgeShutdownError ??= processRegistryError;
+                if (shutdownError) {
+                  bridgeShutdownError = shutdownError;
                 }
               })
               .then(
                 () => finish(),
-                (error: unknown) =>
-                  finish(
-                    error instanceof Error ? error : new Error(String(error)),
-                  ),
+                (error: unknown) => {
+                  const err =
+                    error instanceof Error ? error : new Error(String(error));
+                  if (!isWorktreeRetentionFlushError(error)) return finish(err);
+                  if (
+                    error instanceof WorktreeRetentionUncertainTeardownError
+                  ) {
+                    retentionTeardownAborted = true;
+                  }
+                  closePromise = undefined;
+                  shuttingDown = false;
+                  rej(err);
+                },
               );
           });
           return closePromise;
@@ -11059,7 +11072,10 @@ async function runQwenServeImpl(
       };
       closeHost = handle.close;
       handle.close = async () => {
-        await serveAppLifecycle.close();
+        await serveAppLifecycle.close({
+          deferCloseUntilDrain: () =>
+            hasPendingForgetClaimsForApp(runtimeApp ?? runtimeAppForCleanup),
+        });
         removeDiscoveryRecord();
       };
 

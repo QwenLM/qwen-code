@@ -247,6 +247,12 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.queue.claimed': 'جارٍ التحضير للتسليم',
   'managed.queue.blocked': 'يتطلب التسليم استردادًا',
   'managed.queue.imagesIdleOnly': 'انتظر انتهاء الدور الحالي قبل إرسال الصور.',
+  'managed.acp.attachments.imageUnsupported':
+    'مرفقات الصور غير مدعومة في هذه الجلسة.',
+  'managed.acp.attachments.fileUnsupported':
+    'مرفقات الملفات غير مدعومة في هذه الجلسة.',
+  'managed.acp.attachments.fileNotUtf8': (v) =>
+    `لا يمكن إرسال مرفق الملف "${v?.['name'] ?? ''}" كنص UTF-8.`,
   'managed.queue.placeholder': 'أضف توجيهًا إلى الدور الجاري',
   'managed.runtime': 'البيئة',
   'managed.unavailable': 'الوكلاء المُدارون غير متاحين على هذه الخدمة الخلفية.',
@@ -938,6 +944,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'artifact.previewFailed': (v) =>
     `تعذر تحميل المعاينة: ${v?.['message'] ?? ''}`,
   'artifact.showSource': 'إظهار المصدر',
+  'artifact.field.turn': 'الدور',
+  'artifact.field.revision': 'الإصدار',
+  'artifact.field.content': 'المحتوى',
   'common.na': 'غير متاح',
   'common.auto': 'تلقائي',
   'common.runtime': 'بيئة التشغيل',
@@ -1856,6 +1865,29 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'watchManagement.ended': 'منتهية',
   'watchManagement.search': 'ابحث بالرقم أو المستودع أو عنوان الجلسة',
   'watchManagement.noResults': 'لا توجد مراقبات مطابقة',
+  'prLinks.bound': 'مرتبط',
+  'prLinks.verify': 'مراقبة Verify',
+  'prLinks.unknown': 'غير معروف',
+  'prLinks.partial': 'بعض روابط PR أو سجل Channel غير متاحة.',
+  'prLinks.threads': 'مناقشات مراجعة غير محلولة',
+  'prLinks.conflicts': 'حالة الدمج',
+  'prLinks.history': 'أحدث Channel',
+  'prLinks.mergeable.mergeable': 'قابل للدمج',
+  'prLinks.mergeable.conflicting': 'يوجد تعارض',
+  'prLinks.lifecycle.link': 'ربط المهمة (تعطيل عند الإغلاق أو الدمج)',
+  'prLinks.lifecycle.pause': 'إيقاف المهمة مؤقتًا',
+  'prLinks.lifecycle.resume': 'استئناف المهمة',
+  'prLinks.lifecycle.stop': 'تعطيل وإلغاء الربط',
+  'prLinks.lifecycle.stale': 'تغيّرت المهمة — حدّث وأعد المحاولة.',
+  'prLinks.lifecycle.unlinked': 'غير مرتبطة',
+  'prLinks.role.fix': 'إصلاح تلقائي',
+  'prLinks.role.review': 'مراجعة',
+  'prLinks.role.verify': 'تحقق',
+  'prLinks.state.active': 'نشطة',
+  'prLinks.state.paused': 'متوقفة مؤقتًا',
+  'prLinks.state.closed': 'مغلق',
+  'prLinks.state.merged': 'مدمج',
+  'autofixPrWatches.rowKind': 'إصلاح تلقائي',
   'watchManagement.here': 'هذه الجلسة',
   'watchManagement.other': 'جلسة أخرى',
   'watchManagement.interval': (v) => `كل ${v?.minutes} دقيقة`,
@@ -1869,7 +1901,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'watchManagement.none': 'لا توجد فحوصات',
   'autofixPrWatches.title': 'مراقبات طلبات السحب',
   'autofixPrWatches.description':
-    'مراقبات /autofix-pr لمساحات عملك: ما فعلته كل جولة، وما ينتظرك.',
+    'الجلسات المرتبطة ومراقبات Verify وAutofix وأحدث أحداث GitHub Channel. المراقبة لا تعني قيد التشغيل.',
   'autofixPrWatches.empty':
     'لا توجد مراقبة /autofix-pr بعد. شغّل /autofix-pr <PR> في جلسة لبدء واحدة.',
   'autofixPrWatches.loadFailed': 'تعذر تحميل مراقبات طلبات السحب',
@@ -2129,6 +2161,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionLinkCopied': 'تم نسخ رابط الجلسة',
   'sidebar.sessionLinkCopyFailed': 'فشل نسخ رابط الجلسة',
   'sidebar.actionBusy': 'العملية قيد التنفيذ',
+  'sidebar.pullRequests': 'طلبات السحب',
+  'sidebar.sessionDetails': 'تفاصيل الجلسة',
   'sidebar.workspaceUntrusted': 'غير موثوقة',
   'sidebar.manageWorkspaces': 'إدارة مساحات العمل…',
   'sidebar.collapseAllWorkspaces': 'طي جميع مساحات العمل',
@@ -2436,6 +2470,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.searchNavigate': 'تنقل',
   'sidebar.searchOpen': 'فتح',
   'sidebar.rename': 'إعادة تسمية',
+  'sidebar.branch': 'تفريع المحادثة',
   'sidebar.export': 'تصدير سجل المحادثة',
   'sidebar.exportFailed': 'فشل تصدير الجلسة',
   'sidebar.delete': 'حذف',
@@ -2696,7 +2731,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'retry.none': 'لا يوجد طلب فاشل لإعادة محاولته.',
   'background.running': 'تعمل مهام في الخلفية',
   'background.processing': (v) => `جارٍ معالجة نتائج ${v?.['label'] ?? ''}`,
+  'background.peerFrom': (v) => `من جلسة أخرى (${v?.['who'] ?? ''})`,
+  'background.peerController': (v) => `وحدة تحكم (${v?.['who'] ?? ''})`,
+  'background.peerProcess': (v) => `عملية (${v?.['who'] ?? ''})`,
   'branch.failed': 'فشل تفريع الجلسة.',
+  'branch.openFailed': 'تم إنشاء الفرع. افتحه من قائمة الجلسات.',
   'branch.stale': 'لم يعد هذا الرد على مسار السجل النشط. تم تحديث النص.',
   'branch.staleRefreshFailed':
     'لم يعد هذا الرد على مسار السجل النشط، وتعذر تحديث النص. يُرجى المحاولة مرة أخرى.',
@@ -2936,6 +2975,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'local.goal': 'تعيين هدف ومواصلة العمل حتى يتحقق',
   'local.recap': 'توليد ملخص للجلسة',
   'recap.label': 'ملخص الجلسة',
+  'recap.dismiss': 'إغلاق ملخص الجلسة',
   'recap.loading': 'جارٍ توليد الملخص...',
   'recap.empty': 'لا يوجد سياق محادثة كافٍ لتوليد ملخص بعد.',
   'recap.failed': 'فشل توليد الملخص',
@@ -3428,6 +3468,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'model.none': 'لا توجد نماذج متاحة',
   'model.select': 'اختيار النموذج',
   'model.section': 'النموذج',
+  'model.search': 'البحث عن النماذج',
   'reasoning.options': 'الخيارات',
   'reasoning.thinking': 'التفكير',
   'reasoning.thinkingOff': 'إيقاف التفكير',
@@ -3630,8 +3671,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'contextUsage.refresh': 'تحديث',
   'contextUsage.compress': 'ضغط السياق',
   'contextUsage.compressed': 'اكتمل الضغط. تم تحديث استخدام السياق.',
-  'contextUsage.compressedUnknown':
-    'اكتمل الضغط. سيُرصَد استخدام السياق في الدور التالي.',
+  'contextUsage.compressedUnknown': 'اكتمل الضغط. تم تحديث استخدام السياق.',
   'managed.compression.unconfirmed':
     'الضغط غير مؤكد. تحقق من حالته قبل المتابعة.',
   'managed.compression.recoveryBlocked': 'الضغط بانتظار الاسترداد.',
@@ -3673,6 +3713,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'trajectory.turnPartial': (v) => `الدور ${v?.['index'] ?? 0} (متابعة)`,
   'trajectory.turnSummary': (v) =>
     `${arPlural(v?.['requests'], '0 طلبات', 'طلب واحد', 'طلبان', `${v?.['requests']} طلبات`, `${v?.['requests']} طلبًا`, `${v?.['requests']} طلب`)} · ${arPlural(v?.['tools'], '0 أدوات', 'أداة واحدة', 'أداتان', `${v?.['tools']} أدوات`, `${v?.['tools']} أداة`, `${v?.['tools']} أداة`)} · إجمالي النموذج الرئيسي ${v?.['duration'] ?? ''}`,
+  'trajectory.turnSummaryNoRequests': (v) =>
+    `— · ${arPlural(v?.['tools'], '0 أدوات', 'أداة واحدة', 'أداتان', `${v?.['tools']} أدوات`, `${v?.['tools']} أداة`, `${v?.['tools']} أداة`)} · إجمالي النموذج الرئيسي ${v?.['duration'] ?? ''}`,
   'trajectory.request': 'طلب النموذج',
   'trajectory.requestFailed': 'فشل الطلب',
   'trajectory.toolFailed': 'فشلت الأداة',
@@ -4462,6 +4504,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'channels.editor.field.github.prCommentWatch': 'مراقبة تعليقات PR',
   'channels.editor.field.github.prCommentWatch.description':
     'استطلع تعليقات المحادثة والمراجعة المضمّنة من نفس الحساب على طلبات السحب المرتبطة وسلّم كل تعليق جديد إلى كل جلسة مرتبطة لم تنشره. مفعّل افتراضيًا؛ أوقفه للتعطيل. يتطلب "التسليم إلى الجلسات المرتبطة بـ PR".',
+  'channels.editor.field.github.trustedCiBotLogin':
+    'اسم مستخدم روبوت CI الموثوق',
+  'channels.editor.field.github.trustedCiBotLogin.description':
+    'اختياري: اسم مستخدم GitHub لروبوت دورية فشل CI الموثوق. عند التعيين مع "التسليم إلى الجلسات المرتبطة بـ PR"، تشارك إشعارات فشل CI الموثّقة إيصال إزالة التكرار الخاص مع مراقبات PR للخدمة الخلفية.',
   'channels.editor.field.github.prWatchEvents': 'أحداث مراقبة PR',
   'channels.editor.field.github.prWatchEvents.description':
     'مهجور. تكتشف الخدمة الخلفية الآن تحولات حالة PR: هيّئ serve.sessionPrWatch في إعدادات الخدمة الخلفية. ولإصدار فرعي واحد يُقبل المفتاح ويُقرأ كاسم مستعار لكل مضيف لطلبات السحب على مضيف الويب لهذه القناة بينما يكون ذلك الإعداد غير معيّن و"التسليم إلى الجلسات المرتبطة بـ PR" قيد التشغيل.',

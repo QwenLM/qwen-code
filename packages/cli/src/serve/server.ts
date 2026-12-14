@@ -123,7 +123,10 @@ import {
   mountWebShellSpaFallback,
 } from './web-shell-static.js';
 import {
+  forwardManagedAcpUpgrade,
   forwardManagedTerminalUpgrade,
+  isManagedAcpUpgradePath,
+  isManagedAcpUpgradeRequest,
   isManagedTerminalUpgradePath,
   mountManagedLocalWeb,
   parseManagedLocalJavaUrl,
@@ -760,6 +763,8 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
     assertGenerationOpen?: () => void,
     snapshotEnvironment?: Readonly<NodeJS.ProcessEnv>,
   ) => Promise<void>;
+  /** Monotonic invalidation version bumped on daemon-wide settings/env changes. */
+  getVoiceCacheVersion?: () => number;
   updateModelContextWindow?: import('./routes/workspace-models.js').WorkspaceModelsRouteDeps['updateModelContextWindow'];
   sessionArtifactsPersistenceAvailable?: boolean;
   /**
@@ -1221,7 +1226,7 @@ export function createServeApp(
   const gitWorkspaceCloneAvailable =
     deps.createWorkspaceRuntime !== undefined &&
     (deps.gitWorkspaceCloneAvailable ?? isGitAvailable());
-  const { languageCodes, currentServeFeatures, invalidateServeFeaturesCache } =
+  const { languageCodes, currentServeFeatures, ...serveFeatures } =
     createServeFeatures({
       opts,
       boundWorkspace,
@@ -1400,11 +1405,24 @@ export function createServeApp(
           ? { env: primaryEffectiveEnv }
           : {}),
     });
+  let serveSettingsVersion = 0;
+  const invalidateServeFeaturesCache = () => {
+    serveSettingsVersion += 1;
+    serveFeatures.invalidateServeFeaturesCache();
+  };
+  const getVoiceCacheVersion = () =>
+    serveSettingsVersion + (deps.getVoiceCacheVersion?.() ?? 0);
   (
     app.locals as {
       invalidateServeFeaturesCache?: () => void;
+      getVoiceCacheVersion?: () => number;
     }
   ).invalidateServeFeaturesCache = invalidateServeFeaturesCache;
+  (
+    app.locals as {
+      getVoiceCacheVersion?: () => number;
+    }
+  ).getVoiceCacheVersion = () => serveSettingsVersion;
   const statusProvider =
     deps.statusProvider ??
     createDaemonStatusProvider(
@@ -1734,6 +1752,7 @@ export function createServeApp(
       ...(deps.persistSettings
         ? { persistSettings: deps.persistSettings }
         : {}),
+      getVoiceCacheVersion,
       publishWorkspaceEvent: (event) => {
         if (
           event.type === 'settings_changed' ||
@@ -3024,6 +3043,11 @@ export function createServeApp(
         boundWorkspace: primaryBoundWorkspace,
       }),
   });
+  mountLazyRoutes(app, {
+    match: (req) => /^\/image-proxy\/?$/i.test(req.path),
+    register: async (r) =>
+      (await import('./routes/image-proxy.js')).registerImageProxyRoutes(r),
+  });
 
   if (liveVoiceSurfaceAvailable) {
     registerLiveRoutes(app, {
@@ -3719,6 +3743,7 @@ export function createServeApp(
       acquireVoiceLease: acquirePrimaryVoiceLease,
       ...primaryRuntimeTrustOptions,
       broadcastSettingsChanged,
+      getCacheVersion: getVoiceCacheVersion,
       parseAndValidateClientId: (req, res) =>
         parseAndValidateWorkspaceClientId(req, res, primaryBridge),
     },
@@ -3733,6 +3758,7 @@ export function createServeApp(
       parseAndValidateClientId: (req, res, runtime) =>
         parseAndValidateWorkspaceClientId(req, res, runtime.bridge),
       invalidateServeFeaturesCache,
+      getCacheVersion: getVoiceCacheVersion,
     },
   );
   if (deps.persistSettings) {
@@ -4608,20 +4634,36 @@ export function createServeApp(
     ...(managedLocalJava
       ? {
           managedTerminalUpgrade: {
-            matches: isManagedTerminalUpgradePath,
+            matches: (rawPath: string) =>
+              isManagedTerminalUpgradePath(rawPath) ||
+              isManagedAcpUpgradePath(rawPath, false),
             forward: (
               req: IncomingMessage,
               socket: Duplex,
               head: Buffer,
               tracked: Set<Duplex>,
-            ) =>
-              forwardManagedTerminalUpgrade(
-                managedLocalJava,
-                req,
-                socket,
-                head,
-                tracked,
-              ),
+            ) => {
+              const rawPath = (req.url ?? '').split('?')[0] ?? '';
+              if (isManagedTerminalUpgradePath(rawPath)) {
+                forwardManagedTerminalUpgrade(
+                  managedLocalJava,
+                  req,
+                  socket,
+                  head,
+                  tracked,
+                );
+              } else if (isManagedAcpUpgradeRequest(req, false)) {
+                forwardManagedAcpUpgrade(
+                  managedLocalJava,
+                  req,
+                  socket,
+                  head,
+                  tracked,
+                );
+              } else {
+                socket.destroy();
+              }
+            },
           },
         }
       : {}),
@@ -4877,7 +4919,7 @@ export function createServeApp(
     }
   });
   if (!deps.serveAppLifecycle)
-    serveAppLifecycle.setAppDrain(async () => {
+    serveAppLifecycle.addAppDrain(async () => {
       if (appDrainComplete) return;
       const pendingDrains = [
         (app.locals['cleanupDaemonUpdate'] as () => Promise<void>)(),
@@ -4907,7 +4949,6 @@ export function createServeApp(
         stopHostedMountHandbacks?: () => void;
       };
       stopAppResource(locals.stopMcpAppSandbox);
-      stopAppResource(locals.stopScheduledTaskKeepalive);
       stopAppResource(locals.stopWorkspaceGitState);
       stopAppResource(locals.stopExtensionGenerationReconciler);
       stopAppResource(locals.stopSessionAgentOrchestrators);
@@ -4923,22 +4964,18 @@ export function createServeApp(
           .stopAgentHostRestore,
       );
       stopAppResource(() => webTerminalRegistry.dispose());
-      pendingDrains.push(...retentionStops);
       const drains = await Promise.allSettled(pendingDrains);
       stopAppResource(() => acpHandleRef.current?.dispose());
-      const bridgeDrains = await Promise.allSettled(
-        workspaceRegistry
-          .listManaged()
-          .map((runtime) => runtime.bridge.shutdown()),
-      );
+      const drainFailures = await workspaceManagementHandle.finishDrain?.();
       const errors = [
         ...cleanupErrors,
-        ...[...drains, ...bridgeDrains]
+        ...[...drains]
           .filter(
             (result): result is PromiseRejectedResult =>
               result.status === 'rejected',
           )
           .map((result) => result.reason as unknown),
+        ...(drainFailures ?? []),
       ];
       if (errors.length > 0) {
         throw new AggregateError(errors, 'Serve app drain is incomplete.');

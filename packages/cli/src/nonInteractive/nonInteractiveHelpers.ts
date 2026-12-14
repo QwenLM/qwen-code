@@ -41,7 +41,6 @@ import type {
 } from './io/BaseJsonOutputAdapter.js';
 import { classifyApiError } from '../utils/classify-api-error.js';
 import { computeSessionStats } from '../ui/utils/computeStats.js';
-import { getAvailableCommands } from '../nonInteractiveCliCommands.js';
 import type { LoadedSettings } from '../config/settings.js';
 import type { ICommandLoader } from '../services/types.js';
 
@@ -182,6 +181,9 @@ async function loadSlashCommandNames(
 ): Promise<string[]> {
   const controller = new AbortController();
   try {
+    const { getAvailableCommands } = await import(
+      '../nonInteractiveCliCommands.js'
+    );
     const commands = await getAvailableCommands(
       config,
       controller.signal,

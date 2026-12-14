@@ -398,10 +398,8 @@ it('skips every build-consuming shard step when test_build failed', () => {
   // `!cancelled()` is true when a needed job fails, so without this term a
   // failed build still starts both shards: each pays a full install and
   // then dies at the missing artifact, and every shard reports artifact
-  // plumbing as its failing step instead of the build that broke. The steps
-  // are gated, not the job or the matrix: `test_ubuntu` compares
-  // `needs.test.result` to `success`, so a shard must still conclude success
-  // when the build failed and let the aggregate report the failure.
+  // plumbing as its failing step instead of the build that broke. PRs also
+  // have a job-level gate, while other events rely on these step guards.
   const steps = new Map(
     (ci.jobs.test.steps ?? []).map((step) => [step.name, step]),
   );
@@ -474,10 +472,15 @@ it('keeps every shard step cap under the job ceiling', () => {
   }
 });
 
-it('reports the required Linux check only when the build and every shard pass', () => {
+it('keeps the required Linux check on the build, lint and shard results', () => {
   const gate = ci.jobs.test_ubuntu;
   expect(gate.name).toBe('Test (ubuntu-latest, Node 22.x)');
-  expect(gate.needs).toEqual(['classify_pr', 'test_build', 'test']);
+  expect(gate.needs).toEqual([
+    'classify_pr',
+    'lint_and_static',
+    'test_build',
+    'test',
+  ]);
   // The gate follows the shards' fleet (the sibling aggregates' shape):
   // pinning a REQUIRED context to the manually sized disposable pool
   // parked it in an empty-runner queue for 110 minutes.
@@ -485,9 +488,7 @@ it('reports the required Linux check only when the build and every shard pass', 
     '${{ fromJSON(needs.classify_pr.outputs.ubuntu_runner || \'["ubuntu-latest"]\') }}',
   );
   expect(condOf('test_ubuntu')).toBe(condOf('lint_and_static'));
-  expect(gate.steps[0].run).toBe(
-    'test "$BUILD_RESULT" = success && test "$SHARDS_RESULT" = success',
-  );
+  expect(gate.steps[0].env.SHARDS_RESULT).toBe('${{ needs.test.result }}');
   // The shard count in the step's --shard has to match the matrix.
   const run = ci.jobs.test.steps.find(
     (step) => step.name === 'Run tests and generate reports',
@@ -748,8 +749,9 @@ it('routes the browser smoke to ARM64 independently of the shared Linux test lan
 // Any context term the substitutions do not model throws rather than reading
 // as false, so a gate that grows a new input is re-read here instead of
 // silently degrading this guard.
-const gateRunsOn = (cond, event, results = {}) => {
+const gateValue = (cond, event, results = {}) => {
   if (String(cond ?? '').trim() === '') return true;
+  const output = (key, fallback) => JSON.stringify(results[key] ?? fallback);
   let e = String(cond)
     .replace(/\$\{\{/g, ' ')
     .replace(/\}\}/g, ' ')
@@ -760,15 +762,11 @@ const gateRunsOn = (cond, event, results = {}) => {
     [/cancelled\(\)/g, 'false'],
     [/always\(\)/g, 'true'],
     [/github\.event_name/g, `"${event}"`],
-    // These pins model a normal run: a gate keyed on any other value of a
-    // modeled output (e.g. `ci_profile != 'full'`, `skip_ci == 'true'`)
-    // evaluates here at the pin and may mis-report its reachability —
-    // re-derive this helper's verdict before adding such a gate.
-    [/needs\.classify_pr\.outputs\.skip_ci/g, '"false"'],
-    [/needs\.classify_pr\.outputs\.ci_profile/g, '"full"'],
+    [/needs\.classify_pr\.outputs\.skip_ci/g, output('skip_ci', 'false')],
+    [/needs\.classify_pr\.outputs\.ci_profile/g, output('ci_profile', 'full')],
     [
       /needs\.classify_pr\.outputs\.web_shell_smoke/g,
-      JSON.stringify(results.web_shell_smoke ?? 'true'),
+      output('web_shell_smoke', 'true'),
     ],
     // One rule per result term: an earlier constant would consume the term
     // before `results` could override it. `?? 'success'` is a normal run.
@@ -794,8 +792,38 @@ const gateRunsOn = (cond, event, results = {}) => {
   if (/github\.|needs\.|steps\.|vars\.|inputs\./.test(e)) {
     throw new Error(`gate carries a term this guard does not model: ${e}`);
   }
-  return Boolean(new Function(`return (${e});`)());
+  return new Function(`return (${e});`)();
 };
+const gateRunsOn = (...args) => Boolean(gateValue(...args));
+
+it.each([
+  ['docs_only', {}, false, 'skipped'],
+  ['github_ci_only', {}, false, 'skipped'],
+  ['java_only', {}, false, 'skipped'],
+  ['docs_only', { lint_and_static: 'failure' }, false, 'success'],
+  ['java_only', { lint_and_static: 'skipped' }, false, 'success'],
+  ['docs_only', { classify_pr: 'failure' }, true, 'success'],
+  ['docs_only', { skip_ci: 'true' }, true, 'success'],
+  ['docs_only', { skip_ci: '' }, true, 'success'],
+  ['', {}, true, 'success'],
+  ['unknown', {}, true, 'success'],
+  ['full', {}, true, 'success'],
+])(
+  'checks PR build and aggregate policy for %s %j',
+  (ci_profile, overrides, build, expected) => {
+    const inputs = { ci_profile, ...overrides };
+    const runs = (job) => gateRunsOn(condOf(job), 'pull_request', inputs);
+    expect(runs('test_build')).toBe(build);
+    inputs.test_build = build ? 'success' : 'skipped';
+    expect(runs('test')).toBe(build);
+    expect(runs('integration_no_ak')).toBe(build && !inputs.skip_ci);
+    for (const job of ['test_ubuntu', 'integration_no_ak_result']) {
+      expect(runs(job)).toBe(job === 'test_ubuntu' || !inputs.skip_ci);
+      const expr = ci.jobs[job].steps[0].env.EXPECTED_RESULT;
+      expect(gateValue(expr, 'pull_request', inputs)).toBe(expected);
+    }
+  },
+);
 
 it('defers PR browser smoke until every required check passes', () => {
   const smoke = condOf('web_shell_e2e_smoke');
@@ -1829,6 +1857,19 @@ ${run}`;
     expect(
       [...stepByName.keys()].filter((name) => ratchetOrder.includes(name)),
     ).toEqual(ratchetOrder);
+    const tsFileSizeStep = stepByName.get(ratchetStep);
+    // Whole literal, not a substring: the step is pull_request-only, so a
+    // `github.event.before` or `merge_group.base_sha` arm here would mean a
+    // post-merge run reached it with PR_NUMBER empty and the bypass label it
+    // depends on unreachable.
+    expect(tsFileSizeStep?.env?.BASE_SHA).toBe(
+      '${{ github.event.pull_request.base.sha }}',
+    );
+    expect(tsFileSizeStep?.env?.HEAD_SHA).toBe(
+      '${{ github.event.pull_request.head.sha }}',
+    );
+    expect(tsFileSizeStep?.env?.PR_NUMBER).toContain('pull_request.number');
+    expect(tsFileSizeStep?.env?.GITHUB_TOKEN).toContain('secrets.GITHUB_TOKEN');
     // Runner-local Prettier cache under XDG_CACHE_HOME replaces actions/cache:
     // cross-runner restores miss prettier --experimental-cli's absolute-path
     // cacheVersion and recursive hashFiles('**/...') globs cost ~34s per run.
@@ -1922,7 +1963,11 @@ ${run}`;
     // documentation-only change contains nothing ESLint opens. Both widened
     // gates still contain the `ci_profile == 'full'` substring, so both stay
     // in FULL_PAYLOAD above; only the literals differ. The TypeScript size
-    // check excludes Java-only changes, which use the full lint profile.
+    // check excludes Java-only changes, which use the full lint profile. It is
+    // also the one payload step deliberately narrowed to `pull_request`: it
+    // budgets growth per PR, `PR_NUMBER` (its only bypass source) exists on no
+    // other event, and a post-merge push spanning two compliant PRs would add
+    // their budgets together and redden main with no way to clear it.
     const FULL_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}";
     const PRETTIER_GATE =
@@ -1931,7 +1976,7 @@ ${run}`;
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}";
     const PROFILE_GATES = {
       [ratchetStep]:
-        "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}",
+        "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}",
       'Run Prettier': PRETTIER_GATE,
       'Run ESLint': ESLINT_GATE,
     };

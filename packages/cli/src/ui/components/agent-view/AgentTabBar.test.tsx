@@ -7,7 +7,7 @@
 import { render } from 'ink-testing-library';
 import { act } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { AgentStatus } from '@qwen-code/qwen-code-core';
+import { AgentStatus } from '@qwen-code/qwen-code-core/agents/runtime/agent-types.js';
 import type { KeypressHandler, Key } from '../../contexts/KeypressContext.js';
 import {
   ContextMenuProvider,

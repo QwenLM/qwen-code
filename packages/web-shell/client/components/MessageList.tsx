@@ -56,9 +56,7 @@ import {
   type WebShellSource,
 } from '../customization';
 import { useI18n } from '../i18n';
-import { formatContextTokens } from '../utils/formatTokenCount';
 import { isAutomaticTriggerSource } from '../utils/automatic-trigger';
-import { formatTurnDuration } from '../utils/turnDuration';
 import { formatDuration } from './messages/StatsMessage';
 import { useWebShellPortalRoot } from '../portalRoot';
 import { useTranscriptRenderMode } from '../transcriptRenderMode';
@@ -70,6 +68,11 @@ import {
 } from '../utils/assistantFeedback';
 import { MessageItem } from './MessageItem';
 import { useMessageLocate, type LocateFlashTarget } from './useMessageLocate';
+import {
+  restoreTurnFolds,
+  useSessionReading,
+  type SessionReading,
+} from './session-reading';
 import { Checkbox } from './ui/checkbox';
 import { streamingTailUpdatePosition } from './streaming-tail';
 import type { MessageDeletionControls } from '../hooks/useMessageDeletion';
@@ -84,6 +87,11 @@ import {
   type TurnOutputOpenRequest,
   type TurnOutputScheduledTask,
 } from './artifacts/TurnOutputs';
+import type { WebShellSessionArtifact } from './artifacts/session-artifact-contract';
+import {
+  attachTurnOutputs,
+  isTurnStartMessage,
+} from './artifacts/attach-turn-outputs';
 import { ParallelAgentsGroup } from './messages/tools/ParallelAgentsGroup';
 import { useSharedNow } from '../hooks/useSharedNow';
 import { useChatNavigationVisible } from '../hooks/useChatNavigationVisible';
@@ -106,7 +114,7 @@ import {
   ToolRevealProvider,
   useToolRevealStore,
 } from '../toolRevealContext';
-import { TurnExecution } from './TurnExecution';
+import { TurnCollapseLabel } from './TurnExecution';
 import turnCollapseStyles from './TurnCollapseRow.module.css';
 import flashStyles from './MessageLocateFlash.module.css';
 import styles from './MessageList.module.css';
@@ -173,6 +181,7 @@ export interface MessageListProps {
    * overrides, pagination keep-open, pending page snapshots and scroll anchor.
    */
   sessionKey?: string;
+  sessionReading?: SessionReading;
   transcriptBlockCount?: number;
   transcriptActivity?: {
     getSnapshot(): {
@@ -231,7 +240,7 @@ export interface MessageListProps {
   onBranchSession?: (branchRecordId?: string) => void | Promise<void>;
   onCanScrollToBottomChange?: (canScrollToBottom: boolean) => void;
   turnFileChanges?: ReadonlyMap<string, readonly TurnOutputFileChange[]>;
-  turnArtifacts?: ReadonlyMap<string, readonly DaemonSessionArtifact[]>;
+  turnArtifacts?: ReadonlyMap<string, readonly WebShellSessionArtifact[]>;
   sourceEntries?: readonly WebShellSource[];
   sourceSessionId?: string;
   mcpAppSessionId?: string;
@@ -242,6 +251,7 @@ export interface MessageListProps {
     selectedPath?: string,
   ) => void;
   onOpenArtifact?: (artifactId: string, previewContent?: string) => void;
+  onDownloadArtifact?: (artifact: WebShellSessionArtifact) => Promise<void>;
   onOpenScheduledTask?: (task: TurnOutputScheduledTask) => void;
   onTurnOutputOpen?: (request: TurnOutputOpenRequest) => void;
   onToolResultOpen?: (itemId: string) => void;
@@ -319,7 +329,7 @@ export type DisplayItem =
       key: string;
       turnId: string;
       changes: readonly TurnOutputFileChange[];
-      artifacts: readonly DaemonSessionArtifact[];
+      artifacts: readonly WebShellSessionArtifact[];
       scheduledTasks: readonly TurnOutputScheduledTask[];
     };
 
@@ -616,70 +626,7 @@ export function getDisplayItemVirtualKey(item: DisplayItem): string {
   return `msg:${item.key}`;
 }
 
-export function attachTurnOutputs(
-  items: DisplayItem[],
-  isResponding: boolean,
-  turnFileChanges?: ReadonlyMap<string, readonly TurnOutputFileChange[]>,
-  turnArtifacts?: ReadonlyMap<string, readonly DaemonSessionArtifact[]>,
-  turnScheduledTasks?: ReadonlyMap<string, readonly TurnOutputScheduledTask[]>,
-): DisplayItem[] {
-  if (
-    (!turnFileChanges || turnFileChanges.size === 0) &&
-    (!turnArtifacts || turnArtifacts.size === 0) &&
-    (!turnScheduledTasks || turnScheduledTasks.size === 0)
-  ) {
-    return items;
-  }
-
-  const result: DisplayItem[] = [];
-  let currentTurnId: string | null = null;
-  const pushTurnOutputs = (turnId: string | null, isFinalTurn: boolean) => {
-    if (isFinalTurn && isResponding) return;
-    if (!turnId) return;
-    const changes = turnFileChanges?.get(turnId) ?? [];
-    const artifacts = turnArtifacts?.get(turnId) ?? [];
-    const scheduledTasks = turnScheduledTasks?.get(turnId) ?? [];
-    if (
-      changes.length === 0 &&
-      artifacts.length === 0 &&
-      scheduledTasks.length === 0
-    ) {
-      return;
-    }
-    // The card closes the turn's own content, so it belongs above a local recap
-    // that trails the turn rather than after it. Status rows are not turn
-    // content, and the walk stops at the turn's own last row, so the card can
-    // never land inside the turn.
-    let insertAt = result.length;
-    for (let index = result.length - 1; index >= 0; index -= 1) {
-      const item = result[index];
-      if (item.type !== 'message' || item.message.role !== 'system') break;
-      if (item.message.source === 'recap') insertAt = index;
-    }
-    result.splice(insertAt, 0, {
-      type: 'turn_outputs',
-      key: turnId,
-      turnId,
-      changes,
-      artifacts,
-      scheduledTasks,
-    });
-  };
-
-  for (const item of items) {
-    if (item.type === 'message' && isTurnStartMessage(item.message)) {
-      pushTurnOutputs(currentTurnId, false);
-      currentTurnId = item.message.id;
-    } else if (!currentTurnId && item.type === 'message') {
-      currentTurnId = item.message.id;
-    } else if (!currentTurnId && item.type === 'parallel_agents') {
-      currentTurnId = item.turnId;
-    }
-    result.push(item);
-  }
-  pushTurnOutputs(currentTurnId, true);
-  return result;
-}
+export { attachTurnOutputs };
 
 export function pinActiveParallelAgentsToTurnEnd(
   items: DisplayItem[],
@@ -1145,9 +1092,7 @@ function isScheduledTaskMessage(message: {
 
 // Collapse and timeline turns start at chat prompts and shell prompts; new-chat
 // auto-follow still uses getLastUserMessageId so shell prompts do not jump.
-function isTurnStartMessage(message: Message): boolean {
-  return message.role === 'user' || message.role === 'user_shell';
-}
+// (`isTurnStartMessage` is shared from `./artifacts/attach-turn-outputs`.)
 
 // Find the turn head (user message id) owning the message referenced by a
 // `msg:` row key, when the message is still present.
@@ -3006,56 +2951,8 @@ export function shouldUseVirtualScroll(
   return totalCount > threshold;
 }
 
-type Translate = (
-  key: string,
-  vars?: Record<string, string | number>,
-) => string;
-
-function durationMetricText(
-  elapsedMs: number | undefined,
-  t: Translate,
-): string {
-  return elapsedMs !== undefined && elapsedMs >= 0
-    ? formatTurnDuration(elapsedMs, t)
-    : '';
-}
-
-function tokenMetricText(collapse: TurnCollapseHead, t: Translate): string {
-  if (
-    collapse.inputTokens === undefined ||
-    collapse.outputTokens === undefined
-  ) {
-    return '';
-  }
-  const cachedTokens = collapse.cachedTokens ?? 0;
-  const cached =
-    cachedTokens > 0 && collapse.inputTokens > 0
-      ? ` (${formatContextTokens(cachedTokens)} ${t('turn.cached')}, ${Math.round(
-          (cachedTokens / collapse.inputTokens) * 100,
-        )}%)`
-      : '';
-  return `↑${formatContextTokens(collapse.inputTokens)}${cached} ↓${formatContextTokens(
-    collapse.outputTokens,
-  )}`;
-}
-
-function turnMetricsText(
-  collapse: TurnCollapseHead,
-  t: Translate,
-  duration: string,
-  includeCount = true,
-): string {
-  const parts: string[] = duration ? [duration] : [];
-  const tokenMetric = tokenMetricText(collapse, t);
-  if (tokenMetric) parts.push(tokenMetric);
-  if (includeCount && collapse.toolCallCount) {
-    parts.push(t('turn.toolCalls', { count: collapse.toolCallCount }));
-  }
-  if (collapse.thinkingCount !== undefined && collapse.thinkingCount > 0) {
-    parts.push(t('turn.thinkingCount', { count: collapse.thinkingCount }));
-  }
-  return parts.join(' · ');
-}
+/** Matches the `@container turn-status (max-width: 599px)` threshold (600 px + 40 px list horizontal padding). */
+const NARROW_TURN_HEADER_LIST_WIDTH = 640;
 
 function hasNonDurationMetrics(collapse: TurnCollapseHead): boolean {
   return (
@@ -3069,6 +2966,7 @@ interface TurnCollapseRowProps {
   tools: ACPToolCall[];
   turnCollapse: TurnCollapseHead;
   onToggleCollapse: (turnId: string, nextExpanded: boolean) => void;
+  narrow?: boolean;
 }
 
 function hasTurnMetadataRow(turn: TurnCollapseHead): boolean {
@@ -3083,6 +2981,7 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
   tools,
   turnCollapse,
   onToggleCollapse,
+  narrow = false,
 }: TurnCollapseRowProps) {
   const { t } = useI18n();
   const hasToggle = turnCollapse.hiddenCount > 0;
@@ -3112,14 +3011,6 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
   }
 
   if (!showMetadataRow) return null;
-  const duration = durationMetricText(displayElapsedMs, t);
-  const actionFirst = tools.length > 0 && liveStartedAt === undefined;
-  const summaryMetrics = turnMetricsText(
-    turnCollapse,
-    t,
-    actionFirst ? duration : '',
-    false,
-  );
   const toggleExpanded = () => {
     if (!hasToggle) return;
     const nextExpanded = turnCollapse.collapsed;
@@ -3176,27 +3067,13 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
           />
         </span>
       )}
-      <span
-        className={turnCollapseStyles.processedLabel}
-        title={turnMetricsText(turnCollapse, t, duration)}
-      >
-        {!actionFirst && (
-          <>
-            {liveStartedAt !== undefined
-              ? t('turn.processing')
-              : t('turn.processed')}
-            {duration && ` ${duration}`}
-            {tools.length > 0 && ' · '}
-          </>
-        )}
-        {tools.length > 0 && <TurnExecution tools={tools} />}
-        {summaryMetrics && (
-          <span className={turnCollapseStyles.summaryMetrics}>
-            {' '}
-            · {summaryMetrics}
-          </span>
-        )}
-      </span>
+      <TurnCollapseLabel
+        tools={tools}
+        turnCollapse={turnCollapse}
+        displayElapsedMs={displayElapsedMs}
+        isLive={liveStartedAt !== undefined}
+        narrow={narrow}
+      />
     </div>
   );
 });
@@ -3267,7 +3144,12 @@ const BackgroundRoundCollapseRow = memo(function BackgroundRoundCollapseRow({
       </span>
       {summary.label && (
         <>
-          <span aria-hidden="true">·</span>
+          <span
+            className={turnCollapseStyles.backgroundRoundSep}
+            aria-hidden="true"
+          >
+            ·
+          </span>
           <span
             className={turnCollapseStyles.backgroundRoundDetail}
             title={summary.label}
@@ -3749,6 +3631,7 @@ export const MessageList = memo(
       hookStatisticsSessionId,
       activeHookPromptBlockId: activeHookPrompt,
       sessionKey,
+      sessionReading,
       terminalBackgroundShellTaskIds,
       pendingApproval,
       onShowContextDetail,
@@ -3801,6 +3684,7 @@ export const MessageList = memo(
       turnScheduledTasks,
       onReviewChanges,
       onOpenArtifact,
+      onDownloadArtifact,
       onOpenScheduledTask,
       onTurnOutputOpen,
       onToolResultOpen,
@@ -4493,6 +4377,12 @@ export const MessageList = memo(
       sessionId: sourceSessionId,
       options: assistantFeedback,
     });
+    const [narrowTurnHeader, setNarrowTurnHeader] = useState(false);
+    const syncNarrowTurnHeader = useCallback((el: HTMLElement | null) => {
+      if (!el) return;
+      const width = el.clientWidth;
+      setNarrowTurnHeader(width > 0 && width < NARROW_TURN_HEADER_LIST_WIDTH);
+    }, []);
     // Kept in a ref so a host passing the options object inline does not
     // invalidate the handler (and therefore every rendered message) per render.
     const assistantFeedbackOptionsRef = useRef(assistantFeedback);
@@ -4580,7 +4470,7 @@ export const MessageList = memo(
     const collapseEnabled = collapseCompletedTurns ?? true;
     const [collapseOverrides, setCollapseOverrides] = useState<
       ReadonlyMap<string, boolean>
-    >(() => new Map());
+    >(() => restoreTurnFolds(messages, sessionReading?.initial));
     const [backgroundRoundOverrides, setBackgroundRoundOverrides] = useState<
       ReadonlyMap<string, boolean>
     >(() => new Map());
@@ -5494,7 +5384,26 @@ export const MessageList = memo(
       [discardOlderHistoryAnchor, scrollToBottom, setShouldFollow],
     );
 
+    const pauseForReading = useCallback(() => {
+      pendingTranscriptBottomScroll.current = false;
+      followPausedByUserRef.current = true;
+      setShouldFollow(false);
+    }, [setShouldFollow]);
+    const initialReading = useSessionReading(
+      sessionReading,
+      containerRef,
+      messages,
+      collapseOverrides,
+      userScrollGeneration,
+      pauseForReading,
+      (id) => {
+        const index = findDisplayItemIndex(visibleItems, id);
+        return index < 0 ? -1 : index + headerOffset;
+      },
+      estimateItemSize,
+    );
     const virtualizer = useVirtualizer({
+      ...initialReading,
       count: totalCount,
       enabled: useVirtualScroll,
       getScrollElement,
@@ -6468,11 +6377,16 @@ export const MessageList = memo(
       markUserScrollIntent,
     ]);
 
+    useLayoutEffect(() => {
+      syncNarrowTurnHeader(getScrollElement());
+    }, [getScrollElement, syncNarrowTurnHeader]);
+
     useEffect(() => {
       const el = getScrollElement();
       if (!el || typeof ResizeObserver === 'undefined') return;
       const observer = new ResizeObserver((entries) => {
         if (entries.some((entry) => entry.target === el)) {
+          syncNarrowTurnHeader(el);
           scheduleSessionTimelineRangeUpdate();
         }
         scheduleScrollOverflowReport();
@@ -6519,6 +6433,7 @@ export const MessageList = memo(
       scheduleSessionTimelineRangeUpdate,
       scrollToBottom,
       setShouldFollow,
+      syncNarrowTurnHeader,
     ]);
 
     // Clear screen (e.g. /clear) → reset to follow mode, drop stale per-turn
@@ -6762,6 +6677,7 @@ export const MessageList = memo(
                 onOpenRequest={onTurnOutputOpen}
                 onReviewChanges={onReviewChanges ?? noopTurnOutputAction}
                 onOpenArtifact={onOpenArtifact}
+                onDownloadArtifact={onDownloadArtifact}
                 onOpenScheduledTask={
                   onOpenScheduledTask ?? noopTurnOutputAction
                 }
@@ -6776,6 +6692,7 @@ export const MessageList = memo(
                 tools={displayItem.tools}
                 turnCollapse={displayItem.turnCollapse}
                 onToggleCollapse={handleToggleCollapse}
+                narrow={narrowTurnHeader}
               />
             );
           }
@@ -7033,9 +6950,11 @@ export const MessageList = memo(
         onRetryFailedPrompt,
         onBranchSession,
         handleToggleCollapse,
+        narrowTurnHeader,
         handleToggleBackgroundRoundCollapse,
         sourceSessionId,
         onOpenArtifact,
+        onDownloadArtifact,
         onOpenScheduledTask,
         onReviewChanges,
         onTurnOutputOpen,

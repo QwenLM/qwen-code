@@ -76,6 +76,7 @@ import {
   mapSessionContextReasoning,
   mapSupportedCommands,
   reconcileContextUsageSnapshot,
+  resolveSwitchDisplayNameHint,
   selectGoalState,
   selectGoalStateFromRead,
 } from './mappers.js';
@@ -442,6 +443,8 @@ export function getConnectionAfterSessionClear(
     delete next.restoredArtifactsSessionId;
     delete next.artifactCountHint;
     delete next.artifactCountHintSessionId;
+    delete next.displayNameHint;
+    delete next.displayNameHintSessionId;
     delete next.backgroundTurn;
     delete next.finishedBackgroundTurnId;
     delete next.backgroundTurnObservedAt;
@@ -606,7 +609,8 @@ export function createDaemonSessionActions({
       sessionRecoveryGeneration,
       session,
     );
-    const configCurrent = getConnection().context
+    const { context: previousContext, models } = getConnection();
+    const configCurrent = previousContext
       ? undefined
       : beginSessionConfigRead(sessionConfigGeneration, session);
     const isOwner = captureConfigOwner(session);
@@ -628,7 +632,7 @@ export function createDaemonSessionActions({
           return current;
         const next =
           configCurrent?.() && isOwner(current)
-            ? applySessionConfigContext(current, context)
+            ? applySessionConfigContext(current, context, models)
             : current;
         return {
           ...next,
@@ -688,6 +692,7 @@ export function createDaemonSessionActions({
   ): Promise<void> {
     if (!isOwner()) return;
     const isCurrent = beginSessionConfigRead(sessionConfigGeneration, session);
+    const { models } = getConnection();
     try {
       const context = await withActionTimeout(
         session.context(),
@@ -696,7 +701,7 @@ export function createDaemonSessionActions({
       setConnection((current) =>
         isOwner(current) && isCurrent()
           ? context.sessionId === session.sessionId
-            ? applySessionConfigContext(current, context)
+            ? applySessionConfigContext(current, context, models)
             : { ...current, workflowModeStatus: 'unknown' }
           : current,
       );
@@ -1058,6 +1063,7 @@ export function createDaemonSessionActions({
       sessionContext?: DaemonProductSessionContext;
       reconcilePromptActivity?: boolean;
       artifactCountHint?: number;
+      displayNameHint?: string;
       failureAction?: string;
       failureOperation?: DaemonNoticeOperation;
       restoredSession?: DaemonSessionClient;
@@ -1187,6 +1193,13 @@ export function createDaemonSessionActions({
       }
     }
     if (!reloadingCurrentSession) {
+      const displayNameHintFields = resolveSwitchDisplayNameHint(
+        getClient?.(),
+        sessionId,
+        targetWorkspaceCwd,
+        options?.displayNameHint,
+        options?.restoredSession?.session?.displayName,
+      );
       setConnection((current) => {
         const base =
           crossesNonWorkspaceBoundary || switchesNonWorkspaceSession
@@ -1221,6 +1234,7 @@ export function createDaemonSessionActions({
           artifactCountHint: options?.artifactCountHint,
           artifactCountHintSessionId:
             options?.artifactCountHint !== undefined ? sessionId : undefined,
+          ...displayNameHintFields,
         };
       });
     }
@@ -1277,6 +1291,8 @@ export function createDaemonSessionActions({
           // no snapshot or cache entry will ever retire it on this path.
           artifactCountHint: undefined,
           artifactCountHintSessionId: undefined,
+          displayNameHint: undefined,
+          displayNameHintSessionId: undefined,
         }));
       }
       if (isSystemOverloadedError(error)) {
@@ -2534,12 +2550,10 @@ export function createDaemonSessionActions({
           clientId: session?.clientId,
           refreshModels: true,
         });
+        // A config write would publish a second context read before the
+        // provider catalog has been validated and block concurrent selection.
         const result = await (session
-          ? trackSessionConfigMutation(
-              session,
-              reload,
-              'Reload models timed out',
-            )
+          ? withActionTimeout(reload, 'Reload models timed out')
           : reload);
         if (!isCurrent()) return;
         modelCatalogWarning = result.modelCatalogWarning;
@@ -3538,6 +3552,7 @@ export function createDaemonSessionActions({
         session,
       );
       const isOwner = captureConfigOwner(session);
+      const { models } = getConnection();
       try {
         const context = await withActionTimeout(
           session.context(),
@@ -3564,7 +3579,9 @@ export function createDaemonSessionActions({
                 ? getPlanExecutionMode(context)
                 : current.planExecutionMode,
             currentModel:
-              getModelFromSessionContext(context) ?? current.currentModel,
+              current.models === models
+                ? (getModelFromSessionContext(context) ?? current.currentModel)
+                : current.currentModel,
             reasoning: mapSessionContextReasoning(context),
           };
         });
@@ -4581,6 +4598,7 @@ export function createDaemonSessionActions({
             persistStableClientId(restored.clientId, restored.sessionId);
           }
           switchCompleted = startSessionSwitch(result.sessionId, 'load', {
+            displayNameHint: result.displayName,
             failureAction: 'Branch session failed',
             failureOperation: 'branch_session',
           })

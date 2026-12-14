@@ -63,6 +63,11 @@ import {
 } from '@qwen-code/sdk/daemon';
 import { createAcceptedPermissionTracker } from './accepted-permissions.js';
 import {
+  prefetchHistoryPage,
+  readHistoryPage,
+  type TranscriptHistory,
+} from './transcript-history.js';
+import {
   AdapterSessionMismatch,
   requireWorkspaceSession,
 } from './session-adapter.js';
@@ -106,8 +111,8 @@ import {
 } from './session-config-sync.js';
 import {
   eventPromptId,
+  findLiveJournalRepairPlan,
   findLiveJournalRepairSuffix,
-  findLiveJournalRepairTarget,
   type LiveJournalRepairSuffix,
   type LiveJournalRepairTarget,
 } from './live-journal-repair.js';
@@ -165,7 +170,8 @@ import {
   getCurrentMode,
   getPlanExecutionMode,
   getReplayUsageSummary,
-  getSessionDisplayName,
+  getActiveSessionDisplayName,
+  getConnectedDisplayNameFields,
   mapProviderStatus,
   mapSessionContextModels,
   mapSessionContextReasoning,
@@ -240,6 +246,7 @@ import {
   type DaemonTurnNavigationStore,
   type DaemonHistoryNavigationStore,
 } from './turn-navigation-store.js';
+import { createTurnNavigationClient } from './turn-navigation-client.js';
 
 export type {
   DaemonCommandInfo,
@@ -274,7 +281,10 @@ export interface DaemonTranscriptHistory {
   loading: boolean;
   capacityReached: boolean;
   paginationError: boolean;
-  loadMore(options?: { force?: boolean }): Promise<void>;
+  loadMore(options?: {
+    force?: boolean;
+    restorePosition?: boolean;
+  }): Promise<void>;
 }
 
 interface LiveJournalRepairEpisode {
@@ -1174,24 +1184,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   const sessionRecoveryGenerationRef = useRef(
     new WeakMap<DaemonSessionClient, number>(),
   );
-  const transcriptHistoryRef = useRef<{
-    sessionId?: string;
-    beforeRecordId?: string;
-    cursor?: string;
-    initialPage?: 'pending' | 'attempted';
-    hasMore: boolean;
-    persistedReachable?: boolean;
-    loading: boolean;
-    capacityReached: boolean;
-    paginationError: boolean;
-    /**
-     * Footprint of the last page rejected by admission. The eviction
-     * re-open of the capacity latch consults it so the affordance only
-     * reappears once enough capacity has been freed for that page to be
-     * admitted; undefined when the latch came from replay saturation.
-     */
-    rejectedPage?: { blocks: number; bytes: number };
-  }>({
+  const transcriptHistoryRef = useRef<TranscriptHistory>({
     hasMore: false,
     loading: false,
     capacityReached: false,
@@ -1326,6 +1319,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           // valid and must not be dropped.
           if (detail.evictedOldest !== false) {
             paginationGenerationRef.current += 1;
+            history.prefetched = undefined;
           }
           if (history.capacityReached) {
             // Eviction freed retention capacity, so the page rejected at the
@@ -1946,19 +1940,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       if (sessionRef.current !== connectedSession) return;
       turnNavigationStore.configure({
         ...navigationSession,
-        client: {
-          owner: connectedSession,
-          getTurnIndexPage: (options) =>
-            connectedSession.getTurnIndexPage(options),
-          getTranscriptPage: (options) =>
-            connectedSession.getTranscriptPage({
-              ...options,
-              ...(subagentTranscriptModeRef.current === 'summary'
-                ? { compactedReplayMode: 'summary' as const }
-                : {}),
-            }),
-          materializeTranscriptEvents: materializeNavigationTranscriptEvents,
-        },
+        client: createTurnNavigationClient(
+          connectedSession,
+          () => subagentTranscriptModeRef.current === 'summary',
+          materializeNavigationTranscriptEvents,
+        ),
       });
     };
     if (typeof requestAnimationFrame !== 'function') {
@@ -3351,6 +3337,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             transcriptHistoryRef.current.beforeRecordId =
               firstPersistedRecordId;
             transcriptHistoryRef.current.cursor = undefined;
+            transcriptHistoryRef.current.prefetched = undefined;
           }
           if (needsStoreReset && !replayInjected) {
             // Reset needed but no replay data (e.g. fresh session) — reset
@@ -3367,15 +3354,14 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               repairingEpisode && repairSuffix && markerStillVisible
                 ? repairSuffix.events
                 : replayEvents;
-            const replayTarget = findLiveJournalRepairTarget(
-              activeSession.sessionId,
-              liveJournal,
-              activeSession.lastEventId,
-              activeSession.replayDegraded,
-            );
-            const markerIndex = replayTarget
-              ? sourceEvents.indexOf(replayTarget.marker)
-              : -1;
+            const { target: replayTarget, checkpointIndex } =
+              findLiveJournalRepairPlan(
+                activeSession.sessionId,
+                sourceEvents,
+                liveJournal,
+                activeSession.lastEventId,
+                activeSession.replayDegraded,
+              );
             const notificationReplayEvents: DaemonEvent[] = [];
             const eventGroups: Array<{
               transcript: DaemonUiEvent[];
@@ -3542,13 +3528,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                     },
               );
               let nextCheckpoint: DaemonTranscriptState | undefined;
-              if (markerIndex < 0 && repairingEpisode === undefined) {
+              if (checkpointIndex < 0 && repairingEpisode === undefined) {
                 // Ordinary replay needs no intermediate checkpoint. Dispatch
                 // once so rebuilding a long transcript stays O(B), not O(E×B).
                 replayStore.dispatch(allUiEvents);
               } else {
                 for (const [index, group] of eventGroups.entries()) {
-                  if (index === markerIndex) {
+                  if (index === checkpointIndex) {
                     nextCheckpoint = replayStore.getSnapshot();
                   }
                   replayStore.dispatch(group.transcript);
@@ -3724,7 +3710,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   getTurnNotificationContent(
                     event,
                     store.getSnapshot().blocks,
-                    getSessionDisplayName(activeSession.state),
+                    getActiveSessionDisplayName(activeSession),
                   ),
                 );
               }
@@ -3771,11 +3757,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               activeProductSessionContext.kind === 'standalone'
                 ? getStandaloneConnectionState(activeSession.session)
                 : undefined,
-            displayName:
-              getSessionDisplayName(activeSession.state) ??
-              (current.sessionId === activeSession.sessionId
-                ? current.displayName
-                : undefined),
+            ...getConnectedDisplayNameFields(current, activeSession),
             tokenUsage:
               replayUsage.tokenUsage ??
               (current.sessionId === activeSession.sessionId
@@ -3841,6 +3823,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             sessionConfigGenerationRef.current,
             activeSession,
           );
+          const modelsAtLoadStart = connectionRef.current.models;
           const goalStateAtLoadStart =
             connectionRef.current.sessionId === activeSession.sessionId
               ? connectionRef.current.goalState
@@ -3997,6 +3980,9 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             ) {
               return current;
             }
+            // A picker refresh can replace the catalog while metadata loads.
+            const catalogCurrent =
+              configSnapshotCurrent && current.models === modelsAtLoadStart;
             const recoverySnapshotCurrent =
               context?.sessionId === activeSession.sessionId &&
               recoveryGeneration !== undefined &&
@@ -4042,11 +4028,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 supportedCommands !== undefined ? commands : current.commands,
               skills: supportedCommands !== undefined ? skills : current.skills,
               models:
-                configSnapshotCurrent &&
+                catalogCurrent &&
                 (sessionModels.length > 0 || hasContextModelCatalog)
                   ? sessionModels
                   : current.models,
-              currentModel: configSnapshotCurrent
+              currentModel: catalogCurrent
                 ? (sessionCurrentModel ?? current.currentModel)
                 : current.currentModel,
               currentMode: configSnapshotCurrent
@@ -4069,13 +4055,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   ? mapSessionContextReasoning(context)
                   : current.reasoning,
               displayName:
-                getSessionDisplayName(activeSession.state) ??
+                getActiveSessionDisplayName(activeSession) ??
                 current.displayName,
-              contextWindow: configSnapshotCurrent
+              contextWindow: catalogCurrent
                 ? (sessionContextWindow ?? current.contextWindow)
                 : current.contextWindow,
               providers: activeWorkspaceScoped
-                ? configSnapshotCurrent
+                ? catalogCurrent
                   ? (providers ?? current.providers)
                   : current.providers
                 : undefined,
@@ -4253,6 +4239,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   sessionConfigGenerationRef.current,
                   activeSession,
                 );
+                const { models } = connectionRef.current;
                 void withActionTimeout(
                   activeSession.context(),
                   'Refresh session configuration timed out',
@@ -4263,7 +4250,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                       readCurrent() &&
                       current.sessionId === activeSession.sessionId
                         ? updated.sessionId === activeSession.sessionId
-                          ? applySessionConfigContext(current, updated)
+                          ? applySessionConfigContext(current, updated, models)
                           : { ...current, workflowModeStatus: 'unknown' }
                         : current,
                     );
@@ -4857,7 +4844,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                     store.getSnapshot().blocks,
                     connectionRef.current.sessionId === activeSession.sessionId
                       ? connectionRef.current.displayName
-                      : getSessionDisplayName(activeSession.state),
+                      : getActiveSessionDisplayName(activeSession),
                   );
                 });
               }
@@ -6120,11 +6107,33 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   repairReloadRef.current = actions.reloadSession;
   refreshModelsRef.current = actions.refreshModels;
   useEffect(() => {
+    const session = sessionRef.current;
+    if (!session || session.sessionId !== connection.sessionId) {
+      transcriptHistoryRef.current.prefetched = undefined;
+      return;
+    }
+    if (connection.status !== 'connected' || !transcriptHistoryState.hasMore)
+      return;
+    prefetchHistoryPage(
+      session,
+      transcriptHistoryRef.current,
+      paginationGenerationRef.current,
+      historyPageSize,
+      subagentTranscriptMode,
+    );
+  }, [
+    connection.sessionId,
+    connection.status,
+    historyPageSize,
+    subagentTranscriptMode,
+    transcriptHistoryState,
+  ]);
+  useEffect(() => {
     if (promptStatus !== 'idle') return;
     queueMicrotask(() => tryLiveJournalRepairRef.current?.());
   }, [promptStatus]);
-  const loadMoreTranscript = useCallback(
-    async (options?: { force?: boolean }) => {
+  const loadMoreTranscript = useCallback<DaemonTranscriptHistory['loadMore']>(
+    async (options) => {
       const history = transcriptHistoryRef.current;
       const activeSession = sessionRef.current;
       if (
@@ -6168,20 +6177,14 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       const fetchPaginationGeneration = paginationGenerationRef.current;
       let terminalFailure = false;
       try {
-        const page = await activeSession.getTranscriptPage({
-          ...(subagentTranscriptModeRef.current === 'summary'
-            ? { compactedReplayMode: 'summary' as const }
-            : {}),
-          ...(history.cursor !== undefined
-            ? { cursor: history.cursor }
-            : history.beforeRecordId !== undefined
-              ? { beforeRecordId: history.beforeRecordId }
-              : history.initialPage
-                ? { direction: 'backward' as const }
-                : {}),
-          limit: historyPageSizeRef.current ?? 100,
-          clientId: activeSession.clientId,
-        });
+        const page = await readHistoryPage(
+          activeSession,
+          history,
+          fetchPaginationGeneration,
+          historyPageSizeRef.current,
+          subagentTranscriptModeRef.current,
+          options?.restorePosition,
+        );
         if (
           sessionRef.current !== activeSession ||
           transcriptHistoryRef.current !== history

@@ -21,7 +21,6 @@ import {
 import { GENERATED_UI_CARD_ID_PATTERN } from '@qwen-code/qwen-code-core/services/generated-ui-state.js';
 import { writeSessionBranchSidecar } from '@qwen-code/qwen-code-core/services/session-branch-sidecar.js';
 import {
-  SESSION_TRANSCRIPT_DEFAULT_LIMIT,
   encodeSessionTranscriptCursor,
   SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
   SessionTranscriptCursorCodec,
@@ -83,11 +82,9 @@ import type {
   SessionArchiveState,
   WorktreeSession,
 } from '@qwen-code/qwen-code-core';
-import {
-  MAX_SUB_SESSION_PROMPT_CHARS,
-  MAX_SUB_SESSION_WORKSPACE_CHARS,
-} from '@qwen-code/acp-bridge/bridgeOptions';
+import { MAX_SUB_SESSION_PROMPT_CHARS } from '@qwen-code/acp-bridge/bridgeOptions';
 import type { SubSessionLauncher } from '../create-sub-session.js';
+import { DaemonLinkError } from '../daemon-link-client.js';
 import {
   normalizeSessionArtifactListFilter,
   type SessionArtifactInput,
@@ -166,15 +163,21 @@ import {
   parseTranscriptDirectionQuery,
   parseTranscriptSnapshotQuery,
   parseTranscriptStartQuery,
+  parseChapterTimeZoneQuery,
   parseTranscriptRecordBoundaryQuery,
   parseTranscriptTurnAnchorQuery,
 } from './session-transcript-query.js';
+import {
+  parseChapterTitleRange,
+  readClosedChapterTitleInput,
+} from './session-chapter-title.js';
 import {
   parseOptionalApprovalMode,
   parseOptionalPlanMode,
   parseReplayMode,
   parseRequestedSessionSource,
   parseSessionRestoreFields,
+  parseSubSessionWorkspace,
 } from './session-request-parsers.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import type { LoadAdmissionSnapshot } from '../load-admission.js';
@@ -199,9 +202,14 @@ import {
 import { registerSessionPrRefreshRoute } from './session-pr-refresh-route.js';
 import {
   HiddenRestartRecoverySessionError,
-  isOversizedReplayRejection,
   mapRestartRecoveryContinueError,
 } from './session-restart-recovery-continue-error.js';
+import {
+  RecoveryContinuePermanentFailureCache,
+  RESTART_RECOVERY_CONTINUE_CONCURRENCY,
+  restoreColdSessionForRecoveryContinue,
+  runRestartRecoveryContinueBatch,
+} from './session-restart-recovery-continue.js';
 import {
   refuseStaleWorkspaceGeneration,
   type ParsedSessionRestoreFields,
@@ -217,6 +225,7 @@ import {
   requireSessionId,
   safeBody,
   safeLogValue,
+  withRequestAbortSignal,
 } from '../server/request-helpers.js';
 import {
   InvalidCursorError,
@@ -275,6 +284,7 @@ import {
   PROMPT_IDEMPOTENCY_KEY_MAX_LENGTH,
   admitSessionPrompt,
   findPromptReceipt,
+  promptReceiptScope,
   classifyPromptRequest,
   type SessionPromptAdmission,
 } from './session-prompt-admission.js';
@@ -287,6 +297,7 @@ import {
   restoreSessionCore,
   type WorktreeRestoreHandoff,
 } from '../server/session-restore.js';
+import { hydrateSessionDisplayName } from '../server/session-display-name.js';
 import {
   assertNotRetirementFenced,
   restoreWorktreeFromSessionSnapshot,
@@ -690,9 +701,12 @@ export function registerSessionRoutes(
   const btwStreams = new BtwStreamRequests();
   const skillPreparations = new Map<string, Promise<void>>();
   const restartRecoveryCache = new RestartRecoveryCache();
+  const recoveryContinueFailureCache =
+    new RecoveryContinuePermanentFailureCache();
   try {
     getServeAppLifecycleController(app).addAppDrain(async () => {
       restartRecoveryCache.close();
+      recoveryContinueFailureCache.clear();
     });
   } catch {
     // Bare express() instances in isolated route tests do not install ServeAppLifecycle.
@@ -873,37 +887,6 @@ export function registerSessionRoutes(
   // runtime resolution before this helper runs; the loadable re-check here
   // mirrors the workspace route and tolerates an active conflict the caller
   // already admitted.
-  const withRequestAbortSignal = async <T>(
-    req: Request,
-    res: Response,
-    fn: (signal: AbortSignal) => Promise<T>,
-  ): Promise<T | undefined> => {
-    const controller = new AbortController();
-    const onRequestAborted = () => {
-      controller.abort(new DOMException('Request aborted', 'AbortError'));
-    };
-    const onResponseClosed = () => {
-      if (!res.writableEnded) {
-        controller.abort(new DOMException('Response closed', 'AbortError'));
-      }
-    };
-    req.once('aborted', onRequestAborted);
-    res.once('close', onResponseClosed);
-    if (req.aborted || res.destroyed) onRequestAborted();
-    try {
-      controller.signal.throwIfAborted();
-      const value = await fn(controller.signal);
-      if (controller.signal.aborted || res.destroyed) return undefined;
-      return value;
-    } catch (err) {
-      if (controller.signal.aborted || res.destroyed) return undefined;
-      throw err;
-    } finally {
-      req.off('aborted', onRequestAborted);
-      res.off('close', onResponseClosed);
-    }
-  };
-
   const readDaemonLocalTranscriptPage = async (
     runtime: WorkspaceRuntime,
     sessionId: string,
@@ -2806,6 +2789,9 @@ export function registerSessionRoutes(
               requireIdle,
               assertCanMutate,
               runtimeWorkspaceCwd: runtime.workspaceCwd,
+              isClaimWorkspaceActive: (cwd) =>
+                workspaceRegistry.getByWorkspaceCwd(cwd) !== undefined,
+              workspaceRegistry,
               onError: ({ phase, sessionId, error }) => {
                 writeStderrLine(
                   `qwen serve: ${phase}Session failed for ${safeLogValue(sessionId)}: ${safeLogValue(error)}`,
@@ -7429,29 +7415,21 @@ export function registerSessionRoutes(
           });
           return;
         }
-        const workspace = body['workspace'];
-        if (
-          workspace !== undefined &&
-          (typeof workspace !== 'string' ||
-            workspace.trim().length === 0 ||
-            workspace.length > MAX_SUB_SESSION_WORKSPACE_CHARS ||
-            // eslint-disable-next-line no-control-regex -- rejecting C0 control chars
-            /[\x00-\x1f\x7f]/.test(workspace))
-        ) {
-          res.status(400).json({
-            code: 'invalid_sub_session_workspace',
-            error: `\`workspace\` must be a non-empty string of at most ${MAX_SUB_SESSION_WORKSPACE_CHARS} characters without control characters`,
-          });
-          return;
-        }
+        const destination = parseSubSessionWorkspace(body, res);
+        if (destination === null) return;
         const targetSessionId = body['targetSessionId'];
         if (
           targetSessionId !== undefined &&
-          !isValidCronTaskRoutingId(targetSessionId)
+          (destination.daemon !== undefined
+            ? parseCallerSuppliedSessionId(targetSessionId).kind !== 'valid'
+            : !isValidCronTaskRoutingId(targetSessionId))
         ) {
           res.status(400).json({
             code: 'invalid_sub_session_target',
-            error: `\`targetSessionId\` must be a non-empty string of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters`,
+            error:
+              destination.daemon !== undefined
+                ? '`targetSessionId` must be the full remote session UUID'
+                : `\`targetSessionId\` must be a non-empty string of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters`,
           });
           return;
         }
@@ -7474,16 +7452,16 @@ export function registerSessionRoutes(
           result = await launcher.launchForPerson({
             callerSessionId: sessionId,
             prompt: prompt.trim(),
-            ...(typeof workspace === 'string' ? { workspace } : {}),
+            ...destination,
             ...(typeof targetSessionId === 'string'
               ? { sessionId: targetSessionId }
               : {}),
           });
         } catch (error) {
-          // The launcher refuses with plain errors (untrusted or unknown
-          // workspace, an unknown target, caps), written for the person.
-          // Typed errors keep their usual status.
-          if (!(error instanceof Error) || error.constructor !== Error) {
+          if (
+            !(error instanceof DaemonLinkError) &&
+            (!(error instanceof Error) || error.constructor !== Error)
+          ) {
             throw error;
           }
           res.status(409).json({
@@ -7494,6 +7472,13 @@ export function registerSessionRoutes(
         }
         res.status(202).json({
           sessionId: result.sessionId,
+          ...(result.daemonLink !== undefined
+            ? {
+                daemonLink: result.daemonLink,
+                workspaceId: result.workspaceId,
+                workspaceGeneration: result.workspaceGeneration,
+              }
+            : {}),
           ...(result.workspaceCwd !== undefined
             ? { workspaceCwd: result.workspaceCwd }
             : {}),
@@ -7711,6 +7696,15 @@ export function registerSessionRoutes(
           daemonLog,
         );
         const summary = { ...runtime.bridge.getSessionSummary(sessionId) };
+        if (!summary.displayName?.trim()) {
+          const persistedDisplayName = await hydrateSessionDisplayName({
+            storageSessionId: sessionId,
+            sessionService: service,
+          });
+          if (persistedDisplayName) {
+            summary.displayName = persistedDisplayName;
+          }
+        }
         try {
           summary.lastUserPromptAt =
             runtime.trusted === false
@@ -8368,6 +8362,9 @@ export function registerSessionRoutes(
     if (snapshot === null) return;
     const start = parseTranscriptStartQuery(req.query['start'], res);
     if (start === null) return;
+    const chapterTimeZone = parseChapterTimeZoneQuery(
+      req.query['chapterTimeZone'],
+    );
     if (start !== undefined && snapshot === undefined) {
       res.status(400).json({
         error: '`start` requires `snapshot`',
@@ -8441,6 +8438,7 @@ export function registerSessionRoutes(
                   ...(snapshot !== undefined ? { snapshot } : {}),
                   ...(start !== undefined ? { start } : {}),
                   ...(limit !== undefined ? { limit } : {}),
+                  chapterTimeZone,
                   signal,
                 });
                 assertRuntimeGenerationOpen?.();
@@ -8499,6 +8497,9 @@ export function registerSessionRoutes(
     if (snapshot === null) return;
     const start = parseTranscriptStartQuery(req.query['start'], res);
     if (start === null) return;
+    const chapterTimeZone = parseChapterTimeZoneQuery(
+      req.query['chapterTimeZone'],
+    );
     if (start !== undefined && snapshot === undefined) {
       res.status(400).json({
         error: '`start` requires `snapshot`',
@@ -8558,6 +8559,7 @@ export function registerSessionRoutes(
                   ...(snapshot !== undefined ? { snapshot } : {}),
                   ...(start !== undefined ? { start } : {}),
                   ...(limit !== undefined ? { limit } : {}),
+                  chapterTimeZone,
                   signal,
                 });
                 assertRuntimeGenerationOpen?.();
@@ -10430,13 +10432,20 @@ export function registerSessionRoutes(
                   .update(JSON.stringify(prompt))
                   .digest('hex')
               : undefined;
+          const receiptScope = promptReceiptScope({
+            runtime,
+            sessionId,
+            classification,
+            delivery,
+            idempotencyKey,
+          });
           const key =
             idempotencyKey === undefined
               ? undefined
-              : JSON.stringify([sessionId, idempotencyKey]);
+              : JSON.stringify([receiptScope, idempotencyKey]);
           // Serialize only same-key preparations. A synchronous admit below
           // publishes its receipt before waiting retries can capture again.
-          if (key && !findPromptReceipt(sessionId, idempotencyKey)) {
+          if (key && !findPromptReceipt(receiptScope, idempotencyKey)) {
             for (
               let pending = skillPreparations.get(key);
               pending;
@@ -10447,7 +10456,7 @@ export function registerSessionRoutes(
             }
             if (
               pinSkills === true &&
-              !findPromptReceipt(sessionId, idempotencyKey)
+              !findPromptReceipt(receiptScope, idempotencyKey)
             ) {
               const pending = new Promise<void>((resolve) => {
                 releasePreparation = () => {
@@ -10459,7 +10468,7 @@ export function registerSessionRoutes(
             }
           }
           const hasIncompatibleReceipt = () => {
-            const previous = findPromptReceipt(sessionId, idempotencyKey);
+            const previous = findPromptReceipt(receiptScope, idempotencyKey);
             if (
               !previous ||
               (pinSkills !== true && previous.skillDigest === undefined) ||
@@ -10485,7 +10494,7 @@ export function registerSessionRoutes(
           // An accepted retry uses its original receipt even after an update.
           if (
             pinSkills === true &&
-            !findPromptReceipt(sessionId, idempotencyKey)
+            !findPromptReceipt(receiptScope, idempotencyKey)
           ) {
             if (
               !runtime.trusted ||
@@ -10563,7 +10572,7 @@ export function registerSessionRoutes(
           runtime.generationGuard?.assertOpen();
           const primedTailUuid =
             idempotencyKey !== undefined &&
-            findPromptReceipt(sessionId, idempotencyKey) !== undefined
+            findPromptReceipt(receiptScope, idempotencyKey) !== undefined
               ? undefined
               : await prefetchBridgeTranscriptTailUuid(
                   runtime.bridge,
@@ -10656,6 +10665,54 @@ export function registerSessionRoutes(
         });
       },
       { promptAdmission: true },
+    ),
+  );
+
+  app.post(
+    '/session/:id/turn-chapter-title',
+    mutate(),
+    withOwnerReadSession(
+      'POST /session/:id/turn-chapter-title',
+      async (req, res, sessionId, runtime) => {
+        const range = parseChapterTitleRange(safeBody(req), res);
+        if (!range) return;
+        const clientId = parseClientIdHeader(req, res);
+        if (clientId === null) return;
+        const generateTitle = runtime.bridge.generateSessionChapterTitle;
+        if (!runtime.trusted || !generateTitle) {
+          res.json({ title: null });
+          return;
+        }
+        const assertOpen = captureRuntimeGenerationAssertion(runtime);
+        assertOpen?.();
+        runtime.bridge.getSessionSummary(sessionId);
+        const title = await withRequestAbortSignal(req, res, async (signal) => {
+          const chapter = await runWithWorkspaceRuntimeStorage(runtime, () =>
+            archiveCoordinator.runSharedMany([sessionId], async () => {
+              assertOpen?.();
+              return readClosedChapterTitleInput(
+                new SessionTranscriptReader(runtime.workspaceCwd),
+                sessionId,
+                range,
+                signal,
+              );
+            }),
+          );
+          if (!chapter) return null;
+          signal.throwIfAborted();
+          assertOpen?.();
+          const generated = await generateTitle.call(
+            runtime.bridge,
+            sessionId,
+            chapter,
+            clientId ? { clientId } : undefined,
+          );
+          assertOpen?.();
+          return generated;
+        });
+        if (title !== undefined && !res.destroyed)
+          res.set('Cache-Control', 'no-store').json({ title });
+      },
     ),
   );
 
@@ -12731,6 +12788,14 @@ export function registerSessionRoutes(
       }
 
       const confirmToolTurn = parsed.data.confirmToolTurn === true;
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      const onClose = () => {
+        if (!res.writableEnded) abort();
+      };
+      req.once('aborted', abort);
+      res.once('close', onClose);
+      if (req.aborted || res.destroyed) abort();
 
       const continueOne = async (requested: {
         workspace: string;
@@ -12808,6 +12873,7 @@ export function registerSessionRoutes(
               runtime,
               sessionService,
               requested.sessionId,
+              controller.signal,
             );
           if (!isCurrent()) {
             return {
@@ -12836,49 +12902,42 @@ export function registerSessionRoutes(
             | undefined;
           let restoredSessionId: string | undefined;
           if (!loaded) {
-            const restoreFor = (historyPageSize: number | undefined) =>
-              restoreSessionCore({
-                action: 'load',
-                runtime,
-                workspaceCwd: runtime.workspaceCwd,
-                sessionId: requested.sessionId,
-                archiveCoordinator,
-                requestedSessionIdAdmission,
-                assertRuntimeGenerationOpen:
-                  captureRuntimeGenerationAssertion(runtime),
-                daemonLog,
-                materializeLiveConversationDirectory:
-                  deps.materializeLiveConversationDirectory,
-                historyPageSize,
-                liveReplayMode: undefined,
-                compactedReplayMode: undefined,
-                clientId: undefined,
-                approvalMode: undefined,
-                restoreSource: {},
-                isCancelled: () => false,
-              });
-            // Unpaged first: ordinary sessions seed their whole replay into the
-            // window an unpaged attach and rewind both read, instead of a
-            // 100-record page. Only a transcript the unpaged envelope refuses —
-            // the all-replay cap or the envelope's own byte/update budget —
-            // retries with a bounded recent page, which still seeds recent
-            // history and a pagination anchor for clients attaching during
-            // continuation.
-            const outcome = await restoreFor(undefined).catch(
-              (error: unknown) => {
-                if (!isOversizedReplayRejection(error)) throw error;
-                daemonLog?.info(
-                  'restart recovery retrying with a bounded page',
-                  {
-                    route,
-                    workspaceId: entry.workspaceId,
-                    sessionId: requested.sessionId,
-                    historyPageSize: SESSION_TRANSCRIPT_DEFAULT_LIMIT,
-                  },
-                );
-                return restoreFor(SESSION_TRANSCRIPT_DEFAULT_LIMIT);
-              },
-            );
+            const isCancelled = () =>
+              controller.signal.aborted || isClientDisconnected(res);
+            const outcome = await restoreColdSessionForRecoveryContinue({
+              sessionId: requested.sessionId,
+              activeChatsDir:
+                sessionService.getChatsDirForArchiveState('active'),
+              route,
+              workspaceId: entry.workspaceId,
+              daemonLog,
+              failureCache: recoveryContinueFailureCache,
+              isCancelled,
+              restoreFor: (historyPageSize) =>
+                restoreSessionCore({
+                  action: 'load',
+                  runtime,
+                  workspaceCwd: runtime.workspaceCwd,
+                  sessionId: requested.sessionId,
+                  archiveCoordinator,
+                  requestedSessionIdAdmission,
+                  assertRuntimeGenerationOpen:
+                    captureRuntimeGenerationAssertion(runtime),
+                  daemonLog,
+                  materializeLiveConversationDirectory:
+                    deps.materializeLiveConversationDirectory,
+                  historyPageSize,
+                  liveReplayMode: undefined,
+                  compactedReplayMode: undefined,
+                  clientId: undefined,
+                  approvalMode: undefined,
+                  restoreSource: {},
+                  isCancelled,
+                }),
+            });
+            if (outcome.kind === 'short_circuited') {
+              return { ...base, status: 'error', code: 'continue_failed' };
+            }
             if (outcome.kind === 'cancelled') {
               return { ...base, status: 'error', code: 'cancelled' };
             }
@@ -13046,25 +13105,16 @@ export function registerSessionRoutes(
         }
       };
 
-      const controller = new AbortController();
-      const abort = () => controller.abort();
-      const onClose = () => {
-        if (!res.writableEnded) abort();
-      };
-      req.once('aborted', abort);
-      res.once('close', onClose);
-      if (req.aborted || res.destroyed) abort();
-
-      const results: Array<Record<string, unknown>> = [];
       try {
-        for (const requested of parsed.data.sessions) {
-          if (controller.signal.aborted) return;
-          results.push(await continueOne(requested));
-          // Loading and continuing are serial disk/bridge work; yield so a
-          // client disconnect is observed between sessions.
-          await new Promise((resolve) => setImmediate(resolve));
-        }
-        if (controller.signal.aborted) return;
+        const results = await runRestartRecoveryContinueBatch(
+          parsed.data.sessions,
+          continueOne,
+          {
+            concurrency: RESTART_RECOVERY_CONTINUE_CONCURRENCY,
+            signal: controller.signal,
+          },
+        );
+        if (!results || controller.signal.aborted) return;
         addDaemonRequestAttribute(
           'qwen-code.daemon.restart_recovery_continue_batch.members',
           results.length,

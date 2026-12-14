@@ -4,25 +4,13 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { ManagedRightPanel } from './ManagedRightPanel';
+import {
+  flushManagedPanel as flush,
+  stubMatchMedia,
+} from './managed-right-panel.test-helpers';
 import { artifact, result } from './managed-tool-result.test-fixtures';
 import type { ManagedAgentProvider } from './managed-agent-provider';
 import type { ManagedToolResultReader } from './managed-tool-result-types';
-
-function stubMatchMedia(docked: boolean) {
-  vi.stubGlobal(
-    'matchMedia',
-    vi.fn().mockImplementation((query: string) => ({
-      matches: docked && query.includes('1001'),
-      media: query,
-      onchange: null,
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    })),
-  );
-}
 
 describe('ManagedRightPanel', () => {
   let root: Root;
@@ -65,10 +53,6 @@ describe('ManagedRightPanel', () => {
     container.remove();
     vi.unstubAllGlobals();
   });
-
-  const flush = async () => {
-    for (let i = 0; i < 30; i++) await Promise.resolve();
-  };
 
   async function render(
     sessionId = 'session-1',
@@ -529,6 +513,129 @@ describe('ManagedRightPanel', () => {
     expect(tabNames().length).toBe(20);
     expect(tabNames().some((name) => name.endsWith('item-2'))).toBe(true);
     expect(tabNames().some((name) => name.endsWith('item-3'))).toBe(false);
+  });
+
+  it('refreshes recency when the host re-opens an already-open tab', async () => {
+    const tabNames = () =>
+      [...document.body.querySelectorAll('[role="tab"]')].map(
+        (tab) => tab.textContent ?? '',
+      );
+    for (let i = 1; i <= 21; i++) {
+      await render('session-1', `item-${i}`, i);
+    }
+    // A transcript click re-opens an existing tab through openRequestId; that
+    // open must refresh recency just like a select does.
+    await render('session-1', 'item-2', 22);
+    await render('session-1', 'item-22', 23);
+    expect(tabNames().length).toBe(20);
+    expect(tabNames().some((name) => name.endsWith('item-2'))).toBe(true);
+    expect(tabNames().some((name) => name.endsWith('item-3'))).toBe(false);
+  });
+
+  it('touches recency when closing the active tab activates a neighbour', async () => {
+    const tabNames = () =>
+      [...document.body.querySelectorAll('[role="tab"]')].map(
+        (tab) => tab.textContent ?? '',
+      );
+    for (let i = 1; i <= 21; i++) {
+      await render('session-1', `item-${i}`, i);
+    }
+    const item2 = [...document.body.querySelectorAll('[role="tab"]')].find(
+      (tab) => tab.textContent?.endsWith('item-2'),
+    )!;
+    await act(async () => {
+      item2.click();
+      await flush();
+    });
+    const closeItem2 = document.body.querySelector(
+      'button[aria-label="Close Outputs · item-2"]',
+    )!;
+    await act(async () => {
+      closeItem2.click();
+      await flush();
+    });
+    // item-3 is now active via the close fallback; it must count as viewed.
+    await render('session-1', 'item-22', 22);
+    await render('session-1', 'item-23', 23);
+    expect(tabNames().length).toBe(20);
+    expect(tabNames().some((name) => name.endsWith('item-3'))).toBe(true);
+    expect(tabNames().some((name) => name.endsWith('item-4'))).toBe(false);
+  });
+
+  it('composes two closes dispatched in the same task without resurrecting a tab', async () => {
+    const tabNames = () =>
+      [...document.body.querySelectorAll('[role="tab"]')].map(
+        (tab) => tab.textContent ?? '',
+      );
+    for (let i = 1; i <= 3; i++) {
+      await render('session-1', `item-${i}`, i);
+    }
+    const close1 = document.body.querySelector(
+      'button[aria-label="Close Outputs · item-1"]',
+    )!;
+    const close2 = document.body.querySelector(
+      'button[aria-label="Close Outputs · item-2"]',
+    )!;
+    await act(async () => {
+      close1.click();
+      close2.click();
+      await flush();
+    });
+    expect(tabNames().some((name) => name.endsWith('item-1'))).toBe(false);
+    expect(tabNames().some((name) => name.endsWith('item-2'))).toBe(false);
+    expect(tabNames().some((name) => name.endsWith('item-3'))).toBe(true);
+  });
+
+  it('selects the nearest surviving neighbour when a same-task batch closes a preceding tab and the active tab', async () => {
+    for (let i = 1; i <= 6; i++) {
+      await render('session-1', `item-${i}`, i);
+    }
+    const active = [...document.body.querySelectorAll('[role="tab"]')].find(
+      (tab) => tab.textContent?.endsWith('item-4'),
+    )!;
+    await act(async () => {
+      active.click();
+      await flush();
+    });
+    const close1 = document.body.querySelector(
+      'button[aria-label="Close Outputs · item-1"]',
+    )!;
+    const close4 = document.body.querySelector(
+      'button[aria-label="Close Outputs · item-4"]',
+    )!;
+    await act(async () => {
+      close1.click();
+      close4.click();
+      await flush();
+    });
+    // The fallback index must come from the mirror too: reading it from
+    // render-time state would skip the immediate neighbour (item-5).
+    const selected = document.body.querySelector(
+      '[role="tab"][aria-selected="true"]',
+    );
+    expect(selected?.textContent?.endsWith('item-5')).toBe(true);
+  });
+
+  it('ignores a second close of the same tab dispatched in the same task', async () => {
+    for (let i = 1; i <= 3; i++) {
+      await render('session-1', `item-${i}`, i);
+    }
+    const close3 = document.body.querySelector(
+      'button[aria-label="Close Outputs · item-3"]',
+    )!;
+    await act(async () => {
+      close3.click();
+      close3.click();
+      await flush();
+    });
+    const names = [...document.body.querySelectorAll('[role="tab"]')].map(
+      (tab) => tab.textContent ?? '',
+    );
+    expect(names.some((name) => name.endsWith('item-3'))).toBe(false);
+    const selected = document.body.querySelector(
+      '[role="tab"][aria-selected="true"]',
+    );
+    expect(selected?.textContent?.endsWith('item-2')).toBe(true);
   });
 
   it('resets drawer fullscreen when transitioning back to docked', async () => {
