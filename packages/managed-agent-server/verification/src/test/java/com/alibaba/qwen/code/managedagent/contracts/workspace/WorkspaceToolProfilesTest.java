@@ -86,4 +86,15 @@ class WorkspaceToolProfilesTest {
         assertThat(error.getDetails()).containsEntry("availableApprovalModes", List.of("default", "auto-edit"));
         assertThat(error.getMessage()).contains("default, auto-edit");
     }
+
+    @Test
+    void loopShellRevisionsArePublicShellOnLifecycleV2() {
+        assertThat(WorkspaceToolProfiles.isPublicShell(WorkspaceToolProfiles.SHELL_V3)).isTrue();
+        assertThat(WorkspaceToolProfiles.lifecycleProtocol(WorkspaceToolProfiles.SHELL_V3)).isEqualTo(2);
+        assertThat(WorkspaceToolProfiles.isPublicShell(WorkspaceToolProfiles.SHELL_V4)).isTrue();
+        assertThat(WorkspaceToolProfiles.lifecycleProtocol(WorkspaceToolProfiles.SHELL_V4)).isEqualTo(2);
+        // The retired shell/2 stays refused by the canonical vocabulary.
+        assertThat(WorkspaceToolProfiles.isPublicShell("hosted-workspace-shell/2")).isFalse();
+        assertThat(WorkspaceToolProfiles.lifecycleProtocol("hosted-workspace-shell/2")).isEqualTo(0);
+    }
 }

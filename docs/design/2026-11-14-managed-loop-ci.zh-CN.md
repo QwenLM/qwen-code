@@ -15,12 +15,14 @@
 
 ## CI 接入
 
-独立的 `managed-agent-loop.yml` 在相关 PR、main push、nightly 和手动触发时执行。两个矩阵任务分别使用本次 checkout 构建的打包 CLI，串行运行两个场景，关闭重试，不依赖 Java gate 的 `none`/`fast`/`full` 分级。仅授予读权限，无需服务密钥。仓内受信任触发（`push`、`schedule`、`workflow_dispatch`、`merge_group`）以及 head 位于本仓库、或作者关联为 owner / member / collaborator 的 PR 均跑在常驻 x64 机群（`ecs-qwen`）上（仅在 `MAINTAINER_ECS_RUNNER_DISABLED=true` 或非上游仓库时回退 `ubuntu-latest`）；其余外部 fork PR 继续使用一次性池（`ecs-qwen-ephemeral`）。两条自托管分支都无凭据，因此这是容量拆分而非新的信任边界。
+独立的 `managed-agent-loop.yml` 在相关 PR、main push、nightly 和手动触发时执行，不依赖 Java gate 的 `none`/`fast`/`full` 分级。仅授予读权限，无需服务密钥。仓内受信任触发（`push`、`schedule`、`workflow_dispatch`）以及 head 位于本仓库、或作者关联为 owner / member / collaborator 的 PR 均在常驻 x64 机群（`ecs-qwen`）上运行。其他 PR 使用一次性池（`ecs-qwen-ephemeral`）。两个自托管池均无凭据。设置 `MAINTAINER_ECS_RUNNER_DISABLED=true` 时使用 `ubuntu-latest`。该任务仅在上游仓库运行。
 
-每个任务要求恰好两个测试通过、没有跳过项，并且两个入口都有通过的证据文件。即使失败，也上传协议请求、进程输出和实际循环日志。缺失构建产物、启动失败、退回 Legacy、缺失执行证据或测试跳过，均不能变成验证成功。
+循环开关在运行时读取，因此一个任务只需安装一次依赖、构建并打包一次 CLI。两个独立的 Vitest 进程先后运行 `shared` 和 `kernel`，各自串行执行两个场景，关闭重试。构建成功后，即使 `shared` 失败，仍会执行 `kernel`，除非任务已取消。每次运行可省去一次构建，代价是两种模式串行执行，重跑时也会一起执行。
+
+每种模式要求恰好两个测试通过、没有跳过项，并且两个入口都有通过的证据文件。任一模式失败都会导致任务失败。即使失败，也分别上传 `managed-loop-<mode>-<attempt>` 产物，保存各模式的协议请求、进程输出和实际循环日志。缺失构建产物、启动失败、退回 Legacy、缺失执行证据或测试跳过，均不能变成验证成功。
 
 ## 边界与验收
 
 模型使用本地受控 OpenAI-compatible 服务。Hosted HTTP store fixture 使用真实本地 journal 实现，不证明 Spring/MySQL 行为。这些场景证明路由、一次工具轮和正常结束；不替代取消/恢复、writer lease 故障测试、跨平台验收或真实 provider 测试，也不意味着 Managed Java gate 已满足成为必需检查的条件。
 
-验收要求两种模式均实际通过两条路径，并保留证据产物。默认值仍由 B 块负责，本项不修改默认值。测试失败应先从首条失败断言或进程日志分类，再调整放开决定。
+验收要求仅构建一次、两种模式均实际通过两条路径，并分别保留两份证据产物。默认值仍由 B 块负责。测试失败应先从首条失败断言或进程日志分类，再调整放开决定。
