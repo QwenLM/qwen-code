@@ -68,6 +68,11 @@ import {
 } from '../utils/assistantFeedback';
 import { MessageItem } from './MessageItem';
 import { useMessageLocate, type LocateFlashTarget } from './useMessageLocate';
+import {
+  restoreTurnFolds,
+  useSessionReading,
+  type SessionReading,
+} from './session-reading';
 import { Checkbox } from './ui/checkbox';
 import { streamingTailUpdatePosition } from './streaming-tail';
 import type { MessageDeletionControls } from '../hooks/useMessageDeletion';
@@ -184,6 +189,7 @@ export interface MessageListProps {
    * overrides, pagination keep-open, pending page snapshots and scroll anchor.
    */
   sessionKey?: string;
+  sessionReading?: SessionReading;
   transcriptBlockCount?: number;
   transcriptActivity?: {
     getSnapshot(): {
@@ -3667,6 +3673,7 @@ export const MessageList = memo(
       hookStatisticsSessionId,
       activeHookPromptBlockId: activeHookPrompt,
       sessionKey,
+      sessionReading,
       terminalBackgroundShellTaskIds,
       pendingApproval,
       onShowContextDetail,
@@ -4499,7 +4506,7 @@ export const MessageList = memo(
     const collapseEnabled = collapseCompletedTurns ?? true;
     const [collapseOverrides, setCollapseOverrides] = useState<
       ReadonlyMap<string, boolean>
-    >(() => new Map());
+    >(() => restoreTurnFolds(messages, sessionReading?.initial));
     const [backgroundRoundOverrides, setBackgroundRoundOverrides] = useState<
       ReadonlyMap<string, boolean>
     >(() => new Map());
@@ -5413,7 +5420,26 @@ export const MessageList = memo(
       [discardOlderHistoryAnchor, scrollToBottom, setShouldFollow],
     );
 
+    const pauseForReading = useCallback(() => {
+      pendingTranscriptBottomScroll.current = false;
+      followPausedByUserRef.current = true;
+      setShouldFollow(false);
+    }, [setShouldFollow]);
+    const initialReading = useSessionReading(
+      sessionReading,
+      containerRef,
+      messages,
+      collapseOverrides,
+      userScrollGeneration,
+      pauseForReading,
+      (id) => {
+        const index = findDisplayItemIndex(visibleItems, id);
+        return index < 0 ? -1 : index + headerOffset;
+      },
+      estimateItemSize,
+    );
     const virtualizer = useVirtualizer({
+      ...initialReading,
       count: totalCount,
       enabled: useVirtualScroll,
       getScrollElement,
