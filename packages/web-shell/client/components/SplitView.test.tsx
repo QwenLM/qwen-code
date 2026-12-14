@@ -37,7 +37,6 @@ let reportedPaneStatus: Map<string, string>;
 // Session ids whose pane provider is parked on the terminal session_archived
 // answer (409) — drives the mocked `useSession` per pane.
 let terminalArchived: Set<string>;
-let terminalClosed: Set<string>;
 const scrollPaneIntoView = vi.fn();
 const confirmApproval = vi.fn();
 const PaneSessionContext = React.createContext<string | undefined>(undefined);
@@ -71,7 +70,6 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useSession: () => {
     const sessionId = React.useContext(PaneSessionContext);
     const archived = sessionId !== undefined && terminalArchived.has(sessionId);
-    const closed = sessionId !== undefined && terminalClosed.has(sessionId);
     return {
       connection: archived
         ? {
@@ -81,13 +79,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
             errorStatus: 409,
             sessionArchived: true,
           }
-        : closed
-          ? {
-              status: 'disconnected',
-              sessionId: undefined,
-              sessionClosed: true,
-            }
-          : { status: 'connected', sessionId, error: undefined },
+        : { status: 'connected', sessionId, error: undefined },
     };
   },
   // Stateful, like the real hook: reload() re-renders with the CURRENT module
@@ -374,7 +366,6 @@ beforeEach(() => {
     notReadyCwds: [],
   };
   terminalArchived = new Set();
-  terminalClosed = new Set();
   primaryPageMeta = {};
   workspaceClient = {
     // A workspace session id is not a standalone session: the prune probe
@@ -2192,17 +2183,6 @@ describe('SplitView', () => {
       onPanesChange.mockClear();
       await pushCatalog(sessionsState.filter((s) => s.sessionId !== 's4'));
       expect(onPanesChange).not.toHaveBeenCalled();
-    });
-
-    it('prunes a pane whose provider reports an authoritative terminal close', async () => {
-      primaryPageMeta = { nextCursor: 'cursor-2' };
-      const onPanesChange = vi.fn();
-      render({ sessionIds: ['s1', 's2'], onPanesChange });
-      await flushAsync();
-      terminalClosed.add('s2');
-      rerender({ sessionIds: ['s1', 's2'], onPanesChange });
-      await flushAsync();
-      expect(onPanesChange).toHaveBeenLastCalledWith(['s1']);
     });
 
     it('prunes a terminal-archived pane on a complete page despite a cached alive verdict', async () => {

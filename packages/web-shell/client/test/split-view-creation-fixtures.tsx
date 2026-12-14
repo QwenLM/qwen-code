@@ -20,6 +20,7 @@ export interface SplitViewCreationMockBindings {
   getWorkspaceClient: () => SplitViewCreationWorkspaceClient;
   getReloadPrimaryMock: () => ReturnType<typeof vi.fn>;
   getReloadOtherMock: () => ReturnType<typeof vi.fn>;
+  getPaneSessionConnection?: (sessionId: string | undefined) => any;
 }
 
 export interface SplitViewCreationWorkspaceClient {
@@ -184,7 +185,11 @@ export function createDaemonReactSdkMock(
     useSession: () => {
       const sessionId = React.useContext(PaneSessionContext);
       return {
-        connection: { status: 'connected', sessionId, error: undefined },
+        connection: bindings.getPaneSessionConnection?.(sessionId) ?? {
+          status: 'connected',
+          sessionId,
+          error: undefined,
+        },
       };
     },
   };

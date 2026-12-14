@@ -34,11 +34,16 @@ let workspaceClient: SplitViewCreationWorkspaceClient;
 let reloadPrimaryMock: ReturnType<typeof vi.fn>;
 let reloadOtherMock: ReturnType<typeof vi.fn>;
 let pickerProps: SplitViewSessionPickerProps | undefined;
+let terminalClosedId: string | undefined;
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () =>
   createDaemonReactSdkMock({
     getConnectionState: () => connectionState,
     getWorkspaceClient: () => workspaceClient,
+    getPaneSessionConnection: (sessionId) =>
+      sessionId !== undefined && sessionId === terminalClosedId
+        ? { status: 'disconnected', sessionId: undefined, sessionClosed: true }
+        : { status: 'connected', sessionId, error: undefined },
   }),
 );
 vi.mock('../hooks/useScopedSessions', () =>
@@ -83,6 +88,7 @@ describe('SplitView picker and locked-workspace lifecycle', () => {
     reloadPrimaryMock = vi.fn();
     reloadOtherMock = vi.fn();
     pickerProps = undefined;
+    terminalClosedId = undefined;
     sessionStorage.clear();
     resetProviderAttachment();
     container = document.createElement('div');
@@ -198,6 +204,16 @@ describe('SplitView picker and locked-workspace lifecycle', () => {
     expect(
       container.querySelector('[data-testid="split-session-picker"]'),
     ).toBeNull();
+  });
+
+  it('prunes a pane whose provider reports an authoritative terminal close', async () => {
+    const onPanesChange = vi.fn();
+    renderSplit({ sessionIds: ['s1', 's2'], onPanesChange });
+    await act(async () => Promise.resolve());
+    terminalClosedId = 's2';
+    renderSplit({ sessionIds: ['s1', 's2'], onPanesChange });
+    await act(async () => Promise.resolve());
+    expect(onPanesChange).toHaveBeenLastCalledWith(['s1']);
   });
 
   it('keeps provider identity when the known locked cwd arrives for its pane', async () => {
