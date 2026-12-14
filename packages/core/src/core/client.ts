@@ -28,6 +28,7 @@ import type {
   PartListUnion,
   Tool,
 } from '@google/genai';
+import { ImageGenerationReminder } from './image-generation-reminder.js';
 import { buildAdvisorReminder } from './advisor-policy.js';
 import { isDeferredToolBridgeAvailable } from '../tools/tool-search.js';
 import { createUserContent } from './genai-compat.js';
@@ -814,7 +815,7 @@ export class LlmClient {
   private eagerlyRevealedMcpToolNames = new Set<string>();
   private pendingAddedMcpTools = new Map<string, DeferredToolSummary>();
   private pendingRemovedMcpToolNames = new Set<string>();
-  private announcedImageGenerationRoute: string | undefined;
+  private readonly imageReminder = new ImageGenerationReminder();
   private announcedMcpServerInstructions = new Map<string, string>();
   private pendingMcpServerInstructions = new Map<string, string>();
   private warnedAboutUnreachableEagerTools = false;
@@ -2880,54 +2881,6 @@ export class LlmClient {
     }
   }
 
-  private getImageGenerationRoute(): string | undefined {
-    const registry = this.config.getToolRegistry();
-    if (!registry.getTool(ToolNames.IMAGE_GEN)) return undefined;
-    const declaredNames = new Set(
-      registry.getFunctionDeclarations().map((tool) => tool.name),
-    );
-    if (declaredNames.has(ToolNames.IMAGE_GEN)) {
-      return 'Call image_gen directly using its current declaration, not through tool_call.';
-    }
-    if (this.config.getToolMode?.() === ToolMode.CodeModeOnly) {
-      const binding = declaredNames.has(ToolNames.EXEC)
-        ? registry
-            .getCodeModeBindingPlan()
-            .bindings.find((tool) => tool.name === ToolNames.IMAGE_GEN)
-        : undefined;
-      return binding
-        ? `Use exec to inspect image_gen in ALL_TOOLS, then call tools.${binding.jsName} with the documented arguments.`
-        : undefined;
-    }
-    if (
-      declaredNames.has(ToolNames.TOOL_SEARCH) &&
-      declaredNames.has(ToolNames.TOOL_CALL) &&
-      registry
-        .getDeferredToolSummary()
-        .some((tool) => tool.name === ToolNames.IMAGE_GEN)
-    ) {
-      return 'Discover it with tool_search query "select:image_gen", then invoke tool_call with name "image_gen" and the discovered arguments.';
-    }
-    return undefined;
-  }
-
-  private drainImageGenerationReminder(): void {
-    const route = this.getImageGenerationRoute();
-    if (route === this.announcedImageGenerationRoute) return;
-    const update = route
-      ? `image_gen is now available. Earlier unavailable or unregistered results describe the previous state, not the current capability. ${route}`
-      : 'image_gen is now unavailable. Do not call it unless a later update makes it available again.';
-    this.getChat().addHistory({
-      role: 'user',
-      parts: [
-        {
-          text: `<system-reminder>Image generation capability changed: ${update}</system-reminder>`,
-        },
-      ],
-    });
-    this.announcedImageGenerationRoute = route;
-  }
-
   private drainPendingAddedMcpToolsReminder(): void {
     if (
       this.pendingAddedMcpTools.size === 0 &&
@@ -3377,7 +3330,7 @@ export class LlmClient {
       signal?.throwIfAborted();
       // Compaction retains the session, including any not-yet-announced change.
       if (sessionStartSource !== SessionStartSource.Compact) {
-        this.announcedImageGenerationRoute = this.getImageGenerationRoute();
+        this.imageReminder.reset(this.config);
       }
 
       finishProfile(true);
@@ -5286,11 +5239,7 @@ export class LlmClient {
         } catch (error) {
           debugLogger.warn('drainPendingAddedMcpToolsReminder failed', error);
         }
-        try {
-          this.drainImageGenerationReminder();
-        } catch (error) {
-          debugLogger.warn('drainImageGenerationReminder failed', error);
-        }
+        this.imageReminder.drain(this.config, this.getChat());
         try {
           await this.drainSkillAndCommandReminders();
         } catch (error) {

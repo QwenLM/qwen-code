@@ -158,7 +158,6 @@ import { AUTO_MEMORY_RECALL_METADATA } from '../memory/request-context.js';
 import { collectAvailableSkillEntries } from '../tools/skill-utils.js';
 import type { AvailableSkillEntry } from '../tools/skill-utils.js';
 import { ToolNames } from '../tools/tool-names.js';
-import { ToolMode } from '../tools/code-mode.js';
 import {
   DEFERRED_TOOL_CALL_CANCELLATION_PREFIX,
   DEFERRED_TOOL_CALL_REFUSAL_PREFIX,
@@ -731,8 +730,7 @@ describe('Gemini Client (client.ts)', () => {
       | 'clearRevealedDeferredTools'
       | 'clearReviewedDeclarations'
       | 'getFunctionDeclarations'
-      | 'ensureTool'
-      | 'getCodeModeBindingPlan',
+      | 'ensureTool',
       Mock
     >;
   /** Stubs `client.chat` over a fixed `history` with a spy-able setHistory.
@@ -898,7 +896,6 @@ describe('Gemini Client (client.ts)', () => {
       getFunctionDeclarations: vi.fn().mockReturnValue([]),
       getAllToolNames: vi.fn(),
       getDeferredToolSummary: vi.fn().mockReturnValue([]),
-      getCodeModeBindingPlan: vi.fn().mockReturnValue({ bindings: [] }),
       clearRevealedDeferredTools: vi.fn(),
       clearReviewedDeclarations: vi.fn(),
       syncReviewedDeclarations: vi.fn(),
@@ -933,7 +930,6 @@ describe('Gemini Client (client.ts)', () => {
         .fn()
         .mockReturnValue(contentGeneratorConfig),
       getToolRegistry: vi.fn().mockReturnValue(mockToolRegistry),
-      getToolMode: vi.fn().mockReturnValue(ToolMode.Direct),
       getToolSearchThreshold: vi.fn().mockReturnValue(10),
       getModel: vi.fn().mockReturnValue('test-model'),
       getEmbeddingModel: vi.fn().mockReturnValue('test-embedding-model'),
@@ -4499,167 +4495,35 @@ describe('Gemini Client (client.ts)', () => {
       );
     });
 
-    describe('image generation capability changes', () => {
-      const reminderText = (spy: ReturnType<typeof quietChat>) =>
-        spy.mock.calls
-          .flatMap(([entry]) => entry.parts ?? [])
-          .map((part) => part.text ?? '')
-          .filter((text) =>
-            text.includes('Image generation capability changed:'),
-          );
-      const exposeImage = (names: string[] = [ToolNames.IMAGE_GEN]) => {
+    it.each([
+      [SessionStartSource.Compact, 1],
+      [SessionStartSource.Clear, 0],
+    ] as const)(
+      'handles pending image reminders across %s',
+      async (source, count) => {
         const reg = registryMock();
+        const image = { name: ToolNames.IMAGE_GEN };
         reg.getTool.mockImplementation((name: string) =>
-          name === ToolNames.IMAGE_GEN ? ({} as never) : bridgeOnly(name),
+          name === image.name ? image : bridgeOnly(name),
         );
-        reg.getFunctionDeclarations.mockReturnValue(
-          names.map((name) => ({ name })),
-        );
-        return reg;
-      };
-
-      it('announces a newly available image tool without rewriting old history', async () => {
-        const denial = content('model', { text: 'image_gen is unavailable.' });
-        client.setHistory([denial]);
-        const addHistory = quietChat();
-        const systemInstruction = vi.spyOn(
-          client.getChat(),
-          'setSystemInstruction',
-        );
-        exposeImage();
-
+        reg.getFunctionDeclarations.mockReturnValue([image]);
         await client.setTools();
-        expect(addHistory).not.toHaveBeenCalled();
-        expect(systemInstruction).not.toHaveBeenCalled();
-        await runTurn();
-
-        expect(reminderText(addHistory)).toEqual([
-          expect.stringContaining('image_gen is now available'),
-        ]);
-        expect(reminderText(addHistory)[0]).toContain(
-          'Call image_gen directly',
-        );
-        expect(reminderText(addHistory)[0]).toContain('Earlier unavailable');
-        expect(client.getHistory()).toContainEqual(denial);
-        await refreshAndRun();
-        expect(reminderText(addHistory)).toHaveLength(1);
-      });
-
-      it('announces removal and subsequent re-enablement', async () => {
-        const reg = exposeImage();
-        await client.startChat(undefined, SessionStartSource.Startup);
+        const denial = modelText('image_gen is unavailable.');
+        await client.startChat([denial], source);
         const addHistory = quietChat();
-        await runTurn();
-        expect(reminderText(addHistory)).toHaveLength(0);
-
-        reg.getTool.mockImplementation(bridgeOnly);
-        reg.getFunctionDeclarations.mockReturnValue([]);
-        await refreshAndRun();
-        expect(reminderText(addHistory)[0]).toContain(
-          'image_gen is now unavailable',
-        );
-        exposeImage();
-        await refreshAndRun();
-        expect(reminderText(addHistory)[1]).toContain(
-          'image_gen is now available',
-        );
-      });
-
-      it('does not announce an enablement reverted before the next user turn', async () => {
-        const reg = exposeImage();
-        const addHistory = quietChat();
-        await client.setTools();
-        reg.getTool.mockImplementation(bridgeOnly);
-        reg.getFunctionDeclarations.mockReturnValue([]);
-        await refreshAndRun();
-        expect(reminderText(addHistory)).toHaveLength(0);
-      });
-
-      it('gives deferred discovery instructions only when the bridge is reachable', async () => {
-        const reg = exposeImage([ToolNames.TOOL_SEARCH, ToolNames.TOOL_CALL]);
-        reg.getDeferredToolSummary.mockReturnValue([
-          deferredTool(ToolNames.IMAGE_GEN, 'Generate an image'),
-        ]);
-        const addHistory = quietChat();
-        await refreshAndRun();
-        expect(reminderText(addHistory)[0]).toContain('tool_search');
-        expect(reminderText(addHistory)[0]).toContain('select:image_gen');
-        expect(reminderText(addHistory)[0]).toContain('tool_call');
-        expect(reminderText(addHistory)[0]).not.toContain(
-          'Call image_gen directly',
-        );
-      });
-
-      it.each([
-        { names: [] },
-        { names: [ToolNames.TOOL_SEARCH] },
-        { names: [ToolNames.TOOL_CALL] },
-      ])(
-        'does not advertise an unreachable image tool with declarations $names',
-        async ({ names }) => {
-          exposeImage(names);
-          const addHistory = quietChat();
-          await runTurn();
-          expect(reminderText(addHistory)).toHaveLength(0);
-        },
-      );
-
-      it('uses the current exec binding in Code Mode', async () => {
-        const reg = exposeImage([ToolNames.EXEC]);
-        vi.mocked(mockConfig.getToolMode).mockReturnValue(
-          ToolMode.CodeModeOnly,
-        );
-        reg.getCodeModeBindingPlan.mockReturnValue({
-          bindings: [{ name: ToolNames.IMAGE_GEN, jsName: 'image_gen' }],
-        });
-        const addHistory = quietChat();
-        await refreshAndRun();
-        expect(reminderText(addHistory)[0]).toContain('exec');
-        expect(reminderText(addHistory)[0]).toContain('ALL_TOOLS');
-        expect(reminderText(addHistory)[0]).toContain('tools.image_gen');
-        expect(reminderText(addHistory)[0]).not.toContain('tool_call');
-      });
-
-      it('does not advertise an image tool missing from the exec binding plan', async () => {
-        exposeImage([ToolNames.EXEC]);
-        vi.mocked(mockConfig.getToolMode).mockReturnValue(
-          ToolMode.CodeModeOnly,
-        );
-        const addHistory = quietChat();
-        await runTurn();
-        expect(reminderText(addHistory)).toHaveLength(0);
-      });
-
-      it('defers the notice on tool results and delivers it on a cron turn', async () => {
-        exposeImage();
-        const addHistory = quietChat();
+        const notices = () =>
+          addHistory.mock.calls.filter(([entry]) =>
+            entry.parts?.[0]?.text?.includes('image_gen is now available'),
+          );
         await refreshAndRun(SendMessageType.ToolResult);
-        expect(reminderText(addHistory)).toHaveLength(0);
+        expect(notices()).toHaveLength(0);
         await runTurn(SendMessageType.Cron);
-        expect(reminderText(addHistory)).toHaveLength(1);
-      });
-
-      it('preserves an undelivered change across compaction', async () => {
-        exposeImage();
-        await client.setTools();
-        await client.startChat(
-          [userText('summary')],
-          SessionStartSource.Compact,
-        );
-        const addHistory = quietChat();
+        expect(notices()).toHaveLength(count);
         await runTurn();
-        expect(reminderText(addHistory)).toHaveLength(1);
-      });
-
-      it('seeds a new chat from current tools without leaking an old change', async () => {
-        exposeImage();
-        await client.setTools();
-        await client.startChat(undefined, SessionStartSource.Clear);
-        const addHistory = quietChat();
-        await runTurn();
-        expect(reminderText(addHistory)).toHaveLength(0);
-      });
-    });
+        expect(notices()).toHaveLength(count);
+        expect(client.getHistory()).toContainEqual(denial);
+      },
+    );
 
     it('queues and drains a reminder for newly registered MCP deferred tools', async () => {
       bridgedRegistry(additionTool());
