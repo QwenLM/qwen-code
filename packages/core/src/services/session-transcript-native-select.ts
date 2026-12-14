@@ -57,10 +57,12 @@ import { ResumeTokenCountsAccumulator } from './session-resume-token-counts.js';
 import { restoreSessionSources } from './session-sources.js';
 import { getLatestSessionPromptTurn } from './session-turn-state.js';
 import {
+  SESSION_SCAN_INACTIVITY_TIMEOUT_MS,
   createSessionScanInactivityWatchdog,
   isRustTranscriptIndexDisabled,
   resolveSessionScanner,
 } from './session-scanner.js';
+import { tryRunNativeSelectViaWorker } from './session-scanner-worker-ops.js';
 import { openRegularTranscriptFile } from './session-transcript-prefix-hash.js';
 import {
   readSegmentRecords,
@@ -677,6 +679,17 @@ async function spawnSelector<TOk>(
   const binaryPath = resolveSessionScanner();
   if (!binaryPath || failedBinaryPaths.has(binaryPath)) {
     return { kind: 'fallback', reason: 'no_binary' };
+  }
+  if (spawnImpl === spawn) {
+    const w = await tryRunNativeSelectViaWorker<RawSelectResponse<TOk>>({
+      binaryPath,
+      args,
+      maxOutputBytes: MAX_NATIVE_SELECT_STDOUT_BYTES,
+      timeoutMs: SESSION_SCAN_INACTIVITY_TIMEOUT_MS,
+      onUnsupportedBinary: (b) => failedBinaryPaths.add(b),
+      signal,
+    });
+    if (w) return w;
   }
 
   return new Promise((resolve, reject) => {

@@ -13,6 +13,13 @@ const debugLogger = createDebugLogger('SESSION_SCANNER_WORKER');
 export type SessionScannerWorkerOp =
   | 'scan-catalog'
   | 'scan-project-ids'
+  | 'dir-fingerprint'
+  | 'prune-transcript'
+  | 'select-restore'
+  | 'select-transcript-page'
+  | 'summarize-usage'
+  | 'search-sessions'
+  | 'search-sessions-text'
   | 'verify-prefix'
   | 'scan-prompt-time'
   | 'scan-pr-commands'
@@ -375,6 +382,63 @@ class PersistentScannerWorker {
       restartBlockedUntil: this.restartBlockedUntil,
       capabilities: [...this.capabilities],
     };
+  }
+
+  async prepareOp(request: {
+    readonly op: SessionScannerWorkerOp;
+    readonly args: readonly string[];
+    readonly stdin?: string;
+    readonly stream?: boolean;
+    readonly signal?: AbortSignal;
+  }): Promise<boolean> {
+    if (request.signal?.aborted) {
+      throw request.signal.reason ?? new Error('Aborted');
+    }
+    if (this.unsupported) {
+      return false;
+    }
+    if (
+      request.args.some(hasLoneSurrogate) ||
+      (request.stdin !== undefined && hasLoneSurrogate(request.stdin))
+    ) {
+      return false;
+    }
+    const cfg = this.config();
+    if (!this.ready && Date.now() < this.restartBlockedUntil) {
+      return false;
+    }
+    if (this.inFlight.size >= cfg.maxInFlight) {
+      return false;
+    }
+    const ensured = await waitWithAbort(this.ensureReady(cfg), request.signal);
+    if (ensured.aborted) {
+      throw request.signal?.reason ?? new Error('Aborted');
+    }
+    if (!ensured.value) {
+      return false;
+    }
+    if (request.signal?.aborted) {
+      throw request.signal.reason ?? new Error('Aborted');
+    }
+    if (!this.capabilities.has(request.op)) {
+      return false;
+    }
+    if (this.inFlight.size >= cfg.maxInFlight) {
+      return false;
+    }
+    const child = this.child;
+    if (!isChildAlive(child) || !child.stdin || !child.stdin.writable) {
+      return false;
+    }
+    const estimatedFrame =
+      JSON.stringify({
+        id: this.nextRequestId,
+        op: request.op,
+        args: request.args,
+        ...(request.stdin ? { stdin: request.stdin } : {}),
+        ...(request.stream ? { stream: true } : {}),
+      }) + '\n';
+    return Buffer.byteLength(estimatedFrame, 'utf8') <= cfg.maxRequestBytes;
   }
 
   async run(
@@ -1211,6 +1275,21 @@ function getOrCreateWorker(binaryPath: string): PersistentScannerWorker {
   const worker = new PersistentScannerWorker(binaryPath);
   workersByBinary.set(binaryPath, worker);
   return worker;
+}
+
+export async function prepareSessionScannerWorkerOp(request: {
+  readonly binaryPath: string;
+  readonly op: SessionScannerWorkerOp;
+  readonly args: readonly string[];
+  readonly stdin?: string;
+  readonly stream?: boolean;
+  readonly signal?: AbortSignal;
+}): Promise<boolean> {
+  if (!isSessionScannerWorkerEnabled()) {
+    return false;
+  }
+  const client = getOrCreateWorker(request.binaryPath);
+  return client.prepareOp(request);
 }
 
 export async function runSessionScannerWorker(
