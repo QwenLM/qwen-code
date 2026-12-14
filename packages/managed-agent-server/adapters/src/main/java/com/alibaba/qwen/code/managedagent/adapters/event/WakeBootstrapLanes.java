@@ -33,7 +33,7 @@ public final class WakeBootstrapLanes {
                             + MAX_SHARDS + " (got " + shards + ")");
         }
         String base = baseLiteTopic.trim();
-        String longest = shards == 1 ? base : base + "-" + (shards - 1);
+        String longest = shardTopic(base, shards, shards - 1);
         if (longest.length() > MAX_LITE_TOPIC_LENGTH) {
             throw new IllegalStateException(
                     "qwen.managed-agent.event-transport.wake-bootstrap-lite-topic " + longest
@@ -50,21 +50,28 @@ public final class WakeBootstrapLanes {
         }
         List<String> topics = new ArrayList<>(shards);
         for (int shard = 0; shard < shards; shard++) {
-            topics.add(base + "-" + shard);
+            topics.add(shardTopic(base, shards, shard));
         }
         return List.copyOf(topics);
     }
 
     public static String liteTopicFor(String baseLiteTopic, int shards, String sessionId) {
         validate(baseLiteTopic, shards);
-        String base = baseLiteTopic.trim();
+        return liteTopicForValidated(baseLiteTopic.trim(), shards, sessionId);
+    }
+
+    static String liteTopicForValidated(String trimmedBase, int shards, String sessionId) {
         if (shards == 1) {
-            return base;
+            return trimmedBase;
         }
         Objects.requireNonNull(sessionId, "sessionId");
         int hash = sessionId.hashCode();
         int spread = hash ^ (hash >>> 16);
         int shard = Math.floorMod(spread, shards);
-        return base + "-" + shard;
+        return shardTopic(trimmedBase, shards, shard);
+    }
+
+    private static String shardTopic(String trimmedBase, int shards, int shard) {
+        return shards == 1 ? trimmedBase : trimmedBase + "-" + shard;
     }
 }

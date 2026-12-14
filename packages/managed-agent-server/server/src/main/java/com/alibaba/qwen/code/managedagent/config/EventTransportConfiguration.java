@@ -149,13 +149,15 @@ public class EventTransportConfiguration {
     }
 
     /**
-     * Owner reconciliation runs on its own thread: it calls the broker, and
-     * must never delay the one-thread default scheduler's recovery ticks.
+     * EventTransport background tasks run on their own two-thread scheduler:
+     * owner reconciliation and reconnect probes call the broker synchronously,
+     * so isolating them from both the default scheduler and the 1 s retry-buffer
+     * flush task prevents slow broker RPCs from head-of-line blocking retries.
      */
     @Bean(defaultCandidate = false)
     public ThreadPoolTaskScheduler eventTransportScheduler(
             ThreadPoolTaskSchedulerBuilder builder) {
-        return builder.poolSize(1).threadNamePrefix("event-transport-")
+        return builder.poolSize(2).threadNamePrefix("event-transport-")
                 .build();
     }
 
