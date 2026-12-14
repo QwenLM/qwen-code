@@ -71,12 +71,12 @@ import {
   LocalControlService,
 } from './local-control/index.js';
 import { registerWorkspaceLocalControlRoutes } from './routes/workspace-local-control.js';
-import { registerWebShellPairingRoutes } from './routes/web-shell-pairing.js';
 import {
-  registerRemoteOAuthPreAuthRoutes,
+  mountAuthGateAndHealth,
+  mountPreAuthHealthRoute,
   registerRemoteOAuthSessionRoutes,
   type RemoteOAuthRuntime,
-} from './remote-oauth/routes.js';
+} from './server/auth-mount.js';
 import type {
   DeviceFlowProvider,
   DeviceFlowRegistry,
@@ -2525,18 +2525,12 @@ export function createServeApp(
     sseAdmissionCaps,
     getRateLimiter: () => rateLimiter,
   });
-  const exposeHealthPreAuth =
-    healthRoutes.exposeHealthPreAuth && !deps.remoteOAuth;
-  if (exposeHealthPreAuth) {
-    app.use('/health', (req, res, next) => {
-      if (listenerIdentityOf(req).kind !== 'primary') {
-        authenticate(req, res, next);
-        return;
-      }
-      next();
-    });
-    healthRoutes.register(app);
-  }
+  const exposeHealthPreAuth = mountPreAuthHealthRoute(
+    app,
+    healthRoutes,
+    authenticate,
+    deps.remoteOAuth,
+  );
 
   // Serve the Web Shell static assets (/ and /assets) BEFORE bearerAuth. The
   // static shell carries no secrets and a browser cannot attach an
@@ -2737,32 +2731,18 @@ export function createServeApp(
     });
   }
 
-  // Credentials are a listener-scoped set, not one token: while Local Control
-  // is on, the LAN listener accepts a revocable pairing token and rejects the
-  // runtime token, and the primary listener does the reverse. With no Local
-  // Control session this behaves exactly as `bearerAuth(opts.token)` did.
-  if (webShellDir) {
-    registerWebShellPairingRoutes(app, credentials, opts.hostname, rateLimiter);
-  }
-  registerRemoteOAuthPreAuthRoutes(app, deps.remoteOAuth, {
+  mountAuthGateAndHealth({
+    app,
+    webShellDir,
+    credentials,
+    hostname: opts.hostname,
     rateLimiter,
+    remoteOAuth: deps.remoteOAuth,
     daemonLog,
+    authenticate,
+    exposeHealthPreAuth,
+    healthRoutes,
   });
-  app.use(authenticate);
-
-  // Rate limiter: after auth (only count authenticated requests), except
-  // webhook and pairing routes which mount their limiter before returning.
-  if (rateLimiter) {
-    app.use(rateLimiter.middleware);
-  }
-
-  if (!exposeHealthPreAuth) {
-    // Non-loopback OR loopback with `--require-auth`: register
-    // `/health` AFTER `bearerAuth` so probes must carry the token.
-    // Otherwise unauthenticated callers can ping any reachable
-    // address:port to confirm a daemon exists.
-    healthRoutes.register(app);
-  }
 
   if (deps.managedLocalWeb) {
     app.use(
