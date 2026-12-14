@@ -46,7 +46,7 @@
     display: none;
   }
   ```
-- 一条规则同时覆盖 `.app` 内的 daemon 会话（`App.tsx`）与托管会话（`ManagedSessionsPage.tsx`）。
+- 一条规则同时覆盖 daemon 会话，以及由 `App.tsx` 在其自身紧凑外壳内渲染的托管会话（`ManagedSessionsPage.tsx`）。两条新规则都要求 `.app[data-compact-sidebar]`，而该属性与两个 inset 变量都只有 `App.tsx` 会写入。独立的 `ManagedAgentWebShell` 根节点只带 `data-web-shell-root`、没有 `data-compact-sidebar`，因此该宿主刻意不在本次范围内：键盘弹起时其输入框下方的统计行仍保持原有高度。
 - 使用 CSS 隐藏而非卸载组件，键盘收起下一帧即可恢复统计条，不会丢失快照或触发额外的 `/stats` 网络请求。
 
 ### 3. 在 iOS / iPadOS WebKit 浏览器中省略重复的 `Hide keyboard`
@@ -58,6 +58,7 @@
 - `packages/web-shell/client/components/ChatEditor.tsx`：
   - 在 `.mobileEditingTail` 中：`!mobileFocused && onCollapseComposer` 仍渲染 `mobile-collapse-composer`（`Hide input`）；其余分支在 `isIosBrowser()` 为 `true` 时直接返回 `null`（不渲染 `mobile-hide-keyboard` 及欢迎态下的隐藏占位符）。
   - 在 `.mobileExpandedHeader` 中：`isIosBrowser()` 为 `true` 时省略 `<KeyboardIcon />` 按钮，保留 `Done` 与系统辅助栏。
+- `packages/web-shell/client/hooks/useComposerCore.ts`：`handleMobileBlur` 现在同时关闭 `@` 提及菜单。被删除的行内按钮原本自己调用 `closeAtMenu()`，而系统辅助栏不会产生页面内指针事件，`ChatEditor` 的 window 级 outside-pointer 守卫收不到这次收起。当焦点是移入面板自身时（`relatedTarget` 位于 `[data-web-shell-mobile-at-mention-panel]` 内）跳过关闭，保证面板内搜索框仍可用。
 - `packages/web-shell/client/components/ChatEditor.module.css`：
   - 在 `@container (max-width: 313px)` 内新增 `.editorShell[data-web-shell-mobile-composer] .mobileEditingTail:has(> :only-child) { flex: 1 1 0; }`，确保 iOS 省略 `Hide keyboard` 后仅余单个 `Expand editor` 按钮时与左侧 6 个编辑键按 `1/7` 等宽分配，而不被双按钮的 `flex: 2 1 0` 拉伸为两倍宽。
 
@@ -75,4 +76,5 @@
   - `App.css.test.ts`：覆盖 `.chatPane` 与 `.chatViewWrap` 的 `--web-shell-chat-viewport-inset-bottom` 及回退链、键盘遮挡态 `[data-web-shell-composer-usage]` 的 `display: none`，以及 `@container (max-width: 313px)` 下 `:has(> :only-child) { flex: 1 1 0; }`。
 - 双引擎移动端 Playwright E2E（`mobile-chromium` Pixel 7 与 `mobile-webkit` iPhone 13）：
   - `web-shell.ios-keyboard-layout.mobile.spec.ts`（`@smoke`）：验证 34px 安全区去重（完整 `356px` vs 内容区 `322px`）、小于安全区的 `12px` 抖动不触发遮挡、输入框底边距键盘顶边控制在 `<= 16px`（从 `74px` 降至 `14px`，回收 `60px`）、统计栏键盘态隐藏且收起后零新增 `/stats` 请求即刻恢复、欢迎态同样消除 34px 黑带、WebKit 在 `240px`/`310px` 窄屏下 `Expand editor` 与编辑键等宽，以及 iOS 与 Android 的 `Hide keyboard` 分叉行为。
-  - 同步更新受 iOS 7 键聚焦态影响的既有移动端 E2E（`web-shell.composer.mobile.spec.ts`、`web-shell.followup.mobile.spec.ts`、`web-shell.welcome.mobile.spec.ts`、`web-shell.slash-menu-height.mobile.spec.ts`），并完整保留 Android 8 键断言。
+  - `web-shell.ios-keyboard-layout.mobile.spec.ts` 同时钉住提及面板的收起：输入框失焦后 `[data-web-shell-mobile-at-mention-panel]` 卸载；而点击分类行时面板保持挂载且其搜索框获得焦点。删除 `closeAtMenu()` 调用、或去掉其"焦点移入面板"守卫，都会让该用例在 WebKit 上变红。
+  - 同步更新受 iOS 7 键聚焦态影响的既有移动端 E2E（`web-shell.composer.mobile.spec.ts`、`web-shell.followup.mobile.spec.ts`、`web-shell.welcome.mobile.spec.ts`、`web-shell.slash-menu-height.mobile.spec.ts`），并完整保留 Android 8 键断言。其中斜杠菜单覆盖用例已带 `@smoke` 标签，使其 iOS 分支能在按该标签过滤的 `mobile-webkit` 项目下真实执行。

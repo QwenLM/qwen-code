@@ -46,7 +46,7 @@ On iPhone browsers (iOS Safari, iOS Chrome/Edge, and Home Screen PWAs — all ba
     display: none;
   }
   ```
-- Covers both daemon sessions (`App.tsx`) and managed sessions rendered inside `.app` (`ManagedSessionsPage.tsx`).
+- Covers daemon sessions and the managed sessions that `App.tsx` renders inside its own compact shell (`ManagedSessionsPage.tsx`). Both new rules require `.app[data-compact-sidebar]`, and `App.tsx` is the only producer of that attribute and of either inset variable. The standalone `ManagedAgentWebShell` root carries `data-web-shell-root` without `data-compact-sidebar`, so that host is deliberately out of scope here: its under-composer usage line keeps its height under an open keyboard.
 - Hiding in CSS rather than unmounting keeps the fetched stats snapshot alive so dismissing the keyboard restores the bar on the next frame with zero extra `/stats` requests.
 
 ### 3. Omit redundant `Hide keyboard` on iOS / iPadOS WebKit browsers
@@ -58,6 +58,7 @@ On iPhone browsers (iOS Safari, iOS Chrome/Edge, and Home Screen PWAs — all ba
 - `packages/web-shell/client/components/ChatEditor.tsx`:
   - In `.mobileEditingTail`: keeps `mobile-collapse-composer` (`Hide input`) when `!mobileFocused && onCollapseComposer`; otherwise omits `mobile-hide-keyboard` (including its hidden placeholder on welcome/empty sessions) when `isIosBrowser()` is `true`.
   - In `.mobileExpandedHeader`: omits the `<KeyboardIcon />` button when `isIosBrowser()` is `true`, keeping `Done` and the iOS native accessory bar.
+- `packages/web-shell/client/hooks/useComposerCore.ts`: `handleMobileBlur` now also closes the `@`-mention menu. The removed inline button used to call `closeAtMenu()` itself, and the native accessory bar fires no in-page pointer event, so `ChatEditor`'s window-level outside-pointer guard never sees that dismissal. The close is skipped when focus moved into the panel itself (`relatedTarget` inside `[data-web-shell-mobile-at-mention-panel]`), which keeps the panel's search field usable.
 - `packages/web-shell/client/components/ChatEditor.module.css`:
   - Inside `@container (max-width: 313px)`, adds `.editorShell[data-web-shell-mobile-composer] .mobileEditingTail:has(> :only-child) { flex: 1 1 0; }` so a single-button tail (`Expand editor` alone when `Hide keyboard` is omitted on iOS) shares equal `1/7` width with the 6 editing keys instead of stretching to `2/7` under the 2-button `flex: 2 1 0` rule.
 
@@ -75,4 +76,5 @@ On iPhone browsers (iOS Safari, iOS Chrome/Edge, and Home Screen PWAs — all ba
   - `App.css.test.ts`: `--web-shell-chat-viewport-inset-bottom` fallback chain on `.chatPane` and `.chatViewWrap`, `display: none` on `[data-web-shell-composer-usage]` under occlusion, and `:has(> :only-child) { flex: 1 1 0; }` in `@container (max-width: 313px)`.
 - Dual-engine mobile Playwright E2E (`mobile-chromium` Pixel 7 and `mobile-webkit` iPhone 13):
   - `web-shell.ios-keyboard-layout.mobile.spec.ts` (`@smoke`): verifies 34 px safe-area deduplication (`356px` full vs `322px` chat inset), sub-safe-area non-occlusion (`12px` → `0px`), composer resting within `<= 16px` of keyboard top (reclaiming `60px`: `74px → 14px`), usage bar hidden during occlusion and restored on dismiss with zero extra `/stats` fetch, welcome composer flush clearance, narrow `240px`/`310px` equal-width single-child tail on WebKit, and iOS vs Android `Hide keyboard` parity.
-  - Existing mobile suites (`web-shell.composer.mobile.spec.ts`, `web-shell.followup.mobile.spec.ts`, `web-shell.welcome.mobile.spec.ts`, `web-shell.slash-menu-height.mobile.spec.ts`) updated for the intentional iOS 7-key focused row while keeping all 8-key Android assertions intact.
+  - `web-shell.ios-keyboard-layout.mobile.spec.ts` also pins mention-panel dismissal: blurring the composer unmounts `[data-web-shell-mobile-at-mention-panel]`, while tapping a category row keeps the panel mounted and focuses its search field. Removing the `closeAtMenu()` call, or dropping its panel-focus guard, each turn that test red on WebKit.
+  - Existing mobile suites (`web-shell.composer.mobile.spec.ts`, `web-shell.followup.mobile.spec.ts`, `web-shell.welcome.mobile.spec.ts`, `web-shell.slash-menu-height.mobile.spec.ts`) updated for the intentional iOS 7-key focused row while keeping all 8-key Android assertions intact. The slash-menu cover test carries `@smoke` so its iOS branch actually executes under the `mobile-webkit` project, which filters on that tag.

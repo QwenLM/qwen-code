@@ -364,3 +364,58 @@ test('deduplicates Hide keyboard on iOS (inline and expanded) while preserving e
     await expect(dialog.locator('textarea')).not.toBeFocused();
   }
 });
+
+test('keyboard dismissal closes the mention panel, while focusing its search field keeps it @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const scenario = createWebShellDaemonScenario({
+    events: [
+      userTextEvent('Check mention panel dismissal.', { id: 1 }),
+      assistantTextEvent('Ready.', { id: 2 }),
+      turnCompleteEvent('turn-1', { id: 3 }),
+    ],
+  });
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  await page.route('**/list?*', (route) =>
+    route.fulfill({
+      json: {
+        kind: 'list',
+        path: '.',
+        entries: [{ name: 'notes.md', kind: 'file', ignored: false }],
+        truncated: false,
+      },
+    }),
+  );
+  await page.goto(`/session/${encodeURIComponent(scenario.sessionId)}`);
+  const conn = await daemon.sse.waitForConnection(scenario.sessionId);
+  await daemon.sendEvent(
+    replayCompleteEvent({ sessionId: conn.sessionId, replayedCount: 3 }),
+  );
+
+  const textarea = page.locator(COMPOSER_TEXTAREA);
+  const panel = page.locator('[data-web-shell-mobile-at-mention-panel]');
+  const insertAt = page
+    .locator('[data-web-shell-mobile-editing-actions]')
+    .getByRole('button', { name: 'Insert @', exact: true });
+
+  await textarea.tap();
+  await insertAt.tap();
+  await expect(panel).toBeVisible();
+
+  // The iOS accessory bar dismisses by blurring without any in-page pointer
+  // event, so the window-level outside-pointer guard never runs.
+  await textarea.evaluate((element) => element.blur());
+  await expect(textarea).not.toBeFocused();
+  await expect(panel).toHaveCount(0);
+
+  // Moving focus into the panel's own search field must keep it mounted.
+  await insertAt.tap();
+  await expect(panel).toBeVisible();
+  await expect(textarea).toBeFocused();
+  await panel.getByRole('option', { name: /^Files\b/ }).tap();
+  await expect(panel.getByRole('textbox', { name: 'Search' })).toBeFocused();
+  await expect(panel).toBeVisible();
+});

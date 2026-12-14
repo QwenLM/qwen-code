@@ -190,7 +190,7 @@ function measure(page: Page) {
   });
 }
 
-test('keyboard-open slash menu shows six rows and covers the keys row above the input', async ({
+test('keyboard-open slash menu shows six rows and covers the keys row above the input @smoke', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });

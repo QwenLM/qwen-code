@@ -3999,15 +3999,25 @@ export function useComposerCore(
 
   const handleMobileBlur = useCallback(
     (
-      _event?: React.FocusEvent<HTMLTextAreaElement>,
+      event?: React.FocusEvent<HTMLTextAreaElement>,
       options?: { keepSlashMenu?: boolean },
     ) => {
       saveCurrentDraftRef.current();
       if (!options?.keepSlashMenu) {
         closeSlashMenu();
       }
+      // The iOS accessory bar dismisses by blurring without any in-page pointer
+      // event, so ChatEditor's outside-pointer guard cannot close the mention
+      // panel; every touch dismissal closes it here instead.
+      const nextTarget = event?.relatedTarget;
+      if (
+        !(nextTarget instanceof Element) ||
+        nextTarget.closest('[data-web-shell-mobile-at-mention-panel]') === null
+      ) {
+        closeAtMenu();
+      }
     },
-    [closeSlashMenu],
+    [closeAtMenu, closeSlashMenu],
   );
 
   useLayoutEffect(() => {

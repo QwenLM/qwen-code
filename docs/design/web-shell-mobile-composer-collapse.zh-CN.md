@@ -51,9 +51,9 @@
 
 | 文本框聚焦状态                    | 是否传入 `onCollapseComposer` | 第 6 槽控件                                                                                            | 交互行为                                                                                                                                                                 |
 | --------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 聚焦（`mobileFocused === true`）  | 任意                          | `KeyboardIcon`（`composerMobile.hideKeyboard`）                                                        | 失焦文本框并收起软键盘（行为不变）。                                                                                                                                     |
+| 聚焦（`mobileFocused === true`）  | 任意                          | `KeyboardIcon`（`composerMobile.hideKeyboard`）                                                        | 非 iOS：失焦文本框并收起软键盘。iOS/iPadOS WebKit：不渲染任何控件——收起由系统原生表单辅助栏负责（见 [iOS 键盘布局](web-shell/mobile-ios-keyboard-layout.zh-CN.md)）。    |
 | 失焦（`mobileFocused === false`） | 已传入                        | `PanelBottomCloseIcon`（`composerMobile.collapseComposer`，`data-web-shell-mobile-collapse-composer`） | 关闭已打开的输入框弹层/菜单（`slash`、`@`、不重新聚焦地关闭历史搜索、模式/模型/分支下拉框），并调用 `onCollapseComposer()`。即使输入框 `disabled` 为 true 仍保持可点击。 |
-| 失焦（`mobileFocused === false`） | 未传入                        | 不可见的 `Hide keyboard` 占位符（`.mobileKeyboardPlaceholder`）                                        | 保持空白会话、`ChatPane` 及独立编辑器测试夹具的既有行为不变。                                                                                                            |
+| 失焦（`mobileFocused === false`） | 未传入                        | 不可见的 `Hide keyboard` 占位符（`.mobileKeyboardPlaceholder`）                                        | 非 iOS：保持空白会话、`ChatPane` 及独立编辑器测试夹具的既有行为不变。iOS/iPadOS WebKit：不渲染占位符，尾部只剩 `Expand editor`。                                         |
 
 这样在同一拇指位置形成自然的两段式节奏：输入时点一次收起软键盘，再点同一位置即可收起输入框进入沉浸阅读。两颗按钮使用不同的 React `key`（`mobile-hide-keyboard` 与 `mobile-collapse-composer`），避免某些触控 WebView 在合成 `click` 前提前触发文本框失焦而导致单次轻点穿透到新切换的收起按钮。
 
@@ -117,7 +117,7 @@
 
 ## 验证计划与验收标准
 
-1. **第 6 槽状态切换（`ChatEditor.test.tsx`）**：失焦且传入 `onCollapseComposer` 时渲染可用的 `Hide input` 按钮（即使 `disabled=true` 也可用），点击时关闭已打开的 slash/`@`/历史搜索面板且不重新聚焦，并调用 `onCollapseComposer`；聚焦时显示 `Hide keyboard`；失焦且未传回调时保持不可见占位符。
+1. **第 6 槽状态切换（`ChatEditor.test.tsx`）**：失焦且传入 `onCollapseComposer` 时渲染可用的 `Hide input` 按钮（即使 `disabled=true` 也可用），点击时关闭已打开的 slash/`@`/历史搜索面板且不重新聚焦，并调用 `onCollapseComposer`；在非 iOS 上，聚焦时显示 `Hide keyboard`，失焦且未传回调时保持不可见占位符。在 iOS/iPadOS WebKit 上这两种情况均不渲染任何控件（`ChatEditor.ios-keyboard.test.tsx`），而上面失焦时的 `Hide input` 分支保持不变。
 2. **状态生命周期与数据保留（`AppPresentation.test.tsx`、`App.css.test.ts`）**：收起后隐藏输入框与 `ComposerUsageStats`，仅显示右下角展开按钮（绝不渲染收起态停止按钮）；保留草稿文本与附件并展示草稿圆点角标；运行态在展开按钮上展示不可交互的运行环并更新 `aria-label`；审批卡片激活时临时隐藏悬浮入口并在审批结束后恢复；切会话、进入空态、阻断告警上升沿以及显式写入输入框的动作均自动展开。
 3. **移动端浏览器 E2E（`web-shell.composer.mobile.spec.ts`）**：
    - 有消息的移动端会话收起输入框后，消息列表可视高度至少增加 150px。
