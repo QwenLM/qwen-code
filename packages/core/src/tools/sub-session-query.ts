@@ -39,8 +39,9 @@ interface WaitParams {
  * keeps the room the short ones do not need. Sizes are measured in the form
  * JSON emits them, where escaping expands quotes and control characters, and a
  * shortened result keeps a tail-heavy head-and-tail split and is marked
- * `resultTruncated`. Metadata is not bounded here: if it alone fills the
- * budget, the results are cut to empty strings.
+ * `resultTruncated`. Metadata is not bounded here: when the room left after
+ * measuring it cannot give every result a unit, nothing is cut and the
+ * scheduler's gate owns the body's size.
  */
 const WAIT_BODY_BUDGET_CHARS = 24_000;
 
@@ -158,7 +159,7 @@ function boundWaitResults(
 /**
  * A wait can name 20 tasks whose cached results are each capped at 8000 UTF-16
  * units, so its payload is far too large for the UI display path. The model
- * gets the whole snapshot as JSON, its body bounded by
+ * gets the whole snapshot as JSON, its body sized against
  * {@link WAIT_BODY_BUDGET_CHARS}; the display keeps one line per task.
  */
 function summarizeSnapshot(snapshot: Record<string, unknown>): string {
@@ -271,8 +272,9 @@ export class WaitSubSessionsTool extends BaseDeclarativeTool<
 > {
   static readonly Name = ToolNames.WAIT_SUB_SESSIONS;
 
-  // Self-managed: boundWaitResults bounds the body and the result marks
-  // outputBudgetApplied, which is what stands the persistence gate down.
+  // Self-managed: boundWaitResults bounds the body, and a body that fits marks
+  // outputBudgetApplied to stand the persistence gate down. A body it cannot
+  // bring inside the budget stays unmarked for that gate to own.
   override get maxOutputChars(): number {
     return Infinity;
   }
