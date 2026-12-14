@@ -253,12 +253,17 @@ import {
 } from './session-catalog/session-catalog-hooks';
 import {
   loadSessionCatalogOnce,
-  peekSessionCatalogDisplayName,
+  peekKnownSessionDisplayName,
+  rememberSessionDisplayName,
   SESSION_CATALOG_TRAILING_REFRESH_MS,
   type SessionCatalogQuery,
 } from './session-catalog/session-catalog-store';
+import { SessionHeaderTitle } from './components/SessionHeaderTitle';
+import { resolveAppSessionHeaderTitle } from './utils/session-header-title';
 import { useSidebarCreations } from './components/sidebar/PendingSessions';
 import { useHeaderParentSession } from './components/sidebar/SessionTreeControls';
+import { renderSessionStackHeaderEntry } from './components/SessionStackHeaderEntry';
+import { useStackSyncFollowUp } from './components/sidebar/SessionStackSyncCard';
 import type { ContextUsageControls } from './hooks/useContextUsageControls';
 import {
   filterBackendToolbarActions,
@@ -413,7 +418,11 @@ import {
   useDaemonTargetOptional,
   useInterceptHostLinks,
 } from './config/daemon-target';
-import { useFanoutOrigins, useHostFanout } from './config/host-fanout';
+import {
+  getHostClient,
+  useFanoutOrigins,
+  useHostFanout,
+} from './config/host-fanout';
 import { SplitView } from './components/SplitView';
 import { renderSplitPaneUsageActions } from './components/SplitPaneUsageActions';
 import {
@@ -537,8 +546,12 @@ import {
 } from './components/messages/SettingsMessage';
 import { SecondaryWorkspaceSettingsBridge } from './settings/SecondaryWorkspaceSettingsBridge';
 import {
+  buildModelDialogCatalogs,
+  matchAuxSlashModelCommand,
   readCurrentModelSettings,
   reloadModelSettingsAfterWrite,
+  settingsKeyToModelDialogMode,
+  unsetModelSettingForTarget,
   writeModelSettingForTarget,
   type SecondarySettingsSnapshot,
 } from './settings/model-setting-target';
@@ -923,6 +936,7 @@ const HIDE_TIPS_SETTING_KEY = 'ui.hideTips';
 const MODE_TITLE_KEY: Record<ModelDialogMode, string> = {
   main: 'model.select',
   fast: 'model.setFast',
+  compaction: 'model.setCompaction',
   voice: 'model.setVoice',
   advisor: 'model.setAdvisor',
   image: 'model.setImage',
@@ -5108,34 +5122,6 @@ export function App({
     setSessionStatusDisplayName(undefined);
     setCurrentSessionSummary(undefined);
   }, [logicalSessionKey]);
-  // Declared after the reset above so it wins in the same layout pass. A
-  // history session's name exists only in the session catalog — neither the
-  // load response nor the metadata events carry it — so seeding it from the
-  // cache here keeps the header from flashing the "New session" placeholder
-  // while the load round-trip is in flight.
-  useLayoutEffect(() => {
-    // `?? prev` keeps this from ever blanking a title the catalog already
-    // resolved; the reset above runs first in the same layout pass, so a
-    // session switch still starts from an empty title.
-    setSessionStatusDisplayName(
-      (prev) =>
-        (connection.sessionContext?.kind === 'standalone' &&
-        sidebarStandaloneTitleRef.current?.client === workspace.client &&
-        sidebarStandaloneTitleRef.current.sessionId === connection.sessionId
-          ? sidebarStandaloneTitleRef.current.displayName
-          : peekSessionCatalogDisplayName(
-              workspace.client,
-              connection.sessionId,
-              connection.workspaceCwd,
-            )) ?? prev,
-    );
-  }, [
-    logicalSessionKey,
-    workspace.client,
-    connection.sessionId,
-    connection.workspaceCwd,
-    connection.sessionContext?.kind,
-  ]);
   const {
     refresh: refreshCurrentSessionStatus,
     worktreeResolvedSessionId,
@@ -12860,7 +12846,7 @@ export function App({
     ) => {
       const callerSessionId = connection.sessionId;
       const callerCwd = connection.workspaceCwd;
-      if (!callerSessionId || !callerCwd) return;
+      if (!callerSessionId || !callerCwd) return false;
       const linked = command.daemon !== undefined;
       const workspaceCwd = linked
         ? command.workspace
@@ -12872,15 +12858,15 @@ export function App({
         (linked || workspaceCwd !== lockedWorkspaceCwd)
       ) {
         pushToast('error', t('send.workspaceLocked'));
-        return;
+        return false;
       }
       if (linked && !sendDaemonAvailable) {
         pushToast('error', t('send.daemonUnavailable'));
-        return;
+        return false;
       }
       const owner = sessionOwnerGuard.capture();
       const key = JSON.stringify([callerCwd, callerSessionId]);
-      if (sendsInFlight.current.has(key)) return;
+      if (sendsInFlight.current.has(key)) return false;
       sendsInFlight.current.add(key);
       try {
         if (onSubmitBefore) {
@@ -12896,7 +12882,7 @@ export function App({
             isCurrentDraft?.() === false ||
             (currentLock && (linked || workspaceCwd !== currentLock))
           )
-            return;
+            return false;
         }
         if (
           command.sessionId === undefined &&
@@ -12907,7 +12893,7 @@ export function App({
             'warning',
             overloadDetailRef.current ?? t('sidebar.overloadPaused'),
           );
-          return;
+          return false;
         }
         const result = await workspace.client.sendToSubSession(
           callerSessionId,
@@ -12933,6 +12919,7 @@ export function App({
         if (owner.isCurrent()) {
           setSubSessionTasksRefresh((value) => value + 1);
         }
+        return true;
       } catch (error) {
         if (appMountedRef.current && isSystemOverloadedError(error)) {
           const message = extractErrorDetail(error);
@@ -12941,10 +12928,11 @@ export function App({
             expiresAt: Date.now() + OVERLOAD_REFUSAL_TTL_MS,
           });
           pushToast('warning', message);
-          return;
+          return false;
         }
         if (appMountedRef.current)
           pushToast('error', extractErrorDetail(error));
+        return false;
       } finally {
         sendsInFlight.current.delete(key);
       }
@@ -12964,6 +12952,7 @@ export function App({
       workspace.client,
     ],
   );
+  const sendStackSyncFollowUp = useStackSyncFollowUp(runSendCommand, t);
   const notifyControlledSplitClose = useCallback(() => {
     if (externalSplitControlled) {
       onSplitSessionIdsChangeRef.current?.([]);
@@ -13603,10 +13592,19 @@ export function App({
     pushToast('info', t('localCommand.noSession'));
     return false;
   }, [pushToast, t]);
-  const sessionDisplayName =
-    connection.sessionContext?.kind === 'standalone'
-      ? (sessionStatusDisplayName ?? connection.displayName)
-      : (connection.displayName ?? sessionStatusDisplayName);
+  const { sessionDisplayName, chatHeaderTitle, headerPrLabel } =
+    resolveAppSessionHeaderTitle({
+      client: workspace.client,
+      connection,
+      sessionStatusDisplayName,
+      currentSessionSummary,
+      standaloneSidebarTitle: sidebarStandaloneTitleRef.current,
+      sidebarSwitchingSessionId,
+      hasMessages: displayMessages.length > 0,
+      newSessionLabel: t('session.new'),
+      untitledSessionLabel: t('sidebar.untitledSession'),
+      loadingLabel: t('session.resolving'),
+    });
   useEffect(() => {
     onSessionInfoChange?.({
       sessionId: connection.sessionId,
@@ -16547,7 +16545,9 @@ export function App({
   ]);
   const providersEnabled =
     projectFeaturesAvailable &&
-    (activePanel === 'settings' || modelDialogMode === 'fast');
+    (activePanel === 'settings' ||
+      modelDialogMode === 'fast' ||
+      modelDialogMode === 'compaction');
   const providersState = useProviders({
     autoLoad: providersEnabled,
     enabled: providersEnabled,
@@ -16860,6 +16860,8 @@ export function App({
     currentVoiceModel,
     currentVisionModel,
     currentFastModel,
+    currentCompactionModel,
+    compactionUserScopeSet,
     currentAdvisorModel,
     currentImageModel,
     currentModelFallbacks,
@@ -16885,107 +16887,58 @@ export function App({
       workspaceSettings,
     ],
   );
-  // The scoped catalog for the Settings-selected workspace. Fast and Vision get
-  // their own arrays: a shared one would show each role the other's stored value
-  // as a locked phantom row that arrow keys can land on.
   const scopedCatalogReady =
     scopedCatalogActive &&
     !pickerProvidersState.loading &&
     !pickerProvidersState.error &&
     pickerProvidersState.data !== undefined;
-  const scopedWorkspaceCatalog = useMemo<ModelDialogModel[]>(() => {
-    if (!scopedCatalogReady) return [];
-    return pickerProvidersState.providers.flatMap((provider) =>
-      provider.models
-        .filter(
-          (model) =>
-            !model.isRuntime && isVisibleComposerModel({ id: model.modelId }),
-        )
-        .map((model) => ({
-          id: model.modelId,
-          baseModelId: model.baseModelId,
-          label: model.name,
-          authType: provider.authType,
-          baseUrl: model.baseUrl,
-          envKey: model.envKey,
-          contextWindow: model.contextLimit,
-          modalities: model.modalities,
-        })),
-    );
-  }, [scopedCatalogReady, pickerProvidersState.providers]);
-  const withStoredValue = useCallback(
-    (current: string | undefined): ModelDialogModel[] => {
-      if (!scopedCatalogReady) return [];
-      if (
-        typeof current !== 'string' ||
-        !current ||
-        scopedWorkspaceCatalog.some((model) => model.id === current)
-      ) {
-        return scopedWorkspaceCatalog;
-      }
-      // Pin a stored value the catalog no longer offers so the dialog can show
-      // it as the current selection instead of auto-highlighting row 0.
-      return [
-        ...scopedWorkspaceCatalog,
-        {
-          id: current,
-          baseModelId: extractBareModelId(current),
-          label: current.split('\0')[0],
-          disabled: true,
-        },
-      ];
-    },
-    [scopedCatalogReady, scopedWorkspaceCatalog],
-  );
-  const fastPickerModels = useMemo(
-    () => withStoredValue(currentFastModel),
-    [withStoredValue, currentFastModel],
-  );
-  const visionPickerModels = useMemo(
-    () => withStoredValue(currentVisionModel),
-    [withStoredValue, currentVisionModel],
-  );
   const roleModelsReady =
     !modelConfigurations.loading &&
     !modelConfigurations.error &&
     modelConfigurations.data !== undefined;
-  const advisorModels: ModelDialogModel[] =
-    roleModelsReady && !providersState.loading && !providersState.error
-      ? [
-          { id: '', label: t('model.useMain') },
-          ...providersState.providers.flatMap((provider) =>
-            provider.models.flatMap((model) => {
-              if (
-                model.isRuntime ||
-                !isVisibleComposerModel({ id: model.modelId })
-              )
-                return [];
-              const configuration = modelConfigurations.models.find(
-                (entry) => entry.key === model.configurationKey,
-              );
-              const id =
-                configuration?.advisorModel ??
-                (provider.authType === 'qwen-oauth'
-                  ? `${provider.authType}:${model.baseModelId}`
-                  : undefined);
-              return id
-                ? [
-                    {
-                      id,
-                      baseModelId: model.baseModelId,
-                      label: model.name,
-                      authType: provider.authType,
-                      baseUrl: model.baseUrl,
-                      envKey: model.envKey,
-                      contextWindow: model.contextLimit,
-                      modalities: model.modalities,
-                    },
-                  ]
-                : [];
-            }),
-          ),
-        ]
-      : [];
+  const {
+    scopedWorkspaceCatalog,
+    fastPickerModels,
+    compactionPickerModels,
+    visionPickerModels,
+    advisorModels,
+  } = useMemo(
+    () =>
+      buildModelDialogCatalogs({
+        scopedCatalogActive,
+        scopedCatalogReady,
+        pickerProviders: pickerProvidersState.providers,
+        connectionModels: (connection.models ?? []) as ModelDialogModel[],
+        currentFastModel,
+        currentCompactionModel,
+        currentVisionModel,
+        compactionCanUseMain:
+          modelSettingScope === 'user' || !compactionUserScopeSet,
+        useMainLabel: t('model.useMain'),
+        roleModelsReady,
+        providers: providersState.providers,
+        providersReady: !providersState.loading && !providersState.error,
+        modelConfigurations: modelConfigurations.models,
+        isVisibleModel: isVisibleComposerModel,
+      }),
+    [
+      compactionUserScopeSet,
+      connection.models,
+      currentCompactionModel,
+      currentFastModel,
+      currentVisionModel,
+      modelConfigurations.models,
+      modelSettingScope,
+      pickerProvidersState.providers,
+      providersState.error,
+      providersState.loading,
+      providersState.providers,
+      roleModelsReady,
+      scopedCatalogActive,
+      scopedCatalogReady,
+      t,
+    ],
+  );
   useEffect(() => {
     if (modelDialogMode !== 'image') return;
     if (imageModelConfigurations.error)
@@ -19946,9 +19899,14 @@ export function App({
         void loadSidebarSession(sessionId, workspaceCwd);
         return;
       }
+      const displayName = peekKnownSessionDisplayName(
+        getHostClient(origin),
+        sessionId,
+        workspaceCwd,
+      );
       daemonTarget.focusHostWithHandoff(
         { origin },
-        { kind: 'open', origin, sessionId, workspaceCwd },
+        { kind: 'open', origin, sessionId, workspaceCwd, displayName },
       );
     },
     [daemonTarget, focusedHostOrigin, loadSidebarSession, showChat],
@@ -19968,6 +19926,12 @@ export function App({
     const taken = daemonTarget.takePendingHandoff();
     if (!taken) return;
     if (taken.kind === 'open' && taken.sessionId) {
+      rememberSessionDisplayName(
+        workspace.client,
+        taken.sessionId,
+        taken.displayName,
+        taken.workspaceCwd,
+      );
       showChat();
       void loadSidebarSession(taken.sessionId, taken.workspaceCwd);
       return;
@@ -19985,6 +19949,7 @@ export function App({
   }, [
     daemonTarget,
     pendingHostHandoff,
+    workspace.client,
     workspace.status,
     showChat,
     loadSidebarSession,
@@ -22941,29 +22906,29 @@ export function App({
               );
               return true;
             }
+            const auxSlashAction = matchAuxSlashModelCommand(modelArg);
             if (
               !workspaceContextActive &&
-              /^(?:--fast|--voice|--vision)(?:\s|$)/.test(modelArg)
+              (auxSlashAction !== null ||
+                /^(?:--voice|--vision)(?:\s|$)/.test(modelArg))
             ) {
               pushToast('info', t('session.workspaceActionUnavailable'));
               return true;
             }
-            if (modelArg === '--fast') {
-              if (settingsDialogKeyRef.current === 'fastModel') {
+            if (auxSlashAction?.kind === 'open-picker') {
+              if (settingsDialogKeyRef.current === auxSlashAction.settingKey) {
                 settingsDialogKeyRef.current = undefined;
               }
-              setModelDialogMode('fast');
+              setModelDialogMode(auxSlashAction.mode);
               return true;
             }
-            if (modelArg.startsWith('--fast ')) {
-              if (commandBlocked) {
-                return enqueueBlockedCommand(text);
-              }
+            if (auxSlashAction?.kind === 'submit-prompt') {
+              if (commandBlocked) return enqueueBlockedCommand(text);
               return submitPromptFromEditor(
                 text,
                 images,
                 files,
-                'Failed to send /model --fast',
+                `Failed to send /model --${auxSlashAction.mode}`,
                 { inputAnnotations: metadata?.inputAnnotations },
               );
             }
@@ -25325,29 +25290,43 @@ export function App({
     ],
   );
 
-  const handleFastModelSelect = useCallback(
-    (modelId: string) => {
+  const handleAuxCommandModelSelect = useCallback(
+    (kind: 'fast' | 'compaction', modelId: string) => {
+      const settingKey = kind === 'fast' ? 'fastModel' : 'compactionModel';
+      const label = kind === 'fast' ? 'fast model' : 'compaction model';
+      const pickerModels =
+        kind === 'fast' ? fastPickerModels : compactionPickerModels;
       if (
         !projectFeaturesAvailable ||
-        (scopedCatalogActive &&
-          fastPickerModels.some((m) => m.id === modelId && m.disabled))
+        ((kind === 'compaction' || scopedCatalogActive) &&
+          pickerModels.some((m) => m.id === modelId && m.disabled))
       )
         return;
       if (
         !workspaceContextActive ||
         (modelSettingWorkspaceCwd && modelSettingScope === 'workspace')
       ) {
-        void writeScopedModelSetting('fastModel', modelId)
+        const write =
+          kind === 'compaction' && modelId === ''
+            ? unsetModelSettingForTarget({
+                client: workspace.client,
+                scope: modelSettingScope,
+                key: settingKey,
+                targetWorkspaceCwd: modelSettingWorkspaceCwd,
+                fallbackUnset: unsetWorkspaceSetting,
+              })
+            : writeScopedModelSetting(settingKey, modelId);
+        void write
           .then(() => {
             void reloadAfterModelWrite().catch((error: unknown) => {
               console.warn(
-                '[web-shell] failed to reload settings after fast-model save',
+                `[web-shell] failed to reload settings after ${label} save`,
                 error,
               );
             });
           })
           .catch((error: unknown) =>
-            reportError(error, 'Failed to switch fast model'),
+            reportError(error, `Failed to switch ${label}`),
           );
         return;
       }
@@ -25359,42 +25338,39 @@ export function App({
         blockCommand();
         return;
       }
-      // Close the panel before sending: unlike the vision/voice pickers (silent
-      // setWorkspaceSetting), `/model --fast` runs a real turn whose response
-      // lands in the message list.
+      // Close the panel before sending: `/model --fast` and `/model --compaction`
+      // run a real turn whose response lands in the message list.
       closePanel();
-      // Persist to the scope the picker was opened for via --global/--project.
       const scopeFlag =
         modelSettingScope === 'user' ? ' --global' : ' --project';
+      const command =
+        kind === 'compaction' && modelId === ''
+          ? `/model --compaction clear${scopeFlag}`
+          : `/model --${kind} ${modelId}${scopeFlag}`;
       const owner = { current: sessionOwnerGuard.capture() };
-      sendPrompt(`/model --fast ${modelId}${scopeFlag}`, undefined, undefined, {
+      sendPrompt(command, undefined, undefined, {
         ownerRef: owner,
         suppressSessionTitle: true,
         suppressInputHistory: true,
       })
         .then(() => {
           if (!owner.current.isCurrent()) return;
-          // sendPrompt resolves after the `/model --fast` turn completes; guard
-          // reload failures separately from sendPrompt.
           reloadWorkspaceSettings().catch((err: unknown) => {
             console.warn(
-              '[web-shell] failed to reload workspace settings after fast-model switch',
+              `[web-shell] failed to reload workspace settings after ${label} switch`,
               err,
             );
           });
-          // No secondary-snapshot reload here: closePanel() unmounts the bridge
-          // that owns it, so calling the captured reload would only setState on
-          // an unmounted resource and spend a GET. Reopening Settings remounts
-          // the bridge, whose autoLoad refetches the selected workspace.
         })
         .catch((error: unknown) => {
           if (!owner.current.isCurrent()) return;
-          reportError(error, 'Failed to switch fast model');
+          reportError(error, `Failed to switch ${label}`);
         });
     },
     [
       blockCommand,
       closePanel,
+      compactionPickerModels,
       fastPickerModels,
       sendPrompt,
       streamingState,
@@ -25407,6 +25383,8 @@ export function App({
       sessionOwnerGuard,
       isGoalGateBlocked,
       projectFeaturesAvailable,
+      unsetWorkspaceSetting,
+      workspace.client,
       writeScopedModelSetting,
       workspaceContextActive,
     ],
@@ -25532,6 +25510,7 @@ export function App({
   > = {
     voice: voiceModels,
     advisor: advisorModels,
+    compaction: compactionPickerModels,
     ...(scopedCatalogActive
       ? { fast: fastPickerModels, vision: visionPickerModels }
       : {}),
@@ -25557,6 +25536,7 @@ export function App({
     voice: currentVoiceModel,
     vision: currentVisionModel,
     fast: currentFastModel,
+    compaction: currentCompactionModel ?? '',
     advisor:
       typeof currentAdvisorModel === 'string'
         ? (advisorModels.find(
@@ -25568,7 +25548,8 @@ export function App({
 
   const modelHandlers: Record<ModelDialogMode, (id: string) => void> = {
     main: handleModelSelect,
-    fast: handleFastModelSelect,
+    fast: (id) => handleAuxCommandModelSelect('fast', id),
+    compaction: (id) => handleAuxCommandModelSelect('compaction', id),
     voice: handleVoiceModelSelect,
     vision: handleVisionModelSelect,
     advisor: (id) => handleRoleModelSelect('advisorModel', id),
@@ -25603,18 +25584,7 @@ export function App({
       } else if (key === 'builtin:model-management') {
         handleCloseAuthDialog();
       } else {
-        const ownedMode =
-          key === 'fastModel'
-            ? 'fast'
-            : key === 'visionModel'
-              ? 'vision'
-              : key === 'advisorModel'
-                ? 'advisor'
-                : key === 'imageModel'
-                  ? 'image'
-                  : key === 'voiceModel'
-                    ? 'voice'
-                    : null;
+        const ownedMode = settingsKeyToModelDialogMode(key);
         if (ownedMode) {
           setModelDialogMode((cur) => (cur === ownedMode ? null : cur));
         }
@@ -27140,7 +27110,6 @@ export function App({
     sidebarRailLayout: sidebarRailEnabled,
     sidebarPage,
   });
-  const headerPrLabel = sessionDisplayName ?? t('session.new');
   const hasLeadingQrAction = showMobileAccess && workspaceContextActive;
   const resolveUsageNavigation = useUsageNavigation(
     blocks,
@@ -27239,9 +27208,13 @@ export function App({
                     : modelDialogMode === 'image'
                       ? imageModelConfigurations.loading
                       : scopedCatalogActive &&
-                        (modelDialogMode === 'fast' ||
-                          modelDialogMode === 'vision') &&
-                        pickerProvidersState.loading
+                          (modelDialogMode === 'fast' ||
+                            modelDialogMode === 'compaction' ||
+                            modelDialogMode === 'vision')
+                        ? pickerProvidersState.loading
+                        : modelDialogMode === 'compaction' &&
+                            (connection.models ?? []).length === 0 &&
+                            providersState.loading
                 }
                 error={
                   modelDialogMode === 'advisor'
@@ -27250,9 +27223,13 @@ export function App({
                       ? imageModelConfigurations.error
                       : scopedCatalogActive &&
                           (modelDialogMode === 'fast' ||
+                            modelDialogMode === 'compaction' ||
                             modelDialogMode === 'vision')
                         ? pickerProvidersState.error
-                        : undefined
+                        : modelDialogMode === 'compaction' &&
+                            (connection.models ?? []).length === 0
+                          ? providersState.error
+                          : undefined
                 }
                 filterModel={
                   modelDialogMode === 'main' ? mainModelFilter : undefined
@@ -27989,12 +27966,9 @@ export function App({
                   onOpenHostSession={handleOpenHostSession}
                   onLoadStandaloneSession={(sessionId, displayName) => {
                     sidebarStandaloneTitleRef.current = { sessionId, displayName, client: workspace.client };
+                    rememberSessionDisplayName(workspace.client, sessionId, displayName);
                     setMainView('chat');
-                    return loadSidebarSession(
-                      sessionId,
-                      undefined,
-                      { kind: 'standalone' },
-                    );
+                    return loadSidebarSession(sessionId, undefined, { kind: 'standalone' });
                   }}
                   onStandaloneNotice={(message) =>
                     pushToast('info', message)
@@ -28306,21 +28280,34 @@ export function App({
                             onActiveContextMenuChange={setActiveContextMenu}
                           />
                         ) : titleHeaderItemVisible && !isChatEmptyState ? (
-                          (sessionDisplayName ?? t('session.new'))
+                          <SessionHeaderTitle
+                            title={chatHeaderTitle}
+                            loadingLabel={t('session.resolving')}
+                          />
                         ) : null
                       }
                       secondaryContent={
-                        !compactShell && headerPrSession ? (
+                        !compactShell && activeHeaderPrSession ? (
                           <SessionPrHeaderStatus
-                            key={headerPrSession.sessionId}
-                            session={headerPrSession}
+                            key={activeHeaderPrSession.sessionId}
+                            session={activeHeaderPrSession}
                             label={headerPrLabel}
                             compact={false}
+                            hidePrSummary={!headerPrSession}
                             onOpen={refreshCurrentSessionStatus}
+                            onSendSyncFollowUp={sendStackSyncFollowUp}
                           />
                         ) : undefined
                       }
                       parentSession={headerParentSession}
+                      stackEntry={renderSessionStackHeaderEntry(
+                        mainView === 'chat' && !isChatEmptyState && titleHeaderItemVisible,
+                        workspace.client,
+                        connection,
+                        ordinaryWorkspaces,
+                        loadSidebarSession,
+                        (err) => reportError(err, 'Failed to open session'),
+                      )}
                       workspaceName={headerWorkspaceName}
                       workspacePath={activeWorkspaceCwd}
                       hideWorkspaceIcon={
@@ -28417,6 +28404,7 @@ export function App({
                                     compact
                                     actionClassName={actionClassName}
                                     onOpen={refreshCurrentSessionStatus}
+                                    onSendSyncFollowUp={sendStackSyncFollowUp}
                                   />
                                 ) : null}
                                 {hasLeadingQrAction ? (

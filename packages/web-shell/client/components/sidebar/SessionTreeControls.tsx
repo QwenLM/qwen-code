@@ -16,6 +16,7 @@ import {
   type SessionTreeRenderOptions,
   type SessionTreeRow,
 } from './sessionTree';
+import type { SessionStackInfo } from './session-stack';
 import { useSessionTree, type SessionTreeControllers } from './useSessionTree';
 import type { SessionPrWorkspaceScope } from './session-pr-refresh';
 
@@ -358,6 +359,153 @@ export function useParentSessionDetails(options: {
       onOpenSession,
       resolveWorkspaceScope,
       t,
+    ],
+  );
+}
+
+export interface SessionStackDetailsEntry {
+  sessionId: string;
+  label: string;
+  current: boolean;
+  onOpen?: () => void;
+}
+
+export interface SessionStackDetails {
+  position: number;
+  size: number;
+  /** Bottom → top, the same order the sidebar lists stacked siblings in. */
+  entries: readonly SessionStackDetailsEntry[];
+}
+
+/**
+ * A stack member's short label: its latest delivered PR number, else its name.
+ * A `review` binding is a PR the session merely reviewed, so naming it here
+ * would attribute somebody else's PR to this member — the same exclusion both
+ * stack derivations apply.
+ */
+export function sessionStackEntryLabel(
+  session: DaemonSessionSummary,
+  untitledLabel: string,
+): string {
+  const prs = session.prs;
+  for (let i = (prs?.length ?? 0) - 1; i >= 0; i -= 1) {
+    const pr = prs![i]!;
+    if (pr.source === 'review') continue;
+    return `#${pr.number}`;
+  }
+  return (
+    session.displayName?.trim() ||
+    untitledLabel ||
+    session.sessionId.slice(0, 8)
+  );
+}
+
+/**
+ * The full stack chain for the details surfaces, with the same workspace
+ * navigation gate the parent breadcrumb uses: a member in an untrusted or
+ * locked-away workspace keeps its label but offers no jump.
+ */
+export function buildSessionStackDetails(options: {
+  stack: SessionStackInfo | undefined;
+  session: DaemonSessionSummary;
+  workspaceCwd: string | undefined;
+  knownSessions: readonly DaemonSessionSummary[];
+  untitledLabel: string;
+  readOnly: boolean;
+  canOpenWorkspace: (workspaceCwd: string) => boolean;
+  onOpenSession: (
+    sessionId: string,
+    workspaceCwd: string | undefined,
+    artifactCount?: number,
+  ) => void;
+}): SessionStackDetails | undefined {
+  const { stack, session } = options;
+  if (!stack || stack.stackSize < 2) return undefined;
+  const byId = new Map(
+    options.knownSessions.map((candidate) => [candidate.sessionId, candidate]),
+  );
+  const entries = stack.stackChain.map((sessionId) => {
+    const member = byId.get(sessionId);
+    const current = sessionId === session.sessionId;
+    const label = member
+      ? sessionStackEntryLabel(member, options.untitledLabel)
+      : sessionId.slice(0, 8);
+    const targetCwd = member?.workspaceCwd || options.workspaceCwd;
+    const openable =
+      !options.readOnly &&
+      !current &&
+      Boolean(member) &&
+      Boolean(targetCwd) &&
+      options.canOpenWorkspace(targetCwd!);
+    return {
+      sessionId,
+      label,
+      current,
+      ...(openable
+        ? {
+            onOpen: () =>
+              options.onOpenSession(
+                sessionId,
+                targetCwd,
+                member?.artifactCount,
+              ),
+          }
+        : {}),
+    };
+  });
+  return { position: stack.stackPosition, size: stack.stackSize, entries };
+}
+
+export function useSessionStackDetails(options: {
+  knownSessions: readonly DaemonSessionSummary[];
+  untitledLabel: string;
+  resolveWorkspaceScope: (session: DaemonSessionSummary) => {
+    kind: ParentWorkspaceScopeKind;
+  };
+  lockedWorkspaceCwd: string | undefined;
+  onOpenSession: (
+    sessionId: string,
+    workspaceCwd: string | undefined,
+    artifactCount?: number,
+  ) => void;
+}) {
+  const {
+    knownSessions,
+    untitledLabel,
+    resolveWorkspaceScope,
+    lockedWorkspaceCwd,
+    onOpenSession,
+  } = options;
+  return useCallback(
+    (
+      session: DaemonSessionSummary,
+      stack: SessionStackInfo | undefined,
+      cwd: string | undefined,
+      readOnly: boolean,
+    ) =>
+      buildSessionStackDetails({
+        stack,
+        session,
+        workspaceCwd: cwd,
+        knownSessions,
+        untitledLabel,
+        readOnly,
+        canOpenWorkspace: (targetCwd) =>
+          canOpenParentWorkspace({
+            kind: resolveWorkspaceScope({ ...session, workspaceCwd: targetCwd })
+              .kind,
+            targetCwd,
+            lockedWorkspaceCwd,
+            currentWorkspaceCwd: cwd,
+          }),
+        onOpenSession,
+      }),
+    [
+      knownSessions,
+      lockedWorkspaceCwd,
+      onOpenSession,
+      resolveWorkspaceScope,
+      untitledLabel,
     ],
   );
 }
