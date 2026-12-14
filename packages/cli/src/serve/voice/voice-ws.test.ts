@@ -7,7 +7,7 @@
 // @vitest-environment node
 
 import { afterEach, describe, it, expect, vi } from 'vitest';
-import { AuthType } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import { SubscriptionOAuthError } from '@qwen-code/qwen-code-core/qwen/subscription-oauth-client.js';
 import { SUBSCRIPTION_SIGN_IN_REQUIRED_MESSAGE } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
 import { createVoiceWsConnectionHandler } from './voice-ws.js';
@@ -16,7 +16,7 @@ import type { DaemonVoiceContext } from './resolve-voice-config.js';
 import type {
   VoiceStreamCallbacks,
   VoiceStreamSession,
-} from '../../ui/voice/voice-stream-session.js';
+} from '@qwen-code/serve/support/ui/voice/voice-stream-session.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 
 // The daemon defaults (defaultOpenStream/defaultTranscribe) pass the resolved

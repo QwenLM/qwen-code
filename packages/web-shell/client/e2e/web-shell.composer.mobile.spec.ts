@@ -15,7 +15,7 @@ import {
   type Locator,
   type Page,
   type TestInfo,
-} from '@playwright/test';
+} from './utils/test';
 import {
   assistantTextEvent,
   createWebShellDaemonScenario,
@@ -980,6 +980,8 @@ test('submits welcome and follow-up prompts on the first tap above a software ke
   expect(welcomeSendEvents[0]?.top).toBe(welcomeSendEvents[1]?.top);
 
   await expect(page).toHaveURL(new RegExp(`/session/${scenario.sessionId}`));
+  await expect(page.locator(COMPOSER_TEXTAREA)).not.toBeFocused();
+  await expect(page.locator('[data-test-software-keyboard]')).toHaveCount(0);
   await daemon.sse.waitForConnection(scenario.sessionId);
   await expect(
     page.locator('[data-web-shell-composer-submit]'),
@@ -1021,6 +1023,8 @@ test('submits welcome and follow-up prompts on the first tap above a software ke
     'click',
   ]);
   expect(followUpSendEvents[0]?.top).toBe(followUpSendEvents[1]?.top);
+  await expect(followUp).not.toBeFocused();
+  await expect(page.locator('[data-test-software-keyboard]')).toHaveCount(0);
 });
 
 test('keeps the custom-footer mobile welcome group inside the pane above a software keyboard @smoke', async ({
@@ -1468,6 +1472,8 @@ test('mobile @ shortcut opens the reference menu at the selection @smoke', async
     .locator('[data-web-shell-mobile-editing-actions]')
     .getByRole('button', { name: 'Insert @', exact: true });
 
+  await expect(insertAt).toBeHidden();
+  await textarea.tap();
   await insertAt.tap();
   await expect(textarea).toHaveValue('@');
   await expect(textarea).toBeFocused();
@@ -2060,6 +2066,8 @@ test('iPad touch composer shares the single editing row with workspace and git w
   await expect(chevron).toHaveCSS('width', '9px');
   await expect(chevron).toHaveCSS('height', '9px');
   await expect(expand.locator('svg')).toHaveCSS('width', '18px');
+  await page.locator(COMPOSER_TEXTAREA).tap();
+  await expect(caretUp).toBeVisible();
   const workspaceBox = (await workspace.boundingBox())!;
   const branchBox = (await branch.boundingBox())!;
   const caretUpBox = (await caretUp.boundingBox())!;
@@ -2102,10 +2110,19 @@ test('ordinary branch picker preserves an unconfirmed New Branch draft across mo
   await newBranchAction.tap();
   const newBranchInput = page.getByPlaceholder('Branch name');
   await expect(newBranchInput).toBeVisible();
+  // Revealing the form on a coarse pointer must not take focus: that is what
+  // would raise the iOS keyboard over the sheet.
+  await expect(newBranchInput).not.toBeFocused();
   await newBranchInput.fill('feature/preserved-across-tier');
 
   for (const width of [528, 390]) {
     await page.setViewportSize({ width, height: 844 });
+    await expect(
+      page.locator('[data-web-shell-mobile-editing-actions]'),
+    ).toHaveAttribute(
+      'data-mobile-layout',
+      width === 528 ? 'medium' : 'narrow',
+    );
     await expect(newBranchInput).toBeVisible();
     await expect(newBranchInput).toHaveValue('feature/preserved-across-tier');
   }
@@ -2114,6 +2131,9 @@ test('ordinary branch picker preserves an unconfirmed New Branch draft across mo
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
   await expect(newBranchInput).toHaveCount(0);
+  await expect(
+    page.locator('[data-web-shell-branch-picker-sheet]'),
+  ).toHaveCount(0);
   await branchChip.tap();
   await expect(page.getByRole('button', { name: 'New Branch…' })).toBeVisible();
   await expect(newBranchInput).toHaveCount(0);
@@ -2143,22 +2163,27 @@ for (const width of [240, 310, 320, 345, 390, 460, 480]) {
     const editingKeys = composer.locator(
       '[data-web-shell-mobile-editing-keys]',
     );
-    const workspace = composer.locator('button[aria-label="Workspace"]');
+    const contextHost =
+      width >= 460
+        ? composer
+        : page.locator('[data-web-shell-mobile-empty-header-context]');
+    const workspace = contextHost.locator('button[aria-label="Workspace"]');
     const keyboard = composer.getByRole('button', {
       name: 'Hide keyboard',
       exact: true,
     });
 
     await expect(workspace).toBeVisible({ timeout: 10_000 });
-    const idleEditingHeight = (await editingKeys.boundingBox())!.height;
+    const idleEditingHeight = (await editingKeys.boundingBox())?.height;
+    if (width < 460) await expect(editingKeys).toBeHidden();
 
     const workspaceBeforeTap = (await workspace.boundingBox())!;
     expect(workspaceBeforeTap.height).toBeGreaterThanOrEqual(44);
     expect(workspaceBeforeTap.width).toBeGreaterThanOrEqual(44);
-    const gitHeight = await composer
+    const gitHeight = await contextHost
       .locator('[data-web-shell-git-branch]')
       .evaluate((element) => element.getBoundingClientRect().height);
-    const gitWidth = await composer
+    const gitWidth = await contextHost
       .locator('[data-web-shell-git-branch]')
       .evaluate((element) => element.getBoundingClientRect().width);
     expect(gitHeight).toBeGreaterThanOrEqual(44);
@@ -2188,7 +2213,9 @@ for (const width of [240, 310, 320, 345, 390, 460, 480]) {
     await expect(value).toHaveText('another-project');
     await expect(value).not.toHaveText(initialWorkspaceLabel);
 
-    const branchLabel = composer.locator('[data-web-shell-git-branch-label]');
+    const branchLabel = contextHost.locator(
+      '[data-web-shell-git-branch-label]',
+    );
     if (width >= 460) {
       // Medium iPad split: workspace and compact git share the single editing row.
       await expect(
@@ -2201,39 +2228,41 @@ for (const width of [240, 310, 320, 345, 390, 460, 480]) {
         composer.locator('[data-web-shell-composer-context-row]'),
       ).toHaveCount(0);
     } else {
-      // Narrow phone (scheme 3A): workspace and git live in the single-row strip
-      // below the composer while blurred, and hide on focus.
-      const belowRow = composer.locator(
-        '[data-web-shell-composer-context-row]',
-      );
-      await expect(belowRow).toHaveCount(1);
+      // Narrow phone: workspace and git are hosted in the empty-state header bar
+      // so they remain visible even while typing, and no duplicate row renders
+      // below the composer.
+      await expect(
+        composer.locator('[data-web-shell-composer-context-row]'),
+      ).toHaveCount(0);
       await expect(
         actions.locator('button[aria-label="Workspace"]'),
       ).toHaveCount(0);
-      const composerWidth = await composer.evaluate(
-        (element) =>
-          element
-            .querySelector('[data-web-shell-composer-surface]')!
-            .getBoundingClientRect().width,
+      const headerContextWidth = await contextHost.evaluate(
+        (element) => element.getBoundingClientRect().width,
       );
-      if (width <= 320 || composerWidth <= 320) {
+      if (headerContextWidth <= 150) {
         await expect(value).toBeHidden();
         await expect(branchLabel).toBeHidden();
       } else {
+        await expect(value).toBeVisible();
         await expect(branchLabel).toBeVisible();
       }
       await expect(workspace).toBeVisible();
       await expect(
-        belowRow.locator('[data-web-shell-git-branch]'),
+        contextHost.locator('[data-web-shell-git-branch]'),
       ).toBeVisible();
     }
 
     await textarea.tap();
     await expect(keyboard).toBeVisible();
     const focusedEditingHeight = (await editingKeys.boundingBox())!.height;
-    expect(
-      Math.abs(focusedEditingHeight - idleEditingHeight),
-    ).toBeLessThanOrEqual(1);
+    if (width >= 460) {
+      expect(
+        Math.abs(focusedEditingHeight - idleEditingHeight!),
+      ).toBeLessThanOrEqual(1);
+    } else {
+      expect(focusedEditingHeight).toBeGreaterThan(0);
+    }
 
     await expectInlineEditingKeysUsable(actions, editingKeys, width);
 
@@ -2252,6 +2281,11 @@ for (const width of [240, 310, 320, 345, 390, 460, 480]) {
       await expect(
         composer.locator('[data-web-shell-composer-context-row]'),
       ).toHaveCount(0);
+      // Header-hosted context stays visible while the textarea is focused.
+      await expect(workspace).toBeVisible();
+      await expect(
+        contextHost.locator('[data-web-shell-git-branch]'),
+      ).toBeVisible();
     }
 
     await textarea.evaluate((element) => element.blur());
@@ -2312,9 +2346,10 @@ test('mobile compact branch keeps a visible conflict indicator and usable menu @
   await expect(page.getByRole('radio', { name: /Worktree/ })).toBeVisible();
 });
 
-// 412x450 is a Pixel 7 once the soft keyboard has resized the viewport. Under
-// scheme 3A, workspace and branch sit on a single row below the composer while
-// blurred and hide once the textarea focuses so attachments stay reachable.
+// 412x450 is a Pixel 7 once the soft keyboard has resized the viewport. On
+// narrow empty sessions workspace and branch live in the header bar rather than
+// below the composer, so they stay visible on focus while attachments remain
+// reachable above the soft keyboard.
 test('mobile attachments stay reachable above a soft keyboard @smoke', async ({
   page,
 }, testInfo) => {
@@ -2334,13 +2369,17 @@ test('mobile attachments stay reachable above a soft keyboard @smoke', async ({
   });
   await installScenario(page, scenario, testInfo);
   await page.goto('/');
+  const headerContext = page.locator(
+    '[data-web-shell-mobile-empty-header-context]',
+  );
   const belowRow = page.locator('[data-web-shell-composer-context-row]');
-  const branch = belowRow.locator('[data-web-shell-git-branch]');
-  const workspace = belowRow.getByRole('button', {
+  const branch = headerContext.locator('[data-web-shell-git-branch]');
+  const workspace = headerContext.getByRole('button', {
     name: 'Workspace',
     exact: true,
   });
   await expect(branch).toBeVisible({ timeout: 10_000 });
+  await expect(belowRow).toHaveCount(0);
   expect(
     Math.abs(
       (await branch.boundingBox())!.y - (await workspace.boundingBox())!.y,
@@ -2349,6 +2388,10 @@ test('mobile attachments stay reachable above a soft keyboard @smoke', async ({
   const textarea = page.locator(COMPOSER_TEXTAREA);
   await textarea.tap();
   await expect(belowRow).toHaveCount(0);
+  // toBeVisible would also pass for a control scrolled above the viewport or
+  // painted under the composer; the hit test is what "reachable" means here.
+  await expect.poll(() => isUncovered(workspace)).toBe(true);
+  await expect.poll(() => isUncovered(branch)).toBe(true);
   await pasteFiles(textarea, ['first.png', 'notes-one.txt', 'notes-two.txt']);
   const remove = page.getByRole('button', { name: 'Remove notes-two.txt' });
   await expect(remove).toBeAttached();
@@ -2722,8 +2765,6 @@ test('mobile composer collapses to reclaim reading height, preserves draft, and 
   const textarea = page.locator(COMPOSER_TEXTAREA);
   await expect(messageList).toContainText('Detailed answer 12');
 
-  const expandedListHeight = (await messageList.boundingBox())!.height;
-
   // Focus textarea -> slot 6 shows Hide keyboard.
   await textarea.fill('unsent reading draft');
   const hideKeyboard = page.getByRole('button', {
@@ -2757,6 +2798,7 @@ test('mobile composer collapses to reclaim reading height, preserves draft, and 
   });
 
   // Second tap collapses the composer to reclaim reading height.
+  const expandedListHeight = (await messageList.boundingBox())!.height;
   await collapseButton.tap();
   await expect(composer).toBeHidden();
   const expandButton = page.locator(
@@ -3407,38 +3449,31 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
   // on the toolbar and the click never reaches the trigger.
   await page.locator('[data-web-shell-composer] textarea').focus();
   await modeButton.tap();
-  const modePopover = page.locator('[data-web-shell-mode-popover]');
-  await expect(modePopover).toBeVisible();
-  await expect
-    .poll(() => modePopover.locator('button').count())
-    .toBeGreaterThan(1);
+  const modeSheet = page.locator('[data-web-shell-mode-sheet]');
+  await expect(modeSheet).toBeVisible();
+  const modeSheetOptions = modeSheet.locator(
+    'button:not([data-web-shell-mode-sheet-done])',
+  );
+  await expect.poll(() => modeSheetOptions.count()).toBeGreaterThan(1);
   const labelBefore = (await modeButton.innerText()).trim();
-  await modePopover
-    .locator('button')
-    .filter({ hasNotText: '完全访问权限' })
-    .first()
-    .tap();
-  await expect(modePopover).toHaveCount(0);
+  await modeSheetOptions.filter({ hasNotText: '完全访问权限' }).first().tap();
+  await expect(modeSheet).toHaveCount(0);
   await expect(modeButton).not.toContainText('完全访问权限');
   expect((await modeButton.innerText()).trim()).not.toBe(labelBefore);
   // Restore the fixture's mode so the geometry and screenshot cells below keep
   // measuring the same shape.
   await modeButton.tap();
-  await expect(modePopover).toBeVisible();
-  await modePopover
-    .locator('button')
-    .filter({ hasText: '完全访问权限' })
-    .first()
-    .tap();
-  await expect(modePopover).toHaveCount(0);
+  await expect(modeSheet).toBeVisible();
+  await modeSheetOptions.filter({ hasText: '完全访问权限' }).first().tap();
+  await expect(modeSheet).toHaveCount(0);
   await expect(modeButton).toContainText('完全访问权限');
   // The trigger must still reopen after a selection while the editor holds
   // focus — the row-specific dead-control shape found on a live daemon.
   await page.locator('[data-web-shell-composer] textarea').focus();
   await modeButton.tap();
-  await expect(modePopover).toBeVisible();
+  await expect(modeSheet).toBeVisible();
   await page.keyboard.press('Escape');
-  await expect(modePopover).toHaveCount(0);
+  await expect(modeSheet).toHaveCount(0);
 
   const measureGeometry = async () => {
     const [rowBox, modeBox, modelBox, addBox, sendBox] = await Promise.all([

@@ -1,7 +1,6 @@
 package com.alibaba.qwen.code.managedagent.model;
 
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin;
-import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonInclude;
@@ -330,6 +329,9 @@ public final class ApiModels {
     public record WebShellTerminalTicket(String ticket, long expiresInSeconds) {
     }
 
+    public record WebShellAcpTicket(String ticket, long expiresInSeconds) {
+    }
+
     public record WebShellUserShellRequest(
             @NotBlank @Pattern(regexp = "[A-Za-z0-9._-]{1,64}") String sessionId,
             @NotBlank @Size(max = 8192) String command) {
@@ -350,7 +352,7 @@ public final class ApiModels {
             String cursor, Integer limit) { }
 
     public record ManagedMcpServerPin(@NotBlank @Pattern(regexp = "[A-Za-z0-9._:-]{1,128}") String serverId,
-            @Min(1) @Max(ManagedSessionStoreModels.MAX_SAFE_COUNTER) long serverRevision,
+            @Min(1) @Max(9_007_199_254_740_991L) long serverRevision,
             @NotBlank @Pattern(regexp = "[a-f0-9]{64}") String definitionDigest) { }
 
     public record ManagedMcpManagementCommand(@NotBlank String action,
@@ -999,7 +1001,8 @@ public final class ApiModels {
 
     public record ToolResultResponse(JsonNode result, ArtifactAccess access) { }
 
-    public record WebShellToolDetails(JsonNode input, String output, boolean truncated,
+    public record WebShellToolDetails(JsonNode input, String inputStatus, String output, String error,
+            boolean truncated, String resultStatus, boolean mediaOmitted,
             @JsonInclude(JsonInclude.Include.NON_NULL) WebShellShellResult shellResult) { }
 
     public record WebShellShellResult(String type, int version, String text, String output,
@@ -1035,6 +1038,15 @@ public final class ApiModels {
         @JsonAnySetter
         public void rejectUnknown(String name, JsonNode value) {
             throw new IllegalArgumentException("Unknown diagnostic trace request field: " + name);
+        }
+    }
+
+    public record WebShellDiagnosticStatsRequest(@NotBlank String sessionId,
+            Boolean includeChildren) {
+        @JsonAnySetter
+        public void rejectUnknown(String name, JsonNode value) {
+            throw new IllegalArgumentException(
+                    "Unknown diagnostic statistics request field: " + name);
         }
     }
 

@@ -49,6 +49,7 @@ import {
   parseHostedMcpServers,
 } from '../hosted-mcp-session.js';
 import {
+  HostedMcpInvalidCommandError,
   HostedMcpManager,
   parseHostedMcpCommand,
   readHostedMcpSettings,
@@ -1012,7 +1013,9 @@ export function registerHostedConfigurationRoutes({
     let command;
     let manager: HostedMcpManager | undefined;
     try {
-      command = parseHostedMcpCommand(req.body);
+      // The managers check the durable command identity before admitting a
+      // legacy revision; a new command still uses the narrower write bound.
+      command = parseHostedMcpCommand(req.body, true);
       if (!session.extensions?.enabled) manager = mcpManager(session);
     } catch {
       return error(res, 400, 'invalid_mcp_command');
@@ -1036,7 +1039,9 @@ export function registerHostedConfigurationRoutes({
           .status(202)
           .json(await manager.snapshot(false, command.operationId));
       } catch (cause) {
-        if (
+        if (cause instanceof HostedMcpInvalidCommandError)
+          error(res, 400, 'invalid_mcp_command');
+        else if (
           cause instanceof HostedMcpConflictError ||
           cause instanceof ManagedSessionConflictError ||
           cause instanceof ManagedSessionCommitRejectedError

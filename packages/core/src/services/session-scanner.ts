@@ -27,6 +27,12 @@ import {
   resetSessionScanGateForTesting,
 } from './session-scan-gate.js';
 import {
+  clearSessionScannerWorkerForBinary,
+  isSessionScannerWorkerEnabled,
+  runSessionScannerWorker,
+  type SessionScannerWorkerOp,
+} from './session-scanner-worker.js';
+import {
   firstPromptLabelText,
   type SessionTitleSidecarSource,
 } from './session-title-sidecar.js';
@@ -37,10 +43,27 @@ const moduleFile = fileURLToPath(import.meta.url);
 const moduleDirectory = resolveBundleDir(import.meta.url);
 
 export const RUST_SESSION_SCAN_DEFAULT_MIN_FILES = 32;
+// Below ~1k relevant files the JS lstat loop is sub-millisecond-to-few-ms while
+// the helper pays a fixed ~3ms spawn plus a second enumeration, so the offload
+// lost badly at the old default of 64 (measured 0.28x). 2048 is the smallest
+// count where the offload won in every interleaved run.
+export const RUST_DIR_FINGERPRINT_DEFAULT_MIN_FILES = 2048;
 export const RUST_TRANSCRIPT_PRUNE_DEFAULT_MIN_BYTES = 2 * 1024 * 1024;
 export const CATALOG_HEAD_WINDOW_BUF_SIZE = LITE_READ_BUF_SIZE * 2;
 export const SESSION_SCAN_INACTIVITY_TIMEOUT_MS = 30_000;
 export const MAX_EMPTY_STDOUT_LINES = 1024;
+
+export const CATALOG_SIDECAR_BIT_PR = 1 << 0;
+export const CATALOG_SIDECAR_BIT_WORKTREE = 1 << 1;
+export const CATALOG_SIDECAR_BIT_ARTIFACTS = 1 << 2;
+export const CATALOG_SIDECAR_BIT_GOAL = 1 << 3;
+export const CATALOG_SIDECAR_BIT_LEDGER = 1 << 4;
+export const CATALOG_SIDECAR_MASK_ALL =
+  CATALOG_SIDECAR_BIT_PR |
+  CATALOG_SIDECAR_BIT_WORKTREE |
+  CATALOG_SIDECAR_BIT_ARTIFACTS |
+  CATALOG_SIDECAR_BIT_GOAL |
+  CATALOG_SIDECAR_BIT_LEDGER;
 
 export function createSessionScanInactivityWatchdog(
   label: string,
@@ -197,6 +220,7 @@ function retireSessionScannerBinary(binary: string, reason: string): void {
     }
   }
   clearSessionScanGateForBinary(binary);
+  clearSessionScannerWorkerForBinary(binary);
   consecutiveSigkillCounts.delete(binary);
   debugLogger.warn(
     `Retiring Rust session-scan helper ${binary} (${reason}); falling back to JS for the rest of this process.`,
@@ -294,6 +318,7 @@ export type RustCatalogEntry =
       customTitle?: string;
       titleSource?: TitleSource;
       titleSidecar?: RustCatalogTitleSidecar;
+      sidecarMask?: number;
     };
 
 export function catalogPromptText(
@@ -305,7 +330,7 @@ export function catalogPromptText(
       displayText: entry.promptText ?? '',
       inputAnnotations: entry.promptInputAnnotations,
     },
-  } as ChatRecord);
+  });
 }
 
 export interface RustCatalogScanResult {
@@ -339,7 +364,36 @@ export interface RustProjectIdScanOptions {
   binaryPath?: string;
 }
 
+export interface RustDirFingerprintEntry {
+  name: string;
+  ino: number;
+  size: number;
+  mtimeMs: number;
+  ctimeMs: number;
+}
+
+export type RustDirFingerprintResult =
+  | { kind: 'missing' }
+  | { kind: 'oversized'; dirDev: number; dirIno: number }
+  | { kind: 'stat_failed'; dirDev: number; dirIno: number }
+  | {
+      kind: 'fingerprinted';
+      dirDev: number;
+      dirIno: number;
+      dirMtimeMs: number;
+      dirCtimeMs: number;
+      entries: RustDirFingerprintEntry[];
+    };
+
+export interface RustDirFingerprintOptions {
+  maxFiles?: number;
+  threads?: number;
+  signal?: AbortSignal;
+  binaryPath?: string;
+}
+
 export function resetSessionScannerCacheForTesting(): void {
+  unsupportedDirs.clear();
   failedBinaryReasons.clear();
   consecutiveSigkillCounts.clear();
   resolvedCandidateAliases.clear();
@@ -350,8 +404,16 @@ export function resetSessionScannerCacheForTesting(): void {
 }
 
 export function isRustSessionScanDisabled(): boolean {
-  const value = process.env['QWEN_DISABLE_RUST_SESSION_SCAN']?.trim();
-  return value === '1' || value?.toLowerCase() === 'true';
+  for (const key of [
+    'QWEN_DISABLE_RUST_SESSION_SCAN',
+    'QWEN_SESSION_SCAN_DISABLE',
+  ]) {
+    const value = process.env[key]?.trim();
+    if (value === '1' || value?.toLowerCase() === 'true') {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function isRustTranscriptIndexDisabled(): boolean {
@@ -367,6 +429,15 @@ export function getRustSessionScanMinFiles(): number {
   return Number.isFinite(parsed) && parsed >= 0
     ? parsed
     : RUST_SESSION_SCAN_DEFAULT_MIN_FILES;
+}
+
+export function getRustDirFingerprintMinFiles(): number {
+  const raw = process.env['QWEN_DIR_FINGERPRINT_MIN_FILES']?.trim();
+  if (!raw) return RUST_DIR_FINGERPRINT_DEFAULT_MIN_FILES;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed >= 0
+    ? parsed
+    : RUST_DIR_FINGERPRINT_DEFAULT_MIN_FILES;
 }
 
 export function hasPruneTranscriptHelper(): boolean {
@@ -428,7 +499,9 @@ export function resolveSessionScanner(
       ? process.env['QWEN_SESSION_SCAN_BIN']?.trim()
       : undefined;
   const candidate =
-    requestedPath ?? (envOverride || undefined) ?? sessionScannerPath();
+    requestedPath ??
+    (envOverride || undefined) ??
+    cachedSessionScannerPath(process.platform, process.arch);
   if (!candidate || !path.isAbsolute(candidate)) {
     return undefined;
   }
@@ -466,6 +539,11 @@ export function resolveSessionScanner(
   return resolved;
 }
 
+export type SessionScannerUnavailableReason =
+  | 'missing_package'
+  | 'env_override'
+  | 'retired';
+
 export interface SessionScannerHealth {
   available: boolean;
   disabled: boolean;
@@ -478,6 +556,7 @@ export interface SessionScannerHealth {
   expectedPackage?: string;
   expectedPath?: string;
   resolvedPath?: string;
+  unavailableReason?: SessionScannerUnavailableReason;
   retired?: true;
   retiredReason?: string;
 }
@@ -533,12 +612,25 @@ export function inspectSessionScannerHealth(
   const resolvedPath = candidate ? resolveSessionScanner(candidate) : undefined;
   const retiredReason =
     resolvedPath === undefined ? lookupRetiredReason(candidate) : undefined;
+  // An unshipped target still reports an override failure for diagnosis,
+  // without raising the shipped-helper rollup warning.
+  const unavailableReason: SessionScannerUnavailableReason | undefined =
+    resolvedPath !== undefined
+      ? undefined
+      : retiredReason !== undefined
+        ? 'retired'
+        : envOverride !== undefined
+          ? 'env_override'
+          : sessionScanShipped
+            ? 'missing_package'
+            : undefined;
   return {
     available: resolvedPath !== undefined,
     disabled: false,
     ...shipped,
     ...(expectedPath ? { expectedPath } : {}),
     ...(resolvedPath ? { resolvedPath } : {}),
+    ...(unavailableReason ? { unavailableReason } : {}),
     ...(retiredReason !== undefined ? { retired: true, retiredReason } : {}),
   };
 }
@@ -623,7 +715,7 @@ export function terminateSessionScannerChild(
   child.once?.('close', clearGrace);
 }
 
-function runSessionScanner(
+async function runSessionScanner(
   binary: string,
   args: string[],
   signal?: AbortSignal,
@@ -632,7 +724,43 @@ function runSessionScanner(
   const subcommand = args[0] ?? '';
   const targetDir = args[1] ? path.resolve(args[1]) : '';
   const attempt = admitSessionScan(binary, subcommand, targetDir);
-  if (!attempt) return Promise.resolve(undefined);
+  if (!attempt) return undefined;
+
+  if (
+    !attempt.background &&
+    execFileImpl === execFile &&
+    isSessionScannerWorkerEnabled() &&
+    (subcommand === 'scan-catalog' || subcommand === 'scan-project-ids')
+  ) {
+    const workerResult = await runSessionScannerWorker({
+      binaryPath: binary,
+      op: subcommand as SessionScannerWorkerOp,
+      args: args.slice(1),
+      timeoutMs: SCAN_TIMEOUT_MS,
+      maxOutputBytes: MAX_SCAN_STDOUT_BYTES,
+      signal,
+    });
+    if (workerResult.kind === 'ok') {
+      consecutiveSigkillCounts.delete(binary);
+      attempt.settle('healthy');
+      return workerResult.stdout;
+    }
+    if (workerResult.kind === 'aborted') {
+      attempt.release();
+      throw signal?.reason;
+    }
+    if (workerResult.kind === 'error') {
+      consecutiveSigkillCounts.delete(binary);
+      attempt.settle('unclassified', String(workerResult.exitCode));
+      return undefined;
+    }
+    if (workerResult.reason === 'timeout') {
+      attempt.settle('transient', 'worker-timeout');
+      return undefined;
+    }
+    // Worker unavailable / busy / crashed / oversized: fall through to one-shot.
+    signal?.throwIfAborted();
+  }
 
   // A recovery probe outlives the caller that triggered it: it must not carry
   // that caller's abort signal, or every cancelled request would leave the
@@ -815,6 +943,15 @@ function parseCatalogEntry(raw: unknown): RustCatalogEntry | undefined {
       ? parseTitleSidecar(obj['titleSidecar'])
       : undefined;
 
+  const rawSidecarMask = obj['sidecarMask'];
+  const sidecarMask =
+    typeof rawSidecarMask === 'number' &&
+    Number.isInteger(rawSidecarMask) &&
+    rawSidecarMask >= 0 &&
+    rawSidecarMask <= 0x7fffffff
+      ? rawSidecarMask
+      : undefined;
+
   return {
     name,
     mtimeMs,
@@ -848,6 +985,7 @@ function parseCatalogEntry(raw: unknown): RustCatalogEntry | undefined {
       : {}),
     ...(validTitleSource ? { titleSource: validTitleSource } : {}),
     ...(parsedSidecar !== undefined ? { titleSidecar: parsedSidecar } : {}),
+    ...(sidecarMask !== undefined ? { sidecarMask } : {}),
   };
 }
 
@@ -953,6 +1091,169 @@ export async function scanProjectIdsWithRust(
   return entries;
 }
 
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+const DIR_FINGERPRINT_ENTRY_PARSE_BATCH = 2000;
+const MAX_UNSUPPORTED_DIR_ENTRIES = 256;
+
+// `unsupported` (e.g. a non-UTF-8 catalog-relevant name) is deterministic for a
+// directory state, so re-spawning would re-enumerate and discard the result on
+// every capture and full verify. Keyed by identity *and* directory clocks so any
+// create/rename/delete retries immediately.
+const unsupportedDirs = new Map<string, true>();
+
+function unsupportedDirKey(dir: string): string | undefined {
+  try {
+    const st = statSync(dir);
+    return `${st.dev}:${st.ino}:${st.mtimeMs}:${st.ctimeMs}`;
+  } catch {
+    return undefined;
+  }
+}
+
+function rememberUnsupportedDir(key: string): void {
+  unsupportedDirs.delete(key);
+  if (unsupportedDirs.size >= MAX_UNSUPPORTED_DIR_ENTRIES) {
+    const oldest = unsupportedDirs.keys().next().value;
+    if (oldest !== undefined) unsupportedDirs.delete(oldest);
+  }
+  unsupportedDirs.set(key, true);
+}
+
+// Rejections fall back to JS, which in the field is indistinguishable from
+// a missing helper or a below-threshold skip unless the gate is named.
+function rejectDirFingerprint(dir: string, gate: string): undefined {
+  debugLogger.debug(`dir-fingerprint rejected: gate=${gate} dir=${dir}`);
+  return undefined;
+}
+
+export async function fingerprintCatalogDirWithRust(
+  dir: string,
+  options: RustDirFingerprintOptions = {},
+): Promise<RustDirFingerprintResult | undefined> {
+  options.signal?.throwIfAborted();
+  const binary = resolveSessionScanner(options.binaryPath);
+  if (!binary) return rejectDirFingerprint(dir, 'no-helper');
+
+  const args = ['dir-fingerprint', dir];
+  if (options.maxFiles !== undefined) {
+    args.push('--max-files', String(options.maxFiles));
+  }
+  if (options.threads !== undefined) {
+    args.push('--threads', String(options.threads));
+  }
+
+  const identity = unsupportedDirKey(dir);
+  if (identity !== undefined && unsupportedDirs.has(identity)) {
+    return rejectDirFingerprint(dir, 'cached-unsupported');
+  }
+
+  const stdout = await runSessionScanner(binary, args, options.signal);
+  if (stdout === undefined) return rejectDirFingerprint(dir, 'exec-failed');
+
+  const headerEnd = stdout.indexOf('\n');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(headerEnd === -1 ? stdout : stdout.slice(0, headerEnd));
+  } catch {
+    return rejectDirFingerprint(dir, 'header-json');
+  }
+  if (!parsed || typeof parsed !== 'object')
+    return rejectDirFingerprint(dir, 'header-shape');
+  const payload = parsed as Record<string, unknown>;
+  if (payload['version'] !== 1) return rejectDirFingerprint(dir, 'version');
+
+  const kind = payload['kind'];
+  if (kind === 'missing') {
+    return { kind: 'missing' };
+  }
+  if (kind === 'oversized' || kind === 'stat_failed') {
+    const dirDev = payload['dirDev'];
+    const dirIno = payload['dirIno'];
+    if (!isFiniteNumber(dirDev) || !isFiniteNumber(dirIno))
+      return rejectDirFingerprint(dir, 'state-identity');
+    return { kind, dirDev, dirIno };
+  }
+  if (kind !== 'fingerprinted') {
+    // `unsupported` is deterministic for this directory until it changes, so
+    // remember it instead of re-spawning and re-enumerating on every call.
+    if (kind === 'unsupported' && identity !== undefined) {
+      rememberUnsupportedDir(identity);
+    }
+    return rejectDirFingerprint(dir, `kind:${String(kind)}`);
+  }
+
+  const dirDev = payload['dirDev'];
+  const dirIno = payload['dirIno'];
+  const dirMtimeMs = payload['dirMtimeMs'];
+  const dirCtimeMs = payload['dirCtimeMs'];
+  const entryCount = payload['entryCount'];
+  if (
+    !isFiniteNumber(dirDev) ||
+    !isFiniteNumber(dirIno) ||
+    !isFiniteNumber(dirMtimeMs) ||
+    !isFiniteNumber(dirCtimeMs) ||
+    !isFiniteNumber(entryCount) ||
+    !Number.isInteger(entryCount) ||
+    entryCount < 0 ||
+    headerEnd === -1
+  ) {
+    return rejectDirFingerprint(dir, 'header-fields');
+  }
+
+  const entries: RustDirFingerprintEntry[] = [];
+  let cursor = headerEnd + 1;
+  while (entries.length < entryCount) {
+    const batchEnd = Math.min(
+      entries.length + DIR_FINGERPRINT_ENTRY_PARSE_BATCH,
+      entryCount,
+    );
+    while (entries.length < batchEnd) {
+      const lineEnd = stdout.indexOf('\n', cursor);
+      const line =
+        lineEnd === -1 ? stdout.slice(cursor) : stdout.slice(cursor, lineEnd);
+      cursor = lineEnd === -1 ? stdout.length : lineEnd + 1;
+      let rawEntry: unknown;
+      try {
+        rawEntry = JSON.parse(line);
+      } catch {
+        return rejectDirFingerprint(dir, 'tuple-json');
+      }
+      if (!Array.isArray(rawEntry) || rawEntry.length !== 5)
+        return rejectDirFingerprint(dir, 'tuple-arity');
+      const [name, ino, size, mtimeMs, ctimeMs] = rawEntry as unknown[];
+      if (
+        typeof name !== 'string' ||
+        !isFiniteNumber(ino) ||
+        !isFiniteNumber(size) ||
+        !isFiniteNumber(mtimeMs) ||
+        !isFiniteNumber(ctimeMs)
+      ) {
+        return rejectDirFingerprint(dir, 'tuple-types');
+      }
+      entries.push({ name, ino, size, mtimeMs, ctimeMs });
+    }
+    if (entries.length < entryCount) {
+      options.signal?.throwIfAborted();
+      // Yield a macrotask so unrelated HTTP/SSE work and timers can run between
+      // batches; a microtask-only loop would starve the libuv timers phase.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  }
+  if (stdout.slice(cursor).trim() !== '')
+    return rejectDirFingerprint(dir, 'trailing-output');
+  return {
+    kind: 'fingerprinted',
+    dirDev,
+    dirIno,
+    dirMtimeMs,
+    dirCtimeMs,
+    entries,
+  };
+}
+
 export class RustTranscriptLineTooLargeError extends Error {
   constructor(readonly measuredBytes: number) {
     super(`Transcript line exceeds limit (${measuredBytes} bytes)`);
@@ -961,8 +1262,9 @@ export class RustTranscriptLineTooLargeError extends Error {
 }
 
 export interface RustPrunedTranscriptHashMeta {
-  sha256: string;
-  linearMidstate: string;
+  sha256?: string;
+  linearMidstate?: string;
+  linearOmitted?: boolean;
   chunkSize: number;
   deltaFullChunkHashes: string;
   tailMidstate: string;
@@ -974,6 +1276,7 @@ export interface RustPrunedTranscriptMeta {
   bytesRead: number;
   endsWithNewline: boolean;
   hash?: RustPrunedTranscriptHashMeta;
+  collapsedFallback?: boolean;
 }
 
 export interface RustPruneTranscriptOptions {
@@ -984,6 +1287,15 @@ export interface RustPruneTranscriptOptions {
   idleTimeoutMs?: number;
   maxTimeoutMs?: number;
   emitHash?: boolean;
+  chunkOnly?: boolean;
+  compactTurnProjection?: boolean;
+  collapseTurnProjection?: boolean;
+  expectedSessionId?: string;
+  initialStateJson?: string;
+  checkProjectionBytes?: (bytes: number) => void;
+  onCollapsedProjection?: (
+    frame: Record<string, unknown>,
+  ) => void | Promise<void>;
   chunkSize?: number;
   initialLinearMidstate?: string;
   initialTailMidstate?: string;
@@ -1015,6 +1327,7 @@ const MIDSTATE_SPEC_RE = /^[0-9a-f]{64}:[0-9]+:[0-9a-f]*$/;
 
 function parsePruneHashTrailer(
   jsonText: string,
+  chunkOnly: boolean,
 ): RustPrunedTranscriptHashMeta | undefined {
   try {
     const parsed = JSON.parse(jsonText) as Record<string, unknown>;
@@ -1025,12 +1338,9 @@ function parsePruneHashTrailer(
     const tailMidstate = parsed['tailMidstate'];
     const chunkRoot = parsed['chunkRoot'];
     const snapshotStable = parsed['snapshotStable'];
+    const linearOmitted = parsed['linearOmitted'];
     if (
       parsed['version'] !== 1 ||
-      typeof sha256 !== 'string' ||
-      !HEX_64_RE.test(sha256) ||
-      typeof linearMidstate !== 'string' ||
-      !MIDSTATE_SPEC_RE.test(linearMidstate) ||
       typeof chunkSize !== 'number' ||
       !Number.isSafeInteger(chunkSize) ||
       chunkSize < 64 ||
@@ -1042,6 +1352,32 @@ function parsePruneHashTrailer(
       typeof snapshotStable !== 'boolean' ||
       (chunkRoot !== undefined &&
         (typeof chunkRoot !== 'string' || !HEX_64_RE.test(chunkRoot)))
+    ) {
+      return undefined;
+    }
+    if (chunkOnly) {
+      if (
+        linearOmitted !== true ||
+        sha256 !== undefined ||
+        linearMidstate !== undefined
+      ) {
+        return undefined;
+      }
+      return {
+        linearOmitted: true,
+        chunkSize,
+        deltaFullChunkHashes,
+        tailMidstate,
+        snapshotStable,
+        ...(chunkRoot !== undefined ? { chunkRoot } : {}),
+      };
+    }
+    if (
+      linearOmitted !== undefined ||
+      typeof sha256 !== 'string' ||
+      !HEX_64_RE.test(sha256) ||
+      typeof linearMidstate !== 'string' ||
+      !MIDSTATE_SPEC_RE.test(linearMidstate)
     ) {
       return undefined;
     }
@@ -1113,47 +1449,75 @@ export async function verifyTranscriptPrefixWithRust(
     Math.max(SCAN_TIMEOUT_MS, rangeMiB * PRUNE_MS_PER_MIB),
   );
 
-  const stdout = await new Promise<string | undefined>((resolve, reject) => {
-    execFileImpl(
-      binary,
-      args,
-      {
-        encoding: 'utf8',
-        maxBuffer: MAX_SCAN_STDOUT_BYTES,
-        timeout: timeoutMs,
-        signal: options.signal,
-      },
-      (error, out) => {
-        if (options.signal?.aborted) {
-          if (!error) {
-            consecutiveSigkillCounts.delete(binary);
+  let stdout: string | undefined;
+  let usedWorkerTerminalResult = false;
+  if (execFileImpl === execFile && isSessionScannerWorkerEnabled()) {
+    const workerResult = await runSessionScannerWorker({
+      binaryPath: binary,
+      op: 'verify-prefix',
+      args: args.slice(1),
+      timeoutMs,
+      maxOutputBytes: MAX_SCAN_STDOUT_BYTES,
+      signal: options.signal,
+    });
+    if (workerResult.kind === 'ok') {
+      consecutiveSigkillCounts.delete(binary);
+      stdout = workerResult.stdout;
+      usedWorkerTerminalResult = true;
+    } else if (workerResult.kind === 'aborted') {
+      throw options.signal?.reason;
+    } else if (workerResult.kind === 'error') {
+      consecutiveSigkillCounts.delete(binary);
+      usedWorkerTerminalResult = true;
+    } else if (workerResult.reason === 'timeout') {
+      usedWorkerTerminalResult = true;
+    }
+  }
+
+  if (!usedWorkerTerminalResult) {
+    options.signal?.throwIfAborted();
+    stdout = await new Promise<string | undefined>((resolve, reject) => {
+      execFileImpl(
+        binary,
+        args,
+        {
+          encoding: 'utf8',
+          maxBuffer: MAX_SCAN_STDOUT_BYTES,
+          timeout: timeoutMs,
+          signal: options.signal,
+        },
+        (error, out) => {
+          if (options.signal?.aborted) {
+            if (!error) {
+              consecutiveSigkillCounts.delete(binary);
+            }
+            reject(options.signal.reason);
+            return;
           }
-          reject(options.signal.reason);
-          return;
-        }
-        if (error) {
-          const code = (error as NodeJS.ErrnoException).code as
-            | string
-            | number
-            | undefined;
-          if (isPermanentSpawnErrorCode(code)) {
-            retireSessionScannerBinary(
-              binary,
-              `permanent spawn error (${String(code)})`,
-            );
-          } else if (isEmptyOutputSigkillFailure(error, out)) {
-            recordEmptyOutputSigkill(binary, 'verify-prefix');
-          } else {
-            consecutiveSigkillCounts.delete(binary);
+          if (error) {
+            const code = (error as NodeJS.ErrnoException).code as
+              | string
+              | number
+              | undefined;
+            if (isPermanentSpawnErrorCode(code)) {
+              retireSessionScannerBinary(
+                binary,
+                `permanent spawn error (${String(code)})`,
+              );
+            } else if (isEmptyOutputSigkillFailure(error, out)) {
+              recordEmptyOutputSigkill(binary, 'verify-prefix');
+            } else {
+              consecutiveSigkillCounts.delete(binary);
+            }
+            resolve(undefined);
+            return;
           }
-          resolve(undefined);
-          return;
-        }
-        consecutiveSigkillCounts.delete(binary);
-        resolve(out);
-      },
-    );
-  });
+          consecutiveSigkillCounts.delete(binary);
+          resolve(out);
+        },
+      );
+    });
+  }
   if (stdout === undefined) return undefined;
 
   let parsed: unknown;
@@ -1243,15 +1607,26 @@ function parseLineTooLargeStderr(stderr: string): number | undefined {
   return undefined;
 }
 
-function parsePruneHeader(line: string): RustPrunedTranscriptMeta | undefined {
+function parsePruneHeader(
+  line: string,
+  compactTurnProjection: boolean,
+  collapseTurnProjection: boolean,
+): RustPrunedTranscriptMeta | undefined {
   try {
     const parsed = JSON.parse(line) as Record<string, unknown>;
+    const projection = parsed['projection'];
+    const expectedProjection = collapseTurnProjection
+      ? 'compact-turn-v2'
+      : compactTurnProjection
+        ? 'compact-turn-v1'
+        : undefined;
     if (
       parsed['version'] !== 1 ||
       typeof parsed['bytesRead'] !== 'number' ||
       !Number.isSafeInteger(parsed['bytesRead']) ||
       parsed['bytesRead'] < 0 ||
-      typeof parsed['endsWithNewline'] !== 'boolean'
+      typeof parsed['endsWithNewline'] !== 'boolean' ||
+      projection !== expectedProjection
     ) {
       return undefined;
     }
@@ -1277,6 +1652,18 @@ export async function forEachPrunedTranscriptLine(
   if (isRustTranscriptIndexDisabled()) {
     return undefined;
   }
+  if (
+    options.chunkOnly &&
+    (!options.emitHash || options.initialLinearMidstate !== undefined)
+  ) {
+    return undefined;
+  }
+  if (
+    options.collapseTurnProjection &&
+    (!options.compactTurnProjection || !options.expectedSessionId)
+  ) {
+    return undefined;
+  }
   const binary = resolveSessionScanner();
   if (!binary) return undefined;
 
@@ -1293,8 +1680,27 @@ export async function forEachPrunedTranscriptLine(
   if (options.threads !== undefined) {
     args.push('--threads', String(options.threads));
   }
+  if (options.compactTurnProjection) {
+    args.push('--compact-turn-projection');
+  }
+  const hasStdinState =
+    options.collapseTurnProjection === true &&
+    options.initialStateJson !== undefined;
+  if (options.collapseTurnProjection) {
+    args.push(
+      '--collapse-turn-projection',
+      '--expected-session-id',
+      options.expectedSessionId!,
+    );
+    if (hasStdinState) {
+      args.push('--initial-state-stdin');
+    }
+  }
   if (options.emitHash) {
     args.push('--emit-hash');
+    if (options.chunkOnly) {
+      args.push('--chunk-only');
+    }
     if (options.chunkSize !== undefined) {
       args.push('--chunk-size', String(options.chunkSize));
     }
@@ -1309,7 +1715,7 @@ export async function forEachPrunedTranscriptLine(
   let child: ReturnType<SessionScannerSpawn>;
   try {
     child = spawnImpl(binary, args, {
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: [hasStdinState ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     });
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code as
@@ -1325,6 +1731,13 @@ export async function forEachPrunedTranscriptLine(
       consecutiveSigkillCounts.delete(binary);
     }
     return undefined;
+  }
+
+  if (hasStdinState && child.stdin) {
+    child.stdin.on('error', () => {
+      // Ignore EPIPE when the helper exits early on fail-closed or error.
+    });
+    child.stdin.end(`${options.initialStateJson}\n`);
   }
 
   const stdout = child.stdout;
@@ -1430,6 +1843,8 @@ export async function forEachPrunedTranscriptLine(
 
   let meta: RustPrunedTranscriptMeta | undefined;
   let hashMeta: RustPrunedTranscriptHashMeta | undefined;
+  let sawCollapsedProjection = false;
+  let collapsedFallback = false;
   let protocolError = false;
   let sawStdout = false;
   let callbackError: unknown;
@@ -1438,7 +1853,11 @@ export async function forEachPrunedTranscriptLine(
 
   const handleRecordLine = async (rawLine: string): Promise<void> => {
     if (meta === undefined) {
-      meta = parsePruneHeader(rawLine);
+      meta = parsePruneHeader(
+        rawLine,
+        options.compactTurnProjection === true,
+        options.collapseTurnProjection === true,
+      );
       if (!meta) {
         protocolError = true;
         abandonChild();
@@ -1455,8 +1874,51 @@ export async function forEachPrunedTranscriptLine(
       abandonChild();
       return;
     }
+    if (rawLine.startsWith('#proj\t')) {
+      if (options.collapseTurnProjection !== true || sawCollapsedProjection) {
+        debugLogger.debug(
+          `prune-transcript protocol error: unexpected or duplicate #proj frame file=${filePath}`,
+        );
+        protocolError = true;
+        abandonChild();
+        return;
+      }
+      sawCollapsedProjection = true;
+      options.checkProjectionBytes?.(
+        Buffer.byteLength(rawLine) - '#proj\t'.length,
+      );
+      let frame: Record<string, unknown> | null;
+      try {
+        frame = JSON.parse(rawLine.slice('#proj\t'.length)) as Record<
+          string,
+          unknown
+        > | null;
+      } catch {
+        debugLogger.debug(
+          `prune-transcript protocol error: malformed #proj frame file=${filePath}`,
+        );
+        protocolError = true;
+        abandonChild();
+        return;
+      }
+      if (
+        frame?.['version'] !== 1 ||
+        (frame['status'] !== 'ok' && frame['status'] !== 'fallback')
+      ) {
+        // Name the observed envelope only; the frame carries transcript content.
+        debugLogger.debug(
+          `prune-transcript protocol error: #proj envelope version=${String(frame?.['version'])} status=${String(frame?.['status'])} file=${filePath}`,
+        );
+        protocolError = true;
+        abandonChild();
+        return;
+      }
+      collapsedFallback = frame['status'] === 'fallback';
+      await options.onCollapsedProjection?.(frame);
+      return;
+    }
     if (rawLine.startsWith('#hash\t')) {
-      if (!options.emitHash) {
+      if (!options.emitHash || collapsedFallback) {
         debugLogger.debug(
           `prune-transcript protocol error: unexpected #hash trailer file=${filePath}`,
         );
@@ -1464,7 +1926,10 @@ export async function forEachPrunedTranscriptLine(
         abandonChild();
         return;
       }
-      hashMeta = parsePruneHashTrailer(rawLine.slice('#hash\t'.length));
+      hashMeta = parsePruneHashTrailer(
+        rawLine.slice('#hash\t'.length),
+        options.chunkOnly === true,
+      );
       if (!hashMeta) {
         debugLogger.debug(
           `prune-transcript protocol error: malformed or incompatible #hash trailer file=${filePath}`,
@@ -1472,6 +1937,14 @@ export async function forEachPrunedTranscriptLine(
         protocolError = true;
         abandonChild();
       }
+      return;
+    }
+    if (options.collapseTurnProjection) {
+      debugLogger.debug(
+        `prune-transcript protocol error: unexpected record line in collapsed mode file=${filePath}`,
+      );
+      protocolError = true;
+      abandonChild();
       return;
     }
     const t1 = rawLine.indexOf('\t');
@@ -1651,13 +2124,23 @@ export async function forEachPrunedTranscriptLine(
     return undefined;
   }
   consecutiveSigkillCounts.delete(binary);
-  if (options.emitHash && hashMeta === undefined) {
+  if (options.collapseTurnProjection && !sawCollapsedProjection) {
+    debugLogger.debug(
+      `prune-transcript protocol error: missing #proj frame file=${filePath}`,
+    );
+    return undefined;
+  }
+  if (options.emitHash && !collapsedFallback && hashMeta === undefined) {
     debugLogger.debug(
       `prune-transcript protocol error: missing #hash trailer file=${filePath}`,
     );
     return undefined;
   }
-  return hashMeta ? { ...meta, hash: hashMeta } : meta;
+  return {
+    ...meta,
+    ...(hashMeta ? { hash: hashMeta } : {}),
+    ...(collapsedFallback ? { collapsedFallback: true } : {}),
+  };
 }
 
 type CatalogHeadWindowResult =

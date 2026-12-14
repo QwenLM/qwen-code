@@ -253,9 +253,7 @@ final class JournalWriterLifecycle {
                     "The Managed Session state is not writable.");
         }
         Timestamp now = storeRows.databaseNow();
-        if ("ACTIVE".equals(head.state())
-                && head.writerLeaseUntil() != null
-                && head.writerLeaseUntil().after(now)) {
+        if ("ACTIVE".equals(head.state()) && HeadLiveness.writerLive(head, now)) {
             if (!request.writerId().equals(head.writerId())
                     || !JournalFencing.secureEquals(tokenHash, head.leaseTokenHash())) {
                 throw JournalFencing.writerConflict();
@@ -286,7 +284,7 @@ final class JournalWriterLifecycle {
         // pace, so a crash after accepting an immediate input is recovered as
         // today; it never lowers a delay a claim just set.
         jdbc.update(
-                "UPDATE ma_session_head SET state = 'ACTIVE', writer_generation = ?, writer_id = ?, writer_lease_until = ?, lease_token_hash = ?, gmt_modified = ?, wake_seal_revision = NULL, wake_seal_background = 0, wake_seal_parked_prompt_id = NULL, wake_seal_parked_until = NULL, wake_seal_parked_approval_revision = NULL, wake_seal_parked_owner = NULL, wake_retry_at = LEAST(wake_retry_at, ?) WHERE tenant_id = ? AND harness_session_id = ?",
+                "UPDATE ma_session_head SET state = 'ACTIVE', writer_generation = ?, writer_id = ?, writer_lease_until = ?, writer_boot_epoch = NULL, lease_token_hash = ?, gmt_modified = ?, wake_seal_revision = NULL, wake_seal_background = 0, wake_seal_parked_prompt_id = NULL, wake_seal_parked_until = NULL, wake_seal_parked_approval_revision = NULL, wake_seal_parked_owner = NULL, wake_retry_at = LEAST(wake_retry_at, ?) WHERE tenant_id = ? AND harness_session_id = ?",
                 generation,
                 request.writerId(),
                 leaseUntil.getTime(),
@@ -323,12 +321,6 @@ final class JournalWriterLifecycle {
                 writerToken, now, !cleanup);
         Timestamp leaseUntil = laterOf(head.writerLeaseUntil(),
                 plusMillis(now, request.leaseMillis()));
-        jdbc.update(
-                "UPDATE ma_session_head SET writer_lease_until = ?, gmt_modified = ? WHERE tenant_id = ? AND harness_session_id = ?",
-                leaseUntil.getTime(),
-                now.getTime(),
-                tenantId,
-                sessionId);
         if (cleanup && placement != null) {
             JdbcHarnessPlacementStore.consumeClaim(jdbc, tenantId, sessionId);
         }
@@ -356,16 +348,25 @@ final class JournalWriterLifecycle {
                 jdbc.update("UPDATE ma_session_journal_tx SET activation_lease_until = ?, activation_renewal_seq = ?"
                                 + " WHERE tenant_id = ? AND session_id = ? AND journal_revision = ?",
                         until, activation.renewalSeq(), tenantId, sessionId, row.revision());
-                jdbc.update("UPDATE ma_session_head SET activation_expires_at = ?"
-                                + " WHERE tenant_id = ? AND harness_session_id = ?",
-                        until, tenantId, sessionId);
             }
+            // One head write carries both leases. A renewal that repeats the
+            // stored sequence rewrites the expiry activationLeaseRow just
+            // matched against the locked head.
+            jdbc.update("UPDATE ma_session_head SET writer_lease_until = ?, activation_expires_at = ?, gmt_modified = ?"
+                            + " WHERE tenant_id = ? AND harness_session_id = ?",
+                    leaseUntil.getTime(), until, now.getTime(), tenantId, sessionId);
             var lease = new ManagedSessionStoreModels.ActivationLease(
                     activation.activationId(), activation.epoch(), activation.renewalSeq(), until);
             return new WriterGrant(head.writerGeneration(), JournalStoreRows.epochMillis(leaseUntil), head.journalRevision(),
                     head.committedSequence(), head.lastCommitDigest(), head.activationEpoch(), false,
                     true, lease);
         }
+        jdbc.update(
+                "UPDATE ma_session_head SET writer_lease_until = ?, gmt_modified = ? WHERE tenant_id = ? AND harness_session_id = ?",
+                leaseUntil.getTime(),
+                now.getTime(),
+                tenantId,
+                sessionId);
         return grant(head, leaseUntil, false);
     }
 
@@ -679,7 +680,7 @@ final class JournalWriterLifecycle {
         // snapshot, so it needs no transaction and none of its round trips.
         // Either row may be missing, and the refusals keep their order.
         IngestRows rows = jdbc.query("SELECT " + ManagedSchemaProjection.SESSION_HEAD.columns("h")
-                        + ", m.harness_instance_id, m.harness_owner_boot_id, m.harness_placement_epoch,"
+                        + ", " + HeadLiveness.bootLeaseColumn("h") + ", m.harness_instance_id, m.harness_owner_boot_id, m.harness_placement_epoch,"
                         + " m.harness_placement_state, m.retired_at, " + ManagedSchemaTime.SQL_NOW + " AS database_now"
                         + " FROM (SELECT 1 AS present) one"
                         + " LEFT JOIN ma_session m ON m.tenant_id = ? AND m.session_id = ?"
@@ -730,15 +731,20 @@ final class JournalWriterLifecycle {
      * when it closes the Session.
      */
     boolean hasLiveWriter(String tenantId, String sessionId) {
-        List<Timestamp> leases =
+        List<Long[]> leases =
                 jdbc.query(
-                        "SELECT writer_lease_until FROM ma_session_head WHERE tenant_id = ? AND"
+                        "SELECT writer_lease_until, writer_boot_epoch, " + HeadLiveness.bootLeaseColumn("ma_session_head")
+                            + " FROM ma_session_head WHERE tenant_id = ? AND"
                             + " harness_session_id = ? AND state = 'ACTIVE' FOR UPDATE",
-                        (result, row) -> ManagedSchemaTime.timestamp(result, "writer_lease_until"),
+                        (result, row) -> new Long[] {result.getObject(1, Long.class), result.getObject(2, Long.class),
+                                result.getObject(3, Long.class)},
                         tenantId,
                         sessionId);
-        return !leases.isEmpty() && leases.getFirst() != null
-                && leases.getFirst().after(storeRows.databaseNow());
+        if (leases.isEmpty()) {
+            return false;
+        }
+        Long[] lease = leases.getFirst();
+        return HeadLiveness.live(lease[0], lease[1], lease[2], storeRows.databaseNow().getTime());
     }
 
     WriterGrant grant(JournalStoreRows.HeadRow head, Timestamp leaseUntil,

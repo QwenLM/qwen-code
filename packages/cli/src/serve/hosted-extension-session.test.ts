@@ -15,6 +15,7 @@ import { openManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/ma
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
 import type { ManagedExtensionRuntimeControl } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-package.js';
 import { HostedExtensionSession } from './hosted-extension-session.js';
+import { HostedMcpInvalidCommandError } from './hosted-mcp-settings.js';
 import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
 import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
 import { ManagedExtensionRuntime } from './managed-extension-runtime.js';
@@ -229,6 +230,53 @@ describe('Hosted extension Session configuration', () => {
       configRevision: 1,
       packages: [],
     });
+  });
+
+  it('replays a legacy MCP command in unified configuration without admitting a new one', async () => {
+    const context = await fixture();
+    await context.manager.bootstrap({ ...context.command(), extensions: [] });
+    const legacy = {
+      operationId: randomUUID(),
+      actorKey: 'a'.repeat(64),
+      action: 'add' as const,
+      serverId: 'docs',
+      expectedRevision: 0,
+      server: {
+        serverId: 'docs',
+        serverRevision: Number.MAX_SAFE_INTEGER,
+        definitionDigest: 'b'.repeat(64),
+      },
+    };
+    // Seed a durable command written before the admission limit changed.
+    await context.manager.submit({
+      operationId: legacy.operationId,
+      actorKey: legacy.actorKey,
+      expectedRevision: 1,
+      extensions: [],
+      mcpChange: {
+        action: legacy.action,
+        serverId: legacy.serverId,
+        expectedRevision: legacy.expectedRevision,
+        servers: [{ ...legacy.server, state: 'enabled' }],
+      },
+    });
+    const sequence = context.session.authority.committedSequence;
+    await expect(context.manager.submitMcp(legacy)).resolves.toBeUndefined();
+    expect(context.session.authority.committedSequence).toBe(sequence);
+    await expect(
+      context.manager.submitMcp({
+        ...legacy,
+        server: { ...legacy.server, definitionDigest: 'c'.repeat(64) },
+      }),
+    ).rejects.toThrow('MCP command identity conflicts.');
+    await expect(
+      context.manager.submitMcp({
+        ...legacy,
+        operationId: randomUUID(),
+        expectedRevision: 1,
+      }),
+    ).rejects.toBeInstanceOf(HostedMcpInvalidCommandError);
+    expect(context.session.authority.committedSequence).toBe(sequence);
   });
 
   it('keeps the previous view usable when preparation fails', async () => {

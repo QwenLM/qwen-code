@@ -14,7 +14,7 @@ import {
   SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH_LIMIT,
   TelemetryTarget,
   isValidSensitiveSpanAttributeMaxLength,
-} from './index.js';
+} from './constants.js';
 import type { ResourceAttributeWarnings } from './resource-attributes.js';
 import {
   coerceStringResourceAttributes,

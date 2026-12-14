@@ -8,6 +8,8 @@ import { describe, it, expect, expectTypeOf } from 'vitest';
 import type {
   DaemonContinueSessionResult,
   DaemonSessionPrActivity,
+  DaemonSessionPrInfo,
+  DaemonSessionPrRole,
 } from '../../src/daemon/index.js';
 import * as Public from '../../src/index.js';
 import * as DaemonPublic from '../../src/daemon/index.js';
@@ -115,6 +117,7 @@ import type {
   DaemonSessionCatalogWorkspace,
   DaemonSessionCatalogRequest,
   DaemonSessionCatalogPage,
+  DaemonSessionCatalogNotModified,
   DaemonSessionCatalogError,
   DaemonSessionCatalogResult,
   DaemonSessionLiveState,
@@ -126,11 +129,16 @@ import type {
   DaemonRestartRecoveryBatchResult,
   DaemonRestartRecoveryContinueRequest,
   DaemonRestartRecoveryContinueResult,
+  DaemonSessionTurnChapter,
+  DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexEntry,
   DaemonSessionTurnIndexPage,
   DaemonSessionTurnIndexPageOptions,
   DaemonWorkspaceSessionLiveState,
   DaemonSessionRecapResult,
+  DaemonSessionTitleSuggestionOptions,
+  DaemonSessionTitleSuggestionReason,
+  DaemonSessionTitleSuggestionResult,
   DaemonModRow,
   DaemonModRowAnswer,
   DaemonModLogEvent,
@@ -154,6 +162,7 @@ import type {
   DaemonLogMode,
   DaemonStatusReport,
   DaemonStatusReportDetail,
+  DaemonStatusRequestOptions,
   DaemonStatusReportIssue,
   DaemonStatusReportLevel,
   DaemonStatusReportSection,
@@ -220,6 +229,9 @@ import type {
 } from '../../src/daemon/index.js';
 
 it('exports hook page contracts from the root and daemon entry points', () => {
+  expectTypeOf<DaemonPublic.DaemonHookEntry['health']>().toEqualTypeOf<
+    DaemonPublic.DaemonHookHealthStatus | undefined
+  >();
   expectTypeOf<
     Public.DaemonSessionTurnIndexEntry['historyPromptId']
   >().toEqualTypeOf<string | undefined>();
@@ -391,7 +403,12 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     expectTypeOf<DaemonStandaloneCreationRecovery>().not.toBeNever();
     expectTypeOf<DaemonSessionRestoreStrategy>().not.toBeNever();
     expectTypeOf<DaemonSessionTurnIndexEntry>().not.toBeNever();
-    expectTypeOf<DaemonSessionTurnIndexPage>().not.toBeNever();
+    expectTypeOf<DaemonSessionTurnIndexPage['chapters']>().toEqualTypeOf<
+      DaemonSessionTurnChapter[] | undefined
+    >();
+    expectTypeOf<
+      DaemonSessionTurnChapterTitleRequest['chapterTimeZone']
+    >().toEqualTypeOf<string>();
     expectTypeOf<DaemonSessionTurnIndexPageOptions>().not.toBeNever();
   });
 
@@ -533,6 +550,9 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     // assertion a future barrel reshuffle could silently drop the
     // result type SDK consumers need to type `client.recapSession`.
     expectTypeOf<DaemonSessionRecapResult>().not.toBeNever();
+    expectTypeOf<DaemonSessionTitleSuggestionResult>().not.toBeNever();
+    expectTypeOf<DaemonSessionTitleSuggestionReason>().not.toBeNever();
+    expectTypeOf<DaemonSessionTitleSuggestionOptions>().not.toBeNever();
     expectTypeOf<DaemonModRow>().not.toBeNever();
     expectTypeOf<DaemonModRowAnswer>().not.toBeNever();
     expectTypeOf<DaemonModLogEvent>().not.toBeNever();
@@ -625,6 +645,9 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     // `GET /daemon/status` report surface (PR 5174 client coverage): the
     // envelope plus the sub-shapes UI dashboards need to type against.
     expectTypeOf<DaemonStatusReport>().not.toBeNever();
+    expectTypeOf<DaemonStatusRequestOptions>().toEqualTypeOf<{
+      includeMetrics?: boolean;
+    }>();
     expectTypeOf<DaemonLogMode>().not.toBeNever();
     expectTypeOf<DaemonLogHealth>().not.toBeNever();
     expectTypeOf<DaemonLogIssue>().not.toBeNever();
@@ -727,7 +750,14 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     expectTypeOf<DaemonSessionCatalogWorkspace>().toEqualTypeOf<{
       workspace: string;
       cursor?: string;
+      etag?: string;
     }>();
+    expectTypeOf<Public.DaemonSessionListPageOptions['sortBy']>().toEqualTypeOf<
+      'updatedAt' | 'lastUserPromptAt' | 'recencyAt' | 'createdAt' | undefined
+    >();
+    expectTypeOf<DaemonStandaloneSessionListOptions['sortBy']>().toEqualTypeOf<
+      Public.DaemonSessionListPageOptions['sortBy']
+    >();
     expectTypeOf<DaemonSessionCatalogRequest>().toEqualTypeOf<{
       workspaces: 'all' | DaemonSessionCatalogWorkspace[];
       options?: Omit<
@@ -745,6 +775,16 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
       workspaceId: string;
       cwd: string;
       groups?: Public.DaemonSessionGroupCatalog;
+      etag?: string;
+    }>();
+    expectTypeOf<DaemonSessionCatalogNotModified>().toEqualTypeOf<{
+      workspace: string;
+      workspaceId: string;
+      cwd: string;
+      ok: true;
+      status: 304;
+      notModified: true;
+      etag: string;
     }>();
     expectTypeOf<DaemonSessionCatalogError>().toEqualTypeOf<{
       workspace: string;
@@ -753,7 +793,11 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
       error: { code: string; message: string; status: number };
     }>();
     expectTypeOf<DaemonSessionCatalogResult>().toEqualTypeOf<{
-      workspaces: Array<DaemonSessionCatalogPage | DaemonSessionCatalogError>;
+      workspaces: Array<
+        | DaemonSessionCatalogPage
+        | DaemonSessionCatalogNotModified
+        | DaemonSessionCatalogError
+      >;
     }>();
     expectTypeOf<DaemonClient['listSessionsCatalog']>().toEqualTypeOf<
       (
@@ -882,6 +926,15 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
       | 'rejected'
       | 'error'
     >();
+    expectTypeOf<DaemonRestartRecoveryContinueResult['reason']>().toEqualTypeOf<
+      'restore_in_progress' | 'awaiting_abandoned_cleanup' | undefined
+    >();
+    expectTypeOf<
+      DaemonRestartRecoveryContinueResult['retryable']
+    >().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<
+      DaemonRestartRecoveryContinueResult['retryAfterSeconds']
+    >().toEqualTypeOf<number | undefined>();
     expectTypeOf<DaemonClient['getRestartRecoveries']>().toEqualTypeOf<
       (
         request: DaemonRestartRecoveryBatchRequest,
@@ -1150,6 +1203,15 @@ it('mirrors runtime.diskSpace as an additive optional member', () => {
   expectTypeOf<DaemonDiskSpaceSnapshot['mounts']>().toEqualTypeOf<
     readonly DaemonDiskSpaceMountSnapshot[]
   >();
+  expectTypeOf<DaemonDiskSpaceMountSnapshot['sampledAtMs']>().toEqualTypeOf<
+    number | undefined
+  >();
+  expectTypeOf<
+    DaemonDiskSpaceMountSnapshot['inodesSampledAtMs']
+  >().toEqualTypeOf<number | undefined>();
+  expectTypeOf<DaemonDiskSpaceSnapshot['tickSampledAtMs']>().toEqualTypeOf<
+    number | undefined
+  >();
 });
 
 it('mirrors runtime.nativeScanner as an additive path-free optional member', () => {
@@ -1159,6 +1221,7 @@ it('mirrors runtime.nativeScanner as an additive path-free optional member', () 
         disabled: boolean;
         sessionScanShipped: boolean;
         expectedPackage?: string;
+        unavailableReason?: 'missing_package' | 'env_override' | 'retired';
         retired?: true;
         retiredReason?: string;
       }
@@ -1199,4 +1262,7 @@ it('narrows DaemonSessionPrActivity.unresolvedReviewThreadsTruncated to literal 
     unresolvedReviewThreadsTruncated: false,
   };
   expect(rejectedFalse.observedAt).toBe('2026-12-09T00:00:00Z');
+  expectTypeOf<DaemonSessionPrInfo['role']>().toEqualTypeOf<
+    DaemonSessionPrRole | undefined
+  >();
 });

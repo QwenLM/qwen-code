@@ -68,13 +68,14 @@ function validAttempt(value: unknown): value is ManagedMcpCommandAttempt {
   const pin = command.server;
   if (command.action !== 'add' && command.action !== 'edit')
     return pin === undefined;
+  // An older pending command can have the previous safe-integer ceiling;
+  // keep its identity so the server can distinguish a replay from a new write.
   return (
     record(pin) &&
     closed(pin, ['serverId', 'serverRevision', 'definitionDigest']) &&
     pin.serverId === command.serverId &&
     Number.isSafeInteger(pin.serverRevision) &&
     Number(pin.serverRevision) >= 1 &&
-    Number(pin.serverRevision) < Number.MAX_SAFE_INTEGER &&
     typeof pin.definitionDigest === 'string' &&
     /^[0-9a-f]{64}$/.test(pin.definitionDigest)
   );

@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.ManagedMcpServerPin;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.validation.Validation;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -126,6 +127,24 @@ class ManagedMcpManagementServiceTest {
                 .thenReturn(snapshot(9_007_199_254_740_991L));
         assertThat(service.submit("tenant", "actor", "session", "key", command)
                 .path("revision").asLong()).isEqualTo(9_007_199_254_740_991L);
+    }
+
+    @Test
+    void letsLegacyCommandIdentitiesReachTheHarnessForReplayValidation() {
+        var legacy = new ManagedMcpManagementCommand("add", "docs", 0L,
+                new ManagedMcpServerPin("docs", 9_007_199_254_740_991L, "a".repeat(64)));
+        var unsafe = new ManagedMcpManagementCommand("add", "docs", 0L,
+                new ManagedMcpServerPin("docs", 9_007_199_254_740_992L, "a".repeat(64)));
+        try (var factory = Validation.buildDefaultValidatorFactory()) {
+            assertThat(factory.getValidator().validate(legacy)).isEmpty();
+            assertThat(factory.getValidator().validate(unsafe)).isNotEmpty();
+        }
+        service.submit("tenant", "actor", "session", "original-key", legacy);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(harness).manageMcp(eq("tenant"), eq("session"), request.capture());
+        assertThat(((Map<?, ?>) request.getValue().get("server")).get("serverRevision"))
+                .isEqualTo(9_007_199_254_740_991L);
     }
 
     @Test

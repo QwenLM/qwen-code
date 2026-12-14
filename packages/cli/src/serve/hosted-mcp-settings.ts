@@ -12,6 +12,7 @@ import {
   type ManagedSessionJsonValue,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import {
+  HOSTED_COUNTER_CEILING,
   parseHostedMcpServers,
   type HostedMcpServerPin,
 } from './hosted-mcp-definitions.js';
@@ -57,6 +58,19 @@ export interface HostedMcpCommandStatus {
   readonly revision: number;
   readonly state: 'pending' | 'settled' | 'failed' | 'recovery_required';
   readonly error?: { readonly code: string };
+}
+
+export class HostedMcpInvalidCommandError extends Error {
+  constructor() {
+    super('Invalid MCP command.');
+  }
+}
+
+export function requireWritableHostedMcpCommand(
+  command: HostedMcpCommand,
+): void {
+  if (command.server && command.server.serverRevision > HOSTED_COUNTER_CEILING)
+    throw new HostedMcpInvalidCommandError();
 }
 
 export function selectedMcpServers(
@@ -403,6 +417,7 @@ export class HostedMcpManager {
       await this.mcp.manage(replay);
       return;
     }
+    requireWritableHostedMcpCommand(command);
     const previous = this.history.at(-1);
     if (command.expectedRevision !== (previous?.revision ?? 0))
       throw new HostedMcpConflictError('MCP settings revision conflicts.');

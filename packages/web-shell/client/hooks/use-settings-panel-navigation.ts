@@ -129,18 +129,29 @@ export function dispatchSettingsSubDialog(
     reloadModelConfigurations: () => Promise<unknown>;
     reloadProviders: () => Promise<unknown>;
     setModelSettingScope: (scope: SettingsScope) => void;
-    setModelDialogMode: (mode: 'advisor' | 'image' | 'fast' | 'vision') => void;
+    setModelDialogMode: (
+      mode: 'advisor' | 'compaction' | 'image' | 'fast' | 'vision',
+    ) => void;
     openVoiceModelPicker: (
       scope: SettingsScope,
       source: 'settings',
     ) => Promise<unknown>;
     setShowFallbacksDialog: (show: boolean) => void;
+    setModelSettingWorkspaceCwd: (cwd: string | undefined) => void;
+    settingsWorkspaceCwd: string | undefined;
   },
 ): void {
   if (!isSettingVisible(key, deps.presentation)) return;
   deps.settingsDialogKeyRef.current = key;
+  // Record the Settings-selected workspace so the picker reads and writes there
+  // instead of the session workspace.
+  if (key !== 'voiceModel') {
+    deps.setModelSettingWorkspaceCwd(deps.settingsWorkspaceCwd);
+  }
   if (key === 'advisorModel' || key === 'imageModel') {
     if (key === 'advisorModel') {
+      // Advisor is user-only, so it always reads the session catalogs and must
+      // refresh them even when a Settings workspace is selected.
       void deps.reloadModelConfigurations();
       void deps.reloadProviders();
     }
@@ -149,6 +160,9 @@ export function dispatchSettingsSubDialog(
   } else if (key === 'fastModel') {
     deps.setModelSettingScope(scope);
     deps.setModelDialogMode('fast');
+  } else if (key === 'compactionModel') {
+    deps.setModelSettingScope(scope);
+    deps.setModelDialogMode('compaction');
   } else if (key === 'visionModel') {
     deps.setModelSettingScope(scope);
     deps.setModelDialogMode('vision');

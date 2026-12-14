@@ -92,7 +92,7 @@ it.each([
       ...attempt.command,
       server: {
         ...attempt.command.server,
-        serverRevision: Number.MAX_SAFE_INTEGER,
+        serverRevision: Number.MAX_SAFE_INTEGER + 1,
       },
     },
   },
@@ -131,11 +131,7 @@ it('rejects an invalid envelope or broken JSON without making a command', () => 
   }
 });
 
-it('accepts a server revision at the legal ceiling', () => {
-  // MAX_SAFE_INTEGER itself is rejected; the bound is < MAX_SAFE_INTEGER, so
-  // the largest legal revision must survive the round-trip. Pinning the
-  // accepted side keeps the ceiling from quietly tightening: a bound one
-  // below the legal maximum would drop this command.
+it('accepts a server revision at the current admission ceiling', () => {
   const ceiling: ManagedMcpCommandAttempt = {
     ...attempt,
     command: {
@@ -149,3 +145,22 @@ it('accepts a server revision at the legal ceiling', () => {
   saveManagedMcpCommand(target, ceiling);
   expect(restoreManagedMcpCommand(target)).toEqual(ceiling);
 });
+
+it.each([false, true])(
+  'restores a legacy pending command with a known operation: %s',
+  (knownOperation) => {
+    const legacy: ManagedMcpCommandAttempt = {
+      ...attempt,
+      command: {
+        ...attempt.command,
+        server: {
+          ...attempt.command.server!,
+          serverRevision: Number.MAX_SAFE_INTEGER,
+        },
+      },
+    };
+    if (!knownOperation) delete legacy.operationId;
+    saveManagedMcpCommand(target, legacy);
+    expect(restoreManagedMcpCommand(target)).toEqual(legacy);
+  },
+);

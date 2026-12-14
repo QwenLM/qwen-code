@@ -162,6 +162,7 @@ const state = vi.hoisted(() => ({
   root: '',
   wakeDispatch: false,
   actionParking: false,
+  actionParkIdleMs: undefined as number | undefined,
   runtimeObservation: false,
   backgroundActionParking: false,
   wakeActionParking: false,
@@ -381,6 +382,7 @@ vi.mock(
       return {
         supportsWakeDispatch: () => state.wakeDispatch,
         supportsActionParking: () => state.actionParking,
+        actionParkIdleMs: () => state.actionParkIdleMs,
         supportsRuntimeObservation: () => state.runtimeObservation,
         supportsBackgroundActionParking: () => state.backgroundActionParking,
         supportsWakeActionParking: () => state.wakeActionParking,
@@ -604,6 +606,7 @@ beforeEach(({ task }) => {
     'resolveCapabilities',
   ).mockResolvedValue();
   state.approvalSelections.clear();
+  state.actionParkIdleMs = undefined;
   state.approvalQueries.length = 0;
   state.skillGrantAuthorizations.clear();
   state.skillGrantQueries.length = 0;

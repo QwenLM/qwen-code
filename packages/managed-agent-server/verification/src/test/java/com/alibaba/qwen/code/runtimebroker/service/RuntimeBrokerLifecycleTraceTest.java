@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.runtimebroker.service;
 
 import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.runtimebroker.HarnessSessionResolver;
@@ -93,6 +94,30 @@ class RuntimeBrokerLifecycleTraceTest {
             assertThat(provision.getEvents()).isEmpty();
             assertThat(SpanRecorder.attribute(provision, "error.type")).isEqualTo("RuntimeBrokerException");
         }
+    }
+
+    @Test
+    void provisionMetricsRecordProvisionerKindAndOutcomeForSuccessAndFailure() throws Exception {
+        java.util.List<String> recorded = new java.util.concurrent.CopyOnWriteArrayList<>();
+        ManagedMetrics metrics = new ManagedMetrics() {
+            @Override
+            public void recordRuntimeProvision(String provisionerKind, String outcome, long durationNanos) {
+                assertThat(durationNanos).isGreaterThanOrEqualTo(0L);
+                recorded.add(provisionerKind + ":" + outcome);
+            }
+        };
+        try (Fixture okFixture = new Fixture()) {
+            okFixture.broker.configureMetrics(metrics);
+            okFixture.broker.warm("harness-ok", null).toCompletableFuture().join();
+        }
+        try (Fixture failFixture = new Fixture()) {
+            failFixture.broker.configureMetrics(metrics);
+            failFixture.provisioner.provisionError = new RuntimeBrokerException(
+                    503, "managed_runtime_unavailable", "failed", true);
+            assertThatThrownBy(() -> failFixture.broker.warm("harness-fail", null).toCompletableFuture().join())
+                    .hasCauseInstanceOf(RuntimeBrokerException.class);
+        }
+        assertThat(recorded).containsExactly("local-process:ok", "local-process:error");
     }
 
     @Test

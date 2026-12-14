@@ -12,6 +12,11 @@ import { afterEach, afterAll, describe, expect, it, vi } from 'vitest';
 import { resetHomeEnvBootstrapForTesting } from '../../config/settings.js';
 import { isSlowTestHost } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
 import { runQwenServe } from '../run-qwen-serve.js';
+// The daemon loads its runtime modules lazily, so their transform no longer
+// happens during collection. Preload them here to keep it out of the per-test
+// budget.
+import '../server.js';
+import '../core-runtime.js';
 import { getLiveDiscoveryPath } from './discovery.js';
 import { LIVE_HOST_PROTOCOL_VERSION } from './types.js';
 

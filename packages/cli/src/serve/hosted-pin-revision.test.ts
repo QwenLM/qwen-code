@@ -7,6 +7,10 @@
 import { describe, expect, it } from 'vitest';
 import { parseHostedMcpServers } from './hosted-mcp-session.js';
 import { parseHostedHookPin } from './hosted-hook-session.js';
+import {
+  HostedMcpInvalidCommandError,
+  requireWritableHostedMcpCommand,
+} from './hosted-mcp-settings.js';
 
 describe('Hosted MCP pin revision bounds', () => {
   const pin = {
@@ -22,6 +26,24 @@ describe('Hosted MCP pin revision bounds', () => {
         { ...pin, serverRevision: Number.MAX_SAFE_INTEGER },
       ]),
     ).toThrow();
+  });
+
+  it('keeps the write ceiling after the replay identity check', () => {
+    const command = {
+      operationId: '11111111-1111-4111-8111-111111111111',
+      actorKey: 'c'.repeat(64),
+      action: 'add' as const,
+      serverId: pin.serverId,
+      expectedRevision: 0,
+      server: { ...pin, serverRevision: Number.MAX_SAFE_INTEGER - 1 },
+    };
+    expect(() => requireWritableHostedMcpCommand(command)).not.toThrow();
+    expect(() =>
+      requireWritableHostedMcpCommand({
+        ...command,
+        server: { ...pin, serverRevision: Number.MAX_SAFE_INTEGER },
+      }),
+    ).toThrow(HostedMcpInvalidCommandError);
   });
 
   it('still reads a stored pin admitted under the wider ceiling', () => {
