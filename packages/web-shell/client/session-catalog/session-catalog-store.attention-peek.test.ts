@@ -265,6 +265,46 @@ describe('SessionCatalogStore.peekAllLoadedActiveSessions', () => {
     unsubscribe();
   });
 
+  it('wakes any-page subscribers when a summary metadata patch lands', async () => {
+    const target = session('s-patch');
+    const client = {
+      listWorkspaceSessionsPage: vi.fn(async () => ({
+        sessions: [target],
+        hasMore: false,
+        total: 1,
+      })),
+    } as unknown as DaemonClient;
+    const store = new SessionCatalogStore(client);
+    await store.loadOnce(query('/ws-a'), { fresh: true });
+
+    const listener = vi.fn();
+    const unsubscribe = store.subscribeAnyWorkspacePages(listener);
+    const before = store.peekAllLoadedActiveSessions();
+    expect(before[0]?.prs).toBeUndefined();
+
+    store.patchSession('/ws-a', 's-patch', {
+      displayName: 'Renamed session',
+      prs: [
+        {
+          number: 801,
+          url: 'https://github.com/QwenLM/qwen-code/pull/801',
+          state: 'open',
+          activity: {
+            observedAt: '2026-12-14T12:00:00.000Z',
+            reviewDecision: 'changes_requested',
+          },
+        },
+      ],
+    });
+
+    expect(listener).toHaveBeenCalled();
+    const after = store.peekAllLoadedActiveSessions();
+    expect(after).not.toBe(before);
+    expect(after[0]?.displayName).toBe('Renamed session');
+    expect(after[0]?.prs?.[0]?.number).toBe(801);
+    unsubscribe();
+  });
+
   it('lets a listing head merged row outrank the owner workspace continuation slice', async () => {
     const headCleared = session('s-shared', {
       workspaceCwd: '/ws-b',
