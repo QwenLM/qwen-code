@@ -242,16 +242,18 @@ vi.mock('@qwen-code/acp-bridge/workspacePaths', () => ({
   canonicalizeWorkspace: mockCanonicalizeWorkspace,
 }));
 
-vi.mock('@qwen-code/qwen-code-core', () => ({
+vi.mock('@qwen-code/qwen-code-core/memory/channel-memory.js', () => ({
   addChannelMemoryEntries: mockAddChannelMemoryEntries,
   clearChannelMemory: mockClearChannelMemory,
   getChannelMemoryRevision: mockGetChannelMemoryRevision,
   listChannelMemoryEntries: mockListChannelMemoryEntries,
-  nextFireTime: mockNextFireTime,
   readChannelMemory: mockReadChannelMemory,
-  recordChannelMemoryRecallMetrics: mockRecordChannelMemoryRecallMetrics,
   removeChannelMemoryEntries: mockRemoveChannelMemoryEntries,
   updateChannelMemoryEntry: mockUpdateChannelMemoryEntry,
+}));
+
+vi.mock('@qwen-code/qwen-code-core/telemetry/metrics.js', () => ({
+  recordChannelMemoryRecallMetrics: mockRecordChannelMemoryRecallMetrics,
 }));
 
 vi.mock(
