@@ -143,7 +143,6 @@ export function useSpreadsheetColumnResize({
   return {
     columnWidths,
     totalColumnsWidth,
-    manualWidths,
     handleResizeStart,
     handleResizeAutoFit,
     handleResizeKeyDown,

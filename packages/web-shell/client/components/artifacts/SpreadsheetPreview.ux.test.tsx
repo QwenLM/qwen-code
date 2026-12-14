@@ -216,6 +216,70 @@ describe('SpreadsheetPreview UX upgrades', () => {
     );
   });
 
+  it('ignores foreign pointerId moves and releases during a column resize drag (R1-7)', async () => {
+    const pointerEvent = (
+      type: string,
+      { clientX = 0, pointerId }: { clientX?: number; pointerId: number },
+    ) => {
+      const event = new MouseEvent(type, { clientX, bubbles: true });
+      Object.defineProperty(event, 'pointerId', { value: pointerId });
+      return event;
+    };
+
+    await renderWithSheet({
+      name: 'MultiPointer',
+      columns: 3,
+      columnWidths: [10, 12, 14],
+      truncated: false,
+      merges: [],
+      rows: [
+        [
+          { text: 'A', style: {} },
+          { text: 'B', style: {} },
+          { text: 'C', style: {} },
+        ],
+      ],
+    });
+
+    const cols = [...container.querySelectorAll<HTMLElement>('colgroup col')];
+    const startWidth = Number.parseInt(cols[2]!.style.width, 10);
+    const handleB = container.querySelector<HTMLElement>(
+      '[role="separator"][aria-label="Resize column B"]',
+    )!;
+
+    act(() => {
+      handleB.dispatchEvent(
+        pointerEvent('pointerdown', { clientX: 100, pointerId: 1 }),
+      );
+      // A second pointer moving or lifting must neither resize column B nor end pointer 1's drag.
+      window.dispatchEvent(
+        pointerEvent('pointermove', { clientX: 300, pointerId: 2 }),
+      );
+      window.dispatchEvent(
+        pointerEvent('pointerup', { clientX: 300, pointerId: 2 }),
+      );
+    });
+    expect(Number.parseInt(cols[2]!.style.width, 10)).toBe(startWidth);
+
+    // The initiating pointer still resizes and ends the drag cleanly.
+    act(() => {
+      window.dispatchEvent(
+        pointerEvent('pointermove', { clientX: 160, pointerId: 1 }),
+      );
+    });
+    expect(Number.parseInt(cols[2]!.style.width, 10)).toBe(startWidth + 60);
+
+    act(() => {
+      window.dispatchEvent(
+        pointerEvent('pointerup', { clientX: 160, pointerId: 1 }),
+      );
+      window.dispatchEvent(
+        pointerEvent('pointermove', { clientX: 260, pointerId: 1 }),
+      );
+    });
+    expect(Number.parseInt(cols[2]!.style.width, 10)).toBe(startWidth + 60);
+  });
+
   it('displays selected formula, computed value, merged range, copy actions and detail dialog', async () => {
     await renderWithSheet({
       name: 'Formulas',
