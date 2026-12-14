@@ -97,8 +97,8 @@ import type {
   PreToolUseHookResult,
 } from './toolHookTriggers.js';
 import {
+  appendHookContexts,
   appendTextToFunctionResponse,
-  appendToolHookContextToParts,
   boundToolHookContext,
 } from './tool-hook-context.js';
 import { HookEventName, NotificationType } from '../hooks/types.js';
@@ -323,6 +323,7 @@ import {
   runWithInvocationContext,
 } from '../utils/invocation-context.js';
 import { evaluateToolInvocationGuard } from './tool-invocation-guard.js';
+import { releaseInvocation } from './invocation-release.js';
 import { goalTurnContext } from '../goals/goal-turn-context.js';
 import {
   codeModeToolResultStamp,
@@ -1481,41 +1482,6 @@ function withPostToolBatchArtifacts(
   return calls;
 }
 
-/**
- * Appends each call's hook context to its functionResponse. The text is
- * joined with a blank line and carries no marker, so every consumer of
- * responseParts — including display and transcript projections — sees it as
- * part of the tool output, as with PostToolUse/PostToolBatch context.
- */
-function appendHookContexts(
-  completedCalls: CompletedToolCall[],
-  contexts: ReadonlyMap<string, string>,
-): CompletedToolCall[] {
-  if (contexts.size === 0) return completedCalls;
-  return completedCalls.map((call) => {
-    const callId = call.request.callId;
-    const responseParts = appendToolHookContextToParts(
-      call.response.responseParts,
-      callId,
-      contexts.get(callId),
-    );
-    if (responseParts === call.response.responseParts) return call;
-    return {
-      ...call,
-      response: {
-        ...call.response,
-        responseParts,
-        contentLength:
-          call.response.contentLength !== undefined
-            ? call.response.contentLength +
-              toolResponseTextLength(responseParts) -
-              toolResponseTextLength(call.response.responseParts)
-            : undefined,
-      },
-    } as CompletedToolCall;
-  });
-}
-
 function withPostToolBatchStop(
   completedCalls: CompletedToolCall[],
   stopReason: string,
@@ -1552,6 +1518,11 @@ function withPostToolBatchStop(
 }
 
 interface CoreToolSchedulerOptions {
+  /**
+   * Awaited after a batch's calls settle and before their hook context is
+   * taken, so a turn cancelled while the host reports the results drops it.
+   */
+  beforeHookContexts?: () => Promise<void>;
   onManagedRuntimeOutcomeUnknown?: (
     error: ManagedRuntimeOutcomeUnknownError,
     callId: string,
@@ -2028,6 +1999,9 @@ export class CoreToolScheduler {
       this.schedulerOptions.isFinished?.() === true;
     const scheduler: CoreToolScheduler = new CoreToolScheduler({
       ...this.schedulerOptions,
+      // A Code Mode script gets its child results without waiting for the
+      // host. The parent batch waits before it takes their hook context.
+      beforeHookContexts: undefined,
       isFinished,
       modToolCheck: undefined,
       beforeToolLaunch: undefined,
@@ -2377,22 +2351,11 @@ export class CoreToolScheduler {
       const invocation = currentCall.invocation;
 
       if (
-        invocation?.release &&
-        (newStatus === 'success' ||
-          newStatus === 'error' ||
-          newStatus === 'cancelled')
+        newStatus === 'success' ||
+        newStatus === 'error' ||
+        newStatus === 'cancelled'
       ) {
-        this.invocationReleases.set(
-          targetCallId,
-          Promise.resolve()
-            .then(() => invocation.release!())
-            .catch((error: unknown) => {
-              debugLogger.warn(
-                'Tool invocation resource cleanup failed:',
-                error,
-              );
-            }),
-        );
+        releaseInvocation(this.invocationReleases, targetCallId, invocation);
       }
 
       const outcome = currentCall.outcome;
@@ -2581,6 +2544,8 @@ export class CoreToolScheduler {
           call.request.executionOrigin?.kind === 'client',
         ),
       );
+      // The call drops this invocation whether or not the new input builds.
+      releaseInvocation(this.invocationReleases, targetCallId, call.invocation);
       if (invocationOrError instanceof Error) {
         invocationError = invocationOrError;
         const response = createErrorResponse(
@@ -8787,6 +8752,8 @@ export class CoreToolScheduler {
             : { ...call, response: { ...call.response, hookStopReason } };
         });
 
+        const { beforeHookContexts } = this.schedulerOptions;
+        if (beforeHookContexts) await beforeHookContexts();
         // After PostToolBatch so a batch stop cannot erase it, and before the
         // final budget so the batch/send caps still bound it. A call whose
         // turn is aborted before its result is recorded keeps its output but

@@ -43,6 +43,11 @@ import {
 } from '../utils/api-history-metadata.js';
 import { replayMicrocompactionEdits } from './microcompaction/microcompact.js';
 import { withoutCompactionTranscriptHint } from './compaction-transcript-hint.js';
+import { getFunctionResponseParts } from './compactionInputSlimming.js';
+import {
+  getToolOutputRecovery,
+  setToolOutputRecovery,
+} from '../tools/tool-output-recovery.js';
 
 export {
   cloneApiHistory,
@@ -51,6 +56,31 @@ export {
 } from '../utils/api-history-metadata.js';
 
 const LEGACY_RECORD_REWIND_PREFIX = 'legacy-record:';
+
+export function copyContentContainer(content: Content): Content {
+  return {
+    ...content,
+    ...(content.parts ? { parts: content.parts.map(copyPartContainer) } : {}),
+  };
+}
+
+function copyPartContainer(part: Part): Part {
+  const nested = getFunctionResponseParts(part);
+  const copy = nested
+    ? {
+        ...part,
+        functionResponse: {
+          ...part.functionResponse,
+          parts: nested.map((inner) => ({ ...inner })),
+        },
+      }
+    : { ...part };
+  const recovery = getToolOutputRecovery(part);
+  if (recovery) {
+    setToolOutputRecovery(copy, recovery);
+  }
+  return copy;
+}
 
 export function buildChatCompressionRecordPayload(
   payload: ChatCompressionRecordPayload,
