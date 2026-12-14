@@ -10,7 +10,7 @@
 // description. At iPhone size with the keyboard open that buys six fully
 // visible rows where the composer-top-anchored panel showed four.
 
-import { expect, test, type Page } from './utils/test';
+import { expect, isIosMobileProject, test, type Page } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -217,7 +217,7 @@ test('keyboard-open slash menu shows six rows and covers the keys row above the 
 
   // The covered keys are really unreachable: tapping a covered tail button
   // lands on the panel and accepts a row instead of activating the key.
-  const isIosProject = testInfo.project.name === 'mobile-webkit';
+  const isIosProject = isIosMobileProject(testInfo);
   const coveredButtonName = isIosProject ? 'Expand editor' : 'Hide keyboard';
   if (isIosProject) {
     await expect(

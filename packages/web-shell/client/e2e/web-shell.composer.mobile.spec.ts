@@ -11,6 +11,7 @@
 
 import {
   expect,
+  isIosMobileProject,
   test,
   type Locator,
   type Page,
@@ -800,9 +801,9 @@ test('anchors the empty mobile composer with the textarea backend', async ({
   const layout = await emptyMobileComposerLayout(page);
   expectEmptyMobileComposerAnchored(layout);
 
-  // The bottom-anchored compact layout above is gated on the visual viewport
+  // The bottom-anchored compact layout above is gated on the content box
   // actually being occluded. With no keyboard open the group must stay
-  // vertically centred, so this pins the `inset > 0` half of the toggle:
+  // vertically centred, so this pins the `contentInset > 0` half of the toggle:
   // forcing the attribute on would bottom-anchor a phone that has no keyboard.
   const unoccluded = await page
     .getByTestId('chat-pane-container')
@@ -1556,14 +1557,14 @@ function minEditingKeyWidth(viewportWidth: number): number {
 }
 
 for (const width of [390, 320, 310, 240]) {
-  test(`editing row keeps all 8 editing keys on one row at ${width}px @smoke`, async ({
+  test(`editing row keeps every editing key on one row at ${width}px @smoke`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
     const scenario = createWebShellDaemonScenario();
     const daemon = await installScenario(page, scenario, testInfo);
     await gotoSession(page, scenario, daemon);
-    const isIosProject = testInfo.project.name === 'mobile-webkit';
+    const isIosProject = isIosMobileProject(testInfo);
     const textarea = page.locator(COMPOSER_TEXTAREA);
     await textarea.fill('当前草稿 😀\nsecond line');
     const buttons = page
@@ -1990,9 +1991,6 @@ test('mobile context icon is centered in a compact toolbar target @smoke', async
     .toBe(true);
 });
 
-const isIosMobileProject = (info: TestInfo) =>
-  info.project.name === 'mobile-webkit';
-
 async function dismissMobileKeyboard(
   page: Page,
   textarea: Locator,
@@ -2112,7 +2110,7 @@ test('iPad touch composer shares the single editing row with workspace and git w
     actions,
     actions.locator('[data-web-shell-mobile-editing-keys]'),
     1024,
-    testInfo.project.name === 'mobile-webkit' ? 7 : 8,
+    isIosMobileProject(testInfo) ? 7 : 8,
   );
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
     1024,

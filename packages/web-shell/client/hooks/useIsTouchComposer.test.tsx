@@ -268,4 +268,26 @@ describe('isIosBrowser', () => {
     ).toBe(false);
     expect(isIosBrowser(undefined)).toBe(false);
   });
+
+  it('returns false when no navigator exists at all (SSR / worker)', () => {
+    // Passing `undefined` explicitly re-selects the default parameter, so the
+    // guard is only reachable by removing the global itself.
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      expect(typeof navigator).toBe('undefined');
+      expect(isIosBrowser()).toBe(false);
+    } finally {
+      if (descriptor) {
+        Object.defineProperty(globalThis, 'navigator', descriptor);
+      } else {
+        delete (globalThis as { navigator?: unknown }).navigator;
+      }
+    }
+    expect(isIosBrowser()).toBe(false);
+  });
 });

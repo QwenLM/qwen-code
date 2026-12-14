@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test } from './utils/test';
+import { expect, isIosMobileProject, test } from './utils/test';
 import { createGitWorkspaceScenario } from './utils/gitScenario';
 import {
   createWebShellDaemonScenario,
@@ -94,7 +94,7 @@ test('shares the medium welcome row without clipping the workspace or moving Sen
   await expect(label).toBeHidden();
   expect((await composer.boundingBox())!.height).toBe(idleHeight);
   expect((await send.boundingBox())!.y).toBeCloseTo(sendY, 0);
-  if (testInfo.project.name === 'mobile-webkit') {
+  if (isIosMobileProject(testInfo)) {
     await expect(
       row.getByRole('button', { name: 'Hide keyboard' }),
     ).toHaveCount(0);

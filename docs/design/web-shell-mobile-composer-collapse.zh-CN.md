@@ -55,7 +55,7 @@
 | 失焦（`mobileFocused === false`） | 已传入                        | `PanelBottomCloseIcon`（`composerMobile.collapseComposer`，`data-web-shell-mobile-collapse-composer`） | 关闭已打开的输入框弹层/菜单（`slash`、`@`、不重新聚焦地关闭历史搜索、模式/模型/分支下拉框），并调用 `onCollapseComposer()`。即使输入框 `disabled` 为 true 仍保持可点击。 |
 | 失焦（`mobileFocused === false`） | 未传入                        | 不可见的 `Hide keyboard` 占位符（`.mobileKeyboardPlaceholder`）                                        | 非 iOS：保持空白会话、`ChatPane` 及独立编辑器测试夹具的既有行为不变。iOS/iPadOS WebKit：不渲染占位符，尾部只剩 `Expand editor`。                                         |
 
-这样在同一拇指位置形成自然的两段式节奏：输入时点一次收起软键盘，再点同一位置即可收起输入框进入沉浸阅读。两颗按钮使用不同的 React `key`（`mobile-hide-keyboard` 与 `mobile-collapse-composer`），避免某些触控 WebView 在合成 `click` 前提前触发文本框失焦而导致单次轻点穿透到新切换的收起按钮。
+在非 iOS 触控浏览器上，这样在同一拇指位置形成自然的两段式节奏：输入时点一次收起软键盘，再点同一位置即可收起输入框进入沉浸阅读。两颗按钮使用不同的 React `key`（`mobile-hide-keyboard` 与 `mobile-collapse-composer`），避免某些触控 WebView 在合成 `click` 前提前触发文本框失焦而导致单次轻点穿透到新切换的收起按钮。在 iOS/iPadOS WebKit 上，第一次收起由系统原生表单辅助栏负责——聚焦时第 6 槽不渲染任何控件、整行只有 7 键——因此只有原本的第二段（此时是输入框内的第一次轻点）会收起输入框；参见 [iOS 键盘布局](web-shell/mobile-ios-keyboard-layout.zh-CN.md)。
 
 ### 2. `App.tsx` 与 `ChatSurface` 的收起态呈现
 

@@ -15,7 +15,13 @@
 // the direct empty/prefix Send path; a model-completed slash command is first
 // filled for review and requires a second deliberate Send to submit.
 
-import { expect, test, type Page, type TestInfo } from './utils/test';
+import {
+  expect,
+  isIosMobileProject,
+  test,
+  type Page,
+  type TestInfo,
+} from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -383,7 +389,7 @@ test('@smoke mobile editing controls keep the keyboard and expand tail right ali
   await textarea.evaluate((el) => el.blur());
   const heightByWidth = new Map<number, number>();
 
-  const isIosProject = testInfo.project.name === 'mobile-webkit';
+  const isIosProject = isIosMobileProject(testInfo);
   const checkTail = async (keyboardVisible: boolean) => {
     const expectsKeyboardButton = keyboardVisible && !isIosProject;
     const expectsPlaceholder = !keyboardVisible && !isIosProject;

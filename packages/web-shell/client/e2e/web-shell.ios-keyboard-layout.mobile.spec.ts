@@ -10,7 +10,7 @@
 
 import type { DaemonSessionStatsStatus } from '@qwen-code/sdk/daemon';
 import type { Page } from '@playwright/test';
-import { expect, test } from './utils/test';
+import { expect, isIosMobileProject, test } from './utils/test';
 import {
   assistantTextEvent,
   createWebShellDaemonScenario,
@@ -279,7 +279,7 @@ test('keeps welcome composer flush above the keyboard without double-counting bo
 test('deduplicates Hide keyboard on iOS (inline and expanded) while preserving equal narrow-key widths and Android dismissal @smoke', async ({
   page,
 }, testInfo) => {
-  const isIosProject = testInfo.project.name === 'mobile-webkit';
+  const isIosProject = isIosMobileProject(testInfo);
   const scenario = createWebShellDaemonScenario({
     events: [
       userTextEvent('Compare iOS and Android editing rows.', { id: 1 }),
