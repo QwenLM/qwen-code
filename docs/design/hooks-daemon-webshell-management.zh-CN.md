@@ -72,6 +72,17 @@ v1:<eventName>:<matcher || '*'>:<sha256(canonicalJson).slice(0, 16)>
 改变身份。执行和健康检查仍使用解析值。删除时按位置映射回原始条目。
 重载时记录已装载的项目块及其环境的审批哈希，只接受针对该版本的审批。
 
+共享契约有两条刻意保留、并在本 PR 内收口的性质：
+
+- `http` 与 `prompt` 哈希的是解析后的 `url` / `prompt`，契约没有为它们提供
+  原文拼写。因此被引用的变量一旦变化就产生新身份：已持久化的禁用项不再指向
+  该 hook，卡片随之报告为「已启用」，而不是声称一个已不生效的禁用。user
+  作用域写入会在写入时记录每个 runtime 的别名（见下文），覆盖的是当时已注册
+  的 runtime，不覆盖之后的 env 变更。
+- `canonicalJson` 之外的字段（command/http/prompt 的 `if`、`onFailure`、
+  `async`、`name`）不改变身份，因此这些变体互为别名。同源键冲突会被标记为
+  `ambiguous`，界面禁用其开关、DELETE 以 409 拒绝，而不是只作用于其中一个。
+
 ### 持久化
 
 - `hooks.disabled?: string[]` —— 被禁用的 `hookKey`，写入时去重保序。列表与
@@ -141,10 +152,10 @@ ACP 子进程列表或 idle 占位）做增强：
   仍表示运行时观测值，不预测重启后的状态；
 - `disabledScopes` 指出每个禁用键的持有者。启用时分别写实际持有该键的可写
   作用域，不碰无关文件。系统持有的键只读。session hook 不参与此覆盖。同源
-  键冲突标记为 `ambiguous`；DELETE 匹配多条时以 409 拒绝；
+  键冲突标记为 `ambiguous`，界面禁用其开关；DELETE 匹配多条时以 409 拒绝；
 - 健康合并保留 child 的 `broken`，不做降级；只有设置位置唯一匹配时，才以
   文件、脚本、跨平台路径与 legacy timeout 静态探测补全 `ok`。
-  歧义键不依赖已脱敏参数追加错误诊断。child 与服务端推导的 health 自由文本，
+  歧义键不会依据已脱敏数据被上调判定。child 与服务端推导的 health 自由文本，
   以及 circuit breaker 的 `muteMessage`，只要可能带展开值就不在 HTTP 输出；
   仅在不涉及 exec 参数、matcher 展开、`$` 命令占位或 resolver 原文元数据时，
   才显示 literal shell-form spawn 错误；

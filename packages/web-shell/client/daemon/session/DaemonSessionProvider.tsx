@@ -269,6 +269,7 @@ export type {
   SendPromptOptions,
 } from './types.js';
 export type { DaemonTurnNavigationSnapshot } from './turn-navigation-store.js';
+
 export interface DaemonTranscriptHistory {
   hasMore: boolean;
   loading: boolean;

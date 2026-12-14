@@ -1067,6 +1067,58 @@ describe('user-scope fan-out across runtimes', () => {
     }
   });
 
+  it('expands a lowercase placeholder alias through the Windows runtime env view', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    writeUserSettings({
+      hooks: {
+        PreToolUse: [
+          {
+            matcher: 'Bash',
+            hooks: [{ type: 'http', url: 'https://${hook_host}/notify' }],
+          },
+        ],
+      },
+    });
+    vi.stubEnv('HOOK_HOST', 'daemon.example');
+    // A Windows runtime looks names up case-insensitively, so its registry
+    // keys this hook by the resolved host even though the settings spell the
+    // placeholder in lower case.
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    try {
+      const { app } = makeApp({
+        secondaryEnv: {
+          mode: 'runtime-overlay',
+          overlayKeys: ['HOOK_HOST'],
+          effectiveEnv: { HOOK_HOST: 'secondary.example' },
+        },
+      });
+      const primaryKey = computeHookKey('PreToolUse', 'Bash', {
+        type: 'http',
+        url: 'https://daemon.example/notify',
+      });
+      const secondaryKey = computeHookKey('PreToolUse', 'Bash', {
+        type: 'http',
+        url: 'https://secondary.example/notify',
+      });
+      const literalKey = computeHookKey('PreToolUse', 'Bash', {
+        type: 'http',
+        url: 'https://${hook_host}/notify',
+      });
+      expect(new Set([primaryKey, secondaryKey, literalKey]).size).toBe(3);
+
+      const res = await request(app)
+        .patch('/workspace/hooks/state')
+        .send({ scope: 'user', disable: [primaryKey] });
+      expect(res.status).toBe(200);
+      expect(
+        (readUserSettings()['hooks'] as Record<string, unknown>)['disabled'],
+      ).toEqual([primaryKey, secondaryKey]);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('does not expand a key resolved by unrelated raw hooks in different runtimes', async () => {
     writeUserSettings({
       hooks: {

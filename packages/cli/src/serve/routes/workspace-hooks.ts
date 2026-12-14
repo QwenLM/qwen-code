@@ -19,6 +19,7 @@ import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 import { resolveEnvVarsInObjectWithHooks } from '@qwen-code/qwen-code-core/utils/envVarResolver.js';
 import { computeHookKey } from '@qwen-code/serve/support/runtime/hooks-key.js';
 import { SettingScope, type LoadedSettings } from '../../config/settings.js';
+import { spawnedEnvironmentView } from '../../config/storage-paths-lite.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import {
   SessionNotFoundError,
@@ -175,19 +176,15 @@ function resolveRuntimeEnv(
   return metadata.effectiveEnv ?? {};
 }
 
-function toEnvRecord(env: Readonly<NodeJS.ProcessEnv>): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(env)) {
-    if (typeof v === 'string') out[k] = v;
-  }
-  return out;
-}
-
 /**
  * Expand user-scope disable/enable keys across all registered non-SSH runtimes
  * when the matched raw user hook depends on per-workspace env placeholders
  * (e.g. `http.url`, `prompt.prompt`, or `matcher`), so a user-scope write from
  * a secondary workspace stays truly global across all runtimes.
+ *
+ * Each runtime's placeholders resolve through the settings loader's own
+ * spawned-environment view, so a Windows runtime that looks names up
+ * case-insensitively yields the same alias here as in its own registry.
  */
 function expandUserScopeKeysAcrossRuntimes(
   fresh: LoadedSettings,
@@ -232,7 +229,7 @@ function expandUserScopeKeysAcrossRuntimes(
           layer = (
             resolveEnvVarsInObjectWithHooks(
               { hooks: rawHooks },
-              env !== undefined ? toEnvRecord(env) : undefined,
+              env !== undefined ? spawnedEnvironmentView(env) : undefined,
               { processEnvFallback: env === undefined },
             ) as { hooks: Record<string, unknown> }
           ).hooks;
@@ -284,7 +281,7 @@ function expandUserScopeKeysAcrossRuntimes(
       // identically to `readSettingsSnapshot`.
       const resolvedWrapper = resolveEnvVarsInObjectWithHooks(
         wrapper,
-        env !== undefined ? toEnvRecord(env) : undefined,
+        env !== undefined ? spawnedEnvironmentView(env) : undefined,
         { processEnvFallback: env === undefined },
       ) as {
         hooks?: Record<
@@ -308,7 +305,7 @@ function expandUserScopeKeysAcrossRuntimes(
         if (!layer) {
           const resolvedLayer = resolveEnvVarsInObjectWithHooks(
             { hooks: rawHooks },
-            env !== undefined ? toEnvRecord(env) : undefined,
+            env !== undefined ? spawnedEnvironmentView(env) : undefined,
             { processEnvFallback: env === undefined },
           ) as { hooks: Record<string, unknown> };
           layer = resolvedLayer.hooks;

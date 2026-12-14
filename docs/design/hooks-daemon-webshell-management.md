@@ -84,6 +84,19 @@ health still use the resolved values. Deletion maps the key to the raw entry
 positionally. Reload snapshots the approval hash for the loaded project block
 and its environment, so only a decision for that exact replacement applies.
 
+Two properties of the shared contract are deliberate and bounded here:
+
+- `http` and `prompt` hash the resolved `url` / `prompt`; the contract has no
+  display spelling for them. Changing a referenced variable therefore yields a
+  new identity: a persisted disable entry stops addressing that hook, and its
+  card reports it enabled again rather than claiming a disable that no longer
+  applies. A user-scope write records every runtime's alias at write time
+  (below), which covers the runtimes registered then, not a later env change.
+- Fields outside `canonicalJson` (`if`, `onFailure`, `async`, and `name` on
+  command/http/prompt hooks) do not change the identity, so such variants
+  alias. The surface marks same-source collisions `ambiguous` and refuses both
+  the toggle and the delete instead of acting on one of the aliased hooks.
+
 ### Persistence
 
 - `hooks.disabled?: string[]` — disabled `hookKey`s, deduplicated and
@@ -165,7 +178,8 @@ facade already returns (live ACP child listing, or the idle placeholder):
 - `disabledScopes` identifies the owners of each disabled key. Enable targets
   the writable owners separately, never an unrelated file. System-owned keys
   are read-only. Session hooks are outside this overlay. Same-source key
-  collisions are marked `ambiguous`; DELETE refuses multiple matches with 409;
+  collisions are marked `ambiguous`, the dialog disables their toggle, and
+  DELETE refuses multiple matches with 409;
 - for health, retain a child `broken` and never downgrade it. A unique
   settings match can refine a plain `ok` (missing file/script, platform,
   and legacy timeout checks); ambiguous keys are not upgraded from masked
