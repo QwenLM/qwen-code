@@ -19,7 +19,6 @@ import {
 } from '../components/ui/tooltip';
 import {
   clearReadAloudError,
-  stopReadAloudIfActive,
   toggleReadAloud,
   useReadAloud,
   type ReadAloudErrorCode,
@@ -36,6 +35,13 @@ const ERROR_KEYS: Record<ReadAloudErrorCode, string> = {
 
 export interface ReadAloudButtonProps {
   content: string;
+  /**
+   * Stable identity of the message being read. Playback outlives the row that
+   * renders it (the transcript virtualizes and unmounts off-screen rows), so
+   * keying by the message id lets a remounted row re-attach to the playback
+   * still in flight. Falls back to a per-mount id when omitted.
+   */
+  messageId?: string;
   className?: string;
   activeClassName?: string;
   errorClassName?: string;
@@ -43,22 +49,18 @@ export interface ReadAloudButtonProps {
 
 export function ReadAloudButton({
   content,
+  messageId,
   className,
   activeClassName,
   errorClassName,
 }: ReadAloudButtonProps) {
-  const playbackId = useId();
+  const fallbackId = useId();
+  const playbackId = messageId ?? fallbackId;
   const { t, language } = useI18n();
   const { supported, activeId, error } = useReadAloud();
 
   const isSpeaking = activeId === playbackId;
   const messageError = error?.id === playbackId ? error : null;
-
-  useEffect(() => {
-    return () => {
-      stopReadAloudIfActive(playbackId);
-    };
-  }, [playbackId]);
 
   useEffect(() => {
     if (!messageError) return undefined;

@@ -32,7 +32,7 @@ Qwen Code Desktop 与 Web Shell 目前已支持语音输入（听写与 Live Voi
 
 - `speech-text.ts`：纯函数工具，负责将 Markdown 转为易听文本（`extractSpeechText`）、按段落与句子边界切分朗读片段（`splitSpeechChunks`）、依据主要非拉丁文字检测语言提示（`detectSpeechLang`），以及严格遵循 `localOnly` 约束选择语音（`selectSpeechVoice`）。
 - `read-aloud-controller.ts`：基于 `useSyncExternalStore` 的单例状态控制器，负责跨分屏单活播放协调、`localStorage` 持久化（`qwen-code-web-shell-read-aloud`）、异步 `voiceschanged` 语音发现、针对 Safari/iOS 用户手势限制的同步快速路径 `speechSynthesis.speak()`，以及 `pagehide`/`beforeunload` 清理。
-- `ReadAloudButton.tsx`（及 `ReadAloudButton.transcript-stub.tsx`）：渲染在 `AssistantMessage.tsx` 底部操作栏（紧邻复制 / 复制 Markdown 按钮）。在浏览器不支持 `window.speechSynthesis` 或处于导出文档模式时自动隐藏；朗读中或显示提示时保持底部栏可见，组件卸载时自动停止当前朗读。
+- `ReadAloudButton.tsx`（及 `ReadAloudButton.transcript-stub.tsx`）：渲染在 `AssistantMessage.tsx` 底部操作栏（紧邻复制 / 复制 Markdown 按钮）。在浏览器不支持 `window.speechSynthesis` 或处于导出文档模式时自动隐藏；朗读中或显示提示时保持底部栏可见。播放以消息 id 标识而非行的挂载身份，虚拟化转录卸载行时朗读继续、行重新挂载时重新附着；消息被移除、会话关闭或切换以及 `pagehide`/`beforeunload` 时才取消。
 - `ReadAloudSettingsRow.tsx`：渲染在 **设置 → 界面** 下的浏览器级设置项（`builtin:read-aloud`），支持按 `tts`、`speech` 及本地化文案搜索。
 - `messages.ts`（及 `messages.transcript-stub.ts`）：提供全部 5 种 Web Shell 语言（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`）的本地化文案，并在 `packages/web-shell/vite.lib.config.ts` 中于导出文档模式替换为 stub。
 
@@ -49,7 +49,7 @@ Qwen Code Desktop 与 Web Shell 目前已支持语音输入（听写与 Live Voi
 
 ## 验证计划与验收标准
 
-- 单元测试（`speech-text.test.ts`、`read-aloud.test.tsx`）覆盖 Markdown 清理、长文本切分、语言脚本识别、本地语音 fail-closed 过滤、多消息单活切换、组件卸载停止、`voiceschanged` 异步加载、设置持久化及 transcript stub。
+- 单元测试（`speech-text.test.ts`、`read-aloud.test.tsx`）覆盖 Markdown 清理、长文本切分、语言脚本识别、本地语音 fail-closed 过滤、多消息单活切换、消息移除/会话关闭时的取消、`voiceschanged` 异步加载、设置持久化及 transcript stub。
 - `i18n.test.ts` 校验 `en`、`zh-CN`、`zh-TW`、`ru`、`ar` 五种语言的键完整性。
 - `settings.test.ts` 与 `SettingsMessage.dom.test.tsx` 覆盖 `builtin:read-aloud` 的可见性与排除逻辑。
 - `build-artifact.test.ts` 与 `packages/web-templates` 导出 HTML 构建验证朗读代码与文案未泄漏到导出文档包中。

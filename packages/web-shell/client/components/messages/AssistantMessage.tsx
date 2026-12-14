@@ -61,6 +61,8 @@ import { ReadAloudButton } from '../../read-aloud/ReadAloudButton';
 
 export interface AssistantMessageProps {
   hookTurn?: HookStatisticsTurn;
+  /** Stable message identity; read-aloud playback is keyed by it. */
+  messageId?: string;
   content: string;
   author?: DaemonMessageAuthor;
   /** A workspace agent's reply: its run status, error, steps and tokens. */
@@ -87,6 +89,7 @@ export interface AssistantMessageProps {
 
 export const AssistantMessage = memo(function AssistantMessage({
   hookTurn,
+  messageId,
   content,
   author,
   agentMessage,
@@ -315,6 +318,7 @@ export const AssistantMessage = memo(function AssistantMessage({
                 </Tooltip>
                 <ReadAloudButton
                   content={displayContent}
+                  messageId={messageId}
                   className={`${styles.copyButton} ${styles.readAloudButton}`}
                   activeClassName={styles.readAloudButtonActive}
                   errorClassName={styles.readAloudError}

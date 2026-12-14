@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { act, type ReactNode } from 'react';
+import { act, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n';
@@ -28,6 +28,8 @@ import {
   setReadAloudLocalOnly,
   setReadAloudRate,
   setReadAloudVoiceURI,
+  toggleReadAloud,
+  useReadAloudTranscriptTeardown,
 } from './read-aloud-controller';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -387,12 +389,16 @@ describe('AssistantMessage ReadAloudButton', () => {
     expect(harness.utterances[0]?.text).toBe('Привет мир.');
   });
 
-  it('stops playback when the active message unmounts', () => {
+  it('stops playback on the pagehide teardown', () => {
     const harness = installMockSpeechSynthesis([
       makeVoice('local-en', 'Samantha', 'en-US', true, true),
     ]);
     const container = render(
-      <AssistantMessage content="Long reply." showFooterActions />,
+      <AssistantMessage
+        messageId="msg-long"
+        content="Long reply."
+        showFooterActions
+      />,
     );
     const button = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Read aloud"]',
@@ -401,11 +407,128 @@ describe('AssistantMessage ReadAloudButton', () => {
       button!.click();
     });
     expect(harness.speak).toHaveBeenCalledTimes(1);
+    expect(getReadAloudSnapshot().activeId).toBe('msg-long');
 
+    act(() => {
+      window.dispatchEvent(new Event('pagehide'));
+    });
+    expect(harness.cancel).toHaveBeenCalled();
+    expect(getReadAloudSnapshot().activeId).toBeNull();
+  });
+
+  it('keeps playback when the reading row unmounts and re-attaches on remount', () => {
+    const harness = installMockSpeechSynthesis([
+      makeVoice('local-en', 'Samantha', 'en-US', true, true),
+    ]);
+    let setFirstVisible!: (visible: boolean) => void;
+    function Transcript() {
+      const [firstVisible, setFirst] = useState(true);
+      setFirstVisible = setFirst;
+      return (
+        <>
+          {firstVisible && (
+            <AssistantMessage
+              messageId="msg-first"
+              content="First answer."
+              showFooterActions
+            />
+          )}
+          <AssistantMessage
+            messageId="msg-second"
+            content="Second answer."
+            showFooterActions
+          />
+        </>
+      );
+    }
+    const container = render(<Transcript />);
+    const buttons = container.querySelectorAll<HTMLButtonElement>(
+      'button[aria-label="Read aloud"]',
+    );
+    act(() => {
+      buttons[0]!.click();
+    });
+    expect(harness.speak).toHaveBeenCalledTimes(1);
+    expect(getReadAloudSnapshot().activeId).toBe('msg-first');
+
+    // Scrolling the reading row out of the virtual window unmounts only that
+    // row; playback must survive.
+    act(() => {
+      setFirstVisible(false);
+    });
+    expect(harness.cancel).not.toHaveBeenCalled();
+    expect(getReadAloudSnapshot().activeId).toBe('msg-first');
+
+    // The row scrolls back in: the new button re-attaches to the same playback.
+    act(() => {
+      setFirstVisible(true);
+    });
+    const remounted = container.querySelectorAll<HTMLButtonElement>(
+      'button[aria-label="Stop reading"]',
+    );
+    expect(remounted).toHaveLength(1);
+    expect(remounted[0]?.getAttribute('aria-pressed')).toBe('true');
+    expect(harness.cancel).not.toHaveBeenCalled();
+  });
+
+  it('stops playback when the session teardown runs or the reading message is removed', async () => {
+    const harness = installMockSpeechSynthesis([
+      makeVoice('local-en', 'Samantha', 'en-US', true, true),
+    ]);
+    let update!: (next: { sessionKey: string; ids: string[] }) => void;
+    function Session() {
+      const [state, setState] = useState({
+        sessionKey: 'session-1',
+        ids: ['msg-first'],
+      });
+      update = setState;
+      useReadAloudTranscriptTeardown(
+        state.sessionKey,
+        state.ids.map((id) => ({ id })),
+      );
+      return null;
+    }
+    render(<Session />);
+
+    await act(async () => {
+      await toggleReadAloud('msg-first', 'First answer.');
+    });
+    expect(harness.speak).toHaveBeenCalledTimes(1);
+    expect(getReadAloudSnapshot().activeId).toBe('msg-first');
+
+    // The message being read is removed from the transcript.
+    act(() => {
+      update({ sessionKey: 'session-1', ids: [] });
+    });
+    expect(harness.cancel).toHaveBeenCalledTimes(1);
+    expect(getReadAloudSnapshot().activeId).toBeNull();
+
+    // Restart with the message back in the transcript, then switch/close the
+    // session: the session boundary tears down.
+    act(() => {
+      update({ sessionKey: 'session-1', ids: ['msg-first'] });
+    });
+    await act(async () => {
+      await toggleReadAloud('msg-first', 'First answer.');
+    });
+    expect(getReadAloudSnapshot().activeId).toBe('msg-first');
+    act(() => {
+      update({ sessionKey: 'session-2', ids: ['msg-first'] });
+    });
+    expect(harness.cancel).toHaveBeenCalledTimes(2);
+    expect(getReadAloudSnapshot().activeId).toBeNull();
+
+    // Restart with the message present, then unmount the transcript (session
+    // closed): teardown stops it.
+    await act(async () => {
+      await toggleReadAloud('msg-first', 'First answer.');
+    });
+    expect(getReadAloudSnapshot().activeId).toBe('msg-first');
     const entry = mounted.pop()!;
     act(() => entry.root.unmount());
     entry.container.remove();
-    expect(harness.cancel).toHaveBeenCalled();
+    expect(harness.cancel).toHaveBeenCalledTimes(3);
+    expect(getReadAloudSnapshot().activeId).toBeNull();
   });
 
   it('resets the button when the engine interrupts the current utterance itself', () => {

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import {
   detectSpeechLang,
   extractSpeechText,
@@ -296,6 +296,55 @@ export function subscribeReadAloud(listener: () => void): () => void {
   return () => {
     listeners.delete(listener);
   };
+}
+
+/**
+ * Session-level teardown for playback. Playback outlives the message row that
+ * renders its button — the transcript virtualizes and unmounts rows that
+ * scroll out of the window or collapse — so cancellation is bound to the
+ * session boundary instead: unmounting the transcript, switching or closing
+ * its session, or removing the message being read. Only a playback this
+ * transcript displays is torn down, so one pane's session change cannot stop
+ * a sibling pane's reading. The controller's `pagehide`/`beforeunload`
+ * listeners cover browser teardown.
+ */
+export function useReadAloudTranscriptTeardown(
+  sessionKey: string | undefined,
+  messages: readonly { id: string }[],
+): void {
+  const { activeId } = useReadAloud();
+  // The active playback this transcript currently owns; read by the
+  // session-scope cleanup below, which React runs before the new render's
+  // effects commit, so it still names the previous session's message.
+  const ownedActiveIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      const owned = ownedActiveIdRef.current;
+      if (owned !== null && getReadAloudSnapshot().activeId === owned) {
+        stopReadAloud();
+      }
+      ownedActiveIdRef.current = null;
+    };
+  }, [sessionKey]);
+
+  useEffect(() => {
+    if (activeId === null) {
+      ownedActiveIdRef.current = null;
+      return;
+    }
+    if (messages.some((message) => message.id === activeId)) {
+      ownedActiveIdRef.current = activeId;
+      return;
+    }
+    if (ownedActiveIdRef.current === activeId) {
+      // The message that was being read is gone from this transcript
+      // (deleted, rewound, or replaced): stop instead of reading a row that
+      // no longer has a Stop button.
+      ownedActiveIdRef.current = null;
+      stopReadAloud();
+    }
+  }, [activeId, messages]);
 }
 
 export function useReadAloud(): ReadAloudSnapshot {

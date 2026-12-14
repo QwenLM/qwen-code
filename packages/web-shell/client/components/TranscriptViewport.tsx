@@ -10,6 +10,7 @@ import {
   type ComponentType,
   type RefAttributes,
 } from 'react';
+import { useReadAloudTranscriptTeardown } from '../read-aloud/read-aloud-controller';
 import {
   MessageList,
   type MessageListHandle,
@@ -118,6 +119,7 @@ export const TranscriptViewport = forwardRef<
   },
   ref,
 ) {
+  useReadAloudTranscriptTeardown(props.sourceSessionId, props.messages);
   useEffect(() => {
     if (
       import.meta.env.DEV &&

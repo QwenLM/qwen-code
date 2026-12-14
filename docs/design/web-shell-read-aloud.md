@@ -61,7 +61,10 @@ All read-aloud logic lives in `packages/web-shell/client/read-aloud/`:
   action rendered in `AssistantMessage.tsx` alongside Copy / Copy Markdown.
   Hides itself when `window.speechSynthesis` is unsupported or in document
   export mode. Keeps the message footer visible while speaking or displaying a
-  playback notice, and cancels playback on unmount.
+  playback notice. Playback is keyed by message id rather than the row's mount
+  identity, so a row unmounted by the virtualized transcript keeps speaking and
+  re-attaches on remount; the message being removed, its session closing or
+  switching, and `pagehide`/`beforeunload` cancel it.
 - `ReadAloudSettingsRow.tsx`: Browser-scoped settings row rendered under
   **Settings → UI** (`builtin:read-aloud`), searchable by `tts`, `speech`, and
   localized labels.
@@ -98,7 +101,8 @@ All read-aloud logic lives in `packages/web-shell/client/read-aloud/`:
 
 - Unit tests (`speech-text.test.ts`, `read-aloud.test.tsx`) verify Markdown
   cleaning, chunking, script detection, fail-closed local-only filtering,
-  single-active-playback switching, unmount cancellation, `voiceschanged`
+  single-active-playback switching, session/message-removal cancellation,
+  `voiceschanged`
   waiting, settings persistence, and transcript stubs.
 - `i18n.test.ts` pins key parity across `en`, `zh-CN`, `zh-TW`, `ru`, and `ar`.
 - `settings.test.ts` and `SettingsMessage.dom.test.tsx` cover `builtin:read-aloud`
