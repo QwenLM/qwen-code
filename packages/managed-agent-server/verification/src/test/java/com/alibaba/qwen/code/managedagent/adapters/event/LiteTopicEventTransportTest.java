@@ -11,11 +11,15 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -204,5 +208,48 @@ public class LiteTopicEventTransportTest {
         holder.set(producer);
         transport.publishCommitted(record);
         verify(producer, times(2)).sendAsync(any());
+    }
+
+    @Test
+    public void shardedWakeRoutesDeterministicallyAcrossBootstrapShards() {
+        assertEquals(List.of(BOOTSTRAP), WakeBootstrapLanes.liteTopics(BOOTSTRAP, 1));
+        assertEquals(BOOTSTRAP, WakeBootstrapLanes.liteTopicFor(BOOTSTRAP, 1, SESSION));
+
+        List<String> shards = WakeBootstrapLanes.liteTopics(" " + BOOTSTRAP + " ", 16);
+        assertEquals(16, shards.size());
+        assertEquals(BOOTSTRAP + "-0", shards.getFirst());
+        assertEquals(BOOTSTRAP + "-15", shards.getLast());
+
+        // "polygenelubricants".hashCode() == Integer.MIN_VALUE; must stay in bounds.
+        assertEquals(Integer.MIN_VALUE, "polygenelubricants".hashCode());
+        String minHashShard = WakeBootstrapLanes.liteTopicFor(BOOTSTRAP, 16, "polygenelubricants");
+        assertTrue(shards.contains(minHashShard), minHashShard);
+
+        Set<String> seen = new HashSet<>();
+        for (int i = 0; i < 128; i++) {
+            String id = UUID.nameUUIDFromBytes(("session-" + i).getBytes(StandardCharsets.UTF_8)).toString();
+            String routed = WakeBootstrapLanes.liteTopicFor(BOOTSTRAP, 16, id);
+            assertEquals(routed, WakeBootstrapLanes.liteTopicFor(BOOTSTRAP, 16, id));
+            assertTrue(shards.contains(routed), routed);
+            seen.add(routed);
+        }
+        assertTrue(seen.size() >= 12, "expected wakes to spread across shards, got " + seen.size());
+
+        Producer producer = mock(Producer.class);
+        when(producer.sendAsync(any())).thenReturn(CompletableFuture.completedFuture(null));
+        LiteTopicEventTransport transport = new LiteTopicEventTransport(
+                producer, ClientServiceProvider.loadService(), "journal-parent", BOOTSTRAP, 16);
+        transport.publishCommitted(journalRecord(
+                eventRecord(1, "evt-1", "wake.requested"), commitMarker()));
+        ArgumentCaptor<Message> captor = ArgumentCaptor.forClass(Message.class);
+        verify(producer, times(2)).sendAsync(captor.capture());
+        assertEquals(List.of(SESSION, WakeBootstrapLanes.liteTopicFor(BOOTSTRAP, 16, SESSION)),
+                captor.getAllValues().stream().map(message -> message.getLiteTopic().orElseThrow()).toList());
+
+        assertThrows(IllegalStateException.class, () -> WakeBootstrapLanes.liteTopics(BOOTSTRAP, 0));
+        assertThrows(IllegalStateException.class, () -> WakeBootstrapLanes.liteTopics(BOOTSTRAP, -1));
+        assertThrows(IllegalStateException.class,
+                () -> WakeBootstrapLanes.liteTopics(BOOTSTRAP, WakeBootstrapLanes.MAX_SHARDS + 1));
+        assertThrows(IllegalStateException.class, () -> WakeBootstrapLanes.liteTopics("   ", 16));
     }
 }
