@@ -229,6 +229,7 @@ import {
 } from './workspace-service/index.js';
 import { registerCapabilitiesRoutes } from './routes/capabilities.js';
 import { createAgentCollaborationSettingsReader } from './server/agent-collaboration-settings.js';
+import { createAgentCollaborationEnabledFor } from './server/agent-collaboration-enabled.js';
 import {
   createHostedHarnessContract,
   HOSTED_HARNESS_WORK_URL_ENV,
@@ -1842,19 +1843,8 @@ export function createServeApp(
   const readAgentCollaborationSetting =
     createAgentCollaborationSettingsReader();
   // Process scope is fixed per server instance; workspace settings stay live.
-  const agentCollaborationEnabledByEnv =
-    process.env['QWEN_CODE_ENABLE_AGENT_COLLABORATION'] === '1';
-  const isAgentCollaborationEnabledFor = Object.assign(
-    (workspaceCwd: string): boolean => {
-      if (agentCollaborationEnabledByEnv) return true;
-      return readAgentCollaborationSetting(workspaceCwd);
-    },
-    {
-      forPass: (): ((workspaceCwd: string) => boolean) => {
-        if (agentCollaborationEnabledByEnv) return () => true;
-        return readAgentCollaborationSetting.forPass();
-      },
-    },
+  const isAgentCollaborationEnabledFor = createAgentCollaborationEnabledFor(
+    readAgentCollaborationSetting,
   );
   // `experimental.agentChainLimit` for session agents, read per use like the
   // opt-in above. Unreadable settings fall back to the default (unlimited).
