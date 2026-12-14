@@ -79,6 +79,10 @@ export type SnapshotConsumerOperation<T> = (
   resolveUnassignedIntents?: () => Promise<boolean>,
 ) => Promise<T>;
 
+export type WorkspaceSnapshotConsumerIntent = (() => void) & {
+  repoCommonDir?: string;
+};
+
 const unassignedMembershipIntents = new WeakMap<WorkspaceRegistry, number>();
 const repoMembershipIntents = new WeakMap<
   WorkspaceRegistry,
@@ -87,6 +91,11 @@ const repoMembershipIntents = new WeakMap<
 const unassignedIntentWaiters = new WeakMap<
   WorkspaceRegistry,
   Set<() => void>
+>();
+
+const retainedSnapshotRegistrations = new WeakMap<
+  WorkspaceRegistry,
+  Map<string, Map<string | undefined, Set<WorkspaceSnapshotConsumerIntent>>>
 >();
 
 function beginSnapshotMembershipIntent(registry: WorkspaceRegistry): {
@@ -147,10 +156,13 @@ function beginSnapshotMembershipIntent(registry: WorkspaceRegistry): {
 export async function acquireWorkspaceSnapshotConsumerIntent(
   registry: WorkspaceRegistry,
   workspaceCwd: string,
-): Promise<() => void> {
+): Promise<WorkspaceSnapshotConsumerIntent> {
   const intent = beginSnapshotMembershipIntent(registry);
+  const release = intent.release as WorkspaceSnapshotConsumerIntent;
   try {
-    intent.bindCommonDir(await worktreeSnapshotAnchorKey(workspaceCwd));
+    const commonDir = await worktreeSnapshotAnchorKey(workspaceCwd);
+    intent.bindCommonDir(commonDir);
+    release.repoCommonDir = commonDir;
   } catch (error) {
     if (
       !isNonGitSnapshotAnchorError(error) &&
@@ -160,7 +172,44 @@ export async function acquireWorkspaceSnapshotConsumerIntent(
       throw error;
     }
   }
-  return intent.release;
+  return release;
+}
+
+export function retainWorkspaceSnapshotConsumerIntent(
+  registry: WorkspaceRegistry,
+  workspaceCwd: string,
+  intent: WorkspaceSnapshotConsumerIntent,
+): boolean {
+  if (intent.repoCommonDir === undefined) {
+    markWorkspaceSnapshotConsumerHistoryUnavailable(registry);
+    return false;
+  }
+  let workspaces = retainedSnapshotRegistrations.get(registry);
+  if (!workspaces) {
+    workspaces = new Map();
+    retainedSnapshotRegistrations.set(registry, workspaces);
+  }
+  let repos = workspaces.get(workspaceCwd);
+  if (!repos) {
+    repos = new Map();
+    workspaces.set(workspaceCwd, repos);
+  }
+  const intents = repos.get(intent.repoCommonDir) ?? new Set();
+  intents.add(intent);
+  repos.set(intent.repoCommonDir, intents);
+  return true;
+}
+
+function releaseRetainedSnapshotRegistration(
+  registry: WorkspaceRegistry,
+  workspaceCwd: string,
+  repoCommonDir: string,
+): void {
+  const repos = retainedSnapshotRegistrations.get(registry);
+  const intents = repos?.get(workspaceCwd)?.get(repoCommonDir);
+  if (!intents) return;
+  repos?.get(workspaceCwd)?.delete(repoCommonDir);
+  for (const intent of intents) intent();
 }
 
 function waitForUnassignedSnapshotIntents(
@@ -434,7 +483,7 @@ export async function withWorkspaceSnapshotConsumerMutation<T>(
   runtime: WorkspaceRuntime,
   previousRuntime: WorkspaceRuntime | undefined,
   mutation: () => Promise<T> | T,
-  options?: { throwAfterMutation?: boolean },
+  options?: { throwAfterMutation?: boolean; registration?: boolean },
 ): Promise<T> {
   if (
     previousRuntime &&
@@ -486,7 +535,15 @@ export async function withWorkspaceSnapshotConsumerMutation<T>(
         }
       }
       snapshotHistoryUnavailable.delete(registry);
-      return mutation();
+      const result = await mutation();
+      if (options?.registration) {
+        releaseRetainedSnapshotRegistration(
+          registry,
+          runtime.workspaceCwd,
+          repoCommonDir,
+        );
+      }
+      return result;
     },
     true,
   );

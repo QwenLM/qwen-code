@@ -495,154 +495,168 @@ describe('workspace snapshot registration intents', () => {
     }
   });
 
-  test.each([
-    { declarationFails: false, expectedComplete: false },
-    { declarationFails: true, expectedComplete: true },
-  ])(
-    'keeps unregistered legacy snapshots fail-closed (declaration fails: $declarationFails)',
-    async ({ declarationFails, expectedComplete }) => {
-      root = fs.mkdtempSync(
-        path.join(os.tmpdir(), 'qwen-registration-persist-failure-'),
-      );
-      const target = makeRetentionRepo(root, 'persist-failure-primary');
-      const sessionId = '650e8400-e29b-41d4-a716-4466554400e4';
-      const base = createAnchor(target, sessionId);
-      writeSession(target, sessionId);
-      const registry = createWorkspaceRegistry([
-        { ...target.runtime, primary: true },
-      ]);
-      await withWorkspaceSnapshotConsumerMutation(
-        registry,
-        target.runtime,
-        undefined,
-        () => undefined,
-      );
-      const linkedWorkspace = path.join(root, 'unregistered-linked');
-      git(
-        target.repo,
-        target.home,
-        'worktree',
-        'add',
-        '--detach',
-        linkedWorkspace,
-      );
-      const linkedStorage = path.join(root, 'unregistered-linked-storage');
-      const linkedService = new SessionService(linkedWorkspace, {
-        runtimeBaseDir: linkedStorage,
-      });
-      const candidateRuntime: WorkspaceRuntime = {
-        ...target.runtime,
-        primary: false,
-        workspaceId: 'unregistered-linked',
-        workspaceCwd: linkedWorkspace,
-        sessionRuntimeBaseDir: linkedStorage,
-      };
-      writeSession(
-        { ...target, repo: linkedWorkspace, service: linkedService },
+  test('retains failed registration intent only for its own repository', async () => {
+    root = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-registration-persist-failure-'),
+    );
+    const target = makeRetentionRepo(root, 'persist-failure-primary');
+    const sessionId = '650e8400-e29b-41d4-a716-4466554400e4';
+    const base = createAnchor(target, sessionId);
+    writeSession(target, sessionId);
+    const registry = createWorkspaceRegistry([
+      { ...target.runtime, primary: true },
+    ]);
+    await withWorkspaceSnapshotConsumerMutation(
+      registry,
+      target.runtime,
+      undefined,
+      () => undefined,
+    );
+    const linkedWorkspace = path.join(root, 'unregistered-linked');
+    git(
+      target.repo,
+      target.home,
+      'worktree',
+      'add',
+      '--detach',
+      linkedWorkspace,
+    );
+    const linkedStorage = path.join(root, 'unregistered-linked-storage');
+    const linkedService = new SessionService(linkedWorkspace, {
+      runtimeBaseDir: linkedStorage,
+    });
+    const candidateRuntime: WorkspaceRuntime = {
+      ...target.runtime,
+      primary: false,
+      workspaceId: 'unregistered-linked',
+      workspaceCwd: linkedWorkspace,
+      sessionRuntimeBaseDir: linkedStorage,
+    };
+    writeSession(
+      { ...target, repo: linkedWorkspace, service: linkedService },
+      sessionId,
+    );
+    const legacyDir = path.dirname(
+      linkedService.getWorktreeSessionPathForArchiveState(sessionId, 'active'),
+    );
+    const legacyMeta = path.join(
+      legacyDir,
+      `${sessionId}.older.worktree-snapshot.json`,
+    );
+    const legacyTar = path.join(
+      legacyDir,
+      `${sessionId}.older.worktree-snapshot.tar.gz`,
+    );
+    fs.mkdirSync(legacyDir, { recursive: true });
+    fs.writeFileSync(path.join(root, 'legacy-payload.txt'), 'still needed\n');
+    execFileSync('tar', ['-czf', legacyTar, '-C', root, 'legacy-payload.txt']);
+    fs.writeFileSync(
+      legacyMeta,
+      `${JSON.stringify({
+        version: 3,
         sessionId,
-      );
-      const legacyDir = path.dirname(
-        linkedService.getWorktreeSessionPathForArchiveState(
-          sessionId,
-          'active',
-        ),
-      );
-      const legacyMeta = path.join(
-        legacyDir,
-        `${sessionId}.older.worktree-snapshot.json`,
-      );
-      const legacyTar = path.join(
-        legacyDir,
-        `${sessionId}.older.worktree-snapshot.tar.gz`,
-      );
-      fs.mkdirSync(legacyDir, { recursive: true });
-      fs.writeFileSync(path.join(root, 'legacy-payload.txt'), 'still needed\n');
-      execFileSync('tar', [
-        '-czf',
-        legacyTar,
-        '-C',
-        root,
-        'legacy-payload.txt',
-      ]);
-      fs.writeFileSync(
-        legacyMeta,
-        `${JSON.stringify({
-          version: 3,
-          sessionId,
-          baseCommit: base,
-          headCommit: base,
-          dirty: { tracked: 0, untracked: 1, deleted: [] },
-        })}\n`,
-        { mode: 0o600 },
-      );
-      const registrationStore = new WorkspaceRegistrationStore(
-        target.repo,
-        path.join(target.home, '.qwen'),
-      );
-      expect(
-        (
-          await registrationStore.readSnapshotConsumerHistory()
-        ).directories.some((entry) => entry.activeDir === legacyDir),
-      ).toBe(false);
-      vi.spyOn(WorkspaceRegistrationStore.prototype, 'add').mockRejectedValue(
-        new Error('registration store write refused'),
-      );
-      if (declarationFails) {
-        vi.spyOn(
-          WorkspaceRegistrationStore.prototype,
-          'recordSnapshotConsumerHistoryUnavailable',
-        ).mockRejectedValue(new Error('unavailable declaration write refused'));
-      }
-      const { app } = createApp({
-        workspaceRegistry: registry,
-        workspaceRegistrationStore: registrationStore,
-        createWorkspaceRuntime: vi.fn(async () => candidateRuntime),
-        runtimeRemoval: createRemovalController(),
-      });
+        baseCommit: base,
+        headCommit: base,
+        dirty: { tracked: 0, untracked: 1, deleted: [] },
+      })}\n`,
+      { mode: 0o600 },
+    );
+    const registrationStore = new WorkspaceRegistrationStore(
+      target.repo,
+      path.join(target.home, '.qwen'),
+    );
+    expect(
+      (await registrationStore.readSnapshotConsumerHistory()).directories.some(
+        (entry) => entry.activeDir === legacyDir,
+      ),
+    ).toBe(false);
+    const persistSpy = vi
+      .spyOn(WorkspaceRegistrationStore.prototype, 'add')
+      .mockRejectedValue(new Error('registration store write refused'));
+    const { app } = createApp({
+      workspaceRegistry: registry,
+      workspaceRegistrationStore: registrationStore,
+      createWorkspaceRuntime: vi.fn(async () => candidateRuntime),
+      runtimeRemoval: createRemovalController(),
+    });
 
-      const failedRegistration = await request(app)
-        .post('/workspaces')
-        .send({ cwd: linkedWorkspace, persist: true });
-      expect(failedRegistration.status).toBe(500);
+    const failedRegistration = await request(app)
+      .post('/workspaces')
+      .send({ cwd: linkedWorkspace, persist: true });
+    expect(failedRegistration.status).toBe(500);
+    expect(
+      (await registrationStore.readSnapshotConsumerHistory()).complete,
+    ).toBe(true);
 
-      await withWorkspaceSnapshotConsumers(
-        registry,
-        target.repo,
-        async (directories, canUnanchor) => {
-          expect(directories).toBeUndefined();
-          expect(canUnanchor()).toBe(false);
+    await withWorkspaceSnapshotConsumers(
+      registry,
+      target.repo,
+      async (directories, canUnanchor) => {
+        expect(directories).not.toContain(legacyDir);
+        expect(canUnanchor()).toBe(false);
+      },
+    );
+    await expect(
+      deleteDaemonSessions({
+        sessionIds: [sessionId],
+        service: target.service,
+        bridge: {
+          closeSession: async () => undefined,
+          deleteSessionAttachments: async () => undefined,
         },
-      );
-      await expect(
-        deleteDaemonSessions({
-          sessionIds: [sessionId],
-          service: target.service,
-          bridge: {
-            closeSession: async () => undefined,
-            deleteSessionAttachments: async () => undefined,
-          },
-          coordinator: new SessionArchiveCoordinator((repo, operation) =>
-            withWorkspaceSnapshotConsumers(registry, repo, operation),
-          ),
-          runtimeWorkspaceCwd: target.repo,
-        }),
-      ).resolves.toMatchObject({ removed: [sessionId] });
-      expect(readRef(target.repo, target.home, sessionId)).toBe(base);
-      expect(
-        (await registrationStore.readSnapshotConsumerHistory()).complete,
-      ).toBe(expectedComplete);
-      expect(fs.statSync(legacyMeta).isFile()).toBe(true);
-      expect(fs.statSync(legacyTar).isFile()).toBe(true);
-      git(
-        target.repo,
-        target.home,
-        'reflog',
-        'expire',
-        '--expire=now',
-        '--all',
-      );
-      git(target.repo, target.home, 'gc', '--aggressive', '--prune=now');
-      expect(readRef(target.repo, target.home, sessionId)).toBe(base);
-    },
-  );
+        coordinator: new SessionArchiveCoordinator((repo, operation) =>
+          withWorkspaceSnapshotConsumers(registry, repo, operation),
+        ),
+        runtimeWorkspaceCwd: target.repo,
+      }),
+    ).resolves.toMatchObject({ removed: [sessionId] });
+    expect(readRef(target.repo, target.home, sessionId)).toBe(base);
+    expect(
+      (await registrationStore.readSnapshotConsumerHistory()).complete,
+    ).toBe(true);
+    expect(fs.statSync(legacyMeta).isFile()).toBe(true);
+    expect(fs.statSync(legacyTar).isFile()).toBe(true);
+
+    const other = makeRetentionRepo(root, 'independent-other');
+    const otherSessionId = '650e8400-e29b-41d4-a716-4466554400e5';
+    createAnchor(other, otherSessionId);
+    writeSession(other, otherSessionId);
+    await expect(
+      deleteDaemonSessions({
+        sessionIds: [otherSessionId],
+        service: other.service,
+        bridge: {
+          closeSession: async () => undefined,
+          deleteSessionAttachments: async () => undefined,
+        },
+        coordinator: new SessionArchiveCoordinator((repo, operation) =>
+          withWorkspaceSnapshotConsumers(registry, repo, operation),
+        ),
+        runtimeWorkspaceCwd: other.repo,
+      }),
+    ).resolves.toMatchObject({ removed: [otherSessionId] });
+    expect(readRef(other.repo, other.home, otherSessionId)).toBe('');
+
+    persistSpy.mockRestore();
+    const retry = await request(app)
+      .post('/workspaces')
+      .send({ cwd: linkedWorkspace, persist: true });
+    expect(retry.status).toBe(201);
+    const history = await registrationStore.readSnapshotConsumerHistory();
+    expect(history.complete).toBe(true);
+    expect(
+      history.directories.some((entry) => entry.activeDir === legacyDir),
+    ).toBe(true);
+    await withWorkspaceSnapshotConsumers(
+      registry,
+      target.repo,
+      async (directories, canUnanchor) => {
+        expect(directories).toContain(legacyDir);
+        expect(canUnanchor()).toBe(true);
+      },
+    );
+    git(target.repo, target.home, 'reflog', 'expire', '--expire=now', '--all');
+    git(target.repo, target.home, 'gc', '--aggressive', '--prune=now');
+    expect(readRef(target.repo, target.home, sessionId)).toBe(base);
+  });
 });

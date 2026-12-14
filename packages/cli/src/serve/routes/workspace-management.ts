@@ -56,8 +56,9 @@ import {
 } from '../managed-scratch-workspace.js';
 import {
   acquireWorkspaceSnapshotConsumerIntent,
-  markWorkspaceSnapshotConsumerHistoryUnavailable,
+  retainWorkspaceSnapshotConsumerIntent,
   withWorkspaceSnapshotConsumerMutation,
+  type WorkspaceSnapshotConsumerIntent,
 } from '../workspace-runtime-storage.js';
 import {
   NativeDirectoryPickerUnavailableError,
@@ -1840,7 +1841,7 @@ export function registerWorkspaceManagementRoutes(
 
       inFlight.set(canonical, 'addition');
       operationStarted();
-      let releaseConsumerIntent: (() => void) | undefined;
+      let releaseConsumerIntent: WorkspaceSnapshotConsumerIntent | undefined;
       let persistenceFailed = false;
       try {
         releaseConsumerIntent = await acquireWorkspaceSnapshotConsumerIntent(
@@ -1867,16 +1868,17 @@ export function registerWorkspaceManagementRoutes(
                 if (
                   !(err instanceof WorkspaceRegistrationStoreCommittedError)
                 ) {
-                  // This failure precedes directory recording. Once the
-                  // registration intent ends, primary-only history is not proof
-                  // that the candidate has no snapshot requiring preservation.
-                  markWorkspaceSnapshotConsumerHistoryUnavailable(
-                    workspaceRegistry,
-                  );
-                  try {
-                    await workspaceRegistrationStore!.recordSnapshotConsumerHistoryUnavailable();
-                  } catch {
-                    // The in-memory marker still keeps anchor release fail-closed.
+                  // This failure precedes directory recording. Retain the
+                  // candidate's repository-scoped intent instead of letting it
+                  // disappear, without invalidating other repositories' history.
+                  if (
+                    retainWorkspaceSnapshotConsumerIntent(
+                      workspaceRegistry,
+                      canonical,
+                      releaseConsumerIntent!,
+                    )
+                  ) {
+                    releaseConsumerIntent = undefined;
                   }
                   throw err;
                 }
@@ -1914,6 +1916,7 @@ export function registerWorkspaceManagementRoutes(
                   runtime,
                   undefined,
                   () => workspaceRegistry.add(runtime),
+                  { registration: true },
                 ),
             );
             await retireForgottenWorkspaceClaims(runtime);
