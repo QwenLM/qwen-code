@@ -5,12 +5,12 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  OutputFormat,
-  type ChatRecordingFailureEvent,
-  type ChatRecordingFailureListener,
-  type Config,
+import type {
+  ChatRecordingFailureEvent,
+  ChatRecordingFailureListener,
+  Config,
 } from '@qwen-code/qwen-code-core';
+import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
 import type { JsonOutputAdapterInterface } from './io/BaseJsonOutputAdapter.js';
 import {
   createChatRecordingFailureSystemMessage,
