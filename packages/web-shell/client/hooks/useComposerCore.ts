@@ -88,8 +88,8 @@ import {
 } from '../hooks/useInputHistory';
 import { useRemoteInputHistory } from './useRemoteInputHistory';
 import type { DaemonInputHistoryKind } from '../daemon/workspace/types';
-import { selectShellHistoryQuickCommands } from '../utils/shellHistoryQuick';
 import { resolveShellKind } from './shell-path-escape';
+import { useShellHistoryQuickItems } from './useShellHistoryQuickItems';
 import { MAX_INPUT_HISTORY_ENTRY_CHARS } from '@qwen-code/qwen-code-core/utils/input-history.js';
 import type { RankedInputHistoryMatch } from '../utils/inputHistoryTypes';
 import {
@@ -3736,24 +3736,6 @@ export function useComposerCore(
       : promptHistoryFallbackStorageKey,
     shellRemoteHistoryEnabled,
   );
-  const [shellHistoryRevision, setShellHistoryRevision] = useState(0);
-  const getShellHistoryItems = shellHistory.getItems;
-  const shellHistoryQuickItems = useMemo(
-    () =>
-      shellModeEnabled && shellMode && !hasContent
-        ? selectShellHistoryQuickCommands(getShellHistoryItems())
-        : [],
-    // Revision is the invalidation token for the mutable ref-backed store;
-    // getItems is identity-stable and cannot trigger this memo on its own.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [
-      getShellHistoryItems,
-      hasContent,
-      shellHistoryRevision,
-      shellMode,
-      shellModeEnabled,
-    ],
-  );
 
   const { endNavigation } = promptHistory;
   const historyActionsRef = useRef(promptHistory);
@@ -3802,13 +3784,16 @@ export function useComposerCore(
     [],
   );
 
-  const handleInputHistoryChanged = useCallback(
-    (kind: DaemonInputHistoryKind) => {
-      if (kind === 'shell') setShellHistoryRevision((revision) => revision + 1);
-      refreshSearchMatchesIfOpen(kind);
-    },
-    [refreshSearchMatchesIfOpen],
-  );
+  const {
+    quickItems: shellHistoryQuickItems,
+    handleHistoryChanged: handleInputHistoryChanged,
+  } = useShellHistoryQuickItems({
+    history: shellHistory,
+    shellModeEnabled,
+    shellMode,
+    hasContent,
+    onHistoryChanged: refreshSearchMatchesIfOpen,
+  });
 
   const { syncRemoteHistoryRef, toggleHistoryPin, deleteHistoryEntry } =
     useRemoteInputHistory({
