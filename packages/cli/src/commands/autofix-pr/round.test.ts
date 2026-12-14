@@ -837,12 +837,15 @@ describe('autofix-pr round helpers', () => {
           makeReplyOutcome({
             resolvedThreads: ['PRRT_1'],
             resolveSkipped: [{ replyTo: 1002, reason: 'head_mismatch' }],
+            skipped: 2,
+            ignoredChecks: 1,
           }),
         )
         .mockReturnValueOnce(
           makeReplyOutcome({
             posted: [],
-            skipped: 1,
+            skipped: 3,
+            ignoredChecks: 1,
             handledCommentIds: 0,
             resolvedThreads: ['PRRT_2'],
             resolveSkipped: [{ replyTo: 1001, reason: 'already_resolved' }],
@@ -865,6 +868,12 @@ describe('autofix-pr round helpers', () => {
         reply: {
           resolvedThreads: ['PRRT_1', 'PRRT_2'],
           resolveSkipped: [{ replyTo: 1001, reason: 'already_resolved' }],
+          // The second pass counts the first one's own posts and checks again:
+          // summing would report this fresh round as having skipped 5 and
+          // ignored 2 it never saw. The `handled*` counters do sum.
+          skipped: 2,
+          ignoredChecks: 1,
+          handledCommentIds: 1,
         },
       });
     });
@@ -1297,6 +1306,98 @@ describe('autofix-pr round helpers', () => {
         status: 'unavailable',
         reason: expect.stringMatching(/time budget/),
       });
+    });
+
+    it('admits a resolve retry only with time for a full pass, not merely time left', async () => {
+      const planPath = join(root, '.qwen', 'tmp', 'autofix-pr-12-plan.json');
+      mocks.runSync.mockReturnValue({
+        synced: true,
+        moved: false,
+        headSha: HEAD,
+      });
+      mocks.runPush.mockReturnValue({
+        pushed: true,
+        sha: NEW_HEAD,
+        pushes: 1,
+        maxPushes: 20,
+      });
+      mocks.runReply.mockImplementation(() => {
+        // Five seconds left: past zero, below one full pass.
+        vi.setSystemTime(start + CAP_MS - SAFETY_MS - 5_000);
+        return makeReplyOutcome({
+          resolveSkipped: [{ replyTo: 1002, reason: 'head_mismatch' }],
+        });
+      });
+
+      const outcome = await runRoundFinish({ pr: 12, planPath });
+
+      expect(mocks.runReply).toHaveBeenCalledTimes(1);
+      expect(outcome.resolveRetried).toBeUndefined();
+      expect(outcome.reply?.resolvedThreads).toEqual(['PRRT_1']);
+    });
+
+    it('does not start the resolve retry once the backoff spent the pass it needed', async () => {
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] });
+      vi.setSystemTime(start);
+      vi.stubEnv('AUTOFIX_PR_RETRY_DELAY_MS', '2000');
+      const planPath = join(root, '.qwen', 'tmp', 'autofix-pr-12-plan.json');
+      mocks.runSync.mockReturnValue({
+        synced: true,
+        moved: false,
+        headSha: HEAD,
+      });
+      mocks.runPush.mockReturnValue({
+        pushed: true,
+        sha: NEW_HEAD,
+        pushes: 1,
+        maxPushes: 20,
+      });
+      mocks.runReply.mockImplementation(() => {
+        // A second more than one pass: admitted before the backoff, not after.
+        vi.setSystemTime(start + CAP_MS - SAFETY_MS - 31_000);
+        return makeReplyOutcome({
+          resolveSkipped: [{ replyTo: 1002, reason: 'head_mismatch' }],
+        });
+      });
+
+      const pending = runRoundFinish({ pr: 12, planPath });
+      await vi.advanceTimersByTimeAsync(2_000);
+      const outcome = await pending;
+
+      expect(mocks.runReply).toHaveBeenCalledTimes(1);
+      expect(outcome.resolveRetried).toBeUndefined();
+      expect(outcome.reply?.resolvedThreads).toEqual(['PRRT_1']);
+    });
+
+    it('keeps the pushed sha and claims no retry when the call has no time for one', async () => {
+      const planPath = join(root, '.qwen', 'tmp', 'autofix-pr-12-plan.json');
+      mocks.runSync.mockReturnValue({
+        synced: true,
+        moved: false,
+        headSha: HEAD,
+      });
+      mocks.runPush.mockReturnValue({
+        pushed: true,
+        sha: NEW_HEAD,
+        pushes: 3,
+        maxPushes: 20,
+      });
+      mocks.runReply.mockImplementation(() => {
+        vi.setSystemTime(start + CAP_MS - SAFETY_MS - 5_000);
+        throw new Error('gh: HTTP 502');
+      });
+
+      const outcome = await runRoundFinish({ pr: 12, planPath });
+
+      expect(mocks.runReply).toHaveBeenCalledTimes(1);
+      expect(outcome).toMatchObject({
+        phase: 'reply_failed',
+        pushed: true,
+        sha: NEW_HEAD,
+        pushes: 3,
+        replied: false,
+      });
+      expect(outcome.postRetried).toBeUndefined();
     });
   });
 

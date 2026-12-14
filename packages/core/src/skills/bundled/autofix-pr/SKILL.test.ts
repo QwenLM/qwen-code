@@ -175,6 +175,13 @@ describe('bundled autofix-pr skill', () => {
     ).resolves.toBe('allow');
 
     const { config } = loadSkill();
+    // The flow list carries the one-shot initial schedule itself, verbatim.
+    // A rewrite that drops or renames this token would leave the first
+    // schedule after `prepare` prompting again, which is the friction the
+    // one-shot exists to remove.
+    expect(config.allowedTools).toContain(
+      'autofix_pr(command:schedule,watch:initial)',
+    );
     // The start confirmation must show: a session allow rule would answer
     // ask_user_question without its dialog.
     expect(config.allowedTools).not.toContain('ask_user_question');

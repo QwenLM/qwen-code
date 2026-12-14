@@ -30,13 +30,25 @@ const mocks = vi.hoisted(() => {
       _options?: { timeoutMs?: number },
     ): Promise<string> => '',
   );
+  // The listing keeps the bound it was called with: `gh` alone would drop
+  // the options, and the listing's bound is the one a composite inherits.
+  const listing = vi.fn(
+    (args: string[], _options?: { timeoutMs?: number }): string => gh(...args),
+  );
   const ghAsync = vi.fn(
     (args: string[], options?: { timeoutMs?: number }): Promise<string> =>
       args.some((a) => a.includes('/jobs?per_page'))
-        ? Promise.resolve(gh(...args))
+        ? Promise.resolve(listing(args, options))
         : log(args, options),
   );
-  return { gh, log, ghAsync, root: '', stdout: vi.fn((_line: string) => {}) };
+  return {
+    gh,
+    listing,
+    log,
+    ghAsync,
+    root: '',
+    stdout: vi.fn((_line: string) => {}),
+  };
 });
 
 vi.mock('../review/lib/gh.js', async (importOriginal) => ({
@@ -179,6 +191,7 @@ describe('runCiLog', () => {
     mocks.log.mockReset();
     // The router keeps its implementation; only its calls are per-test.
     mocks.ghAsync.mockClear();
+    mocks.listing.mockClear();
     mocks.stdout.mockReset();
   });
 
@@ -321,6 +334,31 @@ describe('runCiLog', () => {
     }
     // The second wave (id 405) starts after the clock moved.
     expect(bounds.at(-1)!).toBeLessThanOrEqual(8 * 60_000 - advanced);
+  });
+
+  it('bounds the run listing by the deadline a composite hands it, not by its own budget', async () => {
+    const now = vi.spyOn(Date, 'now');
+    const clock = 1_000_000;
+    now.mockImplementation(() => clock);
+    mocks.gh.mockReturnValue(
+      JSON.stringify({ id: 9, name: 'Job-9', conclusion: 'failure' }),
+    );
+    mocks.log.mockResolvedValue('boom');
+    const listingBound = () =>
+      (mocks.listing.mock.calls.at(-1)![1] as { timeoutMs: number }).timeoutMs;
+    try {
+      // A composite that spent all but twenty seconds of its call: listing
+      // the jobs of a large run must not take a fresh eight minutes here.
+      await fetchCiLog(7, 456, 200, undefined, undefined, clock + 20_000);
+      expect(listingBound()).toBe(20_000);
+
+      // Control: called on its own it keeps its own budget, so the bound
+      // above is the inherited deadline's doing and not a constant.
+      await fetchCiLog(7, 456, 200);
+      expect(listingBound()).toBe(8 * 60_000);
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('still writes the log with job-<id> names when the snapshot cannot be read', async () => {

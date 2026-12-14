@@ -432,8 +432,8 @@ describe('the watch-state scan both readers share', () => {
       'tmp',
       'autofix-pr-12-state.json',
     );
-    const probe = () =>
-      probeRoundBeginSkip(makeConfig(), 12, undefined, signal());
+    const probe = (task?: string) =>
+      probeRoundBeginSkip(makeConfig(), 12, task, signal());
     const inspect = () =>
       inspectConfirmedWatch(makeConfig(), preparedBase(), signal());
 
@@ -498,6 +498,25 @@ describe('the watch-state scan both readers share', () => {
     });
     expect(await probe()).toBeNull();
     expect(await inspect()).toEqual({ ok: true });
+
+    // Both directions of the comparison that selects the skip: the task that
+    // woke the round is the watch's own, so the round goes on; a different one
+    // replaced it. An unconditional `task_replaced` would have every round
+    // delete a live watch's task, and no arm above passes a task at all.
+    expect(await probe('aaaaaaaaaaaa')).toBeNull();
+    expect(await probe('bbbbbbbbbbbb')).toMatchObject({
+      action: 'skip',
+      reason: 'task_replaced',
+      pr: 12,
+    });
+    // The CLI's `assertWatching` refuses a supplied task against a state with
+    // no watch at all; the preflight answers the same.
+    writeWatchState();
+    expect(await probe('aaaaaaaaaaaa')).toMatchObject({
+      action: 'skip',
+      reason: 'task_replaced',
+    });
+    expect(await probe()).toBeNull();
 
     // Every other field the preflight decides on follows the same rule: a
     // value the CLI's reader refuses must not select a skip reason.

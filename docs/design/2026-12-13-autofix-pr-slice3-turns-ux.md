@@ -105,8 +105,11 @@ Implemented in `packages/cli/src/commands/autofix-pr/round.ts`:
 composite prints nothing until its last line. Each stage budget was sized for a
 call of its own (`sync` 3 min of submodule fetch, `snapshot` 8 min of reply
 checks, `ci-log` 8 min, `push` 9 min), so chaining them overran the cap. Both
-composites now compute `Date.now() + 600_000 - 30_000` on their first line and
-pass it down: `runSync(..., deadlineMs)` caps the submodule fetch,
+composites now compute `Date.now() + AUTOFIX_PR_TIMEOUT_MS - 30_000` on their
+first line — the cap is imported from the tool that owns the kill, never copied
+as a literal, so lowering the owner cannot leave the composites budgeting a
+call they no longer get — and pass it down: `runSync(..., deadlineMs)` caps the
+submodule fetch,
 `takeSnapshot({..., deadlineMs})` caps the reply check through
 `ReplyCheck.deadlineMs`, `fetchCiLog` gets
 `min(deadline, now + CI_LOG_BUDGET_MS)` and its run-listing branch is bounded by
@@ -115,7 +118,17 @@ the same budget, `runPush(..., deadlineMs)` caps the git push timeout, and
 skipped, not killed: `round-begin` answers `action: "budget"` with the sync it
 finished, a run whose fetch no longer fits is recorded `unavailable` with that
 reason, and `round-finish` answers `phase: "budget"` carrying `pushed`/`sha` so
-a landed push is never repeated. Retries only run while time remains.
+a landed push is never repeated. A retry is a second full `reply` pass, so it is
+admitted only with at least `RETRY_PASS_MIN_MS` (30 s) left: an estimate of what
+one pass needs to re-read the PR and its candidate threads, not a bound on it —
+`reply`'s own posting and resolve calls are not yet capped by the deadline they
+are handed. The backoff is clamped by that deadline and the admission re-checked
+after it, and `postRetried` is reported only when a second pass actually ran.
+The merged reply keeps the first pass's `skipped` and `ignoredChecks`: those
+count plan entries against the state each pass started from, so summing them
+would report a fresh round as having skipped the replies it just posted, while
+`handledCommentIds` and `handledChecks` count only ids fresh against persisted
+state and do sum.
 
 1. **Local state & ownership validation**: `requireState` → `assertWatching` →
    `assertNoFixInFlight`. Rejects `--discard` immediately when
@@ -262,6 +275,18 @@ Implemented in `packages/cli/src/commands/autofix-pr/round.ts`:
      invocation records a read-only `roundBeginSkip` payload and returns
      `'allow'`; `execute()` returns that JSON immediately **without spawning
      any subprocess**.
+   - Every skip payload is `{action, reason, pr}` and nothing else. The state's
+     own strings are workspace-derived free text — `ended.reason` is whatever
+     `cleanup` wrote (a branch held by another checkout, uncommitted changes),
+     not a closed enum — and relaying them verbatim would hand a process that
+     can write the clone's `.qwen/tmp` a prompt-free line into the model's
+     context. The skill selects each answer by `reason` alone, so those fields
+     carry no contract value; the fix-marker reader returns only its boolean.
+   - `execute()` consumes the one-shot `watch:initial` grant **before** it
+     returns that payload, in the same place and under the same
+     `INITIAL_SCHEDULE_REVOKE_COMMANDS` set as the helper the skip stands in
+     for: a round that surfaced workspace text with no prompt must not leave
+     the grant armed for a later `schedule`.
    - The freshness predicate is bound-for-bound equivalent to the CLI's
      `freshAttempt`, including the mtime upper bound
      (`mtimeMs <= now + FIX_CLOCK_SKEW_MS`): without it an ahead-of-clock mtime
@@ -307,8 +332,18 @@ Implemented in `packages/cli/src/commands/autofix-pr/round.ts`:
      receive it.
    - `consumeInitialSchedule(sessionId, pr)` revokes the flag immediately before
      executing `schedule` **or any round helper** (`round-begin`, `round-finish`,
-     `snapshot`, `ci-log`, `sync`, `push`, `reply`, `rerun`, `fix-end`), as well
-     as on `cleanup`, session reset, or watch replacement.
+     `snapshot`, `ci-log`, `sync`, `push`, `reply`, `rerun`, `fix-end`), the
+     read-only `round-begin` skip included, as well as on `cleanup`, session
+     reset, or watch replacement. Consumption is before the spawn, fail-closed:
+     a helper that failed still burned the grant.
+   - **Deliberate residual**: `status` is not in that set. It prints `ended` and
+     `needsHuman` from the same state file, and in the resume flow it runs while
+     the grant is armed; adding it would re-prompt the legitimate
+     resume-then-`schedule` flow the one-shot exists to make frictionless. The
+     skip path no longer relays any of that text, but `status`'s own output is
+     the CLI's and is relayed as it stands. Closing that surface means either
+     the revoke-set trade-off above or bounding the CLI's `status` output,
+     neither of which this slice takes.
    - `autofixPrWatchMatch` returns `'initial'` for `command: 'schedule'` only
      when `watchConfirmed && hasInitialSchedule`. `SKILL.md` allows
      `autofix_pr(command:schedule,watch:initial)`, eliminating the redundant
@@ -404,7 +439,17 @@ entry-points design (`2026-11-28-web-shell-autofix-pr-entry-points.md`):
    `request_failed` and `graphql_error` get one call), `reply_failed` push
    preservation and its `pushed: false` form under `--skip-push`, and coded
    refusal mapping, and the direct job-id cap in both directions (100 ids
-   forwarded, 101 falling back to the run listing).
+   forwarded, 101 falling back to the run listing). The three consumers of the
+   composite deadline are pinned at their own producers rather than through the
+   composite's mocks: `snapshot.reply-check-deadline.test.ts` (a reply check
+   whose deadline has passed asks nothing, with a generous-deadline control
+   that does), `ci-log.test.ts` (the run listing's `timeoutMs` is the inherited
+   deadline, with the own-budget control), and `reply.deadline.test.ts` (the
+   deadline reaches the reply check `fetchPrData` is handed, and is absent when
+   none was given). `round.test.ts` pins both retry admissions — time left but
+   below one full pass, and the backoff spending the pass it needed — that
+   `postRetried` is absent when no second pass ran, and that the merged counters
+   report the first pass's `skipped` and `ignoredChecks`.
 2. CLI integration tests (`packages/cli/src/commands/autofix-pr/chain.integration.test.ts`):
    real temporary git clone + bare remote end-to-end chain through `prepare` →
    `round-begin` → commit → `round-finish` in both worktree mode (leftover
@@ -436,7 +481,17 @@ entry-points design (`2026-11-28-web-shell-autofix-pr-entry-points.md`):
    the same planted shapes for both readers (preflight defers, inspection
    denies, absence stays absence), and `reply.resolve-transient.test.ts`
    stamps a both-attempts 502 resolve failure `transient: true` at its
-   producer. The composite tool-layer suite lives in
+   producer. The skip path is pinned on both halves: its payload is exactly
+   `{action, reason, pr}`, with a planted `ended.reason` never appearing in it,
+   and it consumes `watch:initial` — read back through the match once the watch
+   is active again — as does a helper whose subprocess failed, since
+   consumption is before the spawn. The task comparison is pinned in both
+   directions (`probe('aaaaaaaaaaaa')` against `watch.task: 'aaaaaaaaaaaa'`
+   stays null, `'bbbbbbbbbbbb'` answers `task_replaced`), including a state with
+   no `watch` at all, which the CLI's `assertWatching` also refuses.
+   `SKILL.test.ts` pins the flow-list token
+   `autofix_pr(command:schedule,watch:initial)` verbatim. The composite
+   tool-layer suite lives in
    `autofix-pr.round-helpers.test.ts` and the transient stamp in
    `reply.resolve-transient.test.ts`, both siblings reusing the existing
    fixtures, so `autofix-pr.test.ts` stays under the test-size ceiling

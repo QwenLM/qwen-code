@@ -1209,16 +1209,20 @@ class AutofixPrInvocation extends BaseToolInvocation<
         error: { message, type: ToolErrorType.EXECUTION_DENIED },
       };
     }
-    if (this.roundBeginSkip) {
-      const out = JSON.stringify(this.roundBeginSkip);
-      return { llmContent: out, returnDisplay: out };
-    }
     const sessionId = this.config.getSessionId();
     if (
       this.params.pr !== undefined &&
       INITIAL_SCHEDULE_REVOKE_COMMANDS.has(this.params.command)
     ) {
       consumeInitialSchedule(sessionId, this.params.pr);
+    }
+    // The skip stands in for the helper, so it burns the one-shot grant the
+    // same way and in the same place: its payload is workspace-derived text
+    // the model reads with no prompt, and a round that surfaced it must not
+    // leave `watch:initial` armed for a later `schedule`.
+    if (this.roundBeginSkip) {
+      const out = JSON.stringify(this.roundBeginSkip);
+      return { llmContent: out, returnDisplay: out };
     }
     if (this.params.pr !== undefined && this.params.command !== 'status') {
       await settleBackgroundFix({ pr: this.params.pr });

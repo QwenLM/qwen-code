@@ -12,6 +12,7 @@
 //   short-backoff retry for transient post or thread-resolution errors.
 
 import type { CommandModule } from 'yargs';
+import { AUTOFIX_PR_TIMEOUT_MS } from '@qwen-code/qwen-code-core/tools/autofix-pr.js';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
 import {
   CI_LOG_BUDGET_MS,
@@ -41,16 +42,27 @@ import { runSync, type SyncOutcome } from './sync.js';
 const EXCERPT_MAX_CHARS = 200;
 const MAX_SUMMARY_EVENTS = 100;
 /**
- * The tool kills a helper at `AUTOFIX_PR_TIMEOUT_MS`
- * (`packages/core/src/tools/autofix-pr.ts`) and returns only what already
- * streamed — and a composite prints nothing until its last line. Every stage
- * budget was sized for a call of its own, so a composite derives one absolute
- * deadline and caps each stage by what the call has left, answering with what
- * it finished rather than being killed mid-stage.
+ * The tool kills a helper at `AUTOFIX_PR_TIMEOUT_MS` and returns only what
+ * already streamed — and a composite prints nothing until its last line.
+ * Every stage budget was sized for a call of its own, so a composite derives
+ * one absolute deadline and caps each stage by what the call has left,
+ * answering with what it finished rather than being killed mid-stage. The cap
+ * is the owner's own constant, never a copy of it: a copy would go on
+ * budgeting ten minutes after the owner was lowered, and no stage would reach
+ * its budget answer before the kill.
  */
-const TOOL_CALL_CAP_MS = 600_000;
+const TOOL_CALL_CAP_MS = AUTOFIX_PR_TIMEOUT_MS;
 /** Left for writing the answer and for the tool's own overhead. */
 const ROUND_SAFETY_MS = 30_000;
+/**
+ * The least time a second full `reply` pass is admitted with. A pass re-reads
+ * the PR and every candidate thread before it resolves anything, so one
+ * admitted with less cannot finish even those reads, and the composite would
+ * be killed with its answer — the pushed SHA included — unprinted. An estimate
+ * of that floor, not a bound on the pass: `reply`'s own posting and resolve
+ * calls are not yet capped by the deadline it is handed.
+ */
+const RETRY_PASS_MIN_MS = 30_000;
 const BUDGET_REASON =
   'the round used its call time budget; run the remaining helper in a fresh call';
 const DEFAULT_POST_RETRY_DELAY_MS = 1_500;
@@ -687,17 +699,28 @@ function isRetryableReplyError(err: unknown): boolean {
   return err.code === 'busy';
 }
 
+/** Whether the call still has time for another full `reply` pass. */
+function timeForPass(deadline: number): boolean {
+  return deadline - Date.now() >= RETRY_PASS_MIN_MS;
+}
+
 function mergeReplyOutcomes(
   first: ReplyOutcome,
   second: ReplyOutcome,
 ): ReplyOutcome {
   return {
     posted: [...first.posted, ...second.posted],
-    skipped: first.skipped + second.skipped,
+    // `skipped` and `ignoredChecks` count plan entries against the state each
+    // pass started from, so the second pass counts the first one's own posts
+    // and checks again. Summing them would report a fresh round that posted N
+    // replies as having skipped N it never saw; the first pass's view is the
+    // one that describes this invocation. The `handled*` counters count only
+    // ids fresh against persisted state, so those do sum.
+    skipped: first.skipped,
     adopted: first.adopted + second.adopted,
     handledCommentIds: first.handledCommentIds + second.handledCommentIds,
     handledChecks: first.handledChecks + second.handledChecks,
-    ignoredChecks: first.ignoredChecks + second.ignoredChecks,
+    ignoredChecks: first.ignoredChecks,
     summarySkipped: first.summarySkipped && second.summarySkipped,
     resolvedThreads: [
       ...new Set([...first.resolvedThreads, ...second.resolvedThreads]),
@@ -847,18 +870,17 @@ export async function runRoundFinish(
     firstReply = runReply(replyArgs);
   } catch (err) {
     if (!isRetryableReplyError(err)) return replyFailed(err, false);
-    postRetried = true;
+    if (!timeForPass(deadline)) return replyFailed(err, false);
     // The backoff itself spends the call's time: never sleep past the
     // deadline the answer has to be written by.
-    if (Date.now() < deadline) {
-      await sleep(
-        Math.min(
-          retryDelayMs(DEFAULT_POST_RETRY_DELAY_MS),
-          deadline - Date.now(),
-        ),
-      );
-    }
-    if (Date.now() >= deadline) return replyFailed(err, true);
+    await sleep(
+      Math.min(
+        retryDelayMs(DEFAULT_POST_RETRY_DELAY_MS),
+        deadline - Date.now(),
+      ),
+    );
+    if (!timeForPass(deadline)) return replyFailed(err, false);
+    postRetried = true;
     try {
       firstReply = runReply(replyArgs);
     } catch (retryErr) {
@@ -870,9 +892,11 @@ export async function runRoundFinish(
   let resolveRetried = false;
   let resolveRetryError: string | undefined;
 
+  // A retry is a second full pass: it only runs while the call still has
+  // time for one, and the first pass's result is never lost either way.
   if (
     firstReply.resolveSkipped.some(isRetryableResolveSkip) &&
-    Date.now() < deadline
+    timeForPass(deadline)
   ) {
     await sleep(
       Math.min(
@@ -880,9 +904,7 @@ export async function runRoundFinish(
         deadline - Date.now(),
       ),
     );
-    // A retry is a second full pass: it only runs while the call still has
-    // time for one, and the first pass's result is never lost either way.
-    if (Date.now() < deadline) {
+    if (timeForPass(deadline)) {
       resolveRetried = true;
       try {
         const secondReply = runReply(replyArgs);

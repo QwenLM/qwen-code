@@ -697,36 +697,42 @@ const FIX_MAX_AGE_MS = 255 * 60_000;
 const FIX_CLOCK_SKEW_MS = 60_000;
 const FIX_ATTEMPT_RE = /^[0-9a-f]{12}$/;
 
-function readFreshFixMarker(
+/**
+ * Whether a fix of this watch is live in the worktree. Only the answer is
+ * relayed: the marker's own strings are workspace-derived free text, and the
+ * skill selects its `fix_in_flight` answer by that reason alone.
+ */
+function hasFreshFixMarker(
   root: string,
   pr: number,
   now = Date.now(),
-): { attempt: string; startedAt: string; fresh: true } | null {
+): boolean {
   const fixPath = path.join(root, '.qwen', 'tmp', `autofix-pr-${pr}-fix.json`);
-  if (redirectedAncestor(fixPath, root) !== null) return null;
+  if (redirectedAncestor(fixPath, root) !== null) return false;
   let st;
   try {
     st = lstatSync(fixPath);
   } catch {
-    return null;
+    return false;
   }
-  if (!st.isFile() || st.isSymbolicLink()) return null;
+  if (!st.isFile() || st.isSymbolicLink()) return false;
   // Same bounds as the CLI's `freshAttempt`: a marker whose mtime lies ahead
   // of this clock is not a live fix. Without the upper bound `now - mtime`
   // goes negative, the probe would answer `fix_in_flight` on every tick, and
   // no helper would ever get to clear the marker.
-  if (st.mtimeMs > now + FIX_CLOCK_SKEW_MS) return null;
-  if (now - st.mtimeMs > FIX_FRESH_MS) return null;
+  if (st.mtimeMs > now + FIX_CLOCK_SKEW_MS) return false;
+  if (now - st.mtimeMs > FIX_FRESH_MS) return false;
   const read = readRegularFileUtf8(fixPath, MAX_STATE_BYTES);
-  if (read.kind !== 'ok') return null;
+  if (read.kind !== 'ok') return false;
   let parsed: unknown;
   try {
     parsed = JSON.parse(read.content);
   } catch {
-    return null;
+    return false;
   }
-  if (typeof parsed !== 'object' || parsed === null) return null;
+  if (typeof parsed !== 'object' || parsed === null) return false;
   const v = parsed as Record<string, unknown>;
+  // The same shapes the CLI's `isFixAttempt` requires of the marker it wrote.
   if (
     v['version'] !== 1 ||
     typeof v['attempt'] !== 'string' ||
@@ -735,7 +741,7 @@ function readFreshFixMarker(
     typeof v['head'] !== 'string' ||
     typeof v['startedAt'] !== 'string'
   ) {
-    return null;
+    return false;
   }
   const started = Date.parse(v['startedAt']);
   if (
@@ -743,9 +749,9 @@ function readFreshFixMarker(
     started > now + FIX_CLOCK_SKEW_MS ||
     now - started >= FIX_MAX_AGE_MS
   ) {
-    return null;
+    return false;
   }
-  return { attempt: v['attempt'], startedAt: v['startedAt'], fresh: true };
+  return true;
 }
 
 /** A watch-state file one of the clone's roots holds for the PR. */
@@ -845,8 +851,13 @@ export async function probeRoundBeginSkip(
     return { action: 'skip', reason: 'not_prepared', pr };
   }
   const { root, state } = selected;
+  // Every payload is the coded reason and the PR number, never the state's
+  // own strings: `ended.reason` is free text the CLI writes (a branch held by
+  // another checkout, uncommitted changes), and relaying it verbatim would
+  // hand a process that can write the clone's `.qwen/tmp` a prompt-free line
+  // into the model's context. The skill selects each answer by `reason`.
   if (state.ended !== null) {
-    return { action: 'skip', reason: 'watch_stopped', pr, ended: state.ended };
+    return { action: 'skip', reason: 'watch_stopped', pr };
   }
   if (state.sessionId !== config.getSessionId()) {
     return { action: 'skip', reason: 'watched_elsewhere', pr };
@@ -854,9 +865,8 @@ export async function probeRoundBeginSkip(
   if (task !== undefined && state.watchTask !== task) {
     return { action: 'skip', reason: 'task_replaced', pr };
   }
-  const freshFix = readFreshFixMarker(root, pr);
-  if (freshFix !== null) {
-    return { action: 'skip', reason: 'fix_in_flight', pr, fix: freshFix };
+  if (hasFreshFixMarker(root, pr)) {
+    return { action: 'skip', reason: 'fix_in_flight', pr };
   }
   return null;
 }
