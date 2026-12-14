@@ -108,7 +108,15 @@ export function resolveCliEntry({
   );
 }
 
-export function resolveCliVersion({ root = REPO_ROOT, cliEntry } = {}) {
+export function resolveCliVersion({
+  root = REPO_ROOT,
+  cliEntry,
+  env = process.env,
+} = {}) {
+  const envVersion = env['CLI_VERSION'];
+  if (typeof envVersion === 'string' && envVersion.trim()) {
+    return envVersion.trim();
+  }
   const candidatePackages = cliEntry.includes(
     `${path.sep}packages${path.sep}cli${path.sep}`,
   )
@@ -184,7 +192,13 @@ export function buildSanitizedChildEnv({
   const env = {};
   for (const [key, value] of Object.entries(baseEnv)) {
     if (value === undefined) continue;
-    if (LEAKED_ENV_NAMES.has(key) || key.startsWith('QWEN_SERVE_')) continue;
+    if (
+      LEAKED_ENV_NAMES.has(key) ||
+      key.startsWith('QWEN_SERVE_') ||
+      key.startsWith('QWEN_E2E_')
+    ) {
+      continue;
+    }
     env[key] = value;
   }
   env['HOME'] = homeDir;

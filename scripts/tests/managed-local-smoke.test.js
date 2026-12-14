@@ -13,6 +13,7 @@ import {
   parseSmokeArgs,
   parseWebShellReadyLine,
   resolveCliEntry,
+  resolveCliVersion,
   resolveServerJar,
 } from '../run-managed-local-smoke.mjs';
 
@@ -43,6 +44,8 @@ describe('run-managed-local-smoke helpers', () => {
         QWEN_VERIFY_CONTEXT: 'ci',
         QWEN_CODE_SESSION_ID: 'session-123',
         QWEN_CODE_WORKSPACE: '/leaked/ws',
+        QWEN_E2E_REGISTER_STORAGE: '1',
+        QWEN_E2E_EXTENSION_CGROUP_ROOT: '/sys/fs/cgroup/e2e',
       },
       homeDir: '/tmp/isolated-home',
       qwenHomeDir: '/tmp/isolated-qwen',
@@ -60,9 +63,45 @@ describe('run-managed-local-smoke helpers', () => {
       'QWEN_VERIFY_CONTEXT',
       'QWEN_CODE_SESSION_ID',
       'QWEN_CODE_WORKSPACE',
+      'QWEN_E2E_REGISTER_STORAGE',
+      'QWEN_E2E_EXTENSION_CGROUP_ROOT',
     ]) {
       expect(env[leaked]).toBeUndefined();
     }
+  });
+
+  it('mirrors getCliVersion precedence for CLI_VERSION env and package entry', () => {
+    const root = makeTempDir();
+    fs.writeFileSync(
+      path.join(root, 'package.json'),
+      JSON.stringify({ version: '0.29.10' }),
+    );
+    fs.mkdirSync(path.join(root, 'packages', 'cli'), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, 'packages', 'cli', 'package.json'),
+      JSON.stringify({ version: '0.29.11' }),
+    );
+    const workspaceEntry = path.join(
+      root,
+      'packages',
+      'cli',
+      'dist',
+      'index.js',
+    );
+    const bundleEntry = path.join(root, 'dist', 'cli.js');
+    expect(resolveCliVersion({ root, cliEntry: workspaceEntry, env: {} })).toBe(
+      '0.29.11',
+    );
+    expect(resolveCliVersion({ root, cliEntry: bundleEntry, env: {} })).toBe(
+      '0.29.10',
+    );
+    expect(
+      resolveCliVersion({
+        root,
+        cliEntry: bundleEntry,
+        env: { CLI_VERSION: ' 9.9.9-custom  ' },
+      }),
+    ).toBe('9.9.9-custom');
   });
 
   it('prefers the fresher built CLI entry and rejects missing builds', () => {
