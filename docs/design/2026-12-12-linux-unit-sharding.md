@@ -15,9 +15,9 @@ checks. Defer changes to the runner pool and shard count.
 
 ## Assignment and reporting
 
-Only CLI and core select the sequencer when `UNIT_TEST_SHARD` is set. With two
-shards, sort discovered files by descending historical seconds, breaking ties
-by package-relative path with the package name included. In each successive
+CLI, core and web-shell select the sequencer when `UNIT_TEST_SHARD` is set. With
+two shards, sort discovered files by descending historical seconds, breaking
+ties by package-relative path with the package name included. In each successive
 pair, give the costlier file to the lighter shard and the other file to its
 peer. An odd last file goes to the lighter shard. Pairing keeps file counts
 within one because JUnit omits collection costs. Unmeasured files have zero
@@ -70,4 +70,4 @@ persists. Renamed files start unweighted and stale entries cannot select files.
 - Compare the slower job's median and p95, upload duration, queue time and
   failure rate on comparable full runs. Separate pushes from PRs and check
   host load throughout each run. To restore the default split, remove the
-  sequence setting and its import from both Vitest configs together.
+  sequence setting and its import from all three Vitest configs together.
