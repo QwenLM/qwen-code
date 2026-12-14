@@ -59,25 +59,43 @@ function isIndentedCodeLine(line: string): boolean {
   return /^(?: {4,}|\t)/.test(line);
 }
 
-function findBacktickRun(
-  text: string,
-): { index: number; length: number } | null {
-  const match = /`+/.exec(text);
-  return match ? { index: match.index, length: match[0].length } : null;
+type BacktickRun = { index: number; length: number };
+
+function backtickRuns(text: string): BacktickRun[] {
+  const runs: BacktickRun[] = [];
+  let index = 0;
+  while (index < text.length) {
+    if (text[index] !== '`') {
+      index++;
+      continue;
+    }
+    const start = index;
+    while (index < text.length && text[index] === '`') index++;
+    let unescaped = start;
+    while (unescaped < index) {
+      let escapes = 0;
+      for (let j = unescaped - 1; j >= 0 && text[j] === '\\'; j--) escapes++;
+      if (escapes % 2 === 0) break;
+      unescaped++;
+    }
+    if (unescaped < index) {
+      runs.push({ index: unescaped, length: index - unescaped });
+    }
+  }
+  return runs;
+}
+
+function findBacktickRun(text: string): BacktickRun | null {
+  return backtickRuns(text)[0] ?? null;
 }
 
 function findClosingBacktickRun(
   text: string,
   length: number,
-): { index: number; length: number } | null {
-  const pattern = /`+/g;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(text))) {
-    if (match[0].length === length) {
-      return { index: match.index, length };
-    }
-  }
-  return null;
+): BacktickRun | null {
+  const paragraph = /\r?\n[ \t]*\r?\n/.exec(text);
+  const bounded = paragraph ? text.slice(0, paragraph.index) : text;
+  return backtickRuns(bounded).find((run) => run.length === length) ?? null;
 }
 
 export class LeadingThinkingBlockDemoter {

@@ -507,6 +507,37 @@ describe('OpenAIContentConverter', () => {
         ]);
       });
 
+      it('closes an open block when the body and closer share a delta', () => {
+        const stream = contentOnlyStream();
+        expectHeld(send(stream, { content: '<thinking>secret' }));
+        emitReasoning(stream, 'plan');
+        expect(
+          partsOf(send(stream, { content: ' more prose</thinking>Answer' })),
+        ).toEqual([thoughtPart('secret more prose'), { text: 'Answer' }]);
+      });
+
+      it('keeps a non-thinking closer out of a balanced block', () => {
+        const stream = contentOnlyStream();
+        expectHeld(send(stream, { content: '<thinking>secret</thinking>' }));
+        emitReasoning(stream, 'plan');
+        expect(
+          partsOf(send(stream, { content: '</div> closes the wrapper.' })),
+        ).toEqual([
+          thoughtPart('secret'),
+          { text: '</div> closes the wrapper.' },
+        ]);
+      });
+
+      it('does not fold a non-thinking closer into an open block', () => {
+        const stream = contentOnlyStream();
+        expectHeld(send(stream, { content: '<thinking>secret' }));
+        emitReasoning(stream, 'plan');
+        expectThrowType(
+          () => send(stream, { content: '</div> closes the wrapper.' }, 'stop'),
+          'PROTOCOL_TAG_LEAK',
+        );
+      });
+
       it('holds a whitespace delta before the closing tag', () => {
         const stream = contentOnlyStream();
         expectHeld(send(stream, { content: '<thinking>secret' }));

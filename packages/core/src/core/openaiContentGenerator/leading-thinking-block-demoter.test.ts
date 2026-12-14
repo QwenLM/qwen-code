@@ -339,6 +339,23 @@ describe('LeadingThinkingBlockDemoter', () => {
     ]);
   });
 
+  it('bounds an inline span at the paragraph break', () => {
+    const demoter = new LeadingThinkingBlockDemoter();
+    const nl = String.fromCharCode(10);
+    const content = [
+      '<thinking>run `grep to check',
+      '',
+      '</thinking>',
+      'Answer uses `x`.',
+    ].join(nl);
+
+    expect(demoter.parse(content, true)).toEqual([
+      thoughtPart(['run `grep to check', ''].join(nl) + nl),
+      textPart(nl + 'Answer uses `x`.'),
+    ]);
+    expect(demoter.flush().unclosed).toBe(false);
+  });
+
   it('rejects an unclosed fence at the end of the block', () => {
     const demoter = new LeadingThinkingBlockDemoter();
     const content = '<thinking>plan\n```html\n</thinking>';
