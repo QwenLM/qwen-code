@@ -22,6 +22,7 @@ import {
   watchStateConfirmsTask,
 } from '@qwen-code/qwen-code-core/tools/autofix-pr-grants.js';
 import { runSchedule, scheduledTask } from './schedule.js';
+import { expectedAutofixTask } from '../../serve/routes/pr-link-lifecycle.js';
 import {
   autofixPrPaths,
   readState,
@@ -452,5 +453,40 @@ describe('runSchedule', () => {
       ['host with port', true, base.sessionId, true, false, false],
       ['watch without task', true, base.sessionId, true, false, false],
     ]);
+  });
+
+  it('keeps serve-side expectedAutofixTask in sync with scheduledTask()', () => {
+    runSchedule({ pr: 7 });
+    const base = state();
+    const watch = {
+      every: 2,
+      reply: true,
+      instructions: '',
+      task: 'feedc0ffee12',
+    };
+    const cases = [
+      [base, watch],
+      [{ ...base, host: 'ghe.example.com:8443', inPlace: true }, watch],
+      [
+        base,
+        {
+          ...watch,
+          reply: false,
+          resolve: false,
+          instructions: 'focus on CI',
+        },
+      ],
+      [base, { ...watch, task: undefined, resolve: true }],
+    ] as const;
+    for (const [st, w] of cases) {
+      const produced = scheduledTask(st, w, true);
+      expect(expectedAutofixTask(st, w)).toEqual({
+        gate: produced.gate,
+        prompt: produced.prompt,
+      });
+    }
+    expect(expectedAutofixTask({ ...base, sessionId: '--bad' }, watch)).toBe(
+      undefined,
+    );
   });
 });

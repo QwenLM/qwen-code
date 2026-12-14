@@ -7,6 +7,10 @@
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { getHeadCommit } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import {
+  clearLiveSessionPromptTime,
+  preloadRestoredSessionTimeline,
+} from './live-session-timeline.js';
+import {
   applySessionStartupConfig,
   assertStartupPlanModeApplied,
   parseStartupOptions,
@@ -1152,6 +1156,7 @@ interface SessionEntry {
    * Undefined until the first running turn settles in this bridge.
    */
   lastTurnEndedAtMs?: number;
+  lastUserPromptAt?: string;
   recencyAt?: string;
   /**
    * DAEMON-005: timestamp (Date.now()) when the last prompt settled with no
@@ -4583,6 +4588,9 @@ export function createSessionControlPlane(
       sessionId: entry.sessionId,
       workspaceCwd: entry.workspaceCwd,
       createdAt: entry.createdAt,
+      ...(entry.lastUserPromptAt !== undefined
+        ? { lastUserPromptAt: entry.lastUserPromptAt }
+        : {}),
       ...(entry.recencyAt !== undefined ? { recencyAt: entry.recencyAt } : {}),
       ...(entry.lastTurnEndedAtMs !== undefined
         ? { updatedAt: new Date(entry.lastTurnEndedAtMs).toISOString() }
@@ -5135,10 +5143,12 @@ export function createSessionControlPlane(
           .catch(() => undefined);
       },
       opts.onWorkflowAncestorTrust,
-      async (entry, timestamp) => {
-        await new SessionService(entry.workspaceCwd, {
+      async (reportedEntry, timestamp) => {
+        const entry = byId.get(reportedEntry.sessionId);
+        if (entry === reportedEntry) entry.lastUserPromptAt = timestamp;
+        await new SessionService(reportedEntry.workspaceCwd, {
           runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
-        }).setLastUserPromptAt(entry.sessionId, timestamp);
+        }).setLastUserPromptAt(reportedEntry.sessionId, timestamp);
       },
       opts.onResolveSubSessionWorkspace,
       () => staging.getDir(),
@@ -6281,6 +6291,7 @@ export function createSessionControlPlane(
       unstable_setSessionModel(p: {
         sessionId: string;
         modelId: string;
+        _meta?: Record<string, unknown>;
       }): Promise<unknown>;
     };
     // Race against `transportClosedReject` so a child crash during
@@ -6311,13 +6322,9 @@ export function createSessionControlPlane(
             conn.unstable_setSessionModel({
               sessionId: entry.sessionId,
               modelId,
-              ...(!persistDefault
-                ? {
-                    _meta: {
-                      [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false,
-                    },
-                  }
-                : {}),
+              _meta: {
+                [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: persistDefault,
+              },
             }),
             timeoutMs,
             'setSessionModel',
@@ -7424,6 +7431,7 @@ export function createSessionControlPlane(
     options: {
       drainEarlyEvents?: boolean;
       lifecycleReason?: string;
+      lastUserPromptAt?: string;
       recencyAt?: string;
       effectiveCwd?: string;
       parentSessionId?: string;
@@ -7453,6 +7461,9 @@ export function createSessionControlPlane(
       workspaceCwd,
       effectiveCwd: options.effectiveCwd ?? workspaceCwd,
       createdAt,
+      ...(options.lastUserPromptAt !== undefined
+        ? { lastUserPromptAt: options.lastUserPromptAt }
+        : {}),
       ...(recencyAt !== undefined ? { recencyAt } : {}),
       ...(options.parentSessionId
         ? { parentSessionId: options.parentSessionId }
@@ -9483,14 +9494,14 @@ export function createSessionControlPlane(
         throw err;
       }
 
-      const restoredRecencyAt =
+      const restoredTimeline =
         ci.harness.executionEngine === 'managed'
-          ? undefined
-          : await new SessionService(workspaceKey, {
-              runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
-            })
-              .getSessionRecencyAt(req.sessionId)
-              .catch(() => undefined);
+          ? {}
+          : await preloadRestoredSessionTimeline(
+              workspaceKey,
+              req.sessionId,
+              opts.artifactSnapshotRuntimeBaseDir,
+            );
       if (shuttingDown) {
         restoreEvents.close();
         throw new Error('AcpSessionBridge is shutting down');
@@ -9623,7 +9634,8 @@ export function createSessionControlPlane(
         {
           drainEarlyEvents: replayUpdates.length === 0,
           lifecycleReason: action,
-          recencyAt: restoredRecencyAt,
+          lastUserPromptAt: restoredTimeline.lastUserPromptAt,
+          recencyAt: restoredTimeline.recencyAt,
           // Re-seed the persisted parent lineage the caller recovered from the
           // transcript, so a restored sub-session's status reports its parent.
           ...(req.parentSessionId
@@ -15550,7 +15562,16 @@ export function createSessionControlPlane(
         entry,
         context?.clientId,
       );
-      const normalized: SetSessionModelRequest = { ...req, sessionId };
+      const persistDefault =
+        req._meta?.[SESSION_MODEL_PERSIST_DEFAULT_META_KEY] !== false;
+      const normalized: SetSessionModelRequest = {
+        ...req,
+        sessionId,
+        _meta: {
+          ...(req._meta && typeof req._meta === 'object' ? req._meta : {}),
+          [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: persistDefault,
+        },
+      };
       // The ACP SDK marks setSessionModel as unstable (not in spec yet); the
       // method on AgentSideConnection is `unstable_setSessionModel`. Cast
       // through the shape we know rather than couple to the prefix in case
@@ -15616,7 +15637,7 @@ export function createSessionControlPlane(
           // agent's authoritative selector and re-publishes if it differs.
           publishModelSwitched(entry, req.modelId, originatorClientId);
           if (
-            req._meta?.[SESSION_MODEL_PERSIST_DEFAULT_META_KEY] !== false &&
+            persistDefault &&
             !isReservedStandaloneSessionSourceType(entry.sourceType)
           ) {
             broadcastWorkspaceEvent({
@@ -17034,6 +17055,10 @@ export function createSessionControlPlane(
         entry.terminalTurnStatuses.clear();
         entry.enrichedTerminalPromptIds.clear();
         entry.rewindGeneration += 1;
+        await clearLiveSessionPromptTime(
+          entry,
+          opts.artifactSnapshotRuntimeBaseDir,
+        );
         entry.turnErrorEvent = undefined;
         // Clear both reconnect replay and compacted content before publishing
         // invalidation. Reloading clients fetch the authoritative transcript.
@@ -17320,6 +17345,10 @@ export function createSessionControlPlane(
           throw err;
         }
 
+        await clearLiveSessionPromptTime(
+          entry,
+          opts.artifactSnapshotRuntimeBaseDir,
+        );
         entry.events.resetReplay();
         const survivingReplay = entry.events.seedReplayEvents(
           prefix.map(({ id: _id, v: _v, ...event }) => event),

@@ -137,5 +137,67 @@ describe('usage-scanner discovery frame keys', () => {
       }),
     ).toBeNull();
     expect(dupIdxSpy).toHaveBeenCalledTimes(2);
+
+    // The shared index space has to be exercised across the two frame types,
+    // not just within `disc`: keying the file branch separately would let a
+    // `file` frame overwrite the slot a `disc` frame already claimed, keeping
+    // entriesByIdx.size equal to `discovered` so the post-done count passes.
+    let crossKindChild: { kill: ReturnType<typeof vi.fn> } | undefined;
+    const crossKindSpy = createFakeSpawn((c) => {
+      crossKindChild = c;
+      c.stdout.end(
+        '{"version":1,"type":"header"}\n' +
+          '{"type":"disc","idx":0,"path":"/p/a.jsonl","reg":true,"size":10,"mtimeMs":100,"ms":0,"mn":100000000,"st":"unchanged"}\n' +
+          '{"type":"file","idx":0,"path":"/p/a.jsonl","reg":true,"size":10,"mtimeMs":100,"ms":0,"mn":100000000,"status":"empty"}\n' +
+          '{"type":"done","discovered":1}\n',
+      );
+      c.emit('close', 0, null);
+    });
+    setUsageScannerSpawnForTesting(crossKindSpy as unknown as typeof spawn);
+    expect(
+      await discoverAndSummarizeUsageWithRust({
+        projectsDir: '/fake/projects',
+      }),
+    ).toBeNull();
+    expect(crossKindChild?.kill).toHaveBeenCalledWith('SIGKILL');
+
+    // Positive control for the fixture above. `null` + SIGKILL is also what a
+    // malformed frame produces, and parsing happens before the shared-key
+    // check — so if parseRustUsageMeta ever grows a required field, the case
+    // above would stop discriminating without going red. The same file frame
+    // with no preceding disc must resolve non-null.
+    const fileOnlySpy = createFakeSpawn((c) => {
+      c.stdout.end(
+        '{"version":1,"type":"header"}\n' +
+          '{"type":"file","idx":0,"path":"/p/a.jsonl","reg":true,"size":10,"mtimeMs":100,"ms":0,"mn":100000000,"status":"empty"}\n' +
+          '{"type":"done","discovered":1}\n',
+      );
+      c.emit('close', 0, null);
+    });
+    setUsageScannerSpawnForTesting(fileOnlySpy as unknown as typeof spawn);
+    const fileOnly = await discoverAndSummarizeUsageWithRust({
+      projectsDir: '/fake/projects',
+    });
+    expect(fileOnly).not.toBeNull();
+    expect(fileOnly!.entries).toHaveLength(1);
+
+    // Same control for the disc frame: the duplicate-index case and the disc
+    // leg of the cross-kind case also assert `null`, and the disc `st` branch
+    // rejects before parseRustUsageMeta is reached, so the file control above
+    // does not guard them. A lone disc frame must resolve non-null.
+    const discOnlySpy = createFakeSpawn((c) => {
+      c.stdout.end(
+        '{"version":1,"type":"header"}\n' +
+          '{"type":"disc","idx":0,"path":"/p/a.jsonl","reg":true,"size":10,"mtimeMs":100,"ms":0,"mn":100000000,"st":"unchanged"}\n' +
+          '{"type":"done","discovered":1}\n',
+      );
+      c.emit('close', 0, null);
+    });
+    setUsageScannerSpawnForTesting(discOnlySpy as unknown as typeof spawn);
+    const discOnly = await discoverAndSummarizeUsageWithRust({
+      projectsDir: '/fake/projects',
+    });
+    expect(discOnly).not.toBeNull();
+    expect(discOnly!.entries).toHaveLength(1);
   });
 });
