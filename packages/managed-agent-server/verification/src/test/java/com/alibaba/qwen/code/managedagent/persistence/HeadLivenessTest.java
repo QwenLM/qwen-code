@@ -19,6 +19,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -113,6 +114,9 @@ public class HeadLivenessTest {
                 .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("harness_owner_still_live");
 
         jdbc.update("UPDATE ma_harness_boot SET lease_until = 1 WHERE boot_id = 'boot-a'");
+        // Another boot live at the same epoch must not keep boot-a's head live.
+        jdbc.update("INSERT INTO ma_harness_boot (boot_id, instance_id, lease_until, lease_epoch, gmt_create,"
+                + " gmt_modified) VALUES ('boot-b', 'pod-b', ?, 1, 1, 1)", now + 60_000);
         assertThat(placements.findClaimCandidates(10)).containsExactly(new Candidate(owner, true));
         assertThat(tx.execute(status -> placements.claim(TENANT, SESSION, owner, "pod-b", "boot-b"))
                 .placement().epoch()).isEqualTo(owner.epoch() + 1);
@@ -150,22 +154,27 @@ public class HeadLivenessTest {
         List<Path> sources;
         try (Stream<Path> files = Files.walk(Path.of(".."))) {
             sources = files.filter(file -> file.toString().endsWith(".java")
-                    && file.toString().contains("/src/main/java/")).toList();
+                    && file.toString().replace(File.separatorChar, '/').contains("/src/main/java/")).toList();
         }
         assertThat(sources).anyMatch(file -> file.endsWith("JdbcHarnessPlacementStore.java"));
+        assertThat(rawComparisons("+ \" AND h.writer_lease_until\"\n+ \" > \" + SQL_NOW")).hasSize(1);
         List<String> found = sources.stream()
                 .filter(file -> !file.getFileName().toString().equals("HeadLiveness.java"))
                 .flatMap(file -> {
                     try {
-                        return Files.readAllLines(file).stream()
-                                .filter(line -> RAW_COMPARISON.matcher(line).find())
-                                .map(line -> file + ": " + line.strip());
+                        return rawComparisons(Files.readString(file)).map(line -> file + ": " + line.strip());
                     } catch (IOException e) {
                         throw new IllegalStateException(e);
                     }
                 })
                 .toList();
         assertThat(found).isEmpty();
+    }
+
+    /** Joins adjacent string literals first, so a comparison split across a concatenation is still found. */
+    private static Stream<String> rawComparisons(String source) {
+        return source.replaceAll("\"\\s*\\+\\s*\"", "").lines()
+                .filter(line -> RAW_COMPARISON.matcher(line).find());
     }
 
     private Placement place() {

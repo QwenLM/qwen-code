@@ -97,7 +97,7 @@ boot 条件只作用于由 boot 约束的 writer 获取的 head。Hosted Harness
 
 epoch 让过期变得持久。一个 boot 的行一旦过期，它获取过的每个 head 都保持过期，即使该 boot 之后恢复轮询也一样，因为那次 poll 让该行进入新的 epoch。每个这样的 writer 都要先重新获取租约才能提交，与今天租约过期的 writer 完全相同，而这次获取会记录新的 epoch。因此，基于这次过期采取行动的继任者 claim、恢复动作或生命周期操作，不会被回来的 boot 抢先。
 
-§1 中的每处读取都改用这个辅助方法。`JournalFencing.requireWriter` 也用它判断 writer 自己的提交和续期，并在已有的 head 读取中通过标量子查询取得 boot 租约，所以提交不多一条语句。用子查询而不用 join，是因为加锁读会锁住所有 join 表的行，那样同一个 boot 的所有 Session 都会排队等这个 boot 的行。加锁读和比较已存租约一样，在 Java 中用加锁之后读取的数据库时钟比较 boot 租约：语句自身的时钟在等锁之前读取，等锁期间失效的 boot 仍会被当作存活。当 head 只是不满足 boot 条件时，拒绝使用独立的错误码 409 `managed_session_writer_boot_lapsed`，而不是 `managed_session_writer_conflict`。boot 行无效时，boot 约束的 writer 获取租约也以同一错误码被拒。generation、token 或 writer 不符时仍是 `managed_session_writer_conflict`。一个守护测试会在生产代码于辅助方法之外把 `writer_lease_until` 或 `activation_expires_at` 与时钟比较时失败，无论比较写在 SQL 里，还是把时钟值作为参数绑定。今天唯一绑定 JVM 时钟的地方改用辅助方法，因而改用数据库时钟。
+§1 中的每处读取都改用这个辅助方法。`JournalFencing.requireWriter` 也用它判断 writer 自己的提交和续期，并在已有的 head 读取中通过标量子查询取得 boot 租约，所以提交不多一条语句。用子查询而不用 join，是因为加锁读会锁住所有 join 表的行，那样同一个 boot 的所有 Session 都会排队等这个 boot 的行。若加锁读的结果会放行针对该 writer 的动作，例如 placement claim 或 Turn 取消，它和比较已存租约一样，在 Java 中用加锁之后读取的数据库时钟比较 boot 租约：语句自身的时钟在等锁之前读取，等锁期间失效的 boot 仍会被当作存活。Workspace 生命周期检查和 Session 退役中只在 writer 存活时拒绝或等待的语句，以及延长存活 writer 已存租约的 lifecycle v2 交接延长，和它们比较已存租约时一样，在语句内比较。等锁期间 boot 失效时，前两者只是推迟到重试；交接延长则延长了一个仍受已失效 boot 约束的已存租约，head 仍判为失效。当 head 只是不满足 boot 条件时，拒绝使用独立的错误码 409 `managed_session_writer_boot_lapsed`，而不是 `managed_session_writer_conflict`。boot 行无效时，boot 约束的 writer 获取租约也以同一错误码被拒。generation、token 或 writer 不符时仍是 `managed_session_writer_conflict`。一个守护测试会在生产代码于辅助方法之外把 `writer_lease_until` 或 `activation_expires_at` 与时钟比较时失败，无论比较写在 SQL 里，还是把时钟值作为参数绑定。今天唯一绑定 JVM 时钟的地方改用辅助方法，因而改用数据库时钟。
 
 ### 4.4 租约时长
 
