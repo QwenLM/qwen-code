@@ -4552,6 +4552,7 @@ describe('credential-free release fanout routing (#15465)', () => {
       'prepare',
       ['release', 'workflow_dispatch'],
     ],
+    ['sync-release-to-oss.yml', 'prepare', ['release', 'workflow_dispatch']],
   ]) {
     const doc = parse(readFileSync(join(workflowsDir, file), 'utf8'));
     const job = doc.jobs[jobId];
