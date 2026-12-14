@@ -209,6 +209,7 @@ export function useAppContextUsageRegistry({
     busy,
     writeBlocked,
     backendCapabilities,
+    getTranscriptBlocks: () => blocks,
   });
   const { contextUsageSync } =
     resolveWebShellBackendCapabilities(backendCapabilities);

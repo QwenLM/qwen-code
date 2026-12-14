@@ -80,7 +80,12 @@ test('managed context usage opens in the shared drawer on mobile @smoke', async 
   // never lands (<html> intercepts pointer events); click exercises the
   // same opener path on every mobile project.
   await page.locator('[data-web-shell-context-usage]').click();
-  const dialog = page.locator('[role="dialog"]');
+  const popover = page.locator('[data-web-shell-context-popover]');
+  await expect(popover).toBeVisible();
+  await popover
+    .getByRole('button', { name: 'View details', exact: true })
+    .click();
+  const dialog = page.getByRole('dialog', { name: 'Right panel' });
   await expect(dialog).toBeVisible();
   await expect(
     dialog.getByRole('tab', { name: 'Context Usage' }),

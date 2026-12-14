@@ -1,0 +1,279 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type KeyboardEvent,
+} from 'react';
+import type { ContextCompressionControls } from '../../hooks/useContextUsageControls';
+import { useI18n } from '../../i18n';
+import { Button } from '../ui/button';
+import styles from './ContextCompressionActions.module.css';
+
+export const MAX_COMPRESS_INSTRUCTIONS_CHARS = 2000;
+const INSTRUCTIONS_COUNTER_THRESHOLD = 1600;
+
+export interface ContextCompressionActionsProps {
+  controls?: ContextCompressionControls;
+  onOpenDetails?: () => void;
+  onShowSnapshot?: () => void;
+  preserveFocus?: () => void;
+  onRequestPin?: () => void;
+}
+
+export function ContextCompressionActions({
+  controls,
+  onOpenDetails,
+  onShowSnapshot,
+  preserveFocus,
+  onRequestPin,
+}: ContextCompressionActionsProps) {
+  const { t } = useI18n();
+  const id = useId();
+  const [instructionsOpen, setInstructionsOpen] = useState(false);
+  const [instructions, setInstructions] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const composing = useRef(false);
+  const mounted = useRef(true);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (instructionsOpen) inputRef.current?.focus();
+  }, [instructionsOpen]);
+
+  const trimmedInstructions = instructions.trim();
+  const charCount = instructions.length;
+  const atLimit = charCount >= MAX_COMPRESS_INSTRUCTIONS_CHARS;
+  const showCounter = charCount >= INSTRUCTIONS_COUNTER_THRESHOLD || atLimit;
+
+  const submitInstructions = async () => {
+    if (
+      !controls ||
+      !controls.canCompress ||
+      !trimmedInstructions ||
+      submitting
+    ) {
+      return;
+    }
+    setSubmitting(true);
+    preserveFocus?.();
+    try {
+      await controls.compress({
+        mode: 'summarize',
+        instructions: trimmedInstructions,
+      });
+      if (mounted.current) {
+        setInstructions('');
+        setInstructionsOpen(false);
+        toggleRef.current?.focus();
+      }
+    } finally {
+      if (mounted.current) setSubmitting(false);
+    }
+  };
+
+  const handleInstructionsKeyDown = (
+    event: KeyboardEvent<HTMLTextAreaElement>,
+  ) => {
+    if (
+      event.key !== 'Enter' ||
+      event.shiftKey ||
+      composing.current ||
+      event.nativeEvent.isComposing ||
+      event.keyCode === 229
+    ) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    void submitInstructions();
+  };
+
+  if (!controls && !onOpenDetails && !onShowSnapshot) return null;
+
+  return (
+    <div className={styles.root}>
+      <div className={styles.actionRow}>
+        {controls && (
+          <span
+            title={
+              !controls.canCompress && !controls.compressing
+                ? t('contextUsage.compressUnavailable')
+                : undefined
+            }
+          >
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className={styles.actionButton}
+              disabled={!controls.canCompress}
+              onClick={() => {
+                preserveFocus?.();
+                void controls.compress();
+              }}
+            >
+              {t(
+                controls.compressing
+                  ? 'contextUsage.compressing'
+                  : 'contextUsage.compress',
+              )}
+            </Button>
+          </span>
+        )}
+        {onOpenDetails && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className={styles.actionButton}
+            onClick={onOpenDetails}
+          >
+            {t('contextUsage.viewDetails')}
+          </Button>
+        )}
+        {onShowSnapshot && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className={styles.actionButton}
+            onClick={onShowSnapshot}
+          >
+            {t('contextCompressionModes.viewSnapshot')}
+          </Button>
+        )}
+      </div>
+      {controls?.canFastCompress && (
+        <div className={styles.fastRow}>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            className={styles.actionButton}
+            disabled={!controls.canCompress}
+            onClick={() => {
+              preserveFocus?.();
+              void controls.compress({ mode: 'fast' });
+            }}
+          >
+            {t('contextCompressionModes.fastCompress')}
+          </Button>
+          <span className={styles.fastHint}>
+            {t('contextCompressionModes.fastCompressHint')}
+          </span>
+        </div>
+      )}
+      {controls?.supportsCustomInstructions && (
+        <div className={styles.instructions}>
+          <Button
+            ref={toggleRef}
+            type="button"
+            variant="ghost"
+            size="sm"
+            className={`${styles.actionButton} ${styles.instructionsToggle}`}
+            aria-expanded={instructionsOpen}
+            aria-controls={`${id}-instructions`}
+            disabled={!controls.canCompress && !instructionsOpen}
+            onClick={() => {
+              if (instructionsOpen) {
+                setInstructionsOpen(false);
+                return;
+              }
+              onRequestPin?.();
+              setInstructionsOpen(true);
+            }}
+          >
+            {t(
+              instructionsOpen
+                ? 'contextCompressionModes.hideInstructions'
+                : 'contextCompressionModes.addInstructions',
+            )}
+          </Button>
+          {instructionsOpen && (
+            <div id={`${id}-instructions`} className={styles.instructionsForm}>
+              <label className="sr-only" htmlFor={`${id}-input`}>
+                {t('contextCompressionModes.instructionsLabel')}
+              </label>
+              <textarea
+                ref={inputRef}
+                id={`${id}-input`}
+                className={styles.instructionsInput}
+                data-web-shell-context-instructions
+                rows={3}
+                maxLength={MAX_COMPRESS_INSTRUCTIONS_CHARS}
+                value={instructions}
+                placeholder={t(
+                  'contextCompressionModes.instructionsPlaceholder',
+                )}
+                onChange={(event: ChangeEvent<HTMLTextAreaElement>) =>
+                  setInstructions(
+                    event.target.value.slice(
+                      0,
+                      MAX_COMPRESS_INSTRUCTIONS_CHARS,
+                    ),
+                  )
+                }
+                onCompositionStart={() => {
+                  composing.current = true;
+                }}
+                onCompositionEnd={() => {
+                  composing.current = false;
+                }}
+                onKeyDown={handleInstructionsKeyDown}
+              />
+              <div className={styles.instructionsMeta}>
+                <span>{t('contextCompressionModes.instructionsHint')}</span>
+                {showCounter && (
+                  <span
+                    className={atLimit ? styles.counterAtLimit : styles.counter}
+                    data-at-limit={atLimit ? 'true' : undefined}
+                  >
+                    {t('contextCompressionModes.instructionsCounter', {
+                      count: charCount,
+                      max: MAX_COMPRESS_INSTRUCTIONS_CHARS,
+                    })}
+                  </span>
+                )}
+              </div>
+              {atLimit && (
+                <span className={styles.limitWarning} role="status">
+                  {t('contextCompressionModes.instructionsLimit')}
+                </span>
+              )}
+              <div className={styles.instructionsSubmitRow}>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className={styles.actionButton}
+                  disabled={
+                    !controls.canCompress || !trimmedInstructions || submitting
+                  }
+                  onClick={() => void submitInstructions()}
+                >
+                  {t('contextCompressionModes.compressWithInstructions')}
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

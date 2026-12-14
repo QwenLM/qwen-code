@@ -833,6 +833,20 @@ describe('build artifact — transcript entry (#11031)', () => {
     expect(interactive).toContain('نسبة التخزين المؤقت:');
   });
 
+  it('keeps context compression mode copy and slash hints in the interactive entry only', () => {
+    const transcript = readTranscriptBundle();
+    expect(transcript).not.toMatch(/["'`]contextCompressionModes\./);
+    expect(transcript).not.toContain('local.compressArgumentHint');
+    const interactive = readPackageJavascript();
+    expect(interactive).toContain('contextCompressionModes.fastCompress');
+    expect(interactive).toContain('Fast compress');
+    expect(interactive).toContain('快速压缩');
+    expect(interactive).toContain('[保留重点说明]');
+    expect(interactive).toContain(
+      'contextCompressionModes.compressWithInstructions',
+    );
+  });
+
   it('carries no Live Voice strings and looks none up', () => {
     // vite.lib.config.ts swaps client/live/messages.ts for an empty stub in
     // this build, which keeps ~200 entries out of every exported document. It

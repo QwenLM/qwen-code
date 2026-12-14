@@ -2261,6 +2261,7 @@ export function ChatPane({
       Boolean(connection.loadingTranscript) ||
       approvalActive ||
       modeControlsBusy,
+    getTranscriptBlocks: () => blocksRef.current,
   });
   contextUsageControlsRef.current = contextUsageControls;
   useEffect(() => {

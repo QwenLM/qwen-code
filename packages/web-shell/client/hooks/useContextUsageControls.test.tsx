@@ -7,6 +7,7 @@ import type {
   DaemonSessionActions,
   DaemonSessionContextUsageStatus,
 } from '@qwen-code/web-shell/daemon-react-sdk';
+import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
 import {
   useContextUsageControls,
   type ContextUsageControls,
@@ -63,6 +64,7 @@ function usage(sessionId = 'session-a'): DaemonSessionContextUsageStatus {
 function mount(options?: {
   backendCapabilities?: WebShellBackendCapabilities;
   viaContext?: boolean;
+  getTranscriptBlocks?: () => readonly DaemonTranscriptBlock[];
 }) {
   const command = deferred<{ stopReason: 'end_turn' | 'cancelled' }>();
   const read = deferred<DaemonSessionContextUsageStatus>();
@@ -105,6 +107,7 @@ function mount(options?: {
       busy,
       writeBlocked,
       onBeforeCompress,
+      getTranscriptBlocks: options?.getTranscriptBlocks,
       ...(options?.viaContext
         ? {}
         : { backendCapabilities: options?.backendCapabilities }),
@@ -591,7 +594,172 @@ describe('useContextUsageControls', () => {
     });
     expect(h.controls.result).toEqual({ kind: 'noop' });
   });
+
+  it('advertises fast compression and custom instructions only on the daemon compress path', () => {
+    const h = mount();
+    expect(h.controls.supportsCustomInstructions).toBe(true);
+    expect(h.controls.canFastCompress).toBe(false);
+    h.update({
+      commands: [
+        { name: 'compress', description: '', source: 'builtin-command' },
+        { name: 'compress-fast', description: '', source: 'builtin-command' },
+      ],
+    });
+    expect(h.controls.canFastCompress).toBe(true);
+    expect(h.controls.supportsCustomInstructions).toBe(true);
+    h.update({
+      commands: [
+        { name: 'compress', description: '', source: 'builtin-command' },
+        { name: 'compress-fast', description: '', source: 'custom-command' },
+      ],
+    });
+    expect(h.controls.canFastCompress).toBe(false);
+  });
+
+  it('hides daemon-only compression modes for a backend compressContext', () => {
+    const compressContext = vi.fn().mockResolvedValue({
+      outcome: 'compressed',
+    });
+    const h = mount({
+      backendCapabilities: { contextUsage: true, compressContext },
+    });
+    h.update({
+      commands: [
+        { name: 'compress', description: '', source: 'builtin-command' },
+        { name: 'compress-fast', description: '', source: 'builtin-command' },
+      ],
+    });
+    expect(h.controls.canFastCompress).toBe(false);
+    expect(h.controls.supportsCustomInstructions).toBe(false);
+  });
+
+  it('sends /compress-fast and settles noop when the new transcript ends in noop', async () => {
+    let blocks: DaemonTranscriptBlock[] = [transcriptBlock('baseline')];
+    const h = mount({ getTranscriptBlocks: () => blocks });
+    h.update({
+      commands: [
+        { name: 'compress', description: '', source: 'builtin-command' },
+        { name: 'compress-fast', description: '', source: 'builtin-command' },
+      ],
+    });
+    let operation!: Promise<void>;
+    act(() => {
+      operation = h.controls.compress({ mode: 'fast' });
+    });
+    expect(h.sendPrompt).toHaveBeenCalledExactlyOnceWith('/compress-fast', {
+      suppressInputHistory: true,
+    });
+    blocks = [blocks[0], transcriptBlock('fast-result', { phase: 'noop' })];
+    await act(async () => {
+      h.command.resolve({ stopReason: 'end_turn' });
+      await operation;
+    });
+    expect(h.controls.result).toEqual({ kind: 'noop' });
+    expect(h.getContextUsage).not.toHaveBeenCalled();
+  });
+
+  it('sends /compress-fast and refreshes usage when fast compression completes', async () => {
+    const h = mount();
+    h.update({
+      commands: [
+        { name: 'compress', description: '', source: 'builtin-command' },
+        { name: 'compress-fast', description: '', source: 'builtin-command' },
+      ],
+    });
+    let operation!: Promise<void>;
+    act(() => {
+      operation = h.controls.compress({ mode: 'fast' });
+    });
+    expect(h.sendPrompt).toHaveBeenCalledExactlyOnceWith('/compress-fast', {
+      suppressInputHistory: true,
+    });
+    await act(async () => h.command.resolve({ stopReason: 'end_turn' }));
+    await act(async () => {
+      h.read.resolve(usage());
+      await operation;
+    });
+    expect(h.controls.result).toEqual({ kind: 'completed', usage: usage() });
+  });
+
+  it('ignores fast compression when the daemon did not advertise compress-fast', () => {
+    const h = mount();
+    act(() => void h.controls.compress({ mode: 'fast' }));
+    expect(h.sendPrompt).not.toHaveBeenCalled();
+    expect(h.onBeforeCompress).not.toHaveBeenCalled();
+  });
+
+  it('sends trimmed custom instructions as a single-line /compress argument', async () => {
+    const h = mount();
+    let operation!: Promise<void>;
+    act(() => {
+      operation = h.controls.compress({
+        instructions: '  Keep\n\nthe\r\ndiff  ',
+      });
+    });
+    expect(h.sendPrompt).toHaveBeenCalledExactlyOnceWith(
+      '/compress Keep the diff',
+      { suppressInputHistory: true },
+    );
+    await act(async () => h.command.resolve({ stopReason: 'end_turn' }));
+    await act(async () => {
+      h.read.resolve(usage());
+      await operation;
+    });
+    expect(h.controls.result).toEqual({ kind: 'completed', usage: usage() });
+  });
+
+  it('sends plain /compress when custom instructions are blank', async () => {
+    const h = mount();
+    let operation!: Promise<void>;
+    act(() => {
+      operation = h.controls.compress({ instructions: '  \n\t ' });
+    });
+    expect(h.sendPrompt).toHaveBeenCalledExactlyOnceWith('/compress', {
+      suppressInputHistory: true,
+    });
+    await act(async () => h.command.resolve({ stopReason: 'end_turn' }));
+    await act(async () => {
+      h.read.resolve(usage());
+      await operation;
+    });
+    expect(h.controls.result).toEqual({ kind: 'completed', usage: usage() });
+  });
+
+  it('ignores custom instructions on the backend compression path', async () => {
+    const compressContext = vi.fn().mockResolvedValue({
+      outcome: 'compressed',
+    });
+    const h = mount({
+      backendCapabilities: { contextUsage: true, compressContext },
+    });
+    let operation!: Promise<void>;
+    act(() => {
+      operation = h.controls.compress({ instructions: 'focus' });
+    });
+    await act(async () => {
+      await Promise.resolve();
+      h.read.resolve(usage());
+      await operation;
+    });
+    expect(compressContext).toHaveBeenCalledWith('session-a');
+    expect(h.sendPrompt).not.toHaveBeenCalled();
+  });
 });
+
+function transcriptBlock(
+  id: string,
+  contextCompression?: Record<string, unknown>,
+): DaemonTranscriptBlock {
+  return {
+    id,
+    kind: 'assistant',
+    text: '',
+    clientReceivedAt: 1,
+    createdAt: 1,
+    updatedAt: 1,
+    ...(contextCompression ? { meta: { contextCompression } } : {}),
+  } as DaemonTranscriptBlock;
+}
 
 describe('resolveWebShellBackendCapabilities', () => {
   it('keeps every daemon capability on and context-usage sync off by default', () => {

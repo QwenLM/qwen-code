@@ -21,6 +21,7 @@ const advance = (ms: number) =>
 async function mount({
   shadowPortal = false,
   withDetails = true,
+  withSnapshot = false,
   readOnly = false,
   known,
   tokenCount = 60_000,
@@ -28,6 +29,7 @@ async function mount({
 }: {
   shadowPortal?: boolean;
   withDetails?: boolean;
+  withSnapshot?: boolean;
   readOnly?: boolean;
   known?: boolean;
   tokenCount?: number;
@@ -71,13 +73,11 @@ async function mount({
                 known={known}
                 controls={readOnly ? undefined : controls}
                 onOpenDetails={withDetails ? details : undefined}
-                showSnapshotHint={!readOnly}
+                onShowSnapshot={withSnapshot ? snapshot : undefined}
               >
                 <Button
                   ref={triggerRef}
-                  onClick={
-                    readOnly ? (event) => event.stopPropagation() : snapshot
-                  }
+                  onClick={(event) => event.stopPropagation()}
                 >
                   Context ring
                 </Button>
@@ -230,17 +230,68 @@ describe('ContextUsagePopover', () => {
     expect(document.activeElement).toBe(h.draft);
   });
 
-  it('does not flash the card when a pointer click focuses the ring', async () => {
+  it('pins the card on pointer click without flashing through focus or running actions', async () => {
     const h = await mount();
     pointer(h.trigger, 'pointerdown');
     await act(async () => h.trigger.focus());
     expect(h.card).toBeNull();
     await act(async () => h.trigger.click());
-    expect(h.snapshot).toHaveBeenCalledOnce();
-    expect(h.card).toBeNull();
-    await act(async () => h.draft.focus());
-    await act(async () => h.trigger.focus());
     expect(h.card).not.toBeNull();
+    expect(h.snapshot).not.toHaveBeenCalled();
+    expect(h.details).not.toHaveBeenCalled();
+    expect(h.compress).not.toHaveBeenCalled();
+    pointer(h.trigger, 'pointerout', document.body);
+    await advance(200);
+    expect(h.card).not.toBeNull();
+    await act(async () => h.trigger.click());
+    expect(h.card).toBeNull();
+    pointer(h.trigger, 'pointerdown');
+    await act(async () => h.trigger.click());
+    expect(h.card).not.toBeNull();
+    await act(async () => h.trigger.click());
+    expect(h.card).toBeNull();
+  });
+
+  it('promotes a hover preview to pinned on click and closes pinned on Escape or outside press', async () => {
+    const h = await mount();
+    pointer(h.trigger, 'pointermove');
+    await advance(300);
+    expect(h.card).not.toBeNull();
+    await act(async () => h.trigger.click());
+    expect(h.card).not.toBeNull();
+    pointer(h.trigger, 'pointerout', document.body);
+    await advance(200);
+    expect(h.card).not.toBeNull();
+    pointer(h.card!, 'pointerout', document.body);
+    await advance(200);
+    expect(h.card).not.toBeNull();
+    key(h.card!, 'Escape');
+    await advance(1);
+    expect(h.card).toBeNull();
+
+    pointer(h.trigger, 'pointerdown');
+    await act(async () => h.trigger.click());
+    expect(h.card).not.toBeNull();
+    await advance(1);
+    pointer(document.body, 'pointerdown');
+    pointer(document.body, 'click');
+    await advance(1);
+    expect(h.card).toBeNull();
+  });
+
+  it('pins on touch tap and ignores touch hover movement', async () => {
+    const h = await mount();
+    pointer(h.trigger, 'pointermove', null, 'touch');
+    await advance(350);
+    expect(h.card).toBeNull();
+    pointer(h.trigger, 'pointerdown', null, 'touch');
+    await act(async () => h.trigger.click());
+    expect(h.card).not.toBeNull();
+    pointer(h.trigger, 'pointerout', document.body, 'touch');
+    await advance(200);
+    expect(h.card).not.toBeNull();
+    await act(async () => h.trigger.click());
+    expect(h.card).toBeNull();
   });
 
   it('keeps the original hover deadline through movement and cancels closing on returning to the ring', async () => {
@@ -385,26 +436,29 @@ describe('ContextUsagePopover', () => {
     expect(document.activeElement).toBe(h.draft);
   });
 
-  it.each(['pass-by', 'snapshot click'])(
-    'preserves an unseen compression failure after a closed-ring %s',
-    async (gesture) => {
-      const h = await mount();
-      await h.update({ result: { kind: 'failed' } });
-      if (gesture === 'pass-by') {
-        pointer(h.trigger, 'pointermove');
-        await advance(100);
-        pointer(h.trigger, 'pointerout', document.body);
-        await advance(151);
-      } else {
-        await act(async () => h.trigger.click());
-      }
-      expect(h.card).toBeNull();
-      await act(async () => h.trigger.focus());
-      expect(h.card!.querySelector('[role="alert"]')?.textContent).toBe(
-        'Compression failed. You can try again.',
-      );
-    },
-  );
+  it('preserves an unseen compression failure after passing by the ring', async () => {
+    const h = await mount();
+    await h.update({ result: { kind: 'failed' } });
+    pointer(h.trigger, 'pointermove');
+    await advance(100);
+    pointer(h.trigger, 'pointerout', document.body);
+    await advance(151);
+    expect(h.card).toBeNull();
+    await act(async () => h.trigger.focus());
+    expect(h.card!.querySelector('[role="alert"]')?.textContent).toBe(
+      'Compression failed. You can try again.',
+    );
+  });
+
+  it('shows a compression failure immediately when the ring click opens the card', async () => {
+    const h = await mount();
+    await h.update({ result: { kind: 'failed' } });
+    await act(async () => h.trigger.click());
+    expect(h.card).not.toBeNull();
+    expect(h.card!.querySelector('[role="alert"]')?.textContent).toBe(
+      'Compression failed. You can try again.',
+    );
+  });
 
   it('does not replay settled feedback when its owner remounts', async () => {
     const h = await mount();
@@ -586,8 +640,8 @@ describe('ContextUsagePopover', () => {
     expect(document.activeElement).toBe(h.trigger);
   });
 
-  it('opens details independently of the ring snapshot action', async () => {
-    const h = await mount();
+  it('opens details and snapshot from popover actions independently', async () => {
+    const h = await mount({ withSnapshot: true });
     await act(async () => h.trigger.focus());
     const button = Array.from(h.card!.querySelectorAll('button')).find(
       (b) => b.textContent === 'View details',
@@ -603,7 +657,11 @@ describe('ContextUsagePopover', () => {
     expect(h.ancestorClick).not.toHaveBeenCalled();
     key(h.trigger, 'ArrowDown');
     expect(h.card).not.toBeNull();
-    await act(async () => h.trigger.click());
+    const snapshotButton = Array.from(h.card!.querySelectorAll('button')).find(
+      (b) => b.textContent === 'View snapshot',
+    )!;
+    await act(async () => snapshotButton.click());
+    await advance(350);
     expect(h.card).toBeNull();
     expect(h.snapshot).toHaveBeenCalledOnce();
     expect(h.details).toHaveBeenCalledOnce();

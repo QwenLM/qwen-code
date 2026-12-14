@@ -1,0 +1,121 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+type ContextCompressionModesMessage =
+  | string
+  | ((vars?: Record<string, string | number>) => string);
+
+export const CONTEXT_COMPRESSION_MODES_MESSAGES_EN: Record<
+  string,
+  ContextCompressionModesMessage
+> = {
+  'local.compressArgumentHint': '[focus instructions]',
+  'contextCompressionModes.viewSnapshot': 'View snapshot',
+  'contextCompressionModes.fastCompress': 'Fast compress',
+  'contextCompressionModes.fastCompressHint':
+    'No model call — quickly clears old tool output',
+  'contextCompressionModes.addInstructions':
+    '+ Add focus instructions (optional)',
+  'contextCompressionModes.hideInstructions': 'Hide focus instructions',
+  'contextCompressionModes.instructionsLabel': 'Focus instructions',
+  'contextCompressionModes.instructionsPlaceholder':
+    'Optional: mention what the summary should keep, drop, or emphasize',
+  'contextCompressionModes.instructionsHint':
+    'Enter to compress · Shift+Enter for a new line',
+  'contextCompressionModes.instructionsCounter': (v) =>
+    `${v?.count ?? 0} / ${v?.max ?? 2000}`,
+  'contextCompressionModes.instructionsLimit':
+    'Reached the 2000-character limit.',
+  'contextCompressionModes.compressWithInstructions':
+    'Compress with instructions',
+};
+
+export const CONTEXT_COMPRESSION_MODES_MESSAGES_ZH: Record<
+  string,
+  ContextCompressionModesMessage
+> = {
+  'local.compressArgumentHint': '[保留重点说明]',
+  'contextCompressionModes.viewSnapshot': '查看快照',
+  'contextCompressionModes.fastCompress': '快速压缩',
+  'contextCompressionModes.fastCompressHint': '不调用模型，快速清理旧工具输出',
+  'contextCompressionModes.addInstructions': '+ 添加保留说明（可选）',
+  'contextCompressionModes.hideInstructions': '收起保留说明',
+  'contextCompressionModes.instructionsLabel': '保留说明',
+  'contextCompressionModes.instructionsPlaceholder':
+    '可选：说明摘要中要保留、忽略或强调的内容',
+  'contextCompressionModes.instructionsHint': 'Enter 提交 · Shift+Enter 换行',
+  'contextCompressionModes.instructionsCounter': (v) =>
+    `${v?.count ?? 0} / ${v?.max ?? 2000}`,
+  'contextCompressionModes.instructionsLimit': '已达 2000 字符上限。',
+  'contextCompressionModes.compressWithInstructions': '带说明压缩',
+};
+
+export const CONTEXT_COMPRESSION_MODES_MESSAGES_ZH_TW: Record<
+  string,
+  ContextCompressionModesMessage
+> = {
+  'local.compressArgumentHint': '[保留重點說明]',
+  'contextCompressionModes.viewSnapshot': '檢視快照',
+  'contextCompressionModes.fastCompress': '快速壓縮',
+  'contextCompressionModes.fastCompressHint': '不呼叫模型，快速清理舊工具輸出',
+  'contextCompressionModes.addInstructions': '+ 新增保留說明（可選）',
+  'contextCompressionModes.hideInstructions': '收起保留說明',
+  'contextCompressionModes.instructionsLabel': '保留說明',
+  'contextCompressionModes.instructionsPlaceholder':
+    '可選：說明摘要中要保留、忽略或強調的內容',
+  'contextCompressionModes.instructionsHint': 'Enter 提交 · Shift+Enter 換行',
+  'contextCompressionModes.instructionsCounter': (v) =>
+    `${v?.count ?? 0} / ${v?.max ?? 2000}`,
+  'contextCompressionModes.instructionsLimit': '已達 2000 字元上限。',
+  'contextCompressionModes.compressWithInstructions': '帶說明壓縮',
+};
+
+export const CONTEXT_COMPRESSION_MODES_MESSAGES_RU: Record<
+  string,
+  ContextCompressionModesMessage
+> = {
+  'local.compressArgumentHint': '[пояснения к сжатию]',
+  'contextCompressionModes.viewSnapshot': 'Показать снимок',
+  'contextCompressionModes.fastCompress': 'Быстрое сжатие',
+  'contextCompressionModes.fastCompressHint':
+    'Без вызова модели — быстро очищает старый вывод инструментов',
+  'contextCompressionModes.addInstructions':
+    '+ Добавить пояснения (необязательно)',
+  'contextCompressionModes.hideInstructions': 'Скрыть пояснения',
+  'contextCompressionModes.instructionsLabel': 'Пояснения к сжатию',
+  'contextCompressionModes.instructionsPlaceholder':
+    'Необязательно: что сохранить, опустить или выделить в сводке',
+  'contextCompressionModes.instructionsHint':
+    'Enter — сжать · Shift+Enter — новая строка',
+  'contextCompressionModes.instructionsCounter': (v) =>
+    `${v?.count ?? 0} / ${v?.max ?? 2000}`,
+  'contextCompressionModes.instructionsLimit':
+    'Достигнут лимит в 2000 символов.',
+  'contextCompressionModes.compressWithInstructions': 'Сжать с пояснениями',
+};
+
+export const CONTEXT_COMPRESSION_MODES_MESSAGES_AR: Record<
+  string,
+  ContextCompressionModesMessage
+> = {
+  'local.compressArgumentHint': '[تعليمات التركيز]',
+  'contextCompressionModes.viewSnapshot': 'عرض اللقطة',
+  'contextCompressionModes.fastCompress': 'ضغط سريع',
+  'contextCompressionModes.fastCompressHint':
+    'دون استدعاء النموذج — ينظّف مخرجات الأدوات القديمة بسرعة',
+  'contextCompressionModes.addInstructions':
+    '+ إضافة تعليمات للتركيز (اختياري)',
+  'contextCompressionModes.hideInstructions': 'إخفاء تعليمات التركيز',
+  'contextCompressionModes.instructionsLabel': 'تعليمات التركيز',
+  'contextCompressionModes.instructionsPlaceholder':
+    'اختياري: ما الذي يجب أن يحتفظ به الملخص أو يحذفه أو يبرزه',
+  'contextCompressionModes.instructionsHint':
+    'Enter للضغط · Shift+Enter لسطر جديد',
+  'contextCompressionModes.instructionsCounter': (v) =>
+    `${v?.count ?? 0} / ${v?.max ?? 2000}`,
+  'contextCompressionModes.instructionsLimit': 'تم بلوغ الحد الأقصى 2000 حرف.',
+  'contextCompressionModes.compressWithInstructions': 'ضغط مع التعليمات',
+};

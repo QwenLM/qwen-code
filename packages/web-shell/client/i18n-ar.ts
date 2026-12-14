@@ -10,6 +10,7 @@ import { MCP_APP_MESSAGES_AR } from './mcp-app/messages.js';
 import { MESSAGE_DELETION_MESSAGES_AR } from './components/message-deletion-messages.js';
 import { SETTINGS_MESSAGES_AR } from './settings/messages.js';
 import { TOKEN_USAGE_MESSAGES_AR } from './components/artifacts/token-usage-messages.js';
+import { CONTEXT_COMPRESSION_MODES_MESSAGES_AR } from './components/composer/context-compression-modes-messages.js';
 import { TRAJECTORY_EXECUTION_MESSAGES_AR } from './trajectory/execution-messages.js';
 import { TRAJECTORY_FILTER_MESSAGES_AR } from './trajectory/filter-messages.js';
 import { TRAJECTORY_WINDOW_MESSAGES_AR } from './trajectory/window-messages.js';
@@ -35,6 +36,7 @@ export const AR: Messages = {
   ...MESSAGE_DELETION_MESSAGES_AR,
   ...SETTINGS_MESSAGES_AR,
   ...TOKEN_USAGE_MESSAGES_AR,
+  ...CONTEXT_COMPRESSION_MODES_MESSAGES_AR,
   ...TRAJECTORY_EXECUTION_MESSAGES_AR,
   ...TRAJECTORY_FILTER_MESSAGES_AR,
   ...TRAJECTORY_WINDOW_MESSAGES_AR,
