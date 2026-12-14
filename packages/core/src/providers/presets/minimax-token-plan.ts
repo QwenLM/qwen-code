@@ -22,7 +22,7 @@ export const minimaxTokenPlanProvider: ProviderConfig = {
     {
       id: 'china',
       label: 'China',
-      url: 'https://api.minimaxi.com/v1',
+      url: 'https://api.minimax.cn/v1',
       documentationUrl: 'https://platform.minimaxi.com',
     },
   ],
