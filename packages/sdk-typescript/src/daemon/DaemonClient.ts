@@ -4590,9 +4590,14 @@ export class DaemonClient {
     sessionId: string,
     taskId: string,
     clientId?: string,
+    options?: { tailBytes?: number },
   ): Promise<DaemonSessionTaskRuntimeStatus> {
+    const query =
+      options?.tailBytes !== undefined
+        ? `?tailBytes=${encodeURIComponent(String(options.tailBytes))}`
+        : '';
     return await this.fetchWithTimeout(
-      `${this.baseUrl}/session/${urlEncode(sessionId)}/tasks/${urlEncode(taskId)}/runtime`,
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/tasks/${urlEncode(taskId)}/runtime${query}`,
       { headers: this.headers({}, clientId) },
       async (res) => {
         if (!res.ok) {

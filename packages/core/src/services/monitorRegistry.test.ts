@@ -14,6 +14,8 @@ import {
   type Mock,
 } from 'vitest';
 import {
+  MAX_RECENT_MONITOR_EVENT_LINE_CHARS,
+  MAX_RECENT_MONITOR_EVENTS,
   MAX_RETAINED_TERMINAL_MONITORS,
   MonitorRegistry,
   type MonitorNotificationMeta,
@@ -864,6 +866,62 @@ describe('MonitorRegistry', () => {
       const { callback } = watch({ idleTimeoutMs: 100 });
       vi.advanceTimersByTime(100);
       expect(terminalCalls(callback)).toHaveLength(1);
+    });
+  });
+
+  describe('recentEvents ring buffer and cwd metadata', () => {
+    it('initializes recentEvents on register, preserves cwd, sanitizes and truncates event lines', () => {
+      vi.setSystemTime(1_700_000_000_000);
+      const entry = reg('mon-ring', { cwd: '/workspace/app' });
+      expect(entry.cwd).toBe('/workspace/app');
+      expect(entry.recentEvents).toEqual([]);
+
+      registry.emitEvent(
+        'mon-ring',
+        '\u001b[32mREADY\u001b[0m\u0007\u202e server started',
+      );
+      vi.advanceTimersByTime(1_500);
+      registry.emitEvent(
+        'mon-ring',
+        'x'.repeat(MAX_RECENT_MONITOR_EVENT_LINE_CHARS + 100),
+      );
+
+      expect(entry.recentEvents).toHaveLength(2);
+      expect(entry.recentEvents![0]).toEqual({
+        at: 1_700_000_000_000,
+        line: '[32mREADY[0m server started',
+      });
+      expect(entry.recentEvents![0]!.line.includes('\u001b')).toBe(false);
+      expect(entry.recentEvents![0]!.line.includes('\u0007')).toBe(false);
+      expect(entry.recentEvents![0]!.line.includes('\u202e')).toBe(false);
+      expect(entry.recentEvents![1]!.at).toBe(1_700_000_001_500);
+      expect(entry.recentEvents![1]!.line.length).toBe(
+        MAX_RECENT_MONITOR_EVENT_LINE_CHARS,
+      );
+      expect(entry.recentEvents![1]!.line.endsWith('…')).toBe(true);
+    });
+
+    it('caps recentEvents at MAX_RECENT_MONITOR_EVENTS keeping the newest events in order', () => {
+      const entry = reg('mon-cap', { maxEvents: 200 });
+      const total = MAX_RECENT_MONITOR_EVENTS + 15;
+      for (let i = 1; i <= total; i++) {
+        vi.advanceTimersByTime(10);
+        registry.emitEvent('mon-cap', `event-${i}`);
+      }
+
+      expect(entry.eventCount).toBe(total);
+      expect(entry.recentEvents).toHaveLength(MAX_RECENT_MONITOR_EVENTS);
+      expect(entry.recentEvents![0]!.line).toBe('event-16');
+      expect(entry.recentEvents![entry.recentEvents!.length - 1]!.line).toBe(
+        `event-${total}`,
+      );
+
+      registry.complete('mon-cap', 0);
+      registry.emitEvent('mon-cap', 'after-complete');
+      expect(entry.recentEvents).toHaveLength(MAX_RECENT_MONITOR_EVENTS);
+      expect(entry.recentEvents![entry.recentEvents!.length - 1]!.line).toBe(
+        `event-${total}`,
+      );
     });
   });
 });

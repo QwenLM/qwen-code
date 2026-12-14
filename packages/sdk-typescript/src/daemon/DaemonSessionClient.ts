@@ -1538,12 +1538,18 @@ export class DaemonSessionClient {
     return this.client.sessionTasks(this.sessionId, this.clientId, opts);
   }
 
-  taskRuntime(taskId: string): Promise<DaemonSessionTaskRuntimeStatus> {
-    return this.client.sessionTaskRuntime(
-      this.sessionId,
-      taskId,
-      this.clientId,
-    );
+  taskRuntime(
+    taskId: string,
+    options?: { tailBytes?: number },
+  ): Promise<DaemonSessionTaskRuntimeStatus> {
+    return options !== undefined
+      ? this.client.sessionTaskRuntime(
+          this.sessionId,
+          taskId,
+          this.clientId,
+          options,
+        )
+      : this.client.sessionTaskRuntime(this.sessionId, taskId, this.clientId);
   }
 
   agents(signal?: AbortSignal): Promise<DaemonSessionAgentsStatus> {

@@ -35,6 +35,13 @@ const debugLogger = createDebugLogger('MONITOR_REGISTRY');
 const EVENT_LINE_TRUNCATE = 2000;
 export const MAX_CONCURRENT_MONITORS = 16;
 export const MAX_RETAINED_TERMINAL_MONITORS = 128;
+export const MAX_RECENT_MONITOR_EVENTS = 50;
+export const MAX_RECENT_MONITOR_EVENT_LINE_CHARS = 500;
+
+export interface MonitorRecentEvent {
+  at: number;
+  line: string;
+}
 
 export type MonitorStatus = 'running' | 'completed' | 'failed' | 'cancelled';
 
@@ -77,6 +84,7 @@ export interface MonitorTask extends TaskBase {
    */
   monitorId: string;
   command: string;
+  cwd?: string;
   status: MonitorStatus;
   pid?: number;
   toolUseId?: string;
@@ -87,6 +95,7 @@ export interface MonitorTask extends TaskBase {
   idleTimeoutMs: number;
   idleTimer?: ReturnType<typeof setTimeout>;
   droppedLines: number;
+  recentEvents?: MonitorRecentEvent[];
   /** Exit code from the underlying process, when known. */
   exitCode?: number;
   /**
@@ -195,6 +204,7 @@ export class MonitorRegistry {
     entry.kind = 'monitor';
     entry.outputOffset = 0;
     entry.notified = false;
+    entry.recentEvents ??= [];
     entry.todoWorkChainId ??= todoWorkChainContext.getStore();
     entry.sourceTurnId ??=
       getInvocationContext()?.promptId ?? promptIdContext.getStore();
@@ -227,13 +237,26 @@ export class MonitorRegistry {
     if (!entry || entry.status !== 'running') return;
 
     entry.eventCount++;
-    entry.lastEventTime = Date.now();
+    const now = Date.now();
+    entry.lastEventTime = now;
     this.resetIdleTimer(entry);
 
     const truncatedLine =
       line.length > EVENT_LINE_TRUNCATE
         ? line.slice(0, EVENT_LINE_TRUNCATE) + '...[truncated]'
         : line;
+
+    const safeRecentLine = stripDisplayControlChars(line);
+    const recentChars = Array.from(safeRecentLine);
+    const boundedRecentLine =
+      recentChars.length > MAX_RECENT_MONITOR_EVENT_LINE_CHARS
+        ? `${recentChars.slice(0, MAX_RECENT_MONITOR_EVENT_LINE_CHARS - 1).join('')}…`
+        : safeRecentLine;
+    entry.recentEvents ??= [];
+    entry.recentEvents.push({ at: now, line: boundedRecentLine });
+    if (entry.recentEvents.length > MAX_RECENT_MONITOR_EVENTS) {
+      entry.recentEvents.shift();
+    }
 
     this.emitNotification(entry, truncatedLine);
 

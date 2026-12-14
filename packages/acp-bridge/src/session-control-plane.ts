@@ -14985,11 +14985,13 @@ export function createSessionControlPlane(
       });
     },
 
-    async getSessionTaskRuntime(sessionId, taskId) {
+    async getSessionTaskRuntime(sessionId, taskId, options) {
       return requestSessionStatus<ServeSessionTaskRuntimeStatus>(
         sessionId,
         SERVE_STATUS_EXT_METHODS.sessionTaskRuntime,
-        { taskId },
+        options?.tailBytes !== undefined
+          ? { taskId, tailBytes: options.tailBytes }
+          : { taskId },
       );
     },
 

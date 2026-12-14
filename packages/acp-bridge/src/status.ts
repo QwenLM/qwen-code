@@ -988,6 +988,11 @@ export interface ServeSessionShellTaskStatus {
   toolUseId?: string;
 }
 
+export interface ServeSessionMonitorRecentEvent {
+  at: number;
+  line: string;
+}
+
 export interface ServeSessionMonitorTaskStatus {
   kind: 'monitor';
   id: string;
@@ -998,10 +1003,14 @@ export interface ServeSessionMonitorTaskStatus {
   endTime?: number;
   runtimeMs: number;
   command: string;
+  cwd?: string;
   pid?: number;
   eventCount: number;
   lastEventTime: number;
+  maxEvents?: number;
+  idleTimeoutMs?: number;
   droppedLines: number;
+  recentEvents?: ServeSessionMonitorRecentEvent[];
   exitCode?: number;
   error?: string;
   ownerAgentId?: string;
@@ -1282,6 +1291,12 @@ export interface ServeSessionTasksStatus {
  * things that need a filesystem read or an OS probe and are therefore fetched
  * on demand by an open detail panel.
  */
+export interface ServeSessionShellChildProcess {
+  pid: number;
+  command: string;
+  state?: string;
+}
+
 export interface ServeSessionShellTaskRuntime {
   /**
    * Resident set size of the shell's process tree, in bytes. Absent when the
@@ -1290,6 +1305,14 @@ export interface ServeSessionShellTaskRuntime {
    * "how much this task holds".
    */
   memoryBytes?: number;
+  /** Normalized active state code (`R`, `S`, `D`, `T`, `Z`) for the process tree. */
+  processState?: string;
+  /** Cumulative process-tree CPU time in milliseconds. */
+  cpuTimeMs?: number;
+  /** Bounded summary of descendant processes under the shell pid. */
+  childProcesses?: ServeSessionShellChildProcess[];
+  /** Statically detected stdout redirection target from the shell command string. */
+  outputRedirectedTarget?: string;
   /** Size of the captured stdout/stderr file, in bytes. */
   outputBytes?: number;
   /** Epoch ms of the output file's last write. */

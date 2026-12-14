@@ -202,6 +202,17 @@ function serializeMonitorTask(
     eventCount: entry.eventCount,
     lastEventTime: entry.lastEventTime,
     droppedLines: entry.droppedLines,
+    ...optionalField('cwd', entry.cwd),
+    ...optionalField('maxEvents', entry.maxEvents),
+    ...optionalField('idleTimeoutMs', entry.idleTimeoutMs),
+    ...(entry.recentEvents && entry.recentEvents.length > 0
+      ? {
+          recentEvents: entry.recentEvents.map((ev) => ({
+            at: ev.at,
+            line: ev.line,
+          })),
+        }
+      : {}),
     ...optionalField('endTime', entry.endTime),
     ...optionalField('pid', entry.pid),
     ...optionalField('exitCode', entry.exitCode),

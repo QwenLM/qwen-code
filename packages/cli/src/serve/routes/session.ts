@@ -5,6 +5,7 @@
  */
 
 import { laterActivityTimestamp } from '../server/activity-timestamp.js';
+import { forwardSessionTaskRuntimeRead } from '../../acp-integration/session/shell-task-runtime.js';
 import {
   isSessionStartupConfigError,
   parseSessionStartupConfig,
@@ -8792,9 +8793,17 @@ export function registerSessionRoutes(
           });
           return;
         }
-        res
-          .status(200)
-          .json(await runtime.bridge.getSessionTaskRuntime(sessionId, taskId));
+        const result = await forwardSessionTaskRuntimeRead(
+          runtime.bridge,
+          sessionId,
+          taskId,
+          req.query['tailBytes'],
+        );
+        if (!result.ok) {
+          res.status(400).json({ error: result.error });
+          return;
+        }
+        res.status(200).json(result.data);
       },
     ),
   );

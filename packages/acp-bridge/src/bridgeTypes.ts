@@ -3033,6 +3033,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   getSessionTaskRuntime(
     sessionId: string,
     taskId: string,
+    options?: { tailBytes?: number },
   ): Promise<ServeSessionTaskRuntimeStatus>;
 
   /** Read persisted and live subagents for a live session. */
