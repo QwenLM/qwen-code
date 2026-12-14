@@ -781,6 +781,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'toolName.omni_transcribe_audio': '轉寫音訊',
   'toolName.omni_recall_media_memory': '召回媒體記憶',
   'toolName.display_image': '顯示圖片',
+  'toolName.prune_tool_result': '精簡工具結果',
   // web-shell-only wire aliases (see TOOL_DISPLAY_NAMES in toolFormatting.ts)
   'toolName.bash': '執行命令',
   'toolName.shell': 'Shell 命令',
