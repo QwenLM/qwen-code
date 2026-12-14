@@ -8,6 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import postcss from 'postcss';
 import { act, createContext, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -413,57 +414,140 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     ).toBe('— · 1 أدوات · —');
   });
 
-  it('declares narrow container wrapping, coarse touch height, and keeps trajectory turnSummary visible', () => {
+  it('declares narrow container wrapping, coarse-only touch height, and keeps trajectory turnSummary visible', () => {
     const dir = dirname(fileURLToPath(import.meta.url));
-    const collapseCss = readFileSync(
-      resolve(dir, 'TurnCollapseRow.module.css'),
-      'utf8',
+    const collapseRoot = postcss.parse(
+      readFileSync(resolve(dir, 'TurnCollapseRow.module.css'), 'utf8'),
     );
-    const listCss = readFileSync(
-      resolve(dir, 'MessageList.module.css'),
-      'utf8',
+    const listRoot = postcss.parse(
+      readFileSync(resolve(dir, 'MessageList.module.css'), 'utf8'),
     );
-    const trajCss = readFileSync(
-      resolve(dir, 'artifacts/TrajectoryPanel.module.css'),
-      'utf8',
+    const trajRoot = postcss.parse(
+      readFileSync(
+        resolve(dir, 'artifacts/TrajectoryPanel.module.css'),
+        'utf8',
+      ),
     );
 
-    expect(listCss).toContain('container-name: turn-status;');
-    expect(collapseCss).toContain('@container turn-status (max-width: 599px)');
-    const coarseStart = collapseCss.search(
-      /@media\s*\(pointer:\s*coarse\)\s*\{/,
-    );
-    expect(coarseStart).toBeGreaterThanOrEqual(0);
-    const openBrace = collapseCss.indexOf('{', coarseStart);
-    let depth = 0;
-    let coarseEnd = -1;
-    for (let i = openBrace; i < collapseCss.length; i++) {
-      if (collapseCss[i] === '{') depth++;
-      else if (collapseCss[i] === '}') {
-        depth--;
-        if (depth === 0) {
-          coarseEnd = i;
-          break;
+    const hasAncestorAtRule = (
+      node: postcss.ChildNode,
+      name: string,
+      paramsPattern: RegExp,
+    ): boolean => {
+      let current = node.parent;
+      while (current) {
+        if (
+          current.type === 'atrule' &&
+          current.name === name &&
+          paramsPattern.test(current.params)
+        ) {
+          return true;
         }
+        current = current.parent;
       }
-    }
-    expect(coarseEnd).toBeGreaterThan(openBrace);
-    const coarseBlock = collapseCss.slice(openBrace + 1, coarseEnd);
-    for (const selector of [
-      '\\.collapseRowClickable',
-      '\\.backgroundRoundRow',
-    ]) {
-      expect(coarseBlock).toMatch(
-        new RegExp(
-          `${selector}[^{]*\\{[^}]*min-height:\\s*(?:44px|2\\.75rem)\\s*;`,
-        ),
+      return false;
+    };
+
+    let hasTurnStatusContainer = false;
+    listRoot.walkRules((rule) => {
+      const selectors = rule.selector.split(',').map((s) => s.trim());
+      if (!selectors.includes('.turnStatusRow')) return;
+      const decls = new Map<string, string>();
+      rule.walkDecls((d) => decls.set(d.prop, d.value));
+      if (
+        decls.get('container-name') === 'turn-status' &&
+        decls.get('container-type') === 'inline-size'
+      ) {
+        hasTurnStatusContainer = true;
+      }
+    });
+    expect(hasTurnStatusContainer).toBe(true);
+
+    let hasNarrowTurnStatusQuery = false;
+    collapseRoot.walkAtRules('container', (atRule) => {
+      if (/turn-status\s*\(\s*max-width:\s*599px\s*\)/.test(atRule.params)) {
+        hasNarrowTurnStatusQuery = true;
+      }
+    });
+    expect(hasNarrowTurnStatusQuery).toBe(true);
+
+    const coarseMinHeightTargets = new Set<string>();
+    const nonCoarseMinHeightLeaks: string[] = [];
+    let processedLabelHasNowrap = false;
+    const coarseTargetClasses = [
+      '.collapseRowClickable',
+      '.backgroundRoundRow',
+    ];
+    const nonCoarseGuardedClasses = [
+      '.collapseRow',
+      '.collapseRowClickable',
+      '.backgroundRoundRow',
+    ];
+    const hasClassToken = (selector: string, cls: string) =>
+      new RegExp(`${cls.replace('.', '\\.')}(?![\\w-])`).test(selector);
+
+    collapseRoot.walkRules((rule) => {
+      const selectors = rule.selector.split(',').map((s) => s.trim());
+      const inCoarse = hasAncestorAtRule(
+        rule,
+        'media',
+        /^(?!.*\bnot\b).*\(\s*pointer:\s*coarse\s*\)/i,
       );
-    }
-    expect(collapseCss).not.toMatch(
-      /\.processedLabel\s*\{[^}]*white-space:\s*nowrap/,
+      rule.walkDecls((decl) => {
+        if (
+          decl.prop === 'white-space' &&
+          decl.value.trim() === 'nowrap' &&
+          selectors.some((s) => hasClassToken(s, '.processedLabel'))
+        ) {
+          processedLabelHasNowrap = true;
+        }
+        if (decl.prop !== 'min-height') return;
+        if (inCoarse) {
+          for (const cls of coarseTargetClasses) {
+            if (
+              selectors.includes(cls) &&
+              /^(?:44px|2\.75rem)$/.test(decl.value.trim())
+            ) {
+              coarseMinHeightTargets.add(cls);
+            }
+          }
+          return;
+        }
+        for (const cls of nonCoarseGuardedClasses) {
+          if (selectors.some((s) => hasClassToken(s, cls))) {
+            nonCoarseMinHeightLeaks.push(
+              `${rule.selector} { min-height: ${decl.value} }`,
+            );
+          }
+        }
+      });
+    });
+
+    expect([...coarseMinHeightTargets].sort()).toEqual(
+      [...coarseTargetClasses].sort(),
     );
-    expect(trajCss).not.toMatch(
-      /@container\s+trajectory\s*\(max-width:\s*479px\)[\s\S]*?\.turnSummary\s*\{[^}]*display:\s*none/,
-    );
+    expect(nonCoarseMinHeightLeaks).toEqual([]);
+    expect(processedLabelHasNowrap).toBe(false);
+
+    let hidesNarrowTrajSummary = false;
+    trajRoot.walkRules((rule) => {
+      if (
+        !hasAncestorAtRule(
+          rule,
+          'container',
+          /trajectory\s*\(\s*max-width:\s*479px\s*\)/,
+        )
+      ) {
+        return;
+      }
+      const selectors = rule.selector.split(',').map((s) => s.trim());
+      if (!selectors.some((s) => s.includes('.turnSummary'))) return;
+      rule.walkDecls('display', (decl) => {
+        if (decl.value.trim() === 'none') {
+          hidesNarrowTrajSummary = true;
+        }
+      });
+    });
+    expect(hidesNarrowTrajSummary).toBe(false);
   });
 });
