@@ -147,6 +147,7 @@ export function createHostedSessionSuspension({
   })();
 
   const countedParkRefusals = new WeakSet<HostedActionParkRegistration>();
+  const evictions = new WeakMap<HostedSession, Promise<'evicted'>>();
 
   async function releaseIdleOwner(
     sessionId: string,
@@ -937,9 +938,61 @@ export function createHostedSessionSuspension({
       reconcileTimer.unref?.();
     }
   };
+  async function evictSupersededResident(
+    sessionId: string,
+    resident: HostedSession,
+  ): Promise<'evicted' | 'closing' | 'busy'> {
+    const existing = evictions.get(resident);
+    if (existing) return existing;
+    if (sessions.get(sessionId) !== resident) return 'evicted';
+    const gated = suspensions.get(sessionId);
+    if (resident.mcpClosing || (gated !== undefined && gated.gate !== 'open'))
+      return 'closing';
+    if (openings.inFlight.has(sessionId)) return 'busy';
+    const promise = (async (): Promise<'evicted'> => {
+      openings.inFlight.add(sessionId);
+      resident.mcpClosing = true;
+      resident.runtimeLeaseOwedByTerminalRoute = false;
+      if (!gated || gated === resident.suspension) dropSuspension(sessionId);
+      resident.suspension = undefined;
+      if (resident.deadlineTimer) clearTimeout(resident.deadlineTimer);
+      resident.deadlineTimer = undefined;
+      for (const timer of resident.replyPlanRetries?.values() ?? [])
+        clearTimeout(timer);
+      resident.replyPlanRetries?.clear();
+      resident.monitorWake?.close();
+      for (const loop of resident.shell?.monitorLoops?.values() ?? [])
+        loop.abandonLocal();
+      for (const loop of resident.backgroundLane?.monitorLoops?.values() ?? [])
+        loop.abandonLocal();
+      resident.active?.abort.abort();
+      resident.stores?.stopWriterRenewal();
+      for (const stop of resident.streams) stop();
+      clearHostedEphemeralDeltas(resident);
+      try {
+        await resident.managed.stopRenewal().catch(() => undefined);
+        await resident.stores?.stopLocal().catch(() => undefined);
+        await resident.shell?.publisher?.close().catch(() => undefined);
+        await resident.backgroundLane?.publisher
+          ?.close()
+          .catch(() => undefined);
+        await resident.clientFiles?.close().catch(() => undefined);
+        resident.clientFiles = undefined;
+        if (sessions.get(sessionId) === resident) sessions.delete(sessionId);
+        openings.unresolved.delete(sessionId);
+        return 'evicted';
+      } finally {
+        openings.inFlight.delete(sessionId);
+      }
+    })();
+    evictions.set(resident, promise);
+    return promise;
+  }
+
   return {
     suspensions,
     releaseIdleOwner,
+    evictSupersededResident,
     dropSuspension,
     armFor,
     noteActivity,

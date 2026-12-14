@@ -186,8 +186,10 @@ const state = vi.hoisted(() => ({
   writerRenewalStops: 0,
   writerRenewalPauses: 0,
   writerRenewalResumes: 0,
+  writerLocalStops: 0,
   /** A fenced writer's resume reports that it does not renew again. */
   writerRenewalFenced: false,
+  writerRenewalError: undefined as (() => unknown) | undefined,
   setLifecycleAuthority: vi.fn(),
   modelConfig: vi.fn(),
   memory: vi.fn(),
@@ -420,7 +422,10 @@ vi.mock(
           rememberAdmission: () => undefined,
         },
         close: async () => undefined,
-        stopLocal: async () => undefined,
+        stopLocal: async () => {
+          state.writerLocalStops += 1;
+          if (journal && !journal.writerSealed) await journal.abort();
+        },
         stopWriterRenewal: () => {
           state.writerRenewalStops += 1;
         },
@@ -429,6 +434,8 @@ vi.mock(
         },
         resumeWriterRenewal: async () => {
           state.writerRenewalResumes += 1;
+          if (state.writerRenewalError !== undefined)
+            throw state.writerRenewalError();
           return !state.writerRenewalFenced;
         },
         longestWriterLeaseMs: () =>
@@ -627,7 +634,9 @@ beforeEach(({ task }) => {
   state.writerRenewalStops = 0;
   state.writerRenewalPauses = 0;
   state.writerRenewalResumes = 0;
+  state.writerLocalStops = 0;
   state.writerRenewalFenced = false;
+  state.writerRenewalError = undefined;
   state.automationCreates.length = 0;
   state.automationRetires.length = 0;
   state.modelConfig.mockReset();

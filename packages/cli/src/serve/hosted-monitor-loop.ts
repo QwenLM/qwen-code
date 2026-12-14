@@ -358,6 +358,11 @@ export class HostedMonitorLoop {
     this.idle = undefined;
   }
 
+  abandonLocal(): void {
+    this.ended = true;
+    this.disarm();
+  }
+
   private onLine(line: string): void {
     if (this.ended) return;
     this.buffered.push(line);

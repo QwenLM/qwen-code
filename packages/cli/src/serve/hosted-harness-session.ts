@@ -5,6 +5,7 @@
  */
 
 import type { HostedHarnessReleaseReceipt } from '@qwen-code/qwen-code-core/managed-runtime/hosted-harness-release.js';
+import { ManagedSessionStoreHttpError } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import type { Application } from 'express';
 import { randomUUID } from 'node:crypto';
 import type { HostedActionParkRefusal } from './hosted-action-parking.js';
@@ -62,6 +63,18 @@ export { attributeShellReceipts } from './hosted-harness-session/workspace-resto
 const MAX_TURN_SLOTS = 100;
 // Writers renewed after a boot lease lapse re-acquire within this window.
 const BOOT_LEASE_RENEW_SPREAD_MS = 10_000;
+
+function isSupersededPlacementStoreError(cause: unknown): boolean {
+  if (!(cause instanceof ManagedSessionStoreHttpError)) return false;
+  if (cause.status === 403)
+    return cause.remoteCode === 'writer_credential_invalid';
+  return (
+    cause.status === 409 &&
+    (cause.remoteCode === 'harness_placement_changed' ||
+      cause.remoteCode === 'harness_placement_released' ||
+      cause.remoteCode === 'managed_session_writer_conflict')
+  );
+}
 
 const MAX_REOPEN_SAMPLES = 64;
 
@@ -375,7 +388,8 @@ export function registerHostedHarnessSessionRoutes(
     suspensionStats,
     releaseLeaseNow,
   });
-  const { releaseIdleOwner, dropSuspension } = suspension;
+  const { releaseIdleOwner, evictSupersededResident, dropSuspension } =
+    suspension;
   const extensionsManager = createHostedExtensionsManager(
     brokerOptions,
     contract,
@@ -595,13 +609,21 @@ export function registerHostedHarnessSessionRoutes(
             void session.stores
               ?.resumeWriterRenewal()
               .then((renewing) => {
-                if (renewing) session.managed.resumeRenewal();
+                if (renewing && sessions.get(id) === session)
+                  session.managed.resumeRenewal();
               })
-              .catch((cause: unknown) =>
+              .catch((cause: unknown) => {
+                if (
+                  session.placement !== undefined &&
+                  isSupersededPlacementStoreError(cause)
+                ) {
+                  void evictSupersededResident(id, session);
+                  return;
+                }
                 writeStderrLineSafe(
                   `qwen serve: renewing the writer of Session ${id} after a boot lease lapse failed: ${cause instanceof Error ? cause.message : String(cause)}`,
-                ),
-              );
+                );
+              });
           },
           Math.floor(Math.random() * BOOT_LEASE_RENEW_SPREAD_MS),
         );
