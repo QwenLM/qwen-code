@@ -38,7 +38,6 @@ export function useSpreadsheetColumnResize({
 }: UseSpreadsheetColumnResizeOptions) {
   const [manualWidths, setManualWidths] = useState<Record<number, number>>({});
   const resizeCleanupRef = useRef<(() => void) | undefined>(undefined);
-  const activePointerIdRef = useRef<number | undefined>(undefined);
 
   useEffect(
     () => () => {
@@ -73,7 +72,6 @@ export function useSpreadsheetColumnResize({
       event.stopPropagation();
       resizeCleanupRef.current?.();
       const pointerId = event.pointerId;
-      activePointerIdRef.current = pointerId;
       const startX = event.clientX;
       const startWidth = columnWidths[col] ?? MIN_SPREADSHEET_COL_WIDTH;
 
@@ -92,7 +90,6 @@ export function useSpreadsheetColumnResize({
         window.removeEventListener('pointermove', onPointerMove);
         window.removeEventListener('pointerup', cleanup);
         window.removeEventListener('pointercancel', cleanup);
-        activePointerIdRef.current = undefined;
         if (resizeCleanupRef.current === cleanup) {
           resizeCleanupRef.current = undefined;
         }

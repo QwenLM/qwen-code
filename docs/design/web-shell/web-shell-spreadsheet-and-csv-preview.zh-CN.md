@@ -55,7 +55,8 @@ Agent 在任务执行过程中经常产出 `.csv`、`.tsv`、`.xlsx` 表格类�
 - 通过 `excelCharWidthToPx(width) = clamp(Math.round(width * 8 + 12), 72, 420)` 将 Excel 工作表列字符宽换算为像素并夹在 `[72px, 420px]`。
 - 对未显式指定宽度的列（同时适用于 `.xlsx` 与 `.csv`/`.tsv`），采样前 200 行文本估算宽度并取 P90 与表头宽度较大值，夹在 `[72px, 420px]`（全空列默认 `96px`）。
 - 双击列头分隔条触发 `computeAutoFitSpreadsheetColumnWidth`，在最多 500 行样本内适配最大内容宽度（上限 `640px`）。
-- 在 `table-fixed` + `min-w-full` 下，`<colgroup>` 为行号列与第 `0..N-2` 列设置精确宽度、保留最后一列 `N-1` 为自动宽度（总宽由 `<table>` 控制），既确保窄表仍铺满容器，又防止单列表格把行号列按比例拉宽。
+- 在 `table-fixed` + `min-w-full` 下，`<colgroup>` 为行号列与**所有**数据列设置精确宽度，再追加一个 trailing filler `<col>`（配对应空单元格）吸收剩余视口空间。这使每列（含最后一列）均可拖拽/双击调宽，行号列宽严格精确，窄表仍铺满容器。
+- 列宽调整逻辑统一收敛到共享 `useSpreadsheetColumnResize` hook（pointer capture + id 过滤、键盘 ArrowRight/Left ±16px / Home / End、auto-fit、卸载清理）。
 
 ### 3. 共享单元格详情 / 公式栏（`SpreadsheetCellInspector.tsx`）
 

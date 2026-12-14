@@ -56,7 +56,8 @@ A zero-dependency, strict RFC 4180 parser handles:
 - Converts Excel `worksheet._columns[c]?.width` via `excelCharWidthToPx(width) = clamp(Math.round(width * 8 + 12), 72, 420)`.
 - For columns without explicit widths (both `.xlsx` and `.csv`/`.tsv`), samples up to 200 rows, estimates widths via `estimateTextWidthPx`, takes the 90th percentile against header width, and clamps to `[72px, 420px]` (empty columns default to `96px`).
 - Double-clicking a column resize separator auto-fits up to `640px` across up to 500 sampled rows (`computeAutoFitSpreadsheetColumnWidth`).
-- Under `table-fixed` + `min-w-full`, `<colgroup>` sets explicit widths on the row-number gutter and columns `0..N-2` while leaving column `N-1` as auto (with total width pinned on `<table>`). This keeps the row-number gutter strictly exact on 1-column sheets while still allowing narrow tables to fill the viewport cleanly.
+- Under `table-fixed` + `min-w-full`, `<colgroup>` sets explicit widths on the row-number gutter and **all** data columns, then appends a trailing filler `<col>` (with corresponding empty cells) that absorbs the remaining viewport slack. This keeps every data column resizable (including the last), keeps the row-number gutter strictly exact, and still allows narrow tables to fill the viewport cleanly.
+- Column resize is consolidated in a shared `useSpreadsheetColumnResize` hook (pointer capture + id filtering, keyboard ArrowRight/Left ±16px / Home / End, auto-fit, cleanup on unmount).
 
 ### 3. Shared Cell Details / Formula Bar (`SpreadsheetCellInspector.tsx`)
 
