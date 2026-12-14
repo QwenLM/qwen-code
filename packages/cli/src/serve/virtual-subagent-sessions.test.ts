@@ -8,11 +8,9 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  getSubagentSessionDir,
-  Storage,
-  type ChatRecord,
-} from '@qwen-code/qwen-code-core';
+import type { ChatRecord } from '@qwen-code/qwen-code-core';
+import { getSubagentSessionDir } from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import type { WorkspaceRuntime } from './workspace-registry.js';
 import {

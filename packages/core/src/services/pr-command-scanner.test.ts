@@ -809,6 +809,32 @@ describe('scanPrCommandsWithRust resilience (binary-independent)', () => {
     expect(fake.kill).not.toHaveBeenCalled();
   });
 
+  it('flushes an unterminated trailing done frame at stdout end', async () => {
+    // The helper's last record can arrive without a trailing newline (partial
+    // write, pipe closed early). Only the call site's stream.finish() turns that
+    // text into a line; without it sawDone stays false and a valid scan of N
+    // files resolves null, sending the caller back to the streaming JS path.
+    const fake = makeFakeChild();
+    setPrCommandScannerSpawnForTesting(
+      vi.fn(() => fake.child) as unknown as PrCommandScannerSpawn,
+    );
+
+    const p = scanPrCommandsWithRust(['/tmp/a.jsonl']);
+    fake.stdout.write('{"version":1,"type":"header"}\n');
+    fake.stdout.write('{"type":"file","idx":0,"status":"skip"}\n');
+    fake.stdout.write('{"type":"done"}');
+    const ended = new Promise<void>((resolve) =>
+      fake.stdout.once('end', () => resolve()),
+    );
+    fake.stdout.end();
+    await ended;
+    fake.child.emit('close', 0, null);
+
+    const res = await p;
+    expect(res?.get('/tmp/a.jsonl')).toEqual({ status: 'skip' });
+    expect(fake.kill).not.toHaveBeenCalled();
+  });
+
   it('writes deduplicated, newline-filtered paths to stdin with EOF and tolerates stdin EPIPE errors', async () => {
     const fake = makeFakeChild();
     const stdinChunks: Buffer[] = [];
