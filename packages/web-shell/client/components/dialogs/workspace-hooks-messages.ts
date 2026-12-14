@@ -253,7 +253,7 @@ export const WORKSPACE_HOOKS_MESSAGES_RU: Record<string, MessageEntry> = {
   'workspaceHooks.health.platform_path_mismatch':
     'Путь предназначен для другой платформы',
   'workspaceHooks.health.legacy_ms_timeout':
-    'Таймаут похож на устаревшие миллисекунды',
+    'Тайм-аут похож на устаревшие миллисекунды',
   'workspaceHooks.disabledByKey': 'Отключено в настройках',
   'workspaceHooks.enable': 'Включить хук',
   'workspaceHooks.disable': 'Отключить хук',
