@@ -541,6 +541,9 @@ describe('managed-local-assets-bridge', () => {
           queryUrl: {
             url: 'https://mcp.example.com/v2?token=leakme#section',
           },
+          opaqueUrl: {
+            url: 'data:text/plain;base64,b3BhcXVlc2VjcmV0',
+          },
         },
       }),
     );
@@ -558,8 +561,14 @@ describe('managed-local-assets-bridge', () => {
     expect(serialized).not.toContain('querysupersecret');
     expect(serialized).not.toContain('leakme');
     expect(serialized).not.toContain('alice');
+    expect(serialized).not.toContain('b3BhcXVlc2VjcmV0');
     const credUrl = snapshot.mcpServers.find((m) => m.name === 'credUrl');
     const queryUrl = snapshot.mcpServers.find((m) => m.name === 'queryUrl');
+    const opaqueUrl = snapshot.mcpServers.find((m) => m.name === 'opaqueUrl');
+    expect(opaqueUrl).toMatchObject({
+      compatible: false,
+      redactedConfig: { url: '[redacted-url]' },
+    });
     expect(credUrl).toMatchObject({
       compatible: false,
       redactedConfig: { url: 'https://mcp.example.com/v1' },

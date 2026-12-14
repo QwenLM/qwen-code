@@ -131,7 +131,9 @@ function sanitizeMcpConfigForInspection(
     if (typeof value !== 'string') continue;
     try {
       const parsed = new URL(value);
-      out[key] = `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+      out[key] = ['http:', 'https:'].includes(parsed.protocol)
+        ? `${parsed.protocol}//${parsed.host}${parsed.pathname}`
+        : '[redacted-url]';
     } catch {
       out[key] = '[invalid-url]';
     }

@@ -54,7 +54,7 @@ When developers move from daily `qwen serve` (Local Daemon) workflows to `qwen s
    - The bridge **never** redirects `QWEN_HOME` for Runtime Workers to host `~/.qwen/`, **never** creates symlinks pointing into host `~/.qwen/`, and **never** writes to host `~/.qwen/`.
 2. **Host Read Safety (No Symlink Traversal / No Secret Leakage)**:
    - Skill discovery and copying reject symbolic links (`O_NOFOLLOW`, `lstat` verification on every path segment), enforce file/byte/entry bounds, and skip private names (`.git`, `.env`, `.env.*`, `.qwen-extension-*.json`, `.qwen-managed-skill-origin.json`).
-   - MCP server and hook inspection redacts sensitive `env` values and `headers` (via `redactMcpServersSetting` and header redaction) so API inspection responses never echo plaintext secrets.
+   - MCP server and hook inspection redacts sensitive `env` values and `headers` (via `redactMcpServersSetting` and header redaction) and strips URL userinfo, query strings, fragments, and opaque schemes from returned MCP configs so API inspection responses never echo plaintext secrets.
 3. **Explicit Approval & Anti-TOCTOU Digest Pinning**:
    - Sync requests must name every item explicitly together with the exact SHA-256 `digest` observed during inspection. If the host file changes between preview and sync, the bridge rejects with `409 asset_digest_mismatch`.
    - Syncing any MCP server or hook requires `confirmExecutable: true`; omitting it returns `400 executable_confirmation_required`.

@@ -54,7 +54,7 @@
    - 桥接层**绝不**将 Runtime Worker 的 `QWEN_HOME` 指回宿主 `~/.qwen/`，**绝不**创建指向宿主 `~/.qwen/` 的符号链接，也**绝不**向宿主 `~/.qwen/` 写入任何文件。
 2. **宿主只读安全（禁止软链穿越 / 敏感信息脱敏）**：
    - Skills 扫描与复制全程禁止符号链接（`O_NOFOLLOW` + 逐段 `lstat` 校验），限制文件数与总字节预算，跳过私密文件（`.git`、`.env`、`.env.*`、`.qwen-extension-*.json`、`.qwen-managed-skill-origin.json`）。
-   - MCP servers 与 hooks 发现接口对 `env` 值与 `headers` 执行脱敏（复用 `redactMcpServersSetting` 及 header 脱敏逻辑），API 响应绝不回显明文凭据。
+   - MCP servers 与 hooks 发现接口对 `env` 值与 `headers` 执行脱敏（复用 `redactMcpServersSetting` 及 header 脱敏逻辑），并剥离返回配置中的 URL userinfo、query、fragment 与非 http/https 的不透明协议，API 响应绝不回显明文凭据。
 3. **显式二次确认与防 TOCTOU 摘要绑定**：
    - 同步请求必须逐项指定条目标识与预览时读取到的精确 SHA-256 `digest`；若宿主文件在预览与提交之间发生变动，接口返回 `409 asset_digest_mismatch` 拒绝同步。
    - 请求中只要包含任意 MCP server 或 hook，就必须显式携带 `confirmExecutable: true`，否则返回 `400 executable_confirmation_required`。

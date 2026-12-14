@@ -139,6 +139,7 @@ describe('Managed local front door', () => {
       actorId: 'owner',
       productScope: 'local:installation-1',
       agentId: 'qwen-code',
+      dataDirectory: directory,
       modelPresets: [{ agentId: 'agent_local', label: 'Local model' }],
     };
   }
@@ -824,6 +825,37 @@ describe('Managed local front door', () => {
       front.closeAllConnections();
       for (const socket of tracked) socket.destroy();
       await new Promise<void>((resolve) => front.close(() => resolve()));
+    }
+  });
+
+  it('gates managed local-assets routes behind the front-door bearer', async () => {
+    const priorQwenHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = directory;
+    try {
+      const unauthenticated = await fetch(
+        `${web!.url}/managed/local-assets?workspaceId=ws-1`,
+      );
+      expect(unauthenticated.status).toBe(401);
+      const authenticated = await get('/managed/local-assets?workspaceId=ws-1');
+      expect(authenticated.status).toBe(200);
+      expect(authenticated.headers.get('cache-control')).toBe('no-store');
+      const body = (await authenticated.json()) as {
+        v: number;
+        workspaceId: string;
+        skills: unknown[];
+        mcpServers: unknown[];
+        hooks: unknown[];
+      };
+      expect(body).toMatchObject({
+        v: 1,
+        workspaceId: 'ws-1',
+        skills: [],
+        mcpServers: [],
+        hooks: [],
+      });
+    } finally {
+      if (priorQwenHome === undefined) delete process.env['QWEN_HOME'];
+      else process.env['QWEN_HOME'] = priorQwenHome;
     }
   });
 });
