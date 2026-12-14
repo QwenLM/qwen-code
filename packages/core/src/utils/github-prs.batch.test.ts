@@ -287,7 +287,7 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
   });
 
   it('requests both branch refs in the fragment and carries them into the view', async () => {
-    const urls = prUrls(2);
+    const urls = batchPrUrls(2);
     mockExecFile.mockImplementation((_cmd, rawArgs, _opts, cb) => {
       const args = rawArgs as string[];
       const query = getFieldArg(args, 'query')!;
@@ -299,7 +299,7 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
           baseRefName: num === 1 ? 'main' : 'feat/1',
         });
       }
-      (cb as ExecCallback)(null, graphqlOk(repoObj), '');
+      (cb as GhExecCallback)(null, graphqlOk(repoObj), '');
       return {} as ReturnType<typeof execFile>;
     });
 

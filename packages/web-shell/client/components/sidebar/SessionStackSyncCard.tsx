@@ -101,10 +101,12 @@ function StackSyncCard({
   onSendSyncFollowUp,
   client,
 }: SessionStackSyncCardProps & { client: DaemonClient }) {
-  // Same shape the sidebar lists with, so both share one cached page instead of
-  // paying for a second request. The daemon clamps `pageSize` to
+  // A deliberate flat read of the workspace's active page. It coalesces with the
+  // sidebar's page only while the sidebar uses the same flat shape; enabling
+  // organization or a source filter changes that key, and the card then owns its
+  // own entry and its own request. The daemon clamps `pageSize` to
   // `MAX_SESSION_PAGE_SIZE`, so `+N` counts the downstreams on that page — the
-  // same bound the session list itself shows, not a workspace-wide total.
+  // same bound the session list shows, not a workspace-wide total.
   const query = useMemo<SessionCatalogQuery>(
     () => ({
       routeKind: 'qualified',
@@ -124,7 +126,15 @@ function StackSyncCard({
     () => collectStackDownstream(sessions, session),
     [sessions, session],
   );
-  const primary = items[0];
+  // A confirmed sync rebases the checkout but does not rewrite the recorded
+  // creation base, so the same downstream keeps its verdict and stays first in
+  // the queue. Advancing past the ids already sent is what makes the other
+  // members reachable; the stale verdict itself is left untouched.
+  const [sentIds, setSentIds] = useState<readonly string[]>([]);
+  const pending = items.filter(
+    (item) => !sentIds.includes(item.target.sessionId),
+  );
+  const primary = pending[0] ?? items[0];
   if (!primary) return null;
   const { lifecycle } = primary;
   // A new target, verdict, or upstream head is a new decision. Remounting
@@ -138,6 +148,9 @@ function StackSyncCard({
       extraCount={items.length - 1}
       compact={compact}
       onSendSyncFollowUp={onSendSyncFollowUp}
+      onSent={(id) =>
+        setSentIds((prev) => (prev.includes(id) ? prev : [...prev, id]))
+      }
     />
   );
 }
@@ -147,6 +160,7 @@ function StackSyncPanel({
   extraCount,
   compact,
   onSendSyncFollowUp,
+  onSent,
 }: {
   downstream: StackDownstream;
   extraCount: number;
@@ -155,6 +169,7 @@ function StackSyncPanel({
     targetSessionId: string,
     prompt: string,
   ) => Promise<void>;
+  onSent: (targetSessionId: string) => void;
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
@@ -183,6 +198,7 @@ function StackSyncPanel({
     try {
       await onSendSyncFollowUp(target.sessionId, prompt);
       setSent(true);
+      onSent(target.sessionId);
     } catch (sendError) {
       setError(extractErrorDetail(sendError));
     } finally {

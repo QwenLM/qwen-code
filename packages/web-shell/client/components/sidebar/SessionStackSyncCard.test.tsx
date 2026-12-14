@@ -353,7 +353,7 @@ describe('SessionStackSyncCard confirmation gate', () => {
     expect(button('session-stack-sync-confirm')).not.toBeNull();
   });
 
-  it('does not carry a sent result onto a different downstream', async () => {
+  it('advances to the next stale downstream after a send, without a carried result', async () => {
     const { upstream, downstream } = makeStack();
     const second: StackSession = {
       ...downstream,
@@ -361,19 +361,31 @@ describe('SessionStackSyncCard confirmation gate', () => {
       displayName: 'Second slice',
     };
     catalog.sessions = [upstream, downstream, second];
-    const { trigger, button, panel, rerender } = renderCard(upstream);
+    const onSend = vi.fn().mockResolvedValue(undefined);
+    const { trigger, button, panel } = renderCard(upstream, {
+      onSendSyncFollowUp: onSend,
+    });
     act(() => trigger()!.click());
+    expect(panel()?.textContent).toContain('Downstream slice');
     await act(async () => {
       button('session-stack-sync-confirm')!.click();
     });
-    expect(panel()?.textContent).toContain('Downstream slice');
-    expect(panel()?.textContent).toContain('Sync request sent');
-    downstream.worktree = { ...downstream.worktree!, baseCommit: UPSTREAM_SHA };
-    rerender({ ...upstream });
+
+    // A confirmed sync does not rewrite the recorded creation base, so the
+    // first downstream keeps its verdict. The queue must still advance, or the
+    // second member is unreachable for the life of the mount.
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(onSend.mock.calls[0]?.[0]).toBe(downstream.sessionId);
     act(() => trigger()!.click());
     expect(panel()?.textContent).toContain('Second slice');
     expect(panel()?.textContent).not.toContain('Sync request sent');
     expect(button('session-stack-sync-confirm')).not.toBeNull();
+
+    await act(async () => {
+      button('session-stack-sync-confirm')!.click();
+    });
+    expect(onSend).toHaveBeenCalledTimes(2);
+    expect(onSend.mock.calls[1]?.[0]).toBe('z-downstream');
   });
 
   it('offers no send for a blocked upstream and lists the blockers', () => {

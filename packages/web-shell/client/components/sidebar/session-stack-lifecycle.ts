@@ -43,7 +43,12 @@ export type StackBlockedReason =
 export interface StackLifecycle {
   state: StackLifecycleState;
   upstream: StackSession;
-  /** The upstream binding the decision was made on; absent for a pure Git edge. */
+  /**
+   * The binding the decision was made on — always the one whose head names the
+   * edge. Absent when no delivered binding names it (a dependency edge, or a Git
+   * edge whose branch no PR head matches), which degrades the verdict to
+   * `unknown` rather than substituting an unrelated PR.
+   */
   upstreamPr?: StackPrInfo;
   targetPr?: StackPrInfo;
   upstreamHeadSha?: string;
@@ -201,6 +206,28 @@ interface UpstreamEdge {
 }
 
 /**
+ * The delivered binding of `session` whose head names `branch`. A Git edge has
+ * no target PR to take a repository from, and the candidate is already scoped to
+ * the target's workspace, so the branch name alone identifies the binding —
+ * deriving a repo from the session's newest open PR would reintroduce the very
+ * borrow this avoids.
+ */
+function bindingForBranch(
+  session: StackSession,
+  branch: string,
+): StackPrInfo | undefined {
+  const prs = (session.prs ?? []) as readonly StackPrInfo[];
+  for (let i = prs.length - 1; i >= 0; i -= 1) {
+    const pr = prs[i]!;
+    if (pr.source === 'review') continue;
+    const head = pr.headRefName?.trim();
+    if (!head || isTrunkBranch(shortBranchName(head))) continue;
+    if (shortBranchName(head) === branch) return pr;
+  }
+  return undefined;
+}
+
+/**
  * The binding that names this session's base for edge resolution: the latest
  * delivered one that actually publishes a base, regardless of state. The
  * open-first pick can be a newer binding with no base at all, which would skip
@@ -255,7 +282,20 @@ function resolveUpstreamEdge(
   const byBranch = candidates.filter((session) =>
     branchBaseMatches(target, session),
   );
-  if (byBranch.length > 0) return { upstream: lowestId(byBranch) };
+  if (byBranch.length > 0) {
+    const upstream = lowestId(byBranch);
+    // A Git edge names a branch, not a PR. Attach a binding only when its head
+    // actually names that branch; otherwise `upstreamPr` stays absent and the
+    // verdict degrades to `unknown` rather than borrowing the upstream's newest
+    // open PR, which may sit on unrelated work.
+    const base = baseBranch(target);
+    return {
+      upstream,
+      matchedPr: base
+        ? bindingForBranch(upstream, shortBranchName(base))
+        : undefined,
+    };
+  }
 
   const dependsOn = target.dependsOnSessionIds;
   if (dependsOn?.length) {
@@ -317,7 +357,10 @@ export function deriveStackLifecycle(
   const edge = resolveUpstreamEdge(sessions, target);
   if (!edge) return undefined;
   const { upstream } = edge;
-  const upstreamPr = edge.matchedPr ?? stackPr(upstream);
+  // Only the binding that named the edge. Falling back to the upstream's
+  // newest open PR would drive the verdict, the blockers and the rebase prompt
+  // from a branch that has nothing to do with this chain.
+  const upstreamPr = edge.matchedPr;
   const targetPr = stackPr(target);
   const upstreamHeadSha = normalizeSha(upstreamPr?.activity?.headSha);
   const targetBaseCommit = normalizeSha(baseCommit(target));
@@ -345,10 +388,13 @@ export function deriveStackLifecycle(
   // retarget the operator already performed.
   const downstreamBase = targetPr?.baseRefName?.trim();
   const upstreamHead = upstreamPr?.headRefName?.trim();
+  // An absent upstream head removes this evidence tier; it must not make the
+  // request permanent. A merged binding never re-enters the refresh sweep, so
+  // its head ref can stay absent forever.
   const retargetPending =
     !downstreamBase ||
-    !upstreamHead ||
-    shortBranchName(downstreamBase) === shortBranchName(upstreamHead);
+    (upstreamHead !== undefined &&
+      shortBranchName(downstreamBase) === shortBranchName(upstreamHead));
   if (upstreamPr?.state === 'merged' && downstreamInFlight && retargetPending) {
     return { ...base, state: 'upstream-merged-retarget' };
   }

@@ -104,6 +104,160 @@ describe('the edge binding drives the verdict', () => {
   });
 });
 
+describe('a Git edge never borrows an unrelated PR', () => {
+  /**
+   * The edge is the Git branch, the downstream sits at that branch's head, and
+   * the upstream also holds a newer open PR on unrelated work.
+   */
+  function gitEdgeWithUnrelatedPr(movedBranch?: string) {
+    const upstream = session('up', {
+      worktree: {
+        slug: 'up',
+        path: '/wt/up',
+        branch: movedBranch ?? 'feat/up',
+      },
+      prs: [
+        pr(11, {
+          headRefName: 'feat/up',
+          baseRefName: 'main',
+          activity: { observedAt: OBSERVED_AT, headSha: EDGE_SHA },
+        }),
+        pr(12, {
+          headRefName: 'feat/other',
+          baseRefName: 'main',
+          activity: { observedAt: OBSERVED_AT, headSha: OTHER_SHA },
+        }),
+      ],
+    });
+    const target = session('down', {
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'feat/up',
+        baseCommit: EDGE_SHA,
+      },
+    });
+    return { target, sessions: [upstream, target] };
+  }
+
+  it('attaches the binding whose head names the edge branch', () => {
+    const { target, sessions } = gitEdgeWithUnrelatedPr();
+
+    const lifecycle = deriveStackLifecycle(sessions, target);
+
+    expect(lifecycle?.upstreamPr?.number).toBe(11);
+    expect(lifecycle?.state).toBe('up-to-date');
+    expect(buildStackSyncFollowUpPrompt(lifecycle!, target)).toBeUndefined();
+  });
+
+  it('offers no verdict when no binding head names the edge branch', () => {
+    // The upstream's only PRs sit on other branches, so the Git edge has no
+    // binding to attach. Borrowing the newest open PR would produce a stale
+    // verdict and a rebase onto `feat/other`.
+    const upstream = session('up', {
+      worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
+      prs: [
+        pr(12, {
+          headRefName: 'feat/other',
+          baseRefName: 'main',
+          activity: { observedAt: OBSERVED_AT, headSha: OTHER_SHA },
+        }),
+      ],
+    });
+    const target = session('down', {
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'feat/up',
+        baseCommit: EDGE_SHA,
+      },
+    });
+
+    const lifecycle = deriveStackLifecycle([upstream, target], target);
+
+    expect(lifecycle?.upstream.sessionId).toBe('up');
+    expect(lifecycle?.upstreamPr).toBeUndefined();
+    expect(lifecycle?.state).toBe('unknown');
+    expect(buildStackSyncFollowUpPrompt(lifecycle!, target)).toBeUndefined();
+  });
+
+  it('never attaches a PR the upstream only reviewed', () => {
+    // A `review` binding names somebody else's branch. Attaching it would drive
+    // the verdict and the rebase prompt from work this session never delivered.
+    const upstream = session('up', {
+      worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
+      prs: [
+        {
+          ...pr(77, {
+            headRefName: 'feat/up',
+            baseRefName: 'main',
+            activity: { observedAt: OBSERVED_AT, headSha: OTHER_SHA },
+          }),
+          source: 'review' as const,
+        },
+      ],
+    });
+    const target = session('down', {
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'feat/up',
+        baseCommit: EDGE_SHA,
+      },
+    });
+
+    const lifecycle = deriveStackLifecycle([upstream, target], target);
+
+    expect(lifecycle?.upstream.sessionId).toBe('up');
+    expect(lifecycle?.upstreamPr).toBeUndefined();
+    expect(lifecycle?.state).toBe('unknown');
+  });
+
+  it('offers no verdict at all once the upstream moved off the edge branch', () => {
+    const { target, sessions } = gitEdgeWithUnrelatedPr('feat/up2');
+
+    // The Git edge no longer holds and the target publishes no PR base, so no
+    // tier names an upstream. Borrowing the newest open PR would have produced
+    // a stale verdict pointing at `feat/other`.
+    expect(deriveStackLifecycle(sessions, target)).toBeUndefined();
+  });
+});
+
+describe('an absent upstream head ref removes a tier, not creates a warning', () => {
+  it('stops asking for a retarget once the downstream targets another base', () => {
+    const upstream = session('up', {
+      worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
+      prs: [
+        pr(11, {
+          // A merged binding never re-enters the refresh sweep, so its head ref
+          // can stay absent permanently.
+          headRefName: undefined,
+          baseRefName: 'main',
+          state: 'merged',
+          activity: { observedAt: OBSERVED_AT, headSha: EDGE_SHA },
+        }),
+      ],
+    });
+    const target = session('down', {
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'feat/up',
+        baseCommit: OTHER_SHA,
+      },
+      prs: [pr(21, { headRefName: 'feat/down', baseRefName: 'main' })],
+    });
+
+    expect(deriveStackLifecycle([upstream, target], target)?.state).not.toBe(
+      'upstream-merged-retarget',
+    );
+  });
+});
+
 describe('the merged prompt matches the downstream it addresses', () => {
   function mergedUpstream(target: StackSession) {
     const upstream = session('up', {
