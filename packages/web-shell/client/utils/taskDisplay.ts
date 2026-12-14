@@ -50,10 +50,8 @@ export function firstShellLine(command: string): string {
     collected.push(line);
     break;
   }
-  if (collected.length === 0) {
-    return collapseWhitespace((lines[0] ?? command).trim());
-  }
-  return collapseWhitespace(collected.join(' '));
+  const folded = collapseWhitespace(collected.join(' '));
+  return folded || collapseWhitespace((lines[0] ?? command).trim());
 }
 
 export function formatTaskDisplayLabel(

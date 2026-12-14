@@ -162,6 +162,10 @@ describe('firstShellLine', () => {
   it('falls back to the first line when the command is comment-only', () => {
     expect(firstShellLine('# only a comment')).toBe('# only a comment');
   });
+
+  it('never collapses a bare continuation character into an empty label', () => {
+    expect(firstShellLine('\\')).toBe('\\');
+  });
 });
 
 describe('formatTaskDisplayLabel & formatTaskTooltip', () => {
