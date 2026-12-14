@@ -724,8 +724,11 @@ snapshot formats:
       `update-ref -d`, restore that object before leaving the membership lane;
       the subsequent registration can only proceed after old recovery evidence
       is present again. No saved object name means no unfounded deletion.
-      Read/restore failures go to bounded preservation diagnostics or the typed
-      partial-prune error rather than being misreported as completed cleanup.
+      A typed restore failure from the anchor-release wrapper must escape its
+      ordinary preservation catch so the membership queue retains the owed
+      restore for the next operation. Other unreadable-state errors remain
+      best-effort preservation diagnostics or the typed partial-prune error
+      rather than being misreported as completed cleanup.
     - A partially age-pruned group may still occupy size budget in the next
       phase. Recompute its files and bytes from the members that actually
       remain, count a group only at its first successful unlink, and carry

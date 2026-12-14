@@ -31,11 +31,8 @@ import {
   withWorkspaceSnapshotConsumerMutation,
   withWorkspaceSnapshotConsumers,
 } from '../workspace-runtime-storage.js';
-import {
-  withWorktreeSnapshotAnchorOp,
-  worktreeSnapshotAnchorKey,
-} from '@qwen-code/qwen-code-core/services/worktree-snapshot-anchor-lock.js';
-import { unanchorDetachedSnapshotCommitWithRestore } from '@qwen-code/qwen-code-core/services/worktree-snapshot-prune.js';
+import { worktreeSnapshotAnchorKey } from '@qwen-code/qwen-code-core/services/worktree-snapshot-anchor-lock.js';
+import { releaseDetachedSnapshotAnchorIfUnused } from './worktree-snapshot-anchor-cleanup.js';
 import { createWorkspaceTrustReconciler } from '../workspace-trust-reconciler.js';
 import type { DaemonTrustPolicySnapshot } from '../../config/daemon-trust-policy.js';
 import { TrustLevel } from '../../config/trustedFolders.js';
@@ -626,18 +623,16 @@ exit "$result"
           undefined,
           () => undefined,
         );
-        deletion = withWorktreeSnapshotAnchorOp(target.repo, async () => {
-          await withWorkspaceSnapshotConsumers(
-            registry,
-            target.repo,
-            async (_directories, canUnanchor) => {
-              await unanchorDetachedSnapshotCommitWithRestore(
-                target.repo,
-                sessionId,
-                canUnanchor,
-              );
-            },
-          );
+        const coordinator = new SessionArchiveCoordinator(
+          (repoDir, operation) =>
+            withWorkspaceSnapshotConsumers(registry, repoDir, operation),
+        );
+        deletion = releaseDetachedSnapshotAnchorIfUnused({
+          service: target.service,
+          sessionId,
+          runtimeWorkspaceCwd: target.repo,
+          withSnapshotConsumers: coordinator.withSharedAnchorSnapshotConsumers,
+          logPreserve: () => {},
         });
         deletion.catch(() => {});
         await waitForFile('deleted-ref');

@@ -9,6 +9,7 @@ import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionS
 import {
   hasSnapshotFileForSessionInEntries,
   readSnapshotDirectoryEntries,
+  SnapshotAnchorRestoreError,
   unanchorDetachedSnapshotCommitWithRestore,
 } from '@qwen-code/qwen-code-core/services/worktree-snapshot-prune.js';
 import {
@@ -186,6 +187,8 @@ export async function releaseDetachedSnapshotAnchorsIfUnused(
       }
     } catch (error) {
       if (isNonGitSnapshotAnchorError(error)) return;
+      // The consumer queue retains an owed restore for the next operation.
+      if (error instanceof SnapshotAnchorRestoreError) throw error;
       for (const sessionId of sessionIds) {
         logPreserve(sessionId, 'snapshot state is unknown', 'snapshot anchor', {
           directory: authorizedRepo,
