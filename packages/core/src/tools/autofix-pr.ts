@@ -13,7 +13,6 @@
  */
 
 import { accessSync, constants, statSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import type { Config } from '../config/config.js';
 import { ApprovalMode } from '../config/approval-mode.js';
@@ -29,7 +28,6 @@ import {
 } from '../services/shellExecutionService.js';
 import { resolveInteractionMode } from '../core/prompts.js';
 import { getErrorMessage } from '../utils/errors.js';
-import { execCommand } from '../utils/shell-utils.js';
 import { getJsInterpreterCommand } from '../utils/runtime-info.js';
 import { sanitizeChildEnv } from '../utils/sanitize-child-env.js';
 import { sessionIdContext } from '../utils/sessionIdContext.js';
@@ -60,6 +58,11 @@ import {
   type BackgroundFix,
   type ConfirmedWatch,
 } from './autofix-pr-grants.js';
+import {
+  hooksMayRunPrCode,
+  inspectConfirmedWatch,
+  resetHooksConfigCacheForTests,
+} from './autofix-pr-watch-check.js';
 
 export const AUTOFIX_PR_COMMANDS = [
   'prepare',
@@ -89,6 +92,7 @@ export interface AutofixPrParams {
   watch?: boolean;
   task?: string;
   run_id?: string;
+  job_ids?: number[];
   lines?: number;
   plan?: string;
   no_post?: boolean;
@@ -108,7 +112,7 @@ type OptionName = Exclude<keyof AutofixPrParams, 'command' | 'pr'>;
 const OPTIONS: Readonly<Record<AutofixPrCommand, readonly OptionName[]>> = {
   prepare: ['repo', 'host', 'take_over', 'in_place', 'watch'],
   snapshot: ['repo', 'host', 'task'],
-  'ci-log': ['run_id', 'lines', 'task'],
+  'ci-log': ['run_id', 'job_ids', 'lines', 'task'],
   push: ['task', 'snapshot_round'],
   sync: ['discard', 'task'],
   reply: ['plan', 'no_post', 'no_resolve', 'task'],
@@ -120,6 +124,9 @@ const OPTIONS: Readonly<Record<AutofixPrCommand, readonly OptionName[]>> = {
   unattended: [],
   attended: [],
 };
+
+/** Shared with `ci-log --job-ids`; a test pins the two to the same value. */
+export const MAX_JOB_IDS = 100;
 
 const REQUIRED: Partial<Record<AutofixPrCommand, readonly OptionName[]>> = {
   prepare: ['repo'],
@@ -213,6 +220,20 @@ export function validateAutofixPrParams(
       if (!Number.isSafeInteger(value) || (value as number) < 1) {
         return `"${key}" must be a positive integer.`;
       }
+    } else if (option === 'job_ids') {
+      if (!Array.isArray(value)) {
+        return '"job_ids" must be an array of positive integers.';
+      }
+      for (const item of value) {
+        if (!Number.isSafeInteger(item) || item < 1) {
+          return '"job_ids" entries must be positive integers.';
+        }
+      }
+      // Count distinct ids, as `ci-log --job-ids` does: 60 failed checks over
+      // 55 jobs are 101 entries but one fetch set the CLI accepts.
+      if (new Set(value).size > MAX_JOB_IDS) {
+        return `"job_ids" accepts at most ${MAX_JOB_IDS} job ids.`;
+      }
     } else {
       if (typeof value !== 'string' || value === '') {
         return `"${key}" must be a non-empty string.`;
@@ -268,6 +289,15 @@ export function autofixPrArgs(params: AutofixPrParams): string[] {
   };
   value('repo', params.repo);
   value('host', params.host);
+  if (params.job_ids && params.job_ids.length > 0) {
+    for (const id of params.job_ids) {
+      if (!Number.isSafeInteger(id) || id < 1) {
+        throw new TypeError(`autofix-pr: invalid job_id ${JSON.stringify(id)}`);
+      }
+    }
+    const unique = [...new Set(params.job_ids)];
+    value('job-ids', unique.join(','));
+  }
   value('lines', params.lines);
   value('every', params.every);
   value('task', params.task);
@@ -382,6 +412,7 @@ function autofixPrLaunch(): { executable: string; args: string[] } {
 /** Test-only: finds the CLI again on the next call. */
 export function resetAutofixPrLaunchForTests(): void {
   launch = undefined;
+  resetHooksConfigCacheForTests();
 }
 
 export interface AutofixPrRun {
@@ -551,12 +582,7 @@ interface WatchStatusLike {
   repo?: unknown;
   host?: unknown;
   preparedAt?: unknown;
-  thisSession?: unknown;
-  ended?: unknown;
   worktreePath?: unknown;
-  worktreeExists?: unknown;
-  gitTrusted?: unknown;
-  inPlace?: unknown;
 }
 
 /** Whether `status` lists `watch` as the one `prepared` recorded. */
@@ -577,34 +603,12 @@ function listsPrepared(
   );
 }
 
-async function listedWatches(
-  config: Config,
-  pr: number,
-  signal: AbortSignal,
-): Promise<WatchStatusLike[] | { refused: string }> {
-  // Ownership only: `--no-work` skips the git scan of the worktree.
-  const run = await runAutofixPrHelper(
-    config,
-    ['status', String(pr), '--no-work'],
-    signal,
-  );
-  if (run.failure || run.exitCode !== 0) {
-    return {
-      refused: `\`autofix-pr status ${pr}\` failed: ${run.failure ?? (run.stderr.trim() || `exit ${run.exitCode}`)}`,
-    };
-  }
-  const parsed = lastJsonLine(run.stdout) as { watches?: unknown } | undefined;
-  if (!parsed || !Array.isArray(parsed.watches)) {
-    return { refused: `\`autofix-pr status ${pr}\` printed no status` };
-  }
-  return parsed.watches as WatchStatusLike[];
-}
-
 /**
  * Whether a helper call acts on the watch this session prepared: the state
  * file the helper reads sits in reach of a round's code, so it must still
  * name that watch — the repository, `preparedAt`, the worktree — and this
- * session, not ended.
+ * session, not ended, with a trusted git directory anchored to this clone.
+ * Checked in-process without spawning a second `qwen autofix-pr status` CLI.
  */
 async function stillPrepared(
   config: Config,
@@ -614,20 +618,8 @@ async function stillPrepared(
 ): Promise<'confirmed' | 'unconfirmed' | 'hooks'> {
   const prepared = preparedWatch(config, pr);
   if (!prepared) return 'unconfirmed';
-  const watches = await listedWatches(config, pr, signal);
-  if (!Array.isArray(watches)) return 'unconfirmed';
-  const watch = watches.find((w) => w.pr === pr);
-  if (
-    watch === undefined ||
-    !listsPrepared(prepared, watch) ||
-    watch.thisSession !== true ||
-    watch.ended !== null ||
-    // A git directory the tree can write — a submodule's embedded one, say
-    // — hands the helper's git commands a config the PR controls.
-    watch.gitTrusted !== true
-  ) {
-    return 'unconfirmed';
-  }
+  const inspected = await inspectConfirmedWatch(config, prepared, signal);
+  if (!inspected.ok) return 'unconfirmed';
   // These run git hooks in the worktree. When a hook may run what the PR's
   // tree holds, a watch whose fixes ask must ask for them too. A grant of
   // unattended fixes answers for the hooks as well: its fix agent already
@@ -643,76 +635,11 @@ async function stillPrepared(
 /** The helpers that run git commands with hooks in the worktree. */
 const HOOK_COMMANDS = new Set<AutofixPrCommand>(['sync', 'push']);
 
-/** The hooks a `push` or a `sync` (fetch, merge, switch) makes git run. */
-const PUSH_SYNC_HOOKS = [
-  'pre-push',
-  'post-checkout',
-  'post-merge',
-  'reference-transaction',
-];
-
-/**
- * Whether a `push` or `sync` may run code the PR's tree controls through a
- * git hook. A relative `core.hooksPath` (husky's `.husky`) resolves inside
- * the worktree, so the tree supplies the hooks; and a hook installed in the
- * clone's own hooks directory may be a dispatcher (pre-commit, lefthook,
- * husky 4) that runs what a config file in the tree says. So any such hook
- * counts, wherever it lives. Unknown counts as yes.
- */
-async function hooksMayRunPrCode(
-  worktree: string,
-  signal: AbortSignal,
-): Promise<boolean> {
-  const git = (...args: string[]) =>
-    execCommand('git', ['-C', worktree, ...args], {
-      preserveOutputOnError: true,
-      signal,
-      timeout: 10_000,
-      windowsHide: true,
-    });
-  try {
-    const configured = await git('config', '--get', 'core.hooksPath');
-    let dir: string;
-    if (configured.code === 1 && configured.stdout.trim() === '') {
-      const common = await git('rev-parse', '--git-common-dir');
-      if (common.code !== 0) return true;
-      dir = path.join(path.resolve(worktree, common.stdout.trim()), 'hooks');
-    } else if (configured.code === 0) {
-      const value = configured.stdout.trim();
-      const expanded =
-        value === '~' || value.startsWith('~/')
-          ? path.join(os.homedir(), value.slice(1))
-          : value;
-      dir = path.resolve(worktree, expanded);
-      const inside = path.relative(worktree, canonicalWorktreePath(dir));
-      if (
-        inside !== '..' &&
-        !inside.startsWith(`..${path.sep}`) &&
-        !path.isAbsolute(inside)
-      ) {
-        return true;
-      }
-    } else {
-      return true;
-    }
-    return PUSH_SYNC_HOOKS.some((hook) => {
-      try {
-        return statSync(path.join(dir, hook)).isFile();
-      } catch {
-        return false;
-      }
-    });
-  } catch {
-    return true;
-  }
-}
-
 /**
  * Whether the fixes of a watch may run unattended: this session prepared
- * it through the tool, GitHub then said its author can push, and `status`
- * still lists it as this session's, not ended, with that worktree. The
- * state file `status` reads is in reach of a round's code, so it only ever
- * narrows what the confirmed watch allows.
+ * it through the tool, GitHub then said its author can push, and the on-disk
+ * watch state and git trust anchor still confirm it as this session's, not
+ * ended, with that worktree. Checked in-process without spawning `status`.
  */
 export async function checkUnattendedWatch(
   config: Config,
@@ -730,48 +657,11 @@ export async function checkUnattendedWatch(
       refused: `the author of PR #${pr} cannot push to the repository, so its code is never run unattended`,
     };
   }
-  const watches = await listedWatches(config, pr, signal);
-  if (!Array.isArray(watches)) return watches;
-  const watch = watches.find(
-    (w) =>
-      w.pr === pr &&
-      typeof w.repo === 'string' &&
-      w.repo.toLowerCase() === prepared.repo.toLowerCase(),
-  );
-  if (!watch) {
-    return {
-      refused: `PR #${pr} of ${prepared.repo} has no watch in this clone`,
-    };
-  }
-  if (
-    prepared.host !== null &&
-    (typeof watch.host !== 'string' ||
-      watch.host.toLowerCase() !== prepared.host.toLowerCase())
-  ) {
-    return { refused: `PR #${pr} here is a watch of another host` };
-  }
-  if (watch.thisSession !== true) {
-    return { refused: `PR #${pr} is watched by another session` };
-  }
-  if ((watch.preparedAt ?? null) !== prepared.preparedAt) {
-    return {
-      refused: `the watch of PR #${pr} was prepared again elsewhere since`,
-    };
-  }
-  if (watch.ended !== null) {
-    return { refused: `the watch of PR #${pr} was ended` };
-  }
-  if (watch.inPlace === true) {
-    return {
-      refused: `PR #${pr} is an in-place watch: its fixes run in the user's own checkout, always attended`,
-    };
-  }
-  if (
-    watch.worktreeExists !== true ||
-    typeof watch.worktreePath !== 'string' ||
-    canonicalWorktreePath(watch.worktreePath) !== prepared.worktree
-  ) {
-    return { refused: `the worktree of PR #${pr} is not the one prepared` };
+  const inspected = await inspectConfirmedWatch(config, prepared, signal, {
+    forUnattended: true,
+  });
+  if (!inspected.ok) {
+    return { refused: inspected.reason };
   }
   return { watch: prepared };
 }
@@ -1614,6 +1504,12 @@ export class AutofixPrTool extends BaseDeclarativeTool<
           run_id: {
             type: 'string',
             description: 'The workflow run id (ci-log, rerun).',
+          },
+          job_ids: {
+            type: 'array',
+            items: { type: 'integer' },
+            description:
+              'Failed Actions job ids from `ci_failed.jobId` (ci-log --job-ids) to fetch directly without listing every job of the run.',
           },
           lines: {
             type: 'integer',

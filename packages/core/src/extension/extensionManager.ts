@@ -59,6 +59,10 @@ import { redactUrlCredentials } from './redaction.js';
 import type { LoadExtensionContext } from './variableSchema.js';
 import { Override, type AllExtensionsEnablementConfig } from './override.js';
 import {
+  parseSkillStates,
+  resolveSkillDefaultEnabled,
+} from './skill-states.js';
+import {
   ExtensionPreferencesStore,
   type ExtensionScope,
 } from './extensionPreferences.js';
@@ -1039,10 +1043,11 @@ export class ExtensionManager {
         `Skill "${skillName}" does not belong to extension "${extension.name}".`,
       );
     }
-    const defaults = extension.config.skillStates;
     return {
-      defaultEnabled:
-        defaults && Object.hasOwn(defaults, name) ? defaults[name]! : true,
+      defaultEnabled: resolveSkillDefaultEnabled(
+        extension.config.skillStates,
+        name,
+      ),
       workspaceEnabled: snapshot
         ? this.extensionStore.getSkillWorkspaceOverride(
             snapshot,
@@ -4912,23 +4917,6 @@ export function resolveDeclaredExtensionId(
       declaration,
       workspaceDir,
     ),
-  );
-}
-
-function parseSkillStates(value: unknown): Record<string, boolean> | undefined {
-  if (value === undefined) return undefined;
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error('"skillStates" must be an object of boolean values.');
-  }
-  return Object.fromEntries(
-    Object.entries(value).map(([name, enabled]) => {
-      const normalizedName = name.trim().toLowerCase();
-      validateSkillName(normalizedName);
-      if (typeof enabled !== 'boolean') {
-        throw new Error('"skillStates" must be an object of boolean values.');
-      }
-      return [normalizedName, enabled];
-    }),
   );
 }
 

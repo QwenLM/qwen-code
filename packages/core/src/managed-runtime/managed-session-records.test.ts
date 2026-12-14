@@ -16,7 +16,9 @@ import {
   managedSessionDurableRefsEqual,
   managedSessionEventsDigest,
   parseManagedSessionCommitMarker,
+  parseManagedSessionCommitMarkerFromRecordJson,
   parseManagedSessionEvent,
+  parseManagedSessionEventFromRecordJson,
   parseManagedSessionHeader,
   parseManagedSessionRecordJson,
   type ManagedSessionActorClass,
@@ -1121,6 +1123,46 @@ describe('managed session commit marker', () => {
         marker({ eventCount: 256, lastSequence: 256 }),
       ).eventCount,
     ).toBe(256);
+  });
+});
+
+describe('managed session events and markers from record JSON', () => {
+  const fromJson = (value: unknown): unknown =>
+    JSON.parse(JSON.stringify(value));
+  const marker = {
+    transactionId: 'tx-1',
+    commandId: 'cmd-1',
+    operation: 'submitInput',
+    contentDigest: DIGEST,
+    firstSequence: 1,
+    lastSequence: 1,
+    eventCount: 1,
+    eventsDigest: DIGEST,
+    previousCommitDigest: null,
+  };
+
+  it('parses them as the checked parsers do', () => {
+    const event = fromJson(inputEvent());
+    expect(parseManagedSessionEventFromRecordJson(event)).toEqual(
+      parseManagedSessionEvent(event),
+    );
+    expect(
+      parseManagedSessionCommitMarkerFromRecordJson(fromJson(marker)),
+    ).toEqual(parseManagedSessionCommitMarker(marker));
+    expect(() =>
+      parseManagedSessionEventFromRecordJson(
+        fromJson({ ...inputEvent(), v: 2 }),
+      ),
+    ).toThrow(/event\.v must be/);
+  });
+
+  it('refuses an absent body with the structural check message', () => {
+    expect(() => parseManagedSessionEventFromRecordJson(undefined)).toThrow(
+      'event must contain only JSON values.',
+    );
+    expect(() =>
+      parseManagedSessionCommitMarkerFromRecordJson(undefined),
+    ).toThrow('commit must contain only JSON values.');
   });
 });
 
