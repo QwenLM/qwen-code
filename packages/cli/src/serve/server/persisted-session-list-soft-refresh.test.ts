@@ -324,4 +324,52 @@ describe('PersistedSessionListCache healthy-watcher soft revalidation and idle e
     expect(loader).toHaveBeenCalledTimes(3);
     cache.clear();
   });
+
+  it('evicts on the read path when the idle ceiling is crossed without the expiry timer firing', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    const idA = '550e8400-e29b-41d4-a716-446655440401';
+    const fileMtime = now - 60_000;
+    await writeTranscriptFile(idA, fileMtime);
+
+    const watcher = makeFakeWatcher();
+    const cache = new PersistedSessionListCache(2_000, 50_000, {
+      watchedTtlMs: 30_000,
+      watchedIdleEvictMs: 300_000,
+      watchDirectory: watcher.watchDirectory,
+    });
+    const loader = vi.fn(async () =>
+      buildSnapshot([{ id: idA, mtimeMs: fileMtime }]),
+    );
+    const refreshFiles = vi.fn(
+      async (
+        _dirty: ReadonlySet<string>,
+        prev: PersistedSessionListSnapshot,
+      ) => ({
+        snapshot: prev,
+      }),
+    );
+
+    const first = await cache.lookup(SCOPE, loader, {
+      watchDir: dir,
+      trustHealthyWatcher: true,
+      refreshFiles,
+    });
+    expect(first.status).toBe('scan');
+    await first.promise;
+    expect(loader).toHaveBeenCalledTimes(1);
+
+    // Advance the wall clock past watchedIdleEvictMs without running the
+    // expiry timer, so only the lookup-path hard-expiry guard can evict.
+    vi.setSystemTime(now + 300_001);
+    const afterIdle = await cache.lookup(SCOPE, loader, {
+      watchDir: dir,
+      trustHealthyWatcher: true,
+      refreshFiles,
+    });
+    expect(afterIdle.status).toBe('scan');
+    await afterIdle.promise;
+    expect(loader).toHaveBeenCalledTimes(2);
+    cache.clear();
+  });
 });

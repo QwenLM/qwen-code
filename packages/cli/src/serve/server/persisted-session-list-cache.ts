@@ -998,9 +998,7 @@ export class PersistedSessionListCache {
               continue;
             }
             if (softRevalidateDue && this.isSoftWatched(slot, value)) {
-              const refreshedNow = Date.now();
-              value.lastRevalidatedAt = refreshedNow;
-              value.lastAccessedAt = refreshedNow;
+              value.lastRevalidatedAt = Date.now();
             }
             if (
               (this.hasActiveIncrementalRefresh(slot, value, generation) ||
@@ -2524,7 +2522,6 @@ export class PersistedSessionListCache {
       tracked.pendingDirReconcile = false;
       value.softRevalidateStamps = probe.stamps;
       value.lastRevalidatedAt = refreshedNow;
-      value.lastAccessedAt = refreshedNow;
     }
     if (
       this.hasActiveIncrementalRefresh(slot, value, generation) ||
