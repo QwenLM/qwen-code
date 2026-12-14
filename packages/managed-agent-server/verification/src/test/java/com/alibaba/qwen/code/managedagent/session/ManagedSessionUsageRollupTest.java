@@ -421,6 +421,10 @@ class ManagedSessionUsageRollupTest {
         when(records.findActivityStatistics("t", "child")).thenReturn(childActivity);
         ObjectNode notReady = activity();
         notReady.put("readiness", "rebuilding");
+        // Countable stale evidence: without it the totals assertions cannot tell a
+        // not-ready root whose measurements are excluded from one whose are counted.
+        bucket(notReady, "stale", "builtin: read", 99L);
+        ((ObjectNode) notReady.path("otherTools")).put("requested", 1);
         // Drive the service attach path (not the reducer directly) so an early return
         // in the not-ready branch that drops the rollup would fail here.
         for (JsonNode rootActivity : new JsonNode[] {null, notReady}) {
