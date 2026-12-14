@@ -222,6 +222,71 @@ describe('restoreToolResultDisplayEnvelope', () => {
     };
     expect(restoreToolResultDisplayEnvelope(record)).toBe(record);
   });
+
+  it('memoizes restoration per envelope object across repeated passes', () => {
+    const slimmed = slimToolResultDisplay({
+      status: 'success' as const,
+      resultDisplay: largeFileDiff(),
+    });
+    const record = { toolCallResult: slimmed };
+    const first = restoreToolResultDisplayEnvelope(record);
+    // Corrupting the stored payload after the first restore must not cause a
+    // second inflate: the memo serves the already-restored display.
+    (slimmed.resultDisplay as unknown as { data: string }).data = 'corrupt';
+    const second = restoreToolResultDisplayEnvelope(record);
+    expect(second.toolCallResult.resultDisplay).toBe(
+      first.toolCallResult.resultDisplay,
+    );
+  });
+
+  it('round-trips multi-byte UTF-8 string displays above the floor', () => {
+    const text = '中文输出 ✅ emoji 🚀\n'.repeat(600);
+    expect(Buffer.byteLength(JSON.stringify(text), 'utf8')).toBeGreaterThan(
+      TOOL_RESULT_DISPLAY_ENVELOPE_MIN_BYTES,
+    );
+    const slimmed = slimToolResultDisplay({
+      status: 'success' as const,
+      resultDisplay: text,
+    });
+    const restored = restoreToolResultDisplayEnvelope({
+      toolCallResult: slimmed,
+    });
+    expect(restored.toolCallResult.resultDisplay).toBe(text);
+  });
+
+  it('round-trips a FileDiff with multi-byte UTF-8 file contents', () => {
+    const display: FileDiff = {
+      fileName: '中文文件.ts',
+      fileDiff: '--- 中文文件.ts\n+++ 中文文件.ts\n@@ -1 +1 @@\n-旧\n+新\n',
+      originalContent: '旧内容行\n'.repeat(400),
+      newContent: '新内容行\n'.repeat(400),
+      diffStat: {
+        model_added_lines: 1,
+        model_removed_lines: 1,
+        model_added_chars: 1,
+        model_removed_chars: 1,
+        user_added_lines: 1,
+        user_removed_lines: 1,
+        user_added_chars: 1,
+        user_removed_chars: 1,
+      },
+    };
+    const slimmed = slimToolResultDisplay({
+      status: 'success' as const,
+      resultDisplay: display,
+    });
+    expect(
+      (slimmed.resultDisplay as unknown as Record<string, unknown>)[
+        '$qwenDisplayEnvelope'
+      ],
+    ).toBe(1);
+    const restored = restoreToolResultDisplayEnvelope({
+      toolCallResult: slimmed,
+    });
+    expect(restored.toolCallResult.resultDisplay).toEqual(
+      JSON.parse(JSON.stringify(display)),
+    );
+  });
 });
 
 describe('validateTranscriptRecord restoration wiring', () => {

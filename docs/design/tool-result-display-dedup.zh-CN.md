@@ -28,8 +28,12 @@ attribution/telemetry 快照（PR 3），这份展示载荷就成为驱动 256 M
 - `chatRecordingService.ts` 的 `createToolResultRecord` 先净化展示
   （`sanitizeToolCallResultForRecording` → `compactToolResultDisplayForRecording`，
   把字符串上限设为 32 000 字符、diff 50 000、文件内容 16 000），再赋给
-  `record.toolCallResult`。`restoreToolBranch` 复用同一函数。Managed 会话走
-  独立 sink，不受影响。
+  `record.toolCallResult`。`restoreToolBranch` 复用同一函数。绑定 Managed
+  sink 时（`this.managedSink`），`enqueueRecordWrite` 把同一记录交给
+  `managedSink.write`，Managed 日志把 `JSON.stringify(record)` 原样作为正文
+  发布；Java 工具详情读取方（`JdbcManagedToolDetailsStore`）要求原样的
+  `shell_result` 形状（type/version/truncated/outcome），因此记录器对 Managed
+  会话跳过信封，保持展示原样。
 
 读侧——所有从磁盘物化完整记录的 TypeScript 路径都经过
 `validateTranscriptRecord`（`utils/transcript-records.ts`）：
@@ -38,18 +42,21 @@ attribution/telemetry 快照（PR 3），这份展示载荷就成为驱动 256 M
   读取）对每个分片做校验。
 - `prepareTranscriptRecords` 对每条记录做校验；`sessionService.ts` 的
   `reconstructHistory` / `loadSession` / `loadArchivedSession` 使用它。
-- `managedPageIndex` 校验投影记录（Managed 日志从不携带信封，故还原在其上是
-  空操作）。
+- `managedPageIndex` 校验投影记录（Managed 会话保持原样、从不携带信封，故
+  还原在其上是空操作）。
 
 Rust 索引 pass（`prune-transcript`）在裁剪时整体丢弃 `toolCallResult`，搜索时
 跳过 `tool_result` 行，因此从不读取展示载荷。完整展示由 TS 读取器在回放时从
 原始物理行重新读出。
 
-展示内容消费者（Web Shell 工件面板经 `transcript-replay.ts`、导出
-`collect.ts`、`live-task-service.ts`、洞察 `DataProcessor.ts`）都通过上述
-已校验/重建路径拿到记录。`sessionService.ts` 其余的裸 `jsonl.read*` 站点都是
-结构性的（标题、链行走、fork 字节拷贝、file-history 提取），不解释展示内容；
-fork 逐字拷贝信封，并在 fork 的读取时还原。
+经上述已校验/重建路径拿到记录的展示内容消费者包括 Web Shell 工件面板（经
+`transcript-replay.ts`）、导出 `collect.ts` 与 `live-task-service.ts`。有两个
+CLI 读取方绕过校验直接解析裸 JSONL 并解读 `resultDisplay`，因此它们在读取点
+显式还原：洞察 `DataProcessor.ts`（从 `FileDiff` 展示统计文件/行数）与
+`serve/virtual-subagent-sessions.ts`（`findToolCallMetrics` 读取
+`task_execution.executionSummary`）。`sessionService.ts` 其余的裸
+`jsonl.read*` 站点都是结构性的（标题、链行走、fork 字节拷贝、file-history
+提取），不解释展示内容；fork 逐字拷贝信封，并在 fork 的读取时还原。
 
 ## 目标
 
@@ -109,7 +116,9 @@ base64 编码。DEFLATE 的 LZ77 窗口把重复的全文（`originalContent` �
 
 `slimToolResultDisplay(toolCallResult)` 在 `createToolResultRecord` 的最终
 `record.toolCallResult = …` 赋值处施加，位于净化之后、边界诊断之后（因此诊断
-仍观察到未信封化的展示）。以下情况原样返回输入：
+仍观察到未信封化的展示）。绑定 Managed sink 时（`this.managedSink`）跳过，
+因为 Managed 记录原样发布、其 Java 工具详情读取方要求原样的 `shell_result`
+形状。以下情况原样返回输入：
 
 - 没有展示；
 - 展示的规范 JSON 低于 `TOOL_RESULT_DISPLAY_ENVELOPE_MIN_BYTES`（8 192）——
@@ -121,9 +130,13 @@ base64 编码。DEFLATE 的 LZ77 窗口把重复的全文（`originalContent` �
 ### 读侧
 
 `restoreToolResultDisplayEnvelope(record)` 在 `validateTranscriptRecord` 返回
-的记录上调用——这是唯一的 TS 校验咽喉点。它解压并 `JSON.parse` 回精确的原始
-展示。没有信封时返回同一记录引用（热路径零分配）。损坏的信封静默降级为缺失
-展示，而不是把信封对象泄漏给渲染器（同构编解码器避免依赖 Node 专属的
+的记录上调用——这是唯一的 TS 校验咽喉点——并由两个裸 JSONL 展示消费者
+（`DataProcessor.ts` 与 `findToolCallMetrics`）显式调用。它解压并
+`JSON.parse` 回精确的原始展示。没有信封时返回同一记录引用（热路径零分配）。
+每个信封对象最多解压一次：还原结果以信封对象为键记忆化在模块级 `WeakMap`
+中，因为结构性流程（消息组列举与删除会对同一批裸记录对象多次运行
+`prepareTranscriptRecords`）从不读取展示。损坏的信封静默降级为缺失展示，而
+不是把信封对象泄漏给渲染器（同构编解码器避免依赖 Node 专属的
 `debugLogger`）。
 
 ### 无损保证
@@ -144,17 +157,18 @@ base64 编码。DEFLATE 的 LZ77 窗口把重复的全文（`originalContent` �
   `text`/`output`）由 DEFLATE 自身消除。
 - **在 `validateTranscriptRecord` 还原。** 它是完整记录物化的通用 TS 咽喉点
   （读取器分片、`prepareTranscriptRecords`、`loadSession`、Managed 投影）。
-  在此还原使每个展示消费者透明，而无需触碰众多裸 `jsonl.read*` 站点。
+  两个解读 `resultDisplay` 的裸 JSONL 消费者在读取点显式还原；结构性裸读保持
+  不动。
 - **尺寸下限 + 收益兜底。** 让小展示保持原样（无读 CPU），且绝不增大不可压缩
   载荷。
 
 ## 约束
 
-- TS 行数棘轮：`chatRecordingService.ts` 接线净零（赋值 RHS 改变；新增一行
-  import），落在其 5 912 上限。`transcript-records.ts` 未设上限。所有新逻辑
-  都在新编解码器模块（`utils/tool-result-display-envelope.ts`）及其 services
-  重导出（`services/tool-result-display-storage.ts`），两者都远低于 5 000 行
-  设 pin 阈值。
+- TS 行数棘轮：`chatRecordingService.ts` 保持极简委托（一行 import 加上赋值
+  处的 Managed-sink 守卫），远低于 diff-scoped 硬门禁。`transcript-records.ts`
+  远低于硬上限。所有新逻辑都在新编解码器模块
+  （`utils/tool-result-display-envelope.ts`）及其 services 重导出
+  （`services/tool-result-display-storage.ts`）。
 - 架构：utils 保持叶子层；编解码器是 utils 同级模块，services 模块仅重导出，
   满足 `no-core-utils-upward-import`。
 - 浏览器 SDK bundle：`validateTranscriptRecord` 会被打进 `sdk-typescript`
@@ -170,11 +184,11 @@ base64 编码。DEFLATE 的 LZ77 窗口把重复的全文（`originalContent` �
 
 ## 风险
 
-- 某个不经校验直接读裸 JSONL 的展示内容消费者会看到信封。审计未发现此类：
-  所有展示内容消费者都流经已校验/重建路径。这是主要的正确性假设，由
-  读取器/回放/导出测试套件覆盖。
-- 读 CPU：每条信封记录在物化时解压一次。索引路径用裁剪文本（无展示），故
-  解压只发生在完整记录回放物化时，而该处本就要读取整行。
+- 某个不经校验直接读裸 JSONL 的展示内容消费者会看到信封。审计发现两个（洞察
+  指标与虚拟子代理任务指标）；两者已在读取点显式还原并有回归测试覆盖。
+  Managed 会话保持原样。其余裸读都是结构性的，从不解读展示。
+- 读 CPU：借助 `WeakMap` 记忆化，每个信封对象最多解压一次，结构性流程复用
+  还原结果。索引路径用裁剪文本（无展示），从不解压。
 - 解压输出无硬上限：还原侧未对解压后的载荷体积设硬上限（写侧以
   `TOOL_RESULT_DISPLAY_ENVELOPE_MAX_BYTES` 限制输入为 4 MiB）。会话转录位于
   用户自有配置目录，不跨越不可信网络边界，因此构造的 deflate 炸弹仅属本地信
@@ -197,7 +211,7 @@ base64 编码。DEFLATE 的 LZ77 窗口把重复的全文（`originalContent` �
   （−57.4%）；1 517 / 4 230 条记录被信封化；全部 1 517 条无损往返。
 - 真实会话 `dc315aa3`（926 MiB）：`tool_result` 行 47.42 → 23.07 MiB
   （−51.4%）；1 135 / 4 516 条记录被信封化；全部 1 135 条无损往返。
-- 单元：17 个新模块测试、210 记录器、323 读取器、169 回放——全部通过。
+- 单元：20 个新模块测试、记录器/读取器/回放/洞察/虚拟子代理套件——全部通过。
 - 生命周期：六个阶段全过；删除后零新增展示 sidecar。
 - Rust `prune-transcript` 解析新格式文件并照旧丢弃 `toolCallResult`；分片
   偏移指向原始完整行。

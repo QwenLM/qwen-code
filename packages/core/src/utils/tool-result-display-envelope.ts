@@ -76,6 +76,11 @@ interface DisplayEnvelope {
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder();
 
+// Structural passes (message-group listing/deletion) run the same raw record
+// objects through validateTranscriptRecord several times without reading the
+// display; memoizing per envelope object keeps each payload inflated once.
+const restoredDisplays = new WeakMap<DisplayEnvelope, unknown>();
+
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = '';
   const chunk = 0x8000;
@@ -147,7 +152,8 @@ export function slimToolResultDisplay<T extends { resultDisplay?: unknown }>(
  * Restore a persisted display envelope to its byte-exact original display.
  * Returns the same record reference when there is nothing to restore, so the
  * validation hot path allocates nothing for the overwhelming majority of
- * records that carry no envelope. A corrupt envelope degrades silently to an
+ * records that carry no envelope. Each envelope object is inflated at most
+ * once (memoized in a WeakMap). A corrupt envelope degrades silently to an
  * absent display rather than leaking the envelope object to a renderer.
  */
 export function restoreToolResultDisplayEnvelope<T extends object>(
@@ -165,14 +171,19 @@ export function restoreToolResultDisplayEnvelope<T extends object>(
   if (!isDisplayEnvelope(display)) return record;
 
   let restored: unknown;
-  try {
-    const json = utf8Decoder.decode(inflateSync(base64ToBytes(display.data)));
-    restored = JSON.parse(json) as unknown;
-  } catch {
-    // A corrupt envelope is pathological (we wrote it ourselves); degrade
-    // silently to an absent display instead of leaking the envelope object to
-    // a renderer.
-    restored = undefined;
+  if (restoredDisplays.has(display)) {
+    restored = restoredDisplays.get(display);
+  } else {
+    try {
+      const json = utf8Decoder.decode(inflateSync(base64ToBytes(display.data)));
+      restored = JSON.parse(json) as unknown;
+    } catch {
+      // A corrupt envelope is pathological (we wrote it ourselves); degrade
+      // silently to an absent display instead of leaking the envelope object
+      // to a renderer.
+      restored = undefined;
+    }
+    restoredDisplays.set(display, restored);
   }
 
   return {

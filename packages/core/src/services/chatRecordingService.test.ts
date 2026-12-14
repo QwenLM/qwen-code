@@ -2633,8 +2633,6 @@ describe('ChatRecordingService', () => {
       ...args: Parameters<ChatRecordingService['recordToolResult']>
     ) {
       svc.recordToolResult(...args);
-      // The recorder envelopes large displays on disk; restore so assertions
-      // inspect the effective (sanitized) display a reader would see.
       return restoreToolResultDisplayEnvelope(await flushed());
     }
     type ToolMeta = Parameters<ChatRecordingService['recordToolResult']>[1];
@@ -2759,24 +2757,25 @@ describe('ChatRecordingService', () => {
       }
     });
 
+    const shellDisplay = (text: string): ShellResultDisplay => ({
+      type: 'shell_result',
+      version: 1,
+      text,
+      output: text,
+      directory: '/tmp',
+      exitCode: 0,
+      signal: null,
+      pid: null,
+      error: null,
+      outcome: 'completed',
+      notices: [],
+      truncated: false,
+      outputFiles: [],
+    });
     it.each(['', 'small display', 'x'.repeat(40_000)])(
       'observes structured shell display before and after recording (case %#)',
       async (text) => {
-        const display: ShellResultDisplay = {
-          type: 'shell_result',
-          version: 1,
-          text,
-          output: text,
-          directory: '/tmp',
-          exitCode: 0,
-          signal: null,
-          pid: null,
-          error: null,
-          outcome: 'completed',
-          notices: [],
-          truncated: false,
-          outputFiles: [],
-        };
+        const display = shellDisplay(text);
         const record = await recordTool([{ text: 'model response' }], {
           callId: 'shell-1',
           status: 'success',
@@ -2805,7 +2804,33 @@ describe('ChatRecordingService', () => {
         expect(display.text).toBe(text);
       },
     );
-
+    it('envelopes large displays on the raw persisted record', async () => {
+      svc.recordToolResult(
+        ...successResult('shell', 'result', 'x'.repeat(10_000), true),
+      );
+      const raw = await flushed();
+      expect(raw.toolCallResult?.resultDisplay).toMatchObject({
+        $qwenDisplayEnvelope: 1,
+      });
+    });
+    it('leaves Managed sink shell displays verbatim', async () => {
+      const written: ChatRecord[] = [];
+      const managed = new ChatRecordingService(mockConfig, undefined, true);
+      managed.bindManagedSink({
+        canCarry: () => true,
+        write: async (record: ChatRecord) => void written.push(record),
+        logSize: () => 0,
+      } as never);
+      activateRecording(managed);
+      managed.recordToolResult([{ text: 'r' }], {
+        callId: 'c',
+        status: 'success',
+        resultDisplay: shellDisplay('x'.repeat(10_000)),
+      });
+      await managed.flush();
+      const d = written[0].toolCallResult?.resultDisplay;
+      expect(d).toMatchObject({ type: 'shell_result' });
+    });
     it('should keep small file diff resultDisplay unchanged', async () => {
       await expectSmallDiffKept();
       expect(inputMutated()).toBe(false);

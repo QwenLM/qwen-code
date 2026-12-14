@@ -4553,7 +4553,11 @@ export class ChatRecordingService {
     };
 
     if (recordingToolCallResult) {
-      record.toolCallResult = slimToolResultDisplay(recordingToolCallResult);
+      // Managed logs publish the raw record body; their Java tool-details
+      // reader requires the verbatim shell_result shape, so skip the envelope.
+      record.toolCallResult = this.managedSink
+        ? recordingToolCallResult
+        : slimToolResultDisplay(recordingToolCallResult);
     }
 
     return record;

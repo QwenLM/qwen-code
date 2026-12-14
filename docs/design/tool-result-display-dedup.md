@@ -33,7 +33,12 @@ Write side:
   (`sanitizeToolCallResultForRecording` → `compactToolResultDisplayForRecording`,
   which caps strings at 32 000 chars, diffs at 50 000, file contents at 16 000)
   and assigns it to `record.toolCallResult`. `restoreToolBranch` reuses the same
-  function. Managed sessions use a separate sink and are unaffected.
+  function. When a Managed sink is bound (`this.managedSink`), `enqueueRecordWrite`
+  hands the same record to `managedSink.write`, and the Managed journal publishes
+  `JSON.stringify(record)` verbatim as the content body; the Java tool-details
+  reader (`JdbcManagedToolDetailsStore`) requires the raw `shell_result` shape
+  (type/version/truncated/outcome), so the recorder skips the envelope for
+  Managed sessions and keeps their display verbatim.
 
 Read side — every TypeScript path that materializes a full record from disk
 funnels through `validateTranscriptRecord` (`utils/transcript-records.ts`):
@@ -42,20 +47,25 @@ funnels through `validateTranscriptRecord` (`utils/transcript-records.ts`):
   physical-line read) validates each fragment.
 - `prepareTranscriptRecords` validates each record; `sessionService.ts`
   `reconstructHistory` / `loadSession` / `loadArchivedSession` use it.
-- `managedPageIndex` validates projected records (Managed logs never carry the
-  envelope, so restoration is a no-op there).
+- `managedPageIndex` validates projected records (Managed sessions stay
+  verbatim and never carry the envelope, so restoration is a no-op there).
 
 The Rust index pass (`prune-transcript`) drops `toolCallResult` entirely when
 pruning and skips `tool_result` lines when searching, so it never reads the
 display. The full display is re-read from the original physical line by the TS
 reader at replay time.
 
-Display-content consumers (Web Shell artifact panel via `transcript-replay.ts`,
-export `collect.ts`, `live-task-service.ts`, insight `DataProcessor.ts`) all
-receive records through the validated/reconstructed paths above. The remaining
-`sessionService.ts` raw `jsonl.read*` sites are structural (titles, chain
-walking, fork byte-copy, file-history extraction) and do not interpret display
-content; a fork copies the envelope verbatim and it restores on the fork's read.
+Display-content consumers that receive records through the validated/reconstructed
+paths above include the Web Shell artifact panel via `transcript-replay.ts`,
+export `collect.ts`, and `live-task-service.ts`. Two CLI readers bypass
+validation and parse raw JSONL while interpreting `resultDisplay`, so they
+restore explicitly at their read sites: insight `DataProcessor.ts` (file/line
+metrics from `FileDiff` displays) and `serve/virtual-subagent-sessions.ts`
+(`findToolCallMetrics`, reading `task_execution.executionSummary`). The
+remaining `sessionService.ts` raw `jsonl.read*` sites are structural (titles,
+chain walking, fork byte-copy, file-history extraction) and do not interpret
+display content; a fork copies the envelope verbatim and it restores on the
+fork's read.
 
 ## Goals
 
@@ -122,7 +132,10 @@ stream is standard raw DEFLATE, interoperable with `node:zlib.inflateRawSync`.
 `slimToolResultDisplay(toolCallResult)` is applied at the final
 `record.toolCallResult = …` assignment in `createToolResultRecord`, after
 sanitization and after the boundary diagnostics (so diagnostics still observe
-the un-enveloped display). It returns the input unchanged when:
+the un-enveloped display). It is skipped when a Managed sink is bound
+(`this.managedSink`), because Managed records are published raw and their Java
+tool-details reader requires the verbatim `shell_result` shape. It returns the
+input unchanged when:
 
 - there is no display;
 - the display's canonical JSON is below `TOOL_RESULT_DISPLAY_ENVELOPE_MIN_BYTES`
@@ -135,12 +148,17 @@ the un-enveloped display). It returns the input unchanged when:
 ### Read side
 
 `restoreToolResultDisplayEnvelope(record)` is called on the record returned by
-`validateTranscriptRecord`, the single TS validation choke point. It inflates
-and `JSON.parse`s the payload back to the exact original display. It returns the
-same record reference when there is no envelope (zero allocation on the hot
-path). A corrupt envelope degrades silently to an absent display rather than
-leaking the envelope object to a renderer (the isomorphic codec avoids
-Node-only `debugLogger`).
+`validateTranscriptRecord`, the single TS validation choke point, and explicitly
+by the two raw-JSONL display consumers (`DataProcessor.ts` and
+`findToolCallMetrics`). It inflates and `JSON.parse`s the payload back to the
+exact original display. It returns the same record reference when there is no
+envelope (zero allocation on the hot path). Each envelope object is inflated at
+most once: the restored display is memoized in a module-level `WeakMap` keyed
+by the envelope object, because structural passes (message-group listing and
+deletion run `prepareTranscriptRecords` several times over the same raw record
+objects) never read the display. A corrupt envelope degrades silently to an
+absent display rather than leaking the envelope object to a renderer (the
+isomorphic codec avoids Node-only `debugLogger`).
 
 ### Lossless guarantee
 
@@ -165,19 +183,20 @@ byte-exact with respect to everything the disk ever stored.
   eliminated by DEFLATE itself.
 - **Restore at `validateTranscriptRecord`.** It is the universal TS choke point
   for full-record materialization (reader segments, `prepareTranscriptRecords`,
-  `loadSession`, Managed projection). Restoring there makes every display
-  consumer transparent without touching the many raw `jsonl.read*` sites.
+  `loadSession`, Managed projection). The two raw-JSONL consumers that interpret
+  `resultDisplay` restore explicitly at their read sites; structural raw reads
+  are left untouched.
 - **Size floor + savings bail-out.** Keeps small displays verbatim (no read CPU)
   and never grows an incompressible payload.
 
 ## Constraints
 
-- TS line ratchet: `chatRecordingService.ts` wiring is net-zero (the assignment
-  RHS changes; one import line added), landing at its 5 912 ceiling.
-  `transcript-records.ts` is uncapped. All new logic lives in the new codec
-  module (`utils/tool-result-display-envelope.ts`) and its services re-export
-  (`services/tool-result-display-storage.ts`), both well under the 5 000-line
-  pin threshold.
+- TS line ratchet: `chatRecordingService.ts` keeps a minimal delegation (one
+  import plus the Managed-sink guard at the assignment), far below the
+  diff-scoped hard limit. `transcript-records.ts` is well under the hard
+  ceiling. All new logic lives in the new codec module
+  (`utils/tool-result-display-envelope.ts`) and its services re-export
+  (`services/tool-result-display-storage.ts`).
 - Architecture: utils stays a leaf layer; the codec is a utils sibling and the
   services module only re-exports it, satisfying `no-core-utils-upward-import`.
 - Browser SDK bundle: `validateTranscriptRecord` is bundled into the
@@ -197,12 +216,13 @@ byte-exact with respect to everything the disk ever stored.
 ## Risks
 
 - A display-content consumer that reads raw JSONL without validation would see
-  the envelope. The audit found none: all display-content consumers flow through
-  the validated/reconstructed paths. This is the main correctness assumption and
-  is covered by the reader/replay/export test suites.
-- Read CPU: every enveloped record inflates once at materialization. The index
-  path uses pruned text (no display), so inflation happens only at full-record
-  replay materialization, which already reads the full line.
+  the envelope. The audit found two (insight metrics and virtual-subagent task
+  metrics); both restore explicitly at their read sites and are covered by
+  regression tests. Managed sessions stay verbatim. Remaining raw reads are
+  structural and never interpret the display.
+- Read CPU: each envelope object inflates at most once thanks to the `WeakMap`
+  memo, so structural passes reuse the restored value. The index path uses
+  pruned text (no display) and never inflates.
 - Unbounded inflate output: restore applies no hard cap to the inflated payload
   size (the write side caps input at `TOOL_RESULT_DISPLAY_ENVELOPE_MAX_BYTES`,
   4 MiB). Session transcripts live under the user's own config directory rather
@@ -229,7 +249,8 @@ byte-exact with respect to everything the disk ever stored.
   (−57.4%); 1 517 / 4 230 records enveloped; all 1 517 round-trip losslessly.
 - Real session `dc315aa3` (926 MiB): `tool_result` lines 47.42 → 23.07 MiB
   (−51.4%); 1 135 / 4 516 records enveloped; all 1 135 round-trip losslessly.
-- Unit: 17 new-module tests, 210 recorder, 323 reader, 169 replay — all pass.
+- Unit: 20 new-module tests, recorder, reader, replay, insight and
+  virtual-subagent suites — all pass.
 - Lifecycle: all six stages pass; delete leaves zero new display sidecars.
 - Rust `prune-transcript` parses the new-format file and drops `toolCallResult`
   as before; segment offsets point at the original full lines.
