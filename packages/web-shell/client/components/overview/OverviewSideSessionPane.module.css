@@ -199,7 +199,11 @@
 
 @media (pointer: coarse) {
   .paneHeader :global(button) {
-    min-height: 36px;
-    min-width: 36px;
+    min-height: 44px;
+    min-width: 44px;
+  }
+
+  .splitter {
+    flex-basis: 16px;
   }
 }
