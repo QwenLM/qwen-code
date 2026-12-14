@@ -39,6 +39,7 @@ import {
   channelEventsQuerySuffix,
   daemonStatusQuerySuffix,
   sessionListPageSuffix,
+  sessionSortCapability,
   sessionTasksSuffix,
   transcriptPageSuffix,
   turnIndexPageSuffix,
@@ -50,6 +51,7 @@ import { DaemonSkillInstallError } from './DaemonSkillInstallError.js';
 import {
   addAttachmentProxyLimitHint,
   DaemonAttachmentUploadError,
+  waitForAttachmentRequest,
 } from './DaemonAttachmentUploadError.js';
 import type {
   DaemonSseConnectReason,
@@ -746,6 +748,8 @@ export interface CreateSessionRequest {
    */
   sessionScope?: 'single' | 'thread';
   approvalMode?: string;
+  /** Enter plan mode while preserving `approvalMode` as the plan execution policy. */
+  planMode?: boolean;
   /** Immutable creator attribution stored with a newly created session. */
   sourceType?: string;
   /** Optional source-specific identifier. Requires `sourceType`. */
@@ -928,6 +932,8 @@ export class DaemonClient {
    * REST+SSE behavior with zero breaking changes.
    */
   readonly transport: DaemonTransport;
+  /** Older SDKs drop `daemon` when sending. The server is checked separately. */
+  readonly supportsLinkedSubSessionSend = true;
   // Lazy singleton so clients that never touch auth pay no allocation cost.
   // Exposed via the readonly `auth` accessor below.
   private _authFlow?: DaemonAuthFlow;
@@ -1542,6 +1548,7 @@ export class DaemonClient {
     if (
       capability === 'session_source_metadata' ||
       capability === 'session_last_user_prompt_sort' ||
+      capability === 'session_created_at_sort' ||
       capability === 'session_recency_sort'
     ) {
       const cache = this.capabilitiesCache;
@@ -3402,11 +3409,7 @@ export class DaemonClient {
     opts: { signal?: AbortSignal } = {},
   ): Promise<DaemonStandaloneSessionListPage> {
     if (options?.sortBy !== undefined)
-      await this.requireCapability(
-        options.sortBy === 'recencyAt'
-          ? 'session_recency_sort'
-          : 'session_last_user_prompt_sort',
-      );
+      await this.requireCapability(sessionSortCapability(options.sortBy));
     const query = new URLSearchParams();
     if (options?.sortBy !== undefined) query.set('sortBy', options.sortBy);
     if (options.cursor !== undefined) query.set('cursor', options.cursor);
@@ -3671,6 +3674,7 @@ export class DaemonClient {
           ...(req.approvalMode !== undefined
             ? { approvalMode: req.approvalMode }
             : {}),
+          ...(req.planMode !== undefined ? { planMode: req.planMode } : {}),
           ...(req.sourceType !== undefined
             ? { sourceType: req.sourceType }
             : {}),
@@ -3709,7 +3713,7 @@ export class DaemonClient {
   async listWorkspaceSessions(
     workspaceCwd: string,
     options?: {
-      sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
+      sortBy?: DaemonSessionListPageOptions['sortBy'];
       pageSize?: number;
       archiveState?: DaemonSessionArchiveState;
       parentSessionId?: string;
@@ -3727,11 +3731,7 @@ export class DaemonClient {
     opts: { signal?: AbortSignal } = {},
   ): Promise<DaemonSessionListPage> {
     if (options?.sortBy !== undefined)
-      await this.requireCapability(
-        options.sortBy === 'recencyAt'
-          ? 'session_recency_sort'
-          : 'session_last_user_prompt_sort',
-      );
+      await this.requireCapability(sessionSortCapability(options.sortBy));
     if (options?.sourceType !== undefined || options?.sourceId !== undefined) {
       await this.requireCapability('session_source_metadata');
     }
@@ -3766,9 +3766,7 @@ export class DaemonClient {
   ): Promise<DaemonSessionCatalogResult> {
     if (request.options?.sortBy !== undefined)
       await this.requireCapability(
-        request.options.sortBy === 'recencyAt'
-          ? 'session_recency_sort'
-          : 'session_last_user_prompt_sort',
+        sessionSortCapability(request.options.sortBy),
       );
     const { pageSize, ...options } = request.options ?? {};
     return await this.jsonRequest<DaemonSessionCatalogResult>(
@@ -4466,18 +4464,22 @@ export class DaemonClient {
     req: SendToSubSessionRequest,
     clientId?: string,
   ): Promise<DaemonSubSessionSendResult> {
+    const { prompt, daemon, workspace, targetSessionId } = req;
+    if (daemon !== undefined) {
+      if (typeof daemon !== 'string' || !daemon.trim()) {
+        throw new TypeError('daemon must be a non-empty link name');
+      }
+      if (typeof workspace !== 'string' || !workspace.trim()) {
+        throw new TypeError('A linked send requires a workspace');
+      }
+      await this.requireCapability('session_sub_session_send_daemon');
+    }
     return await this.fetchWithTimeout(
       `${this.baseUrl}/session/${urlEncode(sessionId)}/sub-sessions`,
       {
         method: 'POST',
         headers: this.headers({ 'Content-Type': 'application/json' }, clientId),
-        body: JSON.stringify({
-          prompt: req.prompt,
-          ...(req.workspace !== undefined ? { workspace: req.workspace } : {}),
-          ...(req.targetSessionId !== undefined
-            ? { targetSessionId: req.targetSessionId }
-            : {}),
-        }),
+        body: JSON.stringify({ prompt, daemon, workspace, targetSessionId }),
       },
       async (res) => {
         if (!res.ok) {
@@ -9226,6 +9228,10 @@ export class WorkspaceDaemonClient {
     return this.get('/image-models', 'GET /workspaces/:workspace/image-models');
   }
 
+  modelConfigurations(): Promise<{ models: DaemonModelConfiguration[] }> {
+    return this.get('/models', 'GET /workspaces/:workspace/models');
+  }
+
   workspaceVoice(
     clientId?: string,
     options?: { refreshModels?: boolean },
@@ -10061,9 +10067,7 @@ export class WorkspaceDaemonClient {
   ): Promise<DaemonSessionListPage> {
     if (options?.sortBy !== undefined)
       await this.client.requireCapability(
-        options.sortBy === 'recencyAt'
-          ? 'session_recency_sort'
-          : 'session_last_user_prompt_sort',
+        sessionSortCapability(options.sortBy),
       );
     if (options?.sourceType !== undefined || options?.sourceId !== undefined) {
       await this.client.requireCapability('session_source_metadata');
@@ -11062,22 +11066,4 @@ export function isNonBlockingAccepted(
   result: NonBlockingPromptAccepted | PromptResult,
 ): result is NonBlockingPromptAccepted {
   return 'promptId' in result && 'lastEventId' in result;
-}
-
-function waitForAttachmentRequest<T>(
-  request: Promise<T>,
-  signal?: AbortSignal,
-): Promise<T> {
-  if (!signal) return request;
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
-    signal.addEventListener('abort', onAbort, { once: true });
-    request
-      .then(resolve, reject)
-      .finally(() => signal.removeEventListener('abort', onAbort));
-    if (signal.aborted) {
-      signal.removeEventListener('abort', onAbort);
-      onAbort();
-    }
-  });
 }

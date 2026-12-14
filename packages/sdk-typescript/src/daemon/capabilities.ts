@@ -60,6 +60,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   session_list: { since: 'v1' },
   session_last_user_prompt_sort: { since: 'v1' },
   session_recency_sort: { since: 'v1' },
+  session_created_at_sort: { since: 'v1' },
   session_catalog_batch: { since: 'v1' },
   // Aggregate persisted session counts via
   // `GET /workspace/:id/session-info` (and the plural
@@ -73,6 +74,8 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // `POST /session/:id/sub-sessions`: a person starts or follows up a
   // sub-session of the open session, in its workspace or another one.
   session_sub_session_send: { since: 'v1' },
+  // Older daemons ignore `daemon` on this route and would send locally.
+  session_sub_session_send_daemon: { since: 'v1' },
   session_prompt: { since: 'v1' },
   session_references: { since: 'v1' },
   session_turn_status: { since: 'v1' },

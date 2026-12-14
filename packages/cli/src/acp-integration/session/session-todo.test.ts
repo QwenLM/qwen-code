@@ -2262,9 +2262,8 @@ describe('Session', () => {
       '%s when stream creation fails',
       async (_label, historyAlreadyAdvanced, replaceChatAfterCompression) => {
         // On the shared loop compaction runs inside the chat's send, never
-        // before it, and a request that never went out keeps only its tool
-        // results, not the input taken with them.
-        if (replaceChatAfterCompression || !historyAlreadyAdvanced) {
+        // before it.
+        if (replaceChatAfterCompression) {
           pinLegacyLoop();
         }
         rebuildSessionWithGuard();

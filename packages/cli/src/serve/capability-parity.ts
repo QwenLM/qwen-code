@@ -107,6 +107,7 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     'no question-time sorting in Managed',
   ),
   session_recency_sort: LEGACY_ONLY('no turn-recency sorting in Managed'),
+  session_created_at_sort: LEGACY_ONLY('no creation-time sorting in Managed'),
   session_catalog_batch: LEGACY_ONLY('no batched catalog route in Managed'),
   session_info: LEGACY_ONLY('aggregate counts are a legacy disk scan'),
   session_source_metadata: NO_MANAGED_EQUIVALENT(
@@ -115,6 +116,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_side_task: NO_MANAGED_EQUIVALENT('no Managed side-task surface'),
   session_sub_session_send: NO_MANAGED_EQUIVALENT(
     'no Managed sub-session send surface',
+  ),
+  session_sub_session_send_daemon: NO_MANAGED_EQUIVALENT(
+    'no Managed sends to linked daemons',
   ),
   session_prompt: { standing: 'managed', evidence: 'surface:TURN_SUBMIT' },
   session_references: LEGACY_ONLY('references local persisted sessions'),

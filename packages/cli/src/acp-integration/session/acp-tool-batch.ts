@@ -605,7 +605,7 @@ export async function runAcpToolBatch(
     if (response.visionBridgeNotice) {
       const notice = response.visionBridgeNotice;
       emit(
-        () => host.messageEmitter.emitAgentMessage(notice),
+        () => host.messageEmitter.emitNotice(notice),
         'vision bridge notice',
       );
     }

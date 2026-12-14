@@ -11,6 +11,7 @@ import {
   type DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { sessionMatchesGitQuery, sessionMatchesSource } from './sessionSearch';
+import { rememberSessionDisplayName } from '../../session-catalog/session-catalog-store';
 
 export interface SessionSearchEntry {
   session: DaemonSessionSummary;
@@ -46,7 +47,7 @@ export interface SessionSearchOptions {
   source?: string;
   organizationEnabled: boolean;
   qualified: boolean;
-  recencySortSupported?: boolean;
+  sortBy?: 'createdAt' | 'recencyAt';
   /** Daemon advertises `session_search_stream`. */
   streamingSupported?: boolean;
   scope?: SessionSearchScope;
@@ -96,7 +97,7 @@ export function useSessionSearch({
   source,
   organizationEnabled,
   qualified,
-  recencySortSupported = false,
+  sortBy,
   streamingSupported = false,
   scope = 'all',
   catalogKey,
@@ -126,7 +127,7 @@ export function useSessionSearch({
     source,
     organizationEnabled,
     qualified,
-    recencySortSupported,
+    sortBy,
     streamingSupported,
     scope,
     normalizedQuery,
@@ -207,6 +208,14 @@ export function useSessionSearch({
       }
     };
     const add = (entry: SessionSearchEntry) => {
+      if (client) {
+        rememberSessionDisplayName(
+          client,
+          entry.session.sessionId,
+          entry.session.displayName,
+          entry.workspaceCwd ?? entry.session.workspaceCwd,
+        );
+      }
       if (entry.session.isArchived || !matchesSource(entry, source)) return;
       const id = entryId(entry);
       const previous = entries.get(id);
@@ -220,7 +229,7 @@ export function useSessionSearch({
 
     const listOptions = {
       pageSize: 50,
-      ...(recencySortSupported ? { sortBy: 'recencyAt' as const } : {}),
+      ...(sortBy ? { sortBy } : {}),
       ...(organizationEnabled
         ? {
             archiveState: 'active' as const,
@@ -246,7 +255,7 @@ export function useSessionSearch({
         const page = await client.listStandaloneSessionsPage(
           {
             pageSize: 50,
-            ...(recencySortSupported ? { sortBy: 'recencyAt' as const } : {}),
+            ...(sortBy ? { sortBy } : {}),
             ...(organizationEnabled ? { archiveState: 'active' as const } : {}),
             ...(cursor ? { cursor } : {}),
           },
@@ -532,7 +541,7 @@ export function useSessionSearch({
     source,
     organizationEnabled,
     qualified,
-    recencySortSupported,
+    sortBy,
     streamingSupported,
     scope,
     normalizedQuery,
@@ -580,12 +589,14 @@ export function useSessionSearch({
     )
     .sort((a, b) => {
       const time = (session: DaemonSessionSummary) =>
-        Date.parse(
-          (recencySortSupported ? session.recencyAt : session.updatedAt) ??
-            session.createdAt ??
-            '',
-        ) || 0;
-      return time(b.session) - time(a.session);
+        Date.parse(session[sortBy ?? 'updatedAt'] ?? session.createdAt ?? '') ||
+        0;
+      const difference = time(b.session) - time(a.session);
+      if (difference || sortBy !== 'createdAt') return difference;
+      return (
+        a.session.sessionId.localeCompare(b.session.sessionId) ||
+        (a.workspaceCwd ?? '').localeCompare(b.workspaceCwd ?? '')
+      );
     });
   return {
     entries,

@@ -208,7 +208,7 @@ beforeEach(() => {
       isMachineTitleTool: (name: string, args?: Record<string, unknown>) =>
         machineTitleEmitter.isMachineTitleTool(name, args),
     },
-    messageEmitter: { emitAgentMessage: record('message') },
+    messageEmitter: { emitNotice: record('message') },
     sendUpdate: record('update'),
     requestPermission: async (...args: unknown[]) => {
       log.push(['permission', args[0]]);

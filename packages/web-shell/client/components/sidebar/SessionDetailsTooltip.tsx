@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  Fragment,
   type ReactElement,
   type ReactNode,
   type RefObject,
@@ -17,6 +18,7 @@ import type {
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import {
+  ArrowLeftIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -30,6 +32,7 @@ import {
   RefreshCwIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import type { SessionStackDetails } from './SessionTreeControls';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { writeClipboardText } from '../../utils/clipboard';
 import { isExternalOpenUrl } from '../../utils/externalOpen';
@@ -86,6 +89,8 @@ export interface SessionDetailsContentProps {
   workspaceLabel?: string;
   parentSession?: SessionDetailsParentInfo;
   childSessionCount?: number;
+  /** Full stacked-session chain, bottom → top; hidden when omitted. */
+  stack?: SessionStackDetails;
   details?: ReactNode;
   readOnly?: boolean;
   onRefreshPr?: (
@@ -179,6 +184,7 @@ export function SessionDetailsContent({
   workspaceLabel,
   parentSession,
   childSessionCount,
+  stack,
   details,
   readOnly = false,
   onRefreshPr,
@@ -281,15 +287,17 @@ export function SessionDetailsContent({
     session.worktree?.branch || session.worktree?.slug || session.branch?.name;
   const newestFirstEntries = useMemo(
     () =>
-      openableSessionPrs([...(session.prs ?? [])].reverse()).map(
-        (catalogPr) => ({
+      // openableSessionPrs already collapses repeated binding URLs, so rows
+      // keyed by URL stay unique without a second dedupe here.
+      openableSessionPrs(session.prs ?? [])
+        .reverse()
+        .map((catalogPr) => ({
           catalogPr,
           pr: resolveDisplayedPr(
             catalogPr,
             refreshedPrOverrides[catalogPr.url],
           ),
-        }),
-      ),
+        })),
     [session.prs, refreshedPrOverrides],
   );
   const { activeEntries, terminalEntries } = useMemo(() => {
@@ -364,14 +372,13 @@ export function SessionDetailsContent({
     !waiting && !backgroundOnly && !completedUnread && session.hasActivePrompt;
   const backgroundDot = !waiting && backgroundOnly;
   const isSheet = variant === 'sheet';
-  const renderPrGroup = (
-    {
-      catalogPr,
-      pr,
-    }: { catalogPr: DaemonSessionPrInfo; pr: DaemonSessionPrInfo },
-    keyPrefix: 'active' | 'terminal',
-    index: number,
-  ) => {
+  const renderPrGroup = ({
+    catalogPr,
+    pr,
+  }: {
+    catalogPr: DaemonSessionPrInfo;
+    pr: DaemonSessionPrInfo;
+  }) => {
     const attention = derivePrAttention(session.sessionId, pr);
     const stateLabel = sessionPrStateLabel(t, pr.state, attention.isDraft);
     const described = describePrAttention(attention, t);
@@ -406,16 +413,20 @@ export function SessionDetailsContent({
       .filter(Boolean)
       .join(' · ');
     return (
-      // Index composite: a hand-edited sidecar can carry duplicate
-      // numbers (the reader validates shape, not uniqueness), and a
-      // duplicate key would reconcile rows against each other. The
-      // list is a stable per-snapshot order, so index keys are safe.
+      // Keyed by the catalog URL, not by group or position: a background
+      // refresh that flips a PR between the active and terminal groups must
+      // not change its identity, or React unmounts the row and drops the
+      // keyboard focus sitting on it. The URL is already this component's
+      // unique binding identity (refreshedPrOverrides is keyed by it), so a
+      // hand-edited sidecar carrying duplicate PR numbers stays distinct.
       <div
         className={styles.sessionDetailsPrGroup}
-        key={`${keyPrefix}-${index}-${pr.number}`}
+        key={catalogPr.url}
         data-web-shell-session-pr-group={pr.number}
       >
-        <div className={styles.sessionDetailsRow}>
+        <div
+          className={`${styles.sessionDetailsRow} ${styles.sessionDetailsPrRow}`}
+        >
           <SessionPrStateIcon state={pr.state} isDraft={attention.isDraft} />
           <a
             className="inline-flex items-center gap-1"
@@ -463,7 +474,7 @@ export function SessionDetailsContent({
                   : 'sidebar.sessionPrRefreshFor',
                 { number: pr.number },
               )}
-              className="shrink-0 gap-1.5 px-2 text-xs max-md:min-h-11"
+              className="shrink-0 gap-1.5 px-2 text-xs max-md:min-h-11 max-sm:min-w-10"
               data-web-shell-session-pr-refresh={pr.url}
               onClick={() => void refreshPr(catalogPr, pr)}
             >
@@ -471,9 +482,11 @@ export function SessionDetailsContent({
                 className={refreshing ? 'animate-spin' : undefined}
                 aria-hidden="true"
               />
-              {refreshing
-                ? t('sidebar.sessionPrRefreshing')
-                : t('sidebar.sessionPrRefresh')}
+              <span className="max-sm:sr-only">
+                {refreshing
+                  ? t('sidebar.sessionPrRefreshing')
+                  : t('sidebar.sessionPrRefresh')}
+              </span>
             </Button>
           )}
           {!readOnly && (
@@ -623,9 +636,69 @@ export function SessionDetailsContent({
           <span>{t('sidebar.subSessions', { count: childSessionCount })}</span>
         </div>
       )}
-      {activeEntries.map((entry, index) =>
-        renderPrGroup(entry, 'active', index),
+      {stack && stack.size >= 2 && (
+        <div
+          className={styles.sessionDetailsRow}
+          data-web-shell-session-details-stack=""
+        >
+          <ListTreeIcon aria-hidden="true" />
+          <span className="!whitespace-normal break-words">
+            {t('sidebar.sessionStackPosition', {
+              position: stack.position,
+              count: stack.size,
+            })}
+            {': '}
+            {stack.entries.map((entry, index) => (
+              <Fragment key={entry.sessionId}>
+                {index > 0 && (
+                  <ArrowLeftIcon
+                    className="mx-0.5 inline h-3 w-3 align-[-2px] rtl:-scale-x-100"
+                    aria-hidden="true"
+                  />
+                )}
+                {entry.onOpen ? (
+                  <button
+                    type="button"
+                    tabIndex={actionTabIndex}
+                    className="underline decoration-dotted underline-offset-2 hover:text-foreground"
+                    data-web-shell-session-details-stack-member=""
+                    title={entry.label}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onActionTriggered?.();
+                      entry.onOpen?.();
+                    }}
+                  >
+                    {entry.label}
+                  </button>
+                ) : (
+                  <span
+                    className={
+                      entry.current ? 'font-medium text-foreground' : undefined
+                    }
+                    data-web-shell-session-details-stack-current={
+                      entry.current ? '' : undefined
+                    }
+                  >
+                    {entry.label}
+                    {entry.current
+                      ? ` (${t('sidebar.sessionStackCurrent')})`
+                      : ''}
+                  </span>
+                )}
+              </Fragment>
+            ))}
+          </span>
+        </div>
       )}
+      {shouldCollapseTerminalPrs
+        ? activeEntries.map((entry) => renderPrGroup(entry))
+        : // Only this non-collapse slot preserves a row and its keyboard focus
+          // across active/terminal flips. An expanded collapse list is a
+          // sibling slot, so a row entering it keeps the old remount behavior.
+          [...activeEntries, ...terminalEntries].map((entry) =>
+            renderPrGroup(entry),
+          )}
       {shouldCollapseTerminalPrs ? (
         <div
           className={styles.sessionDetailsTerminalPrSection}
@@ -665,17 +738,11 @@ export function SessionDetailsContent({
               className={styles.sessionDetailsTerminalPrList}
               data-web-shell-session-pr-terminal-list=""
             >
-              {terminalEntries.map((entry, index) =>
-                renderPrGroup(entry, 'terminal', index),
-              )}
+              {terminalEntries.map((entry) => renderPrGroup(entry))}
             </div>
           )}
         </div>
-      ) : (
-        terminalEntries.map((entry, index) =>
-          renderPrGroup(entry, 'terminal', index),
-        )
-      )}
+      ) : null}
       {issues.map((issue, index) => {
         const stateLabel = sessionIssueStateLabel(t, issue.state);
         return (
@@ -796,6 +863,7 @@ interface SessionDetailsTooltipProps {
   workspaceLabel?: string;
   parentSession?: SessionDetailsParentInfo;
   childSessionCount?: number;
+  stack?: SessionStackDetails;
   details?: ReactNode;
   readOnly?: boolean;
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
@@ -816,6 +884,7 @@ export function SessionDetailsTooltip({
   workspaceLabel,
   parentSession,
   childSessionCount,
+  stack,
   details,
   readOnly = false,
   onRefreshPr,
@@ -1063,6 +1132,7 @@ export function SessionDetailsTooltip({
           workspaceLabel={workspaceLabel}
           parentSession={parentSession}
           childSessionCount={childSessionCount}
+          stack={stack}
           details={details}
           readOnly={readOnly}
           onRefreshPr={onRefreshPr}

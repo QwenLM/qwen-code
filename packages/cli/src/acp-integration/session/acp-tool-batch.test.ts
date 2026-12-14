@@ -31,13 +31,10 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import {
-  FileReadCache,
-  ToolNames,
-  ToolRegistry,
-  type LlmClient,
-  type ToolCallRequestInfo,
-} from '@qwen-code/qwen-code-core';
+import type { LlmClient, ToolCallRequestInfo } from '@qwen-code/qwen-code-core';
+import { FileReadCache } from '@qwen-code/qwen-code-core/services/fileReadCache.js';
+import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
+import { ToolRegistry } from '@qwen-code/qwen-code-core/tools/tool-registry.js';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
 import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
@@ -286,6 +283,24 @@ describe('runAcpToolBatch', () => {
       }
     },
   );
+
+  it('sends a vision bridge notice as one discrete message', async () => {
+    const result = executed(read);
+    const completed = {
+      ...result,
+      status: 'success' as const,
+      response: { ...result.response, visionBridgeNotice: 'converted image' },
+    };
+    batch.execute = async (_requests, _signal, hooks) => {
+      hooks.beforeLaunch(read, []);
+      batch.options.onToolCallsUpdate([completed]);
+      return [completed];
+    };
+    await runOnKernel([read], new AbortController().signal);
+    expect(log.filter(([name]) => name === 'message')).toEqual([
+      ['message', 'converted image'],
+    ]);
+  });
 
   it('returns at the kernel cancellation deadline while an approved tool is still running', async () => {
     vi.useFakeTimers();
