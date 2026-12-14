@@ -165,6 +165,8 @@ import {
 } from './auth.js';
 import type { LocalControlService } from './local-control/index.js';
 import type { RemoteAccessService } from './remote-access.js';
+import { isRemoteOAuthPreAuthPath } from './remote-oauth/csrf.js';
+import type { RemoteOAuthRuntime } from './remote-oauth/routes.js';
 import {
   createPermissionAuditPublisher,
   PermissionAuditRing,
@@ -239,7 +241,7 @@ import {
 } from './managed-scratch-workspace.js';
 import { ConversationRuntimeOwnershipError } from './conversations/conversation-runtime-errors.js';
 import { ConversationWorkspace } from './conversations/conversation-workspace.js';
-import { readEnvironmentVariable } from '../config/storage-paths-lite.js';
+import { readEnvironmentVariable } from '@qwen-code/settings/config/storage-paths-lite.js';
 import { LIVE_HOST_PROTOCOL_VERSION } from './live/types.js';
 import { ServeAppLifecycleController } from './serve-app-lifecycle.js';
 import {
@@ -2338,6 +2340,7 @@ export function createBootstrapServeApp(input: {
   getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
   hostCapabilities: HostCapabilities;
   onHealthServed?: () => void;
+  remoteOAuth?: RemoteOAuthRuntime;
 }): Application {
   const {
     opts,
@@ -2360,15 +2363,17 @@ export function createBootstrapServeApp(input: {
     getDiskSpaceSnapshot,
     hostCapabilities,
     onHealthServed,
+    remoteOAuth,
   } = input;
   const app = express();
+  const authSource = remoteOAuth?.createCredentials(opts.token) ?? opts.token;
 
   installSelfOriginStripMiddleware(app, getPort, opts.hostname);
   // Same admission order as the runtime app (createServeApp): Host gate, then
   // the remote same-origin check, then the CORS wall — so a request gets the
   // same reject body in every boot phase.
   app.use(hostAllowlist(opts.hostname, getPort));
-  installRemoteSelfOriginMiddleware(app, opts.hostname, opts.token);
+  installRemoteSelfOriginMiddleware(app, opts.hostname, authSource);
   if (opts.allowOrigins && opts.allowOrigins.length > 0) {
     app.use(allowOriginCors(parseAllowOriginPatterns(opts.allowOrigins)));
   } else {
@@ -2402,12 +2407,10 @@ export function createBootstrapServeApp(input: {
     res.status(200).json({ status: 'ok' });
   };
   const loopback = isLoopbackBind(opts.hostname);
-  const exposeHealthPreAuth = loopback && !opts.requireAuth;
-  if (exposeHealthPreAuth) {
-    app.get(BOOTSTRAP_HEALTH_PATH, healthHandler);
-  }
-
-  app.use(bearerAuth(opts.token));
+  const exposeHealthPreAuth = loopback && !opts.requireAuth && !remoteOAuth;
+  if (exposeHealthPreAuth) app.get(BOOTSTRAP_HEALTH_PATH, healthHandler);
+  if (remoteOAuth) remoteOAuth.registerPreAuthRoutes(app, { daemonLog });
+  app.use(bearerAuth(authSource));
 
   if (!exposeHealthPreAuth) {
     app.get(BOOTSTRAP_HEALTH_PATH, healthHandler);
@@ -2555,6 +2558,7 @@ export function createBootstrapServeApp(input: {
           opts.allowOrigins !== undefined && opts.allowOrigins.length > 0,
         allowOriginMode: allowOriginMode(opts.allowOrigins),
         sessionShellCommandEnabled,
+        ...(remoteOAuth ? { oauthEnabled: true } : {}),
       },
       limits: {
         maxRegisteredWorkspaces: opts.maxRegisteredWorkspaces!,
@@ -3243,7 +3247,7 @@ async function runQwenServeImpl(
     workerEnv: daemonRuntimeBaseEnv,
     ...(token ? { daemonToken: token } : {}),
   };
-  const sessionShellCommandEnabled =
+  let sessionShellCommandEnabled =
     optsIn.enableSessionShell === true &&
     (token !== undefined || trustedLoopbackMode);
   if (
@@ -3483,19 +3487,7 @@ async function runQwenServeImpl(
         `(127.0.0.0/8, localhost, ::1, or [::1]).`,
     );
   }
-  // `--require-auth` extends the "must have a token" rule to loopback
-  // as well. Boot-loud, like the non-loopback check
-  // above: silently dropping the flag when no token is configured
-  // would leave the operator believing the deployment is hardened
-  // when it isn't. Mention both the env var and the flag so log
-  // readers don't have to read the source to learn the fix.
-  if (opts.requireAuth && !token) {
-    throw new Error(
-      `Refusing to start with --require-auth set but no bearer token ` +
-        `configured. Set ${QWEN_SERVER_TOKEN_ENV} or pass --token, or omit ` +
-        `--require-auth to keep the loopback developer default.`,
-    );
-  }
+  // `--require-auth` is validated right after operator settings & OAuth load.
 
   // Validate `--allow-origin` patterns at boot so
   // operators discover typos before the daemon advertises
@@ -3920,6 +3912,32 @@ async function runQwenServeImpl(
     baseDir: daemonLogBaseDir,
   });
   loggerLifecycle.initialized(daemonLog);
+  let remoteOAuthRuntime: RemoteOAuthRuntime | undefined;
+  if (
+    opts.oauthConfig ||
+    daemonRuntimeBaseEnv['QWEN_SERVE_OAUTH_CONFIG'] ||
+    bootSettings?.serve?.oauth !== undefined ||
+    (opts.requireAuth && !token)
+  ) {
+    const { bootstrapRemoteOAuthRuntime } = await import(
+      './remote-oauth/bootstrap.js'
+    );
+    remoteOAuthRuntime = bootstrapRemoteOAuthRuntime({
+      oauthConfigPath: opts.oauthConfig,
+      settingsOAuth: bootSettings?.serve?.oauth,
+      profile: opts.profile,
+      requireAuth: opts.requireAuth,
+      token,
+      tokenEnvName: QWEN_SERVER_TOKEN_ENV,
+      env: daemonRuntimeBaseEnv,
+      daemonLogBaseDir,
+      daemonLog,
+      writeStderrLine,
+    });
+    if (remoteOAuthRuntime && opts.enableSessionShell === true) {
+      sessionShellCommandEnabled = true;
+    }
+  }
   let channelSelectionFromSettings = false;
   // An explicit `--channel` selection bounds what this daemon hosts, at boot
   // and afterwards, so it has to be remembered before the settings restore
@@ -8674,6 +8692,7 @@ async function runQwenServeImpl(
       voiceCoordinator: workspaceVoiceCoordinator,
       bridge,
       webShellDir,
+      remoteOAuth: remoteOAuthRuntime,
       boundWorkspace,
       qwenCodeVersion: resolvedCliVersion,
       startup,
@@ -9450,6 +9469,7 @@ async function runQwenServeImpl(
     getChannelRestoreFailures: () => channelRestoreFailures.list(),
     getDiskSpaceSnapshot: diskSpace.getSnapshot,
     hostCapabilities: getHostCapabilities(),
+    remoteOAuth: remoteOAuthRuntime,
     onHealthServed: deferRuntimeUntilFirstHealth
       ? () => startRuntimeAfterHealth?.()
       : undefined,
@@ -9467,7 +9487,9 @@ async function runQwenServeImpl(
       waitForDeferredRuntimeRoutes: deferRuntimeUntilFirstHealth,
       startRuntime: () => startRuntimeForRequest?.() ?? false,
       runtimeReady,
-      authenticateDeferredRuntimeRequest: bearerAuth(opts.token),
+      authenticateDeferredRuntimeRequest: bearerAuth(
+        remoteOAuthRuntime?.createCredentials(opts.token) ?? opts.token,
+      ),
       authenticateDeferredChannelWebhookRequest: deferredChannelWebhookAuth,
       // The runtime app serves these before bearerAuth; a browser navigation
       // cannot attach the bearer header, so the cold gate must let them
@@ -9479,7 +9501,10 @@ async function runQwenServeImpl(
       // bearer gate would answer a 401 the Host could misread as revocation,
       // so those requests instead wait for the runtime like the warm path.
       isPreAuthRequest: async (req) => {
-        if (req.path.startsWith('/agent-hosts/')) {
+        if (
+          req.path.startsWith('/agent-hosts/') ||
+          isRemoteOAuthPreAuthPath(req.path)
+        ) {
           return true;
         }
         if (!webShellMounted) {
@@ -11324,7 +11349,13 @@ async function runQwenServeImpl(
           generated: generatedToken,
         });
         if (tokenQrNoEffect) writeStderrLine(tokenQrNoEffect);
-        if (token) {
+        if (remoteOAuthRuntime) {
+          writeStderrLine(remoteOAuthRuntime.startupBanner());
+        }
+        if (
+          token &&
+          (!remoteOAuthRuntime || remoteOAuthRuntime.config.allowBearer)
+        ) {
           void printRemoteQuickstart({
             bind: opts.hostname,
             boundAddress,
@@ -11355,7 +11386,7 @@ async function runQwenServeImpl(
           `qwen serve: startup timing: processToListenMs=${startup.processToListenMs} ` +
             `runQwenServeToListenMs=${startup.runQwenServeToListenMs}`,
         );
-        if (!token) {
+        if (!token && !remoteOAuthRuntime) {
           writeStderrLine(
             `qwen serve: trusted loopback mode; local callers have full API ` +
               `access without bearer authentication, including code execution ` +
@@ -11369,15 +11400,10 @@ async function runQwenServeImpl(
             );
           }
         } else if (opts.requireAuth) {
-          // The boot check above guarantees `token` is set whenever
-          // `--require-auth` is on, so this branch only fires alongside
-          // a successfully-authenticated daemon. The log line lets
-          // operators confirm the hardening is active without parsing
-          // `/capabilities` (and is a useful breadcrumb when triaging
-          // "why is loopback returning 401" tickets).
           writeStderrLine(
-            'qwen serve: --require-auth enabled (bearer token mandatory ' +
-              'on every route, including loopback /health).',
+            remoteOAuthRuntime && !remoteOAuthRuntime.config.allowBearer
+              ? 'qwen serve: --require-auth enabled (OAuth browser session mandatory on every route, including loopback /health).'
+              : 'qwen serve: --require-auth enabled (bearer token mandatory on every route, including loopback /health).',
           );
         }
         writeStderrLine(

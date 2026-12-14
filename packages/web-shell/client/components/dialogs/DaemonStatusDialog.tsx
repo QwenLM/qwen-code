@@ -62,6 +62,7 @@ import {
 } from '../../utils/clipboard';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { DaemonConnectionHelp } from '../DaemonConnectionHelp';
+import { OAuthSessionCard } from '../OAuthSessionCard';
 import { RemoteAccessSettingsCard } from '../RemoteAccessSettingsCard';
 import { ManagedLocalOpsCard } from '../managed/ManagedLocalOpsCard';
 import { hasManagedAppMarker } from '../../ManagedStandaloneApp';
@@ -1657,6 +1658,7 @@ function DaemonStatusDialogInner({
     return (
       <div className={styles.dialog}>
         <RemoteAccessSettingsCard />
+        <OAuthSessionCard />
         {connectionCard}
       </div>
     );
@@ -2323,6 +2325,8 @@ function DaemonStatusDialogInner({
               channelRecoveryState={channelRecoveryState}
               onRestartChannelTarget={handleRestartChannelTarget}
             />
+
+            {security.oauthEnabled === true && <OAuthSessionCard />}
 
             {connectionCard}
           </div>
