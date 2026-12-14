@@ -739,7 +739,11 @@ describe('detailed row branch badge truncation', () => {
 
   it('gives the filled stack pill the same ink breathing room as the badge', () => {
     // Without a PR the next item is the branch badge, which has no padding, so
-    // 3px of row gap plus this 3px is what reaches 6px of ink.
+    // the line's 3px gap plus this 3px is what reaches 6px of ink. Pin both
+    // terms: moving the gap alone would drift the ink gap silently.
+    expect(declsOf('.detailedRow .sessionSecondaryMeta').get('gap')).toBe(
+      '3px',
+    );
     expect(
       declsOf('.detailedRow .sessionStackBadge').get('margin-inline-end'),
     ).toBe('3px');
