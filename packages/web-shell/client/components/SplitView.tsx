@@ -1002,6 +1002,7 @@ export function SplitView({
     (sessionId: string) => {
       const currentPaneIds = paneIdsRef.current;
       if (
+        readOnlyPaneListRef.current ||
         currentPaneIds.includes(sessionId) ||
         (pendingIntentIdsRef?.current?.length ??
           paneAdmissionCountRef.current) >= MAX_PANES
@@ -1034,7 +1035,7 @@ export function SplitView({
       hadPanesRef.current = true;
     } else if (
       hadPanesRef.current &&
-      (pendingPaneCount ?? 0) === 0 &&
+      paneAdmissionCountRef.current === 0 &&
       !pendingControlledPaneId &&
       !creatingPane
     ) {
@@ -1043,7 +1044,7 @@ export function SplitView({
   }, [
     paneIds,
     onExit,
-    pendingPaneCount,
+    paneAdmissionCount,
     pendingControlledPaneId,
     creatingPane,
   ]);
@@ -1142,6 +1143,7 @@ export function SplitView({
   }, [
     canCreateInTrustedWorkspace,
     overloadPaused,
+    paneAdmissionCount,
     workspaceCwd,
     advertisedWorkspaces,
   ]);
@@ -1151,6 +1153,9 @@ export function SplitView({
   const readOnlyPaneListRef = useRef(readOnlyPaneList);
   readOnlyPaneListRef.current = readOnlyPaneList;
   useEffect(() => {
+    if (readOnlyPaneList || paneAdmissionCount >= MAX_PANES) {
+      setPickerOpen(false);
+    }
     if (!readOnlyPaneList) return;
     for (const pending of Array.from(
       nativeCreationHandoffsRef.current.values(),
@@ -1159,7 +1164,12 @@ export function SplitView({
     }
     cancelPendingPanePreparation();
     settleControlledPane(false, true);
-  }, [readOnlyPaneList, cancelPendingPanePreparation, settleControlledPane]);
+  }, [
+    readOnlyPaneList,
+    paneAdmissionCount,
+    cancelPendingPanePreparation,
+    settleControlledPane,
+  ]);
 
   const createNewPaneSession = useCallback(
     (requestedWorkspaceCwd?: string) => {
@@ -1265,9 +1275,12 @@ export function SplitView({
                 !eligibility.advertisedWorkspaces ||
                 (targetWorkspace?.kind !== 'live' &&
                   targetWorkspace?.trusted === true);
-              const otherPendingCount = (
-                pendingIntentIdsRef?.current ?? currentPaneIds
-              ).filter((id) => id !== created.sessionId).length;
+              // Use the same live admission source as the initial gate; this id
+              // has not been proposed yet when no live intent ref is available.
+              const otherPendingCount =
+                pendingIntentIdsRef?.current?.filter(
+                  (id) => id !== created.sessionId,
+                ).length ?? paneAdmissionCountRef.current;
               return (
                 mountedRef.current &&
                 !nativeCreationPageHide.teardownRef.current.pageHidden &&
@@ -1845,6 +1858,16 @@ export function SplitView({
   // must stay clickable whenever another pane fits. The picker reloads on open
   // and reports an empty list itself.
   const canAdd = paneAdmissionCount < MAX_PANES;
+  const handlePickerOpenChange = useCallback(
+    (open: boolean) => {
+      if (open && (readOnlyPaneList || !canAdd)) {
+        setPickerOpen(false);
+        return;
+      }
+      setPickerOpen(open);
+    },
+    [canAdd, readOnlyPaneList],
+  );
   // Only offer per-pane maximize once there's another pane to maximize against —
   // a lone pane already fills the split.
   const canMaximize = paneIds.length > 1;
@@ -2017,8 +2040,8 @@ export function SplitView({
           <SplitShareControls paneIds={paneIds} onError={onError} />
           <SplitViewSessionPicker
             open={pickerOpen}
-            onOpenChange={setPickerOpen}
-            disabled={!canAdd}
+            onOpenChange={handlePickerOpenChange}
+            disabled={!canAdd || readOnlyPaneList}
             sessions={available}
             showWorkspaceTag={multiWorkspace}
             workspaceLabelFor={pickerWorkspaceLabelFor}
@@ -2059,8 +2082,10 @@ export function SplitView({
             // When one pane is maximized, the rest stay mounted (their sessions
             // keep streaming) but are hidden via CSS — a purely visual solo.
             const isHidden = maximizedPaneId !== null && !isMaximized;
+            // A known locked cwd is already scoped before catalog discovery;
+            // only an unknown target needs a corrective remount when found.
             const paneKey = scopePanesByWorkspace
-              ? `${sessionId}:${paneWorkspaceCwd ?? ''}`
+              ? `${sessionId}:${paneWorkspaceCwd ?? workspaceCwd ?? ''}`
               : sessionId;
             const paneTitle = titleById.get(sessionId) ?? sessionId.slice(0, 8);
             const paneWeight = weights[sessionId] ?? 1;

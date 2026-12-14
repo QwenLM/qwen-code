@@ -525,7 +525,7 @@ describe('SplitView', () => {
   });
 
   it('tracks pointer and keyboard activity without activating a hovered pane', () => {
-    render({ sessionIds: ['s1', 's2'] });
+    render({ sessionIds: ['s1', 's2'], onPanesChange: vi.fn() });
     expect(panes()[0].hasAttribute('data-pane-active')).toBe(true);
     act(() =>
       panes()[1].dispatchEvent(new Event('pointerover', { bubbles: true })),
@@ -614,7 +614,11 @@ describe('SplitView', () => {
   it('reports pending panes while hidden and clears the report on unmount', () => {
     waitingSessions = new Set(['s1']);
     const onPendingPanesChange = vi.fn();
-    render({ sessionIds: ['s1', 's2'], onPendingPanesChange });
+    render({
+      sessionIds: ['s1', 's2'],
+      onPendingPanesChange,
+      onPanesChange: vi.fn(),
+    });
     act(() =>
       panes()[1]
         .querySelector<HTMLButtonElement>('[data-testid="pane-maximize"]')!
@@ -711,7 +715,11 @@ describe('SplitView', () => {
   it('stops reporting a crashed pane even though its slot remains', async () => {
     waitingSessions = new Set(['s1']);
     const onPendingPanesChange = vi.fn();
-    render({ sessionIds: ['s1', 's2'], onPendingPanesChange });
+    render({
+      sessionIds: ['s1', 's2'],
+      onPendingPanesChange,
+      onPanesChange: vi.fn(),
+    });
     expect(onPendingPanesChange).toHaveBeenLastCalledWith(['s1']);
     sessionsState = sessionsState.map((session) =>
       session.sessionId === 's1'
@@ -863,7 +871,7 @@ describe('SplitView', () => {
   });
 
   it('syncs panes when session ids change after mount', () => {
-    render({ sessionIds: ['s1'] });
+    render({ sessionIds: ['s1'], onPanesChange: vi.fn() });
     expect(titles()).toEqual(['One']);
 
     act(() =>
@@ -935,7 +943,7 @@ describe('SplitView', () => {
   });
 
   it('closes the picker on Escape', () => {
-    render({ sessionIds: ['s1'] });
+    render({ sessionIds: ['s1'], onPanesChange: vi.fn() });
     const addButton = container!.querySelector(
       'button[aria-haspopup="listbox"]',
     ) as HTMLButtonElement;
@@ -953,7 +961,7 @@ describe('SplitView', () => {
   });
 
   it('closes the picker on a click outside it', () => {
-    render({ sessionIds: ['s1'] });
+    render({ sessionIds: ['s1'], onPanesChange: vi.fn() });
     const addButton = container!.querySelector(
       'button[aria-haspopup="listbox"]',
     ) as HTMLButtonElement;
@@ -972,7 +980,7 @@ describe('SplitView', () => {
   });
 
   it('keeps the picker open on a click inside it', () => {
-    render({ sessionIds: ['s1'] });
+    render({ sessionIds: ['s1'], onPanesChange: vi.fn() });
     const addButton = container!.querySelector(
       'button[aria-haspopup="listbox"]',
     ) as HTMLButtonElement;
@@ -1050,6 +1058,7 @@ describe('SplitView', () => {
       sessionIds: sessionsState
         .slice(0, MAX_SPLIT_PANES - 1)
         .map((session) => session.sessionId),
+      onPanesChange: vi.fn(),
     });
     expect(panes()).toHaveLength(MAX_SPLIT_PANES - 1);
     const addButton = container!.querySelector(
@@ -1063,7 +1072,7 @@ describe('SplitView', () => {
       { sessionId: 's1', workspaceCwd: '/w', displayName: 'BOOM' },
       { sessionId: 's2', workspaceCwd: '/w', displayName: 'Two' },
     ];
-    render({ sessionIds: ['s1', 's2'] });
+    render({ sessionIds: ['s1', 's2'], onPanesChange: vi.fn() });
     // The crashing pane shows its error fallback; the healthy pane still renders.
     expect(container!.textContent).toContain('This session pane hit an error');
     expect(panes()).toHaveLength(1);
@@ -1141,7 +1150,7 @@ describe('SplitView', () => {
   });
 
   it('toggles back to the tiled layout when the maximized pane’s button is clicked again', () => {
-    render({ sessionIds: ['s1', 's2'] });
+    render({ sessionIds: ['s1', 's2'], onPanesChange: vi.fn() });
     act(() =>
       maximizeButtons()[0].dispatchEvent(
         new MouseEvent('click', { bubbles: true }),
@@ -1159,7 +1168,7 @@ describe('SplitView', () => {
   });
 
   it('restores the tiled layout on Escape', () => {
-    render({ sessionIds: ['s1', 's2'] });
+    render({ sessionIds: ['s1', 's2'], onPanesChange: vi.fn() });
     act(() =>
       maximizeButtons()[0].dispatchEvent(
         new MouseEvent('click', { bubbles: true }),
@@ -1176,7 +1185,7 @@ describe('SplitView', () => {
   });
 
   it('keeps a pane maximized when Escape originates from an editable field', () => {
-    render({ sessionIds: ['s1', 's2'] });
+    render({ sessionIds: ['s1', 's2'], onPanesChange: vi.fn() });
     act(() =>
       maximizeButtons()[0].dispatchEvent(
         new MouseEvent('click', { bubbles: true }),
@@ -1228,7 +1237,7 @@ describe('SplitView', () => {
   });
 
   it('closes the picker on Escape without un-maximizing', () => {
-    render({ sessionIds: ['s1', 's2'] });
+    render({ sessionIds: ['s1', 's2'], onPanesChange: vi.fn() });
     act(() =>
       maximizeButtons()[0].dispatchEvent(
         new MouseEvent('click', { bubbles: true }),
@@ -1275,7 +1284,7 @@ describe('SplitView', () => {
   });
 
   it('drops maximize when a controlled sync removes the maximized pane', () => {
-    render({ sessionIds: ['s1', 's2'] });
+    render({ sessionIds: ['s1', 's2'], onPanesChange: vi.fn() });
     act(() =>
       maximizeButtons()[0].dispatchEvent(
         new MouseEvent('click', { bubbles: true }),
@@ -1304,7 +1313,7 @@ describe('SplitView', () => {
           </I18nProvider>,
         ),
       );
-    render({ sessionIds: ['s1', 's2'] });
+    render({ sessionIds: ['s1', 's2'], onPanesChange: vi.fn() });
     act(() =>
       maximizeButtons()[0].dispatchEvent(
         new MouseEvent('click', { bubbles: true }),
@@ -1381,7 +1390,7 @@ describe('SplitView', () => {
     sessionsState = [
       { sessionId: 's3', workspaceCwd: '/w', displayName: 'Three' },
     ];
-    render({ sessionIds: ['s3'] });
+    render({ sessionIds: ['s3'], onPanesChange: vi.fn() });
     const addButton = container!.querySelector(
       'button[aria-haspopup="listbox"]',
     ) as HTMLButtonElement;
@@ -1399,7 +1408,7 @@ describe('SplitView', () => {
     sessionsState = [
       { sessionId: 's3', workspaceCwd: '/w', displayName: 'Three' },
     ];
-    render({ sessionIds: ['s3'] });
+    render({ sessionIds: ['s3'], onPanesChange: vi.fn() });
     openPicker();
     expect(pickerOptions()).toEqual([]);
     // A session is created elsewhere while the picker was open.
@@ -1417,7 +1426,7 @@ describe('SplitView', () => {
   });
 
   it('reloads the session list when the picker opens (never a stale list)', () => {
-    render({ sessionIds: ['s1'] });
+    render({ sessionIds: ['s1'], onPanesChange: vi.fn() });
     // `useSessions` only fetches on mount; nothing reloads until the user acts.
     expect(reloadMock).not.toHaveBeenCalled();
     const addButton = container!.querySelector(
@@ -1431,7 +1440,7 @@ describe('SplitView', () => {
   });
 
   it('renders the refreshed session list on reopen — not the entry snapshot', () => {
-    render({ sessionIds: ['s1'] });
+    render({ sessionIds: ['s1'], onPanesChange: vi.fn() });
     // First open: the picker offers the sessions present at entry.
     openPicker();
     expect(pickerOptions()).toEqual(['Two', 'Three', 'Four']);
@@ -1505,7 +1514,7 @@ describe('SplitView', () => {
       queriedCwds: ['/wsB'],
       notReadyCwds: [],
     });
-    render({ sessionIds: ['s1'] });
+    render({ sessionIds: ['s1'], onPanesChange: vi.fn() });
     await flushAsync(); // let the other-workspace fan-out resolve
     openPicker();
     await flushAsync(); // opening the picker re-fires reload()/reloadOther()
@@ -1623,7 +1632,7 @@ describe('SplitView', () => {
     // Default capabilities carry no `workspaces`, so the picker stays
     // untagged. That the fan-out never queries the daemon then is pinned in
     // the hook's own suite.
-    render({ sessionIds: ['s1'] });
+    render({ sessionIds: ['s1'], onPanesChange: vi.fn() });
     await flushAsync();
     openPicker();
     expect(pickerOptions()).toEqual(['Two', 'Three', 'Four']);
@@ -1633,7 +1642,7 @@ describe('SplitView', () => {
     // The pane provider must get no `workspaceCwd` prop (it falls back to the
     // provider's primary cwd) so a deep-linked pane never re-attaches when the
     // session list resolves — today's behavior, unchanged.
-    render({ sessionIds: ['s1'] });
+    render({ sessionIds: ['s1'], onPanesChange: vi.fn() });
     const provider = container!.querySelector('[data-session="s1"]');
     expect(provider?.getAttribute('data-workspace')).toBeNull();
   });
@@ -1649,7 +1658,7 @@ describe('SplitView', () => {
       queriedCwds: ['/wsB'],
       notReadyCwds: [],
     });
-    render({ sessionIds: ['s1'] });
+    render({ sessionIds: ['s1'], onPanesChange: vi.fn() });
     await flushAsync();
     openPicker();
     await flushAsync();
@@ -1715,7 +1724,7 @@ describe('SplitView', () => {
     });
     expect(onOpenGoals).toHaveBeenCalledTimes(2);
 
-    rerender({ sessionIds: ['s1', 's2'] });
+    rerender({ sessionIds: ['s1', 's2'], onPanesChange: vi.fn() });
     for (const pane of panes()) {
       expect(pane.getAttribute('data-open-goals')).toBe('false');
     }

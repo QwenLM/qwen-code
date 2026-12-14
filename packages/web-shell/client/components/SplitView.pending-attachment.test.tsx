@@ -491,4 +491,125 @@ describe('SplitView pending provider attachment cleanup', () => {
     expect(onPanesChange).not.toHaveBeenCalled();
     expect(targetDetachCalls('s-removed-workspace')).toHaveLength(1);
   });
+
+  it('rejects a late create when the pending count fills without a shared ref', async () => {
+    const create = createDeferred<{
+      sessionId: string;
+      clientId: string;
+      workspaceCwd: string;
+    }>();
+    workspaceClient.createOrAttachSession.mockReturnValueOnce(create.promise);
+    const paneIds = ['s1', 's2', 's3', 's4', 's5'];
+    const onPanesChange = vi.fn();
+    renderSplit({ sessionIds: paneIds, onPanesChange, pendingPaneCount: 5 });
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="split-new-session"]',
+    )!;
+    expect(trigger.disabled).toBe(false);
+    act(() => trigger.click());
+    expect(workspaceClient.createOrAttachSession).toHaveBeenCalledOnce();
+
+    renderSplit({ sessionIds: paneIds, onPanesChange, pendingPaneCount: 6 });
+    await act(async () => {
+      create.resolve({
+        sessionId: 's-late-capacity',
+        clientId: 'late-capacity-client',
+        workspaceCwd: '/repo/primary',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onPanesChange).not.toHaveBeenCalled();
+    expect(targetDetachCalls('s-late-capacity')).toEqual([
+      ['s-late-capacity', 'late-capacity-client'],
+    ]);
+    expect(paneOrder()).toEqual(paneIds);
+  });
+
+  it('cancels a host callback when the pending count fills without a shared ref', async () => {
+    const create = createDeferred<{
+      sessionId: string;
+      clientId: string;
+      workspaceCwd: string;
+    }>();
+    const host = createDeferred<void>();
+    workspaceClient.createOrAttachSession.mockReturnValueOnce(create.promise);
+    const paneIds = ['s1', 's2', 's3', 's4', 's5'];
+    const onPanesChange = vi.fn();
+    const onSessionCreated = vi.fn(() => host.promise);
+    const onError = vi.fn();
+    renderSplit({
+      sessionIds: paneIds,
+      onPanesChange,
+      onSessionCreated,
+      onError,
+      pendingPaneCount: 5,
+    });
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+    });
+    await act(async () => {
+      create.resolve({
+        sessionId: 's-callback-capacity',
+        clientId: 'callback-capacity-client',
+        workspaceCwd: '/repo/primary',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onSessionCreated).toHaveBeenCalledExactlyOnceWith(
+      's-callback-capacity',
+    );
+
+    renderSplit({
+      sessionIds: paneIds,
+      onPanesChange,
+      onSessionCreated,
+      onError,
+      pendingPaneCount: 6,
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onPanesChange).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    expect(targetDetachCalls('s-callback-capacity')).toEqual([
+      ['s-callback-capacity', 'callback-capacity-client'],
+    ]);
+
+    await act(async () => {
+      host.resolve();
+      await Promise.resolve();
+    });
+    expect(onPanesChange).not.toHaveBeenCalled();
+    expect(targetDetachCalls('s-callback-capacity')).toHaveLength(1);
+  });
+
+  it('retains a shell for ref-only intent until that intent is empty', () => {
+    let ids: readonly string[] = ['s-other'];
+    const listeners = new Set<() => void>();
+    const intentRef = {
+      get current() {
+        return ids;
+      },
+      subscribe(listener: () => void) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    };
+    const onExit = vi.fn();
+    renderSplit({ sessionIds: ['s1'], pendingIntentIdsRef: intentRef, onExit });
+    renderSplit({ sessionIds: [], pendingIntentIdsRef: intentRef, onExit });
+    expect(onExit).not.toHaveBeenCalled();
+
+    ids = [];
+    act(() => {
+      for (const listener of listeners) listener();
+    });
+    renderSplit({ sessionIds: [], pendingIntentIdsRef: intentRef, onExit });
+    expect(onExit).toHaveBeenCalledOnce();
+  });
 });

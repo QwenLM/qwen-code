@@ -262,6 +262,9 @@ Escape 采用分层语义：单窗格最大化时，第一次 Escape 只关闭�
 - bridge 现在内部提供同一个即时意图列表 `pendingIntentIdsRef`。Admission 读取当前意图快照，而不是等待父级应用宿主回调；选择第六个待处理 pane 后，即使 props 仍显示五格，也会同步禁止继续创建，不允许在这个窗口里产出第七个 daemon attachment。
 - 同一个原始 ref 提供内部订阅，不新增第二份 ID 或计数来源。已提交的 imperative intent 变更即时通知，宿主 props/signature 变化只在 commit 后通知。因此容量被占满时可以即时取消当前等待而不依赖宿主 apply，同时 React render 本身绝不发出 detach。操作结束时按身份清除当前 preparation owner，卸载时清理监听器。迟到的回调因此不能取消更新的操作。
 - 新返回的 attachment 此时尚未发布自己的 intent。如果它的 ID 已在 pending 集合中，该 ID 属于更早的提案。只立即释放这次返回的重复 attachment，不能撤销旧 intent、替换它的 clientId 或转移其归属。在这道碰撞检查后，再按其他 pending 计数判断是否超限，所以新的合法第六个创建仍可正常接纳。没有共享 ref 的直接组件调用仍回退到 `pendingPaneCount`。
+- 初次与异步返回后的准入复查共用同一份即时 admission 快照。直接受控调用方没有共享 ref 而只提供 `pendingPaneCount` 时，仍通过 `paneAdmissionCountRef` 读取这份回退，包括它在 daemon 请求或宿主回调期间的更新。达到容量上限会撤回当前 preparation，并只释放该操作的 attachment。空分屏退出守卫使用同一回退，因此只有 ref 的 intent 不会在外壳仍需要时被提前丢弃；意图真正清空后才退出。
+- 选择既有会话同样遵守受控只读和总 admission 约束。进入只读或容量已满时，picker 禁用并关闭；`addPane` 与程序化打开回调还会在修改选择、焦点或最大化前重新检查即时门禁。writer 撤销后不会伪造 pending intent，也不能让旧 picker 在宿主未接纳时改写受控列表。
+- 锁定 workspace 从第一次渲染起就同时用于 attachment 范围与 pane key 的回退。目录随后确认相同 cwd 时，不再重挂 provider／ChatPane，也不重置 client 身份。真正未知的多工作区目标在确定真实归属后，仍保留用于路由修正的 key 变化和重挂载。
 - 放弃、回滚、分类剔除与 tombstone 收敛的删除依旧更新同一个 intent，不引入第二份可能漂移的计数。writer handler 撤销仍是独立的只读禁止条件。发生溢出时不能通过丢弃重排或无关 pending pane 名额外放行，必须由本次创建或待接纳值承担拒绝与清理。
 - 新建 intent 被放弃时会留下负向 tombstone，即使 writer 回调已经撤销，较旧的分类响应仍保留该 ID，也不能将它重新附着。渲染窗格时，App 只写入 reconcile 结果中属于宿主本次请求接纳的集合，不能直接写回原始分类 IDs，也不能挂载宿主尚未接纳的提案。显式重新选择可以清除该 ID 的 tombstone 并推进接纳修订，允许合法的独立新提案，而不是永久封禁这个会话。
 - 直接受控使用 `SplitView` 时，即使没有 App／bridge 提供的 pending 计数，也能识别自身的在途创建。`creatingPane` 与内部待接纳状态在宿主下发合法的空中间列表时同样阻止提前退出；只有这些意图都已结束、且外部没有 pending pane，才允许退出。用户显式移除尚未由 provider 接管的 pane 时，先释放创建方归属，不遗留无人负责的 attachment。
