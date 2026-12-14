@@ -489,7 +489,7 @@
 
 :global([data-web-shell-toolbar-popover][data-web-shell-mode-popover]) {
   padding: 6px;
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
 }
 
 :global([data-web-shell-toolbar-popover][data-web-shell-mode-popover])
@@ -507,8 +507,8 @@
 
 :global([data-web-shell-toolbar-popover][data-web-shell-mode-popover])
   .dropdownItem {
-  font-size: 13px;
-  line-height: 18px;
+  font-size: var(--web-shell-text-sm, 13px);
+  line-height: 1.4;
 }
 
 :global([data-web-shell-toolbar-popover][data-web-shell-mode-popover])
@@ -518,14 +518,14 @@
 
 :global([data-web-shell-toolbar-popover][data-web-shell-mode-popover])
   .dropdownItemLabel {
-  font-size: 13px;
-  line-height: 18px;
+  font-size: var(--web-shell-text-sm, 13px);
+  line-height: 1.4;
 }
 
 :global([data-web-shell-toolbar-popover][data-web-shell-mode-popover])
   .dropdownItemDesc {
-  font-size: 13px;
-  line-height: 16px;
+  font-size: var(--web-shell-text-sm, 13px);
+  line-height: 1.3;
 }
 
 :global([data-web-shell-toolbar-popover][data-web-shell-mode-popover])
@@ -662,7 +662,7 @@
   gap: 8px;
   padding: 4px 8px 2px;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   font-weight: 500;
   letter-spacing: 0.02em;
   user-select: none;
@@ -771,8 +771,8 @@
 
 :global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
   .slashDescription {
-  font-size: 11px;
-  line-height: 16px;
+  font-size: var(--web-shell-text-2xs, 11px);
+  line-height: 1.45;
   -webkit-line-clamp: 1;
 }
 
@@ -814,9 +814,9 @@
   flex-shrink: 0;
   color: var(--foreground);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 14px;
+  font-size: var(--web-shell-text-base, 14px);
   font-weight: 500;
-  line-height: 20px;
+  line-height: 1.45;
   white-space: normal;
 }
 
@@ -841,9 +841,9 @@
   align-items: center;
   gap: 4px;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   font-weight: 500;
-  line-height: 16px;
+  line-height: 1.45;
 }
 
 .slashDetailExtensionIcon {
@@ -863,9 +863,9 @@
   background: var(--secondary);
   color: var(--secondary-foreground);
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   font-weight: 500;
-  line-height: 16px;
+  line-height: 1.45;
   overflow-wrap: anywhere;
   white-space: normal;
 }
@@ -873,9 +873,9 @@
 .slashDetailText {
   flex-shrink: 0;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   font-weight: 400;
-  line-height: 19px;
+  line-height: 1.55;
   white-space: pre-wrap;
 }
 
@@ -884,16 +884,16 @@
   overflow: hidden;
   color: var(--foreground);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 14px;
+  font-size: var(--web-shell-text-base, 14px);
   font-weight: 400;
-  line-height: 22px;
+  line-height: 1.5;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .slashArgumentHint {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   font-weight: 400;
 }
 
@@ -901,9 +901,9 @@
   min-width: 0;
   overflow: hidden;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   font-weight: 400;
-  line-height: 20px;
+  line-height: 1.5;
   text-align: start;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -929,7 +929,7 @@
   color: var(--chat-editor-text-primary);
   cursor: default;
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   line-height: 1.35;
 }
 
@@ -997,7 +997,7 @@
   min-width: 0;
   overflow: hidden;
   color: var(--foreground);
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1029,18 +1029,18 @@
 .atTabScrollButton {
   display: inline-flex;
   min-width: 0;
-  height: 22px;
+  min-height: 22px;
   align-items: center;
   justify-content: center;
-  padding: 0 8px;
+  padding: 2px 8px;
   border: 0;
   border-radius: 5px;
   background: transparent;
   color: var(--muted-foreground);
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.4;
   white-space: nowrap;
 }
 
@@ -1080,12 +1080,12 @@
   background: transparent;
   color: var(--foreground);
   font: inherit;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.45;
 }
 
 .atPanel[data-web-shell-mobile-at-mention-panel] .atSearchInput {
-  font-size: 16px;
+  font-size: max(16px, var(--web-shell-text-base, 14px));
 }
 
 .atSearchInput::placeholder {
@@ -1207,8 +1207,8 @@
 .atItemSubtitle {
   min-width: 0;
   overflow: hidden;
-  font-size: 13px;
-  line-height: 18px;
+  font-size: var(--web-shell-text-sm, 13px);
+  line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1236,8 +1236,8 @@
   min-width: 0;
   overflow: hidden;
   color: var(--muted-foreground);
-  font-size: 12px;
-  line-height: 16px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.35;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1245,20 +1245,23 @@
 .atItemTrailing {
   grid-area: trailing;
   color: var(--muted-foreground);
-  font-size: 16px;
+  font-size: var(--web-shell-text-lg, 16px);
   line-height: 1;
 }
 
 .atEmpty {
   padding: 10px 8px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
 }
 
 .attachments {
   display: flex;
   min-height: 0;
-  max-height: var(--chat-editor-attachments-max-height, 136px);
+  max-height: var(
+    --chat-editor-attachments-max-height,
+    calc(136px * var(--web-shell-font-scale, 1))
+  );
   flex: 0 1 auto;
   flex-direction: column;
   overflow-y: auto;
@@ -1284,8 +1287,8 @@
   background: var(--chat-editor-bg-tertiary);
   color: var(--chat-editor-text-primary);
   font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 1.2;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.25;
 }
 
 .tagContent {
@@ -1312,7 +1315,7 @@
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
   color: var(--foreground);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   line-height: 1.5;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -1432,9 +1435,9 @@
   padding-top: 1px;
   color: var(--chat-editor-accent-color);
   font-family: var(--font-mono);
-  font-size: 14px;
+  font-size: var(--web-shell-text-base, 14px);
   font-weight: 600;
-  line-height: 1.6;
+  line-height: var(--web-shell-leading-body, 1.6);
   user-select: none;
   pointer-events: none;
 }
@@ -1442,8 +1445,8 @@
 .editorArea .cm-content {
   color: var(--foreground);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 14px;
-  line-height: 1.6;
+  font-size: var(--web-shell-text-base, 14px);
+  line-height: var(--web-shell-leading-body, 1.6);
 }
 
 /* Touch-device textarea backend (#5958). Mirrors the CodeMirror look; the
@@ -1462,8 +1465,8 @@
   color: var(--chat-editor-text-primary, #e0e0e0);
   caret-color: var(--chat-editor-accent-color, #4a9eff);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 16px;
-  line-height: 1.6;
+  font-size: max(16px, var(--web-shell-text-base, 14px));
+  line-height: var(--web-shell-leading-body, 1.6);
 }
 
 .mobileTextarea::placeholder {
@@ -1504,7 +1507,7 @@
   background: var(--chat-editor-bg-tertiary);
   color: var(--chat-editor-text-primary);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 14px;
+  font-size: var(--web-shell-text-base, 14px);
   line-height: 1.4;
   text-align: start;
   cursor: pointer;
@@ -1588,14 +1591,14 @@
 }
 
 .contextRow button[data-web-shell-git-branch] {
-  height: 28px;
-  padding: 0 12px;
+  min-height: 28px;
+  padding: 2px 12px;
   border: none;
   border-radius: 6px;
   background: transparent;
   color: var(--agent-gray-500);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   font-weight: 400;
   transition:
     background-color 0.15s ease,
@@ -1668,14 +1671,14 @@
   display: inline-flex;
   min-width: 0;
   max-width: 100%;
-  height: 28px;
-  padding: 0 8px;
+  min-height: 28px;
+  padding: 2px 8px;
   align-items: center;
   gap: 5px;
   border-radius: 6px;
   color: var(--agent-gray-500);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   line-height: 1.4;
 }
 
@@ -1853,7 +1856,7 @@
   align-items: center;
   color: var(--warning-color);
   font-weight: 500;
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   line-height: 1.4;
   text-transform: uppercase;
   letter-spacing: 0.02em;
@@ -1879,14 +1882,14 @@
   display: inline-flex;
   min-width: 0;
   max-width: 160px;
-  height: 28px;
-  padding: 0 8px;
+  min-height: 28px;
+  padding: 2px 8px;
   align-items: center;
   gap: 5px;
   border-radius: 6px;
   color: var(--agent-gray-500);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   line-height: 1.4;
 }
 
@@ -2056,8 +2059,8 @@
 .dropdownEmpty {
   padding: 8px 9px;
   color: var(--muted-foreground);
-  font-size: 13px;
-  line-height: 18px;
+  font-size: var(--web-shell-text-sm, 13px);
+  line-height: 1.4;
 }
 
 .dropdownItem {
@@ -2068,9 +2071,9 @@
   background: transparent;
   color: var(--foreground);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 14px;
+  font-size: var(--web-shell-text-base, 14px);
   font-weight: 400;
-  line-height: 22px;
+  line-height: 1.5;
   text-align: start;
   border-radius: 4px;
   cursor: pointer;
@@ -2162,9 +2165,9 @@
 .dropdownItemLabel {
   overflow: hidden;
   color: var(--foreground);
-  font-size: 14px;
+  font-size: var(--web-shell-text-base, 14px);
   font-weight: 400;
-  line-height: 22px;
+  line-height: 1.5;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2172,9 +2175,9 @@
 .dropdownItemDesc {
   overflow: hidden;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   font-weight: 400;
-  line-height: 1.2;
+  line-height: 1.3;
   text-overflow: ellipsis;
 }
 
@@ -2240,7 +2243,7 @@
 .reasoningSectionTitle {
   padding: 4px 9px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
 }
 
 .reasoningThinkingRow,
@@ -2306,14 +2309,14 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 28px;
-  padding: 0 8px;
+  min-height: 28px;
+  padding: 2px 8px;
   border: none;
   background: transparent;
   color: var(--agent-gray-500);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 13px;
-  line-height: 1;
+  font-size: var(--web-shell-text-sm, 13px);
+  line-height: 1.25;
   border-radius: 6px;
   cursor: pointer;
   white-space: nowrap;
@@ -2546,8 +2549,8 @@
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.14);
   content: attr(data-tooltip);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 12px;
-  line-height: 1.2;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.25;
   pointer-events: none;
   transform: translateX(50%);
   white-space: nowrap;
@@ -2595,7 +2598,7 @@
 
 .contextUsagePercentage {
   display: none;
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   font-weight: 500;
   line-height: 1;
   font-variant-numeric: tabular-nums;
@@ -2938,7 +2941,7 @@
 }
 
 .escLabel {
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   font-weight: 600;
   line-height: 1;
   letter-spacing: 0.02em;
@@ -3000,7 +3003,7 @@
   padding: 2px;
   background: var(--chat-editor-bg-primary);
   color: var(--chat-editor-text-primary);
-  font-size: 10px;
+  font-size: var(--web-shell-text-2xs, 11px);
   line-height: 1.2;
   white-space: nowrap;
   pointer-events: none;
@@ -3110,9 +3113,9 @@
   color: var(--foreground);
   cursor: pointer;
   font: inherit;
-  font-size: 14px;
+  font-size: var(--web-shell-text-base, 14px);
   font-weight: 500;
-  line-height: 20px;
+  line-height: 1.45;
   text-align: start;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3137,8 +3140,8 @@
   align-items: center;
   gap: 6px;
   color: var(--muted-foreground);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.45;
   white-space: nowrap;
   /* The row is nowrap, so at the narrowest panes let the size drop to its own
      line rather than escaping the card. */
@@ -3156,8 +3159,8 @@
   color: var(--muted-foreground);
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.45;
 }
 
 .fileChipExpand:not(:disabled):hover {
@@ -3253,7 +3256,7 @@
   border-radius: 10px;
   background: var(--chat-editor-bg-primary);
   color: var(--chat-editor-text-primary);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   line-height: 1.4;
 }
 
@@ -3386,7 +3389,7 @@
     transparent
   );
   color: var(--chat-editor-text-primary);
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   pointer-events: none;
 }
 
@@ -4006,8 +4009,8 @@
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: 16px;
-  line-height: 1.5;
+  font-size: max(16px, var(--web-shell-text-base, 14px));
+  line-height: var(--web-shell-leading-body, 1.6);
 }
 
 .editorShell[data-web-shell-mobile-composer] .uploadRowPreview {

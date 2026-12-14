@@ -35,6 +35,19 @@
   [data-web-shell-root]:where([data-web-shell-shadcn]),
   [data-web-shell-portal-root]:where([data-web-shell-shadcn])
 ) {
+  --web-shell-font-scale: 1;
+  --web-shell-text-2xs: 11px;
+  --web-shell-text-xs: 12px;
+  --web-shell-text-sm: 13px;
+  --web-shell-text-base: 14px;
+  --web-shell-text-md: 15px;
+  --web-shell-text-lg: 16px;
+  --web-shell-text-code: 13px;
+  --web-shell-leading-body: 1.6;
+  --text-xs: var(--web-shell-text-xs, 12px);
+  --text-sm: var(--web-shell-text-base, 14px);
+  --text-base: var(--web-shell-text-lg, 16px);
+  --text-lg: calc(var(--web-shell-text-lg, 16px) * 1.125);
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);
   --card: oklch(1 0 0);
@@ -184,7 +197,7 @@
         [data-composer] .cm-content,
         [data-composer] .cm-line
       ) {
-      font-size: 16px;
+      font-size: max(16px, var(--web-shell-text-base, 14px));
     }
   }
 }

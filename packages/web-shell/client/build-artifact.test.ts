@@ -512,7 +512,8 @@ describe('build artifact — package boundary', () => {
         (node) =>
           node.type === 'decl' &&
           node.prop === 'font-size' &&
-          node.value === '16px',
+          node.value.replace(/\s+/g, '') ===
+            'max(16px,var(--web-shell-text-base,14px))',
       ),
     ).toBe(true);
   });
@@ -945,6 +946,20 @@ describe('build artifact — transcript entry (#11031)', () => {
     expect(interactive).toContain('mcpApp.message.title');
     expect(interactive).toContain('Review App message');
     expect(interactive).toContain('审阅 App 消息');
+  });
+
+  it('keeps font-scale control strings in the interactive entry only', () => {
+    const transcript = readTranscriptBundle().replace(
+      /^const __qwenWebShellCss=[^\n]*\n/,
+      '',
+    );
+    expect(transcript).not.toMatch(/["'`]fontScale\./);
+    expect(transcript).not.toContain('Readable conversation headings');
+    expect(transcript).not.toContain('清晰易读的对话标题');
+    const interactive = readPackageJavascript();
+    expect(interactive).toContain('fontScale.preview.heading');
+    expect(interactive).toContain('Readable conversation headings');
+    expect(interactive).toContain('清晰易读的对话标题');
   });
 
   it('keeps trajectory chrome strings in the interactive entry only', () => {

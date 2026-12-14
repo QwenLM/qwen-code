@@ -34,8 +34,9 @@
   gap: 8px;
   flex: 1;
   min-width: 0;
-  height: 32px;
-  padding: 0 8px;
+  min-height: 32px;
+  padding: 2px 8px;
+  font-size: var(--web-shell-text-sm, 13px);
   font-weight: 600;
 }
 
@@ -210,7 +211,9 @@
 
 .newChatButton,
 .pluginButton {
-  height: 32px;
+  min-height: 32px;
+  padding-block: 4px;
+  font-size: var(--web-shell-text-sm, 13px);
 }
 
 .newChatButton {
@@ -272,7 +275,7 @@
   padding: 4px 6px;
   border-radius: 6px;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   text-align: start;
   cursor: pointer;
   background: var(--warning-bg);
@@ -443,15 +446,15 @@
 .prWatchesNavBadge {
   margin-left: auto;
   min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
+  min-height: 18px;
+  padding: 1px 5px;
   border-radius: 999px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   font-weight: 600;
-  line-height: 1;
+  line-height: 1.1;
   font-variant-numeric: tabular-nums;
 }
 
@@ -629,9 +632,9 @@
 .brandName,
 .sectionHeader {
   color: var(--sidebar-foreground);
-  font-size: 18px;
+  font-size: calc(var(--web-shell-text-lg, 16px) * 1.125);
   font-weight: 500;
-  line-height: 20px;
+  line-height: 1.25;
 }
 
 .brandName {
@@ -659,9 +662,9 @@
 
 .workspacePickerLabel {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   font-weight: 500;
-  line-height: 16px;
+  line-height: 1.4;
 }
 
 .workspacePickerHeader {
@@ -725,7 +728,7 @@
   min-height: 30px;
   padding: 4px 8px;
   color: var(--sidebar-foreground);
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
 }
 
 .livePendingHeader {
@@ -787,8 +790,9 @@ button.livePendingSession:hover {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
-  height: 32px;
+  min-height: 32px;
   gap: 4px;
+  padding-block: 2px;
   padding-inline-start: 8px;
   color: var(--muted-foreground);
 }
@@ -845,7 +849,7 @@ button.livePendingSession:hover {
   align-items: center;
   gap: 4px;
   padding: 0;
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   font-weight: 500;
   cursor: pointer;
 }
@@ -889,7 +893,7 @@ button.livePendingSession:hover {
   border: none;
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   cursor: pointer;
   transition: background 0.1s;
 }
@@ -922,16 +926,16 @@ button.livePendingSession:hover {
 .sectionTitle {
   padding: 8px 8px 0;
   color: var(--muted-foreground);
-  font-size: 14px;
+  font-size: var(--web-shell-text-base, 14px);
   font-weight: 500;
-  line-height: 20px;
+  line-height: 1.45;
 }
 
 .projectRow {
   position: relative;
   flex: 0 0 auto;
-  font-size: 14px;
-  line-height: 22px;
+  font-size: var(--web-shell-text-base, 14px);
+  line-height: 1.5;
 }
 
 .projectRowExpanded {
@@ -1067,18 +1071,18 @@ button.livePendingSession:hover {
 
 .sessionGroupHeader {
   min-width: 0;
-  height: 32px;
+  min-height: 32px;
   flex: 1 1 auto;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding-block: 0;
+  padding-block: 4px;
   padding-inline: 20px 8px;
   border-radius: 8px;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   font-weight: 600;
-  line-height: 20px;
+  line-height: 1.45;
   text-align: start;
   cursor: pointer;
 }
@@ -1191,8 +1195,8 @@ button.livePendingSession:hover {
   border: 0;
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.45;
   cursor: pointer;
 }
 
@@ -1286,7 +1290,8 @@ button.livePendingSession:hover {
   align-items: center;
   justify-content: center;
   gap: 3px;
-  height: 20px;
+  min-height: 20px;
+  padding-block: 1px;
   padding-inline: 6px 4px;
   margin-inline-start: 2px;
   border: 1px solid
@@ -1294,9 +1299,9 @@ button.livePendingSession:hover {
   border-radius: 999px;
   background: color-mix(in srgb, var(--sidebar-foreground) 6%, transparent);
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   font-weight: 500;
-  line-height: 1;
+  line-height: 1.2;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
 }
@@ -1373,14 +1378,14 @@ button.livePendingSession:hover {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
-  height: 20px;
-  padding-inline: 5px;
+  min-height: 20px;
+  padding: 1px 5px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--sidebar-foreground) 6%, transparent);
   color: var(--muted-foreground);
-  font-size: 10px;
+  font-size: var(--web-shell-text-2xs, 11px);
   font-weight: 500;
-  line-height: 1;
+  line-height: 1.2;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1444,8 +1449,8 @@ button.livePendingSession:hover {
   align-items: stretch;
   gap: 10px;
   padding: 12px 14px;
-  font-size: 12px;
-  line-height: 20px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.5;
 }
 
 .sessionDetailsHeader,
@@ -1465,7 +1470,7 @@ button.livePendingSession:hover {
   min-width: 0;
   overflow: hidden;
   color: var(--popover-foreground);
-  font-size: 14px;
+  font-size: var(--web-shell-text-base, 14px);
   font-weight: 400;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1763,7 +1768,7 @@ button.livePendingSession:hover {
 .sessionDetailsCopied {
   flex: 0 0 auto;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
 }
 
 /* Path row in the workspace details popover: the path truncates, the
@@ -1792,8 +1797,8 @@ button.livePendingSession:hover {
   margin-inline-end: 4px;
   overflow: hidden;
   color: currentColor;
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--web-shell-text-sm, 13px);
+  line-height: 1.5;
 }
 
 /* The fade hints at a clipped tail; only overflowing titles clip, and the
@@ -1826,8 +1831,8 @@ button.livePendingSession:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
-  line-height: 16px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.4;
   color: color-mix(in srgb, currentColor 55%, transparent);
 }
 
@@ -1963,16 +1968,16 @@ button.livePendingSession:hover {
 }
 
 .sessionAttention {
-  height: 22px;
+  min-height: 22px;
   display: inline-flex;
   align-items: center;
-  padding: 0 9px;
+  padding: 1px 9px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--success-color) 10%, transparent);
   color: color-mix(in srgb, var(--success-color) 95%, var(--foreground));
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   font-weight: 500;
-  line-height: 20px;
+  line-height: 1.4;
   white-space: nowrap;
 }
 
@@ -1982,16 +1987,16 @@ button.livePendingSession:hover {
 }
 
 .sessionContinuation {
-  height: 22px;
+  min-height: 22px;
   display: inline-flex;
   align-items: center;
-  padding: 0 9px;
+  padding: 1px 9px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--warning-color) 12%, transparent);
   color: color-mix(in srgb, var(--warning-color) 95%, var(--foreground));
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   font-weight: 500;
-  line-height: 20px;
+  line-height: 1.4;
   white-space: nowrap;
 }
 
@@ -2182,9 +2187,9 @@ button.livePendingSession:hover {
 
 .sessionSecondaryMeta .sessionAttention,
 .sessionSecondaryMeta .sessionContinuation {
-  height: 20px;
-  font-size: 11px;
-  line-height: 18px;
+  min-height: 20px;
+  font-size: var(--web-shell-text-2xs, 11px);
+  line-height: 1.35;
 }
 
 .sessionWorktreeBadge {
@@ -2192,8 +2197,8 @@ button.livePendingSession:hover {
   align-items: center;
   gap: 3px;
   max-width: 140px;
-  height: 20px;
-  padding: 0 6px;
+  min-height: 20px;
+  padding: 1px 6px;
   border-radius: 999px;
   background: color-mix(
     in srgb,
@@ -2201,8 +2206,8 @@ button.livePendingSession:hover {
     transparent
   );
   color: var(--muted-foreground);
-  font-size: 11px;
-  line-height: 18px;
+  font-size: var(--web-shell-text-2xs, 11px);
+  line-height: 1.35;
 }
 
 .sessionWorktreeBadge svg {
@@ -2228,13 +2233,13 @@ button.livePendingSession:hover {
 .sessionRow.detailedRow {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
-  grid-template-rows: 18px 20px;
+  grid-template-rows: minmax(18px, auto) minmax(20px, auto);
   gap: 0 2px;
   padding-block: 6px 4px;
 }
 
 .detailedRow .sessionText {
-  line-height: 18px;
+  line-height: 1.38;
 }
 
 .detailedRow:not(.currentSession, [data-session-reorder='promoted']):has(
@@ -2621,7 +2626,7 @@ button.livePendingSession:hover {
   min-width: 38px;
   padding-inline: 8px 6px;
   gap: 4px;
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
 }
 
 .sidebar[data-action-sheet] .sessionRow:not(.archivedRow) .sessionMetaSlot {
@@ -2757,15 +2762,15 @@ button.livePendingSession:hover {
 
 .searchInput {
   width: calc(100% - 16px);
-  height: 44px;
+  min-height: 44px;
   margin: -2px 8px 2px;
-  padding: 0 10px;
+  padding: 6px 10px;
   border: 1px solid var(--sidebar-border);
   border-radius: 6px;
   background: var(--background);
   color: var(--foreground);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--web-shell-text-sm, 13px);
+  line-height: 1.45;
 }
 
 .searchInput:focus-visible,
@@ -2781,8 +2786,8 @@ button.livePendingSession:hover {
   background: var(--background);
   color: var(--foreground);
   font: inherit;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.45;
 }
 
 .dialogInput:focus-visible,
@@ -2812,16 +2817,16 @@ button.livePendingSession:hover {
 .groupMenuItem {
   width: 100%;
   min-width: 0;
-  height: 34px;
+  min-height: 34px;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 0 10px;
+  padding: 4px 10px;
   border-radius: 6px;
   color: var(--foreground);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--web-shell-text-sm, 13px);
+  line-height: 1.45;
   text-align: start;
   cursor: pointer;
 }
@@ -2875,7 +2880,7 @@ button.livePendingSession:hover {
 .groupMenuCheck {
   flex: 0 0 auto;
   color: var(--agent-blue-500);
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   font-weight: 700;
 }
 
@@ -2987,8 +2992,8 @@ button.livePendingSession:hover {
 .retry {
   padding: 8px;
   color: var(--muted-foreground);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.45;
   text-align: start;
 }
 
@@ -3012,8 +3017,8 @@ button.livePendingSession:hover {
 .confirmDescription {
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 14px;
-  line-height: 22px;
+  font-size: var(--web-shell-text-base, 14px);
+  line-height: var(--web-shell-leading-body, 1.6);
 }
 
 .confirmActions {
@@ -3034,27 +3039,27 @@ button.livePendingSession:hover {
   flex-direction: column;
   gap: 6px;
   color: var(--muted-foreground);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.45;
 }
 
 .dialogSelect {
   width: 100%;
-  height: 32px;
-  padding: 0 8px;
+  min-height: 32px;
+  padding: 4px 8px;
 }
 
 .dialogInput {
   width: 100%;
-  height: 32px;
-  padding: 0 8px;
+  min-height: 32px;
+  padding: 4px 8px;
   border: 1px solid var(--sidebar-border);
   border-radius: 6px;
   background: var(--background);
   color: var(--foreground);
   font: inherit;
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--web-shell-text-sm, 13px);
+  line-height: 1.45;
 }
 
 .groupCustomColorRow {
@@ -3080,25 +3085,25 @@ button.livePendingSession:hover {
   flex-direction: column;
   gap: 4px;
   color: var(--muted-foreground);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.45;
 }
 
 .groupColorError {
   grid-column: 2;
   color: var(--destructive, #dc2626);
-  font-size: 11px;
-  line-height: 16px;
+  font-size: var(--web-shell-text-2xs, 11px);
+  line-height: 1.4;
 }
 
 .secondaryButton,
 .dangerButton {
-  height: 28px;
-  padding: 0 12px;
+  min-height: 28px;
+  padding: 3px 12px;
   border-radius: 6px;
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   font-weight: 500;
-  line-height: 20px;
+  line-height: 1.4;
   cursor: pointer;
 }
 
@@ -3222,8 +3227,8 @@ button.livePendingSession:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--muted-foreground);
-  font-size: 12px;
-  line-height: 1;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.2;
   letter-spacing: 0.02em;
   white-space: nowrap;
   user-select: text;
@@ -3431,18 +3436,18 @@ button.livePendingSession:hover {
 .actionMenuItem {
   appearance: none;
   width: 100%;
-  height: 32px;
+  min-height: 32px;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 8px;
+  padding: 4px 8px;
   border: 0;
   border-radius: 6px;
   background: transparent;
   color: var(--popover-foreground);
   font: inherit;
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--web-shell-text-sm, 13px);
+  line-height: 1.45;
   text-align: start;
   cursor: pointer;
 }
@@ -3530,9 +3535,9 @@ button.livePendingSession:hover {
   min-width: 0;
   max-width: 100%;
   margin-right: 0;
-  font-size: 13.5px;
+  font-size: var(--web-shell-text-base, 14px);
   font-weight: 500;
-  line-height: 20px;
+  line-height: 1.45;
   color: var(--foreground);
 }
 
@@ -3558,8 +3563,8 @@ button.livePendingSession:hover {
 .archivedCardTime {
   grid-column: 1 / 4;
   grid-row: 2;
-  font-size: 12px;
-  line-height: 16px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.35;
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -3621,15 +3626,15 @@ button.livePendingSession:hover {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 28px;
-  padding: 0 12px;
+  min-height: 28px;
+  padding: 3px 12px;
   border: 1px solid var(--border);
   border-radius: 9999px;
   background: var(--secondary);
   color: var(--foreground);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   font-weight: 500;
-  line-height: 1;
+  line-height: 1.2;
   white-space: nowrap;
   cursor: pointer;
   flex-shrink: 0;
@@ -3660,15 +3665,15 @@ button.livePendingSession:hover {
 .projectsHeaderCount {
   display: inline-flex;
   align-items: center;
-  height: 16px;
-  padding: 0 6px;
+  min-height: 16px;
+  padding: 1px 6px;
   border-radius: 8px;
   background: var(--sidebar-accent);
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
-  line-height: 1;
+  line-height: 1.15;
 }
 
 .sessionBackgroundRunning {
@@ -3850,8 +3855,8 @@ button.livePendingSession:hover {
   justify-content: flex-start;
   gap: 8px;
   width: 100%;
-  height: 36px;
-  padding: 0 8px;
+  min-height: 36px;
+  padding: 4px 8px;
   border-radius: 6px;
   font: inherit;
   color: inherit;

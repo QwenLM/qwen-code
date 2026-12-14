@@ -465,7 +465,7 @@ interface ChatEditorProps {
 
 const CHAT_EDITOR_THEME = {
   '&': {
-    fontSize: '14px',
+    fontSize: 'var(--web-shell-text-base, 14px)',
     background: 'transparent',
     border: 'none',
   },
@@ -482,8 +482,8 @@ const CHAT_EDITOR_THEME = {
     fontFamily: 'var(--font-sans, system-ui, sans-serif)',
     color: 'var(--chat-editor-text-primary, #e0e0e0)',
     caretColor: 'var(--chat-editor-accent-color, #4a9eff)',
-    fontSize: '14px',
-    lineHeight: '1.6',
+    fontSize: 'var(--web-shell-text-base, 14px)',
+    lineHeight: 'var(--web-shell-leading-body, 1.6)',
   },
   '.cm-line': {
     padding: '0',

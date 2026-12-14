@@ -1,0 +1,213 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  createContext,
+  createElement,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
+import { StandaloneContext } from '../config/standalone';
+import {
+  DEFAULT_FONT_SCALE_PREFERENCE,
+  FONT_SCALE_STORAGE_KEY,
+  canStepFontScale,
+  cycleFontScalePreference,
+  notifyFontScaleStore,
+  readStoredFontScalePreference,
+  resolveFontScale,
+  stepFontScalePreference,
+  subscribeFontScaleStore,
+  writeStoredFontScalePreference,
+  type FontScalePreference,
+} from './font-scale';
+
+export interface FontScaleContextValue {
+  preference: FontScalePreference;
+  scale: number;
+  standalone: boolean;
+  setPreference: (next: FontScalePreference) => void;
+  step: (direction: -1 | 1) => void;
+  cycle: () => void;
+  canDecrease: boolean;
+  canIncrease: boolean;
+}
+
+const DEFAULT_CONTEXT_VALUE: FontScaleContextValue = {
+  preference: DEFAULT_FONT_SCALE_PREFERENCE,
+  scale: 1,
+  standalone: false,
+  setPreference: (next) => {
+    writeStoredFontScalePreference(next);
+    notifyFontScaleStore();
+  },
+  step: (direction) => {
+    const current = readStoredFontScalePreference();
+    const next = stepFontScalePreference(current, direction, 1);
+    writeStoredFontScalePreference(next);
+    notifyFontScaleStore();
+  },
+  cycle: () => {
+    const current = readStoredFontScalePreference();
+    const next = cycleFontScalePreference(current, 1);
+    writeStoredFontScalePreference(next);
+    notifyFontScaleStore();
+  },
+  canDecrease: false,
+  canIncrease: true,
+};
+
+export const FontScaleContext = createContext<FontScaleContextValue>(
+  DEFAULT_CONTEXT_VALUE,
+);
+
+const FontScaleProviderParentContext = createContext<
+  { standalone: boolean } | undefined
+>(undefined);
+
+export interface FontScaleProviderProps {
+  /** Override standalone detection (defaults to `StandaloneContext`). */
+  standalone?: boolean;
+  children?: ReactNode;
+}
+
+export function FontScaleProvider({
+  standalone,
+  children,
+}: FontScaleProviderProps) {
+  const standaloneFromContext = useContext(StandaloneContext);
+  const effectiveStandalone = standalone ?? standaloneFromContext;
+  const parent = useContext(FontScaleProviderParentContext);
+
+  if (parent && parent.standalone === effectiveStandalone) {
+    return createElement(FontScaleProviderInnerPassThrough, null, children);
+  }
+
+  return createElement(
+    FontScaleProviderState,
+    { standalone: effectiveStandalone },
+    children,
+  );
+}
+
+function FontScaleProviderInnerPassThrough({
+  children,
+}: {
+  children?: ReactNode;
+}) {
+  return children ?? null;
+}
+
+function FontScaleProviderState({
+  standalone,
+  children,
+}: {
+  standalone: boolean;
+  children?: ReactNode;
+}) {
+  const [preference, setPreferenceState] = useState<FontScalePreference>(() =>
+    readStoredFontScalePreference(),
+  );
+  const preferenceRef = useRef<FontScalePreference>(preference);
+  preferenceRef.current = preference;
+  const [systemTick, setSystemTick] = useState(0);
+
+  const scale = useMemo(() => {
+    void systemTick;
+    return resolveFontScale(preference, { standalone });
+  }, [preference, standalone, systemTick]);
+
+  const setPreference = useCallback((next: FontScalePreference) => {
+    preferenceRef.current = next;
+    setPreferenceState(next);
+    writeStoredFontScalePreference(next);
+    notifyFontScaleStore();
+  }, []);
+
+  const step = useCallback(
+    (direction: -1 | 1) => {
+      const current = preferenceRef.current;
+      const currentScale = resolveFontScale(current, { standalone });
+      const next = stepFontScalePreference(current, direction, currentScale);
+      setPreference(next);
+    },
+    [setPreference, standalone],
+  );
+
+  const cycle = useCallback(() => {
+    const current = preferenceRef.current;
+    const currentScale = resolveFontScale(current, { standalone });
+    const next = cycleFontScalePreference(current, currentScale);
+    setPreference(next);
+  }, [setPreference, standalone]);
+
+  useEffect(() => {
+    const syncFromStorage = () => {
+      const stored = readStoredFontScalePreference();
+      preferenceRef.current = stored;
+      setPreferenceState(stored);
+    };
+    const unsubscribeStore = subscribeFontScaleStore(syncFromStorage);
+    if (typeof window === 'undefined') {
+      return unsubscribeStore;
+    }
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== FONT_SCALE_STORAGE_KEY) {
+        return;
+      }
+      syncFromStorage();
+    };
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      unsubscribeStore();
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (
+      !standalone ||
+      preference !== 'system' ||
+      typeof window === 'undefined'
+    ) {
+      return;
+    }
+    const bump = () => setSystemTick((tick) => tick + 1);
+    window.addEventListener('resize', bump);
+    window.addEventListener('focus', bump);
+    return () => {
+      window.removeEventListener('resize', bump);
+      window.removeEventListener('focus', bump);
+    };
+  }, [preference, standalone]);
+
+  const value = useMemo<FontScaleContextValue>(
+    () => ({
+      preference,
+      scale,
+      standalone,
+      setPreference,
+      step,
+      cycle,
+      canDecrease: canStepFontScale(preference, -1, scale),
+      canIncrease: canStepFontScale(preference, 1, scale),
+    }),
+    [cycle, preference, scale, setPreference, standalone, step],
+  );
+
+  const parentMarker = useMemo(() => ({ standalone }), [standalone]);
+
+  return createElement(
+    FontScaleProviderParentContext.Provider,
+    { value: parentMarker },
+    createElement(FontScaleContext.Provider, { value }, children),
+  );
+}

@@ -1736,7 +1736,8 @@ describe('SettingsMessage user-scope editing', () => {
   });
 
   it.each([
-    ['builtin:chat-width', 'UI', 'Chat width', 'Task notifications'],
+    ['builtin:chat-width', 'UI', 'Chat width', 'Font size'],
+    ['builtin:font-size', 'UI', 'Font size', 'Chat width'],
     ['builtin:browser-notifications', 'UI', 'Task notifications', 'Chat width'],
     ['builtin:live-setup', 'Experimental', 'Qwen Live', undefined],
     ['builtin:local-control', 'Daemon', 'Local Control', undefined],

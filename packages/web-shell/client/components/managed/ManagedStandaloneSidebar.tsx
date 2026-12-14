@@ -27,6 +27,7 @@ import {
 } from '../sidebar/mobile-sidebar-layout';
 import { useTouchSidebarActions } from '../sidebar/use-touch-sidebar-actions';
 import { Button } from '../ui/button';
+import { FontSizeQuickSwitcher } from '../../typography/FontSizeQuickSwitcher';
 
 export const ManagedGatewayContext = createContext(false);
 export const ManagedSheetContext = createContext(false);
@@ -211,6 +212,9 @@ export function ManagedStandaloneSidebar({
             ) : (
               list
             )}
+          </div>
+          <div className="mt-auto flex justify-center pt-2">
+            <FontSizeQuickSwitcher compact={folded} showLabel={!folded} />
           </div>
         </SidebarShell>
       </div>
