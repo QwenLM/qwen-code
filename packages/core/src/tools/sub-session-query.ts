@@ -99,7 +99,10 @@ function clampResult(text: string, limit: number): string {
   );
 }
 
-/** Bound a wait's body so its JSON stays parseable and inside the budget. */
+/**
+ * Bound a wait's body so its JSON stays parseable and inside the budget, or
+ * return it whole when no cut can be afforded without erasing answers.
+ */
 function boundWaitResults(
   snapshot: Record<string, unknown>,
   budget: number,
@@ -123,7 +126,12 @@ function boundWaitResults(
     JSON.stringify(snapshot).length -
     sized.reduce((total, { length }) => total + length, 0) +
     sized.length * TRUNCATION_MARKER_CHARS;
-  let room = Math.max(0, budget - overhead);
+  let room = budget - overhead;
+  // Below one unit per result the water-fill erases answers instead of
+  // shortening them, and the metadata that caused it is not this tool's to
+  // cut. Keep the answers whole and leave the body's size to the scheduler's
+  // gate, which persists it once it passes its own threshold.
+  if (room < sized.length) return snapshot;
   const limits = new Map<number, number>();
   sized.forEach(({ index, length }, position) => {
     const keep = Math.min(length, Math.floor(room / (sized.length - position)));

@@ -332,27 +332,59 @@ describe('sub-session queries', () => {
     expect(parsed.tasks[0]?.result.startsWith('HEAD-0-')).toBe(true);
   });
 
-  it('empties the results when metadata alone fills the budget', async () => {
-    // The documented residual: metadata is the daemon's to bound, so the body
-    // can still exceed the budget — but no result text is added to it.
+  it('keeps the answers when metadata alone fills the budget', async () => {
+    // Metadata is the daemon's to bound. Emptying every result would erase the
+    // answers while the body stayed over the budget anyway, and the scheduler's
+    // gate only persists above its own threshold — so nothing would keep them.
     const tasks = Array.from({ length: 20 }, (_, i) => ({
       taskId: `deep-${i}`,
       status: 'completed',
       workspaceCwd: `/w/${'p'.repeat(2000)}`,
       result: 'x'.repeat(8000),
     }));
+    const snapshot = { timedOut: false, tasks };
     const res = await new WaitSubSessionsTool(
-      config(vi.fn(async () => ({ timedOut: false, tasks }))),
+      config(vi.fn(async () => snapshot)),
     )
       .build({ taskIds: tasks.map((t) => t.taskId) })
       .execute(signal);
-    const parsed = JSON.parse(String(res.llmContent)) as {
-      tasks: Array<{ result: string; resultTruncated?: boolean }>;
-    };
-    expect(parsed.tasks.every((t) => t.result === '')).toBe(true);
-    expect(parsed.tasks.every((t) => t.resultTruncated === true)).toBe(true);
-    // Still over the budget, so it was not sized: the generic gate keeps it.
+    expect(res.llmContent).toBe(JSON.stringify(snapshot));
+    // Over the budget, so it was not sized: the generic gate owns its size.
     expect(String(res.llmContent).length).toBeGreaterThan(24_000);
+    expect(res.outputBudgetApplied).toBeUndefined();
+  });
+
+  it('keeps the answers when the room cannot give every result a unit', async () => {
+    // A positive room below one unit per result still empties most rows, so
+    // the guard cannot be limited to a room of zero.
+    const tasks = Array.from({ length: 20 }, (_, i) => ({
+      taskId: `tight-${i}`,
+      status: 'completed',
+      result: 'x'.repeat(8000),
+    }));
+    const snapshot = { timedOut: false, tasks };
+    const metadataOnly = {
+      timedOut: false,
+      tasks: tasks.map(({ taskId, status }) => ({
+        taskId,
+        status,
+        result: '',
+      })),
+    };
+    const overhead = JSON.stringify(metadataOnly).length + 20 * 23;
+    // The premise: some room is left, but less than one unit per result.
+    expect(overhead).toBeLessThan(1_585);
+    expect(overhead + 20).toBeGreaterThan(1_585);
+    expect(JSON.stringify(snapshot).length).toBeGreaterThan(1_585);
+    const res = await new WaitSubSessionsTool(
+      config(
+        vi.fn(async () => snapshot),
+        1_585,
+      ),
+    )
+      .build({ taskIds: tasks.map((t) => t.taskId) })
+      .execute(signal);
+    expect(res.llmContent).toBe(JSON.stringify(snapshot));
     expect(res.outputBudgetApplied).toBeUndefined();
   });
 
