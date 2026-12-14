@@ -1138,6 +1138,9 @@ export const ZH: Messages = {
   'artifact.field.updated': '更新时间',
   'artifact.field.tool': '工具',
   'artifact.field.toolCall': '工具调用',
+  'artifact.field.turn': '轮次',
+  'artifact.field.revision': '版本',
+  'artifact.field.content': '内容',
   'artifact.descriptionSection': '描述',
   'artifact.detailsSection': '详情',
   'artifact.locationSection': '位置',
@@ -4154,7 +4157,7 @@ export const ZH: Messages = {
   'contextUsage.compress': '手动压缩',
   'contextUsage.compressing': '正在压缩…',
   'contextUsage.compressed': '压缩完成，已刷新上下文用量。',
-  'contextUsage.compressedUnknown': '压缩完成，下一轮会重新观测上下文用量。',
+  'contextUsage.compressedUnknown': '压缩完成，已刷新上下文用量。',
   'managed.compression.unconfirmed':
     '尚未确认压缩结果，请先查询状态再继续操作。',
   'managed.compression.recoveryBlocked': '压缩正在等待恢复。',
