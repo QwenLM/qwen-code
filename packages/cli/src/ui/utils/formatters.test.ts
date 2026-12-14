@@ -221,6 +221,7 @@ describe('formatters', () => {
     it('should display with m suffix for a million and above', () => {
       expect(formatTokenCount(1_000_000)).toBe('1.0m');
       expect(formatTokenCount(2_500_000)).toBe('2.5m');
+      expect(formatTokenCount(1_960_000)).toBe('1.9m');
     });
   });
 
