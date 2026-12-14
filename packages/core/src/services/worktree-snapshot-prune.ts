@@ -262,11 +262,22 @@ export async function restoreDetachedSnapshotAnchorCommit(
 ): Promise<void> {
   const ref = `${SNAPSHOT_REF_PREFIX}${sessionId}`;
   try {
+    const current = (
+      await runGit(repoDir, [
+        ...NO_EXEC_CONFIG,
+        'for-each-ref',
+        '--format=%(objectname)',
+        ref,
+      ])
+    ).trim();
+    if (current) return;
+    // A failed deletion can share its sessionId with a later capture.
     await runGit(repoDir, [
       ...NO_EXEC_CONFIG,
       'update-ref',
       ref,
       previousObject,
+      '0'.repeat(previousObject.length),
     ]);
   } catch (error) {
     throw new SnapshotAnchorRestoreError(

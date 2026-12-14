@@ -722,6 +722,7 @@ export function registerWorkspaceManagementRoutes(
     operationStarted();
     let disposed = disposedQuarantines.has(runtime);
     const resumeFinalization = disposed;
+    let drainFinalizationRequired = disposed;
     let registryDraining = false;
     const failures: unknown[] = [];
     let removedWorkspaceClaims: RemovedWorkspaceRetentionDrain | undefined;
@@ -746,6 +747,8 @@ export function registerWorkspaceManagementRoutes(
         failures.push(error);
       }
       if (!disposed) {
+        // A commit may close the generation guard even if a later step fails.
+        drainFinalizationRequired = true;
         try {
           workspaceRegistry.commitDrain(runtime);
         } catch (error) {
@@ -783,14 +786,18 @@ export function registerWorkspaceManagementRoutes(
         }
       }
     } finally {
-      if (!claimsCommitted && registryDraining) {
+      if (!claimsCommitted && registryDraining && !drainFinalizationRequired) {
         try {
           workspaceRegistry.cancelDrain(runtime);
         } catch (error) {
           failures.push(error);
         }
       }
-      if (!claimsCommitted && removedWorkspaceClaims) {
+      if (
+        !claimsCommitted &&
+        !drainFinalizationRequired &&
+        removedWorkspaceClaims
+      ) {
         try {
           await removedWorkspaceClaims.rollback();
         } catch (error) {

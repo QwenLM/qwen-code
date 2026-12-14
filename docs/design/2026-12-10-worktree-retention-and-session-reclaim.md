@@ -948,3 +948,23 @@ snapshot formats:
     during a retry. They supplement real store writes, ownership checks, and
     eventual built-daemon verification rather than promising atomic capture and
     ref creation or unknown-archive recovery.
+
+    Before a generation commit is attempted, a preflight failure may cancel the
+    drain and roll back captured claims. Once that commit may have closed the
+    generation guard, the entry must stay draining and retain its durable
+    claims until registry removal is completed; cancel and rollback cannot
+    reconstruct an unproven lifecycle. Blocked entries re-evaluate containment
+    from the retained runtime rather than being forced to `decrease=false`.
+    Repeating an already known trust decrease or its disposal containment is
+    not blocked by an unrelated history write failure. Activation instead uses
+    the actual candidate's `trusted` value for history strictness, so an
+    untrusted fallback outside a committed decrease can finish with unknown
+    history rather than disposing itself and blocking the workspace.
+
+    An owed ref restoration never overwrites an existing ref, including a
+    newer capture using the same session id. When the ref is absent, restoration
+    uses Git's `update-ref` with the object as the new value and a zero expected
+    old value, so creation is an atomic compare-and-swap even if another capture
+    publishes after the existence check. A ref published by the intervening
+    capture supersedes that old pending obligation; the author may not force
+    the stale object back into the ref and make the new object eligible for GC.

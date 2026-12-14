@@ -770,3 +770,16 @@ claim 载荷模式与配置的保留层级保持不变；claim 文件名现在�
     `removeUserWorktree` 之前向外传播，保留 checkout 与救援快照。新增真实 Git 见证覆盖锚点写入失败、
     实际 ref 删除后类型化恢复失败，以及重试期间到达的新捕获。它们与真实存储写入、ownership 检查及
     最终构建 daemon 验证互补，不承诺捕获与 ref 创建的原子性，也不承诺未知归档的可恢复性。
+
+    尝试 generation commit 之前，前置失败仍可 cancel drain 并回滚已捕获 claims。
+    一旦该 commit 可能已经关闭 generation guard，entry 必须保持 draining 并保留 durable claims，
+    直至 registry removal 真正完成；cancel 与 rollback 不能重建不可证明的生命周期。
+    blocked entry 根据保留的 runtime 重新计算 containment 决策，不能固定为 `decrease=false`。
+    无关的历史写入失败不得阻止已确定的信任降级或其 disposal containment 重试。
+    激活时使用实际 candidate 的 `trusted` 值决定历史持久化严格程度，因此已确定降级之外的
+    非受信 fallback 可以在未知历史下继续完成，而不是反过来销毁自己并使工作区阻塞。
+
+    欠下的 ref 恢复绝不覆盖已经存在的 ref，包括同 session id 的新捕获。ref 不存在时，
+    Git `update-ref` 将原对象作为新值、零对象名作为期望旧值执行原子 compare-and-swap，
+    即使检查存在性后才发布另一个捕获，也不会覆盖它。期间发布的新捕获取代了旧的待恢复义务；
+    不得强制把陈旧对象写回 ref，使新对象变为可被 GC 回收。

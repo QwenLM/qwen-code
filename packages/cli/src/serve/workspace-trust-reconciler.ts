@@ -168,8 +168,7 @@ export function createWorkspaceTrustReconciler(
           // Trust-granting activation needs durable consumer history. A safe
           // decrease or untrusted fallback still finishes with unknown history.
           {
-            throwAfterMutation:
-              planned.decrease || desiredDecision.targetTrusted,
+            throwAfterMutation: planned.decrease || candidate.trusted,
           },
         );
       for (;;) {
@@ -275,12 +274,21 @@ export function createWorkspaceTrustReconciler(
           snapshot,
           entry.workspaceCwd,
         );
+        const materialization = materializationKey(entry, snapshot, decision);
         planned.push({
           entry,
           previous: current?.runtime,
           decision,
-          materialization: materializationKey(entry, snapshot, decision),
-          decrease: false,
+          materialization,
+          decrease:
+            current?.runtime !== undefined &&
+            (options.isTrustDecrease?.({
+              entry,
+              runtime: current.runtime,
+              nextMaterialization: materialization,
+              decision,
+            }) ??
+              (current.runtime.trusted && !decision.targetTrusted)),
         });
         continue;
       }

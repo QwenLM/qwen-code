@@ -20,6 +20,7 @@ import {
   pruneWorktreeSnapshots,
   SnapshotAnchorRestoreError,
   unanchorDetachedSnapshotCommit,
+  unanchorDetachedSnapshotCommitWithRestore,
   WorktreeSnapshotPruneError,
 } from '@qwen-code/qwen-code-core/services/worktree-snapshot-prune.js';
 import { WorkspaceRegistrationStore } from '../workspace-registration-store.js';
@@ -266,5 +267,84 @@ describe('pruned ref restoration', () => {
       ).toBe('commit');
       await unanchorDetachedSnapshotCommit(target.repo, sessionId);
     }
+  });
+
+  it('does not overwrite a newer anchor with an owed restoration', async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-anchor-superseded-'));
+    const target = makeRetentionRepo(root, 'primary');
+    const registry = createWorkspaceRegistry([target.runtime]);
+    await withWorkspaceSnapshotConsumerMutation(
+      registry,
+      target.runtime,
+      undefined,
+      () => undefined,
+    );
+    const sessionId = 'aggregate-superseded';
+    const ref = `refs/qwen-worktree-snapshots/${sessionId}`;
+    const capturedCommit = async (label: string): Promise<string> => {
+      const worktree = path.join(root, `detached-${label}`);
+      git(target.repo, target.home, 'worktree', 'add', '--detach', worktree);
+      fs.writeFileSync(path.join(worktree, `${label}.txt`), `${label}\n`);
+      git(worktree, target.home, 'add', '.');
+      git(worktree, target.home, 'commit', '-qm', label, '--no-verify');
+      const commit = git(worktree, target.home, 'rev-parse', 'HEAD');
+      git(target.repo, target.home, 'worktree', 'remove', '--force', worktree);
+      expect(
+        await anchorDetachedSnapshotCommit(target.repo, sessionId, commit),
+      ).toBe(true);
+      return commit;
+    };
+
+    const oldObject = await capturedCommit('old-base');
+    anchorRestoreFailures.refs.add(ref);
+    const deletionFailure = await withWorkspaceSnapshotConsumers(
+      registry,
+      target.repo,
+      async () => {
+        await unanchorDetachedSnapshotCommitWithRestore(
+          target.repo,
+          sessionId,
+          () => !anchorRestoreFailures.deletedRefs.has(ref),
+        );
+      },
+    ).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(deletionFailure).toBeInstanceOf(SnapshotAnchorRestoreError);
+    expect(deletionFailure).toMatchObject({ ref, previousObject: oldObject });
+    expect(anchorRestoreFailures.injectedAttempts).toEqual([ref]);
+    expect(
+      git(
+        target.repo,
+        target.home,
+        'for-each-ref',
+        '--format=%(objectname)',
+        ref,
+      ),
+    ).toBe('');
+
+    const newObject = await capturedCommit('new-base');
+    expect(newObject).not.toBe(oldObject);
+    const callback = vi.fn(async () => {});
+    await withWorkspaceSnapshotConsumers(registry, target.repo, callback);
+    expect(callback).toHaveBeenCalledOnce();
+    expect(git(target.repo, target.home, 'rev-parse', '--verify', ref)).toBe(
+      newObject,
+    );
+    git(target.repo, target.home, 'reflog', 'expire', '--expire=now', '--all');
+    git(target.repo, target.home, 'gc', '--aggressive', '--prune=now');
+    expect(git(target.repo, target.home, 'cat-file', '-t', newObject)).toBe(
+      'commit',
+    );
+    expect(
+      git(
+        target.repo,
+        target.home,
+        'cat-file',
+        '-p',
+        `${newObject}:new-base.txt`,
+      ),
+    ).toBe('new-base');
   });
 });
