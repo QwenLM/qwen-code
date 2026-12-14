@@ -408,4 +408,286 @@ describe('ManagedAcpClient WebSocket ticket auth, Client-MCP, _qwen/notify, and 
       client.close();
     }
   });
+
+  it('falls back to HTTP/SSE in auto mode on 503 ticket capacity, factory error, ticket timeout, and handshake timeout', async () => {
+    const encoder = new TextEncoder();
+    const makeHttpFallbackFetch = (
+      ticketHandler: (
+        url: string | URL | Request,
+        init?: RequestInit,
+      ) => Promise<Response>,
+    ) => {
+      let control!: ReadableStreamDefaultController<Uint8Array>;
+      return vi.fn<typeof globalThis.fetch>(async (url, init) => {
+        if (String(url).endsWith('/api/agent/web-shell/v1/acp/ticket')) {
+          return ticketHandler(url, init);
+        }
+        if (init?.method === 'DELETE') {
+          return new Response(null, { status: 202 });
+        }
+        if (init?.method === 'GET') {
+          const headers = new Headers(init.headers);
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                if (!headers.has('Acp-Session-Id')) control = controller;
+              },
+            }),
+            { headers: { 'Content-Type': 'text/event-stream' } },
+          );
+        }
+        const frame = JSON.parse(String(init?.body)) as {
+          id?: number;
+          method?: string;
+        };
+        if (frame.method === 'initialize') {
+          return Response.json(
+            {
+              jsonrpc: '2.0',
+              id: frame.id,
+              result: { protocolVersion: 1, agentCapabilities: {} },
+            },
+            { headers: { 'Acp-Connection-Id': 'conn-http' } },
+          );
+        }
+        if (frame.method === 'session/new') {
+          control.enqueue(
+            encoder.encode(
+              `data: ${JSON.stringify({
+                jsonrpc: '2.0',
+                id: frame.id,
+                result: { sessionId: 's-http-fallback' },
+              })}\n\n`,
+            ),
+          );
+        }
+        return new Response(null, { status: 202 });
+      });
+    };
+
+    // 1. 503 acp_ticket_capacity -> falls back to HTTP/SSE.
+    const client503 = new ManagedAcpClient({
+      baseUrl: 'http://localhost',
+      transport: 'auto',
+      fetch: makeHttpFallbackFetch(async () =>
+        Response.json(
+          { error: { code: 'acp_ticket_capacity', message: 'busy' } },
+          { status: 503 },
+        ),
+      ),
+      webSocketFactory: vi.fn(),
+      onUpdate: vi.fn(),
+      onPermission: vi.fn(),
+      onDisconnect: vi.fn(),
+    });
+    try {
+      expect(await client503.open('/workspaces/ws')).toBe('s-http-fallback');
+    } finally {
+      client503.close();
+    }
+
+    // 2. webSocketFactory throws synchronously -> falls back to HTTP/SSE.
+    const clientFactoryThrow = new ManagedAcpClient({
+      baseUrl: 'http://localhost',
+      transport: 'auto',
+      fetch: makeHttpFallbackFetch(async () =>
+        Response.json({ ticket: 't-throw', expiresInSeconds: 30 }),
+      ),
+      webSocketFactory: () => {
+        throw new Error('blocked by CSP');
+      },
+      onUpdate: vi.fn(),
+      onPermission: vi.fn(),
+      onDisconnect: vi.fn(),
+    });
+    try {
+      expect(await clientFactoryThrow.open('/workspaces/ws')).toBe(
+        's-http-fallback',
+      );
+    } finally {
+      clientFactoryThrow.close();
+    }
+
+    // 3. Stalled ticket POST and stalled WS handshake both time out and fall back.
+    vi.useFakeTimers();
+    try {
+      const clientTicketTimeout = new ManagedAcpClient({
+        baseUrl: 'http://localhost',
+        transport: 'auto',
+        fetch: makeHttpFallbackFetch(() => new Promise<Response>(() => {})),
+        webSocketFactory: vi.fn(),
+        onUpdate: vi.fn(),
+        onPermission: vi.fn(),
+        onDisconnect: vi.fn(),
+      });
+      try {
+        const opening = clientTicketTimeout.open('/workspaces/ws');
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(await opening).toBe('s-http-fallback');
+      } finally {
+        clientTicketTimeout.close();
+      }
+
+      const clientHandshakeTimeout = new ManagedAcpClient({
+        baseUrl: 'http://localhost',
+        transport: 'auto',
+        fetch: makeHttpFallbackFetch(async () =>
+          Response.json({ ticket: 't-hang', expiresInSeconds: 30 }),
+        ),
+        webSocketFactory: () => ({
+          readyState: 0,
+          onopen: null,
+          onmessage: null,
+          onerror: null,
+          onclose: null,
+          send: vi.fn(),
+          close: vi.fn(),
+        }),
+        onUpdate: vi.fn(),
+        onPermission: vi.fn(),
+        onDisconnect: vi.fn(),
+      });
+      try {
+        const opening = clientHandshakeTimeout.open('/workspaces/ws');
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(await opening).toBe('s-http-fallback');
+      } finally {
+        clientHandshakeTimeout.close();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('delivers permission requests replayed during session/load, fails refused bulk lifecycle replies, and rejects pending RPCs on WS disconnect', async () => {
+    let activeWs!: ManagedAcpWebSocketLike;
+    const webSocketFactory = vi.fn((): ManagedAcpWebSocketLike => {
+      const ws: ManagedAcpWebSocketLike = {
+        readyState: 1,
+        onopen: null,
+        onmessage: null,
+        onerror: null,
+        onclose: null,
+        send(data: string) {
+          const frame = JSON.parse(data) as Record<string, unknown>;
+          const id = frame['id'];
+          const method = frame['method'];
+          if (method === 'initialize') {
+            queueMicrotask(() =>
+              ws.onmessage?.({
+                data: JSON.stringify({
+                  jsonrpc: '2.0',
+                  id,
+                  result: {
+                    protocolVersion: 1,
+                    agentCapabilities: { loadSession: true },
+                  },
+                }),
+              }),
+            );
+          } else if (method === 'session/load') {
+            queueMicrotask(() => {
+              // Replay a pending permission request BEFORE session/load resolves.
+              ws.onmessage?.({
+                data: JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: 'permission-replayed-1',
+                  method: 'session/request_permission',
+                  params: {
+                    sessionId: 'ws-loaded-1',
+                    toolCall: {
+                      toolCallId: 'call-replay',
+                      title: 'Approve tool',
+                    },
+                    options: [
+                      {
+                        optionId: 'allow',
+                        name: 'Allow',
+                        kind: 'allow_once',
+                      },
+                    ],
+                  },
+                }),
+              });
+              ws.onmessage?.({
+                data: JSON.stringify({
+                  jsonrpc: '2.0',
+                  id,
+                  result: { _meta: { qwen: { activeTurn: true } } },
+                }),
+              });
+            });
+          } else if (method === '_qwen/sessions/delete') {
+            queueMicrotask(() =>
+              ws.onmessage?.({
+                data: JSON.stringify({
+                  jsonrpc: '2.0',
+                  id,
+                  result: {
+                    removed: [],
+                    notFound: [],
+                    errors: [
+                      {
+                        sessionId: 'ws-loaded-1',
+                        error: 'Session has an active turn.',
+                      },
+                    ],
+                  },
+                }),
+              }),
+            );
+          }
+          // Leave session/prompt unsettled so we can test mid-session WS close.
+        },
+        close() {
+          ws.onclose?.({ code: 1000, reason: 'closed' });
+        },
+      };
+      activeWs = ws;
+      queueMicrotask(() => ws.onopen?.({}));
+      return ws;
+    });
+
+    const onPermission = vi.fn<(p: ManagedAcpPermission) => void>();
+    const onDisconnect = vi.fn();
+    const client = new ManagedAcpClient({
+      baseUrl: 'https://example.test/managed',
+      transport: 'ws',
+      fetch: vi.fn<typeof globalThis.fetch>(async () =>
+        Response.json({ ticket: 't-1', expiresInSeconds: 30 }),
+      ),
+      webSocketFactory,
+      onUpdate: vi.fn(),
+      onPermission,
+      onDisconnect,
+    });
+    try {
+      expect(await client.open('/workspaces/ws', 'ws-loaded-1')).toBe(
+        'ws-loaded-1',
+      );
+      expect(onPermission).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'permission-replayed-1',
+          sessionId: 'ws-loaded-1',
+          toolCallId: 'call-replay',
+        }),
+      );
+
+      await expect(client.sessionLifecycle('delete')).rejects.toThrow(
+        'Session has an active turn.',
+      );
+
+      const pendingPrompt = client.prompt('hello');
+      activeWs.onclose?.({ code: 1006, reason: 'peer reset' });
+      await expect(pendingPrompt).rejects.toThrow(/peer reset/);
+      expect(onDisconnect).toHaveBeenCalledWith(
+        'ws-loaded-1',
+        expect.objectContaining({
+          message: expect.stringContaining('peer reset'),
+        }),
+      );
+    } finally {
+      client.close();
+    }
+  });
 });

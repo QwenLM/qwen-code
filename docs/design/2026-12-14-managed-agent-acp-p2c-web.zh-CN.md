@@ -36,7 +36,7 @@ Managed Agent Server 服务端可落地的 `/acp` 协议对齐工作（P0 至 P2
 ### 范围内
 
 - `packages/cli/src/serve/managed-local-web.ts`、`managed-web-serve.ts`、`server.ts` 及单元测试。
-- `packages/sdk-typescript/src/daemon/AcpWsTransport.ts`、`AcpEventDenormalizer.ts`、`transports.ts`（类型导出）及单元测试。
+- `packages/sdk-typescript/src/daemon/AcpWsTransport.ts`、`AcpEventDenormalizer.ts`、`transports.ts`（类型导出）、`scripts/build.js`（将 `MAX_TRANSPORTS_BROWSER_BUNDLE_BYTES` 从 48 KiB 调整至 56 KiB 以覆盖自然增长及子协议/MCP 传输扩展）及单元测试。
 - `packages/web-shell/client/components/managed/managed-acp-client.ts`、`ManagedAcpConversation.tsx`、`ManagedAgentWebShell.tsx`（按需透传可选 transport 参数）及单元测试。
 - 针对已合入 `managed-agent-server` 的真实本地线协议互操作验证。
 
@@ -72,7 +72,7 @@ Managed Agent Server 服务端可落地的 `/acp` 协议对齐工作（P0 至 P2
 ### 3. WebShell `ManagedAcpClient` 与 `ManagedAcpConversation`（`packages/web-shell`）
 
 - **`ManagedAcpClient` 传输模式**：
-  - `transport?: 'http' | 'ws' | 'auto'`（默认为 `'http'`，保证现有调用方与断言精确 HTTP/SSE 请求序列的测试 100% 兼容；`'ws'` 强制走票据 WS；`'auto'` 在存在 `WebSocket` 时优先尝试票据 WS，若票据接口返回 404/405/501 或首次 WS 握手失败则回退到 HTTP/SSE）。
+  - `transport?: 'http' | 'ws' | 'auto'`（默认为 `'http'`，保证现有调用方与断言精确 HTTP/SSE 请求序列的测试 100% 兼容；`'ws'` 强制走票据 WS；`'auto'` 在存在 `WebSocket` 时优先尝试票据 WS，若票据接口返回 404/405/5xx 或超时，或首次 WS 握手失败/超时，则回退到 HTTP/SSE）。
   - WS 模式流程：
     1. 通过客户端的 `fetch` / `getHeaders` / `credentials` 调用 `POST <baseUrl>/api/agent/web-shell/v1/acp/ticket` 签发单次票据；
     2. 建立 `new WebSocket(wsEndpoint, ['qwen-ws', `qwen-bearer.${ticket}`])`（支持注入 `webSocketFactory` 便于单测）；
@@ -115,7 +115,7 @@ Managed Agent Server 服务端可落地的 `/acp` 协议对齐工作（P0 至 P2
    - `AcpWsTransport.test.ts`：验证 `getProtocols`（浏览器与 Node 下同步及异步按次签发）以及 `onMcpFrame` / `sendMcpFrame`。
    - `AcpEventDenormalizer.test.ts`：验证 `_qwen/notify` 的 `sessionId` 透传（覆盖 `permission_resolved`、`session_closed`、`state_resync_required`、`stream_error`）。
 3. **WebShell（`packages/web-shell`）**：
-   - `managed-acp-client.test.ts`：验证 WS 票据签发 → WS 握手（`qwen-ws, qwen-bearer.<ticket>`）→ `initialize` → RPC → `_qwen/notify` → `mcp_*` 帧、`'auto'` 回退 HTTP/SSE、多模态 prompt、结构化问答回复、`setModel` / `setMode` 与会话操作。
+   - `managed-acp-client.ws-and-extensions.test.ts`（配合既有 `managed-acp-client.test.ts` 保障 HTTP/SSE 回归）：验证 WS 票据签发 → WS 握手（`qwen-ws, qwen-bearer.<ticket>`）→ `initialize` → RPC → `_qwen/notify` → `mcp_*` 帧、`'auto'` 回退 HTTP/SSE（404/503/工厂异常/超时）、加载期权限重放作用域、批量生命周期错误响应、多模态 prompt、结构化问答回复、`setModel` / `setMode` 与会话操作。
    - `ManagedAcpConversation.test.tsx`：验证 `plan`、工具元数据与预览、`user_question` 渲染及提交/取消、`_qwen/notify` 处理及动态能力开关（`modelSelection`、`approvalSelection`、`contextUsage`、`sessionOps`）。
    - 既有 `ManagedAgentWebShell.test.tsx` 保持全部通过。
 4. **跨包构建、类型检查与真实服务端互操作**：

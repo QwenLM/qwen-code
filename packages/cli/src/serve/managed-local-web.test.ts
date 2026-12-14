@@ -655,6 +655,31 @@ describe('Managed local front door', () => {
       expect(upstreamAuthorization).toBeUndefined();
       expect(upstreamCookie).toBeUndefined();
       await vi.waitFor(() => expect(tracked.size).toBe(0));
+
+      // Upstream-initiated teardown must also close the browser leg cleanly.
+      const browserClosed = await new Promise<boolean>((resolve, reject) => {
+        const upgrade = httpRequest(
+          `http://127.0.0.1:${address.port}/managed/acp`,
+          {
+            headers: {
+              Connection: 'Upgrade',
+              Upgrade: 'websocket',
+              'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+              'Sec-WebSocket-Version': '13',
+              'Sec-WebSocket-Protocol': 'qwen-ws, qwen-bearer.acp-ticket-2',
+            },
+          },
+        );
+        upgrade.on('upgrade', (_res, socket) => {
+          socket.resume();
+          socket.once('close', () => resolve(true));
+          upstreamSocket?.destroy();
+        });
+        upgrade.on('error', reject);
+        upgrade.end();
+      });
+      expect(browserClosed).toBe(true);
+      await vi.waitFor(() => expect(tracked.size).toBe(0));
     } finally {
       java.off('upgrade', onUpgrade);
       upstreamSocket?.destroy();

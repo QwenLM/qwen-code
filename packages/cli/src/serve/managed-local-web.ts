@@ -59,7 +59,7 @@ export function isManagedAcpUpgradeRequest(
   managedOnly = false,
 ): boolean {
   const rawUrl = req.url ?? '';
-  if (rawUrl.includes('?') || !isManagedAcpUpgradePath(rawUrl, managedOnly)) {
+  if (!isManagedAcpUpgradePath(rawUrl, managedOnly)) {
     return false;
   }
   const wsKey = req.headers['sec-websocket-key'];

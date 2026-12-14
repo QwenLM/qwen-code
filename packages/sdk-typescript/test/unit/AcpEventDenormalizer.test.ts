@@ -188,6 +188,20 @@ describe('denormalizeAcpNotification', () => {
       reason: 'archived',
       sessionId: 'sess-2',
     });
+
+    const innerWins = denormalizeAcpNotification({
+      jsonrpc: '2.0',
+      method: '_qwen/notify',
+      params: {
+        kind: 'permission_resolved',
+        sessionId: 'outer-sess',
+        data: { requestId: 'act-2', sessionId: 'inner-sess' },
+      },
+    });
+    expect(innerWins?.data).toEqual({
+      requestId: 'act-2',
+      sessionId: 'inner-sess',
+    });
   });
 
   it('converts workspace-scoped snake_case methods', () => {

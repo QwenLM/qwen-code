@@ -447,9 +447,28 @@ export class AcpWsTransport implements DaemonTransport {
   }
 
   private async connect(): Promise<void> {
-    const customProtocols = this.options?.getProtocols
-      ? await this.options.getProtocols()
-      : undefined;
+    let customProtocols: readonly string[] | undefined;
+    if (this.options?.getProtocols) {
+      let protocolTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        customProtocols = await Promise.race([
+          Promise.resolve(this.options.getProtocols()),
+          new Promise<never>((_resolve, reject) => {
+            protocolTimer = setTimeout(() => {
+              reject(
+                new DaemonTransportClosedError(
+                  `WebSocket protocol resolution timed out after ${INIT_TIMEOUT_MS}ms`,
+                ),
+              );
+            }, INIT_TIMEOUT_MS);
+          }),
+        ]);
+      } finally {
+        if (protocolTimer !== undefined) {
+          clearTimeout(protocolTimer);
+        }
+      }
+    }
     if (this._disposed) {
       throw new DaemonTransportClosedError();
     }
@@ -482,12 +501,17 @@ export class AcpWsTransport implements DaemonTransport {
 
       // Timeout for the initialize handshake.
       const initTimeout = setTimeout(() => {
-        ws.close(1002, 'Initialize timeout');
+        this._connected = false;
         rejectConnect(
           new DaemonTransportClosedError(
             `WebSocket initialize timed out after ${INIT_TIMEOUT_MS}ms`,
           ),
         );
+        try {
+          ws.close(1000, 'Initialize timeout');
+        } catch {
+          /* already closed */
+        }
       }, INIT_TIMEOUT_MS);
 
       ws.onopen = () => {
@@ -506,12 +530,17 @@ export class AcpWsTransport implements DaemonTransport {
           resolve: (response) => {
             clearTimeout(initTimeout);
             if (response.error) {
-              ws.close(1002, 'Initialize failed');
+              this._connected = false;
               rejectConnect(
                 new DaemonTransportClosedError(
                   `WebSocket initialize failed: ${response.error.message}`,
                 ),
               );
+              try {
+                ws.close(1000, 'Initialize failed');
+              } catch {
+                /* already closed */
+              }
               return;
             }
             this.initResult = response.result;

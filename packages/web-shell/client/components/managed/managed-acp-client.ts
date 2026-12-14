@@ -5,6 +5,7 @@ type RpcObject = Record<string, unknown>;
 type RpcId = string | number;
 
 const DEFAULT_RECONNECT_DELAYS_MS = [200, 600, 1500] as const;
+const WS_CONNECT_TIMEOUT_MS = 10_000;
 const WS_AUTH_SUBPROTOCOL = 'qwen-ws';
 const WS_BEARER_SUBPROTOCOL_PREFIX = 'qwen-bearer.';
 const WS_READY_STATE_OPEN = 1;
@@ -592,12 +593,57 @@ export class ManagedAcpClient {
   private async mintWsTicket(connection: Connection): Promise<string> {
     const headers = new Headers(await this.options.getHeaders?.());
     headers.set('Accept', 'application/json');
-    const response = await this.fetchImpl(this.ticketEndpoint, {
-      method: 'POST',
-      headers,
-      credentials: this.options.credentials ?? 'include',
-      signal: connection.abort.signal,
-    });
+    const mintAbort = new AbortController();
+    const onConnectionAbort = () =>
+      mintAbort.abort(connection.abort.signal.reason);
+    if (connection.abort.signal.aborted) {
+      onConnectionAbort();
+    } else {
+      connection.abort.signal.addEventListener('abort', onConnectionAbort, {
+        once: true,
+      });
+    }
+    const timeout = setTimeout(() => {
+      mintAbort.abort(
+        new AcpWsFallbackError('ACP WebSocket ticket request timed out.'),
+      );
+    }, WS_CONNECT_TIMEOUT_MS);
+    let response: Response;
+    let onAbortReject: (() => void) | undefined;
+    try {
+      response = await Promise.race([
+        this.fetchImpl(this.ticketEndpoint, {
+          method: 'POST',
+          headers,
+          credentials: this.options.credentials ?? 'include',
+          signal: mintAbort.signal,
+        }),
+        new Promise<never>((_resolve, reject) => {
+          onAbortReject = () => reject(errorValue(mintAbort.signal.reason));
+          if (mintAbort.signal.aborted) {
+            onAbortReject();
+          } else {
+            mintAbort.signal.addEventListener('abort', onAbortReject, {
+              once: true,
+            });
+          }
+        }),
+      ]);
+    } catch (error) {
+      if (
+        mintAbort.signal.aborted &&
+        mintAbort.signal.reason instanceof AcpWsFallbackError
+      ) {
+        throw mintAbort.signal.reason;
+      }
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+      connection.abort.signal.removeEventListener('abort', onConnectionAbort);
+      if (onAbortReject) {
+        mintAbort.signal.removeEventListener('abort', onAbortReject);
+      }
+    }
     if (!response.ok) {
       const failure = object(await response.json().catch(() => undefined));
       const detail = object(failure?.['error']);
@@ -605,7 +651,7 @@ export class ManagedAcpClient {
       if (
         response.status === 404 ||
         response.status === 405 ||
-        response.status === 501
+        response.status >= 500
       ) {
         throw new AcpWsFallbackError(
           message ??
@@ -647,16 +693,39 @@ export class ManagedAcpClient {
 
     return new Promise<ManagedAcpWebSocketLike>((resolve, reject) => {
       let opened = false;
+      let settled = false;
+      const clearHandshake = () => {
+        clearTimeout(handshakeTimer);
+        connection.abort.signal.removeEventListener('abort', onAbort);
+      };
+      const settleReject = (error: Error) => {
+        if (settled) return;
+        settled = true;
+        clearHandshake();
+        reject(error);
+      };
       const onAbort = () => {
+        settleReject(errorValue(connection.abort.signal.reason));
         try {
           ws.close(1000, 'ACP connection aborted.');
         } catch {
           /* ignore */
         }
-        if (!opened) {
-          reject(errorValue(connection.abort.signal.reason));
-        }
       };
+      const handshakeTimer = setTimeout(() => {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        settleReject(
+          new AcpWsFallbackError('ACP WebSocket handshake timed out.'),
+        );
+        try {
+          ws.close(1000, 'ACP WebSocket handshake timed out.');
+        } catch {
+          /* ignore */
+        }
+      }, WS_CONNECT_TIMEOUT_MS);
       if (connection.abort.signal.aborted) {
         onAbort();
         return;
@@ -666,8 +735,10 @@ export class ManagedAcpClient {
       });
 
       ws.onopen = () => {
+        if (settled) return;
         opened = true;
-        connection.abort.signal.removeEventListener('abort', onAbort);
+        settled = true;
+        clearHandshake();
         resolve(ws);
       };
 
@@ -695,18 +766,18 @@ export class ManagedAcpClient {
 
       ws.onerror = () => {
         if (!opened) {
-          connection.abort.signal.removeEventListener('abort', onAbort);
-          reject(new AcpWsFallbackError('ACP WebSocket connection failed.'));
+          settleReject(
+            new AcpWsFallbackError('ACP WebSocket connection failed.'),
+          );
         }
       };
 
       ws.onclose = (event) => {
-        connection.abort.signal.removeEventListener('abort', onAbort);
         const message = event.reason
           ? `The Managed Agent ACP WebSocket closed (${event.code ?? 1006}: ${event.reason}).`
           : `The Managed Agent ACP WebSocket closed (${event.code ?? 1006}).`;
         if (!opened) {
-          reject(new AcpWsFallbackError(message));
+          settleReject(new AcpWsFallbackError(message));
           return;
         }
         if (this.connection !== connection || connection.abort.signal.aborted) {
@@ -823,7 +894,26 @@ export class ManagedAcpClient {
         : action === 'unarchive'
           ? '_qwen/sessions/unarchive'
           : '_qwen/sessions/delete';
-    await this.call(connection, method, { sessionIds: [sessionId] }).result;
+    const reply = object(
+      await this.call(connection, method, { sessionIds: [sessionId] }).result,
+    );
+    const errors = reply?.['errors'];
+    if (Array.isArray(errors) && errors.length > 0) {
+      const first = object(errors[0]);
+      const detail =
+        nonEmptyString(first?.['error']) ??
+        nonEmptyString(first?.['message']) ??
+        `Managed Agent refused session ${action}.`;
+      throw new Error(detail);
+    }
+    const notFound = reply?.['notFound'];
+    if (
+      action !== 'delete' &&
+      Array.isArray(notFound) &&
+      notFound.includes(sessionId)
+    ) {
+      throw new Error(`Managed Agent session not found for ${action}.`);
+    }
   }
 
   async getContextUsage(): Promise<ManagedAcpContextUsage | undefined> {
@@ -1168,7 +1258,8 @@ export class ManagedAcpClient {
     } else if (method === '_qwen/notify') {
       this.dispatchNotify(connection, sessionId, params);
     } else if (method === 'session/request_permission') {
-      const scope = sessionId ?? connection.sessionId;
+      const scope =
+        sessionId ?? connection.sessionId ?? connection.loadingSessionId;
       if (!scope || params?.['sessionId'] !== scope) return;
       const tool = object(params['toolCall']);
       const toolCallId = tool?.['toolCallId'];

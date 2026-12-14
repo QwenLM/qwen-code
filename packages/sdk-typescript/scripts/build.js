@@ -33,8 +33,8 @@ const DAEMON_BROWSER_BUNDLE_WARNING_BYTES = 216 * 1024;
 // ACP transports (AcpHttpTransport/AcpWsTransport/AutoReconnect + negotiate), so
 // it's larger than the default barrel — but still budgeted so a future PR can't
 // silently bloat what browser consumers (agent-web) pull in. Bumped from 48 KiB
-// to 56 KiB after organic route-table growth (~49 KiB baseline) plus P2-c-web
-// `AcpWsTransport` subprotocol auth & Client-MCP frame hooks (~50 KiB current).
+// to 56 KiB after organic growth (~47.8 KiB / 48.9 kB baseline) plus P2-c-web
+// `AcpWsTransport` subprotocol auth & Client-MCP hooks (~48.8 KiB / 50.0 kB).
 const MAX_TRANSPORTS_BROWSER_BUNDLE_BYTES = 56 * 1024;
 // Measured with `npm run build && wc -c dist/daemon/transcript.js`.
 // Baseline for the initial projection implementation is ~66 KiB.

@@ -108,6 +108,32 @@ describe('applyManagedAcpUpdate', () => {
       role: 'plan',
       todos: [{ id: 't1', status: 'completed' }],
     });
+
+    // A plan update after a subsequent user message appends a new plan card
+    // for the new turn instead of mutating the previous turn's plan.
+    const nextTurn = applyManagedAcpUpdate(
+      [...updated, { id: 'u-2', role: 'user', content: 'Next task' }],
+      {
+        sessionUpdate: 'plan',
+        entries: [
+          {
+            content: 'Turn 2 step',
+            priority: 'high',
+            status: 'pending',
+            _meta: { qwenTodo: { id: 't2' } },
+          },
+        ],
+      },
+    );
+    expect(nextTurn).toHaveLength(3);
+    expect(nextTurn[0]).toMatchObject({
+      role: 'plan',
+      todos: [{ id: 't1', status: 'completed' }],
+    });
+    expect(nextTurn[2]).toMatchObject({
+      role: 'plan',
+      todos: [{ id: 't2', content: 'Turn 2 step', status: 'pending' }],
+    });
   });
 });
 
@@ -415,9 +441,9 @@ describe('ManagedAcpConversation', () => {
           ?.disabled,
       ).toBe(true);
     });
-    expect(
-      container.querySelector('[role="alert"]')?.textContent,
-    ).not.toContain('ACP connection closed.');
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      'Session archived.',
+    );
   });
 
   it('submits structured user_question answers from AskUserQuestion over ACP', async () => {
@@ -562,5 +588,310 @@ describe('ManagedAcpConversation', () => {
     expect(
       container.querySelector('[data-testid="question-overlay"]'),
     ).toBeNull();
+  });
+
+  it('reads composer-attached text files into ACP resource blocks and surfaces an alert for binary files', async () => {
+    const encoder = new TextEncoder();
+    let control!: ReadableStreamDefaultController<Uint8Array>;
+    let sessionStream!: ReadableStreamDefaultController<Uint8Array>;
+    const posted: Record<string, unknown>[] = [];
+    const enqueue = (
+      stream: ReadableStreamDefaultController<Uint8Array>,
+      id: number,
+      frame: Record<string, unknown>,
+    ) => {
+      stream.enqueue(
+        encoder.encode(
+          `id: ${id}\ndata: ${JSON.stringify({ jsonrpc: '2.0', ...frame })}\n\n`,
+        ),
+      );
+    };
+
+    const request = vi.fn<typeof fetch>(async (_url, init) => {
+      const headers = new Headers(init?.headers);
+      if (init?.method === 'DELETE') return new Response(null, { status: 202 });
+      if (init?.method === 'GET') {
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              if (headers.has('Acp-Session-Id')) {
+                sessionStream = controller;
+              } else {
+                control = controller;
+              }
+            },
+          }),
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }
+      const frame = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      posted.push(frame);
+      if (frame['method'] === 'initialize') {
+        return Response.json(
+          {
+            jsonrpc: '2.0',
+            id: frame['id'],
+            result: {
+              protocolVersion: 1,
+              agentCapabilities: {
+                loadSession: true,
+                promptCapabilities: { image: true, embeddedContext: true },
+              },
+            },
+          },
+          { headers: { 'Acp-Connection-Id': 'conn-files' } },
+        );
+      }
+      if (frame['method'] === 'session/load') {
+        enqueue(control, 1, { id: frame['id'], result: {} });
+      } else if (frame['method'] === 'session/prompt') {
+        enqueue(sessionStream, 2, {
+          id: frame['id'],
+          result: { stopReason: 'end_turn' },
+        });
+      }
+      return new Response(null, { status: 202 });
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedAcpConversation
+            baseUrl="http://localhost"
+            cwd="/workspaces/ws"
+            sessionId="s1"
+            fetch={request}
+          />
+        </I18nProvider>,
+      );
+    });
+    await vi.waitFor(() => {
+      expect(sessionStream).toBeDefined();
+      expect(
+        container.querySelector('[data-web-shell-composer-editor]'),
+      ).not.toBeNull();
+    });
+
+    const attachFileAndSend = async (file: File) => {
+      const editor = container.querySelector<HTMLElement>(
+        '[data-web-shell-composer-editor]',
+      )!;
+      const dropEvent = new Event('drop', { bubbles: true, cancelable: true });
+      Object.defineProperty(dropEvent, 'dataTransfer', {
+        configurable: true,
+        value: {
+          types: ['Files'],
+          files: [file],
+          items: [
+            {
+              kind: 'file',
+              type: file.type,
+              getAsFile: () => file,
+            },
+          ],
+        },
+      });
+      await act(async () => {
+        editor.dispatchEvent(dropEvent);
+      });
+      await vi.waitFor(() => {
+        expect(container.textContent).toContain(file.name);
+      });
+      const sendButton = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('button'),
+      ).find((button) => /send/i.test(button.getAttribute('aria-label') ?? ''));
+      expect(sendButton).toBeDefined();
+      await act(async () => {
+        sendButton!.click();
+      });
+    };
+
+    await attachFileAndSend(
+      new File(['hello from file\n'], 'notes.txt', { type: 'text/plain' }),
+    );
+    await vi.waitFor(() => {
+      expect(posted.some((frame) => frame['method'] === 'session/prompt')).toBe(
+        true,
+      );
+    });
+    const promptFrame = posted.find(
+      (frame) => frame['method'] === 'session/prompt',
+    );
+    expect(promptFrame?.['params']).toEqual({
+      sessionId: 's1',
+      prompt: [
+        {
+          type: 'resource',
+          resource: {
+            uri: 'file:///notes.txt',
+            mimeType: 'text/plain',
+            text: 'hello from file\n',
+          },
+        },
+      ],
+    });
+    // Attachment-only send still renders the attached filename in the transcript.
+    expect(container.textContent).toContain('notes.txt');
+
+    // Binary files cannot be sent as UTF-8 resource text and must show a visible alert.
+    const promptCountBefore = posted.filter(
+      (frame) => frame['method'] === 'session/prompt',
+    ).length;
+    await attachFileAndSend(
+      new File([new Uint8Array([0, 1, 2, 255])], 'binary.bin', {
+        type: 'application/octet-stream',
+      }),
+    );
+    await vi.waitFor(() => {
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        'binary.bin',
+      );
+    });
+    expect(
+      posted.filter((frame) => frame['method'] === 'session/prompt'),
+    ).toHaveLength(promptCountBefore);
+  });
+
+  it('bounds WebSocket disconnect reconnects with backoff and stops after the retry ceiling', async () => {
+    vi.useFakeTimers();
+    const originalWebSocket = globalThis.WebSocket;
+    let ticketMints = 0;
+    const sockets: Array<{
+      onclose: ((event: { code?: number; reason?: string }) => void) | null;
+    }> = [];
+
+    class ReconnectFakeWebSocket {
+      static readonly OPEN = 1;
+      readyState = 1;
+      onopen: ((event: unknown) => void) | null = null;
+      onmessage: ((event: { data: unknown }) => void) | null = null;
+      onerror: ((event: unknown) => void) | null = null;
+      onclose: ((event: { code?: number; reason?: string }) => void) | null =
+        null;
+
+      constructor() {
+        sockets.push(this);
+        queueMicrotask(() => this.onopen?.({}));
+      }
+
+      send(data: string) {
+        const frame = JSON.parse(data) as { id?: number; method?: string };
+        if (frame.method === 'initialize') {
+          queueMicrotask(() =>
+            this.onmessage?.({
+              data: JSON.stringify({
+                jsonrpc: '2.0',
+                id: frame.id,
+                result: {
+                  protocolVersion: 1,
+                  agentCapabilities: { loadSession: true },
+                },
+              }),
+            }),
+          );
+        } else if (frame.method === 'session/load') {
+          queueMicrotask(() =>
+            this.onmessage?.({
+              data: JSON.stringify({
+                jsonrpc: '2.0',
+                id: frame.id,
+                result: {},
+              }),
+            }),
+          );
+        }
+      }
+
+      close() {
+        this.readyState = 3;
+      }
+    }
+
+    Object.defineProperty(globalThis, 'WebSocket', {
+      configurable: true,
+      value: ReconnectFakeWebSocket,
+    });
+    const fetchMock = vi.fn<typeof fetch>(async (url) => {
+      if (String(url).endsWith('/api/agent/web-shell/v1/acp/ticket')) {
+        ticketMints += 1;
+        return Response.json({
+          ticket: `t-${ticketMints}`,
+          expiresInSeconds: 30,
+        });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    try {
+      await act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <ManagedAcpConversation
+              baseUrl="http://localhost"
+              cwd="/workspaces/ws"
+              sessionId="s-ws"
+              transport="ws"
+              fetch={fetchMock}
+            />
+          </I18nProvider>,
+        );
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(ticketMints).toBe(1);
+      expect(sockets).toHaveLength(1);
+
+      // 1st unexpected close -> must wait 200ms before minting a second ticket.
+      await act(async () => {
+        sockets[0]!.onclose?.({ code: 1006, reason: 'draining' });
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(199);
+      });
+      expect(ticketMints).toBe(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(ticketMints).toBe(2);
+
+      // 2nd close -> waits 600ms.
+      await act(async () => {
+        sockets[1]!.onclose?.({ code: 1006, reason: 'draining' });
+        await vi.advanceTimersByTimeAsync(599);
+      });
+      expect(ticketMints).toBe(2);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(ticketMints).toBe(3);
+
+      // 3rd close -> waits 1500ms.
+      await act(async () => {
+        sockets[2]!.onclose?.({ code: 1006, reason: 'draining' });
+        await vi.advanceTimersByTimeAsync(1499);
+      });
+      expect(ticketMints).toBe(3);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(ticketMints).toBe(4);
+
+      // 4th close exceeds the retry ceiling -> surfaces alert and stops retrying.
+      await act(async () => {
+        sockets[3]!.onclose?.({ code: 1006, reason: 'draining' });
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(ticketMints).toBe(4);
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        'draining',
+      );
+    } finally {
+      Object.defineProperty(globalThis, 'WebSocket', {
+        configurable: true,
+        value: originalWebSocket,
+      });
+      vi.useRealTimers();
+    }
   });
 });

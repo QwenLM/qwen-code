@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { PromptFile } from '../../adapters/promptTypes';
 import type {
   Message,
   TodoItem,
@@ -52,7 +53,13 @@ type Conversation = {
   prompting: boolean;
   closed: boolean;
   permissions: Map<string, ManagedAcpPermission>;
+  reconnectAttempts: number;
+  reconnectTimer?: ReturnType<typeof setTimeout>;
+  stableTimer?: ReturnType<typeof setTimeout>;
 };
+
+const RECONNECT_DELAYS_MS = [200, 600, 1500] as const;
+const RECONNECT_STABLE_WINDOW_MS = 10_000;
 
 type ContextUsageState = {
   usageKnown: boolean;
@@ -183,6 +190,41 @@ function matchesResolvedPermission(
   );
 }
 
+async function readBlobBytes(blob: Blob): Promise<Uint8Array | undefined> {
+  if (typeof blob.arrayBuffer === 'function') {
+    return new Uint8Array(await blob.arrayBuffer());
+  }
+  if (typeof FileReader !== 'undefined') {
+    return new Promise<Uint8Array | undefined>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        resolve(
+          reader.result instanceof ArrayBuffer
+            ? new Uint8Array(reader.result)
+            : undefined,
+        );
+      };
+      reader.onerror = () => resolve(undefined);
+      reader.readAsArrayBuffer(blob);
+    });
+  }
+  return undefined;
+}
+
+async function readPromptFileText(
+  file: PromptFile,
+): Promise<string | undefined> {
+  if (typeof file.text === 'string') return file.text;
+  if (!file.data) return undefined;
+  try {
+    const bytes = await readBlobBytes(file.data);
+    if (!bytes || bytes.includes(0)) return undefined;
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return undefined;
+  }
+}
+
 export function applyManagedAcpUpdate(
   messages: Message[],
   update: Record<string, unknown>,
@@ -204,6 +246,9 @@ export function applyManagedAcpUpdate(
     if (!todos) return messages;
     let existingIndex = -1;
     for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i]?.role === 'user') {
+        break;
+      }
       if (messages[i]?.role === 'plan') {
         existingIndex = i;
         break;
@@ -360,10 +405,26 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
     setClosedReason(undefined);
   }
 
+  function clearReconnectTimers(conversation: Conversation) {
+    if (conversation.reconnectTimer !== undefined) {
+      clearTimeout(conversation.reconnectTimer);
+      conversation.reconnectTimer = undefined;
+    }
+    if (conversation.stableTimer !== undefined) {
+      clearTimeout(conversation.stableTimer);
+      conversation.stableTimer = undefined;
+    }
+  }
+
   function open(
     conversation: Conversation,
     sessionId?: string,
+    options?: { preserveReconnectAttempts?: boolean },
   ): Promise<string> {
+    clearReconnectTimers(conversation);
+    if (!options?.preserveReconnectAttempts) {
+      conversation.reconnectAttempts = 0;
+    }
     const generation = ++conversation.generation;
     conversation.sessionId = undefined;
     conversation.prompting = false;
@@ -384,6 +445,17 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
         ) {
           conversation.sessionId = id;
           setOpened(id);
+          if (conversation.reconnectAttempts > 0) {
+            conversation.stableTimer = setTimeout(() => {
+              conversation.stableTimer = undefined;
+              if (
+                active.current === conversation &&
+                conversation.generation === generation
+              ) {
+                conversation.reconnectAttempts = 0;
+              }
+            }, RECONNECT_STABLE_WINDOW_MS);
+          }
         }
         return id;
       })
@@ -551,9 +623,12 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
           return;
         }
         if (notify.kind === 'session_closed') {
+          clearReconnectTimers(conversation);
           conversation.prompting = false;
           conversation.closed = true;
           resetInteractions(conversation);
+          setLoading(false);
+          setFailure(undefined);
           setClosedReason(notify.reason ?? 'closed');
           setPhase('idle');
           conversation.client.close();
@@ -579,25 +654,50 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
           setPhase(state === 'failed' ? 'failed' : 'idle');
         }
       },
-      onDisconnect: (id) => {
+      onDisconnect: (id, error) => {
         if (
-          active.current === conversation &&
-          id &&
-          conversation.sessionId === id &&
-          !conversation.opening
+          active.current !== conversation ||
+          !id ||
+          conversation.sessionId !== id ||
+          conversation.opening ||
+          conversation.closed
         ) {
-          const reopening = open(conversation, id);
+          return;
+        }
+        clearReconnectTimers(conversation);
+        if (conversation.reconnectAttempts >= RECONNECT_DELAYS_MS.length) {
+          conversation.prompting = false;
+          report(error);
+          return;
+        }
+        const delayMs = RECONNECT_DELAYS_MS[conversation.reconnectAttempts++]!;
+        const scheduledGeneration = conversation.generation;
+        setLoading(true);
+        conversation.reconnectTimer = setTimeout(() => {
+          conversation.reconnectTimer = undefined;
+          if (
+            active.current !== conversation ||
+            conversation.generation !== scheduledGeneration ||
+            conversation.closed ||
+            conversation.opening ||
+            conversation.sessionId !== id
+          ) {
+            return;
+          }
+          const reopening = open(conversation, id, {
+            preserveReconnectAttempts: true,
+          });
           const generation = conversation.generation;
-          void reopening.catch((error: unknown) => {
+          void reopening.catch((openError: unknown) => {
             if (
               active.current === conversation &&
               conversation.generation === generation
             ) {
               conversation.prompting = false;
-              report(error);
+              report(openError);
             }
           });
-        }
+        }, delayMs);
       },
     });
     const conversation: Conversation = {
@@ -606,9 +706,11 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
       prompting: false,
       closed: false,
       permissions: new Map(),
+      reconnectAttempts: 0,
     };
     active.current = conversation;
     return () => {
+      clearReconnectTimers(conversation);
       active.current = undefined;
       client.close();
     };
@@ -622,6 +724,8 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
     const previous = previousSelection.current;
     previousSelection.current = props.sessionId;
     if (!props.sessionId && (previous || !conversation.sessionId)) {
+      clearReconnectTimers(conversation);
+      conversation.reconnectAttempts = 0;
       conversation.client.close();
       conversation.generation += 1;
       conversation.sessionId = undefined;
@@ -669,22 +773,55 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
     const hasText = input.text.trim().length > 0;
     const canSendImages = acpCapabilities?.imagePrompt === true;
     const canSendFiles = acpCapabilities?.embeddedContextPrompt === true;
-    const unsupportedAttachment =
-      (hasImages && !canSendImages) ||
-      (hasFiles &&
-        (!canSendFiles || files.some((file) => typeof file.text !== 'string')));
     if (
       !conversation ||
       conversation.opening ||
       conversation.prompting ||
       Boolean(closedReason) ||
       (!hasText && !hasImages && !hasFiles) ||
-      unsupportedAttachment ||
       (props.hostSessionOnly && !conversation.sessionId)
     ) {
       return { admission: 'rejected', target: target() };
     }
+    if (hasImages && !canSendImages) {
+      setFailure('Image attachments are not supported by this session.');
+      return { admission: 'rejected', target: target() };
+    }
+    if (hasFiles && !canSendFiles) {
+      setFailure('File attachments are not supported by this session.');
+      return { admission: 'rejected', target: target() };
+    }
     let generation = conversation.generation;
+    const resolvedFiles: Array<{
+      name: string;
+      mimeType: string;
+      text: string;
+    }> = [];
+    if (hasFiles) {
+      for (const file of files) {
+        const text = await readPromptFileText(file);
+        if (
+          active.current !== conversation ||
+          conversation.generation !== generation ||
+          conversation.opening ||
+          conversation.prompting ||
+          conversation.closed
+        ) {
+          return { admission: 'rejected', target: target() };
+        }
+        if (text === undefined) {
+          setFailure(
+            `File attachment "${file.name}" cannot be sent as UTF-8 text.`,
+          );
+          return { admission: 'rejected', target: target() };
+        }
+        resolvedFiles.push({
+          name: file.name,
+          mimeType: file.media_type || 'text/plain',
+          text,
+        });
+      }
+    }
     let id = conversation.sessionId;
     let submitted = false;
     try {
@@ -701,7 +838,7 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
         callbacks.current.onSessionChange?.(id);
       }
       let promptPayload: string | ManagedAcpPromptBlock[] = input.text;
-      if (hasImages || hasFiles) {
+      if (hasImages || resolvedFiles.length > 0) {
         const blocks: ManagedAcpPromptBlock[] = [];
         if (hasText) {
           blocks.push({ type: 'text', text: input.text });
@@ -713,17 +850,15 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
             mimeType: image.media_type,
           });
         }
-        for (const file of files) {
-          if (typeof file.text === 'string') {
-            blocks.push({
-              type: 'resource',
-              resource: {
-                uri: `file:///${encodeURIComponent(file.name)}`,
-                mimeType: file.media_type || 'text/plain',
-                text: file.text,
-              },
-            });
-          }
+        for (const file of resolvedFiles) {
+          blocks.push({
+            type: 'resource',
+            resource: {
+              uri: `file:///${encodeURIComponent(file.name)}`,
+              mimeType: file.mimeType,
+              text: file.text,
+            },
+          });
         }
         promptPayload = blocks;
       }
@@ -732,7 +867,28 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
       setPhase('running');
       setMessages((previous) => [
         ...previous,
-        { id: managedRequestId(), role: 'user', content: input.text },
+        {
+          id: managedRequestId(),
+          role: 'user',
+          content: input.text,
+          ...(hasImages
+            ? {
+                images: images.map((image) => ({
+                  data: image.data,
+                  mimeType: image.media_type,
+                })),
+              }
+            : {}),
+          ...(resolvedFiles.length > 0
+            ? {
+                files: resolvedFiles.map((file) => ({
+                  name: file.name,
+                  mimeType: file.mimeType,
+                  text: file.text,
+                })),
+              }
+            : {}),
+        },
       ]);
       submitted = true;
       await conversation.client.prompt(promptPayload);
@@ -853,6 +1009,7 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
                 active.current === conversation &&
                 conversation.generation === generation
               ) {
+                setFailure(undefined);
                 setSelectedModelId(modelId);
               }
               return {
@@ -900,6 +1057,7 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
                 active.current === conversation &&
                 conversation.generation === generation
               ) {
+                setFailure(undefined);
                 setCurrentMode(mode);
               }
               return {
@@ -939,10 +1097,10 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
       : undefined;
 
   const canRename = qwenMethods.includes('_qwen/session/update_metadata');
-  const canLifecycle =
-    qwenMethods.includes('_qwen/sessions/archive') ||
-    qwenMethods.includes('_qwen/sessions/unarchive') ||
-    qwenMethods.includes('_qwen/sessions/delete');
+  const canArchive = qwenMethods.includes('_qwen/sessions/archive');
+  const canUnarchive = qwenMethods.includes('_qwen/sessions/unarchive');
+  const canDelete = qwenMethods.includes('_qwen/sessions/delete');
+  const canLifecycle = canArchive || canUnarchive || canDelete;
   const sessionOps: SessionOpsController | undefined =
     opened && (canRename || canLifecycle)
       ? {
@@ -959,6 +1117,12 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
             const generation = conversation.generation;
             try {
               await conversation.client.renameSession(title);
+              if (
+                active.current === conversation &&
+                conversation.generation === generation
+              ) {
+                setFailure(undefined);
+              }
               return {
                 admission: 'accepted',
                 outcome: 'established',
@@ -986,12 +1150,28 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
                   action: SessionLifecycleAction,
                 ): Promise<IntentResult> => {
                   const conversation = active.current;
-                  if (!conversation?.sessionId) {
+                  const actionSupported =
+                    action === 'close' ||
+                    (action === 'archive' && canArchive) ||
+                    (action === 'unarchive' && canUnarchive) ||
+                    (action === 'delete' && canDelete);
+                  if (
+                    !conversation?.sessionId ||
+                    !actionSupported ||
+                    conversation.closed ||
+                    closedReason
+                  ) {
                     return { admission: 'rejected', target: target() };
                   }
                   const generation = conversation.generation;
                   try {
                     await conversation.client.sessionLifecycle(action);
+                    if (
+                      active.current === conversation &&
+                      conversation.generation === generation
+                    ) {
+                      setFailure(undefined);
+                    }
                     return {
                       admission: 'accepted',
                       outcome: 'established',

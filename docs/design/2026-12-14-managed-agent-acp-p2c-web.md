@@ -36,7 +36,7 @@ Three TypeScript consumer layers still lag behind the server capabilities:
 ### In Scope
 
 - `packages/cli/src/serve/managed-local-web.ts`, `managed-web-serve.ts`, `server.ts`, and unit tests.
-- `packages/sdk-typescript/src/daemon/AcpWsTransport.ts`, `AcpEventDenormalizer.ts`, `transports.ts` (type exports), and unit tests.
+- `packages/sdk-typescript/src/daemon/AcpWsTransport.ts`, `AcpEventDenormalizer.ts`, `transports.ts` (type exports), `scripts/build.js` (raises `MAX_TRANSPORTS_BROWSER_BUNDLE_BYTES` from 48 KiB to 56 KiB to cover organic growth plus subprotocol/MCP transport additions), and unit tests.
 - `packages/web-shell/client/components/managed/managed-acp-client.ts`, `ManagedAcpConversation.tsx`, `ManagedAgentWebShell.tsx` (optional transport prop pass-through if needed), and unit tests.
 - Live wire interop verification against the merged `managed-agent-server` build.
 
@@ -72,7 +72,7 @@ Three TypeScript consumer layers still lag behind the server capabilities:
 ### 3. WebShell `ManagedAcpClient` & `ManagedAcpConversation` (`packages/web-shell`)
 
 - **Transport modes on `ManagedAcpClient`**:
-  - `transport?: 'http' | 'ws' | 'auto'` (defaults to `'http'` so existing callers and test fixtures expecting exact HTTP/SSE request sequences remain 100% intact; `'ws'` requires ticket-authenticated WS; `'auto'` attempts ticket-authenticated WS when `WebSocket` is available and falls back to HTTP/SSE if the ticket endpoint returns 404/405/501 or the initial WS upgrade fails).
+  - `transport?: 'http' | 'ws' | 'auto'` (defaults to `'http'` so existing callers and test fixtures expecting exact HTTP/SSE request sequences remain 100% intact; `'ws'` requires ticket-authenticated WS; `'auto'` attempts ticket-authenticated WS when `WebSocket` is available and falls back to HTTP/SSE if the ticket endpoint returns 404/405/5xx or times out, or if the initial WS upgrade fails or times out).
   - In WS mode:
     1. Mints a fresh single-use ticket via `POST <baseUrl>/api/agent/web-shell/v1/acp/ticket` using the client's `fetch` + `getHeaders` + `credentials`.
     2. Opens `new WebSocket(wsEndpoint, ['qwen-ws', `qwen-bearer.${ticket}`])` (accepting an optional `webSocketFactory` for deterministic unit tests).
@@ -115,7 +115,7 @@ Three TypeScript consumer layers still lag behind the server capabilities:
    - `AcpWsTransport.test.ts`: verify `getProtocols` (sync & async per-connect in browser and Node) and `onMcpFrame`/`sendMcpFrame` dispatch.
    - `AcpEventDenormalizer.test.ts`: verify `_qwen/notify` `sessionId` propagation for `permission_resolved`, `session_closed`, `state_resync_required`, and `stream_error`.
 3. **WebShell (`packages/web-shell`)**:
-   - `managed-acp-client.test.ts`: verify WS ticket minting → WS upgrade (`qwen-ws, qwen-bearer.<ticket>`) → `initialize` → RPCs → `_qwen/notify` → `mcp_*` frames, `'auto'` fallback to HTTP/SSE, multimodal prompt blocks, structured question replies, `setModel`/`setMode`, and session ops.
+   - `managed-acp-client.ws-and-extensions.test.ts` (alongside existing `managed-acp-client.test.ts` for HTTP/SSE regressions): verify WS ticket minting → WS upgrade (`qwen-ws, qwen-bearer.<ticket>`) → `initialize` → RPCs → `_qwen/notify` → `mcp_*` frames, `'auto'` fallback to HTTP/SSE (404/503/factory error/timeouts), load-replay permission scoping, refused bulk lifecycle replies, multimodal prompt blocks, structured question replies, `setModel`/`setMode`, and session ops.
    - `ManagedAcpConversation.test.tsx`: verify `plan`, enriched `tool_call`/`tool_call_update` previews, `user_question` render + submit/cancel, `_qwen/notify` handling (`permission_resolved`, `session_closed`, `state_resync_required`, `stream_error`), and dynamic capability derivation (`modelSelection`, `approvalSelection`, `contextUsage`, `sessionOps`).
    - Existing `ManagedAgentWebShell.test.tsx` continues passing unchanged.
 4. **Cross-package build, typecheck, and live server interop**:

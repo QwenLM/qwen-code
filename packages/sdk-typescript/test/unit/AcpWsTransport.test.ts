@@ -498,6 +498,7 @@ describe('AcpWsTransport', () => {
       const sent: string[] = [];
       let socketInstance: {
         onmessage: ((event: { data: string }) => void) | null;
+        onclose: ((event: { code: number; reason: string }) => void) | null;
       } | null = null;
       class ProtocolFakeWebSocket {
         static readonly OPEN = 1;
@@ -548,9 +549,10 @@ describe('AcpWsTransport', () => {
       });
 
       const mcpFrames: Record<string, unknown>[] = [];
+      let ticketCounter = 0;
       const getProtocols = vi.fn(async () => [
         'qwen-ws',
-        'qwen-bearer.ticket-xyz',
+        `qwen-bearer.ticket-${++ticketCounter}`,
       ]);
       const transport = new AcpWsTransport(
         'ws://managed/acp',
@@ -573,10 +575,7 @@ describe('AcpWsTransport', () => {
         });
         expect(capRes.status).toBe(200);
         expect(getProtocols).toHaveBeenCalledOnce();
-        expect(capturedProtocols).toEqual([
-          'qwen-ws',
-          'qwen-bearer.ticket-xyz',
-        ]);
+        expect(capturedProtocols).toEqual(['qwen-ws', 'qwen-bearer.ticket-1']);
 
         expect(
           transport.sendMcpFrame({
@@ -601,6 +600,15 @@ describe('AcpWsTransport', () => {
         expect(mcpFrames).toEqual([
           { type: 'mcp_registered', server: 'local-files', toolCount: 4 },
         ]);
+
+        // Reconnect must invoke getProtocols again so single-use tickets are never replayed.
+        socketInstance!.onclose?.({ code: 1006, reason: 'closed' });
+        const capRes2 = await transport.fetch('http://managed/capabilities', {
+          method: 'GET',
+        });
+        expect(capRes2.status).toBe(200);
+        expect(getProtocols).toHaveBeenCalledTimes(2);
+        expect(capturedProtocols).toEqual(['qwen-ws', 'qwen-bearer.ticket-2']);
       } finally {
         transport.dispose();
         Object.defineProperty(globalThis, 'WebSocket', {
@@ -681,6 +689,96 @@ describe('AcpWsTransport', () => {
         } else {
           Reflect.deleteProperty(globalThis, 'window');
         }
+      }
+    });
+
+    it('rejects connect cleanly with a valid WHATWG close code when initialize returns an error', async () => {
+      const originalWebSocket = globalThis.WebSocket;
+      const closeCalls: Array<{ code?: number; reason?: string }> = [];
+      class StrictCloseFakeWebSocket {
+        static readonly OPEN = 1;
+        readyState = 1;
+        onopen: (() => void) | null = null;
+        onmessage: ((event: { data: string }) => void) | null = null;
+        onclose: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+
+        constructor() {
+          queueMicrotask(() => this.onopen?.());
+        }
+
+        send(payload: string) {
+          const frame = JSON.parse(payload) as { id?: number; method?: string };
+          if (frame.method === 'initialize' && typeof frame.id === 'number') {
+            queueMicrotask(() =>
+              this.onmessage?.({
+                data: JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: frame.id,
+                  error: { code: -32602, message: 'initialize refused' },
+                }),
+              }),
+            );
+          }
+        }
+
+        close(code?: number, reason?: string) {
+          if (
+            code !== undefined &&
+            code !== 1000 &&
+            (code < 3000 || code > 4999)
+          ) {
+            throw new DOMException('invalid code', 'InvalidAccessError');
+          }
+          closeCalls.push({ code, reason });
+          // Real WebSocket implementations deliver `close` asynchronously.
+        }
+      }
+      Object.defineProperty(globalThis, 'WebSocket', {
+        configurable: true,
+        value: StrictCloseFakeWebSocket,
+      });
+
+      const transport = new AcpWsTransport('ws://managed/acp');
+      try {
+        await expect(
+          transport.fetch('http://managed/capabilities', { method: 'GET' }),
+        ).rejects.toThrow(/WebSocket initialize failed: initialize refused/);
+        expect(transport.connected).toBe(false);
+        expect(closeCalls).toEqual([
+          { code: 1000, reason: 'Initialize failed' },
+        ]);
+      } finally {
+        transport.dispose();
+        Object.defineProperty(globalThis, 'WebSocket', {
+          configurable: true,
+          value: originalWebSocket,
+        });
+      }
+    });
+
+    it('times out a stalled getProtocols hook so connect does not hang forever', async () => {
+      vi.useFakeTimers();
+      const transport = new AcpWsTransport(
+        'ws://managed/acp',
+        undefined,
+        vi.fn(async () => synthesizeResponse(404, {})),
+        {
+          getProtocols: () => new Promise<readonly string[]>(() => {}),
+        },
+      );
+      try {
+        const settled = transport
+          .fetch('http://managed/capabilities', { method: 'GET' })
+          .then(
+            () => null,
+            (err: unknown) => err,
+          );
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(await settled).toBeInstanceOf(DaemonTransportClosedError);
+      } finally {
+        transport.dispose();
+        vi.useRealTimers();
       }
     });
   });
