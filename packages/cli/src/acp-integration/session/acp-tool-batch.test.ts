@@ -54,6 +54,7 @@ type SchedulerOptions = {
   ) => void;
   isTrustedTool?: (tool: unknown) => boolean;
   readOnlyRefusalMessage?: string;
+  beforeHookContexts?: () => Promise<void>;
 };
 
 const batch = vi.hoisted(() => ({
@@ -1240,6 +1241,32 @@ describe('runAcpToolBatch', () => {
       'read-only host refusal for __name__',
     );
   });
+
+  it.each([
+    ['local', true],
+    ['managed', false],
+  ])(
+    'waits for the client before taking hook context on a %s engine: %s',
+    async (engine, waits) => {
+      batch.run = async () => ({ parts: [] });
+      const config = {
+        ...host.ctx.config,
+        getSessionExecutionEngine: () => engine,
+      };
+
+      await runAcpToolBatch(
+        { ...host, ctx: { ...host.ctx, config } } as AcpToolBatchHost,
+        {
+          requests: [read],
+          loop,
+          signal: new AbortController().signal,
+          duplicates: { handled: new Map(), responded: new Set() },
+        },
+      );
+
+      expect(batch.options.beforeHookContexts !== undefined).toBe(waits);
+    },
+  );
 });
 
 describe('startAcpSharedLoopRound streaming tool dispatch gates', () => {

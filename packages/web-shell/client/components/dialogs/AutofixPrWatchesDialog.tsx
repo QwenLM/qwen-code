@@ -44,9 +44,15 @@ import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { peekSessionCatalogSummary } from '../../session-catalog/session-catalog-store';
 import { StartAutofixPrDialog } from './StartAutofixPrDialog';
+import { PrLinkGroup, usePrGroups } from './PrLinkGroup';
+import { PrLifecycleControls } from './PrLifecycleControls';
 import styles from './AutofixPrWatchesDialog.module.css';
 
 interface AutofixPrWatchesDialogProps {
+  targetUrl?: string;
+  /** Bumped on every deep-link open, so re-opening the URL already targeted
+   * still clears the filter/query that would hide its card. */
+  targetNonce?: number;
   /** Run a prompt in a session of this Web Shell, as the scheduled-tasks
    * page runs a task: `/autofix-pr stop <n>` in the watch's own session. */
   onRunPrompt: (
@@ -83,8 +89,8 @@ const reviewLabels = {
   changes_requested: 'sidebar.sessionPrChangesRequested',
   review_required: 'sidebar.sessionPrReviewRequired',
 } as const;
-const groups = ['attention', 'fixing', 'normal', 'ended'] as const;
-type Group = (typeof groups)[number];
+const watchGroups = ['attention', 'fixing', 'normal', 'ended'] as const;
+type Group = (typeof watchGroups)[number];
 
 function watchGroup(watch: DaemonAutofixPrWatch): Group {
   if (watch.stopped || watch.ended) return 'ended';
@@ -94,7 +100,7 @@ function watchGroup(watch: DaemonAutofixPrWatch): Group {
   return phase === 'watching' ? 'normal' : 'attention';
 }
 
-interface Row {
+export interface Row {
   group: Group;
   title?: string;
   activity?: DaemonSessionPrInfo['activity'];
@@ -124,6 +130,8 @@ export function AutofixPrWatchesDialog({
   defaultWorkspaceCwd,
   workspaces,
   lockedWorkspace,
+  targetUrl,
+  targetNonce,
   onError,
 }: AutofixPrWatchesDialogProps) {
   const { t } = useI18n();
@@ -131,6 +139,13 @@ export function AutofixPrWatchesDialog({
   const { client } = useWorkspace();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Group | 'all'>('all');
+  // The page stays mounted between deep links, so a filter or needle left
+  // over from the last visit would hide the very card being navigated to.
+  useEffect(() => {
+    if (!targetUrl) return;
+    setFilter('all');
+    setQuery('');
+  }, [targetUrl, targetNonce]);
   const sharedWatches = useAutofixPrOptional();
   const workspaceList = useMemo(() => workspaces ?? [], [workspaces]);
   const isMultiWorkspace = !lockedWorkspace && workspaceList.length > 1;
@@ -180,6 +195,7 @@ export function AutofixPrWatchesDialog({
   const [tasks, setTasks] = useState<
     ReadonlyMap<string, DaemonScheduledTask[]>
   >(() => new Map());
+  const [tasksReloadTick, setTasksReloadTick] = useState(0);
   const tasksSeqRef = useRef(0);
   useEffect(() => {
     const seq = ++tasksSeqRef.current;
@@ -200,8 +216,8 @@ export function AutofixPrWatchesDialog({
     ).then((entries) => {
       if (seq === tasksSeqRef.current) setTasks(new Map(entries));
     });
-    // Again with every reload of the watches.
-  }, [actions, lists, workspaceIds]);
+    // Again with every reload of the watches or lifecycle mutation.
+  }, [actions, lists, tasksReloadTick, workspaceIds]);
 
   const rows = useMemo<Row[]>(() => {
     // A watch's task may be in any workspace of its clone: two checkouts of
@@ -424,20 +440,97 @@ export function AutofixPrWatchesDialog({
     [onOpenSession, rows, sharedWatches],
   );
 
+  const reloadLifecycle = useCallback(() => {
+    setTasksReloadTick((n) => n + 1);
+    void (sharedReload ?? localWatches.reload)();
+  }, [localWatches.reload, sharedReload]);
+
+  const controls = workspaceIds.flatMap((id, index) =>
+    (tasks.get(autofixPrWatchesKey(id)) ?? [])
+      .filter((task) => task.lifecycle?.role === 'verify')
+      .map((task) => (
+        <div key={`${autofixPrWatchesKey(id)}:${task.sessionId}:${task.id}`}>
+          {isMultiWorkspace && operable[index]?.cwd}
+          <PrLifecycleControls
+            task={task}
+            workspaceId={id}
+            reload={reloadLifecycle}
+            onError={onError}
+          />
+        </div>
+      )),
+  );
+  const prLinkWorkspaces = useMemo(
+    () => (lockedWorkspace ? [lockedWorkspace] : workspaceList),
+    [lockedWorkspace, workspaceList],
+  );
+  const {
+    groups: prGroups,
+    targetKey,
+    partial,
+    loading,
+  } = usePrGroups(
+    rows,
+    prLinkWorkspaces,
+    loaded ? lists : undefined,
+    targetUrl,
+  );
   const isEmpty =
-    loaded && !error && rows.length === 0 && unreadable.length === 0;
+    loaded &&
+    !loading &&
+    !partial &&
+    !error &&
+    prGroups.length === 0 &&
+    unreadable.length === 0 &&
+    controls.length === 0;
   const needle = query.trim().toLowerCase();
-  const matches = rows.filter(({ watch, title }) =>
-    `${watch.repo}#${watch.pr} ${title ?? ''}`.toLowerCase().includes(needle),
+  const effectiveFilter = rows.length > 0 ? filter : 'all';
+  const matchesRow = ({ watch, title }: Row) =>
+    `${watch.repo}#${watch.pr} ${title ?? ''}`.toLowerCase().includes(needle);
+  const matches = rows.filter(matchesRow);
+  const sections = watchGroups.map((group) => {
+    const items = matches.filter((row) => row.group === group);
+    const cards = prGroups.flatMap((prGroup) => {
+      const groupRows = prGroup.rows.filter(
+        (row) => matchesRow(row) && row.group === group,
+      );
+      return groupRows.length > 0 ? [{ ...prGroup, rows: groupRows }] : [];
+    });
+    return { group, items, cards };
+  });
+  const baseVisible = sections.filter(
+    ({ group, cards }) =>
+      cards.length > 0 &&
+      (effectiveFilter === 'all' || effectiveFilter === group),
   );
-  const sections = groups.map((group) => ({
-    group,
-    items: matches.filter((row) => row.group === group),
-  }));
-  const visible = sections.filter(
-    ({ group, items }) =>
-      items.length && (filter === 'all' || filter === group),
-  );
+  const visible = targetKey
+    ? [...baseVisible].sort((a, b) => {
+        const aHas = a.cards.some((c) => c.key === targetKey);
+        const bHas = b.cards.some((c) => c.key === targetKey);
+        return aHas === bHas ? 0 : aHas ? -1 : 1;
+      })
+    : baseVisible;
+  const visibleLinkOnly =
+    effectiveFilter === 'all'
+      ? prGroups.filter(
+          (prGroup) =>
+            prGroup.rows.length === 0 &&
+            (!needle || prGroup.key.toLowerCase().includes(needle)),
+        )
+      : [];
+  const targetIsLinkOnly =
+    Boolean(targetKey) &&
+    visibleLinkOnly.some((prGroup) => prGroup.key === targetKey) &&
+    !visible.some(({ cards }) => cards.some((c) => c.key === targetKey));
+  const linkOnlyCards = visibleLinkOnly.map((prGroup) => (
+    <section
+      key={prGroup.key}
+      className={styles.card}
+      data-pr-link={prGroup.key}
+    >
+      <PrLinkGroup group={prGroup} onOpenSession={onOpenSession} />
+    </section>
+  ));
 
   return (
     <div className={styles.page}>
@@ -462,6 +555,7 @@ export function AutofixPrWatchesDialog({
           {t('autofixPrWatches.loadFailed')}: {error}
         </div>
       )}
+      {controls}
       {isEmpty && (
         <div className={styles.empty}>
           <span>{t('autofixPrWatches.empty')}</span>
@@ -479,8 +573,9 @@ export function AutofixPrWatchesDialog({
           )}
         </div>
       )}
+      {partial && <div className={styles.hint}>{t('prLinks.partial')}</div>}
       <div className={styles.list}>
-        {rows.length > 0 && (
+        {(rows.length > 0 || prGroups.length > 0) && (
           <>
             <Input
               type="search"
@@ -490,184 +585,211 @@ export function AutofixPrWatchesDialog({
               onChange={(event) => setQuery(event.target.value)}
               className="min-h-11 md:min-h-9"
             />
-            <div className="flex flex-wrap gap-2">
-              {[{ group: 'all' as const, items: matches }, ...sections].map(
-                ({ group, items }) => (
-                  <Button
-                    type="button"
-                    size="sm"
-                    className="min-h-11 md:min-h-8"
-                    key={group}
-                    variant={filter === group ? 'default' : 'outline'}
-                    aria-pressed={filter === group}
-                    onClick={() => setFilter(group)}
-                  >
-                    {t(`watchManagement.${group}`)} {items.length}
-                  </Button>
-                ),
-              )}
-            </div>
-            {!visible.length && (
+            {rows.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {[{ group: 'all' as const, items: matches }, ...sections].map(
+                  ({ group, items }) => (
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="min-h-11 md:min-h-8"
+                      key={group}
+                      variant={filter === group ? 'default' : 'outline'}
+                      aria-pressed={filter === group}
+                      onClick={() => setFilter(group)}
+                    >
+                      {t(`watchManagement.${group}`)} {items.length}
+                    </Button>
+                  ),
+                )}
+              </div>
+            )}
+            {!visible.length && !visibleLinkOnly.length && (
               <div role="status" className={styles.empty}>
                 {t('watchManagement.noResults')}
               </div>
             )}
           </>
         )}
-        {visible.map(({ group, items }) => (
+        {targetIsLinkOnly && linkOnlyCards}
+        {visible.map(({ group, items, cards }) => (
           <details
             key={group}
-            open={group !== 'ended' || filter === 'ended' || !!needle}
+            open={
+              group !== 'ended' ||
+              effectiveFilter === 'ended' ||
+              !!needle ||
+              (!!targetKey && cards.some((c) => c.key === targetKey))
+            }
           >
             <summary className="cursor-pointer py-3 text-sm font-semibold">
               {t(`watchManagement.${group}`)} ({items.length})
             </summary>
             <div className={styles.list}>
-              {items.map((row) => {
-                const phase = watchPhase(row.watch);
-                // A live watch checked recently (or actively fixing) runs in an
-                // external session; merged/closed/ended/unscheduled watches are no
-                // longer running and can be cleaned up or restarted here.
-                const elsewhere =
-                  phase === 'fixing' ||
-                  (phase !== 'ended' &&
-                    phase !== 'unscheduled' &&
-                    phase !== 'merged' &&
-                    phase !== 'closed' &&
-                    row.watch.checkedRecently);
-                const isStopping =
-                  busyRow?.key === row.key && busyRow.kind === 'stop';
-                const isPrimaryBusy =
-                  busyRow?.key === row.key && busyRow.kind === 'primary';
-                const rowCanStart = canStartForRow(row);
-                const canAct =
-                  !error && (row.owner !== null || (!elsewhere && rowCanStart));
-                const isOwned = row.owner !== null;
+              {cards.map((prGroup) => (
+                <section
+                  key={prGroup.key}
+                  className={styles.card}
+                  data-pr-link={prGroup.key}
+                >
+                  <PrLinkGroup group={prGroup} onOpenSession={onOpenSession} />
+                  {prGroup.rows.map((row) => {
+                    const phase = watchPhase(row.watch);
+                    // A live watch checked recently (or actively fixing) runs in an
+                    // external session; merged/closed/ended/unscheduled watches are no
+                    // longer running and can be cleaned up or restarted here.
+                    const elsewhere =
+                      phase === 'fixing' ||
+                      (phase !== 'ended' &&
+                        phase !== 'unscheduled' &&
+                        phase !== 'merged' &&
+                        phase !== 'closed' &&
+                        row.watch.checkedRecently);
+                    const isStopping =
+                      busyRow?.key === row.key && busyRow.kind === 'stop';
+                    const isPrimaryBusy =
+                      busyRow?.key === row.key && busyRow.kind === 'primary';
+                    const rowCanStart = canStartForRow(row);
+                    const canAct =
+                      !error &&
+                      (row.owner !== null || (!elsewhere && rowCanStart));
+                    const isOwned = row.owner !== null;
 
-                const primaryAction = !canAct
-                  ? undefined
-                  : phase === 'idle' || phase === 'abandonedFix'
-                    ? {
-                        label: t('autofixPrWatches.resume'),
-                        hint: t('autofixPrWatches.resumeHint', {
-                          pr: row.watch.pr,
-                        }),
-                        busy: isPrimaryBusy,
-                        onClick: () => resumeOrRestart(row, 'resume'),
-                      }
-                    : phase === 'ended' || phase === 'unscheduled'
-                      ? {
-                          label: t('autofixPrWatches.restart'),
-                          hint: t('autofixPrWatches.restartHint', {
-                            pr: row.watch.pr,
-                          }),
-                          busy: isPrimaryBusy,
-                          onClick: () => resumeOrRestart(row, 'restart'),
-                        }
-                      : undefined;
-
-                const isCleanUpPhase =
-                  phase === 'merged' ||
-                  phase === 'closed' ||
-                  phase === 'ended' ||
-                  phase === 'unscheduled';
-                const stopActionProps = !canAct
-                  ? {}
-                  : isCleanUpPhase
-                    ? {
-                        onStop: () => stop(row),
-                        stopLabel: t('autofixPrWatches.cleanUp'),
-                        stopHint: isOwned
-                          ? t('autofixPrWatches.cleanUpHint', {
-                              pr: row.watch.pr,
-                            })
-                          : t('autofixPrWatches.cleanUpNewSessionHint', {
+                    const primaryAction = !canAct
+                      ? undefined
+                      : phase === 'idle' || phase === 'abandonedFix'
+                        ? {
+                            label: t('autofixPrWatches.resume'),
+                            hint: t('autofixPrWatches.resumeHint', {
                               pr: row.watch.pr,
                             }),
-                      }
-                    : {
-                        onStop: () => stop(row),
-                        ...(!isOwned
+                            busy: isPrimaryBusy,
+                            onClick: () => resumeOrRestart(row, 'resume'),
+                          }
+                        : phase === 'ended' || phase === 'unscheduled'
                           ? {
-                              stopHint: t(
-                                'autofixPrWatches.stopNewSessionHint',
-                                {
-                                  pr: row.watch.pr,
-                                },
-                              ),
+                              label: t('autofixPrWatches.restart'),
+                              hint: t('autofixPrWatches.restartHint', {
+                                pr: row.watch.pr,
+                              }),
+                              busy: isPrimaryBusy,
+                              onClick: () => resumeOrRestart(row, 'restart'),
                             }
-                          : {}),
-                      };
+                          : undefined;
 
-                const summaryActionProps = {
-                  ...(row.owner
-                    ? {
-                        onOpenSession: () =>
-                          onOpenSession(
-                            row.owner!,
-                            ...(row.ownerCwd !== undefined
-                              ? [row.ownerCwd]
-                              : []),
-                          ),
-                      }
-                    : {}),
-                  ...(primaryAction ? { primaryAction } : {}),
-                  ...stopActionProps,
-                };
+                    const isCleanUpPhase =
+                      phase === 'merged' ||
+                      phase === 'closed' ||
+                      phase === 'ended' ||
+                      phase === 'unscheduled';
+                    const stopActionProps = !canAct
+                      ? {}
+                      : isCleanUpPhase
+                        ? {
+                            onStop: () => stop(row),
+                            stopLabel: t('autofixPrWatches.cleanUp'),
+                            stopHint: isOwned
+                              ? t('autofixPrWatches.cleanUpHint', {
+                                  pr: row.watch.pr,
+                                })
+                              : t('autofixPrWatches.cleanUpNewSessionHint', {
+                                  pr: row.watch.pr,
+                                }),
+                          }
+                        : {
+                            onStop: () => stop(row),
+                            ...(!isOwned
+                              ? {
+                                  stopHint: t(
+                                    'autofixPrWatches.stopNewSessionHint',
+                                    {
+                                      pr: row.watch.pr,
+                                    },
+                                  ),
+                                }
+                              : {}),
+                          };
 
-                return (
-                  <div key={row.key} className={styles.card}>
-                    {row.workspaceCwd && (
-                      <div
-                        className={styles.workspace}
-                        title={row.workspaceCwd}
-                      >
-                        {workspaceLabelForCwd(row.workspaceCwd, workspaceList)}
+                    const summaryActionProps = {
+                      ...(row.owner
+                        ? {
+                            onOpenSession: () =>
+                              onOpenSession(
+                                row.owner!,
+                                ...(row.ownerCwd !== undefined
+                                  ? [row.ownerCwd]
+                                  : []),
+                              ),
+                          }
+                        : {}),
+                      ...(primaryAction ? { primaryAction } : {}),
+                      ...stopActionProps,
+                    };
+
+                    return (
+                      <div key={row.key} className="border-t pt-2">
+                        <span className={styles.hint}>
+                          {t('autofixPrWatches.rowKind')}
+                        </span>
+                        {row.workspaceCwd && (
+                          <div
+                            className={styles.workspace}
+                            title={row.workspaceCwd}
+                          >
+                            {workspaceLabelForCwd(
+                              row.workspaceCwd,
+                              workspaceList,
+                            )}
+                          </div>
+                        )}
+                        {row.title && (
+                          <strong className="text-sm [overflow-wrap:anywhere]">
+                            {row.title}
+                          </strong>
+                        )}
+                        {row.activity && (
+                          <div className={styles.hint}>
+                            {[
+                              row.activity.checks &&
+                                t(checkLabels[row.activity.checks]),
+                              row.activity.reviewDecision &&
+                                t(reviewLabels[row.activity.reviewDecision]),
+                              t('sidebar.sessionPrUpdatedAt', {
+                                time: formatRelativeTime(
+                                  row.activity.observedAt,
+                                  t,
+                                ),
+                              }),
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </div>
+                        )}
+                        <AutofixPrWatchSummary
+                          expanded
+                          watch={row.watch}
+                          showPr
+                          stopping={isStopping}
+                          actionsDisabled={busyRow !== null}
+                          outsideDaemon={!row.owner && elsewhere}
+                          {...summaryActionProps}
+                        />
+                        {!row.owner && !elsewhere && !rowCanStart && (
+                          <div className={styles.hint}>
+                            {t('autofixPrWatches.noOwner', {
+                              pr: row.watch.pr,
+                            })}
+                          </div>
+                        )}
                       </div>
-                    )}
-                    {row.title && (
-                      <strong className="text-sm [overflow-wrap:anywhere]">
-                        {row.title}
-                      </strong>
-                    )}
-                    {row.activity && (
-                      <div className={styles.hint}>
-                        {[
-                          row.activity.checks &&
-                            t(checkLabels[row.activity.checks]),
-                          row.activity.reviewDecision &&
-                            t(reviewLabels[row.activity.reviewDecision]),
-                          t('sidebar.sessionPrUpdatedAt', {
-                            time: formatRelativeTime(
-                              row.activity.observedAt,
-                              t,
-                            ),
-                          }),
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </div>
-                    )}
-                    <AutofixPrWatchSummary
-                      expanded
-                      watch={row.watch}
-                      showPr
-                      stopping={isStopping}
-                      actionsDisabled={busyRow !== null}
-                      outsideDaemon={!row.owner && elsewhere}
-                      {...summaryActionProps}
-                    />
-                    {!row.owner && !elsewhere && !rowCanStart && (
-                      <div className={styles.hint}>
-                        {t('autofixPrWatches.noOwner', { pr: row.watch.pr })}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+                    );
+                  })}
+                </section>
+              ))}
             </div>
           </details>
         ))}
+        {!targetIsLinkOnly && linkOnlyCards}
         {unreadable.map((entry) => (
           <div key={`unreadable:${entry.pr}`} className={styles.loadError}>
             {t('autofixPrWatches.unreadable', {
