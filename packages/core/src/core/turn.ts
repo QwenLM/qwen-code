@@ -842,6 +842,7 @@ export class Turn {
     private readonly isSessionTurn?: boolean,
     private readonly ledgerTurnKey?: string,
     private readonly retractToolCallsOnRetry?: boolean,
+    private readonly deliveredNotificationTurn?: boolean,
   ) {
     this.goalContext = goalContext ? { ...goalContext } : undefined;
   }
@@ -880,6 +881,9 @@ export class Turn {
           : {}),
         ...(this.isExplicitRetry ? { isExplicitRetry: true } : {}),
         ...(this.ledgerTurnKey ? { ledgerTurnKey: this.ledgerTurnKey } : {}),
+        ...(this.deliveredNotificationTurn
+          ? { deliveredNotificationTurn: true }
+          : {}),
       };
       const responseStream = prepared
         ? await this.chat.sendPreparedMessageStream(

@@ -38,6 +38,7 @@ import {
   clearApiHistoryDirectoryContext,
   getApiHistoryPromptId,
   isApiHistoryDirectoryContext,
+  markApiHistoryDeliveredNotificationTurn,
   markApiHistoryPrompt,
   markApiHistoryDirectoryContext,
 } from '../utils/api-history-metadata.js';
@@ -516,6 +517,7 @@ export class SessionApiHistoryAccumulator {
    * can never drift out of alignment.
    */
   private systemNotificationFlags: boolean[] = [];
+  private notificationIndexByTaskId = new Map<string, number>();
   private pendingBackgroundNotifications = new Map<string, ChatRecord>();
   private compressionCandidate: unknown;
   private completedToolCallIds = new Set<string>();
@@ -542,7 +544,26 @@ export class SessionApiHistoryAccumulator {
       }
       if (record.subtype === 'background_notification_delivery') {
         const taskId = getBackgroundNotificationReplayTaskId(record);
-        if (taskId) this.pendingBackgroundNotifications.delete(taskId);
+        if (taskId) {
+          this.pendingBackgroundNotifications.delete(taskId);
+          const payload = record.systemPayload as
+            | BackgroundNotificationDeliveryRecordPayload
+            | undefined;
+          if (payload?.deliveredTurn === true) {
+            const entryIndex = this.notificationIndexByTaskId.get(taskId);
+            if (
+              entryIndex !== undefined &&
+              entryIndex < this.history.length &&
+              entryIndex < this.systemNotificationFlags.length
+            ) {
+              this.systemNotificationFlags[entryIndex] = false;
+              markApiHistoryDeliveredNotificationTurn(
+                this.history[entryIndex]!,
+              );
+            }
+            this.notificationIndexByTaskId.delete(taskId);
+          }
+        }
         return;
       }
       if (record.subtype === 'permission_context_snapshot') {
@@ -638,6 +659,7 @@ export class SessionApiHistoryAccumulator {
       // Compressed history is raw `Content[]` with no source record behind it,
       // so no entry can claim the authoritative notification stamp.
       this.systemNotificationFlags = this.history.map(() => false);
+      this.notificationIndexByTaskId.clear();
       this.completedToolCallIds = new Set(
         Array.isArray(payload.completedToolCallIds)
           ? payload.completedToolCallIds.filter((toolCallId) =>
@@ -649,15 +671,23 @@ export class SessionApiHistoryAccumulator {
       // omits them. Reopening must recover them because the live queue is gone.
       if (!this.options.recoverPendingNotifications)
         this.pendingBackgroundNotifications.clear();
-      for (const notification of this.pendingBackgroundNotifications.values()) {
+      for (const [
+        taskId,
+        notification,
+      ] of this.pendingBackgroundNotifications.entries()) {
+        const lengthBeforeReplay = this.history.length;
         appendApiHistoryRecord(
           this.history,
           notification,
           this.completedToolCallIds,
         );
-        this.systemNotificationFlags.push(
-          isSystemNotificationRecord(notification),
-        );
+        if (this.history.length > lengthBeforeReplay) {
+          const isCold = isSystemNotificationRecord(notification);
+          this.systemNotificationFlags.push(isCold);
+          if (isCold) {
+            this.notificationIndexByTaskId.set(taskId, this.history.length - 1);
+          }
+        }
       }
       this.lastMaterialRecord = undefined;
       return;
@@ -699,7 +729,24 @@ export class SessionApiHistoryAccumulator {
     // A `mid_turn_user_message` merges into the previous entry instead of
     // pushing; only a real append gets a flag, so the two arrays stay aligned.
     if (this.history.length > lengthBeforeAppend) {
-      this.systemNotificationFlags.push(isSystemNotificationRecord(record));
+      const isColdNotification = isSystemNotificationRecord(record);
+      this.systemNotificationFlags.push(isColdNotification);
+      if (isColdNotification) {
+        const taskId = (
+          record.systemPayload as NotificationRecordPayload | undefined
+        )?.backgroundTask?.taskId;
+        if (typeof taskId === 'string' && taskId) {
+          this.notificationIndexByTaskId.set(taskId, this.history.length - 1);
+        }
+      } else if (
+        record.provenance === 'system' &&
+        record.subtype === 'notification' &&
+        record.deliveredTurn === true
+      ) {
+        markApiHistoryDeliveredNotificationTurn(
+          this.history[this.history.length - 1]!,
+        );
+      }
     }
     this.lastMaterialRecord = record;
   }

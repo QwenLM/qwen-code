@@ -1758,6 +1758,17 @@ describe('ChatRecordingService', () => {
         parentUuid: notificationId,
         systemPayload: { taskId: workerTask.taskId },
       });
+      expect(
+        Object.hasOwn(written(1).systemPayload ?? {}, 'deliveredTurn'),
+      ).toBe(false);
+
+      svc.recordBackgroundNotificationDelivery(workerTask.taskId, true);
+      await svc.flush();
+      expect(written(2)).toMatchObject({
+        type: 'system',
+        subtype: 'background_notification_delivery',
+        systemPayload: { taskId: workerTask.taskId, deliveredTurn: true },
+      });
     });
 
     it('rejects instead of acknowledging an inactive recorder', async () => {

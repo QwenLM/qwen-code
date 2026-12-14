@@ -11463,6 +11463,7 @@ export class Session implements SessionContext {
        * rotate the live turn's ledger key nor read or write its marks (P2).
        */
       isSessionTurn?: boolean;
+      deliveredNotificationTurn?: boolean;
     } = {},
   ): Promise<AutoCompressionSendResult> {
     const llmClient = this.config.getLlmClient()!;
@@ -11708,6 +11709,9 @@ export class Session implements SessionContext {
           // is what keeps this to one owner per send.
           ...(options.suppressedHookContext
             ? { suppressedHookContext: options.suppressedHookContext }
+            : {}),
+          ...(options.deliveredNotificationTurn
+            ? { deliveredNotificationTurn: true }
             : {}),
         },
       );
@@ -15064,34 +15068,52 @@ export class Session implements SessionContext {
           }
           const recorder = this.config.getChatRecordingService();
           const recordedHere = recorder && item.recordedBy === recorder;
-          if (!recordedHere) {
-            if (droppedSummary) {
+          let notificationRecorded = false;
+          const recordNotificationTurn = (deliveredTurn: boolean): void => {
+            if (notificationRecorded) return;
+            notificationRecorded = true;
+            if (!recordedHere) {
+              if (droppedSummary) {
+                recordUserTurn(this.config, {
+                  kind: 'notification',
+                  message: [{ text: droppedSummary.modelText }],
+                  displayText: droppedSummary.displayText,
+                  ...(deliveredTurn ? { deliveredTurn: true } : {}),
+                });
+              }
               recordUserTurn(this.config, {
                 kind: 'notification',
-                message: [{ text: droppedSummary.modelText }],
-                displayText: droppedSummary.displayText,
+                message: [{ text: item.modelText }],
+                displayText: item.displayText,
+                backgroundTask: {
+                  taskId: item.taskId,
+                  sourceTurnId: item.sourceTurnId,
+                  status: item.status,
+                  kind: item.kind,
+                  toolUseId: item.toolUseId,
+                  ...item.structured,
+                },
+                ...(deliveredTurn ? { deliveredTurn: true } : {}),
               });
+            } else {
+              if (droppedSummary) {
+                recordUserTurn(this.config, {
+                  kind: 'notification',
+                  message: [{ text: droppedSummary.modelText }],
+                  displayText: droppedSummary.displayText,
+                  ...(deliveredTurn ? { deliveredTurn: true } : {}),
+                });
+              }
+              if (deliveredTurn) {
+                recorder.recordBackgroundNotificationDelivery(
+                  item.taskId,
+                  true,
+                );
+              } else {
+                recorder.recordBackgroundNotificationDelivery(item.taskId);
+              }
             }
-            recordUserTurn(this.config, {
-              kind: 'notification',
-              message: [{ text: item.modelText }],
-              displayText: item.displayText,
-              backgroundTask: {
-                taskId: item.taskId,
-                sourceTurnId: item.sourceTurnId,
-                status: item.status,
-                kind: item.kind,
-                toolUseId: item.toolUseId,
-                ...item.structured,
-              },
-            });
-          } else if (droppedSummary) {
-            recordUserTurn(this.config, {
-              kind: 'notification',
-              message: [{ text: droppedSummary.modelText }],
-              displayText: droppedSummary.displayText,
-            });
-          }
+          };
 
           const notificationReminders =
             await this.#buildInitialSystemReminders();
@@ -15107,10 +15129,6 @@ export class Session implements SessionContext {
               ...notificationParts,
             ],
           };
-          // Both loops keep this message in history if cancelled after admission.
-          if (recordedHere) {
-            recorder.recordBackgroundNotificationDelivery(item.taskId);
-          }
           // `experimental.unifiedAgentLoop`: the turn's rounds go through
           // `LlmClient` as a Notification send. The session keeps the
           // notification's record and reminders, and shows each response
@@ -15131,6 +15149,9 @@ export class Session implements SessionContext {
                 backgroundResponse: emitBackgroundResponse,
               },
               label: 'background notification',
+              onMessageKept: (sent) => {
+                recordNotificationTurn(sent);
+              },
             });
             await finishBackgroundNotificationTurn(
               ac.signal.aborted ? 'cancelled' : result.stopReason,
@@ -15147,6 +15168,7 @@ export class Session implements SessionContext {
             if (ac.signal.aborted) {
               this.todoStopGuard.suspend();
               this.#preserveUnsentMessageHistory(nextMessage, true);
+              if (isFirstRound) recordNotificationTurn(false);
               await finishBackgroundNotificationTurn('cancelled', true);
               return;
             }
@@ -15160,6 +15182,7 @@ export class Session implements SessionContext {
             let responseText = '';
             const streamStartTime = Date.now();
 
+            const wasFirstRound = isFirstRound;
             const sendResult = await this.#sendMessageStreamWithAutoCompression(
               promptId,
               nextMessage.parts ?? [],
@@ -15167,21 +15190,25 @@ export class Session implements SessionContext {
               // A background notification is not the live session turn: keep it
               // out of the foreground ledger for the whole notification loop,
               // including tool and stop-hook continuations (P2).
-              { isSessionTurn: false, newTurn: isFirstRound },
+              {
+                isSessionTurn: false,
+                newTurn: isFirstRound,
+                ...(isFirstRound ? { deliveredNotificationTurn: true } : {}),
+              },
             );
             isFirstRound = false;
             if (!sendResult.responseStream) {
               this.todoStopGuard.suspend();
-              this.#preserveUnsentMessageHistory(
-                nextMessage,
-                sendResult.stopReason === 'cancelled',
-              );
+              const preserveFull = sendResult.stopReason === 'cancelled';
+              this.#preserveUnsentMessageHistory(nextMessage, preserveFull);
+              if (wasFirstRound && preserveFull) recordNotificationTurn(false);
               await finishBackgroundNotificationTurn(
                 sendResult.stopReason,
                 true,
               );
               return;
             }
+            if (wasFirstRound) recordNotificationTurn(true);
 
             const responseStream = sendResult.responseStream;
             const requestRouteKey = sendResult.requestRouteKey;
