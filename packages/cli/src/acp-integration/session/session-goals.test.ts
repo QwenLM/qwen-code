@@ -242,25 +242,28 @@ describe('Session', () => {
     );
 
     it('revokes approval when Plan mode begins during runtime loading', async () => {
-      // The shared loop's client also loads the Goal runtime each round, so
-      // the third load below is the tool's, not the settlement's.
-      pinLegacyLoop();
       useRealApprovalState();
+      const runtime = mockGoalRuntime as unknown as core.GoalRuntime;
+      // The client loads the runtime in each of the two rounds and the tool
+      // in its confirmation and execution, so the fifth load is the
+      // settlement's.
       vi.mocked(mockConfig.getGoalRuntimeReady)
         .mockReset()
-        .mockResolvedValueOnce(mockGoalRuntime as unknown as core.GoalRuntime)
-        .mockResolvedValueOnce(mockGoalRuntime as unknown as core.GoalRuntime)
+        .mockResolvedValueOnce(runtime)
+        .mockResolvedValueOnce(runtime)
+        .mockResolvedValueOnce(runtime)
+        .mockResolvedValueOnce(runtime)
         .mockImplementationOnce(async () => {
           await session.setMode({
             sessionId: 'test-session-id',
             modeId: 'plan',
           });
-          return mockGoalRuntime as unknown as core.GoalRuntime;
+          return runtime;
         });
 
       await prompt();
 
-      expect(mockConfig.getGoalRuntimeReady).toHaveBeenCalledTimes(3);
+      expect(mockConfig.getGoalRuntimeReady).toHaveBeenCalledTimes(5);
       expect(mockGoalRuntime.dispatch).not.toHaveBeenCalled();
     });
 
@@ -330,8 +333,7 @@ describe('Session', () => {
       expect(mockToolRegistry.unrevealDeferredTool).not.toHaveBeenCalled();
     });
 
-    it('applies an approved proposal when a sibling permission is rejected', async () => {
-      pinLegacyLoop();
+    it('cancels an approved proposal with its batch when a sibling permission is rejected', async () => {
       mockChat.sendMessageStream = vi
         .fn()
         .mockResolvedValueOnce(
@@ -374,10 +376,20 @@ describe('Session', () => {
         });
 
       await expect(prompt()).resolves.toEqual({ stopReason: 'end_turn' });
-      expect(mockGoalRuntime.dispatch).toHaveBeenCalledWith({
-        action: 'create',
-        objective,
-      });
+      // Every permission is asked before the batch runs, and a rejected one
+      // cancels the rest of the batch.
+      expect(mockClient.requestPermission).toHaveBeenCalledTimes(2);
+      expect(mockClient.sessionUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          update: expect.objectContaining({
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'goal-proposal',
+            status: 'failed',
+          }),
+        }),
+      );
+      expect(mockGoalRuntime.dispatch).not.toHaveBeenCalled();
+      expect(pending).toBeUndefined();
     });
 
     it.each(['reject', 'cancel'] as const)(
@@ -440,21 +452,23 @@ describe('Session', () => {
     });
 
     it('does not apply after cancellation while the Goal runtime loads', async () => {
-      pinLegacyLoop();
+      const runtime = mockGoalRuntime as unknown as core.GoalRuntime;
       let finishRuntimeLoad!: () => void;
       const runtimeLoad = new Promise<core.GoalRuntime>((resolve) => {
-        finishRuntimeLoad = () =>
-          resolve(mockGoalRuntime as unknown as core.GoalRuntime);
+        finishRuntimeLoad = () => resolve(runtime);
       });
+      // The fifth load is the settlement's (see the Plan mode case above).
       vi.mocked(mockConfig.getGoalRuntimeReady)
         .mockReset()
-        .mockResolvedValueOnce(mockGoalRuntime as unknown as core.GoalRuntime)
-        .mockResolvedValueOnce(mockGoalRuntime as unknown as core.GoalRuntime)
+        .mockResolvedValueOnce(runtime)
+        .mockResolvedValueOnce(runtime)
+        .mockResolvedValueOnce(runtime)
+        .mockResolvedValueOnce(runtime)
         .mockReturnValueOnce(runtimeLoad);
 
       const result = prompt();
       await vi.waitFor(() =>
-        expect(mockConfig.getGoalRuntimeReady).toHaveBeenCalledTimes(3),
+        expect(mockConfig.getGoalRuntimeReady).toHaveBeenCalledTimes(5),
       );
       expect(mockConfig.setPendingGoalProposal).toHaveBeenCalledOnce();
       await session.cancelPendingPrompt();

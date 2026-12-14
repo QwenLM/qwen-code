@@ -18,7 +18,7 @@
 .container {
   position: relative;
   container-type: inline-size;
-  border-radius: 12px;
+  border-radius: 16px;
   margin: 0;
   cursor: text;
   --chat-editor-min-height: 116px;
@@ -207,12 +207,20 @@
 
 .container:focus-within .content,
 .container[data-at-panel-open] .content {
-  border-color: var(--chat-editor-accent-color);
+  border-color: color-mix(
+    in srgb,
+    var(--chat-editor-accent-color) 72%,
+    var(--foreground)
+  );
 }
 
 @supports (selector(:has(*))) {
   .container:has([aria-expanded='true']) .content {
-    border-color: var(--chat-editor-accent-color);
+    border-color: color-mix(
+      in srgb,
+      var(--chat-editor-accent-color) 72%,
+      var(--foreground)
+    );
   }
 }
 
@@ -1537,11 +1545,11 @@
   min-width: 0;
   align-items: center;
   gap: 4px;
-  margin-top: -12px;
-  padding: 18px 4px 6px;
+  margin-top: -16px;
+  padding: 22px 4px 6px;
   border: 1px solid color-mix(in srgb, var(--agent-gray-200) 70%, transparent);
   border-top: none;
-  border-radius: 0 0 12px 12px;
+  border-radius: 0 0 16px 16px;
   background: color-mix(in srgb, var(--muted) 75%, transparent);
 }
 
@@ -2828,8 +2836,17 @@
 
 .editorShell[data-web-shell-composer-variant='default']
   :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn)
-  .toolBtnText {
+  .toolBtnText,
+.editorShell[data-web-shell-composer-variant='default']
+  :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn).toolBtnCompact {
   color: color-mix(in srgb, var(--foreground) 76%, var(--background));
+}
+
+.editorShell[data-web-shell-composer-variant='default']
+  :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn).toolBtnCompact:not(
+    :disabled
+  ):not([data-disabled]):hover {
+  color: var(--chat-editor-text-primary);
 }
 
 .editorShell[data-web-shell-composer-variant='default']
@@ -3508,19 +3525,10 @@
 }
 
 .welcome .container {
-  border-radius: 16px;
   --chat-editor-text-dimmed: color-mix(
     in srgb,
     var(--foreground) 62%,
     var(--background)
-  );
-}
-
-.welcome .container:focus-within:not([data-image-drag-active]) .content {
-  border-color: color-mix(
-    in srgb,
-    var(--chat-editor-accent-color) 72%,
-    var(--foreground)
   );
 }
 
@@ -3861,8 +3869,8 @@
   flex-wrap: nowrap;
   overflow-x: auto;
   scrollbar-width: none;
-  margin-top: -10px;
-  padding: 12px 6px 2px;
+  margin-top: -14px;
+  padding: 16px 6px 2px;
 }
 
 .editorShell[data-web-shell-mobile-composer] .contextRow::-webkit-scrollbar {
@@ -3967,10 +3975,19 @@
     .mobileEditingActions[data-idle='true']:not(:has(:focus-visible)) {
     align-self: flex-end;
     position: relative;
-    margin: 4px 0 -48px;
+    margin: -5px 0 -39px;
     padding: 0;
     height: 44px;
     flex: none;
+
+    & .mobileEditingKeys,
+    & .mobileEditingTail {
+      gap: 0;
+    }
+
+    & .mobileEditingTail {
+      margin-inline-start: 0;
+    }
 
     & .mobileEditingKeys > button:not([data-web-shell-mobile-history]),
     & .mobileKeyboardPlaceholder {
@@ -3981,13 +3998,21 @@
       min-width: 44px;
     }
 
+    & .mobileEditingActionBtn::before {
+      inset: -4px 0;
+    }
+
     & ~ .inputRow .editorArea {
-      margin-inline-end: 140px;
+      margin-inline-end: 88px;
 
       & .mobileTextarea::placeholder {
         white-space: nowrap;
         text-overflow: ellipsis;
       }
+    }
+
+    &:has([data-web-shell-mobile-collapse-composer]) ~ .inputRow .editorArea {
+      margin-inline-end: 132px;
     }
   }
 }
