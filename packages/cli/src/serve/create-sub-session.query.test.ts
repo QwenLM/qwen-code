@@ -120,7 +120,7 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
       ...(opts?.held
         ? {
             blockAfterEvents: true,
-            events: () => [] as ReturnType<typeof chunk>[],
+            events: () => [] as Array<ReturnType<typeof chunk>>,
           }
         : {}),
     });
