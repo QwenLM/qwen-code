@@ -391,7 +391,7 @@ describe('fetchGitHubPullRequests', () => {
         '--limit',
         '500',
         '--json',
-        'number,url,headRefName,state',
+        'number,url,headRefName,baseRefName,state',
       ],
       expect.objectContaining({ cwd: dir }),
       expect.any(Function),
@@ -1619,7 +1619,7 @@ describe('fetchGitHubPullRequestView', () => {
         'view',
         url,
         '--json',
-        'url,title,headRefOid,mergeable,mergeStateStatus,isDraft,reviewDecision,state,statusCheckRollup',
+        'url,title,headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,isDraft,reviewDecision,state,statusCheckRollup',
       ],
       expect.objectContaining({
         cwd: tmp.dir,
@@ -1658,7 +1658,7 @@ describe('fetchGitHubPullRequestView', () => {
       'view',
       expected,
       '--json',
-      'url,title,headRefOid,mergeable,mergeStateStatus,isDraft,reviewDecision,state,statusCheckRollup',
+      'url,title,headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,isDraft,reviewDecision,state,statusCheckRollup',
     ]);
   });
 

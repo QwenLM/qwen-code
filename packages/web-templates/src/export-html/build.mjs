@@ -184,7 +184,23 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // +2,530 over main alone (2,198,643, CSS 1,958,414), with zero transcript
 // component additions and FORBIDDEN_DOCUMENT_INPUTS passing. Re-track with the
 // same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_201_173;
+// Sub-session stack view + base + lifecycle merged onto main 81b256a5e1.
+// Main alone measured 2,197,844 JS bytes (its row below); the merged tree
+// measures 2,198,703 on this host's Node 22.23.3, component CSS 1,958,696.
+// The +859 is the catalog store's session-scoped workspace-page peek plus the
+// stack catalog keys that survive the transcript stub — all stack view and
+// lifecycle copy stays behind the stub. Re-tracked to the merged measurement
+// with the same 713 / 1,713 byte margins; re-measure in CI before trusting it.
+// Merging main 093cea32b9 (which carries #20296's sub-session stack, #20370's
+// CI fixture split and #20424's ratchet pin correction) into this PR-link
+// branch measures 2,201,233 injected JS bytes on Node 22 (component CSS
+// 1,958,761): +60 over this branch's prior 2,201,173 and +2,530 over the
+// 2,198,703 that #20296 recorded for its own merge. Main alone was not
+// re-measured this round, so those two deltas are against the parents'
+// recorded rows, not a fresh main-only build. The conflict here was adjacent
+// ledger rows plus the pin; both rows are kept and the pin follows the
+// measurement. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_201_233;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

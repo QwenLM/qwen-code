@@ -19,6 +19,7 @@ import {
   SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH,
   SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT,
   SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH,
+  SESSION_PR_REF_NAME_MAX_LENGTH,
   type SessionPrCommentActivity,
   type SessionPrMergeStateStatus,
   type SessionPrReviewDecision,
@@ -76,6 +77,9 @@ export interface PrWatchState {
   state?: 'open' | 'merged' | 'closed';
   title?: string;
   headSha?: string;
+  /** The PR's head and base branches; the base names a stacked PR's upstream. */
+  headRefName?: string;
+  baseRefName?: string;
   isDraft?: boolean;
   checks?: 'passing' | 'failing' | 'pending' | 'none';
   failingChecks?: string[];
@@ -344,6 +348,18 @@ export function parsePrWatchState(
   if (state.headSha !== undefined && !isNonEmptyString(state.headSha)) {
     return null;
   }
+  if (
+    state.headRefName !== undefined &&
+    !isSafeText(state.headRefName, SESSION_PR_REF_NAME_MAX_LENGTH)
+  ) {
+    return null;
+  }
+  if (
+    state.baseRefName !== undefined &&
+    !isSafeText(state.baseRefName, SESSION_PR_REF_NAME_MAX_LENGTH)
+  ) {
+    return null;
+  }
   if (state.isDraft !== undefined && typeof state.isDraft !== 'boolean') {
     return null;
   }
@@ -513,6 +529,12 @@ export function parsePrWatchState(
     ...(state.state !== undefined ? { state: state.state } : {}),
     ...(state.title !== undefined ? { title: state.title } : {}),
     ...(state.headSha !== undefined ? { headSha: state.headSha } : {}),
+    ...(state.headRefName !== undefined
+      ? { headRefName: state.headRefName }
+      : {}),
+    ...(state.baseRefName !== undefined
+      ? { baseRefName: state.baseRefName }
+      : {}),
     ...(state.isDraft !== undefined ? { isDraft: state.isDraft } : {}),
     ...(state.checks !== undefined ? { checks: state.checks } : {}),
     ...(state.failingChecks !== undefined
