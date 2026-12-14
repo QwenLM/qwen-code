@@ -140,6 +140,9 @@ export const RU_PART2: Record<
   'artifact.previewFailed': (v) =>
     `Не удалось загрузить предпросмотр: ${v?.message ?? ''}`,
   'artifact.showSource': 'Показать исходник',
+  'artifact.field.turn': 'Ход',
+  'artifact.field.revision': 'Версия',
+  'artifact.field.content': 'Содержимое',
   'common.na': 'н/д',
   'common.server': 'Сервер',
   'common.agent': 'Агент',

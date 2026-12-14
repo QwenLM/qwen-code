@@ -10,11 +10,8 @@ import { renderHook, act } from '@testing-library/react';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import {
-  ApprovalMode,
-  type Config,
-  type MCPServerConfig,
-} from '@qwen-code/qwen-code-core';
+import type { Config, MCPServerConfig } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { useMcpApproval } from './useMcpApproval.js';
 import { McpApprovalChoice } from '../components/mcp/MCPServerApprovalDialog.js';
 import { appEvents, AppEvent } from '../../utils/events.js';
