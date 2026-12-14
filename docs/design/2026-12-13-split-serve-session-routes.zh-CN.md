@@ -11,7 +11,7 @@
 
 ## 问题背景
 
-`packages/cli/src/serve/routes/session.ts` 是一个 14,180 行的生产模块，远超文件体积守卫的 5,000 行硬上限与 2,000 行软目标。尽管此前已陆续抽出 16 个较小的 `session-*.ts` 辅助与子路由文件，核心函数 `registerSessionRoutes()` 仍长达约 13,490 行，在单个函数体内注册了 132 条 Express 路由（含嵌套子注册器）并包裹约 2,000 行闭包辅助函数。
+`packages/cli/src/serve/routes/session.ts` 是一个 14,180 行的生产模块，远超文件体积守卫的 5,000 行硬上限与 2,000 行软目标。尽管此前已陆续抽出 18 个较小的辅助与子路由文件（按上述基线提交统计 `packages/cli/src/serve/routes/` 下匹配 `session-*.ts` 的非测试文件），核心函数 `registerSessionRoutes()` 仍长达约 13,490 行，在单个函数体内注册了 132 条 Express 路由（含嵌套子注册器）并包裹约 2,000 行闭包辅助函数。
 
 由于大量 daemon 会话功能与修复 PR 都会改动此文件，它会持续膨胀。在本设计启动时生效的静态清单守卫下，上限只降不升，日常 PR 频繁在 `Lint & Static` 撞门禁，被迫反复做零星应急抽离（例如 `#20305` 及随后补导入的 `#20290`）。上游其后已用 diff-scoped 守卫取代该清单（`#20461`），改为按 PR 增量计费；本设计要解决的结构问题不变。
 
@@ -59,7 +59,7 @@
    - `session/worktree-ownership-routes.ts`：`createWorktreeOwnershipTargetResolver` 以及 `POST /session/:id/worktree-reset`、`POST /session/:id/worktree-restore`、`POST /session/:id/worktree-branch`。
    - `session/worktree-handoff-routes.ts`：`POST /session/:id/worktree-handoff` 及其 `HANDOFF_RESTORE_NOTE_*` 常量（直接从 `worktree-ownership-routes.ts` 复用 `createWorktreeOwnershipTargetResolver`）。
    - `session/transcript-routes.ts`：私有 cursor 编解码缓存、`redactSdkSurfaceEvent`、`readDaemonLocalTranscriptPage`、`handleSessionExport`、`workspaceTranscriptCursorExceedsLimit`、嵌套的 `registerAgentTranscriptRoute`，以及 11 条路由（export 3、transcript 2、agent-transcript 1、tool-calls 1、turn-hooks 2、turn-index 2）。它复用 `server/request-helpers.ts` 的共享 `withRequestAbortSignal`，不再自行定义。
-   - `packages/cli/src/serve/routes/session-route-table.test.ts`：路由表黄金顺序守卫单测，逐条钉住全部 132 条路由的顺序、handler 数量、`mutate` 模式（`none` / `default` / `strict`），以及每个 `mutate` 守卫都是首个 handler。
+   - `packages/cli/src/serve/routes/session-route-table.test.ts`：路由表黄金顺序守卫单测，逐条钉住全部 132 条路由的顺序、handler 数量、`mutate` 模式（`none` / `default` / `strict`）、handler 名字链，以及每个 `mutate` 守卫都是首个 handler。
 
 2. **PR 2（计划中）**：`session/topology-routes.ts`（`move`、`subagents`、`branch`、`side-task`、`fork`、`sub-sessions`、`cd`、`retirements`）与 `session/discovery-recovery-routes.ts`（`sessions`、`sessions/search`、`live-state`、`sessions/recovery`、`recovery/continue`、`session-info`，内置私有 `restartRecoveryCache`）。
 3. **PR 3（计划中）**：`session/prompt-attachment-routes.ts`（`attachment-uploads`、`attachments`、`prompt`、`generate`、`heartbeat`、`detach`、`cancel`，内置私有 `skillPreparations`）、`session/artifact-routes.ts`（`artifact-library`、`/session/:id/artifacts/*`，内置私有 `workspaceArtifactCaches`）与 `session/inspection-routes.ts`（`status`、`context`、`context-usage`、`stats`、`supported-commands`、`tasks`、`agents`、`agent-trace`、`saved-workflows`、`lsp`、`mcp-app`、`generated-ui`、`resources`、`hooks`、`sources`、`goal`、`continue`）。
@@ -82,8 +82,8 @@
 
 PR 1 及后续每个拆分 PR 均须满足：
 
-1. `packages/cli/src/serve/routes/session-route-table.test.ts` 通过。它读取 Express router stack（而非包装 `app.<verb>` 调用），因此能观测到全部注册形态，并按顺序钉住 132 条 `(method, path, handlers, mutate)` 元组、每条路由各自独立的终止 handler、每个 `mutate` 守卫均注册在首位，以及两处 `*ForTesting` 导出。守卫位置与守卫存在性分开断言，因为 `withOwnerMutableSession` 这类包装返回的是不调用 `next()` 的两参 handler：守卫被移到其后就永不执行，而元组保持不变。fixture 的出处记录在测试文件中：它由 `ab4b5d675d7d` 上拆分前的单体推导而来，并在每次同步 main 后按 router stack 重新推导（当前 132 条，含 main 新增的 `turn-chapter-title` 路由），每次都拆分前的表一致。此后一次绿运行证明的是 head == fixture，并不会每次重新推导基线。它也不对匿名 handler 函数体做指纹，因此把两个不同的内联 handler 在路径之间对调不在其覆盖范围内。
+1. `packages/cli/src/serve/routes/session-route-table.test.ts` 通过。它读取 Express router stack（而非包装 `app.<verb>` 调用），因此能观测到全部注册形态，并按顺序钉住 132 条 `(method, path, handlers, mutate, chain)` 元组、每条路由各自独立的终止 handler、每个 `mutate` 守卫均注册在首位，以及两处 `*ForTesting` 导出。守卫位置与守卫存在性分开断言，因为 `withOwnerMutableSession` 这类包装返回的是不调用 `next()` 的两参 handler：守卫被移到其后就永不执行，而前四列保持不变。`chain` 列是该路由上每个 handler 的 `Function.name` 以 `|` 连接（匿名的记为 `<anon>`），因此同元数的中间件替换也会被捕获：两个 owner 作用域返回形状相同的 handler，但在归档协调与 generation 守卫上行为不同，故在构造处分别命名（`ownerMutableHandler`、`ownerReadHandler`），二者互换会改变该行。对匿名内联 handler 改名或替换仍不在其覆盖范围内。fixture 的出处记录在测试文件中：它最初由 `ab4b5d675d7d` 上拆分前的单体推导而来，此后每次同步 main 都按 router stack 重新推导，并只增补 main 在该基线之后新增的路由（当前为 `turn-chapter-title`，使表达到 132 条）。因此它与拆分前的表一致的是**基线上已存在的那些路由**，而非逐行相等——`turn-chapter-title` 在 `ab4b5d675d7d` 上并不存在。此后一次绿运行证明的是 head == fixture，并不会每次重新推导基线。
 2. 既有路由单测套件未经修改直接通过：`session-worktree-reset.test.ts`、`session-worktree-restore.test.ts`、`session-worktree-branch.test.ts`、`session-worktree-handoff.test.ts`、`session-worktree-custom-root.test.ts`、`session-persisted-index-trust.test.ts`、`session-pr-refresh-route.test.ts`、`session-telemetry.test.ts`、`multi-workspace-sessions.test.ts`、`server/session-list-worktree-workspace.test.ts` 与 `server/telemetry-catalog.test.ts`。
 3. 全仓 `npm run build && npm run typecheck` 零报错通过。
-4. `node scripts/ts-file-size-ratchet.mjs --base origin/main --head HEAD` 与 `npx vitest run --config ./scripts/tests/vitest.config.ts scripts/tests/ts-file-size-ratchet.test.js` 通过。该守卫已改为 diff-scoped（`#20461` 删除了静态清单），因此计分的是本 PR 自身的增量：会话路由模块缩小，且所有新增模块均低于 1,500 行。必须显式传 base——刚合并过 main 的分支若用默认 merge-base，会把合并带入的上游改动算成本 PR 的。
+4. `node scripts/ts-file-size-ratchet.mjs --base origin/main --head HEAD` 与 `npx vitest run --config ./scripts/tests/vitest.config.ts scripts/tests/ts-file-size-ratchet.test.js` 通过。该守卫已改为 diff-scoped（`#20461` 删除了静态清单），因此计分的是本 PR 自身的增量：会话路由模块缩小，且所有新增模块均低于 1,500 行。必须显式传 base，原因与直觉相反：既不传 `--base` 也没有 `BASE_SHA` 时，守卫根本不求 merge-base——它回退为把工作树与 `HEAD` 取差并加上未跟踪文件，于是干净检出上量到 **0 个文件**并报成功，分支上每个已推送提交都没被检查。传 `--base origin/main` 才会按本分支自己的提交计分。
 5. 所有新增与改动文件通过 ESLint 与 Prettier 检查。

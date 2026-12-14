@@ -1487,23 +1487,25 @@ export function registerSessionRoutes(
     return deps.conversationRuntimeActivity.run(operation);
   };
 
-  const withOwnerMutableSession =
-    (
-      route: string,
-      handler: (
-        req: Request,
-        res: Response,
-        sessionId: string,
-        runtime: WorkspaceRuntime,
-        onPromptAdmitted?: () => void,
-      ) => Promise<void> | void,
-      options: {
-        cwdBound?: 'always' | 'rewind-files' | 'sync-output-language';
-        promptAdmission?: boolean;
-        rejectStandalone?: boolean;
-      } = {},
-    ): RequestHandler =>
-    async (req, res) => {
+  const withOwnerMutableSession = (
+    route: string,
+    handler: (
+      req: Request,
+      res: Response,
+      sessionId: string,
+      runtime: WorkspaceRuntime,
+      onPromptAdmitted?: () => void,
+    ) => Promise<void> | void,
+    options: {
+      cwdBound?: 'always' | 'rewind-files' | 'sync-output-language';
+      promptAdmission?: boolean;
+      rejectStandalone?: boolean;
+    } = {},
+  ): RequestHandler =>
+    // Named so the route-table guard can tell the two owner scopes apart:
+    // both return same-arity handlers, so an accidental swap is otherwise
+    // invisible to a (method, path, count, mutate) tuple.
+    async function ownerMutableHandler(req: Request, res: Response) {
       const sessionId = requireSessionId(req, res);
       if (sessionId === null) return;
       try {
@@ -1574,18 +1576,20 @@ export function registerSessionRoutes(
       }
     };
 
-  const withOwnerReadSession =
-    (
-      route: string,
-      handler: (
-        req: Request,
-        res: Response,
-        sessionId: string,
-        runtime: WorkspaceRuntime,
-      ) => Promise<void> | void,
-      options: { cwdBound?: boolean } = {},
-    ): RequestHandler =>
-    async (req, res) => {
+  const withOwnerReadSession = (
+    route: string,
+    handler: (
+      req: Request,
+      res: Response,
+      sessionId: string,
+      runtime: WorkspaceRuntime,
+    ) => Promise<void> | void,
+    options: { cwdBound?: boolean } = {},
+  ): RequestHandler =>
+    // Named for the same reason as ownerMutableHandler: this scope skips
+    // archive coordination and the generation guard, so the guard must be
+    // able to see which of the two a route registered.
+    async function ownerReadHandler(req: Request, res: Response) {
       const sessionId = requireSessionId(req, res);
       if (sessionId === null) return;
       try {
