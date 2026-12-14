@@ -100,7 +100,7 @@ export const FORK_TO_MANAGED_MESSAGES_ZH: Record<string, MessageEntry> = {
   'forkToManaged.handoffContextHint':
     '可在创建托管会话前审阅或微调上下文摘要。',
   'forkToManaged.byteCounter': (vars) =>
-    `${vars?.used ?? '0 B'} / ${vars?.limit ?? '32 KiB'}`,
+    `已用 ${vars?.used ?? '0 B'} / 上限 ${vars?.limit ?? '32 KiB'}`,
   'forkToManaged.byteLimitExceeded': (vars) =>
     `上下文内容超过 ${vars?.limit ?? '32 KiB'} 序列化字节上限，请精简后再继续。`,
   'forkToManaged.badgeTruncated': '已按预算截断',
@@ -161,7 +161,7 @@ export const FORK_TO_MANAGED_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'forkToManaged.handoffContextHint':
     '可在建立託管工作階段前檢視或微調上下文摘要。',
   'forkToManaged.byteCounter': (vars) =>
-    `${vars?.used ?? '0 B'} / ${vars?.limit ?? '32 KiB'}`,
+    `已使用 ${vars?.used ?? '0 B'} ／ 上限 ${vars?.limit ?? '32 KiB'}`,
   'forkToManaged.byteLimitExceeded': (vars) =>
     `上下文內容超過 ${vars?.limit ?? '32 KiB'} 序列化位元組上限，請精簡後再繼續。`,
   'forkToManaged.badgeTruncated': '已依預算截斷',
@@ -226,7 +226,7 @@ export const FORK_TO_MANAGED_MESSAGES_RU: Record<string, MessageEntry> = {
   'forkToManaged.handoffContextHint':
     'Проверьте или отредактируйте сводку перед созданием Managed-сессии.',
   'forkToManaged.byteCounter': (vars) =>
-    `${vars?.used ?? '0 B'} / ${vars?.limit ?? '32 KiB'}`,
+    `Использовано ${vars?.used ?? '0 B'} из ${vars?.limit ?? '32 KiB'}`,
   'forkToManaged.byteLimitExceeded': (vars) =>
     `Контекст превышает сериализованный лимит ${vars?.limit ?? '32 KiB'}. Сократите текст перед продолжением.`,
   'forkToManaged.badgeTruncated': 'Усечено по лимиту',
@@ -293,7 +293,7 @@ export const FORK_TO_MANAGED_MESSAGES_AR: Record<string, MessageEntry> = {
   'forkToManaged.handoffContextHint':
     'راجع الملخص أو عدّله قبل إنشاء الجلسة المُدارة.',
   'forkToManaged.byteCounter': (vars) =>
-    `${vars?.used ?? '0 B'} / ${vars?.limit ?? '32 KiB'}`,
+    `المستخدم ${vars?.used ?? '0 B'} من ${vars?.limit ?? '32 KiB'}`,
   'forkToManaged.byteLimitExceeded': (vars) =>
     `يتجاوز السياق الحد التسلسلي البالغ ${vars?.limit ?? '32 KiB'}. اختصر النص قبل المتابعة.`,
   'forkToManaged.badgeTruncated': 'تم الاقتطاع ضمن الميزانية',
