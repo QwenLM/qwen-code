@@ -292,6 +292,7 @@ describe('ShellTaskDetail observability enhancements', () => {
         processState: 'S',
         outputBytes: 12,
         outputTail: 'tail',
+        outputRedirectedTarget: '/tmp/watch.log',
         outputAgeMs: 90_000,
         // Deliberately skewed browser-side mtime far in the past.
         outputModifiedAt: 1,
@@ -311,6 +312,10 @@ describe('ShellTaskDetail observability enhancements', () => {
     expect(
       container.querySelector('[data-quiet-warning="true"]'),
     ).not.toBeNull();
+    expect(
+      container.querySelector('[data-shell-redirected-notice="true"]')
+        ?.textContent,
+    ).toContain('/tmp/watch.log');
   });
 
   it('filters and highlights output, keeps the region accessible, loads 64 KB once, and downloads the log', async () => {

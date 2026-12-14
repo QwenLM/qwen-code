@@ -161,6 +161,7 @@ export function ShellTaskDetail({
     }
 
     if (!available) {
+      setManualRetryPending(false);
       return () => {
         cancelled = true;
       };

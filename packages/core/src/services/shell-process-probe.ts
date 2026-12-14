@@ -501,37 +501,45 @@ const STDOUT_REDIR_OPS = new Set([
 
 function stripHeredocBodies(command: string): string {
   const lines = command.split(/\r?\n/);
-  const index = lines.findIndex((line) => /<<(?!<)/.test(line));
+  const index = lines.findIndex((line) => /(?<!<)<<(?!<)/.test(line));
   return index >= 0 ? lines.slice(0, index + 1).join('\n') : command;
 }
 
 function stripTestExpressions(tokens: readonly ShellToken[]): ShellToken[] {
   const out: ShellToken[] = [];
-  let skipUntil: string | null = null;
-  for (const tok of tokens) {
-    if (skipUntil !== null) {
-      if (
-        tok.kind === 'word' &&
-        (tok.value === skipUntil || tok.value.endsWith(skipUntil))
-      ) {
-        skipUntil = null;
-      }
-      continue;
-    }
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i]!;
     if (tok.kind !== 'word') {
       out.push(tok);
       continue;
     }
-    if (tok.value === '[[') {
-      skipUntil = ']]';
+    const close =
+      tok.value === '[[' || tok.value.startsWith('[[')
+        ? ']]'
+        : tok.value === '[' || tok.value.startsWith('[')
+          ? ']'
+          : tok.value === '((' ||
+              tok.value.startsWith('((') ||
+              (tok.value.startsWith('(') && tok.value.includes('(('))
+            ? '))'
+            : null;
+    if (!close) {
+      out.push(tok);
       continue;
     }
-    if (tok.value === '[') {
-      skipUntil = ']';
-      continue;
+    let end = -1;
+    for (let j = i + 1; j < tokens.length; j++) {
+      const candidate = tokens[j]!;
+      if (
+        candidate.kind === 'word' &&
+        (candidate.value === close || candidate.value.endsWith(close))
+      ) {
+        end = j;
+        break;
+      }
     }
-    if (tok.value === '((' || tok.value.startsWith('((')) {
-      if (!tok.value.endsWith('))')) skipUntil = '))';
+    if (end > i) {
+      i = end;
       continue;
     }
     out.push(tok);

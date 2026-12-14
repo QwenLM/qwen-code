@@ -45,7 +45,7 @@ export function formatCpuDuration(cpuTimeMs: number): string {
 
 export function formatDeltaMs(deltaMs: number): string {
   if (!Number.isFinite(deltaMs) || deltaMs <= 0) return '0 ms';
-  if (deltaMs < 1000) return `${Math.round(deltaMs)} ms`;
+  if (deltaMs < 1000) return `${Math.min(999, Math.floor(deltaMs))} ms`;
   return `${(deltaMs / 1000).toFixed(1)}s`;
 }
 

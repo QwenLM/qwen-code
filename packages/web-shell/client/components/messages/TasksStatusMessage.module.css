@@ -162,23 +162,6 @@
   gap: 12px;
 }
 
-.monitorMetricLabel,
-.monitorSectionLabel {
-  color: var(--muted-foreground);
-  font-size: 11px;
-}
-
-.monitorCommandSection,
-.monitorError {
-  display: grid;
-  gap: 6px;
-}
-
-.shellCopyButton:hover,
-.shellCopyButton:focus-visible {
-  color: var(--foreground);
-}
-
 .detailTopMain {
   display: flex;
   flex: 1 1 auto;

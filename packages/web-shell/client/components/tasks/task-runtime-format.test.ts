@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildStableEventKeys,
   formatCpuDuration,
+  formatDeltaMs,
   sanitizeLogFilename,
 } from './task-runtime-format';
 
@@ -19,6 +20,9 @@ describe('task-runtime-format', () => {
     expect(formatCpuDuration(59_960)).toBe('59.9s');
     expect(formatCpuDuration(60_000)).not.toBe('60.0s');
     expect(formatCpuDuration(60_000)).toMatch(/^1m/);
+    expect(formatDeltaMs(999.6)).toBe('999 ms');
+    expect(formatDeltaMs(250)).toBe('250 ms');
+    expect(formatDeltaMs(1500)).toBe('1.5s');
   });
 
   it('marks downloads of truncated logs as partial', () => {
