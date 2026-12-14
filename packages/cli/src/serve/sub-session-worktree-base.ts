@@ -37,7 +37,6 @@ import type {
   BridgeSessionExecutionSnapshot,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
-import { isWithinRoot } from '../config/path-comparison.js';
 import {
   resolveBranchWorktreeBaseCheckout,
   type BranchWorktreeBaseCheckout,
@@ -111,12 +110,12 @@ export async function resolveSessionWorktreeBase(args: {
       // a restart. The durable current-cwd marker is written beside the
       // transcript on its first record and refreshed on every `/cd`, so it
       // distinguishes a stationary session from one relocated without a later
-      // turn; a bounded transcript tail read cannot. A missing or unreadable
-      // marker refuses rather than trusting the creation record. The resolved
-      // path may be a subdirectory of the workspace checkout, but a different
-      // checkout (or a nested repository) is refused by the base checkout
-      // validation below. An archived transcript is not in the active
-      // directory and reads as absent.
+      // turn. A missing or unreadable marker refuses rather than trusting the
+      // creation record. The base checkout validation below decides repository
+      // containment against the repository top, rejects a different checkout
+      // or nested repository, and is the authority on workspace subdirectories
+      // as well as siblings inside the same repository. An archived transcript
+      // is not in the active directory and reads as absent.
       if (read.state !== 'missing') return null;
       const item = await args.service.readCatalogSessionItem(
         sessionId,
@@ -132,13 +131,7 @@ export async function resolveSessionWorktreeBase(args: {
         fs.realpath(args.workspaceCwd).catch(() => null),
         fs.realpath(markerCwd).catch(() => null),
       ]);
-      if (
-        workspaceReal === null ||
-        sessionReal === null ||
-        !isWithinRoot(sessionReal, workspaceReal)
-      ) {
-        return null;
-      }
+      if (workspaceReal === null || sessionReal === null) return null;
       snapshot = {
         workspaceCwd: args.workspaceCwd,
         effectiveCwd: sessionReal,

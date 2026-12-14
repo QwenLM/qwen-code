@@ -165,12 +165,15 @@ page's own order. The result maps session id to `upstreamSessionIds`,
 
 `useSessionTree` derives the map once per session page and passes it to every
 group section, so a chain never breaks because a surface renders a subset.
-`WorkspaceSection` therefore hands it the page before search filtering as
-`stackPageSessions` while still rendering only the searched rows: an edge
-whose counterpart is filtered out is refused, so deriving from the visible
-rows would renumber a member and truncate its chain while the chat header
-still reads the whole page. That page still excludes sessions the section
-hides, so a hidden member is neither rendered nor counted.
+`WorkspaceSection` therefore hands it a superset of the rendered rows as
+`stackPageSessions` while still rendering only the searched rows: the page
+before search filtering (still excluding sessions the section hides) unioned
+with any content-search ghost rows the section renders. An edge whose
+counterpart is filtered out is refused, so deriving from the visible rows
+would renumber a member and truncate its chain while the chat header still
+reads the whole page; deriving from only the page would drop a ghost that
+cross-links a catalog row. A pinned row outside the tree gets its stack from
+the same derivation over the page unioned with the pinned rows.
 
 ### Client: restrained presentation
 

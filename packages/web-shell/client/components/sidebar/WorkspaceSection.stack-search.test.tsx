@@ -42,7 +42,13 @@ const workspace: DaemonWorkspaceCapability = {
   removable: true,
 };
 
-function makeClient(sessions: DaemonSessionSummary[]): DaemonClient {
+function makeClient(
+  sessions: DaemonSessionSummary[],
+  contentHits: Array<{
+    session: DaemonSessionSummary;
+    snippet: string;
+  }> = [],
+): DaemonClient {
   const page = { sessions, hasMore: false, total: sessions.length };
   const handle = {
     listWorkspaceSessionsPage: vi.fn().mockResolvedValue(page),
@@ -53,6 +59,9 @@ function makeClient(sessions: DaemonSessionSummary[]): DaemonClient {
   return {
     listWorkspaceSessionsPage: vi.fn().mockResolvedValue(page),
     workspaceByCwd: vi.fn(() => handle),
+    searchWorkspaceSessions: vi
+      .fn()
+      .mockResolvedValue({ results: contentHits }),
   } as unknown as DaemonClient;
 }
 
@@ -152,13 +161,17 @@ async function render(
   sessions: DaemonSessionSummary[],
   searchQuery: string,
   mapSession?: (session: DaemonSessionSummary) => DaemonSessionSummary,
+  contentHits: Array<{
+    session: DaemonSessionSummary;
+    snippet: string;
+  }> = [],
 ) {
   act(() => {
     root.render(
       <I18nProvider language="en">
         <WorkspaceSection
           workspace={workspace}
-          client={makeClient(sessions)}
+          client={makeClient(sessions, contentHits)}
           reloadToken={0}
           expanded
           sourceType="default"
@@ -250,5 +263,64 @@ describe('WorkspaceSection stack derivation under an active search', () => {
     await render(raw, '', mapSession);
     expect(row('b').getAttribute('data-stack')).toBe('2/3');
     expect(row('b').getAttribute('data-chain')).toBe('a,b,c');
+  });
+
+  it('keeps a content-search ghost hit in the stack page for a catalog row', async () => {
+    const ghost = {
+      sessionId: 'ghost',
+      workspaceCwd: workspace.cwd,
+      displayName: 'Unmatched ghost',
+      sourceType: 'default',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      worktree: {
+        slug: 'ghost',
+        path: '/tmp/secondary/.qwen/worktrees/ghost',
+        branch: 'feat/g',
+      },
+      prs: [
+        {
+          number: 105,
+          url: 'https://github.com/o/r/pull/105',
+          state: 'open',
+          source: 'delivery',
+          headRefName: 'feat/g',
+          baseRefName: 'main',
+        },
+      ],
+    } as unknown as DaemonSessionSummary;
+    const child = {
+      sessionId: 'child',
+      workspaceCwd: workspace.cwd,
+      displayName: 'Match child',
+      sourceType: 'default',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      worktree: {
+        slug: 'child',
+        path: '/tmp/secondary/.qwen/worktrees/child',
+        branch: 'feat/child',
+        baseBranch: 'feat/g',
+      },
+      prs: [
+        {
+          number: 106,
+          url: 'https://github.com/o/r/pull/106',
+          state: 'open',
+          source: 'delivery',
+          headRefName: 'feat/child',
+          baseRefName: 'feat/g',
+        },
+      ],
+    } as unknown as DaemonSessionSummary;
+
+    await render([child], 'match', undefined, [
+      { session: ghost, snippet: 'needle' },
+    ]);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    });
+    await flush();
+    expect(row('ghost')).not.toBeNull();
+    expect(row('child').getAttribute('data-stack')).toBe('2/2');
+    expect(row('child').getAttribute('data-chain')).toBe('ghost,child');
   });
 });

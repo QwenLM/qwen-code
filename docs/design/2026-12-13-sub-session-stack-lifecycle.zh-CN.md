@@ -147,7 +147,9 @@ ref 多一条规则。Git 允许 ref 名里出现 `$`、`;`、`(` 等字符，�
 
 head ref 被丢弃时只去掉分支从句，绝不改用上游**当前**的检出——它可能已经离开
 这条边所依赖的分支。此时落后步骤读作「Rebase this branch so it includes
-upstream commit `<sha>`」，sha 仍来自命名该边的绑定。记录的基线或检出可能带
+upstream commit `<sha>`」，sha 仍来自命名该边的绑定。已合入绑定的 `baseRefName`
+不可用时同样丢弃基线从句，退回「读上游 PR #N 的目标分支」，绝不借用上游记录的
+`baseBranch`。记录的基线或检出可能带
 远端前缀，因此 prompt 先剥掉前导 `origin/` 再补自己的，绝不会写成
 `origin/origin/main`。该剥离只认 `origin/`：更早写入的 sidecar 若记录了其他
 远端前缀则原样保留，prompt 会读作 `origin/<remote>/<branch>`。堆叠基线解析器
@@ -166,8 +168,9 @@ upstream commit `<sha>`」，sha 仍来自命名该边的绑定。记录的基�
 
 没有可行动的下游时，`SessionStackSyncCard` 什么都不渲染。它只为优先级最高的
 下游渲染一个 chip，还有待处理项时带 `+N` 后缀。队列在每次同步后前进，`+N`
-只计待处理成员。全部发送完毕后卡片停在**最后发送**的那一项，结果因此保留、
-确认按钮不再出现；回落到第一项会把同一段指令再投递一次。
+只计待处理成员。已发送项按会话、判定与上游 head 组成的决策 key 记录；全部发送
+完毕后卡片停在**最后发送**的那一项，结果因此保留、确认按钮不再出现，而之后的
+上游 head 前进会让同一成员重新可行动。回落到第一项会把同一段指令再投递一次。
 `unknown` 与 `up-to-date` 的子会话不占任何空间。
 
 chip 使用 `GitCompareArrowsIcon`，这个图标已在 bundle 中。严重度由图标与边框

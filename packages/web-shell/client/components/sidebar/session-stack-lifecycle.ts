@@ -557,8 +557,10 @@ export function buildStackSyncFollowUpPrompt(
   ];
   let step: string;
   if (state === 'upstream-merged-retarget') {
-    const mergedBase =
-      refToken(upstreamPr?.baseRefName) || branchRefToken(baseBranch(upstream));
+    const declaredBase = nonEmpty(upstreamPr?.baseRefName);
+    const mergedBase = declaredBase
+      ? refToken(declaredBase)
+      : branchRefToken(baseBranch(upstream));
     lines.push(
       `Upstream state: merged${headSha ? ` at commit ${headSha}` : ''}.`,
     );

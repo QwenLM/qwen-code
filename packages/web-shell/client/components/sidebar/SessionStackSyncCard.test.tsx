@@ -362,7 +362,7 @@ describe('SessionStackSyncCard confirmation gate', () => {
     };
     catalog.sessions = [upstream, downstream, second];
     const onSend = vi.fn().mockResolvedValue(undefined);
-    const { trigger, button, panel } = renderCard(upstream, {
+    const { trigger, button, panel, rerender } = renderCard(upstream, {
       onSendSyncFollowUp: onSend,
     });
     act(() => trigger()!.click());
@@ -402,6 +402,22 @@ describe('SessionStackSyncCard confirmation gate', () => {
     // Nothing is pending, so the badge must not advertise a member.
     expect(trigger()?.textContent).not.toContain('+1');
     expect(trigger()?.getAttribute('aria-label')).not.toContain('+1');
+
+    // A later upstream head advance makes the same members actionable again:
+    // the queue records decisions, not bare session ids.
+    upstream.prs = [
+      pr(11, {
+        headRefName: 'feat/up',
+        baseRefName: 'main',
+        activity: { observedAt: OBSERVED_AT, headSha: THIRD_SHA },
+      }),
+    ];
+    rerender({ ...upstream });
+    expect(trigger()?.textContent).toContain('+1');
+    expect(trigger()?.getAttribute('aria-label')).toContain('+1');
+    act(() => trigger()!.click());
+    expect(panel()?.textContent).toContain('Downstream slice');
+    expect(button('session-stack-sync-confirm')).not.toBeNull();
   });
 
   it('offers no send for a blocked upstream and lists the blockers', () => {

@@ -584,6 +584,73 @@ describe('WebShellSidebar session menu P1', () => {
     ).toHaveLength(1);
   });
 
+  it('carries the stack chain for a pinned member in the desktop Session details dialog', async () => {
+    const member = (
+      id: string,
+      title: string,
+      number: number,
+      base: string,
+      pinned = false,
+    ): DaemonSessionSummary =>
+      makeSession(id, {
+        displayName: title,
+        workspaceCwd: '/tmp/project',
+        ...(pinned ? { isPinned: true } : {}),
+        worktree: {
+          slug: id,
+          path: `/tmp/project/.qwen/worktrees/${id}`,
+          branch: `feat/${id}`,
+          baseBranch: base,
+        },
+        prs: [
+          {
+            number,
+            url: `https://github.com/o/r/pull/${number}`,
+            state: 'open',
+            headRefName: `feat/${id}`,
+            baseRefName: base,
+          },
+        ],
+      });
+    active.sessions = [
+      member('pinned-stack-up', 'Pinned stack upstream', 101, 'main'),
+    ];
+    active.data = active.sessions;
+    pinned.sessions = [
+      member(
+        'pinned-stack-down',
+        'Pinned stack child',
+        102,
+        'feat/pinned-stack-up',
+        true,
+      ),
+    ];
+    pinned.data = pinned.sessions;
+    renderSidebar();
+    await act(async () => flushSidebar());
+
+    const menu = await openDesktopMenu('Pinned stack child');
+    await act(async () => {
+      click(
+        Array.from(
+          menu.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+        ).find((el) => el.textContent?.trim() === 'Session details')!,
+      );
+      await flushSidebar();
+    });
+
+    const row = portalRoot.querySelector(
+      '[data-web-shell-session-details-dialog] [data-web-shell-session-details-stack]',
+    );
+    expect(row).not.toBeNull();
+    expect(row?.textContent).toContain('Stack 2/2');
+    expect(
+      row?.querySelectorAll(
+        'button[data-web-shell-session-details-stack-member]',
+      ),
+    ).toHaveLength(1);
+  });
+
   it('opens a desktop Session details dialog that tracks live updates and closes on workspace removal without adding a trigger for details-only rows', async () => {
     active.sessions = [
       makeSession('detail-primary', {

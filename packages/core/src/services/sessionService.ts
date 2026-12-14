@@ -229,8 +229,10 @@ import {
 } from './session-branch-sidecar.js';
 import {
   moveSessionCwdSidecar,
+  readSessionCwdSidecar,
   removeSessionCwdSidecar,
   sessionCwdSidecarPath,
+  writeSessionCwdSidecar,
 } from './session-cwd-sidecar.js';
 import {
   moveSessionArtifactSummarySidecar,
@@ -6554,6 +6556,20 @@ export class SessionService {
             `branch committed session=${newSessionId} but its title sidecar could not be copied from ${sourceSessionId}`,
           );
         }
+      }
+      const sourceCwdMarker = readSessionCwdSidecar(
+        sessionCwdSidecarPath(chatsDir, sourceSessionId),
+      );
+      if (
+        sourceCwdMarker &&
+        !writeSessionCwdSidecar(
+          sessionCwdSidecarPath(chatsDir, newSessionId),
+          sourceCwdMarker.cwd,
+        )
+      ) {
+        this.warn(
+          `branch committed session=${newSessionId} but its cwd sidecar could not be copied from ${sourceSessionId}`,
+        );
       }
       await copyForkAttributionSidecar({
         chatsDir,

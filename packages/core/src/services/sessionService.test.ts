@@ -68,6 +68,10 @@ import {
   moveSessionPromptTimeSidecar,
   removeSessionPromptTimeSidecar,
 } from './session-prompt-time-sidecar.js';
+import {
+  moveSessionCwdSidecar,
+  removeSessionCwdSidecar,
+} from './session-cwd-sidecar.js';
 import { SessionWriterLostError } from './session-writer-lease.js';
 import {
   collectMicrocompactionEdits,
@@ -132,6 +136,19 @@ vi.mock('./session-prompt-time-sidecar.js', async (importOriginal) => {
     ),
     moveSessionPromptTimeSidecar: vi.fn((from: string, to: string) =>
       actual.moveSessionPromptTimeSidecar(from, to),
+    ),
+  };
+});
+vi.mock('./session-cwd-sidecar.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('./session-cwd-sidecar.js')>();
+  return {
+    ...actual,
+    moveSessionCwdSidecar: vi.fn((from: string, to: string) =>
+      actual.moveSessionCwdSidecar(from, to),
+    ),
+    removeSessionCwdSidecar: vi.fn((filePath: string) =>
+      actual.removeSessionCwdSidecar(filePath),
     ),
   };
 });
@@ -2466,6 +2483,18 @@ describe('SessionService', () => {
         m.to('.goal.json'),
       );
     },
+    movesCwdSidecar: async (kind: MoveKind) => {
+      const m = seeded(kind, '.cwd.json');
+
+      const result = await m.run();
+
+      expect(result.moved).toEqual([sessionIdA]);
+      expect(result.errors).toEqual([]);
+      expect(moveSessionCwdSidecar).toHaveBeenCalledWith(
+        m.from('.cwd.json'),
+        m.to('.cwd.json'),
+      );
+    },
     warnsOnGoalSidecarFailure: async (kind: MoveKind) => {
       const m = seeded(kind);
       vi.mocked(moveSessionGoalSidecar).mockRejectedValueOnce(
@@ -2597,6 +2626,9 @@ describe('SessionService', () => {
         droppedPromptTime,
         expect.anything(),
       );
+      const droppedCwd =
+        kind === 'archive' ? inChats('.cwd.json') : inArchive('.cwd.json');
+      expect(removeSessionCwdSidecar).toHaveBeenCalledWith(droppedCwd);
     },
     warnsOnWorktreeSidecarFailure: async (kind: MoveKind) => {
       const m = seeded(kind, '.worktree.json');
@@ -2745,6 +2777,9 @@ describe('SessionService', () => {
 
     it('should move the goal sidecar into the archive directory', () =>
       mirrored.movesGoalSidecar('archive'));
+
+    it('should move the cwd sidecar into the archive directory', () =>
+      mirrored.movesCwdSidecar('archive'));
 
     it('should warn but still archive when the goal sidecar move fails', () =>
       mirrored.warnsOnGoalSidecarFailure('archive'));
@@ -2957,6 +2992,9 @@ describe('SessionService', () => {
 
     it('should move the goal sidecar back to the active directory', () =>
       mirrored.movesGoalSidecar('unarchive'));
+
+    it('should move the cwd sidecar back to the active directory', () =>
+      mirrored.movesCwdSidecar('unarchive'));
 
     it('should warn but still unarchive when the goal sidecar move fails', () =>
       mirrored.warnsOnGoalSidecarFailure('unarchive'));

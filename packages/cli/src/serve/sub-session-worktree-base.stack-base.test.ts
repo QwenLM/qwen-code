@@ -38,6 +38,10 @@ async function makeRepo(remotes: readonly string[]): Promise<string> {
   git(root, ['init', '-q', '-b', 'main']);
   git(root, ['config', 'user.name', 'Qwen Test']);
   git(root, ['config', 'user.email', 'qwen@example.invalid']);
+  git(root, ['config', 'commit.gpgsign', 'false']);
+  const emptyHooks = path.join(root, '.git', 'empty-hooks');
+  await fs.mkdir(emptyHooks, { recursive: true });
+  git(root, ['config', 'core.hooksPath', emptyHooks]);
   git(root, ['commit', '--allow-empty', '-qm', 'initial']);
   git(root, ['checkout', '-q', '-b', 'feat/a']);
   git(root, ['commit', '--allow-empty', '-qm', 'a work']);
@@ -135,7 +139,14 @@ describe('resolveSessionWorktreeBase plain base determinism', () => {
     return {
       getWorktreeSessionPath: (sessionId: string) =>
         path.join(root, 'chats', `${sessionId}.worktree.json`),
-      readCatalogSessionItem: async () => item,
+      readCatalogSessionItem: async (
+        sessionId: string,
+        archiveState: string,
+      ) => {
+        expect(sessionId).toBe(SESSION_ID);
+        expect(archiveState).toBe('active');
+        return item;
+      },
     } as unknown as SessionService;
   }
 
@@ -177,12 +188,12 @@ describe('resolveSessionWorktreeBase plain base determinism', () => {
     expect(cold).toEqual(live);
   });
 
-  it('refuses a cold base whose latest recorded cwd moved to another checkout', async () => {
+  it('refuses a cold base whose durable marker moved to another checkout', async () => {
     const root = await makeRepo(['origin']);
     const other = await makeRepo(['origin']);
-    // The catalog row keeps the creation record's cwd (root); a later record
-    // records where /cd moved the session. The cold path must not certify the
-    // creation directory as the current checkout.
+    // The catalog row keeps the creation record's cwd (root); the durable
+    // marker carries where /cd moved the session. The cold path must not
+    // certify the creation directory as the current checkout.
     const filePath = await writeTranscript(root, [root, other]);
     await expect(
       resolveSessionWorktreeBase({
@@ -262,37 +273,25 @@ describe('resolveSessionWorktreeBase plain base determinism', () => {
     expect(cold).toEqual(live);
   });
 
-  it('resolves from the durable marker when the final transcript record exceeds the tail window', async () => {
+  it('resolves a sibling path inside a repository whose workspace is a subdirectory', async () => {
     const root = await makeRepo(['origin']);
-    const chats = path.join(root, 'chats');
-    await fs.mkdir(chats, { recursive: true });
-    const filePath = path.join(chats, `${SESSION_ID}.jsonl`);
-    await fs.writeFile(
-      filePath,
-      JSON.stringify({ sessionId: SESSION_ID, type: 'user', cwd: root }) +
-        '\n' +
-        JSON.stringify({
-          sessionId: SESSION_ID,
-          type: 'assistant',
-          cwd: root,
-          message: { parts: [{ text: 'x'.repeat(200_000) }] },
-        }) +
-        '\n',
+    const workspaceDir = path.join(root, 'pkg', 'app');
+    const siblingDir = path.join(root, 'pkg', 'lib');
+    await fs.mkdir(workspaceDir, { recursive: true });
+    await fs.mkdir(siblingDir, { recursive: true });
+    const filePath = await writeTranscript(
+      workspaceDir,
+      [workspaceDir],
+      siblingDir,
     );
-    expect(
-      writeSessionCwdSidecar(
-        sessionCwdSidecarPathForTranscript(filePath),
-        root,
-      ),
-    ).toBe(true);
     const args = {
-      workspaceCwd: root,
+      workspaceCwd: workspaceDir,
       baseSessionId: SESSION_ID,
-      service: service(root, { cwd: root, filePath }),
+      service: service(workspaceDir, { cwd: workspaceDir, filePath }),
     };
     const live = await resolveSessionWorktreeBase({
       ...args,
-      bridge: liveBridge(root),
+      bridge: liveBridge(workspaceDir, siblingDir),
     });
     const cold = await resolveSessionWorktreeBase({
       ...args,
@@ -302,7 +301,36 @@ describe('resolveSessionWorktreeBase plain base determinism', () => {
     expect(cold).toEqual(live);
   });
 
-  it('still refuses a cold base whose transcript records another checkout', async () => {
+  it('refuses a cold base whose marker points at a nested repository', async () => {
+    const root = await makeRepo(['origin']);
+    const nested = path.join(root, 'nested');
+    await fs.mkdir(nested);
+    git(nested, ['init', '-q', '-b', 'main']);
+    git(nested, ['config', 'user.name', 'Qwen Test']);
+    git(nested, ['config', 'user.email', 'qwen@example.invalid']);
+    git(nested, ['config', 'commit.gpgsign', 'false']);
+    const emptyHooks = path.join(nested, '.git', 'empty-hooks');
+    await fs.mkdir(emptyHooks, { recursive: true });
+    git(nested, ['config', 'core.hooksPath', emptyHooks]);
+    git(nested, ['commit', '--allow-empty', '-qm', 'nested']);
+    const filePath = await writeTranscript(root, [root], nested);
+    const args = {
+      workspaceCwd: root,
+      baseSessionId: SESSION_ID,
+      service: service(root, { cwd: root, filePath }),
+    };
+    await expect(
+      resolveSessionWorktreeBase({ ...args, bridge: coldBridge }),
+    ).resolves.toBeNull();
+    await expect(
+      resolveSessionWorktreeBase({
+        ...args,
+        bridge: liveBridge(root, nested),
+      }),
+    ).resolves.toBeNull();
+  });
+
+  it('refuses a cold base whose durable marker names another checkout regardless of catalog cwd', async () => {
     const root = await makeRepo(['origin']);
     const other = await makeRepo(['origin']);
     const filePath = await writeTranscript(root, [other]);

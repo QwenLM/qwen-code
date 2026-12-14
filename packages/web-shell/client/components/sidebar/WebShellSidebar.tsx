@@ -161,7 +161,7 @@ import {
   useSessionStackDetails,
   useSidebarSessionTree,
 } from './SessionTreeControls';
-import type { SessionStackInfo } from './session-stack';
+import { deriveSessionStacks, type SessionStackInfo } from './session-stack';
 import { WorkspaceMenu, type WorkspaceMenuActions } from './WorkspaceMenu';
 import {
   moveWorkspace,
@@ -6183,6 +6183,21 @@ export function WebShellSidebar({
         ),
     [applyOptimisticPin, selectedSessionSource, rows],
   );
+  const stackContextSessions = useMemo(() => {
+    if (pinnedSessions.length === 0) return sourceScopedSessions;
+    const byIdentity = new Map<string, DaemonSessionSummary>();
+    for (const session of sourceScopedSessions) {
+      byIdentity.set(getIdentityForSession(session), session);
+    }
+    for (const session of pinnedSessions) {
+      byIdentity.set(getIdentityForSession(session), session);
+    }
+    return [...byIdentity.values()];
+  }, [getIdentityForSession, pinnedSessions, sourceScopedSessions]);
+  const stacksById = useMemo(
+    () => deriveSessionStacks(stackContextSessions),
+    [stackContextSessions],
+  );
   const isPinnedSectionMember = useCallback(
     (session: DaemonSessionSummary) =>
       pinnedSectionIdentities.has(getIdentityForSession(session)),
@@ -7758,7 +7773,11 @@ export function WebShellSidebar({
                                                 : undefined,
                                               childSessionCount:
                                                 tree?.childCount || undefined,
-                                              stack: tree?.stack,
+                                              stack:
+                                                tree?.stack ??
+                                                stacksById.get(
+                                                  session.sessionId,
+                                                ),
                                             });
                                           },
                                         },
@@ -7839,6 +7858,7 @@ export function WebShellSidebar({
       sessionSort,
       getParentSessionDetails,
       getSessionStackDetails,
+      stacksById,
       language,
       t,
     ],

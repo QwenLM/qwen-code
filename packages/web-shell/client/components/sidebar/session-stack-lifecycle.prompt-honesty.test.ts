@@ -203,4 +203,44 @@ describe('sync prompt ref honesty', () => {
     );
     expect(prompt).not.toContain('origin/origin/');
   });
+
+  it('drops the merged base clause when the binding base ref is unusable', () => {
+    const upstream = session('up', {
+      worktree: {
+        slug: 'up',
+        path: '/wt/up',
+        branch: 'feat/up',
+        baseBranch: 'main',
+      },
+      prs: [
+        pr(11, {
+          state: 'merged',
+          headRefName: 'feat/up',
+          baseRefName: 'release/#7-hotfix',
+          activity: {
+            observedAt: '2026-12-14T00:00:00Z',
+            headSha: UPSTREAM_SHA,
+          },
+        }),
+      ],
+    });
+    const target = session('down', {
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'feat/up',
+      },
+      prs: [pr(12, { headRefName: 'feat/down', baseRefName: 'feat/up' })],
+    });
+    const lifecycle = deriveStackLifecycle([upstream, target], target);
+    expect(lifecycle?.state).toBe('upstream-merged-retarget');
+
+    const prompt = buildStackSyncFollowUpPrompt(lifecycle!, target);
+    expect(step(prompt)).toContain(
+      '3. Read the base branch of upstream PR #11 and rebase this branch onto it',
+    );
+    expect(prompt).not.toContain('origin/main');
+    expect(prompt).not.toContain('base to main');
+  });
 });

@@ -916,6 +916,15 @@ export function WorkspaceSection({
       mapSession,
     );
   }, [contentSearchHits, mapSession, scopedSessions, searchQuery, sourceType]);
+  const stackPageSessions = useMemo(() => {
+    const ids = new Set(scopedSessions.map((session) => session.sessionId));
+    const extras = searchedSessions.filter(
+      (session) => !ids.has(session.sessionId),
+    );
+    return extras.length === 0
+      ? scopedSessions
+      : [...scopedSessions, ...extras];
+  }, [scopedSessions, searchedSessions]);
   const renderSessionWithSnippet = (
     session: DaemonSessionSummary,
     tree?: SessionTreeRenderOptions,
@@ -972,7 +981,7 @@ export function WorkspaceSection({
     {
       activeSessionId,
       isSessionUnread,
-      stackPageSessions: scopedSessions,
+      stackPageSessions,
     },
   );
   const buildSessionTreeRows = (
