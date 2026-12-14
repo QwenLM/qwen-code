@@ -191,7 +191,22 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // separate), +358 over the row above. The cache-coverage adapter change adds
 // no bytes: Managed interactive modules stay transcript-stubbed. Third-party
 // inputs are identical and FORBIDDEN_DOCUMENT_INPUTS passes.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_199_161;
+// Main 270bb760ac measures 2,198,643 JS bytes (CI run 49137140822). Managed
+// tool-card details (#20386: missing-data notes, the edit/write text fallback
+// and two catalog keys) add 1,414: 2,197,239 against 2,198,653 on base
+// cb47df9f43 (CI runs 49076204862 and 49137421770); merged onto main
+// 87934284a4 the tree measures 2,200,057 (CI run 49199111404). Main
+// e6d3557045 alone measures 2,198,703 and the merged tree 2,200,117, the same
+// +1,414, locally on Node 22.22.2 with FORBIDDEN_DOCUMENT_INPUTS passing.
+// Re-track with the same 713 / 1,713 margins.
+// Merging main 16171eb9385b into S4/S5 measures 2,137,482 JS bytes on Node
+// 22.23.4 x64 (component CSS 1,935,266, separate), 62,635 below the row above.
+// The drop is upstream's: #20361 renders MCP and task status cards from saved
+// snapshots, so the transcript entry no longer pulls the daemon React runtime
+// whose provider guards the previous rows still carried. Third-party inputs are
+// identical and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same
+// 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_137_482;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

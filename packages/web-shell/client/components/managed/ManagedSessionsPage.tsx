@@ -22,6 +22,7 @@ import {
   ToolDetailsContext,
   type ToolDetailsLoader,
 } from '../messages/tools/ToolDetailsContext';
+import { managedToolDetailsLoader } from './managed-tool-details';
 import { ChatSurface } from '../../chat-core/ChatSurface';
 import type { WorkspaceSelectorOption } from '../WorkspaceSelector';
 import { WelcomeHeader } from '../WelcomeHeader';
@@ -848,19 +849,12 @@ function ManagedSessionsContent({
   const loadToolDetails = useMemo<ToolDetailsLoader | undefined>(() => {
     const reader = provider.toolDetails;
     if (!sessionId || !reader) return undefined;
-    return async (callId, signal) => {
-      const itemId = callId.slice(callId.lastIndexOf(':') + 1);
-      const detail = await reader.get(sessionId, itemId, { clientId, signal });
-      return {
-        args: detail.input ?? undefined,
-        rawOutput:
-          detail.shellResult ??
-          (detail.output === null
-            ? undefined
-            : detail.output +
-              (detail.truncated ? `\n${t('managed.truncated')}` : '')),
-      };
-    };
+    return managedToolDetailsLoader(
+      reader,
+      sessionId,
+      clientId,
+      t('managed.truncated'),
+    );
   }, [provider, sessionId, clientId, t]);
   const openResult = useCallback(
     (itemId: string) => {
