@@ -1000,6 +1000,27 @@ describe('McpClientManager', () => {
     });
   });
 
+  it('forgets the timer start when the timed attempt rejects', async () => {
+    const manager = mkManager({
+      config: mkConfig(() => ({ 'test-server': {} })),
+    });
+    const run = (
+      manager as unknown as {
+        runWithDiscoveryTimeout: (
+          n: string,
+          c: unknown,
+          fn: () => Promise<void>,
+        ) => Promise<void>;
+      }
+    ).runWithDiscoveryTimeout.bind(manager);
+    await expect(
+      run('test-server', {}, () => Promise.reject(new Error('boom'))),
+    ).rejects.toThrow('boom');
+    expect(priv(manager, 'discoveryTimerStarts').has('test-server')).toBe(
+      false,
+    );
+  });
+
   it('should replace an existing client when re-discovering a server', async () => {
     const firstClient = mkClient({ disconnect: resolved() });
     const secondClient = mkClient({ disconnect: resolved() });

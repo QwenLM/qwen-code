@@ -232,19 +232,13 @@ describe('MCP prompts/list and resources/list pagination', () => {
     );
   });
 
-  it('counts the page budget from the earliest start and in whole ms', () => {
-    vi.useFakeTimers();
-    try {
-      vi.setSystemTime(10_000);
-      const cfg = { httpUrl: 'http://x', discoveryTimeoutMs: 4096 };
-      // A teardown before connect started the timer 1.5 s earlier.
-      const { deadline } = discoveryPageOptions(cfg, [8_500, 9_900]);
-      expect(deadline).toBe(8_500 + 3276);
-      // A start older than the whole budget is ignored.
-      expect(discoveryPageOptions(cfg, [1_000]).deadline).toBe(10_000 + 3276);
-    } finally {
-      vi.useRealTimers();
-    }
+  it('sets a whole-ms deadline only when a discovery timer started', () => {
+    const cfg = { httpUrl: 'http://x', discoveryTimeoutMs: 4096 };
+    expect(discoveryPageOptions(cfg, 8_500)).toEqual({
+      deadline: 8_500 + 3276,
+    });
+    // No covering timer: nothing would time out, so no deadline.
+    expect(discoveryPageOptions(cfg, undefined)).toEqual({});
   });
 
   it('fetches page 2 with a fractional-budget timeout', async () => {
@@ -255,9 +249,10 @@ describe('MCP prompts/list and resources/list pagination', () => {
     const result = await listMcpPrompts(
       'custom',
       legacyClient({ prompts: {} }, request),
-      discoveryPageOptions({ httpUrl: 'http://x', discoveryTimeoutMs: 4096 }, [
-        undefined,
-      ]),
+      discoveryPageOptions(
+        { httpUrl: 'http://x', discoveryTimeoutMs: 4096 },
+        Date.now(),
+      ),
     );
     expect(result.map((p) => p.name)).toEqual(['a', 'b']);
   });

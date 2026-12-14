@@ -548,8 +548,6 @@ export enum MCPDiscoveryState {
  * managing the state of a single MCP server.
  */
 export class McpClient {
-  /** When `connect()` last started; discovery timers cover connect too. */
-  private connectStartedAt: number | undefined;
   private client: Client;
   private transport: Transport | undefined;
   private status: MCPServerStatus = MCPServerStatus.DISCONNECTED;
@@ -590,7 +588,6 @@ export class McpClient {
    * Connects to the MCP server.
    */
   async connect(): Promise<void> {
-    this.connectStartedAt = Date.now();
     this.isDisconnecting = false;
     invocationContextClients.delete(this.client);
     clearMcpOAuthRequirement(this.serverName, this.serverConfig);
@@ -815,10 +812,10 @@ export class McpClient {
       // requests by JSON-RPC id) to save round-trips per server at startup.
       // Each helper retries transient errors internally, then swallows
       // permanent errors and returns [], so Promise.all never rejects here.
-      const pageOptions = discoveryPageOptions(this.serverConfig, [
+      const pageOptions = discoveryPageOptions(
+        this.serverConfig,
         opts?.discoveryStartedAt,
-        this.connectStartedAt,
-      ]);
+      );
       const [prompts, resources, toolDiscovery] = await Promise.all([
         listMcpPrompts(this.serverName, this.client, pageOptions),
         listMcpResources(this.serverName, this.client, pageOptions),
@@ -1556,7 +1553,6 @@ export async function connectAndDiscover(
   cliConfig: Config,
   sendSdkMcpMessage?: SendSdkMcpMessage,
 ): Promise<void> {
-  const startedAt = Date.now();
   updateMCPServerStatus(mcpServerName, MCPServerStatus.CONNECTING);
 
   let mcpClient: Client | undefined;
@@ -1581,18 +1577,15 @@ export async function connectAndDiscover(
     };
 
     // Attempt to discover prompts, resources, and tools
-    const pageOptions = discoveryPageOptions(mcpServerConfig, [startedAt]);
     const prompts = await discoverPrompts(
       mcpServerName,
       mcpClient,
       promptRegistry,
-      pageOptions,
     );
     const resources = await discoverResources(
       mcpServerName,
       mcpClient,
       cliConfig.getResourceRegistry(),
-      pageOptions,
     );
     const toolDiscovery = await discoverToolsWithMetadata(
       mcpServerName,
@@ -2038,25 +2031,21 @@ export interface ListPagesOptions {
 }
 
 /**
- * Discovery runs under `discoveryTimeoutFor(cfg)`, timed by the caller from
- * before the connect, and a timeout drops the whole server, tools included.
- * Later prompt/resource pages must finish by 80% of that budget, counted
- * from the earliest known start, so registration still fits; a partial list
- * is better than a disconnected server. A start older than the whole budget
- * can't be under the same timer and is ignored.
+ * A caller that runs discovery under `discoveryTimeoutFor(cfg)` passes when
+ * its timer started; a timeout there drops the whole server, tools included.
+ * Later prompt/resource pages must then finish by 80% of that budget, so
+ * registration still fits; a partial list is better than a disconnected
+ * server. Without a timer there is no deadline, only the page cap.
  */
 export function discoveryPageOptions(
   cfg: MCPServerConfig,
-  startedAt: Array<number | undefined>,
+  timerStartedAt: number | undefined,
 ): ListPagesOptions {
-  const budgetMs = discoveryTimeoutFor(cfg);
-  const now = Date.now();
-  const starts = startedAt.filter(
-    (t): t is number => t !== undefined && now - t < budgetMs,
-  );
-  const anchor = starts.length > 0 ? Math.min(...starts) : now;
+  if (timerStartedAt === undefined) return {};
   // Whole milliseconds: `AbortSignal.timeout` rejects fractional delays.
-  return { deadline: anchor + Math.floor(budgetMs * 0.8) };
+  return {
+    deadline: timerStartedAt + Math.floor(discoveryTimeoutFor(cfg) * 0.8),
+  };
 }
 
 /**
@@ -2235,9 +2224,8 @@ export async function discoverPrompts(
   mcpServerName: string,
   mcpClient: Client,
   promptRegistry: PromptRegistry,
-  options?: ListPagesOptions,
 ): Promise<Prompt[]> {
-  const enriched = await listMcpPrompts(mcpServerName, mcpClient, options);
+  const enriched = await listMcpPrompts(mcpServerName, mcpClient);
   for (const prompt of enriched) {
     promptRegistry.registerPrompt(prompt);
   }
@@ -2366,9 +2354,8 @@ export async function discoverResources(
   mcpServerName: string,
   mcpClient: Client,
   resourceRegistry: ResourceRegistry,
-  options?: ListPagesOptions,
 ): Promise<DiscoveredMCPResource[]> {
-  const resources = await listMcpResources(mcpServerName, mcpClient, options);
+  const resources = await listMcpResources(mcpServerName, mcpClient);
   for (const resource of resources) {
     resourceRegistry.registerResource(resource);
   }

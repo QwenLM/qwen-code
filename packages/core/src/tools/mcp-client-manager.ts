@@ -2996,7 +2996,10 @@ export class McpClientManager {
   ): Promise<void> {
     try {
       await runWithTimeout(
-        client.discover(this.cliConfig, { preserveStatusOnFailure: true }),
+        client.discover(this.cliConfig, {
+          preserveStatusOnFailure: true,
+          discoveryStartedAt: Date.now(),
+        }),
         timeoutMs,
         `discovery after lazy spawn of '${serverName}'`,
       );
