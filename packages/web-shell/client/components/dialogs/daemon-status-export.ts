@@ -9,12 +9,47 @@ import type {
   DaemonStatusReportIssue,
   DaemonStatusReportLevel,
 } from '@qwen-code/sdk/daemon';
+import type { DiskFreshnessState } from './daemon-disk-copy';
 import {
   formatDiskCarriedAgeClause,
   formatDiskInodeAgeClause,
   getDiskFreshness,
 } from './daemon-disk-copy';
 import { isFullReportFresher } from './daemon-status-format';
+
+/**
+ * Freshness suffix for the export's `Level:` line. Exhaustive over the state
+ * union with no `default`, like the card's `freshnessLine`: a new kind must be
+ * a compile error here too, not a silently missing qualifier. `complete` and
+ * `pending` are deliberately no-suffix arms.
+ */
+function diskFreshnessSuffix(
+  state: DiskFreshnessState,
+  newestReading: number,
+  tickAtMs: number,
+): string {
+  switch (state.kind) {
+    case 'stalled':
+      return ` (no reading since ${new Date(newestReading).toISOString()}; last attempt ${new Date(tickAtMs).toISOString()})`;
+    case 'stalledPartial':
+      return ` (partial sample; no reading since ${new Date(newestReading).toISOString()}; last attempt ${new Date(tickAtMs).toISOString()})`;
+    case 'partial':
+      // A first partial tick that did stamp its mount has a reading time the
+      // client holds; omitting it would drop evidence the card prints. Older
+      // daemons omit per-mount stamps and keep the bare qualifier.
+      return state.at
+        ? ` (partial sample; sampled ${state.at})`
+        : ' (partial sample)';
+    case 'partialAfterComplete':
+      // A mount re-read after the last complete sample carries a reading time
+      // the card prints, and its own row gets no carried-age clause because
+      // its stamp equals the tick, so the header is the only place it appears.
+      return ` (sampled ${state.at}; last complete ${state.lastComplete})`;
+    case 'complete':
+    case 'pending':
+      return '';
+  }
+}
 
 export interface DaemonDiagnosticsExportInput {
   /** Active live summary report (or full fallback when summary is missing). */
@@ -645,27 +680,7 @@ export function formatDaemonDiagnosticsSummary({
       // device must not export as a freshly sampled one, and a host that never
       // completed a sample keeps its partial qualifier when it stalls.
       const { newestReading, tickAtMs, state } = getDiskFreshness(diskSpace);
-      const partialSuffix =
-        state.kind === 'stalled'
-          ? ` (no reading since ${new Date(newestReading).toISOString()}; last attempt ${new Date(tickAtMs).toISOString()})`
-          : state.kind === 'stalledPartial'
-            ? ` (partial sample; no reading since ${new Date(newestReading).toISOString()}; last attempt ${new Date(tickAtMs).toISOString()})`
-            : state.kind === 'partial'
-              ? // A first partial tick that did stamp its mount has a reading
-                // time the client holds; omitting it here would drop evidence
-                // the card prints. Older daemons omit per-mount stamps, and
-                // that untimed shape keeps the bare qualifier.
-                state.at
-                ? ` (partial sample; sampled ${state.at})`
-                : ' (partial sample)'
-              : state.kind === 'partialAfterComplete'
-                ? // Same evidence rule as the partial arm above: a mount
-                  // re-read after the last complete sample carries a reading
-                  // time the card prints, and its own row gets no carried-age
-                  // clause because its stamp equals the tick. Without it the
-                  // newest reading appears on no export line at all.
-                  ` (sampled ${state.at}; last complete ${state.lastComplete})`
-                : '';
+      const partialSuffix = diskFreshnessSuffix(state, newestReading, tickAtMs);
       lines.push(
         `  Level: ${diskSpace.level} | mounts=${diskSpace.mounts.length}${partialSuffix}`,
       );

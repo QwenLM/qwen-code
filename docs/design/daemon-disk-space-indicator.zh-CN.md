@@ -2,7 +2,7 @@
 
 [English](daemon-disk-space-indicator.md) | [简体中文](daemon-disk-space-indicator.zh-CN.md)
 
-状态：已随 #19842 合入（2026-12-10）；合入后第 2–12 轮评审加固（2026-12-11 → 2026-12-14）。
+状态：已随 #19842 合入（2026-12-10）；合入后第 2–13 轮评审加固（2026-12-11 → 2026-12-14）。
 
 ## 问题
 
@@ -368,10 +368,26 @@
 
 ### 第 12 轮验证计数
 
-- 在 cherry-pick 后的 head 上、按上面第 11 轮具名的选择集实测：Web Shell 该 15 文件合计 591 个用例；CLI 7 文件合计 138 个用例；SDK 公开类型围栏 35 个用例；本改动直接触及的四个导出/复制套件合计 37 个用例通过。
+- 在 cherry-pick 后的 head 上、按上面第 11 轮具名的选择集实测：Web Shell 该 15 文件合计 591 个用例；CLI 7 文件合计 138 个用例；SDK 公开类型围栏 35 个用例；本改动直接触及的四个导出/复制套件——`daemon-disk-copy`、`daemon-status-export`、`daemon-status-export.freshness`、`DaemonStatusDialog.freshness.export`——合计 37 个用例通过（把其中之一换成 `daemon-status-format` 会得 38，故具名而非泛称）。
 - 完整 `npm run build` 与完整 `npm run typecheck` 全绿；每个改动文件的 Prettier、ESLint 与 oxlint 均干净。
 - 两条生产变异被击杀且字节级还原：删掉新的 `partialAfterComplete` 从句，以及删掉第 11 轮 `partial` 从句的反向对照——两个分支各由自己的用例钉住。
 - 在重建后的 daemon 上重跑独立真实环境：12/12 项通过。真实 Chromium 加载打包后的生产组件：8/8，新增一条检查——完整采样之后被重读的读数在卡片与导出两侧都保留其读数时间，而被重读行自身不带年龄从句。
+
+## 第 13 轮：导出的新鲜度渲染改为穷尽（2026-12-14）
+
+本分支合并了 `main`，带入 #20394（闭合 #20220 的合入后评审跟进）——打红本 PR 构建车道的继承 `TS5055` 断链已消失，且合并后本 PR 的四个文件逐字节未变。随后第 2 轮评审提出一条结构性建议，本轮处理。
+
+- **结构性修复：导出的新鲜度后缀现在对状态联合穷尽。** 原后缀是以 `: ''` 收尾的三元链，因此它没有命中的 `DiskFreshnessState` kind 能编译通过，并**静默**导出没有任何新鲜度限定词的 `Level: … | mounts=N`。卡片侧 `freshnessLine` 对同一联合做无 `default` 的 switch，故新增 kind 在那里已是编译错误、在这里却不是。正是这一不对称使该链在第 5–7、11、12 轮被反复手工补丁。现在改为 `diskFreshnessSuffix` helper，用无 `default` 的穷尽 `switch`，并把 `complete` 与 `pending` 保留为显式的「无后缀」分支。
+- **验收检查用编译器当裁判，而非靠读代码。** 完整树：`tsc -p packages/web-shell/tsconfig.json --noEmit` 干净、零 `TS2366`。给联合加第七种 kind：**两条** `TS2366`，一条在卡片 `freshnessLine`、一条在新的 `diskFreshnessSuffix`——改动前只有卡片侧报错。把联合还原为六种后重新 typecheck 干净，两个文件均字节级还原。四个导出/复制套件仍 37 项通过，故该重构保持行为不变。
+- **披露：`complete` 快照在导出里仍不打印读数时间**，而卡片打印。这是既有形态、在 base 上同样如此，且属有界而非错误：`complete` 意味着本拍未超过最新读数，监测每 30 秒采样一次，导出顶部又打印 `Generated at:`，故该读数至多比那一行旧一个采样间隔。评审自己建议的形状也把 `complete` 保留为显式无后缀分支，且既有断言钉住其裸 `Level: … | mounts=1` 头部，故留作已知边界。
+- **披露：一个等价类变异存活，落在生产者发不出的两种形态上。** 把 `partial` 分支的 `state.at` 换成尝试时钟的 ISO 串，只会改变「显式 `tickSampledAtMs: 0」与「挂载时间戳晚于尝试时钟」这两种快照。监测在一拍开始时取尝试时钟并用同一值给每个挂载打戳，故所有生产形态上两者相等；旧 daemon 是省略该字段而非发 0。要钉住它就得断言一个自相矛盾的夹具，因此记为覆盖缺口，而不用合成用例去闭合。
+- **已更正：第 12 轮「四个导出/复制套件」的标签现已具名。** 把其中之一换成 `daemon-status-format` 会得 38 而非 37，故记录改为具名选择集而非泛称。
+
+### 第 13 轮验证计数
+
+- 重构后四个具名导出/复制套件 37 项通过；上面的编译器裁判即穷尽性的验收证据。
+- 合并后的 head 上完整 `npm run build` 与完整 `npm run typecheck` 全绿；具名 15 文件选择集 591 项通过；每个改动文件的 Prettier、ESLint 与 oxlint 干净。
+- 在重建后的 daemon 上重跑独立真实环境：12/12 项通过。真实 Chromium 加载打包后的生产组件：8/8。
 
 ## 开放问题
 

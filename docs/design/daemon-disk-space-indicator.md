@@ -2,7 +2,7 @@
 
 [English](daemon-disk-space-indicator.md) | [简体中文](daemon-disk-space-indicator.zh-CN.md)
 
-Status: Landed in #19842 (2026-12-10); post-merge review hardening rounds 2–12 (2026-12-11 → 2026-12-14).
+Status: Landed in #19842 (2026-12-10); post-merge review hardening rounds 2–13 (2026-12-11 → 2026-12-14).
 
 ## Problem
 
@@ -368,10 +368,26 @@ The first review of the cherry-picked branch found that the branch immediately b
 
 ### Round-12 validation counts
 
-- Measured at the cherry-picked head with the round-11 selection named above: Web Shell 591 tests across those 15 files; CLI 138 tests across 7 files; SDK public-surface 35 tests; the four export/copy suites directly touched by this change pass 37 tests.
+- Measured at the cherry-picked head with the round-11 selection named above: Web Shell 591 tests across those 15 files; CLI 138 tests across 7 files; SDK public-surface 35 tests; the four export/copy suites directly touched by this change — `daemon-disk-copy`, `daemon-status-export`, `daemon-status-export.freshness`, `DaemonStatusDialog.freshness.export` — pass 37 tests (substituting `daemon-status-format` for one of them gives 38, so the selection is named rather than described).
 - Full `npm run build` and full `npm run typecheck` green; Prettier, ESLint and oxlint clean on every changed file.
 - Two production mutations killed with byte-exact restoration: dropping the new `partialAfterComplete` clause, and a reverse control dropping the round-11 `partial` clause — each branch is pinned by its own arm.
 - Independent real environment re-run on the rebuilt daemon: 12/12 checks passed. Real Chromium on the bundled production components: 8/8, now including a check that a re-read after a complete sample keeps its reading time on both the card and the export while the re-read row itself carries no age clause.
+
+## Thirteenth Round: The Export's Freshness Rendering Becomes Exhaustive (2026-12-14)
+
+`main` was merged into this branch, bringing #20394, which closes the #20220 cache-build follow-ups — the inherited `TS5055` break that reddened this PR's build lane is gone, and the merge left all four of this PR's files byte-identical. The second review round then raised one structural suggestion, addressed here.
+
+- **Fixed structurally: the export's freshness suffix is now exhaustive over the state union.** The suffix was a ternary chain ending in `: ''`, so a `DiskFreshnessState` kind it did not name compiled clean and exported `Level: … | mounts=N` with no freshness qualifier at all — silently. The card's `freshnessLine` switches over the same union with no `default`, so a new kind was already a compile error there but not here. That asymmetry is why this chain had to be patched by hand in rounds 5–7, 11 and 12. The chain is now a `diskFreshnessSuffix` helper with an exhaustive `switch` and no `default`, keeping `complete` and `pending` as explicit no-suffix arms.
+- **Acceptance check, run as a compiler oracle rather than by reading.** Intact tree: `tsc -p packages/web-shell/tsconfig.json --noEmit` clean, zero `TS2366`. Adding a seventh kind to the union: **two** `TS2366` diagnostics, one at the card's `freshnessLine` and one at the new `diskFreshnessSuffix` — before this change only the card site errored. Restoring the union to six kinds typechecks clean again, and both files were restored byte-exact. The four export/copy suites still pass 37 tests, so the refactor is behaviour-preserving.
+- **Disclosed: a `complete` snapshot still prints no reading time in the export** while the card prints one. This is pre-existing and identical at base, and it is bounded rather than wrong: `complete` means the tick did not pass the newest reading, the monitor samples every 30 s, and the export prints `Generated at:` at the top, so the reading is at most one interval older than that line. The review's own suggested shape keeps `complete` an explicit no-suffix arm, and an existing pin asserts the bare `Level: … | mounts=1` header for it, so it is left as a known boundary.
+- **Disclosed: one equivalence-class mutant survives, on two shapes the producer cannot emit.** Replacing `state.at` with the attempt clock's ISO string in the `partial` arm changes only a snapshot with an explicit `tickSampledAtMs: 0` and one whose mount stamp is later than the attempt clock. The monitor takes the attempt clock at the start of a tick and stamps every mount with that same value, so on every production shape the two are equal; older daemons omit the field rather than sending 0. Pinning it would mean asserting a contradictory fixture, so it is recorded as a coverage gap rather than closed with a synthetic arm.
+- **Corrected: the round-12 "four export/copy suites" label is now named.** Substituting `daemon-status-format` for one of the four gives 38 rather than 37, so the record names the selection instead of describing it.
+
+### Round-13 validation counts
+
+- The four named export/copy suites pass 37 tests after the refactor; the compiler oracle above is the acceptance evidence for exhaustiveness.
+- Full `npm run build` and full `npm run typecheck` green at the merged head; the named 15-file selection passes 591 tests; Prettier, ESLint and oxlint clean on every changed file.
+- Independent real environment re-run on the rebuilt daemon: 12/12 checks passed. Real Chromium on the bundled production components: 8/8.
 
 ## Open Questions
 
