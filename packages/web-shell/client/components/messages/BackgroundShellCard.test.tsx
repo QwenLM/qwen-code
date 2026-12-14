@@ -13,7 +13,10 @@ import type { ACPToolCall } from '../../adapters/types';
 import { I18nProvider } from '../../i18n';
 import { ShellDetailsProvider } from '../../shellDetailsContext';
 import { TranscriptRenderModeProvider } from '../../transcriptRenderMode';
-import { BackgroundShellCard } from './BackgroundShellCard';
+import {
+  BackgroundShellCard,
+  filterBackgroundShellOutput,
+} from './BackgroundShellCard';
 import { parseBackgroundShellMeta } from './backgroundShellMeta';
 import {
   BackgroundShellCard as StubBackgroundShellCard,
@@ -81,16 +84,15 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
   });
 
   it('extracts id, pid, output file and strips CLI TUI boilerplate instructions', () => {
-    const meta = parseBackgroundShellMeta(makeBgShellTool());
-    expect(meta).toEqual({
+    const tool = makeBgShellTool();
+    expect(parseBackgroundShellMeta(tool)).toEqual({
       taskId: 'bg_watch01',
       pid: '98765',
       outputFile: '/tmp/qwen-shell-bg_watch01.log',
-      summary: 'Watch PR #20346 CI',
-      command:
-        'export PATH="/opt/node/bin:$PATH" && node ~/.qwen/scripts/gh-pr-watch.mjs 20346',
-      remainingOutput: '',
     });
+    expect(
+      filterBackgroundShellOutput(String(tool.rawOutput), 'bg_watch01'),
+    ).toBe('');
   });
 
   it('hides bare producer banner strings without rendering a pre note', () => {
@@ -102,18 +104,27 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
     });
     const startedMeta = parseBackgroundShellMeta(startedTool);
     const promotedMeta = parseBackgroundShellMeta(promotedTool);
-    expect(startedMeta?.remainingOutput).toBe('');
+    expect(
+      filterBackgroundShellOutput(String(startedTool.rawOutput), 'bg_watch01'),
+    ).toBe('');
     expect(startedMeta?.pid).toBe('98765');
-    expect(promotedMeta?.remainingOutput).toBe('');
+    expect(
+      filterBackgroundShellOutput(String(promotedTool.rawOutput), 'bg_watch01'),
+    ).toBe('');
+    expect(promotedMeta?.taskId).toBe('bg_watch01');
 
     // Genuine output lines that merely look like metadata are preserved.
-    const rawOutputProbe = makeBgShellTool({
-      rawOutput:
-        'Background shell bg_watch01 started (pid 98765).\npid: 4242\noutput file: ./build.log\nzip done',
-    });
-    expect(parseBackgroundShellMeta(rawOutputProbe)?.remainingOutput).toBe(
+    const rawOutputProbe =
+      'Background shell bg_watch01 started (pid 98765).\npid: 4242\noutput file: ./build.log\nzip done';
+    expect(filterBackgroundShellOutput(rawOutputProbe, 'bg_watch01')).toBe(
       'pid: 4242\noutput file: ./build.log\nzip done',
     );
+    expect(
+      filterBackgroundShellOutput(
+        'pid: 4242\noutput file: ./build.log\nzip done',
+        'bg_watch01',
+      ),
+    ).toBe('pid: 4242\noutput file: ./build.log\nzip done');
 
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -192,6 +203,7 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
 
     const card = container.querySelector('[data-testid="bg-shell-card"]');
     expect(card).not.toBeNull();
+    expect(card?.textContent).toContain('Watch PR #20346 CI');
     expect(card?.textContent).toContain('bg_watch01');
     expect(card?.textContent).toContain('98765');
     expect(card?.textContent).toContain('/tmp/qwen-shell-bg_watch01.log');
@@ -406,5 +418,19 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
       );
     });
     expect(container.textContent).toBe('Shell · bg_watch01');
+
+    // Shared parser in the stub recognizes the current producer banner format.
+    const bannerTool = makeBgShellTool({
+      rawOutput: 'Background shell bg_watch01 started (pid 98765).',
+    });
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <StubBackgroundShellCard tool={bannerTool} />
+        </I18nProvider>,
+      );
+    });
+    expect(container.textContent).toBe('Shell · bg_watch01 · PID 98765');
+    expect(container.querySelector('pre')).toBeNull();
   });
 });

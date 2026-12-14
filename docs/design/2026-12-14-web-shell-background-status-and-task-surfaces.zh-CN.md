@@ -86,7 +86,8 @@
   - `useShellDetailsValue` 优先读实时任务快照，缺失时回退调用 `sessionActions.getTasks()`，并在会话切换时做 owner 守卫校验。
   - `ShellDetailsOpenerProvider` 使 `App.tsx` 可将 `openShellPanel` 向下提供给 `SplitView` 内的 `ChatPane`，无需修改 `SplitView.tsx`。
 - **新建组件** `packages/web-shell/client/components/messages/BackgroundShellCard.tsx`（含 `.module.css` 与 `.transcript-stub.tsx`）及共享解析模块 `backgroundShellMeta.ts`：
-  - `parseBackgroundShellMeta(tool)` 基于 `backgroundShellTaskId(tool)` 识别后台 Shell，提取 `taskId`、`pid`、`outputFile`，过滤面向 CLI TUI 的指导行（`To inspect: /tasks ...`、`focus the footer Background tasks pill...`、`↓ + Enter on the footer pill...`、`To stop the now-background process: ...`）与裸生产者横幅（`Background shell <id> started (pid …).`、`Promoted to background: <id>`），并在非整段元信息信封时保留 `pid: 4242`、`output file: ...` 这类真实输出行。
+  - `parseBackgroundShellMeta(tool)`（位于 `backgroundShellMeta.ts`，与 transcript stub 共享）基于 `backgroundShellTaskId(tool)` 提取 `taskId`、`pid`（来自当前 `Background shell <id> started (pid …).` 横幅或旧版头部元信息）与 `outputFile`（旧版 `output file:` / `Output snapshot ...:` 头部）。
+  - `filterBackgroundShellOutput(rawOutput, taskId)`（位于 `BackgroundShellCard.tsx`）过滤面向 CLI TUI 的指导行（`To inspect: /tasks ...`、`focus the footer Background tasks pill...`、`↓ + Enter on the footer pill...`、`To stop the now-background process: ...`）与裸生产者横幅（`Background shell <id> started (pid …).`、`Promoted to background: <id>`），移除旧版信封元数据，并在非整段元信息信封时保留 `pid: 4242`、`output file: ...` 这类真实输出行。
   - 交互模式展示：
     - 来自 `useShellDetails()?.getTask(taskId)` 的实时状态徽章：`running`（运行中 + `useSharedNow` 实时耗时）、`completed`（已完成 + `exitCode`）、`failed`（失败 + 退出码/错误）、`cancelled`（已停止）；无实时快照时优雅降级显示 `后台 Shell · <taskId>`（绝不误报仍在运行）。
     - 结构化元信息（`id`、优先取实时快照的 `pid` 及回退 `pid`、带完整 title 的输出文件路径）及仅在存在剩余有效输出时展示去噪输出。

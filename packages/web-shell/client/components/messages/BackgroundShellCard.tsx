@@ -14,9 +14,61 @@ import {
 } from '../../shellDetailsContext';
 import { useSharedNow } from '../../hooks/useSharedNow';
 import { formatRuntime } from '../../utils/formatRuntime';
+import { formatShellTaskSummary } from '../composer/composerTaskHelpers';
 import { parseBackgroundShellMeta } from './backgroundShellMeta';
 import { useI18n } from '../../i18n';
 import styles from './BackgroundShellCard.module.css';
+
+const OUTPUT_BANNER_RE =
+  /^Background shell(?:\s+\S+)?\s+started(?:\s+\(pid\s+\d+\))?\.$/i;
+const OUTPUT_PROMOTED_RE = /^Promoted to background:/i;
+const OUTPUT_CLI_NOISE_RE =
+  /^(?:To (?:inspect:|check status|stop the now-background process:)|Status(?: file|:))|^Process has already exited|Background tasks dialog|footer Background tasks pill|↓ \+/i;
+const OUTPUT_ID_RE = /^id:\s*(\S+)\s*$/;
+const OUTPUT_PID_RE = /^pid:\s*(\d+)\s*$/;
+const OUTPUT_FILE_RE =
+  /^(?:output file|Output snapshot at promote time saved to):\s*(.+?)\s*$/i;
+
+export function filterBackgroundShellOutput(
+  rawOutput: string,
+  taskId: string,
+): string {
+  const lines = rawOutput
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const allEnvelope =
+    lines.length > 0 &&
+    lines.every(
+      (line) =>
+        OUTPUT_BANNER_RE.test(line) ||
+        OUTPUT_PROMOTED_RE.test(line) ||
+        OUTPUT_CLI_NOISE_RE.test(line) ||
+        Boolean(OUTPUT_ID_RE.exec(line)) ||
+        Boolean(OUTPUT_PID_RE.exec(line)) ||
+        Boolean(OUTPUT_FILE_RE.exec(line)),
+    );
+  const remaining: string[] = [];
+  for (const line of lines) {
+    if (
+      OUTPUT_BANNER_RE.test(line) ||
+      OUTPUT_PROMOTED_RE.test(line) ||
+      OUTPUT_CLI_NOISE_RE.test(line)
+    ) {
+      continue;
+    }
+    if (allEnvelope) {
+      const idMatch = OUTPUT_ID_RE.exec(line);
+      if (idMatch) {
+        if (idMatch[1] !== taskId) remaining.push(line);
+        continue;
+      }
+      if (OUTPUT_PID_RE.test(line) || OUTPUT_FILE_RE.test(line)) continue;
+    }
+    remaining.push(line);
+  }
+  return remaining.join('\n');
+}
 
 export function BackgroundShellSummaryBadge({
   tool,
@@ -112,6 +164,27 @@ export function BackgroundShellCard({
   const { t } = useI18n();
   const shellDetails = useShellDetails();
   const meta = useMemo(() => parseBackgroundShellMeta(tool), [tool]);
+  const command =
+    typeof tool.args?.command === 'string' ? tool.args.command.trim() : '';
+  const description =
+    typeof tool.args?.description === 'string'
+      ? tool.args.description.trim()
+      : '';
+  const summary = useMemo(
+    () =>
+      meta ? formatShellTaskSummary(command, description) || meta.taskId : '',
+    [command, description, meta],
+  );
+  const remainingOutput = useMemo(
+    () =>
+      meta
+        ? filterBackgroundShellOutput(
+            typeof tool.rawOutput === 'string' ? tool.rawOutput : '',
+            meta.taskId,
+          )
+        : '',
+    [meta, tool.rawOutput],
+  );
   const liveTask =
     !documentMode && meta ? shellDetails?.getTask(meta.taskId) : undefined;
   const isRunning = liveTask?.status === 'running';
@@ -239,10 +312,10 @@ export function BackgroundShellCard({
           <TerminalIcon size={14} className={styles.icon} aria-hidden="true" />
           <span
             className={styles.summary}
-            title={meta.command || meta.summary}
+            title={command || summary}
             dir="auto"
           >
-            {meta.summary}
+            {summary}
           </span>
         </div>
         <span
@@ -282,9 +355,9 @@ export function BackgroundShellCard({
         )}
       </div>
 
-      {meta.remainingOutput && (
+      {remainingOutput && (
         <pre className={styles.note} dir="auto">
-          {meta.remainingOutput}
+          {remainingOutput}
         </pre>
       )}
 
