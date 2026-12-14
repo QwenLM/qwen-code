@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { decodeHTML } from 'entities';
 import { Lexer, type Token, type Tokens } from 'marked';
 
 export const SESSION_PR_COMMENT_EXCERPT_MAX_LENGTH = 160;
@@ -94,27 +95,12 @@ const DIVIDER_LINE_RE = /^[-=*_~|:\s]+$/;
 const FENCE_LINE_RE = /^(?:`{3,}|~{3,})/;
 const DETAILS_TAG_RE = /<(\/?)details\b[^>]*>/gi;
 const BR_TAG_RE = /<br\s*\/?>/gi;
-const KNOWN_HTML_TAG_RE =
-  /<\/?(?:details|summary|p|div|span|a|b|strong|i|em|code|pre|sub|sup|img|hr|table|thead|tbody|tr|th|td|ul|ol|li|h[1-6]|blockquote)\b[^>]*>/gi;
-const HTML_ENTITY_RE =
-  /&(?:#(\d{1,7})|#x([0-9a-fA-F]{1,6})|([a-zA-Z]{2,10}));/g;
-
-const NAMED_HTML_ENTITIES: Readonly<Record<string, string>> = {
-  amp: '&',
-  lt: '<',
-  gt: '>',
-  quot: '"',
-  apos: "'",
-  nbsp: ' ',
-  mdash: '—',
-  ndash: '–',
-  middot: '·',
-  hellip: '…',
-  lsquo: '‘',
-  rsquo: '’',
-  ldquo: '“',
-  rdquo: '”',
-};
+const HTML_TAG_RE = /<\/?[a-zA-Z][^>]*>/gi;
+// Block-level tags become a line boundary when stripped so adjacent blocks do
+// not splice into one line; inline tags are removed without a boundary. The
+// generic HTML_TAG_RE still strips every other tag, so nothing leaks verbatim.
+const BLOCK_HTML_TAG_RE =
+  /<\/?(?:address|article|aside|blockquote|br|dd|details|dialog|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|header|hgroup|hr|li|main|menu|nav|ol|p|pre|section|summary|table|tbody|td|tfoot|th|thead|tr|ul)\b[^>]*>/gi;
 
 function isControlOrBidiCodePoint(code: number): boolean {
   // C0/C1 control characters, bidi overrides/isolates, zero-width marks, BOM,
@@ -176,35 +162,11 @@ function isValidTimestamp(value: unknown): value is string {
 }
 
 function decodeHtmlEntities(raw: string): string {
-  if (!raw.includes('&')) return raw;
-  return raw.replace(
-    HTML_ENTITY_RE,
-    (
-      match,
-      dec: string | undefined,
-      hex: string | undefined,
-      named: string | undefined,
-    ) => {
-      if (named !== undefined) {
-        return NAMED_HTML_ENTITIES[named.toLowerCase()] ?? match;
-      }
-      const codePoint =
-        dec !== undefined
-          ? Number.parseInt(dec, 10)
-          : hex !== undefined
-            ? Number.parseInt(hex, 16)
-            : NaN;
-      if (
-        !Number.isSafeInteger(codePoint) ||
-        codePoint < 0 ||
-        codePoint > 0x10ffff ||
-        (codePoint >= 0xd800 && codePoint <= 0xdfff)
-      ) {
-        return match;
-      }
-      return String.fromCodePoint(codePoint);
-    },
-  );
+  // Full HTML5 named table plus the spec windows-1252 remap for numeric C1
+  // references (&#150; -> U+2013), so an entity never persists encoded and a C1
+  // reference becomes its printable character instead of a control code point
+  // the sanitizer would silently delete.
+  return raw.includes('&') ? decodeHTML(raw) : raw;
 }
 
 function stripHtmlCommentsLinear(raw: string): string {
@@ -258,9 +220,14 @@ function collectTopLevelSummaries(
       kind: match[1] === '/' ? 'close' : 'open',
     });
   }
-  while ((match = summaryRe.exec(textMask)) !== null) {
-    if (match[1] !== undefined) {
-      events.push({ pos: match.index, kind: 'summary', text: match[1] });
+  // Detect summaries on the code-span-blanked mask so a `<summary>` written
+  // inside a backtick span is not treated as a real summary; take its text from
+  // the code-span-kept mask (both length-preserving, so offsets align).
+  while ((match = summaryRe.exec(depthMask)) !== null) {
+    const kept = textMask.slice(match.index, match.index + match[0].length);
+    const inner = /^<summary\b[^>]*>([\s\S]*?)<\/summary>/i.exec(kept);
+    if (inner && inner[1] !== undefined) {
+      events.push({ pos: match.index, kind: 'summary', text: inner[1] });
     }
   }
   events.sort((a, b) => a.pos - b.pos);
@@ -323,13 +290,26 @@ function findFenceClose(
   let newline = raw.indexOf('\n', from);
   while (newline !== -1) {
     const start = newline + 1;
+    // CommonMark: the closing fence may be indented 0-3 spaces.
+    let indent = 0;
+    while (
+      start + indent < raw.length &&
+      raw[start + indent] === ' ' &&
+      indent < 3
+    ) {
+      indent += 1;
+    }
+    const fenceStart = start + indent;
     let run = 0;
-    while (start + run < raw.length && raw[start + run] === fenceChar) {
+    while (
+      fenceStart + run < raw.length &&
+      raw[fenceStart + run] === fenceChar
+    ) {
       run += 1;
     }
     if (run >= minRun) {
-      const eol = raw.indexOf('\n', start + run);
-      const tail = raw.slice(start + run, eol === -1 ? raw.length : eol);
+      const eol = raw.indexOf('\n', fenceStart + run);
+      const tail = raw.slice(fenceStart + run, eol === -1 ? raw.length : eol);
       if (/^\s*$/.test(tail)) return eol === -1 ? raw.length : eol + 1;
     }
     newline = raw.indexOf('\n', start);
@@ -390,7 +370,11 @@ function maskNonContent(raw: string, keepCodeSpans = false): string {
       let run = 0;
       while (i + run < raw.length && raw[i + run] === char) run += 1;
       const span = raw.slice(i, i + run);
-      const atLineStart = i === 0 || raw[i - 1] === '\n';
+      // CommonMark allows a fence indented 0-3 spaces. Look back at most 4
+      // chars so a long single-line code-span run stays O(1) per delimiter.
+      let k = i;
+      while (k > 0 && raw[k - 1] === ' ' && i - k < 4) k -= 1;
+      const atLineStart = i - k <= 3 && (k === 0 || raw[k - 1] === '\n');
       if (run >= 3 && atLineStart) {
         const close = findFenceClose(raw, i + run, char, run);
         const end = close === -1 ? raw.length : close;
@@ -433,22 +417,23 @@ function maskNonContent(raw: string, keepCodeSpans = false): string {
 
 function findDetailsBlockEnd(masked: string, start: number): number {
   // Every open (expanded or collapsed) must be balanced by its closer so a
-  // nested closer cannot end the enclosing block early.
+  // nested closer cannot end the enclosing block early. The quote-aware tag-end
+  // scan has no fixed slice, so an opener with arbitrarily long attributes is
+  // still counted (a 256-char window used to drop it and end the block early).
   let depth = 0;
   let i = start;
   while (i < masked.length) {
     if (masked[i] === '<') {
-      const openMatch = /^<details\b[^>]*>/i.exec(masked.slice(i, i + 256));
-      if (openMatch) {
-        depth += 1;
-        i += openMatch[0].length;
-        continue;
-      }
-      const closeMatch = /^<\/details\s*>/i.exec(masked.slice(i, i + 32));
-      if (closeMatch) {
-        depth -= 1;
-        i += closeMatch[0].length;
-        if (depth <= 0) return i;
+      const end = findTagEnd(masked, i);
+      if (end !== -1) {
+        const tag = masked.slice(i, end + 1);
+        if (/^<details\b/i.test(tag)) {
+          depth += 1;
+        } else if (/^<\/details\s*>/i.test(tag)) {
+          depth -= 1;
+          if (depth <= 0) return end + 1;
+        }
+        i = end + 1;
         continue;
       }
     }
@@ -461,10 +446,13 @@ function findDetailsBlockEnd(masked: string, start: number): number {
  * Returns the raw HTML of a fragment with every collapsed `<details>` region
  * (and all details tags) removed, so visible text sharing one HTML block token
  * with a collapsed block is kept instead of discarded. Expanded regions stay
- * visible. The open collapsed region's inner raw accumulates in
- * `state.regionInner` across tokens, so a summary split from its closer by a
- * blank line is still collected (depth-gated to direct children) when the
- * region closes. Linear: one masked pass plus disjoint region slices.
+ * visible. The full open-tag stack (`state.detailsStack`, expanded flags) and
+ * the open region's inner raw (`state.regionInner`) persist across tokens, so a
+ * nested expanded opener split off by a blank line keeps its flag and a summary
+ * split from its closer is still collected (depth-gated to direct children).
+ * Block boundaries come from the block-level tag stripping downstream, so an
+ * inline region removed inside prose keeps that prose intact. Linear: one
+ * masked pass plus disjoint region slices.
  */
 function removeCollapsedDetails(
   raw: string,
@@ -472,9 +460,9 @@ function removeCollapsedDetails(
   summaryFallbacks: string[],
 ): string {
   const masked = maskNonContent(raw);
-  const stack: boolean[] = [];
-  let collapsedDepth = state.detailsDepth;
-  for (let k = 0; k < collapsedDepth; k += 1) stack.push(false);
+  const stack = state.detailsStack;
+  let collapsedDepth = 0;
+  for (const expanded of stack) if (!expanded) collapsedDepth += 1;
   let regionActive = collapsedDepth > 0;
   let visible = '';
   let last = 0;
@@ -514,7 +502,6 @@ function removeCollapsedDetails(
   const tail = raw.slice(last);
   if (collapsedDepth === 0) visible += tail;
   if (regionActive) state.regionInner.push(tail);
-  state.detailsDepth = collapsedDepth;
   return visible;
 }
 
@@ -583,7 +570,8 @@ function sliceSafePrefix(raw: string, maxChars: number): string {
 
 function finalizeCandidateLine(raw: string): string | undefined {
   for (const rawLine of raw.split(/\r?\n/)) {
-    const collapsed = rawLine.replace(/[ \t]+/g, ' ').trim();
+    // &nbsp; decodes to U+00A0; fold it into plain space for the single-line preview.
+    const collapsed = rawLine.replace(/[ \t\u00A0]+/g, ' ').trim();
     if (collapsed.length === 0 || DIVIDER_LINE_RE.test(collapsed)) {
       continue;
     }
@@ -599,7 +587,8 @@ function finalizeCandidateLine(raw: string): string | undefined {
 }
 
 interface DetailsScanState {
-  detailsDepth: number;
+  /** Expanded flags of every open `<details>`, persisted across tokens. */
+  detailsStack: boolean[];
   /** Inner raw of the open top-level collapsed region, accumulated across tokens. */
   regionInner: string[];
 }
@@ -646,7 +635,7 @@ function extractInlineTokensText(
         BR_TAG_RE.lastIndex = 0;
         continue;
       }
-      if (state.detailsDepth > 0) {
+      if (state.detailsStack.includes(false)) {
         continue;
       }
     }
@@ -723,14 +712,15 @@ function extractFirstLineFromBlockTokens(
           .replace(RAW_TEXT_BLOCK_RE, '')
           .replace(RAW_TEXT_UNTERMINATED_RE, '')
           .replace(BR_TAG_RE, '\n')
-          .replace(KNOWN_HTML_TAG_RE, ''),
+          .replace(BLOCK_HTML_TAG_RE, '\n')
+          .replace(HTML_TAG_RE, ''),
       );
       const fromHtml = finalizeCandidateLine(cleanedHtml);
       if (fromHtml !== undefined) return fromHtml;
       continue;
     }
 
-    if (state.detailsDepth > 0) {
+    if (state.detailsStack.includes(false)) {
       continue;
     }
 
@@ -830,7 +820,7 @@ export function extractCommentExcerpt(rawBody: string): string | undefined {
     const bounded = sliceSafePrefix(remaining, MAX_EXCERPT_SCAN_CHARS);
     const tokens = Lexer.lex(bounded);
     const primary = extractFirstLineFromBlockTokens(tokens, summaryFallbacks, {
-      detailsDepth: 0,
+      detailsStack: [],
       regionInner: [],
     });
     if (primary !== undefined) {

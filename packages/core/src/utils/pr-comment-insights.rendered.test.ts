@@ -278,4 +278,83 @@ describe('extractCommentExcerpt rendered semantics', () => {
       ),
     ).toBe('Logs');
   });
+
+  it('keeps the open-tag stack across tokens so a nested expanded closer cannot end the outer collapsed block', () => {
+    expect(
+      extractCommentExcerpt(
+        '<div></div>\n<details>\nLogs\n<details open>\n\nVisible inner\n\n</details>\n\nHidden after inner\n</details>\n\nVisible request',
+      ),
+    ).toBe('Visible request');
+  });
+
+  it('masks a fence indented 1-3 spaces (CommonMark) inside a collapsed body', () => {
+    // Tilde fences are not covered by the backtick code-span rule, so this
+    // isolates the fence-indent recognition (opening and closing).
+    expect(
+      extractCommentExcerpt(
+        '<details>\n<summary>Logs</summary>\n\n  ~~~\n</details>\n  ~~~\nsecret\n</details>\n\nVisible request',
+      ),
+    ).toBe('Visible request');
+  });
+
+  it('strips block tags outside the common set instead of emitting raw markup', () => {
+    expect(extractCommentExcerpt('<section>\n\nRetry loop fixed.')).toBe(
+      'Retry loop fixed.',
+    );
+    expect(extractCommentExcerpt('<aside>Side note</aside>')).toBe('Side note');
+    // Inline tags outside both the block list and the old common set must also
+    // be stripped inside a block token, not emitted verbatim.
+    expect(
+      extractCommentExcerpt('<div><mark>Highlighted fix</mark></div>'),
+    ).toBe('Highlighted fix');
+    expect(extractCommentExcerpt('<div>a <small>small</small> b</div>')).toBe(
+      'a small b',
+    );
+  });
+
+  it('decodes the full HTML5 named table and remaps numeric C1 references (windows-1252)', () => {
+    expect(extractCommentExcerpt('&copy; 2026 &reg;')).toBe('© 2026 ®');
+    // &#150; (0x96) remaps to U+2013 en dash, not a control char the sanitizer deletes.
+    expect(extractCommentExcerpt('Page 2&#150;3')).toBe('Page 2–3');
+    expect(extractCommentExcerpt('a&#147;b&#148;c')).toBe('a“b”c');
+    // A genuine control numeric reference is still stripped after decoding.
+    expect(extractCommentExcerpt('x&#7;y')).toBe('xy');
+  });
+
+  it('counts a nested opener longer than 256 characters', () => {
+    expect(
+      extractCommentExcerpt(
+        '<details>\n<summary>Logs</summary>\n<details ' +
+          'x'.repeat(300) +
+          '>\ninner\n</details>\nHidden outer\n</details>\n\nVisible request',
+      ),
+    ).toBe('Visible request');
+  });
+
+  it('does not collect a summary written inside a code span', () => {
+    expect(
+      extractCommentExcerpt(
+        '<details>\n`<summary>fake</summary>`\nhidden\n</details>',
+      ),
+    ).toBeUndefined();
+  });
+
+  it('boundaries block-level tags when stripping but keeps inline prose intact', () => {
+    expect(
+      extractCommentExcerpt(
+        '<div>Fix A</div><details>log</details><div>Fix B</div>',
+      ),
+    ).toBe('Fix A');
+    expect(
+      extractCommentExcerpt(
+        'Fix this <details><summary>Logs</summary>secret stack</details> please',
+      ),
+    ).toBe('Fix this please');
+    // An inline region removed inside a block's prose must not split that prose.
+    expect(
+      extractCommentExcerpt(
+        '<div>Fix this <details><summary>s</summary>x</details> please</div>',
+      ),
+    ).toBe('Fix this please');
+  });
 });

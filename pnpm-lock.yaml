@@ -1217,6 +1217,9 @@ importers:
       dotenv:
         specifier: ^17.1.0
         version: 17.4.2
+      entities:
+        specifier: ^4.5.0
+        version: 4.5.0
       fast-levenshtein:
         specifier: ^2.0.6
         version: 2.0.6
