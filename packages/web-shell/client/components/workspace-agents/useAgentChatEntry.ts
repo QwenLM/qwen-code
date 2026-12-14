@@ -165,6 +165,30 @@ export function recordedAgentMentionTexts(
   return texts;
 }
 
+/**
+ * Cached mention-text key for a raw transcript-store subscription. Mentions
+ * live on user blocks, so a streamed assistant delta (which clones only that
+ * assistant block) reuses the previous key instead of re-parsing every meta.
+ */
+export function createRecordedMentionTextsKeySelector(): (
+  blocks: readonly DaemonTranscriptBlock[],
+) => string {
+  let cachedUsers: readonly DaemonTranscriptBlock[] = [];
+  let cachedKey = '[]';
+  return (blocks) => {
+    const users = blocks.filter((block) => block.kind === 'user');
+    if (
+      users.length === cachedUsers.length &&
+      users.every((block, index) => block === cachedUsers[index])
+    ) {
+      return cachedKey;
+    }
+    cachedUsers = users;
+    cachedKey = JSON.stringify(recordedAgentMentionTexts(users));
+    return cachedKey;
+  };
+}
+
 function countMentionText(texts: readonly string[], text: string): number {
   const wanted = text.trim();
   return texts.reduce(

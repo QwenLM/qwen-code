@@ -322,7 +322,15 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // forbidden-input guard passes and the third-party input mix is unchanged.
 // Re-track the merged measurement and retain the derived 713 / 1,713 byte
 // warning and ceiling margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_147_969;
+// Merged main fa1c00a68924 (#20478 remote daemon GitHub/OIDC OAuth login,
+// #20554 managed phase timings, #20548 hosted runner congestion relief,
+// #20558 settings package move; LiveMessageList consolidated upstream into
+// components/LiveTranscriptSections) with the trajectory branch measures
+// 2,150,380 injected JS bytes on this host's full build (component CSS
+// 1,949,531); the forbidden-input guard passes and the third-party input mix
+// is unchanged. Re-track the merged measurement and retain the derived
+// 713 / 1,713 byte warning and ceiling margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_150_380;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
