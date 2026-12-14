@@ -2022,33 +2022,60 @@ async function collectPages<T>(
   fetchPage: (
     cursor: string | undefined,
   ) => Promise<{ items: T[]; nextCursor?: string }>,
+  keyOf: (item: T) => string,
 ): Promise<T[]> {
   const items: T[] = [];
+  const seenKeys = new Set<string>();
   const seenCursors = new Set<string>();
+  const stop = (reason: string) =>
+    debugLogger.warn(
+      `MCP server '${mcpServerName}' ${reason} in ${method}; ` +
+        `stopping after ${items.length} entries.`,
+    );
   let cursor: string | undefined;
   for (let pages = 0; ; pages++) {
     if (pages >= MCP_MAX_TOOL_LIST_PAGES) {
-      debugLogger.warn(
-        `MCP server '${mcpServerName}' stopped paginating ${method} ` +
-          `after ${MCP_MAX_TOOL_LIST_PAGES} pages.`,
-      );
+      stop(`was still paginating after ${MCP_MAX_TOOL_LIST_PAGES} pages`);
       break;
     }
-    const page = await fetchPage(cursor);
+    let page: { items: T[]; nextCursor?: string };
+    try {
+      // The caller's retry covers the first page; later pages retry here so
+      // a transient error doesn't cut the listing short.
+      page =
+        cursor === undefined
+          ? await fetchPage(cursor)
+          : await retryWithBackoff(
+              () => fetchPage(cursor),
+              `${mcpServerName}/${method}`,
+            );
+    } catch (error) {
+      // The first page keeps the caller's error handling; a later page
+      // failing must not discard the pages already listed.
+      if (cursor === undefined) throw error;
+      stop(`failed on a later page (${getErrorMessage(error)})`);
+      break;
+    }
     const next = page.nextCursor;
     // A server that ignores the cursor answers with the page it already
     // sent; drop it instead of listing every entry twice.
-    if (cursor !== undefined && next === cursor) break;
-    items.push(...page.items);
-    // `''` is a valid opaque cursor here; tools/list treats it as terminal
-    // only because of the @google/genai pager.
+    if (cursor !== undefined && next === cursor) {
+      stop(`ignored cursor '${cursor}'`);
+      break;
+    }
+    for (const item of page.items) {
+      const key = keyOf(item);
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      items.push(item);
+    }
+    // `''` is a valid opaque cursor: the MCP client SDK's own page walk,
+    // used for modern sessions, follows it too. tools/list treats it as
+    // terminal only because of the @google/genai pager.
     if (next === undefined) break;
     // A server that cycles through cursors would otherwise loop forever.
     if (seenCursors.has(next)) {
-      debugLogger.warn(
-        `MCP server '${mcpServerName}' repeated cursor '${next}' in ` +
-          `${method}; stopping after ${items.length} entries.`,
-      );
+      stop(`repeated cursor '${next}'`);
       break;
     }
     seenCursors.add(next);
@@ -2087,16 +2114,21 @@ export async function listMcpPrompts(
       () =>
         canUseModernTypedHelper(mcpClient, 'prompts')
           ? mcpClient.listPrompts()
-          : collectPages(mcpServerName, 'prompts/list', async (cursor) => {
-              const page = await mcpClient.request(
-                {
-                  method: 'prompts/list',
-                  params: cursor === undefined ? {} : { cursor },
-                },
-                ListPromptsResultSchema,
-              );
-              return { items: page.prompts, nextCursor: page.nextCursor };
-            }).then((prompts) => ({ prompts })),
+          : collectPages(
+              mcpServerName,
+              'prompts/list',
+              async (cursor) => {
+                const page = await mcpClient.request(
+                  {
+                    method: 'prompts/list',
+                    params: cursor === undefined ? {} : { cursor },
+                  },
+                  ListPromptsResultSchema,
+                );
+                return { items: page.prompts, nextCursor: page.nextCursor };
+              },
+              (prompt) => prompt.name,
+            ).then((prompts) => ({ prompts })),
       `${mcpServerName}/prompts/list`,
     );
 
@@ -2212,16 +2244,21 @@ export async function listMcpResources(
       () =>
         canUseModernTypedHelper(mcpClient, 'resources')
           ? mcpClient.listResources()
-          : collectPages(mcpServerName, 'resources/list', async (cursor) => {
-              const page = await mcpClient.request(
-                {
-                  method: 'resources/list',
-                  params: cursor === undefined ? {} : { cursor },
-                },
-                ListResourcesResultSchema,
-              );
-              return { items: page.resources, nextCursor: page.nextCursor };
-            }).then((resources) => ({ resources })),
+          : collectPages(
+              mcpServerName,
+              'resources/list',
+              async (cursor) => {
+                const page = await mcpClient.request(
+                  {
+                    method: 'resources/list',
+                    params: cursor === undefined ? {} : { cursor },
+                  },
+                  ListResourcesResultSchema,
+                );
+                return { items: page.resources, nextCursor: page.nextCursor };
+              },
+              (resource) => resource.uri,
+            ).then((resources) => ({ resources })),
       `${mcpServerName}/resources/list`,
     );
 
