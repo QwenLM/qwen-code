@@ -60,6 +60,13 @@ function readDisabledList(
     : [];
 }
 
+const DISABLED_SCOPES = [
+  SettingScope.User,
+  SettingScope.Workspace,
+  SettingScope.System,
+  SettingScope.SystemDefaults,
+] as const;
+
 /**
  * `disableAllHooks` writes the top-level key; `disable`/`enable` add/remove
  * hookKeys in `hooks.disabled` (dedup, order-preserving). The list lives
@@ -83,25 +90,35 @@ export function buildHooksStateWrites(
   if (disable.length > 0 || enable.length > 0) {
     const current = readDisabledList(settings, change.scope);
     const next = new Set(current);
-    const missing = new Set(enable.filter((key) => !next.has(key)));
-    if (missing.size) {
-      for (const scope of [
-        SettingScope.User,
-        SettingScope.Workspace,
-        SettingScope.System,
-        SettingScope.SystemDefaults,
-      ]) {
+    const identities = new Map(
+      enable.map((key) => [key, hookDisabledIdentities(settings, key)]),
+    );
+    // A key is already absent only when none of its identities is listed: a
+    // hook disabled by its `name` stays disabled until that entry is removed.
+    const missing = enable.filter((key) => {
+      const ids = identities.get(key)!;
+      return ![...ids].some((id) => next.has(id));
+    });
+    if (missing.length > 0) {
+      const missingIdentities = new Set(
+        missing.flatMap((key) => [...identities.get(key)!]),
+      );
+      for (const scope of DISABLED_SCOPES) {
         if (scope === SettingScope.Workspace && !settings.isTrusted) continue;
         if (
           scope !== change.scope &&
-          readDisabledList(settings, scope).some((key) => missing.has(key))
+          readDisabledList(settings, scope).some((key) =>
+            missingIdentities.has(key),
+          )
         ) {
           throw new WorkspaceHookConflictError('hook_disabled_in_other_scope');
         }
       }
     }
     for (const key of disable) next.add(key);
-    for (const key of enable) next.delete(key);
+    for (const key of enable) {
+      for (const id of identities.get(key)!) next.delete(id);
+    }
     const filtered = [...next];
     if (JSON.stringify(filtered) !== JSON.stringify(current)) {
       writes.push({
@@ -158,6 +175,48 @@ function isRawHookCompatible(
     /\$(?:\w+|\{[^}]+\})/.test(hook['type']) &&
     isKeyableHook({ ...hook, type: expectedType })
   );
+}
+
+/**
+ * Every `hooks.disabled` entry that addresses one hook: its stable key and the
+ * hook's non-empty `name`, the two forms `isHookDisabledByList` matches.
+ * Names are read from each scope's resolved hooks because that is the config
+ * the runtime compares against.
+ */
+function hookDisabledIdentities(
+  settings: LoadedSettings,
+  hookKey: string,
+): Set<string> {
+  const identities = new Set<string>([hookKey]);
+  for (const scope of DISABLED_SCOPES) {
+    if (scope === SettingScope.Workspace && !settings.isTrusted) continue;
+    const resolvedHooks = settings.forScope(scope).settings.hooks as
+      | Record<string, unknown>
+      | undefined;
+    if (!resolvedHooks) continue;
+    for (const [event, definitions] of Object.entries(resolvedHooks)) {
+      if (!VALID_HOOK_EVENTS.has(event) || !Array.isArray(definitions)) {
+        continue;
+      }
+      for (const definition of definitions) {
+        if (!definition || typeof definition !== 'object') continue;
+        const def = definition as Record<string, unknown>;
+        if (!Array.isArray(def['hooks'])) continue;
+        const matcher =
+          typeof def['matcher'] === 'string' ? def['matcher'] : undefined;
+        for (const hook of def['hooks'] as unknown[]) {
+          if (!hook || typeof hook !== 'object') continue;
+          const config = hook as Record<string, unknown>;
+          if (!isKeyableHook(config)) continue;
+          if (computeHookKey(event, matcher, config) !== hookKey) continue;
+          if (typeof config['name'] === 'string' && config['name'] !== '') {
+            identities.add(config['name']);
+          }
+        }
+      }
+    }
+  }
+  return identities;
 }
 
 /**

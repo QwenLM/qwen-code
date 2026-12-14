@@ -474,4 +474,20 @@ describe('resolveEnvVarsInObject', () => {
       name: 'literal',
     });
   });
+
+  it('keeps the matcher literal on the nested hooks of a definition carrying a type', () => {
+    const resolved = resolveEnvVarsInObject(
+      {
+        type: 'command',
+        matcher: 'notify-$HOOK_TOKEN',
+        hooks: [{ type: 'command', command: 'echo hi' }],
+      },
+      { HOOK_TOKEN: 'secret' },
+      { resolveCommandHooks: true, processEnvFallback: false },
+    );
+    expect(resolved.matcher).toBe('notify-secret');
+    expect(getHookOriginalText(resolved, 'matcher')).toBe('notify-$HOOK_TOKEN');
+    const hook = resolved.hooks[0]!;
+    expect(getHookOriginalText(hook, 'matcher')).toBe('notify-$HOOK_TOKEN');
+  });
 });

@@ -113,6 +113,42 @@ describe('buildHooksStateWrites', () => {
     ]);
   });
 
+  it('enable removes a disable entry that addresses the hook by name', () => {
+    const hook = { type: 'command', command: './lint.sh', name: 'lint-guard' };
+    const key = computeHookKey('PreToolUse', 'Bash', hook);
+    writeWorkspaceSettings({
+      hooks: {
+        disabled: ['lint-guard', key],
+        PreToolUse: [{ matcher: 'Bash', hooks: [hook] }],
+      },
+    });
+    const writes = buildHooksStateWrites(load(), {
+      scope: SettingScope.Workspace,
+      enable: [key],
+    });
+    expect(writes).toEqual([
+      {
+        scope: SettingScope.Workspace,
+        key: 'hooks.disabled',
+        value: undefined,
+      },
+    ]);
+  });
+
+  it('refuses an enable that another scope holds by the hook name', () => {
+    const hook = { type: 'command', command: './lint.sh', name: 'lint-guard' };
+    const key = computeHookKey('PreToolUse', 'Bash', hook);
+    const hooks = { PreToolUse: [{ matcher: 'Bash', hooks: [hook] }] };
+    writeUserSettings({ hooks: { ...hooks, disabled: ['lint-guard'] } });
+    writeWorkspaceSettings({ hooks });
+    expect(() =>
+      buildHooksStateWrites(load(), {
+        scope: SettingScope.Workspace,
+        enable: [key],
+      }),
+    ).toThrow(/disabled in a different scope/);
+  });
+
   it('clears a user-owned key without clearing its workspace copy', () => {
     const seed = { hooks: { disabled: ['k1'] } };
     writeUserSettings(seed);

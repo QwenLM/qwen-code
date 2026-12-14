@@ -267,8 +267,10 @@ function resolveEnvVarsInObjectInternal<T>(
       const isHook = ['command', 'http', 'prompt', 'function'].includes(
         resolvedType ?? '',
       );
-      const isDefinition =
-        raw['type'] === undefined && Array.isArray(raw['hooks']);
+      // A definition may also carry a sibling `type` key: the loader treats any
+      // object with a `hooks` array as a definition, so the matcher literal has
+      // to reach the nested hooks regardless of that key.
+      const isDefinition = Array.isArray(raw['hooks']);
       if (isHook || isDefinition) {
         const originals: Record<string, string | string[]> = {};
         for (const [field, resolved] of Object.entries(
