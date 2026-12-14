@@ -262,6 +262,8 @@ import { SessionHeaderTitle } from './components/SessionHeaderTitle';
 import { resolveAppSessionHeaderTitle } from './utils/session-header-title';
 import { useSidebarCreations } from './components/sidebar/PendingSessions';
 import { useHeaderParentSession } from './components/sidebar/SessionTreeControls';
+import { renderSessionStackHeaderEntry } from './components/SessionStackHeaderEntry';
+import { useStackSyncFollowUp } from './components/sidebar/SessionStackSyncCard';
 import type { ContextUsageControls } from './hooks/useContextUsageControls';
 import {
   filterBackendToolbarActions,
@@ -12844,7 +12846,7 @@ export function App({
     ) => {
       const callerSessionId = connection.sessionId;
       const callerCwd = connection.workspaceCwd;
-      if (!callerSessionId || !callerCwd) return;
+      if (!callerSessionId || !callerCwd) return false;
       const linked = command.daemon !== undefined;
       const workspaceCwd = linked
         ? command.workspace
@@ -12856,15 +12858,15 @@ export function App({
         (linked || workspaceCwd !== lockedWorkspaceCwd)
       ) {
         pushToast('error', t('send.workspaceLocked'));
-        return;
+        return false;
       }
       if (linked && !sendDaemonAvailable) {
         pushToast('error', t('send.daemonUnavailable'));
-        return;
+        return false;
       }
       const owner = sessionOwnerGuard.capture();
       const key = JSON.stringify([callerCwd, callerSessionId]);
-      if (sendsInFlight.current.has(key)) return;
+      if (sendsInFlight.current.has(key)) return false;
       sendsInFlight.current.add(key);
       try {
         if (onSubmitBefore) {
@@ -12880,7 +12882,7 @@ export function App({
             isCurrentDraft?.() === false ||
             (currentLock && (linked || workspaceCwd !== currentLock))
           )
-            return;
+            return false;
         }
         if (
           command.sessionId === undefined &&
@@ -12891,7 +12893,7 @@ export function App({
             'warning',
             overloadDetailRef.current ?? t('sidebar.overloadPaused'),
           );
-          return;
+          return false;
         }
         const result = await workspace.client.sendToSubSession(
           callerSessionId,
@@ -12917,6 +12919,7 @@ export function App({
         if (owner.isCurrent()) {
           setSubSessionTasksRefresh((value) => value + 1);
         }
+        return true;
       } catch (error) {
         if (appMountedRef.current && isSystemOverloadedError(error)) {
           const message = extractErrorDetail(error);
@@ -12925,10 +12928,11 @@ export function App({
             expiresAt: Date.now() + OVERLOAD_REFUSAL_TTL_MS,
           });
           pushToast('warning', message);
-          return;
+          return false;
         }
         if (appMountedRef.current)
           pushToast('error', extractErrorDetail(error));
+        return false;
       } finally {
         sendsInFlight.current.delete(key);
       }
@@ -12948,6 +12952,7 @@ export function App({
       workspace.client,
     ],
   );
+  const sendStackSyncFollowUp = useStackSyncFollowUp(runSendCommand, t);
   const notifyControlledSplitClose = useCallback(() => {
     if (externalSplitControlled) {
       onSplitSessionIdsChangeRef.current?.([]);
@@ -28282,17 +28287,27 @@ export function App({
                         ) : null
                       }
                       secondaryContent={
-                        !compactShell && headerPrSession ? (
+                        !compactShell && activeHeaderPrSession ? (
                           <SessionPrHeaderStatus
-                            key={headerPrSession.sessionId}
-                            session={headerPrSession}
+                            key={activeHeaderPrSession.sessionId}
+                            session={activeHeaderPrSession}
                             label={headerPrLabel}
                             compact={false}
+                            hidePrSummary={!headerPrSession}
                             onOpen={refreshCurrentSessionStatus}
+                            onSendSyncFollowUp={sendStackSyncFollowUp}
                           />
                         ) : undefined
                       }
                       parentSession={headerParentSession}
+                      stackEntry={renderSessionStackHeaderEntry(
+                        mainView === 'chat' && !isChatEmptyState && titleHeaderItemVisible,
+                        workspace.client,
+                        connection,
+                        ordinaryWorkspaces,
+                        loadSidebarSession,
+                        (err) => reportError(err, 'Failed to open session'),
+                      )}
                       workspaceName={headerWorkspaceName}
                       workspacePath={activeWorkspaceCwd}
                       hideWorkspaceIcon={
@@ -28389,6 +28404,7 @@ export function App({
                                     compact
                                     actionClassName={actionClassName}
                                     onOpen={refreshCurrentSessionStatus}
+                                    onSendSyncFollowUp={sendStackSyncFollowUp}
                                   />
                                 ) : null}
                                 {hasLeadingQrAction ? (
