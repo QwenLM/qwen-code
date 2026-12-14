@@ -208,7 +208,25 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // pin drifted below the real figure; re-tracking restores the margin instead
 // of spending it. Main alone was not re-measured. FORBIDDEN_DOCUMENT_INPUTS
 // passes. Same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_201_591;
+// Main 270bb760ac measures 2,198,643 JS bytes (CI run 49137140822). Managed
+// tool-card details (#20386: missing-data notes, the edit/write text fallback
+// and two catalog keys) add 1,414: 2,197,239 against 2,198,653 on base
+// cb47df9f43 (CI runs 49076204862 and 49137421770); merged onto main
+// 87934284a4 the tree measures 2,200,057 (CI run 49199111404). Main
+// e6d3557045 alone measures 2,198,703 and the merged tree 2,200,117, the same
+// +1,414, locally on Node 22.22.2 with FORBIDDEN_DOCUMENT_INPUTS passing.
+// Re-track with the same 713 / 1,713 margins.
+// Merging main 7c4d944c0f (#20386 Managed tool-card details, #20395 pooled MCP
+// instructions) into this branch measures 2,203,005 injected JS bytes on Node
+// 22 (component CSS 1,959,420): +1,414 over the 2,201,591 row above, which is
+// exactly the +1,414 that #20386 recorded for itself, so the rise is main's
+// and not this PR's. Unlike the previous row this one is not merely fidelity:
+// the old pin put the warning threshold at 2,202,304 and the build did warn,
+// leaving only 299 bytes under the 2,203,304 hard gate. Re-tracking clears the
+// warning and restores the margin. The conflict was adjacent ledger rows plus
+// the pin; both sides' rows are kept. Main alone was not re-measured.
+// FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_203_005;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

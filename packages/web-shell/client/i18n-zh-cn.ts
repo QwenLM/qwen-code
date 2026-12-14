@@ -286,6 +286,8 @@ export const ZH: Messages = {
   'managed.refresh': '刷新',
   'managed.empty': '暂无托管任务。',
   'managed.loading': '加载中…',
+  'managed.toolDetails.inputTooLarge': '参数过大，无法显示。',
+  'managed.toolDetails.mediaOmitted': '结果中的图片和文件未显示。',
   'managed.listLoadFailed': '托管会话加载失败。',
   'managed.listRetry': '重新加载会话',
   'managed.errorDetails': (v) =>

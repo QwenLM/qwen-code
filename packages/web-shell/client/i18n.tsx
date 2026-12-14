@@ -292,6 +292,9 @@ const EN: Messages = {
   'managed.refresh': 'Refresh',
   'managed.empty': 'No managed tasks yet.',
   'managed.loading': 'Loading…',
+  'managed.toolDetails.inputTooLarge': 'Arguments are too large to show.',
+  'managed.toolDetails.mediaOmitted':
+    'Images and files in the result are not shown.',
   'managed.listLoadFailed': 'Managed sessions could not be loaded.',
   'managed.listRetry': 'Retry loading sessions',
   'managed.errorDetails': (v) =>
