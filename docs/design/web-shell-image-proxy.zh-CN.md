@@ -19,11 +19,14 @@ Web Shell HTML 带 `Content-Security-Policy: img-src 'self' data: blob:`
   80/443；URL 不带凭据；每个解析地址与每个重定向跳（≤3）必须为公网
   （复用 core `ssrfGuard.isBlockedAddress`、`extractMappedIPv4`、`expandIPv6Groups`，
   并补充回环与保留 IPv4 段 `192.0.0.0/24`（含 Oracle Cloud 元数据 `192.0.0.192`、
-  NAT64 发现 `192.0.0.170`）、`192.0.2.0/24`、`198.18.0.0/15`、`198.51.100.0/24`、
-  `203.0.113.0/24`、`>=224`，保持 `192.0.0.0/24` 窄边界不误杀公网 `192.0.64.0/18`；
+  NAT64 发现 `192.0.0.170`）、`192.0.2.0/24`、`192.88.99.0/24`（6to4 中继任播）、
+  `198.18.0.0/15`、`198.51.100.0/24`、`203.0.113.0/24`、`>=224`，保持
+  `192.0.0.0/24` 窄边界不误杀公网 `192.0.64.0/18`；
   映射 IPv6 覆盖 `new URL()` 产出的十六进制写法 `::ffff:7f00:1` 及点分、展开写法；
   非映射 IPv6 数值限定为 Global Unicast `2000::/3` 且排除 6to4（`2002::/16`）、
-  Teredo（`2001::/32`）、benchmarking、ORCHID 与文档段（`2001:db8::/32`），
+  `2001::/23` 保留块（Teredo `2001::/32`、benchmarking `2001:2::/48`、ORCHID
+  `2001:10::/28` 与 `2001:20::/28`、`2001:1::/32`、`2001:3::/32`）、文档段
+  （`2001:db8::/32`）与 `3fff::/20`——与 `packages/network-policy` 对齐——
   一并拒绝 `::/96`（IPv4-compatible）、NAT64（众所周知与本地前缀）、site-local
   （`fec0::/10`）、ULA、链路本地与组播）；仅图片 content-type（排除 SVG）；
   声明与流式 bodies 均受 10 MiB 上限；10 s 建立阶段绝对超时同时与 DNS 解析、
@@ -41,7 +44,9 @@ Web Shell HTML 带 `Content-Security-Policy: img-src 'self' data: blob:`
 - 复制保真：渲染的 `<img>` 带 `data-markdown-image-src`（原始 URL）；
   turndown `image` 规则优先读它，选区复制重建原始引用而非中继 URL。该规则
   镜像 turndown 内置的 escaping/归一化（alt 元字符、目的地空格/括号、引号
-  title、空 src 不输出），故覆盖内置规则不会回归其他图片。
+  title、空 src 不输出），故覆盖内置规则不会回归其他图片。兄弟规则
+  `imageFallback`（中继失败时的 alt 占位块）施加同样的转义，因此同一段回复
+  无论中继成功与否复制结果一致。
 
 ## 范围与限制
 
@@ -53,7 +58,10 @@ fetch 前解析 DNS 但不固定解析 IP，故 rebinding 解析器可能校验�
 origin 墙不适用。拒绝跨站 `Sec-Fetch-Site` 以在发送 fetch metadata 的浏览器上
 关闭该面；不带该头的遗留浏览器仍暴露于盲 GET/可达性 oracle（响应字节不可
 外泄：content-type 门、无 CORS 头）。配置 token 的部署以 401 阻断 drive-by。
-残余 rebinding 窗口在上述边界下被接受，而非仅因 bearer。
+残余 rebinding 窗口在上述边界下被接受，而非仅因 bearer。保留网段清单目前与
+`packages/network-policy` 对齐但本地维护（本路由容忍明文 `http:` 且须拒绝回环，
+共享策略并不如此）；把两者收敛为单一容忍 http 的公网判定属后续工作，故今后仅
+加到 `network-policy` 的网段需在此同步补充。
 
 ## 验收
 

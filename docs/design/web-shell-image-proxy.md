@@ -24,13 +24,16 @@ bytes, which the existing CSP already permits. No CSP change.
   redirect hop (≤3) must be public (delegates core `ssrfGuard.isBlockedAddress`,
   `extractMappedIPv4`, and `expandIPv6Groups`, adding loopback and reserved
   IPv4 ranges `192.0.0.0/24` (Oracle Cloud metadata `192.0.0.192`, NAT64
-  discovery `192.0.0.170`), `192.0.2.0/24`, `198.18.0.0/15`, `198.51.100.0/24`,
-  `203.0.113.0/24`, `>=224` while keeping `192.0.0.0/24` narrow so public
-  `192.0.64.0/18` hosts stay reachable; mapped IPv6 covers the hex form
-  `new URL()` produces (`::ffff:7f00:1`) plus dotted and expanded spellings;
-  non-mapped IPv6 is restricted numerically to Global Unicast `2000::/3`
-  excluding 6to4 (`2002::/16`), Teredo (`2001::/32`), benchmarking, ORCHID, and
-  documentation (`2001:db8::/32`), which also rejects `::/96`
+  discovery `192.0.0.170`), `192.0.2.0/24`, `192.88.99.0/24` (6to4 relay
+  anycast), `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`, `>=224` while
+  keeping `192.0.0.0/24` narrow so public `192.0.64.0/18` hosts stay reachable;
+  mapped IPv6 covers the hex form `new URL()` produces (`::ffff:7f00:1`) plus
+  dotted and expanded spellings; non-mapped IPv6 is restricted numerically to
+  Global Unicast `2000::/3` excluding 6to4 (`2002::/16`), the `2001::/23`
+  reserved block (Teredo `2001::/32`, benchmarking `2001:2::/48`, ORCHID
+  `2001:10::/28` & `2001:20::/28`, `2001:1::/32`, `2001:3::/32`), documentation
+  (`2001:db8::/32`), and `3fff::/20` — mirroring `packages/network-policy` —
+  which also rejects `::/96`
   (IPv4-compatible), NAT64 (`64:ff9b::/96` & `64:ff9b:1::/48`), site-local
   (`fec0::/10`), ULA, link-local, and multicast); image content types only (SVG
   excluded); byte cap (10 MiB) on declared and streamed bodies; a 10 s
@@ -55,7 +58,9 @@ bytes, which the existing CSP already permits. No CSP change.
   rebuilds the original reference, not the relay URL. The rule mirrors
   turndown's built-in escaping/normalization (alt metacharacters, destination
   spaces/parens, quoted title, empty src yields nothing) so overriding the
-  built-in does not regress other images.
+  built-in does not regress other images. The sibling `imageFallback` rule (the
+  alt chip shown when the relay fails) applies the same escaping, so a reply
+  copies identically whether or not the relay succeeded.
 
 ## Scope and limits
 
@@ -71,7 +76,12 @@ is refused to close that surface on browsers that send fetch metadata; legacy
 browsers without the header remain exposed to a blind-GET / reachability oracle
 (response bytes are not exfiltratable: content-type gate, no CORS headers).
 Token-configured deployments block drive-by use with 401. The residual rebinding
-window is accepted given those bounds, not because of the bearer alone.
+window is accepted given those bounds, not because of the bearer alone. The
+reserved-range list mirrors `packages/network-policy` today but is maintained
+locally (the route tolerates plain `http:` and must reject loopback, which the
+shared policy does not); consolidating both into one http-tolerant public
+predicate is future work, so a range added only to `network-policy` later would
+need a matching update here.
 
 ## Acceptance
 
