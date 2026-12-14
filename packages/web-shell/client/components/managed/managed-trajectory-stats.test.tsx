@@ -293,7 +293,7 @@ describe('V3 managed trajectory data completeness & lifecycle', () => {
     const settledInfos: Array<{ resetLiveOverlays: boolean } | undefined> = [];
     const provider = {
       storageKey: 'test-managed',
-      async *subscribeEvents () {
+      async *subscribeEvents() {
         yield {
           id: 10,
           sessionId: SESSION_ID,
