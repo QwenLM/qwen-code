@@ -568,8 +568,9 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
         false,
         workspace(),
       );
-    const connectHttp = (config = { httpUrl: 'http://test-server/mcp' }) =>
-      connectToMcpServer('http-server', config, false, workspace());
+    const connectHttp = (
+      config: MCPServerConfig = { httpUrl: 'http://test-server/mcp' },
+    ) => connectToMcpServer('http-server', config, false, workspace());
 
     /** Connects the SSE server through a 401 with these token-store mocks. */
     function sse401(getCredentials: Mock, provider?: Obj) {
@@ -734,6 +735,44 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       await expect(oauthTransport._authProvider?.token()).resolves.toBe(
         'access-token',
       );
+    });
+
+    it('gives the HTTP OAuth retry a silent auth provider and no static bearer', async () => {
+      const { connect } = setupHttpOAuthRetry(
+        new Error('HTTP 401 Unauthorized'),
+      );
+      stubGlobalFetch(401);
+
+      await expect(connectHttp()).resolves.toBeDefined();
+      const oauthTransport = connect.mock.calls[1][0] as {
+        _requestInit?: { headers?: Record<string, string> };
+        _authProvider?: { token: () => Promise<string | undefined> };
+      };
+      // Without the provider the retry would resend the revoked static bearer.
+      await expect(oauthTransport._authProvider?.token()).resolves.toBe(
+        'access-token',
+      );
+      expect(
+        oauthTransport._requestInit?.headers?.['Authorization'],
+      ).toBeUndefined();
+    });
+
+    it('keeps the Agent Plugin redirect refusal on the OAuth retry transport', async () => {
+      const { connect } = setupHttpOAuthRetry(
+        new Error('HTTP 401 Unauthorized'),
+      );
+      stubGlobalFetch(401);
+
+      await expect(
+        connectHttp({
+          httpUrl: 'http://test-server/mcp',
+          agentPluginV1: true,
+        }),
+      ).resolves.toBeDefined();
+      const oauthTransport = connect.mock.calls[1][0] as {
+        _requestInit?: { redirect?: string };
+      };
+      expect(oauthTransport._requestInit?.redirect).toBe('manual');
     });
 
     it('falls back to base-url OAuth discovery when www-authenticate lacks resource metadata', async () => {

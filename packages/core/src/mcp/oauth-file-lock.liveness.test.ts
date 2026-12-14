@@ -234,6 +234,132 @@ describe('oauth-file-lock liveness and cleanup edges', () => {
     });
   });
 
+  it('leaves a displaced lock untouched instead of aging it on release', async () => {
+    const lock = await acquireMcpOAuthRefreshLock('displaced', {
+      staleMs: 60_000,
+    });
+    // A different inode: ownership is positively 'changed', so release must
+    // neither delete nor backdate it. Backdating would make the peer's live
+    // lock reclaimable while the peer is still inside its section.
+    await fs.unlink(lock.lockPath);
+    await fs.writeFile(
+      lock.lockPath,
+      JSON.stringify({
+        ownerId: 'peer-owner',
+        pid: process.pid,
+        hostname: os.hostname(),
+        createdAt: Date.now(),
+      }),
+      'utf-8',
+    );
+
+    await lock.release();
+
+    const survivor = JSON.parse(await fs.readFile(lock.lockPath, 'utf-8')) as {
+      ownerId: string;
+      createdAt: number;
+    };
+    expect(survivor.ownerId).toBe('peer-owner');
+    expect(survivor.createdAt).toBeGreaterThan(Date.now() - 5_000);
+    expect((await fs.stat(lock.lockPath)).mtimeMs).toBeGreaterThan(
+      Date.now() - 5_000,
+    );
+  });
+
+  it('retires the heartbeat when the same inode is rewritten by another owner', async () => {
+    const lock = await acquireMcpOAuthRefreshLock('inode-reused-owner', {
+      staleMs: 1_500,
+      waitMs: 2_000,
+    });
+    // Same inode, different owner: only the ownerId comparison can catch this,
+    // and the heartbeat must stop refreshing a lock that is no longer ours.
+    await fs.writeFile(
+      lock.lockPath,
+      JSON.stringify({
+        ownerId: 'someone-else',
+        pid: process.pid,
+        hostname: os.hostname(),
+        createdAt: Date.now(),
+      }),
+      'utf-8',
+    );
+    const before = (await fs.stat(lock.lockPath)).mtimeMs;
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    const after = (await fs.stat(lock.lockPath)).mtimeMs;
+    expect(after).toBe(before);
+  });
+
+  it('keeps a fresh reclaim gate from an owner it cannot probe', async () => {
+    const lockPath = getMcpOAuthLockFilePath('fresh-foreign-gate');
+    await fs.mkdir(path.dirname(lockPath), { recursive: true });
+    await fs.writeFile(
+      lockPath,
+      JSON.stringify({
+        ownerId: 'dead-holder',
+        pid: 999_999_999,
+        hostname: os.hostname(),
+        createdAt: Date.now() - 500,
+      }),
+      'utf-8',
+    );
+    // Foreign owner, but the gate is well inside its TTL: the keep direction
+    // must hold for unprobeable owners too, not just readable local ones.
+    await fs.writeFile(
+      `${lockPath}.reclaim`,
+      JSON.stringify({
+        ownerId: 'foreign-contender',
+        pid: process.pid,
+        hostname: `${os.hostname()}-other`,
+        createdAt: Date.now(),
+      }),
+      'utf-8',
+    );
+
+    await expect(
+      acquireMcpOAuthRefreshLock('fresh-foreign-gate', {
+        waitMs: 300,
+        staleMs: 60_000,
+      }),
+    ).rejects.toBeInstanceOf(McpOAuthLockTimeoutError);
+    await expect(fs.stat(`${lockPath}.reclaim`)).resolves.toBeTruthy();
+  });
+
+  it('does not treat a pid owned by another user as dead', async () => {
+    const lockPath = getMcpOAuthLockFilePath('eperm-pid');
+    await fs.mkdir(path.dirname(lockPath), { recursive: true });
+    // pid 1 exists but belongs to another uid, so kill(pid, 0) reports EPERM,
+    // not ESRCH. Only an ESRCH answer proves the holder is gone.
+    let eperm = false;
+    try {
+      process.kill(1, 0);
+    } catch (error) {
+      eperm = (error as NodeJS.ErrnoException).code === 'EPERM';
+    }
+    expect(eperm).toBe(true);
+
+    await fs.writeFile(
+      lockPath,
+      JSON.stringify({
+        ownerId: 'other-uid-holder',
+        pid: 1,
+        hostname: os.hostname(),
+        createdAt: Date.now() - 1_000,
+      }),
+      'utf-8',
+    );
+
+    await expect(
+      acquireMcpOAuthRefreshLock('eperm-pid', {
+        waitMs: 300,
+        staleMs: 60_000,
+      }),
+    ).rejects.toBeInstanceOf(McpOAuthLockTimeoutError);
+    const survivor = JSON.parse(await fs.readFile(lockPath, 'utf-8')) as {
+      ownerId: string;
+    };
+    expect(survivor.ownerId).toBe('other-uid-holder');
+  });
+
   it('honours an explicit lockDir override', async () => {
     const lockDir = path.join(tempQwenHome, 'custom-locks');
     const lock = await acquireMcpOAuthRefreshLock('override', { lockDir });

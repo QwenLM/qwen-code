@@ -593,6 +593,111 @@ describe('MCPOAuthProvider refresh credential safety and lock degradation', () =
     expect(kinds).toEqual(['transient']);
   });
 
+  it('tells generations apart by expiry when token and refresh token match', async () => {
+    const storage = new MCPOAuthTokenStorage();
+    const startedExpiry = Date.now() - 60_000;
+    let tokenUrl = '';
+    const tokenServer = await startHttpServer(async (req, res) => {
+      await readBody(req);
+      // Same access token, same non-rotating refresh token: only the expiry
+      // moved, so it is the sole discriminator left.
+      await storage.saveToken(
+        'expiry-only',
+        {
+          accessToken: 'tok-same',
+          refreshToken: 'rt-1',
+          tokenType: 'Bearer',
+          expiresAt: Date.now() + 3_600_000,
+        },
+        'eo-client',
+        tokenUrl,
+        'https://mcp.example/mcp',
+      );
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'invalid_grant' }));
+    });
+    cleanups.push(tokenServer.close);
+    tokenUrl = `${tokenServer.baseUrl}/token`;
+
+    await storage.saveToken(
+      'expiry-only',
+      {
+        accessToken: 'tok-same',
+        refreshToken: 'rt-1',
+        tokenType: 'Bearer',
+        expiresAt: startedExpiry,
+      },
+      'eo-client',
+      tokenUrl,
+      'https://mcp.example/mcp',
+    );
+
+    const provider = new MCPOAuthProvider(storage);
+    await expect(
+      provider.getValidToken('expiry-only', { clientId: 'eo-client' }),
+    ).resolves.toBe('tok-same');
+    expect(
+      (await storage.getCredentials('expiry-only'))?.token.expiresAt,
+    ).toBeGreaterThan(startedExpiry);
+  });
+
+  it('uses the post-lock re-read, not the caller snapshot, to decide freshness', async () => {
+    const storage = new MCPOAuthTokenStorage();
+    let posts = 0;
+    const tokenServer = await startHttpServer(async (req, res) => {
+      posts += 1;
+      await readBody(req);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          access_token: 'tok-should-not-happen',
+          token_type: 'Bearer',
+        }),
+      );
+    });
+    cleanups.push(tokenServer.close);
+    const tokenUrl = `${tokenServer.baseUrl}/token`;
+
+    // The store already holds a fresh generation…
+    await storage.saveToken(
+      'stale-snapshot',
+      {
+        accessToken: 'tok-peer-fresh',
+        refreshToken: 'rt-2',
+        tokenType: 'Bearer',
+        expiresAt: Date.now() + 3_600_000,
+      },
+      'ss-client',
+      tokenUrl,
+      'https://mcp.example/mcp',
+    );
+
+    const provider = new MCPOAuthProvider(storage);
+    // …while the caller passes a snapshot that is already expired.
+    await expect(
+      provider.getValidToken(
+        'stale-snapshot',
+        { clientId: 'ss-client' },
+        {
+          credentials: {
+            serverName: 'stale-snapshot',
+            token: {
+              accessToken: 'tok-old',
+              refreshToken: 'rt-1',
+              tokenType: 'Bearer',
+              expiresAt: Date.now() - 60_000,
+            },
+            clientId: 'ss-client',
+            tokenUrl,
+            mcpServerUrl: 'https://mcp.example/mcp',
+            updatedAt: Date.now(),
+          },
+        },
+      ),
+    ).resolves.toBe('tok-peer-fresh');
+    expect(posts).toBe(0);
+  });
+
   it('still reports revoked when the compare-before-delete read throws', async () => {
     const storage = new MCPOAuthTokenStorage();
     const tokenServer = await startHttpServer(async (req, res) => {

@@ -658,8 +658,15 @@ describe('oauth-file-lock', () => {
 
     const survivor = JSON.parse(await fs.readFile(lock.lockPath, 'utf-8')) as {
       ownerId: string;
+      createdAt: number;
     };
     expect(survivor.ownerId).toBe('peer-fresh-owner');
+    // ownerId alone would also survive an abandonLock backdate, which would
+    // make the peer's live lock reclaimable. Its clocks must be untouched.
+    expect(survivor.createdAt).toBeGreaterThan(Date.now() - 5_000);
+    expect((await fs.stat(lock.lockPath)).mtimeMs).toBeGreaterThan(
+      Date.now() - 5_000,
+    );
   });
 
   it('never reclaims a dead-pid lock recorded on a foreign host', async () => {

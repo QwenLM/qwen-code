@@ -126,6 +126,14 @@ export class SilentMcpOAuthClientProvider implements AuthProvider {
   private sawUnauthorizedSinceRefresh = false;
   /** Stored access token when a refresh last failed transiently. */
   private transientFailureForToken?: string;
+  /**
+   * Last resolved generation, so a steady-state request does not re-read (and
+   * on encrypted storage re-decrypt) the whole token file. Only cached when no
+   * rotation happened, so the snapshot's expiry is authoritative. Cleared on
+   * every 401 and every failure, which is also how a peer's rotation or a
+   * revocation is picked up.
+   */
+  private cachedCredentials?: OAuthCredentials;
 
   constructor(options: SilentMcpOAuthClientProviderOptions) {
     this.serverName = options.serverName;
@@ -159,6 +167,18 @@ export class SilentMcpOAuthClientProvider implements AuthProvider {
   }
 
   async tokens(): Promise<OAuthTokens | undefined> {
+    const cached = this.cachedCredentials;
+    if (
+      cached &&
+      !this.tokenStorage.isTokenExpired(cached.token) &&
+      credentialsBindToConfiguredUrl(cached, this.mcpServerConfig)
+    ) {
+      this.lastIssuedAccessToken = cached.token.accessToken;
+      return {
+        access_token: cached.token.accessToken,
+        token_type: cached.token.tokenType || 'Bearer',
+      };
+    }
     const credentials = await this.tokenStorage.getCredentials(this.serverName);
     if (
       credentials &&
@@ -191,6 +211,7 @@ export class SilentMcpOAuthClientProvider implements AuthProvider {
       },
     );
     if (!accessToken) {
+      this.cachedCredentials = undefined;
       this.transientFailureForToken =
         failureKind === 'transient'
           ? credentials?.token?.accessToken
@@ -199,6 +220,11 @@ export class SilentMcpOAuthClientProvider implements AuthProvider {
     }
 
     this.transientFailureForToken = undefined;
+    // Only when nothing rotated: then the snapshot's expiry is authoritative.
+    this.cachedCredentials =
+      credentials && credentials.token.accessToken === accessToken
+        ? credentials
+        : undefined;
     if (credentials?.token?.accessToken !== accessToken) {
       // A proactive refresh rotated the token before any request presented it.
       // Arm the same window onUnauthorized arms, or a sibling still in flight
@@ -220,6 +246,9 @@ export class SilentMcpOAuthClientProvider implements AuthProvider {
   }
 
   async onUnauthorized(ctx: SilentOAuthUnauthorizedContext): Promise<void> {
+    // A 401 invalidates the cached generation: the token may have been revoked
+    // or rotated by a peer since it was read.
+    this.cachedCredentials = undefined;
     const wwwAuthenticate = ctx.response.headers.get('www-authenticate') ?? '';
     const credentials = await this.tokenStorage.getCredentials(this.serverName);
 
