@@ -337,7 +337,7 @@ describe('linked PR watch observation', () => {
           viewCommentActivity: async () => ({
             kind: 'ok',
             unresolvedReviewThreads: 0,
-            unresolvedReviewThreadsTruncated: true,
+            reviewThreadsHasPreviousPage: true,
           }),
           now: () => Date.parse(time),
         },

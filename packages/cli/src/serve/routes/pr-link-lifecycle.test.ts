@@ -29,6 +29,8 @@ import type { WorkspaceRuntime } from '../workspace-registry.js';
 import {
   changeLink,
   lifecycleView,
+  linkedTasks,
+  pathKey,
   type LinkRequest,
 } from './pr-link-lifecycle.js';
 
@@ -575,4 +577,200 @@ it('rejects takeover and foreign runtime', async () => {
   expect(await act('pause')).toBe(false);
   expect(await observe('merged')).toBe(false);
   expect((await current()).enabled).toBe(true);
+});
+
+it('repairs prLink.owner after /autofix-pr --again rotates the task token and allows stop unconditionally under revision check (R1-24)', async () => {
+  await setup('fix');
+  expect(await act('link')).toBe(true);
+  const beforeOwner = (await current()).prLink?.owner;
+  expect(beforeOwner).toBeDefined();
+
+  // Simulate `/autofix-pr --again` rotating both state.watch.task and task gate/prompt.
+  const rotatedToken = '012345abcdef';
+  fix(rotatedToken);
+  const linked = await current();
+  const rotated = {
+    ...linked,
+    gate: linked.gate!.replace('abcdef012345', rotatedToken),
+    prompt: linked.prompt.replace('abcdef012345', rotatedToken),
+  };
+  await writeCronTasks(root, [rotated]);
+
+  // Observation tick repairs owner to follow the new token.
+  expect(await observe('open', true)).toBe(true);
+  const afterTick = await current();
+  expect(afterTick.prLink?.owner).toBeDefined();
+  expect(afterTick.prLink?.owner).not.toBe(beforeOwner);
+
+  // Pause & resume succeed after rotation.
+  expect(await act('pause')).toBe(true);
+  expect((await current()).prLink?.state).toBe('paused');
+  expect(await act('resume')).toBe(true);
+  expect((await current()).prLink?.state).toBe('active');
+
+  // Even if state on disk rotates again without updating gate (or ends),
+  // stop under revision check still disables and unlinks so the user is never stuck.
+  fix('999999abcdef');
+  expect(await act('stop')).toBe(true);
+  const stopped = await current();
+  expect(stopped.enabled).toBe(false);
+  expect(stopped.prLink).toBeUndefined();
+});
+
+it('matches trailing-dot and default-port remotes against bare --host while still rejecting non-default port mismatch (R1-18)', async () => {
+  const cases: Array<[string, string, boolean]> = [
+    ['https://ghe.corp./o/r.git', 'ghe.corp', true],
+    ['https://ghe.corp:443/o/r.git', 'ghe.corp', true],
+    ['https://ghe.corp.:8443/o/r.git', 'ghe.corp:8443', true],
+    ['https://ghe.corp:8443/o/r.git', 'ghe.corp', false],
+  ];
+  for (const [remoteUrl, host, shouldMatch] of cases) {
+    execFileSync('git', ['-C', root, 'remote', 'set-url', 'origin', remoteUrl]);
+    const gheUrl = `https://${host}/o/r/pull/7`;
+    runtime = {
+      workspaceCwd: root,
+      sessionRuntimeBaseDir: root,
+      trusted: true,
+      env: { mode: 'isolated' },
+      bridge: {
+        getSessionSummary: () => ({
+          workspaceCwd: root,
+          sessionId,
+          prs: [{ url: gheUrl, number: 7, role: 'fix' }],
+        }),
+      },
+    } as unknown as WorkspaceRuntime;
+    const token = 'feedc0ffee12';
+    const paths = autofixPrPaths(root, 7);
+    writeState(paths.statePath, {
+      ...base,
+      host,
+      sessionId,
+      remote: 'origin',
+      pushTarget: 'origin',
+      headRefName: 'feat',
+      baseRefName: 'main',
+      branch: paths.branch,
+      worktreePath: paths.worktreePath,
+      lastKnownHeadSha: 'a'.repeat(40),
+      pushedShas: [],
+      handledCommentIds: [],
+      postedCommentIds: [],
+      authorCanPush: true,
+      watch: {
+        task: token,
+        every: 5,
+        reply: false,
+        resolve: false,
+        instructions: '',
+      },
+    });
+    await writeCronTasks(root, [
+      withTaskGate(
+        {
+          id: 'watch',
+          cron: '*/5 * * * *',
+          prompt: `Run /autofix-pr tick o/r#7 --task ${token} --no-reply --no-resolve`,
+          recurring: true,
+          enabled: true,
+          createdAt: 1,
+          lastFiredAt: null,
+          sessionId,
+        },
+        `"\${QWEN_CODE_CLI:-qwen}" autofix-pr snapshot 7 --gate --repo o/r --host ${host} --session ${sessionId} --task ${token}`,
+      ),
+    ]);
+    expect(await act('link')).toBe(shouldMatch);
+    if (shouldMatch) {
+      expect(await act('pause')).toBe(true);
+      expect(await act('stop')).toBe(true);
+    }
+  }
+});
+
+it('filters untrusted/live-conversation runtimes and merged links in linkedTasks (R1-17)', async () => {
+  await setup('fix');
+  const baseTask = await current();
+  const rt = { ...runtime, sessionRuntimeBaseDir: root } as WorkspaceRuntime;
+  await writeCronTasks(root, [
+    {
+      ...baseTask,
+      id: 't-active',
+      prLink: {
+        url: 'https://github.com/o/r/pull/1',
+        owner: 'a'.repeat(64),
+        changedAt: 1,
+        state: 'active',
+      },
+    },
+    {
+      ...baseTask,
+      id: 't-paused',
+      prLink: {
+        url: 'https://github.com/o/r/pull/2',
+        owner: 'b'.repeat(64),
+        changedAt: 1,
+        state: 'paused',
+      },
+    },
+    {
+      ...baseTask,
+      id: 't-merged',
+      prLink: {
+        url: 'https://github.com/o/r/pull/3',
+        owner: 'c'.repeat(64),
+        changedAt: 1,
+        state: 'merged',
+      },
+    },
+    {
+      ...baseTask,
+      id: 't-closed',
+      prLink: {
+        url: 'https://github.com/o/r/pull/4',
+        owner: 'd'.repeat(64),
+        changedAt: 1,
+        state: 'closed',
+      },
+    },
+  ]);
+
+  expect(
+    await linkedTasks({ ...rt, trusted: false } as WorkspaceRuntime),
+  ).toEqual([]);
+  expect(
+    await linkedTasks({
+      ...rt,
+      provenance: 'live-conversation',
+    } as WorkspaceRuntime),
+  ).toEqual([]);
+
+  const live = await linkedTasks(rt);
+  expect(live.map((l) => l.url)).toEqual([
+    'https://github.com/o/r/pull/1',
+    'https://github.com/o/r/pull/2',
+    'https://github.com/o/r/pull/4',
+  ]);
+});
+
+it('recognizes Windows-style verify gate paths and normalizes pathKey across separators/case (R1-31)', () => {
+  const winTask = {
+    id: 'win-verify',
+    cron: '*/5 * * * *',
+    prompt: 'verify',
+    recurring: true,
+    enabled: true,
+    createdAt: 1,
+    lastFiredAt: null,
+    sessionId,
+    gate: `node "C:\\Users\\Dev\\clone\\scripts\\verify-pr-watch-gate.mjs" 7 --repo o/r --cli "C:\\Program Files\\qwen\\qwen.exe"`,
+  };
+  expect(lifecycleView(winTask)).toMatchObject({
+    role: 'verify',
+    repo: 'o/r',
+    pr: 7,
+  });
+  expect(pathKey('C:\\Users\\Dev\\clone\\', 'win32')).toBe(
+    pathKey('c:/users/dev/clone', 'win32'),
+  );
 });

@@ -129,10 +129,24 @@ export function usePrGroups(
     ordered.sort((a, b) => Number(b.key === target) - Number(a.key === target));
   return {
     groups: ordered,
+    targetKey: target || undefined,
     partial,
     loading: !!listPrLinks && data.length < scope.targets.length,
   };
 }
+
+const prLinkCheckLabels = {
+  passing: 'watchManagement.passing',
+  none: 'watchManagement.none',
+  failing: 'sidebar.sessionPrCiFailed',
+  pending: 'sidebar.sessionPrCiPending',
+} as const;
+
+const prLinkMergeableLabels = {
+  mergeable: 'prLinks.mergeable.mergeable',
+  conflicting: 'prLinks.mergeable.conflicting',
+  unknown: 'prLinks.unknown',
+} as const;
 
 export function PrLinkGroup({
   group,
@@ -149,6 +163,13 @@ export function PrLinkGroup({
     .sort(
       (a, b) => parseObservedAt(b.observedAt) - parseObservedAt(a.observedAt),
     )[0];
+  const checkText = activity?.checks
+    ? t(prLinkCheckLabels[activity.checks])
+    : `CI: ${unknown}`;
+  const mergeableText = activity?.mergeable
+    ? t(prLinkMergeableLabels[activity.mergeable])
+    : unknown;
+  const channels = [...group.channels].join(', ');
   return (
     <>
       {pr?.kind === 'url' && (
@@ -161,15 +182,19 @@ export function PrLinkGroup({
           {group.key}
         </a>
       )}
-      <div className={styles.description} title={activity?.observedAt}>
-        CI: {activity?.checks ?? unknown} · {t('prLinks.threads')}:{' '}
-        {activity?.unresolvedReviewThreads ?? unknown}
-        {activity?.unresolvedReviewThreadsTruncated && '+'} ·{' '}
-        {t('prLinks.conflicts')}: {activity?.mergeable ?? unknown}
-      </div>
-      <div className={styles.hint}>
-        {t('prLinks.history')}: {[...group.channels].join(', ') || unknown}
-      </div>
+      {group.links.length > 0 && (
+        <div className={styles.description} title={activity?.observedAt}>
+          {checkText} · {t('prLinks.threads')}:{' '}
+          {activity?.unresolvedReviewThreads ?? unknown}
+          {activity?.unresolvedReviewThreadsTruncated && '+'} ·{' '}
+          {t('prLinks.conflicts')}: {mergeableText}
+        </div>
+      )}
+      {(group.links.length > 0 || channels.length > 0) && (
+        <div className={styles.hint}>
+          {t('prLinks.history')}: {channels || unknown}
+        </div>
+      )}
       {group.links.map((link, index) => (
         <div
           key={index}

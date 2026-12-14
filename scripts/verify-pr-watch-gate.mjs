@@ -67,11 +67,10 @@ function listCloneWorktrees(dir) {
     encoding: 'utf8',
   });
   if (plain.status !== 0) return [];
-  return plain.stdout
+  const first = plain.stdout
     .split('\n')
-    .filter((line) => line.startsWith('worktree '))
-    .map((line) => line.slice('worktree '.length).trim())
-    .filter((line) => line !== '');
+    .find((line) => line.startsWith('worktree '));
+  return first ? [first.slice('worktree '.length).trim()] : [];
 }
 
 function resolveMainWorktree(dir) {
@@ -258,15 +257,38 @@ function mergeConflictPaths(base, extra) {
   return out;
 }
 
+function normalizeRootKey(path) {
+  const key = pathIdentity(path).replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+  return process.platform === 'win32' ? key.toLowerCase() : key;
+}
+
+function filterNonNestedWorktrees(worktrees) {
+  const tmpRoots = new Set();
+  for (const other of worktrees) {
+    tmpRoots.add(normalizeRootKey(join(other, '.qwen', 'tmp')));
+  }
+  return worktrees.filter((root) => {
+    let cur = normalizeRootKey(root);
+    while (true) {
+      if (tmpRoots.has(cur)) return false;
+      const parent = dirname(cur);
+      if (parent === cur) return true;
+      cur = parent;
+    }
+  });
+}
+
 /**
- * Returns every `autofix-pr-<pr>-state.json` across the clone's worktrees.
- * `autofix-pr snapshot --gate` resolves state clone-wide by PR number, so a
- * state file in any worktree means Autofix owns this PR's shared cursor.
+ * Returns every regular `autofix-pr-<pr>-state.json` across the clone's
+ * non-nested worktrees, mirroring `vouchedScanRoots` / `isRegularFile` in
+ * `autofix-pr/state.ts`. `autofix-pr snapshot --gate` resolves state
+ * clone-wide by PR number, so a regular state file in any non-nested worktree
+ * means Autofix owns this PR's shared cursor.
  */
 export function cloneAutofixStateFiles(worktrees, prNumber) {
   const [, stateName] = ownedStateFiles(prNumber);
   const found = [];
-  for (const root of worktrees) {
+  for (const root of filterNonNestedWorktrees(worktrees)) {
     const candidate = join(root, '.qwen', 'tmp', stateName);
     let stat;
     try {
@@ -274,7 +296,7 @@ export function cloneAutofixStateFiles(worktrees, prNumber) {
     } catch {
       continue;
     }
-    if (stat !== undefined) found.push(candidate);
+    if (stat?.isFile() === true) found.push(candidate);
   }
   return mergeConflictPaths([], found);
 }
@@ -551,6 +573,15 @@ function refuse(prNumber, conflicts) {
   process.exit(3);
 }
 
+function refuseProbeTick(prNumber, conflicts) {
+  process.stderr.write(
+    `verify-pr watch: skipping probe tick for PR ${prNumber} because an Autofix watch owns the shared cursor (${conflicts.join(', ')}). ` +
+      'Running the Verify probe here would advance that cursor and drop events meant for Autofix. ' +
+      'Pause, unlink, or stop this Verify watch, or let the Autofix watch finish before resuming Verify.\n',
+  );
+  process.exit(3);
+}
+
 function main() {
   let args;
   try {
@@ -658,7 +689,7 @@ function main() {
     process.exit(2);
   }
   const autofixConflicts = cloneAutofixStateFiles(probeRoot.worktrees, args.pr);
-  if (autofixConflicts.length > 0) refuse(args.pr, autofixConflicts);
+  if (autofixConflicts.length > 0) refuseProbeTick(args.pr, autofixConflicts);
   const probe = spawnSync(
     args.cli,
     ['autofix-pr', 'snapshot', String(args.pr), '--gate', '--repo', args.repo],

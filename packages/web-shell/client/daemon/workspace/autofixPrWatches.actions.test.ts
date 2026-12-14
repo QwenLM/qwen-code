@@ -372,4 +372,31 @@ describe('autofix-pr watch workspace actions', () => {
       list: { available: true, root: '/repo/chunk3' },
     });
   });
+
+  it('does not flag listPrLinks as partial solely because workspace channel history is truncated (R1-23)', async () => {
+    const workspaceByCwd = vi.fn().mockReturnValue({
+      workspaceChannelEvents: vi.fn().mockResolvedValue({
+        events: [],
+        truncated: true,
+        channelLinkMeta: {},
+      }),
+    });
+    const actions = createDaemonWorkspaceActions({
+      getClient: () => ({ workspaceByCwd }) as never,
+      getWorkspaceCwd: () => '/primary',
+      baseUrl: '',
+    });
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ links: [], partial: false }),
+    });
+
+    const result = await actions.listPrLinks!('/primary');
+    expect(result).toEqual({
+      links: [],
+      partial: false,
+      journal: { events: [], truncated: true, channelLinkMeta: {} },
+    });
+  });
 });

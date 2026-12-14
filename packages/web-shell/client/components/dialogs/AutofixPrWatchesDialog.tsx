@@ -436,7 +436,7 @@ export function AutofixPrWatchesDialog({
 
   const controls = workspaceIds.flatMap((id, index) =>
     (tasks.get(autofixPrWatchesKey(id)) ?? [])
-      .filter((task) => task.lifecycle)
+      .filter((task) => task.lifecycle?.role === 'verify')
       .map((task) => (
         <div key={`${autofixPrWatchesKey(id)}:${task.sessionId}:${task.id}`}>
           {isMultiWorkspace && operable[index]?.cwd}
@@ -455,6 +455,7 @@ export function AutofixPrWatchesDialog({
   );
   const {
     groups: prGroups,
+    targetKey,
     partial,
     loading,
   } = usePrGroups(
@@ -472,6 +473,7 @@ export function AutofixPrWatchesDialog({
     unreadable.length === 0 &&
     controls.length === 0;
   const needle = query.trim().toLowerCase();
+  const effectiveFilter = rows.length > 0 ? filter : 'all';
   const matchesRow = ({ watch, title }: Row) =>
     `${watch.repo}#${watch.pr} ${title ?? ''}`.toLowerCase().includes(needle);
   const matches = rows.filter(matchesRow);
@@ -479,30 +481,45 @@ export function AutofixPrWatchesDialog({
     const items = matches.filter((row) => row.group === group);
     const cards = prGroups.flatMap((prGroup) => {
       const groupRows = prGroup.rows.filter(
-        (row) =>
-          matchesRow(row) &&
-          (filter === 'all'
-            ? watchGroups.find((g) =>
-                prGroup.rows.some((r) => matchesRow(r) && r.group === g),
-              ) === group
-            : row.group === group),
+        (row) => matchesRow(row) && row.group === group,
       );
       return groupRows.length > 0 ? [{ ...prGroup, rows: groupRows }] : [];
     });
     return { group, items, cards };
   });
-  const visible = sections.filter(
+  const baseVisible = sections.filter(
     ({ group, cards }) =>
-      cards.length > 0 && (filter === 'all' || filter === group),
+      cards.length > 0 &&
+      (effectiveFilter === 'all' || effectiveFilter === group),
   );
+  const visible = targetKey
+    ? [...baseVisible].sort((a, b) => {
+        const aHas = a.cards.some((c) => c.key === targetKey);
+        const bHas = b.cards.some((c) => c.key === targetKey);
+        return aHas === bHas ? 0 : aHas ? -1 : 1;
+      })
+    : baseVisible;
   const visibleLinkOnly =
-    filter === 'all'
+    effectiveFilter === 'all'
       ? prGroups.filter(
           (prGroup) =>
             prGroup.rows.length === 0 &&
             (!needle || prGroup.key.toLowerCase().includes(needle)),
         )
       : [];
+  const targetIsLinkOnly =
+    Boolean(targetKey) &&
+    visibleLinkOnly.some((prGroup) => prGroup.key === targetKey) &&
+    !visible.some(({ cards }) => cards.some((c) => c.key === targetKey));
+  const linkOnlyCards = visibleLinkOnly.map((prGroup) => (
+    <section
+      key={prGroup.key}
+      className={styles.card}
+      data-pr-link={prGroup.key}
+    >
+      <PrLinkGroup group={prGroup} onOpenSession={onOpenSession} />
+    </section>
+  ));
 
   return (
     <div className={styles.page}>
@@ -547,7 +564,7 @@ export function AutofixPrWatchesDialog({
       )}
       {partial && <div className={styles.hint}>{t('prLinks.partial')}</div>}
       <div className={styles.list}>
-        {rows.length > 0 && (
+        {(rows.length > 0 || prGroups.length > 0) && (
           <>
             <Input
               type="search"
@@ -557,23 +574,25 @@ export function AutofixPrWatchesDialog({
               onChange={(event) => setQuery(event.target.value)}
               className="min-h-11 md:min-h-9"
             />
-            <div className="flex flex-wrap gap-2">
-              {[{ group: 'all' as const, items: matches }, ...sections].map(
-                ({ group, items }) => (
-                  <Button
-                    type="button"
-                    size="sm"
-                    className="min-h-11 md:min-h-8"
-                    key={group}
-                    variant={filter === group ? 'default' : 'outline'}
-                    aria-pressed={filter === group}
-                    onClick={() => setFilter(group)}
-                  >
-                    {t(`watchManagement.${group}`)} {items.length}
-                  </Button>
-                ),
-              )}
-            </div>
+            {rows.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {[{ group: 'all' as const, items: matches }, ...sections].map(
+                  ({ group, items }) => (
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="min-h-11 md:min-h-8"
+                      key={group}
+                      variant={filter === group ? 'default' : 'outline'}
+                      aria-pressed={filter === group}
+                      onClick={() => setFilter(group)}
+                    >
+                      {t(`watchManagement.${group}`)} {items.length}
+                    </Button>
+                  ),
+                )}
+              </div>
+            )}
             {!visible.length && !visibleLinkOnly.length && (
               <div role="status" className={styles.empty}>
                 {t('watchManagement.noResults')}
@@ -581,10 +600,16 @@ export function AutofixPrWatchesDialog({
             )}
           </>
         )}
+        {targetIsLinkOnly && linkOnlyCards}
         {visible.map(({ group, items, cards }) => (
           <details
             key={group}
-            open={group !== 'ended' || filter === 'ended' || !!needle}
+            open={
+              group !== 'ended' ||
+              effectiveFilter === 'ended' ||
+              !!needle ||
+              (!!targetKey && cards.some((c) => c.key === targetKey))
+            }
           >
             <summary className="cursor-pointer py-3 text-sm font-semibold">
               {t(`watchManagement.${group}`)} ({items.length})
@@ -692,7 +717,9 @@ export function AutofixPrWatchesDialog({
 
                     return (
                       <div key={row.key} className="border-t pt-2">
-                        <span className={styles.hint}>Autofix</span>
+                        <span className={styles.hint}>
+                          {t('autofixPrWatches.rowKind')}
+                        </span>
                         {row.workspaceCwd && (
                           <div
                             className={styles.workspace}
@@ -751,15 +778,7 @@ export function AutofixPrWatchesDialog({
             </div>
           </details>
         ))}
-        {visibleLinkOnly.map((prGroup) => (
-          <section
-            key={prGroup.key}
-            className={styles.card}
-            data-pr-link={prGroup.key}
-          >
-            <PrLinkGroup group={prGroup} onOpenSession={onOpenSession} />
-          </section>
-        ))}
+        {!targetIsLinkOnly && linkOnlyCards}
         {unreadable.map((entry) => (
           <div key={`unreadable:${entry.pr}`} className={styles.loadError}>
             {t('autofixPrWatches.unreadable', {

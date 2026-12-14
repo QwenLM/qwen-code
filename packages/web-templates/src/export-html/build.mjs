@@ -178,7 +178,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // the prLinks catalog keys inlined into EN and ZH-CN. The +943 rise over the
 // prior 2,196,340 baseline is main's own drift since 58e41ceba2, not this PR.
 // FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_197_283;
+// Merging main 04c6615483 (including #20220) plus the localized PR-link
+// lifecycle, mergeable, row-kind, and trustedCiBotLogin EN/ZH-CN catalog keys
+// measures 2,201,173 injected JS bytes on Node 22 (component CSS 1,958,479),
+// +2,530 over main alone (2,198,643, CSS 1,958,414), with zero transcript
+// component additions and FORBIDDEN_DOCUMENT_INPUTS passing. Re-track with the
+// same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_201_173;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

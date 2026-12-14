@@ -6,7 +6,7 @@
 
 import { createHash } from 'node:crypto';
 import { lstatSync, realpathSync, statSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   readCronTasks,
@@ -39,6 +39,43 @@ type Link = NonNullable<Task['prLink']>;
 type ResolveOwner = WorkspaceRegistry['resolveLiveSessionOwner'];
 
 const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/**
+ * Canonical host spelling for lifecycle origin comparisons: folds case, one
+ * trailing dot (including before `:port`), default HTTPS port `:443`, and
+ * `www.github.com` → `github.com`, while preserving non-default ports so a
+ * different port (e.g. `:8443` vs `:443`) is still rejected as a distinct host.
+ */
+function normalizeLifecycleHost(host: string): string {
+  return host
+    .replace(/\.(?=:)/, '')
+    .toLowerCase()
+    .replace(/:0*443$/, '')
+    .replace(/\.$/, '')
+    .replace(/^www\.github\.com$/, 'github.com');
+}
+
+function lifecycleHostsEqual(a: string, b: string): boolean {
+  return normalizeLifecycleHost(a) === normalizeLifecycleHost(b);
+}
+
+/**
+ * Platform-aware path comparison key so git's POSIX-spelled worktree paths
+ * match `realpathSync.native` / `join` paths on Windows too (R1-31).
+ */
+export function pathKey(
+  value: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  let resolved: string;
+  try {
+    resolved = realpathSync.native(value);
+  } catch {
+    resolved = resolve(value);
+  }
+  const normalized = resolved.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+  return platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
 
 /**
  * Expected `gate` and `prompt` for an `/autofix-pr` watch task. Mirrors
@@ -103,13 +140,17 @@ function identity(task: Task) {
   if (
     !words ||
     words[0] !== 'node' ||
-    !words[1]?.endsWith('/scripts/verify-pr-watch-gate.mjs') ||
+    !words[1]
+      ?.replace(/\\/g, '/')
+      .endsWith('/scripts/verify-pr-watch-gate.mjs') ||
     words[2] !== String(verify.pr) ||
     words[3] !== '--repo' ||
     words[4] !== verify.repo ||
     !(
       words.length === 5 ||
-      (words.length === 7 && words[5] === '--cli' && isAbsolute(words[6]!))
+      (words.length === 7 &&
+        words[5] === '--cli' &&
+        (isAbsolute(words[6]!) || /^[A-Za-z]:[\\/]/.test(words[6]!)))
     )
   )
     return;
@@ -161,12 +202,18 @@ async function context(runtime: WorkspaceRuntime) {
   };
   const initial = fingerprint();
   const remote = await fetchRemoteWebUrl(cwd, runtime.env.effectiveEnv);
-  if (!initial || !roots.includes(cwd) || !remote) return;
+  const rootKeys = roots.map((r) => pathKey(r));
+  if (!initial || !rootKeys.includes(pathKey(cwd)) || !remote) return;
   const origin = new URL(remote);
   return {
     roots,
+    rootKeys,
     unchanged: () => fingerprint() === initial,
-    remote: `${origin.host}${origin.pathname}`.toLowerCase(),
+    remoteHost: origin.host,
+    remoteRepo: origin.pathname
+      .replace(/^\/+/, '')
+      .replace(/\.git$/i, '')
+      .toLowerCase(),
   };
 }
 
@@ -187,22 +234,25 @@ function authority(
     const session = runtime.bridge.getSessionSummary(task.sessionId!);
     if (
       session.sessionId !== task.sessionId ||
-      session.workspaceCwd !== runtime.workspaceCwd ||
+      pathKey(session.workspaceCwd) !== pathKey(runtime.workspaceCwd) ||
       session.sourceType === 'channel'
     )
       return;
     const root = session.worktree?.path ?? runtime.workspaceCwd;
+    const rootKey = pathKey(root);
     const { pr, repo, role } = target;
+    const tmpDir = join(root, '.qwen', 'tmp');
     if (
-      !ctx.roots.includes(root) ||
-      realpathSync(join(root, '.qwen', 'tmp')) !== join(root, '.qwen', 'tmp')
+      !ctx.rootKeys.includes(rootKey) ||
+      pathKey(realpathSync(tmpDir)) !== pathKey(tmpDir)
     )
       return;
     // The snapshot gate discovers an Autofix owner clone-wide by PR number.
     if (
       ctx.roots.some(
-        (other) =>
-          other !== root && isRegularFile(autofixPrPaths(other, pr).statePath),
+        (other, index) =>
+          ctx.rootKeys[index] !== rootKey &&
+          isRegularFile(autofixPrPaths(other, pr).statePath),
       )
     )
       return;
@@ -244,11 +294,12 @@ function authority(
       host = state.host;
       token = state.watch.task;
     } else {
+      const expectedScript = join(root, 'scripts', 'verify-pr-watch-gate.mjs');
       if (
         state ||
-        root !== ctx.roots[0] ||
-        target.script !== join(root, 'scripts', 'verify-pr-watch-gate.mjs') ||
-        realpathSync(target.script) !== target.script
+        rootKey !== ctx.rootKeys[0] ||
+        pathKey(target.script) !== pathKey(expectedScript) ||
+        pathKey(realpathSync(target.script)) !== pathKey(expectedScript)
       )
         return;
       const cursor = readGateCursor(paths.gatePath);
@@ -260,7 +311,7 @@ function authority(
         return;
       host = cursor.host;
       const env = runtime.env.effectiveEnv ?? process.env;
-      if (env['GH_HOST'] && env['GH_HOST'] !== host) return;
+      if (env['GH_HOST'] && !lifecycleHostsEqual(env['GH_HOST'], host)) return;
       const claim = JSON.parse(
         readRegularFile(
           join(root, '.qwen', 'tmp', `verify-pr-watch-${pr}.owner.json`),
@@ -274,12 +325,23 @@ function authority(
         return;
       token = claim.claimedAt;
     }
-    const url = `https://${host}/${repo}/pull/${pr}`.toLowerCase();
+    const url =
+      `https://${normalizeLifecycleHost(host)}/${repo}/pull/${pr}`.toLowerCase();
+    const expectedPath = `/${repo}/pull/${pr}`.toLowerCase();
+    const sessionUrlMatches = (candidate: string): boolean => {
+      const parsed = URL.parse(candidate);
+      if (!parsed || parsed.protocol !== 'https:') return false;
+      return (
+        lifecycleHostsEqual(parsed.host, host) &&
+        parsed.pathname.toLowerCase() === expectedPath
+      );
+    };
     if (
-      ctx.remote !== `${host}/${repo}`.toLowerCase() ||
+      !lifecycleHostsEqual(ctx.remoteHost, host) ||
+      ctx.remoteRepo !== repo.toLowerCase() ||
       !session.prs?.some(
         (p) =>
-          p.url.toLowerCase() === url &&
+          sessionUrlMatches(p.url) &&
           p.number === pr &&
           (role === 'fix'
             ? p.role === undefined || p.role === 'fix'
@@ -449,6 +511,33 @@ export async function changeLink(
             old.changedAt >= request.startedAt
           )
             return task;
+          if ('action' in request && request.action === 'stop') {
+            if (!old) return task;
+            runtime.generationGuard?.assertOpen();
+            const liveOwner = resolve(task.sessionId);
+            if (
+              !runtime.trusted ||
+              runtime.provenance === 'live-conversation' ||
+              liveOwner.kind !== 'found' ||
+              liveOwner.runtime !== runtime ||
+              !ctx.unchanged()
+            )
+              return task;
+            const updated = { ...task, enabled: false };
+            delete updated.prLink;
+            checks.push(() => {
+              runtime.generationGuard?.assertOpen();
+              const recheck = resolve(task.sessionId!);
+              if (
+                recheck.kind !== 'found' ||
+                recheck.runtime !== runtime ||
+                !ctx.unchanged()
+              )
+                throw new OwnershipChangedError();
+            });
+            changed = true;
+            return updated;
+          }
           const parsed =
             current.role === 'fix' ? parseAutofixGate(task.gate!) : undefined;
           const claim =
@@ -487,11 +576,7 @@ export async function changeLink(
           )
             return task;
           const auth = authority(runtime, resolve, ctx, task);
-          if (
-            !auth ||
-            (old && (auth.owner !== old.owner || auth.url !== old.url))
-          )
-            return task;
+          if (!auth || (old && auth.url !== old.url)) return task;
           const now = Date.now();
           const updated = { ...task };
           if ('action' in request) {
@@ -506,17 +591,15 @@ export async function changeLink(
             if (action === 'pause' && old?.state !== 'active') return task;
             updated.enabled = action === 'link' || action === 'resume';
             if (action === 'resume') updated.lastFiredAt = now - (now % 60_000);
-            if (action === 'stop') delete updated.prLink;
-            else
-              updated.prLink = {
-                ...auth,
-                probeAfter:
-                  current.role === 'fix' && action === 'resume'
-                    ? now
-                    : old?.probeAfter,
-                changedAt: Math.max(now, (old?.changedAt ?? 0) + 1),
-                state: updated.enabled ? 'active' : 'paused',
-              };
+            updated.prLink = {
+              ...auth,
+              probeAfter:
+                current.role === 'fix' && action === 'resume'
+                  ? now
+                  : old?.probeAfter,
+              changedAt: Math.max(now, (old?.changedAt ?? 0) + 1),
+              state: updated.enabled ? 'active' : 'paused',
+            };
           } else {
             if (
               !old ||
@@ -555,11 +638,17 @@ export async function changeLink(
                   ? request.startedAt + 6 * 60_000
                   : undefined;
               if (
+                old.owner === auth.owner &&
                 old.coveredUntil === coveredUntil &&
                 old.probeAfter === probeAfter
               )
                 return task;
-              updated.prLink = { ...old, coveredUntil, probeAfter };
+              updated.prLink = {
+                ...old,
+                owner: auth.owner,
+                coveredUntil,
+                probeAfter,
+              };
             }
           }
           checks.push(() => {

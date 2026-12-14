@@ -20,13 +20,17 @@ import type { WorkspaceRuntime } from '../workspace-registry.js';
 import { cloneWorktreesOf } from './autofix-pr-watches.js';
 import { readVerifyLinks, safePrLink } from './pr-links.js';
 
-const { listing, tasks, cursor } = vi.hoisted(() => ({
+const { listing, tasks, cursor, fetchRemoteWebUrl } = vi.hoisted(() => ({
   listing: vi.fn(),
   tasks: vi.fn(),
   cursor: vi.fn(),
+  fetchRemoteWebUrl: vi.fn(),
 }));
 vi.mock('@qwen-code/qwen-code-core/services/cronTasksFile.js', () => ({
   readCronTasks: tasks,
+}));
+vi.mock('@qwen-code/qwen-code-core/utils/github-prs.js', () => ({
+  fetchRemoteWebUrl,
 }));
 vi.mock('./autofix-pr-watches.js', () => ({
   listAutofixPrWatches: listing,
@@ -254,5 +258,59 @@ describe('Verify-only links', () => {
       partial: true,
     });
     expect(cursor.mock.calls).toEqual([[root]]);
+  });
+
+  it('resolves verify-only host from workspace remote (GHE) and fails partial instead of guessing github.com', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'pr-links-remote-'));
+    try {
+      const real = await realpath(dir);
+      await mkdir(join(real, 'scripts'), { recursive: true });
+      await mkdir(join(real, '.qwen', 'tmp'), { recursive: true });
+      const gate = join(real, 'scripts', 'verify-pr-watch-gate.mjs');
+      await writeFile(gate, '');
+      tasks.mockResolvedValue([
+        {
+          id: 'verify-ghe',
+          sessionId: task.sessionId,
+          recurring: true,
+          gate: `node '${gate}' 12 --repo O/R`,
+        },
+      ]);
+      listing.mockResolvedValue({
+        available: true,
+        root: real,
+        watches: [],
+      });
+      cursor.mockResolvedValue(null);
+
+      // GHE remote resolves the GHE origin instead of fabricating github.com.
+      fetchRemoteWebUrl.mockResolvedValueOnce('https://ghe.example.com/O/R');
+      const ghe = await readVerifyLinks({
+        workspaceCwd: real,
+        sessionRuntimeBaseDir: real,
+        env: { mode: 'isolated' },
+      } as unknown as WorkspaceRuntime);
+      expect(ghe).toEqual({
+        links: [
+          {
+            kind: 'verify',
+            sessionId: task.sessionId,
+            url: 'https://ghe.example.com/O/R/pull/12',
+          },
+        ],
+        partial: false,
+      });
+
+      // Unresolvable remote fails partial instead of guessing github.com.
+      fetchRemoteWebUrl.mockResolvedValueOnce(undefined);
+      const missing = await readVerifyLinks({
+        workspaceCwd: real,
+        sessionRuntimeBaseDir: real,
+        env: { mode: 'isolated' },
+      } as unknown as WorkspaceRuntime);
+      expect(missing).toEqual({ links: [], partial: true });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

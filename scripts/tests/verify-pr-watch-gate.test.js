@@ -1297,10 +1297,81 @@ exit 0
       ]);
       expect(probe.status).toBe(3);
       expect(probe.stderr).toContain(stateName);
+      expect(probe.stderr).toContain('Autofix');
+      expect(probe.stderr).not.toContain('Remove the other watch first');
       expect(probe.stdout).toBe('');
       expect(existsSync(spawnedLog)).toBe(false);
 
       rmSync(stateFile, { force: true });
     }
+
+    // R1-25: directory at state path and state files inside nested `.qwen/tmp`
+    // worktrees are ignored, matching `vouchedScanRoots` / `isRegularFile`.
+    const dirState = join(linkedWt, '.qwen', 'tmp', stateName);
+    mkdirSync(dirState, { recursive: true });
+    const nestedWt = join(mainRepo, '.qwen', 'tmp', 'nested-fix-wt');
+    expect(
+      spawnSync(
+        'git',
+        ['-C', mainRepo, 'worktree', 'add', nestedWt, '-b', 'wt-nested'],
+        { env: gitEnv },
+      ).status,
+    ).toBe(0);
+    mkdirSync(join(nestedWt, '.qwen', 'tmp'), { recursive: true });
+    writeFileSync(join(nestedWt, '.qwen', 'tmp', stateName), '{"version":1}');
+    const checkIgnored = runGateCli([
+      '123',
+      '--check',
+      '--state-root',
+      mainRepo,
+    ]);
+    expect(checkIgnored.status).toBe(0);
+    rmSync(dirState, { recursive: true, force: true });
+    expect(
+      spawnSync(
+        'git',
+        ['-C', mainRepo, 'worktree', 'remove', '--force', nestedWt],
+        { env: gitEnv },
+      ).status,
+    ).toBe(0);
+
+    // R1-21: non-`-z` fallback returns only the first (main) worktree so a
+    // newline-containing worktree path cannot fabricate a decoy root outside the clone.
+    const decoyRoot = makeRoot();
+    mkdirSync(join(decoyRoot, '.qwen', 'tmp'), { recursive: true });
+    writeFileSync(join(decoyRoot, '.qwen', 'tmp', stateName), '{"version":1}');
+    const shimBin = makeRoot();
+    const realGit = spawnSync('which', ['git'], {
+      encoding: 'utf8',
+    }).stdout.trim();
+    writeFileSync(
+      join(shimBin, 'git'),
+      `#!/usr/bin/env bash
+for arg in "$@"; do
+  if [ "$arg" = "-z" ]; then exit 129; fi
+done
+if [ "$1" = "worktree" ] && [ "$2" = "list" ]; then
+  printf 'worktree %s\\n\\nworktree %s/evil\\nworktree %s\\n' '${mainRepo}' '${mainRepo}' '${decoyRoot}'
+  exit 0
+fi
+exec '${realGit}' "$@"
+`,
+      { mode: 0o755 },
+    );
+    const fallbackCheck = spawnSync(
+      process.execPath,
+      [
+        fileURLToPath(new URL('../verify-pr-watch-gate.mjs', import.meta.url)),
+        '123',
+        '--check',
+        '--state-root',
+        mainRepo,
+      ],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, PATH: `${shimBin}:${process.env.PATH ?? ''}` },
+      },
+    );
+    expect(fallbackCheck.status).toBe(0);
   });
 });

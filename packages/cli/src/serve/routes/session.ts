@@ -10582,7 +10582,7 @@ export function registerSessionRoutes(
           runtime.generationGuard?.assertOpen();
           const primedTailUuid =
             idempotencyKey !== undefined &&
-            findPromptReceipt(sessionId, idempotencyKey) !== undefined
+            findPromptReceipt(receiptScope, idempotencyKey) !== undefined
               ? undefined
               : await prefetchBridgeTranscriptTailUuid(
                   runtime.bridge,

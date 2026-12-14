@@ -1145,7 +1145,7 @@ export function createDaemonWorkspaceActions({
       ).catch(() => undefined);
       return {
         links,
-        partial: partial || !journal || journal.truncated,
+        partial: partial || !journal,
         journal,
       };
     },

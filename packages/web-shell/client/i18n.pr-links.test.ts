@@ -11,6 +11,8 @@ describe('PR-link card catalog parity', () => {
       // the harness loads catalogs eagerly and the translator falls back to EN
       // per key, so a raw-key comparison alone would pass on a deleted entry.
       const keys = [
+        'autofixPrWatches.description',
+        'autofixPrWatches.rowKind',
         'prLinks.bound',
         'prLinks.verify',
         'prLinks.unknown',
@@ -18,6 +20,22 @@ describe('PR-link card catalog parity', () => {
         'prLinks.threads',
         'prLinks.conflicts',
         'prLinks.history',
+        'prLinks.mergeable.mergeable',
+        'prLinks.mergeable.conflicting',
+        'prLinks.lifecycle.link',
+        'prLinks.lifecycle.pause',
+        'prLinks.lifecycle.resume',
+        'prLinks.lifecycle.stop',
+        'prLinks.lifecycle.stale',
+        'prLinks.lifecycle.unlinked',
+        'prLinks.role.fix',
+        'prLinks.role.verify',
+        'prLinks.state.active',
+        'prLinks.state.paused',
+        'prLinks.state.closed',
+        'prLinks.state.merged',
+        'channels.editor.field.github.trustedCiBotLogin',
+        'channels.editor.field.github.trustedCiBotLogin.description',
       ] as const;
       if (language !== 'en') {
         const { lazyCatalogs } =

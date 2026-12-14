@@ -2401,6 +2401,21 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'prLinks.threads': 'Unresolved threads',
   'prLinks.conflicts': 'Merge status',
   'prLinks.history': 'Recent Channels',
+  'prLinks.mergeable.mergeable': 'Mergeable',
+  'prLinks.mergeable.conflicting': 'Conflicting',
+  'prLinks.lifecycle.link': 'Link task (disable on close or merge)',
+  'prLinks.lifecycle.pause': 'Pause task',
+  'prLinks.lifecycle.resume': 'Resume task',
+  'prLinks.lifecycle.stop': 'Disable and unlink',
+  'prLinks.lifecycle.stale': 'Task changed — refresh and retry.',
+  'prLinks.lifecycle.unlinked': 'Unlinked',
+  'prLinks.role.fix': 'Autofix',
+  'prLinks.role.verify': 'Verify',
+  'prLinks.state.active': 'Active',
+  'prLinks.state.paused': 'Paused',
+  'prLinks.state.closed': 'Closed',
+  'prLinks.state.merged': 'Merged',
+  'autofixPrWatches.rowKind': 'Autofix',
   'autofixPrWatches.empty':
     'No /autofix-pr watch yet. Run /autofix-pr <PR> in a session to start one.',
   'autofixPrWatches.loadFailed': 'Could not load the PR watches',
@@ -5496,6 +5511,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'channels.editor.field.github.prCommentWatch': 'PR Comment Watch',
   'channels.editor.field.github.prCommentWatch.description':
     'Poll same-account conversation and inline review comments on bound PRs and deliver each new one to every bound session that did not post it. Enabled by default; turn off to disable. Requires Deliver To PR-Bound Sessions.',
+  'channels.editor.field.github.trustedCiBotLogin': 'Trusted CI Bot Login',
+  'channels.editor.field.github.trustedCiBotLogin.description':
+    'Optional GitHub login of the trusted CI failure patrol bot. When set alongside Deliver To PR-Bound Sessions, verified CI failure notices share the private deduplication receipt with daemon PR watch observations.',
   'channels.editor.field.github.prWatchEvents': 'PR Watch Events',
   'channels.editor.field.github.prWatchEvents.description':
     'Deprecated. The daemon now detects PR-state transitions: configure serve.sessionPrWatch in the daemon settings. For one minor release the key is accepted and read as a per-host alias for PRs on this channel’s web host while that setting is unset and Deliver To PR-Bound Sessions is on.',

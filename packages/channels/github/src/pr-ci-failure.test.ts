@@ -1,3 +1,5 @@
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   boundEventKey,
@@ -158,4 +160,61 @@ describe('Patrol receipt', () => {
     identifyNotice(message, login, notice, 42, origin);
     expect(message.ciFailure).toBeUndefined();
   });
+
+  it.each(['comment', 'rerun', 'no_action'] as const)(
+    'decodes %s notices produced directly by .github/scripts/ci-flaky-rerun.mjs (R1-15)',
+    async (action) => {
+      // Contract test against the actual patrol renderer: a one-word template
+      // edit in `.github/scripts/ci-flaky-rerun.mjs` immediately reds this.
+      const scriptUrl = pathToFileURL(
+        resolve(
+          dirname(fileURLToPath(import.meta.url)),
+          '../../../../.github/scripts/ci-flaky-rerun.mjs',
+        ),
+      ).href;
+      const mod = (await import(scriptUrl)) as {
+        markerFor: (
+          target: Record<string, unknown>,
+          action: string,
+          count: number,
+        ) => string;
+        formatPatrolNotice: (
+          action: string,
+          reasonEn: string,
+          reasonZh: string,
+          marker: string,
+        ) => string;
+      };
+      const marker = mod.markerFor(
+        {
+          prNumber: 42,
+          headSha: failure.headSha,
+          runId: failure.runId,
+          runAttempt: failure.runAttempt,
+          workflowName: failure.workflowName,
+          checkName: failure.checkName,
+          failureKey: 'check-0123456789abcdef',
+        },
+        action,
+        1,
+      );
+      const rendered = mod.formatPatrolNotice(
+        action,
+        'unit suite timed out',
+        '单测超时',
+        marker,
+      );
+      const message = event();
+      identifyNotice(message, 'patrol', rendered, 42, origin);
+      expect(message.ciFailure).toEqual({
+        ...failure,
+        origin,
+        number: 42,
+        sender: 'patrol',
+      });
+      expect(boundEventKey(message, 'patrol', origin, 42, 'fix')).toBe(
+        ciFailureKey(pr, failure, 'fix'),
+      );
+    },
+  );
 });

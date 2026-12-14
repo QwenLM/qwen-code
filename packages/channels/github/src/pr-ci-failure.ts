@@ -126,6 +126,15 @@ function trusted(envelope: Envelope, login: unknown): boolean {
   );
 }
 
+export function validateTrustedCiBotLogin(
+  value: unknown,
+  channelName: string,
+): string | undefined {
+  return value !== undefined && typeof value !== 'string'
+    ? `[Channel:${channelName}] trustedCiBotLogin must be a string.`
+    : undefined;
+}
+
 export function identifyNotice(
   envelope: GithubEnvelope,
   login: unknown,

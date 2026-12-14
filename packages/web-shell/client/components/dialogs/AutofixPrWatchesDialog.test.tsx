@@ -220,7 +220,7 @@ describe('AutofixPrWatchesDialog', () => {
     expect(cards[0]!.textContent).toContain('Bound · review');
     expect(cards[0]!.textContent).toContain('bot · /locked');
     expect(cards[0]!.textContent).toContain(
-      'CI: failing · Unresolved threads: 2+ · Merge status: conflicting',
+      'CI failing · Unresolved threads: 2+ · Merge status: Conflicting',
     );
     expect(cards[1]!.textContent).not.toContain('bot');
     expect(cards[1]!.textContent).toContain('Verify watch');
@@ -301,7 +301,8 @@ describe('AutofixPrWatchesDialog', () => {
       callsBefore,
     );
     expect(onRunPrompt).not.toHaveBeenCalled();
-    expect(button('Resume task')).not.toBeNull();
+    expect(button('Resume task')).toBeDefined();
+    expect(button('Pause task')).toBeUndefined();
   });
   it('lists the watches with their state, opening and stopping each in the session its task is bound to', async () => {
     actions.listAutofixPrWatches.mockResolvedValue({
@@ -1134,6 +1135,6 @@ describe('AutofixPrWatchesDialog', () => {
     expect(container!.textContent).toContain(
       'Some PR links or Channel history are unavailable.',
     );
-    expect(container!.textContent).not.toContain('No PR watches');
+    expect(container!.textContent).not.toContain('No /autofix-pr watch yet');
   });
 });

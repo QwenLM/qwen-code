@@ -24,24 +24,28 @@ export function PrLifecycleControls({
   onError: (error: unknown, fallback: string) => void;
 }) {
   const { changePrLifecycle } = useWorkspaceActions();
-  const { language } = useI18n();
+  const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const link = task.lifecycle;
   if (!link || !changePrLifecycle) return null;
-  const zh = language.startsWith('zh');
-  const labels = zh
-    ? {
-        link: '关联任务（PR 关闭或合并时停用）',
-        pause: '暂停任务',
-        resume: '恢复任务',
-        stop: '停用并取消关联',
-      }
-    : {
-        link: 'Link task (disable on close or merge)',
-        pause: 'Pause task',
-        resume: 'Resume task',
-        stop: 'Disable and unlink',
-      };
+  const labels = {
+    link: t('prLinks.lifecycle.link'),
+    pause: t('prLinks.lifecycle.pause'),
+    resume: t('prLinks.lifecycle.resume'),
+    stop: t('prLinks.lifecycle.stop'),
+  };
+  const roleLabel =
+    link.role === 'verify' ? t('prLinks.role.verify') : t('prLinks.role.fix');
+  const stateLabel =
+    link.state === 'active'
+      ? t('prLinks.state.active')
+      : link.state === 'paused'
+        ? t('prLinks.state.paused')
+        : link.state === 'closed'
+          ? t('prLinks.state.closed')
+          : link.state === 'merged'
+            ? t('prLinks.state.merged')
+            : undefined;
   const button = (action: keyof typeof labels) => (
     <Button
       type="button"
@@ -66,7 +70,8 @@ export function PrLifecycleControls({
   return (
     <div className="flex flex-wrap items-center gap-2 text-sm min-w-0">
       <span className="min-w-0 break-words">
-        {link.role} · {link.repo}#{link.pr} · {task.id} {link.state}
+        {roleLabel} · {link.repo}#{link.pr} · {task.id}
+        {stateLabel ? ` ${stateLabel}` : ''}
       </span>
       {!link.state && button('link')}
       {link.state === 'active' && button('pause')}

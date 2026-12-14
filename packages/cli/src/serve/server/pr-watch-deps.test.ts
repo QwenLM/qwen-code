@@ -858,11 +858,11 @@ describe('createPrWatchDeps', () => {
       bindings: Array<{
         sessionId: string;
         workspaceCwd: string;
+        updatedAt?: string;
         prs: Array<{
           number: number;
           url: string;
           role?: 'fix' | 'verify' | 'review';
-          updatedAt?: string;
         }>;
       }>,
       coveragePartial = false,
@@ -916,25 +916,41 @@ describe('createPrWatchDeps', () => {
           },
         ]),
       ).toBe(true);
-      // A newer untyped session ahead of SESSION wins delivery instead.
+      // A newer untyped session (even placed second in insertion order) wins
+      // delivery over SESSION by summary.updatedAt, not array order (R1-12).
       expect(
         await runCoverage(bareActions, [
           {
+            sessionId: SESSION,
+            workspaceCwd: CWD,
+            updatedAt: '2026-12-13T00:00:01.000Z',
+            prs: [{ number: 42, url: URL }],
+          },
+          {
             sessionId: 'newer-untyped',
             workspaceCwd: CWD,
-            prs: [
-              { number: 42, url: URL, updatedAt: '2026-12-13T00:00:02.000Z' },
-            ],
+            updatedAt: '2026-12-13T00:00:02.000Z',
+            prs: [{ number: 42, url: URL }],
+          },
+        ]),
+      ).toBe(false);
+      // Reversing the timestamps makes SESSION the recency winner even when second.
+      expect(
+        await runCoverage(bareActions, [
+          {
+            sessionId: 'older-untyped',
+            workspaceCwd: CWD,
+            updatedAt: '2026-12-13T00:00:01.000Z',
+            prs: [{ number: 42, url: URL }],
           },
           {
             sessionId: SESSION,
             workspaceCwd: CWD,
-            prs: [
-              { number: 42, url: URL, updatedAt: '2026-12-13T00:00:01.000Z' },
-            ],
+            updatedAt: '2026-12-13T00:00:02.000Z',
+            prs: [{ number: 42, url: URL }],
           },
         ]),
-      ).toBe(false);
+      ).toBe(true);
       // Role-scoped fix:* actions without bare templates do not deliver to untyped bindings.
       expect(
         await runCoverage(

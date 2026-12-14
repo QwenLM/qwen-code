@@ -53,7 +53,7 @@ const octokitModule = (await import('@octokit/rest')) as unknown as {
     rest: {
       users: { getAuthenticated: Mock };
       activity: { markNotificationsAsRead: Mock };
-      issues: { createComment: Mock; listComments: Mock };
+      issues: { createComment: Mock; listComments: Mock; get: Mock };
       pulls: { listReviewComments: Mock };
       repos: { getCombinedStatusForRef: Mock };
     };
@@ -92,6 +92,29 @@ type InternalChannel = {
   runInboundTask(
     task: ReturnType<typeof readInboundTasks>[number],
   ): Promise<boolean>;
+  deliverToBoundSession(
+    task: ReturnType<typeof readInboundTasks>[number],
+  ): Promise<{ kind: string; reason?: string; sessionId?: string }>;
+  processCommentLane(
+    ctx: {
+      owner: string;
+      repo: string;
+      issueNumber: number;
+      chatId: string;
+      threadId: string;
+      reason: string;
+      subjectType: string;
+      subjectTitle: string;
+      isPullRequest: boolean;
+      notificationId: string;
+      updatedAt: string;
+      windowSince: string;
+      maxUpdatedAt: string;
+      boundaryComments: boolean;
+    },
+    onlyMentioned: boolean,
+    directed?: boolean,
+  ): Promise<void>;
   watchPrComments(
     key: string,
     chatId: string,
@@ -407,5 +430,152 @@ describe('GithubChannel CI-failure notice routing', () => {
     const secondCallKey = boundSessions.deliverPrompt.mock.calls[0]?.[2];
     expect(secondCallKey).toMatch(/^github:owner\/repo:comment-digest:42:/);
     expect(secondCallKey).not.toBe(expectedKey);
+  });
+
+  it('drives the real notification comment lane to identify a patrol notice without manual identifyNotice injection (R1-16)', async () => {
+    boundSessions.listPrBindings.mockResolvedValue({
+      bindings: [
+        makeBinding({
+          prs: [
+            {
+              number: 42,
+              url: 'https://github.com/owner/repo/pull/42',
+              state: 'open',
+              role: 'fix',
+            },
+          ],
+        }),
+      ],
+      partial: false,
+    });
+    const internal = await initChannel(
+      {
+        deliverToBoundSessions: true,
+        trustedCiBotLogin: 'patrol',
+        groupPolicy: 'open',
+        groups: { '*': { senders: 'allowlist', allowedUsers: ['patrol'] } },
+      },
+      { boundSessions },
+    );
+    await internal.refreshBoundSessions();
+    mockOctokit.rest.issues.get.mockResolvedValue({
+      data: {
+        number: 42,
+        title: 'PR 42',
+        body: 'PR description',
+        user: { login: 'alice', type: 'User' },
+        state: 'open',
+      },
+    });
+    const commentTs = '2026-07-01T00:05:00.000Z';
+    const patrolComment = {
+      id: 501,
+      node_id: 'IC_lane_patrol_501',
+      user: { login: 'patrol', type: 'User' },
+      body: PATROL_BODY,
+      created_at: commentTs,
+      html_url: 'https://github.com/owner/repo/pull/42#issuecomment-501',
+    };
+    mockOctokit.rest.issues.listComments.mockResolvedValue({
+      data: [patrolComment],
+    });
+    mockOctokit.paginate.mockResolvedValue([patrolComment]);
+
+    await internal.processCommentLane(
+      {
+        owner: 'owner',
+        repo: 'repo',
+        issueNumber: 42,
+        chatId: 'owner/repo',
+        threadId: 'pr:42',
+        reason: 'comment',
+        subjectType: 'PullRequest',
+        subjectTitle: 'PR 42',
+        isPullRequest: true,
+        notificationId: 'notif-501',
+        updatedAt: commentTs,
+        windowSince: '2026-07-01T00:00:00.000Z',
+        maxUpdatedAt: '2026-07-01T00:10:00.000Z',
+        boundaryComments: false,
+      },
+      true,
+      false,
+    );
+
+    const expectedKey = ciFailureKey(
+      { host: 'github.com', repo: 'owner/repo', number: 42 },
+      EXPECTED_FAILURE,
+      'fix',
+    );
+    expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+    expect(boundSessions.deliverPrompt).toHaveBeenCalledWith(
+      'bound-session',
+      expect.any(String),
+      expectedKey,
+    );
+    expect(mockOctokit.rest.issues.createComment).not.toHaveBeenCalled();
+  });
+
+  it('retires an unapproved pairing-mode CI notice privately with diagnostic stderr and no pairing code (R1-16)', async () => {
+    boundSessions.listPrBindings.mockResolvedValue({
+      bindings: [
+        makeBinding({
+          prs: [
+            {
+              number: 42,
+              url: 'https://github.com/owner/repo/pull/42',
+              state: 'open',
+              role: 'fix',
+            },
+          ],
+        }),
+      ],
+      partial: false,
+    });
+    const internal = await initChannel(
+      {
+        deliverToBoundSessions: true,
+        trustedCiBotLogin: 'patrol-bot',
+        groupPolicy: 'pairing',
+      },
+      { boundSessions },
+    );
+    await internal.refreshBoundSessions();
+    const stderrSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    const deliverSpy = vi.spyOn(internal, 'deliverToBoundSession');
+    try {
+      const notice = makeCommentEnvelope(
+        'IC_pair_1',
+        'patrol-bot',
+        PATROL_BODY,
+      );
+      identifyNotice(
+        notice,
+        'patrol-bot',
+        PATROL_BODY,
+        42,
+        'https://github.com',
+      );
+      await internal.dispatchEnvelope(notice, 42, {}, false);
+
+      expect(deliverSpy).toHaveBeenCalledTimes(1);
+      const result = await deliverSpy.mock.results[0]?.value;
+      expect(result).toEqual({
+        kind: 'retired',
+        reason: 'ci_notice_pairing_rejected',
+      });
+      expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+      expect(mockOctokit.rest.issues.createComment).not.toHaveBeenCalled();
+      expect(
+        stderrSpy.mock.calls.some(([line]) =>
+          String(line).includes('requires pairing; retiring privately'),
+        ),
+      ).toBe(true);
+    } finally {
+      deliverSpy.mockRestore();
+      stderrSpy.mockRestore();
+    }
   });
 });

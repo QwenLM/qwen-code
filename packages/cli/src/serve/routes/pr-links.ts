@@ -8,6 +8,7 @@ import { realpath } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { readCronTasks } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import { fetchRemoteWebUrl } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import {
   autofixPrPaths,
   readGateCursorAsync,
@@ -84,6 +85,8 @@ export async function readVerifyLinks(runtime: WorkspaceRuntime) {
   let partial = false;
   let listing: Awaited<ReturnType<typeof listAutofixPrWatches>> | undefined;
   let worktrees: string[] | undefined;
+  let remoteHost: string | undefined;
+  let remoteResolved = false;
   const tasks = await Storage.runWithResolvedRuntimeBaseDir(
     runtime.sessionRuntimeBaseDir,
     () => readCronTasks(runtime.workspaceCwd),
@@ -138,7 +141,7 @@ export async function readVerifyLinks(runtime: WorkspaceRuntime) {
         (word) =>
           !/^[A-Za-z_][A-Za-z0-9_]*=/.test(word) &&
           (word === 'verify-pr-watch-gate.mjs' ||
-            word.endsWith('/verify-pr-watch-gate.mjs')),
+            word.replace(/\\/g, '/').endsWith('/verify-pr-watch-gate.mjs')),
       );
       const path =
         script &&
@@ -174,6 +177,24 @@ export async function readVerifyLinks(runtime: WorkspaceRuntime) {
       cursor?.host,
       ...watches.map((item) => item.host),
     ].filter((value) => value !== undefined);
+    if (hosts.length === 0) {
+      if (!remoteResolved) {
+        const remoteUrl = await fetchRemoteWebUrl(
+          runtime.workspaceCwd,
+          env,
+        ).catch(() => undefined);
+        remoteHost =
+          remoteUrl === undefined
+            ? undefined
+            : URL.parse(remoteUrl)?.host || undefined;
+        remoteResolved = true;
+      }
+      if (!remoteHost) {
+        partial = true;
+        continue;
+      }
+      hosts.push(remoteHost);
+    }
     if (
       cursor === undefined ||
       (cursor &&
@@ -190,9 +211,8 @@ export async function readVerifyLinks(runtime: WorkspaceRuntime) {
     }
     const distinct = new Set(hosts.map(normalizeHost));
     const origin =
-      distinct.size <= 1 &&
-      URL.parse(`https://${distinct.values().next().value ?? 'github.com'}`)
-        ?.origin;
+      distinct.size === 1 &&
+      URL.parse(`https://${distinct.values().next().value}`)?.origin;
     if (!origin) {
       partial = true;
       continue;

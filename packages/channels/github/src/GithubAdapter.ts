@@ -74,6 +74,7 @@ import {
   boundEventKey,
   identifyNotice,
   singleNoticeFields,
+  validateTrustedCiBotLogin,
   type GithubEnvelope,
 } from './pr-ci-failure.js';
 
@@ -802,6 +803,7 @@ interface BoundSessionConfigFields {
   boundSessionActions?: unknown;
   requireBoundWatch?: unknown;
   prCommentWatch?: unknown;
+  trustedCiBotLogin?: unknown;
 }
 
 /**
@@ -902,7 +904,7 @@ export function validateBoundSessionConfig(
   } catch (err) {
     return err instanceof Error ? err.message : String(err);
   }
-  return undefined;
+  return validateTrustedCiBotLogin(config.trustedCiBotLogin, channelName);
 }
 
 interface PostedGithubComment {
@@ -7001,7 +7003,10 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
       this.groupGate.check(envelope, { createPairingRequest: false }).reason ===
         'pairing_trigger_required'
     ) {
-      return { kind: 'retired', reason: 'preflight_rejected' };
+      process.stderr.write(
+        `[Channel:${this.name}] bound CI notice ${envelope.messageId} requires pairing; retiring privately without posting a pairing code\n`,
+      );
+      return { kind: 'retired', reason: 'ci_notice_pairing_rejected' };
     }
     // A first-contact body is the PR's own description, not a comment
     // for the session: it keeps the mention requirement.

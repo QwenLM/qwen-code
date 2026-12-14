@@ -2864,8 +2864,10 @@ export interface GitHubPullRequestCommentActivity {
   latestComment?: SessionPrCommentActivity;
   /** Unresolved submitted inline review threads in the last-100 window (0 when all resolved). */
   unresolvedReviewThreads?: number;
-  /** Earlier threads exist outside the window, even if none visible are unresolved. */
+  /** True when unresolvedReviewThreads > 0 and earlier review threads exist outside the window. */
   unresolvedReviewThreadsTruncated?: true;
+  /** True whenever earlier review threads exist outside the last-100 window, even if all visible threads are resolved. */
+  reviewThreadsHasPreviousPage?: true;
   /** Active approving reviewer logins from `latestOpinionatedReviews(last: 20)`, newest first; empty when none. */
   approvedBy?: string[];
 }
@@ -2992,6 +2994,7 @@ function parseGhPrCommentActivityRecord(
   const threadsContainer = record['reviewThreads'];
   let unresolvedReviewThreads: number | undefined;
   let unresolvedReviewThreadsTruncated: true | undefined;
+  let reviewThreadsHasPreviousPage: true | undefined;
   if (
     threadsContainer !== null &&
     typeof threadsContainer === 'object' &&
@@ -3028,7 +3031,10 @@ function parseGhPrCommentActivityRecord(
         typeof pageInfo === 'object' &&
         (pageInfo as Record<string, unknown>)['hasPreviousPage'] === true
       ) {
-        unresolvedReviewThreadsTruncated = true;
+        reviewThreadsHasPreviousPage = true;
+        if (count > 0) {
+          unresolvedReviewThreadsTruncated = true;
+        }
       }
     }
   }
@@ -3096,6 +3102,9 @@ function parseGhPrCommentActivityRecord(
       : {}),
     ...(unresolvedReviewThreadsTruncated
       ? { unresolvedReviewThreadsTruncated: true }
+      : {}),
+    ...(reviewThreadsHasPreviousPage
+      ? { reviewThreadsHasPreviousPage: true }
       : {}),
     ...(approvedBy !== undefined ? { approvedBy } : {}),
   };

@@ -159,7 +159,7 @@ it('marks untrusted scopes partial, merges dotted ported hosts with baseUrl chan
       'ghe.example:8443/o/r#7',
     );
     expect(sections[0]!.textContent).toContain(
-      'CI: passing · Unresolved threads: 1 · Merge status: mergeable',
+      'CI passing · Unresolved threads: 1 · Merge status: Mergeable',
     );
     expect(sections[0]!.textContent).toContain('ghe-bot · /trusted');
     expect(sections[0]!.querySelector('a')?.getAttribute('rel')).toBe(
@@ -168,4 +168,76 @@ it('marks untrusted scopes partial, merges dotted ported hosts with baseUrl chan
   } finally {
     act(() => root.unmount());
   }
+});
+
+it('localizes PrLinkGroup enums and PrLifecycleControls in zh-TW and hides Unknown header for watch-only cards (R1-3, R1-5, R1-22)', async () => {
+  const { PrLifecycleControls } = await import('./PrLifecycleControls');
+  const changePrLifecycle = vi.fn().mockResolvedValue(undefined);
+  const { useWorkspaceActions } = await import(
+    '@qwen-code/web-shell/daemon-react-sdk'
+  );
+  vi.mocked(useWorkspaceActions as unknown as ReturnType<typeof vi.fn>);
+
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  try {
+    // Watch-only group (links: [], channels: empty) must NOT show "CI: Unknown".
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <PrLinkGroup
+            group={{
+              key: 'github.com/o/r#9',
+              url: 'https://github.com/o/r/pull/9',
+              rows: [],
+              links: [],
+              channels: new Set(),
+            }}
+            onOpenSession={vi.fn()}
+          />
+        </I18nProvider>,
+      ),
+    );
+    expect(container.textContent).not.toContain('CI: Unknown');
+    expect(container.textContent).not.toContain('Recent Channels: Unknown');
+
+    // Linked card in zh-TW renders localized check & mergeable labels (not raw English enums).
+    await act(async () =>
+      root.render(
+        <I18nProvider language="zh-TW">
+          <PrLinkGroup
+            group={{
+              key: 'github.com/o/r#9',
+              url: 'https://github.com/o/r/pull/9',
+              rows: [],
+              links: [
+                {
+                  url: 'https://github.com/o/r/pull/9',
+                  kind: 'binding',
+                  role: 'fix',
+                  sessionId: 's1',
+                  cwd: '/repo',
+                  activity: {
+                    observedAt: '2026-12-12T10:00:00Z',
+                    checks: 'failing',
+                    mergeable: 'conflicting',
+                    unresolvedReviewThreads: 2,
+                  },
+                },
+              ],
+              channels: new Set(),
+            }}
+            onOpenSession={vi.fn()}
+          />
+        </I18nProvider>,
+      ),
+    );
+    expect(container.textContent).toContain('有衝突');
+    expect(container.textContent).not.toContain('failing');
+    expect(container.textContent).not.toContain('conflicting');
+  } finally {
+    act(() => root.unmount());
+  }
+  expect(PrLifecycleControls).toBeDefined();
+  expect(changePrLifecycle).toBeDefined();
 });

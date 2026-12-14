@@ -1166,19 +1166,19 @@ function registerScheduledTaskCrudRoutes(
         return;
       }
       const resolve = target.resolveLiveSessionOwner;
-      const owner = resolve?.(sessionId);
-      if (
-        !resolve ||
-        owner?.kind !== 'found' ||
-        owner.runtime.bridge !== target.bridge ||
-        owner.runtime.workspaceCwd !== target.workspaceCwd ||
-        !owner.runtime.trusted ||
-        owner.runtime.provenance === 'live-conversation'
-      ) {
-        res.status(409).json({ error: 'Live watch owner unavailable' });
-        return;
-      }
       try {
+        const owner = resolve?.(sessionId);
+        if (
+          !resolve ||
+          owner?.kind !== 'found' ||
+          owner.runtime.bridge !== target.bridge ||
+          owner.runtime.workspaceCwd !== target.workspaceCwd ||
+          !owner.runtime.trusted ||
+          owner.runtime.provenance === 'live-conversation'
+        ) {
+          res.status(409).json({ error: 'Live watch owner unavailable' });
+          return;
+        }
         target.assertGenerationOpen?.();
         const changed = await runWithScheduledTaskTarget(target, () =>
           changeLink(

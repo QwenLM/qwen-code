@@ -776,6 +776,7 @@ interface ObservedCommentActivity {
   latestComment: SessionPrCommentActivity | null;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: boolean;
+  reviewThreadsHasPreviousPage?: boolean;
   approvedBy?: string[];
 }
 
@@ -1032,6 +1033,9 @@ export async function observeWorkspacePrBindings(
         ...(commentResult.unresolvedReviewThreadsTruncated
           ? { unresolvedReviewThreadsTruncated: true }
           : {}),
+        ...(commentResult.reviewThreadsHasPreviousPage
+          ? { reviewThreadsHasPreviousPage: true }
+          : {}),
         ...(commentResult.approvedBy !== undefined
           ? { approvedBy: commentResult.approvedBy }
           : {}),
@@ -1209,6 +1213,7 @@ export async function observeWorkspacePrBindings(
           !previous.unresolvedReviewThreadsTruncated &&
           commentActivity?.unresolvedReviewThreads !== undefined &&
           !commentActivity.unresolvedReviewThreadsTruncated &&
+          !commentActivity.reviewThreadsHasPreviousPage &&
           (previous.unresolvedReviewThreads ?? 0) ===
             commentActivity.unresolvedReviewThreads &&
           JSON.stringify(previous.latestComment ?? null) ===
