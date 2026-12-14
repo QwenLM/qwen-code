@@ -245,6 +245,37 @@ describe('session-pr-actions-route guards and bootstrap capabilities', () => {
     expect(updateBranch).not.toHaveBeenCalled();
   });
 
+  it('rejects a persisted binding whose URL number disagrees with its bound number before any gh call', async () => {
+    const updateBranch = vi.fn();
+    const listBlockingReviews = vi.fn();
+    const isAllowedHost = vi.fn(async () => true);
+    const { app, primaryRuntime } = makeApp({
+      updateBranch,
+      listBlockingReviews,
+      isAllowedHost,
+    });
+    seedSessionWithPrs(primaryRuntime, sessionId, [
+      {
+        number: 42,
+        url: 'https://github.com/QwenLM/qwen-code/pull/43',
+        state: 'open',
+      },
+    ]);
+    const base = `/workspaces/${encodeURIComponent(primaryRuntime.workspaceCwd)}/session/${sessionId}/prs/42`;
+
+    const readRes = await request(app).get(`${base}/blocking-reviews`);
+    expect(readRes.status).toBe(404);
+    expect(readRes.body.code).toBe('pr_not_bound');
+    expect(readRes.body.error).toMatch(/does not match/i);
+
+    const writeRes = await request(app).post(`${base}/update-branch`).send({});
+    expect(writeRes.status).toBe(404);
+    expect(writeRes.body.code).toBe('pr_not_bound');
+    expect(isAllowedHost).not.toHaveBeenCalled();
+    expect(updateBranch).not.toHaveBeenCalled();
+    expect(listBlockingReviews).not.toHaveBeenCalled();
+  });
+
   it('rejects untrusted workspaces with 403 across all three PR action routes without invoking gh deps', async () => {
     const updateBranch = vi.fn();
     const listBlockingReviews = vi.fn();

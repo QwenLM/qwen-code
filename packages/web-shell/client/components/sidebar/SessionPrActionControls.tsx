@@ -46,6 +46,8 @@ export interface SessionPrRowActionsProps {
   ) => void;
 }
 
+const FEEDBACK_KEEPALIVE_MS = 4_000;
+
 export interface SessionPrRowActionsSlots {
   /** Overflow `···` menu trigger to place at the end of the PR header row. */
   menuTrigger: React.ReactNode;
@@ -74,24 +76,47 @@ export function useSessionPrRowActions({
   const [feedback, setFeedback] = useState<
     { kind: 'success' | 'error'; text: string } | undefined
   >();
+  const [feedbackKeepAlive, setFeedbackKeepAlive] = useState(false);
   const genRef = useRef(0);
   const updatingBranchRef = useRef(false);
   const openingDialogFromMenuRef = useRef(false);
+  const feedbackKeepAliveTimerRef = useRef<number | undefined>(undefined);
+  const clearFeedbackKeepAliveTimer = useCallback(() => {
+    if (feedbackKeepAliveTimerRef.current !== undefined) {
+      window.clearTimeout(feedbackKeepAliveTimerRef.current);
+      feedbackKeepAliveTimerRef.current = undefined;
+    }
+  }, []);
+  const showFeedback = useCallback(
+    (next: { kind: 'success' | 'error'; text: string }) => {
+      clearFeedbackKeepAliveTimer();
+      setFeedback(next);
+      setFeedbackKeepAlive(true);
+      feedbackKeepAliveTimerRef.current = window.setTimeout(() => {
+        feedbackKeepAliveTimerRef.current = undefined;
+        setFeedbackKeepAlive(false);
+      }, FEEDBACK_KEEPALIVE_MS);
+    },
+    [clearFeedbackKeepAliveTimer],
+  );
 
   useEffect(() => {
     genRef.current += 1;
     updatingBranchRef.current = false;
     openingDialogFromMenuRef.current = false;
+    clearFeedbackKeepAliveTimer();
     setMenuOpen(false);
     setConfirmUpdateOpen(false);
     setDismissDialogOpen(false);
     setUpdatingBranch(false);
     setFeedback(undefined);
+    setFeedbackKeepAlive(false);
     return () => {
       genRef.current += 1;
       updatingBranchRef.current = false;
+      clearFeedbackKeepAliveTimer();
     };
-  }, [sessionId, catalogPr.url, resetSignal]);
+  }, [catalogPr.url, clearFeedbackKeepAliveTimer, resetSignal, sessionId]);
 
   const enabled =
     !readOnly && Boolean(prActions) && canPerformSessionPrActions(pr);
@@ -104,7 +129,7 @@ export function useSessionPrRowActions({
   const runUpdateBranch = useCallback(async () => {
     if (!prActions || updatingBranchRef.current) return;
     if (hasConflict) {
-      setFeedback({
+      showFeedback({
         kind: 'error',
         text: t('sidebar.sessionPrUpdateBranchConflictHint'),
       });
@@ -113,6 +138,8 @@ export function useSessionPrRowActions({
     const gen = genRef.current;
     updatingBranchRef.current = true;
     setUpdatingBranch(true);
+    clearFeedbackKeepAliveTimer();
+    setFeedbackKeepAlive(false);
     setFeedback(undefined);
     try {
       const result = await prActions.updateBranch(pr);
@@ -120,13 +147,13 @@ export function useSessionPrRowActions({
       if (result.pr) {
         onPrUpdated(catalogPr, pr, result.pr);
       }
-      setFeedback({
+      showFeedback({
         kind: 'success',
         text: t('sidebar.sessionPrUpdateBranchSucceeded'),
       });
     } catch (error) {
       if (genRef.current !== gen) return;
-      setFeedback({
+      showFeedback({
         kind: 'error',
         text: `${t('sidebar.sessionPrUpdateBranchFailed')} ${extractPrActionErrorMessage(error)}`,
       });
@@ -136,7 +163,16 @@ export function useSessionPrRowActions({
         setUpdatingBranch(false);
       }
     }
-  }, [catalogPr, hasConflict, onPrUpdated, pr, prActions, t]);
+  }, [
+    catalogPr,
+    clearFeedbackKeepAliveTimer,
+    hasConflict,
+    onPrUpdated,
+    pr,
+    prActions,
+    showFeedback,
+    t,
+  ]);
 
   const requestUpdateBranch = useCallback(
     (fromMenu = false) => {
@@ -155,10 +191,15 @@ export function useSessionPrRowActions({
     return { menuTrigger: null, footer: null, overlayOpen: false };
   }
 
-  // Keep the parent hover card alive while any portaled overlay is open or an
-  // inline Update branch request is in flight so feedback is not dropped.
+  // Keep the parent hover card alive while any portaled overlay is open, an
+  // inline Update branch request is in flight, or result feedback is within its
+  // keep-alive window so a pointer-leave during the request does not drop it.
   const overlayOpen =
-    menuOpen || confirmUpdateOpen || dismissDialogOpen || updatingBranch;
+    menuOpen ||
+    confirmUpdateOpen ||
+    dismissDialogOpen ||
+    updatingBranch ||
+    feedbackKeepAlive;
 
   const menuTrigger = (
     <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
@@ -371,7 +412,7 @@ export function useSessionPrRowActions({
           if (updatedPr) {
             onPrUpdated(catalogPr, pr, updatedPr);
           }
-          setFeedback({
+          showFeedback({
             kind: 'success',
             text: t('sidebar.sessionPrDismissReviewSucceeded', {
               count: dismissedCount,

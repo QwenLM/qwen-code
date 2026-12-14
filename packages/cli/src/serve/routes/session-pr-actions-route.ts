@@ -239,6 +239,18 @@ async function resolveBoundGitHubPrForAction(
       },
     };
   }
+  if (target.number !== prNumber) {
+    return {
+      kind: 'error',
+      error: {
+        status: 404,
+        code: 'pr_not_bound',
+        message:
+          'Pull request binding does not match the requested pull request number.',
+        retryable: false,
+      },
+    };
+  }
   const allowed = await options.isAllowedHost(
     target.host,
     runtime.workspaceCwd,
