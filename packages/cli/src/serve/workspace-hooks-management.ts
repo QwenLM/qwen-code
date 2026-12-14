@@ -223,44 +223,48 @@ export function buildHooksStateWrites(
   if (disable.length > 0 || enable.length > 0) {
     const currentEntries = readDisabledEntries(settings, change.scope);
     const current = currentEntries.map((entry) => entry.raw);
-    const index = indexHookIdentities(settings);
-    const removable = new Map(
-      enable.map((key) => [key, removableIdentities(index, key)]),
-    );
-    // A scope's list only reaches the hooks the runtime lets it reach, so an
-    // enable another scope still holds refuses rather than reporting success.
-    for (const scope of DISABLED_SCOPES) {
-      if (scope === SettingScope.Workspace && !settings.isTrusted) continue;
-      if (scope === change.scope) continue;
-      const held = readDisabledEntries(settings, scope);
-      if (held.length === 0) continue;
-      for (const key of enable) {
-        const ids = removable.get(key)!;
-        const tier = index.byKey.get(key);
-        // Only a hook known to live outside the project tier is out of reach
-        // of a workspace list.
-        if (scope === SettingScope.Workspace && tier && !tier.project) {
-          continue;
-        }
-        // A key that matches no hook anywhere keeps the previous rule: refuse
-        // only when this scope had nothing to clear.
-        if (
-          !tier &&
-          currentEntries.some(
-            (entry) => ids.has(entry.raw) || ids.has(entry.resolved),
-          )
-        ) {
-          continue;
-        }
-        if (
-          held.some((entry) => ids.has(entry.raw) || ids.has(entry.resolved))
-        ) {
-          throw new WorkspaceHookConflictError('hook_disabled_in_other_scope');
+    const drop = new Set<string>();
+    if (enable.length > 0) {
+      const index = indexHookIdentities(settings);
+      const removable = new Map(
+        enable.map((key) => [key, removableIdentities(index, key)]),
+      );
+      // A scope's list only reaches the hooks the runtime lets it reach, so an
+      // enable another scope still holds refuses rather than reporting success.
+      for (const scope of DISABLED_SCOPES) {
+        if (scope === SettingScope.Workspace && !settings.isTrusted) continue;
+        if (scope === change.scope) continue;
+        const held = readDisabledEntries(settings, scope);
+        if (held.length === 0) continue;
+        for (const key of enable) {
+          const ids = removable.get(key)!;
+          const tier = index.byKey.get(key);
+          // Only a hook known to live outside the project tier is out of reach
+          // of a workspace list.
+          if (scope === SettingScope.Workspace && tier && !tier.project) {
+            continue;
+          }
+          // A key that matches no hook anywhere keeps the previous rule: refuse
+          // only when this scope had nothing to clear.
+          if (
+            !tier &&
+            currentEntries.some(
+              (entry) => ids.has(entry.raw) || ids.has(entry.resolved),
+            )
+          ) {
+            continue;
+          }
+          if (
+            held.some((entry) => ids.has(entry.raw) || ids.has(entry.resolved))
+          ) {
+            throw new WorkspaceHookConflictError(
+              'hook_disabled_in_other_scope',
+            );
+          }
         }
       }
+      for (const ids of removable.values()) for (const id of ids) drop.add(id);
     }
-    const drop = new Set<string>();
-    for (const ids of removable.values()) for (const id of ids) drop.add(id);
     const next: string[] = [];
     const seen = new Set<string>();
     for (const entry of currentEntries) {
