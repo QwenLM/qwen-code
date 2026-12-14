@@ -156,7 +156,7 @@ test('keeps models usable during a background reload and replaces them on succes
     await selector.click();
     await expect.poll(() => reloads).toBe(1);
     await expect(previous).toBeVisible();
-    await expect(previous).toBeEnabled();
+    await previous.click({ trial: true });
     await expect(
       picker.locator('[aria-busy="true"], [role="progressbar"], .animate-spin'),
     ).toHaveCount(0);
@@ -265,13 +265,23 @@ test('does not offer model refresh for an older daemon', async ({
       body: JSON.stringify({ models: [] }),
     }),
   );
+  let reloads = 0;
+  await page.route('**/workspaces/*/models/reload', (route) => {
+    reloads += 1;
+    return route.fulfill({ status: 404 });
+  });
   await page.goto(`/session/${encodeURIComponent(scenario.sessionId)}`);
   await daemon.sse.waitForConnection(scenario.sessionId);
   await daemon.sendEvent(
     replayCompleteEvent({ sessionId: scenario.sessionId }),
   );
   await page.locator('[data-web-shell-model-button]').click();
+  await page
+    .getByRole('button', { name: 'Qwen Test Alt', exact: true })
+    .click({ trial: true });
+  expect(reloads).toBe(0);
   await expect(
-    page.getByRole('button', { name: 'Refresh models', exact: true }),
+    page.getByRole('alert').filter({ hasText: 'Unable to refresh models' }),
   ).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
 });

@@ -1082,6 +1082,7 @@ function ToolbarPopover({
   const handoffRef = useRef(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const sheetBodyRef = useRef<HTMLDivElement>(null);
+  const sheetFooterRef = useRef<HTMLDivElement>(null);
   const effortTriggerRef = useRef<HTMLButtonElement>(null);
   const effortPanelRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -1146,6 +1147,7 @@ function ToolbarPopover({
           <Button
             size="sm"
             variant="outline"
+            data-web-shell-model-sheet-retry={mobileSheet ? '' : undefined}
             onClick={() => void modelRefresh.refresh?.()}
           >
             {t('common.retry')}
@@ -1168,7 +1170,7 @@ function ToolbarPopover({
             if (mobileSheet && !modePopover) {
               setSubmenuOpen(false);
               setSearchQuery('');
-              sheetBodyRef.current?.focus();
+              sheetFooterRef.current?.focus();
               onSelect(id, 'sheet');
               return;
             }
@@ -1305,38 +1307,46 @@ function ToolbarPopover({
             className={`flex min-h-0 flex-col overflow-clip px-3 outline-none ${modePopover ? '' : 'pt-2'}`}
             data-web-shell-model-sheet-list={modePopover ? undefined : ''}
             data-vaul-no-drag
+            onFocus={() => setSubmenuOpen(false)}
             onPointerDown={() => setSubmenuOpen(false)}
           >
             {list}
           </div>
-          {reasoningControls && (
-            <div className={styles.sheetSectionRow}>
-              {effortTrigger}
-              {submenuOpen && (
-                <div
-                  ref={effortPanelRef}
-                  onKeyDown={handleEffortKey}
-                  tabIndex={-1}
-                  role="dialog"
-                  aria-label={t('reasoning.effort')}
-                  data-web-shell-model-submenu
-                  className="absolute end-3 bottom-[calc(100%+4px)] max-h-[55dvh] overflow-auto rounded-lg border bg-popover p-2 text-sm shadow-md outline-none"
-                  data-vaul-no-drag
-                >
-                  {reasoningControls}
-                </div>
-              )}
+          <div
+            ref={sheetFooterRef}
+            tabIndex={-1}
+            className="shrink-0 outline-none"
+            data-web-shell-model-sheet-footer={modePopover ? undefined : ''}
+          >
+            {reasoningControls && (
+              <div className={styles.sheetSectionRow}>
+                {effortTrigger}
+                {submenuOpen && (
+                  <div
+                    ref={effortPanelRef}
+                    onKeyDown={handleEffortKey}
+                    tabIndex={-1}
+                    role="dialog"
+                    aria-label={t('reasoning.effort')}
+                    data-web-shell-model-submenu
+                    className="absolute end-3 bottom-[calc(100%+4px)] max-h-[55dvh] overflow-auto rounded-lg border bg-popover p-2 text-sm shadow-md outline-none"
+                    data-vaul-no-drag
+                  >
+                    {reasoningControls}
+                  </div>
+                )}
+              </div>
+            )}
+            <div className="px-3 pt-2">
+              <Button
+                className="w-full"
+                data-web-shell-model-sheet-done={modePopover ? undefined : ''}
+                data-web-shell-mode-sheet-done={modePopover ? '' : undefined}
+                onClick={() => onOpenChange(false)}
+              >
+                {t('common.done')}
+              </Button>
             </div>
-          )}
-          <div className="px-3 pt-2">
-            <Button
-              className="w-full"
-              data-web-shell-model-sheet-done={modePopover ? undefined : ''}
-              data-web-shell-mode-sheet-done={modePopover ? '' : undefined}
-              onClick={() => onOpenChange(false)}
-            >
-              {t('common.done')}
-            </Button>
           </div>
         </DrawerContent>
       </Drawer>

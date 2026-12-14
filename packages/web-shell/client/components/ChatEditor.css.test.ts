@@ -281,12 +281,13 @@ describe('Model sheet touch floor', () => {
     );
   });
 
-  it('covers the rows, the footer button, the effort trigger and the switch', () => {
+  it('covers the rows, action buttons, effort trigger and switch', () => {
     const selectors = sizing.flatMap((entry) => entry.selectors).join(' ');
     for (const marker of [
       '.dropdownItem',
       '.reasoningThinkingRow',
       '.reasoningEffortRow',
+      '[data-web-shell-model-sheet-retry]',
       '[data-web-shell-model-sheet-done]',
       '.dropdownSubmenuTrigger',
       '[data-web-shell-thinking-toggle]::after',

@@ -2326,7 +2326,7 @@
   cursor: pointer;
 }
 
-.reasoningEffortRow:hover:not(:disabled) {
+.reasoningEffortRow:hover:not(:disabled, [aria-disabled='true']) {
   background: var(--accent);
 }
 
@@ -2344,7 +2344,7 @@
   color: var(--muted-foreground);
 }
 
-.reasoningEffortRow:disabled {
+.reasoningEffortRow:is(:disabled, [aria-disabled='true']) {
   cursor: default;
   opacity: 0.45;
 }
@@ -2361,6 +2361,7 @@
   :global([data-web-shell-model-sheet]) .dropdownItem,
   :global([data-web-shell-model-sheet]) .reasoningThinkingRow,
   :global([data-web-shell-model-sheet]) .reasoningEffortRow,
+  :global([data-web-shell-model-sheet]) [data-web-shell-model-sheet-retry],
   :global([data-web-shell-model-sheet]) [data-web-shell-model-sheet-done] {
     min-width: 44px;
     min-height: 44px;

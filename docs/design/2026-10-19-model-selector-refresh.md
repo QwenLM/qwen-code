@@ -24,7 +24,12 @@ Changes span daemon lifecycle routing/capabilities, the TypeScript workspace SDK
 
 ## Validation and acceptance
 
-Cover absent/void/rejected callbacks; callback-before-reload-before-read order; unchanged current model; failures retaining the old list; duplicate clicks; navigation during every await; welcome-state deferred reload; secondary-workspace isolation and trust/generation failures; compatibility with older daemons; and newly visible models being selectable. Verify busy-session model reload without interrupting generation. Run build, typecheck, bundle, focused tests, browser E2E, and two clean self-audit passes.
+- Open the picker in the main composer and a split pane. Each opening starts a refresh, and a request already in flight is shared. The separate model dialog refreshes on demand. Older daemons skip background refresh.
+- Cover absent, void, and rejected host callbacks. Confirm the callback runs before reload, and verify that a failed read keeps the old list usable with a retry action. Publish the new list after all required reads succeed and verify that new models are selectable.
+- Select a model during a reload. Verify that an older metadata or configuration read preserves the refreshed catalog and current selection.
+- Cover navigation during every await, a deferred reload on the welcome screen, secondary-workspace isolation, and trust and runtime-generation failures. Verify that a busy session can reload the catalog while generation continues.
+
+Run build, typecheck, bundle, focused tests, browser E2E, and two clean self-audit passes.
 
 Global `qwen` baseline was attempted but its installed 0.18.5-preview.0 distribution lacks Web Shell assets. Record that limitation and use the repository browser harness plus the local bundled daemon for verification. Design status: implemented; verification results belong in the E2E report and PR.
 

@@ -131,4 +131,20 @@ test('a narrow mouse-driven window gets the sheet without touch sizing @smoke', 
   await expect(submenu).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(trigger).toBeFocused();
+
+  const lastModel = list.locator('[data-model-id="qwen-8"]');
+  await lastModel.press('Enter');
+  await expect.poll(() => daemon.modelRequests().length).toBe(1);
+  await expect(
+    sheet.locator('[data-web-shell-model-sheet-footer]'),
+  ).toBeFocused();
+  await expect(trigger).toBeVisible();
+  await page.keyboard.press('Tab');
+  await expect(trigger).toBeFocused();
+  await trigger.press('ArrowRight');
+  await expect(submenu).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Shift+Tab');
+  await expect(lastModel).toBeFocused();
+  await expect(submenu).toBeHidden();
 });

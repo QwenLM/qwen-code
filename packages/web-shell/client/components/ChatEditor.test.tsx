@@ -4933,6 +4933,35 @@ describe('ChatEditor toolbar popovers', () => {
     },
   );
 
+  it('ignores a second effort change while the first is pending', async () => {
+    const write = Promise.withResolvers<void>();
+    const onSelectReasoningEffort = vi.fn(() => write.promise);
+    const container = renderChatEditor({
+      visibleToolbarActions: ['model'],
+      currentModel: 'reasoning-model',
+      availableModels: [{ id: 'reasoning-model' }],
+      reasoning: { enabled: true, effort: 'high', efforts: ['low', 'high'] },
+      onSelectReasoningEffort,
+    });
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[data-web-shell-model-button]')!
+        .click(),
+    );
+    openEffortMenu();
+    const low = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-effort="low"]',
+    )!;
+    const high = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-effort="high"]',
+    )!;
+    act(() => low.click());
+    expect(high.getAttribute('aria-disabled')).toBe('true');
+    act(() => high.click());
+    expect(onSelectReasoningEffort.mock.calls).toEqual([['low']]);
+    await act(async () => write.resolve());
+  });
+
   it('localizes every fixed effort tier after a runtime language change', () => {
     const props: ChatEditorRenderProps = {
       visibleToolbarActions: ['model'],
@@ -5716,7 +5745,9 @@ describe('ChatEditor model picker host content', () => {
           .click(),
       );
       expect(onSelectModel).toHaveBeenCalledWith(modelB.id);
-      expect(document.activeElement).toBe(list);
+      expect(document.activeElement).toBe(
+        sheet.querySelector('[data-web-shell-model-sheet-footer]'),
+      );
       expect(
         document.querySelector('[data-web-shell-model-sheet]'),
       ).not.toBeNull();

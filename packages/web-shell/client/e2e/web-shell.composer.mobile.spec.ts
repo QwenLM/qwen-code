@@ -435,9 +435,13 @@ test('model sheet rows and search field stay touch-sized, including on a tablet 
     },
   ];
   const daemon = await installScenario(page, scenario, testInfo);
-  await page.route('**/workspaces/*/models/reload', (route) =>
-    route.fulfill({ json: { status: 'applied' } }),
-  );
+  let reloads = 0;
+  await page.route('**/workspaces/*/models/reload', (route) => {
+    reloads += 1;
+    return reloads === 1
+      ? route.fulfill({ status: 500 })
+      : route.fulfill({ json: { status: 'applied' } });
+  });
   await gotoSession(page, scenario, daemon);
 
   await page.locator('[data-web-shell-model-button]').tap();
@@ -453,6 +457,13 @@ test('model sheet rows and search field stay touch-sized, including on a tablet 
       return (await sheet.boundingBox())!.y === first;
     })
     .toBe(true);
+
+  const retry = sheet.getByRole('button', { name: 'Try again' });
+  await expect(retry).toBeVisible();
+  expect((await retry.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await retry.tap();
+  await expect.poll(() => reloads).toBe(2);
+  await expect(retry).toBeHidden();
 
   const heightsOf = (locator: ReturnType<typeof page.locator>) =>
     locator.evaluateAll((nodes) =>
@@ -544,7 +555,9 @@ test('model sheet rows and search field stay touch-sized, including on a tablet 
   await expect.poll(() => daemon.modelRequests().length).toBe(1);
   await expect(search).toHaveValue('');
   await expect(rows).toHaveCount(9);
-  await expect(list).toBeFocused();
+  await expect(
+    sheet.locator('[data-web-shell-model-sheet-footer]'),
+  ).toBeFocused();
 
   // A landscape tablet still matches the coarse-pointer half of the sheet
   // query, but now also matches the Input's md: breakpoint.

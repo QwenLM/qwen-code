@@ -1218,7 +1218,7 @@ Live 和频道右侧标题都为「设置」，左栏标题与首页品牌名共
 />
 ```
 
-提示层由 Web Shell 渲染为卡片：模型名作为标题，`tooltip` 作为说明。需要按钮（例如引导授权）时，使用 `mountUnavailableModelTooltip`；宿主只填标题下方的内容。公开载荷只有纯数据和一个 `HTMLElement`，Solid 或原生 DOM 宿主不必构造 React 元素：
+Web Shell 将提示层渲染成宽度最多为 240 px 的可滚动卡片，在标题行显示模型名和「已禁用」标记，在下方显示 `tooltip`。需要引导授权等交互时，宿主用 `mountUnavailableModelTooltip` 填充标题下方的内容。公开载荷包含纯数据和一个 `HTMLElement`，Solid 和原生 DOM 宿主可直接使用：
 
 ```js
 import { render } from 'solid-js/web';

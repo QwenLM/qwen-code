@@ -12,10 +12,9 @@ composer picker currently renders its own labels and native selection and
 disabled indicators. It accepts additional unavailable models and a mounted
 explanation for those models, but has no general header or row-content slot.
 
-The picker lives in `ChatEditor`, including the model submenu shown alongside
-reasoning controls. Main composers, split panes, side tasks, and managed
-sessions reuse it. Replacing the entire picker would also replace search,
-selection, disabled states, and keyboard behavior.
+The picker lives in `ChatEditor`. Main composers, split panes, side tasks,
+and managed sessions reuse it. Replacing the entire picker would also replace
+search, selection, disabled states, and keyboard behavior.
 
 ## Goals and scope
 
@@ -29,7 +28,7 @@ selection, disabled states, and keyboard behavior.
   public contract.
 - Give each composer independent mounted content and its actual context.
 
-This applies to composer pickers, including their reasoning submenu. Settings,
+This applies to the model list in the composer picker. Settings,
 the `/model` dialog, model-provider configuration, and daemon or SDK protocols
 are outside this change. The customization does not add catalog rows or grant
 access to an unavailable model.
@@ -118,9 +117,9 @@ persistent refresh action. The separate `/model` dialog keeps its own action.
 
 When reasoning is available, pin its current value below the list. The footer
 opens a side popover for the thinking switch and enabled effort levels. The
-36 × 20 px track and 16 × 16 px thumb both have 3 px corner radii. Use a
-check in place of the leading model icon for the current model. Unavailable
-rows have a trailing lock and a muted label. Hosts supply localized badges,
+36 × 20 px track and 16 × 16 px thumb both have 3 px corner radii. The leading
+check marks the current model. Model rows share the same resting background.
+Unavailable rows have a trailing lock and a muted label. Hosts supply localized badges,
 rates, billing details and administrative actions through existing mounts.
 Web Shell provides optional styles for that content without calculating prices.
 
@@ -152,8 +151,10 @@ DOM portal root.
 On devices matching `(hover: none) and (pointer: coarse)`, and in viewports
 narrower than 640px, the composer model picker uses a modal bottom sheet instead
 of the desktop popover. Show the list directly with the effort control at the
-bottom. Selecting a model clears the search and keeps the sheet open so the
-user can adjust reasoning. Done closes it and restores focus to the trigger.
+bottom. Selecting a model clears the search, keeps the sheet open, and moves
+focus to the footer so the next Tab reaches the effort control when present.
+Moving focus back to the list closes the effort panel. Done closes the sheet
+and restores focus to the picker trigger.
 
 The search field stays above the scrollable model list. The host header appears
 at the top of the list and scrolls with the models.
