@@ -142,7 +142,7 @@ for (const theme of ['light', 'dark']) {
     const usage = page.locator('[data-web-shell-context-usage]');
     const percentage = usage.getByText('60.0%', { exact: true });
     const secondaryColor =
-      theme === 'dark' ? 'rgb(160, 160, 160)' : 'rgb(95, 98, 89)';
+      theme === 'dark' ? 'rgb(188, 192, 202)' : 'rgb(76, 79, 71)';
     const errorColor =
       theme === 'dark' ? 'rgb(252, 129, 129)' : 'rgb(192, 54, 44)';
     await expect(percentage).toBeVisible();
@@ -380,7 +380,7 @@ for (const theme of ['light', 'dark']) {
       [
         61_000,
         'warning',
-        theme === 'dark' ? 'rgb(236, 201, 75)' : 'rgb(154, 106, 0)',
+        theme === 'dark' ? 'rgb(236, 201, 75)' : 'rgb(138, 90, 0)',
       ],
       [81_000, 'error', errorColor],
       [120_000, 'error', errorColor],

@@ -7,11 +7,8 @@
 
 .description {
   color: var(--muted-foreground);
-  font-size: var(
-    --web-shell-text-xs,
-    calc(12px * var(--web-shell-font-scale, 1))
-  );
-  line-height: 1.45;
+  font-size: 12px;
+  line-height: 1.4;
 }
 
 .command,
@@ -23,10 +20,7 @@
   border-radius: 4px;
   background: var(--background);
   color: var(--muted-foreground);
-  font-size: var(
-    --web-shell-text-xs,
-    calc(12px * var(--web-shell-font-scale, 1))
-  );
+  font-size: 12px;
   line-height: 1.5;
   min-width: 0;
   overflow: auto;
@@ -71,11 +65,7 @@
 .editFile {
   min-width: 0;
   color: var(--muted-foreground);
-  font-size: var(
-    --web-shell-text-xs,
-    calc(12px * var(--web-shell-font-scale, 1))
-  );
-  line-height: 1.45;
+  font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -84,10 +74,6 @@
 .editToggle {
   margin-inline-start: auto;
   color: var(--muted-foreground);
-  font-size: var(
-    --web-shell-text-xs,
-    calc(12px * var(--web-shell-font-scale, 1))
-  );
-  line-height: 1.4;
+  font-size: 10px;
   flex-shrink: 0;
 }

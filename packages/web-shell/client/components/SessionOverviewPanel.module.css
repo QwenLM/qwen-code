@@ -74,7 +74,10 @@
   gap: 3px;
   padding: 1px 6px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   line-height: 1.35;
   white-space: nowrap;

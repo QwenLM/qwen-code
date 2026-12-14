@@ -886,7 +886,9 @@ tr:hover .frozenCell.selectedCell {
     }
 
     .detailItem {
-      grid-template-columns: 84px minmax(0, 1fr);
+      grid-template-columns:
+        min(40%, calc(84px * var(--web-shell-font-scale, 1)))
+        minmax(0, 1fr);
     }
   }
 }

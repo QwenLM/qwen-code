@@ -93,25 +93,27 @@ Pure decorative icon glyphs (e.g., `ParallelAgentsGroup.module.css` active statu
 
 Target modules updated:
 
-- **Tools & Diffs**: `ToolChrome.module.css`, `DiffView.module.css`, `LegacyTool.module.css`, `SubAgentPanel.module.css`, `ParallelAgentsGroup.module.css`, `ToolStatus.module.css`
+- **Tools & Diffs**: `ToolChrome.module.css`, `DiffView.module.css`, `SubAgentPanel.module.css`, `ParallelAgentsGroup.module.css`
 - **Enhanced Table**: `EnhancedMarkdownTable.module.css`
 - **Dialogs & Primitives**: `DialogPrimitives.module.css`, `DialogShell.module.css`, `ModelDialog.module.css`, `HelpDialog.module.css`, `DaemonStatusDialog.module.css`, `ApprovalModeDialog.module.css`, `RewindDialog.module.css`
-- **Context Header & Composer Aux Bars**: `ChatContextHeader.module.css`, `ComposerUsageStats.module.css`, `ComposerTaskChips.module.css`, `Editor.module.css`, `MessageTimestamp.module.css`, `TurnCollapseRow.module.css` (`ComposerStatusStack.module.css` is a pure layout wrapper with no fixed height or text sizing and requires no changes)
-- **Right-Hand Panels & Artifacts**: `ArtifactPanel.module.css`, `ArtifactsListPanel.module.css`, `ContextUsagePanel.module.css`, `TokenUsagePanel.module.css`, `ChangeOverviewPanel.module.css`, `EnvironmentPanel.module.css`, `TodoPanel.module.css`, `SessionOverviewPanel.module.css`
+- **Context Header & Composer Aux Bars**: `ChatContextHeader.module.css`, `ComposerUsageStats.module.css`, `ComposerTaskChips.module.css`, `MessageTimestamp.module.css`, `TurnCollapseRow.module.css` (`ComposerStatusStack.module.css` is a pure layout wrapper with no fixed height or text sizing and requires no changes; the orphaned, unreferenced `Editor.module.css`, `LegacyTool.module.css`, and `ToolStatus.module.css` stylesheets are intentionally left untouched, while the live composer attachment chip in the Slice 1–owned `ChatEditor.module.css` remains out of this slice's boundary)
+- **Right-Hand Panels & Artifacts**: `ArtifactPanel.module.css`, `ArtifactsListPanel.module.css`, `ContextUsagePanel.module.css`, `TokenUsagePanel.module.css`, `TokenUsageTrend.module.css`, `ChangeOverviewPanel.module.css`, `EnvironmentPanel.module.css`, `TodoPanel.module.css`, `SessionOverviewPanel.module.css`
 
 Key anti-clipping changes:
 
 - `DiffView.module.css`: `.line` replaces hardcoded `line-height: 18px` with `line-height: 1.5; min-height: calc(18px * var(--web-shell-font-scale, 1))`; `.lineNo` and `.marker` scale widths with `--web-shell-font-scale`.
-- `EnhancedMarkdownTable.module.css`: `--toolbar-height`, `.headerCell`/`.fillerHeaderCell`, and `--table-row-height` scale with `--web-shell-font-scale`; `.toolbar`, `.selectionCopyButton`, and `.toolbarControl` switch from fixed `height` to `min-height` + `height: auto`.
+- `EnhancedMarkdownTable.module.css`: `--toolbar-height`, `.headerCell`/`.fillerHeaderCell`, and `--table-row-height` scale with `--web-shell-font-scale`; `.toolbar`, `.selectionCopyButton`, and `.toolbarControl` switch from fixed `height` to `min-height` + `height: auto`; narrow `@container table-scroller (max-width: 320px) .detailItem` scales its label column width too.
 - `DialogShell.module.css`: scales dialog base text, `[data-slot='dialog-title']` (`line-height: 1.35`, overriding `leading-none`), and `[data-slot='dialog-description']` (`line-height: 1.45`) without touching `.viewportPanel` keyboard-inset contracts.
 - `DialogPrimitives.module.css`: `.tools-status-badge` replaces fixed `line-height: 18px` with `line-height: 1.5`.
 - `ChatContextHeader.module.css`: `.parentBreadcrumb`, `.parentBreadcrumbReadOnly`, `.stackEntry`, `.artifactAction`, and `.scheduledAction` switch from fixed `height: 22px/26px/30px` to `min-height` + `height: auto` + `line-height: 1.35` (preserving compact 30x30 icon-only breadcrumb on mobile `<= 640px` and coarse-pointer `44px` / `32px` touch targets).
 - `ComposerUsageStats.module.css`: `.reading` replaces `line-height: 18px` with `line-height: 1.5`.
-- `ComposerTaskChips.module.css`: `.chip` replaces fixed `height: 26px; line-height: 1` with `min-height: 26px; height: auto; padding-block: 3px; line-height: 1.35`.
-- `Editor.module.css`: `.tagRemove` switches from `height: 22px; line-height: 22px` to `min-width: 22px; min-height: 22px; display: inline-flex`.
+- `ComposerTaskChips.module.css`: `.chip` replaces fixed `height: 26px; line-height: 1` with `min-height: 26px; height: auto; padding-block: 3px; line-height: 1.35`; its narrow `@container (max-width: 480px)` override also adopts the scaled `xs` token.
+- `TurnCollapseRow.module.css`: preserves the `origin/main` narrow-viewport wrapping classes while scaling every rule's font size (`12px`/`12.5px`/`13px`/`14px`) and keeping unitless line heights.
 - `ArtifactPanel.module.css`: `.fileIcon` (`height: 20px; font-size: 10px`), `.treeRow` (`height: 32px`), and `.sideTaskListTime` (`line-height: 18px`) switch to `min-height`, `height: auto`, and unitless `line-height`.
 - `EnvironmentPanel.module.css`: `.agentTag` (`font-size: 10px; line-height: 14px`) switches to `12px` floor and `line-height: 1.35`.
-- `TokenUsagePanel.module.css`: `.rowHead` share column switches from fixed `48px` to `minmax(48px, auto)`.
+- `TokenUsagePanel.module.css`: `.rowHead` share column switches from fixed `48px` to `minmax(48px, auto)`; hero counters use clamped scale expressions.
+- `TokenUsageTrend.module.css`: converts `11px`/`11.5px`/`12px` metric toggles, tooltips, legend, and note text to the scaled `xs` token and joins the automated guard.
+- `SessionOverviewPanel.module.css`: `.progressPill` switches from static `11px` to the scaled `xs` token.
 - `DaemonStatusDialog.module.css`: `.infoHintButton` scales `min-width`/`min-height` with `--web-shell-font-scale` while keeping coarse-pointer `28px` floor.
 
 ## 4. Design Decisions & Rationale

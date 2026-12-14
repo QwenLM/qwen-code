@@ -44,7 +44,10 @@
     .chip {
       gap: 4px;
       padding-inline: 7px 8px;
-      font-size: 12px;
+      font-size: var(
+        --web-shell-text-xs,
+        calc(12px * var(--web-shell-font-scale, 1))
+      );
     }
   }
 }

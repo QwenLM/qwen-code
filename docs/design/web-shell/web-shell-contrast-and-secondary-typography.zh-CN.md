@@ -93,25 +93,27 @@
 
 覆盖的次级模块：
 
-- **工具与 Diff**：`ToolChrome.module.css`、`DiffView.module.css`、`LegacyTool.module.css`、`SubAgentPanel.module.css`、`ParallelAgentsGroup.module.css`、`ToolStatus.module.css`
+- **工具与 Diff**：`ToolChrome.module.css`、`DiffView.module.css`、`SubAgentPanel.module.css`、`ParallelAgentsGroup.module.css`
 - **增强表格**：`EnhancedMarkdownTable.module.css`
 - **弹窗与原语**：`DialogPrimitives.module.css`、`DialogShell.module.css`、`ModelDialog.module.css`、`HelpDialog.module.css`、`DaemonStatusDialog.module.css`、`ApprovalModeDialog.module.css`、`RewindDialog.module.css`
-- **顶栏上下文与输入辅助条**：`ChatContextHeader.module.css`、`ComposerUsageStats.module.css`、`ComposerTaskChips.module.css`、`Editor.module.css`、`MessageTimestamp.module.css`、`TurnCollapseRow.module.css`（`ComposerStatusStack.module.css` 为纯布局外框，无字号与固定高度，保持不动）
-- **右侧面板与产物视图**：`ArtifactPanel.module.css`、`ArtifactsListPanel.module.css`、`ContextUsagePanel.module.css`、`TokenUsagePanel.module.css`、`ChangeOverviewPanel.module.css`、`EnvironmentPanel.module.css`、`TodoPanel.module.css`、`SessionOverviewPanel.module.css`
+- **顶栏上下文与输入辅助条**：`ChatContextHeader.module.css`、`ComposerUsageStats.module.css`、`ComposerTaskChips.module.css`、`MessageTimestamp.module.css`、`TurnCollapseRow.module.css`（`ComposerStatusStack.module.css` 为纯布局外框，无字号与固定高度，保持不动；无组件引用的孤立样式表 `Editor.module.css`、`LegacyTool.module.css`、`ToolStatus.module.css` 刻意保持不动，而实际输入区附件标签位于切片 1 独占的 `ChatEditor.module.css`，不在本切片边界内）
+- **右侧面板与产物视图**：`ArtifactPanel.module.css`、`ArtifactsListPanel.module.css`、`ContextUsagePanel.module.css`、`TokenUsagePanel.module.css`、`TokenUsageTrend.module.css`、`ChangeOverviewPanel.module.css`、`EnvironmentPanel.module.css`、`TodoPanel.module.css`、`SessionOverviewPanel.module.css`
 
 关键防裁切改造：
 
 - `DiffView.module.css`：`.line` 将固定 `line-height: 18px` 改为 `line-height: 1.5; min-height: calc(18px * var(--web-shell-font-scale, 1))`；`.lineNo` 与 `.marker` 宽度同步随 `--web-shell-font-scale` 缩放。
-- `EnhancedMarkdownTable.module.css`：`--toolbar-height`、`.headerCell`/`.fillerHeaderCell` 与 `--table-row-height` 随 `--web-shell-font-scale` 缩放；`.toolbar`、`.selectionCopyButton`、`.toolbarControl` 由固定 `height` 改为 `min-height` + `height: auto`。
+- `EnhancedMarkdownTable.module.css`：`--toolbar-height`、`.headerCell`/`.fillerHeaderCell` 与 `--table-row-height` 随 `--web-shell-font-scale` 缩放；`.toolbar`、`.selectionCopyButton`、`.toolbarControl` 由固定 `height` 改为 `min-height` + `height: auto`；窄容器 `@container table-scroller (max-width: 320px) .detailItem` 的标签列宽也随缩放。
 - `DialogShell.module.css`：缩放弹窗正文、`[data-slot='dialog-title']`（`line-height: 1.35`，覆盖 `leading-none`）与 `[data-slot='dialog-description']`（`line-height: 1.45`），不动 `.viewportPanel` 软键盘高度契约。
 - `DialogPrimitives.module.css`：`.tools-status-badge` 将硬 `line-height: 18px` 改为 `line-height: 1.5`。
 - `ChatContextHeader.module.css`：`.parentBreadcrumb`、`.parentBreadcrumbReadOnly`、`.stackEntry`、`.artifactAction` 与 `.scheduledAction` 由固定 `height: 22px/26px/30px` 改为 `min-height` + `height: auto` + `line-height: 1.35`（保留窄屏 `<= 640px` 纯图标按钮 30x30 及粗指针 `44px`/`32px` 触摸下限）。
 - `ComposerUsageStats.module.css`：`.reading` 将硬 `line-height: 18px` 改为 `line-height: 1.5`。
-- `ComposerTaskChips.module.css`：`.chip` 将固定 `height: 26px; line-height: 1` 改为 `min-height: 26px; height: auto; padding-block: 3px; line-height: 1.35`。
-- `Editor.module.css`：`.tagRemove` 由固定 `height: 22px; line-height: 22px` 改为 `min-width: 22px; min-height: 22px; display: inline-flex`。
+- `ComposerTaskChips.module.css`：`.chip` 将固定 `height: 26px; line-height: 1` 改为 `min-height: 26px; height: auto; padding-block: 3px; line-height: 1.35`；窄容器 `@container (max-width: 480px)` 覆盖也接入缩放 `xs` token。
+- `TurnCollapseRow.module.css`：保留 `origin/main` 新增的窄屏换行布局类，同时将所有规则字号（`12px`/`12.5px`/`13px`/`14px`）接入缩放并保持无单位行高。
 - `ArtifactPanel.module.css`：`.fileIcon`（`height: 20px; font-size: 10px`）、`.treeRow`（`height: 32px`）与 `.sideTaskListTime`（`line-height: 18px`）均改为 `min-height`、`height: auto` 与无单位 `line-height`。
 - `EnvironmentPanel.module.css`：`.agentTag`（`font-size: 10px; line-height: 14px`）提升至 `12px` 托底与 `line-height: 1.35`。
-- `TokenUsagePanel.module.css`：`.rowHead` 占比列由固定 `48px` 改为 `minmax(48px, auto)`。
+- `TokenUsagePanel.module.css`：`.rowHead` 占比列由固定 `48px` 改为 `minmax(48px, auto)`；hero 数字使用带上限的缩放 `clamp()`。
+- `TokenUsageTrend.module.css`：将 `11px`/`11.5px`/`12px` 指标切换、提示、图例与说明文字接入缩放 `xs` token，并纳入自动守卫。
+- `SessionOverviewPanel.module.css`：`.progressPill` 由静态 `11px` 改为缩放 `xs` token。
 - `DaemonStatusDialog.module.css`：`.infoHintButton` 按 `--web-shell-font-scale` 缩放 `min-width`/`min-height`，同时保留粗指针 `28px` 下限。
 
 ## 4. 设计决策与权衡
