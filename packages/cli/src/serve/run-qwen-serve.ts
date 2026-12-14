@@ -17,7 +17,6 @@ import * as fs from 'node:fs';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { ManagedLocalWebOptions } from './managed-local-web.js';
 import * as https from 'node:https';
-import { isIP } from 'node:net';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { monitorEventLoopDelay, performance } from 'node:perf_hooks';
