@@ -137,5 +137,28 @@ describe('usage-scanner discovery frame keys', () => {
       }),
     ).toBeNull();
     expect(dupIdxSpy).toHaveBeenCalledTimes(2);
+
+    // The shared index space has to be exercised across the two frame types,
+    // not just within `disc`: keying the file branch separately would let a
+    // `file` frame overwrite the slot a `disc` frame already claimed, keeping
+    // entriesByIdx.size equal to `discovered` so the post-done count passes.
+    let crossKindChild: { kill: ReturnType<typeof vi.fn> } | undefined;
+    const crossKindSpy = createFakeSpawn((c) => {
+      crossKindChild = c;
+      c.stdout.end(
+        '{"version":1,"type":"header"}\n' +
+          '{"type":"disc","idx":0,"path":"/p/a.jsonl","reg":true,"size":10,"mtimeMs":100,"ms":0,"mn":100000000,"st":"unchanged"}\n' +
+          '{"type":"file","idx":0,"path":"/p/a.jsonl","reg":true,"size":10,"mtimeMs":100,"ms":0,"mn":100000000,"status":"empty"}\n' +
+          '{"type":"done","discovered":1}\n',
+      );
+      c.emit('close', 0, null);
+    });
+    setUsageScannerSpawnForTesting(crossKindSpy as unknown as typeof spawn);
+    expect(
+      await discoverAndSummarizeUsageWithRust({
+        projectsDir: '/fake/projects',
+      }),
+    ).toBeNull();
+    expect(crossKindChild?.kill).toHaveBeenCalledWith('SIGKILL');
   });
 });

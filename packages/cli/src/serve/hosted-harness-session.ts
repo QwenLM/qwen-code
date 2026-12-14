@@ -46,6 +46,7 @@ import { registerHostedTakeoverRoutes } from './hosted-harness-session/takeover-
 import { registerHostedCancellationRoutes } from './hosted-harness-session/turn-cancellation.js';
 import { registerHostedPromptRoute } from './hosted-harness-session/turn.js';
 import { pendingSessionInputs } from './hosted-wake-intake.js';
+import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
 import type { HostedWorkspaceBrokerOptions } from './hosted-workspace-broker.js';
 
 export { reloadStableOwnerIds } from './hosted-harness-session/runtime-ownership.js';
@@ -59,6 +60,8 @@ export { attributeShellReceipts } from './hosted-harness-session/workspace-resto
 
 // The most Turn slots the control plane accepts in one poll.
 const MAX_TURN_SLOTS = 100;
+// Writers renewed after a boot lease lapse re-acquire within this window.
+const BOOT_LEASE_RENEW_SPREAD_MS = 10_000;
 
 const MAX_REOPEN_SAMPLES = 64;
 
@@ -261,6 +264,7 @@ export function registerHostedHarnessSessionRoutes(
   freeClaimSlots: () => number;
   freeTurnSlots: (delivering: ReadonlySet<string>) => number | undefined;
   stopWriterRenewal: (id: string) => void;
+  renewWriters: () => void;
   beginOperation?: () => () => void;
   suspensionStats: () => HostedSuspensionStats;
   peekSuspensionReport: () =>
@@ -572,8 +576,37 @@ export function registerHostedHarnessSessionRoutes(
         )?.[1];
       if (!session) return;
       // Activation renewal calls /writers:renew too, which extends both leases.
-      session.stores?.stopWriterRenewal();
-      void session.managed.stopRenewal().catch(() => undefined);
+      // Paused, not stopped: a boot lease at a new epoch resumes both.
+      session.stores?.pauseWriterRenewal();
+      session.managed.pauseRenewal();
+    },
+    renewWriters: () => {
+      for (const [id, session] of sessions) {
+        // Spread over the window, so a boot holding many Sessions does not
+        // re-acquire them all at once.
+        const timer = setTimeout(
+          () => {
+            if (
+              sessions.get(id) !== session ||
+              session.suspension?.teardownStarted === true ||
+              session.suspension?.gate === 'blocked'
+            )
+              return;
+            void session.stores
+              ?.resumeWriterRenewal()
+              .then((renewing) => {
+                if (renewing) session.managed.resumeRenewal();
+              })
+              .catch((cause: unknown) =>
+                writeStderrLineSafe(
+                  `qwen serve: renewing the writer of Session ${id} after a boot lease lapse failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+                ),
+              );
+          },
+          Math.floor(Math.random() * BOOT_LEASE_RENEW_SPREAD_MS),
+        );
+        timer.unref();
+      }
     },
     beginOperation: instance?.beginOperation,
     owns: (id) =>

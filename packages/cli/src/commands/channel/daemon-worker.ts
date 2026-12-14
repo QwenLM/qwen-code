@@ -9,12 +9,12 @@ import {
   clearChannelMemory,
   getChannelMemoryRevision,
   listChannelMemoryEntries,
-  nextFireTime,
   readChannelMemory,
-  recordChannelMemoryRecallMetrics,
   removeChannelMemoryEntries,
   updateChannelMemoryEntry,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/memory/channel-memory.js';
+import { recordChannelMemoryRecallMetrics } from '@qwen-code/qwen-code-core/telemetry/metrics.js';
+import { nextFireTime } from '@qwen-code/qwen-code-core/utils/cronParser.js';
 import { loadSettings } from '../../config/settings.js';
 import { resolveLanguage, resolveLanguageSetting } from '../../i18n/index.js';
 import { scrubAndReportInheritedLoaderEnv } from '../../config/shared-env-keys.js';
