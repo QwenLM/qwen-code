@@ -433,6 +433,9 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
     "cat <<'FIXTURE' | head -1 > notes.txt\nMention git commit --amend\nFIXTURE",
     "git commit -F - <<'FIXTURE'\nDocument git reset --hard\nFIXTURE",
     'printf "%s" "Document git commit --amend" | git commit -F -',
+    'printf "%s" "Document git reset --hard" | env tee notes.txt',
+    'printf "%s" "Document git commit --amend" | (tee notes.txt)',
+    "cat <<'FIXTURE' | sort | env tee notes.txt\nMention git reset --hard\nFIXTURE",
   ])(
     'keeps redirected text out of the executable guards: %s',
     async (command) => {

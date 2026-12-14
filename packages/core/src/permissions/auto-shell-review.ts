@@ -679,7 +679,7 @@ function collectInterpreterRedirects(
   if (
     targetList === legacyGuardInputs &&
     resolved &&
-    acceptsLiteralInput(consumer)
+    acceptsLiteralInput(consumer, names)
   ) {
     return;
   }
@@ -712,12 +712,26 @@ function hasInlineInputRedirect(node: SyntaxNode): boolean {
   );
 }
 
-function acceptsLiteralInput(node: SyntaxNode): boolean {
-  if (evaluateStatementSafety(node) === 'read-only') return true;
+function acceptsLiteralInput(
+  node: SyntaxNode,
+  resolvedNames: ReadonlySet<string>,
+): boolean {
+  if (
+    evaluateStatementSafety(node) === 'read-only' ||
+    (resolvedNames.size > 0 &&
+      [...resolvedNames].every((name) => isLiteralDataCommand(name)))
+  ) {
+    return true;
+  }
   if (node.type === 'pipeline') {
-    return node.namedChildren.every(
-      (stage) => stage.type === 'comment' || acceptsLiteralInput(stage),
-    );
+    return node.namedChildren.every((stage) => {
+      if (stage.type === 'comment') return true;
+      const stageNames = new Set<string>();
+      return (
+        collectStageExecutableNames(stage, stageNames) &&
+        acceptsLiteralInput(stage, stageNames)
+      );
+    });
   }
   if (node.type === 'redirected_statement') {
     const body = node.childForFieldName('body');
@@ -730,15 +744,17 @@ function acceptsLiteralInput(node: SyntaxNode): boolean {
         const target = child.childForFieldName('destination');
         return (
           target !== null &&
-          target.type !== 'process_substitution' &&
-          target.descendantsOfType('command_substitution').length === 0 &&
+          target.descendantsOfType([
+            'command_substitution',
+            'process_substitution',
+          ]).length === 0 &&
           !hasShellExpansion(target) &&
           child.children.some(
             ({ type }) => type !== '<>' && OUTPUT_REDIRECT_OPERATORS.has(type),
           )
         );
       }) &&
-      acceptsLiteralInput(body)
+      acceptsLiteralInput(body, resolvedNames)
     );
   }
   if (node.type !== 'command') return false;
@@ -791,7 +807,7 @@ function walkAstForCommands(
       const stageNames = new Set<string>();
       const resolved = collectStageExecutableNames(stage, stageNames);
       const executables = [...stageNames].map(normalizeExecutableName);
-      if (index > 0 && (!resolved || !acceptsLiteralInput(stage))) {
+      if (index > 0 && (!resolved || !acceptsLiteralInput(stage, stageNames))) {
         lastOpaqueInputStage = index;
       }
       if (
