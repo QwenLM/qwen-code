@@ -382,11 +382,14 @@ export function SubagentDetail({
   const [resolution, setResolution] = useState<SubagentResolution>();
   const [loadError, setLoadError] = useState(false);
   const refreshResolutionRef = useRef<(() => void) | null>(null);
-  const hostAgentTask = findAgentTaskForSubagent(
-    host?.agentTasks,
-    rootToolCallId,
-    resolution?.taskId,
-  );
+  const hostAgentTask =
+    host && host.sessionId === sessionId
+      ? findAgentTaskForSubagent(
+          host.agentTasks,
+          rootToolCallId,
+          resolution?.taskId,
+        )
+      : undefined;
   const observedHostTaskRef = useRef<string | undefined>(undefined);
 
   useEffect(() => {

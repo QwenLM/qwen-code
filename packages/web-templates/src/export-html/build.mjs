@@ -315,7 +315,14 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,144,143 and the merged build FAILED with exit 1 ("expected <= 2144143");
 // re-tracking to the measurement clears it. Both sides' ledger rows are kept.
 // FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_145_223;
+// Merging main 24aab3c1e4a1 plus the background-status/task-surface review
+// fixes measures 2,148,753 injected JS bytes on Node 22.23.4 x64. Main alone
+// was already over the prior 2,146,936 hard ceiling in CI (run 49376731093
+// measured 2,147,502 before this branch's review fixes), so this re-track is
+// required rather than fidelity: the merged build failed at 2,148,687 before
+// the review fixes and 2,148,753 after them. Third-party inputs are identical,
+// FORBIDDEN_DOCUMENT_INPUTS passes, and the same 713 / 1,713 margins are kept.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_148_753;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

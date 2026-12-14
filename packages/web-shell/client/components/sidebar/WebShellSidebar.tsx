@@ -7453,14 +7453,16 @@ export function WebShellSidebar({
       // Interactive controls and structural pills right before the meta slot
       // need the slot held at the hover actions' width at rest so hover reveal
       // never slides them under the pointer. In detailed rows PR, goal, and
-      // stack badges move to the second line, leaving only the tree toggle
-      // adjacent to the slot.
-      const reserveActionsWidth = details
-        ? Boolean(tree && tree.childCount > 0)
-        : hasPrBadge ||
-          hasGoalMarker ||
-          Boolean(stackInfo) ||
-          Boolean(tree && tree.childCount > 0);
+      // stack badges move to the second line, leaving only the tree toggle and
+      // background tag adjacent to the slot.
+      const reserveActionsWidth =
+        Boolean(bgTagVariant) ||
+        (details
+          ? Boolean(tree && tree.childCount > 0)
+          : hasPrBadge ||
+            hasGoalMarker ||
+            Boolean(stackInfo) ||
+            Boolean(tree && tree.childCount > 0));
       const isMobileTwoLineRow =
         useActionSheet &&
         hasMobileSecondaryMeta({

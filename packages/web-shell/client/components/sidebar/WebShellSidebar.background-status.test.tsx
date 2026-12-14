@@ -8,6 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { getByRole } from '@testing-library/dom';
 import {
   createSidebarMocks,
   DAEMON_APPROVAL_MODES,
@@ -199,6 +200,14 @@ describe('WebShellSidebar background status readability', () => {
     expect(tag?.getAttribute('aria-label')).toBe(
       'Main chat idle · Background tasks running',
     );
+    expect(
+      getByRole(row!, 'img', {
+        name: 'Main chat idle · Background tasks running',
+      }).textContent,
+    ).toBe('BG');
+    expect(
+      row!.querySelector('[class*="sessionMetaSlotReserved"]'),
+    ).not.toBeNull();
 
     // Localized zh-CN rendering on mobile touch host.
     setTouchMedia(true);

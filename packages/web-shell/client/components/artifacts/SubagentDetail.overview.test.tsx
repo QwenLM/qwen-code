@@ -261,6 +261,20 @@ describe('SubagentDetail overview host integration', () => {
     expect(
       viewElsewhere.querySelector('[data-testid="subagent-locate-in-chat"]'),
     ).toBeNull();
+    expect(
+      viewElsewhere.querySelector('[data-testid="subagent-paused-callout"]'),
+    ).toBeNull();
+    expect(
+      viewElsewhere.querySelector('[data-testid="subagent-abandon-button"]'),
+    ).toBeNull();
+    expect(
+      viewElsewhere.querySelector('[data-testid="subagent-metric-tools"]')
+        ?.textContent,
+    ).toContain('4 tool calls');
+    expect(
+      viewElsewhere.querySelector('[data-testid="subagent-metric-tokens"]')
+        ?.textContent,
+    ).toContain('11.2k');
   });
 
   it('re-observes the paused task after Abandon and clears the paused callout and button', async () => {

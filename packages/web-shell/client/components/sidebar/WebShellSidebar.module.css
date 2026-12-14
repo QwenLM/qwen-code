@@ -2264,6 +2264,16 @@ button.livePendingSession:hover {
   height: 26px;
 }
 
+/* The background tag occupies its own trailing grid column so the meta slot
+   keeps row 1 instead of being auto-placed into an implicit third row. */
+.sessionRow.detailedRow:has(.sessionBackgroundTag) {
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+}
+
+.detailedRow:has(.sessionBackgroundTag) .sessionMetaSlot {
+  grid-column: 4;
+}
+
 .detailedRow .sessionStatusSlot {
   top: 15px;
 }

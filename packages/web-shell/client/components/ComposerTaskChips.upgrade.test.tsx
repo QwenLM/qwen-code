@@ -7,6 +7,7 @@
 
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { getByRole } from '@testing-library/dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
   DaemonSessionAgentTaskStatus,
@@ -127,10 +128,14 @@ describe('ComposerTaskChips upgraded single-task & quick-stop surfaces', () => {
     const descId = chip.getAttribute('aria-describedby');
     expect(descId).toBeTruthy();
     const srNode = document.getElementById(descId!);
+    expect(srNode?.textContent).toContain('1 shell');
     expect(srNode?.textContent).toContain('Watch PR #20346 CI');
     expect(srNode?.textContent).toContain(
       'Main chat idle · background task running',
     );
+    expect(
+      getByRole(container!, 'button', { name: /1 shell/ }).textContent,
+    ).toContain('Watch PR #20346 CI');
 
     // Advance clock by 1 minute and confirm live timer updates smoothly.
     act(() => {
@@ -327,17 +332,18 @@ describe('ComposerTaskChips upgraded single-task & quick-stop surfaces', () => {
     ).toBe('cancel failed');
   });
 
-  it('moves focus to the confirm button on arming and restores it to the owning stop control on Escape', () => {
+  it('moves focus to the cancel button on arming, restores the stop control on Escape, and lands on the owning chip after confirm', async () => {
     const blockingWorkflow = makeWorkflow({
       id: 'wf-blocking',
       isBackgrounded: false,
     });
+    const onCancelTask = vi.fn().mockResolvedValue(undefined);
     mount(
       <ComposerTaskChips
         tasks={[blockingWorkflow]}
         includeAgents
         onSelectTask={vi.fn()}
-        onCancelTask={vi.fn()}
+        onCancelTask={onCancelTask}
       />,
     );
 
@@ -348,10 +354,10 @@ describe('ComposerTaskChips upgraded single-task & quick-stop surfaces', () => {
     expect(document.activeElement).toBe(stopBtn);
     act(() => stopBtn.click());
 
-    const confirmBtn = container!.querySelector<HTMLButtonElement>(
-      '[data-testid="composer-task-confirm-stop"]',
+    const cancelBtn = container!.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-task-cancel-confirm"]',
     )!;
-    expect(document.activeElement).toBe(confirmBtn);
+    expect(document.activeElement).toBe(cancelBtn);
     act(() => {
       document.activeElement!.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
@@ -362,6 +368,24 @@ describe('ComposerTaskChips upgraded single-task & quick-stop surfaces', () => {
     ).toBeNull();
     expect(document.activeElement).toBe(
       container!.querySelector('[data-testid="composer-task-stop"]'),
+    );
+
+    const rearmStopBtn = container!.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-task-stop"]',
+    )!;
+    act(() => rearmStopBtn.click());
+    const confirmBtn = container!.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-task-confirm-stop"]',
+    )!;
+    confirmBtn.focus();
+    await act(async () => {
+      confirmBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onCancelTask).toHaveBeenCalledWith(blockingWorkflow);
+    expect(document.activeElement).toBe(
+      container!.querySelector('[data-kind="workflow"]'),
     );
   });
 
@@ -401,8 +425,11 @@ describe('ComposerTaskChips upgraded single-task & quick-stop surfaces', () => {
     const rowConfirm = container!.querySelector<HTMLButtonElement>(
       '[data-testid="composer-task-confirm-stop"][data-stop-surface="row"]',
     )!;
+    const rowCancel = container!.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-task-cancel-confirm"][data-stop-surface="row"]',
+    )!;
     expect(rowConfirm).not.toBeNull();
-    expect(document.activeElement).toBe(rowConfirm);
+    expect(document.activeElement).toBe(rowCancel);
 
     act(() => {
       document.activeElement!.dispatchEvent(
@@ -507,6 +534,142 @@ describe('ComposerTaskChips upgraded single-task & quick-stop surfaces', () => {
     expect(
       container!.querySelector('[data-testid="composer-task-confirm-stop"]'),
     ).not.toBeNull();
+  });
+
+  it('closes an open task list on Escape without cancelling a chip-surface confirmation', () => {
+    const blockingWorkflow = makeWorkflow({
+      id: 'wf-blocking-list',
+      isBackgrounded: false,
+    });
+    const shellA = makeShell({ id: 'bg_a', description: 'Watch PR #1' });
+    const shellB = makeShell({ id: 'bg_b', description: 'Watch PR #2' });
+    mount(
+      <ComposerTaskChips
+        tasks={[blockingWorkflow, shellA, shellB]}
+        includeAgents
+        onSelectTask={vi.fn()}
+        onCancelTask={vi.fn()}
+      />,
+    );
+
+    act(() => {
+      container!
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="composer-task-stop"][data-stop-surface="chip"][data-stop-kind="workflow"]',
+        )!
+        .click();
+    });
+    expect(
+      container!.querySelector(
+        '[data-testid="composer-task-confirm-stop"][data-stop-surface="chip"]',
+      ),
+    ).not.toBeNull();
+
+    act(() => {
+      container!
+        .querySelector<HTMLButtonElement>('[data-kind="shell"]')!
+        .click();
+    });
+    expect(
+      container!.querySelector('[data-testid="composer-task-list"]'),
+    ).not.toBeNull();
+
+    const listButton = container!.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-task-open"]',
+    )!;
+    act(() => {
+      listButton.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    expect(
+      container!.querySelector('[data-testid="composer-task-list"]'),
+    ).toBeNull();
+    expect(
+      container!.querySelector(
+        '[data-testid="composer-task-confirm-stop"][data-stop-surface="chip"]',
+      ),
+    ).not.toBeNull();
+  });
+
+  it('clears benign not_found stop races silently and localizes known daemon refusals', async () => {
+    const shell = makeShell({ id: 'bg_refusal', description: 'Watch PR #9' });
+    const onCancelTask = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('not_found'))
+      .mockRejectedValueOnce(new Error('disabled'))
+      .mockRejectedValueOnce(new Error('cancel failed'));
+    mount(
+      <ComposerTaskChips
+        tasks={[shell]}
+        includeAgents
+        onSelectTask={vi.fn()}
+        onCancelTask={onCancelTask}
+      />,
+    );
+
+    const stop = () =>
+      container!.querySelector<HTMLButtonElement>(
+        '[data-testid="composer-task-stop"][data-stop-surface="chip"]',
+      )!;
+    await act(async () => {
+      stop().click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(
+      container!.querySelector('[data-testid="composer-task-stop-error"]'),
+    ).toBeNull();
+
+    await act(async () => {
+      stop().click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(
+      container!.querySelector('[data-testid="composer-task-stop-error"]')
+        ?.textContent,
+    ).toBe('Could not stop task.');
+
+    await act(async () => {
+      stop().click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(
+      container!.querySelector('[data-testid="composer-task-stop-error"]')
+        ?.textContent,
+    ).toBe('cancel failed');
+  });
+
+  it('does not announce a paused background workflow as running while the main prompt is idle', () => {
+    mount(
+      <ComposerTaskChips
+        tasks={[
+          makeWorkflow({
+            id: 'wf-paused-bg',
+            status: 'paused',
+            isBackgrounded: true,
+          }),
+        ]}
+        includeAgents
+        mainPromptIdle
+        onSelectTask={vi.fn()}
+      />,
+    );
+    const chip = container!.querySelector<HTMLButtonElement>(
+      '[data-kind="workflow"]',
+    )!;
+    expect(chip.getAttribute('data-background-idle')).toBeNull();
+    expect(
+      container!
+        .querySelector('[data-testid="composer-task-bg-idle-tag"]')
+        ?.getAttribute('data-idle'),
+    ).toBe('false');
+    const descId = chip.getAttribute('aria-describedby')!;
+    expect(document.getElementById(descId)?.textContent).not.toContain(
+      'Main chat idle · background task running',
+    );
   });
 
   it('clears a failed-stop alert once the task it names leaves the task list', async () => {

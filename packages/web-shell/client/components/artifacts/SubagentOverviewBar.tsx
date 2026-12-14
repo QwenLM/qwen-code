@@ -132,7 +132,10 @@ export function useSubagentDetailHostValue(
       onCancelAgentTask: async (taskId) => {
         const result = await sessionActions.cancelTask(taskId, 'agent');
         if (result && 'cancelled' in result && result.cancelled === false) {
-          throw new Error();
+          const reasonValue = (result as { reason?: unknown }).reason;
+          const reason =
+            typeof reasonValue === 'string' ? reasonValue.trim() : '';
+          throw new Error(reason);
         }
         setTasksRefresh((value) => value + 1);
       },
@@ -470,6 +473,7 @@ export function SubagentOverviewBar({
               <span
                 className={styles.blockingBadge}
                 data-testid="subagent-blocking-badge"
+                role="img"
                 aria-label={t('bgStatus.subagent.blockingAria')}
                 title={t('bgStatus.subagent.blockingAria')}
               >

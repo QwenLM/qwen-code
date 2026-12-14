@@ -88,6 +88,21 @@ describe('composerTaskHelpers', () => {
     expect(formatShellTaskSummary('echo a\\;b')).toBe('echo a\\;b');
   });
 
+  it('fails closed to the whole command for grouping, loops, and line continuations it cannot model', () => {
+    expect(formatShellTaskSummary('(cd packages/web-shell && npm test)')).toBe(
+      '(cd packages/web-shell && npm test)',
+    );
+    expect(formatShellTaskSummary('{ cd /repo && make build; }')).toBe(
+      '{ cd /repo && make build; }',
+    );
+    expect(formatShellTaskSummary('for f in *.ts; do tsc "$f"; done')).toBe(
+      'for f in *.ts; do tsc "$f"; done',
+    );
+    expect(formatShellTaskSummary('npm run build \\\n -- --watch')).toBe(
+      'npm run build -- --watch',
+    );
+  });
+
   it('falls back to original text when a command contains only boilerplate', () => {
     expect(formatShellTaskSummary('export FOO=bar')).toBe('export FOO=bar');
   });
@@ -143,6 +158,16 @@ describe('composerTaskHelpers', () => {
         999_999,
       ),
     ).toBe('1m 5s');
+    expect(
+      formatComposerTaskDuration(
+        makeAgent({
+          status: 'pausing',
+          startTime: 10_000,
+          runtimeMs: 65_000,
+        }),
+        10_000 + 125_000,
+      ),
+    ).toBe('2m 5s');
   });
 
   it('delegates cancellation to actions.cancelTask and invokes onMutated', async () => {
@@ -157,7 +182,7 @@ describe('composerTaskHelpers', () => {
     expect(onMutated).toHaveBeenCalledOnce();
   });
 
-  it('surfaces a refused cancellation and does not invoke onMutated', async () => {
+  it('surfaces a refused cancellation with its code and does not invoke onMutated', async () => {
     const cancelTask = vi
       .fn()
       .mockResolvedValue({ cancelled: false, reason: 'disabled' });
@@ -168,7 +193,24 @@ describe('composerTaskHelpers', () => {
         makeShell({ id: 'bg_watch' }),
         onMutated,
       ),
-    ).rejects.toThrow('disabled');
+    ).rejects.toMatchObject({ message: 'disabled', code: 'disabled' });
     expect(onMutated).not.toHaveBeenCalled();
+  });
+
+  it('refreshes and rejects for benign not_running/not_found cancellation races', async () => {
+    for (const reason of ['not_running', 'not_found']) {
+      const cancelTask = vi
+        .fn()
+        .mockResolvedValue({ cancelled: false, reason });
+      const onMutated = vi.fn();
+      await expect(
+        cancelComposerTask(
+          { cancelTask },
+          makeShell({ id: 'bg_watch' }),
+          onMutated,
+        ),
+      ).rejects.toMatchObject({ message: reason, code: reason });
+      expect(onMutated).toHaveBeenCalledOnce();
+    }
   });
 });

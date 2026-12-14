@@ -15,6 +15,7 @@ import {
 import { useSharedNow } from '../../hooks/useSharedNow';
 import { formatRuntime } from '../../utils/formatRuntime';
 import { formatShellTaskSummary } from '../composer/composerTaskHelpers';
+import { sanitizeControlChars } from './toolFormatting';
 import { parseBackgroundShellMeta } from './backgroundShellMeta';
 import { useI18n } from '../../i18n';
 import styles from './BackgroundShellCard.module.css';
@@ -23,33 +24,37 @@ const OUTPUT_BANNER_RE =
   /^Background shell(?:\s+\S+)?\s+started(?:\s+\(pid\s+\d+\))?\.$/i;
 const OUTPUT_PROMOTED_RE = /^Promoted to background:/i;
 const OUTPUT_CLI_NOISE_RE =
-  /^(?:To (?:inspect:|check|stop the now-background process:)|Status(?: file|:))|^Process has already exited|Background tasks (?:dialog|pill)|↓ \+/i;
+  /^(?:To (?:inspect:|check|stop the now-background process:)|Status(?: file|:))|^Process has already exited$|^Process has already exited; no `task_stop` needed|^Background tasks (?:dialog|pill)$|^↓ \+$/i;
 const OUTPUT_ID_RE = /^id:\s*(\S+)\s*$/;
 const OUTPUT_PID_RE = /^pid:\s*(\d+)\s*$/;
 const OUTPUT_FILE_RE =
   /^(?:output file|Output snapshot at promote time saved to):\s*(.+?)\s*$/i;
 
+const isEnvelopeLine = (line: string): boolean =>
+  OUTPUT_BANNER_RE.test(line) ||
+  OUTPUT_PROMOTED_RE.test(line) ||
+  OUTPUT_CLI_NOISE_RE.test(line) ||
+  Boolean(OUTPUT_ID_RE.exec(line)) ||
+  Boolean(OUTPUT_PID_RE.test(line)) ||
+  Boolean(OUTPUT_FILE_RE.exec(line));
+
 export function filterBackgroundShellOutput(
   rawOutput: string,
   taskId: string,
 ): string {
-  const lines = rawOutput
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
+  const rawLines = rawOutput.split(/\r?\n/);
+  const trimmedLines = rawLines.map((line) => line.trim());
+  const nonEmptyLines = trimmedLines.filter(Boolean);
   const allEnvelope =
-    lines.length > 0 &&
-    lines.every(
-      (line) =>
-        OUTPUT_BANNER_RE.test(line) ||
-        OUTPUT_PROMOTED_RE.test(line) ||
-        OUTPUT_CLI_NOISE_RE.test(line) ||
-        Boolean(OUTPUT_ID_RE.exec(line)) ||
-        Boolean(OUTPUT_PID_RE.exec(line)) ||
-        Boolean(OUTPUT_FILE_RE.exec(line)),
-    );
+    nonEmptyLines.length > 0 && nonEmptyLines.every(isEnvelopeLine);
   const remaining: string[] = [];
-  for (const line of lines) {
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const rawLine = rawLines[i]!;
+    const line = trimmedLines[i]!;
+    if (!line) {
+      if (!allEnvelope) remaining.push(rawLine);
+      continue;
+    }
     if (
       OUTPUT_BANNER_RE.test(line) ||
       OUTPUT_PROMOTED_RE.test(line) ||
@@ -60,12 +65,12 @@ export function filterBackgroundShellOutput(
     if (allEnvelope) {
       const idMatch = OUTPUT_ID_RE.exec(line);
       if (idMatch) {
-        if (idMatch[1] !== taskId) remaining.push(line);
+        if (idMatch[1] !== taskId) remaining.push(rawLine);
         continue;
       }
       if (OUTPUT_PID_RE.test(line) || OUTPUT_FILE_RE.test(line)) continue;
     }
-    remaining.push(line);
+    remaining.push(rawLine);
   }
   return remaining.join('\n');
 }
@@ -172,7 +177,11 @@ export function BackgroundShellCard({
       : '';
   const summary = useMemo(
     () =>
-      meta ? formatShellTaskSummary(command, description) || meta.taskId : '',
+      meta
+        ? sanitizeControlChars(
+            formatShellTaskSummary(command, description) || meta.taskId,
+          )
+        : '',
     [command, description, meta],
   );
   const remainingOutput = useMemo(
@@ -212,6 +221,7 @@ export function BackgroundShellCard({
 
   const pid = liveTask?.pid !== undefined ? String(liveTask.pid) : meta.pid;
   const outputFile = liveTask?.outputFile ?? meta.outputFile;
+  const safeOutputFile = outputFile ? sanitizeControlChars(outputFile) : '';
 
   if (documentMode) {
     return (
@@ -224,9 +234,9 @@ export function BackgroundShellCard({
           {t('tasks.kind.shell')} · {meta.taskId}
           {pid ? ` · ${t('tasks.detail.pid')} ${pid}` : ''}
         </div>
-        {outputFile && (
+        {safeOutputFile && (
           <div className={styles.documentPath}>
-            {t('tasks.detail.outputFile')}: {outputFile}
+            {t('tasks.detail.outputFile')}: {safeOutputFile}
           </div>
         )}
       </div>
@@ -312,7 +322,7 @@ export function BackgroundShellCard({
           <TerminalIcon size={14} className={styles.icon} aria-hidden="true" />
           <span
             className={styles.summary}
-            title={command || summary}
+            title={sanitizeControlChars(command || summary)}
             dir="auto"
           >
             {summary}
@@ -342,22 +352,22 @@ export function BackgroundShellCard({
             <code className={styles.metaCode}>{pid}</code>
           </span>
         )}
-        {outputFile && (
+        {safeOutputFile && (
           <span
             className={`${styles.metaItem} ${styles.metaFile}`}
-            title={outputFile}
+            title={safeOutputFile}
           >
             <span className={styles.metaKey}>
               {t('tasks.detail.outputFile')}
             </span>
-            <code className={styles.metaCode}>{outputFile}</code>
+            <code className={styles.metaCode}>{safeOutputFile}</code>
           </span>
         )}
       </div>
 
       {remainingOutput && (
         <pre className={styles.note} dir="auto">
-          {remainingOutput}
+          {sanitizeControlChars(remainingOutput)}
         </pre>
       )}
 

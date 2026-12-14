@@ -4,6 +4,7 @@ import {
   createSessionListDensityScenario,
   LONG_SESSION_TITLE,
 } from './utils/sessionListDensityFixture';
+import { createWebShellDaemonScenario } from './utils/mockDaemon';
 import {
   gotoSession,
   installScenario,
@@ -95,4 +96,114 @@ test('Narrow drawers preserve fine-pointer width and use 85 percent only for tou
     .toBe(340);
   await media(false);
   await expect.poll(async () => (await measure()).sidebar).toBe(fine.sidebar);
+});
+
+function createDetailedBackgroundScenario() {
+  const workspaceCwd = '/tmp/qwen-web-shell-bg-row-layout';
+  const now = '2026-12-14T00:00:00.000Z';
+  const parent = {
+    sessionId: 'bg-layout-parent',
+    workspaceCwd,
+    createdAt: now,
+    updatedAt: now,
+    recencyAt: now,
+    displayName: 'Background parent',
+    clientCount: 1,
+    hasActivePrompt: false,
+    hasRunningBackgroundTasks: true,
+    activeWorkState: 'active' as const,
+  };
+  const child = {
+    sessionId: 'bg-layout-child',
+    workspaceCwd,
+    createdAt: now,
+    updatedAt: now,
+    recencyAt: now,
+    displayName: 'Child session',
+    clientCount: 0,
+    hasActivePrompt: false,
+    parentSessionId: 'bg-layout-parent',
+  };
+  return createWebShellDaemonScenario({
+    workspaceCwd,
+    sessionId: parent.sessionId,
+    displayName: parent.displayName,
+    sessions: [parent, child],
+  });
+}
+
+async function expectDetailedBackgroundRowLayout(
+  page: import('@playwright/test').Page,
+  minHeight: number,
+  maxHeight: number,
+) {
+  const sidebar = page.getByRole('complementary', {
+    name: 'Workspace sidebar',
+  });
+  const parentRow = sidebar.locator('[role="button"]').filter({
+    has: page.locator('[data-web-shell-session-title]', {
+      hasText: 'Background parent',
+    }),
+  });
+  await expect(parentRow).toHaveCount(1);
+  await expect(
+    parentRow.locator('[data-web-shell-session-tree-count]'),
+  ).toBeVisible();
+  await expect(
+    parentRow.locator(
+      '[data-web-shell-session-background-tag="background-only"]',
+    ),
+  ).toBeVisible();
+  const rowBox = await parentRow.boundingBox();
+  const metaBox = await parentRow
+    .locator('[class*="sessionMetaSlot"]')
+    .first()
+    .boundingBox();
+  if (!rowBox || !metaBox) {
+    throw new Error('Detailed background row is not laid out.');
+  }
+  expect(rowBox.height).toBeGreaterThan(minHeight);
+  expect(rowBox.height).toBeLessThan(maxHeight);
+  expect(metaBox.y - rowBox.y).toBeLessThan(12);
+}
+
+test('Detailed background-only row keeps its two-line height when a tree toggle shares the title line', async ({
+  page,
+}, testInfo) => {
+  const scenario = createDetailedBackgroundScenario();
+  const daemon = await installScenario(
+    page,
+    scenario,
+    resolveBaseURL(testInfo),
+  );
+  await page.addInitScript(() => {
+    window.localStorage.setItem('web-shell:session-layout', 'detailed');
+  });
+  await gotoSession(page, scenario, daemon, 'dark');
+  await expectDetailedBackgroundRowLayout(page, 44, 52);
+});
+
+test('Action-sheet detailed background-only row keeps its two-line height with a tree toggle', async ({
+  browser,
+}, testInfo) => {
+  const scenario = createDetailedBackgroundScenario();
+  const baseURL = resolveBaseURL(testInfo);
+  const context = await browser.newContext({
+    baseURL,
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+  });
+  const page = await context.newPage();
+  try {
+    const daemon = await installScenario(page, scenario, baseURL);
+    await page.addInitScript(() => {
+      window.localStorage.setItem('web-shell:session-layout', 'detailed');
+    });
+    await gotoSession(page, scenario, daemon, 'dark');
+    await page.getByRole('button', { name: 'Toggle menu' }).click();
+    await expectDetailedBackgroundRowLayout(page, 54, 62);
+  } finally {
+    await context.close();
+  }
 });

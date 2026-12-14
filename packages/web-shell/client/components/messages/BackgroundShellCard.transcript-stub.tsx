@@ -6,6 +6,7 @@
 
 import type { ACPToolCall } from '../../adapters/types';
 import { useI18n } from '../../i18n';
+import { sanitizeControlChars } from './toolFormatting';
 import { parseBackgroundShellMeta } from './backgroundShellMeta';
 
 export function BackgroundShellSummaryBadge({
@@ -37,10 +38,14 @@ export function BackgroundShellCard({
     meta.pid ? ` · ${t('tasks.detail.pid')} ${meta.pid}` : ''
   }`;
   return (
-    <div>
-      {meta.outputFile
-        ? `${head}\n${t('tasks.detail.outputFile')}: ${meta.outputFile}`
-        : head}
-    </div>
+    <>
+      <div>{head}</div>
+      {meta.outputFile && (
+        <div>
+          {t('tasks.detail.outputFile')}:{' '}
+          {sanitizeControlChars(meta.outputFile)}
+        </div>
+      )}
+    </>
   );
 }

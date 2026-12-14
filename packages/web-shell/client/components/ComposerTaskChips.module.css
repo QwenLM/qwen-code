@@ -374,15 +374,33 @@
   );
 }
 
-/* Expand touch hitboxes on coarse pointers without adding layout shift. */
+/* Raise every interactive control to the 44px touch floor without overlap. */
 @media (pointer: coarse) {
+  .chip {
+    height: 44px;
+  }
+
+  .listRow {
+    min-height: 44px;
+  }
+
   .chipStop,
   .rowStop {
     width: 44px;
     height: 44px;
     padding: 9px;
-    margin: -9px;
     background-clip: content-box;
+  }
+
+  .chipConfirmStop,
+  .rowConfirmStop {
+    min-width: 44px;
+    height: 44px;
+    padding: 0 12px;
+  }
+
+  .confirmGroup {
+    gap: 8px;
   }
 
   .chipRich {

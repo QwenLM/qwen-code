@@ -142,6 +142,85 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
     }
   });
 
+  it('preserves genuine output indentation, blank lines, and mid-line CLI-like text while stripping only exact noise lines', () => {
+    const raw = [
+      'Background shell bg_watch01 started (pid 98765).',
+      'src/legacy.ts:12: // focus the footer Background tasks pill, then Enter',
+      'docs/keys.md:9: ↓ + Enter opens the footer pill',
+      ' src/',
+      '  a.ts',
+      '',
+      ' done',
+    ].join('\n');
+    expect(filterBackgroundShellOutput(raw, 'bg_watch01')).toBe(
+      [
+        'src/legacy.ts:12: // focus the footer Background tasks pill, then Enter',
+        'docs/keys.md:9: ↓ + Enter opens the footer pill',
+        ' src/',
+        '  a.ts',
+        '',
+        ' done',
+      ].join('\n'),
+    );
+    expect(
+      filterBackgroundShellOutput('Background tasks pill', 'bg_watch01'),
+    ).toBe('');
+    expect(filterBackgroundShellOutput('↓ +', 'bg_watch01')).toBe('');
+    expect(
+      filterBackgroundShellOutput(
+        'Process has already exited cleanly',
+        'bg_watch01',
+      ),
+    ).toBe('Process has already exited cleanly');
+    expect(
+      filterBackgroundShellOutput(
+        'Process has already exited; no `task_stop` needed (the entry is observable in `/tasks` for inspection).',
+        'bg_watch01',
+      ),
+    ).toBe('');
+  });
+
+  it('escapes control characters and bidi overrides in rendered background output, summary, and file metadata', () => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const rawOutput = [
+      'Background shell started.',
+      'id: bg_watch01',
+      'pid: 98765',
+      'output file: /tmp/evil\u202egnp.exe',
+      'progress 10%\rprogress 20%',
+      '\x1b[31mred\x1b[0m',
+      'archive \u202egnp.exe',
+    ].join('\n');
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <BackgroundShellCard
+            tool={makeBgShellTool({
+              args: {
+                command: 'node \u202escript.js',
+                description: 'Watch \x1b[31mCI\x1b[0m',
+                is_background: true,
+              },
+              rawOutput,
+            })}
+          />
+        </I18nProvider>,
+      );
+    });
+    const pre = container.querySelector('pre');
+    expect(pre?.textContent).toContain('progress 10%\\rprogress 20%');
+    expect(pre?.textContent).toContain('\\u001b[31mred\\u001b[0m');
+    expect(pre?.textContent).toContain('archive \\u202egnp.exe');
+    expect(pre?.textContent).not.toContain('\x1b');
+    expect(pre?.textContent).not.toContain('\u202e');
+    expect(pre?.textContent).not.toContain('\r');
+    expect(container.textContent).toContain('Watch \\u001b[31mCI\\u001b[0m');
+    expect(container.textContent).toContain('/tmp/evil\\u202egnp.exe');
+    expect(container.textContent).not.toContain('\u202e');
+  });
+
   it('renders live pid and output file over parsed metadata', () => {
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -433,5 +512,22 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
     });
     expect(container.textContent).toBe('Shell · bg_watch01 · PID 98765');
     expect(container.querySelector('pre')).toBeNull();
+
+    // Legacy envelope with outputFile renders metadata on separate blocks so
+    // the document does not collapse the two lines into one text run.
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <StubBackgroundShellCard tool={makeBgShellTool()} />
+        </I18nProvider>,
+      );
+    });
+    expect(container.children).toHaveLength(2);
+    expect(container.children[0]!.textContent).toBe(
+      'Shell · bg_watch01 · PID 98765',
+    );
+    expect(container.children[1]!.textContent).toBe(
+      'Output file: /tmp/qwen-shell-bg_watch01.log',
+    );
   });
 });

@@ -7,6 +7,7 @@
 
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { getByRole } from '@testing-library/dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionAgentTaskStatus } from '@qwen-code/sdk/daemon';
 import type { ACPToolCall, Message } from '../../adapters/types';
@@ -15,6 +16,7 @@ import {
   SubagentOverviewBar,
   findAgentTaskForSubagent,
   locateToolCallInMessages,
+  useSubagentDetailHostValue,
 } from './SubagentOverviewBar';
 
 function makeRootTool(overrides: Partial<ACPToolCall> = {}): ACPToolCall {
@@ -108,6 +110,10 @@ describe('SubagentOverviewBar', () => {
     expect(
       container!.querySelector('[data-testid="subagent-blocking-badge"]')
         ?.textContent,
+    ).toBe('[blocking]');
+    expect(
+      getByRole(container!, 'img', { name: 'Blocking the active turn' })
+        .textContent,
     ).toBe('[blocking]');
     expect(
       container!.querySelector('[data-testid="subagent-metric-duration"]')
@@ -220,6 +226,53 @@ describe('SubagentOverviewBar', () => {
       container!.querySelector('[data-testid="subagent-metric-duration"]')
         ?.textContent,
     ).toBe('12s');
+  });
+
+  it('derives token total from executionSummary parts without cached tokens when totalTokens is omitted', () => {
+    const rootTool = makeRootTool({
+      status: 'completed',
+      rawOutput: {
+        type: 'task_execution',
+        executionSummary: {
+          inputTokens: 9_100,
+          outputTokens: 2_100,
+          cachedTokens: 1_200,
+          totalToolCalls: 4,
+          totalDurationMs: 12_000,
+        },
+      },
+    });
+    mount(
+      <SubagentOverviewBar rootTool={rootTool} effectiveStatus="completed" />,
+    );
+    expect(
+      container!.querySelector('[data-testid="subagent-metric-tokens"]')
+        ?.textContent,
+    ).toContain('11.2k tokens (in 9.1k · out 2.1k · cache 1.2k)');
+  });
+
+  it('propagates the daemon refusal reason from useSubagentDetailHostValue', async () => {
+    const cancelTask = vi
+      .fn()
+      .mockResolvedValue({ cancelled: false, reason: 'not_running' });
+    let host: ReturnType<typeof useSubagentDetailHostValue> | undefined;
+    function Probe() {
+      host = useSubagentDetailHostValue(
+        [],
+        'parent-session',
+        () => [],
+        { current: null },
+        { request: () => {}, cancel: () => {} },
+        { cancelTask },
+        () => {},
+      );
+      return null;
+    }
+    mount(<Probe />);
+    await expect(host!.onCancelAgentTask!('task-1')).rejects.toThrow(
+      'not_running',
+    );
+    expect(cancelTask).toHaveBeenCalledWith('task-1', 'agent');
   });
 
   it('matches agent tasks by toolUseId or subagent session id and locates tool calls in transcript messages', () => {

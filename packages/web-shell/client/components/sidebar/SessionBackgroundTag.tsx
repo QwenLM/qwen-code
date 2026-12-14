@@ -25,6 +25,7 @@ export function SessionBackgroundTag({
         variant === 'concurrent' ? styles.sessionBackgroundTagConcurrent : ''
       }`}
       data-web-shell-session-background-tag={variant}
+      role="img"
       aria-label={t(keys.ariaKey)}
       title={t(keys.ariaKey)}
     >

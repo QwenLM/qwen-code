@@ -87,6 +87,107 @@ function collapseSpaces(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
 }
 
+const SHELL_CONTROL_KEYWORDS = new Set([
+  'for',
+  'while',
+  'until',
+  'if',
+  'case',
+  'select',
+  'function',
+  'do',
+  'done',
+  'then',
+  'elif',
+  'else',
+  'fi',
+  'esac',
+]);
+
+function hasUnmodeledShellSyntax(line: string): boolean {
+  let stripped = '';
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i]!;
+    if (ch === '\\') {
+      i += 2;
+      stripped += ' ';
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const quote = ch;
+      let j = i + 1;
+      if (quote === "'") {
+        const end = line.indexOf("'", j);
+        if (end === -1) return true;
+        i = end + 1;
+      } else {
+        let closed = false;
+        while (j < line.length) {
+          if (quote === '"' && line[j] === '\\') {
+            j += 2;
+            continue;
+          }
+          if (line[j] === quote) {
+            closed = true;
+            j += 1;
+            break;
+          }
+          j += 1;
+        }
+        if (!closed) return true;
+        i = j;
+      }
+      stripped += ' ';
+      continue;
+    }
+    if (ch === '$' && line[i + 1] === '(') {
+      let depth = 1;
+      let quote: '"' | "'" | '`' | null = null;
+      let j = i + 2;
+      while (j < line.length && depth > 0) {
+        const current = line[j]!;
+        if (quote) {
+          if (quote === '"' && current === '\\') {
+            j += 2;
+            continue;
+          }
+          if (current === quote) quote = null;
+          j += 1;
+          continue;
+        }
+        if (current === '\\') {
+          j += 2;
+          continue;
+        }
+        if (current === '"' || current === "'" || current === '`') {
+          quote = current;
+          j += 1;
+          continue;
+        }
+        if (current === '(') depth += 1;
+        else if (current === ')') depth -= 1;
+        j += 1;
+      }
+      if (depth !== 0) return true;
+      i = j;
+      stripped += ' ';
+      continue;
+    }
+    stripped += ch;
+    i += 1;
+  }
+  if (/[(){}]/.test(stripped)) return true;
+  for (const match of stripped.matchAll(/[A-Za-z_][A-Za-z0-9_]*/g)) {
+    if (SHELL_CONTROL_KEYWORDS.has(match[0])) return true;
+  }
+  return false;
+}
+
+function failClosedShellSummary(source: string): string {
+  return collapseSpaces(source.replace(/\\\r?\n/g, ' '));
+}
+
 export function formatShellTaskSummary(
   command: string,
   description?: string,
@@ -98,6 +199,7 @@ export function formatShellTaskSummary(
   }
   const source = trimmedCommand || trimmedDesc;
   if (!source) return '';
+  if (/\\\r?\n/.test(source)) return failClosedShellSummary(source);
 
   const lines = source
     .split(/\r?\n/)
@@ -105,6 +207,9 @@ export function formatShellTaskSummary(
     .filter((line) => line.length > 0 && !line.startsWith('#'));
 
   for (const rawLine of lines) {
+    if (hasUnmodeledShellSyntax(rawLine)) {
+      return failClosedShellSummary(source);
+    }
     const segments = splitChainedSegments(rawLine);
     const meaningful = segments.find(
       (segment) => !LEADING_BOILERPLATE_SEGMENT_RE.test(segment),
@@ -187,7 +292,8 @@ export function formatComposerTaskDuration(
   now: number,
 ): string | undefined {
   if (task.kind === 'session' || task.kind === 'remote-run') return undefined;
-  if (task.status === 'running' && task.startTime !== undefined) {
+  const moving = task.status === 'running' || task.status === 'pausing';
+  if (moving && task.startTime !== undefined) {
     const elapsed = Math.max(task.runtimeMs ?? 0, now - task.startTime);
     return formatRuntime(elapsed);
   }
@@ -207,7 +313,10 @@ export async function cancelComposerTask(
   if (!result.cancelled) {
     const reasonValue = (result as { reason?: unknown }).reason;
     const reason = typeof reasonValue === 'string' ? reasonValue.trim() : '';
-    throw new Error(reason || undefined);
+    if (reason === 'not_running' || reason === 'not_found') onMutated?.();
+    throw Object.assign(new Error(reason || 'cancel failed'), {
+      code: reason || undefined,
+    });
   }
   onMutated?.();
 }
