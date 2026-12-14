@@ -378,6 +378,11 @@ describe.skipIf(process.platform === 'win32')(
         'QWEN_CODE_SERVE',
         'FAKE_GH_WORLD',
         'FAKE_GH_LOG',
+        'GH_TOKEN',
+        'GITHUB_TOKEN',
+        'GH_ENTERPRISE_TOKEN',
+        'GITHUB_ENTERPRISE_TOKEN',
+        'REVIEW_IDENTITY_LOGIN',
       ]) {
         savedEnv[key] = process.env[key];
       }
@@ -404,6 +409,19 @@ describe.skipIf(process.platform === 'win32')(
       delete process.env['GH_HOST'];
       process.env['QWEN_CODE_SESSION_ID'] = 'session-a';
       delete process.env['QWEN_CODE_SERVE'];
+      // A runner-exported token or review identity changes which gh calls
+      // prepare makes (local auth skips `auth token`; a configured identity
+      // drops `viewer` and adds a permission read), so the call-count pins
+      // must not depend on the ambient environment.
+      for (const key of [
+        'GH_TOKEN',
+        'GITHUB_TOKEN',
+        'GH_ENTERPRISE_TOKEN',
+        'GITHUB_ENTERPRISE_TOKEN',
+        'REVIEW_IDENTITY_LOGIN',
+      ]) {
+        delete process.env[key];
+      }
 
       const src = join(dir, 'src');
       run(dir, 'init', '-q', '-b', 'main', src);
@@ -1699,6 +1717,93 @@ describe.skipIf(process.platform === 'win32')(
         [sha2, otherSha],
         [sha2, sha3],
       ]);
+    });
+
+    it('batches prepare into a single GraphQL call and fetches ci-log directly by snapshot jobIds', async () => {
+      const head = prHead();
+      updateWorld((world) => {
+        world.runs = [
+          {
+            id: 21,
+            workflowId: 10,
+            workflow: 'CI',
+            sha: head,
+            jobs: [
+              {
+                id: 501,
+                name: 'Unit',
+                status: 'COMPLETED',
+                conclusion: 'FAILURE',
+                log: 'Run vitest\nFAIL unit.test.ts\n##[error]exit 1\nPost cleanup\n',
+              },
+              {
+                id: 502,
+                name: 'Lint',
+                status: 'COMPLETED',
+                conclusion: 'FAILURE',
+                log: 'Run eslint\n##[error]lint failed\n',
+              },
+              {
+                id: 503,
+                name: 'SlowE2E',
+                status: 'IN_PROGRESS',
+              },
+            ],
+          },
+        ];
+      });
+
+      const callsBeforePrepare = ghCalls().length;
+      await prepare();
+      const prepareCalls = ghCalls().slice(callsBeforePrepare);
+      // Local auth token check (zero network, from Slice 1) + a single batched
+      // GraphQL query (no pr view / repo view / api user).
+      expect(prepareCalls.map((a) => a.slice(0, 2))).toEqual([
+        ['auth', 'token'],
+        ['api', 'graphql'],
+      ]);
+
+      const { events } = await snapshot();
+      const ciEvents = events.filter((e) => e['type'] === 'ci_failed');
+      expect(ciEvents).toEqual([
+        expect.objectContaining({ check: 'Unit', runId: 21, jobId: 501 }),
+        expect.objectContaining({ check: 'Lint', runId: 21, jobId: 502 }),
+      ]);
+
+      const callsBeforeCiLog = ghCalls().length;
+      const [ciLogOut] = await cli(
+        'ci-log',
+        '7',
+        '21',
+        '--job-ids',
+        '501,502,503',
+      );
+      const ciLogCalls = ghCalls().slice(callsBeforeCiLog);
+      // Skipped the paginated `actions/runs/21/jobs` listing completely.
+      expect(
+        ciLogCalls.some((args) =>
+          args.some((a) => a.includes('actions/runs/21/jobs')),
+        ),
+      ).toBe(false);
+      // Fetched job logs directly.
+      const logTargets = ciLogCalls
+        .filter((args) => args[0] === 'api')
+        .map((args) => args.at(-1))
+        .sort();
+      expect(logTargets).toEqual([
+        'repos/o/r/actions/jobs/501/logs',
+        'repos/o/r/actions/jobs/502/logs',
+        'repos/o/r/actions/jobs/503/logs',
+      ]);
+      // Output preserves requested job order, resolves names from snapshot,
+      // and marks the still-running 404 job as unavailable without failing.
+      expect(ciLogOut['jobs']).toEqual(['Unit', 'Lint', 'job-503']);
+      const logText = readFileSync(ciLogOut['path'] as string, 'utf8');
+      expect(logText).toContain('Unit\t##[error]exit 1');
+      expect(logText).toContain('Lint\t##[error]lint failed');
+      expect(logText).toContain('job-503\tlog unavailable:');
+
+      await cli('cleanup', '7');
     });
   },
 );
