@@ -6948,7 +6948,15 @@ describe('App session callbacks', () => {
       container.querySelectorAll<HTMLButtonElement>(
         '[data-testid="environment-panel"] ul button',
       ),
-    ).find((button) => button.textContent?.includes('/opt/bin/node server.js'));
+    ).find((button) =>
+      button.textContent?.includes('Run the development server'),
+    );
+    expect(shellButton).toBeDefined();
+    // The row title prefers the description, so the raw command must stay
+    // reachable through the row tooltip.
+    expect(
+      shellButton?.querySelector('[title]')?.getAttribute('title'),
+    ).toContain('/opt/bin/node server.js');
 
     act(() => shellButton?.click());
 
