@@ -2,7 +2,7 @@
 
 [English](2026-12-14-managed-harness-fresh-poll-claims.md) | [简体中文](2026-12-14-managed-harness-fresh-poll-claims.zh-CN.md)
 
-Status: proposed, 2026-12-14. Current-state claims are checked against `main` at `b4ed9e0057`. This amends the claim step of [pull-released Sessions](2026-11-27-managed-harness-pull-released-sessions.md) (§4, step 4) and keeps the reservation rules of that design (§5) and of [started claims](2026-12-04-hosted-harness-started-claims.md) unchanged. It follows #20569, which makes the public automation routes retry the refusal this race produces; this design removes most of the race itself.
+Status: proposed and implemented in the same change, 2026-12-14. Pending: the SDK Java full tier and the claim-wait measurement (§8). Current-state claims are checked against `main` at `b4ed9e0057`. This amends the claim step of [pull-released Sessions](2026-11-27-managed-harness-pull-released-sessions.md) (§4, step 4) and keeps the reservation rules of that design (§5) and of [started claims](2026-12-04-hosted-harness-started-claims.md) unchanged. It follows #20569, which makes the public automation routes retry the refusal this race produces; this design removes most of the race itself.
 
 ## 1. Problem and current state
 
@@ -64,7 +64,7 @@ The first check may always claim, so a poll arriving while the worker threads ar
 
 ### 4.2 An older waiter hands the claim back to its process
 
-A check of an older waiter runs as today up to the point of reserving. It reads its re-offers, delivers its requests and reads the claim candidates. When it reaches a candidate that this poller could serve, it reserves nothing and answers the poll at once. The reply carries no claims, only the requests the same check delivered. The serve preflight (`servesClaim`) still runs before that decision, so a candidate this Harness could never take does not end its poll; the claim load is not built.
+A check of an older waiter runs as today up to the point of reserving: it reads its re-offers and the claim candidates. When it reaches a candidate that this poller could serve, it reserves nothing and answers the poll at once. The reply carries no claims, only the requests the same check delivers. The serve preflight (`servesClaim`) still runs before that decision, so a candidate this Harness could never take does not end its poll; the claim load is not built.
 
 A live Harness treats a reply without claims as nothing new and polls again at once. That poll is fresh, and its first check claims through the normal path, building the load once. A dead process never polls again, so nothing is reserved for it, and the candidates stay available to every live waiter on every replica.
 
@@ -104,7 +104,7 @@ Claims shift slightly toward Harnesses whose polls arrived recently. An idle Har
 ## 7. Affected files
 
 - `packages/managed-agent-server/control-plane/src/main/java/com/alibaba/qwen/code/managedagent/session/HarnessWorkPoll.java`: the waiter's arrival time and first-check flag, the freshness rule before reserving, and an injectable monotonic clock for tests.
-- A new sibling test class next to `HarnessWorkPollTest` (that file is over 1,000 lines).
+- `HarnessWorkPollFreshClaimTest`, a new sibling of `HarnessWorkPollTest` (that file is over 1,000 lines).
 - `packages/managed-agent-server/verification/src/test/java/com/alibaba/qwen/code/managedagent/HostedAutomationFaultGatesIT.java`: the settled-crash case asserts that its new Session's placement epoch moved exactly once during the create.
 - `docs/design/2026-11-27-managed-harness-pull-released-sessions.md` and its `.zh-CN.md`: a one-line amendment to §4, step 4, linking here.
 

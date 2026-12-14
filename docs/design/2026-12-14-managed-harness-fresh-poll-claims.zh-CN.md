@@ -2,7 +2,7 @@
 
 [English](2026-12-14-managed-harness-fresh-poll-claims.md) | [简体中文](2026-12-14-managed-harness-fresh-poll-claims.zh-CN.md)
 
-状态：提议中，2026-12-14。现状描述以 `main` 的 `b4ed9e0057` 为准。本文修订 [pull-released Sessions](2026-11-27-managed-harness-pull-released-sessions.zh-CN.md) 的认领步骤（§4 第 4 步），不改变该设计（§5）和 [started claims](2026-12-04-hosted-harness-started-claims.zh-CN.md) 中的保留规则。本文承接 #20569：那个 PR 让公开的 automation 路由对这个竞争产生的拒绝进行重试，本设计则消除这个竞争的大部分。
+状态：提议，并在同一变更中实现，2026-12-14。待完成：SDK Java 全量和认领等待的测量（§8）。现状描述以 `main` 的 `b4ed9e0057` 为准。本文修订 [pull-released Sessions](2026-11-27-managed-harness-pull-released-sessions.zh-CN.md) 的认领步骤（§4 第 4 步），不改变该设计（§5）和 [started claims](2026-12-04-hosted-harness-started-claims.zh-CN.md) 中的保留规则。本文承接 #20569：那个 PR 让公开的 automation 路由对这个竞争产生的拒绝进行重试，本设计则消除这个竞争的大部分。
 
 ## 1. 问题与现状
 
@@ -64,7 +64,7 @@ Hosted Harness 通过长轮询领取工作：它请 Java 把轮询挂起最多 2
 
 ### 4.2 较旧的等待者把认领交还给自己的进程
 
-对较旧等待者的检查照常进行，直到保留之前：读取重提供，投递请求，读取认领候选。当它遇到一个该轮询者能够服务的候选时，不保留任何东西，立即应答这个轮询。应答不带 claim，只带同一次检查投递的请求。服务预检（`servesClaim`）仍在做出这个决定之前运行，因此这个 Harness 永远接不了的候选不会结束它的轮询；认领 load 不会被构建。
+对较旧等待者的检查照常进行，直到保留之前：读取重提供和认领候选。当它遇到一个该轮询者能够服务的候选时，不保留任何东西，立即应答这个轮询。应答不带 claim，只带同一次检查投递的请求。服务预检（`servesClaim`）仍在做出这个决定之前运行，因此这个 Harness 永远接不了的候选不会结束它的轮询；认领 load 不会被构建。
 
 活着的 Harness 把不含 claim 的应答视为没有新东西，立即再次轮询。那次轮询是新鲜的，它的第一次检查通过正常路径完成认领，只构建一次 load。死进程永远不会再轮询，因此不会为它保留任何东西，候选对所有副本上的所有活等待者保持可用。
 
@@ -104,7 +104,7 @@ Hosted Harness 通过长轮询领取工作：它请 Java 把轮询挂起最多 2
 ## 7. 受影响的文件
 
 - `packages/managed-agent-server/control-plane/src/main/java/com/alibaba/qwen/code/managedagent/session/HarnessWorkPoll.java`：等待者的到达时间和首次检查标记、保留前的新鲜度规则，以及供测试注入的单调时钟。
-- 在 `HarnessWorkPollTest` 旁新增一个同级测试类（该文件已超过 1,000 行）。
+- `HarnessWorkPollFreshClaimTest`：`HarnessWorkPollTest` 的同级新测试类（该文件已超过 1,000 行）。
 - `packages/managed-agent-server/verification/src/test/java/com/alibaba/qwen/code/managedagent/HostedAutomationFaultGatesIT.java`：settled-crash 用例断言其新 Session 的 placement epoch 在创建期间恰好变化一次。
 - `docs/design/2026-11-27-managed-harness-pull-released-sessions.md` 及其 `.zh-CN.md`：在 §4 第 4 步加一行修订说明，链接到本文。
 
