@@ -56,7 +56,9 @@ export function ContextUsagePanel({
   notices?: ReactNode;
 }) {
   const { t } = useI18n();
-  const feedbackId = `${useId()}-compression-feedback`;
+  const id = useId();
+  const feedbackId = `${id}-compression-feedback`;
+  const disabledReasonId = `${id}-compression-disabled-reason`;
   const [status, setStatus] = useState<ContextUsageReading | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<false | 'transient' | 'hard'>(false);
@@ -295,7 +297,7 @@ export function ContextUsagePanel({
                 size="sm"
                 disabled={!liveControls?.canCompress || loading}
                 aria-describedby={
-                  disabledReasonVisible ? feedbackId : undefined
+                  disabledReasonVisible ? disabledReasonId : undefined
                 }
                 onClick={() => void liveControls?.compress()}
               >
@@ -310,6 +312,7 @@ export function ContextUsagePanel({
         disabledReasonVisible) && (
         <ContextCompressionFeedback
           id={feedbackId}
+          disabledReasonId={disabledReasonId}
           controls={liveControls}
           showResult={showCompressionResult}
           className={styles.feedback}

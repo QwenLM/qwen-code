@@ -71,7 +71,7 @@ function render(
 }
 
 describe('ContextCompressionFeedback', () => {
-  it('ticks elapsed seconds only while compressing and cleans the interval up', () => {
+  it('ticks elapsed seconds outside the live region and keeps one live node through settle', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-14T00:00:00.000Z'));
     const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval');
@@ -87,12 +87,17 @@ describe('ContextCompressionFeedback', () => {
       'true',
     );
     expect(container.querySelector('[role="status"]')?.textContent).toBe(
-      'Compressing context… 0s',
+      'Compressing context…',
     );
+    expect(container.textContent).toBe('Compressing context… 0s');
+    const liveNode = container.querySelector('[role="status"]')!;
     act(() => vi.advanceTimersByTime(5_000));
     expect(container.querySelector('[role="status"]')?.textContent).toBe(
-      'Compressing context… 5s',
+      'Compressing context…',
     );
+    expect(container.textContent).toBe('Compressing context… 5s');
+    expect(container.querySelector('[role="status"]')).toBe(liveNode);
+
     rerender({
       controls: {
         compressing: false,
@@ -100,6 +105,8 @@ describe('ContextCompressionFeedback', () => {
         result: { kind: 'failed' },
       },
     });
+    expect(container.querySelector('[role="alert"]')).toBe(liveNode);
+    expect(liveNode.textContent).toBe('Compression failed. You can try again.');
     expect(clearIntervalSpy).toHaveBeenCalled();
     const calls = clearIntervalSpy.mock.calls.length;
     act(() => vi.advanceTimersByTime(5_000));
@@ -122,19 +129,49 @@ describe('ContextCompressionFeedback', () => {
     expect(clearIntervalSpy.mock.calls.length).toBeGreaterThan(calls);
   });
 
-  it('starts its fallback clock when a compressing backend has no startedAt', () => {
+  it('renders untimed progress without inventing a clock when startedAt is absent', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-14T00:00:00.000Z'));
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
     const { container } = render({
       controls: { compressing: true, canCompress: false },
     });
     expect(container.querySelector('[role="status"]')?.textContent).toBe(
-      'Compressing context… 0s',
+      'Compressing context…',
     );
+    expect(container.textContent).toBe('Compressing context…');
+    expect(setIntervalSpy).not.toHaveBeenCalled();
     act(() => vi.advanceTimersByTime(2_000));
-    expect(container.querySelector('[role="status"]')?.textContent).toBe(
-      'Compressing context… 2s',
-    );
+    expect(container.textContent).toBe('Compressing context…');
+  });
+
+  it('shows elapsed from a start time that predates mount and restarts each run at zero', () => {
+    vi.useFakeTimers();
+    const base = new Date('2026-12-14T00:00:00.000Z').getTime();
+    vi.setSystemTime(base);
+    const { container, rerender } = render({
+      controls: {
+        compressing: true,
+        canCompress: false,
+        startedAt: base - 40_000,
+      },
+    });
+    expect(container.textContent).toBe('Compressing context… 40s');
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(container.textContent).toBe('Compressing context… 41s');
+
+    rerender({ controls: { compressing: false, canCompress: true } });
+    vi.setSystemTime(base + 50_000);
+    rerender({
+      controls: {
+        compressing: true,
+        canCompress: false,
+        startedAt: base + 50_000,
+      },
+    });
+    expect(container.textContent).toBe('Compressing context… 0s');
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(container.textContent).toBe('Compressing context… 1s');
   });
 
   it('shows a before/after comparison with released tokens in each locale', () => {
@@ -188,7 +225,7 @@ describe('ContextCompressionFeedback', () => {
         afterTokens: 21_500,
         contextWindow: 100_000,
       },
-      'Compressed: 80k → 21.5k tokens',
+      'Compressed: 80.0k → 21.5k tokens',
     ],
     [
       'changed context window',
@@ -202,6 +239,17 @@ describe('ContextCompressionFeedback', () => {
       },
       'Compressed: 338 → 60 tokens',
     ],
+    [
+      'promotes rounded k to M',
+      {
+        kind: 'completed' as const,
+        usage: usage(100_000, 100_000),
+        beforeTokens: 999_999,
+        afterTokens: 100_000,
+        contextWindow: 100_000,
+      },
+      'Compressed: 1.0M → 100.0k tokens',
+    ],
   ])(
     'degrades completed feedback without negative release: %s',
     (_, result, text) => {
@@ -212,10 +260,11 @@ describe('ContextCompressionFeedback', () => {
         text,
       );
       expect(container.textContent).not.toContain('-');
+      expect(container.textContent).not.toContain('1000k');
     },
   );
 
-  it('shows a concise failure reason and retries in place', () => {
+  it('shows a concise failure reason, retries in place, and keeps focus out of body', () => {
     const compress = vi.fn().mockResolvedValue(undefined);
     const { container, rerender } = render({
       controls: {
@@ -231,8 +280,13 @@ describe('ContextCompressionFeedback', () => {
     const retry = Array.from(container.querySelectorAll('button')).find(
       (button) => button.textContent === 'Retry',
     )!;
+    retry.focus();
     act(() => retry.click());
     expect(compress).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(
+      container.querySelector('[data-context-compression-feedback]'),
+    );
+    expect(document.activeElement).not.toBe(document.body);
 
     rerender({
       controls: {
@@ -259,22 +313,64 @@ describe('ContextCompressionFeedback', () => {
     );
   });
 
-  it('renders precise disabled reasons only when idle and hides dismissed results', () => {
+  it('keeps refresh failures as alerts without retry and maps non-alert outcomes', () => {
+    const refreshFailed = render({
+      controls: {
+        compressing: false,
+        canCompress: true,
+        compress: vi.fn().mockResolvedValue(undefined),
+        result: { kind: 'refreshFailed' },
+      },
+    });
+    expect(
+      refreshFailed.container.querySelector('[role="alert"]')?.textContent,
+    ).toBe(
+      'Compression completed, but usage could not be refreshed. Use Refresh to retry.',
+    );
+    expect(refreshFailed.container.querySelector('button')).toBeNull();
+
+    for (const [kind, text] of [
+      ['cancelled', 'Cancellation requested. Refresh to check current usage.'],
+      [
+        'interrupted',
+        'Connection changed during compression. Refresh to check current usage.',
+      ],
+      ['noop', 'No compression needed.'],
+    ] as const) {
+      const { container } = render({
+        controls: { compressing: false, result: { kind } },
+      });
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      expect(container.querySelector('[role="status"]')?.textContent).toBe(
+        text,
+      );
+    }
+  });
+
+  it('renders precise disabled reasons only when idle, with their own described id', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-14T00:00:00.000Z'));
     const { container, rerender } = render({
+      disabledReasonId: 'reason-1',
       controls: {
         compressing: false,
         canCompress: false,
         disabledReason: 'unsupported',
       },
     });
-    expect(
-      container.querySelector('[data-context-compression-disabled-reason]')
-        ?.textContent,
-    ).toBe('This backend does not support compressing context.');
+    const reason = container.querySelector(
+      '[data-context-compression-disabled-reason]',
+    );
+    expect(reason?.id).toBe('reason-1');
+    expect(reason?.textContent).toBe(
+      'This backend does not support compressing context.',
+    );
 
     rerender({
+      disabledReasonId: 'reason-1',
       controls: {
         compressing: true,
+        startedAt: Date.now(),
         canCompress: false,
         disabledReason: 'unsupported',
       },
@@ -283,15 +379,17 @@ describe('ContextCompressionFeedback', () => {
       container.querySelector('[data-context-compression-disabled-reason]'),
     ).toBeNull();
     expect(container.querySelector('[role="status"]')?.textContent).toBe(
-      'Compressing context… 0s',
+      'Compressing context…',
     );
+    expect(container.textContent).toBe('Compressing context… 0s');
 
     rerender({
       showResult: false,
+      disabledReasonId: 'reason-1',
       controls: {
         compressing: false,
         canCompress: false,
-        disabledReason: 'goal_blocked',
+        disabledReason: 'goal_loading',
         result: { kind: 'failed' },
       },
     });
@@ -299,6 +397,6 @@ describe('ContextCompressionFeedback', () => {
     expect(
       container.querySelector('[data-context-compression-disabled-reason]')
         ?.textContent,
-    ).toBe('A Goal is active. Pause or finish it before compressing context.');
+    ).toBe('Loading the Goal state. Wait before compressing context.');
   });
 });

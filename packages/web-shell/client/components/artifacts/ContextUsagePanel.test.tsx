@@ -161,7 +161,7 @@ describe('ContextUsagePanel', () => {
     expect(refresh(container).disabled).toBe(true);
     expect(button.parentElement?.title).toBe('');
     expect(container.querySelector('[role="status"]')?.textContent).toBe(
-      'Compressing context… 0s',
+      'Compressing context…',
     );
     const updated = fixture();
     updated.usage.totalTokens = 30;

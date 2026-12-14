@@ -482,6 +482,33 @@ describe('handleSlashCommand', () => {
     );
   });
 
+  it('passes the abort signal to built-in compress commands', async () => {
+    const mockCommand = {
+      name: 'compress',
+      description: 'Compress context',
+      kind: CommandKind.BUILT_IN,
+      supportedModes: ['non_interactive', 'acp'] as const,
+      action: vi.fn().mockResolvedValue({
+        type: 'message',
+        messageType: 'info',
+        content: 'ok',
+      }),
+    };
+    mockGetCommands.mockReturnValue([mockCommand]);
+
+    await handleSlashCommand(
+      '/compress',
+      abortController,
+      mockConfig,
+      mockSettings,
+    );
+
+    expect(mockCommand.action).toHaveBeenCalledWith(
+      expect.objectContaining({ abortSignal: abortController.signal }),
+      '',
+    );
+  });
+
   it('returns canonical goal_control for a non-interactive create', async () => {
     mockGetCommands.mockReturnValue([goalCommand]);
 

@@ -18,8 +18,8 @@ export const CONTEXT_COMPRESSION_UX_MESSAGES_EN: Record<
   string,
   ContextCompressionUxMessage
 > = {
-  'contextCompressionUx.compressingElapsed': (v) =>
-    `Compressing context… ${v?.seconds ?? 0}s`,
+  'contextCompressionUx.compressing': 'Compressing context…',
+  'contextCompressionUx.elapsedSeconds': (v) => `${v?.seconds ?? 0}s`,
   'contextCompressionUx.cancel': 'Cancel compression',
   'contextCompressionUx.cancelling': 'Cancelling…',
   'contextCompressionUx.retry': 'Retry',
@@ -39,6 +39,10 @@ export const CONTEXT_COMPRESSION_UX_MESSAGES_EN: Record<
     'A turn is running. Wait for it to finish before compressing context.',
   'contextCompressionUx.disabled.write_blocked':
     'A pending change blocks writes. Resolve it before compressing context.',
+  'contextCompressionUx.disabled.commands_loading':
+    'Loading available commands. Wait before compressing context.',
+  'contextCompressionUx.disabled.goal_loading':
+    'Loading the Goal state. Wait before compressing context.',
   'contextCompressionUx.disabled.goal_blocked':
     'A Goal is active. Pause or finish it before compressing context.',
   'contextCompressionUx.disabled.unsupported':
@@ -49,8 +53,8 @@ export const CONTEXT_COMPRESSION_UX_MESSAGES_ZH: Record<
   string,
   ContextCompressionUxMessage
 > = {
-  'contextCompressionUx.compressingElapsed': (v) =>
-    `正在压缩上下文… ${v?.seconds ?? 0}s`,
+  'contextCompressionUx.compressing': '正在压缩上下文…',
+  'contextCompressionUx.elapsedSeconds': (v) => `${v?.seconds ?? 0}s`,
   'contextCompressionUx.cancel': '取消压缩',
   'contextCompressionUx.cancelling': '正在取消…',
   'contextCompressionUx.retry': '重试',
@@ -70,6 +74,10 @@ export const CONTEXT_COMPRESSION_UX_MESSAGES_ZH: Record<
     '当前轮次仍在进行，请等待结束后再压缩上下文。',
   'contextCompressionUx.disabled.write_blocked':
     '有未处理的写入变更被阻止，请先处理后再压缩上下文。',
+  'contextCompressionUx.disabled.commands_loading':
+    '正在加载可用命令，请稍后再压缩上下文。',
+  'contextCompressionUx.disabled.goal_loading':
+    '正在加载 Goal 状态，请稍后再压缩上下文。',
   'contextCompressionUx.disabled.goal_blocked':
     '当前 Goal 正在运行，请先暂停或完成后再压缩上下文。',
   'contextCompressionUx.disabled.unsupported': '此后端不支持压缩上下文。',
@@ -79,8 +87,8 @@ export const CONTEXT_COMPRESSION_UX_MESSAGES_ZH_TW: Record<
   string,
   ContextCompressionUxMessage
 > = {
-  'contextCompressionUx.compressingElapsed': (v) =>
-    `正在壓縮上下文… ${v?.seconds ?? 0}s`,
+  'contextCompressionUx.compressing': '正在壓縮上下文…',
+  'contextCompressionUx.elapsedSeconds': (v) => `${v?.seconds ?? 0}s`,
   'contextCompressionUx.cancel': '取消壓縮',
   'contextCompressionUx.cancelling': '正在取消…',
   'contextCompressionUx.retry': '重試',
@@ -100,6 +108,10 @@ export const CONTEXT_COMPRESSION_UX_MESSAGES_ZH_TW: Record<
     '目前輪次仍在進行，請等待結束後再壓縮上下文。',
   'contextCompressionUx.disabled.write_blocked':
     '有未處理的寫入變更被封鎖，請先處理後再壓縮上下文。',
+  'contextCompressionUx.disabled.commands_loading':
+    '正在載入可用指令，請稍後再壓縮上下文。',
+  'contextCompressionUx.disabled.goal_loading':
+    '正在載入 Goal 狀態，請稍後再壓縮上下文。',
   'contextCompressionUx.disabled.goal_blocked':
     '目前 Goal 正在執行，請先暫停或完成後再壓縮上下文。',
   'contextCompressionUx.disabled.unsupported': '此後端不支援壓縮上下文。',
@@ -109,8 +121,8 @@ export const CONTEXT_COMPRESSION_UX_MESSAGES_RU: Record<
   string,
   ContextCompressionUxMessage
 > = {
-  'contextCompressionUx.compressingElapsed': (v) =>
-    `Сжатие контекста… ${v?.seconds ?? 0} с`,
+  'contextCompressionUx.compressing': 'Сжатие контекста…',
+  'contextCompressionUx.elapsedSeconds': (v) => `${v?.seconds ?? 0} с`,
   'contextCompressionUx.cancel': 'Отменить сжатие',
   'contextCompressionUx.cancelling': 'Отмена…',
   'contextCompressionUx.retry': 'Повторить',
@@ -130,6 +142,10 @@ export const CONTEXT_COMPRESSION_UX_MESSAGES_RU: Record<
     'Идёт ход. Дождитесь его завершения перед сжатием контекста.',
   'contextCompressionUx.disabled.write_blocked':
     'Ожидающее изменение блокирует запись. Устраните его перед сжатием контекста.',
+  'contextCompressionUx.disabled.commands_loading':
+    'Загружаются доступные команды. Подождите перед сжатием контекста.',
+  'contextCompressionUx.disabled.goal_loading':
+    'Загружается состояние Goal. Подождите перед сжатием контекста.',
   'contextCompressionUx.disabled.goal_blocked':
     'Активна цель Goal. Приостановите или завершите её перед сжатием контекста.',
   'contextCompressionUx.disabled.unsupported':
@@ -140,8 +156,8 @@ export const CONTEXT_COMPRESSION_UX_MESSAGES_AR: Record<
   string,
   ContextCompressionUxMessage
 > = {
-  'contextCompressionUx.compressingElapsed': (v) =>
-    `جارٍ ضغط السياق… ${v?.seconds ?? 0} ث`,
+  'contextCompressionUx.compressing': 'جارٍ ضغط السياق…',
+  'contextCompressionUx.elapsedSeconds': (v) => `${v?.seconds ?? 0} ث`,
   'contextCompressionUx.cancel': 'إلغاء الضغط',
   'contextCompressionUx.cancelling': 'جارٍ الإلغاء…',
   'contextCompressionUx.retry': 'إعادة المحاولة',
@@ -161,6 +177,10 @@ export const CONTEXT_COMPRESSION_UX_MESSAGES_AR: Record<
     'هناك دور قيد التشغيل. انتظر حتى ينتهي قبل ضغط السياق.',
   'contextCompressionUx.disabled.write_blocked':
     'هناك تغيير معلّق يحجب الكتابة. عالجه قبل ضغط السياق.',
+  'contextCompressionUx.disabled.commands_loading':
+    'جارٍ تحميل الأوامر المتاحة. انتظر قبل ضغط السياق.',
+  'contextCompressionUx.disabled.goal_loading':
+    'جارٍ تحميل حالة Goal. انتظر قبل ضغط السياق.',
   'contextCompressionUx.disabled.goal_blocked':
     'هناك هدف Goal نشط. أوقفه أو أكمله قبل ضغط السياق.',
   'contextCompressionUx.disabled.unsupported': 'هذا الخادم لا يدعم ضغط السياق.',

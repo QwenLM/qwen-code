@@ -118,12 +118,56 @@ describe('ContextUsagePopover compression feedback', () => {
       (button) => button.textContent === 'Compress context',
     )!;
     expect(compress.disabled).toBe(true);
-    expect(compress.getAttribute('aria-describedby')).toBe(
-      card.querySelector('[data-context-compression-feedback]')?.id,
+    const reason = card.querySelector<HTMLElement>(
+      '[data-context-compression-disabled-reason]',
+    )!;
+    expect(compress.getAttribute('aria-describedby')).toBe(reason.id);
+    expect(card.querySelector(`[id="${reason.id}"]`)?.textContent).toBe(
+      'A turn is running. Wait for it to finish before compressing context.',
     );
     expect(compress.parentElement?.title).toBe(
       'A turn is running. Wait for it to finish before compressing context.',
     );
+  });
+
+  it('describes the disabled button from the reason paragraph alone when a result is still shown', async () => {
+    const compress = vi.fn().mockResolvedValue(undefined);
+    const h = await mount({
+      canCompress: true,
+      compressing: false,
+      compress,
+    });
+    await h.open();
+    const failedResult = {
+      kind: 'failed' as const,
+      message: 'Provider down',
+    };
+    await h.update({
+      canCompress: true,
+      compressing: false,
+      compress,
+      result: failedResult,
+    });
+    await h.update({
+      canCompress: false,
+      disabledReason: 'busy',
+      compressing: false,
+      compress,
+      result: failedResult,
+    });
+    const card = h.card()!;
+    expect(card.querySelector('[role="alert"]')).not.toBeNull();
+    const reason = card.querySelector<HTMLElement>(
+      '[data-context-compression-disabled-reason]',
+    )!;
+    expect(reason.textContent).toBe(
+      'A turn is running. Wait for it to finish before compressing context.',
+    );
+    const compressButton = buttons(card).find(
+      (button) => button.textContent === 'Compress context',
+    )!;
+    expect(compressButton.getAttribute('aria-describedby')).toBe(reason.id);
+    expect(card.querySelector(`[id="${reason.id}"]`)).toBe(reason);
   });
 
   it('offers in-place cancel for daemon compression and a compact disabled state otherwise', async () => {
@@ -141,8 +185,11 @@ describe('ContextUsagePopover compression feedback', () => {
     await h.open();
     let card = h.card()!;
     expect(card.querySelector('[role="status"]')?.textContent).toBe(
-      'Compressing context… 0s',
+      'Compressing context…',
     );
+    expect(
+      card.querySelector('[data-context-compression-feedback]')?.textContent,
+    ).toBe('Compressing context… 0s');
     const cancelButton = buttons(card).find(
       (button) => button.textContent === 'Cancel compression',
     )!;

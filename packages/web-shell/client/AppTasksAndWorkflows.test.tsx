@@ -1975,6 +1975,12 @@ describe('App session callbacks', () => {
   });
 
   it('opens details and compresses through the composer with the header entry hidden', async () => {
+    const usageConnection = mockConnection as typeof mockConnection & {
+      tokenCount?: number;
+      contextWindow?: number;
+    };
+    usageConnection.tokenCount = 338;
+    usageConnection.contextWindow = 1000;
     mockConnection.commands = [
       { name: 'compress', description: '', source: 'builtin-command' },
     ];

@@ -287,7 +287,7 @@ for (const theme of ['light', 'dark']) {
       }),
     );
     await expect(panel).toContainText(
-      'Compressed: 64.0% → 20.0% (released 44k tokens)',
+      'Compressed: 64.0% → 20.0% (released 44.0k tokens)',
     );
     await expect(panel.getByRole('status')).toHaveCSS('color', feedbackColor);
     await expect(hover.getByRole('status')).toHaveCSS('color', feedbackColor);
@@ -295,7 +295,7 @@ for (const theme of ['light', 'dark']) {
     await expect(ring).toHaveAttribute('aria-label', '20.0% context used');
     await expect(hover).toContainText('20,000 tokens');
     await expect(hover).toContainText(
-      'Compressed: 64.0% → 20.0% (released 44k tokens)',
+      'Compressed: 64.0% → 20.0% (released 44.0k tokens)',
     );
     await expect(panel).toContainText('Remaining 80.0k');
     await expect(historical.locator('[class*="percentage"]')).toHaveText(

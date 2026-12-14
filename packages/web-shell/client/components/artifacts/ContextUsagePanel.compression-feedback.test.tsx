@@ -98,18 +98,54 @@ describe('ContextUsagePanel compression feedback', () => {
     });
     const compress = buttonByText(h.host, 'Compress context')!;
     expect(compress.disabled).toBe(true);
-    const feedback = h.host.querySelector(
-      '[data-context-compression-feedback]',
+    const reason = h.host.querySelector<HTMLElement>(
+      '[data-context-compression-disabled-reason]',
+    )!;
+    expect(compress.getAttribute('aria-describedby')).toBe(reason.id);
+    expect(h.host.querySelector(`[id="${reason.id}"]`)?.textContent).toBe(
+      'A pending change blocks writes. Resolve it before compressing context.',
     );
-    expect(compress.getAttribute('aria-describedby')).toBe(feedback?.id);
-    expect(
-      h.host.querySelector('[data-context-compression-disabled-reason]')
-        ?.textContent,
-    ).toBe(
+    expect(reason.textContent).toBe(
       'A pending change blocks writes. Resolve it before compressing context.',
     );
     expect(compress.parentElement?.title).toBe(
       'A pending change blocks writes. Resolve it before compressing context.',
+    );
+  });
+
+  it('describes the disabled button from the reason paragraph alone beside a result', async () => {
+    const compress = vi.fn().mockResolvedValue(undefined);
+    const h = await mount({
+      canCompress: true,
+      compressing: false,
+      compress,
+    });
+    const failedResult = {
+      kind: 'failed' as const,
+      message: 'Provider down',
+    };
+    await h.rerender({
+      canCompress: true,
+      compressing: false,
+      compress,
+      result: failedResult,
+    });
+    await h.rerender({
+      canCompress: false,
+      disabledReason: 'goal_blocked',
+      compressing: false,
+      compress,
+      result: failedResult,
+    });
+    expect(h.host.querySelector('[role="alert"]')).not.toBeNull();
+    const reason = h.host.querySelector<HTMLElement>(
+      '[data-context-compression-disabled-reason]',
+    )!;
+    const compressButton = buttonByText(h.host, 'Compress context')!;
+    expect(compressButton.getAttribute('aria-describedby')).toBe(reason.id);
+    expect(h.host.querySelector(`[id="${reason.id}"]`)).toBe(reason);
+    expect(reason.textContent).toBe(
+      'A Goal is active. Pause or finish it before compressing context.',
     );
   });
 
@@ -126,8 +162,11 @@ describe('ContextUsagePanel compression feedback', () => {
       compress,
     });
     expect(h.host.querySelector('[role="status"]')?.textContent).toBe(
-      'Compressing context… 0s',
+      'Compressing context…',
     );
+    expect(
+      h.host.querySelector('[data-context-compression-feedback]')?.textContent,
+    ).toBe('Compressing context… 0s');
     const cancelButton = buttonByText(h.host, 'Cancel compression')!;
     expect(cancelButton.disabled).toBe(false);
     expect(buttonByText(h.host, 'Compressing…')).toBeUndefined();

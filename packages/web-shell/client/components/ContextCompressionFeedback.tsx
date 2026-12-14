@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { LoaderCircleIcon } from 'lucide-react';
 import type { ContextCompressionControls } from '../hooks/useContextUsageControls';
 import { useI18n } from '../i18n';
+import { formatContextTokens } from '../utils/formatTokenCount';
 import { contextCompressionDisabledReasonMessageKey } from './context-compression-ux-messages';
 import { Button } from './ui/button';
 
@@ -12,28 +13,9 @@ type FeedbackControls = Pick<
   Partial<
     Pick<
       ContextCompressionControls,
-      | 'canCompress'
-      | 'disabledReason'
-      | 'startedAt'
-      | 'canCancel'
-      | 'cancelling'
-      | 'cancel'
-      | 'compress'
+      'canCompress' | 'disabledReason' | 'startedAt' | 'compress'
     >
   >;
-
-function formatCompactTokens(tokens: number): string {
-  const rounded = Math.round(tokens);
-  if (rounded >= 1_000_000) {
-    const value = Math.round((rounded / 1_000_000) * 10) / 10;
-    return `${Number.isInteger(value) ? value.toFixed(0) : value.toFixed(1)}M`;
-  }
-  if (rounded >= 1_000) {
-    const value = Math.round((rounded / 1_000) * 10) / 10;
-    return `${Number.isInteger(value) ? value.toFixed(0) : value.toFixed(1)}k`;
-  }
-  return String(rounded);
-}
 
 function formatPercentage(tokens: number, contextWindow: number): string {
   return `${((tokens / contextWindow) * 100).toFixed(1)}%`;
@@ -48,35 +30,36 @@ export function ContextCompressionFeedback({
   className,
   showResult = true,
   id,
+  disabledReasonId,
 }: {
   controls?: FeedbackControls;
   className?: string;
   showResult?: boolean;
   id?: string;
+  disabledReasonId?: string;
 }) {
   const { t } = useI18n();
+  const feedbackRef = useRef<HTMLDivElement>(null);
   const compressing = Boolean(controls?.compressing);
   const result = showResult ? controls?.result : undefined;
-  const [elapsed, setElapsed] = useState(0);
-  const fallbackStartedAt = useRef<number | undefined>(undefined);
+  const startedAt =
+    typeof controls?.startedAt === 'number' &&
+    Number.isFinite(controls.startedAt)
+      ? controls.startedAt
+      : undefined;
+  const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
-    if (!compressing) {
-      fallbackStartedAt.current = undefined;
-      setElapsed(0);
-      return;
-    }
-    const startedAt =
-      typeof controls?.startedAt === 'number' &&
-      Number.isFinite(controls.startedAt)
-        ? controls.startedAt
-        : (fallbackStartedAt.current ??= Date.now());
-    setElapsed(elapsedSeconds(startedAt, Date.now()));
-    const timer = setInterval(() => {
-      setElapsed(elapsedSeconds(startedAt, Date.now()));
-    }, 1000);
+    if (!compressing || startedAt === undefined) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [compressing, controls?.startedAt]);
+  }, [compressing, startedAt]);
+
+  const elapsed =
+    compressing && startedAt !== undefined
+      ? elapsedSeconds(startedAt, now)
+      : undefined;
 
   const disabledReasonKey =
     !compressing && controls && !controls.canCompress && controls.disabledReason
@@ -108,39 +91,41 @@ export function ContextCompressionFeedback({
           ? t('contextCompressionUx.completedComparison', {
               from: formatPercentage(beforeTokens, beforeWindow),
               to: formatPercentage(afterTokens, afterWindow),
-              tokens: formatCompactTokens(beforeTokens - afterTokens),
+              tokens: formatContextTokens(beforeTokens - afterTokens),
             })
           : t('contextCompressionUx.completedTokens', {
-              from: formatCompactTokens(beforeTokens),
-              to: formatCompactTokens(afterTokens),
+              from: formatContextTokens(beforeTokens),
+              to: formatContextTokens(afterTokens),
             });
     } else {
       completedText = t('contextUsage.compressed');
     }
   }
 
-  const resultText = compressing
-    ? t('contextCompressionUx.compressingElapsed', { seconds: elapsed })
-    : !result
-      ? undefined
-      : result.kind === 'completed'
-        ? completedText
-        : result.kind === 'compressed'
-          ? t('contextUsage.compressedUnknown')
-          : result.kind === 'noop'
-            ? t('contextCompression.noop')
-            : result.kind === 'cancelled'
-              ? t('contextUsage.compressCancelled')
-              : result.kind === 'interrupted'
-                ? t('contextUsage.compressInterrupted')
-                : result.kind === 'refreshFailed'
-                  ? t('contextUsage.compressRefreshFailed')
-                  : result.kind === 'failed' && result.message
-                    ? t('contextCompressionUx.failedWithMessage', {
-                        message: result.message,
-                      })
-                    : t('contextUsage.compressFailed');
+  const resultText = !result
+    ? undefined
+    : result.kind === 'completed'
+      ? completedText
+      : result.kind === 'compressed'
+        ? t('contextUsage.compressedUnknown')
+        : result.kind === 'noop'
+          ? t('contextCompression.noop')
+          : result.kind === 'cancelled'
+            ? t('contextUsage.compressCancelled')
+            : result.kind === 'interrupted'
+              ? t('contextUsage.compressInterrupted')
+              : result.kind === 'refreshFailed'
+                ? t('contextUsage.compressRefreshFailed')
+                : result.kind === 'failed' && result.message
+                  ? t('contextCompressionUx.failedWithMessage', {
+                      message: result.message,
+                    })
+                  : t('contextUsage.compressFailed');
 
+  const statusText = compressing
+    ? t('contextCompressionUx.compressing')
+    : resultText;
+  const hasStatus = compressing || resultText !== undefined;
   const alert =
     !compressing &&
     (result?.kind === 'failed' || result?.kind === 'refreshFailed');
@@ -151,24 +136,45 @@ export function ContextCompressionFeedback({
     typeof controls?.compress === 'function';
 
   return (
-    <div id={id} className={className} data-context-compression-feedback="">
-      {compressing ? (
-        <div className="flex items-center gap-1.5">
-          <LoaderCircleIcon
-            aria-hidden="true"
-            className="size-3.5 shrink-0 animate-spin motion-reduce:animate-none"
-          />
-          <span role="status" className="tabular-nums">
-            {resultText}
-          </span>
-        </div>
-      ) : resultText ? (
+    <div
+      ref={feedbackRef}
+      id={id}
+      tabIndex={-1}
+      className={className}
+      data-context-compression-feedback=""
+    >
+      {hasStatus && (
         <div className="flex flex-wrap items-center gap-2">
           <span
-            role={alert ? 'alert' : 'status'}
-            className={alert ? 'text-destructive' : undefined}
+            aria-hidden="true"
+            className={
+              compressing
+                ? 'inline-flex size-3.5 shrink-0 items-center justify-center'
+                : 'hidden'
+            }
           >
-            {resultText}
+            {compressing && (
+              <LoaderCircleIcon
+                aria-hidden="true"
+                className="size-3.5 animate-spin motion-reduce:animate-none"
+              />
+            )}
+          </span>
+          <span>
+            <span
+              role={alert ? 'alert' : 'status'}
+              className={alert ? 'text-destructive' : undefined}
+            >
+              {statusText}
+            </span>
+            {compressing && elapsed !== undefined && (
+              <span aria-hidden="true" className="tabular-nums">
+                {' '}
+                {t('contextCompressionUx.elapsedSeconds', {
+                  seconds: elapsed,
+                })}
+              </span>
+            )}
           </span>
           {canRetry && (
             <Button
@@ -176,15 +182,18 @@ export function ContextCompressionFeedback({
               variant="outline"
               size="sm"
               className="h-6 px-2 text-xs"
-              onClick={() => void controls?.compress?.()}
+              onClick={() => {
+                feedbackRef.current?.focus();
+                void controls?.compress?.();
+              }}
             >
               {t('contextCompressionUx.retry')}
             </Button>
           )}
         </div>
-      ) : null}
+      )}
       {disabledReasonKey && (
-        <p data-context-compression-disabled-reason="">
+        <p id={disabledReasonId} data-context-compression-disabled-reason="">
           {t(disabledReasonKey)}
         </p>
       )}

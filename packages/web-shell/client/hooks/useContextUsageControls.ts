@@ -19,6 +19,8 @@ export type ContextCompressionDisabledReason =
   | 'catching_up'
   | 'busy'
   | 'write_blocked'
+  | 'commands_loading'
+  | 'goal_loading'
   | 'goal_blocked'
   | 'unsupported';
 
@@ -116,21 +118,27 @@ export function useContextUsageControls({
         command.name === 'compress' && command.source === 'builtin-command',
     ) === true;
   const unavailableReason: ContextCompressionDisabledReason | undefined =
-    connection.status !== 'connected'
-      ? 'disconnected'
-      : connection.loadingTranscript
-        ? 'loading'
-        : connection.catchingUp
-          ? 'catching_up'
-          : busy
-            ? 'busy'
-            : writeBlocked
-              ? 'write_blocked'
-              : isGoalGateBlocked(connection)
-                ? 'goal_blocked'
-                : !supportsCompressCommand
-                  ? 'unsupported'
-                  : undefined;
+    !supportsContextUsage || !connection.sessionId
+      ? undefined
+      : connection.status !== 'connected'
+        ? 'disconnected'
+        : connection.loadingTranscript
+          ? 'loading'
+          : connection.catchingUp
+            ? 'catching_up'
+            : busy
+              ? 'busy'
+              : writeBlocked
+                ? 'write_blocked'
+                : !backendCompressContext && connection.commands === undefined
+                  ? 'commands_loading'
+                  : !supportsCompressCommand
+                    ? 'unsupported'
+                    : connection.goalState == null
+                      ? 'goal_loading'
+                      : isGoalGateBlocked(connection)
+                        ? 'goal_blocked'
+                        : undefined;
   const available =
     supportsContextUsage &&
     Boolean(connection.sessionId) &&

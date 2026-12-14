@@ -630,7 +630,7 @@ describe('ContextUsagePopover', () => {
     expect(compress.disabled).toBe(true);
     expect(compress.parentElement?.title).toBe('');
     expect(h.card!.querySelector('[role="status"]')?.textContent).toBe(
-      'Compressing context… 0s',
+      'Compressing context…',
     );
     await act(async () => compress.click());
     expect(h.compress).not.toHaveBeenCalled();

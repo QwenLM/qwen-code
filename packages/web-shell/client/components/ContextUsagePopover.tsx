@@ -52,6 +52,7 @@ export function ContextUsagePopover({
   const known = observedKnown ?? (tokenCount > 0 && contextWindow > 0);
   const percentage = known ? (tokenCount / contextWindow) * 100 : 0;
   const feedbackId = `${id}-compression-feedback`;
+  const disabledReasonId = `${id}-compression-disabled-reason`;
   const disabledReason =
     controls && !controls.compressing && !controls.canCompress
       ? controls.disabledReason
@@ -303,6 +304,7 @@ export function ContextUsagePopover({
         {showFeedback && (
           <ContextCompressionFeedback
             id={feedbackId}
+            disabledReasonId={disabledReasonId}
             controls={controls}
             showResult={controls?.result !== dismissedResult}
             className="text-muted-foreground"
@@ -359,7 +361,7 @@ export function ContextUsagePopover({
                     size="sm"
                     disabled={!controls.canCompress}
                     aria-describedby={
-                      disabledReasonVisible ? feedbackId : undefined
+                      disabledReasonVisible ? disabledReasonId : undefined
                     }
                     onClick={() => {
                       if (contentRef.current?.contains(getActiveElement()))

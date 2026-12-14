@@ -187,6 +187,28 @@ describe('useContextUsageControls', () => {
     expect(h.controls.captureOwner().isCurrent()).toBe(true);
   });
 
+  it('captures the pre-compression token and window snapshot before the refresh', async () => {
+    const h = mount();
+    h.update({ tokenCount: 84_200, contextWindow: 100_000 });
+    let operation!: Promise<void>;
+    act(() => {
+      operation = h.controls.compress();
+    });
+    h.update({ tokenCount: 95_000, contextWindow: 120_000 });
+    await act(async () => h.command.resolve({ stopReason: 'end_turn' }));
+    await act(async () => {
+      h.read.resolve(usage());
+      await operation;
+    });
+    expect(h.controls.result).toMatchObject({
+      kind: 'completed',
+      beforeTokens: 84_200,
+      beforeContextWindow: 100_000,
+      afterTokens: 30,
+      contextWindow: 100,
+    });
+  });
+
   it.each(['command', 'reading'])(
     'settles compression after same-session recovery during the %s',
     async (phase) => {

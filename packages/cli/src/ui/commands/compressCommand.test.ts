@@ -188,6 +188,37 @@ describe('compressCommand', () => {
     );
   });
 
+  it('passes the abort signal to compression and stops silently when aborted', async () => {
+    const controller = new AbortController();
+    mockTryCompressChat.mockImplementation(
+      (_promptId: string, _isFinal: boolean, signal?: AbortSignal) =>
+        new Promise((_resolve, reject) => {
+          expect(signal).toBe(controller.signal);
+          signal?.addEventListener('abort', () =>
+            reject(new DOMException('aborted', 'AbortError')),
+          );
+        }),
+    );
+    const ctx = createMockCommandContext({
+      services: context.services,
+      abortSignal: controller.signal,
+    });
+
+    const pending = compressCommand.action!(ctx, '');
+    await Promise.resolve();
+    controller.abort();
+
+    await expect(pending).resolves.toBeUndefined();
+    expect(mockTryCompressChat).toHaveBeenCalledWith(
+      expect.stringMatching(/^compress-\d+$/),
+      true,
+      controller.signal,
+      undefined,
+    );
+    expect(ctx.ui.addItem).not.toHaveBeenCalled();
+    expect(ctx.ui.setPendingItem).toHaveBeenLastCalledWith(null);
+  });
+
   it('should return an error in non-interactive mode for compression failure statuses', async () => {
     const failedResult: ChatCompressionInfo = {
       originalTokenCount: 100000,

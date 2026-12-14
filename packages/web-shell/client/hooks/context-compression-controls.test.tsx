@@ -12,7 +12,10 @@ import type { WebShellBackendCapabilities } from '../customization';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const roots: Root[] = [];
-afterEach(() => act(() => roots.splice(0).forEach((root) => root.unmount())));
+afterEach(() => {
+  act(() => roots.splice(0).forEach((root) => root.unmount()));
+  vi.useRealTimers();
+});
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -160,10 +163,43 @@ describe('useContextUsageControls compression feedback state', () => {
     expect(h.controls.disabledReason).toBe('write_blocked');
 
     h.update({ goalState: undefined }, { writeBlocked: false });
+    expect(h.controls.disabledReason).toBe('goal_loading');
+
+    h.update({ goalState: null });
+    expect(h.controls.disabledReason).toBe('goal_loading');
+
+    h.update({
+      goalState: {
+        v: 2,
+        activity: 'idle',
+        goal: {
+          goalId: 'g1',
+          revision: 1,
+          objective: 'ship it',
+          status: 'active',
+          evidenceCursor: { recordId: null },
+          turnCount: 0,
+          activeTimeMs: 0,
+          createdAt: 0,
+          updatedAt: 0,
+        },
+      },
+    });
     expect(h.controls.disabledReason).toBe('goal_blocked');
+
+    h.update({ commands: [] });
+    expect(h.controls.disabledReason).toBe('unsupported');
 
     h.update({
       goalState: { v: 2, goal: null, activity: 'idle' },
+      commands: undefined,
+    });
+    expect(h.controls.disabledReason).toBe('commands_loading');
+
+    h.update({ commands: [] });
+    expect(h.controls.disabledReason).toBe('unsupported');
+
+    h.update({
       commands: [{ name: 'compress', description: '', source: 'custom' }],
     });
     expect(h.controls.disabledReason).toBe('unsupported');
@@ -177,22 +213,39 @@ describe('useContextUsageControls compression feedback state', () => {
     expect(h.controls.canCompress).toBe(true);
   });
 
+  it('does not crash or report a Goal reason while the session identity is absent', () => {
+    const h = mount({
+      connection: {
+        sessionId: null as unknown as string,
+        goalState: null,
+        commands: undefined,
+      },
+    });
+    expect(h.controls).toBeUndefined();
+  });
+
   it('captures compression start time and before/after token readings', async () => {
+    vi.useFakeTimers();
+    const start = new Date('2026-12-14T00:00:00.000Z').getTime();
+    vi.setSystemTime(start);
     const h = mount();
     let operation!: Promise<void>;
     act(() => {
       operation = h.controls.compress();
     });
-    expect(h.controls.startedAt).toEqual(expect.any(Number));
+    expect(h.controls.startedAt).toBe(start);
     expect(h.controls.canCancel).toBe(true);
     expect(h.controls.cancelling).toBe(false);
     expect(h.controls.disabledReason).toBeUndefined();
     expect(h.controls.compressing).toBe(true);
 
+    act(() => {
+      vi.advanceTimersByTime(5_000);
+    });
     h.update({ tokenCount: 95_000, contextWindow: 120_000 });
     await act(async () => h.command.resolve({ stopReason: 'end_turn' }));
     await act(async () => {
-      h.read.resolve(usage());
+      h.read.resolve(usage(21_500, 120_000));
       await operation;
     });
     expect(h.controls.result).toMatchObject({
@@ -200,8 +253,9 @@ describe('useContextUsageControls compression feedback state', () => {
       beforeTokens: 84_200,
       beforeContextWindow: 100_000,
       afterTokens: 21_500,
-      contextWindow: 100_000,
+      contextWindow: 120_000,
     });
+    expect(h.controls.startedAt).toBe(start);
     expect(h.controls.compressing).toBe(false);
     expect(h.controls.canCancel).toBe(false);
   });
@@ -291,13 +345,49 @@ describe('useContextUsageControls compression feedback state', () => {
     });
   });
 
-  it('keeps custom backend compression non-cancellable', async () => {
+  it('ignores cancel requests before compression, after it settles, and from a previous session', async () => {
+    const idle = mount();
+    await act(async () => idle.controls.cancel!());
+    expect(idle.cancel).not.toHaveBeenCalled();
+
+    const h = mount();
+    let operation!: Promise<void>;
+    act(() => {
+      operation = h.controls.compress();
+    });
+    const previousCancel = h.controls.cancel!;
+    h.update({ sessionId: 'session-b' });
+    await act(async () => {
+      await previousCancel();
+      await h.controls.cancel!();
+    });
+    expect(h.cancel).not.toHaveBeenCalled();
+    await act(async () => {
+      h.command.resolve({ stopReason: 'cancelled' });
+      await operation;
+    });
+
+    const settled = mount();
+    act(() => {
+      operation = settled.controls.compress();
+    });
+    await act(async () => settled.command.resolve({ stopReason: 'cancelled' }));
+    await act(async () => {
+      await operation;
+    });
+    await act(async () => settled.controls.cancel!());
+    expect(settled.cancel).not.toHaveBeenCalled();
+  });
+
+  it('keeps custom backend compression available without a command list and non-cancellable', async () => {
     const backend = deferred<{ outcome: 'compressed' | 'noop' }>();
     const compressContext = vi.fn().mockReturnValue(backend.promise);
     const h = mount({
       backendCapabilities: { contextUsage: true, compressContext },
-      connection: { commands: [] },
+      connection: { commands: undefined },
     });
+    expect(h.controls.canCompress).toBe(true);
+    expect(h.controls.disabledReason).toBeUndefined();
     let operation!: Promise<void>;
     act(() => {
       operation = h.controls.compress();

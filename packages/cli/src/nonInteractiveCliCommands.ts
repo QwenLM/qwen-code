@@ -721,7 +721,7 @@ export const handleSlashCommand = async (
     abortSignal:
       commandToExecute.name === 'advisor' ||
       (commandToExecute.kind === CommandKind.BUILT_IN &&
-        commandToExecute.name === 'memory')
+        ['memory', 'compress', 'summarize'].includes(commandToExecute.name))
         ? abortController.signal
         : undefined,
     ...(sessionHooks?.confirmAction
