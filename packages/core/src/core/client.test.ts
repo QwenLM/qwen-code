@@ -4495,6 +4495,36 @@ describe('Gemini Client (client.ts)', () => {
       );
     });
 
+    it.each([
+      [SessionStartSource.Compact, 1],
+      [SessionStartSource.Clear, 0],
+    ] as const)(
+      'handles pending image reminders across %s',
+      async (source, count) => {
+        const reg = registryMock();
+        const image = { name: ToolNames.IMAGE_GEN };
+        reg.getTool.mockImplementation((name: string) =>
+          name === image.name ? image : bridgeOnly(name),
+        );
+        reg.getFunctionDeclarations.mockReturnValue([image]);
+        await client.setTools();
+        const denial = modelText('image_gen is unavailable.');
+        await client.startChat([denial], source);
+        const addHistory = quietChat();
+        const notices = () =>
+          addHistory.mock.calls.filter(([entry]) =>
+            entry.parts?.[0]?.text?.includes('image_gen is now available'),
+          );
+        await refreshAndRun(SendMessageType.ToolResult);
+        expect(notices()).toHaveLength(0);
+        await runTurn(SendMessageType.Cron);
+        expect(notices()).toHaveLength(count);
+        await runTurn();
+        expect(notices()).toHaveLength(count);
+        expect(client.getHistory()).toContainEqual(denial);
+      },
+    );
+
     it('queues and drains a reminder for newly registered MCP deferred tools', async () => {
       bridgedRegistry(additionTool());
       const setSystemInstructionSpy = vi
@@ -6832,8 +6862,8 @@ describe('Gemini Client (client.ts)', () => {
   describe('tryCompressChatFast', () => {
     let mcTmpDir: string;
 
-    // Real on-disk files so client.ts's `fsPromises.stat(filePath)` succeeds.
-    // `node:fs` is mocked but `node:fs/promises` is not.
+    // Real on-disk files so the disarm path's `fsPromises.stat(filePath)`
+    // succeeds. `node:fs` is mocked but `node:fs/promises` is not.
     beforeEach(async () => {
       mcTmpDir = await mkdtemp(join(tmpdir(), 'qwen-compress-fast-'));
     });
