@@ -409,7 +409,7 @@
 
 ## 第 15 轮：最后一处手抄的共享措辞（2026-12-14）
 
-批准评审在 #20405 合入前一分钟落了一条 P2，因此它随其余改动一起进入了 `main`。在当前 `main` tip 上核实仍成立：导出的 `not yet sampled` 行手写 `last attempt ${state.attempt}`，而同文件的 `stalled` / `stalledPartial` 分支与卡片的 pending 分支都已取自 `ENGLISH_FRESHNESS_LABELS.lastAttempt`。今日输出逐字节相同，但将来改动共享措辞会更新那三处、却静默落下这一处——正是第 14 轮闭合的那类漂移。
+批准评审在 #20405 合入前一分钟落了一条 P2，因此它随其余改动一起进入了 `main`。在当前 `main` tip 上核实仍成立：导出的 `not yet sampled` 行手写 `last attempt ${state.attempt}`，而同文件的 `stalled` / `stalledPartial` 分支已取自 `ENGLISH_FRESHNESS_LABELS.lastAttempt`，卡片的 pending 分支则取自当前语言的 `lastAttempt`——英语下即同一张表。今日输出逐字节相同，但将来改动共享措辞会更新其余英文站点、却静默落下这一处——正是第 14 轮闭合的那类漂移。
 
 - **已修：该行也改为取自共享措辞。** 在 `packages/**` 全量扫这些标签表措辞，没有别的磁盘新鲜度站点手抄其中任何一条；Load admission 段自带的 `Sampled at:` 行属另一个既有域，不读这张表。两处导出专用字面量刻意保持字面量：`not yet sampled`，因为卡片按设计把该状态拼作 `pending`；以及 `partial` / `partialAfterComplete` 分支里的 `sampled <iso>`，因为卡片把同一证据印成自己的 `Sampled at:` 头部——两者都没有可取用的共享对应项。
 - **见证：两臂实测，而非推断。** 改动共享 `lastAttempt` 措辞，在两臂上都打红 `daemon-status-export.freshness` 与 `daemon-disk-copy` 里**同样的四个用例**；差别在于**哪条断言**失败。在本 head 上，pending 用例失败于它的导出断言，实收 `Level: not yet sampled (LASTATTEMPT ...)`。把导出还原成修前版本、施加同一变异后，该用例改为失败于它的 `stalledPartial` 断言，而 pending 的导出断言通过——也就是说修前没有任何断言抓得住导出自己那份抄写。两个文件均字节级还原，随后四个具名套件重新 37 项通过。
