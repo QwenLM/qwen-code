@@ -25,7 +25,8 @@ import {
 } from '@qwen-code/qwen-code-core/agents/workspace-agents/external-intake.js';
 import { updateSessionAgents } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
 import type { AgentAdapterTurnResult } from '@qwen-code/qwen-code-core/agents/session-agents/contract.js';
-import { Storage, type A2ASessionPort } from '@qwen-code/qwen-code-core';
+import type { A2ASessionPort } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   createWorkspaceRegistry,
