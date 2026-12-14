@@ -452,9 +452,10 @@ exit 0
           GITHUB_REPOSITORY: 'QwenLM/qwen-code',
           GITHUB_STEP_SUMMARY: summary,
           PR_NUMBER: '42',
+          SOURCE1_ELIGIBLE: 'true',
+          // Supplied deliberately as decoys: production must never read
+          // PR_HEAD_REPO or PR_HEAD_BRANCH or match unpinned legacy runs.
           PR_HEAD_REPO: 'QwenLM/qwen-code',
-          // Supplied deliberately as a decoy: production must never read
-          // PR_HEAD_BRANCH or fall back to matching unpinned legacy runs.
           PR_HEAD_BRANCH: 'feat/my-pr',
           PR_CLOSED_AT: T_CLOSE,
           VERIFY_BOT_LOGIN: 'qwen-code-review-bot',

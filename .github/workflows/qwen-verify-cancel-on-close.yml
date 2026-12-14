@@ -72,6 +72,7 @@ jobs:
           GH_TOKEN: '${{ github.token }}'
           FINALIZE_IDS: '${{ runner.temp }}/verify-finalize-ids.txt'
           PR_NUMBER: '${{ github.event.pull_request.number }}'
+          SOURCE1_ELIGIBLE: '${{ github.event.pull_request.head.repo.full_name == github.repository || (github.event.pull_request.head.repo.owner.type == ''User'' && github.event.pull_request.head.repo.owner.login != '''' && github.event.pull_request.head.repo.owner.login == github.event.pull_request.user.login && contains(fromJSON(''["OWNER","MEMBER","COLLABORATOR"]''), github.event.pull_request.author_association)) }}'
           PR_CLOSED_AT: '${{ github.event.pull_request.closed_at || github.event.pull_request.merged_at || github.event.pull_request.updated_at }}'
           VERIFY_BOT_LOGIN: "${{ vars.REVIEW_BOT_LOGIN || 'qwen-code-review-bot' }}"
         run: |-
@@ -171,32 +172,39 @@ jobs:
           # run ownership; both would let closing B cancel A's in-flight round.
           # A pre-run-name run therefore finishes naturally rather than risking
           # an irreversible cancel of another PR's verification.
-          source1_read_ok=true
-          for status in in_progress queued waiting pending; do
-            if raw_runs="$(
-              read_with_retry "repos/${GITHUB_REPOSITORY}/actions/workflows/qwen-triage.yml/runs?event=pull_request_target&status=${status}&per_page=100" \
-                --paginate
-            )" && page_ids="$(
-              jq -sr --argjson pr "$PR_NUMBER" --arg closed_at "${PR_CLOSED_AT:-}" \
-                '[.[].workflow_runs[]?
-                  | select(.event == "pull_request_target")
-                  | select((.display_title // "") | test("^Qwen Triage — PR/Issue #" + ($pr | tostring) + "$"))
-                  | select($closed_at == "" or ((.created_at // "") <= $closed_at))
-                  | .id]
-                | unique | .[]' \
-                <<< "$raw_runs" 2>/dev/null
-            )"; then
-              :
-            else
-              echo "::warning::Could not list ${status} qwen-triage runs; Source 1 may be incomplete."
-              echo "Warning: failed to list ${status} qwen-triage runs." >> "$GITHUB_STEP_SUMMARY"
-              source1_read_ok=false
-              page_ids=''
-            fi
-            while IFS= read -r rid; do
-              add_candidate "$rid"
-            done <<< "$page_ids"
-          done
+          if [ "${SOURCE1_ELIGIBLE:-false}" = 'true' ]; then
+            source1_read_ok=true
+            for status in in_progress queued waiting pending; do
+              if raw_runs="$(
+                read_with_retry "repos/${GITHUB_REPOSITORY}/actions/workflows/qwen-triage.yml/runs?event=pull_request_target&status=${status}&per_page=100" \
+                  --paginate
+              )" && page_ids="$(
+                jq -sr --argjson pr "$PR_NUMBER" --arg closed_at "${PR_CLOSED_AT:-}" \
+                  '[.[].workflow_runs[]?
+                    | select(.event == "pull_request_target")
+                    | select((.display_title // "") | test("^Qwen Triage — PR/Issue #" + ($pr | tostring) + "$"))
+                    | select($closed_at == "" or ((.created_at // "") <= $closed_at))
+                    | .id]
+                  | unique | .[]' \
+                  <<< "$raw_runs" 2>/dev/null
+              )"; then
+                :
+              else
+                echo "::warning::Could not list ${status} qwen-triage runs; Source 1 may be incomplete."
+                echo "Warning: failed to list ${status} qwen-triage runs." >> "$GITHUB_STEP_SUMMARY"
+                source1_read_ok=false
+                page_ids=''
+              fi
+              while IFS= read -r rid; do
+                add_candidate "$rid"
+              done <<< "$page_ids"
+            done
+          else
+            # Not applicable: external contributor forks and non-personal forks
+            # cannot open the automatic `pull_request_target` verify lane, so
+            # nothing was left unread (Source 2 still cancels sponsored runs).
+            source1_read_ok=true
+          fi
 
           # Source 2: bot-owned `verify-state=running` status comments on THIS
           # PR (covers in-flight `@qwen-code /verify` and `/triage` comment runs

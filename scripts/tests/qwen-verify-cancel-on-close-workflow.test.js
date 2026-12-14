@@ -63,6 +63,18 @@ describe('qwen-verify-cancel-on-close workflow', () => {
     expect(step.env.PR_NUMBER).toBe('${{ github.event.pull_request.number }}');
     expect(step.env.PR_HEAD_REPO).toBeUndefined();
     expect(step.env.PR_HEAD_BRANCH).toBeUndefined();
+    expect(step.env.SOURCE1_ELIGIBLE).toContain(
+      'github.event.pull_request.head.repo.full_name == github.repository',
+    );
+    expect(step.env.SOURCE1_ELIGIBLE).toContain(
+      "github.event.pull_request.head.repo.owner.type == 'User'",
+    );
+    expect(step.env.SOURCE1_ELIGIBLE).toContain(
+      'github.event.pull_request.head.repo.owner.login == github.event.pull_request.user.login',
+    );
+    expect(step.env.SOURCE1_ELIGIBLE).toContain(
+      'github.event.pull_request.author_association',
+    );
     expect(step.env.PR_CLOSED_AT).toBe(
       '${{ github.event.pull_request.closed_at || github.event.pull_request.merged_at || github.event.pull_request.updated_at }}',
     );
@@ -195,13 +207,30 @@ describe('qwen-verify-cancel-on-close workflow', () => {
       );
       expect(sameRepo.finalizeIds).toContain('1006');
 
-      // Fork PR: maintainer personal forks also run automatic verify on
-      // pull_request_target, so Source 1 still scans pinned runs for fork PRs
-      // and cancels both queued push runs and Source 2 comment runs.
-      const forkPr = invoke({ PR_HEAD_REPO: 'maintainer/qwen-code' }, 1);
-      expect(forkPr.runListCalled).toBe(true);
-      expect(forkPr.cancelledIds).toEqual(sameRepo.cancelledIds);
-      expect(forkPr.summary).toContain('cancelled 10 active verify run(s)');
+      // Maintainer personal fork PR (SOURCE1_ELIGIBLE=true): scans pinned
+      // pull_request_target runs and cancels both push runs and comment runs.
+      const maintainerFork = invoke(
+        { SOURCE1_ELIGIBLE: 'true', PR_HEAD_REPO: 'maintainer/qwen-code' },
+        1,
+      );
+      expect(maintainerFork.runListCalled).toBe(true);
+      expect(maintainerFork.cancelledIds).toEqual(sameRepo.cancelledIds);
+      expect(maintainerFork.summary).toContain(
+        'cancelled 10 active verify run(s)',
+      );
+
+      // External contributor or non-personal fork (SOURCE1_ELIGIBLE=false):
+      // skips Source 1's four paginated run listings (never fails on listing
+      // blips) and still cancels Source 2 comment run 2001.
+      const externalFork = invoke({
+        SOURCE1_ELIGIBLE: 'false',
+        PR_HEAD_REPO: 'external-user/qwen-code',
+      });
+      expect(externalFork.runListCalled).toBe(false);
+      expect(externalFork.cancelledIds).toEqual(['2001']);
+      expect(externalFork.summary).toContain(
+        'cancelled 1 active verify run(s)',
+      );
 
       // Delayed close job arriving AFTER the PR was reopened / unreadable state /
       // unexpected non-enum HTTP-200 body (e.g. proxy HTML).

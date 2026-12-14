@@ -189,7 +189,7 @@ jobs:
       verify_trust: '${{ steps.perm.outputs.verify_trust }}'
       # Independent verify-lane gate (does not fail triage when unset).
       verify_lane: '${{ steps.perm.outputs.verify_lane }}'
-      # Head OID snapped at sponsorship time for external /verify runs.
+      # Head OID snapped at authorize time (external /verify or automatic fork rounds).
       verify_head_oid: '${{ steps.perm.outputs.verify_head_oid }}'
       # Sanitized triage timeout-minutes clamped to [10, 600] (default 60).
       triage_timeout_minutes: '${{ steps.budget.outputs.triage_timeout_minutes }}'
@@ -274,6 +274,7 @@ jobs:
           PR_HEAD_REPO: '${{ github.event.pull_request.head.repo.full_name }}'
           PR_HEAD_OWNER: '${{ github.event.pull_request.head.repo.owner.login }}'
           PR_HEAD_OWNER_TYPE: '${{ github.event.pull_request.head.repo.owner.type }}'
+          PR_HEAD_SHA: '${{ github.event.pull_request.head.sha }}'
           VERIFY_ON_PUSH_DISABLED: '${{ vars.QWEN_VERIFY_ON_PUSH_DISABLED }}'
         run: |-
           set -euo pipefail
@@ -376,6 +377,9 @@ jobs:
                 fi
                 echo "verify_trust=trusted" >> "$GITHUB_OUTPUT"
                 echo "verify_lane=true" >> "$GITHUB_OUTPUT"
+                if [ "$is_author_personal_fork" = true ]; then
+                  echo "verify_head_oid=${PR_HEAD_SHA:-}" >> "$GITHUB_OUTPUT"
+                fi
                 echo "Automatic verify authorized for PR #${PR_NUMBER} (author ${PR_AUTHOR} has ${author_perm})." >> "$GITHUB_STEP_SUMMARY"
                 ;;
               *)
@@ -3544,6 +3548,7 @@ jobs:
             --json number,title,body,author,baseRefName,baseRefOid,headRefOid,commits \
             > "$RUNNER_TEMP/verify-context/pr.json"
           # Re-authorize at execution time (see docs/design/2026-11-29-verify-pr-on-push.md).
+          EFFECTIVE_TRUST="${VERIFY_TRUST:-}"
           if [ "${VERIFY_TRUST:-}" = 'external' ]; then
             CURRENT_OID="$(jq -r '.headRefOid // empty' "$RUNNER_TEMP/verify-context/pr.json")"
             if [ -z "${SPONSORED_OID:-}" ] || [ -z "$CURRENT_OID" ]; then
@@ -3603,25 +3608,18 @@ jobs:
                 echo "skip_reason=the PR head repository is no longer an author-owned personal fork — a maintainer can comment \`@qwen-code /verify\` to sponsor a run instead" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
+              CURRENT_OID="$(jq -r '.headRefOid // empty' "$RUNNER_TEMP/verify-context/pr.json")"
+              if [ -z "${SPONSORED_OID:-}" ] || [ -z "$CURRENT_OID" ] || [ "$CURRENT_OID" != "$SPONSORED_OID" ]; then
+                echo "::warning::Fork PR #${PR_NUMBER} head moved after authorize (${SPONSORED_OID:-<unset>} -> ${CURRENT_OID:-<empty>}); downgrading round to external controls."
+                EFFECTIVE_TRUST='external'
+              fi
             fi
           fi
+          echo "effective_trust=${EFFECTIVE_TRUST}" >> "$GITHUB_OUTPUT"
           echo "head_oid=$(jq -r '.headRefOid' "$RUNNER_TEMP/verify-context/pr.json")" >> "$GITHUB_OUTPUT"
-          # External runs only: a pre-execution risk screen over the PR
-          # diff. Because this executes on the PERSISTENT pool, the screen
-          # is load-bearing rather than a cost-saver — but it is still not
-          # sufficient on its own, and must not be read as if it were: the
-          # model can be fooled by obfuscation and the mechanical greps
-          # only know shapes that have been seen before. What actually
-          # bounds a screened-but-hostile diff is the workspace wipe below
-          # plus the sweep, and those are the parts to strengthen first if
-          # this lane ever produces an incident.
-          # It fails CLOSED: an unfetchable diff, a missing screen config, a
-          # model error, or an unparseable answer each refuse the run.
-          # The diff is DATA throughout. Every reason posted back to the PR
-          # is a fixed string chosen here — never text from the diff — so a
-          # crafted diff cannot steer the screen's own output, and a model
-          # reply is reduced to one word before it is used.
-          if [ "${VERIFY_TRUST:-}" = 'external' ]; then
+          # External runs (including moved-head automatic fork rounds): pre-execution risk screen.
+          # Fails closed on unfetchable diff, missing config, model error, or unparseable reply.
+          if [ "${EFFECTIVE_TRUST:-}" = 'external' ]; then
             flag_reasons=''
             add_reason() { flag_reasons="${flag_reasons:+${flag_reasons}; }$1"; }
             diff_file="$RUNNER_TEMP/verify-context/screen.diff"
@@ -4086,7 +4084,8 @@ jobs:
       - name: 'Wipe workspace before external code'
         if: >-
           steps.pr.outputs.decision == 'run' &&
-          needs.authorize.outputs.verify_trust == 'external'
+          (needs.authorize.outputs.verify_trust == 'external' ||
+           steps.pr.outputs.effective_trust == 'external')
         run: |-
           set -uo pipefail
           WS="${GITHUB_WORKSPACE:?}"
@@ -6626,7 +6625,7 @@ jobs:
         # allowlist sweep, which enumerates known vectors rather than
         # denying by default. `if: always()` because a cancelled or
         # timed-out job never reaches a conditional step.
-        if: "always() && needs.authorize.outputs.verify_trust == 'external'"
+        if: "always() && (needs.authorize.outputs.verify_trust == 'external' || steps.pr.outputs.effective_trust == 'external')"
         run: |-
           set -uo pipefail
           # Same guard as the pre-run wipe above, layer for layer: raw
