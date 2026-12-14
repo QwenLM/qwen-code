@@ -313,6 +313,10 @@ export const ZH: Messages = {
   'managed.queue.claimed': '正在准备投递',
   'managed.queue.blocked': '投递需要恢复',
   'managed.queue.imagesIdleOnly': '请等待当前 Turn 结束后再发送图片。',
+  'managed.acp.attachments.imageUnsupported': '当前会话不支持图片附件。',
+  'managed.acp.attachments.fileUnsupported': '当前会话不支持文件附件。',
+  'managed.acp.attachments.fileNotUtf8': (v) =>
+    `文件附件“${v?.name ?? ''}”无法作为 UTF-8 文本发送。`,
   'managed.queue.placeholder': '向进行中的 Turn 补充消息',
   'managed.runtime': '执行环境',
   'managed.unavailable': '当前 daemon 未启用托管 Agent。',

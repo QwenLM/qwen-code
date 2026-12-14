@@ -321,6 +321,12 @@ const EN: Messages = {
   'managed.queue.blocked': 'Delivery needs recovery',
   'managed.queue.imagesIdleOnly':
     'Wait for the current Turn to finish before sending images.',
+  'managed.acp.attachments.imageUnsupported':
+    'Image attachments are not supported by this session.',
+  'managed.acp.attachments.fileUnsupported':
+    'File attachments are not supported by this session.',
+  'managed.acp.attachments.fileNotUtf8': (v) =>
+    `File attachment "${v?.name ?? ''}" cannot be sent as UTF-8 text.`,
   'managed.queue.placeholder': 'Add guidance to the running Turn',
   'managed.runtime': 'Environment',
   'managed.unavailable': 'Managed Agents is unavailable on this daemon.',
