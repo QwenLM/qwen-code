@@ -636,6 +636,12 @@ describe('fetchGitDiffHunksForFile', () => {
     expect(await fetchGitDiffHunksForFile(repo, 'ignored.log')).toBeNull();
   });
 
+  it('returns null for an ignored path that also matches an untracked file', async () => {
+    await commit(repo, { '.gitignore': '\\[user].tsx\n' });
+    await write(repo, { '[user].tsx': 'secret\n', 'u.tsx': 'sibling\n' });
+    expect(await fetchGitDiffHunksForFile(repo, '[user].tsx')).toBeNull();
+  });
+
   it('rejects unsafe relative paths (traversal / empty)', async () => {
     expect(await fetchGitDiffHunksForFile(repo, '../outside.txt')).toBeNull();
     expect(await fetchGitDiffHunksForFile(repo, 'a/../../b.txt')).toBeNull();
