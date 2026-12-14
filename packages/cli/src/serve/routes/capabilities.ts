@@ -32,6 +32,7 @@ import {
   type HostedHarnessCapabilities,
   type ServeOptions,
 } from '../types.js';
+import { MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES } from '../workspace-route-runtime.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
@@ -195,6 +196,12 @@ export function registerCapabilitiesRoutes(
             deps.maxPendingPromptsPerSession,
           ),
           sessionRestoreTimeoutMs: deps.sessionRestoreTimeoutMs,
+          ...(features.includes('workspace_session_live_state_batch')
+            ? {
+                maxSessionLiveStateBatchWorkspaces:
+                  MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES,
+              }
+            : {}),
           ...(features.includes('workspace_file_upload')
             ? { maxWorkspaceFileUploadBytes: MAX_UPLOAD_BYTES }
             : {}),

@@ -2115,7 +2115,10 @@ export interface DaemonWorkspaceSessionLiveState {
 }
 
 export interface DaemonSessionLiveStateBatchRequest {
-  /** 1–20 registered workspace ids or absolute cwd paths. */
+  /**
+   * 1–100 registered workspace ids or absolute cwd paths (see
+   * `limits.maxSessionLiveStateBatchWorkspaces`; older daemons cap at 20).
+   */
   workspaces: string[];
 }
 
