@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.extensions.ManagedExtensionPackageServ
 import com.alibaba.qwen.code.managedagent.persistence.JdbcRuntimeStageStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedExtensionCommandVerifier;
+import com.alibaba.qwen.code.managedagent.repository.HarnessBootLeaseStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
@@ -140,6 +141,7 @@ class MicrometerActionParkingMetricsTest {
         var work = new HarnessWorkPoll(
                 mock(HarnessPlacementStore.class),
                 mock(HarnessRequestStore.class),
+                mock(HarnessBootLeaseStore.class),
                 mock(HarnessConnector.class),
                 properties);
         try {
@@ -300,6 +302,7 @@ class MicrometerActionParkingMetricsTest {
                                 mock(WorkspaceTerminalRelayService.class));
                         beans.registerSingleton("harnessPlacementStore", mock(HarnessPlacementStore.class));
                         beans.registerSingleton("harnessRequestStore", mock(HarnessRequestStore.class));
+                        beans.registerSingleton("harnessBootLeaseStore", mock(HarnessBootLeaseStore.class));
                         beans.registerSingleton("harnessConnector", mock(HarnessConnector.class));
                         beans.registerSingleton("managedAgentProperties", props);
                         beans.registerSingleton("agentStateStore", mock(AgentStateStore.class));
