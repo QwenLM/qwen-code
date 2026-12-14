@@ -33,6 +33,15 @@ describe('release workflow credential scoping (Batch 0)', () => {
     },
   );
 
+  // Jobs inherit workflow-level env, so scanning job objects alone would miss
+  // credentials re-added at the top of the file.
+  it('does not inject model credentials through workflow-level env', () => {
+    const workflowEnvText = JSON.stringify(releaseYaml.env ?? {});
+    expect(workflowEnvText).not.toContain('OPENAI_API_KEY');
+    expect(workflowEnvText).not.toContain('OPENAI_BASE_URL');
+    expect(workflowEnvText).not.toContain('OPENAI_MODEL');
+  });
+
   it.each(['integration_none', 'integration_docker'])(
     'keeps model credentials scoped to %s',
     (jobName) => {
