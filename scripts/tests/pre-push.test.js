@@ -221,7 +221,7 @@ describe('pre-push helper unit tests', () => {
 });
 
 describe('pre-push end-to-end file-size guard', () => {
-  it('passes small edits, blocks >+30 growth in oversized prod/test files, and supports bypass and skip cases', () => {
+  it('passes small edits, blocks oversized prod (>+30) and test (>+50) growth, and supports bypass and skip cases', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'pre-push-guard-'));
     try {
       const { git } = setupFixtureRepo(tmp);
@@ -280,10 +280,10 @@ describe('pre-push end-to-end file-size guard', () => {
         '::error file=packages/cli/src/huge-prod.ts',
       );
 
-      // 3. Grow oversized test file by > +30 as well -> blocks and reports both
+      // 3. Grow oversized test file by > +50 as well -> blocks and reports both
       writeFileSync(
         join(tmp, 'packages/cli/src/huge-suite.test.ts'),
-        makeLines(2640, 'export const t'),
+        makeLines(2660, 'export const t'),
       );
       git('commit', '-am', 'grow oversized test');
       const badBothSha = git('rev-parse', 'HEAD');

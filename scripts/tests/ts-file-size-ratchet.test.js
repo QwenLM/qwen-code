@@ -10,10 +10,11 @@ import {
   mkdirSync,
   mkdtempSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
@@ -487,10 +488,16 @@ describe('ts-file-size-ratchet helpers', () => {
       mkdirSync(join(tmp, 'scripts'), { recursive: true });
       mkdirSync(join(tmp, 'packages/cli/src'), { recursive: true });
       mkdirSync(join(tmp, 'packages/web-shell/client'), { recursive: true });
-      copyFileSync(
-        resolve(REPO_ROOT, 'scripts/ts-file-size-ratchet.mjs'),
-        join(tmp, 'scripts/ts-file-size-ratchet.mjs'),
-      );
+      // The ratchet imports the shared working-tree plumbing, so the isolated
+      // CLI needs its whole import closure, not just the entry script.
+      for (const rel of [
+        'scripts/ts-file-size-ratchet.mjs',
+        '.github/scripts/check-test-file-size.mjs',
+        '.github/scripts/check-test-growth.mjs',
+      ]) {
+        mkdirSync(dirname(join(tmp, rel)), { recursive: true });
+        copyFileSync(resolve(REPO_ROOT, rel), join(tmp, rel));
+      }
 
       git('init', '-b', 'main');
       // Base commit already has an untouched 5,200-line god file on main
@@ -723,5 +730,174 @@ describe('ts-file-size-ratchet helpers', () => {
     expect(res.status, res.stderr).toBe(0);
     expect(res.stdout).toContain('Measured');
     expect(SOURCE_ROOTS.length).toBeGreaterThanOrEqual(9);
+  });
+});
+
+describe('token-free --local / --staged modes on a real repository', () => {
+  const CLOSURE = [
+    'scripts/ts-file-size-ratchet.mjs',
+    '.github/scripts/check-test-file-size.mjs',
+    '.github/scripts/check-test-growth.mjs',
+  ];
+  const OVER = HARD_LIMIT_LINES + 1000; // an already-large production file
+  const AT = HARD_MAX_NET_GROWTH; // within the per-PR budget
+  const OVER_BUDGET = HARD_MAX_NET_GROWTH + 1;
+
+  function seed() {
+    const dir = mkdtempSync(join(tmpdir(), 'ts-ratchet-local-'));
+    const git = (...args) =>
+      execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+    git('init', '--initial-branch=main');
+    git('config', 'user.email', 'test@example.com');
+    git('config', 'user.name', 'Test');
+    git('config', 'core.hooksPath', '/dev/null');
+    git('config', 'commit.gpgsign', 'false');
+    for (const rel of CLOSURE) {
+      mkdirSync(dirname(join(dir, rel)), { recursive: true });
+      copyFileSync(resolve(REPO_ROOT, rel), join(dir, rel));
+    }
+    mkdirSync(join(dir, 'packages/core/src'), { recursive: true });
+    const write = (rel, lines) =>
+      writeFileSync(join(dir, rel), 'x\n'.repeat(lines));
+    write('packages/core/src/big.ts', OVER);
+    write('packages/core/src/small.ts', HARD_LIMIT_LINES - 10);
+    writeFileSync(join(dir, 'README.md'), 'doc\n');
+    git('add', '.');
+    git('commit', '-m', 'base');
+    git('checkout', '-b', 'feature');
+    return { dir, git, write };
+  }
+
+  const runCli = (cwd, args, env = {}) =>
+    spawnSync(
+      process.execPath,
+      [join(cwd, 'scripts/ts-file-size-ratchet.mjs'), ...args],
+      { cwd, encoding: 'utf8', env: { ...process.env, ...env } },
+    );
+
+  it('--local judges committed, uncommitted and untracked growth against the merge base', () => {
+    const { dir, write } = seed();
+    try {
+      const clean = runCli(dir, ['--local', '--json']);
+      expect(clean.status, clean.stderr).toBe(0);
+      expect(JSON.parse(clean.stdout).red).toEqual([]);
+
+      write('packages/core/src/big.ts', OVER + AT);
+      const at = runCli(dir, ['--local', '--json']);
+      expect(at.status, at.stderr).toBe(0);
+
+      write('packages/core/src/big.ts', OVER + OVER_BUDGET);
+      const over = runCli(dir, ['--local', '--json']);
+      expect(over.status).toBe(1);
+      expect(JSON.parse(over.stdout).red[0]).toMatchObject({
+        path: 'packages/core/src/big.ts',
+        netDelta: OVER_BUDGET,
+      });
+
+      write('packages/core/src/BrandNew.ts', HARD_LIMIT_LINES + 200);
+      const untracked = runCli(dir, ['--local', '--json']);
+      expect(untracked.status).toBe(1);
+      expect(
+        JSON.parse(untracked.stdout).red.some(
+          (r) => r.path === 'packages/core/src/BrandNew.ts',
+        ),
+      ).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('--local names the base, warns on the HEAD~1 fallback, and measures from a subdirectory', () => {
+    const { dir, git, write } = seed();
+    try {
+      write('packages/core/src/big.ts', OVER + OVER_BUDGET);
+      mkdirSync(join(dir, 'packages/core/src/sub'), { recursive: true });
+      const fromSub = spawnSync(
+        process.execPath,
+        [join(dir, 'scripts/ts-file-size-ratchet.mjs'), '--local', '--json'],
+        { cwd: join(dir, 'packages/core/src/sub'), encoding: 'utf8' },
+      );
+      expect(fromSub.status).toBe(1);
+      expect(JSON.parse(fromSub.stdout).red[0].netDelta).toBe(OVER_BUDGET);
+
+      // A second commit so HEAD~1 exists; no origin and no main branch, so the
+      // ladder must fall to HEAD~1 and say so.
+      git('commit', '-am', 'grow');
+      git('branch', '-m', 'main', 'trunk');
+      // HEAD~1 is the base commit, so the committed growth is in scope: red,
+      // but the fallback must still be announced and the base named.
+      const warned = runCli(dir, ['--local']);
+      expect(warned.status).toBe(1);
+      expect(warned.stderr).toContain('comparing only the last commit');
+      expect(warned.stdout).toMatch(/Base [0-9a-f]{12}/);
+      const explicit = runCli(dir, ['--local', 'HEAD~1', '--json']);
+      expect(explicit.status).toBe(1);
+      expect(explicit.stderr).not.toContain('comparing only the last commit');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('--staged reads the index bare, and the working tree for a lint-staged file list', () => {
+    const { dir, git, write } = seed();
+    try {
+      write('packages/core/src/big.ts', OVER + OVER_BUDGET);
+      git('add', 'packages/core/src/big.ts');
+      write('packages/core/src/big.ts', OVER);
+      const bare = runCli(dir, ['--staged', '--json']);
+      expect(bare.status).toBe(1);
+      expect(JSON.parse(bare.stdout).red[0].headLines).toBe(OVER + OVER_BUDGET);
+      expect(runCli(dir, ['--local', '--json']).status).toBe(0);
+
+      // lint-staged mid-chain: small staged edit, formatter expands worktree.
+      write('packages/core/src/big.ts', OVER + 1);
+      git('add', 'packages/core/src/big.ts');
+      write('packages/core/src/big.ts', OVER + OVER_BUDGET);
+      const listed = runCli(dir, [
+        '--staged',
+        'packages/core/src/big.ts',
+        '--json',
+      ]);
+      expect(listed.status).toBe(1);
+      expect(JSON.parse(listed.stdout).red[0].headLines).toBe(
+        OVER + OVER_BUDGET,
+      );
+      expect(runCli(dir, ['--staged', '--json']).status).toBe(0);
+
+      const combined = runCli(dir, ['--local', 'main', '--staged']);
+      expect(combined.status).not.toBe(0);
+      expect(combined.stderr).toContain('cannot be combined with --staged');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('escapes pipes and backticks in summary cells so a path cannot forge rows', () => {
+    const { dir, write } = seed();
+    try {
+      const crafted = 'packages/core/src/a|b`c.ts';
+      write(crafted, HARD_LIMIT_LINES + 400);
+      const run = runCli(dir, ['--local']);
+      expect(run.status).toBe(1);
+      expect(run.stdout).toContain('a\\|b\\`c.ts');
+      expect(run.stdout).not.toContain('`packages/core/src/a|b');
+      expect(run.stdout).toContain('npm run check:file-sizes');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('runs when invoked through a symlinked checkout path', () => {
+    const { dir } = seed();
+    const alias = `${dir}-alias`;
+    try {
+      symlinkSync(dir, alias, 'dir');
+      const res = runCli(alias, ['--local']);
+      expect(res.status, res.stderr).toBe(0);
+      expect(res.stdout).toContain('TS file-size check passed');
+    } finally {
+      rmSync(alias, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

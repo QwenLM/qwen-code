@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import {
   mkdirSync,
   mkdtempSync,
@@ -134,7 +134,7 @@ test('evaluateTestFileSizes enforces green, yellow, and red zones accurately', (
       added: SOFT_MIN_NET_GROWTH + 10,
       deleted: 10,
     },
-    // Green: existing oversized file with small assertion tweak (<= +30 net)
+    // Green: existing oversized file with small assertion tweak (<= +50 net)
     {
       path: 'packages/cli/src/serve/server.test.ts',
       status: 'M',
@@ -150,7 +150,7 @@ test('evaluateTestFileSizes enforces green, yellow, and red zones accurately', (
       added: 20,
       deleted: 159,
     },
-    // Red: existing oversized file grown past the +30 net buffer
+    // Red: existing oversized file grown past the +50 net buffer
     {
       path: 'packages/channels/base/src/ChannelBase.test.ts',
       status: 'M',
@@ -158,7 +158,7 @@ test('evaluateTestFileSizes enforces green, yellow, and red zones accurately', (
       added: HARD_MAX_NET_GROWTH + 1,
       deleted: 0,
     },
-    // Red: existing file pushed across the 2,500-line ceiling by > +30 net lines
+    // Red: existing file pushed across the 2,500-line ceiling by > +50 net lines
     {
       path: 'packages/cli/src/crossed-ceiling.test.ts',
       status: 'M',
@@ -643,7 +643,7 @@ test('main supports offline --base/--head mode using git merge-base without GITH
     gitSync(work, 'checkout', '-b', 'feat/offline');
     writeFileSync(
       join(work, 'packages/core/src/big.test.ts'),
-      'line\n'.repeat(2640),
+      'line\n'.repeat(2660),
     );
     gitSync(work, 'commit', '-am', 'grow oversized test');
     const badHead = gitSync(work, 'rev-parse', 'HEAD');
@@ -679,8 +679,8 @@ test('main supports offline --base/--head mode using git merge-base without GITH
     const parsed = JSON.parse(failed.stdout);
     assert.equal(parsed.red.length, 1);
     assert.equal(parsed.red[0].path, 'packages/core/src/big.test.ts');
-    assert.equal(parsed.red[0].headLines, 2640);
-    assert.equal(parsed.red[0].netDelta, 40);
+    assert.equal(parsed.red[0].headLines, 2660);
+    assert.equal(parsed.red[0].netDelta, 60);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -824,11 +824,12 @@ test('ci.yml wires check-test-file-size in lint_and_static before incremental li
     stepBlock.match(/^ {8}if: "(.*)"$/m)?.[1],
     "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' }}",
   );
-  assert.doesNotMatch(
-    stepBlock,
-    /continue-on-error:\s*true/,
-    'hard-limit violations must fail the step',
-  );
+  // The step no longer fails the job itself: it records its outcome and
+  // `Enforce file size guards` turns that into the verdict after every static
+  // lane has reported. Both halves of that contract are pinned here and in
+  // the enforcement test below — neither alone keeps the gate fatal.
+  assert.match(stepBlock, /^ {8}id: 'test_file_size'$/m);
+  assert.match(stepBlock, /^ {8}continue-on-error: true$/m);
   assert.ok(
     stepBlock.includes('node .github/scripts/check-test-file-size.mjs'),
   );
@@ -847,5 +848,448 @@ test('ci.yml wires check-test-file-size in lint_and_static before incremental li
       line?.includes('.github/scripts/check-test-file-size.test.mjs'),
       `${list} must run this test`,
     );
+  }
+});
+
+test('ci.yml turns both deferred size guards into one fatal verdict after the static lanes', () => {
+  const ci = readFileSync(join(repoRoot, '.github/workflows/ci.yml'), 'utf8');
+  const jobStart = ci.indexOf('\n  lint_and_static:');
+  const jobEnd = ci.indexOf('\n  test_macos:', jobStart);
+  const job = ci.slice(jobStart, jobEnd);
+  const blockOf = (name) => {
+    const at = job.indexOf(`- name: '${name}'`);
+    assert.ok(at > 0, `${name} missing from lint_and_static`);
+    return job.slice(at, job.indexOf('\n      - name:', at + 1));
+  };
+
+  const tsBlock = blockOf('Check TypeScript file sizes');
+  assert.match(tsBlock, /^ {8}id: 'ts_file_size'$/m);
+  assert.match(tsBlock, /^ {8}continue-on-error: true$/m);
+  assert.ok(tsBlock.includes('node scripts/ts-file-size-ratchet.mjs'));
+  assert.equal(
+    tsBlock.match(/^ {8}if: "(.*)"$/m)?.[1],
+    "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}",
+  );
+  for (const key of ['GITHUB_TOKEN', 'BASE_SHA', 'HEAD_SHA', 'PR_NUMBER']) {
+    assert.match(
+      tsBlock,
+      new RegExp(`^ {10}${key}: `, 'm'),
+      `TS guard: ${key}`,
+    );
+  }
+  // Both guards fetch the merge base at depth 1, so both stay above the
+  // lint-history fetch whose shallow graft they would otherwise break.
+  const fetchAt = job.indexOf("- name: 'Fetch incremental lint history'");
+  assert.ok(fetchAt > 0, 'lint-history fetch step missing');
+  for (const name of ['Check test file size', 'Check TypeScript file sizes']) {
+    const at = job.indexOf(`- name: '${name}'`);
+    assert.ok(at > 0, `${name} missing`);
+    assert.ok(at < fetchAt, `${name} must precede the lint-history fetch`);
+  }
+
+  const enforceAt = job.indexOf("- name: 'Enforce file size guards'");
+  assert.ok(enforceAt > 0, 'enforcement step missing');
+  const enforce = blockOf('Enforce file size guards');
+  assert.doesNotMatch(
+    enforce,
+    /continue-on-error/,
+    'the verdict must be fatal',
+  );
+  assert.doesNotMatch(enforce, /\|\|\s*(true|:)/, 'must not swallow exit 1');
+  assert.match(
+    enforce,
+    /^ {10}TEST_FILE_SIZE_OUTCOME: '\$\{\{ steps\.test_file_size\.outcome \}\}'$/m,
+  );
+  assert.match(
+    enforce,
+    /^ {10}TS_FILE_SIZE_OUTCOME: '\$\{\{ steps\.ts_file_size\.outcome \}\}'$/m,
+  );
+  for (const lane of [
+    'Run ESLint',
+    'Run actionlint',
+    'Run shellcheck and yamllint',
+    'Run Prettier',
+    'Run sensitive keyword linter',
+    'Run i18n check',
+    'Run .github/scripts helper tests',
+  ]) {
+    const laneAt = job.indexOf(`- name: '${lane}'`);
+    assert.ok(laneAt > 0, `${lane} missing`);
+    assert.ok(enforceAt > laneAt, `the verdict must follow ${lane}`);
+  }
+
+  // Containment proves the wiring, not the verdict: run the shipped body
+  // against every outcome pair. `outcome` is what continue-on-error leaves
+  // behind ('failure'), while a skipped guard reads 'skipped' and must pass.
+  const body = enforce.slice(enforce.indexOf('run: |-') + 'run: |-'.length);
+  for (const [test, ts, expected] of [
+    ['success', 'success', 0],
+    ['skipped', 'skipped', 0],
+    ['failure', 'success', 1],
+    ['success', 'failure', 1],
+    ['failure', 'failure', 1],
+  ]) {
+    const run = spawnSync('bash', ['-c', body], {
+      env: {
+        ...process.env,
+        TEST_FILE_SIZE_OUTCOME: test,
+        TS_FILE_SIZE_OUTCOME: ts,
+      },
+      encoding: 'utf8',
+    });
+    assert.equal(run.status, expected, `${test}/${ts}: ${run.stderr}`);
+    if (expected === 1) {
+      assert.match(run.stdout, /::error::file size guard\(s\) failed/);
+      assert.match(run.stdout, /npm run check:file-sizes/);
+    }
+  }
+});
+
+test('the hard buffer is exactly +50 net lines', () => {
+  assert.equal(HARD_MAX_NET_GROWTH, 50);
+  const record = (added) => ({
+    path: 'packages/cli/src/big.test.ts',
+    status: 'M',
+    headLines: 2600 + added,
+    added,
+    deleted: 0,
+  });
+  const at = evaluateTestFileSizes([record(HARD_MAX_NET_GROWTH)]);
+  assert.deepEqual(at.red, []);
+  assert.equal(at.green.length, 1);
+  const over = evaluateTestFileSizes([record(HARD_MAX_NET_GROWTH + 1)]);
+  assert.equal(over.red.length, 1);
+  assert.equal(over.red[0].netDelta, 51);
+});
+
+// A hermetic fixture: the host's global core.hooksPath (an AK-scanning
+// pre-push hook) otherwise rejects pushes to these throwaway remotes.
+function initFixture(dir) {
+  mkdirSync(dir, { recursive: true });
+  const gitSync = (...args) =>
+    execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  gitSync('init', '--initial-branch=main');
+  gitSync('config', 'user.email', 'test@example.com');
+  gitSync('config', 'user.name', 'Test');
+  gitSync('config', 'core.hooksPath', '/dev/null');
+  gitSync('config', 'commit.gpgsign', 'false');
+  return gitSync;
+}
+
+function runGuardCli(cwd, args) {
+  const run = spawnSync(
+    process.execPath,
+    [join(repoRoot, '.github/scripts/check-test-file-size.mjs'), ...args],
+    { cwd, encoding: 'utf8' },
+  );
+  return { status: run.status, stdout: run.stdout, stderr: run.stderr };
+}
+
+test('--local judges committed and uncommitted growth against the local merge base, without a token', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'test-file-size-local-'));
+  try {
+    const work = join(dir, 'work');
+    const gitSync = initFixture(work);
+    mkdirSync(join(work, 'packages/core/src'), { recursive: true });
+    const file = join(work, 'packages/core/src/big.test.ts');
+    writeFileSync(file, 'line\n'.repeat(2600));
+    gitSync('add', '.');
+    gitSync('commit', '-m', 'base');
+    gitSync('checkout', '-b', 'feature');
+    writeFileSync(file, 'line\n'.repeat(2650));
+    gitSync('commit', '-am', 'committed +50');
+    // Uncommitted growth on top: the working tree, not just the branch tip.
+    writeFileSync(file, 'line\n'.repeat(2651));
+
+    const env = { ...process.env };
+    delete env.GITHUB_TOKEN;
+    delete env.BASE_SHA;
+    delete env.HEAD_SHA;
+    const run = spawnSync(
+      process.execPath,
+      [
+        join(repoRoot, '.github/scripts/check-test-file-size.mjs'),
+        '--local',
+        '--json',
+      ],
+      { cwd: work, encoding: 'utf8', env },
+    );
+    assert.equal(run.status, 1, run.stderr);
+    const result = JSON.parse(run.stdout);
+    assert.equal(result.red.length, 1);
+    assert.equal(result.red[0].baseLines, 2600);
+    assert.equal(result.red[0].headLines, 2651);
+    assert.equal(result.red[0].netDelta, 51);
+
+    // An explicit base ref overrides the origin/main -> main -> HEAD~1 walk.
+    const explicit = runGuardCli(work, ['--local', 'main', '--json']);
+    assert.equal(explicit.status, 1, explicit.stderr);
+    assert.equal(JSON.parse(explicit.stdout).red[0].netDelta, 51);
+
+    // Shrinking back to the buffer is green on the same fixture.
+    writeFileSync(file, 'line\n'.repeat(2650));
+    const green = runGuardCli(work, ['--local', '--json']);
+    assert.equal(green.status, 0, green.stderr);
+    assert.deepEqual(JSON.parse(green.stdout).red, []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('--staged reads the index, so unstaged edits cannot mask what the commit contains', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'test-file-size-staged-'));
+  try {
+    const work = join(dir, 'work');
+    const gitSync = initFixture(work);
+    mkdirSync(join(work, 'packages/core/src'), { recursive: true });
+    const file = join(work, 'packages/core/src/big.test.ts');
+    writeFileSync(file, 'line\n'.repeat(2600));
+    writeFileSync(join(work, 'README.md'), 'doc\n');
+    gitSync('add', '.');
+    gitSync('commit', '-m', 'base');
+
+    writeFileSync(file, 'line\n'.repeat(2651));
+    gitSync('add', 'packages/core/src/big.test.ts');
+    // The working tree now looks innocent; the index still carries +51.
+    writeFileSync(file, 'line\n'.repeat(2600));
+
+    const run = runGuardCli(work, ['--staged', '--json']);
+    assert.equal(run.status, 1, run.stderr);
+    const result = JSON.parse(run.stdout);
+    assert.equal(result.red.length, 1);
+    assert.equal(result.red[0].headLines, 2651);
+    assert.equal(result.red[0].netDelta, 51);
+
+    // An unrelated path selects nothing.
+    const unrelated = runGuardCli(work, ['--staged', 'README.md', '--json']);
+    assert.equal(unrelated.status, 0, unrelated.stderr);
+    assert.deepEqual(JSON.parse(unrelated.stdout).red, []);
+
+    // Re-staging at exactly +50 is green.
+    writeFileSync(file, 'line\n'.repeat(2650));
+    gitSync('add', 'packages/core/src/big.test.ts');
+    const green = runGuardCli(work, ['--staged', '--json']);
+    assert.equal(green.status, 0, green.stderr);
+    assert.deepEqual(JSON.parse(green.stdout).red, []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('--staged with a file list judges the working tree, catching a formatter rewrite lint-staged has not re-staged yet', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'test-file-size-staged-list-'));
+  try {
+    const work = join(dir, 'work');
+    const gitSync = initFixture(work);
+    mkdirSync(join(work, 'packages/core/src'), { recursive: true });
+    const file = join(work, 'packages/core/src/big.test.ts');
+    writeFileSync(file, 'line\n'.repeat(2600));
+    gitSync('add', '.');
+    gitSync('commit', '-m', 'base');
+
+    // What lint-staged looks like mid-chain: a small staged edit, then a task
+    // (prettier --write) expands the working tree. The index is only updated
+    // after the whole chain, so reading it here would miss the growth.
+    writeFileSync(file, 'line\n'.repeat(2601));
+    gitSync('add', 'packages/core/src/big.test.ts');
+    writeFileSync(file, 'line\n'.repeat(2651));
+
+    const listed = runGuardCli(work, [
+      '--staged',
+      'packages/core/src/big.test.ts',
+      '--json',
+    ]);
+    assert.equal(listed.status, 1, listed.stderr);
+    const result = JSON.parse(listed.stdout);
+    assert.equal(result.red.length, 1);
+    assert.equal(result.red[0].headLines, 2651);
+    assert.equal(result.red[0].netDelta, 51);
+
+    // Without the list the index is still authoritative, and it is within limits.
+    const bare = runGuardCli(work, ['--staged', '--json']);
+    assert.equal(bare.status, 0, bare.stderr);
+    assert.deepEqual(JSON.parse(bare.stdout).red, []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('--local measures the same change from a subdirectory as from the root', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'test-file-size-subdir-'));
+  try {
+    const work = join(dir, 'work');
+    const gitSync = initFixture(work);
+    mkdirSync(join(work, 'packages/core/src/sub'), { recursive: true });
+    const file = join(work, 'packages/core/src/big.test.ts');
+    writeFileSync(file, 'line\n'.repeat(2600));
+    gitSync('add', '.');
+    gitSync('commit', '-m', 'base');
+    gitSync('checkout', '-b', 'feature');
+    writeFileSync(file, 'line\n'.repeat(2800));
+
+    const fromSub = spawnSync(
+      process.execPath,
+      [
+        join(repoRoot, '.github/scripts/check-test-file-size.mjs'),
+        '--local',
+        '--json',
+      ],
+      { cwd: join(work, 'packages/core/src/sub'), encoding: 'utf8' },
+    );
+    assert.equal(fromSub.status, 1, fromSub.stderr);
+    const result = JSON.parse(fromSub.stdout);
+    assert.equal(result.red.length, 1);
+    assert.equal(result.red[0].netDelta, 200);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('--local judges an untracked oversized new test file before it is staged', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'test-file-size-untracked-'));
+  try {
+    const work = join(dir, 'work');
+    const gitSync = initFixture(work);
+    mkdirSync(join(work, 'packages/core/src'), { recursive: true });
+    writeFileSync(join(work, 'README.md'), 'doc\n');
+    gitSync('add', '.');
+    gitSync('commit', '-m', 'base');
+    gitSync('checkout', '-b', 'feature');
+    writeFileSync(
+      join(work, 'packages/core/src/BrandNew.test.ts'),
+      'line\n'.repeat(2600),
+    );
+    const run = runGuardCli(work, ['--local', '--json']);
+    assert.equal(run.status, 1, run.stderr);
+    const result = JSON.parse(run.stdout);
+    assert.equal(result.red.length, 1);
+    assert.equal(result.red[0].path, 'packages/core/src/BrandNew.test.ts');
+    assert.equal(result.red[0].isNew, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('--local judges a -diff-attributed test file instead of dropping its numstat row', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'test-file-size-binary-'));
+  try {
+    const work = join(dir, 'work');
+    const gitSync = initFixture(work);
+    mkdirSync(join(work, 'packages/core/src'), { recursive: true });
+    const file = join(work, 'packages/core/src/big.test.ts');
+    writeFileSync(file, 'line\n'.repeat(2600));
+    gitSync('add', '.');
+    gitSync('commit', '-m', 'base');
+    gitSync('checkout', '-b', 'feature');
+    writeFileSync(join(work, '.gitattributes'), 'packages/core/src/** -diff\n');
+    writeFileSync(file, 'line\n'.repeat(2800));
+    gitSync('add', '.gitattributes');
+    const run = runGuardCli(work, ['--local', '--json']);
+    assert.equal(run.status, 1, run.stderr);
+    const result = JSON.parse(run.stdout);
+    assert.equal(result.red.length, 1);
+    assert.equal(result.red[0].netDelta, 200);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a filename containing glob characters is judged, not dropped by pathspec matching', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'test-file-size-glob-'));
+  try {
+    const work = join(dir, 'work');
+    const gitSync = initFixture(work);
+    mkdirSync(join(work, 'packages/core/src'), { recursive: true });
+    const rel = 'packages/core/src/br[1]cket.test.ts';
+    const file = join(work, rel);
+    writeFileSync(file, 'line\n'.repeat(2600));
+    gitSync('add', '.');
+    gitSync('commit', '-m', 'base');
+    gitSync('checkout', '-b', 'feature');
+    writeFileSync(file, 'line\n'.repeat(2800));
+
+    const local = runGuardCli(work, ['--local', '--json']);
+    assert.equal(local.status, 1, local.stderr);
+    const result = JSON.parse(local.stdout);
+    assert.equal(result.red.length, 1);
+    assert.equal(result.red[0].path, rel);
+    assert.equal(result.red[0].netDelta, 200);
+
+    gitSync('add', rel);
+    const staged = runGuardCli(work, ['--staged', file, '--json']);
+    assert.equal(staged.status, 1, staged.stderr);
+    assert.equal(JSON.parse(staged.stdout).red[0].path, rel);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('--staged skips a merge commit: incoming history is not authored growth', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'test-file-size-merge-'));
+  try {
+    const work = join(dir, 'work');
+    const gitSync = initFixture(work);
+    mkdirSync(join(work, 'packages/core/src'), { recursive: true });
+    const file = join(work, 'packages/core/src/big.test.ts');
+    writeFileSync(file, 'line\n'.repeat(2600));
+    gitSync('add', '.');
+    gitSync('commit', '-m', 'base');
+    gitSync('checkout', '-b', 'other');
+    writeFileSync(file, 'line\n'.repeat(2800));
+    gitSync('commit', '-am', 'upstream growth');
+    gitSync('checkout', 'main');
+    gitSync('merge', '--no-commit', '--no-ff', 'other');
+
+    // MERGE_HEAD present: the index carries upstream's +200, which must not
+    // block the merge commit locally.
+    const merged = runGuardCli(work, ['--staged', '--json']);
+    assert.equal(merged.status, 0, merged.stderr);
+    assert.deepEqual(JSON.parse(merged.stdout).red, []);
+
+    gitSync('merge', '--abort');
+    // Control: without MERGE_HEAD the same staged growth is judged.
+    writeFileSync(file, 'line\n'.repeat(2651));
+    gitSync('add', 'packages/core/src/big.test.ts');
+    const authored = runGuardCli(work, ['--staged', '--json']);
+    assert.equal(authored.status, 1, authored.stderr);
+    assert.equal(JSON.parse(authored.stdout).red[0].netDelta, 51);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('--local names the resolved base on a pass and warns when it fell through to HEAD~1', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'test-file-size-ladder-'));
+  try {
+    const work = join(dir, 'work');
+    const gitSync = initFixture(work);
+    mkdirSync(join(work, 'packages/core/src'), { recursive: true });
+    const file = join(work, 'packages/core/src/big.test.ts');
+    writeFileSync(file, 'line\n'.repeat(2600));
+    gitSync('add', '.');
+    gitSync('commit', '-m', 'base');
+    // No origin and no main branch: the ladder must fall to HEAD~1 and say so.
+    gitSync('branch', '-m', 'main', 'trunk');
+    gitSync('checkout', '-b', 'feature');
+    writeFileSync(file, 'line\n'.repeat(2800));
+    gitSync('commit', '-am', 'grow');
+    writeFileSync(join(work, 'README.md'), 'doc\n');
+    gitSync('add', '.');
+    gitSync('commit', '-m', 'unrelated');
+
+    const run = runGuardCli(work, ['--local']);
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stderr, /comparing only the last commit \(HEAD~1\)/);
+    assert.match(
+      run.stdout,
+      /Test file size check passed \(base [0-9a-f]{12},/,
+    );
+
+    // An explicit base widens the scope without the fallback warning.
+    const explicit = runGuardCli(work, ['--local', 'HEAD~2']);
+    assert.equal(explicit.status, 1, explicit.stderr);
+    assert.doesNotMatch(explicit.stderr, /HEAD~1\)/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

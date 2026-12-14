@@ -152,6 +152,7 @@
     "check:tui-dep-direction": "node scripts/check-tui-dep-direction.mjs",
     "check:serve-boundary": "node scripts/check-serve-boundary.mjs",
     "check:core-subpath-exports": "node scripts/check-core-subpath-exports.mjs",
+    "check:file-sizes": "node scripts/check-file-sizes.mjs",
     "check:serve-fast-path-bundle": "node scripts/clean-package-build-artifacts.js && npm run build -- --cli-only && cross-env DEV=true npm run bundle && node scripts/check-serve-fast-path-bundle.js",
     "clean": "node scripts/clean.js",
     "pre-commit": "node scripts/pre-commit.js"
@@ -276,7 +277,8 @@
     "*.{js,jsx,ts,tsx}": [
       "prettier --write",
       "oxlint --fix --deny-warnings --no-error-on-unmatched-pattern",
-      "eslint --fix --max-warnings 0 --no-warn-ignored"
+      "eslint --fix --max-warnings 0 --no-warn-ignored",
+      "node scripts/check-file-sizes.mjs --staged"
     ],
     "*.{mjs,cjs,json,md,yml,yaml,css,html}": [
       "prettier --write"

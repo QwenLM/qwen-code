@@ -34,6 +34,11 @@ import {
 import { basename, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import {
+  escapeMarkdownCell,
+  firstLine,
+  measureWorkingTree as measureSharedWorkingTree,
+} from '../.github/scripts/check-test-file-size.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -277,7 +282,7 @@ export function renderAnnotations(result, { bypassed = false } = {}) {
       : `Oversized production file grew by ${signed(item.netDelta)} lines to ${fmt(item.headLines)} lines (hard limit ${fmt(HARD_LIMIT_LINES)}, max net growth +${fmt(HARD_MAX_NET_GROWTH)}).`;
     const suffix = bypassed
       ? ` Bypassed by label '${BYPASS_LABEL}'.`
-      : ` Extract new logic into a focused sibling module such as ${item.suggestedSplit} (or apply the '${BYPASS_LABEL}' label if justified).`;
+      : ` Extract new logic into a focused sibling module such as ${item.suggestedSplit} (or apply the '${BYPASS_LABEL}' label if justified). Re-run locally with 'npm run check:file-sizes'.`;
     lines.push(
       `::${level} file=${escapeAnnotationProp(item.path)},line=1,title=${escapeAnnotationProp(title)}::${escapeAnnotation(action + suffix)}`,
     );
@@ -304,11 +309,11 @@ export function renderSummary(result, { bypassed = false } = {}) {
   const rows = [
     ...result.red.map(
       (item) =>
-        `| ${bypassed ? 'Bypassed' : 'Blocked'} | \`${item.path}\` | ${item.isNew ? 'new' : fmt(item.baseLines)} | ${fmt(item.headLines)} | ${signed(item.netDelta)} | Extract into \`${item.suggestedSplit}\` |`,
+        `| ${bypassed ? 'Bypassed' : 'Blocked'} | \`${escapeMarkdownCell(item.path)}\` | ${item.isNew ? 'new' : fmt(item.baseLines)} | ${fmt(item.headLines)} | ${signed(item.netDelta)} | Extract into \`${escapeMarkdownCell(item.suggestedSplit)}\` |`,
     ),
     ...result.yellow.map(
       (item) =>
-        `| Advisory | \`${item.path}\` | ${item.isNew ? 'new' : fmt(item.baseLines)} | ${fmt(item.headLines)} | ${signed(item.netDelta)} | Consider extracting \`${item.suggestedSplit}\` |`,
+        `| Advisory | \`${escapeMarkdownCell(item.path)}\` | ${item.isNew ? 'new' : fmt(item.baseLines)} | ${fmt(item.headLines)} | ${signed(item.netDelta)} | Consider extracting \`${escapeMarkdownCell(item.suggestedSplit)}\` |`,
     ),
   ];
 
@@ -611,14 +616,28 @@ function parseCliArgs(argv) {
   let head;
   let json = false;
   let report = false;
+  let mode;
+  let baseRef;
+  const paths = [];
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--json') json = true;
     else if (arg === '--report') report = true;
     else if (arg === '--base' && argv[i + 1]) base = argv[++i];
     else if (arg === '--head' && argv[i + 1]) head = argv[++i];
+    else if (arg === '--local') {
+      mode = 'local';
+      if (argv[i + 1] && !argv[i + 1].startsWith('--')) baseRef = argv[++i];
+    } else if (arg === '--staged') {
+      mode = 'staged';
+      while (argv[i + 1] && !argv[i + 1].startsWith('--'))
+        paths.push(argv[++i]);
+    }
   }
-  return { base, head, json, report };
+  if (mode === 'staged' && baseRef) {
+    throw new Error('--local <ref> cannot be combined with --staged');
+  }
+  return { base, head, json, report, mode, baseRef, paths };
 }
 
 export async function main({
@@ -631,7 +650,59 @@ export async function main({
   measureWorkingTreeFn = measureWorkingTree,
   fetchJsonFn,
 } = {}) {
-  const args = parseCliArgs(argv);
+  let args;
+  try {
+    args = parseCliArgs(argv);
+  } catch (error) {
+    console.error(firstLine(error.message));
+    process.exitCode = 1;
+    return;
+  }
+
+  // Token-free local modes share the test guard's working-tree/index plumbing
+  // so `npm run check:file-sizes` and lint-staged judge the same change shape
+  // in both guards: committed + uncommitted + untracked, or the pending commit.
+  if (args.mode === 'local' || args.mode === 'staged') {
+    let measured;
+    try {
+      measured = await measureSharedWorkingTree({
+        runGit,
+        baseRef: args.baseRef,
+        staged: args.mode === 'staged',
+        paths: args.paths,
+        isTracked: isMeasuredProductionFile,
+      });
+    } catch (error) {
+      console.error(
+        `TS file-size check could not run (${firstLine(error.message)}); failing the check`,
+      );
+      process.exitCode = 1;
+      return;
+    }
+    const result = evaluateProductionFileSizes(measured.records);
+    if (args.json) {
+      console.log(JSON.stringify({ base: measured.base, ...result }, null, 2));
+    } else {
+      if (!args.baseRef && measured.candidate === 'HEAD~1') {
+        console.error(
+          'warning: neither origin/main nor main resolved; comparing only the last commit (HEAD~1). Pass --local <ref> to widen the base.',
+        );
+      }
+      const summary = renderSummary(result);
+      if (summary) {
+        console.log(`Base ${measured.base.slice(0, 12)}\n\n${summary}`);
+      } else {
+        console.log(
+          `TS file-size check passed (base ${measured.base.slice(0, 12)}, ${result.green.length} changed production file(s) within limits).`,
+        );
+      }
+      for (const annotation of renderAnnotations(result)) {
+        console.log(annotation);
+      }
+    }
+    if (result.red.length > 0) process.exitCode = 1;
+    return;
+  }
 
   if (args.report) {
     const sizes = measureProductionFiles(repoRoot);

@@ -183,8 +183,21 @@ npm run preflight  # Full check: clean → install → format → lint → build
   helpers) rather than appending to large files. CI emits an advisory warning
   for new test files over 1,000 lines or net additions of 80+ lines to existing
   files over 1,000 lines, and blocks new test files over 2,500 lines or net
-  additions of >30 lines to existing files over 2,500 lines (editing existing
+  additions of >50 lines to existing files over 2,500 lines (editing existing
   assertions stays allowed; maintainers can bypass with `large-test-approved`).
+- **File size guards**: `npm run check:file-sizes` runs both diff-scoped guards
+  locally — no token, no network — and reports every violation in one pass
+  instead of stopping at the first. `-- --staged` judges what the pending
+  commit contains and runs automatically from `lint-staged`; `-- --base <ref>`
+  picks the comparison base. Production `.ts`/`.tsx` files over 5,000 lines may
+  grow by at most +30 net lines per PR, and new files over 5,000 lines block;
+  maintainers can bypass with `large-file-approved`. There is no static pin
+  manifest: `node scripts/ts-file-size-ratchet.mjs --report` is the on-demand
+  large-file inventory. The local modes also judge untracked new files, so an
+  oversized file is caught before it is staged. CI defers both verdicts to the
+  end of `Lint & Static` so a size violation never hides the ESLint/Prettier
+  findings behind it. Whole-tree drift tracking is on-demand until the
+  companion hygiene automation lands.
 - **File naming**: `PascalCase.tsx` for React components, `kebab-case.ts` for
   `.ts` files in `packages/core` and `packages/cli` (enforced by ESLint). Existing camelCase files are allowlisted in `eslint.legacy-filenames.mjs`; rename opportunistically when touching them, updating all imports in the same commit (note: renames lose `git blame` history).
 - **Comments**: Default to none. Add only when _why_ is non-obvious; don't delete existing ones as cleanup.

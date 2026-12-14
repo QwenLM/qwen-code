@@ -2023,12 +2023,11 @@ jobs:
           HEAD_SHA: '${{ github.event.pull_request.head.sha }}'
         run: 'node .github/scripts/check-test-growth.mjs'
 
-      # Diff-scoped test file size guard: advises above 1,000 lines on large
-      # additions and blocks new suites above 2,500 lines (bypassable with the
-      # `large-test-approved` label). Must stay above `Fetch incremental lint
-      # history` because it performs a depth-1 merge-base fetch.
+      # Depth-1 merge-base fetch: stay above `Fetch incremental lint history`.
       - name: 'Check test file size'
+        id: 'test_file_size'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' }}"
+        continue-on-error: true
         timeout-minutes: 5
         env:
           GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
@@ -2037,7 +2036,20 @@ jobs:
           PR_NUMBER: '${{ github.event.pull_request.number }}'
         run: 'node .github/scripts/check-test-file-size.mjs'
 
-      # Stays below the two steps above that refetch shallow history: a
+      # PR-only (PR_NUMBER is the only bypass source); Java-only skips TS tests.
+      - name: 'Check TypeScript file sizes'
+        id: 'ts_file_size'
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}"
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+          BASE_SHA: '${{ github.event.pull_request.base.sha }}'
+          HEAD_SHA: '${{ github.event.pull_request.head.sha }}'
+          PR_NUMBER: '${{ github.event.pull_request.number }}'
+        run: 'node scripts/ts-file-size-ratchet.mjs'
+
+      # Stays below the steps above that refetch shallow history: a
       # depth-1 fetch of the base ref grafts the commit LINT_BASE_SHA names and
       # `merge-base` then fails closed to a silent full scan (design doc,
       # "PR-lane history"). The helper-checks step that runs lint.js is below.
@@ -2106,21 +2118,6 @@ jobs:
       - name: 'Use pre-installed Node.js (self-hosted)'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') && runner.environment == 'self-hosted' }}"
         uses: './.github/actions/self-hosted-node'
-
-      # Diff-scoped TS production file-size guard; Java-only changes skip it.
-      # PR events only, like `Check test file size` above: `PR_NUMBER` is the
-      # sole source of the `large-file-approved` bypass and exists on no other
-      # event, so a post-merge push or a merge group could redden main with no
-      # way to clear it — and a push spanning two compliant PRs would add their
-      # budgets together.
-      - name: 'Check TypeScript file sizes'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}"
-        env:
-          GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
-          BASE_SHA: '${{ github.event.pull_request.base.sha }}'
-          HEAD_SHA: '${{ github.event.pull_request.head.sha }}'
-          PR_NUMBER: '${{ github.event.pull_request.number }}'
-        run: 'node scripts/ts-file-size-ratchet.mjs'
 
       - name: 'Configure persistent npm cache (self-hosted)'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') && runner.environment == 'self-hosted' }}"
@@ -2400,6 +2397,21 @@ jobs:
             exit 1
           fi
           npm run test:scripts:unit -- "${suites[@]}"
+
+      # Reads `outcome` (continue-on-error leaves 'failure'), not `conclusion`.
+      - name: 'Enforce file size guards'
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' }}"
+        env:
+          TEST_FILE_SIZE_OUTCOME: '${{ steps.test_file_size.outcome }}'
+          TS_FILE_SIZE_OUTCOME: '${{ steps.ts_file_size.outcome }}'
+        run: |-
+          failed=''
+          [ "${TEST_FILE_SIZE_OUTCOME}" = 'failure' ] && failed="${failed} test-file-size"
+          [ "${TS_FILE_SIZE_OUTCOME}" = 'failure' ] && failed="${failed} ts-file-size"
+          [ -z "${failed}" ] || {
+            echo "::error::file size guard(s) failed:${failed}; run 'npm run check:file-sizes'"
+            exit 1
+          }
 
       # Reclaim the run-unique HOME (constructed path, never $HOME) before the
       # failure collector, which must stay last.

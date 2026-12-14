@@ -1442,6 +1442,7 @@ describe('post-merge push lane', () => {
       'Check the API contract version advances',
       'Report test growth',
       'Check test file size',
+      'Check TypeScript file sizes',
     ]) {
       expect(
         lintStep('Fetch incremental lint history'),
@@ -1846,12 +1847,15 @@ ${run}`;
         )
         .map((x) => x.name),
     ).toEqual(FULL_PAYLOAD);
+    // The diff-scoped guard fetches the merge base at depth 1, so it sits with
+    // the other history-refetching steps above the lint-history fetch and
+    // ahead of Node setup, on the runner's own Node.
     const ratchetOrder = [
       'Checkout',
       'Use trusted CI profile',
+      ratchetStep,
       'Set up Node.js 22.x (hosted)',
       'Use pre-installed Node.js (self-hosted)',
-      ratchetStep,
       'Install dependencies',
     ];
     expect(
@@ -1975,6 +1979,8 @@ ${run}`;
     const ESLINT_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}";
     const PROFILE_GATES = {
+      // PRs only: the diff-scoped guard needs a PR base/head pair, and
+      // repo-wide drift on push is the hygiene lane's account, not this one's.
       [ratchetStep]:
         "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}",
       'Run Prettier': PRETTIER_GATE,
@@ -1994,10 +2000,18 @@ ${run}`;
       // the job. The body guard is `|| true`/`|| :`, not a bare `||`: the
       // helper-tests retry legitimately uses `|| {`. Both stay inside this
       // loop — two non-payload steps set continue-on-error on purpose.
-      expect(
-        step['continue-on-error'],
-        `${n} must not swallow its own failure`,
-      ).toBeUndefined();
+      // The size guard is the one payload step that defers its verdict to
+      // `Enforce file size guards` (pinned in check-test-file-size.test.mjs) so
+      // the lint lanes below still report; every other step stays fatal here.
+      if (n === ratchetStep) {
+        expect(step['continue-on-error'], `${n} must defer`).toBe(true);
+        expect(step.id).toBe('ts_file_size');
+      } else {
+        expect(
+          step['continue-on-error'],
+          `${n} must not swallow its own failure`,
+        ).toBeUndefined();
+      }
       expect(
         String(step.run ?? ''),
         `${n} swallows its exit status`,
