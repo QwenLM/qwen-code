@@ -263,6 +263,40 @@ describe('LocalWorkspaceManagedImport', () => {
     expect(onSelectManagedWorkspace).toHaveBeenCalledWith('mws-reg-1');
   });
 
+  it('degrades safely when provider capability probes return undefined', async () => {
+    const provider = {
+      storageKey: 'test-managed-undefined-1',
+      workspaceBinding: {
+        agentId: 'agent',
+        list: vi.fn(),
+        get: vi.fn(),
+        createEmpty: vi.fn(),
+        createWorkspace: vi.fn(),
+        registration: {
+          listNodes: vi.fn(),
+        },
+      },
+    } as unknown as ManagedAgentProvider;
+    const ws = makeLocalWorkspace({ cwd: '/work/repo-undefined' });
+
+    const { result } = renderHook(() =>
+      useLocalWorkspaceManagedImport({
+        managedAgentProvider: provider,
+        managedWorkspaces: [],
+        managedCatalogLoaded: true,
+        localWorkspaces: [ws],
+        onSelectManagedWorkspace: vi.fn(),
+      }),
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(result.current.enabled).toBe(false));
+    expect(result.current.getActionState(ws.cwd)).toBeUndefined();
+  });
+
   it('renders localized zh-CN import action in WorkspaceMenu', async () => {
     const repoA = makeLocalWorkspace({
       cwd: '/work/repo-a',

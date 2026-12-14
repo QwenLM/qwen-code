@@ -173,26 +173,34 @@ export function useLocalWorkspaceManagedImport({
     setRegistrationNodes([]);
     if (!binding) return;
     const abort = new AbortController();
-    void binding
-      .list({ clientId, limit: 1, signal: abort.signal })
+    void Promise.resolve()
+      .then(() => binding.list({ clientId, limit: 1, signal: abort.signal }))
       .then((page) => {
-        if (!abort.signal.aborted) {
-          setCanImportLocalDir(
-            Boolean(page.canImportLocalDirectory && binding.createWorkspace),
-          );
-        }
+        if (abort.signal.aborted) return;
+        setCanImportLocalDir(
+          Boolean(
+            page?.canImportLocalDirectory &&
+              typeof binding.createWorkspace === 'function',
+          ),
+        );
       })
       .catch(() => {
         if (!abort.signal.aborted) setCanImportLocalDir(false);
       });
 
     if (binding.registration) {
-      void binding.registration
-        .listNodes({ clientId, signal: abort.signal })
+      void Promise.resolve()
+        .then(() =>
+          binding.registration!.listNodes({
+            clientId,
+            signal: abort.signal,
+          }),
+        )
         .then((page) => {
-          if (!abort.signal.aborted) {
-            setRegistrationNodes(page.supported ? page.data : []);
-          }
+          if (abort.signal.aborted) return;
+          setRegistrationNodes(
+            page?.supported && Array.isArray(page.data) ? page.data : [],
+          );
         })
         .catch(() => {
           if (!abort.signal.aborted) setRegistrationNodes([]);
