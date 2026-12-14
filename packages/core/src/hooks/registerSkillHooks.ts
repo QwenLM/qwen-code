@@ -58,6 +58,7 @@ export function registerSkillHooks(
     const matchers = hooksSettings[eventName];
     if (!matchers) continue;
 
+    const precedingHookIds = new Set<string>();
     for (const matcher of matchers) {
       const matcherPattern = matcher.matcher || '';
 
@@ -94,25 +95,36 @@ export function registerSkillHooks(
             : Object.values(HookEventName).flatMap((event) =>
                 sessionHooksManager.getHooksForEvent(sessionId, event),
               );
-        const alreadyRegistered = registeredHooks.some(
+        const skillHooks = registeredHooks.filter(
           (entry) =>
             entry.eventName === eventName &&
+            entry.skillRoot === skill.skillRoot,
+        );
+        const existing = skillHooks.find(
+          (entry) =>
             entry.matcher === matcherPattern &&
-            entry.skillRoot === skill.skillRoot &&
             (entry.once === true) === (once === true) &&
             getSkillHookConfigKey(entry.config, eventName) === configKey,
         );
-        if (alreadyRegistered) {
+        if (existing) {
+          precedingHookIds.add(existing.hookId);
           debugLogger.debug(
             `Hook for ${eventName} with matcher '${matcherPattern}' from skill '${skill.name}' already registered; skipping duplicate`,
           );
           continue;
         }
 
+        // Restore a consumed hook before the next surviving declaration.
+        // Later hooks take precedence when several replace the tool input.
+        const next =
+          once === true
+            ? skillHooks.find((entry) => !precedingHookIds.has(entry.hookId))
+            : undefined;
+
         // A project skill's hooks are repo-supplied: they register only
         // while the folder is trusted (the caller's gate) and fire only
         // while it still is (the event handler re-checks at fire time).
-        sessionHooksManager.addSessionHook(
+        const hookId = sessionHooksManager.addSessionHook(
           sessionId,
           eventName,
           matcherPattern,
@@ -121,8 +133,10 @@ export function registerSkillHooks(
             skillRoot: skill.skillRoot,
             trustGated: skill.level === 'project',
             once: once === true,
+            beforeHookId: next?.hookId,
           },
         );
+        precedingHookIds.add(hookId);
 
         const ifProblem = hookIfProblem(hookConfig.if, eventName);
         if (ifProblem === 'invalid') {

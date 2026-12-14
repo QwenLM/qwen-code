@@ -1243,7 +1243,19 @@ export class HookEventHandler {
             selected[index].index - registryHookConfigs.length
           ];
         if (sessionEntry?.once && outcome === 'success' && sessionId) {
-          this.sessionHooksManager.removeHook(sessionId, sessionEntry.hookId);
+          // A hook muted after selection reports success without a command
+          // exit code or an HTTP response.
+          const ran =
+            config.type === HookType.Command
+              ? result.exitCode === 0
+              : result.output !== undefined;
+          const denied =
+            eventName === HookEventName.PermissionRequest &&
+            typeof result.output?.hookSpecificOutput === 'object' &&
+            new PermissionRequestHookOutput(result.output).isPermissionDenied();
+          if (ran && !denied) {
+            this.sessionHooksManager.removeHook(sessionId, sessionEntry.hookId);
+          }
         }
         const systemMessage = result.output?.systemMessage;
         const hookLifecycle = lifecycles.get(index)?.finish(result, outcome);

@@ -173,6 +173,7 @@ export class SessionHooksManager {
       skillRoot?: string;
       trustGated?: boolean;
       once?: boolean;
+      beforeHookId?: string;
     },
   ): string {
     const hookId = generateHookId();
@@ -190,7 +191,13 @@ export class SessionHooksManager {
 
     const storage = this.getSessionStorage(sessionId);
     const eventHooks = storage.hooks.get(event) || [];
-    eventHooks.push(entry);
+    const before = options?.beforeHookId;
+    const index =
+      before === undefined
+        ? -1
+        : eventHooks.findIndex((hook) => hook.hookId === before);
+    if (index === -1) eventHooks.push(entry);
+    else eventHooks.splice(index, 0, entry);
     storage.hooks.set(event, eventHooks);
     this.onHooksChanged?.(sessionId);
 

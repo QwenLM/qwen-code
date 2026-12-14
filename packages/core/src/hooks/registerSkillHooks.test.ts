@@ -254,16 +254,30 @@ describe('registerSkillHooks', () => {
       expect(entry.config).not.toHaveProperty('once');
   });
 
-  it('registers a once hook again after it was removed', () => {
+  it('restores removed once hooks in declaration order without replacing the others', () => {
     const skill = testSkill(
-      preToolUse('Bash', { ...command('setup.sh'), once: true }),
+      preToolUse(
+        'Bash',
+        { ...command('setup.sh'), once: true },
+        command('check.sh'),
+        { ...command('prepare.sh'), once: true },
+        command('finish.sh'),
+      ),
     );
 
-    expect(register(skill)).toBe(1);
+    expect(register(skill)).toBe(4);
     expect(register(skill)).toBe(0);
-    sessionHooksManager.removeHook(sessionId, preToolUseHooks()[0].hookId);
-    expect(register(skill)).toBe(1);
-    expect(preToolUseHooks()).toHaveLength(1);
+    const original = preToolUseHooks();
+    sessionHooksManager.removeHook(sessionId, original[0].hookId);
+    sessionHooksManager.removeHook(sessionId, original[2].hookId);
+
+    expect(register(skill)).toBe(2);
+    const restored = preToolUseHooks();
+    expect(restored.map((entry) => entry.config)).toEqual(
+      original.map((entry) => entry.config),
+    );
+    expect(restored[1].hookId).toBe(original[1].hookId);
+    expect(restored[3].hookId).toBe(original[3].hookId);
   });
 });
 

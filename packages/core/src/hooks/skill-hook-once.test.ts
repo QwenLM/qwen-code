@@ -16,6 +16,7 @@ import { registerSkillHooks } from './registerSkillHooks.js';
 import {
   HookEventName,
   HookType,
+  NotificationType,
   PermissionMode,
   type HookConfig,
   type HookDefinition,
@@ -80,6 +81,14 @@ async function makeSystem(userHooks?: {
 }
 
 function registerSkill(system: HookSystem, ...hooks: HookConfig[]) {
+  registerSkillForEvent(system, HookEventName.PreToolUse, ...hooks);
+}
+
+function registerSkillForEvent(
+  system: HookSystem,
+  event: HookEventName,
+  ...hooks: HookConfig[]
+) {
   const skill: SkillConfig = {
     name: 'setup-skill',
     description: 'Skill with one-shot hooks',
@@ -87,7 +96,7 @@ function registerSkill(system: HookSystem, ...hooks: HookConfig[]) {
     filePath: join(root, 'SKILL.md'),
     skillRoot: root,
     body: '',
-    hooks: { [HookEventName.PreToolUse]: [{ matcher: '', hooks }] },
+    hooks: { [event]: [{ matcher: '', hooks }] },
   };
   registerSkillHooks(system.getSessionHooksManager(), SESSION, skill);
 }
@@ -184,6 +193,52 @@ describe.skipIf(process.platform === 'win32')('skill hooks with once', () => {
 
     await fireShell(system, 'rm build.log');
     expect(registered(system)).toBe(0);
+  });
+
+  it('keeps a once hook on PermissionRequest denial until it allows', async () => {
+    const system = await makeSystem();
+    registerSkillForEvent(system, HookEventName.PermissionRequest, {
+      type: HookType.Http,
+      url: URL,
+      once: true,
+    });
+    for (const behavior of ['deny', 'deny', 'allow']) {
+      mockFetch.mockResolvedValueOnce(
+        Response.json({ hookSpecificOutput: { decision: { behavior } } }),
+      );
+      await system.firePermissionRequestEvent(
+        'read_file',
+        {},
+        PermissionMode.Default,
+      );
+      expect(registered(system)).toBe(behavior === 'allow' ? 0 : 1);
+    }
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('retries a once hook after reload when auto-muting skipped it', async () => {
+    const hook = {
+      type: HookType.Command,
+      command: 'echo run >> calls; exit 1',
+    } as const;
+    const system = await makeSystem({
+      [HookEventName.Notification]: [{ sequential: true, hooks: [hook] }],
+    });
+    registerSkillForEvent(system, HookEventName.Notification, {
+      ...hook,
+      once: true,
+    });
+    const notify = () =>
+      system.fireNotificationEvent('test', NotificationType.IdlePrompt);
+
+    await notify();
+    await notify();
+    expect(runs('calls')).toBe(3);
+    expect(registered(system)).toBe(1);
+
+    await system.reload();
+    await notify();
+    expect(runs('calls')).toBe(5);
   });
 
   it('retries a skill HTTP once hook after a failure, apart from a settings once hook on the same URL', async () => {
