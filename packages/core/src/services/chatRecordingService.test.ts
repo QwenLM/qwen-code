@@ -30,6 +30,7 @@ import {
   type SessionModelRecordPayload,
   type TurnResultRecordPayload,
 } from './chatRecordingService.js';
+import { restoreToolResultDisplayEnvelope } from './tool-result-display-storage.js';
 import { MAX_RETAINED_TOOL_RESULT_DISPLAY_CHARS } from '../utils/toolResultDisplayCompaction.js';
 import * as jsonl from '../utils/jsonl-utils.js';
 import * as storageUtils from '../utils/sessionStorageUtils.js';
@@ -2632,7 +2633,9 @@ describe('ChatRecordingService', () => {
       ...args: Parameters<ChatRecordingService['recordToolResult']>
     ) {
       svc.recordToolResult(...args);
-      return flushed();
+      // The recorder envelopes large displays on disk; restore so assertions
+      // inspect the effective (sanitized) display a reader would see.
+      return restoreToolResultDisplayEnvelope(await flushed());
     }
     type ToolMeta = Parameters<ChatRecordingService['recordToolResult']>[1];
     // One call-1 response plus success metadata echoing it; the metadata

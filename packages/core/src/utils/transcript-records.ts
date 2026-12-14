@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { restoreToolResultDisplayEnvelope } from './tool-result-display-envelope.js';
+
 export type TranscriptRecordType =
   | 'user'
   | 'assistant'
@@ -582,7 +584,7 @@ export function validateTranscriptRecord(
   }
 
   return {
-    record: {
+    record: restoreToolResultDisplayEnvelope({
       ...value,
       uuid,
       parentUuid,
@@ -599,7 +601,7 @@ export function validateTranscriptRecord(
         ? { timestamp }
         : { timestamp: undefined }),
       ...(message ? { message } : { message: undefined }),
-    },
+    }),
     diagnostics,
   };
 }
