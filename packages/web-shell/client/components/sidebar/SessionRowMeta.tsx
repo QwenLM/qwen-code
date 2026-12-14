@@ -29,6 +29,13 @@ export interface SessionRowMetaProps {
   backgroundRunningLabel: string;
   gitIcon: ReactNode;
   worktreeLabel?: string;
+  /**
+   * Compact stack-position pill for a stacked child row. Desktop keeps it in
+   * the title line beside the tree toggle; touch puts it on the secondary meta
+   * line, and only when that line already exists — a stack marker alone must
+   * not turn a single-line phone row into two.
+   */
+  stackMarker?: ReactNode;
   actionsContent: ReactNode;
 }
 
@@ -76,6 +83,7 @@ export function SessionRowMeta({
   backgroundRunningLabel,
   gitIcon,
   worktreeLabel,
+  stackMarker,
   actionsContent,
 }: SessionRowMetaProps) {
   const showRightSpinner =
@@ -136,6 +144,7 @@ export function SessionRowMeta({
   if (!useActionSheet && !details) {
     return (
       <>
+        {stackMarker}
         {prBadge}
         {goalMarker}
         <div
@@ -187,6 +196,7 @@ export function SessionRowMeta({
           className={styles.sessionSecondaryMeta}
           data-web-shell-session-secondary-meta=""
         >
+          {stackMarker}
           {prBadge}
           {branchLabel && (
             <span
