@@ -197,6 +197,44 @@ describe('Config.refreshAuth local OpenAI-compatible context window probing (#13
     expect(config.getContentGeneratorConfig().contextWindowSize).toBe(32_768);
   });
 
+  it('preserves a supplied contextWindowSize that carries no source metadata', async () => {
+    const requests: string[] = [];
+    const server = await startMockServer((req, res) => {
+      requests.push(req.url ?? '');
+      res.setHeader('Content-Type', 'application/json');
+      res.end(
+        JSON.stringify({
+          data: [{ id: 'Qwen/Qwen3.6-35B-A3B-Q4_K_M', max_model_len: 131_072 }],
+        }),
+      );
+    });
+    activeClose = server.close;
+
+    const config = new Config({
+      sessionId: 'local-probe-unlabeled-override',
+      targetDir: process.cwd(),
+      cwd: process.cwd(),
+      debugMode: false,
+      model: 'Qwen/Qwen3.6-35B-A3B-Q4_K_M',
+      authType: AuthType.USE_OPENAI,
+      generationConfig: {
+        apiKey: 'local-key',
+        baseUrl: server.baseUrl,
+        contextWindowSize: 32_768,
+      },
+      generationConfigSources: {
+        model: { kind: 'cli', detail: '--model' },
+        apiKey: { kind: 'env', envKey: 'OPENAI_API_KEY' },
+        baseUrl: { kind: 'env', envKey: 'OPENAI_BASE_URL' },
+      },
+    });
+
+    await config.refreshAuth(AuthType.USE_OPENAI);
+
+    expect(requests).toEqual([]);
+    expect(config.getContentGeneratorConfig().contextWindowSize).toBe(32_768);
+  });
+
   it('falls back to 256K instead of commercial 1M when local server exposes no context metadata', async () => {
     const server = await startMockServer((_req, res) => {
       res.statusCode = 404;

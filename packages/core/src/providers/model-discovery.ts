@@ -271,6 +271,20 @@ export function isProbeableLocalBaseUrl(baseUrl: string): boolean {
   return !NON_PROBEABLE_HOST_PATTERNS.some((pattern) => pattern.test(bareHost));
 }
 
+/**
+ * `normalize` strips provider prefixes, so distinct served ids can collapse
+ * onto one key while advertising different windows (`team-a/x` vs `team-b/x`).
+ * Only an unambiguous tier may match, so an unqualified request never inherits
+ * whichever window the server happened to list first.
+ */
+function findUnambiguous(
+  models: readonly DiscoveredModel[],
+  matches: (entry: DiscoveredModel) => boolean,
+): DiscoveredModel | undefined {
+  const found = models.filter(matches);
+  return found.length === 1 ? found[0] : undefined;
+}
+
 function matchDiscoveredModel(
   models: readonly DiscoveredModel[],
   modelId: string,
@@ -282,9 +296,12 @@ function matchDiscoveredModel(
   const lower = trimmed.toLowerCase();
   const normalizedTarget = normalize(trimmed);
   return (
-    models.find((entry) => entry.id === trimmed) ??
-    models.find((entry) => entry.id.toLowerCase() === lower) ??
-    models.find((entry) => normalize(entry.id) === normalizedTarget) ??
+    findUnambiguous(models, (entry) => entry.id === trimmed) ??
+    findUnambiguous(models, (entry) => entry.id.toLowerCase() === lower) ??
+    findUnambiguous(
+      models,
+      (entry) => normalize(entry.id) === normalizedTarget,
+    ) ??
     (models.length === 1 ? models[0] : undefined)
   );
 }
@@ -410,11 +427,12 @@ export async function applyLocalServerContextWindowProbe(
     return;
   }
   const source = sources['contextWindowSize'];
+  // Only a value whose source proves it was inferred or defaulted may be
+  // replaced; any other provenance stays authoritative.
   const canProbe =
     config.contextWindowSize === undefined ||
-    source === undefined ||
-    source.kind === 'computed' ||
-    source.kind === 'default';
+    source?.kind === 'computed' ||
+    source?.kind === 'default';
   if (!canProbe) {
     return;
   }

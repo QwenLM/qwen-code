@@ -487,6 +487,46 @@ describe('probeServerContextWindow', () => {
     ).resolves.toBe(262_144);
   });
 
+  it('inherits no window when distinct served ids normalize to the same key', async () => {
+    fetchWithPolicyMock
+      .mockResolvedValueOnce(
+        response({
+          data: [
+            { id: 'team-a/Qwen3.6-35B-A3B', max_model_len: 262_144 },
+            { id: 'team-b/Qwen3.6-35B-A3B', max_model_len: 32_768 },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(response({}, 404));
+
+    await expect(
+      probeServerContextWindow({
+        baseUrl: 'http://127.0.0.1:8080/v1',
+        modelId: 'Qwen3.6-35B-A3B',
+      }),
+    ).resolves.toBeUndefined();
+  });
+
+  it('matches a served id whose provider prefix the request omits when unambiguous', async () => {
+    fetchWithPolicyMock.mockResolvedValueOnce(
+      response({
+        data: [
+          { id: 'team-a/Qwen3.6-35B-A3B', max_model_len: 262_144 },
+          { id: 'team-b/Qwen3.5-9B', max_model_len: 32_768 },
+        ],
+      }),
+    );
+
+    await expect(
+      probeServerContextWindow({
+        baseUrl: 'http://127.0.0.1:8080/v1',
+        modelId: 'Qwen3.6-35B-A3B',
+      }),
+    ).resolves.toBe(262_144);
+
+    expect(fetchWithPolicyMock).toHaveBeenCalledTimes(1);
+  });
+
   it('short-circuits without querying /props when /v1/models fails at connection level', async () => {
     fetchWithPolicyMock.mockRejectedValueOnce(
       new FetchError('connect ECONNREFUSED', 'ECONNREFUSED'),
